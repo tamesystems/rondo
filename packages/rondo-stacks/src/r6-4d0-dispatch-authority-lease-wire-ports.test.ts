@@ -366,20 +366,45 @@ describe('R6.4d-0: Transport-handoff dispatch authority, explicit lease threadin
     // 2. publishJdeStackSpec & rollbackJdeStackVersion route through durable claims + executeIntent with single-flight protection.
     const publishGate = createDeferred<void>()
     const publishEntered = createDeferred<void>()
-    const invokeSpy = vi.fn(async (name: string) => {
+    const media = new Map<string, string>()
+    media.set(
+      `${SAMPLE_SPEC.meta.id}_v1.0.0`,
+      JSON.stringify({ ...SAMPLE_SPEC, meta: { ...SAMPLE_SPEC.meta, title: 'Previous' } }),
+    )
+    const inputMap = (payload: unknown): Record<string, string> => {
+      const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+      return Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
+    }
+    const invokeSpy = vi.fn(async (name: string, payload: unknown) => {
+      const byName = inputMap(payload)
       if (name === 'E1STACKS_ORCH_PUBLISH') {
         publishEntered.resolve()
         await publishGate.promise
+        const json = byName.SPEC_JSON ?? ''
+        media.set(`${byName.STACK_ID}_v${byName.VERSION}`, json)
+        media.set(byName.STACK_ID ?? '', json)
+        return { jde__status: 'SUCCESS' }
+      }
+      if (name === 'E1STACKS_ORCH_GETSPEC') {
+        return { text: media.get(byName.NAME ?? '') ?? '' }
+      }
+      if (name === 'E1STACKS_ORCH_ROLLBACK') {
+        const target = media.get(`${byName.STACK_ID}_v${byName.TARGET_VERSION}`)
+        media.set(byName.STACK_ID ?? '', target ?? '')
+        return { jde__status: 'SUCCESS' }
       }
       return { jde__status: 'SUCCESS' }
     })
     const client = { invoke: invokeSpy, supportsDispatchBarrier: true as const }
     const env = createMemoryStackRuntimeEnv('r64d0-catalog')
+    const writeCalls = (name: string) =>
+      invokeSpy.mock.calls.filter(([calledName]) => calledName === name)
 
     const firstPublish = publishJdeStackSpec(client, SAMPLE_SPEC, {
       category: 'Operations',
       role: '*ALL',
       version: '2.0.0',
+      environment: 'JDV920',
       env,
     })
     await publishEntered.promise
@@ -389,10 +414,11 @@ describe('R6.4d-0: Transport-handoff dispatch authority, explicit lease threadin
       category: 'Operations',
       role: '*ALL',
       version: '2.0.0',
+      environment: 'JDV920',
       env,
     })
     expect(duplicatePublish.status).toBe('failure')
-    expect(invokeSpy).toHaveBeenCalledTimes(1)
+    expect(writeCalls('E1STACKS_ORCH_PUBLISH')).toHaveLength(1)
 
     publishGate.resolve()
     const firstResult = await firstPublish
@@ -401,11 +427,13 @@ describe('R6.4d-0: Transport-handoff dispatch authority, explicit lease threadin
     const rollbackResult = await rollbackJdeStackVersion(client, {
       stackId: SAMPLE_SPEC.meta.id,
       targetVersion: '1.0.0',
+      environment: 'JDV920',
       reason: 'Revert',
       env,
     })
     expect(rollbackResult.status).toBe('success')
-    expect(invokeSpy).toHaveBeenCalledTimes(2)
+    expect(writeCalls('E1STACKS_ORCH_PUBLISH')).toHaveLength(1)
+    expect(writeCalls('E1STACKS_ORCH_ROLLBACK')).toHaveLength(1)
 
     // 3. ReadOnlyOrchestrationClient refuses mutating Form Service actions and mutating AIS servlets with 0 calls.
     const rawServiceSpy = vi.fn(async () => ({}))

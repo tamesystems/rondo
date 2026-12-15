@@ -1,0 +1,350 @@
+import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
+import type { EnterpriseOne } from '@tamesystems/rondo-host'
+import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
+import { describe, expect, it } from 'vite-plus/test'
+
+import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
+import { buildSessionExecutionEnvelope } from './execution-envelope.ts'
+import {
+  DEFAULT_STACK_CATALOG_CONFIG,
+  publishJdeStackSpec,
+  rollbackJdeStackVersion,
+  type PublishStackOptions,
+  type RollbackStackOptions,
+} from './jde-catalog.ts'
+import { generateEd25519SigningKeyPair, verifySignedStackEnvelope } from './spec-signing.ts'
+import type { StackSpec } from './spec.ts'
+
+const SPEC: StackSpec = {
+  version: 1,
+  meta: { id: 'guarantee-stack', title: 'Guarantee Stack' },
+  initialCard: 'main',
+  initialState: {},
+  orchestrations: {},
+  cards: [{ id: 'main', title: 'Main', blocks: [] }],
+}
+
+function readInputs(call: { readonly payload?: unknown }): Record<string, string> {
+  const payload = call.payload as
+    | { readonly inputs?: readonly { readonly name: string; readonly value: string }[] }
+    | undefined
+  const inputs = payload?.inputs ?? []
+  return Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
+}
+
+interface FakeBackendOptions {
+  readonly failPublish?: boolean
+  readonly tamperPublishReadback?: boolean
+  readonly tamperRollbackReadback?: boolean
+}
+
+function handleFakePublish(
+  inputs: Record<string, string>,
+  media: Map<string, string>,
+  options: FakeBackendOptions,
+): unknown {
+  if (options.failPublish === true) {
+    throw new Error('Connection lost while publishing.')
+  }
+  const stackId = inputs['STACK_ID'] ?? ''
+  const version = inputs['VERSION'] ?? ''
+  const json = inputs['SPEC_JSON'] ?? ''
+  media.set(`${stackId}_v${version}`, json)
+  media.set(stackId, json)
+  if (options.tamperPublishReadback === true) {
+    media.set(`${stackId}_v${version}`, json.replace('Guarantee Stack', 'Tampered Stack'))
+  }
+  return { jde__status: 'SUCCESS' }
+}
+
+function handleFakeRollback(
+  inputs: Record<string, string>,
+  media: Map<string, string>,
+  options: FakeBackendOptions,
+): unknown {
+  const stackId = inputs['STACK_ID'] ?? ''
+  const targetVersion = inputs['TARGET_VERSION'] ?? ''
+  const target = media.get(`${stackId}_v${targetVersion}`)
+  if (target !== undefined) {
+    media.set(stackId, target)
+  }
+  if (options.tamperRollbackReadback === true) {
+    media.set(stackId, 'tampered')
+  }
+  return { jde__status: 'SUCCESS' }
+}
+
+function createCatalogBackend(options: FakeBackendOptions = {}) {
+  const media = new Map<string, string>()
+  const calls: { readonly name: string; readonly inputs: Record<string, string> }[] = []
+  const fake = createFakeOrchestrationClient((call) => {
+    const inputs = readInputs(call)
+    calls.push({ name: call.orchestration, inputs })
+    if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration) {
+      return handleFakePublish(inputs, media, options)
+    }
+    if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration) {
+      return handleFakeRollback(inputs, media, options)
+    }
+    if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration) {
+      return { text: media.get(inputs['NAME'] ?? '') ?? '' }
+    }
+    return {}
+  })
+  return { media, calls, client: fake.client }
+}
+
+function publishOptions(
+  client: ReturnType<typeof createFakeOrchestrationClient>['client'],
+  overrides: Partial<PublishStackOptions> & Record<string, unknown> = {},
+): PublishStackOptions {
+  return {
+    category: 'Operations',
+    role: '*ALL',
+    version: '1.0.0',
+    environment: 'JDV920',
+    journalStore: createMemoryJournalStore({ durability: 'strict' }),
+    reviewedLiveText: null,
+    ...overrides,
+  } as unknown as PublishStackOptions
+}
+
+function rollbackOptions(
+  overrides: Partial<RollbackStackOptions> & Record<string, unknown> = {},
+): RollbackStackOptions {
+  return {
+    stackId: SPEC.meta.id,
+    targetVersion: '2.0.0',
+    environment: 'JDV920',
+    journalStore: createMemoryJournalStore({ durability: 'strict' }),
+    reviewedLiveText: null,
+    ...overrides,
+  } as unknown as RollbackStackOptions
+}
+
+describe('Studio catalog publish/rollback guarantees (R9-B)', () => {
+  it('refuses publish when no durable journal port is provided and sends nothing', async () => {
+    const backend = createCatalogBackend()
+    const result = await publishJdeStackSpec(backend.client, SPEC, {
+      category: 'Operations',
+      role: '*ALL',
+      version: '1.0.0',
+      environment: 'JDV920',
+      reviewedLiveText: null,
+    } as unknown as PublishStackOptions)
+    expect(result.status).toBe('failure')
+    expect(result.message).toMatch(/durable/i)
+    expect(backend.calls).toHaveLength(0)
+  })
+
+  it('uses one claim key per environment, target identity and stack shared by publish and rollback', async () => {
+    const firstBackend = createCatalogBackend({ failPublish: true })
+    const journalStore = createMemoryJournalStore({ durability: 'strict' })
+    const first = await publishJdeStackSpec(
+      firstBackend.client,
+      SPEC,
+      publishOptions(firstBackend.client, { journalStore, version: '1.0.0' }),
+    )
+    expect(first.status).toBe('unknown')
+
+    const nextVersion = await publishJdeStackSpec(
+      firstBackend.client,
+      SPEC,
+      publishOptions(firstBackend.client, { journalStore, version: '1.1.0' }),
+    )
+    expect(nextVersion.status).toBe('failure')
+    const rollback = await rollbackJdeStackVersion(
+      firstBackend.client,
+      rollbackOptions({ journalStore, environment: 'JDV920' }),
+    )
+    expect(rollback.status).toBe('failure')
+    expect(
+      firstBackend.calls.filter(
+        (call) => call.name === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toHaveLength(1)
+    expect(
+      firstBackend.calls.filter(
+        (call) => call.name === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration,
+      ),
+    ).toHaveLength(0)
+
+    const otherEnvBackend = createCatalogBackend()
+    const otherEnv = await publishJdeStackSpec(
+      otherEnvBackend.client,
+      SPEC,
+      publishOptions(otherEnvBackend.client, {
+        journalStore,
+        environment: 'JPY920',
+        version: '1.0.0',
+      }),
+    )
+    expect(otherEnv.status).toBe('success')
+    expect(
+      otherEnvBackend.calls.some(
+        (call) => call.name === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toBe(true)
+  })
+
+  it('isolates catalog claims by target identity within the same environment', async () => {
+    const journalStore = createMemoryJournalStore({ durability: 'strict' })
+    const envA = {
+      ...createMemoryStackRuntimeEnv('catalog-target-a'),
+      journalStore,
+      mutationDurability: 'strict' as const,
+      targetIdentity: 'target-a',
+    }
+    const envB = {
+      ...createMemoryStackRuntimeEnv('catalog-target-b'),
+      journalStore,
+      mutationDurability: 'strict' as const,
+      targetIdentity: 'target-b',
+    }
+    const firstBackend = createCatalogBackend({ failPublish: true })
+    const first = await publishJdeStackSpec(
+      firstBackend.client,
+      SPEC,
+      publishOptions(firstBackend.client, { env: envA, journalStore: undefined }),
+    )
+    expect(first.status).toBe('unknown')
+
+    const secondBackend = createCatalogBackend()
+    const second = await publishJdeStackSpec(
+      secondBackend.client,
+      SPEC,
+      publishOptions(secondBackend.client, { env: envB, journalStore: undefined }),
+    )
+    expect(second.status).toBe('success')
+  })
+
+  it('requires an explicit release version instead of silently reusing 1.0.0', async () => {
+    const backend = createCatalogBackend()
+    const result = await publishJdeStackSpec(
+      backend.client,
+      SPEC,
+      publishOptions(backend.client, { version: '' }),
+    )
+    expect(result.status).toBe('failure')
+    expect(result.message).toMatch(/version/i)
+    expect(backend.calls).toHaveLength(0)
+  })
+
+  it('requires and applies Ed25519 signing for production catalog publishes', async () => {
+    const backend = createCatalogBackend()
+    const unsigned = await publishJdeStackSpec(
+      backend.client,
+      SPEC,
+      publishOptions(backend.client, { environment: 'JPD920' }),
+    )
+    expect(unsigned.status).toBe('failure')
+    expect(unsigned.message).toMatch(/Ed25519/i)
+    expect(backend.calls).toHaveLength(0)
+
+    const keys = generateEd25519SigningKeyPair()
+    const signed = await publishJdeStackSpec(
+      backend.client,
+      SPEC,
+      publishOptions(backend.client, {
+        environment: 'JPD920',
+        signing: { privateKeyHex: keys.privateKeyHex, keyId: 'studio-key' },
+      }),
+    )
+    expect(signed.status).toBe('success')
+    const stored = backend.media.get(`${SPEC.meta.id}_v1.0.0`) ?? ''
+    const verified = await verifySignedStackEnvelope(JSON.parse(stored), {
+      publicKeys: { 'studio-key': keys.publicKeyHex },
+      environment: 'JPD920',
+      requireSignature: true,
+    })
+    expect(verified.ok).toBe(true)
+  })
+
+  it('reports publish success only after reading back exactly the bytes written', async () => {
+    const backend = createCatalogBackend({ tamperPublishReadback: true })
+    const result = await publishJdeStackSpec(backend.client, SPEC, publishOptions(backend.client))
+    expect(result.status).not.toBe('success')
+    expect(result.message).toMatch(/read[- ]?back|match|stored/i)
+    expect(
+      backend.calls.some(
+        (call) => call.name === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration,
+      ),
+    ).toBe(true)
+  })
+
+  it('reports rollback success only after reading back exactly the restored bytes', async () => {
+    const backend = createCatalogBackend({ tamperRollbackReadback: true })
+    const targetText = JSON.stringify(SPEC)
+    const liveText = JSON.stringify({
+      ...SPEC,
+      meta: { ...SPEC.meta, title: 'Live Stack' },
+    })
+    backend.media.set(SPEC.meta.id, liveText)
+    backend.media.set(`${SPEC.meta.id}_v2.0.0`, targetText)
+    const result = await rollbackJdeStackVersion(
+      backend.client,
+      rollbackOptions({ reviewedLiveText: liveText }),
+    )
+    expect(result.status).not.toBe('success')
+    expect(result.message).toMatch(/read[- ]?back|match|restored/i)
+  })
+
+  it('refuses publish and rollback when the live revision changed since review', async () => {
+    const backend = createCatalogBackend()
+    const reviewedText = JSON.stringify(SPEC)
+    const changedText = JSON.stringify({
+      ...SPEC,
+      meta: { ...SPEC.meta, title: 'Changed Externally' },
+    })
+    backend.media.set(SPEC.meta.id, changedText)
+    const publish = await publishJdeStackSpec(
+      backend.client,
+      SPEC,
+      publishOptions(backend.client, { reviewedLiveText: reviewedText }),
+    )
+    expect(publish.status).toBe('failure')
+    expect(publish.message).toMatch(/changed since review|live revision/i)
+    expect(
+      backend.calls.some((call) => call.name === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration),
+    ).toBe(false)
+
+    backend.media.set(`${SPEC.meta.id}_v2.0.0`, reviewedText)
+    const rollback = await rollbackJdeStackVersion(
+      backend.client,
+      rollbackOptions({ reviewedLiveText: reviewedText }),
+    )
+    expect(rollback.status).toBe('failure')
+    expect(rollback.message).toMatch(/changed since review|live revision/i)
+    expect(
+      backend.calls.some(
+        (call) => call.name === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration,
+      ),
+    ).toBe(false)
+  })
+
+  it('refuses a publish whose declared target environment differs from the actual session envelope', async () => {
+    const backend = createCatalogBackend()
+    const e1: EnterpriseOne = {
+      user: { userId: 'DEV_BA', environment: 'JDV920' },
+      client: backend.client,
+    }
+    const envelope = buildSessionExecutionEnvelope({ spec: SPEC, enterpriseOne: e1 })
+    const keys = generateEd25519SigningKeyPair()
+    const result = await publishJdeStackSpec(backend.client, SPEC, {
+      category: 'Operations',
+      role: '*ALL',
+      version: '1.0.0',
+      environment: 'JPD920',
+      signing: { privateKeyHex: keys.privateKeyHex, keyId: 'studio-key' },
+      expectedEnvelope: envelope,
+      currentEnvelope: envelope,
+      journalStore: createMemoryJournalStore({ durability: 'strict' }),
+      reviewedLiveText: null,
+    } as unknown as PublishStackOptions)
+    expect(result.status).toBe('failure')
+    expect(result.message).toMatch(/environment|context mismatch/i)
+    expect(
+      backend.calls.some((call) => call.name === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration),
+    ).toBe(false)
+  })
+})

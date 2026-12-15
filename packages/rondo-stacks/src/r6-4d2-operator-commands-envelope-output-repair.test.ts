@@ -509,12 +509,21 @@ describe('R6.4d-2: target envelope verification, ticket-bound operator commands,
     const { env } = makeEnv('studio-target-1')
     const spec = makeReconcileSpec()
     let resolvePublish: ((value: unknown) => void) | undefined
-    const invoke = vi.fn(
-      () =>
-        new Promise((resolve) => {
+    let publishedSpecJson = ''
+    const invoke = vi.fn(async (orchestration: string, payload: unknown) => {
+      const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+      const byName = Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
+      if (orchestration === 'E1STACKS_ORCH_GETSPEC') {
+        return { text: publishedSpecJson }
+      }
+      if (orchestration === 'E1STACKS_ORCH_PUBLISH') {
+        publishedSpecJson = byName.SPEC_JSON ?? ''
+        return await new Promise((resolve) => {
           resolvePublish = resolve
-        }),
-    )
+        })
+      }
+      return {}
+    })
     const e1: EnterpriseOne = {
       user: { userId: 'ADMIN1', environment: 'JDV920' },
       client: { invoke },
@@ -534,6 +543,7 @@ describe('R6.4d-2: target envelope verification, ticket-bound operator commands,
     const mismatch = await session.publishSpec({
       category: 'Operations',
       role: '*ALL',
+      version: '1.0.0',
       expectedEnvelope: wrongEnvelope,
     })
     expect(mismatch?.status).toBe('failure')
@@ -546,6 +556,7 @@ describe('R6.4d-2: target envelope verification, ticket-bound operator commands,
     const inflight = session.publishSpec({
       category: 'Operations',
       role: '*ALL',
+      version: '1.0.0',
       expectedEnvelope: session.snapshot.executionEnvelope,
     })
     await vi.waitFor(() => {

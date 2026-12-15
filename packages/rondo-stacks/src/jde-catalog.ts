@@ -7,11 +7,7 @@ import {
 } from '@tamesystems/durable-effects'
 import { toInputs, type OrchestrationClient } from '@tamesystems/rondo-host'
 
-import {
-  createMemoryStackRuntimeEnv,
-  type MutationCheckpointToken,
-  type StackRuntimeEnv,
-} from './bulk-recovery.ts'
+import type { MutationCheckpointToken, StackRuntimeEnv } from './bulk-recovery.ts'
 import {
   classifyJdeMutationOutcome,
   classifyJdeOutcome,
@@ -20,6 +16,8 @@ import {
 } from './classify.ts'
 import { compileOrchestrationWriteIntent, executeIntent } from './durable-write-capability.ts'
 import {
+  DEFAULT_TARGET_IDENTITY,
+  resolveTargetIdentity,
   verifySessionExecutionEnvelope,
   type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
@@ -32,6 +30,7 @@ import { effectScopeKey } from './scope-key.ts'
 import { type StackSpec } from './spec.ts'
 import {
   signStackSpecEd25519,
+  stackSignatureRequired,
   verifySignedStackEnvelope,
   type StackSigningConfig,
   type VerifyStackEnvelopeOptions,
@@ -94,12 +93,15 @@ export interface PublishStackOptions {
   readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
   /** Optional live session execution envelope verified against `expectedEnvelope` before claim. */
   readonly currentEnvelope?: SessionExecutionEnvelope | undefined
+  /** Exact raw live Stack text reviewed by the operator, or null when reviewed as absent. */
+  readonly reviewedLiveText?: string | null | undefined
 }
 
 export interface RollbackStackOptions {
   readonly stackId: string
   readonly targetVersion: string
   readonly reason?: string | undefined
+  readonly environment?: string | undefined
   readonly orchestrationName?: string | undefined
   /** Optional runtime environment whose durable journal store records the rollback claim. */
   readonly env?: StackRuntimeEnv | undefined
@@ -111,6 +113,14 @@ export interface RollbackStackOptions {
   readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
   /** Optional live session execution envelope verified against `expectedEnvelope` before claim. */
   readonly currentEnvelope?: SessionExecutionEnvelope | undefined
+  /** Exact raw live Stack text reviewed by the operator, or null when reviewed as absent. */
+  readonly reviewedLiveText?: string | null | undefined
+}
+
+export interface LoadedJdeStackRevision {
+  readonly present: boolean
+  readonly rawText: string | null
+  readonly spec?: StackSpec | undefined
 }
 
 export interface PublishStackResult {
@@ -325,32 +335,37 @@ function extractSpecText(reply: unknown): string | undefined {
   return undefined
 }
 
-/** Fetches a StackSpec JSON from a JDE Media Object orchestration, verifying signature & lint at the edge. */
-export async function loadJdeStackSpec(
+async function readCatalogText(
   client: OrchestrationClient | ReadOnlyOrchestrationClient,
   mediaObjectKey: string,
-  config: StackCatalogConfig = DEFAULT_STACK_CATALOG_CONFIG,
-  verifyOptions?: VerifyStackEnvelopeOptions,
-): Promise<StackSpec> {
+  config: StackCatalogConfig,
+): Promise<string | null> {
   const readClient = '__readOnlyClientBrand' in client ? client : toReadOnlyClient(client)
   const reply = await readClient.invokeReadOrchestration(
     config.stackSpecOrchestration,
     toInputs({ [config.stackSpecInput]: mediaObjectKey }),
   )
   const rawText = extractSpecText(reply)
-  if (rawText === undefined || rawText.trim() === '') {
-    throw new Error(`EnterpriseOne returned no Stack definition for "${mediaObjectKey}".`)
-  }
+  return rawText === undefined || rawText.trim() === '' ? null : rawText
+}
+
+function parseCatalogRevision(rawText: string, mediaObjectKey: string): unknown {
   if (rawText.length > SPEC_TEXT_CHARS_MAX) {
     throw new Error(`Stack definition "${mediaObjectKey}" exceeds the size limit.`)
   }
-  let raw: unknown
   try {
-    raw = JSON.parse(rawText)
+    return JSON.parse(rawText)
   } catch (caught: unknown) {
     const detail = caught instanceof Error ? caught.message : String(caught)
     throw new Error(`Stack definition "${mediaObjectKey}" is not valid JSON: ${detail}`)
   }
+}
+
+async function verifyCatalogRevision(
+  raw: unknown,
+  mediaObjectKey: string,
+  verifyOptions?: VerifyStackEnvelopeOptions,
+): Promise<StackSpec> {
   const verified = await verifySignedStackEnvelope(raw, verifyOptions)
   if (!verified.ok) {
     throw new Error(`Stack definition "${mediaObjectKey}" failed verification: ${verified.error}`)
@@ -367,6 +382,36 @@ export async function loadJdeStackSpec(
   return verified.spec
 }
 
+/** Loads the exact raw live Stack revision and its verified StackSpec, if present. */
+export async function loadJdeStackRevision(
+  client: OrchestrationClient | ReadOnlyOrchestrationClient,
+  mediaObjectKey: string,
+  config: StackCatalogConfig = DEFAULT_STACK_CATALOG_CONFIG,
+  verifyOptions?: VerifyStackEnvelopeOptions,
+): Promise<LoadedJdeStackRevision> {
+  const rawText = await readCatalogText(client, mediaObjectKey, config)
+  if (rawText === null) {
+    return { present: false, rawText: null }
+  }
+  const raw = parseCatalogRevision(rawText, mediaObjectKey)
+  const spec = await verifyCatalogRevision(raw, mediaObjectKey, verifyOptions)
+  return { present: true, rawText, spec }
+}
+
+/** Fetches a StackSpec JSON from a JDE Media Object orchestration, verifying signature & lint at the edge. */
+export async function loadJdeStackSpec(
+  client: OrchestrationClient | ReadOnlyOrchestrationClient,
+  mediaObjectKey: string,
+  config: StackCatalogConfig = DEFAULT_STACK_CATALOG_CONFIG,
+  verifyOptions?: VerifyStackEnvelopeOptions,
+): Promise<StackSpec> {
+  const revision = await loadJdeStackRevision(client, mediaObjectKey, config, verifyOptions)
+  if (!revision.present || revision.spec === undefined) {
+    throw new Error(`EnterpriseOne returned no Stack definition for "${mediaObjectKey}".`)
+  }
+  return revision.spec
+}
+
 function stackHasMutations(spec: StackSpec): boolean {
   return (
     Object.values(spec.orchestrations).some((entry) => entry.mode === 'mutation') ||
@@ -374,14 +419,19 @@ function stackHasMutations(spec: StackSpec): boolean {
   )
 }
 
-function buildPublishInputs(spec: StackSpec, options: PublishStackOptions, serialized: string) {
+function buildPublishInputs(
+  spec: StackSpec,
+  options: PublishStackOptions,
+  version: string,
+  serialized: string,
+) {
   return toInputs({
     STACK_ID: spec.meta.id,
     STACK_TITLE: spec.meta.title,
     STACK_DESC: spec.meta.description ?? spec.meta.subtitle ?? '',
     CATEGORY: options.category.trim() || 'General',
     ROLE: options.role.trim() || '*ALL',
-    VERSION: options.version?.trim() || '1.0.0',
+    VERSION: version,
     MODE: stackHasMutations(spec) ? 'MUTATION' : 'QUERY',
     STATUS: options.status === 'draft' ? 'DRAFT' : 'PUBLISHED',
     NOTES: options.notes?.trim() ?? '',
@@ -397,47 +447,129 @@ function resolvePublishOrch(options: PublishStackOptions, config: StackCatalogCo
   return config.publishOrchestration ?? 'E1STACKS_ORCH_PUBLISH'
 }
 
-// Per-client default durable journal store used when callers do not supply `env` / `journalStore`
-// so repeated/concurrent Studio publishes or rollbacks on the same Stack still enforce single-flight
-// claims and route strictly through `executeIntent`.
-const defaultCatalogStores = new WeakMap<
-  OrchestrationClient,
-  { readonly env: StackRuntimeEnv; readonly store: JournalStore }
->()
+interface CatalogDestination {
+  readonly environment: string
+  readonly targetIdentity: string
+}
+
+type CatalogJournalResolution =
+  | {
+      readonly ok: true
+      readonly store: JournalStore
+      readonly allowBestEffort: boolean
+      readonly clock: () => number
+    }
+  | { readonly ok: false; readonly message: string }
 
 function resolveCatalogJournal(
-  client: OrchestrationClient,
   env?: StackRuntimeEnv,
   journalStore?: JournalStore,
-): {
-  readonly store: JournalStore
-  readonly allowBestEffort: boolean
-  readonly clock: () => number
-} {
+): CatalogJournalResolution {
   if (journalStore !== undefined) {
     return {
+      ok: true,
       store: journalStore,
       allowBestEffort: env?.mutationDurability === 'accept-best-effort',
       clock: env?.now ?? Date.now,
     }
   }
-  if (env !== undefined) {
+  if (env !== undefined && (env.journalStore !== undefined || env.storage() !== undefined)) {
     return {
+      ok: true,
       store: createStackMutationJournalStore(env),
       allowBestEffort: env.mutationDurability === 'accept-best-effort',
       clock: env.now,
     }
   }
-  let cached = defaultCatalogStores.get(client)
-  if (cached === undefined) {
-    const memEnv = createMemoryStackRuntimeEnv('studio-catalog')
-    cached = { env: memEnv, store: createStackMutationJournalStore(memEnv) }
-    defaultCatalogStores.set(client, cached)
+  return {
+    ok: false,
+    message:
+      'Catalog publish and rollback require durable journal storage, but none is available. Nothing was sent to JD Edwards.',
+  }
+}
+
+function normalizeCatalogEnvironment(raw: string | undefined): string {
+  const clean = raw?.trim() ?? ''
+  return clean === '' ? '' : clean.toUpperCase()
+}
+
+type CatalogDestinationResolution =
+  | { readonly ok: true; readonly destination: CatalogDestination }
+  | { readonly ok: false; readonly message: string }
+
+interface CatalogDestinationOptions {
+  readonly environment?: string | undefined
+  readonly targetIdentity?: string | undefined
+  readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+  readonly currentEnvelope?: SessionExecutionEnvelope | undefined
+  readonly scopeTag: 'publish' | 'rollback'
+}
+
+function catalogEnvelopeEnvironment(options: CatalogDestinationOptions): string | undefined {
+  return options.currentEnvelope?.environment ?? options.expectedEnvelope?.environment
+}
+
+function catalogEnvironmentFailure(
+  options: CatalogDestinationOptions,
+  envelopeEnvironment: string | undefined,
+): string | undefined {
+  const explicitEnvironment = normalizeCatalogEnvironment(options.environment)
+  if (
+    explicitEnvironment !== '' &&
+    envelopeEnvironment !== undefined &&
+    normalizeCatalogEnvironment(envelopeEnvironment) !== explicitEnvironment
+  ) {
+    return `Catalog ${options.scopeTag} refused: target environment "${options.environment?.trim()}" does not match the connected session environment "${envelopeEnvironment}". Nothing was sent to JD Edwards.`
+  }
+  const environment = explicitEnvironment || normalizeCatalogEnvironment(envelopeEnvironment)
+  if (environment === '') {
+    return `Catalog ${options.scopeTag} requires a confirmed target environment. Nothing was sent to JD Edwards.`
+  }
+  return undefined
+}
+
+function catalogTargetFailure(
+  options: CatalogDestinationOptions,
+  envelopeTarget: string | undefined,
+  explicitTarget: string,
+): string | undefined {
+  if (
+    options.targetIdentity === undefined ||
+    options.targetIdentity.trim() === '' ||
+    envelopeTarget === undefined ||
+    explicitTarget === envelopeTarget
+  ) {
+    return undefined
+  }
+  return `Catalog ${options.scopeTag} refused: target connection "${explicitTarget}" does not match the connected session target "${envelopeTarget}". Nothing was sent to JD Edwards.`
+}
+
+function resolveCatalogDestination(
+  options: CatalogDestinationOptions,
+): CatalogDestinationResolution {
+  const envelopeEnvironment = catalogEnvelopeEnvironment(options)
+  const environmentFailure = catalogEnvironmentFailure(options, envelopeEnvironment)
+  if (environmentFailure !== undefined) {
+    return { ok: false, message: environmentFailure }
+  }
+  const envelopeTarget =
+    options.currentEnvelope?.targetIdentity ?? options.expectedEnvelope?.targetIdentity
+  const explicitTarget =
+    options.targetIdentity === undefined
+      ? DEFAULT_TARGET_IDENTITY
+      : resolveTargetIdentity({ targetIdentity: options.targetIdentity })
+  const targetFailure = catalogTargetFailure(options, envelopeTarget, explicitTarget)
+  if (targetFailure !== undefined) {
+    return { ok: false, message: targetFailure }
   }
   return {
-    store: cached.store,
-    allowBestEffort: cached.env.mutationDurability === 'accept-best-effort',
-    clock: cached.env.now,
+    ok: true,
+    destination: {
+      environment:
+        normalizeCatalogEnvironment(options.environment) ||
+        normalizeCatalogEnvironment(envelopeEnvironment),
+      targetIdentity: envelopeTarget ?? explicitTarget,
+    },
   }
 }
 
@@ -455,6 +587,57 @@ function verifyCatalogEnvelopeOrFail(
     noun: `catalog ${scopeTag}`,
   })
   return check.ok ? undefined : { status: 'failure', message: check.message }
+}
+
+function errorDetail(caught: unknown): string {
+  return caught instanceof Error ? caught.message : String(caught)
+}
+
+async function verifyReviewedLiveOrFail(options: {
+  readonly client: OrchestrationClient
+  readonly stackId: string
+  readonly scopeTag: 'publish' | 'rollback'
+  readonly config: StackCatalogConfig
+  readonly reviewedLiveText?: string | null | undefined
+}): Promise<PublishStackResult | undefined> {
+  if (options.reviewedLiveText === undefined) {
+    return undefined
+  }
+  let liveText: string | null
+  try {
+    liveText = await readCatalogText(options.client, options.stackId, options.config)
+  } catch (caught: unknown) {
+    return {
+      status: 'failure',
+      message: `Could not read the live revision for "${options.stackId}" before catalog ${options.scopeTag}: ${errorDetail(caught)}. Nothing was sent to JD Edwards.`,
+    }
+  }
+  if (liveText !== options.reviewedLiveText) {
+    return {
+      status: 'failure',
+      message: `Refused catalog ${options.scopeTag} for "${options.stackId}": the live revision changed since review. Reload the live Stack and review it again before retrying. Nothing was sent to JD Edwards.`,
+    }
+  }
+  return undefined
+}
+
+async function verifyCatalogReadback(options: {
+  readonly client: OrchestrationClient
+  readonly readbackKey: string
+  readonly expectedText: string
+  readonly scopeTag: 'publish' | 'rollback'
+  readonly config: StackCatalogConfig
+}): Promise<string | undefined> {
+  let actualText: string | null
+  try {
+    actualText = await readCatalogText(options.client, options.readbackKey, options.config)
+  } catch (caught: unknown) {
+    return `EnterpriseOne acknowledged the catalog ${options.scopeTag}, but reading the stack back failed: ${errorDetail(caught)}. Verify in JD Edwards before retrying.`
+  }
+  if (actualText === options.expectedText) {
+    return undefined
+  }
+  return `EnterpriseOne acknowledged the catalog ${options.scopeTag}, but the stack read back did not match the bytes written. Verify in JD Edwards before retrying.`
 }
 
 function mapCatalogEffectResult(
@@ -480,39 +663,129 @@ function mapCatalogEffectResult(
   }
 }
 
-async function runDurableCatalogOrchestration(options: {
+type CatalogReadback = { readonly failure: PublishStackResult } | { readonly expectedText: string }
+
+interface CatalogOrchestrationOptions {
   readonly client: OrchestrationClient
+  readonly config: StackCatalogConfig
   readonly stackId: string
   readonly scopeTag: 'publish' | 'rollback'
-  readonly version: string
   readonly orchestration: string
   readonly payload: ReturnType<typeof toInputs>
+  readonly readbackKey: string
+  readonly expectedReadbackText?: string | undefined
+  readonly prepareReadback?: (() => Promise<CatalogReadback>) | undefined
+  readonly environment?: string | undefined
   readonly env?: StackRuntimeEnv | undefined
   readonly journalStore?: JournalStore | undefined
   readonly admit?: (() => boolean) | undefined
   readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
   readonly currentEnvelope?: SessionExecutionEnvelope | undefined
-}): Promise<PublishStackResult> {
+  readonly reviewedLiveText?: string | null | undefined
+}
+
+type PreparedCatalogRun =
+  | {
+      readonly ok: true
+      readonly journal: Extract<CatalogJournalResolution, { readonly ok: true }>
+      readonly destination: CatalogDestination
+      readonly expectedReadbackText: string
+    }
+  | { readonly ok: false; readonly result: PublishStackResult }
+
+async function resolveExpectedReadbackText(
+  options: CatalogOrchestrationOptions,
+): Promise<string | PublishStackResult | undefined> {
+  if (options.expectedReadbackText !== undefined) {
+    return options.expectedReadbackText
+  }
+  if (options.prepareReadback === undefined) {
+    return undefined
+  }
+  const prepared = await options.prepareReadback()
+  return 'failure' in prepared ? prepared.failure : prepared.expectedText
+}
+
+async function prepareCatalogRun(
+  options: CatalogOrchestrationOptions,
+): Promise<PreparedCatalogRun> {
+  const journal = resolveCatalogJournal(options.env, options.journalStore)
+  if (!journal.ok) {
+    return { ok: false, result: { status: 'failure', message: journal.message } }
+  }
   const envelopeFailure = verifyCatalogEnvelopeOrFail(
     options.scopeTag,
     options.expectedEnvelope,
     options.currentEnvelope,
   )
   if (envelopeFailure !== undefined) {
-    return envelopeFailure
+    return { ok: false, result: envelopeFailure }
   }
-  const { store, allowBestEffort, clock } = resolveCatalogJournal(
-    options.client,
-    options.env,
-    options.journalStore,
-  )
+  const destination = resolveCatalogDestination({
+    environment: options.environment,
+    targetIdentity: options.env?.targetIdentity,
+    expectedEnvelope: options.expectedEnvelope,
+    currentEnvelope: options.currentEnvelope,
+    scopeTag: options.scopeTag,
+  })
+  if (!destination.ok) {
+    return { ok: false, result: { status: 'failure', message: destination.message } }
+  }
+  const reviewFailure = await verifyReviewedLiveOrFail({
+    client: options.client,
+    stackId: options.stackId,
+    scopeTag: options.scopeTag,
+    config: options.config,
+    reviewedLiveText: options.reviewedLiveText,
+  })
+  if (reviewFailure !== undefined) {
+    return { ok: false, result: reviewFailure }
+  }
+  const expectedReadbackText = await resolveExpectedReadbackText(options)
+  if (typeof expectedReadbackText !== 'string') {
+    return {
+      ok: false,
+      result: expectedReadbackText ?? {
+        status: 'failure',
+        message: 'Catalog change requires expected read-back bytes before dispatch.',
+      },
+    }
+  }
+  return {
+    ok: true,
+    journal,
+    destination: destination.destination,
+    expectedReadbackText,
+  }
+}
+
+function mapCatalogThrownFailure(caught: unknown): PublishStackResult | undefined {
+  if (caught instanceof AttemptConflictError) {
+    return {
+      status: 'failure',
+      message: `Another catalog change for this Stack and environment is unresolved or in progress (${caught.message}). Check JD Edwards for uncertain work before retrying.`,
+    }
+  }
+  if (caught instanceof CheckpointWriteError || caught instanceof DurabilityPolicyError) {
+    return { status: 'failure', message: caught.message }
+  }
+  return undefined
+}
+
+async function runDurableCatalogOrchestration(
+  options: CatalogOrchestrationOptions,
+): Promise<PublishStackResult> {
+  const prepared = await prepareCatalogRun(options)
+  if (!prepared.ok) {
+    return prepared.result
+  }
   const intent = compileOrchestrationWriteIntent(options.orchestration, options.payload)
   const scopeKey = effectScopeKey(
     'mutation-checkpoint',
     { stackId: options.stackId },
     'catalog',
-    options.scopeTag,
-    options.version,
+    prepared.destination.environment,
+    prepared.destination.targetIdentity,
   )
   const executionEnvelope = options.currentEnvelope ?? options.expectedEnvelope
   try {
@@ -523,7 +796,7 @@ async function runDurableCatalogOrchestration(options: {
       },
       PublishStackResult
     >({
-      store,
+      store: prepared.journal.store,
       scopeKey,
       attemptId: createUniqueToken(`cat-${options.scopeTag}`),
       payload: {
@@ -531,9 +804,9 @@ async function runDurableCatalogOrchestration(options: {
         ...(executionEnvelope !== undefined ? { executionEnvelope } : {}),
       },
       admit: options.admit,
-      allowBestEffortMutations: allowBestEffort,
+      allowBestEffortMutations: prepared.journal.allowBestEffort,
       terminal: 'release',
-      clock,
+      clock: prepared.journal.clock,
       createId: () => createUniqueToken('cat-rev'),
       isRejectedError: isThrownNotSentRejection,
       dispatch: async (attempt) => {
@@ -550,33 +823,142 @@ async function runDurableCatalogOrchestration(options: {
           }
         }
         const outcome = classifyJdeMutationOutcome(executed.reply)
-        if (outcome.status === 'success') {
-          return {
-            outcome: 'confirmed',
-            output: { status: 'success', message: outcome.message },
-            message: outcome.message,
-          }
-        }
         if (outcome.status === 'failure') {
           return { outcome: 'rejected', dispatch: 'sent', message: outcome.message }
         }
-        return { outcome: 'uncertain', message: outcome.message }
+        if (outcome.status !== 'success') {
+          return { outcome: 'uncertain', message: outcome.message }
+        }
+        const readbackFailure = await verifyCatalogReadback({
+          client: options.client,
+          readbackKey: options.readbackKey,
+          expectedText: prepared.expectedReadbackText,
+          scopeTag: options.scopeTag,
+          config: options.config,
+        })
+        if (readbackFailure !== undefined) {
+          return { outcome: 'uncertain', message: readbackFailure }
+        }
+        return {
+          outcome: 'confirmed',
+          output: { status: 'success', message: outcome.message },
+          message: outcome.message,
+        }
       },
     })
     return mapCatalogEffectResult(effect)
   } catch (caught: unknown) {
-    if (
-      caught instanceof AttemptConflictError ||
-      caught instanceof CheckpointWriteError ||
-      caught instanceof DurabilityPolicyError
-    ) {
-      return { status: 'failure', message: caught.message }
+    const mapped = mapCatalogThrownFailure(caught)
+    if (mapped !== undefined) {
+      return mapped
     }
     throw caught
   }
 }
 
-/** Publishes a safety-checked (and optionally signed) StackSpec to EnterpriseOne Mode A catalog durably. */
+function resolvePublishPayload(
+  spec: StackSpec,
+  options: PublishStackOptions,
+  version: string,
+  environment: string,
+):
+  | { readonly ok: true; readonly serialized: string }
+  | { readonly ok: false; readonly message: string } {
+  const signing = options.signing
+  if (signing === undefined) {
+    if (stackSignatureRequired(environment)) {
+      return {
+        ok: false,
+        message: `Publishing to ${environment} requires an Ed25519 signing private key and key ID. Nothing was sent to JD Edwards.`,
+      }
+    }
+    return { ok: true, serialized: JSON.stringify(spec) }
+  }
+  if (signing.privateKeyHex.trim() === '' || signing.keyId.trim() === '') {
+    return {
+      ok: false,
+      message:
+        'Ed25519 signing requires both a 64-character hex private key and a key ID. Nothing was sent to JD Edwards.',
+    }
+  }
+  try {
+    return {
+      ok: true,
+      serialized: JSON.stringify(
+        signStackSpecEd25519(spec, {
+          ...signing,
+          version,
+          releaseNotes: options.notes,
+          environment,
+        }),
+      ),
+    }
+  } catch (caught: unknown) {
+    return {
+      ok: false,
+      message: `Ed25519 signing failed: ${errorDetail(caught)} Nothing was sent to JD Edwards.`,
+    }
+  }
+}
+
+interface PreparedPublishRequest {
+  readonly version: string
+  readonly environment: string
+  readonly serialized: string
+}
+
+function preparePublishRequest(
+  spec: StackSpec,
+  options: PublishStackOptions,
+):
+  | { readonly ok: true; readonly request: PreparedPublishRequest }
+  | {
+      readonly ok: false
+      readonly result: PublishStackResult
+    } {
+  const envelopeFailure = verifyCatalogEnvelopeOrFail(
+    'publish',
+    options.expectedEnvelope,
+    options.currentEnvelope,
+  )
+  if (envelopeFailure !== undefined) {
+    return { ok: false, result: envelopeFailure }
+  }
+  const destination = resolveCatalogDestination({
+    environment: options.environment,
+    targetIdentity: options.env?.targetIdentity,
+    expectedEnvelope: options.expectedEnvelope,
+    currentEnvelope: options.currentEnvelope,
+    scopeTag: 'publish',
+  })
+  if (!destination.ok) {
+    return { ok: false, result: { status: 'failure', message: destination.message } }
+  }
+  const version = options.version?.trim() ?? ''
+  if (version === '') {
+    return {
+      ok: false,
+      result: {
+        status: 'failure',
+        message: 'Enter a release version before publishing. Nothing was sent to JD Edwards.',
+      },
+    }
+  }
+  const payload = resolvePublishPayload(spec, options, version, destination.destination.environment)
+  if (!payload.ok) {
+    return { ok: false, result: { status: 'failure', message: payload.message } }
+  }
+  return {
+    ok: true,
+    request: {
+      version,
+      environment: destination.destination.environment,
+      serialized: payload.serialized,
+    },
+  }
+}
+
+/** Publishes a safety-checked (and signed) StackSpec to EnterpriseOne Mode A catalog durably. */
 export async function publishJdeStackSpec(
   client: OrchestrationClient,
   spec: StackSpec,
@@ -590,31 +972,30 @@ export async function publishJdeStackSpec(
       `Fix preflight errors before publishing: ${first?.message ?? 'invalid StackSpec.'}`,
     )
   }
-  const version = options.version?.trim() || '1.0.0'
-  const payloadObj = options.signing
-    ? signStackSpecEd25519(spec, {
-        ...options.signing,
-        version,
-        releaseNotes: options.notes,
-        environment: options.environment,
-      })
-    : spec
-  const serialized = JSON.stringify(payloadObj)
+  const prepared = preparePublishRequest(spec, options)
+  if (!prepared.ok) {
+    return prepared.result
+  }
+  const { version, serialized } = prepared.request
   if (serialized.length > SPEC_TEXT_CHARS_MAX) {
     throw new Error('Stack definition exceeds the EnterpriseOne Media Object size limit.')
   }
   return runDurableCatalogOrchestration({
     client,
+    config,
     stackId: spec.meta.id,
     scopeTag: 'publish',
-    version,
     orchestration: resolvePublishOrch(options, config),
-    payload: buildPublishInputs(spec, options, serialized),
+    payload: buildPublishInputs(spec, options, version, serialized),
+    readbackKey: `${spec.meta.id}_v${version}`,
+    expectedReadbackText: serialized,
+    environment: prepared.request.environment,
     env: options.env,
     journalStore: options.journalStore,
     admit: options.admit,
     expectedEnvelope: options.expectedEnvelope,
     currentEnvelope: options.currentEnvelope,
+    reviewedLiveText: options.reviewedLiveText,
   })
 }
 
@@ -633,19 +1014,45 @@ export async function rollbackJdeStackVersion(
     options.orchestrationName?.trim() || config.rollbackOrchestration || 'E1STACKS_ORCH_ROLLBACK'
   return runDurableCatalogOrchestration({
     client,
+    config,
     stackId,
     scopeTag: 'rollback',
-    version: targetVersion,
     orchestration: orch,
     payload: toInputs({
       STACK_ID: stackId,
       TARGET_VERSION: targetVersion,
       REASON: options.reason?.trim() ?? '',
     }),
+    readbackKey: stackId,
+    prepareReadback: async () => {
+      const targetKey = `${stackId}_v${targetVersion}`
+      let targetText: string | null
+      try {
+        targetText = await readCatalogText(client, targetKey, config)
+      } catch (caught: unknown) {
+        return {
+          failure: {
+            status: 'failure',
+            message: `Could not read the archived revision "${targetKey}" before rollback: ${errorDetail(caught)}. Nothing was sent to JD Edwards.`,
+          },
+        }
+      }
+      if (targetText === null) {
+        return {
+          failure: {
+            status: 'failure',
+            message: `Rollback target version "${targetVersion}" was not found in the target catalog archive. Nothing was sent to JD Edwards.`,
+          },
+        }
+      }
+      return { expectedText: targetText }
+    },
+    environment: options.environment,
     env: options.env,
     journalStore: options.journalStore,
     admit: options.admit,
     expectedEnvelope: options.expectedEnvelope,
     currentEnvelope: options.currentEnvelope,
+    reviewedLiveText: options.reviewedLiveText,
   })
 }

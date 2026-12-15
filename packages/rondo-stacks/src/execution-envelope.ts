@@ -115,11 +115,13 @@ function resolveSpecVersion(spec: StackSpec): string {
 export function buildSessionExecutionEnvelope(options: {
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
+  readonly environment?: string | undefined
   readonly branchPlant?: string | undefined
   readonly targetIdentity?: string | undefined
 }): SessionExecutionEnvelope {
   const scope = resolveStackScope({
     enterpriseOne: options.enterpriseOne,
+    environment: options.environment,
     branchPlant: options.branchPlant,
     stackId: options.spec.meta.id,
   })

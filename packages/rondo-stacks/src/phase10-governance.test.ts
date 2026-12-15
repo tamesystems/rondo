@@ -1,3 +1,4 @@
+import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -26,6 +27,38 @@ const SAMPLE_SPEC = SAMPLE_STACKS[0]!
 
 function fakeDiscovered(name: string) {
   return { name, description: '', inputFormat: 'inputs' as const, inputs: [], outputs: [] }
+}
+
+function payloadByName(payload: unknown): Record<string, string> {
+  const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+  return Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
+}
+
+function handlePhase10CatalogCall(
+  call: { readonly orchestration: string; readonly payload: unknown },
+  media: Map<string, string>,
+  setPublishedVersion: (version: string) => void,
+): unknown {
+  const byName = payloadByName(call.payload)
+  if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration) {
+    const json = byName.SPEC_JSON ?? ''
+    media.set(`${byName.STACK_ID}_v${byName.VERSION}`, json)
+    media.set(byName.STACK_ID ?? '', json)
+    setPublishedVersion(byName.VERSION ?? '')
+    return { jde__status: 'SUCCESS' }
+  }
+  if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration) {
+    return { text: media.get(byName.NAME ?? '') ?? '' }
+  }
+  if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration) {
+    const stackId = byName.STACK_ID ?? ''
+    const target = media.get(`${stackId}_v${byName.TARGET_VERSION ?? ''}`)
+    if (target !== undefined) {
+      media.set(stackId, target)
+    }
+    return { jde__status: 'SUCCESS', rolledBackTo: byName.TARGET_VERSION }
+  }
+  return {}
 }
 
 describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & JDE health check', () => {
@@ -73,25 +106,20 @@ describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & 
   })
 
   it('publishes signed versioned StackSpecs, verifies on load, and supports rollback', async () => {
-    let storedSpecJson = ''
+    const media = new Map<string, string>()
     let publishedVersion = ''
-    const fake = createFakeOrchestrationClient((call) => {
-      const inputs = (call.payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
-      const byName = Object.fromEntries(inputs.map((i) => [i.name, i.value]))
-      if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration) {
-        storedSpecJson = byName.SPEC_JSON ?? ''
-        publishedVersion = byName.VERSION ?? ''
-        return { jde__status: 'SUCCESS' }
-      }
-      if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration) {
-        return { text: storedSpecJson }
-      }
-      if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration) {
-        return { jde__status: 'SUCCESS', rolledBackTo: byName.TARGET_VERSION }
-      }
-      return {}
-    })
+    const previousSpec = {
+      ...SAMPLE_SPEC,
+      meta: { ...SAMPLE_SPEC.meta, title: 'Previous Release' },
+    }
+    media.set(`${SAMPLE_SPEC.meta.id}_v2.0.0`, JSON.stringify(previousSpec))
+    const fake = createFakeOrchestrationClient((call) =>
+      handlePhase10CatalogCall(call, media, (version) => {
+        publishedVersion = version
+      }),
+    )
 
+    const journalStore = createMemoryJournalStore({ durability: 'strict' })
     const keys = generateEd25519SigningKeyPair()
     const wrongKeys = generateEd25519SigningKeyPair()
     const pub = await publishJdeStackSpec(fake.client, SAMPLE_SPEC, {
@@ -101,6 +129,8 @@ describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & 
       environment: 'JPD920',
       notes: 'Verified in PY',
       signing: { privateKeyHex: keys.privateKeyHex, keyId: 'key-2026' },
+      journalStore,
+      reviewedLiveText: null,
     })
     expect(pub.status).toBe('success')
     expect(publishedVersion).toBe('2.1.0')
@@ -128,7 +158,10 @@ describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & 
     const rb = await rollbackJdeStackVersion(fake.client, {
       stackId: SAMPLE_SPEC.meta.id,
       targetVersion: '2.0.0',
+      environment: 'JPD920',
       reason: 'Revert layout change',
+      journalStore,
+      reviewedLiveText: media.get(SAMPLE_SPEC.meta.id) ?? null,
     })
     expect(rb.status).toBe('success')
   })

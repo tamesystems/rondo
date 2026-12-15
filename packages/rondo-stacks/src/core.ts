@@ -452,10 +452,12 @@ export {
 export {
   DEFAULT_STACK_CATALOG_CONFIG,
   loadJdeStackCatalog,
+  loadJdeStackRevision,
   loadJdeStackSpec,
   publishJdeStackSpec,
   rollbackJdeStackVersion,
   type CatalogStackEntry,
+  type LoadedJdeStackRevision,
   type LoadedStackCatalog,
   type PublishStackOptions,
   type PublishStackResult,

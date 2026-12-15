@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
@@ -9,6 +9,7 @@ import { verifySignedStackEnvelope, type StackSpec } from '@tamesystems/rondo-st
 import { ExportHandoffModal } from './ExportHandoffModal.tsx'
 import { PromotionWizardModal } from './PromotionWizardModal.tsx'
 import { saveSigningPublicKey } from './signing-pins.ts'
+import { installFakeIndexedDb } from './testing.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
@@ -47,10 +48,18 @@ function publishedSpecJson(calls: readonly { orchestration: string; payload: unk
 
 describe('PromotionWizardModal Ed25519 key handling', () => {
   const containers: HTMLElement[] = []
+  let restoreIndexedDb: (() => void) | undefined
+  beforeEach(() => {
+    restoreIndexedDb = installFakeIndexedDb()
+    localStorage.clear()
+  })
 
   afterEach(() => {
+    restoreIndexedDb?.()
+    restoreIndexedDb = undefined
     vi.restoreAllMocks()
     localStorage.clear()
+    document.body.innerHTML = ''
     for (const el of containers.splice(0)) {
       el.remove()
     }
@@ -61,7 +70,18 @@ describe('PromotionWizardModal Ed25519 key handling', () => {
     document.body.appendChild(container)
     containers.push(container)
 
-    const { client, calls } = createFakeOrchestrationClient(() => ({ jde__status: 'SUCCESS' }))
+    let storedSpecJson = ''
+    const { client, calls } = createFakeOrchestrationClient((call) => {
+      const inputs = (call.payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+      const byName = Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
+      if (call.orchestration === 'E1STACKS_ORCH_GETSPEC') {
+        return { text: storedSpecJson }
+      }
+      if (call.orchestration === 'E1STACKS_ORCH_PUBLISH') {
+        storedSpecJson = byName.SPEC_JSON ?? ''
+      }
+      return { jde__status: 'SUCCESS' }
+    })
     const e1: EnterpriseOne = {
       user: { userId: 'CNC_ADMIN', environment: 'JPD920' },
       client,
@@ -103,6 +123,10 @@ describe('PromotionWizardModal Ed25519 key handling', () => {
     setInput(container, '#promo-ais-url', 'https://ais-pd.example.com')
     root.flush()
     expect(setItemSpy).toHaveBeenCalled()
+    // No direct target session is connected here, so clear the separate target URL before
+    // publishing through the current JPD920 session.
+    setInput(container, '#promo-ais-url', '')
+    root.flush()
 
     clickButton(container, 'Evaluate Plan')
     await vi.waitFor(() => {

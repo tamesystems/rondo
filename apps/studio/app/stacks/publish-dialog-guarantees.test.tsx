@@ -1,0 +1,399 @@
+// @vitest-environment happy-dom
+import { createRoot } from 'remix/component'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+
+import type { EnterpriseOne } from '@tamesystems/rondo-host'
+import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
+import {
+  DEFAULT_STACK_CATALOG_CONFIG,
+  generateEd25519SigningKeyPair,
+  verifySignedStackEnvelope,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
+
+import { PromotionWizardModal } from './PromotionWizardModal.tsx'
+import { PublishPlayerModal } from './PublishPlayerModal.tsx'
+import { installFakeIndexedDb } from './testing.ts'
+
+// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
+// oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
+const insertRule = CSSStyleSheet.prototype.insertRule
+CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
+  try {
+    return insertRule.call(this, rule, index)
+  } catch {
+    return 0
+  }
+}
+
+let restoreIndexedDb: (() => void) | undefined
+beforeEach(() => {
+  restoreIndexedDb = installFakeIndexedDb()
+  localStorage.clear()
+})
+afterEach(() => {
+  restoreIndexedDb?.()
+  restoreIndexedDb = undefined
+  vi.restoreAllMocks()
+  localStorage.clear()
+  document.body.innerHTML = ''
+})
+
+const SPEC: StackSpec = {
+  version: 1,
+  meta: { id: 'dialog-stack', title: 'Dialog Stack' },
+  initialCard: 'main',
+  initialState: {},
+  orchestrations: {},
+  cards: [{ id: 'main', title: 'Main', blocks: [] }],
+}
+
+function readInputs(call: { readonly payload?: unknown }): Record<string, string> {
+  const payload = call.payload as
+    | { readonly inputs?: readonly { readonly name: string; readonly value: string }[] }
+    | undefined
+  const inputs = payload?.inputs ?? []
+  return Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
+}
+
+function createBackend() {
+  const media = new Map<string, string>()
+  const { client, calls } = createFakeOrchestrationClient((call) => {
+    const inputs = readInputs(call)
+    if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration) {
+      const stackId = inputs['STACK_ID'] ?? ''
+      const version = inputs['VERSION'] ?? ''
+      const json = inputs['SPEC_JSON'] ?? ''
+      media.set(`${stackId}_v${version}`, json)
+      media.set(stackId, json)
+      return { jde__status: 'SUCCESS' }
+    }
+    if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration) {
+      return { text: media.get(inputs['NAME'] ?? '') ?? '' }
+    }
+    if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration) {
+      const stackId = inputs['STACK_ID'] ?? ''
+      const target = media.get(`${stackId}_v${inputs['TARGET_VERSION'] ?? ''}`)
+      if (target !== undefined) {
+        media.set(stackId, target)
+      }
+      return { jde__status: 'SUCCESS' }
+    }
+    return {}
+  })
+  return { media, client, calls }
+}
+
+function clickButton(container: HTMLElement, textIncludes: string): void {
+  const button = [...container.querySelectorAll('button')].find((el) =>
+    el.textContent?.includes(textIncludes),
+  )
+  if (!button) {
+    throw new Error(`Button containing "${textIncludes}" not found`)
+  }
+  button.click()
+}
+
+function setInput(container: HTMLElement, selector: string, value: string): void {
+  const el = container.querySelector(selector) as HTMLInputElement | HTMLSelectElement | null
+  if (!el) {
+    throw new Error(`Input ${selector} not found`)
+  }
+  el.value = value
+  el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+}
+
+async function settle(): Promise<void> {
+  await Promise.resolve()
+  await Promise.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+}
+
+describe('Studio publish dialog guarantees (R9-B)', () => {
+  it('Quick Publish refuses to name a selected environment that differs from the connected destination', async () => {
+    const backend = createBackend()
+    const e1: EnterpriseOne = {
+      user: { userId: 'CNC_ADMIN', environment: 'JPY920' },
+      client: backend.client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PublishPlayerModal spec={SPEC} enterpriseOne={e1} onClose={() => undefined} />)
+    root.flush()
+    await settle()
+    root.flush()
+
+    setInput(container, '#publish-env', 'JDV920')
+    root.flush()
+    clickButton(container, 'Promote to JDV920')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toMatch(/does not match|connected.*JPY920|mismatch/i)
+    })
+    expect(
+      backend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toBe(false)
+    root.dispose()
+  })
+
+  it('Quick Publish requires signing for production and sends the operator release version', async () => {
+    const backend = createBackend()
+    const e1: EnterpriseOne = {
+      user: { userId: 'CNC_ADMIN', environment: 'JPD920' },
+      client: backend.client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PublishPlayerModal spec={SPEC} enterpriseOne={e1} onClose={() => undefined} />)
+    root.flush()
+    await settle()
+    root.flush()
+
+    setInput(container, '#publish-env', 'JPD920')
+    root.flush()
+    setInput(container, '#publish-notes', 'Verified in JD Edwards test orders')
+    root.flush()
+    ;(container.querySelector('#publish-cnc-signoff') as HTMLButtonElement).click()
+    root.flush()
+
+    // Without signing fields the publish is refused and nothing is sent.
+    clickButton(container, 'Promote to JPD920')
+    await settle()
+    root.flush()
+    expect(container.textContent).toMatch(/Ed25519|signing key/i)
+    expect(
+      backend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toBe(false)
+
+    setInput(container, '#publish-version', '2.3.0')
+    setInput(container, '#publish-signing-key-id', 'quick-key')
+    const keys = generateEd25519SigningKeyPair()
+    setInput(container, '#publish-signing-private-key', keys.privateKeyHex)
+    root.flush()
+
+    clickButton(container, 'Promote to JPD920')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Promoted "Dialog Stack" to JPD920')
+    })
+    const publishCall = backend.calls.find(
+      (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+    )
+    const inputs = readInputs(publishCall ?? {})
+    expect(inputs['VERSION']).toBe('2.3.0')
+    const verified = await verifySignedStackEnvelope(JSON.parse(inputs['SPEC_JSON'] ?? ''), {
+      publicKeys: { 'quick-key': keys.publicKeyHex },
+      environment: 'JPD920',
+      requireSignature: true,
+    })
+    expect(verified.ok).toBe(true)
+    expect(backend.media.get(`${SPEC.meta.id}_v2.3.0`)).toBe(inputs['SPEC_JSON'])
+    root.dispose()
+  })
+
+  it('Promotion Wizard refuses to publish or roll back through the current session when that session is not the target', async () => {
+    const sourceBackend = createBackend()
+    const sourceE1: EnterpriseOne = {
+      user: { userId: 'DEV_BA', environment: 'JDV920' },
+      client: sourceBackend.client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(
+      <PromotionWizardModal enterpriseOne={sourceE1} spec={SPEC} onClose={() => undefined} />,
+    )
+    root.flush()
+
+    clickButton(container, 'Evaluate Plan')
+    await settle()
+    root.flush()
+    expect(container.textContent).toMatch(
+      /connect.*JPY920|target.*required|does not match|current session/i,
+    )
+    expect(
+      sourceBackend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toBe(false)
+
+    // Rollback path refuses the same mismatched fallback session.
+    clickButton(container, 'Signing key & rollback options')
+    root.flush()
+    clickButton(container, 'Rollback PY')
+    root.flush()
+    clickButton(container, 'Confirm Rollback')
+    await settle()
+    root.flush()
+    expect(
+      sourceBackend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration,
+      ),
+    ).toBe(false)
+    expect(container.textContent).toMatch(
+      /connect.*JPY920|target.*required|does not match|current session/i,
+    )
+    root.dispose()
+  })
+
+  it('Quick Publish refuses a publish when the live revision changed after review', async () => {
+    const backend = createBackend()
+    backend.media.set(SPEC.meta.id, JSON.stringify(SPEC))
+    const e1: EnterpriseOne = {
+      user: { userId: 'DEV_BA', environment: 'JDV920' },
+      client: backend.client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PublishPlayerModal spec={SPEC} enterpriseOne={e1} onClose={() => undefined} />)
+    root.flush()
+    await settle()
+    root.flush()
+    setInput(container, '#publish-version', '1.1.0')
+    root.flush()
+
+    backend.media.set(
+      SPEC.meta.id,
+      JSON.stringify({ ...SPEC, meta: { ...SPEC.meta, title: 'Changed Externally' } }),
+    )
+    clickButton(container, 'Promote to JDV920')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toMatch(/changed since review|live revision/i)
+    })
+    expect(
+      backend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toBe(false)
+    root.dispose()
+  })
+
+  it('blocks uncertain publish work across a reopened dialog with a new client using durable storage', async () => {
+    const reloadSpec: StackSpec = {
+      ...SPEC,
+      meta: { id: 'reload-stack', title: 'Reload Stack' },
+    }
+    const media = new Map<string, string>()
+    const calls: Array<{ orchestration: string; payload: unknown }> = []
+    let publishAttempts = 0
+    const handler = (call: { orchestration: string; payload: unknown }) => {
+      calls.push(call)
+      const inputs = (call.payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+      const byName = Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
+      if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration) {
+        publishAttempts += 1
+        if (publishAttempts === 1) {
+          throw new Error('Connection lost while publishing.')
+        }
+        const json = byName.SPEC_JSON ?? ''
+        media.set(`${byName.STACK_ID}_v${byName.VERSION}`, json)
+        media.set(byName.STACK_ID ?? '', json)
+        return { jde__status: 'SUCCESS' }
+      }
+      if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration) {
+        return { text: media.get(byName.NAME ?? '') ?? '' }
+      }
+      return { jde__status: 'SUCCESS' }
+    }
+    const client1 = createFakeOrchestrationClient(handler).client
+    const client2 = createFakeOrchestrationClient(handler).client
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+
+    const root1 = createRoot(container)
+    root1.render(
+      <PublishPlayerModal
+        spec={reloadSpec}
+        enterpriseOne={{ user: { userId: 'DEV_BA', environment: 'JDV920' }, client: client1 }}
+        onClose={() => undefined}
+      />,
+    )
+    root1.flush()
+    await settle()
+    root1.flush()
+    setInput(container, '#publish-version', '1.0.0')
+    root1.flush()
+    clickButton(container, 'Promote to JDV920')
+    await vi.waitFor(() => {
+      root1.flush()
+      expect(container.textContent).toContain('EnterpriseOne publish needs attention')
+    })
+    root1.dispose()
+    container.innerHTML = ''
+
+    const root2 = createRoot(container)
+    root2.render(
+      <PublishPlayerModal
+        spec={reloadSpec}
+        enterpriseOne={{ user: { userId: 'DEV_BA', environment: 'JDV920' }, client: client2 }}
+        onClose={() => undefined}
+      />,
+    )
+    root2.flush()
+    await settle()
+    root2.flush()
+    setInput(container, '#publish-version', '1.0.0')
+    root2.flush()
+    clickButton(container, 'Promote to JDV920')
+    await vi.waitFor(() => {
+      root2.flush()
+      expect(container.textContent).toMatch(/unresolved or in progress|uncertain work/i)
+    })
+    expect(publishAttempts).toBe(1)
+    expect(
+      calls.filter(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toHaveLength(1)
+    root2.dispose()
+  })
+
+  it('Promotion Wizard refuses a publish when the live revision changed after review', async () => {
+    const backend = createBackend()
+    backend.media.set(SPEC.meta.id, JSON.stringify(SPEC))
+    const e1: EnterpriseOne = {
+      user: { userId: 'PY_BA', environment: 'JPY920' },
+      client: backend.client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
+    root.flush()
+
+    clickButton(container, 'Evaluate Plan')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Ready to promote')
+    })
+
+    backend.media.set(
+      SPEC.meta.id,
+      JSON.stringify({ ...SPEC, meta: { ...SPEC.meta, title: 'Changed Externally' } }),
+    )
+    clickButton(container, 'Promote to PY')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toMatch(/changed since review|live revision/i)
+    })
+    expect(
+      backend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toBe(false)
+    expect(
+      backend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration,
+      ),
+    ).toBe(true)
+    root.dispose()
+  })
+})

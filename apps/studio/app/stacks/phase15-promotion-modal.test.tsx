@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import type { StackSpec } from '@tamesystems/rondo-stacks'
 
 import { PromotionWizardModal } from './PromotionWizardModal.tsx'
+import { installFakeIndexedDb } from './testing.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
@@ -30,8 +31,15 @@ function clickButton(container: HTMLElement, textIncludes: string): void {
 
 describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
   const containers: HTMLElement[] = []
+  let restoreIndexedDb: (() => void) | undefined
+  beforeEach(() => {
+    restoreIndexedDb = installFakeIndexedDb()
+  })
 
   afterEach(() => {
+    restoreIndexedDb?.()
+    restoreIndexedDb = undefined
+    document.body.innerHTML = ''
     for (const el of containers.splice(0)) {
       el.remove()
     }
@@ -42,9 +50,18 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     document.body.appendChild(container)
     containers.push(container)
 
-    const invoke = vi.fn(async (_orchestration: string, _payload: unknown) => ({
-      jde__status: 'SUCCESS',
-    }))
+    let storedSpecJson = ''
+    const invoke = vi.fn(async (orchestration: string, payload: unknown) => {
+      const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+      const byName = Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
+      if (orchestration === 'E1STACKS_ORCH_GETSPEC') {
+        return { text: storedSpecJson }
+      }
+      if (orchestration === 'E1STACKS_ORCH_PUBLISH') {
+        storedSpecJson = byName.SPEC_JSON ?? ''
+      }
+      return { jde__status: 'SUCCESS' }
+    })
     const e1: EnterpriseOne = {
       user: { userId: 'CNC_ADMIN', environment: 'JPD920' },
       client: { invoke },
@@ -97,7 +114,8 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
       expect(container.textContent).toContain('Promoted Warehouse Transfer v1.0.0')
     })
     expect(invoke).toHaveBeenCalled()
-    const publishedPayload = JSON.stringify(invoke.mock.calls[0]?.[1] ?? {})
+    const publishCall = invoke.mock.calls.find(([name]) => name === 'E1STACKS_ORCH_PUBLISH')
+    const publishedPayload = JSON.stringify(publishCall?.[1] ?? {})
     expect(publishedPayload).toContain('e1-signed-stack-v2')
     expect(publishedPayload).not.toContain(generatedPrivateKey)
     expect(container.querySelector('#promo-generated-private-key')).toBeNull()

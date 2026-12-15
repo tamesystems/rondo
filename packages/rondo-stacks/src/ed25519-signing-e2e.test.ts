@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -117,6 +118,8 @@ describe('Ed25519 Stack signing end to end (Studio producer -> PD player consume
       environment: plan.targetProfile.jdeEnvironment,
       notes: plan.releaseNotes,
       signing: { privateKeyHex: keys.privateKeyHex, keyId },
+      journalStore: createMemoryJournalStore({ durability: 'strict' }),
+      reviewedLiveText: null,
     })
     expect(published.status).toBe('success')
     expect(backend.mediaObjects.get(SPEC.meta.id)).toContain('e1-signed-stack-v2')

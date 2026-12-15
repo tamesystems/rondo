@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type {
   DiscoveredOrchestration,
@@ -19,6 +19,7 @@ import { DiscoverPanel } from './DiscoverPanel.tsx'
 import { PromotionWizardModal } from './PromotionWizardModal.tsx'
 import { AddOrchestrationModal } from './studio/AddOrchestrationModal.tsx'
 import { StudioInspector } from './studio/StudioInspector.tsx'
+import { installFakeIndexedDb } from './testing.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
@@ -109,8 +110,15 @@ const BASE_SPEC: StackSpec = {
 
 describe('Phase 16 — Studio Visual Authoring Parity', () => {
   const containers: HTMLElement[] = []
+  let restoreIndexedDb: (() => void) | undefined
+  beforeEach(() => {
+    restoreIndexedDb = installFakeIndexedDb()
+  })
 
   afterEach(() => {
+    restoreIndexedDb?.()
+    restoreIndexedDb = undefined
+    document.body.innerHTML = ''
     for (const el of containers.splice(0)) {
       el.remove()
     }
@@ -334,17 +342,25 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
   it('connects PromotionWizardModal to a separate target AIS server, fetches live previousSpec diff, and publishes to target', async () => {
     const container = mountHost()
     const sourceInvoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
-    const targetInvoke = vi.fn(async (orchName: string) => {
+    const deployedOld: StackSpec = {
+      version: 1,
+      meta: { id: 'wh-promo', title: 'Warehouse Transfer' },
+      initialCard: 'main',
+      initialState: {},
+      orchestrations: {},
+      cards: [{ id: 'main', title: 'Old Card', blocks: [] }],
+    }
+    const media = new Map<string, string>([['wh-promo', JSON.stringify(deployedOld)]])
+    const targetInvoke = vi.fn(async (orchName: string, payload: unknown) => {
+      const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+      const byName = Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
       if (orchName === 'E1STACKS_ORCH_GETSPEC') {
-        const deployedOld: StackSpec = {
-          version: 1,
-          meta: { id: 'wh-promo', title: 'Warehouse Transfer' },
-          initialCard: 'main',
-          initialState: {},
-          orchestrations: {},
-          cards: [{ id: 'main', title: 'Old Card', blocks: [] }],
-        }
-        return { text: JSON.stringify(deployedOld) }
+        return { text: media.get(byName.NAME ?? '') ?? '' }
+      }
+      if (orchName === 'E1STACKS_ORCH_PUBLISH') {
+        const json = byName.SPEC_JSON ?? ''
+        media.set(`${byName.STACK_ID}_v${byName.VERSION}`, json)
+        media.set(byName.STACK_ID ?? '', json)
       }
       return { jde__status: 'SUCCESS' }
     })

@@ -17,16 +17,19 @@ import {
   DEFAULT_ENVIRONMENT_PROFILES,
   generateEd25519SigningKeyPair,
   loadEnvironmentProfiles,
-  loadJdeStackSpec,
+  loadJdeStackRevision,
   publishJdeStackSpec,
   resolveHostTrustPolicy,
   resolveStackTargets,
+  resolveTargetIdentity,
   rollbackJdeStackVersion,
   saveEnvironmentProfiles,
   type EnvironmentProfile,
   type EnvironmentStage,
   type PromotionPlan,
   type RolloutRingName,
+  type PublishStackResult,
+  type SessionExecutionEnvelope,
   type StackDiffEntry,
   type StackSigningConfig,
   type StackSpec,
@@ -48,6 +51,7 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import { saveSigningPublicKey } from './signing-pins.ts'
+import { resolveStudioCatalogJournal } from './studio-catalog-journal.ts'
 
 export interface TargetAisConnectRequest {
   readonly aisBaseUrl: string
@@ -99,6 +103,9 @@ interface WizardState {
   targetConnection: TargetAisConnection | undefined
   previousSpec: StackSpec | undefined
   previousSpecNote: string | undefined
+  reviewedLiveText: string | null | undefined
+  reviewedEnvelope: SessionExecutionEnvelope | undefined
+  reviewedTargetStage: EnvironmentStage | undefined
   busy: boolean
   opGen: number
   plan: PromotionPlan | undefined
@@ -158,11 +165,117 @@ async function defaultConnectTargetAis(
   }
 }
 
-function resolveTargetEnterpriseOne(st: WizardState, fallback: EnterpriseOne): EnterpriseOne {
+interface ResolvedCatalogTarget {
+  readonly enterpriseOne: EnterpriseOne
+  readonly targetIdentity: string
+}
+
+type TargetDestinationResolution =
+  | { readonly ok: true; readonly target: ResolvedCatalogTarget }
+  | { readonly ok: false; readonly message: string }
+
+function normalizeTargetEnvironment(raw: string | undefined): string {
+  return (raw ?? '').trim().toUpperCase()
+}
+
+function resolveTargetDestination(
+  st: WizardState,
+  profile: EnvironmentProfile,
+  fallback: EnterpriseOne,
+): TargetDestinationResolution {
+  const wanted = normalizeTargetEnvironment(profile.jdeEnvironment)
   if (st.targetConnection !== undefined && st.targetConnection.stage === st.targetStage) {
-    return st.targetConnection.enterpriseOne
+    const conn = st.targetConnection
+    const connectedEnv = normalizeTargetEnvironment(conn.enterpriseOne.user.environment)
+    if (connectedEnv !== wanted) {
+      return {
+        ok: false,
+        message: `Connected target ${conn.aisBaseUrl} reports ${connectedEnv || 'unknown'}, which does not match selected ${wanted}. Nothing was sent to JD Edwards.`,
+      }
+    }
+    return {
+      ok: true,
+      target: { enterpriseOne: conn.enterpriseOne, targetIdentity: conn.aisBaseUrl },
+    }
   }
-  return fallback
+  if (profile.aisBaseUrl.trim() !== '') {
+    return {
+      ok: false,
+      message: `Connect to ${profile.label} (${profile.jdeEnvironment}) before continuing. The current session is not the selected target. Nothing was sent to JD Edwards.`,
+    }
+  }
+  const currentEnv = normalizeTargetEnvironment(fallback.user.environment)
+  if (currentEnv !== wanted) {
+    return {
+      ok: false,
+      message: `Selected target ${profile.label} (${profile.jdeEnvironment}) is not connected, and the current session is ${currentEnv || 'unknown'}. Connect a ${profile.jdeEnvironment} target AIS session or select ${currentEnv || 'the connected environment'}. Nothing was sent to JD Edwards.`,
+    }
+  }
+  return {
+    ok: true,
+    target: {
+      enterpriseOne: fallback,
+      targetIdentity: resolveTargetIdentity({ enterpriseOne: fallback }),
+    },
+  }
+}
+
+function buildReviewedEnvelope(
+  spec: StackSpec,
+  profile: EnvironmentProfile,
+  target: ResolvedCatalogTarget,
+): SessionExecutionEnvelope {
+  return buildSessionExecutionEnvelope({
+    spec,
+    enterpriseOne: target.enterpriseOne,
+    environment: profile.jdeEnvironment,
+    targetIdentity: target.targetIdentity,
+  })
+}
+
+function buildCurrentEnvelope(
+  spec: StackSpec,
+  target: ResolvedCatalogTarget,
+): SessionExecutionEnvelope {
+  return buildSessionExecutionEnvelope({
+    spec,
+    enterpriseOne: target.enterpriseOne,
+    targetIdentity: target.targetIdentity,
+  })
+}
+
+async function ensureReviewedLive(options: {
+  readonly st: WizardState
+  readonly spec: StackSpec
+  readonly profile: EnvironmentProfile
+  readonly target: ResolvedCatalogTarget
+}): Promise<string | undefined> {
+  const { st, spec, profile, target } = options
+  if (
+    st.reviewedTargetStage === st.targetStage &&
+    st.reviewedLiveText !== undefined &&
+    st.reviewedEnvelope !== undefined
+  ) {
+    return undefined
+  }
+  try {
+    const revision = await loadJdeStackRevision(
+      target.enterpriseOne.client,
+      spec.meta.id,
+      undefined,
+      { ...resolveHostTrustPolicy(profile.jdeEnvironment), requireSignature: false },
+    )
+    st.previousSpec = revision.spec
+    st.reviewedLiveText = revision.rawText
+    st.reviewedTargetStage = st.targetStage
+    st.reviewedEnvelope = buildReviewedEnvelope(spec, profile, target)
+    st.previousSpecNote = revision.present
+      ? `Comparing against live "${spec.meta.id}" currently deployed in ${profile.jdeEnvironment}.`
+      : `"${spec.meta.id}" is not yet deployed in ${profile.jdeEnvironment} (initial promotion).`
+    return undefined
+  } catch (caught: unknown) {
+    return `Could not read the live Stack before promoting: ${caught instanceof Error ? caught.message : String(caught)}`
+  }
 }
 
 async function disconnectTargetConnection(st: WizardState): Promise<void> {
@@ -170,6 +283,9 @@ async function disconnectTargetConnection(st: WizardState): Promise<void> {
   st.targetConnection = undefined
   st.previousSpec = undefined
   st.previousSpecNote = undefined
+  st.reviewedLiveText = undefined
+  st.reviewedEnvelope = undefined
+  st.reviewedTargetStage = undefined
   if (conn?.logout !== undefined) {
     await conn.logout().catch(() => undefined)
   }
@@ -219,23 +335,30 @@ async function runConnectAndFetchDiff(options: {
     const conn = factory ? await factory(req) : await defaultConnectTargetAis(st.targetStage, req)
     st.targetConnection = conn
     st.targetPassword = ''
-    try {
-      st.previousSpec = await loadJdeStackSpec(
-        conn.enterpriseOne.client,
-        spec.meta.id,
-        undefined,
-        resolveHostTrustPolicy(profile.jdeEnvironment),
-      )
-      st.previousSpecNote = `Comparing against live "${spec.meta.id}" currently deployed in ${profile.jdeEnvironment}.`
-    } catch {
-      st.previousSpec = undefined
-      st.previousSpecNote = `"${spec.meta.id}" is not yet deployed in ${profile.jdeEnvironment} (initial promotion).`
+    const destination = resolveTargetDestination(st, profile, fallbackE1)
+    if (destination.ok) {
+      const reviewError = await ensureReviewedLive({
+        st,
+        spec,
+        profile,
+        target: destination.target,
+      })
+      if (reviewError !== undefined) {
+        st.status = {
+          tone: 'danger',
+          headline: 'Could not read live Stack',
+          guidance: reviewError,
+        }
+        return
+      }
     }
     await runEvaluatePlan(st, spec, fallbackE1, render)
-    st.status = {
-      tone: 'info',
-      headline: `Connected to ${profile.label} (${profile.jdeEnvironment})`,
-      guidance: st.previousSpecNote,
+    if (st.status === undefined) {
+      st.status = {
+        tone: 'info',
+        headline: `Connected to ${profile.label} (${profile.jdeEnvironment})`,
+        guidance: st.previousSpecNote ?? '',
+      }
     }
   } catch (caught: unknown) {
     st.status = {
@@ -335,11 +458,37 @@ async function runEvaluatePlan(
   render: () => void,
 ): Promise<void> {
   const profile = activeProfileOf(st)
-  const activeE1 = resolveTargetEnterpriseOne(st, enterpriseOne)
+  const destination = resolveTargetDestination(st, profile, enterpriseOne)
+  if (!destination.ok) {
+    st.plan = undefined
+    st.status = {
+      tone: 'danger',
+      headline: 'Target destination not confirmed',
+      guidance: destination.message,
+    }
+    render()
+    return
+  }
+  const activeE1 = destination.target.enterpriseOne
   st.busy = true
   st.status = undefined
   render()
   try {
+    const reviewError = await ensureReviewedLive({
+      st,
+      spec,
+      profile,
+      target: destination.target,
+    })
+    if (reviewError !== undefined) {
+      st.plan = undefined
+      st.status = {
+        tone: 'danger',
+        headline: 'Could not read live Stack',
+        guidance: reviewError,
+      }
+      return
+    }
     st.plan = await buildPromotionPlan({
       spec,
       previousSpec: st.previousSpec,
@@ -402,6 +551,69 @@ function buildPublishSignOption(st: WizardState): {
   return signing !== undefined ? { signing } : {}
 }
 
+function errorMessageOf(caught: unknown): string {
+  return caught instanceof Error ? caught.message : String(caught)
+}
+
+function roleOrDefault(role: string | undefined): string {
+  const clean = role?.trim() ?? ''
+  return clean !== '' ? clean : '*ALL'
+}
+
+function optionalText(value: string): string | undefined {
+  const clean = value.trim()
+  return clean !== '' ? clean : undefined
+}
+
+function applyPromotionResult(
+  st: WizardState,
+  spec: StackSpec,
+  plan: PromotionPlan,
+  result: PublishStackResult,
+): void {
+  st.status =
+    result.status === 'success'
+      ? buildPromotionSuccessStatus(spec, st, plan)
+      : statusFromJdeWrite('Promotion', result)
+}
+
+type ResolvedStudioCatalogJournal = Extract<
+  ReturnType<typeof resolveStudioCatalogJournal>,
+  { readonly ok: true }
+>
+
+type CatalogOperationResolution =
+  | {
+      readonly ok: true
+      readonly target: ResolvedCatalogTarget
+      readonly journal: ResolvedStudioCatalogJournal
+    }
+  | { readonly ok: false; readonly headline: string; readonly message: string }
+
+function resolveCatalogOperation(
+  st: WizardState,
+  profile: EnvironmentProfile,
+  enterpriseOne: EnterpriseOne,
+): CatalogOperationResolution {
+  const destination = resolveTargetDestination(st, profile, enterpriseOne)
+  if (!destination.ok) {
+    return {
+      ok: false,
+      headline: 'Target destination not confirmed',
+      message: destination.message,
+    }
+  }
+  const journal = resolveStudioCatalogJournal()
+  if (!journal.ok) {
+    return {
+      ok: false,
+      headline: 'Durable storage unavailable',
+      message: journal.message,
+    }
+  }
+  return { ok: true, target: destination.target, journal }
+}
+
 async function runPromotePublish(
   st: WizardState,
   spec: StackSpec,
@@ -416,31 +628,39 @@ async function runPromotePublish(
   if (!plan?.ready) {
     return
   }
-  const activeE1 = resolveTargetEnterpriseOne(st, enterpriseOne)
+  const profile = activeProfileOf(st)
+  const operation = resolveCatalogOperation(st, profile, enterpriseOne)
+  if (!operation.ok) {
+    st.status = { tone: 'danger', headline: operation.headline, guidance: operation.message }
+    render()
+    return
+  }
+  const activeE1 = operation.target.enterpriseOne
   const opGen = ++st.opGen
-  const expectedEnvelope = buildSessionExecutionEnvelope({ spec, enterpriseOne: activeE1 })
+  const expectedEnvelope =
+    st.reviewedEnvelope ?? buildReviewedEnvelope(spec, profile, operation.target)
+  const currentEnvelope = buildCurrentEnvelope(spec, operation.target)
   st.busy = true
   render()
   try {
     const publishResult = await publishJdeStackSpec(activeE1.client, spec, {
       category: 'Operations',
-      role: activeE1.user.role || '*ALL',
+      role: roleOrDefault(activeE1.user.role),
       environment: plan.targetProfile.jdeEnvironment,
       status: 'published',
       version: plan.version,
-      notes: plan.releaseNotes || undefined,
+      notes: optionalText(plan.releaseNotes),
+      reviewedLiveText: st.reviewedLiveText,
       expectedEnvelope,
-      currentEnvelope: expectedEnvelope,
+      currentEnvelope,
+      journalStore: operation.journal.store,
       admit: () => st.opGen === opGen,
       ...buildPublishSignOption(st),
     })
     if (st.opGen !== opGen) {
       return
     }
-    st.status =
-      publishResult.status === 'success'
-        ? buildPromotionSuccessStatus(spec, st, plan)
-        : statusFromJdeWrite('Promotion', publishResult)
+    applyPromotionResult(st, spec, plan, publishResult)
   } catch (caught: unknown) {
     if (st.opGen !== opGen) {
       return
@@ -448,7 +668,7 @@ async function runPromotePublish(
     st.status = {
       tone: 'danger',
       headline: 'Promotion failed',
-      guidance: caught instanceof Error ? caught.message : String(caught),
+      guidance: errorMessageOf(caught),
     }
   } finally {
     if (st.opGen === opGen) {
@@ -468,20 +688,46 @@ async function runPromoteRollback(
   if (st.busy) {
     return
   }
+  const profile = activeProfileOf(st)
+  const operation = resolveCatalogOperation(st, profile, enterpriseOne)
+  if (!operation.ok) {
+    st.status = { tone: 'danger', headline: operation.headline, guidance: operation.message }
+    render()
+    return
+  }
   const targetVersion = st.version.trim() || '1.0.0'
-  const activeE1 = resolveTargetEnterpriseOne(st, enterpriseOne)
+  const activeE1 = operation.target.enterpriseOne
   const opGen = ++st.opGen
-  const expectedEnvelope = buildSessionExecutionEnvelope({ spec, enterpriseOne: activeE1 })
   st.busy = true
   st.status = undefined
   render()
   try {
+    const reviewError = await ensureReviewedLive({
+      st,
+      spec,
+      profile,
+      target: operation.target,
+    })
+    if (reviewError !== undefined) {
+      st.status = {
+        tone: 'danger',
+        headline: 'Could not read live Stack',
+        guidance: reviewError,
+      }
+      return
+    }
+    const expectedEnvelope =
+      st.reviewedEnvelope ?? buildReviewedEnvelope(spec, profile, operation.target)
+    const currentEnvelope = buildCurrentEnvelope(spec, operation.target)
     const rollbackResult = await rollbackJdeStackVersion(activeE1.client, {
       stackId: spec.meta.id,
       targetVersion,
+      environment: profile.jdeEnvironment,
+      reviewedLiveText: st.reviewedLiveText,
       reason: st.releaseNotes.trim() || 'Studio rollback',
       expectedEnvelope,
-      currentEnvelope: expectedEnvelope,
+      currentEnvelope,
+      journalStore: operation.journal.store,
       admit: () => st.opGen === opGen,
     })
     if (st.opGen !== opGen) {
@@ -503,7 +749,7 @@ async function runPromoteRollback(
     st.status = {
       tone: 'danger',
       headline: 'Rollback failed',
-      guidance: caught instanceof Error ? caught.message : String(caught),
+      guidance: errorMessageOf(caught),
     }
   } finally {
     if (st.opGen === opGen) {
@@ -1188,6 +1434,9 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     targetConnection: undefined,
     previousSpec: undefined,
     previousSpecNote: undefined,
+    reviewedLiveText: undefined,
+    reviewedEnvelope: undefined,
+    reviewedTargetStage: undefined,
     busy: false,
     opGen: 0,
     plan: undefined,
@@ -1243,6 +1492,9 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
               st.plan = undefined
               st.previousSpec = undefined
               st.previousSpecNote = undefined
+              st.reviewedLiveText = undefined
+              st.reviewedEnvelope = undefined
+              st.reviewedTargetStage = undefined
               st.rollbackConfirmOpen = false
               render()
             }}

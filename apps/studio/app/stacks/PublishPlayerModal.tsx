@@ -6,11 +6,17 @@ import {
   buildSessionExecutionEnvelope,
   DEFAULT_STACK_CATALOG_CONFIG,
   diffStackSpecs,
+  generateEd25519SigningKeyPair,
   hasLintErrors,
   lintStackSpec,
+  loadJdeStackRevision,
   publishJdeStackSpec,
+  resolveHostTrustPolicy,
+  stackSignatureRequired,
   type DiffRiskLevel,
+  type SessionExecutionEnvelope,
   type StackDiffSummary,
+  type StackSigningConfig,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
 import {
@@ -31,6 +37,8 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import { buildVersion } from './app-config.ts'
+import { saveSigningPublicKey } from './signing-pins.ts'
+import { resolveStudioCatalogJournal } from './studio-catalog-journal.ts'
 import { listSnapshots, saveSnapshot } from './studio/snapshots.ts'
 
 export interface PublishPlayerModalProps {
@@ -106,19 +114,137 @@ interface PromotionFormState {
   publishStatus: 'published' | 'draft'
   category: string
   role: string
+  version: string
   notes: string
   reviewerApproved: boolean
+  signingKeyId: string
+  signingPrivateKeyHex: string
+  generatedSigningPublicKeyHex: string
+  generatedPrivateKeyVisible: boolean
+  signingNotice: string
+  reviewedLiveText: string | null | undefined
+  reviewedEnvelope: SessionExecutionEnvelope | undefined
+  reviewStatus: 'checking' | 'ready' | 'error'
+  reviewMessage: string | undefined
   orchName: string
   publishing: boolean
   opGen: number
   banner: PublishBanner | undefined
 }
 
-function renderPromotionFields(
+function normalizeEnvironment(raw: string | undefined): string {
+  return (raw ?? '').trim().toUpperCase()
+}
+
+function initialTargetEnvironment(enterpriseOne: EnterpriseOne): PromotionEnvironment {
+  const env = normalizeEnvironment(enterpriseOne.user.environment)
+  return isPromotionEnv(env) ? env : 'JDV920'
+}
+
+function resolvePublishSigning(st: PromotionFormState): StackSigningConfig | undefined {
+  const privateKeyHex = st.signingPrivateKeyHex.trim()
+  const keyId = st.signingKeyId.trim()
+  if (privateKeyHex === '' && keyId === '') {
+    return undefined
+  }
+  return { privateKeyHex, keyId }
+}
+
+function clearSigningPrivateKey(st: PromotionFormState): void {
+  st.signingPrivateKeyHex = ''
+  st.generatedPrivateKeyVisible = false
+  st.signingNotice = ''
+}
+
+function generateSigningKey(st: PromotionFormState, onRender: () => void): void {
+  const pair = generateEd25519SigningKeyPair()
+  st.signingPrivateKeyHex = pair.privateKeyHex
+  st.generatedSigningPublicKeyHex = pair.publicKeyHex
+  st.generatedPrivateKeyVisible = true
+  st.signingNotice =
+    'New signing key pair generated. Studio keeps the private key in memory only and clears it after publishing.'
+  saveSigningPublicKey(st.signingKeyId, pair.publicKeyHex)
+  onRender()
+}
+
+function isSigningMissing(st: PromotionFormState): boolean {
+  return (
+    stackSignatureRequired(st.targetEnv) &&
+    (st.signingKeyId.trim() === '' || st.signingPrivateKeyHex.trim() === '')
+  )
+}
+
+function renderPromotionSigningFields(
   st: PromotionFormState,
-  requiresGovernance: boolean,
+  signingRequired: boolean,
   onRender: () => void,
 ) {
+  return (
+    <>
+      <div mix={twoColGrid}>
+        <TextField
+          id="publish-signing-key-id"
+          label={
+            signingRequired
+              ? 'Ed25519 signing key ID (Required)'
+              : 'Ed25519 signing key ID (Optional)'
+          }
+          hint="Key ID configured on players for this Ed25519 public key."
+          value={st.signingKeyId}
+          onChange={(v) => {
+            st.signingKeyId = v
+            if (st.generatedSigningPublicKeyHex !== '') {
+              saveSigningPublicKey(v, st.generatedSigningPublicKeyHex)
+            }
+            onRender()
+          }}
+        />
+        <TextField
+          id="publish-signing-private-key"
+          type="password"
+          label={
+            signingRequired
+              ? 'Ed25519 signing private key (Required)'
+              : 'Ed25519 signing private key (Optional)'
+          }
+          hint="64-character hex seed. Kept in memory only and cleared after publishing."
+          value={st.signingPrivateKeyHex}
+          onChange={(v) => {
+            st.signingPrivateKeyHex = v
+            st.generatedPrivateKeyVisible = false
+            st.generatedSigningPublicKeyHex = ''
+            onRender()
+          }}
+        />
+      </div>
+      <div>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={st.publishing}
+          onPress={() => generateSigningKey(st, onRender)}
+        >
+          Generate signing key pair
+        </Button>
+        {st.generatedSigningPublicKeyHex !== '' ? (
+          <p
+            mix={[muted, copy]}
+          >{`Public key (configure on players): ${st.generatedSigningPublicKeyHex}`}</p>
+        ) : null}
+        {st.signingNotice ? <p mix={[muted, copy]}>{st.signingNotice}</p> : null}
+      </div>
+    </>
+  )
+}
+
+function renderPromotionFields(options: {
+  readonly st: PromotionFormState
+  readonly requiresGovernance: boolean
+  readonly onRender: () => void
+  readonly onTargetEnvChange: (env: PromotionEnvironment) => void
+}) {
+  const { st, requiresGovernance, onRender, onTargetEnvChange } = options
+  const signingRequired = stackSignatureRequired(st.targetEnv)
   return (
     <>
       <div mix={twoColGrid}>
@@ -133,9 +259,18 @@ function renderPromotionFields(
           ]}
           onChange={(v) => {
             if (isPromotionEnv(v)) {
-              st.targetEnv = v
-              onRender()
+              onTargetEnvChange(v)
             }
+          }}
+        />
+        <TextField
+          id="publish-version"
+          label="Release version"
+          hint="Semantic version such as 1.2.0; each release uses its own archive key."
+          value={st.version}
+          onChange={(v) => {
+            st.version = v
+            onRender()
           }}
         />
         <TextField
@@ -174,6 +309,7 @@ function renderPromotionFields(
           }}
         />
       </div>
+      {renderPromotionSigningFields(st, signingRequired, onRender)}
       <TextAreaField
         id="publish-notes"
         label={
@@ -228,20 +364,39 @@ function executePromotion(
   if (st.publishing) {
     return
   }
+  const journal = resolveStudioCatalogJournal()
+  if (!journal.ok) {
+    st.banner = {
+      tone: 'danger',
+      headline: 'Durable storage unavailable',
+      guidance: journal.message,
+    }
+    onRender()
+    return
+  }
   const opGen = ++st.opGen
-  const expectedEnvelope = buildSessionExecutionEnvelope({ spec, enterpriseOne })
+  const expectedEnvelope =
+    st.reviewedEnvelope ??
+    buildSessionExecutionEnvelope({ spec, enterpriseOne, environment: st.targetEnv })
+  const currentEnvelope = buildSessionExecutionEnvelope({ spec, enterpriseOne })
   st.publishing = true
   st.banner = undefined
   onRender()
-  const releaseSummary = `[${st.targetEnv}:${st.publishStatus.toUpperCase()}] ${st.notes.trim() || 'Published from Rondo Studio'}`
+  const targetEnv = st.targetEnv
+  const releaseSummary = `[${targetEnv}:${st.publishStatus.toUpperCase()}] ${st.notes.trim() || 'Published from Rondo Studio'}`
   void publishJdeStackSpec(enterpriseOne.client, spec, {
     category: st.category,
     role: st.role,
+    version: st.version.trim(),
+    environment: targetEnv,
     status: st.publishStatus,
     notes: releaseSummary,
     orchestrationName: st.orchName,
+    signing: resolvePublishSigning(st),
+    reviewedLiveText: st.reviewedLiveText,
     expectedEnvelope,
-    currentEnvelope: expectedEnvelope,
+    currentEnvelope,
+    journalStore: journal.store,
     admit: () => st.opGen === opGen,
   })
     .then((res) => {
@@ -249,15 +404,16 @@ function executePromotion(
         return
       }
       st.publishing = false
+      clearSigningPrivateKey(st)
       if (res.status === 'success') {
         const snapPrefix = st.publishStatus === 'draft' ? 'Shared draft' : 'Promoted'
-        saveSnapshot(spec, `${snapPrefix} to ${st.targetEnv}`)
+        saveSnapshot(spec, `${snapPrefix} to ${targetEnv}`)
       }
       st.banner = {
         tone: publishTone(res.status),
         headline:
           res.status === 'success'
-            ? `${st.publishStatus === 'draft' ? 'Saved shared draft' : 'Promoted'} "${spec.meta.title}" to ${st.targetEnv}`
+            ? `${st.publishStatus === 'draft' ? 'Saved shared draft' : 'Promoted'} "${spec.meta.title}" to ${targetEnv}`
             : 'EnterpriseOne publish needs attention',
         guidance: res.message,
       }
@@ -268,6 +424,7 @@ function executePromotion(
         return
       }
       st.publishing = false
+      clearSigningPrivateKey(st)
       st.banner = {
         tone: 'danger',
         headline: 'Could not publish Stack',
@@ -277,15 +434,32 @@ function executePromotion(
     })
 }
 
+function missingGovernanceNotes(st: PromotionFormState, requiresGovernance: boolean): boolean {
+  return requiresGovernance && st.notes.trim() === ''
+}
+
+function missingSignoff(st: PromotionFormState): boolean {
+  return st.publishStatus === 'published' && st.targetEnv !== 'JDV920' && !st.reviewerApproved
+}
+
+function reviewUnavailable(st: PromotionFormState): boolean {
+  return st.reviewStatus !== 'ready' || st.reviewedLiveText === undefined
+}
+
 function isPromotionBlocked(
   st: PromotionFormState,
   blocked: boolean,
   requiresGovernance: boolean,
 ): boolean {
-  const missingNotes = requiresGovernance && st.notes.trim() === ''
-  const missingSignoff =
-    st.publishStatus === 'published' && st.targetEnv !== 'JDV920' && !st.reviewerApproved
-  return blocked || st.publishing || missingNotes || missingSignoff
+  return [
+    blocked,
+    st.publishing,
+    missingGovernanceNotes(st, requiresGovernance),
+    missingSignoff(st),
+    st.version.trim() === '',
+    isSigningMissing(st),
+    reviewUnavailable(st),
+  ].some(Boolean)
 }
 
 function renderPublishFooter(options: {
@@ -338,21 +512,169 @@ function renderPublishFooter(options: {
   )
 }
 
+function renderReviewMismatchBanner(st: PromotionFormState) {
+  if (!st.reviewMessage) {
+    return null
+  }
+  return (
+    <Banner
+      tone="danger"
+      headline="Target destination does not match connected session"
+      guidance={st.reviewMessage}
+    />
+  )
+}
+
+function renderBlockedBanner(blocked: boolean, errorCount: number) {
+  if (!blocked) {
+    return null
+  }
+  const noun = errorCount === 1 ? 'error' : 'errors'
+  return (
+    <Banner
+      tone="danger"
+      headline={`Fix ${errorCount} preflight ${noun} before promoting`}
+      guidance="Open the Preflight checklist in Design mode to resolve all errors."
+    />
+  )
+}
+
+function renderVersionRequiredBanner(st: PromotionFormState) {
+  if (st.version.trim() !== '') {
+    return null
+  }
+  return (
+    <Banner
+      tone="warning"
+      headline="Release version required"
+      guidance="Enter a unique release version such as 1.2.0 so published revisions do not share an archive key."
+    />
+  )
+}
+
+function renderSigningRequiredBanner(st: PromotionFormState) {
+  if (!isSigningMissing(st)) {
+    return null
+  }
+  return (
+    <Banner
+      tone="warning"
+      headline="Signing key required"
+      guidance={`${st.targetEnv} requires an Ed25519 signing key ID and private key before publishing.`}
+    />
+  )
+}
+
+function renderOperationBanner(st: PromotionFormState) {
+  if (!st.banner) {
+    return null
+  }
+  return (
+    <Banner tone={st.banner.tone} headline={st.banner.headline} guidance={st.banner.guidance} />
+  )
+}
+
+function renderPublishDialogBody(options: {
+  readonly st: PromotionFormState
+  readonly diff: StackDiffSummary
+  readonly baselineName: string | undefined
+  readonly blocked: boolean
+  readonly errorCount: number
+  readonly requiresGovernance: boolean
+  readonly onRender: () => void
+  readonly onTargetEnvChange: (env: PromotionEnvironment) => void
+}) {
+  const { st, diff, baselineName, blocked, errorCount, requiresGovernance } = options
+  return (
+    <div mix={bodyGrid}>
+      <p mix={[muted, copy]}>
+        Review semantic changes before promoting this Stack through EnterpriseOne environments
+        (JDV920 → JPY920 → JPD920). A baseline snapshot is recorded automatically on publish.
+      </p>
+      {renderReviewMismatchBanner(st)}
+      {renderBlockedBanner(blocked, errorCount)}
+      {renderVersionRequiredBanner(st)}
+      {renderSigningRequiredBanner(st)}
+      {renderOperationBanner(st)}
+      {renderPromotionDiffCard(diff, baselineName)}
+      {renderPromotionFields({
+        st,
+        requiresGovernance,
+        onRender: options.onRender,
+        onTargetEnvChange: options.onTargetEnvChange,
+      })}
+    </div>
+  )
+}
+
 /** Mode A governance & promotion dialog: diffs against baseline, enforces CNC sign-off for PY/PD, and publishes to E1 Player. */
 export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
   const st: PromotionFormState = {
-    targetEnv: 'JDV920',
+    targetEnv: initialTargetEnvironment(handle.props.enterpriseOne),
     publishStatus: 'published',
     category: 'Operations',
     role: '*ALL',
+    version: '',
     notes: '',
     reviewerApproved: false,
+    signingKeyId: '',
+    signingPrivateKeyHex: '',
+    generatedSigningPublicKeyHex: '',
+    generatedPrivateKeyVisible: false,
+    signingNotice: '',
+    reviewedLiveText: undefined,
+    reviewedEnvelope: undefined,
+    reviewStatus: 'checking',
+    reviewMessage: undefined,
     orchName: DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration ?? 'E1STACKS_ORCH_PUBLISH',
     publishing: false,
     opGen: 0,
     banner: undefined,
   }
   const onRender = () => requestRender(handle)
+  let reviewGen = 0
+
+  const loadLiveReview = () => {
+    const { spec, enterpriseOne } = handle.props
+    const gen = ++reviewGen
+    st.reviewStatus = 'checking'
+    st.reviewMessage = undefined
+    st.reviewedLiveText = undefined
+    st.reviewedEnvelope = undefined
+    const actualEnv = normalizeEnvironment(enterpriseOne.user.environment)
+    if (actualEnv !== st.targetEnv) {
+      st.reviewStatus = 'error'
+      st.reviewMessage = `Connected environment is ${actualEnv || 'unknown'}, which does not match selected target ${st.targetEnv}. Select ${actualEnv || 'the connected environment'} or reconnect to the intended environment before publishing. Nothing was sent to JD Edwards.`
+      onRender()
+      return
+    }
+    void loadJdeStackRevision(enterpriseOne.client, spec.meta.id, DEFAULT_STACK_CATALOG_CONFIG, {
+      ...resolveHostTrustPolicy(st.targetEnv),
+      requireSignature: false,
+    })
+      .then((revision) => {
+        if (gen !== reviewGen || handle.signal.aborted) {
+          return
+        }
+        st.reviewedLiveText = revision.rawText
+        st.reviewedEnvelope = buildSessionExecutionEnvelope({
+          spec,
+          enterpriseOne,
+          environment: st.targetEnv,
+        })
+        st.reviewStatus = 'ready'
+        onRender()
+      })
+      .catch((caught: unknown) => {
+        if (gen !== reviewGen || handle.signal.aborted) {
+          return
+        }
+        st.reviewStatus = 'error'
+        st.reviewMessage = `Could not read the live Stack before publishing: ${caught instanceof Error ? caught.message : String(caught)}`
+        onRender()
+      })
+  }
+  handle.queueTask(() => loadLiveReview())
 
   let copiedEmbed = false
   let copiedRunbook = false
@@ -403,28 +725,21 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
           },
         })}
       >
-        <div mix={bodyGrid}>
-          <p mix={[muted, copy]}>
-            Review semantic changes before promoting this Stack through EnterpriseOne environments
-            (JDV920 → JPY920 → JPD920). A baseline snapshot is recorded automatically on publish.
-          </p>
-          {blocked ? (
-            <Banner
-              tone="danger"
-              headline={`Fix ${errorCount} preflight ${errorCount === 1 ? 'error' : 'errors'} before promoting`}
-              guidance="Open the Preflight checklist in Design mode to resolve all errors."
-            />
-          ) : null}
-          {st.banner ? (
-            <Banner
-              tone={st.banner.tone}
-              headline={st.banner.headline}
-              guidance={st.banner.guidance}
-            />
-          ) : null}
-          {renderPromotionDiffCard(diff, baseline?.name)}
-          {renderPromotionFields(st, requiresGovernance, onRender)}
-        </div>
+        {renderPublishDialogBody({
+          st,
+          diff,
+          baselineName: baseline?.name,
+          blocked,
+          errorCount,
+          requiresGovernance,
+          onRender,
+          onTargetEnvChange: (env) => {
+            st.targetEnv = env
+            st.banner = undefined
+            onRender()
+            loadLiveReview()
+          },
+        })}
       </ModalDialog>
     )
   }

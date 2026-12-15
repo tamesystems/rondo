@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -182,7 +183,23 @@ describe('StackSession drawer, inline cell edit, live lookup, email, and lint ru
   })
 
   it('publishes valid specs to Mode A catalog and blocks specs with lint errors', async () => {
-    const { e1, calls } = makeTestEnterpriseOne()
+    const media = new Map<string, string>()
+    const calls: Array<{ name: string; payload: unknown }> = []
+    const { client } = createFakeOrchestrationClient((call) => {
+      calls.push({ name: call.orchestration, payload: call.payload })
+      const inputs = (call.payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+      const byName = Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
+      if (call.orchestration === 'E1STACKS_ORCH_PUBLISH') {
+        const json = byName.SPEC_JSON ?? ''
+        media.set(`${byName.STACK_ID}_v${byName.VERSION}`, json)
+        media.set(byName.STACK_ID ?? '', json)
+        return { jde__status: 'SUCCESS' }
+      }
+      if (call.orchestration === 'E1STACKS_ORCH_GETSPEC') {
+        return { text: media.get(byName.NAME ?? '') ?? '' }
+      }
+      return { jde__status: 'SUCCESS', jde__simpleMessage: 'OK' }
+    })
     const good: StackSpec = {
       version: 1,
       meta: { id: 'pub-ok', title: 'Publishable' },
@@ -191,14 +208,20 @@ describe('StackSession drawer, inline cell edit, live lookup, email, and lint ru
       initialCard: 'main',
       cards: [{ id: 'main', title: 'Main', blocks: [] }],
     }
-    const res = await publishJdeStackSpec(e1.client, good, { category: 'Sales', role: '*ALL' })
+    const options = {
+      category: 'Sales',
+      role: '*ALL',
+      version: '1.0.0',
+      environment: 'JDV920',
+      journalStore: createMemoryJournalStore({ durability: 'strict' }),
+      reviewedLiveText: null,
+    }
+    const res = await publishJdeStackSpec(client, good, options)
     expect(res.status).toBe('success')
-    expect(calls[0]?.name).toBe('E1STACKS_ORCH_PUBLISH')
+    expect(calls.some((call) => call.name === 'E1STACKS_ORCH_PUBLISH')).toBe(true)
 
     const bad: StackSpec = { ...good, initialCard: 'missing' }
-    await expect(
-      publishJdeStackSpec(e1.client, bad, { category: 'Sales', role: '*ALL' }),
-    ).rejects.toThrow(/preflight/i)
+    await expect(publishJdeStackSpec(client, bad, options)).rejects.toThrow(/preflight/i)
   })
 
   it('lints lookupBinding mutation misuse and undeclared meta.emailBinding', () => {
