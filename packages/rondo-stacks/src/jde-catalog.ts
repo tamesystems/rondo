@@ -94,7 +94,7 @@ export interface PublishStackOptions {
   /** Optional live session execution envelope verified against `expectedEnvelope` before claim. */
   readonly currentEnvelope?: SessionExecutionEnvelope | undefined
   /** Exact raw live Stack text reviewed by the operator, or null when reviewed as absent. */
-  readonly reviewedLiveText?: string | null | undefined
+  readonly reviewedLiveText: string | null
 }
 
 export interface RollbackStackOptions {
@@ -114,7 +114,7 @@ export interface RollbackStackOptions {
   /** Optional live session execution envelope verified against `expectedEnvelope` before claim. */
   readonly currentEnvelope?: SessionExecutionEnvelope | undefined
   /** Exact raw live Stack text reviewed by the operator, or null when reviewed as absent. */
-  readonly reviewedLiveText?: string | null | undefined
+  readonly reviewedLiveText: string | null
 }
 
 export interface LoadedJdeStackRevision {
@@ -598,11 +598,8 @@ async function verifyReviewedLiveOrFail(options: {
   readonly stackId: string
   readonly scopeTag: 'publish' | 'rollback'
   readonly config: StackCatalogConfig
-  readonly reviewedLiveText?: string | null | undefined
+  readonly reviewedLiveText: string | null
 }): Promise<PublishStackResult | undefined> {
-  if (options.reviewedLiveText === undefined) {
-    return undefined
-  }
   let liveText: string | null
   try {
     liveText = await readCatalogText(options.client, options.stackId, options.config)
@@ -681,7 +678,7 @@ interface CatalogOrchestrationOptions {
   readonly admit?: (() => boolean) | undefined
   readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
   readonly currentEnvelope?: SessionExecutionEnvelope | undefined
-  readonly reviewedLiveText?: string | null | undefined
+  readonly reviewedLiveText: string | null
 }
 
 type PreparedCatalogRun =

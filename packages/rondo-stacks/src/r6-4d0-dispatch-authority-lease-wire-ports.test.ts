@@ -406,6 +406,7 @@ describe('R6.4d-0: Transport-handoff dispatch authority, explicit lease threadin
       version: '2.0.0',
       environment: 'JDV920',
       env,
+      reviewedLiveText: null,
     })
     await publishEntered.promise
 
@@ -416,6 +417,7 @@ describe('R6.4d-0: Transport-handoff dispatch authority, explicit lease threadin
       version: '2.0.0',
       environment: 'JDV920',
       env,
+      reviewedLiveText: null,
     })
     expect(duplicatePublish.status).toBe('failure')
     expect(writeCalls('E1STACKS_ORCH_PUBLISH')).toHaveLength(1)
@@ -430,6 +432,7 @@ describe('R6.4d-0: Transport-handoff dispatch authority, explicit lease threadin
       environment: 'JDV920',
       reason: 'Revert',
       env,
+      reviewedLiveText: JSON.stringify(SAMPLE_SPEC),
     })
     expect(rollbackResult.status).toBe('success')
     expect(writeCalls('E1STACKS_ORCH_PUBLISH')).toHaveLength(1)

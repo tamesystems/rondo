@@ -364,6 +364,17 @@ function executePromotion(
   if (st.publishing) {
     return
   }
+  const reviewedLiveText = st.reviewedLiveText
+  if (reviewedLiveText === undefined) {
+    st.banner = {
+      tone: 'danger',
+      headline: 'Live Stack not reviewed',
+      guidance:
+        'Could not confirm the live Stack revision before publishing. Reload the live Stack and review it again. Nothing was sent to JD Edwards.',
+    }
+    onRender()
+    return
+  }
   const journal = resolveStudioCatalogJournal()
   if (!journal.ok) {
     st.banner = {
@@ -393,7 +404,7 @@ function executePromotion(
     notes: releaseSummary,
     orchestrationName: st.orchName,
     signing: resolvePublishSigning(st),
-    reviewedLiveText: st.reviewedLiveText,
+    reviewedLiveText,
     expectedEnvelope,
     currentEnvelope,
     journalStore: journal.store,

@@ -46,7 +46,8 @@ import {
 } from './oxc-ast.ts'
 import { checkTier0Purity, loadTier0Manifest } from './tier0-purity.ts'
 
-const isTest = (file: string) => /(?:\.test|\/testing)\.tsx?$/.test(file)
+const isTest = (file: string) =>
+  /(?:\.test|\.test-support|\/testing)\.tsx?$/.test(file) || file.includes('/__tests__/')
 
 /** Imports and re-exports, including multiline declarations and literal dynamic imports. */
 function imports(source: string): string[] {
@@ -581,6 +582,35 @@ const DIRECT_TRANSPORT = /\b(?:fetch|XMLHttpRequest|WebSocket)\s*\(|\bAISProxy\b
 
 function stripComments(source: string): string {
   return source.replaceAll(/\/\*[\s\S]*?\*\//g, '').replaceAll(/\/\/.*$/gm, '')
+}
+
+function testOnlyImportViolation(file: string, specifier: string): string | undefined {
+  if (isTest(file) || !specifier.startsWith('.')) {
+    return undefined
+  }
+  const target = posix.normalize(posix.join(dirname(file), specifier))
+  if (!isTest(target)) {
+    return undefined
+  }
+  return 'production code may not import a test-only helper; keep test helpers under __tests__ or in a test file'
+}
+
+function checkTestOnlyImports(): string[] {
+  const failures: string[] = []
+  for (const root of ['apps', 'packages']) {
+    for (const file of sourceFiles(root)) {
+      if (isTest(file)) {
+        continue
+      }
+      for (const specifier of imports(readTextCached(file))) {
+        const problem = testOnlyImportViolation(file, specifier)
+        if (problem !== undefined) {
+          failures.push(`${file}: ${specifier}: ${problem}`)
+        }
+      }
+    }
+  }
+  return failures
 }
 
 function checkDirectTransport(): string[] {
@@ -2532,6 +2562,29 @@ describe('architectural boundaries', () => {
 
   it('enforces R6.4d-2 non-optional ticket.envelope, target envelope verification, single executeOperatorCommand, retired #resolveAckVerdict & scattered epochs', () => {
     expect(checkR64d2OperatorCommandsAndEnvelopeAuthority()).toEqual([])
+  })
+
+  it('keeps test-only helpers out of production source imports', () => {
+    expect(checkTestOnlyImports()).toEqual([])
+  })
+
+  it('rejects production imports of test-only helpers', () => {
+    expect(
+      testOnlyImportViolation('apps/studio/app/stacks/App.tsx', './__tests__/testing.ts'),
+    ).toMatch(/test-only helper/i)
+    expect(testOnlyImportViolation('apps/studio/app/stacks/App.tsx', './testing.ts')).toMatch(
+      /test-only helper/i,
+    )
+    expect(
+      testOnlyImportViolation('packages/rondo-stacks/src/index.ts', './fixtures.test-support.ts'),
+    ).toMatch(/test-only helper/i)
+    expect(
+      testOnlyImportViolation(
+        'apps/studio/app/stacks/ed25519-signing-key.test.tsx',
+        './__tests__/testing.ts',
+      ),
+    ).toBeUndefined()
+    expect(testOnlyImportViolation('apps/studio/app/stacks/App.tsx', './App.tsx')).toBeUndefined()
   })
 
   it('keeps relative Markdown links pointing to existing files', () => {

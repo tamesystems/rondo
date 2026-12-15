@@ -244,19 +244,23 @@ function buildCurrentEnvelope(
   })
 }
 
+type ReviewedLiveResolution =
+  | { readonly ok: true; readonly reviewedLiveText: string | null }
+  | { readonly ok: false; readonly message: string }
+
 async function ensureReviewedLive(options: {
   readonly st: WizardState
   readonly spec: StackSpec
   readonly profile: EnvironmentProfile
   readonly target: ResolvedCatalogTarget
-}): Promise<string | undefined> {
+}): Promise<ReviewedLiveResolution> {
   const { st, spec, profile, target } = options
   if (
     st.reviewedTargetStage === st.targetStage &&
     st.reviewedLiveText !== undefined &&
     st.reviewedEnvelope !== undefined
   ) {
-    return undefined
+    return { ok: true, reviewedLiveText: st.reviewedLiveText }
   }
   try {
     const revision = await loadJdeStackRevision(
@@ -272,9 +276,12 @@ async function ensureReviewedLive(options: {
     st.previousSpecNote = revision.present
       ? `Comparing against live "${spec.meta.id}" currently deployed in ${profile.jdeEnvironment}.`
       : `"${spec.meta.id}" is not yet deployed in ${profile.jdeEnvironment} (initial promotion).`
-    return undefined
+    return { ok: true, reviewedLiveText: revision.rawText }
   } catch (caught: unknown) {
-    return `Could not read the live Stack before promoting: ${caught instanceof Error ? caught.message : String(caught)}`
+    return {
+      ok: false,
+      message: `Could not read the live Stack before promoting: ${caught instanceof Error ? caught.message : String(caught)}`,
+    }
   }
 }
 
@@ -337,17 +344,17 @@ async function runConnectAndFetchDiff(options: {
     st.targetPassword = ''
     const destination = resolveTargetDestination(st, profile, fallbackE1)
     if (destination.ok) {
-      const reviewError = await ensureReviewedLive({
+      const review = await ensureReviewedLive({
         st,
         spec,
         profile,
         target: destination.target,
       })
-      if (reviewError !== undefined) {
+      if (!review.ok) {
         st.status = {
           tone: 'danger',
           headline: 'Could not read live Stack',
-          guidance: reviewError,
+          guidance: review.message,
         }
         return
       }
@@ -474,18 +481,18 @@ async function runEvaluatePlan(
   st.status = undefined
   render()
   try {
-    const reviewError = await ensureReviewedLive({
+    const review = await ensureReviewedLive({
       st,
       spec,
       profile,
       target: destination.target,
     })
-    if (reviewError !== undefined) {
+    if (!review.ok) {
       st.plan = undefined
       st.status = {
         tone: 'danger',
         headline: 'Could not read live Stack',
-        guidance: reviewError,
+        guidance: review.message,
       }
       return
     }
@@ -635,6 +642,17 @@ async function runPromotePublish(
     render()
     return
   }
+  const reviewedLiveText = st.reviewedLiveText
+  if (reviewedLiveText === undefined) {
+    st.status = {
+      tone: 'danger',
+      headline: 'Live Stack not reviewed',
+      guidance:
+        'Could not confirm the live Stack revision before promoting. Reload the live Stack and review it again. Nothing was sent to JD Edwards.',
+    }
+    render()
+    return
+  }
   const activeE1 = operation.target.enterpriseOne
   const opGen = ++st.opGen
   const expectedEnvelope =
@@ -650,7 +668,7 @@ async function runPromotePublish(
       status: 'published',
       version: plan.version,
       notes: optionalText(plan.releaseNotes),
-      reviewedLiveText: st.reviewedLiveText,
+      reviewedLiveText,
       expectedEnvelope,
       currentEnvelope,
       journalStore: operation.journal.store,
@@ -702,17 +720,17 @@ async function runPromoteRollback(
   st.status = undefined
   render()
   try {
-    const reviewError = await ensureReviewedLive({
+    const review = await ensureReviewedLive({
       st,
       spec,
       profile,
       target: operation.target,
     })
-    if (reviewError !== undefined) {
+    if (!review.ok) {
       st.status = {
         tone: 'danger',
         headline: 'Could not read live Stack',
-        guidance: reviewError,
+        guidance: review.message,
       }
       return
     }
@@ -723,7 +741,7 @@ async function runPromoteRollback(
       stackId: spec.meta.id,
       targetVersion,
       environment: profile.jdeEnvironment,
-      reviewedLiveText: st.reviewedLiveText,
+      reviewedLiveText: review.reviewedLiveText,
       reason: st.releaseNotes.trim() || 'Studio rollback',
       expectedEnvelope,
       currentEnvelope,

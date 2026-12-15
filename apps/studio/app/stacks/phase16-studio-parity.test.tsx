@@ -19,7 +19,7 @@ import { DiscoverPanel } from './DiscoverPanel.tsx'
 import { PromotionWizardModal } from './PromotionWizardModal.tsx'
 import { AddOrchestrationModal } from './studio/AddOrchestrationModal.tsx'
 import { StudioInspector } from './studio/StudioInspector.tsx'
-import { installFakeIndexedDb } from './testing.ts'
+import { installFakeIndexedDb } from './__tests__/testing.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)

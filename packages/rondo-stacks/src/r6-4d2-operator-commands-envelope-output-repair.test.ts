@@ -544,6 +544,7 @@ describe('R6.4d-2: target envelope verification, ticket-bound operator commands,
       category: 'Operations',
       role: '*ALL',
       version: '1.0.0',
+      reviewedLiveText: null,
       expectedEnvelope: wrongEnvelope,
     })
     expect(mismatch?.status).toBe('failure')
@@ -557,10 +558,11 @@ describe('R6.4d-2: target envelope verification, ticket-bound operator commands,
       category: 'Operations',
       role: '*ALL',
       version: '1.0.0',
+      reviewedLiveText: null,
       expectedEnvelope: session.snapshot.executionEnvelope,
     })
     await vi.waitFor(() => {
-      expect(invoke).toHaveBeenCalledTimes(1)
+      expect(resolvePublish).toBeDefined()
     })
     session.setBranchPlant('M99')
     resolvePublish!({ jde__status: 'SUCCESS', message: 'Published' })

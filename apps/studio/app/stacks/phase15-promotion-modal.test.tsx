@@ -6,7 +6,7 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import type { StackSpec } from '@tamesystems/rondo-stacks'
 
 import { PromotionWizardModal } from './PromotionWizardModal.tsx'
-import { installFakeIndexedDb } from './testing.ts'
+import { installFakeIndexedDb } from './__tests__/testing.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)

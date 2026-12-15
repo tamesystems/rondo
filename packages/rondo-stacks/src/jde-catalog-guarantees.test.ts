@@ -322,6 +322,39 @@ describe('Studio catalog publish/rollback guarantees (R9-B)', () => {
     ).toBe(false)
   })
 
+  it('refuses publish when nothing was live at review but a live revision exists before dispatch', async () => {
+    const backend = createCatalogBackend()
+    const liveText = JSON.stringify(SPEC)
+    backend.media.set(SPEC.meta.id, liveText)
+    const result = await publishJdeStackSpec(
+      backend.client,
+      SPEC,
+      publishOptions(backend.client, { reviewedLiveText: null }),
+    )
+    expect(result.status).toBe('failure')
+    expect(result.message).toMatch(/changed since review|live revision/i)
+    expect(
+      backend.calls.some((call) => call.name === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration),
+    ).toBe(false)
+  })
+
+  it('refuses publish when the reviewed live text is omitted instead of skipping the live check', async () => {
+    const backend = createCatalogBackend()
+    backend.media.set(SPEC.meta.id, JSON.stringify(SPEC))
+    const omittedOptions: Record<string, unknown> = { ...publishOptions(backend.client) }
+    delete omittedOptions['reviewedLiveText']
+    const result = await publishJdeStackSpec(
+      backend.client,
+      SPEC,
+      omittedOptions as unknown as PublishStackOptions,
+    )
+    expect(result.status).toBe('failure')
+    expect(result.message).toMatch(/changed since review|live revision/i)
+    expect(
+      backend.calls.some((call) => call.name === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration),
+    ).toBe(false)
+  })
+
   it('refuses a publish whose declared target environment differs from the actual session envelope', async () => {
     const backend = createCatalogBackend()
     const e1: EnterpriseOne = {
