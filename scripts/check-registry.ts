@@ -9,6 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import { dirname, join, posix, relative, resolve } from 'node:path'
 
 import {
@@ -32,6 +33,143 @@ export interface CheckStep {
 
 export const TEST_SEED_ENV_VAR = 'RONDO_TEST_SEED'
 const MAX_TEST_SEED = 2_147_483_647
+
+export interface StepTiming {
+  readonly id: string
+  readonly label: string
+  readonly status: 'passed' | 'failed' | 'not-reached'
+  readonly startedAtMs: number | null
+  readonly endedAtMs: number | null
+  readonly durationMs: number | null
+  readonly exitStatus: number | null
+}
+
+export interface TimingRunnerInfo {
+  readonly os: string
+  readonly arch: string
+  readonly cpuCount: number
+  readonly ci: boolean
+  readonly nodeVersion: string
+}
+
+export interface TimingWorkerInfo {
+  readonly count: number
+  readonly source: 'args' | 'env' | 'default'
+}
+
+export interface TimingBuildReceiptCacheState {
+  readonly path: string | null
+  readonly existedBeforeRun: boolean
+  readonly presentAfterRun: boolean
+  readonly reused: boolean
+}
+
+export interface TimingCacheState {
+  readonly buildReceipt: TimingBuildReceiptCacheState
+  readonly defaultStudioReceiptPresent: boolean
+  readonly astMutationCachePresent: boolean
+}
+
+export interface TimingRecord {
+  readonly version: 1
+  readonly profile: CheckProfileName
+  readonly gitSha: string
+  readonly startedAtMs: number
+  readonly endedAtMs: number
+  readonly durationMs: number
+  readonly runner: TimingRunnerInfo
+  readonly workers: { readonly unitTests: TimingWorkerInfo | null }
+  readonly cache: TimingCacheState
+  readonly steps: readonly StepTiming[]
+}
+
+export interface ExecuteProfileOptions {
+  readonly env?: NodeJS.ProcessEnv | undefined
+  readonly now?: (() => number) | undefined
+  readonly runStep?:
+    | ((
+        step: CheckStep,
+        root: string,
+        extraEnv?: Readonly<Record<string, string | undefined>>,
+      ) => void)
+    | undefined
+}
+
+export class StepExecutionError extends Error {
+  readonly exitStatus: number | null
+
+  constructor(message: string, exitStatus: number | null) {
+    super(message)
+    this.name = 'StepExecutionError'
+    this.exitStatus = exitStatus
+  }
+}
+
+function parseWorkerCount(value: string | undefined, cpuCount: number): number | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  const trimmed = value.trim()
+  if (!/^\d+%?$/.test(trimmed)) {
+    return undefined
+  }
+  if (trimmed.endsWith('%')) {
+    const percent = Number.parseInt(trimmed, 10)
+    return Math.max(1, Math.min(cpuCount, Math.round((percent / 100) * cpuCount)))
+  }
+  const count = Number.parseInt(trimmed, 10)
+  return count > 0 ? count : undefined
+}
+
+function findWorkerArg(args: readonly string[]): string | undefined {
+  if (args.includes('--no-file-parallelism')) {
+    return '1'
+  }
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+    if (arg === undefined) {
+      continue
+    }
+    if (arg.startsWith('--maxWorkers=')) {
+      return arg.slice('--maxWorkers='.length)
+    }
+    if (arg.startsWith('--max-workers=')) {
+      return arg.slice('--max-workers='.length)
+    }
+    if (arg === '--maxWorkers' || arg === '--max-workers') {
+      return args[index + 1]
+    }
+  }
+  return undefined
+}
+
+export function resolveUnitTestWorkers(
+  step: CheckStep | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  cpuCount = availableParallelism(),
+): TimingWorkerInfo | null {
+  if (step === undefined) {
+    return null
+  }
+  const envCount = parseWorkerCount(env.VITEST_MAX_WORKERS, cpuCount)
+  if (envCount !== undefined) {
+    return { count: envCount, source: 'env' }
+  }
+  const argCount = parseWorkerCount(findWorkerArg(step.args), cpuCount)
+  if (argCount !== undefined) {
+    return { count: argCount, source: 'args' }
+  }
+  return { count: Math.max(cpuCount - 1, 1), source: 'default' }
+}
+
+export function timingsRecordPath(
+  root: string,
+  profile: CheckProfileName,
+  startedAtMs: number,
+): string {
+  const stamp = new Date(startedAtMs).toISOString().replaceAll(':', '-').replaceAll('.', '-')
+  return join(root, '.verifiability-cache', 'timings', `${profile}-${stamp}.json`)
+}
 
 export interface UnitTestOrder {
   readonly args: readonly string[]
@@ -704,7 +842,10 @@ function runNodeChild(
   }
   if (run.status !== 0) {
     const detail = stdio === 'pipe' ? `\n${run.stdout ?? ''}${run.stderr ?? ''}` : ''
-    throw new Error(`Command failed (${args.join(' ')}, exit ${run.status})${detail}`)
+    throw new StepExecutionError(
+      `Command failed (${args.join(' ')}, exit ${run.status})${detail}`,
+      run.status,
+    )
   }
 }
 
@@ -797,20 +938,198 @@ export function executeCheckStep(
   runNodeChild(step.args, step.cwd ?? root, 'inherit', extraEnv)
 }
 
-export function executeProfile(profile: CheckProfileName, root = resolve('.')): void {
-  const steps = getProfileSteps(profile, root)
+function readOptionalText(path: string): string | null {
+  return existsSync(path) ? readFileSync(path, 'utf8') : null
+}
+
+function hasAstMutationCache(root: string): boolean {
+  const cacheDir = join(root, '.verifiability-cache')
+  if (!existsSync(cacheDir)) {
+    return false
+  }
+  return readdirSync(cacheDir).some((name) => /^ast-mutants-.*\.json$/.test(name))
+}
+
+function observeCacheState(
+  root: string,
+  receiptPath: string | undefined,
+  receiptBefore: string | null,
+  buildStudioRan: boolean,
+): TimingCacheState {
+  const receiptAfter = receiptPath === undefined ? null : readOptionalText(receiptPath)
+  return {
+    buildReceipt: {
+      path: receiptPath === undefined ? null : relative(root, receiptPath).replaceAll('\\', '/'),
+      existedBeforeRun: receiptBefore !== null,
+      presentAfterRun: receiptAfter !== null,
+      reused: buildStudioRan && receiptBefore !== null && receiptAfter === receiptBefore,
+    },
+    defaultStudioReceiptPresent: existsSync(distDigestPath(root, 'studio')),
+    astMutationCachePresent: hasAstMutationCache(root),
+  }
+}
+
+function resolveGitSha(root: string): string {
+  const head = gitAt(root)(['rev-parse', 'HEAD'])
+  return head === undefined || head === '' ? 'non-git' : head
+}
+
+function resolveRunnerInfo(env: NodeJS.ProcessEnv): TimingRunnerInfo {
+  return {
+    os: process.platform,
+    arch: process.arch,
+    cpuCount: availableParallelism(),
+    ci: isCiEnv(env),
+    nodeVersion: process.version,
+  }
+}
+
+function unreachedStepTiming(step: CheckStep): StepTiming {
+  return {
+    id: step.id,
+    label: step.label,
+    status: 'not-reached',
+    startedAtMs: null,
+    endedAtMs: null,
+    durationMs: null,
+    exitStatus: null,
+  }
+}
+
+function reachedStepTiming(
+  step: CheckStep,
+  status: 'passed' | 'failed',
+  startedAtMs: number,
+  endedAtMs: number,
+  exitStatus: number | null,
+): StepTiming {
+  return {
+    id: step.id,
+    label: step.label,
+    status,
+    startedAtMs,
+    endedAtMs,
+    durationMs: Math.max(0, endedAtMs - startedAtMs),
+    exitStatus,
+  }
+}
+
+function exitStatusFromError(caught: unknown): number | null {
+  return caught instanceof StepExecutionError ? caught.exitStatus : null
+}
+
+function formatTimingSummary(record: TimingRecord, recordPath: string, root: string): string {
+  const passed = record.steps.filter((step) => step.status === 'passed').length
+  const failed = record.steps.filter((step) => step.status === 'failed').length
+  const notReached = record.steps.filter((step) => step.status === 'not-reached').length
+  const parts = [
+    `timings [${record.profile}] ${failed > 0 ? 'failed' : 'passed'}`,
+    `${passed}/${record.steps.length} steps`,
+    `${Math.round(record.durationMs)}ms`,
+  ]
+  if (failed > 0) {
+    parts.push(`${failed} failed`)
+  }
+  if (notReached > 0) {
+    parts.push(`${notReached} not reached`)
+  }
+  parts.push(`record ${relative(root, recordPath).replaceAll('\\', '/')}`)
+  return parts.join(', ')
+}
+
+function writeTimingRecord(root: string, record: TimingRecord): string {
+  const path = timingsRecordPath(root, record.profile, record.startedAtMs)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
+  return path
+}
+
+type ProfileStepRunner = NonNullable<ExecuteProfileOptions['runStep']>
+
+interface ProfileStepRunResult {
+  readonly records: readonly StepTiming[]
+  readonly endedAtMs: number
+  readonly failure: { readonly error: unknown } | undefined
+}
+
+function runProfileSteps(
+  steps: readonly CheckStep[],
+  root: string,
+  extraEnv: Readonly<Record<string, string | undefined>> | undefined,
+  runStep: ProfileStepRunner,
+  now: () => number,
+): ProfileStepRunResult {
+  const records = steps.map(unreachedStepTiming)
+  let failure: { readonly error: unknown } | undefined
+  for (let index = 0; index < steps.length; index += 1) {
+    const step = steps[index]
+    if (step === undefined) {
+      continue
+    }
+    const stepStartedAtMs = now()
+    try {
+      runStep(step, root, extraEnv)
+    } catch (caught: unknown) {
+      records[index] = reachedStepTiming(
+        step,
+        'failed',
+        stepStartedAtMs,
+        now(),
+        exitStatusFromError(caught),
+      )
+      failure = { error: caught }
+      break
+    }
+    records[index] = reachedStepTiming(step, 'passed', stepStartedAtMs, now(), 0)
+  }
+  return { records, endedAtMs: now(), failure }
+}
+
+export function executeProfile(
+  profile: CheckProfileName,
+  root = resolve('.'),
+  options: ExecuteProfileOptions = {},
+): TimingRecord {
+  const env = options.env ?? process.env
+  const now = options.now ?? (() => Date.now())
+  const runStep: ProfileStepRunner =
+    options.runStep ??
+    ((step, stepRoot, extraEnv) => {
+      executeCheckStep(step, stepRoot, extraEnv)
+    })
+  const steps = getProfileSteps(profile, root, env)
   const usesStudioBuild = steps.some((step) => step.id === 'build-studio')
   const receiptPath = usesStudioBuild ? createInvocationReceiptPath(root, 'studio') : undefined
+  const receiptBefore = receiptPath === undefined ? null : readOptionalText(receiptPath)
   const extraEnv = receiptPath !== undefined ? { [BUILD_RECEIPT_ENV_VAR]: receiptPath } : undefined
-  try {
-    for (const step of steps) {
-      executeCheckStep(step, root, extraEnv)
-    }
-  } finally {
-    if (receiptPath !== undefined) {
-      rmSync(receiptPath, { force: true })
-    }
+  const startedAtMs = now()
+  const { records, endedAtMs, failure } = runProfileSteps(steps, root, extraEnv, runStep, now)
+  const buildStudioRan = records.some(
+    (step) => step.id === 'build-studio' && step.status === 'passed',
+  )
+  const cache = observeCacheState(root, receiptPath, receiptBefore, buildStudioRan)
+  if (receiptPath !== undefined) {
+    rmSync(receiptPath, { force: true })
   }
+  const unitTestsStep = steps.find((step) => step.id === 'unit-tests')
+  const record: TimingRecord = {
+    version: 1,
+    profile,
+    gitSha: resolveGitSha(root),
+    startedAtMs,
+    endedAtMs,
+    durationMs: Math.max(0, endedAtMs - startedAtMs),
+    runner: resolveRunnerInfo(env),
+    workers: { unitTests: resolveUnitTestWorkers(unitTestsStep, env) },
+    cache,
+    steps: records,
+  }
+  const recordPath = writeTimingRecord(root, record)
+  process.stdout.write(`${formatTimingSummary(record, recordPath, root)}\n`)
+  if (failure !== undefined) {
+    throw failure.error
+  }
+  return record
 }
 
 function runCompositeStep(stepName: string, root: string): void {

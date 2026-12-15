@@ -1,23 +1,36 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test'
 
 import {
   BUILD_RECEIPT_ENV_VAR,
+  StepExecutionError,
   assertDistFreeOfTestSentinels,
   buildCheckCatalog,
   computeDistDigest,
   createInvocationReceiptPath,
+  executeProfile,
   getProfileSteps,
   getReleaseSteps,
   readDistDigest,
   resolveBuildReceiptPath,
   resolveUnitTestOrder,
+  resolveUnitTestWorkers,
   TEST_SEED_ENV_VAR,
+  timingsRecordPath,
   verifyDistDigest,
   writeDistDigest,
+  type TimingRecord,
 } from './check-registry.ts'
 
 const tempDirs: string[] = []
@@ -118,6 +131,9 @@ describe('unified executable check registry', () => {
     const ciYml = readFileSync('.github/workflows/ci.yml', 'utf8')
     expect(ciYml).toContain('scripts/check-registry.ts --profile=ci-linux')
     expect(ciYml).toContain('scripts/check-registry.ts --profile=ci-windows')
+    expect(ciYml).toContain('Upload check timing record')
+    expect(ciYml).toContain('path: .verifiability-cache/timings/*.json')
+    expect(ciYml).toContain('if: always()')
     const ignYml = readFileSync('.github/workflows/ignition-module.yml', 'utf8')
     expect(ignYml).toContain("'packages/durable-effects/**'")
     expect(ignYml).toContain("'packages/rondo-stacks/**'")
@@ -291,6 +307,144 @@ describe('immutable dist/ digest provenance', () => {
         expectedDigest: written.digest,
       }),
     ).toThrow(/built at git HEAD/)
+  })
+})
+
+describe('profile timing records', () => {
+  it('writes a machine-readable timing record for every profile run', () => {
+    const root = makeTempDir()
+    const cacheDir = join(root, '.verifiability-cache')
+    mkdirSync(cacheDir, { recursive: true })
+    writeFileSync(join(cacheDir, 'ast-mutants-v5.json'), '{}')
+    writeFileSync(join(cacheDir, 'dist-digest-studio.json'), '{}')
+
+    let clock = 1_700_000_000_000
+    const now = () => {
+      clock += 10
+      return clock
+    }
+    const env = { CI: 'true', RONDO_TEST_SEED: '7' }
+    const record = executeProfile('verify', root, { env, now, runStep: () => {} })
+    const expectedSteps = getProfileSteps('verify', root, env)
+
+    expect(record.version).toBe(1)
+    expect(record.profile).toBe('verify')
+    expect(record.gitSha).toEqual(expect.any(String))
+    expect(record.gitSha.length).toBeGreaterThan(0)
+    expect(record.startedAtMs).toBe(clock - (expectedSteps.length * 2 + 1) * 10)
+    expect(record.endedAtMs).toBe(clock)
+    expect(record.durationMs).toBeGreaterThanOrEqual(0)
+    expect(record.runner).toEqual({
+      os: process.platform,
+      arch: process.arch,
+      cpuCount: expect.any(Number),
+      ci: true,
+      nodeVersion: process.version,
+    })
+    expect(record.runner.cpuCount).toBeGreaterThan(0)
+    expect(record.workers.unitTests).toEqual({
+      count: expect.any(Number),
+      source: 'default',
+    })
+    expect(record.workers.unitTests?.count).toBeGreaterThan(0)
+    expect(record.cache).toMatchObject({
+      buildReceipt: { path: null, existedBeforeRun: false, presentAfterRun: false, reused: false },
+      defaultStudioReceiptPresent: true,
+      astMutationCachePresent: true,
+    })
+    expect(record.steps.map((step) => step.id)).toEqual(expectedSteps.map((step) => step.id))
+    expect(record.steps.map((step) => step.label)).toEqual(expectedSteps.map((step) => step.label))
+    for (const step of record.steps) {
+      expect(step.status).toBe('passed')
+      expect(step.exitStatus).toBe(0)
+      expect(step.startedAtMs).toEqual(expect.any(Number))
+      expect(step.endedAtMs).toEqual(expect.any(Number))
+      expect(step.durationMs).toBe(10)
+      expect(step.durationMs).toBeGreaterThanOrEqual(0)
+      expect((step.endedAtMs ?? Number.NaN) - (step.startedAtMs ?? Number.NaN)).toBe(
+        step.durationMs,
+      )
+    }
+
+    const path = timingsRecordPath(root, 'verify', record.startedAtMs)
+    expect(existsSync(path)).toBe(true)
+    expect(JSON.parse(readFileSync(path, 'utf8')) as TimingRecord).toEqual(record)
+  })
+
+  it('records a failed step with its exit status and marks later steps not reached', () => {
+    const root = makeTempDir()
+    let clock = 1_700_000_000_000
+    const now = () => {
+      clock += 10
+      return clock
+    }
+    const env = {}
+    let calls = 0
+    expect(() =>
+      executeProfile('verify', root, {
+        env,
+        now,
+        runStep: (step) => {
+          calls += 1
+          if (step.id === 'theme-check') {
+            throw new StepExecutionError('theme failed', 7)
+          }
+        },
+      }),
+    ).toThrow(/theme failed/)
+    expect(calls).toBe(2)
+
+    const timingsDir = join(root, '.verifiability-cache', 'timings')
+    const files = readdirSync(timingsDir)
+    expect(files).toHaveLength(1)
+    const record = JSON.parse(
+      readFileSync(join(timingsDir, files[0] ?? ''), 'utf8'),
+    ) as TimingRecord
+    expect(record.profile).toBe('verify')
+    expect(record.steps[0]).toMatchObject({ id: 'vp-check', status: 'passed', exitStatus: 0 })
+    expect(record.steps[1]).toMatchObject({
+      id: 'theme-check',
+      status: 'failed',
+      exitStatus: 7,
+    })
+    expect(record.steps[1]?.durationMs).toBeGreaterThanOrEqual(0)
+    for (const step of record.steps.slice(2)) {
+      expect(step).toMatchObject({
+        status: 'not-reached',
+        startedAtMs: null,
+        endedAtMs: null,
+        durationMs: null,
+        exitStatus: null,
+      })
+    }
+  })
+
+  it('keeps durations non-negative and resolves unit-test worker counts', () => {
+    const root = makeTempDir()
+    const ticks = [
+      1000, 950, 900, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300,
+      1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300,
+    ]
+    const now = () => ticks.shift() ?? 1300
+    const record = executeProfile('verify', root, { env: {}, now, runStep: () => {} })
+    expect(record.steps[0]?.durationMs).toBe(0)
+    for (const step of record.steps) {
+      expect(step.durationMs).toBeGreaterThanOrEqual(0)
+    }
+    const unitTests = buildCheckCatalog(root, {})['unit-tests']
+    expect(resolveUnitTestWorkers(undefined, {}, 8)).toBeNull()
+    expect(resolveUnitTestWorkers(unitTests, {}, 8)).toEqual({ count: 7, source: 'default' })
+    expect(
+      resolveUnitTestWorkers(
+        { id: 'unit-tests', label: 'Tests', args: ['vp', 'test', 'run', '--maxWorkers=3'] },
+        {},
+        8,
+      ),
+    ).toEqual({ count: 3, source: 'args' })
+    expect(resolveUnitTestWorkers(unitTests, { VITEST_MAX_WORKERS: '2' }, 8)).toEqual({
+      count: 2,
+      source: 'env',
+    })
   })
 })
 
