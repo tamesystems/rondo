@@ -10,6 +10,12 @@ import {
   isRecord,
 } from './spec-checks.ts'
 import { LEAF_DEFS, isLeafKind, type BespokeKind } from './leaves/index.ts'
+import {
+  validateActionButtonShape,
+  validateStackActionsShape,
+  validateStackBlockShape,
+  validateStackSpecShape,
+} from './spec-schema-source.ts'
 
 export type OrchestrationMode = 'query' | 'mutation'
 export type OrchestrationInputFormat = 'inputs' | 'generic' | 'repeating'
@@ -1602,6 +1608,7 @@ function checkActionList(raw: unknown, path: string, errors: string[], depth = 0
 /** Validates an untrusted `StackAction[]` list recursively (including nested `onSuccess`). */
 export function validateStackActions(actions: unknown, path = 'actions'): readonly string[] {
   const errors: string[] = []
+  validateStackActionsShape(actions, path, errors)
   checkActionList(actions, path, errors, 0)
   return errors
 }
@@ -1619,6 +1626,7 @@ function checkActionButton(btn: unknown, path: string, errors: string[]): void {
 /** Validates a single untrusted `ActionButtonSpec` including its recursive `actions` array. */
 export function validateActionButton(button: unknown, path = 'button'): readonly string[] {
   const errors: string[] = []
+  validateActionButtonShape(button, path, errors)
   checkActionButton(button, path, errors)
   return errors
 }
@@ -1822,6 +1830,7 @@ function checkBlock(block: unknown, path: string, errors: string[], depth = 0): 
 /** Validates a single untrusted StackBlock tree and returns any structural errors. */
 export function validateStackBlock(block: unknown, path = 'block'): readonly string[] {
   const errors: string[] = []
+  validateStackBlockShape(block, path, errors)
   checkBlock(block, path, errors, 0)
   return errors
 }
@@ -2202,6 +2211,7 @@ export function parseStackSpec(raw: unknown): ParseStackResult {
   if (!isRecord(raw)) {
     return { ok: false, errors: ['Stack specification must be a JSON object.'] }
   }
+  validateStackSpecShape(raw, errors)
   if (raw.version !== 1) {
     errors.push('Stack specification version must be 1.')
   }

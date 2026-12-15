@@ -1,4 +1,5 @@
 import type { EvalContext } from '../eval.ts'
+import type { SpecSchemaNode } from '../spec-schema-dsl.ts'
 import type { BindingExpr, StackBlock } from '../spec.ts'
 
 /** One direct input reference declared by a pure leaf block; `visible` is emitted by the walker. */
@@ -49,6 +50,11 @@ export interface LeafField<K extends LeafKind> {
 export interface LeafDef<K extends LeafKind> {
   readonly kind: K
   readonly promptSpec: string
+  /** Strict block-specific property schema consumed by the shared StackSpec schema source. */
+  readonly schema: {
+    readonly properties: Readonly<Record<string, SpecSchemaNode>>
+    readonly required?: readonly string[] | undefined
+  }
   readonly starter: (id: string) => BlockOf<K>
   readonly validate: (
     raw: Readonly<Record<string, unknown>>,

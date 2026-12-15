@@ -98,6 +98,7 @@ describe('Wave D.1: CSP-safe Standard Schema v1 combinators & JSON Schema parity
     )
     expect(generatedKinds).toEqual([...STACK_BLOCK_KINDS])
     expect(inlineKinds(diskSchema)).toEqual(generatedKinds)
+    expect(diskSchema).toEqual(generated)
   })
 })
 

@@ -5,6 +5,14 @@ import type { BlockInput, LeafDef } from './types.ts'
 export const bannerLeaf: LeafDef<'banner'> = {
   kind: 'banner',
   promptSpec: 'banner: { kind, id, tone: info|warning|danger|success, title?, message, visible? }',
+  schema: {
+    properties: {
+      tone: { kind: 'enum', values: ['info', 'warning', 'danger', 'success'] },
+      title: { kind: 'ref', name: 'BindingExpr' },
+      message: { kind: 'ref', name: 'BindingExpr' },
+    },
+    required: ['tone', 'message'],
+  },
   starter: (id) => ({
     kind: 'banner',
     id,

@@ -10,6 +10,7 @@ import {
   createMemoryStackRuntimeEnv,
   hasLintErrors,
   lintStackSpec,
+  parseStackSpec,
   StackSession,
 } from '@tamesystems/rondo-stacks'
 
@@ -25,6 +26,18 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('Studio template & mock JDE contract guard', () => {
+  it('parses all 23 shipped templates through the total StackSpec validator', () => {
+    expect(STACK_TEMPLATES).toHaveLength(23)
+    for (const template of STACK_TEMPLATES) {
+      const spec = template.build(new Set())
+      const parsed = parseStackSpec(spec)
+      expect(
+        parsed.ok,
+        `Template "${template.id}" failed parse: ${parsed.ok ? '' : parsed.errors.join(' ')}`,
+      ).toBe(true)
+    }
+  })
+
   it('every shipped template passes safety preflight lint with zero errors', () => {
     for (const template of STACK_TEMPLATES) {
       const spec = template.build(new Set())

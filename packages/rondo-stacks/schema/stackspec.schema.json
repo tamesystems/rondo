@@ -5,195 +5,1387 @@
   "description": "Declarative, data-only JD Edwards EnterpriseOne application specification targeting Classic Pages (e1), rugged handhelds (android/ios), and Ignition 8.3 Perspective HMIs (ignition).",
   "type": "object",
   "required": ["version", "meta", "orchestrations", "initialState", "initialCard", "cards"],
-  "additionalProperties": false,
   "properties": {
     "version": {
-      "const": 1,
-      "description": "Schema major version (always 1 for StackSpec v1.x)."
+      "const": 1
     },
     "meta": {
       "$ref": "#/$defs/StackMeta"
     },
     "orchestrations": {
       "type": "object",
-      "description": "Explicit map of orchestration, Data Service, or Form Service bindings referenced by cards and actions.",
       "additionalProperties": {
         "$ref": "#/$defs/OrchestrationBinding"
       }
     },
     "approvals": {
       "type": "object",
-      "description": "Optional multi-tier approval policies for decisionBar blocks and JDE Workflow export.",
       "additionalProperties": {
         "type": "object",
-        "required": ["label", "tiers"],
+        "required": ["label", "amountExpr", "tiers", "approveBinding", "approveInputs"],
         "properties": {
-          "label": { "type": "string", "minLength": 1 },
-          "tiers": { "type": "array", "minItems": 1, "items": { "type": "object" } }
-        }
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "amountExpr": {
+            "$ref": "#/$defs/BindingExpr"
+          },
+          "tiers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "label", "role"],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "label": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "maxAmount": {
+                  "type": "number"
+                },
+                "slaHours": {
+                  "type": "number"
+                },
+                "escalateToRole": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "minItems": 1
+          },
+          "requireReasonOnReject": {
+            "type": "boolean"
+          },
+          "approveBinding": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rejectBinding": {
+            "type": "string"
+          },
+          "approveInputs": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/BindingExpr"
+            }
+          },
+          "rejectInputs": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/BindingExpr"
+            }
+          },
+          "reasonStateKey": {
+            "type": "string"
+          },
+          "confirmTitle": {
+            "type": "string"
+          },
+          "confirmMessage": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "transactions": {
       "type": "object",
-      "description": "Optional durable multi-step client Sagas with checkpoint-before-dispatch and step resume.",
       "additionalProperties": {
         "type": "object",
         "required": ["label", "steps"],
         "properties": {
-          "label": { "type": "string", "minLength": 1 },
-          "steps": { "type": "array", "minItems": 1, "items": { "type": "object" } }
-        }
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string"
+          },
+          "offlineQueueable": {
+            "type": "boolean"
+          },
+          "confirmTitle": {
+            "type": "string"
+          },
+          "confirmMessage": {
+            "type": "string"
+          },
+          "confirmActionLabel": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "label", "kind"],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "enum": ["orchestration", "mediaUpload", "forEach", "printLabel", "freshness"],
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["id", "label", "kind", "binding", "inputs"],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "const": "orchestration"
+                    },
+                    "binding": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "inputs": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/BindingExpr"
+                      }
+                    },
+                    "repeatingRowsPath": {
+                      "type": "string"
+                    },
+                    "repeatingInputs": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/BindingExpr"
+                      }
+                    },
+                    "maxRows": {
+                      "type": "number"
+                    },
+                    "maxBytes": {
+                      "type": "number"
+                    },
+                    "targetStateKey": {
+                      "type": "string"
+                    },
+                    "reconcile": {
+                      "type": "object",
+                      "properties": {
+                        "bindingKey": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "inputs": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "$ref": "#/$defs/BindingExpr"
+                          }
+                        },
+                        "summaryTemplate": {
+                          "type": "string"
+                        },
+                        "targetStateKey": {
+                          "type": "string"
+                        },
+                        "baselineRowsPath": {
+                          "type": "string"
+                        },
+                        "match": {
+                          "type": "object",
+                          "required": ["keys"],
+                          "properties": {
+                            "keys": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "minItems": 1
+                            },
+                            "expect": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "field": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "stagedField": {
+                                    "type": "string"
+                                  },
+                                  "mode": {
+                                    "enum": ["eq", "lte", "gte", "delta", "decreasedBy"]
+                                  },
+                                  "tolerance": {
+                                    "type": "number"
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "attemptedRowsKey": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["id", "label", "kind", "structure", "keyInputs", "filesStateKey"],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "const": "mediaUpload"
+                    },
+                    "structure": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "keyInputs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/BindingExpr"
+                      },
+                      "minItems": 1
+                    },
+                    "filesStateKey": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "label",
+                    "kind",
+                    "rowsPath",
+                    "itemKeyFields",
+                    "binding",
+                    "inputs"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "const": "forEach"
+                    },
+                    "rowsPath": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "itemKeyFields": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "minItems": 1
+                    },
+                    "maxItems": {
+                      "type": "number"
+                    },
+                    "binding": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "inputs": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/BindingExpr"
+                      }
+                    },
+                    "parentStepId": {
+                      "type": "string"
+                    },
+                    "childRowsPath": {
+                      "type": "string"
+                    },
+                    "parentKeyField": {
+                      "type": "string"
+                    },
+                    "parentIdField": {
+                      "type": "string"
+                    },
+                    "repeatingInputs": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/BindingExpr"
+                      }
+                    },
+                    "maxRows": {
+                      "type": "number"
+                    },
+                    "maxBytes": {
+                      "type": "number"
+                    },
+                    "tempIdField": {
+                      "type": "string"
+                    },
+                    "serverIdPath": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["id", "label", "kind", "zplTemplate"],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "const": "printLabel"
+                    },
+                    "zplTemplate": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "copies": {
+                      "$ref": "#/$defs/BindingExpr"
+                    },
+                    "printerEndpoint": {
+                      "$ref": "#/$defs/BindingExpr"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "label",
+                    "kind",
+                    "binding",
+                    "inputs",
+                    "stagedRowsPath",
+                    "keys"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "const": "freshness"
+                    },
+                    "binding": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "inputs": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/$defs/BindingExpr"
+                      }
+                    },
+                    "stagedRowsPath": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "minItems": 1
+                    },
+                    "expect": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "stagedField": {
+                            "type": "string"
+                          },
+                          "mode": {
+                            "enum": ["eq", "lte", "gte", "delta", "decreasedBy"]
+                          },
+                          "tolerance": {
+                            "type": "number"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "message": {
+                      "$ref": "#/$defs/BindingExpr"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false
       }
     },
     "resources": {
       "type": "object",
-      "description": "Optional reactive read-only query and Media Object resources.",
       "additionalProperties": {
-        "type": "object"
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["binding"],
+            "properties": {
+              "binding": {
+                "type": "string",
+                "minLength": 1
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/BindingExpr"
+                }
+              },
+              "mediaObject": {
+                "type": "object",
+                "required": ["structure", "keyInputs"],
+                "properties": {
+                  "structure": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "keyInputs": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/BindingExpr"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "enabled": {
+                "$ref": "#/$defs/PredicateExpr"
+              },
+              "targetStateKey": {
+                "type": "string"
+              },
+              "cardIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "cacheOffline": {
+                "type": "object",
+                "required": ["ttlSeconds"],
+                "properties": {
+                  "ttlSeconds": {
+                    "type": "number"
+                  },
+                  "maxBytes": {
+                    "type": "number"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["mediaObject"],
+            "properties": {
+              "binding": {
+                "type": "string",
+                "minLength": 1
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/BindingExpr"
+                }
+              },
+              "mediaObject": {
+                "type": "object",
+                "required": ["structure", "keyInputs"],
+                "properties": {
+                  "structure": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "keyInputs": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/BindingExpr"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "enabled": {
+                "$ref": "#/$defs/PredicateExpr"
+              },
+              "targetStateKey": {
+                "type": "string"
+              },
+              "cardIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "cacheOffline": {
+                "type": "object",
+                "required": ["ttlSeconds"],
+                "properties": {
+                  "ttlSeconds": {
+                    "type": "number"
+                  },
+                  "maxBytes": {
+                    "type": "number"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "signals": {
       "type": "object",
-      "description": "Optional read-only external signals (CafeOne row sync, OPC-UA tags, Gateway streams).",
       "additionalProperties": {
-        "type": "object"
+        "type": "object",
+        "required": ["label", "source"],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "enum": ["cafeone", "opcua", "gatewayStream"]
+          },
+          "key": {
+            "type": "string"
+          },
+          "targetStateKey": {
+            "type": "string"
+          },
+          "defaultPath": {
+            "type": "string"
+          },
+          "dataType": {
+            "enum": ["string", "number", "boolean"]
+          },
+          "requireGoodQuality": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "tags": {
       "type": "object",
-      "description": "Optional Ignition Perspective OPC-UA / PLC tag declarations for ignition targets.",
       "additionalProperties": {
         "type": "object",
-        "required": ["path", "label"],
+        "required": ["label", "mode"],
         "properties": {
-          "path": { "type": "string", "minLength": 1 },
-          "label": { "type": "string", "minLength": 1 },
-          "writable": { "type": "boolean" },
-          "unit": { "type": "string" }
-        }
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "defaultPath": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": ["read", "write"]
+          },
+          "dataType": {
+            "enum": ["string", "number", "boolean"]
+          },
+          "requireGoodQuality": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "scripts": {
       "type": "object",
-      "description": "Optional confined Level-4 Psychoscript handlers.",
       "additionalProperties": {
         "type": "object",
         "required": ["label", "code"],
         "properties": {
-          "label": { "type": "string", "minLength": 1 },
-          "code": { "type": "string" }
-        }
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string"
+          },
+          "mutates": {
+            "type": "boolean"
+          },
+          "confirmTitle": {
+            "type": "string"
+          },
+          "confirmMessage": {
+            "type": "string"
+          },
+          "confirmActionLabel": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
       }
     },
     "derived": {
       "type": "object",
-      "description": "Optional named pure derived expressions addressable via { $derived } or {{derived.*}}."
-    },
-    "initialState": {
-      "type": "object",
-      "description": "Initial key-value state map for the stack session."
+      "additionalProperties": {
+        "$ref": "#/$defs/BindingExpr"
+      }
     },
     "urlParams": {
       "type": "array",
-      "items": { "type": "string", "minLength": 1 },
-      "description": "Optional allowlist of initialState keys pre-filled from URL query parameters."
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
     },
     "cafeOneParams": {
       "type": "object",
-      "additionalProperties": { "type": "string" },
-      "description": "Optional mapping of initialState keys pre-filled from CafeOne Form Interconnects."
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "initialState": {
+      "type": "object",
+      "additionalProperties": {}
     },
     "initialCard": {
       "type": "string",
-      "minLength": 1,
-      "description": "ID of the card displayed when the stack opens; must match a card in cards[]."
+      "minLength": 1
     },
     "cards": {
       "type": "array",
-      "minItems": 1,
       "items": {
         "$ref": "#/$defs/StackCard"
-      }
+      },
+      "minItems": 1
     }
   },
+  "additionalProperties": false,
   "$defs": {
     "StackTarget": {
-      "type": "string",
       "enum": ["e1", "android", "ios", "ignition"]
     },
     "StackMeta": {
       "type": "object",
       "required": ["id", "title"],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "title": { "type": "string", "minLength": 1 },
-        "subtitle": { "type": "string" },
-        "description": { "type": "string" },
-        "icon": { "type": "string" },
-        "category": { "type": "string" },
-        "version": { "type": "string" },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "docUrl": {
+          "type": "string"
+        },
+        "navigation": {
+          "enum": ["tabs", "stepper"]
+        },
+        "printable": {
+          "type": "boolean"
+        },
+        "emailBinding": {
+          "type": "string"
+        },
         "targets": {
           "type": "array",
-          "items": { "$ref": "#/$defs/StackTarget" }
+          "items": {
+            "$ref": "#/$defs/StackTarget"
+          }
         },
-        "allowedRoles": {
+        "draft": {
+          "type": "object",
+          "required": ["keys"],
+          "properties": {
+            "keys": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1
+            },
+            "scopeKey": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "revisioned": {
+              "type": "boolean"
+            },
+            "resume": {
+              "enum": ["prompt", "auto"]
+            },
+            "maxBytes": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "requiredEntitlements": {
           "type": "array",
-          "items": { "type": "string" }
+          "items": {
+            "type": "string"
+          }
         },
         "translations": {
           "type": "object",
           "additionalProperties": {
             "type": "object",
-            "additionalProperties": { "type": "string" }
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         },
-        "draft": { "type": "object" }
-      }
+        "watchlistAlerts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["watchlistId"],
+            "properties": {
+              "watchlistId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string"
+              },
+              "minCount": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "rollout": {
+          "type": "object",
+          "required": ["ring", "percentage"],
+          "properties": {
+            "ring": {
+              "enum": ["canary", "pilot", "all"]
+            },
+            "percentage": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     },
     "OrchestrationBinding": {
       "type": "object",
       "required": ["name", "label", "mode", "inputFormat"],
       "properties": {
-        "name": { "type": "string", "minLength": 1 },
-        "label": { "type": "string", "minLength": 1 },
-        "mode": { "type": "string", "enum": ["query", "mutation"] },
-        "inputFormat": { "type": "string", "enum": ["inputs", "generic", "repeating"] },
-        "resultPath": { "type": "string" },
-        "detailName": { "type": "string" },
-        "offlineQueueable": { "type": "boolean" },
-        "containsContinueOnError": { "type": "boolean" },
-        "fileInputs": { "type": "boolean" },
-        "fileInputsRequired": { "type": "boolean" },
-        "fileOutputs": { "type": "boolean" },
-        "confirmTitle": { "type": "string" },
-        "confirmMessage": { "type": "string" },
-        "confirmActionLabel": { "type": "string" },
-        "dataService": { "type": "object" },
-        "formService": { "type": "object" },
-        "reconcileBinding": { "type": "object" },
-        "declaredInputs": { "type": "array", "items": { "type": "object" } },
-        "declaredOutputs": { "type": "array", "items": { "type": "object" } }
-      }
+        "confirmActionLabel": {
+          "type": "string"
+        },
+        "confirmMessage": {
+          "type": "string"
+        },
+        "confirmTitle": {
+          "type": "string"
+        },
+        "containsContinueOnError": {
+          "type": "boolean"
+        },
+        "declaredInputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "type": {
+                "type": "string"
+              },
+              "required": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "declaredOutputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "detailName": {
+          "type": "string"
+        },
+        "fileInputs": {
+          "type": "boolean"
+        },
+        "fileInputsRequired": {
+          "type": "boolean"
+        },
+        "fileOutputs": {
+          "type": "boolean"
+        },
+        "inputFormat": {
+          "enum": ["inputs", "generic", "repeating"]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "maxPayloadBytes": {
+          "type": "number"
+        },
+        "maxRepeatingRows": {
+          "type": "number"
+        },
+        "mode": {
+          "enum": ["query", "mutation"],
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resultPath": {
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["name", "label", "mode", "inputFormat"],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1
+            },
+            "inputFormat": {
+              "enum": ["inputs", "generic", "repeating"]
+            },
+            "declaredInputs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "required": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "declaredOutputs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "containsContinueOnError": {
+              "type": "boolean"
+            },
+            "fileInputs": {
+              "type": "boolean"
+            },
+            "fileInputsRequired": {
+              "type": "boolean"
+            },
+            "fileOutputs": {
+              "type": "boolean"
+            },
+            "resultPath": {
+              "type": "string"
+            },
+            "detailName": {
+              "type": "string"
+            },
+            "maxRepeatingRows": {
+              "type": "number"
+            },
+            "maxPayloadBytes": {
+              "type": "number"
+            },
+            "confirmTitle": {
+              "type": "string"
+            },
+            "confirmMessage": {
+              "type": "string"
+            },
+            "confirmActionLabel": {
+              "type": "string"
+            },
+            "mode": {
+              "const": "query"
+            },
+            "dataService": {
+              "type": "object",
+              "required": ["targetName", "targetType"],
+              "properties": {
+                "targetName": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "targetType": {
+                  "enum": ["table", "view"]
+                },
+                "maxPageSize": {
+                  "type": "number"
+                },
+                "returnControlIDs": {
+                  "type": "string"
+                },
+                "matchType": {
+                  "enum": ["MATCH_ALL", "MATCH_ANY"]
+                },
+                "queryConditions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["field", "operator", "valueInput"],
+                    "properties": {
+                      "field": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "operator": {
+                        "enum": [
+                          "EQUAL",
+                          "NOT_EQUAL",
+                          "GREATER",
+                          "LESS",
+                          "STR_CONTAIN",
+                          "CONTAINS",
+                          "LIST"
+                        ]
+                      },
+                      "valueInput": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "defaultValue": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "orderBy": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["field", "direction"],
+                    "properties": {
+                      "field": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "direction": {
+                        "enum": ["ASC", "DESC"]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "formService": {
+              "type": "object",
+              "required": ["formName", "formServiceAction"],
+              "properties": {
+                "formName": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "version": {
+                  "type": "string"
+                },
+                "controlMap": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "returnControlIDs": {
+                  "type": "string"
+                },
+                "maxPageSize": {
+                  "type": "number"
+                },
+                "formServiceAction": {
+                  "const": "R"
+                }
+              },
+              "additionalProperties": false
+            },
+            "cacheOffline": {
+              "type": "object",
+              "required": ["ttlSeconds"],
+              "properties": {
+                "ttlSeconds": {
+                  "type": "number"
+                },
+                "maxBytes": {
+                  "type": "number"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["name", "label", "mode", "inputFormat"],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1
+            },
+            "inputFormat": {
+              "enum": ["inputs", "generic", "repeating"]
+            },
+            "declaredInputs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "required": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "declaredOutputs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "containsContinueOnError": {
+              "type": "boolean"
+            },
+            "fileInputs": {
+              "type": "boolean"
+            },
+            "fileInputsRequired": {
+              "type": "boolean"
+            },
+            "fileOutputs": {
+              "type": "boolean"
+            },
+            "resultPath": {
+              "type": "string"
+            },
+            "detailName": {
+              "type": "string"
+            },
+            "maxRepeatingRows": {
+              "type": "number"
+            },
+            "maxPayloadBytes": {
+              "type": "number"
+            },
+            "confirmTitle": {
+              "type": "string"
+            },
+            "confirmMessage": {
+              "type": "string"
+            },
+            "confirmActionLabel": {
+              "type": "string"
+            },
+            "mode": {
+              "const": "mutation"
+            },
+            "formService": {
+              "type": "object",
+              "required": ["formName", "formServiceAction"],
+              "properties": {
+                "formName": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "version": {
+                  "type": "string"
+                },
+                "controlMap": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "returnControlIDs": {
+                  "type": "string"
+                },
+                "maxPageSize": {
+                  "type": "number"
+                },
+                "formServiceAction": {
+                  "enum": ["R", "C", "U", "D"]
+                },
+                "submitControlId": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "reconcileBinding": {
+              "type": "object",
+              "properties": {
+                "bindingKey": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "inputs": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/$defs/BindingExpr"
+                  }
+                },
+                "summaryTemplate": {
+                  "type": "string"
+                },
+                "targetStateKey": {
+                  "type": "string"
+                },
+                "baselineRowsPath": {
+                  "type": "string"
+                },
+                "match": {
+                  "type": "object",
+                  "required": ["keys"],
+                  "properties": {
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "minItems": 1
+                    },
+                    "expect": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "stagedField": {
+                            "type": "string"
+                          },
+                          "mode": {
+                            "enum": ["eq", "lte", "gte", "delta", "decreasedBy"]
+                          },
+                          "tolerance": {
+                            "type": "number"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "attemptedRowsKey": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "offlineQueueable": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "StackCard": {
       "type": "object",
       "required": ["id", "title", "blocks"],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "title": { "type": "string", "minLength": 1 },
-        "subtitle": { "type": "string" },
-        "onEnter": { "type": "array", "items": { "type": "object" } },
-        "guard": { "type": "object" },
-        "headerActions": { "type": "array", "items": { "type": "object" } },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "guard": {
+          "type": "object",
+          "required": ["allow", "message"],
+          "properties": {
+            "allow": {
+              "$ref": "#/$defs/PredicateExpr"
+            },
+            "message": {
+              "$ref": "#/$defs/BindingExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        "onEnter": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StackAction"
+          }
+        },
+        "refreshSeconds": {
+          "type": "number"
+        },
+        "speakOnEnter": {
+          "type": "string"
+        },
         "blocks": {
           "type": "array",
           "items": {
             "type": "object",
             "required": ["id", "kind"],
             "properties": {
-              "id": { "type": "string", "minLength": 1 },
-              "kind": {
+              "id": {
                 "type": "string",
+                "minLength": 1
+              },
+              "kind": {
                 "enum": [
                   "banner",
                   "section",
@@ -209,12 +1401,3927 @@
                   "fileUpload",
                   "actions",
                   "rawResponse"
+                ],
+                "type": "string"
+              },
+              "visible": {
+                "$ref": "#/$defs/PredicateExpr"
+              }
+            },
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["id", "kind", "tone", "message"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "banner"
+                  },
+                  "tone": {
+                    "enum": ["info", "warning", "danger", "success"]
+                  },
+                  "title": {
+                    "$ref": "#/$defs/BindingExpr"
+                  },
+                  "message": {
+                    "$ref": "#/$defs/BindingExpr"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "title", "blocks"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "section"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "step": {
+                    "type": "number"
+                  },
+                  "collapsible": {
+                    "type": "boolean"
+                  },
+                  "defaultCollapsed": {
+                    "type": "boolean"
+                  },
+                  "blocks": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StackBlock"
+                    }
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "left", "right"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "split"
+                  },
+                  "ratio": {
+                    "enum": ["equal", "wideLeft", "wideRight"]
+                  },
+                  "left": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StackBlock"
+                    }
+                  },
+                  "right": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StackBlock"
+                    }
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "tabs"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "tabs"
+                  },
+                  "stateKey": {
+                    "type": "string"
+                  },
+                  "tabs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["key", "label", "blocks"],
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "countExpr": {
+                          "$ref": "#/$defs/BindingExpr"
+                        },
+                        "blocks": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/StackBlock"
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "minItems": 1
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "fields", "actions"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "form"
+                  },
+                  "columns": {
+                    "enum": [1, 2]
+                  },
+                  "fields": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["id", "kind", "label", "stateKey"],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "kind": {
+                          "enum": [
+                            "text",
+                            "textarea",
+                            "number",
+                            "quantity",
+                            "scan",
+                            "select",
+                            "lookup",
+                            "date",
+                            "switch",
+                            "signature",
+                            "location",
+                            "rfidBatch",
+                            "scaleWeight"
+                          ]
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "stateKey": {
+                          "type": "string"
+                        },
+                        "placeholder": {
+                          "type": "string"
+                        },
+                        "hint": {
+                          "type": "string"
+                        },
+                        "options": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["value", "label"],
+                            "properties": {
+                              "value": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "optionsSource": {
+                          "type": "object",
+                          "required": ["rowsPath", "valueKey"],
+                          "properties": {
+                            "rowsPath": {
+                              "type": "string"
+                            },
+                            "valueKey": {
+                              "type": "string"
+                            },
+                            "labelKey": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "udc": {
+                          "type": "object",
+                          "required": ["sy", "rt"],
+                          "properties": {
+                            "sy": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "rt": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "lookupBinding": {
+                          "type": "string"
+                        },
+                        "lookupQueryInput": {
+                          "type": "string"
+                        },
+                        "lookupValueKey": {
+                          "type": "string"
+                        },
+                        "lookupLabelKey": {
+                          "type": "string"
+                        },
+                        "searchModes": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["id", "label", "kind", "binding", "queryInput"],
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "enum": ["scan", "text", "date"]
+                              },
+                              "binding": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "queryInput": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "keyboard": {
+                                "enum": ["default", "numeric", "none"]
+                              },
+                              "placeholder": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "accumulateSuffix": {
+                          "type": "string"
+                        },
+                        "clearOnScan": {
+                          "type": "boolean"
+                        },
+                        "scanRules": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["id", "label"],
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "tone": {
+                                "enum": ["success", "danger", "warning", "neutral", "info"]
+                              },
+                              "prefix": {
+                                "type": "string"
+                              },
+                              "pattern": {
+                                "type": "string"
+                              },
+                              "stripPrefix": {
+                                "type": "boolean"
+                              },
+                              "targetStateKey": {
+                                "type": "string"
+                              },
+                              "onMatch": {
+                                "type": "array",
+                                "items": {
+                                  "$ref": "#/$defs/StackAction"
+                                }
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "gs1Map": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string"
+                          }
+                        },
+                        "geofence": {
+                          "type": "object",
+                          "required": ["latitude", "longitude", "radiusMeters"],
+                          "properties": {
+                            "latitude": {
+                              "type": "number"
+                            },
+                            "longitude": {
+                              "type": "number"
+                            },
+                            "radiusMeters": {
+                              "type": "number"
+                            },
+                            "label": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "rfid": {
+                          "type": "object",
+                          "properties": {
+                            "epcPrefix": {
+                              "type": "string"
+                            },
+                            "maxTags": {
+                              "type": "number"
+                            },
+                            "minRssiDbm": {
+                              "type": "number"
+                            },
+                            "deduplicate": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "scale": {
+                          "type": "object",
+                          "required": ["expectedUnit"],
+                          "properties": {
+                            "expectedUnit": {
+                              "enum": ["LB", "KG", "G", "OZ"]
+                            },
+                            "allowTare": {
+                              "type": "boolean"
+                            },
+                            "requireStable": {
+                              "type": "boolean"
+                            },
+                            "minNetWeight": {
+                              "type": "number"
+                            },
+                            "maxNetWeight": {
+                              "type": "number"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "onScan": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/StackAction"
+                          }
+                        },
+                        "unit": {
+                          "type": "string"
+                        },
+                        "unitKey": {
+                          "type": "string"
+                        },
+                        "required": {
+                          "type": "boolean"
+                        },
+                        "requiredWhen": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "colSpan": {
+                          "enum": [1, 2]
+                        },
+                        "maxLength": {
+                          "type": "number"
+                        },
+                        "ddAlias": {
+                          "type": "string"
+                        },
+                        "decimals": {
+                          "type": "number"
+                        },
+                        "metadataSource": {
+                          "enum": ["jde", "inferred"]
+                        },
+                        "min": {
+                          "type": "number"
+                        },
+                        "max": {
+                          "type": "number"
+                        },
+                        "minExpr": {
+                          "$ref": "#/$defs/BindingExpr"
+                        },
+                        "maxExpr": {
+                          "$ref": "#/$defs/BindingExpr"
+                        },
+                        "step": {
+                          "type": "number"
+                        },
+                        "rows": {
+                          "type": "number"
+                        },
+                        "disabled": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "visible": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "onChange": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/StackAction"
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "validations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["id", "when", "message"],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "fieldKey": {
+                          "type": "string"
+                        },
+                        "severity": {
+                          "enum": ["block", "warn"]
+                        },
+                        "when": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "message": {
+                          "$ref": "#/$defs/BindingExpr"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "actions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["id", "label", "actions"],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "badge": {
+                          "type": "string"
+                        },
+                        "hotkey": {
+                          "type": "string"
+                        },
+                        "variant": {
+                          "enum": ["primary", "secondary", "ghost", "danger"]
+                        },
+                        "disabled": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "visible": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "actions": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/StackAction"
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "items"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "facts"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["label", "value"],
+                      "properties": {
+                        "label": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "$ref": "#/$defs/BindingExpr"
+                        },
+                        "format": {
+                          "enum": ["text", "currency", "number", "percent", "date", "jdeJulian"]
+                        },
+                        "decimalShift": {
+                          "type": "number"
+                        },
+                        "currencyCode": {
+                          "type": "string"
+                        },
+                        "currencyKey": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "items"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "metrics"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["id", "label", "rowsPath", "aggregate"],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "rowsPath": {
+                          "type": "string"
+                        },
+                        "aggregate": {
+                          "enum": ["count", "sum", "avg", "min", "max"]
+                        },
+                        "fieldKey": {
+                          "type": "string"
+                        },
+                        "formula": {
+                          "type": "object",
+                          "required": ["op", "leftKey", "rightKey"],
+                          "properties": {
+                            "op": {
+                              "enum": ["add", "sub", "mul", "div"]
+                            },
+                            "leftKey": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "rightKey": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "format": {
+                          "enum": ["text", "currency", "number", "percent", "date", "jdeJulian"]
+                        },
+                        "decimalShift": {
+                          "type": "number"
+                        },
+                        "currencyCode": {
+                          "type": "string"
+                        },
+                        "where": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "warningThreshold": {
+                          "type": "number"
+                        },
+                        "criticalThreshold": {
+                          "type": "number"
+                        },
+                        "thresholdDirection": {
+                          "enum": ["above", "below"]
+                        },
+                        "filterStateKey": {
+                          "type": "string"
+                        },
+                        "filterValue": {
+                          "type": "string"
+                        },
+                        "watchlistId": {
+                          "type": "string"
+                        },
+                        "widgetId": {
+                          "type": "string"
+                        },
+                        "onClick": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/StackAction"
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "title", "rowsPath", "labelKey"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "chart"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "chartType": {
+                    "enum": ["bar", "horizontalBar", "donut"]
+                  },
+                  "rowsPath": {
+                    "type": "string"
+                  },
+                  "labelKey": {
+                    "type": "string"
+                  },
+                  "valueKey": {
+                    "type": "string"
+                  },
+                  "aggregate": {
+                    "enum": ["sum", "count", "avg"]
+                  },
+                  "format": {
+                    "enum": ["text", "currency", "number", "percent", "date", "jdeJulian"]
+                  },
+                  "maxBars": {
+                    "type": "number"
+                  },
+                  "filterStateKey": {
+                    "type": "string"
+                  },
+                  "emptyMessage": {
+                    "type": "string"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "title", "binding", "inputs"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "attachments"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "binding": {
+                    "type": "string"
+                  },
+                  "inputs": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "$ref": "#/$defs/BindingExpr"
+                    }
+                  },
+                  "mediaObject": {
+                    "type": "object",
+                    "required": ["structure", "keyInputs"],
+                    "properties": {
+                      "structure": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "keyInputs": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/BindingExpr"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "preview": {
+                    "enum": ["list", "inline", "split"]
+                  },
+                  "autoLoad": {
+                    "type": "boolean"
+                  },
+                  "textKey": {
+                    "type": "string"
+                  },
+                  "itemsPath": {
+                    "type": "string"
+                  },
+                  "nameKey": {
+                    "type": "string"
+                  },
+                  "urlKey": {
+                    "type": "string"
+                  },
+                  "addBinding": {
+                    "type": "string"
+                  },
+                  "addNoteInput": {
+                    "type": "string"
+                  },
+                  "uploadBinding": {
+                    "type": "string"
+                  },
+                  "acceptedFileTypes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "maxFileSizeMb": {
+                    "type": "number"
+                  },
+                  "emptyMessage": {
+                    "type": "string"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "policyId"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "decisionBar"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "policyId": {
+                    "type": "string"
+                  },
+                  "submittedAtExpr": {
+                    "$ref": "#/$defs/BindingExpr"
+                  },
+                  "showSla": {
+                    "type": "boolean"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "title", "rowsPath", "columns"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "table"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "rowsPath": {
+                    "type": "string"
+                  },
+                  "columns": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["key", "label"],
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "format": {
+                          "enum": ["text", "currency", "number", "percent", "date", "jdeJulian"]
+                        },
+                        "width": {
+                          "enum": ["compact", "auto", "wide"]
+                        },
+                        "summary": {
+                          "enum": ["sum", "avg", "count"]
+                        },
+                        "decimalShift": {
+                          "type": "number"
+                        },
+                        "currencyCode": {
+                          "type": "string"
+                        },
+                        "currencyKey": {
+                          "type": "string"
+                        },
+                        "toneMap": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "enum": ["success", "danger", "warning", "neutral", "info"]
+                          }
+                        },
+                        "template": {
+                          "type": "string"
+                        },
+                        "formula": {
+                          "type": "object",
+                          "required": ["op", "leftKey", "rightKey"],
+                          "properties": {
+                            "op": {
+                              "enum": ["add", "sub", "mul", "div"]
+                            },
+                            "leftKey": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "rightKey": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "editable": {
+                          "type": "boolean"
+                        },
+                        "editType": {
+                          "enum": ["text", "number", "select"]
+                        },
+                        "editOptions": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["value", "label"],
+                            "properties": {
+                              "value": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": {
+                          "type": "boolean"
+                        },
+                        "requiredWhen": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "min": {
+                          "type": "number"
+                        },
+                        "max": {
+                          "type": "number"
+                        },
+                        "minExpr": {
+                          "$ref": "#/$defs/BindingExpr"
+                        },
+                        "maxExpr": {
+                          "$ref": "#/$defs/BindingExpr"
+                        },
+                        "maxLength": {
+                          "type": "number"
+                        },
+                        "pattern": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "filterField": {
+                    "type": "string"
+                  },
+                  "filterStateKey": {
+                    "type": "string"
+                  },
+                  "filterLabel": {
+                    "type": "string"
+                  },
+                  "emptyMessage": {
+                    "type": "string"
+                  },
+                  "selectStateKey": {
+                    "type": "string"
+                  },
+                  "rowActionLabel": {
+                    "type": "string"
+                  },
+                  "rowActionDisabled": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "rowActions": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StackAction"
+                    }
+                  },
+                  "rowButtons": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["id", "label", "actions"],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "badge": {
+                          "type": "string"
+                        },
+                        "hotkey": {
+                          "type": "string"
+                        },
+                        "variant": {
+                          "enum": ["primary", "secondary", "ghost", "danger"]
+                        },
+                        "disabled": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "visible": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "actions": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/StackAction"
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "bulkAction": {
+                    "type": "object",
+                    "required": ["label", "binding", "inputs"],
+                    "properties": {
+                      "label": {
+                        "type": "string"
+                      },
+                      "binding": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "inputs": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "$ref": "#/$defs/BindingExpr"
+                        }
+                      },
+                      "rowKeyFields": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "confirm": {
+                        "type": "boolean"
+                      },
+                      "onSuccess": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/StackAction"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "allowAddRow": {
+                    "type": "boolean"
+                  },
+                  "allowDeleteRow": {
+                    "type": "boolean"
+                  },
+                  "qbeRow": {
+                    "type": "boolean"
+                  },
+                  "groupBy": {
+                    "type": "string"
+                  },
+                  "groupHeader": {
+                    "type": "object",
+                    "properties": {
+                      "aggregates": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": ["label", "op"],
+                          "properties": {
+                            "label": {
+                              "type": "string"
+                            },
+                            "op": {
+                              "enum": ["count", "sum", "min", "max", "avg"]
+                            },
+                            "field": {
+                              "type": "string"
+                            },
+                            "format": {
+                              "enum": ["text", "currency", "number", "percent", "date", "jdeJulian"]
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "actions": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": ["id", "label", "actions"],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "badge": {
+                              "type": "string"
+                            },
+                            "hotkey": {
+                              "type": "string"
+                            },
+                            "variant": {
+                              "enum": ["primary", "secondary", "ghost", "danger"]
+                            },
+                            "disabled": {
+                              "$ref": "#/$defs/PredicateExpr"
+                            },
+                            "visible": {
+                              "$ref": "#/$defs/PredicateExpr"
+                            },
+                            "actions": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/$defs/StackAction"
+                              }
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "rowRules": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["id", "when", "tone"],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "when": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "tone": {
+                          "enum": ["danger", "warning", "success", "info"]
+                        },
+                        "label": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "newRowTemplate": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "mobileCardTemplate": {
+                    "type": "object",
+                    "required": ["titleKey"],
+                    "properties": {
+                      "titleKey": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "subtitleKey": {
+                        "type": "string"
+                      },
+                      "badgeKey": {
+                        "type": "string"
+                      },
+                      "metricKey": {
+                        "type": "string"
+                      },
+                      "detailKeys": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "pageSize": {
+                    "type": "number"
+                  },
+                  "searchable": {
+                    "type": "boolean"
+                  },
+                  "sortable": {
+                    "type": "boolean"
+                  },
+                  "exportable": {
+                    "type": "boolean"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "title", "targetStateKey"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "fileUpload"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "targetStateKey": {
+                    "type": "string"
+                  },
+                  "requiredColumns": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "maxRows": {
+                    "type": "number"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "buttons"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "actions"
+                  },
+                  "layout": {
+                    "enum": ["buttons", "tiles"]
+                  },
+                  "buttons": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["id", "label", "actions"],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "badge": {
+                          "type": "string"
+                        },
+                        "hotkey": {
+                          "type": "string"
+                        },
+                        "variant": {
+                          "enum": ["primary", "secondary", "ghost", "danger"]
+                        },
+                        "disabled": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "visible": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        },
+                        "actions": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/StackAction"
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "label", "valuePath"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "rawResponse"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "valuePath": {
+                    "type": "string"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "StackBlock": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "banner",
+            "section",
+            "split",
+            "tabs",
+            "form",
+            "facts",
+            "metrics",
+            "chart",
+            "attachments",
+            "decisionBar",
+            "table",
+            "fileUpload",
+            "actions",
+            "rawResponse"
+          ],
+          "type": "string"
+        },
+        "visible": {
+          "$ref": "#/$defs/PredicateExpr"
+        }
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["id", "kind", "tone", "message"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "banner"
+            },
+            "tone": {
+              "enum": ["info", "warning", "danger", "success"]
+            },
+            "title": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "message": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "title", "blocks"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "section"
+            },
+            "title": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "step": {
+              "type": "number"
+            },
+            "collapsible": {
+              "type": "boolean"
+            },
+            "defaultCollapsed": {
+              "type": "boolean"
+            },
+            "blocks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackBlock"
+              }
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "left", "right"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "split"
+            },
+            "ratio": {
+              "enum": ["equal", "wideLeft", "wideRight"]
+            },
+            "left": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackBlock"
+              }
+            },
+            "right": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackBlock"
+              }
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "tabs"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "tabs"
+            },
+            "stateKey": {
+              "type": "string"
+            },
+            "tabs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["key", "label", "blocks"],
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "countExpr": {
+                    "$ref": "#/$defs/BindingExpr"
+                  },
+                  "blocks": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StackBlock"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "minItems": 1
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "fields", "actions"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "form"
+            },
+            "columns": {
+              "enum": [1, 2]
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "kind", "label", "stateKey"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "enum": [
+                      "text",
+                      "textarea",
+                      "number",
+                      "quantity",
+                      "scan",
+                      "select",
+                      "lookup",
+                      "date",
+                      "switch",
+                      "signature",
+                      "location",
+                      "rfidBatch",
+                      "scaleWeight"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "stateKey": {
+                    "type": "string"
+                  },
+                  "placeholder": {
+                    "type": "string"
+                  },
+                  "hint": {
+                    "type": "string"
+                  },
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["value", "label"],
+                      "properties": {
+                        "value": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "optionsSource": {
+                    "type": "object",
+                    "required": ["rowsPath", "valueKey"],
+                    "properties": {
+                      "rowsPath": {
+                        "type": "string"
+                      },
+                      "valueKey": {
+                        "type": "string"
+                      },
+                      "labelKey": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "udc": {
+                    "type": "object",
+                    "required": ["sy", "rt"],
+                    "properties": {
+                      "sy": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "rt": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "lookupBinding": {
+                    "type": "string"
+                  },
+                  "lookupQueryInput": {
+                    "type": "string"
+                  },
+                  "lookupValueKey": {
+                    "type": "string"
+                  },
+                  "lookupLabelKey": {
+                    "type": "string"
+                  },
+                  "searchModes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["id", "label", "kind", "binding", "queryInput"],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": ["scan", "text", "date"]
+                        },
+                        "binding": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "queryInput": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "keyboard": {
+                          "enum": ["default", "numeric", "none"]
+                        },
+                        "placeholder": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "accumulateSuffix": {
+                    "type": "string"
+                  },
+                  "clearOnScan": {
+                    "type": "boolean"
+                  },
+                  "scanRules": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["id", "label"],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "tone": {
+                          "enum": ["success", "danger", "warning", "neutral", "info"]
+                        },
+                        "prefix": {
+                          "type": "string"
+                        },
+                        "pattern": {
+                          "type": "string"
+                        },
+                        "stripPrefix": {
+                          "type": "boolean"
+                        },
+                        "targetStateKey": {
+                          "type": "string"
+                        },
+                        "onMatch": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/StackAction"
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "gs1Map": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "geofence": {
+                    "type": "object",
+                    "required": ["latitude", "longitude", "radiusMeters"],
+                    "properties": {
+                      "latitude": {
+                        "type": "number"
+                      },
+                      "longitude": {
+                        "type": "number"
+                      },
+                      "radiusMeters": {
+                        "type": "number"
+                      },
+                      "label": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "rfid": {
+                    "type": "object",
+                    "properties": {
+                      "epcPrefix": {
+                        "type": "string"
+                      },
+                      "maxTags": {
+                        "type": "number"
+                      },
+                      "minRssiDbm": {
+                        "type": "number"
+                      },
+                      "deduplicate": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "scale": {
+                    "type": "object",
+                    "required": ["expectedUnit"],
+                    "properties": {
+                      "expectedUnit": {
+                        "enum": ["LB", "KG", "G", "OZ"]
+                      },
+                      "allowTare": {
+                        "type": "boolean"
+                      },
+                      "requireStable": {
+                        "type": "boolean"
+                      },
+                      "minNetWeight": {
+                        "type": "number"
+                      },
+                      "maxNetWeight": {
+                        "type": "number"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "onScan": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StackAction"
+                    }
+                  },
+                  "unit": {
+                    "type": "string"
+                  },
+                  "unitKey": {
+                    "type": "string"
+                  },
+                  "required": {
+                    "type": "boolean"
+                  },
+                  "requiredWhen": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "colSpan": {
+                    "enum": [1, 2]
+                  },
+                  "maxLength": {
+                    "type": "number"
+                  },
+                  "ddAlias": {
+                    "type": "string"
+                  },
+                  "decimals": {
+                    "type": "number"
+                  },
+                  "metadataSource": {
+                    "enum": ["jde", "inferred"]
+                  },
+                  "min": {
+                    "type": "number"
+                  },
+                  "max": {
+                    "type": "number"
+                  },
+                  "minExpr": {
+                    "$ref": "#/$defs/BindingExpr"
+                  },
+                  "maxExpr": {
+                    "$ref": "#/$defs/BindingExpr"
+                  },
+                  "step": {
+                    "type": "number"
+                  },
+                  "rows": {
+                    "type": "number"
+                  },
+                  "disabled": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "onChange": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StackAction"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "validations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "when", "message"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "fieldKey": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "enum": ["block", "warn"]
+                  },
+                  "when": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "message": {
+                    "$ref": "#/$defs/BindingExpr"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "actions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "label", "actions"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "badge": {
+                    "type": "string"
+                  },
+                  "hotkey": {
+                    "type": "string"
+                  },
+                  "variant": {
+                    "enum": ["primary", "secondary", "ghost", "danger"]
+                  },
+                  "disabled": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "actions": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StackAction"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "items"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "facts"
+            },
+            "title": {
+              "type": "string"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["label", "value"],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/BindingExpr"
+                  },
+                  "format": {
+                    "enum": ["text", "currency", "number", "percent", "date", "jdeJulian"]
+                  },
+                  "decimalShift": {
+                    "type": "number"
+                  },
+                  "currencyCode": {
+                    "type": "string"
+                  },
+                  "currencyKey": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "items"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "metrics"
+            },
+            "title": {
+              "type": "string"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "label", "rowsPath", "aggregate"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "rowsPath": {
+                    "type": "string"
+                  },
+                  "aggregate": {
+                    "enum": ["count", "sum", "avg", "min", "max"]
+                  },
+                  "fieldKey": {
+                    "type": "string"
+                  },
+                  "formula": {
+                    "type": "object",
+                    "required": ["op", "leftKey", "rightKey"],
+                    "properties": {
+                      "op": {
+                        "enum": ["add", "sub", "mul", "div"]
+                      },
+                      "leftKey": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "rightKey": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "format": {
+                    "enum": ["text", "currency", "number", "percent", "date", "jdeJulian"]
+                  },
+                  "decimalShift": {
+                    "type": "number"
+                  },
+                  "currencyCode": {
+                    "type": "string"
+                  },
+                  "where": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "warningThreshold": {
+                    "type": "number"
+                  },
+                  "criticalThreshold": {
+                    "type": "number"
+                  },
+                  "thresholdDirection": {
+                    "enum": ["above", "below"]
+                  },
+                  "filterStateKey": {
+                    "type": "string"
+                  },
+                  "filterValue": {
+                    "type": "string"
+                  },
+                  "watchlistId": {
+                    "type": "string"
+                  },
+                  "widgetId": {
+                    "type": "string"
+                  },
+                  "onClick": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StackAction"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "title", "rowsPath", "labelKey"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "chart"
+            },
+            "title": {
+              "type": "string"
+            },
+            "chartType": {
+              "enum": ["bar", "horizontalBar", "donut"]
+            },
+            "rowsPath": {
+              "type": "string"
+            },
+            "labelKey": {
+              "type": "string"
+            },
+            "valueKey": {
+              "type": "string"
+            },
+            "aggregate": {
+              "enum": ["sum", "count", "avg"]
+            },
+            "format": {
+              "enum": ["text", "currency", "number", "percent", "date", "jdeJulian"]
+            },
+            "maxBars": {
+              "type": "number"
+            },
+            "filterStateKey": {
+              "type": "string"
+            },
+            "emptyMessage": {
+              "type": "string"
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "title", "binding", "inputs"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "attachments"
+            },
+            "title": {
+              "type": "string"
+            },
+            "binding": {
+              "type": "string"
+            },
+            "inputs": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/BindingExpr"
+              }
+            },
+            "mediaObject": {
+              "type": "object",
+              "required": ["structure", "keyInputs"],
+              "properties": {
+                "structure": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "keyInputs": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/BindingExpr"
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "preview": {
+              "enum": ["list", "inline", "split"]
+            },
+            "autoLoad": {
+              "type": "boolean"
+            },
+            "textKey": {
+              "type": "string"
+            },
+            "itemsPath": {
+              "type": "string"
+            },
+            "nameKey": {
+              "type": "string"
+            },
+            "urlKey": {
+              "type": "string"
+            },
+            "addBinding": {
+              "type": "string"
+            },
+            "addNoteInput": {
+              "type": "string"
+            },
+            "uploadBinding": {
+              "type": "string"
+            },
+            "acceptedFileTypes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "maxFileSizeMb": {
+              "type": "number"
+            },
+            "emptyMessage": {
+              "type": "string"
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "policyId"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "decisionBar"
+            },
+            "title": {
+              "type": "string"
+            },
+            "policyId": {
+              "type": "string"
+            },
+            "submittedAtExpr": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "showSla": {
+              "type": "boolean"
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "title", "rowsPath", "columns"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "table"
+            },
+            "title": {
+              "type": "string"
+            },
+            "rowsPath": {
+              "type": "string"
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["key", "label"],
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "format": {
+                    "enum": ["text", "currency", "number", "percent", "date", "jdeJulian"]
+                  },
+                  "width": {
+                    "enum": ["compact", "auto", "wide"]
+                  },
+                  "summary": {
+                    "enum": ["sum", "avg", "count"]
+                  },
+                  "decimalShift": {
+                    "type": "number"
+                  },
+                  "currencyCode": {
+                    "type": "string"
+                  },
+                  "currencyKey": {
+                    "type": "string"
+                  },
+                  "toneMap": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "enum": ["success", "danger", "warning", "neutral", "info"]
+                    }
+                  },
+                  "template": {
+                    "type": "string"
+                  },
+                  "formula": {
+                    "type": "object",
+                    "required": ["op", "leftKey", "rightKey"],
+                    "properties": {
+                      "op": {
+                        "enum": ["add", "sub", "mul", "div"]
+                      },
+                      "leftKey": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "rightKey": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "editable": {
+                    "type": "boolean"
+                  },
+                  "editType": {
+                    "enum": ["text", "number", "select"]
+                  },
+                  "editOptions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["value", "label"],
+                      "properties": {
+                        "value": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": {
+                    "type": "boolean"
+                  },
+                  "requiredWhen": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "min": {
+                    "type": "number"
+                  },
+                  "max": {
+                    "type": "number"
+                  },
+                  "minExpr": {
+                    "$ref": "#/$defs/BindingExpr"
+                  },
+                  "maxExpr": {
+                    "$ref": "#/$defs/BindingExpr"
+                  },
+                  "maxLength": {
+                    "type": "number"
+                  },
+                  "pattern": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "filterField": {
+              "type": "string"
+            },
+            "filterStateKey": {
+              "type": "string"
+            },
+            "filterLabel": {
+              "type": "string"
+            },
+            "emptyMessage": {
+              "type": "string"
+            },
+            "selectStateKey": {
+              "type": "string"
+            },
+            "rowActionLabel": {
+              "type": "string"
+            },
+            "rowActionDisabled": {
+              "$ref": "#/$defs/PredicateExpr"
+            },
+            "rowActions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackAction"
+              }
+            },
+            "rowButtons": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "label", "actions"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "badge": {
+                    "type": "string"
+                  },
+                  "hotkey": {
+                    "type": "string"
+                  },
+                  "variant": {
+                    "enum": ["primary", "secondary", "ghost", "danger"]
+                  },
+                  "disabled": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "actions": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StackAction"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "bulkAction": {
+              "type": "object",
+              "required": ["label", "binding", "inputs"],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "binding": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "inputs": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/$defs/BindingExpr"
+                  }
+                },
+                "rowKeyFields": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "confirm": {
+                  "type": "boolean"
+                },
+                "onSuccess": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/StackAction"
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "allowAddRow": {
+              "type": "boolean"
+            },
+            "allowDeleteRow": {
+              "type": "boolean"
+            },
+            "qbeRow": {
+              "type": "boolean"
+            },
+            "groupBy": {
+              "type": "string"
+            },
+            "groupHeader": {
+              "type": "object",
+              "properties": {
+                "aggregates": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["label", "op"],
+                    "properties": {
+                      "label": {
+                        "type": "string"
+                      },
+                      "op": {
+                        "enum": ["count", "sum", "min", "max", "avg"]
+                      },
+                      "field": {
+                        "type": "string"
+                      },
+                      "format": {
+                        "enum": ["text", "currency", "number", "percent", "date", "jdeJulian"]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "actions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "label", "actions"],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      },
+                      "badge": {
+                        "type": "string"
+                      },
+                      "hotkey": {
+                        "type": "string"
+                      },
+                      "variant": {
+                        "enum": ["primary", "secondary", "ghost", "danger"]
+                      },
+                      "disabled": {
+                        "$ref": "#/$defs/PredicateExpr"
+                      },
+                      "visible": {
+                        "$ref": "#/$defs/PredicateExpr"
+                      },
+                      "actions": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/StackAction"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "rowRules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "when", "tone"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "when": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "tone": {
+                    "enum": ["danger", "warning", "success", "info"]
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "newRowTemplate": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "mobileCardTemplate": {
+              "type": "object",
+              "required": ["titleKey"],
+              "properties": {
+                "titleKey": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "subtitleKey": {
+                  "type": "string"
+                },
+                "badgeKey": {
+                  "type": "string"
+                },
+                "metricKey": {
+                  "type": "string"
+                },
+                "detailKeys": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "pageSize": {
+              "type": "number"
+            },
+            "searchable": {
+              "type": "boolean"
+            },
+            "sortable": {
+              "type": "boolean"
+            },
+            "exportable": {
+              "type": "boolean"
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "title", "targetStateKey"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "fileUpload"
+            },
+            "title": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "targetStateKey": {
+              "type": "string"
+            },
+            "requiredColumns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "maxRows": {
+              "type": "number"
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "buttons"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "actions"
+            },
+            "layout": {
+              "enum": ["buttons", "tiles"]
+            },
+            "buttons": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "label", "actions"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "badge": {
+                    "type": "string"
+                  },
+                  "hotkey": {
+                    "type": "string"
+                  },
+                  "variant": {
+                    "enum": ["primary", "secondary", "ghost", "danger"]
+                  },
+                  "disabled": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  },
+                  "actions": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/StackAction"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "label", "valuePath"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "rawResponse"
+            },
+            "label": {
+              "type": "string"
+            },
+            "valuePath": {
+              "type": "string"
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "StackAction": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "enum": [
+            "setState",
+            "navigate",
+            "closeDrawer",
+            "callOrchestration",
+            "runScript",
+            "openE1App",
+            "openE1Ube",
+            "openFastPath",
+            "openMessageCenter",
+            "sendE1Email",
+            "sendE1MeetingInvite",
+            "printLabel",
+            "runUbe",
+            "writeTag",
+            "runTransaction",
+            "collection",
+            "scanMatch",
+            "if",
+            "assert",
+            "confirm",
+            "feedback",
+            "focusField",
+            "freshnessCheck",
+            "resetState"
+          ],
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "key", "value"],
+          "properties": {
+            "type": {
+              "const": "setState"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/BindingExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "cardId"],
+          "properties": {
+            "type": {
+              "const": "navigate"
+            },
+            "cardId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "presentation": {
+              "enum": ["card", "drawer"]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "const": "closeDrawer"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "binding", "inputs"],
+          "properties": {
+            "type": {
+              "const": "callOrchestration"
+            },
+            "binding": {
+              "type": "string",
+              "minLength": 1
+            },
+            "inputs": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/BindingExpr"
+              }
+            },
+            "mediaObject": {
+              "type": "object",
+              "required": ["structure", "keyInputs"],
+              "properties": {
+                "structure": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "keyInputs": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/BindingExpr"
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "preview": {
+              "enum": ["list", "inline", "split"]
+            },
+            "autoLoad": {
+              "type": "boolean"
+            },
+            "repeatingRowsPath": {
+              "type": "string"
+            },
+            "repeatingInputs": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/BindingExpr"
+              }
+            },
+            "maxRows": {
+              "type": "number"
+            },
+            "maxBytes": {
+              "type": "number"
+            },
+            "targetStateKey": {
+              "type": "string"
+            },
+            "confirm": {
+              "type": "boolean"
+            },
+            "onSuccess": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackAction"
+              }
+            },
+            "onFailure": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackAction"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "scriptId"],
+          "properties": {
+            "type": {
+              "const": "runScript"
+            },
+            "scriptId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "confirm": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "appId", "formId"],
+          "properties": {
+            "type": {
+              "const": "openE1App"
+            },
+            "appId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "formId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "string"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/BindingExpr"
+              }
+            },
+            "mode": {
+              "type": "number"
+            },
+            "queryId": {
+              "type": "string"
+            },
+            "personalFormId": {
+              "type": "string"
+            },
+            "adhocQueryJSON": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": {}
+                }
+              ]
+            },
+            "watchlistId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "ubeId"],
+          "properties": {
+            "type": {
+              "const": "openE1Ube"
+            },
+            "ubeId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "string"
+            },
+            "launchAction": {
+              "type": "string"
+            },
+            "promptPO": {
+              "type": "string"
+            },
+            "syncRecent": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "command"],
+          "properties": {
+            "type": {
+              "const": "openFastPath"
+            },
+            "command": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "const": "openMessageCenter"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "formTitle", "parameterizedURL"],
+          "properties": {
+            "type": {
+              "const": "sendE1Email"
+            },
+            "formTitle": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "parameterizedURL": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "recipients": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "showParameterizedURL": {
+              "type": "boolean"
+            },
+            "mailtoInNewWindow": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "formTitle", "parameterizedURL"],
+          "properties": {
+            "type": {
+              "const": "sendE1MeetingInvite"
+            },
+            "formTitle": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "parameterizedURL": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "recipients": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "showParameterizedURL": {
+              "type": "boolean"
+            },
+            "useThunderbird": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "label", "format"],
+          "properties": {
+            "type": {
+              "const": "printLabel"
+            },
+            "label": {
+              "type": "string"
+            },
+            "format": {
+              "enum": ["zpl", "jdeReport"]
+            },
+            "zplTemplate": {
+              "type": "string"
+            },
+            "printerEndpoint": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "copies": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "binding": {
+              "type": "string"
+            },
+            "inputs": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/BindingExpr"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "reportName", "reportVersion"],
+          "properties": {
+            "type": {
+              "const": "runUbe"
+            },
+            "reportName": {
+              "type": "string",
+              "minLength": 1
+            },
+            "reportVersion": {
+              "type": "string",
+              "minLength": 1
+            },
+            "label": {
+              "type": "string"
+            },
+            "targetStateKey": {
+              "type": "string"
+            },
+            "downloadPdf": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "tag", "value"],
+          "properties": {
+            "type": {
+              "const": "writeTag"
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "confirm": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "transactionId"],
+          "properties": {
+            "type": {
+              "const": "runTransaction"
+            },
+            "transactionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "confirm": {
+              "type": "boolean"
+            },
+            "onSuccess": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackAction"
+              }
+            },
+            "onFailure": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackAction"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "op", "target"],
+          "properties": {
+            "type": {
+              "const": "collection"
+            },
+            "op": {
+              "enum": ["append", "upsert", "patch", "remove", "clear"]
+            },
+            "target": {
+              "type": "string",
+              "minLength": 1
+            },
+            "identity": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "values": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/BindingExpr"
+              }
+            },
+            "mergeSumKeys": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "onDuplicate": {
+              "enum": ["reject", "merge"]
+            },
+            "where": {
+              "$ref": "#/$defs/PredicateExpr"
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "duplicateMessage": {
+              "$ref": "#/$defs/BindingExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "rowsPath", "keys"],
+          "properties": {
+            "type": {
+              "const": "scanMatch"
+            },
+            "value": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "rowsPath": {
+              "type": "string",
+              "minLength": 1
+            },
+            "keys": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1
+            },
+            "packTablePath": {
+              "type": "string"
+            },
+            "packBarcodeKey": {
+              "type": "string"
+            },
+            "packItemKey": {
+              "type": "string"
+            },
+            "packQtyKey": {
+              "type": "string"
+            },
+            "where": {
+              "$ref": "#/$defs/PredicateExpr"
+            },
+            "pick": {
+              "enum": ["first", "unique"]
+            },
+            "targetStateKey": {
+              "type": "string"
+            },
+            "quantityStateKey": {
+              "type": "string"
+            },
+            "quantityFrom": {
+              "type": "string"
+            },
+            "onMatch": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackAction"
+              }
+            },
+            "onNoMatch": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackAction"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "when", "onTrue"],
+          "properties": {
+            "type": {
+              "const": "if"
+            },
+            "when": {
+              "$ref": "#/$defs/PredicateExpr"
+            },
+            "onTrue": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackAction"
+              }
+            },
+            "onFalse": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackAction"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "when", "message"],
+          "properties": {
+            "type": {
+              "const": "assert"
+            },
+            "when": {
+              "$ref": "#/$defs/PredicateExpr"
+            },
+            "message": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "title": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "severity": {
+              "enum": ["block", "warn"]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "title", "message"],
+          "properties": {
+            "type": {
+              "const": "confirm"
+            },
+            "title": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "message": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "actionLabel": {
+              "type": "string"
+            },
+            "onConfirm": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StackAction"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "tone"],
+          "properties": {
+            "type": {
+              "const": "feedback"
+            },
+            "tone": {
+              "enum": ["success", "error", "warning"]
+            },
+            "message": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "speak": {
+              "$ref": "#/$defs/BindingExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "const": "focusField"
+            },
+            "fieldId": {
+              "type": "string"
+            },
+            "stateKey": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "binding", "inputs", "stagedRowsPath", "keys"],
+          "properties": {
+            "type": {
+              "const": "freshnessCheck"
+            },
+            "binding": {
+              "type": "string",
+              "minLength": 1
+            },
+            "inputs": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/BindingExpr"
+              }
+            },
+            "stagedRowsPath": {
+              "type": "string",
+              "minLength": 1
+            },
+            "keys": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1
+            },
+            "expect": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "stagedField": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "enum": ["eq", "lte", "gte", "delta", "decreasedBy"]
+                  },
+                  "tolerance": {
+                    "type": "number"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "targetStateKey": {
+              "type": "string"
+            },
+            "message": {
+              "$ref": "#/$defs/BindingExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "const": "resetState"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "BindingExpr": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["$state"],
+              "properties": {
+                "$state": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$user"],
+              "properties": {
+                "$user": {
+                  "enum": [
+                    "userId",
+                    "userName",
+                    "environment",
+                    "role",
+                    "addressNumber",
+                    "locale",
+                    "dateFormat",
+                    "decimalFormat",
+                    "timeZone",
+                    "servicePack",
+                    "branchPlant"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$item"],
+              "properties": {
+                "$item": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$template"],
+              "properties": {
+                "$template": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$count"],
+              "properties": {
+                "$count": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": ["from"],
+                      "properties": {
+                        "from": {
+                          "type": "string"
+                        },
+                        "where": {
+                          "$ref": "#/$defs/PredicateExpr"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$sum"],
+              "properties": {
+                "$sum": {
+                  "type": "object",
+                  "required": ["from", "field"],
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "where": {
+                      "$ref": "#/$defs/PredicateExpr"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$find"],
+              "properties": {
+                "$find": {
+                  "type": "object",
+                  "required": ["from", "where"],
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    },
+                    "where": {
+                      "$ref": "#/$defs/PredicateExpr"
+                    },
+                    "field": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$math"],
+              "properties": {
+                "$math": {
+                  "type": "object",
+                  "required": ["op", "left", "right"],
+                  "properties": {
+                    "op": {
+                      "enum": ["add", "sub", "mul", "div"]
+                    },
+                    "left": {
+                      "$ref": "#/$defs/BindingExpr"
+                    },
+                    "right": {
+                      "$ref": "#/$defs/BindingExpr"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$derived"],
+              "properties": {
+                "$derived": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$today"],
+              "properties": {
+                "$today": {
+                  "type": "object",
+                  "properties": {
+                    "offsetDays": {
+                      "type": "number"
+                    },
+                    "format": {
+                      "enum": ["iso", "jdeJulian"]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$tag"],
+              "properties": {
+                "$tag": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$tagQuality"],
+              "properties": {
+                "$tagQuality": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$step"],
+              "properties": {
+                "$step": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["$cond", "whenTrue", "whenFalse"],
+              "properties": {
+                "$cond": {
+                  "$ref": "#/$defs/PredicateExpr"
+                },
+                "whenTrue": {
+                  "$ref": "#/$defs/BindingExpr"
+                },
+                "whenFalse": {
+                  "$ref": "#/$defs/BindingExpr"
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      ]
+    },
+    "PredicateExpr": {
+      "type": "object",
+      "required": ["op"],
+      "properties": {
+        "op": {
+          "enum": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "contains",
+            "startsWith",
+            "endsWith",
+            "in",
+            "empty",
+            "nonEmpty",
+            "some",
+            "every",
+            "hasRole",
+            "hasEntitlement",
+            "tagGood",
+            "and",
+            "or",
+            "not"
+          ],
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op", "left", "right"],
+          "properties": {
+            "op": {
+              "enum": ["eq", "ne", "gt", "gte", "lt", "lte", "contains", "startsWith", "endsWith"]
+            },
+            "left": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "right": {
+              "$ref": "#/$defs/BindingExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "value", "list"],
+          "properties": {
+            "op": {
+              "const": "in"
+            },
+            "value": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "list": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
                 ]
               }
             }
-          }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "value"],
+          "properties": {
+            "op": {
+              "enum": ["empty", "nonEmpty"]
+            },
+            "value": {
+              "$ref": "#/$defs/BindingExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "from", "where"],
+          "properties": {
+            "op": {
+              "enum": ["some", "every"]
+            },
+            "from": {
+              "type": "string"
+            },
+            "where": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "role"],
+          "properties": {
+            "op": {
+              "const": "hasRole"
+            },
+            "role": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "entitlement"],
+          "properties": {
+            "op": {
+              "const": "hasEntitlement"
+            },
+            "entitlement": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "tag"],
+          "properties": {
+            "op": {
+              "const": "tagGood"
+            },
+            "tag": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "clauses"],
+          "properties": {
+            "op": {
+              "enum": ["and", "or"]
+            },
+            "clauses": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PredicateExpr"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "clause"],
+          "properties": {
+            "op": {
+              "const": "not"
+            },
+            "clause": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
         }
-      }
+      ]
     }
   }
 }
