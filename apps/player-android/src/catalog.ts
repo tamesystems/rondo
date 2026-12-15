@@ -13,6 +13,8 @@ import {
   type VerifyStackEnvelopeOptions,
 } from '@tamesystems/rondo-stacks/core'
 
+import { missingAndroidTrustManifestMessage } from './config/trust-config.ts'
+
 export interface AndroidCatalogResult {
   readonly stacks: readonly StackSpec[]
   readonly skippedCount: number
@@ -260,6 +262,19 @@ async function fetchCatalogSpecsFromJde(
   return { specs, warnings }
 }
 
+function trustManifestRefusal(
+  enterpriseOne: EnterpriseOne,
+  verifyOptions: VerifyStackEnvelopeOptions | undefined,
+): string | undefined {
+  const policy = resolveHostTrustPolicy(enterpriseOne.user.environment, verifyOptions)
+  if (policy.requireSignature !== true) {
+    return undefined
+  }
+  return Object.keys(policy.publicKeys ?? {}).length === 0
+    ? missingAndroidTrustManifestMessage(enterpriseOne.user.environment)
+    : undefined
+}
+
 /**
  * Loads Mode A Stacks from JD Edwards Media Objects (`F00165`) and keeps Android-compatible apps.
  * Never substitutes demo stacks: an empty or failed catalog yields zero apps on a live connection.
@@ -273,6 +288,10 @@ export async function loadAndroidJdeCatalog(
   },
 ): Promise<AndroidCatalogResult> {
   const config = options?.config ?? DEFAULT_STACK_CATALOG_CONFIG
+  const refusal = trustManifestRefusal(enterpriseOne, options?.verifyOptions)
+  if (refusal !== undefined) {
+    return { stacks: [], skippedCount: 0, source: 'jde', warning: refusal }
+  }
   const { specs: loadedSpecs, warnings } = await fetchCatalogSpecsFromJde(
     enterpriseOne,
     config,

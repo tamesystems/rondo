@@ -86,6 +86,11 @@ export function buildAndroidAppRestrictionsXml(): string {
     android:description="Enables write effects while device journal storage is not qualified. Leave false (read-only) until device storage is qualified."
     android:restrictionType="bool"
     android:defaultValue="false" />
+  <restriction
+    android:key="trustManifest"
+    android:title="Pinned Ed25519 Trust Manifest (JSON)"
+    android:description="JSON trust manifest with version, publicKeys, and allowedEnvironments; required before production catalog stacks open."
+    android:restrictionType="string" />
 </restrictions>
 `
 }

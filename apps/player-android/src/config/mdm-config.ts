@@ -1,12 +1,17 @@
 import { NativeModules } from 'react-native'
 
-import { parseAisEndpoint, type ParseAisEndpointOptions } from '@tamesystems/rondo-host'
+import {
+  parseAisEndpoint,
+  type ParseAisEndpointOptions,
+  type StackTrustManifest,
+} from '@tamesystems/rondo-host'
 import {
   DEFAULT_STACK_CATALOG_CONFIG,
   type StackCatalogConfig,
 } from '@tamesystems/rondo-stacks/core'
 
 import type { ScannerDriverKind } from '../hardware/scanner-driver.ts'
+import { readAndroidTrustManifest } from './trust-config.ts'
 
 // Android Enterprise Managed Configurations (MDM AppConfig for Intune, SOTI MobiControl,
 // Workspace ONE) + Expo app.json `extra` bootstrap so plant operators never type server URLs.
@@ -30,6 +35,10 @@ export interface AndroidManagedConfig {
   readonly catalogConfig?: StackCatalogConfig | undefined
   /** Administrator opt-in enabling write effects on unqualified device journal storage. */
   readonly allowUnqualifiedWrites: boolean
+  /** Validated pinned Ed25519 trust manifest embedded in MDM/AppConfig or app extra. */
+  readonly trustManifest?: StackTrustManifest | undefined
+  /** Validation error for an embedded trust manifest; always fails catalog verification closed. */
+  readonly trustManifestError?: string | undefined
   readonly source: 'mdm' | 'app-config' | 'defaults'
 }
 
@@ -182,11 +191,46 @@ function resolveManagedSource(
   return hasRawEntries ? 'mdm' : 'defaults'
 }
 
+function parseTrustManifestFields(
+  rec: Record<string, unknown>,
+  fallback: Partial<AndroidManagedConfig>,
+): Pick<AndroidManagedConfig, 'trustManifest' | 'trustManifestError'> {
+  if (Object.hasOwn(rec, 'trustManifest')) {
+    const parsed = readAndroidTrustManifest(rec['trustManifest'])
+    if (parsed.status === 'ok') {
+      return { trustManifest: parsed.manifest }
+    }
+    if (parsed.status === 'invalid') {
+      return { trustManifestError: parsed.error }
+    }
+  }
+  if (fallback.trustManifest !== undefined) {
+    const parsed = readAndroidTrustManifest(fallback.trustManifest)
+    if (parsed.status === 'ok') {
+      return { trustManifest: parsed.manifest }
+    }
+    if (parsed.status === 'invalid') {
+      return { trustManifestError: parsed.error }
+    }
+  }
+  return fallback.trustManifestError !== undefined
+    ? { trustManifestError: fallback.trustManifestError }
+    : {}
+}
+
 function extractOptionalManagedFields(
   rec: Record<string, unknown>,
   fallback: Partial<AndroidManagedConfig>,
   options?: ParseAisEndpointOptions,
-): Pick<AndroidManagedConfig, 'defaultEnvironment' | 'defaultRole' | 'oidc' | 'catalogConfig'> {
+): Pick<
+  AndroidManagedConfig,
+  | 'defaultEnvironment'
+  | 'defaultRole'
+  | 'oidc'
+  | 'catalogConfig'
+  | 'trustManifest'
+  | 'trustManifestError'
+> {
   const defaultEnvironment = readString(rec, 'defaultEnvironment') ?? fallback.defaultEnvironment
   const defaultRole = readString(rec, 'defaultRole') ?? fallback.defaultRole
   const oidc = parseOidcConfig(rec, options) ?? fallback.oidc
@@ -196,6 +240,7 @@ function extractOptionalManagedFields(
     ...(defaultRole !== undefined ? { defaultRole } : {}),
     ...(oidc !== undefined ? { oidc } : {}),
     ...(catalogConfig !== undefined ? { catalogConfig } : {}),
+    ...parseTrustManifestFields(rec, fallback),
   }
 }
 

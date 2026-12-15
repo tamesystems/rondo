@@ -66,6 +66,7 @@ describe('Phase 8 native Android scanner plugin, camera compression, and barcode
     expect(xml).toContain('android:key="lockServerUrl"')
     expect(xml).toContain('android:key="oidcIssuer"')
     expect(xml).toContain('android:key="scannerPreset"')
+    expect(xml).toContain('android:key="trustManifest"')
   })
 
   it('bridges Zebra DataWedge & Honeywell intents via DeviceEventEmitter and provisions DataWedge', async () => {

@@ -68,6 +68,7 @@ import {
   type AndroidManagedConfig,
   type AndroidOidcConfig,
 } from './config/mdm-config.ts'
+import { resolveAndroidTrustConfiguration } from './config/trust-config.ts'
 import { createAndroidOperatorFeedback } from './feedback/operator-feedback.ts'
 import {
   FleetDiagnosticsModal,
@@ -104,6 +105,8 @@ import { openDefaultAndroidStackRuntimeEnv } from './storage/sqlite-runtime-env.
 export interface AndroidPlayerAppProps {
   readonly defaultAisBaseUrl?: string | undefined
   readonly managedConfig?: Partial<AndroidManagedConfig> | undefined
+  /** Expo app config `extra` record (including a packaged trust manifest when present). */
+  readonly appExtra?: unknown
   readonly catalogConfig?: StackCatalogConfig | undefined
   readonly runtimeEnv?: StackRuntimeEnv | undefined
   readonly secureStore?: SecureKeyValueStore | undefined
@@ -442,6 +445,7 @@ function LauncherScreen({
   stacks,
   skippedCount,
   warning,
+  trustError,
   loading,
   scannerKind,
   printerSummary,
@@ -462,6 +466,7 @@ function LauncherScreen({
   readonly stacks: readonly StackSpec[]
   readonly skippedCount: number
   readonly warning: string | undefined
+  readonly trustError: string | undefined
   readonly loading: boolean
   readonly scannerKind: string
   readonly printerSummary: string
@@ -521,6 +526,14 @@ function LauncherScreen({
       testID="android-player-launcher"
       title="Rondo Player"
     >
+      {trustError ? (
+        <Notice
+          message={trustError}
+          testID="catalog-trust-error"
+          title="Catalog trust configuration invalid"
+          tone="danger"
+        />
+      ) : null}
       {demoMode ? (
         <Notice
           message="Demo stacks run locally with simulated data and never connect to JD Edwards."
@@ -590,6 +603,7 @@ interface PlayerScreenParams {
   readonly stacks: readonly StackSpec[]
   readonly skippedCount: number
   readonly catalogWarning: string | undefined
+  readonly catalogTrustError: string | undefined
   readonly catalogLoading: boolean
   readonly runtimeEnv: StackRuntimeEnv | undefined
   readonly scanner: ScannerDriver
@@ -708,6 +722,7 @@ function renderPlayerScreen(params: PlayerScreenParams): ReactNode {
       stacks={params.stacks}
       themeMode={params.themeMode}
       onCycleTheme={params.onCycleTheme}
+      trustError={params.catalogTrustError}
       warning={params.catalogWarning}
     />
   )
@@ -736,35 +751,40 @@ function useManagedAppConfig(
   defaultAisBaseUrl: string,
   managedConfig: Partial<AndroidManagedConfig> | undefined,
   catalogConfig: StackCatalogConfig | undefined,
-): AndroidManagedConfig {
+  appExtra: unknown,
+): { readonly config: AndroidManagedConfig; readonly loaded: boolean } {
   const initial = useMemo(
     () =>
-      parseAndroidManagedConfig(
-        {},
-        {
-          aisBaseUrl: defaultAisBaseUrl,
-          catalogConfig,
-          ...managedConfig,
-        },
-      ),
-    [catalogConfig, defaultAisBaseUrl, managedConfig],
+      parseAndroidManagedConfig(appExtra, {
+        aisBaseUrl: defaultAisBaseUrl,
+        catalogConfig,
+        ...managedConfig,
+      }),
+    [appExtra, catalogConfig, defaultAisBaseUrl, managedConfig],
   )
-  const [config, setConfig] = useState<AndroidManagedConfig>(initial)
+  const [state, setState] = useState<{
+    readonly config: AndroidManagedConfig
+    readonly loaded: boolean
+  }>({ config: initial, loaded: false })
   useEffect(() => {
     let cancelled = false
-    void readAndroidManagedConfig({ fallback: initial }).then((loaded) => {
+    void readAndroidManagedConfig({
+      fallback: initial,
+      ...(appExtra !== undefined ? { appExtra } : {}),
+    }).then((loaded) => {
       if (!cancelled) {
-        setConfig(loaded)
+        setState({ config: loaded, loaded: true })
       }
     })
     return () => {
       cancelled = true
     }
-  }, [initial])
-  return config
+  }, [appExtra, initial])
+  return state
 }
 
 function useAndroidPlayerBootstrap(options: {
+  readonly ready: boolean
   readonly initialEnterpriseOne: EnterpriseOne | undefined
   readonly initialStacks: readonly StackSpec[] | undefined
   readonly secureStore: SecureKeyValueStore | undefined
@@ -773,6 +793,7 @@ function useAndroidPlayerBootstrap(options: {
   readonly onBootComplete: () => void
 }): void {
   const {
+    ready,
     initialEnterpriseOne,
     initialStacks,
     secureStore,
@@ -781,6 +802,9 @@ function useAndroidPlayerBootstrap(options: {
     onBootComplete,
   } = options
   useEffect(() => {
+    if (!ready) {
+      return undefined
+    }
     if (initialEnterpriseOne !== undefined) {
       if (initialStacks === undefined) {
         void onSessionLoaded(initialEnterpriseOne)
@@ -807,7 +831,7 @@ function useAndroidPlayerBootstrap(options: {
     return () => {
       cancelled = true
     }
-  }, [initialEnterpriseOne, initialStacks, secureStore])
+  }, [initialEnterpriseOne, initialStacks, ready, secureStore])
 }
 
 function renderActiveReauthSheet(options: {
@@ -975,18 +999,39 @@ function useCatalogState(
   initialStacks: readonly StackSpec[] | undefined,
   catalogConfig: StackCatalogConfig | undefined,
   deviceId: string,
+  trust: {
+    readonly manifest: AndroidManagedConfig['trustManifest'] | undefined
+    readonly manifestError: string | undefined
+  },
 ) {
   const [stacks, setStacks] = useState<readonly StackSpec[]>(initialStacks ?? [])
   const [skippedCount, setSkippedCount] = useState(0)
   const [catalogWarning, setCatalogWarning] = useState<string | undefined>(undefined)
+  const [catalogTrustError, setCatalogTrustError] = useState<string | undefined>(undefined)
   const [catalogLoading, setCatalogLoading] = useState(false)
 
   const refreshCatalog = async (e1: EnterpriseOne) => {
     setCatalogLoading(true)
     try {
+      const resolvedTrust = resolveAndroidTrustConfiguration({
+        ...(trust.manifest !== undefined ? { manifest: trust.manifest } : {}),
+        ...(trust.manifestError !== undefined ? { manifestError: trust.manifestError } : {}),
+        environment: e1.user.environment,
+      })
+      if (resolvedTrust.error !== undefined) {
+        setStacks([])
+        setSkippedCount(0)
+        setCatalogWarning(undefined)
+        setCatalogTrustError(resolvedTrust.error)
+        return
+      }
+      setCatalogTrustError(undefined)
       const result = await loadAndroidJdeCatalog(e1, {
         config: catalogConfig,
         deviceId,
+        ...(resolvedTrust.verifyOptions !== undefined
+          ? { verifyOptions: resolvedTrust.verifyOptions }
+          : {}),
       })
       setStacks(result.stacks)
       setSkippedCount(result.skippedCount)
@@ -1000,12 +1045,52 @@ function useCatalogState(
     stacks,
     skippedCount,
     catalogWarning,
+    catalogTrustError,
     catalogLoading,
     setStacks,
     setSkippedCount,
     setCatalogWarning,
+    setCatalogTrustError,
     refreshCatalog,
   }
+}
+
+function useDemoCatalogActions(options: {
+  readonly catalog: ReturnType<typeof useCatalogState>
+  readonly demoMode: boolean
+  readonly setAuthError: (error: string | undefined) => void
+  readonly setDemoMode: (mode: boolean) => void
+  readonly setRawEnterpriseOne: (e1: EnterpriseOne | undefined) => void
+  readonly setStoredSession: (session: StoredAndroidSession | undefined) => void
+}): {
+  readonly handleLaunchDemo: () => void
+  readonly refreshCatalog: (e1: EnterpriseOne) => Promise<void>
+} {
+  const { catalog, demoMode, setAuthError, setDemoMode, setRawEnterpriseOne, setStoredSession } =
+    options
+
+  const handleLaunchDemo = () => {
+    setAuthError(undefined)
+    setStoredSession(undefined)
+    setDemoMode(true)
+    setRawEnterpriseOne(createDemoAndroidEnterpriseOne())
+    catalog.setStacks(createDemoAndroidStacks())
+    catalog.setSkippedCount(0)
+    catalog.setCatalogTrustError(undefined)
+    catalog.setCatalogWarning(undefined)
+  }
+
+  const refreshCatalog = async (e1: EnterpriseOne) => {
+    if (demoMode) {
+      catalog.setStacks(createDemoAndroidStacks())
+      catalog.setSkippedCount(0)
+      catalog.setCatalogWarning(undefined)
+      return
+    }
+    await catalog.refreshCatalog(e1)
+  }
+
+  return { handleLaunchDemo, refreshCatalog }
 }
 
 function useAndroidHostLifecycle(options: {
@@ -1099,11 +1184,13 @@ function useAndroidHostLifecycle(options: {
 }
 
 function useAndroidPlayerController(props: AndroidPlayerAppProps) {
-  const config = useManagedAppConfig(
+  const managed = useManagedAppConfig(
     props.defaultAisBaseUrl ?? '',
     props.managedConfig,
     props.catalogConfig,
+    props.appExtra,
   )
+  const config = managed.config
   const scanner = useAndroidScanner(props.scanner, config.scannerPreset)
   const feedback = useMemo(
     () => props.feedback ?? createAndroidOperatorFeedback(),
@@ -1115,6 +1202,10 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
     props.initialStacks,
     config.catalogConfig ?? props.catalogConfig,
     effectiveDeviceId,
+    {
+      manifest: config.trustManifest,
+      manifestError: config.trustManifestError,
+    },
   )
   const [booting, setBooting] = useState(props.initialEnterpriseOne === undefined)
   const [authBusy, setAuthBusy] = useState(false)
@@ -1151,6 +1242,7 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
   )
 
   useAndroidPlayerBootstrap({
+    ready: managed.loaded,
     initialEnterpriseOne: props.initialEnterpriseOne,
     initialStacks: props.initialStacks,
     secureStore: props.secureStore,
@@ -1204,28 +1296,18 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
     setRawEnterpriseOne(undefined)
     setStoredSession(undefined)
     catalog.setStacks([])
+    catalog.setCatalogTrustError(undefined)
     void clearStoredAndroidSession(props.secureStore)
   }
 
-  const handleLaunchDemo = () => {
-    setAuthError(undefined)
-    setStoredSession(undefined)
-    setDemoMode(true)
-    setRawEnterpriseOne(createDemoAndroidEnterpriseOne())
-    catalog.setStacks(createDemoAndroidStacks())
-    catalog.setSkippedCount(0)
-    catalog.setCatalogWarning(undefined)
-  }
-
-  const refreshCatalog = async (e1: EnterpriseOne) => {
-    if (demoMode) {
-      catalog.setStacks(createDemoAndroidStacks())
-      catalog.setSkippedCount(0)
-      catalog.setCatalogWarning(undefined)
-      return
-    }
-    await catalog.refreshCatalog(e1)
-  }
+  const { handleLaunchDemo, refreshCatalog } = useDemoCatalogActions({
+    catalog,
+    demoMode,
+    setAuthError,
+    setDemoMode,
+    setRawEnterpriseOne,
+    setStoredSession,
+  })
 
   return {
     config,
@@ -1242,6 +1324,7 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
     stacks: catalog.stacks,
     skippedCount: catalog.skippedCount,
     catalogWarning: catalog.catalogWarning,
+    catalogTrustError: catalog.catalogTrustError,
     catalogLoading: catalog.catalogLoading,
     activeStack,
     setActiveStack,
@@ -1675,6 +1758,7 @@ export function AndroidPlayerApp(props: AndroidPlayerAppProps) {
           stacks: ctrl.stacks,
           skippedCount: ctrl.skippedCount,
           catalogWarning: ctrl.catalogWarning,
+          catalogTrustError: ctrl.catalogTrustError,
           catalogLoading: ctrl.catalogLoading,
           runtimeEnv: printer.runtimeEnv,
           scanner: ctrl.scanner,

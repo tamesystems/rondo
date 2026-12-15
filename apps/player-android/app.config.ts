@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import type { ConfigContext, ExpoConfig } from 'expo/config'
 import {
@@ -8,6 +9,8 @@ import {
   withDangerousMod,
   type ConfigPlugin,
 } from 'expo/config-plugins'
+
+import { parseStackTrustManifest, stringifyStackTrustManifest } from '@tamesystems/rondo-host'
 
 import { withE1HardwareAndMdm } from './plugins/withE1HardwareAndMdm.ts'
 import { withE1IosEnterprise } from './plugins/withE1IosEnterprise.ts'
@@ -106,12 +109,28 @@ function readEnvString(key: string): string {
   return typeof raw === 'string' ? raw.trim() : ''
 }
 
+function readTrustManifestEnv(): string | undefined {
+  const configured = readEnvString('E1_TRUST_MANIFEST') || readEnvString('RONDO_TRUST_MANIFEST')
+  if (configured === '') {
+    return undefined
+  }
+  const source = configured.startsWith('{')
+    ? configured
+    : readFileSync(resolve(process.cwd(), configured), 'utf8')
+  const parsed = parseStackTrustManifest(source)
+  if (!parsed.ok) {
+    throw new Error(`Invalid Android trust manifest: ${parsed.error}`)
+  }
+  return stringifyStackTrustManifest(parsed.manifest)
+}
+
 export default function createAndroidPlayerConfig({ config }: ConfigContext): ExpoConfig {
   const androidPackage = readEnvString('E1_ANDROID_PACKAGE') || 'org.e1pages.player'
   const allowCleartext = readEnvString('E1_ALLOW_CLEARTEXT') === 'true'
   if (readEnvString('EAS_BUILD_PROFILE') === 'production' && allowCleartext) {
     throw new Error('Production Android builds must enforce HTTPS-only AIS traffic.')
   }
+  const trustManifest = readTrustManifestEnv()
   const iosBundleId = readEnvString('E1_IOS_BUNDLE_ID') || androidPackage
   return withE1IosEnterprise(
     withE1HardwareAndMdm(
@@ -142,6 +161,7 @@ export default function createAndroidPlayerConfig({ config }: ConfigContext): Ex
                 ...config.extra,
                 defaultAisBaseUrl: readEnvString('E1_AIS_BASE_URL'),
                 defaultCatalogUdo: readEnvString('E1_STACK_CATALOG_UDO'),
+                ...(trustManifest !== undefined ? { trustManifest } : {}),
               },
             },
             { allowCleartext },
