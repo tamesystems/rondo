@@ -1,8 +1,6 @@
-import { walkActionTree } from './action-descriptors.ts'
-import { extractBindingExprRefs, extractPredicateExprRefs } from './binding-refs.ts'
-import { getBlockChildLists } from './block-descriptors.ts'
-import type { BindingExpr, StackAction, StackBlock, StackCard, StackSpec } from './spec.ts'
 import type { StackSelection } from './stack-patch.ts'
+import type { StackBlock, StackCard, StackSpec } from './spec.ts'
+import { walkStackSpec, type StackExprContext, type StackStateRef } from './stack-ir.ts'
 
 // Pure static data-lineage analyzer for StackSpec v1.
 // Traces every state key producer/consumer and every orchestration usage across cards, blocks,
@@ -12,6 +10,8 @@ export interface DataFlowRef {
   readonly label: string
   readonly selection: StackSelection
   readonly role: 'writer' | 'reader'
+  readonly path?: string | undefined
+  readonly location?: string | undefined
 }
 
 export interface StateKeyLineage {
@@ -44,7 +44,24 @@ interface Collector {
   readonly rowReaders: UnwiredStateRead[]
 }
 
-const SCRIPT_SET_STATE = /\bsetState\s*\(\s*['"]([A-Za-z0-9_.-]+)['"]/g
+interface LocationScope {
+  readonly label: string
+  readonly selection: StackSelection
+}
+
+interface BlockContext {
+  readonly card: StackCard
+  readonly block: StackBlock
+  readonly location: string
+  readonly label: string
+  readonly selection: StackSelection
+}
+
+interface FlowContext {
+  readonly collector: Collector
+  readonly scopes: Map<string, LocationScope>
+  readonly card: StackCard
+}
 
 function rootStateKey(path: string): string {
   const trimmed = path.trim()
@@ -66,9 +83,13 @@ function ensureStateBucket(collector: Collector, rawKey: string): MutableLineage
 }
 
 function addUniqueRef(list: DataFlowRef[], next: DataFlowRef): void {
-  const sig = `${next.role}:${next.label}:${JSON.stringify(next.selection)}`
+  const sig = `${next.role}:${next.label}:${JSON.stringify(next.selection)}:${next.path ?? ''}:${next.location ?? ''}`
   if (
-    !list.some((item) => `${item.role}:${item.label}:${JSON.stringify(item.selection)}` === sig)
+    !list.some(
+      (item) =>
+        `${item.role}:${item.label}:${JSON.stringify(item.selection)}:${item.path ?? ''}:${item.location ?? ''}` ===
+        sig,
+    )
   ) {
     list.push(next)
   }
@@ -79,10 +100,17 @@ function recordStateWrite(
   key: string,
   label: string,
   selection: StackSelection,
+  location?: string,
 ): void {
   const bucket = ensureStateBucket(collector, key)
   if (bucket !== undefined) {
-    addUniqueRef(bucket.writers, { label, selection, role: 'writer' })
+    addUniqueRef(bucket.writers, {
+      label,
+      selection,
+      role: 'writer',
+      path: key,
+      location,
+    })
   }
 }
 
@@ -91,10 +119,17 @@ function recordStateRead(
   key: string,
   label: string,
   selection: StackSelection,
+  location?: string,
 ): void {
   const bucket = ensureStateBucket(collector, key)
   if (bucket !== undefined) {
-    addUniqueRef(bucket.readers, { label, selection, role: 'reader' })
+    addUniqueRef(bucket.readers, {
+      label,
+      selection,
+      role: 'reader',
+      path: key,
+      location,
+    })
   }
 }
 
@@ -116,344 +151,297 @@ function recordOrchUse(
   addUniqueRef(list, { label, selection, role: 'reader' })
 }
 
-function visitBindingExpr(
-  collector: Collector,
-  expr: BindingExpr | undefined,
+function registerScope(
+  scopes: Map<string, LocationScope>,
+  location: string,
   label: string,
   selection: StackSelection,
 ): void {
-  for (const ref of extractBindingExprRefs(expr)) {
-    if (ref.kind === 'state') {
-      recordStateRead(collector, ref.path, label, selection)
-    }
-  }
+  scopes.set(location, { label, selection })
 }
 
-function visitActionInputs(
-  collector: Collector,
-  inputs: Readonly<Record<string, BindingExpr>> | undefined,
-  label: string,
-  selection: StackSelection,
-): void {
-  if (inputs === undefined) {
-    return
-  }
-  for (const expr of Object.values(inputs)) {
-    visitBindingExpr(collector, expr, label, selection)
-  }
-}
-
-function visitPredicateStateReads(
-  collector: Collector,
-  pred: import('./spec.ts').PredicateExpr | undefined,
-  label: string,
-  selection: StackSelection,
-): void {
-  for (const ref of extractPredicateExprRefs(pred)) {
-    if (ref.kind === 'state') {
-      recordStateRead(collector, ref.path, label, selection)
-    }
-  }
-}
-
-function visitFreshnessCheckAction(
-  collector: Collector,
-  action: Extract<StackAction, { type: 'freshnessCheck' }>,
-  label: string,
-  selection: StackSelection,
-): void {
-  recordOrchUse(collector, action.binding, label, selection)
-  recordStateRead(collector, rootStateKey(action.stagedRowsPath), label, selection)
-  visitActionInputs(collector, action.inputs, label, selection)
-  if (action.targetStateKey) {
-    recordStateWrite(collector, action.targetStateKey, label, selection)
-  }
-  if (action.message !== undefined) {
-    visitBindingExpr(collector, action.message, label, selection)
-  }
-}
-
-function visitFlowAction(
-  collector: Collector,
-  action: StackAction,
-  label: string,
-  selection: StackSelection,
-): void {
-  if (action.type === 'freshnessCheck') {
-    visitFreshnessCheckAction(collector, action, label, selection)
-    return
-  }
-  if (action.type === 'collection') {
-    recordStateWrite(collector, action.target, label, selection)
-    visitActionInputs(collector, action.values, label, selection)
-    visitBindingExpr(collector, action.duplicateMessage, label, selection)
-    visitPredicateStateReads(collector, action.where, label, selection)
-  } else if (action.type === 'scanMatch') {
-    recordStateRead(collector, action.rowsPath, label, selection)
-    if (action.packTablePath) {
-      recordStateRead(collector, action.packTablePath, label, selection)
-    }
-    if (action.targetStateKey) {
-      recordStateWrite(collector, action.targetStateKey, label, selection)
-    }
-    if (action.quantityStateKey) {
-      recordStateWrite(collector, action.quantityStateKey, label, selection)
-    }
-    visitBindingExpr(collector, action.value, label, selection)
-  } else if (action.type === 'if' || action.type === 'assert') {
-    visitPredicateStateReads(collector, action.when, label, selection)
-    if (action.type === 'assert') {
-      visitBindingExpr(collector, action.message, label, selection)
-    }
-  } else if (action.type === 'confirm') {
-    visitBindingExpr(collector, action.title, label, selection)
-    visitBindingExpr(collector, action.message, label, selection)
-  } else if (action.type === 'feedback') {
-    visitBindingExpr(collector, action.message, label, selection)
-    visitBindingExpr(collector, action.speak, label, selection)
-  }
-}
-
-function visitSingleAction(
-  collector: Collector,
-  action: StackAction,
-  label: string,
-  selection: StackSelection,
-): void {
-  if (action.type === 'setState') {
-    recordStateWrite(collector, action.key, label, selection)
-    visitBindingExpr(collector, action.value, label, selection)
-  } else if (action.type === 'callOrchestration') {
-    recordOrchUse(collector, action.binding, label, selection)
-    visitActionInputs(collector, action.inputs, label, selection)
-    visitActionInputs(collector, action.repeatingInputs, label, selection)
-    if (action.repeatingRowsPath) {
-      recordStateRead(collector, action.repeatingRowsPath, label, selection)
-    }
-    if (action.targetStateKey) {
-      recordStateWrite(collector, action.targetStateKey, label, selection)
-    }
-  } else if (action.type === 'openE1App') {
-    visitActionInputs(collector, action.params, label, selection)
-  } else if (action.type === 'writeTag') {
-    visitBindingExpr(collector, action.value, label, selection)
-  } else if (action.type === 'printLabel') {
-    if (action.binding) {
-      recordOrchUse(collector, action.binding, label, selection)
-    }
-    visitActionInputs(collector, action.inputs, label, selection)
-  } else {
-    visitFlowAction(collector, action, label, selection)
-  }
-}
-
-function visitActions(
-  collector: Collector,
-  actions: readonly StackAction[] | undefined,
-  label: string,
-  selection: StackSelection,
-): void {
-  walkActionTree(actions, (action) => visitSingleAction(collector, action, label, selection))
-}
-
-function visitFormBlock(
-  collector: Collector,
-  card: StackCard,
-  block: Extract<StackBlock, { kind: 'form' }>,
-): void {
-  for (const field of block.fields) {
-    const sel: StackSelection = {
-      kind: 'field',
-      cardId: card.id,
-      formId: block.id,
-      fieldId: field.id,
-    }
-    const label = `${card.title} · Field "${field.label}"`
-    recordStateWrite(collector, field.stateKey, label, sel)
-    if (field.optionsSource?.rowsPath) {
-      recordStateRead(collector, field.optionsSource.rowsPath, label, sel)
-    }
-    if (field.lookupBinding) {
-      recordOrchUse(collector, field.lookupBinding, label, sel)
-    }
-    for (const mode of field.searchModes ?? []) {
-      recordOrchUse(collector, mode.binding, `${label} · Search "${mode.label}"`, sel)
-    }
-    if (field.unitKey) {
-      recordStateRead(collector, field.unitKey, label, sel)
-    }
-    for (const rule of field.scanRules ?? []) {
-      if (rule.targetStateKey) {
-        recordStateWrite(collector, rule.targetStateKey, `${label} · Scan "${rule.label}"`, sel)
+function resolveScope(scopes: Map<string, LocationScope>, at: string): LocationScope {
+  let best: LocationScope | undefined
+  let bestLength = -1
+  for (const [location, scope] of scopes) {
+    if (at === location || at.startsWith(`${location}.`)) {
+      if (location.length > bestLength) {
+        best = scope
+        bestLength = location.length
       }
-      visitActions(collector, rule.onMatch, `${label} · Scan "${rule.label}"`, sel)
     }
-    visitActions(collector, field.onChange, label, sel)
-    visitActions(collector, field.onScan, `${label} · onScan`, sel)
   }
-  for (const btn of block.actions) {
-    const sel: StackSelection = {
-      kind: 'action',
-      cardId: card.id,
-      blockId: block.id,
-      buttonId: btn.id,
-    }
-    visitActions(collector, btn.actions, `${card.title} · Button "${btn.label}"`, sel)
-  }
+  return best ?? { label: 'Stack', selection: { kind: 'stack' } }
 }
 
-function visitTableBlock(
+const BLOCK_LABELS: {
+  readonly [K in StackBlock['kind']]: (
+    card: StackCard,
+    block: Extract<StackBlock, { kind: K }>,
+  ) => string
+} = {
+  banner: (card) => `${card.title} · Banner`,
+  section: (card, block) => `${card.title} · Section "${block.title}"`,
+  split: (card) => `${card.title} · Split`,
+  tabs: (card) => `${card.title} · Tabs`,
+  form: (card) => `${card.title} · Form`,
+  facts: (card, block) => `${card.title} · Facts "${block.title ?? block.id}"`,
+  metrics: (card, block) => `${card.title} · Metrics "${block.title ?? block.id}"`,
+  table: (card, block) => `${card.title} · Table "${block.title}"`,
+  chart: (card, block) => `${card.title} · Chart "${block.title}"`,
+  actions: (card) => `${card.title} · Actions`,
+  rawResponse: (card, block) => `${card.title} · ${block.label}`,
+  attachments: (card, block) => `${card.title} · Attachments "${block.title}"`,
+  fileUpload: (card, block) => `${card.title} · Upload "${block.title}"`,
+  decisionBar: (card) => `${card.title} · Decision Bar`,
+}
+
+function blockLabel(card: StackCard, block: StackBlock): string {
+  const fn = BLOCK_LABELS[block.kind] as (c: StackCard, b: StackBlock) => string
+  return fn(card, block)
+}
+
+function pushRowReader(
   collector: Collector,
-  card: StackCard,
-  block: Extract<StackBlock, { kind: 'table' }>,
+  statePath: string,
+  label: string,
+  location: string,
+  selection: StackSelection,
 ): void {
-  const sel: StackSelection = { kind: 'block', cardId: card.id, blockId: block.id }
-  const label = `${card.title} · Table "${block.title}"`
-  const key = rootStateKey(block.rowsPath)
-  recordStateRead(collector, key, label, sel)
   collector.rowReaders.push({
-    stateKey: key,
-    label: `Table "${block.title}"`,
-    location: `cards.${card.id}.${block.id}`,
-    selection: sel,
+    stateKey: rootStateKey(statePath),
+    label,
+    location,
+    selection,
   })
-  if (block.allowAddRow) {
-    recordStateWrite(collector, key, `${label} (+ Add row)`, sel)
+}
+
+function registerTableFlow(
+  context: FlowContext,
+  block: Extract<StackBlock, { kind: 'table' }>,
+  label: string,
+  selection: StackSelection,
+  location: string,
+): void {
+  registerScope(context.scopes, `${location}.selectStateKey`, `${label} (selected row)`, selection)
+  registerScope(context.scopes, `${location}.filterStateKey`, `${label} (filter)`, selection)
+  registerScope(context.scopes, `${location}.allowAddRow`, `${label} (+ Add row)`, selection)
+  registerScope(context.scopes, `${location}.rowActions`, `${label} (row action)`, selection)
+  if (block.bulkAction !== undefined) {
+    registerScope(
+      context.scopes,
+      `${location}.bulkAction`,
+      `${label} · ${block.bulkAction.label}`,
+      selection,
+    )
   }
-  if (block.selectStateKey) {
-    recordStateWrite(collector, block.selectStateKey, `${label} (selected row)`, sel)
-  }
-  if (block.filterStateKey) {
-    recordStateWrite(collector, block.filterStateKey, `${label} (filter)`, sel)
-  }
-  visitActions(collector, block.rowActions, `${label} (row action)`, sel)
-  for (const btn of block.rowButtons ?? []) {
-    visitActions(collector, btn.actions, `${label} · ${btn.label}`, sel)
-  }
-  for (const btn of block.groupHeader?.actions ?? []) {
-    visitActions(collector, btn.actions, `${label} · Group · ${btn.label}`, sel)
-  }
-  if (block.bulkAction) {
-    recordOrchUse(collector, block.bulkAction.binding, `${label} · ${block.bulkAction.label}`, sel)
-    for (const expr of Object.values(block.bulkAction.inputs)) {
-      visitBindingExpr(collector, expr, `${label} · ${block.bulkAction.label}`, sel)
-    }
-    visitActions(collector, block.bulkAction.onSuccess, `${label} · ${block.bulkAction.label}`, sel)
+  pushRowReader(context.collector, block.rowsPath, `Table "${block.title}"`, location, selection)
+}
+
+function registerChartFlow(
+  context: FlowContext,
+  block: Extract<StackBlock, { kind: 'chart' }>,
+  label: string,
+  selection: StackSelection,
+  location: string,
+): void {
+  registerScope(context.scopes, `${location}.filterStateKey`, `${label} (cross-filter)`, selection)
+  pushRowReader(context.collector, block.rowsPath, `Chart "${block.title}"`, location, selection)
+}
+
+function registerMetricsFlow(
+  context: FlowContext,
+  block: Extract<StackBlock, { kind: 'metrics' }>,
+  _label: string,
+  selection: StackSelection,
+  location: string,
+): void {
+  for (const item of block.items) {
+    const itemLocation = `${location}.${item.id}`
+    const itemLabel = `${context.card.title} · KPI "${item.label}"`
+    registerScope(context.scopes, itemLocation, itemLabel, selection)
+    registerScope(
+      context.scopes,
+      `${itemLocation}.filterStateKey`,
+      `${itemLabel} (drill-down)`,
+      selection,
+    )
+    pushRowReader(context.collector, item.rowsPath, `Metric "${item.label}"`, location, selection)
   }
 }
 
-function visitDisplayBlock(
+function registerAttachmentsFlow(
+  context: FlowContext,
+  block: Extract<StackBlock, { kind: 'attachments' }>,
+  label: string,
+  selection: StackSelection,
+): void {
+  recordOrchUse(context.collector, block.binding, label, selection)
+  if (block.addBinding !== undefined) {
+    recordOrchUse(context.collector, block.addBinding, label, selection)
+  }
+  if (block.uploadBinding !== undefined) {
+    recordOrchUse(context.collector, block.uploadBinding, label, selection)
+  }
+}
+
+const BLOCK_FLOW_HANDLERS: {
+  readonly [K in StackBlock['kind']]: (
+    context: FlowContext,
+    block: Extract<StackBlock, { kind: K }>,
+    label: string,
+    selection: StackSelection,
+    location: string,
+  ) => void
+} = {
+  banner: () => {},
+  section: () => {},
+  split: () => {},
+  tabs: () => {},
+  form: () => {},
+  facts: () => {},
+  metrics: registerMetricsFlow,
+  table: registerTableFlow,
+  chart: registerChartFlow,
+  actions: () => {},
+  rawResponse: () => {},
+  attachments: registerAttachmentsFlow,
+  fileUpload: () => {},
+  decisionBar: () => {},
+}
+
+function handleBlock(
   collector: Collector,
+  scopes: Map<string, LocationScope>,
   card: StackCard,
   block: StackBlock,
-  sel: StackSelection,
-): void {
-  if (block.kind === 'chart') {
-    const key = rootStateKey(block.rowsPath)
-    const label = `${card.title} · Chart "${block.title}"`
-    recordStateRead(collector, key, label, sel)
-    collector.rowReaders.push({
-      stateKey: key,
-      label: `Chart "${block.title}"`,
-      location: `cards.${card.id}.${block.id}`,
-      selection: sel,
-    })
-    if (block.filterStateKey) {
-      recordStateWrite(collector, block.filterStateKey, `${label} (cross-filter)`, sel)
-    }
-  } else if (block.kind === 'metrics') {
-    for (const item of block.items) {
-      const key = rootStateKey(item.rowsPath)
-      const label = `${card.title} · KPI "${item.label}"`
-      recordStateRead(collector, key, label, sel)
-      collector.rowReaders.push({
-        stateKey: key,
-        label: `Metric "${item.label}"`,
-        location: `cards.${card.id}.${block.id}`,
-        selection: sel,
-      })
-      if (item.filterStateKey) {
-        recordStateWrite(collector, item.filterStateKey, `${label} (drill-down)`, sel)
-      }
-      visitActions(collector, item.onClick, label, sel)
-    }
-  } else if (block.kind === 'facts') {
-    const label = `${card.title} · Facts "${block.title ?? block.id}"`
-    for (const item of block.items) {
-      visitBindingExpr(collector, item.value, label, sel)
-    }
-  } else if (block.kind === 'banner') {
-    const label = `${card.title} · Banner`
-    visitBindingExpr(collector, block.title, label, sel)
-    visitBindingExpr(collector, block.message, label, sel)
-  } else if (block.kind === 'rawResponse') {
-    recordStateRead(collector, block.valuePath, `${card.title} · ${block.label}`, sel)
-  }
+  ctx: StackExprContext,
+): BlockContext {
+  const selection: StackSelection = { kind: 'block', cardId: card.id, blockId: block.id }
+  const label = blockLabel(card, block)
+  registerScope(scopes, ctx.location, label, selection)
+  const flowContext: FlowContext = { collector, scopes, card }
+  const handler = BLOCK_FLOW_HANDLERS[block.kind] as (
+    c: FlowContext,
+    b: StackBlock,
+    l: string,
+    s: StackSelection,
+    at: string,
+  ) => void
+  handler(flowContext, block, label, selection, ctx.location)
+  return { card, block, location: ctx.location, label, selection }
 }
 
-function visitAttachmentsBlock(
+function handleField(
   collector: Collector,
-  card: StackCard,
-  block: Extract<StackBlock, { kind: 'attachments' }>,
-  sel: StackSelection,
+  scopes: Map<string, LocationScope>,
+  owner: BlockContext | undefined,
+  field: Extract<StackBlock, { kind: 'form' }>['fields'][number],
+  formId: string,
+  fieldCtx: StackExprContext,
 ): void {
-  const label = `${card.title} · Attachments "${block.title}"`
-  recordOrchUse(collector, block.binding, label, sel)
-  if (block.addBinding) {
-    recordOrchUse(collector, block.addBinding, label, sel)
-  }
-  if (block.uploadBinding) {
-    recordOrchUse(collector, block.uploadBinding, label, sel)
-  }
-  for (const expr of Object.values(block.inputs)) {
-    visitBindingExpr(collector, expr, label, sel)
-  }
-}
-
-function visitActionsBlock(
-  collector: Collector,
-  card: StackCard,
-  block: Extract<StackBlock, { kind: 'actions' }>,
-): void {
-  for (const btn of block.buttons) {
-    const btnSel: StackSelection = {
-      kind: 'action',
-      cardId: card.id,
-      blockId: block.id,
-      buttonId: btn.id,
-    }
-    visitActions(collector, btn.actions, `${card.title} · Button "${btn.label}"`, btnSel)
-  }
-}
-
-function visitBlock(collector: Collector, card: StackCard, block: StackBlock): void {
-  const sel: StackSelection = { kind: 'block', cardId: card.id, blockId: block.id }
-  const childLists = getBlockChildLists(block)
-  if (childLists.length > 0) {
-    for (const slot of childLists) {
-      for (const child of slot.blocks) {
-        visitBlock(collector, card, child)
-      }
-    }
+  if (owner === undefined || owner.block.kind !== 'form') {
     return
   }
-  if (block.kind === 'form') {
-    visitFormBlock(collector, card, block)
-  } else if (block.kind === 'table') {
-    visitTableBlock(collector, card, block)
-  } else if (block.kind === 'actions') {
-    visitActionsBlock(collector, card, block)
-  } else if (block.kind === 'fileUpload') {
-    recordStateWrite(
-      collector,
-      block.targetStateKey,
-      `${card.title} · Upload "${block.title}"`,
-      sel,
+  const selection: StackSelection = {
+    kind: 'field',
+    cardId: owner.card.id,
+    formId,
+    fieldId: field.id,
+  }
+  const label = `${owner.card.title} · Field "${field.label}"`
+  registerScope(scopes, fieldCtx.location, label, selection)
+  registerScope(scopes, `${fieldCtx.location}.onScan`, `${label} · onScan`, selection)
+  if (field.lookupBinding !== undefined) {
+    recordOrchUse(collector, field.lookupBinding, label, selection)
+  }
+  for (const mode of field.searchModes ?? []) {
+    recordOrchUse(collector, mode.binding, `${label} · Search "${mode.label}"`, selection)
+  }
+  for (const rule of field.scanRules ?? []) {
+    registerScope(
+      scopes,
+      `${fieldCtx.location}.scanRules.${rule.id}`,
+      `${label} · Scan "${rule.label}"`,
+      selection,
     )
-  } else if (block.kind === 'attachments') {
-    visitAttachmentsBlock(collector, card, block, sel)
+  }
+}
+
+function handleButton(
+  scopes: Map<string, LocationScope>,
+  owner: BlockContext | undefined,
+  button: { readonly id: string; readonly label: string },
+  buttonCtx: StackExprContext,
+): void {
+  if (owner === undefined) {
+    return
+  }
+  if (owner.block.kind === 'table') {
+    const isGroup = buttonCtx.location.startsWith(`${owner.location}.groupHeader.actions`)
+    const label = isGroup
+      ? `${owner.label} · Group · ${button.label}`
+      : `${owner.label} · ${button.label}`
+    registerScope(scopes, buttonCtx.location, label, owner.selection)
+    return
+  }
+  if (owner.block.kind === 'actions' || owner.block.kind === 'form') {
+    const selection: StackSelection = {
+      kind: 'action',
+      cardId: owner.card.id,
+      blockId: owner.block.id,
+      buttonId: button.id,
+    }
+    registerScope(
+      scopes,
+      buttonCtx.location,
+      `${owner.card.title} · Button "${button.label}"`,
+      selection,
+    )
+  }
+}
+
+function handleAction(
+  collector: Collector,
+  scopes: Map<string, LocationScope>,
+  action: import('./spec.ts').StackAction,
+  ctx: StackExprContext,
+): void {
+  const scope = resolveScope(scopes, ctx.location)
+  if (action.type === 'callOrchestration') {
+    recordOrchUse(collector, action.binding, scope.label, scope.selection)
+  } else if (action.type === 'printLabel' && action.binding !== undefined) {
+    recordOrchUse(collector, action.binding, scope.label, scope.selection)
+  } else if (action.type === 'freshnessCheck') {
+    recordOrchUse(collector, action.binding, scope.label, scope.selection)
+  }
+}
+
+function handleStateRef(
+  collector: Collector,
+  scopes: Map<string, LocationScope>,
+  ref: StackStateRef,
+): void {
+  const scope = resolveScope(scopes, ref.at)
+  if (ref.kind === 'write') {
+    recordStateWrite(collector, ref.path, scope.label, scope.selection, ref.at)
   } else {
-    visitDisplayBlock(collector, card, block, sel)
+    recordStateRead(collector, ref.path, scope.label, scope.selection, ref.at)
+  }
+}
+
+function registerSeedScopes(spec: StackSpec, scopes: Map<string, LocationScope>): void {
+  const stack: StackSelection = { kind: 'stack' }
+  for (const [index] of (spec.urlParams ?? []).entries()) {
+    registerScope(scopes, `urlParams.${index}`, 'URL / CaféOne parameter', stack)
+  }
+  for (const key of Object.keys(spec.cafeOneParams ?? {})) {
+    registerScope(scopes, `cafeOneParams.${key}`, 'CaféOne parameter', stack)
+  }
+  for (const [key, value] of Object.entries(spec.initialState)) {
+    if (Array.isArray(value) && value.length > 0) {
+      registerScope(scopes, `initialState.${key}`, 'Initial state rows', stack)
+    }
   }
 }
 
@@ -471,127 +459,6 @@ function collectUnwiredReads(collector: Collector): readonly UnwiredStateRead[] 
   return unwiredReads
 }
 
-function seedSingleResourceLineage(
-  collector: Collector,
-  resId: string,
-  res: NonNullable<StackSpec['resources']>[string],
-): void {
-  const targetKey = res.targetStateKey?.trim() || resId
-  const label = `Resource "${resId}"`
-  recordStateWrite(collector, targetKey, label, { kind: 'stack' })
-  if (res.binding !== undefined && res.binding.trim() !== '') {
-    recordOrchUse(collector, res.binding, label, { kind: 'stack' })
-  }
-  for (const expr of Object.values(res.params ?? {})) {
-    visitBindingExpr(collector, expr, label, { kind: 'stack' })
-  }
-  for (const expr of res.mediaObject?.keyInputs ?? []) {
-    visitBindingExpr(collector, expr, label, { kind: 'stack' })
-  }
-}
-
-function seedSingleTransactionLineage(
-  collector: Collector,
-  txId: string,
-  tx: NonNullable<StackSpec['transactions']>[string],
-): void {
-  const label = `Transaction "${tx.label || txId}"`
-  for (const step of tx.steps) {
-    const stepLabel = `${label} · ${step.label}`
-    if (step.kind === 'orchestration') {
-      recordOrchUse(collector, step.binding, stepLabel, { kind: 'stack' })
-      if (step.targetStateKey !== undefined && step.targetStateKey.trim() !== '') {
-        recordStateWrite(collector, step.targetStateKey, stepLabel, { kind: 'stack' })
-      }
-      visitActionInputs(collector, step.inputs, stepLabel, { kind: 'stack' })
-    } else if (step.kind === 'mediaUpload') {
-      recordStateRead(collector, step.filesStateKey, stepLabel, { kind: 'stack' })
-      for (const expr of step.keyInputs) {
-        visitBindingExpr(collector, expr, stepLabel, { kind: 'stack' })
-      }
-    } else if (step.kind === 'forEach') {
-      recordOrchUse(collector, step.binding, stepLabel, { kind: 'stack' })
-      recordStateRead(collector, rootStateKey(step.rowsPath), stepLabel, { kind: 'stack' })
-      if (step.childRowsPath) {
-        recordStateRead(collector, rootStateKey(step.childRowsPath), stepLabel, { kind: 'stack' })
-      }
-      visitActionInputs(collector, step.inputs, stepLabel, { kind: 'stack' })
-    } else if (step.kind === 'freshness') {
-      recordOrchUse(collector, step.binding, stepLabel, { kind: 'stack' })
-      recordStateRead(collector, rootStateKey(step.stagedRowsPath), stepLabel, { kind: 'stack' })
-      visitActionInputs(collector, step.inputs, stepLabel, { kind: 'stack' })
-    } else {
-      visitBindingExpr(collector, step.copies, stepLabel, { kind: 'stack' })
-    }
-  }
-}
-
-function seedSignalsLineage(collector: Collector, spec: StackSpec): void {
-  for (const [sigId, sig] of Object.entries(spec.signals ?? {})) {
-    const targetKey = sig.targetStateKey?.trim()
-    if (targetKey !== undefined && targetKey !== '') {
-      recordStateWrite(collector, targetKey, `Signal "${sig.label || sigId}"`, { kind: 'stack' })
-    }
-  }
-}
-
-function seedApprovalsLineage(collector: Collector, spec: StackSpec): void {
-  for (const [policyId, policy] of Object.entries(spec.approvals ?? {})) {
-    const label = `Approval "${policy.label || policyId}"`
-    recordOrchUse(collector, policy.approveBinding, label, { kind: 'stack' })
-    if (policy.rejectBinding !== undefined && policy.rejectBinding.trim() !== '') {
-      recordOrchUse(collector, policy.rejectBinding, label, { kind: 'stack' })
-    }
-    visitBindingExpr(collector, policy.amountExpr, label, { kind: 'stack' })
-    for (const expr of Object.values(policy.approveInputs)) {
-      visitBindingExpr(collector, expr, label, { kind: 'stack' })
-    }
-    for (const expr of Object.values(policy.rejectInputs ?? {})) {
-      visitBindingExpr(collector, expr, label, { kind: 'stack' })
-    }
-  }
-}
-
-function seedResourcesAndSignalsLineage(collector: Collector, spec: StackSpec): void {
-  for (const stateKey of Object.keys(spec.cafeOneParams ?? {})) {
-    recordStateWrite(collector, stateKey, 'CaféOne parameter', { kind: 'stack' })
-  }
-  seedApprovalsLineage(collector, spec)
-  for (const [txId, tx] of Object.entries(spec.transactions ?? {})) {
-    seedSingleTransactionLineage(collector, txId, tx)
-  }
-  for (const [resId, res] of Object.entries(spec.resources ?? {})) {
-    seedSingleResourceLineage(collector, resId, res)
-  }
-  seedSignalsLineage(collector, spec)
-}
-
-function seedTopLevelLineage(collector: Collector, spec: StackSpec): void {
-  for (const param of spec.urlParams ?? []) {
-    recordStateWrite(collector, param, 'URL / CaféOne parameter', { kind: 'stack' })
-  }
-  seedResourcesAndSignalsLineage(collector, spec)
-  for (const [key, val] of Object.entries(spec.initialState)) {
-    if (Array.isArray(val) && val.length > 0) {
-      recordStateWrite(collector, key, 'Initial state rows', { kind: 'stack' })
-    }
-  }
-  for (const [scriptId, script] of Object.entries(spec.scripts ?? {})) {
-    for (const match of script.code.matchAll(SCRIPT_SET_STATE)) {
-      const targetKey = match[1]
-      if (targetKey) {
-        recordStateWrite(collector, targetKey, `Script "${script.label}"`, {
-          kind: 'script',
-          scriptId,
-        })
-      }
-    }
-  }
-  if (spec.meta.emailBinding) {
-    recordOrchUse(collector, spec.meta.emailBinding, 'Email summary action', { kind: 'stack' })
-  }
-}
-
 /** Analyzes state key writers/readers, orchestration references, and unwired row readers across a StackSpec. */
 export function analyzeStackDataFlow(spec: StackSpec): StackDataFlowReport {
   const collector: Collector = {
@@ -599,16 +466,81 @@ export function analyzeStackDataFlow(spec: StackSpec): StackDataFlowReport {
     orchMap: new Map(),
     rowReaders: [],
   }
-  seedTopLevelLineage(collector, spec)
-  for (const card of spec.cards) {
-    visitActions(collector, card.onEnter, `${card.title} · When card opens`, {
-      kind: 'card',
-      cardId: card.id,
-    })
-    for (const block of card.blocks) {
-      visitBlock(collector, card, block)
-    }
+  const scopes = new Map<string, LocationScope>()
+  registerSeedScopes(spec, scopes)
+  if (spec.meta.emailBinding) {
+    recordOrchUse(collector, spec.meta.emailBinding, 'Email summary action', { kind: 'stack' })
   }
+  for (const derivedKey of Object.keys(spec.derived ?? {})) {
+    registerScope(scopes, `derived.${derivedKey}`, `Derived "${derivedKey}"`, { kind: 'stack' })
+  }
+  let currentBlock: BlockContext | undefined
+  walkStackSpec(spec, {
+    onCard(card) {
+      registerScope(scopes, `cards.${card.id}.guard`, `${card.title} · Guard`, {
+        kind: 'card',
+        cardId: card.id,
+      })
+      registerScope(scopes, `cards.${card.id}.onEnter`, `${card.title} · When card opens`, {
+        kind: 'card',
+        cardId: card.id,
+      })
+    },
+    onBlock(block, ctx) {
+      currentBlock = handleBlock(collector, scopes, ctx.card, block, ctx)
+    },
+    onField(field, formId, ctx) {
+      handleField(collector, scopes, currentBlock, field, formId, ctx)
+    },
+    onButton(button, ctx) {
+      handleButton(scopes, currentBlock, button, ctx)
+    },
+    onAction(action, _trigger, ctx) {
+      handleAction(collector, scopes, action, ctx)
+    },
+    onStateRef(ref) {
+      handleStateRef(collector, scopes, ref)
+    },
+    onResource(key, resource, location) {
+      const label = `Resource "${key}"`
+      const selection: StackSelection = { kind: 'stack' }
+      registerScope(scopes, location, label, selection)
+      if (resource.binding !== undefined && resource.binding.trim() !== '') {
+        recordOrchUse(collector, resource.binding, label, selection)
+      }
+    },
+    onTransaction(key, tx, location) {
+      const baseLabel = `Transaction "${tx.label || key}"`
+      const selection: StackSelection = { kind: 'stack' }
+      registerScope(scopes, location, baseLabel, selection)
+      tx.steps.forEach((step, index) => {
+        const stepLocation = `${location}.steps.${index}`
+        const stepLabel = `${baseLabel} · ${step.label}`
+        registerScope(scopes, stepLocation, stepLabel, selection)
+        if (step.kind === 'orchestration' || step.kind === 'forEach' || step.kind === 'freshness') {
+          recordOrchUse(collector, step.binding, stepLabel, selection)
+        }
+      })
+    },
+    onApproval(key, policy, location) {
+      const label = `Approval "${policy.label || key}"`
+      const selection: StackSelection = { kind: 'stack' }
+      registerScope(scopes, location, label, selection)
+      recordOrchUse(collector, policy.approveBinding, label, selection)
+      if (policy.rejectBinding !== undefined && policy.rejectBinding.trim() !== '') {
+        recordOrchUse(collector, policy.rejectBinding, label, selection)
+      }
+    },
+    onSignal(key, signal, location) {
+      registerScope(scopes, location, `Signal "${signal.label || key}"`, { kind: 'stack' })
+    },
+    onScript(key, script, location) {
+      registerScope(scopes, location, `Script "${script.label}"`, {
+        kind: 'script',
+        scriptId: key,
+      })
+    },
+  })
   const unwiredReads = collectUnwiredReads(collector)
   const byStateKey: Record<string, StateKeyLineage> = {}
   for (const [key, bucket] of collector.stateMap.entries()) {

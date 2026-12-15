@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 
+import { analyzeStackDataFlow } from './data-flow.ts'
 import type { StackSpec } from './spec.ts'
 import { collectStackStateRefs, compileStackIR } from './stack-ir.ts'
 
@@ -96,6 +97,20 @@ const EXPECTED_REFS = [
   'write:chartFilter@cards.main.tabs1.overview.split1.right.chart1.filterStateKey',
 ].toSorted()
 
+function lineageRefs(spec: StackSpec): string[] {
+  const report = analyzeStackDataFlow(spec)
+  const refs: string[] = []
+  for (const lineage of Object.values(report.byStateKey)) {
+    for (const ref of lineage.writers) {
+      refs.push(`write:${ref.path ?? ''}@${ref.location ?? ''}`)
+    }
+    for (const ref of lineage.readers) {
+      refs.push(`read:${ref.path ?? ''}@${ref.location ?? ''}`)
+    }
+  }
+  return refs.toSorted()
+}
+
 describe('R11.6 reference walk emits every state read and write with location', () => {
   it('IR walker emits the exact nested state reads/writes, including tabs, decisionBar, chart, rawResponse, and visible', () => {
     const spec = buildNestedProbeSpec()
@@ -109,5 +124,9 @@ describe('R11.6 reference walk emits every state read and write with location', 
     expect(
       collectStackStateRefs(spec).every((ref) => ref.via === 'expr' || ref.via === 'state'),
     ).toBe(true)
+  })
+
+  it('lineage consumes the walker and reports the exact same nested reads/writes with path and location', () => {
+    expect(lineageRefs(buildNestedProbeSpec())).toEqual(EXPECTED_REFS)
   })
 })
