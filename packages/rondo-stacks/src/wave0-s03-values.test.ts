@@ -2,6 +2,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
+  addDecimal,
   aggregate,
   computeChartSeries,
   computeMetricValue,
@@ -12,6 +13,7 @@ import {
   evaluatePredicate,
   formatDisplayValue,
   lintStackSpec,
+  normalizeDecimal,
   parseDecimal,
   validateEditableCell,
   validateValue,
@@ -70,6 +72,25 @@ describe('Wave 0 S0.3 — canonical values, aggregate, and field-rules', () => {
 
   it('performs decimal-safe math and shares one aggregation engine across metrics and charts', () => {
     expect(decimalAdd(0.1, 0.2)).toBe(0.3)
+    expect(decimalAdd(Number.MAX_VALUE, 0)).toBe(Number.MAX_VALUE)
+    expect(normalizeDecimal(Number.MAX_VALUE)).toBe(Number.MAX_VALUE)
+    expect(addDecimal('$1,250.50', 249.5, { allowCurrencyAndCommas: true })).toEqual({
+      ok: true,
+      value: 1500,
+    })
+    expect(addDecimal('', 5)).toEqual({ ok: true, value: 5 })
+    expect(addDecimal(1.5, null)).toEqual({ ok: true, value: 1.5 })
+    expect(addDecimal(Number.MAX_VALUE, Number.MAX_VALUE)).toEqual({
+      ok: false,
+      reason: 'non-finite',
+    })
+    expect(addDecimal(-Number.MAX_VALUE, -Number.MAX_VALUE)).toEqual({
+      ok: false,
+      reason: 'non-finite',
+    })
+    expect(addDecimal('not-a-number', 1)).toEqual({ ok: false, reason: 'non-numeric' })
+    expect(addDecimal(1, 'not-a-number')).toEqual({ ok: false, reason: 'non-numeric' })
+    expect(addDecimal(Number.MAX_VALUE, 0)).toEqual({ ok: true, value: Number.MAX_VALUE })
     expect(decimalSub(1.0, 0.9)).toBe(0.1)
     expect(decimalMul(0.1, 0.2)).toBe(0.02)
     expect(decimalDiv(1, 0)).toBeUndefined()

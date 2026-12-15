@@ -1,5 +1,5 @@
 import { buildRowIdentityKey } from './identity-key.ts'
-import { decimalAdd, parseDecimal } from './values.ts'
+import { addDecimal } from './values.ts'
 
 // Pure Tier-0 decision kernel for keyed collection reducers (`append`, `upsert`, `patch`,
 // `remove`, `clear`). Zero `eval.ts`, host, or wall-clock dependencies: callers evaluate
@@ -47,6 +47,20 @@ type MergeRowResult =
   | { readonly ok: true; readonly row: Record<string, unknown> }
   | { readonly ok: false; readonly error: string }
 
+interface EditPlan {
+  readonly rows: readonly Record<string, unknown>[]
+  readonly modifiedIndices: ReadonlySet<number>
+  readonly identity: readonly string[]
+  readonly duplicateMessage: string
+  readonly changed: boolean
+  readonly matchedIndex?: number | undefined
+  readonly failureMatchedIndex?: number | undefined
+}
+
+type PlanResult =
+  | { readonly ok: true; readonly plan: EditPlan }
+  | { readonly ok: false; readonly error: string; readonly matchedIndex?: number | undefined }
+
 function sanitizeRowRecord(record: Readonly<Record<string, unknown>>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(record)) {
@@ -69,14 +83,17 @@ function mergeRowValues(
       continue
     }
     if (sumSet.has(key)) {
-      const prev = parseDecimal(existing[key], { allowCurrencyAndCommas: true })
-      const add = parseDecimal(value, { allowCurrencyAndCommas: true })
-      if (prev.kind === 'invalid' || add.kind === 'invalid') {
-        return { ok: false, error: `Cannot sum non-numeric value for "${key}".` }
+      const sum = addDecimal(existing[key], value, { allowCurrencyAndCommas: true })
+      if (!sum.ok) {
+        return {
+          ok: false,
+          error:
+            sum.reason === 'non-finite'
+              ? `Cannot sum non-finite value for "${key}".`
+              : `Cannot sum non-numeric value for "${key}".`,
+        }
       }
-      const prevNum = prev.kind === 'number' ? prev.value : 0
-      const addNum = add.kind === 'number' ? add.value : 0
-      merged[key] = decimalAdd(prevNum, addNum)
+      merged[key] = sum.value
     } else {
       merged[key] = value
     }
@@ -90,7 +107,7 @@ function validatePostWriteKeys(
   identity: readonly string[],
   duplicateError: string,
 ): string | undefined {
-  if (identity.length === 0) {
+  if (identity.length === 0 || modifiedIndices.size === 0) {
     return undefined
   }
   const seen = new Set<string>()
@@ -110,6 +127,24 @@ function validatePostWriteKeys(
       return duplicateError
     }
     seen.add(key)
+  }
+  return undefined
+}
+
+function validateFiniteEdit(
+  nextRows: readonly Record<string, unknown>[],
+  modifiedIndices: ReadonlySet<number>,
+): string | undefined {
+  for (const idx of modifiedIndices) {
+    const row = nextRows[idx]
+    if (row === undefined) {
+      continue
+    }
+    for (const [key, value] of Object.entries(row)) {
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        return `Cannot store a non-finite value for "${key}".`
+      }
+    }
   }
   return undefined
 }
@@ -139,106 +174,67 @@ function resolveDuplicateError(message: string | undefined): string {
   return trimmed !== '' ? trimmed : DEFAULT_DUPLICATE_MESSAGE
 }
 
-function decideDuplicateRow(
+function planFailure(error: string, matchedIndex?: number): PlanResult {
+  return matchedIndex === undefined ? { ok: false, error } : { ok: false, error, matchedIndex }
+}
+
+function failureResult(
+  currentRows: readonly Record<string, unknown>[],
+  error: string,
+  matchedIndex?: number,
+): CollectionMutationResult {
+  return {
+    ok: false,
+    rows: currentRows,
+    changed: false,
+    ...(matchedIndex === undefined ? {} : { matchedIndex }),
+    error,
+  }
+}
+
+function planMatchedRow(
   currentRows: readonly Record<string, unknown>[],
   existing: Readonly<Record<string, unknown>>,
   matchedIndex: number,
   incoming: Readonly<Record<string, unknown>>,
+  identity: readonly string[],
+  duplicateMessage: string,
   input: Extract<ResolvedCollectionInput, { readonly op: 'append' | 'upsert' }>,
-): CollectionMutationResult {
-  const duplicateError = resolveDuplicateError(input.duplicateMessage)
+): PlanResult {
   const duplicateMode = input.onDuplicate ?? (input.op === 'upsert' ? 'merge' : 'reject')
   if (duplicateMode === 'reject') {
-    return {
-      ok: false,
-      rows: currentRows,
-      changed: false,
-      matchedIndex,
-      error: duplicateError,
-    }
+    return planFailure(duplicateMessage, matchedIndex)
   }
   const merged = mergeRowValues(existing, incoming, input.mergeSumKeys)
   if (!merged.ok) {
-    return {
-      ok: false,
-      rows: currentRows,
-      changed: false,
-      matchedIndex,
-      error: merged.error,
-    }
-  }
-  const nextRows = currentRows.map((row, idx) => (idx === matchedIndex ? merged.row : row))
-  const keyError = validatePostWriteKeys(
-    nextRows,
-    new Set([matchedIndex]),
-    input.identity ?? [],
-    duplicateError,
-  )
-  if (keyError !== undefined) {
-    return {
-      ok: false,
-      rows: currentRows,
-      changed: false,
-      matchedIndex,
-      error: keyError,
-    }
-  }
-  return { ok: true, rows: nextRows, changed: true, matchedIndex }
-}
-
-function insertNewRow(
-  currentRows: readonly Record<string, unknown>[],
-  incoming: Record<string, unknown>,
-  identity: readonly string[],
-  input: Extract<ResolvedCollectionInput, { readonly op: 'append' | 'upsert' }>,
-): CollectionMutationResult {
-  if (input.max !== undefined && input.max >= 0 && currentRows.length >= input.max) {
-    return {
-      ok: false,
-      rows: currentRows,
-      changed: false,
-      error: `Cannot add more than ${input.max} rows.`,
-    }
-  }
-  const nextRows = [...currentRows, incoming]
-  const keyError = validatePostWriteKeys(
-    nextRows,
-    new Set([currentRows.length]),
-    identity,
-    resolveDuplicateError(input.duplicateMessage),
-  )
-  if (keyError !== undefined) {
-    return {
-      ok: false,
-      rows: currentRows,
-      changed: false,
-      error: keyError,
-    }
+    return planFailure(merged.error, matchedIndex)
   }
   return {
     ok: true,
-    rows: nextRows,
-    changed: true,
-    matchedIndex: currentRows.length,
+    plan: {
+      rows: currentRows.map((row, idx) => (idx === matchedIndex ? merged.row : row)),
+      modifiedIndices: new Set([matchedIndex]),
+      identity,
+      duplicateMessage,
+      changed: true,
+      matchedIndex,
+      failureMatchedIndex: matchedIndex,
+    },
   }
 }
 
-function decideAppendOrUpsert(
+function planAppendOrUpsert(
   currentRows: readonly Record<string, unknown>[],
   input: Extract<ResolvedCollectionInput, { readonly op: 'append' | 'upsert' }>,
-): CollectionMutationResult {
+): PlanResult {
   const incoming = sanitizeRowRecord(input.incoming)
   const identity = input.identity ?? []
+  const duplicateMessage = resolveDuplicateError(input.duplicateMessage)
   let targetKey: string | undefined
   if (identity.length > 0) {
     targetKey = buildRowIdentityKey(incoming, identity)
     if (targetKey === undefined) {
-      return {
-        ok: false,
-        rows: currentRows,
-        changed: false,
-        error: `Item is missing required identity field(s): ${identity.join(', ')}.`,
-      }
+      return planFailure(`Item is missing required identity field(s): ${identity.join(', ')}.`)
     }
   }
   const matchedIndex =
@@ -247,15 +243,36 @@ function decideAppendOrUpsert(
       : -1
   const existing = matchedIndex >= 0 ? currentRows[matchedIndex] : undefined
   if (existing !== undefined) {
-    return decideDuplicateRow(currentRows, existing, matchedIndex, incoming, input)
+    return planMatchedRow(
+      currentRows,
+      existing,
+      matchedIndex,
+      incoming,
+      identity,
+      duplicateMessage,
+      input,
+    )
   }
-  return insertNewRow(currentRows, incoming, identity, input)
+  if (input.max !== undefined && input.max >= 0 && currentRows.length >= input.max) {
+    return planFailure(`Cannot add more than ${input.max} rows.`)
+  }
+  return {
+    ok: true,
+    plan: {
+      rows: [...currentRows, incoming],
+      modifiedIndices: new Set([currentRows.length]),
+      identity,
+      duplicateMessage,
+      changed: true,
+      matchedIndex: currentRows.length,
+    },
+  }
 }
 
-function decidePatchOrRemove(
+function planPatchOrRemove(
   currentRows: readonly Record<string, unknown>[],
   input: Extract<ResolvedCollectionInput, { readonly op: 'patch' | 'remove' }>,
-): CollectionMutationResult {
+): PlanResult {
   const selected = resolveRowSelection(
     currentRows,
     input.identity,
@@ -264,7 +281,16 @@ function decidePatchOrRemove(
   )
   if (input.op === 'remove') {
     const nextRows = currentRows.filter((_, idx) => !selected[idx])
-    return { ok: true, rows: nextRows, changed: nextRows.length !== currentRows.length }
+    return {
+      ok: true,
+      plan: {
+        rows: nextRows,
+        modifiedIndices: new Set<number>(),
+        identity: [],
+        duplicateMessage: DEFAULT_DUPLICATE_MESSAGE,
+        changed: nextRows.length !== currentRows.length,
+      },
+    }
   }
   const modifiedIndices = new Set<number>()
   const nextRows: Record<string, unknown>[] = []
@@ -279,24 +305,64 @@ function decidePatchOrRemove(
     }
     const merged = mergeRowValues(row, input.rowPatches[idx] ?? {}, input.mergeSumKeys)
     if (!merged.ok) {
-      return { ok: false, rows: currentRows, changed: false, error: merged.error }
+      return planFailure(merged.error)
     }
     modifiedIndices.add(idx)
     nextRows.push(merged.row)
   }
-  if (modifiedIndices.size === 0) {
-    return { ok: true, rows: currentRows, changed: false }
+  return {
+    ok: true,
+    plan: {
+      rows: modifiedIndices.size === 0 ? currentRows : nextRows,
+      modifiedIndices,
+      identity: input.identity ?? [],
+      duplicateMessage: DEFAULT_DUPLICATE_MESSAGE,
+      changed: modifiedIndices.size > 0,
+    },
   }
-  const keyError = validatePostWriteKeys(
-    nextRows,
-    modifiedIndices,
-    input.identity ?? [],
-    DEFAULT_DUPLICATE_MESSAGE,
-  )
-  if (keyError !== undefined) {
-    return { ok: false, rows: currentRows, changed: false, error: keyError }
+}
+
+function planCollectionAction(
+  currentRows: readonly Record<string, unknown>[],
+  input: ResolvedCollectionInput,
+): PlanResult {
+  switch (input.op) {
+    case 'clear':
+      return {
+        ok: true,
+        plan: {
+          rows: [],
+          modifiedIndices: new Set<number>(),
+          identity: [],
+          duplicateMessage: DEFAULT_DUPLICATE_MESSAGE,
+          changed: currentRows.length > 0,
+        },
+      }
+    case 'append':
+    case 'upsert':
+      return planAppendOrUpsert(currentRows, input)
+    case 'patch':
+    case 'remove':
+      return planPatchOrRemove(currentRows, input)
   }
-  return { ok: true, rows: nextRows, changed: true }
+}
+
+function finalizeEdit(
+  currentRows: readonly Record<string, unknown>[],
+  plan: EditPlan,
+): CollectionMutationResult {
+  const validationError =
+    validatePostWriteKeys(plan.rows, plan.modifiedIndices, plan.identity, plan.duplicateMessage) ??
+    validateFiniteEdit(plan.rows, plan.modifiedIndices)
+  if (validationError !== undefined) {
+    return failureResult(currentRows, validationError, plan.failureMatchedIndex)
+  }
+  return {
+    ok: true,
+    rows: plan.rows,
+    changed: plan.changed,
+    ...(plan.matchedIndex === undefined ? {} : { matchedIndex: plan.matchedIndex }),
+  }
 }
 
 /** Purely decides a keyed collection mutation (`append`, `upsert`, `patch`, `remove`, `clear`). */
@@ -304,14 +370,9 @@ export function decideCollectionAction(
   currentRows: readonly Record<string, unknown>[],
   input: ResolvedCollectionInput,
 ): CollectionMutationResult {
-  switch (input.op) {
-    case 'clear':
-      return { ok: true, rows: [], changed: currentRows.length > 0 }
-    case 'append':
-    case 'upsert':
-      return decideAppendOrUpsert(currentRows, input)
-    case 'patch':
-    case 'remove':
-      return decidePatchOrRemove(currentRows, input)
+  const planned = planCollectionAction(currentRows, input)
+  if (!planned.ok) {
+    return failureResult(currentRows, planned.error, planned.matchedIndex)
   }
+  return finalizeEdit(currentRows, planned.plan)
 }

@@ -348,6 +348,7 @@ export {
   type ValueValidationRule,
 } from './field-rules.ts'
 export {
+  addDecimal,
   aggregate,
   decimalAdd,
   decimalDiv,
@@ -356,6 +357,7 @@ export {
   normalizeDecimal,
   parseDecimal,
   parseDecimalNumber,
+  type DecimalAddResult,
   type ParsedDecimal,
   type ParseDecimalOptions,
 } from './values.ts'

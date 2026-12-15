@@ -275,6 +275,10 @@ const RONDO_STACKS_SAMPLES: Readonly<Record<string, Readonly<Record<string, Samp
       [0.1, 0.2],
       [10.5, 4.25],
     ],
+    addDecimal: [
+      ['1,250.50', 5, { allowCurrencyAndCommas: true }],
+      [Number.MAX_VALUE, Number.MAX_VALUE],
+    ],
     decimalSub: [
       [1.0, 0.9],
       [10, 3.5],

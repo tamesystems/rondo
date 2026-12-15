@@ -125,14 +125,14 @@
     {
       "id": "rondo-stacks:values",
       "file": "packages/rondo-stacks/src/values.ts",
-      "total": 54,
-      "killed": 52,
+      "total": 68,
+      "killed": 66,
       "crashed": 2,
       "compileError": 0,
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "killedPct": 96.3,
+      "killedPct": 97.06,
       "caughtPct": 100,
       "maxSurvivedCeiling": 0,
       "maxCrashedCeiling": 2

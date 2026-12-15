@@ -64,13 +64,44 @@ export function parseDecimalNumber(
 
 /** Rounds IEEE-754 binary noise (e.g. `0.1 + 0.2`) to clean decimal precision up to 10 fractional digits. */
 export function normalizeDecimal(value: number): number {
-  const rounded = Math.round(value * DECIMAL_SCALE_FACTOR) / DECIMAL_SCALE_FACTOR
+  const scaled = value * DECIMAL_SCALE_FACTOR
+  if (!Number.isFinite(scaled)) {
+    return value
+  }
+  const rounded = Math.round(scaled) / DECIMAL_SCALE_FACTOR
   return Object.is(rounded, -0) ? 0 : rounded
 }
 
 /** Decimal-safe addition (`0.1 + 0.2 === 0.3`). */
 export function decimalAdd(left: number, right: number): number {
   return normalizeDecimal(left + right)
+}
+
+export type DecimalAddResult =
+  | { readonly ok: true; readonly value: number }
+  | { readonly ok: false; readonly reason: 'non-numeric' | 'non-finite' }
+
+/**
+ * Parses and adds two raw decimal values (blank counts as `0`), failing closed with a typed
+ * result for non-numeric input or a sum outside the finite IEEE-754 range.
+ */
+export function addDecimal(
+  left: unknown,
+  right: unknown,
+  options?: ParseDecimalOptions,
+): DecimalAddResult {
+  const parsedLeft = parseDecimal(left, options)
+  const parsedRight = parseDecimal(right, options)
+  if (parsedLeft.kind === 'invalid' || parsedRight.kind === 'invalid') {
+    return { ok: false, reason: 'non-numeric' }
+  }
+  const leftNum = parsedLeft.kind === 'number' ? parsedLeft.value : 0
+  const rightNum = parsedRight.kind === 'number' ? parsedRight.value : 0
+  const sum = normalizeDecimal(leftNum + rightNum)
+  if (!Number.isFinite(sum)) {
+    return { ok: false, reason: 'non-finite' }
+  }
+  return { ok: true, value: sum }
 }
 
 /** Decimal-safe subtraction. */

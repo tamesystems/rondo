@@ -333,6 +333,150 @@ describe('decideCollectionAction (pure Tier-0 decision kernel)', () => {
     expect(removed.rows).toEqual([{ item: '0012', qty: 2 }])
   })
 
+  it('fails closed with a typed error instead of storing non-finite merge sums', () => {
+    const hugeDecimal = '9'.repeat(308)
+    const overflowCases = [
+      {
+        name: 'MAX_VALUE + MAX_VALUE',
+        existing: Number.MAX_VALUE,
+        incoming: Number.MAX_VALUE,
+      },
+      {
+        name: '-MAX_VALUE + -MAX_VALUE',
+        existing: -Number.MAX_VALUE,
+        incoming: -Number.MAX_VALUE,
+      },
+      {
+        name: 'string decimals that overflow',
+        existing: hugeDecimal,
+        incoming: hugeDecimal,
+      },
+      {
+        name: 'a string decimal that overflows parsing',
+        existing: 0,
+        incoming: '9'.repeat(309),
+      },
+    ] as const
+
+    for (const testCase of overflowCases) {
+      const rows = [{ item: '0012', qty: testCase.existing, keep: 'yes' }]
+      const upserted = decideCollectionAction(rows, {
+        op: 'upsert',
+        identity: ['item'],
+        mergeSumKeys: ['qty'],
+        incoming: { item: '0012', qty: testCase.incoming },
+      })
+      expect(upserted.ok, testCase.name).toBe(false)
+      expect(upserted.changed, testCase.name).toBe(false)
+      expect(upserted.rows, testCase.name).toBe(rows)
+      expect(upserted.error, testCase.name).toContain('qty')
+      expect(
+        upserted.rows.some((row) =>
+          Object.values(row).some((v) => typeof v === 'number' && !Number.isFinite(v)),
+        ),
+      ).toBe(false)
+
+      const patched = decideCollectionAction(rows, {
+        op: 'patch',
+        predicateMatches: [true],
+        mergeSumKeys: ['qty'],
+        rowPatches: [{ qty: testCase.incoming }],
+      })
+      expect(patched.ok, testCase.name).toBe(false)
+      expect(patched.changed, testCase.name).toBe(false)
+      expect(patched.rows, testCase.name).toBe(rows)
+      expect(patched.error, testCase.name).toContain('qty')
+    }
+
+    // Boundary values that stay finite still merge normally.
+    const opposite = decideCollectionAction([{ item: 'A', qty: Number.MAX_VALUE }], {
+      op: 'upsert',
+      identity: ['item'],
+      mergeSumKeys: ['qty'],
+      incoming: { item: 'A', qty: -Number.MAX_VALUE },
+    })
+    expect(opposite).toEqual({
+      ok: true,
+      rows: [{ item: 'A', qty: 0 }],
+      changed: true,
+      matchedIndex: 0,
+    })
+
+    const unchangedMax = decideCollectionAction([{ item: 'A', qty: Number.MAX_VALUE }], {
+      op: 'upsert',
+      identity: ['item'],
+      mergeSumKeys: ['qty'],
+      incoming: { item: 'A', qty: 0 },
+    })
+    expect(unchangedMax.ok).toBe(true)
+    expect(unchangedMax.rows).toEqual([{ item: 'A', qty: Number.MAX_VALUE }])
+
+    // Post-edit validation also rejects non-finite values outside sum keys.
+    const insertedNonFinite = decideCollectionAction([], {
+      op: 'append',
+      identity: ['item'],
+      incoming: { item: 'A', qty: Number.POSITIVE_INFINITY },
+    })
+    expect(insertedNonFinite).toEqual({
+      ok: false,
+      rows: [],
+      changed: false,
+      error: 'Cannot store a non-finite value for "qty".',
+    })
+  })
+
+  it('property: collection edits never return a row containing a non-finite number', () => {
+    const decimalValueArb = fc.oneof(
+      fc.constant(Number.MAX_VALUE),
+      fc.constant(-Number.MAX_VALUE),
+      fc.constant(0),
+      fc.double({ noNaN: true, noDefaultInfinity: true }),
+      fc.integer({ min: -1_000_000, max: 1_000_000 }),
+      fc.constantFrom(
+        '',
+        '   ',
+        '$1,234.56',
+        '9'.repeat(308),
+        `-${'9'.repeat(308)}`,
+        'not-a-number',
+      ),
+    )
+
+    fc.assert(
+      fc.property(decimalValueArb, decimalValueArb, (existing, incoming) => {
+        const rows = [{ item: 'A', qty: existing }]
+        const upserted = decideCollectionAction(rows, {
+          op: 'upsert',
+          identity: ['item'],
+          mergeSumKeys: ['qty'],
+          incoming: { item: 'A', qty: incoming },
+        })
+        const patched = decideCollectionAction(rows, {
+          op: 'patch',
+          predicateMatches: [true],
+          mergeSumKeys: ['qty'],
+          rowPatches: [{ qty: incoming }],
+        })
+        for (const result of [upserted, patched]) {
+          for (const row of result.rows) {
+            for (const [key, value] of Object.entries(row)) {
+              if (typeof value === 'number') {
+                expect(Number.isFinite(value), key).toBe(true)
+              }
+            }
+          }
+          if (!result.ok) {
+            expect(result.changed).toBe(false)
+            expect(result.rows).toBe(rows)
+            expect(result.error).toContain('qty')
+          }
+        }
+        expect(upserted.ok).toBe(patched.ok)
+      }),
+      { numRuns: 300, seed: 4101 },
+    )
+  })
+
   it('preserves immutability, max caps, and strict key validity across generated collection operations', () => {
     const rowArb = fc.record({
       item: fc.constantFrom('', '001', '1', '002', 'A'),
