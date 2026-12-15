@@ -441,7 +441,7 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'phase20: approval role authority bypassed',
-    file: 'packages/rondo-stacks/src/approvals.ts',
+    file: 'packages/rondo-stacks/src/approval-decision.ts',
     find: "    return clean === '*ALL' || clean === target",
     replace: '    return true',
   },

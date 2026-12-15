@@ -666,14 +666,21 @@ function formatDecisionEscalationNote(
   decision: EvaluatedApprovalDecision,
   localePrefs: JdeLocalePreferences | undefined,
 ): string | undefined {
-  if (decision.authorized || decision.requiredTier === undefined) {
+  if (decision.authorized) {
     return undefined
   }
+  if (decision.blockedReason !== undefined) {
+    return decision.blockedReason
+  }
+  if (decision.requiredTier === undefined) {
+    return undefined
+  }
+  const role = decision.requiredTier.role ?? ''
   if (decision.hasAmount) {
     const formatted = formatCellValue(decision.amount, 'currency', { localePrefs })
-    return `Role "${decision.requiredTier.role}" is required to approve ${formatted}.`
+    return `Role "${role}" is required to approve ${formatted}.`
   }
-  return `Approval requires the "${decision.requiredTier.role}" role (${decision.requiredTier.label}).`
+  return `Approval requires the "${role}" role (${decision.requiredTier.label}).`
 }
 
 function buildRejectActions(
@@ -701,9 +708,15 @@ function buildDecisionSlaBadge(
 }
 
 function resolveDecisionTierLabel(decision: EvaluatedApprovalDecision): string {
-  return decision.requiredTier
-    ? `${decision.requiredTier.label} (${decision.requiredTier.role})`
-    : 'Default Tier'
+  const tier = decision.requiredTier
+  if (tier === undefined) {
+    return 'Default Tier'
+  }
+  if (tier.anyone === true) {
+    return `${tier.label} (anyone)`
+  }
+  const role = typeof tier.role === 'string' ? tier.role.trim() : ''
+  return role !== '' ? `${tier.label} (${role})` : tier.label
 }
 
 function resolveDecisionReasonState(

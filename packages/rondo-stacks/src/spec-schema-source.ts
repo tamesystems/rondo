@@ -939,11 +939,12 @@ const approvalTierSpec = obj(
     id: nstr,
     label: str,
     role: str,
+    anyone: bool,
     maxAmount: num,
     slaHours: num,
     escalateToRole: str,
   },
-  ['id', 'label', 'role'],
+  ['id', 'label'],
 )
 
 const approvalPolicySpec = obj(

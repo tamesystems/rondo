@@ -444,9 +444,7 @@ describe('NativeStackRenderer', () => {
           approveInputs: {},
           rejectBinding: 'postTransfer',
           requireReasonOnReject: true,
-          tiers: [
-            { id: 't1', label: 'Supervisor', role: 'SUPERVISOR', maxAmount: 10_000, slaHours: 4 },
-          ],
+          tiers: [{ id: 't1', label: 'Supervisor', role: 'SUPERVISOR', slaHours: 4 }],
         },
       },
       initialState: { orderAmount: 5000 },

@@ -172,7 +172,7 @@ describe('Wave D.2: complete source-located semantic index across top-level spec
           amountExpr: { $tag: 'missingApprovalTag' },
           approveBinding: 'approveOrch',
           approveInputs: { Order: { $state: 'orderNo' } },
-          tiers: [{ id: 'mgr', label: 'Mgr', role: 'PO_MGR', maxAmount: 10000 }],
+          tiers: [{ id: 'mgr', label: 'Mgr', role: 'PO_MGR' }],
         },
       },
       scripts: {

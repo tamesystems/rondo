@@ -261,6 +261,41 @@ const DURABLE_EFFECTS_SAMPLES: Readonly<Record<string, SamplePair>> = {
 }
 
 const RONDO_STACKS_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePair>>>> = {
+  'rondo-stacks:approval-decision': {
+    decideApproval: [
+      [
+        {
+          tiers: [
+            { id: 'low', label: 'Low', role: 'LOW', maxAmount: 1000, slaHours: 8 },
+            { id: 'top', label: 'Top', role: 'TOP' },
+          ],
+          amountValue: 100,
+          operatorRoles: ['LOW'],
+          submittedAtMs: 1_700_000_000_000,
+          nowMs: 1_700_003_600_000,
+        },
+      ],
+      [
+        {
+          tiers: [{ id: 'top', label: 'Top', anyone: true }],
+          amountValue: '1,250.50',
+          operatorRoles: [],
+          submittedAtMs: undefined,
+          nowMs: 1_700_000_000_000,
+        },
+      ],
+    ],
+    resolveApprovalTier: [
+      [
+        [
+          { id: 'low', label: 'Low', role: 'LOW', maxAmount: 1000 },
+          { id: 'top', label: 'Top', role: 'TOP' },
+        ],
+        2500,
+      ],
+      [[{ id: 'top', label: 'Top', role: 'TOP' }], Number.NaN],
+    ],
+  },
   'rondo-stacks:values': {
     parseDecimal: [
       ['1,250.50', { allowCurrencyAndCommas: true }],

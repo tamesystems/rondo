@@ -63,6 +63,34 @@ describe('stackspec.schema.json published asset', () => {
     }
   })
 
+  it('declares the approval tier anyone marker in both generated and published schemas', () => {
+    const published = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')) as JsonSchemaDoc
+    const generated = generateStackSpecJsonSchema() as unknown as JsonSchemaDoc
+    for (const schema of [published, generated]) {
+      const approvals = schema.properties['approvals'] as {
+        readonly additionalProperties?: {
+          readonly additionalProperties?: unknown
+          readonly properties?: {
+            readonly tiers?: {
+              readonly items?: {
+                readonly required?: readonly string[]
+                readonly additionalProperties?: unknown
+                readonly properties?: Record<string, unknown>
+              }
+            }
+          }
+        }
+      }
+      const policy = approvals.additionalProperties
+      expect(policy?.additionalProperties).toBe(false)
+      const tier = policy?.properties?.tiers?.items
+      expect(tier?.properties?.['role']).toEqual({ type: 'string' })
+      expect(tier?.properties?.['anyone']).toEqual({ type: 'boolean' })
+      expect(tier?.required).toEqual(['id', 'label'])
+      expect(tier?.additionalProperties).toBe(false)
+    }
+  })
+
   it('resolves every $ref target in both generated and published JSON Schema against $defs', () => {
     const collectRefs = (node: unknown, out: string[]): void => {
       if (node === null || typeof node !== 'object') {

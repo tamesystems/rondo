@@ -1194,8 +1194,10 @@ export interface TransactionSpec {
 export interface ApprovalTierSpec {
   readonly id: string
   readonly label: string
-  /** EnterpriseOne role authorized to approve up to `maxAmount` (e.g. `AP_ANALYST`, `VP_FINANCE`). */
-  readonly role: string
+  /** EnterpriseOne role authorized to approve up to `maxAmount` (e.g. `AP_ANALYST`, `VP_FINANCE`). Required unless `anyone` is true. */
+  readonly role?: string | undefined
+  /** Explicit opt-out: set to `true` to allow anyone to approve this tier without a JDE role check. */
+  readonly anyone?: boolean | undefined
   /** Inclusive upper dollar/quantity threshold for this tier (omit for the top executive tier). */
   readonly maxAmount?: number | undefined
   /** Optional SLA target in hours before escalation warning/breach. */

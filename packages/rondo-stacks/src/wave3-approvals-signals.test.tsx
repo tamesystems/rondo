@@ -293,7 +293,31 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
       { submittedAtExpr: '20261210' },
     )
     expect(nonMonetaryDecision.hasAmount).toBe(false)
-    expect(nonMonetaryDecision.slaStatus).toBe('breached')
+    expect(nonMonetaryDecision.requiredTier).toBeUndefined()
+    expect(nonMonetaryDecision.authorized).toBe(false)
+    expect(nonMonetaryDecision.blockedReason).toBe(
+      'Approval amount is missing or is not a non-negative number, so approval is blocked.',
+    )
+    expect(nonMonetaryDecision.slaStatus).toBe('none')
+
+    const compactSla = evaluateApprovalDecision(
+      {
+        label: 'QA Sign-Off',
+        amountExpr: { $state: 'amount' },
+        approveBinding: 'approve',
+        approveInputs: {},
+        tiers: [{ id: 'qa', label: 'QA Specialist', role: 'QA_SPEC', slaHours: 24 }],
+      },
+      {
+        state: { amount: 100 },
+        user: { userId: 'CLERK', role: 'OPERATOR', environment: 'JPS920' },
+        now: new Date('2026-12-12T12:00:00Z'),
+      },
+      { submittedAtExpr: '20261210' },
+    )
+    expect(compactSla.requiredTier?.id).toBe('qa')
+    expect(compactSla.slaStatus).toBe('breached')
+    expect(compactSla.hoursElapsed).toBe(60)
 
     const spec: StackSpec = {
       version: 1,
@@ -373,8 +397,10 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
     )
     await flushUi()
 
-    // Non-monetary escalation copy must never show "$0"
-    expect(host.textContent).toContain('Approval requires the "QA_SPEC" role (QA Specialist).')
+    // A blocked missing amount explains why and must never show "$0"
+    expect(host.textContent).toContain(
+      'Approval amount is missing or is not a non-negative number, so approval is blocked.',
+    )
     expect(host.textContent).not.toContain('$0')
 
     // Unauthorized justification textarea is disabled

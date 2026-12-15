@@ -844,6 +844,14 @@ function buildApQueueCard(): StackCard {
           },
         ],
       },
+      {
+        kind: 'decisionBar',
+        id: 'voucher-decision-bar',
+        title: 'Tiered Approval Decision (P43081 / P0411)',
+        policyId: 'voucherApproval',
+        showSla: true,
+        visible: { op: 'nonEmpty', value: { $state: 'selectedVoucher.F0411_DOC' } },
+      },
     ],
   }
 }
@@ -884,13 +892,6 @@ function buildApReviewDrawerCard(): StackCard {
         autoLoad: true,
         addBinding: 'addVoucherNote',
         emptyMessage: 'No AP Media Object notes attached yet.',
-      },
-      {
-        kind: 'decisionBar',
-        id: 'voucher-decision-bar',
-        title: 'Tiered Approval Decision (P43081 / P0411)',
-        policyId: 'voucherApproval',
-        showSla: true,
       },
       {
         kind: 'actions',

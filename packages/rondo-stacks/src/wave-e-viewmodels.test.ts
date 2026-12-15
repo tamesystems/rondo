@@ -58,7 +58,7 @@ describe('Wave E: unified headless block view models across Web, Handheld & Nati
       rejectBinding: 'rejectPo',
       rejectInputs: { Order: { $state: 'orderNo' }, Reason: { $state: 'reasonText' } },
       reasonStateKey: 'reasonText',
-      tiers: [{ id: 'vp', label: 'VP Finance', role: 'VP_FIN', maxAmount: 100_000, slaHours: 24 }],
+      tiers: [{ id: 'vp', label: 'VP Finance', role: 'VP_FIN', slaHours: 24 }],
     }
     const block: Extract<StackBlock, { kind: 'decisionBar' }> = {
       kind: 'decisionBar',

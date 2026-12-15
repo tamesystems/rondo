@@ -64,43 +64,72 @@ function buildLotQaDetailBlocks(): readonly StackBlock[] {
       visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
     },
     {
-      kind: 'section',
-      id: 'lot-custom-disposition',
-      title: 'Custom Lot Status & Audit Note',
-      collapsible: true,
-      defaultCollapsed: true,
-      visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
-      blocks: [
+      kind: 'actions',
+      id: 'lot-custom-disposition-link',
+      buttons: [
         {
-          kind: 'form',
-          id: 'lot-disposition-form',
-          columns: 1,
-          fields: [
-            {
-              id: 'f-lot-status',
-              kind: 'select',
-              label: 'Set Lot Status To (41/L)',
-              stateKey: 'targetLotStatus',
-              udc: { sy: '41', rt: 'L' },
-              options: [
-                { value: 'Q', label: 'Q — Quarantine Hold' },
-                { value: 'H', label: 'H — Lab Inspection Hold' },
-                { value: ' ', label: 'Blank — Released for Shipment' },
-              ],
-            },
-          ],
-          actions: [
-            {
-              id: 'btn-run-lot-tx',
-              label: 'Update Lot Status & Attach Note',
-              variant: 'secondary',
-              actions: [{ type: 'runTransaction', transactionId: 'disposeLot', confirm: true }],
-            },
-          ],
+          id: 'btn-open-lot-custom-disposition',
+          label: 'Custom Lot Status & Audit Note',
+          variant: 'secondary',
+          disabled: { op: 'empty', value: { $state: 'selectedLot.F4108_LOTN' } },
+          actions: [{ type: 'navigate', cardId: 'lot-custom-disposition', presentation: 'drawer' }],
         },
       ],
     },
   ]
+}
+
+function buildLotCustomDispositionCard(): StackCard {
+  return {
+    id: 'lot-custom-disposition',
+    title: 'Custom Lot Status & Audit Note',
+    description: 'Set a custom 41/L lot status and attach a QA audit note in one transaction.',
+    blocks: [
+      {
+        kind: 'facts',
+        id: 'lot-custom-facts',
+        title: 'Selected Lot',
+        items: [
+          { label: 'Lot #', value: { $state: 'selectedLot.F4108_LOTN' } },
+          { label: 'Item', value: { $state: 'selectedLot.F4108_LITM' } },
+          { label: 'Branch / Plant', value: { $state: 'selectedLot.F4108_MCU' } },
+        ],
+      },
+      {
+        kind: 'form',
+        id: 'lot-disposition-form',
+        columns: 1,
+        fields: [
+          {
+            id: 'f-lot-status',
+            kind: 'select',
+            label: 'Set Lot Status To (41/L)',
+            stateKey: 'targetLotStatus',
+            udc: { sy: '41', rt: 'L' },
+            options: [
+              { value: 'Q', label: 'Q — Quarantine Hold' },
+              { value: 'H', label: 'H — Lab Inspection Hold' },
+              { value: ' ', label: 'Blank — Released for Shipment' },
+            ],
+          },
+        ],
+        actions: [
+          {
+            id: 'btn-run-lot-tx',
+            label: 'Update Lot Status & Attach Note',
+            variant: 'secondary',
+            actions: [{ type: 'runTransaction', transactionId: 'disposeLot', confirm: true }],
+          },
+          {
+            id: 'btn-back-lot-queue',
+            label: 'Back to Lot Queue',
+            variant: 'ghost',
+            actions: [{ type: 'navigate', cardId: 'lot-queue' }],
+          },
+        ],
+      },
+    ],
+  }
 }
 
 function buildLotQaQueueCard(): StackCard {
@@ -380,7 +409,7 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
       qaDecisionNote: '',
     },
     initialCard: 'lot-queue',
-    cards: [buildLotQaQueueCard()],
+    cards: [buildLotQaQueueCard(), buildLotCustomDispositionCard()],
   }
 }
 

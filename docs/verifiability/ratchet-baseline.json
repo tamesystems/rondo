@@ -93,6 +93,21 @@
       "maxCrashedCeiling": 44
     },
     {
+      "id": "rondo-stacks:approval-decision",
+      "file": "packages/rondo-stacks/src/approval-decision.ts",
+      "total": 70,
+      "killed": 70,
+      "crashed": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "killedPct": 100,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 0
+    },
+    {
       "id": "rondo-stacks:compare",
       "file": "packages/rondo-stacks/src/compare.ts",
       "total": 195,

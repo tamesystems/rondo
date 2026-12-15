@@ -971,10 +971,16 @@ function renderApprovalTierEditors(options: {
               <TextField
                 id={`p20-tier-${policyKey}-${idx}-role`}
                 label="JDE role"
-                value={tier.role}
+                value={tier.role ?? ''}
                 onChange={(role) => updateTier({ role })}
               />
             </div>
+            <SwitchField
+              id={`p20-tier-${policyKey}-${idx}-anyone`}
+              label="Anyone may approve (explicit no role check)"
+              checked={tier.anyone === true}
+              onChange={(anyone) => updateTier({ anyone: anyone ? true : undefined })}
+            />
             <div mix={twoUp}>
               <TextField
                 id={`p20-tier-${policyKey}-${idx}-max`}

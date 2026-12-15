@@ -118,6 +118,8 @@ describe('Phase 20 Studio parity, patches, MCP, and all 8 Lighthouse BA template
     expect(prompt).toContain('signals?:')
     expect(prompt).toContain('transactions?:')
     expect(prompt).toContain('approvals?:')
+    expect(prompt).toContain('anyone?')
+    expect(prompt).toContain('each tier needs a role or explicit anyone: true')
     expect(prompt).toContain('decisionBar:')
     expect(prompt).toContain('runTransaction')
     expect(prompt).toContain('setApprovalPolicy')
@@ -175,6 +177,32 @@ describe('Phase 20 Studio parity, patches, MCP, and all 8 Lighthouse BA template
     const pre = host.querySelector('[data-testid="jde-workflow-blueprint-voucherApproval"]')
     expect(pre?.textContent).toContain('WF_VOUCHERAPPRO')
 
+    root.dispose()
+    host.remove()
+  })
+
+  it('edits the explicit anyone marker on an approval tier in Studio', () => {
+    const voucherSpec = STACK_TEMPLATES.find((t) => t.id === 'ba-ap-voucher-exceptions')!.build(
+      new Set(),
+    )
+    const patches: StackPatch[] = []
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    root.render(renderPhase20PrimitivesEditor(voucherSpec, (patch) => patches.push(patch)))
+    root.flush()
+    const toggle = host.querySelector<HTMLButtonElement>('#p20-tier-voucherApproval-0-anyone')
+    expect(toggle).not.toBeNull()
+    expect(toggle?.getAttribute('aria-checked')).toBe('false')
+    toggle?.click()
+    root.flush()
+    const patch = patches.at(-1)
+    expect(patch?.op).toBe('setApprovalPolicy')
+    if (patch?.op === 'setApprovalPolicy') {
+      expect(patch.key).toBe('voucherApproval')
+      expect(patch.policy.tiers[0]?.anyone).toBe(true)
+      expect(patch.policy.tiers[0]?.role).toBe('AP_ANALYST')
+    }
     root.dispose()
     host.remove()
   })

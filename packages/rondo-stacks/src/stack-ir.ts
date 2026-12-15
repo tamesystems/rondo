@@ -1138,7 +1138,12 @@ export function compileStackIR(spec: StackSpec): CompiledStackIR {
     },
     onApproval(_key, policy, location) {
       for (const tier of policy.tiers) {
-        const role = tier.role.trim().toUpperCase()
+        const rawTier: unknown = tier
+        if (rawTier === null || typeof rawTier !== 'object') {
+          continue
+        }
+        const rawRole: unknown = (rawTier as { readonly role?: unknown }).role
+        const role = typeof rawRole === 'string' ? rawRole.trim().toUpperCase() : ''
         if (role !== '') {
           roles.add(role)
         }

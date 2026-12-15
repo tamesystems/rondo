@@ -112,7 +112,7 @@ function approvalsFor(block: StackBlock): StackSpec['approvals'] | undefined {
   const policy: ApprovalPolicySpec = {
     label: 'Order release approval',
     amountExpr: { $state: 'amount' },
-    tiers: [{ id: 'manager', label: 'Manager', role: 'MANAGER', maxAmount: 5000 }],
+    tiers: [{ id: 'manager', label: 'Manager', role: 'MANAGER' }],
     approveBinding: 'approveOrder',
     rejectBinding: 'rejectOrder',
     approveInputs: {},

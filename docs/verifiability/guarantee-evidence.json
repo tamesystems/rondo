@@ -337,6 +337,66 @@
           {
             "file": "packages/rondo-stacks/src/r11-13-preflight.test.ts",
             "name": "declares intent metadata for every StackAction type"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "parses valid amounts and blocks invalid amounts with a reason"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "selects contiguous tiers by amount and refuses uncovered amounts"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "requires a role unless the tier explicitly marks anyone"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "computes SLA none, ok, warning, and breached states"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "property: tier selection is monotone in amount within a contiguous ladder"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "property: never authorizes when the role check fails"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "property: total over arbitrary inputs and never throws"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "refuses an empty or missing tier role with a plain-language reason"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "authorizes anyone only when the tier has an explicit anyone marker"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "blocks non-numeric, missing, NaN, infinite or negative amounts with a reason"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "exposes the blocked or missing-role reason through the decision viewmodel"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "rejects unknown keys inside approval policies and tiers with paths"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "lint fixture: rejects a missing tier role unless anyone is explicit"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "lint fixture: rejects gaps and overlaps in the amount tier ladder"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "lint fixture: rejects an ungated mutation reachable from an approval card"
           }
         ],
         "steps": [
@@ -684,11 +744,108 @@
     {
       "id": "M11",
       "title": "A published stack can't fail on its own structure",
-      "gaps": [
-        {
-          "reason": "R13.B in progress"
-        }
-      ]
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/rondo-stacks/src/r13-b1-total-spec.test.ts",
+            "name": "rejects the original malformed-expression crash before compileStackIR can reach assertNever"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b1-total-spec.test.ts",
+            "name": "rejects unknown keys at every object level with a precise path"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b1-total-spec.test.ts",
+            "name": "validates every BindingExpr and PredicateExpr variant including nested forms"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b1-total-spec.property.test.tsx",
+            "name": "every schema-generated spec with one mutation either renders cleanly or is rejected with a path"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b1-total-spec.property.test.tsx",
+            "name": "exposes schema validation directly for every generated spec without throwing"
+          },
+          {
+            "file": "packages/rondo-stacks/src/wave-d-schema-ir.test.ts",
+            "name": "keeps schema/stackspec.schema.json in sync with single-source StackSpec keys & block kinds"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "parses valid amounts and blocks invalid amounts with a reason"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "selects contiguous tiers by amount and refuses uncovered amounts"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "requires a role unless the tier explicitly marks anyone"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "computes SLA none, ok, warning, and breached states"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "property: tier selection is monotone in amount within a contiguous ladder"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "property: never authorizes when the role check fails"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-decision.test.ts",
+            "name": "property: total over arbitrary inputs and never throws"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "refuses an empty or missing tier role with a plain-language reason"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "authorizes anyone only when the tier has an explicit anyone marker"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "blocks non-numeric, missing, NaN, infinite or negative amounts with a reason"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "exposes the blocked or missing-role reason through the decision viewmodel"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "rejects unknown keys inside approval policies and tiers with paths"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "lint fixture: rejects a missing tier role unless anyone is explicit"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "lint fixture: rejects gaps and overlaps in the amount tier ladder"
+          },
+          {
+            "file": "packages/rondo-stacks/src/approval-r13.test.ts",
+            "name": "lint fixture: rejects an ungated mutation reachable from an approval card"
+          },
+          {
+            "file": "packages/rondo-stacks/src/schema-export.test.ts",
+            "name": "declares the approval tier anyone marker in both generated and published schemas"
+          },
+          {
+            "file": "packages/rondo-stacks/src/wave3-approvals-signals.test.tsx",
+            "name": "omits \"$0\" escalation copy for non-monetary policies, disables unauthorized textarea, and parses compact YYYYMMDD SLA dates"
+          }
+        ],
+        "steps": [
+          "unit-tests"
+        ],
+        "tier0Kernels": [
+          "rondo-stacks:approval-decision"
+        ]
+      }
     },
     {
       "id": "E1",

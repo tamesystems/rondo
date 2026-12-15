@@ -75,6 +75,10 @@ export interface LintFinding {
     | 'UNKNOWN_TRANSACTION'
     | 'DUPLICATE_TRANSACTION_STEP'
     | 'UNKNOWN_APPROVAL_POLICY'
+    | 'APPROVAL_TIERS_NOT_CONTIGUOUS'
+    | 'APPROVAL_TIERS_OVERLAP'
+    | 'APPROVAL_TIER_MISSING_ROLE'
+    | 'APPROVAL_MUTATION_NOT_GATED'
     | 'MUTATION_IN_FRESHNESS_CHECK'
     | 'INVALID_FRESHNESS_KEYS'
     | 'CACHE_OFFLINE_ON_MUTATION'
@@ -1039,8 +1043,296 @@ function lintTransactionCall(
   }
 }
 
+interface RawApprovalTier {
+  readonly role?: unknown
+  readonly anyone?: unknown
+  readonly maxAmount?: unknown
+}
+
+function rawApprovalTierRecord(rawTier: unknown): RawApprovalTier | undefined {
+  if (rawTier === null || typeof rawTier !== 'object' || Array.isArray(rawTier)) {
+    return undefined
+  }
+  return rawTier as RawApprovalTier
+}
+
+function validApprovalTierMax(rawMax: unknown): number | undefined {
+  if (typeof rawMax !== 'number' || !Number.isFinite(rawMax) || rawMax < 0) {
+    return undefined
+  }
+  return rawMax
+}
+
+function lintApprovalTierRole(
+  policyId: string,
+  index: number,
+  tier: RawApprovalTier,
+  findings: LintFinding[],
+): void {
+  const anyone = tier.anyone === true
+  const role = typeof tier.role === 'string' ? tier.role.trim() : ''
+  if (anyone || role !== '') {
+    return
+  }
+  findings.push({
+    severity: 'error',
+    code: 'APPROVAL_TIER_MISSING_ROLE',
+    message: `Approval policy "${policyId}" tier ${index + 1} has no JDE role. Set a role or mark the tier as anyone.`,
+    location: `approvals.${policyId}.tiers.${index}.role`,
+  })
+}
+
+function lintApprovalBoundedTierOrder(options: {
+  readonly policyId: string
+  readonly index: number
+  readonly max: number
+  readonly previousMax: number | undefined
+  readonly sawUnbounded: boolean
+  readonly findings: LintFinding[]
+}): void {
+  const { policyId, index, max, previousMax, sawUnbounded, findings } = options
+  if (sawUnbounded) {
+    findings.push({
+      severity: 'error',
+      code: 'APPROVAL_TIERS_OVERLAP',
+      message: `Approval policy "${policyId}" tier ${index + 1} follows an unbounded tier, so their ranges overlap.`,
+      location: `approvals.${policyId}.tiers.${index}.maxAmount`,
+    })
+  }
+  if (previousMax !== undefined && max <= previousMax) {
+    findings.push({
+      severity: 'error',
+      code: 'APPROVAL_TIERS_OVERLAP',
+      message: `Approval policy "${policyId}" tier ${index + 1} maxAmount ${max} must be greater than the previous tier maxAmount ${previousMax}.`,
+      location: `approvals.${policyId}.tiers.${index}.maxAmount`,
+    })
+  }
+}
+
+function lintApprovalTopUnbounded(
+  policyId: string,
+  rawTiers: readonly unknown[],
+  findings: LintFinding[],
+): void {
+  if (rawTiers.length === 0) {
+    return
+  }
+  const last = rawApprovalTierRecord(rawTiers.at(-1))
+  if (last?.maxAmount === undefined) {
+    return
+  }
+  findings.push({
+    severity: 'error',
+    code: 'APPROVAL_TIERS_NOT_CONTIGUOUS',
+    message: `Approval policy "${policyId}" tiers must end with an unbounded top tier (omit maxAmount on the last tier).`,
+    location: `approvals.${policyId}.tiers`,
+  })
+}
+
+function lintApprovalTiers(
+  policyId: string,
+  policy: NonNullable<StackSpec['approvals']>[string],
+  findings: LintFinding[],
+): void {
+  const rawTiers: readonly unknown[] = Array.isArray(policy.tiers) ? policy.tiers : []
+  let previousMax: number | undefined
+  let sawUnbounded = false
+  rawTiers.forEach((rawTier, index) => {
+    const tier = rawApprovalTierRecord(rawTier)
+    if (tier === undefined) {
+      findings.push({
+        severity: 'error',
+        code: 'APPROVAL_TIERS_NOT_CONTIGUOUS',
+        message: `Approval policy "${policyId}" tier ${index + 1} is malformed and cannot be routed.`,
+        location: `approvals.${policyId}.tiers.${index}`,
+      })
+      return
+    }
+    lintApprovalTierRole(policyId, index, tier, findings)
+    const rawMax = tier.maxAmount
+    if (rawMax === undefined) {
+      if (index < rawTiers.length - 1) {
+        findings.push({
+          severity: 'error',
+          code: 'APPROVAL_TIERS_OVERLAP',
+          message: `Approval policy "${policyId}" tier ${index + 1} has no maxAmount before later tiers, so its range overlaps them.`,
+          location: `approvals.${policyId}.tiers.${index}.maxAmount`,
+        })
+      }
+      sawUnbounded = true
+      return
+    }
+    const max = validApprovalTierMax(rawMax)
+    if (max === undefined) {
+      findings.push({
+        severity: 'error',
+        code: 'APPROVAL_TIERS_NOT_CONTIGUOUS',
+        message: `Approval policy "${policyId}" tier ${index + 1} maxAmount must be a non-negative finite number.`,
+        location: `approvals.${policyId}.tiers.${index}.maxAmount`,
+      })
+      return
+    }
+    lintApprovalBoundedTierOrder({
+      policyId,
+      index,
+      max,
+      previousMax,
+      sawUnbounded,
+      findings,
+    })
+    previousMax = max
+  })
+  lintApprovalTopUnbounded(policyId, rawTiers, findings)
+}
+
+interface ApprovalCardMutation {
+  readonly label: string
+  readonly binding: string | undefined
+  readonly location: string
+}
+
+function orchestrationApprovalMutation(
+  spec: StackSpec,
+  bindingKey: string,
+  location: string,
+): readonly ApprovalCardMutation[] {
+  const binding = spec.orchestrations[bindingKey]
+  if (binding?.mode !== 'mutation') {
+    return []
+  }
+  return [{ label: binding.name, binding: bindingKey, location }]
+}
+
+function transactionApprovalMutations(
+  spec: StackSpec,
+  transactionId: string,
+  location: string,
+): readonly ApprovalCardMutation[] {
+  const tx = spec.transactions?.[transactionId]
+  if (tx === undefined) {
+    return []
+  }
+  const mutations: ApprovalCardMutation[] = []
+  for (const step of tx.steps) {
+    if (step.kind === 'mediaUpload' || step.kind === 'printLabel') {
+      mutations.push({ label: tx.label, binding: undefined, location })
+      continue
+    }
+    const bindingKey = transactionStepBindingKey(step)
+    if (bindingKey !== undefined) {
+      mutations.push(...orchestrationApprovalMutation(spec, bindingKey, location))
+    }
+  }
+  return mutations
+}
+
+function actionApprovalMutations(
+  spec: StackSpec,
+  action: StackAction,
+  location: string,
+): readonly ApprovalCardMutation[] {
+  if (action.type === 'callOrchestration') {
+    return orchestrationApprovalMutation(spec, action.binding, location)
+  }
+  if (action.type === 'runScript') {
+    const script = spec.scripts?.[action.scriptId]
+    return script?.mutates === true ? [{ label: script.label, binding: undefined, location }] : []
+  }
+  if (action.type === 'runTransaction') {
+    return transactionApprovalMutations(spec, action.transactionId, location)
+  }
+  return []
+}
+
+function blockApprovalMutations(
+  spec: StackSpec,
+  block: StackBlock,
+  location: string,
+): readonly ApprovalCardMutation[] {
+  if (block.kind !== 'attachments' || block.addBinding === undefined) {
+    return []
+  }
+  return orchestrationApprovalMutation(spec, block.addBinding, `${location}.addBinding`)
+}
+
+function allowedApprovalBindings(spec: StackSpec, policyIds: ReadonlySet<string>): Set<string> {
+  const allowed = new Set<string>()
+  for (const policyId of policyIds) {
+    const policy = spec.approvals?.[policyId]
+    if (policy === undefined) {
+      continue
+    }
+    if (policy.approveBinding.trim() !== '') {
+      allowed.add(policy.approveBinding)
+    }
+    if (policy.rejectBinding !== undefined && policy.rejectBinding.trim() !== '') {
+      allowed.add(policy.rejectBinding)
+    }
+  }
+  return allowed
+}
+
+function lintCardApprovalMutations(options: {
+  readonly cardId: string
+  readonly policyIds: ReadonlySet<string>
+  readonly mutations: readonly ApprovalCardMutation[]
+  readonly spec: StackSpec
+  readonly findings: LintFinding[]
+}): void {
+  const { cardId, policyIds, mutations, spec, findings } = options
+  const allowed = allowedApprovalBindings(spec, policyIds)
+  const policyList = [...policyIds].join(', ')
+  for (const mutation of mutations) {
+    if (mutation.binding !== undefined && allowed.has(mutation.binding)) {
+      continue
+    }
+    findings.push({
+      severity: 'error',
+      code: 'APPROVAL_MUTATION_NOT_GATED',
+      message: `Mutation "${mutation.label}" on approval card "${cardId}" is not gated by approval policy "${policyList}". Use the policy's approveBinding or rejectBinding, or move the mutation to a card without a decisionBar.`,
+      location: mutation.location,
+    })
+  }
+}
+
+function lintApprovalGating(spec: StackSpec, findings: LintFinding[]): void {
+  const policiesByCard = new Map<string, Set<string>>()
+  const mutationsByCard = new Map<string, ApprovalCardMutation[]>()
+  const addMutations = (cardId: string, mutations: readonly ApprovalCardMutation[]): void => {
+    if (mutations.length === 0) {
+      return
+    }
+    const existing = mutationsByCard.get(cardId)
+    if (existing === undefined) {
+      mutationsByCard.set(cardId, [...mutations])
+    } else {
+      existing.push(...mutations)
+    }
+  }
+  walkStackSpec(spec, {
+    onBlock(block, ctx) {
+      if (block.kind === 'decisionBar') {
+        const policies = policiesByCard.get(ctx.card.id) ?? new Set<string>()
+        policies.add(block.policyId)
+        policiesByCard.set(ctx.card.id, policies)
+      }
+      addMutations(ctx.card.id, blockApprovalMutations(spec, block, ctx.location))
+    },
+    onAction(action, _trigger, ctx) {
+      addMutations(ctx.card.id, actionApprovalMutations(spec, action, ctx.location))
+    },
+  })
+  for (const [cardId, policyIds] of policiesByCard) {
+    const mutations = mutationsByCard.get(cardId)
+    if (mutations !== undefined) {
+      lintCardApprovalMutations({ cardId, policyIds, mutations, spec, findings })
+    }
+  }
+}
+
 function lintApprovals(spec: StackSpec, findings: LintFinding[]): void {
   for (const [policyId, policy] of Object.entries(spec.approvals ?? {})) {
+    lintApprovalTiers(policyId, policy, findings)
     if (spec.orchestrations[policy.approveBinding] === undefined) {
       findings.push({
         severity: 'error',
@@ -1062,6 +1354,7 @@ function lintApprovals(spec: StackSpec, findings: LintFinding[]): void {
       })
     }
   }
+  lintApprovalGating(spec, findings)
 }
 
 function lintTransactions(spec: StackSpec, findings: LintFinding[]): void {
