@@ -284,6 +284,8 @@ export interface EnterpriseUser {
   accessibilityMode?: boolean | undefined
   udoAuthority?: UdoAuthority | undefined
   activePage?: ActiveE1PageInfo | undefined
+  /** Compile-time brand conflict: display-only unverified OIDC claims are never an EnterpriseUser. */
+  readonly displayOnly?: never
 }
 
 /**

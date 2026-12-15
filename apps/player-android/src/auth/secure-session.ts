@@ -442,14 +442,15 @@ function buildOidcStoredSession(params: {
   readonly tokenEndpoint: string
   readonly clientId: string
   readonly tokens: OidcTokenSet
-  readonly user: EnterpriseUser
+  readonly user: { readonly userId: string; readonly userName?: string | undefined }
   readonly environment?: string | undefined
   readonly role?: string | undefined
 }): StoredAndroidSession {
   const env = params.environment?.trim()
   const role = params.role?.trim()
   const user: EnterpriseUser = {
-    ...params.user,
+    userId: params.user.userId,
+    ...(params.user.userName ? { userName: params.user.userName } : {}),
     ...(env ? { environment: env } : {}),
     ...(role ? { role } : {}),
   }

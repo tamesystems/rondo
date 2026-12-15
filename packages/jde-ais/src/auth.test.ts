@@ -13,6 +13,7 @@ import {
   isAisSessionExpiredError,
   parseAisTokenSession,
   refreshOidcTokens,
+  type EnterpriseUser,
   type FetchResponseLike,
 } from './auth.ts'
 
@@ -124,11 +125,15 @@ describe('OIDC PKCE discovery, exchange, JWT claims, and single-flight refresh',
 
     expect(decodeJwtClaims(idToken)).toEqual({ jde_user: 'JDE_SSO', name: 'Sam Operator' })
     expect(decodeJwtClaims('not-a-jwt')).toBeUndefined()
-    expect(extractOidcUser({ idToken, accessToken }, { environment: 'JPD920' })).toEqual({
+    const displayIdentity = extractOidcUser({ idToken, accessToken }, { environment: 'JPD920' })
+    expect(displayIdentity).toEqual({
       userId: 'JDE_SSO',
       userName: 'Sam Operator',
       environment: 'JPD920',
     })
+    // @ts-expect-error DisplayOnlyIdentity from unverified JWT claims is not a verified EnterpriseUser
+    const rejectedUser: EnterpriseUser = displayIdentity
+    expect(rejectedUser.userId).toBe('JDE_SSO')
 
     const doc = await discoverOidcProvider('https://idp.example.com', {
       fetch: async () =>

@@ -2797,6 +2797,154 @@ function checkBlobStoreConformanceRegistration(): string[] {
   return failures
 }
 
+const DISPLAY_ONLY_OIDC_SYMBOLS = new Set(['extractOidcUser', 'DisplayOnlyIdentity'])
+const DISPLAY_ONLY_OIDC_IDENTITY_ALLOWLIST: ReadonlySet<string> = new Set([
+  'packages/jde-ais/src/oidc.ts',
+  'packages/jde-ais/src/auth.ts',
+  'packages/jde-ais/src/index.ts',
+  'packages/rondo-host/src/index.ts',
+  'packages/jde/src/ais-auth.ts',
+])
+
+function displayOnlyOidcIdentityViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program =
+    programOverride ??
+    (() => {
+      const parsed = parseModuleAst(file, sourceText)
+      return parsed.program
+    })()
+  if (program === undefined) {
+    return [`${file}: could not parse source to check display-only OIDC identity usage`]
+  }
+  if (DISPLAY_ONLY_OIDC_IDENTITY_ALLOWLIST.has(file)) {
+    return []
+  }
+  const failures: string[] = []
+  walkAstNodes(program, (node) => {
+    const name = readIdentifierName(node)
+    if (name === undefined || !DISPLAY_ONLY_OIDC_SYMBOLS.has(name)) {
+      return
+    }
+    const line = lineOfOffset(sourceText, typeof node.start === 'number' ? node.start : 0)
+    failures.push(
+      `${file}:${line}: display-only OIDC identity symbol "${name}" is forbidden outside the display-only allowlist; never use unverified JWT claims for authorization, permission, role, environment or trust decisions`,
+    )
+  })
+  return failures
+}
+
+function interfaceMemberNames(interfaceDecl: EstreeNode): Set<string> {
+  const body = isEstreeNode(interfaceDecl.body) ? interfaceDecl.body : undefined
+  const rawMembers = body !== undefined && Array.isArray(body.body) ? body.body : []
+  const names = new Set<string>()
+  for (const member of rawMembers) {
+    if (
+      isEstreeNode(member) &&
+      (member.type === 'TSPropertySignature' || member.type === 'TSMethodSignature')
+    ) {
+      const name = readIdentifierName(member.key)
+      if (name !== undefined) {
+        names.add(name)
+      }
+    }
+  }
+  return names
+}
+
+function checkDisplayOnlyOidcIdentityContract(): string[] {
+  const failures: string[] = []
+  const oidcPath = 'packages/jde-ais/src/oidc.ts'
+  const oidcProgram = parseAstProgram(oidcPath)
+  const extractFn = findNamedFunctionDecl(oidcProgram, 'extractOidcUser')
+  if (extractFn === undefined) {
+    failures.push(`${oidcPath}: missing extractOidcUser function`)
+  } else if (
+    !hasMatchingAstNode(
+      extractFn['returnType'],
+      (node) => readIdentifierName(node) === 'DisplayOnlyIdentity',
+    )
+  ) {
+    failures.push(
+      `${oidcPath}: extractOidcUser must declare a DisplayOnlyIdentity return type, never EnterpriseUser`,
+    )
+  }
+  const exchangeFn = findNamedFunctionDecl(oidcProgram, 'exchangeOidcAuthorizationCode')
+  if (
+    exchangeFn !== undefined &&
+    !hasMatchingAstNode(
+      exchangeFn['returnType'],
+      (node) => readIdentifierName(node) === 'DisplayOnlyIdentity',
+    )
+  ) {
+    failures.push(
+      `${oidcPath}: exchangeOidcAuthorizationCode.user must be typed DisplayOnlyIdentity, never EnterpriseUser`,
+    )
+  }
+  const displayIdentity = programBody(oidcProgram)
+    .map((stmt) => unwrapExportedDeclaration(stmt))
+    .find(
+      (decl) =>
+        decl?.type === 'TSInterfaceDeclaration' &&
+        readIdentifierName(decl.id) === 'DisplayOnlyIdentity',
+    )
+  if (displayIdentity === undefined) {
+    failures.push(`${oidcPath}: missing branded DisplayOnlyIdentity interface`)
+  } else {
+    const members = interfaceMemberNames(displayIdentity)
+    if (!members.has('displayOnly')) {
+      failures.push(`${oidcPath}: DisplayOnlyIdentity must carry the displayOnly brand`)
+    }
+    for (const forbidden of ['role', 'roles', 'udoAuthority']) {
+      if (members.has(forbidden)) {
+        failures.push(
+          `${oidcPath}: DisplayOnlyIdentity must not expose decision field "${forbidden}"`,
+        )
+      }
+    }
+  }
+  const userPath = 'packages/jde-ais/src/orchestration.ts'
+  const enterpriseUser = programBody(parseAstProgram(userPath))
+    .map((stmt) => unwrapExportedDeclaration(stmt))
+    .find(
+      (decl) =>
+        decl?.type === 'TSInterfaceDeclaration' && readIdentifierName(decl.id) === 'EnterpriseUser',
+    )
+  if (
+    enterpriseUser === undefined ||
+    !hasMatchingAstNode(
+      enterpriseUser,
+      (node) =>
+        node.type === 'TSPropertySignature' &&
+        readIdentifierName(node.key) === 'displayOnly' &&
+        node.optional === true,
+    )
+  ) {
+    failures.push(
+      `${userPath}: EnterpriseUser must reject DisplayOnlyIdentity via an optional displayOnly?: never brand conflict`,
+    )
+  }
+  return failures
+}
+
+/** Keeps unverified OIDC claim identity display-only: branded type plus importer allowlist scan. */
+function checkDisplayOnlyOidcIdentity(): string[] {
+  const failures = [...checkDisplayOnlyOidcIdentityContract()]
+  for (const root of ['apps', 'packages']) {
+    for (const file of sourceFiles(root)) {
+      if (isTest(file) || DISPLAY_ONLY_OIDC_IDENTITY_ALLOWLIST.has(file)) {
+        continue
+      }
+      const { sourceText, program } = parseFileAst(file)
+      failures.push(...displayOnlyOidcIdentityViolations(file, sourceText, program))
+    }
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
   it('enforces Tier-0 AST purity and plain-text verifiability ledger integrity', () => {
     expect(checkVerifiabilityLedgers()).toEqual([])
@@ -2973,6 +3121,18 @@ describe('architectural boundaries', () => {
 
   it('keeps every leaf block definition pure (no JSX, clients, actions, children, or effects)', () => {
     expect(checkLeafPurity()).toEqual([])
+  })
+
+  it('keeps extractOidcUser display-only and rejects authorization decisions reading its output', () => {
+    expect(checkDisplayOnlyOidcIdentity()).toEqual([])
+    const negativeFixture = `import { extractOidcUser } from '@tamesystems/jde-ais/auth'
+export function canApprove(tokens: { idToken?: string }): boolean {
+  const identity = extractOidcUser(tokens)
+  return identity.userId === 'ADMIN' || identity.environment === 'PD'
+}`
+    expect(
+      displayOnlyOidcIdentityViolations('apps/studio/app/stacks/authorization.ts', negativeFixture),
+    ).toEqual(expect.arrayContaining([expect.stringMatching(/extractOidcUser.*display-only/i)]))
   })
 
   it.each([

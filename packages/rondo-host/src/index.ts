@@ -154,6 +154,7 @@ export {
   type AisTokenAuthClient,
   type AisTokenAuthConfig,
   type AisTokenSession,
+  type DisplayOnlyIdentity,
   type OidcCodeExchangeRequest,
   type OidcDiscoveryDocument,
   type OidcHttpOptions,

@@ -27,6 +27,7 @@ export {
   refreshOidcTokens,
 } from './oidc.ts'
 export type {
+  DisplayOnlyIdentity,
   OidcCodeExchangeRequest,
   OidcDiscoveryDocument,
   OidcHttpOptions,

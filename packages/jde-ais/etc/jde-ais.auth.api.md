@@ -137,6 +137,17 @@ export function decodeJwtClaims(token: string | undefined): Record<string, unkno
 export function discoverOidcProvider(issuerUrl: string, options?: OidcHttpOptions): Promise<OidcDiscoveryDocument>;
 
 // @public
+export interface DisplayOnlyIdentity {
+    readonly displayOnly: true;
+    // (undocumented)
+    readonly environment?: string | undefined;
+    // (undocumented)
+    readonly userId: string;
+    // (undocumented)
+    readonly userName?: string | undefined;
+}
+
+// @public
 export interface EnterpriseUser {
     // (undocumented)
     accessibilityMode?: boolean | undefined;
@@ -152,6 +163,7 @@ export interface EnterpriseUser {
     dateSeparator?: string | undefined;
     // (undocumented)
     decimalFormat?: string | undefined;
+    readonly displayOnly?: never;
     // (undocumented)
     environment?: string | undefined;
     // (undocumented)
@@ -179,14 +191,14 @@ export interface EnterpriseUser {
 // @public
 export function exchangeOidcAuthorizationCode(request: OidcCodeExchangeRequest): Promise<{
     readonly tokens: OidcTokenSet;
-    readonly user: EnterpriseUser;
+    readonly user: DisplayOnlyIdentity;
 }>;
 
 // @public
 export function extractOidcUser(tokens: Pick<OidcTokenSet, "idToken" | "accessToken">, fallback?: {
     readonly userId?: string | undefined;
     readonly environment?: string | undefined;
-}): EnterpriseUser;
+}): DisplayOnlyIdentity;
 
 // @public
 export type FetchCacheLike = "default" | "no-store" | "reload" | "no-cache" | "force-cache" | "only-if-cached";

@@ -2,7 +2,6 @@ import { parseAisEndpoint, type ParseAisEndpointOptions } from '@tamesystems/jde
 
 import { AIS_AUTH_RESPONSE_BYTES_MAX, AIS_AUTH_TIMEOUT_MS } from './ais-auth.ts'
 import { AisAuthError, AisSessionExpiredError, isAisSessionExpiredError } from './errors.ts'
-import type { EnterpriseUser } from './orchestration.ts'
 import {
   cancelTimer,
   createAbortController,
@@ -188,14 +187,29 @@ function firstClaimString(
 }
 
 /**
- * Extracts an `EnterpriseUser` identity from OIDC `idToken` or `accessToken` JWT claims.
+ * Display-only identity derived from unverified OIDC `idToken` or `accessToken` JWT claims.
  *
+ * @remarks Never use this identity for authorization, permission, role, environment or trust decisions. It is branded so it cannot be passed where a verified `EnterpriseUser` is required.
+ * @public
+ */
+export interface DisplayOnlyIdentity {
+  /** Brand preventing assignment to `EnterpriseUser`. */
+  readonly displayOnly: true
+  readonly userId: string
+  readonly userName?: string | undefined
+  readonly environment?: string | undefined
+}
+
+/**
+ * Extracts a display-only identity from OIDC `idToken` or `accessToken` JWT claims.
+ *
+ * @remarks The JWT claims are not signature-verified. Use this result for display only; never drive authorization, permission, role, environment or trust decisions from it.
  * @public
  */
 export function extractOidcUser(
   tokens: Pick<OidcTokenSet, 'idToken' | 'accessToken'>,
   fallback?: { readonly userId?: string | undefined; readonly environment?: string | undefined },
-): EnterpriseUser {
+): DisplayOnlyIdentity {
   const claims = decodeJwtClaims(tokens.idToken) ?? decodeJwtClaims(tokens.accessToken) ?? {}
   const fallbackId = fallback?.userId?.trim()
   const candidateId = firstClaimString(claims, USER_ID_CLAIM_KEYS) ?? (fallbackId || undefined)
@@ -205,7 +219,7 @@ export function extractOidcUser(
     userId: candidateId ?? 'OIDC_USER',
     ...(userName ? { userName } : {}),
     ...(env ? { environment: env } : {}),
-  }
+  } as DisplayOnlyIdentity
 }
 
 async function parseOidcResponseBody(
@@ -399,7 +413,7 @@ export async function discoverOidcProvider(
  */
 export async function exchangeOidcAuthorizationCode(
   request: OidcCodeExchangeRequest,
-): Promise<{ readonly tokens: OidcTokenSet; readonly user: EnterpriseUser }> {
+): Promise<{ readonly tokens: OidcTokenSet; readonly user: DisplayOnlyIdentity }> {
   const tokenEndpoint = parseAisEndpoint(request.tokenEndpoint, request)
   const body = encodeFormUrlEncoded([
     ['grant_type', 'authorization_code'],
