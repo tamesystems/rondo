@@ -4,7 +4,7 @@ Accepted by the owner on 2026-12-15 after independent drafts and cross-review by
 
 ## 1. Summary
 
-Rondo should make ten promises, M1–M10, covering what it does to JD Edwards (JDE), what it shows people, how its editors behave, and what we ship. M10 was added later (see below). Today eight are violated and one (M8, secrets) is partly held. Section 6 is the fix backlog (R9); section 7 records the owner decisions.
+Rondo should make eleven promises, M1–M11, covering what it does to JD Edwards (JDE), what it shows people, how its editors behave, what a published stack can be trusted to do, and what we ship. M10 and M11 were added later (see below). Today eight are violated and one (M8, secrets) is partly held. Section 6 is the fix backlog (R9); section 7 records the owner decisions.
 
 *Basis: source review of `main` at `5e7367f` by Claude and Codex; no tests were run. "Violated" means a code path breaks the promise.*
 
@@ -112,6 +112,17 @@ All promises assume a trusted host, reported identity, secure storage and signin
 - **E8. Editing causes no effect.** Designing, dragging, measuring candidates and saving a local draft cause no effect as defined in section 2 (restates M5 for editors). Authorized reads are allowed.
 - **E9. The nearest state is shown.** While the pointer is inside the editor, at every supported zoom and scroll position, the candidate shown is the one that lands closest to the grabbed point, apart from a small fixed stickiness.
 
+### M11. A published stack can't fail on its own structure
+
+*Added by the owner on 2026-12-15.*
+
+**Promise.** A stack that passes the publish gates cannot fail at run time on its own structure, types or an unhandled outcome. Malformed specs, unknown fields, mistyped expressions, unconfigured approvals and mutations without a declared failure and reconciliation path are refused before publish, with an explanation.
+
+- **Not promised / assumes:** business correctness of the stack, which stays excluded (section 5); that JDE itself behaves as its recorded contracts say (M9 and drift checks cover that).
+- **Counter-example:** a published stack contains a malformed expression that `parseStackSpec` accepts, and an operator's screen crashes when that card opens.
+- **Today: violated.** Malformed expressions pass parsing and throw through `assertNever` at run time ([spec.ts:2200](../packages/rondo-stacks/src/spec.ts#L2200)); nothing checks field paths or types in expressions; `isRoleAuthorized` lets anyone approve when a tier's role is empty ([approvals.ts:121](../packages/rondo-stacks/src/approvals.ts#L121)); mutations need no `onFailure` or `reconcileBinding`.
+- **Evidence:** R13.B in [`VERIFIABILITY_PLAN.md`](VERIFIABILITY_PLAN.md).
+
 ## 4. Package ownership
 
 Every public package also promises that its documented APIs work from packed tarballs on declared runtimes, reject invalid inputs and follow the compatibility policy.
@@ -200,3 +211,5 @@ Status at acceptance (source review of `5e7367f`). Each item is fixed test-first
 3. **First supported release:** only combinations tested every release — Classic Page on the customer's actual Tools release first; Ignition and Android are added as each qualifies.
 4. **Performance and accessibility:** not system guarantees yet. WCAG 2.2 AA is a release requirement for operator screens; scan-to-response latency is measured before any target is set.
 5. **History:** Rondo's activity history is labelled recovery history, not an audit record; JDE and the relevant effect system's records are the record. Rondo retains what recovery requires.
+6. **M10 accepted (2026-12-15):** every editor commits exactly the state it showed; drag and drop follows Declarative Dragging (rules E1–E9). R12 is the evidence.
+7. **M11 accepted (2026-12-15):** a stack that passes the publish gates cannot fail on its own structure, types or an unhandled outcome. Business correctness stays excluded. R13.B is the evidence.

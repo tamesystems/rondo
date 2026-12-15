@@ -249,7 +249,7 @@ Consensus structural rewrites prioritized ahead of Phase 4 expansion after compl
     - [ ] **C4** Make Windows CI actually run, schedule `qualify --full`, and make browser fuzzing blocking once it is flake-free.
   - **Order:** A1, B1, B2 and the C1 skeleton → B3, B4 → B5, B6 → A2–A7 → B7, B8, C3, C4 as ongoing lanes.
   - **Not in R13:** proof assistants, reintroducing Z3, line-coverage targets, JavaScript symbolic execution, probabilistic and real-time verification; the existing tools pay off more when widened than these do when added.
-  - **Open owner decision:** add **M11 — a stack that passes publish gates cannot fail on structure, types or an unhandled outcome** to `GUARANTEES.md`, with business correctness still not promised. R13.B is the evidence for it either way.
+  - **Owner decision (accepted 2026-12-15):** **M11 — a published stack can't fail on its own structure** is in `GUARANTEES.md`; business correctness is still not promised. R13.B is its evidence.
 
 ---
 
