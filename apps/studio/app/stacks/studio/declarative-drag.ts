@@ -3,16 +3,12 @@
 export {
   createDomSampler,
   d,
-  pickClosestTarget,
-  sampleSpeculativeTargets,
+  pickClosestId,
   startDeclarativeDrag,
   type Candidate,
-  type DragCandidate,
   type DragChoiceOptions,
   type DragSpec,
   type Grab,
   type Point,
-  type SampledTarget,
   type Sampler,
-  type StartDragOptions,
 } from '@tamesystems/rondo-ui'

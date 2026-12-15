@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import * as fc from 'fast-check'
+import type { RemixNode } from 'remix/component'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { createDomSampler } from './drag-sampler.ts'
@@ -7,10 +8,8 @@ import {
   d,
   startDeclarativeDrag,
   type Candidate,
-  type DragCandidate,
   type Point,
   type Sampler,
-  type StartDragOptions,
 } from './declarative-drag.ts'
 import { installDragResourceLedger, type DragResourceLedger } from './testing.ts'
 
@@ -33,14 +32,14 @@ function pointerEvent(type: string, clientX: number, clientY: number, button = 0
 }
 
 interface DragHarness {
-  readonly options: StartDragOptions<string>
+  readonly begin: () => () => void
   readonly onPreview: ReturnType<typeof vi.fn>
   readonly onCommit: ReturnType<typeof vi.fn>
   readonly onCancel: ReturnType<typeof vi.fn>
 }
 
 function makeHarness(overrides?: {
-  readonly renderCandidate?: StartDragOptions<string>['renderCandidate']
+  readonly renderCandidate?: (state: string) => RemixNode
   readonly signal?: AbortSignal
 }): DragHarness {
   const host = document.createElement('div')
@@ -66,20 +65,13 @@ function makeHarness(overrides?: {
     }
     return makeRect(0, 0, 600, 200)
   })
-  const candidates: readonly DragCandidate<string>[] = [
-    { id: 'slot-1', index: 0, state: 'first' },
-    { id: 'slot-2', index: 1, state: 'second' },
+  const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
+    { id: 'slot-1', label: 'Slot 1', move: null, state: () => 'first' },
+    { id: 'slot-2', label: 'Slot 2', move: { id: 'slot-2' }, state: () => 'second' },
   ]
-  const onPreview = vi.fn()
-  const onCommit = vi.fn()
-  const onCancel = vi.fn()
-  const options: StartDragOptions<string> = {
-    event: pointerEvent('pointerdown', 50, 30),
-    sourceEl: source,
+  const sampler = createDomSampler<{ readonly id: string }, string>({
     hostEl: host,
     dragKey,
-    originState: 'first',
-    dragSpec: d.closest(candidates).withFloating(),
     renderCandidate:
       overrides?.renderCandidate ??
       ((state) => (
@@ -87,19 +79,25 @@ function makeHarness(overrides?: {
           {state}
         </div>
       )),
-    onPreview,
-    onCommit,
-    onCancel,
-  }
-  if (overrides?.signal !== undefined) {
-    return {
-      options: { ...options, signal: overrides.signal } as StartDragOptions<string>,
+  })
+  const onPreview = vi.fn()
+  const onCommit = vi.fn()
+  const onCancel = vi.fn()
+  const begin = () =>
+    startDeclarativeDrag({
+      event: pointerEvent('pointerdown', 50, 30),
+      sourceEl: source,
+      hostEl: host,
+      dragKey,
+      candidates,
+      sampler,
+      dragSpec: d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin'),
+      signal: overrides?.signal,
       onPreview,
       onCommit,
       onCancel,
-    }
-  }
-  return { options, onPreview, onCommit, onCancel }
+    })
+  return { begin, onPreview, onCommit, onCancel }
 }
 
 function expectClean(ledger: DragResourceLedger): void {
@@ -125,8 +123,8 @@ describe('M10 E5 declarative drag endings', () => {
   })
 
   it('leaves the ledger clean after a click below the drag threshold', () => {
-    const { options, onCommit, onCancel } = makeHarness()
-    startDeclarativeDrag(options)
+    const { begin, onCommit, onCancel } = makeHarness()
+    begin()
     window.dispatchEvent(pointerEvent('pointermove', 52, 30))
     window.dispatchEvent(pointerEvent('pointerup', 52, 30))
     expect(onCommit).not.toHaveBeenCalled()
@@ -135,10 +133,10 @@ describe('M10 E5 declarative drag endings', () => {
   })
 
   it('leaves the ledger clean after candidate sampling fails', () => {
-    const { options, onCommit, onCancel } = makeHarness({
+    const { begin, onCommit, onCancel } = makeHarness({
       renderCandidate: () => <div data-test-slot="missing" />,
     })
-    startDeclarativeDrag(options)
+    begin()
     window.dispatchEvent(pointerEvent('pointermove', 100, 30))
     expect(onCommit).not.toHaveBeenCalled()
     expect(onCancel).not.toHaveBeenCalled()
@@ -146,8 +144,8 @@ describe('M10 E5 declarative drag endings', () => {
   })
 
   it('leaves the ledger clean after a drop and click-suppression expiry, and a later Escape invokes nothing', () => {
-    const { options, onCommit, onCancel } = makeHarness()
-    startDeclarativeDrag(options)
+    const { begin, onCommit, onCancel } = makeHarness()
+    begin()
     window.dispatchEvent(pointerEvent('pointermove', 340, 30))
     window.dispatchEvent(pointerEvent('pointerup', 340, 30))
     expect(onCommit).toHaveBeenCalledTimes(1)
@@ -158,8 +156,8 @@ describe('M10 E5 declarative drag endings', () => {
   })
 
   it('leaves the ledger clean after Escape and later Escape does nothing', () => {
-    const { options, onCommit, onCancel } = makeHarness()
-    startDeclarativeDrag(options)
+    const { begin, onCommit, onCancel } = makeHarness()
+    begin()
     window.dispatchEvent(pointerEvent('pointermove', 340, 30))
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     expect(onCancel).toHaveBeenCalledTimes(1)
@@ -170,8 +168,8 @@ describe('M10 E5 declarative drag endings', () => {
   })
 
   it('leaves the ledger clean after pointercancel', () => {
-    const { options, onCommit, onCancel } = makeHarness()
-    startDeclarativeDrag(options)
+    const { begin, onCommit, onCancel } = makeHarness()
+    begin()
     window.dispatchEvent(pointerEvent('pointermove', 340, 30))
     window.dispatchEvent(pointerEvent('pointercancel', 340, 30))
     expect(onCancel).toHaveBeenCalledTimes(1)
@@ -181,14 +179,14 @@ describe('M10 E5 declarative drag endings', () => {
 
   it('keeps the ledger clean across repeated drag sessions', () => {
     const first = makeHarness()
-    startDeclarativeDrag(first.options)
+    first.begin()
     window.dispatchEvent(pointerEvent('pointermove', 340, 30))
     window.dispatchEvent(pointerEvent('pointerup', 340, 30))
     vi.advanceTimersByTime(80)
     expectClean(ledger)
 
     const second = makeHarness()
-    startDeclarativeDrag(second.options)
+    second.begin()
     window.dispatchEvent(pointerEvent('pointermove', 340, 30))
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     expectClean(ledger)
@@ -197,8 +195,8 @@ describe('M10 E5 declarative drag endings', () => {
   })
 
   it('cleans up mid-drag through an idempotent disposer without committing or cancelling', () => {
-    const { options, onCommit, onCancel } = makeHarness()
-    const dispose = startDeclarativeDrag(options) as unknown
+    const { begin, onCommit, onCancel } = makeHarness()
+    const dispose = begin() as unknown
     expect(typeof dispose).toBe('function')
     window.dispatchEvent(pointerEvent('pointermove', 340, 30))
     ;(dispose as () => void)()
@@ -212,8 +210,8 @@ describe('M10 E5 declarative drag endings', () => {
 
   it('cleans up mid-drag through an owner AbortSignal without committing', () => {
     const controller = new AbortController()
-    const { options, onCommit, onCancel } = makeHarness({ signal: controller.signal })
-    startDeclarativeDrag(options)
+    const { begin, onCommit, onCancel } = makeHarness({ signal: controller.signal })
+    begin()
     window.dispatchEvent(pointerEvent('pointermove', 340, 30))
     controller.abort()
     expect(onCommit).not.toHaveBeenCalled()

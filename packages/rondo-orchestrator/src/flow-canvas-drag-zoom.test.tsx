@@ -94,92 +94,94 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('M10 E9 Flow canvas drag at 85% and 115% zoom', () => {
-  it.each([
-    [85, 0.85],
-    [115, 1.15],
-  ])('commits the target chosen at the grabbed point at %i%% zoom', async (percent, zoom) => {
-    const doc = orchestrationDoc()
-    const onCommit = vi.fn()
-    const container = document.createElement('div')
-    document.body.append(container)
-    const root = createRoot(container)
-    roots.push(root)
-    root.render(
-      <FlowCanvas
-        doc={doc}
-        analysis={analyzeOrchestrationGraph(doc)}
-        selection={{ kind: 'none' }}
-        onSelect={vi.fn()}
-        onSelectStep={vi.fn()}
-        onCommitReorderedDoc={onCommit}
-      />,
-    )
-    root.flush()
-    const zoomButton = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent?.trim() === `${percent}%`,
-    )
-    expect(zoomButton).toBeDefined()
-    zoomButton?.click()
-    root.flush()
+async function verifyZoomDragCommit(percent: number, zoom: number): Promise<void> {
+  const doc = orchestrationDoc()
+  const onCommit = vi.fn()
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  roots.push(root)
+  root.render(
+    <FlowCanvas
+      doc={doc}
+      analysis={analyzeOrchestrationGraph(doc)}
+      selection={{ kind: 'none' }}
+      onSelect={vi.fn()}
+      onSelectStep={vi.fn()}
+      onCommitReorderedDoc={onCommit}
+    />,
+  )
+  root.flush()
+  const zoomButton = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent?.trim() === `${percent}%`,
+  )
+  expect(zoomButton).toBeDefined()
+  zoomButton?.click()
+  root.flush()
 
-    const stageHost = container.querySelector<HTMLElement>('[data-flow-stage-host="true"]')
-    const stageScroll = container.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')
-    expect(stageHost).not.toBeNull()
-    expect(stageScroll).not.toBeNull()
-    if (stageHost === null || stageScroll === null) {
-      return
-    }
-    const hostLeft = 40
-    const hostTop = 20
-    const hostRect = makeRect(hostLeft, hostTop, 800 * zoom, 700 * zoom)
-    const sourceRect = makeRect(hostLeft + 100 * zoom, hostTop + 100 * zoom, 220 * zoom, 60 * zoom)
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-      this: HTMLElement,
-    ) {
-      const probe = probeHostOf(this)
-      if (probe !== undefined) {
-        if (this === probe) {
-          return makeRect(-10000, 0, 800, 700)
-        }
-        if (this.getAttribute('data-drag-id') === 'step-a') {
-          const steps = Array.from(probe.querySelectorAll('[data-step-id]'))
-          const moved = steps[0]?.getAttribute('data-step-id') === 'step-b'
-          return makeRect(-10000 + 100, moved ? 300 : 100, moved ? 260 : 220, 60)
-        }
-        return makeRect(-10000, 0, 0, 0)
-      }
-      if (this === stageHost || this === stageScroll) {
-        return hostRect
+  const stageHost = container.querySelector<HTMLElement>('[data-flow-stage-host="true"]')
+  const stageScroll = container.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')
+  expect(stageHost).not.toBeNull()
+  expect(stageScroll).not.toBeNull()
+  if (stageHost === null || stageScroll === null) {
+    return
+  }
+  const hostLeft = 40
+  const hostTop = 20
+  const hostRect = makeRect(hostLeft, hostTop, 800 * zoom, 700 * zoom)
+  const sourceRect = makeRect(hostLeft + 100 * zoom, hostTop + 100 * zoom, 220 * zoom, 60 * zoom)
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    const probe = probeHostOf(this)
+    if (probe !== undefined) {
+      if (this === probe) {
+        return makeRect(-10000, 0, 800, 700)
       }
       if (this.getAttribute('data-drag-id') === 'step-a') {
-        return sourceRect
+        const steps = Array.from(probe.querySelectorAll('[data-step-id]'))
+        const moved = steps[0]?.getAttribute('data-step-id') === 'step-b'
+        return makeRect(-10000 + 100, moved ? 300 : 100, moved ? 260 : 220, 60)
       }
-      return makeRect(0, 0, 0, 0)
-    })
+      return makeRect(-10000, 0, 0, 0)
+    }
+    if (this === stageHost || this === stageScroll) {
+      return hostRect
+    }
+    if (this.getAttribute('data-drag-id') === 'step-a') {
+      return sourceRect
+    }
+    return makeRect(0, 0, 0, 0)
+  })
 
-    const card = container.querySelector<HTMLElement>('[data-step-id="step-a"]')
-    expect(card).not.toBeNull()
-    const gripX = 180
-    const gripY = 18
-    const downX = hostLeft + (100 + gripX) * zoom
-    const downY = hostTop + (100 + gripY) * zoom
-    card?.dispatchEvent(pointerEvent('pointerdown', downX, downY))
-    const targetX = hostLeft + (100 + gripX) * zoom
-    const targetY = hostTop + (300 + gripY) * zoom
-    window.dispatchEvent(pointerEvent('pointermove', targetX, targetY))
-    window.dispatchEvent(pointerEvent('pointerup', targetX, targetY))
+  const card = container.querySelector<HTMLElement>('[data-step-id="step-a"]')
+  expect(card).not.toBeNull()
+  const gripX = 180
+  const gripY = 18
+  const downX = hostLeft + (100 + gripX) * zoom
+  const downY = hostTop + (100 + gripY) * zoom
+  card?.dispatchEvent(pointerEvent('pointerdown', downX, downY))
+  const targetX = hostLeft + (100 + gripX) * zoom
+  const targetY = hostTop + (300 + gripY) * zoom
+  window.dispatchEvent(pointerEvent('pointermove', targetX, targetY))
+  window.dispatchEvent(pointerEvent('pointerup', targetX, targetY))
 
-    expect(onCommit).toHaveBeenCalledTimes(1)
-    const committed = onCommit.mock.calls[0]
-    expect(committed?.[0]?.steps.map((step: { id: string }) => step.id)).toEqual([
-      'step-b',
-      'step-a',
-    ])
-    expect(committed?.[1]).toEqual({
-      stepId: 'step-a',
-      source: { lane: [], index: 0 },
-      destination: { lane: [], index: 1 },
-    })
+  expect(onCommit).toHaveBeenCalledTimes(1)
+  const committed = onCommit.mock.calls[0]
+  expect(committed?.[0]?.steps.map((step: { id: string }) => step.id)).toEqual(['step-b', 'step-a'])
+  expect(committed?.[1]).toEqual({
+    stepId: 'step-a',
+    source: { lane: [], index: 0 },
+    destination: { lane: [], index: 1 },
+  })
+}
+
+describe('M10 E9 Flow canvas drag at 85% and 115% zoom', () => {
+  it('commits the target chosen at the grabbed point at 85% zoom', async () => {
+    await verifyZoomDragCommit(85, 0.85)
+  })
+
+  it('commits the target chosen at the grabbed point at 115% zoom', async () => {
+    await verifyZoomDragCommit(115, 1.15)
   })
 })

@@ -2946,7 +2946,182 @@ function checkDisplayOnlyOidcIdentity(): string[] {
   return failures
 }
 
+const RETIRED_DRAG_IDENTIFIERS: ReadonlySet<string> = new Set([
+  'pickClosestTarget',
+  'startLegacyDrag',
+  'sampleSpeculativeTargets',
+  'StartDragOptions',
+  'DragCandidate',
+  'SampledTarget',
+])
+
+function isFunctionInit(declaration: EstreeNode): boolean {
+  if (!isEstreeNode(declaration.init)) {
+    return false
+  }
+  const initType = unwrapExpression(declaration.init).type
+  return initType === 'ArrowFunctionExpression' || initType === 'FunctionExpression'
+}
+
+function variableDeclarationFunctionNames(decl: EstreeNode): string[] {
+  if (!Array.isArray(decl.declarations)) {
+    return []
+  }
+  const names: string[] = []
+  for (const declaration of decl.declarations) {
+    if (!isEstreeNode(declaration) || !isFunctionInit(declaration)) {
+      continue
+    }
+    const name = readIdentifierName(declaration.id)
+    if (name !== undefined) {
+      names.push(name)
+    }
+  }
+  return names
+}
+
+function exportedRuntimeFunctionNamesFromDeclaration(decl: EstreeNode | undefined): string[] {
+  if (decl?.type === 'FunctionDeclaration') {
+    const name = readIdentifierName(decl.id)
+    return name === undefined ? [] : [name]
+  }
+  if (decl?.type === 'VariableDeclaration') {
+    return variableDeclarationFunctionNames(decl)
+  }
+  return []
+}
+
+function exportedRuntimeFunctionNamesFromSpecifiers(stmt: EstreeNode): string[] {
+  const specifiers = Array.isArray(stmt.specifiers) ? stmt.specifiers : []
+  const names: string[] = []
+  for (const specifier of specifiers) {
+    if (!isEstreeNode(specifier) || specifier.exportKind === 'type') {
+      continue
+    }
+    const name = readIdentifierName(specifier.exported) ?? readIdentifierName(specifier.local)
+    if (name !== undefined) {
+      names.push(name)
+    }
+  }
+  return names
+}
+
+function collectExportedRuntimeFunctionNames(program: EstreeNode): readonly string[] {
+  const names: string[] = []
+  for (const stmt of programBody(program)) {
+    if (stmt.type !== 'ExportNamedDeclaration' || stmt.exportKind === 'type') {
+      continue
+    }
+    names.push(...exportedRuntimeFunctionNamesFromDeclaration(unwrapExportedDeclaration(stmt)))
+    names.push(...exportedRuntimeFunctionNamesFromSpecifiers(stmt))
+  }
+  return names
+}
+
+/** Enforces one sampler-port drag entry point and bans retired legacy drag APIs. */
+function dragEntryPointViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program =
+    programOverride ??
+    (() => {
+      const parsed = parseModuleAst(file, sourceText)
+      return parsed.program
+    })()
+  if (program === undefined) {
+    return [`${file}: could not parse source to check drag entry point authority`]
+  }
+  const failures: string[] = []
+  const retiredNames = new Set<string>()
+  walkAstNodes(program, (node) => {
+    if (node.type !== 'Identifier') {
+      return
+    }
+    const name = readIdentifierName(node)
+    if (name !== undefined && RETIRED_DRAG_IDENTIFIERS.has(name)) {
+      retiredNames.add(name)
+    }
+  })
+  for (const name of [...retiredNames].sort(compareCodePoints)) {
+    failures.push(`${file}: retired legacy drag API "${name}" is forbidden`)
+  }
+  const exportedFunctions = collectExportedRuntimeFunctionNames(program)
+  if (file === 'packages/rondo-ui/src/declarative-drag.ts') {
+    const entryPoints = [...new Set(exportedFunctions)].sort(compareCodePoints)
+    if (entryPoints.length !== 1 || entryPoints[0] !== 'startDeclarativeDrag') {
+      failures.push(
+        `${file}: must export exactly one drag entry point (startDeclarativeDrag), found: ${entryPoints.join(', ') || 'none'}`,
+      )
+    }
+  }
+  if (file.startsWith('packages/rondo-ui/src/')) {
+    for (const name of exportedFunctions) {
+      if (name !== 'startDeclarativeDrag' && /^(?:start|launch|begin)[A-Za-z0-9]*Drag/.test(name)) {
+        failures.push(`${file}: second drag entry point "${name}" is forbidden`)
+      }
+    }
+  }
+  return failures
+}
+
+function checkSingleDragEntryPoint(): string[] {
+  const failures: string[] = []
+  for (const root of [
+    'packages/rondo-ui/src',
+    'packages/rondo-orchestrator/src',
+    'apps/studio/app/stacks/studio',
+  ]) {
+    for (const file of sourceFiles(root)) {
+      if (isTest(file)) {
+        continue
+      }
+      const { sourceText, program } = parseFileAst(file)
+      failures.push(...dragEntryPointViolations(file, sourceText, program))
+    }
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
+  it('enforces one sampler-port drag entry point with no legacy drag API', () => {
+    expect(checkSingleDragEntryPoint()).toEqual([])
+    expect(
+      dragEntryPointViolations(
+        'packages/rondo-ui/src/declarative-drag.ts',
+        'export function startDeclarativeDrag() {}',
+      ),
+    ).toEqual([])
+    expect(
+      dragEntryPointViolations(
+        'packages/rondo-ui/src/declarative-drag.ts',
+        'export function startLegacyDrag() {}',
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/retired legacy drag API "startLegacyDrag"/),
+        expect.stringMatching(/exactly one drag entry point/),
+      ]),
+    )
+    expect(
+      dragEntryPointViolations(
+        'packages/rondo-ui/src/declarative-drag.ts',
+        'export function startDeclarativeDrag() {} export function startChoiceDrag() {}',
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/exactly one drag entry point/),
+        expect.stringMatching(/second drag entry point "startChoiceDrag"/),
+      ]),
+    )
+    expect(
+      dragEntryPointViolations(
+        'apps/studio/app/stacks/studio/declarative-drag.ts',
+        "export { pickClosestTarget } from '@tamesystems/rondo-ui'",
+      ),
+    ).toEqual([expect.stringMatching(/retired legacy drag API "pickClosestTarget"/)])
+  })
   it('enforces Tier-0 AST purity and plain-text verifiability ledger integrity', () => {
     expect(checkVerifiabilityLedgers()).toEqual([])
   })

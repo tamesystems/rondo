@@ -11,14 +11,9 @@ export { Checkbox, type CheckboxProps } from './Checkbox.tsx'
 export { DateField, toIsoDateValue, toJdeDateValue, type DateFieldProps } from './DateField.tsx'
 export {
   d,
-  pickClosestTarget,
-  sampleSpeculativeTargets,
   startDeclarativeDrag,
-  type DragCandidate,
   type DragChoiceOptions,
   type DragSpec,
-  type SampledTarget,
-  type StartDragOptions,
 } from './declarative-drag.ts'
 export {
   chooseClosest,

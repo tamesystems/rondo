@@ -9,7 +9,13 @@ import {
   type StackDragTarget,
 } from '@tamesystems/rondo-stacks'
 
-import { d, pickClosestTarget, startDeclarativeDrag } from './declarative-drag.ts'
+import {
+  createDomSampler,
+  d,
+  pickClosestId,
+  startDeclarativeDrag,
+  type Candidate,
+} from './declarative-drag.ts'
 
 afterEach(() => {
   document.body.innerHTML = ''
@@ -118,17 +124,17 @@ describe('Declarative Dragging (D2) engine', () => {
   })
 
   it('picks the closest 2D target with hysteresis favoring the current slot', () => {
-    const targets = [
-      { id: 'slot-0', index: 0, state: 'a', centerX: 100, centerY: 40 },
-      { id: 'slot-1', index: 1, state: 'b', centerX: 300, centerY: 40 },
-      { id: 'slot-2', index: 2, state: 'c', centerX: 100, centerY: 140 },
+    const points = [
+      { id: 'slot-0', x: 100, y: 40 },
+      { id: 'slot-1', x: 300, y: 40 },
+      { id: 'slot-2', x: 100, y: 140 },
     ]
     // Near midpoint (202px): hysteresis keeps slot-0 active until pointer clearly crosses
-    expect(pickClosestTarget(targets, 202, 40, 'slot-0')?.id).toBe('slot-0')
+    expect(pickClosestId(points, { x: 202, y: 40 }, 'slot-0', 6)).toBe('slot-0')
     // Clearly closer to slot-1 switches immediately
-    expect(pickClosestTarget(targets, 240, 40, 'slot-0')?.id).toBe('slot-1')
+    expect(pickClosestId(points, { x: 240, y: 40 }, 'slot-0', 6)).toBe('slot-1')
     // Dragging down into row 2 picks slot-2 cleanly
-    expect(pickClosestTarget(targets, 110, 130, 'slot-1')?.id).toBe('slot-2')
+    expect(pickClosestId(points, { x: 110, y: 130 }, 'slot-1', 6)).toBe('slot-2')
   })
 
   it('runs speculative Remix 3 sampling, floats under pointer, commits on drop, and cancels on Escape', () => {
@@ -148,11 +154,11 @@ describe('Declarative Dragging (D2) engine', () => {
     vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 600, 200))
     vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 200, 60))
 
-    const candidates = [
-      { id: 'slot-0', index: 0, state: 'first' },
-      { id: 'slot-1', index: 1, state: 'second' },
+    const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
+      { id: 'slot-0', label: 'Slot 0', move: null, state: () => 'first' },
+      { id: 'slot-1', label: 'Slot 1', move: { id: 'slot-1' }, state: () => 'second' },
     ]
-    const spec = d.closest(candidates).withFloating()
+    const spec = d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin')
     expect(spec.floating).toBe(true)
 
     const rectSpy = vi
@@ -170,6 +176,16 @@ describe('Declarative Dragging (D2) engine', () => {
         }
         return makeRect(0, 0, 600, 200)
       })
+    const renderCandidate = (state: string) => (
+      <div data-drag-id={dragKey} data-test-slot={state}>
+        {state}
+      </div>
+    )
+    const sampler = createDomSampler<{ readonly id: string }, string>({
+      hostEl: host,
+      dragKey,
+      renderCandidate,
+    })
 
     const onPreview = vi.fn()
     const onCommit = vi.fn()
@@ -181,13 +197,9 @@ describe('Declarative Dragging (D2) engine', () => {
       sourceEl: source,
       hostEl: host,
       dragKey,
-      originState: 'first',
+      candidates,
+      sampler,
       dragSpec: spec,
-      renderCandidate: (state) => (
-        <div data-drag-id={dragKey} data-test-slot={state}>
-          {state}
-        </div>
-      ),
       onPreview,
       onCommit,
       onCancel,
@@ -203,13 +215,9 @@ describe('Declarative Dragging (D2) engine', () => {
       sourceEl: source,
       hostEl: host,
       dragKey,
-      originState: 'first',
+      candidates,
+      sampler,
       dragSpec: spec,
-      renderCandidate: (state) => (
-        <div data-drag-id={dragKey} data-test-slot={state}>
-          {state}
-        </div>
-      ),
       onPreview,
       onCommit,
       onCancel,
@@ -220,7 +228,7 @@ describe('Declarative Dragging (D2) engine', () => {
 
     window.dispatchEvent(pointerEvent('pointerup', 340, 30))
     expect(document.querySelector('[data-drag-floating="true"]')).toBeNull()
-    expect(onCommit).toHaveBeenCalledWith('second')
+    expect(onCommit).toHaveBeenCalledWith('second', { id: 'slot-1' })
 
     // The drop suppresses only the first click; consume it so the listener cannot leak to later tests.
     const clickTarget = document.createElement('button')
@@ -244,13 +252,9 @@ describe('Declarative Dragging (D2) engine', () => {
       sourceEl: source,
       hostEl: host,
       dragKey,
-      originState: 'first',
+      candidates,
+      sampler,
       dragSpec: spec,
-      renderCandidate: (state) => (
-        <div data-drag-id={dragKey} data-test-slot={state}>
-          {state}
-        </div>
-      ),
       onPreview,
       onCommit,
       onCancel,

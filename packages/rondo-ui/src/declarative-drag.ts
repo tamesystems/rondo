@@ -1,4 +1,3 @@
-import { createRoot, type RemixNode } from 'remix/component'
 import { setup, types } from 'xstate/fsm'
 
 import {
@@ -6,7 +5,6 @@ import {
   gestureTransition,
   grabOffsetFromPointer,
   initialGestureState,
-  pickClosestId,
   pointInRect,
   type Candidate,
   type GestureEvent,
@@ -17,7 +15,7 @@ import {
   type Sampler,
   type ViewportFrame,
 } from './drag-choice.ts'
-import { createDomSampler, findDragElement, readSynchronousSamplerResult } from './drag-sampler.ts'
+import { readSynchronousSamplerResult } from './drag-sampler.ts'
 import { color, density, elevation, font, zIndex } from './styles.ts'
 
 // Declarative Dragging (D2 / Dragology-inspired: https://declarative-dragging.github.io) engine
@@ -30,13 +28,7 @@ const STICKINESS_DEFAULT = 6
 const EDGE_SCROLL_MARGIN_PX = 32
 const EDGE_SCROLL_STEP_PX = 12
 
-export interface DragCandidate<S> {
-  readonly id: string
-  readonly index: number
-  readonly state: S
-}
-
-export interface DragSpec<C extends { readonly id: string } = DragCandidate<unknown>> {
+export interface DragSpec<C extends { readonly id: string } = Candidate<unknown, unknown>> {
   readonly mode: 'closest'
   readonly candidates: readonly C[]
   readonly floating: boolean
@@ -68,92 +60,12 @@ export const d = {
   },
 }
 
-export interface SampledTarget<S> {
-  readonly id: string
-  readonly index: number
-  readonly state: S
-  readonly centerX: number
-  readonly centerY: number
-}
-
-/** Pure D2 Euclidean closest-state solver kept for existing center-based callers/tests. */
-export function pickClosestTarget<S>(
-  targets: readonly SampledTarget<S>[],
-  pointX: number,
-  pointY: number,
-  currentId: string | undefined,
-  stickiness = STICKINESS_DEFAULT,
-): SampledTarget<S> | undefined {
-  const id = pickClosestId(
-    targets.map((target) => ({ id: target.id, x: target.centerX, y: target.centerY })),
-    { x: pointX, y: pointY },
-    currentId,
-    stickiness,
-  )
-  if (id === undefined) {
-    return undefined
-  }
-  return targets.find((target) => target.id === id)
-}
-
 function prefersReducedMotion(): boolean {
   return (
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
   )
-}
-
-/** Speculatively renders each candidate state off-screen in Remix 3 and extracts target centers. */
-export function sampleSpeculativeTargets<S>(options: {
-  readonly hostEl: HTMLElement
-  readonly dragKey: string
-  readonly dragSpec: DragSpec<DragCandidate<S>>
-  readonly renderCandidate: (state: S) => RemixNode
-}): SampledTarget<S>[] {
-  const hostRect = options.hostEl.getBoundingClientRect()
-  const probe = document.createElement('div')
-  probe.setAttribute('aria-hidden', 'true')
-  Object.assign(probe.style, {
-    position: 'fixed',
-    top: '0px',
-    left: '-10000px',
-    width: `${Math.max(hostRect.width, 320)}px`,
-    visibility: 'hidden',
-    pointerEvents: 'none',
-    boxSizing: 'border-box',
-    fontFamily: font.family,
-    fontSize: density.bodyFontSize,
-    lineHeight: '1.45',
-    color: color.text,
-  })
-  document.body.append(probe)
-  const probeRoot = createRoot(probe)
-  const sampled: SampledTarget<S>[] = []
-
-  try {
-    for (const candidate of options.dragSpec.candidates) {
-      probeRoot.render(options.renderCandidate(candidate.state))
-      probeRoot.flush()
-      const el = findDragElement(probe, options.dragKey)
-      if (!el) {
-        continue
-      }
-      const probeRect = probe.getBoundingClientRect()
-      const rect = el.getBoundingClientRect()
-      sampled.push({
-        id: candidate.id,
-        index: candidate.index,
-        state: candidate.state,
-        centerX: rect.left - probeRect.left + rect.width / 2,
-        centerY: rect.top - probeRect.top + rect.height / 2,
-      })
-    }
-  } finally {
-    probeRoot.dispose()
-    probe.remove()
-  }
-  return sampled
 }
 
 function captureFlipRects(hostEl: HTMLElement, excludeKey: string): Map<string, DOMRect> {
@@ -393,21 +305,6 @@ function readAncestorScroll(hostEl: HTMLElement): Point {
     current = current.parentElement
   }
   return { x, y }
-}
-
-export interface StartDragOptions<S> {
-  readonly event: PointerEvent
-  readonly sourceEl: HTMLElement
-  readonly hostEl: HTMLElement
-  readonly dragKey: string
-  readonly originState: S
-  readonly dragSpec: DragSpec<DragCandidate<S>>
-  readonly renderCandidate: (state: S) => RemixNode
-  readonly onPreview: (state: S, activeDragKey: string) => void
-  readonly onCommit: (state: S) => void
-  readonly onCancel: () => void
-  /** Owner lifetime signal; aborting it cleans up the gesture without committing. */
-  readonly signal?: AbortSignal | undefined
 }
 
 export interface DragChoiceOptions<M, S> {
@@ -994,7 +891,8 @@ class DragRuntime<S, M> {
   }
 }
 
-function startChoiceDrag<M, S>(opts: DragChoiceOptions<M, S>): () => void {
+/** Starts a pointer-driven D2 Declarative Drag session with click-vs-drag threshold & Escape cancel. */
+export function startDeclarativeDrag<M, S>(opts: DragChoiceOptions<M, S>): () => void {
   const candidates = opts.dragSpec?.candidates ?? opts.candidates ?? []
   if (candidates.length <= 1) {
     return () => {}
@@ -1018,62 +916,6 @@ function startChoiceDrag<M, S>(opts: DragChoiceOptions<M, S>): () => void {
     onCancel: opts.onCancel,
     signal: opts.signal,
   })
-}
-
-function startLegacyDrag<S>(legacy: StartDragOptions<S>): () => void {
-  if (legacy.dragSpec.candidates.length <= 1) {
-    return () => {}
-  }
-  const originIndex = legacy.dragSpec.candidates.findIndex(
-    (candidate) => candidate.state === legacy.originState,
-  )
-  const resolvedOriginIndex = originIndex >= 0 ? originIndex : 0
-  const candidates: Candidate<{ readonly id: string }, S>[] = legacy.dragSpec.candidates.map(
-    (candidate, index) => ({
-      id: candidate.id,
-      label: candidate.id,
-      move: index === resolvedOriginIndex ? null : { id: candidate.id },
-      state: () => candidate.state,
-    }),
-  )
-  const sampler = createDomSampler<{ readonly id: string }, S>({
-    hostEl: legacy.hostEl,
-    dragKey: legacy.dragKey,
-    renderCandidate: legacy.renderCandidate,
-  })
-  return runDeclarativeDrag<S, { readonly id: string }>({
-    event: legacy.event,
-    sourceEl: legacy.sourceEl,
-    hostEl: legacy.hostEl,
-    dragKey: legacy.dragKey,
-    candidates,
-    sampler,
-    floating: legacy.dragSpec.floating,
-    stickiness: legacy.dragSpec.stickiness,
-    zoom: undefined,
-    getScroll: undefined,
-    stageEl: undefined,
-    scrollEl: undefined,
-    validateCommit: undefined,
-    onPreview: legacy.onPreview,
-    onCommit: (state) => {
-      legacy.onCommit(state)
-    },
-    onCancel: legacy.onCancel,
-    signal: legacy.signal,
-  })
-}
-
-/** Starts a pointer-driven D2 Declarative Drag session with click-vs-drag threshold & Escape cancel. */
-export function startDeclarativeDrag<S>(opts: StartDragOptions<S>): () => void
-export function startDeclarativeDrag<M, S>(opts: DragChoiceOptions<M, S>): () => void
-export function startDeclarativeDrag<S, M>(
-  opts: StartDragOptions<S> | DragChoiceOptions<M, S>,
-): () => void {
-  if ('sampler' in opts) {
-    return startChoiceDrag<M, S>(opts)
-  }
-  return startLegacyDrag<S>(opts)
 }
 
 function runDeclarativeDrag<S, M>(config: InternalDragOptions<M, S>): () => void {

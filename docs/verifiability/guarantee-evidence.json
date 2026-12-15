@@ -1197,6 +1197,18 @@
           {
             "file": "apps/studio/app/stacks/studio/declarative-drag.test.tsx",
             "name": "picks the closest 2D target with hysteresis favoring the current slot"
+          },
+          {
+            "file": "packages/rondo-ui/src/drag-choice.test.ts",
+            "name": "chooses over projected landings at zoom and scroll"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "name": "commits the target chosen at the grabbed point at 85% zoom"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "name": "commits the target chosen at the grabbed point at 115% zoom"
           }
         ],
         "steps": [
@@ -1205,7 +1217,7 @@
       },
       "gaps": [
         {
-          "reason": "R9 item 33 (unscaled probe at 85% and 115% zoom) is open, and no per-editor landing oracle covers zoom, scroll and stickiness (R12 slices 8, 9, 13, 15, 16 and R13.A7 open)."
+          "reason": "No per-editor landing oracle covers zoom, scroll and stickiness across all editors yet (R12 slices 8, 9, 13, 15, 16 and R13.A7 open)."
         }
       ]
     },
