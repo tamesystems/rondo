@@ -313,9 +313,50 @@ const SKIP_DIRS: ReadonlySet<string> = new Set([
   'ios',
 ])
 
-function sourceFiles(root: string): string[] {
+const sourceFilesCache = new Map<string, readonly string[]>()
+const parsedFileCache = new Map<
+  string,
+  { readonly sourceText: string; readonly program: EstreeNode }
+>()
+const fileTextCache = new Map<string, string>()
+
+function readTextCached(file: string): string {
+  const cached = fileTextCache.get(file)
+  if (cached !== undefined) {
+    return cached
+  }
+  const parsed = parsedFileCache.get(file)
+  if (parsed !== undefined) {
+    fileTextCache.set(file, parsed.sourceText)
+    return parsed.sourceText
+  }
+  const text = readFileSync(file, 'utf8')
+  fileTextCache.set(file, text)
+  return text
+}
+
+function parseFileCached(file: string): {
+  readonly sourceText: string
+  readonly program: EstreeNode
+} {
+  const cached = parsedFileCache.get(file)
+  if (cached !== undefined) {
+    return cached
+  }
+  const parsed = parseFileAst(file)
+  parsedFileCache.set(file, parsed)
+  fileTextCache.set(file, parsed.sourceText)
+  return parsed
+}
+
+function sourceFiles(root: string): readonly string[] {
+  const normalized = root.replaceAll('\\', '/').replace(/\/+$/, '')
+  const cached = sourceFilesCache.get(normalized)
+  if (cached !== undefined) {
+    return cached
+  }
   const found: string[] = []
-  const stack: string[] = [root.replaceAll('\\', '/').replace(/\/+$/, '')]
+  const stack: string[] = [normalized]
   while (stack.length > 0) {
     const dir = stack.pop()!
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -330,7 +371,9 @@ function sourceFiles(root: string): string[] {
       }
     }
   }
-  return found.sort()
+  found.sort()
+  sourceFilesCache.set(normalized, found)
+  return found
 }
 
 function scan(
@@ -339,7 +382,7 @@ function scan(
 ): string[] {
   const problems: string[] = []
   for (const file of sourceFiles(root)) {
-    for (const specifier of imports(readFileSync(file, 'utf8'))) {
+    for (const specifier of imports(readTextCached(file))) {
       const problem = check(file, specifier)
       if (problem !== undefined) {
         problems.push(`${file}: ${specifier}: ${problem}`)
@@ -738,7 +781,7 @@ const NO_TO_WELL_FORMED_FILES: readonly string[] = [
 ]
 
 function parseAstProgram(file: string): EstreeNode {
-  return parseFileAst(file).program
+  return parseFileCached(file).program
 }
 
 function checkIdentityKeyDuplicates(): string[] {
@@ -1585,10 +1628,32 @@ function isForbiddenClearCallNode(node: EstreeNode): boolean {
   return receiver !== undefined && JOURNAL_STORE_RECEIVER_NAMES.has(receiver)
 }
 
-function findForbiddenJournalStoreClearCalls(file: string): string[] {
-  const { sourceText, program } = parseFileAst(file)
+const DECL_ID_TYPES = new Set(['FunctionDeclaration', 'VariableDeclarator', 'ClassDeclaration'])
+const DECL_KEY_TYPES = new Set(['MethodDefinition', 'PropertyDefinition'])
+
+function readBestEffortClearDeclName(current: EstreeNode): string | undefined {
+  let name: string | undefined
+  if (DECL_ID_TYPES.has(current.type)) {
+    name = readIdentifierName(current.id)
+  } else if (DECL_KEY_TYPES.has(current.type)) {
+    name = readIdentifierName(current.key)
+  }
+  return name !== undefined && name.startsWith('bestEffortClear') ? name : undefined
+}
+
+function checkSingleExternalJournalFile(file: string): string[] {
+  const { sourceText, program } = parseFileCached(file)
   const violations: string[] = []
+  let hasJournalRecordVersion = false
+  const bestEffortClears = new Set<string>()
   walkAstNodes(program, (current) => {
+    if (!hasJournalRecordVersion && readIdentifierName(current) === 'JOURNAL_RECORD_VERSION') {
+      hasJournalRecordVersion = true
+    }
+    const clearDecl = readBestEffortClearDeclName(current)
+    if (clearDecl !== undefined) {
+      bestEffortClears.add(clearDecl)
+    }
     if (isForbiddenClearCallNode(current)) {
       const start = typeof current.start === 'number' ? current.start : 0
       violations.push(
@@ -1596,7 +1661,19 @@ function findForbiddenJournalStoreClearCalls(file: string): string[] {
       )
     }
   })
-  return violations
+  const out: string[] = []
+  if (hasJournalRecordVersion) {
+    out.push(
+      `${file}: ad-hoc JOURNAL_RECORD_VERSION record construction belongs exclusively in packages/durable-effects (use buildLegacyJournalRecord / createKeyValueJournalStore)`,
+    )
+  }
+  for (const name of bestEffortClears) {
+    out.push(
+      `${file}: ad-hoc bestEffortClear* helper "${name}" is forbidden outside packages/durable-effects (use runDurableEffect({ terminal: 'release' }))`,
+    )
+  }
+  out.push(...violations)
+  return out
 }
 
 function checkExternalJournalStoreUsage(): string[] {
@@ -1620,22 +1697,7 @@ function checkExternalJournalStoreUsage(): string[] {
       if (isTest(file) || file.startsWith('packages/durable-effects/')) {
         continue
       }
-      const program = parseAstProgram(file)
-      if (
-        hasMatchingAstNode(program, (node) => readIdentifierName(node) === 'JOURNAL_RECORD_VERSION')
-      ) {
-        failures.push(
-          `${file}: ad-hoc JOURNAL_RECORD_VERSION record construction belongs exclusively in packages/durable-effects (use buildLegacyJournalRecord / createKeyValueJournalStore)`,
-        )
-      }
-      for (const name of collectDeclaredNamesInAst(program)) {
-        if (name.startsWith('bestEffortClear')) {
-          failures.push(
-            `${file}: ad-hoc bestEffortClear* helper "${name}" is forbidden outside packages/durable-effects (use runDurableEffect({ terminal: 'release' }))`,
-          )
-        }
-      }
-      failures.push(...findForbiddenJournalStoreClearCalls(file))
+      failures.push(...checkSingleExternalJournalFile(file))
     }
   }
   return failures

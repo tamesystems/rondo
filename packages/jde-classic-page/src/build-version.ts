@@ -1,7 +1,34 @@
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
+
+let cachedGitBin: string | undefined
+
+function resolveGitBin(): string {
+  if (cachedGitBin !== undefined) {
+    return cachedGitBin
+  }
+  if (process.platform === 'darwin') {
+    // Bypass Apple's /usr/bin/git xcrun trampoline (~3.6x faster spawns on macOS).
+    const found = spawnSync('xcrun', ['--find', 'git'], { encoding: 'utf8' })
+    const resolved = found.status === 0 ? found.stdout.trim() : ''
+    if (resolved !== '' && existsSync(resolved)) {
+      cachedGitBin = resolved
+      return resolved
+    }
+  }
+  cachedGitBin = 'git'
+  return cachedGitBin
+}
 
 // SemVer 2.0 build version resolution from git history and atomic release package saving.
 //
@@ -161,8 +188,9 @@ export function describeBuild(git: Git): string {
  * @public
  */
 export function gitAt(cwd: string): Git {
+  const gitBin = resolveGitBin()
   return (args) => {
-    const run = spawnSync('git', args, { cwd, encoding: 'utf8' })
+    const run = spawnSync(gitBin, args, { cwd, encoding: 'utf8' })
     return run.status === 0 ? run.stdout.trim() : undefined
   }
 }

@@ -346,6 +346,8 @@ export default defineConfig({
       'react-native': resolve(ROOT, 'packages/rondo-ui-native/src/testing.ts'),
     },
     include: ['apps/**/*.test.{ts,tsx}', 'packages/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts'],
+    isolate: false,
+    pool: 'threads',
     setupFiles: ['scripts/test-locale.ts'],
     // No test asserts on elapsed time, so this only catches a hang, on however slow a machine.
     testTimeout: 30_000,

@@ -1,6 +1,6 @@
-import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import {
   gitAt,
@@ -123,15 +123,39 @@ describe('release notes', () => {
 })
 
 describe('a release, against a real repository', () => {
-  const made: string[] = []
-  afterEach(() => {
-    for (const directory of made.splice(0)) {
-      rmSync(directory, { recursive: true, force: true })
+  let suiteDir = ''
+  let templateRoot = ''
+  let nextRepoId = 0
+
+  beforeAll(() => {
+    suiteDir = mkdtempSync(join(tmpdir(), 'e1-pages-release-suite-'))
+    templateRoot = join(suiteDir, 'template')
+    mkdirSync(templateRoot, { recursive: true })
+    const templateGit = mustGitAt(templateRoot)
+    templateGit(['init', '--quiet', '--initial-branch=main'])
+    for (const [key, value] of [
+      ['user.name', 'Tester'],
+      ['user.email', 'tester@example.com'],
+      ['commit.gpgsign', 'false'],
+      ['tag.gpgsign', 'false'],
+    ]) {
+      templateGit(['config', key!, value!])
+    }
+    writeFileSync(join(templateRoot, '.gitignore'), 'apps/*/dist/\ndist/\nrelease/\n.env.local\n')
+    writeFileSync(join(templateRoot, 'change.txt'), 'First change\n')
+    templateGit(['add', '-A'])
+    templateGit(['commit', '--quiet', '-m', 'First change'])
+  })
+
+  afterAll(() => {
+    if (suiteDir !== '') {
+      rmSync(suiteDir, { recursive: true, force: true })
     }
   })
+
   const temporary = (prefix: string) => {
-    const directory = mkdtempSync(join(tmpdir(), prefix))
-    made.push(directory)
+    const directory = join(suiteDir, `${prefix}${++nextRepoId}`)
+    mkdirSync(directory, { recursive: true })
     return directory
   }
 
@@ -152,35 +176,19 @@ describe('a release, against a real repository', () => {
   }
 
   function repository(setup: Setup = {}) {
-    const root = temporary('e1-pages-release-')
-    const share = setup.copyTo ?? temporary('e1-pages-share-')
-    const shell = (args: string[]) => {
-      const run = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
-      if (run.status !== 0) {
-        throw new Error(run.stderr)
-      }
-      return run.stdout.trim()
-    }
-    shell(['init', '--quiet', '--initial-branch=main'])
-    for (const [key, value] of [
-      ['user.name', 'Tester'],
-      ['user.email', 'tester@example.com'],
-      ['commit.gpgsign', 'false'],
-      ['tag.gpgsign', 'false'],
-    ]) {
-      shell(['config', key!, value!])
-    }
-    writeFileSync(join(root, '.gitignore'), 'apps/*/dist/\ndist/\nrelease/\n.env.local\n')
+    const root = join(suiteDir, `repo-${++nextRepoId}`)
+    cpSync(templateRoot, root, { recursive: true })
+    const share = setup.copyTo ?? temporary('share-')
+    const realGit = gitAt(root)
+    const realMust = mustGitAt(root)
+    const shell = (args: string[]) => realMust(args)
     const commit = (subject: string) => {
       writeFileSync(join(root, 'change.txt'), `${subject}\n`)
       shell(['add', '-A'])
       shell(['commit', '--quiet', '-m', subject])
     }
-    commit('First change')
     const output: string[] = []
     const ran: string[] = []
-    const realGit = gitAt(root)
-    const realMust = mustGitAt(root)
     const fails = setup.gitFails ?? (() => false)
     const tools: Tools = {
       root,
@@ -284,10 +292,14 @@ describe('a release, against a real repository', () => {
   })
 
   it('a commit made while the checks run is not what gets released', () => {
+    let committed = false
     const repo = repository({
       checks: (root) => {
-        writeFileSync(join(root, 'change.txt'), 'later\n')
-        spawnSync('git', ['commit', '--quiet', '-am', 'Made during the checks'], { cwd: root })
+        if (!committed) {
+          committed = true
+          writeFileSync(join(root, 'change.txt'), 'later\n')
+          mustGitAt(root)(['commit', '--quiet', '-am', 'Made during the checks'])
+        }
         return true
       },
     })

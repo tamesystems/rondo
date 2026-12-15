@@ -216,9 +216,28 @@ export function releaseNotes(version: string, subjects: readonly string[]): stri
 /** A git command whose failure must stop the release, with git's own words. */
 export type MustGit = (args: readonly string[]) => string
 
+let cachedGitBin: string | undefined
+
+function resolveGitBin(): string {
+  if (cachedGitBin !== undefined) {
+    return cachedGitBin
+  }
+  if (process.platform === 'darwin') {
+    const found = spawnSync('xcrun', ['--find', 'git'], { encoding: 'utf8' })
+    const resolved = found.status === 0 ? found.stdout.trim() : ''
+    if (resolved !== '' && existsSync(resolved)) {
+      cachedGitBin = resolved
+      return resolved
+    }
+  }
+  cachedGitBin = 'git'
+  return cachedGitBin
+}
+
 export function mustGitAt(cwd: string): MustGit {
+  const gitBin = resolveGitBin()
   return (args) => {
-    const run = spawnSync('git', args, { cwd, encoding: 'utf8' })
+    const run = spawnSync(gitBin, args, { cwd, encoding: 'utf8' })
     if (run.error !== undefined) {
       throw new Error(
         `git couldn't be started (${run.error.message}). Install Git for Windows with "Git from the command line", then open a new terminal.`,

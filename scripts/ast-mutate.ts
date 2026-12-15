@@ -1239,7 +1239,7 @@ function resolveJobCount(requestedJobs: number | undefined, uncachedCount: numbe
   if (uncachedCount <= 4) {
     return 1
   }
-  return Math.min(4, Math.max(1, availableParallelism()))
+  return Math.min(8, Math.max(1, availableParallelism()))
 }
 
 function resolveCachedOutcomes(

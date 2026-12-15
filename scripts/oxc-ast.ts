@@ -117,10 +117,14 @@ export function staticStringValue(node: EstreeNode): string | undefined {
   return staticTemplateStringValue(unwrapped)
 }
 
+function isAstChildKey(key: string): boolean {
+  return key !== 'type' && key !== 'start' && key !== 'end'
+}
+
 export function walkAstNodes(node: unknown, visit: (entry: EstreeNode) => void): void {
   if (Array.isArray(node)) {
-    for (const item of node) {
-      walkAstNodes(item, visit)
+    for (let i = 0; i < node.length; i += 1) {
+      walkAstNodes(node[i], visit)
     }
     return
   }
@@ -128,30 +132,41 @@ export function walkAstNodes(node: unknown, visit: (entry: EstreeNode) => void):
     return
   }
   visit(node)
-  for (const [key, value] of Object.entries(node)) {
-    if (
-      key !== 'type' &&
-      key !== 'start' &&
-      key !== 'end' &&
-      typeof value === 'object' &&
-      value !== null
-    ) {
+  for (const key in node) {
+    if (!isAstChildKey(key)) {
+      continue
+    }
+    const value = node[key]
+    if (typeof value === 'object' && value !== null) {
       walkAstNodes(value, visit)
     }
   }
+}
+
+function hasMatchingChild(node: EstreeNode, predicate: (entry: EstreeNode) => boolean): boolean {
+  for (const key in node) {
+    if (!isAstChildKey(key)) {
+      continue
+    }
+    const value = node[key]
+    if (typeof value === 'object' && value !== null && hasMatchingAstNode(value, predicate)) {
+      return true
+    }
+  }
+  return false
 }
 
 export function hasMatchingAstNode(
   root: unknown,
   predicate: (node: EstreeNode) => boolean,
 ): boolean {
-  let found = false
-  walkAstNodes(root, (node) => {
-    if (!found && predicate(node)) {
-      found = true
-    }
-  })
-  return found
+  if (Array.isArray(root)) {
+    return root.some((item) => hasMatchingAstNode(item, predicate))
+  }
+  if (!isEstreeNode(root)) {
+    return false
+  }
+  return predicate(root) || hasMatchingChild(root, predicate)
 }
 
 export function unwrapExportedDeclaration(stmt: unknown): EstreeNode | undefined {
