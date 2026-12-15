@@ -185,10 +185,19 @@ describe('immutable dist/ digest provenance', () => {
       resolveBuildReceiptPath(root, 'studio', [], { [BUILD_RECEIPT_ENV_VAR]: receiptPath }),
     ).toBe(receiptPath)
 
-    // Missing invocation receipt fails even if default receipt exists
+    // Missing invocation receipt fails even if default receipt exists or expectedDigest is supplied
     writeDistDigest(root, dist, 'studio')
     expect(() =>
       verifyDistDigest({ rootDir: root, distDir: dist, page: 'studio', receiptPath }),
+    ).toThrow(/Missing immutable dist\/ digest manifest/)
+    expect(() =>
+      verifyDistDigest({
+        rootDir: root,
+        distDir: dist,
+        page: 'studio',
+        receiptPath,
+        expectedDigest: computeDistDigest(dist, 'studio', root).digest,
+      }),
     ).toThrow(/Missing immutable dist\/ digest manifest/)
 
     const written = writeDistDigest(root, dist, 'studio', receiptPath)
@@ -196,18 +205,46 @@ describe('immutable dist/ digest provenance', () => {
     expect(
       verifyDistDigest({ rootDir: root, distDir: dist, page: 'studio', receiptPath }).digest,
     ).toBe(written.digest)
+    expect(
+      verifyDistDigest({
+        rootDir: root,
+        distDir: dist,
+        page: 'studio',
+        receiptPath,
+        expectedDigest: written.digest,
+      }).digest,
+    ).toBe(written.digest)
 
-    // Editing a source file after build invalidates source freshness immediately
+    // Editing a source file after build invalidates source freshness immediately,
+    // even when an explicit expectedDigest is supplied
     writeFileSync(join(root, 'apps', 'studio', 'app', 'main.ts'), 'export const v = 2\n')
     expect(() =>
       verifyDistDigest({ rootDir: root, distDir: dist, page: 'studio', receiptPath }),
     ).toThrow(/source files changed since build/)
+    expect(() =>
+      verifyDistDigest({
+        rootDir: root,
+        distDir: dist,
+        page: 'studio',
+        receiptPath,
+        expectedDigest: written.digest,
+      }),
+    ).toThrow(/source files changed since build/)
 
-    // Committing advances gitHead and fails HEAD provenance check
+    // Committing advances gitHead and fails HEAD provenance check, even with expectedDigest
     runGit(['add', 'apps/studio/app/main.ts'])
     runGit(['commit', '-m', 'bump'])
     expect(() =>
       verifyDistDigest({ rootDir: root, distDir: dist, page: 'studio', receiptPath }),
+    ).toThrow(/built at git HEAD/)
+    expect(() =>
+      verifyDistDigest({
+        rootDir: root,
+        distDir: dist,
+        page: 'studio',
+        receiptPath,
+        expectedDigest: written.digest,
+      }),
     ).toThrow(/built at git HEAD/)
   })
 })

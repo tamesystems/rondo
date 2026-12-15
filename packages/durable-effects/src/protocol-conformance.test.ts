@@ -8,7 +8,9 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   ALL_REQUIRED_FAULT_PATHS,
   DurableProtocolTraceRecorder,
+  verifyProtocolFacts,
   verifyProtocolTraces,
+  type ProtocolBoundaryFact,
   type RecordedProtocolTrace,
 } from '../../../scripts/protocol-conform.ts'
 import {
@@ -1070,6 +1072,205 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
       const res = await verifyProtocolTraces({ traces: [recorder.finalize()] })
       expect(res.ok).toBe(false)
       expect(res.failures.some((msg) => msg.includes('duplicate remote send'))).toBe(true)
+    })
+  })
+
+  describe('boundary fact 5-tuple key validation', () => {
+    it('rejects a remote send with no prior matching claim', async () => {
+      const scopeKey = 'neg:fact-no-prior-claim'
+      const recorder = new DurableProtocolTraceRecorder({
+        name: 'neg-fact-no-prior-claim',
+        source: SOURCE,
+        scopeKey,
+        observePersistedRecord: () => null,
+        isRemoteCommitted: () => false,
+      })
+      await recorder.recordDispatch('A', { attemptId: 'att-unclaimed', requestId: 'req-1' })
+
+      const failures = verifyProtocolFacts('no-prior-claim', recorder.finalize().facts ?? [])
+      expect(failures.some((msg) => msg.includes('had no matching prior claim'))).toBe(true)
+    })
+
+    it('rejects a second remote send after a terminal settle for a different key', () => {
+      const scopeKey = 'neg:fact-second-send-after-unrelated-settle'
+      const ownershipKey = dispatchOwnershipKey(scopeKey, 'att-1')
+      const otherOwnershipKey = dispatchOwnershipKey(scopeKey, 'att-2')
+      const facts: readonly ProtocolBoundaryFact[] = [
+        {
+          seq: 1,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'acquire',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: true,
+        },
+        {
+          seq: 2,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          persistedRevision: 'rev-1',
+          persistedStatus: 'pending',
+          ownershipKey,
+        },
+        {
+          seq: 3,
+          kind: 'remote-accept',
+          scopeKey,
+          actor: 'A',
+          attemptId: 'att-1',
+          revision: 'rev-1',
+          ownershipKey,
+          requestId: 'req-1',
+        },
+        {
+          seq: 4,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'settle',
+          outcome: 'ok',
+          attemptId: 'att-2',
+          expectedRevision: 'rev-other-1',
+          persistedRevision: 'rev-other-2',
+          persistedStatus: 'confirmed',
+          ownershipKey: otherOwnershipKey,
+        },
+        {
+          seq: 5,
+          kind: 'remote-accept',
+          scopeKey,
+          actor: 'A',
+          attemptId: 'att-2',
+          revision: 'rev-other-2',
+          ownershipKey: otherOwnershipKey,
+          requestId: 'req-2',
+        },
+        {
+          seq: 6,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'release',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: false,
+        },
+      ]
+
+      const failures = verifyProtocolFacts('second-send-after-unrelated-settle', facts)
+      expect(failures).toEqual([expect.stringContaining('had no matching prior claim')])
+    })
+
+    it('rejects a remote send while ownership is not live', async () => {
+      const scopeKey = 'neg:fact-dead-ownership'
+      const base = createMemoryJournalStore()
+      const recorder = new DurableProtocolTraceRecorder({
+        name: 'neg-fact-dead-ownership',
+        source: SOURCE,
+        scopeKey,
+        observePersistedRecord: () => base.read(scopeKey),
+        isRemoteCommitted: () => false,
+      })
+      const storeA = recorder.wrapStore('A', base)
+      const attemptId = 'att-1'
+      await storeA.ownership.hold(dispatchOwnershipKey(scopeKey, attemptId), async () => {
+        await storeA.claim({
+          scopeKey,
+          attemptId,
+          nextRevision: 'rev-1',
+          payload: { id: 1 },
+          stepIndex: 0,
+          steps: [],
+          nowMs: 1000,
+        })
+      })
+      await recorder.recordDispatch('A', { attemptId, requestId: 'req-1' })
+
+      const failures = verifyProtocolFacts('dead-ownership', recorder.finalize().facts ?? [])
+      expect(failures.some((msg) => msg.includes('requires live ownership'))).toBe(true)
+    })
+
+    it('does not release an active claim for a terminal op with a non-matching key', () => {
+      const scopeKey = 'neg:fact-unrelated-release'
+      const ownershipKey = dispatchOwnershipKey(scopeKey, 'att-1')
+      const facts: readonly ProtocolBoundaryFact[] = [
+        {
+          seq: 1,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'acquire',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: true,
+        },
+        {
+          seq: 2,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          persistedRevision: 'rev-1',
+          persistedStatus: 'pending',
+          ownershipKey,
+        },
+        {
+          seq: 3,
+          kind: 'remote-accept',
+          scopeKey,
+          actor: 'A',
+          attemptId: 'att-1',
+          revision: 'rev-1',
+          ownershipKey,
+          requestId: 'req-1',
+        },
+        {
+          seq: 4,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'settle',
+          outcome: 'ok',
+          attemptId: 'att-2',
+          expectedRevision: 'rev-other-1',
+          persistedRevision: 'rev-other-2',
+          persistedStatus: 'confirmed',
+          ownershipKey: dispatchOwnershipKey(scopeKey, 'att-2'),
+        },
+        {
+          seq: 5,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-3',
+          persistedRevision: 'rev-3',
+          persistedStatus: 'pending',
+          ownershipKey,
+        },
+        {
+          seq: 6,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'release',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: false,
+        },
+      ]
+
+      const failures = verifyProtocolFacts('unrelated-release', facts)
+      expect(failures).toEqual([expect.stringContaining('still unresolved')])
     })
   })
 

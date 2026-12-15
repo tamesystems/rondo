@@ -320,8 +320,8 @@ function assertReceiptFreshness(
 }
 
 /**
- * Verifies that `distDir` matches the recorded (or explicitly supplied) build receipt byte-for-byte
- * AND that `gitHead` + `sourceFingerprint` remain fresh at consume time.
+ * Verifies that `distDir` matches the recorded v2 build receipt byte-for-byte (and any explicit
+ * `expectedDigest`) AND that `gitHead` + `sourceFingerprint` remain fresh at consume time.
  */
 export function verifyDistDigest(options: {
   readonly rootDir?: string | undefined
@@ -334,21 +334,23 @@ export function verifyDistDigest(options: {
   const page = options.page ?? 'studio'
   const receiptPath = options.receiptPath ?? resolveBuildReceiptPath(rootDir, page)
   const recorded = readDistDigest(rootDir, page, receiptPath)
-  const expected = options.expectedDigest ?? recorded?.digest
-  if (expected === undefined || expected === '') {
+  if (recorded === undefined) {
     throw new Error(
       `Missing immutable dist/ digest manifest for "${page}" (${receiptPath}). Run build-studio via scripts/check-registry.ts first.`,
     )
   }
   const actual = computeDistDigest(options.distDir, page, rootDir)
-  if (actual.digest !== expected) {
+  if (recorded.digest !== actual.digest) {
     throw new Error(
-      `Immutable dist/ digest mismatch for "${page}": expected ${expected.slice(0, 12)}, got ${actual.digest.slice(0, 12)}. Re-run a clean build before testing or packaging.`,
+      `Immutable dist/ digest mismatch for "${page}": expected ${recorded.digest.slice(0, 12)}, got ${actual.digest.slice(0, 12)}. Re-run a clean build before testing or packaging.`,
     )
   }
-  if (recorded !== undefined && options.expectedDigest === undefined) {
-    assertReceiptFreshness(page, recorded, actual)
+  if (options.expectedDigest !== undefined && options.expectedDigest !== actual.digest) {
+    throw new Error(
+      `Immutable dist/ digest mismatch for "${page}": expected ${options.expectedDigest.slice(0, 12)}, got ${actual.digest.slice(0, 12)}. Re-run a clean build before testing or packaging.`,
+    )
   }
+  assertReceiptFreshness(page, recorded, actual)
   return actual
 }
 
