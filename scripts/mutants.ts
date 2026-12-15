@@ -576,11 +576,11 @@ export const MUTANTS: Mutant[] = [
     replace: '  if (false) {',
   },
   {
-    name: 'waveA: hydrateStoredDraft overwrites stale fingerprint with server baseline',
+    name: 'waveA: hydrateScopedPatchDraft overwrites stale baseFingerprint with server baseline',
     file: 'packages/rondo-orchestrator/src/draft-workspace.ts',
-    find: '  return {\n    ...parsed,\n    sourceFingerprint: stored.sourceFingerprint,\n    rawSnapshot: baseline.rawSnapshot,\n  }',
+    find: '  const hasBaselineConflict = stored.baseFingerprint !== serverBaseline.fingerprint\n  try {\n    const snapshot = applyWirePatches(serverBaseline.snapshot, stored.patches)\n    return {\n      scope: stored.scope,\n      baseFingerprint: stored.baseFingerprint,',
     replace:
-      '  return {\n    ...parsed,\n    sourceFingerprint: baseline.sourceFingerprint,\n    rawSnapshot: baseline.rawSnapshot,\n  }',
+      '  const hasBaselineConflict = false\n  try {\n    const snapshot = applyWirePatches(serverBaseline.snapshot, stored.patches)\n    return {\n      scope: stored.scope,\n      baseFingerprint: serverBaseline.fingerprint,',
   },
   {
     name: 'waveA: parseStackSpec skips card onEnter action validation',

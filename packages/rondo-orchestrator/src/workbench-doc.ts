@@ -1,0 +1,936 @@
+import {
+  applyWirePatches,
+  computeSourceFingerprint,
+  diffComponentToPatches,
+  diffOrchestrationDocuments,
+  diffOrchestrationToPatches,
+  diffWireTrees,
+  parseComponentDocument,
+  parseOrchestrationMetadata,
+  walkOrchestrationSteps,
+  type ComponentCodecDocument,
+  type ConnectorDoc,
+  type CustomRequestDoc,
+  type DataRequestDoc,
+  type FormRequestDoc,
+  type LogicExtensionDoc,
+  type NotificationDoc,
+  type OrchestrationDiffEntry,
+  type OrchestrationDocument,
+  type RuleDoc,
+  type WirePatch,
+  type WireTreeDiffEntry,
+} from './component-codecs.ts'
+import {
+  buildOrchestratorGitBundle,
+  hydrateScopedPatchDraft,
+  type OrchestratorGitBundle,
+  type StoredPatchDraft,
+} from './draft-workspace.ts'
+import type { StudioSingleUdoResponse } from './studio-client.ts'
+import {
+  findComponentDescriptor,
+  type StudioComponentId,
+  type StudioUdoType,
+  type UdoDependencyRef,
+  type UdoLifecycleState,
+} from './udo-catalog.ts'
+
+// Single family-discriminated open-document session (`WorkbenchDoc<F>`) for Orchestrator Studio.
+// Replaces the 4 synchronized copies of truth (`originalDoc`, `draftHistory`, `componentMetaData`,
+// `componentDoc`) with one immutable server baseline + typed WirePatch stack + undo cursor +
+// `CanvasSelection` union + explicit baseline conflict state.
+
+export type EditableComponentFamily =
+  | 'form_request'
+  | 'data_request'
+  | 'rule'
+  | 'custom_request'
+  | 'connector'
+  | 'notification'
+  | 'message'
+  | 'logic_extension'
+
+export type ReadOnlyComponentFamily = Exclude<
+  StudioComponentId,
+  'orchestration' | EditableComponentFamily
+>
+
+export type EditableWorkbenchFamily = 'orchestration' | EditableComponentFamily
+
+export type EditableComponentCodecDocument =
+  | FormRequestDoc
+  | DataRequestDoc
+  | RuleDoc
+  | CustomRequestDoc
+  | ConnectorDoc
+  | NotificationDoc
+  | LogicExtensionDoc
+
+const EDITABLE_COMPONENT_FAMILIES: ReadonlySet<StudioComponentId> = new Set<StudioComponentId>([
+  'form_request',
+  'data_request',
+  'rule',
+  'custom_request',
+  'connector',
+  'notification',
+  'message',
+  'logic_extension',
+])
+
+export function isEditableComponentFamily(
+  family: StudioComponentId,
+): family is EditableComponentFamily {
+  return EDITABLE_COMPONENT_FAMILIES.has(family)
+}
+
+export function isEditableWorkbenchFamily(
+  family: StudioComponentId,
+): family is EditableWorkbenchFamily {
+  return family === 'orchestration' || EDITABLE_COMPONENT_FAMILIES.has(family)
+}
+
+export function isEditableComponentCodecDocument(
+  doc: ComponentCodecDocument | undefined,
+): doc is EditableComponentCodecDocument {
+  return doc !== undefined && isEditableComponentFamily(doc.kind)
+}
+
+/** First-class canvas node selection union (Start, Step, End, or none). */
+export type CanvasSelection =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'start' }
+  | { readonly kind: 'end' }
+  | { readonly kind: 'step'; readonly stepId: string }
+
+export const CANVAS_SELECTION_NONE: CanvasSelection = { kind: 'none' }
+export const CANVAS_SELECTION_START: CanvasSelection = { kind: 'start' }
+export const CANVAS_SELECTION_END: CanvasSelection = { kind: 'end' }
+
+export function selectCanvasStep(stepId: string): CanvasSelection {
+  return { kind: 'step', stepId }
+}
+
+export function selectedStepIdOf(selection: CanvasSelection): string | undefined {
+  return selection.kind === 'step' ? selection.stepId : undefined
+}
+
+/** Server identity & snapshot kept strictly outside undo/redo patch history. */
+export interface WorkbenchServerState {
+  readonly omwObjectName: string
+  readonly name: string
+  readonly description: string
+  readonly udoType: StudioUdoType
+  readonly udoSubtype?: string | undefined
+  readonly productCode: string
+  readonly category?: string | undefined
+  readonly snapshot: Readonly<Record<string, unknown>>
+  readonly fingerprint: string
+  readonly lifecycle: UdoLifecycleState
+}
+
+export type WorkbenchConflictReason =
+  | 'draft-baseline-mismatch'
+  | 'lifecycle-server-changed'
+  | 'patch-replay-failed'
+
+export interface WorkbenchConflict {
+  readonly baseFingerprint: string
+  readonly serverFingerprint: string
+  readonly savedAt?: string | undefined
+  readonly reason: WorkbenchConflictReason
+  readonly detail?: string | undefined
+}
+
+export interface OrchestrationWorkbenchDoc {
+  readonly family: 'orchestration'
+  readonly editable: true
+  readonly server: WorkbenchServerState
+  readonly patches: readonly WirePatch[]
+  readonly cursor: number
+  readonly undoStops: readonly number[]
+  readonly selection: CanvasSelection
+  readonly conflict: WorkbenchConflict | undefined
+  readonly baseFingerprint: string
+  readonly revision: number
+}
+
+export interface ComponentWorkbenchDoc<
+  F extends EditableComponentFamily = EditableComponentFamily,
+> {
+  readonly family: F
+  readonly editable: true
+  readonly server: WorkbenchServerState
+  readonly patches: readonly WirePatch[]
+  readonly cursor: number
+  readonly undoStops: readonly number[]
+  readonly selection: { readonly kind: 'none' }
+  readonly conflict: WorkbenchConflict | undefined
+  readonly baseFingerprint: string
+  readonly revision: number
+}
+
+export interface ReadOnlyWorkbenchDoc<F extends ReadOnlyComponentFamily = ReadOnlyComponentFamily> {
+  readonly family: F
+  readonly editable: false
+  readonly server: WorkbenchServerState
+  readonly patches: readonly []
+  readonly cursor: 0
+  readonly undoStops: readonly [0]
+  readonly selection: { readonly kind: 'none' }
+  readonly conflict: undefined
+  readonly baseFingerprint: string
+  readonly revision: number
+}
+
+export type WorkbenchDoc<F extends StudioComponentId = StudioComponentId> =
+  F extends 'orchestration'
+    ? OrchestrationWorkbenchDoc
+    : F extends EditableComponentFamily
+      ? ComponentWorkbenchDoc<F>
+      : F extends ReadOnlyComponentFamily
+        ? ReadOnlyWorkbenchDoc<F>
+        : never
+
+export type EditableWorkbenchDoc = OrchestrationWorkbenchDoc | ComponentWorkbenchDoc
+
+export interface WorkbenchAsyncTicket {
+  readonly sessionId: number
+  readonly docLoadId: number
+  readonly family: StudioComponentId | undefined
+  readonly omwObjectName: string | undefined
+  readonly revision: number
+}
+
+export interface WorkbenchDocumentIdentity {
+  readonly family: StudioComponentId
+  readonly omwObjectName: string
+  readonly name: string
+  readonly description: string
+  readonly udoType: StudioUdoType
+  readonly udoSubtype?: string | undefined
+  readonly productCode: string
+  readonly category?: string | undefined
+  readonly lifecycle: UdoLifecycleState
+  readonly baseFingerprint: string
+  readonly serverFingerprint: string
+}
+
+const MAX_UNDO_STOPS = 50
+
+function cloneRecord(record: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(record)) as Record<string, unknown>
+}
+
+function readOptionalNonEmptyString(
+  record: Readonly<Record<string, unknown>>,
+  key: string,
+): string | undefined {
+  const val = record[key]
+  return typeof val === 'string' && val.trim() !== '' ? val : undefined
+}
+
+function buildServerState(
+  family: StudioComponentId,
+  single: StudioSingleUdoResponse,
+): WorkbenchServerState {
+  const snapshot = cloneRecord(single.metaData)
+  return {
+    omwObjectName: single.omwObjectName,
+    name: single.name,
+    description: single.description,
+    udoType: findComponentDescriptor(family).udoType,
+    udoSubtype: single.udoSubtype,
+    productCode: single.productCode,
+    category: single.category,
+    snapshot,
+    fingerprint: computeSourceFingerprint(snapshot),
+    lifecycle: single.lifecycle,
+  }
+}
+
+function hydrateInitialPatches(
+  server: WorkbenchServerState,
+  savedDraft: StoredPatchDraft | undefined,
+): {
+  readonly patches: readonly WirePatch[]
+  readonly cursor: number
+  readonly undoStops: readonly number[]
+  readonly baseFingerprint: string
+  readonly conflict: WorkbenchConflict | undefined
+} {
+  if (!savedDraft) {
+    return {
+      patches: [],
+      cursor: 0,
+      undoStops: [0],
+      baseFingerprint: server.fingerprint,
+      conflict: undefined,
+    }
+  }
+  const hydrated = hydrateScopedPatchDraft(savedDraft, {
+    snapshot: server.snapshot,
+    fingerprint: server.fingerprint,
+    lifecycle: server.lifecycle,
+  })
+  if (hydrated.replayError !== undefined) {
+    return {
+      patches: [],
+      cursor: 0,
+      undoStops: [0],
+      baseFingerprint: server.fingerprint,
+      conflict: {
+        baseFingerprint: hydrated.baseFingerprint,
+        serverFingerprint: server.fingerprint,
+        savedAt: hydrated.savedAt,
+        reason: 'patch-replay-failed',
+        detail: hydrated.replayError,
+      },
+    }
+  }
+  const count = hydrated.patches.length
+  return {
+    patches: hydrated.patches,
+    cursor: count,
+    undoStops: count > 0 ? [0, count] : [0],
+    baseFingerprint: hydrated.baseFingerprint,
+    conflict: hydrated.hasBaselineConflict
+      ? {
+          baseFingerprint: hydrated.baseFingerprint,
+          serverFingerprint: server.fingerprint,
+          savedAt: hydrated.savedAt,
+          reason: 'draft-baseline-mismatch',
+        }
+      : undefined,
+  }
+}
+
+function firstOrchestrationStepSelection(doc: OrchestrationDocument): CanvasSelection {
+  const firstId = doc.steps[0]?.id
+  return firstId !== undefined ? selectCanvasStep(firstId) : CANVAS_SELECTION_NONE
+}
+
+/**
+ * Opens a Studio UDO directly into its family-discriminated `WorkbenchDoc<F>`.
+ * Non-ORCH families NEVER pass through `parseOrchestrationMetadata`.
+ */
+export function openWorkbenchDoc(options: {
+  readonly family: StudioComponentId
+  readonly single: StudioSingleUdoResponse
+  readonly savedDraft?: StoredPatchDraft | undefined
+}): WorkbenchDoc {
+  const { family, single, savedDraft } = options
+  const server = buildServerState(family, single)
+
+  if (family === 'orchestration') {
+    const initial = hydrateInitialPatches(server, savedDraft)
+    const provisional: OrchestrationWorkbenchDoc = {
+      family: 'orchestration',
+      editable: true,
+      server,
+      patches: initial.patches,
+      cursor: initial.cursor,
+      undoStops: initial.undoStops,
+      selection: CANVAS_SELECTION_NONE,
+      conflict: initial.conflict,
+      baseFingerprint: initial.baseFingerprint,
+      revision: 0,
+    }
+    const parsed = viewOrchestrationDraft(provisional)
+    return { ...provisional, selection: firstOrchestrationStepSelection(parsed) }
+  }
+
+  if (isEditableComponentFamily(family)) {
+    const initial = hydrateInitialPatches(server, savedDraft)
+    return {
+      family,
+      editable: true,
+      server,
+      patches: initial.patches,
+      cursor: initial.cursor,
+      undoStops: initial.undoStops,
+      selection: { kind: 'none' },
+      conflict: initial.conflict,
+      baseFingerprint: initial.baseFingerprint,
+      revision: 0,
+    }
+  }
+
+  return {
+    family,
+    editable: false,
+    server,
+    patches: [],
+    cursor: 0,
+    undoStops: [0],
+    selection: { kind: 'none' },
+    conflict: undefined,
+    baseFingerprint: server.fingerprint,
+    revision: 0,
+  }
+}
+
+export function activeWorkbenchPatches(doc: WorkbenchDoc): readonly WirePatch[] {
+  return doc.cursor === 0 ? [] : doc.patches.slice(0, doc.cursor)
+}
+
+export function currentWireSnapshot(doc: WorkbenchDoc): Record<string, unknown> {
+  if (!doc.editable || doc.cursor === 0) {
+    return cloneRecord(doc.server.snapshot)
+  }
+  return applyWirePatches(doc.server.snapshot, activeWorkbenchPatches(doc))
+}
+
+export function outgoingWireDiffs(doc: WorkbenchDoc): readonly WireTreeDiffEntry[] {
+  if (!doc.editable || doc.cursor === 0) {
+    return []
+  }
+  return diffWireTrees(doc.server.snapshot, currentWireSnapshot(doc))
+}
+
+export function hasBaselineConflict(doc: WorkbenchDoc): boolean {
+  return doc.conflict !== undefined
+}
+
+export function canUndoWorkbenchDoc(doc: WorkbenchDoc): boolean {
+  return doc.editable && doc.undoStops.some((stop) => stop < doc.cursor)
+}
+
+export function canRedoWorkbenchDoc(doc: WorkbenchDoc): boolean {
+  return doc.editable && doc.undoStops.some((stop) => stop > doc.cursor)
+}
+
+function serverParseOptions(
+  server: WorkbenchServerState,
+): Parameters<typeof parseOrchestrationMetadata>[1] {
+  return {
+    omwObjectName: server.omwObjectName,
+    name: server.name,
+    description: server.description,
+    productCode: server.productCode,
+    category: server.category,
+    lifecycle: server.lifecycle,
+  }
+}
+
+export function viewOrchestrationBaseline(doc: OrchestrationWorkbenchDoc): OrchestrationDocument {
+  const parsed = parseOrchestrationMetadata(doc.server.snapshot, serverParseOptions(doc.server))
+  return {
+    ...parsed,
+    lifecycle: doc.server.lifecycle,
+    sourceFingerprint: doc.server.fingerprint,
+  }
+}
+
+export function viewOrchestrationDraft(doc: OrchestrationWorkbenchDoc): OrchestrationDocument {
+  const wire = currentWireSnapshot(doc)
+  const parsed = parseOrchestrationMetadata(wire, serverParseOptions(doc.server))
+  return {
+    ...parsed,
+    lifecycle: doc.server.lifecycle,
+    sourceFingerprint: doc.baseFingerprint,
+    rawSnapshot: wire,
+  }
+}
+
+export function viewEditableComponentDraft(
+  doc: ComponentWorkbenchDoc,
+): EditableComponentCodecDocument {
+  const wire = currentWireSnapshot(doc)
+  const parsed = parseComponentDocument(doc.family, wire, doc.server.name)
+  if (!isEditableComponentCodecDocument(parsed)) {
+    throw new Error(`Expected editable component view for family ${doc.family}`)
+  }
+  return parsed
+}
+
+export function workbenchDocumentIdentity(doc: WorkbenchDoc): WorkbenchDocumentIdentity {
+  const wire = currentWireSnapshot(doc)
+  const name = readOptionalNonEmptyString(wire, 'name') ?? doc.server.name
+  const description =
+    readOptionalNonEmptyString(wire, 'shortDesc') ??
+    readOptionalNonEmptyString(wire, 'description') ??
+    doc.server.description
+  return {
+    family: doc.family,
+    omwObjectName: doc.server.omwObjectName,
+    name,
+    description,
+    udoType: doc.server.udoType,
+    udoSubtype: doc.server.udoSubtype,
+    productCode: doc.server.productCode,
+    category: doc.server.category,
+    lifecycle: doc.server.lifecycle,
+    baseFingerprint: doc.baseFingerprint,
+    serverFingerprint: doc.server.fingerprint,
+  }
+}
+
+/**
+ * Builds the `OrchestrationDocument` envelope required by `StudioWriteClient` / `omw-handoff`
+ * WITHOUT calling `parseOrchestrationMetadata` for non-ORCH component families.
+ */
+export function toLifecycleEnvelope(doc: WorkbenchDoc): OrchestrationDocument {
+  if (doc.family === 'orchestration') {
+    return viewOrchestrationDraft(doc)
+  }
+  const id = workbenchDocumentIdentity(doc)
+  return {
+    omwObjectName: id.omwObjectName,
+    name: id.name,
+    description: id.description,
+    productCode: id.productCode,
+    category: id.category,
+    lifecycle: id.lifecycle,
+    sourceFingerprint: id.baseFingerprint,
+    inputs: [],
+    outputs: [],
+    steps: [],
+    rawSnapshot: currentWireSnapshot(doc),
+  }
+}
+
+export function toBaselineLifecycleEnvelope(doc: WorkbenchDoc): OrchestrationDocument {
+  if (doc.family === 'orchestration') {
+    return viewOrchestrationBaseline(doc)
+  }
+  return {
+    omwObjectName: doc.server.omwObjectName,
+    name: doc.server.name,
+    description: doc.server.description,
+    productCode: doc.server.productCode,
+    category: doc.server.category,
+    lifecycle: doc.server.lifecycle,
+    sourceFingerprint: doc.server.fingerprint,
+    inputs: [],
+    outputs: [],
+    steps: [],
+    rawSnapshot: cloneRecord(doc.server.snapshot),
+  }
+}
+
+function summarizeWireValue(value: unknown): string | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  const text = typeof value === 'string' ? value : JSON.stringify(value)
+  return text.length > 100 ? `${text.slice(0, 97)}...` : text
+}
+
+/**
+ * Uniform diff entries across ALL 19 families:
+ * - Orchestrations use semantic + wire diff summaries (`diffOrchestrationDocuments`).
+ * - Non-ORCH families derive entries directly from exact wire tree diffs (`outgoingWireDiffs`).
+ */
+export function diffWorkbenchDocEntries(doc: WorkbenchDoc): readonly OrchestrationDiffEntry[] {
+  if (!doc.editable || doc.cursor === 0) {
+    return []
+  }
+  if (doc.family === 'orchestration') {
+    return diffOrchestrationDocuments(viewOrchestrationBaseline(doc), viewOrchestrationDraft(doc))
+  }
+  return outgoingWireDiffs(doc).map((entry) => ({
+    kind: entry.kind,
+    path: `wire.${entry.path}`,
+    summary: `${entry.kind.charAt(0).toUpperCase()}${entry.kind.slice(1)} ${entry.path}`,
+    before: summarizeWireValue(entry.before),
+    after: summarizeWireValue(entry.after),
+  }))
+}
+
+function stepExistsInOrchestration(doc: OrchestrationWorkbenchDoc, stepId: string): boolean {
+  const parsed = viewOrchestrationDraft(doc)
+  let found = false
+  walkOrchestrationSteps(parsed.steps, (step) => {
+    if (step.id === stepId) {
+      found = true
+    }
+  })
+  return found
+}
+
+function reconcileOrchestrationSelection(
+  doc: OrchestrationWorkbenchDoc,
+): OrchestrationWorkbenchDoc {
+  if (doc.selection.kind !== 'step') {
+    return doc
+  }
+  if (stepExistsInOrchestration(doc, doc.selection.stepId)) {
+    return doc
+  }
+  return { ...doc, selection: CANVAS_SELECTION_NONE }
+}
+
+function appendUndoStops(
+  undoStops: readonly number[],
+  cursor: number,
+  nextCursor: number,
+): readonly number[] {
+  const kept = undoStops.filter((stop) => stop < cursor)
+  const merged = [...kept, cursor, nextCursor]
+  return merged.length > MAX_UNDO_STOPS + 1
+    ? merged.slice(merged.length - (MAX_UNDO_STOPS + 1))
+    : merged
+}
+
+/** Appends typed wire patches onto an editable `WorkbenchDoc`, truncating any redo tail. */
+export function pushWorkbenchPatches<T extends WorkbenchDoc>(
+  doc: T,
+  delta: readonly WirePatch[],
+  nextSelection?: CanvasSelection,
+): T {
+  if (!doc.editable) {
+    return doc
+  }
+  if (delta.length === 0) {
+    if (doc.family === 'orchestration' && nextSelection !== undefined) {
+      return { ...doc, selection: nextSelection } as T
+    }
+    return doc
+  }
+  const active = doc.patches.slice(0, doc.cursor)
+  const nextPatches = [...active, ...delta]
+  const nextCursor = nextPatches.length
+  const nextStops = appendUndoStops(doc.undoStops, doc.cursor, nextCursor)
+  if (doc.family === 'orchestration') {
+    const updated: OrchestrationWorkbenchDoc = {
+      ...doc,
+      patches: nextPatches,
+      cursor: nextCursor,
+      undoStops: nextStops,
+      selection: nextSelection ?? doc.selection,
+      revision: doc.revision + 1,
+    }
+    return reconcileOrchestrationSelection(updated) as T
+  }
+  return {
+    ...doc,
+    patches: nextPatches,
+    cursor: nextCursor,
+    undoStops: nextStops,
+    revision: doc.revision + 1,
+  } as T
+}
+
+function collectOrchestrationStepIds(doc: OrchestrationDocument): Set<string> {
+  const ids = new Set<string>()
+  walkOrchestrationSteps(doc.steps, (step) => {
+    ids.add(step.id)
+  })
+  return ids
+}
+
+function findStepNameById(doc: OrchestrationDocument, stepId: string): string | undefined {
+  let name: string | undefined
+  walkOrchestrationSteps(doc.steps, (step) => {
+    if (step.id === stepId) {
+      name = step.name
+    }
+  })
+  return name
+}
+
+function resolveWireStableSelection(
+  before: OrchestrationDocument,
+  intendedNext: OrchestrationDocument,
+  updated: OrchestrationWorkbenchDoc,
+  requested: CanvasSelection | undefined,
+): OrchestrationWorkbenchDoc {
+  if (requested?.kind !== 'step') {
+    return updated
+  }
+  if (updated.selection.kind === 'step' && updated.selection.stepId === requested.stepId) {
+    return updated
+  }
+  const reparsed = viewOrchestrationDraft(updated)
+  const beforeIds = collectOrchestrationStepIds(before)
+  const targetName = findStepNameById(intendedNext, requested.stepId)
+  let matchedByName: string | undefined
+  let matchedNewId: string | undefined
+  walkOrchestrationSteps(reparsed.steps, (step) => {
+    if (!beforeIds.has(step.id)) {
+      if (matchedNewId === undefined) {
+        matchedNewId = step.id
+      }
+      if (targetName !== undefined && step.name === targetName && matchedByName === undefined) {
+        matchedByName = step.id
+      }
+    }
+  })
+  const resolvedId = matchedByName ?? matchedNewId
+  return resolvedId !== undefined
+    ? { ...updated, selection: selectCanvasStep(resolvedId) }
+    : updated
+}
+
+export function editOrchestrationDoc(
+  doc: OrchestrationWorkbenchDoc,
+  updater: (current: OrchestrationDocument) => OrchestrationDocument,
+  nextSelection?: CanvasSelection,
+): OrchestrationWorkbenchDoc {
+  const current = viewOrchestrationDraft(doc)
+  const next = updater(current)
+  const delta = diffOrchestrationToPatches({
+    ...next,
+    rawSnapshot: current.rawSnapshot,
+    ...(current.viewContext !== undefined ? { viewContext: current.viewContext } : {}),
+  })
+  const updated = pushWorkbenchPatches(doc, delta, nextSelection)
+  return resolveWireStableSelection(current, next, updated, nextSelection)
+}
+
+export function editComponentDoc<F extends EditableComponentFamily>(
+  doc: ComponentWorkbenchDoc<F>,
+  nextComponent: EditableComponentCodecDocument,
+): ComponentWorkbenchDoc<F> {
+  const delta = diffComponentToPatches(nextComponent)
+  if (delta.length === 0) {
+    return doc
+  }
+  const active = doc.patches.slice(0, doc.cursor)
+  const nextPatches = [...active, ...delta]
+  const nextCursor = nextPatches.length
+  return {
+    ...doc,
+    patches: nextPatches,
+    cursor: nextCursor,
+    undoStops: appendUndoStops(doc.undoStops, doc.cursor, nextCursor),
+    revision: doc.revision + 1,
+  }
+}
+
+export function undoWorkbenchDoc<T extends WorkbenchDoc>(doc: T): T {
+  if (!doc.editable) {
+    return doc
+  }
+  let prevStop: number | undefined
+  for (const stop of doc.undoStops) {
+    if (stop < doc.cursor) {
+      prevStop = stop
+    }
+  }
+  if (prevStop === undefined) {
+    return doc
+  }
+  if (doc.family === 'orchestration') {
+    return reconcileOrchestrationSelection({
+      ...doc,
+      cursor: prevStop,
+      revision: doc.revision + 1,
+    }) as T
+  }
+  return { ...doc, cursor: prevStop, revision: doc.revision + 1 } as T
+}
+
+export function redoWorkbenchDoc<T extends WorkbenchDoc>(doc: T): T {
+  if (!doc.editable) {
+    return doc
+  }
+  const nextStop = doc.undoStops.find((stop) => stop > doc.cursor)
+  if (nextStop === undefined) {
+    return doc
+  }
+  if (doc.family === 'orchestration') {
+    return reconcileOrchestrationSelection({
+      ...doc,
+      cursor: nextStop,
+      revision: doc.revision + 1,
+    }) as T
+  }
+  return { ...doc, cursor: nextStop, revision: doc.revision + 1 } as T
+}
+
+export function setWorkbenchSelection<T extends WorkbenchDoc>(
+  doc: T,
+  selection: CanvasSelection,
+): T {
+  if (doc.family !== 'orchestration') {
+    return doc
+  }
+  return { ...doc, selection } as T
+}
+
+export function resetWorkbenchDraft<T extends WorkbenchDoc>(doc: T): T {
+  if (!doc.editable) {
+    return doc
+  }
+  if (doc.family === 'orchestration') {
+    const reset: OrchestrationWorkbenchDoc = {
+      ...doc,
+      patches: [],
+      cursor: 0,
+      undoStops: [0],
+      conflict: undefined,
+      baseFingerprint: doc.server.fingerprint,
+      revision: doc.revision + 1,
+    }
+    return reconcileOrchestrationSelection(reset) as T
+  }
+  return {
+    ...doc,
+    patches: [],
+    cursor: 0,
+    undoStops: [0],
+    conflict: undefined,
+    baseFingerprint: doc.server.fingerprint,
+    revision: doc.revision + 1,
+  } as T
+}
+
+/**
+ * Explicit operator resolution acknowledging a baseline conflict and rebasing active edits
+ * onto the latest server fingerprint. Never called automatically.
+ */
+export function rebaseWorkbenchConflict<T extends WorkbenchDoc>(doc: T): T {
+  if (
+    !doc.editable ||
+    doc.conflict === undefined ||
+    doc.conflict.reason === 'patch-replay-failed'
+  ) {
+    return doc
+  }
+  return {
+    ...doc,
+    baseFingerprint: doc.server.fingerprint,
+    conflict: undefined,
+    revision: doc.revision + 1,
+  } as T
+}
+
+/**
+ * Updates server lifecycle & fingerprint (e.g. Reserve / Unreserve / Publish) strictly OUTSIDE
+ * undo history without erasing unsaved patches and without silently advancing `baseFingerprint`
+ * when edits exist against an older server snapshot.
+ */
+export function applyWorkbenchLifecycleUpdate<T extends WorkbenchDoc>(
+  doc: T,
+  update: {
+    readonly lifecycle: UdoLifecycleState
+    readonly serverFingerprint: string
+    readonly serverSnapshot?: Readonly<Record<string, unknown>> | undefined
+  },
+): T {
+  const nextServer: WorkbenchServerState = {
+    ...doc.server,
+    lifecycle: update.lifecycle,
+    fingerprint: update.serverFingerprint,
+    snapshot: update.serverSnapshot ? cloneRecord(update.serverSnapshot) : doc.server.snapshot,
+  }
+  if (!doc.editable) {
+    return {
+      ...doc,
+      server: nextServer,
+      baseFingerprint: update.serverFingerprint,
+      revision: doc.revision + 1,
+    } as T
+  }
+  const hasUnsaved = doc.cursor > 0
+  const conflict: WorkbenchConflict | undefined =
+    hasUnsaved && update.serverFingerprint !== doc.baseFingerprint
+      ? {
+          baseFingerprint: doc.baseFingerprint,
+          serverFingerprint: update.serverFingerprint,
+          reason: 'lifecycle-server-changed',
+        }
+      : doc.conflict
+  return {
+    ...doc,
+    server: nextServer,
+    baseFingerprint: hasUnsaved ? doc.baseFingerprint : update.serverFingerprint,
+    conflict,
+    revision: doc.revision + 1,
+  } as T
+}
+
+/** Commits a confirmed Save to Studio, adopting the saved snapshot as the new clean baseline. */
+export function commitWorkbenchSave<T extends WorkbenchDoc>(
+  doc: T,
+  committed: {
+    readonly snapshot: Readonly<Record<string, unknown>>
+    readonly fingerprint: string
+    readonly lifecycle: UdoLifecycleState
+  },
+): T {
+  const snapshot = cloneRecord(committed.snapshot)
+  const name = readOptionalNonEmptyString(snapshot, 'name') ?? doc.server.name
+  const description =
+    readOptionalNonEmptyString(snapshot, 'shortDesc') ??
+    readOptionalNonEmptyString(snapshot, 'description') ??
+    doc.server.description
+  const nextServer: WorkbenchServerState = {
+    ...doc.server,
+    name,
+    description,
+    snapshot,
+    fingerprint: committed.fingerprint,
+    lifecycle: committed.lifecycle,
+  }
+  if (!doc.editable) {
+    return {
+      ...doc,
+      server: nextServer,
+      baseFingerprint: committed.fingerprint,
+      revision: doc.revision + 1,
+    } as T
+  }
+  return {
+    ...doc,
+    server: nextServer,
+    patches: [],
+    cursor: 0,
+    undoStops: [0],
+    conflict: undefined,
+    baseFingerprint: committed.fingerprint,
+    revision: doc.revision + 1,
+  } as T
+}
+
+/**
+ * Builds a family-aware Git review bundle directly from `WorkbenchDoc`.
+ * Orchestrations emit the 6-file graph/statechart bundle; non-ORCH components emit native
+ * component JSON + wire diffs without passing through `serializeOrchestrationMetadata`.
+ */
+export function buildWorkbenchGitBundle(
+  doc: WorkbenchDoc,
+  dependencies: readonly UdoDependencyRef[] = [],
+): OrchestratorGitBundle {
+  if (doc.family === 'orchestration') {
+    return buildOrchestratorGitBundle(
+      viewOrchestrationDraft(doc),
+      viewOrchestrationBaseline(doc),
+      dependencies,
+    )
+  }
+  const id = workbenchDocumentIdentity(doc)
+  const diffs = diffWorkbenchDocEntries(doc)
+  const slug =
+    id.omwObjectName
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9_-]+/g, '-')
+      .replaceAll(/^-+|-+$/g, '') || doc.family
+  const prefix = `components/${doc.family}/${slug}`
+  const wire = currentWireSnapshot(doc)
+  const manifest = {
+    schemaVersion: 1,
+    family: doc.family,
+    omwObjectName: id.omwObjectName,
+    name: id.name,
+    productCode: id.productCode,
+    lifecycle: id.lifecycle,
+    sourceFingerprint: id.baseFingerprint,
+    serverFingerprint: id.serverFingerprint,
+    diffCount: diffs.length,
+  }
+  return {
+    schemaVersion: 1,
+    omwObjectName: id.omwObjectName,
+    name: id.name,
+    sourceFingerprint: id.baseFingerprint,
+    files: {
+      [`${prefix}/manifest.json`]: JSON.stringify(manifest, null, 2),
+      [`${prefix}/metadata.json`]: JSON.stringify(wire, null, 2),
+      [`${prefix}/dependencies.json`]: JSON.stringify(dependencies, null, 2),
+      [`${prefix}/review.json`]: JSON.stringify({ diffs }, null, 2),
+    },
+  }
+}

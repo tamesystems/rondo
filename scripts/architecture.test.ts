@@ -2568,6 +2568,18 @@ describe('architectural boundaries', () => {
     expect(codecs).not.toMatch(/\b(?:setOptIfChanged|setReqIfChanged)\b/)
     expect(codecs).not.toMatch(/\bbaseline\s*=\s*parse[A-Z]/)
   })
+  it('enforces single family-discriminated WorkbenchDoc session and per-scope patch drafts without legacy unscoped drafts or duplicate document copies', () => {
+    const studio = readFileSync('packages/rondo-orchestrator/src/OrchestratorStudio.tsx', 'utf8')
+    const drafts = readFileSync('packages/rondo-orchestrator/src/draft-workspace.ts', 'utf8')
+    const core = readFileSync('packages/rondo-orchestrator/src/core.ts', 'utf8')
+    expect(drafts).not.toContain('e1.orchestrator.localDrafts.v1')
+    expect(drafts).not.toContain('e1.orchestrator.scopedDrafts.v2')
+    expect(core).not.toMatch(
+      /\b(?:loadLocalOrchestrationDrafts|saveLocalOrchestrationDraft|deleteLocalOrchestrationDraft|hydrateStoredDraft)\b/,
+    )
+    expect(studio).not.toMatch(/\b(?:originalDoc|draftHistory|componentMetaData|componentDoc)\b/)
+    expect(studio).not.toContain('parseOrchestrationMetadata')
+  })
   it('enforces the measured ratchet on ad-hoc aria-pressed and role="tab" controls outside @tamesystems/rondo-ui', () => {
     expect(checkAdhocToggleOrTabRatchet()).toEqual([])
   })

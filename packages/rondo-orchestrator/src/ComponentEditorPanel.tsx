@@ -17,43 +17,21 @@ import {
 
 import {
   extractKeptAsSavedEntries,
-  type ComponentCodecDocument,
   type ConnectorDoc,
   type CustomRequestDoc,
   type DataRequestDoc,
   type FormRequestDoc,
-  type LogicExtensionDoc,
   type NotificationDoc,
   type RuleDoc,
 } from './component-codecs.ts'
 import { getFamilySchema } from './graph-ir.ts'
 import { KeptAsSavedSection } from './KeptAsSavedSection.tsx'
+import {
+  isEditableComponentCodecDocument,
+  type EditableComponentCodecDocument,
+} from './workbench-doc.ts'
 
-export type EditableComponentCodecDocument =
-  | FormRequestDoc
-  | DataRequestDoc
-  | RuleDoc
-  | CustomRequestDoc
-  | ConnectorDoc
-  | NotificationDoc
-  | LogicExtensionDoc
-
-const EDITABLE_COMPONENT_KINDS: ReadonlySet<ComponentCodecDocument['kind']> = new Set([
-  'form_request',
-  'data_request',
-  'rule',
-  'custom_request',
-  'connector',
-  'notification',
-  'message',
-  'logic_extension',
-])
-
-export function isEditableComponentCodecDocument(
-  doc: ComponentCodecDocument | undefined,
-): doc is EditableComponentCodecDocument {
-  return doc !== undefined && EDITABLE_COMPONENT_KINDS.has(doc.kind)
-}
+export { isEditableComponentCodecDocument, type EditableComponentCodecDocument }
 import { FormRecorderPanel } from './FormRecorderPanel.tsx'
 import { GroovyCodeEditor } from './GroovyCodeEditor.tsx'
 import { JDE_GROOVY_SNIPPETS } from './groovy-lex.ts'

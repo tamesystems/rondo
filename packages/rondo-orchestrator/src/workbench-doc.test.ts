@@ -1,0 +1,380 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import {
+  activeWorkbenchPatches,
+  applyWorkbenchLifecycleUpdate,
+  buildScopedDraftStorageKey,
+  buildWorkbenchGitBundle,
+  CANVAS_SELECTION_END,
+  CANVAS_SELECTION_NONE,
+  CANVAS_SELECTION_START,
+  canRedoWorkbenchDoc,
+  canUndoWorkbenchDoc,
+  commitWorkbenchSave,
+  computeSourceFingerprint,
+  createOfflineStudioClient,
+  currentWireSnapshot,
+  deleteScopedDraft,
+  diffWorkbenchDocEntries,
+  editComponentDoc,
+  editOrchestrationDoc,
+  hasBaselineConflict,
+  hydrateScopedPatchDraft,
+  insertStepInDoc,
+  loadScopedDraft,
+  openWorkbenchDoc,
+  outgoingWireDiffs,
+  parseStoredPatchDraft,
+  preserveDraftAcrossLifecycle,
+  pushWorkbenchPatches,
+  rebaseWorkbenchConflict,
+  redoWorkbenchDoc,
+  resetWorkbenchDraft,
+  saveScopedDraft,
+  SCOPED_DRAFT_KEY_PREFIX,
+  selectCanvasStep,
+  selectedStepIdOf,
+  serializeWorkbenchDocToGitFiles,
+  setWorkbenchSelection,
+  undoWorkbenchDoc,
+  viewEditableComponentDraft,
+  viewOrchestrationDraft,
+  type DraftScope,
+  type KeyValueStore,
+  type StudioSingleUdoResponse,
+} from './core.ts'
+
+function createSpyStore(): KeyValueStore & {
+  readonly data: Map<string, string>
+  readonly setCalls: string[]
+} {
+  const data = new Map<string, string>()
+  const setCalls: string[] = []
+  return {
+    data,
+    setCalls,
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, val) => {
+      setCalls.push(key)
+      data.set(key, val)
+    },
+    removeItem: (key) => {
+      data.delete(key)
+    },
+  }
+}
+
+function makeComponentSingle(
+  overrides: Partial<StudioSingleUdoResponse> = {},
+): StudioSingleUdoResponse {
+  const metaData = overrides.metaData ?? {
+    name: 'SREQ_F41021_Qty',
+    omwObjectName: 'SREQ_9001',
+    targetName: 'F41021',
+    targetType: 'table',
+    dataServiceType: 'BROWSE',
+    returnControlIDs: 'F41021.PQOH|F41021.HCOM',
+  }
+  return {
+    omwObjectName: 'SREQ_9001',
+    name: 'SREQ_F41021_Qty',
+    description: 'Reads available lot quantity',
+    udoType: 'SREQ',
+    udoSubtype: 'DATA_REQUEST',
+    productCode: '41',
+    lifecycle: 'shared',
+    metaData,
+    rawEnvelope: metaData,
+    ...overrides,
+  }
+}
+
+describe('Wave A7-3: Family-discriminated WorkbenchDoc<F> & per-scope patch drafts', () => {
+  it('supports uniform patch-stack undo/redo, outgoing wire diffs, and lifecycle outside history for non-ORCH components', () => {
+    const single = makeComponentSingle()
+    const opened = openWorkbenchDoc({ family: 'data_request', single })
+    expect(opened.family).toBe('data_request')
+    expect(opened.editable).toBe(true)
+    if (opened.family !== 'data_request') {
+      throw new Error('Expected data_request workbench doc')
+    }
+
+    expect(canUndoWorkbenchDoc(opened)).toBe(false)
+    expect(outgoingWireDiffs(opened)).toEqual([])
+
+    const view1 = viewEditableComponentDraft(opened)
+    if (view1.kind !== 'data_request') {
+      throw new Error('Expected data_request view')
+    }
+    const edited1 = editComponentDoc(opened, { ...view1, targetName: 'F4102' })
+    expect(canUndoWorkbenchDoc(edited1)).toBe(true)
+    expect(canRedoWorkbenchDoc(edited1)).toBe(false)
+    expect(outgoingWireDiffs(edited1).some((d) => d.path === 'targetName')).toBe(true)
+    expect(diffWorkbenchDocEntries(edited1)).toHaveLength(1)
+
+    const view2 = viewEditableComponentDraft(edited1)
+    if (view2.kind !== 'data_request') {
+      throw new Error('Expected data_request view')
+    }
+    const edited2 = editComponentDoc(edited1, { ...view2, description: 'Updated desc' })
+    expect(diffWorkbenchDocEntries(edited2).length).toBeGreaterThanOrEqual(2)
+
+    // Lifecycle update (Reserve) stays strictly OUTSIDE undo history and preserves patches
+    const reserved = applyWorkbenchLifecycleUpdate(edited2, {
+      lifecycle: 'reserved',
+      serverFingerprint: edited2.server.fingerprint,
+    })
+    expect(reserved.server.lifecycle).toBe('reserved')
+    expect(hasBaselineConflict(reserved)).toBe(false)
+    expect(activeWorkbenchPatches(reserved)).toHaveLength(activeWorkbenchPatches(edited2).length)
+
+    // Undo reverts edit #2 while keeping server.lifecycle === 'reserved'
+    const undone1 = undoWorkbenchDoc(reserved)
+    expect(undone1.server.lifecycle).toBe('reserved')
+    expect(currentWireSnapshot(undone1)['targetName']).toBe('F4102')
+    expect(canRedoWorkbenchDoc(undone1)).toBe(true)
+
+    // Undo reverts edit #1 back to server snapshot while keeping server.lifecycle === 'reserved'
+    const undone2 = undoWorkbenchDoc(undone1)
+    expect(undone2.server.lifecycle).toBe('reserved')
+    expect(currentWireSnapshot(undone2)['targetName']).toBe('F41021')
+    expect(outgoingWireDiffs(undone2)).toEqual([])
+
+    // Redo restores edit #1
+    const redone = redoWorkbenchDoc(undone2)
+    expect(currentWireSnapshot(redone)['targetName']).toBe('F4102')
+
+    // Git bundle for non-ORCH emits native component JSON without ORCH keys
+    const bundle = buildWorkbenchGitBundle(redone)
+    const metaKey = Object.keys(bundle.files).find((k) => k.endsWith('/metadata.json'))
+    expect(metaKey).toBe('components/data_request/sreq_9001/metadata.json')
+    const metaJson = JSON.parse(bundle.files[metaKey ?? ''] ?? '{}') as Record<string, unknown>
+    expect(metaJson['targetName']).toBe('F4102')
+    expect(metaJson['orchestrationSteps']).toBeUndefined()
+    expect(serializeWorkbenchDocToGitFiles(redone).length).toBe(1)
+
+    // Commit save clears patches and updates clean server snapshot
+    const savedSnap = currentWireSnapshot(redone)
+    const committed = commitWorkbenchSave(redone, {
+      snapshot: savedSnap,
+      fingerprint: computeSourceFingerprint(savedSnap),
+      lifecycle: 'reserved',
+    })
+    expect(committed.cursor).toBe(0)
+    expect(committed.patches).toEqual([])
+    expect(committed.server.snapshot['targetName']).toBe('F4102')
+  })
+
+  it('enforces zero patches on read-only families even when saved drafts or edits are passed', () => {
+    const single: StudioSingleUdoResponse = {
+      omwObjectName: 'SCH_9901',
+      name: 'SCH_Nightly',
+      description: 'Nightly schedule',
+      udoType: 'SCH',
+      productCode: '55',
+      lifecycle: 'shared',
+      metaData: { name: 'SCH_Nightly', cronString: '0 0 * * *' },
+      rawEnvelope: { name: 'SCH_Nightly', cronString: '0 0 * * *' },
+    }
+    const opened = openWorkbenchDoc({ family: 'schedule', single })
+    expect(opened.editable).toBe(false)
+    expect(opened.patches).toEqual([])
+    expect(opened.cursor).toBe(0)
+
+    const attempted = pushWorkbenchPatches(opened, [
+      { op: 'set', path: ['cronString'], value: '0 1 * * *' },
+    ])
+    expect(attempted).toBe(opened)
+    expect(outgoingWireDiffs(attempted)).toEqual([])
+    expect(currentWireSnapshot(attempted)['cronString']).toBe('0 0 * * *')
+  })
+
+  it('supports CanvasSelection union (none | start | end | step) and reconciles selection on undo', async () => {
+    const client = createOfflineStudioClient()
+    const items = await client.listComponentTree('orchestration')
+    const first = items[0]!
+    const single = await client.getSingleUdo(first.udoType, first.omwObjectName)
+    const opened = openWorkbenchDoc({ family: 'orchestration', single })
+    if (opened.family !== 'orchestration') {
+      throw new Error('Expected orchestration workbench doc')
+    }
+    expect(opened.selection.kind).toBe('step')
+
+    const startSel = setWorkbenchSelection(opened, CANVAS_SELECTION_START)
+    expect(startSel.selection).toEqual({ kind: 'start' })
+    expect(selectedStepIdOf(startSel.selection)).toBeUndefined()
+
+    const endSel = setWorkbenchSelection(startSel, CANVAS_SELECTION_END)
+    expect(endSel.selection).toEqual({ kind: 'end' })
+
+    const noneSel = setWorkbenchSelection(endSel, CANVAS_SELECTION_NONE)
+    expect(noneSel.selection).toEqual({ kind: 'none' })
+
+    // Insert a step with synthetic draft ID -> wire strips synthetic ID and selection resolves to real wire-stable ID; undo resets to none
+    const withNewStep = editOrchestrationDoc(
+      opened,
+      (curr) =>
+        insertStepInDoc(curr, {
+          id: 'draft_step_sel_test',
+          name: 'Temp Rule',
+          type: 'Rule',
+          transformations: [],
+          trueActions: [],
+          falseActions: [],
+          extra: {},
+        }),
+      selectCanvasStep('draft_step_sel_test'),
+    )
+    expect(withNewStep.selection.kind).toBe('step')
+    const newStepId = selectedStepIdOf(withNewStep.selection)
+    expect(newStepId).toBeDefined()
+    expect(newStepId).not.toBe('draft_step_sel_test')
+    expect(
+      viewOrchestrationDraft(withNewStep).steps.some(
+        (s) => s.id === newStepId && s.name === 'Temp Rule',
+      ),
+    ).toBe(true)
+
+    const undone = undoWorkbenchDoc(withNewStep)
+    expect(undone.selection).toEqual({ kind: 'none' })
+  })
+
+  it('persists one key per scope with strict boundary validation and surfaces baseline conflicts explicitly', () => {
+    const store = createSpyStore()
+    const scopeA: DraftScope = {
+      serverOrigin: 'https://ais-dv.example.invalid',
+      environment: 'JDV920',
+      user: 'ALICE',
+      componentId: 'data_request',
+      omwObjectName: 'SREQ_9001',
+    }
+    const scopeB: DraftScope = { ...scopeA, omwObjectName: 'SREQ_9002' }
+
+    const keyA = buildScopedDraftStorageKey(scopeA)
+    const keyB = buildScopedDraftStorageKey(scopeB)
+    expect(keyA.startsWith(SCOPED_DRAFT_KEY_PREFIX)).toBe(true)
+    expect(keyA).not.toBe(keyB)
+
+    saveScopedDraft(
+      {
+        scope: scopeA,
+        baseFingerprint: 'fp-a1',
+        patches: [{ op: 'set', path: ['targetName'], value: 'F4102' }],
+        lifecycle: 'reserved',
+      },
+      store,
+    )
+    saveScopedDraft(
+      {
+        scope: scopeB,
+        baseFingerprint: 'fp-b1',
+        patches: [{ op: 'set', path: ['targetName'], value: 'F4101' }],
+        lifecycle: 'personal',
+      },
+      store,
+    )
+
+    // Strictly one independent key per scope
+    expect(store.data.size).toBe(2)
+    expect(store.data.has(keyA)).toBe(true)
+    expect(store.data.has(keyB)).toBe(true)
+
+    // Strict boundary parsing rejects corrupt JSON, wrong version, invalid componentId, and prototype pollution
+    expect(parseStoredPatchDraft('{not-json')).toBeUndefined()
+    expect(parseStoredPatchDraft({ schemaVersion: 2, scope: scopeA, patches: [] })).toBeUndefined()
+    expect(
+      parseStoredPatchDraft({
+        schemaVersion: 3,
+        scope: { ...scopeA, componentId: 'bogus_family' },
+        baseFingerprint: 'fp-1',
+        patches: [],
+        savedAt: '2026-12-15T00:00:00Z',
+      }),
+    ).toBeUndefined()
+    expect(
+      parseStoredPatchDraft({
+        schemaVersion: 3,
+        scope: scopeA,
+        baseFingerprint: 'fp-1',
+        patches: [{ op: 'set', path: ['__proto__', 'polluted'], value: true }],
+        savedAt: '2026-12-15T00:00:00Z',
+      }),
+    ).toBeUndefined()
+    expect(
+      parseStoredPatchDraft({
+        schemaVersion: 3,
+        scope: scopeA,
+        baseFingerprint: 'fp-1',
+        patches: [{ op: 'move', path: ['steps'], fromIndex: -1, toIndex: 0 }],
+        savedAt: '2026-12-15T00:00:00Z',
+      }),
+    ).toBeUndefined()
+
+    // Swapped payload under another scope key is rejected by scope binding check
+    const rawA = store.data.get(keyA)!
+    store.data.set(keyB, rawA)
+    expect(loadScopedDraft(scopeB, store)).toBeUndefined()
+
+    // preserveDraftAcrossLifecycle NEVER silently overwrites baseFingerprint
+    const preserved = preserveDraftAcrossLifecycle(
+      scopeA,
+      { lifecycle: 'pendingApproval', serverSourceFingerprint: 'fp-a2-server-moved' },
+      store,
+    )
+    expect(preserved?.hasBaselineConflict).toBe(true)
+    expect(preserved?.draft.baseFingerprint).toBe('fp-a1')
+    expect(preserved?.draft.lifecycle).toBe('pendingApproval')
+
+    // Opening WorkbenchDoc with a mismatched saved draft surfaces conflict explicitly until user resolves it
+    const single = makeComponentSingle({
+      metaData: {
+        name: 'SREQ_F41021_Qty',
+        omwObjectName: 'SREQ_9001',
+        targetName: 'F41021',
+        serverVersion: 2,
+      },
+    })
+    const openedConflict = openWorkbenchDoc({
+      family: 'data_request',
+      single,
+      savedDraft: preserved?.draft,
+    })
+    expect(hasBaselineConflict(openedConflict)).toBe(true)
+    expect(openedConflict.conflict?.reason).toBe('draft-baseline-mismatch')
+    expect(openedConflict.baseFingerprint).toBe('fp-a1')
+    expect(currentWireSnapshot(openedConflict)['targetName']).toBe('F4102')
+
+    // Explicit rebase adopts server fingerprint and clears conflict while keeping edits
+    const rebased = rebaseWorkbenchConflict(openedConflict)
+    expect(hasBaselineConflict(rebased)).toBe(false)
+    expect(rebased.baseFingerprint).toBe(rebased.server.fingerprint)
+    expect(currentWireSnapshot(rebased)['targetName']).toBe('F4102')
+
+    // Explicit reset clears edits & conflict cleanly
+    const reset = resetWorkbenchDraft(openedConflict)
+    expect(hasBaselineConflict(reset)).toBe(false)
+    expect(reset.patches).toEqual([])
+    expect(currentWireSnapshot(reset)['targetName']).toBe('F41021')
+
+    // Patch replay failure fails safe without throwing
+    const badPatchDraft = saveScopedDraft(
+      {
+        scope: scopeA,
+        baseFingerprint: 'fp-old',
+        patches: [{ op: 'delete', path: ['missingArray'], index: 99 }],
+      },
+      store,
+    )
+    const replayFailed = hydrateScopedPatchDraft(badPatchDraft, {
+      snapshot: { name: 'SREQ_F41021_Qty' },
+      fingerprint: 'fp-new',
+      lifecycle: 'shared',
+    })
+    expect(replayFailed.hasBaselineConflict).toBe(true)
+    expect(replayFailed.replayError).toBeDefined()
+    expect(replayFailed.patches).toEqual([])
+
+    deleteScopedDraft(scopeA, store)
+    expect(loadScopedDraft(scopeA, store)).toBeUndefined()
+  })
+})

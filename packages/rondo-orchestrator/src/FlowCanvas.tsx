@@ -28,12 +28,21 @@ import {
   type OrchestrationStepType,
 } from './graph-ir.ts'
 import type { OrchestrationGraphAnalysis } from './stately-graph.ts'
+import {
+  CANVAS_SELECTION_END,
+  CANVAS_SELECTION_NONE,
+  CANVAS_SELECTION_START,
+  selectCanvasStep,
+  selectedStepIdOf,
+  type CanvasSelection,
+} from './workbench-doc.ts'
 
 export type { FlowStepTiming }
 
 export interface FlowCanvasProps {
   readonly doc: OrchestrationDocument
   readonly analysis: OrchestrationGraphAnalysis
+  readonly selection?: CanvasSelection | undefined
   readonly selectedStepId?: string | undefined
   readonly activeTraceStepIds?: ReadonlySet<string> | undefined
   readonly stepTimings?: ReadonlyMap<string, FlowStepTiming> | undefined
@@ -42,6 +51,7 @@ export interface FlowCanvasProps {
   readonly pausedStepId?: string | undefined
   readonly showEditControls?: boolean | undefined
   readonly showDebugControls?: boolean | undefined
+  readonly onSelect?: ((selection: CanvasSelection) => void) | undefined
   readonly onSelectStep: (stepId: string) => void
   readonly onSelectVariable?: ((variableName: string | undefined) => void) | undefined
   readonly onClearDryRunTrace?: (() => void) | undefined
@@ -112,6 +122,7 @@ function slotKeyFor(target: StepBranchTarget, index: number): string {
 }
 
 interface StepRenderContext {
+  readonly selection: CanvasSelection
   readonly selectedStepId?: string | undefined
   readonly activeTraceStepIds?: ReadonlySet<string> | undefined
   readonly stepTimings?: ReadonlyMap<string, FlowStepTiming> | undefined
@@ -123,6 +134,7 @@ interface StepRenderContext {
   readonly showDebugControls: boolean
   readonly ui: CanvasInteractionState
   readonly onRender: () => void
+  readonly onSelect?: ((selection: CanvasSelection) => void) | undefined
   readonly onSelectStep: (stepId: string) => void
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
   readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
@@ -799,15 +811,24 @@ function renderAnalysisStrip(options: {
   )
 }
 
-function renderCompleteTerminal(doc: OrchestrationDocument): RemixNode {
+function renderCompleteTerminal(doc: OrchestrationDocument, ctx: StepRenderContext): RemixNode {
   const effectiveOutputs = extractEffectiveOrchestrationOutputs(doc)
   const names = effectiveOutputs
     .slice(0, 3)
     .map((o) => o.name)
     .join(', ')
   const extra = effectiveOutputs.length > 3 ? ` +${effectiveOutputs.length - 3}` : ''
+  const selected = ctx.selection.kind === 'end'
   return (
-    <div mix={terminalNode}>
+    <button
+      type="button"
+      aria-current={selected ? 'true' : undefined}
+      mix={[
+        terminalNode,
+        ...(selected ? [terminalNodeSelected] : []),
+        on('click', () => ctx.onSelect?.(CANVAS_SELECTION_END)),
+      ]}
+    >
       <Icon name="check" size={13} color={color.success} />
       <strong>Complete</strong>
       <span mix={metaMuted}>
@@ -819,7 +840,7 @@ function renderCompleteTerminal(doc: OrchestrationDocument): RemixNode {
           {extra}
         </span>
       ) : null}
-    </div>
+    </button>
   )
 }
 
@@ -835,15 +856,24 @@ function renderStageTree(
   hasDryRunTrace: boolean,
   ctx: StepRenderContext,
 ): RemixNode {
+  const startSelected = ctx.selection.kind === 'start'
   return (
     <>
-      <div mix={terminalNode}>
+      <button
+        type="button"
+        aria-current={startSelected ? 'true' : undefined}
+        mix={[
+          terminalNode,
+          ...(startSelected ? [terminalNodeSelected] : []),
+          on('click', () => ctx.onSelect?.(CANVAS_SELECTION_START)),
+        ]}
+      >
         <Icon name="play" size={13} color={color.brand} />
         <strong>Start</strong>
         <span mix={metaMuted}>
           {doc.inputs.length} input{doc.inputs.length === 1 ? '' : 's'}
         </span>
-      </div>
+      </button>
 
       {renderFlowEdge(hasDryRunTrace, { kind: 'root' }, 0, ctx)}
 
@@ -854,9 +884,103 @@ function renderStageTree(
       )}
 
       {renderFlowEdge(hasDryRunTrace, { kind: 'root' }, doc.steps.length, ctx)}
-      {renderCompleteTerminal(doc)}
+      {renderCompleteTerminal(doc, ctx)}
     </>
   )
+}
+
+function createCanvasStepContext(options: {
+  readonly props: FlowCanvasProps
+  readonly selection: CanvasSelection
+  readonly targetDoc: OrchestrationDocument
+  readonly interactive: boolean
+  readonly hasDryRunTrace: boolean
+  readonly ui: CanvasInteractionState
+  readonly onRender: () => void
+}): StepRenderContext {
+  const { props, selection, targetDoc, interactive, hasDryRunTrace, ui, onRender } = options
+  const onBeginStepDrag: StepRenderContext['onBeginStepDrag'] =
+    interactive && props.onCommitReorderedDoc
+      ? (stepId, event, sourceEl) => {
+          const hostEl = ui.stageHostEl
+          if (!hostEl) {
+            return
+          }
+          const candidates = buildStepDragCandidates(props.doc, stepId)
+          if (candidates.length <= 1) {
+            return
+          }
+          startDeclarativeDrag({
+            event,
+            sourceEl,
+            hostEl,
+            dragKey: stepId,
+            originState: props.doc,
+            dragSpec: d.closest(candidates).withFloating(),
+            renderCandidate: (candDoc) => (
+              <div mix={stageContent}>
+                {renderStageTree(
+                  candDoc,
+                  hasDryRunTrace,
+                  createCanvasStepContext({
+                    props,
+                    selection,
+                    targetDoc: candDoc,
+                    interactive: false,
+                    hasDryRunTrace,
+                    ui,
+                    onRender,
+                  }),
+                )}
+              </div>
+            ),
+            onPreview: (nextDoc, activeKey) => {
+              ui.previewDoc = nextDoc
+              ui.activeDragKey = activeKey
+              onRender()
+            },
+            onCommit: (finalDoc) => {
+              ui.previewDoc = undefined
+              ui.activeDragKey = undefined
+              if (finalDoc !== props.doc) {
+                props.onCommitReorderedDoc?.(finalDoc)
+              }
+              onRender()
+            },
+            onCancel: () => {
+              ui.previewDoc = undefined
+              ui.activeDragKey = undefined
+              onRender()
+            },
+          })
+        }
+      : undefined
+  return {
+    selection,
+    selectedStepId: selectedStepIdOf(selection),
+    activeTraceStepIds: props.activeTraceStepIds,
+    stepTimings: props.stepTimings,
+    highlightedVariable: props.highlightedVariable,
+    highlightedConsumersByStep: buildLineageLookup(targetDoc, props.highlightedVariable),
+    breakpoints: props.breakpoints,
+    pausedStepId: props.pausedStepId,
+    showEditControls: props.showEditControls === true,
+    showDebugControls: props.showDebugControls === true,
+    ui,
+    onRender,
+    onSelect: props.onSelect,
+    onSelectStep: (stepId) => {
+      props.onSelect?.(selectCanvasStep(stepId))
+      props.onSelectStep(stepId)
+    },
+    onOpenStepUdo: props.onOpenStepUdo,
+    onToggleBreakpoint: props.onToggleBreakpoint,
+    onMoveStep: props.onMoveStep,
+    onDeleteStep: props.onDeleteStep,
+    onInsertStepAt: interactive ? props.onInsertStepAt : undefined,
+    onAddBranchStep: interactive ? props.onAddBranchStep : undefined,
+    onBeginStepDrag,
+  }
 }
 
 /** Interactive Remix 3 visual orchestration flow canvas powered by `@statelyai/graph`, XState v6, and D2 Declarative Dragging. */
@@ -865,100 +989,34 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
   const onRender = () => requestRender(handle)
 
   return () => {
+    const props = handle.props
     const {
       doc: propDoc,
       analysis,
-      selectedStepId,
+      selection: propSelection,
+      selectedStepId: propSelectedStepId,
       activeTraceStepIds,
-      stepTimings,
       highlightedVariable,
-      breakpoints,
-      pausedStepId,
-      showEditControls = false,
-      showDebugControls = false,
-      onSelectStep,
       onSelectVariable,
       onClearDryRunTrace,
-      onOpenStepUdo,
-      onToggleBreakpoint,
-      onMoveStep,
-      onDeleteStep,
-      onInsertStepAt,
-      onCommitReorderedDoc,
-      onAddBranchStep,
-    } = handle.props
+    } = props
+    const selection: CanvasSelection =
+      propSelection ??
+      (propSelectedStepId !== undefined
+        ? selectCanvasStep(propSelectedStepId)
+        : CANVAS_SELECTION_NONE)
     const doc = ui.previewDoc ?? propDoc
     const hasDryRunTrace = (activeTraceStepIds?.size ?? 0) > 0
-
-    const buildContext = (
-      targetDoc: OrchestrationDocument,
-      interactive: boolean,
-    ): StepRenderContext => ({
-      selectedStepId,
-      activeTraceStepIds,
-      stepTimings,
-      highlightedVariable,
-      highlightedConsumersByStep: buildLineageLookup(targetDoc, highlightedVariable),
-      breakpoints,
-      pausedStepId,
-      showEditControls,
-      showDebugControls,
+    const ctx = createCanvasStepContext({
+      props,
+      selection,
+      targetDoc: doc,
+      interactive: true,
+      hasDryRunTrace,
       ui,
       onRender,
-      onSelectStep,
-      onOpenStepUdo,
-      onToggleBreakpoint,
-      onMoveStep,
-      onDeleteStep,
-      onInsertStepAt: interactive ? onInsertStepAt : undefined,
-      onAddBranchStep: interactive ? onAddBranchStep : undefined,
-      onBeginStepDrag:
-        interactive && onCommitReorderedDoc
-          ? (stepId, event, sourceEl) => {
-              const hostEl = ui.stageHostEl
-              if (!hostEl) {
-                return
-              }
-              const candidates = buildStepDragCandidates(propDoc, stepId)
-              if (candidates.length <= 1) {
-                return
-              }
-              startDeclarativeDrag({
-                event,
-                sourceEl,
-                hostEl,
-                dragKey: stepId,
-                originState: propDoc,
-                dragSpec: d.closest(candidates).withFloating(),
-                renderCandidate: (candDoc) => (
-                  <div mix={stageContent}>
-                    {renderStageTree(candDoc, hasDryRunTrace, buildContext(candDoc, false))}
-                  </div>
-                ),
-                onPreview: (nextDoc, activeKey) => {
-                  ui.previewDoc = nextDoc
-                  ui.activeDragKey = activeKey
-                  onRender()
-                },
-                onCommit: (finalDoc) => {
-                  ui.previewDoc = undefined
-                  ui.activeDragKey = undefined
-                  if (finalDoc !== propDoc) {
-                    onCommitReorderedDoc(finalDoc)
-                  }
-                  onRender()
-                },
-                onCancel: () => {
-                  ui.previewDoc = undefined
-                  ui.activeDragKey = undefined
-                  onRender()
-                },
-              })
-            }
-          : undefined,
     })
 
-    const ctx = buildContext(doc, true)
     const stageZoomStyle = zoomStyleFor(ui.zoom)
     return (
       <div mix={canvasRoot}>
@@ -1110,6 +1168,7 @@ const canvasStage = css({
   overflowX: 'auto',
 })
 const terminalNode = css({
+  appearance: 'none',
   display: 'inline-flex',
   flexWrap: 'wrap',
   alignItems: 'center',
@@ -1121,6 +1180,14 @@ const terminalNode = css({
   boxShadow: elevation.xs,
   fontSize: typeScale.xs,
   color: color.text,
+  fontFamily: 'inherit',
+  cursor: 'pointer',
+  '&:hover': { borderColor: color.brand },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
+})
+const terminalNodeSelected = css({
+  borderColor: color.brand,
+  boxShadow: `0 0 0 2px ${color.brandTint}`,
 })
 const outputSummary = css({
   fontFamily: font.mono,

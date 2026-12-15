@@ -1,7 +1,7 @@
 import {
+  applyWirePatches,
   diffOrchestrationDocuments,
   lintOrchestrationDocument,
-  parseOrchestrationMetadata,
   serializeOrchestrationMetadata,
   walkOrchestrationSteps,
   type OrchestrationDocument,
@@ -9,9 +9,16 @@ import {
   type OrchestrationOutputSpec,
   type OrchestrationStepNode,
   type StepTransformation,
+  type WirePatch,
+  type WirePathSegment,
 } from './graph-ir.ts'
 import { analyzeOrchestrationGraph } from './stately-graph.ts'
-import type { StudioComponentId, UdoDependencyRef, UdoLifecycleState } from './udo-catalog.ts'
+import {
+  STUDIO_COMPONENTS,
+  type StudioComponentId,
+  type UdoDependencyRef,
+  type UdoLifecycleState,
+} from './udo-catalog.ts'
 
 // Immutable graph authoring mutations, bounded Undo/Redo history, local draft persistence, and
 // Git-friendly export bundle builder for Orchestrator Studio Phase O-2.
@@ -427,96 +434,17 @@ export function collectMappableSources(doc: OrchestrationDocument): readonly str
   return sources
 }
 
-export interface StoredLocalDraft {
-  readonly omwObjectName: string
-  readonly name: string
-  readonly sourceFingerprint: string
-  readonly savedAt: string
-  readonly serializedMetaData: Record<string, unknown>
-}
-
 export interface KeyValueStore {
   getItem(key: string): string | null
   setItem(key: string, value: string): void
   removeItem(key: string): void
 }
 
-const LOCAL_DRAFTS_STORAGE_KEY = 'e1.orchestrator.localDrafts.v1'
-
 function defaultStore(): KeyValueStore | undefined {
   try {
     return typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : undefined
   } catch {
     return undefined
-  }
-}
-
-export function loadLocalOrchestrationDrafts(
-  store: KeyValueStore | undefined = defaultStore(),
-): Readonly<Record<string, StoredLocalDraft>> {
-  if (!store) {
-    return {}
-  }
-  try {
-    const raw = store.getItem(LOCAL_DRAFTS_STORAGE_KEY)
-    if (!raw) {
-      return {}
-    }
-    const parsed: unknown = JSON.parse(raw)
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {}
-    }
-    return parsed as Record<string, StoredLocalDraft>
-  } catch {
-    return {}
-  }
-}
-
-export function saveLocalOrchestrationDraft(
-  doc: OrchestrationDocument,
-  store: KeyValueStore | undefined = defaultStore(),
-): StoredLocalDraft {
-  const record: StoredLocalDraft = {
-    omwObjectName: doc.omwObjectName,
-    name: doc.name,
-    sourceFingerprint: doc.sourceFingerprint,
-    savedAt: new Date().toISOString(),
-    serializedMetaData: serializeOrchestrationMetadata(doc),
-  }
-  if (store) {
-    const current = { ...loadLocalOrchestrationDrafts(store), [doc.omwObjectName]: record }
-    store.setItem(LOCAL_DRAFTS_STORAGE_KEY, JSON.stringify(current))
-  }
-  return record
-}
-
-export function deleteLocalOrchestrationDraft(
-  omwObjectName: string,
-  store: KeyValueStore | undefined = defaultStore(),
-): void {
-  if (!store) {
-    return
-  }
-  const current = { ...loadLocalOrchestrationDrafts(store) }
-  delete current[omwObjectName]
-  store.setItem(LOCAL_DRAFTS_STORAGE_KEY, JSON.stringify(current))
-}
-
-export function hydrateStoredDraft(
-  stored: StoredLocalDraft,
-  baseline: OrchestrationDocument,
-): OrchestrationDocument {
-  const parsed = parseOrchestrationMetadata(stored.serializedMetaData, {
-    omwObjectName: baseline.omwObjectName,
-    name: stored.name,
-    productCode: baseline.productCode,
-    category: baseline.category,
-    lifecycle: baseline.lifecycle,
-  })
-  return {
-    ...parsed,
-    sourceFingerprint: stored.sourceFingerprint,
-    rawSnapshot: baseline.rawSnapshot,
   }
 }
 
@@ -528,67 +456,74 @@ export interface DraftScope {
   readonly omwObjectName: string
 }
 
-export interface StoredScopedOrchestrationDraft {
-  readonly schemaVersion: 2
-  readonly kind: 'orchestration'
+/**
+ * Per-scope patch draft persisted one key per scope (`e1.orchestrator.draft.v3::<scopeKey>`),
+ * ready to target `CasKv` once R6.4d-3 lands.
+ */
+export interface StoredPatchDraft {
+  readonly schemaVersion: 3
   readonly scope: DraftScope
-  readonly omwObjectName: string
-  readonly name: string
-  readonly sourceFingerprint: string
-  readonly lifecycle?: UdoLifecycleState | undefined
+  readonly baseFingerprint: string
+  readonly patches: readonly WirePatch[]
   readonly savedAt: string
-  readonly lastLifecycleSyncAt?: string | undefined
-  readonly serializedMetaData: Record<string, unknown>
-}
-
-export interface StoredScopedComponentDraft {
-  readonly schemaVersion: 2
-  readonly kind: 'component'
-  readonly scope: DraftScope
-  readonly omwObjectName: string
-  readonly name: string
-  readonly componentId: StudioComponentId
-  readonly sourceFingerprint: string
   readonly lifecycle?: UdoLifecycleState | undefined
-  readonly savedAt: string
   readonly lastLifecycleSyncAt?: string | undefined
-  readonly rawSnapshot: Record<string, unknown>
-  readonly editedMetaData: Record<string, unknown>
 }
 
-export type StoredScopedDraft = StoredScopedOrchestrationDraft | StoredScopedComponentDraft
-
-export interface SaveScopedComponentDraftOptions {
+export interface SaveScopedPatchDraftOptions {
   readonly scope: DraftScope
-  readonly name: string
-  readonly rawSnapshot: Readonly<Record<string, unknown>>
-  readonly editedMetaData: Readonly<Record<string, unknown>>
-  readonly sourceFingerprint: string
+  readonly baseFingerprint: string
+  readonly patches: readonly WirePatch[]
   readonly lifecycle?: UdoLifecycleState | undefined
+  readonly savedAt?: string | undefined
 }
 
-export interface HydratedComponentDraft {
-  readonly componentId: StudioComponentId
-  readonly omwObjectName: string
-  readonly name: string
-  readonly rawSnapshot: Record<string, unknown>
-  readonly editedMetaData: Record<string, unknown>
-  readonly sourceFingerprint: string
+export interface HydratedPatchDraft {
+  readonly scope: DraftScope
+  readonly baseFingerprint: string
+  readonly serverFingerprint: string
+  readonly patches: readonly WirePatch[]
+  readonly snapshot: Record<string, unknown>
   readonly lifecycle: UdoLifecycleState
   readonly hasBaselineConflict: boolean
+  readonly replayError?: string | undefined
+  readonly savedAt: string
 }
 
 export interface LifecycleMetadataUpdate {
   readonly lifecycle?: UdoLifecycleState | undefined
-  readonly name?: string | undefined
   readonly serverSourceFingerprint?: string | undefined
-  readonly serverMetaData?: Readonly<Record<string, unknown>> | undefined
+  readonly syncedAt?: string | undefined
 }
 
-const SCOPED_DRAFTS_STORAGE_KEY = 'e1.orchestrator.scopedDrafts.v2'
+export interface PreservedLifecycleDraftResult {
+  readonly draft: StoredPatchDraft
+  readonly hasBaselineConflict: boolean
+}
 
-function cloneJsonRecord(record: Readonly<Record<string, unknown>>): Record<string, unknown> {
-  return JSON.parse(JSON.stringify(record)) as Record<string, unknown>
+export const SCOPED_DRAFT_KEY_PREFIX = 'e1.orchestrator.draft.v3::'
+
+const VALID_COMPONENT_IDS: ReadonlySet<string> = new Set(STUDIO_COMPONENTS.map((c) => c.id))
+const VALID_LIFECYCLES: ReadonlySet<string> = new Set<UdoLifecycleState>([
+  'shared',
+  'personal',
+  'reserved',
+  'pendingApproval',
+  'draft',
+  'unknown',
+])
+const FORBIDDEN_PATH_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function cloneJsonValue<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
 }
 
 function normalizeScopeOrigin(origin: string): string {
@@ -596,7 +531,7 @@ function normalizeScopeOrigin(origin: string): string {
 }
 
 /**
- * Builds a deterministic storage key scoped by `(serverOrigin, environment, user, componentId, omwObjectName)`
+ * Builds a deterministic scope identifier across `(serverOrigin, environment, user, componentId, omwObjectName)`
  * so drafts never bleed across EnterpriseOne servers, environments, users, or UDO families.
  */
 export function buildDraftScopeKey(scope: DraftScope): string {
@@ -608,127 +543,253 @@ export function buildDraftScopeKey(scope: DraftScope): string {
   return `${origin}::${env}::${user}::${family}::${omw}`
 }
 
-export function loadAllScopedDrafts(
-  store: KeyValueStore | undefined = defaultStore(),
-): Readonly<Record<string, StoredScopedDraft>> {
-  if (!store) {
-    return {}
+/** Builds the dedicated per-scope KV storage key (`one key per scope`). */
+export function buildScopedDraftStorageKey(scope: DraftScope): string {
+  return `${SCOPED_DRAFT_KEY_PREFIX}${buildDraftScopeKey(scope)}`
+}
+
+function parseWirePathSegment(raw: unknown): WirePathSegment | undefined {
+  if (typeof raw === 'string') {
+    return FORBIDDEN_PATH_KEYS.has(raw) ? undefined : raw
   }
-  try {
-    const raw = store.getItem(SCOPED_DRAFTS_STORAGE_KEY)
-    if (!raw) {
-      return {}
+  if (isNonNegativeInt(raw)) {
+    return raw
+  }
+  if (!isPlainRecord(raw)) {
+    return undefined
+  }
+  const keys = Object.keys(raw)
+  if (keys.length !== 1 || keys[0] !== 'jsonKey') {
+    return undefined
+  }
+  const jsonKey = raw['jsonKey']
+  if (typeof jsonKey !== 'string' || jsonKey === '' || FORBIDDEN_PATH_KEYS.has(jsonKey)) {
+    return undefined
+  }
+  return { jsonKey }
+}
+
+function parseWirePath(raw: unknown): readonly WirePathSegment[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined
+  }
+  const out: WirePathSegment[] = []
+  for (const item of raw) {
+    const seg = parseWirePathSegment(item)
+    if (seg === undefined) {
+      return undefined
     }
-    const parsed: unknown = JSON.parse(raw)
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {}
-    }
-    return parsed as Record<string, StoredScopedDraft>
-  } catch {
-    return {}
+    out.push(seg)
+  }
+  return out
+}
+
+function parseSetPatch(
+  raw: Record<string, unknown>,
+  path: readonly WirePathSegment[],
+): WirePatch | undefined {
+  if (!Object.hasOwn(raw, 'value')) {
+    return undefined
+  }
+  if (path.length === 0 && !isPlainRecord(raw['value'])) {
+    return undefined
+  }
+  return { op: 'set', path, value: cloneJsonValue(raw['value']) }
+}
+
+function parseArrayOpPatch(
+  op: unknown,
+  raw: Record<string, unknown>,
+  path: readonly WirePathSegment[],
+): WirePatch | undefined {
+  if (path.length === 0) {
+    return undefined
+  }
+  if (op === 'insert' && isNonNegativeInt(raw['index']) && Object.hasOwn(raw, 'value')) {
+    return { op: 'insert', path, index: raw['index'], value: cloneJsonValue(raw['value']) }
+  }
+  if (op === 'move' && isNonNegativeInt(raw['fromIndex']) && isNonNegativeInt(raw['toIndex'])) {
+    return { op: 'move', path, fromIndex: raw['fromIndex'], toIndex: raw['toIndex'] }
+  }
+  if (op === 'delete' && isNonNegativeInt(raw['index'])) {
+    return { op: 'delete', path, index: raw['index'] }
+  }
+  return undefined
+}
+
+function parseWirePatch(raw: unknown): WirePatch | undefined {
+  if (!isPlainRecord(raw)) {
+    return undefined
+  }
+  const path = parseWirePath(raw['path'])
+  if (path === undefined) {
+    return undefined
+  }
+  const op = raw['op']
+  if (op === 'set') {
+    return parseSetPatch(raw, path)
+  }
+  if (op === 'clear') {
+    return path.length > 0 ? { op: 'clear', path } : undefined
+  }
+  return parseArrayOpPatch(op, raw, path)
+}
+
+function parseDraftScope(raw: unknown): DraftScope | undefined {
+  if (!isPlainRecord(raw)) {
+    return undefined
+  }
+  const serverOrigin = raw['serverOrigin']
+  const environment = raw['environment']
+  const user = raw['user']
+  const componentId = raw['componentId']
+  const omwObjectName = raw['omwObjectName']
+  if (
+    typeof serverOrigin !== 'string' ||
+    typeof environment !== 'string' ||
+    typeof user !== 'string' ||
+    typeof componentId !== 'string' ||
+    !VALID_COMPONENT_IDS.has(componentId) ||
+    typeof omwObjectName !== 'string' ||
+    omwObjectName.trim() === ''
+  ) {
+    return undefined
+  }
+  return {
+    serverOrigin,
+    environment,
+    user,
+    componentId: componentId as StudioComponentId,
+    omwObjectName,
   }
 }
 
-export function loadScopedDraft(
-  scope: DraftScope,
-  store: KeyValueStore | undefined = defaultStore(),
-): StoredScopedDraft | undefined {
-  const key = buildDraftScopeKey(scope)
-  return loadAllScopedDrafts(store)[key]
+function parseOptionalLifecycle(raw: unknown): UdoLifecycleState | undefined | 'invalid' {
+  if (raw === undefined) {
+    return undefined
+  }
+  return typeof raw === 'string' && VALID_LIFECYCLES.has(raw)
+    ? (raw as UdoLifecycleState)
+    : 'invalid'
 }
 
-export function saveScopedOrchestrationDraft(
-  scope: DraftScope,
-  doc: OrchestrationDocument,
-  store: KeyValueStore | undefined = defaultStore(),
-): StoredScopedOrchestrationDraft {
-  const normalizedScope: DraftScope = {
-    ...scope,
-    componentId: 'orchestration',
-    omwObjectName: scope.omwObjectName || doc.omwObjectName,
+function decodeJsonCandidate(raw: unknown): Record<string, unknown> | undefined {
+  let decoded = raw
+  if (typeof raw === 'string') {
+    try {
+      decoded = JSON.parse(raw)
+    } catch {
+      return undefined
+    }
   }
-  const record: StoredScopedOrchestrationDraft = {
-    schemaVersion: 2,
-    kind: 'orchestration',
-    scope: normalizedScope,
-    omwObjectName: doc.omwObjectName,
-    name: doc.name,
-    sourceFingerprint: doc.sourceFingerprint,
-    lifecycle: doc.lifecycle,
-    savedAt: new Date().toISOString(),
-    serializedMetaData: serializeOrchestrationMetadata(doc),
+  return isPlainRecord(decoded) ? decoded : undefined
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+function parseWirePatchArray(raw: unknown): readonly WirePatch[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined
   }
-  if (store) {
-    const key = buildDraftScopeKey(normalizedScope)
-    const current = { ...loadAllScopedDrafts(store), [key]: record }
-    store.setItem(SCOPED_DRAFTS_STORAGE_KEY, JSON.stringify(current))
+  const patches: WirePatch[] = []
+  for (const entry of raw) {
+    const parsedPatch = parseWirePatch(entry)
+    if (!parsedPatch) {
+      return undefined
+    }
+    patches.push(parsedPatch)
   }
-  return record
+  return patches
 }
 
 /**
- * Persists a non-orchestration Studio component draft (Form Request, Data Request, Rule, etc.)
- * directly with its native `rawSnapshot` and `editedMetaData` without projecting through ORCH.
+ * Strict boundary parser for persisted per-scope patch drafts (`schemaVersion: 3`).
+ * Rejects malformed JSON, invalid scopes, invalid lifecycles, and malformed or prototype-polluting patches.
  */
-export function saveScopedComponentDraft(
-  options: SaveScopedComponentDraftOptions,
+export function parseStoredPatchDraft(raw: unknown): StoredPatchDraft | undefined {
+  const decoded = decodeJsonCandidate(raw)
+  if (!decoded || decoded['schemaVersion'] !== 3) {
+    return undefined
+  }
+  const scope = parseDraftScope(decoded['scope'])
+  const baseFingerprint = decoded['baseFingerprint']
+  const savedAt = decoded['savedAt']
+  const lifecycle = parseOptionalLifecycle(decoded['lifecycle'])
+  const lastLifecycleSyncAt = decoded['lastLifecycleSyncAt']
+  const patches = parseWirePatchArray(decoded['patches'])
+  if (
+    !scope ||
+    !patches ||
+    !isNonEmptyString(baseFingerprint) ||
+    !isNonEmptyString(savedAt) ||
+    lifecycle === 'invalid' ||
+    (lastLifecycleSyncAt !== undefined && !isNonEmptyString(lastLifecycleSyncAt))
+  ) {
+    return undefined
+  }
+  return {
+    schemaVersion: 3,
+    scope,
+    baseFingerprint,
+    patches,
+    savedAt,
+    ...(lifecycle !== undefined ? { lifecycle } : {}),
+    ...(lastLifecycleSyncAt !== undefined ? { lastLifecycleSyncAt } : {}),
+  }
+}
+
+/** Loads and boundary-validates the persisted patch draft for one exact scope key. */
+export function loadScopedDraft(
+  scope: DraftScope,
   store: KeyValueStore | undefined = defaultStore(),
-): StoredScopedComponentDraft {
-  const record: StoredScopedComponentDraft = {
-    schemaVersion: 2,
-    kind: 'component',
-    scope: options.scope,
-    omwObjectName: options.scope.omwObjectName,
-    name: options.name,
-    componentId: options.scope.componentId,
-    sourceFingerprint: options.sourceFingerprint,
-    lifecycle: options.lifecycle,
-    savedAt: new Date().toISOString(),
-    rawSnapshot: cloneJsonRecord(options.rawSnapshot),
-    editedMetaData: cloneJsonRecord(options.editedMetaData),
+): StoredPatchDraft | undefined {
+  if (!store) {
+    return undefined
+  }
+  try {
+    const raw = store.getItem(buildScopedDraftStorageKey(scope))
+    if (!raw) {
+      return undefined
+    }
+    const parsed = parseStoredPatchDraft(raw)
+    if (!parsed || buildDraftScopeKey(parsed.scope) !== buildDraftScopeKey(scope)) {
+      return undefined
+    }
+    return parsed
+  } catch {
+    return undefined
+  }
+}
+
+/** Persists `{ scope, baseFingerprint, patches }` under its own dedicated per-scope storage key. */
+export function saveScopedDraft(
+  options: SaveScopedPatchDraftOptions,
+  store: KeyValueStore | undefined = defaultStore(),
+): StoredPatchDraft {
+  const patches = options.patches.map((patch) => {
+    const validated = parseWirePatch(patch)
+    if (!validated) {
+      throw new TypeError('Invalid WirePatch supplied to saveScopedDraft')
+    }
+    return validated
+  })
+  const record: StoredPatchDraft = {
+    schemaVersion: 3,
+    scope: { ...options.scope },
+    baseFingerprint: options.baseFingerprint,
+    patches,
+    savedAt: options.savedAt ?? new Date().toISOString(),
+    ...(options.lifecycle !== undefined ? { lifecycle: options.lifecycle } : {}),
   }
   if (store) {
-    const key = buildDraftScopeKey(options.scope)
-    const current = { ...loadAllScopedDrafts(store), [key]: record }
-    store.setItem(SCOPED_DRAFTS_STORAGE_KEY, JSON.stringify(current))
+    store.setItem(buildScopedDraftStorageKey(options.scope), JSON.stringify(record))
   }
   return record
 }
 
-export function hydrateScopedOrchestrationDraft(
-  stored: StoredScopedOrchestrationDraft,
-  baseline: OrchestrationDocument,
-): OrchestrationDocument & { readonly hasBaselineConflict: boolean } {
-  const hydrated = hydrateStoredDraft(stored, {
-    ...baseline,
-    lifecycle: stored.lifecycle ?? baseline.lifecycle,
-  })
-  return {
-    ...hydrated,
-    hasBaselineConflict: stored.sourceFingerprint !== baseline.sourceFingerprint,
-  }
-}
-
-export function hydrateScopedComponentDraft(
-  stored: StoredScopedComponentDraft,
-  serverBaseline: {
-    readonly sourceFingerprint: string
-    readonly lifecycle: UdoLifecycleState
-    readonly rawSnapshot?: Readonly<Record<string, unknown>> | undefined
-  },
-): HydratedComponentDraft {
-  return {
-    componentId: stored.componentId,
-    omwObjectName: stored.omwObjectName,
-    name: stored.name,
-    rawSnapshot: cloneJsonRecord(serverBaseline.rawSnapshot ?? stored.rawSnapshot),
-    editedMetaData: cloneJsonRecord(stored.editedMetaData),
-    sourceFingerprint: stored.sourceFingerprint,
-    lifecycle: stored.lifecycle ?? serverBaseline.lifecycle,
-    hasBaselineConflict: stored.sourceFingerprint !== serverBaseline.sourceFingerprint,
-  }
-}
-
+/** Deletes the dedicated per-scope patch draft key without reading or rewriting any other scope. */
 export function deleteScopedDraft(
   scope: DraftScope,
   store: KeyValueStore | undefined = defaultStore(),
@@ -736,53 +797,74 @@ export function deleteScopedDraft(
   if (!store) {
     return
   }
-  const key = buildDraftScopeKey(scope)
-  const current = { ...loadAllScopedDrafts(store) }
-  delete current[key]
-  store.setItem(SCOPED_DRAFTS_STORAGE_KEY, JSON.stringify(current))
+  store.removeItem(buildScopedDraftStorageKey(scope))
 }
 
 /**
- * Updates server lifecycle metadata (e.g. after Reserve, Unreserve, or Publish) on a scoped draft
- * WITHOUT erasing or overwriting the user's unsaved orchestration or component edits.
+ * Replays a persisted per-scope patch draft onto the latest server snapshot while preserving
+ * `stored.baseFingerprint` and surfacing `hasBaselineConflict` explicitly when the server moved.
+ */
+export function hydrateScopedPatchDraft(
+  stored: StoredPatchDraft,
+  serverBaseline: {
+    readonly snapshot: Readonly<Record<string, unknown>>
+    readonly fingerprint: string
+    readonly lifecycle: UdoLifecycleState
+  },
+): HydratedPatchDraft {
+  const hasBaselineConflict = stored.baseFingerprint !== serverBaseline.fingerprint
+  try {
+    const snapshot = applyWirePatches(serverBaseline.snapshot, stored.patches)
+    return {
+      scope: stored.scope,
+      baseFingerprint: stored.baseFingerprint,
+      serverFingerprint: serverBaseline.fingerprint,
+      patches: stored.patches,
+      snapshot,
+      lifecycle: serverBaseline.lifecycle,
+      hasBaselineConflict,
+      savedAt: stored.savedAt,
+    }
+  } catch (caught: unknown) {
+    return {
+      scope: stored.scope,
+      baseFingerprint: stored.baseFingerprint,
+      serverFingerprint: serverBaseline.fingerprint,
+      patches: [],
+      snapshot: cloneJsonValue(serverBaseline.snapshot) as Record<string, unknown>,
+      lifecycle: serverBaseline.lifecycle,
+      hasBaselineConflict: true,
+      replayError: caught instanceof Error ? caught.message : String(caught),
+      savedAt: stored.savedAt,
+    }
+  }
+}
+
+/**
+ * Updates lifecycle metadata (e.g. after Reserve, Unreserve, or Publish) on a scoped patch draft
+ * WITHOUT erasing unsaved patches and WITHOUT silently advancing `baseFingerprint`.
  */
 export function preserveDraftAcrossLifecycle(
   scope: DraftScope,
-  updatedLifecycleMetadata: LifecycleMetadataUpdate,
+  update: LifecycleMetadataUpdate,
   store: KeyValueStore | undefined = defaultStore(),
-): StoredScopedDraft | undefined {
+): PreservedLifecycleDraftResult | undefined {
   const existing = loadScopedDraft(scope, store)
   if (!existing) {
     return undefined
   }
-  const syncTimestamp = new Date().toISOString()
-  const updated: StoredScopedDraft =
-    existing.kind === 'orchestration'
-      ? {
-          ...existing,
-          name: updatedLifecycleMetadata.name ?? existing.name,
-          lifecycle: updatedLifecycleMetadata.lifecycle ?? existing.lifecycle,
-          sourceFingerprint:
-            updatedLifecycleMetadata.serverSourceFingerprint ?? existing.sourceFingerprint,
-          lastLifecycleSyncAt: syncTimestamp,
-        }
-      : {
-          ...existing,
-          name: updatedLifecycleMetadata.name ?? existing.name,
-          lifecycle: updatedLifecycleMetadata.lifecycle ?? existing.lifecycle,
-          sourceFingerprint:
-            updatedLifecycleMetadata.serverSourceFingerprint ?? existing.sourceFingerprint,
-          rawSnapshot: updatedLifecycleMetadata.serverMetaData
-            ? cloneJsonRecord(updatedLifecycleMetadata.serverMetaData)
-            : existing.rawSnapshot,
-          lastLifecycleSyncAt: syncTimestamp,
-        }
-  if (store) {
-    const key = buildDraftScopeKey(scope)
-    const current = { ...loadAllScopedDrafts(store), [key]: updated }
-    store.setItem(SCOPED_DRAFTS_STORAGE_KEY, JSON.stringify(current))
+  const hasBaselineConflict =
+    update.serverSourceFingerprint !== undefined &&
+    update.serverSourceFingerprint !== existing.baseFingerprint
+  const updated: StoredPatchDraft = {
+    ...existing,
+    lifecycle: update.lifecycle ?? existing.lifecycle,
+    lastLifecycleSyncAt: update.syncedAt ?? new Date().toISOString(),
   }
-  return updated
+  if (store) {
+    store.setItem(buildScopedDraftStorageKey(scope), JSON.stringify(updated))
+  }
+  return { draft: updated, hasBaselineConflict }
 }
 
 export interface OrchestratorGitBundle {

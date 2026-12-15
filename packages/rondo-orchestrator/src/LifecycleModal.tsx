@@ -24,7 +24,7 @@ import {
   type EnvComparisonReport,
   type EnvUdoDiffStatus,
 } from './env-compare.ts'
-import { parseOrchestrationMetadata, type OrchestrationDocument } from './graph-ir.ts'
+import { diffWireTrees, parseOrchestrationMetadata } from './graph-ir.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
 import {
   buildOmwPromotionChecklist,
@@ -41,28 +41,32 @@ import {
   type StudioWriteClient,
   type StudioWriteResult,
 } from './studio-write-client.ts'
+import { formatLifecycleLabel, type UdoDependencyRef } from './udo-catalog.ts'
 import {
-  formatLifecycleLabel,
-  type StudioComponentId,
-  type StudioUdoType,
-  type UdoDependencyRef,
-} from './udo-catalog.ts'
+  currentWireSnapshot,
+  toBaselineLifecycleEnvelope,
+  toLifecycleEnvelope,
+  workbenchDocumentIdentity,
+  type WorkbenchAsyncTicket,
+  type WorkbenchDoc,
+} from './workbench-doc.ts'
 
 export type LifecycleWriteAction = 'reserve' | 'unreserve' | 'save' | 'saveAs' | 'publish'
 
 export interface LifecycleModalProps {
-  readonly udoType: StudioUdoType
-  readonly udoSubtype?: string | undefined
-  readonly componentId?: StudioComponentId | undefined
-  readonly outgoingMetaData?: Readonly<Record<string, unknown>> | undefined
-  readonly isReadOnlyFamily?: boolean | undefined
-  readonly draft: OrchestrationDocument
-  readonly original: OrchestrationDocument
+  readonly doc: WorkbenchDoc
   readonly dependencies: readonly UdoDependencyRef[]
   readonly usages: readonly StackOrchestrationUsage[]
   readonly readClient: StudioReadClient
   readonly writeClient: StudioWriteClient
-  readonly onAppliedWrite: (result: StudioWriteResult, action: LifecycleWriteAction) => void
+  readonly captureTicket: () => WorkbenchAsyncTicket
+  readonly isDocumentTicketCurrent: (ticket: WorkbenchAsyncTicket) => boolean
+  readonly onAppliedWrite: (
+    result: StudioWriteResult,
+    action: LifecycleWriteAction,
+    ticket: WorkbenchAsyncTicket,
+    submittedSnapshot: Readonly<Record<string, unknown>>,
+  ) => void
   readonly onClose: () => void
 }
 
@@ -90,27 +94,23 @@ interface ModalState {
   reconciliation?: AmbiguousWriteReconciliation | undefined
 }
 
-function resolveNonOrchMetaData(
-  props: LifecycleModalProps,
-): Readonly<Record<string, unknown>> | undefined {
-  if (props.componentId !== undefined && props.componentId !== 'orchestration') {
-    return props.outgoingMetaData
-  }
-  return undefined
+function resolveNonOrchMetaData(doc: WorkbenchDoc): Readonly<Record<string, unknown>> | undefined {
+  return doc.family === 'orchestration' ? undefined : currentWireSnapshot(doc)
 }
 
 function buildNoteContext(
   st: ModalState,
-  props: LifecycleModalProps,
+  doc: WorkbenchDoc,
   noteSequence?: number,
 ): StudioNoteContext {
   const project = st.omwProject.trim() || undefined
+  const id = workbenchDocumentIdentity(doc)
   return {
     ...(noteSequence !== undefined ? { noteSequence } : {}),
     ...(project !== undefined ? { tokenProjectName: project } : {}),
-    productCode: props.draft.productCode,
-    description: props.draft.description,
-    name: props.draft.name,
+    productCode: id.productCode,
+    description: id.description,
+    name: id.name,
   }
 }
 
@@ -186,8 +186,11 @@ function renderPublishAndSaveAsCards(options: {
   readonly onRender: () => void
 }): RemixNode {
   const { st, props, canWrite, runAction, onRender } = options
+  const { doc } = props
+  const id = workbenchDocumentIdentity(doc)
+  const envelope = toLifecycleEnvelope(doc)
   const project = st.omwProject.trim() || undefined
-  const outgoingMetaData = resolveNonOrchMetaData(props)
+  const outgoingMetaData = resolveNonOrchMetaData(doc)
   return (
     <>
       <div mix={cardBox}>
@@ -195,7 +198,7 @@ function renderPublishAndSaveAsCards(options: {
         <Field
           id="lc-approver-note"
           label="Note to OMW Approver"
-          hint={`Summarize graph, lint, and Stack impact review for ${props.draft.name}.`}
+          hint={`Summarize graph, lint, and Stack impact review for ${id.name}.`}
         >
           <div mix={inlineActionRow}>
             <div mix={growField}>
@@ -215,12 +218,7 @@ function renderPublishAndSaveAsCards(options: {
               disabled={!canWrite || st.busy || st.approverNote.trim() === ''}
               onPress={() =>
                 runAction('publish', () =>
-                  props.writeClient.requestPublish(
-                    props.udoType,
-                    props.draft,
-                    st.approverNote,
-                    project,
-                  ),
+                  props.writeClient.requestPublish(id.udoType, envelope, st.approverNote, project),
                 )
               }
             >
@@ -251,16 +249,16 @@ function renderPublishAndSaveAsCards(options: {
               onPress={() =>
                 runAction('saveAs', () =>
                   props.writeClient.saveAsUdo({
-                    sourceOmwObjectName: props.draft.omwObjectName,
+                    sourceOmwObjectName: id.omwObjectName,
                     newName: st.saveAsName.trim(),
-                    description: props.draft.description,
-                    productCode: props.draft.productCode,
-                    category: props.draft.category,
-                    udoType: props.udoType,
-                    subType: props.udoSubtype,
+                    description: id.description,
+                    productCode: id.productCode,
+                    category: id.category,
+                    udoType: id.udoType,
+                    subType: id.udoSubtype,
                     ...(project !== undefined ? { tokenProjectName: project } : {}),
                     ...(outgoingMetaData !== undefined ? { metaData: outgoingMetaData } : {}),
-                    doc: props.draft,
+                    doc: envelope,
                   }),
                 )
               }
@@ -302,10 +300,10 @@ function renderAmbiguousReconcileCards(st: ModalState, onReconcile: () => void):
 
 function buildSaveUdoOptions(
   st: ModalState,
-  props: LifecycleModalProps,
+  doc: WorkbenchDoc,
 ): { readonly metaData?: Readonly<Record<string, unknown>>; readonly tokenProjectName?: string } {
   const project = st.omwProject.trim() || undefined
-  const outgoingMetaData = resolveNonOrchMetaData(props)
+  const outgoingMetaData = resolveNonOrchMetaData(doc)
   return {
     ...(outgoingMetaData !== undefined ? { metaData: outgoingMetaData } : {}),
     ...(project !== undefined ? { tokenProjectName: project } : {}),
@@ -324,11 +322,14 @@ function renderLifecycleActionsTab(options: {
 }): RemixNode {
   const { st, props, runAction, onReconcile, onLoadNotes, onSaveNote, onDeleteNote, onRender } =
     options
-  const isReadOnlyFamily = props.isReadOnlyFamily === true
+  const { doc } = props
+  const id = workbenchDocumentIdentity(doc)
+  const envelope = toLifecycleEnvelope(doc)
+  const isReadOnlyFamily = !doc.editable
   const envAllowsWrite = props.writeClient.canWriteInEnvironment
   const canWrite = envAllowsWrite && !isReadOnlyFamily
   const project = st.omwProject.trim() || undefined
-  const saveOpts = buildSaveUdoOptions(st, props)
+  const saveOpts = buildSaveUdoOptions(st, doc)
   return (
     <div mix={stackCol}>
       {isReadOnlyFamily ? (
@@ -336,6 +337,13 @@ function renderLifecycleActionsTab(options: {
           tone="warning"
           headline="Read-only UDO family — Studio writes disabled"
           guidance="This component family is currently open for read-only inspection. Reserve, Save, Save As, and Publish are disabled until a dedicated family editor is active."
+        />
+      ) : null}
+      {doc.conflict ? (
+        <Banner
+          tone="warning"
+          headline="Local draft baseline differs from EnterpriseOne server snapshot"
+          guidance={`Draft baseline ${doc.conflict.baseFingerprint} does not match server snapshot ${doc.conflict.serverFingerprint}. Review Diff & Source or reset your draft before saving.`}
         />
       ) : null}
       <div mix={cardBox}>
@@ -359,8 +367,8 @@ function renderLifecycleActionsTab(options: {
             promotion handoff.
           </div>
         ) : null}
-        <div mix={mutedText} title={`Snapshot ${props.draft.sourceFingerprint}`}>
-          Current lifecycle: <strong>{formatLifecycleLabel(props.draft.lifecycle)}</strong>
+        <div mix={mutedText} title={`Snapshot ${id.baseFingerprint}`}>
+          Current lifecycle: <strong>{formatLifecycleLabel(id.lifecycle)}</strong>
         </div>
         <div mix={btnRow}>
           <Button
@@ -369,7 +377,7 @@ function renderLifecycleActionsTab(options: {
             disabled={!canWrite || st.busy}
             onPress={() =>
               runAction('reserve', () =>
-                props.writeClient.reserveUdo(props.udoType, props.draft, project),
+                props.writeClient.reserveUdo(id.udoType, envelope, project),
               )
             }
           >
@@ -381,7 +389,7 @@ function renderLifecycleActionsTab(options: {
             disabled={!canWrite || st.busy}
             onPress={() =>
               runAction('save', () =>
-                props.writeClient.saveUdo(props.udoType, props.draft, props.udoSubtype, saveOpts),
+                props.writeClient.saveUdo(id.udoType, envelope, id.udoSubtype, saveOpts),
               )
             }
           >
@@ -393,7 +401,7 @@ function renderLifecycleActionsTab(options: {
             disabled={!canWrite || st.busy}
             onPress={() =>
               runAction('unreserve', () =>
-                props.writeClient.unreserveUdo(props.udoType, props.draft, project),
+                props.writeClient.unreserveUdo(id.udoType, envelope, project),
               )
             }
           >
@@ -411,8 +419,8 @@ function renderLifecycleActionsTab(options: {
 
 function renderOmwTab(st: ModalState, props: LifecycleModalProps, onRender: () => void): RemixNode {
   const checklist = buildOmwPromotionChecklist({
-    draft: props.draft,
-    original: props.original,
+    draft: toLifecycleEnvelope(props.doc),
+    original: toBaselineLifecycleEnvelope(props.doc),
     dependencies: props.dependencies,
     usages: props.usages,
     sourceEnvironment: props.writeClient.environment,
@@ -454,7 +462,45 @@ function renderOmwTab(st: ModalState, props: LifecycleModalProps, onRender: () =
   )
 }
 
-function runImportPreview(st: ModalState, baseline: OrchestrationDocument): void {
+function buildNonOrchImportPreview(
+  doc: WorkbenchDoc,
+  parsedRecord: Record<string, unknown>,
+): UdoImportPreviewReport {
+  const wireDiffs = diffWireTrees(doc.server.snapshot, parsedRecord)
+  const blocked = doc.server.lifecycle === 'reserved' || doc.server.lifecycle === 'pendingApproval'
+  let action: 'unchanged' | 'blocked_lifecycle' | 'overwrite' = 'overwrite'
+  let reason = `Will overwrite existing "${doc.server.lifecycle}" UDO (${wireDiffs.length} change(s)).`
+  if (wireDiffs.length === 0) {
+    action = 'unchanged'
+    reason = 'Matches existing environment definition with zero structural changes.'
+  } else if (blocked) {
+    action = 'blocked_lifecycle'
+    reason = `Overwrite blocked: existing UDO is currently "${doc.server.lifecycle}". Unreserve or resolve OMW approval first.`
+  }
+  return {
+    items: [
+      {
+        omwObjectName: doc.server.omwObjectName,
+        name: doc.server.name,
+        action,
+        existingLifecycle: doc.server.lifecycle,
+        reason,
+        diffs: wireDiffs.map((d) => ({
+          kind: d.kind,
+          path: `wire.${d.path}`,
+          summary: `${d.kind.charAt(0).toUpperCase()}${d.kind.slice(1)} ${d.path}`,
+        })),
+      },
+    ],
+    hasBlockedItems: action === 'blocked_lifecycle',
+    createCount: 0,
+    overwriteCount: action === 'overwrite' ? 1 : 0,
+    unchangedCount: action === 'unchanged' ? 1 : 0,
+    blockedCount: action === 'blocked_lifecycle' ? 1 : 0,
+  }
+}
+
+function runImportPreview(st: ModalState, doc: WorkbenchDoc): void {
   try {
     const parsed: unknown = JSON.parse(st.importJson || '{}')
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -465,11 +511,17 @@ function runImportPreview(st: ModalState, baseline: OrchestrationDocument): void
       }
       return
     }
-    const staged = parseOrchestrationMetadata(parsed as Record<string, unknown>, {
-      omwObjectName: baseline.omwObjectName,
-      lifecycle: 'personal',
-    })
-    st.importPreview = previewUdoImportDiff([staged], [baseline])
+    const parsedRecord = parsed as Record<string, unknown>
+    if (doc.family === 'orchestration') {
+      const baseline = toBaselineLifecycleEnvelope(doc)
+      const staged = parseOrchestrationMetadata(parsedRecord, {
+        omwObjectName: baseline.omwObjectName,
+        lifecycle: 'personal',
+      })
+      st.importPreview = previewUdoImportDiff([staged], [baseline])
+    } else {
+      st.importPreview = buildNonOrchImportPreview(doc, parsedRecord)
+    }
     st.statusBanner = undefined
   } catch (caught: unknown) {
     st.statusBanner = {
@@ -501,7 +553,7 @@ function renderImportTab(
         size="sm"
         variant="secondary"
         onPress={() => {
-          runImportPreview(st, props.original)
+          runImportPreview(st, props.doc)
           onRender()
         }}
       >
@@ -669,15 +721,16 @@ function renderModalTabContent(options: {
   }
 }
 
-function createInitialModalState(draft: OrchestrationDocument): ModalState {
+function createInitialModalState(doc: WorkbenchDoc): ModalState {
+  const id = workbenchDocumentIdentity(doc)
   return {
     tab: 'lifecycle',
     busy: false,
-    omwProject: `PRJ_${draft.productCode}_ORCH`,
+    omwProject: `PRJ_${id.productCode}_ORCH`,
     targetEnv: 'JPY920',
     compareTargetEnv: 'JPY920',
     approverNote: '',
-    saveAsName: `${draft.name}_V2`,
+    saveAsName: `${id.name}_V2`,
     notes: [],
     notesLoaded: false,
     noteDraft: '',
@@ -689,21 +742,30 @@ function createInitialModalState(draft: OrchestrationDocument): ModalState {
 function createLifecycleNoteHandlers(
   st: ModalState,
   getProps: () => LifecycleModalProps,
+  isCurrent: (ticket: WorkbenchAsyncTicket) => boolean,
   onRender: () => void,
 ) {
   return {
     onLoadNotes: () => {
       const props = getProps()
+      const ticket = props.captureTicket()
+      const id = workbenchDocumentIdentity(props.doc)
       st.busy = true
       onRender()
       void props.writeClient
-        .getNotes(props.udoType, props.draft.omwObjectName)
+        .getNotes(id.udoType, id.omwObjectName)
         .then((notes) => {
+          if (!isCurrent(ticket)) {
+            return
+          }
           st.notes = notes
           st.notesLoaded = true
           st.activeNoteSequence = notes[0]?.noteSequence
         })
         .catch((caught: unknown) => {
+          if (!isCurrent(ticket)) {
+            return
+          }
           st.statusBanner = {
             tone: 'danger',
             headline: 'Could not load UDO notes',
@@ -711,8 +773,10 @@ function createLifecycleNoteHandlers(
           }
         })
         .finally(() => {
-          st.busy = false
-          onRender()
+          if (isCurrent(ticket)) {
+            st.busy = false
+            onRender()
+          }
         })
     },
     onSaveNote: () => {
@@ -721,18 +785,26 @@ function createLifecycleNoteHandlers(
         return
       }
       const props = getProps()
+      const ticket = props.captureTicket()
+      const id = workbenchDocumentIdentity(props.doc)
       st.busy = true
       onRender()
-      const ctx = buildNoteContext(st, props, st.activeNoteSequence)
+      const ctx = buildNoteContext(st, props.doc, st.activeNoteSequence)
       void props.writeClient
-        .updateNote(props.udoType, props.draft.omwObjectName, text, ctx)
+        .updateNote(id.udoType, id.omwObjectName, text, ctx)
         .then((saved) => {
+          if (!isCurrent(ticket)) {
+            return
+          }
           st.notes = [saved, ...st.notes.filter((n) => n.noteId !== saved.noteId)]
           st.notesLoaded = true
           st.noteDraft = ''
           st.activeNoteSequence = saved.noteSequence
         })
         .catch((caught: unknown) => {
+          if (!isCurrent(ticket)) {
+            return
+          }
           st.statusBanner = {
             tone: 'danger',
             headline: 'Could not save UDO note',
@@ -740,21 +812,31 @@ function createLifecycleNoteHandlers(
           }
         })
         .finally(() => {
-          st.busy = false
-          onRender()
+          if (isCurrent(ticket)) {
+            st.busy = false
+            onRender()
+          }
         })
     },
     onDeleteNote: (note: StudioUdoNote) => {
       const props = getProps()
+      const ticket = props.captureTicket()
+      const id = workbenchDocumentIdentity(props.doc)
       st.busy = true
       onRender()
-      const ctx = buildNoteContext(st, props, note.noteSequence)
+      const ctx = buildNoteContext(st, props.doc, note.noteSequence)
       void props.writeClient
-        .deleteNote(props.udoType, props.draft.omwObjectName, ctx)
+        .deleteNote(id.udoType, id.omwObjectName, ctx)
         .then(() => {
+          if (!isCurrent(ticket)) {
+            return
+          }
           st.notes = st.notes.filter((n) => n.noteId !== note.noteId)
         })
         .catch((caught: unknown) => {
+          if (!isCurrent(ticket)) {
+            return
+          }
           st.statusBanner = {
             tone: 'danger',
             headline: 'Could not delete UDO note',
@@ -762,8 +844,130 @@ function createLifecycleNoteHandlers(
           }
         })
         .finally(() => {
-          st.busy = false
-          onRender()
+          if (isCurrent(ticket)) {
+            st.busy = false
+            onRender()
+          }
+        })
+    },
+  }
+}
+
+function createLifecycleActionHandlers(
+  st: ModalState,
+  getProps: () => LifecycleModalProps,
+  isCurrent: (ticket: WorkbenchAsyncTicket) => boolean,
+  onRender: () => void,
+) {
+  return {
+    runAction: (action: LifecycleWriteAction, task: () => Promise<StudioWriteResult>) => {
+      const props = getProps()
+      const ticket = props.captureTicket()
+      const submittedSnapshot = currentWireSnapshot(props.doc)
+      st.busy = true
+      st.statusBanner = undefined
+      st.reconciliation = undefined
+      onRender()
+      void task()
+        .then((res) => {
+          if (!isCurrent(ticket)) {
+            return
+          }
+          st.ambiguousWritePending = false
+          st.statusBanner = {
+            tone: 'success',
+            headline: res.message,
+            detail: `Lifecycle: ${formatLifecycleLabel(res.lifecycle)} · Fingerprint: ${res.newFingerprint}`,
+          }
+          getProps().onAppliedWrite(res, action, ticket, submittedSnapshot)
+        })
+        .catch((caught: unknown) => {
+          if (!isCurrent(ticket)) {
+            return
+          }
+          if (caught instanceof OutcomeUnknownError) {
+            st.ambiguousWritePending = true
+            st.statusBanner = {
+              tone: 'warning',
+              headline: 'Studio write outcome is unconfirmed',
+              detail: caught.message,
+            }
+          } else if (caught instanceof StudioConflictError) {
+            st.statusBanner = {
+              tone: 'danger',
+              headline: 'Optimistic concurrency conflict',
+              detail: caught.message,
+            }
+          } else {
+            st.statusBanner = {
+              tone: 'danger',
+              headline: 'Studio lifecycle action blocked',
+              detail: caught instanceof Error ? caught.message : String(caught),
+            }
+          }
+        })
+        .finally(() => {
+          if (isCurrent(ticket)) {
+            st.busy = false
+            onRender()
+          }
+        })
+    },
+    onReconcile: () => {
+      const props = getProps()
+      const ticket = props.captureTicket()
+      const id = workbenchDocumentIdentity(props.doc)
+      const envelope = toLifecycleEnvelope(props.doc)
+      st.busy = true
+      onRender()
+      void reconcileAmbiguousStudioWrite(props.readClient, id.udoType, id.omwObjectName, envelope)
+        .then((rec) => {
+          if (!isCurrent(ticket)) {
+            return
+          }
+          st.reconciliation = rec
+          st.ambiguousWritePending = false
+        })
+        .finally(() => {
+          if (isCurrent(ticket)) {
+            st.busy = false
+            onRender()
+          }
+        })
+    },
+    onRunCompare: () => {
+      const props = getProps()
+      const ticket = props.captureTicket()
+      const id = workbenchDocumentIdentity(props.doc)
+      st.busy = true
+      st.statusBanner = undefined
+      onRender()
+      const targetClient = createOfflineTargetEnvClient(st.compareTargetEnv)
+      void compareEnvironmentClosure({
+        sourceClient: props.readClient,
+        targetClient,
+        rootUdoType: id.udoType,
+        rootOmwObjectName: id.omwObjectName,
+      })
+        .then((report) => {
+          if (isCurrent(ticket)) {
+            st.envCompareReport = report
+          }
+        })
+        .catch((caught: unknown) => {
+          if (isCurrent(ticket)) {
+            st.statusBanner = {
+              tone: 'danger',
+              headline: 'Environment comparison failed',
+              detail: caught instanceof Error ? caught.message : String(caught),
+            }
+          }
+        })
+        .finally(() => {
+          if (isCurrent(ticket)) {
+            st.busy = false
+            onRender()
+          }
         })
     },
   }
@@ -771,108 +975,29 @@ function createLifecycleNoteHandlers(
 
 /** Guarded UDO Lifecycle, Conflict Reconciliation, Import Preview & OMW Handoff modal. */
 export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
-  const st: ModalState = createInitialModalState(handle.props.draft)
+  const st: ModalState = createInitialModalState(handle.props.doc)
   const onRender = () => requestRender(handle)
+  const isCurrent = (ticket: WorkbenchAsyncTicket) =>
+    !handle.signal.aborted && handle.props.isDocumentTicketCurrent(ticket)
   const { onLoadNotes, onSaveNote, onDeleteNote } = createLifecycleNoteHandlers(
     st,
     () => handle.props,
+    isCurrent,
+    onRender,
+  )
+  const { runAction, onReconcile, onRunCompare } = createLifecycleActionHandlers(
+    st,
+    () => handle.props,
+    isCurrent,
     onRender,
   )
 
-  const runAction = (action: LifecycleWriteAction, task: () => Promise<StudioWriteResult>) => {
-    st.busy = true
-    st.statusBanner = undefined
-    st.reconciliation = undefined
-    onRender()
-    void task()
-      .then((res) => {
-        st.ambiguousWritePending = false
-        st.statusBanner = {
-          tone: 'success',
-          headline: res.message,
-          detail: `Lifecycle: ${formatLifecycleLabel(res.lifecycle)} · Fingerprint: ${res.newFingerprint}`,
-        }
-        handle.props.onAppliedWrite(res, action)
-      })
-      .catch((caught: unknown) => {
-        if (caught instanceof OutcomeUnknownError) {
-          st.ambiguousWritePending = true
-          st.statusBanner = {
-            tone: 'warning',
-            headline: 'Studio write outcome is unconfirmed',
-            detail: caught.message,
-          }
-        } else if (caught instanceof StudioConflictError) {
-          st.statusBanner = {
-            tone: 'danger',
-            headline: 'Optimistic concurrency conflict',
-            detail: caught.message,
-          }
-        } else {
-          st.statusBanner = {
-            tone: 'danger',
-            headline: 'Studio lifecycle action blocked',
-            detail: caught instanceof Error ? caught.message : String(caught),
-          }
-        }
-      })
-      .finally(() => {
-        st.busy = false
-        onRender()
-      })
-  }
-
-  const onReconcile = () => {
-    st.busy = true
-    onRender()
-    void reconcileAmbiguousStudioWrite(
-      handle.props.readClient,
-      handle.props.udoType,
-      handle.props.draft.omwObjectName,
-      handle.props.draft,
-    )
-      .then((rec) => {
-        st.reconciliation = rec
-        st.ambiguousWritePending = false
-      })
-      .finally(() => {
-        st.busy = false
-        onRender()
-      })
-  }
-
-  const onRunCompare = () => {
-    st.busy = true
-    st.statusBanner = undefined
-    onRender()
-    const targetClient = createOfflineTargetEnvClient(st.compareTargetEnv)
-    void compareEnvironmentClosure({
-      sourceClient: handle.props.readClient,
-      targetClient,
-      rootUdoType: handle.props.udoType,
-      rootOmwObjectName: handle.props.draft.omwObjectName,
-    })
-      .then((report) => {
-        st.envCompareReport = report
-      })
-      .catch((caught: unknown) => {
-        st.statusBanner = {
-          tone: 'danger',
-          headline: 'Environment comparison failed',
-          detail: caught instanceof Error ? caught.message : String(caught),
-        }
-      })
-      .finally(() => {
-        st.busy = false
-        onRender()
-      })
-  }
-
   return () => {
     const props = handle.props
+    const id = workbenchDocumentIdentity(props.doc)
     return (
       <ModalDialog
-        title={`UDO Lifecycle & OMW — ${props.draft.name}`}
+        title={`UDO Lifecycle & OMW — ${id.name}`}
         size="xl"
         onCancel={props.onClose}
         footer={

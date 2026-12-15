@@ -9,8 +9,10 @@ import {
   createOfflineStudioClient,
   createOfflineStudioWriteClient,
   OrchestratorStudio,
+  saveScopedDraft,
   type SanitizedGoldenFixture,
   type StudioWriteClient,
+  type StudioWriteResult,
 } from './index.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
@@ -701,5 +703,160 @@ describe('<OrchestratorStudio />', () => {
     )
     expect(saveBtn?.disabled).toBe(true)
     expect(reserveBtn?.disabled).toBe(true)
+  })
+
+  it('surfaces baseline conflicts explicitly in UI and resolves via Keep edits or Reset draft', async () => {
+    const client = createOfflineStudioClient()
+    const items = await client.listComponentTree('orchestration')
+    const first = items[0]!
+    // Persist a scoped patch draft with an older server baseline fingerprint
+    saveScopedDraft({
+      scope: {
+        serverOrigin: client.endpoint || client.mode,
+        environment: client.environment,
+        user: 'local',
+        componentId: 'orchestration',
+        omwObjectName: first.omwObjectName,
+      },
+      baseFingerprint: 'stale-fp-v1',
+      patches: [{ op: 'set', path: ['description'], value: 'Conflicting local edit' }],
+      lifecycle: 'shared',
+    })
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(<OrchestratorStudio studioClient={client} />)
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    expect(container.textContent).toContain(
+      'Local draft was saved against an older EnterpriseOne snapshot',
+    )
+    expect(container.textContent).toContain('Baseline Conflict')
+    expect(container.textContent).toContain('stale-fp-v1')
+
+    // Click "Keep edits on latest baseline" -> conflict clears while local edit remains
+    clickButton(container, 'Keep edits on latest baseline')
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).not.toContain('Baseline Conflict')
+    expect(container.textContent).toContain('1 Local Change(s)')
+
+    // Click "Reset Draft" -> edits clear back to server baseline
+    clickButton(container, 'Reset Draft')
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).not.toContain('1 Local Change(s)')
+  })
+
+  it('supports Start/Complete canvas selection, uniform non-ORCH Undo/Redo + wire diff, and ticket-gated async lifecycle replies', async () => {
+    const baseRead = createOfflineStudioClient()
+    const baseWrite = createOfflineStudioWriteClient()
+    let resolveDelayedReserve: ((value: StudioWriteResult) => void) | undefined
+    const delayedWriteClient: StudioWriteClient = {
+      ...baseWrite,
+      reserveUdo() {
+        return new Promise<StudioWriteResult>((resolve) => {
+          resolveDelayedReserve = resolve
+        })
+      },
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(
+      <OrchestratorStudio studioClient={baseRead} studioWriteClient={delayedWriteClient} />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    // 1. Select Start and Complete nodes on FlowCanvas
+    const startBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('Start'),
+    )
+    expect(startBtn).toBeDefined()
+    startBtn?.click()
+    await flushMicrotasks()
+    root.flush()
+    expect(startBtn?.getAttribute('aria-current')).toBe('true')
+
+    const completeBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.includes('Complete'),
+    )
+    expect(completeBtn).toBeDefined()
+    completeBtn?.click()
+    await flushMicrotasks()
+    root.flush()
+    expect(completeBtn?.getAttribute('aria-current')).toBe('true')
+
+    // 2. Start Reserve UDO on orchestration, close modal & switch family BEFORE Reserve resolves -> stale reply must be ignored!
+    clickButton(container, 'Lifecycle & OMW')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Reserve UDO')
+    await flushMicrotasks()
+    clickButton(container, 'Close')
+    await flushMicrotasks()
+    root.flush()
+
+    const select = container.querySelector<HTMLSelectElement>('#orch-component-type')
+    expect(select).not.toBeNull()
+    if (select) {
+      select.value = 'data_request'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('Data Request Configuration')
+
+    // Resolve stale Reserve from the previous orchestration — must NOT overwrite Data Request lifecycle!
+    resolveDelayedReserve?.({
+      omwObjectName: 'ORCH_260101001',
+      lifecycle: 'reserved',
+      newFingerprint: 'stale-orch-fp',
+      message: 'Reserved stale orchestration',
+    })
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('Data Request Configuration')
+    expect(container.textContent).not.toContain('Reserved stale orchestration')
+
+    // 3. Edit a Data Request field, verify local change badge + Undo + Redo work uniformly
+    const targetInput = container.querySelector<HTMLInputElement>('#codec-dr-target')
+    expect(targetInput).not.toBeNull()
+    if (targetInput) {
+      targetInput.value = 'F4102'
+      targetInput.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('1 Local Change(s)')
+
+    // Check Diff & Source shows exact wire diff for Data Request
+    clickButton(container, 'Diff & Source', 'tab')
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('targetName')
+    expect(container.textContent).toContain('"F4102"')
+
+    // Switch back to Editor, Undo, and confirm local change clears
+    clickButton(container, 'Editor', 'tab')
+    await flushMicrotasks()
+    root.flush()
+    const undoBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.trim() === 'Undo',
+    )
+    expect(undoBtn?.disabled).toBe(false)
+    undoBtn?.click()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).not.toContain('1 Local Change(s)')
   })
 })

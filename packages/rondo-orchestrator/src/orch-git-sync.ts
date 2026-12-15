@@ -10,7 +10,12 @@ import { analyzeJdeGroovyScript, simulateLogicExtension } from './groovy-lex.ts'
 import { traceOrchestrationImpact } from './impact.ts'
 import { analyzeOrchestrationGraph } from './stately-graph.ts'
 import type { StudioSingleUdoResponse } from './studio-client.ts'
-import type { StudioComponentId } from './udo-catalog.ts'
+import { STUDIO_COMPONENTS, type StudioComponentId } from './udo-catalog.ts'
+import {
+  currentWireSnapshot,
+  workbenchDocumentIdentity,
+  type WorkbenchDoc,
+} from './workbench-doc.ts'
 
 // Git-native deterministic UDO serialization (with companion `.groovy` & `.mmd` files for real
 // GitHub PR diffs) and automated CI PR Quality Gate (Phase W7).
@@ -113,6 +118,30 @@ export function serializeUdoToGitFiles(
   return files
 }
 
+/** Serializes an open `WorkbenchDoc` directly to deterministic Git files using its active wire snapshot. */
+export function serializeWorkbenchDocToGitFiles(doc: WorkbenchDoc): readonly GitUdoWorkspaceFile[] {
+  const id = workbenchDocumentIdentity(doc)
+  const wire = currentWireSnapshot(doc)
+  return serializeUdoToGitFiles(doc.family, {
+    omwObjectName: id.omwObjectName,
+    name: id.name,
+    description: id.description,
+    udoType: id.udoType,
+    udoSubtype: id.udoSubtype,
+    productCode: id.productCode,
+    category: id.category,
+    lifecycle: id.lifecycle,
+    metaData: wire,
+    rawEnvelope: wire,
+  })
+}
+
+const VALID_GIT_COMPONENT_IDS: ReadonlySet<string> = new Set(STUDIO_COMPONENTS.map((c) => c.id))
+
+function parseGitComponentId(raw: string): StudioComponentId {
+  return VALID_GIT_COMPONENT_IDS.has(raw) ? (raw as StudioComponentId) : 'orchestration'
+}
+
 function strField(rec: Record<string, unknown>, key: string, fallback = ''): string {
   const val = rec[key]
   return typeof val === 'string' ? val : fallback
@@ -147,7 +176,7 @@ export function rehydrateUdoFromGitFiles(
   groovyCompanionContent?: string,
 ): GitUdoRecord {
   const parsed = JSON.parse(udoJsonContent) as Record<string, unknown>
-  const componentId = strField(parsed, 'componentId', 'orchestration') as StudioComponentId
+  const componentId = parseGitComponentId(strField(parsed, 'componentId', 'orchestration'))
   const name = strField(parsed, 'name')
   const baseMeta =
     parsed['metaData'] && typeof parsed['metaData'] === 'object'

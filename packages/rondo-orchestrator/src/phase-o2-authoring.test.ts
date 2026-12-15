@@ -2,14 +2,16 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   buildOrchestratorGitBundle,
+  buildScopedDraftStorageKey,
   createDraftHistory,
   createOfflineStudioClient,
   createStudioReadClient,
-  deleteLocalOrchestrationDraft,
-  hydrateStoredDraft,
+  deleteScopedDraft,
+  diffOrchestrationToPatches,
+  hydrateScopedPatchDraft,
   insertStepInDoc,
   isAllowedStudioReadPath,
-  loadLocalOrchestrationDrafts,
+  loadScopedDraft,
   moveStepInDoc,
   parseComponentDocument,
   parseOrchestrationMetadata,
@@ -18,11 +20,12 @@ import {
   removeOrchestrationInput,
   removeStepFromDoc,
   removeStepTransformation,
-  saveLocalOrchestrationDraft,
+  saveScopedDraft,
   serializeComponentDocument,
   undoDraft,
   upsertOrchestrationInput,
   upsertStepTransformation,
+  type DraftScope,
   type KeyValueStore,
   type StudioComponentId,
 } from './core.ts'
@@ -192,27 +195,56 @@ describe('Orchestrator Studio Phase O-2: codecs, round-trip corpus, draft histor
     doc = removeStepFromDoc(doc, 'step_log_shortage')
     expect(doc.steps[0]?.falseActions).toHaveLength(1)
 
-    // 3. Persist & rehydrate local draft
+    // 3. Persist & rehydrate per-scope patch draft (one key per scope)
     const store = createMemoryStore()
-    const saved = saveLocalOrchestrationDraft(doc, store)
-    const loaded = loadLocalOrchestrationDrafts(store)
-    expect(loaded[baseline.omwObjectName]?.sourceFingerprint).toBe(baseline.sourceFingerprint)
-    const hydrated = hydrateStoredDraft(saved, baseline)
-    expect(hydrated.steps[0]?.id).toBe('step_rule_lot_ok')
-    expect(hydrated.sourceFingerprint).toBe(baseline.sourceFingerprint)
-
-    // Wave A.6: when the server baseline advances, hydrating an older local draft MUST preserve
-    // the draft's original `sourceFingerprint` so optimistic concurrency detects the conflict.
-    const newerServerBaseline = {
-      ...baseline,
-      sourceFingerprint: `${baseline.sourceFingerprint}-server-v2`,
+    const scope: DraftScope = {
+      serverOrigin: 'offline',
+      environment: 'SANDBOX',
+      user: 'DEV_USER',
+      componentId: 'orchestration',
+      omwObjectName: baseline.omwObjectName,
     }
-    const staleHydrated = hydrateStoredDraft(saved, newerServerBaseline)
-    expect(staleHydrated.sourceFingerprint).toBe(baseline.sourceFingerprint)
-    expect(staleHydrated.sourceFingerprint).not.toBe(newerServerBaseline.sourceFingerprint)
+    const patches = diffOrchestrationToPatches(doc)
+    const saved = saveScopedDraft(
+      {
+        scope,
+        baseFingerprint: baseline.sourceFingerprint,
+        patches,
+        lifecycle: baseline.lifecycle,
+      },
+      store,
+    )
+    expect(store.getItem(buildScopedDraftStorageKey(scope))).not.toBeNull()
+    const loaded = loadScopedDraft(scope, store)
+    expect(loaded?.baseFingerprint).toBe(baseline.sourceFingerprint)
+    const hydrated = hydrateScopedPatchDraft(saved, {
+      snapshot: baseline.rawSnapshot,
+      fingerprint: baseline.sourceFingerprint,
+      lifecycle: baseline.lifecycle,
+    })
+    const hydratedDoc = parseOrchestrationMetadata(hydrated.snapshot, {
+      omwObjectName: baseline.omwObjectName,
+      name: baseline.name,
+      lifecycle: hydrated.lifecycle,
+    })
+    expect(hydratedDoc.steps[0]?.id).toBe('step_rule_lot_ok')
+    expect(hydrated.baseFingerprint).toBe(baseline.sourceFingerprint)
+    expect(hydrated.hasBaselineConflict).toBe(false)
 
-    deleteLocalOrchestrationDraft(baseline.omwObjectName, store)
-    expect(loadLocalOrchestrationDrafts(store)[baseline.omwObjectName]).toBeUndefined()
+    // Wave A.6 / A7-3: when the server baseline advances, hydrating an older patch draft MUST
+    // preserve the draft's original `baseFingerprint` and surface `hasBaselineConflict: true`.
+    const newerServerFp = `${baseline.sourceFingerprint}-server-v2`
+    const staleHydrated = hydrateScopedPatchDraft(saved, {
+      snapshot: baseline.rawSnapshot,
+      fingerprint: newerServerFp,
+      lifecycle: baseline.lifecycle,
+    })
+    expect(staleHydrated.baseFingerprint).toBe(baseline.sourceFingerprint)
+    expect(staleHydrated.baseFingerprint).not.toBe(newerServerFp)
+    expect(staleHydrated.hasBaselineConflict).toBe(true)
+
+    deleteScopedDraft(scope, store)
+    expect(loadScopedDraft(scope, store)).toBeUndefined()
 
     // 4. Git review bundle contains all 6 artifacts & zero secret tokens
     const deps = await client.getDependencies('ORCH', baseline.omwObjectName)

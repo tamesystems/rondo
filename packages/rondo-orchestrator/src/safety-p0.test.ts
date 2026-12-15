@@ -11,13 +11,12 @@ import {
 } from './core.ts'
 import {
   buildDraftScopeKey,
+  buildScopedDraftStorageKey,
   deleteScopedDraft,
-  hydrateScopedComponentDraft,
-  hydrateScopedOrchestrationDraft,
+  hydrateScopedPatchDraft,
   loadScopedDraft,
   preserveDraftAcrossLifecycle,
-  saveScopedComponentDraft,
-  saveScopedOrchestrationDraft,
+  saveScopedDraft,
   type DraftScope,
   type KeyValueStore,
 } from './draft-workspace.ts'
@@ -812,13 +811,25 @@ describe('P0-7 & P1: Scoped Multi-Family Draft Workspace & Lifecycle Preservatio
     expect(buildDraftScopeKey(baseScope)).not.toBe(buildDraftScopeKey(otherUserScope))
     expect(buildDraftScopeKey(baseScope)).not.toBe(buildDraftScopeKey(otherServerScope))
 
-    const docDv = parseOrchestrationMetadata(
-      { name: 'ORCH_DV_Edit', orchestrationSteps: [] },
-      { omwObjectName: 'ORCH_SHARED_ID', name: 'ORCH_DV_Edit' },
+    const baseSnapshot = { name: 'ORCH_DV_Base', orchestrationSteps: [] }
+    const baseFp = computeSourceFingerprint(baseSnapshot)
+    saveScopedDraft(
+      {
+        scope: baseScope,
+        baseFingerprint: baseFp,
+        patches: [{ op: 'set', path: ['name'], value: 'ORCH_DV_Edit' }],
+        lifecycle: 'reserved',
+      },
+      store,
     )
-    saveScopedOrchestrationDraft(baseScope, docDv, store)
 
-    expect(loadScopedDraft(baseScope, store)?.name).toBe('ORCH_DV_Edit')
+    // Stored under its own dedicated per-scope key (one key per scope)
+    expect(store.getItem(buildScopedDraftStorageKey(baseScope))).not.toBeNull()
+    expect(store.getItem(buildScopedDraftStorageKey(otherEnvScope))).toBeNull()
+
+    expect(loadScopedDraft(baseScope, store)?.patches).toEqual([
+      { op: 'set', path: ['name'], value: 'ORCH_DV_Edit' },
+    ])
     expect(loadScopedDraft(otherEnvScope, store)).toBeUndefined()
     expect(loadScopedDraft(otherUserScope, store)).toBeUndefined()
     expect(loadScopedDraft(otherServerScope, store)).toBeUndefined()
@@ -827,7 +838,7 @@ describe('P0-7 & P1: Scoped Multi-Family Draft Workspace & Lifecycle Preservatio
     expect(loadScopedDraft(baseScope, store)).toBeUndefined()
   })
 
-  it('stores and restores non-ORCH component drafts intact without ORCH projection corruption', () => {
+  it('stores and restores non-ORCH component patch drafts intact without ORCH projection corruption', () => {
     const store = createMemoryStore()
     const formScope: DraftScope = {
       serverOrigin: 'https://ais-dv.example.invalid:7077',
@@ -847,7 +858,38 @@ describe('P0-7 & P1: Scoped Multi-Family Draft Workspace & Lifecycle Preservatio
         },
       ],
     }
-    const editedMetaData: Record<string, unknown> = {
+    const fp = computeSourceFingerprint(rawSnapshot)
+    saveScopedDraft(
+      {
+        scope: formScope,
+        baseFingerprint: fp,
+        patches: [
+          { op: 'set', path: ['shortDesc'], value: 'Edited Form Description' },
+          { op: 'set', path: ['serviceRequestSteps', 0, 'formActions', 0, 'value'], value: 'M31' },
+        ],
+        lifecycle: 'reserved',
+      },
+      store,
+    )
+
+    const loaded = loadScopedDraft(formScope, store)
+    expect(loaded?.scope.componentId).toBe('form_request')
+    if (!loaded) {
+      throw new Error('Expected component patch draft')
+    }
+
+    const hydrated = hydrateScopedPatchDraft(loaded, {
+      snapshot: rawSnapshot,
+      fingerprint: fp,
+      lifecycle: 'reserved',
+    })
+    expect(hydrated.hasBaselineConflict).toBe(false)
+    // Must NOT project through ORCH serializer (no inputTypes / outputs / orchestrationSteps added)
+    expect(hydrated.snapshot['orchestrationSteps']).toBeUndefined()
+    expect(hydrated.snapshot['inputTypes']).toBeUndefined()
+    expect(hydrated.snapshot['outputs']).toBeUndefined()
+    expect(hydrated.snapshot['shortDesc']).toBe('Edited Form Description')
+    expect(hydrated.snapshot).toEqual({
       ...rawSnapshot,
       shortDesc: 'Edited Form Description',
       serviceRequestSteps: [
@@ -857,46 +899,19 @@ describe('P0-7 & P1: Scoped Multi-Family Draft Workspace & Lifecycle Preservatio
           formActions: [{ action: 'SetControlValue', controlID: '1[20]', value: 'M31' }],
         },
       ],
-    }
-    const fp = computeSourceFingerprint(rawSnapshot)
-    saveScopedComponentDraft(
-      {
-        scope: formScope,
-        name: 'SREQ_P4113',
-        rawSnapshot,
-        editedMetaData,
-        sourceFingerprint: fp,
-        lifecycle: 'reserved',
-      },
-      store,
-    )
-
-    const loaded = loadScopedDraft(formScope, store)
-    expect(loaded?.kind).toBe('component')
-    if (loaded?.kind !== 'component') {
-      throw new Error('Expected component draft')
-    }
-    // Must NOT project through ORCH serializer (no inputTypes / outputs / orchestrationSteps added)
-    expect(loaded.editedMetaData['orchestrationSteps']).toBeUndefined()
-    expect(loaded.editedMetaData['inputTypes']).toBeUndefined()
-    expect(loaded.editedMetaData['outputs']).toBeUndefined()
-
-    const hydrated = hydrateScopedComponentDraft(loaded, {
-      sourceFingerprint: fp,
-      lifecycle: 'reserved',
     })
-    expect(hydrated.hasBaselineConflict).toBe(false)
-    expect(hydrated.editedMetaData).toEqual(editedMetaData)
 
-    const conflicted = hydrateScopedComponentDraft(loaded, {
-      sourceFingerprint: `${fp}-server-v2`,
+    const conflicted = hydrateScopedPatchDraft(loaded, {
+      snapshot: rawSnapshot,
+      fingerprint: `${fp}-server-v2`,
       lifecycle: 'shared',
     })
     expect(conflicted.hasBaselineConflict).toBe(true)
-    expect(conflicted.editedMetaData).toEqual(editedMetaData)
+    expect(conflicted.baseFingerprint).toBe(fp)
+    expect(conflicted.snapshot['shortDesc']).toBe('Edited Form Description')
   })
 
-  it('preserves unsaved orchestration and component edits across Reserve and Publish lifecycle transitions', () => {
+  it('preserves unsaved orchestration and component edits across Reserve and Publish without silently advancing baseFingerprint', () => {
     const store = createMemoryStore()
     const orchScope: DraftScope = {
       serverOrigin: 'https://ais-dv.example.invalid:7077',
@@ -905,37 +920,49 @@ describe('P0-7 & P1: Scoped Multi-Family Draft Workspace & Lifecycle Preservatio
       componentId: 'orchestration',
       omwObjectName: 'ORCH_LIFE_1',
     }
-    const baseline = parseOrchestrationMetadata(
-      { name: 'ORCH_Lifecycle', orchestrationSteps: [] },
-      { omwObjectName: 'ORCH_LIFE_1', name: 'ORCH_Lifecycle', lifecycle: 'shared' },
+    const baseSnapshot = { name: 'ORCH_Lifecycle', orchestrationSteps: [] }
+    const baseFp = computeSourceFingerprint(baseSnapshot)
+    saveScopedDraft(
+      {
+        scope: orchScope,
+        baseFingerprint: baseFp,
+        patches: [{ op: 'set', path: ['description'], value: 'Unsaved local edit before Reserve' }],
+        lifecycle: 'shared',
+      },
+      store,
     )
-    const edited = { ...baseline, description: 'Unsaved local edit before Reserve' }
-    saveScopedOrchestrationDraft(orchScope, edited, store)
 
-    const afterReserve = preserveDraftAcrossLifecycle(orchScope, { lifecycle: 'reserved' }, store)
-    expect(afterReserve?.kind).toBe('orchestration')
-    expect(afterReserve?.lifecycle).toBe('reserved')
-    if (afterReserve?.kind === 'orchestration') {
-      const hydrated = hydrateScopedOrchestrationDraft(afterReserve, {
-        ...baseline,
+    const afterReserve = preserveDraftAcrossLifecycle(
+      orchScope,
+      { lifecycle: 'reserved', serverSourceFingerprint: baseFp },
+      store,
+    )
+    expect(afterReserve?.hasBaselineConflict).toBe(false)
+    expect(afterReserve?.draft.lifecycle).toBe('reserved')
+    if (afterReserve) {
+      const hydrated = hydrateScopedPatchDraft(afterReserve.draft, {
+        snapshot: baseSnapshot,
+        fingerprint: baseFp,
         lifecycle: 'reserved',
       })
-      expect(hydrated.description).toBe('Unsaved local edit before Reserve')
+      expect(hydrated.snapshot['description']).toBe('Unsaved local edit before Reserve')
       expect(hydrated.lifecycle).toBe('reserved')
     }
 
-    // Component draft also preserves edits across Publish
+    // Component draft preserves edits across Publish AND flags baseline conflict if server moved
     const ruleScope: DraftScope = { ...orchScope, componentId: 'rule', omwObjectName: 'RULE_15' }
-    saveScopedComponentDraft(
+    saveScopedDraft(
       {
         scope: ruleScope,
-        name: 'RULE_CheckQty',
-        rawSnapshot: { name: 'RULE_CheckQty', conditions: [] },
-        editedMetaData: {
-          name: 'RULE_CheckQty',
-          conditions: [{ operator: '>', value1: { value: 'Qty' }, value2: { value: '0' } }],
-        },
-        sourceFingerprint: 'fp-1',
+        baseFingerprint: 'fp-1',
+        patches: [
+          {
+            op: 'insert',
+            path: ['conditions'],
+            index: 0,
+            value: { operator: '>', value1: { value: 'Qty' }, value2: { value: '0' } },
+          },
+        ],
         lifecycle: 'reserved',
       },
       store,
@@ -944,15 +971,22 @@ describe('P0-7 & P1: Scoped Multi-Family Draft Workspace & Lifecycle Preservatio
       ruleScope,
       {
         lifecycle: 'pendingApproval',
-        serverMetaData: { name: 'RULE_CheckQty', conditions: [], updateTime: '2026-12-15' },
+        serverSourceFingerprint: 'fp-2-server-moved',
       },
       store,
     )
-    expect(afterPublish?.kind).toBe('component')
-    expect(afterPublish?.lifecycle).toBe('pendingApproval')
-    if (afterPublish?.kind === 'component') {
-      expect(afterPublish.editedMetaData['conditions']).toHaveLength(1)
-      expect(afterPublish.rawSnapshot['updateTime']).toBe('2026-12-15')
+    expect(afterPublish?.draft.lifecycle).toBe('pendingApproval')
+    expect(afterPublish?.draft.baseFingerprint).toBe('fp-1')
+    expect(afterPublish?.hasBaselineConflict).toBe(true)
+    if (afterPublish) {
+      const hydrated = hydrateScopedPatchDraft(afterPublish.draft, {
+        snapshot: { name: 'RULE_CheckQty', conditions: [], updateTime: '2026-12-15' },
+        fingerprint: 'fp-2-server-moved',
+        lifecycle: 'pendingApproval',
+      })
+      expect(hydrated.hasBaselineConflict).toBe(true)
+      expect(hydrated.snapshot['conditions']).toHaveLength(1)
+      expect(hydrated.snapshot['updateTime']).toBe('2026-12-15')
     }
   })
 })

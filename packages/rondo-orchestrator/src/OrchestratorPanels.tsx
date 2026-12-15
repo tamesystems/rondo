@@ -52,6 +52,7 @@ import {
   type UdoDependencyRef,
 } from './udo-catalog.ts'
 import { WireMapper } from './WireMapper.tsx'
+import type { CanvasSelection, WorkbenchDocumentIdentity } from './workbench-doc.ts'
 
 export type SourceViewFormat = 'metadata' | 'mermaid' | 'xstate'
 
@@ -863,10 +864,11 @@ export function renderContractTesterTab(props: ContractTesterPanelProps): RemixN
 }
 
 export interface DiffAndSourcePanelProps {
-  readonly doc: OrchestrationDocument
-  readonly analysis: OrchestrationGraphAnalysis
+  readonly doc?: OrchestrationDocument | undefined
+  readonly sourceFingerprint?: string | undefined
+  readonly analysis?: OrchestrationGraphAnalysis | undefined
   readonly diffs: readonly OrchestrationDiffEntry[]
-  readonly graphDiff: GraphStructuralDiffSummary
+  readonly graphDiff?: GraphStructuralDiffSummary | undefined
   readonly lintIssues: readonly OrchestrationLintIssue[]
   readonly sourceFormat: SourceViewFormat
   readonly metadataOverride?: Readonly<Record<string, unknown>> | undefined
@@ -875,24 +877,30 @@ export interface DiffAndSourcePanelProps {
 }
 
 function sourceContentForFormat(
-  doc: OrchestrationDocument,
-  analysis: OrchestrationGraphAnalysis,
+  doc: OrchestrationDocument | undefined,
+  analysis: OrchestrationGraphAnalysis | undefined,
   format: SourceViewFormat,
   metadataOverride?: Readonly<Record<string, unknown>>,
 ): string {
   switch (format) {
     case 'metadata':
-      return JSON.stringify(metadataOverride ?? serializeOrchestrationMetadata(doc), null, 2)
+      return JSON.stringify(
+        metadataOverride ?? (doc ? serializeOrchestrationMetadata(doc) : {}),
+        null,
+        2,
+      )
     case 'mermaid':
-      return analysis.mermaidFlowchart
+      return analysis?.mermaidFlowchart ?? ''
     case 'xstate':
-      return JSON.stringify(analysis.xstateConfig, null, 2)
+      return JSON.stringify(analysis?.xstateConfig ?? {}, null, 2)
   }
 }
 
 export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNode {
   const { doc, analysis, diffs, graphDiff, lintIssues, sourceFormat, onChangeSourceFormat } = props
-  const sourceText = sourceContentForFormat(doc, analysis, sourceFormat, props.metadataOverride)
+  const effectiveFormat: SourceViewFormat = analysis ? sourceFormat : 'metadata'
+  const sourceText = sourceContentForFormat(doc, analysis, effectiveFormat, props.metadataOverride)
+  const fingerprint = props.sourceFingerprint ?? doc?.sourceFingerprint ?? ''
   return (
     <div mix={panelStack}>
       <div mix={splitGrid}>
@@ -900,17 +908,19 @@ export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNod
           <div mix={rowBetween}>
             <div mix={cardTitle}>Schema-Aware Diff ({diffs.length})</div>
             <code mix={monoChip} title="Source snapshot fingerprint">
-              Snapshot {doc.sourceFingerprint}
+              Snapshot {fingerprint}
             </code>
           </div>
           {diffs.length === 0 ? (
             <div mix={okSmall}>Draft matches immutable wire snapshot cleanly (zero changes).</div>
           ) : (
             <div mix={listCol}>
-              <div mix={mutedText}>
-                Graph delta: +{graphDiff.addedNodeIds.length}/-{graphDiff.removedNodeIds.length}{' '}
-                nodes, +{graphDiff.addedEdgeIds.length}/-{graphDiff.removedEdgeIds.length} edges
-              </div>
+              {graphDiff ? (
+                <div mix={mutedText}>
+                  Graph delta: +{graphDiff.addedNodeIds.length}/-{graphDiff.removedNodeIds.length}{' '}
+                  nodes, +{graphDiff.addedEdgeIds.length}/-{graphDiff.removedEdgeIds.length} edges
+                </div>
+              ) : null}
               {diffs.map((entry) => {
                 const badge = diffBadge(entry.kind)
                 return (
@@ -965,15 +975,17 @@ export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNod
         <div mix={rowBetween}>
           <div mix={cardTitle}>Lossless Export & Graph Source</div>
           <div mix={btnRow}>
-            <SegmentedControl<SourceViewFormat>
-              ariaLabel="Source view format"
-              value={sourceFormat}
-              options={(['metadata', 'mermaid', 'xstate'] as const).map((fmt) => ({
-                value: fmt,
-                label: SOURCE_FORMAT_LABELS[fmt],
-              }))}
-              onChange={onChangeSourceFormat}
-            />
+            {analysis ? (
+              <SegmentedControl<SourceViewFormat>
+                ariaLabel="Source view format"
+                value={effectiveFormat}
+                options={(['metadata', 'mermaid', 'xstate'] as const).map((fmt) => ({
+                  value: fmt,
+                  label: SOURCE_FORMAT_LABELS[fmt],
+                }))}
+                onChange={onChangeSourceFormat}
+              />
+            ) : null}
             <Button
               size="sm"
               variant="secondary"
@@ -996,6 +1008,7 @@ export type InspectorTab = 'step' | 'udo'
 export interface StepInspectorProps {
   readonly doc: OrchestrationDocument
   readonly componentId?: StudioComponentId | undefined
+  readonly selection?: CanvasSelection | undefined
   readonly step?: OrchestrationStepNode | undefined
   readonly readOnly?: boolean | undefined
   readonly security?: UdoActionSecurity | undefined
@@ -1025,7 +1038,7 @@ export interface StepInspectorProps {
 }
 
 function renderUdoIdentityCard(
-  doc: OrchestrationDocument,
+  identity: Pick<OrchestrationDocument, 'omwObjectName' | 'productCode' | 'lifecycle'>,
   security: UdoActionSecurity | undefined,
   monitorUrl: string | undefined,
 ): RemixNode {
@@ -1034,14 +1047,14 @@ function renderUdoIdentityCard(
       <div mix={rowBetween}>
         <div mix={cardTitle}>UDO Identity</div>
         <StatusBadge
-          tone={doc.lifecycle === 'shared' ? 'success' : 'warning'}
-          icon={doc.lifecycle === 'shared' ? 'checkCircle' : 'clock'}
-          label={formatLifecycleLabel(doc.lifecycle)}
+          tone={identity.lifecycle === 'shared' ? 'success' : 'warning'}
+          icon={identity.lifecycle === 'shared' ? 'checkCircle' : 'clock'}
+          label={formatLifecycleLabel(identity.lifecycle)}
         />
       </div>
       <div mix={kvRow}>
-        <code mix={monoChip}>{doc.omwObjectName}</code>
-        <span mix={mutedText}>Sys {doc.productCode}</span>
+        <code mix={monoChip}>{identity.omwObjectName}</code>
+        <span mix={mutedText}>Sys {identity.productCode}</span>
       </div>
       {security ? (
         <div mix={secRow}>
@@ -1444,13 +1457,78 @@ function renderOrchestrationOutputsSection(doc: OrchestrationDocument): RemixNod
   )
 }
 
-export function renderStepInspector(props: StepInspectorProps): RemixNode {
-  const { doc, step, security, monitorUrl, onAddInput, onRemoveInput } = props
-  const effectiveTab: InspectorTab = step === undefined ? 'udo' : (props.activeTab ?? 'step')
+export interface ComponentInspectorProps {
+  readonly identity: WorkbenchDocumentIdentity
+  readonly rawSnapshot: Readonly<Record<string, unknown>>
+  readonly includeKeptAsSaved?: boolean | undefined
+  readonly security?: UdoActionSecurity | undefined
+  readonly monitorUrl?: string | undefined
+}
+
+/** Family-native inspector for non-orchestration UDOs (zero OrchestrationDocument projection). */
+export function renderComponentInspector(props: ComponentInspectorProps): RemixNode {
+  const keptEntries =
+    props.includeKeptAsSaved === true
+      ? extractKeptAsSavedEntries(props.identity.family, props.rawSnapshot)
+      : []
+  return (
+    <div mix={inspectorShell}>
+      <div mix={inspectorBody}>
+        {renderUdoIdentityCard(props.identity, props.security, props.monitorUrl)}
+        {keptEntries.length > 0 ? (
+          <KeptAsSavedSection entries={keptEntries} variant="inspector" />
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+function resolveInspectorTab(props: StepInspectorProps): InspectorTab {
+  if (
+    props.step === undefined ||
+    props.selection?.kind === 'start' ||
+    props.selection?.kind === 'end'
+  ) {
+    return 'udo'
+  }
+  return props.activeTab ?? 'step'
+}
+
+function renderUdoOverviewBody(props: StepInspectorProps): RemixNode {
+  const { doc, selection, security, monitorUrl, onAddInput, onRemoveInput } = props
   const isOrchestration = (props.componentId ?? 'orchestration') === 'orchestration'
   const keptEntries = isOrchestration
     ? extractKeptAsSavedEntries('orchestration', doc.rawSnapshot)
     : []
+  const inputsCard = renderOrchestrationInputsCard(
+    doc,
+    onAddInput,
+    onRemoveInput,
+    props.readOnly === true,
+  )
+  const outputsCard = renderOrchestrationOutputsSection(doc)
+  return (
+    <div mix={inspectorBody}>
+      {renderUdoIdentityCard(doc, security, monitorUrl)}
+      {selection?.kind === 'end' ? (
+        <>
+          {outputsCard}
+          {inputsCard}
+        </>
+      ) : (
+        <>
+          {inputsCard}
+          {outputsCard}
+        </>
+      )}
+      {isOrchestration ? <KeptAsSavedSection entries={keptEntries} variant="inspector" /> : null}
+    </div>
+  )
+}
+
+export function renderStepInspector(props: StepInspectorProps): RemixNode {
+  const { doc, step } = props
+  const effectiveTab = resolveInspectorTab(props)
   return (
     <div mix={inspectorShell}>
       <SegmentedControl<InspectorTab>
@@ -1466,18 +1544,9 @@ export function renderStepInspector(props: StepInspectorProps): RemixNode {
         onChange={(next) => props.onChangeTab?.(next)}
       />
 
-      {effectiveTab === 'step' && step ? (
-        renderSelectedStepBody(props, step)
-      ) : (
-        <div mix={inspectorBody}>
-          {renderUdoIdentityCard(doc, security, monitorUrl)}
-          {renderOrchestrationInputsCard(doc, onAddInput, onRemoveInput, props.readOnly === true)}
-          {renderOrchestrationOutputsSection(doc)}
-          {isOrchestration ? (
-            <KeptAsSavedSection entries={keptEntries} variant="inspector" />
-          ) : null}
-        </div>
-      )}
+      {effectiveTab === 'step' && step
+        ? renderSelectedStepBody(props, step)
+        : renderUdoOverviewBody(props)}
     </div>
   )
 }
