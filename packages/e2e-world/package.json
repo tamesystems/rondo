@@ -1,0 +1,10 @@
+{
+  "name": "@tamesystems/e2e-world",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Test-only strict, stateful in-process fake JD Edwards AIS / JAS world for Rondo black-box E2E journeys",
+  "type": "module",
+  "exports": {
+    "./testing": "./src/testing.ts"
+  }
+}

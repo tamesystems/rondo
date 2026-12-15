@@ -20,6 +20,6 @@
     "jsxImportSource": "remix/component",
     "noEmit": true
   },
-  "include": ["apps", "packages", "scripts", "vite.config.ts"],
+  "include": ["apps", "packages", "scripts", "e2e", "vite.config.ts"],
   "exclude": ["apps/player-android", "packages/rondo-ui-native"]
 }

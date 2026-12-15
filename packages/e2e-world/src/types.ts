@@ -1,0 +1,69 @@
+import type { WorldBehaviorId } from './provenance.ts'
+
+export type WorldEventKind = 'accept' | 'commit' | 'reply'
+
+export interface WorldCommitDetails {
+  readonly resource: string
+  readonly summary: string
+  readonly [key: string]: unknown
+}
+
+export interface WorldWireEvent {
+  readonly seq: number
+  readonly kind: WorldEventKind
+  readonly requestId: string
+  readonly method: string
+  readonly path: string
+  readonly provenanceId?: WorldBehaviorId | undefined
+  readonly bodySummary?: string | undefined
+  readonly body?: unknown
+  readonly status?: number | undefined
+  readonly replySummary?: string | undefined
+  readonly commit?: WorldCommitDetails | undefined
+}
+
+export interface WorldViolation {
+  readonly requestId: string
+  readonly method: string
+  readonly path: string
+  readonly bodySummary: string
+  readonly message: string
+}
+
+export interface WorldEventFilterOptions {
+  readonly sinceSeq?: number | undefined
+  readonly timeoutMs?: number | undefined
+}
+
+export interface JasHostOptions {
+  readonly page: 'studio' | 'player'
+  readonly environment?: string | undefined
+  readonly userId?: string | undefined
+  readonly role?: string | undefined
+  readonly stackId?: string | undefined
+}
+
+export interface WorldTrustConfig {
+  readonly publicKeys: Readonly<Record<string, string>>
+}
+
+export interface RouteReply {
+  readonly status: number
+  readonly contentType: string
+  readonly body: string | Uint8Array
+  readonly provenanceId: WorldBehaviorId
+}
+
+export class WorldRequestError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'WorldRequestError'
+  }
+}
+
+export class WorldStrictnessError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'WorldStrictnessError'
+  }
+}

@@ -1,0 +1,273 @@
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vite-plus/test'
+
+import { createWorld, listWorldBehaviors, type World } from './testing.ts'
+
+const worlds: World[] = []
+const tempDirs: string[] = []
+
+function makeDist(): { readonly studio: string; readonly player: string } {
+  const root = mkdtempSync(join(tmpdir(), 'e2e-world-test-'))
+  tempDirs.push(root)
+  const studio = join(root, 'studio')
+  const player = join(root, 'player')
+  mkdirSync(studio, { recursive: true })
+  mkdirSync(player, { recursive: true })
+  writeFileSync(join(studio, 'home.html'), '<!doctype html><title>Studio</title>')
+  writeFileSync(join(player, 'home.html'), '<!doctype html><title>Player</title>')
+  return { studio, player }
+}
+
+async function startWorld(options?: Parameters<typeof createWorld>[0]): Promise<World> {
+  const world = await createWorld({ dist: makeDist(), ...options })
+  worlds.push(world)
+  return world
+}
+
+async function postJson(world: World, path: string, body: unknown): Promise<Response> {
+  return fetch(world.url(path), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+function inputs(values: Readonly<Record<string, string>>): {
+  inputs: readonly { name: string; value: string }[]
+} {
+  return { inputs: Object.entries(values).map(([name, value]) => ({ name, value })) }
+}
+
+afterEach(async () => {
+  for (const world of worlds.splice(0)) {
+    await world.close()
+  }
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+describe('strict in-process E2E World', () => {
+  it('records unexpected requests with method, path, body summary and fails assertions', async () => {
+    const world = await startWorld()
+    const response = await postJson(world, '/unexpected/path', {
+      inputs: [{ name: 'NOTE', value: 'BODY-SENTINEL' }],
+    })
+    expect(response.status).toBe(500)
+    const body = await response.text()
+    expect(body).toContain('Unexpected request POST /unexpected/path')
+    expect(body).toContain('BODY-SENTINEL')
+
+    const unknownOrch = await postJson(world, '/jderest/orchestrator/NOT_A_REAL_ORCH', {})
+    expect(unknownOrch.status).toBe(500)
+    expect(await unknownOrch.text()).toContain('Unexpected orchestration')
+
+    expect(world.violations).toHaveLength(2)
+    expect(world.violations[0]?.method).toBe('POST')
+    expect(world.violations[0]?.path).toBe('/unexpected/path')
+    expect(world.violations[0]?.bodySummary).toContain('BODY-SENTINEL')
+    expect(() => world.assertNoViolations()).toThrow(/Unexpected request POST \/unexpected\/path/)
+    expect(world.wireLog.some((event) => event.kind === 'commit')).toBe(false)
+  })
+
+  it('commits publish state with separate accept, commit and reply events and exact byte readback', async () => {
+    const world = await startWorld()
+    const specJson = '{"format":"e1-signed-stack-v1","raw":"bytes-stored-verbatim"}'
+    const publish = await postJson(
+      world,
+      '/jderest/orchestrator/E1STACKS_ORCH_PUBLISH',
+      inputs({
+        STACK_ID: 'j1-stock',
+        STACK_TITLE: 'J1 Stock',
+        STACK_DESC: 'Distinctive J1 stock lookup',
+        CATEGORY: 'Operations',
+        ROLE: '*ALL',
+        VERSION: '1.2.3',
+        MODE: 'QUERY',
+        STATUS: 'PUBLISHED',
+        NOTES: 'J1 release',
+        SPEC_JSON: specJson,
+      }),
+    )
+    expect(publish.status).toBe(200)
+    expect(await publish.json()).toEqual({ jde__status: 'SUCCESS' })
+
+    const events = world.wireLog.filter(
+      (event) => event.path === '/jderest/orchestrator/E1STACKS_ORCH_PUBLISH',
+    )
+    expect(events.map((event) => event.kind)).toEqual(['accept', 'commit', 'reply'])
+    expect(events[0]?.bodySummary).toContain('STACK_ID')
+    expect(events[0]?.bodySummary).toContain('VERSION')
+    expect(events[1]?.commit?.resource).toBe('catalog-publish')
+    expect(events[1]?.commit?.['mediaObjectKey']).toBe('j1-stock_v1.2.3')
+    expect(events[2]?.provenanceId).toBe('catalog.orch.publish')
+
+    const stored = world.state.readMediaObjectBytes('GT55STACKS', ['j1-stock_v1.2.3'])
+    expect(stored).toBeInstanceOf(Uint8Array)
+    expect(new TextDecoder().decode(stored)).toBe(specJson)
+    expect(world.state.readMediaObjectText('GT55STACKS', ['j1-stock'])).toBe(specJson)
+    expect(world.state.catalogEntries()).toEqual([
+      {
+        stackId: 'j1-stock',
+        role: '*ALL',
+        title: 'J1 Stock',
+        subtitle: 'Distinctive J1 stock lookup',
+        category: 'Operations',
+        mediaObjectKey: 'j1-stock_v1.2.3',
+        mode: 'QUERY',
+        status: 'PUBLISHED',
+        version: '1.2.3',
+        notes: 'J1 release',
+      },
+    ])
+
+    const getSpec = await postJson(
+      world,
+      '/jderest/orchestrator/E1STACKS_ORCH_GETSPEC',
+      inputs({ NAME: 'j1-stock_v1.2.3' }),
+    )
+    expect(await getSpec.json()).toEqual({ text: specJson })
+
+    const roles = await postJson(
+      world,
+      '/jderest/orchestrator/E1STACKS_ORCH_USERROLES',
+      inputs({ USER: 'J1_USER' }),
+    )
+    expect(await roles.json()).toEqual({
+      ServiceRequest1: {
+        fs_DATABROWSE_V95921: { data: { gridData: { rowset: [{ F95921_FRROLE: '*ALL' }] } } },
+      },
+    })
+
+    const list = await postJson(
+      world,
+      '/jderest/orchestrator/E1STACKS_ORCH_STACKLIST',
+      inputs({ ROLE: '*ALL' }),
+    )
+    const listBody = (await list.json()) as {
+      ServiceRequest1: {
+        fs_DATABROWSE_F55STACKS: { data: { gridData: { rowset: Record<string, string>[] } } }
+      }
+    }
+    expect(listBody.ServiceRequest1.fs_DATABROWSE_F55STACKS.data.gridData.rowset[0]).toMatchObject({
+      F55STACKS_KY: 'j1-stock',
+      F55STACKS_OBNM: 'j1-stock_v1.2.3',
+      F55STACKS_STAT: 'PUBLISHED',
+      F55STACKS_VER: '1.2.3',
+    })
+
+    const stock = await postJson(world, '/jderest/orchestrator/ORCH_STOCK_LOOKUP', inputs({}))
+    const stockBody = (await stock.json()) as { fs_DATABROWSE_F41021: unknown }
+    expect(stockBody.fs_DATABROWSE_F41021).toBeDefined()
+    expect(world.wireLog.some((e) => e.provenanceId === 'catalog.orch.getspec')).toBe(true)
+    expect(world.wireLog.some((e) => e.provenanceId === 'catalog.orch.stacklist')).toBe(true)
+    expect(world.wireLog.some((e) => e.provenanceId === 'demo.query.stock-lookup')).toBe(true)
+    world.assertNoViolations()
+  })
+
+  it('serves token, Media Object get/add/list endpoints from shared state', async () => {
+    const world = await startWorld()
+    const tokenResponse = await postJson(world, '/jderest/v2/tokenrequest', {
+      deviceName: 'e2e-world',
+      username: 'J1_USER',
+      password: 'secret',
+      environment: 'JPD920',
+      role: '*ALL',
+    })
+    expect(tokenResponse.status).toBe(200)
+    const tokenBody = (await tokenResponse.json()) as {
+      username: string
+      environment: string
+      userInfo: { token: string }
+    }
+    expect(tokenBody.username).toBe('J1_USER')
+    expect(tokenBody.environment).toBe('JPD920')
+    expect(tokenBody.userInfo.token).toContain('J1_USER')
+
+    const add = await postJson(world, '/jderest/v2/file/addtext.ais', {
+      moStructure: 'gt55stacks',
+      moKey: ['note-key'],
+      inputText: 'hello media',
+    })
+    expect(add.status).toBe(200)
+    const addBody = (await add.json()) as { jde__status: string; sequence: number }
+    expect(addBody.jde__status).toBe('SUCCESS')
+    expect(addBody.sequence).toBe(1)
+    const commit = world.wireLog.find((e) => e.kind === 'commit')
+    expect(commit?.commit?.resource).toBe('media-object-addtext')
+
+    const get = await postJson(world, '/jderest/v2/file/gettext.ais', {
+      moStructure: 'GT55STACKS',
+      moKey: ['note-key'],
+    })
+    expect(await get.json()).toEqual({ text: 'hello media' })
+
+    const list = await postJson(world, '/jderest/v2/file/list.ais', {
+      moStructure: 'GT55STACKS',
+      moKey: ['note-key'],
+    })
+    expect(await list.json()).toEqual({
+      mediaObjects: [{ sequence: 1, itemName: 'Note', moType: 'TEXT', text: 'hello media' }],
+    })
+    world.assertNoViolations()
+  })
+
+  it('serves the built Classic Page shell and static artifacts unchanged with trust config', async () => {
+    const dist = makeDist()
+    const world = await startWorld({
+      dist,
+      environment: 'JPD920',
+      userId: 'J1_USER',
+      role: '*ALL',
+      trust: { publicKeys: { 'pd-key': 'aa'.repeat(32) } },
+    })
+    const shellUrl = world.jasUrl('player', {
+      environment: 'JPD920',
+      userId: 'J1_USER',
+      role: '*ALL',
+      stackId: 'j1-stock',
+    })
+    const shell = await fetch(shellUrl)
+    expect(shell.status).toBe(200)
+    const html = await shell.text()
+    expect(html).toContain('/jde/e1pages/player/home.html?stack=j1-stock')
+    expect(html).toContain('window.AISProxy = realProxy')
+    expect(html).toContain('window.callAISService')
+    expect(html).toContain('window.getUserId')
+    expect(html).toContain('JPD920')
+    expect(html).toContain('__E1PAGES_STACK_TRUST__')
+    expect(html).toContain('aa'.repeat(32))
+
+    const asset = await fetch(world.url('/jde/e1pages/player/home.html'))
+    expect(asset.status).toBe(200)
+    expect(await asset.text()).toBe('<!doctype html><title>Player</title>')
+
+    const missing = await fetch(world.url('/jde/e1pages/player/missing.js'))
+    expect(missing.status).toBe(500)
+    expect(() => world.assertNoViolations()).toThrow(/missing\.js/)
+  })
+
+  it('publishes a provenance registry covering every behaviour with valid recorded fixtures', () => {
+    const behaviors = listWorldBehaviors()
+    expect(behaviors.length).toBeGreaterThan(10)
+    const ids = new Set<string>()
+    for (const behavior of behaviors) {
+      expect(ids.has(behavior.id)).toBe(false)
+      ids.add(behavior.id)
+      expect(behavior.description.length).toBeGreaterThan(10)
+      if (behavior.provenance.startsWith('recorded:')) {
+        const fixturePath = behavior.provenance.slice('recorded:'.length)
+        expect(fixturePath.startsWith('fixtures/jde/')).toBe(true)
+        expect(existsSync(join(process.cwd(), fixturePath))).toBe(true)
+      } else {
+        expect(['documented', 'assumed']).toContain(behavior.provenance)
+      }
+    }
+    expect(ids.has('catalog.orch.publish')).toBe(true)
+    expect(ids.has('jas.host-shell')).toBe(true)
+    expect(ids.has('ais.media.gettext')).toBe(true)
+  })
+})

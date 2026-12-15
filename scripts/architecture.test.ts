@@ -2495,6 +2495,109 @@ function checkR64d2OperatorCommandsAndEnvelopeAuthority(): string[] {
   return failures
 }
 
+const E2E_IMPORT_ALLOWLIST: ReadonlySet<string> = new Set([
+  '@playwright/test',
+  '@tamesystems/e2e-world/testing',
+  '@tamesystems/rondo-contracts',
+])
+
+function e2eImportViolation(file: string, specifier: string): string | undefined {
+  if (isBuiltin(specifier) || E2E_IMPORT_ALLOWLIST.has(specifier)) {
+    return undefined
+  }
+  if (specifier.startsWith('.') && !specifier.includes('..')) {
+    const target = posix.normalize(posix.join(dirname(file), specifier))
+    if (target === 'e2e' || target.startsWith('e2e/')) {
+      return undefined
+    }
+  }
+  return `${file}: e2e may only import @playwright/test, @tamesystems/e2e-world/testing, @tamesystems/rondo-contracts, or node builtins (found ${specifier})`
+}
+
+function checkE2eBlackBoxImports(): string[] {
+  if (!existsSync('e2e')) {
+    return []
+  }
+  const failures: string[] = []
+  for (const file of sourceFiles('e2e')) {
+    for (const specifier of imports(readFileSync(file, 'utf8'))) {
+      const violation = e2eImportViolation(file, specifier)
+      if (violation !== undefined) {
+        failures.push(violation)
+      }
+    }
+  }
+  return failures
+}
+
+function checkE2eNoEvaluateOrSleeps(): string[] {
+  if (!existsSync('e2e')) {
+    return []
+  }
+  const failures: string[] = []
+  for (const file of sourceFiles('e2e')) {
+    const source = stripComments(readFileSync(file, 'utf8'))
+    if (/\bevaluate\s*\(/.test(source)) {
+      failures.push(
+        `${file}: page.evaluate is forbidden in e2e journeys (geometry-only exception is not used)`,
+      )
+    }
+    if (/\b(?:sleep|delay|setTimeout|waitForTimeout)\s*\(/.test(source)) {
+      failures.push(
+        `${file}: sleeps/delays are forbidden in e2e journeys; wait on World events or accessible UI`,
+      )
+    }
+  }
+  return failures
+}
+
+function checkProductionIsolatedFromE2eWorld(): string[] {
+  const failures: string[] = []
+  for (const root of ['apps', 'packages']) {
+    for (const file of sourceFiles(root)) {
+      if (isTest(file) || file.startsWith('packages/e2e-world/')) {
+        continue
+      }
+      for (const specifier of imports(readFileSync(file, 'utf8'))) {
+        if (specifier.startsWith('@tamesystems/e2e-world')) {
+          failures.push(`${file}: production code may not import ${specifier}`)
+          continue
+        }
+        if (!specifier.startsWith('.')) {
+          continue
+        }
+        const target = posix.normalize(posix.join(dirname(file), specifier))
+        if (target.startsWith('packages/e2e-world/') || target.startsWith('e2e/')) {
+          failures.push(`${file}: production code may not reach test-only ${target}`)
+        }
+      }
+    }
+  }
+  return failures
+}
+
+function checkE2eWorldExportsTestOnlyEntry(): string[] {
+  const manifestPath = 'packages/e2e-world/package.json'
+  if (!existsSync(manifestPath)) {
+    return [`${manifestPath}: missing e2e-world package manifest`]
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+    readonly exports?: Record<string, unknown>
+  }
+  const exports = manifest.exports ?? {}
+  const keys = Object.keys(exports)
+  const failures: string[] = []
+  if (keys.length !== 1 || keys[0] !== './testing') {
+    failures.push(
+      `${manifestPath}: e2e-world must export only the test-only "./testing" entry (found ${keys.join(', ')})`,
+    )
+  }
+  if (exports['./testing'] !== './src/testing.ts') {
+    failures.push(`${manifestPath}: "./testing" must point at ./src/testing.ts`)
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
   it('enforces Tier-0 AST purity and plain-text verifiability ledger integrity', () => {
     expect(checkVerifiabilityLedgers()).toEqual([])
@@ -2582,6 +2685,13 @@ describe('architectural boundaries', () => {
 
   it('routes all EnterpriseOne transport through @tamesystems/rondo-host, never direct fetch or AISProxy', () => {
     expect(checkDirectTransport()).toEqual([])
+  })
+
+  it('enforces e2e black-box import allowlist, no evaluate/sleeps, and production isolation from e2e-world', () => {
+    expect(checkE2eBlackBoxImports()).toEqual([])
+    expect(checkE2eNoEvaluateOrSleeps()).toEqual([])
+    expect(checkProductionIsolatedFromE2eWorld()).toEqual([])
+    expect(checkE2eWorldExportsTestOnlyEntry()).toEqual([])
   })
 
   it('enforces R6.4a single servlet positive-evidence authority in @tamesystems/jde-wire and Ignition lease fencing', () => {

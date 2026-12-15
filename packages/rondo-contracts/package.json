@@ -1,0 +1,13 @@
+{
+  "name": "@tamesystems/rondo-contracts",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Declared cross-component contract matrix and static emission-to-consumer checker for Rondo",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tamesystems/rondo-stacks": "workspace:*"
+  }
+}

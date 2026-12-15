@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "meta": {
+    "id": "e2e-j1-stock",
+    "title": "J1 Stock Lookup",
+    "subtitle": "Distinctive J1 stock action for publish-to-PD verification"
+  },
+  "orchestrations": {
+    "stockLookup": {
+      "name": "ORCH_STOCK_LOOKUP",
+      "label": "Load J1 stock",
+      "mode": "query",
+      "inputFormat": "inputs",
+      "resultPath": "fs_DATABROWSE_F41021.data.gridData.rowset"
+    }
+  },
+  "initialState": {
+    "stock": []
+  },
+  "initialCard": "main",
+  "cards": [
+    {
+      "id": "main",
+      "title": "J1 Stock",
+      "onEnter": [
+        {
+          "type": "callOrchestration",
+          "binding": "stockLookup",
+          "inputs": {},
+          "targetStateKey": "stock"
+        }
+      ],
+      "blocks": [
+        {
+          "kind": "section",
+          "id": "stock-section",
+          "title": "J1 stock action",
+          "blocks": [
+            {
+              "kind": "form",
+              "id": "stock-form",
+              "columns": 1,
+              "fields": [],
+              "actions": [
+                {
+                  "id": "load-j1-stock",
+                  "label": "Load J1 stock",
+                  "variant": "primary",
+                  "actions": [
+                    {
+                      "type": "callOrchestration",
+                      "binding": "stockLookup",
+                      "inputs": {},
+                      "targetStateKey": "stock"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "table",
+              "id": "stock-table",
+              "title": "On hand",
+              "rowsPath": "stock",
+              "emptyMessage": "No stock loaded.",
+              "columns": [
+                { "key": "F41021_LITM", "label": "Item" },
+                { "key": "F41021_MCU", "label": "Branch" },
+                { "key": "F41021_LOCN", "label": "Location" },
+                { "key": "F41021_PQOH", "label": "Quantity On Hand" }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,119 @@
+// Provenance registry for every fake behaviour in the strict in-process E2E World.
+// Each behaviour is either `documented`, `assumed`, or `recorded:<fixture path>`.
+
+export type WorldProvenance = 'documented' | 'assumed' | `recorded:${string}`
+
+export interface WorldBehaviorProvenance {
+  readonly id: string
+  readonly provenance: WorldProvenance
+  readonly description: string
+}
+
+export const WORLD_BEHAVIORS = {
+  'strictness.unknown-request': {
+    id: 'strictness.unknown-request',
+    provenance: 'documented',
+    description:
+      'Any request outside the declared AIS/JAS/static surface is rejected and recorded as a test failure.',
+  },
+  'jas.host-shell': {
+    id: 'jas.host-shell',
+    provenance: 'documented',
+    description:
+      'Same-origin JAS shell page embeds the built Classic Page in an iframe and exposes top.AISProxy / top.callAISService / identity getters.',
+  },
+  'jas.identity': {
+    id: 'jas.identity',
+    provenance: 'documented',
+    description:
+      'JAS host identity getters (getUserId, getUserInfo, getEnvironment, getLoginRole/getRole, CHP_SP) follow the shapes consumed by @tamesystems/jde-jas.',
+  },
+  'jas.trust-config': {
+    id: 'jas.trust-config',
+    provenance: 'assumed',
+    description:
+      'World test harness exposes the configured pinned public keys on the JAS host window for future deployable trust wiring; no production code reads it yet.',
+  },
+  'jas.static-dist': {
+    id: 'jas.static-dist',
+    provenance: 'documented',
+    description:
+      'Built Classic Page artifacts are served unchanged under /jde/e1pages/<page>/home.html.',
+  },
+  'ais.token.request': {
+    id: 'ais.token.request',
+    provenance: 'assumed',
+    description:
+      'AIS v2 POST /jderest/v2/tokenrequest returns a token session shape parsed by @tamesystems/jde-ais createAisTokenAuthClient.',
+  },
+  'ais.media.gettext': {
+    id: 'ais.media.gettext',
+    provenance: 'assumed',
+    description:
+      'AIS v2 POST /jderest/v2/file/gettext.ais returns { text } for an F00165 plain-text Media Object key.',
+  },
+  'ais.media.addtext': {
+    id: 'ais.media.addtext',
+    provenance: 'assumed',
+    description:
+      'AIS v2 POST /jderest/v2/file/addtext.ais appends an F00165 text item and returns a sequence/addTextStatus confirmation shape classified by @tamesystems/jde-wire.',
+  },
+  'ais.media.list': {
+    id: 'ais.media.list',
+    provenance: 'assumed',
+    description:
+      'AIS v2 POST /jderest/v2/file/list.ais returns { mediaObjects } entries for the requested F00165 key.',
+  },
+  'ais.mutation-ack': {
+    id: 'ais.mutation-ack',
+    provenance: 'recorded:fixtures/jde/stacks-p4113-transfer-success.json',
+    description:
+      'Mutation success envelope { jde__status: "SUCCESS" } matches the recorded success fixture subset.',
+  },
+  'catalog.orch.userroles': {
+    id: 'catalog.orch.userroles',
+    provenance: 'documented',
+    description:
+      'E1STACKS_ORCH_USERROLES returns ServiceRequest1.fs_DATABROWSE_V95921.data.gridData.rowset per docs/jde-setup-kit/CATALOG_ORCHESTRATIONS.md.',
+  },
+  'catalog.orch.stacklist': {
+    id: 'catalog.orch.stacklist',
+    provenance: 'documented',
+    description:
+      'E1STACKS_ORCH_STACKLIST returns published F55STACKS rows for the requested role in ServiceRequest1.fs_DATABROWSE_F55STACKS.data.gridData.rowset.',
+  },
+  'catalog.orch.getspec': {
+    id: 'catalog.orch.getspec',
+    provenance: 'documented',
+    description:
+      'E1STACKS_ORCH_GETSPEC reads GT55STACKS Media Object text by NAME and returns { text } without inspecting or signing the envelope.',
+  },
+  'catalog.orch.publish': {
+    id: 'catalog.orch.publish',
+    provenance: 'documented',
+    description:
+      'E1STACKS_ORCH_PUBLISH stores SPEC_JSON under versioned and active GT55STACKS keys, upserts the F55STACKS row, and commits accept/commit/reply events.',
+  },
+  'demo.query.stock-lookup': {
+    id: 'demo.query.stock-lookup',
+    provenance: 'recorded:fixtures/jde/stacks-f41021-databrowse-success.json',
+    description:
+      'ORCH_STOCK_LOOKUP returns the exact recorded F41021 DataBrowse success response from the fixture file.',
+  },
+  'world.state-store': {
+    id: 'world.state-store',
+    provenance: 'assumed',
+    description:
+      'In-memory F00165 Media Object and F55STACKS catalog state read back through the public World state API.',
+  },
+} as const satisfies Readonly<Record<string, WorldBehaviorProvenance>>
+
+export type WorldBehaviorId = keyof typeof WORLD_BEHAVIORS
+
+export function behaviorProvenance(id: WorldBehaviorId): WorldBehaviorProvenance {
+  return WORLD_BEHAVIORS[id]
+}
+
+export function listWorldBehaviors(): readonly WorldBehaviorProvenance[] {
+  return Object.values(WORLD_BEHAVIORS)
+}
