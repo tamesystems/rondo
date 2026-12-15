@@ -201,6 +201,18 @@ Consensus structural rewrites prioritized ahead of Phase 4 expansion after compl
   - [ ] **R10.4 — Truth from the destination (M1, M3, M7):** Journeys and package witnesses assert where the effect actually landed (World state, read-back), never only UI text; context/binding checks must compare independent sources (a check comparing a value with itself is a test failure).
   - [ ] **R10.5 — Guarantee evidence map (M1–M9):** `docs/verifiability/guarantee-evidence.json` maps each guarantee to the checks that evidence it; `verify` fails if a guarantee has no evidence or references a missing check. The R8 confidence report reads this map.
   - [ ] **R10.6 — Class-guard rule:** every defect fix names its class and adds or extends that class's guard (enforced in `AGENTS.md` and the PR template).
+- [ ] **R11 (P1 — Faster Stacks Primitives, Same Evidence) — see [`VELOCITY_PLAN.md`](VELOCITY_PLAN.md):** Make adding a block or action a small, compiler- and test-guided change without weakening M1–M9 or R10.1. R9 always has priority in shared files.
+  - [ ] **R11.1** `jde-wire` size gate counts every static chunk; limit 20,480 bytes (owner-approved) so `ci-linux` reaches its later steps.
+  - [ ] **R11.2** Fix the order-dependent test failures (`TemplateField`, `phase9-studio`, `ed25519-signing-key`); isolate tests; shuffle with a printed seed; quarantine rules.
+  - [ ] **R11.3** R9 #29: `rawResponse` shows "unavailable" for a missing value on web and native.
+  - [ ] **R11.4–R11.5** Step timing records; slow-gate alert that opens an issue and never fails a PR.
+  - [ ] **R11.6** One reference walk (`walkStackBlocks`) feeds lineage; nested reads/writes all found.
+  - [ ] **R11.7** One exhaustive Studio block catalog (adds Tabs to the picker).
+  - [ ] **R11.8** Conformance cases for every block kind on web and native.
+  - [ ] **R11.9–R11.11** Shared validators, leaf-definition path piloted with `banner`, `pnpm block <kind>`.
+  - [ ] **R11.12** Experiment: add `progress` both ways; stop rule in the plan.
+  - [ ] **R11.13–R11.14** Move effect families out of `stack-session.ts` through the R10.1 gateway; named-file shrink ratchet.
+  - [ ] **R11.15** Overlap independent `verify` steps when timing data supports it.
 
 ---
 

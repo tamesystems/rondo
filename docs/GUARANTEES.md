@@ -156,6 +156,7 @@ Status at acceptance (source review of `5e7367f`). Each item is fixed test-first
 - [x] **26.** The drift check passes with zero captures (M9). [check-jde-drift.ts:126](../scripts/check-jde-drift.ts#L126) Fixed: zero captures fails closed as no evidence unless `--allow-empty` is explicit; `scripts/jde-drift.test.ts`.
 - [ ] **27.** Live evidence is mainly from Tools 9.2.26.2, not the target 9.2.7.2 (M9). [JDE_CLASSIC_PAGES.md:4](../docs/JDE_CLASSIC_PAGES.md#L4)
 - [x] **28.** Package CI checks that a Changeset exists, not that its version bump is right (section 4). [ecosystem-release.yml:51](../.github/workflows/ecosystem-release.yml#L51) Fixed: API report diffs are checked against Changeset bump types and wired into ecosystem release CI; `scripts/check-changeset-bumps.test.ts`.
+- [ ] **29.** The `rawResponse` block shows `{}` on web but nothing on native for a missing value, so the two runtimes disagree and web implies data exists (M4). [DataBlocks.tsx:538](../packages/rondo-stacks/src/blocks/DataBlocks.tsx#L538), [NativeStackBlocks.tsx:1168](../packages/rondo-ui-native/src/NativeStackBlocks.tsx#L1168)
 
 **Evidence gap, not a known defect:** audit secret redaction across logs and exports (M8).
 
