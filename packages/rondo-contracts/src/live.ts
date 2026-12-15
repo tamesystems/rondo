@@ -55,7 +55,12 @@ const CLASSIC_PAGE_BOOT = 'apps/player/app/main.tsx'
 const CLASSIC_PAGE_TRUST = 'apps/player/app/player/trust.ts'
 const IGNITION_HOST = 'packages/rondo-ignition-web/src/IgnitionStackHost.tsx'
 const IGNITION_RUNTIME_ENV = 'packages/rondo-ignition-web/src/runtime-env.ts'
+const ANDROID_APP = 'apps/player-android/src/App.tsx'
 const ANDROID_CATALOG = 'apps/player-android/src/catalog.ts'
+const STUDIO_PUBLISH_MODAL = 'apps/studio/app/stacks/PublishPlayerModal.tsx'
+const STUDIO_PUBLISH_BACKLOG =
+  'backlog item 13 in docs/GUARANTEES.md §6 (Quick Publish never signs)'
+const ANDROID_TRUST_BACKLOG = 'backlog item 4 (Android remainder)'
 
 let publishSequence = 0
 const manifestCache = new Map<string, StackTrustManifest>()
@@ -82,6 +87,119 @@ function readSource(rootDir: string, relativePath: string): string | undefined {
     return readFileSync(resolve(rootDir, relativePath), 'utf8')
   } catch {
     return undefined
+  }
+}
+
+function skipQuoted(source: string, start: number, quote: string): number {
+  let index = start + 1
+  while (index < source.length) {
+    if (source[index] === '\\') {
+      index += 2
+      continue
+    }
+    if (source[index] === quote) {
+      return index + 1
+    }
+    index += 1
+  }
+  return source.length
+}
+
+function skipNonCode(source: string, index: number): number | undefined {
+  const ch = source[index]
+  if (ch === "'" || ch === '"' || ch === '`') {
+    return skipQuoted(source, index, ch)
+  }
+  if (ch === '/' && source[index + 1] === '/') {
+    const newline = source.indexOf('\n', index + 2)
+    return newline < 0 ? source.length : newline + 1
+  }
+  if (ch === '/' && source[index + 1] === '*') {
+    const commentEnd = source.indexOf('*/', index + 2)
+    return commentEnd < 0 ? source.length : commentEnd + 2
+  }
+  return undefined
+}
+
+function findMatchingParen(source: string, openIndex: number): number {
+  let depth = 0
+  let index = openIndex
+  while (index < source.length) {
+    const skipped = skipNonCode(source, index)
+    if (skipped !== undefined) {
+      index = skipped
+      continue
+    }
+    if (source[index] === '(') {
+      depth += 1
+    } else if (source[index] === ')') {
+      depth -= 1
+      if (depth === 0) {
+        return index
+      }
+    }
+    index += 1
+  }
+  return -1
+}
+
+function findCallArguments(
+  source: string,
+  callee: string,
+): { readonly callIndex: number; readonly args: string } | undefined {
+  const pattern = new RegExp(`\\b${callee}\\s*\\(`, 'g')
+  let match = pattern.exec(source)
+  while (match !== null) {
+    const openIndex = source.indexOf('(', match.index)
+    if (openIndex >= 0) {
+      const closeIndex = findMatchingParen(source, openIndex)
+      if (closeIndex >= 0) {
+        return { callIndex: match.index, args: source.slice(openIndex + 1, closeIndex) }
+      }
+    }
+    match = pattern.exec(source)
+  }
+  return undefined
+}
+
+export interface StudioPublishSigningObservation {
+  readonly sourcePath: string
+  readonly line: number
+  readonly signsEnvelope: boolean
+  readonly detail: string
+}
+
+/** Derives whether Studio Quick Publish currently passes Ed25519 signing to publishJdeStackSpec. */
+export function observeStudioPublishSigning(
+  rootDir = process.cwd(),
+): StudioPublishSigningObservation {
+  const source = readSource(rootDir, STUDIO_PUBLISH_MODAL)
+  if (source === undefined) {
+    return {
+      sourcePath: STUDIO_PUBLISH_MODAL,
+      line: 0,
+      signsEnvelope: false,
+      detail: `${STUDIO_PUBLISH_MODAL} is missing; ${STUDIO_PUBLISH_BACKLOG}`,
+    }
+  }
+  const call = findCallArguments(source, 'publishJdeStackSpec')
+  if (call === undefined) {
+    return {
+      sourcePath: STUDIO_PUBLISH_MODAL,
+      line: 0,
+      signsEnvelope: false,
+      detail: `could not locate publishJdeStackSpec call in ${STUDIO_PUBLISH_MODAL}; ${STUDIO_PUBLISH_BACKLOG}`,
+    }
+  }
+  const line = lineAtOffset(source, call.callIndex)
+  const signsEnvelope = /\bsigning\s*(?::|,|\})/.test(call.args)
+  return {
+    sourcePath: STUDIO_PUBLISH_MODAL,
+    line,
+    signsEnvelope,
+    detail: signsEnvelope
+      ? `publishJdeStackSpec call at ${STUDIO_PUBLISH_MODAL}:${line} passes signing`
+      : `publishJdeStackSpec call at ${STUDIO_PUBLISH_MODAL}:${line} omits signing; Studio Quick Publish sends unsigned payloads; ${STUDIO_PUBLISH_BACKLOG}`,
   }
 }
 
@@ -178,30 +296,91 @@ function observeIgnitionWiring(rootDir: string): BootWiringObservation {
   }
 }
 
+function androidCatalogThreadsVerifyOptions(catalogSource: string): boolean {
+  const resolveMatch =
+    /resolveHostTrustPolicy\(\s*enterpriseOne\.user\.environment,\s*verifyOptions\s*\)/.exec(
+      catalogSource,
+    )
+  return (
+    resolveMatch !== null &&
+    /loadJdeStackSpec\([\s\S]{0,300}?\beffectiveVerify\b/.test(catalogSource)
+  )
+}
+
+function androidTrustWiringDetail(input: {
+  readonly callFound: boolean
+  readonly passesVerifyOptions: boolean
+  readonly readsTrustManifest: boolean
+  readonly catalogThreads: boolean
+}): string {
+  if (
+    input.callFound &&
+    input.passesVerifyOptions &&
+    input.readsTrustManifest &&
+    input.catalogThreads
+  ) {
+    return 'App.tsx passes verifyOptions from an embedded trust manifest into loadAndroidJdeCatalog and catalog.ts threads it through resolveHostTrustPolicy/loadJdeStackSpec'
+  }
+  const missing: string[] = []
+  if (!input.callFound) {
+    missing.push(`could not locate loadAndroidJdeCatalog call in ${ANDROID_APP}`)
+  } else {
+    if (!input.passesVerifyOptions) {
+      missing.push('loadAndroidJdeCatalog call omits verifyOptions')
+    }
+    if (!input.readsTrustManifest) {
+      missing.push('App.tsx never reads an embedded trust manifest')
+    }
+  }
+  if (!input.catalogThreads) {
+    missing.push(
+      'catalog.ts does not thread verifyOptions through resolveHostTrustPolicy/loadJdeStackSpec',
+    )
+  }
+  return `${missing.join('; ')}; ${ANDROID_TRUST_BACKLOG}`
+}
+
 function observeAndroidCatalogWiring(rootDir: string): BootWiringObservation {
-  const source = readSource(rootDir, ANDROID_CATALOG)
-  if (source === undefined) {
+  const appSource = readSource(rootDir, ANDROID_APP)
+  const catalogSource = readSource(rootDir, ANDROID_CATALOG)
+  if (appSource === undefined) {
+    return {
+      hostTarget: 'android',
+      sourcePath: ANDROID_APP,
+      line: 0,
+      hasPinnedTrustWiring: false,
+      detail: `source file is missing; ${ANDROID_TRUST_BACKLOG}`,
+    }
+  }
+  if (catalogSource === undefined) {
     return {
       hostTarget: 'android',
       sourcePath: ANDROID_CATALOG,
       line: 0,
       hasPinnedTrustWiring: false,
-      detail: 'source file is missing',
+      detail: `Android catalog module is missing; ${ANDROID_TRUST_BACKLOG}`,
     }
   }
-  const resolveMatch =
-    /resolveHostTrustPolicy\(\s*enterpriseOne\.user\.environment,\s*verifyOptions\s*\)/.exec(source)
-  const threadsEffective =
-    resolveMatch !== null && /loadJdeStackSpec\([\s\S]{0,300}?\beffectiveVerify\b/.test(source)
-  const hasPinnedTrustWiring = resolveMatch !== null && threadsEffective
+  const call = findCallArguments(appSource, 'loadAndroidJdeCatalog')
+  const line = call === undefined ? 0 : lineAtOffset(appSource, call.callIndex)
+  const passesVerifyOptions = call !== undefined && /\bverifyOptions\b/.test(call.args)
+  const readsTrustManifest =
+    /readStackTrustManifestGlobal\s*\(/.test(appSource) &&
+    /trustManifestToVerifyOptions\s*\(/.test(appSource)
+  const catalogThreads = androidCatalogThreadsVerifyOptions(catalogSource)
+  const hasPinnedTrustWiring =
+    catalogThreads && call !== undefined && passesVerifyOptions && readsTrustManifest
   return {
     hostTarget: 'android',
-    sourcePath: ANDROID_CATALOG,
-    line: resolveMatch === null ? 0 : lineAtOffset(source, resolveMatch.index),
+    sourcePath: ANDROID_APP,
+    line,
     hasPinnedTrustWiring,
-    detail: hasPinnedTrustWiring
-      ? 'threads verifyOptions through resolveHostTrustPolicy and passes effectiveVerify into loadJdeStackSpec'
-      : 'Android catalog does not thread verifyOptions through resolveHostTrustPolicy/loadJdeStackSpec',
+    detail: androidTrustWiringDetail({
+      callFound: call !== undefined,
+      passesVerifyOptions,
+      readsTrustManifest,
+      catalogThreads,
+    }),
   }
 }
 
@@ -294,9 +473,13 @@ function signingForProducer(
 async function capturePublish(options: {
   readonly cell: ContractCell
   readonly producer: ProducerId
+  readonly studioPublish: StudioPublishSigningObservation
 }): Promise<CapturedProducer> {
   const profile = environmentProfileFor(options.cell)
   const signing = signingForProducer(options.cell, profile)
+  const publishSigning: StackSigningConfig | undefined = options.studioPublish.signsEnvelope
+    ? { privateKeyHex: CONTRACT_SIGNING_KEYS.privateKeyHex, keyId: CONTRACT_KEY_ID }
+    : undefined
   if (options.producer === 'studio-promotion') {
     const plan = await buildPromotionPlan({
       spec: CONTRACT_SPEC,
@@ -337,11 +520,15 @@ async function capturePublish(options: {
       : await publishJdeStackSpec(client, CONTRACT_SPEC, {
           category: 'Operations',
           role: '*ALL',
-          version: CONTRACT_VERSION,
-          environment: profile.jdeEnvironment,
           status: 'published',
           notes: `[${profile.jdeEnvironment}:PUBLISHED] contracts-check`,
-          ...(signing === undefined ? {} : { signing }),
+          ...(publishSigning === undefined
+            ? {}
+            : {
+                version: CONTRACT_VERSION,
+                environment: profile.jdeEnvironment,
+                signing: publishSigning,
+              }),
           env,
         })
   if (result.status !== 'success' || capturedSpec === undefined) {
@@ -352,6 +539,17 @@ async function capturePublish(options: {
   return { serialized: capturedSpec, emission: classifyStackEmission(capturedSpec) }
 }
 
+function trustWiringNote(cell: ContractCell, wiring: BootWiringObservation | undefined): string {
+  if (
+    cell.trustConfig !== 'pinned-ed25519' ||
+    wiring === undefined ||
+    wiring.hasPinnedTrustWiring
+  ) {
+    return ''
+  }
+  return ` [${wiring.sourcePath}:${wiring.line} ${wiring.detail}]`
+}
+
 async function observeConsumerAcceptance(options: {
   readonly cell: ContractCell
   readonly serialized: string
@@ -360,6 +558,7 @@ async function observeConsumerAcceptance(options: {
   const wiring = options.wiringByHost.get(options.cell.hostTarget)
   const providesPinnedKeys =
     options.cell.trustConfig === 'pinned-ed25519' && wiring?.hasPinnedTrustWiring === true
+  const wiringNote = trustWiringNote(options.cell, wiring)
   let verifyOptions: ReturnType<typeof trustManifestToVerifyOptions> | undefined
   if (providesPinnedKeys) {
     try {
@@ -385,14 +584,17 @@ async function observeConsumerAcceptance(options: {
   }
   const result = await verifySignedStackEnvelope(raw, effective)
   if (!result.ok) {
-    return { accepted: false, consumerSigned: false, consumerError: result.error }
+    return {
+      accepted: false,
+      consumerSigned: false,
+      consumerError: `${result.error}${wiringNote}`,
+    }
   }
   if (options.cell.trustConfig === 'pinned-ed25519' && !result.signed) {
     return {
       accepted: false,
       consumerSigned: false,
-      consumerError:
-        'consumer accepted an unverified payload without pinned public keys (fail-open)',
+      consumerError: `consumer accepted an unverified payload without pinned public keys (fail-open)${wiringNote}`,
     }
   }
   return { accepted: true, consumerSigned: result.signed }
@@ -462,6 +664,7 @@ export async function buildLiveContractModel(
 ): Promise<ContractObservation> {
   const cells = enumerateContractCells()
   const bootWiring = observeBootWiring(rootDir)
+  const studioPublish = observeStudioPublishSigning(rootDir)
   const wiringByHost = new Map(bootWiring.map((entry) => [entry.hostTarget, entry]))
   const producerCache = new Map<string, CapturedProducer>()
   const observations: CellObservation[] = []
@@ -472,7 +675,7 @@ export async function buildLiveContractModel(
       const cacheKey = `${producer}|${cell.environment.stage}|${cell.jdeProfile}|${cell.trustConfig}`
       let captured = producerCache.get(cacheKey)
       if (captured === undefined) {
-        captured = await capturePublish({ cell, producer })
+        captured = await capturePublish({ cell, producer, studioPublish })
         producerCache.set(cacheKey, captured)
       }
       if (captured.serialized === undefined || captured.emission === undefined) {
@@ -490,6 +693,9 @@ export async function buildLiveContractModel(
         algorithm: captured.emission.algorithm,
         keyId: captured.emission.keyId,
         bytesLength: captured.serialized.length,
+        ...(producer === 'studio-publish' && !studioPublish.signsEnvelope
+          ? { producerNote: studioPublish.detail }
+          : {}),
         ...consumer,
       })
     }

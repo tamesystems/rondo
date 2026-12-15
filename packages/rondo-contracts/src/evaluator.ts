@@ -18,6 +18,7 @@ export interface CellEmissionObservation {
   readonly accepted: boolean
   readonly consumerSigned: boolean
   readonly consumerError?: string | undefined
+  readonly producerNote?: string | undefined
 }
 
 export interface CellObservation {
@@ -89,19 +90,22 @@ function producerMismatchProblem(
     (emission.format === 'malformed'
       ? 'emitted payload is neither a StackSpec nor a signed envelope'
       : 'consumer did not accept the emission')
+  const producerNote = emission.producerNote === undefined ? '' : ` (${emission.producerNote})`
   return {
     code: 'producer-consumer-mismatch',
     producer: emission.producer,
     cell,
-    message: `Broken pair [producer=${emission.producer} -> consumer=${cell.hostTarget}] ${describeCell(cell)}: producer emitted ${emissionDescription(emission)} (${emission.bytesLength} bytes), but consumer rejected it: ${reason}`,
+    message: `Broken pair [producer=${emission.producer} -> consumer=${cell.hostTarget}] ${describeCell(cell)}: producer emitted ${emissionDescription(emission)} (${emission.bytesLength} bytes), but consumer rejected it: ${reason}${producerNote}`,
   }
 }
 
 function bootWiringProblem(cell: ContractCell, wiring: BootWiringObservation): ContractProblem {
-  const label =
-    cell.hostTarget === 'classic-page'
-      ? 'Classic Player boot has no trust configuration'
-      : `${cell.hostTarget} host boot has no trust configuration`
+  let label = `${cell.hostTarget} host boot has no trust configuration`
+  if (cell.hostTarget === 'classic-page') {
+    label = 'Classic Player boot has no trust configuration'
+  } else if (cell.hostTarget === 'android') {
+    label = 'Android Player boot has no trust configuration'
+  }
   return {
     code: 'missing-boot-trust-wiring',
     cell,
