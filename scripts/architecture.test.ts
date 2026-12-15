@@ -886,11 +886,6 @@ function checkInvokeBindingModule(): string[] {
   if (!invokeExports.has('invokeQuery') || !invokeExports.has('invokeMutation')) {
     failures.push(`${invokeFile}: must export intent-typed invokeQuery and invokeMutation`)
   }
-  if (invokeExports.has('invokeBinding')) {
-    failures.push(
-      `${invokeFile}: legacy untyped invokeBinding export is forbidden; use invokeQuery / invokeMutation`,
-    )
-  }
   const durableImports = collectProgramValueImports(invokeProgram).get(
     '@tamesystems/durable-effects',
   )
@@ -1486,23 +1481,6 @@ function checkClaimTokenAuthority(): string[] {
       'packages/rondo-stacks/src/mutation-checkpoint-journal.ts: dead encodeMutationCheckpointAsJournal export is forbidden',
     )
   }
-  for (const file of [
-    'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
-    'packages/rondo-stacks/src/bulk-recovery.ts',
-  ]) {
-    const hasLegacyMcId = hasMatchingAstNode(
-      parseAstProgram(file),
-      (node) =>
-        node.type === 'TemplateElement' &&
-        typeof (node.value as { raw?: unknown } | undefined)?.raw === 'string' &&
-        (node.value as { raw: string }).raw.includes('mc-'),
-    )
-    if (hasLegacyMcId) {
-      failures.push(
-        `${file}: non-unique "mc-<ms>-<seq>" attempt IDs are forbidden; use createUniqueToken()`,
-      )
-    }
-  }
   for (const tokenFile of [
     'packages/rondo-stacks/src/offline-queue.ts',
     'packages/rondo-stacks/src/session-transactions.ts',
@@ -1579,12 +1557,9 @@ const JOURNAL_STORE_RECEIVER_NAMES = new Set([
   'store',
   'journalStore',
   'primary',
-  'legacy',
-  'legacyStore',
   'createStackMutationJournalStore',
   'createBrowserJournalStore',
   'createKeyValueJournalStore',
-  'createLayeredJournalStore',
 ])
 
 function isClearMemberProperty(member: EstreeNode): boolean {
@@ -1663,7 +1638,7 @@ function checkSingleExternalJournalFile(file: string): string[] {
   const out: string[] = []
   if (hasJournalRecordVersion) {
     out.push(
-      `${file}: ad-hoc JOURNAL_RECORD_VERSION record construction belongs exclusively in packages/durable-effects (use buildLegacyJournalRecord / createKeyValueJournalStore)`,
+      `${file}: ad-hoc JOURNAL_RECORD_VERSION record construction belongs exclusively in packages/durable-effects (use createKeyValueJournalStore)`,
     )
   }
   for (const name of bestEffortClears) {
@@ -1712,11 +1687,7 @@ function checkJournalStoreAuthority(): string[] {
       `${mcjPath}: must delegate KV JournalStore creation to createKeyValueJournalStore`,
     )
   }
-  for (const forbidden of [
-    'withFallbackScopeMutex',
-    'BLOCKING_STATUSES',
-    'isUnresolvedJournalStatus',
-  ]) {
+  for (const forbidden of ['BLOCKING_STATUSES', 'isUnresolvedJournalStatus']) {
     if (mcjDeclared.has(forbidden)) {
       failures.push(
         `${mcjPath}: duplicated durable-effects helper "${forbidden}" belongs exclusively in @tamesystems/durable-effects`,
@@ -2076,16 +2047,6 @@ function checkR64bBulkAdmission(): string[] {
 
 function checkR64bEnvelopeAdmission(): string[] {
   const failures: string[] = []
-  const envDeclared = collectDeclaredNamesInAst(
-    parseAstProgram('packages/rondo-stacks/src/execution-envelope.ts'),
-  )
-  for (const retired of ['verifyLegacyTransactionContext', 'legacyOwnerIdentity']) {
-    if (envDeclared.has(retired)) {
-      failures.push(
-        `packages/rondo-stacks/src/execution-envelope.ts: retired "${retired}" is forbidden`,
-      )
-    }
-  }
   const txCtrlProgram = parseAstProgram('packages/rondo-stacks/src/session-transactions.ts')
   if (
     hasMatchingAstNode(
@@ -2094,7 +2055,7 @@ function checkR64bEnvelopeAdmission(): string[] {
     )
   ) {
     failures.push(
-      'packages/rondo-stacks/src/session-transactions.ts: call-site requireEnvelope flags are forbidden (derive envelope requirement from record schema version)',
+      'packages/rondo-stacks/src/session-transactions.ts: call-site requireEnvelope flags are forbidden (execution envelopes are required unconditionally)',
     )
   }
   const hostProgram = parseAstProgram('packages/rondo-stacks/src/session-controller-host.ts')
@@ -2266,69 +2227,8 @@ function checkR64cProtocolTraceAuthority(): string[] {
   return failures
 }
 
-function checkR64cLegacyMigrationAndProtocolTrace(): string[] {
-  const failures: string[] = []
-  const migrationFile = 'packages/rondo-stacks/src/legacy-migration.ts'
-  if (!existsSync(migrationFile)) {
-    failures.push(`${migrationFile}: missing single legacy compatibility & migration authority`)
-  } else {
-    const migExports = exportedSymbolSpans(migrationFile)
-    for (const required of [
-      'ensureLegacyScopeMigrated',
-      'readCompatibleJournalRecord',
-      'resolveCompatibleJournalRecords',
-      'legacyMigrationMarkerKey',
-    ]) {
-      if (!migExports.has(required)) {
-        failures.push(`${migrationFile}: must export ${required}`)
-      }
-    }
-  }
-
-  for (const file of [
-    'packages/rondo-stacks/src/prepared-dispatch.ts',
-    'packages/rondo-stacks/src/bulk-recovery.ts',
-    'packages/rondo-stacks/src/mutation-journal.ts',
-    'packages/rondo-stacks/src/offline-queue.ts',
-    'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
-  ]) {
-    if (
-      collectProgramValueImports(parseAstProgram(file))
-        .get('./scope-key.ts')
-        ?.has('legacyEffectScopeSegment') === true
-    ) {
-      failures.push(
-        `${file}: importing legacyEffectScopeSegment directly is forbidden (centralize legacy compatibility in legacy-migration.ts)`,
-      )
-    }
-  }
-
-  const retiredLegacyHelpers = new Set([
-    'readBlockingScopeWithLegacyFallback',
-    'readClaimWithLegacyFallback',
-    'readLegacyJournalRunsAsync',
-    'collectLegacyTxRunRecordsIntoMap',
-    'findLegacyOrphanedBlockingClaims',
-    'readLegacyOfflineQueueAsync',
-    'collectLegacyItemRecordsIntoMap',
-    'attributeLegacyOfflineRecord',
-  ])
-  for (const file of sourceFiles('packages/rondo-stacks/src')) {
-    if (isTest(file)) {
-      continue
-    }
-    const declared = collectDeclaredNamesInAst(parseAstProgram(file))
-    for (const retired of retiredLegacyHelpers) {
-      if (declared.has(retired)) {
-        failures.push(
-          `${file}: retired scattered legacy helper "${retired}" is forbidden (use legacy-migration.ts)`,
-        )
-      }
-    }
-  }
-
-  failures.push(...checkR64cProtocolTraceAuthority())
-  return failures
+function checkR64cProtocolTrace(): string[] {
+  return checkR64cProtocolTraceAuthority()
 }
 
 function checkR64d0DispatchAuthorityAndPorts(): string[] {
@@ -2618,8 +2518,8 @@ describe('architectural boundaries', () => {
     ]).toEqual([])
   })
 
-  it('enforces R6.4c single legacy-migration authority and single observed JSONL protocol trace stream', () => {
-    expect(checkR64cLegacyMigrationAndProtocolTrace()).toEqual([])
+  it('enforces R6.4c single observed JSONL protocol trace stream', () => {
+    expect(checkR64cProtocolTrace()).toEqual([])
   })
 
   it('enforces R6.4d-0 explicit lease threading, single executeIntent send authority, and durable catalog writes', () => {

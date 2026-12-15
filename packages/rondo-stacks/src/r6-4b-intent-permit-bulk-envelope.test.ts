@@ -17,7 +17,6 @@ import {
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
-  bulkLedgerScopeKey,
   bulkLedgerTokenOf,
   compileBindingWriteIntent,
   compileFormServiceWriteIntent,
@@ -38,7 +37,6 @@ import {
   type StackSpec,
   type TableBulkActionSpec,
 } from './core.ts'
-import { legacyBulkLedgerScopeKey } from './mutation-checkpoint-journal.ts'
 import { commitJournalRunAsync } from './mutation-journal.ts'
 import { buildNewJournalRun } from './transaction-runner.ts'
 
@@ -163,7 +161,7 @@ describe('R6.4b: Intent-Bound Write Permit, Bulk Row Freeze & Unified ticket.env
     await runDurableEffect({
       store,
       scopeKey: 'r64b:no-intent',
-      payload: { orchestration: 'ORCH_LEGACY_NO_INTENT' },
+      payload: { orchestration: 'ORCH_NO_INTENT' },
       dispatch: async (attempt) => {
         await expect(executeIntent(attempt, { e1 })).rejects.toBeInstanceOf(JdeConfigurationError)
         return { outcome: 'rejected', dispatch: 'not-sent' }
@@ -326,7 +324,7 @@ describe('R6.4b: Intent-Bound Write Permit, Bulk Row Freeze & Unified ticket.env
     expect(recovered.intent?.kind).toBe('orchestration')
     expect(recovered.executionEnvelope?.targetIdentity).toBe('ignition:plant-a|station-1')
 
-    // 3. resolveBulkLedgerAsync has NO default 'absent' fallback and rejects 'manual-legacy-ack' on modern row records!
+    // 3. resolveBulkLedgerAsync has NO default 'absent' fallback and rejects unknown verdicts!
     await expect(
       resolveBulkLedgerAsync({
         ledger: recovered,
@@ -337,10 +335,10 @@ describe('R6.4b: Intent-Bound Write Permit, Bulk Row Freeze & Unified ticket.env
     await expect(
       resolveBulkLedgerAsync({
         ledger: recovered,
-        verdict: 'manual-legacy-ack',
+        verdict: 'unknown-verdict' as unknown as BulkRecoveryVerdict,
         env,
       }),
-    ).rejects.toThrow(/legacy count-only/i)
+    ).rejects.toThrow(/explicit operator verdict/i)
 
     // 4. Stale token fails closed without clearing lock.
     const realToken = bulkLedgerTokenOf(recovered)!
@@ -363,38 +361,6 @@ describe('R6.4b: Intent-Bound Write Permit, Bulk Row Freeze & Unified ticket.env
     expect(session.snapshot.recoveredBulk).toBeUndefined()
     expect(session.snapshot.sessionPhase).toBe('idle')
     expect(await readBulkLedgerAsync(spec.meta.id, env)).toBeUndefined()
-
-    // 6. Legacy v0.1.0 count-only bulk record supports explicit 'manual-legacy-ack' recovery path!
-    const legacyEnv = createMemoryStackRuntimeEnv('legacy-recovery', {
-      mutationDurability: 'accept-best-effort',
-    })
-    const legacyKey = legacyBulkLedgerScopeKey(spec.meta.id)
-    await legacyEnv.storage()!.setItem(
-      legacyKey,
-      JSON.stringify({
-        ownerId: 'legacy-tab',
-        specId: spec.meta.id,
-        label: 'Legacy Batch',
-        total: 5,
-        completed: 3,
-        succeeded: 2,
-        failed: 0,
-        status: 'stopped',
-        message: 'Legacy interrupted batch',
-        updatedAt: 1000,
-      }),
-    )
-    const legacyRead = await readBulkLedgerAsync(spec.meta.id, legacyEnv)
-    expect(legacyRead?.legacyCountOnly).toBe(true)
-    await expect(
-      resolveBulkLedgerAsync({
-        ledger: legacyRead!,
-        verdict: 'manual-legacy-ack',
-        env: legacyEnv,
-      }),
-    ).resolves.toMatchObject({ resolved: true })
-    expect(await readBulkLedgerAsync(spec.meta.id, legacyEnv)).toBeUndefined()
-    expect(bulkLedgerScopeKey(spec.meta.id)).toMatch(/^v2\|bulk-ledger\|/)
   })
 
   it('binds host targetIdentity (Ignition connectionProfile) in ticket.envelope and closes the queued -> paused_failed -> Resume envelope bypass', async () => {

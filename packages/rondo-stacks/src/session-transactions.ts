@@ -14,7 +14,6 @@ import {
 import {
   buildOfflineExecutionEnvelope,
   buildTransactionExecutionEnvelope,
-  EXECUTION_ENVELOPE_SCHEMA_VERSION,
   verifyOfflineExecutionEnvelope,
   verifySessionExecutionEnvelope,
   verifyTransactionExecutionEnvelope,
@@ -493,7 +492,6 @@ export async function resumeSessionJournalRun(
     }
     const envelopeCheck = verifyTransactionExecutionEnvelope({
       persisted: run.executionEnvelope,
-      recordSchemaVersion: run.schemaVersion,
       transactionId: run.transactionId,
       spec,
       currentEnvelope,
@@ -718,7 +716,6 @@ async function continueResolvedJournalRun(
   if (committedRun.currentStepIndex < tx.steps.length) {
     const envelopeCheck = verifyTransactionExecutionEnvelope({
       persisted: committedRun.executionEnvelope,
-      recordSchemaVersion: committedRun.schemaVersion,
       transactionId: committedRun.transactionId,
       spec,
       currentEnvelope: ticket.envelope,
@@ -798,7 +795,6 @@ function verifyJournalReconcileEnvelopes(options: {
   }
   const sessionCheck = verifySessionExecutionEnvelope({
     persisted: run.executionEnvelope,
-    recordSchemaVersion: run.schemaVersion,
     currentEnvelope,
     noun: 'transaction reconciliation',
   })
@@ -808,7 +804,6 @@ function verifyJournalReconcileEnvelopes(options: {
   if (resolution === 'explicit-retry') {
     return verifyTransactionExecutionEnvelope({
       persisted: run.executionEnvelope,
-      recordSchemaVersion: run.schemaVersion,
       transactionId: run.transactionId,
       spec,
       currentEnvelope,
@@ -1287,7 +1282,6 @@ export async function discardSessionJournalRun(
     }
     const persistedCheck = verifySessionExecutionEnvelope({
       persisted: run.executionEnvelope,
-      recordSchemaVersion: run.schemaVersion,
       currentEnvelope: ticket.envelope,
       noun: 'transaction discard',
     })
@@ -1381,7 +1375,6 @@ export async function syncSessionQueuedTransactions(
       }
       const envelopeCheck = verifyTransactionExecutionEnvelope({
         persisted: run.executionEnvelope,
-        recordSchemaVersion: run.schemaVersion,
         transactionId: run.transactionId,
         spec,
         currentEnvelope,
@@ -1555,7 +1548,6 @@ export async function enqueueSessionOfflineMutation(
     })
     const nextQueue = await enqueueOfflineMutationAsync(
       {
-        schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
         id: entryId,
         specId: activeScope.stackId,
         ...(activeScope.branchPlant !== undefined ? { branchPlant: activeScope.branchPlant } : {}),
@@ -1664,7 +1656,6 @@ export async function syncSessionOfflineQueue(
               verifyEnvelope: (entry) =>
                 verifyOfflineExecutionEnvelope({
                   persisted: entry.executionEnvelope,
-                  recordSchemaVersion: entry.schemaVersion,
                   bindingKey: entry.bindingKey,
                   spec: ticketSpec,
                   currentEnvelope: ticketEnvelope,

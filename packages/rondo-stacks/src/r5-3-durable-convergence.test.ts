@@ -8,6 +8,7 @@ import {
   buildNewJournalRun,
   commitJournalRunAsync,
   createMemoryStackRuntimeEnv,
+  createStackMutationJournalStore,
   discardOfflineEntryAsync,
   enqueueOfflineMutationAsync,
   executeJournalRun,
@@ -15,10 +16,10 @@ import {
   invokeMutation,
   invokeQuery,
   offlineEntryScopeKey,
+  offlineItemScopeKey,
   readBulkLedgerAsync,
   readJournalRunsAsync,
   readOfflineQueueAsync,
-  recoverInterruptedRunsAsync,
   requeueOfflineEntryAsync,
   resolveBlobStore,
   StackSession,
@@ -145,16 +146,20 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     session2.dispose()
 
     // 3. Foreign tab writes a blocking bulk ledger mid-session -> executeSessionBulk hydrates recoveredBulk and sends 0 calls.
-    const { env: sharedEnv, backing: sharedBacking } = makeEnvWithStorage({
+    const { env: sharedEnv } = makeEnvWithStorage({
       mutationDurability: 'accept-best-effort',
     })
     const invokeForeign = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
     const session3 = new StackSession(() => undefined, sharedEnv)
     session3.sync(BULK_SPEC, { client: { invoke: invokeForeign }, user: { userId: 'OP1' } })
     await flushTicks()
-    sharedBacking.set(
-      bulkLedgerScopeKey(BULK_SPEC.meta.id),
-      JSON.stringify({
+    const sharedStore = createStackMutationJournalStore(sharedEnv)
+    const foreignClaim = await sharedStore.claim({
+      scopeKey: bulkLedgerScopeKey(BULK_SPEC.meta.id),
+      attemptId: 'foreign-att',
+      nextRevision: 'foreign-rev',
+      payload: {
+        schemaVersion: 2,
         ownerId: 'foreign-tab',
         specId: BULK_SPEC.meta.id,
         label: 'Foreign batch',
@@ -162,11 +167,21 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
         completed: 1,
         succeeded: 1,
         failed: 0,
-        status: 'stopped',
-        message: 'Foreign tab stopped on row 1',
-        updatedAt: 1_780_000_000_000,
-      }),
-    )
+      },
+      stepIndex: 0,
+      steps: [],
+      message: 'Foreign tab stopped on row 1',
+      nowMs: 1_780_000_000_000,
+    })
+    await sharedStore.settle({
+      scopeKey: foreignClaim.scopeKey,
+      attemptId: foreignClaim.attemptId,
+      expectedRevision: foreignClaim.revision,
+      nextRevision: 'foreign-rev-2',
+      status: 'uncertain',
+      message: 'Foreign tab stopped on row 1',
+      nowMs: 1_780_000_000_001,
+    })
     session3.runBulkAction(BULK_ACTION, [{ ID: 'R1' }])
     await flushTicks()
     expect(invokeForeign).not.toHaveBeenCalled()
@@ -218,115 +233,6 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     expect(await readBulkLedgerAsync(BULK_SPEC.meta.id, env)).toBeUndefined()
     expect(await strictStore.read(bulkLedgerScopeKey(BULK_SPEC.meta.id))).toBeNull()
     session.dispose()
-  })
-
-  it('migrates legacy v0.1.0 bulk ledgers, transaction journals, and offline queues fail-closed on store open', async () => {
-    const { env, backing } = makeEnvWithStorage({ mutationDurability: 'accept-best-effort' })
-
-    // Seed all three legacy v0.1.0 records prior to store open so one-shot migration handles them together.
-    // 1. Legacy v0.1.0 bulk ledger with `status: 'stopped'` -> upgraded to `'uncertain'` with claim token.
-    backing.set(
-      bulkLedgerScopeKey('legacy-spec'),
-      JSON.stringify({
-        ownerId: 'old-tab',
-        specId: 'legacy-spec',
-        label: 'Old batch',
-        total: 3,
-        completed: 2,
-        succeeded: 1,
-        failed: 0,
-        status: 'stopped',
-        message: 'Row 2 timed out',
-        updatedAt: 1_700_000_000_000,
-      }),
-    )
-
-    // 2. Legacy v0.1.0 transaction journal with `dispatched` / `succeeded` / `failed` / `unconfirmed`
-    backing.set(
-      'e1-stacks.mutation-journal.legacy-spec',
-      JSON.stringify([
-        {
-          runId: 'legacy-run-1',
-          specId: 'legacy-spec',
-          transactionId: 'tx1',
-          label: 'Legacy Tx',
-          status: 'running',
-          currentStepIndex: 1,
-          steps: [
-            {
-              stepId: 's1',
-              label: 'S1',
-              kind: 'orchestration',
-              status: 'succeeded',
-              attempts: 1,
-              updatedAt: 10,
-            },
-            {
-              stepId: 's2',
-              label: 'S2',
-              kind: 'orchestration',
-              status: 'dispatched',
-              attempts: 1,
-              updatedAt: 20,
-            },
-          ],
-          stepOutputs: {},
-          blobRefs: [],
-          createdAt: 10,
-          updatedAt: 20,
-        },
-      ]),
-    )
-
-    // 3. Legacy v0.1.0 offline queue with `dispatching` and `conflict` -> upgraded to `'uncertain'`.
-    backing.set(
-      'e1-stacks.offline-queue.legacy-spec',
-      JSON.stringify([
-        {
-          id: 'old-1',
-          specId: 'legacy-spec',
-          bindingKey: 'post',
-          orchestration: 'ORCH_POST',
-          label: 'Post',
-          resolvedInputs: {},
-          payload: {},
-          inputsSummary: '',
-          createdAt: 100,
-          status: 'dispatching',
-          attempts: 1,
-        },
-        {
-          id: 'old-2',
-          specId: 'legacy-spec',
-          bindingKey: 'post',
-          orchestration: 'ORCH_POST',
-          label: 'Post 2',
-          resolvedInputs: {},
-          payload: {},
-          inputsSummary: '',
-          createdAt: 101,
-          status: 'conflict',
-          attempts: 1,
-          lastError: 'Old conflict',
-        },
-      ]),
-    )
-
-    const recoveredBulk = await readBulkLedgerAsync('legacy-spec', env)
-    expect(recoveredBulk?.status).toBe('uncertain')
-    expect(recoveredBulk?.attemptId).toMatch(/^legacy-bulk-v010-[0-9a-f]{8}$/)
-    expect(recoveredBulk?.revision).toBe(recoveredBulk?.attemptId)
-
-    const recoveredRuns = await recoverInterruptedRunsAsync('legacy-spec', env)
-    expect(recoveredRuns[0]?.status).toBe('paused_unconfirmed')
-    expect(recoveredRuns[0]?.steps[0]?.status).toBe('confirmed')
-    expect(recoveredRuns[0]?.steps[1]?.status).toBe('uncertain')
-    expect(recoveredRuns[0]?.revision).toBeTruthy()
-    expect(backing.has('e1-stacks.mutation-journal.legacy-spec')).toBe(false)
-
-    const recoveredQueue = await readOfflineQueueAsync('legacy-spec', env)
-    expect(recoveredQueue.map((e) => e.status)).toEqual(['uncertain', 'uncertain'])
-    expect(backing.has('e1-stacks.offline-queue.legacy-spec')).toBe(false)
   })
 
   it('eliminates last-writer-wins transaction commits and routes steps & forEach units through durable-effects', async () => {
@@ -465,7 +371,7 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
 
   it('converges offline sync onto durable-effects with distinct rejected/uncertain statuses and corrupt quarantine', async () => {
     const strictStore = createMemoryJournalStore({ durability: 'strict' })
-    const { env, backing } = makeEnvWithStorage({ journalStore: strictStore })
+    const { env } = makeEnvWithStorage({ journalStore: strictStore })
 
     await enqueueOfflineMutationAsync(
       {
@@ -518,7 +424,7 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     await discardOfflineEntryAsync('off-spec', 'off-a', env)
 
     // Corrupt persisted outbox JSON fails closed as 'quarantined' instead of silently returning [].
-    backing.set('e1-stacks.offline-queue.corrupt-spec', '{not-valid-json')
+    strictStore.seedRawRecord(offlineItemScopeKey('corrupt-spec', 'bad'), '{not-valid-json')
     const corrupt = await readOfflineQueueAsync('corrupt-spec', env)
     expect(corrupt).toHaveLength(1)
     expect(corrupt[0]?.status).toBe('quarantined')

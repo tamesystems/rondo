@@ -11,7 +11,6 @@ import {
   type BinaryFileLike,
   type IdentitySnapshot,
 } from '@tamesystems/jde-ais'
-import { DATA_SERVICE } from '@tamesystems/jde-ais/data-service'
 import {
   CAPABILITIES_SERVICE,
   DISCOVER_SERVICE,
@@ -464,7 +463,7 @@ describe('AIS service calls, discovery, capabilities, and file orchestrations', 
     ])
   })
 
-  it('normalizes legacy /v2/dataservice and clones payload before AISProxy.callService mutates it', async () => {
+  it('clones payload before AISProxy.callService mutates it', async () => {
     const { host, serviceCalls } = createLocalFakeHost({
       respondService(cb, _service, payload) {
         ;(payload as Record<string, unknown>)['aliasNaming'] = true
@@ -473,14 +472,14 @@ describe('AIS service calls, discovery, capabilities, and file orchestrations', 
     })
     const original = Object.freeze({ targetName: 'F4201', targetType: 'table' })
     const e1 = connectHost(host, { pageWindow: {} })
-    await e1.client.callAISService!('/v2/dataservice', original)
+    await e1.client.callAISService!('/dataservice.ais', original, { version: SERVICE_VERSION_2 })
     expect(serviceCalls).toHaveLength(1)
-    expect(serviceCalls[0]?.service).toBe(DATA_SERVICE)
+    expect(serviceCalls[0]?.service).toBe('/dataservice.ais')
     expect(serviceCalls[0]?.version).toBe(SERVICE_VERSION_2)
     expect(original).toEqual({ targetName: 'F4201', targetType: 'table' })
   })
 
-  it('supports capabilities(), host.callAISService fallback, legacy AISProxy.callAISService, and omits absent methods', async () => {
+  it('supports capabilities(), host.callAISService fallback, and omits absent methods', async () => {
     const { host, serviceCalls } = createLocalFakeHost({
       respondService(cb, service) {
         if (service === CAPABILITIES_SERVICE) {
@@ -513,18 +512,6 @@ describe('AIS service calls, discovery, capabilities, and file orchestrations', 
         {},
       ),
     ).resolves.toEqual({ from: 'host', service: '/jargonservice.ais' })
-
-    // Legacy AISProxy.callAISService fallback
-    const legacyProxyHost = createLocalFakeHost().host
-    legacyProxyHost.AISProxy.callAISService = (_input, service, cb) => {
-      cb({ from: 'legacyProxy', service })
-    }
-    await expect(
-      connectHost(legacyProxyHost, { pageWindow: {} }).client.callAISService!(
-        '/v2/dataservice',
-        {},
-      ),
-    ).resolves.toEqual({ from: 'legacyProxy', service: DATA_SERVICE })
 
     // No service caller -> callAISService / discover / capabilities omitted
     const minimal = connectHost(createLocalFakeHost().host, { pageWindow: {} })

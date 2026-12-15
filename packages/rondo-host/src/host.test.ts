@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   CAPABILITIES_SERVICE,
-  DATA_SERVICE,
   DISCOVER_SERVICE,
   OrchestrationTimeoutError,
   OutcomeUnknownError,
@@ -482,7 +481,7 @@ describe('optional /discover.ais support', () => {
     ])
   })
 
-  it('normalizes legacy /v2/dataservice to /dataservice.ais + v2 and clones payload before AISProxy.callService mutates it', async () => {
+  it('clones payload before AISProxy.callService mutates it', async () => {
     const { host, serviceCalls } = createFakeHost({
       respondService(cb, _service, payload) {
         ;(payload as Record<string, unknown>).aliasNaming = true
@@ -492,9 +491,9 @@ describe('optional /discover.ais support', () => {
     })
     const original = Object.freeze({ targetName: 'F4201', targetType: 'table' })
     const e1 = connectHost(host, { pageWindow: {} })
-    await e1.client.callAISService!('/v2/dataservice', original)
+    await e1.client.callAISService!('/dataservice.ais', original, { version: SERVICE_VERSION_2 })
     expect(serviceCalls).toHaveLength(1)
-    expect(serviceCalls[0]!.service).toBe(DATA_SERVICE)
+    expect(serviceCalls[0]!.service).toBe('/dataservice.ais')
     expect(serviceCalls[0]!.version).toBe(SERVICE_VERSION_2)
     expect(original).toEqual({ targetName: 'F4201', targetType: 'table' })
   })

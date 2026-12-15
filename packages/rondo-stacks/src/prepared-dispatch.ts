@@ -16,7 +16,6 @@ import {
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
   type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
-import { assertNoLegacyBlockingConflict, ensureLegacyScopeMigrated } from './legacy-migration.ts'
 import {
   createStackMutationJournalStore,
   createUniqueToken,
@@ -327,12 +326,6 @@ export async function dispatchPreparedMutation<T>(
   let capturedValue: T | undefined
 
   try {
-    const migration = await ensureLegacyScopeMigrated(
-      { stackId: unit.specId, branchPlant: unit.branchPlant },
-      env,
-      store,
-    )
-    assertNoLegacyBlockingConflict(migration.checkpointConflict, 'checkpoint')
     const effectResult = await runDurableEffect<MutationCheckpointPayload, T>({
       store,
       scopeKey: unit.scopeKey,

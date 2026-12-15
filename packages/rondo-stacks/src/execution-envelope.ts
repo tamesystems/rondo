@@ -32,7 +32,7 @@ export interface SessionExecutionEnvelope {
 
 export interface OfflineExecutionEnvelope {
   readonly kind: 'offline-command'
-  readonly schemaVersion?: number | undefined
+  readonly schemaVersion: typeof EXECUTION_ENVELOPE_SCHEMA_VERSION
   readonly environment: string
   readonly userId: string
   readonly branchPlant: string
@@ -47,7 +47,7 @@ export interface OfflineExecutionEnvelope {
 
 export interface TransactionExecutionEnvelope {
   readonly kind: 'transaction'
-  readonly schemaVersion?: number | undefined
+  readonly schemaVersion: typeof EXECUTION_ENVELOPE_SCHEMA_VERSION
   readonly environment: string
   readonly userId: string
   readonly branchPlant: string
@@ -405,6 +405,7 @@ export function isOfflineExecutionEnvelope(raw: unknown): raw is OfflineExecutio
   }
   return (
     raw['kind'] === 'offline-command' &&
+    raw['schemaVersion'] === EXECUTION_ENVELOPE_SCHEMA_VERSION &&
     hasNonEmptyStringFields(raw, OFFLINE_ENVELOPE_STRING_FIELDS) &&
     hasValidOptionalTargetIdentity(raw) &&
     (raw['mode'] === 'mutation' || raw['mode'] === 'query')
@@ -418,15 +419,9 @@ export function isTransactionExecutionEnvelope(raw: unknown): raw is Transaction
   }
   return (
     raw['kind'] === 'transaction' &&
+    raw['schemaVersion'] === EXECUTION_ENVELOPE_SCHEMA_VERSION &&
     hasNonEmptyStringFields(raw, TX_ENVELOPE_STRING_FIELDS) &&
     hasValidOptionalTargetIdentity(raw)
-  )
-}
-
-/** Returns true when a persisted record schema version requires an execution envelope (all v2+ records). */
-export function recordRequiresExecutionEnvelope(recordSchemaVersion: number | undefined): boolean {
-  return (
-    (recordSchemaVersion ?? EXECUTION_ENVELOPE_SCHEMA_VERSION) >= EXECUTION_ENVELOPE_SCHEMA_VERSION
   )
 }
 
@@ -462,21 +457,11 @@ function collectSharedContextMismatches(
   return reasons
 }
 
-function missingEnvelopeFailure(
-  noun: string,
-  recordSchemaVersion: number | undefined,
-): ExecutionEnvelopeVerification {
-  if (recordRequiresExecutionEnvelope(recordSchemaVersion)) {
-    return {
-      ok: false,
-      reasons: ['missing execution envelope'],
-      message: `Paused ${noun} (not-sent): missing persisted execution envelope. Verify in JD Edwards before discarding or re-entering.`,
-    }
-  }
+function missingEnvelopeFailure(noun: string): ExecutionEnvelopeVerification {
   return {
     ok: false,
-    reasons: ['legacy v1 record lacks execution envelope'],
-    message: `Paused ${noun} (not-sent): legacy v1 record lacks a persisted execution envelope and cannot be replayed automatically. Verify in JD Edwards before discarding or re-entering.`,
+    reasons: ['missing execution envelope'],
+    message: `Paused ${noun} (not-sent): missing persisted execution envelope. Verify in JD Edwards before discarding or re-entering.`,
   }
 }
 
@@ -486,13 +471,12 @@ function missingEnvelopeFailure(
  */
 export function verifySessionExecutionEnvelope(options: {
   readonly persisted: SessionContextEnvelopeLike | undefined
-  readonly recordSchemaVersion?: number | undefined
   readonly currentEnvelope: SessionExecutionEnvelope
   readonly noun?: string | undefined
 }): ExecutionEnvelopeVerification {
   const noun = options.noun ?? 'record'
   if (options.persisted === undefined) {
-    return missingEnvelopeFailure(noun, options.recordSchemaVersion)
+    return missingEnvelopeFailure(noun)
   }
   const reasons = collectSharedContextMismatches(options.persisted, options.currentEnvelope)
   if (reasons.length > 0) {
@@ -512,14 +496,13 @@ export function verifySessionExecutionEnvelope(options: {
  */
 export function verifyOfflineExecutionEnvelope(options: {
   readonly persisted: OfflineExecutionEnvelope | undefined
-  readonly recordSchemaVersion?: number | undefined
   readonly bindingKey: string
   readonly spec: StackSpec
   readonly currentEnvelope: SessionExecutionEnvelope
 }): ExecutionEnvelopeVerification {
-  const { persisted, recordSchemaVersion, bindingKey, spec, currentEnvelope } = options
+  const { persisted, bindingKey, spec, currentEnvelope } = options
   if (persisted === undefined) {
-    return missingEnvelopeFailure('offline command', recordSchemaVersion)
+    return missingEnvelopeFailure('offline command')
   }
   const binding = spec.orchestrations[bindingKey]
   if (binding === undefined) {
@@ -563,17 +546,15 @@ export function verifyOfflineExecutionEnvelope(options: {
 /**
  * Verifies that a persisted transaction run's execution envelope matches the live session's
  * `ticket.envelope` (user, environment, branch/plant, target identity, spec, and step plan)
- * BEFORE any transport call occurs. Derives envelope requirement strictly from record schema
- * version (never call-site `requireEnvelope: false` overrides).
+ * BEFORE any transport call occurs.
  */
 export function verifyTransactionExecutionEnvelope(options: {
   readonly persisted: TransactionExecutionEnvelope | undefined
-  readonly recordSchemaVersion?: number | undefined
   readonly transactionId: string
   readonly spec: StackSpec
   readonly currentEnvelope: SessionExecutionEnvelope
 }): ExecutionEnvelopeVerification {
-  const { persisted, recordSchemaVersion, transactionId, spec, currentEnvelope } = options
+  const { persisted, transactionId, spec, currentEnvelope } = options
   const transaction = spec.transactions?.[transactionId]
   if (transaction === undefined) {
     return {
@@ -583,7 +564,7 @@ export function verifyTransactionExecutionEnvelope(options: {
     }
   }
   if (persisted === undefined) {
-    return missingEnvelopeFailure('transaction', recordSchemaVersion)
+    return missingEnvelopeFailure('transaction')
   }
   const expected = buildTransactionExecutionEnvelope({
     envelope: currentEnvelope,

@@ -217,10 +217,10 @@ describe('Wave 2.2: Unified compare primitive (freshness guard + bounded read-ba
     await session.checkPendingReconcile()
     expect(session.snapshot.reconcileCheck.verdict).toBe('ambiguous')
 
-    // Direct helper check: legacy checkpoint without frozen inputs -> ambiguous.
-    const legacy = evaluateReconcileEvidence(
+    // Direct helper check: checkpoint without frozen inputs -> ambiguous.
+    const withoutInputs = evaluateReconcileEvidence(
       {
-        specId: 'legacy',
+        specId: 'without-inputs',
         bindingKey: 'postReceipt',
         orchestration: 'ORCH_POST_RECEIPT',
         label: 'Post',
@@ -233,7 +233,7 @@ describe('Wave 2.2: Unified compare primitive (freshness guard + bounded read-ba
       [],
       { keys: ['lineNumber'] },
     )
-    expect(legacy.verdict).toBe('ambiguous')
+    expect(withoutInputs.verdict).toBe('ambiguous')
   })
 
   it('lints freshnessCheck bindings to forbid mutations', () => {

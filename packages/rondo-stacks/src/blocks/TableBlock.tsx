@@ -1140,10 +1140,10 @@ function renderTableRowActions(options: {
 }): RemixNode {
   const { block, row, rowId, ctx, disabled, callbacks } = options
   const rowCtx: EvalContext = { ...ctx, item: row }
-  const hasLegacyAction =
+  const hasRowAction =
     block.rowActions !== undefined ||
     (block.selectStateKey !== undefined && block.rowActionLabel !== undefined)
-  const legacyDisabled =
+  const rowActionDisabled =
     disabled ||
     (block.rowActionDisabled !== undefined && evaluatePredicate(block.rowActionDisabled, rowCtx))
   const rowButtons = block.rowButtons ?? []
@@ -1153,11 +1153,11 @@ function renderTableRowActions(options: {
     callbacks.onDeleteTableRow !== undefined
   return (
     <div mix={rowActionGroup}>
-      {hasLegacyAction ? (
+      {hasRowAction ? (
         <Button
           size="sm"
           variant="secondary"
-          disabled={legacyDisabled}
+          disabled={rowActionDisabled}
           onPress={() => {
             if (block.selectStateKey !== undefined) {
               callbacks.onSetState(block.selectStateKey, row)

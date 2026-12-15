@@ -223,7 +223,7 @@ export interface ClaimedAttempt<Payload = unknown> extends JournalRecord<Payload
  */
 export interface ClearRecordOptions {
   /**
-   * Explicitly permits deleting a `'quarantined'` corrupt/legacy record.
+   * Explicitly permits deleting a `'quarantined'` corrupt record.
    * Non-terminal `'pending'` and `'uncertain'` records are NEVER clearable directly.
    */
   readonly allowQuarantined?: boolean | undefined
@@ -327,47 +327,6 @@ const QUARANTINE_SNAPSHOT_MAX = 4096
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/**
- * Options for `buildLegacyJournalRecord`, upgrading a recognized pre-v1 checkpoint record
- * into a validated v1 `JournalRecord`.
- *
- * @public
- */
-export interface LegacyJournalRecordOptions<Payload = unknown> {
-  readonly scopeKey: string
-  readonly attemptId: string
-  readonly revision: string
-  readonly status: 'pending' | 'uncertain'
-  readonly payload: Payload
-  readonly message?: string | undefined
-  readonly createdAtMs: number
-  readonly updatedAtMs: number
-}
-
-/**
- * Builds a validated v1 `JournalRecord` representing a legacy pre-v1 persisted record upgraded
- * on read by a `legacyDecode` hook.
- *
- * @public
- */
-export function buildLegacyJournalRecord<Payload = unknown>(
-  options: LegacyJournalRecordOptions<Payload>,
-): JournalRecord<Payload, undefined> {
-  return {
-    schemaVersion: JOURNAL_RECORD_VERSION,
-    scopeKey: options.scopeKey,
-    attemptId: options.attemptId,
-    revision: options.revision,
-    status: options.status,
-    stepIndex: 0,
-    steps: [],
-    payload: options.payload,
-    ...(options.message !== undefined ? { message: options.message } : {}),
-    createdAtMs: options.createdAtMs,
-    updatedAtMs: options.updatedAtMs,
-  }
 }
 
 /**

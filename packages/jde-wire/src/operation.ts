@@ -133,7 +133,6 @@ const RESERVED_FIELDS: readonly string[] = [
   'detailInputs',
 ]
 const REPEATING_GRID_NAME = 'GridData'
-const LEGACY_DATA_SERVICE = '/v2/dataservice'
 const VALID_SERVICE_VERSIONS: ReadonlySet<string> = new Set(['v1', 'v2', 'v3'])
 
 function formatIssues(issues: readonly StandardSchemaV1Issue[]): string {
@@ -532,9 +531,6 @@ function normalizeServiceSlug(service: string): {
   readonly unversioned?: boolean
 } {
   const trimmed = service.trim()
-  if (trimmed === LEGACY_DATA_SERVICE) {
-    return { slug: 'dataservice', inferredVersion: 'v2' }
-  }
   const withoutPrefix = trimmed.replace(/^\/+/, '').replace(/\.ais$/i, '')
   if (withoutPrefix.toLowerCase() === 'discover') {
     return { slug: 'discover', unversioned: true }

@@ -15,7 +15,6 @@ export type {
 export { resolveDiscoveredOrchestration } from './discover.ts'
 export type {
   AisCapabilities,
-  AISCapabilities,
   DiscoveredInput,
   DiscoveredInputFormat,
   DiscoveredOrchestration,

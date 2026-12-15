@@ -349,12 +349,11 @@ const RONDO_STACKS_SAMPLES: Readonly<Record<string, Readonly<Record<string, Samp
       ['single', { stackId: 'recv', branchPlant: 'M30' }],
       ['tx-run', 'recv'],
     ],
-    parseEffectScopeKey: [['v2|single|recv|M30'], ['legacy.key']],
+    parseEffectScopeKey: [['v2|single|recv|M30'], ['invalid.key']],
     matchEffectScopeKey: [
       ['v2|single|recv|M30', 'single', { stackId: 'recv', branchPlant: 'M30' }],
       ['v2|single|recv|M40', 'single', { stackId: 'recv', branchPlant: 'M30' }],
     ],
-    legacyEffectScopeSegment: [['recv'], [{ stackId: 'recv', branchPlant: 'M30' }]],
   },
   'rondo-stacks:compare': {
     isTruncatedJdeReply: [[{ moreRecords: true }], [{ moreRecords: false }]],

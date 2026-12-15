@@ -97,9 +97,6 @@ describe('AIS REST wire utilities (ais-wire.ts)', () => {
     expect(mapAisServiceUrl('https://ais.example.com', '/dataservice.ais', { version: 'v2' })).toBe(
       'https://ais.example.com/jderest/v2/dataservice',
     )
-    expect(mapAisServiceUrl('https://ais.example.com/jderest', '/v2/dataservice')).toBe(
-      'https://ais.example.com/jderest/v2/dataservice',
-    )
     expect(
       mapAisServiceUrl('https://ais.example.com', '/widget.ais', {
         version: 'v2',

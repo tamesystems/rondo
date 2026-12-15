@@ -7,11 +7,7 @@ import {
   readMutationCheckpointAsync,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
-import {
-  decodeMutationCheckpointJournal,
-  journalRecordToMutationCheckpoint,
-  mutationCheckpointScopeKey,
-} from './mutation-checkpoint-journal.ts'
+import {} from './mutation-checkpoint-journal.ts'
 import {
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
@@ -147,7 +143,7 @@ describe('Wave 2-Pre (S2.1) & Wave 2.1: PreparedDispatchUnit and frozen checkpoi
     expect(session2.snapshot.pendingReconcile?.baselineRows).toHaveLength(2)
   })
 
-  it('blocks before hitting AIS when checkpoint storage fails and supports v0.1.0 legacy upgrade', async () => {
+  it('blocks before hitting AIS when checkpoint storage fails', async () => {
     let calls = 0
     const brokenEnv: StackRuntimeEnv = {
       ...createMemoryStackRuntimeEnv('broken'),
@@ -160,7 +156,7 @@ describe('Wave 2-Pre (S2.1) & Wave 2.1: PreparedDispatchUnit and frozen checkpoi
       }),
     }
     const unit = createPreparedDispatchUnit({
-      specId: 'legacy-test',
+      specId: 'prepared-test',
       bindingKey: 'postReceipt',
       orchestration: 'ORCH_POST_RECEIPT',
       label: 'Post Receipt',
@@ -181,25 +177,5 @@ describe('Wave 2-Pre (S2.1) & Wave 2.1: PreparedDispatchUnit and frozen checkpoi
     })
     expect(res.outcome).toBe('blocked')
     expect(calls).toBe(0)
-
-    // v0.1.0 legacy flat MutationCheckpoint still upgrades cleanly with undefined new fields.
-    const legacyRaw = JSON.stringify({
-      specId: 'legacy-test',
-      bindingKey: 'postReceipt',
-      orchestration: 'ORCH_POST_RECEIPT',
-      label: 'Post Receipt',
-      inputsSummary: 'orderNumber=1',
-      status: 'unknown',
-      message: 'Timed out',
-      updatedAt: 1_700_000_000_000,
-    })
-    const upgraded = decodeMutationCheckpointJournal(
-      mutationCheckpointScopeKey('legacy-test'),
-      legacyRaw,
-    )
-    const cp = journalRecordToMutationCheckpoint('legacy-test', upgraded)
-    expect(cp?.status).toBe('uncertain')
-    expect(cp?.inputsSummary).toBe('orderNumber=1')
-    expect(cp?.resolvedInputs).toBeUndefined()
   })
 })

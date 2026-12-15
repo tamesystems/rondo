@@ -224,7 +224,7 @@
       "packages/durable-effects/src/kernel.ts#reconcileAttempt:688-706",
       "packages/durable-effects/src/kernel.ts#attestAttempt:706-777"
     ],
-    "canQuarantine": "packages/durable-effects/src/types.ts#decodeJournalRecord:462-491",
+    "canQuarantine": "packages/durable-effects/src/types.ts#decodeJournalRecord:442-471",
     "canClearQuarantined": [
       "packages/durable-effects/src/kernel.ts#attestAttempt:706-777",
       "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:364-393"
@@ -255,7 +255,7 @@
     "reconcileConfirmed": "packages/durable-effects/src/kernel.ts#reconcileAttempt:688-706",
     "reconcileAbsent": "packages/durable-effects/src/kernel.ts#reconcileAttempt:688-706",
     "reconcileUnknown": "packages/durable-effects/src/kernel.ts#reconcileAttempt:688-706",
-    "quarantineRecord": "packages/durable-effects/src/types.ts#buildQuarantinedRecord:380-399",
+    "quarantineRecord": "packages/durable-effects/src/types.ts#buildQuarantinedRecord:339-358",
     "clearRecord": "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:364-393",
     "remoteCommitAfterCrash": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559"
   },
@@ -310,13 +310,13 @@
     },
     {
       "id": "NoClaimOrDispatchOverQuarantinedA",
-      "description": "Worker A never claims or dispatches while the scope holds a quarantined corrupt or legacy record.",
+      "description": "Worker A never claims or dispatches while the scope holds a quarantined corrupt record.",
       "kind": "never",
       "when": "(in('workerA.claimed') || in('workerA.dispatched')) && recordStatus == 'quarantined'"
     },
     {
       "id": "NoClaimOrDispatchOverQuarantinedB",
-      "description": "Worker B never claims or dispatches while the scope holds a quarantined corrupt or legacy record.",
+      "description": "Worker B never claims or dispatches while the scope holds a quarantined corrupt record.",
       "kind": "never",
       "when": "(in('workerB.claimed') || in('workerB.dispatched')) && recordStatus == 'quarantined'"
     },

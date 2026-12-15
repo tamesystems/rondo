@@ -4,25 +4,16 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   createMemoryStackRuntimeEnv,
-  readBulkLedger,
   readBulkLedgerAsync,
-  readMutationCheckpoint,
   readMutationCheckpointAsync,
-  resolveMutationCheckpointAsync,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
-import {
-  bulkLedgerScopeKey,
-  legacyBulkLedgerScopeKey,
-  legacyMutationCheckpointScopeKey,
-  mutationCheckpointScopeKey,
-  putJournalIndexRecord,
-} from './mutation-checkpoint-journal.ts'
+import { EXECUTION_ENVELOPE_SCHEMA_VERSION } from './execution-envelope.ts'
+import { bulkLedgerScopeKey, mutationCheckpointScopeKey } from './mutation-checkpoint-journal.ts'
 import {
   commitJournalRunAsync,
   inspectJournalRunsAsync,
   transactionPrintScopeKey,
-  transactionRunScopeKey,
   transactionStepScopeKey,
   transactionSubUnitScopeKey,
   type JournalRunRecord,
@@ -32,7 +23,6 @@ import {
   offlineEntryScopeKey,
   readOfflineQueueAsync,
 } from './offline-queue.ts'
-import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
 
@@ -127,6 +117,7 @@ function makeOfflineSpec(options?: {
 
 function makeRun(specId: string, runId: string, branchPlant?: string): JournalRunRecord {
   return {
+    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
     runId,
     specId,
     ...(branchPlant !== undefined ? { branchPlant } : {}),
@@ -151,7 +142,7 @@ function makeRun(specId: string, runId: string, branchPlant?: string): JournalRu
   }
 }
 
-describe('R6.2a — Versioned Tier-0 Effect Scope Keys, Legacy Isolation & Bound Execution Envelopes', () => {
+describe('R6.2a — Versioned Tier-0 Effect Scope Keys & Bound Execution Envelopes', () => {
   it('isolates recv vs recv.v2 vs branch scopes across journals, offline queues, checkpoints, and bulk ledgers with zero false-corrupt orphan scans', async () => {
     const { env, journalStore } = createStrictEnv()
 
@@ -203,6 +194,7 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys, Legacy Isolation & Bound
       attemptId: 'att-v2-cp',
       nextRevision: 'rev-v2-cp',
       payload: {
+        schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
         specId: 'recv.v2',
         bindingKey: 'postOrder',
         orchestration: 'ORCH_POST_V1',
@@ -218,6 +210,7 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys, Legacy Isolation & Bound
       attemptId: 'att-v2-bulk',
       nextRevision: 'rev-v2-bulk',
       payload: {
+        schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
         ownerId: 'o1',
         specId: 'recv.v2',
         label: 'Bulk',
@@ -253,203 +246,6 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys, Legacy Isolation & Bound
     expect(branch30Journal.status).toBe('corrupt')
     if (branch30Journal.status === 'corrupt') {
       expect(branch30Journal.message).toContain('Orphaned')
-    }
-  })
-
-  it('enforces read-only legacy key admission and fails closed on ambiguous dual or unattributable legacy mappings', async () => {
-    const { env, journalStore, backing } = createStrictEnv()
-
-    // 1. Unresolved legacy checkpoint blocks new v2 dispatchPreparedMutation with 0 remote calls.
-    const legacyCpKey = legacyMutationCheckpointScopeKey('legacy-gate')
-    backing.set(
-      legacyCpKey,
-      JSON.stringify({
-        specId: 'legacy-gate',
-        bindingKey: 'postOrder',
-        orchestration: 'ORCH_POST_V1',
-        label: 'Post Order',
-        inputsSummary: 'Order=1',
-        status: 'unknown',
-        message: 'Legacy uncertain checkpoint',
-        updatedAt: 1_700_000_000_000,
-      }),
-    )
-    const send = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
-    const unit = createPreparedDispatchUnit({
-      specId: 'legacy-gate',
-      bindingKey: 'postOrder',
-      orchestration: 'ORCH_POST_V1',
-      label: 'Post Order',
-      inputsSummary: 'Order=2',
-      resolvedInputs: { Order: '2' },
-      mappedPayload: { Order: '2' },
-      now: 1_700_000_000_500,
-    })
-    const blocked = await dispatchPreparedMutation({
-      unit,
-      env,
-      send,
-      classify: () => ({ status: 'success', message: 'OK' }),
-    })
-    expect(blocked.outcome).toBe('blocked')
-    expect(send).not.toHaveBeenCalled()
-
-    // Resolving the migrated checkpoint clears it so subsequent v2 dispatch succeeds.
-    const legacyCp = await readMutationCheckpointAsync('legacy-gate', env)
-    expect(legacyCp?.scopeKey).toBe(mutationCheckpointScopeKey('legacy-gate'))
-    expect(backing.has(legacyCpKey)).toBe(false)
-    await resolveMutationCheckpointAsync({ checkpoint: legacyCp!, verdict: 'absent', env })
-    const allowed = await dispatchPreparedMutation({
-      unit,
-      env,
-      send,
-      classify: () => ({ status: 'success', message: 'OK' }),
-    })
-    expect(allowed.outcome).toBe('confirmed')
-    expect(send).toHaveBeenCalledTimes(1)
-
-    // 2. Simultaneous v2 + legacy blocking checkpoints -> fail closed (quarantined ambiguous).
-    await journalStore.claim({
-      scopeKey: mutationCheckpointScopeKey('dual-cp'),
-      attemptId: 'att-v2',
-      nextRevision: 'rev-v2',
-      payload: {
-        specId: 'dual-cp',
-        bindingKey: 'postOrder',
-        orchestration: 'ORCH_POST_V1',
-        label: 'Post',
-        inputsSummary: 'v2',
-      },
-      stepIndex: 0,
-      steps: [],
-      nowMs: 1_700_000_000_000,
-    })
-    await journalStore.claim({
-      scopeKey: legacyMutationCheckpointScopeKey('dual-cp'),
-      attemptId: 'att-legacy',
-      nextRevision: 'rev-legacy',
-      payload: {
-        specId: 'dual-cp',
-        bindingKey: 'postOrder',
-        orchestration: 'ORCH_POST_V1',
-        label: 'Post',
-        inputsSummary: 'legacy',
-      },
-      stepIndex: 0,
-      steps: [],
-      nowMs: 1_700_000_000_000,
-    })
-    const dualCp = await readMutationCheckpointAsync('dual-cp', env)
-    expect(dualCp?.status).toBe('quarantined')
-    expect(dualCp?.message).toMatch(/Ambiguous/i)
-
-    // Same synchronous fail-closed behavior for dual checkpoints and bulk ledgers in KV storage.
-    const memEnv = createMemoryStackRuntimeEnv('sync-ambig')
-    const memStorage = memEnv.storage()!
-    const cpPayload = JSON.stringify({
-      specId: 'sync-dual',
-      bindingKey: 'post',
-      orchestration: 'ORCH_POST',
-      label: 'Post',
-      inputsSummary: 'x',
-      status: 'unknown',
-      message: 'Uncertain',
-      updatedAt: 100,
-    })
-    await memStorage.setItem(mutationCheckpointScopeKey('sync-dual'), cpPayload)
-    await memStorage.setItem(legacyMutationCheckpointScopeKey('sync-dual'), cpPayload)
-    expect(readMutationCheckpoint('sync-dual', memEnv)?.status).toBe('quarantined')
-
-    const bulkPayload = JSON.stringify({
-      ownerId: 'o1',
-      specId: 'sync-dual',
-      label: 'Bulk',
-      total: 2,
-      completed: 1,
-      succeeded: 1,
-      failed: 0,
-      status: 'stopped',
-      message: 'Stopped',
-      updatedAt: 100,
-    })
-    await memStorage.setItem(bulkLedgerScopeKey('sync-dual'), bulkPayload)
-    await memStorage.setItem(legacyBulkLedgerScopeKey('sync-dual'), bulkPayload)
-    expect(readBulkLedger('sync-dual', memEnv)?.status).toBe('quarantined')
-    expect((await readBulkLedgerAsync('sync-dual', memEnv))?.status).toBe('quarantined')
-
-    // 3. Unattributable legacy dot-delimited offline claim fails closed as quarantined ambiguous,
-    //    whereas a legacy offline claim with explicit payload.specId='recv.v2' is skipped by 'recv'.
-    await journalStore.claim({
-      scopeKey: 'e1-stacks.offline-entry.recv.v2.oq-other',
-      attemptId: 'att-other',
-      nextRevision: 'rev-other',
-      payload: {
-        id: 'oq-other',
-        specId: 'recv.v2',
-        bindingKey: 'postOrder',
-        orchestration: 'ORCH_POST_V1',
-        label: 'Other',
-        resolvedInputs: {},
-        payload: {},
-        inputsSummary: '',
-        createdAt: 1,
-        status: 'pending',
-        attempts: 1,
-      },
-      stepIndex: 0,
-      steps: [],
-      nowMs: 1_700_000_000_000,
-    })
-    expect(await readOfflineQueueAsync('recv', env)).toEqual([])
-
-    await journalStore.claim({
-      scopeKey: 'e1-stacks.offline-entry.recv-ambig.v2.ambig-id',
-      attemptId: 'att-ambig',
-      nextRevision: 'rev-ambig',
-      payload: { opaque: true },
-      stepIndex: 0,
-      steps: [],
-      nowMs: 1_700_000_000_000,
-    })
-    const ambigOffline = await readOfflineQueueAsync('recv-ambig', env)
-    expect(ambigOffline).toHaveLength(1)
-    expect(ambigOffline[0]?.status).toBe('quarantined')
-    expect(ambigOffline[0]?.lastError).toMatch(/Ambiguous/i)
-
-    // 4. Simultaneous v2 + legacy tx-run for same runId fails closed as corrupt ambiguous.
-    const dupRun = makeRun('dup-tx', 'run-1')
-    await putJournalIndexRecord({
-      store: journalStore,
-      scopeKey: transactionRunScopeKey('dup-tx', 'run-1'),
-      payload: dupRun,
-      nowMs: 100,
-    })
-    await putJournalIndexRecord({
-      store: journalStore,
-      scopeKey: 'e1-stacks.tx-run.dup-tx.run-1',
-      payload: dupRun,
-      nowMs: 100,
-    })
-    const dupJournal = await inspectJournalRunsAsync('dup-tx', env)
-    expect(dupJournal.status).toBe('corrupt')
-    if (dupJournal.status === 'corrupt') {
-      expect(dupJournal.message).toMatch(/Ambiguous/i)
-    }
-
-    // 5. Legacy blocking tx-step with ambiguous extra dot segment and no specId fails closed.
-    await journalStore.claim({
-      scopeKey: 'e1-stacks.tx-step.ambig-tx.v2.run1.step1',
-      attemptId: 'att-ambig-tx',
-      nextRevision: 'rev-ambig-tx',
-      payload: { runId: 'run1', stepId: 'step1' },
-      stepIndex: 0,
-      steps: [],
-      nowMs: 100,
-    })
-    const ambigTx = await inspectJournalRunsAsync('ambig-tx', env)
-    expect(ambigTx.status).toBe('corrupt')
-    if (ambigTx.status === 'corrupt') {
-      expect(ambigTx.message).toMatch(/Ambiguous/i)
     }
   })
 
@@ -537,7 +333,7 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys, Legacy Isolation & Bound
     expect(okRes.conflicts).toBe(0)
     expect(okRes.remaining).toEqual([])
 
-    // 5. Legacy queued offline entry lacking executionEnvelope -> REFUSED (not-sent, 0 calls).
+    // 5. Queued offline entry lacking executionEnvelope -> REFUSED (not-sent, 0 calls).
     await enqueueOfflineMutationAsync(
       {
         id: 'oq-no-env',
@@ -545,7 +341,7 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys, Legacy Isolation & Bound
         branchPlant: '00030',
         bindingKey: 'postOrder',
         orchestration: 'ORCH_POST_V1',
-        label: 'Legacy No Envelope',
+        label: 'No Envelope',
         resolvedInputs: { Order: 'SO-OLD' },
         payload: { Order: 'SO-OLD' },
         inputsSummary: 'Order=SO-OLD',

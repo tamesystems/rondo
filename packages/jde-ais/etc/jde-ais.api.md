@@ -83,9 +83,6 @@ export interface AISBinaryUploadPart {
 }
 
 // @public
-export type AISCapabilities = AisCapabilities;
-
-// @public
 export interface AisCapabilities {
     // (undocumented)
     readonly aisVersion?: string | undefined;

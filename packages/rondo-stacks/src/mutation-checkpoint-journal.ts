@@ -2,7 +2,6 @@ import {
   AttemptConflictError,
   attestAttempt,
   createKeyValueJournalStore,
-  createLayeredJournalStore,
   isBlockingStatus,
   releaseTerminalRecord,
   type AttemptToken,
@@ -11,37 +10,16 @@ import {
 } from '@tamesystems/durable-effects'
 import { createIndexedDbJournalStore } from '@tamesystems/durable-effects/indexeddb'
 
-import type {
-  BulkLedgerRecord,
-  MutationCheckpoint,
-  StackRuntimeEnv,
-  StackStorage,
-} from './bulk-recovery.ts'
+import type { BulkLedgerRecord, MutationCheckpoint, StackRuntimeEnv } from './bulk-recovery.ts'
 import type { DurableWriteIntent } from './durable-write-capability.ts'
-import type { SessionExecutionEnvelope } from './execution-envelope.ts'
 import {
-  BULK_LEDGER_PREFIX,
-  MUTATION_CHECKPOINT_PREFIX,
-  decodeBulkLedgerJournal,
-  decodeLegacyStackRecord,
-  decodeMutationCheckpointJournal,
-  legacyBulkLedgerScopeKey,
-  legacyMutationCheckpointScopeKey,
-} from './legacy-migration.ts'
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
+  type SessionExecutionEnvelope,
+} from './execution-envelope.ts'
 import { effectScopeKey, resolveEffectScope, type EffectScopeInput } from './scope-key.ts'
 
 // Selective `@tamesystems/durable-effects` `JournalStore` adapter for Stack mutation checkpoints,
 // bulk ledgers, transaction steps/sub-units, offline entries, and confined scripts.
-// Legacy `v0.1.0` decoding and one-shot scope migration live exclusively in `legacy-migration.ts`.
-
-export {
-  BULK_LEDGER_PREFIX,
-  MUTATION_CHECKPOINT_PREFIX,
-  decodeBulkLedgerJournal,
-  decodeMutationCheckpointJournal,
-  legacyBulkLedgerScopeKey,
-  legacyMutationCheckpointScopeKey,
-}
 
 export interface MutationCheckpointPayload {
   readonly schemaVersion?: number | undefined
@@ -74,7 +52,6 @@ export interface BulkLedgerPayload {
   readonly inputsSummary?: string | undefined
   readonly resolvedInputs?: Readonly<Record<string, unknown>> | undefined
   readonly intent?: DurableWriteIntent | undefined
-  readonly legacyCountOnly?: boolean | undefined
   readonly total: number
   readonly completed: number
   readonly succeeded: number
@@ -113,6 +90,7 @@ function isCheckpointPayload(raw: unknown): raw is MutationCheckpointPayload {
   }
   const p = raw as Partial<MutationCheckpointPayload>
   return (
+    p.schemaVersion === EXECUTION_ENVELOPE_SCHEMA_VERSION &&
     typeof p.specId === 'string' &&
     typeof p.bindingKey === 'string' &&
     typeof p.orchestration === 'string' &&
@@ -127,6 +105,7 @@ function isBulkLedgerPayload(raw: unknown): raw is BulkLedgerPayload {
   }
   const p = raw as Partial<BulkLedgerPayload>
   return (
+    p.schemaVersion === EXECUTION_ENVELOPE_SCHEMA_VERSION &&
     typeof p.ownerId === 'string' &&
     typeof p.specId === 'string' &&
     typeof p.label === 'string' &&
@@ -212,7 +191,6 @@ function extractOptionalBulkLedgerFields(payload: BulkLedgerPayload): Partial<Bu
     ...(payload.inputsSummary !== undefined ? { inputsSummary: payload.inputsSummary } : {}),
     ...(payload.resolvedInputs !== undefined ? { resolvedInputs: payload.resolvedInputs } : {}),
     ...(payload.intent !== undefined ? { intent: payload.intent } : {}),
-    ...(payload.legacyCountOnly === true ? { legacyCountOnly: true } : {}),
   }
 }
 
@@ -308,72 +286,33 @@ export function createBrowserJournalStore(namespace?: string): JournalStore | un
   return store
 }
 
-// Tracks KV journal stores that are already backed by a specific `StackStorage` instance
-// so `createStackMutationJournalStore` does not double-read the exact same backend.
-const kvStoreBacking = new WeakMap<JournalStore, StackStorage>()
-
-// Caches the resolved `JournalStore` per `StackRuntimeEnv` (invalidated if `journalStore` or
-// `storage()` identity changes) so active-dispatch ownership in `@tamesystems/durable-effects`
-// shares the exact same `JournalStore` handle across claim, dispatch, reconcile, and clear.
+// Caches the resolved `JournalStore` per `StackRuntimeEnv` (invalidated if `journalStore`) so
+// active-dispatch ownership in `@tamesystems/durable-effects` shares the exact same `JournalStore`
+// handle across claim, dispatch, reconcile, and clear.
 const envJournalStoreCache = new WeakMap<
   StackRuntimeEnv,
-  {
-    readonly primary: JournalStore | undefined
-    readonly storage: StackStorage | undefined
-    readonly store: JournalStore
-  }
+  { readonly primary: JournalStore | undefined; readonly store: JournalStore }
 >()
 
-function createEnvKeyValueJournalStore(
-  env: StackRuntimeEnv,
-  lockPrefix: string = 'e1-stacks.claim.',
-): JournalStore {
+function createEnvKeyValueJournalStore(env: StackRuntimeEnv): JournalStore {
   return createKeyValueJournalStore({
     storage: () => env.storage(),
     locks: () => env.locks(),
-    lockPrefix,
-    legacyDecode: decodeLegacyStackRecord,
+    lockPrefix: 'e1-stacks.claim.',
   })
-}
-
-function withLegacyStorageAdmission(primary: JournalStore, env: StackRuntimeEnv): JournalStore {
-  const legacyStore = createEnvKeyValueJournalStore(env, 'e1-stacks.legacy-claim.')
-  return createLayeredJournalStore(primary, legacyStore)
 }
 
 /**
- * Returns the host's configured `JournalStore` (guarded against unresolved legacy checkpoints in
- * `env.storage()`), or adapts `env.storage()` via `@tamesystems/durable-effects`'s
- * `createKeyValueJournalStore` with v0.1.0 legacy upgrade support.
+ * Returns the host's configured `JournalStore`, or adapts `env.storage()` via
+ * `@tamesystems/durable-effects`'s `createKeyValueJournalStore`.
  */
 export function createStackMutationJournalStore(env: StackRuntimeEnv): JournalStore {
-  const currentStorage = env.storage()
   const cached = envJournalStoreCache.get(env)
-  if (
-    cached !== undefined &&
-    cached.primary === env.journalStore &&
-    cached.storage === currentStorage
-  ) {
+  if (cached !== undefined && cached.primary === env.journalStore) {
     return cached.store
   }
-  let store: JournalStore
-  if (env.journalStore !== undefined) {
-    if (currentStorage === undefined || kvStoreBacking.get(env.journalStore) === currentStorage) {
-      store = env.journalStore
-    } else {
-      store = withLegacyStorageAdmission(env.journalStore, env)
-    }
-  } else {
-    store = createEnvKeyValueJournalStore(env)
-    if (currentStorage !== undefined) {
-      kvStoreBacking.set(store, currentStorage)
-    }
-  }
-  envJournalStoreCache.set(env, {
-    primary: env.journalStore,
-    storage: currentStorage,
-    store,
-  })
+  const store = env.journalStore ?? createEnvKeyValueJournalStore(env)
+  envJournalStoreCache.set(env, { primary: env.journalStore, store })
   return store
 }
 

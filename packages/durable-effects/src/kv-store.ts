@@ -10,7 +10,6 @@ import {
   assertValidScopeKey,
   computeClaimRecord,
   computeSettledRecord,
-  isBlockingStatus,
   serializeCheckedRecord,
 } from './internal-utils.ts'
 import { createLockManagerDispatchOwnership, extractDispatchLockFence } from './ownership.ts'
@@ -70,19 +69,6 @@ export interface KeyValueLockManagerLike {
 }
 
 /**
- * Optional decoder invoked before `decodeJournalRecord` for non-null raw strings so callers
- * can upgrade legacy pre-v1 records without duplicating `JournalStore` state transitions.
- * Return `null` to fall through to standard `decodeJournalRecord` (which fail-closed quarantines
- * corrupt or unsupported-version payloads).
- *
- * @public
- */
-export type LegacyJournalRecordDecoder = (
-  scopeKey: string,
-  rawJson: string,
-) => JournalRecord<unknown, unknown> | null
-
-/**
  * Options for `createKeyValueJournalStore`.
  *
  * @public
@@ -94,8 +80,6 @@ export interface KeyValueJournalStoreOptions {
   readonly locks?: KeyValueLockManagerLike | (() => KeyValueLockManagerLike | undefined) | undefined
   /** Prefix applied to lock names requested from `locks` (defaults to `'durable-effects.kv.'`). */
   readonly lockPrefix?: string | undefined
-  /** Optional legacy format decoder invoked before `decodeJournalRecord`. */
-  readonly legacyDecode?: LegacyJournalRecordDecoder | undefined
 }
 
 // Share one KeyedMutex and fallback ownership map per underlying storage object so separate
@@ -197,18 +181,8 @@ async function removeRawFromStorage(
 function decodeStoredRecord<Payload, Output>(
   scopeKey: string,
   raw: string | null,
-  legacyDecode: LegacyJournalRecordDecoder | undefined,
 ): JournalRecord<Payload, Output> | null {
-  if (raw === null) {
-    return null
-  }
-  if (legacyDecode !== undefined) {
-    const upgraded = legacyDecode(scopeKey, raw)
-    if (upgraded !== null) {
-      return upgraded as JournalRecord<Payload, Output>
-    }
-  }
-  return decodeJournalRecord<Payload, Output>(scopeKey, raw)
+  return raw === null ? null : decodeJournalRecord<Payload, Output>(scopeKey, raw)
 }
 
 function hasNativeKeyEnumeration(storage: KeyValueStorageLike): boolean {
@@ -317,7 +291,6 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
   const fallbackCounts = new Map<string, number>()
   const lockPrefix = options.lockPrefix ?? DEFAULT_LOCK_PREFIX
   const indexKey = kvIndexKeyFor(lockPrefix)
-  const legacyDecode = options.legacyDecode
   const ownership = createLockManagerDispatchOwnership({
     locks: () => resolveLocks(options.locks),
     lockPrefix: `${lockPrefix}dispatch.`,
@@ -366,7 +339,7 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
           return null
         }
         const raw = await readRawFromStorage(storage, scopeKey)
-        return decodeStoredRecord<Payload, Output>(scopeKey, raw, legacyDecode)
+        return decodeStoredRecord<Payload, Output>(scopeKey, raw)
       })
     },
     list<Payload = unknown, Output = unknown>(
@@ -381,7 +354,7 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
         const records: JournalRecord<Payload, Output>[] = []
         for (const key of matching) {
           const raw = await readRawFromStorage(storage, key)
-          const decoded = decodeStoredRecord<Payload, Output>(key, raw, legacyDecode)
+          const decoded = decodeStoredRecord<Payload, Output>(key, raw)
           if (decoded !== null) {
             records.push(decoded)
           }
@@ -400,7 +373,7 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
           })
         }
         const raw = await readRawFromStorage(storage, request.scopeKey)
-        const existing = decodeStoredRecord(request.scopeKey, raw, legacyDecode)
+        const existing = decodeStoredRecord(request.scopeKey, raw)
         const next = computeClaimRecord<Payload, Output>(existing, request)
         const encoded = serializeCheckedRecord(request.scopeKey, next)
         await writeRawToStorage(storage, request.scopeKey, encoded, fence)
@@ -426,7 +399,7 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
           })
         }
         const raw = await readRawFromStorage(storage, request.scopeKey)
-        const existing = decodeStoredRecord(request.scopeKey, raw, legacyDecode)
+        const existing = decodeStoredRecord(request.scopeKey, raw)
         const next = computeSettledRecord<Payload, Output>(existing, request)
         const encoded = serializeCheckedRecord(request.scopeKey, next)
         await writeRawToStorage(storage, request.scopeKey, encoded, fence)
@@ -444,7 +417,7 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
           throw new CheckpointWriteError('No checkpoint storage configured.', { scopeKey })
         }
         const raw = await readRawFromStorage(storage, scopeKey)
-        const existing = decodeStoredRecord(scopeKey, raw, legacyDecode)
+        const existing = decodeStoredRecord(scopeKey, raw)
         assertCanClearRecord(
           scopeKey,
           existing,
@@ -519,7 +492,6 @@ export interface CasKeyValueJournalStoreOptions {
   readonly locks?: KeyValueLockManagerLike | (() => KeyValueLockManagerLike | undefined) | undefined
   readonly lockPrefix?: string | undefined
   readonly durability?: DurabilityTier | undefined
-  readonly legacyDecode?: LegacyJournalRecordDecoder | undefined
 }
 
 function wrapCasStorageError(caught: unknown, message: string, scopeKey: string): never {
@@ -586,7 +558,7 @@ async function commitCasMutation(
 export function createCasKeyValueJournalStore(
   options: CasKeyValueJournalStoreOptions,
 ): JournalStore {
-  const { storage, legacyDecode } = options
+  const { storage } = options
   const lockPrefix = options.lockPrefix ?? DEFAULT_LOCK_PREFIX
   const durability: DurabilityTier = options.durability ?? 'strict'
   const fallbackMutex = new KeyedMutex()
@@ -628,7 +600,7 @@ export function createCasKeyValueJournalStore(
     ): Promise<JournalRecord<Payload, Output> | null> {
       assertValidScopeKey(scopeKey)
       const entry = await readCasEntry(storage, scopeKey)
-      return decodeStoredRecord<Payload, Output>(scopeKey, entry?.value ?? null, legacyDecode)
+      return decodeStoredRecord<Payload, Output>(scopeKey, entry?.value ?? null)
     },
     async list<Payload = unknown, Output = unknown>(
       prefix = '',
@@ -652,7 +624,7 @@ export function createCasKeyValueJournalStore(
       const records: JournalRecord<Payload, Output>[] = []
       for (const entry of sorted) {
         if (entry.key.startsWith(prefix)) {
-          const decoded = decodeStoredRecord<Payload, Output>(entry.key, entry.value, legacyDecode)
+          const decoded = decodeStoredRecord<Payload, Output>(entry.key, entry.value)
           if (decoded !== null) {
             records.push(decoded)
           }
@@ -666,7 +638,7 @@ export function createCasKeyValueJournalStore(
       return runFencedWrite(request.scopeKey, async (fence) => {
         assertValidScopeKey(request.scopeKey)
         const entry = await readCasEntry(storage, request.scopeKey)
-        const existing = decodeStoredRecord(request.scopeKey, entry?.value ?? null, legacyDecode)
+        const existing = decodeStoredRecord(request.scopeKey, entry?.value ?? null)
         const next = computeClaimRecord<Payload, Output>(existing, request)
         const encoded = serializeCheckedRecord(request.scopeKey, next)
         await commitCasMutation(
@@ -686,7 +658,7 @@ export function createCasKeyValueJournalStore(
       return runFencedWrite(request.scopeKey, async (fence) => {
         assertValidScopeKey(request.scopeKey)
         const entry = await readCasEntry(storage, request.scopeKey)
-        const existing = decodeStoredRecord(request.scopeKey, entry?.value ?? null, legacyDecode)
+        const existing = decodeStoredRecord(request.scopeKey, entry?.value ?? null)
         const next = computeSettledRecord<Payload, Output>(existing, request)
         const encoded = serializeCheckedRecord(request.scopeKey, next)
         await commitCasMutation(
@@ -708,7 +680,7 @@ export function createCasKeyValueJournalStore(
       return runFencedWrite(scopeKey, async (fence) => {
         assertValidScopeKey(scopeKey)
         const entry = await readCasEntry(storage, scopeKey)
-        const existing = decodeStoredRecord(scopeKey, entry?.value ?? null, legacyDecode)
+        const existing = decodeStoredRecord(scopeKey, entry?.value ?? null)
         assertCanClearRecord(
           scopeKey,
           existing,
@@ -724,105 +696,6 @@ export function createCasKeyValueJournalStore(
           { existingAttemptId: existing?.attemptId, existingStatus: existing?.status },
         )
       })
-    },
-  }
-}
-
-/**
- * Wraps a primary `JournalStore` with a read/admission/recovery fallback `legacy` store so
- * unresolved or quarantined legacy records continue to block new claims and resolve cleanly
- * through the exact same `JournalStore` and dispatch ownership port.
- *
- * @public
- */
-export function createLayeredJournalStore(
-  primary: JournalStore,
-  legacy: JournalStore,
-): JournalStore {
-  return {
-    get durability() {
-      return primary.durability
-    },
-    get ownership() {
-      return primary.ownership
-    },
-    async read<Payload = unknown, Output = unknown>(
-      scopeKey: string,
-    ): Promise<JournalRecord<Payload, Output> | null> {
-      const found = await primary.read<Payload, Output>(scopeKey)
-      if (found !== null) {
-        return found
-      }
-      return legacy.read<Payload, Output>(scopeKey)
-    },
-    async list<Payload = unknown, Output = unknown>(
-      prefix = '',
-    ): Promise<readonly JournalRecord<Payload, Output>[]> {
-      const [primaryRecords, legacyRecords] = await Promise.all([
-        primary.list<Payload, Output>(prefix),
-        legacy.list<Payload, Output>(prefix),
-      ])
-      const byScope = new Map<string, JournalRecord<Payload, Output>>()
-      for (const rec of legacyRecords) {
-        byScope.set(rec.scopeKey, rec)
-      }
-      for (const rec of primaryRecords) {
-        byScope.set(rec.scopeKey, rec)
-      }
-      return Array.from(byScope.values()).sort((a, b) => {
-        if (a.scopeKey < b.scopeKey) {
-          return -1
-        }
-        return a.scopeKey > b.scopeKey ? 1 : 0
-      })
-    },
-    async claim<Payload = unknown, Output = unknown>(
-      request: ClaimRequest<Payload>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      const legacyRecord = await legacy.read(request.scopeKey)
-      if (legacyRecord !== null && isBlockingStatus(legacyRecord.status)) {
-        throw new AttemptConflictError(
-          `Scope "${request.scopeKey}" is locked by unresolved legacy ${legacyRecord.status} attempt "${legacyRecord.attemptId}".`,
-          {
-            scopeKey: request.scopeKey,
-            existingAttemptId: legacyRecord.attemptId,
-            existingStatus: legacyRecord.status,
-            expectedRevision: request.expectedRevision,
-            actualRevision: legacyRecord.revision,
-          },
-        )
-      }
-      return primary.claim<Payload, Output>(request)
-    },
-    async settle<Payload = unknown, Output = unknown>(
-      request: SettleRequest<Output>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      const found = await primary.read(request.scopeKey)
-      if (found !== null) {
-        return primary.settle<Payload, Output>(request)
-      }
-      const legacyRecord = await legacy.read(request.scopeKey)
-      if (legacyRecord !== null) {
-        return legacy.settle<Payload, Output>(request)
-      }
-      return primary.settle<Payload, Output>(request)
-    },
-    async clear(
-      scopeKey: string,
-      expectedRevision: string,
-      clearOptions?: ClearRecordOptions,
-    ): Promise<void> {
-      const found = await primary.read(scopeKey)
-      if (found !== null) {
-        await primary.clear(scopeKey, expectedRevision, clearOptions)
-        return
-      }
-      const legacyRecord = await legacy.read(scopeKey)
-      if (legacyRecord !== null) {
-        await legacy.clear(scopeKey, expectedRevision, clearOptions)
-        return
-      }
-      await primary.clear(scopeKey, expectedRevision, clearOptions)
     },
   }
 }

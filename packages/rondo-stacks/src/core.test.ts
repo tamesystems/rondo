@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vite-plus/test'
+import { describe, expect, it } from 'vite-plus/test'
 
 import {
   applyJargonLabelsToColumns,
@@ -18,7 +18,6 @@ import {
   lintStackSpec,
   loadSavedQueries,
   loadTableViewPrefs,
-  mutationCheckpointTokenOf,
   parseStackSpec,
   readBulkLedgerAsync,
   readMutationCheckpointAsync,
@@ -646,58 +645,6 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
     expect(log.some((entry) => entry.startsWith('set:v2|mutation-checkpoint|'))).toBe(true)
     expect(await readMutationCheckpointAsync(spec.meta.id, env)).toBeUndefined()
     session.dispose()
-
-    // Simulate a killed Android process leaving an in-flight legacy v0.1.0 checkpoint in SQLite
-    // BEFORE the next session opens the store (one-shot legacy migration under scope lock).
-    const { storage: crashStorage, map: crashMap } = createAsyncMemoryStorage()
-    const crashEnv: StackRuntimeEnv = {
-      ...defaultStackRuntimeEnv('android-crash-recovery'),
-      storage: () => crashStorage,
-      locks: () => undefined,
-      journalStore: undefined,
-      mutationDurability: 'accept-best-effort',
-    }
-    const legacyCheckpointKey = `e1-stacks.mutation-checkpoint.${spec.meta.id}`
-    await crashStorage.setItem(
-      legacyCheckpointKey,
-      JSON.stringify({
-        specId: spec.meta.id,
-        bindingKey: 'postReceipt',
-        orchestration: 'ORCH_POST_RECEIPT',
-        label: 'Post Receipt',
-        inputsSummary: 'ORDER=00042',
-        status: 'in-flight',
-        message: 'Waiting for EnterpriseOne to confirm this update.',
-        updatedAt: Date.now(),
-      }),
-    )
-    const recoveredInvoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
-    const recovered = new StackSession(() => {}, crashEnv)
-    recovered.sync(spec, {
-      user: { userId: 'OP1' },
-      client: { invoke: recoveredInvoke },
-    })
-    recovered.startCurrentCard()
-    await new Promise((r) => setTimeout(r, 10))
-    expect(recovered.snapshot.pendingReconcile?.orchestration).toBe('ORCH_POST_RECEIPT')
-    expect(crashMap.has(legacyCheckpointKey)).toBe(false)
-
-    // Subsequent mutations stay blocked until operator acknowledges with explicit legacy verdict & token.
-    await recovered.runActions([{ type: 'callOrchestration', binding: 'postReceipt', inputs: {} }])
-    expect(recoveredInvoke).not.toHaveBeenCalled()
-    const recoveredToken = mutationCheckpointTokenOf(recovered.snapshot.pendingReconcile!)!
-    expect(
-      await recovered.acknowledgeReconcile({
-        verdict: 'manual-legacy-ack',
-        expectedToken: recoveredToken,
-      }),
-    ).toBe(true)
-    expect(await readMutationCheckpointAsync(spec.meta.id, crashEnv)).toBeUndefined()
-    expect(crashMap.has(legacyCheckpointKey)).toBe(false)
-    expect(Array.from(crashMap.keys()).some((k) => k.startsWith('v2|mutation-checkpoint|'))).toBe(
-      false,
-    )
-    recovered.dispose()
   })
 
   it('persists and recovers bulk ledgers over async storage', async () => {

@@ -657,15 +657,6 @@ const journalRunCard = css({ display: 'grid', gap: '8px', padding: '10px' })
 const journalRepairBox = css({ display: 'grid', gap: '8px', maxWidth: '460px' })
 const journalActionRow = css({ display: 'flex', gap: '8px', flexWrap: 'wrap' })
 
-function isLegacyBulkLedger(recovered: BulkLedgerRecord): boolean {
-  return (
-    recovered.legacyCountOnly === true ||
-    (recovered.intent === undefined &&
-      recovered.resolvedInputs === undefined &&
-      recovered.rowKey === undefined)
-  )
-}
-
 function formatRecoveredBulkRowDetail(recovered: BulkLedgerRecord): string {
   const parts: string[] = []
   if (recovered.rowIndex !== undefined) {
@@ -690,15 +681,6 @@ function renderRecoveredBulkActions(
       <div mix={summaryActions}>
         <Button size="sm" variant="secondary" onPress={() => onAttest('discard-quarantined')}>
           Clear this notice
-        </Button>
-      </div>
-    )
-  }
-  if (isLegacyBulkLedger(recovered)) {
-    return (
-      <div mix={summaryActions}>
-        <Button size="sm" variant="secondary" onPress={() => onAttest('manual-legacy-ack')}>
-          Verified in JD Edwards — continue
         </Button>
       </div>
     )
@@ -832,14 +814,6 @@ function formatReconcileCopy(
         'Check JD Edwards to confirm whether any recent update posted before clearing this notice.',
     }
   }
-  if (checkpoint.schemaVersion === 1 && checkpoint.executionEnvelope === undefined) {
-    const details =
-      checkpoint.inputsSummary !== '' ? `${checkpoint.message} (${checkpoint.inputsSummary}). ` : ''
-    return {
-      headline: `Confirm previous "${bindingLabel}" in JD Edwards`,
-      guidance: `${details}This pending update was saved in an older format and cannot be checked automatically. Check JD Edwards to confirm whether it posted before continuing.`,
-    }
-  }
   const headline =
     checkpoint.status === 'pending'
       ? `Previous "${bindingLabel}" was interrupted before EnterpriseOne replied`
@@ -874,19 +848,6 @@ function renderPendingReconcileVerdictButtons(options: {
       </Button>
     )
   }
-  const isLegacyV1 = checkpoint.schemaVersion === 1 && checkpoint.executionEnvelope === undefined
-  if (isLegacyV1) {
-    return (
-      <Button
-        size="sm"
-        variant="secondary"
-        disabled={!canContinue}
-        onPress={() => onAcknowledge('manual-legacy-ack')}
-      >
-        Verified in JD Edwards — continue
-      </Button>
-    )
-  }
   return (
     <>
       <Button
@@ -916,7 +877,6 @@ function computeReconcileBannerFlags(
 ): {
   readonly checking: boolean
   readonly isQuarantined: boolean
-  readonly isLegacyV1: boolean
   readonly hasConclusiveCheck: boolean
   readonly requiresAttestation: boolean
   readonly canContinue: boolean
@@ -924,15 +884,13 @@ function computeReconcileBannerFlags(
   const checking = reconcileCheck.phase === 'checking'
   const checkedLive = reconcileCheck.phase === 'checked'
   const isQuarantined = checkpoint.status === 'quarantined' || checkpoint.quarantined === true
-  const isLegacyV1 = checkpoint.schemaVersion === 1 && checkpoint.executionEnvelope === undefined
   const hasConclusiveCheck =
     checkedLive && (reconcileCheck.verdict === 'confirmed' || reconcileCheck.verdict === 'absent')
-  const requiresAttestation = isQuarantined || isLegacyV1 || !hasConclusiveCheck
+  const requiresAttestation = isQuarantined || !hasConclusiveCheck
   const canContinue = !checking && (!requiresAttestation || attested)
   return {
     checking,
     isQuarantined,
-    isLegacyV1,
     hasConclusiveCheck,
     requiresAttestation,
     canContinue,
@@ -973,7 +931,7 @@ function renderPendingReconcileBanner(options: {
         </div>
       ) : null}
       <div mix={summaryActions}>
-        {!flags.isQuarantined && !flags.isLegacyV1 ? (
+        {!flags.isQuarantined ? (
           <Button
             size="sm"
             variant={flags.hasConclusiveCheck ? 'secondary' : 'primary'}

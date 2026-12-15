@@ -239,7 +239,7 @@ describe('Wave 0 S0.4 — active interaction scope, FIFO scan queue, and shared 
     })
     expect(literalBlankView.rows.map((r) => r.id)).toEqual(['5'])
 
-    // Legacy string '(Blank)' from chart cross-filters still parses as blank
+    // String '(Blank)' from chart cross-filters still parses as blank
     expect(parseTableFilterSelection('(Blank)')).toEqual({ kind: 'blank' })
     expect(parseTableFilterSelection('')).toEqual({ kind: 'none' })
   })

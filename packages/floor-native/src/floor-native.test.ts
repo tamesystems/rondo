@@ -83,10 +83,10 @@ describe('@tamesystems/floor-native scanner, RFID, and scale adapters', () => {
 
     expect(
       extractHardwareIntentBarcode('zebra-datawedge', {
-        'com.motorolasolutions.emdk.datawedge.data_string': 'LEGACY-123',
+        'com.motorolasolutions.emdk.datawedge.data_string': 'SAMPLE-123',
       }),
     ).toEqual({
-      barcode: 'LEGACY-123',
+      barcode: 'SAMPLE-123',
       source: 'zebra-datawedge',
     })
 

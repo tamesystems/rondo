@@ -3,10 +3,8 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   AttemptConflictError,
   attestAttempt,
-  buildLegacyJournalRecord,
   createCasKeyValueJournalStore,
   createKeyValueJournalStore,
-  createLayeredJournalStore,
   isAttemptConflictError,
   isCheckpointWriteError,
   isDurabilityPolicyError,
@@ -17,7 +15,7 @@ import {
   type KeyValueLockManagerLike,
   type KeyValueStorageLike,
 } from './index.ts'
-import { createMemoryJournalStore, runJournalStoreConformance } from './testing.ts'
+import { runJournalStoreConformance } from './testing.ts'
 
 function createMapStorage(): {
   readonly data: Map<string, string>
@@ -68,67 +66,6 @@ describe('createKeyValueJournalStore', () => {
     ).rejects.toSatisfy(isDurabilityPolicyError)
 
     await expect(store.clear('kv:missing', 'rev-1')).rejects.toBeInstanceOf(AttemptConflictError)
-  })
-
-  it('upgrades recognized legacy payloads via legacyDecode and quarantines unrecognized corrupt JSON', async () => {
-    const { data, storage } = createMapStorage()
-    data.set('kv:legacy', JSON.stringify({ legacyStatus: 'in-flight', ts: 1234, body: 'v0' }))
-    data.set('kv:corrupt', '{not-json')
-
-    const store = createKeyValueJournalStore({
-      storage,
-      legacyDecode: (scopeKey, rawJson) => {
-        try {
-          const parsed: unknown = JSON.parse(rawJson)
-          if (
-            typeof parsed === 'object' &&
-            parsed !== null &&
-            (parsed as { legacyStatus?: unknown }).legacyStatus === 'in-flight'
-          ) {
-            const p = parsed as { ts: number; body: string }
-            return buildLegacyJournalRecord({
-              scopeKey,
-              attemptId: `legacy-${p.ts}`,
-              revision: `legacy-${p.ts}`,
-              status: 'pending',
-              payload: { body: p.body },
-              message: 'Legacy in-flight',
-              createdAtMs: p.ts,
-              updatedAtMs: p.ts,
-            })
-          }
-        } catch {
-          return null
-        }
-        return null
-      },
-    })
-
-    const upgraded = await store.read<{ body: string }>('kv:legacy')
-    expect(upgraded?.status).toBe('pending')
-    expect(upgraded?.attemptId).toBe('legacy-1234')
-    expect(upgraded?.payload).toEqual({ body: 'v0' })
-
-    // Blocking legacy record prevents a new claim on the same scope.
-    await expect(
-      store.claim({
-        scopeKey: 'kv:legacy',
-        attemptId: 'att-new',
-        nextRevision: 'rev-new',
-        stepIndex: 0,
-        steps: [],
-        payload: { body: 'v1' },
-        nowMs: 2000,
-      }),
-    ).rejects.toMatchObject({
-      code: 'ATTEMPT_CONFLICT',
-      existingAttemptId: 'legacy-1234',
-      existingStatus: 'pending',
-    })
-
-    // Corrupt record still fails closed to quarantined.
-    const corrupt = await store.read('kv:corrupt')
-    expect(corrupt?.status).toBe('quarantined')
   })
 
   it('shares a per-storage KeyedMutex across distinct store handles and forwards lock names', async () => {
@@ -224,7 +161,7 @@ describe('createKeyValueJournalStore', () => {
     await expect(failingStore.read('kv:scope')).rejects.toSatisfy(isCheckpointWriteError)
   })
 
-  it('enforces cross-handle active-dispatch ownership via shared LockManager across distinct storage wrappers and layered stores', async () => {
+  it('enforces cross-handle active-dispatch ownership via shared LockManager across distinct storage wrappers', async () => {
     const sharedData = new Map<string, string>()
     const makeStorageView = (): KeyValueStorageLike => ({
       getItem: (key) => sharedData.get(key) ?? null,
@@ -331,14 +268,9 @@ describe('createKeyValueJournalStore', () => {
     releaseDispatch()
     const settled = await liveRun
     expect(settled.outcome).toBe('uncertain')
-
-    // Layered store delegates primary.ownership cleanly.
-    const primary = createMemoryJournalStore()
-    const layered = createLayeredJournalStore(primary, storeB)
-    expect(layered.ownership).toBe(primary.ownership)
   })
 
-  it('supports list(prefix) on minimal getItem/setItem/removeItem storage via fallback key index and merges layered stores', async () => {
+  it('supports list(prefix) on minimal getItem/setItem/removeItem storage via fallback key index', async () => {
     const data = new Map<string, string>()
     const minimalStorage: KeyValueStorageLike = {
       getItem: (key) => data.get(key) ?? null,
@@ -376,27 +308,6 @@ describe('createKeyValueJournalStore', () => {
 
     const listed = await kv.list('idx:')
     expect(listed.map((r) => r.scopeKey)).toEqual(['idx:a', 'idx:b'])
-
-    // Layered store merges primary + legacy, letting primary win on duplicate keys.
-    const primary = createMemoryJournalStore()
-    await runDurableEffect({
-      store: primary,
-      scopeKey: 'idx:b',
-      payload: { n: 20 },
-      terminal: 'retain',
-      dispatch: async () => ({ outcome: 'confirmed', output: 'primary-b' }),
-    })
-    await runDurableEffect({
-      store: primary,
-      scopeKey: 'idx:c',
-      payload: { n: 30 },
-      terminal: 'retain',
-      dispatch: async () => ({ outcome: 'confirmed', output: 'primary-c' }),
-    })
-    const layered = createLayeredJournalStore(primary, kv)
-    const merged = await layered.list('idx:')
-    expect(merged.map((r) => r.scopeKey)).toEqual(['idx:a', 'idx:b', 'idx:c'])
-    expect(merged[1]?.output).toBe('primary-b')
 
     await kv.clear('idx:b', res1.record.revision)
     expect((await kv.list('idx:')).map((r) => r.scopeKey)).toEqual(['idx:a'])

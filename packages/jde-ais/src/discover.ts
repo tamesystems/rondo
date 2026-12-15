@@ -111,13 +111,6 @@ export interface AisCapabilities {
   readonly capabilities: readonly string[]
 }
 
-/**
- * Alias for `AisCapabilities` preserved for compatibility with existing callers.
- *
- * @public
- */
-export type AISCapabilities = AisCapabilities
-
 function readText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }

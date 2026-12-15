@@ -20,7 +20,6 @@ export type {
   AISBinaryDownloadResult,
   AISBinaryUploadPart,
   AisCapabilities,
-  AISCapabilities,
   AISServiceOptions,
   BinaryFileLike,
   DiscoveredInput,

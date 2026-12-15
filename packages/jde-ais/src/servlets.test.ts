@@ -540,15 +540,15 @@ describe('discover deduplication, sorting, metadata, and lookup', () => {
         { name: 'Shared Name', omwObjectName: 'ORC_10', description: 'First ORC_10' },
         { name: 'Renamed Alias', omwObjectName: 'ORC_10', description: 'Duplicate ORC_10' },
         { name: 'Shared Name', omwObjectName: 'ORC_2', description: 'Distinct ORC_2' },
-        { name: 'Shared Name', description: 'Legacy without OMW first' },
-        { name: 'Shared Name', description: 'Legacy without OMW duplicate' },
+        { name: 'Shared Name', description: 'No OMW first' },
+        { name: 'Shared Name', description: 'No OMW duplicate' },
       ],
     })
 
     expect(parsed).toEqual([
       {
         name: 'Shared Name',
-        description: 'Legacy without OMW first',
+        description: 'No OMW first',
         inputFormat: undefined,
         inputs: [],
       },

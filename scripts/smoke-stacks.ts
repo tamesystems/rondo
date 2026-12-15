@@ -203,10 +203,7 @@ async function scenario() {
             const rows = Array.isArray(getAll.result) ? getAll.result : []
             const bulkRow = rows.find((r) => {
               const raw = typeof r === 'string' ? r : JSON.stringify(r)
-              return (
-                typeof raw === 'string' &&
-                (raw.includes('"v2|bulk-ledger|') || raw.includes('"e1-stacks.bulk-ledger.'))
-              )
+              return typeof raw === 'string' && raw.includes('"v2|bulk-ledger|')
             })
             db.close()
             resolve(
@@ -225,9 +222,7 @@ async function scenario() {
     if (fromIdb !== null) {
       return fromIdb
     }
-    const ledgerKey = Object.keys(sessionStorage).find(
-      (k) => k.startsWith('v2|bulk-ledger|') || k.startsWith('e1-stacks.bulk-ledger.'),
-    )
+    const ledgerKey = Object.keys(sessionStorage).find((k) => k.startsWith('v2|bulk-ledger|'))
     return ledgerKey ? sessionStorage.getItem(ledgerKey) : null
   }
   const ledgerBefore = await readBulkLedgerSnapshot()

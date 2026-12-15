@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { browseResponse, createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
 import {
+  buildSessionExecutionEnvelope,
   createMemoryStackRuntimeEnv,
   HELD_ORDERS_STACK,
   StackRenderer,
@@ -616,27 +617,6 @@ describe('StackRenderer', () => {
   it('recovers interrupted bulk ledger, retries failed rows only, and runs onSuccess table refresh', async () => {
     const { bulkLedgerScopeKey, createStackMutationJournalStore, createUniqueToken } =
       await import('./mutation-checkpoint-journal.ts')
-    const runtimeEnv = createMemoryStackRuntimeEnv('bulk-ui-test')
-    const store = createStackMutationJournalStore(runtimeEnv)
-    await store.claim({
-      scopeKey: bulkLedgerScopeKey('durable-bulk-spec'),
-      attemptId: createUniqueToken('bl-att'),
-      nextRevision: createUniqueToken('bl-rev'),
-      payload: {
-        ownerId: 'previous-tab',
-        specId: 'durable-bulk-spec',
-        label: 'Approve selected',
-        total: 4,
-        completed: 2,
-        succeeded: 2,
-        failed: 0,
-      },
-      stepIndex: 0,
-      steps: [],
-      message: 'Interrupted mid-run.',
-      nowMs: Date.now(),
-    })
-
     let failSecondRowOnce = true
     const { client, calls } = createFakeOrchestrationClient(async ({ orchestration, payload }) => {
       if (orchestration === 'ORCH_REFRESH') {
@@ -712,24 +692,49 @@ describe('StackRenderer', () => {
       ],
     }
 
+    const runtimeEnv = createMemoryStackRuntimeEnv('bulk-ui-test')
+    const enterpriseOne = { client, user: { userId: 'BAUSER', environment: 'JDV920' } }
+    const store = createStackMutationJournalStore(runtimeEnv)
+    await store.claim({
+      scopeKey: bulkLedgerScopeKey('durable-bulk-spec'),
+      attemptId: createUniqueToken('bl-att'),
+      nextRevision: createUniqueToken('bl-rev'),
+      payload: {
+        schemaVersion: 2,
+        ownerId: 'previous-tab',
+        executionEnvelope: buildSessionExecutionEnvelope({
+          spec,
+          enterpriseOne,
+        }),
+        specId: 'durable-bulk-spec',
+        label: 'Approve selected',
+        total: 4,
+        completed: 2,
+        succeeded: 2,
+        failed: 0,
+        rowIndex: 1,
+        rowKey: '2',
+        inputsSummary: 'ID=2',
+        resolvedInputs: { ID: '2' },
+      },
+      stepIndex: 0,
+      steps: [],
+      message: 'Interrupted mid-run.',
+      nowMs: Date.now(),
+    })
+
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
-    root.render(
-      <StackRenderer
-        spec={spec}
-        runtimeEnv={runtimeEnv}
-        enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
-      />,
-    )
+    root.render(<StackRenderer spec={spec} runtimeEnv={runtimeEnv} enterpriseOne={enterpriseOne} />)
     root.flush()
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
 
-    // Recovered legacy count-only ledger banner shown on mount & requires explicit manual check
+    // Recovered bulk ledger banner shown on mount & requires explicit manual check
     expect(container.textContent).toContain('was interrupted (2 of 4 rows processed)')
-    clickButton(container, 'Verified in JD Edwards — continue')
+    clickButton(container, 'Confirmed in JD Edwards — clear notice')
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).not.toContain('was interrupted')

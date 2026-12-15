@@ -8,7 +8,7 @@ import type { AISBinaryUploadPart, BinaryFileLike } from '@tamesystems/jde-ais'
 export type AISServiceCallback = (response: unknown) => void
 
 /**
- * Legacy 3-argument `callAISService` / `callAISServiceV2` / `callAISServiceV3` helper signature.
+ * 3-argument `callAISService` / `callAISServiceV2` / `callAISServiceV3` helper signature.
  *
  * @public
  */
@@ -122,8 +122,6 @@ export interface EnterpriseOneHost {
     ): void
     callService?: AISProxyServiceCaller | undefined
     callOrchestrationHandleFiles?: AISOrchestrationFilesCaller | undefined
-    /** Legacy mock compatibility only; real JAS defines `AISProxy.callService` and `top.callAISService`. */
-    callAISService?: AISServiceCaller | undefined
   }
   getUserId(): unknown
   /** Optional, and other pages share this window, so these are checked before use. */

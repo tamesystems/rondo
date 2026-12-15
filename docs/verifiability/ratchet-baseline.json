@@ -110,14 +110,14 @@
     {
       "id": "rondo-stacks:scope-key",
       "file": "packages/rondo-stacks/src/scope-key.ts",
-      "total": 93,
-      "killed": 84,
+      "total": 85,
+      "killed": 76,
       "crashed": 9,
       "compileError": 0,
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "killedPct": 90.32,
+      "killedPct": 89.41,
       "caughtPct": 100,
       "maxSurvivedCeiling": 0,
       "maxCrashedCeiling": 9

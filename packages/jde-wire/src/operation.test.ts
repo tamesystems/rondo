@@ -345,9 +345,6 @@ describe('AIS URL and input helpers', () => {
     expect(mapAisServiceUrl('https://ais.example.com', '/dataservice.ais')).toBe(
       'https://ais.example.com/jderest/v2/dataservice',
     )
-    expect(mapAisServiceUrl('https://ais.example.com', '/v2/dataservice')).toBe(
-      'https://ais.example.com/jderest/v2/dataservice',
-    )
     expect(mapAisServiceUrl('https://ais.example.com', '/discover.ais')).toBe(
       'https://ais.example.com/jderest/discover',
     )

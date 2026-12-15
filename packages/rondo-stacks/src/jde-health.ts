@@ -38,7 +38,7 @@ async function probeCapabilities(e1: EnterpriseOne): Promise<JdeHealthCheckItem>
       id: 'capabilities',
       label: 'AIS Capabilities (/capabilities.ais)',
       status: 'warn',
-      detail: 'Current transport does not expose /capabilities.ais (offline mock or legacy proxy).',
+      detail: 'Current transport does not expose /capabilities.ais.',
     }
   }
   try {

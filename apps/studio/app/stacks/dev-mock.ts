@@ -13,7 +13,7 @@ import {
   WIDGET_EXECUTE_SERVICE,
   parseCapabilitiesResponse,
   parseDiscoverResponse,
-  type AISCapabilities,
+  type AisCapabilities,
   type DiscoveredOrchestration,
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
@@ -976,7 +976,7 @@ function listMockMediaObjects(
           itemName: 'Supplier_Microbiological_Stability_Study_Rev14_2026_Final_Signed.pdf',
           moType: 'FILE',
         },
-        { sequence: 99, itemName: 'Legacy_Scan_Corrupted.pdf', moType: 'FILE' },
+        { sequence: 99, itemName: 'Corrupted_Scan.pdf', moType: 'FILE' },
       ],
     }
   }
@@ -1042,7 +1042,7 @@ export function createOfflineEnterpriseOne(userId = 'DEV_BA'): EnterpriseOne {
       async discover(): Promise<DiscoveredOrchestration[]> {
         return parseDiscoverResponse(SAMPLE_DISCOVER_REPLY)
       },
-      async capabilities(): Promise<AISCapabilities> {
+      async capabilities(): Promise<AisCapabilities> {
         return parseCapabilitiesResponse(SAMPLE_CAPABILITIES_REPLY)
       },
     },

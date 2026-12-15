@@ -68,7 +68,6 @@ export {
 
 export {
   JOURNAL_RECORD_VERSION,
-  buildLegacyJournalRecord,
   buildQuarantinedRecord,
   decodeJournalRecord,
   encodeJournalRecord,
@@ -87,7 +86,6 @@ export {
   type JournalStepRecord,
   type JournalStepStatus,
   type JournalStore,
-  type LegacyJournalRecordOptions,
   type ReconcileResult,
   type ReconcileVerdict,
   type Reconciler,
@@ -99,7 +97,6 @@ export { canSettleTransition, isBlockingStatus } from './internal-utils.ts'
 export {
   createCasKeyValueJournalStore,
   createKeyValueJournalStore,
-  createLayeredJournalStore,
   type CasKeyValueEntry,
   type CasKeyValueJournalStoreOptions,
   type CasKeyValueMutationOptions,
@@ -108,7 +105,6 @@ export {
   type KeyValueLockManagerLike,
   type KeyValueMutationOptions,
   type KeyValueStorageLike,
-  type LegacyJournalRecordDecoder,
 } from './kv-store.ts'
 
 export {

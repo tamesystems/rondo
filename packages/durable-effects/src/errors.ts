@@ -147,7 +147,7 @@ export interface QuarantinedRecordErrorOptions {
 }
 
 /**
- * Represents a persisted journal record that could not be safely decoded or upgraded and
+ * Represents a persisted journal record that could not be safely decoded and
  * has been quarantined to prevent conflicting dispatch.
  *
  * @public

@@ -12,10 +12,10 @@ import {
   EFFECT_SCOPE_KEY_VERSION,
   effectScopeKey,
   effectScopePrefix,
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
   hasVerifiedBranchPlant,
   inspectJournalRunsAsync,
   JournalCorruptionError,
-  legacyEffectScopeSegment,
   matchEffectScopeKey,
   matchesStackScope,
   parseEffectScopeKey,
@@ -37,6 +37,7 @@ function makeRun(
   specId = 'stack-s01',
 ): JournalRunRecord {
   return {
+    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
     runId,
     specId,
     transactionId: 'tx1',
@@ -100,24 +101,21 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     expect(overridden.userId).toBe('EXPLICIT_USER')
   })
 
-  it('quarantines corrupt journal JSON, refuses to overwrite it, and blocks StackSession writes', async () => {
+  it('fails closed on corrupt journal JSON, refuses to overwrite it, and blocks StackSession writes', async () => {
     const env = createMemoryStackRuntimeEnv('owner-1')
     const storage = env.storage()!
     const rawCorrupt = '{broken-json'
-    await storage.setItem('e1-stacks.mutation-journal.stack-s01', rawCorrupt)
+    const corruptKey = effectScopeKey('tx-run', 'stack-s01', 'r1')
+    await storage.setItem(corruptKey, rawCorrupt)
 
     const inspected = await inspectJournalRunsAsync('stack-s01', env)
     expect(inspected.status).toBe('corrupt')
-    if (inspected.status === 'corrupt') {
-      expect(await storage.getItem(inspected.quarantineKey)).toBe(rawCorrupt)
-    }
-
     await expect(readJournalRunsAsync('stack-s01', env)).rejects.toThrow(JournalCorruptionError)
     await expect(writeJournalRunsAsync('stack-s01', [], env)).rejects.toThrow(
       JournalCorruptionError,
     )
-    // Original corrupt key must remain intact (never silently overwritten).
-    expect(await storage.getItem('e1-stacks.mutation-journal.stack-s01')).toBe(rawCorrupt)
+    // Original corrupt key must remain intact (never silently overwritten or copied).
+    expect(await storage.getItem(corruptKey)).toBe(rawCorrupt)
 
     let calls = 0
     const { client } = createFakeOrchestrationClient(() => {
@@ -148,15 +146,27 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     await session.runActions([{ type: 'callOrchestration', binding: 'postWrite', inputs: {} }])
     expect(calls).toBe(0)
     expect(session.snapshot.notice?.status).toBe('unknown')
-    expect(session.snapshot.notice?.headline).toContain('corrupt')
+    expect(session.snapshot.notice?.headline).toMatch(/corrupt/i)
   })
 
-  it('treats arrays with malformed entries as corrupt rather than silently dropping them', async () => {
+  it('treats malformed current journal run payloads as corrupt rather than silently dropping them', async () => {
     const env = createMemoryStackRuntimeEnv('owner-2')
     const storage = env.storage()!
+    const key = effectScopeKey('tx-run', 'stack-s01', 'r1')
     await storage.setItem(
-      'e1-stacks.mutation-journal.stack-s01',
-      JSON.stringify([makeRun('r1', 'paused_unconfirmed'), { bad: true }]),
+      key,
+      JSON.stringify({
+        schemaVersion: 1,
+        scopeKey: key,
+        attemptId: 'att-1',
+        revision: 'rev-1',
+        status: 'pending',
+        stepIndex: 0,
+        steps: [],
+        payload: { bad: true },
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      }),
     )
     const inspected = await inspectJournalRunsAsync('stack-s01', env)
     expect(inspected.status).toBe('corrupt')
@@ -232,7 +242,7 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     expect(matchEffectScopeKey(recvV2Key, 'tx-run', 'recv.v2')).toEqual(['run.1'])
     expect(matchEffectScopeKey('not-a-v2-key', 'tx-run', 'recv')).toBeUndefined()
 
-    // resolveEffectScope / sameEffectScope / legacyEffectScopeSegment edge cases.
+    // resolveEffectScope / sameEffectScope edge cases.
     expect(resolveEffectScope('  po-recv  ')).toEqual({
       stackId: 'po-recv',
       branchPlant: UNSPECIFIED_BRANCH_PLANT,
@@ -247,14 +257,6 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     expect(sameEffectScope('recv', { stackId: 'recv' })).toBe(true)
     expect(sameEffectScope('recv', { stackId: 'recv', branchPlant: '00030' })).toBe(false)
     expect(sameEffectScope('recv', 'recv.v2')).toBe(false)
-    expect(legacyEffectScopeSegment('')).toBe('')
-    expect(legacyEffectScopeSegment('bad\uD800stack')).toBe('')
-    expect(legacyEffectScopeSegment({ stackId: 'recv', branchPlant: '00\uD80030' })).toBe('')
-    expect(legacyEffectScopeSegment('recv')).toBe('recv')
-    expect(legacyEffectScopeSegment({ stackId: 'recv', branchPlant: '00030' })).toBe(
-      'recv::mcu:00030',
-    )
-
     // Validation & malformed key rejection (including ill-formed UTF-16 surrogates).
     expect(() => effectScopeKey('tx-run', '')).toThrow(/stackId/)
     expect(() => effectScopeKey('tx-run', '   ')).toThrow(/stackId/)

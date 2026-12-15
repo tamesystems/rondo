@@ -9,15 +9,11 @@ import {
 import { createFSM } from 'xstate/fsm'
 
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
-import type { TransactionExecutionEnvelope } from './execution-envelope.ts'
 import {
-  ensureLegacyScopeMigrated,
-  legacyJournalQuarantineKey,
-  legacyJournalStorageKey,
-  parseLegacyJournalRaw,
-  readCompatibleJournalRecord,
-  upgradePersistedJournalRun,
-} from './legacy-migration.ts'
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
+  isTransactionExecutionEnvelope,
+  type TransactionExecutionEnvelope,
+} from './execution-envelope.ts'
 import {
   bestEffortReleaseTerminalRecord,
   createStackMutationJournalStore,
@@ -33,11 +29,10 @@ import {
   type EffectScopeInput,
 } from './scope-key.ts'
 
-// Durable Step Journal & XState v6 Transaction FSM (Phase 20 — Wave 2 / R5.3 / R5.8 / R6.2a / R6.4c).
+// Durable Step Journal & XState v6 Transaction FSM (Phase 20 — Wave 2 / R5.3 / R5.8 / R6.2a).
 // Converged onto `@tamesystems/durable-effects`: active transaction runs (`v2|tx-run|...`)
-// and all mutating step/unit/blob/print claims live in the same `JournalStore` durability domain
-// after one-shot legacy migration (`legacy-migration.ts`), eliminating split storage orphans and
-// cross-spec prefix collisions.
+// and all mutating step/unit/blob/print claims live in the same `JournalStore` durability domain,
+// eliminating split storage orphans and cross-spec prefix collisions.
 
 export type { JournalStepStatus }
 
@@ -92,24 +87,15 @@ export function journalRunEffectScope(
 }
 
 export class JournalCorruptionError extends CheckpointWriteError {
-  readonly quarantineKey: string
-  constructor(
-    message: string,
-    options: {
-      readonly scopeKey: string
-      readonly quarantineKey: string
-      readonly cause?: unknown
-    },
-  ) {
+  constructor(message: string, options: { readonly scopeKey: string; readonly cause?: unknown }) {
     super(message, { scopeKey: options.scopeKey, cause: options.cause })
     this.name = 'JournalCorruptionError'
-    this.quarantineKey = options.quarantineKey
   }
 }
 
 export type JournalReadResult =
   | { readonly status: 'ok'; readonly runs: readonly JournalRunRecord[] }
-  | { readonly status: 'corrupt'; readonly quarantineKey: string; readonly message: string }
+  | { readonly status: 'corrupt'; readonly message: string }
 
 const journalQueues = new Map<string, Promise<unknown>>()
 
@@ -325,6 +311,55 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+const JOURNAL_STEP_STATUSES: ReadonlySet<unknown> = new Set([
+  'pending',
+  'confirmed',
+  'rejected',
+  'uncertain',
+])
+const RUN_STRING_FIELDS: readonly string[] = ['runId', 'specId', 'transactionId', 'label', 'status']
+
+function isValidJournalSubUnit(raw: unknown): boolean {
+  return (
+    isPlainRecord(raw) &&
+    typeof raw['unitKey'] === 'string' &&
+    JOURNAL_STEP_STATUSES.has(raw['status'])
+  )
+}
+
+function isValidJournalStep(raw: unknown): raw is JournalStepRecord {
+  if (!isPlainRecord(raw) || typeof raw['stepId'] !== 'string') {
+    return false
+  }
+  if (!JOURNAL_STEP_STATUSES.has(raw['status'])) {
+    return false
+  }
+  return (
+    raw['subUnits'] === undefined ||
+    (Array.isArray(raw['subUnits']) && raw['subUnits'].every(isValidJournalSubUnit))
+  )
+}
+
+function parseJournalRunRecord(raw: unknown): JournalRunRecord | undefined {
+  if (
+    !isPlainRecord(raw) ||
+    raw['schemaVersion'] !== EXECUTION_ENVELOPE_SCHEMA_VERSION ||
+    !RUN_STRING_FIELDS.every((field) => typeof raw[field] === 'string') ||
+    typeof raw['currentStepIndex'] !== 'number' ||
+    !Array.isArray(raw['steps']) ||
+    !raw['steps'].every(isValidJournalStep)
+  ) {
+    return undefined
+  }
+  if (
+    raw['executionEnvelope'] !== undefined &&
+    !isTransactionExecutionEnvelope(raw['executionEnvelope'])
+  ) {
+    return undefined
+  }
+  return raw as unknown as JournalRunRecord
+}
+
 function sortJournalRuns(runs: readonly JournalRunRecord[]): readonly JournalRunRecord[] {
   return [...runs].sort((a, b) => {
     if (a.createdAt !== b.createdAt) {
@@ -377,30 +412,27 @@ function collectV2TxRunRecordsIntoMap(
     if (rec.status === 'quarantined') {
       return {
         status: 'corrupt',
-        quarantineKey: rec.scopeKey,
         message:
           rec.quarantineReason ??
           'Durable transaction journal contains a quarantined record. Verify in JD Edwards before continuing.',
       }
     }
-    const upgraded = upgradePersistedJournalRun(rec.payload)
-    if (upgraded === undefined) {
+    const run = parseJournalRunRecord(rec.payload)
+    if (run === undefined) {
       return {
         status: 'corrupt',
-        quarantineKey: rec.scopeKey,
         message:
           'Durable transaction journal contains unrecognized or malformed entries. Preserved raw record for recovery and blocked new writes.',
       }
     }
-    runsById.set(upgraded.runId, upgraded)
+    runsById.set(run.runId, run)
   }
   return undefined
 }
 
 /**
- * Inspects persisted journal runs for `scope` across exact `v2|tx-run|...` records after running
- * one-shot legacy scope migration (`legacy-migration.ts`), without swallowing corruption or
- * allowing cross-spec prefix collisions (`recv` vs. `recv.v2`).
+ * Inspects persisted journal runs for `scope` across exact `v2|tx-run|...` records without
+ * swallowing corruption or allowing cross-spec prefix collisions (`recv` vs. `recv.v2`).
  */
 export async function inspectJournalRunsAsync(
   scope: EffectScopeInput,
@@ -412,17 +444,12 @@ export async function inspectJournalRunsAsync(
     return { status: 'ok', runs: [] }
   }
   const store = createStackMutationJournalStore(env)
-  const migration = await ensureLegacyScopeMigrated(scope, env, store)
-  if (migration.txCorrupt !== undefined) {
-    return { status: 'corrupt', ...migration.txCorrupt }
-  }
   let v2TxRecords: readonly JournalRecord<unknown, unknown>[]
   try {
     v2TxRecords = await store.list(V2_TX_LIST_PREFIX)
   } catch (cause: unknown) {
     return {
       status: 'corrupt',
-      quarantineKey: legacyJournalQuarantineKey(scope, String(env.now())),
       message:
         cause instanceof Error
           ? `Cannot read durable transaction journal: ${cause.message}`
@@ -444,83 +471,10 @@ export async function inspectJournalRunsAsync(
     { kind: 'tx-print', arity: 2, records: v2TxRecords },
   ])
   if (v2Orphan !== undefined) {
-    return {
-      status: 'corrupt',
-      quarantineKey: legacyJournalQuarantineKey(scope, 'orphan'),
-      message: v2Orphan,
-    }
+    return { status: 'corrupt', message: v2Orphan }
   }
 
   return { status: 'ok', runs: sortJournalRuns(Array.from(runsById.values())) }
-}
-
-function quarantineCorruptSyncRaw(
-  storage: NonNullable<ReturnType<StackRuntimeEnv['storage']>>,
-  scope: EffectScopeInput,
-  raw: string,
-  env: StackRuntimeEnv,
-): JournalReadResult | undefined {
-  if (raw.trim() === '') {
-    return undefined
-  }
-  const checked = parseLegacyJournalRaw(raw)
-  if (checked.ok) {
-    return undefined
-  }
-  const quarantineKey = legacyJournalQuarantineKey(scope, String(env.now()))
-  try {
-    void storage.setItem(quarantineKey, raw)
-  } catch {
-    // Best-effort copy; original key stays preserved because writes fail closed.
-  }
-  return { status: 'corrupt', quarantineKey, message: checked.message }
-}
-
-/**
- * Fast synchronous check for legacy synchronous-only storage adapters without a `JournalStore`.
- * Returns `undefined` whenever a `JournalStore` is configured or storage is async so callers
- * always await authoritative `JournalStore.list(prefix)` hydration.
- */
-export function inspectJournalRunsSync(
-  scope: EffectScopeInput,
-  env: StackRuntimeEnv,
-): JournalReadResult | undefined {
-  const resolved = resolveEffectScope(scope)
-  if (resolved.stackId === '') {
-    return { status: 'ok', runs: [] }
-  }
-  if (env.journalStore !== undefined) {
-    return undefined
-  }
-  const storage = env.storage()
-  if (storage === undefined) {
-    return { status: 'ok', runs: [] }
-  }
-  const legacyKey = legacyJournalStorageKey(scope)
-  if (legacyKey === '') {
-    return undefined
-  }
-  let raw: string | null | Promise<string | null>
-  try {
-    raw = storage.getItem(legacyKey)
-  } catch (cause: unknown) {
-    return {
-      status: 'corrupt',
-      quarantineKey: legacyJournalQuarantineKey(scope, String(env.now())),
-      message:
-        cause instanceof Error
-          ? `Cannot read durable transaction journal: ${cause.message}`
-          : 'Cannot read durable transaction journal.',
-    }
-  }
-  if (typeof raw === 'string') {
-    return quarantineCorruptSyncRaw(storage, scope, raw, env)
-  }
-  if (raw !== null) {
-    raw.catch(() => undefined)
-  }
-  // Always defer to async JournalStore.list(prefix) so tx-run records and claims are hydrated.
-  return undefined
 }
 
 /** Reads all persisted journal runs for `scope`, throwing `JournalCorruptionError` on corruption. */
@@ -533,7 +487,6 @@ export async function readJournalRunsAsync(
   if (inspected.status === 'corrupt') {
     throw new JournalCorruptionError(inspected.message, {
       scopeKey: resolveEffectScope(scope).stackId,
-      quarantineKey: inspected.quarantineKey,
     })
   }
   return inspected.runs
@@ -593,10 +546,7 @@ export async function writeJournalRunsAsync(
   const allowedRunIds = new Set(runs.map((run) => run.runId))
   const existing = await inspectJournalRunsAsync(scope, env, { allowedRunIds })
   if (existing.status === 'corrupt') {
-    throw new JournalCorruptionError(existing.message, {
-      scopeKey: resolved.stackId,
-      quarantineKey: existing.quarantineKey,
-    })
+    throw new JournalCorruptionError(existing.message, { scopeKey: resolved.stackId })
   }
   const active = boundActiveRunsPreservingUnsettled(runs)
   const store = createStackMutationJournalStore(env)
@@ -804,23 +754,13 @@ function recoverSingleSubUnitFromClaim(
 
 async function readActiveTransactionClaim(
   store: JournalStore,
-  explicitScopeKey: string | undefined,
   v2Key: string,
 ): Promise<JournalRecord<unknown, unknown> | null> {
-  const compat = await readCompatibleJournalRecord({
-    store,
-    v2Key,
-    explicitScopeKey,
-    isActive: (rec) => rec.status === 'confirmed' || isBlockingStatus(rec.status),
-    subjectLabel: 'transaction claims',
-  })
-  if (compat.kind === 'absent') {
+  const record = await store.read(v2Key)
+  if (record === null) {
     return null
   }
-  if (compat.kind === 'ambiguous') {
-    return compat.record
-  }
-  return compat.value
+  return record.status === 'confirmed' || isBlockingStatus(record.status) ? record : null
 }
 
 async function recoverSubUnitsWithJournalStore(
@@ -850,7 +790,6 @@ async function recoverSubUnitsWithJournalStore(
   for (const unit of subUnits) {
     const claim = await readActiveTransactionClaim(
       store,
-      unit.scopeKey,
       transactionSubUnitScopeKey(runScope, run.runId, stepId, unit.unitKey),
     )
     const next = recoverSingleSubUnitFromClaim(unit, claim, now, receiptsToRelease)
@@ -899,7 +838,6 @@ async function recoverMediaStepBlobsWithJournalStore(options: {
     }
     const claim = await readActiveTransactionClaim(
       store,
-      ref.scopeKey,
       transactionBlobScopeKey(runScope, run.runId, step.stepId, ref.blobId),
     )
     if (claim !== null && claim.status === 'confirmed') {
@@ -986,7 +924,7 @@ async function recoverDirectStepClaim(
   if (v2Key === undefined) {
     return { hadInFlight: false, tokenPatch: {} }
   }
-  const claim = await readActiveTransactionClaim(store, step.scopeKey, v2Key)
+  const claim = await readActiveTransactionClaim(store, v2Key)
   if (claim !== null && claim.status === 'confirmed' && step.status !== 'confirmed') {
     const existingOutput = run.stepOutputs[step.stepId]
     const extracted = extractRecoveredDirectStepOutput(step, claim.output)

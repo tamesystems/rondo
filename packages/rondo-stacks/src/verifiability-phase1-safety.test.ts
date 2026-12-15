@@ -1,12 +1,7 @@
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import {
-  AttemptConflictError,
-  DurabilityPolicyError,
-  attestAttempt,
-} from '@tamesystems/durable-effects'
-import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
+import { AttemptConflictError, DurabilityPolicyError } from '@tamesystems/durable-effects'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
 import {
@@ -231,9 +226,9 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     expect(truncEv.verdict).toBe('ambiguous')
     expect(truncEv.truncated).toBe(true)
 
-    const legacyEmpty = evaluateReconcileEvidence(baseCp, {}, [], { keys: ['id'] })
-    expect(legacyEmpty.verdict).toBe('ambiguous')
-    expect(legacyEmpty.truncated).toBe(false)
+    const missingInputsEmpty = evaluateReconcileEvidence(baseCp, {}, [], { keys: ['id'] })
+    expect(missingInputsEmpty.verdict).toBe('ambiguous')
+    expect(missingInputsEmpty.truncated).toBe(false)
 
     const confirmedEv = evaluateReconcileEvidence(
       { ...baseCp, resolvedInputs: { id: '1', qty: 5 } },
@@ -837,119 +832,6 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     const allowed = await dispatchPreparedMutation({
       unit,
       env: optedInEnv,
-      send,
-      classify: (v) => classifyJdeMutationOutcome(v),
-    })
-    expect(allowed.outcome).toBe('confirmed')
-    expect(send).toHaveBeenCalledTimes(1)
-  })
-
-  it('R5.1 blocks strict JournalStore claims when an unresolved or corrupt legacy v0.1.0 checkpoint exists in env.storage()', async () => {
-    const legacyData = new Map<string, string>()
-    const key = mutationCheckpointScopeKey('legacy-guard-app')
-    legacyData.set(
-      key,
-      JSON.stringify({
-        specId: 'legacy-guard-app',
-        bindingKey: 'post',
-        orchestration: 'ORCH_POST',
-        label: 'Post Order',
-        inputsSummary: 'id=42',
-        status: 'in-flight',
-        message: 'Waiting for confirmation.',
-        updatedAt: 1_750_000_000_000,
-      }),
-    )
-
-    const strictStore = createMemoryJournalStore({ durability: 'strict' })
-    const env = {
-      ...createMemoryStackRuntimeEnv('strict-with-legacy', { mutationDurability: 'strict' }),
-      storage: () => ({
-        getItem: (k: string) => legacyData.get(k) ?? null,
-        setItem: (k: string, v: string) => {
-          legacyData.set(k, v)
-        },
-        removeItem: (k: string) => {
-          legacyData.delete(k)
-        },
-      }),
-      journalStore: strictStore,
-    }
-
-    const unit = createPreparedDispatchUnit({
-      specId: 'legacy-guard-app',
-      bindingKey: 'post',
-      orchestration: 'ORCH_POST',
-      label: 'Post Order',
-      inputsSummary: 'id=42',
-      resolvedInputs: { id: '42' },
-      mappedPayload: { inputs: [{ name: 'id', value: '42' }] },
-      now: 1_750_000_000_100,
-    })
-
-    const send = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
-    const blocked = await dispatchPreparedMutation({
-      unit,
-      env,
-      send,
-      classify: (v) => classifyJdeMutationOutcome(v),
-    })
-
-    expect(blocked.outcome).toBe('blocked')
-    if (blocked.outcome === 'blocked') {
-      expect(blocked.error).toBeInstanceOf(AttemptConflictError)
-      expect((blocked.error as AttemptConflictError).existingStatus).toBe('pending')
-    }
-    expect(send).not.toHaveBeenCalled()
-
-    // Direct store.clear on non-terminal legacy pending record fails closed; attestAttempt releases cleanly.
-    const store = createStackMutationJournalStore(env)
-    const legacyRec = await store.read(key)
-    expect(legacyRec?.status).toBe('pending')
-    await expect(store.clear(key, legacyRec!.revision)).rejects.toBeInstanceOf(AttemptConflictError)
-    await attestAttempt({
-      store,
-      token: {
-        scopeKey: key,
-        attemptId: legacyRec!.attemptId,
-        revision: legacyRec!.revision,
-      },
-      verdict: 'absent',
-    })
-    expect(legacyData.has(key)).toBe(false)
-
-    // Corrupt legacy JSON must also quarantine and block strict claims.
-    legacyData.set(key, '{corrupt-legacy-json')
-    const corruptBlocked = await dispatchPreparedMutation({
-      unit,
-      env,
-      send,
-      classify: (v) => classifyJdeMutationOutcome(v),
-    })
-    expect(corruptBlocked.outcome).toBe('blocked')
-    if (corruptBlocked.outcome === 'blocked') {
-      expect(corruptBlocked.error).toBeInstanceOf(AttemptConflictError)
-      expect((corruptBlocked.error as AttemptConflictError).existingStatus).toBe('quarantined')
-    }
-    expect(send).not.toHaveBeenCalled()
-
-    // Direct store.clear on quarantined record fails closed; attestAttempt discard-quarantined clears it.
-    const quarantined = await store.read(key)
-    await expect(store.clear(key, quarantined!.revision)).rejects.toBeInstanceOf(
-      AttemptConflictError,
-    )
-    await attestAttempt({
-      store,
-      token: {
-        scopeKey: key,
-        attemptId: quarantined!.attemptId,
-        revision: quarantined!.revision,
-      },
-      verdict: 'discard-quarantined',
-    })
-    const allowed = await dispatchPreparedMutation({
-      unit,
-      env,
       send,
       classify: (v) => classifyJdeMutationOutcome(v),
     })

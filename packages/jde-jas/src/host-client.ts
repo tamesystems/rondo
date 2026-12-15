@@ -13,7 +13,6 @@ import {
   type OrchestrationFileOptions,
   type OrchestrationPayload,
 } from '@tamesystems/jde-ais'
-import { DATA_SERVICE } from '@tamesystems/jde-ais/data-service'
 import {
   CAPABILITIES_SERVICE,
   DISCOVER_SERVICE,
@@ -40,8 +39,6 @@ import { findHost, isEnterpriseOneHost, isPlainRecord, readDefaultBrowserWindow 
 // helpers directly so pages stay standalone without loading `e1pagehelper.js`, requiring same-origin
 // hosting with the JAS server. Verified against Tools 9.2.26.2.
 
-const LEGACY_DATA_SERVICE = '/v2/dataservice'
-
 /** Shallow-clones plain object payloads because `top.AISProxy.callService` mutates `input` in place. */
 function clonePayload<T>(payload: T): T {
   return isPlainRecord(payload) ? ({ ...payload } as T) : payload
@@ -58,14 +55,6 @@ function normalizeServiceCall(
   service: string,
   options: AISServiceOptions | undefined,
 ): ResolvedServiceCall {
-  if (service === LEGACY_DATA_SERVICE) {
-    return {
-      service: DATA_SERVICE,
-      version: options?.version ?? SERVICE_VERSION_2,
-      method: options?.method,
-      path: options?.path,
-    }
-  }
   return {
     service,
     version: options?.version,
@@ -166,16 +155,6 @@ function resolveServiceCaller(
   }
   if (typeof host.callAISService === 'function') {
     return { call: makeHelperCaller(host), discoverService }
-  }
-  if (typeof host.AISProxy.callAISService === 'function') {
-    const fn = host.AISProxy.callAISService
-    return {
-      call: (input, service, cb, options) => {
-        const resolved = normalizeServiceCall(service, options)
-        fn.call(host.AISProxy, clonePayload(input), resolved.service, cb)
-      },
-      discoverService,
-    }
   }
   return undefined
 }

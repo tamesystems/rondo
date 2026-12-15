@@ -13,7 +13,6 @@ import {
   evaluateReconcileEvidence,
   evaluateScanMatch,
   hasVerifiedBranchPlant,
-  legacyEffectScopeSegment,
   matchesStackScope,
   parseEffectScopeKey,
   resolveScanMatchInput,
@@ -127,7 +126,6 @@ describe('R6.2b — Single canonicalKeyScalar authority & live collection/scan d
                 }),
               ),
             ).toThrow()
-            expect(legacyEffectScopeSegment(illFormed)).toBe('')
             expect(
               hasVerifiedBranchPlant(
                 resolveStackScope({

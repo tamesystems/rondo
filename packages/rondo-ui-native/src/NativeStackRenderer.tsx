@@ -120,7 +120,6 @@ function formatReconcileVerdictTag(
 function buildNativeReconcilePrimaryResolution(options: {
   readonly label: string
   readonly isQuarantined: boolean
-  readonly isLegacyV1: boolean
   readonly attest: (verdict: MutationReconcileVerdict) => void
 }) {
   if (options.isQuarantined) {
@@ -129,14 +128,6 @@ function buildNativeReconcilePrimaryResolution(options: {
       confirmation:
         'Confirm only after checking JD Edwards for any pending update on this station.',
       onPress: () => options.attest('discard-quarantined'),
-      testID: 'native-reconcile-unlock',
-    }
-  }
-  if (options.isLegacyV1) {
-    return {
-      label: 'Verified in JD Edwards — continue',
-      confirmation: `Confirm only after verifying whether "${options.label}" posted in JD Edwards.`,
-      onPress: () => options.attest('manual-legacy-ack'),
       testID: 'native-reconcile-unlock',
     }
   }
@@ -152,23 +143,12 @@ function formatNativeReconcileCopy(
   checkpoint: NonNullable<StackSessionSnapshot['pendingReconcile']>,
   reconcileCheck: StackSessionSnapshot['reconcileCheck'],
   isQuarantined: boolean,
-  isLegacyV1: boolean,
 ): { readonly title: string; readonly uncheckedMessage: string; readonly checkedMessage: string } {
   if (isQuarantined) {
     const msg =
       'Check JD Edwards to confirm whether any recent update posted before clearing this notice.'
     return {
       title: `Saved progress for "${checkpoint.label}" can't be read`,
-      uncheckedMessage: msg,
-      checkedMessage: msg,
-    }
-  }
-  if (isLegacyV1) {
-    const details =
-      checkpoint.inputsSummary !== '' ? `${checkpoint.message} (${checkpoint.inputsSummary}). ` : ''
-    const msg = `${details}This pending update was saved in an older format and cannot be checked automatically. Check JD Edwards to confirm whether it posted before continuing.`
-    return {
-      title: `Confirm previous "${checkpoint.label}" in JD Edwards`,
       uncheckedMessage: msg,
       checkedMessage: msg,
     }
@@ -201,8 +181,7 @@ function renderPendingReconcileOverlay(
   const expectedToken = mutationCheckpointTokenOf(checkpoint)
   const expectedEnvelope = snap.executionEnvelope
   const isQuarantined = checkpoint.status === 'quarantined' || checkpoint.quarantined === true
-  const isLegacyV1 = checkpoint.schemaVersion === 1 && checkpoint.executionEnvelope === undefined
-  const copy = formatNativeReconcileCopy(checkpoint, reconcileCheck, isQuarantined, isLegacyV1)
+  const copy = formatNativeReconcileCopy(checkpoint, reconcileCheck, isQuarantined)
   const attest = (verdict: MutationReconcileVerdict): void => {
     if (expectedToken !== undefined) {
       void session.acknowledgeReconcile({ verdict, expectedToken, expectedEnvelope })
@@ -211,18 +190,16 @@ function renderPendingReconcileOverlay(
   const primaryResolution = buildNativeReconcilePrimaryResolution({
     label: checkpoint.label,
     isQuarantined,
-    isLegacyV1,
     attest,
   })
-  const secondaryResolution =
-    !isQuarantined && !isLegacyV1
-      ? {
-          label: 'Verified absent in JD Edwards — unlock form',
-          confirmation: `Confirm only after verifying that "${checkpoint.label}" did NOT post in JD Edwards.`,
-          onPress: () => attest('absent'),
-          testID: 'native-reconcile-absent',
-        }
-      : undefined
+  const secondaryResolution = !isQuarantined
+    ? {
+        label: 'Verified absent in JD Edwards — unlock form',
+        confirmation: `Confirm only after verifying that "${checkpoint.label}" did NOT post in JD Edwards.`,
+        onPress: () => attest('absent'),
+        testID: 'native-reconcile-absent',
+      }
+    : undefined
   return (
     <GuardedReconcileNotice
       checkLabel={
@@ -230,7 +207,7 @@ function renderPendingReconcileOverlay(
       }
       checkTestID="native-reconcile-check"
       checkedMessage={copy.checkedMessage}
-      hideCheck={isQuarantined || isLegacyV1}
+      hideCheck={isQuarantined}
       onCheck={() => {
         void session.checkPendingReconcile({ expectedToken, expectedEnvelope })
       }}
@@ -584,15 +561,6 @@ function renderOfflineSnapshotsOverlay(
   )
 }
 
-function isLegacyNativeBulkLedger(recovered: BulkLedgerRecord): boolean {
-  return (
-    recovered.legacyCountOnly === true ||
-    (recovered.intent === undefined &&
-      recovered.resolvedInputs === undefined &&
-      recovered.rowKey === undefined)
-  )
-}
-
 function renderNativeRecoveredBulkActions(
   recoveredBulk: BulkLedgerRecord,
   busy: boolean,
@@ -608,20 +576,6 @@ function renderNativeRecoveredBulkActions(
           label="Clear this notice"
           onPress={() => onAttest('discard-quarantined')}
           testID="native-recovered-bulk-discard"
-          variant="tonal"
-        />
-      </FullWidthActions>
-    )
-  }
-  if (isLegacyNativeBulkLedger(recoveredBulk)) {
-    return (
-      <FullWidthActions>
-        <NativeButton
-          disabled={busy}
-          fullWidth
-          label="Verified in JD Edwards — continue"
-          onPress={() => onAttest('manual-legacy-ack')}
-          testID="native-recovered-bulk-legacy-ack"
           variant="tonal"
         />
       </FullWidthActions>

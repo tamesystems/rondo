@@ -14,19 +14,15 @@ import type { OrchestrationPayload } from '@tamesystems/rondo-host'
 
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import { classifyThrown, isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
-import type { DurableWriteIntent } from './durable-write-capability.ts'
+import { isDurableWriteIntent, type DurableWriteIntent } from './durable-write-capability.ts'
 import {
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
+  isOfflineExecutionEnvelope,
   verifySessionExecutionEnvelope,
   type ExecutionEnvelopeVerification,
   type OfflineExecutionEnvelope,
   type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
-import {
-  discardQuarantinedLegacyOfflineBlobAsync,
-  ensureLegacyScopeMigrated,
-  upgradePersistedOfflineEntry,
-} from './legacy-migration.ts'
 import {
   bestEffortReleaseTerminalRecord,
   createStackMutationJournalStore,
@@ -45,9 +41,8 @@ import {
 // Opt-in deterministic FIFO offline store-and-forward queue for explicitly marked
 // `offlineQueueable: true` orchestrations, converged onto `@tamesystems/durable-effects`.
 // Both outbox items (`v2|offline-item|...`) and dispatch claims (`v2|offline-entry|...`)
-// live in the same `JournalStore` durability domain after one-shot legacy scope migration
-// (`legacy-migration.ts`), re-verifying live queued status and the persisted
-// `OfflineExecutionEnvelope` under lock immediately before dispatch (no send-after-discard,
+// live in the same `JournalStore` durability domain, re-verifying live queued status and the
+// persisted `OfflineExecutionEnvelope` under lock immediately before dispatch (no send-after-discard,
 // no cross-user/env/remapped-binding replay), and retaining terminal receipts until outbox
 // cleanup completes (no post-confirm drop to uncertain).
 
@@ -203,6 +198,51 @@ function buildQuarantinedQueueEntry(
   }
 }
 
+const OFFLINE_STRING_FIELDS: readonly string[] = [
+  'id',
+  'specId',
+  'bindingKey',
+  'orchestration',
+  'label',
+]
+const OFFLINE_ENTRY_STATUSES: ReadonlySet<string> = new Set([
+  'queued',
+  'pending',
+  'rejected',
+  'uncertain',
+  'quarantined',
+])
+
+function hasOfflineEntryShape(obj: Record<string, unknown>): boolean {
+  return (
+    obj['schemaVersion'] === EXECUTION_ENVELOPE_SCHEMA_VERSION &&
+    OFFLINE_STRING_FIELDS.every((field) => typeof obj[field] === 'string') &&
+    typeof obj['createdAt'] === 'number' &&
+    typeof obj['status'] === 'string' &&
+    OFFLINE_ENTRY_STATUSES.has(obj['status'])
+  )
+}
+
+function parsePersistedOfflineEntry(raw: unknown): OfflineQueueEntry | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return undefined
+  }
+  const obj = raw as Record<string, unknown>
+  if (!hasOfflineEntryShape(obj)) {
+    return undefined
+  }
+  if (
+    obj['executionEnvelope'] !== undefined &&
+    !isOfflineExecutionEnvelope(obj['executionEnvelope'])
+  ) {
+    return undefined
+  }
+  if (obj['intent'] !== undefined && !isDurableWriteIntent(obj['intent'])) {
+    return undefined
+  }
+  return raw as OfflineQueueEntry
+}
+
 function reconstructEntryFromClaim(
   specId: string,
   entryId: string,
@@ -210,19 +250,16 @@ function reconstructEntryFromClaim(
   now: number,
 ): OfflineQueueEntry {
   const status: OfflineQueueStatus = claim.status === 'quarantined' ? 'quarantined' : 'uncertain'
-  const upgraded = upgradePersistedOfflineEntry(claim.payload)
-  if (upgraded !== undefined) {
+  const parsed = parsePersistedOfflineEntry(claim.payload)
+  if (parsed !== undefined) {
     return {
-      ...upgraded,
+      ...parsed,
       scopeKey: claim.scopeKey,
       attemptId: claim.attemptId,
       revision: claim.revision,
       status,
       lastError:
-        upgraded.lastError ??
-        claim.quarantineReason ??
-        claim.message ??
-        INTERRUPTED_DISPATCH_MESSAGE,
+        parsed.lastError ?? claim.quarantineReason ?? claim.message ?? INTERRUPTED_DISPATCH_MESSAGE,
     }
   }
   return buildQuarantinedQueueEntry(specId, claim.updatedAtMs || now, {
@@ -289,8 +326,8 @@ function collectV2ItemRecordsIntoMap(
       )
       continue
     }
-    const upgraded = upgradePersistedOfflineEntry(itemRecord.payload)
-    if (upgraded === undefined) {
+    const parsed = parsePersistedOfflineEntry(itemRecord.payload)
+    if (parsed === undefined) {
       entriesById.set(
         entryId,
         buildQuarantinedQueueEntry(stackId, now, {
@@ -302,7 +339,7 @@ function collectV2ItemRecordsIntoMap(
       )
       continue
     }
-    entriesById.set(upgraded.id, upgraded)
+    entriesById.set(parsed.id, parsed)
   }
 }
 
@@ -353,7 +390,6 @@ export async function readOfflineQueueAsync(
     return []
   }
   const store = createStackMutationJournalStore(env)
-  const migration = await ensureLegacyScopeMigrated(scope, env, store)
   const v2AllRecords = await store.list<OfflineQueueEntry>(V2_OFFLINE_LIST_PREFIX)
 
   const now = env.now()
@@ -374,10 +410,6 @@ export async function readOfflineQueueAsync(
       env,
       now,
     })
-  }
-
-  for (const quarantined of migration.offlineQuarantined ?? []) {
-    entriesById.set(quarantined.id, quarantined)
   }
 
   const normalized = Array.from(entriesById.values()).map(normalizePersistedEntry)
@@ -421,12 +453,7 @@ function resolveOfflineEntryClaimToken(
 }
 
 function isOfflineEntryClaimScopeKey(key: string | undefined): key is string {
-  if (key === undefined) {
-    return false
-  }
-  return (
-    parseEffectScopeKey(key)?.kind === 'offline-entry' || key.startsWith('e1-stacks.offline-entry.')
-  )
+  return key !== undefined && parseEffectScopeKey(key)?.kind === 'offline-entry'
 }
 
 async function releaseEntryJournalClaimAsync(
@@ -460,7 +487,7 @@ async function releaseEntryJournalClaimAsync(
 
 /** Appends a mutation entry to the durable FIFO outbox in `JournalStore` under a serialized lock. */
 export async function enqueueOfflineMutationAsync(
-  entry: Omit<OfflineQueueEntry, 'status' | 'attempts'>,
+  entry: Omit<OfflineQueueEntry, 'status' | 'attempts' | 'schemaVersion'>,
   env: StackRuntimeEnv,
 ): Promise<readonly OfflineQueueEntry[]> {
   const scope = entryEffectScope(entry)
@@ -476,7 +503,7 @@ export async function enqueueOfflineMutationAsync(
     }
     const store = createStackMutationJournalStore(env)
     const queued: OfflineQueueEntry = {
-      schemaVersion: entry.schemaVersion ?? EXECUTION_ENVELOPE_SCHEMA_VERSION,
+      schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
       ...entry,
       status: 'queued',
       attempts: 0,
@@ -554,7 +581,6 @@ function assertOfflineEntryCommandAllowed(
   }
   const persistedCheck = verifySessionExecutionEnvelope({
     persisted: target.executionEnvelope,
-    recordSchemaVersion: target.schemaVersion,
     currentEnvelope: options.currentEnvelope,
     noun: `offline ${noun}`,
   })
@@ -593,15 +619,6 @@ export async function discardOfflineEntryAsync(
       nowMs: env.now(),
       allowQuarantined: true,
     })
-    if (target?.scopeKey !== undefined && target.scopeKey.startsWith('e1-stacks.offline-item.')) {
-      await deleteJournalIndexRecord({
-        store,
-        scopeKey: target.scopeKey,
-        nowMs: env.now(),
-        allowQuarantined: true,
-      })
-    }
-    await discardQuarantinedLegacyOfflineBlobAsync(specId, entryId, env)
     return existing.filter((entry) => entry.id !== entryId)
   })
 }
@@ -669,7 +686,7 @@ async function readLiveItemForVerification(
 ): Promise<OfflineQueueEntry | undefined> {
   const itemRec = await store.read<OfflineQueueEntry>(offlineItemScopeKey(specId, entryId))
   if (itemRec !== null && itemRec.status !== 'quarantined') {
-    return upgradePersistedOfflineEntry(itemRec.payload)
+    return parsePersistedOfflineEntry(itemRec.payload)
   }
   return undefined
 }

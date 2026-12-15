@@ -550,7 +550,7 @@ export function evaluateReconcileEvidence(
       truncated: false,
       diffs: [],
       summary:
-        'Ambiguous: checkpoint has no frozen attempted inputs (legacy v0.1.0 record). Verify directly in JD Edwards.',
+        'Ambiguous: checkpoint has no frozen attempted inputs. Verify directly in JD Edwards.',
     }
   }
 

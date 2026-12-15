@@ -4,12 +4,7 @@ import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
-import {
-  mutationCheckpointTokenOf,
-  readMutationCheckpointAsync,
-  resolveMutationCheckpointAsync,
-  type StackRuntimeEnv,
-} from './bulk-recovery.ts'
+import { readMutationCheckpointAsync, type StackRuntimeEnv } from './bulk-recovery.ts'
 import { SAMPLE_STACKS } from './samples.ts'
 import { runStackScript } from './script-runner.ts'
 import type { StackSpec } from './spec.ts'
@@ -272,34 +267,6 @@ describe('Wave B: unified fail-closed writes, host JournalStore fallback & Ed255
     expect(result.status).toBe('unknown')
     expect(invoked).toEqual(['ORCH_MUTATE_A'])
     expect(result.message).toMatch(/Blocked mutation "ORCH_MUTATE_B"/i)
-  })
-
-  it('B.2: readMutationCheckpointAsync falls back to legacy v0.1.0 storage when JournalStore is empty and clears both', async () => {
-    const { env, data } = createTestRuntimeEnv(true)
-    const legacyKey = 'e1-stacks.mutation-checkpoint.legacy-app'
-    data.set(
-      legacyKey,
-      JSON.stringify({
-        specId: 'legacy-app',
-        bindingKey: 'post',
-        orchestration: 'ORCH_POST',
-        label: 'Post Order',
-        inputsSummary: 'Order 42',
-        status: 'unknown',
-        message: 'Legacy v0.1.0 uncertain checkpoint',
-        updatedAt: 1_770_000_000_000,
-      }),
-    )
-
-    const recovered = await readMutationCheckpointAsync('legacy-app', env)
-    expect(recovered?.status).toBe('uncertain')
-    expect(recovered?.message).toBe('Legacy v0.1.0 uncertain checkpoint')
-
-    const token = mutationCheckpointTokenOf(recovered!)
-    expect(token).toBeDefined()
-    await resolveMutationCheckpointAsync({ checkpoint: recovered!, verdict: 'absent', env })
-    expect(await readMutationCheckpointAsync('legacy-app', env)).toBeUndefined()
-    expect(data.has(legacyKey)).toBe(false)
   })
 
   it('B.3: Ed25519 asymmetric signing verifies pinned keys, supports key rotation, rejects tampering & rejects legacy HMAC in PD', async () => {

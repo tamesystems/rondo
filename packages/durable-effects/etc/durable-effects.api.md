@@ -90,9 +90,6 @@ export interface AttestAttemptResult<Payload = unknown, Evidence = unknown> {
 export type AttestVerdict = "confirmed" | "absent" | "discard-quarantined";
 
 // @public
-export function buildLegacyJournalRecord<Payload = unknown>(options: LegacyJournalRecordOptions<Payload>): JournalRecord<Payload, undefined>;
-
-// @public
 export function buildQuarantinedRecord(scopeKey: string, reason: string, rawSnapshot: string): JournalRecord<undefined, undefined>;
 
 // @public
@@ -118,8 +115,6 @@ export interface CasKeyValueEntry {
 export interface CasKeyValueJournalStoreOptions {
     // (undocumented)
     readonly durability?: DurabilityTier | undefined;
-    // (undocumented)
-    readonly legacyDecode?: LegacyJournalRecordDecoder | undefined;
     // (undocumented)
     readonly lockPrefix?: string | undefined;
     // (undocumented)
@@ -226,9 +221,6 @@ export function createInProcessDispatchOwnership(backingCounts?: Map<string, num
 
 // @public
 export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions): JournalStore;
-
-// @public
-export function createLayeredJournalStore(primary: JournalStore, legacy: JournalStore): JournalStore;
 
 // @public
 export function createLockManagerDispatchOwnership(options: LockManagerDispatchOwnershipOptions): JournalDispatchOwnership;
@@ -501,7 +493,6 @@ export interface JournalStore {
 
 // @public
 export interface KeyValueJournalStoreOptions {
-    readonly legacyDecode?: LegacyJournalRecordDecoder | undefined;
     readonly lockPrefix?: string | undefined;
     readonly locks?: KeyValueLockManagerLike | (() => KeyValueLockManagerLike | undefined) | undefined;
     readonly storage: KeyValueStorageLike | (() => KeyValueStorageLike | undefined);
@@ -532,29 +523,6 @@ export interface KeyValueStorageLike {
     removeItem(key: string, options?: KeyValueMutationOptions): void | Promise<void>;
     // (undocumented)
     setItem(key: string, value: string, options?: KeyValueMutationOptions): void | Promise<void>;
-}
-
-// @public
-export type LegacyJournalRecordDecoder = (scopeKey: string, rawJson: string) => JournalRecord<unknown, unknown> | null;
-
-// @public
-export interface LegacyJournalRecordOptions<Payload = unknown> {
-    // (undocumented)
-    readonly attemptId: string;
-    // (undocumented)
-    readonly createdAtMs: number;
-    // (undocumented)
-    readonly message?: string | undefined;
-    // (undocumented)
-    readonly payload: Payload;
-    // (undocumented)
-    readonly revision: string;
-    // (undocumented)
-    readonly scopeKey: string;
-    // (undocumented)
-    readonly status: "pending" | "uncertain";
-    // (undocumented)
-    readonly updatedAtMs: number;
 }
 
 // @public

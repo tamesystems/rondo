@@ -176,7 +176,7 @@ export {
   parseCapabilitiesResponse,
   parseDiscoverResponse,
   resolveDiscoveredOrchestration,
-  type AISCapabilities,
+  type AisCapabilities,
   type DiscoveredInput,
   type DiscoveredInputFormat,
   type DiscoveredOrchestration,

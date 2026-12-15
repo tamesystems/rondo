@@ -95,20 +95,22 @@ describe('decodeJournalRecord and quarantine', () => {
 
   it('blocks direct store.clear on quarantined records and clears only via attestAttempt discard-quarantined with exact token', async () => {
     const store = createMemoryJournalStore()
-    store.seedRawRecord('legacy:1', '{"schemaVersion":0}')
+    store.seedRawRecord('quarantined:1', '{"schemaVersion":0}')
 
-    const quarantined = await store.read('legacy:1')
+    const quarantined = await store.read('quarantined:1')
     expect(quarantined?.status).toBe('quarantined')
 
-    await expect(store.clear('legacy:1', 'wrong-rev')).rejects.toSatisfy(isAttemptConflictError)
-    await expect(store.clear('legacy:1', quarantined!.revision)).rejects.toSatisfy(
+    await expect(store.clear('quarantined:1', 'wrong-rev')).rejects.toSatisfy(
+      isAttemptConflictError,
+    )
+    await expect(store.clear('quarantined:1', quarantined!.revision)).rejects.toSatisfy(
       isAttemptConflictError,
     )
     await expect(
       attestAttempt({
         store,
         token: {
-          scopeKey: 'legacy:1',
+          scopeKey: 'quarantined:1',
           attemptId: quarantined!.attemptId,
           revision: 'wrong-rev',
         },
@@ -119,7 +121,7 @@ describe('decodeJournalRecord and quarantine', () => {
       attestAttempt({
         store,
         token: {
-          scopeKey: 'legacy:1',
+          scopeKey: 'quarantined:1',
           attemptId: quarantined!.attemptId,
           revision: quarantined!.revision,
         },
@@ -130,7 +132,7 @@ describe('decodeJournalRecord and quarantine', () => {
     const discarded = await attestAttempt({
       store,
       token: {
-        scopeKey: 'legacy:1',
+        scopeKey: 'quarantined:1',
         attemptId: quarantined!.attemptId,
         revision: quarantined!.revision,
       },
@@ -138,7 +140,7 @@ describe('decodeJournalRecord and quarantine', () => {
     })
     expect(discarded.verdict).toBe('discard-quarantined')
     expect(discarded.released).toBe(true)
-    expect(await store.read('legacy:1')).toBeNull()
+    expect(await store.read('quarantined:1')).toBeNull()
   })
 })
 

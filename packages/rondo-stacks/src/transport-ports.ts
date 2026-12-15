@@ -16,7 +16,7 @@ import {
   WATCHLIST_SERVICE,
   WIDGET_DISCOVERY_SERVICE,
   WIDGET_EXECUTE_SERVICE,
-  type AISCapabilities,
+  type AisCapabilities,
   type AisFormServiceRequest,
   type AisFormServiceResult,
   type AISServiceOptions,
@@ -70,7 +70,7 @@ export interface ReadOnlyOrchestrationClient {
   callReadFormService(request: ReadOnlyFormServiceRequest): Promise<AisFormServiceResult>
   callReadService(service: string, payload: unknown, options?: AISServiceOptions): Promise<unknown>
   discover?(): Promise<DiscoveredOrchestration[]>
-  capabilities?(): Promise<AISCapabilities>
+  capabilities?(): Promise<AisCapabilities>
 }
 
 /** Narrowed read-only view of an `OrchestrationClient`. */

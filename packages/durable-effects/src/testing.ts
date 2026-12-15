@@ -63,7 +63,7 @@ export interface MemoryJournalStoreOptions {
  * @public
  */
 export interface MemoryJournalStore extends JournalStore {
-  /** Seeds an arbitrary raw string (including corrupt or legacy JSON) under `scopeKey`. */
+  /** Seeds an arbitrary raw string (including corrupt JSON) under `scopeKey`. */
   seedRawRecord(scopeKey: string, rawJson: string): void
   /** Returns the raw serialized JSON stored under `scopeKey`, if any. */
   snapshotRaw(scopeKey: string): string | undefined
@@ -181,7 +181,7 @@ export interface JournalStoreFaults {
   killBeforeSettle?: FaultTrigger | undefined
   /** Fails `clear` before removing from storage. */
   failClear?: FaultTrigger | undefined
-  /** Returns raw corrupt/legacy JSON for a scope key so `read`/`claim` exercise quarantine. */
+  /** Returns raw corrupt JSON for a scope key so `read`/`claim` exercise quarantine. */
   corruptRecord?: ((scopeKey: string) => string | undefined) | undefined
   /** Overrides advertised `durability` tier (for testing `best-effort` policy refusal). */
   durabilityOverride?: DurabilityTier | undefined
@@ -564,7 +564,7 @@ export function createTracingJournalStore(
 export interface ConformanceStoreFixture {
   readonly store: JournalStore
   readonly cleanup?: (() => Promise<void> | void) | undefined
-  /** Optional hook to write raw corrupt/legacy JSON directly into the underlying store. */
+  /** Optional hook to write raw corrupt JSON directly into the underlying store. */
   readonly seedCorruptRaw?:
     | ((scopeKey: string, rawJson: string) => Promise<void> | void)
     | undefined
@@ -827,11 +827,11 @@ async function testStorageUnavailableFailClosed(fixture: ConformanceStoreFixture
   assertCondition(!dispatched, 'dispatch MUST NEVER execute when checkpoint write fails')
 }
 
-async function testCorruptAndLegacyRecordQuarantine(
+async function testCorruptAndUnknownVersionRecordQuarantine(
   fixture: ConformanceStoreFixture,
 ): Promise<void> {
-  const scopeKey = 'conformance:corrupt-legacy'
-  const legacyJson = JSON.stringify({
+  const scopeKey = 'conformance:corrupt-record'
+  const corruptJson = JSON.stringify({
     schemaVersion: 99,
     scopeKey,
     attemptId: 'old',
@@ -842,7 +842,7 @@ async function testCorruptAndLegacyRecordQuarantine(
     await fixture.seedCorruptRaw(scopeKey, '{not valid json')
   } else {
     targetStore = createFaultyJournalStore(fixture.store, {
-      corruptRecord: (key) => (key === scopeKey ? legacyJson : undefined),
+      corruptRecord: (key) => (key === scopeKey ? corruptJson : undefined),
     })
   }
 
@@ -1140,8 +1140,8 @@ export function getJournalStoreConformanceCases(
       run: () => withFixture(createStore, testStorageUnavailableFailClosed),
     },
     {
-      name: 'undecodable or unknown-version legacy records are quarantined and block dispatch',
-      run: () => withFixture(createStore, testCorruptAndLegacyRecordQuarantine),
+      name: 'undecodable or unknown-version records are quarantined and block dispatch',
+      run: () => withFixture(createStore, testCorruptAndUnknownVersionRecordQuarantine),
     },
     {
       name: 'best-effort storage refuses mutations by default unless allowBestEffortMutations is true',

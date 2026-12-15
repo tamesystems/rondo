@@ -14,7 +14,6 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
   createStackMutationJournalStore,
   mutationCheckpointScopeKey,
-  mutationCheckpointTokenOf,
   readMutationCheckpointAsync,
   StackSession,
   type StackRuntimeEnv,
@@ -31,7 +30,7 @@ afterEach(() => {
   }
 })
 
-/** Disk-backed `StackStorage` proving real persisted v0.1.0 checkpoint files upgrade cleanly. */
+/** Disk-backed `StackStorage` for persisted checkpoint tests. */
 function createDiskStorage(): { readonly dir: string; readonly storage: StackStorage } {
   const dir = mkdtempSync(join(tmpdir(), 'rondo-wave3-checkpoint-'))
   tempDirs.push(dir)
@@ -111,81 +110,7 @@ const MUTATION_SPEC: StackSpec = {
   ],
 }
 
-describe('Wave 3 single-mutation JournalStore durability & v0.1.0 disk upgrade', () => {
-  it('loads a persisted v0.1.0 checkpoint from disk, blocks duplicate mutations without auto-replay, and unlocks after reconcile', async () => {
-    const { storage } = createDiskStorage()
-    const key = mutationCheckpointScopeKey('wave3-po-release')
-
-    // Exact v0.1.0 flat JSON payload written to disk before Wave 3.
-    const v010Payload = JSON.stringify({
-      specId: 'wave3-po-release',
-      bindingKey: 'releaseOrder',
-      orchestration: 'ORCH_RELEASE_PO',
-      label: 'Release Order',
-      inputsSummary: 'OrderNumber=2041',
-      status: 'in-flight',
-      message: 'Waiting for EnterpriseOne to confirm this update.',
-      updatedAt: 1_749_999_000_000,
-    })
-    await storage.setItem(key, v010Payload)
-
-    const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
-    const e1: EnterpriseOne = {
-      user: { userId: 'JDE', environment: 'JDV920', userName: 'JDE' },
-      client: { invoke },
-    }
-    const env = makeEnv(storage)
-    const session = new StackSession(() => {}, env)
-    session.sync(MUTATION_SPEC, e1)
-    session.startCurrentCard()
-
-    // Hydrates immediately as a blocking pending-reconcile checkpoint carrying its immutable claim token without auto-replaying.
-    expect(session.snapshot.pendingReconcile).toMatchObject({
-      specId: 'wave3-po-release',
-      scopeKey: key,
-      bindingKey: 'releaseOrder',
-      orchestration: 'ORCH_RELEASE_PO',
-      label: 'Release Order',
-      inputsSummary: 'OrderNumber=2041',
-      status: 'pending',
-      message: 'Waiting for EnterpriseOne to confirm this update.',
-      updatedAt: 1_749_999_000_000,
-    })
-    expect(session.snapshot.pendingReconcile?.attemptId).toMatch(/^legacy-v010-[0-9a-f]{8}$/)
-    expect(session.snapshot.pendingReconcile?.revision).toBe(
-      session.snapshot.pendingReconcile?.attemptId,
-    )
-    expect(session.snapshot.sessionPhase).toBe('reconciling')
-    expect(invoke).not.toHaveBeenCalled()
-
-    // Attempting a second mutation while the v0.1.0 checkpoint is pending MUST be blocked.
-    await session.runActions([
-      {
-        type: 'callOrchestration',
-        binding: 'releaseOrder',
-        inputs: { OrderNumber: { $state: 'orderNo' } },
-      },
-    ])
-    expect(invoke).not.toHaveBeenCalled()
-
-    // Explicit operator acknowledgement clears disk storage via revision-checked resolution and unlocks mutations.
-    const token = mutationCheckpointTokenOf(session.snapshot.pendingReconcile!)!
-    expect(
-      await session.acknowledgeReconcile({ verdict: 'manual-legacy-ack', expectedToken: token }),
-    ).toBe(true)
-    expect(session.snapshot.pendingReconcile).toBeUndefined()
-    expect(storage.getItem(key)).toBeNull()
-
-    await session.runActions([
-      {
-        type: 'callOrchestration',
-        binding: 'releaseOrder',
-        inputs: { OrderNumber: { $state: 'orderNo' } },
-      },
-    ])
-    expect(invoke).toHaveBeenCalledTimes(1)
-  })
-
+describe('Wave 3 single-mutation JournalStore durability', () => {
   it('persists new uncertain single-mutation checkpoints as v1 JournalRecord envelopes and quarantines corrupt records fail-closed', async () => {
     const { storage } = createDiskStorage()
     const key = mutationCheckpointScopeKey('wave3-po-release')

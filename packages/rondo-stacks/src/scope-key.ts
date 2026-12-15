@@ -273,23 +273,3 @@ export function matchEffectScopeKey(
   }
   return parsed.segments
 }
-
-/**
- * Formats the read-only pre-v2 legacy scope segment (`<stackId>` or `<stackId>::mcu:<branch>`)
- * used exclusively for locating unresolved legacy records during admission and recovery.
- */
-export function legacyEffectScopeSegment(scope: EffectScopeInput): string {
-  const resolved = resolveEffectScope(scope)
-  const stackId = canonicalKeyScalar(resolved.stackId)
-  if (stackId === undefined) {
-    return ''
-  }
-  if (resolved.branchPlant === UNSPECIFIED_BRANCH_PLANT) {
-    return stackId
-  }
-  const branchPlant = canonicalKeyScalar(resolved.branchPlant)
-  if (branchPlant === undefined) {
-    return ''
-  }
-  return `${stackId}::mcu:${encodeURIComponent(branchPlant)}`
-}

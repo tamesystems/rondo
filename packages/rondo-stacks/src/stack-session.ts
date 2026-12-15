@@ -112,11 +112,7 @@ import {
   type InvokeBindingReplied,
 } from './invoke-binding.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
-import {
-  inspectJournalRunsSync,
-  recoverInterruptedRunsAsync,
-  type JournalRunRecord,
-} from './mutation-journal.ts'
+import { recoverInterruptedRunsAsync, type JournalRunRecord } from './mutation-journal.ts'
 import {
   readOfflineQueueAsync,
   type OfflineEntryCommandOptions,
@@ -487,7 +483,6 @@ export type SessionOperatorCommand =
 const VALID_RECONCILE_VERDICTS: ReadonlySet<string> = new Set([
   'confirmed',
   'absent',
-  'manual-legacy-ack',
   'discard-quarantined',
 ])
 
@@ -1930,29 +1925,6 @@ export class StackSession {
   }
 
   #startJournalHydration(scope: EffectScope, epochTicket: SessionEpochTicket): void {
-    const syncCheck = inspectJournalRunsSync(scope, this.#env)
-    if (syncCheck !== undefined) {
-      if (syncCheck.status === 'corrupt') {
-        this.#markJournalCorrupt(syncCheck.message)
-        return
-      }
-      if (syncCheck.runs.every((run) => run.status !== 'running')) {
-        const visible = syncCheck.runs
-        this.#journalRuns = visible
-        this.#journalHydration = 'ready'
-        this.#journalCorruptMessage = undefined
-        if (visible.some((run) => run.status === 'paused_unconfirmed')) {
-          this.#notice = {
-            status: 'unknown',
-            headline: 'Unconfirmed transaction step requires review',
-            guidance:
-              'A multi-step transaction was interrupted while a step was in flight. Verify in JD Edwards before continuing or retrying.',
-          }
-          this.#onChange()
-        }
-        return
-      }
-    }
     this.#journalHydration = 'hydrating'
     this.#journalCorruptMessage = undefined
     this.#journalHydrationPromise = this.#hydrateJournalRuns(scope, epochTicket)
@@ -2481,7 +2453,6 @@ export class StackSession {
     }
     const envelopeCheck = verifySessionExecutionEnvelope({
       persisted: checkpoint.executionEnvelope,
-      recordSchemaVersion: checkpoint.schemaVersion,
       currentEnvelope: ticket.envelope,
       noun: 'reconciliation check',
     })
@@ -2858,16 +2829,11 @@ export class StackSession {
       }
     }
     const isQuarantined = checkpoint.status === 'quarantined' || checkpoint.quarantined === true
-    const allowMissingLegacy =
-      verdict === 'manual-legacy-ack' &&
-      checkpoint.schemaVersion === 1 &&
-      checkpoint.executionEnvelope === undefined
-    if (isQuarantined || allowMissingLegacy) {
+    if (isQuarantined) {
       return undefined
     }
     const persistedCheck = verifySessionExecutionEnvelope({
       persisted: checkpoint.executionEnvelope,
-      recordSchemaVersion: checkpoint.schemaVersion,
       currentEnvelope: ticket.envelope,
       noun: 'mutation reconciliation',
     })
@@ -2915,7 +2881,7 @@ export class StackSession {
       return {
         ok: false,
         guidance:
-          'Select an explicit reconciliation verdict ("confirmed", "absent", "manual-legacy-ack", or "discard-quarantined") before unlocking.',
+          'Select an explicit reconciliation verdict ("confirmed", "absent", or "discard-quarantined") before unlocking.',
       }
     }
     const envelopeError = this.#validateReconcileAckEnvelopes(
@@ -2996,7 +2962,7 @@ export class StackSession {
   /**
    * Resolves the pending unconfirmed mutation checkpoint strictly bound to its immutable
    * `(scopeKey, attemptId, revision)` claim token, active `SessionExecutionEnvelope`, and
-   * explicit operator verdict (`'confirmed' | 'absent' | 'manual-legacy-ack' | 'discard-quarantined'`),
+   * explicit operator verdict (`'confirmed' | 'absent' | 'discard-quarantined'`),
    * unlocking the UI ONLY after revision-checked durable resolution succeeds.
    */
   async acknowledgeReconcile(options: AcknowledgeReconcileOptions): Promise<boolean> {
