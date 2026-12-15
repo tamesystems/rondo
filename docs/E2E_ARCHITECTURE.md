@@ -104,6 +104,29 @@ The rule is to use the cheapest storage that can still produce the failure being
 | J9 | Quota exhaustion around a write: no claim means no send, and a restart recovers. Clock skew yields stale, never confirmed. | Storage and time assumptions |
 | J10 | Orchestrator export/test with the reply held while the document switches. No stale result is attached to the wrong draft. | Async reply races |
 
+## Feature coverage: every screen and feature has a black-box witness
+
+The ten journeys are the deep failure scenarios. Breadth is a separate, enforced guarantee:
+
+- **The inventory is derived from code, not maintained by hand.** It lists:
+  - every Studio screen, modal and panel (`apps/studio/app/stacks/*`), and every Orchestrator Studio feature;
+  - every stack block type and action kind (`packages/rondo-stacks/src/spec.ts`);
+  - every shipped template;
+  - every operator command (`StackSession.executeOperatorCommand`);
+  - the Player screens for each host target (Classic Page, Ignition, Android);
+  - every `apps/web` page.
+
+  Each item gets a stable ID. When a new screen, block, template or command lands, it appears in the inventory automatically.
+- **Breadth tier (PR gate).** Each inventory item gets a generated black-box witness:
+  - it renders in the shipped build against the World;
+  - it is accessible by role;
+  - it produces no console errors and fits the viewport at 1000px;
+  - its primary action either works, or is correctly blocked (for example, writes from Design mode).
+
+  Every template is run in Run mode against the World. Witnesses are parameterised, so adding a feature usually means adding fixture data, not a new hand-written test.
+- **Coverage gate.** An inventory item with no passing witness fails `verify`, and the failure names the item. A witness whose item no longer exists also fails. This is feature coverage, not line coverage: the anti-goal below forbids line-coverage quotas, not this.
+- **Combinations.** The model-based tier (Tier 2) draws its commands from the same inventory, so every feature also takes part in randomised multi-step runs.
+
 ## Lanes and budgets
 
 - **PR gate:** p95 ≤ 60 s warm (excluding build), ≤ 120 s added wall time, zero retries. Start with 2 workers and tune from measurements.
@@ -125,7 +148,7 @@ The rule is to use the cheapest storage that can still produce the failure being
 
 ## Anti-goals
 
-- Coverage quotas.
+- Line-coverage percentage quotas (feature coverage via the inventory gate is required).
 - Sleeps or retries.
 - Reading app internals.
 - Fault flags in the app.

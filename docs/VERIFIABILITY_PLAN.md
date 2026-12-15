@@ -187,6 +187,7 @@ Consensus structural rewrites prioritized ahead of Phase 4 expansion after compl
   - [ ] **P1:** Production hygiene — required safety-critical write ports (`no-defaulted-port`), memory factories moved to `/testing`, reachability gate, dist sentinel scan; fix Studio Publish/Promote/Rollback silently using the best-effort memory journal (`jde-catalog.ts:408-435`).
   - [ ] **P2:** World contract suites, behaviour provenance registry (replaces hand-written "still unproven"), published contract suite.
   - [ ] **P3:** Journeys J2–J10.
+  - [ ] **P3b — Feature inventory + witness gate:** code-derived inventory of every screen, modal, block type, action, template, operator command, per-host Player screen and web page; a generated breadth witness per item (renders, accessible, no console errors, 1000px, primary action works or is correctly blocked); `verify` fails on any unwitnessed or orphaned item.
   - [ ] **P4:** Strict memory `CasKv` fast-sim with claim/settle/CAS-ack fault decorators + one conformance suite over every backend (after R6.4d-3 Step 2).
   - [ ] **P5:** Nightly fast-check model-based tier + `ltl.ts` temporal tier (Bombadil ideas, not binary); then retire chaotic `browser-ltl`.
   - [ ] **P6:** `rondo-qa` target lanes (Android emulator, real `.modl` lease race) and scheduled live drift against JDV920.
