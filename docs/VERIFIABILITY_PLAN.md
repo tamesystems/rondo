@@ -218,6 +218,12 @@ Consensus structural rewrites prioritized ahead of Phase 4 expansion after compl
   - [ ] **R11.13–R11.14** Move effect families out of `stack-session.ts` through the R10.1 gateway; named-file shrink ratchet. Progress (2026-12-15): R11.13 preflight and R11.13a print are done — exhaustive action intent metadata and separate `print` effect class plus transaction-step validation, handling, editing and reference gates in `action-descriptors.ts` are covered by `packages/rondo-stacks/src/r11-13-preflight.test.ts`; the session print handler moved to `session-print.ts`, dispatches only through `dispatchPreparedMutation`/`executeIntent`, treats unacknowledged printer handoff as uncertain across reload until token/envelope-bound reconciliation, and refuses restricted modes with zero effects, covered by `packages/rondo-stacks/src/r11-13a-session-print.test.ts`; `stack-session.ts` shrank from 6,309 to 6,142 lines. The effect-gateway allowlist did not shrink because session print was already gateway-routed before R11.13a. R11.13b `openE1Ube`, R11.13c email, R11.13d invite and R11.14 remain open.
   - [ ] **R11.15** Overlap independent `verify` steps when timing data supports it.
 
+- [ ] **R12 (P1 — Orchestration Canvas on Declarative Dragging, M10) — see [`ORCHESTRATOR_CANVAS_DESIGN.md`](ORCHESTRATOR_CANVAS_DESIGN.md):** Keep Declarative Dragging in every editor and fix its costs: declared candidate states, closest-state choice at the grab point, commit of the last-shown candidate as one revision-checked command, computed landings for Flow, one candidate set for pointer, keyboard and Move to…, session-scoped step keys, bounded path analysis. Every M10 rule E1–E9 has a failable gate in every editor.
+  - [x] **P1** Late Save keeps later work; cross-branch moves use a raw `transfer` patch (GUARANTEES items 30, 32).
+  - [ ] **P2** Escape-listener leak, revision ticket on drop, single selection path, refusal notice for rejected drops, listener-ledger helper and one-checked-commit architecture ban (items 31, 34, 35).
+  - [ ] **P3** Logic Extension root-to-branch moves keep every field (item 37).
+  - [ ] **Slices 1–16** as listed in the design §9, after P1–P3; slices 1–4 and 7 may run in parallel.
+
 ---
 
 ## Phase 4 — Expand Tier-0 Kernel Coverage (Retargeted by Audit #6: After R6.5b; Individual Promotions Aligned With R6.4d/e)
