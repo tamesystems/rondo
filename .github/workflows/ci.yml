@@ -30,11 +30,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # Unified executable check registry (`scripts/check-registry.ts`):
-      # verify + e2e (black-box E2E journeys J1) + single Studio build with immutable dist/ digest +
-      # Chrome smoke + packaging + Linux ecosystem tarball smokes + handcrafted safety mutations +
-      # Tier-0 AST mutation ratchet + multi-frame DST + Mode A Player smoke + Chrome LTL fuzzer
-      # against the same verified dist/. contracts-check stays out until GUARANTEES §6 items 13
-      # (Quick Publish never signs) and 4 Android remainder (Android boot trust wiring) land.
+      # verify + contracts-check (contracts:check) + e2e (black-box E2E journeys J1) + single Studio
+      # build with immutable dist/ digest + Chrome smoke + packaging + Linux ecosystem tarball smokes +
+      # handcrafted safety mutations + Tier-0 AST mutation ratchet + multi-frame DST + Mode A
+      # Player smoke + Chrome LTL fuzzer against the same verified dist/.
       - if: runner.os == 'Linux'
         env:
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
