@@ -153,10 +153,10 @@ Status at acceptance (source review of `5e7367f`). Each item is fixed test-first
 
 - [x] **23.** Preview reports blocked writes as `SUCCESS`; fixed: blocked replies settle as simulated errors with a "Blocked (simulated)" label (M5). [VisualStudio.tsx:575](../apps/studio/app/stacks/studio/VisualStudio.tsx#L575) — `docked-preview-safety.test.tsx`
 - [ ] **24.** Android labels show "Printed" without printer acknowledgement (M1). [withE1HardwareAndMdm.ts:341](../apps/player-android/plugins/withE1HardwareAndMdm.ts#L341)
-- [ ] **25.** The signed Android build is neither tested nor blocked by the emulator test (M9). [native-release.yml:81](../.github/workflows/native-release.yml#L81)
-- [ ] **26.** The drift check passes with zero captures (M9). [check-jde-drift.ts:126](../scripts/check-jde-drift.ts#L126)
+- [x] **25.** The signed Android build is neither tested nor blocked by the emulator test (M9). [native-release.yml:81](../.github/workflows/native-release.yml#L81) Fixed: emulator Maestro runs against the signed release artifact and records its SHA-256 in the job summary, and publishing needs the passing emulator job; `scripts/native-release-workflow.test.ts`.
+- [x] **26.** The drift check passes with zero captures (M9). [check-jde-drift.ts:126](../scripts/check-jde-drift.ts#L126) Fixed: zero captures fails closed as no evidence unless `--allow-empty` is explicit; `scripts/jde-drift.test.ts`.
 - [ ] **27.** Live evidence is mainly from Tools 9.2.26.2, not the target 9.2.7.2 (M9). [JDE_CLASSIC_PAGES.md:4](../docs/JDE_CLASSIC_PAGES.md#L4)
-- [ ] **28.** Package CI checks that a Changeset exists, not that its version bump is right (section 4). [ecosystem-release.yml:51](../.github/workflows/ecosystem-release.yml#L51)
+- [x] **28.** Package CI checks that a Changeset exists, not that its version bump is right (section 4). [ecosystem-release.yml:51](../.github/workflows/ecosystem-release.yml#L51) Fixed: API report diffs are checked against Changeset bump types and wired into ecosystem release CI; `scripts/check-changeset-bumps.test.ts`.
 
 **Evidence gap, not a known defect:** audit secret redaction across logs and exports (M8).
 

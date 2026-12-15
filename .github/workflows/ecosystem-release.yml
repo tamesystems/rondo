@@ -8,6 +8,7 @@ on:
       - 'packages/durable-effects/**'
       - 'packages/floor-*/**'
       - 'scripts/api-report.ts'
+      - 'scripts/check-changeset-bumps.ts'
       - 'scripts/verify-tarballs.ts'
       - 'scripts/pack-ecosystem.ts'
       - '.changeset/**'
@@ -48,21 +49,12 @@ jobs:
         run: pnpm run ecosystem:build
       - name: Verify API Extractor .api.md reports
         run: pnpm run ecosystem:api
-      - name: Require a Changeset when any public .api.md report changes
+      - name: Verify public API report diffs match Changeset bump types
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          CHANGED_API=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- 'packages/*/etc/*.api.md')
-          if [ -n "$CHANGED_API" ]; then
-            CHANGED_CS=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- '.changeset/*.md' ':!.changeset/README.md')
-            if [ -z "$CHANGED_CS" ]; then
-              echo "::error::Public API surface (.api.md) changed without a Changeset in .changeset/*.md:"
-              echo "$CHANGED_API"
-              exit 1
-            fi
-          fi
+        run: node scripts/check-changeset-bumps.ts --base="$BASE_SHA" --head="$HEAD_SHA"
       - name: Verify formal statechart protocol invariants
         run: pnpm run check:statecharts
       - name: Run packed-tarball smokes (publint, attw, TS 7.0.2, Metro/Hermes, vanilla Classic Page)

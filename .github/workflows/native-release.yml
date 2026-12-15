@@ -41,46 +41,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run verify
-      - name: Prebuild Android & compile debug APK
+      - name: Prebuild Android native config
         working-directory: apps/player-android
         run: |
           pnpm exec expo prebuild --platform android --clean --no-install
-          cd android && ./gradlew assembleDebug --no-daemon
-      - name: Upload Android Debug APK for Maestro / MDM testing
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: e1-player-android-debug-apk
-          path: apps/player-android/android/app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 7
-
-  maestro-android-e2e:
-    name: Android Emulator Maestro E2E Smoke
-    needs: verify-and-prebuild
-    runs-on: macos-15
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: e1-player-android-debug-apk
-          path: /tmp/e1-apk
-      - name: Run Maestro smoke flow on Android emulator
-        uses: reactivecircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed # v2.34.0
-        with:
-          api-level: 34
-          arch: arm64-v8a
-          script: |
-            adb install -r /tmp/e1-apk/app-debug.apk
-            curl -fsSL "https://github.com/mobile-dev-inc/maestro/releases/download/cli-1.39.13/maestro.zip" -o /tmp/maestro.zip
-            unzip -q /tmp/maestro.zip -d "$HOME/.maestro"
-            export PATH="$PATH:$HOME/.maestro/maestro/bin"
-            maestro test apps/player-android/.maestro/smoke-transfer.yaml
+          test -f android/app/src/main/res/xml/e1_app_restrictions.xml
+          grep -q 'usesCleartextTraffic="false"' android/app/src/main/AndroidManifest.xml
 
   eas-signed-build:
-    name: Signed EAS Build (Android AAB / iOS IPA)
+    name: Signed EAS Build (Android AAB/IPA)
     needs: verify-and-prebuild
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
@@ -89,18 +61,159 @@ jobs:
           node-version: 24.11.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Trigger EAS Signed Build
+      - name: Build and download signed EAS release artifact
         working-directory: apps/player-android
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EAS_PLATFORM: ${{ inputs.platform || 'all' }}
           EAS_PROFILE: ${{ inputs.profile || 'production' }}
         run: |
-          if [ -z "$EXPO_TOKEN" ]; then
-            echo "Skipping EAS signed build: EXPO_TOKEN secret is not configured."
-            exit 0
+          set -euo pipefail
+          if [ -z "${EXPO_TOKEN:-}" ]; then
+            echo "::error::EXPO_TOKEN secret is required to produce the signed release artifact; missing evidence blocks qualification."
+            exit 1
           fi
           npx --yes eas-cli@16.3.2 build \
             --platform "$EAS_PLATFORM" \
             --profile "$EAS_PROFILE" \
-            --non-interactive
+            --non-interactive \
+            --wait \
+            --json > /tmp/eas-build.json
+          node --input-type=module - <<'NODE'
+          import { execFileSync } from 'node:child_process'
+          import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+          import { resolve } from 'node:path'
+          const parsed = JSON.parse(readFileSync('/tmp/eas-build.json', 'utf8'))
+          const builds = Array.isArray(parsed) ? parsed : [parsed]
+          const android = builds.find((build) => build?.platform === 'android')
+          const url = android?.artifacts?.buildUrl
+          if (typeof url !== 'string' || url === '') {
+            console.error('::error::Signed Android release artifact missing from EAS build output; missing evidence blocks qualification.')
+            process.exit(1)
+          }
+          const outDir = resolve('../../release-artifacts')
+          mkdirSync(outDir, { recursive: true })
+          const extension = process.env.EAS_PROFILE === 'production' ? 'aab' : 'apk'
+          const fileName = `e1-player-android-signed-release.${extension}`
+          const target = resolve(outDir, fileName)
+          execFileSync('curl', ['-fsSL', url, '-o', target], { stdio: 'inherit' })
+          const sha256 = execFileSync('sha256sum', [target], { encoding: 'utf8' }).trim().split(/\s+/)[0]
+          writeFileSync(resolve(outDir, 'SHA256SUMS'), `${sha256}  ${fileName}\n`)
+          writeFileSync(resolve(outDir, 'artifact-sha256.txt'), `${sha256}\n`)
+          NODE
+      - name: Upload signed release artifact with SHA-256
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e1-player-android-signed-release
+          path: release-artifacts/
+          retention-days: 14
+
+  maestro-android-e2e:
+    name: Android Emulator Maestro E2E Smoke (signed release)
+    needs: eas-signed-build
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: e1-player-android-signed-release
+          path: /tmp/e1-signed-release
+      - name: Verify signed release digest and run Maestro on exact release artifact
+        uses: reactivecircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed # v2.34.0
+        with:
+          api-level: 34
+          arch: arm64-v8a
+          script: |
+            set -euo pipefail
+            SIGNED_ARTIFACT=$(find /tmp/e1-signed-release -type f \( -name '*.aab' -o -name '*.apk' \) | head -n 1)
+            if [ -z "$SIGNED_ARTIFACT" ]; then
+              echo "::error::No signed Android release artifact downloaded; missing evidence blocks qualification." >&2
+              exit 1
+            fi
+            ACTUAL_SHA=$(shasum -a 256 "$SIGNED_ARTIFACT" | awk '{print $1}')
+            EXPECTED_SHA=$(awk '{print $1}' /tmp/e1-signed-release/SHA256SUMS)
+            if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+              echo "::error::Signed release artifact digest mismatch." >&2
+              exit 1
+            fi
+            echo "## Android signed release emulator evidence" >> "$GITHUB_STEP_SUMMARY"
+            echo "| Item | SHA-256 |" >> "$GITHUB_STEP_SUMMARY"
+            echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+            echo "| Signed release artifact (${SIGNED_ARTIFACT##*/}) | $ACTUAL_SHA |" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$SIGNED_ARTIFACT" == *.aab ]]; then
+              curl -fsSL "https://github.com/google/bundletool/releases/download/1.18.2/bundletool-all-1.18.2.jar" -o /tmp/bundletool.jar
+              keytool -genkeypair -keystore /tmp/e1-test.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+              java -jar /tmp/bundletool.jar build-apks --bundle="$SIGNED_ARTIFACT" --output=/tmp/e1-release.apks --mode=universal --ks=/tmp/e1-test.keystore --ks-pass=pass:android --ks-key-alias=androiddebugkey --key-pass=pass:android
+              unzip -q -o /tmp/e1-release.apks universal.apk -d /tmp/e1-release-apk
+              TEST_APK=/tmp/e1-release-apk/universal.apk
+            else
+              TEST_APK="$SIGNED_ARTIFACT"
+            fi
+            TESTED_APK_SHA=$(shasum -a 256 "$TEST_APK" | awk '{print $1}')
+            echo "| Installed emulator APK | $TESTED_APK_SHA |" >> "$GITHUB_STEP_SUMMARY"
+            printf '{"artifactSha256":"%s","testedApkSha256":"%s","runId":"%s"}\n' "$ACTUAL_SHA" "$TESTED_APK_SHA" "${GITHUB_RUN_ID:-local}" > /tmp/e1-test-evidence.json
+            adb install -r "$TEST_APK"
+            curl -fsSL "https://github.com/mobile-dev-inc/maestro/releases/download/cli-1.39.13/maestro.zip" -o /tmp/maestro.zip
+            unzip -q /tmp/maestro.zip -d "$HOME/.maestro"
+            export PATH="$PATH:$HOME/.maestro/maestro/bin"
+            maestro test apps/player-android/.maestro/smoke-transfer.yaml
+      - name: Upload signed release test evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e1-player-android-test-evidence
+          path: /tmp/e1-test-evidence.json
+          retention-days: 14
+
+  publish-signed-release:
+    name: Publish Signed Release with Tested Digest
+    needs:
+      - eas-signed-build
+      - maestro-android-e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download signed release artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: e1-player-android-signed-release
+          path: release/signed
+      - name: Download emulator test evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: e1-player-android-test-evidence
+          path: release/evidence
+      - name: Verify tested digest matches published artifact and record evidence
+        run: |
+          node --input-type=module - <<'NODE'
+          import { createHash } from 'node:crypto'
+          import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const signedDir = 'release/signed'
+          const artifact = readdirSync(signedDir).find((name) => name.endsWith('.aab') || name.endsWith('.apk'))
+          if (artifact === undefined) {
+            console.error('::error::Signed release artifact missing; refusing to publish without tested digest.')
+            process.exit(1)
+          }
+          const actual = createHash('sha256').update(readFileSync(join(signedDir, artifact))).digest('hex')
+          const evidence = JSON.parse(readFileSync('release/evidence/e1-test-evidence.json', 'utf8'))
+          if (evidence.artifactSha256 !== actual) {
+            console.error(`::error::Tested digest ${evidence.artifactSha256} does not match signed release artifact ${actual}.`)
+            process.exit(1)
+          }
+          const report = {
+            artifact,
+            artifactSha256: actual,
+            testedApkSha256: evidence.testedApkSha256,
+            emulatorJob: 'maestro-android-e2e',
+            runId: evidence.runId,
+          }
+          writeFileSync('release/release-evidence.json', `${JSON.stringify(report, null, 2)}\n`)
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n## Signed Android release qualified\n\n- Artifact: ${artifact}\n- SHA-256: ${actual}\n- Emulator evidence: passed\n`)
+          NODE
+      - name: Upload signed release with evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e1-player-android-release-evidence
+          path: release/
+          retention-days: 30

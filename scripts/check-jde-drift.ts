@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, type Dirent } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { any, enum_, number, object, parseSafe, string } from 'remix/data-schema'
@@ -52,53 +52,56 @@ export function classifyCapturedReply(
   return classifyJdeOutcome(response).status
 }
 
+function auditCaptureFile(directory: string, entry: Dirent, seen: Set<string>): string | undefined {
+  const file = entry.name
+  if (!entry.isFile() || !file.endsWith('.json')) {
+    return undefined
+  }
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(join(directory, file), 'utf8'))
+  } catch {
+    return `${file}: invalid JSON`
+  }
+  const parsed = parseSafe(CaptureEnvelopeSchema, raw)
+  if (!parsed.success) {
+    return `${file}: invalid capture envelope`
+  }
+  const fixture = parsed.value
+  const actual = classifyCapturedReply(fixture.response, fixture.status, fixture.kind)
+  if (actual !== fixture.expected) {
+    return `${file}: JDE contract drift (expected ${fixture.expected}, got ${actual})`
+  }
+  const key = JSON.stringify([fixture.page, fixture.orchestration, fixture.kind, fixture.expected])
+  if (seen.has(key)) {
+    return `${file}: duplicate page, orchestration, kind, and expected outcome`
+  }
+  seen.add(key)
+  return undefined
+}
+
 export function auditCapturedFixtures(
   directory: string,
-  { minCaptures = 0 } = {},
+  { minCaptures = 0, allowEmpty = false } = {},
 ): { checked: number; failures: string[] } {
   const failures: string[] = []
   const seen = new Set<string>()
   const entries = existsSync(directory) ? readdirSync(directory, { withFileTypes: true }) : []
 
   for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
-    const file = entry.name
-    if (!entry.isFile() || !file.endsWith('.json')) {
-      continue
+    const failure = auditCaptureFile(directory, entry, seen)
+    if (failure !== undefined) {
+      failures.push(failure)
     }
-    let raw: unknown
-    try {
-      raw = JSON.parse(readFileSync(join(directory, file), 'utf8'))
-    } catch {
-      failures.push(`${file}: invalid JSON`)
-      continue
-    }
-    const parsed = parseSafe(CaptureEnvelopeSchema, raw)
-    if (!parsed.success) {
-      failures.push(`${file}: invalid capture envelope`)
-      continue
-    }
-    const fixture = parsed.value
-    const actual = classifyCapturedReply(fixture.response, fixture.status, fixture.kind)
-    if (actual !== fixture.expected) {
-      failures.push(`${file}: JDE contract drift (expected ${fixture.expected}, got ${actual})`)
-      continue
-    }
-    const key = JSON.stringify([
-      fixture.page,
-      fixture.orchestration,
-      fixture.kind,
-      fixture.expected,
-    ])
-    if (seen.has(key)) {
-      failures.push(`${file}: duplicate page, orchestration, kind, and expected outcome`)
-      continue
-    }
-    seen.add(key)
   }
 
   const checked = seen.size
   if (checked < minCaptures) {
     failures.push(`Expected at least ${minCaptures} JDE captures, found ${checked}`)
+  } else if (checked === 0 && !allowEmpty) {
+    failures.push(
+      'No JDE captures found: refusing to report a passing drift check with no evidence (pass --allow-empty to accept an empty capture set explicitly).',
+    )
   }
   return { checked, failures }
 }
@@ -106,6 +109,7 @@ export function auditCapturedFixtures(
 function main(): void {
   const args = process.argv.slice(2)
   const directory = args.find((arg) => !arg.startsWith('--'))
+  const allowEmpty = args.includes('--allow-empty')
   const minFlag = args
     .find((arg) => arg.startsWith('--min-captures='))
     ?.slice('--min-captures='.length)
@@ -116,14 +120,14 @@ function main(): void {
   }
   const { checked, failures } = auditCapturedFixtures(
     directory ? resolve(directory) : resolve('fixtures', 'jde'),
-    { minCaptures },
+    { minCaptures, allowEmpty },
   )
   if (failures.length > 0) {
     process.stderr.write(`${failures.join('\n')}\n`)
     process.exitCode = 1
   } else if (checked === 0) {
     process.stdout.write(
-      'JDE contract drift check passed (0 captures available; no live replies verified).\n',
+      'JDE contract drift check passed with --allow-empty (0 captures verified; no evidence).\n',
     )
   } else {
     process.stdout.write(`JDE contract drift check passed (${checked} captures verified).\n`)

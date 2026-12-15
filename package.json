@@ -24,6 +24,7 @@
     "e1:shell": "node scripts/e1-shell.ts",
     "ecosystem:api": "node scripts/api-report.ts",
     "ecosystem:api:update": "node scripts/api-report.ts --local",
+    "ecosystem:check-changesets": "node scripts/check-changeset-bumps.ts",
     "ecosystem:build": "pnpm --filter @tamesystems/jde-wire --filter @tamesystems/durable-effects --filter @tamesystems/floor-io --filter @tamesystems/floor-native --filter @tamesystems/jde-classic-page --filter @tamesystems/jde-ais --filter @tamesystems/jde-jas --filter @tamesystems/jde-orchestrator --filter @tamesystems/jde-testing --filter @tamesystems/jde build",
     "ecosystem:gate3": "node scripts/verify-orchestrator-gate3.ts",
     "ecosystem:pack": "node scripts/pack-ecosystem.ts",
@@ -87,6 +88,7 @@
     "vite-plus": "catalog:",
     "xlsx": "catalog:",
     "xstate": "catalog:",
+    "yaml": "2.9.1",
     "zod": "^4.6.7"
   },
   "engines": {

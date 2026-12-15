@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -73,10 +74,29 @@ describe('auditCapturedFixtures', () => {
     return dir
   }
 
-  it('passes with 0 captures by default and enforces minCaptures when requested', () => {
+  it('fails closed with 0 captures (no evidence) unless --allow-empty is explicit', () => {
     const dir = makeDir()
-    expect(auditCapturedFixtures(dir)).toEqual({ checked: 0, failures: [] })
+    const empty = auditCapturedFixtures(dir)
+    expect(empty.checked).toBe(0)
+    expect(empty.failures).toHaveLength(1)
+    expect(empty.failures[0]).toMatch(/no evidence/i)
+
+    expect(auditCapturedFixtures(dir, { allowEmpty: true })).toEqual({ checked: 0, failures: [] })
     expect(auditCapturedFixtures(dir, { minCaptures: 1 }).failures).toHaveLength(1)
+    expect(auditCapturedFixtures(dir, { minCaptures: 1, allowEmpty: true }).failures).toHaveLength(
+      1,
+    )
+
+    const script = resolve(import.meta.dirname, 'check-jde-drift.ts')
+    const failed = spawnSync(process.execPath, [script, dir], { encoding: 'utf8' })
+    expect(failed.status).toBe(1)
+    expect(failed.stderr).toMatch(/no evidence/i)
+
+    const allowed = spawnSync(process.execPath, [script, '--allow-empty', dir], {
+      encoding: 'utf8',
+    })
+    expect(allowed.status).toBe(0)
+    expect(allowed.stdout).toMatch(/--allow-empty|no evidence/i)
   })
 
   it('verifies captured replies and flags contract drift or duplicates', () => {
