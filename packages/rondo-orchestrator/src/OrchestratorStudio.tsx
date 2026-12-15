@@ -1972,18 +1972,15 @@ function renderFlowOrComponentTab(options: {
         showDebugControls={st.chrome.context.debuggerOpen || dbgSnap.status === 'paused'}
         captureDocumentTicket={() => captureDocumentTicket(st)}
         onSelect={(selection) => {
-          st.doc = setWorkbenchSelection(doc, selection)
+          if (!st.doc || st.doc.family !== 'orchestration') {
+            return
+          }
+          st.doc = setWorkbenchSelection(st.doc, selection)
           if (selection.kind === 'step') {
             st.inspectorTab = 'step'
           } else if (selection.kind === 'start' || selection.kind === 'end') {
             st.inspectorTab = 'udo'
           }
-          st.expandedMappingIndex = undefined
-          onRender()
-        }}
-        onSelectStep={(stepId) => {
-          st.doc = setWorkbenchSelection(doc, selectCanvasStep(stepId))
-          st.inspectorTab = 'step'
           st.expandedMappingIndex = undefined
           onRender()
         }}

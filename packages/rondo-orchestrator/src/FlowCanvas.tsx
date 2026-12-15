@@ -57,7 +57,7 @@ export interface FlowCanvasProps {
   readonly showEditControls?: boolean | undefined
   readonly showDebugControls?: boolean | undefined
   readonly onSelect?: ((selection: CanvasSelection) => void) | undefined
-  readonly onSelectStep: (stepId: string) => void
+  readonly onSelectStep?: ((stepId: string) => void) | undefined
   readonly onSelectVariable?: ((variableName: string | undefined) => void) | undefined
   readonly onClearDryRunTrace?: (() => void) | undefined
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
@@ -148,7 +148,7 @@ interface StepRenderContext {
   readonly ui: CanvasInteractionState
   readonly onRender: () => void
   readonly onSelect?: ((selection: CanvasSelection) => void) | undefined
-  readonly onSelectStep: (stepId: string) => void
+  readonly onSelectStep?: ((stepId: string) => void) | undefined
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
   readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
   readonly onMoveStep?: ((stepId: string, direction: 'up' | 'down') => void) | undefined
@@ -977,6 +977,9 @@ function createCanvasStepContext(options: {
           })
         }
       : undefined
+  const sameSelection = (next: CanvasSelection): boolean =>
+    next.kind === selection.kind &&
+    (next.kind !== 'step' || (selection.kind === 'step' && next.stepId === selection.stepId))
   return {
     selection,
     selectedStepId: selectedStepIdOf(selection),
@@ -990,10 +993,25 @@ function createCanvasStepContext(options: {
     showDebugControls: props.showDebugControls === true,
     ui,
     onRender,
-    onSelect: props.onSelect,
+    onSelect: (next) => {
+      if (sameSelection(next)) {
+        return
+      }
+      if (next.kind === 'step' && props.onSelect === undefined) {
+        props.onSelectStep?.(next.stepId)
+        return
+      }
+      props.onSelect?.(next)
+    },
     onSelectStep: (stepId) => {
-      props.onSelect?.(selectCanvasStep(stepId))
-      props.onSelectStep(stepId)
+      if (selection.kind === 'step' && selection.stepId === stepId) {
+        return
+      }
+      if (props.onSelect !== undefined) {
+        props.onSelect(selectCanvasStep(stepId))
+        return
+      }
+      props.onSelectStep?.(stepId)
     },
     onOpenStepUdo: props.onOpenStepUdo,
     onToggleBreakpoint: props.onToggleBreakpoint,
