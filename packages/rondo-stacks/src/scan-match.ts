@@ -73,6 +73,7 @@ export function resolveScanMatchInput(
     pick: action.pick ?? 'first',
     packEntries,
     packQuantityConfigured: action.packQtyKey !== undefined,
+    rowQuantityConfigured: action.quantityFrom !== undefined,
     rows,
   }
 }

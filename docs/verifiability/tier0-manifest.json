@@ -142,6 +142,17 @@
       "guarantee": "safe-effects"
     },
     {
+      "id": "rondo-stacks:scan-match-decision",
+      "file": "packages/rondo-stacks/src/scan-match-decision.ts",
+      "owner": "rondo-stacks",
+      "tests": [
+        "packages/rondo-stacks/src/scan-match-decision.test.ts",
+        "packages/rondo-stacks/src/r6-2b-canonical-key-scalar-domain-fixes.test.ts"
+      ],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    },
+    {
       "id": "rondo-stacks:compare",
       "file": "packages/rondo-stacks/src/compare.ts",
       "owner": "rondo-stacks",

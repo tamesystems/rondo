@@ -108,6 +108,21 @@
       "maxCrashedCeiling": 4
     },
     {
+      "id": "rondo-stacks:scan-match-decision",
+      "file": "packages/rondo-stacks/src/scan-match-decision.ts",
+      "total": 57,
+      "killed": 51,
+      "crashed": 6,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "killedPct": 89.47,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 6
+    },
+    {
       "id": "rondo-stacks:scope-key",
       "file": "packages/rondo-stacks/src/scope-key.ts",
       "total": 86,

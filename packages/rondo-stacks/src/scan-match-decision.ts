@@ -36,6 +36,13 @@ export interface ResolvedScanMatchInput {
    * malformed, zero, or negative value fails closed instead of falling back to the row quantity.
    */
   readonly packQuantityConfigured: boolean
+  /**
+   * True when the action names a row quantity field (`quantityFrom`); when true the matched row
+   * must carry a quantity greater than zero, and a missing, blank, malformed, zero, or negative
+   * value fails closed instead of defaulting to 1. When false, row quantities are ignored and
+   * the caller may apply its unconfigured default.
+   */
+  readonly rowQuantityConfigured: boolean
   readonly rows: readonly ResolvedScanCandidateRow[]
 }
 
@@ -54,13 +61,9 @@ export type ScanMatchResult =
     }
 
 type PackConversionResult =
-  | {
-      readonly status: 'resolved'
-      readonly lookupValue: string
-      readonly packQty?: number | undefined
-    }
-  | { readonly status: 'ambiguous'; readonly matchCount: number }
-  | { readonly status: 'invalidPack'; readonly reason: string }
+  | { readonly lookupValue: string; readonly packQty?: number | undefined }
+  | { readonly ambiguousCount: number }
+  | { readonly invalidPackReason: string }
 
 function normalizeScanToken(raw: unknown): string | undefined {
   return canonicalKeyScalar(raw, { uppercase: true })
@@ -76,29 +79,27 @@ function decidePackConversion(
   const hits = packEntries.filter((pack) => normalizeScanToken(pack.barcode) === needle)
   const hit = hits[0]
   if (hit === undefined) {
-    return { status: 'resolved', lookupValue: rawBarcode }
+    return { lookupValue: rawBarcode }
   }
   if (pick === 'unique' && hits.length > 1) {
-    return { status: 'ambiguous', matchCount: hits.length }
+    return { ambiguousCount: hits.length }
   }
   const mappedItem = canonicalKeyScalar(hit.item)
   if (mappedItem === undefined) {
     return {
-      status: 'invalidPack',
-      reason: `The pack table has no valid item for "${rawBarcode}". Fix the pack table or scan the item barcode.`,
+      invalidPackReason: `The pack table has no valid item for "${rawBarcode}". Fix the pack table or scan the item barcode.`,
     }
   }
   if (!packQuantityConfigured) {
-    return { status: 'resolved', lookupValue: mappedItem }
+    return { lookupValue: mappedItem }
   }
   const packQty = parseDecimalNumber(hit.quantity, { allowCurrencyAndCommas: true })
   if (packQty === undefined || packQty <= 0) {
     return {
-      status: 'invalidPack',
-      reason: `Pack quantity for "${rawBarcode}" must be a number greater than zero. Fix the pack table or scan the item barcode.`,
+      invalidPackReason: `Pack quantity for "${rawBarcode}" must be a number greater than zero. Fix the pack table or scan the item barcode.`,
     }
   }
-  return { status: 'resolved', lookupValue: mappedItem, packQty }
+  return { lookupValue: mappedItem, packQty }
 }
 
 function findMatchingKey(
@@ -154,17 +155,17 @@ export function decideScanMatch(input: ResolvedScanMatchInput): ScanMatchResult 
     input.packEntries,
     input.packQuantityConfigured,
   )
-  if (packConversion.status === 'ambiguous') {
+  if ('ambiguousCount' in packConversion) {
     return {
       status: 'ambiguous',
-      reason: `Scanned value "${rawBarcode}" matched ${packConversion.matchCount} pack conversions; select the exact line.`,
-      matchCount: packConversion.matchCount,
+      reason: `Scanned value "${rawBarcode}" matched ${packConversion.ambiguousCount} pack conversions; select the exact line.`,
+      matchCount: packConversion.ambiguousCount,
     }
   }
-  if (packConversion.status === 'invalidPack') {
+  if ('invalidPackReason' in packConversion) {
     return {
       status: 'noMatch',
-      reason: packConversion.reason,
+      reason: packConversion.invalidPackReason,
       matchCount: 0,
     }
   }
@@ -185,14 +186,23 @@ export function decideScanMatch(input: ResolvedScanMatchInput): ScanMatchResult 
       matchCount: matches.length,
     }
   }
+  let quantity = packQty
+  if (packQty === undefined && input.rowQuantityConfigured) {
+    const rowQty = parseDecimalNumber(winner.candidate.quantity, { allowCurrencyAndCommas: true })
+    if (rowQty === undefined || rowQty <= 0) {
+      return {
+        status: 'noMatch',
+        reason: `Row quantity for "${rawBarcode}" must be a number greater than zero. Fix the row data or scan again.`,
+        matchCount: 0,
+      }
+    }
+    quantity = rowQty
+  }
   return {
     status: 'matched',
     row: winner.candidate.row,
     matchedKey: winner.key,
     resolvedBarcode: lookupValue,
-    quantity:
-      packQty === undefined
-        ? parseDecimalNumber(winner.candidate.quantity, { allowCurrencyAndCommas: true })
-        : packQty,
+    quantity,
   }
 }

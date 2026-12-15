@@ -15,6 +15,8 @@ const ITEM_A_REASON =
   'The pack table has no valid item for "CASE-ITEM-A". Fix the pack table or scan the item barcode.'
 const QTY_REASON =
   'Pack quantity for "CASE-ITEM-A" must be a number greater than zero. Fix the pack table or scan the item barcode.'
+const ROW_QTY_REASON =
+  'Row quantity for "ITEM-A" must be a number greater than zero. Fix the row data or scan again.'
 
 function makeRow(
   row: Readonly<Record<string, unknown>>,
@@ -31,18 +33,21 @@ function makeRow(
 
 describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
   it('returns noMatch for empty or whitespace barcodes even if rows or packs contain blanks', () => {
-    const result = decideScanMatch({
-      rawBarcode: '   ',
-      pick: 'first',
-      packEntries: [{ barcode: '', item: '00500', quantity: 10 }],
-      packQuantityConfigured: true,
-      rows: [makeRow({ item: '' }, ['item'])],
-    })
-    expect(result).toEqual({
-      status: 'noMatch',
-      reason: 'Scanned barcode is empty.',
-      matchCount: 0,
-    })
+    for (const rawBarcode of ['   ', undefined, null]) {
+      const result = decideScanMatch({
+        rawBarcode,
+        pick: 'first',
+        packEntries: [{ barcode: '', item: '00500', quantity: 10 }],
+        packQuantityConfigured: true,
+        rowQuantityConfigured: false,
+        rows: [makeRow({ item: '' }, ['item'])],
+      })
+      expect(result).toEqual({
+        status: 'noMatch',
+        reason: 'Scanned barcode is empty.',
+        matchCount: 0,
+      })
+    }
   })
 
   it('normalizes case and whitespace, preserves leading zeros, and respects key priority without false ambiguity', () => {
@@ -53,6 +58,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'unique',
       packEntries: [],
       packQuantityConfigured: false,
+      rowQuantityConfigured: true,
       rows: [
         makeRow(rowA, ['item', 'upc'], { quantity: rowA.qty }),
         makeRow(rowB, ['item', 'upc'], { quantity: rowB.qty }),
@@ -71,6 +77,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'unique',
       packEntries: [],
       packQuantityConfigured: false,
+      rowQuantityConfigured: true,
       rows: [
         makeRow(rowA, ['item', 'upc'], { quantity: rowA.qty }),
         makeRow(rowB, ['item', 'upc'], { quantity: rowB.qty }),
@@ -98,6 +105,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
           pick: 'unique',
           packEntries: [pack],
           packQuantityConfigured: false,
+          rowQuantityConfigured: true,
           rows: [makeRow(rowA, ['item'], { quantity: rowA.qty })],
         }),
       ).toEqual({
@@ -125,6 +133,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
           pick: 'unique',
           packEntries: [{ barcode: ' CASE-ITEM-A ', item: ' ITEM-A ', quantity }],
           packQuantityConfigured: true,
+          rowQuantityConfigured: true,
           rows: [makeRow(rowA, ['item'], { quantity: rowA.qty })],
         }),
       ).toEqual({
@@ -162,6 +171,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
           pick: 'unique',
           packEntries: [pack],
           packQuantityConfigured: true,
+          rowQuantityConfigured: true,
           rows: [makeRow(rowA, ['item'], { quantity: rowA.qty })],
         }),
       ).toEqual({
@@ -181,6 +191,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'unique',
       packEntries: [{ barcode: 'CASE-RAW', item: '   ', quantity: 'not-a-number' }],
       packQuantityConfigured: true,
+      rowQuantityConfigured: true,
       rows: [makeRow(rowPack, ['item'], { quantity: rowPack.qty })],
     })
     expect(blankPackItem).toEqual({
@@ -194,6 +205,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'unique',
       packEntries: [{ barcode: 'CASE-ITEM-A', item: '', quantity: 'abc' }],
       packQuantityConfigured: true,
+      rowQuantityConfigured: true,
       rows: [makeRow(rowA, ['item'], { quantity: rowA.qty })],
     })
     expect(blankItemOnConfiguredPack).toEqual({
@@ -207,6 +219,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'unique',
       packEntries: [{ barcode: 'OTHER', item: 'ITEM-Z', quantity: 'abc' }],
       packQuantityConfigured: true,
+      rowQuantityConfigured: true,
       rows: [makeRow(rowA, ['item'], { quantity: rowA.qty })],
     })
     expect(nonMatchingPack).toEqual({
@@ -216,6 +229,107 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       resolvedBarcode: 'ITEM-A',
       quantity: 9,
     })
+  })
+
+  it('fails closed when a configured row quantity is missing, malformed, or non-positive', () => {
+    const rowA = { lineNo: '1', item: 'ITEM-A', qty: 9 }
+    const unusableRowQuantities: readonly unknown[] = [
+      undefined,
+      null,
+      '',
+      '   ',
+      'abc',
+      0,
+      '0',
+      -1,
+      '-1',
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      {},
+    ]
+    for (const quantity of unusableRowQuantities) {
+      expect(
+        decideScanMatch({
+          rawBarcode: 'ITEM-A',
+          pick: 'unique',
+          packEntries: [],
+          packQuantityConfigured: false,
+          rowQuantityConfigured: true,
+          rows: [makeRow(rowA, ['item'], { quantity })],
+        }),
+      ).toEqual({
+        status: 'noMatch',
+        reason: ROW_QTY_REASON,
+        matchCount: 0,
+      })
+    }
+  })
+
+  it('uses a configured valid row quantity, lets a resolved pack quantity take precedence, and ignores unconfigured row quantities', () => {
+    const rowA = { lineNo: '1', item: 'ITEM-A', qty: 9 }
+    for (const [quantity, expected] of [
+      [0.5, 0.5],
+      [6, 6],
+      ['6', 6],
+      ['1,250.5', 1250.5],
+      ['$1,250.50', 1250.5],
+    ] as const) {
+      expect(
+        decideScanMatch({
+          rawBarcode: 'ITEM-A',
+          pick: 'unique',
+          packEntries: [],
+          packQuantityConfigured: false,
+          rowQuantityConfigured: true,
+          rows: [makeRow(rowA, ['item'], { quantity })],
+        }),
+      ).toEqual({
+        status: 'matched',
+        row: rowA,
+        matchedKey: 'item',
+        resolvedBarcode: 'ITEM-A',
+        quantity: expected,
+      })
+    }
+
+    // A configured but unusable row quantity is ignored when a valid pack quantity resolves.
+    expect(
+      decideScanMatch({
+        rawBarcode: 'CASE-ITEM-A',
+        pick: 'unique',
+        packEntries: [{ barcode: 'CASE-ITEM-A', item: 'ITEM-A', quantity: '6' }],
+        packQuantityConfigured: true,
+        rowQuantityConfigured: true,
+        rows: [makeRow(rowA, ['item'], { quantity: 'abc' })],
+      }),
+    ).toEqual({
+      status: 'matched',
+      row: rowA,
+      matchedKey: 'item',
+      resolvedBarcode: 'ITEM-A',
+      quantity: 6,
+    })
+
+    // Explicitly unconfigured row quantities are ignored and yield no kernel default.
+    for (const quantity of [undefined, 'abc', 0, -1, 9]) {
+      expect(
+        decideScanMatch({
+          rawBarcode: 'ITEM-A',
+          pick: 'unique',
+          packEntries: [],
+          packQuantityConfigured: false,
+          rowQuantityConfigured: false,
+          rows: [makeRow(rowA, ['item'], { quantity })],
+        }),
+      ).toEqual({
+        status: 'matched',
+        row: rowA,
+        matchedKey: 'item',
+        resolvedBarcode: 'ITEM-A',
+        quantity: undefined,
+      })
+    }
   })
 
   it('enforces pick="unique" vs pick="first" on both pack conversions and eligible candidate rows', () => {
@@ -232,6 +346,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'unique',
       packEntries: duplicatePacks,
       packQuantityConfigured: true,
+      rowQuantityConfigured: false,
       rows: [makeRow(rowA, ['item']), makeRow(rowB, ['item'])],
     })
     expect(ambigPack.status).toBe('ambiguous')
@@ -246,6 +361,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'first',
       packEntries: duplicatePacks,
       packQuantityConfigured: true,
+      rowQuantityConfigured: false,
       rows: [makeRow(rowA, ['item']), makeRow(rowB, ['item'])],
     })
     expect(firstPack).toEqual({
@@ -267,6 +383,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'unique',
       packEntries: unusableDuplicatePacks,
       packQuantityConfigured: true,
+      rowQuantityConfigured: false,
       rows: [makeRow(rowA, ['item']), makeRow(rowB, ['item'])],
     })
     expect(ambigUnusable.status).toBe('ambiguous')
@@ -279,6 +396,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'first',
       packEntries: unusableDuplicatePacks,
       packQuantityConfigured: true,
+      rowQuantityConfigured: false,
       rows: [makeRow(rowA, ['item']), makeRow(rowB, ['item'])],
     })
     expect(firstUnusable).toEqual({
@@ -294,6 +412,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'unique',
       packEntries: [],
       packQuantityConfigured: false,
+      rowQuantityConfigured: false,
       rows: [makeRow(rowA, ['item']), makeRow(rowA2, ['item'])],
     })
     expect(ambigRows.status).toBe('ambiguous')
@@ -307,6 +426,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'first',
       packEntries: [],
       packQuantityConfigured: false,
+      rowQuantityConfigured: false,
       rows: [makeRow(rowA, ['item']), makeRow(rowA2, ['item'])],
     })
     expect(firstRow.status).toBe('matched')
@@ -319,6 +439,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'unique',
       packEntries: [],
       packQuantityConfigured: false,
+      rowQuantityConfigured: false,
       rows: [
         makeRow(rowA, ['item'], { eligible: false }),
         makeRow(rowA2, ['item'], { eligible: true }),
@@ -334,6 +455,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       pick: 'first',
       packEntries: [],
       packQuantityConfigured: false,
+      rowQuantityConfigured: false,
       rows: [makeRow(rowA, ['item'])],
     })
     expect(noRows).toEqual({
@@ -363,6 +485,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
     const resolved = resolveScanMatchInput(action, ctx, ' 0012 ')
     expect(resolved.packEntries).toEqual([])
     expect(resolved.packQuantityConfigured).toBe(false)
+    expect(resolved.rowQuantityConfigured).toBe(true)
     expect(resolved.rows).toHaveLength(1)
     expect(evaluateScanMatch(action, ctx, ' 0012 ')).toEqual(decideScanMatch(resolved))
     expect(evaluateScanMatch(action, ctx, ' 0012 ')).toEqual({
@@ -371,6 +494,18 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       matchedKey: 'item',
       resolvedBarcode: '0012',
       quantity: 2500,
+    })
+
+    const unconfigured = { ...action, quantityFrom: undefined }
+    const resolvedUnconfigured = resolveScanMatchInput(unconfigured, ctx, ' 0012 ')
+    expect(resolvedUnconfigured.rowQuantityConfigured).toBe(false)
+    expect(resolvedUnconfigured.rows[0]?.quantity).toBeUndefined()
+    expect(evaluateScanMatch(unconfigured, ctx, ' 0012 ')).toEqual({
+      status: 'matched',
+      row: { item: '0012', qty: '$2,500' },
+      matchedKey: 'item',
+      resolvedBarcode: '0012',
+      quantity: undefined,
     })
   })
 
@@ -397,6 +532,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
     const resolved = resolveScanMatchInput(action, ctx)
     expect(resolved.rawBarcode).toBe('  CASE-A ')
     expect(resolved.packQuantityConfigured).toBe(true)
+    expect(resolved.rowQuantityConfigured).toBe(true)
     expect(resolved.packEntries).toEqual([{ barcode: 'CASE-A', item: 'ITEM-A', quantity: '6' }])
     expect(evaluateScanMatch(action, ctx)).toEqual({
       status: 'matched',
@@ -537,6 +673,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
             pick,
             packEntries,
             packQuantityConfigured,
+            rowQuantityConfigured: false,
             rows,
           }
           const first = decideScanMatch(input)

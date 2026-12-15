@@ -355,6 +355,37 @@ const RONDO_STACKS_SAMPLES: Readonly<Record<string, Readonly<Record<string, Samp
       ['v2|single|recv|M40', 'single', { stackId: 'recv', branchPlant: 'M30' }],
     ],
   },
+  'rondo-stacks:scan-match-decision': {
+    decideScanMatch: [
+      [
+        {
+          rawBarcode: '001',
+          pick: 'first',
+          packEntries: [],
+          packQuantityConfigured: false,
+          rowQuantityConfigured: true,
+          rows: [
+            {
+              row: { item: '001', qty: 2.5 },
+              keyValues: [{ key: 'item', value: '001' }],
+              eligible: true,
+              quantity: 2.5,
+            },
+          ],
+        },
+      ],
+      [
+        {
+          rawBarcode: 'MISSING',
+          pick: 'unique',
+          packEntries: [],
+          packQuantityConfigured: false,
+          rowQuantityConfigured: false,
+          rows: [],
+        },
+      ],
+    ],
+  },
   'rondo-stacks:compare': {
     isTruncatedJdeReply: [[{ moreRecords: true }], [{ moreRecords: false }]],
     compareRows: [

@@ -186,6 +186,7 @@ import {
   extractResult,
   filterReadOnlyActions,
   findMatchingEditableTable,
+  isNotFoundAttachmentError,
   isPlainRecord,
   MAX_ACTIVITY_ENTRIES,
   needsConfirmation,
@@ -234,6 +235,35 @@ import type {
 import { collectTableValidationErrors, readAllowedUrlParams } from './table-utils.ts'
 
 // Pure session controller for executing a StackSpec (zero UI runtime dependency).
+
+function findShownRowCount(value: unknown, depth = 0): number | undefined {
+  if (depth > 6) {
+    return undefined
+  }
+  if (Array.isArray(value)) {
+    return (value as readonly unknown[]).length
+  }
+  if (!isPlainRecord(value)) {
+    return undefined
+  }
+  for (const key of ['rowset', 'rows', 'results']) {
+    const rows = value[key]
+    if (Array.isArray(rows)) {
+      return (rows as readonly unknown[]).length
+    }
+  }
+  for (const nested of Object.values(value)) {
+    const found = findShownRowCount(nested, depth + 1)
+    if (found !== undefined) {
+      return found
+    }
+  }
+  return undefined
+}
+
+function countShownRows(extracted: unknown): number {
+  return findShownRowCount(extracted) ?? 0
+}
 
 class ReactiveQueryFailureError extends Error {
   readonly status: 'failure' | 'unknown'
@@ -1570,8 +1600,18 @@ export class StackSession {
     const moCacheKey = `mo:${structure}:${keyValues.join('|')}`
     return this.#resourceCache.load(moCacheKey, async () => {
       const [text, items] = await Promise.all([
-        getMediaObjectText(e1.client, structure, keyValues).catch(() => ''),
-        listMediaObjects(e1.client, structure, keyValues).catch(() => []),
+        getMediaObjectText(e1.client, structure, keyValues).catch((caught: unknown) => {
+          if (isNotFoundAttachmentError(caught)) {
+            return ''
+          }
+          throw caught
+        }),
+        listMediaObjects(e1.client, structure, keyValues).catch((caught: unknown) => {
+          if (isNotFoundAttachmentError(caught)) {
+            return []
+          }
+          throw caught
+        }),
       ])
       return {
         text,
@@ -1924,6 +1964,58 @@ export class StackSession {
     }
   }
 
+  #failAutoLoadAttachment(status: JdeOutcomeStatus, guidance: string): void {
+    this.#notice = {
+      status,
+      headline: 'Could not load attachments',
+      guidance,
+    }
+    this.#onChange()
+  }
+
+  async #runAutoLoadNativeAttachment(
+    e1: EnterpriseOne,
+    plan: Extract<AutoLoadAttachmentPlan, { kind: 'native' }>,
+    sigKey: string,
+    gen: number,
+    epochTicket: SessionEpochTicket,
+  ): Promise<void> {
+    const moValue = await this.#loadCachedMediaObjectBundle(e1, plan.structure, plan.keyValues)
+    if (!epochTicket.isCurrent() || this.#resourceGen.get(sigKey) !== gen) {
+      return
+    }
+    this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, moValue)
+    this.#onChange()
+  }
+
+  async #runAutoLoadOrchestrationAttachment(
+    spec: StackSpec,
+    e1: EnterpriseOne,
+    plan: Extract<AutoLoadAttachmentPlan, { kind: 'orchestration' }>,
+    sigKey: string,
+    gen: number,
+    epochTicket: SessionEpochTicket,
+  ): Promise<void> {
+    const binding = spec.orchestrations[plan.binding]
+    if (binding === undefined || binding.mode !== 'query') {
+      return
+    }
+    const invoked = await invokeQuery(e1, binding, plan.resolvedInputs)
+    if (!epochTicket.isCurrent() || this.#resourceGen.get(sigKey) !== gen) {
+      return
+    }
+    if (invoked.kind === 'thrown') {
+      this.#failAutoLoadAttachment(invoked.thrown.status, invoked.thrown.message)
+      return
+    }
+    if (invoked.outcome.status !== 'success') {
+      this.#failAutoLoadAttachment(invoked.outcome.status, invoked.outcome.message)
+      return
+    }
+    this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, invoked.extracted)
+    this.#onChange()
+  }
+
   async #runAutoLoadAttachment(
     spec: StackSpec,
     e1: EnterpriseOne,
@@ -1934,30 +2026,18 @@ export class StackSession {
   ): Promise<void> {
     try {
       if (plan.kind === 'native') {
-        const moValue = await this.#loadCachedMediaObjectBundle(e1, plan.structure, plan.keyValues)
-        if (!epochTicket.isCurrent() || this.#resourceGen.get(sigKey) !== gen) {
-          return
-        }
-        this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, moValue)
-        this.#onChange()
+        await this.#runAutoLoadNativeAttachment(e1, plan, sigKey, gen, epochTicket)
+      } else {
+        await this.#runAutoLoadOrchestrationAttachment(spec, e1, plan, sigKey, gen, epochTicket)
+      }
+    } catch (caught: unknown) {
+      if (!epochTicket.isCurrent() || this.#resourceGen.get(sigKey) !== gen) {
         return
       }
-      const binding = spec.orchestrations[plan.binding]
-      if (binding === undefined || binding.mode !== 'query') {
-        return
-      }
-      const invoked = await invokeQuery(e1, binding, plan.resolvedInputs)
-      if (
-        invoked.kind === 'thrown' ||
-        !epochTicket.isCurrent() ||
-        this.#resourceGen.get(sigKey) !== gen
-      ) {
-        return
-      }
-      this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, invoked.extracted)
-      this.#onChange()
-    } catch {
-      // Auto-loaded attachment panels stay interactive for manual Refresh on transient failure.
+      this.#failAutoLoadAttachment(
+        'failure',
+        caught instanceof Error ? caught.message : String(caught),
+      )
     }
   }
 
@@ -2170,6 +2250,9 @@ export class StackSession {
               this.#nextPageLinks.set(rowsPath, { bindingKey: cursor.bindingKey, href: nextHref })
             } else {
               this.#nextPageLinks.delete(rowsPath)
+              if (isTruncatedJdeReply(reply)) {
+                this.#setIncompleteRowsNotice(appended.length)
+              }
             }
             this.#onChange()
             return true
@@ -4064,6 +4147,14 @@ export class StackSession {
     }
   }
 
+  #setIncompleteRowsNotice(shownRows: number): void {
+    this.#notice = {
+      status: 'unknown',
+      headline: `Incomplete results — showing ${shownRows} of more rows`,
+      guidance: `JD Edwards reported more records but did not return a next-page link. This view shows ${shownRows} rows; refresh or narrow the query to see the rest.`,
+    }
+  }
+
   #applyReply(
     action: CallAction,
     binding: OrchestrationBinding,
@@ -4071,11 +4162,12 @@ export class StackSession {
     outcome: JdeOutcome,
   ): boolean {
     this.#lastResponse = reply
+    const extracted = extractResult(binding, reply)
+    const nextHref = extractNextPageHref(reply)
     if (action.targetStateKey !== undefined) {
-      this.#state = { ...this.#state, [action.targetStateKey]: extractResult(binding, reply) }
+      this.#state = { ...this.#state, [action.targetStateKey]: extracted }
       this.#tableBaselines.delete(action.targetStateKey)
       this.#editedTableRows.delete(action.targetStateKey)
-      const nextHref = extractNextPageHref(reply)
       if (nextHref !== undefined) {
         this.#nextPageLinks.set(action.targetStateKey, {
           bindingKey: action.binding,
@@ -4091,6 +4183,12 @@ export class StackSession {
         headline: outcomeHeadline(binding, outcome.status),
         guidance: outcome.message,
       }
+    } else if (
+      action.targetStateKey !== undefined &&
+      nextHref === undefined &&
+      isTruncatedJdeReply(reply)
+    ) {
+      this.#setIncompleteRowsNotice(countShownRows(extracted))
     }
     return outcome.status === 'success'
   }

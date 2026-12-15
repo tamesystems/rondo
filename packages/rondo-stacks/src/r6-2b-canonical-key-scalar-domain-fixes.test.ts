@@ -324,6 +324,7 @@ describe('R6.2b — Single canonicalKeyScalar authority & live collection/scan d
           pick: 'first',
           packEntries: [],
           packQuantityConfigured: false,
+          rowQuantityConfigured: false,
           rows: badRows,
         }).status,
       ).toBe('noMatch')
