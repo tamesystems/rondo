@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import {
   buildStackTrustManifest,
@@ -9,12 +10,14 @@ import {
   stringifyStackTrustManifest,
   TRUST_MANIFEST_GLOBAL,
   trustManifestToVerifyOptions,
+  type EnterpriseOne,
   type OrchestrationClient,
   type StackTrustManifest,
 } from '@tamesystems/rondo-host'
 import {
   buildPromotionPlan,
   createMemoryStackRuntimeEnv,
+  createStackMutationJournalStore,
   DEFAULT_ENVIRONMENT_PROFILES,
   DEFAULT_STACK_CATALOG_CONFIG,
   generateEd25519SigningKeyPair,
@@ -27,6 +30,7 @@ import {
   type PublishStackOptions,
   type StackSigningConfig,
   type StackSpec,
+  type VerifyStackEnvelopeOptions,
 } from '@tamesystems/rondo-stacks/core'
 
 import { describeCell, enumerateContractCells, type ContractCell, type HostTarget } from './axes.ts'
@@ -49,7 +53,10 @@ import {
   type EmittedEnvelopeFormat,
 } from './formats.ts'
 
-const CONTRACT_SPEC: StackSpec = HELD_ORDERS_STACK
+const CONTRACT_SPEC: StackSpec = {
+  ...HELD_ORDERS_STACK,
+  meta: { ...HELD_ORDERS_STACK.meta, targets: ['e1', 'android', 'ignition'] },
+}
 const CONTRACT_VERSION = '1.0.0'
 // Mirrors the Studio signing-pins flow: a generated Ed25519 key pair whose public key is pinned
 // under the operator-entered key ID and packaged with allowed JDE environments.
@@ -59,12 +66,9 @@ const CLASSIC_PAGE_BOOT = 'apps/player/app/main.tsx'
 const CLASSIC_PAGE_TRUST = 'apps/player/app/player/trust.ts'
 const IGNITION_HOST = 'packages/rondo-ignition-web/src/IgnitionStackHost.tsx'
 const IGNITION_RUNTIME_ENV = 'packages/rondo-ignition-web/src/runtime-env.ts'
-const ANDROID_APP = 'apps/player-android/src/App.tsx'
+const ANDROID_MDM_CONFIG = 'apps/player-android/src/config/mdm-config.ts'
 const ANDROID_CATALOG = 'apps/player-android/src/catalog.ts'
-const STUDIO_PUBLISH_MODAL = 'apps/studio/app/stacks/PublishPlayerModal.tsx'
-const STUDIO_PUBLISH_BACKLOG =
-  'backlog item 13 in docs/GUARANTEES.md §6 (Quick Publish never signs)'
-const ANDROID_TRUST_BACKLOG = 'backlog item 4 (Android remainder)'
+const STUDIO_QUICK_PUBLISH = 'apps/studio/app/stacks/quick-publish.ts'
 
 export interface LiveContractCheckOptions {
   /** Returns a fresh, stateful catalog/F00165 backend for one producer capture. */
@@ -76,6 +80,10 @@ const manifestCache = new Map<string, StackTrustManifest>()
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function errorMessage(caught: unknown): string {
+  return caught instanceof Error ? caught.message : String(caught)
 }
 
 function lineAtOffset(source: string, offset: number): number {
@@ -99,76 +107,79 @@ function readSource(rootDir: string, relativePath: string): string | undefined {
   }
 }
 
-function skipQuoted(source: string, start: number, quote: string): number {
-  let index = start + 1
-  while (index < source.length) {
-    if (source[index] === '\\') {
-      index += 2
-      continue
-    }
-    if (source[index] === quote) {
-      return index + 1
-    }
-    index += 1
-  }
-  return source.length
+async function importWorkspaceModule<T>(rootDir: string, relativePath: string): Promise<T> {
+  const url = pathToFileURL(resolve(rootDir, relativePath)).href
+  const loaded: unknown = await import(url)
+  return loaded as T
 }
 
-function skipNonCode(source: string, index: number): number | undefined {
-  const ch = source[index]
-  if (ch === "'" || ch === '"' || ch === '`') {
-    return skipQuoted(source, index, ch)
-  }
-  if (ch === '/' && source[index + 1] === '/') {
-    const newline = source.indexOf('\n', index + 2)
-    return newline < 0 ? source.length : newline + 1
-  }
-  if (ch === '/' && source[index + 1] === '*') {
-    const commentEnd = source.indexOf('*/', index + 2)
-    return commentEnd < 0 ? source.length : commentEnd + 2
-  }
-  return undefined
+interface AndroidManagedConfigParseResult {
+  readonly trustManifest?: StackTrustManifest | undefined
+  readonly trustManifestError?: string | undefined
 }
 
-function findMatchingParen(source: string, openIndex: number): number {
-  let depth = 0
-  let index = openIndex
-  while (index < source.length) {
-    const skipped = skipNonCode(source, index)
-    if (skipped !== undefined) {
-      index = skipped
-      continue
-    }
-    if (source[index] === '(') {
-      depth += 1
-    } else if (source[index] === ')') {
-      depth -= 1
-      if (depth === 0) {
-        return index
-      }
-    }
-    index += 1
-  }
-  return -1
+interface AndroidMdmConfigModule {
+  readonly parseAndroidManagedConfig: (raw: unknown) => AndroidManagedConfigParseResult
 }
 
-function findCallArguments(
-  source: string,
-  callee: string,
-): { readonly callIndex: number; readonly args: string } | undefined {
-  const pattern = new RegExp(`\\b${callee}\\s*\\(`, 'g')
-  let match = pattern.exec(source)
-  while (match !== null) {
-    const openIndex = source.indexOf('(', match.index)
-    if (openIndex >= 0) {
-      const closeIndex = findMatchingParen(source, openIndex)
-      if (closeIndex >= 0) {
-        return { callIndex: match.index, args: source.slice(openIndex + 1, closeIndex) }
-      }
+interface AndroidCatalogResultShape {
+  readonly stacks: readonly StackSpec[]
+  readonly warning?: string | undefined
+}
+
+type AndroidCatalogTrustLoadShape =
+  | { readonly status: 'refused'; readonly error: string }
+  | {
+      readonly status: 'loaded'
+      readonly result: AndroidCatalogResultShape
+      readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
     }
-    match = pattern.exec(source)
-  }
-  return undefined
+
+interface AndroidCatalogModule {
+  readonly loadAndroidJdeCatalogWithTrust: (
+    enterpriseOne: EnterpriseOne,
+    options?: {
+      readonly config?: typeof DEFAULT_STACK_CATALOG_CONFIG | undefined
+      readonly deviceId?: string | undefined
+      readonly manifest?: StackTrustManifest | undefined
+      readonly manifestError?: string | undefined
+    },
+  ) => Promise<AndroidCatalogTrustLoadShape>
+}
+
+interface StudioQuickPublishFormShape {
+  readonly spec: StackSpec
+  readonly enterpriseOne: EnterpriseOne
+  readonly targetEnv: 'JDV920' | 'JPY920' | 'JPD920'
+  readonly publishStatus: 'published' | 'draft'
+  readonly category: string
+  readonly role: string
+  readonly version: string
+  readonly notes: string
+  readonly orchName: string
+  readonly signingKeyId: string
+  readonly signingPrivateKeyHex: string
+  readonly reviewedLiveText: string | null
+  readonly journalStore: NonNullable<PublishStackOptions['journalStore']>
+  readonly admit: () => boolean
+}
+
+interface StudioQuickPublishOptionsShape {
+  readonly signing?: StackSigningConfig | undefined
+}
+
+interface StudioQuickPublishResultShape {
+  readonly status: 'success' | 'failure' | 'unknown'
+  readonly message: string
+}
+
+interface StudioQuickPublishModule {
+  readonly buildStudioQuickPublishOptions: (
+    input: StudioQuickPublishFormShape,
+  ) => StudioQuickPublishOptionsShape
+  readonly publishStudioQuickStack: (
+    input: StudioQuickPublishFormShape,
+  ) => Promise<StudioQuickPublishResultShape>
 }
 
 export interface StudioPublishSigningObservation {
@@ -178,37 +189,86 @@ export interface StudioPublishSigningObservation {
   readonly detail: string
 }
 
-/** Derives whether Studio Quick Publish currently passes Ed25519 signing to publishJdeStackSpec. */
-export function observeStudioPublishSigning(
-  rootDir = process.cwd(),
-): StudioPublishSigningObservation {
-  const source = readSource(rootDir, STUDIO_PUBLISH_MODAL)
-  if (source === undefined) {
-    return {
-      sourcePath: STUDIO_PUBLISH_MODAL,
-      line: 0,
-      signsEnvelope: false,
-      detail: `${STUDIO_PUBLISH_MODAL} is missing; ${STUDIO_PUBLISH_BACKLOG}`,
-    }
+function studioTargetEnv(profile: EnvironmentProfile): 'JDV920' | 'JPY920' | 'JPD920' {
+  const environment = profile.jdeEnvironment
+  if (environment === 'JDV920' || environment === 'JPY920' || environment === 'JPD920') {
+    return environment
   }
-  const call = findCallArguments(source, 'publishJdeStackSpec')
-  if (call === undefined) {
-    return {
-      sourcePath: STUDIO_PUBLISH_MODAL,
-      line: 0,
-      signsEnvelope: false,
-      detail: `could not locate publishJdeStackSpec call in ${STUDIO_PUBLISH_MODAL}; ${STUDIO_PUBLISH_BACKLOG}`,
-    }
+  throw new Error(`Unsupported Studio promotion environment "${environment}" in contract matrix.`)
+}
+
+function createContractJournalStore(
+  env: ReturnType<typeof createMemoryStackRuntimeEnv>,
+): NonNullable<PublishStackOptions['journalStore']> {
+  // Mirrors the strict IndexedDB journal Studio passes from resolveStudioCatalogJournal().
+  return { ...createStackMutationJournalStore(env), durability: 'strict' }
+}
+
+function studioQuickPublishForm(input: {
+  readonly client: OrchestrationClient
+  readonly targetEnv: 'JDV920' | 'JPY920' | 'JPD920'
+  readonly reviewedLiveText: string | null
+  readonly env: ReturnType<typeof createMemoryStackRuntimeEnv>
+}): StudioQuickPublishFormShape {
+  const enterpriseOne: EnterpriseOne = {
+    user: { userId: 'CONTRACTS_CHECK', environment: input.targetEnv, role: '*ALL' },
+    client: input.client,
   }
-  const line = lineAtOffset(source, call.callIndex)
-  const signsEnvelope = /\bsigning\s*(?::|,|\})/.test(call.args)
   return {
-    sourcePath: STUDIO_PUBLISH_MODAL,
-    line,
-    signsEnvelope,
-    detail: signsEnvelope
-      ? `publishJdeStackSpec call at ${STUDIO_PUBLISH_MODAL}:${line} passes signing`
-      : `publishJdeStackSpec call at ${STUDIO_PUBLISH_MODAL}:${line} omits signing; Studio Quick Publish sends unsigned payloads; ${STUDIO_PUBLISH_BACKLOG}`,
+    spec: CONTRACT_SPEC,
+    enterpriseOne,
+    targetEnv: input.targetEnv,
+    publishStatus: 'published',
+    category: 'Operations',
+    role: '*ALL',
+    version: CONTRACT_VERSION,
+    notes: '',
+    orchName: DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration ?? 'E1STACKS_ORCH_PUBLISH',
+    signingKeyId: CONTRACT_KEY_ID,
+    signingPrivateKeyHex: CONTRACT_SIGNING_KEYS.privateKeyHex,
+    reviewedLiveText: input.reviewedLiveText,
+    journalStore: createContractJournalStore(input.env),
+    admit: () => true,
+  }
+}
+
+/**
+ * Calls the real Studio Quick Publish helper with the operator-entered signing key pair and
+ * observes whether the publish options handed to publishJdeStackSpec carry Ed25519 signing.
+ */
+export async function observeStudioPublishSigning(
+  rootDir = process.cwd(),
+): Promise<StudioPublishSigningObservation> {
+  try {
+    const quickPublish = await importWorkspaceModule<StudioQuickPublishModule>(
+      rootDir,
+      STUDIO_QUICK_PUBLISH,
+    )
+    const env = createMemoryStackRuntimeEnv('contracts-check-studio-probe')
+    const options = quickPublish.buildStudioQuickPublishOptions(
+      studioQuickPublishForm({
+        client: { invoke: async () => ({}) },
+        targetEnv: 'JPD920',
+        reviewedLiveText: null,
+        env,
+      }),
+    )
+    const signsEnvelope = options.signing !== undefined
+    return {
+      sourcePath: STUDIO_QUICK_PUBLISH,
+      line: 0,
+      signsEnvelope,
+      detail: signsEnvelope
+        ? `Studio Quick Publish helper at ${STUDIO_QUICK_PUBLISH} passes the operator Ed25519 signing key into publishJdeStackSpec`
+        : `Studio Quick Publish helper at ${STUDIO_QUICK_PUBLISH} omits signing from publishJdeStackSpec options`,
+    }
+  } catch (caught: unknown) {
+    return {
+      sourcePath: STUDIO_QUICK_PUBLISH,
+      line: 0,
+      signsEnvelope: false,
+      detail: `could not exercise Studio Quick Publish helper at ${STUDIO_QUICK_PUBLISH}: ${errorMessage(caught)}`,
+    }
   }
 }
 
@@ -305,99 +365,107 @@ function observeIgnitionWiring(rootDir: string): BootWiringObservation {
   }
 }
 
-function androidCatalogThreadsVerifyOptions(catalogSource: string): boolean {
-  const resolveMatch =
-    /resolveHostTrustPolicy\(\s*enterpriseOne\.user\.environment,\s*verifyOptions\s*\)/.exec(
-      catalogSource,
-    )
-  return (
-    resolveMatch !== null &&
-    /loadJdeStackSpec(?:ForCatalogEntry)?\([\s\S]{0,300}?\beffectiveVerify\b/.test(catalogSource)
-  )
+function probeCatalogBrowseReply(
+  form: string,
+  rowset: readonly Readonly<Record<string, unknown>>[],
+): unknown {
+  return {
+    ServiceRequest1: {
+      [form]: {
+        data: {
+          gridData: {
+            rowset,
+          },
+        },
+      },
+    },
+  }
 }
 
-function androidTrustWiringDetail(input: {
-  readonly callFound: boolean
-  readonly passesVerifyOptions: boolean
-  readonly readsTrustManifest: boolean
-  readonly catalogThreads: boolean
-}): string {
-  if (
-    input.callFound &&
-    input.passesVerifyOptions &&
-    input.readsTrustManifest &&
-    input.catalogThreads
-  ) {
-    return 'App.tsx passes verifyOptions from an embedded trust manifest into loadAndroidJdeCatalog and catalog.ts threads it through resolveHostTrustPolicy/loadJdeStackSpec'
-  }
-  const missing: string[] = []
-  if (!input.callFound) {
-    missing.push(`could not locate loadAndroidJdeCatalog call in ${ANDROID_APP}`)
-  } else {
-    if (!input.passesVerifyOptions) {
-      missing.push('loadAndroidJdeCatalog call omits verifyOptions')
-    }
-    if (!input.readsTrustManifest) {
-      missing.push('App.tsx never reads an embedded trust manifest')
-    }
-  }
-  if (!input.catalogThreads) {
-    missing.push(
-      'catalog.ts does not thread verifyOptions through resolveHostTrustPolicy/loadJdeStackSpec',
+async function observeAndroidBootWiring(rootDir: string): Promise<BootWiringObservation> {
+  try {
+    const mdmConfig = await importWorkspaceModule<AndroidMdmConfigModule>(
+      rootDir,
+      ANDROID_MDM_CONFIG,
     )
-  }
-  return `${missing.join('; ')}; ${ANDROID_TRUST_BACKLOG}`
-}
-
-function observeAndroidCatalogWiring(rootDir: string): BootWiringObservation {
-  const appSource = readSource(rootDir, ANDROID_APP)
-  const catalogSource = readSource(rootDir, ANDROID_CATALOG)
-  if (appSource === undefined) {
+    const catalog = await importWorkspaceModule<AndroidCatalogModule>(rootDir, ANDROID_CATALOG)
+    const manifestResult = buildStackTrustManifest({
+      publicKeys: { [CONTRACT_KEY_ID]: CONTRACT_SIGNING_KEYS.publicKeyHex },
+      allowedEnvironments: ['JPD920'],
+    })
+    if (!manifestResult.ok) {
+      throw new Error(`Contract trust manifest failed validation: ${manifestResult.error}`)
+    }
+    const parsedConfig = mdmConfig.parseAndroidManagedConfig({
+      trustManifest: stringifyStackTrustManifest(manifestResult.manifest),
+    })
+    const probeClient: OrchestrationClient = {
+      supportsDispatchBarrier: true,
+      invoke: async (orchestration) => {
+        if (orchestration === DEFAULT_STACK_CATALOG_CONFIG.userRolesOrchestration) {
+          return probeCatalogBrowseReply(DEFAULT_STACK_CATALOG_CONFIG.userRolesForm, [
+            { F95921_FRROLE: '*ALL' },
+          ])
+        }
+        if (orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackListOrchestration) {
+          return probeCatalogBrowseReply(DEFAULT_STACK_CATALOG_CONFIG.stackListForm, [])
+        }
+        return {}
+      },
+    }
+    const load = await catalog.loadAndroidJdeCatalogWithTrust(
+      {
+        user: { userId: 'CONTRACTS_CHECK', environment: 'JPD920', role: '*ALL' },
+        client: probeClient,
+      },
+      {
+        ...(parsedConfig.trustManifest !== undefined
+          ? { manifest: parsedConfig.trustManifest }
+          : {}),
+        ...(parsedConfig.trustManifestError !== undefined
+          ? { manifestError: parsedConfig.trustManifestError }
+          : {}),
+      },
+    )
+    if (load.status === 'refused') {
+      return {
+        hostTarget: 'android',
+        sourcePath: ANDROID_CATALOG,
+        line: 0,
+        hasPinnedTrustWiring: false,
+        detail: `Android managed config trust path refused a valid JPD920 manifest: ${load.error}`,
+      }
+    }
+    const warning = load.result.warning
+    const hasPinnedTrustWiring =
+      warning === undefined && parsedConfig.trustManifestError === undefined
     return {
       hostTarget: 'android',
-      sourcePath: ANDROID_APP,
+      sourcePath: ANDROID_CATALOG,
       line: 0,
-      hasPinnedTrustWiring: false,
-      detail: `source file is missing; ${ANDROID_TRUST_BACKLOG}`,
+      hasPinnedTrustWiring,
+      detail: hasPinnedTrustWiring
+        ? 'parsed the embedded managed-config manifest and loaded the Android catalog with pinned Ed25519 verifyOptions'
+        : `Android managed config trust path did not load cleanly: ${warning ?? parsedConfig.trustManifestError ?? 'unknown error'}`,
     }
-  }
-  if (catalogSource === undefined) {
+  } catch (caught: unknown) {
     return {
       hostTarget: 'android',
       sourcePath: ANDROID_CATALOG,
       line: 0,
       hasPinnedTrustWiring: false,
-      detail: `Android catalog module is missing; ${ANDROID_TRUST_BACKLOG}`,
+      detail: `could not exercise the real Android trust boot path: ${errorMessage(caught)}`,
     }
-  }
-  const call = findCallArguments(appSource, 'loadAndroidJdeCatalog')
-  const line = call === undefined ? 0 : lineAtOffset(appSource, call.callIndex)
-  const passesVerifyOptions = call !== undefined && /\bverifyOptions\b/.test(call.args)
-  const readsTrustManifest =
-    /readStackTrustManifestGlobal\s*\(/.test(appSource) &&
-    /trustManifestToVerifyOptions\s*\(/.test(appSource)
-  const catalogThreads = androidCatalogThreadsVerifyOptions(catalogSource)
-  const hasPinnedTrustWiring =
-    catalogThreads && call !== undefined && passesVerifyOptions && readsTrustManifest
-  return {
-    hostTarget: 'android',
-    sourcePath: ANDROID_APP,
-    line,
-    hasPinnedTrustWiring,
-    detail: androidTrustWiringDetail({
-      callFound: call !== undefined,
-      passesVerifyOptions,
-      readsTrustManifest,
-      catalogThreads,
-    }),
   }
 }
 
-export function observeBootWiring(rootDir = process.cwd()): readonly BootWiringObservation[] {
+export async function observeBootWiring(
+  rootDir = process.cwd(),
+): Promise<readonly BootWiringObservation[]> {
   return [
     observeClassicPageWiring(rootDir),
     observeIgnitionWiring(rootDir),
-    observeAndroidCatalogWiring(rootDir),
+    await observeAndroidBootWiring(rootDir),
   ]
 }
 
@@ -465,6 +533,7 @@ function pinnedVerifyOptionsForCell(
 interface CapturedProducer {
   readonly serialized?: string | undefined
   readonly emission?: ClassifiedEmission | undefined
+  readonly catalogClient?: OrchestrationClient | undefined
 }
 
 function signingForProducer(
@@ -479,38 +548,27 @@ function signingForProducer(
   return { privateKeyHex: CONTRACT_SIGNING_KEYS.privateKeyHex, keyId: CONTRACT_KEY_ID }
 }
 
-function producerPublishOptions(input: {
-  readonly producer: ProducerId
+function captureStudioPromotion(options: {
   readonly profile: EnvironmentProfile
   readonly signing: StackSigningConfig | undefined
-  readonly publishSigning: StackSigningConfig | undefined
   readonly reviewedLiveText: string | null
   readonly env: ReturnType<typeof createMemoryStackRuntimeEnv>
 }): PublishStackOptions {
-  const base = {
+  return {
     category: 'Operations',
     role: '*ALL',
     version: CONTRACT_VERSION,
-    environment: input.profile.jdeEnvironment,
-    status: 'published' as const,
-    reviewedLiveText: input.reviewedLiveText,
-    env: input.env,
-  }
-  if (input.producer === 'studio-promotion') {
-    return {
-      ...base,
-      notes: 'contracts-check',
-      ...(input.signing === undefined ? {} : { signing: input.signing }),
-    }
-  }
-  return {
-    ...base,
-    notes: `[${input.profile.jdeEnvironment}:PUBLISHED] contracts-check`,
-    ...(input.publishSigning === undefined ? {} : { signing: input.publishSigning }),
+    environment: options.profile.jdeEnvironment,
+    status: 'published',
+    notes: 'contracts-check',
+    reviewedLiveText: options.reviewedLiveText,
+    env: options.env,
+    ...(options.signing === undefined ? {} : { signing: options.signing }),
   }
 }
 
 async function capturePublish(options: {
+  readonly rootDir: string
   readonly cell: ContractCell
   readonly producer: ProducerId
   readonly studioPublish: StudioPublishSigningObservation
@@ -518,9 +576,6 @@ async function capturePublish(options: {
 }): Promise<CapturedProducer> {
   const profile = environmentProfileFor(options.cell)
   const signing = signingForProducer(options.cell, profile)
-  const publishSigning: StackSigningConfig | undefined = options.studioPublish.signsEnvelope
-    ? { privateKeyHex: CONTRACT_SIGNING_KEYS.privateKeyHex, keyId: CONTRACT_KEY_ID }
-    : undefined
   if (options.producer === 'studio-promotion') {
     const plan = await buildPromotionPlan({
       spec: CONTRACT_SPEC,
@@ -554,19 +609,40 @@ async function capturePublish(options: {
   }
   publishSequence += 1
   const env = createMemoryStackRuntimeEnv(`contracts-check-${publishSequence}`)
-  const publishOptions = producerPublishOptions({
-    producer: options.producer,
-    profile,
-    signing,
-    publishSigning,
+  if (options.producer === 'studio-promotion') {
+    const publishOptions = captureStudioPromotion({
+      profile,
+      signing,
+      reviewedLiveText,
+      env,
+    })
+    const result = await publishJdeStackSpec(client, CONTRACT_SPEC, publishOptions)
+    if (result.status !== 'success' || capturedSpec === undefined) {
+      throw new Error(
+        `Producer ${options.producer} failed for ${describeCell(options.cell)}: ${result.message}`,
+      )
+    }
+    return {
+      serialized: capturedSpec,
+      emission: classifyStackEmission(capturedSpec),
+      catalogClient,
+    }
+  }
+  const quickPublish = await importWorkspaceModule<StudioQuickPublishModule>(
+    options.rootDir,
+    STUDIO_QUICK_PUBLISH,
+  )
+  const form = studioQuickPublishForm({
+    client,
+    targetEnv: studioTargetEnv(profile),
     reviewedLiveText,
     env,
   })
-  const result = await publishJdeStackSpec(client, CONTRACT_SPEC, publishOptions)
+  const publishOptions = quickPublish.buildStudioQuickPublishOptions(form)
+  const result = await quickPublish.publishStudioQuickStack(form)
   if (result.status !== 'success' || capturedSpec === undefined) {
     const unsignedProductionRefusal =
-      options.producer === 'studio-publish' &&
-      publishSigning === undefined &&
+      publishOptions.signing === undefined &&
       profile.requireSignature &&
       result.status === 'failure'
     if (!unsignedProductionRefusal) {
@@ -576,7 +652,11 @@ async function capturePublish(options: {
     }
     return {}
   }
-  return { serialized: capturedSpec, emission: classifyStackEmission(capturedSpec) }
+  return {
+    serialized: capturedSpec,
+    emission: classifyStackEmission(capturedSpec),
+    catalogClient,
+  }
 }
 
 function trustWiringNote(cell: ContractCell, wiring: BootWiringObservation | undefined): string {
@@ -590,15 +670,105 @@ function trustWiringNote(cell: ContractCell, wiring: BootWiringObservation | und
   return ` [${wiring.sourcePath}:${wiring.line} ${wiring.detail}]`
 }
 
-async function observeConsumerAcceptance(options: {
+function androidManagedConfigForCell(cell: ContractCell): Record<string, unknown> {
+  if (cell.trustConfig !== 'pinned-ed25519') {
+    return {}
+  }
+  return { trustManifest: stringifyStackTrustManifest(trustManifestForCell(cell)) }
+}
+
+export interface AndroidConsumerAcceptanceProbe {
+  readonly rootDir: string
   readonly cell: ContractCell
   readonly serialized: string
-  readonly wiringByHost: ReadonlyMap<HostTarget, BootWiringObservation>
-}): Promise<Pick<CellEmissionObservation, 'accepted' | 'consumerSigned' | 'consumerError'>> {
-  const wiring = options.wiringByHost.get(options.cell.hostTarget)
+  readonly catalogClient: OrchestrationClient
+  /** Optional raw managed/app config override for negative fixtures. */
+  readonly managedConfig?: unknown
+}
+
+/**
+ * Exercises the real Android boot/config path: parses managed/app config with mdm-config.ts,
+ * resolves trust with trust-config.ts through loadAndroidJdeCatalogWithTrust, and loads the
+ * World catalog with the exact verifyOptions App.tsx passes to loadAndroidJdeCatalog.
+ */
+export async function observeAndroidCatalogConsumer(
+  options: AndroidConsumerAcceptanceProbe,
+): Promise<Pick<CellEmissionObservation, 'accepted' | 'consumerSigned' | 'consumerError'>> {
+  try {
+    const mdmConfig = await importWorkspaceModule<AndroidMdmConfigModule>(
+      options.rootDir,
+      ANDROID_MDM_CONFIG,
+    )
+    const catalog = await importWorkspaceModule<AndroidCatalogModule>(
+      options.rootDir,
+      ANDROID_CATALOG,
+    )
+    const parsedConfig = mdmConfig.parseAndroidManagedConfig(
+      options.managedConfig ?? androidManagedConfigForCell(options.cell),
+    )
+    const enterpriseOne: EnterpriseOne = {
+      user: {
+        userId: 'CONTRACTS_CHECK',
+        environment: options.cell.environment.jdeEnvironment,
+        role: '*ALL',
+      },
+      client: options.catalogClient,
+    }
+    const load = await catalog.loadAndroidJdeCatalogWithTrust(enterpriseOne, {
+      ...(parsedConfig.trustManifest !== undefined ? { manifest: parsedConfig.trustManifest } : {}),
+      ...(parsedConfig.trustManifestError !== undefined
+        ? { manifestError: parsedConfig.trustManifestError }
+        : {}),
+    })
+    if (load.status === 'refused') {
+      return { accepted: false, consumerSigned: false, consumerError: load.error }
+    }
+    if (!load.result.stacks.some((spec) => spec.meta.id === CONTRACT_SPEC.meta.id)) {
+      return {
+        accepted: false,
+        consumerSigned: false,
+        consumerError:
+          load.result.warning ??
+          `Android catalog did not load Stack "${CONTRACT_SPEC.meta.id}" for ${describeCell(options.cell)}.`,
+      }
+    }
+    let raw: unknown
+    try {
+      raw = JSON.parse(options.serialized) as unknown
+    } catch (caught: unknown) {
+      return { accepted: false, consumerSigned: false, consumerError: errorMessage(caught) }
+    }
+    const effective = resolveHostTrustPolicy(
+      options.cell.environment.jdeEnvironment,
+      load.verifyOptions,
+    )
+    const verification = await verifySignedStackEnvelope(raw, effective)
+    if (!verification.ok) {
+      return {
+        accepted: false,
+        consumerSigned: false,
+        consumerError: `Android catalog loaded the Stack but verification failed: ${verification.error}`,
+      }
+    }
+    return { accepted: true, consumerSigned: verification.signed }
+  } catch (caught: unknown) {
+    return { accepted: false, consumerSigned: false, consumerError: errorMessage(caught) }
+  }
+}
+
+type ConsumerAcceptanceObservation = Pick<
+  CellEmissionObservation,
+  'accepted' | 'consumerSigned' | 'consumerError'
+>
+
+async function observeEnvelopeConsumerAcceptance(options: {
+  readonly cell: ContractCell
+  readonly serialized: string
+  readonly wiring: BootWiringObservation | undefined
+  readonly wiringNote: string
+}): Promise<ConsumerAcceptanceObservation> {
   const providesPinnedKeys =
-    options.cell.trustConfig === 'pinned-ed25519' && wiring?.hasPinnedTrustWiring === true
-  const wiringNote = trustWiringNote(options.cell, wiring)
+    options.cell.trustConfig === 'pinned-ed25519' && options.wiring?.hasPinnedTrustWiring === true
   let verifyOptions: ReturnType<typeof trustManifestToVerifyOptions> | undefined
   if (providesPinnedKeys) {
     try {
@@ -607,7 +777,7 @@ async function observeConsumerAcceptance(options: {
       return {
         accepted: false,
         consumerSigned: false,
-        consumerError: caught instanceof Error ? caught.message : String(caught),
+        consumerError: errorMessage(caught),
       }
     }
   }
@@ -619,7 +789,7 @@ async function observeConsumerAcceptance(options: {
     return {
       accepted: false,
       consumerSigned: false,
-      consumerError: caught instanceof Error ? caught.message : String(caught),
+      consumerError: errorMessage(caught),
     }
   }
   const result = await verifySignedStackEnvelope(raw, effective)
@@ -627,17 +797,52 @@ async function observeConsumerAcceptance(options: {
     return {
       accepted: false,
       consumerSigned: false,
-      consumerError: `${result.error}${wiringNote}`,
+      consumerError: `${result.error}${options.wiringNote}`,
     }
   }
   if (options.cell.trustConfig === 'pinned-ed25519' && !result.signed) {
     return {
       accepted: false,
       consumerSigned: false,
-      consumerError: `consumer accepted an unverified payload without pinned public keys (fail-open)${wiringNote}`,
+      consumerError: `consumer accepted an unverified payload without pinned public keys (fail-open)${options.wiringNote}`,
     }
   }
   return { accepted: true, consumerSigned: result.signed }
+}
+
+async function observeConsumerAcceptance(options: {
+  readonly rootDir: string
+  readonly cell: ContractCell
+  readonly serialized: string
+  readonly wiringByHost: ReadonlyMap<HostTarget, BootWiringObservation>
+  readonly catalogClient: OrchestrationClient | undefined
+}): Promise<ConsumerAcceptanceObservation> {
+  const wiring = options.wiringByHost.get(options.cell.hostTarget)
+  const wiringNote = trustWiringNote(options.cell, wiring)
+  if (options.cell.hostTarget !== 'android') {
+    return observeEnvelopeConsumerAcceptance({
+      cell: options.cell,
+      serialized: options.serialized,
+      wiring,
+      wiringNote,
+    })
+  }
+  if (options.catalogClient === undefined) {
+    return {
+      accepted: false,
+      consumerSigned: false,
+      consumerError: `Android catalog client was not published for ${describeCell(options.cell)}.${wiringNote}`,
+    }
+  }
+  const android = await observeAndroidCatalogConsumer({
+    rootDir: options.rootDir,
+    cell: options.cell,
+    serialized: options.serialized,
+    catalogClient: options.catalogClient,
+  })
+  return android.accepted || android.consumerError === undefined
+    ? android
+    : { ...android, consumerError: `${android.consumerError}${wiringNote}` }
 }
 
 interface RefusalWitness {
@@ -704,8 +909,8 @@ export async function buildLiveContractModel(
   options: LiveContractCheckOptions,
 ): Promise<ContractObservation> {
   const cells = enumerateContractCells()
-  const bootWiring = observeBootWiring(rootDir)
-  const studioPublish = observeStudioPublishSigning(rootDir)
+  const bootWiring = await observeBootWiring(rootDir)
+  const studioPublish = await observeStudioPublishSigning(rootDir)
   const wiringByHost = new Map(bootWiring.map((entry) => [entry.hostTarget, entry]))
   const producerCache = new Map<string, CapturedProducer>()
   const observations: CellObservation[] = []
@@ -717,6 +922,7 @@ export async function buildLiveContractModel(
       let captured = producerCache.get(cacheKey)
       if (captured === undefined) {
         captured = await capturePublish({
+          rootDir,
           cell,
           producer,
           studioPublish,
@@ -729,9 +935,11 @@ export async function buildLiveContractModel(
         continue
       }
       const consumer = await observeConsumerAcceptance({
+        rootDir,
         cell,
         serialized: captured.serialized,
         wiringByHost,
+        catalogClient: captured.catalogClient,
       })
       emissions.push({
         producer,

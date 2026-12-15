@@ -1,7 +1,13 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
+import type { OrchestrationClient } from '@tamesystems/rondo-host'
+import {
+  generateEd25519SigningKeyPair,
+  HELD_ORDERS_STACK,
+  signStackSpecEd25519,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks/core'
 import { createWorldCatalogClient } from '@tamesystems/e2e-world/testing'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
@@ -20,7 +26,12 @@ import {
   type RefusalProbeObservation,
 } from './evaluator.ts'
 import { classifyStackEmission, makeUnverifiedV2Envelope } from './formats.ts'
-import { buildLiveContractModel, observeBootWiring, observeStudioPublishSigning } from './live.ts'
+import {
+  buildLiveContractModel,
+  observeAndroidCatalogConsumer,
+  observeBootWiring,
+  observeStudioPublishSigning,
+} from './live.ts'
 
 const HOSTS: readonly HostTarget[] = ['classic-page', 'ignition-web', 'android']
 
@@ -96,16 +107,18 @@ function findCell(
 }
 
 const PROJECT_ROOT = process.cwd()
-const PUBLISH_MODAL_SOURCE = 'apps/studio/app/stacks/PublishPlayerModal.tsx'
-const ANDROID_APP_SOURCE = 'apps/player-android/src/App.tsx'
+const STUDIO_QUICK_PUBLISH_SOURCE = 'apps/studio/app/stacks/quick-publish.ts'
+const ANDROID_CATALOG_SOURCE = 'apps/player-android/src/catalog.ts'
 const LIVE_SOURCE_FILES = [
-  PUBLISH_MODAL_SOURCE,
+  STUDIO_QUICK_PUBLISH_SOURCE,
   'apps/player/app/main.tsx',
   'apps/player/app/player/trust.ts',
   'packages/rondo-ignition-web/src/IgnitionStackHost.tsx',
   'packages/rondo-ignition-web/src/runtime-env.ts',
-  ANDROID_APP_SOURCE,
-  'apps/player-android/src/catalog.ts',
+  'apps/player-android/src/App.tsx',
+  ANDROID_CATALOG_SOURCE,
+  'apps/player-android/src/config/mdm-config.ts',
+  'apps/player-android/src/config/trust-config.ts',
 ] as const
 
 const fixtureRoots: string[] = []
@@ -121,9 +134,11 @@ afterEach(() => {
 
 function makeLiveFixtureRoot(options?: {
   readonly omitQuickPublishSigning?: boolean
-  readonly wireAndroidTrust?: boolean
+  readonly omitAndroidTrustManifest?: boolean
 }): string {
-  const root = mkdtempSync(join(tmpdir(), 'rondo-contracts-fixture-'))
+  const cacheDir = join(PROJECT_ROOT, '.verifiability-cache')
+  mkdirSync(cacheDir, { recursive: true })
+  const root = mkdtempSync(join(cacheDir, 'contracts-fixture-'))
   fixtureRoots.push(root)
   for (const relativePath of LIVE_SOURCE_FILES) {
     const target = join(root, relativePath)
@@ -131,30 +146,25 @@ function makeLiveFixtureRoot(options?: {
     copyFileSync(resolve(PROJECT_ROOT, relativePath), target)
   }
   if (options?.omitQuickPublishSigning === true) {
-    const modalPath = join(root, PUBLISH_MODAL_SOURCE)
-    const original = readFileSync(modalPath, 'utf8')
-    const unsigned = original.replace('    signing: resolvePublishSigning(st),\n', '')
+    const quickPublishPath = join(root, STUDIO_QUICK_PUBLISH_SOURCE)
+    const original = readFileSync(quickPublishPath, 'utf8')
+    const unsigned = original.replace('    signing: resolvePublishSigning(input),\n', '')
     if (unsigned === original) {
-      throw new Error('Fixture PublishPlayerModal did not contain the signing option.')
+      throw new Error('Fixture Quick Publish helper did not contain the signing option.')
     }
-    writeFileSync(modalPath, unsigned)
+    writeFileSync(quickPublishPath, unsigned)
   }
-  if (options?.wireAndroidTrust === true) {
-    const appPath = join(root, ANDROID_APP_SOURCE)
-    const original = readFileSync(appPath, 'utf8')
-    const wired = original
-      .replace(
-        'function useCatalogState(',
-        'const androidVerifyOptions = trustManifestToVerifyOptions(readStackTrustManifestGlobal({}))\n\nfunction useCatalogState(',
-      )
-      .replace(
-        '        deviceId,\n      })',
-        '        deviceId,\n        verifyOptions: androidVerifyOptions,\n      })',
-      )
-    if (wired === original || !wired.includes('verifyOptions: androidVerifyOptions')) {
-      throw new Error('Fixture Android App did not contain the catalog refresh call.')
+  if (options?.omitAndroidTrustManifest === true) {
+    const catalogPath = join(root, ANDROID_CATALOG_SOURCE)
+    const original = readFileSync(catalogPath, 'utf8')
+    const unwired = original.replace(
+      '...(options?.manifest !== undefined ? { manifest: options.manifest } : {}),',
+      '...(options?.manifest !== undefined ? { manifest: undefined } : {}),',
+    )
+    if (unwired === original) {
+      throw new Error('Fixture Android catalog helper did not contain the manifest option.')
     }
-    writeFileSync(appPath, wired)
+    writeFileSync(catalogPath, unwired)
   }
   return root
 }
@@ -345,33 +355,61 @@ function buildModel(rootDir: string) {
   })
 }
 
-describe('contract matrix source derivation', () => {
-  it('derives studio-publish from PublishPlayerModal.tsx, is green while the real call site signs, and red without signing', async () => {
-    const realSigning = observeStudioPublishSigning(PROJECT_ROOT)
-    expect(realSigning.sourcePath).toBe(PUBLISH_MODAL_SOURCE)
+function pdAndroidPinnedCell(): ContractCell {
+  const cell = enumerateContractCells().find(
+    (candidate) =>
+      candidate.environment.stage === 'PD' &&
+      candidate.hostTarget === 'android' &&
+      candidate.trustConfig === 'pinned-ed25519' &&
+      candidate.jdeProfile === 'default' &&
+      candidate.locale === 'en-US',
+  )
+  if (cell === undefined) {
+    throw new Error('Expected PD Android pinned trust cell is missing.')
+  }
+  return cell
+}
+
+describe('contract matrix behavioural derivation', () => {
+  it('exercises the real Studio Quick Publish helper and Android catalog boot and passes the real matrix', async () => {
+    const realSigning = await observeStudioPublishSigning(PROJECT_ROOT)
+    expect(realSigning.sourcePath).toBe(STUDIO_QUICK_PUBLISH_SOURCE)
     expect(realSigning.signsEnvelope).toBe(true)
-    expect(realSigning.line).toBeGreaterThan(0)
-    expect(realSigning.detail).toContain('passes signing')
+    expect(realSigning.detail).toContain('passes')
 
-    const realResult = evaluateContractMatrix(await buildModel(PROJECT_ROOT))
-    expect(realResult.ok).toBe(false)
-    expect(
-      realResult.problems.filter(
-        (problem) =>
-          problem.producer === 'studio-publish' && problem.cell?.hostTarget !== 'android',
-      ),
-    ).toEqual([])
-    for (const problem of realResult.problems) {
-      expect(problem.cell?.hostTarget).toBe('android')
-      expect(problem.cell?.trustConfig).toBe('pinned-ed25519')
-      expect(problem.message).toContain('backlog item 4 (Android remainder)')
-      expect(problem.message).toContain(ANDROID_APP_SOURCE)
+    const androidWiring = (await observeBootWiring(PROJECT_ROOT)).find(
+      (wiring) => wiring.hostTarget === 'android',
+    )
+    expect(androidWiring?.sourcePath).toBe(ANDROID_CATALOG_SOURCE)
+    expect(androidWiring?.hasPinnedTrustWiring).toBe(true)
+    expect(androidWiring?.detail).toContain('pinned Ed25519 verifyOptions')
+
+    const model = await buildModel(PROJECT_ROOT)
+    const result = evaluateContractMatrix(model)
+    expect(result.problems).toEqual([])
+    expect(result.ok).toBe(true)
+    const androidPinnedCells = model.cells.filter(
+      (entry) => entry.cell.hostTarget === 'android' && entry.cell.trustConfig === 'pinned-ed25519',
+    )
+    expect(androidPinnedCells.length).toBeGreaterThan(0)
+    for (const cellObservation of androidPinnedCells) {
+      expect(cellObservation.blockedProducers).toEqual([])
+      expect(cellObservation.emissions).toHaveLength(PRODUCER_IDS.length)
+      for (const emission of cellObservation.emissions) {
+        expect(emission.accepted).toBe(true)
+        expect(emission.consumerSigned).toBe(true)
+        expect(emission.format).toBe('ed25519-v2')
+      }
     }
+  })
 
+  it('turns studio-publish pairs red when the real Quick Publish helper omits signing', async () => {
     const fixtureRoot = makeLiveFixtureRoot({ omitQuickPublishSigning: true })
-    const fixtureSigning = observeStudioPublishSigning(fixtureRoot)
+    const fixtureSigning = await observeStudioPublishSigning(fixtureRoot)
+    expect(fixtureSigning.sourcePath).toBe(STUDIO_QUICK_PUBLISH_SOURCE)
     expect(fixtureSigning.signsEnvelope).toBe(false)
-    expect(fixtureSigning.detail).toContain('backlog item 13')
+    expect(fixtureSigning.detail).toContain('omits signing')
+
     const fixtureResult = evaluateContractMatrix(await buildModel(fixtureRoot))
     expect(fixtureResult.ok).toBe(false)
     const fixturePublishProblems = fixtureResult.problems.filter(
@@ -384,57 +422,63 @@ describe('contract matrix source derivation', () => {
     for (const problem of fixturePublishProblems) {
       expect(problem.code).toBe('producer-consumer-mismatch')
       expect(problem.cell?.trustConfig).toBe('pinned-ed25519')
-      expect(problem.message).toContain('backlog item 13')
-      expect(problem.message).toContain(PUBLISH_MODAL_SOURCE)
+      expect(problem.message).toContain('omits signing')
     }
   })
 
-  it('derives Android trust boot from App.tsx -> catalog.ts and reports backlog item 4 at the real call site', async () => {
-    const androidWiring = observeBootWiring(PROJECT_ROOT).find(
+  it('refuses a PD Android configuration without a trust manifest before any catalog call', async () => {
+    const keys = generateEd25519SigningKeyPair()
+    const spec: StackSpec = {
+      ...HELD_ORDERS_STACK,
+      meta: { ...HELD_ORDERS_STACK.meta, targets: ['e1', 'android', 'ignition'] },
+    }
+    const serialized = JSON.stringify(
+      signStackSpecEd25519(spec, {
+        privateKeyHex: keys.privateKeyHex,
+        keyId: 'pd-key-2026',
+        version: '1.0.0',
+        environment: 'JPD920',
+      }),
+    )
+    const world = createWorldCatalogClient()
+    const calls: string[] = []
+    const tracked: OrchestrationClient = {
+      supportsDispatchBarrier: true,
+      invoke: async (orchestration, payload, options) => {
+        calls.push(orchestration)
+        return world.invoke(orchestration, payload, options)
+      },
+    }
+    const outcome = await observeAndroidCatalogConsumer({
+      rootDir: PROJECT_ROOT,
+      cell: pdAndroidPinnedCell(),
+      serialized,
+      catalogClient: tracked,
+      managedConfig: {},
+    })
+    expect(outcome.accepted).toBe(false)
+    expect(outcome.consumerSigned).toBe(false)
+    expect(outcome.consumerError).toContain('trust manifest is missing')
+    expect(outcome.consumerError).toContain('JPD920')
+    expect(calls).toEqual([])
+  })
+
+  it('turns Android trust pairs red when the real Android boot path ignores the embedded manifest', async () => {
+    const fixtureRoot = makeLiveFixtureRoot({ omitAndroidTrustManifest: true })
+    const androidWiring = (await observeBootWiring(fixtureRoot)).find(
       (wiring) => wiring.hostTarget === 'android',
     )
-    expect(androidWiring?.sourcePath).toBe(ANDROID_APP_SOURCE)
     expect(androidWiring?.hasPinnedTrustWiring).toBe(false)
-    expect(androidWiring?.line).toBeGreaterThan(0)
-    expect(androidWiring?.detail).toContain('backlog item 4 (Android remainder)')
 
-    const appSource = readFileSync(resolve(PROJECT_ROOT, ANDROID_APP_SOURCE), 'utf8')
-    const expectedLine = appSource
-      .slice(0, appSource.indexOf('loadAndroidJdeCatalog('))
-      .split('\n').length
-    expect(androidWiring?.line).toBe(expectedLine)
-
-    const realResult = evaluateContractMatrix(await buildModel(PROJECT_ROOT))
-    const androidPinnedProblems = realResult.problems.filter(
+    const fixtureResult = evaluateContractMatrix(await buildModel(fixtureRoot))
+    expect(fixtureResult.ok).toBe(false)
+    const androidPinnedProblems = fixtureResult.problems.filter(
       (problem) =>
         problem.cell?.hostTarget === 'android' && problem.cell?.trustConfig === 'pinned-ed25519',
     )
+    expect(androidPinnedProblems.length).toBeGreaterThan(0)
     expect(
       androidPinnedProblems.some((problem) => problem.code === 'missing-boot-trust-wiring'),
     ).toBe(true)
-    for (const problem of androidPinnedProblems) {
-      expect(problem.message).toContain('backlog item 4 (Android remainder)')
-      expect(problem.message).toContain(`${ANDROID_APP_SOURCE}:${expectedLine}`)
-    }
-
-    const fixtureRoot = makeLiveFixtureRoot({ wireAndroidTrust: true })
-    const fixtureWiring = observeBootWiring(fixtureRoot).find(
-      (wiring) => wiring.hostTarget === 'android',
-    )
-    expect(fixtureWiring?.hasPinnedTrustWiring).toBe(true)
-    const fixtureResult = evaluateContractMatrix(await buildModel(fixtureRoot))
-    expect(
-      fixtureResult.problems.filter(
-        (problem) =>
-          problem.code === 'missing-boot-trust-wiring' && problem.cell?.hostTarget === 'android',
-      ),
-    ).toEqual([])
-  })
-
-  it('turns the whole matrix green when both fixture sources are fixed', async () => {
-    const fixtureRoot = makeLiveFixtureRoot({ wireAndroidTrust: true })
-    const result = evaluateContractMatrix(await buildModel(fixtureRoot))
-    expect(result.problems).toEqual([])
-    expect(result.ok).toBe(true)
   })
 })

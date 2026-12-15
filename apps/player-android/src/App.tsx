@@ -60,15 +60,14 @@ import {
 import {
   createDemoAndroidEnterpriseOne,
   createDemoAndroidStacks,
-  loadAndroidJdeCatalog,
+  loadAndroidJdeCatalogWithTrust,
 } from './catalog.ts'
 import {
   parseAndroidManagedConfig,
-  readAndroidManagedConfig,
   type AndroidManagedConfig,
   type AndroidOidcConfig,
 } from './config/mdm-config.ts'
-import { resolveAndroidTrustConfiguration } from './config/trust-config.ts'
+import { readAndroidManagedConfig } from './config/managed-config-runtime.ts'
 import { createAndroidOperatorFeedback } from './feedback/operator-feedback.ts'
 import {
   FleetDiagnosticsModal,
@@ -1013,26 +1012,21 @@ function useCatalogState(
   const refreshCatalog = async (e1: EnterpriseOne) => {
     setCatalogLoading(true)
     try {
-      const resolvedTrust = resolveAndroidTrustConfiguration({
-        ...(trust.manifest !== undefined ? { manifest: trust.manifest } : {}),
-        ...(trust.manifestError !== undefined ? { manifestError: trust.manifestError } : {}),
-        environment: e1.user.environment,
+      const catalogLoad = await loadAndroidJdeCatalogWithTrust(e1, {
+        config: catalogConfig,
+        deviceId,
+        manifest: trust.manifest,
+        manifestError: trust.manifestError,
       })
-      if (resolvedTrust.error !== undefined) {
+      if (catalogLoad.status === 'refused') {
         setStacks([])
         setSkippedCount(0)
         setCatalogWarning(undefined)
-        setCatalogTrustError(resolvedTrust.error)
+        setCatalogTrustError(catalogLoad.error)
         return
       }
       setCatalogTrustError(undefined)
-      const result = await loadAndroidJdeCatalog(e1, {
-        config: catalogConfig,
-        deviceId,
-        ...(resolvedTrust.verifyOptions !== undefined
-          ? { verifyOptions: resolvedTrust.verifyOptions }
-          : {}),
-      })
+      const result = catalogLoad.result
       setStacks(result.stacks)
       setSkippedCount(result.skippedCount)
       setCatalogWarning(result.warning)

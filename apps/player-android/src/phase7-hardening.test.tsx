@@ -23,7 +23,8 @@ import {
   signInWithOidcPkce,
   type SecureKeyValueStore,
 } from './auth/secure-session.ts'
-import { parseAndroidManagedConfig, readAndroidManagedConfig } from './config/mdm-config.ts'
+import { readAndroidManagedConfig } from './config/managed-config-runtime.ts'
+import { parseAndroidManagedConfig } from './config/mdm-config.ts'
 import { createScannerDriver } from './hardware/scanner-driver.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true

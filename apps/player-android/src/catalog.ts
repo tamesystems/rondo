@@ -13,7 +13,11 @@ import {
   type VerifyStackEnvelopeOptions,
 } from '@tamesystems/rondo-stacks/core'
 
-import { missingAndroidTrustManifestMessage } from './config/trust-config.ts'
+import type { AndroidManagedConfig } from './config/mdm-config.ts'
+import {
+  missingAndroidTrustManifestMessage,
+  resolveAndroidTrustConfiguration,
+} from './config/trust-config.ts'
 
 export interface AndroidCatalogResult {
   readonly stacks: readonly StackSpec[]
@@ -307,6 +311,51 @@ export async function loadAndroidJdeCatalog(
     skippedCount,
     source: 'jde',
     ...(warning !== undefined ? { warning } : {}),
+  }
+}
+
+export type AndroidCatalogTrustLoad =
+  | { readonly status: 'refused'; readonly error: string }
+  | {
+      readonly status: 'loaded'
+      readonly result: AndroidCatalogResult
+      readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
+    }
+
+/**
+ * Builds the Android trust policy from the managed/app configuration and loads the JDE catalog
+ * with those exact verification options; production refusal happens before any catalog request.
+ */
+export async function loadAndroidJdeCatalogWithTrust(
+  enterpriseOne: EnterpriseOne,
+  options?: {
+    readonly config?: StackCatalogConfig | undefined
+    readonly deviceId?: string | undefined
+    readonly manifest?: AndroidManagedConfig['trustManifest'] | undefined
+    readonly manifestError?: string | undefined
+  },
+): Promise<AndroidCatalogTrustLoad> {
+  const resolvedTrust = resolveAndroidTrustConfiguration({
+    ...(options?.manifest !== undefined ? { manifest: options.manifest } : {}),
+    ...(options?.manifestError !== undefined ? { manifestError: options.manifestError } : {}),
+    environment: enterpriseOne.user.environment,
+  })
+  if (resolvedTrust.error !== undefined) {
+    return { status: 'refused', error: resolvedTrust.error }
+  }
+  const result = await loadAndroidJdeCatalog(enterpriseOne, {
+    config: options?.config,
+    deviceId: options?.deviceId,
+    ...(resolvedTrust.verifyOptions !== undefined
+      ? { verifyOptions: resolvedTrust.verifyOptions }
+      : {}),
+  })
+  return {
+    status: 'loaded',
+    result,
+    ...(resolvedTrust.verifyOptions !== undefined
+      ? { verifyOptions: resolvedTrust.verifyOptions }
+      : {}),
   }
 }
 

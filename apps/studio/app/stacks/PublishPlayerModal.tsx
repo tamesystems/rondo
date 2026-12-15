@@ -10,13 +10,11 @@ import {
   hasLintErrors,
   lintStackSpec,
   loadJdeStackRevision,
-  publishJdeStackSpec,
   resolveHostTrustPolicy,
   stackSignatureRequired,
   type DiffRiskLevel,
   type SessionExecutionEnvelope,
   type StackDiffSummary,
-  type StackSigningConfig,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
 import {
@@ -37,6 +35,7 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import { buildVersion } from './app-config.ts'
+import { publishStudioQuickStack } from './quick-publish.ts'
 import { saveSigningPublicKey } from './signing-pins.ts'
 import { resolveStudioCatalogJournal } from './studio-catalog-journal.ts'
 import { listSnapshots, saveSnapshot } from './studio/snapshots.ts'
@@ -139,15 +138,6 @@ function normalizeEnvironment(raw: string | undefined): string {
 function initialTargetEnvironment(enterpriseOne: EnterpriseOne): PromotionEnvironment {
   const env = normalizeEnvironment(enterpriseOne.user.environment)
   return isPromotionEnv(env) ? env : 'JDV920'
-}
-
-function resolvePublishSigning(st: PromotionFormState): StackSigningConfig | undefined {
-  const privateKeyHex = st.signingPrivateKeyHex.trim()
-  const keyId = st.signingKeyId.trim()
-  if (privateKeyHex === '' && keyId === '') {
-    return undefined
-  }
-  return { privateKeyHex, keyId }
 }
 
 function clearSigningPrivateKey(st: PromotionFormState): void {
@@ -386,27 +376,24 @@ function executePromotion(
     return
   }
   const opGen = ++st.opGen
-  const expectedEnvelope =
-    st.reviewedEnvelope ??
-    buildSessionExecutionEnvelope({ spec, enterpriseOne, environment: st.targetEnv })
-  const currentEnvelope = buildSessionExecutionEnvelope({ spec, enterpriseOne })
   st.publishing = true
   st.banner = undefined
   onRender()
   const targetEnv = st.targetEnv
-  const releaseSummary = `[${targetEnv}:${st.publishStatus.toUpperCase()}] ${st.notes.trim() || 'Published from Rondo Studio'}`
-  void publishJdeStackSpec(enterpriseOne.client, spec, {
+  void publishStudioQuickStack({
+    spec,
+    enterpriseOne,
+    targetEnv,
+    publishStatus: st.publishStatus,
     category: st.category,
     role: st.role,
-    version: st.version.trim(),
-    environment: targetEnv,
-    status: st.publishStatus,
-    notes: releaseSummary,
-    orchestrationName: st.orchName,
-    signing: resolvePublishSigning(st),
+    version: st.version,
+    notes: st.notes,
+    orchName: st.orchName,
+    signingKeyId: st.signingKeyId,
+    signingPrivateKeyHex: st.signingPrivateKeyHex,
     reviewedLiveText,
-    expectedEnvelope,
-    currentEnvelope,
+    reviewedEnvelope: st.reviewedEnvelope,
     journalStore: journal.store,
     admit: () => st.opGen === opGen,
   })
