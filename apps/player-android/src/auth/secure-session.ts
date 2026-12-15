@@ -2,6 +2,7 @@ import {
   connectAisRest,
   createAisTokenAuthClient,
   createOidcTokenManager,
+  decodeJwtClaims,
   discoverOidcProvider,
   exchangeOidcAuthorizationCode,
   parseAisEndpoint,
@@ -47,7 +48,52 @@ export interface ConnectSessionOptions {
 }
 
 const SESSION_STORAGE_KEY = 'e1_player_ais_session_v1'
+const PENDING_PKCE_STORAGE_KEY = 'e1_player_oidc_pkce_pending_v1'
 const DEFAULT_DEVICE_NAME = 'E1PlayerAndroid'
+const PKCE_RANDOM_BYTES = 32
+
+export type OidcPkceErrorCode =
+  | 'state-missing'
+  | 'state-mismatch'
+  | 'state-replayed'
+  | 'nonce-missing'
+  | 'nonce-mismatch'
+
+/** Typed refusal for a missing, mismatched or replayed OIDC PKCE state or nonce. */
+export class OidcPkceError extends Error {
+  readonly code: OidcPkceErrorCode
+
+  constructor(code: OidcPkceErrorCode, message: string) {
+    super(message)
+    this.name = 'OidcPkceError'
+    this.code = code
+  }
+}
+
+export function isOidcPkceError(value: unknown): value is OidcPkceError {
+  return value instanceof OidcPkceError
+}
+
+interface PendingPkceRequest {
+  readonly state: string
+  readonly nonce: string
+}
+
+export interface OidcAuthorizationLaunchOptions {
+  readonly authorizeEndpoint: string
+  readonly clientId: string
+  readonly scope?: string | undefined
+  readonly redirectScheme?: string | undefined
+  readonly state: string
+  readonly nonce: string
+}
+
+export interface OidcAuthorizationLaunchResult {
+  readonly code: string
+  readonly codeVerifier: string
+  readonly redirectUri: string
+  readonly state?: string | undefined
+}
 
 async function defaultSecureStore(): Promise<SecureKeyValueStore> {
   return await import('expo-secure-store')
@@ -252,7 +298,116 @@ export interface OidcPkceSignInRequest {
   readonly oidc: AndroidOidcConfig
   readonly environment?: string | undefined
   readonly role?: string | undefined
-  readonly launchAuth?: typeof launchOidcAuthorizationUrl | undefined
+  readonly launchAuth?:
+    | ((options: OidcAuthorizationLaunchOptions) => Promise<OidcAuthorizationLaunchResult>)
+    | undefined
+}
+
+function encodeHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function generatePkceRandomToken(): Promise<string> {
+  const webCrypto = globalThis.crypto
+  if (webCrypto !== undefined && typeof webCrypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(PKCE_RANDOM_BYTES)
+    webCrypto.getRandomValues(bytes)
+    return encodeHex(bytes)
+  }
+  const expoCrypto = await import('expo-crypto')
+  const randomBytes = await expoCrypto.getRandomBytesAsync(PKCE_RANDOM_BYTES)
+  return encodeHex(new Uint8Array(randomBytes))
+}
+
+function constantTimeStringEquals(left: string, right: string): boolean {
+  if (left.length !== right.length) {
+    return false
+  }
+  let difference = 0
+  for (let index = 0; index < left.length; index += 1) {
+    difference |= left.charCodeAt(index) ^ right.charCodeAt(index)
+  }
+  return difference === 0
+}
+
+function parsePendingPkceRequest(raw: string | null): PendingPkceRequest | undefined {
+  if (raw === null || raw.trim() === '') {
+    return undefined
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed === null || typeof parsed !== 'object') {
+      return undefined
+    }
+    const rec = parsed as Record<string, unknown>
+    const state = readOptionalString(rec, 'state')
+    const nonce = readOptionalString(rec, 'nonce')
+    return state !== undefined && nonce !== undefined ? { state, nonce } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function readPendingPkceRequest(
+  store: SecureKeyValueStore,
+): Promise<PendingPkceRequest | undefined> {
+  return parsePendingPkceRequest(await store.getItemAsync(PENDING_PKCE_STORAGE_KEY))
+}
+
+async function clearPendingPkceRequestIfOwned(
+  store: SecureKeyValueStore,
+  expectedState: string,
+): Promise<void> {
+  const pending = await readPendingPkceRequest(store)
+  if (pending === undefined || pending.state === expectedState) {
+    await store.deleteItemAsync(PENDING_PKCE_STORAGE_KEY)
+  }
+}
+
+function assertPkceResponseState(
+  returnedState: string | undefined,
+  expectedState: string,
+  expectedNonce: string,
+  pending: PendingPkceRequest | undefined,
+): void {
+  if (returnedState === undefined || returnedState.trim() === '') {
+    throw new OidcPkceError(
+      'state-missing',
+      'Sign-in could not be verified because the authorization response did not include a state value. Try signing in again.',
+    )
+  }
+  if (pending === undefined) {
+    throw new OidcPkceError(
+      'state-replayed',
+      'Sign-in could not be verified because this sign-in request is no longer active. Try signing in again.',
+    )
+  }
+  const matchesRequest =
+    constantTimeStringEquals(returnedState, expectedState) &&
+    constantTimeStringEquals(pending.state, expectedState) &&
+    constantTimeStringEquals(pending.nonce, expectedNonce)
+  if (!matchesRequest) {
+    throw new OidcPkceError(
+      'state-mismatch',
+      'Sign-in could not be verified because the authorization response did not match this sign-in request. Try signing in again.',
+    )
+  }
+}
+
+function assertIdTokenNonceMatches(tokens: OidcTokenSet, expectedNonce: string): void {
+  const returnedNonce = decodeJwtClaims(tokens.idToken)?.['nonce']
+  if (typeof returnedNonce !== 'string' || returnedNonce.trim() === '') {
+    throw new OidcPkceError(
+      'nonce-missing',
+      'Sign-in could not be verified because the identity token did not include a nonce value. Try signing in again.',
+    )
+  }
+  if (!constantTimeStringEquals(returnedNonce, expectedNonce)) {
+    throw new OidcPkceError(
+      'nonce-mismatch',
+      'Sign-in could not be verified because the identity token did not match this sign-in request. Try signing in again.',
+    )
+  }
 }
 
 async function resolveOidcEndpoints(
@@ -328,37 +483,58 @@ export async function signInWithOidcPkce(
   const endpoint = parseAisEndpoint(req.baseUrl, {
     allowInsecureHttp: connectOptions?.allowInsecureHttp,
   })
+  const secureStore = store ?? (await defaultSecureStore())
   const { authorizeEndpoint, tokenEndpoint } = await resolveOidcEndpoints(req.oidc, connectOptions)
   const launcher = req.launchAuth ?? launchOidcAuthorizationUrl
-  const authResult = await launcher({
-    authorizeEndpoint,
-    clientId: req.oidc.clientId,
-    scope: req.oidc.scope ?? 'openid profile offline_access',
-    redirectScheme: req.oidc.redirectScheme,
-  })
-  const exchanged = await exchangeOidcAuthorizationCode({
-    tokenEndpoint,
-    clientId: req.oidc.clientId,
-    code: authResult.code,
-    codeVerifier: authResult.codeVerifier,
-    redirectUri: authResult.redirectUri,
-    fetch: connectOptions?.fetch,
-    now: connectOptions?.now,
-    allowInsecureHttp: connectOptions?.allowInsecureHttp,
-  })
-  const session = buildOidcStoredSession({
-    baseUrl: endpoint,
-    tokenEndpoint,
-    clientId: req.oidc.clientId,
-    tokens: exchanged.tokens,
-    user: exchanged.user,
-    environment: req.environment,
-    role: req.role,
-  })
-  await saveStoredAndroidSession(session, store)
-  return {
-    session,
-    enterpriseOne: connectSessionToEnterpriseOne(session, { ...connectOptions, store }),
+  const state = await generatePkceRandomToken()
+  const nonce = await generatePkceRandomToken()
+  await secureStore.setItemAsync(
+    PENDING_PKCE_STORAGE_KEY,
+    JSON.stringify({ state, nonce } satisfies PendingPkceRequest),
+  )
+  try {
+    const authResult = await launcher({
+      authorizeEndpoint,
+      clientId: req.oidc.clientId,
+      scope: req.oidc.scope ?? 'openid profile offline_access',
+      redirectScheme: req.oidc.redirectScheme,
+      state,
+      nonce,
+    })
+    const pending = await readPendingPkceRequest(secureStore)
+    assertPkceResponseState(authResult.state, state, nonce, pending)
+    await secureStore.deleteItemAsync(PENDING_PKCE_STORAGE_KEY)
+    const exchanged = await exchangeOidcAuthorizationCode({
+      tokenEndpoint,
+      clientId: req.oidc.clientId,
+      code: authResult.code,
+      codeVerifier: authResult.codeVerifier,
+      redirectUri: authResult.redirectUri,
+      fetch: connectOptions?.fetch,
+      now: connectOptions?.now,
+      allowInsecureHttp: connectOptions?.allowInsecureHttp,
+    })
+    assertIdTokenNonceMatches(exchanged.tokens, nonce)
+    const session = buildOidcStoredSession({
+      baseUrl: endpoint,
+      tokenEndpoint,
+      clientId: req.oidc.clientId,
+      tokens: exchanged.tokens,
+      user: exchanged.user,
+      environment: req.environment,
+      role: req.role,
+    })
+    await saveStoredAndroidSession(session, secureStore)
+    return {
+      session,
+      enterpriseOne: connectSessionToEnterpriseOne(session, {
+        ...connectOptions,
+        store: secureStore,
+      }),
+    }
+  } catch (caught: unknown) {
+    await clearPendingPkceRequestIfOwned(secureStore, state)
+    throw caught
   }
 }
 
@@ -444,16 +620,9 @@ export function connectSessionToEnterpriseOne(
 }
 
 /** Launches an interactive OAuth 2.0 / OIDC PKCE authorization session via `expo-web-browser`. */
-export async function launchOidcAuthorizationUrl(options: {
-  readonly authorizeEndpoint: string
-  readonly clientId: string
-  readonly scope?: string | undefined
-  readonly redirectScheme?: string | undefined
-}): Promise<{
-  readonly code: string
-  readonly codeVerifier: string
-  readonly redirectUri: string
-}> {
+export async function launchOidcAuthorizationUrl(
+  options: OidcAuthorizationLaunchOptions,
+): Promise<OidcAuthorizationLaunchResult> {
   const cryptoMod = await import('expo-crypto')
   const linking = await import('expo-linking')
   const webBrowser = await import('expo-web-browser')
@@ -479,6 +648,8 @@ export async function launchOidcAuthorizationUrl(options: {
   url.searchParams.set('scope', options.scope ?? 'openid profile offline_access')
   url.searchParams.set('code_challenge', challengeUrlSafe)
   url.searchParams.set('code_challenge_method', 'S256')
+  url.searchParams.set('state', options.state)
+  url.searchParams.set('nonce', options.nonce)
 
   const result = await webBrowser.openAuthSessionAsync(url.toString(), redirectUri)
   if (result.type !== 'success') {
@@ -489,5 +660,11 @@ export async function launchOidcAuthorizationUrl(options: {
   if (typeof code !== 'string' || code.trim() === '') {
     throw new Error('Identity provider did not return an authorization code.')
   }
-  return { code, codeVerifier, redirectUri }
+  const returnedState = parsed.queryParams?.state
+  return {
+    code,
+    codeVerifier,
+    redirectUri,
+    ...(typeof returnedState === 'string' ? { state: returnedState } : {}),
+  }
 }

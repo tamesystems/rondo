@@ -246,6 +246,12 @@ describe('Phase 7 MDM AppConfig, OIDC PKCE rotation, inline 444 re-auth, and Gua
     let nowMs = 1_000_000
     const store = createMemorySecureStore()
     const authHeaders: string[] = []
+    let oidcNonce = ''
+    const idTokenForNonce = (nonce: string) => {
+      const encode = (value: unknown) =>
+        Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')
+      return `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode({ nonce })}.sig`
+    }
     const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const href = hrefOf(url)
       if (href.endsWith('/.well-known/openid-configuration')) {
@@ -265,6 +271,7 @@ describe('Phase 7 MDM AppConfig, OIDC PKCE rotation, inline 444 re-auth, and Gua
             JSON.stringify({
               access_token: 'tok-v1',
               refresh_token: 'ref-v1',
+              id_token: idTokenForNonce(oidcNonce),
               expires_in: 120,
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -292,11 +299,15 @@ describe('Phase 7 MDM AppConfig, OIDC PKCE rotation, inline 444 re-auth, and Gua
         baseUrl: 'https://ais.example.com',
         oidc: { issuer: 'https://idp.example.com', clientId: 'e1-android' },
         environment: 'JPD920',
-        launchAuth: async () => ({
-          code: 'code-abc',
-          codeVerifier: 'verifier-abc',
-          redirectUri: 'e1player://auth/callback',
-        }),
+        launchAuth: async (options) => {
+          oidcNonce = options.nonce
+          return {
+            code: 'code-abc',
+            codeVerifier: 'verifier-abc',
+            redirectUri: 'e1player://auth/callback',
+            state: options.state,
+          }
+        },
       },
       store,
       { fetch: fetcher, now: () => nowMs },
