@@ -128,10 +128,14 @@ describe('createIgnitionGatewayClient', () => {
       lockName: 'e1-stacks.dispatch.wo:att-1',
       ownerId: 'sess-1::nonce-1',
       fenceToken: 'ft-abc-999',
+      scopeKey: 'v2|mutation-checkpoint|wo|M30',
+      attemptId: 'att-1',
+      revision: 'rev-1',
       signal: controller.signal,
     }
     const calls: { headers: Headers; body: Record<string, unknown> }[] = []
     let nextStatus = 200
+    let nextErrorCode = 'LOCK_LOST'
     const mockFetch: typeof fetch = async (_input, init) => {
       calls.push({
         headers: new Headers(init?.headers),
@@ -139,7 +143,7 @@ describe('createIgnitionGatewayClient', () => {
       })
       if (nextStatus === 409) {
         return new Response(
-          JSON.stringify({ error: 'LOCK_LOST', message: 'Lease expired on Gateway' }),
+          JSON.stringify({ error: nextErrorCode, message: 'Lease expired on Gateway' }),
           { status: 409 },
         )
       }
@@ -152,27 +156,42 @@ describe('createIgnitionGatewayClient', () => {
       fetch: mockFetch,
     })
 
-    await e1.client.invoke('ORCH_WO', { wo: '100' }, { fence: activeLease })
+    await e1.client.invoke('ORCH_WO', { wo: '100' }, { fence: activeLease, mode: 'mutation' })
     expect(calls).toHaveLength(1)
     expect(calls[0]?.headers.get('X-E1-Lock-Name')).toBe('e1-stacks.dispatch.wo:att-1')
     expect(calls[0]?.headers.get('X-E1-Lock-Owner')).toBe('sess-1::nonce-1')
     expect(calls[0]?.headers.get('X-E1-Lock-Fence')).toBe('ft-abc-999')
+    expect(calls[0]?.headers.get('X-E1-Scope-Key')).toBe('v2|mutation-checkpoint|wo|M30')
+    expect(calls[0]?.headers.get('X-E1-Attempt-Id')).toBe('att-1')
+    expect(calls[0]?.headers.get('X-E1-Revision')).toBe('rev-1')
     expect(calls[0]?.body['lockFenceToken']).toBe('ft-abc-999')
+    expect(calls[0]?.body['scopeKey']).toBe('v2|mutation-checkpoint|wo|M30')
+    expect(calls[0]?.body['attemptId']).toBe('att-1')
+    expect(calls[0]?.body['revision']).toBe('rev-1')
+    expect(calls[0]?.body['mode']).toBe('mutation')
 
     nextStatus = 409
+    nextErrorCode = 'LOCK_LOST'
     const serverDenied = await e1.client
       .invoke('ORCH_WO', { wo: '100' }, { fence: activeLease })
       .catch((e: unknown) => e)
+    expect(serverDenied).toMatchObject({ dispatch: 'not-sent', domainCode: 'LOCK_LOST' })
     expect(isJdeError(serverDenied)).toBe(true)
-    expect(isJdeError(serverDenied) && serverDenied.dispatch).toBe('not-sent')
-    expect(isJdeError(serverDenied) && serverDenied.domainCode).toBe('LOCK_LOST')
+
+    nextErrorCode = 'DISPATCH_ALREADY_ADMITTED'
+    const dupDenied = await e1.client
+      .invoke('ORCH_WO', { wo: '100' }, { fence: activeLease })
+      .catch((e: unknown) => e)
+    expect(dupDenied).toMatchObject({
+      dispatch: 'not-sent',
+      domainCode: 'DISPATCH_ALREADY_ADMITTED',
+    })
 
     controller.abort(new Error('Renewal failed'))
     const preSendDenied = await e1.client
       .invoke('ORCH_WO', { wo: '100' }, { fence: activeLease })
       .catch((e: unknown) => e)
-    expect(isJdeError(preSendDenied)).toBe(true)
-    expect(isJdeError(preSendDenied) && preSendDenied.dispatch).toBe('not-sent')
-    expect(calls).toHaveLength(2)
+    expect(preSendDenied).toMatchObject({ dispatch: 'not-sent', domainCode: 'LOCK_LOST' })
+    expect(calls).toHaveLength(3)
   })
 })

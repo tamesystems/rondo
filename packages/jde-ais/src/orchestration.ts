@@ -45,6 +45,9 @@ export interface TransportLockFence {
   readonly lockName: string
   readonly ownerId: string
   readonly fenceToken: string
+  readonly scopeKey?: string | undefined
+  readonly attemptId?: string | undefined
+  readonly revision?: string | undefined
   readonly signal?: { readonly aborted: boolean; readonly reason?: unknown } | undefined
 }
 
@@ -60,6 +63,8 @@ export interface OrchestrationDispatchOptions {
   readonly beforeSend?: (() => void) | undefined
   /** Explicit server-side lock lease fencing token bound to this specific attempt. */
   readonly fence?: TransportLockFence | undefined
+  /** Explicit invocation intent forwarded to fencing proxies (`'read'` vs. `'mutation'`). */
+  readonly mode?: 'read' | 'mutation' | undefined
 }
 
 /**

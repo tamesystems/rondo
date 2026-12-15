@@ -710,6 +710,9 @@ importers:
 
   packages/rondo-ignition-web:
     dependencies:
+      '@tamesystems/durable-effects':
+        specifier: workspace:*
+        version: link:../durable-effects
       '@tamesystems/rondo-host':
         specifier: workspace:*
         version: link:../rondo-host

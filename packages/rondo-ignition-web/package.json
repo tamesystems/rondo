@@ -20,6 +20,7 @@
     "build": "vp build"
   },
   "dependencies": {
+    "@tamesystems/durable-effects": "workspace:*",
     "@tamesystems/rondo-host": "workspace:*",
     "@tamesystems/rondo-stacks": "workspace:*",
     "@tamesystems/rondo-ui": "workspace:*",

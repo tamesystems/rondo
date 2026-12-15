@@ -174,6 +174,24 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
         .mount();
 
     routes
+        .newRoute("/checkpoints/:station")
+        .method(HttpMethod.GET)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) ->
+                dispatch(
+                    ctx,
+                    res,
+                    req -> {
+                      HttpServletRequest servletReq = ctx.getRequest();
+                      String prefix = servletReq != null ? servletReq.getParameter("prefix") : "";
+                      return routeCore.handleListCheckpoints(
+                          req, ctx.getParameter("station"), prefix);
+                    }))
+        .mount();
+
+    routes
         .newRoute("/checkpoints/:station/:key")
         .method(HttpMethod.GET)
         .type(RouteGroup.TYPE_JSON)
@@ -213,9 +231,16 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
                 dispatch(
                     ctx,
                     res,
-                    req ->
-                        routeCore.handleDeleteCheckpoint(
-                            req, ctx.getParameter("station"), ctx.getParameter("key"))))
+                    req -> {
+                      HttpServletRequest servletReq = ctx.getRequest();
+                      String expectedRevision =
+                          servletReq != null ? servletReq.getParameter("expectedRevision") : "";
+                      return routeCore.handleDeleteCheckpoint(
+                          req,
+                          ctx.getParameter("station"),
+                          ctx.getParameter("key"),
+                          expectedRevision);
+                    }))
         .mount();
 
     routes
@@ -348,6 +373,11 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     String lockNameHeader = servletReq != null ? servletReq.getHeader("X-E1-Lock-Name") : "";
     String lockFenceHeader = servletReq != null ? servletReq.getHeader("X-E1-Lock-Fence") : "";
     String lockOwnerHeader = servletReq != null ? servletReq.getHeader("X-E1-Lock-Owner") : "";
+    String scopeKeyHeader = servletReq != null ? servletReq.getHeader("X-E1-Scope-Key") : "";
+    String attemptIdHeader = servletReq != null ? servletReq.getHeader("X-E1-Attempt-Id") : "";
+    String revisionHeader = servletReq != null ? servletReq.getHeader("X-E1-Revision") : "";
+    String expectedRevisionHeader =
+        servletReq != null ? servletReq.getHeader("X-E1-Expected-Revision") : "";
     String body =
         ctx.getMethod() == HttpMethod.POST || ctx.getMethod() == HttpMethod.PUT
             ? ctx.readBody()
@@ -367,7 +397,11 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
         body,
         lockNameHeader,
         lockFenceHeader,
-        lockOwnerHeader);
+        lockOwnerHeader,
+        scopeKeyHeader,
+        attemptIdHeader,
+        revisionHeader,
+        expectedRevisionHeader);
   }
 
   private static String readCsrfCookie(HttpServletRequest req) {

@@ -1,5 +1,8 @@
 package com.e1pages.ignition.stacks.gateway;
 
+import com.inductiveautomation.ignition.common.gson.JsonElement;
+import com.inductiveautomation.ignition.common.gson.JsonObject;
+import com.inductiveautomation.ignition.common.gson.JsonParser;
 import java.io.Closeable;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,6 +13,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -18,14 +23,53 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Durable Ignition Gateway SQLite store ({@code journal_mode=WAL}, {@code synchronous=FULL}) for
- * pre-dispatch mutation checkpoints, bulk recovery ledgers, and per-(station, lockName) fenced
- * leases.
+ * revision-checked pre-dispatch mutation checkpoints, native prefix listing, operation-bound
+ * fenced leases, and atomic durable AIS dispatch admission.
  */
 public final class CheckpointStore implements Closeable {
 
   public static final long DEFAULT_LOCK_TTL_MS = 120_000L;
 
-  public record LockLease(String ownerId, String fenceToken, long expiresAtMs) {}
+  public record LockLease(
+      String ownerId,
+      String fenceToken,
+      long expiresAtMs,
+      String scopeKey,
+      String attemptId,
+      String checkpointRevision) {
+    public LockLease(String ownerId, String fenceToken, long expiresAtMs) {
+      this(ownerId, fenceToken, expiresAtMs, "", "", "");
+    }
+  }
+
+  public record CheckpointEntry(
+      String storageKey, String valueJson, String revision, long updatedAtMs) {}
+
+  public record DispatchRecord(
+      String scopeKey,
+      String attemptId,
+      String revision,
+      String fenceToken,
+      String operationName,
+      String status,
+      long admittedAtMs,
+      long updatedAtMs) {}
+
+  public enum MutationOutcome {
+    OK,
+    LOCK_LOST,
+    REVISION_CONFLICT,
+    MISSING_CHECKPOINT,
+    ALREADY_ADMITTED
+  }
+
+  private record LockRow(
+      String ownerId,
+      String fenceToken,
+      String scopeKey,
+      String attemptId,
+      String checkpointRevision,
+      long expiresAtMs) {}
 
   private final Path dbPath;
   private final Clock clock;
@@ -59,8 +103,9 @@ public final class CheckpointStore implements Closeable {
               """
               CREATE TABLE IF NOT EXISTS e1_checkpoints (
                 station_key TEXT NOT NULL,
-                storage_key TEXT NOT NULL,
+                storage_key TEXT NOT NULL COLLATE BINARY,
                 value_json TEXT NOT NULL,
+                revision TEXT NOT NULL DEFAULT '',
                 updated_at_ms INTEGER NOT NULL,
                 PRIMARY KEY (station_key, storage_key)
               )
@@ -72,11 +117,33 @@ public final class CheckpointStore implements Closeable {
                 lock_name TEXT NOT NULL,
                 owner_id TEXT NOT NULL,
                 fence_token TEXT NOT NULL DEFAULT '',
+                scope_key TEXT NOT NULL DEFAULT '',
+                attempt_id TEXT NOT NULL DEFAULT '',
+                checkpoint_revision TEXT NOT NULL DEFAULT '',
                 expires_at_ms INTEGER NOT NULL,
                 PRIMARY KEY (station_key, lock_name)
               )
               """);
-          ensureFenceTokenColumn(stmt);
+          stmt.execute(
+              """
+              CREATE TABLE IF NOT EXISTS e1_dispatches (
+                station_key TEXT NOT NULL,
+                scope_key TEXT NOT NULL,
+                attempt_id TEXT NOT NULL,
+                revision TEXT NOT NULL,
+                fence_token TEXT NOT NULL,
+                operation_name TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                admitted_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (station_key, scope_key, attempt_id)
+              )
+              """);
+          ensureColumn(stmt, "e1_checkpoints", "revision", "TEXT NOT NULL DEFAULT ''");
+          ensureColumn(stmt, "e1_locks", "fence_token", "TEXT NOT NULL DEFAULT ''");
+          ensureColumn(stmt, "e1_locks", "scope_key", "TEXT NOT NULL DEFAULT ''");
+          ensureColumn(stmt, "e1_locks", "attempt_id", "TEXT NOT NULL DEFAULT ''");
+          ensureColumn(stmt, "e1_locks", "checkpoint_revision", "TEXT NOT NULL DEFAULT ''");
         }
       } catch (Exception ex) {
         throw new IllegalStateException(
@@ -85,18 +152,19 @@ public final class CheckpointStore implements Closeable {
     }
   }
 
-  private static void ensureFenceTokenColumn(Statement stmt) throws SQLException {
-    boolean hasFenceToken = false;
-    try (ResultSet rs = stmt.executeQuery("PRAGMA table_info(e1_locks)")) {
+  private static void ensureColumn(
+      Statement stmt, String tableName, String columnName, String columnDef) throws SQLException {
+    boolean found = false;
+    try (ResultSet rs = stmt.executeQuery("PRAGMA table_info(" + tableName + ")")) {
       while (rs.next()) {
-        if ("fence_token".equalsIgnoreCase(rs.getString("name"))) {
-          hasFenceToken = true;
+        if (columnName.equalsIgnoreCase(rs.getString("name"))) {
+          found = true;
           break;
         }
       }
     }
-    if (!hasFenceToken) {
-      stmt.execute("ALTER TABLE e1_locks ADD COLUMN fence_token TEXT NOT NULL DEFAULT ''");
+    if (!found) {
+      stmt.execute("ALTER TABLE " + tableName + " ADD COLUMN " + columnName + " " + columnDef);
     }
   }
 
@@ -137,16 +205,33 @@ public final class CheckpointStore implements Closeable {
   }
 
   public Optional<String> getCheckpoint(String stationKey, String storageKey) {
+    return getCheckpointEntry(stationKey, storageKey).map(CheckpointEntry::valueJson);
+  }
+
+  public Optional<CheckpointEntry> getCheckpointEntry(String stationKey, String storageKey) {
     String cleanStation = sanitizeKey(stationKey, "stationKey");
     String cleanKey = sanitizeKey(storageKey, "storageKey");
     synchronized (dbMonitor) {
       try (PreparedStatement ps =
           connection.prepareStatement(
-              "SELECT value_json FROM e1_checkpoints WHERE station_key = ? AND storage_key = ?")) {
+              """
+              SELECT storage_key, value_json, revision, updated_at_ms
+              FROM e1_checkpoints
+              WHERE station_key = ? AND storage_key = ?
+              """)) {
         ps.setString(1, cleanStation);
         ps.setString(2, cleanKey);
         try (ResultSet rs = ps.executeQuery()) {
-          return rs.next() ? Optional.ofNullable(rs.getString(1)) : Optional.empty();
+          if (!rs.next()) {
+            return Optional.empty();
+          }
+          String valueJson = rs.getString(2);
+          String revision = rs.getString(3);
+          if (revision == null || revision.isEmpty()) {
+            revision = extractRevisionFromJson(valueJson);
+          }
+          return Optional.of(
+              new CheckpointEntry(rs.getString(1), valueJson, revision, rs.getLong(4)));
         }
       } catch (SQLException ex) {
         throw new IllegalStateException("Failed reading checkpoint " + cleanKey, ex);
@@ -154,98 +239,352 @@ public final class CheckpointStore implements Closeable {
     }
   }
 
-  public void putCheckpoint(String stationKey, String storageKey, String valueJson) {
+  /**
+   * Lists persisted checkpoints for {@code stationKey} whose {@code storage_key} starts with {@code
+   * prefix} (or all keys when {@code prefix} is empty), sorted deterministically by {@code
+   * storage_key ASC}. Runs directly against SQLite without acquiring a Gateway lease.
+   */
+  public List<CheckpointEntry> listCheckpoints(String stationKey, String prefix) {
     String cleanStation = sanitizeKey(stationKey, "stationKey");
-    String cleanKey = sanitizeKey(storageKey, "storageKey");
-    Objects.requireNonNull(valueJson, "valueJson is required");
-    long now = clock.millis();
+    String cleanPrefix = prefix != null ? prefix : "";
     synchronized (dbMonitor) {
-      try {
-        upsertCheckpointStatement(cleanStation, cleanKey, valueJson, now);
+      String sql =
+          cleanPrefix.isEmpty()
+              ? """
+                SELECT storage_key, value_json, revision, updated_at_ms
+                FROM e1_checkpoints
+                WHERE station_key = ?
+                ORDER BY storage_key ASC
+                """
+              : """
+                SELECT storage_key, value_json, revision, updated_at_ms
+                FROM e1_checkpoints
+                WHERE station_key = ? AND substr(storage_key, 1, length(?)) = ?
+                ORDER BY storage_key ASC
+                """;
+      try (PreparedStatement ps = connection.prepareStatement(sql)) {
+        ps.setString(1, cleanStation);
+        if (!cleanPrefix.isEmpty()) {
+          ps.setString(2, cleanPrefix);
+          ps.setString(3, cleanPrefix);
+        }
+        List<CheckpointEntry> out = new ArrayList<>();
+        try (ResultSet rs = ps.executeQuery()) {
+          while (rs.next()) {
+            String valueJson = rs.getString(2);
+            String revision = rs.getString(3);
+            if (revision == null || revision.isEmpty()) {
+              revision = extractRevisionFromJson(valueJson);
+            }
+            out.add(new CheckpointEntry(rs.getString(1), valueJson, revision, rs.getLong(4)));
+          }
+        }
+        return out;
       } catch (SQLException ex) {
-        throw new IllegalStateException("Failed persisting checkpoint " + cleanKey, ex);
+        throw new IllegalStateException("Failed listing checkpoints for " + cleanStation, ex);
       }
     }
   }
 
   /**
-   * Atomically verifies an active server-minted lease fence and persists the checkpoint inside a
-   * single {@code BEGIN IMMEDIATE} transaction. Returns {@code false} without mutating SQLite if
-   * the lease has expired, been released, or belongs to a different owner/fence token.
+   * Atomically verifies an active operation-bound server lease fence and server-side revision CAS
+   * inside a single {@code BEGIN IMMEDIATE} transaction (sampling clock expiry inside the
+   * transaction), persisting {@code (valueJson, nextRevision)} iff both checks hold.
    */
-  public boolean putCheckpointFenced(
+  public MutationOutcome putCheckpointCasFenced(
       String stationKey,
       String storageKey,
       String valueJson,
+      String expectedRevision,
+      String nextRevision,
+      String lockName,
+      String ownerId,
+      String fenceToken,
+      String boundAttemptId) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    String cleanKey = sanitizeKey(storageKey, "storageKey");
+    String cleanNextRev = sanitizeKey(nextRevision, "nextRevision");
+    String cleanLock = sanitizeKey(lockName, "lockName");
+    String cleanOwner = sanitizeKey(ownerId, "ownerId");
+    String cleanFence = sanitizeKey(fenceToken, "fenceToken");
+    String cleanExpectedRev = expectedRevision != null ? expectedRevision.trim() : "";
+    String cleanAttempt = boundAttemptId != null ? boundAttemptId.trim() : "";
+    Objects.requireNonNull(valueJson, "valueJson is required");
+
+    synchronized (dbMonitor) {
+      return runImmediateTransaction(
+          "fenced CAS checkpoint write " + cleanKey,
+          () -> {
+            long now = clock.millis();
+            LockRow lock =
+                readActiveLockUnlocked(cleanStation, cleanLock, cleanOwner, cleanFence, now);
+            if (lock == null || !lockAllowsScopeAndAttempt(lock, cleanKey, cleanAttempt)) {
+              return MutationOutcome.LOCK_LOST;
+            }
+            Optional<CheckpointEntry> existing =
+                readCheckpointUnlocked(cleanStation, cleanKey);
+            if (cleanExpectedRev.isEmpty()) {
+              if (existing.isPresent()) {
+                return MutationOutcome.REVISION_CONFLICT;
+              }
+            } else {
+              if (existing.isEmpty() || !cleanExpectedRev.equals(existing.get().revision())) {
+                return MutationOutcome.REVISION_CONFLICT;
+              }
+            }
+            upsertCheckpointStatement(cleanStation, cleanKey, valueJson, cleanNextRev, now);
+            bindLockOperationUnlocked(
+                cleanStation,
+                cleanLock,
+                cleanOwner,
+                cleanFence,
+                lock,
+                cleanKey,
+                cleanAttempt,
+                cleanNextRev);
+            return MutationOutcome.OK;
+          });
+    }
+  }
+
+  /**
+   * Atomically verifies an active operation-bound server lease fence and server-side revision CAS
+   * inside a single {@code BEGIN IMMEDIATE} transaction, deleting the checkpoint iff both hold.
+   */
+  public MutationOutcome deleteCheckpointCasFenced(
+      String stationKey,
+      String storageKey,
+      String expectedRevision,
       String lockName,
       String ownerId,
       String fenceToken) {
     String cleanStation = sanitizeKey(stationKey, "stationKey");
     String cleanKey = sanitizeKey(storageKey, "storageKey");
+    String cleanExpectedRev = sanitizeKey(expectedRevision, "expectedRevision");
     String cleanLock = sanitizeKey(lockName, "lockName");
     String cleanOwner = sanitizeKey(ownerId, "ownerId");
     String cleanFence = sanitizeKey(fenceToken, "fenceToken");
-    Objects.requireNonNull(valueJson, "valueJson is required");
-    long now = clock.millis();
+
     synchronized (dbMonitor) {
       return runImmediateTransaction(
-          "fenced checkpoint write " + cleanKey,
+          "fenced CAS checkpoint delete " + cleanKey,
           () -> {
-            if (!isLockHeldByFenceUnlocked(cleanStation, cleanLock, cleanOwner, cleanFence, now)) {
-              return false;
+            long now = clock.millis();
+            LockRow lock =
+                readActiveLockUnlocked(cleanStation, cleanLock, cleanOwner, cleanFence, now);
+            if (lock == null || !lockAllowsScopeAndAttempt(lock, cleanKey, "")) {
+              return MutationOutcome.LOCK_LOST;
             }
-            upsertCheckpointStatement(cleanStation, cleanKey, valueJson, now);
-            return true;
+            Optional<CheckpointEntry> existing = readCheckpointUnlocked(cleanStation, cleanKey);
+            if (existing.isEmpty() || !cleanExpectedRev.equals(existing.get().revision())) {
+              return MutationOutcome.REVISION_CONFLICT;
+            }
+            deleteCheckpointStatement(cleanStation, cleanKey);
+            return MutationOutcome.OK;
           });
     }
   }
 
-  public void deleteCheckpoint(String stationKey, String storageKey) {
+  /**
+   * Atomically admits a durable AIS dispatch inside a single {@code BEGIN IMMEDIATE} transaction:
+   *
+   * <ol>
+   *   <li>Samples {@code clock.millis()} inside {@code BEGIN IMMEDIATE} and verifies the lease
+   *       fence is active and bound to {@code (stationKey, scopeKey, attemptId, revision)}.
+   *   <li>Verifies a persisted {@code pending} checkpoint exists at {@code (stationKey, scopeKey)}
+   *       matching {@code attemptId} and {@code revision}.
+   *   <li>Atomically records {@code (stationKey, scopeKey, attemptId)} in {@code e1_dispatches} so
+   *       duplicate dispatches are rejected fail-closed and accepted in-flight work remains
+   *       visible to reconciliation across response loss or lease expiry.
+   * </ol>
+   */
+  public MutationOutcome admitDurableDispatch(
+      String stationKey,
+      String lockName,
+      String ownerId,
+      String fenceToken,
+      String scopeKey,
+      String attemptId,
+      String revision,
+      String operationName) {
     String cleanStation = sanitizeKey(stationKey, "stationKey");
-    String cleanKey = sanitizeKey(storageKey, "storageKey");
+    String cleanLock = sanitizeKey(lockName, "lockName");
+    String cleanOwner = sanitizeKey(ownerId, "ownerId");
+    String cleanFence = sanitizeKey(fenceToken, "fenceToken");
+    String cleanScope = sanitizeKey(scopeKey, "scopeKey");
+    String cleanAttempt = sanitizeKey(attemptId, "attemptId");
+    String cleanRevision = sanitizeKey(revision, "revision");
+    String cleanOp = operationName != null ? operationName.trim() : "";
+
     synchronized (dbMonitor) {
-      try {
-        deleteCheckpointStatement(cleanStation, cleanKey);
+      return runImmediateTransaction(
+          "admit durable dispatch " + cleanScope,
+          () -> {
+            long now = clock.millis();
+            LockRow lock =
+                readActiveLockUnlocked(cleanStation, cleanLock, cleanOwner, cleanFence, now);
+            if (lock == null
+                || !lockAllowsOperation(lock, cleanScope, cleanAttempt, cleanRevision)) {
+              return MutationOutcome.LOCK_LOST;
+            }
+            Optional<CheckpointEntry> existing = readCheckpointUnlocked(cleanStation, cleanScope);
+            if (existing.isEmpty()) {
+              return MutationOutcome.MISSING_CHECKPOINT;
+            }
+            CheckpointEntry entry = existing.get();
+            if (!cleanRevision.equals(entry.revision())
+                || !checkpointMatchesPendingAttempt(entry.valueJson(), cleanAttempt)) {
+              return MutationOutcome.REVISION_CONFLICT;
+            }
+            if (hasDispatchRecordUnlocked(cleanStation, cleanScope, cleanAttempt)) {
+              return MutationOutcome.ALREADY_ADMITTED;
+            }
+            insertDispatchUnlocked(
+                cleanStation,
+                cleanScope,
+                cleanAttempt,
+                cleanRevision,
+                cleanFence,
+                cleanOp,
+                "admitted",
+                now);
+            bindLockOperationUnlocked(
+                cleanStation,
+                cleanLock,
+                cleanOwner,
+                cleanFence,
+                lock,
+                cleanScope,
+                cleanAttempt,
+                cleanRevision);
+            return MutationOutcome.OK;
+          });
+    }
+  }
+
+  /** Updates the durable dispatch admission status after contacting AIS. */
+  public void recordDispatchOutcome(
+      String stationKey, String scopeKey, String attemptId, String revision, String status) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    String cleanScope = sanitizeKey(scopeKey, "scopeKey");
+    String cleanAttempt = sanitizeKey(attemptId, "attemptId");
+    String cleanRevision = sanitizeKey(revision, "revision");
+    String cleanStatus = sanitizeKey(status, "status");
+
+    synchronized (dbMonitor) {
+      runImmediateTransaction(
+          "record dispatch outcome " + cleanScope,
+          () -> {
+            long now = clock.millis();
+            try (PreparedStatement ps =
+                connection.prepareStatement(
+                    """
+                    UPDATE e1_dispatches
+                    SET status = ?, updated_at_ms = ?
+                    WHERE station_key = ?
+                      AND scope_key = ?
+                      AND attempt_id = ?
+                      AND revision = ?
+                    """)) {
+              ps.setString(1, cleanStatus);
+              ps.setLong(2, now);
+              ps.setString(3, cleanStation);
+              ps.setString(4, cleanScope);
+              ps.setString(5, cleanAttempt);
+              ps.setString(6, cleanRevision);
+              ps.executeUpdate();
+              return true;
+            }
+          });
+    }
+  }
+
+  public Optional<DispatchRecord> getDispatch(
+      String stationKey, String scopeKey, String attemptId) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    String cleanScope = sanitizeKey(scopeKey, "scopeKey");
+    String cleanAttempt = sanitizeKey(attemptId, "attemptId");
+    synchronized (dbMonitor) {
+      try (PreparedStatement ps =
+          connection.prepareStatement(
+              """
+              SELECT scope_key, attempt_id, revision, fence_token, operation_name, status, admitted_at_ms, updated_at_ms
+              FROM e1_dispatches
+              WHERE station_key = ? AND scope_key = ? AND attempt_id = ?
+              """)) {
+        ps.setString(1, cleanStation);
+        ps.setString(2, cleanScope);
+        ps.setString(3, cleanAttempt);
+        try (ResultSet rs = ps.executeQuery()) {
+          return rs.next() ? Optional.of(readDispatchRow(rs)) : Optional.empty();
+        }
       } catch (SQLException ex) {
-        throw new IllegalStateException("Failed deleting checkpoint " + cleanKey, ex);
+        throw new IllegalStateException("Failed reading dispatch record " + cleanScope, ex);
       }
     }
   }
 
-  /**
-   * Atomically verifies an active server-minted lease fence and deletes the checkpoint inside a
-   * single {@code BEGIN IMMEDIATE} transaction. Returns {@code false} without mutating SQLite if
-   * the lease has expired, been released, or belongs to a different owner/fence token.
-   */
-  public boolean deleteCheckpointFenced(
-      String stationKey,
-      String storageKey,
-      String lockName,
-      String ownerId,
-      String fenceToken) {
+  public Optional<DispatchRecord> getLatestDispatchForScope(String stationKey, String scopeKey) {
     String cleanStation = sanitizeKey(stationKey, "stationKey");
-    String cleanKey = sanitizeKey(storageKey, "storageKey");
-    String cleanLock = sanitizeKey(lockName, "lockName");
-    String cleanOwner = sanitizeKey(ownerId, "ownerId");
-    String cleanFence = sanitizeKey(fenceToken, "fenceToken");
-    long now = clock.millis();
+    String cleanScope = sanitizeKey(scopeKey, "scopeKey");
     synchronized (dbMonitor) {
-      return runImmediateTransaction(
-          "fenced checkpoint delete " + cleanKey,
-          () -> {
-            if (!isLockHeldByFenceUnlocked(cleanStation, cleanLock, cleanOwner, cleanFence, now)) {
-              return false;
-            }
-            deleteCheckpointStatement(cleanStation, cleanKey);
-            return true;
-          });
+      try (PreparedStatement ps =
+          connection.prepareStatement(
+              """
+              SELECT scope_key, attempt_id, revision, fence_token, operation_name, status, admitted_at_ms, updated_at_ms
+              FROM e1_dispatches
+              WHERE station_key = ? AND scope_key = ?
+              ORDER BY admitted_at_ms DESC
+              LIMIT 1
+              """)) {
+        ps.setString(1, cleanStation);
+        ps.setString(2, cleanScope);
+        try (ResultSet rs = ps.executeQuery()) {
+          return rs.next() ? Optional.of(readDispatchRow(rs)) : Optional.empty();
+        }
+      } catch (SQLException ex) {
+        throw new IllegalStateException("Failed reading latest dispatch for " + cleanScope, ex);
+      }
     }
   }
 
-  /**
-   * Acquires an atomic lease lock for {@code (stationKey, lockName)}. Returns {@code false} if an
-   * active unexpired lease already exists (caller should return HTTP 409 Conflict).
-   */
+  public List<DispatchRecord> listDispatches(String stationKey, String scopePrefix) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    String cleanPrefix = scopePrefix != null ? scopePrefix : "";
+    synchronized (dbMonitor) {
+      String sql =
+          cleanPrefix.isEmpty()
+              ? """
+                SELECT scope_key, attempt_id, revision, fence_token, operation_name, status, admitted_at_ms, updated_at_ms
+                FROM e1_dispatches
+                WHERE station_key = ?
+                ORDER BY scope_key ASC, admitted_at_ms ASC
+                """
+              : """
+                SELECT scope_key, attempt_id, revision, fence_token, operation_name, status, admitted_at_ms, updated_at_ms
+                FROM e1_dispatches
+                WHERE station_key = ? AND substr(scope_key, 1, length(?)) = ?
+                ORDER BY scope_key ASC, admitted_at_ms ASC
+                """;
+      try (PreparedStatement ps = connection.prepareStatement(sql)) {
+        ps.setString(1, cleanStation);
+        if (!cleanPrefix.isEmpty()) {
+          ps.setString(2, cleanPrefix);
+          ps.setString(3, cleanPrefix);
+        }
+        List<DispatchRecord> out = new ArrayList<>();
+        try (ResultSet rs = ps.executeQuery()) {
+          while (rs.next()) {
+            out.add(readDispatchRow(rs));
+          }
+        }
+        return out;
+      } catch (SQLException ex) {
+        throw new IllegalStateException("Failed listing dispatches for " + cleanStation, ex);
+      }
+    }
+  }
+
   public boolean acquireLock(String stationKey, String lockName, String ownerId) {
     return acquireLockLease(stationKey, lockName, ownerId, DEFAULT_LOCK_TTL_MS).isPresent();
   }
@@ -254,56 +593,89 @@ public final class CheckpointStore implements Closeable {
     return acquireLockLease(stationKey, lockName, ownerId, ttlMs).isPresent();
   }
 
-  /**
-   * Atomically acquires an exclusive lease for {@code (stationKey, lockName)} under {@code BEGIN
-   * IMMEDIATE} using a single conditional SQL upsert that only succeeds when no unexpired lease
-   * exists, minting a fresh server-side fencing token on every acquisition.
-   */
   public Optional<LockLease> acquireLockLease(String stationKey, String lockName, String ownerId) {
-    return acquireLockLease(stationKey, lockName, ownerId, DEFAULT_LOCK_TTL_MS);
+    return acquireLockLease(stationKey, lockName, ownerId, DEFAULT_LOCK_TTL_MS, "", "", "");
   }
 
   public Optional<LockLease> acquireLockLease(
       String stationKey, String lockName, String ownerId, long ttlMs) {
+    return acquireLockLease(stationKey, lockName, ownerId, ttlMs, "", "", "");
+  }
+
+  /**
+   * Atomically acquires an exclusive lease for {@code (stationKey, lockName)} under {@code BEGIN
+   * IMMEDIATE} (sampling clock expiry inside the transaction) using a single conditional SQL
+   * upsert that only succeeds when no unexpired lease exists, minting a fresh server-side fencing
+   * token optionally bound to {@code (scopeKey, attemptId, checkpointRevision)}.
+   */
+  public Optional<LockLease> acquireLockLease(
+      String stationKey,
+      String lockName,
+      String ownerId,
+      long ttlMs,
+      String scopeKey,
+      String attemptId,
+      String checkpointRevision) {
     String cleanStation = sanitizeKey(stationKey, "stationKey");
     String cleanLock = sanitizeKey(lockName, "lockName");
     String cleanOwner = sanitizeKey(ownerId, "ownerId");
+    String cleanScope = scopeKey != null ? scopeKey.trim() : "";
+    String cleanAttempt = attemptId != null ? attemptId.trim() : "";
+    String cleanRev = checkpointRevision != null ? checkpointRevision.trim() : "";
+    long boundedTtl = Math.max(1_000L, ttlMs);
+
     ReentrantLock mutex =
         stationMutexes.computeIfAbsent(cleanStation + "::" + cleanLock, k -> new ReentrantLock());
     mutex.lock();
     try {
-      long now = clock.millis();
-      long expiresAt = now + Math.max(1_000L, ttlMs);
       String fenceToken = "ft-" + UUID.randomUUID();
       synchronized (dbMonitor) {
-        boolean acquired =
-            runImmediateTransaction(
-                "acquire lock " + cleanLock,
-                () -> {
-                  try (PreparedStatement upsert =
-                      connection.prepareStatement(
-                          """
-                          INSERT INTO e1_locks (station_key, lock_name, owner_id, fence_token, expires_at_ms)
-                          VALUES (?, ?, ?, ?, ?)
-                          ON CONFLICT(station_key, lock_name)
-                          DO UPDATE SET
-                            owner_id = excluded.owner_id,
-                            fence_token = excluded.fence_token,
-                            expires_at_ms = excluded.expires_at_ms
-                          WHERE e1_locks.expires_at_ms <= ?
-                          """)) {
-                    upsert.setString(1, cleanStation);
-                    upsert.setString(2, cleanLock);
-                    upsert.setString(3, cleanOwner);
-                    upsert.setString(4, fenceToken);
-                    upsert.setLong(5, expiresAt);
-                    upsert.setLong(6, now);
-                    return upsert.executeUpdate() == 1;
-                  }
-                });
-        return acquired
-            ? Optional.of(new LockLease(cleanOwner, fenceToken, expiresAt))
-            : Optional.empty();
+        return runImmediateTransaction(
+            "acquire lock " + cleanLock,
+            () -> {
+              long now = clock.millis();
+              long expiresAt = now + boundedTtl;
+              try (PreparedStatement upsert =
+                  connection.prepareStatement(
+                      """
+                      INSERT INTO e1_locks (
+                        station_key,
+                        lock_name,
+                        owner_id,
+                        fence_token,
+                        scope_key,
+                        attempt_id,
+                        checkpoint_revision,
+                        expires_at_ms
+                      )
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                      ON CONFLICT(station_key, lock_name)
+                      DO UPDATE SET
+                        owner_id = excluded.owner_id,
+                        fence_token = excluded.fence_token,
+                        scope_key = excluded.scope_key,
+                        attempt_id = excluded.attempt_id,
+                        checkpoint_revision = excluded.checkpoint_revision,
+                        expires_at_ms = excluded.expires_at_ms
+                      WHERE e1_locks.expires_at_ms <= ?
+                      """)) {
+                upsert.setString(1, cleanStation);
+                upsert.setString(2, cleanLock);
+                upsert.setString(3, cleanOwner);
+                upsert.setString(4, fenceToken);
+                upsert.setString(5, cleanScope);
+                upsert.setString(6, cleanAttempt);
+                upsert.setString(7, cleanRev);
+                upsert.setLong(8, expiresAt);
+                upsert.setLong(9, now);
+                if (upsert.executeUpdate() != 1) {
+                  return Optional.empty();
+                }
+                return Optional.of(
+                    new LockLease(
+                        cleanOwner, fenceToken, expiresAt, cleanScope, cleanAttempt, cleanRev));
+              }
+            });
       }
     } finally {
       mutex.unlock();
@@ -316,8 +688,8 @@ public final class CheckpointStore implements Closeable {
 
   /**
    * Renews an active lease for {@code (stationKey, lockName)} ONLY when the lease has not expired
-   * and matches both {@code ownerId} and {@code fenceToken}. Returns {@code false} if lost,
-   * superseded, or expired.
+   * (sampling {@code clock.millis()} inside {@code BEGIN IMMEDIATE}) and matches both {@code
+   * ownerId} and {@code fenceToken}.
    */
   public boolean renewLock(
       String stationKey, String lockName, String ownerId, String fenceToken, long ttlMs) {
@@ -325,16 +697,18 @@ public final class CheckpointStore implements Closeable {
     String cleanLock = sanitizeKey(lockName, "lockName");
     String cleanOwner = sanitizeKey(ownerId, "ownerId");
     String cleanFence = sanitizeKey(fenceToken, "fenceToken");
+    long boundedTtl = Math.max(1_000L, ttlMs);
+
     ReentrantLock mutex =
         stationMutexes.computeIfAbsent(cleanStation + "::" + cleanLock, k -> new ReentrantLock());
     mutex.lock();
     try {
-      long now = clock.millis();
-      long nextExpiry = now + Math.max(1_000L, ttlMs);
       synchronized (dbMonitor) {
         return runImmediateTransaction(
             "renew lock " + cleanLock,
             () -> {
+              long now = clock.millis();
+              long nextExpiry = now + boundedTtl;
               try (PreparedStatement ps =
                   connection.prepareStatement(
                       """
@@ -371,10 +745,10 @@ public final class CheckpointStore implements Closeable {
     String cleanLock = sanitizeKey(lockName, "lockName");
     String cleanOwner = sanitizeKey(ownerId, "ownerId");
     String cleanFence = sanitizeKey(fenceToken, "fenceToken");
-    long now = clock.millis();
     synchronized (dbMonitor) {
       try {
-        return isLockHeldByFenceUnlocked(cleanStation, cleanLock, cleanOwner, cleanFence, now);
+        long now = clock.millis();
+        return readActiveLockUnlocked(cleanStation, cleanLock, cleanOwner, cleanFence, now) != null;
       } catch (SQLException ex) {
         throw new IllegalStateException("Failed checking lock " + cleanLock, ex);
       }
@@ -443,20 +817,51 @@ public final class CheckpointStore implements Closeable {
     }
   }
 
-  private void upsertCheckpointStatement(
-      String cleanStation, String cleanKey, String valueJson, long now) throws SQLException {
+  private Optional<CheckpointEntry> readCheckpointUnlocked(String cleanStation, String cleanKey)
+      throws SQLException {
     try (PreparedStatement ps =
         connection.prepareStatement(
             """
-            INSERT INTO e1_checkpoints (station_key, storage_key, value_json, updated_at_ms)
-            VALUES (?, ?, ?, ?)
+            SELECT storage_key, value_json, revision, updated_at_ms
+            FROM e1_checkpoints
+            WHERE station_key = ? AND storage_key = ?
+            """)) {
+      ps.setString(1, cleanStation);
+      ps.setString(2, cleanKey);
+      try (ResultSet rs = ps.executeQuery()) {
+        if (!rs.next()) {
+          return Optional.empty();
+        }
+        String valueJson = rs.getString(2);
+        String revision = rs.getString(3);
+        if (revision == null || revision.isEmpty()) {
+          revision = extractRevisionFromJson(valueJson);
+        }
+        return Optional.of(
+            new CheckpointEntry(rs.getString(1), valueJson, revision, rs.getLong(4)));
+      }
+    }
+  }
+
+  private void upsertCheckpointStatement(
+      String cleanStation, String cleanKey, String valueJson, String revision, long now)
+      throws SQLException {
+    try (PreparedStatement ps =
+        connection.prepareStatement(
+            """
+            INSERT INTO e1_checkpoints (station_key, storage_key, value_json, revision, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(station_key, storage_key)
-            DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms
+            DO UPDATE SET
+              value_json = excluded.value_json,
+              revision = excluded.revision,
+              updated_at_ms = excluded.updated_at_ms
             """)) {
       ps.setString(1, cleanStation);
       ps.setString(2, cleanKey);
       ps.setString(3, valueJson);
-      ps.setLong(4, now);
+      ps.setString(4, revision);
+      ps.setLong(5, now);
       ps.executeUpdate();
     }
   }
@@ -471,13 +876,14 @@ public final class CheckpointStore implements Closeable {
     }
   }
 
-  private boolean isLockHeldByFenceUnlocked(
+  private LockRow readActiveLockUnlocked(
       String cleanStation, String cleanLock, String cleanOwner, String cleanFence, long now)
       throws SQLException {
     try (PreparedStatement ps =
         connection.prepareStatement(
             """
-            SELECT 1 FROM e1_locks
+            SELECT owner_id, fence_token, scope_key, attempt_id, checkpoint_revision, expires_at_ms
+            FROM e1_locks
             WHERE station_key = ?
               AND lock_name = ?
               AND owner_id = ?
@@ -490,22 +896,204 @@ public final class CheckpointStore implements Closeable {
       ps.setString(4, cleanFence);
       ps.setLong(5, now);
       try (ResultSet rs = ps.executeQuery()) {
+        if (!rs.next()) {
+          return null;
+        }
+        return new LockRow(
+            rs.getString(1),
+            rs.getString(2),
+            rs.getString(3) != null ? rs.getString(3) : "",
+            rs.getString(4) != null ? rs.getString(4) : "",
+            rs.getString(5) != null ? rs.getString(5) : "",
+            rs.getLong(6));
+      }
+    }
+  }
+
+  private static boolean lockAllowsScopeAndAttempt(
+      LockRow lock, String scopeKey, String attemptId) {
+    if (!lock.scopeKey().isEmpty() && !lock.scopeKey().equals(scopeKey)) {
+      return false;
+    }
+    if (!lock.attemptId().isEmpty()
+        && !attemptId.isEmpty()
+        && !lock.attemptId().equals(attemptId)) {
+      return false;
+    }
+    return true;
+  }
+
+  private static boolean lockAllowsOperation(
+      LockRow lock, String scopeKey, String attemptId, String revision) {
+    if (!lockAllowsScopeAndAttempt(lock, scopeKey, attemptId)) {
+      return false;
+    }
+    if (!lock.checkpointRevision().isEmpty() && !lock.checkpointRevision().equals(revision)) {
+      return false;
+    }
+    return true;
+  }
+
+  private void bindLockOperationUnlocked(
+      String cleanStation,
+      String cleanLock,
+      String cleanOwner,
+      String cleanFence,
+      LockRow current,
+      String scopeKey,
+      String attemptId,
+      String revision)
+      throws SQLException {
+    String nextScope = current.scopeKey().isEmpty() ? scopeKey : current.scopeKey();
+    String nextAttempt = current.attemptId().isEmpty() ? attemptId : current.attemptId();
+    String nextRev = current.checkpointRevision().isEmpty() ? revision : current.checkpointRevision();
+    if (nextScope.equals(current.scopeKey())
+        && nextAttempt.equals(current.attemptId())
+        && nextRev.equals(current.checkpointRevision())) {
+      return;
+    }
+    try (PreparedStatement ps =
+        connection.prepareStatement(
+            """
+            UPDATE e1_locks
+            SET scope_key = ?, attempt_id = ?, checkpoint_revision = ?
+            WHERE station_key = ?
+              AND lock_name = ?
+              AND owner_id = ?
+              AND fence_token = ?
+            """)) {
+      ps.setString(1, nextScope);
+      ps.setString(2, nextAttempt);
+      ps.setString(3, nextRev);
+      ps.setString(4, cleanStation);
+      ps.setString(5, cleanLock);
+      ps.setString(6, cleanOwner);
+      ps.setString(7, cleanFence);
+      ps.executeUpdate();
+    }
+  }
+
+  private boolean hasDispatchRecordUnlocked(
+      String cleanStation, String cleanScope, String cleanAttempt) throws SQLException {
+    try (PreparedStatement ps =
+        connection.prepareStatement(
+            """
+            SELECT 1 FROM e1_dispatches
+            WHERE station_key = ? AND scope_key = ? AND attempt_id = ?
+            """)) {
+      ps.setString(1, cleanStation);
+      ps.setString(2, cleanScope);
+      ps.setString(3, cleanAttempt);
+      try (ResultSet rs = ps.executeQuery()) {
         return rs.next();
       }
     }
   }
 
-  @FunctionalInterface
-  private interface SqlBooleanWork {
-    boolean run() throws SQLException;
+  private void insertDispatchUnlocked(
+      String cleanStation,
+      String cleanScope,
+      String cleanAttempt,
+      String cleanRevision,
+      String cleanFence,
+      String cleanOp,
+      String status,
+      long now)
+      throws SQLException {
+    try (PreparedStatement ps =
+        connection.prepareStatement(
+            """
+            INSERT INTO e1_dispatches (
+              station_key,
+              scope_key,
+              attempt_id,
+              revision,
+              fence_token,
+              operation_name,
+              status,
+              admitted_at_ms,
+              updated_at_ms
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """)) {
+      ps.setString(1, cleanStation);
+      ps.setString(2, cleanScope);
+      ps.setString(3, cleanAttempt);
+      ps.setString(4, cleanRevision);
+      ps.setString(5, cleanFence);
+      ps.setString(6, cleanOp);
+      ps.setString(7, status);
+      ps.setLong(8, now);
+      ps.setLong(9, now);
+      ps.executeUpdate();
+    }
   }
 
-  private boolean runImmediateTransaction(String label, SqlBooleanWork work) {
+  private static DispatchRecord readDispatchRow(ResultSet rs) throws SQLException {
+    return new DispatchRecord(
+        rs.getString(1),
+        rs.getString(2),
+        rs.getString(3),
+        rs.getString(4),
+        rs.getString(5),
+        rs.getString(6),
+        rs.getLong(7),
+        rs.getLong(8));
+  }
+
+  private static String extractRevisionFromJson(String valueJson) {
+    if (valueJson == null || valueJson.isBlank()) {
+      return "";
+    }
+    try {
+      JsonElement elem = JsonParser.parseString(valueJson);
+      if (elem != null && elem.isJsonObject()) {
+        JsonObject obj = elem.getAsJsonObject();
+        if (obj.has("revision") && !obj.get("revision").isJsonNull()) {
+          return obj.get("revision").getAsString().trim();
+        }
+      }
+    } catch (Exception ignored) {
+      // Fall back to empty revision for non-JSON / corrupt records.
+    }
+    return "";
+  }
+
+  private static boolean checkpointMatchesPendingAttempt(String valueJson, String attemptId) {
+    if (valueJson == null || valueJson.isBlank()) {
+      return false;
+    }
+    try {
+      JsonElement elem = JsonParser.parseString(valueJson);
+      if (elem == null || !elem.isJsonObject()) {
+        return false;
+      }
+      JsonObject obj = elem.getAsJsonObject();
+      String status =
+          obj.has("status") && !obj.get("status").isJsonNull()
+              ? obj.get("status").getAsString().trim()
+              : "";
+      String persistedAttempt =
+          obj.has("attemptId") && !obj.get("attemptId").isJsonNull()
+              ? obj.get("attemptId").getAsString().trim()
+              : "";
+      return "pending".equals(status) && attemptId.equals(persistedAttempt);
+    } catch (Exception ignored) {
+      return false;
+    }
+  }
+
+  @FunctionalInterface
+  private interface SqlWork<T> {
+    T run() throws SQLException;
+  }
+
+  private <T> T runImmediateTransaction(String label, SqlWork<T> work) {
     try (Statement stmt = connection.createStatement()) {
       stmt.execute("BEGIN IMMEDIATE");
       boolean committed = false;
       try {
-        boolean result = work.run();
+        T result = work.run();
         stmt.execute("COMMIT");
         committed = true;
         return result;

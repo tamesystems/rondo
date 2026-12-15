@@ -44,11 +44,17 @@ export function extractDispatchLockFence(
     readNonEmptyStringProp(rec, 'lockName') ??
     readNonEmptyStringProp(rec, 'name') ??
     fallbackLockName
+  const scopeKey = readNonEmptyStringProp(rec, 'scopeKey')
+  const attemptId = readNonEmptyStringProp(rec, 'attemptId')
+  const revision = readNonEmptyStringProp(rec, 'revision')
   const signal = extractLockSignal(lock)
   return {
     lockName,
     ownerId,
     fenceToken,
+    ...(scopeKey !== undefined ? { scopeKey } : {}),
+    ...(attemptId !== undefined ? { attemptId } : {}),
+    ...(revision !== undefined ? { revision } : {}),
     ...(signal !== undefined ? { signal } : {}),
   }
 }

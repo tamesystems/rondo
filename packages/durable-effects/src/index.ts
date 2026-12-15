@@ -97,8 +97,13 @@ export {
 export { canSettleTransition, isBlockingStatus } from './internal-utils.ts'
 
 export {
+  createCasKeyValueJournalStore,
   createKeyValueJournalStore,
   createLayeredJournalStore,
+  type CasKeyValueEntry,
+  type CasKeyValueJournalStoreOptions,
+  type CasKeyValueMutationOptions,
+  type CasKeyValueStorageLike,
   type KeyValueJournalStoreOptions,
   type KeyValueLockManagerLike,
   type KeyValueMutationOptions,

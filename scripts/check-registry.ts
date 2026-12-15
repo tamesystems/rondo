@@ -234,6 +234,23 @@ export function buildCheckCatalog(root: string): Readonly<Record<string, CheckSt
       label: 'Deterministic simulation (DST)',
       args: [vp, 'test', 'run', 'packages/rondo-stacks/src/simulation.test.ts'],
     },
+    'ignition-cas-conformance': {
+      id: 'ignition-cas-conformance',
+      label: 'Ignition Gateway strict CAS & fencing conformance',
+      args: [
+        vp,
+        'test',
+        'run',
+        'packages/rondo-ignition-web/src/gateway-cas-conformance.test.ts',
+        'packages/rondo-ignition-web/src/ignition-bridge.test.tsx',
+        'packages/rondo-host/src/ignition-gateway-client.test.ts',
+      ],
+    },
+    'ignition-gateway-tests': {
+      id: 'ignition-gateway-tests',
+      label: 'Ignition Gateway Java JUnit 5 safety & CAS tests',
+      args: [reg, '--step=ignition-gateway-tests'],
+    },
     'build-studio': {
       id: 'build-studio',
       label: 'Build',
@@ -310,6 +327,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'ecosystem-build',
     'ecosystem-api',
     'unit-tests',
+    'ignition-cas-conformance',
     'mutation-changed',
     'tier0-ast-mutation-changed',
   ],
@@ -321,6 +339,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'ecosystem-build',
     'ecosystem-api',
     'unit-tests',
+    'ignition-cas-conformance',
     'build-studio',
     'smoke-stacks',
     'package-studio',
@@ -340,6 +359,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'ecosystem-build',
     'ecosystem-api',
     'unit-tests',
+    'ignition-cas-conformance',
     'build-studio',
     'smoke-stacks',
     'package-studio',
@@ -421,6 +441,27 @@ export function runEcosystemBuild(root = resolve('.')): void {
   }
 }
 
+export function runIgnitionGatewayTests(root = resolve('.')): void {
+  const gradleCmd = process.platform === 'win32' ? 'gradle.bat' : 'gradle'
+  const run = spawnSync(
+    gradleCmd,
+    ['-p', 'packages/rondo-ignition-module', 'test', '--no-daemon'],
+    {
+      cwd: root,
+      env: buildNodeEnv(),
+      stdio: 'inherit',
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  )
+  if (run.error !== undefined) {
+    throw run.error
+  }
+  if (run.status !== 0) {
+    throw new Error(`Ignition Gateway Gradle safety tests failed (exit ${run.status})`)
+  }
+}
+
 /** Builds `apps/studio/dist/` once and writes its immutable SHA-256 digest manifest. */
 export function buildStudioWithDigest(root = resolve('.')): DistDigestManifest {
   const vp = vpBin(root)
@@ -454,6 +495,9 @@ function runCompositeStep(stepName: string, root: string): void {
       return
     case 'build-studio':
       buildStudioWithDigest(root)
+      return
+    case 'ignition-gateway-tests':
+      runIgnitionGatewayTests(root)
       return
     default: {
       const step = buildCheckCatalog(root)[stepName]

@@ -258,6 +258,7 @@ export interface OrchestrationClient {
 export interface OrchestrationDispatchOptions {
     readonly beforeSend?: (() => void) | undefined;
     readonly fence?: TransportLockFence | undefined;
+    readonly mode?: "read" | "mutation" | undefined;
 }
 
 // @public
@@ -272,11 +273,17 @@ export type OrchestrationPayload = InputsPayload | Readonly<Record<string, unkno
 // @public
 export interface TransportLockFence {
     // (undocumented)
+    readonly attemptId?: string | undefined;
+    // (undocumented)
     readonly fenceToken: string;
     // (undocumented)
     readonly lockName: string;
     // (undocumented)
     readonly ownerId: string;
+    // (undocumented)
+    readonly revision?: string | undefined;
+    // (undocumented)
+    readonly scopeKey?: string | undefined;
     // (undocumented)
     readonly signal?: {
         readonly aborted: boolean;

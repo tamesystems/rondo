@@ -248,7 +248,7 @@
     "reconcileConfirmed": "packages/durable-effects/src/kernel.ts#reconcileAttempt:688-706",
     "reconcileAbsent": "packages/durable-effects/src/kernel.ts#reconcileAttempt:688-706",
     "reconcileUnknown": "packages/durable-effects/src/kernel.ts#reconcileAttempt:688-706",
-    "quarantineRecord": "packages/durable-effects/src/types.ts#buildQuarantinedRecord:359-378",
+    "quarantineRecord": "packages/durable-effects/src/types.ts#buildQuarantinedRecord:380-399",
     "clearRecord": "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:364-393"
   },
   "rules": [

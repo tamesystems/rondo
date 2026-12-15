@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.e1pages.ignition.stacks.common.ConnectionProfileConfig;
+import com.inductiveautomation.ignition.common.gson.Gson;
+import com.inductiveautomation.ignition.common.gson.JsonArray;
 import com.inductiveautomation.ignition.common.gson.JsonObject;
 import com.inductiveautomation.ignition.common.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
@@ -27,6 +29,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 final class GatewaySafetyIntegrationTest {
 
+  private static final Gson GSON = new Gson();
+
   @TempDir Path tempDir;
 
   private HttpServer mockAis;
@@ -37,6 +41,8 @@ final class GatewaySafetyIntegrationTest {
   private final AtomicReference<String> observedCheckpointMidFlight = new AtomicReference<>("");
   private volatile int nextStatus = 200;
   private volatile String nextBody = "{\"jde__status\":\"SUCCESS\",\"orderNumber\":\"240118\"}";
+
+  private record TestLease(String lockName, String ownerId, String fenceToken) {}
 
   @BeforeEach
   void setUp() throws IOException {
@@ -55,6 +61,26 @@ final class GatewaySafetyIntegrationTest {
           byte[] bytes = nextBody.getBytes(StandardCharsets.UTF_8);
           exchange.getResponseHeaders().add("Content-Type", "application/json");
           exchange.sendResponseHeaders(nextStatus, bytes.length);
+          exchange.getResponseBody().write(bytes);
+          exchange.close();
+        });
+    mockAis.createContext(
+        "/jderest/v2/dataservice",
+        exchange -> {
+          aisCalls.incrementAndGet();
+          byte[] bytes = "{\"fs_DATABROWSE_F4101\":{}}".getBytes(StandardCharsets.UTF_8);
+          exchange.getResponseHeaders().add("Content-Type", "application/json");
+          exchange.sendResponseHeaders(200, bytes.length);
+          exchange.getResponseBody().write(bytes);
+          exchange.close();
+        });
+    mockAis.createContext(
+        "/jderest/v2/formservice",
+        exchange -> {
+          aisCalls.incrementAndGet();
+          byte[] bytes = "{\"fs_P4101\":{}}".getBytes(StandardCharsets.UTF_8);
+          exchange.getResponseHeaders().add("Content-Type", "application/json");
+          exchange.sendResponseHeaders(200, bytes.length);
           exchange.getResponseBody().write(bytes);
           exchange.close();
         });
@@ -134,47 +160,348 @@ final class GatewaySafetyIntegrationTest {
         lockOwner);
   }
 
+  private TestLease acquireSessionLease(
+      String sessionId, String lockName, String scopeKey, String attemptId, String revision) {
+    JsonObject body = new JsonObject();
+    body.addProperty("ownerId", "client-" + lockName);
+    if (!scopeKey.isEmpty()) {
+      body.addProperty("scopeKey", scopeKey);
+    }
+    if (!attemptId.isEmpty()) {
+      body.addProperty("attemptId", attemptId);
+    }
+    if (!revision.isEmpty()) {
+      body.addProperty("revision", revision);
+    }
+    E1StacksRouteCore.HttpRes res =
+        routeCore.handleAcquireLock(
+            authedReqForSession(sessionId, "POST", "csrf-token-123", GSON.toJson(body), "", "", ""),
+            "line-1",
+            lockName);
+    assertEquals(200, res.statusCode(), "Expected lock acquisition to succeed: " + res.bodyJson());
+    JsonObject parsed = JsonParser.parseString(res.bodyJson()).getAsJsonObject();
+    return new TestLease(
+        lockName, parsed.get("ownerId").getAsString(), parsed.get("fenceToken").getAsString());
+  }
+
+  private String buildPendingJournalJson(String scopeKey, String attemptId, String revision) {
+    JsonObject rec = new JsonObject();
+    rec.addProperty("schemaVersion", 1);
+    rec.addProperty("scopeKey", scopeKey);
+    rec.addProperty("attemptId", attemptId);
+    rec.addProperty("revision", revision);
+    rec.addProperty("status", "pending");
+    rec.addProperty("stepIndex", 0);
+    rec.add("steps", new JsonArray());
+    rec.add("payload", new JsonObject());
+    rec.addProperty("createdAtMs", 1_700_000_000_000L);
+    rec.addProperty("updatedAtMs", 1_700_000_000_000L);
+    return GSON.toJson(rec);
+  }
+
+  private E1StacksRouteCore.HttpRes claimPendingCheckpoint(
+      String sessionId,
+      TestLease lease,
+      String scopeKey,
+      String attemptId,
+      String expectedRevision,
+      String nextRevision) {
+    String journalJson = buildPendingJournalJson(scopeKey, attemptId, nextRevision);
+    JsonObject putBody = new JsonObject();
+    putBody.addProperty("value", journalJson);
+    if (expectedRevision != null && !expectedRevision.isEmpty()) {
+      putBody.addProperty("expectedRevision", expectedRevision);
+    }
+    putBody.addProperty("nextRevision", nextRevision);
+    putBody.addProperty("attemptId", attemptId);
+    return routeCore.handlePutCheckpoint(
+        authedReqForSession(
+            sessionId,
+            "PUT",
+            "csrf-token-123",
+            GSON.toJson(putBody),
+            lease.lockName(),
+            lease.fenceToken(),
+            lease.ownerId()),
+        "line-1",
+        scopeKey);
+  }
+
+  private String buildDurableInvokeBody(
+      TestLease lease, String scopeKey, String attemptId, String revision, String orchName) {
+    JsonObject body = new JsonObject();
+    body.addProperty("kind", "orchestration");
+    body.addProperty("mode", "mutation");
+    body.addProperty("connectionProfile", "default");
+    body.addProperty("stationKey", "line-1");
+    body.addProperty("lockName", lease.lockName());
+    body.addProperty("lockOwnerId", lease.ownerId());
+    body.addProperty("lockFenceToken", lease.fenceToken());
+    body.addProperty("scopeKey", scopeKey);
+    body.addProperty("attemptId", attemptId);
+    body.addProperty("revision", revision);
+    body.addProperty("name", orchName);
+    body.add("payload", new JsonObject());
+    return GSON.toJson(body);
+  }
+
   @Test
-  void checkpointEndpointPersistsAcrossReopenAndProxyDoesNotScribbleCheckpoints() {
+  void checkpointEndpointPersistsAcrossReopenAndRejectsUnfencedWritesAndInvokes() {
     assertEquals("wal", checkpointStore.readJournalMode().toLowerCase());
     assertEquals(2, checkpointStore.readSynchronousMode());
 
-    String journalJson = "{\"schemaVersion\":1,\"status\":\"pending\",\"attemptId\":\"a-1\"}";
-    E1StacksRouteCore.HttpRes putRes =
-        routeCore.handlePutCheckpoint(
-            authedReq("PUT", "csrf-token-123", "{\"value\":" + new com.inductiveautomation.ignition.common.gson.Gson().toJson(journalJson) + "}"),
-            "line-1",
-            "e1-stacks.mutation-checkpoint.wo-complete");
-    assertEquals(200, putRes.statusCode());
+    String scopeKey = "v2|mutation-checkpoint|wo-complete|M30";
+    String journalJson = buildPendingJournalJson(scopeKey, "att-1", "rev-1");
 
-    // Invoking AIS with a legacy checkpointKey field must NOT overwrite or scribble into checkpoints.
-    String invokeBody =
+    // Unfenced checkpoint PUT and DELETE MUST fail closed with 409 LOCK_LOST.
+    JsonObject unfencedPut = new JsonObject();
+    unfencedPut.addProperty("value", journalJson);
+    unfencedPut.addProperty("nextRevision", "rev-1");
+    assertEquals(
+        409,
+        routeCore
+            .handlePutCheckpoint(
+                authedReq("PUT", "csrf-token-123", GSON.toJson(unfencedPut)), "line-1", scopeKey)
+            .statusCode());
+    assertTrue(checkpointStore.getCheckpoint("line-1", scopeKey).isEmpty());
+
+    // Unfenced durable orchestration invoke MUST fail closed with 409 LOCK_LOST and 0 AIS calls.
+    String unfencedInvoke =
         """
         {
           "kind": "orchestration",
           "connectionProfile": "default",
           "stationKey": "line-1",
-          "checkpointKey": "e1-stacks.pending.wo-complete",
           "name": "ORCH_WO_COMPLETE",
-          "payload": { "WorkOrder": "00480102", "QtyCompleted": "0" }
+          "payload": { "WorkOrder": "00480102" }
         }
         """;
+    assertEquals(
+        409,
+        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", unfencedInvoke)).statusCode());
+    assertEquals(0, aisCalls.get());
+
+    // Mutating Form Service marked mode="read" MUST STILL be rejected with 409 LOCK_LOST.
+    String disguisedFormWrite =
+        """
+        {
+          "kind": "service",
+          "mode": "read",
+          "stationKey": "line-1",
+          "service": "/formservice.ais",
+          "payload": { "formName": "P4113_W4113A", "formServiceAction": "U" }
+        }
+        """;
+    assertEquals(
+        409,
+        routeCore
+            .handleInvoke(authedReq("POST", "csrf-token-123", disguisedFormWrite))
+            .statusCode());
+    assertEquals(0, aisCalls.get());
+
+    // Read-only Data Service and read-only Form Service succeed without a mutation lease fence.
+    assertEquals(
+        200,
+        routeCore
+            .handleInvoke(
+                authedReq(
+                    "POST",
+                    "csrf-token-123",
+                    "{\"kind\":\"service\",\"mode\":\"read\",\"service\":\"/dataservice.ais\",\"payload\":{}}"))
+            .statusCode());
+    assertEquals(
+        200,
+        routeCore
+            .handleInvoke(
+                authedReq(
+                    "POST",
+                    "csrf-token-123",
+                    "{\"kind\":\"service\",\"mode\":\"read\",\"service\":\"/formservice.ais\",\"payload\":{\"formName\":\"P4101\",\"formServiceAction\":\"R\"}}"))
+            .statusCode());
+    assertEquals(2, aisCalls.get());
+
+    // Fenced CAS claim + durable operation-bound invoke succeeds and survives reopen.
+    TestLease lease = acquireSessionLease("sess-1", "lock-wo-1", scopeKey, "att-1", "");
+    assertEquals(
+        200,
+        claimPendingCheckpoint("sess-1", lease, scopeKey, "att-1", null, "rev-1").statusCode());
+
     E1StacksRouteCore.HttpRes res =
-        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", invokeBody));
+        routeCore.handleInvoke(
+            authedReq(
+                "POST",
+                "csrf-token-123",
+                buildDurableInvokeBody(lease, scopeKey, "att-1", "rev-1", "ORCH_WO_COMPLETE")));
     assertEquals(200, res.statusCode());
+    assertEquals(3, aisCalls.get());
     assertTrue(checkpointStore.getCheckpoint("line-1", "e1-stacks.pending.wo-complete").isEmpty());
 
-    // Reopen SQLite from disk to prove durability across Gateway restarts.
+    // Reopen SQLite from disk to prove checkpoint + dispatch durability across Gateway restarts.
     checkpointStore.close();
     checkpointStore = new CheckpointStore(tempDir.resolve("checkpoints.db"));
-    Optional<String> persisted =
-        checkpointStore.getCheckpoint("line-1", "e1-stacks.mutation-checkpoint.wo-complete");
+    Optional<CheckpointStore.CheckpointEntry> persisted =
+        checkpointStore.getCheckpointEntry("line-1", scopeKey);
     assertTrue(persisted.isPresent());
-    assertEquals(journalJson, persisted.get());
+    assertEquals("rev-1", persisted.get().revision());
+    assertEquals(journalJson, persisted.get().valueJson());
+    Optional<CheckpointStore.DispatchRecord> dispatch =
+        checkpointStore.getDispatch("line-1", scopeKey, "att-1");
+    assertTrue(dispatch.isPresent());
+    assertEquals("completed", dispatch.get().status());
+  }
+
+  @Test
+  void enforcesOperationBoundFencingAtomicDispatchAdmissionAndCasPrefixList() {
+    String scopeA = "v2|mutation-checkpoint|spec-A|M30";
+    String scopeB = "v2|mutation-checkpoint|spec-B|M30";
+    String scopePct = "v2|mutation-checkpoint|spec_%_lit|M30";
+
+    TestLease leaseA = acquireSessionLease("sess-1", "lock-a", scopeA, "att-a1", "");
+
+    // Lease bound to scopeA MUST NOT write checkpoint for scopeB!
+    assertEquals(
+        409,
+        claimPendingCheckpoint("sess-1", leaseA, scopeB, "att-a1", null, "rev-b1").statusCode());
+    assertTrue(checkpointStore.getCheckpoint("line-1", scopeB).isEmpty());
+
+    // Durable invoke BEFORE pending checkpoint is committed MUST fail with 409 ATTEMPT_CONFLICT (0 AIS calls).
+    E1StacksRouteCore.HttpRes noCheckpointRes =
+        routeCore.handleInvoke(
+            authedReq(
+                "POST",
+                "csrf-token-123",
+                buildDurableInvokeBody(leaseA, scopeA, "att-a1", "rev-a1", "ORCH_WO_COMPLETE")));
+    assertEquals(409, noCheckpointRes.statusCode());
+    assertTrue(noCheckpointRes.bodyJson().contains("ATTEMPT_CONFLICT"));
+    assertEquals(0, aisCalls.get());
+
+    // Commit pending checkpoint for scopeA at rev-a1.
+    assertEquals(
+        200,
+        claimPendingCheckpoint("sess-1", leaseA, scopeA, "att-a1", null, "rev-a1").statusCode());
+
+    // Duplicate create (expectedRevision empty when row exists) MUST fail with 409 REVISION_CONFLICT.
+    E1StacksRouteCore.HttpRes dupCreate =
+        claimPendingCheckpoint("sess-1", leaseA, scopeA, "att-a1", null, "rev-a2");
+    assertEquals(409, dupCreate.statusCode());
+    assertTrue(dupCreate.bodyJson().contains("REVISION_CONFLICT"));
+
+    // Wrong expectedRevision on update MUST fail with 409 REVISION_CONFLICT.
+    E1StacksRouteCore.HttpRes badCas =
+        claimPendingCheckpoint("sess-1", leaseA, scopeA, "att-a1", "rev-wrong", "rev-a2");
+    assertEquals(409, badCas.statusCode());
+    assertTrue(badCas.bodyJson().contains("REVISION_CONFLICT"));
+
+    // Invoking with wrong revision or wrong attemptId MUST fail with 409 and 0 AIS calls.
+    assertEquals(
+        409,
+        routeCore
+            .handleInvoke(
+                authedReq(
+                    "POST",
+                    "csrf-token-123",
+                    buildDurableInvokeBody(leaseA, scopeA, "att-a1", "rev-wrong", "ORCH_WO_COMPLETE")))
+            .statusCode());
+    assertEquals(
+        409,
+        routeCore
+            .handleInvoke(
+                authedReq(
+                    "POST",
+                    "csrf-token-123",
+                    buildDurableInvokeBody(leaseA, scopeA, "att-other", "rev-a1", "ORCH_WO_COMPLETE")))
+            .statusCode());
+    assertEquals(0, aisCalls.get());
+
+    // Valid operation-bound durable invoke succeeds once, then duplicate re-invoke is blocked fail-closed!
+    assertEquals(
+        200,
+        routeCore
+            .handleInvoke(
+                authedReq(
+                    "POST",
+                    "csrf-token-123",
+                    buildDurableInvokeBody(leaseA, scopeA, "att-a1", "rev-a1", "ORCH_WO_COMPLETE")))
+            .statusCode());
+    assertEquals(1, aisCalls.get());
+
+    E1StacksRouteCore.HttpRes dupDispatch =
+        routeCore.handleInvoke(
+            authedReq(
+                "POST",
+                "csrf-token-123",
+                buildDurableInvokeBody(leaseA, scopeA, "att-a1", "rev-a1", "ORCH_WO_COMPLETE")));
+    assertEquals(409, dupDispatch.statusCode());
+    assertTrue(dupDispatch.bodyJson().contains("DISPATCH_ALREADY_ADMITTED"));
+    assertEquals(1, aisCalls.get());
+
+    // Native prefix listing returns exact literal prefix matches without SQL LIKE wildcard leaks.
+    TestLease leasePct = acquireSessionLease("sess-1", "lock-pct", scopePct, "att-p1", "");
+    assertEquals(
+        200,
+        claimPendingCheckpoint("sess-1", leasePct, scopePct, "att-p1", null, "rev-p1")
+            .statusCode());
+
+    E1StacksRouteCore.HttpRes listAll =
+        routeCore.handleListCheckpoints(
+            authedReq("GET", "", ""), "line-1", "v2|mutation-checkpoint|");
+    assertEquals(200, listAll.statusCode());
+    JsonObject listAllJson = JsonParser.parseString(listAll.bodyJson()).getAsJsonObject();
+    assertEquals(2, listAllJson.getAsJsonArray("entries").size());
+    assertEquals(1, listAllJson.getAsJsonArray("dispatches").size());
+
+    E1StacksRouteCore.HttpRes listLiteralPct =
+        routeCore.handleListCheckpoints(
+            authedReq("GET", "", ""), "line-1", "v2|mutation-checkpoint|spec_%");
+    assertEquals(200, listLiteralPct.statusCode());
+    JsonArray pctEntries =
+        JsonParser.parseString(listLiteralPct.bodyJson())
+            .getAsJsonObject()
+            .getAsJsonArray("entries");
+    assertEquals(1, pctEntries.size());
+    assertEquals(scopePct, pctEntries.get(0).getAsJsonObject().get("key").getAsString());
+
+    // CAS DELETE rejects stale expectedRevision and succeeds with matching revision + active fence.
+    assertEquals(
+        409,
+        routeCore
+            .handleDeleteCheckpoint(
+                authedReqForSession(
+                    "sess-1",
+                    "DELETE",
+                    "csrf-token-123",
+                    "",
+                    leasePct.lockName(),
+                    leasePct.fenceToken(),
+                    leasePct.ownerId()),
+                "line-1",
+                scopePct,
+                "rev-wrong")
+            .statusCode());
+    assertTrue(checkpointStore.getCheckpoint("line-1", scopePct).isPresent());
+
+    assertEquals(
+        200,
+        routeCore
+            .handleDeleteCheckpoint(
+                authedReqForSession(
+                    "sess-1",
+                    "DELETE",
+                    "csrf-token-123",
+                    "",
+                    leasePct.lockName(),
+                    leasePct.fenceToken(),
+                    leasePct.ownerId()),
+                "line-1",
+                scopePct,
+                "rev-p1")
+            .statusCode());
+    assertTrue(checkpointStore.getCheckpoint("line-1", scopePct).isEmpty());
   }
 
   @Test
   void leaseRenewalAndGatewayDispatchLeaseGuardFailClosed() {
+    String scopeKey = "v2|bulk-ledger|bulk-wo|M30";
     E1StacksRouteCore.HttpRes acquired =
         routeCore.handleAcquireLock(
             authedReq("POST", "csrf-token-123", "{\"ownerId\":\"frame-2:1\"}"),
@@ -184,11 +511,11 @@ final class GatewaySafetyIntegrationTest {
     JsonObject leaseA = JsonParser.parseString(acquired.bodyJson()).getAsJsonObject();
     String ownerA = leaseA.get("ownerId").getAsString();
     String fenceA = leaseA.get("fenceToken").getAsString();
+    TestLease testLeaseA = new TestLease("bulk-wo", ownerA, fenceA);
     assertTrue(ownerA.startsWith("sess-1::"));
     assertTrue(fenceA.startsWith("ft-"));
 
-    // Cross-session collision check: a DIFFERENT Perspective session sending the EXACT same
-    // client ownerId ("frame-2:1") MUST be rejected with 409 LOCKED!
+    // Cross-session collision check: DIFFERENT Perspective session sending identical client ownerId MUST get 409 LOCKED!
     assertEquals(
         409,
         routeCore
@@ -199,7 +526,7 @@ final class GatewaySafetyIntegrationTest {
                 "bulk-wo")
             .statusCode());
 
-    // Even the SAME session attempting a fresh acquire while unexpired MUST fail closed (no re-entry).
+    // Even SAME session attempting fresh acquire while unexpired MUST fail closed (no re-entry).
     assertEquals(
         409,
         routeCore
@@ -248,97 +575,62 @@ final class GatewaySafetyIntegrationTest {
                 "bulk-wo")
             .statusCode());
 
-    // Gateway-side lease check at dispatch blocks stale fenceToken, missing fenceToken, and foreign session before AIS.
-    String staleFenceDispatch =
-        """
-        {
-          "kind": "orchestration",
-          "stationKey": "line-1",
-          "lockName": "bulk-wo",
-          "lockOwnerId": "%s",
-          "lockFenceToken": "ft-stale",
-          "name": "ORCH_WO_COMPLETE",
-          "payload": {}
-        }
-        """
-            .formatted(ownerA);
-    E1StacksRouteCore.HttpRes denied =
-        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", staleFenceDispatch));
-    assertEquals(409, denied.statusCode());
-    assertTrue(denied.bodyJson().contains("LOCK_LOST"));
+    // Fenced checkpoint PUT rejects stale fenceToken without mutating SQLite, and accepts active fenceToken.
     assertEquals(
-        0, aisCalls.get(), "Dispatch must be aborted before contacting AIS when lease fence is stale.");
+        409,
+        claimPendingCheckpoint(
+                "sess-1", new TestLease("bulk-wo", ownerA, "ft-stale"), scopeKey, "att-1", null, "rev-1")
+            .statusCode());
+    assertTrue(checkpointStore.getCheckpoint("line-1", scopeKey).isEmpty());
 
-    // Foreign session presenting ownerA + fenceA is also rejected before AIS.
-    String validDispatch =
-        """
-        {
-          "kind": "orchestration",
-          "stationKey": "line-1",
-          "lockName": "bulk-wo",
-          "lockOwnerId": "%s",
-          "lockFenceToken": "%s",
-          "name": "ORCH_WO_COMPLETE",
-          "payload": {}
-        }
-        """
-            .formatted(ownerA, fenceA);
+    assertEquals(
+        200,
+        claimPendingCheckpoint("sess-1", testLeaseA, scopeKey, "att-1", null, "rev-1")
+            .statusCode());
+
+    // Stale fenceToken or foreign session on durable invoke is rejected before AIS.
+    assertEquals(
+        409,
+        routeCore
+            .handleInvoke(
+                authedReq(
+                    "POST",
+                    "csrf-token-123",
+                    buildDurableInvokeBody(
+                        new TestLease("bulk-wo", ownerA, "ft-stale"),
+                        scopeKey,
+                        "att-1",
+                        "rev-1",
+                        "ORCH_WO_COMPLETE")))
+            .statusCode());
     assertEquals(
         409,
         routeCore
             .handleInvoke(
                 authedReqForSession(
-                    "sess-2", "POST", "csrf-token-123", validDispatch, "", "", ""))
+                    "sess-2",
+                    "POST",
+                    "csrf-token-123",
+                    buildDurableInvokeBody(testLeaseA, scopeKey, "att-1", "rev-1", "ORCH_WO_COMPLETE"),
+                    "",
+                    "",
+                    ""))
             .statusCode());
     assertEquals(0, aisCalls.get());
 
-    // Fenced checkpoint PUT/DELETE rejects stale fenceToken without mutating SQLite, and accepts active fenceToken.
-    E1StacksRouteCore.HttpRes badPut =
-        routeCore.handlePutCheckpoint(
-            authedReqForSession(
-                "sess-1",
-                "PUT",
-                "csrf-token-123",
-                "{\"value\":\"stale-write\"}",
-                "bulk-wo",
-                "ft-stale",
-                ownerA),
-            "line-1",
-            "cp-fenced");
-    assertEquals(409, badPut.statusCode());
-    assertTrue(checkpointStore.getCheckpoint("line-1", "cp-fenced").isEmpty());
-
-    E1StacksRouteCore.HttpRes okPut =
-        routeCore.handlePutCheckpoint(
-            authedReqForSession(
-                "sess-1",
-                "PUT",
-                "csrf-token-123",
-                "{\"value\":\"active-write\"}",
-                "bulk-wo",
-                fenceA,
-                ownerA),
-            "line-1",
-            "cp-fenced");
-    assertEquals(200, okPut.statusCode());
-    assertEquals(Optional.of("active-write"), checkpointStore.getCheckpoint("line-1", "cp-fenced"));
-
-    E1StacksRouteCore.HttpRes badDel =
-        routeCore.handleDeleteCheckpoint(
-            authedReqForSession(
-                "sess-1", "DELETE", "csrf-token-123", "", "bulk-wo", "ft-stale", ownerA),
-            "line-1",
-            "cp-fenced");
-    assertEquals(409, badDel.statusCode());
-    assertEquals(Optional.of("active-write"), checkpointStore.getCheckpoint("line-1", "cp-fenced"));
-
     // Active lease owner proceeds normally on AIS invoke.
-    E1StacksRouteCore.HttpRes allowed =
-        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", validDispatch));
-    assertEquals(200, allowed.statusCode());
+    assertEquals(
+        200,
+        routeCore
+            .handleInvoke(
+                authedReq(
+                    "POST",
+                    "csrf-token-123",
+                    buildDurableInvokeBody(testLeaseA, scopeKey, "att-1", "rev-1", "ORCH_WO_COMPLETE")))
+            .statusCode());
     assertEquals(1, aisCalls.get());
 
-    // After release, old fenceToken is rejected on both AIS invoke and checkpoint writes.
+    // After release, old fenceToken is rejected on both AIS invoke and checkpoint delete.
     assertEquals(
         200,
         routeCore
@@ -346,7 +638,14 @@ final class GatewaySafetyIntegrationTest {
                 authedReq("DELETE", "csrf-token-123", ""), "line-1", "bulk-wo", ownerA, fenceA)
             .statusCode());
     assertEquals(
-        409, routeCore.handleInvoke(authedReq("POST", "csrf-token-123", validDispatch)).statusCode());
+        409,
+        routeCore
+            .handleInvoke(
+                authedReq(
+                    "POST",
+                    "csrf-token-123",
+                    buildDurableInvokeBody(testLeaseA, scopeKey, "att-1", "rev-1", "ORCH_WO_COMPLETE")))
+            .statusCode());
     assertEquals(
         409,
         routeCore
@@ -354,36 +653,62 @@ final class GatewaySafetyIntegrationTest {
                 authedReqForSession(
                     "sess-1", "DELETE", "csrf-token-123", "", "bulk-wo", fenceA, ownerA),
                 "line-1",
-                "cp-fenced")
+                scopeKey,
+                "rev-1")
             .statusCode());
     assertEquals(1, aisCalls.get());
   }
 
   @Test
-  void http5xxAndOversizedRepliesSettleToUnknownWithoutRetrying() {
+  void http5xxAndOversizedRepliesSettleToUnknownAndPreserveVisibleAdmittedDispatch() {
+    String scope500 = "v2|mutation-checkpoint|wo-500|M30";
+    TestLease lease1 = acquireSessionLease("sess-1", "lock-500", scope500, "att-500", "");
+    assertEquals(
+        200,
+        claimPendingCheckpoint("sess-1", lease1, scope500, "att-500", null, "rev-500").statusCode());
+
     nextStatus = 500;
     nextBody = "{\"message\":\"JDE internal error\"}";
-    String invokeBody =
-        """
-        {
-          "kind": "orchestration",
-          "stationKey": "line-1",
-          "checkpointKey": "e1-stacks.pending.wo-500",
-          "name": "ORCH_WO_COMPLETE",
-          "payload": {}
-        }
-        """;
     E1StacksRouteCore.HttpRes res =
-        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", invokeBody));
+        routeCore.handleInvoke(
+            authedReq(
+                "POST",
+                "csrf-token-123",
+                buildDurableInvokeBody(lease1, scope500, "att-500", "rev-500", "ORCH_WO_COMPLETE")));
     assertEquals(502, res.statusCode());
     assertEquals(1, aisCalls.get(), "Uncertain 5xx write must never auto-retry.");
     assertTrue(res.bodyJson().contains("\"outcome\":\"unknown\""));
 
+    // Release lease (simulating lease expiry / client disconnect): checkpoint AND admitted uncertain dispatch stay visible!
+    routeCore.handleReleaseLock(
+        authedReq("DELETE", "csrf-token-123", ""),
+        "line-1",
+        lease1.lockName(),
+        lease1.ownerId(),
+        lease1.fenceToken());
+    E1StacksRouteCore.HttpRes getCp =
+        routeCore.handleGetCheckpoint(authedReq("GET", "", ""), "line-1", scope500);
+    assertEquals(200, getCp.statusCode());
+    JsonObject cpJson = JsonParser.parseString(getCp.bodyJson()).getAsJsonObject();
+    assertEquals("rev-500", cpJson.get("revision").getAsString());
+    assertTrue(cpJson.has("dispatch"));
+    assertEquals("uncertain", cpJson.getAsJsonObject("dispatch").get("status").getAsString());
+
     // Oversized body (> 4096 bytes) also maps cleanly to OutcomeUnknown.
+    String scopeOver = "v2|mutation-checkpoint|wo-over|M30";
+    TestLease lease2 = acquireSessionLease("sess-1", "lock-over", scopeOver, "att-over", "");
+    assertEquals(
+        200,
+        claimPendingCheckpoint("sess-1", lease2, scopeOver, "att-over", null, "rev-over")
+            .statusCode());
     nextStatus = 200;
     nextBody = "\"" + "X".repeat(6_000) + "\"";
     E1StacksRouteCore.HttpRes oversize =
-        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", invokeBody));
+        routeCore.handleInvoke(
+            authedReq(
+                "POST",
+                "csrf-token-123",
+                buildDurableInvokeBody(lease2, scopeOver, "att-over", "rev-over", "ORCH_WO_COMPLETE")));
     assertEquals(502, oversize.statusCode());
     assertTrue(oversize.bodyJson().contains("OUTCOME_UNKNOWN"));
   }
@@ -392,12 +717,16 @@ final class GatewaySafetyIntegrationTest {
   void jdeWarningPassesThroughForClientOutcomeClassification() {
     nextStatus = 200;
     nextBody = "{\"jde__status\":\"WARNING\",\"jde__simpleMessage\":\"Continue on error triggered\"}";
+    String scope = "v2|mutation-checkpoint|wo-warn|M30";
+    TestLease lease = acquireSessionLease("sess-1", "lock-warn", scope, "att-w1", "");
+    assertEquals(
+        200, claimPendingCheckpoint("sess-1", lease, scope, "att-w1", null, "rev-w1").statusCode());
     E1StacksRouteCore.HttpRes res =
         routeCore.handleInvoke(
             authedReq(
                 "POST",
                 "csrf-token-123",
-                "{\"kind\":\"orchestration\",\"name\":\"ORCH_WO_COMPLETE\",\"payload\":{}}"));
+                buildDurableInvokeBody(lease, scope, "att-w1", "rev-w1", "ORCH_WO_COMPLETE")));
     assertEquals(200, res.statusCode());
     assertTrue(res.bodyJson().contains("\"jde__status\":\"WARNING\""));
   }
@@ -423,7 +752,7 @@ final class GatewaySafetyIntegrationTest {
             authedReq(
                 "POST",
                 "csrf-token-123",
-                "{\"kind\":\"orchestration\",\"name\":\"ORCH_WO_COMPLETE\",\"payload\":{}}"));
+                "{\"kind\":\"orchestration\",\"mode\":\"read\",\"name\":\"ORCH_WO_QUERY\",\"payload\":{}}"));
     assertEquals(444, expired.statusCode());
     assertTrue(expired.bodyJson().contains("SESSION_EXPIRED"));
     assertTrue(sessionVault.get("sess-1", "default").isEmpty());
@@ -436,7 +765,7 @@ final class GatewaySafetyIntegrationTest {
             authedReq(
                 "POST",
                 "wrong-csrf",
-                "{\"kind\":\"orchestration\",\"name\":\"ORCH_WO_COMPLETE\",\"payload\":{}}"));
+                "{\"kind\":\"orchestration\",\"mode\":\"read\",\"name\":\"ORCH_WO_COMPLETE\",\"payload\":{}}"));
     assertEquals(403, badCsrf.statusCode());
 
     E1StacksRouteCore.HttpReq unauthed =
@@ -566,14 +895,18 @@ final class GatewaySafetyIntegrationTest {
 
       // Advance past TTL: lease A lapses and session B atomically acquires a new fencing token.
       nowMs.addAndGet(6_000L);
-      assertFalse(
-          timedStore.putCheckpointFenced(
+      assertEquals(
+          CheckpointStore.MutationOutcome.LOCK_LOST,
+          timedStore.putCheckpointCasFenced(
               "line-1",
               "cp-1",
               "{\"stale\":true}",
+              null,
+              "rev-stale",
               "op-lock",
               leaseA.get().ownerId(),
-              leaseA.get().fenceToken()));
+              leaseA.get().fenceToken(),
+              "att-stale"));
       assertTrue(timedStore.getCheckpoint("line-1", "cp-1").isEmpty());
 
       Optional<CheckpointStore.LockLease> leaseB =
@@ -585,28 +918,36 @@ final class GatewaySafetyIntegrationTest {
       assertFalse(
           timedStore.renewLock(
               "line-1", "op-lock", leaseA.get().ownerId(), leaseA.get().fenceToken(), 5_000L));
-      assertFalse(
-          timedStore.putCheckpointFenced(
+      assertEquals(
+          CheckpointStore.MutationOutcome.LOCK_LOST,
+          timedStore.putCheckpointCasFenced(
               "line-1",
               "cp-1",
               "{\"stale\":true}",
+              null,
+              "rev-stale",
               "op-lock",
               leaseA.get().ownerId(),
-              leaseA.get().fenceToken()));
+              leaseA.get().fenceToken(),
+              "att-stale"));
       timedStore.releaseLock("line-1", "op-lock", leaseA.get().ownerId(), leaseA.get().fenceToken());
       assertTrue(
           timedStore.isLockHeldByFence(
               "line-1", "op-lock", leaseB.get().ownerId(), leaseB.get().fenceToken()));
 
-      // Active lease B writes checkpoint cleanly.
-      assertTrue(
-          timedStore.putCheckpointFenced(
+      // Active lease B writes checkpoint with CAS cleanly.
+      assertEquals(
+          CheckpointStore.MutationOutcome.OK,
+          timedStore.putCheckpointCasFenced(
               "line-1",
               "cp-1",
               "{\"owner\":\"B\"}",
+              null,
+              "rev-b1",
               "op-lock",
               leaseB.get().ownerId(),
-              leaseB.get().fenceToken()));
+              leaseB.get().fenceToken(),
+              "att-b1"));
       assertEquals(Optional.of("{\"owner\":\"B\"}"), timedStore.getCheckpoint("line-1", "cp-1"));
     }
   }

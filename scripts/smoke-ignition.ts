@@ -170,12 +170,30 @@ function handleMockLock(
 function handleMockCheckpointOrLock(
   req: IncomingMessage,
   res: ServerResponse,
-  pathname: string,
+  url: URL,
   body: string,
   ctrl: MockGatewayControl,
 ): boolean {
+  const { pathname } = url
   if (pathname.startsWith('/data/e1-stacks/checkpoints/')) {
-    const key = pathname.slice('/data/e1-stacks/checkpoints/'.length)
+    const rest = pathname.slice('/data/e1-stacks/checkpoints/'.length)
+    const slash = rest.indexOf('/')
+    if (req.method === 'GET' && slash < 0) {
+      const stationPrefix = `${rest}/`
+      const prefix = url.searchParams.get('prefix') ?? ''
+      const entries = Array.from(ctrl.checkpoints.entries())
+        .filter(([k]) => k.startsWith(stationPrefix))
+        .map(([k, value]) => ({
+          key: decodeURIComponent(k.slice(stationPrefix.length)),
+          value,
+        }))
+        .filter((entry) => entry.key.startsWith(prefix))
+      res
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ entries, dispatches: [] }))
+      return true
+    }
+    const key = rest
     if (req.method === 'GET') {
       const val = ctrl.checkpoints.get(key)
       if (val === undefined) {
@@ -493,7 +511,7 @@ async function startHarnessServer(
         res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }).end(bundleBytes)
         return
       }
-      if (handleMockCheckpointOrLock(req, res, url.pathname, body, ctrl)) {
+      if (handleMockCheckpointOrLock(req, res, url, body, ctrl)) {
         return
       }
       if (handleMockAisOrControl(req, res, url.pathname, body, ctrl)) {

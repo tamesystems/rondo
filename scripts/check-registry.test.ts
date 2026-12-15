@@ -43,6 +43,7 @@ describe('unified executable check registry', () => {
     expect(releaseCheckIds).toContain('statecharts')
     expect(releaseCheckIds).toContain('ecosystem-build')
     expect(releaseCheckIds).toContain('ecosystem-api')
+    expect(releaseCheckIds).toContain('ignition-cas-conformance')
     expect(releaseCheckIds).toContain('mutation-changed')
     expect(releaseCheckIds).toContain('tier0-ast-mutation-changed')
     expect(release.build.map((s) => s.id)).toEqual([
@@ -57,9 +58,13 @@ describe('unified executable check registry', () => {
     const ciLinux = getProfileSteps('ci-linux', root)
     const ciIds = ciLinux.map((s) => s.id)
     expect(ciIds.filter((id) => id === 'build-studio')).toHaveLength(1)
+    expect(ciIds).toContain('ignition-cas-conformance')
     expect(ciIds).toContain('mutation-changed')
     expect(ciIds).toContain('tier0-ast-mutation-changed')
     expect(ciIds).toContain('ecosystem-verify-tarballs')
+    expect(getProfileSteps('ci-windows', root).map((s) => s.id)).toContain(
+      'ignition-cas-conformance',
+    )
     expect(ciIds.indexOf('build-studio')).toBeLessThan(ciIds.indexOf('smoke-stacks'))
     expect(ciIds.indexOf('smoke-stacks')).toBeLessThan(ciIds.indexOf('package-studio'))
     expect(ciIds.indexOf('package-studio')).toBeLessThan(ciIds.indexOf('browser-ltl-ci'))
@@ -77,6 +82,13 @@ describe('unified executable check registry', () => {
     const ciYml = readFileSync('.github/workflows/ci.yml', 'utf8')
     expect(ciYml).toContain('scripts/check-registry.ts --profile=ci-linux')
     expect(ciYml).toContain('scripts/check-registry.ts --profile=ci-windows')
+    const ignYml = readFileSync('.github/workflows/ignition-module.yml', 'utf8')
+    expect(ignYml).toContain("'packages/durable-effects/**'")
+    expect(ignYml).toContain("'packages/rondo-stacks/**'")
+    expect(ignYml).toContain('scripts/check-registry.ts --step=ignition-cas-conformance')
+    expect(pkgJson.scripts['ignition:test']).toContain(
+      'scripts/check-registry.ts --step=ignition-gateway-tests',
+    )
   })
 })
 

@@ -283,6 +283,7 @@ describe('a release, against a real repository', () => {
       'Ecosystem SDK build',
       'Ecosystem API reports',
       'Tests',
+      'Ignition Gateway strict CAS & fencing conformance',
       'Changed safety mutations',
       'Changed Tier-0 AST mutation ratchet',
       'Build',

@@ -4,6 +4,7 @@ import {
   AttemptConflictError,
   attestAttempt,
   buildLegacyJournalRecord,
+  createCasKeyValueJournalStore,
   createKeyValueJournalStore,
   createLayeredJournalStore,
   isAttemptConflictError,
@@ -11,6 +12,8 @@ import {
   isDurabilityPolicyError,
   reconcileAttempt,
   runDurableEffect,
+  type CasKeyValueEntry,
+  type CasKeyValueStorageLike,
   type KeyValueLockManagerLike,
   type KeyValueStorageLike,
 } from './index.ts'
@@ -438,5 +441,112 @@ describe('createKeyValueJournalStore', () => {
     ).rejects.toThrow(/denied/i)
     expect(dispatched).toBe(false)
     expect(data.size).toBe(0)
+  })
+})
+
+function createInMemoryCasStorage(): {
+  readonly rows: Map<string, CasKeyValueEntry>
+  readonly storage: CasKeyValueStorageLike
+} {
+  const rows = new Map<string, CasKeyValueEntry>()
+  const storage: CasKeyValueStorageLike = {
+    async get(key) {
+      return rows.get(key) ?? null
+    },
+    async list(prefix) {
+      return Array.from(rows.values()).filter((entry) => entry.key.startsWith(prefix))
+    },
+    async cas(key, expectedRevision, value, options) {
+      const current = rows.get(key) ?? null
+      if (expectedRevision === null) {
+        if (current !== null) {
+          return false
+        }
+      } else if (current === null || current.revision !== expectedRevision) {
+        return false
+      }
+      if (value === null) {
+        rows.delete(key)
+      } else {
+        rows.set(key, {
+          key,
+          value,
+          revision: options?.nextRevision ?? `cas-${Date.now()}`,
+        })
+      }
+      return true
+    },
+  }
+  return { rows, storage }
+}
+
+runJournalStoreConformance(
+  'server-side CAS key-value journal store (strict tier)',
+  () => {
+    const { rows, storage } = createInMemoryCasStorage()
+    const store = createCasKeyValueJournalStore({ storage, durability: 'strict' })
+    return {
+      store,
+      seedCorruptRaw: (scopeKey, rawJson) => {
+        rows.set(scopeKey, { key: scopeKey, value: rawJson, revision: 'corrupt-rev' })
+      },
+    }
+  },
+  { describe, it },
+)
+
+describe('createCasKeyValueJournalStore', () => {
+  it('runs read() and list() directly without acquiring locks and surfaces server-side CAS conflicts as AttemptConflictError', async () => {
+    const { rows, storage } = createInMemoryCasStorage()
+    const lockCalls: string[] = []
+    const locks: KeyValueLockManagerLike = {
+      async request(name, _opts, callback) {
+        lockCalls.push(name)
+        return await callback({
+          name,
+          lockName: name,
+          ownerId: 'sess-1::n1',
+          fenceToken: 'ft-cas-1',
+        })
+      },
+    }
+    const store = createCasKeyValueJournalStore({
+      storage,
+      locks,
+      lockPrefix: 'cas.test.',
+      durability: 'strict',
+    })
+
+    expect(store.durability).toBe('strict')
+    expect(await store.read('cas:a')).toBeNull()
+    expect(await store.list('cas:')).toEqual([])
+    expect(lockCalls).toEqual([])
+
+    // Concurrent external write between get and cas triggers AttemptConflictError fail-closed.
+    const racingStorage: CasKeyValueStorageLike = {
+      get: (key) => storage.get(key),
+      list: (prefix) => storage.list(prefix),
+      async cas(key, expectedRevision, value, options) {
+        // Inject a competing row revision before CAS executes.
+        rows.set(key, { key, value: '{"schemaVersion":1}', revision: 'r-other' })
+        return storage.cas(key, expectedRevision, value, options)
+      },
+    }
+    const racingStore = createCasKeyValueJournalStore({
+      storage: racingStorage,
+      locks,
+      durability: 'strict',
+    })
+    await expect(
+      racingStore.claim({
+        scopeKey: 'cas:race',
+        attemptId: 'att-1',
+        nextRevision: 'rev-1',
+        payload: { x: 1 },
+        stepIndex: 0,
+        steps: [],
+        nowMs: 1000,
+      }),
+    ).rejects.toSatisfy(isAttemptConflictError)
   })
 })

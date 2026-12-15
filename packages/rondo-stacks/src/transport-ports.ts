@@ -86,7 +86,9 @@ export function toReadOnlyClient(client: OrchestrationClient): ReadOnlyOrchestra
       orchestration: string,
       payload: OrchestrationPayload,
     ): Promise<unknown> {
-      return client.invoke(orchestration, payload)
+      return client.supportsDispatchBarrier === true
+        ? client.invoke(orchestration, payload, { mode: 'read' })
+        : client.invoke(orchestration, payload)
     },
     callDataService(payload: unknown, options?: AISServiceOptions): Promise<unknown> {
       if (callService === undefined) {
@@ -103,6 +105,7 @@ export function toReadOnlyClient(client: OrchestrationClient): ReadOnlyOrchestra
       return callService(DATA_SERVICE, payload, {
         version: SERVICE_VERSION_2,
         ...options,
+        mode: 'read',
       })
     },
     callReadFormService(request: ReadOnlyFormServiceRequest): Promise<AisFormServiceResult> {
@@ -113,7 +116,7 @@ export function toReadOnlyClient(client: OrchestrationClient): ReadOnlyOrchestra
           ),
         )
       }
-      return callAisFormService(client, request)
+      return callAisFormService(client, request, { mode: 'read' })
     },
     callReadService(
       service: string,
@@ -139,7 +142,7 @@ export function toReadOnlyClient(client: OrchestrationClient): ReadOnlyOrchestra
           new JdeConfigurationError(`AIS ${service} is not exposed in this environment.`),
         )
       }
-      return callService(service, payload, options)
+      return callService(service, payload, { ...options, mode: 'read' })
     },
     ...(discover !== undefined ? { discover: () => discover() } : {}),
     ...(capabilities !== undefined ? { capabilities: () => capabilities() } : {}),

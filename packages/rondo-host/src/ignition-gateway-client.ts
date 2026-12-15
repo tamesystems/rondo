@@ -22,6 +22,9 @@ export interface IgnitionLockLease {
   readonly lockName: string
   readonly ownerId: string
   readonly fenceToken: string
+  readonly scopeKey?: string | undefined
+  readonly attemptId?: string | undefined
+  readonly revision?: string | undefined
   readonly signal?: { readonly aborted: boolean; readonly reason?: unknown } | undefined
 }
 
@@ -194,6 +197,15 @@ function buildGatewayHeaders(
     headers['X-E1-Lock-Name'] = lease.lockName
     headers['X-E1-Lock-Owner'] = lease.ownerId
     headers['X-E1-Lock-Fence'] = lease.fenceToken
+    if (lease.scopeKey !== undefined && lease.scopeKey !== '') {
+      headers['X-E1-Scope-Key'] = lease.scopeKey
+    }
+    if (lease.attemptId !== undefined && lease.attemptId !== '') {
+      headers['X-E1-Attempt-Id'] = lease.attemptId
+    }
+    if (lease.revision !== undefined && lease.revision !== '') {
+      headers['X-E1-Revision'] = lease.revision
+    }
   }
   return headers
 }
@@ -219,17 +231,36 @@ function assertExplicitLeaseAlive(lease: TransportLockFence | undefined): void {
 function withLeaseFields(
   body: Readonly<Record<string, unknown>>,
   lease: TransportLockFence | undefined,
+  mode?: 'read' | 'mutation',
 ): Record<string, unknown> {
-  if (lease === undefined) {
-    return { ...body }
-  }
+  const effectiveMode = mode ?? (lease !== undefined ? 'mutation' : undefined)
   return {
     ...body,
-    lockName: lease.lockName,
-    lockOwnerId: lease.ownerId,
-    lockFenceToken: lease.fenceToken,
+    ...(effectiveMode !== undefined ? { mode: effectiveMode } : {}),
+    ...(lease !== undefined
+      ? {
+          lockName: lease.lockName,
+          lockOwnerId: lease.ownerId,
+          lockFenceToken: lease.fenceToken,
+          ...(lease.scopeKey !== undefined && lease.scopeKey !== ''
+            ? { scopeKey: lease.scopeKey }
+            : {}),
+          ...(lease.attemptId !== undefined && lease.attemptId !== ''
+            ? { attemptId: lease.attemptId }
+            : {}),
+          ...(lease.revision !== undefined && lease.revision !== ''
+            ? { revision: lease.revision }
+            : {}),
+        }
+      : {}),
   }
 }
+
+const NOT_SENT_GATEWAY_CONFLICT_CODES: ReadonlySet<string> = new Set([
+  'LOCK_LOST',
+  'ATTEMPT_CONFLICT',
+  'DISPATCH_ALREADY_ADMITTED',
+])
 
 async function postGatewayJson(
   cfg: GatewayPostConfig,
@@ -240,8 +271,8 @@ async function postGatewayJson(
 ): Promise<unknown> {
   const lease = dispatchOptions?.fence
   assertExplicitLeaseAlive(lease)
-  const payloadBody = withLeaseFields(body, lease)
-  let lockLostMessage: string | undefined
+  const payloadBody = withLeaseFields(body, lease, dispatchOptions?.mode)
+  let conflictRejection: { readonly code: string; readonly message: string } | undefined
   const interceptingFetch: typeof fetch = async (input, init) => {
     const res = await cfg.fetchFn(input, init)
     if (res.status === 409) {
@@ -249,11 +280,14 @@ async function postGatewayJson(
       const text = await cloned.text().catch(() => '')
       try {
         const parsed = JSON.parse(text) as { readonly error?: unknown; readonly message?: unknown }
-        if (parsed.error === 'LOCK_LOST') {
-          lockLostMessage =
-            typeof parsed.message === 'string' && parsed.message.trim() !== ''
-              ? parsed.message
-              : `Station lock '${lease?.lockName ?? ''}' is no longer held; dispatch aborted.`
+        if (typeof parsed.error === 'string' && NOT_SENT_GATEWAY_CONFLICT_CODES.has(parsed.error)) {
+          conflictRejection = {
+            code: parsed.error,
+            message:
+              typeof parsed.message === 'string' && parsed.message.trim() !== ''
+                ? parsed.message
+                : `Station lock '${lease?.lockName ?? ''}' is no longer held; dispatch aborted.`,
+          }
         }
       } catch {
         // Non-JSON 409 body falls through to standard HTTP error handling.
@@ -279,11 +313,11 @@ async function postGatewayJson(
       },
     })
   } catch (caught: unknown) {
-    if (lockLostMessage !== undefined) {
+    if (conflictRejection !== undefined) {
       throw new JdeError('rejected', {
-        message: lockLostMessage,
+        message: conflictRejection.message,
         status: 409,
-        domainCode: 'LOCK_LOST',
+        domainCode: conflictRejection.code,
         dispatch: 'not-sent',
         cause: caught,
       })
@@ -335,7 +369,7 @@ function throwIfGatewayLockLost(
     return
   }
   const rec = parsed as Record<string, unknown>
-  if (rec['error'] !== 'LOCK_LOST') {
+  if (typeof rec['error'] !== 'string' || !NOT_SENT_GATEWAY_CONFLICT_CODES.has(rec['error'])) {
     return
   }
   const msg =
@@ -345,7 +379,7 @@ function throwIfGatewayLockLost(
   throw new JdeError('rejected', {
     message: msg,
     status: 409,
-    domainCode: 'LOCK_LOST',
+    domainCode: rec['error'],
     dispatch: 'not-sent',
   })
 }
@@ -372,6 +406,7 @@ async function postGatewayFiles(
           isDownload: fileOptions?.isDownload,
         },
         lease,
+        fileOptions?.mode,
       ),
     ),
   )

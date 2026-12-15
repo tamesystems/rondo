@@ -210,6 +210,9 @@ export function mintClaimedAttempt<Payload>(
           lockName: options.fence.lockName,
           ownerId: options.fence.ownerId,
           fenceToken: options.fence.fenceToken,
+          scopeKey: options.fence.scopeKey ?? record.scopeKey,
+          attemptId: options.fence.attemptId ?? record.attemptId,
+          revision: options.fence.revision ?? record.revision,
           ...(options.fence.signal !== undefined ? { signal: options.fence.signal } : {}),
         })
       : undefined

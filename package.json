@@ -31,7 +31,7 @@
     "fuzz:browser": "pnpm run stacks:build && node scripts/browser-ltl.ts --verify-digest",
     "fuzz:orchestrator": "pnpm run stacks:build && node scripts/browser-ltl.ts --verify-digest --mode=orchestrator",
     "ignition:build": "pnpm run ignition:web:build && gradle -p packages/rondo-ignition-module build --no-daemon",
-    "ignition:test": "gradle -p packages/rondo-ignition-module test --no-daemon",
+    "ignition:test": "node scripts/check-registry.ts --step=ignition-gateway-tests",
     "ignition:web:build": "pnpm --filter @tamesystems/rondo-ignition-web build",
     "mcp:orchestrator": "node scripts/mcp-orchestrator.ts",
     "mcp:stacks": "node scripts/stacks-mcp.ts",

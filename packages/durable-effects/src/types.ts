@@ -196,6 +196,9 @@ export interface DispatchLockFence {
   readonly lockName: string
   readonly ownerId: string
   readonly fenceToken: string
+  readonly scopeKey?: string | undefined
+  readonly attemptId?: string | undefined
+  readonly revision?: string | undefined
   readonly signal?: EffectAbortSignal | undefined
 }
 

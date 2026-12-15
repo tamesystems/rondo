@@ -2371,6 +2371,67 @@ function checkR64d0DispatchAuthorityAndPorts(): string[] {
   return failures
 }
 
+function checkR64d1IgnitionGatewayFencingAndStrictCas(): string[] {
+  const failures: string[] = []
+  const runtimeEnvPath = 'packages/rondo-ignition-web/src/runtime-env.ts'
+  const runtimeEnvAst = parseAstProgram(runtimeEnvPath)
+  const runtimeImports = collectProgramValueImports(runtimeEnvAst)
+  if (
+    runtimeImports.get('@tamesystems/durable-effects')?.has('createCasKeyValueJournalStore') !==
+    true
+  ) {
+    failures.push(
+      `${runtimeEnvPath}: Ignition runtime env must use strict server-side CAS store (createCasKeyValueJournalStore)`,
+    )
+  }
+  const hasAcceptBestEffort = hasMatchingAstNode(
+    runtimeEnvAst,
+    (node) =>
+      node.type === 'Property' &&
+      readIdentifierName(node.key) === 'mutationDurability' &&
+      isEstreeNode(node.value) &&
+      staticStringValue(node.value) === 'accept-best-effort',
+  )
+  if (hasAcceptBestEffort) {
+    failures.push(
+      `${runtimeEnvPath}: Ignition graduated to durability:'strict'; mutationDurability:'accept-best-effort' is forbidden`,
+    )
+  }
+
+  const routeCorePath =
+    'packages/rondo-ignition-module/gateway/src/main/java/com/e1pages/ignition/stacks/gateway/E1StacksRouteCore.java'
+  const routeCoreSrc = readFileSync(routeCorePath, 'utf8')
+  if (routeCoreSrc.includes('fence.requested()')) {
+    failures.push(
+      `${routeCorePath}: optional fence.requested() unfenced fallback is forbidden (require operation-bound fencing on durable invokes and checkpoint mutations)`,
+    )
+  }
+  if (!routeCoreSrc.includes('admitDurableDispatch(')) {
+    failures.push(
+      `${routeCorePath}: durable AIS invokes must atomically admit via checkpointStore.admitDurableDispatch(...)`,
+    )
+  }
+
+  const checkpointStorePath =
+    'packages/rondo-ignition-module/gateway/src/main/java/com/e1pages/ignition/stacks/gateway/CheckpointStore.java'
+  const checkpointStoreSrc = readFileSync(checkpointStorePath, 'utf8')
+  if (/clock\.millis\(\)[\s\S]{0,400}runImmediateTransaction\(/.test(checkpointStoreSrc)) {
+    failures.push(
+      `${checkpointStorePath}: clock.millis() must be sampled INSIDE runImmediateTransaction (BEGIN IMMEDIATE), never before acquiring the transaction lock`,
+    )
+  }
+
+  const ignWorkflow = readFileSync('.github/workflows/ignition-module.yml', 'utf8')
+  for (const requiredPath of ['packages/durable-effects/**', 'packages/rondo-stacks/**']) {
+    if (!ignWorkflow.includes(requiredPath)) {
+      failures.push(
+        `.github/workflows/ignition-module.yml: missing required path filter "${requiredPath}"`,
+      )
+    }
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
   it('enforces Tier-0 AST purity and plain-text verifiability ledger integrity', () => {
     expect(checkVerifiabilityLedgers()).toEqual([])
@@ -2434,6 +2495,10 @@ describe('architectural boundaries', () => {
 
   it('enforces R6.4d-0 explicit lease threading, single executeIntent send authority, and durable catalog writes', () => {
     expect(checkR64d0DispatchAuthorityAndPorts()).toEqual([])
+  })
+
+  it('enforces R6.4d-1 Ignition strict CAS durability, operation-bound Gateway fencing, in-transaction clock sampling, and CI coverage', () => {
+    expect(checkR64d1IgnitionGatewayFencingAndStrictCas()).toEqual([])
   })
 
   it('keeps relative Markdown links pointing to existing files', () => {

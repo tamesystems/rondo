@@ -408,6 +408,7 @@ export interface OrchestrationClient {
 export interface OrchestrationDispatchOptions {
     readonly beforeSend?: (() => void) | undefined;
     readonly fence?: TransportLockFence | undefined;
+    readonly mode?: "read" | "mutation" | undefined;
 }
 
 // @public
@@ -463,11 +464,17 @@ export function subscribeCafeOneInterconnect(listener: (params: Readonly<Record<
 // @public
 export interface TransportLockFence {
     // (undocumented)
+    readonly attemptId?: string | undefined;
+    // (undocumented)
     readonly fenceToken: string;
     // (undocumented)
     readonly lockName: string;
     // (undocumented)
     readonly ownerId: string;
+    // (undocumented)
+    readonly revision?: string | undefined;
+    // (undocumented)
+    readonly scopeKey?: string | undefined;
     // (undocumented)
     readonly signal?: {
         readonly aborted: boolean;

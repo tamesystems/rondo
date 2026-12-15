@@ -2,21 +2,43 @@ package com.e1pages.ignition.stacks.gateway;
 
 import com.e1pages.ignition.stacks.common.ConnectionProfileConfig;
 import com.inductiveautomation.ignition.common.gson.Gson;
+import com.inductiveautomation.ignition.common.gson.JsonArray;
 import com.inductiveautomation.ignition.common.gson.JsonElement;
 import com.inductiveautomation.ignition.common.gson.JsonObject;
 import com.inductiveautomation.ignition.common.gson.JsonParser;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Pure HTTP route controller for {@code /data/e1-stacks/*}. Enforces authenticated sessions,
- * {@code X-CSRF-Token} verification, and server-bound lease fencing tokens on state-changing
- * endpoints before delegating to {@link AisProxyClient} and {@link CheckpointStore}.
+ * {@code X-CSRF-Token} verification, operation-bound server lease fencing, atomic dispatch
+ * admission, and server-side revision CAS across checkpoints and durable AIS invocations.
  */
 public final class E1StacksRouteCore {
 
   private static final Gson GSON = new Gson();
   private static final String SESSION_OWNER_SEP = "::";
+
+  private static final Set<String> READ_ONLY_SERVICES =
+      Set.of(
+          "/dataservice.ais",
+          "/discover.ais",
+          "/capabilities.ais",
+          "/defaultconfig.ais",
+          "/jargon.ais",
+          "/file/list.ais",
+          "/file/gettext.ais",
+          "/file/download.ais",
+          "/report/status.ais",
+          "/report/download.ais",
+          "/watchlist.ais",
+          "/notifications.ais",
+          "/notification/discover.ais",
+          "/widget/discovery.ais",
+          "/widget/execute.ais",
+          "/udc.ais");
 
   public record HttpReq(
       String method,
@@ -29,7 +51,41 @@ public final class E1StacksRouteCore {
       String bodyJson,
       String lockNameHeader,
       String lockFenceHeader,
-      String lockOwnerHeader) {
+      String lockOwnerHeader,
+      String scopeKeyHeader,
+      String attemptIdHeader,
+      String revisionHeader,
+      String expectedRevisionHeader) {
+
+    public HttpReq(
+        String method,
+        String profileHeader,
+        String stationHeader,
+        String csrfHeader,
+        String expectedCsrfToken,
+        boolean authenticated,
+        AisProxyClient.CallerAuth caller,
+        String bodyJson,
+        String lockNameHeader,
+        String lockFenceHeader,
+        String lockOwnerHeader) {
+      this(
+          method,
+          profileHeader,
+          stationHeader,
+          csrfHeader,
+          expectedCsrfToken,
+          authenticated,
+          caller,
+          bodyJson,
+          lockNameHeader,
+          lockFenceHeader,
+          lockOwnerHeader,
+          "",
+          "",
+          "",
+          "");
+    }
 
     public HttpReq(
         String method,
@@ -49,6 +105,10 @@ public final class E1StacksRouteCore {
           authenticated,
           caller,
           bodyJson,
+          "",
+          "",
+          "",
+          "",
           "",
           "",
           "");
@@ -72,8 +132,22 @@ public final class E1StacksRouteCore {
     }
   }
 
-  private record ParsedLeaseFence(
-      boolean requested, String lockName, String ownerId, String fenceToken) {}
+  private record ParsedOperationFence(
+      String lockName,
+      String ownerId,
+      String fenceToken,
+      String scopeKey,
+      String attemptId,
+      String revision) {
+    boolean hasAnyField() {
+      return !lockName.isEmpty()
+          || !ownerId.isEmpty()
+          || !fenceToken.isEmpty()
+          || !scopeKey.isEmpty()
+          || !attemptId.isEmpty()
+          || !revision.isEmpty();
+    }
+  }
 
   private final ProfileRegistry profileRegistry;
   private final AisProxyClient aisProxyClient;
@@ -105,53 +179,126 @@ public final class E1StacksRouteCore {
     }
     ConnectionProfileConfig profile = profileOpt.get();
     String stationKey = pickFirstNonBlank(readString(body, "stationKey"), req.stationHeader());
-    ParsedLeaseFence fence = readLeaseFence(req, body);
-    if (fence.requested()) {
-      String boundOwner = resolveSessionBoundOwner(req.caller().sessionId(), fence.ownerId());
-      if (stationKey.isEmpty()
-          || fence.lockName().isEmpty()
-          || fence.fenceToken().isEmpty()
-          || boundOwner == null
-          || !checkpointStore.isLockHeldByFence(
-              stationKey, fence.lockName(), boundOwner, fence.fenceToken())) {
-        return HttpRes.error(
-            409,
-            "LOCK_LOST",
-            "Station lock '"
-                + fence.lockName()
-                + "' is no longer held by this session; dispatch aborted.");
-      }
-    }
     String kind = readString(body, "kind");
+    String mode = readString(body, "mode");
+    String service = readString(body, "service");
+    String name = readString(body, "name");
     JsonObject payload =
         body.has("payload") && body.get("payload").isJsonObject()
             ? body.getAsJsonObject("payload")
             : new JsonObject();
+
+    ParsedOperationFence fence = readOperationFence(req, body);
+    boolean readOnlyAllowed = isExplicitReadOnlyInvoke(kind, mode, service, payload, fence);
+    if (!readOnlyAllowed) {
+      HttpRes admissionError =
+          admitDurableInvoke(
+              req,
+              stationKey,
+              fence,
+              "service".equalsIgnoreCase(kind) ? service : name);
+      if (admissionError != null) {
+        return admissionError;
+      }
+    }
+
     try {
       AisProxyClient.ProxyReply reply;
       if ("service".equalsIgnoreCase(kind)) {
-        String service = readString(body, "service");
         String version = readString(body, "version");
         reply =
             aisProxyClient.invokeService(
                 profile, req.caller(), stationKey, service, payload, version);
       } else {
-        String name = readString(body, "name");
         reply =
             aisProxyClient.invokeOrchestration(profile, req.caller(), stationKey, name, payload);
       }
+      if (!readOnlyAllowed) {
+        checkpointStore.recordDispatchOutcome(
+            stationKey, fence.scopeKey(), fence.attemptId(), fence.revision(), "completed");
+      }
       return new HttpRes(reply.statusCode(), reply.bodyJson());
     } catch (AisProxyClient.AisSessionExpiredException ex) {
+      if (!readOnlyAllowed) {
+        checkpointStore.recordDispatchOutcome(
+            stationKey, fence.scopeKey(), fence.attemptId(), fence.revision(), "rejected_auth");
+      }
       return HttpRes.error(444, "SESSION_EXPIRED", ex.getMessage());
     } catch (AisProxyClient.OutcomeUnknownException ex) {
+      if (!readOnlyAllowed) {
+        checkpointStore.recordDispatchOutcome(
+            stationKey, fence.scopeKey(), fence.attemptId(), fence.revision(), "uncertain");
+      }
       JsonObject out = new JsonObject();
       out.addProperty("error", "OUTCOME_UNKNOWN");
       out.addProperty("outcome", "unknown");
       out.addProperty("message", ex.getMessage());
       return HttpRes.json(502, out);
     } catch (IllegalArgumentException ex) {
+      if (!readOnlyAllowed) {
+        checkpointStore.recordDispatchOutcome(
+            stationKey,
+            fence.scopeKey(),
+            fence.attemptId(),
+            fence.revision(),
+            "rejected_bad_request");
+      }
       return HttpRes.error(400, "BAD_REQUEST", ex.getMessage());
     }
+  }
+
+  private HttpRes admitDurableInvoke(
+      HttpReq req, String stationKey, ParsedOperationFence fence, String operationName) {
+    String boundOwner = resolveSessionBoundOwner(req.caller().sessionId(), fence.ownerId());
+    if (stationKey.isEmpty()
+        || fence.lockName().isEmpty()
+        || fence.fenceToken().isEmpty()
+        || fence.scopeKey().isEmpty()
+        || fence.attemptId().isEmpty()
+        || fence.revision().isEmpty()
+        || boundOwner == null) {
+      return HttpRes.error(
+          409,
+          "LOCK_LOST",
+          "Durable AIS invoke requires an active operation-bound server lease fence (stationKey, lockName, ownerId, fenceToken, scopeKey, attemptId, revision).");
+    }
+    CheckpointStore.MutationOutcome outcome =
+        checkpointStore.admitDurableDispatch(
+            stationKey,
+            fence.lockName(),
+            boundOwner,
+            fence.fenceToken(),
+            fence.scopeKey(),
+            fence.attemptId(),
+            fence.revision(),
+            operationName);
+    return switch (outcome) {
+      case OK -> null;
+      case LOCK_LOST -> HttpRes.error(
+          409,
+          "LOCK_LOST",
+          "Station lock '"
+              + fence.lockName()
+              + "' is no longer held or does not match this durable operation; dispatch aborted.");
+      case MISSING_CHECKPOINT, REVISION_CONFLICT -> HttpRes.error(
+          409,
+          "ATTEMPT_CONFLICT",
+          "Durable dispatch refused: persisted pending checkpoint for '"
+              + fence.scopeKey()
+              + "' does not match attempt '"
+              + fence.attemptId()
+              + "' and revision '"
+              + fence.revision()
+              + "'.");
+      case ALREADY_ADMITTED -> HttpRes.error(
+          409,
+          "DISPATCH_ALREADY_ADMITTED",
+          "Durable dispatch for scope '"
+              + fence.scopeKey()
+              + "' attempt '"
+              + fence.attemptId()
+              + "' was already admitted.");
+    };
   }
 
   public HttpRes handleReauth(HttpReq req) {
@@ -194,12 +341,39 @@ public final class E1StacksRouteCore {
     if (guard != null) {
       return guard;
     }
-    Optional<String> found = checkpointStore.getCheckpoint(stationKey, storageKey);
+    Optional<CheckpointStore.CheckpointEntry> found =
+        checkpointStore.getCheckpointEntry(stationKey, storageKey);
     if (found.isEmpty()) {
       return HttpRes.error(404, "NOT_FOUND", "Checkpoint not found.");
     }
+    CheckpointStore.CheckpointEntry entry = found.get();
+    JsonObject out = serializeCheckpointEntry(entry);
+    checkpointStore
+        .getLatestDispatchForScope(stationKey, storageKey)
+        .ifPresent(dispatch -> out.add("dispatch", serializeDispatchRecord(dispatch)));
+    return HttpRes.json(200, out);
+  }
+
+  public HttpRes handleListCheckpoints(HttpReq req, String stationKey, String prefix) {
+    HttpRes guard = enforceSessionAndCsrf(req, false);
+    if (guard != null) {
+      return guard;
+    }
+    List<CheckpointStore.CheckpointEntry> entries =
+        checkpointStore.listCheckpoints(stationKey, prefix);
+    List<CheckpointStore.DispatchRecord> dispatches =
+        checkpointStore.listDispatches(stationKey, prefix);
+    JsonArray entriesArray = new JsonArray();
+    for (CheckpointStore.CheckpointEntry entry : entries) {
+      entriesArray.add(serializeCheckpointEntry(entry));
+    }
+    JsonArray dispatchesArray = new JsonArray();
+    for (CheckpointStore.DispatchRecord dispatch : dispatches) {
+      dispatchesArray.add(serializeDispatchRecord(dispatch));
+    }
     JsonObject out = new JsonObject();
-    out.addProperty("value", found.get());
+    out.add("entries", entriesArray);
+    out.add("dispatches", dispatchesArray);
     return HttpRes.json(200, out);
   }
 
@@ -214,52 +388,109 @@ public final class E1StacksRouteCore {
           400, "BAD_REQUEST", "Checkpoint payload requires a string 'value' field.");
     }
     String valueJson = body.get("value").getAsString();
-    ParsedLeaseFence fence = readLeaseFence(req, body);
-    if (fence.requested()) {
-      String boundOwner = resolveSessionBoundOwner(req.caller().sessionId(), fence.ownerId());
-      if (fence.lockName().isEmpty()
-          || fence.fenceToken().isEmpty()
-          || boundOwner == null
-          || !checkpointStore.putCheckpointFenced(
-              stationKey, storageKey, valueJson, fence.lockName(), boundOwner, fence.fenceToken())) {
-        return HttpRes.error(
-            409,
-            "LOCK_LOST",
-            "Station lock '"
-                + fence.lockName()
-                + "' is no longer held by this session; checkpoint write rejected.");
-      }
-    } else {
-      checkpointStore.putCheckpoint(stationKey, storageKey, valueJson);
+    String expectedRevision =
+        pickFirstNonBlank(readString(body, "expectedRevision"), req.expectedRevisionHeader());
+    String nextRevision =
+        pickFirstNonBlank(
+            readString(body, "nextRevision"),
+            pickFirstNonBlank(req.revisionHeader(), extractJsonStringField(valueJson, "revision")));
+    if (nextRevision.isEmpty()) {
+      return HttpRes.error(
+          400, "BAD_REQUEST", "Checkpoint write requires a non-empty 'nextRevision' field.");
+    }
+    ParsedOperationFence fence = readOperationFence(req, body);
+    String boundOwner = resolveSessionBoundOwner(req.caller().sessionId(), fence.ownerId());
+    if (fence.lockName().isEmpty() || fence.fenceToken().isEmpty() || boundOwner == null) {
+      return HttpRes.error(
+          409,
+          "LOCK_LOST",
+          "Checkpoint writes require an active server-fenced station lock lease.");
+    }
+    String attemptId =
+        pickFirstNonBlank(fence.attemptId(), extractJsonStringField(valueJson, "attemptId"));
+    CheckpointStore.MutationOutcome outcome =
+        checkpointStore.putCheckpointCasFenced(
+            stationKey,
+            storageKey,
+            valueJson,
+            expectedRevision,
+            nextRevision,
+            fence.lockName(),
+            boundOwner,
+            fence.fenceToken(),
+            attemptId);
+    if (outcome == CheckpointStore.MutationOutcome.LOCK_LOST) {
+      return HttpRes.error(
+          409,
+          "LOCK_LOST",
+          "Station lock '"
+              + fence.lockName()
+              + "' is no longer held by this session; checkpoint write rejected.");
+    }
+    if (outcome == CheckpointStore.MutationOutcome.REVISION_CONFLICT) {
+      return HttpRes.error(
+          409,
+          "REVISION_CONFLICT",
+          "Checkpoint '"
+              + storageKey
+              + "' revision mismatch; CAS write rejected.");
     }
     JsonObject out = new JsonObject();
     out.addProperty("ok", true);
+    out.addProperty("revision", nextRevision);
     return HttpRes.json(200, out);
   }
 
   public HttpRes handleDeleteCheckpoint(HttpReq req, String stationKey, String storageKey) {
+    return handleDeleteCheckpoint(req, stationKey, storageKey, "");
+  }
+
+  public HttpRes handleDeleteCheckpoint(
+      HttpReq req, String stationKey, String storageKey, String queryExpectedRevision) {
     HttpRes guard = enforceSessionAndCsrf(req, true);
     if (guard != null) {
       return guard;
     }
     JsonObject body = parseObject(req.bodyJson());
-    ParsedLeaseFence fence = readLeaseFence(req, body);
-    if (fence.requested()) {
-      String boundOwner = resolveSessionBoundOwner(req.caller().sessionId(), fence.ownerId());
-      if (fence.lockName().isEmpty()
-          || fence.fenceToken().isEmpty()
-          || boundOwner == null
-          || !checkpointStore.deleteCheckpointFenced(
-              stationKey, storageKey, fence.lockName(), boundOwner, fence.fenceToken())) {
-        return HttpRes.error(
-            409,
-            "LOCK_LOST",
-            "Station lock '"
-                + fence.lockName()
-                + "' is no longer held by this session; checkpoint delete rejected.");
-      }
-    } else {
-      checkpointStore.deleteCheckpoint(stationKey, storageKey);
+    String expectedRevision =
+        pickFirstNonBlank(
+            queryExpectedRevision,
+            pickFirstNonBlank(readString(body, "expectedRevision"), req.expectedRevisionHeader()));
+    if (expectedRevision.isEmpty()) {
+      return HttpRes.error(
+          400, "BAD_REQUEST", "Checkpoint delete requires a non-empty 'expectedRevision'.");
+    }
+    ParsedOperationFence fence = readOperationFence(req, body);
+    String boundOwner = resolveSessionBoundOwner(req.caller().sessionId(), fence.ownerId());
+    if (fence.lockName().isEmpty() || fence.fenceToken().isEmpty() || boundOwner == null) {
+      return HttpRes.error(
+          409,
+          "LOCK_LOST",
+          "Checkpoint deletes require an active server-fenced station lock lease.");
+    }
+    CheckpointStore.MutationOutcome outcome =
+        checkpointStore.deleteCheckpointCasFenced(
+            stationKey,
+            storageKey,
+            expectedRevision,
+            fence.lockName(),
+            boundOwner,
+            fence.fenceToken());
+    if (outcome == CheckpointStore.MutationOutcome.LOCK_LOST) {
+      return HttpRes.error(
+          409,
+          "LOCK_LOST",
+          "Station lock '"
+              + fence.lockName()
+              + "' is no longer held by this session; checkpoint delete rejected.");
+    }
+    if (outcome == CheckpointStore.MutationOutcome.REVISION_CONFLICT) {
+      return HttpRes.error(
+          409,
+          "REVISION_CONFLICT",
+          "Checkpoint '"
+              + storageKey
+              + "' revision mismatch; CAS delete rejected.");
     }
     JsonObject out = new JsonObject();
     out.addProperty("ok", true);
@@ -275,8 +506,18 @@ public final class E1StacksRouteCore {
     String clientNonce =
         pickFirstNonBlank(readString(body, "clientNonce"), readString(body, "ownerId"));
     String boundOwner = bindSessionOwner(req.caller().sessionId(), clientNonce);
+    String scopeKey = pickFirstNonBlank(readString(body, "scopeKey"), req.scopeKeyHeader());
+    String attemptId = pickFirstNonBlank(readString(body, "attemptId"), req.attemptIdHeader());
+    String revision = pickFirstNonBlank(readString(body, "revision"), req.revisionHeader());
     Optional<CheckpointStore.LockLease> leaseOpt =
-        checkpointStore.acquireLockLease(stationKey, lockName, boundOwner);
+        checkpointStore.acquireLockLease(
+            stationKey,
+            lockName,
+            boundOwner,
+            CheckpointStore.DEFAULT_LOCK_TTL_MS,
+            scopeKey,
+            attemptId,
+            revision);
     if (leaseOpt.isEmpty()) {
       return HttpRes.error(
           409, "LOCKED", "Station lock '" + lockName + "' is held by another session.");
@@ -288,6 +529,15 @@ public final class E1StacksRouteCore {
     out.addProperty("ownerId", lease.ownerId());
     out.addProperty("fenceToken", lease.fenceToken());
     out.addProperty("expiresAtMs", lease.expiresAtMs());
+    if (!lease.scopeKey().isEmpty()) {
+      out.addProperty("scopeKey", lease.scopeKey());
+    }
+    if (!lease.attemptId().isEmpty()) {
+      out.addProperty("attemptId", lease.attemptId());
+    }
+    if (!lease.checkpointRevision().isEmpty()) {
+      out.addProperty("revision", lease.checkpointRevision());
+    }
     return HttpRes.json(200, out);
   }
 
@@ -424,15 +674,73 @@ public final class E1StacksRouteCore {
     }
   }
 
-  private static ParsedLeaseFence readLeaseFence(HttpReq req, JsonObject body) {
+  private static boolean isExplicitReadOnlyInvoke(
+      String kind,
+      String mode,
+      String service,
+      JsonObject payload,
+      ParsedOperationFence fence) {
+    if (fence.hasAnyField() || "mutation".equalsIgnoreCase(mode)) {
+      return false;
+    }
+    if ("service".equalsIgnoreCase(kind)) {
+      return isReadOnlyService(service, payload);
+    }
+    return "read".equalsIgnoreCase(mode);
+  }
+
+  private static boolean isReadOnlyService(String rawService, JsonObject payload) {
+    if (rawService == null || rawService.isBlank()) {
+      return false;
+    }
+    String normalized = rawService.trim().toLowerCase();
+    if (!normalized.startsWith("/")) {
+      normalized = "/" + normalized;
+    }
+    if (READ_ONLY_SERVICES.contains(normalized)) {
+      return true;
+    }
+    if ("/formservice.ais".equals(normalized) || "/formservice".equals(normalized)) {
+      String action = readString(payload, "formServiceAction");
+      String submitCtrl = readString(payload, "submitControlId");
+      return "R".equalsIgnoreCase(action) && submitCtrl.isEmpty();
+    }
+    return false;
+  }
+
+  private static ParsedOperationFence readOperationFence(HttpReq req, JsonObject body) {
     String lockName = pickFirstNonBlank(readString(body, "lockName"), req.lockNameHeader());
     String fenceToken =
         pickFirstNonBlank(
             readString(body, "lockFenceToken"),
             pickFirstNonBlank(readString(body, "fenceToken"), req.lockFenceHeader()));
     String ownerId = pickFirstNonBlank(readString(body, "lockOwnerId"), req.lockOwnerHeader());
-    boolean requested = !lockName.isEmpty() || !fenceToken.isEmpty() || !ownerId.isEmpty();
-    return new ParsedLeaseFence(requested, lockName, ownerId, fenceToken);
+    String scopeKey = pickFirstNonBlank(readString(body, "scopeKey"), req.scopeKeyHeader());
+    String attemptId = pickFirstNonBlank(readString(body, "attemptId"), req.attemptIdHeader());
+    String revision = pickFirstNonBlank(readString(body, "revision"), req.revisionHeader());
+    return new ParsedOperationFence(lockName, ownerId, fenceToken, scopeKey, attemptId, revision);
+  }
+
+  private static JsonObject serializeCheckpointEntry(CheckpointStore.CheckpointEntry entry) {
+    JsonObject out = new JsonObject();
+    out.addProperty("key", entry.storageKey());
+    out.addProperty("value", entry.valueJson());
+    out.addProperty("revision", entry.revision());
+    out.addProperty("updatedAtMs", entry.updatedAtMs());
+    return out;
+  }
+
+  private static JsonObject serializeDispatchRecord(CheckpointStore.DispatchRecord dispatch) {
+    JsonObject out = new JsonObject();
+    out.addProperty("scopeKey", dispatch.scopeKey());
+    out.addProperty("attemptId", dispatch.attemptId());
+    out.addProperty("revision", dispatch.revision());
+    out.addProperty("fenceToken", dispatch.fenceToken());
+    out.addProperty("operationName", dispatch.operationName());
+    out.addProperty("status", dispatch.status());
+    out.addProperty("admittedAtMs", dispatch.admittedAtMs());
+    out.addProperty("updatedAtMs", dispatch.updatedAtMs());
+    return out;
   }
 
   /**
@@ -502,6 +810,11 @@ public final class E1StacksRouteCore {
     } catch (Exception ex) {
       return new JsonObject();
     }
+  }
+
+  private static String extractJsonStringField(String rawJson, String key) {
+    JsonObject obj = parseObject(rawJson);
+    return readString(obj, key);
   }
 
   private static String readString(JsonObject obj, String key) {

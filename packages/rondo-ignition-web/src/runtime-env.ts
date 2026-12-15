@@ -1,6 +1,11 @@
+import {
+  createCasKeyValueJournalStore,
+  type CasKeyValueEntry,
+  type CasKeyValueMutationOptions,
+  type CasKeyValueStorageLike,
+} from '@tamesystems/durable-effects'
 import type { IgnitionLockLease } from '@tamesystems/rondo-host'
 import {
-  createStackMutationJournalStore,
   defaultStackRuntimeEnv,
   normalizeTagQuality,
   type StackLockManager,
@@ -14,8 +19,10 @@ import {
 
 // Ignition Perspective runtime environment:
 // - `createPerspectiveTagBridge`: adapts Designer `props.tagInputs` + `writeTag` delegate into `StackTagBridge`
-// - `createIgnitionRuntimeEnv`: wires Gateway SQLite `/data/e1-stacks/checkpoints/*` storage &
-//   server-fenced Gateway lock leases (propagating active lease fencing tokens and `AbortSignal`s)
+// - `createIgnitionRuntimeEnv`: wires strict Gateway SQLite CAS + native prefix `list`
+//   (`/data/e1-stacks/checkpoints/*`) and operation-bound server-fenced Gateway lock leases.
+
+const IGNITION_LOCK_PREFIX = 'e1-stacks.ignition.'
 
 export interface PerspectiveTagInputObject {
   readonly value: unknown
@@ -163,11 +170,23 @@ function normalizePath(raw: string | undefined): string {
   return clean.endsWith('/') ? clean.slice(0, -1) : clean
 }
 
+function appendOptionalHeaders(
+  headers: Record<string, string>,
+  entries: Readonly<Record<string, string | undefined>>,
+): void {
+  for (const [k, v] of Object.entries(entries)) {
+    if (v !== undefined && v !== '') {
+      headers[k] = v
+    }
+  }
+}
+
 function gatewayHeaders(
   stationKey: string,
   csrfOption: string | (() => string | undefined) | undefined,
   json: boolean,
   lease?: IgnitionLockLease,
+  extra?: Readonly<Record<string, string | undefined>>,
 ): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -176,19 +195,57 @@ function gatewayHeaders(
   if (json) {
     headers['Content-Type'] = 'application/json'
   }
-  const csrf = resolveCsrf(csrfOption)
-  if (csrf !== undefined && csrf !== '') {
-    headers['X-CSRF-Token'] = csrf
-  }
-  if (lease !== undefined) {
-    headers['X-E1-Lock-Name'] = lease.lockName
-    headers['X-E1-Lock-Owner'] = lease.ownerId
-    headers['X-E1-Lock-Fence'] = lease.fenceToken
-  }
+  appendOptionalHeaders(headers, {
+    'X-CSRF-Token': resolveCsrf(csrfOption),
+    ...(lease !== undefined
+      ? {
+          'X-E1-Lock-Name': lease.lockName,
+          'X-E1-Lock-Owner': lease.ownerId,
+          'X-E1-Lock-Fence': lease.fenceToken,
+          'X-E1-Scope-Key': lease.scopeKey,
+          'X-E1-Attempt-Id': lease.attemptId,
+          'X-E1-Revision': lease.revision,
+        }
+      : {}),
+    ...extra,
+  })
   return headers
 }
 
-function checkExplicitCheckpointLease(
+function extractRevisionFromValueJson(rawJson: string): string {
+  try {
+    const parsed: unknown = JSON.parse(rawJson)
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const rev = (parsed as Record<string, unknown>)['revision']
+      if (typeof rev === 'string' && rev.trim() !== '') {
+        return rev.trim()
+      }
+    }
+  } catch {
+    // Non-JSON or corrupt snapshot falls back to empty revision string.
+  }
+  return ''
+}
+
+function requireActiveCheckpointLease(
+  fence: IgnitionLockLease | undefined,
+  op: 'write' | 'delete',
+  key: string,
+): IgnitionLockLease {
+  if (fence === undefined) {
+    throw new Error(
+      `Ignition Gateway checkpoint ${op} for "${key}" requires an active server-fenced lock lease.`,
+    )
+  }
+  if (fence.signal?.aborted === true) {
+    throw new Error(
+      `Ignition Gateway lock lease "${fence.lockName}" was lost; refusing checkpoint ${op} for "${key}".`,
+    )
+  }
+  return fence
+}
+
+function checkOptionalCheckpointLease(
   fence: IgnitionLockLease | undefined,
   op: 'write' | 'delete',
   key: string,
@@ -202,6 +259,187 @@ function checkExplicitCheckpointLease(
     )
   }
   return fence
+}
+
+async function isRevisionConflictResponse(res: Response): Promise<boolean> {
+  if (res.status !== 409) {
+    return false
+  }
+  try {
+    const parsed = (await res.clone().json()) as { readonly error?: unknown }
+    return parsed.error === 'REVISION_CONFLICT'
+  } catch {
+    return false
+  }
+}
+
+function parseCasEntries(rawEntries: unknown): readonly CasKeyValueEntry[] {
+  if (!Array.isArray(rawEntries)) {
+    return []
+  }
+  const out: CasKeyValueEntry[] = []
+  for (const item of rawEntries) {
+    if (typeof item !== 'object' || item === null) {
+      continue
+    }
+    const rec = item as Record<string, unknown>
+    if (typeof rec['key'] === 'string' && typeof rec['value'] === 'string') {
+      const rev =
+        typeof rec['revision'] === 'string' && rec['revision'] !== ''
+          ? rec['revision']
+          : extractRevisionFromValueJson(rec['value'])
+      out.push({ key: rec['key'], value: rec['value'], revision: rev })
+    }
+  }
+  return out
+}
+
+async function executeGatewayCasDelete(
+  options: {
+    readonly stationKey: string
+    readonly csrfToken: string | (() => string | undefined) | undefined
+    readonly fetchFn: typeof fetch
+  },
+  endpointUrl: string,
+  key: string,
+  expectedRevision: string | null,
+  lease: IgnitionLockLease,
+): Promise<boolean> {
+  const expected = expectedRevision ?? ''
+  const delUrl = `${endpointUrl}?expectedRevision=${encodeURIComponent(expected)}`
+  const res = await options.fetchFn(delUrl, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: gatewayHeaders(options.stationKey, options.csrfToken, false, lease, {
+      'X-E1-Expected-Revision': expected,
+      'X-E1-Scope-Key': key,
+    }),
+  })
+  if (res.status === 404 || (await isRevisionConflictResponse(res))) {
+    return false
+  }
+  if (!res.ok) {
+    throw new Error(`Gateway checkpoint delete failed (HTTP ${res.status}) for "${key}".`)
+  }
+  return true
+}
+
+async function executeGatewayCasPut(
+  options: {
+    readonly stationKey: string
+    readonly csrfToken: string | (() => string | undefined) | undefined
+    readonly fetchFn: typeof fetch
+  },
+  endpointUrl: string,
+  key: string,
+  expectedRevision: string | null,
+  value: string,
+  lease: IgnitionLockLease,
+  mutOpts?: CasKeyValueMutationOptions,
+): Promise<boolean> {
+  const nextRevision = mutOpts?.nextRevision ?? extractRevisionFromValueJson(value)
+  const res = await options.fetchFn(endpointUrl, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: gatewayHeaders(options.stationKey, options.csrfToken, true, lease, {
+      'X-E1-Expected-Revision': expectedRevision ?? undefined,
+      'X-E1-Revision': nextRevision,
+      'X-E1-Scope-Key': key,
+      'X-E1-Attempt-Id': mutOpts?.attemptId,
+    }),
+    body: JSON.stringify({
+      value,
+      ...(expectedRevision !== null ? { expectedRevision } : {}),
+      nextRevision,
+      ...(mutOpts?.attemptId !== undefined ? { attemptId: mutOpts.attemptId } : {}),
+      lockName: lease.lockName,
+      lockOwnerId: lease.ownerId,
+      lockFenceToken: lease.fenceToken,
+    }),
+  })
+  if (await isRevisionConflictResponse(res)) {
+    return false
+  }
+  if (!res.ok) {
+    throw new Error(`Gateway checkpoint write failed (HTTP ${res.status}) for "${key}".`)
+  }
+  return true
+}
+
+function createGatewayCasStorage(options: {
+  readonly basePath: string
+  readonly stationKey: string
+  readonly csrfToken: string | (() => string | undefined) | undefined
+  readonly fetchFn: typeof fetch
+}): CasKeyValueStorageLike {
+  const endpointFor = (key: string) =>
+    `${options.basePath}/checkpoints/${encodeURIComponent(options.stationKey)}/${encodeURIComponent(key)}`
+  const listEndpointFor = (prefix: string) =>
+    `${options.basePath}/checkpoints/${encodeURIComponent(options.stationKey)}?prefix=${encodeURIComponent(prefix)}`
+
+  return {
+    async get(key: string): Promise<CasKeyValueEntry | null> {
+      const res = await options.fetchFn(endpointFor(key), {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
+      })
+      if (res.status === 404) {
+        return null
+      }
+      if (!res.ok) {
+        throw new Error(`Gateway checkpoint read failed (HTTP ${res.status}) for "${key}".`)
+      }
+      const parsed = (await res.json()) as { readonly value?: unknown; readonly revision?: unknown }
+      if (typeof parsed.value !== 'string') {
+        return null
+      }
+      const revision =
+        typeof parsed.revision === 'string' && parsed.revision !== ''
+          ? parsed.revision
+          : extractRevisionFromValueJson(parsed.value)
+      return { key, value: parsed.value, revision }
+    },
+    async list(prefix: string): Promise<readonly CasKeyValueEntry[]> {
+      const res = await options.fetchFn(listEndpointFor(prefix), {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
+      })
+      if (res.status === 404) {
+        return []
+      }
+      if (!res.ok) {
+        throw new Error(`Gateway checkpoint list failed (HTTP ${res.status}) for "${prefix}".`)
+      }
+      const parsed = (await res.json()) as { readonly entries?: unknown }
+      return parseCasEntries(parsed.entries)
+    },
+    async cas(
+      key: string,
+      expectedRevision: string | null,
+      value: string | null,
+      mutOpts?: CasKeyValueMutationOptions,
+    ): Promise<boolean> {
+      const lease = requireActiveCheckpointLease(
+        mutOpts?.fence,
+        value === null ? 'delete' : 'write',
+        key,
+      )
+      if (value === null) {
+        return executeGatewayCasDelete(options, endpointFor(key), key, expectedRevision, lease)
+      }
+      return executeGatewayCasPut(
+        options,
+        endpointFor(key),
+        key,
+        expectedRevision,
+        value,
+        lease,
+        mutOpts,
+      )
+    },
+  }
 }
 
 function createGatewayCheckpointStorage(options: {
@@ -234,7 +472,7 @@ function createGatewayCheckpointStorage(options: {
       value: string,
       mutOpts?: StackStorageMutationOptions,
     ): Promise<void> {
-      const lease = checkExplicitCheckpointLease(mutOpts?.fence, 'write', key)
+      const lease = checkOptionalCheckpointLease(mutOpts?.fence, 'write', key)
       const res = await options.fetchFn(endpointFor(key), {
         method: 'PUT',
         credentials: 'same-origin',
@@ -255,7 +493,7 @@ function createGatewayCheckpointStorage(options: {
       }
     },
     async removeItem(key: string, mutOpts?: StackStorageMutationOptions): Promise<void> {
-      const lease = checkExplicitCheckpointLease(mutOpts?.fence, 'delete', key)
+      const lease = checkOptionalCheckpointLease(mutOpts?.fence, 'delete', key)
       const res = await options.fetchFn(endpointFor(key), {
         method: 'DELETE',
         credentials: 'same-origin',
@@ -268,16 +506,74 @@ function createGatewayCheckpointStorage(options: {
   }
 }
 
+function parseOperationScopeFromLockName(lockName: string): {
+  readonly scopeKey?: string | undefined
+  readonly attemptId?: string | undefined
+} {
+  const dispatchPrefix = `${IGNITION_LOCK_PREFIX}dispatch.`
+  if (lockName.startsWith(dispatchPrefix)) {
+    const rest = lockName.slice(dispatchPrefix.length)
+    const sep = rest.indexOf(':')
+    if (sep > 0) {
+      try {
+        return {
+          scopeKey: decodeURIComponent(rest.slice(0, sep)),
+          attemptId: decodeURIComponent(rest.slice(sep + 1)),
+        }
+      } catch {
+        return { scopeKey: rest.slice(0, sep), attemptId: rest.slice(sep + 1) }
+      }
+    }
+  }
+  if (lockName.startsWith(IGNITION_LOCK_PREFIX)) {
+    const scopeKey = lockName.slice(IGNITION_LOCK_PREFIX.length)
+    return scopeKey !== '' ? { scopeKey } : {}
+  }
+  return {}
+}
+
 type RemoteLockOutcome =
   | {
       readonly kind: 'remote'
       readonly ownerId: string
       readonly fenceToken: string
+      readonly scopeKey?: string | undefined
+      readonly attemptId?: string | undefined
+      readonly revision?: string | undefined
     }
   | { readonly kind: 'local-fallback'; readonly ownerId: string }
   | { readonly kind: 'denied'; readonly status?: number | undefined; readonly reason: string }
 
+function nonBlankStr(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+function parseRemoteLockResponse(
+  parsed: Readonly<Record<string, unknown>>,
+  status: number,
+  clientNonce: string,
+  opBinding: { readonly scopeKey?: string | undefined; readonly attemptId?: string | undefined },
+): RemoteLockOutcome {
+  const fenceToken = nonBlankStr(parsed['fenceToken'])
+  if (fenceToken === undefined) {
+    return {
+      kind: 'denied',
+      status,
+      reason: 'Ignition Gateway lock response did not include a server fencing token.',
+    }
+  }
+  return {
+    kind: 'remote',
+    ownerId: nonBlankStr(parsed['ownerId']) ?? clientNonce,
+    fenceToken,
+    scopeKey: nonBlankStr(parsed['scopeKey']) ?? opBinding.scopeKey,
+    attemptId: nonBlankStr(parsed['attemptId']) ?? opBinding.attemptId,
+    revision: nonBlankStr(parsed['revision']),
+  }
+}
+
 async function acquireRemoteGatewayLock(options: {
+  readonly lockName: string
   readonly lockUrl: string
   readonly stationKey: string
   readonly clientNonce: string
@@ -286,6 +582,7 @@ async function acquireRemoteGatewayLock(options: {
   readonly fetchFn: typeof fetch
   readonly allowInsecureLocalLockFallback: boolean
 }): Promise<RemoteLockOutcome> {
+  const opBinding = parseOperationScopeFromLockName(options.lockName)
   try {
     const res = await options.fetchFn(options.lockUrl, {
       method: 'POST',
@@ -295,6 +592,8 @@ async function acquireRemoteGatewayLock(options: {
         ownerId: options.clientNonce,
         clientNonce: options.clientNonce,
         ifAvailable: options.ifAvailable,
+        ...(opBinding.scopeKey !== undefined ? { scopeKey: opBinding.scopeKey } : {}),
+        ...(opBinding.attemptId !== undefined ? { attemptId: opBinding.attemptId } : {}),
       }),
     })
     if (!res.ok) {
@@ -304,26 +603,8 @@ async function acquireRemoteGatewayLock(options: {
         reason: `Ignition Gateway denied lock acquisition (HTTP ${res.status}).`,
       }
     }
-    const parsed = (await res.json().catch(() => ({}))) as {
-      readonly ownerId?: unknown
-      readonly fenceToken?: unknown
-    }
-    const fenceToken =
-      typeof parsed.fenceToken === 'string' && parsed.fenceToken.trim() !== ''
-        ? parsed.fenceToken.trim()
-        : ''
-    if (fenceToken === '') {
-      return {
-        kind: 'denied',
-        status: res.status,
-        reason: 'Ignition Gateway lock response did not include a server fencing token.',
-      }
-    }
-    const ownerId =
-      typeof parsed.ownerId === 'string' && parsed.ownerId.trim() !== ''
-        ? parsed.ownerId.trim()
-        : options.clientNonce
-    return { kind: 'remote', ownerId, fenceToken }
+    const parsed = (await res.json().catch(() => ({}))) as Readonly<Record<string, unknown>>
+    return parseRemoteLockResponse(parsed, res.status, options.clientNonce, opBinding)
   } catch (caught: unknown) {
     if (options.allowInsecureLocalLockFallback) {
       return { kind: 'local-fallback', ownerId: options.clientNonce }
@@ -443,6 +724,22 @@ async function runDevFallbackLock<T>(
   }
 }
 
+function buildLeaseFromOutcome(
+  name: string,
+  outcome: Extract<RemoteLockOutcome, { readonly kind: 'remote' }>,
+  signal: AbortSignal | undefined,
+): IgnitionLockLease {
+  return {
+    lockName: name,
+    ownerId: outcome.ownerId,
+    fenceToken: outcome.fenceToken,
+    ...(outcome.scopeKey !== undefined ? { scopeKey: outcome.scopeKey } : {}),
+    ...(outcome.attemptId !== undefined ? { attemptId: outcome.attemptId } : {}),
+    ...(outcome.revision !== undefined ? { revision: outcome.revision } : {}),
+    ...(signal !== undefined ? { signal } : {}),
+  }
+}
+
 function createGatewayLockManager(options: {
   readonly basePath: string
   readonly stationKey: string
@@ -469,6 +766,7 @@ function createGatewayLockManager(options: {
       let stopRenewal: (() => void) | undefined
       try {
         const outcome = await acquireRemoteGatewayLock({
+          lockName: name,
           lockUrl,
           stationKey: options.stationKey,
           clientNonce,
@@ -494,12 +792,7 @@ function createGatewayLockManager(options: {
         }
         const leaseController =
           typeof AbortController !== 'undefined' ? new AbortController() : undefined
-        const lease: IgnitionLockLease = {
-          lockName: name,
-          ownerId: outcome.ownerId,
-          fenceToken: outcome.fenceToken,
-          ...(leaseController !== undefined ? { signal: leaseController.signal } : {}),
-        }
+        const lease = buildLeaseFromOutcome(name, outcome, leaseController?.signal)
         remoteLease = lease
         stopRenewal = startLockLeaseRenewal({
           lockName: name,
@@ -516,13 +809,7 @@ function createGatewayLockManager(options: {
             options.onLeaseLost?.(name, reason)
           },
         })
-        return await callback({
-          name,
-          lockName: name,
-          ownerId: lease.ownerId,
-          fenceToken: lease.fenceToken,
-          ...(leaseController !== undefined ? { signal: leaseController.signal } : {}),
-        })
+        return await callback({ name, ...lease })
       } finally {
         stopRenewal?.()
         if (remoteLease !== undefined) {
@@ -541,9 +828,10 @@ function createGatewayLockManager(options: {
 }
 
 /**
- * Builds an `IgnitionRuntimeEnv` backed by Ignition 8.3 Gateway SQLite durable checkpoints,
- * server-fenced Gateway lock leases (threaded explicitly per operation with automatic renewal
- * and `AbortSignal` loss propagation), and the Perspective OPC-UA `StackTagBridge`.
+ * Builds a strict `IgnitionRuntimeEnv` backed by Ignition 8.3 Gateway SQLite WAL+FULL
+ * server-side revision-CAS checkpoints, native prefix listing, operation-bound server-fenced
+ * Gateway lock leases (with automatic renewal and `AbortSignal` loss propagation), and the
+ * Perspective OPC-UA `StackTagBridge`.
  */
 export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): IgnitionRuntimeEnv {
   const base = defaultStackRuntimeEnv(`ign-${createClientNonce()}`)
@@ -553,6 +841,12 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): Ig
   const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis)
 
   const storage = createGatewayCheckpointStorage({
+    basePath,
+    stationKey: options.stationKey,
+    csrfToken: options.csrfToken,
+    fetchFn,
+  })
+  const casStorage = createGatewayCasStorage({
     basePath,
     stationKey: options.stationKey,
     csrfToken: options.csrfToken,
@@ -570,11 +864,11 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): Ig
     clearTimeoutFn: base.clearTimeout,
     onLeaseLost: options.onLeaseLost,
   })
-  const gatewayJournalStore = createStackMutationJournalStore({
-    ...base,
-    journalStore: undefined,
-    storage: () => storage,
+  const gatewayJournalStore = createCasKeyValueJournalStore({
+    storage: casStorage,
     locks: () => locks,
+    lockPrefix: IGNITION_LOCK_PREFIX,
+    durability: 'strict',
   })
   return {
     ...base,
@@ -582,8 +876,6 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): Ig
     storage: () => storage,
     locks: () => locks,
     journalStore: gatewayJournalStore,
-    // Ignition Perspective persists checkpoints via Gateway SQLite KV + Gateway station lock leases.
-    mutationDurability: 'accept-best-effort',
     tagBridge: options.tagBridge,
     isGatewayConnected: options.isGatewayConnected,
   }

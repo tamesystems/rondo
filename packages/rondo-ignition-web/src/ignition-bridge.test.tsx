@@ -209,21 +209,43 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     const writes: { tagKey: string; value: unknown }[] = []
     const events: { name: string; payload: Readonly<Record<string, unknown>> }[] = []
 
-    const checkpointStore = new Map<string, string>()
+    const checkpointStore = new Map<string, { value: string; revision: string }>()
     const handleCheckpoint = (url: string, method: string, body?: BodyInit | null): Response => {
+      const parsedUrl = new URL(url, 'http://localhost')
+      const baseKey = parsedUrl.pathname
+      if (method === 'GET' && parsedUrl.searchParams.has('prefix')) {
+        const prefix = parsedUrl.searchParams.get('prefix') ?? ''
+        const stationPrefix = `${baseKey}/`
+        const entries = Array.from(checkpointStore.entries())
+          .filter(([k]) => k.startsWith(stationPrefix))
+          .map(([k, entry]) => ({
+            key: decodeURIComponent(k.slice(stationPrefix.length)),
+            value: entry.value,
+            revision: entry.revision,
+          }))
+          .filter((entry) => entry.key.startsWith(prefix))
+        return new Response(JSON.stringify({ entries, dispatches: [] }), { status: 200 })
+      }
       if (method === 'PUT') {
-        const parsed = JSON.parse(bodyTextOf(body)) as { value?: string }
-        checkpointStore.set(url, parsed.value ?? '')
-        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        const parsed = JSON.parse(bodyTextOf(body)) as {
+          value?: string
+          nextRevision?: string
+        }
+        const value = parsed.value ?? ''
+        const revision = parsed.nextRevision ?? ''
+        checkpointStore.set(baseKey, { value, revision })
+        return new Response(JSON.stringify({ ok: true, revision }), { status: 200 })
       }
       if (method === 'GET') {
-        const val = checkpointStore.get(url)
-        return val !== undefined
-          ? new Response(JSON.stringify({ value: val }), { status: 200 })
+        const entry = checkpointStore.get(baseKey)
+        return entry !== undefined
+          ? new Response(JSON.stringify({ value: entry.value, revision: entry.revision }), {
+              status: 200,
+            })
           : new Response('', { status: 404 })
       }
       if (method === 'DELETE') {
-        checkpointStore.delete(url)
+        checkpointStore.delete(baseKey)
         return new Response('', { status: 204 })
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 })
@@ -764,8 +786,8 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     })
 
     expect(env.journalStore).toBeDefined()
-    expect(env.journalStore?.durability).toBe('best-effort')
-    expect(env.mutationDurability).toBe('accept-best-effort')
+    expect(env.journalStore?.durability).toBe('strict')
+    expect(env.mutationDurability).toBeUndefined()
     await env.locks()?.request('long-bulk', { ifAvailable: true }, async (lock) => {
       expect(lock).not.toBeNull()
       await new Promise((resolve) => setTimeout(resolve, 45))

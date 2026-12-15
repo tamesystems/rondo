@@ -105,6 +105,49 @@ export function canonicalJson(value: unknown): string;
 export function canSettleTransition(from: JournalRecordStatus, to: EffectOutcome): boolean;
 
 // @public
+export interface CasKeyValueEntry {
+    // (undocumented)
+    readonly key: string;
+    // (undocumented)
+    readonly revision: string;
+    // (undocumented)
+    readonly value: string;
+}
+
+// @public
+export interface CasKeyValueJournalStoreOptions {
+    // (undocumented)
+    readonly durability?: DurabilityTier | undefined;
+    // (undocumented)
+    readonly legacyDecode?: LegacyJournalRecordDecoder | undefined;
+    // (undocumented)
+    readonly lockPrefix?: string | undefined;
+    // (undocumented)
+    readonly locks?: KeyValueLockManagerLike | (() => KeyValueLockManagerLike | undefined) | undefined;
+    // (undocumented)
+    readonly storage: CasKeyValueStorageLike;
+}
+
+// @public
+export interface CasKeyValueMutationOptions {
+    // (undocumented)
+    readonly attemptId?: string | undefined;
+    // (undocumented)
+    readonly fence?: DispatchLockFence | undefined;
+    // (undocumented)
+    readonly nextRevision?: string | undefined;
+}
+
+// @public
+export interface CasKeyValueStorageLike {
+    cas(key: string, expectedRevision: string | null, value: string | null, options?: CasKeyValueMutationOptions): Promise<boolean>;
+    // (undocumented)
+    get(key: string): Promise<CasKeyValueEntry | null>;
+    // (undocumented)
+    list(prefix: string): Promise<readonly CasKeyValueEntry[]>;
+}
+
+// @public
 export function checkClaimedAttemptAuthority(value: unknown): ClaimedAttemptAuthorityCheck;
 
 // @public
@@ -176,6 +219,9 @@ export interface ClearRecordOptions {
 export function consumeClaimedAttempt(value: unknown): value is ClaimedAttempt;
 
 // @public
+export function createCasKeyValueJournalStore(options: CasKeyValueJournalStoreOptions): JournalStore;
+
+// @public
 export function createInProcessDispatchOwnership(backingCounts?: Map<string, number>): JournalDispatchOwnership;
 
 // @public
@@ -196,11 +242,17 @@ export function deepFreezeValue<T>(value: T): T;
 // @public
 export interface DispatchLockFence {
     // (undocumented)
+    readonly attemptId?: string | undefined;
+    // (undocumented)
     readonly fenceToken: string;
     // (undocumented)
     readonly lockName: string;
     // (undocumented)
     readonly ownerId: string;
+    // (undocumented)
+    readonly revision?: string | undefined;
+    // (undocumented)
+    readonly scopeKey?: string | undefined;
     // (undocumented)
     readonly signal?: EffectAbortSignal | undefined;
 }

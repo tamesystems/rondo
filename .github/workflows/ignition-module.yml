@@ -3,19 +3,25 @@ name: Ignition 8.3 Module & Perspective Smoke
 on:
   push:
     paths:
+      - 'packages/durable-effects/**'
+      - 'packages/rondo-stacks/**'
       - 'packages/rondo-ignition-web/**'
       - 'packages/rondo-ignition-module/**'
       - 'packages/rondo-host/src/ignition-gateway-client*'
       - 'packages/rondo-packager/src/ignition-project*'
+      - 'scripts/check-registry.ts'
       - 'scripts/ignition-generators*'
       - 'scripts/smoke-ignition.ts'
       - '.github/workflows/ignition-module.yml'
   pull_request:
     paths:
+      - 'packages/durable-effects/**'
+      - 'packages/rondo-stacks/**'
       - 'packages/rondo-ignition-web/**'
       - 'packages/rondo-ignition-module/**'
       - 'packages/rondo-host/src/ignition-gateway-client*'
       - 'packages/rondo-packager/src/ignition-project*'
+      - 'scripts/check-registry.ts'
       - 'scripts/ignition-generators*'
       - 'scripts/smoke-ignition.ts'
       - '.github/workflows/ignition-module.yml'
@@ -80,6 +86,9 @@ jobs:
           IGNITION_SIGNING_CERT_ALIAS: ${{ secrets.IGNITION_SIGNING_CERT_ALIAS }}
           IGNITION_SIGNING_CERT_PASSWORD: ${{ secrets.IGNITION_SIGNING_CERT_PASSWORD }}
         run: pnpm run ignition:build
+
+      - name: Run Ignition Gateway CAS & fencing conformance tests via unified check registry
+        run: node scripts/check-registry.ts --step=ignition-cas-conformance
 
       - name: Run real headless Chrome Perspective smoke test
         run: pnpm run smoke:ignition

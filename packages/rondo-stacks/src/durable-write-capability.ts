@@ -498,12 +498,13 @@ function buildHandoffDispatchOptions(
   if (client.supportsDispatchBarrier === true) {
     return {
       beforeSend: commitHandoff,
+      mode: 'mutation',
       ...(attempt.fence !== undefined ? { fence: attempt.fence } : {}),
     }
   }
   // Custom minimal test doubles without async preparation execute synchronously right after consume.
   commitHandoff()
-  return attempt.fence !== undefined ? { fence: attempt.fence } : undefined
+  return attempt.fence !== undefined ? { mode: 'mutation', fence: attempt.fence } : undefined
 }
 
 function consumeAttemptForPrint(
