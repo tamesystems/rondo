@@ -50,6 +50,7 @@ import {
   type DraftScope,
   type OrchestratorGitBundle,
   type StepBranchTarget,
+  type StoredPatchDraft,
   type StepDragMove,
 } from './draft-workspace.ts'
 import type { WirePatch } from './graph-ir.ts'
@@ -1330,6 +1331,23 @@ function downloadBundleJson(bundle: OrchestratorGitBundle): void {
   }
 }
 
+function buildPreservedDraftBundle(draft: StoredPatchDraft): OrchestratorGitBundle {
+  const slug =
+    draft.scope.omwObjectName
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9_-]+/g, '-')
+      .replaceAll(/^-+|-+$/g, '') || 'orchestration'
+  return {
+    schemaVersion: 1,
+    omwObjectName: draft.scope.omwObjectName,
+    name: draft.scope.omwObjectName,
+    sourceFingerprint: draft.baseFingerprint,
+    files: {
+      [`orchestrations/${slug}/saved-draft.json`]: JSON.stringify(draft, null, 2),
+    },
+  }
+}
+
 function deriveGraphUsesDependencies(
   draft: OrchestrationDocument,
   reported: readonly UdoDependencyRef[],
@@ -2519,16 +2537,26 @@ function renderDocumentActions(options: {
             size="sm"
             variant="secondary"
             onPress={() => {
-              saveScopedDraft({
+              const result = saveScopedDraft({
                 scope,
+                baselineSnapshot: doc.server.snapshot,
                 baseFingerprint: doc.baseFingerprint,
                 patches: activeWorkbenchPatches(doc),
                 lifecycle: doc.server.lifecycle,
               })
-              st.notice = {
-                tone: 'success',
-                headline: `Saved local draft for ${id.name}`,
-                detail: 'Stored in scoped browser workspace storage without modifying JD Edwards.',
+              if (result.ok) {
+                st.notice = {
+                  tone: 'success',
+                  headline: `Saved local draft for ${id.name}`,
+                  detail:
+                    'Stored in scoped browser workspace storage without modifying JD Edwards.',
+                }
+              } else {
+                st.notice = {
+                  tone: 'danger',
+                  headline: 'Could not store local draft',
+                  detail: result.message,
+                }
               }
               onRender()
             }}
@@ -2539,7 +2567,16 @@ function renderDocumentActions(options: {
             size="sm"
             variant="ghost"
             onPress={() => {
-              deleteScopedDraft(scope)
+              const deleted = deleteScopedDraft(scope)
+              if (!deleted.ok) {
+                st.notice = {
+                  tone: 'danger',
+                  headline: 'Could not reset local draft',
+                  detail: deleted.message,
+                }
+                onRender()
+                return
+              }
               st.doc = resetWorkbenchDraft(doc)
               st.notice = undefined
               onRender()
@@ -3035,23 +3072,42 @@ function applySaveReplyToStudio(options: {
     return
   }
   if (nextDoc.editable && nextDoc.patches.length > 0) {
+    let writeFailure: string | undefined
     if (hadScopedDraft) {
-      saveScopedDraft({
+      const written = saveScopedDraft({
         scope,
+        baselineSnapshot: nextDoc.server.snapshot,
         baseFingerprint: nextDoc.baseFingerprint,
         patches: activeWorkbenchPatches(nextDoc),
         lifecycle: nextDoc.server.lifecycle,
       })
+      if (!written.ok) {
+        writeFailure = written.message
+      }
     }
-    st.notice = {
-      tone: 'warning',
-      headline: 'Additional edits were made while Save to Studio was in flight',
-      detail:
-        'Your newer local edits were kept on top of the saved snapshot; review Diff & Source before saving again.',
-    }
+    st.notice =
+      writeFailure === undefined
+        ? {
+            tone: 'warning',
+            headline: 'Additional edits were made while Save to Studio was in flight',
+            detail:
+              'Your newer local edits were kept on top of the saved snapshot; review Diff & Source before saving again.',
+          }
+        : {
+            tone: 'danger',
+            headline: 'Could not store local draft',
+            detail: `${writeFailure} Your newer local edits remain in this open draft.`,
+          }
     return
   }
-  deleteScopedDraft(scope)
+  const deleted = deleteScopedDraft(scope)
+  if (!deleted.ok) {
+    st.notice = {
+      tone: 'danger',
+      headline: 'Could not reset local draft',
+      detail: deleted.message,
+    }
+  }
 }
 
 function handleLifecycleWriteApplied(options: {
@@ -3093,10 +3149,17 @@ function handleLifecycleWriteApplied(options: {
   st.cache.invalidate(udoKey(desc.udoType, currentDoc.server.omwObjectName))
   st.cache.invalidate(depsKey(desc.udoType, currentDoc.server.omwObjectName))
   if (action === 'reserve' || action === 'unreserve' || action === 'publish') {
-    preserveDraftAcrossLifecycle(scope, {
+    const preserved = preserveDraftAcrossLifecycle(scope, {
       lifecycle: result.lifecycle,
       serverSourceFingerprint: result.newFingerprint,
     })
+    if (preserved?.writeError !== undefined) {
+      st.notice = {
+        tone: 'danger',
+        headline: 'Could not store local draft',
+        detail: preserved.writeError,
+      }
+    }
     st.doc = applyWorkbenchLifecycleUpdate(currentDoc, {
       lifecycle: result.lifecycle,
       serverFingerprint: result.newFingerprint,
@@ -3508,6 +3571,8 @@ function conflictHeadlineFor(reason: NonNullable<WorkbenchDoc['conflict']>['reas
   switch (reason) {
     case 'draft-baseline-mismatch':
       return 'Local draft was saved against an older EnterpriseOne snapshot'
+    case 'draft-structure-unverified':
+      return 'Saved local draft cannot be applied safely to the latest server snapshot'
     case 'lifecycle-server-changed':
       return 'Server snapshot changed while your draft was open'
     case 'patch-replay-failed':
@@ -3520,12 +3585,19 @@ function conflictHeadlineFor(reason: NonNullable<WorkbenchDoc['conflict']>['reas
 function conflictRequiresExplicitReset(
   reason: NonNullable<WorkbenchDoc['conflict']>['reason'],
 ): boolean {
-  return reason === 'patch-replay-failed' || reason === 'save-history-diverged'
+  return (
+    reason === 'draft-structure-unverified' ||
+    reason === 'patch-replay-failed' ||
+    reason === 'save-history-diverged'
+  )
 }
 
 function conflictGuidanceFor(conflict: NonNullable<WorkbenchDoc['conflict']>): string {
+  if (conflict.reason === 'draft-structure-unverified') {
+    return `${conflict.detail ?? 'Saved local draft could not be verified against the latest server snapshot.'} The saved draft was kept for export or reset and was not applied.`
+  }
   if (conflict.reason === 'patch-replay-failed') {
-    return `Saved draft baseline ${conflict.baseFingerprint} could not apply onto server snapshot ${conflict.serverFingerprint}${conflict.detail ? ` (${conflict.detail})` : ''}. Reset the draft to inspect the latest server definition.`
+    return `Saved draft baseline ${conflict.baseFingerprint} could not apply onto server snapshot ${conflict.serverFingerprint}${conflict.detail ? ` (${conflict.detail})` : ''}. The saved draft was kept for export or reset.`
   }
   if (conflict.reason === 'save-history-diverged') {
     return `Save completed on the server at snapshot ${conflict.serverFingerprint}, but your local history no longer matched the submitted edits. Your local baseline ${conflict.baseFingerprint} is preserved for review; reset the draft to load the saved server snapshot.`
@@ -3537,6 +3609,7 @@ function renderBaselineConflictBanner(
   st: StudioWorkbenchState,
   client: StudioReadClient,
   doc: WorkbenchDoc | undefined,
+  props: OrchestratorStudioProps,
   onRender: () => void,
 ): RemixNode {
   if (!doc?.conflict) {
@@ -3545,6 +3618,7 @@ function renderBaselineConflictBanner(
   const conflict = doc.conflict
   const scope = buildDraftScopeForUdo(st, client, doc.family, doc.server.omwObjectName)
   const guidance = conflictGuidanceFor(conflict)
+  const preservedDraft = conflict.preservedDraft
   return (
     <Banner
       tone="warning"
@@ -3552,6 +3626,28 @@ function renderBaselineConflictBanner(
       guidance={guidance}
       action={
         <div mix={headerActions}>
+          {preservedDraft !== undefined ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => {
+                const bundle = buildPreservedDraftBundle(preservedDraft)
+                if (props.onExportGitBundle) {
+                  props.onExportGitBundle(bundle)
+                } else {
+                  downloadBundleJson(bundle)
+                }
+                st.notice = {
+                  tone: 'info',
+                  headline: `Exported saved draft for ${preservedDraft.scope.omwObjectName}`,
+                  detail: 'The saved draft was not applied to the latest server snapshot.',
+                }
+                onRender()
+              }}
+            >
+              Export saved draft
+            </Button>
+          ) : null}
           {!conflictRequiresExplicitReset(conflict.reason) ? (
             <Button
               size="sm"
@@ -3560,12 +3656,22 @@ function renderBaselineConflictBanner(
                 const rebased = rebaseWorkbenchConflict(doc)
                 st.doc = rebased
                 if (loadScopedDraft(scope) !== undefined) {
-                  saveScopedDraft({
+                  const written = saveScopedDraft({
                     scope,
+                    baselineSnapshot: rebased.server.snapshot,
                     baseFingerprint: rebased.baseFingerprint,
                     patches: activeWorkbenchPatches(rebased),
                     lifecycle: rebased.server.lifecycle,
                   })
+                  if (!written.ok) {
+                    st.notice = {
+                      tone: 'danger',
+                      headline: 'Could not store local draft',
+                      detail: written.message,
+                    }
+                    onRender()
+                    return
+                  }
                 }
                 onRender()
               }}
@@ -3577,7 +3683,16 @@ function renderBaselineConflictBanner(
             size="sm"
             variant="ghost"
             onPress={() => {
-              deleteScopedDraft(scope)
+              const deleted = deleteScopedDraft(scope)
+              if (!deleted.ok) {
+                st.notice = {
+                  tone: 'danger',
+                  headline: 'Could not reset local draft',
+                  detail: deleted.message,
+                }
+                onRender()
+                return
+              }
               st.doc = resetWorkbenchDraft(doc)
               onRender()
             }}
@@ -3594,6 +3709,7 @@ function renderCenterStatusBanners(
   st: StudioWorkbenchState,
   client: StudioReadClient,
   doc: WorkbenchDoc | undefined,
+  props: OrchestratorStudioProps,
   onRender: () => void,
 ): RemixNode {
   return (
@@ -3606,7 +3722,7 @@ function renderCenterStatusBanners(
       {st.error ? (
         <Banner tone="danger" headline="Studio request failed" guidance={st.error} />
       ) : null}
-      {renderBaselineConflictBanner(st, client, doc, onRender)}
+      {renderBaselineConflictBanner(st, client, doc, props, onRender)}
       {st.notice ? (
         <Banner
           tone={st.notice.tone}
@@ -3640,7 +3756,7 @@ function renderCenterMainPane(options: {
   const { st, client, doc, props, onRender } = options
   return (
     <main mix={centerPane} aria-busy={st.loadingItem ? 'true' : undefined}>
-      {renderCenterStatusBanners(st, client, doc, onRender)}
+      {renderCenterStatusBanners(st, client, doc, props, onRender)}
       {doc ? (
         <div
           role="tabpanel"

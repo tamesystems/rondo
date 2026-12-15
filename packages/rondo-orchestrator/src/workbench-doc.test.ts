@@ -259,6 +259,7 @@ describe('Wave A7-3: Family-discriminated WorkbenchDoc<F> & per-scope patch draf
     saveScopedDraft(
       {
         scope: scopeA,
+        baselineSnapshot: { name: 'SREQ_F41021_Qty', targetName: 'F41021' },
         baseFingerprint: 'fp-a1',
         patches: [{ op: 'set', path: ['targetName'], value: 'F4102' }],
         lifecycle: 'reserved',
@@ -268,6 +269,7 @@ describe('Wave A7-3: Family-discriminated WorkbenchDoc<F> & per-scope patch draf
     saveScopedDraft(
       {
         scope: scopeB,
+        baselineSnapshot: { name: 'SREQ_F41021_Qty', targetName: 'F41021' },
         baseFingerprint: 'fp-b1',
         patches: [{ op: 'set', path: ['targetName'], value: 'F4101' }],
         lifecycle: 'personal',
@@ -361,12 +363,17 @@ describe('Wave A7-3: Family-discriminated WorkbenchDoc<F> & per-scope patch draf
     const badPatchDraft = saveScopedDraft(
       {
         scope: scopeA,
+        baselineSnapshot: { name: 'SREQ_F41021_Qty' },
         baseFingerprint: 'fp-old',
         patches: [{ op: 'delete', path: ['missingArray'], index: 99 }],
       },
       store,
     )
-    const replayFailed = hydrateScopedPatchDraft(badPatchDraft, {
+    expect(badPatchDraft.ok).toBe(true)
+    if (!badPatchDraft.ok) {
+      throw new Error('Expected the draft write to succeed')
+    }
+    const replayFailed = hydrateScopedPatchDraft(badPatchDraft.draft, {
       snapshot: { name: 'SREQ_F41021_Qty' },
       fingerprint: 'fp-new',
       lifecycle: 'shared',

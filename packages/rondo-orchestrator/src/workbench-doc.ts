@@ -30,6 +30,7 @@ import {
   isSameStepLane,
   relocateStepInDoc,
   removeStepFromDoc,
+  type HydratedPatchDraft,
   type OrchestratorGitBundle,
   type StepBranchTarget,
   type StepDragMove,
@@ -140,6 +141,7 @@ export interface WorkbenchServerState {
 
 export type WorkbenchConflictReason =
   | 'draft-baseline-mismatch'
+  | 'draft-structure-unverified'
   | 'lifecycle-server-changed'
   | 'patch-replay-failed'
   | 'save-history-diverged'
@@ -152,6 +154,7 @@ export interface WorkbenchConflict {
   readonly detail?: string | undefined
   readonly serverSnapshot?: Readonly<Record<string, unknown>> | undefined
   readonly serverLifecycle?: UdoLifecycleState | undefined
+  readonly preservedDraft?: StoredPatchDraft | undefined
 }
 
 export interface OrchestrationWorkbenchDoc {
@@ -286,6 +289,22 @@ function hydrateInitialPatches(
     fingerprint: server.fingerprint,
     lifecycle: server.lifecycle,
   })
+  if (hydrated.structureIssue !== undefined) {
+    return {
+      patches: [],
+      cursor: 0,
+      undoStops: [0],
+      baseFingerprint: server.fingerprint,
+      conflict: {
+        baseFingerprint: hydrated.baseFingerprint,
+        serverFingerprint: server.fingerprint,
+        savedAt: hydrated.savedAt,
+        reason: 'draft-structure-unverified',
+        detail: structureIssueDetail(hydrated.structureIssue),
+        preservedDraft: hydrated.preservedDraft,
+      },
+    }
+  }
   if (hydrated.replayError !== undefined) {
     return {
       patches: [],
@@ -298,6 +317,7 @@ function hydrateInitialPatches(
         savedAt: hydrated.savedAt,
         reason: 'patch-replay-failed',
         detail: hydrated.replayError,
+        preservedDraft: hydrated.preservedDraft,
       },
     }
   }
@@ -313,8 +333,20 @@ function hydrateInitialPatches(
           serverFingerprint: server.fingerprint,
           savedAt: hydrated.savedAt,
           reason: 'draft-baseline-mismatch',
+          preservedDraft: hydrated.preservedDraft,
         }
       : undefined,
+  }
+}
+
+function structureIssueDetail(issue: NonNullable<HydratedPatchDraft['structureIssue']>): string {
+  switch (issue) {
+    case 'digest-missing':
+      return 'The saved draft has no structure digest, so its positional edits cannot be safely replayed.'
+    case 'digest-mismatch':
+      return 'The arrays addressed by the saved draft changed on the server, so its positional edits cannot be safely replayed.'
+    case 'coverage-uncertain':
+      return 'The saved draft edits arrays whose baseline structure could not be verified, so its positional edits cannot be safely replayed.'
   }
 }
 
@@ -1006,6 +1038,7 @@ export function rebaseWorkbenchConflict<T extends WorkbenchDoc>(doc: T): T {
   if (
     !doc.editable ||
     doc.conflict === undefined ||
+    doc.conflict.reason === 'draft-structure-unverified' ||
     doc.conflict.reason === 'patch-replay-failed' ||
     doc.conflict.reason === 'save-history-diverged'
   ) {

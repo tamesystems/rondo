@@ -1,6 +1,7 @@
 import {
   applyWirePatch,
   applyWirePatches,
+  computeSourceFingerprint,
   diffOrchestrationDocuments,
   lintOrchestrationDocument,
   readWirePath,
@@ -702,6 +703,224 @@ export interface DraftScope {
   readonly omwObjectName: string
 }
 
+export type DraftStructureDigest =
+  | { readonly kind: 'complete'; readonly digest: string }
+  | { readonly kind: 'uncertain'; readonly reason: string }
+
+type DigestPathResult =
+  | { readonly status: 'present'; readonly value: unknown }
+  | { readonly status: 'absent' }
+  | { readonly status: 'invalid'; readonly reason: string }
+
+interface AddressedBaselineArray {
+  readonly path: readonly WirePathSegment[]
+  readonly present: boolean
+  readonly value: unknown
+}
+
+function wirePathForDigest(path: readonly WirePathSegment[]): string {
+  return JSON.stringify(
+    path.map((segment) => (typeof segment === 'object' ? { jsonKey: segment.jsonKey } : segment)),
+  )
+}
+
+function compareDigestPathKeys(left: string, right: string): number {
+  if (left < right) {
+    return -1
+  }
+  return left > right ? 1 : 0
+}
+
+function formatDigestPath(path: readonly WirePathSegment[]): string {
+  return path.map((segment) => (typeof segment === 'object' ? segment.jsonKey : segment)).join('.')
+}
+
+function decodeDigestSegment(
+  segment: { readonly jsonKey: string },
+  value: unknown,
+): DigestPathResult {
+  if (typeof value !== 'string') {
+    return { status: 'invalid', reason: `Expected a JSON string for ${segment.jsonKey}` }
+  }
+  try {
+    const decoded: unknown = JSON.parse(value)
+    if (decoded === null || typeof decoded !== 'object') {
+      return { status: 'invalid', reason: `Expected a JSON container at ${segment.jsonKey}` }
+    }
+    return { status: 'present', value: decoded }
+  } catch {
+    return { status: 'invalid', reason: `Malformed JSON at ${segment.jsonKey}` }
+  }
+}
+
+function readDigestSegment(current: unknown, segment: WirePathSegment): DigestPathResult {
+  if (current === null || typeof current !== 'object') {
+    return { status: 'invalid', reason: 'Expected a container along the draft patch path' }
+  }
+  const key = typeof segment === 'object' ? segment.jsonKey : segment
+  const isArray = Array.isArray(current)
+  if (typeof key === 'number' ? !isArray : isArray) {
+    return { status: 'invalid', reason: 'Wire path container and key kinds do not match' }
+  }
+  if (!Object.hasOwn(current, key)) {
+    return { status: 'absent' }
+  }
+  const value = (current as Record<string | number, unknown>)[key]
+  if (typeof segment === 'object') {
+    return decodeDigestSegment(segment, value)
+  }
+  return { status: 'present', value }
+}
+
+function resolveDigestPath(
+  snapshot: Readonly<Record<string, unknown>>,
+  path: readonly WirePathSegment[],
+): DigestPathResult {
+  let current: unknown = snapshot
+  for (const segment of path) {
+    const step = readDigestSegment(current, segment)
+    if (step.status !== 'present') {
+      return step
+    }
+    current = step.value
+  }
+  return { status: 'present', value: current }
+}
+
+function recordAddressedArray(
+  addressed: Map<string, AddressedBaselineArray>,
+  path: readonly WirePathSegment[],
+  present: boolean,
+  value: unknown,
+): void {
+  const key = wirePathForDigest(path)
+  const existing = addressed.get(key)
+  if (existing?.present === true && !present) {
+    return
+  }
+  addressed.set(key, { path, present, value })
+}
+
+function recordDigestPrefix(
+  snapshot: Readonly<Record<string, unknown>>,
+  path: readonly WirePathSegment[],
+  depth: number,
+  addressed: Map<string, AddressedBaselineArray>,
+): string | undefined {
+  const prefix = path.slice(0, depth)
+  const next = path[depth]
+  const positional = typeof next === 'number'
+  const resolved = resolveDigestPath(snapshot, prefix)
+  if (resolved.status === 'invalid') {
+    return resolved.reason
+  }
+  if (resolved.status === 'absent') {
+    if (positional) {
+      recordAddressedArray(addressed, prefix, false, undefined)
+    }
+    return undefined
+  }
+  if (Array.isArray(resolved.value)) {
+    recordAddressedArray(addressed, prefix, true, resolved.value)
+    return undefined
+  }
+  return positional ? `Expected an array at ${formatDigestPath(prefix) || '(root)'}` : undefined
+}
+
+function recordDigestTarget(
+  snapshot: Readonly<Record<string, unknown>>,
+  path: readonly WirePathSegment[],
+  requireArray: boolean,
+  addressed: Map<string, AddressedBaselineArray>,
+): string | undefined {
+  const resolved = resolveDigestPath(snapshot, path)
+  if (resolved.status === 'invalid') {
+    return resolved.reason
+  }
+  if (resolved.status === 'absent') {
+    if (requireArray) {
+      recordAddressedArray(addressed, path, false, undefined)
+    }
+    return undefined
+  }
+  if (Array.isArray(resolved.value)) {
+    recordAddressedArray(addressed, path, true, resolved.value)
+    return undefined
+  }
+  return requireArray ? `Expected an array at ${formatDigestPath(path) || '(root)'}` : undefined
+}
+
+type DigestTarget = {
+  readonly path: readonly WirePathSegment[]
+  readonly requireArray: boolean
+}
+
+function digestTargetsForPatch(patch: WirePatch): readonly DigestTarget[] {
+  if (patch.op === 'transfer') {
+    return [
+      { path: patch.fromPath, requireArray: true },
+      { path: patch.path, requireArray: true },
+    ]
+  }
+  if (patch.op === 'insert' || patch.op === 'move' || patch.op === 'delete') {
+    return [{ path: patch.path, requireArray: true }]
+  }
+  return [{ path: patch.path, requireArray: false }]
+}
+
+function collectPatchStructurePaths(
+  snapshot: Readonly<Record<string, unknown>>,
+  patch: WirePatch,
+  addressed: Map<string, AddressedBaselineArray>,
+): string | undefined {
+  for (const target of digestTargetsForPatch(patch)) {
+    for (let depth = 1; depth < target.path.length; depth += 1) {
+      const reason = recordDigestPrefix(snapshot, target.path, depth, addressed)
+      if (reason !== undefined) {
+        return reason
+      }
+    }
+    const reason = recordDigestTarget(snapshot, target.path, target.requireArray, addressed)
+    if (reason !== undefined) {
+      return reason
+    }
+  }
+  return undefined
+}
+
+/**
+ * Hashes the complete canonical baseline contents and paths of every array addressed by
+ * positional draft edits, including ancestor arrays and both transfer endpoints.
+ */
+export function computeDraftStructureDigest(
+  baselineSnapshot: Readonly<Record<string, unknown>>,
+  patches: readonly WirePatch[],
+): DraftStructureDigest {
+  if (baselineSnapshot === null || typeof baselineSnapshot !== 'object') {
+    return { kind: 'uncertain', reason: 'Baseline snapshot is unavailable' }
+  }
+  const addressed = new Map<string, AddressedBaselineArray>()
+  for (const patch of patches) {
+    const reason = collectPatchStructurePaths(baselineSnapshot, patch, addressed)
+    if (reason !== undefined) {
+      return { kind: 'uncertain', reason }
+    }
+  }
+  const entries = [...addressed.entries()]
+    .sort(([left], [right]) => compareDigestPathKeys(left, right))
+    .map(([, entry]) => ({
+      path: entry.path.map((segment) =>
+        typeof segment === 'object' ? { jsonKey: segment.jsonKey } : segment,
+      ),
+      present: entry.present,
+      content: entry.present ? entry.value : null,
+    }))
+  return {
+    kind: 'complete',
+    digest: computeSourceFingerprint({ addressedArrays: entries }),
+  }
+}
+
 /**
  * Per-scope patch draft persisted one key per scope (`e1.orchestrator.draft.v3::<scopeKey>`),
  * ready to target `CasKv` once R6.4d-3 lands.
@@ -710,6 +929,7 @@ export interface StoredPatchDraft {
   readonly schemaVersion: 3
   readonly scope: DraftScope
   readonly baseFingerprint: string
+  readonly structureDigest?: string | undefined
   readonly patches: readonly WirePatch[]
   readonly savedAt: string
   readonly lifecycle?: UdoLifecycleState | undefined
@@ -718,11 +938,26 @@ export interface StoredPatchDraft {
 
 export interface SaveScopedPatchDraftOptions {
   readonly scope: DraftScope
+  readonly baselineSnapshot: Readonly<Record<string, unknown>>
   readonly baseFingerprint: string
   readonly patches: readonly WirePatch[]
   readonly lifecycle?: UdoLifecycleState | undefined
   readonly savedAt?: string | undefined
 }
+
+export type ScopedDraftWriteResult =
+  | (StoredPatchDraft & { readonly ok: true; readonly draft: StoredPatchDraft })
+  | {
+      readonly ok: false
+      readonly reason: 'storage-unavailable' | 'storage-failed'
+      readonly message: string
+    }
+
+export type ScopedDraftDeleteResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly message: string }
+
+export type DraftStructureIssue = 'digest-missing' | 'digest-mismatch' | 'coverage-uncertain'
 
 export interface HydratedPatchDraft {
   readonly scope: DraftScope
@@ -733,6 +968,8 @@ export interface HydratedPatchDraft {
   readonly lifecycle: UdoLifecycleState
   readonly hasBaselineConflict: boolean
   readonly replayError?: string | undefined
+  readonly structureIssue?: DraftStructureIssue | undefined
+  readonly preservedDraft?: StoredPatchDraft | undefined
   readonly savedAt: string
 }
 
@@ -745,6 +982,7 @@ export interface LifecycleMetadataUpdate {
 export interface PreservedLifecycleDraftResult {
   readonly draft: StoredPatchDraft
   readonly hasBaselineConflict: boolean
+  readonly writeError?: string | undefined
 }
 
 export const SCOPED_DRAFT_KEY_PREFIX = 'e1.orchestrator.draft.v3::'
@@ -944,13 +1182,41 @@ function parseDraftScope(raw: unknown): DraftScope | undefined {
   }
 }
 
-function parseOptionalLifecycle(raw: unknown): UdoLifecycleState | undefined | 'invalid' {
+function parseOptionalLifecycle(raw: unknown): UdoLifecycleState | null | undefined {
   if (raw === undefined) {
     return undefined
   }
-  return typeof raw === 'string' && VALID_LIFECYCLES.has(raw)
-    ? (raw as UdoLifecycleState)
-    : 'invalid'
+  return typeof raw === 'string' && VALID_LIFECYCLES.has(raw) ? (raw as UdoLifecycleState) : null
+}
+
+function parseOptionalNonEmptyString(raw: unknown): string | null | undefined {
+  if (raw === undefined) {
+    return undefined
+  }
+  return isNonEmptyString(raw) ? raw : null
+}
+
+function buildStoredPatchDraft(input: {
+  readonly scope: DraftScope
+  readonly baseFingerprint: string
+  readonly structureDigest: string | null | undefined
+  readonly patches: readonly WirePatch[]
+  readonly savedAt: string
+  readonly lifecycle: UdoLifecycleState | null | undefined
+  readonly lastLifecycleSyncAt: string | null | undefined
+}): StoredPatchDraft {
+  return {
+    schemaVersion: 3,
+    scope: input.scope,
+    baseFingerprint: input.baseFingerprint,
+    ...(input.structureDigest != null ? { structureDigest: input.structureDigest } : {}),
+    patches: input.patches,
+    savedAt: input.savedAt,
+    ...(input.lifecycle != null ? { lifecycle: input.lifecycle } : {}),
+    ...(input.lastLifecycleSyncAt != null
+      ? { lastLifecycleSyncAt: input.lastLifecycleSyncAt }
+      : {}),
+  }
 }
 
 function decodeJsonCandidate(raw: unknown): Record<string, unknown> | undefined {
@@ -995,29 +1261,31 @@ export function parseStoredPatchDraft(raw: unknown): StoredPatchDraft | undefine
   }
   const scope = parseDraftScope(decoded['scope'])
   const baseFingerprint = decoded['baseFingerprint']
+  const structureDigest = parseOptionalNonEmptyString(decoded['structureDigest'])
   const savedAt = decoded['savedAt']
   const lifecycle = parseOptionalLifecycle(decoded['lifecycle'])
-  const lastLifecycleSyncAt = decoded['lastLifecycleSyncAt']
+  const lastLifecycleSyncAt = parseOptionalNonEmptyString(decoded['lastLifecycleSyncAt'])
   const patches = parseWirePatchArray(decoded['patches'])
   if (
     !scope ||
     !patches ||
     !isNonEmptyString(baseFingerprint) ||
     !isNonEmptyString(savedAt) ||
-    lifecycle === 'invalid' ||
-    (lastLifecycleSyncAt !== undefined && !isNonEmptyString(lastLifecycleSyncAt))
+    structureDigest === null ||
+    lifecycle === null ||
+    lastLifecycleSyncAt === null
   ) {
     return undefined
   }
-  return {
-    schemaVersion: 3,
+  return buildStoredPatchDraft({
     scope,
     baseFingerprint,
+    structureDigest,
     patches,
     savedAt,
-    ...(lifecycle !== undefined ? { lifecycle } : {}),
-    ...(lastLifecycleSyncAt !== undefined ? { lastLifecycleSyncAt } : {}),
-  }
+    lifecycle,
+    lastLifecycleSyncAt,
+  })
 }
 
 /** Loads and boundary-validates the persisted patch draft for one exact scope key. */
@@ -1043,11 +1311,18 @@ export function loadScopedDraft(
   }
 }
 
-/** Persists `{ scope, baseFingerprint, patches }` under its own dedicated per-scope storage key. */
+const DRAFT_STORAGE_UNAVAILABLE_MESSAGE =
+  'Local draft storage is unavailable in this browser. Your changes stay in memory.'
+const DRAFT_STORAGE_WRITE_FAILED_MESSAGE =
+  'Could not write the local draft to browser storage. Your changes stay in memory; free space or allow site storage and try again.'
+const DRAFT_STORAGE_DELETE_FAILED_MESSAGE =
+  'Could not remove the local draft from browser storage. Your changes stay in memory; try again or clear site storage.'
+
+/** Persists `{ scope, baseFingerprint, structureDigest, patches }` under its own per-scope key. */
 export function saveScopedDraft(
   options: SaveScopedPatchDraftOptions,
   store: KeyValueStore | undefined = defaultStore(),
-): StoredPatchDraft {
+): ScopedDraftWriteResult {
   const patches = options.patches.map((patch) => {
     const validated = parseWirePatch(patch)
     if (!validated) {
@@ -1055,34 +1330,84 @@ export function saveScopedDraft(
     }
     return validated
   })
+  const structure = computeDraftStructureDigest(options.baselineSnapshot, patches)
   const record: StoredPatchDraft = {
     schemaVersion: 3,
     scope: { ...options.scope },
     baseFingerprint: options.baseFingerprint,
+    ...(structure.kind === 'complete' ? { structureDigest: structure.digest } : {}),
     patches,
     savedAt: options.savedAt ?? new Date().toISOString(),
     ...(options.lifecycle !== undefined ? { lifecycle: options.lifecycle } : {}),
   }
-  if (store) {
-    store.setItem(buildScopedDraftStorageKey(options.scope), JSON.stringify(record))
+  if (!store) {
+    return { ok: false, reason: 'storage-unavailable', message: DRAFT_STORAGE_UNAVAILABLE_MESSAGE }
   }
-  return record
+  try {
+    store.setItem(buildScopedDraftStorageKey(options.scope), JSON.stringify(record))
+  } catch {
+    return { ok: false, reason: 'storage-failed', message: DRAFT_STORAGE_WRITE_FAILED_MESSAGE }
+  }
+  return { ...record, ok: true, draft: record }
 }
 
 /** Deletes the dedicated per-scope patch draft key without reading or rewriting any other scope. */
 export function deleteScopedDraft(
   scope: DraftScope,
   store: KeyValueStore | undefined = defaultStore(),
-): void {
+): ScopedDraftDeleteResult {
   if (!store) {
-    return
+    return { ok: true }
   }
-  store.removeItem(buildScopedDraftStorageKey(scope))
+  try {
+    store.removeItem(buildScopedDraftStorageKey(scope))
+    return { ok: true }
+  } catch {
+    return { ok: false, message: DRAFT_STORAGE_DELETE_FAILED_MESSAGE }
+  }
+}
+
+function blockedStructureHydration(
+  stored: StoredPatchDraft,
+  serverBaseline: {
+    readonly snapshot: Readonly<Record<string, unknown>>
+    readonly fingerprint: string
+    readonly lifecycle: UdoLifecycleState
+  },
+  structureIssue: DraftStructureIssue,
+): HydratedPatchDraft {
+  return {
+    scope: stored.scope,
+    baseFingerprint: stored.baseFingerprint,
+    serverFingerprint: serverBaseline.fingerprint,
+    patches: [],
+    snapshot: cloneJsonValue(serverBaseline.snapshot) as Record<string, unknown>,
+    lifecycle: serverBaseline.lifecycle,
+    hasBaselineConflict: true,
+    structureIssue,
+    preservedDraft: stored,
+    savedAt: stored.savedAt,
+  }
+}
+
+function checkStoredStructureDigest(
+  stored: StoredPatchDraft,
+  snapshot: Readonly<Record<string, unknown>>,
+): DraftStructureIssue | undefined {
+  if (stored.structureDigest === undefined) {
+    return 'digest-missing'
+  }
+  const structure = computeDraftStructureDigest(snapshot, stored.patches)
+  if (structure.kind === 'uncertain') {
+    return 'coverage-uncertain'
+  }
+  return structure.digest === stored.structureDigest ? undefined : 'digest-mismatch'
 }
 
 /**
  * Replays a persisted per-scope patch draft onto the latest server snapshot while preserving
  * `stored.baseFingerprint` and surfacing `hasBaselineConflict` explicitly when the server moved.
+ * A missing, different, or unverifiable structure digest never applies the draft.
  */
 export function hydrateScopedPatchDraft(
   stored: StoredPatchDraft,
@@ -1092,6 +1417,10 @@ export function hydrateScopedPatchDraft(
     readonly lifecycle: UdoLifecycleState
   },
 ): HydratedPatchDraft {
+  const structureIssue = checkStoredStructureDigest(stored, serverBaseline.snapshot)
+  if (structureIssue !== undefined) {
+    return blockedStructureHydration(stored, serverBaseline, structureIssue)
+  }
   const hasBaselineConflict = stored.baseFingerprint !== serverBaseline.fingerprint
   try {
     const snapshot = applyWirePatches(serverBaseline.snapshot, stored.patches)
@@ -1103,6 +1432,7 @@ export function hydrateScopedPatchDraft(
       snapshot,
       lifecycle: serverBaseline.lifecycle,
       hasBaselineConflict,
+      preservedDraft: stored,
       savedAt: stored.savedAt,
     }
   } catch (caught: unknown) {
@@ -1115,6 +1445,7 @@ export function hydrateScopedPatchDraft(
       lifecycle: serverBaseline.lifecycle,
       hasBaselineConflict: true,
       replayError: caught instanceof Error ? caught.message : String(caught),
+      preservedDraft: stored,
       savedAt: stored.savedAt,
     }
   }
@@ -1142,7 +1473,11 @@ export function preserveDraftAcrossLifecycle(
     lastLifecycleSyncAt: update.syncedAt ?? new Date().toISOString(),
   }
   if (store) {
-    store.setItem(buildScopedDraftStorageKey(scope), JSON.stringify(updated))
+    try {
+      store.setItem(buildScopedDraftStorageKey(scope), JSON.stringify(updated))
+    } catch {
+      return { draft: updated, hasBaselineConflict, writeError: DRAFT_STORAGE_WRITE_FAILED_MESSAGE }
+    }
   }
   return { draft: updated, hasBaselineConflict }
 }

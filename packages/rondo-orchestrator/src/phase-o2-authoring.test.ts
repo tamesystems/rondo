@@ -208,16 +208,18 @@ describe('Orchestrator Studio Phase O-2: codecs, round-trip corpus, draft histor
     const saved = saveScopedDraft(
       {
         scope,
+        baselineSnapshot: baseline.rawSnapshot,
         baseFingerprint: baseline.sourceFingerprint,
         patches,
         lifecycle: baseline.lifecycle,
       },
       store,
     )
+    expect(saved.ok).toBe(true)
     expect(store.getItem(buildScopedDraftStorageKey(scope))).not.toBeNull()
     const loaded = loadScopedDraft(scope, store)
     expect(loaded?.baseFingerprint).toBe(baseline.sourceFingerprint)
-    const hydrated = hydrateScopedPatchDraft(saved, {
+    const hydrated = hydrateScopedPatchDraft(loaded!, {
       snapshot: baseline.rawSnapshot,
       fingerprint: baseline.sourceFingerprint,
       lifecycle: baseline.lifecycle,
@@ -234,7 +236,7 @@ describe('Orchestrator Studio Phase O-2: codecs, round-trip corpus, draft histor
     // Wave A.6 / A7-3: when the server baseline advances, hydrating an older patch draft MUST
     // preserve the draft's original `baseFingerprint` and surface `hasBaselineConflict: true`.
     const newerServerFp = `${baseline.sourceFingerprint}-server-v2`
-    const staleHydrated = hydrateScopedPatchDraft(saved, {
+    const staleHydrated = hydrateScopedPatchDraft(loaded!, {
       snapshot: baseline.rawSnapshot,
       fingerprint: newerServerFp,
       lifecycle: baseline.lifecycle,

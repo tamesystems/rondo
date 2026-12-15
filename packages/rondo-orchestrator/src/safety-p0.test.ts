@@ -816,6 +816,7 @@ describe('P0-7 & P1: Scoped Multi-Family Draft Workspace & Lifecycle Preservatio
     saveScopedDraft(
       {
         scope: baseScope,
+        baselineSnapshot: baseSnapshot,
         baseFingerprint: baseFp,
         patches: [{ op: 'set', path: ['name'], value: 'ORCH_DV_Edit' }],
         lifecycle: 'reserved',
@@ -862,6 +863,7 @@ describe('P0-7 & P1: Scoped Multi-Family Draft Workspace & Lifecycle Preservatio
     saveScopedDraft(
       {
         scope: formScope,
+        baselineSnapshot: rawSnapshot,
         baseFingerprint: fp,
         patches: [
           { op: 'set', path: ['shortDesc'], value: 'Edited Form Description' },
@@ -925,6 +927,7 @@ describe('P0-7 & P1: Scoped Multi-Family Draft Workspace & Lifecycle Preservatio
     saveScopedDraft(
       {
         scope: orchScope,
+        baselineSnapshot: baseSnapshot,
         baseFingerprint: baseFp,
         patches: [{ op: 'set', path: ['description'], value: 'Unsaved local edit before Reserve' }],
         lifecycle: 'shared',
@@ -954,6 +957,7 @@ describe('P0-7 & P1: Scoped Multi-Family Draft Workspace & Lifecycle Preservatio
     saveScopedDraft(
       {
         scope: ruleScope,
+        baselineSnapshot: { name: 'RULE_CheckQty', conditions: [] },
         baseFingerprint: 'fp-1',
         patches: [
           {

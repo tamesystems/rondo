@@ -316,12 +316,23 @@ describe('M10 E3 cross-lane step transfer', () => {
       componentId: 'orchestration',
       omwObjectName: 'ORC_1',
     }
-    const stored = saveScopedDraft({
-      scope,
-      baseFingerprint: 'fp-1',
-      patches: [transfer],
-      savedAt: '2026-12-15T00:00:00Z',
-    })
+    const stored = saveScopedDraft(
+      {
+        scope,
+        baselineSnapshot: {
+          name: 'ORC_1',
+          orchestrationSteps: [{ id: 'step_1', name: 'Step 1', trueActions: [], falseActions: [] }],
+        },
+        baseFingerprint: 'fp-1',
+        patches: [transfer],
+        savedAt: '2026-12-15T00:00:00Z',
+      },
+      {
+        getItem: () => null,
+        setItem: () => undefined,
+        removeItem: () => undefined,
+      },
+    )
     expect(parseStoredPatchDraft(stored)?.patches).toEqual([transfer])
     const base = {
       schemaVersion: 3,

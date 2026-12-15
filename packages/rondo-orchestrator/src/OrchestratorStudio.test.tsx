@@ -967,6 +967,7 @@ describe('<OrchestratorStudio />', () => {
         componentId: 'orchestration',
         omwObjectName: first.omwObjectName,
       },
+      baselineSnapshot: {},
       baseFingerprint: 'stale-fp-v1',
       patches: [{ op: 'set', path: ['description'], value: 'Conflicting local edit' }],
       lifecycle: 'shared',
