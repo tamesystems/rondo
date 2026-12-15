@@ -294,7 +294,9 @@ describe('R6.2b — Single canonicalKeyScalar authority & live collection/scan d
       const res = evaluateScanMatch(baseAction, ctx, badPackBarcode)
       expect(res.status).toBe('noMatch')
       if (res.status === 'noMatch') {
-        expect(res.reason).toContain('missing a valid item')
+        expect(res.reason).toBe(
+          `The pack table has no valid item for "${badPackBarcode}". Fix the pack table or scan the item barcode.`,
+        )
       }
     }
 
@@ -319,7 +321,13 @@ describe('R6.2b — Single canonicalKeyScalar authority & live collection/scan d
     ]
     for (const rawBarcode of ['{}', '[1]', 'NaN', '\uFFFD']) {
       expect(
-        decideScanMatch({ rawBarcode, pick: 'first', packEntries: [], rows: badRows }).status,
+        decideScanMatch({
+          rawBarcode,
+          pick: 'first',
+          packEntries: [],
+          packQuantityConfigured: false,
+          rows: badRows,
+        }).status,
       ).toBe('noMatch')
     }
   })

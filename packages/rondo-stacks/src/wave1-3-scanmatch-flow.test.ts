@@ -285,4 +285,72 @@ describe('Wave 1.3 — scanMatch and conditional action flow (if, assert, confir
       { item: 'ITEM-B', qty: 1 },
     ])
   })
+
+  it('halts and leaves matched state untouched when a configured pack quantity is unusable', async () => {
+    const { client } = createFakeOrchestrationClient(() => ({}))
+    const e1: EnterpriseOne = { user: { userId: 'OP1', environment: 'JDV920' }, client }
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'w13-pack-qty-fail', title: 'W1.3 Pack Qty Fail' },
+      orchestrations: {},
+      initialState: {
+        openLines: [{ lineNo: '1', item: 'ITEM-A', upc: '111111' }],
+        packs: [
+          { barcode: 'CASE-A-6', item: 'ITEM-A', packQty: 6 },
+          { barcode: 'CASE-A-BAD', item: 'ITEM-A', packQty: 'abc' },
+          { barcode: 'CASE-A-ZERO', item: 'ITEM-A', packQty: 0 },
+          { barcode: 'CASE-A-MISSING', item: 'ITEM-A' },
+        ],
+        matchedLine: null,
+        matchedQty: 0,
+        staged: [],
+        afterScan: false,
+      },
+      initialCard: 'main',
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv())
+    session.sync(spec, e1)
+
+    const scanAction = (barcode: string) =>
+      ({
+        type: 'scanMatch' as const,
+        value: barcode,
+        rowsPath: 'openLines',
+        keys: ['item', 'upc'],
+        packTablePath: 'packs',
+        packBarcodeKey: 'barcode',
+        packItemKey: 'item',
+        packQtyKey: 'packQty',
+        targetStateKey: 'matchedLine',
+        quantityStateKey: 'matchedQty',
+        onMatch: [
+          {
+            type: 'collection' as const,
+            op: 'append' as const,
+            target: 'staged',
+            values: { item: { $item: 'item' }, qty: { $state: 'matchedQty' } },
+          },
+        ],
+      }) as const
+
+    const validOutcome = await session.runActions([scanAction('CASE-A-6')])
+    expect(validOutcome).toBe('completed')
+    const matchedLine = session.snapshot.state.matchedLine
+    expect(matchedLine).toEqual({ lineNo: '1', item: 'ITEM-A', upc: '111111', __matchedQty: 6 })
+    expect(session.snapshot.state.matchedQty).toBe(6)
+    expect(session.snapshot.state.staged).toEqual([{ item: 'ITEM-A', qty: 6 }])
+
+    for (const barcode of ['CASE-A-BAD', 'CASE-A-ZERO', 'CASE-A-MISSING']) {
+      const outcome = await session.runActions([
+        scanAction(barcode),
+        { type: 'setState', key: 'afterScan', value: true },
+      ])
+      expect(outcome).toBe('halted')
+      expect(session.snapshot.state.matchedLine).toEqual(matchedLine)
+      expect(session.snapshot.state.matchedQty).toBe(6)
+      expect(session.snapshot.state.staged).toEqual([{ item: 'ITEM-A', qty: 6 }])
+      expect(session.snapshot.state.afterScan).toBe(false)
+    }
+  })
 })

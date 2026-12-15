@@ -30,6 +30,12 @@ export interface ResolvedScanMatchInput {
   readonly rawBarcode: unknown
   readonly pick: 'first' | 'unique'
   readonly packEntries: readonly ResolvedPackConversionEntry[]
+  /**
+   * True when the action names a pack multiplier field (`packQtyKey`); when true every matched
+   * pack entry must carry a quantity greater than zero at that field, and a missing, blank,
+   * malformed, zero, or negative value fails closed instead of falling back to the row quantity.
+   */
+  readonly packQuantityConfigured: boolean
   readonly rows: readonly ResolvedScanCandidateRow[]
 }
 
@@ -54,7 +60,7 @@ type PackConversionResult =
       readonly packQty?: number | undefined
     }
   | { readonly status: 'ambiguous'; readonly matchCount: number }
-  | { readonly status: 'invalidPack' }
+  | { readonly status: 'invalidPack'; readonly reason: string }
 
 function normalizeScanToken(raw: unknown): string | undefined {
   return canonicalKeyScalar(raw, { uppercase: true })
@@ -64,6 +70,7 @@ function decidePackConversion(
   rawBarcode: string,
   pick: 'first' | 'unique',
   packEntries: readonly ResolvedPackConversionEntry[],
+  packQuantityConfigured: boolean,
 ): PackConversionResult {
   const needle = rawBarcode.toUpperCase()
   const hits = packEntries.filter((pack) => normalizeScanToken(pack.barcode) === needle)
@@ -76,14 +83,22 @@ function decidePackConversion(
   }
   const mappedItem = canonicalKeyScalar(hit.item)
   if (mappedItem === undefined) {
-    return { status: 'invalidPack' }
+    return {
+      status: 'invalidPack',
+      reason: `The pack table has no valid item for "${rawBarcode}". Fix the pack table or scan the item barcode.`,
+    }
+  }
+  if (!packQuantityConfigured) {
+    return { status: 'resolved', lookupValue: mappedItem }
   }
   const packQty = parseDecimalNumber(hit.quantity, { allowCurrencyAndCommas: true })
-  return {
-    status: 'resolved',
-    lookupValue: mappedItem,
-    packQty,
+  if (packQty === undefined || packQty <= 0) {
+    return {
+      status: 'invalidPack',
+      reason: `Pack quantity for "${rawBarcode}" must be a number greater than zero. Fix the pack table or scan the item barcode.`,
+    }
   }
+  return { status: 'resolved', lookupValue: mappedItem, packQty }
 }
 
 function findMatchingKey(
@@ -133,7 +148,12 @@ export function decideScanMatch(input: ResolvedScanMatchInput): ScanMatchResult 
       matchCount: 0,
     }
   }
-  const packConversion = decidePackConversion(rawBarcode, input.pick, input.packEntries)
+  const packConversion = decidePackConversion(
+    rawBarcode,
+    input.pick,
+    input.packEntries,
+    input.packQuantityConfigured,
+  )
   if (packConversion.status === 'ambiguous') {
     return {
       status: 'ambiguous',
@@ -144,7 +164,7 @@ export function decideScanMatch(input: ResolvedScanMatchInput): ScanMatchResult 
   if (packConversion.status === 'invalidPack') {
     return {
       status: 'noMatch',
-      reason: `Pack conversion for "${rawBarcode}" is missing a valid item.`,
+      reason: packConversion.reason,
       matchCount: 0,
     }
   }
@@ -165,15 +185,14 @@ export function decideScanMatch(input: ResolvedScanMatchInput): ScanMatchResult 
       matchCount: matches.length,
     }
   }
-  const fromRowQty =
-    packQty === undefined
-      ? parseDecimalNumber(winner.candidate.quantity, { allowCurrencyAndCommas: true })
-      : undefined
   return {
     status: 'matched',
     row: winner.candidate.row,
     matchedKey: winner.key,
     resolvedBarcode: lookupValue,
-    quantity: packQty ?? fromRowQty,
+    quantity:
+      packQty === undefined
+        ? parseDecimalNumber(winner.candidate.quantity, { allowCurrencyAndCommas: true })
+        : packQty,
   }
 }

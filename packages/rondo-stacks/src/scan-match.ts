@@ -72,6 +72,7 @@ export function resolveScanMatchInput(
     rawBarcode,
     pick: action.pick ?? 'first',
     packEntries,
+    packQuantityConfigured: action.packQtyKey !== undefined,
     rows,
   }
 }
