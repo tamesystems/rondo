@@ -838,6 +838,18 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
             "name": "transforms points between world and client coordinates and back at every zoom"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "name": "renders one flat list of cards keyed by StepKey in document order with no card nested in another"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "name": "keeps the same card element and focus through a dispatched cross-branch move"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "name": "positions every layout box from layoutFlow at 600 px lanes and 360 px stacked for every canvas fixture"
           }
         ],
         "steps": [

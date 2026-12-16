@@ -50,6 +50,9 @@ import {
   type Lane,
   type Slot,
 } from './flow-tree.ts'
+import { arrangementForWidth, layoutFlow, type LayoutResult, type NodeBox } from './flow-layout.ts'
+
+type FlowTree = ReturnType<typeof buildFlowTree>
 import type { StepIndex, StepKey } from './step-index.ts'
 
 export type { FlowStepTiming }
@@ -104,10 +107,14 @@ interface CanvasInteractionState {
   activeDragKey?: string | undefined
   stageHostEl?: HTMLElement | undefined
   stageScrollEl?: HTMLElement | undefined
+  stageWidth?: number | undefined
+  cardHeight?: number | undefined
   ownerSignal?: AbortSignal | undefined
   traceRibbonOpen: boolean
   zoom: 85 | 100 | 115
 }
+
+const DEFAULT_CARD_HEIGHT = 56
 
 const QUICK_INSERT_TYPES: readonly {
   readonly type: OrchestrationStepType
@@ -162,6 +169,7 @@ function renderFlowEdge(
   beforeKey: StepKey | null,
   canInsert: boolean,
   ctx: StepRenderContext,
+  showConnector = true,
 ): RemixNode {
   const stroke = traced ? color.success : color.borderStrong
   const key = slotKeyFor(target, index)
@@ -179,16 +187,18 @@ function renderFlowEdge(
   return (
     <div mix={edgeInteractiveWrap}>
       <div mix={edgeWrap}>
-        <svg width="16" height="22" viewBox="0 0 16 22" fill="none" aria-hidden="true">
-          <line x1="8" y1="0" x2="8" y2="15" stroke={stroke} strokeWidth="1.5" />
-          <path
-            d="M4.5 13.5L8 18.5L11.5 13.5"
-            stroke={stroke}
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
+        {showConnector ? (
+          <svg width="16" height="22" viewBox="0 0 16 22" fill="none" aria-hidden="true">
+            <line x1="8" y1="0" x2="8" y2="15" stroke={stroke} strokeWidth="1.5" />
+            <path
+              d="M4.5 13.5L8 18.5L11.5 13.5"
+              stroke={stroke}
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        ) : null}
         {insertAction ? (
           <button
             type="button"
@@ -948,6 +958,322 @@ function renderCompleteTerminal(doc: OrchestrationDocument, ctx: StepRenderConte
   )
 }
 
+interface StageCardMeta {
+  readonly lane: Lane
+  readonly laneKeys: readonly StepKey[]
+  readonly index: number
+}
+
+function flowTreeFromDocument(
+  doc: OrchestrationDocument,
+  keyOf: (step: OrchestrationStepNode) => StepKey | undefined,
+): FlowTree {
+  const rootField: FlowTree['rootField'] = Array.isArray(doc.rawSnapshot['orchestrationSteps'])
+    ? 'orchestrationSteps'
+    : 'steps'
+  const branchFrom = (steps: readonly OrchestrationStepNode[]): FlowTreeBranch => {
+    const rows = steps.flatMap((step) => {
+      const key = keyOf(step)
+      return key === undefined ? [] : [rowFrom(step, key)]
+    })
+    return { state: rows.length > 0 ? 'list' : 'absent', rows }
+  }
+  const rowFrom = (step: OrchestrationStepNode, key: StepKey): FlowTreeRow => ({
+    key,
+    name: step.name,
+    isRule: step.type === 'Rule',
+    trueBranch: branchFrom(step.trueActions),
+    falseBranch: branchFrom(step.falseActions),
+  })
+  return { rootField, rows: branchFrom(doc.steps).rows }
+}
+
+function buildStageTreeInfo(tree: FlowTree) {
+  const meta = new Map<StepKey, StageCardMeta>()
+  const rowsByKey = new Map<StepKey, FlowTreeRow>()
+  const visit = (rows: readonly FlowTreeRow[], lane: Lane): void => {
+    const laneKeys = rows.map((row) => row.key)
+    for (const [index, row] of rows.entries()) {
+      meta.set(row.key, { lane, laneKeys, index })
+      rowsByKey.set(row.key, row)
+      visit(row.trueBranch.rows, { kind: 'branch', parent: row.key, arm: 'true' })
+      visit(row.falseBranch.rows, { kind: 'branch', parent: row.key, arm: 'false' })
+    }
+  }
+  visit(tree.rows, { kind: 'root' })
+  return { meta, rowsByKey }
+}
+
+function stageRefKey(ref: NodeBox['ref']): string {
+  return ref.kind === 'step' ? ref.key : ref.kind
+}
+
+function stageBoxStyle(box: NodeBox) {
+  return {
+    position: 'absolute' as const,
+    left: `${box.x}px`,
+    top: `${box.y}px`,
+    width: `${box.width}px`,
+    height: `${box.height}px`,
+  }
+}
+
+function renderStageStepCard(
+  step: OrchestrationStepNode,
+  key: StepKey,
+  box: NodeBox,
+  meta: StageCardMeta,
+  ctx: StepRenderContext,
+): RemixNode {
+  ctx.renderStats.cards += 1
+  const isSelected = ctx.selectedStepKey === key
+  const isTraced = ctx.activeTraceStepIds?.has(step.id) === true
+  const isPaused = ctx.pausedStepId === step.id
+  const isDragging = ctx.ui.activeDragKey === step.id
+  const timing = ctx.stepTimings?.get(step.id)
+  const lineageRefs = ctx.highlightedConsumersByStep.get(step.id) ?? []
+  const isLineageHit = lineageRefs.length > 0
+  const isDimmedByLineage = ctx.highlightedVariable !== undefined && !isLineageHit
+  const dragEnabled = ctx.onBeginStepDrag !== undefined
+  const selectStep = (): void => ctx.select(selectCanvasStep(key))
+  return (
+    <article
+      key={key}
+      data-step-id={step.id}
+      data-step-key={key}
+      data-drag-id={step.id}
+      aria-label={step.name}
+      style={stageBoxStyle(box)}
+      mix={[
+        stageCardLayout,
+        ...stepCardMixStyles({
+          isSelected,
+          isTraced,
+          isPaused,
+          isLineageHit,
+          isDimmedByLineage,
+          isDragging,
+        }),
+        ...(dragEnabled ? [stepCardDraggable] : []),
+        on('pointerdown', (ev) => {
+          if (!ctx.onBeginStepDrag || isDragBlockingChild(ev.target)) {
+            return
+          }
+          ctx.onBeginStepDrag(step.id, key, ev, ev.currentTarget)
+        }),
+        on('click', (ev) => {
+          if (!isInteractiveChild(ev.target)) {
+            selectStep()
+          }
+        }),
+      ]}
+    >
+      <div mix={stepTopBar}>
+        {renderStepBadges(step, isPaused, isTraced, timing, lineageRefs)}
+        {renderStepInlineControls(step, meta.index, meta.laneKeys, meta.lane, key, ctx)}
+      </div>
+      <ToggleButton
+        variant="card"
+        dataDragBody
+        draggable={dragEnabled}
+        pressed={isSelected}
+        onToggle={selectStep}
+      >
+        <span mix={stepTitle}>{step.name}</span>
+        {step.description ? <span mix={stepDesc}>{step.description}</span> : null}
+      </ToggleButton>
+      <div mix={stepMetaRow}>
+        {step.udoName ? <code mix={codeChip}>{step.udoName}</code> : <span />}
+        <span mix={metaMuted}>
+          {step.transformations.length} mapping{step.transformations.length === 1 ? '' : 's'}
+        </span>
+      </div>
+    </article>
+  )
+}
+
+function renderStageTerminal(
+  kind: 'start' | 'end',
+  box: NodeBox,
+  doc: OrchestrationDocument,
+  ctx: StepRenderContext,
+): RemixNode {
+  const selected = ctx.selection.kind === 'start'
+  return (
+    <div key={kind} data-node={kind} style={stageBoxStyle(box)} mix={stageTerminalBox}>
+      {kind === 'end' ? (
+        renderCompleteTerminal(doc, ctx)
+      ) : (
+        <button
+          type="button"
+          aria-current={selected ? 'true' : undefined}
+          mix={[
+            terminalNode,
+            ...(selected ? [terminalNodeSelected] : []),
+            on('click', () => ctx.select(CANVAS_SELECTION_START)),
+          ]}
+        >
+          <Icon name="play" size={13} color={color.brand} />
+          <strong>Start</strong>
+          <span mix={metaMuted}>
+            {doc.inputs.length} input{doc.inputs.length === 1 ? '' : 's'}
+          </span>
+        </button>
+      )}
+    </div>
+  )
+}
+
+function renderStageLaneLabel(
+  laneBox: LayoutResult['lanes'][number],
+  rowsByKey: ReturnType<typeof buildStageTreeInfo>['rowsByKey'],
+): RemixNode {
+  if (laneBox.lane.kind !== 'branch') {
+    return null
+  }
+  const { parent, arm } = laneBox.lane
+  const branch =
+    arm === 'true' ? rowsByKey.get(parent)?.trueBranch : rowsByKey.get(parent)?.falseBranch
+  return (
+    <span
+      key={`lane:${parent}:${arm}`}
+      data-lane-label={arm}
+      style={{ position: 'absolute', left: `${laneBox.x + 6}px`, top: `${laneBox.y + 4}px` }}
+      mix={arm === 'true' ? branchLabelTrue : branchLabelFalse}
+    >
+      {`${arm === 'true' ? 'TRUE' : 'FALSE'} (${branch?.rows.length ?? 0})`}
+    </span>
+  )
+}
+
+function renderStageInsertSlots(
+  tree: FlowTree,
+  boxesByRef: ReadonlyMap<string, NodeBox>,
+  ctx: StepRenderContext,
+): RemixNode {
+  if (ctx.dispatchAction === undefined) {
+    return null
+  }
+  const startBox = boxesByRef.get('start')
+  const endBox = boxesByRef.get('end')
+  const centerX = (startBox?.width ?? 220) / 2
+  const slots = [
+    ...tree.rows.map((row, index) => ({
+      key: `root:${index}`,
+      before: row.key as StepKey | null,
+      box: boxesByRef.get(row.key),
+    })),
+    { key: `root:${tree.rows.length}`, before: null as StepKey | null, box: endBox },
+  ]
+  return slots.map((slot) => {
+    const y = Math.max(0, (slot.box?.y ?? 0) - 14)
+    return (
+      <div key={slot.key} style={{ position: 'absolute', left: `${centerX - 9}px`, top: `${y}px` }}>
+        {renderFlowEdge(
+          false,
+          { kind: 'root' },
+          Number(slot.key.slice('root:'.length)),
+          { kind: 'root' },
+          slot.before,
+          true,
+          ctx,
+          false,
+        )}
+      </div>
+    )
+  })
+}
+
+function measureSampleCard(node: HTMLDivElement, ctx: StepRenderContext): void {
+  const height = ctx.ui.cardHeight === undefined ? node.getBoundingClientRect().height : 0
+  if (height > 0) {
+    ctx.ui.cardHeight = height
+    ctx.onRender()
+  }
+}
+
+function renderFlowStage(
+  doc: OrchestrationDocument,
+  layout: LayoutResult,
+  tree: FlowTree,
+  ctx: StepRenderContext,
+): RemixNode {
+  const treeInfo = buildStageTreeInfo(tree)
+  const boxesByRef = new Map(layout.boxes.map((box) => [stageRefKey(box.ref), box]))
+  const nodesByKey = buildKeyedStepNodes(doc, ctx.keyOf)
+  const sample = (
+    <div
+      data-flow-card-sample="true"
+      aria-hidden="true"
+      style={{ position: 'absolute', left: -10000, width: 220, visibility: 'hidden' }}
+      mix={[stageCardLayout, stepCard, ref((node: HTMLDivElement) => measureSampleCard(node, ctx))]}
+    >
+      <StatusBadge tone="neutral" icon="list" label="Step" />
+      <ToggleButton variant="card" pressed={false} onToggle={() => undefined}>
+        <span mix={stepTitle}>Sample step title</span>
+        <span mix={stepDesc}>Sample description</span>
+      </ToggleButton>
+      <div mix={stepMetaRow}>
+        <code mix={codeChip}>UDO_SAMPLE</code>
+        <span mix={metaMuted}>0 mappings</span>
+      </div>
+    </div>
+  )
+  return (
+    <>
+      {sample}
+      <div
+        data-flow-stage-world="true"
+        style={{ width: `${layout.size.width}px`, height: `${layout.size.height}px` }}
+        mix={stageWorld}
+      >
+        <svg
+          aria-hidden="true"
+          width={layout.size.width}
+          height={layout.size.height}
+          viewBox={`0 0 ${layout.size.width} ${layout.size.height}`}
+          style={{ position: 'absolute', inset: '0', overflow: 'visible', pointerEvents: 'none' }}
+        >
+          {layout.edges.map((edge, index) => (
+            <polyline
+              key={index}
+              points={edge.points.map((point) => `${point.x},${point.y}`).join(' ')}
+              fill="none"
+              stroke={color.borderStrong}
+              stroke-width="1.5"
+              vector-effect="non-scaling-stroke"
+            />
+          ))}
+        </svg>
+        {layout.lanes.map((laneBox) => renderStageLaneLabel(laneBox, treeInfo.rowsByKey))}
+        {renderStageInsertSlots(tree, boxesByRef, ctx)}
+        <div style={{ position: 'absolute', inset: '0' }}>
+          <div
+            data-flow-stage-list="true"
+            style={{ position: 'relative', width: '100%', height: '100%' }}
+          >
+            {layout.order.map((ref) => {
+              const box = boxesByRef.get(stageRefKey(ref))
+              if (box === undefined) {
+                return null
+              }
+              if (ref.kind !== 'step') {
+                return renderStageTerminal(ref.kind, box, doc, ctx)
+              }
+              const step = nodesByKey.get(ref.key)
+              const meta = treeInfo.meta.get(ref.key)
+              if (step === undefined || meta === undefined) {
+                return null
+              }
+              return renderStageStepCard(step, ref.key, box, meta, ctx)
+            })}
+          </div>
+        </div>
+      </div>
+    </>
+  )
+}
+
 function zoomStyleFor(zoom: 85 | 100 | 115) {
   if (zoom === 85) {
     return stageZoom85
@@ -1313,7 +1639,9 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     const selection: CanvasSelection = propSelection ?? CANVAS_SELECTION_NONE
     const doc = ui.previewDoc ?? propDoc
     const keyMap = buildStepKeyMap(propDoc, props.stepIndex)
-    const keyOf = (step: OrchestrationStepNode): StepKey | undefined => keyMap.get(step)
+    const keysByStepId = new Map([...keyMap].map(([step, key]) => [step.id, key]))
+    const keyOf = (step: OrchestrationStepNode): StepKey | undefined =>
+      keyMap.get(step) ?? keysByStepId.get(step.id)
     const hasDryRunTrace = (activeTraceStepIds?.size ?? 0) > 0
     const renderStats = { cards: 0 }
     const ctx = createCanvasStepContext({
@@ -1329,7 +1657,21 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     })
 
     const stageZoomStyle = zoomStyleFor(ui.zoom)
-    const stageTree = renderStageTree(doc, hasDryRunTrace, ctx)
+    const stageWidth = ui.stageWidth ?? 0
+    const stageTree = flowTreeFromDocument(doc, keyOf)
+    const layout = layoutFlow({
+      tree: stageTree,
+      metrics: {
+        rowGap: 10,
+        laneGap: 16,
+        branchGap: 8,
+        horizontalPadding: 10,
+        cardHeight: ui.cardHeight ?? DEFAULT_CARD_HEIGHT,
+      },
+      width: stageWidth,
+      arrangement: arrangementForWidth(stageWidth),
+    })
+    const renderedStage = renderFlowStage(doc, layout, stageTree, ctx)
     const stagePhase = ui.previewDoc === undefined ? 'stage' : 'drag-preview'
     props.workObserver?.stageRendered?.(stagePhase, renderStats.cards)
     return (
@@ -1365,8 +1707,21 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
           data-flow-stage-scroll="true"
           mix={[
             canvasStage,
-            ref((node: HTMLDivElement) => {
+            ref((node: HTMLDivElement, signal: AbortSignal) => {
               ui.stageScrollEl = node
+              const measure = (): void => {
+                const width = node.clientWidth || node.getBoundingClientRect().width
+                if (width > 0 && width !== ui.stageWidth) {
+                  ui.stageWidth = width
+                  onRender()
+                }
+              }
+              measure()
+              if (typeof ResizeObserver === 'function') {
+                const observer = new ResizeObserver(measure)
+                observer.observe(node)
+                signal.addEventListener('abort', () => observer.disconnect())
+              }
             }),
           ]}
         >
@@ -1380,7 +1735,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
               }),
             ]}
           >
-            {stageTree}
+            {renderedStage}
           </div>
         </div>
       </div>
@@ -1732,6 +2087,19 @@ const stageContent = css({
   justifyItems: 'center',
   width: '100%',
   transformOrigin: 'top center',
+})
+const stageWorld = css({
+  position: 'relative',
+  margin: '0 auto',
+})
+const stageCardLayout = css({
+  '& div': { flexWrap: 'nowrap', minWidth: 0, overflow: 'hidden' },
+  '& span, & code': { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+})
+const stageTerminalBox = css({
+  display: 'flex',
+  alignItems: 'center',
+  '& > button': { width: '100%', minHeight: '40px', justifyContent: 'flex-start' },
 })
 const stageZoom85 = css({ transform: 'scale(0.85)', transformOrigin: 'top center' })
 const stageZoom100 = css({ transform: 'none', transformOrigin: 'top center' })
