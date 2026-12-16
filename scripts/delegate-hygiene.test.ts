@@ -5,7 +5,9 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
+  batchFindings,
   diffFindings,
+  lockedTestFindings,
   effectAllowlistFindings,
   gapCeilingFindings,
   guaranteeEvidenceFindings,
@@ -20,6 +22,7 @@ import {
   type DiffFile,
   type HygieneRule,
 } from './delegate-hygiene.ts'
+import { sha256 } from './line-state.ts'
 
 const tempDirs: string[] = []
 
@@ -390,17 +393,51 @@ describe('runHygiene against a real repository', () => {
     gitIn(dir, ['commit', '-qm', 'main moves on'])
     gitIn(dir, ['checkout', '-q', 'agent'])
 
-    const report = runHygiene(dir, 'main', [])
+    const report = runHygiene(dir, 'main', { allowances: [] })
     expect(report.blocking.map((finding) => [finding.rule, finding.file, finding.line])).toEqual([
       ['swallowed-error', SRC, 3],
       ['evidence-gap-removed', evidencePath, undefined],
     ])
-    const allowed = runHygiene(
-      dir,
-      'main',
-      parseAllowances(['swallowed-error@' + SRC, 'evidence-gap-removed']),
-    )
+    const allowed = runHygiene(dir, 'main', {
+      allowances: parseAllowances(['swallowed-error@' + SRC, 'evidence-gap-removed']),
+    })
     expect(allowed.blocking).toEqual([])
     expect(allowed.allowed).toHaveLength(2)
+  })
+})
+
+describe('small batches and locked tests', () => {
+  it('flags a task that changes more production lines than the limit, ignoring tests', () => {
+    const big = added(
+      SRC,
+      Array.from({ length: 6 }, (_, index) => `const v${index} = ${index}`),
+    )
+    const tests = added(
+      TEST,
+      Array.from({ length: 50 }, () => 'expect(1).toBe(1)'),
+    )
+    expect(batchFindings([big, tests], 6)).toEqual([])
+    expect(batchFindings([{ ...big, removed: ['old'] }, tests], 6)).toEqual([
+      {
+        rule: 'batch-too-large',
+        file: '(production source)',
+        detail: '7 production lines changed; the limit is 6',
+      },
+    ])
+  })
+
+  it('flags locked acceptance tests that were edited or deleted', () => {
+    const locked = { 'a.test.ts': sha256('expect(a)'), 'b.test.ts': sha256('expect(b)') }
+    const files: Record<string, string> = {
+      'a.test.ts': 'expect(a)',
+      'b.test.ts': 'expect(b) // tweak',
+    }
+    expect(lockedTestFindings(locked, (path) => files[path])).toEqual([
+      { rule: 'locked-test-edited', file: 'b.test.ts', detail: 'content changed' },
+    ])
+    expect(lockedTestFindings(locked, () => undefined).map((finding) => finding.detail)).toEqual([
+      'deleted',
+      'deleted',
+    ])
   })
 })

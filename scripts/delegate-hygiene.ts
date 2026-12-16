@@ -5,14 +5,9 @@ import { join, resolve } from 'node:path'
 
 import { parse as parseYaml } from 'yaml'
 
-export function git(root: string, args: readonly string[]): string | undefined {
-  const run = spawnSync('git', [...args], {
-    cwd: root,
-    encoding: 'utf8',
-    maxBuffer: 512 * 1024 * 1024,
-  })
-  return run.status === 0 ? run.stdout : undefined
-}
+import { git, readLineState, sha256 } from './line-state.ts'
+
+export { git }
 
 // Diff-scoped hygiene checks for delegated (agent-written) branches. Each rule encodes a defect
 // class that orchestrator review kept catching by hand on 2026-12-15 (see
@@ -41,7 +36,13 @@ export const HYGIENE_RULES = {
     'A mutation ratchet kernel was removed, a ceiling raised, or a new kernel allows survivors or crashes.',
   'effect-allowlist-grown': 'New entries in the effect gateway allowlist.',
   'workflow-shell': 'A workflow shell script fails shellcheck or cannot run as written.',
+  'batch-too-large':
+    'Too many production lines changed for one task; split it so a reset loses little work.',
+  'locked-test-edited': 'A locked acceptance test from the brief was changed or deleted.',
 } as const
+
+/** Production lines (added plus removed) one delegated task may change before it must be split. */
+export const DEFAULT_MAX_PRODUCTION_LINES = 400
 
 export type HygieneRule = keyof typeof HYGIENE_RULES
 
@@ -617,6 +618,41 @@ function runShellcheck(script: string): string | undefined {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Batch size and locked acceptance tests
+
+export function batchFindings(files: readonly DiffFile[], maxLines: number): HygieneFinding[] {
+  const changed = files
+    .filter((file) => isProductionSource(file.path) || isProductionSource(file.oldPath))
+    .reduce((total, file) => total + file.added.length + file.removed.length, 0)
+  if (changed <= maxLines) {
+    return []
+  }
+  return [
+    {
+      rule: 'batch-too-large',
+      file: '(production source)',
+      detail: `${changed} production lines changed; the limit is ${maxLines}`,
+    },
+  ]
+}
+
+/** `locked` maps a test path to the sha256 of its content when the brief went out. */
+export function lockedTestFindings(
+  locked: Readonly<Record<string, string>>,
+  contentAt: (path: string) => string | undefined,
+): HygieneFinding[] {
+  return Object.entries(locked).flatMap(([path, hash]) => {
+    const content = contentAt(path)
+    if (content === undefined) {
+      return [{ rule: 'locked-test-edited' as const, file: path, detail: 'deleted' }]
+    }
+    return sha256(content) === hash
+      ? []
+      : [{ rule: 'locked-test-edited' as const, file: path, detail: 'content changed' }]
+  })
+}
+
+// ---------------------------------------------------------------------------------------------
 // Allowances and evaluation
 
 export interface Allowance {
@@ -674,12 +710,33 @@ function textAt(root: string, commit: string, path: string): string | undefined 
   return git(root, ['show', `${commit}:${path}`])
 }
 
-export function runHygiene(
+/** Rules that need the file's content: verifiability data and workflow scripts. */
+function fileContentFindings(
   root: string,
-  baseRef: string,
-  allowances: readonly Allowance[],
-  headRef = 'HEAD',
-): HygieneReport {
+  base: string,
+  head: string,
+  file: DiffFile,
+): HygieneFinding[] {
+  const after = file.status === 'deleted' ? undefined : textAt(root, head, file.path)
+  const dataRule = DATA_RULES[file.path]
+  if (dataRule !== undefined) {
+    return dataRule(showAt(root, base, file.path), JSON.parse(after ?? 'null') as Json)
+  }
+  if (/^\.github\/workflows\/.+\.ya?ml$/.test(file.path) && after !== undefined) {
+    return workflowFindings(file.path, after, runShellcheck)
+  }
+  return []
+}
+
+export interface HygieneOptions {
+  readonly allowances: readonly Allowance[]
+  readonly headRef?: string | undefined
+  readonly locked?: Readonly<Record<string, string>> | undefined
+  readonly maxProductionLines?: number | undefined
+}
+
+export function runHygiene(root: string, baseRef: string, options: HygieneOptions): HygieneReport {
+  const { allowances, headRef = 'HEAD', locked = {} } = options
   const base = resolveMergeBase(root, baseRef, headRef)
   const head = git(root, ['rev-parse', '--verify', `${headRef}^{commit}`])?.trim() ?? headRef
   const diff = git(root, [
@@ -696,21 +753,13 @@ export function runHygiene(
     throw new Error('git diff failed; no hygiene check was run.')
   }
   const files = parseUnifiedDiff(diff)
-  const findings = diffFindings(files)
+  const findings = [
+    ...diffFindings(files),
+    ...batchFindings(files, options.maxProductionLines ?? DEFAULT_MAX_PRODUCTION_LINES),
+    ...lockedTestFindings(locked, (path) => textAt(root, head, path)),
+  ]
   for (const file of files) {
-    const dataRule = DATA_RULES[file.path]
-    if (dataRule !== undefined) {
-      const after =
-        file.status === 'deleted'
-          ? undefined
-          : (JSON.parse(textAt(root, head, file.path) ?? 'null') as Json)
-      findings.push(...dataRule(showAt(root, base, file.path), after))
-    }
-    if (/^\.github\/workflows\/.+\.ya?ml$/.test(file.path) && file.status !== 'deleted') {
-      findings.push(
-        ...workflowFindings(file.path, textAt(root, head, file.path) ?? '', runShellcheck),
-      )
-    }
+    findings.push(...fileContentFindings(root, base, head, file))
   }
   return {
     base,
@@ -719,21 +768,31 @@ export function runHygiene(
   }
 }
 
-function main(): void {
-  const root = resolve('.')
-  const args = process.argv.slice(2)
-  const baseRef =
-    args.find((arg) => arg.startsWith('--base='))?.slice('--base='.length) ??
-    process.env['DELEGATE_BASE'] ??
-    'main'
-  const allowances = parseAllowances([
-    ...args.filter((arg) => arg.startsWith('--allow=')).map((arg) => arg.slice('--allow='.length)),
-    process.env['DELEGATE_ALLOW'] ?? '',
-  ])
-  const headRef = args.find((arg) => arg.startsWith('--head='))?.slice('--head='.length) ?? 'HEAD'
-  const report = runHygiene(root, baseRef, allowances, headRef)
+function cliOptions(root: string, args: readonly string[]): HygieneOptions & { baseRef: string } {
+  const flag = (name: string): string | undefined =>
+    args.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
+  const task = flag('task')
+  const maxLines = Number(process.env['DELEGATE_MAX_LINES'] ?? DEFAULT_MAX_PRODUCTION_LINES)
+  return {
+    baseRef: flag('base') ?? process.env['DELEGATE_BASE'] ?? 'main',
+    headRef: flag('head') ?? 'HEAD',
+    allowances: parseAllowances([
+      ...args
+        .filter((arg) => arg.startsWith('--allow='))
+        .map((arg) => arg.slice('--allow='.length)),
+      process.env['DELEGATE_ALLOW'] ?? '',
+    ]),
+    locked: task === undefined ? {} : (readLineState(root).tasks[task]?.locked ?? {}),
+    maxProductionLines: Number.isFinite(maxLines) ? maxLines : DEFAULT_MAX_PRODUCTION_LINES,
+  }
+}
+
+function printReport(
+  report: HygieneReport,
+  options: { baseRef: string; headRef?: string | undefined },
+): void {
   process.stdout.write(
-    `Delegate hygiene of ${headRef} against ${baseRef} (merge-base ${report.base.slice(0, 12)})\n`,
+    `Delegate hygiene of ${options.headRef ?? 'HEAD'} against ${options.baseRef} (merge-base ${report.base.slice(0, 12)})\n`,
   )
   for (const finding of report.allowed) {
     process.stdout.write(`  ALLOWED BY ORCHESTRATOR  ${formatFinding(finding)}\n`)
@@ -743,6 +802,13 @@ function main(): void {
       `  FAIL  ${formatFinding(finding)}\n         ${HYGIENE_RULES[finding.rule]}\n`,
     )
   }
+}
+
+function main(): void {
+  const root = resolve('.')
+  const options = cliOptions(root, process.argv.slice(2))
+  const report = runHygiene(root, options.baseRef, options)
+  printReport(report, options)
   if (report.blocking.length > 0) {
     process.stdout.write(
       `\n${report.blocking.length} hygiene finding(s). Fix them; only the orchestrator may pass --allow=<rule>[@<path>] after review.\n`,

@@ -1,14 +1,25 @@
-import { readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+
+import { pendingLedgerPath } from './line-state.ts'
 
 // The defect ledger (docs/verifiability/defect-ledger.jsonl): one line per delegated result or
 // process defect. Append a line whenever a delegated result is accepted, sent back or reverted,
 // and whenever a defect is found on main. When review catches the same cause twice, turn it into a
 // rule in scripts/delegate-hygiene.ts so the gate catches it next time.
 //
-//   node scripts/defect-ledger.ts   validates the ledger and prints rates
+//   pnpm run defects                 validates the ledger (and pending entries) and prints rates
+//   pnpm run defects -- --flush      moves entries made by the andon and reset tools into the
+//                                    committed ledger, ready to commit
 
-export const RESULTS = ['accepted', 'sent-back', 'reverted', 'defect', 'found-on-main'] as const
+export const RESULTS = [
+  'accepted',
+  'sent-back',
+  'reset',
+  'reverted',
+  'defect',
+  'found-on-main',
+] as const
 export const CAUGHT_BY = [
   'gate',
   'review',
@@ -126,7 +137,7 @@ function tally(values: readonly string[]): Map<string, number> {
 
 export function summarize(entries: readonly LedgerEntry[]): LedgerSummary {
   const delegated = entries.filter((entry) =>
-    ['accepted', 'sent-back', 'reverted'].includes(entry.result),
+    ['accepted', 'sent-back', 'reset', 'reverted'].includes(entry.result),
   )
   const withCauses = entries.filter((entry) => entry.causes.length > 0)
   return {
@@ -153,10 +164,29 @@ export function formatSummary(summary: LedgerSummary): string {
   ].join('\n')
 }
 
+function readPending(root: string): string {
+  const path = pendingLedgerPath(root)
+  return existsSync(path) ? readFileSync(path, 'utf8') : ''
+}
+
 if (import.meta.main) {
   const root = resolve(import.meta.dirname, '..')
-  const entries = parseLedger(
-    readFileSync(join(root, 'docs', 'verifiability', 'defect-ledger.jsonl'), 'utf8'),
-  )
+  const ledgerPath = join(root, 'docs', 'verifiability', 'defect-ledger.jsonl')
+  const committed = readFileSync(ledgerPath, 'utf8')
+  const pending = readPending(root)
+  const pendingEntries = parseLedger(pending)
+  if (process.argv.includes('--flush')) {
+    appendFileSync(ledgerPath, pending)
+    writeFileSync(pendingLedgerPath(root), '')
+    process.stdout.write(
+      `Moved ${pendingEntries.length} pending entries into ${ledgerPath}; commit it.\n`,
+    )
+  }
+  const entries = [...parseLedger(committed), ...pendingEntries]
   process.stdout.write(`${formatSummary(summarize(entries))}\n`)
+  if (pendingEntries.length > 0 && !process.argv.includes('--flush')) {
+    process.stdout.write(
+      `(${pendingEntries.length} pending entries not yet committed; run with --flush.)\n`,
+    )
+  }
 }

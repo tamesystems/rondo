@@ -11,6 +11,12 @@ Each line is observable behaviour that a test must show failing before the chang
 1. Given <state>, when <action>, then <observable result>.
 2. ...
 
+## Locked tests
+
+Optional. Acceptance tests written before the agent starts, committed at HEAD. The agent may run them but not change them.
+
+- <packages/.../thing.acceptance.test.ts>
+
 ## Out of scope
 
 - <Things the agent must not change, including tempting neighbours.>

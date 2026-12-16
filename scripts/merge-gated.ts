@@ -2,19 +2,21 @@ import { spawnSync } from 'node:child_process'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-import { readReceipt, receiptDir, type GateReceipt } from './delegate-gate.ts'
-import { git } from './delegate-hygiene.ts'
+import { readReceipt, type GateReceipt } from './delegate-gate.ts'
+import { describeAndon, git, readLineState, receiptDir, type Andon } from './line-state.ts'
 
 // Fast-forwards the current branch (normally main) to a gated commit. Refuses unless:
 //   - the exact commit has a passing `pnpm run gate:delegate` receipt;
 //   - the merge is a fast-forward, so what lands is exactly what was gated (combine several
 //     branches on one chain branch, gate the chain, then merge it);
-//   - the user's approval is quoted with --approved.
+//   - the user's approval is quoted with --approved;
+//   - the line is running. While the andon is pulled only the fix may land, marked --fixes-andon.
 // Every merge is appended to <git-common-dir>/delegate-gate/merges.jsonl.
 //
 // Usage: pnpm run merge:gated -- <commit-or-branch> --approved="<the user's words>"
 
 export type MergeRefusal =
+  | { readonly kind: 'line-stopped'; readonly andon: Andon }
   | { readonly kind: 'no-approval' }
   | { readonly kind: 'dirty' }
   | { readonly kind: 'no-receipt'; readonly sha: string }
@@ -28,9 +30,14 @@ export interface MergeCheckInput {
   readonly receipt: GateReceipt | undefined
   readonly fastForward: boolean
   readonly head: string
+  readonly andon?: Andon | null | undefined
+  readonly fixesAndon?: boolean | undefined
 }
 
 export function checkMerge(input: MergeCheckInput): MergeRefusal | undefined {
+  if (input.andon != null && input.fixesAndon !== true) {
+    return { kind: 'line-stopped', andon: input.andon }
+  }
   if (input.approved.trim() === '') {
     return { kind: 'no-approval' }
   }
@@ -51,6 +58,8 @@ export function checkMerge(input: MergeCheckInput): MergeRefusal | undefined {
 
 export function describeRefusal(refusal: MergeRefusal): string {
   switch (refusal.kind) {
+    case 'line-stopped':
+      return `Refused: ${describeAndon(refusal.andon)}. Only the fix may land: merge it with --fixes-andon, then \`pnpm run gate:main\` and \`pnpm run andon -- clear\`.`
     case 'no-approval':
       return 'Refused: pass --approved="<the user\'s words approving this merge>". Never merge without the user\'s yes.'
     case 'dirty':
@@ -101,6 +110,8 @@ function main(): void {
     fastForward:
       spawnSync('git', ['merge-base', '--is-ancestor', head, sha], { cwd: root }).status === 0,
     head,
+    andon: readLineState(root).andon,
+    fixesAndon: args.includes('--fixes-andon'),
   })
   if (refusal !== undefined) {
     process.stderr.write(`${describeRefusal(refusal)}\n`)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { gateSteps, type GateReceipt } from './delegate-gate.ts'
+import { gateSteps, shouldPullAndon, type GateReceipt } from './delegate-gate.ts'
 import { checkMerge, describeRefusal, type MergeCheckInput } from './merge-gated.ts'
 
 const SHA = 'a'.repeat(40)
@@ -35,7 +35,21 @@ function input(overrides: Partial<MergeCheckInput> = {}): MergeCheckInput {
   }
 }
 
+const ANDON = {
+  reason: 'main failed its gate at step verify',
+  commit: HEAD,
+  pulledBy: 'gate' as const,
+  pulledAt: '2026-12-16T00:00:00.000Z',
+}
+
 describe('checkMerge', () => {
+  it('lets only the marked fix through while the line is stopped, and still needs its receipt', () => {
+    expect(checkMerge(input({ andon: ANDON, fixesAndon: true }))).toBeUndefined()
+    expect(checkMerge(input({ andon: ANDON, fixesAndon: true, receipt: undefined }))?.kind).toBe(
+      'no-receipt',
+    )
+  })
+
   it('allows a fast-forward to a gated commit the user approved', () => {
     expect(checkMerge(input())).toBeUndefined()
   })
@@ -47,6 +61,7 @@ describe('checkMerge', () => {
     ['no-receipt', { receipt: receipt({ sha: 'c'.repeat(40) }) }],
     ['gate-failed', { receipt: receipt({ passed: false }) }],
     ['not-fast-forward', { fastForward: false }],
+    ['line-stopped', { andon: ANDON }],
   ] as const)('refuses with %s', (kind, overrides) => {
     const refusal = checkMerge(input(overrides))
     expect(refusal?.kind).toBe(kind)
@@ -68,7 +83,11 @@ describe('checkMerge', () => {
 
 describe('gateSteps', () => {
   it('runs hygiene first, then verify, then mutations scoped to the merge-base', () => {
-    const steps = gateSteps('/repo', HEAD, ['swallowed-error@a.ts'])
+    const steps = gateSteps('/repo', {
+      mergeBase: HEAD,
+      allowances: ['swallowed-error@a.ts'],
+      task: 'R13-B3',
+    })
     expect(steps.map((step) => step.id)).toEqual([
       'delegate-hygiene',
       'verify',
@@ -76,7 +95,16 @@ describe('gateSteps', () => {
       'tier0-ast-mutation-changed',
     ])
     expect(steps[0]?.args).toContain('--allow=swallowed-error@a.ts')
+    expect(steps[0]?.args).toContain('--task=R13-B3')
     expect(steps[2]?.args.slice(1)).toEqual(['--changed', HEAD])
     expect(steps[3]?.args.slice(1)).toEqual(['--changed', `--base=${HEAD}`])
+  })
+})
+
+describe('shouldPullAndon', () => {
+  it('stops the line only when main itself fails its gate', () => {
+    expect(shouldPullAndon(receipt({ main: true, passed: false }))).toBe(true)
+    expect(shouldPullAndon(receipt({ main: true, passed: true }))).toBe(false)
+    expect(shouldPullAndon(receipt({ passed: false }))).toBe(false)
   })
 })

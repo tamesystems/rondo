@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
+import { isTestFile } from './delegate-hygiene.ts'
+import { git, readLineState, recordBrief, sha256, writeLineState } from './line-state.ts'
+
 // Builds and checks briefs for delegated agents (.agents/delegation/BRIEF_TEMPLATE.md).
 //
 //   node scripts/check-brief.ts --fill draft.md > brief.md   inserts the standing rules and the id line
@@ -9,6 +12,13 @@ import { join, resolve } from 'node:path'
 //
 // The last line, `END OF BRIEF <id>`, is a hash of everything above it. An agent echoes the id in
 // its report, so a brief cut off or changed in transit shows up as a missing or different id.
+//
+//   node scripts/check-brief.ts --fill --task=<id> draft.md > brief.md
+//
+// With --task, the brief is recorded against the task: it is refused while the andon is pulled,
+// after the task's last try, or if this exact brief was already sent (change it before a retry).
+// Test files listed under an optional `## Locked tests` section must be committed at HEAD; their
+// content is hashed, and `gate:delegate --task=<id>` fails if the agent's branch changes them.
 
 const START = '<!-- standing-rules:start -->'
 const END = '<!-- standing-rules:end -->'
@@ -99,6 +109,42 @@ export function checkBrief(brief: string, standingRules: string): readonly strin
   return problems
 }
 
+/** Paths listed as `- path` under `## Locked tests`, if the brief has that section. */
+export function lockedTestPaths(brief: string): readonly string[] {
+  const body = sectionBody(brief, 'Locked tests') ?? ''
+  return [...body.matchAll(/^\s*-\s+`?([^`\s]+)`?\s*$/gm)].map((match) => match[1] ?? '')
+}
+
+function lockTests(root: string, brief: string): Record<string, string> {
+  const locked: Record<string, string> = {}
+  for (const path of lockedTestPaths(brief)) {
+    const content = git(root, ['show', `HEAD:${path}`])
+    if (!isTestFile(path) || content === undefined) {
+      throw new Error(
+        `Locked test ${path} must be a test file committed at HEAD before the brief goes out.`,
+      )
+    }
+    locked[path] = sha256(content)
+  }
+  return locked
+}
+
+function recordTask(root: string, task: string, brief: string): void {
+  const id = /END OF BRIEF ([0-9a-f]{12})/.exec(brief)?.[1] ?? ''
+  const locked = lockTests(root, brief)
+  const result = recordBrief(readLineState(root), task, id, locked)
+  if (!result.ok) {
+    process.stderr.write(`Brief refused: ${result.refusal}\n`)
+    process.exit(1)
+  }
+  writeLineState(root, result.state, {
+    event: 'brief',
+    task,
+    briefId: id,
+    locked: Object.keys(locked),
+  })
+}
+
 function main(): void {
   const root = resolve(import.meta.dirname, '..')
   const standingRules = readFileSync(
@@ -119,6 +165,10 @@ function main(): void {
       `Brief not ready:\n${problems.map((problem) => `  - ${problem}`).join('\n')}\n`,
     )
     process.exit(1)
+  }
+  const task = args.find((arg) => arg.startsWith('--task='))?.slice('--task='.length)
+  if (task !== undefined) {
+    recordTask(resolve('.'), task, brief)
   }
   if (fill) {
     process.stdout.write(brief)
