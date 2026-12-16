@@ -366,3 +366,36 @@ describe('whole-suite agreement', () => {
     ])
   })
 })
+
+describe('kill confirmation across several killing tests', () => {
+  it('confirms with the next killing test when the first does not repeat', () => {
+    const verdict = testMutation('app/a/module.ts', (scope) => {
+      if (scope === 'app/a' || scope === undefined) {
+        return {
+          kind: 'killed',
+          by: 'app/a/flaky.test.ts > x',
+          others: ['app/b/solid.test.ts > y'],
+        }
+      }
+      return scope === 'app/b/solid.test.ts'
+        ? { kind: 'killed', by: 'app/b/solid.test.ts > y' }
+        : { kind: 'survived' }
+    })
+    expect(verdict).toEqual({ kind: 'killed', by: 'app/b/solid.test.ts > y' })
+  })
+
+  it('lists every assertion kill of an unbailed run', () => {
+    const output = [
+      ' FAIL  app/a.test.ts > first',
+      'AssertionError: expected 1 to be 2',
+      '⎯⎯⎯⎯⎯⎯⎯⎯',
+      ' FAIL  app/b.test.ts > second',
+      'AssertionError: expected 3 to be 4',
+    ].join('\n')
+    expect(readRun(1, output)).toEqual({
+      kind: 'killed',
+      by: 'app/a.test.ts > first',
+      others: ['app/b.test.ts > second'],
+    })
+  })
+})

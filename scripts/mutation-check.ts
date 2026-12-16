@@ -75,14 +75,19 @@ function describeVerdict(verdict: Verdict): string {
 type Run = (target?: string, thorough?: boolean) => Verdict
 
 function confirmKill(verdict: Verdict, run: Run): Verdict {
-  const file = verdict.kind === 'killed' ? killingFile(verdict.by) : undefined
-  if (verdict.kind !== 'killed' || file === undefined) {
+  if (verdict.kind !== 'killed') {
     return verdict
   }
-  // Unbailed, so a crash elsewhere in the same file cannot hide the kill being confirmed.
-  return run(file, true).kind === 'killed'
-    ? verdict
-    : { kind: 'inconclusive', reason: `kill by ${verdict.by} did not reproduce` }
+  // Any one killing test that repeats the kill alone confirms it: one test may kill only
+  // intermittently while another kills reliably.
+  for (const by of [verdict.by, ...(verdict.others ?? [])]) {
+    const file = killingFile(by)
+    // Unbailed, so a crash elsewhere in the same file cannot hide the kill being confirmed.
+    if (file === undefined || run(file, true).kind === 'killed') {
+      return { kind: 'killed', by }
+    }
+  }
+  return { kind: 'inconclusive', reason: `kill by ${verdict.by} did not reproduce` }
 }
 
 /**

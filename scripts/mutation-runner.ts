@@ -32,7 +32,12 @@ const SKIPPED_ENTRIES = new Set([
 ])
 
 export type Verdict =
-  | { readonly kind: 'killed'; readonly by: string }
+  | {
+      readonly kind: 'killed'
+      readonly by: string
+      /** Other tests that also killed it in an unbailed run, in output order. */
+      readonly others?: readonly string[]
+    }
   | { readonly kind: 'crashed'; readonly by: string; readonly detail: string }
   | { readonly kind: 'survived' }
   | { readonly kind: 'inconclusive'; readonly reason: string }
@@ -117,8 +122,12 @@ export function readRun(status: number | null, output: string): Verdict {
   const verdicts = status === 1 ? namedFailures(output) : []
   // Without --bail several tests can fail: any assertion kill outranks a crash elsewhere, which may
   // be an unrelated test tripping over the same break first.
+  const kills = verdicts.flatMap((verdict) => (verdict.kind === 'killed' ? [verdict.by] : []))
+  const [by, ...others] = kills
+  if (by !== undefined) {
+    return others.length === 0 ? { kind: 'killed', by } : { kind: 'killed', by, others }
+  }
   return (
-    verdicts.find((verdict) => verdict.kind === 'killed') ??
     verdicts[0] ?? { kind: 'inconclusive', reason: `exit ${status} with no failing test named` }
   )
 }
