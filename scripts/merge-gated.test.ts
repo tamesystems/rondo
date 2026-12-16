@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import { gateSteps, type GateReceipt } from './delegate-gate.ts'
+import { checkMerge, describeRefusal, type MergeCheckInput } from './merge-gated.ts'
+
+const SHA = 'a'.repeat(40)
+const HEAD = 'b'.repeat(40)
+
+function receipt(overrides: Partial<GateReceipt> = {}): GateReceipt {
+  return {
+    version: 1,
+    sha: SHA,
+    baseRef: 'main',
+    mergeBase: HEAD,
+    allowances: [],
+    steps: [
+      { id: 'delegate-hygiene', status: 'passed', durationMs: 1 },
+      { id: 'verify', status: 'passed', durationMs: 1 },
+    ],
+    passed: true,
+    finishedAt: '2026-12-15T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+function input(overrides: Partial<MergeCheckInput> = {}): MergeCheckInput {
+  return {
+    approved: 'Yes',
+    clean: true,
+    sha: SHA,
+    receipt: receipt(),
+    fastForward: true,
+    head: HEAD,
+    ...overrides,
+  }
+}
+
+describe('checkMerge', () => {
+  it('allows a fast-forward to a gated commit the user approved', () => {
+    expect(checkMerge(input())).toBeUndefined()
+  })
+
+  it.each([
+    ['no-approval', { approved: '  ' }],
+    ['dirty', { clean: false }],
+    ['no-receipt', { receipt: undefined }],
+    ['no-receipt', { receipt: receipt({ sha: 'c'.repeat(40) }) }],
+    ['gate-failed', { receipt: receipt({ passed: false }) }],
+    ['not-fast-forward', { fastForward: false }],
+  ] as const)('refuses with %s', (kind, overrides) => {
+    const refusal = checkMerge(input(overrides))
+    expect(refusal?.kind).toBe(kind)
+    expect(describeRefusal(refusal ?? { kind: 'dirty' })).toMatch(/^Refused: /)
+  })
+
+  it('names the failed gate step', () => {
+    const failed = receipt({
+      passed: false,
+      steps: [
+        { id: 'delegate-hygiene', status: 'passed', durationMs: 1 },
+        { id: 'mutation-changed', status: 'failed', durationMs: 1 },
+      ],
+    })
+    const refusal = checkMerge(input({ receipt: failed }))
+    expect(refusal === undefined ? '' : describeRefusal(refusal)).toContain('(mutation-changed)')
+  })
+})
+
+describe('gateSteps', () => {
+  it('runs hygiene first, then verify, then mutations scoped to the merge-base', () => {
+    const steps = gateSteps('/repo', HEAD, ['swallowed-error@a.ts'])
+    expect(steps.map((step) => step.id)).toEqual([
+      'delegate-hygiene',
+      'verify',
+      'mutation-changed',
+      'tier0-ast-mutation-changed',
+    ])
+    expect(steps[0]?.args).toContain('--allow=swallowed-error@a.ts')
+    expect(steps[2]?.args.slice(1)).toEqual(['--changed', HEAD])
+    expect(steps[3]?.args.slice(1)).toEqual(['--changed', `--base=${HEAD}`])
+  })
+})

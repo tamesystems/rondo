@@ -21,3 +21,10 @@ Static single-page apps that run inside JD Edwards EnterpriseOne as Classic Page
 - Invariants go through `assert`, and exhaustive switches end in `assertNever` (both from `@tamesystems/rondo-host`). `any` and `!` only in tests.
 - User-facing copy stays on one line so it stays searchable, and follows `WRITING_STYLE.md`. Assert wording in the owning module's tests.
 - State machines: `xstate/fsm` for flat lifecycles, full `xstate` v6 only for hierarchy, timers or actors; object/function transitions only. Read `.agents/skills/xstate-v6/SKILL.md` first.
+
+## Delegated work
+
+- Briefs for delegated agents start from `.agents/delegation/BRIEF_TEMPLATE.md` and go out only after `pnpm run brief -- --fill draft.md > brief.md` passes. That inserts `.agents/delegation/STANDING_RULES.md` and an id line the agent echoes back.
+- A delegated branch is gated with `pnpm run gate:delegate` on a clean commit: diff hygiene, `verify`, and mutation testing scoped to the branch. Only the orchestrator passes `--allow=<rule>[@<path>]`, after reading the finding.
+- Merge only with `pnpm run merge:gated -- <commit> --approved="<the user's words>"`. It fast-forwards to a commit with a passing receipt. To combine several branches, gate the combined chain.
+- Log every accepted, sent-back or reverted result in `docs/verifiability/defect-ledger.jsonl` (`pnpm run defects` prints the rates). When review catches the same cause twice, add a rule to `scripts/delegate-hygiene.ts`.

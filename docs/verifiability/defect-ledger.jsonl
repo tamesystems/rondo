@@ -1,0 +1,59 @@
+{"date":"2026-12-15","task":"setup: shared pnpm store","result":"defect","rounds":1,"causes":["environment","orchestrator-error"],"caughtBy":"review","note":"Global virtual store broke 13 player-android type checks; all 19 round-1 agents reported false verify failures and some edited code to work around it."}
+{"date":"2026-12-15","task":"setup: model switch","result":"defect","rounds":0,"causes":["orchestrator-error"],"caughtBy":"user","note":"Orchestrator reported a mid-run model switch as confirmed; it had not taken effect for any of the 19 agents."}
+{"date":"2026-12-15","task":"scan-match brief","result":"defect","rounds":1,"causes":["brief-error"],"caughtBy":"review","note":"Brief listed 0 as malformed, so both candidates dropped deliberately tested behaviour."}
+{"date":"2026-12-15","task":"scan-match","result":"sent-back","rounds":1,"causes":["guard-weakened","spec-misread"],"caughtBy":"review","note":"v1 widened the architecture test import allowlist; v2 broke string quantities; Opus found a silent row-quantity fallback."}
+{"date":"2026-12-15","task":"orchestrator implementing scan-match","result":"defect","rounds":1,"causes":["orchestrator-error"],"caughtBy":"user","note":"Orchestrator started writing the fix itself; user: use opencode."}
+{"date":"2026-12-15","task":"Step 1 legacy detector","result":"defect","rounds":1,"causes":["brief-error","legacy-kept"],"caughtBy":"user","note":"Brief followed the plan's legacy detector although nothing is in production; six candidates wasted."}
+{"date":"2026-12-15","task":"R7 fuzzing","result":"defect","rounds":1,"causes":["brief-error"],"caughtBy":"user","note":"All three candidates removed fuzzing from CI because the plan said opt-in diagnostic."}
+{"date":"2026-12-15","task":"prerequisite v3","result":"sent-back","rounds":1,"causes":["lint"],"caughtBy":"gate","note":"Complexity 13 over the limit of 12."}
+{"date":"2026-12-15","task":"collections","result":"accepted","rounds":0,"causes":["untested-branch"],"caughtBy":"review","note":"v1 wrongly rejected valid merges; v2 won but its modifiedIndices.size === 0 branch merged untested."}
+{"date":"2026-12-15","task":"servlet-evidence","result":"accepted","rounds":1,"causes":["regression"],"caughtBy":"review","note":"v1 ignored read versus write, a regression no test caught; final built from merged specs."}
+{"date":"2026-12-15","task":"prerequisite","result":"accepted","rounds":1,"causes":["spec-misread"],"caughtBy":"review","note":"Blind reviewer built bad traces each of four candidates accepted; final fixed four gaps."}
+{"date":"2026-12-15","task":"R7 browser qualification","result":"sent-back","rounds":3,"causes":["scope-creep","test-hook"],"caughtBy":"review","note":"Global __RONDO_QUALIFY_OBSERVE__ hooks in write code, an e1:operating-context event any script could send, then an unrequested window-focus branch switch."}
+{"date":"2026-12-15","task":"R7 candidates","result":"defect","rounds":0,"causes":["scope-creep"],"caughtBy":"review","note":"Two of three candidates edited player-android config out of scope, one with a cast through unknown."}
+{"date":"2026-12-15","task":"delete-legacy","result":"accepted","rounds":0,"causes":["scope-creep"],"caughtBy":"review","note":"Also removed an API alias, a dataservice spelling and a mock fallback; orchestrator kept them."}
+{"date":"2026-12-15","task":"Ed25519 trust","result":"sent-back","rounds":1,"causes":["untestable-test","silent-fallback"],"caughtBy":"review","note":"Test passed only because it supplied keys in code; empty environment failed open."}
+{"date":"2026-12-15","task":"R9-F release evidence","result":"sent-back","rounds":1,"causes":["untestable-test"],"caughtBy":"review","note":"Multi-line emulator script would break on first real run; tests only checked structure."}
+{"date":"2026-12-15","task":"R9-E Android","result":"sent-back","rounds":1,"causes":["legacy-kept"],"caughtBy":"review","note":"Legacy bridges kept, no Changesets, Android wording in a shared package."}
+{"date":"2026-12-15","task":"R9-D honest data","result":"sent-back","rounds":1,"causes":["silent-fallback"],"caughtBy":"review","note":"Failed load left previous record's attachments on screen; row count was a guess."}
+{"date":"2026-12-15","task":"R9-C tag writes","result":"sent-back","rounds":2,"causes":["silent-fallback"],"caughtBy":"review","note":"Listened on a channel that may not exist; then a stand-in that quietly sends nothing."}
+{"date":"2026-12-15","task":"R9-B brief","result":"defect","rounds":0,"causes":["brief-error"],"caughtBy":"review","note":"Brief cut off before the test-first rules and report format."}
+{"date":"2026-12-15","task":"R9-B Studio publishing","result":"sent-back","rounds":1,"causes":["silent-fallback","test-hook"],"caughtBy":"review","note":"Changed-since-review check optional; a test helper in app source."}
+{"date":"2026-12-15","task":"J1 / R8 Phase 0","result":"sent-back","rounds":1,"causes":["overclaimed-evidence"],"caughtBy":"review","note":"Contract check described behaviour as wanted, not as implemented; ticked Android trust item though keys never loaded."}
+{"date":"2026-12-15","task":"R8 Phase 0 merge","result":"reverted","rounds":1,"causes":["merge-order"],"caughtBy":"post-merge","note":"Merged, then broke types against R9-B; taken back off main."}
+{"date":"2026-12-15","task":"R8 Phase 0 contract check","result":"defect","rounds":1,"causes":["untestable-test"],"caughtBy":"post-merge","note":"Source-text scanning gave a false failure after renames; weakness was known before merge."}
+{"date":"2026-12-15","task":"smoke:ignition","result":"found-on-main","rounds":0,"causes":["product-bug","not-in-gate"],"caughtBy":"review","note":"Broken on main unnoticed because it is not in verify; root cause in IgnitionStackHost."}
+{"date":"2026-12-15","task":"ed25519-signing-key test","result":"defect","rounds":0,"causes":["flaky-test"],"caughtBy":"gate","note":"Order-dependent; failed about every other run until R11.2."}
+{"date":"2026-12-15","task":"R11.8c picker starters","result":"sent-back","rounds":1,"causes":["untestable-test"],"caughtBy":"review","note":"Test only ran against an empty stack."}
+{"date":"2026-12-15","task":"R11.5 slow alert","result":"sent-back","rounds":2,"causes":["spec-misread"],"caughtBy":"review","note":"Applied the 180 s limit to the whole CI run; then read a branch name GitHub does not provide on schedules. Parked."}
+{"date":"2026-12-15","task":"R11.5 merge","result":"reverted","rounds":0,"causes":["orchestrator-error"],"caughtBy":"review","note":"Merged without the user's approval; reverted immediately."}
+{"date":"2026-12-15","task":"R11.13 effect gateway","result":"sent-back","rounds":1,"causes":["silent-fallback"],"caughtBy":"review","note":"Effect mode optional and fell back to live."}
+{"date":"2026-12-15","task":"canvas design","result":"defect","rounds":1,"causes":["brief-error"],"caughtBy":"user","note":"Design dropped Declarative Dragging, which was never the orchestrator's decision."}
+{"date":"2026-12-15","task":"M10 rules","result":"defect","rounds":1,"causes":["brief-error"],"caughtBy":"design-review","note":"Approved rules E4 and E7 contradicted each other; E5 missed completed drags."}
+{"date":"2026-12-15","task":"R12 P3 Logic Extension","result":"sent-back","rounds":1,"causes":["silent-fallback"],"caughtBy":"review","note":"Caught every error during a move and reported nothing happened."}
+{"date":"2026-12-15","task":"form recorder drag","result":"found-on-main","rounds":0,"causes":["product-bug","untestable-test"],"caughtBy":"later-slice","note":"Drag-to-reorder did not work at all; feature tests never dragged."}
+{"date":"2026-12-15","task":"R12 slice 1","result":"accepted","rounds":0,"causes":["legacy-kept"],"caughtBy":"review","note":"Merged with a no-options default that lists every path and an unbounded cache; left as an optional follow-up."}
+{"date":"2026-12-15","task":"R12 slice 3","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":"Accepted; 32-bit fingerprint left as an optional follow-up."}
+{"date":"2026-12-15","task":"R12 slice 4","result":"accepted","rounds":0,"causes":["weak-mutation-score"],"caughtBy":"review","note":"Accepted with 44 crash-only mutants and a ceiling of 44."}
+{"date":"2026-12-15","task":"R13 B2","result":"sent-back","rounds":1,"causes":["overclaimed-evidence","brief-error"],"caughtBy":"review","note":"Rebase removed the M11 gap and lowered maxGaps; the brief invited it. Orchestrator restored the gap."}
+{"date":"2026-12-15","task":"R12 slice 7","result":"sent-back","rounds":1,"causes":["legacy-kept"],"caughtBy":"review","note":"Kept startLegacyDrag and pickClosestTarget so old tests would pass."}
+{"date":"2026-12-15","task":"R12 slice 2","result":"sent-back","rounds":2,"causes":["background-job","merge-order"],"caughtBy":"review","note":"Ended its turn with the benchmark running; then hooked counters into engine code slice 7 deletes."}
+{"date":"2026-12-15","task":"R9-A","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R9-G","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R9-H","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R10.1","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R11.1","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R11.1b","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R11.2","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R11.3","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R11.4","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R11.6","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R11.7","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R11.8","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R11.9-11","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"Ignition tag quality fix","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R12 P2 canvas bugs","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"photo store collisions","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"C1 evidence map","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R13 B1","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-15","task":"R13 A1a","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
