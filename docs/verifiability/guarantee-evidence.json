@@ -886,6 +886,14 @@
           {
             "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
             "name": "clears the dragging mark after every drag ending"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-10c.test.tsx",
+            "name": "draws stored children of a non-Rule read-only with no drag and no lane insert control"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-10c.test.tsx",
+            "name": "shows selected read-only child in the inspector without editable fields"
           }
         ],
         "steps": [

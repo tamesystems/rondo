@@ -261,9 +261,10 @@ function renderStepEditButtons(
   keys: readonly (StepKey | undefined)[],
   lane: Lane | undefined,
   key: StepKey | undefined,
+  readOnly: boolean,
   ctx: StepRenderContext,
 ): RemixNode {
-  if (!ctx.showEditControls) {
+  if (!ctx.showEditControls || readOnly) {
     return null
   }
   const total = keys.length
@@ -365,17 +366,19 @@ function renderStepInlineControls(
   keys: readonly (StepKey | undefined)[],
   lane: Lane | undefined,
   key: StepKey | undefined,
+  readOnly: boolean,
   ctx: StepRenderContext,
 ): RemixNode {
   const debugNode = renderStepDebugButton(key, ctx)
-  const showOpen = ctx.onOpenStepUdo !== undefined && Boolean(step.udoName) && !ctx.showEditControls
-  if (debugNode === null && !ctx.showEditControls && !showOpen) {
+  const showEditControls = ctx.showEditControls && !readOnly
+  const showOpen = ctx.onOpenStepUdo !== undefined && Boolean(step.udoName) && !showEditControls
+  if (debugNode === null && !showEditControls && !showOpen) {
     return null
   }
   return (
     <div mix={cardInlineActions}>
       {debugNode}
-      {renderStepEditButtons(step, index, keys, lane, key, ctx)}
+      {renderStepEditButtons(step, index, keys, lane, key, readOnly, ctx)}
       {showOpen ? (
         <button
           type="button"
@@ -694,21 +697,40 @@ interface StageCardMeta {
   readonly lane: Lane
   readonly laneKeys: readonly StepKey[]
   readonly index: number
+  readonly readOnly: boolean
+}
+
+/** Child rows stored under a non-Rule step are drawn read-only, including their descendants. */
+export function readOnlyStepKeys(tree: FlowTree): ReadonlySet<StepKey> {
+  const keys = new Set<StepKey>()
+  const visit = (rows: readonly FlowTreeRow[], readOnly: boolean): void => {
+    for (const row of rows) {
+      if (readOnly) {
+        keys.add(row.key)
+      }
+      const childReadOnly = readOnly || !row.isRule
+      visit(row.trueBranch.rows, childReadOnly)
+      visit(row.falseBranch.rows, childReadOnly)
+    }
+  }
+  visit(tree.rows, false)
+  return keys
 }
 
 function buildStageTreeInfo(tree: FlowTree) {
   const meta = new Map<StepKey, StageCardMeta>()
   const rowsByKey = new Map<StepKey, FlowTreeRow>()
-  const visit = (rows: readonly FlowTreeRow[], lane: Lane): void => {
+  const visit = (rows: readonly FlowTreeRow[], lane: Lane, readOnly: boolean): void => {
     const laneKeys = rows.map((row) => row.key)
     for (const [index, row] of rows.entries()) {
-      meta.set(row.key, { lane, laneKeys, index })
+      meta.set(row.key, { lane, laneKeys, index, readOnly })
       rowsByKey.set(row.key, row)
-      visit(row.trueBranch.rows, { kind: 'branch', parent: row.key, arm: 'true' })
-      visit(row.falseBranch.rows, { kind: 'branch', parent: row.key, arm: 'false' })
+      const childReadOnly = readOnly || !row.isRule
+      visit(row.trueBranch.rows, { kind: 'branch', parent: row.key, arm: 'true' }, childReadOnly)
+      visit(row.falseBranch.rows, { kind: 'branch', parent: row.key, arm: 'false' }, childReadOnly)
     }
   }
-  visit(tree.rows, { kind: 'root' })
+  visit(tree.rows, { kind: 'root' }, false)
   return { meta, rowsByKey }
 }
 
@@ -939,15 +961,17 @@ function renderStageStepCard(
   const lineageRefs = ctx.highlightedConsumersByStep.get(key) ?? []
   const isLineageHit = lineageRefs.length > 0
   const isDimmedByLineage = ctx.highlightedVariable !== undefined && !isLineageHit
-  const dragEnabled = ctx.onBeginStepDrag !== undefined
+  const isReadOnly = meta.readOnly
+  const readOnlyMarking = 'Read-only: stored under a non-Rule step'
+  const dragEnabled = ctx.onBeginStepDrag !== undefined && !isReadOnly
   const selectStep = (): void => ctx.select(selectCanvasStep(key))
   return (
     <article
       key={key}
       data-step-id={step.id}
       data-step-key={key}
-      data-drag-id={key}
-      aria-label={step.name}
+      data-drag-id={dragEnabled ? key : undefined}
+      aria-label={isReadOnly ? `${step.name}, ${readOnlyMarking}` : step.name}
       style={stageBoxStyle(box)}
       mix={[
         stageCardLayout,
@@ -960,7 +984,7 @@ function renderStageStepCard(
         }),
         ...(dragEnabled ? [stepCardDraggable] : []),
         on('pointerdown', (ev) => {
-          if (!ctx.onBeginStepDrag || isDragBlockingChild(ev.target)) {
+          if (isReadOnly || !ctx.onBeginStepDrag || isDragBlockingChild(ev.target)) {
             return
           }
           ctx.onBeginStepDrag(key, ev, ev.currentTarget)
@@ -974,7 +998,7 @@ function renderStageStepCard(
     >
       <div mix={stepTopBar}>
         {renderStepBadges(step, isPaused, isTraced, timing, lineageRefs)}
-        {renderStepInlineControls(step, meta.index, meta.laneKeys, meta.lane, key, ctx)}
+        {renderStepInlineControls(step, meta.index, meta.laneKeys, meta.lane, key, isReadOnly, ctx)}
       </div>
       <ToggleButton
         variant="card"
@@ -987,10 +1011,18 @@ function renderStageStepCard(
         {step.description ? <span mix={stepDesc}>{step.description}</span> : null}
       </ToggleButton>
       <div mix={stepMetaRow}>
-        {step.udoName ? <code mix={codeChip}>{step.udoName}</code> : <span />}
-        <span mix={metaMuted}>
-          {step.transformations.length} mapping{step.transformations.length === 1 ? '' : 's'}
-        </span>
+        {isReadOnly ? (
+          <span mix={readOnlyMark} title={readOnlyMarking}>
+            {readOnlyMarking}
+          </span>
+        ) : (
+          <>
+            {step.udoName ? <code mix={codeChip}>{step.udoName}</code> : <span />}
+            <span mix={metaMuted}>
+              {step.transformations.length} mapping{step.transformations.length === 1 ? '' : 's'}
+            </span>
+          </>
+        )}
       </div>
     </article>
   )
@@ -1676,10 +1708,12 @@ const terminalNode = css({
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
+  '@media (forced-colors: active)': { border: '1px solid CanvasText' },
 })
 const terminalNodeSelected = css({
   borderColor: color.brand,
   boxShadow: `0 0 0 2px ${color.brandTint}`,
+  '@media (forced-colors: active)': { outline: '2px solid Highlight', outlineOffset: '2px' },
 })
 const outputSummary = css({
   fontFamily: font.mono,
@@ -1837,6 +1871,11 @@ const codeChip = css({
   color: color.textSecondary,
 })
 const metaMuted = css({ fontSize: typeScale.xs, color: color.textSecondary })
+const readOnlyMark = css({
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  color: color.textSecondary,
+})
 const branchLabelTrue = css({
   fontSize: typeScale.xxs,
   fontWeight: 700,

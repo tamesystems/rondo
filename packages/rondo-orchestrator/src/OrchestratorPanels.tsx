@@ -1440,6 +1440,64 @@ function renderSelectedStepBody(props: StepInspectorProps, step: OrchestrationSt
   )
 }
 
+function renderReadOnlySelectedStepBody(
+  props: StepInspectorProps,
+  step: OrchestrationStepNode,
+): RemixNode {
+  const badge = stepKindBadge(step)
+  return (
+    <div mix={inspectorBody}>
+      <Banner
+        tone="info"
+        headline="Read-only: stored under a non-Rule step"
+        guidance="This step is stored under a step that is not a Rule, so it cannot be changed here."
+      />
+      <div mix={rowBetween}>
+        <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
+        {step.udoName && props.onOpenStepUdo ? (
+          <Button size="sm" variant="ghost" onPress={() => props.onOpenStepUdo?.(step)}>
+            Open UDO →
+          </Button>
+        ) : null}
+      </div>
+      <div mix={inspectorDividerSection}>
+        <div mix={kvRow}>
+          <span mix={mutedTiny}>Name</span>
+          <span mix={readOnlyValueText}>{step.name}</span>
+        </div>
+        <div mix={kvRow}>
+          <span mix={mutedTiny}>Target UDO Name</span>
+          <span mix={readOnlyValueText}>{step.udoName ?? 'Not set'}</span>
+        </div>
+        <div mix={kvRow}>
+          <span mix={mutedTiny}>Description</span>
+          <span mix={readOnlyValueText}>{step.description ?? 'Not set'}</span>
+        </div>
+      </div>
+      <div mix={inspectorDividerSection}>
+        <div mix={subTitle}>Input mappings ({step.transformations.length})</div>
+        {step.transformations.length === 0 ? (
+          <div mix={mutedText}>No input mappings configured.</div>
+        ) : (
+          <div mix={denseListCol}>
+            {step.transformations.map((tr, idx) => (
+              <div key={`${step.id}-readonly-tr-${idx}`} mix={compactInputRow}>
+                <span mix={mappingFlowText}>
+                  <code mix={mappingSrcCode}>{tr.source}</code>
+                  <span mix={mappingArrow} aria-hidden="true">
+                    →
+                  </span>
+                  <code mix={mappingDstCode}>{tr.target}</code>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function renderOrchestrationOutputsSection(doc: OrchestrationDocument): RemixNode {
   const effectiveOutputs = extractEffectiveOrchestrationOutputs(doc)
   if (effectiveOutputs.length === 0) {
@@ -1532,6 +1590,15 @@ function renderUdoOverviewBody(props: StepInspectorProps): RemixNode {
 export function renderStepInspector(props: StepInspectorProps): RemixNode {
   const { doc, step } = props
   const effectiveTab = resolveInspectorTab(props)
+  let body: RemixNode
+  if (effectiveTab === 'step' && step) {
+    body =
+      props.readOnly === true
+        ? renderReadOnlySelectedStepBody(props, step)
+        : renderSelectedStepBody(props, step)
+  } else {
+    body = renderUdoOverviewBody(props)
+  }
   return (
     <div mix={inspectorShell}>
       <SegmentedControl<InspectorTab>
@@ -1546,10 +1613,7 @@ export function renderStepInspector(props: StepInspectorProps): RemixNode {
         ]}
         onChange={(next) => props.onChangeTab?.(next)}
       />
-
-      {effectiveTab === 'step' && step
-        ? renderSelectedStepBody(props, step)
-        : renderUdoOverviewBody(props)}
+      {body}
     </div>
   )
 }
@@ -1834,6 +1898,12 @@ const inputMetaWrap = css({
   overflow: 'hidden',
 })
 const mutedTiny = css({ fontSize: typeScale.xxs, color: color.textSecondary })
+const readOnlyValueText = css({
+  fontSize: typeScale.xs,
+  color: color.text,
+  textAlign: 'right',
+  overflowWrap: 'anywhere',
+})
 const linkAnchor = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.brand })
 const footprintGrid = css({
   display: 'grid',

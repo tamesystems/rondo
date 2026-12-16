@@ -77,7 +77,7 @@ import {
   type JdeObjectTouchpoint,
 } from './explorer.ts'
 import type { CanvasWorkObserver } from './canvas-work.ts'
-import { FlowCanvas } from './FlowCanvas.tsx'
+import { FlowCanvas, readOnlyStepKeys } from './FlowCanvas.tsx'
 import { adjacentFlowTreeKey, buildFlowTree } from './flow-tree.ts'
 import { analyzeFullStackGraph } from './fullstack-graph.ts'
 import {
@@ -3482,8 +3482,11 @@ function renderInspectorAside(
       const draft = viewOrchestrationDraft(doc)
       const selectedStep = findStepBySelection(doc, draft)
       const selectedKey = selectedStepKeyOf(doc.selection)
+      const readOnly =
+        selectedKey !== undefined &&
+        readOnlyStepKeys(buildFlowTree(draft.rawSnapshot, doc.stepIndex)).has(selectedKey)
       const editStep = (updater: (step: OrchestrationStepNode) => OrchestrationStepNode): void => {
-        if (st.doc?.family === 'orchestration' && selectedKey !== undefined) {
+        if (!readOnly && st.doc?.family === 'orchestration' && selectedKey !== undefined) {
           const result = commitTicketedStepInspectorEdit(
             st.doc,
             captureDocumentTicket(st),
@@ -3500,7 +3503,7 @@ function renderInspectorAside(
         componentId: doc.family,
         selection: doc.selection,
         step: selectedStep,
-        readOnly: false,
+        readOnly,
         security: st.security,
         monitorUrl: st.monitorUrl,
         activeTab: st.inspectorTab,
