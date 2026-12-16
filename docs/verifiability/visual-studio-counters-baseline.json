@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "description": "Committed probe work ceiling per drag start for Stacks VisualStudio (canvas-identical DOM probe, one reused probe, each candidate at most once). Counters come from the optional work observer on the DOM sampler.",
+  "probeOpensPerDragStart": 1,
+  "probeRendersPerDragStart": {
+    "card": 2,
+    "block": 2,
+    "field": 2,
+    "column": 2
+  }
+}

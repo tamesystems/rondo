@@ -848,6 +848,9 @@ function wrapFieldInEditor(options: {
     onDragPointerDown: editor.onDragPointerDown
       ? (event, el) => editor.onDragPointerDown?.(fieldTarget, event, el)
       : undefined,
+    microActions: editor.onOpenMoveMenu
+      ? { onMoveTo: (anchor) => editor.onOpenMoveMenu?.(fieldTarget, anchor) }
+      : undefined,
     children: control,
   })
   return isFullSpan ? (

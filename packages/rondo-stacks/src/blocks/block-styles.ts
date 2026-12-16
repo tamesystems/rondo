@@ -92,6 +92,23 @@ export const microToolBtn = css({
 export const microToolDanger = css({
   '&:hover': { background: color.dangerTint, color: color.dangerText },
 })
+export const microToolMoveBtn = css({
+  appearance: 'none',
+  margin: 0,
+  height: '22px',
+  padding: '0 7px',
+  borderRadius: '4px',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  fontFamily: font.family,
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  '&:hover': { background: color.surfaceSubtle, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
 export const selectableSelected = css({
   outline: `2px solid ${color.brand}`,
   outlineOffset: '4px',

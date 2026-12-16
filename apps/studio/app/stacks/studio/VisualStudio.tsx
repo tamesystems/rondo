@@ -32,8 +32,6 @@ import {
   createStudioJdeMetadataFacade,
   createUniqueId,
   detectReplyShape,
-  dragTargetKey,
-  enumerateDragCandidates,
   findBlockInTree,
   generateCardFromOrchestration,
   lintStackScripts,
@@ -45,6 +43,7 @@ import {
   type CanvasInlineRenameTarget,
   type LintFinding,
   type StackBlock,
+  type StackCanvasEditor,
   type StackCard,
   type StackDragTarget,
   type StackPatch,
@@ -66,6 +65,7 @@ import {
   Select,
   TextInput,
   tokens,
+  visuallyHidden,
   type IconName,
   zIndex,
   typeScale,
@@ -138,6 +138,21 @@ import { StudioOutlineRail } from './StudioOutlineRail.tsx'
 import { renderCardPills, StudioTopBar } from './StudioTopBar.tsx'
 import type { SimulatorCallTrace } from '../RunSimulatorBar.tsx'
 import { PublishPlayerModal } from '../PublishPlayerModal.tsx'
+import {
+  renderVisualStudioMoveMenu,
+  type VisualStudioMoveMenuAnchor,
+} from './visual-studio-move-menu.tsx'
+import {
+  buildVisualStudioMovePlan,
+  chooseNeighbourCandidate,
+  commitVisualStudioMove,
+  dragTargetFromKey,
+  dragTargetFromSelection,
+  type VisualStudioMoveCandidate,
+  type VisualStudioMoveCommand,
+  type VisualStudioMovePlan,
+} from './visual-studio-moves.ts'
+import { renderVisualStudioCanvasSurface } from './visual-studio-surface.tsx'
 
 export type { StudioInitialPanel } from './studio-overlay.ts'
 
@@ -339,6 +354,10 @@ interface CanvasStageOptions {
     event: PointerEvent,
     sourceEl: HTMLElement,
   ) => void
+  readonly onOpenMoveMenu?: ((target: StackDragTarget, anchor: HTMLElement) => void) | undefined
+  readonly onCanvasProbeRenderReady?:
+    | ((render: ((candidateSpec: StackSpec) => RemixNode) | undefined) => void)
+    | undefined
   readonly onQuickAddField: (card: StackCard, formId: string) => void
   readonly onQuickAddButton: (card: StackCard, blockId: string) => void
   readonly onQuickAddColumn: (card: StackCard, tableId: string) => void
@@ -883,9 +902,12 @@ function renderCanvasControlStrip(options: {
   readonly onChangeScenario?: ((next: CanvasDataScenario) => void) | undefined
   readonly onToggleDockedPreview?: (() => void) | undefined
   readonly onToggleDrawerContext?: (() => void) | undefined
+  readonly onMoveSelected?: ((anchor: HTMLElement) => void) | undefined
+  readonly moveSelectedDisabled?: boolean | undefined
 }): RemixNode {
   const { viewport, scenario } = options
   const frameReadout = formatFrameReadout(viewport, options.measuredFrameWidth)
+  let moveAnchorEl: HTMLButtonElement | undefined
   return (
     <div mix={canvasControlStrip} data-studio-scenario-bar="true">
       <div mix={viewportControls}>
@@ -902,6 +924,24 @@ function renderCanvasControlStrip(options: {
         {renderFocusTogglePill(options.focusMode, options.onToggleFocusMode)}
       </div>
       <div mix={viewportControls}>
+        {options.onMoveSelected ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={options.moveSelectedDisabled === true}
+            ariaLabel="Move selected item to…"
+            buttonRef={(el) => {
+              moveAnchorEl = el
+            }}
+            onPress={() => {
+              if (moveAnchorEl !== undefined) {
+                options.onMoveSelected?.(moveAnchorEl)
+              }
+            }}
+          >
+            Move to…
+          </Button>
+        ) : null}
         <span mix={scenarioLabel}>{options.busy ? 'Loading…' : 'Data'}</span>
         {options.onChangeScenario ? (
           <SegmentedControl<CanvasDataScenario>
@@ -1064,12 +1104,85 @@ function resolveCanvasFrameMix(
   ]
 }
 
+function createCanvasEditorProps(
+  opts: CanvasStageOptions,
+  activeCard: StackCard,
+): StackCanvasEditor {
+  const scenario = opts.previewScenario ?? 'sample'
+  return {
+    activeCardId: activeCard.id,
+    activeDragId: opts.activeDragId,
+    previewState: opts.previewState,
+    previewScenario: scenario,
+    ghostDiff: opts.ghostDiff,
+    selection: opts.selection,
+    inlineRenameKey: opts.canvasInlineRenameKey,
+    onSelectCard: (cardId) => opts.onSelect({ kind: 'card', cardId }),
+    onSelectBlock: (cardId, blockId) => opts.onSelect({ kind: 'block', cardId, blockId }),
+    onSelectField: (cardId, formId, fieldId) =>
+      opts.onSelect({ kind: 'field', cardId, formId, fieldId }),
+    onSelectColumn: (cardId, tableId, columnKey) =>
+      opts.onSelect({ kind: 'column', cardId, tableId, columnKey }),
+    onSelectAction: (cardId, blockId, buttonId) =>
+      opts.onSelect({ kind: 'action', cardId, blockId, buttonId }),
+    onStartInlineRename: opts.onStartCanvasRename,
+    onCommitInlineRename: opts.onCommitCanvasRename,
+    onCancelInlineRename: opts.onCancelCanvasRename,
+    onQuickAddField: (_cardId, formId) => opts.onQuickAddField(activeCard, formId),
+    onQuickAddButton: (_cardId, blockId) => opts.onQuickAddButton(activeCard, blockId),
+    onQuickAddColumn: (_cardId, tableId) => opts.onQuickAddColumn(activeCard, tableId),
+    onQuickAddBlock: (cardId, parentBlockId, pane, label) =>
+      opts.onOpenAddBlock({ cardId, parentBlockId, pane, label }),
+    onInsertBlockAt: (cardId, index) =>
+      opts.onOpenAddBlock({
+        cardId,
+        index,
+        label: `Insert at position ${index + 1}`,
+      }),
+    onMoveBlock: opts.onMoveBlock,
+    onDuplicateBlock: opts.onDuplicateBlock,
+    onDeleteBlock: opts.onDeleteBlock,
+    onDragPointerDown: opts.onDragPointerDown,
+    onOpenMoveMenu: opts.onOpenMoveMenu,
+  }
+}
+
+function resolveCanvasMoveSelected(
+  opts: CanvasStageOptions,
+  selection: StackSelection,
+): {
+  readonly onMoveSelected: ((anchor: HTMLElement) => void) | undefined
+  readonly disabled: boolean
+} {
+  const target = dragTargetFromSelection(selection)
+  if (target === undefined || opts.onOpenMoveMenu === undefined) {
+    return { onMoveSelected: undefined, disabled: true }
+  }
+  return {
+    onMoveSelected: (anchor) => opts.onOpenMoveMenu?.(target, anchor),
+    disabled: false,
+  }
+}
+
 function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
   const { spec, activeCard, selection } = opts
   const viewport = opts.canvasViewport ?? 'full'
   const scenario = opts.previewScenario ?? 'sample'
+  const effectMode = resolveStudioScenarioEffectMode(scenario)
+  const rendererViewport = resolveDesignRendererViewport(viewport)
+  const editor = createCanvasEditorProps(opts, activeCard)
+  const renderSurface = (candidateSpec: StackSpec) =>
+    renderVisualStudioCanvasSurface({
+      spec: candidateSpec,
+      enterpriseOne: opts.enterpriseOne,
+      effectMode,
+      viewport: rendererViewport,
+      editor,
+    })
+  opts.onCanvasProbeRenderReady?.(renderSurface)
   const inDrawerCtx = opts.drawerContextOpen === true && opts.parentCardForDrawer !== undefined
   const isSplitPreview = opts.dockedPreviewOpen === true
+  const moveSelected = resolveCanvasMoveSelected(opts, selection)
   return (
     <div mix={canvasStage} data-studio-focus-mode={opts.focusMode ? 'true' : undefined}>
       {renderCanvasControlStrip({
@@ -1086,6 +1199,8 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
         onChangeScenario: opts.onChangeScenario,
         onToggleDockedPreview: opts.onToggleDockedPreview,
         onToggleDrawerContext: opts.onToggleDrawerContext,
+        onMoveSelected: moveSelected.onMoveSelected,
+        moveSelectedDisabled: moveSelected.disabled,
       })}
       <div mix={[canvasWorkSplit, isSplitPreview ? canvasWorkSplitOpen : undefined]}>
         <div
@@ -1112,48 +1227,7 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
           )}
 
           <div mix={ref((node: HTMLDivElement) => opts.onCanvasHostRef(node))}>
-            <StackRenderer
-              spec={spec}
-              enterpriseOne={opts.enterpriseOne}
-              effectMode={resolveStudioScenarioEffectMode(scenario)}
-              viewport={resolveDesignRendererViewport(viewport)}
-              editor={{
-                activeCardId: activeCard.id,
-                activeDragId: opts.activeDragId,
-                previewState: opts.previewState,
-                previewScenario: scenario,
-                ghostDiff: opts.ghostDiff,
-                selection,
-                inlineRenameKey: opts.canvasInlineRenameKey,
-                onSelectCard: (cardId) => opts.onSelect({ kind: 'card', cardId }),
-                onSelectBlock: (cardId, blockId) =>
-                  opts.onSelect({ kind: 'block', cardId, blockId }),
-                onSelectField: (cardId, formId, fieldId) =>
-                  opts.onSelect({ kind: 'field', cardId, formId, fieldId }),
-                onSelectColumn: (cardId, tableId, columnKey) =>
-                  opts.onSelect({ kind: 'column', cardId, tableId, columnKey }),
-                onSelectAction: (cardId, blockId, buttonId) =>
-                  opts.onSelect({ kind: 'action', cardId, blockId, buttonId }),
-                onStartInlineRename: opts.onStartCanvasRename,
-                onCommitInlineRename: opts.onCommitCanvasRename,
-                onCancelInlineRename: opts.onCancelCanvasRename,
-                onQuickAddField: (_cardId, formId) => opts.onQuickAddField(activeCard, formId),
-                onQuickAddButton: (_cardId, blockId) => opts.onQuickAddButton(activeCard, blockId),
-                onQuickAddColumn: (_cardId, tableId) => opts.onQuickAddColumn(activeCard, tableId),
-                onQuickAddBlock: (cardId, parentBlockId, pane, label) =>
-                  opts.onOpenAddBlock({ cardId, parentBlockId, pane, label }),
-                onInsertBlockAt: (cardId, index) =>
-                  opts.onOpenAddBlock({
-                    cardId,
-                    index,
-                    label: `Insert at position ${index + 1}`,
-                  }),
-                onMoveBlock: opts.onMoveBlock,
-                onDuplicateBlock: opts.onDuplicateBlock,
-                onDeleteBlock: opts.onDeleteBlock,
-                onDragPointerDown: opts.onDragPointerDown,
-              }}
-            />
+            {renderSurface(spec)}
           </div>
 
           <div mix={addBlockBar}>
@@ -1179,7 +1253,7 @@ interface ShortcutHandlers {
   readonly onOpenCopilot: () => void
   readonly onCopyBlock: () => void
   readonly onPasteBlock: () => void
-  readonly onMoveBlock: (direction: -1 | 1) => void
+  readonly onMoveKeyDown?: ((event: KeyboardEvent) => boolean) | undefined
   readonly onUndo: () => void
   readonly onRedo: () => void
   readonly onDuplicate: () => void
@@ -1206,11 +1280,6 @@ function dispatchModShortcut(event: KeyboardEvent, handlers: ShortcutHandlers): 
 }
 
 function handleCanvasKeyShortcut(event: KeyboardEvent, handlers: ShortcutHandlers): void {
-  if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-    event.preventDefault()
-    handlers.onMoveBlock(event.key === 'ArrowUp' ? -1 : 1)
-    return
-  }
   if (event.metaKey || event.ctrlKey) {
     dispatchModShortcut(event, handlers)
     return
@@ -1223,6 +1292,9 @@ function handleCanvasKeyShortcut(event: KeyboardEvent, handlers: ShortcutHandler
 
 function attachShortcuts(signal: AbortSignal, handlers: ShortcutHandlers): void {
   const onKeyDown = (event: KeyboardEvent) => {
+    if (!isEditableTarget(event.target) && handlers.onMoveKeyDown?.(event) === true) {
+      return
+    }
     if (event.key === 'Escape') {
       handlers.onEscape()
       return
@@ -1389,6 +1461,10 @@ interface StudioWorkspaceProps {
     event: PointerEvent,
     sourceEl: HTMLElement,
   ) => void
+  readonly onOpenMoveMenu?: ((target: StackDragTarget, anchor: HTMLElement) => void) | undefined
+  readonly onCanvasProbeRenderReady?:
+    | ((render: ((candidateSpec: StackSpec) => RemixNode) | undefined) => void)
+    | undefined
   readonly onCloseOutline: () => void
   readonly onPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
   readonly onDeleteBlockWithToast?: ((cardId: string, blockId: string) => void) | undefined
@@ -1461,6 +1537,8 @@ function renderWorkspaceCenter(opts: StudioWorkspaceProps): RemixNode {
     onCanvasHostRef: opts.onCanvasHostRef,
     onSelect: opts.onSelect,
     onDragPointerDown: opts.onDragPointerDown,
+    onOpenMoveMenu: opts.onOpenMoveMenu,
+    onCanvasProbeRenderReady: opts.onCanvasProbeRenderReady,
     onQuickAddField: (card, formId) => {
       const { patch, next } = buildQuickFieldPatch(card, formId)
       opts.onPatch(patch, next)
@@ -1588,6 +1666,15 @@ function renderStudioWorkspace(opts: StudioWorkspaceProps): RemixNode {
   )
 }
 
+interface StudioMoveMenuState {
+  readonly ticket: DocumentRevisionToken
+  readonly plan: VisualStudioMovePlan
+  readonly anchor: VisualStudioMoveMenuAnchor
+  readonly label: string
+  focusedCandidateId: string | undefined
+  focusPending: boolean
+}
+
 interface StudioState {
   history: ReturnType<typeof createHistory<StackSpec | undefined>>
   trackedSpecId: string
@@ -1611,6 +1698,9 @@ interface StudioState {
     | undefined
   activeDragId: string | undefined
   canvasHostEl: HTMLElement | undefined
+  canvasProbeRender: ((candidateSpec: StackSpec) => RemixNode) | undefined
+  moveMenu: StudioMoveMenuState | undefined
+  moveAnnouncement: string | undefined
   ownerSignal?: AbortSignal | undefined
   outlineOpen: boolean
   inspectorOpen: boolean
@@ -1640,6 +1730,8 @@ function resetStudioOverlays(st: StudioState): void {
   st.dockedPreviewOpen = false
   st.drawerContextOpen = false
   st.previewRowIndex = 0
+  st.moveMenu = undefined
+  st.moveAnnouncement = undefined
 }
 
 function selectInitialStudioCard(st: StudioState, spec: StackSpec): void {
@@ -1693,6 +1785,9 @@ function createInitialStudioState(props?: Partial<VisualStudioProps>): StudioSta
     copilotGhostPreview: undefined,
     activeDragId: undefined,
     canvasHostEl: undefined,
+    canvasProbeRender: undefined,
+    moveMenu: undefined,
+    moveAnnouncement: undefined,
     outlineOpen: defaultOutline,
     inspectorOpen: !focusMode,
     focusMode,
@@ -1721,30 +1816,29 @@ function launchD2Drag(options: {
   readonly onCommit: (next: StackSpec) => void
   readonly onRender: () => void
 }): void {
-  const builtCandidates = enumerateDragCandidates(options.spec, options.target)
-  if (builtCandidates.length <= 1) {
+  const plan = buildVisualStudioMovePlan(options.spec, options.target)
+  if (plan.candidates.length <= 1) {
     return
   }
-  const candidates: readonly Candidate<{ readonly id: string }, StackSpec>[] = builtCandidates.map(
+  const candidates: readonly Candidate<VisualStudioMoveCommand, StackSpec>[] = plan.candidates.map(
     (candidate) => ({
       id: candidate.id,
-      label: candidate.id,
-      move: candidate.state === options.spec ? null : { id: candidate.id },
+      label: candidate.label,
+      move: candidate.command,
       state: () => candidate.state,
     }),
   )
-  const dragKey = dragTargetKey(options.target)
   const dragToken = captureDocumentRevision(options.st.trackedSpecId, options.st.documentRevision)
   const dragSpec = d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin')
   startDeclarativeDrag({
     event: options.event,
     sourceEl: options.sourceEl,
     hostEl: options.hostEl,
-    dragKey,
+    dragKey: plan.dragKey,
     signal: options.st.ownerSignal,
     sampler: createDomSampler({
       hostEl: options.hostEl,
-      dragKey,
+      dragKey: plan.dragKey,
       renderCandidate: options.renderCandidate,
     }),
     dragSpec,
@@ -1758,7 +1852,10 @@ function launchD2Drag(options: {
     onCommit: (finalSpec) => {
       options.st.dragPreviewSpec = undefined
       options.st.activeDragId = undefined
-      if (finalSpec !== options.spec) {
+      if (
+        finalSpec !== options.spec &&
+        isSameDocumentRevision(dragToken, options.st.trackedSpecId, options.st.documentRevision)
+      ) {
         options.onCommit(finalSpec)
       } else {
         options.onRender()
@@ -1782,9 +1879,10 @@ function startCanvasDragSession(options: {
   readonly onCommit: (next: StackSpec) => void
   readonly onRender: () => void
 }): void {
-  if (!options.st.canvasHostEl) {
+  if (!options.st.canvasHostEl || !options.st.canvasProbeRender) {
     return
   }
+  const renderCandidate = options.st.canvasProbeRender
   launchD2Drag({
     st: options.st,
     spec: options.baseSpec,
@@ -1792,14 +1890,7 @@ function startCanvasDragSession(options: {
     event: options.event,
     sourceEl: options.sourceEl,
     hostEl: options.st.canvasHostEl,
-    renderCandidate: (candidate) => (
-      <StackRenderer
-        spec={candidate}
-        enterpriseOne={options.enterpriseOne}
-        effectMode="design"
-        editor={{ activeCardId: options.st.activeCardId, selection: options.st.selection }}
-      />
-    ),
+    renderCandidate,
     onCommit: options.onCommit,
     onRender: options.onRender,
   })
@@ -1822,9 +1913,386 @@ function startCardDragSession(options: {
     event: options.event,
     sourceEl: options.sourceEl,
     hostEl: options.hostEl,
-    renderCandidate: (candidate) => renderCardPills(candidate.cards, options.cardId, () => {}),
+    renderCandidate: (candidate) =>
+      renderCardPills(candidate.cards, options.st.activeCardId || options.cardId, () => {}, {
+        activeDragId: options.st.activeDragId,
+        onDragCardPointerDown: candidate.cards.length > 1 ? () => undefined : undefined,
+      }),
     onCommit: options.onCommit,
     onRender: options.onRender,
+  })
+}
+
+function anchorRectOf(element: HTMLElement | undefined): VisualStudioMoveMenuAnchor {
+  if (element === undefined) {
+    return { left: 16, top: 56, width: 0, height: 0 }
+  }
+  const rect = element.getBoundingClientRect()
+  return { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+}
+
+function moveMenuLabel(target: StackDragTarget): string {
+  switch (target.kind) {
+    case 'card':
+      return 'Move card to…'
+    case 'block':
+      return 'Move block to…'
+    case 'field':
+      return 'Move field to…'
+    case 'column':
+      return 'Move column to…'
+  }
+}
+
+function openStudioMoveMenu(options: {
+  readonly st: StudioState
+  readonly spec: StackSpec
+  readonly target: StackDragTarget
+  readonly anchor: VisualStudioMoveMenuAnchor
+  readonly onRender: () => void
+}): void {
+  const plan = buildVisualStudioMovePlan(options.spec, options.target)
+  if (plan.draggable.length === 0) {
+    return
+  }
+  options.st.moveMenu = {
+    ticket: captureDocumentRevision(options.st.trackedSpecId, options.st.documentRevision),
+    plan,
+    anchor: options.anchor,
+    label: moveMenuLabel(options.target),
+    focusedCandidateId: plan.draggable[0]?.id,
+    focusPending: true,
+  }
+  options.onRender()
+}
+
+function closeStudioMoveMenu(st: StudioState, onRender: () => void): void {
+  if (st.moveMenu === undefined) {
+    return
+  }
+  st.moveMenu = undefined
+  onRender()
+}
+
+function commitMoveCandidate(options: {
+  readonly st: StudioState
+  readonly currentSpec: StackSpec
+  readonly ticket: DocumentRevisionToken
+  readonly candidate: VisualStudioMoveCandidate
+  readonly onChange: (next: StackSpec) => void
+  readonly onRender: () => void
+}): void {
+  const result = commitVisualStudioMove({
+    ticket: options.ticket,
+    currentDocumentId: options.st.trackedSpecId,
+    currentRevision: options.st.documentRevision,
+    currentSpec: options.currentSpec,
+    candidate: options.candidate,
+    commit: (next, command) => {
+      options.st.moveMenu = undefined
+      options.st.moveAnnouncement = `Moved to ${options.candidate.label}`
+      commitStudioSpec(
+        options.st,
+        next,
+        options.onChange,
+        options.onRender,
+        undefined,
+        describePatchLabel(command, options.currentSpec),
+      )
+    },
+  })
+  if (result !== 'applied') {
+    options.st.moveMenu = undefined
+    options.st.moveAnnouncement =
+      result === 'rejected'
+        ? 'This stack changed before the move. Choose the move again.'
+        : 'That move would not change the stack.'
+    options.onRender()
+  }
+}
+
+function resolveMoveTargetForEvent(options: {
+  readonly event: KeyboardEvent
+  readonly spec: StackSpec
+  readonly st: StudioState
+}): { readonly target: StackDragTarget; readonly element: HTMLElement | undefined } | undefined {
+  const eventTarget =
+    options.event.target instanceof HTMLElement
+      ? options.event.target.closest<HTMLElement>('[data-drag-id]')
+      : null
+  const activeTarget =
+    typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+      ? document.activeElement.closest<HTMLElement>('[data-drag-id]')
+      : null
+  const itemElement = eventTarget ?? activeTarget
+  if (itemElement !== null) {
+    const dragKey = itemElement.dataset['dragId']
+    if (dragKey !== undefined) {
+      const target = dragTargetFromKey(options.spec, dragKey)
+      if (target !== undefined) {
+        return { target, element: itemElement }
+      }
+    }
+  }
+  const selectionTarget = dragTargetFromSelection(options.st.selection)
+  if (selectionTarget === undefined) {
+    return undefined
+  }
+  const dragKey = buildVisualStudioMovePlan(options.spec, selectionTarget).dragKey
+  const element = document.querySelector<HTMLElement>(`[data-drag-id="${dragKey}"]`) ?? undefined
+  return { target: selectionTarget, element }
+}
+
+interface MoveKeyOptions {
+  readonly event: KeyboardEvent
+  readonly st: StudioState
+  readonly spec: StackSpec
+  readonly onChange: (next: StackSpec) => void
+  readonly onRender: () => void
+}
+
+function handleMoveMenuShortcut(options: MoveKeyOptions): boolean {
+  const { event, st, spec, onRender } = options
+  if (st.moveMenu !== undefined) {
+    return false
+  }
+  const { target, element } = resolveMoveTargetForEvent(options) ?? {
+    target: undefined,
+    element: undefined,
+  }
+  if (target === undefined) {
+    return false
+  }
+  event.preventDefault()
+  openStudioMoveMenu({
+    st,
+    spec,
+    target,
+    anchor: anchorRectOf(element),
+    onRender,
+  })
+  return true
+}
+
+function handleNeighbourMoveKey(options: MoveKeyOptions): boolean {
+  const { event, st, spec, onChange, onRender } = options
+  if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) {
+    return false
+  }
+  const resolved = resolveMoveTargetForEvent(options)
+  if (resolved === undefined) {
+    return false
+  }
+  event.preventDefault()
+  const plan = buildVisualStudioMovePlan(spec, resolved.target)
+  const direction = event.key === 'ArrowUp' ? -1 : 1
+  const choice = chooseNeighbourCandidate(plan, plan.origin?.id, direction)
+  if (choice.candidate === undefined) {
+    st.moveAnnouncement =
+      choice.edge === 'top'
+        ? 'Already at the start (top edge) of this lane.'
+        : 'Already at the end (bottom edge) of this lane.'
+    onRender()
+    return true
+  }
+  commitMoveCandidate({
+    st,
+    currentSpec: spec,
+    ticket: captureDocumentRevision(st.trackedSpecId, st.documentRevision),
+    candidate: choice.candidate,
+    onChange,
+    onRender,
+  })
+  return true
+}
+
+function handleStudioMoveKeyDown(options: MoveKeyOptions): boolean {
+  if (options.st.moveMenu !== undefined) {
+    return handleOpenMoveMenuKeyDown(options)
+  }
+  const isMoveMenuKey =
+    (options.event.key === 'F10' && options.event.shiftKey) || options.event.key === 'ContextMenu'
+  return isMoveMenuKey ? handleMoveMenuShortcut(options) : handleNeighbourMoveKey(options)
+}
+
+function moveMenuNextIndex(key: string, currentIndex: number, length: number): number | undefined {
+  if (length === 0) {
+    return undefined
+  }
+  if (key === 'Home') {
+    return 0
+  }
+  if (key === 'End') {
+    return length - 1
+  }
+  const base = currentIndex < 0 ? 0 : currentIndex
+  if (key === 'ArrowDown') {
+    return (base + 1) % length
+  }
+  return (base - 1 + length) % length
+}
+
+function focusMoveMenuItem(id: string): void {
+  const items = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[data-visual-studio-move-menu="true"] [role="menuitem"]',
+    ),
+  )
+  items.find((item) => item.dataset['moveCandidate'] === id)?.focus()
+}
+
+function chooseMoveMenuKeyCandidate(options: MoveKeyOptions, menu: StudioMoveMenuState): void {
+  const targetItem =
+    options.event.target instanceof HTMLElement
+      ? options.event.target.closest<HTMLElement>('[role="menuitem"]')
+      : null
+  const targetCandidateId = targetItem?.dataset['moveCandidate'] ?? menu.focusedCandidateId
+  const candidate =
+    menu.plan.draggable.find((item) => item.id === targetCandidateId) ?? menu.plan.draggable[0]
+  if (candidate === undefined) {
+    return
+  }
+  commitMoveCandidate({
+    st: options.st,
+    currentSpec: options.spec,
+    ticket: menu.ticket,
+    candidate,
+    onChange: options.onChange,
+    onRender: options.onRender,
+  })
+}
+
+function handleOpenMoveMenuKeyDown(options: MoveKeyOptions): boolean {
+  const { event, st, onRender } = options
+  const menu = st.moveMenu
+  if (menu === undefined) {
+    return false
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeStudioMoveMenu(st, onRender)
+    return true
+  }
+  const navigationKeys = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End'])
+  if (navigationKeys.has(event.key)) {
+    event.preventDefault()
+    const nextIndex = moveMenuNextIndex(
+      event.key,
+      menu.plan.draggable.findIndex((item) => item.id === menu.focusedCandidateId),
+      menu.plan.draggable.length,
+    )
+    const next = nextIndex === undefined ? undefined : menu.plan.draggable[nextIndex]
+    if (next !== undefined) {
+      menu.focusedCandidateId = next.id
+      menu.focusPending = false
+      focusMoveMenuItem(next.id)
+    }
+    return true
+  }
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    chooseMoveMenuKeyCandidate(options, menu)
+    return true
+  }
+  return false
+}
+
+function renderStudioMoveOverlay(options: {
+  readonly st: StudioState
+  readonly spec: StackSpec
+  readonly onChange: (next: StackSpec) => void
+  readonly onRender: () => void
+}): RemixNode {
+  const menu = options.st.moveMenu
+  return (
+    <>
+      {menu !== undefined
+        ? renderVisualStudioMoveMenu({
+            label: menu.label,
+            candidates: menu.plan.draggable,
+            anchor: menu.anchor,
+            focusedCandidateId: menu.focusedCandidateId,
+            focusPending: menu.focusPending,
+            onFocused: () => {
+              if (options.st.moveMenu !== undefined) {
+                options.st.moveMenu.focusPending = false
+              }
+            },
+            onChoose: (candidate) =>
+              commitMoveCandidate({
+                st: options.st,
+                currentSpec: options.st.history.present ?? options.spec,
+                ticket: menu.ticket,
+                candidate,
+                onChange: options.onChange,
+                onRender: options.onRender,
+              }),
+          })
+        : null}
+      <div role="status" aria-live="polite" mix={visuallyHidden}>
+        {options.st.moveAnnouncement ?? ''}
+      </div>
+    </>
+  )
+}
+
+function createStudioMoveKeyHandler(options: {
+  readonly st: StudioState
+  readonly getSpec: () => StackSpec
+  readonly onChange: (next: StackSpec) => void
+  readonly onRender: () => void
+}): (event: KeyboardEvent) => boolean {
+  return (event) => {
+    if (hasOpenStudioOverlay(options.st) || options.st.flowMapOpen) {
+      return false
+    }
+    return handleStudioMoveKeyDown({
+      event,
+      st: options.st,
+      spec: options.getSpec(),
+      onChange: options.onChange,
+      onRender: options.onRender,
+    })
+  }
+}
+
+function openStudioMoveMenuAtAnchor(
+  st: StudioState,
+  spec: StackSpec,
+  target: StackDragTarget,
+  anchor: HTMLElement,
+  onRender: () => void,
+): void {
+  openStudioMoveMenu({ st, spec, target, anchor: anchorRectOf(anchor), onRender })
+}
+
+function handleStudioContextMenu(options: {
+  readonly event: MouseEvent
+  readonly st: StudioState
+  readonly spec: StackSpec
+  readonly onRender: () => void
+}): void {
+  const { event, st, spec, onRender } = options
+  if (hasOpenStudioOverlay(st) || st.flowMapOpen) {
+    return
+  }
+  const el =
+    event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-drag-id]') : null
+  const dragKey = el?.dataset['dragId']
+  if (el === null || dragKey === undefined) {
+    return
+  }
+  const target = dragTargetFromKey(st.history.present ?? spec, dragKey)
+  if (target === undefined) {
+    return
+  }
+  event.preventDefault()
+  openStudioMoveMenu({
+    st,
+    spec: st.history.present ?? spec,
+    target,
+    anchor: anchorRectOf(el),
+    onRender,
   })
 }
 
@@ -1838,6 +2306,10 @@ function closeStudioOverlay(st: StudioState): void {
 }
 
 function handleStudioEscape(st: StudioState): void {
+  if (st.moveMenu !== undefined) {
+    st.moveMenu = undefined
+    return
+  }
   if (st.inlineEditTarget !== undefined || st.canvasInlineRenameKey !== undefined) {
     st.inlineEditTarget = undefined
     st.canvasInlineRenameKey = undefined
@@ -2653,10 +3125,12 @@ function bindStudioShortcuts(options: {
   readonly stepHistory: (dir: 'undo' | 'redo') => void
   readonly duplicateSelection: (target: StackSelection) => void
   readonly applyPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
+  readonly onMoveKeyDown: (event: KeyboardEvent) => boolean
   readonly onRender: () => void
 }): void {
   const { signal, st, getSpec, stepHistory, duplicateSelection, applyPatch, onRender } = options
   attachShortcuts(signal, {
+    onMoveKeyDown: options.onMoveKeyDown,
     onEscape: () => {
       handleStudioEscape(st)
       onRender()
@@ -2708,16 +3182,6 @@ function bindStudioShortcuts(options: {
         { kind: 'block', cardId: card.id, blockId: nextId },
       )
     },
-    onMoveBlock: (direction) => {
-      if (st.selection.kind === 'block' && !hasOpenStudioOverlay(st)) {
-        applyPatch({
-          op: 'moveBlock',
-          cardId: st.selection.cardId,
-          blockId: st.selection.blockId,
-          direction,
-        })
-      }
-    },
     onUndo: () => stepHistory('undo'),
     onRedo: () => stepHistory('redo'),
     onDuplicate: () => {
@@ -2748,6 +3212,7 @@ interface StudioWorkspaceBuilderArgs {
   readonly applyPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
   readonly duplicateSelection: (target: StackSelection) => void
   readonly openOverlay: (overlay: StudioActiveOverlay) => void
+  readonly onOpenMoveMenu: (target: StackDragTarget, anchor: HTMLElement) => void
   readonly onRender: () => void
 }
 
@@ -3027,6 +3492,10 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
         onCommit: (next) => commitSpec(next),
         onRender,
       }),
+    onOpenMoveMenu: args.onOpenMoveMenu,
+    onCanvasProbeRenderReady: (render) => {
+      st.canvasProbeRender = render ?? undefined
+    },
     onCloseOutline: () => {
       st.outlineOpen = false
       onRender()
@@ -3211,6 +3680,12 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
       stepHistory,
       duplicateSelection,
       applyPatch,
+      onMoveKeyDown: createStudioMoveKeyHandler({
+        st,
+        getSpec: () => st.history.present ?? handle.props.spec,
+        onChange,
+        onRender,
+      }),
       onRender,
     })
     bindResponsiveOutline(handle.signal, st, onRender)
@@ -3268,6 +3743,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
               onRender()
             }
           }),
+          on('contextmenu', (event) => handleStudioContextMenu({ event, st, spec, onRender })),
         ]}
       >
         {renderStudioTopBar({
@@ -3310,8 +3786,11 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           applyPatch,
           duplicateSelection,
           openOverlay,
+          onOpenMoveMenu: (target, anchor) =>
+            openStudioMoveMenuAtAnchor(st, st.history.present ?? spec, target, anchor, onRender),
           onRender,
         })}
+        {renderStudioMoveOverlay({ st, spec, onChange, onRender })}
         {renderUndoToast(st, stepHistory, onRender)}
       </section>
     )

@@ -30,6 +30,7 @@ import {
   microToolbar,
   microToolBtn,
   microToolDanger,
+  microToolMoveBtn,
   selectableBox,
   selectableSelected,
   selectionPill,
@@ -168,6 +169,7 @@ function renderSelectableBadge(
 }
 
 export interface BlockMicroToolbarActions {
+  readonly onMoveTo?: ((anchor: HTMLElement) => void) | undefined
   readonly onMoveUp?: (() => void) | undefined
   readonly onMoveDown?: (() => void) | undefined
   readonly onDuplicate?: (() => void) | undefined
@@ -180,7 +182,11 @@ function renderBlockMicroToolbar(
 ): RemixNode {
   if (
     actions === undefined ||
-    (!actions.onMoveUp && !actions.onMoveDown && !actions.onDuplicate && !actions.onDelete)
+    (!actions.onMoveTo &&
+      !actions.onMoveUp &&
+      !actions.onMoveDown &&
+      !actions.onDuplicate &&
+      !actions.onDelete)
   ) {
     return null
   }
@@ -194,6 +200,24 @@ function renderBlockMicroToolbar(
       ]}
       data-canvas-microbar="true"
     >
+      {actions.onMoveTo ? (
+        <button
+          type="button"
+          aria-label={`Move ${kindLabel} to…`}
+          aria-haspopup="menu"
+          title="Move to…"
+          mix={[
+            microToolMoveBtn,
+            on('click', (event) => {
+              event.stopPropagation()
+              event.preventDefault()
+              actions.onMoveTo?.(event.currentTarget)
+            }),
+          ]}
+        >
+          Move to…
+        </button>
+      ) : null}
       {actions.onMoveUp ? (
         <button
           type="button"
@@ -573,10 +597,18 @@ function buildBlockMicroActions(
   cardId: string,
   blockId: string,
 ): BlockMicroToolbarActions | undefined {
-  if (!editor.onMoveBlock && !editor.onDuplicateBlock && !editor.onDeleteBlock) {
+  if (
+    !editor.onOpenMoveMenu &&
+    !editor.onMoveBlock &&
+    !editor.onDuplicateBlock &&
+    !editor.onDeleteBlock
+  ) {
     return undefined
   }
   return {
+    onMoveTo: editor.onOpenMoveMenu
+      ? (anchor) => editor.onOpenMoveMenu?.({ kind: 'block', cardId, blockId }, anchor)
+      : undefined,
     onMoveUp: editor.onMoveBlock ? () => editor.onMoveBlock?.(cardId, blockId, -1) : undefined,
     onMoveDown: editor.onMoveBlock ? () => editor.onMoveBlock?.(cardId, blockId, 1) : undefined,
     onDuplicate: editor.onDuplicateBlock

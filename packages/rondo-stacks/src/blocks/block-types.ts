@@ -75,6 +75,7 @@ export interface StackCanvasEditor {
   readonly onDragPointerDown?:
     | ((target: StackDragTarget, event: PointerEvent, sourceEl: HTMLElement) => void)
     | undefined
+  readonly onOpenMoveMenu?: ((target: StackDragTarget, anchor: HTMLElement) => void) | undefined
 }
 
 export interface BlockCallbacks {
