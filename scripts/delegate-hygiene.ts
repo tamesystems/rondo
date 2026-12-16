@@ -198,7 +198,7 @@ const LINE_RULES: readonly LineRule[] = [
   },
   {
     rule: 'lint-suppression',
-    pattern: /(?:eslint|oxlint)-disable|@ts-ignore|@ts-nocheck/,
+    pattern: /(?:eslint|oxlint)-disable|@ts-(?:ignore|nocheck)/,
     applies: anySource,
   },
   {
