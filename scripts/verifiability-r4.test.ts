@@ -21,7 +21,7 @@ import {
   type AstMutantOutcome,
   type KernelRatchetSummary,
 } from './ast-mutate.ts'
-import { resolveChangedBaseRef, verifyCleanBaselineAsync } from './mutation-runner.ts'
+import { resolveChangedBaseRef, verifyCleanBaselineAsync, type Verdict } from './mutation-runner.ts'
 import { formatLiveMutationVerdictSummary } from './th3-qualify.ts'
 import {
   checkKernelSourceAst,
@@ -448,6 +448,50 @@ describe('honest verdict separation and clean-suite preflight', () => {
       by: 'a.test.ts > throws',
       detail: 'TypeError: boom',
     })
+  })
+})
+
+describe('Tier-0 survivor and crash confirmation', () => {
+  it('reruns a survivor once, unbailed, and takes a kill from the rerun', async () => {
+    const calls: [readonly string[], boolean | undefined][] = []
+    const runs: Verdict[] = [
+      { kind: 'survived' },
+      { kind: 'killed', by: 'a.test.ts > uppercases tokens' },
+    ]
+    const verdict = await evaluateKernelTargets(['a.test.ts'], async (targets, thorough) => {
+      calls.push([targets, thorough])
+      return runs.shift() ?? { kind: 'survived' }
+    })
+    expect(verdict).toEqual({ kind: 'killed', by: 'a.test.ts > uppercases tokens' })
+    expect(calls).toEqual([
+      [['a.test.ts'], undefined],
+      [['a.test.ts'], true],
+    ])
+  })
+
+  it('keeps a survivor that survives twice', async () => {
+    expect(await evaluateKernelTargets(['a.test.ts'], async () => ({ kind: 'survived' }))).toEqual({
+      kind: 'survived',
+    })
+  })
+
+  it('reports a survivor that then crashes as inconclusive', async () => {
+    const runs: Verdict[] = [
+      { kind: 'survived' },
+      { kind: 'crashed', by: 'a.test.ts > x', detail: 'TypeError' },
+    ]
+    expect(
+      await evaluateKernelTargets(['a.test.ts'], async () => runs.shift() ?? { kind: 'survived' }),
+    ).toMatchObject({ kind: 'inconclusive' })
+  })
+
+  it('does not rerun a kill', async () => {
+    let calls = 0
+    await evaluateKernelTargets(['a.test.ts'], async () => {
+      calls += 1
+      return { kind: 'killed', by: 'a.test.ts > x' }
+    })
+    expect(calls).toBe(1)
   })
 })
 

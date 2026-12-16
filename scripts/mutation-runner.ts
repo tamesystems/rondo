@@ -258,7 +258,7 @@ export function runVitestTargetsAsync(
 ): Promise<Verdict> {
   const timeoutMs = options.timeoutMs ?? 60_000
   const maxBytes = options.maxOutputBytes ?? 32 * 1024 * 1024
-  const args = buildVitestArgs(copy, targets, options.singleWorker ?? true)
+  const args = buildVitestArgs(copy, targets, options.singleWorker ?? true, options.bail ?? true)
   clearModelFailureStore(copy)
   return new Promise((resolvePromise) => {
     const child = spawn(process.execPath, [...args], {

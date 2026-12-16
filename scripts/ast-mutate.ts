@@ -929,14 +929,16 @@ function makeStaticOutcome(site: AstMutantSite, status: 'compile-error'): AstMut
   }
 }
 
+type RunTargets = (targets: readonly string[], thorough?: boolean) => Promise<Verdict>
+
 /**
- * Evaluates a mutated kernel against its declared per-package `kernelTests` without file-scheduling
- * flakiness: when `--bail 1` stops on a crash in one declared test file, checks remaining declared
- * test files so behavioral assertion kills are order-independent. Never widens test scope.
+ * One pass over the declared per-package `kernelTests` without file-scheduling flakiness: when
+ * `--bail 1` stops on a crash in one declared test file, checks remaining declared test files so
+ * behavioral assertion kills are order-independent. Never widens test scope.
  */
-export async function evaluateKernelTargets(
+async function evaluateKernelTargetsOnce(
   kernelTests: readonly string[],
-  runTargets: (targets: readonly string[]) => Promise<Verdict>,
+  runTargets: RunTargets,
 ): Promise<Verdict> {
   const initial = await runTargets(kernelTests)
   if (initial.kind !== 'crashed' || kernelTests.length <= 1) {
@@ -953,6 +955,32 @@ export async function evaluateKernelTargets(
     }
   }
   return initial
+}
+
+/**
+ * Evaluates a mutated kernel against its declared `kernelTests`. A survivor or crash fails the
+ * ratchet, so it gets one more unbailed run of the same tests before it counts: a kill there wins,
+ * the same kind again confirms the first verdict, and anything else is inconclusive (never cached).
+ */
+export async function evaluateKernelTargets(
+  kernelTests: readonly string[],
+  runTargets: RunTargets,
+): Promise<Verdict> {
+  const first = await evaluateKernelTargetsOnce(kernelTests, runTargets)
+  if (first.kind !== 'survived' && first.kind !== 'crashed') {
+    return first
+  }
+  const second = await runTargets(kernelTests, true)
+  if (second.kind === 'killed') {
+    return second
+  }
+  if (second.kind === first.kind) {
+    return first
+  }
+  return {
+    kind: 'inconclusive',
+    reason: `runs disagree: ${first.kind}, then ${second.kind}`,
+  }
 }
 
 async function evaluateSingleSite(options: {
@@ -980,10 +1008,11 @@ async function evaluateSingleSite(options: {
     return { outcome, fromCache: false }
   }
   writeFileSync(absCopyPath, mutated)
-  const runTargets = (targets: readonly string[]) =>
+  const runTargets = (targets: readonly string[], thorough = false) =>
     runVitestTargetsAsync(copy, targets, {
       timeoutMs: MUTANT_TIMEOUT_MS,
       singleWorker: true,
+      bail: !thorough,
     })
   const verdict = await evaluateKernelTargets(kernelTests, runTargets)
   writeFileSync(absCopyPath, originalSource)
