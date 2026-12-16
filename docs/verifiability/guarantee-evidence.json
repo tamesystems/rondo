@@ -822,6 +822,22 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
             "name": "dispatches exactly one move command for a changed drag"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "layout property: generated trees and canvas fixtures keep cards apart in lanes with landings and invertible transforms"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "landing property: one-pass landings equal full layouts for 2,000 generated drags at 85%, 100% and 115% zoom"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "linear work: steps-200 one-pass landings visit each node a bounded number of times"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "transforms points between world and client coordinates and back at every zoom"
           }
         ],
         "steps": [
@@ -1004,6 +1020,14 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
             "name": "keeps the shown candidate when the release is nearer another candidate within stickiness"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "landing property: one-pass landings equal full layouts for 2,000 generated drags at 85%, 100% and 115% zoom"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "layout property: generated trees and canvas fixtures keep cards apart in lanes with landings and invertible transforms"
           }
         ]
       },
@@ -1665,6 +1689,22 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
             "name": "keeps the shown candidate when the release is nearer another candidate within stickiness"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "landing property: one-pass landings equal full layouts for 2,000 generated drags at 85%, 100% and 115% zoom"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "layout property: generated trees and canvas fixtures keep cards apart in lanes with landings and invertible transforms"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "transforms points between world and client coordinates and back at every zoom"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "linear work: steps-200 one-pass landings visit each node a bounded number of times"
           }
         ],
         "steps": [

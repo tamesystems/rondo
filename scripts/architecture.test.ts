@@ -138,6 +138,7 @@ const PURE_ORCHESTRATOR_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-orchestrator/src/graph-ir.ts',
   'packages/rondo-orchestrator/src/step-index.ts',
   'packages/rondo-orchestrator/src/flow-tree.ts',
+  'packages/rondo-orchestrator/src/flow-layout.ts',
   'packages/rondo-orchestrator/src/canvas-command.ts',
   'packages/rondo-orchestrator/src/stately-graph.ts',
   'packages/rondo-orchestrator/src/impact.ts',

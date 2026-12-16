@@ -698,6 +698,147 @@ const CANVAS_TICKET_SAMPLE_B = {
   baseFingerprint: 'fp-a',
 }
 
+const FLOW_LAYOUT_TREE_A = {
+  rootField: 'steps',
+  rows: [
+    {
+      key: 'k1:a:b:0',
+      name: 'A',
+      isRule: false,
+      trueBranch: { state: 'absent', rows: [] },
+      falseBranch: { state: 'absent', rows: [] },
+    },
+    {
+      key: 'k1:a:b:1',
+      name: 'B',
+      isRule: false,
+      trueBranch: { state: 'absent', rows: [] },
+      falseBranch: { state: 'absent', rows: [] },
+    },
+  ],
+}
+
+const FLOW_LAYOUT_TREE_B = {
+  rootField: 'steps',
+  rows: [
+    {
+      key: 'k1:a:b:0',
+      name: 'R',
+      isRule: true,
+      trueBranch: {
+        state: 'list',
+        rows: [
+          {
+            key: 'k1:a:b:1',
+            name: 'T',
+            isRule: false,
+            trueBranch: { state: 'absent', rows: [] },
+            falseBranch: { state: 'absent', rows: [] },
+          },
+        ],
+      },
+      falseBranch: {
+        state: 'list',
+        rows: [
+          {
+            key: 'k1:a:b:2',
+            name: 'F',
+            isRule: false,
+            trueBranch: { state: 'absent', rows: [] },
+            falseBranch: { state: 'absent', rows: [] },
+          },
+        ],
+      },
+    },
+    {
+      key: 'k1:a:b:3',
+      name: 'B',
+      isRule: false,
+      trueBranch: { state: 'absent', rows: [] },
+      falseBranch: { state: 'absent', rows: [] },
+    },
+  ],
+}
+
+const FLOW_LAYOUT_METRICS_A = {
+  cardHeight: 60,
+  rowGap: 10,
+  laneGap: 16,
+  branchGap: 8,
+  horizontalPadding: 10,
+}
+
+const FLOW_LAYOUT_METRICS_B = {
+  cardHeight: 44,
+  rowGap: 6,
+  laneGap: 12,
+  branchGap: 6,
+  horizontalPadding: 8,
+}
+
+const FLOW_LAYOUT_INPUT_A = {
+  tree: FLOW_LAYOUT_TREE_A,
+  metrics: FLOW_LAYOUT_METRICS_A,
+  width: 600,
+  arrangement: 'lanes',
+}
+
+const FLOW_LAYOUT_INPUT_B = {
+  tree: FLOW_LAYOUT_TREE_B,
+  metrics: FLOW_LAYOUT_METRICS_B,
+  width: 360,
+  arrangement: 'stacked',
+}
+
+const FLOW_LAYOUT_CANDIDATES_A = [
+  { id: 'origin', label: 'Origin', move: null, state: () => FLOW_LAYOUT_TREE_A },
+  {
+    id: 'move:end',
+    label: 'Move to end of root',
+    move: { lane: { kind: 'root' }, before: null },
+    state: () => FLOW_LAYOUT_TREE_A,
+  },
+]
+
+const FLOW_LAYOUT_CANDIDATES_B = [
+  { id: 'origin', label: 'Origin', move: null, state: () => FLOW_LAYOUT_TREE_B },
+  {
+    id: 'move:root',
+    label: 'Move to end of root',
+    move: { lane: { kind: 'root' }, before: null },
+    state: () => FLOW_LAYOUT_TREE_B,
+  },
+]
+
+const FLOW_LAYOUT_SAMPLES: Readonly<Record<string, SamplePair>> = {
+  arrangementForWidth: [[479], [480]],
+  layoutFlow: [[FLOW_LAYOUT_INPUT_A], [FLOW_LAYOUT_INPUT_B]],
+  flowLandings: [
+    [{ ...FLOW_LAYOUT_INPUT_A, key: 'k1:a:b:0', candidates: FLOW_LAYOUT_CANDIDATES_A }],
+    [{ ...FLOW_LAYOUT_INPUT_B, key: 'k1:a:b:1', candidates: FLOW_LAYOUT_CANDIDATES_B }],
+  ],
+  worldToClient: [
+    [
+      { x: 100, y: 50 },
+      { origin: { x: 10, y: 20 }, scroll: { x: 5, y: 7 }, zoom: 1.15 },
+    ],
+    [
+      { x: 0, y: 0 },
+      { origin: { x: 0, y: 0 }, scroll: { x: 0, y: 0 }, zoom: 1 },
+    ],
+  ],
+  clientToWorld: [
+    [
+      { x: 120, y: 70.5 },
+      { origin: { x: 10, y: 20 }, scroll: { x: 5, y: 7 }, zoom: 1.15 },
+    ],
+    [
+      { x: 100, y: 50 },
+      { origin: { x: 0, y: 0 }, scroll: { x: 0, y: 0 }, zoom: 1 },
+    ],
+  ],
+}
+
 const RONDO_ORCHESTRATOR_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePair>>>> = {
   'rondo-orchestrator:step-index': {
     allocateStepAllocationStamp: [[0], [41]],
@@ -799,6 +940,7 @@ const RONDO_ORCHESTRATOR_SAMPLES: Readonly<Record<string, Readonly<Record<string
       [FLOW_TREE_B, undefined, -1],
     ],
   },
+  'rondo-orchestrator:flow-layout': FLOW_LAYOUT_SAMPLES,
   'rondo-orchestrator:canvas-command': {
     selectCanvasStep: [['k1:a:b:0'], ['k1:a:b:1']],
     selectedStepKeyOf: [[{ kind: 'step', key: 'k1:a:b:0' }], [{ kind: 'start' }]],

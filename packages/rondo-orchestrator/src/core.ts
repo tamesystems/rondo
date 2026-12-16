@@ -37,6 +37,25 @@ export {
   type Slot,
 } from './flow-tree.ts'
 export {
+  arrangementForWidth,
+  clientToWorld,
+  flowLandings,
+  layoutFlow,
+  worldToClient,
+  type Arrangement,
+  type CardMetrics,
+  type FlowLandingInput,
+  type FlowLandingResult,
+  type LaneBox,
+  type LayoutInput,
+  type LayoutResult,
+  type NodeBox,
+  type Point,
+  type Polyline,
+  type Size,
+  type ViewportFrame,
+} from './flow-layout.ts'
+export {
   CANVAS_SELECTION_END,
   CANVAS_SELECTION_NONE,
   CANVAS_SELECTION_START,

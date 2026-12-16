@@ -201,6 +201,14 @@
       "guarantee": "truthful-outcomes"
     },
     {
+      "id": "rondo-orchestrator:flow-layout",
+      "file": "packages/rondo-orchestrator/src/flow-layout.ts",
+      "owner": "rondo-orchestrator",
+      "tests": ["packages/rondo-orchestrator/src/flow-layout.test.ts"],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    },
+    {
       "id": "rondo-orchestrator:canvas-command",
       "file": "packages/rondo-orchestrator/src/canvas-command.ts",
       "owner": "rondo-orchestrator",
