@@ -56,10 +56,17 @@ export function killingFile(by: string): string | undefined {
   return /(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\b/.exec(by)?.[1]
 }
 
-const describeVerdict = (verdict: Verdict): string =>
-  verdict.kind === 'killed' || verdict.kind === 'crashed'
-    ? `${verdict.kind} by ${verdict.by}`
-    : verdict.kind
+function describeVerdict(verdict: Verdict): string {
+  switch (verdict.kind) {
+    case 'killed':
+    case 'crashed':
+      return `${verdict.kind} by ${verdict.by}`
+    case 'inconclusive':
+      return `inconclusive: ${verdict.reason}`
+    case 'survived':
+      return 'survived'
+  }
+}
 
 /**
  * A kill counts only if the killing test file kills the mutant again on its own: an unrelated
@@ -166,6 +173,29 @@ function requestedMutants(): readonly Mutant[] {
   return mutants
 }
 
+/**
+ * The unmutated suite must pass, or a kill means nothing. One failure is retried and reported as
+ * flaky, named, so it gets fixed rather than silently absorbed; two in a row stop the run.
+ */
+export function checkBaseline(
+  run: () => Verdict,
+  warn: (line: string) => void = (line) => {
+    process.stderr.write(line)
+  },
+): void {
+  const first = run()
+  if (first.kind === 'survived') {
+    return
+  }
+  const second = run()
+  if (second.kind !== 'survived') {
+    throw new Error(
+      `The tests fail with no mutant applied (${describeVerdict(second)}), so a kill would mean nothing.`,
+    )
+  }
+  warn(`[flaky] the unmutated suite failed once, then passed: ${describeVerdict(first)}\n`)
+}
+
 function main() {
   const mutants = requestedMutants()
   if (mutants.length === 0) {
@@ -174,9 +204,7 @@ function main() {
   const copy = copyWorkspaceForMutants(ROOT, 'e1-pages-mutants-')
   const gaps: string[] = []
   try {
-    if (runTests(copy).kind !== 'survived') {
-      throw new Error('The tests fail with no mutant applied, so a kill would mean nothing.')
-    }
+    checkBaseline(() => runTests(copy))
     for (const mutant of mutants) {
       const path = join(copy, mutant.file)
       const source = readFileSync(path, 'utf8')

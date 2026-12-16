@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   appliesTo,
+  checkBaseline,
   gapIn,
   killingFile,
   readRun,
@@ -309,5 +310,30 @@ describe('mutation test scope', () => {
   it('finds the killing test file in a vitest failure name', () => {
     expect(killingFile('|web| apps/web/src/a.test.tsx > b > c')).toBe('apps/web/src/a.test.tsx')
     expect(killingFile('no file here')).toBeUndefined()
+  })
+})
+
+describe('mutation baseline', () => {
+  const crash = { kind: 'crashed', by: 'app/x.test.ts > y', detail: 'TypeError' } as const
+
+  it('retries one failure and names it as flaky', () => {
+    const runs: Verdict[] = [crash, { kind: 'survived' }]
+    const warnings: string[] = []
+    checkBaseline(
+      () => runs.shift() ?? { kind: 'survived' },
+      (line) => warnings.push(line),
+    )
+    expect(warnings).toEqual([
+      '[flaky] the unmutated suite failed once, then passed: crashed by app/x.test.ts > y\n',
+    ])
+  })
+
+  it('stops on two failures in a row, naming the test', () => {
+    expect(() =>
+      checkBaseline(
+        () => crash,
+        () => undefined,
+      ),
+    ).toThrow(/crashed by app\/x.test.ts > y/)
   })
 })
