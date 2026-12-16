@@ -108,7 +108,6 @@ export function stepKindBadge(step: OrchestrationStepNode): {
 
 interface CanvasInteractionState {
   openInsertKey?: string | undefined
-  activeDragKey?: StepKey | undefined
   dragSession?: { readonly docKey: string; readonly dispose: () => void } | undefined
   stageHostEl?: HTMLElement | undefined
   stageScrollEl?: HTMLElement | undefined
@@ -459,7 +458,6 @@ function stepCardMixStyles(flags: {
   readonly isPaused: boolean
   readonly isLineageHit: boolean
   readonly isDimmedByLineage: boolean
-  readonly isDragging: boolean
 }) {
   return [
     stepCard,
@@ -468,7 +466,6 @@ function stepCardMixStyles(flags: {
     ...(flags.isPaused ? [stepCardPaused] : []),
     ...(flags.isLineageHit ? [stepCardLineageHit] : []),
     ...(flags.isDimmedByLineage ? [stepCardDimmed] : []),
-    ...(flags.isDragging ? [stepCardDragging] : []),
   ]
 }
 
@@ -868,13 +865,22 @@ function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { valu
 }
 
 function createFlowReflow() {
-  let session:
-    | { readonly baseScene: FlowScene; readonly tween: RetargetableTween<FlowScene> }
-    | undefined
+  interface FlowReflowSession {
+    readonly baseScene: FlowScene
+    readonly tween: RetargetableTween<FlowScene>
+    readonly draggingEl: HTMLElement
+  }
+  let session: FlowReflowSession | undefined
+  const clearDraggingMark = (current: FlowReflowSession | undefined): void => {
+    current?.draggingEl.removeAttribute('data-dragging')
+  }
   return {
     begin(hostEl: HTMLElement, baseLayout: LayoutResult, movingKey: string) {
       session?.tween.cancel()
+      clearDraggingMark(session)
       const stage = findStageElements(hostEl)
+      const draggingEl = stage.elements.get(movingKey)
+      assert(draggingEl !== undefined, `Flow stage element must exist for ${movingKey}`)
       const baseScene = flowSceneOfLayout(baseLayout)
       const orderKey = { value: baseScene.order.join('\u001f') }
       const tween = createRetargetableTween<FlowScene>({
@@ -884,18 +890,27 @@ function createFlowReflow() {
         apply: (scene) => applyFlowScene(stage, scene, orderKey),
       })
       tween.snap(baseScene)
-      session = { baseScene, tween }
+      session = { baseScene, tween, draggingEl }
     },
     show(layout: LayoutResult) {
-      session?.tween.retarget(flowSceneOfLayout(layout))
+      if (session === undefined) {
+        return
+      }
+      session.draggingEl.setAttribute('data-dragging', 'true')
+      session.tween.retarget(flowSceneOfLayout(layout))
     },
     restoreBase() {
-      session?.tween.retarget(session.baseScene)
+      if (session === undefined) {
+        return
+      }
+      clearDraggingMark(session)
+      session.tween.retarget(session.baseScene)
     },
     commitBase() {
       if (session === undefined) {
         return
       }
+      clearDraggingMark(session)
       session.tween.snap(session.baseScene)
       session = undefined
     },
@@ -903,6 +918,7 @@ function createFlowReflow() {
       if (session === undefined) {
         return
       }
+      clearDraggingMark(session)
       session.tween.cancel()
       session = undefined
     },
@@ -920,7 +936,6 @@ function renderStageStepCard(
   const isSelected = ctx.selectedStepKey === key
   const { isTraced, timing } = cardRunState(ctx, key)
   const isPaused = ctx.pausedStepKey === key
-  const isDragging = ctx.ui.activeDragKey === key
   const lineageRefs = ctx.highlightedConsumersByStep.get(key) ?? []
   const isLineageHit = lineageRefs.length > 0
   const isDimmedByLineage = ctx.highlightedVariable !== undefined && !isLineageHit
@@ -942,7 +957,6 @@ function renderStageStepCard(
           isPaused,
           isLineageHit,
           isDimmedByLineage,
-          isDragging,
         }),
         ...(dragEnabled ? [stepCardDraggable] : []),
         on('pointerdown', (ev) => {
@@ -1356,20 +1370,17 @@ function createCanvasStepContext(options: {
             stageEl: scrollEl ?? hostEl,
             scrollEl,
             flip: false,
-            onPreview: (preview, activeKey) => {
+            onPreview: (preview) => {
               const previewLayout = layoutFlow({ tree: preview, ...layoutInput })
               props.workObserver?.layoutComputed?.()
               reflow.show(previewLayout)
-              ui.activeDragKey = activeKey === stepKey ? stepKey : undefined
             },
             onCommit: (_preview, move) => {
-              ui.activeDragKey = undefined
               ui.dragSession = undefined
               reflow.commitBase()
               dispatch({ ticket: dragTicket, action: { kind: 'move', key: stepKey, to: move } })
             },
             onCancel: () => {
-              ui.activeDragKey = undefined
               ui.dragSession = undefined
               reflow.restoreBase()
             },
@@ -1782,6 +1793,11 @@ const stepCard = css({
   fontFamily: 'inherit',
   transition: 'border-color 120ms ease, box-shadow 120ms ease, opacity 120ms ease',
   '&:hover': { borderColor: color.brand },
+  '&[data-dragging="true"]': {
+    opacity: 0.25,
+    borderStyle: 'dashed',
+    borderColor: color.brand,
+  },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const stepCardSelected = css({
@@ -1802,11 +1818,6 @@ const stepCardLineageHit = css({
 })
 const stepCardDimmed = css({
   opacity: 0.42,
-})
-const stepCardDragging = css({
-  opacity: 0.25,
-  borderStyle: 'dashed',
-  borderColor: color.brand,
 })
 const stepTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
 const stepDesc = css({ fontSize: typeScale.xs, color: color.textSecondary, lineHeight: 1.35 })

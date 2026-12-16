@@ -882,6 +882,10 @@
           {
             "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
             "name": "dragging one of two cards with the same native ID marks only it, floats only it and commits its key"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
+            "name": "clears the dragging mark after every drag ending"
           }
         ],
         "steps": [
@@ -1497,6 +1501,10 @@
           {
             "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
             "name": "dragging one of two cards with the same native ID marks only it, floats only it and commits its key"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
+            "name": "clears the dragging mark after every drag ending"
           }
         ],
         "steps": [
