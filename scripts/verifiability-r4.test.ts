@@ -485,6 +485,16 @@ describe('Tier-0 survivor and crash confirmation', () => {
     ).toMatchObject({ kind: 'inconclusive' })
   })
 
+  it('keeps the first verdict when the rerun itself is inconclusive', async () => {
+    const runs: Verdict[] = [
+      { kind: 'crashed', by: 'a.test.ts > x', detail: 'TypeError' },
+      { kind: 'inconclusive', reason: 'timed out' },
+    ]
+    expect(
+      await evaluateKernelTargets(['a.test.ts'], async () => runs.shift() ?? { kind: 'survived' }),
+    ).toEqual({ kind: 'crashed', by: 'a.test.ts > x', detail: 'TypeError' })
+  })
+
   it('does not rerun a kill', async () => {
     let calls = 0
     await evaluateKernelTargets(['a.test.ts'], async () => {

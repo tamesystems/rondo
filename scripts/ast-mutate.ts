@@ -960,7 +960,8 @@ async function evaluateKernelTargetsOnce(
 /**
  * Evaluates a mutated kernel against its declared `kernelTests`. A survivor or crash fails the
  * ratchet, so it gets one more unbailed run of the same tests before it counts: a kill there wins,
- * the same kind again confirms the first verdict, and anything else is inconclusive (never cached).
+ * the same kind again (or a rerun that is itself inconclusive) keeps the first verdict, and a survivor
+ * against a crash is inconclusive (never cached).
  */
 export async function evaluateKernelTargets(
   kernelTests: readonly string[],
@@ -974,7 +975,8 @@ export async function evaluateKernelTargets(
   if (second.kind === 'killed') {
     return second
   }
-  if (second.kind === first.kind) {
+  // A rerun that times out or names no test is no evidence either way: the first verdict stands.
+  if (second.kind === first.kind || second.kind === 'inconclusive') {
     return first
   }
   return {

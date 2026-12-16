@@ -112,7 +112,8 @@ export function testMutation(file: string, run: Run): Verdict {
   }
   // The same kind twice agrees, even when a different test crashes first: keep the first run's
   // verdict, whose crash detail a mutant's `crashes` triage was written against.
-  if (first.kind === second.kind) {
+  // A rerun that times out or names no test is no evidence either way: the first verdict stands.
+  if (first.kind === second.kind || second.kind === 'inconclusive') {
     return first
   }
   return {
