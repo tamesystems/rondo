@@ -42,7 +42,7 @@ import {
   type OrchestrationStepType,
   type WireTransformKind,
 } from './core.ts'
-import { declaredDocumentCandidates, snapshotOfDocument } from './flow-drag.test-support.ts'
+import { declaredDocumentCandidates, snapshotOfDocument } from './testing.ts'
 
 // Comprehensive MBT (@xstate/test) + PBT (fast-check) + DST (seeded deterministic simulation)
 // verification suite for World-Class Orchestrator Studio Phases W1–W8.

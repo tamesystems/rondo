@@ -20,12 +20,7 @@ import {
   type StudioSingleUdoResponse,
   type WirePatch,
 } from './core.ts'
-import {
-  declaredMovesForId,
-  stepKeyForStepId,
-  testTicket,
-  TEST_EDIT_CONTEXT,
-} from './flow-drag.test-support.ts'
+import { declaredMovesForId, stepKeyForStepId, testTicket, TEST_EDIT_CONTEXT } from './testing.ts'
 
 const movedRow = {
   name: 'Moved Step',

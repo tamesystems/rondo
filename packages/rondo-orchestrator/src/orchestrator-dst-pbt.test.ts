@@ -47,7 +47,7 @@ import {
   declaredMovesForId,
   snapshotOfDocument,
   stepKeyForStepId,
-} from './flow-drag.test-support.ts'
+} from './testing.ts'
 
 // Deterministic Simulation Testing (DST) + Property-Based Testing (fast-check PBT)
 // for JDE Orchestrator Studio's combined runtime invariants:

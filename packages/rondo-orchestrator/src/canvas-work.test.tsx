@@ -17,7 +17,7 @@ import {
   type CanvasFixtureName,
   type CanvasWorkCounts,
 } from './canvas-work.test-support.ts'
-import { declaredMoveCount } from './flow-drag.test-support.ts'
+import { declaredMoveCount } from './testing.ts'
 import { OrchestratorStudio } from './OrchestratorStudio.tsx'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.

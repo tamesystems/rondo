@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { parseOrchestrationMetadata } from '../packages/rondo-orchestrator/src/core.ts'
-import { declaredMoveCount } from '../packages/rondo-orchestrator/src/flow-drag.test-support.ts'
+import { declaredMoveCount } from '../packages/rondo-orchestrator/src/testing.ts'
 import {
   buildCanvasFixtures,
   CANVAS_FIXTURE_DIR,
