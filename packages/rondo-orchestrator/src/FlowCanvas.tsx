@@ -1,7 +1,10 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
+import { assert } from '@tamesystems/rondo-host'
+
 import {
   color,
+  createRetargetableTween,
   createStackingSampler,
   d,
   elevation,
@@ -13,6 +16,7 @@ import {
   StatusBadge,
   ToggleButton,
   type IconName,
+  type RetargetableTween,
   type Sampler,
   type Tone,
   typeScale,
@@ -104,8 +108,8 @@ export function stepKindBadge(step: OrchestrationStepNode): {
 
 interface CanvasInteractionState {
   openInsertKey?: string | undefined
-  previewTree?: FlowTree | undefined
   activeDragKey?: string | undefined
+  dragSession?: { readonly docKey: string; readonly dispose: () => void } | undefined
   stageHostEl?: HTMLElement | undefined
   stageScrollEl?: HTMLElement | undefined
   stageWidth?: number | undefined
@@ -725,6 +729,186 @@ function stageBoxStyle(box: NodeBox) {
   }
 }
 
+type FlowSceneBox = Pick<NodeBox, 'x' | 'y' | 'width' | 'height'>
+interface FlowScene {
+  readonly boxes: ReadonlyMap<string, FlowSceneBox>
+  readonly edges: readonly { readonly from: string; readonly to: string }[]
+  readonly order: readonly string[]
+  readonly size: { readonly width: number; readonly height: number }
+  readonly signature: string
+}
+
+interface StageElements {
+  readonly world: HTMLElement
+  readonly list: HTMLElement
+  readonly svg: SVGSVGElement
+  readonly polylines: readonly SVGPolylineElement[]
+  readonly elements: ReadonlyMap<string, HTMLElement>
+}
+
+function flowSceneOfLayout(layout: LayoutResult): FlowScene {
+  const boxes = new Map<string, FlowSceneBox>()
+  const bottoms = new Map<string, string>()
+  const tops = new Map<string, string>()
+  for (const box of layout.boxes) {
+    const key = stageRefKey(box.ref)
+    boxes.set(key, { x: box.x, y: box.y, width: box.width, height: box.height })
+    bottoms.set(`${box.x + box.width / 2}|${box.y + box.height}`, key)
+    tops.set(`${box.x + box.width / 2}|${box.y}`, key)
+  }
+  const edges = layout.edges.map((edge) => {
+    const start = edge.points[0]
+    const end = edge.points[edge.points.length - 1]
+    assert(start !== undefined && end !== undefined, 'Flow layout edge must have endpoints')
+    const from = bottoms.get(`${start.x}|${start.y}`)
+    const to = tops.get(`${end.x}|${end.y}`)
+    assert(from !== undefined && to !== undefined, 'Flow layout edge must attach to boxes')
+    return { from, to }
+  })
+  const order = layout.order.map(stageRefKey)
+  const size = { width: layout.size.width, height: layout.size.height }
+  const boxesSignature = [...boxes]
+    .map(([key, box]) => `${key}:${box.x},${box.y},${box.width},${box.height}`)
+    .join(';')
+  const edgesSignature = edges.map((edge) => `${edge.from}>${edge.to}`).join(';')
+  const signature = `${boxesSignature}|${edgesSignature}|${order.join(';')}|${size.width},${size.height}`
+  return { boxes, edges, order, size, signature }
+}
+
+function interpolateFlowScene(
+  from: FlowScene,
+  to: FlowScene,
+  progress: number,
+  movingKey: string,
+): FlowScene {
+  const boxes = new Map<string, FlowSceneBox>()
+  for (const [key, toBox] of to.boxes) {
+    const fromBox = from.boxes.get(key)
+    if (fromBox === undefined || key === movingKey) {
+      boxes.set(key, toBox)
+      continue
+    }
+    boxes.set(key, {
+      x: fromBox.x + (toBox.x - fromBox.x) * progress,
+      y: fromBox.y + (toBox.y - fromBox.y) * progress,
+      width: fromBox.width + (toBox.width - fromBox.width) * progress,
+      height: fromBox.height + (toBox.height - fromBox.height) * progress,
+    })
+  }
+  return { boxes, edges: to.edges, order: to.order, size: to.size, signature: '' }
+}
+
+function findStageElements(hostEl: HTMLElement): StageElements {
+  const world = hostEl.querySelector<HTMLElement>('[data-flow-stage-world="true"]')
+  assert(world !== null, 'Flow stage world must be rendered before reflow')
+  const list = world.querySelector<HTMLElement>('[data-flow-stage-list="true"]')
+  assert(list !== null, 'Flow stage list must be rendered before reflow')
+  const svg = world.querySelector<SVGSVGElement>('[data-flow-connectors="true"]')
+  assert(svg !== null, 'Flow connector SVG must be rendered before reflow')
+  const elements = new Map<string, HTMLElement>()
+  for (const element of list.querySelectorAll<HTMLElement>('[data-step-key]')) {
+    const key = element.getAttribute('data-step-key')
+    if (key !== null) {
+      elements.set(key, element)
+    }
+  }
+  for (const element of list.querySelectorAll<HTMLElement>('[data-node]')) {
+    const key = element.getAttribute('data-node')
+    if (key !== null) {
+      elements.set(key, element)
+    }
+  }
+  return {
+    world,
+    list,
+    svg,
+    polylines: [...svg.querySelectorAll<SVGPolylineElement>('polyline')],
+    elements,
+  }
+}
+
+function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { value: string }): void {
+  const nextOrderKey = scene.order.join('\u001f')
+  if (orderKey.value !== nextOrderKey) {
+    orderKey.value = nextOrderKey
+    for (const key of scene.order) {
+      const element = stage.elements.get(key)
+      assert(element !== undefined, `Flow stage element must exist for ${key}`)
+      stage.list.appendChild(element)
+    }
+  }
+  for (const [key, box] of scene.boxes) {
+    const element = stage.elements.get(key)
+    assert(element !== undefined, `Flow stage element must exist for ${key}`)
+    element.style.left = `${box.x}px`
+    element.style.top = `${box.y}px`
+    element.style.width = `${box.width}px`
+    element.style.height = `${box.height}px`
+  }
+  stage.world.style.width = `${scene.size.width}px`
+  stage.world.style.height = `${scene.size.height}px`
+  stage.svg.setAttribute('width', String(scene.size.width))
+  stage.svg.setAttribute('height', String(scene.size.height))
+  stage.svg.setAttribute('viewBox', `0 0 ${scene.size.width} ${scene.size.height}`)
+  assert(
+    stage.polylines.length === scene.edges.length,
+    'Flow connector count must match layout edges',
+  )
+  for (const [index, edge] of scene.edges.entries()) {
+    const fromBox = scene.boxes.get(edge.from)
+    const toBox = scene.boxes.get(edge.to)
+    const polyline = stage.polylines[index]
+    assert(fromBox !== undefined && toBox !== undefined, 'Flow edge endpoint box must exist')
+    assert(polyline !== undefined, `Flow connector polyline ${index} must exist`)
+    polyline.setAttribute(
+      'points',
+      `${fromBox.x + fromBox.width / 2},${fromBox.y + fromBox.height} ${toBox.x + toBox.width / 2},${toBox.y}`,
+    )
+  }
+}
+
+function createFlowReflow() {
+  let session:
+    | { readonly baseScene: FlowScene; readonly tween: RetargetableTween<FlowScene> }
+    | undefined
+  return {
+    begin(hostEl: HTMLElement, baseLayout: LayoutResult, movingKey: string) {
+      session?.tween.cancel()
+      const stage = findStageElements(hostEl)
+      const baseScene = flowSceneOfLayout(baseLayout)
+      const orderKey = { value: baseScene.order.join('\u001f') }
+      const tween = createRetargetableTween<FlowScene>({
+        initial: baseScene,
+        same: (left, right) => left.signature === right.signature,
+        interpolate: (from, to, progress) => interpolateFlowScene(from, to, progress, movingKey),
+        apply: (scene) => applyFlowScene(stage, scene, orderKey),
+      })
+      tween.snap(baseScene)
+      session = { baseScene, tween }
+    },
+    show(layout: LayoutResult) {
+      session?.tween.retarget(flowSceneOfLayout(layout))
+    },
+    restoreBase() {
+      session?.tween.retarget(session.baseScene)
+    },
+    commitBase() {
+      if (session === undefined) {
+        return
+      }
+      session.tween.snap(session.baseScene)
+      session = undefined
+    },
+    abort() {
+      if (session === undefined) {
+        return
+      }
+      session.tween.cancel()
+      session = undefined
+    },
+  }
+}
+
 function renderStageStepCard(
   step: OrchestrationStepNode,
   key: StepKey,
@@ -897,6 +1081,7 @@ function renderFlowStage(
       >
         <svg
           aria-hidden="true"
+          data-flow-connectors="true"
           width={layout.size.width}
           height={layout.size.height}
           viewBox={`0 0 ${layout.size.width} ${layout.size.height}`}
@@ -1104,8 +1289,21 @@ function createCanvasStepContext(options: {
   readonly ui: CanvasInteractionState
   readonly renderStats: { cards: number }
   readonly onRender: () => void
+  readonly baseLayout: LayoutResult
+  readonly reflow: ReturnType<typeof createFlowReflow>
 }): StepRenderContext {
-  const { props, selection, keyOf, targetDoc, interactive, ui, renderStats, onRender } = options
+  const {
+    props,
+    selection,
+    keyOf,
+    targetDoc,
+    interactive,
+    ui,
+    renderStats,
+    onRender,
+    baseLayout,
+    reflow,
+  } = options
   const dispatchAction = createDispatchAction(props, interactive)
   const onBeginStepDrag: StepRenderContext['onBeginStepDrag'] =
     interactive && props.dispatch !== undefined && props.captureDocumentTicket !== undefined
@@ -1126,7 +1324,11 @@ function createCanvasStepContext(options: {
           const dragTicket = captureTicket()
           const stageWidth = ui.stageWidth ?? 0
           const scrollEl = ui.stageScrollEl
-          startDeclarativeDrag({
+          const metrics = flowCardMetrics(ui.cardHeight)
+          const arrangement = arrangementForWidth(stageWidth)
+          const layoutInput = { metrics, width: stageWidth, arrangement }
+          reflow.begin(hostEl, baseLayout, stepKey)
+          const disposeDrag = startDeclarativeDrag({
             event,
             sourceEl,
             hostEl,
@@ -1138,9 +1340,9 @@ function createCanvasStepContext(options: {
               zoom: () => ui.zoom / 100,
               tree,
               key: stepKey,
-              metrics: flowCardMetrics(ui.cardHeight),
+              metrics,
               width: stageWidth,
-              arrangement: arrangementForWidth(stageWidth),
+              arrangement,
               onPrepare: () => {
                 props.workObserver?.landingPrepared?.()
               },
@@ -1153,23 +1355,29 @@ function createCanvasStepContext(options: {
                 : () => ({ x: scrollEl.scrollLeft, y: scrollEl.scrollTop }),
             stageEl: scrollEl ?? hostEl,
             scrollEl,
+            flip: false,
             onPreview: (preview, activeKey) => {
-              ui.previewTree = preview
+              const previewLayout = layoutFlow({ tree: preview, ...layoutInput })
+              props.workObserver?.layoutComputed?.()
+              reflow.show(previewLayout)
               ui.activeDragKey = activeKey
-              onRender()
             },
             onCommit: (_preview, move) => {
-              ui.previewTree = undefined
               ui.activeDragKey = undefined
+              ui.dragSession = undefined
+              reflow.commitBase()
               dispatch({ ticket: dragTicket, action: { kind: 'move', key: stepKey, to: move } })
-              onRender()
             },
             onCancel: () => {
-              ui.previewTree = undefined
               ui.activeDragKey = undefined
-              onRender()
+              ui.dragSession = undefined
+              reflow.restoreBase()
             },
           })
+          ui.dragSession = {
+            docKey: `${docAtGrab.omwObjectName}\u0000${docAtGrab.sourceFingerprint}`,
+            dispose: disposeDrag,
+          }
         }
       : undefined
   const sameSelection = (next: CanvasSelection): boolean =>
@@ -1212,6 +1420,10 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     ownerSignal: handle.signal,
   }
   const onRender = () => requestRender(handle)
+  const reflow = createFlowReflow()
+  handle.signal.addEventListener('abort', () => {
+    reflow.abort()
+  })
 
   return () => {
     const props = handle.props
@@ -1227,11 +1439,29 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     const selection: CanvasSelection = propSelection ?? CANVAS_SELECTION_NONE
     const stepIndex = props.stepIndex
     const doc = propDoc
+    const docKey = `${propDoc.omwObjectName}\u0000${propDoc.sourceFingerprint}`
+    if (ui.dragSession !== undefined) {
+      if (ui.dragSession.docKey !== docKey) {
+        ui.dragSession.dispose()
+        ui.dragSession = undefined
+      }
+      reflow.abort()
+    }
     const keyMap = buildStepKeyMap(propDoc, stepIndex)
     const keyOf = (step: OrchestrationStepNode): StepKey | undefined => keyMap.get(step)
     const nodesByKey = buildKeyedStepNodes(propDoc, keyOf)
     const hasDryRunTrace = (activeTraceStepKeys?.size ?? 0) > 0
     const renderStats = { cards: 0 }
+    const stageZoomStyle = zoomStyleFor(ui.zoom)
+    const stageWidth = ui.stageWidth ?? 0
+    const baseTree = buildFlowTree(propDoc.rawSnapshot, stepIndex)
+    const layout = layoutFlow({
+      tree: baseTree,
+      metrics: flowCardMetrics(ui.cardHeight),
+      width: stageWidth,
+      arrangement: arrangementForWidth(stageWidth),
+    })
+    props.workObserver?.layoutComputed?.()
     const ctx = createCanvasStepContext({
       props,
       selection,
@@ -1241,21 +1471,11 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       ui,
       renderStats,
       onRender,
+      baseLayout: layout,
+      reflow,
     })
-
-    const stageZoomStyle = zoomStyleFor(ui.zoom)
-    const stageWidth = ui.stageWidth ?? 0
-    const baseTree = buildFlowTree(propDoc.rawSnapshot, stepIndex)
-    const stageTree = ui.previewTree ?? baseTree
-    const layout = layoutFlow({
-      tree: stageTree,
-      metrics: flowCardMetrics(ui.cardHeight),
-      width: stageWidth,
-      arrangement: arrangementForWidth(stageWidth),
-    })
-    const renderedStage = renderFlowStage(doc, layout, stageTree, nodesByKey, ctx)
-    const stagePhase = ui.previewTree === undefined ? 'stage' : 'drag-preview'
-    props.workObserver?.stageRendered?.(stagePhase, renderStats.cards)
+    const renderedStage = renderFlowStage(doc, layout, baseTree, nodesByKey, ctx)
+    props.workObserver?.stageRendered?.('stage', renderStats.cards)
     return (
       <div mix={canvasRoot}>
         <div mix={canvasHeaderBox}>

@@ -45,6 +45,7 @@ export {
   type StackingSamplerOptions,
 } from './drag-sampler.ts'
 export { DetailDrawer, type DetailDrawerProps } from './DetailDrawer.tsx'
+export { createRetargetableTween, type RetargetableTween } from './tween.ts'
 export {
   Field,
   Select,

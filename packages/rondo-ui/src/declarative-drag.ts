@@ -16,6 +16,7 @@ import {
   type ViewportFrame,
 } from './drag-choice.ts'
 import { readSynchronousSamplerResult } from './drag-sampler.ts'
+import { TWEEN_DURATION_MS, TWEEN_EASING_CSS, prefersReducedMotion } from './tween.ts'
 import { color, density, elevation, font, zIndex } from './styles.ts'
 
 // Declarative Dragging (D2 / Dragology-inspired: https://declarative-dragging.github.io) engine
@@ -60,14 +61,6 @@ export const d = {
   },
 }
 
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  )
-}
-
 function captureFlipRects(hostEl: HTMLElement, excludeKey: string): Map<string, DOMRect> {
   const map = new Map<string, DOMRect>()
   for (const el of hostEl.querySelectorAll<HTMLElement>('[data-drag-id]')) {
@@ -105,7 +98,7 @@ function playFlipTransition(
     el.style.transition = 'none'
     el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`
     el.getBoundingClientRect()
-    el.style.transition = 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1)'
+    el.style.transition = `transform ${TWEEN_DURATION_MS}ms ${TWEEN_EASING_CSS}`
     el.style.transform = ''
   }
 }
@@ -342,6 +335,7 @@ export interface DragChoiceOptions<M, S> {
   readonly onPreview: (state: S, activeDragKey: string) => void
   readonly onCommit: (state: S, move: M) => void
   readonly onCancel: () => void
+  readonly flip?: boolean | undefined
   readonly signal?: AbortSignal | undefined
 }
 
@@ -362,6 +356,7 @@ interface InternalDragOptions<M, S> {
   readonly onPreview: (state: S, activeDragKey: string) => void
   readonly onCommit: (state: S, move: M) => void
   readonly onCancel: () => void
+  readonly flip: boolean
   readonly signal: AbortSignal | undefined
 }
 
@@ -380,6 +375,7 @@ class DragRuntime<S, M> {
   private readonly grab: Grab
   private readonly getScroll: () => Point
   private readonly captureTarget: HTMLElement
+  private readonly flip: boolean
   private readonly machine = createGestureMachine()
   private readonly controller = new AbortController()
   private machineSnapshot = this.machine.initialState
@@ -416,6 +412,7 @@ class DragRuntime<S, M> {
     )
     this.getScroll = config.getScroll ?? (() => readAncestorScroll(config.hostEl))
     this.captureTarget = config.stageEl ?? config.hostEl
+    this.flip = config.flip
     this.currentPointer = { x: config.event.clientX, y: config.event.clientY }
   }
 
@@ -574,7 +571,7 @@ class DragRuntime<S, M> {
 
   private installPreview(candidate: Candidate<M, S>): void {
     const fromId = this.hasPublishedPreview ? this.displayedId : this.originId
-    const shouldFlip = fromId !== candidate.id
+    const shouldFlip = this.flip && fromId !== candidate.id
     const before = shouldFlip
       ? captureFlipRects(this.config.hostEl, this.config.dragKey)
       : undefined
@@ -932,6 +929,7 @@ export function startDeclarativeDrag<M, S>(opts: DragChoiceOptions<M, S>): () =>
     onPreview: opts.onPreview,
     onCommit: opts.onCommit,
     onCancel: opts.onCancel,
+    flip: opts.flip ?? true,
     signal: opts.signal,
   })
 }

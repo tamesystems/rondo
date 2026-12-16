@@ -854,6 +854,26 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
             "name": "keeps distinct keys and each step content in a cross-branch preview with duplicate native step IDs"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
+            "name": "reflows every canvas fixture with zero card-content renders and one layout per shown-candidate change"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
+            "name": "tweens sibling cards and draws connectors from tweened boxes to the layout boxes at the end"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
+            "name": "retargets a mid-tween choice change from the current positions with one active tween"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
+            "name": "jumps straight to the new layout with reduced motion and schedules no tween"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
+            "name": "leaves the listener, timer, frame and tween ledger clean after every ending"
           }
         ],
         "steps": [
@@ -1576,6 +1596,10 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
             "name": "keeps post-drag click suppression scoped across studios and still swallows the dragged source click"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
+            "name": "leaves the listener, timer, frame and tween ledger clean after every ending"
           }
         ],
         "steps": [
