@@ -1209,6 +1209,14 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-tree.test.ts",
             "name": "navigates nodes, branches and one-slot lane moves from the same FlowTree"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "name": "W4: W1 valid case moved across branches by keyboard only and saved field for field"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "name": "E2 offers pointer drag and Move to… the same commands excluding origin"
           }
         ],
         "tier0Kernels": [
@@ -1549,6 +1557,10 @@
           {
             "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
             "name": "clears the dragging mark after every drag ending"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "name": "E4 refuses a stale Move to… choice after undo and leaves the document unchanged"
           }
         ],
         "steps": [

@@ -6,9 +6,16 @@ import { FlowCanvas } from './FlowCanvas.tsx'
 import {
   analyzeOrchestrationGraph,
   applyCanvasCommand,
+  arrangementForWidth,
+  buildFlowTree,
   createOfflineStudioClient,
   createStudioWriteClient,
+  currentWireSnapshot,
+  declareMoves,
+  flowCardWidth,
+  layoutFlow,
   OrchestratorStudio,
+  undoWorkbenchDoc,
   viewOrchestrationDraft,
   type CanvasCommand,
   type OrchestrationWorkbenchDoc,
@@ -24,6 +31,38 @@ import {
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 CSSStyleSheet.prototype.insertRule = () => 0
+
+const STAGE_METRICS = {
+  rowGap: 10,
+  laneGap: 16,
+  branchGap: 8,
+  horizontalPadding: 10,
+  laneLabelHeight: 16,
+  cardHeight: 56,
+} as const
+const STAGE_WIDTH = 800
+const HOST_LEFT = 40
+const HOST_TOP = 20
+const GRAB_X = 30
+const GRAB_Y = 18
+
+function makeRect(left: number, top: number, width: number, height: number): DOMRect {
+  return {
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    x: left,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect
+}
+
+function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
+  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
+}
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 25))
@@ -43,6 +82,14 @@ function pressKey(
   })
   target.dispatchEvent(event)
   return event
+}
+
+function clickButton(container: HTMLElement, text: string): void {
+  const button = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((item) =>
+    item.textContent?.includes(text),
+  )
+  expect(button, `Expected button "${text}"`).toBeDefined()
+  button?.click()
 }
 
 function startButton(container: HTMLElement): HTMLButtonElement {
@@ -72,13 +119,39 @@ function stepCard(container: HTMLElement, key: StepKey): HTMLElement {
   return card
 }
 
+function activeInside(container: ParentNode): HTMLElement | null {
+  const active = document.activeElement
+  return active instanceof HTMLElement && container.contains(active) ? active : null
+}
+
+function menuItems(container: ParentNode): HTMLButtonElement[] {
+  return Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+}
+
+function actionsButton(container: HTMLElement, key: StepKey): HTMLButtonElement {
+  const card = stepCard(container, key)
+  const button = Array.from(card.querySelectorAll<HTMLButtonElement>('button')).find(
+    (item) =>
+      item.getAttribute('aria-label')?.startsWith('Actions') === true ||
+      item.textContent?.trim() === 'Actions',
+  )
+  expect(button, `Expected visible Actions menu on ${key}`).toBeDefined()
+  if (button === undefined) {
+    throw new Error(`Missing Actions button for ${key}`)
+  }
+  return button
+}
+
 interface MountedFlow {
   readonly container: HTMLElement
   readonly root: ReturnType<typeof createRoot>
   readonly doc: OrchestrationWorkbenchDoc
   readonly commands: CanvasCommand[]
+  readonly outcomes: readonly { readonly command: CanvasCommand; readonly result: string }[]
   readonly keyForId: (id: string) => StepKey
   readonly current: () => OrchestrationWorkbenchDoc
+  readonly setCurrent: (next: OrchestrationWorkbenchDoc) => void
+  readonly tree: () => ReturnType<typeof buildFlowTree>
 }
 
 const roots: { dispose(): void }[] = []
@@ -102,11 +175,24 @@ afterEach(() => {
   globalThis.localStorage?.clear()
 })
 
-async function mountFlow(steps: readonly Record<string, unknown>[]): Promise<MountedFlow> {
-  const opened = openTestOrchestration({
-    name: 'ORCH_Slice12',
-    orchestrationSteps: steps,
-  })
+async function mountFlow(
+  steps: readonly Record<string, unknown>[],
+  options?: {
+    readonly doc?: OrchestrationWorkbenchDoc | undefined
+    readonly beforeRender?: (context: {
+      readonly doc: OrchestrationWorkbenchDoc
+      readonly keyForId: (id: string) => StepKey
+      readonly tree: () => ReturnType<typeof buildFlowTree>
+    }) => void
+    readonly onFocusInspectorFilter?: () => void
+  },
+): Promise<MountedFlow> {
+  const opened =
+    options?.doc ??
+    openTestOrchestration({
+      name: 'ORCH_Slice12',
+      orchestrationSteps: steps,
+    })
   let current = opened
   const keyForId = (id: string): StepKey => {
     const key = stepKeyForStepId(current, id)
@@ -115,7 +201,13 @@ async function mountFlow(steps: readonly Record<string, unknown>[]): Promise<Mou
     }
     return key
   }
+  const baseTree = (): ReturnType<typeof buildFlowTree> =>
+    buildFlowTree(viewOrchestrationDraft(current).rawSnapshot, current.stepIndex)
+  const tree = (): ReturnType<typeof buildFlowTree> =>
+    buildFlowTree(viewOrchestrationDraft(current).rawSnapshot, current.stepIndex)
+  options?.beforeRender?.({ doc: opened, keyForId, tree })
   const commands: CanvasCommand[] = []
+  const outcomes: { readonly command: CanvasCommand; readonly result: string }[] = []
   let updateFlow: (() => void) | undefined
   function ControlledFlow(handle: Handle<Record<string, never>>) {
     updateFlow = () => {
@@ -133,11 +225,13 @@ async function mountFlow(steps: readonly Record<string, unknown>[]): Promise<Mou
           dispatch={(command) => {
             commands.push(command)
             const result = applyCanvasCommand(current, command, TEST_EDIT_CONTEXT)
+            outcomes.push({ command, result: result.kind })
             if (result.kind === 'applied') {
               current = result.doc
               updateFlow?.()
             }
           }}
+          onFocusInspectorFilter={options?.onFocusInspectorFilter}
         />
       )
     }
@@ -150,12 +244,112 @@ async function mountFlow(steps: readonly Record<string, unknown>[]): Promise<Mou
   root.flush()
   await flushMicrotasks()
   root.flush()
-  return { container, root, doc: opened, commands, keyForId, current: () => current }
+  return {
+    container,
+    root,
+    doc: opened,
+    commands,
+    outcomes,
+    keyForId,
+    current: () => current,
+    setCurrent: (next) => {
+      current = next
+      updateFlow?.()
+      root.flush()
+    },
+    tree: baseTree,
+  }
+}
+
+function cardBox(
+  tree: ReturnType<typeof buildFlowTree>,
+  key: StepKey,
+): {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+} {
+  const arrangement = arrangementForWidth(STAGE_WIDTH)
+  const cardWidth = flowCardWidth({ tree, metrics: STAGE_METRICS, width: STAGE_WIDTH, arrangement })
+  const layout = layoutFlow({ tree, metrics: STAGE_METRICS, cardWidth, arrangement })
+  const box = layout.boxes.find((item) => item.ref.kind === 'step' && item.ref.key === key)
+  if (box === undefined) {
+    throw new Error(`Missing layout box for ${key}`)
+  }
+  return box
+}
+
+function stubDragGeometry(
+  sourceKey: StepKey,
+  sourceBox: { readonly x: number; readonly y: number },
+): void {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    if (
+      this.getAttribute('data-flow-stage-host') === 'true' ||
+      this.getAttribute('data-flow-stage-scroll') === 'true'
+    ) {
+      return makeRect(HOST_LEFT, HOST_TOP, STAGE_WIDTH, 700)
+    }
+    if (this.getAttribute('data-step-key') === sourceKey) {
+      return makeRect(
+        HOST_LEFT + sourceBox.x,
+        HOST_TOP + sourceBox.y,
+        220,
+        STAGE_METRICS.cardHeight,
+      )
+    }
+    return makeRect(0, 0, 0, 0)
+  })
+}
+
+async function dragCommandTo(
+  steps: readonly Record<string, unknown>[],
+  sourceId: string,
+  targetTree: ReturnType<typeof buildFlowTree>,
+  doc?: OrchestrationWorkbenchDoc,
+): Promise<CanvasCommand | undefined> {
+  let sourceKey: StepKey | undefined
+  let sourceBox: { readonly x: number; readonly y: number } | undefined
+  const flow = await mountFlow(steps, {
+    doc,
+    beforeRender: ({ keyForId, tree }) => {
+      sourceKey = keyForId(sourceId)
+      sourceBox = cardBox(tree(), sourceKey)
+      stubDragGeometry(sourceKey, sourceBox)
+    },
+  })
+  if (sourceKey === undefined || sourceBox === undefined) {
+    throw new Error('Expected drag source geometry')
+  }
+  const sourceCard = stepCard(flow.container, sourceKey)
+  const origin = {
+    x: HOST_LEFT + sourceBox.x + GRAB_X,
+    y: HOST_TOP + sourceBox.y + GRAB_Y,
+  }
+  const target = cardBox(targetTree, sourceKey)
+  const destination = {
+    x: HOST_LEFT + target.x + GRAB_X,
+    y: HOST_TOP + target.y + GRAB_Y,
+  }
+  sourceCard.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
+  window.dispatchEvent(pointerEvent('pointermove', destination.x, destination.y))
+  flow.root.flush()
+  window.dispatchEvent(pointerEvent('pointerup', destination.x, destination.y))
+  flow.root.flush()
+  await Promise.resolve()
+  flow.root.flush()
+  expect(flow.commands).toHaveLength(1)
+  return flow.commands[0]
 }
 
 async function mountStudio(rows: readonly Record<string, unknown>[]): Promise<{
   readonly container: HTMLElement
   readonly root: ReturnType<typeof createRoot>
+  readonly requests: { readonly url: string; readonly body: Record<string, unknown> }[]
+  readonly savedDocs: unknown[]
 }> {
   const name = 'ORCH_W1'
   const base = createOfflineStudioClient()
@@ -204,6 +398,7 @@ async function mountStudio(rows: readonly Record<string, unknown>[]): Promise<{
       return []
     },
   }
+  const requests: { readonly url: string; readonly body: Record<string, unknown> }[] = []
   const liveWrite = createStudioWriteClient({
     allowInsecureHttp: true,
     readClient,
@@ -214,10 +409,25 @@ async function mountStudio(rows: readonly Record<string, unknown>[]): Promise<{
       environment: 'JDV920',
       role: '*ALL',
     },
-    fetch: async () =>
-      new Response(JSON.stringify({ omwObjectName: name, success: true }), { status: 200 }),
+    fetch: async (input, init) => {
+      const rawBody = init?.body
+      requests.push({
+        url: String(input),
+        body: JSON.parse(typeof rawBody === 'string' ? rawBody : '{}') as Record<string, unknown>,
+      })
+      return new Response(JSON.stringify({ omwObjectName: name, success: true }), {
+        status: 200,
+      })
+    },
   })
-  const writeClient: StudioWriteClient = liveWrite
+  const savedDocs: unknown[] = []
+  const writeClient: StudioWriteClient = {
+    ...liveWrite,
+    saveUdo: async (udoType, doc, subType, options) => {
+      savedDocs.push(doc)
+      return liveWrite.saveUdo(udoType, doc, subType, options)
+    },
+  }
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -226,7 +436,7 @@ async function mountStudio(rows: readonly Record<string, unknown>[]): Promise<{
   root.flush()
   await flushMicrotasks()
   root.flush()
-  return { container, root }
+  return { container, root, requests, savedDocs }
 }
 
 describe('R12 slice 12 keyboard canvas', () => {
@@ -321,6 +531,7 @@ describe('R12 slice 12 keyboard canvas', () => {
 
     pressKey(startButton(container), 'ArrowDown')
     pressKey(stepCard(container, keyA), 'ArrowDown')
+    // Left inside a branch focuses the parent rule; left on the root does nothing.
     pressKey(stepCard(container, keyRule), 'ArrowLeft')
     expect(document.activeElement).toBe(stepCard(container, keyRule))
     pressKey(stepCard(container, keyRule), 'ArrowRight')
@@ -329,6 +540,7 @@ describe('R12 slice 12 keyboard canvas', () => {
     expect(document.activeElement).toBe(stepCard(container, keyRule))
     expect(flow.commands).toEqual([])
     expect(flow.current().selection).toEqual({ kind: 'start' })
+    // End clamps at End; Start clamps at Start.
     pressKey(document.activeElement as Element, 'End')
     pressKey(document.activeElement as Element, 'ArrowDown')
     expect(document.activeElement).toBe(endButton(container))
@@ -339,6 +551,7 @@ describe('R12 slice 12 keyboard canvas', () => {
     pressKey(document.activeElement as Element, 'Home')
     pressKey(document.activeElement as Element, 'ArrowUp')
     expect(document.activeElement).toBe(startButton(container))
+    // Focus alone never selects.
     expect(flow.commands).toEqual([])
   })
 
@@ -374,6 +587,7 @@ describe('R12 slice 12 keyboard canvas', () => {
     pressKey(document.activeElement as Element, 'ArrowRight')
     expect(document.activeElement).toBe(stepCard(container, keyF))
 
+    // The memory is for one keystroke only: a later → on the nested rule descends normally.
     pressKey(stepCard(container, keyRule), 'ArrowRight')
     expect(document.activeElement).toBe(stepCard(container, keyNested))
     pressKey(document.activeElement as Element, 'ArrowDown')
@@ -420,5 +634,286 @@ describe('R12 slice 12 keyboard canvas', () => {
     expect(flow.commands).toHaveLength(3)
     expect(flow.commands[2]?.action).toEqual({ kind: 'select', to: { kind: 'end' } })
     expect(document.activeElement).toBe(endButton(container))
+  })
+
+  it('read-only child ignores Move to… and Shift+F10 while keeping focus and selection', async () => {
+    const flow = await mountFlow([
+      {
+        id: 'service-step',
+        name: 'Service Step',
+        type: 'Notification',
+        trueActions: [{ id: 'stored-child', name: 'Stored Child', type: 'Notification' }],
+      },
+      { id: 'root-step', name: 'Root Step', type: 'Notification' },
+    ])
+    const { container } = flow
+    const childKey = flow.keyForId('stored-child')
+    pressKey(document.activeElement as Element, 'ArrowDown')
+    pressKey(document.activeElement as Element, 'ArrowDown')
+    const child = stepCard(container, childKey)
+    expect(document.activeElement).toBe(child)
+    expect(child.querySelector('button[aria-label^="Actions"]')).toBeNull()
+
+    pressKey(child, 'F10', { shiftKey: true })
+    flow.root.flush()
+    expect(menuItems(container)).toEqual([])
+    expect(flow.commands).toEqual([])
+    expect(document.activeElement).toBe(child)
+
+    pressKey(child, 'Enter')
+    flow.root.flush()
+    expect(flow.commands).toHaveLength(1)
+    expect(flow.commands[0]?.action).toEqual({
+      kind: 'select',
+      to: { kind: 'step', key: childKey },
+    })
+  })
+
+  it('W4: W1 valid case moved across branches by keyboard only and saved field for field', async () => {
+    const existingTrue = {
+      id: 'existing_true',
+      name: 'Existing True',
+      type: 'Notification',
+      vendorTag: 'existing-true',
+      nested: { list: ['t', null, 1] },
+    }
+    const existingFalse = {
+      id: 'existing_false',
+      name: 'Existing False',
+      type: 'Notification',
+      vendorTag: 'existing-false',
+      nested: { list: ['f', null, 2] },
+    }
+    const targetRule = {
+      id: 'rule_target',
+      name: 'Target Rule',
+      type: 'Rule',
+      trueActions: [existingTrue],
+      falseActions: [existingFalse],
+      vendorTag: 'target-rule',
+      vendorMeta: { spelling: 'keepMe', flags: [true, null, 3] },
+    }
+    const rootSibling = {
+      id: 'root_sibling',
+      name: 'Root Sibling',
+      type: 'Notification',
+      vendorTag: 'root-sibling',
+      nested: { list: ['r', null, 0] },
+    }
+    const validTypes: readonly {
+      readonly id: string
+      readonly name: string
+      readonly type: string
+      readonly subType?: string
+    }[] = [
+      { id: 'step_data', name: 'Data', type: 'ServiceRequest', subType: 'DATA_REQUEST' },
+      { id: 'step_form', name: 'Form', type: 'ServiceRequest', subType: 'FORM_REQUEST' },
+      { id: 'step_rule', name: 'Dragged Rule', type: 'Rule' },
+      { id: 'step_lex', name: 'Logic Extension', type: 'LogicExtension' },
+      { id: 'step_custom', name: 'Custom', type: 'ServiceRequest', subType: 'CUSTOM' },
+      { id: 'step_connector', name: 'Connector', type: 'ServiceRequest', subType: 'CONNECTOR' },
+      { id: 'step_notify', name: 'Notification', type: 'Notification' },
+      { id: 'step_report', name: 'Report', type: 'ServiceRequest', subType: 'REPORT' },
+      { id: 'step_message', name: 'Message', type: 'ServiceRequest', subType: 'MESSAGE' },
+      { id: 'step_attachment', name: 'Attachment', type: 'ServiceRequest', subType: 'ATTACHMENTS' },
+      { id: 'step_watchlist', name: 'Watchlist', type: 'ServiceRequest', subType: 'WATCHLISTS' },
+      { id: 'step_xref', name: 'Cross Reference', type: 'CrossReference' },
+      { id: 'step_whitelist', name: 'White List', type: 'WhiteList' },
+      { id: 'step_orch', name: 'Sub Orchestration', type: 'Orchestration' },
+      { id: 'step_pause', name: 'Pause', type: 'Pause' },
+    ]
+    const validRows = validTypes.map((spec, index) => ({
+      ...spec,
+      description: `${spec.name} description`,
+      transformations: [{ mapFrom: 'Lot', input: `Line${index}`, custom: null }],
+      vendorFlag: index % 2 === 0,
+      nested: { values: [index, null, `row-${index}`] },
+      ...(spec.type === 'Rule' ? { trueActions: [], falseActions: [] } : {}),
+    }))
+    const { container, root, requests } = await mountStudio([targetRule, ...validRows, rootSibling])
+
+    const focusRow = async (name: string): Promise<HTMLElement> => {
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const active = activeInside(container)
+        if (active !== null) {
+          const card = active.closest<HTMLElement>('[data-step-key]')
+          if (card?.getAttribute('aria-label') === name && card === active) {
+            return card
+          }
+        }
+        pressKey(active ?? container, 'ArrowDown')
+        root.flush()
+        await Promise.resolve()
+      }
+      throw new Error(`Could not focus ${name} using arrow keys`)
+    }
+
+    for (const row of validRows) {
+      const card = await focusRow(row.name)
+      pressKey(card, 'F10', { shiftKey: true })
+      root.flush()
+      const item = menuItems(container).find(
+        (candidate) => candidate.textContent?.trim() === 'Move to end of True branch',
+      )
+      expect(item, `Move to end of True branch for ${row.name}`).toBeDefined()
+      if (item !== undefined) {
+        pressKey(item, 'Enter')
+      }
+      await flushMicrotasks()
+      root.flush()
+    }
+
+    clickButton(container, 'Lifecycle & OMW')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Save to Studio')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+
+    expect(requests).toHaveLength(1)
+    const posted = JSON.parse(String(requests[0]?.body['metaData'])) as Record<string, unknown>
+    const postedSteps = posted['orchestrationSteps'] as Record<string, unknown>[]
+    expect(postedSteps.map((row) => row['id'])).toEqual(['rule_target', 'root_sibling'])
+    const postedRule = postedSteps[0]
+    expect(postedRule).toBeDefined()
+    if (!postedRule) {
+      throw new Error('Expected posted target rule')
+    }
+    expect(JSON.stringify({ ...postedRule, trueActions: [] })).toBe(
+      JSON.stringify({ ...targetRule, trueActions: [] }),
+    )
+    const postedTrue = postedRule['trueActions'] as Record<string, unknown>[]
+    expect(postedTrue).toHaveLength(1 + validRows.length)
+    const postedTrueById = new Map(postedTrue.map((row) => [row['id'], row]))
+    expect(JSON.stringify(postedTrueById.get('existing_true'))).toBe(JSON.stringify(existingTrue))
+    for (const original of validRows) {
+      expect(JSON.stringify(postedTrueById.get(original.id))).toBe(JSON.stringify(original))
+    }
+    expect(JSON.stringify(postedRule['falseActions'])).toBe(JSON.stringify([existingFalse]))
+    expect(JSON.stringify(postedSteps[1])).toBe(JSON.stringify(rootSibling))
+  })
+
+  it('E2 offers pointer drag and Move to… the same commands excluding origin', async () => {
+    const steps = [
+      { id: 'drag-me', name: 'Drag Me', type: 'Notification' },
+      {
+        id: 'rule-1',
+        name: 'Rule One',
+        type: 'Rule',
+        trueActions: [{ id: 'true-a', name: 'True A', type: 'Notification' }],
+        falseActions: [{ id: 'false-a', name: 'False A', type: 'Notification' }],
+      },
+      { id: 'root-b', name: 'Root B', type: 'Notification' },
+    ]
+    const opened = openTestOrchestration({ name: 'ORCH_Slice12', orchestrationSteps: steps })
+    const sourceKey = stepKeyForStepId(opened, 'drag-me')
+    if (sourceKey === undefined) {
+      throw new Error('Missing drag-me key')
+    }
+    const openedTree = buildFlowTree(viewOrchestrationDraft(opened).rawSnapshot, opened.stepIndex)
+    const declared = declareMoves(openedTree, sourceKey).filter(
+      (candidate) => candidate.move !== null,
+    )
+    expect(declared.length).toBeGreaterThan(1)
+
+    const menuLabelMount = await mountFlow(steps, { doc: opened })
+    actionsButton(menuLabelMount.container, sourceKey).click()
+    menuLabelMount.root.flush()
+    expect(menuItems(menuLabelMount.container).map((item) => item.textContent?.trim())).toEqual(
+      declared.map((candidate) => candidate.label),
+    )
+    menuLabelMount.root.dispose()
+    roots.splice(roots.indexOf(menuLabelMount.root), 1)
+
+    const menuCommands: string[] = []
+    for (const candidate of declared) {
+      const flow = await mountFlow(steps, { doc: opened })
+      actionsButton(flow.container, sourceKey).click()
+      flow.root.flush()
+      const item = menuItems(flow.container).find(
+        (menuItem) => menuItem.textContent?.trim() === candidate.label,
+      )
+      expect(item, `Move to… item ${candidate.label}`).toBeDefined()
+      item?.click()
+      flow.root.flush()
+      expect(flow.commands).toHaveLength(1)
+      menuCommands.push(
+        JSON.stringify({
+          key: sourceKey,
+          to: flow.commands[0]?.action.kind === 'move' ? flow.commands[0].action.to : null,
+        }),
+      )
+      flow.root.dispose()
+      roots.splice(roots.indexOf(flow.root), 1)
+    }
+
+    const pointerCandidateCommands = declared.map((candidate) =>
+      JSON.stringify({ key: sourceKey, to: candidate.move }),
+    )
+    expect(new Set(menuCommands)).toEqual(new Set(pointerCandidateCommands))
+    expect(menuCommands).toHaveLength(declared.length)
+
+    // Spot-check that a real pointer drag dispatches the same declared command.
+    for (const label of ['Move before True A', 'Move to end of False branch'] as const) {
+      const candidate = declared.find((item) => item.label === label)
+      expect(candidate).toBeDefined()
+      if (candidate === undefined) {
+        throw new Error(`Missing declared candidate ${label}`)
+      }
+      const command = await dragCommandTo(steps, 'drag-me', candidate.state(), opened)
+      expect(command?.action.kind).toBe('move')
+      expect(
+        JSON.stringify({
+          key: sourceKey,
+          to: command?.action.kind === 'move' ? command.action.to : null,
+        }),
+      ).toBe(JSON.stringify({ key: sourceKey, to: candidate.move }))
+    }
+  })
+
+  it('E4 refuses a stale Move to… choice after undo and leaves the document unchanged', async () => {
+    const steps = [
+      { id: 'step-a', name: 'Step A', type: 'Notification' },
+      { id: 'step-b', name: 'Step B', type: 'Notification' },
+      { id: 'step-c', name: 'Step C', type: 'Notification' },
+    ]
+    const flow = await mountFlow(steps)
+    const keyA = flow.keyForId('step-a')
+    actionsButton(flow.container, keyA).click()
+    flow.root.flush()
+    const firstMove = menuItems(flow.container).find(
+      (item) => item.textContent?.trim() === 'Move to end of root',
+    )
+    expect(firstMove).toBeDefined()
+    firstMove?.click()
+    await flushMicrotasks()
+    flow.root.flush()
+    expect(flow.commands).toHaveLength(1)
+    expect(flow.current().revision).toBeGreaterThan(flow.doc.revision)
+
+    pressKey(stepCard(flow.container, keyA), 'F10', { shiftKey: true })
+    flow.root.flush()
+    const firstLabel = menuItems(flow.container)[0]?.textContent?.trim()
+    expect(firstLabel).toBeDefined()
+
+    const changed = undoWorkbenchDoc(flow.current())
+    flow.setCurrent(changed)
+    await flushMicrotasks()
+    flow.root.flush()
+    const snapshotBefore = currentWireSnapshot(flow.current())
+    const selectionBefore = flow.current().selection
+    const staleItem = menuItems(flow.container).find(
+      (item) => item.textContent?.trim() === firstLabel,
+    )
+    expect(staleItem).toBeDefined()
+    if (staleItem !== undefined) {
+      pressKey(staleItem, 'Enter')
+    }
+    await flushMicrotasks()
+    flow.root.flush()
+    expect(flow.outcomes.at(-1)?.result).toBe('rejected')
+    expect(currentWireSnapshot(flow.current())).toEqual(snapshotBefore)
+    expect(flow.current().selection).toEqual(selectionBefore)
   })
 })

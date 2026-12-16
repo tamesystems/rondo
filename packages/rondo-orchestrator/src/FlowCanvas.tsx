@@ -20,6 +20,7 @@ import {
   type Sampler,
   type Tone,
   typeScale,
+  zIndex,
 } from '@tamesystems/rondo-ui'
 
 import type { CanvasWorkObserver } from './canvas-work.ts'
@@ -53,6 +54,7 @@ import {
   flowTreeNodeOrder,
   flowTreeRightTarget,
   nodeRefEquals,
+  type FlowTreeMoveCandidate,
   type FlowTreeRow,
   type Lane,
   type NodeRef,
@@ -121,6 +123,12 @@ export function stepKindBadge(step: OrchestrationStepNode): {
   return { tone: 'neutral', icon: 'list', label }
 }
 
+interface OpenMoveMenu {
+  readonly key: StepKey
+  readonly ticket: WorkbenchAsyncTicket
+  readonly candidates: readonly FlowTreeMoveCandidate[]
+}
+
 interface CanvasInteractionState {
   openInsertKey?: string | undefined
   dragSession?: { readonly docKey: string; readonly dispose: () => void } | undefined
@@ -135,6 +143,8 @@ interface CanvasInteractionState {
   focusDoc?: string | undefined
   focusedNode?: NodeRef | undefined
   rememberedRule?: StepKey | undefined
+  openMenu?: OpenMoveMenu | undefined
+  focusMenuFirst: boolean
   autoFocusStart: boolean
 }
 
@@ -174,6 +184,10 @@ function nodeRefFromElement(element: Element): NodeRef | undefined {
 
 function focusFlowNode(ui: CanvasInteractionState, ref: NodeRef): void {
   nodeElement(ui.canvasEl, ref)?.focus()
+}
+
+function menuItemElements(menu: Element | null): HTMLButtonElement[] {
+  return menu === null ? [] : [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
 }
 
 const DEFAULT_CARD_HEIGHT = 56
@@ -233,6 +247,8 @@ interface StepRenderContext {
     | ((stepKey: StepKey, event: PointerEvent, sourceEl: HTMLElement) => void)
     | undefined
   readonly focusedNode: NodeRef
+  readonly beginActionMenu?: ((key: StepKey) => void) | undefined
+  readonly chooseActionMenu?: ((candidate: FlowTreeMoveCandidate) => void) | undefined
 }
 
 function renderFlowEdge(
@@ -426,6 +442,81 @@ function renderStepDebugButton(stepId: string | undefined, ctx: StepRenderContex
   )
 }
 
+function renderStepActionMenu(
+  step: OrchestrationStepNode,
+  key: StepKey,
+  ctx: StepRenderContext,
+): RemixNode {
+  if (ctx.beginActionMenu === undefined) {
+    return null
+  }
+  const open = ctx.ui.openMenu?.key === key ? ctx.ui.openMenu : undefined
+  return (
+    <>
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={`Actions for ${step.name}`}
+        aria-haspopup="menu"
+        aria-expanded={open !== undefined}
+        mix={[
+          cardMiniBtn,
+          on('click', (ev) => {
+            ev.stopPropagation()
+            ctx.beginActionMenu?.(key)
+          }),
+          on('keydown', (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault()
+              ev.stopPropagation()
+              ctx.beginActionMenu?.(key)
+            }
+          }),
+        ]}
+      >
+        Actions
+      </button>
+      {open !== undefined ? (
+        <div role="menu" aria-label={`Move to for ${step.name}`} mix={stageActionMenu}>
+          <div role="presentation" mix={stageActionMenuHeading}>
+            Move to…
+          </div>
+          {open.candidates
+            .filter((candidate) => candidate.move !== null)
+            .map((candidate, candidateIndex) => (
+              <button
+                key={candidate.id}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                data-menu-candidate={candidate.id}
+                mix={[
+                  stageActionMenuItem,
+                  on('click', (ev) => {
+                    ev.stopPropagation()
+                    ctx.chooseActionMenu?.(candidate)
+                  }),
+                  ...(candidateIndex === 0
+                    ? [
+                        ref((node: HTMLButtonElement) => {
+                          if (ctx.ui.focusMenuFirst && open.key === key) {
+                            ctx.ui.focusMenuFirst = false
+                            node.focus()
+                          }
+                        }),
+                      ]
+                    : []),
+                ]}
+              >
+                {candidate.label}
+              </button>
+            ))}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 function renderStepInlineControls(
   step: OrchestrationStepNode,
   index: number,
@@ -438,13 +529,18 @@ function renderStepInlineControls(
   const debugNode = renderStepDebugButton(key, ctx)
   const showEditControls = ctx.showEditControls && !readOnly
   const showOpen = ctx.onOpenStepUdo !== undefined && Boolean(step.udoName) && !showEditControls
-  if (debugNode === null && !showEditControls && !showOpen) {
+  const actionMenu =
+    key !== undefined && ctx.beginActionMenu !== undefined && !readOnly
+      ? renderStepActionMenu(step, key, ctx)
+      : null
+  if (debugNode === null && !showEditControls && !showOpen && actionMenu === null) {
     return null
   }
   return (
     <div mix={cardInlineActions}>
       {debugNode}
       {renderStepEditButtons(step, index, keys, lane, key, readOnly, ctx)}
+      {actionMenu}
       {showOpen ? (
         <button
           type="button"
@@ -1049,6 +1145,28 @@ function createFlowReflow() {
   }
 }
 
+function renderStageStepMetaRow(
+  step: OrchestrationStepNode,
+  isReadOnly: boolean,
+  readOnlyMarking: string,
+): RemixNode {
+  if (isReadOnly) {
+    return (
+      <span mix={readOnlyMark} title={readOnlyMarking}>
+        {readOnlyMarking}
+      </span>
+    )
+  }
+  return (
+    <>
+      {step.udoName ? <code mix={codeChip}>{step.udoName}</code> : <span />}
+      <span mix={metaMuted}>
+        {step.transformations.length} mapping{step.transformations.length === 1 ? '' : 's'}
+      </span>
+    </>
+  )
+}
+
 function renderStageStepCard(
   step: OrchestrationStepNode,
   key: StepKey,
@@ -1090,6 +1208,7 @@ function renderStageStepCard(
           isDimmedByLineage,
         }),
         ...(dragEnabled ? [stepCardDraggable] : []),
+        ...(ctx.ui.openMenu?.key === key ? [stageCardMenuOpen] : []),
         on('focus', () => {
           if (!nodeRefEquals(ctx.ui.focusedNode, nodeRef)) {
             ctx.ui.focusedNode = nodeRef
@@ -1125,20 +1244,7 @@ function renderStageStepCard(
         <span mix={stepTitle}>{step.name}</span>
         {step.description ? <span mix={stepDesc}>{step.description}</span> : null}
       </ToggleButton>
-      <div mix={stepMetaRow}>
-        {isReadOnly ? (
-          <span mix={readOnlyMark} title={readOnlyMarking}>
-            {readOnlyMarking}
-          </span>
-        ) : (
-          <>
-            {step.udoName ? <code mix={codeChip}>{step.udoName}</code> : <span />}
-            <span mix={metaMuted}>
-              {step.transformations.length} mapping{step.transformations.length === 1 ? '' : 's'}
-            </span>
-          </>
-        )}
-      </div>
+      <div mix={stepMetaRow}>{renderStageStepMetaRow(step, isReadOnly, readOnlyMarking)}</div>
     </article>
   )
 }
@@ -1460,6 +1566,66 @@ function createDispatchAction(
   }
 }
 
+function createActionMenuController(options: {
+  readonly props: FlowCanvasProps
+  readonly interactive: boolean
+  readonly targetDoc: OrchestrationDocument
+  readonly ui: CanvasInteractionState
+  readonly onRender: () => void
+}): {
+  readonly beginActionMenu?: ((key: StepKey) => void) | undefined
+  readonly chooseActionMenu?: ((candidate: FlowTreeMoveCandidate) => void) | undefined
+} {
+  const { props, interactive, targetDoc, ui, onRender } = options
+  if (!interactive || props.dispatch === undefined || props.captureDocumentTicket === undefined) {
+    return { beginActionMenu: undefined, chooseActionMenu: undefined }
+  }
+  const beginActionMenu = (key: StepKey): void => {
+    if (ui.openMenu?.key === key) {
+      ui.openMenu = undefined
+      ui.focusMenuFirst = false
+      onRender()
+      return
+    }
+    const tree = buildFlowTree(targetDoc.rawSnapshot, props.stepIndex)
+    if (readOnlyStepKeys(tree).has(key)) {
+      return
+    }
+    const declared = declareMoves(tree, key)
+    if (declared.length <= 1) {
+      return
+    }
+    const ticket = props.captureDocumentTicket?.()
+    if (ticket === undefined) {
+      return
+    }
+    ui.openMenu = { key, ticket, candidates: declared }
+    ui.focusMenuFirst = true
+    onRender()
+  }
+  const chooseActionMenu = (candidate: FlowTreeMoveCandidate): void => {
+    const menu = ui.openMenu
+    if (menu === undefined) {
+      return
+    }
+    const chosen = menu.candidates.find((item) => item.id === candidate.id) ?? candidate
+    ui.openMenu = undefined
+    ui.focusMenuFirst = false
+    ui.rememberedRule = undefined
+    const nodeRef: NodeRef = { kind: 'step', key: menu.key }
+    ui.focusedNode = nodeRef
+    focusFlowNode(ui, nodeRef)
+    if (chosen.move !== null) {
+      props.dispatch?.({
+        ticket: menu.ticket,
+        action: { kind: 'move', key: menu.key, to: chosen.move },
+      })
+    }
+    onRender()
+  }
+  return { beginActionMenu, chooseActionMenu }
+}
+
 function createCanvasStepContext(options: {
   readonly props: FlowCanvasProps
   readonly selection: CanvasSelection
@@ -1573,6 +1739,13 @@ function createCanvasStepContext(options: {
     }
     dispatchAction?.({ kind: 'select', to: next })
   }
+  const { beginActionMenu, chooseActionMenu } = createActionMenuController({
+    props,
+    interactive,
+    targetDoc,
+    ui,
+    onRender,
+  })
   return {
     selection,
     selectedStepKey: selectedStepKeyOf(selection),
@@ -1594,6 +1767,8 @@ function createCanvasStepContext(options: {
     onToggleBreakpoint: props.onToggleBreakpoint,
     onBeginStepDrag,
     focusedNode: ui.focusedNode ?? nodeRefForSelection(selection),
+    beginActionMenu,
+    chooseActionMenu,
   }
 }
 
@@ -1603,6 +1778,97 @@ interface FlowKeyContext {
   readonly tree: FlowTree
   readonly ctx: StepRenderContext
   readonly props: FlowCanvasProps
+}
+
+function closeFlowMenu(ctx: StepRenderContext): void {
+  const { ui } = ctx
+  ui.openMenu = undefined
+  ui.focusMenuFirst = false
+  ui.rememberedRule = undefined
+  ctx.onRender()
+  if (ui.focusedNode !== undefined) {
+    focusFlowNode(ui, ui.focusedNode)
+  }
+}
+
+function nextMenuItemIndex(key: string, currentIndex: number, count: number): number {
+  if (key === 'Home') {
+    return 0
+  }
+  if (key === 'End') {
+    return count - 1
+  }
+  if (key === 'ArrowDown') {
+    return (Math.max(-1, currentIndex) + 1) % count
+  }
+  return currentIndex <= 0 ? count - 1 : currentIndex - 1
+}
+
+function handleMenuItemNavigationKey(
+  event: KeyboardEvent,
+  items: readonly HTMLButtonElement[],
+  activeItem: HTMLButtonElement | null,
+): boolean {
+  if (
+    event.key !== 'ArrowDown' &&
+    event.key !== 'ArrowUp' &&
+    event.key !== 'Home' &&
+    event.key !== 'End'
+  ) {
+    return false
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  if (items.length === 0) {
+    return true
+  }
+  const currentIndex = activeItem === null ? -1 : items.indexOf(activeItem)
+  items[nextMenuItemIndex(event.key, currentIndex, items.length)]?.focus()
+  return true
+}
+
+function handleMenuItemChoiceKey(
+  event: KeyboardEvent,
+  activeItem: HTMLButtonElement | null,
+  ctx: StepRenderContext,
+): boolean {
+  if ((event.key !== 'Enter' && event.key !== ' ') || activeItem === null) {
+    return false
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  const id = activeItem.getAttribute('data-menu-candidate')
+  const candidate = ctx.ui.openMenu?.candidates.find((item) => item.id === id)
+  if (candidate !== undefined) {
+    ctx.chooseActionMenu?.(candidate)
+  }
+  return true
+}
+
+function handleFlowMenuKey(context: FlowKeyContext): boolean {
+  const { event, target, ctx } = context
+  const menuEl = target?.closest<HTMLElement>('[role="menu"]') ?? null
+  if (menuEl !== null) {
+    const items = menuItemElements(menuEl)
+    const activeItem = target?.closest<HTMLButtonElement>('[role="menuitem"]') ?? null
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      closeFlowMenu(ctx)
+      return true
+    }
+    if (handleMenuItemNavigationKey(event, items, activeItem)) {
+      return true
+    }
+    return handleMenuItemChoiceKey(event, activeItem, ctx)
+  }
+  if (ctx.ui.openMenu === undefined || event.key !== 'Escape') {
+    return false
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  closeFlowMenu(ctx)
+  return true
 }
 
 function focusInspectorFilter(props: FlowCanvasProps): boolean {
@@ -1686,6 +1952,22 @@ function handleFlowFilterKey(context: FlowKeyContext): boolean {
   return false
 }
 
+function handleFlowModifierKey(context: FlowKeyContext, currentRef: NodeRef): boolean {
+  const { event, ctx } = context
+  if (event.shiftKey && event.key === 'F10') {
+    event.preventDefault()
+    event.stopPropagation()
+    if (currentRef.kind === 'step') {
+      ctx.beginActionMenu?.(currentRef.key)
+    }
+    return true
+  }
+  if (handleFlowFilterKey(context)) {
+    return true
+  }
+  return false
+}
+
 function handleFlowActivateKey(context: FlowKeyContext, currentRef: NodeRef): boolean {
   const { event, ctx } = context
   if (event.key !== 'Enter' && event.key !== ' ') {
@@ -1703,6 +1985,10 @@ function handleFlowActivateKey(context: FlowKeyContext, currentRef: NodeRef): bo
   }
   ctx.select(nextSelection)
   return true
+}
+
+function handleFlowEditKey(context: FlowKeyContext, currentRef: NodeRef): void {
+  handleFlowActivateKey(context, currentRef)
 }
 
 function isEditableFlowKeyTarget(target: Element | null): boolean {
@@ -1723,6 +2009,9 @@ function handleFlowCanvasKeyDown(context: FlowKeyContext): void {
   if (event.key !== 'ArrowRight') {
     ctx.ui.rememberedRule = undefined
   }
+  if (handleFlowMenuKey(context)) {
+    return
+  }
   const nodeTarget =
     target instanceof HTMLElement && target.hasAttribute('data-flow-node') ? target : null
   if (nodeTarget === null) {
@@ -1732,13 +2021,10 @@ function handleFlowCanvasKeyDown(context: FlowKeyContext): void {
   if (currentRef === undefined) {
     return
   }
-  if (handleFlowFocusKey(context, currentRef)) {
+  if (handleFlowFocusKey(context, currentRef) || handleFlowModifierKey(context, currentRef)) {
     return
   }
-  if (handleFlowFilterKey(context)) {
-    return
-  }
-  handleFlowActivateKey(context, currentRef)
+  handleFlowEditKey(context, currentRef)
 }
 
 function initializeCanvasFocus(
@@ -1752,6 +2038,8 @@ function initializeCanvasFocus(
     ui.focusDoc = docName
     ui.focusedNode = nodeRefForSelection(selection)
     ui.rememberedRule = undefined
+    ui.openMenu = undefined
+    ui.focusMenuFirst = false
     ui.autoFocusStart = selection.kind === 'start'
   }
   const focusedBeforeRender = ui.focusedNode
@@ -1769,6 +2057,7 @@ function createCanvasInteractionState(signal: AbortSignal): CanvasInteractionSta
     traceRibbonOpen: false,
     zoom: 100,
     ownerSignal: signal,
+    focusMenuFirst: false,
     autoFocusStart: false,
   }
 }
@@ -2103,6 +2392,46 @@ const cardMiniBtn = css({
   fontFamily: 'inherit',
   '&:disabled': { opacity: 0.4, cursor: 'default' },
   '&:hover:not(:disabled)': { borderColor: color.brand, color: color.brand },
+})
+const stageCardMenuOpen = css({
+  overflow: 'visible',
+  zIndex: zIndex.dropdown,
+})
+const stageActionMenu = css({
+  position: 'absolute',
+  top: '100%',
+  right: 0,
+  display: 'grid',
+  gap: '1px',
+  minWidth: '180px',
+  maxHeight: '260px',
+  overflowY: 'auto',
+  padding: '4px',
+  borderRadius: '6px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  boxShadow: elevation.sm,
+  zIndex: zIndex.dropdown,
+})
+const stageActionMenuHeading = css({
+  padding: '2px 5px',
+  fontSize: typeScale.xxs,
+  fontWeight: 700,
+  color: color.textSecondary,
+})
+const stageActionMenuItem = css({
+  appearance: 'none',
+  padding: '3px 6px',
+  borderRadius: '4px',
+  border: 'none',
+  background: 'transparent',
+  color: color.text,
+  fontSize: typeScale.xs,
+  textAlign: 'left',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { background: color.brandTint, color: color.brand },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const dragGripPill = css({
   display: 'inline-flex',
