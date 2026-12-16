@@ -981,6 +981,26 @@ const RONDO_ORCHESTRATOR_SAMPLES: Readonly<Record<string, Readonly<Record<string
       [FLOW_TREE_A, 'k1:a:b:0', 1],
       [FLOW_TREE_B, undefined, -1],
     ],
+    adjacentFlowTreeNode: [
+      [FLOW_TREE_A, { kind: 'start' }, 1],
+      [FLOW_TREE_B, { kind: 'end' }, -1],
+    ],
+    nodeRefEquals: [
+      [{ kind: 'start' }, { kind: 'start' }],
+      [{ kind: 'start' }, { kind: 'end' }],
+    ],
+    flowTreeLeftTarget: [
+      [FLOW_TREE_A, { kind: 'step', key: 'k1:a:b:0' }],
+      [FLOW_TREE_B, { kind: 'step', key: 'k1:a:b:1' }],
+    ],
+    flowTreeRightTarget: [
+      [FLOW_TREE_A, { kind: 'step', key: 'k1:a:b:0' }, undefined],
+      [FLOW_TREE_B, { kind: 'step', key: 'k1:a:b:0' }, undefined],
+    ],
+    flowTreeLaneMoveTarget: [
+      [FLOW_TREE_A, 'k1:a:b:0', 1],
+      [FLOW_TREE_B, 'k1:a:b:1', -1],
+    ],
   },
   'rondo-orchestrator:flow-layout': FLOW_LAYOUT_SAMPLES,
   'rondo-orchestrator:canvas-command': {

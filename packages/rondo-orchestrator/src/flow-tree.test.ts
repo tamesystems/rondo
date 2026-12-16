@@ -3,13 +3,18 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   adjacentFlowTreeKey,
+  adjacentFlowTreeNode,
   buildFlowTree,
   declareMoves,
   flowTreeHasKey,
   flowTreeLane,
+  flowTreeLaneMoveTarget,
+  flowTreeLeftTarget,
   flowTreeNodeOrder,
+  flowTreeRightTarget,
   flowTreeStepKeys,
   moveInFlowTree,
+  nodeRefEquals,
   planFlowTreeMove,
   type FlowTree,
   type FlowTreeRow,
@@ -831,6 +836,222 @@ describe('flow-tree kernel: lanes, order and declareMoves', () => {
         ),
         { numRuns: 30, seed: 20261215 },
       )
+    }),
+  )
+
+  it(
+    'navigates nodes, branches and one-slot lane moves from the same FlowTree',
+    safelyRun(() => {
+      const snapshot = {
+        orchestrationSteps: [
+          { id: 'a', name: 'Alpha', type: 'Notification', tag: 'A' },
+          {
+            id: 'r',
+            name: 'Rule R',
+            type: 'Rule',
+            tag: 'R',
+            trueActions: [
+              {
+                id: 'nr',
+                name: 'Nested Rule',
+                type: 'Rule',
+                tag: 'NR',
+                trueActions: [{ id: 'nt', name: 'Nested True', type: 'Notification', tag: 'NT' }],
+                falseActions: [],
+              },
+              { id: 't2', name: 'True Two', type: 'Notification', tag: 'T2' },
+            ],
+            falseActions: [{ id: 'f', name: 'False One', type: 'Notification', tag: 'F' }],
+          },
+          { id: 'b', name: 'Beta', type: 'Notification', tag: 'B' },
+        ],
+      }
+      const index = indexOf(snapshot)
+      const tree = mustBuildFlowTree(snapshot, index)
+      const keys = keysByTag(snapshot, index)
+      const keyA = keys.get('A') as StepKey
+      const keyR = keys.get('R') as StepKey
+      const keyNR = keys.get('NR') as StepKey
+      const keyNT = keys.get('NT') as StepKey
+      const keyT2 = keys.get('T2') as StepKey
+      const keyF = keys.get('F') as StepKey
+      const keyB = keys.get('B') as StepKey
+      const emptyTree: FlowTree = { rootField: 'steps', rows: [] }
+      const start = { kind: 'start' as const }
+      const end = { kind: 'end' as const }
+
+      expect(adjacentFlowTreeNode(tree, start, -1)).toEqual(start)
+      expect(adjacentFlowTreeNode(tree, start, 1)).toEqual({ kind: 'step', key: keyA })
+      expect(adjacentFlowTreeNode(tree, end, 1)).toEqual(end)
+      expect(adjacentFlowTreeNode(tree, end, -1)).toEqual({ kind: 'step', key: keyB })
+
+      const firstRight = flowTreeRightTarget(tree, { kind: 'step', key: keyR }, undefined)
+      expect(firstRight).toEqual({
+        target: { kind: 'step', key: keyNR },
+        rememberedRule: keyR,
+      })
+      const secondRight = flowTreeRightTarget(tree, firstRight.target, firstRight.rememberedRule)
+      expect(secondRight).toEqual({
+        target: { kind: 'step', key: keyF },
+        rememberedRule: undefined,
+      })
+      expect(flowTreeRightTarget(tree, { kind: 'step', key: keyNT }, undefined)).toEqual({
+        target: { kind: 'step', key: keyNT },
+        rememberedRule: undefined,
+      })
+      expect(flowTreeLeftTarget(tree, { kind: 'step', key: keyT2 })).toEqual({
+        kind: 'step',
+        key: keyR,
+      })
+      expect(flowTreeLeftTarget(tree, { kind: 'step', key: keyA })).toEqual({
+        kind: 'step',
+        key: keyA,
+      })
+      expect(flowTreeLeftTarget(tree, start)).toEqual(start)
+
+      expect(flowTreeLaneMoveTarget(tree, keyA, -1)).toBeUndefined()
+      expect(flowTreeLaneMoveTarget(tree, keyA, 1)).toEqual({
+        lane: { kind: 'root' },
+        before: keyB,
+      })
+      expect(flowTreeLaneMoveTarget(tree, keyT2, -1)).toEqual({
+        lane: { kind: 'branch', parent: keyR, arm: 'true' },
+        before: keyNR,
+      })
+      expect(flowTreeLaneMoveTarget(tree, keyT2, 1)).toBeUndefined()
+      expect(flowTreeLaneMoveTarget(tree, 'missing' as StepKey, 1)).toBeUndefined()
+      expect(nodeRefEquals(undefined, start)).toBe(false)
+      expect(nodeRefEquals(start, start)).toBe(true)
+      expect(nodeRefEquals({ kind: 'step', key: keyA }, { kind: 'step', key: keyA })).toBe(true)
+      expect(nodeRefEquals({ kind: 'step', key: keyA }, { kind: 'step', key: keyB })).toBe(false)
+      expect(nodeRefEquals(start, end)).toBe(false)
+
+      // Missing current nodes clamp to the edge they move toward.
+      expect(adjacentFlowTreeNode(tree, { kind: 'step', key: 'missing' as StepKey }, 1)).toEqual(
+        start,
+      )
+      expect(adjacentFlowTreeNode(tree, { kind: 'step', key: 'missing' as StepKey }, -1)).toEqual(
+        end,
+      )
+      expect(adjacentFlowTreeNode(tree, start, -1)).toEqual(start)
+      expect(adjacentFlowTreeNode(tree, end, 1)).toEqual(end)
+
+      // Rules with an empty True or False branch fall through to the other branch or stay put.
+      const branchlessSnapshot = {
+        orchestrationSteps: [
+          {
+            id: 'r1',
+            name: 'False Only',
+            type: 'Rule',
+            tag: 'R1',
+            trueActions: [],
+            falseActions: [{ id: 'f1', name: 'False One', type: 'Notification', tag: 'F1' }],
+          },
+          {
+            id: 'r2',
+            name: 'Empty Rule',
+            type: 'Rule',
+            tag: 'R2',
+            trueActions: [],
+            falseActions: [],
+          },
+          {
+            id: 'r3',
+            name: 'True Only',
+            type: 'Rule',
+            tag: 'R3',
+            trueActions: [{ id: 't3', name: 'True Three', type: 'Notification', tag: 'T3' }],
+            falseActions: [],
+          },
+        ],
+      }
+      const branchlessIndex = indexOf(branchlessSnapshot)
+      const branchlessTree = mustBuildFlowTree(branchlessSnapshot, branchlessIndex)
+      const branchlessKeys = keysByTag(branchlessSnapshot, branchlessIndex)
+      const falseOnly = { kind: 'step' as const, key: branchlessKeys.get('R1') as StepKey }
+      const emptyRule = { kind: 'step' as const, key: branchlessKeys.get('R2') as StepKey }
+      const trueOnly = { kind: 'step' as const, key: branchlessKeys.get('R3') as StepKey }
+      expect(flowTreeRightTarget(branchlessTree, falseOnly, undefined)).toEqual({
+        target: { kind: 'step', key: branchlessKeys.get('F1') as StepKey },
+        rememberedRule: undefined,
+      })
+      expect(flowTreeRightTarget(branchlessTree, emptyRule, undefined)).toEqual({
+        target: emptyRule,
+        rememberedRule: undefined,
+      })
+      const trueRight = flowTreeRightTarget(branchlessTree, trueOnly, undefined)
+      expect(trueRight).toEqual({
+        target: { kind: 'step', key: branchlessKeys.get('T3') as StepKey },
+        rememberedRule: trueOnly.key,
+      })
+      expect(
+        flowTreeRightTarget(branchlessTree, trueRight.target, trueRight.rememberedRule),
+      ).toEqual({ target: trueRight.target, rememberedRule: undefined })
+      expect(flowTreeRightTarget(tree, { kind: 'step', key: keyT2 }, 'missing' as StepKey)).toEqual(
+        {
+          target: { kind: 'step', key: keyT2 },
+          rememberedRule: undefined,
+        },
+      )
+      expect(
+        flowTreeRightTarget(tree, { kind: 'step', key: 'missing' as StepKey }, undefined),
+      ).toEqual({ target: { kind: 'step', key: 'missing' as StepKey }, rememberedRule: undefined })
+
+      // A non-rule row with hidden child rows is not treated as a Rule branch.
+      const opaqueChildrenTree: FlowTree = {
+        rootField: 'steps',
+        rows: [
+          {
+            key: 'opaque' as StepKey,
+            name: 'Opaque',
+            isRule: false,
+            trueBranch: {
+              state: 'list',
+              rows: [
+                {
+                  key: 'hidden-t' as StepKey,
+                  name: 'Hidden T',
+                  isRule: false,
+                  trueBranch: { state: 'absent', rows: [] },
+                  falseBranch: { state: 'absent', rows: [] },
+                },
+              ],
+            },
+            falseBranch: {
+              state: 'list',
+              rows: [
+                {
+                  key: 'hidden-f' as StepKey,
+                  name: 'Hidden F',
+                  isRule: false,
+                  trueBranch: { state: 'absent', rows: [] },
+                  falseBranch: { state: 'absent', rows: [] },
+                },
+              ],
+            },
+          },
+        ],
+      }
+      expect(
+        flowTreeRightTarget(
+          opaqueChildrenTree,
+          { kind: 'step', key: 'hidden-t' as StepKey },
+          'opaque' as StepKey,
+        ),
+      ).toEqual({
+        target: { kind: 'step', key: 'hidden-t' as StepKey },
+        rememberedRule: undefined,
+      })
+      expect(flowTreeLeftTarget(emptyTree, start)).toEqual(start)
+      expect(flowTreeLeftTarget(emptyTree, end)).toEqual(end)
+      expect(flowTreeLeftTarget(emptyTree, { kind: 'step', key: 'missing' as StepKey })).toEqual({
+        kind: 'step',
+        key: 'missing' as StepKey,
+      })
+      expect(flowTreeRightTarget(emptyTree, start, undefined)).toEqual({
+        target: start,
+        rememberedRule: undefined,
+      })
     }),
   )
 })

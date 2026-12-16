@@ -532,3 +532,118 @@ export function adjacentFlowTreeKey(
   const next = Math.max(0, Math.min(keys.length - 1, index + delta))
   return keys[next]
 }
+
+/** Returns the neighbouring node in node order (Start, preorder steps, End), clamped at both edges. */
+export function adjacentFlowTreeNode(tree: FlowTree, current: NodeRef, delta: -1 | 1): NodeRef {
+  const order = flowTreeNodeOrder(tree)
+  const index = order.findIndex((node) => nodeRefEquals(node, current))
+  let targetIndex: number
+  if (index < 0) {
+    targetIndex = delta === 1 ? 0 : order.length - 1
+  } else {
+    targetIndex = Math.max(0, Math.min(order.length - 1, index + delta))
+  }
+  return order[targetIndex] as NodeRef
+}
+
+export function nodeRefEquals(left: NodeRef | undefined, right: NodeRef): boolean {
+  if (left === undefined || left.kind !== right.kind) {
+    return false
+  }
+  if (left.kind !== 'step') {
+    return true
+  }
+  return right.kind === 'step' && left.key === right.key
+}
+
+/** Left from a branch step focuses its parent rule; elsewhere focus stays put. */
+export function flowTreeLeftTarget(tree: FlowTree, current: NodeRef): NodeRef {
+  if (current.kind === 'step') {
+    const location = findRow(tree, current.key)
+    if (location?.lane.kind === 'branch') {
+      return { kind: 'step', key: location.lane.parent }
+    }
+  }
+  return current
+}
+
+export interface FlowTreeRightTarget {
+  readonly target: NodeRef
+  readonly rememberedRule: StepKey | undefined
+}
+
+function firstBranchStep(
+  tree: FlowTree,
+  parent: StepKey,
+  arm: 'true' | 'false',
+): StepKey | undefined {
+  const parentRow = findRow(tree, parent)
+  if (parentRow === undefined) {
+    return
+  }
+  if (!parentRow.row.isRule) {
+    return
+  }
+  const branch = arm === 'true' ? parentRow.row.trueBranch : parentRow.row.falseBranch
+  return branch.rows[0]?.key
+}
+
+/**
+ * Right on a rule focuses the first True step and remembers the rule for one keystroke.
+ * The next Right on that first True step jumps to the rule's first False step instead of
+ * letting a nested rule capture it.
+ */
+export function flowTreeRightTarget(
+  tree: FlowTree,
+  current: NodeRef,
+  rememberedRule: StepKey | undefined,
+): FlowTreeRightTarget {
+  if (current.kind === 'step') {
+    if (rememberedRule !== undefined) {
+      const firstTrue = firstBranchStep(tree, rememberedRule, 'true')
+      if (firstTrue === current.key) {
+        const firstFalse = firstBranchStep(tree, rememberedRule, 'false')
+        return {
+          target: firstFalse === undefined ? current : { kind: 'step', key: firstFalse },
+          rememberedRule: undefined,
+        }
+      }
+    }
+    const location = findRow(tree, current.key)
+    if (location !== undefined && location.row.isRule) {
+      const firstTrue = firstBranchStep(tree, current.key, 'true')
+      if (firstTrue !== undefined) {
+        return { target: { kind: 'step', key: firstTrue }, rememberedRule: current.key }
+      }
+      const firstFalse = firstBranchStep(tree, current.key, 'false')
+      return {
+        target: firstFalse === undefined ? current : { kind: 'step', key: firstFalse },
+        rememberedRule: undefined,
+      }
+    }
+  }
+  return { target: current, rememberedRule: undefined }
+}
+
+/** Picks the declared move exactly one slot up or down in the step's own lane, if it exists. */
+export function flowTreeLaneMoveTarget(
+  tree: FlowTree,
+  key: StepKey,
+  delta: -1 | 1,
+): Slot | undefined {
+  const location = findRow(tree, key)
+  if (location === undefined) {
+    return undefined
+  }
+  const wantedDestination = location.index + delta
+  for (const candidate of declareMoves(tree, key)) {
+    if (candidate.move === null || !sameLane(candidate.move.lane, location.lane)) {
+      continue
+    }
+    const plan = planFlowTreeMove(tree, key, candidate.move)
+    if (plan?.destination.index === wantedDestination) {
+      return candidate.move
+    }
+  }
+  return undefined
+}

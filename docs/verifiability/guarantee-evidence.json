@@ -1205,6 +1205,10 @@
           {
             "file": "scripts/architecture.test.ts",
             "name": "bans DOM and geometry imports in every candidate builder and routes canvas commands through one ticket-checked dispatch"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-tree.test.ts",
+            "name": "navigates nodes, branches and one-slot lane moves from the same FlowTree"
           }
         ],
         "tier0Kernels": [
