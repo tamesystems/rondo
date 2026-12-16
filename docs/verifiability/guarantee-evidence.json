@@ -238,6 +238,26 @@
             "name": "uses the reviewed envelope as the expected envelope even after the spec changed"
           },
           {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Promotion Wizard refuses to promote without a reviewed envelope and sends nothing"
+          },
+          {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Promotion Wizard refuses to roll back without a reviewed envelope and sends nothing"
+          },
+          {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Promotion Wizard refuses a promote when the spec changed after the live Stack review"
+          },
+          {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Promotion Wizard promotes when the reviewed envelope matches the spec"
+          },
+          {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Promotion Wizard rolls back when the reviewed envelope matches the spec"
+          },
+          {
             "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
             "name": "refuses a publish whose declared target environment differs from the actual session envelope"
           },

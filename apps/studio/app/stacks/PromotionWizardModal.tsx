@@ -245,8 +245,21 @@ function buildCurrentEnvelope(
 }
 
 type ReviewedLiveResolution =
-  | { readonly ok: true; readonly reviewedLiveText: string | null }
+  | {
+      readonly ok: true
+      readonly reviewedLiveText: string | null
+      readonly reviewedEnvelope: SessionExecutionEnvelope
+    }
   | { readonly ok: false; readonly message: string }
+
+function reviewRequiredStatus(): WizardStatus {
+  return {
+    tone: 'danger',
+    headline: 'Review the live Stack first',
+    guidance:
+      'Review the live Stack before promoting or rolling back. Nothing was sent to JD Edwards; evaluate the plan to review the live Stack, then try again.',
+  }
+}
 
 async function ensureReviewedLive(options: {
   readonly st: WizardState
@@ -255,12 +268,14 @@ async function ensureReviewedLive(options: {
   readonly target: ResolvedCatalogTarget
 }): Promise<ReviewedLiveResolution> {
   const { st, spec, profile, target } = options
+  const cachedLiveText = st.reviewedLiveText
+  const cachedEnvelope = st.reviewedEnvelope
   if (
     st.reviewedTargetStage === st.targetStage &&
-    st.reviewedLiveText !== undefined &&
-    st.reviewedEnvelope !== undefined
+    cachedLiveText !== undefined &&
+    cachedEnvelope !== undefined
   ) {
-    return { ok: true, reviewedLiveText: st.reviewedLiveText }
+    return { ok: true, reviewedLiveText: cachedLiveText, reviewedEnvelope: cachedEnvelope }
   }
   try {
     const revision = await loadJdeStackRevision(
@@ -269,14 +284,15 @@ async function ensureReviewedLive(options: {
       undefined,
       { ...resolveHostTrustPolicy(profile.jdeEnvironment), requireSignature: false },
     )
+    const reviewedEnvelope = buildReviewedEnvelope(spec, profile, target)
     st.previousSpec = revision.spec
     st.reviewedLiveText = revision.rawText
     st.reviewedTargetStage = st.targetStage
-    st.reviewedEnvelope = buildReviewedEnvelope(spec, profile, target)
+    st.reviewedEnvelope = reviewedEnvelope
     st.previousSpecNote = revision.present
       ? `Comparing against live "${spec.meta.id}" currently deployed in ${profile.jdeEnvironment}.`
       : `"${spec.meta.id}" is not yet deployed in ${profile.jdeEnvironment} (initial promotion).`
-    return { ok: true, reviewedLiveText: revision.rawText }
+    return { ok: true, reviewedLiveText: revision.rawText, reviewedEnvelope }
   } catch (caught: unknown) {
     return {
       ok: false,
@@ -630,6 +646,11 @@ async function runPromotePublish(
   if (st.busy) {
     return
   }
+  if (st.reviewedEnvelope === undefined) {
+    st.status = reviewRequiredStatus()
+    render()
+    return
+  }
   await runEvaluatePlan(st, spec, enterpriseOne, render)
   const plan = st.plan
   if (!plan?.ready) {
@@ -643,20 +664,15 @@ async function runPromotePublish(
     return
   }
   const reviewedLiveText = st.reviewedLiveText
-  if (reviewedLiveText === undefined) {
-    st.status = {
-      tone: 'danger',
-      headline: 'Live Stack not reviewed',
-      guidance:
-        'Could not confirm the live Stack revision before promoting. Reload the live Stack and review it again. Nothing was sent to JD Edwards.',
-    }
+  const reviewedEnvelope = st.reviewedEnvelope
+  if (reviewedLiveText === undefined || reviewedEnvelope === undefined) {
+    st.status = reviewRequiredStatus()
     render()
     return
   }
   const activeE1 = operation.target.enterpriseOne
   const opGen = ++st.opGen
-  const expectedEnvelope =
-    st.reviewedEnvelope ?? buildReviewedEnvelope(spec, profile, operation.target)
+  const expectedEnvelope = reviewedEnvelope
   const currentEnvelope = buildCurrentEnvelope(spec, operation.target)
   st.busy = true
   render()
@@ -713,6 +729,11 @@ async function runPromoteRollback(
     render()
     return
   }
+  if (st.reviewedEnvelope === undefined) {
+    st.status = reviewRequiredStatus()
+    render()
+    return
+  }
   const targetVersion = st.version.trim() || '1.0.0'
   const activeE1 = operation.target.enterpriseOne
   const opGen = ++st.opGen
@@ -734,8 +755,7 @@ async function runPromoteRollback(
       }
       return
     }
-    const expectedEnvelope =
-      st.reviewedEnvelope ?? buildReviewedEnvelope(spec, profile, operation.target)
+    const expectedEnvelope = review.reviewedEnvelope
     const currentEnvelope = buildCurrentEnvelope(spec, operation.target)
     const rollbackResult = await rollbackJdeStackVersion(activeE1.client, {
       stackId: spec.meta.id,
@@ -965,6 +985,19 @@ function diffEntryTone(risk: StackDiffEntry['risk']): 'danger' | 'warning' | 'in
     return 'danger'
   }
   return risk === 'medium' ? 'warning' : 'info'
+}
+
+function renderReviewRequiredBanner(st: WizardState): RemixNode {
+  if (st.reviewedEnvelope !== undefined) {
+    return null
+  }
+  return (
+    <Banner
+      tone="warning"
+      headline="Review the live Stack before promoting"
+      guidance="Evaluate the plan to review the live Stack first. Promotion and rollback will not send anything to JD Edwards until the live Stack has been reviewed."
+    />
+  )
 }
 
 function renderPlanSummary(plan: PromotionPlan, previousNote: string | undefined): RemixNode {
@@ -1517,6 +1550,7 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
               render()
             }}
           />
+          {renderReviewRequiredBanner(st)}
           {renderPromotionFields(st, spec, profile, render)}
           {renderRollbackConfirmCard({ st, spec, profile, enterpriseOne, onRender: render })}
           {renderTargetConnectionBox({

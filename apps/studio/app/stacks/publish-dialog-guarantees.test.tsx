@@ -509,4 +509,174 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     ).toBe(true)
     root.dispose()
   })
+
+  it('Promotion Wizard refuses to promote without a reviewed envelope and sends nothing', async () => {
+    const backend = createBackend()
+    const e1: EnterpriseOne = {
+      user: { userId: 'PY_BA', environment: 'JPY920' },
+      client: backend.client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
+    root.flush()
+
+    const promote = [...container.querySelectorAll('button')].find((el) =>
+      el.textContent?.includes('Promote to PY'),
+    )
+    if (!promote) {
+      throw new Error('Promote button not found')
+    }
+    promote.disabled = false
+    promote.click()
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toMatch(/review the live stack first/i)
+    })
+    expect(
+      backend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toBe(false)
+    root.dispose()
+  })
+
+  it('Promotion Wizard refuses to roll back without a reviewed envelope and sends nothing', async () => {
+    const backend = createBackend()
+    backend.media.set(`${SPEC.meta.id}_v1.0.0`, JSON.stringify(SPEC))
+    const e1: EnterpriseOne = {
+      user: { userId: 'PY_BA', environment: 'JPY920' },
+      client: backend.client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
+    root.flush()
+
+    clickButton(container, 'Signing key & rollback options')
+    root.flush()
+    clickButton(container, 'Rollback PY')
+    root.flush()
+    clickButton(container, 'Confirm Rollback')
+    await settle()
+    root.flush()
+    await settle()
+    root.flush()
+    expect(
+      backend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration,
+      ),
+    ).toBe(false)
+    expect(container.textContent).toMatch(/review the live stack first/i)
+    root.dispose()
+  })
+
+  it('Promotion Wizard refuses a promote when the spec changed after the live Stack review', async () => {
+    const backend = createBackend()
+    backend.media.set(SPEC.meta.id, JSON.stringify(SPEC))
+    const e1: EnterpriseOne = {
+      user: { userId: 'PY_BA', environment: 'JPY920' },
+      client: backend.client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
+    root.flush()
+
+    clickButton(container, 'Evaluate Plan')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Ready to promote')
+    })
+
+    const changedSpec: StackSpec = {
+      ...SPEC,
+      meta: { ...SPEC.meta, id: 'spec-changed-stack-2', title: 'Changed After Review' },
+    }
+    root.render(
+      <PromotionWizardModal enterpriseOne={e1} spec={changedSpec} onClose={() => undefined} />,
+    )
+    root.flush()
+    clickButton(container, 'Promote to PY')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toMatch(/execution context mismatch/i)
+    })
+    expect(
+      backend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toBe(false)
+    root.dispose()
+  })
+
+  it('Promotion Wizard promotes when the reviewed envelope matches the spec', async () => {
+    const backend = createBackend()
+    backend.media.set(SPEC.meta.id, JSON.stringify(SPEC))
+    const e1: EnterpriseOne = {
+      user: { userId: 'PY_BA', environment: 'JPY920' },
+      client: backend.client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
+    root.flush()
+
+    clickButton(container, 'Evaluate Plan')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Ready to promote')
+    })
+    clickButton(container, 'Promote to PY')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Promoted Dialog Stack v1.0.0')
+    })
+    expect(
+      backend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toBe(true)
+    root.dispose()
+  })
+
+  it('Promotion Wizard rolls back when the reviewed envelope matches the spec', async () => {
+    const backend = createBackend()
+    backend.media.set(SPEC.meta.id, JSON.stringify(SPEC))
+    backend.media.set(`${SPEC.meta.id}_v1.0.0`, JSON.stringify(SPEC))
+    const e1: EnterpriseOne = {
+      user: { userId: 'PY_BA', environment: 'JPY920' },
+      client: backend.client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
+    root.flush()
+
+    clickButton(container, 'Evaluate Plan')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Ready to promote')
+    })
+    clickButton(container, 'Signing key & rollback options')
+    root.flush()
+    clickButton(container, 'Rollback PY')
+    root.flush()
+    clickButton(container, 'Confirm Rollback')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Rolled back dialog-stack')
+    })
+    expect(
+      backend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration,
+      ),
+    ).toBe(true)
+    root.dispose()
+  })
 })
