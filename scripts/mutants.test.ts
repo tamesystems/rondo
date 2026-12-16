@@ -2,7 +2,15 @@ import { readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { appliesTo, gapIn, readRun, selectMutants, testMutation } from './mutation-check.ts'
+import {
+  appliesTo,
+  gapIn,
+  killingFile,
+  readRun,
+  selectMutants,
+  testMutation,
+  type Verdict,
+} from './mutation-check.ts'
 import { MUTANTS } from './mutants.ts'
 
 describe('the mutant list', () => {
@@ -211,28 +219,77 @@ describe('targeted mutation selection', () => {
 })
 
 describe('mutation test scope', () => {
-  it('accepts a named local assertion failure without repeating the full suite', () => {
+  const KILL = { kind: 'killed', by: 'app/a/module.test.ts > rejects bad data' } as const
+  const WHOLE = { kind: 'killed', by: 'app/w/flow.test.ts > notices the break' } as const
+
+  it('accepts a local assertion kill once the killing file repeats it', () => {
     const scopes: (string | undefined)[] = []
     expect(
       testMutation('app/a/module.ts', (scope) => {
         scopes.push(scope)
-        return { kind: 'killed', by: 'a > rejects bad data' }
+        return KILL
       }),
-    ).toEqual({ kind: 'killed', by: 'a > rejects bad data' })
-    expect(scopes).toEqual(['app/a'])
+    ).toEqual(KILL)
+    expect(scopes).toEqual(['app/a', 'app/a/module.test.ts'])
   })
 
   it.each([
     { kind: 'survived' },
-    { kind: 'crashed', by: 'a', detail: 'TypeError' },
+    { kind: 'crashed', by: 'app/a/module.test.ts > x', detail: 'TypeError' },
     { kind: 'inconclusive', reason: 'no local tests' },
   ] as const)('falls back to the full suite after $kind', (local) => {
     const scopes: (string | undefined)[] = []
     const verdict = testMutation('app/a/module.ts', (scope) => {
       scopes.push(scope)
-      return scope === undefined ? { kind: 'killed', by: 'workflow > notices the break' } : local
+      return scope === 'app/a' ? local : WHOLE
     })
-    expect(scopes).toEqual(['app/a', undefined])
-    expect(verdict).toEqual({ kind: 'killed', by: 'workflow > notices the break' })
+    expect(scopes).toEqual(['app/a', undefined, 'app/w/flow.test.ts'])
+    expect(verdict).toEqual(WHOLE)
+  })
+
+  it('does not credit a kill by an unrelated test that passes when repeated', () => {
+    const verdict = testMutation('app/a/module.ts', (scope) => {
+      if (scope === 'app/a') {
+        return { kind: 'killed', by: 'app/p/portal.test.ts > refuses expired tokens' }
+      }
+      return { kind: 'survived' }
+    })
+    expect(verdict).toEqual({ kind: 'survived' })
+  })
+
+  it('reruns the whole suite once before a crash can fail the gate', () => {
+    const whole: Verdict[] = [
+      { kind: 'crashed', by: 'app/o/ops.test.ts > x', detail: 'TypeError' },
+      WHOLE,
+    ]
+    const verdict = testMutation('app/a/module.ts', (scope) => {
+      if (scope === undefined) {
+        return whole.shift() ?? { kind: 'survived' }
+      }
+      return scope === 'app/a' ? { kind: 'survived' } : WHOLE
+    })
+    expect(verdict).toEqual(WHOLE)
+  })
+
+  it('reports disagreeing runs without a confirmed kill as inconclusive', () => {
+    const whole: Verdict[] = [
+      { kind: 'crashed', by: 'app/o/ops.test.ts > x', detail: 'TypeError' },
+      { kind: 'survived' },
+    ]
+    const verdict = testMutation('app/a/module.ts', (scope) =>
+      scope === undefined ? (whole.shift() ?? { kind: 'survived' }) : { kind: 'survived' },
+    )
+    expect(verdict).toMatchObject({ kind: 'inconclusive' })
+  })
+
+  it('keeps a survivor that survives twice', () => {
+    expect(testMutation('app/a/module.ts', () => ({ kind: 'survived' }))).toEqual({
+      kind: 'survived',
+    })
+  })
+
+  it('finds the killing test file in a vitest failure name', () => {
+    expect(killingFile('|web| apps/web/src/a.test.tsx > b > c')).toBe('apps/web/src/a.test.tsx')
+    expect(killingFile('no file here')).toBeUndefined()
   })
 })

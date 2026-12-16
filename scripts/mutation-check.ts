@@ -34,8 +34,8 @@ export function appliesTo(mutant: Mutant, source: string): boolean {
   return source.split(mutant.find).length === 2
 }
 
-function runTests(copy: string, directory?: string): Verdict {
-  const targets = directory === undefined ? [] : [directory]
+function runTests(copy: string, target?: string): Verdict {
+  const targets = target === undefined ? [] : [target]
   const verdict = runVitestTargetsSync(copy, targets, {
     timeoutMs: 180_000,
     singleWorker: false,
@@ -50,10 +50,53 @@ function runTests(copy: string, directory?: string): Verdict {
   return verdict
 }
 
-/** A local assertion is enough evidence; a survivor or crash still gets the whole suite. */
-export function testMutation(file: string, run: (directory?: string) => Verdict): Verdict {
-  const local = run(dirname(file))
-  return local.kind === 'killed' ? local : run()
+/** The test file that named a kill, so the kill can be repeated on its own. */
+export function killingFile(by: string): string | undefined {
+  return /(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\b/.exec(by)?.[1]
+}
+
+const describeVerdict = (verdict: Verdict): string =>
+  verdict.kind === 'killed' || verdict.kind === 'crashed'
+    ? `${verdict.kind} by ${verdict.by}`
+    : verdict.kind
+
+/**
+ * A kill counts only if the killing test file kills the mutant again on its own: an unrelated
+ * test failing intermittently under mutation load is not evidence (it would hide a survivor).
+ */
+function confirmKill(verdict: Verdict, run: (target?: string) => Verdict): Verdict {
+  const file = verdict.kind === 'killed' ? killingFile(verdict.by) : undefined
+  if (verdict.kind !== 'killed' || file === undefined) {
+    return verdict
+  }
+  return run(file).kind === 'killed'
+    ? verdict
+    : { kind: 'inconclusive', reason: `kill by ${verdict.by} did not reproduce` }
+}
+
+/**
+ * A confirmed local kill is enough evidence. Anything else gets the whole suite, and a survivor,
+ * crash or unconfirmed kill there gets one more whole-suite run before it can fail the gate: the
+ * first failing test under load can be an intermittent crash elsewhere. Runs that disagree
+ * without a confirmed kill are inconclusive, never quietly passed.
+ */
+export function testMutation(file: string, run: (target?: string) => Verdict): Verdict {
+  const local = confirmKill(run(dirname(file)), run)
+  if (local.kind === 'killed') {
+    return local
+  }
+  const first = confirmKill(run(), run)
+  if (first.kind === 'killed') {
+    return first
+  }
+  const second = confirmKill(run(), run)
+  if (second.kind === 'killed' || describeVerdict(first) === describeVerdict(second)) {
+    return second
+  }
+  return {
+    kind: 'inconclusive',
+    reason: `whole-suite runs disagree: ${describeVerdict(first)}, then ${describeVerdict(second)}`,
+  }
 }
 
 export function gapIn(mutant: Mutant, verdict: Verdict): string | undefined {
@@ -141,7 +184,7 @@ function main() {
         path,
         source.replace(mutant.find, () => mutant.replace),
       )
-      const verdict = testMutation(mutant.file, (directory) => runTests(copy, directory))
+      const verdict = testMutation(mutant.file, (target) => runTests(copy, target))
       writeFileSync(path, source)
       const gap = gapIn(mutant, verdict)
       if (gap !== undefined) {
