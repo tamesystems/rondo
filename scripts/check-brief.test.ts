@@ -64,6 +64,15 @@ describe('check-brief', () => {
     )
   })
 
+  it("accepts the template's own wording once its placeholders are filled", () => {
+    const report = TEMPLATE.slice(
+      TEMPLATE.indexOf('## Report'),
+      TEMPLATE.indexOf('<!-- standing-rules -->'),
+    )
+    const draft = DRAFT.replace(/## Report[\s\S]*?(?=<!-- standing-rules -->)/, report)
+    expect(checkBrief(fillBrief(draft, RULES), RULES)).toEqual([])
+  })
+
   it('rejects missing sections and acceptance tests without numbered behaviour', () => {
     const draft = DRAFT.replace('## Out of scope\n\n- The approval UI.\n\n', '').replace(
       '1. Given',

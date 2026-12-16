@@ -15,7 +15,10 @@ import {
 // The gate for delegated branches, and for main itself:
 //
 //   pnpm run gate:delegate [-- --task=<id>] [-- --allow=<rule>[@<path>] ...]
-//   pnpm run gate:main                      (gates main against origin/main; a failure stops the line)
+//   pnpm run gate:main                      (gates main; a failure stops the line)
+//
+// On main, verify and mutations run against origin/main, and hygiene judges only what landed since
+// the last main commit that passed hygiene (see pickHygieneBaseline).
 //
 // Steps: hygiene (diff rules, batch size, the task's locked tests), the full verify profile, then
 // mutation testing scoped to what changed since the merge-base. A verify failure in tests or E2E is
@@ -35,6 +38,7 @@ export interface GateReceipt {
   readonly sha: string
   readonly baseRef: string
   readonly mergeBase: string
+  readonly hygieneBase?: string | undefined
   readonly task?: string | undefined
   readonly main?: boolean | undefined
   readonly allowances: readonly string[]
@@ -50,6 +54,8 @@ interface GateStep {
 
 export interface GateOptions {
   readonly mergeBase: string
+  /** Where hygiene starts judging; defaults to mergeBase. */
+  readonly hygieneBase?: string | undefined
   readonly allowances: readonly string[]
   readonly task?: string | undefined
 }
@@ -57,12 +63,13 @@ export interface GateOptions {
 export function gateSteps(root: string, options: GateOptions): readonly GateStep[] {
   const script = (name: string): string => join(root, 'scripts', name)
   const { mergeBase, allowances, task } = options
+  const hygieneBase = options.hygieneBase ?? mergeBase
   return [
     {
       id: 'delegate-hygiene',
       args: [
         script('delegate-hygiene.ts'),
-        `--base=${mergeBase}`,
+        `--base=${hygieneBase}`,
         ...(task === undefined ? [] : [`--task=${task}`]),
         ...allowances.map((allow) => `--allow=${allow}`),
       ],
@@ -89,6 +96,46 @@ export function readReceipt(root: string, sha: string): GateReceipt | undefined 
   } catch {
     return undefined
   }
+}
+
+/**
+ * Hygiene on main judges only what landed since main last passed hygiene, so history the
+ * orchestrator already reviewed (and allowed) is not re-judged on every run until a push. Picks the
+ * newest main receipt whose hygiene step passed and whose commit is an ancestor of HEAD.
+ */
+export function pickHygieneBaseline(
+  receipts: readonly GateReceipt[],
+  isAncestor: (sha: string) => boolean,
+): string | undefined {
+  return receipts
+    .filter((receipt) => receipt.main === true)
+    .filter((receipt) =>
+      receipt.steps.some((step) => step.id === 'delegate-hygiene' && step.status === 'passed'),
+    )
+    .filter((receipt) => isAncestor(receipt.sha))
+    .sort((a, b) => b.finishedAt.localeCompare(a.finishedAt))[0]?.sha
+}
+
+function readAllReceipts(root: string): GateReceipt[] {
+  try {
+    return readdirSync(receiptDir(root))
+      .filter((name) => /^[0-9a-f]{40}\.json$/.test(name))
+      .flatMap((name) => {
+        const receipt = readReceipt(root, name.slice(0, -'.json'.length))
+        return receipt === undefined ? [] : [receipt]
+      })
+  } catch {
+    return []
+  }
+}
+
+function resolveHygieneBase(root: string, main: boolean, mergeBase: string): string {
+  if (!main) {
+    return mergeBase
+  }
+  const isAncestor = (sha: string): boolean =>
+    spawnSync('git', ['merge-base', '--is-ancestor', sha, 'HEAD'], { cwd: root }).status === 0
+  return pickHygieneBaseline(readAllReceipts(root), isAncestor) ?? mergeBase
 }
 
 /** The line stops when main itself fails its gate. A branch failing its own gate stops only that task. */
@@ -237,9 +284,15 @@ function main(): void {
   }
   const sha = git(root, ['rev-parse', 'HEAD'])?.trim() ?? ''
   const mergeBase = resolveMergeBase(root, args.baseRef)
+  const hygieneBase = resolveHygieneBase(root, args.main, mergeBase)
+  if (hygieneBase !== mergeBase) {
+    process.stdout.write(
+      `[delegate-gate] Hygiene judges changes since ${hygieneBase.slice(0, 12)}, the last main commit that passed hygiene.\n`,
+    )
+  }
   const steps = runSteps(
     root,
-    gateSteps(root, { mergeBase, allowances: args.allowances, task: args.task }),
+    gateSteps(root, { mergeBase, hygieneBase, allowances: args.allowances, task: args.task }),
   )
   const stillClean = isClean(root) && git(root, ['rev-parse', 'HEAD'])?.trim() === sha
   const receipt: GateReceipt = {
@@ -247,6 +300,7 @@ function main(): void {
     sha,
     baseRef: args.baseRef,
     mergeBase,
+    hygieneBase,
     task: args.task,
     main: args.main,
     allowances: args.allowances,

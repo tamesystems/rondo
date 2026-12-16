@@ -15,7 +15,8 @@ import { git, readLineState, recordBrief, sha256, writeLineState } from './line-
 //
 //   node scripts/check-brief.ts --fill --task=<id> draft.md > brief.md
 //
-// With --task, the brief is recorded against the task: it is refused while the andon is pulled,
+// With --task, the brief is recorded against the task: it is refused while the andon is pulled
+// (unless it is the fix that restarts the line: add --fixes-andon),
 // after the task's last try, or if this exact brief was already sent (change it before a retry).
 // Test files listed under an optional `## Locked tests` section must be committed at HEAD; their
 // content is hashed, and `gate:delegate --task=<id>` fails if the agent's branch changes them.
@@ -100,7 +101,7 @@ export function checkBrief(brief: string, standingRules: string): readonly strin
     problems.push(`Unfilled template placeholder: ${placeholder[0].trim()}`)
   }
   const invite =
-    /\bmaxGaps\b|(?:remove|close|delete|lower)[^.\n]{0,40}\b(?:gap|ceiling|ratchet)/i.exec(own)
+    /\bmaxGaps\b|\b(?:remove|close|delete|lower)\b[^.\n]{0,40}\b(?:gap|ceiling|ratchet)/i.exec(own)
   if (invite !== null) {
     problems.push(
       `Evidence decisions belong to the orchestrator; do not ask the agent to "${invite[0]}".`,
@@ -129,10 +130,10 @@ function lockTests(root: string, brief: string): Record<string, string> {
   return locked
 }
 
-function recordTask(root: string, task: string, brief: string): void {
+function recordTask(root: string, task: string, brief: string, fixesAndon: boolean): void {
   const id = /END OF BRIEF ([0-9a-f]{12})/.exec(brief)?.[1] ?? ''
   const locked = lockTests(root, brief)
-  const result = recordBrief(readLineState(root), task, id, locked)
+  const result = recordBrief(readLineState(root), task, id, locked, { fixesAndon })
   if (!result.ok) {
     process.stderr.write(`Brief refused: ${result.refusal}\n`)
     process.exit(1)
@@ -141,6 +142,7 @@ function recordTask(root: string, task: string, brief: string): void {
     event: 'brief',
     task,
     briefId: id,
+    fixesAndon,
     locked: Object.keys(locked),
   })
 }
@@ -168,7 +170,7 @@ function main(): void {
   }
   const task = args.find((arg) => arg.startsWith('--task='))?.slice('--task='.length)
   if (task !== undefined) {
-    recordTask(resolve('.'), task, brief)
+    recordTask(resolve('.'), task, brief, args.includes('--fixes-andon'))
   }
   if (fill) {
     process.stdout.write(brief)

@@ -49,6 +49,7 @@ describe('andon transitions', () => {
     expect(pullAndon(stopped, ANDON).ok).toBe(false)
     const brief = recordBrief(stopped, 'R13-B3', 'abc123abc123', {})
     expect(brief.ok ? '' : brief.refusal).toMatch(/^No new work while the line is stopped/)
+    expect(recordBrief(stopped, 'B1-fix', 'def456def456', {}, { fixesAndon: true }).ok).toBe(true)
     const notGreen = clearAndon(stopped, { mainGreen: false, cause: 'not-in-gate', pokaYoke: 'x' })
     expect(notGreen.ok ? '' : notGreen.refusal).toMatch(/^Main has no passing gate receipt/)
     expect(clearAndon(stopped, { mainGreen: true, cause: '', pokaYoke: 'x' }).ok).toBe(false)
@@ -212,6 +213,11 @@ describe('the line, end to end', () => {
     const brief = run(dir, ['check-brief.ts', '--fill', '--task=T1', 'draft.md'])
     expect(brief.status).toBe(1)
     expect(brief.out).toContain('No new work while the line is stopped')
+    const fix = run(dir, ['check-brief.ts', '--fill', '--task=T1', '--fixes-andon', 'draft.md'])
+    expect(fix.status).toBe(0)
+    expect(Object.keys(readLineState(dir).tasks['T1']?.locked ?? {})).toEqual([
+      'packages/x/src/thing.acceptance.test.ts',
+    ])
 
     const clear = ['andon.ts', 'clear', '--cause=not-in-gate', '--poka-yoke=abc123', '--note=x']
     expect(run(dir, clear).out).toContain('Main has no passing gate receipt')

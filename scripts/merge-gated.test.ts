@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { gateSteps, shouldPullAndon, type GateReceipt } from './delegate-gate.ts'
+import {
+  gateSteps,
+  pickHygieneBaseline,
+  shouldPullAndon,
+  type GateReceipt,
+} from './delegate-gate.ts'
 import { checkMerge, describeRefusal, type MergeCheckInput } from './merge-gated.ts'
 
 const SHA = 'a'.repeat(40)
@@ -106,5 +111,49 @@ describe('shouldPullAndon', () => {
     expect(shouldPullAndon(receipt({ main: true, passed: false }))).toBe(true)
     expect(shouldPullAndon(receipt({ main: true, passed: true }))).toBe(false)
     expect(shouldPullAndon(receipt({ passed: false }))).toBe(false)
+  })
+})
+
+describe('gate:main hygiene baseline', () => {
+  const hygiene = (status: 'passed' | 'failed') => [
+    { id: 'delegate-hygiene', status, durationMs: 1 },
+    { id: 'mutation-changed', status: 'failed' as const, durationMs: 1 },
+  ]
+
+  it('judges only what landed since the newest ancestor main commit that passed hygiene', () => {
+    const receipts = [
+      receipt({
+        sha: 'old',
+        main: true,
+        passed: false,
+        steps: hygiene('passed'),
+        finishedAt: '2026-12-16T00:00:00Z',
+      }),
+      receipt({
+        sha: 'new',
+        main: true,
+        passed: false,
+        steps: hygiene('passed'),
+        finishedAt: '2026-12-16T02:00:00Z',
+      }),
+      receipt({
+        sha: 'failed',
+        main: true,
+        passed: false,
+        steps: hygiene('failed'),
+        finishedAt: '2026-12-16T03:00:00Z',
+      }),
+      receipt({ sha: 'branch', passed: true, finishedAt: '2026-12-16T04:00:00Z' }),
+      receipt({ sha: 'elsewhere', main: true, passed: true, finishedAt: '2026-12-16T05:00:00Z' }),
+    ]
+    const ancestors = new Set(['old', 'new', 'failed', 'branch'])
+    expect(pickHygieneBaseline(receipts, (sha) => ancestors.has(sha))).toBe('new')
+    expect(pickHygieneBaseline(receipts, () => false)).toBeUndefined()
+  })
+
+  it('sends hygiene its own base while mutations keep the merge-base', () => {
+    const steps = gateSteps('/repo', { mergeBase: HEAD, hygieneBase: SHA, allowances: [] })
+    expect(steps[0]?.args).toContain(`--base=${SHA}`)
+    expect(steps[2]?.args.slice(1)).toEqual(['--changed', HEAD])
   })
 })

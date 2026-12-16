@@ -136,15 +136,21 @@ export function emptyTask(): TaskState {
   return { tries: 0, briefIds: [], locked: {}, escalated: false }
 }
 
-/** A brief may go out only when the line runs, the task has tries left, and the brief is new. */
+/**
+ * A brief may go out only when the line runs (or the brief is the fix that restarts it), the task
+ * has tries left, and the brief is new.
+ */
 export function recordBrief(
   state: LineState,
   task: string,
   briefId: string,
   locked: Readonly<Record<string, string>>,
+  options: { readonly fixesAndon?: boolean | undefined } = {},
 ): Transition {
-  if (state.andon !== null) {
-    return refuse(`No new work while the line is stopped. ${describeAndon(state.andon)}`)
+  if (state.andon !== null && options.fixesAndon !== true) {
+    return refuse(
+      `No new work while the line is stopped; only the fix may go out, with --fixes-andon. ${describeAndon(state.andon)}`,
+    )
   }
   const current = state.tasks[task] ?? emptyTask()
   if (current.escalated) {
