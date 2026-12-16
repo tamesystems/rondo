@@ -500,7 +500,46 @@ export function reorderRecordedAction(
 export interface RecorderActionDragCandidate {
   readonly id: string
   readonly index: number
+  readonly label: string
   readonly state: FormRecorderSession
+}
+
+export interface RecorderMoveTicket {
+  readonly generation: number
+  readonly revision: number
+}
+
+export function captureRecorderMoveTicket(session: FormRecorderSession): RecorderMoveTicket {
+  return { generation: session.generation, revision: session.revision }
+}
+
+export function isRecorderMoveTicketCurrent(
+  session: FormRecorderSession,
+  ticket: RecorderMoveTicket,
+): boolean {
+  return session.generation === ticket.generation && session.revision === ticket.revision
+}
+
+export type RecorderMoveCommitResult =
+  | { readonly kind: 'applied'; readonly session: FormRecorderSession }
+  | { readonly kind: 'unchanged'; readonly session: FormRecorderSession }
+  | { readonly kind: 'rejected'; readonly session: FormRecorderSession }
+
+/** Applies one recorded-action move only when the recorder ticket still matches the session. */
+export function commitRecorderActionMove(
+  session: FormRecorderSession,
+  ticket: RecorderMoveTicket,
+  actionId: string,
+  toIndex: number,
+): RecorderMoveCommitResult {
+  if (!isRecorderMoveTicketCurrent(session, ticket)) {
+    return { kind: 'rejected', session }
+  }
+  const next = reorderRecordedAction(session, actionId, toIndex)
+  if (next === session) {
+    return { kind: 'unchanged', session }
+  }
+  return { kind: 'applied', session: next }
 }
 
 /** Generates every valid D2 Declarative Dragging candidate state for reordering a recorded action. */
@@ -512,9 +551,12 @@ export function buildRecorderActionDragCandidates(
   if (fromIndex < 0) {
     return []
   }
+  const action = session.actions[fromIndex]
+  const actionLabel = action?.label ?? actionId
   return session.actions.map((_item, idx) => ({
     id: `${actionId}@${idx}`,
     index: idx,
+    label: `Move ${actionLabel} to position ${idx + 1}`,
     state: reorderRecordedAction(session, actionId, idx),
   }))
 }

@@ -93,6 +93,14 @@ describe('M10 E3 form recorder action moves keep every field', () => {
 
       const actualActions = after.actions
       expect(actualActions).toEqual(expectedOrder)
+      // Every stored recorder-action field and untouched sibling stays verbatim in the session.
+      expect(candidate.state.actions).toEqual(
+        candidate.state.actions.map((recorded) => {
+          const original = session.actions.find((item) => item.id === recorded.id)
+          expect(original).toBeDefined()
+          return original
+        }),
+      )
       const beforeActionsMultiset = originalActions.map((action) => JSON.stringify(action)).sort()
       const afterActionsMultiset = actualActions.map((action) => JSON.stringify(action)).sort()
       expect(afterActionsMultiset).toEqual(beforeActionsMultiset)

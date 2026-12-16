@@ -10,7 +10,10 @@ export interface DragResourceLedger {
   readonly listeners: readonly LedgerListener[]
   readonly pendingTimeouts: number
   readonly pendingFrames: number
+  /** Off-screen sampler probes currently attached to the document. */
+  readonly pendingProbes: number
   listenerCount(type?: string): number
+  probeCount(): number
   restore(): void
 }
 
@@ -225,6 +228,12 @@ export function installDragResourceLedger(): DragResourceLedger {
     },
     get pendingFrames() {
       return activeFrames.size
+    },
+    get pendingProbes() {
+      return document.querySelectorAll('[data-drag-probe="true"]').length
+    },
+    probeCount() {
+      return document.querySelectorAll('[data-drag-probe="true"]').length
     },
     listenerCount(type?: string) {
       return type === undefined

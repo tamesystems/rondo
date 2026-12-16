@@ -38,9 +38,11 @@ export {
 } from './drag-choice.ts'
 export {
   createDomSampler,
+  createStackingSampler,
   findDragElement,
   type DomSamplerOptions,
   type DragWorkObserver,
+  type StackingSamplerOptions,
 } from './drag-sampler.ts'
 export { DetailDrawer, type DetailDrawerProps } from './DetailDrawer.tsx'
 export {

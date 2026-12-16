@@ -5,6 +5,7 @@ import {
   Button,
   color,
   createDomSampler,
+  createStackingSampler,
   d,
   font,
   Icon,
@@ -32,14 +33,28 @@ import {
 import {
   buildLexStatementDragCandidates,
   simulateLogicExtension,
+  type LexStatementDragCandidate,
   type LogicExtensionSimulationResult,
 } from './groovy-lex.ts'
+import { lexStatementPlacement, prepareLexStackLandings } from './logic-extension-layout.ts'
 import type { StudioReadClient, StudioTableColumnInfo } from './studio-client.ts'
+import type { WorkbenchAsyncTicket } from './workbench-doc.ts'
+
+export type LogicExtensionCommitOutcome = 'applied' | 'unchanged' | 'rejected'
 
 export interface LogicExtensionEditorProps {
   readonly doc: LogicExtensionDoc
   readonly studioClient: StudioReadClient
   readonly onChange: (next: LogicExtensionDoc) => void
+  readonly captureEditTicket?: (() => WorkbenchAsyncTicket) | undefined
+  readonly isEditTicketCurrent?: ((ticket: WorkbenchAsyncTicket) => boolean) | undefined
+  readonly commitEdit?:
+    | ((
+        next: LogicExtensionDoc,
+        ticket: WorkbenchAsyncTicket | undefined,
+      ) => LogicExtensionCommitOutcome)
+    | undefined
+  readonly zoom?: number | (() => number) | undefined
 }
 
 const STATEMENT_KIND_META: Readonly<
@@ -214,6 +229,18 @@ function moveStmtTree(
   })
 }
 
+interface LexEditTicket {
+  readonly sourceFingerprint: string
+  readonly statementSignature: string
+  readonly external?: WorkbenchAsyncTicket | undefined
+}
+
+interface LexMenuState {
+  readonly statementId: string
+  readonly ticket: LexEditTicket
+  readonly candidates: readonly LexStatementDragCandidate[]
+}
+
 interface LexEditorLocalState {
   expandedStmtId?: string | undefined
   lookupTable?: string | undefined
@@ -223,7 +250,13 @@ interface LexEditorLocalState {
   previewStatements?: readonly LogicExtensionStatement[] | undefined
   activeDragId?: string | undefined
   listHostEl?: HTMLElement | undefined
+  menu?: LexMenuState | undefined
+  announcement?: string | undefined
   notice?: { readonly headline: string; readonly detail: string } | undefined
+}
+
+function lexStatementTreeSignature(statements: readonly LogicExtensionStatement[]): string {
+  return JSON.stringify(statements)
 }
 
 function renderFieldMapList(
@@ -470,6 +503,9 @@ interface StatementListContext {
   readonly onMove: (id: string, dir: 'up' | 'down') => void
   readonly onDelete: (id: string) => void
   readonly onLookupColumns: (table: string) => void
+  readonly onToggleMenu: (id: string) => void
+  readonly onSelectMenu: (id: string, candidateIndex: number) => void
+  readonly onRowKeyDown: (id: string, event: KeyboardEvent) => void
   readonly onBeginDrag?:
     | ((stmtId: string, event: PointerEvent, sourceEl: HTMLElement) => void)
     | undefined
@@ -478,9 +514,9 @@ interface StatementListContext {
 function renderNestedChildren(stmt: LogicExtensionStatement, ctx: StatementListContext): RemixNode {
   if (stmt.kind === 'if_else') {
     return (
-      <div mix={nestedGrid}>
-        <div mix={thenLane}>
-          <div mix={rowBetween}>
+      <div mix={nestedGrid} data-lex-nested={`if:${stmt.id}`}>
+        <div mix={thenLane} data-lex-lane={`then:${stmt.id}`}>
+          <div mix={rowBetween} data-lex-lane-header={`then:${stmt.id}`}>
             <span mix={thenLabel}>THEN ({stmt.thenStatements.length})</span>
             <button
               type="button"
@@ -497,10 +533,10 @@ function renderNestedChildren(stmt: LogicExtensionStatement, ctx: StatementListC
               + Statement
             </button>
           </div>
-          {renderStatementList(stmt.thenStatements, ctx)}
+          {renderStatementList(stmt.thenStatements, ctx, `${stmt.id}:then`)}
         </div>
-        <div mix={elseLane}>
-          <div mix={rowBetween}>
+        <div mix={elseLane} data-lex-lane={`else:${stmt.id}`}>
+          <div mix={rowBetween} data-lex-lane-header={`else:${stmt.id}`}>
             <span mix={elseLabel}>ELSE ({stmt.elseStatements.length})</span>
             <button
               type="button"
@@ -517,15 +553,15 @@ function renderNestedChildren(stmt: LogicExtensionStatement, ctx: StatementListC
               + Statement
             </button>
           </div>
-          {renderStatementList(stmt.elseStatements, ctx)}
+          {renderStatementList(stmt.elseStatements, ctx, `${stmt.id}:else`)}
         </div>
       </div>
     )
   }
   if (stmt.kind === 'while_loop') {
     return (
-      <div mix={loopLane}>
-        <div mix={rowBetween}>
+      <div mix={loopLane} data-lex-lane={`body:${stmt.id}`}>
+        <div mix={rowBetween} data-lex-lane-header={`body:${stmt.id}`}>
           <span mix={metaLabel}>LOOP BODY ({stmt.bodyStatements.length})</span>
           <button
             type="button"
@@ -542,100 +578,209 @@ function renderNestedChildren(stmt: LogicExtensionStatement, ctx: StatementListC
             + Statement
           </button>
         </div>
-        {renderStatementList(stmt.bodyStatements, ctx)}
+        {renderStatementList(stmt.bodyStatements, ctx, `${stmt.id}:body`)}
       </div>
     )
   }
   return null
 }
 
+function renderStatementMenu(idx: number, ctx: StatementListContext): RemixNode {
+  const menu = ctx.local.menu
+  if (menu === undefined) {
+    return null
+  }
+  return (
+    <div role="menu" aria-label={`Move to for statement ${idx + 1}`} mix={menuBox}>
+      <div role="presentation" mix={menuHeading}>
+        Move to…
+      </div>
+      {menu.candidates.map((candidate, candidateIndex) => (
+        <button
+          key={candidate.id}
+          type="button"
+          role="menuitem"
+          mix={[
+            menuItemBtn,
+            on('click', () => ctx.onSelectMenu(menu.statementId, candidateIndex)),
+            on('keydown', (ev) => {
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault()
+                ev.stopPropagation()
+                ctx.onSelectMenu(menu.statementId, candidateIndex)
+              }
+            }),
+          ]}
+        >
+          {candidate.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function renderStatementActions(options: {
+  readonly stmt: LogicExtensionStatement
+  readonly idx: number
+  readonly count: number
+  readonly menuOpen: boolean
+  readonly ctx: StatementListContext
+}): RemixNode {
+  const { stmt, idx, count, menuOpen, ctx } = options
+  const activateOnKey = (action: () => void) =>
+    on<HTMLButtonElement, 'keydown'>('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        action()
+      }
+    })
+  return (
+    <div mix={stmtActions}>
+      <button
+        type="button"
+        disabled={idx === 0}
+        aria-label="Move statement up"
+        mix={[
+          miniIconBtn,
+          on('click', () => ctx.onMove(stmt.id, 'up')),
+          activateOnKey(() => {
+            if (idx > 0) {
+              ctx.onMove(stmt.id, 'up')
+            }
+          }),
+        ]}
+      >
+        ↑
+      </button>
+      <button
+        type="button"
+        disabled={idx >= count - 1}
+        aria-label="Move statement down"
+        mix={[
+          miniIconBtn,
+          on('click', () => ctx.onMove(stmt.id, 'down')),
+          activateOnKey(() => {
+            if (idx < count - 1) {
+              ctx.onMove(stmt.id, 'down')
+            }
+          }),
+        ]}
+      >
+        ↓
+      </button>
+      <button
+        type="button"
+        aria-label={`Actions for statement ${idx + 1}`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        mix={[
+          miniIconBtn,
+          on('click', () => ctx.onToggleMenu(stmt.id)),
+          activateOnKey(() => ctx.onToggleMenu(stmt.id)),
+        ]}
+      >
+        Actions
+      </button>
+      <button
+        type="button"
+        aria-label="Remove statement"
+        mix={[
+          miniRemoveBtn,
+          on('click', () => ctx.onDelete(stmt.id)),
+          activateOnKey(() => ctx.onDelete(stmt.id)),
+        ]}
+      >
+        ×
+      </button>
+    </div>
+  )
+}
+
+function renderStatementCard(options: {
+  readonly stmt: LogicExtensionStatement
+  readonly idx: number
+  readonly count: number
+  readonly ctx: StatementListContext
+}): RemixNode {
+  const { stmt, idx, count, ctx } = options
+  const meta = STATEMENT_KIND_META[stmt.kind]
+  const isOpen = ctx.local.expandedStmtId === stmt.id
+  const isDragging = ctx.local.activeDragId === stmt.id
+  const menuOpen = ctx.local.menu?.statementId === stmt.id
+  return (
+    <div
+      key={stmt.id}
+      data-drag-id={stmt.id}
+      data-lex-card={stmt.id}
+      data-dragging={isDragging ? 'true' : undefined}
+      tabIndex={0}
+      aria-label={`Statement ${idx + 1}: ${stmt.label ?? summarizeStatement(stmt)}`}
+      mix={[
+        stmtCard,
+        ...(isOpen ? [stmtCardOpen] : []),
+        ...(isDragging ? [stmtCardDragging] : []),
+        on('keydown', (ev) => ctx.onRowKeyDown(stmt.id, ev)),
+      ]}
+    >
+      <div mix={stmtHeaderRow} data-lex-card-header={stmt.id}>
+        <span
+          title="Drag to reorder across root, THEN/ELSE, or While blocks"
+          aria-hidden="true"
+          mix={[
+            dragGrip,
+            on('pointerdown', (ev) => {
+              const cardEl = ev.currentTarget.closest<HTMLElement>('div[data-drag-id]')
+              if (cardEl && ctx.onBeginDrag) {
+                ctx.onBeginDrag(stmt.id, ev, cardEl)
+              }
+            }),
+          ]}
+        >
+          ⋮⋮
+        </span>
+        <button
+          type="button"
+          aria-expanded={isOpen}
+          mix={[stmtSummaryBtn, on('click', () => ctx.onToggleExpand(stmt.id))]}
+        >
+          <StatusBadge tone={meta.tone} icon={meta.icon} label={meta.label} />
+          <span mix={stmtSummaryText}>{stmt.label ?? summarizeStatement(stmt)}</span>
+          {stmt.label ? <code mix={monoSub}>{summarizeStatement(stmt)}</code> : null}
+        </button>
+        {renderStatementActions({ stmt, idx, count, menuOpen, ctx })}
+      </div>
+      {menuOpen ? renderStatementMenu(idx, ctx) : null}
+      {isOpen
+        ? renderStatementInlineEditor(
+            stmt,
+            ctx.local,
+            (next) => ctx.onUpdate(stmt.id, next),
+            ctx.onLookupColumns,
+          )
+        : null}
+      {renderNestedChildren(stmt, ctx)}
+    </div>
+  )
+}
+
 function renderStatementList(
   statements: readonly LogicExtensionStatement[],
   ctx: StatementListContext,
+  laneKey = 'root',
 ): RemixNode {
   if (statements.length === 0) {
-    return <div mix={emptyNote}>No statements in this block.</div>
+    return (
+      <div mix={emptyNote} data-lex-empty={laneKey}>
+        No statements in this block.
+      </div>
+    )
   }
   return (
-    <div mix={stmtList}>
-      {statements.map((stmt, idx) => {
-        const meta = STATEMENT_KIND_META[stmt.kind]
-        const isOpen = ctx.local.expandedStmtId === stmt.id
-        const isDragging = ctx.local.activeDragId === stmt.id
-        return (
-          <div
-            key={stmt.id}
-            data-drag-id={stmt.id}
-            data-dragging={isDragging ? 'true' : undefined}
-            mix={[
-              stmtCard,
-              ...(isOpen ? [stmtCardOpen] : []),
-              ...(isDragging ? [stmtCardDragging] : []),
-            ]}
-          >
-            <div mix={stmtHeaderRow}>
-              <span
-                title="Drag to reorder across root, THEN/ELSE, or While blocks"
-                aria-hidden="true"
-                mix={[
-                  dragGrip,
-                  on('pointerdown', (ev) => {
-                    const cardEl = ev.currentTarget.closest<HTMLElement>('[data-drag-id]')
-                    if (cardEl && ctx.onBeginDrag) {
-                      ctx.onBeginDrag(stmt.id, ev, cardEl)
-                    }
-                  }),
-                ]}
-              >
-                ⋮⋮
-              </span>
-              <button
-                type="button"
-                aria-expanded={isOpen}
-                mix={[stmtSummaryBtn, on('click', () => ctx.onToggleExpand(stmt.id))]}
-              >
-                <StatusBadge tone={meta.tone} icon={meta.icon} label={meta.label} />
-                <span mix={stmtSummaryText}>{stmt.label ?? summarizeStatement(stmt)}</span>
-                {stmt.label ? <code mix={monoSub}>{summarizeStatement(stmt)}</code> : null}
-              </button>
-              <div mix={stmtActions}>
-                <button
-                  type="button"
-                  disabled={idx === 0}
-                  aria-label="Move statement up"
-                  mix={[miniIconBtn, on('click', () => ctx.onMove(stmt.id, 'up'))]}
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  disabled={idx >= statements.length - 1}
-                  aria-label="Move statement down"
-                  mix={[miniIconBtn, on('click', () => ctx.onMove(stmt.id, 'down'))]}
-                >
-                  ↓
-                </button>
-                <button
-                  type="button"
-                  aria-label="Remove statement"
-                  mix={[miniRemoveBtn, on('click', () => ctx.onDelete(stmt.id))]}
-                >
-                  ×
-                </button>
-              </div>
-            </div>
-            {isOpen
-              ? renderStatementInlineEditor(
-                  stmt,
-                  ctx.local,
-                  (next) => ctx.onUpdate(stmt.id, next),
-                  ctx.onLookupColumns,
-                )
-              : null}
-            {renderNestedChildren(stmt, ctx)}
-          </div>
-        )
-      })}
+    <div mix={stmtList} data-lex-list={laneKey}>
+      {statements.map((stmt, idx) =>
+        renderStatementCard({ stmt, idx, count: statements.length, ctx }),
+      )}
     </div>
   )
 }
@@ -852,8 +997,14 @@ function beginLexStatementDrag(options: {
   readonly event: PointerEvent
   readonly sourceEl: HTMLElement
   readonly ownerSignal: AbortSignal
+  readonly zoom: number | (() => number) | undefined
   readonly buildContext: (interactive: boolean) => StatementListContext
-  readonly commitStatements: (statements: readonly LogicExtensionStatement[]) => void
+  readonly captureTicket: () => LexEditTicket
+  readonly commitCandidate: (
+    statements: readonly LogicExtensionStatement[],
+    ticket: LexEditTicket,
+  ) => void
+  readonly isTicketCurrent: (ticket: LexEditTicket) => boolean
   readonly onRender: () => void
 }): void {
   const { local, statements, stmtId, event, sourceEl, ownerSignal } = options
@@ -870,20 +1021,42 @@ function beginLexStatementDrag(options: {
     readonly LogicExtensionStatement[]
   >[] = builtCandidates.map((candidate) => ({
     id: candidate.id,
-    label: candidate.id,
+    label: candidate.label,
     move: candidate.state === statements ? null : { id: candidate.id },
     state: () => candidate.state,
   }))
+  const dragTicket = options.captureTicket()
+  const domFallback = createDomSampler<{ readonly id: string }, readonly LogicExtensionStatement[]>(
+    {
+      hostEl,
+      dragKey: stmtId,
+      zoom: options.zoom,
+      renderCandidate: (candStmts) => renderStatementList(candStmts, options.buildContext(false)),
+    },
+  )
+  local.menu = undefined
+  local.notice = undefined
   startDeclarativeDrag({
     event,
     sourceEl,
     hostEl,
     dragKey: stmtId,
     signal: ownerSignal,
-    sampler: createDomSampler<{ readonly id: string }, readonly LogicExtensionStatement[]>({
+    zoom: options.zoom,
+    sampler: createStackingSampler<{ readonly id: string }, readonly LogicExtensionStatement[]>({
       hostEl,
       dragKey: stmtId,
-      renderCandidate: (candStmts) => renderStatementList(candStmts, options.buildContext(false)),
+      zoom: options.zoom,
+      prepare: ({ candidates: offered, grab, zoom }) =>
+        prepareLexStackLandings({
+          hostEl,
+          actionId: stmtId,
+          statements,
+          candidates: offered,
+          grab,
+          zoom,
+        }),
+      fallback: domFallback,
     }),
     dragSpec: d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin'),
     onPreview: (nextStmts, activeId) => {
@@ -895,16 +1068,367 @@ function beginLexStatementDrag(options: {
       local.previewStatements = undefined
       local.activeDragId = undefined
       if (finalStmts !== statements) {
-        options.commitStatements(finalStmts)
+        options.commitCandidate(finalStmts, dragTicket)
       }
       options.onRender()
     },
     onCancel: () => {
       local.previewStatements = undefined
       local.activeDragId = undefined
+      if (!options.isTicketCurrent(dragTicket)) {
+        local.notice = {
+          headline: 'Move cancelled',
+          detail:
+            'The logic extension changed while you were moving the statement. It stayed where it was.',
+        }
+      }
       options.onRender()
     },
   })
+}
+
+type LexPropsReader = () => LogicExtensionEditorProps
+
+function captureLexEditTicket(
+  doc: LogicExtensionDoc,
+  external: WorkbenchAsyncTicket | undefined,
+): LexEditTicket {
+  return {
+    sourceFingerprint: doc.sourceFingerprint,
+    statementSignature: lexStatementTreeSignature(doc.statements),
+    external,
+  }
+}
+
+function isLexTicketCurrent(props: LogicExtensionEditorProps, ticket: LexEditTicket): boolean {
+  if (
+    ticket.external !== undefined &&
+    props.isEditTicketCurrent !== undefined &&
+    !props.isEditTicketCurrent(ticket.external)
+  ) {
+    return false
+  }
+  return (
+    ticket.sourceFingerprint === props.doc.sourceFingerprint &&
+    ticket.statementSignature === lexStatementTreeSignature(props.doc.statements)
+  )
+}
+
+function showLexStaleNotice(local: LexEditorLocalState): void {
+  local.notice = {
+    headline: 'Move cancelled',
+    detail:
+      'The logic extension changed while you were moving the statement. It stayed where it was.',
+  }
+  local.announcement = 'The logic extension changed, so the move was not applied.'
+}
+
+type LexCommitDocResult =
+  | { readonly kind: 'unchanged' }
+  | { readonly kind: 'refused'; readonly reason: string }
+  | { readonly kind: 'ok'; readonly next: LogicExtensionDoc }
+
+function buildLexCommitDoc(
+  currentDoc: LogicExtensionDoc,
+  statements: readonly LogicExtensionStatement[],
+): LexCommitDocResult {
+  const next: LogicExtensionDoc = {
+    ...currentDoc,
+    statements,
+    statementCount: countLogicExtensionStatements(statements),
+  }
+  try {
+    const patches = diffComponentToPatches(next)
+    if (patches.length === 0) {
+      return { kind: 'unchanged' }
+    }
+  } catch (error) {
+    const reason = moveRefusalReason(error)
+    if (reason === undefined) {
+      throw error
+    }
+    return { kind: 'refused', reason }
+  }
+  return { kind: 'ok', next }
+}
+
+function commitLexStatements(options: {
+  readonly props: LogicExtensionEditorProps
+  readonly local: LexEditorLocalState
+  readonly statements: readonly LogicExtensionStatement[]
+  readonly ticket: LexEditTicket
+  readonly onRender: () => void
+}): LogicExtensionCommitOutcome {
+  const { props, local, statements, ticket, onRender } = options
+  if (!isLexTicketCurrent(props, ticket)) {
+    showLexStaleNotice(local)
+    onRender()
+    return 'rejected'
+  }
+  const built = buildLexCommitDoc(props.doc, statements)
+  if (built.kind === 'refused') {
+    local.notice = { headline: 'Move not applied', detail: built.reason }
+    onRender()
+    return 'rejected'
+  }
+  if (built.kind === 'unchanged') {
+    return 'unchanged'
+  }
+  if (props.commitEdit !== undefined) {
+    const outcome = props.commitEdit(built.next, ticket.external)
+    if (outcome === 'rejected') {
+      showLexStaleNotice(local)
+      onRender()
+      return 'rejected'
+    }
+    local.notice = undefined
+    if (outcome === 'applied') {
+      local.announcement = 'Moved statement.'
+    }
+    onRender()
+    return outcome
+  }
+  local.notice = undefined
+  props.onChange(built.next)
+  return 'applied'
+}
+
+function commitLexMutation(options: {
+  readonly props: LogicExtensionEditorProps
+  readonly local: LexEditorLocalState
+  readonly statements: readonly LogicExtensionStatement[]
+  readonly onRender: () => void
+}): void {
+  const { props, local, statements, onRender } = options
+  const ticket = captureLexEditTicket(props.doc, props.captureEditTicket?.())
+  commitLexStatements({ props, local, statements, ticket, onRender })
+}
+
+function openLexMenu(
+  props: LogicExtensionEditorProps,
+  local: LexEditorLocalState,
+  statementId: string,
+  onRender: () => void,
+): void {
+  const candidates = buildLexStatementDragCandidates(props.doc.statements, statementId).filter(
+    (candidate) => candidate.state !== props.doc.statements,
+  )
+  const ticket = captureLexEditTicket(props.doc, props.captureEditTicket?.())
+  local.menu = { statementId, ticket, candidates }
+  onRender()
+}
+
+function toggleLexMenu(
+  props: LogicExtensionEditorProps,
+  local: LexEditorLocalState,
+  statementId: string,
+  onRender: () => void,
+): void {
+  if (local.menu?.statementId === statementId) {
+    local.menu = undefined
+    onRender()
+    return
+  }
+  openLexMenu(props, local, statementId, onRender)
+}
+
+function selectLexMenu(
+  props: LogicExtensionEditorProps,
+  local: LexEditorLocalState,
+  statementId: string,
+  candidateIndex: number,
+  onRender: () => void,
+): void {
+  const menu = local.menu
+  if (menu === undefined || menu.statementId !== statementId) {
+    return
+  }
+  const candidate = menu.candidates[candidateIndex]
+  local.menu = undefined
+  if (candidate === undefined) {
+    onRender()
+    return
+  }
+  commitLexStatements({
+    props,
+    local,
+    statements: candidate.state,
+    ticket: menu.ticket,
+    onRender,
+  })
+}
+
+function announceLexEdge(
+  local: LexEditorLocalState,
+  edge: 'start' | 'end',
+  onRender: () => void,
+): void {
+  local.announcement =
+    edge === 'start'
+      ? 'Already at the start of this statement list.'
+      : 'Already at the end of this statement list.'
+  onRender()
+}
+
+function handleLexMenuKey(
+  props: LogicExtensionEditorProps,
+  local: LexEditorLocalState,
+  statementId: string,
+  event: KeyboardEvent,
+  onRender: () => void,
+): boolean {
+  if (event.key === 'Escape' && local.menu?.statementId === statementId) {
+    event.preventDefault()
+    event.stopPropagation()
+    local.menu = undefined
+    onRender()
+    return true
+  }
+  if (event.shiftKey && event.key === 'F10') {
+    event.preventDefault()
+    event.stopPropagation()
+    toggleLexMenu(props, local, statementId, onRender)
+    return true
+  }
+  return false
+}
+
+function handleLexAltArrow(
+  props: LogicExtensionEditorProps,
+  local: LexEditorLocalState,
+  statementId: string,
+  key: 'ArrowUp' | 'ArrowDown',
+  onRender: () => void,
+): void {
+  const placement = lexStatementPlacement(props.doc.statements, statementId)
+  if (placement === undefined) {
+    return
+  }
+  const targetIndex = placement.index + (key === 'ArrowUp' ? -1 : 1)
+  if (targetIndex < 0) {
+    announceLexEdge(local, 'start', onRender)
+    return
+  }
+  if (targetIndex >= placement.count) {
+    announceLexEdge(local, 'end', onRender)
+    return
+  }
+  const candidates = buildLexStatementDragCandidates(props.doc.statements, statementId)
+  const candidate = candidates.find((item) => item.id === `${placement.laneKey}:${targetIndex}`)
+  if (candidate === undefined || candidate.state === props.doc.statements) {
+    return
+  }
+  commitLexMutation({
+    props,
+    local,
+    statements: candidate.state,
+    onRender,
+  })
+}
+
+function handleLexRowKeyDown(
+  props: LogicExtensionEditorProps,
+  local: LexEditorLocalState,
+  statementId: string,
+  event: KeyboardEvent,
+  onRender: () => void,
+): void {
+  if (handleLexMenuKey(props, local, statementId, event, onRender)) {
+    return
+  }
+  if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+    event.preventDefault()
+    event.stopPropagation()
+    handleLexAltArrow(props, local, statementId, event.key, onRender)
+  }
+}
+
+function createLexStatementContext(options: {
+  readonly readProps: LexPropsReader
+  readonly local: LexEditorLocalState
+  readonly onRender: () => void
+  readonly interactive: boolean
+  readonly ownerSignal: AbortSignal
+  readonly zoom: number | (() => number) | undefined
+}): StatementListContext {
+  const { readProps, local, onRender, interactive, ownerSignal, zoom } = options
+  const props = readProps()
+  return {
+    local,
+    onToggleExpand: (id) => {
+      local.expandedStmtId = local.expandedStmtId === id ? undefined : id
+      onRender()
+    },
+    onUpdate: (id, next) =>
+      commitLexMutation({
+        props: readProps(),
+        local,
+        statements: updateStmtTree(readProps().doc.statements, id, () => next),
+        onRender,
+      }),
+    onMove: (id, dir) =>
+      commitLexMutation({
+        props: readProps(),
+        local,
+        statements: moveStmtTree(readProps().doc.statements, id, dir),
+        onRender,
+      }),
+    onDelete: (id) =>
+      commitLexMutation({
+        props: readProps(),
+        local,
+        statements: removeStmtTree(readProps().doc.statements, id),
+        onRender,
+      }),
+    onToggleMenu: (id) => toggleLexMenu(readProps(), local, id, onRender),
+    onSelectMenu: (id, candidateIndex) =>
+      selectLexMenu(readProps(), local, id, candidateIndex, onRender),
+    onRowKeyDown: (id, event) => handleLexRowKeyDown(readProps(), local, id, event, onRender),
+    onLookupColumns: (table) => {
+      if (!table.trim()) {
+        return
+      }
+      void props.studioClient.getTableOrViewSchema(table).then((cols) => {
+        local.lookupTable = table
+        local.lookupColumns = cols
+        onRender()
+      })
+    },
+    onBeginDrag: interactive
+      ? (stmtId, event, sourceEl) =>
+          beginLexStatementDrag({
+            local,
+            statements: readProps().doc.statements,
+            stmtId,
+            event,
+            sourceEl,
+            ownerSignal,
+            zoom,
+            buildContext: (probeInteractive) =>
+              createLexStatementContext({
+                readProps,
+                local,
+                onRender,
+                interactive: probeInteractive,
+                ownerSignal,
+                zoom,
+              }),
+            captureTicket: () =>
+              captureLexEditTicket(readProps().doc, readProps().captureEditTicket?.()),
+            commitCandidate: (statements, ticket) => {
+              commitLexStatements({
+                props: readProps(),
+                local,
+                statements,
+                ticket,
+                onRender,
+              })
+            },
+            isTicketCurrent: (ticket) => isLexTicketCurrent(readProps(), ticket),
+            onRender,
+          })
+      : undefined,
+  }
 }
 
 export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) {
@@ -914,64 +1438,19 @@ export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) 
     notice: undefined,
   }
   const onRender = () => requestRender(handle)
+  const readProps: LexPropsReader = () => handle.props
 
   return () => {
-    const { doc, studioClient, onChange } = handle.props
+    const { doc, onChange } = handle.props
     const displayedStatements = local.previewStatements ?? doc.statements
-    const commitStatements = (statements: readonly LogicExtensionStatement[]) => {
-      const next: LogicExtensionDoc = {
-        ...doc,
-        statements,
-        statementCount: countLogicExtensionStatements(statements),
-      }
-      try {
-        diffComponentToPatches(next)
-        local.notice = undefined
-        onChange(next)
-      } catch (error) {
-        const reason = moveRefusalReason(error)
-        if (reason === undefined) {
-          throw error
-        }
-        local.notice = { headline: 'Move not applied', detail: reason }
-        onRender()
-      }
-    }
-    const buildCtx = (interactive: boolean): StatementListContext => ({
+    const stmtCtx = createLexStatementContext({
+      readProps,
       local,
-      onToggleExpand: (id) => {
-        local.expandedStmtId = local.expandedStmtId === id ? undefined : id
-        onRender()
-      },
-      onUpdate: (id, next) => commitStatements(updateStmtTree(doc.statements, id, () => next)),
-      onMove: (id, dir) => commitStatements(moveStmtTree(doc.statements, id, dir)),
-      onDelete: (id) => commitStatements(removeStmtTree(doc.statements, id)),
-      onLookupColumns: (table) => {
-        if (!table.trim()) {
-          return
-        }
-        void studioClient.getTableOrViewSchema(table).then((cols) => {
-          local.lookupTable = table
-          local.lookupColumns = cols
-          onRender()
-        })
-      },
-      onBeginDrag: interactive
-        ? (stmtId, event, sourceEl) =>
-            beginLexStatementDrag({
-              local,
-              statements: doc.statements,
-              stmtId,
-              event,
-              sourceEl,
-              ownerSignal: handle.signal,
-              buildContext: buildCtx,
-              commitStatements,
-              onRender,
-            })
-        : undefined,
+      onRender,
+      interactive: true,
+      ownerSignal: handle.signal,
+      zoom: handle.props.zoom,
     })
-    const stmtCtx = buildCtx(true)
 
     return (
       <div mix={rootCol}>
@@ -979,6 +1458,11 @@ export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) 
           local.notice = undefined
           onRender()
         })}
+        {local.announcement ? (
+          <div aria-live="polite" mix={metaLabel}>
+            {local.announcement}
+          </div>
+        ) : null}
         {renderParametersCard(doc, onChange)}
 
         <div mix={cardBox}>
@@ -1002,7 +1486,12 @@ export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) 
                   variant="secondary"
                   onPress={() => {
                     const next = createStarterStatement(kind)
-                    commitStatements([...doc.statements, next])
+                    commitLexMutation({
+                      props: readProps(),
+                      local,
+                      statements: [...readProps().doc.statements, next],
+                      onRender,
+                    })
                     local.expandedStmtId = next.id
                     onRender()
                   }}
@@ -1013,11 +1502,12 @@ export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) 
             </div>
           </div>
           <div
+            data-lex-host="true"
             mix={ref((node: HTMLDivElement) => {
               local.listHostEl = node
             })}
           >
-            {renderStatementList(displayedStatements, stmtCtx)}
+            {renderStatementList(displayedStatements, stmtCtx, 'root')}
           </div>
         </div>
 
@@ -1175,6 +1665,33 @@ const miniAddBtn = css({
   cursor: 'pointer',
   fontFamily: 'inherit',
   '&:hover': { borderColor: color.brand, background: color.brandTint },
+})
+const menuBox = css({
+  display: 'grid',
+  gap: '1px',
+  padding: '4px',
+  borderRadius: '6px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+})
+const menuHeading = css({
+  padding: '2px 5px',
+  fontSize: typeScale.xxs,
+  fontWeight: 700,
+  color: color.textSecondary,
+})
+const menuItemBtn = css({
+  appearance: 'none',
+  padding: '3px 6px',
+  borderRadius: '4px',
+  border: 'none',
+  background: 'transparent',
+  color: color.text,
+  fontSize: typeScale.xs,
+  textAlign: 'left',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { background: color.brandTint, color: color.brand },
 })
 const editorBody = css({
   display: 'grid',

@@ -347,9 +347,92 @@ function insertTransferDestination(
   destination.splice(patch.index, 0, row)
 }
 
-function applyTransfer(root: Row, patch: Extract<WirePatch, { op: 'transfer' }>): void {
+interface JsonTransferPrefix {
+  readonly jsonKey: string
+  readonly fromPath: readonly WirePathSegment[]
+  readonly path: readonly WirePathSegment[]
+}
+
+function isJsonKeySegment(segment: unknown): segment is { readonly jsonKey: string } {
+  if (!container(segment) || Array.isArray(segment)) {
+    return false
+  }
+  const keys = Object.keys(segment)
+  if (keys.length !== 1 || keys[0] !== 'jsonKey') {
+    return false
+  }
+  const jsonKey = (segment as { readonly jsonKey?: unknown }).jsonKey
+  return typeof jsonKey === 'string' && jsonKey !== '' && !FORBIDDEN_TRANSFER_KEYS.has(jsonKey)
+}
+
+function jsonTransferPrefix(
+  fromPath: readonly WirePathSegment[],
+  path: readonly WirePathSegment[],
+): JsonTransferPrefix | undefined {
+  const fromHasJson = fromPath.some((segment) => typeof segment === 'object')
+  const pathHasJson = path.some((segment) => typeof segment === 'object')
+  if (!fromHasJson && !pathHasJson) {
+    return undefined
+  }
+  const fromFirst = fromPath[0]
+  const pathFirst = path[0]
+  if (
+    !fromHasJson ||
+    !pathHasJson ||
+    !isJsonKeySegment(fromFirst) ||
+    !isJsonKeySegment(pathFirst)
+  ) {
+    throw new TypeError('Unsupported transfer path segment')
+  }
+  if (fromFirst.jsonKey !== pathFirst.jsonKey) {
+    throw new TypeError('Unsupported transfer path segment')
+  }
+  const fromRest = fromPath.slice(1)
+  const pathRest = path.slice(1)
+  if (
+    fromRest.some((segment) => typeof segment === 'object') ||
+    pathRest.some((segment) => typeof segment === 'object')
+  ) {
+    throw new TypeError('Unsupported transfer path segment')
+  }
+  if (fromRest.length === 0 || pathRest.length === 0) {
+    throw new TypeError('Unsupported transfer path segment')
+  }
+  validateTransferPath(fromRest, 'fromPath')
+  validateTransferPath(pathRest, 'path')
+  return { jsonKey: fromFirst.jsonKey, fromPath: fromRest, path: pathRest }
+}
+
+function applyPlainTransfer(root: Row, patch: Extract<WirePatch, { op: 'transfer' }>): void {
   const row = removeTransferSource(root, patch)
   insertTransferDestination(root, patch, row)
+}
+
+function applyTransfer(root: Row, patch: Extract<WirePatch, { op: 'transfer' }>): void {
+  const prefix = jsonTransferPrefix(patch.fromPath, patch.path)
+  if (prefix === undefined) {
+    applyPlainTransfer(root, patch)
+    return
+  }
+  const encoded = root[prefix.jsonKey]
+  if (typeof encoded !== 'string') {
+    throw new TypeError('Expected a JSON string at ' + prefix.jsonKey)
+  }
+  const decoded = decode(encoded)
+  if (decoded === undefined) {
+    throw new TypeError('Expected a JSON container at ' + prefix.jsonKey)
+  }
+  applyPlainTransfer(decoded as Row, {
+    ...patch,
+    fromPath: prefix.fromPath,
+    path: prefix.path,
+  })
+  Object.defineProperty(root, prefix.jsonKey, {
+    value: JSON.stringify(decoded),
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  })
 }
 
 function checkKey(parent: Row, key: string | number): void {

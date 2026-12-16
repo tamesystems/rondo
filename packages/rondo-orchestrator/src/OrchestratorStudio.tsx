@@ -179,6 +179,7 @@ import {
   canUndoWorkbenchDoc,
   commitTicketedComponentEdit,
   commitTicketedOrchestrationEdit,
+  isWorkbenchEditTicketCurrent,
   commitTicketedStepMove,
   currentWireSnapshot,
   diffWorkbenchDocEntries,
@@ -196,6 +197,7 @@ import {
   viewOrchestrationDraft,
   workbenchDocumentIdentity,
   type CanvasSelection,
+  type ComponentWorkbenchDoc,
   type EditableComponentCodecDocument,
   type OrchestrationWorkbenchDoc,
   type WorkbenchAsyncTicket,
@@ -1967,6 +1969,49 @@ function renderReadOnlyNonOrchInspection(doc: WorkbenchDoc): RemixNode {
   )
 }
 
+function renderEditableComponentEditor(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly doc: ComponentWorkbenchDoc
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, client, doc, onRender } = options
+  return (
+    <div mix={centerStack}>
+      <ComponentEditorPanel
+        key={doc.server.omwObjectName}
+        doc={viewEditableComponentDraft(doc)}
+        studioClient={client}
+        onChange={(nextComponent) => {
+          commitComponentEdit(st, captureDocumentTicket(st), nextComponent)
+          onRender()
+        }}
+        captureEditTicket={() => captureDocumentTicket(st)}
+        isEditTicketCurrent={(ticket) =>
+          isWorkbenchEditTicketCurrent(st.doc, ticket, editContextOf(st))
+        }
+        commitComponentEditWithTicket={(nextComponent, ticket) => {
+          if (!st.doc) {
+            return 'rejected'
+          }
+          const outcome = commitTicketedComponentEdit(
+            st.doc,
+            ticket ?? captureDocumentTicket(st),
+            editContextOf(st),
+            nextComponent,
+          )
+          st.doc = outcome.doc
+          if (outcome.kind === 'rejected') {
+            return 'rejected'
+          }
+          onRender()
+          return outcome.kind === 'applied' ? 'applied' : 'unchanged'
+        }}
+      />
+    </div>
+  )
+}
+
 function renderFlowOrComponentTab(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
@@ -1977,19 +2022,7 @@ function renderFlowOrComponentTab(options: {
   const { st, client, doc, props, onRender } = options
   if (doc.family !== 'orchestration') {
     if (doc.editable) {
-      return (
-        <div mix={centerStack}>
-          <ComponentEditorPanel
-            key={doc.server.omwObjectName}
-            doc={viewEditableComponentDraft(doc)}
-            studioClient={client}
-            onChange={(nextComponent) => {
-              commitComponentEdit(st, captureDocumentTicket(st), nextComponent)
-              onRender()
-            }}
-          />
-        </div>
-      )
+      return renderEditableComponentEditor({ st, client, doc, onRender })
     }
     return <div mix={centerStack}>{renderReadOnlyNonOrchInspection(doc)}</div>
   }

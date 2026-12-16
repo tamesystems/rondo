@@ -43,6 +43,58 @@ export function readSynchronousSamplerResult(
   return typeof value === 'object' && value !== null ? synchronousResults.get(value) : undefined
 }
 
+function synchronousResult(map: ReadonlyMap<string, Point>): Promise<ReadonlyMap<string, Point>> {
+  const result = Promise.resolve(map)
+  synchronousResults.set(result, map)
+  return result
+}
+
+export interface StackingSamplerOptions<M, S> {
+  readonly hostEl: HTMLElement
+  readonly dragKey: string
+  readonly zoom?: number | (() => number) | undefined
+  readonly prepare: (options: {
+    readonly candidates: readonly Candidate<M, S>[]
+    readonly grab: Grab
+    readonly zoom: number
+    readonly signal: AbortSignal
+  }) => ReadonlyMap<string, Point> | undefined
+  readonly fallback?: Sampler<M, S> | undefined
+}
+
+/**
+ * Stacked-list arithmetic sampler: reads one batch of current DOM sizes and computes every
+ * candidate landing without rendering candidate DOM. Falls back to DOM sampling only when the
+ * measured geometry is unavailable or inconsistent.
+ */
+export function createStackingSampler<M, S>(options: StackingSamplerOptions<M, S>): Sampler<M, S> {
+  return {
+    prepare(
+      candidates: readonly Candidate<M, S>[],
+      grab: Grab,
+      signal: AbortSignal,
+    ): Promise<ReadonlyMap<string, Point>> {
+      const empty = new Map<string, Point>()
+      if (signal.aborted) {
+        return synchronousResult(empty)
+      }
+      const landings = options.prepare({
+        candidates,
+        grab,
+        zoom: readZoom(options.zoom),
+        signal,
+      })
+      if (landings === undefined) {
+        if (options.fallback !== undefined) {
+          return options.fallback.prepare(candidates, grab, signal)
+        }
+        return synchronousResult(empty)
+      }
+      return synchronousResult(landings)
+    },
+  }
+}
+
 /**
  * Browser-layout sampler: speculatively renders each declared candidate off-screen once, reads
  * the dragged grip point in unscaled layout coordinates, and releases every probe DOM node.
@@ -66,6 +118,7 @@ export function createDomSampler<M, S>(options: DomSamplerOptions<S>): Sampler<M
       const probeWidth = unscaledHostWidth > 320 ? unscaledHostWidth : 320
       const probe = document.createElement('div')
       probe.setAttribute('aria-hidden', 'true')
+      probe.setAttribute('data-drag-probe', 'true')
       Object.assign(probe.style, {
         position: 'fixed',
         top: '0px',
@@ -105,9 +158,7 @@ export function createDomSampler<M, S>(options: DomSamplerOptions<S>): Sampler<M
         probeRoot.dispose()
         probe.remove()
       }
-      const result = Promise.resolve(landings)
-      synchronousResults.set(result, landings)
-      return result
+      return synchronousResult(landings)
     },
   }
 }

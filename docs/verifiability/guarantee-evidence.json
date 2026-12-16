@@ -888,12 +888,20 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
             "name": "commits the shown column move and preserves every stored field"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "name": "E1 commits the last shown preview as an independent expected document"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "name": "E1 commits the last shown candidate as an independent expected document"
           }
         ]
       },
       "gaps": [
         {
-          "reason": "Stacks VisualStudio now has per-editor preview=commit gates (R12 slice 16: full committed content vs an independent expected spec, release coordinate must not re-choose, failing control); R12 slices 7-15 for the other editors and R13.A7 remain open."
+          "reason": "R12 slices 15 (form recorder, Logic Extension) and 16 (Stacks VisualStudio: full committed content vs independent expected spec, release coordinate must not re-choose, failing control) add per-editor E1 gates; the remaining R12 editors/slices and R13.A7 remain open."
         }
       ]
     },
@@ -945,12 +953,20 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
             "name": "keyboard Alt+ArrowDown picks the neighbouring candidate in the same lane"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "name": "E2 offers pointer, menu and keyboard the same candidate commands excluding origin"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "name": "E2 offers pointer, menu and keyboard the same command set excluding origin"
           }
         ]
       },
       "gaps": [
         {
-          "reason": "Stacks VisualStudio pointer, Move to... menu and keyboard candidate sets are now compared by command excluding origin with shortcut membership and failing controls (R12 slice 16); pointer/Move-to.../keyboard command comparison in the other editors (R12 slices 5, 12, 15) and R13.A7 remain open."
+          "reason": "R12 slices 15 (form recorder, Logic Extension) and 16 (Stacks VisualStudio) compare pointer, Move to... menu and keyboard candidate sets by command excluding origin with shortcut membership and failing controls; remaining R12 editors/slices (5, 12) and R13.A7 remain open."
         }
       ]
     },
@@ -1070,6 +1086,34 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
             "name": "commits the shown column move and preserves every stored field"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/wire-transfer.test.ts",
+            "name": "moves between lists inside the same JSON string field without touching other keys"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "moves a root statement into Then with a raw transfer resolved after removal"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "moves a root statement into Else with a raw transfer resolved after removal"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "moves a root statement into a nested branch with a raw transfer resolved after removal"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "emits a raw move inside decoded lexDefinition for a same-list reorder"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "emits raw transfer patches at top level when statements live outside lexDefinition"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "undoes and redoes root-to-Then, root-to-Else and nested moves exactly"
           }
         ],
         "steps": [
@@ -1133,6 +1177,18 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-move-plan.test.ts",
             "name": "returns unchanged for the origin without committing"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "name": "E4 refuses stale pointer, menu and key edits and keeps a recorded action during a drag"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "name": "E4 refuses stale pointer, menu and key edits"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "name": "E4 refuses a stale workbench ticket and commits with a current one"
           }
         ],
         "steps": [
@@ -1236,6 +1292,14 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
             "name": "failing control: the resource ledger detects a leaked listener and timer"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "name": "E5 leaves the listener, timer, frame and probe ledger clean after every ending"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "name": "E5 leaves the listener, timer, frame and probe ledger clean after every ending"
           }
         ],
         "steps": [
@@ -1271,6 +1335,14 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
             "name": "keyboard Alt+ArrowDown picks the neighbouring candidate in the same lane"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "name": "E6 records at most one command and zero for origin, no-op or cancel"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "name": "E6 records at most one command and zero for origin, no-op or cancel"
           }
         ],
         "steps": [
@@ -1353,7 +1425,7 @@
       },
       "gaps": [
         {
-          "reason": "Stacks VisualStudio design, drag preview, candidate sampling and Sandbox live now assert zero network requests/effects with a request-ledger failing control (R12 slice 16); per-editor local draft save gates and R13.A7 remain open."
+          "reason": "Stacks VisualStudio design, drag preview, candidate sampling and Sandbox live now assert zero network requests/effects with a request-ledger failing control (R12 slice 16); per-editor local draft save gates for the other editors and R13.A7 remain open."
         }
       ]
     },
@@ -1389,6 +1461,22 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-probe.test.tsx",
             "name": "renders the probe exactly like the canvas for scenario, viewport and preview data"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "name": "E9 drops the chosen target at 85% and 115% zoom with a failing unscaled control"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "name": "E9 drops the chosen target at 85% and 115% zoom with a failing control"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "name": "computes stacked landings without DOM probes and within 1 px of the DOM oracle"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "name": "computes stacked tree landings without DOM probes and enters empty and nested lanes"
           }
         ],
         "steps": [
@@ -1397,7 +1485,7 @@
       },
       "gaps": [
         {
-          "reason": "Stacks VisualStudio now checks the nearest candidate at its only supported scale (no zoom control) and that the probe uses the canvas viewport/scenario/effect mode (R12 slice 16); zoom/scroll landing oracles for editors that zoom (R12 slices 8, 9, 13, 15) and R13.A7 remain open."
+          "reason": "R12 slices 15 (form recorder, Logic Extension: stacked-arithmetic landings and 85%/115% scaled-host drops; neither editor has zoom controls and both accept the host zoom factor) and 16 (Stacks VisualStudio: nearest candidate at its only supported scale plus canvas-identical probe viewport/scenario/effect mode) narrow E9; zoom/scroll landing oracles for editors that zoom (R12 slices 8, 9, 13) and R13.A7 remain open."
         }
       ]
     },

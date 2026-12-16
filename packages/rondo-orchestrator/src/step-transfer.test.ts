@@ -301,6 +301,41 @@ describe('M10 E3 cross-lane step transfer', () => {
     expect(attempted.undoStops).toEqual([0])
   })
 
+  it('accepts persisted transfer patches inside one JSON string field', () => {
+    const transfer: WirePatch = {
+      op: 'transfer',
+      fromPath: [{ jsonKey: 'lexDefinition' }, 'statements'],
+      fromIndex: 0,
+      path: [{ jsonKey: 'lexDefinition' }, 'statements', 0, 'parameters', 'if', 'statements'],
+      index: 0,
+    }
+    const scope: DraftScope = {
+      serverOrigin: 'https://ais.example.invalid',
+      environment: 'JDV920',
+      user: 'ALICE',
+      componentId: 'logic_extension',
+      omwObjectName: 'LEX_1',
+    }
+    const stored = saveScopedDraft(
+      {
+        scope,
+        baselineSnapshot: {
+          name: 'LEX_1',
+          lexDefinition: JSON.stringify({ statements: [{ type: 'assign', lineNumber: 1 }] }),
+        },
+        baseFingerprint: 'fp-1',
+        patches: [transfer],
+        savedAt: '2026-12-15T00:00:00Z',
+      },
+      {
+        getItem: () => null,
+        setItem: () => undefined,
+        removeItem: () => undefined,
+      },
+    )
+    expect(parseStoredPatchDraft(stored)?.patches).toEqual([transfer])
+  })
+
   it('parses and validates transfer patches in persisted drafts', () => {
     const transfer: WirePatch = {
       op: 'transfer',

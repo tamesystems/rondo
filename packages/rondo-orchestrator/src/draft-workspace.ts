@@ -1073,7 +1073,32 @@ function parseTransferPath(raw: unknown): readonly WirePathSegment[] | undefined
   if (path === undefined || path.length === 0) {
     return undefined
   }
-  return path.every((segment) => typeof segment !== 'object') ? path : undefined
+  return path
+}
+
+function sameJsonTransferPrefix(
+  fromPath: readonly WirePathSegment[],
+  path: readonly WirePathSegment[],
+): boolean {
+  const fromObjects = fromPath.filter((segment) => typeof segment === 'object')
+  const pathObjects = path.filter((segment) => typeof segment === 'object')
+  if (fromObjects.length === 0 && pathObjects.length === 0) {
+    return true
+  }
+  const fromFirst = fromPath[0]
+  const pathFirst = path[0]
+  if (
+    fromObjects.length !== 1 ||
+    pathObjects.length !== 1 ||
+    typeof fromFirst !== 'object' ||
+    typeof pathFirst !== 'object' ||
+    fromFirst.jsonKey !== pathFirst.jsonKey ||
+    fromPath.length < 2 ||
+    path.length < 2
+  ) {
+    return false
+  }
+  return true
 }
 
 function parseTransferPatch(
@@ -1083,8 +1108,7 @@ function parseTransferPatch(
   const fromPath = parseTransferPath(raw['fromPath'])
   if (
     fromPath === undefined ||
-    path.length === 0 ||
-    !path.every((segment) => typeof segment !== 'object') ||
+    !sameJsonTransferPrefix(fromPath, path) ||
     !isNonNegativeInt(raw['fromIndex']) ||
     !isNonNegativeInt(raw['index'])
   ) {

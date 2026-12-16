@@ -29,13 +29,14 @@ import { KeptAsSavedSection } from './KeptAsSavedSection.tsx'
 import {
   isEditableComponentCodecDocument,
   type EditableComponentCodecDocument,
+  type WorkbenchAsyncTicket,
 } from './workbench-doc.ts'
 
 export { isEditableComponentCodecDocument, type EditableComponentCodecDocument }
 import { FormRecorderPanel } from './FormRecorderPanel.tsx'
 import { GroovyCodeEditor } from './GroovyCodeEditor.tsx'
 import { JDE_GROOVY_SNIPPETS } from './groovy-lex.ts'
-import { LogicExtensionEditor } from './LogicExtensionEditor.tsx'
+import { LogicExtensionEditor, type LogicExtensionCommitOutcome } from './LogicExtensionEditor.tsx'
 import type {
   StudioFormControlInfo,
   StudioFormSummary,
@@ -47,6 +48,14 @@ export interface ComponentEditorPanelProps {
   readonly doc: EditableComponentCodecDocument
   readonly studioClient: StudioReadClient
   readonly onChange: (next: EditableComponentCodecDocument) => void
+  readonly captureEditTicket?: (() => WorkbenchAsyncTicket) | undefined
+  readonly isEditTicketCurrent?: ((ticket: WorkbenchAsyncTicket) => boolean) | undefined
+  readonly commitComponentEditWithTicket?:
+    | ((
+        next: EditableComponentCodecDocument,
+        ticket: WorkbenchAsyncTicket | undefined,
+      ) => LogicExtensionCommitOutcome)
+    | undefined
 }
 
 interface SchemaLookupState {
@@ -873,7 +882,14 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
   }
 
   return () => {
-    const { doc, studioClient, onChange } = handle.props
+    const {
+      doc,
+      studioClient,
+      onChange,
+      captureEditTicket,
+      isEditTicketCurrent,
+      commitComponentEditWithTicket,
+    } = handle.props
     let body: RemixNode
     switch (doc.kind) {
       case 'form_request':
@@ -915,7 +931,16 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
         body = renderNotificationEditor(doc, onChange)
         break
       case 'logic_extension':
-        body = <LogicExtensionEditor doc={doc} studioClient={studioClient} onChange={onChange} />
+        body = (
+          <LogicExtensionEditor
+            doc={doc}
+            studioClient={studioClient}
+            onChange={onChange}
+            captureEditTicket={captureEditTicket}
+            isEditTicketCurrent={isEditTicketCurrent}
+            commitEdit={commitComponentEditWithTicket}
+          />
+        )
         break
     }
 

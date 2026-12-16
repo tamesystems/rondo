@@ -728,6 +728,7 @@ export function simulateLogicExtension(
 export interface LexStatementDragCandidate {
   readonly id: string
   readonly index: number
+  readonly label: string
   readonly state: readonly LogicExtensionStatement[]
 }
 
@@ -880,25 +881,38 @@ export function buildLexStatementDragCandidates(
   const seen = new Set<string>()
   let seq = 0
 
-  const add = (id: string, target: LexInsertTarget, idx: number) => {
+  const add = (id: string, target: LexInsertTarget, idx: number, label: string) => {
     const next = insertLexStmtAt(stripped, dragged, target, idx)
     const sig = lexTreeSignature(next)
     if (seen.has(sig)) {
       return
     }
     seen.add(sig)
-    candidates.push({ id, index: seq, state: sig === originSig ? statements : next })
+    candidates.push({ id, index: seq, label, state: sig === originSig ? statements : next })
     seq += 1
   }
 
   for (let i = 0; i <= stripped.length; i += 1) {
-    add(`root:${i}`, { kind: 'root' }, i)
+    add(`root:${i}`, { kind: 'root' }, i, `Move to Root position ${i + 1}`)
   }
   const lanes: { parentId: string; lane: 'then' | 'else' | 'body'; count: number }[] = []
   collectLexLanes(stripped, lanes)
   for (const l of lanes) {
+    const parent = findLexStmtRecursive(stripped, l.parentId)
+    const parentLabel = parent?.label ?? l.parentId
+    let laneName = 'Loop body'
+    if (l.lane === 'then') {
+      laneName = 'Then'
+    } else if (l.lane === 'else') {
+      laneName = 'Else'
+    }
     for (let i = 0; i <= l.count; i += 1) {
-      add(`${l.parentId}:${l.lane}:${i}`, { kind: 'branch', parentId: l.parentId, lane: l.lane }, i)
+      add(
+        `${l.parentId}:${l.lane}:${i}`,
+        { kind: 'branch', parentId: l.parentId, lane: l.lane },
+        i,
+        `Move to ${laneName} of ${parentLabel} position ${i + 1}`,
+      )
     }
   }
   return candidates

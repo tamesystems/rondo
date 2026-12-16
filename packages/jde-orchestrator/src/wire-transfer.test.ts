@@ -224,6 +224,48 @@ describe('M10 E3 WirePatch transfer', () => {
     expect(encodedPath).toHaveLength(1)
   })
 
+  it('moves between lists inside the same JSON string field without touching other keys', () => {
+    const raw = {
+      name: 'kept',
+      lexDefinition: JSON.stringify({
+        structure: [{ dict: 'Item' }],
+        statements: [
+          { type: 'assign', lineNumber: 1, parameters: { target: { dict: 'A' } } },
+          { type: 'if', lineNumber: 3, parameters: { if: {} } },
+        ],
+        opaque: [1, null],
+      }),
+    }
+    const patch: WirePatch = {
+      op: 'transfer',
+      fromPath: [{ jsonKey: 'lexDefinition' }, 'statements'],
+      fromIndex: 0,
+      path: [{ jsonKey: 'lexDefinition' }, 'statements', 0, 'parameters', 'if', 'statements'],
+      index: 0,
+    }
+    const next = applyWirePatch(raw, patch)
+    expect(next['name']).toBe('kept')
+    const decoded = JSON.parse(String(next['lexDefinition'])) as Record<string, unknown>
+    expect(decoded).toEqual({
+      structure: [{ dict: 'Item' }],
+      statements: [
+        {
+          type: 'if',
+          lineNumber: 3,
+          parameters: {
+            if: {
+              statements: [
+                { type: 'assign', lineNumber: 1, parameters: { target: { dict: 'A' } } },
+              ],
+            },
+          },
+        },
+      ],
+      opaque: [1, null],
+    })
+    expect(raw['lexDefinition']).toContain('"lineNumber":1')
+  })
+
   it('publishes nothing when a later patch fails in the same sequence', () => {
     const raw = { steps: [movedRow, laterRule] }
     expect(() =>

@@ -7,7 +7,6 @@ import {
 import type { StudioComponentId } from './udo-catalog.ts'
 
 import {
-  applyWirePatch,
   applyWirePatches,
   diffWireTrees,
   patchWireRows,
@@ -1349,28 +1348,6 @@ interface LexRebuildContext {
   readonly byStmt: Map<LogicExtensionStatement, LexTypedNode>
 }
 
-type LexCrossMoveResult =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'invalid'; readonly reason: string }
-  | { readonly kind: 'moved'; readonly path: readonly WirePathSegment[]; readonly value: unknown }
-
-type LexRowResult =
-  | { readonly ok: true; readonly row: Row }
-  | { readonly ok: false; readonly reason: string }
-
-type LexRowsResult =
-  | { readonly ok: true; readonly rows: readonly Row[] }
-  | { readonly ok: false; readonly reason: string }
-
-type LexBranchListResult =
-  | {
-      readonly ok: true
-      readonly path: readonly WirePathSegment[]
-      readonly value: unknown
-      readonly present: boolean
-    }
-  | { readonly ok: false; readonly reason: string }
-
 const LEX_MALFORMED_BRANCH_REASON =
   'The destination branch is malformed, so the statement was not moved.'
 const LEX_EMPTY_BRANCH_INDEX_REASON =
@@ -1579,11 +1556,34 @@ function encodeLexStatement(stmt: LogicExtensionStatement, ctx: LexRebuildContex
   return applyWirePatches({}, edits)
 }
 
-function editRawLexStatementRow(
+function lexBranchPathFor(
+  parentRow: Row,
+  parentStmt: LogicExtensionStatement,
+  lane: LexBranchLane,
+): { readonly path: readonly string[]; readonly value: unknown; readonly present: boolean } {
+  const field = lexBranchField(parentStmt.kind, lane)
+  if (!field) {
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_BRANCH_REASON)
+  }
+  const path = resolveLexBranchPath(field, parentRow)
+  if (!path || !path.every((segment): segment is string => typeof segment === 'string')) {
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_BRANCH_REASON)
+  }
+  if (!lexIntermediatesValid(parentRow, path)) {
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_BRANCH_REASON)
+  }
+  const read = readWirePath(parentRow, path)
+  if (read.present && !Array.isArray(read.value)) {
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_BRANCH_REASON)
+  }
+  return { path, value: read.value, present: read.present }
+}
+
+function lexRowScalarEdits(
   rawNode: LexRawNode,
   stmt: LogicExtensionStatement,
   ctx: LexRebuildContext,
-): Row {
+): readonly WirePatch[] {
   const baseline = viewRow('logic_extension', ctx.field, rawNode.raw, rawNode.index)
   const next: Row = { ...(stmt as unknown as Row) }
   for (const branch of lexBranchFields(stmt.kind)) {
@@ -1592,190 +1592,654 @@ function editRawLexStatementRow(
       next[branchId] = baseline[branchId]
     }
   }
-  const edits = rowEdits(ctx.schema, ctx.field, rawNode.raw, next, ctx.native, false)
-  return applyWirePatches(rawNode.raw, edits)
+  return rowEdits(ctx.schema, ctx.field, rawNode.raw, next, ctx.native, false)
 }
 
-function buildLexListRows(
-  typedList: readonly LogicExtensionStatement[],
-  destinationExists: boolean,
-  ctx: LexRebuildContext,
-): LexRowsResult {
-  const nextRows: Row[] = []
-  let exists = destinationExists
-  for (const [index, stmt] of typedList.entries()) {
-    const node = ctx.byStmt.get(stmt)
-    if (!node) {
-      throw new Error('Logic Extension statement was not matched during move')
-    }
-    const moved = node.matched !== undefined && node.matched.listId !== node.listId
-    if (moved && !exists && index !== 0) {
-      return { ok: false, reason: LEX_EMPTY_BRANCH_INDEX_REASON }
-    }
-    const rebuilt = rebuildLexStatement(stmt, ctx)
-    if (!rebuilt.ok) {
-      return rebuilt
-    }
-    nextRows.push(rebuilt.row)
-    if (!exists && index === 0) {
-      exists = true
-    }
-  }
-  return { ok: true, rows: nextRows }
+interface LexLocatedRow {
+  readonly listPath: readonly (string | number)[]
+  readonly index: number
 }
 
-function resolveLexBranchList(parentRow: Row, field: Spec): LexBranchListResult {
-  const path = resolveLexBranchPath(field, parentRow)
-  if (!path || !path.every((segment) => typeof segment === 'string')) {
-    return { ok: false, reason: LEX_MALFORMED_BRANCH_REASON }
+function toPlainLexPath(
+  path: readonly WirePathSegment[],
+): readonly (string | number)[] | undefined {
+  const out: (string | number)[] = []
+  for (const segment of path) {
+    if (typeof segment === 'object') {
+      return undefined
+    }
+    out.push(segment)
   }
-  if (!lexIntermediatesValid(parentRow, path)) {
-    return { ok: false, reason: LEX_MALFORMED_BRANCH_REASON }
+  return out
+}
+
+function locateLexRowPath(
+  rowsValue: unknown,
+  target: object,
+  listPath: readonly (string | number)[],
+): LexLocatedRow | undefined {
+  if (!Array.isArray(rowsValue)) {
+    return undefined
   }
-  const read = readWirePath(parentRow, path)
+  for (const [index, item] of rowsValue.entries()) {
+    if (item === target) {
+      return { listPath, index }
+    }
+    if (!record(item)) {
+      continue
+    }
+    const kind = normalizeKind(string(item['type'] ?? item['kind']))
+    for (const branch of lexBranchFields(kind)) {
+      const branchPath = resolveLexBranchPath(branch.spec, item)
+      if (branchPath === undefined) {
+        continue
+      }
+      const plainPath = toPlainLexPath(branchPath)
+      if (plainPath === undefined) {
+        continue
+      }
+      const read = readWirePath(item, branchPath)
+      if (!read.present || !Array.isArray(read.value)) {
+        continue
+      }
+      const found = locateLexRowPath(read.value, target, [...listPath, index, ...plainPath])
+      if (found !== undefined) {
+        return found
+      }
+    }
+  }
+  return undefined
+}
+
+function locateLexRow(working: Row, target: object): LexLocatedRow | undefined {
+  return locateLexRowPath(working['statements'], target, ['statements'])
+}
+
+type LexSegmentStep = { readonly ok: true; readonly value: unknown } | { readonly ok: false }
+
+function isLexObject(value: unknown): value is Row {
+  return record(value) && !Array.isArray(value)
+}
+
+function lexGetSegment(current: unknown, segment: string | number): LexSegmentStep {
+  if (typeof segment === 'number') {
+    if (!Array.isArray(current) || segment < 0 || segment >= current.length) {
+      return { ok: false }
+    }
+    return { ok: true, value: current[segment] }
+  }
+  if (!isLexObject(current) || !Object.hasOwn(current, segment)) {
+    return { ok: false }
+  }
+  return { ok: true, value: current[segment] }
+}
+
+function lexSetSegment(current: unknown, segment: string | number, value: unknown): boolean {
+  if (typeof segment === 'number') {
+    if (!Array.isArray(current)) {
+      return false
+    }
+    current[segment] = value
+    return true
+  }
+  if (!isLexObject(current)) {
+    return false
+  }
+  Object.defineProperty(current, segment, {
+    value,
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  })
+  return true
+}
+
+function lexMissingChild(nextSegment: string | number): unknown {
+  return typeof nextSegment === 'number' ? [] : {}
+}
+
+function lexArrayAtPath(working: Row, path: readonly (string | number)[]): unknown[] | undefined {
+  let current: unknown = working
+  for (const segment of path) {
+    const step = lexGetSegment(current, segment)
+    if (!step.ok) {
+      return undefined
+    }
+    current = step.value
+  }
+  return Array.isArray(current) ? current : undefined
+}
+
+function lexEnsureChildContainer(
+  current: unknown,
+  segment: string | number,
+  nextSegment: string | number,
+  path: readonly (string | number)[],
+  index: number,
+): unknown {
+  const step = lexGetSegment(current, segment)
+  if (step.ok && step.value !== undefined && step.value !== null) {
+    return step.value
+  }
+  const created = lexMissingChild(nextSegment)
+  if (!lexSetSegment(current, segment, created)) {
+    throw new TypeError('Expected a container at ' + path.slice(0, index + 1).join('.'))
+  }
+  return created
+}
+
+function lexEnsureFinalArray(
+  current: unknown,
+  last: string | number,
+  path: readonly (string | number)[],
+): unknown[] {
+  const leaf = lexGetSegment(current, last)
+  if (leaf.ok && Array.isArray(leaf.value)) {
+    return leaf.value
+  }
+  if (leaf.ok && leaf.value !== undefined && leaf.value !== null) {
+    throw new TypeError('Expected an array at ' + path.join('.'))
+  }
+  const created: unknown[] = []
+  if (!lexSetSegment(current, last, created)) {
+    throw new TypeError('Expected a container at ' + path.join('.'))
+  }
+  return created
+}
+
+function ensureLexArrayAtPath(working: Row, path: readonly (string | number)[]): unknown[] {
+  if (path.length === 0) {
+    throw new TypeError('Invalid array path')
+  }
+  let current: unknown = working
+  for (let index = 0; index < path.length - 1; index += 1) {
+    const segment = path[index]
+    const nextSegment = path[index + 1]
+    if (segment === undefined || nextSegment === undefined) {
+      throw new TypeError('Invalid array path')
+    }
+    current = lexEnsureChildContainer(current, segment, nextSegment, path, index)
+  }
+  const last = path[path.length - 1]
+  if (last === undefined) {
+    throw new TypeError('Invalid array path')
+  }
+  return lexEnsureFinalArray(current, last, path)
+}
+
+function findMissingLexSegment(working: Row, path: readonly (string | number)[]): number {
+  let current: unknown = working
+  for (const [index, segment] of path.entries()) {
+    const step = lexGetSegment(current, segment)
+    if (!step.ok || step.value === undefined || step.value === null) {
+      return index
+    }
+    current = step.value
+  }
+  return -1
+}
+
+function buildLexNestedValue(path: readonly (string | number)[], missingIndex: number): unknown {
+  let value: unknown = {}
+  for (let index = path.length - 1; index > missingIndex; index -= 1) {
+    const segment = path[index]
+    if (segment === undefined || typeof segment !== 'string') {
+      throw new LogicExtensionMoveRefusal(LEX_MALFORMED_BRANCH_REASON)
+    }
+    value = { [segment]: value }
+  }
+  return JSON.parse(JSON.stringify(value)) as unknown
+}
+
+function ensureLexTransferIntermediate(
+  working: Row,
+  destinationPath: readonly (string | number)[],
+  toWirePath: (path: readonly (string | number)[]) => readonly WirePathSegment[],
+  patches: WirePatch[],
+): void {
+  const intermediatePath = destinationPath.slice(0, -1)
+  if (intermediatePath.length === 0 || readWirePath(working, intermediatePath).present) {
+    return
+  }
+  const missingIndex = findMissingLexSegment(working, intermediatePath)
+  const missingSegment = intermediatePath[missingIndex]
+  if (missingIndex < 0 || missingSegment === undefined) {
+    return
+  }
+  const workingValue = buildLexNestedValue(intermediatePath, missingIndex)
+  const valueForWire = JSON.parse(JSON.stringify(workingValue)) as unknown
+  let parent: unknown = working
+  for (let index = 0; index < missingIndex; index += 1) {
+    const segment = intermediatePath[index]
+    if (segment === undefined) {
+      throw new LogicExtensionMoveRefusal(LEX_MALFORMED_BRANCH_REASON)
+    }
+    const step = lexGetSegment(parent, segment)
+    if (!step.ok) {
+      throw new LogicExtensionMoveRefusal(LEX_MALFORMED_BRANCH_REASON)
+    }
+    parent = step.value
+  }
+  if (!lexSetSegment(parent, missingSegment, workingValue)) {
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_BRANCH_REASON)
+  }
+  patches.push({
+    op: 'set',
+    path: toWirePath(intermediatePath.slice(0, missingIndex + 1)),
+    value: valueForWire,
+  })
+}
+
+function lexBranchDestinationForStatement(
+  working: Row,
+  parentStmt: LogicExtensionStatement | undefined,
+  parentRow: Row | undefined,
+  lane: LexBranchLane | undefined,
+  rowForStmt: ReadonlyMap<LogicExtensionStatement, Row>,
+): readonly (string | number)[] {
+  if (parentStmt === undefined) {
+    return ['statements']
+  }
+  const parent = parentRow ?? rowForStmt.get(parentStmt)
+  const parentLoc = parent === undefined ? undefined : locateLexRow(working, parent)
+  if (parent === undefined || parentLoc === undefined) {
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_DEFINITION_REASON)
+  }
+  if (lane === undefined) {
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_BRANCH_REASON)
+  }
+  const branch = lexBranchPathFor(parent, parentStmt, lane)
+  return [...parentLoc.listPath, parentLoc.index, ...branch.path]
+}
+
+interface LexFinalPlacement {
+  readonly parent: LogicExtensionStatement | undefined
+  readonly lane: LexBranchLane | undefined
+  readonly index: number
+}
+
+function collectLexPlacements(
+  statements: readonly LogicExtensionStatement[],
+  parent: LogicExtensionStatement | undefined,
+  lane: LexBranchLane | undefined,
+  out: Map<LogicExtensionStatement, LexFinalPlacement>,
+): void {
+  for (const [index, stmt] of statements.entries()) {
+    out.set(stmt, { parent, lane, index })
+    if (stmt.kind === 'if_else') {
+      collectLexPlacements(stmt.thenStatements, stmt, 'then', out)
+      collectLexPlacements(stmt.elseStatements, stmt, 'else', out)
+    } else if (stmt.kind === 'while_loop') {
+      collectLexPlacements(stmt.bodyStatements, stmt, 'body', out)
+    }
+  }
+}
+
+function collectOrderedLexStatements(
+  statements: readonly LogicExtensionStatement[],
+  out: LogicExtensionStatement[],
+): void {
+  for (const stmt of statements) {
+    out.push(stmt)
+    if (stmt.kind === 'if_else') {
+      collectOrderedLexStatements(stmt.thenStatements, out)
+      collectOrderedLexStatements(stmt.elseStatements, out)
+    } else if (stmt.kind === 'while_loop') {
+      collectOrderedLexStatements(stmt.bodyStatements, out)
+    }
+  }
+}
+
+interface LexCrossMoveState {
+  readonly doc: LogicExtensionDoc
+  readonly ctx: LexRebuildContext
+  readonly working: Row
+  readonly toWirePath: (path: readonly (string | number)[]) => readonly WirePathSegment[]
+  readonly rowForStmt: Map<LogicExtensionStatement, Row>
+  readonly placements: Map<LogicExtensionStatement, LexFinalPlacement>
+  readonly orderedTyped: readonly LogicExtensionStatement[]
+  readonly scalarEdits: Map<LogicExtensionStatement, readonly WirePatch[]>
+  readonly patches: WirePatch[]
+}
+
+function assertLexRootArray(read: { readonly present: boolean; readonly value: unknown }): void {
   if (read.present && !Array.isArray(read.value)) {
-    return { ok: false, reason: LEX_MALFORMED_BRANCH_REASON }
-  }
-  return { ok: true, path, value: read.value, present: read.present }
-}
-
-function rebuildLexBranchList(
-  parentRow: Row,
-  field: Spec,
-  typedList: readonly LogicExtensionStatement[],
-  ctx: LexRebuildContext,
-): LexRowResult {
-  const resolved = resolveLexBranchList(parentRow, field)
-  if (!resolved.ok) {
-    return resolved
-  }
-  const built = buildLexListRows(typedList, resolved.present, ctx)
-  if (!built.ok) {
-    return built
-  }
-  const nextRows = built.rows
-  if (!resolved.present && nextRows.length === 0) {
-    return { ok: true, row: parentRow }
-  }
-  const rawList = resolved.value
-  if (resolved.present && Array.isArray(rawList) && !diffWireTrees(rawList, nextRows).length) {
-    return { ok: true, row: parentRow }
-  }
-  return {
-    ok: true,
-    row: applyWirePatch(parentRow, { op: 'set', path: resolved.path, value: nextRows }),
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_DEFINITION_REASON)
   }
 }
 
-function rebuildLexBranches(
-  stmt: LogicExtensionStatement,
-  parentRow: Row,
-  ctx: LexRebuildContext,
-): LexRowResult {
-  let row = parentRow
-  if (stmt.kind === 'if_else') {
-    const lanes: readonly [LexBranchLane, readonly LogicExtensionStatement[]][] = [
-      ['then', stmt.thenStatements],
-      ['else', stmt.elseStatements],
-    ]
-    for (const [lane, typed] of lanes) {
-      const field = lexBranchField(stmt.kind, lane)
-      if (!field) {
-        return { ok: false, reason: LEX_MALFORMED_BRANCH_REASON }
-      }
-      const updated = rebuildLexBranchList(row, field, typed, ctx)
-      if (!updated.ok) {
-        return updated
-      }
-      row = updated.row
+function decodeNativeLexStatements(
+  raw: Row,
+  rootPath: readonly WirePathSegment[],
+  jsonSegment: { readonly jsonKey: string },
+): unknown[] {
+  const decodedRead = readWirePath(raw, [jsonSegment])
+  if (!decodedRead.present || !record(decodedRead.value)) {
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_DEFINITION_REASON)
+  }
+  const decodedRoot = readWirePath(decodedRead.value, rootPath.slice(1))
+  assertLexRootArray(decodedRoot)
+  return decodedRoot.present ? (decodedRoot.value as unknown[]) : []
+}
+
+function decodeTopLevelLexStatements(raw: Row, rootPath: readonly WirePathSegment[]): unknown[] {
+  const cloned = applyWirePatches(raw, [])
+  const workingRead = readWirePath(cloned, rootPath)
+  assertLexRootArray(workingRead)
+  return workingRead.present ? (workingRead.value as unknown[]) : []
+}
+
+function decodeLexWorkingStatements(
+  raw: Row,
+  rootPath: readonly WirePathSegment[],
+): { readonly statements: unknown[]; readonly jsonSegment?: { readonly jsonKey: string } } {
+  assertLexRootArray(readWirePath(raw, rootPath))
+  const firstSegment = rootPath[0]
+  const jsonSegment =
+    typeof firstSegment === 'object' && !Array.isArray(firstSegment)
+      ? (firstSegment as { readonly jsonKey: string })
+      : undefined
+  if (jsonSegment !== undefined) {
+    return {
+      statements: decodeNativeLexStatements(raw, rootPath, jsonSegment),
+      jsonSegment,
     }
-    return { ok: true, row }
   }
-  if (stmt.kind === 'while_loop') {
-    const field = lexBranchField(stmt.kind, 'body')
-    if (!field) {
-      return { ok: false, reason: LEX_MALFORMED_BRANCH_REASON }
-    }
-    return rebuildLexBranchList(row, field, stmt.bodyStatements, ctx)
-  }
-  return { ok: true, row }
+  return { statements: decodeTopLevelLexStatements(raw, rootPath) }
 }
 
-function rebuildLexStatement(stmt: LogicExtensionStatement, ctx: LexRebuildContext): LexRowResult {
-  const node = ctx.byStmt.get(stmt)
-  if (!node) {
-    throw new Error('Logic Extension statement was not matched during move')
-  }
-  const base = node.matched
-    ? editRawLexStatementRow(node.matched, stmt, ctx)
-    : encodeLexStatement(stmt, ctx)
-  return rebuildLexBranches(stmt, base, ctx)
-}
-
-function rebuildLexRootList(
-  statements: readonly LogicExtensionStatement[],
-  rawRoot: unknown,
-  present: boolean,
-  ctx: LexRebuildContext,
-): LexRowsResult {
-  const built = buildLexListRows(statements, present, ctx)
-  if (!built.ok) {
-    return built
-  }
-  const nextRows = built.rows
-  if (!present && nextRows.length === 0) {
-    return { ok: false, reason: LEX_MALFORMED_DEFINITION_REASON }
-  }
-  if (present && Array.isArray(rawRoot) && !diffWireTrees(rawRoot, nextRows).length) {
-    return { ok: false, reason: LEX_MALFORMED_DEFINITION_REASON }
-  }
-  return { ok: true, rows: nextRows }
-}
-
-function rebuildLexForCrossListMove(
+function prepareLexCrossMoveState(
+  doc: LogicExtensionDoc,
   schema: FamilySchema,
-  rawSnapshot: Row,
-  statements: readonly LogicExtensionStatement[],
+  raw: Row,
   native: boolean,
-): LexCrossMoveResult {
+): LexCrossMoveState | undefined {
   const field = fieldById(schema, 'statements')
-  const rootPath = schemaFieldPath(field, rawSnapshot)
-  const rootRead = readWirePath(rawSnapshot, rootPath)
+  const rootPath = schemaFieldPath(field, raw)
+  if (!lexRootIntermediatesValid(raw, rootPath)) {
+    return undefined
+  }
+  const decoded = decodeLexWorkingStatements(raw, rootPath)
+  const working: Row = { statements: decoded.statements }
+  const jsonSegment = decoded.jsonSegment
+  const toWirePath = (path: readonly (string | number)[]): readonly WirePathSegment[] =>
+    jsonSegment === undefined ? [...path] : [jsonSegment, ...path]
   const rawScan: LexRawScan = { nodes: [], byKey: new Map(), nextOcc: 0 }
-  scanLexRawList(
-    rootRead.present && Array.isArray(rootRead.value) ? rootRead.value : [],
-    'root',
-    rawScan,
-  )
+  scanLexRawList(decoded.statements, 'root', rawScan)
   const queues = new Map<string, LexRawNode[]>()
   for (const [key, nodes] of rawScan.byKey.entries()) {
     queues.set(key, [...nodes])
   }
   const typedScan: LexTypedScan = { nodes: [], byStmt: new Map(), queues, nextNew: 0 }
-  scanLexTypedList(statements, 'root', 'root', typedScan)
+  scanLexTypedList(doc.statements, 'root', 'root', typedScan)
   const hasCrossMove = typedScan.nodes.some(
     (node) => node.matched !== undefined && node.matched.listId !== node.listId,
   )
   if (!hasCrossMove) {
-    return { kind: 'none' }
+    return undefined
   }
-  if (!lexRootIntermediatesValid(rawSnapshot, rootPath)) {
-    return { kind: 'invalid', reason: LEX_MALFORMED_DEFINITION_REASON }
+  const ctx: LexRebuildContext = { schema, field, native, byStmt: typedScan.byStmt }
+  const matchedRaw = new Set<LexRawNode>()
+  const rowForStmt = new Map<LogicExtensionStatement, Row>()
+  const scalarEdits = new Map<LogicExtensionStatement, readonly WirePatch[]>()
+  for (const node of typedScan.nodes) {
+    if (node.matched === undefined) {
+      continue
+    }
+    matchedRaw.add(node.matched)
+    rowForStmt.set(node.stmt, node.matched.raw)
+    scalarEdits.set(node.stmt, lexRowScalarEdits(node.matched, node.stmt, ctx))
   }
-  if (rootRead.present && !Array.isArray(rootRead.value)) {
-    return { kind: 'invalid', reason: LEX_MALFORMED_DEFINITION_REASON }
+  const placements = new Map<LogicExtensionStatement, LexFinalPlacement>()
+  collectLexPlacements(doc.statements, undefined, undefined, placements)
+  const orderedTyped: LogicExtensionStatement[] = []
+  collectOrderedLexStatements(doc.statements, orderedTyped)
+  const state: LexCrossMoveState = {
+    doc,
+    ctx,
+    working,
+    toWirePath,
+    rowForStmt,
+    placements,
+    orderedTyped,
+    scalarEdits,
+    patches: [],
   }
-  const ctx: LexRebuildContext = {
-    schema,
-    field,
-    native,
-    byStmt: typedScan.byStmt,
+  removeUnmatchedLexRows(state, rawScan, matchedRaw)
+  return state
+}
+
+function removeUnmatchedLexRows(
+  state: LexCrossMoveState,
+  rawScan: LexRawScan,
+  matchedRaw: ReadonlySet<LexRawNode>,
+): void {
+  for (const rawNode of rawScan.nodes) {
+    if (matchedRaw.has(rawNode)) {
+      continue
+    }
+    const loc = locateLexRow(state.working, rawNode.raw)
+    if (loc === undefined) {
+      continue
+    }
+    const array = lexArrayAtPath(state.working, loc.listPath)
+    if (array === undefined) {
+      continue
+    }
+    array.splice(loc.index, 1)
+    state.patches.push({ op: 'delete', path: state.toWirePath(loc.listPath), index: loc.index })
   }
-  const rebuilt = rebuildLexRootList(statements, rootRead.value, rootRead.present, ctx)
-  if (!rebuilt.ok) {
-    return { kind: 'invalid', reason: rebuilt.reason }
+}
+
+function lexSameListPath(
+  left: readonly (string | number)[],
+  right: readonly (string | number)[],
+): boolean {
+  return left.length === right.length && left.every((segment, index) => segment === right[index])
+}
+
+function assertLexBranchPlacementAllowed(
+  parentRow: Row | undefined,
+  placement: LexFinalPlacement,
+): void {
+  if (parentRow === undefined || placement.parent === undefined || placement.lane === undefined) {
+    return
   }
-  return { kind: 'moved', path: rootPath, value: rebuilt.rows }
+  const branch = lexBranchPathFor(parentRow, placement.parent, placement.lane)
+  if (!branch.present && placement.index !== 0) {
+    throw new LogicExtensionMoveRefusal(LEX_EMPTY_BRANCH_INDEX_REASON)
+  }
+}
+
+function lexEnsuredDestinationArray(
+  state: LexCrossMoveState,
+  path: readonly (string | number)[],
+): unknown[] {
+  try {
+    return ensureLexArrayAtPath(state.working, path)
+  } catch {
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_BRANCH_REASON)
+  }
+}
+
+function lexPlacementParentRow(
+  state: LexCrossMoveState,
+  placement: LexFinalPlacement,
+): { readonly resolved: boolean; readonly row: Row | undefined } {
+  if (placement.parent === undefined) {
+    return { resolved: true, row: undefined }
+  }
+  const row = state.rowForStmt.get(placement.parent)
+  return { resolved: row !== undefined, row }
+}
+
+function moveLexRowBetweenLists(state: LexCrossMoveState, stmt: LogicExtensionStatement): void {
+  const row = state.rowForStmt.get(stmt)
+  const placement = state.placements.get(stmt)
+  if (row === undefined || placement === undefined) {
+    return
+  }
+  const parent = lexPlacementParentRow(state, placement)
+  if (!parent.resolved) {
+    return
+  }
+  const destinationListPath = lexBranchDestinationForStatement(
+    state.working,
+    placement.parent,
+    parent.row,
+    placement.lane,
+    state.rowForStmt,
+  )
+  const currentLoc = locateLexRow(state.working, row)
+  if (currentLoc === undefined) {
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_DEFINITION_REASON)
+  }
+  if (lexSameListPath(currentLoc.listPath, destinationListPath)) {
+    return
+  }
+  assertLexBranchPlacementAllowed(parent.row, placement)
+  const sourceArray = lexArrayAtPath(state.working, currentLoc.listPath)
+  if (sourceArray === undefined) {
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_DEFINITION_REASON)
+  }
+  ensureLexTransferIntermediate(state.working, destinationListPath, state.toWirePath, state.patches)
+  sourceArray.splice(currentLoc.index, 1)
+  const destinationAfterRemoval = lexBranchDestinationForStatement(
+    state.working,
+    placement.parent,
+    parent.row,
+    placement.lane,
+    state.rowForStmt,
+  )
+  const destinationArray = lexEnsuredDestinationArray(state, destinationAfterRemoval)
+  destinationArray.splice(0, 0, row)
+  state.patches.push({
+    op: 'transfer',
+    fromPath: state.toWirePath(currentLoc.listPath),
+    fromIndex: currentLoc.index,
+    path: state.toWirePath(destinationAfterRemoval),
+    index: 0,
+  })
+}
+
+function insertLexNewRow(state: LexCrossMoveState, stmt: LogicExtensionStatement): void {
+  const placement = state.placements.get(stmt)
+  if (placement === undefined) {
+    return
+  }
+  const parentRow = placement.parent ? state.rowForStmt.get(placement.parent) : undefined
+  const destinationListPath = lexBranchDestinationForStatement(
+    state.working,
+    placement.parent,
+    parentRow,
+    placement.lane,
+    state.rowForStmt,
+  )
+  const newRow = encodeLexStatement(stmt, state.ctx)
+  let destinationArray: unknown[]
+  try {
+    destinationArray = ensureLexArrayAtPath(state.working, destinationListPath)
+  } catch {
+    throw new LogicExtensionMoveRefusal(LEX_MALFORMED_BRANCH_REASON)
+  }
+  destinationArray.splice(0, 0, newRow)
+  state.rowForStmt.set(stmt, newRow)
+  state.patches.push({
+    op: 'insert',
+    path: state.toWirePath(destinationListPath),
+    index: 0,
+    value: newRow,
+  })
+}
+
+function reorderLexChildren(
+  state: LexCrossMoveState,
+  stmt: LogicExtensionStatement,
+  row: Row,
+  childRowPath: readonly (string | number)[],
+): void {
+  if (stmt.kind === 'if_else') {
+    const lanes: readonly [string, readonly LogicExtensionStatement[]][] = [
+      ['then', stmt.thenStatements],
+      ['else', stmt.elseStatements],
+    ]
+    for (const [lane, child] of lanes) {
+      if (child.length === 0) {
+        continue
+      }
+      const branch = lexBranchPathFor(row, stmt, lane === 'then' ? 'then' : 'else')
+      reorderLexList(state, [...childRowPath, ...branch.path], child)
+    }
+    return
+  }
+  if (stmt.kind === 'while_loop' && stmt.bodyStatements.length > 0) {
+    const branch = lexBranchPathFor(row, stmt, 'body')
+    reorderLexList(state, [...childRowPath, ...branch.path], stmt.bodyStatements)
+  }
+}
+
+function reorderLexList(
+  state: LexCrossMoveState,
+  listPath: readonly (string | number)[],
+  typedList: readonly LogicExtensionStatement[],
+): void {
+  for (const [targetIndex, stmt] of typedList.entries()) {
+    const desiredRow = state.rowForStmt.get(stmt)
+    const array = lexArrayAtPath(state.working, listPath)
+    if (desiredRow === undefined || array === undefined) {
+      throw new LogicExtensionMoveRefusal(LEX_MALFORMED_DEFINITION_REASON)
+    }
+    const currentIndex = array.indexOf(desiredRow)
+    if (currentIndex < 0) {
+      throw new LogicExtensionMoveRefusal(LEX_MALFORMED_DEFINITION_REASON)
+    }
+    if (currentIndex === targetIndex) {
+      continue
+    }
+    const [moved] = array.splice(currentIndex, 1)
+    if (moved !== undefined) {
+      array.splice(targetIndex, 0, moved)
+    }
+    state.patches.push({
+      op: 'move',
+      path: state.toWirePath(listPath),
+      fromIndex: currentIndex,
+      toIndex: targetIndex,
+    })
+  }
+  for (const stmt of typedList) {
+    const row = state.rowForStmt.get(stmt)
+    const loc = row === undefined ? undefined : locateLexRow(state.working, row)
+    if (row === undefined || loc === undefined) {
+      throw new LogicExtensionMoveRefusal(LEX_MALFORMED_DEFINITION_REASON)
+    }
+    reorderLexChildren(state, stmt, row, [...loc.listPath, loc.index])
+  }
+}
+
+function applyLexScalarEdits(state: LexCrossMoveState): void {
+  for (const stmt of state.orderedTyped) {
+    const edits = state.scalarEdits.get(stmt)
+    if (edits === undefined || edits.length === 0) {
+      continue
+    }
+    const row = state.rowForStmt.get(stmt)
+    const loc = row === undefined ? undefined : locateLexRow(state.working, row)
+    if (loc === undefined) {
+      throw new LogicExtensionMoveRefusal(LEX_MALFORMED_DEFINITION_REASON)
+    }
+    const rowPath = [...loc.listPath, loc.index]
+    for (const edit of edits) {
+      const plainPath = toPlainLexPath(edit.path)
+      if (plainPath === undefined) {
+        throw new LogicExtensionMoveRefusal(LEX_MALFORMED_DEFINITION_REASON)
+      }
+      state.patches.push({
+        ...edit,
+        path: state.toWirePath([...rowPath, ...plainPath]),
+      } as WirePatch)
+    }
+  }
 }
 
 function diffLogicExtensionCrossListMoves(
@@ -1785,27 +2249,35 @@ function diffLogicExtensionCrossListMoves(
   native: boolean,
   headerEdits: readonly WirePatch[],
 ): readonly WirePatch[] | undefined {
-  const outcome = rebuildLexForCrossListMove(schema, raw, doc.statements, native)
-  if (outcome.kind === 'none') {
+  const state = prepareLexCrossMoveState(doc, schema, raw, native)
+  if (state === undefined) {
     return undefined
   }
-  if (outcome.kind === 'invalid') {
-    throw new LogicExtensionMoveRefusal(outcome.reason)
+  for (const stmt of state.orderedTyped) {
+    if (state.rowForStmt.has(stmt)) {
+      moveLexRowBetweenLists(state, stmt)
+    }
   }
+  for (const stmt of state.orderedTyped) {
+    if (!state.rowForStmt.has(stmt)) {
+      insertLexNewRow(state, stmt)
+    }
+  }
+  reorderLexList(state, ['statements'], doc.statements)
+  applyLexScalarEdits(state)
   const view: Row = { ...doc }
   const edits = [...headerEdits]
-  for (const field of schema.fields) {
+  for (const schemaField of schema.fields) {
     if (
-      field.id === 'statements' ||
-      ['name', 'description', 'forms'].includes(field.id) ||
-      field.codec === 'json-string'
+      schemaField.id === 'statements' ||
+      ['name', 'description', 'forms'].includes(schemaField.id) ||
+      schemaField.codec === 'json-string'
     ) {
       continue
     }
-    edits.push(...fieldEdits(schema, field, raw, view, native))
+    edits.push(...fieldEdits(schema, schemaField, raw, view, native))
   }
-  edits.push({ op: 'set', path: outcome.path, value: outcome.value })
-  return edits
+  return [...edits, ...state.patches]
 }
 
 /** Diff a typed component view against the original native leaves. @public */
