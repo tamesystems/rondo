@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   activeRuleOverrides,
   applyCanvasCommand,
+  captureGoldenTrace,
   commitTicketedStepInspectorEdit,
   commitWorkbenchSave,
   computeSourceFingerprint,
@@ -11,7 +12,9 @@ import {
   currentWireSnapshot,
   openWorkbenchDoc,
   redoWorkbenchDoc,
+  stepNodeKeyMap,
   undoWorkbenchDoc,
+  validateAndSimulateContract,
   viewOrchestrationDraft,
   type DebugDocumentView,
   type OrchestrationWorkbenchDoc,
@@ -437,6 +440,38 @@ describe('R12 slice 6a: step consumers address rows by key', () => {
     }
     expect(missing.doc).toBe(doc)
     expect(rowsOf(missing.doc)).toEqual(rowsOf(doc))
+  })
+
+  it('golden trace follows the same rule branch as the keyed dry-run override', () => {
+    const doc = open({
+      name: 'ORC_StepConsumers',
+      orchestrationSteps: [
+        {
+          id: 'r',
+          name: 'R',
+          type: 'Rule',
+          tag: 'R',
+          trueActions: [{ id: 't', name: 'T', type: 'Notification', tag: 'T' }],
+          falseActions: [{ id: 'f', name: 'F', type: 'Notification', tag: 'F' }],
+        },
+      ],
+    })
+    const draft = viewOrchestrationDraft(doc)
+    const keyMap = stepNodeKeyMap(draft, doc.stepIndex)
+    const ruleKey = keyByTag(doc, 'R')
+    const dry = validateAndSimulateContract(draft, {}, { [ruleKey]: false }, (step) =>
+      keyMap.get(step),
+    )
+    expect(dry.trace.map((step) => step.stepId)).toEqual(['r', 'f'])
+    const golden = captureGoldenTrace(
+      draft,
+      {},
+      {
+        ruleOverrides: { [ruleKey]: false },
+        stepKeyOf: (step) => keyMap.get(step),
+      },
+    )
+    expect(golden.spans.map((span) => span.stepId)).toEqual(dry.trace.map((step) => step.stepId))
   })
 
   it('deleting a step makes its breakpoint and rule override dormant; undo restores both', async () => {

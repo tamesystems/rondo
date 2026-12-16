@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   buildOrchestratorGitBundle,
   buildScopedDraftStorageKey,
+  commitTicketedStepInspectorEdit,
   createDraftHistory,
   createOfflineStudioClient,
   createStudioReadClient,
@@ -13,6 +14,7 @@ import {
   isAllowedStudioReadPath,
   loadScopedDraft,
   moveStepInDoc,
+  openWorkbenchDoc,
   parseComponentDocument,
   parseOrchestrationMetadata,
   pushDraftRevision,
@@ -21,11 +23,17 @@ import {
   removeStepFromDoc,
   saveScopedDraft,
   serializeComponentDocument,
+  stepNodeKeyMap,
   undoDraft,
   upsertOrchestrationInput,
+  viewOrchestrationDraft,
   type DraftScope,
   type KeyValueStore,
+  type OrchestrationWorkbenchDoc,
+  type StepKey,
   type StudioComponentId,
+  type WorkbenchAsyncTicket,
+  type WorkbenchEditContext,
 } from './core.ts'
 
 function createMemoryStore(): KeyValueStore {
@@ -139,6 +147,60 @@ describe('Orchestrator Studio Phase O-2: codecs, round-trip corpus, draft histor
     }
   })
 
+  it('adds and removes step transformations through the keyed inspector edit', async () => {
+    const client = createOfflineStudioClient()
+    const single = await client.getSingleUdo('ORCH', 'ORCH_260101001')
+    const opened = openWorkbenchDoc({ family: 'orchestration', single })
+    if (opened.family !== 'orchestration') {
+      throw new Error('Expected orchestration workbench doc')
+    }
+    const workbench: OrchestrationWorkbenchDoc = opened
+    const draft = viewOrchestrationDraft(workbench)
+    const keyMap = stepNodeKeyMap(draft, workbench.stepIndex)
+    const stepKey = [...keyMap].find(([step]) => step.id === 'step_lookup_lot')?.[1]
+    expect(stepKey).toBeDefined()
+    const context: WorkbenchEditContext = { sessionId: 1, docLoadId: 1 }
+    const ticketOf = (current: OrchestrationWorkbenchDoc): WorkbenchAsyncTicket => ({
+      sessionId: context.sessionId,
+      docLoadId: context.docLoadId,
+      family: current.family,
+      omwObjectName: current.server.omwObjectName,
+      revision: current.revision,
+      baseFingerprint: current.baseFingerprint,
+    })
+    const before = draft.steps[0]?.transformations.length ?? 0
+
+    const added = commitTicketedStepInspectorEdit(
+      workbench,
+      ticketOf(workbench),
+      context,
+      stepKey as StepKey,
+      (step) => ({
+        ...step,
+        transformations: [
+          ...step.transformations,
+          { target: 'Item', source: 'ItemNumber', extra: {} },
+        ],
+      }),
+    )
+    expect(added.kind).toBe('applied')
+    expect(viewOrchestrationDraft(added.doc).steps[0]?.transformations).toHaveLength(before + 1)
+    expect(viewOrchestrationDraft(added.doc).steps[0]?.transformations.at(-1)).toMatchObject({
+      target: 'Item',
+      source: 'ItemNumber',
+    })
+
+    const removed = commitTicketedStepInspectorEdit(
+      added.doc,
+      ticketOf(added.doc),
+      context,
+      stepKey as StepKey,
+      (step) => ({ ...step, transformations: step.transformations.filter((_, i) => i !== before) }),
+    )
+    expect(removed.kind).toBe('applied')
+    expect(viewOrchestrationDraft(removed.doc).steps[0]?.transformations).toHaveLength(before)
+  })
+
   it('supports immutable graph editing (Rule branches, reorder, delete, transformations, inputs), Undo/Redo, local storage, and Git bundle export', async () => {
     const client = createOfflineStudioClient()
     const single = await client.getSingleUdo('ORCH', 'ORCH_260101001')
@@ -172,52 +234,9 @@ describe('Orchestrator Studio Phase O-2: codecs, round-trip corpus, draft histor
     history = redoDraft(history)
     expect(history.present.steps[1]?.falseActions).toHaveLength(2)
 
-    // 2. Reorder root steps, map & remove transformation, add & remove input, remove step
+    // 2. Reorder root steps, add & remove input, remove step
     let doc = moveStepInDoc(history.present, 'step_rule_lot_ok', 'up')
     expect(doc.steps[0]?.id).toBe('step_rule_lot_ok')
-
-    const editTransformation = (
-      current: typeof doc,
-      index: number | undefined,
-      transformation:
-        | { target: string; source: string; extra: Record<string, unknown> }
-        | undefined,
-    ): typeof doc => {
-      const visit = (steps: typeof doc.steps): typeof doc.steps =>
-        steps.map((step) => {
-          let next = step
-          if (step.id === 'step_log_shortage') {
-            let transformations: typeof step.transformations
-            if (transformation === undefined) {
-              transformations = step.transformations.filter((_, i) => i !== index)
-            } else if (index === undefined || index < 0 || index >= step.transformations.length) {
-              transformations = [...step.transformations, transformation]
-            } else {
-              transformations = step.transformations.map((t, i) =>
-                i === index ? transformation : t,
-              )
-            }
-            next = { ...step, transformations }
-          }
-          if (next.trueActions.length === 0 && next.falseActions.length === 0) {
-            return next
-          }
-          return {
-            ...next,
-            trueActions: visit(next.trueActions),
-            falseActions: visit(next.falseActions),
-          }
-        })
-      return { ...current, steps: visit(current.steps) }
-    }
-    doc = editTransformation(doc, undefined, {
-      target: 'Item',
-      source: 'ItemNumber',
-      extra: {},
-    })
-    expect(doc.steps[0]?.falseActions[1]?.transformations).toHaveLength(1)
-    doc = editTransformation(doc, 0, undefined)
-    expect(doc.steps[0]?.falseActions[1]?.transformations).toHaveLength(0)
 
     doc = upsertOrchestrationInput(doc, { name: 'ReasonCode', type: 'String', extra: {} })
     expect(doc.inputs.some((i) => i.name === 'ReasonCode')).toBe(true)

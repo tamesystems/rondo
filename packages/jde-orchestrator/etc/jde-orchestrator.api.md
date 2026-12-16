@@ -76,6 +76,8 @@ export interface CaptureGoldenTraceOptions {
     readonly provenance?: GoldenTraceProvenance | undefined;
     // (undocumented)
     readonly ruleOverrides?: Readonly<Record<string, boolean>> | undefined;
+    // (undocumented)
+    readonly stepKeyOf?: ((step: OrchestrationStepNode) => string | undefined) | undefined;
 }
 
 // @public
@@ -1388,7 +1390,7 @@ export interface UnverifiedWireSpellingSpec {
 }
 
 // @public
-export function validateAndSimulateContract(doc: OrchestrationDocument, rawPayload: Readonly<Record<string, unknown>>, ruleOverrides?: Readonly<Record<string, boolean>>): ContractDryRunResult;
+export function validateAndSimulateContract(doc: OrchestrationDocument, rawPayload: Readonly<Record<string, unknown>>, ruleOverrides: Readonly<Record<string, boolean>>, stepKeyOf: (step: OrchestrationStepNode) => string | undefined): ContractDryRunResult;
 
 // @public
 export const viewComponentDocument: typeof parseComponentDocument;

@@ -1379,6 +1379,10 @@
             "name": "deleting a step makes its breakpoint and rule override dormant; undo restores both"
           },
           {
+            "file": "packages/rondo-orchestrator/src/step-consumers.test.ts",
+            "name": "golden trace follows the same rule branch as the keyed dry-run override"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
             "name": "refuses stale, conflicting, missing and illegal move commands without changing the document"
           },

@@ -1,5 +1,5 @@
 import { validateAndSimulateContract } from './contract-sim.ts'
-import type { OrchestrationDocument } from './graph-ir.ts'
+import type { OrchestrationDocument, OrchestrationStepNode } from './graph-ir.ts'
 
 // Capture & replay Golden Traces with per-step latency profiling, explicit provenance
 // (`recorded` vs `synthetic`), and recursive secret redaction so captured execution fixtures
@@ -68,6 +68,7 @@ export interface CaptureGoldenTraceOptions {
   readonly environment?: string | undefined
   readonly capturedAt?: string | undefined
   readonly ruleOverrides?: Readonly<Record<string, boolean>> | undefined
+  readonly stepKeyOf?: ((step: OrchestrationStepNode) => string | undefined) | undefined
   readonly measuredStepMs?: Readonly<Record<string, number>> | undefined
   readonly failedStepId?: string | undefined
 }
@@ -194,6 +195,13 @@ function extractObservedEvidence(
   return hasNonEmptyRecord(options?.observedResponse) ? options?.observedResponse : undefined
 }
 
+function traceStepKeyOf(options: CaptureGoldenTraceOptions | undefined) {
+  if (Object.keys(options?.ruleOverrides ?? {}).length > 0 && options?.stepKeyOf === undefined) {
+    throw new Error('Golden trace rule overrides require stepKeyOf to resolve step keys.')
+  }
+  return options?.stepKeyOf ?? (() => undefined)
+}
+
 /**
  * Captures a sanitized `GoldenExecutionTrace` with explicit `provenance` (`recorded` vs `synthetic`),
  * step-level latency spans, and bottleneck flags. Rejects `'recorded'` captures that omit non-empty
@@ -208,7 +216,8 @@ export function captureGoldenTrace(
 ): GoldenExecutionTrace {
   const observed = extractObservedEvidence(options)
   const provenance = resolveGoldenTraceProvenance(options, observed !== undefined)
-  const sim = validateAndSimulateContract(doc, payload, options?.ruleOverrides ?? {})
+  const stepKeyOf = traceStepKeyOf(options)
+  const sim = validateAndSimulateContract(doc, payload, options?.ruleOverrides ?? {}, stepKeyOf)
   const { spans, totalDurationMs } = buildGoldenTraceSpans(sim.trace, options)
   const hasError = !sim.valid || spans.some((s) => s.status === 'error')
   const base: GoldenExecutionTrace = {

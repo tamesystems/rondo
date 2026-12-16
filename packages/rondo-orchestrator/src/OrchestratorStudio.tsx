@@ -977,7 +977,10 @@ function runLocalContractDryRun(st: StudioWorkbenchState): void {
   st.dryRun = validateAndSimulateContract(draft, parsed.value, st.ruleOverrides, (step) =>
     keyMap.get(step),
   )
-  st.goldenTrace = captureGoldenTrace(draft, parsed.value)
+  st.goldenTrace = captureGoldenTrace(draft, parsed.value, {
+    ruleOverrides: st.ruleOverrides,
+    stepKeyOf: (step) => keyMap.get(step),
+  })
 }
 
 function studioCatalogIdentity(
@@ -2339,7 +2342,7 @@ function renderTestStudioTab(options: {
         inputMode: st.contractInputMode,
         parseError: st.payloadParseError,
         ruleOverrides: st.ruleOverrides,
-        ruleKeyOf: (step) => keyMap.get(step),
+        ruleKeyOf: (step) => keyMap.get(step) as StepKey,
         dryRun: st.dryRun,
         liveResult: st.liveResult,
         liveBusy: st.liveBusy,

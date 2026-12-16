@@ -447,7 +447,13 @@ describe('Orchestration Graph IR, diff, lint, and dry-run contract simulation', 
     const sample = buildSampleContractPayload(doc)
     expect(sample['BranchPlant']).toBe('M30')
 
-    const trueRun = validateAndSimulateContract(doc, { BranchPlant: 'M30', Quantity: 5 })
+    const byStepId = (step: { readonly id: string }): string => step.id
+    const trueRun = validateAndSimulateContract(
+      doc,
+      { BranchPlant: 'M30', Quantity: 5 },
+      {},
+      byStepId,
+    )
     expect(trueRun.valid).toBe(true)
     expect(trueRun.trace.map((step) => step.resolvedInputs)).toEqual([
       { RuleQty: 5 },
@@ -459,6 +465,7 @@ describe('Orchestration Graph IR, diff, lint, and dry-run contract simulation', 
       doc,
       { BranchPlant: 'M30', Quantity: 'bad-num', ExtraKey: 'x' },
       { step_rule_1: false },
+      byStepId,
     )
     expect(falseRun.valid).toBe(false)
     expect(falseRun.issues.some((i) => i.field === 'Quantity' && i.severity === 'error')).toBe(true)

@@ -106,11 +106,9 @@ export function createLocalDebugController(
     },
 
     async start(payload, overrides = {}) {
-      const current = readView()
-      const keys = stepNodeKeyMap(current.doc, current.stepIndex)
-      const sim = validateAndSimulateContract(current.doc, payload, overrides, (step) =>
-        keys.get(step),
-      )
+      const v = readView()
+      const k = stepNodeKeyMap(v.doc, v.stepIndex)
+      const sim = validateAndSimulateContract(v.doc, payload, overrides, (step) => k.get(step))
       plannedTrace = sim.trace
       snap = {
         mode: 'local',

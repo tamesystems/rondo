@@ -123,12 +123,14 @@ function simulateSteps(
   steps: readonly OrchestrationStepNode[],
   payload: Readonly<Record<string, unknown>>,
   ruleOverrides: Readonly<Record<string, boolean>>,
+  stepKeyOf: (step: OrchestrationStepNode) => string | undefined,
   trace: DryRunTraceStep[],
 ): void {
   for (const step of steps) {
     const resolvedInputs = resolveStepInputs(step, payload)
+    const stepKey = stepKeyOf(step)
     if (step.type === 'Rule') {
-      const decision = ruleOverrides[step.id] ?? true
+      const decision = (stepKey === undefined ? undefined : ruleOverrides[stepKey]) ?? true
       const branchSteps = decision ? step.trueActions : step.falseActions
       trace.push({
         stepId: step.id,
@@ -138,7 +140,7 @@ function simulateSteps(
         resolvedInputs,
         note: `Rule evaluated to ${decision ? 'TRUE' : 'FALSE'} branch (${branchSteps.length} ${branchSteps.length === 1 ? 'step' : 'steps'}).`,
       })
-      simulateSteps(branchSteps, payload, ruleOverrides, trace)
+      simulateSteps(branchSteps, payload, ruleOverrides, stepKeyOf, trace)
     } else {
       trace.push({
         stepId: step.id,
@@ -160,7 +162,8 @@ function simulateSteps(
 export function validateAndSimulateContract(
   doc: OrchestrationDocument,
   rawPayload: Readonly<Record<string, unknown>>,
-  ruleOverrides: Readonly<Record<string, boolean>> = {},
+  ruleOverrides: Readonly<Record<string, boolean>>,
+  stepKeyOf: (step: OrchestrationStepNode) => string | undefined,
 ): ContractDryRunResult {
   const issues: ContractValidationIssue[] = []
   const normalizedPayload: Record<string, unknown> = { ...rawPayload }
@@ -182,7 +185,7 @@ export function validateAndSimulateContract(
     }
   }
   const trace: DryRunTraceStep[] = []
-  simulateSteps(doc.steps, normalizedPayload, ruleOverrides, trace)
+  simulateSteps(doc.steps, normalizedPayload, ruleOverrides, stepKeyOf, trace)
   return {
     valid: !issues.some((i) => i.severity === 'error'),
     issues,
