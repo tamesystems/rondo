@@ -1,5 +1,6 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
+import { assert } from '@tamesystems/rondo-host'
 import {
   Button,
   color,
@@ -103,7 +104,7 @@ export function stepKindBadge(step: OrchestrationStepNode): {
 
 interface CanvasInteractionState {
   openInsertKey?: string | undefined
-  previewDoc?: OrchestrationDocument | undefined
+  previewTree?: FlowTree | undefined
   activeDragKey?: string | undefined
   stageHostEl?: HTMLElement | undefined
   stageScrollEl?: HTMLElement | undefined
@@ -964,30 +965,6 @@ interface StageCardMeta {
   readonly index: number
 }
 
-function flowTreeFromDocument(
-  doc: OrchestrationDocument,
-  keyOf: (step: OrchestrationStepNode) => StepKey | undefined,
-): FlowTree {
-  const rootField: FlowTree['rootField'] = Array.isArray(doc.rawSnapshot['orchestrationSteps'])
-    ? 'orchestrationSteps'
-    : 'steps'
-  const branchFrom = (steps: readonly OrchestrationStepNode[]): FlowTreeBranch => {
-    const rows = steps.flatMap((step) => {
-      const key = keyOf(step)
-      return key === undefined ? [] : [rowFrom(step, key)]
-    })
-    return { state: rows.length > 0 ? 'list' : 'absent', rows }
-  }
-  const rowFrom = (step: OrchestrationStepNode, key: StepKey): FlowTreeRow => ({
-    key,
-    name: step.name,
-    isRule: step.type === 'Rule',
-    trueBranch: branchFrom(step.trueActions),
-    falseBranch: branchFrom(step.falseActions),
-  })
-  return { rootField, rows: branchFrom(doc.steps).rows }
-}
-
 function buildStageTreeInfo(tree: FlowTree) {
   const meta = new Map<StepKey, StageCardMeta>()
   const rowsByKey = new Map<StepKey, FlowTreeRow>()
@@ -1098,7 +1075,6 @@ function renderStageTerminal(
   doc: OrchestrationDocument,
   ctx: StepRenderContext,
 ): RemixNode {
-  const selected = ctx.selection.kind === 'start'
   return (
     <div key={kind} data-node={kind} style={stageBoxStyle(box)} mix={stageTerminalBox}>
       {kind === 'end' ? (
@@ -1106,10 +1082,10 @@ function renderStageTerminal(
       ) : (
         <button
           type="button"
-          aria-current={selected ? 'true' : undefined}
+          aria-current={ctx.selection.kind === 'start' ? 'true' : undefined}
           mix={[
             terminalNode,
-            ...(selected ? [terminalNodeSelected] : []),
+            ...(ctx.selection.kind === 'start' ? [terminalNodeSelected] : []),
             on('click', () => ctx.select(CANVAS_SELECTION_START)),
           ]}
         >
@@ -1124,28 +1100,6 @@ function renderStageTerminal(
   )
 }
 
-function renderStageLaneLabel(
-  laneBox: LayoutResult['lanes'][number],
-  rowsByKey: ReturnType<typeof buildStageTreeInfo>['rowsByKey'],
-): RemixNode {
-  if (laneBox.lane.kind !== 'branch') {
-    return null
-  }
-  const { parent, arm } = laneBox.lane
-  const branch =
-    arm === 'true' ? rowsByKey.get(parent)?.trueBranch : rowsByKey.get(parent)?.falseBranch
-  return (
-    <span
-      key={`lane:${parent}:${arm}`}
-      data-lane-label={arm}
-      style={{ position: 'absolute', left: `${laneBox.x + 6}px`, top: `${laneBox.y + 4}px` }}
-      mix={arm === 'true' ? branchLabelTrue : branchLabelFalse}
-    >
-      {`${arm === 'true' ? 'TRUE' : 'FALSE'} (${branch?.rows.length ?? 0})`}
-    </span>
-  )
-}
-
 function renderStageInsertSlots(
   tree: FlowTree,
   boxesByRef: ReadonlyMap<string, NodeBox>,
@@ -1154,31 +1108,16 @@ function renderStageInsertSlots(
   if (ctx.dispatchAction === undefined) {
     return null
   }
-  const startBox = boxesByRef.get('start')
-  const endBox = boxesByRef.get('end')
-  const centerX = (startBox?.width ?? 220) / 2
-  const slots = [
-    ...tree.rows.map((row, index) => ({
-      key: `root:${index}`,
-      before: row.key as StepKey | null,
-      box: boxesByRef.get(row.key),
-    })),
-    { key: `root:${tree.rows.length}`, before: null as StepKey | null, box: endBox },
-  ]
-  return slots.map((slot) => {
-    const y = Math.max(0, (slot.box?.y ?? 0) - 14)
+  const rootLane: Lane = { kind: 'root' }
+  const centerX = (boxesByRef.get('start')?.width ?? 220) / 2
+  const beforeKeys: (StepKey | null)[] = [...tree.rows.map((row) => row.key), null]
+  return beforeKeys.map((before, index) => {
+    const key = `root:${index}`
+    const box = boxesByRef.get(before ?? 'end')
+    const y = Math.max(0, (box?.y ?? 0) - 14)
     return (
-      <div key={slot.key} style={{ position: 'absolute', left: `${centerX - 9}px`, top: `${y}px` }}>
-        {renderFlowEdge(
-          false,
-          { kind: 'root' },
-          Number(slot.key.slice('root:'.length)),
-          { kind: 'root' },
-          slot.before,
-          true,
-          ctx,
-          false,
-        )}
+      <div key={key} style={{ position: 'absolute', left: `${centerX - 9}px`, top: `${y}px` }}>
+        {renderFlowEdge(false, rootLane, index, rootLane, before, true, ctx, false)}
       </div>
     )
   })
@@ -1196,11 +1135,11 @@ function renderFlowStage(
   doc: OrchestrationDocument,
   layout: LayoutResult,
   tree: FlowTree,
+  nodesByKey: ReadonlyMap<StepKey, OrchestrationStepNode>,
   ctx: StepRenderContext,
 ): RemixNode {
   const treeInfo = buildStageTreeInfo(tree)
   const boxesByRef = new Map(layout.boxes.map((box) => [stageRefKey(box.ref), box]))
-  const nodesByKey = buildKeyedStepNodes(doc, ctx.keyOf)
   const sample = (
     <div
       data-flow-card-sample="true"
@@ -1245,7 +1184,30 @@ function renderFlowStage(
             />
           ))}
         </svg>
-        {layout.lanes.map((laneBox) => renderStageLaneLabel(laneBox, treeInfo.rowsByKey))}
+        {layout.lanes.map((laneBox) => {
+          if (laneBox.lane.kind !== 'branch') {
+            return null
+          }
+          const { parent, arm } = laneBox.lane
+          const branch =
+            arm === 'true'
+              ? treeInfo.rowsByKey.get(parent)?.trueBranch
+              : treeInfo.rowsByKey.get(parent)?.falseBranch
+          return (
+            <span
+              key={`lane:${parent}:${arm}`}
+              data-lane-label={arm}
+              style={{
+                position: 'absolute',
+                left: `${laneBox.x + 6}px`,
+                top: `${laneBox.y + 4}px`,
+              }}
+              mix={arm === 'true' ? branchLabelTrue : branchLabelFalse}
+            >
+              {`${arm === 'true' ? 'TRUE' : 'FALSE'} (${branch?.rows.length ?? 0})`}
+            </span>
+          )
+        })}
         {renderStageInsertSlots(tree, boxesByRef, ctx)}
         <div style={{ position: 'absolute', inset: '0' }}>
           <div
@@ -1407,6 +1369,8 @@ function buildKeyedStepNodes(
   return byKey
 }
 
+type FlowDragPreview = { readonly doc: OrchestrationDocument; readonly tree: FlowTree }
+
 function previewFromFlowTree(
   doc: OrchestrationDocument,
   rows: readonly FlowTreeRow[],
@@ -1442,14 +1406,16 @@ function buildDragCandidates(
   doc: OrchestrationDocument,
   declared: ReturnType<typeof declareMoves>,
   keyOf: (step: OrchestrationStepNode) => StepKey | undefined,
-): readonly Candidate<Slot, OrchestrationDocument>[] {
+): readonly Candidate<Slot, FlowDragPreview>[] {
   const nodesByKey = buildKeyedStepNodes(doc, keyOf)
   return declared.map((candidate) => ({
     id: candidate.id,
     label: candidate.label,
     move: candidate.move,
-    state: () =>
-      candidate.move === null ? doc : previewFromFlowTree(doc, candidate.state().rows, nodesByKey),
+    state: () => {
+      const tree = candidate.state()
+      return { doc: previewFromFlowTree(doc, tree.rows, nodesByKey), tree }
+    },
   }))
 }
 
@@ -1524,7 +1490,7 @@ function createCanvasStepContext(options: {
             hostEl,
             dragKey: stepId,
             signal: ui.ownerSignal,
-            sampler: createDomSampler<Slot, OrchestrationDocument>({
+            sampler: createDomSampler<Slot, FlowDragPreview>({
               hostEl,
               dragKey: stepId,
               zoom: () => ui.zoom / 100,
@@ -1536,16 +1502,16 @@ function createCanvasStepContext(options: {
                         props.workObserver?.measurementRender?.()
                       },
                     },
-              renderCandidate: (candDoc: OrchestrationDocument) => {
+              renderCandidate: (preview: FlowDragPreview) => {
                 const candidateStats = { cards: 0 }
                 const candidateTree = renderStageTree(
-                  candDoc,
+                  preview.doc,
                   hasDryRunTrace,
                   createCanvasStepContext({
                     props,
                     selection,
                     keyOf,
-                    targetDoc: candDoc,
+                    targetDoc: preview.doc,
                     interactive: false,
                     hasDryRunTrace,
                     ui,
@@ -1565,19 +1531,19 @@ function createCanvasStepContext(options: {
                 : () => ({ x: scrollEl.scrollLeft, y: scrollEl.scrollTop }),
             stageEl: scrollEl ?? hostEl,
             scrollEl,
-            onPreview: (nextDoc, activeKey) => {
-              ui.previewDoc = nextDoc
+            onPreview: (preview, activeKey) => {
+              ui.previewTree = preview.tree
               ui.activeDragKey = activeKey
               onRender()
             },
-            onCommit: (_finalDoc, move) => {
-              ui.previewDoc = undefined
+            onCommit: (_preview, move) => {
+              ui.previewTree = undefined
               ui.activeDragKey = undefined
               dispatch({ ticket: dragTicket, action: { kind: 'move', key: stepKey, to: move } })
               onRender()
             },
             onCancel: () => {
-              ui.previewDoc = undefined
+              ui.previewTree = undefined
               ui.activeDragKey = undefined
               onRender()
             },
@@ -1637,11 +1603,12 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       onClearDryRunTrace,
     } = props
     const selection: CanvasSelection = propSelection ?? CANVAS_SELECTION_NONE
-    const doc = ui.previewDoc ?? propDoc
-    const keyMap = buildStepKeyMap(propDoc, props.stepIndex)
-    const keysByStepId = new Map([...keyMap].map(([step, key]) => [step.id, key]))
-    const keyOf = (step: OrchestrationStepNode): StepKey | undefined =>
-      keyMap.get(step) ?? keysByStepId.get(step.id)
+    const stepIndex = props.stepIndex
+    assert(stepIndex !== undefined, 'FlowCanvas requires a StepIndex')
+    const doc = propDoc
+    const keyMap = buildStepKeyMap(propDoc, stepIndex)
+    const keyOf = (step: OrchestrationStepNode): StepKey | undefined => keyMap.get(step)
+    const nodesByKey = buildKeyedStepNodes(propDoc, keyOf)
     const hasDryRunTrace = (activeTraceStepIds?.size ?? 0) > 0
     const renderStats = { cards: 0 }
     const ctx = createCanvasStepContext({
@@ -1658,7 +1625,8 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
 
     const stageZoomStyle = zoomStyleFor(ui.zoom)
     const stageWidth = ui.stageWidth ?? 0
-    const stageTree = flowTreeFromDocument(doc, keyOf)
+    const baseTree = buildFlowTree(propDoc.rawSnapshot, stepIndex)
+    const stageTree = ui.previewTree ?? baseTree
     const layout = layoutFlow({
       tree: stageTree,
       metrics: {
@@ -1671,8 +1639,8 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       width: stageWidth,
       arrangement: arrangementForWidth(stageWidth),
     })
-    const renderedStage = renderFlowStage(doc, layout, stageTree, ctx)
-    const stagePhase = ui.previewDoc === undefined ? 'stage' : 'drag-preview'
+    const renderedStage = renderFlowStage(doc, layout, stageTree, nodesByKey, ctx)
+    const stagePhase = ui.previewTree === undefined ? 'stage' : 'drag-preview'
     props.workObserver?.stageRendered?.(stagePhase, renderStats.cards)
     return (
       <div mix={canvasRoot}>

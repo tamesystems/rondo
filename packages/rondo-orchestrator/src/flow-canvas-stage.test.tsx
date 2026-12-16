@@ -53,6 +53,38 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((done) => setTimeout(done, 25))
 }
 
+function pointerEvent(type: string, clientX: number, clientY: number): PointerEvent {
+  return new PointerEvent(type, { clientX, clientY, button: 0, bubbles: true, cancelable: true })
+}
+
+function probeHostOf(element: HTMLElement): HTMLElement | undefined {
+  let current: HTMLElement | null = element
+  while (current !== null) {
+    if (current.style.position === 'fixed' && current.style.left === '-10000px') {
+      return current
+    }
+    current = current.parentElement
+  }
+  return undefined
+}
+
+function probeBranchOf(element: HTMLElement, probe: HTMLElement): 'true' | 'false' | undefined {
+  let current: HTMLElement | null = element.parentElement?.parentElement?.parentElement ?? null
+  while (current !== null && current !== probe) {
+    for (const child of Array.from(current.children)) {
+      const text = child.textContent?.trim() ?? ''
+      if (/^TRUE \(\d+\)/.test(text)) {
+        return 'true'
+      }
+      if (/^FALSE \(\d+\)/.test(text)) {
+        return 'false'
+      }
+    }
+    current = current.parentElement
+  }
+  return undefined
+}
+
 function snapshotOf(opened: OrchestrationWorkbenchDoc): Record<string, unknown> {
   return viewOrchestrationDraft(opened).rawSnapshot
 }
@@ -368,4 +400,81 @@ describe('R12 slice 10 projected Flow stage', () => {
       }
     }
   }, 60_000)
+
+  it('keeps distinct keys and each step content in a cross-branch preview with duplicate native step IDs', () => {
+    const opened = openDoc(
+      [
+        {
+          id: 'dup-step',
+          name: 'Rule Card',
+          type: 'Rule',
+          trueActions: [{ id: 'dup-step', name: 'Branch Child', type: 'Notification' }],
+          falseActions: [],
+        },
+        { id: 'step-move', name: 'Moving Step', type: 'Notification' },
+      ],
+      'ORCH_DuplicateNativeIds',
+    )
+    const doc = viewOrchestrationDraft(opened)
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(
+      <FlowCanvas
+        doc={doc}
+        analysis={analyzeOrchestrationGraph(doc)}
+        selection={{ kind: 'none' }}
+        stepIndex={opened.stepIndex}
+        captureDocumentTicket={() => testTicket(opened)}
+        dispatch={vi.fn()}
+      />,
+    )
+    root.flush()
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const probe = probeHostOf(this)
+      if (probe === undefined) {
+        return makeRect(0, 0, 0, 0)
+      }
+      if (this === probe) {
+        return makeRect(0, 0, 600, 200)
+      }
+      if (this.getAttribute('data-drag-id') === 'step-move') {
+        if (probeBranchOf(this, probe) === 'true') {
+          return makeRect(5000, 0, 20, 20)
+        }
+        const cards = Array.from(probe.querySelectorAll('[data-drag-id]'))
+        return makeRect(cards.indexOf(this) * 100, 0, 20, 20)
+      }
+      return makeRect(0, 0, 0, 0)
+    })
+    const moving = container.querySelector<HTMLElement>('[data-step-id="step-move"]')
+    expect(moving).not.toBeNull()
+    moving?.dispatchEvent(pointerEvent('pointerdown', 50, 30))
+    window.dispatchEvent(pointerEvent('pointermove', 5050, 30))
+    root.flush()
+
+    const cards = [...container.querySelectorAll<HTMLElement>('[data-step-id]')]
+    const keys = cards.map((card) => card.getAttribute('data-step-key'))
+    expect(cards).toHaveLength(3)
+    expect(keys.every((key) => key !== null && key !== '')).toBe(true)
+    expect(new Set(keys).size).toBe(3)
+    expect(cards.map((card) => card.getAttribute('aria-label'))).toEqual([
+      'Rule Card',
+      'Moving Step',
+      'Branch Child',
+    ])
+    for (const card of cards) {
+      const name = card.getAttribute('aria-label') ?? ''
+      expect(card.textContent).toContain(name)
+      for (const other of cards) {
+        const otherName = other.getAttribute('aria-label') ?? ''
+        if (other !== card) {
+          expect(card.textContent).not.toContain(otherName)
+        }
+      }
+    }
+  })
 })

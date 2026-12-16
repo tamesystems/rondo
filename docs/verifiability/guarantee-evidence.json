@@ -850,6 +850,10 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
             "name": "positions every layout box from layoutFlow at 600 px lanes and 360 px stacked for every canvas fixture"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "name": "keeps distinct keys and each step content in a cross-branch preview with duplicate native step IDs"
           }
         ],
         "steps": [
