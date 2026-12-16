@@ -1536,10 +1536,6 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
             "name": "keeps post-drag click suppression scoped across studios and still swallows the dragged source click"
-          },
-          {
-            "file": "packages/rondo-orchestrator/src/canvas-work.test.tsx",
-            "name": "keeps the %s work counters at or below the recorded baseline"
           }
         ],
         "steps": [
