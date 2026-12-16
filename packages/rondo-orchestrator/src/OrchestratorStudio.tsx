@@ -2342,7 +2342,7 @@ function renderTestStudioTab(options: {
         inputMode: st.contractInputMode,
         parseError: st.payloadParseError,
         ruleOverrides: st.ruleOverrides,
-        ruleKeyOf: (step) => keyMap.get(step) as StepKey,
+        ruleKeyOf: (step) => keyMap.get(step),
         dryRun: st.dryRun,
         liveResult: st.liveResult,
         liveBusy: st.liveBusy,

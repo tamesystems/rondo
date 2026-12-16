@@ -414,11 +414,16 @@ function evaluateDryRunAssertion(
 export function runTestSuiteDryRun(
   doc: OrchestrationDocument,
   cases: readonly OrchestrationTestCase[],
-  keyOf: (step: OrchestrationStepNode) => StepKey | undefined,
+  stepKeyOf: (step: OrchestrationStepNode) => StepKey | undefined,
 ): readonly TestCaseRunResult[] {
   return cases.map((testCase) => {
     const start = Date.now()
-    const dry = validateAndSimulateContract(doc, testCase.payload, testCase.ruleOverrides, keyOf)
+    const dry = validateAndSimulateContract(
+      doc,
+      testCase.payload,
+      testCase.ruleOverrides,
+      stepKeyOf,
+    )
     const tracedIds = new Set(dry.trace.map((t) => t.stepId))
     const assertions = testCase.assertions.map((a) =>
       evaluateDryRunAssertion(a, dry.valid, tracedIds),

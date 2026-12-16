@@ -376,9 +376,9 @@ function renderStepEditButtons(
   )
 }
 
-function renderStepDebugButton(stepId: string, ctx: StepRenderContext): RemixNode {
-  const hasBp = ctx.breakpoints?.has(stepId) === true
-  if ((!ctx.showDebugControls && !hasBp) || !ctx.onToggleBreakpoint) {
+function renderStepDebugButton(stepId: string | undefined, ctx: StepRenderContext): RemixNode {
+  const hasBp = stepId !== undefined && ctx.breakpoints?.has(stepId) === true
+  if (stepId === undefined || (!ctx.showDebugControls && !hasBp) || !ctx.onToggleBreakpoint) {
     return null
   }
   return (
@@ -403,7 +403,7 @@ function renderStepInlineControls(
   key: StepKey | undefined,
   ctx: StepRenderContext,
 ): RemixNode {
-  const debugNode = renderStepDebugButton(key ?? step.id, ctx)
+  const debugNode = renderStepDebugButton(key, ctx)
   const showOpen = ctx.onOpenStepUdo !== undefined && Boolean(step.udoName) && !ctx.showEditControls
   if (debugNode === null && !ctx.showEditControls && !showOpen) {
     return null

@@ -405,7 +405,7 @@ export interface ContractTesterPanelProps {
   readonly inputMode?: ContractInputMode | undefined
   readonly parseError?: string | undefined
   readonly ruleOverrides: Readonly<Record<string, boolean>>
-  readonly ruleKeyOf: (step: OrchestrationStepNode) => StepKey
+  readonly ruleKeyOf: (step: OrchestrationStepNode) => StepKey | undefined
   readonly dryRun?: ContractDryRunResult | undefined
   readonly liveResult?:
     | { readonly tone: Tone; readonly summary: string; readonly detail: string }
@@ -593,6 +593,9 @@ function renderRuleOverrideSwitches(
     <div mix={ruleSwitchRow}>
       {rules.map((r, idx) => {
         const key = props.ruleKeyOf(r)
+        if (key === undefined) {
+          return null
+        }
         return (
           <SwitchField
             key={key}

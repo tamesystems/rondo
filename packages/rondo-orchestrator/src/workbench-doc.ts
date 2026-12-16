@@ -550,7 +550,10 @@ export function workbenchStepIndex(doc: OrchestrationWorkbenchDoc): StepIndex {
   return doc.stepIndex
 }
 
-export function stepNodeKeyMap(doc: OrchestrationDocument, stepIndex: StepIndex) {
+export function stepNodeKeyMap(
+  doc: OrchestrationDocument,
+  stepIndex: StepIndex,
+): ReadonlyMap<OrchestrationStepNode, StepKey> {
   const byPath = new Map(stepIndex.entries.map((entry) => [JSON.stringify(entry.path), entry.key]))
   const out = new Map<OrchestrationStepNode, StepKey>()
   const root = Array.isArray(doc.rawSnapshot['orchestrationSteps']) ? 'orchestrationSteps' : 'steps'
@@ -948,9 +951,12 @@ export function applyCanvasCommand(
   return { kind: 'applied', doc: finalDoc }
 }
 
-export function activeRuleOverrides(index: StepIndex, flags: Readonly<Record<string, boolean>>) {
-  const activeKey = (key: string): boolean => index.byKey.has(key as StepKey)
-  return Object.fromEntries(Object.entries(flags).filter(([key]) => activeKey(key)))
+export function activeRuleOverrides(
+  stepIndex: StepIndex,
+  overrides: Readonly<Record<string, boolean>>,
+): Readonly<Record<string, boolean>> {
+  const activeKey = (key: string): boolean => stepIndex.byKey.has(key as StepKey)
+  return Object.fromEntries(Object.entries(overrides).filter(([key]) => activeKey(key)))
 }
 
 type StepInspectorEditPlan =
