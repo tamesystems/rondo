@@ -1751,6 +1751,18 @@
           {
             "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
             "name": "§2.5 rows: Enter and Space select the focused node and keep focus on it"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "name": "E6 records one command per key gesture and zero for cancel or a lane edge"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "name": "§2.5 rows: Escape clears selection; Delete confirms, dispatches once and focuses the previous node"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "name": "§2.5 rows: Alt+arrows move one lane neighbour and announce the lane edge"
           }
         ],
         "steps": [

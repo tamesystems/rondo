@@ -20,6 +20,7 @@ import {
   type Sampler,
   type Tone,
   typeScale,
+  visuallyHidden,
   zIndex,
 } from '@tamesystems/rondo-ui'
 
@@ -50,6 +51,7 @@ import {
   adjacentFlowTreeNode,
   buildFlowTree,
   declareMoves,
+  flowTreeLaneMoveTarget,
   flowTreeLeftTarget,
   flowTreeNodeOrder,
   flowTreeRightTarget,
@@ -97,6 +99,7 @@ export interface FlowCanvasProps {
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
   readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
   readonly onFocusInspectorFilter?: (() => void) | undefined
+  readonly onOpenInsertPalette?: (() => void) | undefined
   readonly workObserver?: CanvasWorkObserver | undefined
 }
 
@@ -146,6 +149,7 @@ interface CanvasInteractionState {
   openMenu?: OpenMoveMenu | undefined
   focusMenuFirst: boolean
   autoFocusStart: boolean
+  announcement?: string | undefined
 }
 
 function nodeRefForSelection(selection: CanvasSelection): NodeRef {
@@ -1778,6 +1782,7 @@ interface FlowKeyContext {
   readonly tree: FlowTree
   readonly ctx: StepRenderContext
   readonly props: FlowCanvasProps
+  readonly nodesByKey: ReadonlyMap<StepKey, OrchestrationStepNode>
 }
 
 function closeFlowMenu(ctx: StepRenderContext): void {
@@ -1953,7 +1958,7 @@ function handleFlowFilterKey(context: FlowKeyContext): boolean {
 }
 
 function handleFlowModifierKey(context: FlowKeyContext, currentRef: NodeRef): boolean {
-  const { event, ctx } = context
+  const { event, ctx, props } = context
   if (event.shiftKey && event.key === 'F10') {
     event.preventDefault()
     event.stopPropagation()
@@ -1965,7 +1970,46 @@ function handleFlowModifierKey(context: FlowKeyContext, currentRef: NodeRef): bo
   if (handleFlowFilterKey(context)) {
     return true
   }
-  return false
+  if (event.key !== '+' && event.key !== 'Insert') {
+    return false
+  }
+  if (currentRef.kind === 'step' && readOnlyStepKeys(context.tree).has(currentRef.key)) {
+    return true
+  }
+  if (currentRef.kind !== 'end') {
+    event.preventDefault()
+    event.stopPropagation()
+    props.onOpenInsertPalette?.()
+  }
+  return true
+}
+
+function handleFlowAltArrowKey(context: FlowKeyContext, currentRef: NodeRef): boolean {
+  const { event, tree, ctx } = context
+  if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) {
+    return false
+  }
+  if (currentRef.kind === 'step' && readOnlyStepKeys(tree).has(currentRef.key)) {
+    return true
+  }
+  event.preventDefault()
+  const { ui } = ctx
+  if (currentRef.kind !== 'step' || ctx.dispatchAction === undefined) {
+    return true
+  }
+  const delta = event.key === 'ArrowUp' ? -1 : 1
+  const move = flowTreeLaneMoveTarget(tree, currentRef.key, delta)
+  if (move === undefined) {
+    ui.announcement =
+      delta === -1 ? 'Already at the start of this lane.' : 'Already at the end of this lane.'
+    ctx.onRender()
+    return true
+  }
+  ui.announcement = undefined
+  ui.focusedNode = currentRef
+  ctx.dispatchAction({ kind: 'move', key: currentRef.key, to: move })
+  ctx.onRender()
+  return true
 }
 
 function handleFlowActivateKey(context: FlowKeyContext, currentRef: NodeRef): boolean {
@@ -1987,8 +2031,52 @@ function handleFlowActivateKey(context: FlowKeyContext, currentRef: NodeRef): bo
   return true
 }
 
+function handleFlowDeleteKey(context: FlowKeyContext, currentRef: NodeRef): boolean {
+  const { event, tree, ctx, nodesByKey } = context
+  if (event.key !== 'Delete') {
+    return false
+  }
+  if (currentRef.kind !== 'step' || ctx.dispatchAction === undefined) {
+    return true
+  }
+  if (readOnlyStepKeys(tree).has(currentRef.key)) {
+    return true
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  const rowName = nodesByKey.get(currentRef.key)?.name ?? 'this step'
+  if (!window.confirm(`Delete ${rowName}?`)) {
+    return true
+  }
+  const previous = adjacentFlowTreeNode(tree, currentRef, -1)
+  ctx.ui.focusedNode = previous
+  ctx.dispatchAction({ kind: 'delete', key: currentRef.key })
+  ctx.onRender()
+  focusFlowNode(ctx.ui, previous)
+  return true
+}
+
 function handleFlowEditKey(context: FlowKeyContext, currentRef: NodeRef): void {
-  handleFlowActivateKey(context, currentRef)
+  const { event, ctx } = context
+  if (handleFlowAltArrowKey(context, currentRef)) {
+    return
+  }
+  if (event.key === 'Escape') {
+    if (ctx.ui.dragSession !== undefined) {
+      return
+    }
+    if (ctx.selection.kind !== 'none') {
+      ctx.select(CANVAS_SELECTION_NONE)
+    }
+    return
+  }
+  if (event.altKey || event.ctrlKey || event.metaKey) {
+    return
+  }
+  if (handleFlowActivateKey(context, currentRef)) {
+    return
+  }
+  handleFlowDeleteKey(context, currentRef)
 }
 
 function isEditableFlowKeyTarget(target: Element | null): boolean {
@@ -2134,6 +2222,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
               tree: baseTree,
               ctx,
               props,
+              nodesByKey,
             })
           }),
         ]}
@@ -2200,6 +2289,9 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
           >
             {renderedStage}
           </div>
+        </div>
+        <div aria-live="polite" data-flow-announcement="true" mix={visuallyHidden}>
+          {ui.announcement ?? ''}
         </div>
       </div>
     )

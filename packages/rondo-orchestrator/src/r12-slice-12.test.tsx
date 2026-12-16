@@ -155,6 +155,7 @@ interface MountedFlow {
 }
 
 const roots: { dispose(): void }[] = []
+const originalConfirm = window.confirm
 const originalInnerWidth = window.innerWidth
 
 function setViewportWidth(width: number): void {
@@ -170,6 +171,7 @@ afterEach(() => {
     root.dispose()
   }
   vi.restoreAllMocks()
+  window.confirm = originalConfirm
   setViewportWidth(originalInnerWidth)
   document.body.innerHTML = ''
   globalThis.localStorage?.clear()
@@ -185,6 +187,7 @@ async function mountFlow(
       readonly tree: () => ReturnType<typeof buildFlowTree>
     }) => void
     readonly onFocusInspectorFilter?: () => void
+    readonly onOpenInsertPalette?: () => void
   },
 ): Promise<MountedFlow> {
   const opened =
@@ -232,6 +235,7 @@ async function mountFlow(
             }
           }}
           onFocusInspectorFilter={options?.onFocusInspectorFilter}
+          onOpenInsertPalette={options?.onOpenInsertPalette}
         />
       )
     }
@@ -669,6 +673,160 @@ describe('R12 slice 12 keyboard canvas', () => {
     })
   })
 
+  it('§2.5 rows: Escape clears selection; Delete confirms, dispatches once and focuses the previous node', async () => {
+    const flow = await mountFlow([
+      { id: 'step-a', name: 'Step A', type: 'Notification' },
+      { id: 'step-b', name: 'Step B', type: 'Notification' },
+    ])
+    const { container } = flow
+    const keyA = flow.keyForId('step-a')
+    const keyB = flow.keyForId('step-b')
+
+    pressKey(document.activeElement as Element, 'ArrowDown')
+    pressKey(stepCard(container, keyA), 'Enter')
+    flow.root.flush()
+    expect(flow.commands).toHaveLength(1)
+    pressKey(stepCard(container, keyA), 'Escape')
+    flow.root.flush()
+    expect(flow.commands).toHaveLength(2)
+    expect(flow.commands[1]?.action).toEqual({ kind: 'select', to: { kind: 'none' } })
+    expect(flow.current().selection).toEqual({ kind: 'none' })
+
+    pressKey(stepCard(container, keyA), 'ArrowDown')
+    expect(document.activeElement).toBe(stepCard(container, keyB))
+    const confirm = vi.fn(() => true)
+    window.confirm = confirm
+    pressKey(stepCard(container, keyB), 'Delete')
+    await flushMicrotasks()
+    flow.root.flush()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(flow.commands).toHaveLength(3)
+    expect(flow.commands[2]?.action).toEqual({ kind: 'delete', key: keyB })
+    expect(document.activeElement).toBe(stepCard(container, keyA))
+
+    // Delete has no effect on Start or End.
+    pressKey(startButton(container), 'Delete')
+    pressKey(endButton(container), 'Delete')
+    expect(flow.commands).toHaveLength(3)
+    expect(confirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('§2.5 rows: Alt+arrows move one lane neighbour and announce the lane edge', async () => {
+    const flow = await mountFlow([
+      { id: 'step-a', name: 'Step A', type: 'Notification' },
+      { id: 'step-b', name: 'Step B', type: 'Notification' },
+      { id: 'step-c', name: 'Step C', type: 'Notification' },
+    ])
+    const { container } = flow
+    const keyA = flow.keyForId('step-a')
+    const keyC = flow.keyForId('step-c')
+
+    pressKey(document.activeElement as Element, 'ArrowDown')
+    pressKey(stepCard(container, keyA), 'ArrowUp', { altKey: true })
+    flow.root.flush()
+    expect(flow.commands).toEqual([])
+    expect(container.querySelector('[data-flow-announcement="true"]')?.textContent).toContain(
+      'start',
+    )
+
+    pressKey(stepCard(container, keyA), 'ArrowDown', { altKey: true })
+    await flushMicrotasks()
+    flow.root.flush()
+    expect(flow.commands).toHaveLength(1)
+    expect(flow.commands[0]?.action).toEqual({
+      kind: 'move',
+      key: keyA,
+      to: { lane: { kind: 'root' }, before: keyC },
+    })
+    expect(flow.tree().rows.map((row) => row.key)).toEqual([flow.keyForId('step-b'), keyA, keyC])
+
+    // Alt+arrows have no effect on Start and End.
+    pressKey(startButton(container), 'ArrowDown', { altKey: true })
+    pressKey(endButton(container), 'ArrowUp', { altKey: true })
+    expect(flow.commands).toHaveLength(1)
+  })
+
+  it('§2.5 rows: + and Insert open the palette except on End', async () => {
+    const calls: number[] = []
+    const flow = await mountFlow([{ id: 'step-a', name: 'Step A', type: 'Notification' }], {
+      onOpenInsertPalette: () => calls.push(1),
+    })
+    const { container } = flow
+    pressKey(document.activeElement as Element, 'ArrowDown')
+    expect(document.activeElement).toBe(stepCard(container, flow.keyForId('step-a')))
+    pressKey(document.activeElement as Element, '+')
+    expect(calls).toHaveLength(1)
+    pressKey(document.activeElement as Element, 'Insert')
+    expect(calls).toHaveLength(2)
+    pressKey(document.activeElement as Element, 'End')
+    expect(document.activeElement).toBe(endButton(container))
+    pressKey(document.activeElement as Element, '+')
+    pressKey(document.activeElement as Element, 'Insert')
+    expect(calls).toHaveLength(2)
+  })
+
+  it('§2.5 rows: + opens the existing insert palette in Studio', async () => {
+    const { container, root } = await mountStudio([
+      { id: 'step-a', name: 'Step A', type: 'Notification' },
+    ])
+    pressKey(document.activeElement as Element, 'ArrowDown')
+    pressKey(document.activeElement as Element, '+')
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('Insert step:')
+  })
+
+  it('read-only child ignores Alt+arrows, Delete and insert shortcuts', async () => {
+    const paletteCalls = vi.fn()
+    const flow = await mountFlow(
+      [
+        {
+          id: 'service-step',
+          name: 'Service Step',
+          type: 'Notification',
+          trueActions: [{ id: 'stored-child', name: 'Stored Child', type: 'Notification' }],
+        },
+        { id: 'root-step', name: 'Root Step', type: 'Notification' },
+      ],
+      { onOpenInsertPalette: paletteCalls },
+    )
+    const { container } = flow
+    const childKey = flow.keyForId('stored-child')
+    pressKey(document.activeElement as Element, 'ArrowDown')
+    pressKey(document.activeElement as Element, 'ArrowDown')
+    const child = stepCard(container, childKey)
+    expect(document.activeElement).toBe(child)
+
+    pressKey(child, 'ArrowDown', { altKey: true })
+    pressKey(child, 'ArrowUp', { altKey: true })
+    flow.root.flush()
+    expect(flow.commands).toEqual([])
+    expect(container.querySelector('[data-flow-announcement="true"]')?.textContent).toBe('')
+    expect(document.activeElement).toBe(child)
+
+    const confirm = vi.fn(() => true)
+    window.confirm = confirm
+    pressKey(child, 'Delete')
+    await flushMicrotasks()
+    flow.root.flush()
+    expect(confirm).not.toHaveBeenCalled()
+    expect(flow.commands).toEqual([])
+
+    pressKey(child, '+')
+    pressKey(child, 'Insert')
+    expect(paletteCalls).not.toHaveBeenCalled()
+    expect(flow.commands).toEqual([])
+    expect(document.activeElement).toBe(child)
+
+    pressKey(child, 'Enter')
+    flow.root.flush()
+    expect(flow.commands).toHaveLength(1)
+    expect(flow.commands[0]?.action).toEqual({
+      kind: 'select',
+      to: { kind: 'step', key: childKey },
+    })
+  })
+
   it('W4: W1 valid case moved across branches by keyboard only and saved field for field', async () => {
     const existingTrue = {
       id: 'existing_true',
@@ -762,6 +920,15 @@ describe('R12 slice 12 keyboard canvas', () => {
       await flushMicrotasks()
       root.flush()
     }
+
+    // Alt+arrows where they apply: swap the last moved step up then back down in the same lane.
+    const lastCard = await focusRow('Pause')
+    pressKey(lastCard, 'ArrowUp', { altKey: true })
+    await flushMicrotasks()
+    root.flush()
+    pressKey(lastCard, 'ArrowDown', { altKey: true })
+    await flushMicrotasks()
+    root.flush()
 
     clickButton(container, 'Lifecycle & OMW')
     await flushMicrotasks()
@@ -872,6 +1039,82 @@ describe('R12 slice 12 keyboard canvas', () => {
     }
   })
 
+  it('E6 records one command per key gesture and zero for cancel or a lane edge', async () => {
+    const steps = [
+      { id: 'step-a', name: 'Step A', type: 'Notification' },
+      { id: 'step-b', name: 'Step B', type: 'Notification' },
+    ]
+    const focusFirst = async (flow: MountedFlow): Promise<HTMLElement> => {
+      pressKey(document.activeElement as Element, 'ArrowDown')
+      const key = flow.keyForId('step-a')
+      expect(document.activeElement).toBe(stepCard(flow.container, key))
+      return stepCard(flow.container, key)
+    }
+
+    const enter = await mountFlow(steps)
+    pressKey(await focusFirst(enter), 'Enter')
+    enter.root.flush()
+    expect(enter.commands).toHaveLength(1)
+
+    const space = await mountFlow(steps)
+    pressKey(await focusFirst(space), ' ')
+    space.root.flush()
+    expect(space.commands).toHaveLength(1)
+
+    const altMove = await mountFlow(steps)
+    pressKey(await focusFirst(altMove), 'ArrowDown', { altKey: true })
+    altMove.root.flush()
+    expect(altMove.commands).toHaveLength(1)
+    expect(altMove.commands[0]?.action.kind).toBe('move')
+
+    const edge = await mountFlow(steps)
+    const edgeCard = await focusFirst(edge)
+    pressKey(edgeCard, 'ArrowUp', { altKey: true })
+    edge.root.flush()
+    expect(edge.commands).toEqual([])
+    expect(edge.container.querySelector('[data-flow-announcement="true"]')?.textContent).toContain(
+      'start',
+    )
+
+    const del = await mountFlow(steps)
+    window.confirm = vi.fn(() => true)
+    pressKey(await focusFirst(del), 'Delete')
+    await flushMicrotasks()
+    del.root.flush()
+    expect(del.commands).toHaveLength(1)
+    expect(del.commands[0]?.action.kind).toBe('delete')
+
+    const cancelled = await mountFlow(steps)
+    window.confirm = vi.fn(() => false)
+    pressKey(await focusFirst(cancelled), 'Delete')
+    await flushMicrotasks()
+    cancelled.root.flush()
+    expect(cancelled.commands).toEqual([])
+
+    const menuChoice = await mountFlow(steps)
+    const menuCard = await focusFirst(menuChoice)
+    pressKey(menuCard, 'F10', { shiftKey: true })
+    menuChoice.root.flush()
+    const menuItem = menuItems(menuChoice.container)[0]
+    expect(menuItem).toBeDefined()
+    if (menuItem !== undefined) {
+      pressKey(menuItem, 'Enter')
+    }
+    menuChoice.root.flush()
+    expect(menuChoice.commands).toHaveLength(1)
+    expect(menuChoice.commands[0]?.action.kind).toBe('move')
+
+    const escape = await mountFlow(steps)
+    const escapeCard = await focusFirst(escape)
+    pressKey(escapeCard, 'F10', { shiftKey: true })
+    escape.root.flush()
+    expect(menuItems(escape.container).length).toBeGreaterThan(0)
+    pressKey(document.activeElement as Element, 'Escape')
+    escape.root.flush()
+    expect(escape.commands).toEqual([])
+    expect(menuItems(escape.container)).toEqual([])
+  })
+
   it('E4 refuses a stale Move to… choice after undo and leaves the document unchanged', async () => {
     const steps = [
       { id: 'step-a', name: 'Step A', type: 'Notification' },
@@ -880,13 +1123,9 @@ describe('R12 slice 12 keyboard canvas', () => {
     ]
     const flow = await mountFlow(steps)
     const keyA = flow.keyForId('step-a')
-    actionsButton(flow.container, keyA).click()
-    flow.root.flush()
-    const firstMove = menuItems(flow.container).find(
-      (item) => item.textContent?.trim() === 'Move to end of root',
-    )
-    expect(firstMove).toBeDefined()
-    firstMove?.click()
+    pressKey(document.activeElement as Element, 'ArrowDown')
+    expect(document.activeElement).toBe(stepCard(flow.container, keyA))
+    pressKey(stepCard(flow.container, keyA), 'ArrowDown', { altKey: true })
     await flushMicrotasks()
     flow.root.flush()
     expect(flow.commands).toHaveLength(1)

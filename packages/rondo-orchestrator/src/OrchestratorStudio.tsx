@@ -2272,6 +2272,12 @@ function renderFlowOrComponentTab(options: {
         onFocusInspectorFilter={() => {
           document.querySelector<HTMLInputElement>('[data-inspector-filter="true"]')?.focus()
         }}
+        onOpenInsertPalette={() => {
+          if (!st.chrome.context.addStepOpen) {
+            dispatchChrome(st, { type: 'TOGGLE_ADD_STEP' })
+          }
+          onRender()
+        }}
         dispatch={(command) => {
           const outcome = dispatchCanvasCommand(st, command)
           if (command.action.kind === 'select') {
