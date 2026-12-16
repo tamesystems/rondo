@@ -35,24 +35,20 @@ import { AiArchitectModal } from './AiArchitectModal.tsx'
 import { ComponentEditorPanel } from './ComponentEditorPanel.tsx'
 import {
   deleteScopedDraft,
-  insertStepAtIndex,
   loadScopedDraft,
-  moveStepInDoc,
   preserveDraftAcrossLifecycle,
   removeOrchestrationInput,
-  removeStepFromDoc,
   removeStepTransformation,
   saveScopedDraft,
-  selectAdjacentStepId,
   updateStepInDoc,
   upsertOrchestrationInput,
   upsertStepTransformation,
   type DraftScope,
   type OrchestratorGitBundle,
-  type StepBranchTarget,
   type StoredPatchDraft,
   type StepDragMove,
 } from './draft-workspace.ts'
+import type { StepKey } from './step-index.ts'
 import type { WirePatch } from './graph-ir.ts'
 import {
   createLocalDebugController,
@@ -83,6 +79,7 @@ import {
 } from './explorer.ts'
 import type { CanvasWorkObserver } from './canvas-work.ts'
 import { FlowCanvas } from './FlowCanvas.tsx'
+import { adjacentFlowTreeKey, buildFlowTree } from './flow-tree.ts'
 import { analyzeFullStackGraph } from './fullstack-graph.ts'
 import {
   STEP_KIND_TABLE,
@@ -171,6 +168,7 @@ import {
 } from './udo-catalog.ts'
 import {
   activeWorkbenchPatches,
+  applyCanvasCommand,
   applyWorkbenchLifecycleUpdate,
   applyWorkbenchSaveReply,
   buildWorkbenchGitBundle,
@@ -188,14 +186,15 @@ import {
   redoWorkbenchDoc,
   resetWorkbenchDraft,
   selectCanvasStep,
-  selectedStepIdOf,
-  setWorkbenchSelection,
+  selectedStepKeyOf,
   toLifecycleEnvelope,
   undoWorkbenchDoc,
   viewEditableComponentDraft,
   viewOrchestrationBaseline,
   viewOrchestrationDraft,
   workbenchDocumentIdentity,
+  type CanvasCommand,
+  type CanvasCommandAction,
   type CanvasSelection,
   type ComponentWorkbenchDoc,
   type EditableComponentCodecDocument,
@@ -325,20 +324,68 @@ function outcomeTone(status: JdeOutcomeStatus): Tone {
   }
 }
 
-function findStepById(
-  steps: readonly OrchestrationStepNode[],
-  id: string | undefined,
+function isStepRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function stepKeyMap(
+  doc: OrchestrationWorkbenchDoc,
+  draft: OrchestrationDocument,
+): ReadonlyMap<OrchestrationStepNode, StepKey> {
+  const out = new Map<OrchestrationStepNode, StepKey>()
+  const byPath = new Map<string, StepKey>()
+  for (const entry of doc.stepIndex.entries) {
+    byPath.set(JSON.stringify(entry.path), entry.key)
+  }
+  const snapshot = draft.rawSnapshot
+  const rootField = Array.isArray(snapshot['orchestrationSteps']) ? 'orchestrationSteps' : 'steps'
+  const visit = (
+    rawRows: unknown,
+    parsedSteps: readonly OrchestrationStepNode[],
+    prefix: readonly (string | number)[],
+  ): void => {
+    if (!Array.isArray(rawRows)) {
+      return
+    }
+    const rows = rawRows as readonly unknown[]
+    let parsedIndex = 0
+    for (let rawIndex = 0; rawIndex < rows.length; rawIndex += 1) {
+      const row: unknown = rows[rawIndex]
+      if (!isStepRecord(row)) {
+        continue
+      }
+      const node = parsedSteps[parsedIndex]
+      parsedIndex += 1
+      if (node === undefined) {
+        continue
+      }
+      const path = [...prefix, rawIndex]
+      const key = byPath.get(JSON.stringify(path))
+      if (key !== undefined) {
+        out.set(node, key)
+      }
+      visit(row['trueActions'], node.trueActions, [...path, 'trueActions'])
+      visit(row['falseActions'], node.falseActions, [...path, 'falseActions'])
+    }
+  }
+  visit(snapshot[rootField], draft.steps, [rootField])
+  return out
+}
+
+function findStepBySelection(
+  doc: OrchestrationWorkbenchDoc,
+  draft: OrchestrationDocument,
 ): OrchestrationStepNode | undefined {
-  if (id === undefined) {
+  const key = selectedStepKeyOf(doc.selection)
+  if (key === undefined) {
     return undefined
   }
-  let found: OrchestrationStepNode | undefined
-  walkOrchestrationSteps(steps, (step) => {
-    if (step.id === id) {
-      found = step
+  for (const [step, stepKey] of stepKeyMap(doc, draft)) {
+    if (stepKey === key) {
+      return step
     }
-  })
-  return found
+  }
+  return undefined
 }
 
 function dispatchChrome(st: StudioWorkbenchState, event: StudioChromeEvent): void {
@@ -410,6 +457,13 @@ function rejectedDropNotice(reason: WorkbenchEditRejection): {
       detail: 'The flow changed while you were dragging. The step stayed where it was.',
     }
   }
+  if (reason === 'conflict') {
+    return {
+      tone: 'warning',
+      headline: 'Move not applied',
+      detail: 'This draft has a baseline conflict. Resolve it before editing the flow.',
+    }
+  }
   return {
     tone: 'warning',
     headline: 'Move not applied',
@@ -465,6 +519,29 @@ function commitStepMove(
   return { status: result.kind }
 }
 
+function dispatchCanvasCommand(
+  st: StudioWorkbenchState,
+  command: CanvasCommand,
+): StudioEditOutcome {
+  const doc = st.doc
+  if (doc?.family !== 'orchestration') {
+    return { status: 'rejected', reason: 'missing' }
+  }
+  const result = applyCanvasCommand(doc, command, editContextOf(st))
+  st.doc = result.doc
+  if (result.kind === 'rejected') {
+    return { status: 'rejected', reason: result.reason }
+  }
+  return { status: result.kind }
+}
+
+function dispatchCanvasAction(
+  st: StudioWorkbenchState,
+  action: CanvasCommandAction,
+): StudioEditOutcome {
+  return dispatchCanvasCommand(st, { ticket: captureDocumentTicket(st), action })
+}
+
 function commitComponentEdit(
   st: StudioWorkbenchState,
   ticket: WorkbenchAsyncTicket,
@@ -481,41 +558,12 @@ function commitComponentEdit(
   return { status: result.kind }
 }
 
-function createNewStepNode(stepType: OrchestrationStepType, count: number): OrchestrationStepNode {
-  const seq = count + 1
-  return {
-    id: `draft_step_${seq}_${Date.now().toString(36)}`,
-    name: `New ${stepType} Step ${seq}`,
-    type: stepType,
-    description: 'Added in local Orchestrator Studio draft.',
-    transformations: [],
-    trueActions: [],
-    falseActions: [],
-    extra: {},
-  }
-}
-
-function insertDraftStep(
-  st: StudioWorkbenchState,
-  stepType: OrchestrationStepType,
-  target: StepBranchTarget = { kind: 'root' },
-  index?: number,
-): void {
-  if (st.doc?.family !== 'orchestration') {
-    return
-  }
-  const draft = viewOrchestrationDraft(st.doc)
-  let count = 0
-  walkOrchestrationSteps(draft.steps, () => {
-    count += 1
+function insertDraftStep(st: StudioWorkbenchState, stepType: OrchestrationStepType): void {
+  dispatchCanvasAction(st, {
+    kind: 'insert',
+    at: { lane: { kind: 'root' }, before: null },
+    stepKind: stepType,
   })
-  const nextStep = createNewStepNode(stepType, count)
-  commitOrchestrationEdit(
-    st,
-    captureDocumentTicket(st),
-    (current) => insertStepAtIndex(current, nextStep, target, index),
-    selectCanvasStep(nextStep.id),
-  )
 }
 
 function udoKey(udoType: string, omwObjectName: string): string {
@@ -2066,7 +2114,7 @@ function renderFlowOrComponentTab(options: {
         analysis={analysis}
         workObserver={props.workObserver}
         selection={doc.selection}
-        selectedStepId={selectedStepIdOf(doc.selection)}
+        stepIndex={doc.stepIndex}
         activeTraceStepIds={tracedIds}
         stepTimings={st.goldenTrace ? buildFlowStepTimingsMap(st.goldenTrace) : undefined}
         highlightedVariable={st.highlightedVariable}
@@ -2075,17 +2123,20 @@ function renderFlowOrComponentTab(options: {
         showEditControls={st.chrome.context.editStepsOpen}
         showDebugControls={st.chrome.context.debuggerOpen || dbgSnap.status === 'paused'}
         captureDocumentTicket={() => captureDocumentTicket(st)}
-        onSelect={(selection) => {
-          if (!st.doc || st.doc.family !== 'orchestration') {
-            return
+        dispatch={(command) => {
+          const outcome = dispatchCanvasCommand(st, command)
+          if (command.action.kind === 'select') {
+            const selection =
+              st.doc?.family === 'orchestration' ? st.doc.selection : CANVAS_SELECTION_NONE
+            if (selection.kind === 'step') {
+              st.inspectorTab = 'step'
+            } else if (selection.kind === 'start' || selection.kind === 'end') {
+              st.inspectorTab = 'udo'
+            }
+            st.expandedMappingIndex = undefined
+          } else if (outcome.status === 'rejected') {
+            st.notice = rejectedDropNotice(outcome.reason)
           }
-          st.doc = setWorkbenchSelection(st.doc, selection)
-          if (selection.kind === 'step') {
-            st.inspectorTab = 'step'
-          } else if (selection.kind === 'start' || selection.kind === 'end') {
-            st.inspectorTab = 'udo'
-          }
-          st.expandedMappingIndex = undefined
           onRender()
         }}
         onSelectVariable={(variableName) => {
@@ -2104,27 +2155,6 @@ function renderFlowOrComponentTab(options: {
           st.debugSnapshot = dbg.toggleBreakpoint(stepId)
           onRender()
         }}
-        onMoveStep={(stepId, dir) => {
-          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>
-            moveStepInDoc(current, stepId, dir),
-          )
-          onRender()
-        }}
-        onDeleteStep={(stepId) => {
-          const nextSel =
-            selectedStepIdOf(doc.selection) === stepId ? CANVAS_SELECTION_NONE : doc.selection
-          commitOrchestrationEdit(
-            st,
-            captureDocumentTicket(st),
-            (current) => removeStepFromDoc(current, stepId),
-            nextSel,
-          )
-          onRender()
-        }}
-        onInsertStepAt={(target, index, stepType) => {
-          insertDraftStep(st, stepType, target, index)
-          onRender()
-        }}
         onCommitReorderedDoc={(_nextDoc, move, ticket) => {
           if (move === undefined || ticket === undefined) {
             st.notice = rejectedDropNotice('illegal')
@@ -2135,10 +2165,6 @@ function renderFlowOrComponentTab(options: {
           if (outcome.status === 'rejected') {
             st.notice = rejectedDropNotice(outcome.reason)
           }
-          onRender()
-        }}
-        onAddBranchStep={(ruleStepId, branch, stepType) => {
-          insertDraftStep(st, stepType, { kind: 'ruleBranch', ruleStepId, branch })
           onRender()
         }}
       />
@@ -2437,8 +2463,9 @@ function renderActiveStudioTab(options: {
         const m = /^steps\[(\d+)\]/.exec(path)
         const stepIndex = m ? Number(m[1]) : -1
         const targetStep = stepIndex >= 0 ? draft.steps[stepIndex] : undefined
-        if (targetStep) {
-          st.doc = setWorkbenchSelection(doc, selectCanvasStep(targetStep.id))
+        const key = targetStep === undefined ? undefined : stepKeyMap(doc, draft).get(targetStep)
+        if (key !== undefined) {
+          dispatchCanvasAction(st, { kind: 'select', to: selectCanvasStep(key) })
           st.inspectorTab = 'step'
         }
         dispatchChrome(st, { type: 'SELECT_TAB', tab: 'flow' })
@@ -3078,22 +3105,14 @@ function renderAiArchitectOverlay(
       studioClient={client}
       onApplyBlueprint={(result) => {
         if (st.doc?.family === 'orchestration') {
-          const nextSel = result.orchestration.steps[0]?.id
-            ? selectCanvasStep(result.orchestration.steps[0].id)
-            : CANVAS_SELECTION_NONE
-          commitOrchestrationEdit(
-            st,
-            captureDocumentTicket(st),
-            (current) => ({
-              ...result.orchestration,
-              omwObjectName: current.omwObjectName,
-              lifecycle: current.lifecycle,
-              sourceFingerprint: current.sourceFingerprint,
-              rawSnapshot: current.rawSnapshot,
-              ...(current.viewContext !== undefined ? { viewContext: current.viewContext } : {}),
-            }),
-            nextSel,
-          )
+          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) => ({
+            ...result.orchestration,
+            omwObjectName: current.omwObjectName,
+            lifecycle: current.lifecycle,
+            sourceFingerprint: current.sourceFingerprint,
+            rawSnapshot: current.rawSnapshot,
+            ...(current.viewContext !== undefined ? { viewContext: current.viewContext } : {}),
+          }))
         }
         dispatchChrome(st, { type: 'APPLY_AI_BLUEPRINT' })
         st.notice = {
@@ -3311,7 +3330,7 @@ function renderInspectorAside(
   if (doc) {
     if (doc.family === 'orchestration') {
       const draft = viewOrchestrationDraft(doc)
-      const selectedStep = findStepById(draft.steps, selectedStepIdOf(doc.selection))
+      const selectedStep = findStepBySelection(doc, draft)
       content = renderStepInspector({
         doc: draft,
         componentId: doc.family,
@@ -3483,12 +3502,12 @@ function handleStudioStepArrowKey(
   if (st.doc?.family !== 'orchestration') {
     return false
   }
-  const draft = viewOrchestrationDraft(st.doc)
-  const currentStepId = selectedStepIdOf(st.doc.selection)
-  const nextId = selectAdjacentStepId(draft, currentStepId, delta)
-  if (nextId !== undefined && nextId !== currentStepId) {
+  const tree = buildFlowTree(currentWireSnapshot(st.doc), st.doc.stepIndex)
+  const currentKey = selectedStepKeyOf(st.doc.selection)
+  const nextKey = adjacentFlowTreeKey(tree, currentKey, delta)
+  if (nextKey !== undefined && nextKey !== currentKey) {
     event.preventDefault()
-    st.doc = setWorkbenchSelection(st.doc, selectCanvasStep(nextId))
+    dispatchCanvasAction(st, { kind: 'select', to: selectCanvasStep(nextKey) })
     st.inspectorTab = 'step'
     st.expandedMappingIndex = undefined
     onRender()
@@ -3552,7 +3571,7 @@ function bindStudioKeyboardShortcuts(
         st.highlightedVariable = undefined
         onRender()
       } else if (st.doc?.family === 'orchestration' && st.doc.selection.kind !== 'none') {
-        st.doc = setWorkbenchSelection(st.doc, CANVAS_SELECTION_NONE)
+        dispatchCanvasAction(st, { kind: 'select', to: CANVAS_SELECTION_NONE })
         onRender()
       }
       return

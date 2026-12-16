@@ -539,6 +539,165 @@ const ORCHESTRATOR_SCENARIO_SAMPLES: Readonly<Record<string, SamplePair>> = {
   ],
 }
 
+const FLOW_TREE_SAMPLE_INDEX_A = {
+  entries: [
+    {
+      key: 'k1:a:b:0',
+      path: ['orchestrationSteps', 0],
+      parent: null,
+      arm: null,
+      rawIndex: 0,
+    },
+    {
+      key: 'k1:a:b:1',
+      path: ['orchestrationSteps', 1],
+      parent: null,
+      arm: null,
+      rawIndex: 1,
+    },
+  ],
+  keys: ['k1:a:b:0', 'k1:a:b:1'],
+  byKey: new Map([
+    [
+      'k1:a:b:0',
+      { key: 'k1:a:b:0', path: ['orchestrationSteps', 0], parent: null, arm: null, rawIndex: 0 },
+    ],
+    [
+      'k1:a:b:1',
+      { key: 'k1:a:b:1', path: ['orchestrationSteps', 1], parent: null, arm: null, rawIndex: 1 },
+    ],
+  ]),
+}
+
+const FLOW_TREE_SAMPLE_INDEX_B = {
+  entries: [
+    { key: 'k1:a:b:0', path: ['steps', 0], parent: null, arm: null, rawIndex: 0 },
+    {
+      key: 'k1:a:b:1',
+      path: ['steps', 0, 'trueActions', 0],
+      parent: 'k1:a:b:0',
+      arm: 'true',
+      rawIndex: 0,
+    },
+  ],
+  keys: ['k1:a:b:0', 'k1:a:b:1'],
+  byKey: new Map([
+    ['k1:a:b:0', { key: 'k1:a:b:0', path: ['steps', 0], parent: null, arm: null, rawIndex: 0 }],
+    [
+      'k1:a:b:1',
+      {
+        key: 'k1:a:b:1',
+        path: ['steps', 0, 'trueActions', 0],
+        parent: 'k1:a:b:0',
+        arm: 'true',
+        rawIndex: 0,
+      },
+    ],
+  ]),
+}
+
+const FLOW_TREE_SNAPSHOT_A = {
+  orchestrationSteps: [
+    { id: 'a', name: 'A', type: 'Notification' },
+    { id: 'b', name: 'B', type: 'Notification' },
+  ],
+}
+
+const FLOW_TREE_SNAPSHOT_B = {
+  steps: [
+    {
+      id: 'r',
+      name: 'R',
+      type: 'Rule',
+      trueActions: [{ id: 't', name: 'T', type: 'Notification' }],
+    },
+  ],
+}
+
+const FLOW_TREE_A = {
+  rootField: 'orchestrationSteps',
+  rows: [
+    {
+      key: 'k1:a:b:0',
+      name: 'A',
+      isRule: false,
+      trueBranch: { state: 'absent', rows: [] },
+      falseBranch: { state: 'absent', rows: [] },
+    },
+    {
+      key: 'k1:a:b:1',
+      name: 'B',
+      isRule: false,
+      trueBranch: { state: 'absent', rows: [] },
+      falseBranch: { state: 'absent', rows: [] },
+    },
+  ],
+}
+
+const FLOW_TREE_B = {
+  rootField: 'steps',
+  rows: [
+    {
+      key: 'k1:a:b:0',
+      name: 'R',
+      isRule: true,
+      trueBranch: {
+        state: 'list',
+        rows: [
+          {
+            key: 'k1:a:b:1',
+            name: 'T',
+            isRule: false,
+            trueBranch: { state: 'absent', rows: [] },
+            falseBranch: { state: 'absent', rows: [] },
+          },
+        ],
+      },
+      falseBranch: { state: 'absent', rows: [] },
+    },
+  ],
+}
+
+const CANVAS_DOC_SAMPLE_A = {
+  family: 'orchestration',
+  omwObjectName: 'ORC_A',
+  revision: 1,
+  baseFingerprint: 'fp-a',
+  selection: { kind: 'start' },
+  conflicted: false,
+  stepIndex: { entries: [], keys: [], byKey: new Map() },
+  snapshot: {},
+  nativeStepIdHighWater: 0,
+}
+
+const CANVAS_DOC_SAMPLE_B = {
+  ...CANVAS_DOC_SAMPLE_A,
+  omwObjectName: 'ORC_B',
+  revision: 2,
+  baseFingerprint: 'fp-b',
+  selection: { kind: 'end' },
+}
+
+const CANVAS_CONTEXT_SAMPLE = { sessionId: 1, docLoadId: 2 }
+
+const CANVAS_TICKET_SAMPLE_A = {
+  sessionId: 1,
+  docLoadId: 2,
+  family: 'orchestration',
+  omwObjectName: 'ORC_A',
+  revision: 1,
+  baseFingerprint: 'fp-a',
+}
+
+const CANVAS_TICKET_SAMPLE_B = {
+  sessionId: 1,
+  docLoadId: 2,
+  family: 'orchestration',
+  omwObjectName: 'ORC_A',
+  revision: 9,
+  baseFingerprint: 'fp-a',
+}
+
 const RONDO_ORCHESTRATOR_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePair>>>> = {
   'rondo-orchestrator:step-index': {
     allocateStepAllocationStamp: [[0], [41]],
@@ -605,6 +764,64 @@ const RONDO_ORCHESTRATOR_SAMPLES: Readonly<Record<string, Readonly<Record<string
           forest: [],
           index: { entries: [], keys: [], byKey: new Map() },
         },
+      ],
+    ],
+  },
+  'rondo-orchestrator:flow-tree': {
+    buildFlowTree: [
+      [FLOW_TREE_SNAPSHOT_A, FLOW_TREE_SAMPLE_INDEX_A],
+      [FLOW_TREE_SNAPSHOT_B, FLOW_TREE_SAMPLE_INDEX_B],
+    ],
+    flowTreeHasKey: [
+      [FLOW_TREE_A, 'k1:a:b:0'],
+      [FLOW_TREE_B, 'missing'],
+    ],
+    flowTreeLane: [
+      [FLOW_TREE_A, { kind: 'root' }],
+      [FLOW_TREE_B, { kind: 'branch', parent: 'k1:a:b:0', arm: 'true' }],
+    ],
+    planFlowTreeMove: [
+      [FLOW_TREE_A, 'k1:a:b:0', { lane: { kind: 'root' }, before: null }],
+      [FLOW_TREE_B, 'k1:a:b:1', { lane: { kind: 'root' }, before: null }],
+    ],
+    moveInFlowTree: [
+      [FLOW_TREE_A, 'k1:a:b:0', { lane: { kind: 'root' }, before: null }],
+      [FLOW_TREE_B, 'k1:a:b:1', { lane: { kind: 'root' }, before: null }],
+    ],
+    declareMoves: [
+      [FLOW_TREE_A, 'missing-a'],
+      [FLOW_TREE_B, 'missing-b'],
+    ],
+    flowTreeNodeOrder: [[FLOW_TREE_A], [FLOW_TREE_B]],
+    flowTreeStepKeys: [[FLOW_TREE_A], [FLOW_TREE_B]],
+    adjacentFlowTreeKey: [
+      [FLOW_TREE_A, 'k1:a:b:0', 1],
+      [FLOW_TREE_B, undefined, -1],
+    ],
+  },
+  'rondo-orchestrator:canvas-command': {
+    selectCanvasStep: [['k1:a:b:0'], ['k1:a:b:1']],
+    selectedStepKeyOf: [[{ kind: 'step', key: 'k1:a:b:0' }], [{ kind: 'start' }]],
+    isCanvasTicketCurrent: [
+      [CANVAS_DOC_SAMPLE_A, CANVAS_TICKET_SAMPLE_A, CANVAS_CONTEXT_SAMPLE, true],
+      [CANVAS_DOC_SAMPLE_B, CANVAS_TICKET_SAMPLE_B, CANVAS_CONTEXT_SAMPLE, true],
+    ],
+    planCanvasCommand: [
+      [
+        CANVAS_DOC_SAMPLE_A,
+        {
+          ticket: CANVAS_TICKET_SAMPLE_A,
+          action: { kind: 'select', to: { kind: 'end' } },
+        },
+        CANVAS_CONTEXT_SAMPLE,
+      ],
+      [
+        CANVAS_DOC_SAMPLE_B,
+        {
+          ticket: CANVAS_TICKET_SAMPLE_B,
+          action: { kind: 'select', to: { kind: 'start' } },
+        },
+        CANVAS_CONTEXT_SAMPLE,
       ],
     ],
   },

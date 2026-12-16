@@ -40,10 +40,14 @@ import {
   CANVAS_SELECTION_NONE,
   CANVAS_SELECTION_START,
   selectCanvasStep,
-  selectedStepIdOf,
+  selectedStepKeyOf,
+  type CanvasCommand,
+  type CanvasCommandAction,
   type CanvasSelection,
   type WorkbenchAsyncTicket,
-} from './workbench-doc.ts'
+} from './canvas-command.ts'
+import type { Lane } from './flow-tree.ts'
+import type { StepIndex, StepKey } from './step-index.ts'
 
 export type { FlowStepTiming }
 
@@ -51,7 +55,7 @@ export interface FlowCanvasProps {
   readonly doc: OrchestrationDocument
   readonly analysis: OrchestrationGraphAnalysis
   readonly selection?: CanvasSelection | undefined
-  readonly selectedStepId?: string | undefined
+  readonly stepIndex?: StepIndex | undefined
   readonly activeTraceStepIds?: ReadonlySet<string> | undefined
   readonly stepTimings?: ReadonlyMap<string, FlowStepTiming> | undefined
   readonly highlightedVariable?: string | undefined
@@ -59,23 +63,14 @@ export interface FlowCanvasProps {
   readonly pausedStepId?: string | undefined
   readonly showEditControls?: boolean | undefined
   readonly showDebugControls?: boolean | undefined
-  readonly onSelect?: ((selection: CanvasSelection) => void) | undefined
-  readonly onSelectStep?: ((stepId: string) => void) | undefined
+  readonly captureDocumentTicket?: (() => WorkbenchAsyncTicket) | undefined
+  readonly dispatch?: ((command: CanvasCommand) => void) | undefined
   readonly onSelectVariable?: ((variableName: string | undefined) => void) | undefined
   readonly onClearDryRunTrace?: (() => void) | undefined
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
   readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
-  readonly onMoveStep?: ((stepId: string, direction: 'up' | 'down') => void) | undefined
-  readonly onDeleteStep?: ((stepId: string) => void) | undefined
-  readonly onInsertStepAt?:
-    | ((target: StepBranchTarget, index: number, stepType: OrchestrationStepType) => void)
-    | undefined
-  readonly captureDocumentTicket?: (() => WorkbenchAsyncTicket) | undefined
   readonly onCommitReorderedDoc?:
     | ((nextDoc: OrchestrationDocument, move?: StepDragMove, ticket?: WorkbenchAsyncTicket) => void)
-    | undefined
-  readonly onAddBranchStep?:
-    | ((ruleStepId: string, branch: 'true' | 'false', stepType: OrchestrationStepType) => void)
     | undefined
   readonly workObserver?: CanvasWorkObserver | undefined
 }
@@ -137,7 +132,8 @@ function slotKeyFor(target: StepBranchTarget, index: number): string {
 
 interface StepRenderContext {
   readonly selection: CanvasSelection
-  readonly selectedStepId?: string | undefined
+  readonly selectedStepKey: StepKey | undefined
+  readonly keyOf: (step: OrchestrationStepNode) => StepKey | undefined
   readonly activeTraceStepIds?: ReadonlySet<string> | undefined
   readonly stepTimings?: ReadonlyMap<string, FlowStepTiming> | undefined
   readonly highlightedVariable?: string | undefined
@@ -149,28 +145,37 @@ interface StepRenderContext {
   readonly ui: CanvasInteractionState
   readonly renderStats: { cards: number }
   readonly onRender: () => void
-  readonly onSelect?: ((selection: CanvasSelection) => void) | undefined
-  readonly onSelectStep: (stepId: string) => void
+  readonly select: (selection: CanvasSelection) => void
+  readonly dispatchAction?: ((action: CanvasCommandAction) => void) | undefined
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
   readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
-  readonly onMoveStep?: ((stepId: string, direction: 'up' | 'down') => void) | undefined
-  readonly onDeleteStep?: ((stepId: string) => void) | undefined
-  readonly onInsertStepAt?: FlowCanvasProps['onInsertStepAt']
   readonly onBeginStepDrag?:
     | ((stepId: string, event: PointerEvent, sourceEl: HTMLElement) => void)
     | undefined
-  readonly onAddBranchStep?: FlowCanvasProps['onAddBranchStep']
 }
 
 function renderFlowEdge(
   traced: boolean,
   target: StepBranchTarget,
   index: number,
+  lane: Lane | undefined,
+  beforeKey: StepKey | null,
+  canInsert: boolean,
   ctx: StepRenderContext,
 ): RemixNode {
   const stroke = traced ? color.success : color.borderStrong
   const key = slotKeyFor(target, index)
   const isPickerOpen = ctx.ui.openInsertKey === key
+  const insertAction =
+    ctx.dispatchAction !== undefined && lane !== undefined && canInsert
+      ? (stepKind: OrchestrationStepType) => {
+          ctx.dispatchAction?.({
+            kind: 'insert',
+            at: { lane, before: beforeKey },
+            stepKind,
+          })
+        }
+      : undefined
   return (
     <div mix={edgeInteractiveWrap}>
       <div mix={edgeWrap}>
@@ -184,7 +189,7 @@ function renderFlowEdge(
             strokeLinejoin="round"
           />
         </svg>
-        {ctx.onInsertStepAt ? (
+        {insertAction ? (
           <button
             type="button"
             aria-label={`Insert step at ${key}`}
@@ -203,7 +208,7 @@ function renderFlowEdge(
           </button>
         ) : null}
       </div>
-      {isPickerOpen && ctx.onInsertStepAt ? (
+      {isPickerOpen && insertAction ? (
         <div mix={inlineInsertBar} role="group" aria-label="Choose step type to insert">
           {QUICK_INSERT_TYPES.map((item) => (
             <button
@@ -214,7 +219,7 @@ function renderFlowEdge(
                 on('click', (ev) => {
                   ev.stopPropagation()
                   ctx.ui.openInsertKey = undefined
-                  ctx.onInsertStepAt?.(target, index, item.type)
+                  insertAction(item.type)
                   ctx.onRender()
                 }),
               ]}
@@ -273,15 +278,34 @@ function renderRuleForkSvg(): RemixNode {
   )
 }
 
+function downMoveBefore(
+  keys: readonly (StepKey | undefined)[],
+  index: number,
+): StepKey | null | undefined {
+  if (index + 1 >= keys.length) {
+    return undefined
+  }
+  if (index + 2 >= keys.length) {
+    return null
+  }
+  return keys[index + 2]
+}
+
 function renderStepEditButtons(
   step: OrchestrationStepNode,
   index: number,
-  total: number,
+  keys: readonly (StepKey | undefined)[],
+  lane: Lane | undefined,
+  key: StepKey | undefined,
   ctx: StepRenderContext,
 ): RemixNode {
   if (!ctx.showEditControls) {
     return null
   }
+  const total = keys.length
+  const upBefore = index > 0 ? keys[index - 1] : undefined
+  const downBefore = downMoveBefore(keys, index)
+  const canMove = ctx.dispatchAction !== undefined && lane !== undefined && key !== undefined
   return (
     <>
       {ctx.onBeginStepDrag ? (
@@ -289,17 +313,23 @@ function renderStepEditButtons(
           ⋮⋮ Drag
         </span>
       ) : null}
-      {ctx.onMoveStep ? (
+      {canMove ? (
         <>
           <button
             type="button"
-            disabled={index === 0}
+            disabled={index === 0 || upBefore === undefined}
             aria-label={`Move ${step.name} up`}
             mix={[
               cardMiniBtn,
               on('click', (ev) => {
                 ev.stopPropagation()
-                ctx.onMoveStep?.(step.id, 'up')
+                if (key !== undefined && lane !== undefined && upBefore !== undefined) {
+                  ctx.dispatchAction?.({
+                    kind: 'move',
+                    key,
+                    to: { lane, before: upBefore },
+                  })
+                }
               }),
             ]}
           >
@@ -307,13 +337,19 @@ function renderStepEditButtons(
           </button>
           <button
             type="button"
-            disabled={index >= total - 1}
+            disabled={index >= total - 1 || downBefore === undefined}
             aria-label={`Move ${step.name} down`}
             mix={[
               cardMiniBtn,
               on('click', (ev) => {
                 ev.stopPropagation()
-                ctx.onMoveStep?.(step.id, 'down')
+                if (key !== undefined && lane !== undefined && downBefore !== undefined) {
+                  ctx.dispatchAction?.({
+                    kind: 'move',
+                    key,
+                    to: { lane, before: downBefore },
+                  })
+                }
               }),
             ]}
           >
@@ -321,7 +357,7 @@ function renderStepEditButtons(
           </button>
         </>
       ) : null}
-      {ctx.onDeleteStep ? (
+      {ctx.dispatchAction !== undefined && key !== undefined ? (
         <button
           type="button"
           aria-label={`Delete ${step.name}`}
@@ -329,7 +365,7 @@ function renderStepEditButtons(
             cardMiniDangerBtn,
             on('click', (ev) => {
               ev.stopPropagation()
-              ctx.onDeleteStep?.(step.id)
+              ctx.dispatchAction?.({ kind: 'delete', key })
             }),
           ]}
         >
@@ -362,7 +398,9 @@ function renderStepDebugButton(stepId: string, ctx: StepRenderContext): RemixNod
 function renderStepInlineControls(
   step: OrchestrationStepNode,
   index: number,
-  total: number,
+  keys: readonly (StepKey | undefined)[],
+  lane: Lane | undefined,
+  key: StepKey | undefined,
   ctx: StepRenderContext,
 ): RemixNode {
   const debugNode = renderStepDebugButton(step.id, ctx)
@@ -373,7 +411,7 @@ function renderStepInlineControls(
   return (
     <div mix={cardInlineActions}>
       {debugNode}
-      {renderStepEditButtons(step, index, total, ctx)}
+      {renderStepEditButtons(step, index, keys, lane, key, ctx)}
       {showOpen ? (
         <button
           type="button"
@@ -437,10 +475,19 @@ function renderRuleMergeSvg(): RemixNode {
   )
 }
 
-function renderRuleBranches(step: OrchestrationStepNode, ctx: StepRenderContext): RemixNode {
+function renderRuleBranches(
+  step: OrchestrationStepNode,
+  ruleKey: StepKey | undefined,
+  ctx: StepRenderContext,
+): RemixNode {
   if (step.type !== 'Rule') {
     return null
   }
+  const trueLane: Lane | undefined =
+    ruleKey === undefined ? undefined : { kind: 'branch', parent: ruleKey, arm: 'true' }
+  const falseLane: Lane | undefined =
+    ruleKey === undefined ? undefined : { kind: 'branch', parent: ruleKey, arm: 'false' }
+  const canAdd = ctx.showEditControls && ctx.dispatchAction !== undefined && ruleKey !== undefined
   return (
     <div mix={branchSection}>
       {renderRuleForkSvg()}
@@ -448,11 +495,17 @@ function renderRuleBranches(step: OrchestrationStepNode, ctx: StepRenderContext)
         <div mix={[branchLane, branchTrue]}>
           <div mix={branchHeaderRow}>
             <div mix={branchLabelTrue}>TRUE ({step.trueActions.length})</div>
-            {ctx.showEditControls && ctx.onAddBranchStep ? (
+            {canAdd && trueLane !== undefined ? (
               <Button
                 size="sm"
                 variant="ghost"
-                onPress={() => ctx.onAddBranchStep?.(step.id, 'true', 'FormRequest')}
+                onPress={() =>
+                  ctx.dispatchAction?.({
+                    kind: 'insert',
+                    at: { lane: trueLane, before: null },
+                    stepKind: 'FormRequest',
+                  })
+                }
               >
                 + Step
               </Button>
@@ -464,6 +517,7 @@ function renderRuleBranches(step: OrchestrationStepNode, ctx: StepRenderContext)
             renderStepSequence(
               step.trueActions,
               { kind: 'ruleBranch', ruleStepId: step.id, branch: 'true' },
+              trueLane,
               ctx,
             )
           )}
@@ -471,11 +525,17 @@ function renderRuleBranches(step: OrchestrationStepNode, ctx: StepRenderContext)
         <div mix={[branchLane, branchFalse]}>
           <div mix={branchHeaderRow}>
             <div mix={branchLabelFalse}>FALSE ({step.falseActions.length})</div>
-            {ctx.showEditControls && ctx.onAddBranchStep ? (
+            {canAdd && falseLane !== undefined ? (
               <Button
                 size="sm"
                 variant="ghost"
-                onPress={() => ctx.onAddBranchStep?.(step.id, 'false', 'Notification')}
+                onPress={() =>
+                  ctx.dispatchAction?.({
+                    kind: 'insert',
+                    at: { lane: falseLane, before: null },
+                    stepKind: 'Notification',
+                  })
+                }
               >
                 + Step
               </Button>
@@ -487,6 +547,7 @@ function renderRuleBranches(step: OrchestrationStepNode, ctx: StepRenderContext)
             renderStepSequence(
               step.falseActions,
               { kind: 'ruleBranch', ruleStepId: step.id, branch: 'false' },
+              falseLane,
               ctx,
             )
           )}
@@ -592,11 +653,13 @@ function isDragBlockingChild(target: EventTarget | null): boolean {
 function renderStepCard(
   step: OrchestrationStepNode,
   index: number,
-  total: number,
+  keys: readonly (StepKey | undefined)[],
+  lane: Lane | undefined,
+  key: StepKey | undefined,
   ctx: StepRenderContext,
 ): RemixNode {
   ctx.renderStats.cards += 1
-  const isSelected = ctx.selectedStepId === step.id
+  const isSelected = key !== undefined && ctx.selectedStepKey === key
   const isTraced = ctx.activeTraceStepIds?.has(step.id) === true
   const isPaused = ctx.pausedStepId === step.id
   const isDragging = ctx.ui.activeDragKey === step.id
@@ -604,6 +667,11 @@ function renderStepCard(
   const lineageRefs = ctx.highlightedConsumersByStep.get(step.id) ?? []
   const isLineageHit = lineageRefs.length > 0
   const isDimmedByLineage = ctx.highlightedVariable !== undefined && !isLineageHit
+  const selectStep = () => {
+    if (key !== undefined) {
+      ctx.select(selectCanvasStep(key))
+    }
+  }
   return (
     <div key={step.id} mix={stepWrapper}>
       <article
@@ -629,21 +697,21 @@ function renderStepCard(
           }),
           on('click', (ev) => {
             if (!isInteractiveChild(ev.target)) {
-              ctx.onSelectStep(step.id)
+              selectStep()
             }
           }),
         ]}
       >
         <div mix={stepTopBar}>
           {renderStepBadges(step, isPaused, isTraced, timing, lineageRefs)}
-          {renderStepInlineControls(step, index, total, ctx)}
+          {renderStepInlineControls(step, index, keys, lane, key, ctx)}
         </div>
         <ToggleButton
           variant="card"
           dataDragBody
           draggable={ctx.onBeginStepDrag !== undefined}
           pressed={isSelected}
-          onToggle={() => ctx.onSelectStep(step.id)}
+          onToggle={selectStep}
         >
           <span mix={stepTitle}>{step.name}</span>
           {step.description ? <span mix={stepDesc}>{step.description}</span> : null}
@@ -655,7 +723,7 @@ function renderStepCard(
           </span>
         </div>
       </article>
-      {renderRuleBranches(step, ctx)}
+      {renderRuleBranches(step, key, ctx)}
     </div>
   )
 }
@@ -663,16 +731,26 @@ function renderStepCard(
 function renderStepSequence(
   steps: readonly OrchestrationStepNode[],
   target: StepBranchTarget,
+  lane: Lane | undefined,
   ctx: StepRenderContext,
 ): RemixNode {
+  const keys = steps.map((step) => ctx.keyOf(step))
   return (
     <div mix={sequenceCol}>
       {steps.map((step, idx) => (
         <div key={step.id} mix={sequenceItem}>
           {idx > 0
-            ? renderFlowEdge(ctx.activeTraceStepIds?.has(step.id) === true, target, idx, ctx)
+            ? renderFlowEdge(
+                ctx.activeTraceStepIds?.has(step.id) === true,
+                target,
+                idx,
+                lane,
+                keys[idx] ?? null,
+                keys[idx] !== undefined,
+                ctx,
+              )
             : null}
-          {renderStepCard(step, idx, steps.length, ctx)}
+          {renderStepCard(step, idx, keys, lane, keys[idx], ctx)}
         </div>
       ))}
     </div>
@@ -852,7 +930,7 @@ function renderCompleteTerminal(doc: OrchestrationDocument, ctx: StepRenderConte
       mix={[
         terminalNode,
         ...(selected ? [terminalNodeSelected] : []),
-        on('click', () => ctx.onSelect?.(CANVAS_SELECTION_END)),
+        on('click', () => ctx.select(CANVAS_SELECTION_END)),
       ]}
     >
       <Icon name="check" size={13} color={color.success} />
@@ -883,6 +961,8 @@ function renderStageTree(
   ctx: StepRenderContext,
 ): RemixNode {
   const startSelected = ctx.selection.kind === 'start'
+  const rootKeys = doc.steps.map((step) => ctx.keyOf(step))
+  const rootLane: Lane = { kind: 'root' }
   return (
     <>
       <button
@@ -891,7 +971,7 @@ function renderStageTree(
         mix={[
           terminalNode,
           ...(startSelected ? [terminalNodeSelected] : []),
-          on('click', () => ctx.onSelect?.(CANVAS_SELECTION_START)),
+          on('click', () => ctx.select(CANVAS_SELECTION_START)),
         ]}
       >
         <Icon name="play" size={13} color={color.brand} />
@@ -901,23 +981,107 @@ function renderStageTree(
         </span>
       </button>
 
-      {renderFlowEdge(hasDryRunTrace, { kind: 'root' }, 0, ctx)}
+      {renderFlowEdge(
+        hasDryRunTrace,
+        { kind: 'root' },
+        0,
+        rootLane,
+        rootKeys[0] ?? null,
+        doc.steps.length === 0 || rootKeys[0] !== undefined,
+        ctx,
+      )}
 
       {doc.steps.length === 0 ? (
         <div mix={emptyFlow}>No steps defined in this component metadata.</div>
       ) : (
-        renderStepSequence(doc.steps, { kind: 'root' }, ctx)
+        renderStepSequence(doc.steps, { kind: 'root' }, rootLane, ctx)
       )}
 
-      {renderFlowEdge(hasDryRunTrace, { kind: 'root' }, doc.steps.length, ctx)}
+      {renderFlowEdge(
+        hasDryRunTrace,
+        { kind: 'root' },
+        doc.steps.length,
+        rootLane,
+        null,
+        true,
+        ctx,
+      )}
       {renderCompleteTerminal(doc, ctx)}
     </>
   )
 }
 
+function isStepRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function buildStepKeyMap(
+  doc: OrchestrationDocument,
+  stepIndex: StepIndex | undefined,
+): ReadonlyMap<OrchestrationStepNode, StepKey> {
+  const out = new Map<OrchestrationStepNode, StepKey>()
+  if (stepIndex === undefined) {
+    return out
+  }
+  const byPath = new Map<string, StepKey>()
+  for (const entry of stepIndex.entries) {
+    byPath.set(JSON.stringify(entry.path), entry.key)
+  }
+  const snapshot = doc.rawSnapshot
+  const rootField = Array.isArray(snapshot['orchestrationSteps']) ? 'orchestrationSteps' : 'steps'
+  const visit = (
+    rawRows: unknown,
+    parsedSteps: readonly OrchestrationStepNode[],
+    prefix: readonly (string | number)[],
+  ): void => {
+    if (!Array.isArray(rawRows)) {
+      return
+    }
+    const rows = rawRows as readonly unknown[]
+    let parsedIndex = 0
+    for (let rawIndex = 0; rawIndex < rows.length; rawIndex += 1) {
+      const row: unknown = rows[rawIndex]
+      if (!isStepRecord(row)) {
+        continue
+      }
+      const node = parsedSteps[parsedIndex]
+      parsedIndex += 1
+      if (node === undefined) {
+        continue
+      }
+      const path = [...prefix, rawIndex]
+      const key = byPath.get(JSON.stringify(path))
+      if (key !== undefined) {
+        out.set(node, key)
+      }
+      visit(row['trueActions'], node.trueActions, [...path, 'trueActions'])
+      visit(row['falseActions'], node.falseActions, [...path, 'falseActions'])
+    }
+  }
+  visit(snapshot[rootField], doc.steps, [rootField])
+  return out
+}
+
+function createDispatchAction(
+  props: FlowCanvasProps,
+  interactive: boolean,
+): StepRenderContext['dispatchAction'] {
+  if (!interactive || props.dispatch === undefined || props.captureDocumentTicket === undefined) {
+    return undefined
+  }
+  return (action) => {
+    const ticket = props.captureDocumentTicket?.()
+    if (ticket === undefined) {
+      return
+    }
+    props.dispatch?.({ ticket, action })
+  }
+}
+
 function createCanvasStepContext(options: {
   readonly props: FlowCanvasProps
   readonly selection: CanvasSelection
+  readonly keyOf: (step: OrchestrationStepNode) => StepKey | undefined
   readonly targetDoc: OrchestrationDocument
   readonly interactive: boolean
   readonly hasDryRunTrace: boolean
@@ -925,8 +1089,18 @@ function createCanvasStepContext(options: {
   readonly renderStats: { cards: number }
   readonly onRender: () => void
 }): StepRenderContext {
-  const { props, selection, targetDoc, interactive, hasDryRunTrace, ui, renderStats, onRender } =
-    options
+  const {
+    props,
+    selection,
+    keyOf,
+    targetDoc,
+    interactive,
+    hasDryRunTrace,
+    ui,
+    renderStats,
+    onRender,
+  } = options
+  const dispatchAction = createDispatchAction(props, interactive)
   const onBeginStepDrag: StepRenderContext['onBeginStepDrag'] =
     interactive && props.onCommitReorderedDoc
       ? (stepId, event, sourceEl) => {
@@ -973,6 +1147,7 @@ function createCanvasStepContext(options: {
                   createCanvasStepContext({
                     props,
                     selection,
+                    keyOf,
                     targetDoc: candDoc,
                     interactive: false,
                     hasDryRunTrace,
@@ -1016,10 +1191,17 @@ function createCanvasStepContext(options: {
       : undefined
   const sameSelection = (next: CanvasSelection): boolean =>
     next.kind === selection.kind &&
-    (next.kind !== 'step' || (selection.kind === 'step' && next.stepId === selection.stepId))
+    (next.kind !== 'step' || (selection.kind === 'step' && next.key === selection.key))
+  const select = (next: CanvasSelection): void => {
+    if (sameSelection(next)) {
+      return
+    }
+    dispatchAction?.({ kind: 'select', to: next })
+  }
   return {
     selection,
-    selectedStepId: selectedStepIdOf(selection),
+    selectedStepKey: selectedStepKeyOf(selection),
+    keyOf,
     activeTraceStepIds: props.activeTraceStepIds,
     stepTimings: props.stepTimings,
     highlightedVariable: props.highlightedVariable,
@@ -1031,32 +1213,10 @@ function createCanvasStepContext(options: {
     ui,
     renderStats,
     onRender,
-    onSelect: (next) => {
-      if (sameSelection(next)) {
-        return
-      }
-      if (next.kind === 'step' && props.onSelect === undefined) {
-        props.onSelectStep?.(next.stepId)
-        return
-      }
-      props.onSelect?.(next)
-    },
-    onSelectStep: (stepId) => {
-      if (selection.kind === 'step' && selection.stepId === stepId) {
-        return
-      }
-      if (props.onSelect !== undefined) {
-        props.onSelect(selectCanvasStep(stepId))
-        return
-      }
-      props.onSelectStep?.(stepId)
-    },
+    select,
+    dispatchAction,
     onOpenStepUdo: props.onOpenStepUdo,
     onToggleBreakpoint: props.onToggleBreakpoint,
-    onMoveStep: props.onMoveStep,
-    onDeleteStep: props.onDeleteStep,
-    onInsertStepAt: interactive ? props.onInsertStepAt : undefined,
-    onAddBranchStep: interactive ? props.onAddBranchStep : undefined,
     onBeginStepDrag,
   }
 }
@@ -1076,23 +1236,21 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       doc: propDoc,
       analysis,
       selection: propSelection,
-      selectedStepId: propSelectedStepId,
       activeTraceStepIds,
       highlightedVariable,
       onSelectVariable,
       onClearDryRunTrace,
     } = props
-    const selection: CanvasSelection =
-      propSelection ??
-      (propSelectedStepId !== undefined
-        ? selectCanvasStep(propSelectedStepId)
-        : CANVAS_SELECTION_NONE)
+    const selection: CanvasSelection = propSelection ?? CANVAS_SELECTION_NONE
     const doc = ui.previewDoc ?? propDoc
+    const keyMap = buildStepKeyMap(propDoc, props.stepIndex)
+    const keyOf = (step: OrchestrationStepNode): StepKey | undefined => keyMap.get(step)
     const hasDryRunTrace = (activeTraceStepIds?.size ?? 0) > 0
     const renderStats = { cards: 0 }
     const ctx = createCanvasStepContext({
       props,
       selection,
+      keyOf,
       targetDoc: doc,
       interactive: true,
       hasDryRunTrace,

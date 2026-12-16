@@ -136,6 +136,8 @@ const PURE_ORCHESTRATOR_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-orchestrator/src/studio-write-client.ts',
   'packages/rondo-orchestrator/src/graph-ir.ts',
   'packages/rondo-orchestrator/src/step-index.ts',
+  'packages/rondo-orchestrator/src/flow-tree.ts',
+  'packages/rondo-orchestrator/src/canvas-command.ts',
   'packages/rondo-orchestrator/src/stately-graph.ts',
   'packages/rondo-orchestrator/src/impact.ts',
   'packages/rondo-orchestrator/src/fullstack-graph.ts',
@@ -1975,6 +1977,105 @@ function capturedDocumentCommitViolations(
   return failures
 }
 
+const CANDIDATE_BUILDER_FILES: readonly string[] = [
+  'packages/rondo-orchestrator/src/flow-tree.ts',
+  'packages/rondo-orchestrator/src/canvas-command.ts',
+  'packages/rondo-orchestrator/src/draft-workspace.ts',
+  'packages/rondo-orchestrator/src/form-recorder.ts',
+  'packages/rondo-orchestrator/src/groovy-lex.ts',
+]
+
+const CANDIDATE_BUILDER_FORBIDDEN_IMPORTS: readonly string[] = [
+  '@tamesystems/rondo-ui',
+  'remix/',
+  'react',
+  'declarative-drag',
+  'drag-sampler',
+  'drag-choice',
+  'flow-layout',
+]
+
+const CANDIDATE_BUILDER_DOM_IDENTIFIERS = new Set([
+  'document',
+  'window',
+  'HTMLElement',
+  'Element',
+  'DOMRect',
+  'getBoundingClientRect',
+  'querySelector',
+  'querySelectorAll',
+  'offsetWidth',
+  'offsetHeight',
+  'clientWidth',
+  'clientHeight',
+  'requestAnimationFrame',
+])
+
+function candidateBuilderViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const failures: string[] = []
+  for (const specifier of imports(sourceText)) {
+    if (
+      CANDIDATE_BUILDER_FORBIDDEN_IMPORTS.some(
+        (prefix) =>
+          specifier === prefix ||
+          specifier.startsWith(`${prefix}/`) ||
+          specifier.startsWith(prefix),
+      )
+    ) {
+      failures.push(`${file}: candidate builder may not import ${specifier}`)
+    }
+  }
+  const program =
+    programOverride ??
+    (() => {
+      const parsed = parseModuleAst(file, sourceText)
+      return parsed.program
+    })()
+  if (program === undefined) {
+    return [...failures, `${file}: could not parse candidate builder source`]
+  }
+  walkAstNodes(program, (node) => {
+    let name: string | undefined
+    if (node.type === 'Identifier') {
+      name = readIdentifierName(node)
+    } else if (node.type === 'MemberExpression') {
+      name = readIdentifierName(node.property)
+    }
+    if (name !== undefined && CANDIDATE_BUILDER_DOM_IDENTIFIERS.has(name)) {
+      failures.push(`${file}: candidate builder references DOM/geometry identifier ${name}`)
+    }
+  })
+  return failures
+}
+
+function checkCanvasCommandAuthority(): string[] {
+  const failures: string[] = []
+  const workbenchPath = 'packages/rondo-orchestrator/src/workbench-doc.ts'
+  const plannerPath = 'packages/rondo-orchestrator/src/canvas-command.ts'
+  const workbenchProgram = parseAstProgram(workbenchPath)
+  const applyDecl = findNamedFunctionDecl(workbenchProgram, 'applyCanvasCommand')
+  if (applyDecl === undefined) {
+    failures.push(`${workbenchPath}: missing single canvas dispatch applyCanvasCommand`)
+  } else if (!collectAllCalledNamesInAst(applyDecl).has('planCanvasCommand')) {
+    failures.push(`${workbenchPath}: applyCanvasCommand must route through planCanvasCommand`)
+  }
+  const plannerProgram = parseAstProgram(plannerPath)
+  const planDecl = findNamedFunctionDecl(plannerProgram, 'planCanvasCommand')
+  if (planDecl === undefined) {
+    failures.push(`${plannerPath}: missing planCanvasCommand`)
+  } else {
+    const called = collectAllCalledNamesInAst(planDecl)
+    if (!called.has('isCanvasTicketCurrent')) {
+      failures.push(`${plannerPath}: planCanvasCommand must check isCanvasTicketCurrent`)
+    }
+  }
+  return failures
+}
+
 function checkCheckedCommitAuthority(): string[] {
   const failures: string[] = []
   const orchestratorRoot = 'packages/rondo-orchestrator/src'
@@ -3180,6 +3281,23 @@ describe('architectural boundaries', () => {
     expect(capturedDocumentCommitViolations('negative-fixture.tsx', negativeFixture)).toEqual(
       expect.arrayContaining([expect.stringMatching(/captured document|revision ticket/i)]),
     )
+  })
+  it('bans DOM and geometry imports in every candidate builder and routes canvas commands through one ticket-checked dispatch', () => {
+    const violations = CANDIDATE_BUILDER_FILES.flatMap((file) =>
+      candidateBuilderViolations(file, readFileSync(file, 'utf8')),
+    )
+    expect(violations).toEqual([])
+    const negative = `import { d } from '@tamesystems/rondo-ui'
+export function declareMoves() {
+  return document.body.getBoundingClientRect()
+}`
+    expect(candidateBuilderViolations('negative-fixture.ts', negative)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/may not import @tamesystems\/rondo-ui/),
+        expect.stringMatching(/DOM\/geometry identifier/),
+      ]),
+    )
+    expect(checkCanvasCommandAuthority()).toEqual([])
   })
   it('enforces single family-discriminated WorkbenchDoc session and per-scope patch drafts without legacy unscoped drafts or duplicate document copies', () => {
     const studio = readFileSync('packages/rondo-orchestrator/src/OrchestratorStudio.tsx', 'utf8')

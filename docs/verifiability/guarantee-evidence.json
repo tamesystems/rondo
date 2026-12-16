@@ -725,7 +725,7 @@
           },
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-selection.test.tsx",
-            "name": "emits exactly one command for one click when both props are wired"
+            "name": "emits exactly one dispatch command for one click"
           },
           {
             "file": "packages/rondo-orchestrator/src/late-save.test.tsx",
@@ -734,10 +734,30 @@
           {
             "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
             "name": "moves a root statement into Then keeping every stored field and spelling"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-tree.test.ts",
+            "name": "flow-tree property: declared moves equal the independent remove-and-insert model"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
+            "name": "property: every declared candidate commits to state() as one verbatim command and one undo stop"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
+            "name": "opens on Start"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/workbench-step-index.test.ts",
+            "name": "keeps selection on its key through reorder and never repairs it by step name"
           }
         ],
         "steps": [
           "unit-tests"
+        ],
+        "tier0Kernels": [
+          "rondo-orchestrator:flow-tree",
+          "rondo-orchestrator:canvas-command"
         ]
       }
     },
@@ -896,6 +916,14 @@
           {
             "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
             "name": "E1 commits the last shown candidate as an independent expected document"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-tree.test.ts",
+            "name": "flow-tree property: declared moves equal the independent remove-and-insert model"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
+            "name": "property: every declared candidate commits to state() as one verbatim command and one undo stop"
           }
         ]
       },
@@ -961,7 +989,27 @@
           {
             "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
             "name": "E2 offers pointer, menu and keyboard the same command set excluding origin"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-tree.test.ts",
+            "name": "declares origin once, excludes no-op slots, and never targets a rule inside itself"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-tree.test.ts",
+            "name": "flow-tree property: declared moves equal the independent remove-and-insert model"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
+            "name": "planner reports exact plan kinds for selection, move, transfer, delete and insert"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "bans DOM and geometry imports in every candidate builder and routes canvas commands through one ticket-checked dispatch"
           }
+        ],
+        "tier0Kernels": [
+          "rondo-orchestrator:flow-tree",
+          "rondo-orchestrator:canvas-command"
         ]
       },
       "gaps": [
@@ -1114,6 +1162,18 @@
           {
             "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
             "name": "undoes and redoes root-to-Then, root-to-Else and nested moves exactly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
+            "name": "property: every declared candidate commits to state() as one verbatim command and one undo stop"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
+            "name": "applies one move or transfer patch for a changed move and keeps every raw field"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
+            "name": "encodes every insertable step kind and counts nested rows for the default name"
           }
         ],
         "steps": [
@@ -1189,6 +1249,22 @@
           {
             "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
             "name": "E4 refuses a stale workbench ticket and commits with a current one"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
+            "name": "refuses stale, conflicting, missing and illegal move commands without changing the document"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
+            "name": "select checks key existence and document identity but ignores the revision"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
+            "name": "property: every declared candidate commits to state() as one verbatim command and one undo stop"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "bans DOM and geometry imports in every candidate builder and routes canvas commands through one ticket-checked dispatch"
           }
         ],
         "steps": [
@@ -1318,7 +1394,7 @@
         "tests": [
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-selection.test.tsx",
-            "name": "emits exactly one command for one click when both props are wired"
+            "name": "emits exactly one dispatch command for one click"
           },
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-selection.test.tsx",
@@ -1347,6 +1423,14 @@
           {
             "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
             "name": "E6 records at most one command and zero for origin, no-op or cancel"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
+            "name": "property: every declared candidate commits to state() as one verbatim command and one undo stop"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
+            "name": "inserts one encoded row at a slot, allocates numeric stepIds, selects it, and refuses overflow"
           }
         ],
         "steps": [

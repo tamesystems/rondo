@@ -106,8 +106,6 @@ async function verifyZoomDragCommit(percent: number, zoom: number): Promise<void
       doc={doc}
       analysis={analyzeOrchestrationGraph(doc)}
       selection={{ kind: 'none' }}
-      onSelect={vi.fn()}
-      onSelectStep={vi.fn()}
       onCommitReorderedDoc={onCommit}
     />,
   )

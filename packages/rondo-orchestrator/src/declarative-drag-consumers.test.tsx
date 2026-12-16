@@ -151,8 +151,6 @@ describe('M10 E5 drag consumers clean up their listeners', () => {
         doc={doc}
         analysis={analysis}
         selection={{ kind: 'none' }}
-        onSelect={vi.fn()}
-        onSelectStep={vi.fn()}
         onCommitReorderedDoc={vi.fn()}
       />,
     )
@@ -177,8 +175,6 @@ describe('M10 E5 drag consumers clean up their listeners', () => {
         doc={doc}
         analysis={analysis}
         selection={{ kind: 'none' }}
-        onSelect={vi.fn()}
-        onSelectStep={vi.fn()}
         onCommitReorderedDoc={onCommit}
       />,
     )

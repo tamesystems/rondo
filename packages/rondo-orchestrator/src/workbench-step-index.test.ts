@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   activeWorkbenchPatches,
+  applyCanvasCommand,
   applyWorkbenchLifecycleUpdate,
   applyWorkbenchSaveReply,
   CANVAS_SELECTION_START,
@@ -15,12 +16,14 @@ import {
   pushWorkbenchPatches,
   redoWorkbenchDoc,
   resetWorkbenchDraft,
-  setWorkbenchSelection,
   undoWorkbenchDoc,
   updateStepInDoc,
+  type CanvasSelection,
   type OrchestrationWorkbenchDoc,
   type StudioSingleUdoResponse,
   type WirePathSegment,
+  type WorkbenchAsyncTicket,
+  type WorkbenchEditContext,
 } from './core.ts'
 
 function makeSingle(metaData: Record<string, unknown>): StudioSingleUdoResponse {
@@ -110,6 +113,27 @@ function newStep(tag: string, extra: Record<string, unknown> = {}) {
   }
 }
 
+const SELECT_CONTEXT: WorkbenchEditContext = { sessionId: 3, docLoadId: 2 }
+
+function selectByKey(
+  doc: OrchestrationWorkbenchDoc,
+  selection: CanvasSelection,
+): OrchestrationWorkbenchDoc {
+  const ticket: WorkbenchAsyncTicket = {
+    sessionId: SELECT_CONTEXT.sessionId,
+    docLoadId: SELECT_CONTEXT.docLoadId,
+    family: doc.family,
+    omwObjectName: doc.server.omwObjectName,
+    revision: doc.revision,
+    baseFingerprint: doc.baseFingerprint,
+  }
+  return applyCanvasCommand(
+    doc,
+    { ticket, action: { kind: 'select', to: selection } },
+    SELECT_CONTEXT,
+  ).doc
+}
+
 describe('R12 slice 4: WorkbenchDoc step-index projection and Save promotion', () => {
   it('projects keys through edits, undo/redo and keeps the projection cached across selection', () => {
     const doc = open({
@@ -124,7 +148,7 @@ describe('R12 slice 4: WorkbenchDoc step-index projection and Save promotion', (
     expect(new Set(initial.values()).size).toBe(2)
     const projected = doc.stepIndex
 
-    const selected = setWorkbenchSelection(doc, CANVAS_SELECTION_START)
+    const selected = selectByKey(doc, CANVAS_SELECTION_START)
     expect(selected.stepIndex).toBe(projected)
     expect(selected.revision).toBe(doc.revision)
 
@@ -392,6 +416,55 @@ describe('R12 slice 4: WorkbenchDoc step-index projection and Save promotion', (
     for (const key of tagMap(changed).values()) {
       expect(oldKeys.has(key)).toBe(false)
     }
+  })
+
+  it('keeps selection on its key through reorder and never repairs it by step name', () => {
+    const doc = open({
+      name: 'ORC_ID',
+      orchestrationSteps: [
+        { id: 'a', name: 'A', type: 'Notification', tag: 'A' },
+        { id: 'b', name: 'B', type: 'Notification', tag: 'B' },
+      ],
+    })
+    const keyB = tagMap(doc).get('B')
+    expect(keyB).toBeDefined()
+    const selected = selectByKey(doc, { kind: 'step', key: keyB as never })
+    expect(selected.selection.kind).toBe('step')
+    const reordered = editOrchestrationDoc(selected, (current) =>
+      moveStepInDoc(current, 'a', 'down'),
+    )
+    expect(reordered.selection).toEqual(selected.selection)
+    expect(tagMap(reordered).get('B')).toBe(keyB)
+    const selectedEntry = reordered.stepIndex.byKey.get(keyB as never)
+    expect(tagOf(readAtPath(currentWireSnapshot(reordered), selectedEntry?.path ?? []))).toBe('B')
+
+    const insertedSameName = editOrchestrationDoc(reordered, (current) =>
+      insertStepInDoc(current, newStep('B')),
+    )
+    expect(insertedSameName.selection).toEqual(selected.selection)
+    const keptEntry = insertedSameName.stepIndex.byKey.get(keyB as never)
+    expect(tagOf(readAtPath(currentWireSnapshot(insertedSameName), keptEntry?.path ?? []))).toBe(
+      'B',
+    )
+
+    const ticket: WorkbenchAsyncTicket = {
+      sessionId: SELECT_CONTEXT.sessionId,
+      docLoadId: SELECT_CONTEXT.docLoadId,
+      family: insertedSameName.family,
+      omwObjectName: insertedSameName.server.omwObjectName,
+      revision: insertedSameName.revision,
+      baseFingerprint: insertedSameName.baseFingerprint,
+    }
+    const deleted = applyCanvasCommand(
+      insertedSameName,
+      {
+        ticket,
+        action: { kind: 'delete', key: keyB as never },
+      },
+      SELECT_CONTEXT,
+    )
+    expect(deleted.kind).toBe('applied')
+    expect(deleted.doc.selection).toEqual({ kind: 'none' })
   })
 
   it('uses a session high-water mark for required numeric stepIds across undo', () => {

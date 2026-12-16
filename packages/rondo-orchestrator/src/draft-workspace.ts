@@ -6,7 +6,6 @@ import {
   lintOrchestrationDocument,
   readWirePath,
   serializeOrchestrationMetadata,
-  walkOrchestrationSteps,
   type OrchestrationDocument,
   type OrchestrationInputSpec,
   type OrchestrationOutputSpec,
@@ -1569,23 +1568,4 @@ export function buildOrchestratorGitBundle(
       [`orchestrations/${slug}/review.json`]: JSON.stringify({ diffs, lintIssues }, null, 2),
     },
   }
-}
-
-/** Returns the previous (`delta = -1`) or next (`delta = 1`) step ID in visual traversal order. */
-export function selectAdjacentStepId(
-  doc: OrchestrationDocument,
-  currentStepId: string | undefined,
-  delta: -1 | 1,
-): string | undefined {
-  const ordered: string[] = []
-  walkOrchestrationSteps(doc.steps, (s) => ordered.push(s.id))
-  if (ordered.length === 0) {
-    return undefined
-  }
-  const idx = currentStepId ? ordered.indexOf(currentStepId) : -1
-  if (idx < 0) {
-    return delta > 0 ? ordered[0] : ordered[ordered.length - 1]
-  }
-  const nextIdx = Math.max(0, Math.min(ordered.length - 1, idx + delta))
-  return ordered[nextIdx]
 }

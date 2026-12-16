@@ -2,14 +2,17 @@ import { createRoot, type Handle } from 'remix/component'
 
 import {
   analyzeOrchestrationGraph,
+  createStepBaseline,
+  foldStepIdentity,
   parseOrchestrationMetadata,
+  type CanvasSelection,
   type OrchestrationDocument,
   type OrchestrationGraphAnalysis,
+  type StepIndex,
 } from '../../packages/rondo-orchestrator/src/core.ts'
 import { FlowCanvas } from '../../packages/rondo-orchestrator/src/FlowCanvas.tsx'
 import { DIAGRAM_ONLY_ANALYSIS_OPTIONS } from '../../packages/rondo-orchestrator/src/orchestration-analysis.ts'
 import { requestRender } from '../../packages/rondo-ui/src/index.ts'
-import type { CanvasSelection } from '../../packages/rondo-orchestrator/src/workbench-doc.ts'
 
 interface FixtureFile {
   readonly fixture: string
@@ -37,12 +40,21 @@ declare global {
   }
 }
 
+function stepIndexFor(doc: OrchestrationDocument): StepIndex {
+  return foldStepIdentity(
+    createStepBaseline({ namespace: 'canvas-bench', snapshot: doc.rawSnapshot }),
+    [],
+  ).index
+}
+
 function BenchApp(handle: Handle<BenchAppProps>) {
   let doc = handle.props.initialDoc
+  let stepIndex = stepIndexFor(doc)
   let selection: CanvasSelection = { kind: 'none' }
   const onRender = () => requestRender(handle)
   const reset = (): Promise<void> => {
     doc = handle.props.initialDoc
+    stepIndex = stepIndexFor(doc)
     selection = { kind: 'none' }
     onRender()
     return new Promise((resolve) => {
@@ -63,6 +75,7 @@ function BenchApp(handle: Handle<BenchAppProps>) {
         doc={doc}
         analysis={handle.props.analysis}
         selection={selection}
+        stepIndex={stepIndex}
         showEditControls={false}
         captureDocumentTicket={() => ({
           sessionId: 1,
@@ -71,16 +84,15 @@ function BenchApp(handle: Handle<BenchAppProps>) {
           omwObjectName: doc.omwObjectName,
           revision: 0,
         })}
-        onSelect={(next) => {
-          selection = next
-          onRender()
-        }}
-        onSelectStep={(stepId) => {
-          selection = { kind: 'step', stepId }
-          onRender()
+        dispatch={(command) => {
+          if (command.action.kind === 'select') {
+            selection = command.action.to
+            onRender()
+          }
         }}
         onCommitReorderedDoc={(nextDoc) => {
           doc = nextDoc
+          stepIndex = stepIndexFor(doc)
           window.__canvasBenchLastCommitAt = performance.now()
           window.__canvasBenchCommitCount = (window.__canvasBenchCommitCount ?? 0) + 1
           onRender()

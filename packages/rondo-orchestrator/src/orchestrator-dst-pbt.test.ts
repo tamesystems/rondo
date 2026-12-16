@@ -2,15 +2,20 @@ import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
+  adjacentFlowTreeKey,
   analyzeOrchestrationGraph,
   buildRecorderActionDragCandidates,
   buildStepDragCandidates,
+  buildFlowTree,
   computeAutoWireMatches,
   commitTicketedStepMove,
   createDraftHistory,
   createOfflineStudioClient,
+  createStepBaseline,
   createStudioChromeState,
   editOrchestrationDoc,
+  flowTreeStepKeys,
+  foldStepIdentity,
   isWorkbenchEditTicketCurrent,
   openWorkbenchDoc,
   parseOrchestrationMetadata,
@@ -19,7 +24,6 @@ import {
   redoDraft,
   redoWorkbenchDoc,
   reorderRecordedAction,
-  selectAdjacentStepId,
   serializeOrchestrationMetadata,
   simulateLogicExtension,
   startFormRecorderSession,
@@ -431,12 +435,19 @@ describe('Combined Orchestrator Studio — 30-Seed Deterministic Simulation Test
       }
     }
 
-    // Verify ArrowUp / ArrowDown step traversal order
-    const first = selectAdjacentStepId(baseDoc, undefined, 1)
-    expect(first).toBe(baseDoc.steps[0]?.id)
-    const second = selectAdjacentStepId(baseDoc, first, 1)
+    // Verify ArrowUp / ArrowDown step traversal order through the keyed flow tree
+    const flowSnapshot = serializeOrchestrationMetadata(baseDoc)
+    const flowIndex = foldStepIdentity(
+      createStepBaseline({ namespace: 'dst-flow', snapshot: flowSnapshot }),
+      [],
+    ).index
+    const flowTree = buildFlowTree(flowSnapshot, flowIndex)
+    const orderedKeys = flowTreeStepKeys(flowTree)
+    const first = adjacentFlowTreeKey(flowTree, undefined, 1)
+    expect(first).toBe(orderedKeys[0])
+    const second = adjacentFlowTreeKey(flowTree, first, 1)
     expect(second).toBeDefined()
     expect(second).not.toBe(first)
-    expect(selectAdjacentStepId(baseDoc, second, -1)).toBe(first)
+    expect(adjacentFlowTreeKey(flowTree, second, -1)).toBe(first)
   })
 })

@@ -193,6 +193,22 @@
       "guarantee": "truthful-outcomes"
     },
     {
+      "id": "rondo-orchestrator:flow-tree",
+      "file": "packages/rondo-orchestrator/src/flow-tree.ts",
+      "owner": "rondo-orchestrator",
+      "tests": ["packages/rondo-orchestrator/src/flow-tree.test.ts"],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    },
+    {
+      "id": "rondo-orchestrator:canvas-command",
+      "file": "packages/rondo-orchestrator/src/canvas-command.ts",
+      "owner": "rondo-orchestrator",
+      "tests": ["packages/rondo-orchestrator/src/canvas-command.test.ts"],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    },
+    {
       "id": "rondo-ui:drag-choice",
       "file": "packages/rondo-ui/src/drag-choice.ts",
       "owner": "rondo-ui",

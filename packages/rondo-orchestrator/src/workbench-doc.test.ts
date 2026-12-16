@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   activeWorkbenchPatches,
+  applyCanvasCommand,
   applyWorkbenchLifecycleUpdate,
   applyWorkbenchSaveReply,
   buildScopedDraftStorageKey,
@@ -18,10 +19,8 @@ import {
   deleteScopedDraft,
   diffWorkbenchDocEntries,
   editComponentDoc,
-  editOrchestrationDoc,
   hasBaselineConflict,
   hydrateScopedPatchDraft,
-  insertStepInDoc,
   loadScopedDraft,
   openWorkbenchDoc,
   outgoingWireDiffs,
@@ -34,15 +33,18 @@ import {
   saveScopedDraft,
   SCOPED_DRAFT_KEY_PREFIX,
   selectCanvasStep,
-  selectedStepIdOf,
+  selectedStepKeyOf,
   serializeWorkbenchDocToGitFiles,
-  setWorkbenchSelection,
   undoWorkbenchDoc,
   viewEditableComponentDraft,
   viewOrchestrationDraft,
   type DraftScope,
+  type CanvasSelection,
   type KeyValueStore,
+  type OrchestrationWorkbenchDoc,
   type StudioSingleUdoResponse,
+  type WorkbenchAsyncTicket,
+  type WorkbenchEditContext,
 } from './core.ts'
 
 function createSpyStore(): KeyValueStore & {
@@ -88,6 +90,31 @@ function makeComponentSingle(
     rawEnvelope: metaData,
     ...overrides,
   }
+}
+
+const CANVAS_CONTEXT: WorkbenchEditContext = { sessionId: 11, docLoadId: 5 }
+
+function canvasTicket(doc: OrchestrationWorkbenchDoc): WorkbenchAsyncTicket {
+  return {
+    sessionId: CANVAS_CONTEXT.sessionId,
+    docLoadId: CANVAS_CONTEXT.docLoadId,
+    family: doc.family,
+    omwObjectName: doc.server.omwObjectName,
+    revision: doc.revision,
+    baseFingerprint: doc.baseFingerprint,
+  }
+}
+
+function selectInWorkbench(
+  doc: OrchestrationWorkbenchDoc,
+  selection: CanvasSelection,
+): OrchestrationWorkbenchDoc {
+  const result = applyCanvasCommand(
+    doc,
+    { ticket: canvasTicket(doc), action: { kind: 'select', to: selection } },
+    CANVAS_CONTEXT,
+  )
+  return result.doc
 }
 
 describe('Wave A7-3: Family-discriminated WorkbenchDoc<F> & per-scope patch drafts', () => {
@@ -190,7 +217,7 @@ describe('Wave A7-3: Family-discriminated WorkbenchDoc<F> & per-scope patch draf
     expect(currentWireSnapshot(attempted)['cronString']).toBe('0 0 * * *')
   })
 
-  it('supports CanvasSelection union (none | start | end | step) and reconciles selection on undo', async () => {
+  it('opens on Start, supports CanvasSelection union (none | start | end | step key), and reconciles selection on undo', async () => {
     const client = createOfflineStudioClient()
     const items = await client.listComponentTree('orchestration')
     const first = items[0]!
@@ -199,45 +226,40 @@ describe('Wave A7-3: Family-discriminated WorkbenchDoc<F> & per-scope patch draf
     if (opened.family !== 'orchestration') {
       throw new Error('Expected orchestration workbench doc')
     }
-    expect(opened.selection.kind).toBe('step')
+    expect(opened.selection).toEqual(CANVAS_SELECTION_START)
 
-    const startSel = setWorkbenchSelection(opened, CANVAS_SELECTION_START)
-    expect(startSel.selection).toEqual({ kind: 'start' })
-    expect(selectedStepIdOf(startSel.selection)).toBeUndefined()
-
-    const endSel = setWorkbenchSelection(startSel, CANVAS_SELECTION_END)
+    const endSel = selectInWorkbench(opened, CANVAS_SELECTION_END)
     expect(endSel.selection).toEqual({ kind: 'end' })
 
-    const noneSel = setWorkbenchSelection(endSel, CANVAS_SELECTION_NONE)
+    const noneSel = selectInWorkbench(endSel, CANVAS_SELECTION_NONE)
     expect(noneSel.selection).toEqual({ kind: 'none' })
 
-    // Insert a step with synthetic draft ID -> wire strips synthetic ID and selection resolves to real wire-stable ID; undo resets to none
-    const withNewStep = editOrchestrationDoc(
-      opened,
-      (curr) =>
-        insertStepInDoc(curr, {
-          id: 'draft_step_sel_test',
-          name: 'Temp Rule',
-          type: 'Rule',
-          transformations: [],
-          trueActions: [],
-          falseActions: [],
-          extra: {},
-        }),
-      selectCanvasStep('draft_step_sel_test'),
+    const withNewStepResult = applyCanvasCommand(
+      noneSel,
+      {
+        ticket: canvasTicket(noneSel),
+        action: {
+          kind: 'insert',
+          at: { lane: { kind: 'root' }, before: null },
+          stepKind: 'Rule',
+        },
+      },
+      CANVAS_CONTEXT,
     )
+    expect(withNewStepResult.kind).toBe('applied')
+    const withNewStep = withNewStepResult.doc
     expect(withNewStep.selection.kind).toBe('step')
-    const newStepId = selectedStepIdOf(withNewStep.selection)
-    expect(newStepId).toBeDefined()
-    expect(newStepId).not.toBe('draft_step_sel_test')
+    const newStepKey = selectedStepKeyOf(withNewStep.selection)
+    expect(newStepKey).toBeDefined()
+    expect(newStepKey).not.toBe('draft_step_sel_test')
+    expect(withNewStep.stepIndex.byKey.has(newStepKey as never)).toBe(true)
     expect(
-      viewOrchestrationDraft(withNewStep).steps.some(
-        (s) => s.id === newStepId && s.name === 'Temp Rule',
-      ),
+      viewOrchestrationDraft(withNewStep).steps.some((s) => s.name.startsWith('New Rule Step')),
     ).toBe(true)
 
     const undone = undoWorkbenchDoc(withNewStep)
     expect(undone.selection).toEqual({ kind: 'none' })
+    expect(selectCanvasStep(newStepKey as never).kind).toBe('step')
   })
 
   it('persists one key per scope with strict boundary validation and surfaces baseline conflicts explicitly', () => {

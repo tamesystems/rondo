@@ -8,7 +8,6 @@ import {
   diffWireTrees,
   parseComponentDocument,
   parseOrchestrationMetadata,
-  walkOrchestrationSteps,
   type ComponentCodecDocument,
   type ConnectorDoc,
   type CustomRequestDoc,
@@ -47,6 +46,33 @@ import {
   type StepIdentityBaseline,
   type StepIndex,
 } from './step-index.ts'
+import {
+  CANVAS_SELECTION_NONE,
+  CANVAS_SELECTION_START,
+  isCanvasTicketCurrent,
+  planCanvasCommand,
+  selectCanvasStep,
+  type CanvasCommand,
+  type CanvasCommandDocument,
+  type CanvasCommandRejection,
+  type CanvasSelection,
+  type WorkbenchAsyncTicket,
+  type WorkbenchEditContext,
+} from './canvas-command.ts'
+export {
+  CANVAS_SELECTION_END,
+  CANVAS_SELECTION_NONE,
+  CANVAS_SELECTION_START,
+  selectCanvasStep,
+  selectedStepKeyOf,
+  type CanvasCommand,
+  type CanvasCommandAction,
+  type CanvasCommandPlan,
+  type CanvasCommandRejection,
+  type CanvasSelection,
+  type WorkbenchAsyncTicket,
+  type WorkbenchEditContext,
+} from './canvas-command.ts'
 import type { StudioSingleUdoResponse } from './studio-client.ts'
 import {
   findComponentDescriptor,
@@ -114,25 +140,6 @@ export function isEditableComponentCodecDocument(
   doc: ComponentCodecDocument | undefined,
 ): doc is EditableComponentCodecDocument {
   return doc !== undefined && isEditableComponentFamily(doc.kind)
-}
-
-/** First-class canvas node selection union (Start, Step, End, or none). */
-export type CanvasSelection =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'start' }
-  | { readonly kind: 'end' }
-  | { readonly kind: 'step'; readonly stepId: string }
-
-export const CANVAS_SELECTION_NONE: CanvasSelection = { kind: 'none' }
-export const CANVAS_SELECTION_START: CanvasSelection = { kind: 'start' }
-export const CANVAS_SELECTION_END: CanvasSelection = { kind: 'end' }
-
-export function selectCanvasStep(stepId: string): CanvasSelection {
-  return { kind: 'step', stepId }
-}
-
-export function selectedStepIdOf(selection: CanvasSelection): string | undefined {
-  return selection.kind === 'step' ? selection.stepId : undefined
 }
 
 /** Server identity & snapshot kept strictly outside undo/redo patch history. */
@@ -223,15 +230,6 @@ export type WorkbenchDoc<F extends StudioComponentId = StudioComponentId> =
         : never
 
 export type EditableWorkbenchDoc = OrchestrationWorkbenchDoc | ComponentWorkbenchDoc
-
-export interface WorkbenchAsyncTicket {
-  readonly sessionId: number
-  readonly docLoadId: number
-  readonly family: StudioComponentId | undefined
-  readonly omwObjectName: string | undefined
-  readonly revision: number
-  readonly baseFingerprint?: string | undefined
-}
 
 export interface WorkbenchDocumentIdentity {
   readonly family: StudioComponentId
@@ -459,11 +457,6 @@ function structureIssueDetail(issue: NonNullable<HydratedPatchDraft['structureIs
   }
 }
 
-function firstOrchestrationStepSelection(doc: OrchestrationDocument): CanvasSelection {
-  const firstId = doc.steps[0]?.id
-  return firstId !== undefined ? selectCanvasStep(firstId) : CANVAS_SELECTION_NONE
-}
-
 /**
  * Opens a Studio UDO directly into its family-discriminated `WorkbenchDoc<F>`.
  * Non-ORCH families NEVER pass through `parseOrchestrationMetadata`.
@@ -504,7 +497,7 @@ export function openWorkbenchDoc(options: {
       patches: initial.patches,
       cursor: initial.cursor,
       undoStops: initial.undoStops,
-      selection: CANVAS_SELECTION_NONE,
+      selection: CANVAS_SELECTION_START,
       conflict: initial.conflict,
       baseFingerprint: initial.baseFingerprint,
       revision: 0,
@@ -514,8 +507,7 @@ export function openWorkbenchDoc(options: {
       stepIndex,
       nativeStepIdHighWater,
     }
-    const parsed = viewOrchestrationDraft(provisional)
-    return { ...provisional, selection: firstOrchestrationStepSelection(parsed) }
+    return provisional
   }
 
   if (isEditableComponentFamily(family)) {
@@ -721,24 +713,13 @@ export function diffWorkbenchDocEntries(doc: WorkbenchDoc): readonly Orchestrati
   }))
 }
 
-function stepExistsInOrchestration(doc: OrchestrationWorkbenchDoc, stepId: string): boolean {
-  const parsed = viewOrchestrationDraft(doc)
-  let found = false
-  walkOrchestrationSteps(parsed.steps, (step) => {
-    if (step.id === stepId) {
-      found = true
-    }
-  })
-  return found
-}
-
 function reconcileOrchestrationSelection(
   doc: OrchestrationWorkbenchDoc,
 ): OrchestrationWorkbenchDoc {
   if (doc.selection.kind !== 'step') {
     return doc
   }
-  if (stepExistsInOrchestration(doc, doc.selection.stepId)) {
+  if (doc.stepIndex.byKey.has(doc.selection.key)) {
     return doc
   }
   return { ...doc, selection: CANVAS_SELECTION_NONE }
@@ -808,57 +789,6 @@ export function pushWorkbenchPatches<T extends WorkbenchDoc>(
   } as T
 }
 
-function collectOrchestrationStepIds(doc: OrchestrationDocument): Set<string> {
-  const ids = new Set<string>()
-  walkOrchestrationSteps(doc.steps, (step) => {
-    ids.add(step.id)
-  })
-  return ids
-}
-
-function findStepNameById(doc: OrchestrationDocument, stepId: string): string | undefined {
-  let name: string | undefined
-  walkOrchestrationSteps(doc.steps, (step) => {
-    if (step.id === stepId) {
-      name = step.name
-    }
-  })
-  return name
-}
-
-function resolveWireStableSelection(
-  before: OrchestrationDocument,
-  intendedNext: OrchestrationDocument,
-  updated: OrchestrationWorkbenchDoc,
-  requested: CanvasSelection | undefined,
-): OrchestrationWorkbenchDoc {
-  if (requested?.kind !== 'step') {
-    return updated
-  }
-  if (updated.selection.kind === 'step' && updated.selection.stepId === requested.stepId) {
-    return updated
-  }
-  const reparsed = viewOrchestrationDraft(updated)
-  const beforeIds = collectOrchestrationStepIds(before)
-  const targetName = findStepNameById(intendedNext, requested.stepId)
-  let matchedByName: string | undefined
-  let matchedNewId: string | undefined
-  walkOrchestrationSteps(reparsed.steps, (step) => {
-    if (!beforeIds.has(step.id)) {
-      if (matchedNewId === undefined) {
-        matchedNewId = step.id
-      }
-      if (targetName !== undefined && step.name === targetName && matchedByName === undefined) {
-        matchedByName = step.id
-      }
-    }
-  })
-  const resolvedId = matchedByName ?? matchedNewId
-  return resolvedId !== undefined
-    ? { ...updated, selection: selectCanvasStep(resolvedId) }
-    : updated
-}
-
 export function editOrchestrationDoc(
   doc: OrchestrationWorkbenchDoc,
   updater: (current: OrchestrationDocument) => OrchestrationDocument,
@@ -874,8 +804,7 @@ export function editOrchestrationDoc(
     },
     { stepIdHighWater: doc.nativeStepIdHighWater },
   )
-  const updated = pushWorkbenchPatches(doc, delta, nextSelection)
-  return resolveWireStableSelection(current, next, updated, nextSelection)
+  return pushWorkbenchPatches(doc, delta, nextSelection)
 }
 
 /**
@@ -899,13 +828,7 @@ export function transferOrchestrationStep(
   return pushWorkbenchPatches(doc, [patch])
 }
 
-/** Session/load identity of the open workbench document alongside its revision ticket. */
-export interface WorkbenchEditContext {
-  readonly sessionId: number
-  readonly docLoadId: number
-}
-
-export type WorkbenchEditRejection = 'stale' | 'missing' | 'illegal'
+export type WorkbenchEditRejection = CanvasCommandRejection
 
 export type WorkbenchEditResult<T extends WorkbenchDoc> =
   | { readonly kind: 'applied'; readonly doc: T }
@@ -921,19 +844,73 @@ export function isWorkbenchEditTicketCurrent(
   if (doc === undefined) {
     return false
   }
-  if (context.sessionId !== ticket.sessionId || context.docLoadId !== ticket.docLoadId) {
-    return false
+  return isCanvasTicketCurrent(
+    {
+      family: doc.family,
+      omwObjectName: doc.server.omwObjectName,
+      revision: doc.revision,
+      baseFingerprint: doc.baseFingerprint,
+    },
+    ticket,
+    context,
+    true,
+  )
+}
+
+export type CanvasCommandResult =
+  | { readonly kind: 'applied'; readonly doc: OrchestrationWorkbenchDoc }
+  | { readonly kind: 'unchanged'; readonly doc: OrchestrationWorkbenchDoc }
+  | {
+      readonly kind: 'rejected'
+      readonly reason: CanvasCommandRejection
+      readonly doc: OrchestrationWorkbenchDoc
+    }
+
+export type CommandResult = CanvasCommandResult
+
+/**
+ * The single dispatch path for canvas commands: checks the revision ticket, validates legality
+ * against the current document and applies the resulting patch batch once through WorkbenchDoc.
+ */
+export function applyCanvasCommand(
+  doc: OrchestrationWorkbenchDoc,
+  command: CanvasCommand,
+  context: WorkbenchEditContext,
+): CanvasCommandResult {
+  const documentState: CanvasCommandDocument = {
+    family: doc.family,
+    omwObjectName: doc.server.omwObjectName,
+    revision: doc.revision,
+    baseFingerprint: doc.baseFingerprint,
+    selection: doc.selection,
+    conflicted: doc.conflict !== undefined,
+    stepIndex: doc.stepIndex,
+    snapshot: currentWireSnapshot(doc),
+    nativeStepIdHighWater: doc.nativeStepIdHighWater,
   }
-  if (doc.family !== ticket.family || doc.server.omwObjectName !== ticket.omwObjectName) {
-    return false
+  const plan = planCanvasCommand(documentState, command, context)
+  if (plan.kind === 'rejected') {
+    return { kind: 'rejected', reason: plan.reason, doc }
   }
-  if (doc.revision !== ticket.revision) {
-    return false
+  if (plan.kind === 'unchanged') {
+    return { kind: 'unchanged', doc }
   }
-  if (ticket.baseFingerprint !== undefined && doc.baseFingerprint !== ticket.baseFingerprint) {
-    return false
+  if (plan.kind === 'selection') {
+    return { kind: 'applied', doc: { ...doc, selection: plan.selection } }
   }
-  return true
+  const next = pushWorkbenchPatches(doc, plan.patches)
+  if (next === doc || next.revision === doc.revision) {
+    return { kind: 'unchanged', doc: next }
+  }
+  let finalDoc = next
+  if (plan.selectNewStep === true) {
+    const oldKeys = doc.stepIndex.byKey
+    const newKey = next.stepIndex.keys.find((key) => !oldKeys.has(key))
+    if (newKey !== undefined) {
+      finalDoc = { ...next, selection: selectCanvasStep(newKey) }
+    }
+  }
+  return { kind: 'applied', doc: finalDoc }
 }
 
 export function commitTicketedOrchestrationEdit(
@@ -1133,16 +1110,6 @@ export function redoWorkbenchDoc<T extends WorkbenchDoc>(doc: T): T {
     }) as T
   }
   return { ...doc, cursor: nextStop, revision: doc.revision + 1 } as T
-}
-
-export function setWorkbenchSelection<T extends WorkbenchDoc>(
-  doc: T,
-  selection: CanvasSelection,
-): T {
-  if (doc.family !== 'orchestration') {
-    return doc
-  }
-  return { ...doc, selection } as T
 }
 
 function serverStateAfterConflictReset(doc: WorkbenchDoc): WorkbenchServerState {
