@@ -814,6 +814,14 @@
           {
             "file": "packages/rondo-orchestrator/src/workbench-step-index.test.ts",
             "name": "keeps selection on its key through reorder and never repairs it by step name"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "keeps every stored field through a cross-branch drag of each valid type and refuses an unknown type on Save"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "name": "dispatches exactly one move command for a changed drag"
           }
         ],
         "steps": [
@@ -988,6 +996,14 @@
           {
             "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
             "name": "property: every declared candidate commits to state() as one verbatim command and one undo stop"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "keeps every stored field through a cross-branch drag of each valid type and refuses an unknown type on Save"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "name": "keeps the shown candidate when the release is nearer another candidate within stickiness"
           }
         ]
       },
@@ -1238,6 +1254,10 @@
           {
             "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
             "name": "encodes every insertable step kind and counts nested rows for the default name"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "keeps every stored field through a cross-branch drag of each valid type and refuses an unknown type on Save"
           }
         ],
         "steps": [
@@ -1495,6 +1515,18 @@
           {
             "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
             "name": "inserts one encoded row at a slot, allocates numeric stepIds, selects it, and refuses overflow"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "name": "dispatches exactly one move command for a changed drag"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "name": "dispatches no command when the shown candidate is the origin"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "name": "dispatches no command on Escape or pointer cancel"
           }
         ],
         "steps": [
@@ -1629,6 +1661,10 @@
           {
             "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
             "name": "computes stacked tree landings without DOM probes and enters empty and nested lanes"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "name": "keeps the shown candidate when the release is nearer another candidate within stickiness"
           }
         ],
         "steps": [

@@ -20,11 +20,7 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import type { CanvasWorkObserver } from './canvas-work.ts'
-import {
-  buildStepDragCandidates,
-  type StepBranchTarget,
-  type StepDragMove,
-} from './draft-workspace.ts'
+import type { StepBranchTarget } from './draft-workspace.ts'
 import { traceVariableLineage, type VariableConsumerRef } from './explorer.ts'
 import type { FlowStepTiming } from './golden-trace.ts'
 import {
@@ -46,7 +42,14 @@ import {
   type CanvasSelection,
   type WorkbenchAsyncTicket,
 } from './canvas-command.ts'
-import type { Lane } from './flow-tree.ts'
+import {
+  buildFlowTree,
+  declareMoves,
+  type FlowTreeBranch,
+  type FlowTreeRow,
+  type Lane,
+  type Slot,
+} from './flow-tree.ts'
 import type { StepIndex, StepKey } from './step-index.ts'
 
 export type { FlowStepTiming }
@@ -69,9 +72,6 @@ export interface FlowCanvasProps {
   readonly onClearDryRunTrace?: (() => void) | undefined
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
   readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
-  readonly onCommitReorderedDoc?:
-    | ((nextDoc: OrchestrationDocument, move?: StepDragMove, ticket?: WorkbenchAsyncTicket) => void)
-    | undefined
   readonly workObserver?: CanvasWorkObserver | undefined
 }
 
@@ -150,7 +150,7 @@ interface StepRenderContext {
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
   readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
   readonly onBeginStepDrag?:
-    | ((stepId: string, event: PointerEvent, sourceEl: HTMLElement) => void)
+    | ((stepId: string, stepKey: StepKey, event: PointerEvent, sourceEl: HTMLElement) => void)
     | undefined
 }
 
@@ -690,10 +690,10 @@ function renderStepCard(
           }),
           ...(ctx.onBeginStepDrag ? [stepCardDraggable] : []),
           on('pointerdown', (ev) => {
-            if (!ctx.onBeginStepDrag || isDragBlockingChild(ev.target)) {
+            if (!ctx.onBeginStepDrag || key === undefined || isDragBlockingChild(ev.target)) {
               return
             }
-            ctx.onBeginStepDrag(step.id, ev, ev.currentTarget)
+            ctx.onBeginStepDrag(step.id, key, ev, ev.currentTarget)
           }),
           on('click', (ev) => {
             if (!isInteractiveChild(ev.target)) {
@@ -1062,6 +1062,71 @@ function buildStepKeyMap(
   return out
 }
 
+function buildKeyedStepNodes(
+  doc: OrchestrationDocument,
+  keyOf: (step: OrchestrationStepNode) => StepKey | undefined,
+): ReadonlyMap<StepKey, OrchestrationStepNode> {
+  const byKey = new Map<StepKey, OrchestrationStepNode>()
+  const visit = (steps: readonly OrchestrationStepNode[]): void => {
+    for (const step of steps) {
+      const key = keyOf(step)
+      if (key !== undefined) {
+        byKey.set(key, step)
+      }
+      visit(step.trueActions)
+      visit(step.falseActions)
+    }
+  }
+  visit(doc.steps)
+  return byKey
+}
+
+function previewFromFlowTree(
+  doc: OrchestrationDocument,
+  rows: readonly FlowTreeRow[],
+  nodesByKey: ReadonlyMap<StepKey, OrchestrationStepNode>,
+): OrchestrationDocument {
+  const rebuildBranch = (
+    branch: FlowTreeBranch,
+    existing: readonly OrchestrationStepNode[],
+  ): readonly OrchestrationStepNode[] => {
+    if (branch.state === 'malformed') {
+      return existing
+    }
+    const next = branch.rows.flatMap((row) => rebuildRow(row) ?? [])
+    return next.length === existing.length && next.every((node, index) => node === existing[index])
+      ? existing
+      : next
+  }
+  const rebuildRow = (row: FlowTreeRow): OrchestrationStepNode | undefined => {
+    const node = nodesByKey.get(row.key)
+    if (node === undefined) {
+      return undefined
+    }
+    const trueActions = rebuildBranch(row.trueBranch, node.trueActions)
+    const falseActions = rebuildBranch(row.falseBranch, node.falseActions)
+    return trueActions === node.trueActions && falseActions === node.falseActions
+      ? node
+      : { ...node, trueActions, falseActions }
+  }
+  return { ...doc, steps: rows.flatMap((row) => rebuildRow(row) ?? []) }
+}
+
+function buildDragCandidates(
+  doc: OrchestrationDocument,
+  declared: ReturnType<typeof declareMoves>,
+  keyOf: (step: OrchestrationStepNode) => StepKey | undefined,
+): readonly Candidate<Slot, OrchestrationDocument>[] {
+  const nodesByKey = buildKeyedStepNodes(doc, keyOf)
+  return declared.map((candidate) => ({
+    id: candidate.id,
+    label: candidate.label,
+    move: candidate.move,
+    state: () =>
+      candidate.move === null ? doc : previewFromFlowTree(doc, candidate.state().rows, nodesByKey),
+  }))
+}
+
 function createDispatchAction(
   props: FlowCanvasProps,
   interactive: boolean,
@@ -1102,24 +1167,30 @@ function createCanvasStepContext(options: {
   } = options
   const dispatchAction = createDispatchAction(props, interactive)
   const onBeginStepDrag: StepRenderContext['onBeginStepDrag'] =
-    interactive && props.onCommitReorderedDoc
-      ? (stepId, event, sourceEl) => {
+    interactive &&
+    props.dispatch !== undefined &&
+    props.captureDocumentTicket !== undefined &&
+    props.stepIndex !== undefined
+      ? (stepId, stepKey, event, sourceEl) => {
           const hostEl = ui.stageHostEl
-          if (!hostEl) {
+          const dispatch = props.dispatch
+          const captureTicket = props.captureDocumentTicket
+          const stepIndex = props.stepIndex
+          const docAtGrab = props.doc
+          if (
+            !hostEl ||
+            dispatch === undefined ||
+            captureTicket === undefined ||
+            stepIndex === undefined
+          ) {
             return
           }
-          const builtCandidates = buildStepDragCandidates(props.doc, stepId)
-          if (builtCandidates.length <= 1) {
+          const declared = declareMoves(buildFlowTree(docAtGrab.rawSnapshot, stepIndex), stepKey)
+          if (declared.length <= 1) {
             return
           }
-          const dragTicket = props.captureDocumentTicket?.()
-          const candidates: readonly Candidate<StepDragMove, OrchestrationDocument>[] =
-            builtCandidates.map((candidate) => ({
-              id: candidate.id,
-              label: candidate.id,
-              move: candidate.state === props.doc ? null : candidate.move,
-              state: () => candidate.state,
-            }))
+          const dragTicket = captureTicket()
+          const candidates = buildDragCandidates(docAtGrab, declared, keyOf)
           const scrollEl = ui.stageScrollEl
           startDeclarativeDrag({
             event,
@@ -1127,7 +1198,7 @@ function createCanvasStepContext(options: {
             hostEl,
             dragKey: stepId,
             signal: ui.ownerSignal,
-            sampler: createDomSampler<StepDragMove, OrchestrationDocument>({
+            sampler: createDomSampler<Slot, OrchestrationDocument>({
               hostEl,
               dragKey: stepId,
               zoom: () => ui.zoom / 100,
@@ -1173,12 +1244,10 @@ function createCanvasStepContext(options: {
               ui.activeDragKey = activeKey
               onRender()
             },
-            onCommit: (finalDoc, move) => {
+            onCommit: (_finalDoc, move) => {
               ui.previewDoc = undefined
               ui.activeDragKey = undefined
-              if (finalDoc !== props.doc) {
-                props.onCommitReorderedDoc?.(finalDoc, move, dragTicket)
-              }
+              dispatch({ ticket: dragTicket, action: { kind: 'move', key: stepKey, to: move } })
               onRender()
             },
             onCancel: () => {

@@ -4,11 +4,11 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   adjacentFlowTreeKey,
   analyzeOrchestrationGraph,
+  applyCanvasCommand,
   buildRecorderActionDragCandidates,
-  buildStepDragCandidates,
   buildFlowTree,
   computeAutoWireMatches,
-  commitTicketedStepMove,
+  currentWireSnapshot,
   createDraftHistory,
   createOfflineStudioClient,
   createStepBaseline,
@@ -42,6 +42,12 @@ import {
   type StudioSingleUdoResponse,
   type WorkbenchAsyncTicket,
 } from './core.ts'
+import {
+  declaredDocumentCandidates,
+  declaredMovesForId,
+  snapshotOfDocument,
+  stepKeyForStepId,
+} from './flow-drag.test-support.ts'
 
 // Deterministic Simulation Testing (DST) + Property-Based Testing (fast-check PBT)
 // for JDE Orchestrator Studio's combined runtime invariants:
@@ -208,6 +214,35 @@ function openTicketedOrchestration(
 
 type DragDropOp = 'edit' | 'undo' | 'redo' | 'switch-same' | 'switch-other'
 
+function assertTicketedMoveResult(options: {
+  readonly result: ReturnType<typeof applyCanvasCommand>
+  readonly stale: boolean
+  readonly beforeDoc: OrchestrationWorkbenchDoc
+  readonly beforeDraft: OrchestrationDocument
+  readonly candidate: { readonly state: () => ReturnType<typeof buildFlowTree> }
+}): void {
+  const { result, stale, beforeDoc, beforeDraft, candidate } = options
+  if (stale) {
+    expect(result.kind).toBe('rejected')
+    if (result.kind === 'rejected') {
+      expect(result.reason).toBe('stale')
+    }
+    expect(result.doc).toBe(beforeDoc)
+    expect(result.doc.revision).toBe(beforeDoc.revision)
+    expect(viewOrchestrationDraft(result.doc)).toEqual(beforeDraft)
+    return
+  }
+  expect(result.kind).toBe('applied')
+  const committed = viewOrchestrationDraft(result.doc)
+  expect(buildFlowTree(currentWireSnapshot(result.doc), result.doc.stepIndex)).toEqual(
+    candidate.state(),
+  )
+  expect(committed.inputs).toEqual(beforeDraft.inputs)
+  expect(committed.outputs).toEqual(beforeDraft.outputs)
+  expect(result.doc.revision).toBe(beforeDoc.revision + 1)
+  expect(result.doc.undoStops.length).toBeGreaterThan(1)
+}
+
 describe('M10 E4 ticketed drag drop — fast-check PBT', () => {
   it('refuses stale drops and commits current-ticket moves across edits, undo/redo and document switches', () => {
     const fixtureSteps = [
@@ -225,10 +260,15 @@ describe('M10 E4 ticketed drag drop — fast-check PBT', () => {
         let context = { sessionId: 1, docLoadId: 1 }
         const draft = viewOrchestrationDraft(doc)
         const draggedId = draft.steps[0]?.id ?? ''
-        const candidates = buildStepDragCandidates(draft, draggedId)
+        const draggedKey = stepKeyForStepId(doc, draggedId)
+        expect(draggedKey).toBeDefined()
+        if (draggedKey === undefined) {
+          throw new Error('Expected dragged step key')
+        }
+        const candidates = declaredMovesForId(doc, draggedId)
         expect(candidates.length).toBeGreaterThan(1)
         const candidate = candidates[1]
-        if (candidate === undefined) {
+        if (candidate === undefined || candidate.move === null) {
           throw new Error('Expected non-origin candidate')
         }
         const ticket: WorkbenchAsyncTicket = {
@@ -272,24 +312,15 @@ describe('M10 E4 ticketed drag drop — fast-check PBT', () => {
         expect(stale).toBe(expectedStale)
         const beforeDoc = doc
         const beforeDraft = viewOrchestrationDraft(doc)
-        const result = commitTicketedStepMove(doc, ticket, context, candidate.move)
-        if (stale) {
-          expect(result.kind).toBe('rejected')
-          if (result.kind === 'rejected') {
-            expect(result.reason).toBe('stale')
-          }
-          expect(result.doc).toBe(beforeDoc)
-          expect(result.doc.revision).toBe(beforeDoc.revision)
-          expect(viewOrchestrationDraft(result.doc)).toEqual(beforeDraft)
-        } else {
-          expect(result.kind).toBe('applied')
-          const committed = viewOrchestrationDraft(result.doc)
-          expect(committed.steps).toEqual(candidate.state.steps)
-          expect(committed.inputs).toEqual(candidate.state.inputs)
-          expect(committed.outputs).toEqual(candidate.state.outputs)
-          expect(result.doc.revision).toBe(beforeDoc.revision + 1)
-          expect(result.doc.undoStops.length).toBeGreaterThan(1)
-        }
+        const result = applyCanvasCommand(
+          doc,
+          {
+            ticket,
+            action: { kind: 'move', key: draggedKey, to: candidate.move },
+          },
+          context,
+        )
+        assertTicketedMoveResult({ result, stale, beforeDoc, beforeDraft, candidate })
       }),
       { numRuns: 120, seed: 20261215 },
     )
@@ -323,10 +354,12 @@ function applyFlowOrWireOp(state: StudioDstState, rng: () => number, roll: numbe
   if (roll < 0.5) {
     const stepIds = collectStepIds(state.history.present)
     const pickId = stepIds[Math.floor(rng() * stepIds.length)]
-    const cands = pickId ? buildStepDragCandidates(state.history.present, pickId) : []
+    const cands = pickId
+      ? declaredDocumentCandidates(snapshotOfDocument(state.history.present), pickId)
+      : []
     const chosen = cands[Math.floor(rng() * cands.length)]
-    if (chosen) {
-      state.history = pushDraftRevision(state.history, chosen.state)
+    if (chosen && chosen.move !== null) {
+      state.history = pushDraftRevision(state.history, chosen.state())
     }
     return
   }

@@ -17,7 +17,7 @@ import {
   type CanvasFixtureName,
   type CanvasWorkCounts,
 } from './canvas-work.test-support.ts'
-import { buildStepDragCandidates } from './core.ts'
+import { declaredMoveCount } from './flow-drag.test-support.ts'
 import { OrchestratorStudio } from './OrchestratorStudio.tsx'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
@@ -158,7 +158,7 @@ describe('R12 canvas work counters baseline', () => {
     name: CanvasFixtureName,
   ): Promise<FixtureCounters> {
     const doc = canvasFixtureDocument(fixture)
-    const dragCandidates = buildStepDragCandidates(doc, fixture.dragStepId)
+    const dragCandidateCount = declaredMoveCount(doc.rawSnapshot, fixture.dragStepId)
     const counters = createCanvasWorkCounters()
     const container = document.createElement('div')
     document.body.append(container)
@@ -213,8 +213,8 @@ describe('R12 canvas work counters baseline', () => {
       'cancel',
     )
     const dragCounts = counters.snapshot()
-    expect(dragCounts.speculativeCandidateRenders).toBe(dragCandidates.length)
-    expect(dragCounts.measurementRenders).toBe(dragCandidates.length)
+    expect(dragCounts.speculativeCandidateRenders).toBe(dragCandidateCount)
+    expect(dragCounts.measurementRenders).toBe(dragCandidateCount)
 
     const ledger = installDragResourceLedger()
     let survivingWindowListenersAfterCancelledDrags = 0
@@ -246,7 +246,7 @@ describe('R12 canvas work counters baseline', () => {
 
     return {
       steps: fixture.counts.steps,
-      dragCandidates: dragCandidates.length,
+      dragCandidates: dragCandidateCount,
       speculativeCandidateRenders: dragCounts.speculativeCandidateRenders,
       speculativeCandidateCardRenders: dragCounts.speculativeCandidateCardRenders,
       measurementRenders: dragCounts.measurementRenders,

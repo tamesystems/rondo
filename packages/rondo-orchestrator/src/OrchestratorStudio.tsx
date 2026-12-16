@@ -46,7 +46,6 @@ import {
   type DraftScope,
   type OrchestratorGitBundle,
   type StoredPatchDraft,
-  type StepDragMove,
 } from './draft-workspace.ts'
 import type { StepKey } from './step-index.ts'
 import type { WirePatch } from './graph-ir.ts'
@@ -178,7 +177,6 @@ import {
   commitTicketedComponentEdit,
   commitTicketedOrchestrationEdit,
   isWorkbenchEditTicketCurrent,
-  commitTicketedStepMove,
   currentWireSnapshot,
   diffWorkbenchDocEntries,
   openWorkbenchDoc,
@@ -495,23 +493,6 @@ function commitOrchestrationEdit(
     updater,
     nextSelection,
   )
-  st.doc = result.doc
-  if (result.kind === 'rejected') {
-    return { status: 'rejected', reason: result.reason }
-  }
-  return { status: result.kind }
-}
-
-function commitStepMove(
-  st: StudioWorkbenchState,
-  ticket: WorkbenchAsyncTicket,
-  move: StepDragMove,
-): StudioEditOutcome {
-  const doc = st.doc
-  if (doc?.family !== 'orchestration') {
-    return { status: 'rejected', reason: 'missing' }
-  }
-  const result = commitTicketedStepMove(doc, ticket, editContextOf(st), move)
   st.doc = result.doc
   if (result.kind === 'rejected') {
     return { status: 'rejected', reason: result.reason }
@@ -2153,18 +2134,6 @@ function renderFlowOrComponentTab(options: {
         }}
         onToggleBreakpoint={(stepId) => {
           st.debugSnapshot = dbg.toggleBreakpoint(stepId)
-          onRender()
-        }}
-        onCommitReorderedDoc={(_nextDoc, move, ticket) => {
-          if (move === undefined || ticket === undefined) {
-            st.notice = rejectedDropNotice('illegal')
-            onRender()
-            return
-          }
-          const outcome = commitStepMove(st, ticket, move)
-          if (outcome.status === 'rejected') {
-            st.notice = rejectedDropNotice(outcome.reason)
-          }
           onRender()
         }}
       />

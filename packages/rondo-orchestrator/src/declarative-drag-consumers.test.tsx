@@ -8,7 +8,12 @@ import { FormRecorderPanel } from './FormRecorderPanel.tsx'
 import { FlowCanvas } from './FlowCanvas.tsx'
 import { LogicExtensionEditor } from './LogicExtensionEditor.tsx'
 import type { FormRequestDoc, LogicExtensionDoc } from './component-codecs.ts'
-import { analyzeOrchestrationGraph } from './core.ts'
+import {
+  analyzeOrchestrationGraph,
+  createStepBaseline,
+  foldStepIdentity,
+  type StepIndex,
+} from './core.ts'
 import type { OrchestrationDocument } from './graph-ir.ts'
 import { createOfflineStudioClient } from './sample-studio.ts'
 
@@ -43,6 +48,15 @@ function expectClean(ledger: DragResourceLedger): void {
 }
 
 function orchestrationDoc(): OrchestrationDocument {
+  const rawSnapshot = {
+    name: 'Drag Test',
+    description: 'Drag test orchestration',
+    productCode: '41',
+    orchestrationSteps: [
+      { id: 'step-a', name: 'Step A', type: 'Notification' },
+      { id: 'step-b', name: 'Step B', type: 'Notification' },
+    ],
+  }
   return {
     omwObjectName: 'ORCH_Drag',
     name: 'Drag Test',
@@ -52,7 +66,7 @@ function orchestrationDoc(): OrchestrationDocument {
     inputs: [],
     outputs: [],
     sourceFingerprint: 'fp',
-    rawSnapshot: {},
+    rawSnapshot,
     steps: [
       {
         id: 'step-a',
@@ -73,6 +87,24 @@ function orchestrationDoc(): OrchestrationDocument {
         extra: {},
       },
     ],
+  }
+}
+
+function stepIndexFor(doc: OrchestrationDocument): StepIndex {
+  return foldStepIdentity(
+    createStepBaseline({ namespace: 'consumer-drag', snapshot: doc.rawSnapshot }),
+    [],
+  ).index
+}
+
+function ticketFor(doc: OrchestrationDocument) {
+  return {
+    sessionId: 1,
+    docLoadId: 1,
+    family: 'orchestration' as const,
+    omwObjectName: doc.omwObjectName,
+    revision: 0,
+    baseFingerprint: doc.sourceFingerprint,
   }
 }
 
@@ -151,7 +183,9 @@ describe('M10 E5 drag consumers clean up their listeners', () => {
         doc={doc}
         analysis={analysis}
         selection={{ kind: 'none' }}
-        onCommitReorderedDoc={vi.fn()}
+        stepIndex={stepIndexFor(doc)}
+        captureDocumentTicket={() => ticketFor(doc)}
+        dispatch={vi.fn()}
       />,
     )
     const card = container.querySelector<HTMLElement>('[data-step-id="step-a"]')
@@ -175,7 +209,9 @@ describe('M10 E5 drag consumers clean up their listeners', () => {
         doc={doc}
         analysis={analysis}
         selection={{ kind: 'none' }}
-        onCommitReorderedDoc={onCommit}
+        stepIndex={stepIndexFor(doc)}
+        captureDocumentTicket={() => ticketFor(doc)}
+        dispatch={onCommit}
       />,
     )
     const card = container.querySelector<HTMLElement>('[data-step-id="step-a"]')

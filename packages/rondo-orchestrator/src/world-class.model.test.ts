@@ -6,7 +6,6 @@ import { createMachine, types } from 'xstate'
 import {
   analyzeOrchestrationGraph,
   buildFlowStepTimingsMap,
-  buildStepDragCandidates,
   captureGoldenTrace,
   compileRecordedSessionToFormRequest,
   computeSourceFingerprint,
@@ -43,6 +42,7 @@ import {
   type OrchestrationStepType,
   type WireTransformKind,
 } from './core.ts'
+import { declaredDocumentCandidates, snapshotOfDocument } from './flow-drag.test-support.ts'
 
 // Comprehensive MBT (@xstate/test) + PBT (fast-check) + DST (seeded deterministic simulation)
 // verification suite for World-Class Orchestrator Studio Phases W1–W8.
@@ -451,15 +451,17 @@ describe('PBT (fast-check): World-Class Orchestrator Core Invariants', () => {
           }
         })
         const doc = makeDocFromSteps(rootSteps)
+        const snapshot = snapshotOfDocument(doc)
         const originalIds = collectAllStepIds(doc.steps).sort()
 
         for (const draggedId of originalIds) {
-          const candidates = buildStepDragCandidates(doc, draggedId)
+          const candidates = declaredDocumentCandidates(snapshot, draggedId)
           expect(candidates.length).toBeGreaterThanOrEqual(1)
           for (const cand of candidates) {
-            const candIds = collectAllStepIds(cand.state.steps).sort()
+            const candDoc = cand.state()
+            const candIds = collectAllStepIds(candDoc.steps).sort()
             expect(candIds).toEqual(originalIds)
-            const analysis = analyzeOrchestrationGraph(cand.state)
+            const analysis = analyzeOrchestrationGraph(candDoc)
             expect(analysis.isAcyclic).toBe(true)
           }
         }
@@ -629,10 +631,10 @@ function dstDragStep(state: DstSimState, allIds: readonly string[], rand: () => 
   if (!draggedId) {
     return
   }
-  const candidates = buildStepDragCandidates(doc, draggedId)
+  const candidates = declaredDocumentCandidates(snapshotOfDocument(doc), draggedId)
   const picked = candidates[Math.floor(rand() * candidates.length)]
-  if (picked && picked.state !== doc) {
-    state.history = pushDraftRevision(state.history, picked.state)
+  if (picked && picked.move !== null) {
+    state.history = pushDraftRevision(state.history, picked.state())
   }
 }
 

@@ -2,13 +2,14 @@ import { createRoot, type Handle } from 'remix/component'
 
 import {
   analyzeOrchestrationGraph,
-  createStepBaseline,
-  foldStepIdentity,
+  applyCanvasCommand,
+  openWorkbenchDoc,
   parseOrchestrationMetadata,
+  viewOrchestrationDraft,
   type CanvasSelection,
   type OrchestrationDocument,
   type OrchestrationGraphAnalysis,
-  type StepIndex,
+  type OrchestrationWorkbenchDoc,
 } from '../../packages/rondo-orchestrator/src/core.ts'
 import { FlowCanvas } from '../../packages/rondo-orchestrator/src/FlowCanvas.tsx'
 import { DIAGRAM_ONLY_ANALYSIS_OPTIONS } from '../../packages/rondo-orchestrator/src/orchestration-analysis.ts'
@@ -40,21 +41,34 @@ declare global {
   }
 }
 
-function stepIndexFor(doc: OrchestrationDocument): StepIndex {
-  return foldStepIdentity(
-    createStepBaseline({ namespace: 'canvas-bench', snapshot: doc.rawSnapshot }),
-    [],
-  ).index
+function openBenchDoc(doc: OrchestrationDocument): OrchestrationWorkbenchDoc {
+  const opened = openWorkbenchDoc({
+    family: 'orchestration',
+    single: {
+      omwObjectName: doc.omwObjectName,
+      name: doc.name,
+      description: doc.description,
+      udoType: 'ORCH',
+      productCode: doc.productCode,
+      lifecycle: doc.lifecycle,
+      metaData: doc.rawSnapshot,
+      rawEnvelope: {},
+    },
+  })
+  if (opened.family !== 'orchestration') {
+    throw new Error('Expected orchestration workbench doc')
+  }
+  return opened
 }
 
 function BenchApp(handle: Handle<BenchAppProps>) {
-  let doc = handle.props.initialDoc
-  let stepIndex = stepIndexFor(doc)
+  let workbench = openBenchDoc(handle.props.initialDoc)
+  let doc = viewOrchestrationDraft(workbench)
   let selection: CanvasSelection = { kind: 'none' }
   const onRender = () => requestRender(handle)
   const reset = (): Promise<void> => {
-    doc = handle.props.initialDoc
-    stepIndex = stepIndexFor(doc)
+    workbench = openBenchDoc(handle.props.initialDoc)
+    doc = viewOrchestrationDraft(workbench)
     selection = { kind: 'none' }
     onRender()
     return new Promise((resolve) => {
@@ -75,24 +89,28 @@ function BenchApp(handle: Handle<BenchAppProps>) {
         doc={doc}
         analysis={handle.props.analysis}
         selection={selection}
-        stepIndex={stepIndex}
+        stepIndex={workbench.stepIndex}
         showEditControls={false}
         captureDocumentTicket={() => ({
           sessionId: 1,
           docLoadId: 1,
           family: 'orchestration',
-          omwObjectName: doc.omwObjectName,
-          revision: 0,
+          omwObjectName: workbench.server.omwObjectName,
+          revision: workbench.revision,
+          baseFingerprint: workbench.baseFingerprint,
         })}
         dispatch={(command) => {
           if (command.action.kind === 'select') {
             selection = command.action.to
             onRender()
+            return
           }
-        }}
-        onCommitReorderedDoc={(nextDoc) => {
-          doc = nextDoc
-          stepIndex = stepIndexFor(doc)
+          const result = applyCanvasCommand(workbench, command, { sessionId: 1, docLoadId: 1 })
+          if (result.kind !== 'applied') {
+            return
+          }
+          workbench = result.doc
+          doc = viewOrchestrationDraft(workbench)
           window.__canvasBenchLastCommitAt = performance.now()
           window.__canvasBenchCommitCount = (window.__canvasBenchCommitCount ?? 0) + 1
           onRender()

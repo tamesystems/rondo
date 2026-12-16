@@ -1,27 +1,31 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
+  applyCanvasCommand,
   applyWirePatches,
-  buildStepDragCandidates,
-  buildStepTransferPatch,
   createStudioWriteClient,
   currentWireSnapshot,
-  editOrchestrationDoc,
-  isSameStepLane,
   openWorkbenchDoc,
   parseStoredPatchDraft,
   redoWorkbenchDoc,
   saveScopedDraft,
-  transferOrchestrationStep,
   undoWorkbenchDoc,
   viewOrchestrationDraft,
   type DraftScope,
-  type OrchestrationDocument,
-  type StepDragCandidate,
+  type FlowTreeMoveCandidate,
+  type OrchestrationWorkbenchDoc,
+  type Slot,
+  type StepKey,
   type StudioReadClient,
   type StudioSingleUdoResponse,
   type WirePatch,
 } from './core.ts'
+import {
+  declaredMovesForId,
+  stepKeyForStepId,
+  testTicket,
+  TEST_EDIT_CONTEXT,
+} from './flow-drag.test-support.ts'
 
 const movedRow = {
   name: 'Moved Step',
@@ -59,16 +63,38 @@ function makeSingle(metaData: Record<string, unknown>): StudioSingleUdoResponse 
   }
 }
 
-function findCrossLaneCandidate(
-  doc: OrchestrationDocument,
+function applyDeclaredMove(
+  opened: OrchestrationWorkbenchDoc,
   stepId: string,
-  predicate: (candidate: StepDragCandidate) => boolean,
-): StepDragCandidate {
-  const found = buildStepDragCandidates(doc, stepId).find(predicate)
-  if (!found) {
+  predicate: (candidate: FlowTreeMoveCandidate, move: Slot) => boolean,
+): {
+  readonly key: StepKey
+  readonly move: Slot
+  readonly moved: OrchestrationWorkbenchDoc
+} {
+  const key = stepKeyForStepId(opened, stepId)
+  if (key === undefined) {
+    throw new Error(`Expected a key for step "${stepId}"`)
+  }
+  const candidate = declaredMovesForId(opened, stepId).find(
+    (item): item is FlowTreeMoveCandidate & { readonly move: Slot } =>
+      item.move !== null && predicate(item, item.move),
+  )
+  if (candidate === undefined) {
     throw new Error('Expected matching drag candidate')
   }
-  return found
+  const result = applyCanvasCommand(
+    opened,
+    {
+      ticket: testTicket(opened),
+      action: { kind: 'move', key, to: candidate.move },
+    },
+    TEST_EDIT_CONTEXT,
+  )
+  if (result.kind !== 'applied') {
+    throw new Error(`Expected applied move, got ${result.kind}`)
+  }
+  return { key, move: candidate.move, moved: result.doc }
 }
 
 function makeTransfer(
@@ -77,8 +103,7 @@ function makeTransfer(
   valid = false,
 ): {
   readonly opened: ReturnType<typeof openWorkbenchDoc>
-  readonly candidate: StepDragCandidate
-  readonly moved: ReturnType<typeof transferOrchestrationStep>
+  readonly moved: OrchestrationWorkbenchDoc
   readonly row: Record<string, unknown>
 } {
   const row = valid ? validMovedRow : movedRow
@@ -88,18 +113,17 @@ function makeTransfer(
   }
   const draft = viewOrchestrationDraft(opened)
   const stepId = draft.steps[0]?.id ?? ''
-  const candidate = findCrossLaneCandidate(
-    draft,
+  const { moved } = applyDeclaredMove(
+    opened,
     stepId,
-    (item) =>
-      item.state.steps.length === 1 &&
-      item.state.steps[0]?.falseActions.length === 1 &&
-      item.state.steps[0]?.falseActions[0]?.name === 'Moved Step',
+    (candidate, move) =>
+      move.lane.kind === 'branch' &&
+      move.lane.arm === 'false' &&
+      candidate.state().rows[0]?.falseBranch.rows[0]?.name === 'Moved Step',
   )
-  const moved = transferOrchestrationStep(opened, candidate.move)
   const raw = currentWireSnapshot(moved) as Record<string, unknown>
   expect(raw[alias]).toBeDefined()
-  return { opened, candidate, moved, row }
+  return { opened, moved, row }
 }
 
 describe('M10 E3 cross-lane step transfer', () => {
@@ -166,15 +190,25 @@ describe('M10 E3 cross-lane step transfer', () => {
       }
       const draft = viewOrchestrationDraft(opened)
       const childId = draft.steps[0]?.trueActions[0]?.id ?? ''
-      const childCandidate = findCrossLaneCandidate(
-        draft,
+      const ruleKey = stepKeyForStepId(opened, 'r1')
+      expect(ruleKey).toBeDefined()
+      const {
+        key: childKey,
+        move,
+        moved,
+      } = applyDeclaredMove(
+        opened,
         childId,
-        (item) =>
-          item.state.steps[0]?.falseActions.length === 1 &&
-          item.state.steps[0]?.trueActions.length === 0,
+        (candidate, slot) =>
+          slot.lane.kind === 'branch' &&
+          slot.lane.arm === 'false' &&
+          candidate.state().rows[0]?.falseBranch.rows[0]?.name === 'Moved Step',
       )
-      expect(childCandidate.move.stepId).toBe(childId)
-      const moved = transferOrchestrationStep(opened, childCandidate.move)
+      expect(childKey).toBe(stepKeyForStepId(opened, childId))
+      expect(move).toEqual({
+        lane: { kind: 'branch', parent: ruleKey, arm: 'false' },
+        before: null,
+      })
       const raw = currentWireSnapshot(moved) as Record<string, unknown>
       const steps = raw[alias] as Record<string, unknown>[]
       expect(steps).toEqual([
@@ -261,19 +295,19 @@ describe('M10 E3 cross-lane step transfer', () => {
     if (opened.family !== 'orchestration') {
       throw new Error('Expected orchestration workbench doc')
     }
-    const draft = viewOrchestrationDraft(opened)
-    const candidate = buildStepDragCandidates(draft, 'a').find(
-      (item) => item.state.steps.map((step) => step.name).join(',') === 'B,A',
+    const { move, moved: updated } = applyDeclaredMove(
+      opened,
+      'a',
+      (candidate) =>
+        candidate
+          .state()
+          .rows.map((row) => row.name)
+          .join(',') === 'B,A',
     )
-    expect(candidate).toBeDefined()
-    if (!candidate) {
-      throw new Error('Expected same-lane candidate')
-    }
-    expect(isSameStepLane(candidate.move)).toBe(true)
-    expect(buildStepTransferPatch(draft, candidate.move)).toBeUndefined()
-    const updated = editOrchestrationDoc(opened, () => candidate.state)
+    expect(move).toEqual({ lane: { kind: 'root' }, before: null })
     expect(updated.patches.length).toBeGreaterThan(0)
     expect(updated.patches.every((patch) => patch.op === 'move')).toBe(true)
+    expect(updated.revision).toBe(opened.revision + 1)
   })
 
   it('rejects malformed destination lists without publishing a patch, revision or undo stop', () => {
@@ -281,7 +315,7 @@ describe('M10 E3 cross-lane step transfer', () => {
     const metaData = {
       name: 'ORC_1',
       productCode: '41',
-      [alias]: [{ ...movedRow }, { ...ruleRow, falseActions: null }],
+      [alias]: [{ ...movedRow }, { ...ruleRow, id: 'r1', falseActions: null }],
     }
     const opened = openWorkbenchDoc({ family: 'orchestration', single: makeSingle(metaData) })
     if (opened.family !== 'orchestration') {
@@ -289,16 +323,43 @@ describe('M10 E3 cross-lane step transfer', () => {
     }
     const draft = viewOrchestrationDraft(opened)
     const stepId = draft.steps[0]?.id ?? ''
-    const candidate = findCrossLaneCandidate(
-      draft,
-      stepId,
-      (item) => item.state.steps.length === 1 && item.state.steps[0]?.falseActions.length === 1,
+    const key = stepKeyForStepId(opened, stepId)
+    const ruleKey = stepKeyForStepId(opened, 'r1')
+    expect(key).toBeDefined()
+    expect(ruleKey).toBeDefined()
+    if (key === undefined || ruleKey === undefined) {
+      throw new Error('Expected step keys')
+    }
+    const candidates = declaredMovesForId(opened, stepId)
+    expect(
+      candidates.some(
+        (candidate) =>
+          candidate.move !== null &&
+          candidate.move.lane.kind === 'branch' &&
+          candidate.move.lane.parent === ruleKey &&
+          candidate.move.lane.arm === 'false',
+      ),
+    ).toBe(false)
+    const attempted = applyCanvasCommand(
+      opened,
+      {
+        ticket: testTicket(opened),
+        action: {
+          kind: 'move',
+          key,
+          to: { lane: { kind: 'branch', parent: ruleKey, arm: 'false' }, before: null },
+        },
+      },
+      TEST_EDIT_CONTEXT,
     )
-    const attempted = transferOrchestrationStep(opened, candidate.move)
-    expect(attempted).toBe(opened)
-    expect(attempted.revision).toBe(opened.revision)
-    expect(attempted.patches).toEqual([])
-    expect(attempted.undoStops).toEqual([0])
+    expect(attempted.kind).toBe('rejected')
+    if (attempted.kind === 'rejected') {
+      expect(attempted.reason).toBe('illegal')
+    }
+    expect(attempted.doc).toBe(opened)
+    expect(attempted.doc.revision).toBe(opened.revision)
+    expect(attempted.doc.patches).toEqual([])
+    expect(attempted.doc.undoStops).toEqual([0])
   })
 
   it('accepts persisted transfer patches inside one JSON string field', () => {

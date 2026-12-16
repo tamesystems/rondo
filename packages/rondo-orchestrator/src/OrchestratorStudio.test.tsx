@@ -8,6 +8,7 @@ import type { StackSpec } from '@tamesystems/rondo-stacks/core'
 import {
   createOfflineStudioClient,
   createOfflineStudioWriteClient,
+  createStudioWriteClient,
   OrchestratorStudio,
   saveScopedDraft,
   type SanitizedGoldenFixture,
@@ -73,7 +74,7 @@ function probeHostOf(element: HTMLElement): HTMLElement | undefined {
 }
 
 function probeBranchOf(element: HTMLElement, probe: HTMLElement): 'true' | 'false' | undefined {
-  let current: HTMLElement | null = element.parentElement
+  let current: HTMLElement | null = element.parentElement?.parentElement?.parentElement ?? null
   while (current !== null && current !== probe) {
     for (const child of Array.from(current.children)) {
       const text = child.textContent?.trim() ?? ''
@@ -299,6 +300,260 @@ describe('<OrchestratorStudio />', () => {
     await waitPastClickSuppression()
   })
 
+  it('keeps every stored field through a cross-branch drag of each valid type and refuses an unknown type on Save', async () => {
+    const existingTrue = {
+      id: 'existing_true',
+      name: 'Existing True',
+      type: 'Notification',
+      vendorTag: 'existing-true',
+      nested: { list: ['t', null, 1] },
+    }
+    const existingFalse = {
+      id: 'existing_false',
+      name: 'Existing False',
+      type: 'Notification',
+      vendorTag: 'existing-false',
+      nested: { list: ['f', null, 2] },
+    }
+    const targetRule = {
+      id: 'rule_target',
+      name: 'Target Rule',
+      type: 'Rule',
+      trueActions: [existingTrue],
+      falseActions: [existingFalse],
+      vendorTag: 'target-rule',
+      vendorMeta: { spelling: 'keepMe', flags: [true, null, 3] },
+    }
+    const rootSibling = {
+      id: 'root_sibling',
+      name: 'Root Sibling',
+      type: 'Notification',
+      vendorTag: 'root-sibling',
+      nested: { list: ['r', null, 0] },
+    }
+    const validTypes: readonly {
+      readonly id: string
+      readonly name: string
+      readonly type: string
+      readonly subType?: string
+    }[] = [
+      { id: 'step_data', name: 'Data', type: 'ServiceRequest', subType: 'DATA_REQUEST' },
+      { id: 'step_form', name: 'Form', type: 'ServiceRequest', subType: 'FORM_REQUEST' },
+      { id: 'step_rule', name: 'Dragged Rule', type: 'Rule' },
+      { id: 'step_lex', name: 'Logic Extension', type: 'LogicExtension' },
+      { id: 'step_custom', name: 'Custom', type: 'ServiceRequest', subType: 'CUSTOM' },
+      { id: 'step_connector', name: 'Connector', type: 'ServiceRequest', subType: 'CONNECTOR' },
+      { id: 'step_notify', name: 'Notification', type: 'Notification' },
+      { id: 'step_report', name: 'Report', type: 'ServiceRequest', subType: 'REPORT' },
+      { id: 'step_message', name: 'Message', type: 'ServiceRequest', subType: 'MESSAGE' },
+      { id: 'step_attachment', name: 'Attachment', type: 'ServiceRequest', subType: 'ATTACHMENTS' },
+      { id: 'step_watchlist', name: 'Watchlist', type: 'ServiceRequest', subType: 'WATCHLISTS' },
+      { id: 'step_xref', name: 'Cross Reference', type: 'CrossReference' },
+      { id: 'step_whitelist', name: 'White List', type: 'WhiteList' },
+      { id: 'step_orch', name: 'Sub Orchestration', type: 'Orchestration' },
+      { id: 'step_pause', name: 'Pause', type: 'Pause' },
+    ]
+    const validRows = validTypes.map((spec, index) => ({
+      ...spec,
+      description: `${spec.name} description`,
+      transformations: [{ mapFrom: 'Lot', input: `Line${index}`, custom: null }],
+      vendorFlag: index % 2 === 0,
+      nested: { values: [index, null, `row-${index}`] },
+      ...(spec.type === 'Rule' ? { trueActions: [], falseActions: [] } : {}),
+    }))
+    const unknownRow = {
+      id: 'step_unknown',
+      name: 'Unknown Future Step',
+      type: 'FutureKind',
+      transformations: [{ mapFrom: 'Lot', input: 'Line', custom: null }],
+      vendorFlag: true,
+      nested: { values: ['unknown', null, 42] },
+    }
+
+    async function mountW1(rows: readonly Record<string, unknown>[]): Promise<{
+      readonly container: HTMLElement
+      readonly root: ReturnType<typeof createRoot>
+      readonly requests: { readonly url: string; readonly body: Record<string, unknown> }[]
+      readonly savedDocs: unknown[]
+    }> {
+      const name = 'ORCH_W1'
+      const base = createOfflineStudioClient()
+      const item = {
+        componentId: 'orchestration' as const,
+        udoType: 'ORCH' as const,
+        omwObjectName: name,
+        name,
+        description: `${name} description`,
+        productCode: '41',
+        category: 'Warehouse',
+        group: 'Shared' as const,
+        lifecycle: 'personal' as const,
+        updatedAt: '2026-12-15 00:00:00',
+        owner: 'JDE_DEV',
+      }
+      const metaData = {
+        name,
+        shortDesc: `${name} description`,
+        description: `${name} description`,
+        productCode: '41',
+        orchestrationSteps: rows,
+      }
+      const readClient = {
+        ...base,
+        async listComponentTree(componentId: Parameters<typeof base.listComponentTree>[0]) {
+          return componentId === 'orchestration' ? [item] : []
+        },
+        async getSingleUdo(
+          udoType: Parameters<typeof base.getSingleUdo>[0],
+          omwObjectName: string,
+        ) {
+          if (omwObjectName !== name) {
+            return base.getSingleUdo(udoType, omwObjectName)
+          }
+          return {
+            omwObjectName: name,
+            name,
+            udoType,
+            description: `${name} description`,
+            productCode: '41',
+            category: 'Warehouse',
+            lifecycle: 'personal' as const,
+            metaData: structuredClone(metaData),
+            rawEnvelope: {},
+          }
+        },
+        async getDependencies() {
+          return []
+        },
+      }
+      const requests: { readonly url: string; readonly body: Record<string, unknown> }[] = []
+      const liveWrite = createStudioWriteClient({
+        allowInsecureHttp: true,
+        readClient,
+        session: {
+          endpoint: 'http://localhost:7077',
+          token: 'TOK',
+          username: 'JDE',
+          environment: 'JDV920',
+          role: '*ALL',
+        },
+        fetch: async (input, init) => {
+          const rawBody = init?.body
+          requests.push({
+            url: String(input),
+            body: JSON.parse(typeof rawBody === 'string' ? rawBody : '{}') as Record<
+              string,
+              unknown
+            >,
+          })
+          return new Response(JSON.stringify({ omwObjectName: name, success: true }), {
+            status: 200,
+          })
+        },
+      })
+      const savedDocs: unknown[] = []
+      const writeClient: StudioWriteClient = {
+        ...liveWrite,
+        saveUdo: async (udoType, doc, subType, options) => {
+          savedDocs.push(doc)
+          return liveWrite.saveUdo(udoType, doc, subType, options)
+        },
+      }
+      const container = document.createElement('div')
+      document.body.append(container)
+      const root = createRoot(container)
+      roots.push(root)
+      root.render(<OrchestratorStudio studioClient={readClient} studioWriteClient={writeClient} />)
+      root.flush()
+      await flushMicrotasks()
+      root.flush()
+      return { container, root, requests, savedDocs }
+    }
+
+    async function dragIntoTrueBranch(
+      container: HTMLElement,
+      root: ReturnType<typeof createRoot>,
+      stepId: string,
+    ): Promise<void> {
+      vi.restoreAllMocks()
+      stubStageDragRects(stepId, { true: 5000, false: 6000 })
+      const card = container.querySelector<HTMLElement>(`[data-step-id="${stepId}"]`)
+      expect(card).not.toBeNull()
+      card?.dispatchEvent(pointerEvent('pointerdown', 50, 30))
+      window.dispatchEvent(pointerEvent('pointermove', 5050, 30))
+      window.dispatchEvent(pointerEvent('pointerup', 5050, 30))
+      await flushMicrotasks()
+      root.flush()
+    }
+
+    async function saveToStudio(
+      container: HTMLElement,
+      root: ReturnType<typeof createRoot>,
+    ): Promise<void> {
+      clickButton(container, 'Lifecycle & OMW')
+      await flushMicrotasks()
+      root.flush()
+      clickButton(container, 'Save to Studio')
+      await flushMicrotasks()
+      await flushMicrotasks()
+      root.flush()
+    }
+
+    const valid = await mountW1([targetRule, ...validRows, rootSibling])
+    for (const row of validRows) {
+      await dragIntoTrueBranch(valid.container, valid.root, row.id)
+    }
+    await saveToStudio(valid.container, valid.root)
+
+    expect(valid.requests).toHaveLength(1)
+    const posted = JSON.parse(String(valid.requests[0]?.body['metaData'])) as Record<
+      string,
+      unknown
+    >
+    const postedSteps = posted['orchestrationSteps'] as Record<string, unknown>[]
+    expect(postedSteps.map((row) => row['id'])).toEqual(['rule_target', 'root_sibling'])
+    const postedRule = postedSteps[0]
+    expect(postedRule).toBeDefined()
+    if (!postedRule) {
+      throw new Error('Expected posted target rule')
+    }
+    expect(JSON.stringify({ ...postedRule, trueActions: [] })).toBe(
+      JSON.stringify({ ...targetRule, trueActions: [] }),
+    )
+    const postedTrue = postedRule['trueActions'] as Record<string, unknown>[]
+    expect(postedTrue).toHaveLength(1 + validRows.length)
+    const postedTrueById = new Map(postedTrue.map((row) => [row['id'], row]))
+    expect(JSON.stringify(postedTrueById.get('existing_true'))).toBe(JSON.stringify(existingTrue))
+    for (const original of validRows) {
+      expect(JSON.stringify(postedTrueById.get(original.id))).toBe(JSON.stringify(original))
+    }
+    expect(JSON.stringify(postedRule['falseActions'])).toBe(JSON.stringify([existingFalse]))
+    expect(JSON.stringify(postedSteps[1])).toBe(JSON.stringify(rootSibling))
+
+    const unknown = await mountW1([targetRule, unknownRow, rootSibling])
+    await dragIntoTrueBranch(unknown.container, unknown.root, 'step_unknown')
+    await saveToStudio(unknown.container, unknown.root)
+
+    expect(unknown.requests).toHaveLength(0)
+    expect(unknown.savedDocs).toHaveLength(1)
+    const savedEnvelope = unknown.savedDocs[0] as {
+      readonly rawSnapshot: Record<string, unknown>
+    }
+    const savedSteps = savedEnvelope.rawSnapshot['orchestrationSteps'] as Record<string, unknown>[]
+    expect(savedSteps.map((row) => row['id'])).toEqual(['rule_target', 'root_sibling'])
+    const savedRule = savedSteps[0] as Record<string, unknown>
+    const savedTrue = savedRule['trueActions'] as Record<string, unknown>[]
+    expect(savedTrue.map((row) => row['id'])).toContain('step_unknown')
+    expect(JSON.stringify(savedTrue.find((row) => row['id'] === 'step_unknown'))).toBe(
+      JSON.stringify(unknownRow),
+    )
+    expect(JSON.stringify(savedRule['falseActions'])).toBe(JSON.stringify([existingFalse]))
+    expect(JSON.stringify(savedSteps[1])).toBe(JSON.stringify(rootSibling))
+    expect(unknown.container.textContent).toContain('Unknown Future Step')
+    expect(unknown.container.textContent).toContain('Refused to save ORCH payload')
+    expect(unknown.container.textContent).toContain('non-native wire discriminator')
+  })
+
   it('shows a plain-language notice when a malformed destination refuses a drop', async () => {
     const base = createOfflineStudioClient()
     const items = await base.listComponentTree('orchestration')
@@ -351,15 +606,24 @@ describe('<OrchestratorStudio />', () => {
     expect(card).not.toBeNull()
     card?.dispatchEvent(pointerEvent('pointerdown', 50, 30))
     window.dispatchEvent(pointerEvent('pointermove', 50 + 610, 30))
+    root.flush()
+
+    // The malformed False lane is illegal, so it is never declared; the shown legal target is
+    // visible before release instead of a drop being silently refused at commit.
+    const shownCard = container.querySelector<HTMLElement>('[data-step-id="step_lookup_lot"]')
+    expect(shownCard).not.toBeNull()
+    expect(shownCard === null ? undefined : probeBranchOf(shownCard, container)).toBe('true')
+
     window.dispatchEvent(pointerEvent('pointerup', 50 + 610, 30))
     await flushMicrotasks()
     root.flush()
 
-    const notice = container.querySelector('[role="status"]')
-    expect(notice?.textContent).toContain('Move not applied')
-    expect(notice?.textContent).toContain(
-      'That drop target is not valid for this step. The flow is unchanged.',
+    const committedCard = container.querySelector<HTMLElement>('[data-step-id="step_lookup_lot"]')
+    expect(committedCard).not.toBeNull()
+    expect(committedCard === null ? undefined : probeBranchOf(committedCard, container)).toBe(
+      'true',
     )
+    expect(container.querySelector('[role="status"]')).toBeNull()
     await waitPastClickSuppression()
   })
 

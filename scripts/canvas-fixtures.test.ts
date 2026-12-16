@@ -3,10 +3,8 @@ import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import {
-  buildStepDragCandidates,
-  parseOrchestrationMetadata,
-} from '../packages/rondo-orchestrator/src/core.ts'
+import { parseOrchestrationMetadata } from '../packages/rondo-orchestrator/src/core.ts'
+import { declaredMoveCount } from '../packages/rondo-orchestrator/src/flow-drag.test-support.ts'
 import {
   buildCanvasFixtures,
   CANVAS_FIXTURE_DIR,
@@ -108,8 +106,8 @@ describe('synthetic canvas fixtures', () => {
           lifecycle: 'personal',
         },
       )
-      const candidates = buildStepDragCandidates(doc, fixture.dragStepId)
-      expect(candidates.length, `${name} candidate count`).toBe(expectedCandidates[name])
+      const candidateCount = declaredMoveCount(doc.rawSnapshot, fixture.dragStepId)
+      expect(candidateCount, `${name} candidate count`).toBe(expectedCandidates[name])
     }
   })
 })
