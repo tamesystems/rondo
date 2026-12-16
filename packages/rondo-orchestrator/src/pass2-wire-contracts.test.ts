@@ -3,15 +3,16 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   createLiveStudioDebugController,
   createOfflineStudioClient,
+  createStepBaseline,
   createStudioReadClient,
   createStudioWriteClient,
   fetchSchedulerJobHealth,
+  foldStepIdentity,
   normalizeLifecycleState,
   parseOrchestrationMetadata,
   parseSchedulerJobsResponse,
   parseStudioDependencies,
   parseStudioTreeList,
-  type StepKey,
 } from './core.ts'
 
 function requestUrlOf(input: RequestInfo | URL): string {
@@ -183,48 +184,65 @@ describe('Oracle 9.2.26.2 Pass 2 live wire contracts', () => {
 
   it('handles live 9.2.26.2 debugger init/pause/trace and scheduler /list + /discover payloads', async () => {
     const doc = parseOrchestrationMetadata(
-      { name: 'ZZ_PROBE', orchestrationSteps: [] },
+      {
+        name: 'ZZ_PROBE',
+        orchestrationSteps: [{ id: 'root_probe', name: 'Probe Root', type: 'Notification' }],
+      },
       { omwObjectName: 'ORC_2612130004CUST', name: 'ZZ_PROBE', description: '', productCode: '55' },
     )
+    const stepIndex = foldStepIdentity(
+      createStepBaseline({ namespace: 'pass2-live-debug', snapshot: doc.rawSnapshot }),
+      [],
+    ).index
+    const rootKey = stepIndex.keys[0]
+    expect(rootKey).toBeDefined()
     const sentBodies: Record<string, unknown>[] = []
     let step = 0
-    const dbg = createLiveStudioDebugController(doc, {
-      allowInsecureHttp: true,
-      session: {
-        endpoint: 'http://localhost:7077',
-        token: 'TOK',
-        username: 'JDE',
-        environment: 'JDV920',
-        role: '*ALL',
-      },
-      fetch: async (_input, init) => {
-        const rawBody = typeof init?.body === 'string' ? init.body : '{}'
-        sentBodies.push(JSON.parse(rawBody) as Record<string, unknown>)
-        step += 1
-        if (step === 1) {
+    const dbg = createLiveStudioDebugController(
+      { doc, stepIndex },
+      {
+        allowInsecureHttp: true,
+        session: {
+          endpoint: 'http://localhost:7077',
+          token: 'TOK',
+          username: 'JDE',
+          environment: 'JDV920',
+          role: '*ALL',
+        },
+        fetch: async (_input, init) => {
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}'
+          sentBodies.push(JSON.parse(rawBody) as Record<string, unknown>)
+          step += 1
+          if (step === 1) {
+            return new Response(
+              JSON.stringify({
+                jde__debugData: [
+                  { 'Orchestration Inputs': [{ name: 'ProductCode', value: '00' }] },
+                ],
+              }),
+              { status: 200 },
+            )
+          }
           return new Response(
             JSON.stringify({
-              jde__debugData: [{ 'Orchestration Inputs': [{ name: 'ProductCode', value: '00' }] }],
+              jde__debugNextStep: '1',
+              jde__debugTrace: '0',
+              jde__debugData: [],
+              jde__status: 'SUCCESS',
             }),
             { status: 200 },
           )
-        }
-        return new Response(
-          JSON.stringify({
-            jde__debugNextStep: '1',
-            jde__debugTrace: '0',
-            jde__debugData: [],
-            jde__status: 'SUCCESS',
-          }),
-          { status: 200 },
-        )
+        },
       },
-    })
+    )
 
-    dbg.toggleBreakpoint('0' as StepKey)
+    if (rootKey !== undefined) {
+      dbg.toggleBreakpoint(rootKey)
+    }
     const initSnap = await dbg.start({ ProductCode: '00' })
     expect(initSnap.status).toBe('paused')
     expect(initSnap.currentStepId).toBe('0')
+    expect(initSnap.currentStepKey).toBe(rootKey)
     expect(initSnap.watchVariables['ProductCode']).toBe('00')
     expect(sentBodies[0]?.['jde__debugBreakpoints']).toBe('0')
 
@@ -232,6 +250,7 @@ describe('Oracle 9.2.26.2 Pass 2 live wire contracts', () => {
     expect(pauseSnap.status).toBe('paused')
     expect(pauseSnap.currentStepId).toBe('1')
     expect(pauseSnap.executedSteps[0]?.stepId).toBe('0')
+    expect(pauseSnap.executedSteps[0]?.stepKey).toBe(rootKey)
 
     let schedUrl = ''
     await fetchSchedulerJobHealth({

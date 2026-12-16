@@ -415,6 +415,58 @@ function findStepBySelection(
   return undefined
 }
 
+export type LintIssueJumpResult =
+  | { readonly kind: 'step'; readonly key: StepKey }
+  | {
+      readonly kind: 'missing'
+      readonly notice: { readonly tone: Tone; readonly headline: string; readonly detail: string }
+    }
+
+/** Resolves a lint issue path through parsed step rows to the StepKey at any Rule branch depth. */
+export function resolveLintIssueJump(
+  doc: OrchestrationWorkbenchDoc,
+  draft: OrchestrationDocument,
+  path: string,
+): LintIssueJumpResult {
+  const segments = path.split('.')
+  const root = /^steps\[(\d+)\]$/.exec(segments[0] ?? '')
+  let step: OrchestrationStepNode | undefined =
+    root === null ? undefined : draft.steps[Number(root[1])]
+  for (const segment of segments.slice(1)) {
+    if (step === undefined) {
+      return {
+        kind: 'missing',
+        notice: {
+          tone: 'warning',
+          headline: 'Step no longer exists',
+          detail:
+            'The lint issue points to a step that is no longer in this document, so no step was selected.',
+        },
+      }
+    }
+    const branch = /^(trueActions|falseActions)\[(\d+)\]$/.exec(segment)
+    if (branch === null) {
+      step = undefined
+      continue
+    }
+    const children = branch[1] === 'trueActions' ? step.trueActions : step.falseActions
+    step = children[Number(branch[2])]
+  }
+  const key = step === undefined ? undefined : stepKeyMap(doc, draft).get(step)
+  if (key === undefined) {
+    return {
+      kind: 'missing',
+      notice: {
+        tone: 'warning',
+        headline: 'Step no longer exists',
+        detail:
+          'The lint issue points to a step that is no longer in this document, so no step was selected.',
+      },
+    }
+  }
+  return { kind: 'step', key }
+}
+
 function dispatchChrome(st: StudioWorkbenchState, event: StudioChromeEvent): void {
   st.chrome = transitionStudioChrome(st.chrome, event)
 }
@@ -2559,12 +2611,11 @@ function renderActiveStudioTab(options: {
         onRender()
       },
       onJumpToStepPath: (path) => {
-        const m = /^steps\[(\d+)\]/.exec(path)
-        const stepIndex = m ? Number(m[1]) : -1
-        const targetStep = stepIndex >= 0 ? draft.steps[stepIndex] : undefined
-        const key = targetStep === undefined ? undefined : stepKeyMap(doc, draft).get(targetStep)
-        if (key !== undefined) {
-          dispatchCanvasAction(st, { kind: 'select', to: selectCanvasStep(key) })
+        const jump = resolveLintIssueJump(doc, draft, path)
+        if (jump.kind === 'missing') {
+          st.notice = jump.notice
+        } else {
+          dispatchCanvasAction(st, { kind: 'select', to: selectCanvasStep(jump.key) })
           st.inspectorTab = 'step'
         }
         dispatchChrome(st, { type: 'SELECT_TAB', tab: 'flow' })
@@ -3479,8 +3530,8 @@ function renderInspectorAside(
         onOpenStepUdo: (step) => {
           openStepReferencedUdo(st, client, step, draft.productCode, onRender)
         },
-        onUpdateStep: (_stepId, updater) => editStep(updater),
-        onUpsertTransformation: (_stepId, index, tr) =>
+        onUpdateStep: (updater) => editStep(updater),
+        onUpsertTransformation: (index, tr) =>
           editStep((step) => ({
             ...step,
             transformations:
@@ -3488,7 +3539,7 @@ function renderInspectorAside(
                 ? [...step.transformations, tr]
                 : step.transformations.map((existing, i) => (i === index ? tr : existing)),
           })),
-        onRemoveTransformation: (_stepId, index) => {
+        onRemoveTransformation: (index) => {
           st.expandedMappingIndex = undefined
           editStep((step) => ({
             ...step,

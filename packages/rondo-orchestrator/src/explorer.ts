@@ -1,3 +1,5 @@
+import { assert } from '@tamesystems/rondo-host'
+
 import {
   getStepKindSpec,
   parseOrchestrationMetadata,
@@ -6,6 +8,7 @@ import {
   type OrchestrationStepNode,
 } from './graph-ir.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
+import type { StepKey } from './step-index.ts'
 import type { StudioReadClient } from './studio-client.ts'
 import {
   findComponentDescriptor,
@@ -76,7 +79,7 @@ export interface JdeObjectTouchpoint {
 }
 
 export interface VariableConsumerRef {
-  readonly stepId: string
+  readonly stepKey: StepKey
   readonly stepName: string
   readonly targetInput: string
   readonly sourceExpr: string
@@ -1157,7 +1160,10 @@ export function extractJdeFootprint(
  * Traces data-flow lineage for every orchestration input and step output across transformations,
  * enabling interactive variable highlighting inside `<FlowCanvas />`.
  */
-export function traceVariableLineage(doc: OrchestrationDocument): readonly VariableLineageEntry[] {
+export function traceVariableLineage(
+  doc: OrchestrationDocument,
+  stepKeyOf: (step: OrchestrationStepNode) => StepKey | undefined,
+): readonly VariableLineageEntry[] {
   const inputNames = new Set(doc.inputs.map((i) => i.name))
   const byVar = new Map<string, { origin: 'input' | 'step'; consumers: VariableConsumerRef[] }>()
   for (const input of doc.inputs) {
@@ -1170,9 +1176,11 @@ export function traceVariableLineage(doc: OrchestrationDocument): readonly Varia
       if (rootVar === '') {
         continue
       }
+      const stepKey = stepKeyOf(step)
+      assert(stepKey !== undefined, `Step ${step.id} has no StepKey`)
       const existing = byVar.get(rootVar)
       const ref: VariableConsumerRef = {
-        stepId: step.id,
+        stepKey,
         stepName: step.name,
         targetInput: tr.target,
         sourceExpr: tr.source,

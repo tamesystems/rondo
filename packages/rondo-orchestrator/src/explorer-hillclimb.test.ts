@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   createOfflineStudioClient,
+  createStepBaseline,
   extractJdeFootprint,
   filterCatalogFaceted,
+  foldStepIdentity,
   parseOrchestrationMetadata,
+  stepNodeKeyMap,
   traceVariableLineage,
 } from './core.ts'
 
@@ -40,14 +43,25 @@ describe('JDE Exploration Hillclimb core intelligence', () => {
       name: single.name,
     })
 
-    const lineage = traceVariableLineage(doc)
+    const stepIndex = foldStepIdentity(
+      createStepBaseline({ namespace: 'hillclimb-lineage', snapshot: doc.rawSnapshot }),
+      [],
+    ).index
+    const keyMap = stepNodeKeyMap(doc, stepIndex)
+    const keyById = new Map([...keyMap].map(([step, key]) => [step.id, key]))
+    const lineage = traceVariableLineage(doc, (step) => keyMap.get(step))
     const branchPlant = lineage.find((e) => e.variableName === 'BranchPlant')
     const quantity = lineage.find((e) => e.variableName === 'Quantity')
     expect(branchPlant?.origin).toBe('input')
     expect(branchPlant?.consumers.length).toBe(2)
-    expect(quantity?.consumers.map((c) => c.stepId)).toEqual([
-      'step_rule_lot_ok',
-      'step_p4113_transfer',
+    const ruleKey = keyById.get('step_rule_lot_ok')
+    const transferKey = keyById.get('step_p4113_transfer')
+    expect(ruleKey).toBeDefined()
+    expect(transferKey).toBeDefined()
+    expect(quantity?.consumers.map((c) => c.stepKey)).toEqual([ruleKey, transferKey])
+    expect(quantity?.consumers.map((c) => c.stepName)).toEqual([
+      'Is Lot Active & Sufficient Qty',
+      'Post Inventory Transfer (P4113)',
     ])
   })
 

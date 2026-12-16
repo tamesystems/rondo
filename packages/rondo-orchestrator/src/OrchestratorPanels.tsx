@@ -1043,16 +1043,9 @@ export interface StepInspectorProps {
   readonly onToggleWireMapper?: (() => void) | undefined
   readonly onToggleMappingRow?: ((index: number | undefined) => void) | undefined
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
-  readonly onUpdateStep: (
-    stepId: string,
-    updater: (step: OrchestrationStepNode) => OrchestrationStepNode,
-  ) => void
-  readonly onUpsertTransformation: (
-    stepId: string,
-    index: number | undefined,
-    tr: StepTransformation,
-  ) => void
-  readonly onRemoveTransformation: (stepId: string, index: number) => void
+  readonly onUpdateStep: (updater: (step: OrchestrationStepNode) => OrchestrationStepNode) => void
+  readonly onUpsertTransformation: (index: number | undefined, tr: StepTransformation) => void
+  readonly onRemoveTransformation: (index: number) => void
   readonly onAddInput: (input: OrchestrationInputSpec) => void
   readonly onRemoveInput: (name: string) => void
 }
@@ -1109,8 +1102,8 @@ function renderMappingEditorBody(
   tr: StepTransformation,
   idx: number,
   sources: readonly string[],
-  onUpsert: (stepId: string, index: number | undefined, tr: StepTransformation) => void,
-  onRemove: (stepId: string, index: number) => void,
+  onUpsert: (index: number | undefined, tr: StepTransformation) => void,
+  onRemove: (index: number) => void,
 ): RemixNode {
   return (
     <div mix={mappingEditorBody}>
@@ -1118,7 +1111,7 @@ function renderMappingEditorBody(
         id={`tr-in-${step.id}-${idx}`}
         label="Step Input"
         value={tr.target}
-        onChange={(target) => onUpsert(step.id, idx, { ...tr, target })}
+        onChange={(target) => onUpsert(idx, { ...tr, target })}
       />
       <SelectField
         id={`tr-src-${step.id}-${idx}`}
@@ -1128,15 +1121,15 @@ function renderMappingEditorBody(
           ...(sources.includes(tr.source) ? [] : [{ value: tr.source, label: tr.source }]),
           ...sources.map((s) => ({ value: s, label: s })),
         ]}
-        onChange={(source) => onUpsert(step.id, idx, { ...tr, source })}
+        onChange={(source) => onUpsert(idx, { ...tr, source })}
       />
       <TextField
         id={`tr-def-${step.id}-${idx}`}
         label="Default Value (optional)"
         value={tr.defaultValue ?? ''}
-        onChange={(val) => onUpsert(step.id, idx, { ...tr, defaultValue: val || undefined })}
+        onChange={(val) => onUpsert(idx, { ...tr, defaultValue: val || undefined })}
       />
-      <Button size="sm" variant="ghost" onPress={() => onRemove(step.id, idx)}>
+      <Button size="sm" variant="ghost" onPress={() => onRemove(idx)}>
         Remove Mapping
       </Button>
     </div>
@@ -1179,9 +1172,7 @@ function renderTransformationMapper(
           samplePayload={samplePayload}
           onUpsertTransformation={onUpsert}
           onRemoveTransformation={onRemove}
-          onUpdateIterateOver={(stepId, iterateOver) =>
-            onUpdateStep(stepId, (s) => ({ ...s, iterateOver }))
-          }
+          onUpdateIterateOver={(iterateOver) => onUpdateStep((s) => ({ ...s, iterateOver }))}
         />
       </ModalDialog>
     ) : null
@@ -1196,9 +1187,7 @@ function renderTransformationMapper(
         samplePayload={samplePayload}
         onUpsertTransformation={onUpsert}
         onRemoveTransformation={onRemove}
-        onUpdateIterateOver={(stepId, iterateOver) =>
-          onUpdateStep(stepId, (s) => ({ ...s, iterateOver }))
-        }
+        onUpdateIterateOver={(iterateOver) => onUpdateStep((s) => ({ ...s, iterateOver }))}
       />
     )
   } else if (step.transformations.length === 0) {
@@ -1268,7 +1257,7 @@ function renderTransformationMapper(
             variant="secondary"
             onPress={() => {
               const nextIndex = step.transformations.length
-              onUpsert(step.id, undefined, {
+              onUpsert(undefined, {
                 target: `Param${nextIndex + 1}`,
                 source: sources[0] ?? 'Input1',
                 extra: {},
@@ -1369,9 +1358,7 @@ function renderStepAdvancedSection(
             id={`insp-step-iter-${step.id}`}
             label="Iterate Over Input Array"
             value={step.iterateOver ?? ''}
-            onChange={(val) =>
-              onUpdateStep(step.id, (s) => ({ ...s, iterateOver: val || undefined }))
-            }
+            onChange={(val) => onUpdateStep((s) => ({ ...s, iterateOver: val || undefined }))}
           />
           <SelectField
             id={`insp-step-retry-${step.id}`}
@@ -1386,7 +1373,7 @@ function renderStepAdvancedSection(
             ]}
             onChange={(val) => {
               const parsed = Number.parseInt(val, 10)
-              onUpdateStep(step.id, (s) => ({
+              onUpdateStep((s) => ({
                 ...s,
                 retryCount: Number.isFinite(parsed) && parsed > 0 ? parsed : undefined,
               }))
@@ -1396,16 +1383,14 @@ function renderStepAdvancedSection(
             id={`insp-step-err-${step.id}`}
             label="Exception / Fallback Orchestration UDO"
             value={step.errorHandler ?? ''}
-            onChange={(val) =>
-              onUpdateStep(step.id, (s) => ({ ...s, errorHandler: val || undefined }))
-            }
+            onChange={(val) => onUpdateStep((s) => ({ ...s, errorHandler: val || undefined }))}
           />
           <SwitchField
             id={`insp-step-coe-${step.id}`}
             label="Continue orchestration on step error"
             checked={step.continueOnError === true}
             onChange={(val) =>
-              onUpdateStep(step.id, (s) => ({ ...s, continueOnError: val ? true : undefined }))
+              onUpdateStep((s) => ({ ...s, continueOnError: val ? true : undefined }))
             }
           />
         </div>
@@ -1430,21 +1415,19 @@ function renderSelectedStepBody(props: StepInspectorProps, step: OrchestrationSt
         id={`insp-step-name-${step.id}`}
         label="Step Name"
         value={step.name}
-        onChange={(name) => props.onUpdateStep(step.id, (s) => ({ ...s, name }))}
+        onChange={(name) => props.onUpdateStep((s) => ({ ...s, name }))}
       />
       <TextField
         id={`insp-step-udo-${step.id}`}
         label="Target UDO Name"
         value={step.udoName ?? ''}
-        onChange={(val) =>
-          props.onUpdateStep(step.id, (s) => ({ ...s, udoName: val || undefined }))
-        }
+        onChange={(val) => props.onUpdateStep((s) => ({ ...s, udoName: val || undefined }))}
       />
       <TextField
         id={`insp-step-desc-${step.id}`}
         label="Description"
         value={step.description ?? ''}
-        onChange={(description) => props.onUpdateStep(step.id, (s) => ({ ...s, description }))}
+        onChange={(description) => props.onUpdateStep((s) => ({ ...s, description }))}
       />
       <div mix={inspectorDividerSection}>{renderTransformationMapper(props, step)}</div>
       {renderStepAdvancedSection(

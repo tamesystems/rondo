@@ -199,44 +199,50 @@ describe('Orchestrator Studio Phase O-4: narrative explorer, test suites, step d
     expect(sDone.status).toBe('completed')
 
     // Live debugger blocks PD environments
-    const pdDbg = createLiveStudioDebugController(doc, {
-      allowInsecureHttp: true,
-      session: {
-        endpoint: 'http://localhost:7077',
-        token: 'TOK',
-        username: 'JDE',
-        environment: 'JPD920',
-        role: '*ALL',
+    const pdDbg = createLiveStudioDebugController(
+      { doc, stepIndex },
+      {
+        allowInsecureHttp: true,
+        session: {
+          endpoint: 'http://localhost:7077',
+          token: 'TOK',
+          username: 'JDE',
+          environment: 'JPD920',
+          role: '*ALL',
+        },
       },
-    })
+    )
     await expect(pdDbg.start({})).rejects.toThrow(/blocked in "JPD920"/i)
 
     // Live debugger in DV sends jde__debugInit / jde__debugStepInto / jde__debugStop
     const seenControls: Record<string, unknown>[] = []
     let callCount = 0
-    const dvDbg = createLiveStudioDebugController(doc, {
-      allowInsecureHttp: true,
-      session: {
-        endpoint: 'http://localhost:7077',
-        token: 'TOK',
-        username: 'JDE',
-        environment: 'JDV920',
-        role: '*ALL',
+    const dvDbg = createLiveStudioDebugController(
+      { doc, stepIndex },
+      {
+        allowInsecureHttp: true,
+        session: {
+          endpoint: 'http://localhost:7077',
+          token: 'TOK',
+          username: 'JDE',
+          environment: 'JDV920',
+          role: '*ALL',
+        },
+        fetch: async (_input, init) => {
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}'
+          seenControls.push(JSON.parse(rawBody) as Record<string, unknown>)
+          callCount += 1
+          return new Response(
+            JSON.stringify(
+              callCount === 1
+                ? { jde__debugNextStep: 'step_lookup_lot', PQOH: 50 }
+                : { DocumentNumber: '777' },
+            ),
+            { status: 200 },
+          )
+        },
       },
-      fetch: async (_input, init) => {
-        const rawBody = typeof init?.body === 'string' ? init.body : '{}'
-        seenControls.push(JSON.parse(rawBody) as Record<string, unknown>)
-        callCount += 1
-        return new Response(
-          JSON.stringify(
-            callCount === 1
-              ? { jde__debugNextStep: 'step_lookup_lot', PQOH: 50 }
-              : { DocumentNumber: '777' },
-          ),
-          { status: 200 },
-        )
-      },
-    })
+    )
     const liveStart = await dvDbg.start({ ItemNumber: '210' })
     expect(liveStart.status).toBe('paused')
     expect(liveStart.currentStepId).toBe('step_lookup_lot')

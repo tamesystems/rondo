@@ -1431,6 +1431,22 @@
             "name": "a field-only inspector edit keeps trace and timings attached"
           },
           {
+            "file": "packages/rondo-orchestrator/src/r12-slice-6c.test.tsx",
+            "name": "Inspect step selects a nested lint target rather than its root ancestor"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-6c.test.tsx",
+            "name": "Inspect step for a step deleted after linting selects nothing and explains why"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-6c.test.tsx",
+            "name": "variable lineage highlights only the duplicate-ID step that consumes the input"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-6c.test.tsx",
+            "name": "live debugger sends root step paths, refuses nested breakpoints, and leaves unknown trace paths unlinked"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
             "name": "refuses stale, conflicting, missing and illegal move commands without changing the document"
           },

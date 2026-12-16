@@ -27,7 +27,7 @@ export interface DebugSessionSnapshot {
   readonly currentStepKey?: StepKey | undefined
   readonly currentStepId?: string | undefined
   readonly currentStepName?: string | undefined
-  readonly breakpoints: readonly string[]
+  readonly breakpoints: readonly StepKey[]
   readonly watchVariables: Readonly<Record<string, unknown>>
   readonly executedSteps: readonly DryRunTraceStep[]
   readonly errorMessage?: string | undefined
@@ -186,9 +186,30 @@ function extractDebugDataVars(reply: Record<string, unknown>, vars: Record<strin
   }
 }
 
+function liveRootServerPathKeyMap(
+  doc: OrchestrationDocument,
+  stepIndex: StepIndex,
+): ReadonlyMap<string, StepKey> {
+  const rootField = Array.isArray(doc.rawSnapshot['orchestrationSteps'])
+    ? 'orchestrationSteps'
+    : 'steps'
+  const out = new Map<string, StepKey>()
+  for (const entry of stepIndex.entries) {
+    if (entry.parent !== null) {
+      continue
+    }
+    if (entry.path.length !== 2 || entry.path[0] !== rootField) {
+      continue
+    }
+    out.set(String(entry.rawIndex), entry.key)
+  }
+  return out
+}
+
 function parseLiveDebugTraceSteps(
   reply: Record<string, unknown>,
   fallback: DebugSessionSnapshot['executedSteps'],
+  keyByServerPath: ReadonlyMap<string, StepKey>,
 ): DebugSessionSnapshot['executedSteps'] {
   const traceRaw = typeof reply['jde__debugTrace'] === 'string' ? reply['jde__debugTrace'] : ''
   if (traceRaw === '') {
@@ -199,6 +220,7 @@ function parseLiveDebugTraceSteps(
     : {}
   return traceRaw.split('|').map((stepPath) => ({
     stepId: stepPath,
+    stepKey: keyByServerPath.get(stepPath),
     stepName: stepPath,
     stepType: 'ServiceRequest',
     resolvedInputs: {},
@@ -212,6 +234,7 @@ function mergeLiveDebugReply(
   reply: Record<string, unknown>,
   nextIndex: number,
   isInitReply: boolean,
+  keyByServerPath: ReadonlyMap<string, StepKey>,
 ): DebugSessionSnapshot {
   const rawNext = reply['jde__debugNextStep']
   const nextStep = typeof rawNext === 'string' && rawNext !== '' ? rawNext : undefined
@@ -222,17 +245,19 @@ function mergeLiveDebugReply(
       vars[k] = v
     }
   }
-  const executedSteps = parseLiveDebugTraceSteps(reply, prev.executedSteps)
+  const executedSteps = parseLiveDebugTraceSteps(reply, prev.executedSteps, keyByServerPath)
   const pausedOnInit = isInitReply && Array.isArray(reply['jde__debugData'])
   if (!nextStep && !pausedOnInit) {
     return {
       ...prev,
       status: 'completed',
       currentStepIndex: nextIndex,
+      currentStepKey: undefined,
       currentStepId: undefined,
       currentStepName: undefined,
       watchVariables: vars,
       executedSteps,
+      errorMessage: undefined,
     }
   }
   const activeStep = nextStep ?? '0'
@@ -240,10 +265,12 @@ function mergeLiveDebugReply(
     ...prev,
     status: 'paused',
     currentStepIndex: nextIndex,
+    currentStepKey: keyByServerPath.get(activeStep),
     currentStepId: activeStep,
     currentStepName: activeStep,
     watchVariables: vars,
     executedSteps,
+    errorMessage: undefined,
   }
 }
 
@@ -252,12 +279,18 @@ function mergeLiveDebugReply(
  * gated strictly behind DV/Sandbox environment policy because live debugging executes real JDE steps.
  */
 export function createLiveStudioDebugController(
-  doc: OrchestrationDocument,
+  view: DebugDocumentView,
   options: LiveDebugProtocolOptions,
 ): OrchestrationDebugController {
+  const { doc, stepIndex } = view
+  const keyByServerPath = liveRootServerPathKeyMap(doc, stepIndex)
+  const serverPathByKey = new Map<StepKey, string>()
+  for (const [serverPath, key] of keyByServerPath) {
+    serverPathByKey.set(key, serverPath)
+  }
   const origin = parseAisEndpoint(options.session.endpoint, options).replace(/\/jderest$/i, '')
   const fetchFn = options.fetch ?? globalThis.fetch
-  const breakpoints = new Set<string>()
+  const breakpoints = new Set<StepKey>()
   let lastPayload: Readonly<Record<string, unknown>> = {}
   let snap: DebugSessionSnapshot = {
     mode: 'live',
@@ -266,6 +299,22 @@ export function createLiveStudioDebugController(
     breakpoints: [],
     watchVariables: {},
     executedSteps: [],
+  }
+
+  function activeBreakpoints(): readonly StepKey[] {
+    return stepIndex.keys.filter((key) => breakpoints.has(key))
+  }
+
+  function requestBreakpoints(): string {
+    return activeBreakpoints()
+      .map((key) => {
+        const serverPath = serverPathByKey.get(key)
+        if (serverPath === undefined) {
+          throw new Error('Live debugger has no proven server path for this breakpoint.')
+        }
+        return serverPath
+      })
+      .join(',')
   }
 
   async function callDebugEndpoint(
@@ -297,13 +346,31 @@ export function createLiveStudioDebugController(
   return {
     getSnapshot: () => snap,
 
-    toggleBreakpoint(stepId) {
-      if (breakpoints.has(stepId)) {
-        breakpoints.delete(stepId)
-      } else {
-        breakpoints.add(stepId)
+    toggleBreakpoint(key) {
+      if (breakpoints.has(key)) {
+        breakpoints.delete(key)
+        snap = { ...snap, breakpoints: activeBreakpoints(), errorMessage: undefined }
+        return snap
       }
-      snap = { ...snap, breakpoints: [...breakpoints] }
+      if (!stepIndex.byKey.has(key)) {
+        snap = {
+          ...snap,
+          breakpoints: activeBreakpoints(),
+          errorMessage: 'Breakpoint not set: that step is no longer in this document.',
+        }
+        return snap
+      }
+      if (!serverPathByKey.has(key)) {
+        snap = {
+          ...snap,
+          breakpoints: activeBreakpoints(),
+          errorMessage:
+            'Breakpoint not set: live debugging can only stop on root steps; nested step breakpoints are not available yet.',
+        }
+        return snap
+      }
+      breakpoints.add(key)
+      snap = { ...snap, breakpoints: activeBreakpoints(), errorMessage: undefined }
       return snap
     },
 
@@ -311,28 +378,28 @@ export function createLiveStudioDebugController(
       lastPayload = payload
       const reply = await callDebugEndpoint({
         jde__debugInit: true,
-        jde__debugBreakpoints: [...breakpoints].join(','),
+        jde__debugBreakpoints: requestBreakpoints(),
         jde__debugInputsShown: true,
       })
-      snap = mergeLiveDebugReply(snap, reply, 0, true)
+      snap = mergeLiveDebugReply(snap, reply, 0, true, keyByServerPath)
       return snap
     },
 
     async stepNext() {
       const reply = await callDebugEndpoint({
         jde__debugStepInto: true,
-        jde__debugBreakpoints: [...breakpoints].join(','),
+        jde__debugBreakpoints: requestBreakpoints(),
       })
-      snap = mergeLiveDebugReply(snap, reply, snap.currentStepIndex + 1, false)
+      snap = mergeLiveDebugReply(snap, reply, snap.currentStepIndex + 1, false, keyByServerPath)
       return snap
     },
 
     async continueToBreakpoint() {
       const reply = await callDebugEndpoint({
         jde__debugStepInto: false,
-        jde__debugBreakpoints: [...breakpoints].join(','),
+        jde__debugBreakpoints: requestBreakpoints(),
       })
-      snap = mergeLiveDebugReply(snap, reply, snap.currentStepIndex + 1, false)
+      snap = mergeLiveDebugReply(snap, reply, snap.currentStepIndex + 1, false, keyByServerPath)
       return snap
     },
 

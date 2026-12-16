@@ -32,13 +32,9 @@ export interface WireMapperProps {
   readonly doc: OrchestrationDocument
   readonly step: OrchestrationStepNode
   readonly samplePayload?: Readonly<Record<string, unknown>> | undefined
-  readonly onUpsertTransformation: (
-    stepId: string,
-    index: number | undefined,
-    tr: StepTransformation,
-  ) => void
-  readonly onRemoveTransformation: (stepId: string, index: number) => void
-  readonly onUpdateIterateOver: (stepId: string, iterateOver: string | undefined) => void
+  readonly onUpsertTransformation: (index: number | undefined, tr: StepTransformation) => void
+  readonly onRemoveTransformation: (index: number) => void
+  readonly onUpdateIterateOver: (iterateOver: string | undefined) => void
 }
 
 const TRANSFORM_OPTIONS: readonly { readonly value: WireTransformKind; readonly label: string }[] =
@@ -53,7 +49,7 @@ const TRANSFORM_OPTIONS: readonly { readonly value: WireTransformKind; readonly 
 function renderLoopStrip(
   step: OrchestrationStepNode,
   iterables: readonly UpstreamVariableItem[],
-  onUpdateIterateOver: (stepId: string, iterateOver: string | undefined) => void,
+  onUpdateIterateOver: (iterateOver: string | undefined) => void,
 ): RemixNode {
   if (iterables.length === 0 && !step.iterateOver) {
     return null
@@ -77,17 +73,14 @@ function renderLoopStrip(
               variant="chip"
               size="xs"
               pressed={active}
-              onToggle={() => onUpdateIterateOver(step.id, active ? undefined : item.path)}
+              onToggle={() => onUpdateIterateOver(active ? undefined : item.path)}
             >
               {item.label}
             </ToggleButton>
           )
         })}
         {step.iterateOver ? (
-          <button
-            type="button"
-            mix={[pillBtn, on('click', () => onUpdateIterateOver(step.id, undefined))]}
-          >
+          <button type="button" mix={[pillBtn, on('click', () => onUpdateIterateOver(undefined))]}>
             Clear Loop
           </button>
         ) : null}
@@ -145,7 +138,6 @@ function formatSourceCaption(
 }
 
 function renderTargetRow(options: {
-  readonly step: OrchestrationStepNode
   readonly tr: StepTransformation
   readonly idx: number
   readonly armedSource: string | undefined
@@ -157,7 +149,6 @@ function renderTargetRow(options: {
   readonly onRemove: WireMapperProps['onRemoveTransformation']
 }): RemixNode {
   const {
-    step,
     tr,
     idx,
     armedSource,
@@ -189,7 +180,7 @@ function renderTargetRow(options: {
           size="xs"
           monospace
           value={tr.target}
-          onChange={(nextVal) => onUpsert(step.id, idx, { ...tr, target: nextVal })}
+          onChange={(nextVal) => onUpsert(idx, { ...tr, target: nextVal })}
         />
         {armedSource ? (
           <button
@@ -204,7 +195,7 @@ function renderTargetRow(options: {
             type="button"
             aria-label={`Remove mapping ${tr.target}`}
             title={`Remove ${tr.target}`}
-            mix={[miniRemoveBtn, on('click', () => onRemove(step.id, idx))]}
+            mix={[miniRemoveBtn, on('click', () => onRemove(idx))]}
           >
             ×
           </button>
@@ -228,7 +219,7 @@ function renderTargetRow(options: {
           options={TRANSFORM_OPTIONS}
           onChange={(nextVal) => {
             const nextKind = nextVal as WireTransformKind
-            onUpsert(step.id, idx, {
+            onUpsert(idx, {
               ...tr,
               source: formatWireExpression(parsed.sourcePath, nextKind),
             })
@@ -475,7 +466,7 @@ function renderTargetColumn(options: {
               variant="secondary"
               onPress={() => {
                 for (const m of autoMatches) {
-                  onUpsertTransformation(step.id, m.index, m.next)
+                  onUpsertTransformation(m.index, m.next)
                 }
                 onClearArmed()
               }}
@@ -488,7 +479,7 @@ function renderTargetColumn(options: {
             variant="ghost"
             onPress={() => {
               const source = armedSource ?? sources[0]?.path ?? ''
-              onUpsertTransformation(step.id, undefined, {
+              onUpsertTransformation(undefined, {
                 target: `Input_${step.transformations.length + 1}`,
                 source,
                 extra: {},
@@ -521,7 +512,6 @@ function renderTargetColumn(options: {
                 activeTargetIdx === idx ||
                 (activeSource !== undefined && parsedSrc === activeSource)
               return renderTargetRow({
-                step,
                 tr,
                 idx,
                 armedSource,
@@ -537,7 +527,7 @@ function renderTargetColumn(options: {
                     return
                   }
                   const parsed = parseWireExpression(current.source)
-                  onUpsertTransformation(step.id, targetIdx, {
+                  onUpsertTransformation(targetIdx, {
                     ...current,
                     source: formatWireExpression(armedSource, parsed.transform),
                   })

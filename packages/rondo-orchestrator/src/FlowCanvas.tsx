@@ -155,7 +155,7 @@ interface StepRenderContext {
   readonly activeTraceStepKeys?: ReadonlySet<StepKey> | undefined
   readonly stepTimings?: ReadonlyMap<StepKey, FlowStepTiming> | undefined
   readonly highlightedVariable?: string | undefined
-  readonly highlightedConsumersByStep: ReadonlyMap<string, readonly VariableConsumerRef[]>
+  readonly highlightedConsumersByStep: ReadonlyMap<StepKey, readonly VariableConsumerRef[]>
   readonly breakpoints?: ReadonlySet<string> | undefined
   readonly pausedStepId?: string | undefined
   readonly showEditControls: boolean
@@ -499,20 +499,21 @@ function cardRunState(
 function buildLineageLookup(
   doc: OrchestrationDocument,
   highlightedVariable: string | undefined,
-): ReadonlyMap<string, readonly VariableConsumerRef[]> {
+  stepKeyOf: (step: OrchestrationStepNode) => StepKey | undefined,
+): ReadonlyMap<StepKey, readonly VariableConsumerRef[]> {
   if (!highlightedVariable) {
     return new Map()
   }
-  const lineage = traceVariableLineage(doc)
+  const lineage = traceVariableLineage(doc, stepKeyOf)
   const entry = lineage.find((item) => item.variableName === highlightedVariable)
   if (!entry) {
     return new Map()
   }
-  const byStep = new Map<string, VariableConsumerRef[]>()
+  const byStep = new Map<StepKey, VariableConsumerRef[]>()
   for (const ref of entry.consumers) {
-    const list = byStep.get(ref.stepId) ?? []
+    const list = byStep.get(ref.stepKey) ?? []
     list.push(ref)
-    byStep.set(ref.stepId, list)
+    byStep.set(ref.stepKey, list)
   }
   return byStep
 }
@@ -521,12 +522,13 @@ function renderVariableLineageRibbon(
   doc: OrchestrationDocument,
   highlightedVariable: string | undefined,
   expanded: boolean,
+  stepKeyOf: (step: OrchestrationStepNode) => StepKey | undefined,
   onSelectVariable?: (variableName: string | undefined) => void,
 ): RemixNode {
   if (doc.inputs.length === 0 || (!expanded && highlightedVariable === undefined)) {
     return null
   }
-  const lineage = traceVariableLineage(doc)
+  const lineage = traceVariableLineage(doc, stepKeyOf)
   const countByVar = new Map(lineage.map((l) => [l.variableName, l.consumers.length]))
   return (
     <div mix={lineageRibbon} aria-label="Trace orchestration inputs across steps">
@@ -735,7 +737,7 @@ function renderStageStepCard(
   const { isTraced, timing } = cardRunState(ctx, key)
   const isPaused = ctx.pausedStepId === step.id
   const isDragging = ctx.ui.activeDragKey === step.id
-  const lineageRefs = ctx.highlightedConsumersByStep.get(step.id) ?? []
+  const lineageRefs = ctx.highlightedConsumersByStep.get(key) ?? []
   const isLineageHit = lineageRefs.length > 0
   const isDimmedByLineage = ctx.highlightedVariable !== undefined && !isLineageHit
   const dragEnabled = ctx.onBeginStepDrag !== undefined
@@ -1186,7 +1188,7 @@ function createCanvasStepContext(options: {
     activeTraceStepKeys: props.activeTraceStepKeys,
     stepTimings: props.stepTimings,
     highlightedVariable: props.highlightedVariable,
-    highlightedConsumersByStep: buildLineageLookup(targetDoc, props.highlightedVariable),
+    highlightedConsumersByStep: buildLineageLookup(targetDoc, props.highlightedVariable, keyOf),
     breakpoints: props.breakpoints,
     pausedStepId: props.pausedStepId,
     showEditControls: props.showEditControls === true,
@@ -1279,6 +1281,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
             doc,
             highlightedVariable,
             ui.traceRibbonOpen,
+            keyOf,
             onSelectVariable,
           )}
         </div>
