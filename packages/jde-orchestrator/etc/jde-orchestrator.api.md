@@ -49,7 +49,7 @@ export interface AttachmentRequestDoc {
 export function buildFieldPatches(schema: FamilySchema, snapshot: Readonly<Record<string, unknown>>, fieldId: string, nextValue: unknown): readonly WirePatch[];
 
 // @public
-export function buildFlowStepTimingsMap(trace: GoldenExecutionTrace | undefined): ReadonlyMap<string, FlowStepTiming>;
+export function buildFlowStepTimingsMap<K extends string>(trace: GoldenExecutionTrace | undefined, stepKeys: readonly K[]): ReadonlyMap<K, FlowStepTiming>;
 
 // @public
 export function buildHeaderPatches(snapshot: Readonly<Record<string, unknown>>, nextName: string, nextDescription: string, fallbackName: string): readonly WirePatch[];

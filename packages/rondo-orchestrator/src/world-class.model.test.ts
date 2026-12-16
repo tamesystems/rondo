@@ -529,7 +529,8 @@ describe('PBT (fast-check): World-Class Orchestrator Core Invariants', () => {
           expect(reparsed.ok).toBe(true)
           if (reparsed.ok) {
             expect(reparsed.trace.spans.length).toBe(trace.spans.length)
-            expect(buildFlowStepTimingsMap(reparsed.trace).size).toBe(trace.spans.length)
+            const stepKeys = trace.spans.map((_, index) => `key-${index}`)
+            expect(buildFlowStepTimingsMap(reparsed.trace, stepKeys).size).toBe(trace.spans.length)
           }
         },
       ),

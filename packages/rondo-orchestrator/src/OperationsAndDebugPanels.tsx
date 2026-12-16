@@ -271,6 +271,7 @@ export function renderDebuggerControlsBar(props: DebuggerControlsProps): RemixNo
 export interface TestSuitePanelProps {
   readonly cases: readonly OrchestrationTestCase[]
   readonly results: readonly TestCaseRunResult[]
+  readonly resultsOutOfDate?: boolean | undefined
   readonly canRunLive: boolean
   readonly liveBusy: boolean
   readonly riskAssessment?: ExecutionRiskAssessment | undefined
@@ -364,6 +365,13 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
         </div>
       </div>
       {renderTestSuiteRiskBanner(props.riskAssessment)}
+      {props.resultsOutOfDate === true ? (
+        <Banner
+          tone="warning"
+          headline="Test results are out of date"
+          guidance="The flow structure changed after this run. Run the tests again to refresh them."
+        />
+      ) : null}
       <div mix={listCol}>
         {props.cases.map((tc) => {
           const res = resultMap.get(tc.id)

@@ -86,12 +86,14 @@ describe('golden-trace capture, serialization, and secret redaction', () => {
     expect(trace.spans[1]?.bottleneck).toBe(true)
     expect(trace.spans[1]?.resolvedInputs['authToken']).toBe('[REDACTED]')
 
-    const timings = buildFlowStepTimingsMap(trace)
-    expect(timings.get('step_post')).toEqual({
+    const stepKeys: readonly string[] = ['key_lookup', 'key_post']
+    const timings = buildFlowStepTimingsMap(trace, stepKeys)
+    expect(timings.get('key_post')).toEqual({
       durationMs: 520,
       status: 'ok',
       bottleneck: true,
     })
+    expect(timings.has('step_post')).toBe(false)
 
     const json = serializeGoldenTraceJson(trace)
     expect(json).not.toContain('super-secret-bearer')

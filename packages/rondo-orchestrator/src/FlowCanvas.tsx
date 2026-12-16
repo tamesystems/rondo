@@ -63,8 +63,8 @@ export interface FlowCanvasProps {
   readonly analysis: OrchestrationGraphAnalysis
   readonly selection?: CanvasSelection | undefined
   readonly stepIndex: StepIndex
-  readonly activeTraceStepIds?: ReadonlySet<string> | undefined
-  readonly stepTimings?: ReadonlyMap<string, FlowStepTiming> | undefined
+  readonly activeTraceStepKeys?: ReadonlySet<StepKey> | undefined
+  readonly stepTimings?: ReadonlyMap<StepKey, FlowStepTiming> | undefined
   readonly highlightedVariable?: string | undefined
   readonly breakpoints?: ReadonlySet<string> | undefined
   readonly pausedStepId?: string | undefined
@@ -152,8 +152,8 @@ interface StepRenderContext {
   readonly selection: CanvasSelection
   readonly selectedStepKey: StepKey | undefined
   readonly keyOf: (step: OrchestrationStepNode) => StepKey | undefined
-  readonly activeTraceStepIds?: ReadonlySet<string> | undefined
-  readonly stepTimings?: ReadonlyMap<string, FlowStepTiming> | undefined
+  readonly activeTraceStepKeys?: ReadonlySet<StepKey> | undefined
+  readonly stepTimings?: ReadonlyMap<StepKey, FlowStepTiming> | undefined
   readonly highlightedVariable?: string | undefined
   readonly highlightedConsumersByStep: ReadonlyMap<string, readonly VariableConsumerRef[]>
   readonly breakpoints?: ReadonlySet<string> | undefined
@@ -483,6 +483,19 @@ function isDragBlockingChild(target: EventTarget | null): boolean {
   return control !== null && !control.hasAttribute('data-drag-body')
 }
 
+function cardRunState(
+  ctx: StepRenderContext,
+  key: StepKey | undefined,
+): { readonly isTraced: boolean; readonly timing: FlowStepTiming | undefined } {
+  if (key === undefined) {
+    return { isTraced: false, timing: undefined }
+  }
+  return {
+    isTraced: ctx.activeTraceStepKeys?.has(key) === true,
+    timing: ctx.stepTimings?.get(key),
+  }
+}
+
 function buildLineageLookup(
   doc: OrchestrationDocument,
   highlightedVariable: string | undefined,
@@ -719,10 +732,9 @@ function renderStageStepCard(
 ): RemixNode {
   ctx.renderStats.cards += 1
   const isSelected = ctx.selectedStepKey === key
-  const isTraced = ctx.activeTraceStepIds?.has(step.id) === true
+  const { isTraced, timing } = cardRunState(ctx, key)
   const isPaused = ctx.pausedStepId === step.id
   const isDragging = ctx.ui.activeDragKey === step.id
-  const timing = ctx.stepTimings?.get(step.id)
   const lineageRefs = ctx.highlightedConsumersByStep.get(step.id) ?? []
   const isLineageHit = lineageRefs.length > 0
   const isDimmedByLineage = ctx.highlightedVariable !== undefined && !isLineageHit
@@ -1171,7 +1183,7 @@ function createCanvasStepContext(options: {
     selection,
     selectedStepKey: selectedStepKeyOf(selection),
     keyOf,
-    activeTraceStepIds: props.activeTraceStepIds,
+    activeTraceStepKeys: props.activeTraceStepKeys,
     stepTimings: props.stepTimings,
     highlightedVariable: props.highlightedVariable,
     highlightedConsumersByStep: buildLineageLookup(targetDoc, props.highlightedVariable),
@@ -1205,7 +1217,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       doc: propDoc,
       analysis,
       selection: propSelection,
-      activeTraceStepIds,
+      activeTraceStepKeys,
       highlightedVariable,
       onSelectVariable,
       onClearDryRunTrace,
@@ -1216,7 +1228,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     const keyMap = buildStepKeyMap(propDoc, stepIndex)
     const keyOf = (step: OrchestrationStepNode): StepKey | undefined => keyMap.get(step)
     const nodesByKey = buildKeyedStepNodes(propDoc, keyOf)
-    const hasDryRunTrace = (activeTraceStepIds?.size ?? 0) > 0
+    const hasDryRunTrace = (activeTraceStepKeys?.size ?? 0) > 0
     const renderStats = { cards: 0 }
     const ctx = createCanvasStepContext({
       props,

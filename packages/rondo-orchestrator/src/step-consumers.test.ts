@@ -5,6 +5,7 @@ import {
   activeRuleOverrides,
   applyCanvasCommand,
   captureGoldenTrace,
+  captureWorkbenchRunStamp,
   commitTicketedStepInspectorEdit,
   commitWorkbenchSave,
   computeSourceFingerprint,
@@ -12,10 +13,12 @@ import {
   currentWireSnapshot,
   openWorkbenchDoc,
   redoWorkbenchDoc,
+  runTestSuiteDryRun,
   stepNodeKeyMap,
   undoWorkbenchDoc,
   validateAndSimulateContract,
   viewOrchestrationDraft,
+  workbenchRunFreshness,
   type DebugDocumentView,
   type OrchestrationWorkbenchDoc,
   type StudioSingleUdoResponse,
@@ -472,6 +475,102 @@ describe('R12 slice 6a: step consumers address rows by key', () => {
       },
     )
     expect(golden.spans.map((span) => span.stepId)).toEqual(dry.trace.map((step) => step.stepId))
+  })
+
+  it('run stamps stay current through field edits and go out of date after structural moves', () => {
+    let doc = open({
+      name: 'ORC_StepConsumers',
+      orchestrationSteps: [
+        { id: 'a', name: 'A', type: 'Notification', tag: 'A' },
+        { id: 'b', name: 'B', type: 'Notification', tag: 'B' },
+      ],
+    })
+    const keyA = keyByTag(doc, 'A')
+    const keyB = keyByTag(doc, 'B')
+    const stamp = captureWorkbenchRunStamp(doc, ticketOf(doc))
+    expect(stamp.ticket.revision).toBe(0)
+    expect(workbenchRunFreshness(doc, stamp, CONTEXT)).toBe('current')
+
+    const fieldEdit = commitTicketedStepInspectorEdit(
+      doc,
+      ticketOf(doc),
+      CONTEXT,
+      keyA,
+      (step) => ({ ...step, description: 'field only' }),
+    )
+    expect(fieldEdit.kind).toBe('applied')
+    doc = fieldEdit.doc
+    expect(doc.revision).toBe(1)
+    expect(workbenchRunFreshness(doc, stamp, CONTEXT)).toBe('current')
+
+    const moved = applyCanvasCommand(
+      doc,
+      {
+        ticket: ticketOf(doc),
+        action: { kind: 'move', key: keyB, to: { lane: { kind: 'root' }, before: keyA } },
+      },
+      CONTEXT,
+    )
+    expect(moved.kind).toBe('applied')
+    doc = moved.doc
+    expect(viewOrchestrationDraft(doc).steps.map((step) => step.name)).toEqual(['B', 'A'])
+    expect(workbenchRunFreshness(doc, stamp, CONTEXT)).toBe('out-of-date')
+
+    doc = undoWorkbenchDoc(doc)
+    expect(viewOrchestrationDraft(doc).steps.map((step) => step.name)).toEqual(['A', 'B'])
+    expect(workbenchRunFreshness(doc, stamp, CONTEXT)).toBe('current')
+
+    expect(workbenchRunFreshness(doc, stamp, { sessionId: 99, docLoadId: 4 })).toBe(
+      'different-document',
+    )
+    expect(workbenchRunFreshness(doc, stamp, { sessionId: 11, docLoadId: 5 })).toBe(
+      'different-document',
+    )
+  })
+
+  it('test-suite dry-run results record the StepKey of each traced step with duplicate native IDs', () => {
+    const doc = open({
+      name: 'ORC_StepConsumers',
+      orchestrationSteps: [
+        {
+          id: 'r',
+          name: 'R',
+          type: 'Rule',
+          tag: 'R',
+          trueActions: [{ id: 'dup', name: 'True Duplicate', type: 'Notification', tag: 'T' }],
+          falseActions: [{ id: 'dup', name: 'False Duplicate', type: 'Notification', tag: 'F' }],
+        },
+      ],
+    })
+    const draft = viewOrchestrationDraft(doc)
+    const keyMap = stepNodeKeyMap(draft, doc.stepIndex)
+    const ruleKey = keyByTag(doc, 'R')
+    const trueKey = keyByTag(doc, 'T')
+    const falseKey = keyByTag(doc, 'F')
+    const results = runTestSuiteDryRun(
+      draft,
+      [
+        {
+          id: 'true_case',
+          name: 'True case',
+          payload: {},
+          ruleOverrides: { [ruleKey]: true },
+          assertions: [{ kind: 'traceIncludesStep', stepId: 'dup' }],
+        },
+        {
+          id: 'false_case',
+          name: 'False case',
+          payload: {},
+          ruleOverrides: { [ruleKey]: false },
+          assertions: [{ kind: 'traceIncludesStep', stepId: 'dup' }],
+        },
+      ],
+      (step) => keyMap.get(step),
+    )
+    expect(results[0]?.tracedStepKeys).toEqual([ruleKey, trueKey])
+    expect(results[1]?.tracedStepKeys).toEqual([ruleKey, falseKey])
+    expect(results[0]?.tracedStepKeys).not.toContain(falseKey)
+    expect(results[1]?.tracedStepKeys).not.toContain(trueKey)
   })
 
   it('deleting a step makes its breakpoint and rule override dormant; undo restores both', async () => {

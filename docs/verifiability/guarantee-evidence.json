@@ -1407,6 +1407,30 @@
             "name": "golden trace follows the same rule branch as the keyed dry-run override"
           },
           {
+            "file": "packages/rondo-orchestrator/src/step-consumers.test.ts",
+            "name": "run stamps stay current through field edits and go out of date after structural moves"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/step-consumers.test.ts",
+            "name": "test-suite dry-run results record the StepKey of each traced step with duplicate native IDs"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/run-identity.test.tsx",
+            "name": "duplicate native IDs: only the traced card is highlighted and shows timing"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/run-identity.test.tsx",
+            "name": "a structural move detaches trace and timings, shows out of date, and undo reattaches them"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/run-identity.test.tsx",
+            "name": "a test-suite result becomes out of date after a structural edit and never attaches to cards"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/run-identity.test.tsx",
+            "name": "a field-only inspector edit keeps trace and timings attached"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
             "name": "refuses stale, conflicting, missing and illegal move commands without changing the document"
           },

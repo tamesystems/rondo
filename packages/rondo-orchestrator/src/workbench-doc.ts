@@ -587,6 +587,65 @@ export function stepNodeKeyMap(
   return out
 }
 
+export interface WorkbenchRunStamp {
+  readonly ticket: WorkbenchAsyncTicket
+  readonly structure: string
+}
+
+export type WorkbenchRunFreshness = 'current' | 'out-of-date' | 'different-document'
+
+/** Canonical keyed tree state: keys, wire paths and branch parents, independent of field values. */
+export function stepStructureSignature(stepIndex: StepIndex): string {
+  return JSON.stringify(
+    stepIndex.entries
+      .map((entry) => ({
+        key: entry.key,
+        path: entry.path,
+        parent: entry.parent,
+        arm: entry.arm,
+      }))
+      .sort((left, right) => {
+        if (left.key === right.key) {
+          return 0
+        }
+        return left.key < right.key ? -1 : 1
+      }),
+  )
+}
+
+/** Records the workbench ticket and structural state a trace, timing or test run used. */
+export function captureWorkbenchRunStamp(
+  doc: OrchestrationWorkbenchDoc,
+  ticket: WorkbenchAsyncTicket,
+): WorkbenchRunStamp {
+  return { ticket, structure: stepStructureSignature(doc.stepIndex) }
+}
+
+/**
+ * A run belongs to the current document only at the same identity and structural state.
+ * Field-only edits keep the structure signature, so their runs stay attached; structural
+ * edits change it. Undo back to the recorded structure makes the run current again.
+ */
+export function workbenchRunFreshness(
+  doc: OrchestrationWorkbenchDoc | undefined,
+  stamp: WorkbenchRunStamp | undefined,
+  context: WorkbenchEditContext,
+): WorkbenchRunFreshness {
+  if (doc === undefined || stamp === undefined) {
+    return 'different-document'
+  }
+  const { ticket } = stamp
+  if (
+    context.sessionId !== ticket.sessionId ||
+    context.docLoadId !== ticket.docLoadId ||
+    doc.family !== ticket.family ||
+    doc.server.omwObjectName !== ticket.omwObjectName
+  ) {
+    return 'different-document'
+  }
+  return stepStructureSignature(doc.stepIndex) === stamp.structure ? 'current' : 'out-of-date'
+}
+
 export function currentWireSnapshot(doc: WorkbenchDoc): Record<string, unknown> {
   if (!doc.editable || doc.cursor === 0) {
     return cloneRecord(doc.server.snapshot)

@@ -59,6 +59,7 @@ export interface TestCaseRunResult {
   readonly skipReason?: string | undefined
   readonly durationMs: number
   readonly assertions: readonly AssertionOutcome[]
+  readonly tracedStepKeys?: readonly StepKey[] | undefined
   readonly liveOutcomeStatus?: JdeOutcomeStatus | undefined
   readonly rawResponse?: unknown
 }
@@ -425,6 +426,9 @@ export function runTestSuiteDryRun(
       stepKeyOf,
     )
     const tracedIds = new Set(dry.trace.map((t) => t.stepId))
+    const tracedStepKeys = dry.trace.flatMap((step) =>
+      step.stepKey === undefined ? [] : [step.stepKey],
+    )
     const assertions = testCase.assertions.map((a) =>
       evaluateDryRunAssertion(a, dry.valid, tracedIds),
     )
@@ -435,6 +439,7 @@ export function runTestSuiteDryRun(
       passed: assertions.every((a) => a.passed),
       durationMs: Date.now() - start,
       assertions,
+      tracedStepKeys,
     }
   })
 }

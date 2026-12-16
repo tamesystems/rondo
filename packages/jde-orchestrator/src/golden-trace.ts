@@ -238,24 +238,34 @@ export function captureGoldenTrace(
 }
 
 /**
- * Projects a `GoldenExecutionTrace` into a lookup map keyed by `stepId`.
+ * Projects a `GoldenExecutionTrace` into a lookup map keyed by the supplied per-span keys.
  *
  * @public
  */
-export function buildFlowStepTimingsMap(
+export function buildFlowStepTimingsMap<K extends string>(
   trace: GoldenExecutionTrace | undefined,
-): ReadonlyMap<string, FlowStepTiming> {
-  const map = new Map<string, FlowStepTiming>()
+  stepKeys: readonly K[],
+): ReadonlyMap<K, FlowStepTiming> {
+  const map = new Map<K, FlowStepTiming>()
   if (!trace) {
     return map
   }
-  for (const span of trace.spans) {
-    map.set(span.stepId, {
+  if (trace.spans.length !== stepKeys.length) {
+    throw new Error(
+      `Golden trace timing map requires one step key per span (${trace.spans.length} spans, ${stepKeys.length} keys).`,
+    )
+  }
+  trace.spans.forEach((span, index) => {
+    const key = stepKeys[index]
+    if (key === undefined) {
+      throw new Error(`Golden trace timing map is missing a step key for span ${index}.`)
+    }
+    map.set(key, {
       durationMs: span.durationMs,
       status: span.status,
       bottleneck: span.bottleneck,
     })
-  }
+  })
   return map
 }
 
