@@ -79,7 +79,8 @@ function confirmKill(verdict: Verdict, run: Run): Verdict {
   if (verdict.kind !== 'killed' || file === undefined) {
     return verdict
   }
-  return run(file).kind === 'killed'
+  // Unbailed, so a crash elsewhere in the same file cannot hide the kill being confirmed.
+  return run(file, true).kind === 'killed'
     ? verdict
     : { kind: 'inconclusive', reason: `kill by ${verdict.by} did not reproduce` }
 }
@@ -101,8 +102,13 @@ export function testMutation(file: string, run: Run): Verdict {
     return first
   }
   const second = confirmKill(run(undefined, true), run)
-  if (second.kind === 'killed' || describeVerdict(first) === describeVerdict(second)) {
+  if (second.kind === 'killed') {
     return second
+  }
+  // The same kind twice agrees, even when a different test crashes first: keep the first run's
+  // verdict, whose crash detail a mutant's `crashes` triage was written against.
+  if (first.kind === second.kind) {
+    return first
   }
   return {
     kind: 'inconclusive',

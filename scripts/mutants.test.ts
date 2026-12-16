@@ -337,3 +337,32 @@ describe('mutation baseline', () => {
     ).toThrow(/crashed by app\/x.test.ts > y/)
   })
 })
+
+describe('whole-suite agreement', () => {
+  it('treats two crashes by different tests as agreeing, keeping the first', () => {
+    const whole: Verdict[] = [
+      { kind: 'crashed', by: 'app/v.test.ts > a', detail: 'Error: ambiguous' },
+      { kind: 'crashed', by: 'app/r.test.ts > b', detail: 'Error: other' },
+    ]
+    const verdict = testMutation('app/a/module.ts', (scope) =>
+      scope === undefined ? (whole.shift() ?? { kind: 'survived' }) : { kind: 'survived' },
+    )
+    expect(verdict).toEqual({
+      kind: 'crashed',
+      by: 'app/v.test.ts > a',
+      detail: 'Error: ambiguous',
+    })
+  })
+
+  it('confirms a kill with an unbailed run of the killing file', () => {
+    const calls: [string | undefined, boolean | undefined][] = []
+    testMutation('app/a/module.ts', (scope, thorough) => {
+      calls.push([scope, thorough])
+      return { kind: 'killed', by: 'app/a/module.test.ts > x' }
+    })
+    expect(calls).toEqual([
+      ['app/a', undefined],
+      ['app/a/module.test.ts', true],
+    ])
+  })
+})
