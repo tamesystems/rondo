@@ -74,7 +74,7 @@ function probeHostOf(element: HTMLElement): HTMLElement | undefined {
   return undefined
 }
 
-function stubDragRects(dragStepId: string): void {
+function stubDragRects(dragKey: string): void {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: HTMLElement,
   ) {
@@ -84,7 +84,7 @@ function stubDragRects(dragStepId: string): void {
       if (this === probe) {
         return makeRect(0, 0, 600, 400)
       }
-      if (dragId === dragStepId) {
+      if (dragId === dragKey) {
         const cards = Array.from(probe.querySelectorAll('[data-drag-id]'))
         const index = cards.indexOf(this)
         const span = Math.max(cards.length - 1, 1)
@@ -92,10 +92,10 @@ function stubDragRects(dragStepId: string): void {
       }
       return makeRect(0, 0, 0, 0)
     }
-    if (dragId === dragStepId) {
+    if (dragId === dragKey) {
       return makeRect(100, 100, 20, 20)
     }
-    if (this.querySelector(`[data-drag-id="${dragStepId}"]`) !== null) {
+    if (this.querySelector(`[data-drag-id="${dragKey}"]`) !== null) {
       return makeRect(0, 0, 600, 400)
     }
     return makeRect(0, 0, 0, 0)
@@ -186,15 +186,20 @@ describe('R12 canvas work counters baseline', () => {
       }
       lastAnalysisCount = nextAnalysisCount
     }
-    stubDragRects(fixture.dragStepId)
     const card = container.querySelector<HTMLElement>(`[data-step-id="${fixture.dragStepId}"]`)
     expect(card).not.toBeNull()
     if (card === null) {
       throw new Error(`missing drag card ${fixture.dragStepId}`)
     }
+    const dragKey = card.getAttribute('data-step-key')
+    expect(dragKey).not.toBeNull()
+    if (dragKey === null) {
+      throw new Error(`missing drag key for ${fixture.dragStepId}`)
+    }
+    stubDragRects(dragKey)
     const hostCards = Array.from(container.querySelectorAll('[data-drag-id]'))
     const dragIndex = hostCards.findIndex(
-      (element) => element.getAttribute('data-drag-id') === fixture.dragStepId,
+      (element) => element.getAttribute('data-drag-id') === dragKey,
     )
     expect(dragIndex).toBeGreaterThanOrEqual(0)
     const span = Math.max(fixture.counts.steps - 1, 1)

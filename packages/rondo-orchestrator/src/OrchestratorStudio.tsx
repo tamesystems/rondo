@@ -2264,7 +2264,7 @@ function renderFlowOrComponentTab(options: {
         stepTimings={runPresentation.stepTimings}
         highlightedVariable={st.highlightedVariable}
         breakpoints={new Set<string>(dbgSnap.breakpoints)}
-        pausedStepId={dbgSnap.status === 'paused' ? dbgSnap.currentStepKey : undefined}
+        pausedStepKey={dbgSnap.status === 'paused' ? dbgSnap.currentStepKey : undefined}
         showEditControls={st.chrome.context.editStepsOpen}
         showDebugControls={st.chrome.context.debuggerOpen || dbgSnap.status === 'paused'}
         captureDocumentTicket={() => captureDocumentTicket(st)}

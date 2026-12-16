@@ -71,7 +71,7 @@ export interface FlowCanvasProps {
   readonly stepTimings?: ReadonlyMap<StepKey, FlowStepTiming> | undefined
   readonly highlightedVariable?: string | undefined
   readonly breakpoints?: ReadonlySet<string> | undefined
-  readonly pausedStepId?: string | undefined
+  readonly pausedStepKey?: StepKey | undefined
   readonly showEditControls?: boolean | undefined
   readonly showDebugControls?: boolean | undefined
   readonly captureDocumentTicket?: (() => WorkbenchAsyncTicket) | undefined
@@ -108,7 +108,7 @@ export function stepKindBadge(step: OrchestrationStepNode): {
 
 interface CanvasInteractionState {
   openInsertKey?: string | undefined
-  activeDragKey?: string | undefined
+  activeDragKey?: StepKey | undefined
   dragSession?: { readonly docKey: string; readonly dispose: () => void } | undefined
   stageHostEl?: HTMLElement | undefined
   stageScrollEl?: HTMLElement | undefined
@@ -161,7 +161,7 @@ interface StepRenderContext {
   readonly highlightedVariable?: string | undefined
   readonly highlightedConsumersByStep: ReadonlyMap<StepKey, readonly VariableConsumerRef[]>
   readonly breakpoints?: ReadonlySet<string> | undefined
-  readonly pausedStepId?: string | undefined
+  readonly pausedStepKey?: StepKey | undefined
   readonly showEditControls: boolean
   readonly showDebugControls: boolean
   readonly ui: CanvasInteractionState
@@ -172,7 +172,7 @@ interface StepRenderContext {
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
   readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
   readonly onBeginStepDrag?:
-    | ((stepId: string, stepKey: StepKey, event: PointerEvent, sourceEl: HTMLElement) => void)
+    | ((stepKey: StepKey, event: PointerEvent, sourceEl: HTMLElement) => void)
     | undefined
 }
 
@@ -919,8 +919,8 @@ function renderStageStepCard(
   ctx.renderStats.cards += 1
   const isSelected = ctx.selectedStepKey === key
   const { isTraced, timing } = cardRunState(ctx, key)
-  const isPaused = ctx.pausedStepId === step.id
-  const isDragging = ctx.ui.activeDragKey === step.id
+  const isPaused = ctx.pausedStepKey === key
+  const isDragging = ctx.ui.activeDragKey === key
   const lineageRefs = ctx.highlightedConsumersByStep.get(key) ?? []
   const isLineageHit = lineageRefs.length > 0
   const isDimmedByLineage = ctx.highlightedVariable !== undefined && !isLineageHit
@@ -931,7 +931,7 @@ function renderStageStepCard(
       key={key}
       data-step-id={step.id}
       data-step-key={key}
-      data-drag-id={step.id}
+      data-drag-id={key}
       aria-label={step.name}
       style={stageBoxStyle(box)}
       mix={[
@@ -949,7 +949,7 @@ function renderStageStepCard(
           if (!ctx.onBeginStepDrag || isDragBlockingChild(ev.target)) {
             return
           }
-          ctx.onBeginStepDrag(step.id, key, ev, ev.currentTarget)
+          ctx.onBeginStepDrag(key, ev, ev.currentTarget)
         }),
         on('click', (ev) => {
           if (!isInteractiveChild(ev.target)) {
@@ -1307,7 +1307,7 @@ function createCanvasStepContext(options: {
   const dispatchAction = createDispatchAction(props, interactive)
   const onBeginStepDrag: StepRenderContext['onBeginStepDrag'] =
     interactive && props.dispatch !== undefined && props.captureDocumentTicket !== undefined
-      ? (stepId, stepKey, event, sourceEl) => {
+      ? (stepKey, event, sourceEl) => {
           const hostEl = ui.stageHostEl
           const dispatch = props.dispatch
           const captureTicket = props.captureDocumentTicket
@@ -1332,11 +1332,11 @@ function createCanvasStepContext(options: {
             event,
             sourceEl,
             hostEl,
-            dragKey: stepId,
+            dragKey: stepKey,
             signal: ui.ownerSignal,
             sampler: createFlowDragSampler({
               hostEl,
-              dragKey: stepId,
+              dragKey: stepKey,
               zoom: () => ui.zoom / 100,
               tree,
               key: stepKey,
@@ -1360,7 +1360,7 @@ function createCanvasStepContext(options: {
               const previewLayout = layoutFlow({ tree: preview, ...layoutInput })
               props.workObserver?.layoutComputed?.()
               reflow.show(previewLayout)
-              ui.activeDragKey = activeKey
+              ui.activeDragKey = activeKey === stepKey ? stepKey : undefined
             },
             onCommit: (_preview, move) => {
               ui.activeDragKey = undefined
@@ -1398,7 +1398,7 @@ function createCanvasStepContext(options: {
     highlightedVariable: props.highlightedVariable,
     highlightedConsumersByStep: buildLineageLookup(targetDoc, props.highlightedVariable, keyOf),
     breakpoints: props.breakpoints,
-    pausedStepId: props.pausedStepId,
+    pausedStepKey: props.pausedStepKey,
     showEditControls: props.showEditControls === true,
     showDebugControls: props.showDebugControls === true,
     ui,

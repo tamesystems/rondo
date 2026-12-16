@@ -874,6 +874,14 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
             "name": "leaves the listener, timer, frame and tween ledger clean after every ending"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
+            "name": "local debugger paused on one duplicate native ID marks only that card as paused"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
+            "name": "dragging one of two cards with the same native ID marks only it, floats only it and commits its key"
           }
         ],
         "steps": [
@@ -1481,6 +1489,14 @@
           {
             "file": "scripts/architecture.test.ts",
             "name": "bans DOM and geometry imports in every candidate builder and routes canvas commands through one ticket-checked dispatch"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
+            "name": "local debugger paused on one duplicate native ID marks only that card as paused"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
+            "name": "dragging one of two cards with the same native ID marks only it, floats only it and commits its key"
           }
         ],
         "steps": [

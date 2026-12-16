@@ -118,7 +118,7 @@ function stubRootDragGeometry(dragStepId: string, zoom: number): void {
     if (this.getAttribute('data-flow-stage-scroll') === 'true') {
       return hostRect
     }
-    if (this.getAttribute('data-drag-id') === dragStepId) {
+    if (this.getAttribute('data-step-id') === dragStepId) {
       return sourceRect
     }
     return makeRect(0, 0, 0, 0)
