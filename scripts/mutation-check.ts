@@ -34,11 +34,12 @@ export function appliesTo(mutant: Mutant, source: string): boolean {
   return source.split(mutant.find).length === 2
 }
 
-function runTests(copy: string, target?: string): Verdict {
+function runTests(copy: string, target?: string, thorough = false): Verdict {
   const targets = target === undefined ? [] : [target]
   const verdict = runVitestTargetsSync(copy, targets, {
-    timeoutMs: 180_000,
+    timeoutMs: thorough ? 600_000 : 180_000,
     singleWorker: false,
+    bail: !thorough,
   })
   if (verdict.kind === 'inconclusive' && verdict.reason === 'exit 1 with no failing test named') {
     // Multi-worker `--bail 1` can drop the failing test report; retry serially for a named verdict.
@@ -64,7 +65,9 @@ const describeVerdict = (verdict: Verdict): string =>
  * A kill counts only if the killing test file kills the mutant again on its own: an unrelated
  * test failing intermittently under mutation load is not evidence (it would hide a survivor).
  */
-function confirmKill(verdict: Verdict, run: (target?: string) => Verdict): Verdict {
+type Run = (target?: string, thorough?: boolean) => Verdict
+
+function confirmKill(verdict: Verdict, run: Run): Verdict {
   const file = verdict.kind === 'killed' ? killingFile(verdict.by) : undefined
   if (verdict.kind !== 'killed' || file === undefined) {
     return verdict
@@ -76,11 +79,12 @@ function confirmKill(verdict: Verdict, run: (target?: string) => Verdict): Verdi
 
 /**
  * A confirmed local kill is enough evidence. Anything else gets the whole suite, and a survivor,
- * crash or unconfirmed kill there gets one more whole-suite run before it can fail the gate: the
- * first failing test under load can be an intermittent crash elsewhere. Runs that disagree
+ * crash or unconfirmed kill there gets one more whole-suite run, without --bail, before it can fail
+ * the gate: the first failing test can be a crash elsewhere (intermittent or not) that hides an
+ * assertion kill. Runs that disagree
  * without a confirmed kill are inconclusive, never quietly passed.
  */
-export function testMutation(file: string, run: (target?: string) => Verdict): Verdict {
+export function testMutation(file: string, run: Run): Verdict {
   const local = confirmKill(run(dirname(file)), run)
   if (local.kind === 'killed') {
     return local
@@ -89,7 +93,7 @@ export function testMutation(file: string, run: (target?: string) => Verdict): V
   if (first.kind === 'killed') {
     return first
   }
-  const second = confirmKill(run(), run)
+  const second = confirmKill(run(undefined, true), run)
   if (second.kind === 'killed' || describeVerdict(first) === describeVerdict(second)) {
     return second
   }
@@ -184,7 +188,9 @@ function main() {
         path,
         source.replace(mutant.find, () => mutant.replace),
       )
-      const verdict = testMutation(mutant.file, (target) => runTests(copy, target))
+      const verdict = testMutation(mutant.file, (target, thorough) =>
+        runTests(copy, target, thorough),
+      )
       writeFileSync(path, source)
       const gap = gapIn(mutant, verdict)
       if (gap !== undefined) {

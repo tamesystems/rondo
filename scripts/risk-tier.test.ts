@@ -1,7 +1,13 @@
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { approvalQuestion, classifyChange, globToRegExp, readPolicy } from './risk-tier.ts'
+import {
+  approvalQuestion,
+  changedFiles,
+  classifyChange,
+  globToRegExp,
+  readPolicy,
+} from './risk-tier.ts'
 
 const POLICY = readPolicy(resolve(import.meta.dirname, '..'))
 
@@ -87,5 +93,13 @@ describe('approvalQuestion', () => {
     ).toBe(
       'Merge "fix(studio): require the reviewed envelope"?\nIt needs your OK because it changes:\n  - publishing or the catalog (M2, M7) (quick-publish.ts)\nAll automatic checks passed. (merge / leave)',
     )
+  })
+})
+
+describe('changedFiles', () => {
+  it('refuses an unreadable range instead of calling it no change', () => {
+    expect(() =>
+      changedFiles(resolve(import.meta.dirname, '..'), 'HEAD', 'no-such-ref-xyz'),
+    ).toThrow(/Cannot diff/)
   })
 })

@@ -191,6 +191,21 @@ describe('what counts as a kill', () => {
     })
   })
 
+  it('an assertion kill anywhere in an unbailed run, over a crash that failed first', () => {
+    const output = [
+      ' FAIL  app/ops.test.ts > operator > blocks the command',
+      "TypeError: Cannot read properties of undefined (reading 'id')",
+      '⎯⎯⎯⎯⎯⎯⎯⎯',
+      ' FAIL  app/claims.test.ts > claims > reconciles an unknown outcome',
+      'AssertionError: expected "failed" to be "unknown"',
+    ].join('\n')
+    expect(readRun(1, output)).toEqual({
+      kind: 'killed',
+      by: 'app/claims.test.ts > claims > reconciles an unknown outcome',
+    })
+    expect(readRun(1, output.split('⎯⎯⎯⎯⎯⎯⎯⎯')[0] ?? '')).toMatchObject({ kind: 'crashed' })
+  })
+
   it('a clean exit is a survivor', () => {
     expect(readRun(0, '')).toEqual({ kind: 'survived' })
   })
@@ -257,18 +272,21 @@ describe('mutation test scope', () => {
     expect(verdict).toEqual({ kind: 'survived' })
   })
 
-  it('reruns the whole suite once before a crash can fail the gate', () => {
+  it('reruns the whole suite once, unbailed, before a crash can fail the gate', () => {
     const whole: Verdict[] = [
       { kind: 'crashed', by: 'app/o/ops.test.ts > x', detail: 'TypeError' },
       WHOLE,
     ]
-    const verdict = testMutation('app/a/module.ts', (scope) => {
+    const thorough: (boolean | undefined)[] = []
+    const verdict = testMutation('app/a/module.ts', (scope, unbailed) => {
       if (scope === undefined) {
+        thorough.push(unbailed)
         return whole.shift() ?? { kind: 'survived' }
       }
       return scope === 'app/a' ? { kind: 'survived' } : WHOLE
     })
     expect(verdict).toEqual(WHOLE)
+    expect(thorough).toEqual([undefined, true])
   })
 
   it('reports disagreeing runs without a confirmed kill as inconclusive', () => {

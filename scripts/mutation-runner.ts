@@ -114,16 +114,33 @@ export function readRun(status: number | null, output: string): Verdict {
   if (early !== undefined) {
     return early
   }
-  const failed = /^\s*FAIL\s+(\S.* > .+?)\r?\n\s*(\w+)(.*)/m.exec(output)
-  const [, by, cause, detail = ''] = failed ?? []
-  if (status !== 1 || by === undefined || cause === undefined) {
-    return { kind: 'inconclusive', reason: `exit ${status} with no failing test named` }
+  const verdicts = status === 1 ? namedFailures(output) : []
+  // Without --bail several tests can fail: any assertion kill outranks a crash elsewhere, which may
+  // be an unrelated test tripping over the same break first.
+  return (
+    verdicts.find((verdict) => verdict.kind === 'killed') ??
+    verdicts[0] ?? { kind: 'inconclusive', reason: `exit ${status} with no failing test named` }
+  )
+}
+
+function namedFailures(output: string): Verdict[] {
+  const verdicts: Verdict[] = []
+  for (const failed of output.matchAll(/^\s*FAIL\s+(\S.* > .+?)\r?\n\s*(\w+)(.*)/gm)) {
+    const [, by, cause, detail = ''] = failed
+    if (by === undefined || cause === undefined) {
+      continue
+    }
+    const classified = classifyFailureCause(
+      { name: cause, detail },
+      extractFailureBlock(output, failed.index),
+    )
+    verdicts.push(
+      classified.kind === 'killed'
+        ? { kind: 'killed', by }
+        : { kind: 'crashed', by, detail: classified.detail },
+    )
   }
-  const block = extractFailureBlock(output, failed?.index ?? 0)
-  const classified = classifyFailureCause({ name: cause, detail }, block)
-  return classified.kind === 'killed'
-    ? { kind: 'killed', by }
-    : { kind: 'crashed', by, detail: classified.detail }
+  return verdicts
 }
 
 function workspaceNodeModules(rootDir: string): string[] {
@@ -180,6 +197,8 @@ export interface RunVitestOptions {
   readonly timeoutMs?: number | undefined
   readonly maxOutputBytes?: number | undefined
   readonly singleWorker?: boolean | undefined
+  /** Stop at the first failing test (default). Off collects every failure, to find a kill. */
+  readonly bail?: boolean | undefined
 }
 
 function buildVitestEnv(): NodeJS.ProcessEnv {
@@ -191,9 +210,17 @@ function buildVitestArgs(
   copy: string,
   targets: readonly string[],
   singleWorker: boolean,
+  bail = true,
 ): readonly string[] {
   const vp = join(copy, 'node_modules', 'vite-plus', 'bin', 'vp')
-  return [vp, 'test', 'run', '--bail', '1', ...(singleWorker ? ['--maxWorkers=1'] : []), ...targets]
+  return [
+    vp,
+    'test',
+    'run',
+    ...(bail ? ['--bail', '1'] : []),
+    ...(singleWorker ? ['--maxWorkers=1'] : []),
+    ...targets,
+  ]
 }
 
 // `@xstate/test` model tests persist failing fixtures under `.xstate-test`; a fixture saved while
@@ -210,7 +237,7 @@ export function runVitestTargetsSync(
 ): Verdict {
   const timeoutMs = options.timeoutMs ?? 180_000
   const maxBuffer = options.maxOutputBytes ?? DEFAULT_OUTPUT_BYTES_MAX
-  const args = buildVitestArgs(copy, targets, options.singleWorker ?? false)
+  const args = buildVitestArgs(copy, targets, options.singleWorker ?? false, options.bail ?? true)
   clearModelFailureStore(copy)
   // Node runs vp itself: no pnpm shim, so no shell on Windows.
   const run = spawnSync(process.execPath, [...args], {

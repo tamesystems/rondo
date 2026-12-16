@@ -125,9 +125,12 @@ export function readPolicy(root: string): RiskPolicy {
 }
 
 export function changedFiles(root: string, from: string, to: string): readonly string[] {
-  return (git(root, ['diff', '--name-only', '--find-renames', from, to, '--']) ?? '')
-    .split('\n')
-    .filter((line) => line !== '')
+  const names = git(root, ['diff', '--name-only', '--find-renames', from, to, '--'])
+  if (names === undefined) {
+    // An unreadable diff must never classify as "no changes", which would be auto.
+    throw new Error(`Cannot diff ${from}..${to}: name one commit or branch.`)
+  }
+  return names.split('\n').filter((line) => line !== '')
 }
 
 export function commitSubjects(root: string, from: string, to: string): readonly string[] {
@@ -138,8 +141,12 @@ export function commitSubjects(root: string, from: string, to: string): readonly
 
 if (import.meta.main) {
   const root = resolve('.')
-  const target = process.argv.slice(2).find((arg) => !arg.startsWith('--')) ?? 'HEAD'
-  const base = git(root, ['merge-base', 'main', target])?.trim() ?? 'main'
+  const name = process.argv.slice(2).find((arg) => !arg.startsWith('--')) ?? 'HEAD'
+  const target = git(root, ['rev-parse', '--verify', '--quiet', `${name}^{commit}`])?.trim()
+  const base = target === undefined ? undefined : git(root, ['merge-base', 'main', target])?.trim()
+  if (target === undefined || base === undefined) {
+    throw new Error(`${name} is not a commit with history in common with main.`)
+  }
   const decision = classifyChange(readPolicy(root), changedFiles(root, base, target), [])
   process.stdout.write(`${describeTier(decision, commitSubjects(root, base, target), false)}\n`)
 }
