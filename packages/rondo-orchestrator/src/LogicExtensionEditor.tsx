@@ -4,7 +4,6 @@ import {
   Banner,
   Button,
   color,
-  createDomSampler,
   createStackingSampler,
   d,
   font,
@@ -46,14 +45,12 @@ export interface LogicExtensionEditorProps {
   readonly doc: LogicExtensionDoc
   readonly studioClient: StudioReadClient
   readonly onChange: (next: LogicExtensionDoc) => void
-  readonly captureEditTicket?: (() => WorkbenchAsyncTicket) | undefined
-  readonly isEditTicketCurrent?: ((ticket: WorkbenchAsyncTicket) => boolean) | undefined
-  readonly commitEdit?:
-    | ((
-        next: LogicExtensionDoc,
-        ticket: WorkbenchAsyncTicket | undefined,
-      ) => LogicExtensionCommitOutcome)
-    | undefined
+  readonly captureEditTicket: () => WorkbenchAsyncTicket
+  readonly isEditTicketCurrent: (ticket: WorkbenchAsyncTicket) => boolean
+  readonly commitEdit: (
+    next: LogicExtensionDoc,
+    ticket: WorkbenchAsyncTicket,
+  ) => LogicExtensionCommitOutcome
   readonly zoom?: number | (() => number) | undefined
 }
 
@@ -232,7 +229,7 @@ function moveStmtTree(
 interface LexEditTicket {
   readonly sourceFingerprint: string
   readonly statementSignature: string
-  readonly external?: WorkbenchAsyncTicket | undefined
+  readonly workbench: WorkbenchAsyncTicket
 }
 
 interface LexMenuState {
@@ -998,7 +995,6 @@ function beginLexStatementDrag(options: {
   readonly sourceEl: HTMLElement
   readonly ownerSignal: AbortSignal
   readonly zoom: number | (() => number) | undefined
-  readonly buildContext: (interactive: boolean) => StatementListContext
   readonly captureTicket: () => LexEditTicket
   readonly commitCandidate: (
     statements: readonly LogicExtensionStatement[],
@@ -1026,14 +1022,6 @@ function beginLexStatementDrag(options: {
     state: () => candidate.state,
   }))
   const dragTicket = options.captureTicket()
-  const domFallback = createDomSampler<{ readonly id: string }, readonly LogicExtensionStatement[]>(
-    {
-      hostEl,
-      dragKey: stmtId,
-      zoom: options.zoom,
-      renderCandidate: (candStmts) => renderStatementList(candStmts, options.buildContext(false)),
-    },
-  )
   local.menu = undefined
   local.notice = undefined
   startDeclarativeDrag({
@@ -1056,7 +1044,6 @@ function beginLexStatementDrag(options: {
           grab,
           zoom,
         }),
-      fallback: domFallback,
     }),
     dragSpec: d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin'),
     onPreview: (nextStmts, activeId) => {
@@ -1091,21 +1078,17 @@ type LexPropsReader = () => LogicExtensionEditorProps
 
 function captureLexEditTicket(
   doc: LogicExtensionDoc,
-  external: WorkbenchAsyncTicket | undefined,
+  workbench: WorkbenchAsyncTicket,
 ): LexEditTicket {
   return {
     sourceFingerprint: doc.sourceFingerprint,
     statementSignature: lexStatementTreeSignature(doc.statements),
-    external,
+    workbench,
   }
 }
 
 function isLexTicketCurrent(props: LogicExtensionEditorProps, ticket: LexEditTicket): boolean {
-  if (
-    ticket.external !== undefined &&
-    props.isEditTicketCurrent !== undefined &&
-    !props.isEditTicketCurrent(ticket.external)
-  ) {
+  if (!props.isEditTicketCurrent(ticket.workbench)) {
     return false
   }
   return (
@@ -1174,23 +1157,18 @@ function commitLexStatements(options: {
   if (built.kind === 'unchanged') {
     return 'unchanged'
   }
-  if (props.commitEdit !== undefined) {
-    const outcome = props.commitEdit(built.next, ticket.external)
-    if (outcome === 'rejected') {
-      showLexStaleNotice(local)
-      onRender()
-      return 'rejected'
-    }
-    local.notice = undefined
-    if (outcome === 'applied') {
-      local.announcement = 'Moved statement.'
-    }
+  const outcome = props.commitEdit(built.next, ticket.workbench)
+  if (outcome === 'rejected') {
+    showLexStaleNotice(local)
     onRender()
-    return outcome
+    return 'rejected'
   }
   local.notice = undefined
-  props.onChange(built.next)
-  return 'applied'
+  if (outcome === 'applied') {
+    local.announcement = 'Moved statement.'
+  }
+  onRender()
+  return outcome
 }
 
 function commitLexMutation(options: {
@@ -1200,7 +1178,7 @@ function commitLexMutation(options: {
   readonly onRender: () => void
 }): void {
   const { props, local, statements, onRender } = options
-  const ticket = captureLexEditTicket(props.doc, props.captureEditTicket?.())
+  const ticket = captureLexEditTicket(props.doc, props.captureEditTicket())
   commitLexStatements({ props, local, statements, ticket, onRender })
 }
 
@@ -1213,7 +1191,7 @@ function openLexMenu(
   const candidates = buildLexStatementDragCandidates(props.doc.statements, statementId).filter(
     (candidate) => candidate.state !== props.doc.statements,
   )
-  const ticket = captureLexEditTicket(props.doc, props.captureEditTicket?.())
+  const ticket = captureLexEditTicket(props.doc, props.captureEditTicket())
   local.menu = { statementId, ticket, candidates }
   onRender()
 }
@@ -1404,17 +1382,8 @@ function createLexStatementContext(options: {
             sourceEl,
             ownerSignal,
             zoom,
-            buildContext: (probeInteractive) =>
-              createLexStatementContext({
-                readProps,
-                local,
-                onRender,
-                interactive: probeInteractive,
-                ownerSignal,
-                zoom,
-              }),
             captureTicket: () =>
-              captureLexEditTicket(readProps().doc, readProps().captureEditTicket?.()),
+              captureLexEditTicket(readProps().doc, readProps().captureEditTicket()),
             commitCandidate: (statements, ticket) => {
               commitLexStatements({
                 props: readProps(),

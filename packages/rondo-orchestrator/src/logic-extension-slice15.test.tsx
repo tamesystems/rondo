@@ -523,9 +523,19 @@ interface LexHostProps {
 
 function LexHost(handle: Handle<LexHostProps>) {
   let doc = handle.props.initial
+  let revision = 0
+  const ticket = () => ({
+    sessionId: 1,
+    docLoadId: 1,
+    family: 'logic_extension' as const,
+    omwObjectName: 'LEX_Slice15',
+    revision,
+    baseFingerprint: 'fp',
+  })
   handle.props.controller.getDoc = () => doc
   handle.props.controller.setDoc = (next: LogicExtensionDoc) => {
     doc = next
+    revision += 1
     requestRender(handle)
   }
   return () => (
@@ -534,8 +544,22 @@ function LexHost(handle: Handle<LexHostProps>) {
       studioClient={createOfflineStudioClient()}
       onChange={(next) => {
         handle.props.onChange(next)
+      }}
+      captureEditTicket={ticket}
+      isEditTicketCurrent={(current) =>
+        current.revision === revision &&
+        current.family === 'logic_extension' &&
+        current.omwObjectName === 'LEX_Slice15'
+      }
+      commitEdit={(next, current) => {
+        if (current.revision !== revision) {
+          return 'rejected'
+        }
         doc = next
+        revision += 1
+        handle.props.onChange(next)
         requestRender(handle)
+        return 'applied'
       }}
       zoom={handle.props.zoom}
     />
@@ -772,6 +796,35 @@ describe('R12 slice 15 Logic Extension', () => {
     expect(nestedMount.onChange).toHaveBeenCalledTimes(1)
     expect(nestedMount.onChange.mock.calls[0]?.[0]?.statements).toEqual(nestedCandidate.state)
     expect(nestedDrag.candidateId).toBe('line_5:then:0')
+  })
+
+  it('uses stacking arithmetic only and cancels without DOM sampling when geometry is unavailable', async () => {
+    const statements = [assignment(1), ifStatement(3, [], []), table(2)]
+    const mountA = mount({ statements })
+    const appended: Node[] = []
+    const originalAppend = document.body.append.bind(document.body)
+    vi.spyOn(document.body, 'append').mockImplementation((...nodes: (Node | string)[]) => {
+      for (const node of nodes) {
+        if (node instanceof Node) {
+          appended.push(node)
+        }
+      }
+      return originalAppend(...nodes)
+    })
+    grip(mountA.container, 'line_1').dispatchEvent(pointerEvent('pointerdown', 50, 30))
+    window.dispatchEvent(pointerEvent('pointermove', 90, 30))
+    window.dispatchEvent(pointerEvent('pointerup', 90, 30))
+    await waitPastClickSuppression()
+    mountA.root.flush()
+    expect(
+      appended.some(
+        (node) =>
+          node instanceof HTMLElement &&
+          node.getAttribute('aria-hidden') === 'true' &&
+          node.style.left === '-10000px',
+      ),
+    ).toBe(false)
+    expect(mountA.onChange).not.toHaveBeenCalled()
   })
 
   it('E1 commits the last shown candidate as an independent expected document', async () => {

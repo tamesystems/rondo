@@ -1996,7 +1996,7 @@ function renderEditableComponentEditor(options: {
           }
           const outcome = commitTicketedComponentEdit(
             st.doc,
-            ticket ?? captureDocumentTicket(st),
+            ticket,
             editContextOf(st),
             nextComponent,
           )

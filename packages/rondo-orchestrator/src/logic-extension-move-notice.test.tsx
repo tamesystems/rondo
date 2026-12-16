@@ -20,6 +20,52 @@ CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string
   }
 }
 
+function noticeLaneRect(lane: string): DOMRect | undefined {
+  if (lane.startsWith('then:')) {
+    return makeRect(11, 116, 85, 60)
+  }
+  if (lane.startsWith('else:')) {
+    return makeRect(104, 116, 85, 60)
+  }
+  return undefined
+}
+
+function noticeStructureRect(el: HTMLElement): DOMRect | undefined {
+  const lane = noticeLaneRect(el.getAttribute('data-lex-lane') ?? '')
+  if (lane !== undefined) {
+    return lane
+  }
+  if (el.hasAttribute('data-lex-nested')) {
+    return makeRect(11, 112, 178, 64)
+  }
+  if (el.hasAttribute('data-lex-empty')) {
+    const parentLane =
+      el.closest<HTMLElement>('[data-lex-lane]')?.getAttribute('data-lex-lane') ?? ''
+    return makeRect(parentLane.startsWith('else:') ? 113 : 20, 151, 67, 16)
+  }
+  if (el.getAttribute('data-lex-list') === 'root') {
+    return makeRect(0, 0, 600, 185)
+  }
+  if (el.matches('[data-lex-host]')) {
+    return makeRect(0, 0, 600, 185)
+  }
+  return undefined
+}
+
+function noticeCardRect(el: HTMLElement): DOMRect | undefined {
+  if (el.getAttribute('data-drag-id') === 'line_1') {
+    return makeRect(0, 0, 200, 60)
+  }
+  if (el.getAttribute('data-drag-id') === 'line_3') {
+    return makeRect(0, 65, 200, 120)
+  }
+  return undefined
+}
+
+function noticeRectFor(el: HTMLElement): DOMRect {
+  return noticeCardRect(el) ?? noticeStructureRect(el) ?? makeRect(0, 0, 0, 0)
+}
+
 const roots: ReturnType<typeof createRoot>[] = []
 
 afterEach(() => {
@@ -97,6 +143,19 @@ describe('M10 E3 Logic Extension refused move notice', () => {
         doc={doc}
         studioClient={createOfflineStudioClient()}
         onChange={onChange}
+        captureEditTicket={() => ({
+          sessionId: 1,
+          docLoadId: 1,
+          family: 'logic_extension',
+          omwObjectName: 'LEX_MalformedMove',
+          revision: 0,
+          baseFingerprint: 'fp',
+        })}
+        isEditTicketCurrent={() => true}
+        commitEdit={(next) => {
+          onChange(next)
+          return 'applied'
+        }}
       />,
     )
     root.flush()
@@ -104,20 +163,7 @@ describe('M10 E3 Logic Extension refused move notice', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement,
     ) {
-      if (this.getAttribute('aria-hidden') === 'true') {
-        return makeRect(-10000, 0, 600, 400)
-      }
-      if (this.closest('[aria-hidden="true"]') !== null) {
-        const nested = this.closest('[data-drag-id="line_3"]') !== null
-        return makeRect(-10000, nested ? 300 : 10, 200, 60)
-      }
-      if (this.getAttribute('data-drag-id') === 'line_1') {
-        return makeRect(0, 0, 200, 60)
-      }
-      if (this.querySelector('[data-drag-id="line_1"]') !== null) {
-        return makeRect(0, 0, 600, 400)
-      }
-      return makeRect(0, 0, 200, 60)
+      return noticeRectFor(this)
     })
 
     const card = container.querySelector<HTMLElement>('[data-drag-id="line_1"]')
@@ -125,8 +171,8 @@ describe('M10 E3 Logic Extension refused move notice', () => {
     const grip = card?.querySelector<HTMLElement>('span[title^="Drag to reorder"]')
     expect(grip).not.toBeNull()
     grip?.dispatchEvent(pointerEvent('pointerdown', 50, 30))
-    window.dispatchEvent(pointerEvent('pointermove', 50, 330))
-    window.dispatchEvent(pointerEvent('pointerup', 50, 330))
+    window.dispatchEvent(pointerEvent('pointermove', 70, 116))
+    window.dispatchEvent(pointerEvent('pointerup', 70, 116))
     await flushMicrotasks()
     root.flush()
 

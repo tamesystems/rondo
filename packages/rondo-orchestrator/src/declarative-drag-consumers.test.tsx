@@ -90,6 +90,17 @@ function formRequestDoc(): FormRequestDoc {
   }
 }
 
+function lexTicket() {
+  return {
+    sessionId: 1,
+    docLoadId: 1,
+    family: 'logic_extension' as const,
+    omwObjectName: 'LEX_Drag',
+    revision: 0,
+    baseFingerprint: 'fp',
+  }
+}
+
 function logicExtensionDoc(): LogicExtensionDoc {
   return {
     kind: 'logic_extension',
@@ -266,6 +277,9 @@ describe('M10 E5 drag consumers clean up their listeners', () => {
         doc={logicExtensionDoc()}
         studioClient={createOfflineStudioClient()}
         onChange={vi.fn()}
+        captureEditTicket={lexTicket}
+        isEditTicketCurrent={() => true}
+        commitEdit={() => 'applied'}
       />,
     )
     const card = container.querySelector<HTMLElement>('[data-drag-id="stmt-a"]')
@@ -289,6 +303,9 @@ describe('M10 E5 drag consumers clean up their listeners', () => {
         doc={logicExtensionDoc()}
         studioClient={createOfflineStudioClient()}
         onChange={vi.fn()}
+        captureEditTicket={lexTicket}
+        isEditTicketCurrent={() => true}
+        commitEdit={() => 'applied'}
       />,
     )
     const card = container.querySelector<HTMLElement>('[data-drag-id="stmt-a"]')

@@ -48,14 +48,12 @@ export interface ComponentEditorPanelProps {
   readonly doc: EditableComponentCodecDocument
   readonly studioClient: StudioReadClient
   readonly onChange: (next: EditableComponentCodecDocument) => void
-  readonly captureEditTicket?: (() => WorkbenchAsyncTicket) | undefined
-  readonly isEditTicketCurrent?: ((ticket: WorkbenchAsyncTicket) => boolean) | undefined
-  readonly commitComponentEditWithTicket?:
-    | ((
-        next: EditableComponentCodecDocument,
-        ticket: WorkbenchAsyncTicket | undefined,
-      ) => LogicExtensionCommitOutcome)
-    | undefined
+  readonly captureEditTicket: () => WorkbenchAsyncTicket
+  readonly isEditTicketCurrent: (ticket: WorkbenchAsyncTicket) => boolean
+  readonly commitComponentEditWithTicket: (
+    next: EditableComponentCodecDocument,
+    ticket: WorkbenchAsyncTicket,
+  ) => LogicExtensionCommitOutcome
 }
 
 interface SchemaLookupState {
