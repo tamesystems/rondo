@@ -59,8 +59,35 @@ describe('checkMerge', () => {
     expect(checkMerge(input())).toBeUndefined()
   })
 
+  it('merges a low-risk gated change without asking, but never an ungated one', () => {
+    const auto = { tier: 'auto' as const, reasons: [] }
+    expect(checkMerge(input({ approved: '', tier: auto }))).toBeUndefined()
+    expect(checkMerge(input({ approved: '', tier: auto, receipt: undefined }))?.kind).toBe(
+      'no-receipt',
+    )
+    expect(checkMerge(input({ approved: '', tier: auto, andon: ANDON }))?.kind).toBe('line-stopped')
+  })
+
+  it('merges a review-tier change once the orchestrator records what it checked', () => {
+    const review = { tier: 'review' as const, reasons: ['writes to JDE'] }
+    expect(
+      checkMerge(input({ approved: '', tier: review, reviewed: 'read the diff' })),
+    ).toBeUndefined()
+    const refusal = checkMerge(input({ approved: '', tier: review }))
+    expect(refusal === undefined ? '' : describeRefusal(refusal)).toContain('- writes to JDE')
+  })
+
+  it('hands the plain-language question back when a high-risk change has no approval', () => {
+    const refusal = checkMerge(
+      input({ approved: '', tier: { tier: 'user', reasons: ['x'] }, question: 'Merge "a"?' }),
+    )
+    expect(refusal === undefined ? '' : describeRefusal(refusal)).toContain('Merge "a"?')
+  })
+
   it.each([
     ['no-approval', { approved: '  ' }],
+    ['no-approval', { approved: '', tier: { tier: 'user', reasons: ['signing'] } }],
+    ['no-review', { approved: '', tier: { tier: 'review', reasons: ['writes'] } }],
     ['dirty', { clean: false }],
     ['no-receipt', { receipt: undefined }],
     ['no-receipt', { receipt: receipt({ sha: 'c'.repeat(40) }) }],

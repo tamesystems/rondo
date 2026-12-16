@@ -1,0 +1,132 @@
+{
+  "version": 2,
+  "note": "Who must look at a merge. auto: a passing gate receipt is enough. review: the orchestrator reads the diff and records what it checked (--reviewed). user: the user approves in plain language (--approved). Paths follow docs/GUARANTEES.md. Adding checks (tests, mutants, architecture bans) needs no one beyond the gate; weakening one is caught by hygiene and routed to the user through userAllowances. Changing this file needs the user. Tuned with `pnpm run outcome-eval` on 2026-12-16: product areas fire at 58-79% precision against a 34% base rate of defect-causing commits; a broad 'any guard file' area fired on half of all commits at 37% and was narrowed.",
+  "areas": [
+    {
+      "needs": "user",
+      "reason": "signing, trust pins or verification (M6)",
+      "paths": [
+        "**/*sign*.ts",
+        "**/*trust*.ts",
+        "**/signature.ts",
+        "**/floor-signature.ts"
+      ]
+    },
+    {
+      "needs": "user",
+      "reason": "login, sessions, OIDC or nonces (M8)",
+      "paths": [
+        "**/auth/**",
+        "**/*auth*.ts",
+        "**/oidc*.ts",
+        "**/secure-session.ts",
+        "packages/rondo-packager/src/*gateway*.ts"
+      ]
+    },
+    {
+      "needs": "user",
+      "reason": "approvals (M11)",
+      "paths": [
+        "**/approval*.ts"
+      ]
+    },
+    {
+      "needs": "user",
+      "reason": "publishing or the catalog (M2, M7)",
+      "paths": [
+        "**/*publish*.ts",
+        "**/*Publish*.tsx",
+        "**/*catalog-journal*.ts",
+        "**/jde-catalog.ts",
+        "**/catalog.ts"
+      ]
+    },
+    {
+      "needs": "review",
+      "reason": "writes to JDE, PLC tags or printers (M1-M3)",
+      "paths": [
+        "**/*write*.ts",
+        "**/guarded-write.ts",
+        "**/execution-envelope.ts",
+        "**/session-*.ts",
+        "**/stack-session.ts",
+        "**/session-fsm.ts",
+        "packages/rondo-ignition-web/src/**",
+        "packages/rondo-host/src/ignition-gateway-client.ts"
+      ]
+    },
+    {
+      "needs": "review",
+      "reason": "durable journals and storage (M2)",
+      "paths": [
+        "packages/durable-effects/src/**",
+        "**/durable*.ts",
+        "**/*journal*.ts",
+        "**/blob-store.ts"
+      ]
+    },
+    {
+      "needs": "review",
+      "reason": "parsing stacks at the trust boundary (M11)",
+      "paths": [
+        "packages/rondo-stacks/src/spec.ts",
+        "packages/rondo-stacks/src/spec-schema*.ts",
+        "packages/rondo-stacks/schema/**"
+      ]
+    },
+    {
+      "needs": "user",
+      "reason": "the rules that decide approvals, gates and guarantees",
+      "paths": [
+        "docs/GUARANTEES.md",
+        ".agents/delegation/**",
+        "docs/verifiability/guarantee-evidence-ratchet.json",
+        "scripts/risk-tier.ts",
+        "scripts/merge-gated.ts",
+        "scripts/delegate-gate.ts",
+        "scripts/delegate-hygiene.ts",
+        "scripts/line-state.ts",
+        "scripts/andon.ts",
+        "scripts/reset-delegate.ts",
+        "scripts/check-brief.ts"
+      ]
+    },
+    {
+      "needs": "user",
+      "reason": "CI, release or deploy workflows",
+      "paths": [
+        ".github/**",
+        "scripts/release.ts"
+      ]
+    },
+    {
+      "needs": "user",
+      "reason": "dependencies (the lockfile changed)",
+      "paths": [
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml"
+      ]
+    },
+    {
+      "needs": "review",
+      "reason": "package manifests (scripts or dependency ranges)",
+      "paths": [
+        "package.json",
+        "**/package.json"
+      ]
+    }
+  ],
+  "userAllowances": [
+    "evidence-gap-removed",
+    "evidence-ref-removed",
+    "gap-ceiling-changed",
+    "tier0-weakened",
+    "mutation-baseline-weakened",
+    "effect-allowlist-grown",
+    "guard-weakened",
+    "locked-test-edited",
+    "batch-too-large",
+    "live-default",
+    "optional-safety-option"
+  ]
+}

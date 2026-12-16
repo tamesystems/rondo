@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { parseLedger, summarize } from './defect-ledger.ts'
+import { escapeRate, parseLedger, summarize } from './defect-ledger.ts'
 
 const ROOT = resolve(import.meta.dirname, '..')
 
@@ -47,7 +47,7 @@ describe('defect ledger', () => {
         ].join('\n'),
       ),
     )
-    expect(summary).toEqual({
+    expect(summary).toMatchObject({
       delegated: 3,
       firstPass: 1,
       sendBackRounds: 3,
@@ -58,5 +58,28 @@ describe('defect ledger', () => {
         ['brief-error', 1],
       ],
     })
+  })
+})
+
+describe('escapes', () => {
+  it('counts defects that reached main per 1,000 merged commits', () => {
+    const summary = summarize(
+      parseLedger(
+        [
+          line({
+            result: 'found-on-main',
+            causes: ['not-in-gate'],
+            caughtBy: 'gate',
+            date: '2026-12-14',
+          }),
+          line({ result: 'reverted', causes: ['merge-order'], caughtBy: 'post-merge' }),
+          line({ result: 'sent-back', rounds: 1, causes: ['lint'], caughtBy: 'gate' }),
+        ].join('\n'),
+      ),
+    )
+    expect(summary.escapes).toBe(2)
+    expect(summary.since).toBe('2026-12-14')
+    expect(escapeRate(summary, 400)).toBe(5)
+    expect(escapeRate(summary, 0)).toBe(0)
   })
 })

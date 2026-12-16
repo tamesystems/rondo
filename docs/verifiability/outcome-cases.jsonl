@@ -1,0 +1,5 @@
+{"commit":"d9a5864","defect":"R13 B1 made parseStackSpec's hand-written checks redundant; two safety mutants survive on main (found by the first gate:delegate run)"}
+{"commit":"1f6fbff","defect":"Quick Publish's reviewedEnvelope is optional and falls back to the current spec, so reviewed-equals-published is tautological (found by gate:main hygiene)"}
+{"commit":"9fa1cfd","defect":"signing-pins.ts: a failed localStorage write is silent, so the admin believes the key was pinned (found by gate:main hygiene)"}
+{"commit":"402cc19","defect":"Legacy deletion also removed architecture bans that guarded correctness: non-unique attempt ids, the untyped invokeBinding export, retired helper names (found by gate:main hygiene)"}
+{"commit":"1c3d1bc","defect":"R8 Phase 0 contract check scanned source text and gave a false failure after renames; replaced by behavioural derivation in 1f6fbff"}

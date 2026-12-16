@@ -4,20 +4,35 @@ import { join, resolve } from 'node:path'
 
 import { readReceipt, type GateReceipt } from './delegate-gate.ts'
 import { describeAndon, git, readLineState, receiptDir, type Andon } from './line-state.ts'
+import {
+  approvalQuestion,
+  changedFiles,
+  classifyChange,
+  commitSubjects,
+  describeTier,
+  readPolicy,
+  type Tier,
+  type TierDecision,
+} from './risk-tier.ts'
 
 // Fast-forwards the current branch (normally main) to a gated commit. Refuses unless:
 //   - the exact commit has a passing `pnpm run gate:delegate` receipt;
 //   - the merge is a fast-forward, so what lands is exactly what was gated (combine several
 //     branches on one chain branch, gate the chain, then merge it);
-//   - the user's approval is quoted with --approved;
+//   - the change's tier (scripts/risk-tier.ts) is met: `user` needs the user's words quoted with
+//     --approved, `review` needs the orchestrator's note of what it checked with --reviewed, and
+//     `auto` needs nothing beyond the receipt. Approving everything turns approval into a rubber
+//     stamp. Pushing to origin is always the user's call;
 //   - the line is running. While the andon is pulled only the fix may land, marked --fixes-andon.
 // Every merge is appended to <git-common-dir>/delegate-gate/merges.jsonl.
 //
-// Usage: pnpm run merge:gated -- <commit-or-branch> --approved="<the user's words>"
+// Usage: pnpm run merge:gated -- <commit-or-branch> [--reviewed="..."] [--approved="<the user's words>"]
+//        pnpm run merge:gated -- <commit-or-branch> --explain   (tier and the question to ask)
 
 export type MergeRefusal =
   | { readonly kind: 'line-stopped'; readonly andon: Andon }
-  | { readonly kind: 'no-approval' }
+  | { readonly kind: 'no-approval'; readonly question: string }
+  | { readonly kind: 'no-review'; readonly reasons: readonly string[] }
   | { readonly kind: 'dirty' }
   | { readonly kind: 'no-receipt'; readonly sha: string }
   | { readonly kind: 'gate-failed'; readonly receipt: GateReceipt }
@@ -25,6 +40,7 @@ export type MergeRefusal =
 
 export interface MergeCheckInput {
   readonly approved: string
+  readonly reviewed?: string | undefined
   readonly clean: boolean
   readonly sha: string
   readonly receipt: GateReceipt | undefined
@@ -32,14 +48,30 @@ export interface MergeCheckInput {
   readonly head: string
   readonly andon?: Andon | null | undefined
   readonly fixesAndon?: boolean | undefined
+  /** Missing means unknown risk, which needs the user. */
+  readonly tier?: TierDecision | undefined
+  readonly question?: string | undefined
+}
+
+function signOffRefusal(input: MergeCheckInput): MergeRefusal | undefined {
+  const tier = input.tier?.tier ?? 'user'
+  const approved = input.approved.trim() !== ''
+  if (tier === 'user' && !approved) {
+    return { kind: 'no-approval', question: input.question ?? '' }
+  }
+  if (tier === 'review' && !approved && (input.reviewed ?? '').trim() === '') {
+    return { kind: 'no-review', reasons: input.tier?.reasons ?? [] }
+  }
+  return undefined
 }
 
 export function checkMerge(input: MergeCheckInput): MergeRefusal | undefined {
   if (input.andon != null && input.fixesAndon !== true) {
     return { kind: 'line-stopped', andon: input.andon }
   }
-  if (input.approved.trim() === '') {
-    return { kind: 'no-approval' }
+  const signOff = signOffRefusal(input)
+  if (signOff !== undefined) {
+    return signOff
   }
   if (!input.clean) {
     return { kind: 'dirty' }
@@ -61,7 +93,9 @@ export function describeRefusal(refusal: MergeRefusal): string {
     case 'line-stopped':
       return `Refused: ${describeAndon(refusal.andon)}. Only the fix may land: merge it with --fixes-andon, then \`pnpm run gate:main\` and \`pnpm run andon -- clear\`.`
     case 'no-approval':
-      return 'Refused: pass --approved="<the user\'s words approving this merge>". Never merge without the user\'s yes.'
+      return `Refused: this change is high-risk and needs the user's yes. Ask them exactly this, then pass --approved="<their words>":\n\n${refusal.question}`
+    case 'no-review':
+      return `Refused: read the diff first, then merge with --reviewed="<what you checked>". It changes:\n${refusal.reasons.map((reason) => `  - ${reason}`).join('\n')}`
     case 'dirty':
       return 'Refused: this checkout has uncommitted changes.'
     case 'no-receipt':
@@ -95,18 +129,63 @@ function recordMerge(root: string, entry: Readonly<Record<string, string>>): voi
   appendFileSync(join(receiptDir(root), 'merges.jsonl'), `${JSON.stringify(entry)}\n`)
 }
 
+function flag(args: readonly string[], name: string): string | undefined {
+  return args.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
+}
+
+function approvalNote(tier: Tier, approved: string, reviewed: string | undefined): string {
+  if (approved !== '') {
+    return approved
+  }
+  return tier === 'review' ? `reviewed: ${reviewed ?? ''}` : 'auto: gate passed'
+}
+
+interface MergeContext {
+  readonly head: string
+  readonly sha: string
+  readonly target: string
+  readonly tier: TierDecision
+  readonly subjects: readonly string[]
+  readonly receipt: GateReceipt | undefined
+}
+
+function mergeContext(root: string, args: readonly string[]): MergeContext {
+  const { target, sha } = resolveTarget(root, args)
+  const head = git(root, ['rev-parse', 'HEAD'])?.trim() ?? ''
+  const receipt = readReceipt(root, sha)
+  return {
+    head,
+    sha,
+    target,
+    receipt,
+    subjects: commitSubjects(root, head, sha),
+    tier: classifyChange(
+      readPolicy(root),
+      changedFiles(root, head, sha),
+      receipt?.allowances ?? [],
+    ),
+  }
+}
+
 function main(): void {
   const root = resolve('.')
   const args = process.argv.slice(2)
-  const { target, sha } = resolveTarget(root, args)
-  const approved =
-    args.find((arg) => arg.startsWith('--approved='))?.slice('--approved='.length) ?? ''
-  const head = git(root, ['rev-parse', 'HEAD'])?.trim() ?? ''
+  const { head, sha, target, tier, subjects, receipt } = mergeContext(root, args)
+  const gatePassed = receipt?.passed === true
+  if (args.includes('--explain')) {
+    process.stdout.write(`${describeTier(tier, subjects, gatePassed)}\n`)
+    return
+  }
+  const approved = flag(args, 'approved') ?? ''
+  const reviewed = flag(args, 'reviewed')
   const refusal = checkMerge({
+    tier,
+    question: approvalQuestion({ subjects, decision: tier, gatePassed }),
+    reviewed,
     approved,
     clean: git(root, ['status', '--porcelain', '--untracked-files=no'])?.trim() === '',
     sha,
-    receipt: readReceipt(root, sha),
+    receipt,
     fastForward:
       spawnSync('git', ['merge-base', '--is-ancestor', head, sha], { cwd: root }).status === 0,
     head,
@@ -122,9 +201,18 @@ function main(): void {
     process.exit(merge.status ?? 1)
   }
   const branch = git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim() ?? 'HEAD'
-  recordMerge(root, { at: new Date().toISOString(), branch, from: head, to: sha, target, approved })
+  const approval = approvalNote(tier.tier, approved, reviewed)
+  recordMerge(root, {
+    at: new Date().toISOString(),
+    branch,
+    from: head,
+    to: sha,
+    target,
+    tier: tier.tier,
+    approved: approval,
+  })
   process.stdout.write(
-    `Fast-forwarded ${branch} to ${sha.slice(0, 12)} (approved: "${approved}").\n`,
+    `Fast-forwarded ${branch} to ${sha.slice(0, 12)} (${tier.tier}: ${approval}).\n`,
   )
 }
 

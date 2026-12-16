@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-import { pendingLedgerPath } from './line-state.ts'
+import { git, pendingLedgerPath } from './line-state.ts'
 
 // The defect ledger (docs/verifiability/defect-ledger.jsonl): one line per delegated result or
 // process defect. Append a line whenever a delegated result is accepted, sent back or reverted,
@@ -125,6 +125,9 @@ export interface LedgerSummary {
   readonly sendBackRounds: number
   readonly caughtBy: Readonly<Record<string, number>>
   readonly causes: readonly (readonly [string, number])[]
+  /** Defects that reached main (found there or reverted off it): the outcome that matters. */
+  readonly escapes: number
+  readonly since: string
 }
 
 function tally(values: readonly string[]): Map<string, number> {
@@ -147,10 +150,17 @@ export function summarize(entries: readonly LedgerEntry[]): LedgerSummary {
     sendBackRounds: delegated.reduce((total, entry) => total + entry.rounds, 0),
     caughtBy: Object.fromEntries(tally(withCauses.map((entry) => entry.caughtBy ?? 'unknown'))),
     causes: [...tally(withCauses.flatMap((entry) => entry.causes))].sort((a, b) => b[1] - a[1]),
+    escapes: entries.filter((entry) => ['found-on-main', 'reverted'].includes(entry.result)).length,
+    since: entries.map((entry) => entry.date).sort()[0] ?? '',
   }
 }
 
-export function formatSummary(summary: LedgerSummary): string {
+/** Escapes per 1,000 commits merged to main since the ledger began. */
+export function escapeRate(summary: LedgerSummary, mergedCommits: number): number {
+  return mergedCommits === 0 ? 0 : (summary.escapes / mergedCommits) * 1000
+}
+
+export function formatSummary(summary: LedgerSummary, mergedCommits?: number): string {
   const pct = (part: number, whole: number): string =>
     whole === 0 ? '-' : `${Math.round((part / whole) * 100)}%`
   const caught = Object.values(summary.caughtBy).reduce((total, count) => total + count, 0)
@@ -160,8 +170,24 @@ export function formatSummary(summary: LedgerSummary): string {
       .map(([by, count]) => `${by} ${count} (${pct(count, caught)})`)
       .join(', ')}`,
     `Goal: most defects caught by the gate, not by review or the user.`,
+    ...(mergedCommits === undefined
+      ? []
+      : [
+          `Escapes to main: ${summary.escapes} in ${mergedCommits} merged commits since ${summary.since} (${escapeRate(summary, mergedCommits).toFixed(1)} per 1,000; the outcome to drive down).`,
+        ]),
     `Causes: ${summary.causes.map(([cause, count]) => `${cause} ${count}`).join(', ')}`,
   ].join('\n')
+}
+
+export function mergedCommitsSince(root: string, since: string): number {
+  const count = git(root, [
+    'rev-list',
+    '--count',
+    '--first-parent',
+    `--since=${since} 00:00`,
+    'main',
+  ])
+  return Number(count?.trim() ?? '0')
 }
 
 function readPending(root: string): string {
@@ -183,7 +209,8 @@ if (import.meta.main) {
     )
   }
   const entries = [...parseLedger(committed), ...pendingEntries]
-  process.stdout.write(`${formatSummary(summarize(entries))}\n`)
+  const summary = summarize(entries)
+  process.stdout.write(`${formatSummary(summary, mergedCommitsSince(root, summary.since))}\n`)
   if (pendingEntries.length > 0 && !process.argv.includes('--flush')) {
     process.stdout.write(
       `(${pendingEntries.length} pending entries not yet committed; run with --flush.)\n`,
