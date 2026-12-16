@@ -49,21 +49,6 @@ function pointerEvent(type: string, clientX: number, clientY: number, button = 0
   return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
 }
 
-function probeHostOf(element: Element): Element | undefined {
-  let current: Element | null = element
-  while (current !== null) {
-    if (
-      current instanceof HTMLElement &&
-      current.style.position === 'fixed' &&
-      current.style.left === '-10000px'
-    ) {
-      return current
-    }
-    current = current.parentElement
-  }
-  return undefined
-}
-
 function makeSingle(
   name: string,
   steps: readonly Record<string, unknown>[],
@@ -110,25 +95,23 @@ function ticketFor(doc: OrchestrationWorkbenchDoc): WorkbenchAsyncTicket {
 
 const HOST_LEFT = 40
 const HOST_TOP = 20
+const CARD_HEIGHT = 56
+const ROW_STEP = CARD_HEIGHT + 10
+const FIRST_ROW_TOP = CARD_HEIGHT + 10
+const GRAB_X = 30
+const GRAB_Y = 18
 
 function stubRootDragGeometry(dragStepId: string, zoom: number): void {
   const hostRect = makeRect(HOST_LEFT, HOST_TOP, 800 * zoom, 700 * zoom)
-  const sourceRect = makeRect(HOST_LEFT + 100 * zoom, HOST_TOP + 100 * zoom, 220 * zoom, 60 * zoom)
+  const sourceRect = makeRect(
+    HOST_LEFT,
+    HOST_TOP + FIRST_ROW_TOP * zoom,
+    220 * zoom,
+    CARD_HEIGHT * zoom,
+  )
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: HTMLElement,
   ) {
-    const probe = probeHostOf(this)
-    if (probe !== undefined) {
-      if (this === probe) {
-        return makeRect(-10000, 0, 800, 700)
-      }
-      if (this.getAttribute('data-drag-id') === dragStepId) {
-        const cards = Array.from(probe.querySelectorAll('[data-drag-id]'))
-        const index = cards.indexOf(this)
-        return makeRect(-10000 + 100, 100 + index * 100, 220, 60)
-      }
-      return makeRect(0, 0, 0, 0)
-    }
     if (this.getAttribute('data-flow-stage-host') === 'true') {
       return hostRect
     }
@@ -144,8 +127,8 @@ function stubRootDragGeometry(dragStepId: string, zoom: number): void {
 
 function pointForIndex(index: number, zoom: number): { readonly x: number; readonly y: number } {
   return {
-    x: HOST_LEFT + 130 * zoom,
-    y: HOST_TOP + (118 + index * 100) * zoom,
+    x: HOST_LEFT + GRAB_X * zoom,
+    y: HOST_TOP + (FIRST_ROW_TOP + GRAB_Y + index * ROW_STEP) * zoom,
   }
 }
 
@@ -284,9 +267,9 @@ describe('M10 E1 Flow drag commits the last shown candidate', () => {
     flow.root.flush()
     expect(stepIdsIn(flow.container)).toEqual(['step-b', 'step-a', 'step-c'])
 
-    // Raw distances favor the end candidate (49 px against 51 px), but the shown candidate keeps
+    // Raw distances favor the end candidate (32 px against 34 px), but the shown candidate keeps
     // the 6 CSS px stickiness advantage.
-    const nearerOther = { x: shownMid.x, y: HOST_TOP + 269 }
+    const nearerOther = { x: shownMid.x, y: HOST_TOP + 184 }
     window.dispatchEvent(pointerEvent('pointermove', nearerOther.x, nearerOther.y))
     flow.root.flush()
     expect(stepIdsIn(flow.container)).toEqual(['step-b', 'step-a', 'step-c'])

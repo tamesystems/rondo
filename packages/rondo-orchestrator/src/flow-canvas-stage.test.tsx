@@ -7,6 +7,7 @@ import {
   analyzeOrchestrationGraph,
   applyCanvasCommand,
   buildFlowTree,
+  declareMoves,
   flowTreeStepKeys,
   layoutFlow,
   openWorkbenchDoc,
@@ -55,34 +56,6 @@ function flushMicrotasks(): Promise<void> {
 
 function pointerEvent(type: string, clientX: number, clientY: number): PointerEvent {
   return new PointerEvent(type, { clientX, clientY, button: 0, bubbles: true, cancelable: true })
-}
-
-function probeHostOf(element: HTMLElement): HTMLElement | undefined {
-  let current: HTMLElement | null = element
-  while (current !== null) {
-    if (current.style.position === 'fixed' && current.style.left === '-10000px') {
-      return current
-    }
-    current = current.parentElement
-  }
-  return undefined
-}
-
-function probeBranchOf(element: HTMLElement, probe: HTMLElement): 'true' | 'false' | undefined {
-  let current: HTMLElement | null = element.parentElement?.parentElement?.parentElement ?? null
-  while (current !== null && current !== probe) {
-    for (const child of Array.from(current.children)) {
-      const text = child.textContent?.trim() ?? ''
-      if (/^TRUE \(\d+\)/.test(text)) {
-        return 'true'
-      }
-      if (/^FALSE \(\d+\)/.test(text)) {
-        return 'false'
-      }
-    }
-    current = current.parentElement
-  }
-  return undefined
 }
 
 function snapshotOf(opened: OrchestrationWorkbenchDoc): Record<string, unknown> {
@@ -154,6 +127,49 @@ function treeFromDocument(
   stepIndex: OrchestrationWorkbenchDoc['stepIndex'],
 ): FlowTree {
   return buildFlowTree(doc.rawSnapshot, stepIndex)
+}
+
+function trueBranchMoveTarget(opened: OrchestrationWorkbenchDoc): {
+  readonly x: number
+  readonly y: number
+} {
+  const keyMove = stepKeyForStepId(opened, 'step-move')
+  const tree = buildFlowTree(snapshotOf(opened), opened.stepIndex)
+  const keyChild = tree.rows[0]?.trueBranch.rows[0]?.key
+  if (keyMove === undefined || keyChild === undefined) {
+    throw new Error('Expected keys for step-move and dup-step')
+  }
+  const branchMove = declareMoves(tree, keyMove).find(
+    (candidate) =>
+      candidate.move !== null &&
+      candidate.move.lane.kind === 'branch' &&
+      candidate.move.lane.arm === 'true' &&
+      candidate.move.before === keyChild,
+  )
+  expect(branchMove).toBeDefined()
+  if (branchMove === undefined) {
+    throw new Error('Expected a true-branch move candidate')
+  }
+  const branchLayout = layoutFlow({
+    tree: branchMove.state(),
+    metrics: {
+      rowGap: 10,
+      laneGap: 16,
+      branchGap: 8,
+      horizontalPadding: 10,
+      cardHeight: 56,
+    },
+    width: 0,
+    arrangement: 'stacked',
+  })
+  const movedBox = branchLayout.boxes.find(
+    (box) => box.ref.kind === 'step' && box.ref.key === keyMove,
+  )
+  expect(movedBox).toBeDefined()
+  if (movedBox === undefined) {
+    throw new Error('Expected a moved step box')
+  }
+  return { x: movedBox.x + 50, y: movedBox.y + 30 }
 }
 
 describe('R12 slice 10 projected Flow stage', () => {
@@ -431,29 +447,12 @@ describe('R12 slice 10 projected Flow stage', () => {
       />,
     )
     root.flush()
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-      this: HTMLElement,
-    ) {
-      const probe = probeHostOf(this)
-      if (probe === undefined) {
-        return makeRect(0, 0, 0, 0)
-      }
-      if (this === probe) {
-        return makeRect(0, 0, 600, 200)
-      }
-      if (this.getAttribute('data-drag-id') === 'step-move') {
-        if (probeBranchOf(this, probe) === 'true') {
-          return makeRect(5000, 0, 20, 20)
-        }
-        const cards = Array.from(probe.querySelectorAll('[data-drag-id]'))
-        return makeRect(cards.indexOf(this) * 100, 0, 20, 20)
-      }
-      return makeRect(0, 0, 0, 0)
-    })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 0, 0))
     const moving = container.querySelector<HTMLElement>('[data-step-id="step-move"]')
     expect(moving).not.toBeNull()
+    const target = trueBranchMoveTarget(opened)
     moving?.dispatchEvent(pointerEvent('pointerdown', 50, 30))
-    window.dispatchEvent(pointerEvent('pointermove', 5050, 30))
+    window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
     root.flush()
 
     const cards = [...container.querySelectorAll<HTMLElement>('[data-step-id]')]

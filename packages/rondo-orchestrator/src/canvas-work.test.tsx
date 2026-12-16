@@ -213,8 +213,9 @@ describe('R12 canvas work counters baseline', () => {
       'cancel',
     )
     const dragCounts = counters.snapshot()
-    expect(dragCounts.speculativeCandidateRenders).toBe(dragCandidateCount)
-    expect(dragCounts.measurementRenders).toBe(dragCandidateCount)
+    expect(dragCounts.speculativeCandidateRenders).toBe(0)
+    expect(dragCounts.measurementRenders).toBe(0)
+    expect(dragCounts.landingPreparations).toBe(1)
 
     const ledger = installDragResourceLedger()
     let survivingWindowListenersAfterCancelledDrags = 0

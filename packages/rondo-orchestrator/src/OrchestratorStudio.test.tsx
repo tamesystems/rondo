@@ -62,61 +62,8 @@ function makeRect(left: number, top: number, width: number, height: number): DOM
   } as DOMRect
 }
 
-function probeHostOf(element: HTMLElement): HTMLElement | undefined {
-  let current: HTMLElement | null = element
-  while (current !== null) {
-    if (current.style.position === 'fixed' && current.style.left === '-10000px') {
-      return current
-    }
-    current = current.parentElement
-  }
-  return undefined
-}
-
-function probeBranchOf(element: HTMLElement, probe: HTMLElement): 'true' | 'false' | undefined {
-  let current: HTMLElement | null = element.parentElement?.parentElement?.parentElement ?? null
-  while (current !== null && current !== probe) {
-    for (const child of Array.from(current.children)) {
-      const text = child.textContent?.trim() ?? ''
-      if (/^TRUE \(\d+\)/.test(text)) {
-        return 'true'
-      }
-      if (/^FALSE \(\d+\)/.test(text)) {
-        return 'false'
-      }
-    }
-    current = current.parentElement
-  }
-  return undefined
-}
-
-function stubStageDragRects(
-  dragId: string,
-  branchCenters?: { readonly true: number; readonly false: number },
-): void {
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    const probe = probeHostOf(this)
-    if (probe === undefined) {
-      return makeRect(0, 0, 0, 0)
-    }
-    if (this === probe) {
-      return makeRect(0, 0, 600, 200)
-    }
-    if (this.getAttribute('data-drag-id') === dragId) {
-      if (branchCenters !== undefined) {
-        const branch = probeBranchOf(this, probe)
-        if (branch !== undefined) {
-          return makeRect(branchCenters[branch], 0, 20, 20)
-        }
-      }
-      const elements = Array.from(probe.querySelectorAll('[data-drag-id]'))
-      const index = elements.indexOf(this)
-      return makeRect(index * 100, 0, 20, 20)
-    }
-    return makeRect(0, 0, 0, 0)
-  })
+function stubStageDragRects(): void {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 0, 0))
 }
 
 async function addRuleStep(container: HTMLElement): Promise<string> {
@@ -140,7 +87,7 @@ function dragCardToFirstListSlot(container: HTMLElement, stepId: string): void {
   const card = container.querySelector<HTMLElement>(`[data-step-id="${stepId}"]`)
   expect(card).not.toBeNull()
   card?.dispatchEvent(pointerEvent('pointerdown', 50, 30))
-  window.dispatchEvent(pointerEvent('pointermove', 360, 30))
+  window.dispatchEvent(pointerEvent('pointermove', 50, 160))
 }
 
 function redoButton(container: HTMLElement): HTMLButtonElement {
@@ -275,7 +222,7 @@ describe('<OrchestratorStudio />', () => {
     root.flush()
     expect(container.textContent).toContain(ruleName)
 
-    stubStageDragRects('step_lookup_lot')
+    stubStageDragRects()
     dragCardToFirstListSlot(container, 'step_lookup_lot')
     expect(document.querySelector('[data-drag-floating="true"]')).not.toBeNull()
 
@@ -286,7 +233,7 @@ describe('<OrchestratorStudio />', () => {
     root.flush()
     expect(redoButton(container).disabled).toBe(false)
 
-    window.dispatchEvent(pointerEvent('pointerup', 360, 30))
+    window.dispatchEvent(pointerEvent('pointerup', 50, 160))
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).not.toContain(ruleName)
@@ -476,12 +423,12 @@ describe('<OrchestratorStudio />', () => {
       stepId: string,
     ): Promise<void> {
       vi.restoreAllMocks()
-      stubStageDragRects(stepId, { true: 5000, false: 6000 })
+      stubStageDragRects()
       const card = container.querySelector<HTMLElement>(`[data-step-id="${stepId}"]`)
       expect(card).not.toBeNull()
       card?.dispatchEvent(pointerEvent('pointerdown', 50, 30))
-      window.dispatchEvent(pointerEvent('pointermove', 5050, 30))
-      window.dispatchEvent(pointerEvent('pointerup', 5050, 30))
+      window.dispatchEvent(pointerEvent('pointermove', 50, 160))
+      window.dispatchEvent(pointerEvent('pointerup', 50, 160))
       await flushMicrotasks()
       root.flush()
     }
@@ -601,28 +548,42 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
 
-    stubStageDragRects('step_lookup_lot', { true: 300, false: 600 })
+    const keysInOrder = (): readonly (string | null)[] =>
+      Array.from(container.querySelectorAll<HTMLElement>('[data-step-key]')).map((el) =>
+        el.getAttribute('data-step-key'),
+      )
+    const initialKeys = keysInOrder()
+    expect(initialKeys).toHaveLength(2)
+    const ruleKey = container
+      .querySelector<HTMLElement>('[data-step-id="step_rule_lot_ok"]')
+      ?.getAttribute('data-step-key')
+    const lookupKey = container
+      .querySelector<HTMLElement>('[data-step-id="step_lookup_lot"]')
+      ?.getAttribute('data-step-key')
+    if (ruleKey === undefined || lookupKey === undefined) {
+      throw new Error('Expected keys for rule and lookup steps')
+    }
+    stubStageDragRects()
     const card = container.querySelector<HTMLElement>('[data-step-id="step_lookup_lot"]')
     expect(card).not.toBeNull()
     card?.dispatchEvent(pointerEvent('pointerdown', 50, 30))
-    window.dispatchEvent(pointerEvent('pointermove', 50 + 610, 30))
+    window.dispatchEvent(pointerEvent('pointermove', 50, 160))
     root.flush()
 
     // The malformed False lane is illegal, so it is never declared; the shown legal target is
     // visible before release instead of a drop being silently refused at commit.
-    const shownCard = container.querySelector<HTMLElement>('[data-step-id="step_lookup_lot"]')
-    expect(shownCard).not.toBeNull()
-    expect(shownCard === null ? undefined : probeBranchOf(shownCard, container)).toBe('true')
+    expect(keysInOrder()).toEqual([ruleKey, lookupKey])
+    const shownLookup = container.querySelector<HTMLElement>(`[data-step-key="${lookupKey}"]`)
+    expect(shownLookup).not.toBeNull()
+    expect(shownLookup?.getAttribute('data-step-id')).toBe('step_lookup_lot')
 
-    window.dispatchEvent(pointerEvent('pointerup', 50 + 610, 30))
+    window.dispatchEvent(pointerEvent('pointerup', 50, 160))
     await flushMicrotasks()
     root.flush()
 
-    const committedCard = container.querySelector<HTMLElement>('[data-step-id="step_lookup_lot"]')
-    expect(committedCard).not.toBeNull()
-    expect(committedCard === null ? undefined : probeBranchOf(committedCard, container)).toBe(
-      'true',
-    )
+    expect(keysInOrder()).toEqual([ruleKey, lookupKey])
+    const committedLookup = container.querySelector<HTMLElement>(`[data-step-key="${lookupKey}"]`)
+    expect(committedLookup).not.toBeNull()
     expect(container.querySelector('[role="status"]')).toBeNull()
     await waitPastClickSuppression()
   })
@@ -639,9 +600,9 @@ describe('<OrchestratorStudio />', () => {
 
     const ruleName = await addRuleStep(container)
     root.flush()
-    stubStageDragRects('step_lookup_lot')
+    stubStageDragRects()
     dragCardToFirstListSlot(container, 'step_lookup_lot')
-    window.dispatchEvent(pointerEvent('pointerup', 360, 30))
+    window.dispatchEvent(pointerEvent('pointerup', 50, 160))
     await flushMicrotasks()
     root.flush()
 

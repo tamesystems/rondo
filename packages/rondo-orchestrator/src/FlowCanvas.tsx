@@ -1,10 +1,8 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
-import { assert } from '@tamesystems/rondo-host'
 import {
-  Button,
   color,
-  createDomSampler,
+  createStackingSampler,
   d,
   elevation,
   font,
@@ -14,8 +12,8 @@ import {
   startDeclarativeDrag,
   StatusBadge,
   ToggleButton,
-  type Candidate,
   type IconName,
+  type Sampler,
   type Tone,
   typeScale,
 } from '@tamesystems/rondo-ui'
@@ -43,15 +41,17 @@ import {
   type CanvasSelection,
   type WorkbenchAsyncTicket,
 } from './canvas-command.ts'
+import { buildFlowTree, declareMoves, type FlowTreeRow, type Lane, type Slot } from './flow-tree.ts'
 import {
-  buildFlowTree,
-  declareMoves,
-  type FlowTreeBranch,
-  type FlowTreeRow,
-  type Lane,
-  type Slot,
-} from './flow-tree.ts'
-import { arrangementForWidth, layoutFlow, type LayoutResult, type NodeBox } from './flow-layout.ts'
+  arrangementForWidth,
+  flowLandings,
+  layoutFlow,
+  type Arrangement,
+  type CardMetrics,
+  type LayoutResult,
+  type NodeBox,
+  type Point,
+} from './flow-layout.ts'
 
 type FlowTree = ReturnType<typeof buildFlowTree>
 import type { StepIndex, StepKey } from './step-index.ts'
@@ -62,7 +62,7 @@ export interface FlowCanvasProps {
   readonly doc: OrchestrationDocument
   readonly analysis: OrchestrationGraphAnalysis
   readonly selection?: CanvasSelection | undefined
-  readonly stepIndex?: StepIndex | undefined
+  readonly stepIndex: StepIndex
   readonly activeTraceStepIds?: ReadonlySet<string> | undefined
   readonly stepTimings?: ReadonlyMap<string, FlowStepTiming> | undefined
   readonly highlightedVariable?: string | undefined
@@ -117,6 +117,16 @@ interface CanvasInteractionState {
 
 const DEFAULT_CARD_HEIGHT = 56
 
+function flowCardMetrics(cardHeight: number | undefined): CardMetrics {
+  return {
+    rowGap: 10,
+    laneGap: 16,
+    branchGap: 8,
+    horizontalPadding: 10,
+    cardHeight: cardHeight ?? DEFAULT_CARD_HEIGHT,
+  }
+}
+
 const QUICK_INSERT_TYPES: readonly {
   readonly type: OrchestrationStepType
   readonly label: string
@@ -163,16 +173,13 @@ interface StepRenderContext {
 }
 
 function renderFlowEdge(
-  traced: boolean,
   target: StepBranchTarget,
   index: number,
   lane: Lane | undefined,
   beforeKey: StepKey | null,
   canInsert: boolean,
   ctx: StepRenderContext,
-  showConnector = true,
 ): RemixNode {
-  const stroke = traced ? color.success : color.borderStrong
   const key = slotKeyFor(target, index)
   const isPickerOpen = ctx.ui.openInsertKey === key
   const insertAction =
@@ -188,18 +195,6 @@ function renderFlowEdge(
   return (
     <div mix={edgeInteractiveWrap}>
       <div mix={edgeWrap}>
-        {showConnector ? (
-          <svg width="16" height="22" viewBox="0 0 16 22" fill="none" aria-hidden="true">
-            <line x1="8" y1="0" x2="8" y2="15" stroke={stroke} strokeWidth="1.5" />
-            <path
-              d="M4.5 13.5L8 18.5L11.5 13.5"
-              stroke={stroke}
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        ) : null}
         {insertAction ? (
           <button
             type="button"
@@ -240,51 +235,6 @@ function renderFlowEdge(
           ))}
         </div>
       ) : null}
-    </div>
-  )
-}
-
-function renderRuleForkSvg(): RemixNode {
-  return (
-    <div mix={forkWrap} aria-hidden="true">
-      <svg width="100%" height="22" viewBox="0 0 400 22" preserveAspectRatio="none" fill="none">
-        <line
-          x1="200"
-          y1="0"
-          x2="200"
-          y2="10"
-          stroke={color.borderStrong}
-          strokeWidth="1.5"
-          vectorEffect="non-scaling-stroke"
-        />
-        <line
-          x1="100"
-          y1="10"
-          x2="300"
-          y2="10"
-          stroke={color.borderStrong}
-          strokeWidth="1.5"
-          vectorEffect="non-scaling-stroke"
-        />
-        <line
-          x1="100"
-          y1="10"
-          x2="100"
-          y2="22"
-          stroke={color.success}
-          strokeWidth="1.5"
-          vectorEffect="non-scaling-stroke"
-        />
-        <line
-          x1="300"
-          y1="10"
-          x2="300"
-          y2="22"
-          stroke={color.warning}
-          strokeWidth="1.5"
-          vectorEffect="non-scaling-stroke"
-        />
-      </svg>
     </div>
   )
 }
@@ -441,134 +391,6 @@ function renderStepInlineControls(
   )
 }
 
-function renderRuleMergeSvg(): RemixNode {
-  return (
-    <div mix={forkWrap} aria-hidden="true">
-      <svg width="100%" height="20" viewBox="0 0 400 20" preserveAspectRatio="none" fill="none">
-        <line
-          x1="100"
-          y1="0"
-          x2="100"
-          y2="10"
-          stroke={color.success}
-          strokeWidth="1.5"
-          vectorEffect="non-scaling-stroke"
-        />
-        <line
-          x1="300"
-          y1="0"
-          x2="300"
-          y2="10"
-          stroke={color.warning}
-          strokeWidth="1.5"
-          vectorEffect="non-scaling-stroke"
-        />
-        <line
-          x1="100"
-          y1="10"
-          x2="300"
-          y2="10"
-          stroke={color.borderStrong}
-          strokeWidth="1.5"
-          vectorEffect="non-scaling-stroke"
-        />
-        <line
-          x1="200"
-          y1="10"
-          x2="200"
-          y2="20"
-          stroke={color.borderStrong}
-          strokeWidth="1.5"
-          vectorEffect="non-scaling-stroke"
-        />
-      </svg>
-    </div>
-  )
-}
-
-function renderRuleBranches(
-  step: OrchestrationStepNode,
-  ruleKey: StepKey | undefined,
-  ctx: StepRenderContext,
-): RemixNode {
-  if (step.type !== 'Rule') {
-    return null
-  }
-  const trueLane: Lane | undefined =
-    ruleKey === undefined ? undefined : { kind: 'branch', parent: ruleKey, arm: 'true' }
-  const falseLane: Lane | undefined =
-    ruleKey === undefined ? undefined : { kind: 'branch', parent: ruleKey, arm: 'false' }
-  const canAdd = ctx.showEditControls && ctx.dispatchAction !== undefined && ruleKey !== undefined
-  return (
-    <div mix={branchSection}>
-      {renderRuleForkSvg()}
-      <div mix={branchGrid}>
-        <div mix={[branchLane, branchTrue]}>
-          <div mix={branchHeaderRow}>
-            <div mix={branchLabelTrue}>TRUE ({step.trueActions.length})</div>
-            {canAdd && trueLane !== undefined ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                onPress={() =>
-                  ctx.dispatchAction?.({
-                    kind: 'insert',
-                    at: { lane: trueLane, before: null },
-                    stepKind: 'FormRequest',
-                  })
-                }
-              >
-                + Step
-              </Button>
-            ) : null}
-          </div>
-          {step.trueActions.length === 0 ? (
-            <div mix={emptyBranch}>Pass through</div>
-          ) : (
-            renderStepSequence(
-              step.trueActions,
-              { kind: 'ruleBranch', ruleStepId: step.id, branch: 'true' },
-              trueLane,
-              ctx,
-            )
-          )}
-        </div>
-        <div mix={[branchLane, branchFalse]}>
-          <div mix={branchHeaderRow}>
-            <div mix={branchLabelFalse}>FALSE ({step.falseActions.length})</div>
-            {canAdd && falseLane !== undefined ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                onPress={() =>
-                  ctx.dispatchAction?.({
-                    kind: 'insert',
-                    at: { lane: falseLane, before: null },
-                    stepKind: 'Notification',
-                  })
-                }
-              >
-                + Step
-              </Button>
-            ) : null}
-          </div>
-          {step.falseActions.length === 0 ? (
-            <div mix={emptyBranch}>Pass through</div>
-          ) : (
-            renderStepSequence(
-              step.falseActions,
-              { kind: 'ruleBranch', ruleStepId: step.id, branch: 'false' },
-              falseLane,
-              ctx,
-            )
-          )}
-        </div>
-      </div>
-      {renderRuleMergeSvg()}
-    </div>
-  )
-}
-
 function timingToneFor(timing: FlowStepTiming): Tone {
   if (timing.status === 'error') {
     return 'danger'
@@ -659,113 +481,6 @@ function isDragBlockingChild(target: EventTarget | null): boolean {
   }
   const control = target.closest('button, input, select, textarea, a')
   return control !== null && !control.hasAttribute('data-drag-body')
-}
-
-function renderStepCard(
-  step: OrchestrationStepNode,
-  index: number,
-  keys: readonly (StepKey | undefined)[],
-  lane: Lane | undefined,
-  key: StepKey | undefined,
-  ctx: StepRenderContext,
-): RemixNode {
-  ctx.renderStats.cards += 1
-  const isSelected = key !== undefined && ctx.selectedStepKey === key
-  const isTraced = ctx.activeTraceStepIds?.has(step.id) === true
-  const isPaused = key !== undefined && ctx.pausedStepId === key
-  const isDragging = ctx.ui.activeDragKey === step.id
-  const timing = ctx.stepTimings?.get(step.id)
-  const lineageRefs = ctx.highlightedConsumersByStep.get(step.id) ?? []
-  const isLineageHit = lineageRefs.length > 0
-  const isDimmedByLineage = ctx.highlightedVariable !== undefined && !isLineageHit
-  const selectStep = () => {
-    if (key !== undefined) {
-      ctx.select(selectCanvasStep(key))
-    }
-  }
-  return (
-    <div key={step.id} mix={stepWrapper}>
-      <article
-        data-step-id={step.id}
-        data-drag-id={step.id}
-        data-dragging={isDragging ? 'true' : undefined}
-        aria-label={step.name}
-        mix={[
-          ...stepCardMixStyles({
-            isSelected,
-            isTraced,
-            isPaused,
-            isLineageHit,
-            isDimmedByLineage,
-            isDragging,
-          }),
-          ...(ctx.onBeginStepDrag ? [stepCardDraggable] : []),
-          on('pointerdown', (ev) => {
-            if (!ctx.onBeginStepDrag || key === undefined || isDragBlockingChild(ev.target)) {
-              return
-            }
-            ctx.onBeginStepDrag(step.id, key, ev, ev.currentTarget)
-          }),
-          on('click', (ev) => {
-            if (!isInteractiveChild(ev.target)) {
-              selectStep()
-            }
-          }),
-        ]}
-      >
-        <div mix={stepTopBar}>
-          {renderStepBadges(step, isPaused, isTraced, timing, lineageRefs)}
-          {renderStepInlineControls(step, index, keys, lane, key, ctx)}
-        </div>
-        <ToggleButton
-          variant="card"
-          dataDragBody
-          draggable={ctx.onBeginStepDrag !== undefined}
-          pressed={isSelected}
-          onToggle={selectStep}
-        >
-          <span mix={stepTitle}>{step.name}</span>
-          {step.description ? <span mix={stepDesc}>{step.description}</span> : null}
-        </ToggleButton>
-        <div mix={stepMetaRow}>
-          {step.udoName ? <code mix={codeChip}>{step.udoName}</code> : <span />}
-          <span mix={metaMuted}>
-            {step.transformations.length} mapping{step.transformations.length === 1 ? '' : 's'}
-          </span>
-        </div>
-      </article>
-      {renderRuleBranches(step, key, ctx)}
-    </div>
-  )
-}
-
-function renderStepSequence(
-  steps: readonly OrchestrationStepNode[],
-  target: StepBranchTarget,
-  lane: Lane | undefined,
-  ctx: StepRenderContext,
-): RemixNode {
-  const keys = steps.map((step) => ctx.keyOf(step))
-  return (
-    <div mix={sequenceCol}>
-      {steps.map((step, idx) => (
-        <div key={step.id} mix={sequenceItem}>
-          {idx > 0
-            ? renderFlowEdge(
-                ctx.activeTraceStepIds?.has(step.id) === true,
-                target,
-                idx,
-                lane,
-                keys[idx] ?? null,
-                keys[idx] !== undefined,
-                ctx,
-              )
-            : null}
-          {renderStepCard(step, idx, keys, lane, keys[idx], ctx)}
-        </div>
-      ))}
-    </div>
-  )
 }
 
 function buildLineageLookup(
@@ -1117,7 +832,7 @@ function renderStageInsertSlots(
     const y = Math.max(0, (box?.y ?? 0) - 14)
     return (
       <div key={key} style={{ position: 'absolute', left: `${centerX - 9}px`, top: `${y}px` }}>
-        {renderFlowEdge(false, rootLane, index, rootLane, before, true, ctx, false)}
+        {renderFlowEdge({ kind: 'root' }, index, rootLane, before, true, ctx)}
       </div>
     )
   })
@@ -1243,62 +958,6 @@ function zoomStyleFor(zoom: 85 | 100 | 115) {
   return zoom === 115 ? stageZoom115 : stageZoom100
 }
 
-function renderStageTree(
-  doc: OrchestrationDocument,
-  hasDryRunTrace: boolean,
-  ctx: StepRenderContext,
-): RemixNode {
-  const startSelected = ctx.selection.kind === 'start'
-  const rootKeys = doc.steps.map((step) => ctx.keyOf(step))
-  const rootLane: Lane = { kind: 'root' }
-  return (
-    <>
-      <button
-        type="button"
-        aria-current={startSelected ? 'true' : undefined}
-        mix={[
-          terminalNode,
-          ...(startSelected ? [terminalNodeSelected] : []),
-          on('click', () => ctx.select(CANVAS_SELECTION_START)),
-        ]}
-      >
-        <Icon name="play" size={13} color={color.brand} />
-        <strong>Start</strong>
-        <span mix={metaMuted}>
-          {doc.inputs.length} input{doc.inputs.length === 1 ? '' : 's'}
-        </span>
-      </button>
-
-      {renderFlowEdge(
-        hasDryRunTrace,
-        { kind: 'root' },
-        0,
-        rootLane,
-        rootKeys[0] ?? null,
-        doc.steps.length === 0 || rootKeys[0] !== undefined,
-        ctx,
-      )}
-
-      {doc.steps.length === 0 ? (
-        <div mix={emptyFlow}>No steps defined in this component metadata.</div>
-      ) : (
-        renderStepSequence(doc.steps, { kind: 'root' }, rootLane, ctx)
-      )}
-
-      {renderFlowEdge(
-        hasDryRunTrace,
-        { kind: 'root' },
-        doc.steps.length,
-        rootLane,
-        null,
-        true,
-        ctx,
-      )}
-      {renderCompleteTerminal(doc, ctx)}
-    </>
-  )
-}
-
 function isStepRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -1369,54 +1028,41 @@ function buildKeyedStepNodes(
   return byKey
 }
 
-type FlowDragPreview = { readonly doc: OrchestrationDocument; readonly tree: FlowTree }
-
-function previewFromFlowTree(
-  doc: OrchestrationDocument,
-  rows: readonly FlowTreeRow[],
-  nodesByKey: ReadonlyMap<StepKey, OrchestrationStepNode>,
-): OrchestrationDocument {
-  const rebuildBranch = (
-    branch: FlowTreeBranch,
-    existing: readonly OrchestrationStepNode[],
-  ): readonly OrchestrationStepNode[] => {
-    if (branch.state === 'malformed') {
-      return existing
-    }
-    const next = branch.rows.flatMap((row) => rebuildRow(row) ?? [])
-    return next.length === existing.length && next.every((node, index) => node === existing[index])
-      ? existing
-      : next
-  }
-  const rebuildRow = (row: FlowTreeRow): OrchestrationStepNode | undefined => {
-    const node = nodesByKey.get(row.key)
-    if (node === undefined) {
-      return undefined
-    }
-    const trueActions = rebuildBranch(row.trueBranch, node.trueActions)
-    const falseActions = rebuildBranch(row.falseBranch, node.falseActions)
-    return trueActions === node.trueActions && falseActions === node.falseActions
-      ? node
-      : { ...node, trueActions, falseActions }
-  }
-  return { ...doc, steps: rows.flatMap((row) => rebuildRow(row) ?? []) }
+export interface FlowDragSamplerOptions {
+  readonly hostEl: HTMLElement
+  readonly dragKey: string
+  readonly zoom: number | (() => number) | undefined
+  readonly tree: FlowTree
+  readonly key: StepKey
+  readonly metrics: CardMetrics
+  readonly width: number
+  readonly arrangement: Arrangement
+  readonly onPrepare?: (() => void) | undefined
 }
 
-function buildDragCandidates(
-  doc: OrchestrationDocument,
-  declared: ReturnType<typeof declareMoves>,
-  keyOf: (step: OrchestrationStepNode) => StepKey | undefined,
-): readonly Candidate<Slot, FlowDragPreview>[] {
-  const nodesByKey = buildKeyedStepNodes(doc, keyOf)
-  return declared.map((candidate) => ({
-    id: candidate.id,
-    label: candidate.label,
-    move: candidate.move,
-    state: () => {
-      const tree = candidate.state()
-      return { doc: previewFromFlowTree(doc, tree.rows, nodesByKey), tree }
+/** Flow drag sampler: one layout pass gives every landing; no candidate is rendered. */
+export function createFlowDragSampler(options: FlowDragSamplerOptions): Sampler<Slot, FlowTree> {
+  return createStackingSampler<Slot, FlowTree>({
+    hostEl: options.hostEl,
+    dragKey: options.dragKey,
+    zoom: options.zoom,
+    prepare: ({ candidates, grab }) => {
+      options.onPrepare?.()
+      const result = flowLandings({
+        tree: options.tree,
+        key: options.key,
+        candidates,
+        metrics: options.metrics,
+        width: options.width,
+        arrangement: options.arrangement,
+      })
+      const landings = new Map<string, Point>()
+      for (const [id, point] of result.positions) {
+        landings.set(id, { x: point.x + grab.x, y: point.y + grab.y })
+      }
+      return landings
     },
-  }))
+  })
 }
 
 function createDispatchAction(
@@ -1441,48 +1087,30 @@ function createCanvasStepContext(options: {
   readonly keyOf: (step: OrchestrationStepNode) => StepKey | undefined
   readonly targetDoc: OrchestrationDocument
   readonly interactive: boolean
-  readonly hasDryRunTrace: boolean
   readonly ui: CanvasInteractionState
   readonly renderStats: { cards: number }
   readonly onRender: () => void
 }): StepRenderContext {
-  const {
-    props,
-    selection,
-    keyOf,
-    targetDoc,
-    interactive,
-    hasDryRunTrace,
-    ui,
-    renderStats,
-    onRender,
-  } = options
+  const { props, selection, keyOf, targetDoc, interactive, ui, renderStats, onRender } = options
   const dispatchAction = createDispatchAction(props, interactive)
   const onBeginStepDrag: StepRenderContext['onBeginStepDrag'] =
-    interactive &&
-    props.dispatch !== undefined &&
-    props.captureDocumentTicket !== undefined &&
-    props.stepIndex !== undefined
+    interactive && props.dispatch !== undefined && props.captureDocumentTicket !== undefined
       ? (stepId, stepKey, event, sourceEl) => {
           const hostEl = ui.stageHostEl
           const dispatch = props.dispatch
           const captureTicket = props.captureDocumentTicket
           const stepIndex = props.stepIndex
           const docAtGrab = props.doc
-          if (
-            !hostEl ||
-            dispatch === undefined ||
-            captureTicket === undefined ||
-            stepIndex === undefined
-          ) {
+          if (!hostEl || dispatch === undefined || captureTicket === undefined) {
             return
           }
-          const declared = declareMoves(buildFlowTree(docAtGrab.rawSnapshot, stepIndex), stepKey)
+          const tree = buildFlowTree(docAtGrab.rawSnapshot, stepIndex)
+          const declared = declareMoves(tree, stepKey)
           if (declared.length <= 1) {
             return
           }
           const dragTicket = captureTicket()
-          const candidates = buildDragCandidates(docAtGrab, declared, keyOf)
+          const stageWidth = ui.stageWidth ?? 0
           const scrollEl = ui.stageScrollEl
           startDeclarativeDrag({
             event,
@@ -1490,40 +1118,20 @@ function createCanvasStepContext(options: {
             hostEl,
             dragKey: stepId,
             signal: ui.ownerSignal,
-            sampler: createDomSampler<Slot, FlowDragPreview>({
+            sampler: createFlowDragSampler({
               hostEl,
               dragKey: stepId,
               zoom: () => ui.zoom / 100,
-              observer:
-                props.workObserver === undefined
-                  ? undefined
-                  : {
-                      measurementRender: () => {
-                        props.workObserver?.measurementRender?.()
-                      },
-                    },
-              renderCandidate: (preview: FlowDragPreview) => {
-                const candidateStats = { cards: 0 }
-                const candidateTree = renderStageTree(
-                  preview.doc,
-                  hasDryRunTrace,
-                  createCanvasStepContext({
-                    props,
-                    selection,
-                    keyOf,
-                    targetDoc: preview.doc,
-                    interactive: false,
-                    hasDryRunTrace,
-                    ui,
-                    renderStats: candidateStats,
-                    onRender,
-                  }),
-                )
-                props.workObserver?.stageRendered?.('speculative', candidateStats.cards)
-                return <div mix={stageContent}>{candidateTree}</div>
+              tree,
+              key: stepKey,
+              metrics: flowCardMetrics(ui.cardHeight),
+              width: stageWidth,
+              arrangement: arrangementForWidth(stageWidth),
+              onPrepare: () => {
+                props.workObserver?.landingPrepared?.()
               },
             }),
-            dragSpec: d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin'),
+            dragSpec: d.closest(declared, { stickiness: 6 }).withFloating().whenOutside('origin'),
             zoom: () => ui.zoom / 100,
             getScroll:
               scrollEl === undefined
@@ -1532,7 +1140,7 @@ function createCanvasStepContext(options: {
             stageEl: scrollEl ?? hostEl,
             scrollEl,
             onPreview: (preview, activeKey) => {
-              ui.previewTree = preview.tree
+              ui.previewTree = preview
               ui.activeDragKey = activeKey
               onRender()
             },
@@ -1604,7 +1212,6 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     } = props
     const selection: CanvasSelection = propSelection ?? CANVAS_SELECTION_NONE
     const stepIndex = props.stepIndex
-    assert(stepIndex !== undefined, 'FlowCanvas requires a StepIndex')
     const doc = propDoc
     const keyMap = buildStepKeyMap(propDoc, stepIndex)
     const keyOf = (step: OrchestrationStepNode): StepKey | undefined => keyMap.get(step)
@@ -1617,7 +1224,6 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       keyOf,
       targetDoc: doc,
       interactive: true,
-      hasDryRunTrace,
       ui,
       renderStats,
       onRender,
@@ -1629,13 +1235,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     const stageTree = ui.previewTree ?? baseTree
     const layout = layoutFlow({
       tree: stageTree,
-      metrics: {
-        rowGap: 10,
-        laneGap: 16,
-        branchGap: 8,
-        horizontalPadding: 10,
-        cardHeight: ui.cardHeight ?? DEFAULT_CARD_HEIGHT,
-      },
+      metrics: flowCardMetrics(ui.cardHeight),
       width: stageWidth,
       arrangement: arrangementForWidth(stageWidth),
     })
@@ -1846,20 +1446,6 @@ const edgeWrap = css({
   alignItems: 'center',
   height: '22px',
 })
-const forkWrap = css({
-  width: '100%',
-  height: '22px',
-  display: 'flex',
-})
-const sequenceCol = css({
-  display: 'grid',
-  gap: '0px',
-  width: '100%',
-  maxWidth: '580px',
-})
-const sequenceItem = css({ display: 'grid', gap: '0px', justifyItems: 'center', width: '100%' })
-const stepWrapper = css({ display: 'grid', gap: '0px', width: '100%' })
-const branchSection = css({ display: 'grid', gap: '0px', width: '100%' })
 const stepTopBar = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -1942,12 +1528,6 @@ const cardMiniDangerBtn = css({
   fontFamily: 'inherit',
   '&:hover': { borderColor: color.danger, background: color.dangerRow },
 })
-const branchHeaderRow = css({
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '6px',
-})
 const stepCard = css({
   boxSizing: 'border-box',
   textAlign: 'left',
@@ -2011,26 +1591,6 @@ const codeChip = css({
   color: color.textSecondary,
 })
 const metaMuted = css({ fontSize: typeScale.xs, color: color.textSecondary })
-const branchGrid = css({
-  display: 'grid',
-  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-  gap: '10px',
-  '@media (max-width: 680px)': {
-    gridTemplateColumns: '1fr',
-  },
-})
-const branchLane = css({
-  display: 'grid',
-  gap: '6px',
-  padding: '8px',
-  borderRadius: '8px',
-  border: `1px solid ${color.border}`,
-  background: color.surface,
-  alignContent: 'start',
-  minWidth: 0,
-})
-const branchTrue = css({ borderColor: color.success })
-const branchFalse = css({ borderColor: color.warning })
 const branchLabelTrue = css({
   fontSize: typeScale.xxs,
   fontWeight: 700,
@@ -2042,13 +1602,6 @@ const branchLabelFalse = css({
   fontWeight: 700,
   letterSpacing: '0.03em',
   color: color.warning,
-})
-const emptyBranch = css({ fontSize: typeScale.xs, color: color.textSecondary, fontStyle: 'italic' })
-const emptyFlow = css({
-  padding: '16px',
-  fontSize: typeScale.sm,
-  color: color.textSecondary,
-  textAlign: 'center',
 })
 const stageContent = css({
   display: 'grid',

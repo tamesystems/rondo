@@ -1044,6 +1044,14 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
             "name": "layout property: generated trees and canvas fixtures keep cards apart in lanes with landings and invertible transforms"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-landings.test.tsx",
+            "name": "computes every candidate landing from its full layout at both widths and all zooms for every fixture"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-landings.test.tsx",
+            "name": "prepares every candidate landing without calling candidate state()"
           }
         ]
       },
@@ -1528,6 +1536,10 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
             "name": "keeps post-drag click suppression scoped across studios and still swallows the dragged source click"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/canvas-work.test.tsx",
+            "name": "keeps the %s work counters at or below the recorded baseline"
           }
         ],
         "steps": [
@@ -1749,6 +1761,14 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
             "name": "linear work: steps-200 one-pass landings visit each node a bounded number of times"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-landings.test.tsx",
+            "name": "computes every candidate landing from its full layout at both widths and all zooms for every fixture"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-landings.test.tsx",
+            "name": "prepares every candidate landing without calling candidate state()"
           }
         ],
         "steps": [

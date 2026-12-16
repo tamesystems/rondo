@@ -47,6 +47,7 @@ export interface CanvasFixtureData {
 }
 
 export interface CanvasWorkCounts {
+  readonly landingPreparations: number
   readonly speculativeCandidateRenders: number
   readonly speculativeCandidateCardRenders: number
   readonly measurementRenders: number
@@ -64,6 +65,7 @@ export interface CanvasWorkCounterHandle {
 
 /** Collects canvas work counts from the optional observer port without production globals. */
 export function createCanvasWorkCounters(): CanvasWorkCounterHandle {
+  let landingPreparations = 0
   let speculativeCandidateRenders = 0
   let speculativeCandidateCardRenders = 0
   let measurementRenders = 0
@@ -73,6 +75,9 @@ export function createCanvasWorkCounters(): CanvasWorkCounterHandle {
   let analysisRequests = 0
 
   const observer: CanvasWorkObserver = {
+    landingPrepared() {
+      landingPreparations += 1
+    },
     stageRendered(phase: CanvasStageRenderPhase, cardCount: number) {
       layoutVisits += 1
       if (phase === 'speculative') {
@@ -95,6 +100,7 @@ export function createCanvasWorkCounters(): CanvasWorkCounterHandle {
     observer,
     snapshot() {
       return {
+        landingPreparations,
         speculativeCandidateRenders,
         speculativeCandidateCardRenders,
         measurementRenders,
@@ -105,6 +111,7 @@ export function createCanvasWorkCounters(): CanvasWorkCounterHandle {
       }
     },
     reset() {
+      landingPreparations = 0
       speculativeCandidateRenders = 0
       speculativeCandidateCardRenders = 0
       measurementRenders = 0
