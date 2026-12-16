@@ -9,10 +9,13 @@ import {
   createLocalDebugController,
   createOfflineSchedulerJobs,
   createOfflineStudioClient,
+  createStepBaseline,
   fetchSchedulerJobHealth,
+  foldStepIdentity,
   generateDefaultTestSuite,
   parseOrchestrationMetadata,
   runTestSuiteDryRun,
+  stepNodeKeyMap,
   runTestSuiteLive,
   searchAcrossStudioCatalog,
   summarizeOrchestrationNarrative,
@@ -85,10 +88,15 @@ describe('Orchestrator Studio Phase O-4: narrative explorer, test suites, step d
       lifecycle: single.lifecycle,
     })
 
-    const suite = generateDefaultTestSuite(doc)
+    const stepIndex = foldStepIdentity(
+      createStepBaseline({ namespace: 'phase-o4', snapshot: doc.rawSnapshot }),
+      [],
+    ).index
+    const keyMap = stepNodeKeyMap(doc, stepIndex)
+    const suite = generateDefaultTestSuite(doc, (step) => keyMap.get(step) as never)
     expect(suite.length).toBeGreaterThanOrEqual(3)
 
-    const dryResults = runTestSuiteDryRun(doc, suite)
+    const dryResults = runTestSuiteDryRun(doc, suite, (step) => keyMap.get(step))
     expect(dryResults.every((r) => r.passed)).toBe(true)
 
     const fakeClient = createFakeOrchestrationClient(async () => ({
@@ -167,15 +175,25 @@ describe('Orchestrator Studio Phase O-4: narrative explorer, test suites, step d
       lifecycle: single.lifecycle,
     })
 
-    const localDbg = createLocalDebugController(doc)
-    localDbg.toggleBreakpoint('step_p4113_transfer')
-    const s0 = await localDbg.start(buildSampleContractPayload(doc), { step_rule_lot_ok: true })
+    const stepIndex = foldStepIdentity(
+      createStepBaseline({ namespace: 'phase-o4-debug', snapshot: doc.rawSnapshot }),
+      [],
+    ).index
+    const keyByStepId = new Map<string, string>()
+    for (const [step, key] of stepNodeKeyMap(doc, stepIndex)) {
+      keyByStepId.set(step.id, key)
+    }
+    const localDbg = createLocalDebugController(() => ({ doc, stepIndex }))
+    localDbg.toggleBreakpoint(keyByStepId.get('step_p4113_transfer') as never)
+    const s0 = await localDbg.start(buildSampleContractPayload(doc), {
+      [keyByStepId.get('step_rule_lot_ok') as string]: true,
+    })
     expect(s0.status).toBe('paused')
-    expect(s0.currentStepId).toBe('step_lookup_lot')
+    expect(s0.currentStepKey).toBe(keyByStepId.get('step_lookup_lot'))
 
     const sBp = await localDbg.continueToBreakpoint()
     expect(sBp.status).toBe('paused')
-    expect(sBp.currentStepId).toBe('step_p4113_transfer')
+    expect(sBp.currentStepKey).toBe(keyByStepId.get('step_p4113_transfer'))
 
     const sDone = await localDbg.stepNext()
     expect(sDone.status).toBe('completed')

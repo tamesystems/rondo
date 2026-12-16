@@ -38,11 +38,8 @@ import {
   loadScopedDraft,
   preserveDraftAcrossLifecycle,
   removeOrchestrationInput,
-  removeStepTransformation,
   saveScopedDraft,
-  updateStepInDoc,
   upsertOrchestrationInput,
-  upsertStepTransformation,
   type DraftScope,
   type OrchestratorGitBundle,
   type StoredPatchDraft,
@@ -54,6 +51,7 @@ import {
   createOfflineFailedRuns,
   createOfflineSchedulerJobs,
   toggleSchedulerJobStatus,
+  type DebugDocumentView,
   type DebugSessionSnapshot,
   type FailedRunRecord,
   type OrchestrationDebugController,
@@ -176,6 +174,7 @@ import {
   canUndoWorkbenchDoc,
   commitTicketedComponentEdit,
   commitTicketedOrchestrationEdit,
+  commitTicketedStepInspectorEdit,
   isWorkbenchEditTicketCurrent,
   currentWireSnapshot,
   diffWorkbenchDocEntries,
@@ -476,6 +475,13 @@ function editContextOf(st: StudioWorkbenchState): {
   return { sessionId: st.sessionId, docLoadId: st.docLoadId }
 }
 
+function currentDebugView(st: StudioWorkbenchState): DebugDocumentView {
+  if (st.doc?.family !== 'orchestration') {
+    throw new Error('Expected orchestration document')
+  }
+  return { doc: viewOrchestrationDraft(st.doc), stepIndex: st.doc.stepIndex }
+}
+
 function commitOrchestrationEdit(
   st: StudioWorkbenchState,
   ticket: WorkbenchAsyncTicket,
@@ -714,10 +720,11 @@ function applyLoadedSingleUdo(
   st.testResults = []
   if (opened.family === 'orchestration') {
     const draft = viewOrchestrationDraft(opened)
+    const keyMap = stepKeyMap(opened, draft)
     st.payloadText = JSON.stringify(buildSampleContractPayload(draft), null, 2)
-    st.debugController = createLocalDebugController(draft)
+    st.debugController = createLocalDebugController(() => currentDebugView(st))
     st.debugSnapshot = st.debugController.getSnapshot()
-    st.testCases = generateDefaultTestSuite(draft)
+    st.testCases = generateDefaultTestSuite(draft, (step) => keyMap.get(step) as StepKey)
   } else {
     st.payloadText = '{}'
     st.debugController = undefined
@@ -958,17 +965,19 @@ function runLocalContractDryRun(st: StudioWorkbenchState): void {
   if (st.doc?.family !== 'orchestration') {
     return
   }
-  const draft = viewOrchestrationDraft(st.doc)
+  const doc = st.doc
+  const draft = viewOrchestrationDraft(doc)
   const parsed = parseJsonPayloadObject(st.payloadText)
   if (!parsed.ok) {
     st.payloadParseError = parsed.error
     return
   }
   st.payloadParseError = undefined
-  st.dryRun = validateAndSimulateContract(draft, parsed.value, st.ruleOverrides)
-  st.goldenTrace = captureGoldenTrace(draft, parsed.value, {
-    ruleOverrides: st.ruleOverrides,
-  })
+  const keyMap = stepKeyMap(doc, draft)
+  st.dryRun = validateAndSimulateContract(draft, parsed.value, st.ruleOverrides, (step) =>
+    keyMap.get(step),
+  )
+  st.goldenTrace = captureGoldenTrace(draft, parsed.value)
 }
 
 function studioCatalogIdentity(
@@ -2082,9 +2091,9 @@ function renderFlowOrComponentTab(options: {
     : null
   const analysis = getCachedOrchestrationAnalysis(st, doc, draft, DIAGRAM_ONLY_ANALYSIS_OPTIONS)
   const tracedIds = st.dryRun ? new Set(st.dryRun.trace.map((t) => t.stepId)) : undefined
-  const dbg = st.debugController ?? createLocalDebugController(draft)
+  const dbg = st.debugController ?? createLocalDebugController(() => currentDebugView(st))
   st.debugController = dbg
-  const dbgSnap = st.debugSnapshot ?? dbg.getSnapshot()
+  const dbgSnap = dbg.getSnapshot()
   return (
     <div mix={centerStack}>
       {summaryDrawer}
@@ -2099,8 +2108,8 @@ function renderFlowOrComponentTab(options: {
         activeTraceStepIds={tracedIds}
         stepTimings={st.goldenTrace ? buildFlowStepTimingsMap(st.goldenTrace) : undefined}
         highlightedVariable={st.highlightedVariable}
-        breakpoints={new Set(dbgSnap.breakpoints)}
-        pausedStepId={dbgSnap.status === 'paused' ? dbgSnap.currentStepId : undefined}
+        breakpoints={new Set<string>(dbgSnap.breakpoints)}
+        pausedStepId={dbgSnap.status === 'paused' ? dbgSnap.currentStepKey : undefined}
         showEditControls={st.chrome.context.editStepsOpen}
         showDebugControls={st.chrome.context.debuggerOpen || dbgSnap.status === 'paused'}
         captureDocumentTicket={() => captureDocumentTicket(st)}
@@ -2132,8 +2141,8 @@ function renderFlowOrComponentTab(options: {
         onOpenStepUdo={(step) => {
           openStepReferencedUdo(st, client, step, draft.productCode, onRender)
         }}
-        onToggleBreakpoint={(stepId) => {
-          st.debugSnapshot = dbg.toggleBreakpoint(stepId)
+        onToggleBreakpoint={(key) => {
+          st.debugSnapshot = dbg.toggleBreakpoint(key as StepKey)
           onRender()
         }}
       />
@@ -2214,6 +2223,7 @@ function loadFailedRunIntoDebugger(
     return
   }
   const draft = viewOrchestrationDraft(doc)
+  const failedKey = [...stepKeyMap(doc, draft)].find(([s]) => s.id === run.failedStepId)?.[1]
   const seq = st.debuggerLoad.begin()
   const ticket = captureDocumentTicket(st)
   st.payloadText = JSON.stringify(run.payload, null, 2)
@@ -2222,14 +2232,14 @@ function loadFailedRunIntoDebugger(
   st.goldenTrace = captureGoldenTrace(draft, run.payload, {
     failedStepId: run.failedStepId,
   })
-  const dbg = createLocalDebugController(draft)
-  if (run.failedStepId) {
-    dbg.toggleBreakpoint(run.failedStepId)
+  const dbg = createLocalDebugController(() => currentDebugView(st))
+  if (failedKey !== undefined) {
+    dbg.toggleBreakpoint(failedKey)
   }
   st.debugController = dbg
   void dbg.start(run.payload, st.ruleOverrides).then(async (first) => {
     const snap =
-      run.failedStepId && first.currentStepId !== run.failedStepId
+      failedKey !== undefined && first.currentStepKey !== failedKey
         ? await dbg.continueToBreakpoint()
         : first
     if (!isDocumentTicketCurrent(st, ticket) || !st.debuggerLoad.isCurrent(seq)) {
@@ -2319,6 +2329,7 @@ function renderTestStudioTab(options: {
     st.lastLiveRun?.omwObjectName === original.omwObjectName &&
     st.lastLiveRun.orchestration === original.name
   const canRunLive = props.enterpriseOne !== undefined && client.mode === 'live'
+  const keyMap = stepKeyMap(doc, draft)
   return (
     <div mix={centerStack}>
       {renderContractTesterTab({
@@ -2328,6 +2339,7 @@ function renderTestStudioTab(options: {
         inputMode: st.contractInputMode,
         parseError: st.payloadParseError,
         ruleOverrides: st.ruleOverrides,
+        ruleKeyOf: (step) => keyMap.get(step),
         dryRun: st.dryRun,
         liveResult: st.liveResult,
         liveBusy: st.liveBusy,
@@ -2354,8 +2366,8 @@ function renderTestStudioTab(options: {
           st.payloadParseError = undefined
           onRender()
         },
-        onToggleRuleOverride: (stepId, next) => {
-          st.ruleOverrides = { ...st.ruleOverrides, [stepId]: next }
+        onToggleRuleOverride: (key, next) => {
+          st.ruleOverrides = { ...st.ruleOverrides, [key]: next }
           runLocalContractDryRun(st)
           onRender()
         },
@@ -2373,7 +2385,7 @@ function renderTestStudioTab(options: {
         riskAssessment,
         hasRecordedLiveRun,
         onRunDrySuite: () => {
-          st.testResults = runTestSuiteDryRun(draft, st.testCases)
+          st.testResults = runTestSuiteDryRun(draft, st.testCases, (step) => keyMap.get(step))
           onRender()
         },
         onRunLiveSuite: () => requestLiveExecution(st, 'suite', onRender),
@@ -3300,6 +3312,20 @@ function renderInspectorAside(
     if (doc.family === 'orchestration') {
       const draft = viewOrchestrationDraft(doc)
       const selectedStep = findStepBySelection(doc, draft)
+      const selectedKey = selectedStepKeyOf(doc.selection)
+      const editStep = (updater: (step: OrchestrationStepNode) => OrchestrationStepNode): void => {
+        if (st.doc?.family === 'orchestration' && selectedKey !== undefined) {
+          const result = commitTicketedStepInspectorEdit(
+            st.doc,
+            captureDocumentTicket(st),
+            editContextOf(st),
+            selectedKey,
+            updater,
+          )
+          st.doc = result.doc
+        }
+        onRender()
+      }
       content = renderStepInspector({
         doc: draft,
         componentId: doc.family,
@@ -3335,24 +3361,21 @@ function renderInspectorAside(
         onOpenStepUdo: (step) => {
           openStepReferencedUdo(st, client, step, draft.productCode, onRender)
         },
-        onUpdateStep: (stepId, updater) => {
-          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>
-            updateStepInDoc(current, stepId, updater),
-          )
-          onRender()
-        },
-        onUpsertTransformation: (stepId, index, tr) => {
-          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>
-            upsertStepTransformation(current, stepId, index, tr),
-          )
-          onRender()
-        },
-        onRemoveTransformation: (stepId, index) => {
-          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>
-            removeStepTransformation(current, stepId, index),
-          )
+        onUpdateStep: (_stepId, updater) => editStep(updater),
+        onUpsertTransformation: (_stepId, index, tr) =>
+          editStep((step) => ({
+            ...step,
+            transformations:
+              index === undefined || index < 0 || index >= step.transformations.length
+                ? [...step.transformations, tr]
+                : step.transformations.map((existing, i) => (i === index ? tr : existing)),
+          })),
+        onRemoveTransformation: (_stepId, index) => {
           st.expandedMappingIndex = undefined
-          onRender()
+          editStep((step) => ({
+            ...step,
+            transformations: step.transformations.filter((_, i) => i !== index),
+          }))
         },
         onAddInput: (input) => {
           commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>

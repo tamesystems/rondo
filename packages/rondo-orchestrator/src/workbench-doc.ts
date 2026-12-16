@@ -45,6 +45,7 @@ import {
   type StepHistoryEntry,
   type StepIdentityBaseline,
   type StepIndex,
+  type StepKey,
 } from './step-index.ts'
 import {
   CANVAS_SELECTION_NONE,
@@ -549,6 +550,43 @@ export function workbenchStepIndex(doc: OrchestrationWorkbenchDoc): StepIndex {
   return doc.stepIndex
 }
 
+export function stepNodeKeyMap(
+  doc: OrchestrationDocument,
+  stepIndex: StepIndex,
+): ReadonlyMap<OrchestrationStepNode, StepKey> {
+  const byPath = new Map(stepIndex.entries.map((entry) => [JSON.stringify(entry.path), entry.key]))
+  const out = new Map<OrchestrationStepNode, StepKey>()
+  const root = Array.isArray(doc.rawSnapshot['orchestrationSteps']) ? 'orchestrationSteps' : 'steps'
+  const visit = (
+    rawRows: unknown,
+    parsedSteps: readonly OrchestrationStepNode[],
+    prefix: readonly (string | number)[],
+  ): void => {
+    if (!Array.isArray(rawRows)) {
+      return
+    }
+    let parsedIndex = 0
+    rawRows.forEach((row, rawIndex) => {
+      if (!isPlainRow(row)) {
+        return
+      }
+      const node = parsedSteps[parsedIndex++]
+      if (node === undefined) {
+        return
+      }
+      const path = [...prefix, rawIndex]
+      const key = byPath.get(JSON.stringify(path))
+      if (key !== undefined) {
+        out.set(node, key)
+      }
+      visit(row['trueActions'], node.trueActions, [...path, 'trueActions'])
+      visit(row['falseActions'], node.falseActions, [...path, 'falseActions'])
+    })
+  }
+  visit(doc.rawSnapshot[root], doc.steps, [root])
+  return out
+}
+
 export function currentWireSnapshot(doc: WorkbenchDoc): Record<string, unknown> {
   if (!doc.editable || doc.cursor === 0) {
     return cloneRecord(doc.server.snapshot)
@@ -911,6 +949,57 @@ export function applyCanvasCommand(
     }
   }
   return { kind: 'applied', doc: finalDoc }
+}
+
+export function activeRuleOverrides(
+  stepIndex: StepIndex,
+  overrides: Readonly<Record<string, boolean>>,
+): Readonly<Record<string, boolean>> {
+  const activeKey = (key: string): boolean => stepIndex.byKey.has(key as StepKey)
+  return Object.fromEntries(Object.entries(overrides).filter(([key]) => activeKey(key)))
+}
+
+type StepInspectorEditPlan =
+  | { readonly kind: 'missing' | 'illegal' }
+  | { readonly kind: 'delta'; readonly delta: readonly WirePatch[] }
+
+function planStepInspectorEdit(
+  doc: OrchestrationWorkbenchDoc,
+  key: StepKey,
+  updater: (step: OrchestrationStepNode) => OrchestrationStepNode,
+): StepInspectorEditPlan {
+  const draft = viewOrchestrationDraft(doc)
+  const currentStep = [...stepNodeKeyMap(draft, doc.stepIndex)].find(([, k]) => k === key)?.[0]
+  if (currentStep === undefined) {
+    return { kind: 'missing' }
+  }
+  const nextStep = updater(currentStep)
+  const frozen = (s: OrchestrationStepNode) => [s.id, s.type, s.trueActions, s.falseActions]
+  if (JSON.stringify(frozen(nextStep)) !== JSON.stringify(frozen(currentStep))) {
+    return { kind: 'illegal' }
+  }
+  Object.assign(currentStep, nextStep)
+  const delta = diffOrchestrationToPatches(draft, { stepIdHighWater: doc.nativeStepIdHighWater })
+  return { kind: 'delta', delta }
+}
+
+export function commitTicketedStepInspectorEdit(
+  doc: OrchestrationWorkbenchDoc,
+  ticket: WorkbenchAsyncTicket,
+  context: WorkbenchEditContext,
+  key: StepKey,
+  updater: (step: OrchestrationStepNode) => OrchestrationStepNode,
+): WorkbenchEditResult<OrchestrationWorkbenchDoc> {
+  if (!isWorkbenchEditTicketCurrent(doc, ticket, context)) {
+    return { kind: 'rejected', reason: 'stale', doc }
+  }
+  const plan = planStepInspectorEdit(doc, key, updater)
+  if (plan.kind !== 'delta') {
+    return { kind: 'rejected', reason: plan.kind, doc }
+  }
+  return plan.delta.length === 0
+    ? { kind: 'unchanged', doc }
+    : { kind: 'applied', doc: pushWorkbenchPatches(doc, plan.delta) }
 }
 
 export function commitTicketedOrchestrationEdit(

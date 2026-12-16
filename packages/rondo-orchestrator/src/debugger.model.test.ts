@@ -8,6 +8,8 @@ import {
   computeSourceFingerprint,
   countLogicExtensionStatements,
   createLocalDebugController,
+  createStepBaseline,
+  foldStepIdentity,
   type LogicExtensionStatement,
   type OrchestrationDocument,
 } from './core.ts'
@@ -55,8 +57,27 @@ const DEBUG_DOC: OrchestrationDocument = {
     },
   ],
   sourceFingerprint: computeSourceFingerprint({ name: 'ORCH_DebugModel' }),
-  rawSnapshot: { name: 'ORCH_DebugModel' },
+  rawSnapshot: {
+    name: 'ORCH_DebugModel',
+    orchestrationSteps: [
+      {
+        id: 'dbg_s1',
+        name: 'Step 1 Query',
+        type: 'ServiceRequest',
+        subType: 'DATA_REQUEST',
+        transformations: [{ input: 'ItemNumber', output: 'LITM' }],
+      },
+      { id: 'dbg_s2', name: 'Step 2 Logic', type: 'LogicExtension' },
+      { id: 'dbg_s3', name: 'Step 3 Post', type: 'ServiceRequest', subType: 'FORM_REQUEST' },
+    ],
+  },
 }
+
+const DEBUG_STEP_INDEX = foldStepIdentity(
+  createStepBaseline({ namespace: 'debug-model', snapshot: DEBUG_DOC.rawSnapshot }),
+  [],
+).index
+const DEBUG_STEP_KEYS = DEBUG_STEP_INDEX.keys
 
 interface DebuggerModelCtx {
   readonly stepIndex: number
@@ -152,14 +173,17 @@ describe('MBT (@xstate/test): OrchestrationDebugController Lifecycle', () => {
   it('covers 100% of debugger states, breakpoints, step-through, continue-to-BP, and stop transitions', async () => {
     const sut = createSut(debuggerModel, {
       create: () => {
-        const ctrl = createLocalDebugController(DEBUG_DOC)
+        const ctrl = createLocalDebugController(() => ({
+          doc: DEBUG_DOC,
+          stepIndex: DEBUG_STEP_INDEX,
+        }))
         return {
           events: {
             START: async () => {
               await ctrl.start({ ItemNumber: '220' })
             },
             TOGGLE_BP_LAST: () => {
-              ctrl.toggleBreakpoint(DEBUG_STEP_IDS[2])
+              ctrl.toggleBreakpoint(DEBUG_STEP_KEYS[2] as never)
             },
             STEP_NEXT: async () => {
               await ctrl.stepNext()
@@ -176,8 +200,8 @@ describe('MBT (@xstate/test): OrchestrationDebugController Lifecycle', () => {
             return {
               status: snap.status,
               stepIndex: snap.currentStepIndex,
-              bpOnLast: snap.breakpoints.includes(DEBUG_STEP_IDS[2]),
-              currentStepId: snap.currentStepId ?? null,
+              bpOnLast: snap.breakpoints.includes(DEBUG_STEP_KEYS[2] as never),
+              currentStepKey: snap.currentStepKey ?? null,
             }
           },
         }
@@ -190,8 +214,10 @@ describe('MBT (@xstate/test): OrchestrationDebugController Lifecycle', () => {
         status: snapshot.value,
         stepIndex: snapshot.context.stepIndex,
         bpOnLast: snapshot.context.bpOnLast,
-        currentStepId:
-          snapshot.value === 'paused' ? (DEBUG_STEP_IDS[snapshot.context.stepIndex] ?? null) : null,
+        currentStepKey:
+          snapshot.value === 'paused'
+            ? (DEBUG_STEP_KEYS[snapshot.context.stepIndex] ?? null)
+            : null,
       }),
     })
 

@@ -1359,6 +1359,26 @@
             "name": "E4 refuses a stale workbench ticket and commits with a current one"
           },
           {
+            "file": "packages/rondo-orchestrator/src/step-consumers.test.ts",
+            "name": "W2: a breakpoint follows its step through reorder, undo and Save"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/step-consumers.test.ts",
+            "name": "duplicate native IDs: an inspector edit changes exactly the addressed row"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/step-consumers.test.ts",
+            "name": "property: generated documents with non-record rows edit only the key row"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/step-consumers.test.ts",
+            "name": "refuses missing keys and stale tickets with a reason and changes nothing"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/step-consumers.test.ts",
+            "name": "deleting a step makes its breakpoint and rule override dormant; undo restores both"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/canvas-command.test.ts",
             "name": "refuses stale, conflicting, missing and illegal move commands without changing the document"
           },
@@ -1551,6 +1571,10 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
             "name": "dispatches no command on Escape or pointer cancel"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/step-consumers.test.ts",
+            "name": "W2: a breakpoint follows its step through reorder, undo and Save"
           }
         ],
         "steps": [

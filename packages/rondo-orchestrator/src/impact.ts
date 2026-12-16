@@ -6,6 +6,7 @@ import {
 } from '@tamesystems/rondo-stacks/core'
 
 import type { OrchestrationDocument, OrchestrationStepNode } from './graph-ir.ts'
+import type { StepKey } from './step-index.ts'
 
 // Cross-Stack reverse impact analysis, input/output contract drift detection, and local
 // dry-run contract validation + branch trace simulator.
@@ -28,6 +29,7 @@ export interface ContractValidationIssue {
 
 export interface DryRunTraceStep {
   readonly stepId: string
+  readonly stepKey?: StepKey | undefined
   readonly stepName: string
   readonly stepType: string
   readonly branchDecision?: 'true' | 'false' | undefined
@@ -215,25 +217,29 @@ function simulateSteps(
   steps: readonly OrchestrationStepNode[],
   payload: Readonly<Record<string, unknown>>,
   ruleOverrides: Readonly<Record<string, boolean>>,
+  stepKeyOf: (step: OrchestrationStepNode) => StepKey | undefined,
   trace: DryRunTraceStep[],
 ): void {
   for (const step of steps) {
     const resolvedInputs = resolveStepInputs(step, payload)
+    const stepKey = stepKeyOf(step)
     if (step.type === 'Rule') {
-      const decision = ruleOverrides[step.id] ?? true
+      const decision = (stepKey === undefined ? undefined : ruleOverrides[stepKey]) ?? true
       const branchSteps = decision ? step.trueActions : step.falseActions
       trace.push({
         stepId: step.id,
+        ...(stepKey === undefined ? {} : { stepKey }),
         stepName: step.name,
         stepType: step.type,
         branchDecision: decision ? 'true' : 'false',
         resolvedInputs,
         note: `Rule evaluated to ${decision ? 'TRUE' : 'FALSE'} branch (${branchSteps.length} ${branchSteps.length === 1 ? 'step' : 'steps'}).`,
       })
-      simulateSteps(branchSteps, payload, ruleOverrides, trace)
+      simulateSteps(branchSteps, payload, ruleOverrides, stepKeyOf, trace)
     } else {
       trace.push({
         stepId: step.id,
+        ...(stepKey === undefined ? {} : { stepKey }),
         stepName: step.name,
         stepType: step.type,
         resolvedInputs,
@@ -250,7 +256,8 @@ function simulateSteps(
 export function validateAndSimulateContract(
   doc: OrchestrationDocument,
   rawPayload: Readonly<Record<string, unknown>>,
-  ruleOverrides: Readonly<Record<string, boolean>> = {},
+  ruleOverrides: Readonly<Record<string, boolean>>,
+  stepKeyOf: (step: OrchestrationStepNode) => StepKey | undefined,
 ): ContractDryRunResult {
   const issues: ContractValidationIssue[] = []
   const normalizedPayload: Record<string, unknown> = { ...rawPayload }
@@ -272,7 +279,7 @@ export function validateAndSimulateContract(
     }
   }
   const trace: DryRunTraceStep[] = []
-  simulateSteps(doc.steps, normalizedPayload, ruleOverrides, trace)
+  simulateSteps(doc.steps, normalizedPayload, ruleOverrides, stepKeyOf, trace)
   return {
     valid: !issues.some((i) => i.severity === 'error'),
     issues,

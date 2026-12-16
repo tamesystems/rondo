@@ -9,11 +9,11 @@ import {
   buildFlowTree,
   computeAutoWireMatches,
   currentWireSnapshot,
+  commitTicketedStepInspectorEdit,
   createDraftHistory,
   createOfflineStudioClient,
   createStepBaseline,
   createStudioChromeState,
-  editOrchestrationDoc,
   flowTreeStepKeys,
   foldStepIdentity,
   isWorkbenchEditTicketCurrent,
@@ -31,8 +31,6 @@ import {
   transitionStudioChrome,
   undoDraft,
   undoWorkbenchDoc,
-  updateStepInDoc,
-  upsertStepTransformation,
   viewOrchestrationDraft,
   walkOrchestrationSteps,
   type LogicExtensionDoc,
@@ -282,12 +280,19 @@ describe('M10 E4 ticketed drag drop — fast-check PBT', () => {
 
         ops.forEach((op, index) => {
           if (op === 'edit') {
-            doc = editOrchestrationDoc(doc, (current) =>
-              updateStepInDoc(current, 'step_a', (step) => ({
-                ...step,
-                description: `edit ${index}`,
-              })),
-            )
+            const keyA = doc.stepIndex.keys[0] as never
+            const editTicket: WorkbenchAsyncTicket = {
+              sessionId: context.sessionId,
+              docLoadId: context.docLoadId,
+              family: doc.family,
+              omwObjectName: doc.server.omwObjectName,
+              revision: doc.revision,
+              baseFingerprint: doc.baseFingerprint,
+            }
+            doc = commitTicketedStepInspectorEdit(doc, editTicket, context, keyA, (step) => ({
+              ...step,
+              description: `edit ${index}`,
+            })).doc
           } else if (op === 'undo') {
             doc = undoWorkbenchDoc(doc)
           } else if (op === 'redo') {
@@ -350,6 +355,38 @@ interface StudioDstState {
   recorder: ReturnType<typeof startFormRecorderSession>
 }
 
+function upsertTransformationForTest(
+  doc: OrchestrationDocument,
+  stepId: string,
+  index: number | undefined,
+  transformation: OrchestrationDocument['steps'][number]['transformations'][number],
+): OrchestrationDocument {
+  const visit = (
+    steps: readonly OrchestrationDocument['steps'][number][],
+  ): readonly OrchestrationDocument['steps'][number][] =>
+    steps.map((step) => {
+      const next =
+        step.id === stepId
+          ? {
+              ...step,
+              transformations:
+                index === undefined || index < 0 || index >= step.transformations.length
+                  ? [...step.transformations, transformation]
+                  : step.transformations.map((t, i) => (i === index ? transformation : t)),
+            }
+          : step
+      if (next.trueActions.length === 0 && next.falseActions.length === 0) {
+        return next
+      }
+      return {
+        ...next,
+        trueActions: visit(next.trueActions),
+        falseActions: visit(next.falseActions),
+      }
+    })
+  return { ...doc, steps: visit(doc.steps) }
+}
+
 function applyFlowOrWireOp(state: StudioDstState, rng: () => number, roll: number): void {
   if (roll < 0.5) {
     const stepIds = collectStepIds(state.history.present)
@@ -369,7 +406,7 @@ function applyFlowOrWireOp(state: StudioDstState, rng: () => number, roll: numbe
   }
   let nextDoc = state.history.present
   for (const m of computeAutoWireMatches(state.history.present, step)) {
-    nextDoc = upsertStepTransformation(nextDoc, step.id, m.index, m.next)
+    nextDoc = upsertTransformationForTest(nextDoc, step.id, m.index, m.next)
   }
   if (nextDoc !== state.history.present) {
     state.history = pushDraftRevision(state.history, nextDoc)

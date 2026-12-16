@@ -10,7 +10,6 @@ import {
   type OrchestrationInputSpec,
   type OrchestrationOutputSpec,
   type OrchestrationStepNode,
-  type StepTransformation,
   type WirePatch,
   type WirePathSegment,
 } from './graph-ir.ts'
@@ -423,60 +422,6 @@ export function moveStepInDoc(
   direction: 'up' | 'down',
 ): OrchestrationDocument {
   return { ...doc, steps: moveStepRecursive(doc.steps, stepId, direction) }
-}
-
-function updateStepRecursive(
-  steps: readonly OrchestrationStepNode[],
-  stepId: string,
-  updater: (step: OrchestrationStepNode) => OrchestrationStepNode,
-): readonly OrchestrationStepNode[] {
-  return steps.map((step) => {
-    const next = step.id === stepId ? updater(step) : step
-    if (next.trueActions.length === 0 && next.falseActions.length === 0) {
-      return next
-    }
-    return {
-      ...next,
-      trueActions: updateStepRecursive(next.trueActions, stepId, updater),
-      falseActions: updateStepRecursive(next.falseActions, stepId, updater),
-    }
-  })
-}
-
-export function updateStepInDoc(
-  doc: OrchestrationDocument,
-  stepId: string,
-  updater: (step: OrchestrationStepNode) => OrchestrationStepNode,
-): OrchestrationDocument {
-  return { ...doc, steps: updateStepRecursive(doc.steps, stepId, updater) }
-}
-
-export function upsertStepTransformation(
-  doc: OrchestrationDocument,
-  stepId: string,
-  index: number | undefined,
-  transformation: StepTransformation,
-): OrchestrationDocument {
-  return updateStepInDoc(doc, stepId, (step) => {
-    if (index === undefined || index < 0 || index >= step.transformations.length) {
-      return { ...step, transformations: [...step.transformations, transformation] }
-    }
-    return {
-      ...step,
-      transformations: step.transformations.map((t, i) => (i === index ? transformation : t)),
-    }
-  })
-}
-
-export function removeStepTransformation(
-  doc: OrchestrationDocument,
-  stepId: string,
-  index: number,
-): OrchestrationDocument {
-  return updateStepInDoc(doc, stepId, (step) => ({
-    ...step,
-    transformations: step.transformations.filter((_, i) => i !== index),
-  }))
 }
 
 export function upsertOrchestrationInput(

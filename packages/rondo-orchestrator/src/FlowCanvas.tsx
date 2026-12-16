@@ -376,9 +376,9 @@ function renderStepEditButtons(
   )
 }
 
-function renderStepDebugButton(stepId: string, ctx: StepRenderContext): RemixNode {
-  const hasBp = ctx.breakpoints?.has(stepId) === true
-  if ((!ctx.showDebugControls && !hasBp) || !ctx.onToggleBreakpoint) {
+function renderStepDebugButton(stepId: string | undefined, ctx: StepRenderContext): RemixNode {
+  const hasBp = stepId !== undefined && ctx.breakpoints?.has(stepId) === true
+  if (stepId === undefined || (!ctx.showDebugControls && !hasBp) || !ctx.onToggleBreakpoint) {
     return null
   }
   return (
@@ -403,7 +403,7 @@ function renderStepInlineControls(
   key: StepKey | undefined,
   ctx: StepRenderContext,
 ): RemixNode {
-  const debugNode = renderStepDebugButton(step.id, ctx)
+  const debugNode = renderStepDebugButton(key, ctx)
   const showOpen = ctx.onOpenStepUdo !== undefined && Boolean(step.udoName) && !ctx.showEditControls
   if (debugNode === null && !ctx.showEditControls && !showOpen) {
     return null
@@ -661,7 +661,7 @@ function renderStepCard(
   ctx.renderStats.cards += 1
   const isSelected = key !== undefined && ctx.selectedStepKey === key
   const isTraced = ctx.activeTraceStepIds?.has(step.id) === true
-  const isPaused = ctx.pausedStepId === step.id
+  const isPaused = key !== undefined && ctx.pausedStepId === key
   const isDragging = ctx.ui.activeDragKey === step.id
   const timing = ctx.stepTimings?.get(step.id)
   const lineageRefs = ctx.highlightedConsumersByStep.get(step.id) ?? []

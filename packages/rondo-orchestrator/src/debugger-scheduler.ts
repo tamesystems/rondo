@@ -7,16 +7,24 @@ import {
 
 import type { OrchestrationDocument } from './graph-ir.ts'
 import { validateAndSimulateContract, type DryRunTraceStep } from './impact.ts'
+import type { StepIndex, StepKey } from './step-index.ts'
 import { STUDIO_AUTH_DEVICE, type StudioReadSession } from './studio-client.ts'
 import { isWriteAllowedEnvironment, type StudioWritePolicy } from './studio-write-client.ts'
+import { stepNodeKeyMap } from './workbench-doc.ts'
 
 // Interactive Step Debugger (local simulation + Oracle 9.2.26.2 `/jderest/studio/client/orchestrator`
 // live step protocol) and Operational Scheduler Health monitor (`/jderest/v2/scheduler/*`).
+
+export interface DebugDocumentView {
+  readonly doc: OrchestrationDocument
+  readonly stepIndex: StepIndex
+}
 
 export interface DebugSessionSnapshot {
   readonly mode: 'local' | 'live'
   readonly status: 'idle' | 'paused' | 'completed' | 'stopped' | 'error'
   readonly currentStepIndex: number
+  readonly currentStepKey?: StepKey | undefined
   readonly currentStepId?: string | undefined
   readonly currentStepName?: string | undefined
   readonly breakpoints: readonly string[]
@@ -27,7 +35,7 @@ export interface DebugSessionSnapshot {
 
 export interface OrchestrationDebugController {
   getSnapshot(): DebugSessionSnapshot
-  toggleBreakpoint(stepId: string): DebugSessionSnapshot
+  toggleBreakpoint(key: StepKey): DebugSessionSnapshot
   start(
     payload: Readonly<Record<string, unknown>>,
     ruleOverrides?: Readonly<Record<string, boolean>>,
@@ -39,9 +47,9 @@ export interface OrchestrationDebugController {
 
 /** Deterministic local step-through debugger that never mutates JDE. */
 export function createLocalDebugController(
-  doc: OrchestrationDocument,
+  readView: () => DebugDocumentView,
 ): OrchestrationDebugController {
-  const breakpoints = new Set<string>()
+  const breakpoints = new Set<StepKey>()
   let plannedTrace: readonly DryRunTraceStep[] = []
   let snap: DebugSessionSnapshot = {
     mode: 'local',
@@ -52,78 +60,81 @@ export function createLocalDebugController(
     executedSteps: [],
   }
 
+  function snapshot(): DebugSessionSnapshot {
+    const active = readView().stepIndex.keys.filter((key) => breakpoints.has(key))
+    return { ...snap, breakpoints: active }
+  }
+
   function advanceTo(index: number): DebugSessionSnapshot {
     if (index >= plannedTrace.length) {
       snap = {
         ...snap,
         status: 'completed',
         currentStepIndex: plannedTrace.length,
-        currentStepId: undefined,
+        currentStepKey: undefined,
         currentStepName: undefined,
         executedSteps: plannedTrace,
       }
-      return snap
+      return snapshot()
     }
     const step = plannedTrace[index]
     if (!step) {
-      return snap
+      return snapshot()
     }
     snap = {
       ...snap,
       status: 'paused',
       currentStepIndex: index,
-      currentStepId: step.stepId,
+      currentStepKey: step.stepKey,
       currentStepName: step.stepName,
       watchVariables: { ...snap.watchVariables, ...step.resolvedInputs },
       executedSteps: plannedTrace.slice(0, index + 1),
     }
-    return snap
+    return snapshot()
   }
 
   return {
-    getSnapshot: () => snap,
+    getSnapshot: snapshot,
 
-    toggleBreakpoint(stepId) {
-      if (breakpoints.has(stepId)) {
-        breakpoints.delete(stepId)
-      } else {
-        breakpoints.add(stepId)
+    toggleBreakpoint(key) {
+      if (breakpoints.has(key)) {
+        breakpoints.delete(key)
+      } else if (readView().stepIndex.byKey.has(key)) {
+        breakpoints.add(key)
       }
-      snap = { ...snap, breakpoints: [...breakpoints] }
-      return snap
+      return snapshot()
     },
 
-    async start(payload, ruleOverrides = {}) {
-      const sim = validateAndSimulateContract(doc, payload, ruleOverrides)
+    async start(payload, overrides = {}) {
+      const current = readView()
+      const keys = stepNodeKeyMap(current.doc, current.stepIndex)
+      const sim = validateAndSimulateContract(current.doc, payload, overrides, (step) =>
+        keys.get(step),
+      )
       plannedTrace = sim.trace
       snap = {
         mode: 'local',
         status: 'idle',
         currentStepIndex: -1,
-        breakpoints: [...breakpoints],
+        breakpoints: [],
         watchVariables: { ...sim.normalizedPayload },
         executedSteps: [],
-      }
-      if (plannedTrace.length === 0) {
-        return advanceTo(0)
       }
       return advanceTo(0)
     },
 
     async stepNext() {
-      if (snap.status !== 'paused') {
-        return snap
-      }
-      return advanceTo(snap.currentStepIndex + 1)
+      return snap.status === 'paused' ? advanceTo(snap.currentStepIndex + 1) : snapshot()
     },
 
     async continueToBreakpoint() {
       if (snap.status !== 'paused') {
-        return snap
+        return snapshot()
       }
+      const active = new Set(snapshot().breakpoints)
       for (let i = snap.currentStepIndex + 1; i < plannedTrace.length; i += 1) {
         const candidate = plannedTrace[i]
-        if (candidate && breakpoints.has(candidate.stepId)) {
+        if (candidate?.stepKey !== undefined && active.has(candidate.stepKey)) {
           return advanceTo(i)
         }
       }
@@ -134,10 +145,10 @@ export function createLocalDebugController(
       snap = {
         ...snap,
         status: 'stopped',
-        currentStepId: undefined,
+        currentStepKey: undefined,
         currentStepName: undefined,
       }
-      return snap
+      return snapshot()
     },
   }
 }

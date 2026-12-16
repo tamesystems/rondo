@@ -10,6 +10,8 @@ import {
   buildSampleContractPayload,
   compileOrchestrationToXStateConfig,
   createOfflineStudioClient,
+  createStepBaseline,
+  foldStepIdentity,
   createStudioReadClient,
   diffOrchestrationDocuments,
   diffOrchestrationGraphs,
@@ -20,6 +22,7 @@ import {
   parseOrchestrationMetadata,
   parseStudioTreeList,
   serializeComponentDocument,
+  stepNodeKeyMap,
   serializeOrchestrationMetadata,
   STUDIO_COMPONENTS,
   synthesizeOrchestrationBlueprint,
@@ -287,11 +290,21 @@ describe('@tamesystems/rondo-orchestrator/core', () => {
     expect(usages[0]?.driftWarnings.some((w) => w.includes('ItemNumber'))).toBe(true)
 
     const samplePayload = buildSampleContractPayload(doc)
-    const dryTrue = validateAndSimulateContract(doc, samplePayload, { step_rule_lot_ok: true })
+    const stepIndex = foldStepIdentity(
+      createStepBaseline({ namespace: 'core-test', snapshot: doc.rawSnapshot }),
+      [],
+    ).index
+    const keyMap = stepNodeKeyMap(doc, stepIndex)
+    const ruleKey = [...keyMap].find(([step]) => step.id === 'step_rule_lot_ok')?.[1] as string
+    const dryTrue = validateAndSimulateContract(doc, samplePayload, { [ruleKey]: true }, (step) =>
+      keyMap.get(step),
+    )
     expect(dryTrue.valid).toBe(true)
     expect(dryTrue.trace.some((t) => t.stepId === 'step_p4113_transfer')).toBe(true)
 
-    const dryFalse = validateAndSimulateContract(doc, samplePayload, { step_rule_lot_ok: false })
+    const dryFalse = validateAndSimulateContract(doc, samplePayload, { [ruleKey]: false }, (step) =>
+      keyMap.get(step),
+    )
     expect(dryFalse.trace.some((t) => t.stepId === 'step_notify_hold')).toBe(true)
 
     // Tree and OpenAPI helper edge parsing

@@ -39,6 +39,7 @@ import {
 } from './graph-ir.ts'
 import type { ContractDryRunResult, StackOrchestrationUsage } from './impact.ts'
 import { KeptAsSavedSection } from './KeptAsSavedSection.tsx'
+import type { StepKey } from './step-index.ts'
 import {
   formatScenarioTotal,
   type DependencyGraphAnalysis,
@@ -404,6 +405,7 @@ export interface ContractTesterPanelProps {
   readonly inputMode?: ContractInputMode | undefined
   readonly parseError?: string | undefined
   readonly ruleOverrides: Readonly<Record<string, boolean>>
+  readonly ruleKeyOf: (step: OrchestrationStepNode) => StepKey | undefined
   readonly dryRun?: ContractDryRunResult | undefined
   readonly liveResult?:
     | { readonly tone: Tone; readonly summary: string; readonly detail: string }
@@ -419,7 +421,7 @@ export interface ContractTesterPanelProps {
   readonly onChangeInputMode?: ((mode: ContractInputMode) => void) | undefined
   readonly onPayloadChange: (text: string) => void
   readonly onResetPayload: () => void
-  readonly onToggleRuleOverride: (stepId: string, next: boolean) => void
+  readonly onToggleRuleOverride: (key: StepKey, next: boolean) => void
   readonly onRunDryRun: () => void
   readonly onRunLive: () => void
 }
@@ -589,15 +591,21 @@ function renderRuleOverrideSwitches(
   }
   return (
     <div mix={ruleSwitchRow}>
-      {rules.map((r, idx) => (
-        <SwitchField
-          key={r.id}
-          id={`rule-sim-${r.id}`}
-          label={formatRuleToggleLabel(r, rules, idx, props.ruleOverrides[r.id] ?? true)}
-          checked={props.ruleOverrides[r.id] ?? true}
-          onChange={(val) => props.onToggleRuleOverride(r.id, val)}
-        />
-      ))}
+      {rules.map((r, idx) => {
+        const key = props.ruleKeyOf(r)
+        if (key === undefined) {
+          return null
+        }
+        return (
+          <SwitchField
+            key={key}
+            id={`rule-sim-${key}`}
+            label={formatRuleToggleLabel(r, rules, idx, props.ruleOverrides[key] ?? true)}
+            checked={props.ruleOverrides[key] ?? true}
+            onChange={(val) => props.onToggleRuleOverride(key, val)}
+          />
+        )
+      })}
     </div>
   )
 }

@@ -454,6 +454,7 @@ describe('P0-2 & P0-3: Unified Execution Safety Preflight & Live Test Suite Poli
       mode: 'dry-run',
       doc: mutatingDoc,
       cases: [{ id: 'local', name: 'Local', payload: {}, ruleOverrides: {}, assertions: [] }],
+      stepKeyOf: () => undefined,
     })
     expect(dry.executedCount).toBe(1)
     expect(fake.calls).toHaveLength(0)

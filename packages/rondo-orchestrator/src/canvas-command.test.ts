@@ -6,15 +6,14 @@ import {
   applyWorkbenchLifecycleUpdate,
   CANVAS_SELECTION_NONE,
   CANVAS_SELECTION_START,
+  commitTicketedStepInspectorEdit,
   currentWireSnapshot,
-  editOrchestrationDoc,
   isCanvasTicketCurrent,
   openWorkbenchDoc,
   planCanvasCommand,
   selectCanvasStep,
   selectedStepKeyOf,
   undoWorkbenchDoc,
-  updateStepInDoc,
   viewOrchestrationDraft,
   type CanvasCommandAction,
   type OrchestrationWorkbenchDoc,
@@ -583,9 +582,13 @@ describe('R12 slice 5 canvas commands', () => {
       }
       expect(intoMalformed.doc).toBe(withRule)
 
-      const dirty = editOrchestrationDoc(doc, (current) =>
-        updateStepInDoc(current, 'a', (step) => ({ ...step, description: 'changed' })),
-      )
+      const dirty = commitTicketedStepInspectorEdit(
+        doc,
+        ticketOf(doc),
+        CONTEXT,
+        keyByTag(doc, 'A'),
+        (step) => ({ ...step, description: 'changed' }),
+      ).doc
       const conflicted = applyWorkbenchLifecycleUpdate(dirty, {
         lifecycle: 'reserved',
         serverFingerprint: 'server-moved',

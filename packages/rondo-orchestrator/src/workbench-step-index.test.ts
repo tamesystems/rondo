@@ -6,6 +6,7 @@ import {
   applyWorkbenchLifecycleUpdate,
   applyWorkbenchSaveReply,
   CANVAS_SELECTION_START,
+  commitTicketedStepInspectorEdit,
   commitWorkbenchSave,
   computeSourceFingerprint,
   currentWireSnapshot,
@@ -17,7 +18,6 @@ import {
   redoWorkbenchDoc,
   resetWorkbenchDraft,
   undoWorkbenchDoc,
-  updateStepInDoc,
   type CanvasSelection,
   type OrchestrationWorkbenchDoc,
   type StudioSingleUdoResponse,
@@ -152,9 +152,22 @@ describe('R12 slice 4: WorkbenchDoc step-index projection and Save promotion', (
     expect(selected.stepIndex).toBe(projected)
     expect(selected.revision).toBe(doc.revision)
 
-    const leafEdited = editOrchestrationDoc(doc, (current) =>
-      updateStepInDoc(current, 'b', (step) => ({ ...step, description: 'edited' })),
+    const edited = commitTicketedStepInspectorEdit(
+      doc,
+      {
+        sessionId: SELECT_CONTEXT.sessionId,
+        docLoadId: SELECT_CONTEXT.docLoadId,
+        family: doc.family,
+        omwObjectName: doc.server.omwObjectName,
+        revision: doc.revision,
+        baseFingerprint: doc.baseFingerprint,
+      },
+      SELECT_CONTEXT,
+      initial.get('B') as never,
+      (step) => ({ ...step, description: 'edited' }),
     )
+    expect(edited.kind).toBe('applied')
+    const leafEdited = edited.doc
     expect(leafEdited.revision).toBe(doc.revision + 1)
     expect(leafEdited.stepIndex).not.toBe(projected)
     expect(tagMap(leafEdited)).toEqual(initial)

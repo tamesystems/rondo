@@ -18,8 +18,10 @@ import {
   computeSourceFingerprint,
   walkOrchestrationSteps,
   type OrchestrationDocument,
+  type OrchestrationStepNode,
 } from './graph-ir.ts'
 import { buildSampleContractPayload, validateAndSimulateContract } from './impact.ts'
+import type { StepKey } from './step-index.ts'
 
 // Declarative Orchestration Contract Test Suites, Unified Execution Safety Preflight,
 // Assertion Runner & Sanitized Golden Fixture Capture.
@@ -161,6 +163,7 @@ export type RunOrchestrationTestSuiteOptions =
       readonly mode: 'dry-run'
       readonly doc: OrchestrationDocument
       readonly cases: readonly OrchestrationTestCase[]
+      readonly stepKeyOf: (step: OrchestrationStepNode) => StepKey | undefined
     }
   | (RunTestSuiteLiveOptions & {
       readonly mode: 'live'
@@ -289,10 +292,11 @@ export function evaluateExecutionPreflight(
 /** Auto-generates starter contract test cases from an OrchestrationDocument's schema & Rules. */
 export function generateDefaultTestSuite(
   doc: OrchestrationDocument,
+  stepKeyOf: (step: OrchestrationStepNode) => StepKey,
 ): readonly OrchestrationTestCase[] {
   const sample = buildSampleContractPayload(doc)
   const rules: {
-    readonly id: string
+    readonly key: StepKey
     readonly name: string
     readonly firstTrue?: string | undefined
     readonly firstFalse?: string | undefined
@@ -300,7 +304,7 @@ export function generateDefaultTestSuite(
   walkOrchestrationSteps(doc.steps, (step) => {
     if (step.type === 'Rule') {
       rules.push({
-        id: step.id,
+        key: stepKeyOf(step),
         name: step.name,
         firstTrue: step.trueActions[0]?.id,
         firstFalse: step.falseActions[0]?.id,
@@ -311,7 +315,7 @@ export function generateDefaultTestSuite(
   const cases: OrchestrationTestCase[] = []
   const allTrueOverrides: Record<string, boolean> = {}
   for (const r of rules) {
-    allTrueOverrides[r.id] = true
+    allTrueOverrides[r.key] = true
   }
   const happyAssertions: OrchestrationAssertion[] = [{ kind: 'contractValid', expected: true }]
   if (rules[0]?.firstTrue) {
@@ -340,7 +344,7 @@ export function generateDefaultTestSuite(
       name: `Fallback Path (${firstRule.name} = FALSE)`,
       description: 'Verifies alternate branch handling when primary business rule fails.',
       payload: sample,
-      ruleOverrides: { [firstRule.id]: false },
+      ruleOverrides: { [firstRule.key]: false },
       assertions: falseAssertions,
     })
   }
@@ -410,10 +414,16 @@ function evaluateDryRunAssertion(
 export function runTestSuiteDryRun(
   doc: OrchestrationDocument,
   cases: readonly OrchestrationTestCase[],
+  stepKeyOf: (step: OrchestrationStepNode) => StepKey | undefined,
 ): readonly TestCaseRunResult[] {
   return cases.map((testCase) => {
     const start = Date.now()
-    const dry = validateAndSimulateContract(doc, testCase.payload, testCase.ruleOverrides)
+    const dry = validateAndSimulateContract(
+      doc,
+      testCase.payload,
+      testCase.ruleOverrides,
+      stepKeyOf,
+    )
     const tracedIds = new Set(dry.trace.map((t) => t.stepId))
     const assertions = testCase.assertions.map((a) =>
       evaluateDryRunAssertion(a, dry.valid, tracedIds),
@@ -995,7 +1005,7 @@ export async function runOrchestrationTestSuite(
   options: RunOrchestrationTestSuiteOptions,
 ): Promise<TestSuiteRunReport> {
   if (options.mode === 'dry-run') {
-    const results = runTestSuiteDryRun(options.doc, options.cases)
+    const results = runTestSuiteDryRun(options.doc, options.cases, options.stepKeyOf)
     return {
       mode: 'dry-run',
       blocked: false,

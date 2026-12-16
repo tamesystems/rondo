@@ -19,12 +19,10 @@ import {
   redoDraft,
   removeOrchestrationInput,
   removeStepFromDoc,
-  removeStepTransformation,
   saveScopedDraft,
   serializeComponentDocument,
   undoDraft,
   upsertOrchestrationInput,
-  upsertStepTransformation,
   type DraftScope,
   type KeyValueStore,
   type StudioComponentId,
@@ -178,13 +176,47 @@ describe('Orchestrator Studio Phase O-2: codecs, round-trip corpus, draft histor
     let doc = moveStepInDoc(history.present, 'step_rule_lot_ok', 'up')
     expect(doc.steps[0]?.id).toBe('step_rule_lot_ok')
 
-    doc = upsertStepTransformation(doc, 'step_log_shortage', undefined, {
+    const editTransformation = (
+      current: typeof doc,
+      index: number | undefined,
+      transformation:
+        | { target: string; source: string; extra: Record<string, unknown> }
+        | undefined,
+    ): typeof doc => {
+      const visit = (steps: typeof doc.steps): typeof doc.steps =>
+        steps.map((step) => {
+          let next = step
+          if (step.id === 'step_log_shortage') {
+            let transformations: typeof step.transformations
+            if (transformation === undefined) {
+              transformations = step.transformations.filter((_, i) => i !== index)
+            } else if (index === undefined || index < 0 || index >= step.transformations.length) {
+              transformations = [...step.transformations, transformation]
+            } else {
+              transformations = step.transformations.map((t, i) =>
+                i === index ? transformation : t,
+              )
+            }
+            next = { ...step, transformations }
+          }
+          if (next.trueActions.length === 0 && next.falseActions.length === 0) {
+            return next
+          }
+          return {
+            ...next,
+            trueActions: visit(next.trueActions),
+            falseActions: visit(next.falseActions),
+          }
+        })
+      return { ...current, steps: visit(current.steps) }
+    }
+    doc = editTransformation(doc, undefined, {
       target: 'Item',
       source: 'ItemNumber',
       extra: {},
     })
     expect(doc.steps[0]?.falseActions[1]?.transformations).toHaveLength(1)
-    doc = removeStepTransformation(doc, 'step_log_shortage', 0)
+    doc = editTransformation(doc, 0, undefined)
     expect(doc.steps[0]?.falseActions[1]?.transformations).toHaveLength(0)
 
     doc = upsertOrchestrationInput(doc, { name: 'ReasonCode', type: 'String', extra: {} })

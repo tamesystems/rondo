@@ -11,6 +11,7 @@ import {
   parseSchedulerJobsResponse,
   parseStudioDependencies,
   parseStudioTreeList,
+  type StepKey,
 } from './core.ts'
 
 function requestUrlOf(input: RequestInfo | URL): string {
@@ -220,7 +221,7 @@ describe('Oracle 9.2.26.2 Pass 2 live wire contracts', () => {
       },
     })
 
-    dbg.toggleBreakpoint('0')
+    dbg.toggleBreakpoint('0' as StepKey)
     const initSnap = await dbg.start({ ProductCode: '00' })
     expect(initSnap.status).toBe('paused')
     expect(initSnap.currentStepId).toBe('0')

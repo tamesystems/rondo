@@ -33,7 +33,6 @@ import {
   toggleRecorderReturnControl,
   toggleSchedulerJobStatus,
   undoDraft,
-  updateStepInDoc,
   walkOrchestrationSteps,
   type FormRecorderSession,
   type FormRequestDoc,
@@ -648,11 +647,26 @@ function dstMutateStepPolicy(
     return
   }
   const retries = Math.floor(rand() * 4)
-  const next = updateStepInDoc(state.history.present, targetId, (s) => ({
-    ...s,
-    retryCount: retries > 0 ? retries : undefined,
-    errorHandler: retries === 2 ? 'ORCH_ErrorFallback' : undefined,
-  }))
+  const update = (steps: readonly OrchestrationStepNode[]): readonly OrchestrationStepNode[] =>
+    steps.map((step) => {
+      const next =
+        step.id === targetId
+          ? {
+              ...step,
+              retryCount: retries > 0 ? retries : undefined,
+              errorHandler: retries === 2 ? 'ORCH_ErrorFallback' : undefined,
+            }
+          : step
+      if (next.trueActions.length === 0 && next.falseActions.length === 0) {
+        return next
+      }
+      return {
+        ...next,
+        trueActions: update(next.trueActions),
+        falseActions: update(next.falseActions),
+      }
+    })
+  const next = { ...state.history.present, steps: update(state.history.present.steps) }
   state.history = pushDraftRevision(state.history, next)
 }
 
