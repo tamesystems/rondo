@@ -26,6 +26,7 @@ import {
 import {
   collectAllCalledNamesInAst,
   collectCallNamesInAst,
+  collectDeclaredExportNames,
   collectDeclaredNamesInAst,
   collectProgramValueImports,
   compareCodePoints,
@@ -3185,6 +3186,270 @@ function checkSingleDragEntryPoint(): string[] {
   return failures
 }
 
+const UNIQUE_TOKEN_ID_PACKAGE_SRC: readonly string[] = [
+  'packages/rondo-stacks/src',
+  'packages/durable-effects/src',
+]
+
+const RETIRED_PRODUCTION_NAMES: readonly string[] = [
+  'withFallbackScopeMutex',
+  'verifyLegacyTransactionContext',
+  'legacyOwnerIdentity',
+  'readBlockingScopeWithLegacyFallback',
+  'readClaimWithLegacyFallback',
+  'readLegacyJournalRunsAsync',
+  'readLegacyOfflineQueueAsync',
+  'createLayeredJournalStore',
+]
+
+const COUNTER_NAME_RE = /(?:counter|seq|sequence)/i
+
+function isMemberCallNode(node: EstreeNode, objectName: string, propertyName: string): boolean {
+  if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+    return false
+  }
+  const callee = unwrapExpression(node.callee)
+  if (callee.type !== 'MemberExpression' || callee.computed === true) {
+    return false
+  }
+  return (
+    readIdentifierName(callee.object) === objectName &&
+    readIdentifierName(callee.property) === propertyName
+  )
+}
+
+function isDateNowCallNode(node: EstreeNode): boolean {
+  return isMemberCallNode(node, 'Date', 'now')
+}
+
+function isRandomEntropyCallNode(node: EstreeNode): boolean {
+  if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+    return false
+  }
+  const callee = unwrapExpression(node.callee)
+  if (callee.type !== 'MemberExpression' || callee.computed === true) {
+    return false
+  }
+  const property = readIdentifierName(callee.property)
+  if (property === 'randomUUID' || property === 'getRandomValues' || property === 'randomBytes') {
+    return true
+  }
+  if (property !== 'random' || !isEstreeNode(callee.object)) {
+    return false
+  }
+  return readIdentifierName(unwrapExpression(callee.object)) === 'Math'
+}
+
+function expressionReferencesAnyName(node: unknown, names: ReadonlySet<string>): boolean {
+  return hasMatchingAstNode(
+    node,
+    (entry) =>
+      entry.type === 'Identifier' && typeof entry.name === 'string' && names.has(entry.name),
+  )
+}
+
+interface TokenPatternContext {
+  readonly timestampNames: ReadonlySet<string>
+  readonly counterNames: ReadonlySet<string>
+  readonly entropyNames: ReadonlySet<string>
+}
+
+function collectTokenPatternContext(program: EstreeNode): TokenPatternContext {
+  const timestampNames = new Set<string>()
+  const counterNames = new Set<string>()
+  const entropyNames = new Set<string>()
+  walkAstNodes(program, (node) => {
+    if (node.type === 'VariableDeclarator') {
+      const name = readIdentifierName(node.id)
+      if (name === undefined) {
+        return
+      }
+      if (hasMatchingAstNode(node.init, isDateNowCallNode)) {
+        timestampNames.add(name)
+      }
+      if (hasMatchingAstNode(node.init, isRandomEntropyCallNode)) {
+        entropyNames.add(name)
+      }
+      if (COUNTER_NAME_RE.test(name)) {
+        counterNames.add(name)
+      }
+      return
+    }
+    if (node.type === 'UpdateExpression') {
+      const name = readIdentifierName(node.argument)
+      if (name !== undefined) {
+        counterNames.add(name)
+      }
+      return
+    }
+    if (node.type === 'AssignmentExpression' && node.operator === '+=') {
+      const name = readIdentifierName(node.left)
+      if (name !== undefined) {
+        counterNames.add(name)
+      }
+    }
+  })
+  return { timestampNames, counterNames, entropyNames }
+}
+
+function readTemplateRawText(node: EstreeNode): string {
+  const quasis = Array.isArray(node.quasis) ? node.quasis.filter(isEstreeNode) : []
+  return quasis
+    .map((quasi) => {
+      const value = quasi.value
+      if (typeof value !== 'object' || value === null) {
+        return ''
+      }
+      const raw = (value as { readonly raw?: unknown }).raw
+      if (typeof raw === 'string') {
+        return raw
+      }
+      const cooked = (value as { readonly cooked?: unknown }).cooked
+      return typeof cooked === 'string' ? cooked : ''
+    })
+    .join('')
+}
+
+function isNonUniqueAttemptIdTemplate(node: EstreeNode, context: TokenPatternContext): boolean {
+  if (node.type !== 'TemplateLiteral') {
+    return false
+  }
+  if (readTemplateRawText(node).includes('mc-')) {
+    return true
+  }
+  const expressions = Array.isArray(node.expressions) ? node.expressions.filter(isEstreeNode) : []
+  if (expressions.length < 2) {
+    return false
+  }
+  const hasTimestamp = expressions.some(
+    (expression) =>
+      hasMatchingAstNode(expression, isDateNowCallNode) ||
+      expressionReferencesAnyName(expression, context.timestampNames),
+  )
+  if (!hasTimestamp) {
+    return false
+  }
+  const hasCounter = expressions.some((expression) =>
+    hasMatchingAstNode(
+      expression,
+      (entry) =>
+        entry.type === 'Identifier' &&
+        typeof entry.name === 'string' &&
+        (context.counterNames.has(entry.name) || COUNTER_NAME_RE.test(entry.name)),
+    ),
+  )
+  if (!hasCounter) {
+    return false
+  }
+  const hasEntropy = expressions.some(
+    (expression) =>
+      hasMatchingAstNode(expression, isRandomEntropyCallNode) ||
+      expressionReferencesAnyName(expression, context.entropyNames),
+  )
+  return !hasEntropy
+}
+
+function nonUniqueAttemptIdViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source to check non-unique attempt IDs`]
+  }
+  const context = collectTokenPatternContext(program)
+  return hasMatchingAstNode(program, (node) => isNonUniqueAttemptIdTemplate(node, context))
+    ? [`${file}: non-unique "mc-<ms>-<seq>" attempt IDs are forbidden; use createUniqueToken()`]
+    : []
+}
+
+function checkUniqueAttemptIdAuthority(): string[] {
+  const failures: string[] = []
+  for (const root of UNIQUE_TOKEN_ID_PACKAGE_SRC) {
+    for (const file of sourceFiles(root)) {
+      if (isTest(file)) {
+        continue
+      }
+      const { sourceText, program } = parseFileCached(file)
+      failures.push(...nonUniqueAttemptIdViolations(file, sourceText, program))
+    }
+  }
+  return failures
+}
+
+function collectExportedNamesFromProgram(program: EstreeNode): Set<string> {
+  const names = new Set<string>()
+  for (const stmt of programBody(program)) {
+    if (stmt.type === 'ExportNamedDeclaration') {
+      for (const name of collectDeclaredExportNames(stmt)) {
+        names.add(name)
+      }
+    }
+  }
+  return names
+}
+
+function invokeBindingExportViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source to check untyped invokeBinding export`]
+  }
+  return collectExportedNamesFromProgram(program).has('invokeBinding')
+    ? [
+        `${file}: legacy untyped invokeBinding export is forbidden; use invokeQuery / invokeMutation`,
+      ]
+    : []
+}
+
+function checkInvokeBindingExportAuthority(): string[] {
+  const failures: string[] = []
+  for (const root of ['packages', 'apps']) {
+    for (const file of sourceFiles(root)) {
+      if (isTest(file)) {
+        continue
+      }
+      const { sourceText, program } = parseFileCached(file)
+      failures.push(...invokeBindingExportViolations(file, sourceText, program))
+    }
+  }
+  return failures
+}
+
+function retiredProductionNameViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source to check retired names`]
+  }
+  const declared = collectDeclaredNamesInAst(program)
+  const exported = collectExportedNamesFromProgram(program)
+  return RETIRED_PRODUCTION_NAMES.filter((name) => declared.has(name) || exported.has(name)).map(
+    (name) => `${file}: retired "${name}" is forbidden`,
+  )
+}
+
+function checkRetiredNameAuthority(): string[] {
+  const failures: string[] = []
+  for (const root of ['packages', 'apps']) {
+    for (const file of sourceFiles(root)) {
+      if (isTest(file)) {
+        continue
+      }
+      const { sourceText, program } = parseFileCached(file)
+      failures.push(...retiredProductionNameViolations(file, sourceText, program))
+    }
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
   it('enforces one sampler-port drag entry point with no legacy drag API', () => {
     expect(checkSingleDragEntryPoint()).toEqual([])
@@ -3427,6 +3692,54 @@ export function canApprove(tokens: { idToken?: string }): boolean {
     expect(
       displayOnlyOidcIdentityViolations('apps/studio/app/stacks/authorization.ts', negativeFixture),
     ).toEqual(expect.arrayContaining([expect.stringMatching(/extractOidcUser.*display-only/i)]))
+  })
+
+  it('bans non-unique timestamp-counter attempt and claim IDs in every production file', () => {
+    expect(checkUniqueAttemptIdAuthority()).toEqual([])
+    const legacyShapeFixture =
+      'let seq = 0\nexport function nextAttemptId(): string {\n  seq += 1\n  return `mc-${Date.now()}-${seq}`\n}'
+    expect(
+      nonUniqueAttemptIdViolations(
+        'packages/rondo-stacks/src/negative-fixture.ts',
+        legacyShapeFixture,
+      ),
+    ).toEqual([expect.stringMatching(/non-unique "mc-<ms>-<seq>" attempt IDs.*createUniqueToken/)])
+    const generalizedFixture =
+      'let counter = 0\nexport function nextAttemptId(prefix: string): string {\n  counter += 1\n  return `${prefix}-${Date.now()}-${counter}`\n}'
+    expect(
+      nonUniqueAttemptIdViolations(
+        'packages/durable-effects/src/negative-fixture.ts',
+        generalizedFixture,
+      ),
+    ).toEqual([expect.stringMatching(/non-unique "mc-<ms>-<seq>" attempt IDs.*createUniqueToken/)])
+  })
+
+  it('bans untyped invokeBinding exports in every production module', () => {
+    expect(checkInvokeBindingExportAuthority()).toEqual([])
+    expect(
+      invokeBindingExportViolations(
+        'packages/rondo-stacks/src/negative-fixture.ts',
+        'export function invokeBinding() {}',
+      ),
+    ).toEqual([expect.stringMatching(/legacy untyped invokeBinding export is forbidden/)])
+  })
+
+  it('keeps retired fallback helper names out of production code', () => {
+    expect(checkRetiredNameAuthority()).toEqual([])
+    const retiredFixture = [
+      'export function withFallbackScopeMutex() {}',
+      'export function verifyLegacyTransactionContext() {}',
+      'export const legacyOwnerIdentity = 1',
+      'export function readBlockingScopeWithLegacyFallback() {}',
+      'export function readClaimWithLegacyFallback() {}',
+      'export function readLegacyJournalRunsAsync() {}',
+      'export function readLegacyOfflineQueueAsync() {}',
+      'export function createLayeredJournalStore() {}',
+    ].join('\n')
+    const fixtureFile = 'packages/rondo-stacks/src/negative-fixture.ts'
+    expect(retiredProductionNameViolations(fixtureFile, retiredFixture)).toEqual(
+      RETIRED_PRODUCTION_NAMES.map((name) => `${fixtureFile}: retired "${name}" is forbidden`),
+    )
   })
 
   it.each([

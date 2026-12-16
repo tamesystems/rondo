@@ -170,6 +170,18 @@
           {
             "file": "packages/rondo-stacks/src/r5-9-ownership-capability-tickets-recovery.test.ts",
             "name": "blocks forged Symbol.for, post-settlement, reused, and payload-mismatched ClaimedAttempt permits with zero transport calls"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "bans non-unique timestamp-counter attempt and claim IDs in every production file"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "bans untyped invokeBinding exports in every production module"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "keeps retired fallback helper names out of production code"
           }
         ],
         "steps": [
