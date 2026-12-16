@@ -33,6 +33,7 @@ function pointerEvent(type: string, clientX: number, clientY: number, button = 0
 
 interface DragHarness {
   readonly begin: () => () => void
+  readonly source: HTMLElement
   readonly onPreview: ReturnType<typeof vi.fn>
   readonly onCommit: ReturnType<typeof vi.fn>
   readonly onCancel: ReturnType<typeof vi.fn>
@@ -97,7 +98,7 @@ function makeHarness(overrides?: {
       onCommit,
       onCancel,
     })
-  return { begin, onPreview, onCommit, onCancel }
+  return { begin, source, onPreview, onCommit, onCancel }
 }
 
 function expectClean(ledger: DragResourceLedger): void {
@@ -153,6 +154,26 @@ describe('M10 E5 declarative drag endings', () => {
     expectClean(ledger)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     expect(onCancel).not.toHaveBeenCalled()
+  })
+
+  it('suppresses only a click on the dragged source element without timers', () => {
+    const { begin, source, onCommit } = makeHarness()
+    begin()
+    window.dispatchEvent(pointerEvent('pointermove', 340, 30))
+    window.dispatchEvent(pointerEvent('pointerup', 340, 30))
+    expect(onCommit).toHaveBeenCalledTimes(1)
+    expectClean(ledger)
+    const other = document.createElement('button')
+    document.body.append(other)
+    const otherClick = new MouseEvent('click', { bubbles: true, cancelable: true })
+    other.dispatchEvent(otherClick)
+    expect(otherClick.defaultPrevented).toBe(false)
+    const sourceClick = new MouseEvent('click', { bubbles: true, cancelable: true })
+    source.dispatchEvent(sourceClick)
+    expect(sourceClick.defaultPrevented).toBe(true)
+    const nextSourceClick = new MouseEvent('click', { bubbles: true, cancelable: true })
+    source.dispatchEvent(nextSourceClick)
+    expect(nextSourceClick.defaultPrevented).toBe(false)
   })
 
   it('leaves the ledger clean after Escape and later Escape does nothing', () => {

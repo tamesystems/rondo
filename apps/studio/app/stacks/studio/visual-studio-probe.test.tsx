@@ -238,7 +238,7 @@ describe('M10 VisualStudio canvas-identical probe', () => {
     root.flush()
   })
 
-  it('sends zero requests during probe sampling and preview', async () => {
+  it('sends zero requests during probe sampling and preview', () => {
     const { client, calls, serviceCalls } = createFakeOrchestrationClient(() => ({}))
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
       throw new Error('fetch is forbidden')
@@ -266,7 +266,6 @@ describe('M10 VisualStudio canvas-identical probe', () => {
     window.dispatchEvent(pointerEvent('pointerup', 220, 120))
     root.flush()
     expect(fetchSpy).not.toHaveBeenCalled()
-    await new Promise((resolve) => setTimeout(resolve, 100))
   })
 
   it('stays within the committed probe-render ceiling for every item kind', () => {

@@ -94,10 +94,6 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-function waitPastClickSuppression(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 100))
-}
-
 function probeHostOf(element: HTMLElement): HTMLElement | undefined {
   let current: HTMLElement | null = element
   while (current !== null) {
@@ -656,7 +652,7 @@ describe('M10 VisualStudio moves', () => {
     expect(entry.untouchedSiblings(committed)).toEqual(entry.untouchedSiblings(spec))
   }
 
-  async function assertCandidateCommands(entry: CaseKind): Promise<void> {
+  function assertCandidateCommands(entry: CaseKind): void {
     const spec = fixture()
     const pointerStudio = open(spec)
     dragItem(pointerStudio, spec, entry, 'drop')
@@ -666,7 +662,6 @@ describe('M10 VisualStudio moves', () => {
     expect(pointerCommands).toEqual(entry.commands)
     expect(pointerStudio.onChange).toHaveBeenCalledTimes(1)
     expect(pointerStudio.onChange.mock.calls[0]?.[0]).toEqual(entry.expected(spec))
-    await waitPastClickSuppression()
 
     const menuStudio = open(spec)
     const menu = openMoveMenu(menuStudio, entry.dragKey)
@@ -706,14 +701,18 @@ describe('M10 VisualStudio moves', () => {
   })
 
   describe('E2 declared candidates, one set', () => {
-    it('compares pointer, Move to... and keyboard card commands', () =>
-      assertCandidateCommands(caseOf('card')))
-    it('compares pointer, Move to... and keyboard block commands', () =>
-      assertCandidateCommands(caseOf('block')))
-    it('compares pointer, Move to... and keyboard field commands', () =>
-      assertCandidateCommands(caseOf('field')))
-    it('compares pointer, Move to... and keyboard column commands', () =>
-      assertCandidateCommands(caseOf('column')))
+    it('compares pointer, Move to... and keyboard card commands', () => {
+      assertCandidateCommands(caseOf('card'))
+    })
+    it('compares pointer, Move to... and keyboard block commands', () => {
+      assertCandidateCommands(caseOf('block'))
+    })
+    it('compares pointer, Move to... and keyboard field commands', () => {
+      assertCandidateCommands(caseOf('field'))
+    })
+    it('compares pointer, Move to... and keyboard column commands', () => {
+      assertCandidateCommands(caseOf('column'))
+    })
 
     it('keyboard Alt+ArrowDown picks the neighbouring candidate in the same lane', () => {
       const spec = fixture()
@@ -834,11 +833,7 @@ describe('M10 VisualStudio moves', () => {
       const entry = caseOf('field')
       const ledger = trackLedger()
       dragItem(studio, spec, entry, ending)
-      if (ending === 'drop') {
-        await waitPastClickSuppression()
-      } else {
-        await flushMicrotasks()
-      }
+      await flushMicrotasks()
       studio.root.flush()
       expect(ledger.listeners).toEqual([])
       expect(ledger.pendingTimeouts).toBe(0)
@@ -874,6 +869,47 @@ describe('M10 VisualStudio moves', () => {
     it('leaves zero listeners, timers, frames and probes after window resize', () =>
       assertCleanEnding('resize'))
 
+    it('keeps post-drag click suppression scoped across studios and still swallows the dragged source click', () => {
+      const spec = fixture()
+      const first = open(spec)
+      const second = open(spec)
+      const entry = caseOf('field')
+      stubDragRects(entry.dragKey)
+      const source = first.container.querySelector<HTMLElement>(`[data-drag-id="${entry.dragKey}"]`)
+      if (!source) {
+        throw new Error('Missing dragged source')
+      }
+      source.dispatchEvent(pointerEvent('pointerdown', 120, 120))
+      const targetX = (entry.targetDomIndex + 1) * 100 + 20
+      window.dispatchEvent(pointerEvent('pointermove', targetX, 120))
+      first.root.flush()
+      window.dispatchEvent(pointerEvent('pointerup', targetX, 120))
+      first.root.flush()
+      expect(first.onChange).toHaveBeenCalledTimes(1)
+
+      const menu = openMoveMenu(second, entry.dragKey)
+      menuItems(menu)[0]?.click()
+      second.root.flush()
+      expect(second.onChange).toHaveBeenCalledTimes(1)
+      expect(second.onChange.mock.calls[0]?.[0]).toEqual(entry.expected(spec))
+
+      let sourceClicks = 0
+      source.addEventListener(
+        'click',
+        () => {
+          sourceClicks += 1
+        },
+        true,
+      )
+      const synthetic = new MouseEvent('click', { bubbles: true, cancelable: true })
+      source.dispatchEvent(synthetic)
+      expect(synthetic.defaultPrevented).toBe(true)
+      expect(sourceClicks).toBe(0)
+      const next = new MouseEvent('click', { bubbles: true, cancelable: true })
+      source.dispatchEvent(next)
+      expect(sourceClicks).toBe(1)
+    })
+
     it('leaves zero resources after a menu edit and cancel', async () => {
       const spec = fixture()
       const studio = open(spec)
@@ -904,13 +940,12 @@ describe('M10 VisualStudio moves', () => {
   })
 
   describe('E6 one gesture, at most one command', () => {
-    it('records one command for a changed pointer drag and none for no-op, origin or cancel', async () => {
+    it('records one command for a changed pointer drag and none for no-op, origin or cancel', () => {
       const spec = fixture()
       const studio = open(spec)
       const entry = cases().find((item) => item.name === 'field')!
       dragItem(studio, spec, entry, 'drop')
       expect(studio.onChange).toHaveBeenCalledTimes(1)
-      await waitPastClickSuppression()
 
       studio.onChange.mockClear()
       stubDragRects(entry.dragKey)
@@ -1008,7 +1043,7 @@ describe('M10 VisualStudio moves', () => {
       expect(studio.onChange).not.toHaveBeenCalled()
       window.dispatchEvent(pointerEvent('pointerup', 220, 120))
       studio.root.flush()
-      await waitPastClickSuppression()
+      await flushMicrotasks()
       expect(fetchSpy).not.toHaveBeenCalled()
       expect(calls).toEqual([])
       expect(serviceCalls).toEqual([])
@@ -1050,7 +1085,7 @@ describe('M10 VisualStudio moves', () => {
       expect(serviceCalls).toEqual([])
       window.dispatchEvent(pointerEvent('pointerup', 220, 120))
       studio.root.flush()
-      await waitPastClickSuppression()
+      await flushMicrotasks()
     })
   })
 

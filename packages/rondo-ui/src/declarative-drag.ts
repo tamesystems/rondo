@@ -171,27 +171,44 @@ function markFloatingShown(floatingEl: HTMLElement | undefined, id: string): voi
   floatingEl.setAttribute('data-drag-shown-id', id)
 }
 
-function suppressNextClickOnce(): void {
+const pendingClickSuppressions = new WeakMap<HTMLElement, () => void>()
+
+function clearPendingClickSuppression(element: HTMLElement): void {
+  pendingClickSuppressions.get(element)?.()
+}
+
+function suppressSyntheticClickOn(element: HTMLElement): () => void {
+  clearPendingClickSuppression(element)
   const controller = new AbortController()
-  let timer: ReturnType<typeof setTimeout> | undefined
   const finish = () => {
-    if (timer !== undefined) {
-      clearTimeout(timer)
-      timer = undefined
-    }
     controller.abort()
+    if (pendingClickSuppressions.get(element) === finish) {
+      pendingClickSuppressions.delete(element)
+    }
   }
   const stop = (clickEvent: MouseEvent) => {
-    clickEvent.stopPropagation()
+    clickEvent.stopImmediatePropagation()
     clickEvent.preventDefault()
     finish()
   }
-  window.addEventListener('click', stop, {
+  element.addEventListener('click', stop, {
+    capture: true,
+    signal: controller.signal,
+  })
+  // Any new interaction on the same element supersedes the one-shot suppression; clicks anywhere
+  // else never reach these listeners, so they are never swallowed.
+  element.addEventListener('pointerdown', finish, {
     capture: true,
     once: true,
     signal: controller.signal,
   })
-  timer = setTimeout(finish, 80)
+  element.addEventListener('keydown', finish, {
+    capture: true,
+    once: true,
+    signal: controller.signal,
+  })
+  pendingClickSuppressions.set(element, finish)
+  return finish
 }
 
 interface GestureMachineContext {
@@ -389,6 +406,7 @@ class DragRuntime<S, M> {
     this.candidates = config.candidates
     this.originCandidate = config.candidates.find((candidate) => candidate.move === null)
     this.originId = this.originCandidate?.id
+    clearPendingClickSuppression(config.sourceEl)
     this.sourceRect = config.sourceEl.getBoundingClientRect()
     this.zoomAtStart = readZoom(config.zoom)
     this.grab = grabOffsetFromPointer(
@@ -853,7 +871,7 @@ class DragRuntime<S, M> {
       return
     }
     if (inside && commit !== undefined) {
-      suppressNextClickOnce()
+      suppressSyntheticClickOn(this.config.sourceEl)
     }
     const allowed = commit !== undefined && this.config.validateCommit?.() !== false
     if (allowed && commit !== undefined) {

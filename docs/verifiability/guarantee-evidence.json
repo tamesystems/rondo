@@ -1300,6 +1300,10 @@
           {
             "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
             "name": "E5 leaves the listener, timer, frame and probe ledger clean after every ending"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "name": "keeps post-drag click suppression scoped across studios and still swallows the dragged source click"
           }
         ],
         "steps": [

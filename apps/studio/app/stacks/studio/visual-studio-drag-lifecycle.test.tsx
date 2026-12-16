@@ -45,8 +45,8 @@ function pointerEvent(type: string, clientX: number, clientY: number, button = 0
   return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
 }
 
-function waitPastClickSuppression(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 100))
+function flushRenderTurn(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
 function expectClean(ledger: DragResourceLedger): void {
@@ -93,7 +93,8 @@ describe('M10 E5 Stacks VisualStudio drag lifecycle', () => {
     expect(ledger.listenerCount('keydown')).toBe(1)
     window.dispatchEvent(pointerEvent('pointermove', 90, 30))
     window.dispatchEvent(pointerEvent('pointerup', 90, 30))
-    await waitPastClickSuppression()
+    root.flush()
+    await flushRenderTurn()
     root.flush()
     expectClean(ledger)
   })
@@ -108,7 +109,7 @@ describe('M10 E5 Stacks VisualStudio drag lifecycle', () => {
     window.dispatchEvent(pointerEvent('pointermove', 90, 30))
     root.dispose()
     root.flush()
-    await waitPastClickSuppression()
+    await flushRenderTurn()
     expectClean(ledger)
   })
 })
