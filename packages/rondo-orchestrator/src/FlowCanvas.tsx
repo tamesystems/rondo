@@ -48,6 +48,8 @@ import {
 import { buildFlowTree, declareMoves, type FlowTreeRow, type Lane, type Slot } from './flow-tree.ts'
 import {
   arrangementForWidth,
+  flowCardWidth,
+  flowDragCardWidth,
   flowLandings,
   layoutFlow,
   type Arrangement,
@@ -126,6 +128,7 @@ function flowCardMetrics(cardHeight: number | undefined): CardMetrics {
     laneGap: 16,
     branchGap: 8,
     horizontalPadding: 10,
+    laneLabelHeight: 16,
     cardHeight: cardHeight ?? DEFAULT_CARD_HEIGHT,
   }
 }
@@ -738,7 +741,12 @@ function stageRefKey(ref: NodeBox['ref']): string {
   return ref.kind === 'step' ? ref.key : ref.kind
 }
 
-function stageBoxStyle(box: NodeBox) {
+function laneLabelKey(lane: Lane): string {
+  assert(lane.kind === 'branch', 'Flow lane label must belong to a branch lane')
+  return `lane:${lane.parent}:${lane.arm}`
+}
+
+function stageBoxStyle(box: Pick<NodeBox, 'x' | 'y' | 'width' | 'height'>) {
   return {
     position: 'absolute' as const,
     left: `${box.x}px`,
@@ -774,6 +782,14 @@ function flowSceneOfLayout(layout: LayoutResult): FlowScene {
     boxes.set(key, { x: box.x, y: box.y, width: box.width, height: box.height })
     bottoms.set(`${box.x + box.width / 2}|${box.y + box.height}`, key)
     tops.set(`${box.x + box.width / 2}|${box.y}`, key)
+  }
+  for (const label of layout.labels) {
+    boxes.set(laneLabelKey(label.lane), {
+      x: label.x,
+      y: label.y,
+      width: label.width,
+      height: label.height,
+    })
   }
   const edges = layout.edges.map((edge) => {
     const start = edge.points[0]
@@ -837,6 +853,12 @@ function findStageElements(hostEl: HTMLElement): StageElements {
       elements.set(key, element)
     }
   }
+  for (const element of world.querySelectorAll<HTMLElement>('[data-lane-key]')) {
+    const key = element.getAttribute('data-lane-key')
+    if (key !== null) {
+      elements.set(key, element)
+    }
+  }
   return {
     world,
     list,
@@ -889,6 +911,7 @@ function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { valu
 function createFlowReflow() {
   interface FlowReflowSession {
     readonly baseScene: FlowScene
+    readonly originScene: FlowScene
     readonly tween: RetargetableTween<FlowScene>
     readonly draggingEl: HTMLElement
   }
@@ -897,12 +920,18 @@ function createFlowReflow() {
     current?.draggingEl.removeAttribute('data-dragging')
   }
   return {
-    begin(hostEl: HTMLElement, baseLayout: LayoutResult, movingKey: string) {
+    begin(
+      hostEl: HTMLElement,
+      originLayout: LayoutResult,
+      baseLayout: LayoutResult,
+      movingKey: string,
+    ) {
       session?.tween.cancel()
       clearDraggingMark(session)
       const stage = findStageElements(hostEl)
       const draggingEl = stage.elements.get(movingKey)
       assert(draggingEl !== undefined, `Flow stage element must exist for ${movingKey}`)
+      const originScene = flowSceneOfLayout(originLayout)
       const baseScene = flowSceneOfLayout(baseLayout)
       const orderKey = { value: baseScene.order.join('\u001f') }
       const tween = createRetargetableTween<FlowScene>({
@@ -912,7 +941,7 @@ function createFlowReflow() {
         apply: (scene) => applyFlowScene(stage, scene, orderKey),
       })
       tween.snap(baseScene)
-      session = { baseScene, tween, draggingEl }
+      session = { baseScene, originScene, tween, draggingEl }
     },
     show(layout: LayoutResult) {
       if (session === undefined) {
@@ -926,7 +955,7 @@ function createFlowReflow() {
         return
       }
       clearDraggingMark(session)
-      session.tween.retarget(session.baseScene)
+      session.tween.retarget(session.originScene)
     },
     commitBase() {
       if (session === undefined) {
@@ -1144,23 +1173,27 @@ function renderFlowStage(
             />
           ))}
         </svg>
-        {layout.lanes.map((laneBox) => {
-          if (laneBox.lane.kind !== 'branch') {
+        {layout.labels.map((labelBox) => {
+          if (labelBox.lane.kind !== 'branch') {
             return null
           }
-          const { parent, arm } = laneBox.lane
+          const { parent, arm } = labelBox.lane
           const branch =
             arm === 'true'
               ? treeInfo.rowsByKey.get(parent)?.trueBranch
               : treeInfo.rowsByKey.get(parent)?.falseBranch
+          const key = laneLabelKey(labelBox.lane)
           return (
             <span
-              key={`lane:${parent}:${arm}`}
+              key={key}
               data-lane-label={arm}
+              data-lane-key={key}
               style={{
-                position: 'absolute',
-                left: `${laneBox.x + 6}px`,
-                top: `${laneBox.y + 4}px`,
+                ...stageBoxStyle(labelBox),
+                display: 'flex',
+                alignItems: 'center',
+                paddingLeft: '6px',
+                boxSizing: 'border-box',
               }}
               mix={arm === 'true' ? branchLabelTrue : branchLabelFalse}
             >
@@ -1280,7 +1313,7 @@ export interface FlowDragSamplerOptions {
   readonly tree: FlowTree
   readonly key: StepKey
   readonly metrics: CardMetrics
-  readonly width: number
+  readonly cardWidth: number
   readonly arrangement: Arrangement
   readonly onPrepare?: (() => void) | undefined
 }
@@ -1298,7 +1331,7 @@ export function createFlowDragSampler(options: FlowDragSamplerOptions): Sampler<
         key: options.key,
         candidates,
         metrics: options.metrics,
-        width: options.width,
+        cardWidth: options.cardWidth,
         arrangement: options.arrangement,
       })
       const landings = new Map<string, Point>()
@@ -1372,8 +1405,15 @@ function createCanvasStepContext(options: {
           const scrollEl = ui.stageScrollEl
           const metrics = flowCardMetrics(ui.cardHeight)
           const arrangement = arrangementForWidth(stageWidth)
-          const layoutInput = { metrics, width: stageWidth, arrangement }
-          reflow.begin(hostEl, baseLayout, stepKey)
+          const cardWidth = flowDragCardWidth({
+            tree,
+            candidates: declared,
+            metrics,
+            width: stageWidth,
+            arrangement,
+          })
+          const layoutInput = { metrics, arrangement, cardWidth }
+          reflow.begin(hostEl, baseLayout, layoutFlow({ tree, ...layoutInput }), stepKey)
           const disposeDrag = startDeclarativeDrag({
             event,
             sourceEl,
@@ -1387,7 +1427,7 @@ function createCanvasStepContext(options: {
               tree,
               key: stepKey,
               metrics,
-              width: stageWidth,
+              cardWidth,
               arrangement,
               onPrepare: () => {
                 props.workObserver?.landingPrepared?.()
@@ -1498,12 +1538,10 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     const stageZoomStyle = zoomStyleFor(ui.zoom)
     const stageWidth = ui.stageWidth ?? 0
     const baseTree = buildFlowTree(propDoc.rawSnapshot, stepIndex)
-    const layout = layoutFlow({
-      tree: baseTree,
-      metrics: flowCardMetrics(ui.cardHeight),
-      width: stageWidth,
-      arrangement: arrangementForWidth(stageWidth),
-    })
+    const metrics = flowCardMetrics(ui.cardHeight)
+    const arrangement = arrangementForWidth(stageWidth)
+    const cardWidth = flowCardWidth({ tree: baseTree, metrics, width: stageWidth, arrangement })
+    const layout = layoutFlow({ tree: baseTree, metrics, cardWidth, arrangement })
     props.workObserver?.layoutComputed?.()
     const ctx = createCanvasStepContext({
       props,

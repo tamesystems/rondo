@@ -6,6 +6,7 @@ import {
   arrangementForWidth,
   buildFlowTree,
   declareMoves,
+  flowDragCardWidth,
   layoutFlow,
   viewOrchestrationDraft,
   worldToClient,
@@ -23,6 +24,7 @@ const FLOW_METRICS: CardMetrics = {
   laneGap: 16,
   branchGap: 8,
   horizontalPadding: 10,
+  laneLabelHeight: 16,
 }
 
 const ZOOMS = [0.85, 1, 1.15] as const
@@ -54,6 +56,13 @@ describe('R12 slice 11 Flow drag computed landings', () => {
       for (const width of [600, 360] as const) {
         const arrangement = arrangementForWidth(width)
         expect(arrangement).toBe(width === 360 ? 'stacked' : 'lanes')
+        const cardWidth = flowDragCardWidth({
+          tree,
+          candidates,
+          metrics: FLOW_METRICS,
+          width,
+          arrangement,
+        })
         for (const zoom of ZOOMS) {
           const grab = { x: 17, y: 11 }
           const frame = { origin: { x: 40, y: 20 }, scroll: { x: 13, y: 7 }, zoom }
@@ -64,7 +73,7 @@ describe('R12 slice 11 Flow drag computed landings', () => {
             tree,
             key: dragKey,
             metrics: FLOW_METRICS,
-            width,
+            cardWidth,
             arrangement,
           })
           const landings = await sampler.prepare(candidates, grab, new AbortController().signal)
@@ -73,7 +82,7 @@ describe('R12 slice 11 Flow drag computed landings', () => {
             const full = layoutFlow({
               tree: candidate.state(),
               metrics: FLOW_METRICS,
-              width,
+              cardWidth,
               arrangement,
             })
             const moved = full.boxes.find(
@@ -135,7 +144,13 @@ describe('R12 slice 11 Flow drag computed landings', () => {
       tree,
       key: dragKey,
       metrics: FLOW_METRICS,
-      width: 600,
+      cardWidth: flowDragCardWidth({
+        tree,
+        candidates: declared,
+        metrics: FLOW_METRICS,
+        width: 600,
+        arrangement: 'lanes',
+      }),
       arrangement: 'lanes',
     })
     const landings = await sampler.prepare(

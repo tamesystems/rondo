@@ -25,6 +25,7 @@ export interface CardMetrics {
   readonly laneGap: number
   readonly branchGap: number
   readonly horizontalPadding: number
+  readonly laneLabelHeight: number
 }
 export interface NodeBox {
   readonly ref: NodeRef
@@ -40,19 +41,36 @@ export interface LaneBox {
   readonly width: number
   readonly height: number
 }
+export interface LaneLabelBox {
+  readonly lane: Lane
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
 export interface Polyline {
   readonly points: readonly Point[]
 }
 export interface LayoutInput {
   readonly tree: FlowTree
   readonly metrics: CardMetrics
+  readonly cardWidth: number
+  readonly arrangement: Arrangement
+}
+export interface FlowCardWidthInput {
+  readonly tree: FlowTree
+  readonly metrics: CardMetrics
   readonly width: number
   readonly arrangement: Arrangement
+}
+export interface FlowDragCardWidthInput extends FlowCardWidthInput {
+  readonly candidates: readonly FlowTreeMoveCandidate[]
 }
 export interface LayoutResult {
   readonly size: Size
   readonly boxes: readonly NodeBox[]
   readonly lanes: readonly LaneBox[]
+  readonly labels: readonly LaneLabelBox[]
   readonly edges: readonly Polyline[]
   readonly order: readonly NodeRef[]
 }
@@ -79,10 +97,12 @@ interface GeometryContext {
   readonly rowGap: number
   readonly laneGap: number
   readonly branchGap: number
+  readonly laneLabelHeight: number
 }
 interface WalkSink {
   readonly box?: (box: NodeBox) => void
   readonly lane?: (box: LaneBox) => void
+  readonly label?: (box: LaneLabelBox) => void
   readonly slot?: (lane: Lane, before: StepKey | null, point: Point) => void
   readonly edge?: (edge: Polyline) => void
 }
@@ -100,18 +120,54 @@ interface RemovedRows {
   readonly before: StepKey | null
   readonly visits: number
 }
-function cardWidthFor(width: number, metrics: CardMetrics): number {
+function rowColumns(row: FlowTreeRow): number {
+  const hasBranches =
+    row.isRule || row.trueBranch.state === 'list' || row.falseBranch.state === 'list'
+  if (!hasBranches) {
+    return 1
+  }
+  return laneColumns(row.trueBranch.rows) + laneColumns(row.falseBranch.rows)
+}
+function laneColumns(rows: readonly FlowTreeRow[]): number {
+  let columns = rows.length === 0 ? 1 : 0
+  for (const row of rows) {
+    columns = Math.max(columns, rowColumns(row))
+  }
+  return columns
+}
+function columnsForTree(tree: FlowTree, arrangement: Arrangement): number {
+  return arrangement === 'lanes' ? laneColumns(tree.rows) : 1
+}
+function cardWidthForColumns(columns: number, width: number, metrics: CardMetrics): number {
   const available = width - metrics.horizontalPadding * 2
-  return Math.min(MAX_CARD_WIDTH, Math.max(MIN_CARD_WIDTH, available))
+  const fit = (available - (columns - 1) * metrics.laneGap) / columns
+  return Math.min(MAX_CARD_WIDTH, Math.max(MIN_CARD_WIDTH, fit))
+}
+/** Picks the card width 220-580 px so the widest side-by-side lane row fits the stage. */
+export function flowCardWidth(input: FlowCardWidthInput): number {
+  const columns = columnsForTree(input.tree, input.arrangement)
+  return cardWidthForColumns(columns, input.width, input.metrics)
+}
+/** Picks one drag card width 220-580 px that fits the widest candidate in the drag. */
+export function flowDragCardWidth(input: FlowDragCardWidthInput): number {
+  if (input.arrangement === 'stacked') {
+    return cardWidthForColumns(1, input.width, input.metrics)
+  }
+  let columns = laneColumns(input.tree.rows)
+  for (const candidate of input.candidates) {
+    columns = Math.max(columns, laneColumns(candidate.state().rows))
+  }
+  return cardWidthForColumns(columns, input.width, input.metrics)
 }
 function geometryOf(input: LayoutInput): GeometryContext {
   return {
     arrangement: input.arrangement,
-    cardWidth: cardWidthFor(input.width, input.metrics),
+    cardWidth: input.cardWidth,
     cardHeight: input.metrics.cardHeight,
     rowGap: input.metrics.rowGap,
     laneGap: input.metrics.laneGap,
     branchGap: input.metrics.branchGap,
+    laneLabelHeight: input.metrics.laneLabelHeight,
   }
 }
 function branchLane(parent: StepKey, arm: 'true' | 'false'): Lane {
@@ -129,10 +185,18 @@ function walkBranch(
   sink: WalkSink,
   incoming: Point,
 ): RowWalk {
-  const content = walkRows(rows, lane, left, top, ctx, sink, incoming)
+  const content = walkRows(rows, lane, left, top + ctx.laneLabelHeight, ctx, sink, incoming)
   const width = Math.max(ctx.cardWidth, content.width)
-  sink.lane?.({ lane, x: left, y: top, width, height: content.height })
-  return { width, height: content.height, visits: content.visits }
+  const height = ctx.laneLabelHeight + content.height
+  sink.lane?.({ lane, x: left, y: top, width, height })
+  sink.label?.({
+    lane,
+    x: left,
+    y: top,
+    width,
+    height: ctx.laneLabelHeight,
+  })
+  return { width, height, visits: content.visits }
 }
 function walkRow(
   row: FlowTreeRow,
@@ -288,6 +352,7 @@ export function layoutFlow(input: LayoutInput): LayoutResult {
   const ctx = geometryOf(input)
   const boxes: NodeBox[] = []
   const branchLanes: LaneBox[] = []
+  const labels: LaneLabelBox[] = []
   const edges: Polyline[] = []
   const startBox: NodeBox = {
     ref: { kind: 'start' },
@@ -301,6 +366,7 @@ export function layoutFlow(input: LayoutInput): LayoutResult {
   const sink: WalkSink = {
     box: (box) => boxes.push(box),
     lane: (box) => branchLanes.push(box),
+    label: (box) => labels.push(box),
     edge: (edge) => edges.push(edge),
   }
   const startBottom = startAnchor(ctx)
@@ -327,6 +393,7 @@ export function layoutFlow(input: LayoutInput): LayoutResult {
     size: { width, height: endTop + ctx.cardHeight },
     boxes,
     lanes: [rootLane, ...branchLanes],
+    labels,
     edges,
     order: flowTreeNodeOrder(input.tree),
   }

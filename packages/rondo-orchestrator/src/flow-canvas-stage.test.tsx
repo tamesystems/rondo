@@ -8,6 +8,7 @@ import {
   applyCanvasCommand,
   buildFlowTree,
   declareMoves,
+  flowCardWidth,
   flowTreeStepKeys,
   layoutFlow,
   openWorkbenchDoc,
@@ -33,6 +34,7 @@ const STAGE_METRICS = {
   laneGap: 16,
   branchGap: 8,
   horizontalPadding: 10,
+  laneLabelHeight: 16,
 } as const
 const SAMPLE_CARD_HEIGHT = 60
 
@@ -150,16 +152,24 @@ function trueBranchMoveTarget(opened: OrchestrationWorkbenchDoc): {
   if (branchMove === undefined) {
     throw new Error('Expected a true-branch move candidate')
   }
+  const branchMetrics = {
+    rowGap: 10,
+    laneGap: 16,
+    branchGap: 8,
+    horizontalPadding: 10,
+    laneLabelHeight: 16,
+    cardHeight: 56,
+  }
+  const branchTree = branchMove.state()
   const branchLayout = layoutFlow({
-    tree: branchMove.state(),
-    metrics: {
-      rowGap: 10,
-      laneGap: 16,
-      branchGap: 8,
-      horizontalPadding: 10,
-      cardHeight: 56,
-    },
-    width: 0,
+    tree: branchTree,
+    metrics: branchMetrics,
+    cardWidth: flowCardWidth({
+      tree: branchTree,
+      metrics: branchMetrics,
+      width: 0,
+      arrangement: 'stacked',
+    }),
     arrangement: 'stacked',
   })
   const movedBox = branchLayout.boxes.find(
@@ -369,11 +379,13 @@ describe('R12 slice 10 projected Flow stage', () => {
         await flushMicrotasks()
         root.flush()
 
+        const metrics = { ...STAGE_METRICS, cardHeight: SAMPLE_CARD_HEIGHT }
+        const arrangement = width < 480 ? 'stacked' : 'lanes'
         const expected = layoutFlow({
           tree,
-          metrics: { ...STAGE_METRICS, cardHeight: SAMPLE_CARD_HEIGHT },
-          width,
-          arrangement: width < 480 ? 'stacked' : 'lanes',
+          metrics,
+          cardWidth: flowCardWidth({ tree, metrics, width, arrangement }),
+          arrangement,
         })
         expect(container.querySelectorAll('[data-flow-card-sample]')).toHaveLength(1)
         const cards = [...container.querySelectorAll<HTMLElement>('[data-step-key]')]
@@ -416,6 +428,86 @@ describe('R12 slice 10 projected Flow stage', () => {
       }
     }
   }, 60_000)
+
+  it('fits both Rule branches and their visible lane labels inside 968 px and 560 px stages', async () => {
+    const opened = openDoc(
+      [
+        {
+          id: 'rule-1',
+          name: 'Rule One',
+          type: 'Rule',
+          trueActions: [{ id: 'step-t', name: 'Step T', type: 'Notification' }],
+          falseActions: [{ id: 'step-f', name: 'Step F', type: 'Notification' }],
+        },
+      ],
+      'ORCH_RuleBranches',
+    )
+    const doc = viewOrchestrationDraft(opened)
+    for (const width of [968, 560] as const) {
+      vi.restoreAllMocks()
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        if (this.getAttribute('data-flow-stage-scroll') === 'true') {
+          return makeRect(0, 0, width, 400)
+        }
+        if (this.getAttribute('data-flow-card-sample') === 'true') {
+          return makeRect(0, 0, 220, SAMPLE_CARD_HEIGHT)
+        }
+        return makeRect(0, 0, 0, 0)
+      })
+      const container = document.createElement('div')
+      document.body.append(container)
+      const root = createRoot(container)
+      roots.push(root)
+      root.render(
+        <FlowCanvas
+          doc={doc}
+          analysis={analyzeOrchestrationGraph(doc)}
+          selection={{ kind: 'none' }}
+          stepIndex={opened.stepIndex}
+        />,
+      )
+      root.flush()
+      await flushMicrotasks()
+      root.flush()
+      await flushMicrotasks()
+      root.flush()
+      const branchCards = [
+        container.querySelector<HTMLElement>('[data-step-id="step-t"]'),
+        container.querySelector<HTMLElement>('[data-step-id="step-f"]'),
+      ]
+      const labels = [...container.querySelectorAll<HTMLElement>('[data-lane-label]')]
+      expect(labels, `${width} labels`).toHaveLength(2)
+      const labelBoxes = labels.map(renderedBox)
+      for (const labelBox of labelBoxes) {
+        expect(labelBox.width, `${width} label width`).toBeGreaterThan(0)
+        expect(labelBox.height, `${width} label height`).toBeGreaterThan(0)
+        expect(labelBox.x, `${width} label inside left`).toBeGreaterThanOrEqual(0)
+        expect(labelBox.x + labelBox.width, `${width} label inside right`).toBeLessThanOrEqual(
+          width,
+        )
+      }
+      for (const card of container.querySelectorAll<HTMLElement>('[data-step-key], [data-node]')) {
+        const box = renderedBox(card)
+        for (const labelBox of labelBoxes) {
+          expect(overlaps(labelBox, box), `${width} label overlaps card`).toBe(false)
+        }
+      }
+      for (const card of branchCards) {
+        expect(card, `${width} branch card`).not.toBeNull()
+        if (card === null) {
+          continue
+        }
+        const box = renderedBox(card)
+        expect(box.x, `${width} card inside left`).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width, `${width} card inside right`).toBeLessThanOrEqual(width)
+      }
+      root.dispose()
+      roots.pop()
+      container.remove()
+    }
+  })
 
   it('keeps distinct keys and each step content in a cross-branch preview with duplicate native step IDs', () => {
     const opened = openDoc(

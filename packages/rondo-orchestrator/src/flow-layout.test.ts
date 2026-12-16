@@ -4,9 +4,12 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   arrangementForWidth,
   clientToWorld,
+  flowCardWidth,
+  flowDragCardWidth,
   flowLandings,
   layoutFlow,
   worldToClient,
+  type Arrangement,
   type CardMetrics,
   type LayoutResult,
   type LaneBox,
@@ -30,6 +33,7 @@ const METRICS: CardMetrics = {
   laneGap: 16,
   branchGap: 8,
   horizontalPadding: 10,
+  laneLabelHeight: 16,
 }
 
 const ZOOMS = [0.85, 1, 1.15] as const
@@ -49,6 +53,27 @@ function safelyRun(body: () => void): () => void {
 
 function key(name: string): StepKey {
   return name as StepKey
+}
+
+function cardWidthFor(
+  tree: FlowTree,
+  width: number,
+  arrangement: Arrangement = arrangementForWidth(width),
+): number {
+  return flowCardWidth({ tree, metrics: METRICS, width, arrangement })
+}
+
+function layoutFor(
+  tree: FlowTree,
+  width: number,
+  arrangement: Arrangement = arrangementForWidth(width),
+): LayoutResult {
+  return layoutFlow({
+    tree,
+    metrics: METRICS,
+    cardWidth: cardWidthFor(tree, width, arrangement),
+    arrangement,
+  })
 }
 
 function leaf(name: string, isRule = false): FlowTreeRow {
@@ -126,7 +151,10 @@ function contains(outer: NodeBox | LaneBox, inner: NodeBox): boolean {
   )
 }
 
-function overlaps(left: NodeBox, right: NodeBox): boolean {
+function overlaps(
+  left: Pick<NodeBox, 'x' | 'y' | 'width' | 'height'>,
+  right: Pick<NodeBox, 'x' | 'y' | 'width' | 'height'>,
+): boolean {
   return (
     left.x < right.x + right.width &&
     right.x < left.x + left.width &&
@@ -182,6 +210,24 @@ function assertLayoutInvariants(tree: FlowTree, result: LayoutResult): void {
     expect(laneBox.width).toBeGreaterThanOrEqual(220)
     expect(laneBox.height).toBeGreaterThanOrEqual(0)
   }
+  const branchLanes = result.lanes.filter((laneBox) => laneBox.lane.kind === 'branch')
+  expect(result.labels.map((label) => laneKey(label.lane))).toEqual(
+    branchLanes.map((laneBox) => laneKey(laneBox.lane)),
+  )
+  for (const label of result.labels) {
+    const laneBox = findLane(result, label.lane)
+    expect(laneBox).toBeDefined()
+    if (laneBox !== undefined) {
+      expect(label.x).toBeGreaterThanOrEqual(laneBox.x)
+      expect(label.x + label.width).toBeLessThanOrEqual(laneBox.x + laneBox.width)
+      expect(label.y).toBeGreaterThanOrEqual(laneBox.y)
+      expect(label.y + label.height).toBeLessThanOrEqual(laneBox.y + METRICS.laneLabelHeight)
+    }
+    expect(label.height).toBeGreaterThan(0)
+    for (const box of result.boxes) {
+      expect(overlaps(label, box)).toBe(false)
+    }
+  }
   for (const edge of result.edges) {
     expect(edge.points.length).toBeGreaterThanOrEqual(2)
     for (const point of edge.points) {
@@ -219,6 +265,37 @@ function assertLayoutInvariants(tree: FlowTree, result: LayoutResult): void {
   expect(result.size.height).toBeGreaterThan(0)
 }
 
+function assertLaneFits(tree: FlowTree, width: number): LayoutResult {
+  const arrangement: Arrangement = 'lanes'
+  const available = width - METRICS.horizontalPadding * 2
+  const cardWidth = cardWidthFor(tree, width, arrangement)
+  expect(cardWidth).toBeGreaterThanOrEqual(220)
+  expect(cardWidth).toBeLessThanOrEqual(580)
+  const result = layoutFor(tree, width, arrangement)
+  assertLayoutInvariants(tree, result)
+  const atMinimum = layoutFlow({
+    tree,
+    metrics: METRICS,
+    cardWidth: 220,
+    arrangement,
+  })
+  if (atMinimum.size.width <= available) {
+    expect(cardWidth).toBeGreaterThanOrEqual(220)
+    expect(result.size.width, `width ${width}`).toBeLessThanOrEqual(available)
+    for (const box of result.boxes) {
+      expect(box.x, `width ${width} left`).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width, `width ${width} right`).toBeLessThanOrEqual(available)
+    }
+    for (const label of result.labels) {
+      expect(label.x, `width ${width} label left`).toBeGreaterThanOrEqual(0)
+      expect(label.x + label.width, `width ${width} label right`).toBeLessThanOrEqual(available)
+    }
+  } else {
+    expect(cardWidth, `width ${width} minimum card width`).toBe(220)
+  }
+  return result
+}
+
 describe('flow-layout kernel: boxes, lanes and transforms', () => {
   it(
     'arrangement switches to stacked below 480 px and clamps card widths to 220-580 px',
@@ -239,13 +316,42 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
         [601, 580],
       ]
       for (const [stageWidth, expected] of widths) {
+        expect(cardWidthFor(single, stageWidth, 'lanes')).toBe(expected)
         const result = layoutFlow({
           tree: single,
           metrics: METRICS,
-          width: stageWidth,
+          cardWidth: expected,
           arrangement: 'lanes',
         })
         expect(stepBox(result, key('a'))?.width).toBe(expected)
+      }
+      const ruleTree = treeOf([rule('r', [leaf('t')], [leaf('f')])])
+      const ruleWidths: readonly (readonly [number, number])[] = [
+        [480, 222],
+        [560, 262],
+        [600, 282],
+        [640, 302],
+        [968, 466],
+        [1000, 482],
+        [1400, 580],
+      ]
+      for (const [stageWidth, expected] of ruleWidths) {
+        expect(cardWidthFor(ruleTree, stageWidth, 'lanes')).toBeCloseTo(expected, 10)
+      }
+      expect(cardWidthFor(ruleTree, 360, 'stacked')).toBe(340)
+      const nested = treeOf([rule('r', [rule('n', [leaf('a')], [leaf('b')])], [leaf('f')])])
+      expect(cardWidthFor(nested, 480, 'lanes')).toBe(220)
+      expect(cardWidthFor(nested, 1400, 'lanes')).toBeCloseTo((1380 - 32) / 3, 10)
+      expect(cardWidthFor(treeOf([]), 250, 'lanes')).toBe(230)
+      expect(cardWidthFor(treeOf([rule('empty', [], [])]), 480, 'lanes')).toBe(222)
+      const explicit = layoutFlow({
+        tree: ruleTree,
+        metrics: METRICS,
+        cardWidth: 250,
+        arrangement: 'lanes',
+      })
+      for (const box of explicit.boxes) {
+        expect(box.width).toBe(250)
       }
     }),
   )
@@ -254,76 +360,92 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
     'lays out start, nested rule branches, siblings and end exactly in lanes',
     safelyRun(() => {
       const tree = treeOf([leaf('a'), rule('r', [leaf('t1'), leaf('t2')], [leaf('f')]), leaf('b')])
-      const result = layoutFlow({ tree, metrics: METRICS, width: 600, arrangement: 'lanes' })
-      expect(result.size).toEqual({ width: 1176, height: 478 })
+      const result = layoutFor(tree, 600, 'lanes')
+      expect(result.size).toEqual({ width: 580, height: 494 })
       expect(result.boxes).toEqual([
-        { ref: { kind: 'start' }, x: 0, y: 0, width: 580, height: 60 },
-        { ref: { kind: 'step', key: key('a') }, x: 0, y: 70, width: 580, height: 60 },
-        { ref: { kind: 'step', key: key('r') }, x: 0, y: 140, width: 580, height: 60 },
-        { ref: { kind: 'step', key: key('t1') }, x: 0, y: 208, width: 580, height: 60 },
-        { ref: { kind: 'step', key: key('t2') }, x: 0, y: 278, width: 580, height: 60 },
-        { ref: { kind: 'step', key: key('f') }, x: 596, y: 208, width: 580, height: 60 },
-        { ref: { kind: 'step', key: key('b') }, x: 0, y: 348, width: 580, height: 60 },
-        { ref: { kind: 'end' }, x: 0, y: 418, width: 580, height: 60 },
+        { ref: { kind: 'start' }, x: 0, y: 0, width: 282, height: 60 },
+        { ref: { kind: 'step', key: key('a') }, x: 0, y: 70, width: 282, height: 60 },
+        { ref: { kind: 'step', key: key('r') }, x: 0, y: 140, width: 282, height: 60 },
+        { ref: { kind: 'step', key: key('t1') }, x: 0, y: 224, width: 282, height: 60 },
+        { ref: { kind: 'step', key: key('t2') }, x: 0, y: 294, width: 282, height: 60 },
+        { ref: { kind: 'step', key: key('f') }, x: 298, y: 224, width: 282, height: 60 },
+        { ref: { kind: 'step', key: key('b') }, x: 0, y: 364, width: 282, height: 60 },
+        { ref: { kind: 'end' }, x: 0, y: 434, width: 282, height: 60 },
       ])
       expect(result.lanes).toEqual([
-        { lane: { kind: 'root' }, x: 0, y: 70, width: 1176, height: 338 },
+        { lane: { kind: 'root' }, x: 0, y: 70, width: 580, height: 354 },
         {
           lane: { kind: 'branch', parent: key('r'), arm: 'true' },
           x: 0,
           y: 208,
-          width: 580,
-          height: 130,
+          width: 282,
+          height: 146,
         },
         {
           lane: { kind: 'branch', parent: key('r'), arm: 'false' },
-          x: 596,
+          x: 298,
           y: 208,
-          width: 580,
-          height: 60,
+          width: 282,
+          height: 76,
+        },
+      ])
+      expect(result.labels).toEqual([
+        {
+          lane: { kind: 'branch', parent: key('r'), arm: 'true' },
+          x: 0,
+          y: 208,
+          width: 282,
+          height: 16,
+        },
+        {
+          lane: { kind: 'branch', parent: key('r'), arm: 'false' },
+          x: 298,
+          y: 208,
+          width: 282,
+          height: 16,
         },
       ])
       expect(result.edges).toEqual([
         {
           points: [
-            { x: 290, y: 60 },
-            { x: 290, y: 70 },
+            { x: 141, y: 60 },
+            { x: 141, y: 70 },
           ],
         },
         {
           points: [
-            { x: 290, y: 130 },
-            { x: 290, y: 140 },
+            { x: 141, y: 130 },
+            { x: 141, y: 140 },
           ],
         },
         {
           points: [
-            { x: 290, y: 200 },
-            { x: 290, y: 208 },
+            { x: 141, y: 200 },
+            { x: 141, y: 224 },
           ],
         },
         {
           points: [
-            { x: 290, y: 268 },
-            { x: 290, y: 278 },
+            { x: 141, y: 284 },
+            { x: 141, y: 294 },
           ],
         },
         {
           points: [
-            { x: 290, y: 200 },
-            { x: 886, y: 208 },
+            { x: 141, y: 200 },
+            { x: 439, y: 224 },
           ],
         },
         {
           points: [
-            { x: 290, y: 200 },
-            { x: 290, y: 348 },
+            { x: 141, y: 200 },
+            { x: 141, y: 364 },
           ],
         },
         {
           points: [
-            { x: 290, y: 408 },
-            { x: 290, y: 418 },
+            { x: 141, y: 424 },
+            { x: 141, y: 434 },
           ],
         },
       ])
@@ -334,29 +456,30 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
     'stacks True above False with the same card width in stacked arrangement',
     safelyRun(() => {
       const tree = treeOf([leaf('a'), rule('r', [leaf('t1'), leaf('t2')], [leaf('f')]), leaf('b')])
-      const result = layoutFlow({
-        tree,
-        metrics: METRICS,
-        width: 360,
-        arrangement: 'stacked',
-      })
-      expect(result.size).toEqual({ width: 340, height: 546 })
+      const result = layoutFor(tree, 360, 'stacked')
+      expect(result.size).toEqual({ width: 340, height: 578 })
       expect(result.boxes.map((box) => [box.x, box.y, box.width, box.height])).toEqual([
         [0, 0, 340, 60],
         [0, 70, 340, 60],
         [0, 140, 340, 60],
-        [0, 208, 340, 60],
-        [0, 278, 340, 60],
-        [0, 346, 340, 60],
-        [0, 416, 340, 60],
-        [0, 486, 340, 60],
+        [0, 224, 340, 60],
+        [0, 294, 340, 60],
+        [0, 378, 340, 60],
+        [0, 448, 340, 60],
+        [0, 518, 340, 60],
       ])
       expect(
         result.lanes.map((box) => [laneKey(box.lane), box.x, box.y, box.width, box.height]),
       ).toEqual([
-        ['root', 0, 70, 340, 406],
-        ['branch|r|true', 0, 208, 340, 130],
-        ['branch|r|false', 0, 346, 340, 60],
+        ['root', 0, 70, 340, 438],
+        ['branch|r|true', 0, 208, 340, 146],
+        ['branch|r|false', 0, 362, 340, 76],
+      ])
+      expect(
+        result.labels.map((box) => [laneKey(box.lane), box.x, box.y, box.width, box.height]),
+      ).toEqual([
+        ['branch|r|true', 0, 208, 340, 16],
+        ['branch|r|false', 0, 362, 340, 16],
       ])
       expect(result.edges).toEqual([
         {
@@ -374,31 +497,31 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
         {
           points: [
             { x: 170, y: 200 },
-            { x: 170, y: 208 },
+            { x: 170, y: 224 },
           ],
         },
         {
           points: [
-            { x: 170, y: 268 },
-            { x: 170, y: 278 },
-          ],
-        },
-        {
-          points: [
-            { x: 170, y: 200 },
-            { x: 170, y: 346 },
+            { x: 170, y: 284 },
+            { x: 170, y: 294 },
           ],
         },
         {
           points: [
             { x: 170, y: 200 },
-            { x: 170, y: 416 },
+            { x: 170, y: 378 },
           ],
         },
         {
           points: [
-            { x: 170, y: 476 },
-            { x: 170, y: 486 },
+            { x: 170, y: 200 },
+            { x: 170, y: 448 },
+          ],
+        },
+        {
+          points: [
+            { x: 170, y: 508 },
+            { x: 170, y: 518 },
           ],
         },
       ])
@@ -408,18 +531,14 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
   it(
     'lays out empty flows, empty rule arms and read-only non-rule children',
     safelyRun(() => {
-      const empty = layoutFlow({
-        tree: treeOf([]),
-        metrics: METRICS,
-        width: 600,
-        arrangement: 'lanes',
-      })
+      const empty = layoutFor(treeOf([]), 600, 'lanes')
       expect(empty.size).toEqual({ width: 580, height: 130 })
       expect(empty.boxes).toEqual([
         { ref: { kind: 'start' }, x: 0, y: 0, width: 580, height: 60 },
         { ref: { kind: 'end' }, x: 0, y: 70, width: 580, height: 60 },
       ])
       expect(empty.lanes).toEqual([{ lane: { kind: 'root' }, x: 0, y: 70, width: 580, height: 0 }])
+      expect(empty.labels).toEqual([])
       expect(empty.edges).toEqual([
         {
           points: [
@@ -429,55 +548,39 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
         },
       ])
 
-      const emptyRuleLanes = layoutFlow({
-        tree: treeOf([rule('r', [], [])]),
-        metrics: METRICS,
-        width: 600,
-        arrangement: 'lanes',
-      })
-      expect(emptyRuleLanes.size).toEqual({ width: 1176, height: 208 })
+      const emptyRuleLanes = layoutFor(treeOf([rule('r', [], [])]), 600, 'lanes')
+      expect(emptyRuleLanes.size).toEqual({ width: 580, height: 224 })
       expect(emptyRuleLanes.lanes.map((box) => [laneKey(box.lane), box.width, box.height])).toEqual(
         [
-          ['root', 1176, 68],
-          ['branch|r|true', 580, 0],
-          ['branch|r|false', 580, 0],
+          ['root', 580, 84],
+          ['branch|r|true', 282, 16],
+          ['branch|r|false', 282, 16],
         ],
       )
+      expect(emptyRuleLanes.labels.map((box) => [laneKey(box.lane), box.y, box.height])).toEqual([
+        ['branch|r|true', 138, 16],
+        ['branch|r|false', 138, 16],
+      ])
 
-      const emptyRuleStacked = layoutFlow({
-        tree: treeOf([rule('r', [], [])]),
-        metrics: METRICS,
-        width: 360,
-        arrangement: 'stacked',
-      })
-      expect(emptyRuleStacked.size).toEqual({ width: 340, height: 216 })
+      const emptyRuleStacked = layoutFor(treeOf([rule('r', [], [])]), 360, 'stacked')
+      expect(emptyRuleStacked.size).toEqual({ width: 340, height: 248 })
 
-      const nonRuleTrue = layoutFlow({
-        tree: treeOf([rule('p', [leaf('c')], [], false)]),
-        metrics: METRICS,
-        width: 600,
-        arrangement: 'lanes',
-      })
-      expect(nonRuleTrue.size.width).toBe(1176)
+      const nonRuleTrue = layoutFor(treeOf([rule('p', [leaf('c')], [], false)]), 600, 'lanes')
+      expect(nonRuleTrue.size.width).toBe(580)
       expect(stepBox(nonRuleTrue, key('c'))).toEqual({
         ref: { kind: 'step', key: key('c') },
         x: 0,
-        y: 138,
-        width: 580,
+        y: 154,
+        width: 282,
         height: 60,
       })
 
-      const nonRuleFalse = layoutFlow({
-        tree: treeOf([rule('p', [], [leaf('c')], false)]),
-        metrics: METRICS,
-        width: 600,
-        arrangement: 'lanes',
-      })
+      const nonRuleFalse = layoutFor(treeOf([rule('p', [], [leaf('c')], false)]), 600, 'lanes')
       expect(stepBox(nonRuleFalse, key('c'))).toEqual({
         ref: { kind: 'step', key: key('c') },
-        x: 596,
-        y: 138,
-        width: 580,
+        x: 298,
+        y: 154,
+        width: 282,
         height: 60,
       })
     }),
@@ -525,7 +628,7 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
         key: key('missing'),
         candidates: [],
         metrics: METRICS,
-        width: 600,
+        cardWidth: 580,
         arrangement: 'lanes',
       })
       expect(result.positions.size).toBe(0)
@@ -539,13 +642,14 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
       const tree = treeOf([leaf('a'), rule('r', [leaf('t1'), leaf('t2')], [leaf('f')]), leaf('b')])
       for (const width of [600, 360]) {
         const arrangement = arrangementForWidth(width)
+        const cardWidth = cardWidthFor(tree, width, arrangement)
         const trueKey = key('t2')
         const trueLandings = flowLandings({
           tree,
           key: trueKey,
           candidates: declareMoves(tree, trueKey),
           metrics: METRICS,
-          width,
+          cardWidth,
           arrangement,
         })
         expect(trueLandings.positions.size).toBe(declareMoves(tree, trueKey).length)
@@ -556,7 +660,7 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
           key: falseKey,
           candidates: declareMoves(tree, falseKey),
           metrics: METRICS,
-          width,
+          cardWidth,
           arrangement,
         })
         expect(falseLandings.positions.size).toBe(declareMoves(tree, falseKey).length)
@@ -566,11 +670,66 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
   )
 
   it(
+    'picks one drag card width that covers the widest candidate',
+    safelyRun(() => {
+      const tree = treeOf([
+        rule('p', [leaf('pt')], [leaf('pf')]),
+        rule('x', [leaf('xt')], [leaf('xf')]),
+      ])
+      const dragKey = key('x')
+      const candidates = declareMoves(tree, dragKey)
+      expect(cardWidthFor(tree, 1000, 'lanes')).toBeCloseTo(482, 10)
+      expect(
+        flowDragCardWidth({
+          tree,
+          candidates,
+          metrics: METRICS,
+          width: 1000,
+          arrangement: 'lanes',
+        }),
+      ).toBeCloseTo((980 - 32) / 3, 10)
+      expect(
+        flowDragCardWidth({
+          tree,
+          candidates,
+          metrics: METRICS,
+          width: 600,
+          arrangement: 'lanes',
+        }),
+      ).toBe(220)
+      expect(
+        flowDragCardWidth({
+          tree,
+          candidates,
+          metrics: METRICS,
+          width: 360,
+          arrangement: 'stacked',
+        }),
+      ).toBe(340)
+    }),
+  )
+
+  it(
+    'fits lanes inside the stage width whenever 220 px cards fit side by side',
+    safelyRun(() => {
+      const tree = treeOf([rule('r', [leaf('t')], [leaf('f')])])
+      for (const width of [480, 560, 640, 968, 1000, 1400]) {
+        assertLaneFits(tree, width)
+      }
+      const nested = treeOf([rule('r', [rule('n', [leaf('a')], [leaf('b')])], [leaf('f')])])
+      for (const width of [480, 600, 968, 1400]) {
+        assertLaneFits(nested, width)
+      }
+    }),
+  )
+
+  it(
     'layout property: generated trees and canvas fixtures keep cards apart in lanes with landings and invertible transforms',
     safelyRun(() => {
       const checkTree = (tree: FlowTree, width: number, stepKey: StepKey): void => {
         const arrangement = arrangementForWidth(width)
-        const result = layoutFlow({ tree, metrics: METRICS, width, arrangement })
+        const cardWidth = cardWidthFor(tree, width, arrangement)
+        const result = layoutFlow({ tree, metrics: METRICS, cardWidth, arrangement })
         assertLayoutInvariants(tree, result)
         const candidates = declareMoves(tree, stepKey)
         expect(candidates.length).toBeGreaterThan(0)
@@ -579,7 +738,7 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
           key: stepKey,
           candidates,
           metrics: METRICS,
-          width,
+          cardWidth,
           arrangement,
         })
         expect(landings.positions.size).toBe(candidates.length)
@@ -610,6 +769,10 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
             const stepKey = keys[pickSeed % keys.length] as StepKey
             checkTree(tree, 360, stepKey)
             checkTree(tree, 600, stepKey)
+            for (const width of [480, 560, 640, 968, 1000, 1200, 1400]) {
+              assertLaneFits(tree, width)
+            }
+            assertLaneFits(tree, 480 + (pickSeed % 921))
           },
         ),
         { numRuns: 30, seed: 20261216 },
@@ -620,9 +783,13 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
         const tree = treeForSnapshot(snapshot)
         const keys = flowTreeStepKeys(tree)
         expect(keys.length).toBe(fixture.expectedSteps)
+        for (let width = 480; width <= 1400; width += 40) {
+          assertLaneFits(tree, width)
+        }
         for (const width of [360, 600]) {
           const arrangement = arrangementForWidth(width)
-          const result = layoutFlow({ tree, metrics: METRICS, width, arrangement })
+          const cardWidth = cardWidthFor(tree, width, arrangement)
+          const result = layoutFlow({ tree, metrics: METRICS, cardWidth, arrangement })
           assertLayoutInvariants(tree, result)
           for (const stepKey of keys) {
             const candidates = declareMoves(tree, stepKey)
@@ -631,7 +798,7 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
               key: stepKey,
               candidates,
               metrics: METRICS,
-              width,
+              cardWidth,
               arrangement,
             })
             expect(landings.positions.size).toBe(candidates.length)
@@ -659,12 +826,34 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
             expect(candidates.length).toBeGreaterThan(0)
             for (const width of [600, 360]) {
               const arrangement = arrangementForWidth(width)
+              const available = width - METRICS.horizontalPadding * 2
+              const cardWidth = flowDragCardWidth({
+                tree,
+                candidates,
+                metrics: METRICS,
+                width,
+                arrangement,
+              })
+              expect(cardWidth).toBeGreaterThanOrEqual(220)
+              expect(cardWidth).toBeLessThanOrEqual(580)
+              const fitsAtMinimum = candidates.every(
+                (candidate) =>
+                  layoutFlow({
+                    tree: candidate.state(),
+                    metrics: METRICS,
+                    cardWidth: 220,
+                    arrangement,
+                  }).size.width <= available,
+              )
+              if (arrangement === 'lanes' && !fitsAtMinimum) {
+                expect(cardWidth).toBe(220)
+              }
               const landings = flowLandings({
                 tree,
                 key: stepKey,
                 candidates,
                 metrics: METRICS,
-                width,
+                cardWidth,
                 arrangement,
               })
               expect(landings.positions.size).toBe(candidates.length)
@@ -673,9 +862,12 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
                 const full = layoutFlow({
                   tree: movedState,
                   metrics: METRICS,
-                  width,
+                  cardWidth,
                   arrangement,
                 })
+                if (arrangement === 'lanes' && fitsAtMinimum) {
+                  expect(full.size.width).toBeLessThanOrEqual(available)
+                }
                 const movedBox = stepBox(full, stepKey)
                 expect(movedBox).toBeDefined()
                 const landing = landings.positions.get(candidate.id)
@@ -718,7 +910,7 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
         key: dragKey,
         candidates,
         metrics: METRICS,
-        width: 600,
+        cardWidth: cardWidthFor(tree, 600, 'lanes'),
         arrangement: 'lanes',
       })
       expect(result.positions.size).toBe(candidates.length)

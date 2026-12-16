@@ -11,6 +11,8 @@ import {
   arrangementForWidth,
   buildFlowTree,
   declareMoves,
+  flowCardWidth,
+  flowDragCardWidth,
   flowLandings,
   layoutFlow,
   viewOrchestrationDraft,
@@ -48,6 +50,7 @@ const METRICS: CardMetrics = {
   laneGap: 16,
   branchGap: 8,
   horizontalPadding: 10,
+  laneLabelHeight: 16,
 }
 const ARRANGEMENT = arrangementForWidth(STAGE_WIDTH)
 
@@ -98,7 +101,22 @@ function layoutBoxes(layout: LayoutResult): Map<string, Box> {
 }
 
 function layoutForTree(tree: FlowTree): LayoutResult {
-  return layoutFlow({ tree, metrics: METRICS, width: STAGE_WIDTH, arrangement: ARRANGEMENT })
+  const cardWidth = flowCardWidth({
+    tree,
+    metrics: METRICS,
+    width: STAGE_WIDTH,
+    arrangement: ARRANGEMENT,
+  })
+  return layoutFlow({ tree, metrics: METRICS, cardWidth, arrangement: ARRANGEMENT })
+}
+
+function renderedBox(element: HTMLElement): Box {
+  return {
+    x: parsePx(element.style.left),
+    y: parsePx(element.style.top),
+    width: parsePx(element.style.width),
+    height: parsePx(element.style.height),
+  }
 }
 
 function renderedBoxes(container: HTMLElement): Map<string, Box> {
@@ -347,15 +365,15 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-function stubStageGeometry(dragStepId: string): void {
+function stubStageGeometry(dragStepId: string, stageWidth = STAGE_WIDTH): void {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: HTMLElement,
   ) {
     if (this.getAttribute('data-flow-stage-scroll') === 'true') {
-      return makeRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT)
+      return makeRect(0, 0, stageWidth, STAGE_HEIGHT)
     }
     if (this.getAttribute('data-flow-stage-host') === 'true') {
-      return makeRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT)
+      return makeRect(0, 0, stageWidth, STAGE_HEIGHT)
     }
     if (this.getAttribute('data-drag-id') === dragStepId) {
       return makeRect(0, 0, 20, 20)
@@ -371,10 +389,11 @@ async function mountFlow(
     readonly workObserver?: object | undefined
     readonly applyCommands?: boolean | undefined
     readonly stubGeometry?: boolean | undefined
+    readonly stageWidth?: number | undefined
   },
 ): Promise<MountedFlow> {
   if (options?.stubGeometry !== false) {
-    stubStageGeometry(dragStepId)
+    stubStageGeometry(dragStepId, options?.stageWidth)
   }
   let current = opened
   const commands: CanvasCommand[] = []
@@ -451,12 +470,19 @@ function distance(left: Point, right: Point): number {
 
 function driveTargets(tree: FlowTree, dragKey: StepKey): readonly DriveTarget[] {
   const candidates = declareMoves(tree, dragKey)
+  const cardWidth = flowDragCardWidth({
+    tree,
+    candidates,
+    metrics: METRICS,
+    width: STAGE_WIDTH,
+    arrangement: ARRANGEMENT,
+  })
   const result = flowLandings({
     tree,
     key: dragKey,
     candidates,
     metrics: METRICS,
-    width: STAGE_WIDTH,
+    cardWidth,
     arrangement: ARRANGEMENT,
   })
   const points = new Map<string, Point>()
@@ -519,6 +545,26 @@ function crossBranchDoc(name = 'ORCH_Reflow'): OrchestrationWorkbenchDoc {
       type: 'Rule',
       trueActions: [{ id: 'step-t', name: 'Step T', type: 'Notification' }],
       falseActions: [{ id: 'step-f', name: 'Step F', type: 'Notification' }],
+    },
+  ])
+}
+
+function nestedRuleDoc(): OrchestrationWorkbenchDoc {
+  return openDoc('ORCH_ReflowLanes', [
+    {
+      id: 'rule-outer',
+      name: 'Outer Rule',
+      type: 'Rule',
+      trueActions: [
+        {
+          id: 'rule-inner',
+          name: 'Inner Rule',
+          type: 'Rule',
+          trueActions: [{ id: 'inner-t', name: 'Inner T', type: 'Notification' }],
+          falseActions: [{ id: 'inner-f', name: 'Inner F', type: 'Notification' }],
+        },
+      ],
+      falseActions: [{ id: 'outer-f', name: 'Outer F', type: 'Notification' }],
     },
   ])
 }
@@ -956,6 +1002,129 @@ describe('R12 slice 11b Flow live reflow', () => {
       clock.restore()
     }
   })
+
+  it('keeps the pinned card width and moves lane labels with the shown layout during live reflow', async () => {
+    const opened = nestedRuleDoc()
+    const draft = viewOrchestrationDraft(opened)
+    const tree = buildFlowTree(draft.rawSnapshot, opened.stepIndex)
+    const dragKey = stepKeyForStepId(opened, 'rule-inner')
+    const outerKey = stepKeyForStepId(opened, 'rule-outer')
+    expect(dragKey).toBeDefined()
+    expect(outerKey).toBeDefined()
+    if (dragKey === undefined || outerKey === undefined) {
+      return
+    }
+    const stageWidth = 968
+    const arrangement = arrangementForWidth(stageWidth)
+    const candidates = declareMoves(tree, dragKey)
+    const pinnedWidth = flowDragCardWidth({
+      tree,
+      candidates,
+      metrics: METRICS,
+      width: stageWidth,
+      arrangement,
+    })
+    expect(pinnedWidth).toBeCloseTo((948 - 32) / 3, 10)
+    const target = candidates.find(
+      (candidate) =>
+        candidate.move !== null &&
+        candidate.move.lane.kind === 'root' &&
+        candidate.move.before === null,
+    )
+    expect(target).toBeDefined()
+    if (target === undefined) {
+      return
+    }
+    const targetTree = target.state()
+    const targetStaticWidth = flowCardWidth({
+      tree: targetTree,
+      metrics: METRICS,
+      width: stageWidth,
+      arrangement,
+    })
+    expect(targetStaticWidth).toBeGreaterThan(pinnedWidth)
+    const landings = flowLandings({
+      tree,
+      key: dragKey,
+      candidates,
+      metrics: METRICS,
+      cardWidth: pinnedWidth,
+      arrangement,
+    })
+    const landing = landings.positions.get(target.id)
+    expect(landing).toBeDefined()
+    if (landing === undefined) {
+      return
+    }
+    const targetPoint = { x: landing.x + GRAB.x, y: landing.y + GRAB.y }
+    const clock = installFakeClock()
+    activeClock = clock
+    const ledger = installDragResourceLedger()
+    activeLedger = ledger
+    const flow = await mountFlow(opened, 'rule-inner', { stageWidth })
+    const cardWidths = (): readonly number[] =>
+      [...flow.container.querySelectorAll<HTMLElement>('[data-step-key]')].map((card) =>
+        parsePx(card.style.width),
+      )
+    const labelElement = (parent: string, arm: 'true' | 'false'): HTMLElement | undefined =>
+      [...flow.container.querySelectorAll<HTMLElement>('[data-lane-key]')].find(
+        (label) => label.getAttribute('data-lane-key') === `lane:${parent}:${arm}`,
+      )
+    const baseLabel = labelElement(outerKey, 'false')
+    const targetLayout = layoutFlow({
+      tree: targetTree,
+      metrics: METRICS,
+      cardWidth: pinnedWidth,
+      arrangement,
+    })
+    const expectedLabel = targetLayout.labels.find(
+      (label) =>
+        label.lane.kind === 'branch' &&
+        label.lane.parent === outerKey &&
+        label.lane.arm === 'false',
+    )
+    expect(baseLabel).toBeDefined()
+    expect(expectedLabel).toBeDefined()
+    if (baseLabel === undefined || expectedLabel === undefined) {
+      return
+    }
+    const expectPinnedWidths = (): void => {
+      const widths = cardWidths()
+      expect(widths.length).toBeGreaterThan(0)
+      for (const width of widths) {
+        expect(width).toBeCloseTo(pinnedWidth, 4)
+      }
+    }
+    const baseLabelBox = renderedBox(baseLabel)
+    expectPinnedWidths()
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="rule-inner"]')
+    expect(card).not.toBeNull()
+    const t0 = clock.now()
+    card?.dispatchEvent(pointerEventAtOrigin())
+    window.dispatchEvent(pointerEvent('pointermove', targetPoint.x, targetPoint.y))
+    flow.flush()
+    clock.set(t0 + 90)
+    clock.flushFrame()
+    expectPinnedWidths()
+    const midLabelBox = renderedBox(baseLabel)
+    expect(strictlyBetween(midLabelBox.x, baseLabelBox.x, expectedLabel.x)).toBe(true)
+    clock.set(t0 + 180)
+    clock.flushFrame()
+    expectPinnedWidths()
+    expectBoxClose(renderedBox(baseLabel), expectedLabel, 'outer false label')
+    expectBoxesEqual(renderedBoxes(flow.container), layoutBoxes(targetLayout), 'nested target')
+    for (const label of targetLayout.labels) {
+      const element = labelElement(
+        label.lane.kind === 'branch' ? label.lane.parent : '',
+        label.lane.kind === 'branch' ? label.lane.arm : 'true',
+      )
+      expect(element).toBeDefined()
+      if (element !== undefined) {
+        expectBoxClose(renderedBox(element), label, 'shown lane label')
+      }
+    }
+    flow.dispose()
+  })
 })
 
 function originPointFor(opened: OrchestrationWorkbenchDoc): Point {
@@ -966,12 +1135,19 @@ function originPointFor(opened: OrchestrationWorkbenchDoc): Point {
     throw new Error('Expected drag key')
   }
   const candidates = declareMoves(tree, dragKey)
+  const cardWidth = flowDragCardWidth({
+    tree,
+    candidates,
+    metrics: METRICS,
+    width: STAGE_WIDTH,
+    arrangement: ARRANGEMENT,
+  })
   const result = flowLandings({
     tree,
     key: dragKey,
     candidates,
     metrics: METRICS,
-    width: STAGE_WIDTH,
+    cardWidth,
     arrangement: ARRANGEMENT,
   })
   const originCandidate = candidates.find((candidate) => candidate.move === null)

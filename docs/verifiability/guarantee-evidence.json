@@ -894,6 +894,22 @@
           {
             "file": "packages/rondo-orchestrator/src/r12-slice-10c.test.tsx",
             "name": "shows selected read-only child in the inspector without editable fields"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "picks one drag card width that covers the widest candidate"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "fits lanes inside the stage width whenever 220 px cards fit side by side"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "name": "fits both Rule branches and their visible lane labels inside 968 px and 560 px stages"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
+            "name": "keeps the pinned card width and moves lane labels with the shown layout during live reflow"
           }
         ],
         "steps": [
@@ -1092,6 +1108,22 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-landings.test.tsx",
             "name": "prepares every candidate landing without calling candidate state()"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "picks one drag card width that covers the widest candidate"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "fits lanes inside the stage width whenever 220 px cards fit side by side"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "name": "fits both Rule branches and their visible lane labels inside 968 px and 560 px stages"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
+            "name": "keeps the pinned card width and moves lane labels with the shown layout during live reflow"
           }
         ]
       },
@@ -1861,6 +1893,22 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-landings.test.tsx",
             "name": "prepares every candidate landing without calling candidate state()"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "picks one drag card width that covers the widest candidate"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "fits lanes inside the stage width whenever 220 px cards fit side by side"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "name": "fits both Rule branches and their visible lane labels inside 968 px and 560 px stages"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
+            "name": "keeps the pinned card width and moves lane labels with the shown layout during live reflow"
           }
         ],
         "steps": [

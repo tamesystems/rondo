@@ -766,6 +766,7 @@ const FLOW_LAYOUT_METRICS_A = {
   laneGap: 16,
   branchGap: 8,
   horizontalPadding: 10,
+  laneLabelHeight: 16,
 }
 
 const FLOW_LAYOUT_METRICS_B = {
@@ -774,12 +775,14 @@ const FLOW_LAYOUT_METRICS_B = {
   laneGap: 12,
   branchGap: 6,
   horizontalPadding: 8,
+  laneLabelHeight: 12,
 }
 
 const FLOW_LAYOUT_INPUT_A = {
   tree: FLOW_LAYOUT_TREE_A,
   metrics: FLOW_LAYOUT_METRICS_A,
   width: 600,
+  cardWidth: 580,
   arrangement: 'lanes',
 }
 
@@ -787,6 +790,7 @@ const FLOW_LAYOUT_INPUT_B = {
   tree: FLOW_LAYOUT_TREE_B,
   metrics: FLOW_LAYOUT_METRICS_B,
   width: 360,
+  cardWidth: 344,
   arrangement: 'stacked',
 }
 
@@ -812,6 +816,44 @@ const FLOW_LAYOUT_CANDIDATES_B = [
 
 const FLOW_LAYOUT_SAMPLES: Readonly<Record<string, SamplePair>> = {
   arrangementForWidth: [[479], [480]],
+  flowCardWidth: [
+    [
+      {
+        tree: FLOW_LAYOUT_TREE_A,
+        metrics: FLOW_LAYOUT_METRICS_A,
+        width: 600,
+        arrangement: 'lanes',
+      },
+    ],
+    [
+      {
+        tree: FLOW_LAYOUT_TREE_B,
+        metrics: FLOW_LAYOUT_METRICS_B,
+        width: 360,
+        arrangement: 'stacked',
+      },
+    ],
+  ],
+  flowDragCardWidth: [
+    [
+      {
+        tree: FLOW_LAYOUT_TREE_A,
+        metrics: FLOW_LAYOUT_METRICS_A,
+        width: 600,
+        arrangement: 'lanes',
+        candidates: FLOW_LAYOUT_CANDIDATES_A,
+      },
+    ],
+    [
+      {
+        tree: FLOW_LAYOUT_TREE_B,
+        metrics: FLOW_LAYOUT_METRICS_B,
+        width: 600,
+        arrangement: 'lanes',
+        candidates: FLOW_LAYOUT_CANDIDATES_B,
+      },
+    ],
+  ],
   layoutFlow: [[FLOW_LAYOUT_INPUT_A], [FLOW_LAYOUT_INPUT_B]],
   flowLandings: [
     [{ ...FLOW_LAYOUT_INPUT_A, key: 'k1:a:b:0', candidates: FLOW_LAYOUT_CANDIDATES_A }],
