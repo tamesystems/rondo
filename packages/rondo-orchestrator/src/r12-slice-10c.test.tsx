@@ -252,7 +252,11 @@ describe('R12 slice 10c read-only children of non-Rule steps', () => {
     )
     expect(inspector).not.toBeNull()
     expect(inspector?.textContent).toContain('Read-only: stored under a non-Rule step')
-    expect(inspector?.querySelectorAll('input, textarea, select')).toHaveLength(0)
+    const editableFields = [
+      ...(inspector?.querySelectorAll<HTMLElement>('input, textarea, select') ?? []),
+    ].filter((field) => field.getAttribute('data-inspector-filter') !== 'true')
+    expect(editableFields).toHaveLength(0)
+    expect(inspector?.querySelector('[data-inspector-filter="true"]')).not.toBeNull()
     expect(inspector?.textContent).not.toContain('Step Name')
     expect(inspector?.textContent).not.toContain('Add mapping')
   })

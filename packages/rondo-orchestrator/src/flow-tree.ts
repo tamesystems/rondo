@@ -518,21 +518,6 @@ export function flowTreeStepKeys(tree: FlowTree): readonly StepKey[] {
   return keys
 }
 
-/** Returns the neighbouring step key in visual traversal order, clamped at either edge. */
-export function adjacentFlowTreeKey(
-  tree: FlowTree,
-  current: StepKey | undefined,
-  delta: -1 | 1,
-): StepKey | undefined {
-  const keys = flowTreeStepKeys(tree)
-  const index = keys.findIndex((key) => key === current)
-  if (index < 0) {
-    return delta === 1 ? keys[0] : keys[keys.length - 1]
-  }
-  const next = Math.max(0, Math.min(keys.length - 1, index + delta))
-  return keys[next]
-}
-
 /** Returns the neighbouring node in node order (Start, preorder steps, End), clamped at both edges. */
 export function adjacentFlowTreeNode(tree: FlowTree, current: NodeRef, delta: -1 | 1): NodeRef {
   const order = flowTreeNodeOrder(tree)

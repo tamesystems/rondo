@@ -977,10 +977,6 @@ const RONDO_ORCHESTRATOR_SAMPLES: Readonly<Record<string, Readonly<Record<string
     ],
     flowTreeNodeOrder: [[FLOW_TREE_A], [FLOW_TREE_B]],
     flowTreeStepKeys: [[FLOW_TREE_A], [FLOW_TREE_B]],
-    adjacentFlowTreeKey: [
-      [FLOW_TREE_A, 'k1:a:b:0', 1],
-      [FLOW_TREE_B, undefined, -1],
-    ],
     adjacentFlowTreeNode: [
       [FLOW_TREE_A, { kind: 'start' }, 1],
       [FLOW_TREE_B, { kind: 'end' }, -1],

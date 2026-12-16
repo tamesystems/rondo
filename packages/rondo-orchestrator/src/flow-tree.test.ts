@@ -2,7 +2,6 @@ import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
-  adjacentFlowTreeKey,
   adjacentFlowTreeNode,
   buildFlowTree,
   declareMoves,
@@ -578,36 +577,6 @@ describe('flow-tree kernel: lanes, order and declareMoves', () => {
   )
 
   it(
-    'walks keyboard navigation in node order and clamps at both edges',
-    safelyRun(() => {
-      const snapshot = {
-        orchestrationSteps: [
-          { id: 'a', name: 'Alpha', type: 'Notification', tag: 'A' },
-          {
-            id: 'r',
-            name: 'Rule R',
-            type: 'Rule',
-            tag: 'R',
-            trueActions: [{ id: 't', name: 'True Step', type: 'Notification', tag: 'T' }],
-          },
-        ],
-      }
-      const index = indexOf(snapshot)
-      const tree = mustBuildFlowTree(snapshot, index)
-      const keys = keysByTag(snapshot, index)
-      const keyA = keys.get('A') as StepKey
-      const keyR = keys.get('R') as StepKey
-      const keyT = keys.get('T') as StepKey
-      expect(adjacentFlowTreeKey(tree, undefined, 1)).toBe(keyA)
-      expect(adjacentFlowTreeKey(tree, undefined, -1)).toBe(keyT)
-      expect(adjacentFlowTreeKey(tree, keyA, 1)).toBe(keyR)
-      expect(adjacentFlowTreeKey(tree, keyR, 1)).toBe(keyT)
-      expect(adjacentFlowTreeKey(tree, keyT, 1)).toBe(keyT)
-      expect(adjacentFlowTreeKey(tree, keyR, -1)).toBe(keyA)
-    }),
-  )
-
-  it(
     'names rows from name, udoName, omwObjectName, trims whitespace and uses Step for opaque rows',
     safelyRun(() => {
       const snapshot = {
@@ -777,27 +746,6 @@ describe('flow-tree kernel: lanes, order and declareMoves', () => {
     safelyRun(() => {
       assertNestedBranchMoves()
       assertBranchReorderPlans()
-    }),
-  )
-
-  it(
-    'handles missing and empty keyboard targets',
-    safelyRun(() => {
-      const snapshot = {
-        orchestrationSteps: [
-          { id: 'a', name: 'Alpha', type: 'Notification', tag: 'A' },
-          { id: 'b', name: 'Beta', type: 'Notification', tag: 'B' },
-        ],
-      }
-      const index = indexOf(snapshot)
-      const tree = mustBuildFlowTree(snapshot, index)
-      const keys = keysByTag(snapshot, index)
-      const keyA = keys.get('A') as StepKey
-      const emptyTree: FlowTree = { rootField: 'steps', rows: [] }
-      expect(adjacentFlowTreeKey(emptyTree, undefined, 1)).toBeUndefined()
-      expect(adjacentFlowTreeKey(tree, 'missing' as StepKey, 1)).toBe(keyA)
-      expect(adjacentFlowTreeKey(tree, 'missing' as StepKey, -1)).toBe(keys.get('B'))
-      expect(adjacentFlowTreeKey(tree, keyA, -1)).toBe(keyA)
     }),
   )
 

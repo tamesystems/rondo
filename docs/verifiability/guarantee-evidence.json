@@ -1735,6 +1735,10 @@
           {
             "file": "packages/rondo-orchestrator/src/step-consumers.test.ts",
             "name": "W2: a breakpoint follows its step through reorder, undo and Save"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "name": "§2.5 rows: Enter and Space select the focused node and keep focus on it"
           }
         ],
         "steps": [

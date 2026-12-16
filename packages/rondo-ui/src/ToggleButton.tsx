@@ -21,6 +21,7 @@ export interface ToggleButtonProps {
   readonly stopPropagation?: boolean | undefined
   readonly fullWidth?: boolean | undefined
   readonly draggable?: boolean | undefined
+  readonly tabIndex?: number | undefined
   readonly dataDragBody?: boolean | undefined
   readonly dataWireSource?: string | undefined
   readonly onHoverChange?: ((hovered: boolean) => void) | undefined
@@ -69,6 +70,7 @@ export function ToggleButton(handle: Handle<ToggleButtonProps>) {
       <button
         type="button"
         disabled={props.disabled === true}
+        tabIndex={props.tabIndex}
         aria-pressed={props.pressed}
         aria-label={props.ariaLabel}
         aria-describedby={props.ariaDescribedBy}

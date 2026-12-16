@@ -78,7 +78,7 @@ import {
 } from './explorer.ts'
 import type { CanvasWorkObserver } from './canvas-work.ts'
 import { FlowCanvas, readOnlyStepKeys } from './FlowCanvas.tsx'
-import { adjacentFlowTreeKey, buildFlowTree } from './flow-tree.ts'
+import { buildFlowTree } from './flow-tree.ts'
 import { analyzeFullStackGraph } from './fullstack-graph.ts'
 import {
   STEP_KIND_TABLE,
@@ -272,6 +272,7 @@ interface StudioWorkbenchState {
   inspectorTab: InspectorTab
   inspectorAdvancedOpen: boolean
   wireMapperOpen: boolean
+  inspectorFilter: string
   expandedMappingIndex?: number | undefined
   highlightedVariable?: string | undefined
   schemaPeek?: JdeSchemaPeekState | undefined
@@ -2268,6 +2269,9 @@ function renderFlowOrComponentTab(options: {
         showEditControls={st.chrome.context.editStepsOpen}
         showDebugControls={st.chrome.context.debuggerOpen || dbgSnap.status === 'paused'}
         captureDocumentTicket={() => captureDocumentTicket(st)}
+        onFocusInspectorFilter={() => {
+          document.querySelector<HTMLInputElement>('[data-inspector-filter="true"]')?.focus()
+        }}
         dispatch={(command) => {
           const outcome = dispatchCanvasCommand(st, command)
           if (command.action.kind === 'select') {
@@ -3578,6 +3582,22 @@ function renderInspectorAside(
       aria-label="Step and Orchestration Inspector"
       aria-busy={st.loadingItem ? 'true' : undefined}
     >
+      <TextInput
+        id="orch-inspector-filter"
+        type="search"
+        size="sm"
+        leadingIcon="search"
+        ariaLabel="Find an option"
+        placeholder="Find an option"
+        value={st.inspectorFilter}
+        onChange={(next) => {
+          st.inspectorFilter = next
+          onRender()
+        }}
+        onInputRef={(el) => {
+          el.setAttribute('data-inspector-filter', 'true')
+        }}
+      />
       {content}
     </aside>
   )
@@ -3639,46 +3659,6 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
 }
 
-function canNavigateFlowSteps(st: StudioWorkbenchState): boolean {
-  return (
-    st.doc?.family === 'orchestration' &&
-    st.chrome.context.activeTab === 'flow' &&
-    studioModalOf(st.chrome) === 'idle'
-  )
-}
-
-function arrowDeltaForKey(key: string): -1 | 0 | 1 {
-  if (key === 'ArrowDown') {
-    return 1
-  }
-  return key === 'ArrowUp' ? -1 : 0
-}
-
-function handleStudioStepArrowKey(
-  event: KeyboardEvent,
-  st: StudioWorkbenchState,
-  onRender: () => void,
-): boolean {
-  const delta = arrowDeltaForKey(event.key)
-  if (delta === 0 || event.metaKey || event.ctrlKey || event.altKey || !canNavigateFlowSteps(st)) {
-    return false
-  }
-  if (st.doc?.family !== 'orchestration') {
-    return false
-  }
-  const tree = buildFlowTree(currentWireSnapshot(st.doc), st.doc.stepIndex)
-  const currentKey = selectedStepKeyOf(st.doc.selection)
-  const nextKey = adjacentFlowTreeKey(tree, currentKey, delta)
-  if (nextKey !== undefined && nextKey !== currentKey) {
-    event.preventDefault()
-    dispatchCanvasAction(st, { kind: 'select', to: selectCanvasStep(nextKey) })
-    st.inspectorTab = 'step'
-    st.expandedMappingIndex = undefined
-    onRender()
-  }
-  return true
-}
-
 function resolveNextDocForUndoRedo(
   doc: WorkbenchDoc,
   event: KeyboardEvent,
@@ -3698,7 +3678,7 @@ function handleStudioUndoRedoKey(
   st: StudioWorkbenchState,
   onRender: () => void,
 ): void {
-  if (isEditableTarget(event.target) || handleStudioStepArrowKey(event, st, onRender)) {
+  if (isEditableTarget(event.target)) {
     return
   }
   const doc = st.doc
@@ -4159,6 +4139,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     inspectorTab: 'step',
     inspectorAdvancedOpen: false,
     wireMapperOpen: false,
+    inspectorFilter: '',
     navTrail: [],
     loadingCatalog: false,
     loadingItem: false,

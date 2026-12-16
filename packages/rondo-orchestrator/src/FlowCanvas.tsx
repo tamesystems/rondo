@@ -45,7 +45,19 @@ import {
   type CanvasSelection,
   type WorkbenchAsyncTicket,
 } from './canvas-command.ts'
-import { buildFlowTree, declareMoves, type FlowTreeRow, type Lane, type Slot } from './flow-tree.ts'
+import {
+  adjacentFlowTreeNode,
+  buildFlowTree,
+  declareMoves,
+  flowTreeLeftTarget,
+  flowTreeNodeOrder,
+  flowTreeRightTarget,
+  nodeRefEquals,
+  type FlowTreeRow,
+  type Lane,
+  type NodeRef,
+  type Slot,
+} from './flow-tree.ts'
 import {
   arrangementForWidth,
   flowCardWidth,
@@ -82,6 +94,7 @@ export interface FlowCanvasProps {
   readonly onClearDryRunTrace?: (() => void) | undefined
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
   readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
+  readonly onFocusInspectorFilter?: (() => void) | undefined
   readonly workObserver?: CanvasWorkObserver | undefined
 }
 
@@ -113,11 +126,54 @@ interface CanvasInteractionState {
   dragSession?: { readonly docKey: string; readonly dispose: () => void } | undefined
   stageHostEl?: HTMLElement | undefined
   stageScrollEl?: HTMLElement | undefined
+  canvasEl?: HTMLElement | undefined
   stageWidth?: number | undefined
   cardHeight?: number | undefined
   ownerSignal?: AbortSignal | undefined
   traceRibbonOpen: boolean
   zoom: 85 | 100 | 115
+  focusDoc?: string | undefined
+  focusedNode?: NodeRef | undefined
+  rememberedRule?: StepKey | undefined
+  autoFocusStart: boolean
+}
+
+function nodeRefForSelection(selection: CanvasSelection): NodeRef {
+  if (selection.kind === 'step') {
+    return { kind: 'step', key: selection.key }
+  }
+  return selection.kind === 'end' ? { kind: 'end' } : { kind: 'start' }
+}
+
+function nodeElement(root: HTMLElement | undefined, ref: NodeRef): HTMLElement | undefined {
+  if (root === undefined) {
+    return undefined
+  }
+  const elements = [...root.querySelectorAll<HTMLElement>('[data-flow-node]')]
+  return elements.find((element) => {
+    if (element.getAttribute('data-flow-node') !== ref.kind) {
+      return false
+    }
+    return ref.kind !== 'step' || element.getAttribute('data-flow-node-key') === ref.key
+  })
+}
+
+function nodeRefFromElement(element: Element): NodeRef | undefined {
+  const kind = element.getAttribute('data-flow-node')
+  if (kind === 'start' || kind === 'end') {
+    return { kind }
+  }
+  if (kind === 'step') {
+    const key = element.getAttribute('data-flow-node-key')
+    if (key !== null) {
+      return { kind: 'step', key: key as StepKey }
+    }
+  }
+  return undefined
+}
+
+function focusFlowNode(ui: CanvasInteractionState, ref: NodeRef): void {
+  nodeElement(ui.canvasEl, ref)?.focus()
 }
 
 const DEFAULT_CARD_HEIGHT = 56
@@ -176,6 +232,7 @@ interface StepRenderContext {
   readonly onBeginStepDrag?:
     | ((stepKey: StepKey, event: PointerEvent, sourceEl: HTMLElement) => void)
     | undefined
+  readonly focusedNode: NodeRef
 }
 
 function renderFlowEdge(
@@ -204,6 +261,7 @@ function renderFlowEdge(
         {insertAction ? (
           <button
             type="button"
+            tabIndex={-1}
             aria-label={`Insert step at ${key}`}
             aria-expanded={isPickerOpen}
             title="Insert step here"
@@ -226,6 +284,7 @@ function renderFlowEdge(
             <button
               key={item.type}
               type="button"
+              tabIndex={-1}
               mix={[
                 inlineInsertOption,
                 on('click', (ev) => {
@@ -285,6 +344,7 @@ function renderStepEditButtons(
         <>
           <button
             type="button"
+            tabIndex={-1}
             disabled={index === 0 || upBefore === undefined}
             aria-label={`Move ${step.name} up`}
             mix={[
@@ -305,6 +365,7 @@ function renderStepEditButtons(
           </button>
           <button
             type="button"
+            tabIndex={-1}
             disabled={index >= total - 1 || downBefore === undefined}
             aria-label={`Move ${step.name} down`}
             mix={[
@@ -328,6 +389,7 @@ function renderStepEditButtons(
       {ctx.dispatchAction !== undefined && key !== undefined ? (
         <button
           type="button"
+          tabIndex={-1}
           aria-label={`Delete ${step.name}`}
           mix={[
             cardMiniDangerBtn,
@@ -354,6 +416,7 @@ function renderStepDebugButton(stepId: string | undefined, ctx: StepRenderContex
       variant="chip"
       size="xs"
       tone="danger"
+      tabIndex={-1}
       stopPropagation
       pressed={hasBp}
       onToggle={() => ctx.onToggleBreakpoint?.(stepId)}
@@ -385,6 +448,7 @@ function renderStepInlineControls(
       {showOpen ? (
         <button
           type="button"
+          tabIndex={-1}
           mix={[
             cardInspectBtn,
             on('click', (ev) => {
@@ -671,13 +735,22 @@ function renderCompleteTerminal(doc: OrchestrationDocument, ctx: StepRenderConte
     .join(', ')
   const extra = effectiveOutputs.length > 3 ? ` +${effectiveOutputs.length - 3}` : ''
   const selected = ctx.selection.kind === 'end'
+  const nodeRef: NodeRef = { kind: 'end' }
   return (
     <button
       type="button"
+      data-flow-node="end"
+      tabIndex={nodeRefEquals(ctx.focusedNode, nodeRef) ? 0 : -1}
       aria-current={selected ? 'true' : undefined}
       mix={[
         terminalNode,
         ...(selected ? [terminalNodeSelected] : []),
+        on('focus', () => {
+          if (!nodeRefEquals(ctx.ui.focusedNode, nodeRef)) {
+            ctx.ui.focusedNode = nodeRef
+            ctx.onRender()
+          }
+        }),
         on('click', () => ctx.select(CANVAS_SELECTION_END)),
       ]}
     >
@@ -994,13 +1067,18 @@ function renderStageStepCard(
   const readOnlyMarking = 'Read-only: stored under a non-Rule step'
   const dragEnabled = ctx.onBeginStepDrag !== undefined && !isReadOnly
   const selectStep = (): void => ctx.select(selectCanvasStep(key))
+  const nodeRef: NodeRef = { kind: 'step', key }
+  const isFocused = nodeRefEquals(ctx.focusedNode, nodeRef)
   return (
     <article
       key={key}
       data-step-id={step.id}
       data-step-key={key}
       data-drag-id={dragEnabled ? key : undefined}
+      data-flow-node="step"
+      data-flow-node-key={key}
       aria-label={isReadOnly ? `${step.name}, ${readOnlyMarking}` : step.name}
+      tabIndex={isFocused ? 0 : -1}
       style={stageBoxStyle(box)}
       mix={[
         stageCardLayout,
@@ -1012,6 +1090,12 @@ function renderStageStepCard(
           isDimmedByLineage,
         }),
         ...(dragEnabled ? [stepCardDraggable] : []),
+        on('focus', () => {
+          if (!nodeRefEquals(ctx.ui.focusedNode, nodeRef)) {
+            ctx.ui.focusedNode = nodeRef
+            ctx.onRender()
+          }
+        }),
         on('pointerdown', (ev) => {
           if (isReadOnly || !ctx.onBeginStepDrag || isDragBlockingChild(ev.target)) {
             return
@@ -1019,6 +1103,7 @@ function renderStageStepCard(
           ctx.onBeginStepDrag(key, ev, ev.currentTarget)
         }),
         on('click', (ev) => {
+          ctx.ui.focusedNode = nodeRef
           if (!isInteractiveChild(ev.target)) {
             selectStep()
           }
@@ -1032,6 +1117,7 @@ function renderStageStepCard(
       <ToggleButton
         variant="card"
         dataDragBody
+        tabIndex={-1}
         draggable={dragEnabled}
         pressed={isSelected}
         onToggle={selectStep}
@@ -1063,6 +1149,7 @@ function renderStageTerminal(
   doc: OrchestrationDocument,
   ctx: StepRenderContext,
 ): RemixNode {
+  const startRef: NodeRef = { kind: 'start' }
   return (
     <div key={kind} data-node={kind} style={stageBoxStyle(box)} mix={stageTerminalBox}>
       {kind === 'end' ? (
@@ -1070,10 +1157,24 @@ function renderStageTerminal(
       ) : (
         <button
           type="button"
+          data-flow-node="start"
+          tabIndex={nodeRefEquals(ctx.focusedNode, startRef) ? 0 : -1}
           aria-current={ctx.selection.kind === 'start' ? 'true' : undefined}
           mix={[
             terminalNode,
             ...(ctx.selection.kind === 'start' ? [terminalNodeSelected] : []),
+            ref((node: HTMLButtonElement) => {
+              if (ctx.ui.autoFocusStart) {
+                ctx.ui.autoFocusStart = false
+                node.focus()
+              }
+            }),
+            on('focus', () => {
+              if (!nodeRefEquals(ctx.ui.focusedNode, startRef)) {
+                ctx.ui.focusedNode = startRef
+                ctx.onRender()
+              }
+            }),
             on('click', () => ctx.select(CANVAS_SELECTION_START)),
           ]}
         >
@@ -1492,16 +1593,188 @@ function createCanvasStepContext(options: {
     onOpenStepUdo: props.onOpenStepUdo,
     onToggleBreakpoint: props.onToggleBreakpoint,
     onBeginStepDrag,
+    focusedNode: ui.focusedNode ?? nodeRefForSelection(selection),
+  }
+}
+
+interface FlowKeyContext {
+  readonly event: KeyboardEvent
+  readonly target: Element | null
+  readonly tree: FlowTree
+  readonly ctx: StepRenderContext
+  readonly props: FlowCanvasProps
+}
+
+function focusInspectorFilter(props: FlowCanvasProps): boolean {
+  if (props.onFocusInspectorFilter !== undefined) {
+    props.onFocusInspectorFilter()
+    return true
+  }
+  const filter = document.querySelector<HTMLElement>('[data-inspector-filter="true"]')
+  if (filter === null) {
+    return false
+  }
+  filter.focus()
+  return true
+}
+
+function moveFlowFocus(
+  ui: CanvasInteractionState,
+  ctx: StepRenderContext,
+  current: NodeRef,
+  next: NodeRef,
+): void {
+  if (nodeRefEquals(next, current)) {
+    return
+  }
+  ui.focusedNode = next
+  ctx.onRender()
+  focusFlowNode(ui, next)
+}
+
+function handleFlowFocusKey(context: FlowKeyContext, currentRef: NodeRef): boolean {
+  const { event, tree, ctx } = context
+  const { ui } = ctx
+  if (event.altKey || event.ctrlKey || event.metaKey) {
+    return false
+  }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    const next = adjacentFlowTreeNode(tree, currentRef, event.key === 'ArrowDown' ? 1 : -1)
+    moveFlowFocus(ui, ctx, currentRef, next)
+    return true
+  }
+  if (event.key === 'ArrowRight') {
+    event.preventDefault()
+    const result = flowTreeRightTarget(tree, currentRef, ui.rememberedRule)
+    ui.rememberedRule = result.rememberedRule
+    moveFlowFocus(ui, ctx, currentRef, result.target)
+    return true
+  }
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault()
+    moveFlowFocus(ui, ctx, currentRef, flowTreeLeftTarget(tree, currentRef))
+    return true
+  }
+  if (event.key === 'Home' || event.key === 'End') {
+    event.preventDefault()
+    moveFlowFocus(ui, ctx, currentRef, { kind: event.key === 'Home' ? 'start' : 'end' })
+    return true
+  }
+  return false
+}
+
+function handleFlowFilterKey(context: FlowKeyContext): boolean {
+  const { event, props } = context
+  if (event.altKey || event.ctrlKey || event.metaKey) {
+    return false
+  }
+  if (event.key === 'Tab') {
+    if (!focusInspectorFilter(props)) {
+      return false
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    return true
+  }
+  if (event.key === '/') {
+    event.preventDefault()
+    event.stopPropagation()
+    focusInspectorFilter(props)
+    return true
+  }
+  return false
+}
+
+function handleFlowActivateKey(context: FlowKeyContext, currentRef: NodeRef): boolean {
+  const { event, ctx } = context
+  if (event.key !== 'Enter' && event.key !== ' ') {
+    return false
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  let nextSelection: CanvasSelection
+  if (currentRef.kind === 'step') {
+    nextSelection = selectCanvasStep(currentRef.key)
+  } else if (currentRef.kind === 'start') {
+    nextSelection = CANVAS_SELECTION_START
+  } else {
+    nextSelection = CANVAS_SELECTION_END
+  }
+  ctx.select(nextSelection)
+  return true
+}
+
+function isEditableFlowKeyTarget(target: Element | null): boolean {
+  if (target === null) {
+    return false
+  }
+  return (
+    target.closest('input, textarea, select') !== null ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  )
+}
+
+function handleFlowCanvasKeyDown(context: FlowKeyContext): void {
+  const { event, target, ctx } = context
+  if (isEditableFlowKeyTarget(target)) {
+    return
+  }
+  if (event.key !== 'ArrowRight') {
+    ctx.ui.rememberedRule = undefined
+  }
+  const nodeTarget =
+    target instanceof HTMLElement && target.hasAttribute('data-flow-node') ? target : null
+  if (nodeTarget === null) {
+    return
+  }
+  const currentRef = nodeRefFromElement(nodeTarget)
+  if (currentRef === undefined) {
+    return
+  }
+  if (handleFlowFocusKey(context, currentRef)) {
+    return
+  }
+  if (handleFlowFilterKey(context)) {
+    return
+  }
+  handleFlowActivateKey(context, currentRef)
+}
+
+function initializeCanvasFocus(
+  ui: CanvasInteractionState,
+  docName: string,
+  selection: CanvasSelection,
+  tree: FlowTree,
+): void {
+  const nodeOrder = flowTreeNodeOrder(tree)
+  if (ui.focusDoc !== docName) {
+    ui.focusDoc = docName
+    ui.focusedNode = nodeRefForSelection(selection)
+    ui.rememberedRule = undefined
+    ui.autoFocusStart = selection.kind === 'start'
+  }
+  const focusedBeforeRender = ui.focusedNode
+  if (
+    focusedBeforeRender === undefined ||
+    !nodeOrder.some((node) => nodeRefEquals(node, focusedBeforeRender))
+  ) {
+    ui.focusedNode = nodeRefForSelection(selection)
   }
 }
 
 /** Interactive Remix 3 visual orchestration flow canvas powered by `@statelyai/graph`, XState v6, and D2 Declarative Dragging. */
-export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
-  const ui: CanvasInteractionState = {
+function createCanvasInteractionState(signal: AbortSignal): CanvasInteractionState {
+  return {
     traceRibbonOpen: false,
     zoom: 100,
-    ownerSignal: handle.signal,
+    ownerSignal: signal,
+    autoFocusStart: false,
   }
+}
+
+export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
+  const ui = createCanvasInteractionState(handle.signal)
   const onRender = () => requestRender(handle)
   const reflow = createFlowReflow()
   handle.signal.addEventListener('abort', () => {
@@ -1538,6 +1811,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     const stageZoomStyle = zoomStyleFor(ui.zoom)
     const stageWidth = ui.stageWidth ?? 0
     const baseTree = buildFlowTree(propDoc.rawSnapshot, stepIndex)
+    initializeCanvasFocus(ui, propDoc.omwObjectName, selection, baseTree)
     const metrics = flowCardMetrics(ui.cardHeight)
     const arrangement = arrangementForWidth(stageWidth)
     const cardWidth = flowCardWidth({ tree: baseTree, metrics, width: stageWidth, arrangement })
@@ -1558,7 +1832,23 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     const renderedStage = renderFlowStage(doc, layout, baseTree, nodesByKey, ctx)
     props.workObserver?.stageRendered?.('stage', renderStats.cards)
     return (
-      <div mix={canvasRoot}>
+      <div
+        mix={[
+          canvasRoot,
+          ref((node: HTMLDivElement) => {
+            ui.canvasEl = node
+          }),
+          on('keydown', (event) => {
+            handleFlowCanvasKeyDown({
+              event,
+              target: event.target instanceof Element ? event.target : null,
+              tree: baseTree,
+              ctx,
+              props,
+            })
+          }),
+        ]}
+      >
         <div mix={canvasHeaderBox}>
           {renderAnalysisStrip({
             inputCount: doc.inputs.length,

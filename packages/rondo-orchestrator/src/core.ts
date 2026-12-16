@@ -17,7 +17,6 @@ export {
   type StepKeyedRow,
 } from './step-index.ts'
 export {
-  adjacentFlowTreeKey,
   adjacentFlowTreeNode,
   buildFlowTree,
   declareMoves,
