@@ -910,6 +910,14 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
             "name": "keeps the pinned card width and moves lane labels with the shown layout during live reflow"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "landing separation property: declared candidate landings are more than 12 px apart for generated trees and every fixture"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.test.tsx",
+            "name": "reaches end of True lane and before the next root sibling as separate pointer moves"
           }
         ],
         "steps": [
@@ -1124,6 +1132,14 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
             "name": "keeps the pinned card width and moves lane labels with the shown layout during live reflow"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "landing separation property: declared candidate landings are more than 12 px apart for generated trees and every fixture"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.test.tsx",
+            "name": "reaches end of True lane and before the next root sibling as separate pointer moves"
           }
         ]
       },
@@ -1217,6 +1233,14 @@
           {
             "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
             "name": "E2 offers pointer drag and Move to… the same commands excluding origin"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "landing separation property: declared candidate landings are more than 12 px apart for generated trees and every fixture"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.test.tsx",
+            "name": "reaches end of True lane and before the next root sibling as separate pointer moves"
           }
         ],
         "tier0Kernels": [
@@ -1941,6 +1965,14 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.test.tsx",
             "name": "keeps the pinned card width and moves lane labels with the shown layout during live reflow"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "landing separation property: declared candidate landings are more than 12 px apart for generated trees and every fixture"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.test.tsx",
+            "name": "reaches end of True lane and before the next root sibling as separate pointer moves"
           }
         ],
         "steps": [

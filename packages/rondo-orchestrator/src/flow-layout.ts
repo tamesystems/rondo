@@ -95,6 +95,7 @@ interface GeometryContext {
   readonly cardWidth: number
   readonly cardHeight: number
   readonly rowGap: number
+  readonly ruleGap: number
   readonly laneGap: number
   readonly branchGap: number
   readonly laneLabelHeight: number
@@ -120,10 +121,11 @@ interface RemovedRows {
   readonly before: StepKey | null
   readonly visits: number
 }
+function hasBranchLanes(row: FlowTreeRow): boolean {
+  return row.isRule || row.trueBranch.state === 'list' || row.falseBranch.state === 'list'
+}
 function rowColumns(row: FlowTreeRow): number {
-  const hasBranches =
-    row.isRule || row.trueBranch.state === 'list' || row.falseBranch.state === 'list'
-  if (!hasBranches) {
+  if (!hasBranchLanes(row)) {
     return 1
   }
   return laneColumns(row.trueBranch.rows) + laneColumns(row.falseBranch.rows)
@@ -165,6 +167,9 @@ function geometryOf(input: LayoutInput): GeometryContext {
     cardWidth: input.cardWidth,
     cardHeight: input.metrics.cardHeight,
     rowGap: input.metrics.rowGap,
+    // A Rule block ends with its branch lanes, so its landing points need a gap wider
+    // than twice the 6 px drag stickiness before the next row in the same lane.
+    ruleGap: Math.max(input.metrics.rowGap, input.metrics.laneGap),
     laneGap: input.metrics.laneGap,
     branchGap: input.metrics.branchGap,
     laneLabelHeight: input.metrics.laneLabelHeight,
@@ -213,9 +218,7 @@ function walkRow(
     height: ctx.cardHeight,
   }
   sink.box?.(card)
-  const hasBranches =
-    row.isRule || row.trueBranch.state === 'list' || row.falseBranch.state === 'list'
-  if (!hasBranches) {
+  if (!hasBranchLanes(row)) {
     return { width: ctx.cardWidth, height: ctx.cardHeight, visits: 1 }
   }
   const parentBottom = { x: left + ctx.cardWidth / 2, y: top + ctx.cardHeight }
@@ -282,13 +285,14 @@ function walkRows(
     const topCenter = { x: left + ctx.cardWidth / 2, y: cardTop }
     sink.edge?.({ points: [lastBottom, topCenter] })
     const placed = walkRow(row, left, cardTop, ctx, sink)
-    cursor = cardTop + placed.height + ctx.rowGap
+    const gap = hasBranchLanes(row) ? ctx.ruleGap : ctx.rowGap
+    cursor = cardTop + placed.height + gap
     width = Math.max(width, placed.width)
     visits = visits + placed.visits
     lastBottom = { x: left + ctx.cardWidth / 2, y: cardTop + ctx.cardHeight }
   }
   sink.slot?.(lane, null, { x: left, y: cursor })
-  const height = rows.length === 0 ? 0 : cursor - top - ctx.rowGap
+  const height = cursor - top
   return { width, height, visits, lastBottom }
 }
 function removeFromRows(rows: readonly FlowTreeRow[], wanted: StepKey, lane: Lane): RemovedRows {
@@ -371,7 +375,7 @@ export function layoutFlow(input: LayoutInput): LayoutResult {
   }
   const startBottom = startAnchor(ctx)
   const rootWalk = walkRows(input.tree.rows, { kind: 'root' }, 0, rowsTop, ctx, sink, startBottom)
-  const endTop = input.tree.rows.length > 0 ? rowsTop + rootWalk.height + ctx.rowGap : rowsTop
+  const endTop = rowsTop + rootWalk.height
   const endBox: NodeBox = {
     ref: { kind: 'end' },
     x: 0,
