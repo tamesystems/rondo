@@ -57,3 +57,4 @@
 {"date":"2026-12-15","task":"C1 evidence map","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
 {"date":"2026-12-15","task":"R13 B1","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
 {"date":"2026-12-15","task":"R13 A1a","result":"accepted","rounds":0,"causes":[],"caughtBy":null,"note":""}
+{"date":"2026-12-16","task":"R13 B1 total StackSpec parsing","result":"found-on-main","rounds":0,"causes":["not-in-gate","weak-mutation-score"],"caughtBy":"gate","note":"Safety mutant 'wave0: parseStackSpec skips recursive card block validation' survives on main: validateStackSpecShape made the recursive checkBlock call redundant. verify does not run mutations, so B1 merged with it; the first gate:delegate run found it."}
