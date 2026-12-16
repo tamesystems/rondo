@@ -759,6 +759,18 @@
             "name": "validates every BindingExpr and PredicateExpr variant including nested forms"
           },
           {
+            "file": "packages/rondo-stacks/src/r13-b1-total-spec.test.ts",
+            "name": "rejects malformed card blocks and onEnter actions with errors inside the card"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b1-total-spec.test.ts",
+            "name": "rejects duplicate tab keys inside card blocks"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b1-total-spec.test.ts",
+            "name": "requires a focusField onEnter action to name fieldId or stateKey"
+          },
+          {
             "file": "packages/rondo-stacks/src/r13-b1-total-spec.property.test.tsx",
             "name": "every schema-generated spec with one mutation either renders cleanly or is rejected with a path"
           },

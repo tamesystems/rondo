@@ -315,4 +315,154 @@ describe('R13 B1 total spec validation', () => {
       expect(errors.join(' '), JSON.stringify(expr)).toContain(expectedPath)
     }
   })
+
+  it('rejects malformed card blocks and onEnter actions with errors inside the card', () => {
+    const cases: readonly [string, (raw: Record<string, unknown>) => void, string][] = [
+      [
+        'blocks wrong type',
+        (raw) => {
+          const cards = raw['cards'] as Array<Record<string, unknown>>
+          cards[0]!['blocks'] = 'not-an-array'
+        },
+        'cards[0].blocks',
+      ],
+      [
+        'nested block unknown key',
+        (raw) => {
+          const cards = raw['cards'] as Array<Record<string, unknown>>
+          cards[0]!['blocks'] = [
+            {
+              kind: 'section',
+              id: 'sec',
+              title: 'Section',
+              blocks: [
+                {
+                  kind: 'banner',
+                  id: 'note',
+                  tone: 'info',
+                  message: 'Hello',
+                  extraNested: true,
+                },
+              ],
+            },
+          ]
+        },
+        'cards[0].blocks[0].blocks[0].extraNested',
+      ],
+      [
+        'nested block malformed expression',
+        (raw) => {
+          const cards = raw['cards'] as Array<Record<string, unknown>>
+          cards[0]!['blocks'] = [
+            {
+              kind: 'section',
+              id: 'sec',
+              title: 'Section',
+              blocks: [
+                {
+                  kind: 'banner',
+                  id: 'note',
+                  tone: 'info',
+                  message: { $math: { op: 'pow', left: 1, right: 2 } },
+                },
+              ],
+            },
+          ]
+        },
+        'cards[0].blocks[0].blocks[0].message.$math.op',
+      ],
+      [
+        'nested block bad onSuccess',
+        (raw) => {
+          const cards = raw['cards'] as Array<Record<string, unknown>>
+          cards[0]!['blocks'] = [
+            {
+              kind: 'actions',
+              id: 'act',
+              buttons: [
+                {
+                  id: 'send',
+                  label: 'Send',
+                  actions: [
+                    {
+                      type: 'callOrchestration',
+                      binding: 'loadRows',
+                      inputs: {},
+                      onSuccess: [{ type: 'setState', key: 'amount' }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ]
+        },
+        'cards[0].blocks[0].buttons[0].actions[0].onSuccess[0].value',
+      ],
+      [
+        'onEnter wrong type',
+        (raw) => {
+          const cards = raw['cards'] as Array<Record<string, unknown>>
+          cards[0]!['onEnter'] = { type: 'closeDrawer' }
+        },
+        'cards[0].onEnter',
+      ],
+      [
+        'nested onEnter malformed expression',
+        (raw) => {
+          const cards = raw['cards'] as Array<Record<string, unknown>>
+          cards[0]!['onEnter'] = [{ type: 'setState', key: 'amount', value: { $state: 42 } }]
+        },
+        'cards[0].onEnter[0].value.$state',
+      ],
+      [
+        'nested onEnter onSuccess action',
+        (raw) => {
+          const cards = raw['cards'] as Array<Record<string, unknown>>
+          cards[0]!['onEnter'] = [
+            {
+              type: 'callOrchestration',
+              binding: 'loadRows',
+              inputs: {},
+              onSuccess: [{ type: 'setState', key: 'amount' }],
+            },
+          ]
+        },
+        'cards[0].onEnter[0].onSuccess[0].value',
+      ],
+    ]
+
+    for (const [label, mutateRaw, expectedPath] of cases) {
+      const errors = firstError(mutate(makeSpec(), mutateRaw))
+      expect(errors.join(' '), label).toContain(expectedPath)
+    }
+  })
+
+  it('rejects duplicate tab keys inside card blocks', () => {
+    const raw = mutate(makeSpec(), (spec) => {
+      const cards = spec['cards'] as Array<Record<string, unknown>>
+      cards[0]!['blocks'] = [
+        {
+          kind: 'tabs',
+          id: 'tabs',
+          tabs: [
+            { key: 'details', label: 'Details', blocks: [] },
+            { key: 'details', label: 'Details again', blocks: [] },
+          ],
+        },
+      ]
+    })
+    const errors = firstError(raw)
+    expect(errors.join(' ')).toContain(
+      'cards[0].blocks[0].tabs[1].key "details" is duplicated inside cards[0].blocks[0]',
+    )
+  })
+
+  it('requires a focusField onEnter action to name fieldId or stateKey', () => {
+    const raw = mutate(makeSpec(), (spec) => {
+      const cards = spec['cards'] as Array<Record<string, unknown>>
+      cards[0]!['onEnter'] = [{ type: 'focusField' }]
+    })
+    const errors = firstError(raw)
+    expect(errors.join(' ')).toContain('cards[0].onEnter[0] must specify fieldId or stateKey')
+  })
 })
