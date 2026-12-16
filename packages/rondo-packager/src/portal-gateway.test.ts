@@ -32,6 +32,35 @@ function createMapNonceStore(): PortalNonceStore & { readonly entries: Map<strin
 
 const TEST_SECRET = 'SUPER_SECRET_HMAC_KEY_NEVER_LOG'
 
+function tamperSignature(token: string): string {
+  const [encoded, signature] = token.split('.')
+  if (encoded === undefined || signature === undefined || signature === '') {
+    throw new Error(`Cannot tamper a malformed token: ${token}`)
+  }
+  const replacement = signature.endsWith('A') ? 'B' : 'A'
+  return `${encoded}.${signature.slice(0, -1)}${replacement}`
+}
+
+function findInviteTokenEndingIn(replacement: string): string {
+  for (let seed = 0; seed < 10_000; seed += 1) {
+    const token = signPortalInviteToken(
+      {
+        specId: 'spec-tamper',
+        allowedOrchestration: 'ORCH_STAGE_SUPPLIER_ONBOARD',
+        recipientRef: 'vendor@example.com',
+        ttlMs: 60_000,
+        nowMs: 1_700_000_000_000,
+        nonce: `tamper-seed-${seed}`,
+      },
+      TEST_SECRET,
+    )
+    if (token.endsWith(replacement)) {
+      return token
+    }
+  }
+  throw new Error(`No invite token signature ended in "${replacement}" after 10000 seeds.`)
+}
+
 function createGatewayOptions(
   overrides: Partial<Parameters<typeof createPortalGatewayHandler>[0]> = {},
 ): Parameters<typeof createPortalGatewayHandler>[0] {
@@ -314,8 +343,7 @@ describe('Mountable Rondo Portal Gateway (Kiosk, External Invite & Teams Approva
       },
       TEST_SECRET,
     )
-    const [encoded, signature] = token.split('.')
-    const tampered = `${encoded}.${signature?.slice(0, -1)}A`
+    const tampered = tamperSignature(token)
     expect(
       (
         await gateway.handle({
@@ -357,6 +385,36 @@ describe('Mountable Rondo Portal Gateway (Kiosk, External Invite & Teams Approva
         })
       ).status,
     ).toBe(401)
+  })
+
+  it('tampers the signature to a different value and refuses it with 401 for every token', async () => {
+    const clockMs = 1_700_000_000_000
+    const gateway = createPortalGatewayHandler(createGatewayOptions({ now: () => clockMs }))
+    const tokens = Array.from({ length: 16 }, (_, seed) =>
+      signPortalInviteToken(
+        {
+          specId: 'spec-tamper',
+          allowedOrchestration: 'ORCH_STAGE_SUPPLIER_ONBOARD',
+          recipientRef: 'vendor@example.com',
+          ttlMs: 60_000,
+          nowMs: clockMs,
+          nonce: `tamper-seed-${seed}`,
+        },
+        TEST_SECRET,
+      ),
+    )
+    tokens.push(findInviteTokenEndingIn('A'))
+    for (const token of tokens) {
+      const tampered = tamperSignature(token)
+      expect(tampered).not.toBe(token)
+      const response = await gateway.handle({
+        method: 'POST',
+        url: '/api/portal/invite/submit',
+        headers: {},
+        body: JSON.stringify({ token: tampered }),
+      })
+      expect(response.status).toBe(401)
+    }
   })
 
   it('refuses replay after a simulated restart using a new gateway over the same store', async () => {

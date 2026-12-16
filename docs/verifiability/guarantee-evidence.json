@@ -550,6 +550,14 @@
           {
             "file": "packages/rondo-stacks/src/ed25519-signing-e2e.test.ts",
             "name": "refuses unsigned specs and unverified v2 envelopes in empty or unknown environments"
+          },
+          {
+            "file": "packages/rondo-packager/src/portal-gateway.test.ts",
+            "name": "refuses expired tokens and tampered HMAC signatures with 401"
+          },
+          {
+            "file": "packages/rondo-packager/src/portal-gateway.test.ts",
+            "name": "tampers the signature to a different value and refuses it with 401 for every token"
           }
         ],
         "steps": [
