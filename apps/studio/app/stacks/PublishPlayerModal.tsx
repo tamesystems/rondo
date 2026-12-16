@@ -355,12 +355,13 @@ function executePromotion(
     return
   }
   const reviewedLiveText = st.reviewedLiveText
-  if (reviewedLiveText === undefined) {
+  const reviewedEnvelope = st.reviewedEnvelope
+  if (reviewedLiveText === undefined || reviewedEnvelope === undefined) {
     st.banner = {
       tone: 'danger',
       headline: 'Live Stack not reviewed',
       guidance:
-        'Could not confirm the live Stack revision before publishing. Reload the live Stack and review it again. Nothing was sent to JD Edwards.',
+        'Review the live Stack before publishing. Quick Publish will not send anything to JD Edwards until the live revision has been reviewed.',
     }
     onRender()
     return
@@ -393,7 +394,7 @@ function executePromotion(
     signingKeyId: st.signingKeyId,
     signingPrivateKeyHex: st.signingPrivateKeyHex,
     reviewedLiveText,
-    reviewedEnvelope: st.reviewedEnvelope,
+    reviewedEnvelope,
     journalStore: journal.store,
     admit: () => st.opGen === opGen,
   })
@@ -441,7 +442,11 @@ function missingSignoff(st: PromotionFormState): boolean {
 }
 
 function reviewUnavailable(st: PromotionFormState): boolean {
-  return st.reviewStatus !== 'ready' || st.reviewedLiveText === undefined
+  return (
+    st.reviewStatus !== 'ready' ||
+    st.reviewedLiveText === undefined ||
+    st.reviewedEnvelope === undefined
+  )
 }
 
 function isPromotionBlocked(
@@ -523,6 +528,19 @@ function renderReviewMismatchBanner(st: PromotionFormState) {
   )
 }
 
+function renderReviewRequiredBanner(st: PromotionFormState) {
+  if (st.reviewedEnvelope !== undefined) {
+    return null
+  }
+  return (
+    <Banner
+      tone="warning"
+      headline="Review the live Stack before publishing"
+      guidance="Quick Publish waits for the live Stack review to finish and will not send anything to JD Edwards until it has been reviewed."
+    />
+  )
+}
+
 function renderBlockedBanner(blocked: boolean, errorCount: number) {
   if (!blocked) {
     return null
@@ -590,6 +608,7 @@ function renderPublishDialogBody(options: {
         (JDV920 → JPY920 → JPD920). A baseline snapshot is recorded automatically on publish.
       </p>
       {renderReviewMismatchBanner(st)}
+      {renderReviewRequiredBanner(st)}
       {renderBlockedBanner(blocked, errorCount)}
       {renderVersionRequiredBanner(st)}
       {renderSigningRequiredBanner(st)}

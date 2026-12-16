@@ -1,4 +1,4 @@
-import type { EnterpriseOne } from '@tamesystems/rondo-host'
+import { assert, type EnterpriseOne } from '@tamesystems/rondo-host'
 import {
   buildSessionExecutionEnvelope,
   publishJdeStackSpec,
@@ -24,7 +24,7 @@ export interface StudioQuickPublishForm {
   readonly signingKeyId: string
   readonly signingPrivateKeyHex: string
   readonly reviewedLiveText: string | null
-  readonly reviewedEnvelope?: SessionExecutionEnvelope | undefined
+  readonly reviewedEnvelope: SessionExecutionEnvelope
   readonly journalStore: NonNullable<PublishStackOptions['journalStore']>
   readonly admit: () => boolean
 }
@@ -42,13 +42,11 @@ export function resolvePublishSigning(
 
 /** Builds the exact publish options Studio Quick Publish hands to publishJdeStackSpec. */
 export function buildStudioQuickPublishOptions(input: StudioQuickPublishForm): PublishStackOptions {
-  const expectedEnvelope =
-    input.reviewedEnvelope ??
-    buildSessionExecutionEnvelope({
-      spec: input.spec,
-      enterpriseOne: input.enterpriseOne,
-      environment: input.targetEnv,
-    })
+  assert(
+    input.reviewedEnvelope !== undefined,
+    'Studio Quick Publish requires a reviewed execution envelope before publishing.',
+  )
+  const expectedEnvelope = input.reviewedEnvelope
   const currentEnvelope = buildSessionExecutionEnvelope({
     spec: input.spec,
     enterpriseOne: input.enterpriseOne,

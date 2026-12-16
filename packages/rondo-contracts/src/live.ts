@@ -12,6 +12,7 @@ import {
 } from '@tamesystems/rondo-host'
 import {
   buildPromotionPlan,
+  buildSessionExecutionEnvelope,
   createMemoryStackRuntimeEnv,
   createStackHostController,
   createStackMutationJournalStore,
@@ -26,6 +27,7 @@ import {
   verifySignedStackEnvelope,
   type EnvironmentProfile,
   type PublishStackOptions,
+  type SessionExecutionEnvelope,
   type StackSigningConfig,
   type StackSpec,
   type VerifyStackEnvelopeOptions,
@@ -190,6 +192,7 @@ interface StudioQuickPublishFormShape {
   readonly signingKeyId: string
   readonly signingPrivateKeyHex: string
   readonly reviewedLiveText: string | null
+  readonly reviewedEnvelope: SessionExecutionEnvelope
   readonly journalStore: NonNullable<PublishStackOptions['journalStore']>
   readonly admit: () => boolean
 }
@@ -240,6 +243,11 @@ function studioQuickPublishForm(input: {
     user: { userId: 'CONTRACTS_CHECK', environment: input.targetEnv, role: '*ALL' },
     client: input.client,
   }
+  const reviewedEnvelope = buildSessionExecutionEnvelope({
+    spec: CONTRACT_SPEC,
+    enterpriseOne,
+    environment: input.targetEnv,
+  })
   return {
     spec: CONTRACT_SPEC,
     enterpriseOne,
@@ -253,6 +261,7 @@ function studioQuickPublishForm(input: {
     signingKeyId: CONTRACT_KEY_ID,
     signingPrivateKeyHex: CONTRACT_SIGNING_KEYS.privateKeyHex,
     reviewedLiveText: input.reviewedLiveText,
+    reviewedEnvelope,
     journalStore: createContractJournalStore(input.env),
     admit: () => true,
   }

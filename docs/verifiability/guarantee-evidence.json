@@ -214,6 +214,30 @@
             "name": "Promotion Wizard refuses to publish or roll back through the current session when that session is not the target"
           },
           {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Quick Publish refuses while the live Stack has not been reviewed and sends nothing"
+          },
+          {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Quick Publish refuses a publish when the spec changed after the live Stack was reviewed"
+          },
+          {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Quick Publish publishes when the reviewed envelope matches the spec"
+          },
+          {
+            "file": "apps/studio/app/stacks/quick-publish.test.ts",
+            "name": "requires the reviewed execution envelope on the form type"
+          },
+          {
+            "file": "apps/studio/app/stacks/quick-publish.test.ts",
+            "name": "refuses to build publish options without a reviewed envelope instead of taking one from the spec"
+          },
+          {
+            "file": "apps/studio/app/stacks/quick-publish.test.ts",
+            "name": "uses the reviewed envelope as the expected envelope even after the spec changed"
+          },
+          {
             "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
             "name": "refuses a publish whose declared target environment differs from the actual session envelope"
           },

@@ -356,6 +356,119 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root2.dispose()
   })
 
+  it('Quick Publish refuses while the live Stack has not been reviewed and sends nothing', async () => {
+    const calls: Array<{ orchestration: string; payload: unknown }> = []
+    const client = createFakeOrchestrationClient((call) => {
+      calls.push(call)
+      if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration) {
+        return new Promise(() => undefined)
+      }
+      return {}
+    }).client
+    const e1: EnterpriseOne = {
+      user: { userId: 'DEV_BA', environment: 'JDV920' },
+      client,
+    }
+    const spec: StackSpec = {
+      ...SPEC,
+      meta: { id: 'unreviewed-stack', title: 'Unreviewed Stack' },
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PublishPlayerModal spec={spec} enterpriseOne={e1} onClose={() => undefined} />)
+    root.flush()
+    await settle()
+    root.flush()
+
+    clickButton(container, 'Promote to JDV920')
+    await settle()
+    root.flush()
+    expect(container.textContent).toMatch(/review the live stack before publishing/i)
+    expect(
+      calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toBe(false)
+    root.dispose()
+  })
+
+  it('Quick Publish refuses a publish when the spec changed after the live Stack was reviewed', async () => {
+    const backend = createBackend()
+    const spec: StackSpec = {
+      ...SPEC,
+      meta: { id: 'spec-changed-stack', title: 'Spec Changed Stack' },
+    }
+    backend.media.set(spec.meta.id, JSON.stringify(spec))
+    const e1: EnterpriseOne = {
+      user: { userId: 'DEV_BA', environment: 'JDV920' },
+      client: backend.client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PublishPlayerModal spec={spec} enterpriseOne={e1} onClose={() => undefined} />)
+    root.flush()
+    await settle()
+    root.flush()
+
+    const changedSpec: StackSpec = {
+      ...spec,
+      meta: { ...spec.meta, id: 'spec-changed-stack-2' },
+    }
+    root.render(
+      <PublishPlayerModal spec={changedSpec} enterpriseOne={e1} onClose={() => undefined} />,
+    )
+    root.flush()
+    setInput(container, '#publish-version', '2.0.0')
+    root.flush()
+    clickButton(container, 'Promote to JDV920')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toMatch(/execution context mismatch/i)
+    })
+    expect(
+      backend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toBe(false)
+    root.dispose()
+  })
+
+  it('Quick Publish publishes when the reviewed envelope matches the spec', async () => {
+    const backend = createBackend()
+    const spec: StackSpec = {
+      ...SPEC,
+      meta: { id: 'reviewed-match-stack', title: 'Reviewed Match Stack' },
+    }
+    backend.media.set(spec.meta.id, JSON.stringify(spec))
+    const e1: EnterpriseOne = {
+      user: { userId: 'DEV_BA', environment: 'JDV920' },
+      client: backend.client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PublishPlayerModal spec={spec} enterpriseOne={e1} onClose={() => undefined} />)
+    root.flush()
+    await settle()
+    root.flush()
+    setInput(container, '#publish-version', '3.0.0')
+    root.flush()
+
+    clickButton(container, 'Promote to JDV920')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Promoted "Reviewed Match Stack" to JDV920')
+    })
+    expect(
+      backend.calls.some(
+        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+      ),
+    ).toBe(true)
+    root.dispose()
+  })
+
   it('Promotion Wizard refuses a publish when the live revision changed after review', async () => {
     const backend = createBackend()
     backend.media.set(SPEC.meta.id, JSON.stringify(SPEC))
