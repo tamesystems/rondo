@@ -36,7 +36,6 @@ describe('RondoWebApp', () => {
 
     expect(host.textContent).toContain('Understand every JD Edwards Orchestration you own.')
     expect(host.textContent).toContain('Open the sample Orchestration')
-    expect(host.textContent).toContain('pnpm add @tamesystems/jde')
     expect(host.textContent).not.toContain('XState')
 
     const docsLink = [...host.querySelectorAll('a')].find(
@@ -51,37 +50,32 @@ describe('RondoWebApp', () => {
     root.dispose()
   })
 
-  it('answers each Orchestration question on the homepage map', () => {
+  it('gives every homepage product picture a text alternative and keeps the prose short', () => {
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
     root.render(<RondoWebApp initialHref="/" />)
     root.flush()
-    const questions = () => [...host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')]
-    const ask = (label: string) => {
-      questions()
-        .find((el) => el.textContent?.includes(label))!
-        .click()
-      root.flush()
+
+    const pictures = [...host.querySelectorAll('[role="img"][aria-label]')].filter(
+      (el) => el.tagName !== 'svg',
+    )
+    expect(pictures).toHaveLength(6)
+    for (const picture of pictures) {
+      expect(picture.getAttribute('aria-label')).not.toBe('')
+      expect(picture.querySelector('a, button, input')).toBeNull()
     }
 
-    expect(host.textContent).toContain('Writes F4111, F41021')
-    expect(host.textContent).not.toContain('Missing from PD')
-
-    ask('What differs by environment?')
-    expect(host.textContent).toContain('Missing from PD')
-    expect(host.textContent).not.toContain('Writes F4111, F41021')
-
-    ask('What breaks if I change it?')
-    expect(host.textContent?.match(/Retest(?! them)/g)).toHaveLength(3)
-
-    ask('Where can it fail silently?')
-    expect(host.textContent).toContain('Empty result passes')
-    expect(
-      questions().filter(
-        (el) => el.getAttribute('aria-pressed') === 'true' && el.textContent?.includes('?'),
-      ),
-    ).toHaveLength(1)
+    const prose = [...host.querySelectorAll('section')].map((section) => {
+      const copy = section.cloneNode(true) as HTMLElement
+      for (const picture of copy.querySelectorAll('[role="img"]')) {
+        picture.remove()
+      }
+      return [...copy.querySelectorAll('h1, h2, h3, li, figcaption, button')]
+        .map((el) => el.textContent)
+        .join(' ')
+    })
+    expect(prose.join(' ').trim().split(/\s+/).length).toBeLessThanOrEqual(150)
     root.dispose()
   })
 
