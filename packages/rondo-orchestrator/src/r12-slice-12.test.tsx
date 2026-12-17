@@ -681,6 +681,34 @@ describe('R12 slice 12 keyboard canvas', () => {
     })
   })
 
+  it('§2.5 rows: an Escape that clears the selection stops there, and the next one reaches the host', async () => {
+    const flow = await mountFlow([{ id: 'step-a', name: 'Step A', type: 'Notification' }])
+    const keyA = flow.keyForId('step-a')
+    const hostEscapes = vi.fn()
+    const onHostKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        hostEscapes()
+      }
+    }
+    window.addEventListener('keydown', onHostKey)
+    try {
+      pressKey(document.activeElement as Element, 'ArrowDown')
+      pressKey(stepCard(flow.container, keyA), 'Enter')
+      flow.root.flush()
+      const first = pressKey(stepCard(flow.container, keyA), 'Escape')
+      flow.root.flush()
+      expect(flow.current().selection).toEqual({ kind: 'none' })
+      expect(first.defaultPrevented).toBe(true)
+      expect(hostEscapes).not.toHaveBeenCalled()
+
+      const second = pressKey(stepCard(flow.container, keyA), 'Escape')
+      expect(second.defaultPrevented).toBe(false)
+      expect(hostEscapes).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('keydown', onHostKey)
+    }
+  })
+
   it('§2.5 rows: Escape clears selection; Delete confirms, dispatches once and focuses the previous node', async () => {
     const flow = await mountFlow([
       { id: 'step-a', name: 'Step A', type: 'Notification' },

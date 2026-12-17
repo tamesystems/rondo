@@ -2078,6 +2078,9 @@ function handleFlowEditKey(context: FlowKeyContext, currentRef: NodeRef): void {
       return
     }
     if (ctx.selection.kind !== 'none') {
+      // One Escape undoes one thing: keep it from also closing a tray or drawer in the host.
+      event.preventDefault()
+      event.stopPropagation()
       ctx.select(CANVAS_SELECTION_NONE)
     }
     return
