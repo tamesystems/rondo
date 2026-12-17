@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-# The open workflow builder for JD Edwards.
+# The open app and Orchestrator studio for JD Edwards.
 
 **Turn your JD Edwards Orchestrations into real apps for the office, the warehouse, and the plant floor — with no extra middleware servers, no vendor lock-in, and zero risk of double-posting.**
 

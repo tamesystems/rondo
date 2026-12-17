@@ -1,6 +1,6 @@
 # Rondo Brand Identity
 
-**Rondo** — the open workflow builder for JD Edwards.
+**Rondo** — the open app and Orchestrator studio for JD Edwards.
 
 ## The Mark (The Quadrant Shift)
 

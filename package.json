@@ -1,7 +1,7 @@
 {
   "name": "rondo",
   "private": true,
-  "description": "Rondo — the open workflow builder for JD Edwards EnterpriseOne",
+  "description": "Rondo — the open app and Orchestrator studio for JD Edwards EnterpriseOne",
   "homepage": "https://github.com/tamesystems/rondo#readme",
   "bugs": {
     "url": "https://github.com/tamesystems/rondo/issues"
