@@ -19,6 +19,7 @@ import {
   viewOrchestrationDraft,
   type CanvasCommand,
   type OrchestrationWorkbenchDoc,
+  type Slot,
   type StepKey,
   type StudioWriteClient,
 } from './index.ts'
@@ -71,12 +72,19 @@ function flushMicrotasks(): Promise<void> {
 function pressKey(
   target: EventTarget,
   key: string,
-  init: { readonly altKey?: boolean; readonly shiftKey?: boolean } = {},
+  init: {
+    readonly altKey?: boolean
+    readonly shiftKey?: boolean
+    readonly ctrlKey?: boolean
+    readonly metaKey?: boolean
+  } = {},
 ): KeyboardEvent {
   const event = new KeyboardEvent('keydown', {
     key,
     altKey: init.altKey === true,
     shiftKey: init.shiftKey === true,
+    ctrlKey: init.ctrlKey === true,
+    metaKey: init.metaKey === true,
     bubbles: true,
     cancelable: true,
   })
@@ -187,7 +195,7 @@ async function mountFlow(
       readonly tree: () => ReturnType<typeof buildFlowTree>
     }) => void
     readonly onFocusInspectorFilter?: () => void
-    readonly onOpenInsertPalette?: () => void
+    readonly onOpenInsertPalette?: (at: Slot) => void
   },
 ): Promise<MountedFlow> {
   const opened =
@@ -747,17 +755,24 @@ describe('R12 slice 12 keyboard canvas', () => {
   })
 
   it('§2.5 rows: + and Insert open the palette except on End', async () => {
-    const calls: number[] = []
+    const calls: Slot[] = []
     const flow = await mountFlow([{ id: 'step-a', name: 'Step A', type: 'Notification' }], {
-      onOpenInsertPalette: () => calls.push(1),
+      onOpenInsertPalette: (at) => {
+        calls.push(at)
+      },
     })
     const { container } = flow
     pressKey(document.activeElement as Element, 'ArrowDown')
     expect(document.activeElement).toBe(stepCard(container, flow.keyForId('step-a')))
     pressKey(document.activeElement as Element, '+')
-    expect(calls).toHaveLength(1)
+    expect(calls).toEqual([{ lane: { kind: 'root' }, before: null }])
     pressKey(document.activeElement as Element, 'Insert')
     expect(calls).toHaveLength(2)
+    // Ctrl and Cmd with + are the browser's zoom keys.
+    const zoomIn = pressKey(document.activeElement as Element, '+', { ctrlKey: true })
+    const zoomInMac = pressKey(document.activeElement as Element, '+', { metaKey: true })
+    expect(calls).toHaveLength(2)
+    expect(zoomIn.defaultPrevented || zoomInMac.defaultPrevented).toBe(false)
     pressKey(document.activeElement as Element, 'End')
     expect(document.activeElement).toBe(endButton(container))
     pressKey(document.activeElement as Element, '+')
@@ -774,6 +789,40 @@ describe('R12 slice 12 keyboard canvas', () => {
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).toContain('Insert step:')
+  })
+
+  it('+ on a branch step adds the new step right after it, in the same branch', async () => {
+    const { container, root } = await mountStudio([
+      {
+        id: 'rule',
+        name: 'Rule',
+        type: 'Rule',
+        trueActions: [
+          { id: 'first', name: 'First', type: 'Notification' },
+          { id: 'second', name: 'Second', type: 'Notification' },
+        ],
+      },
+      { id: 'tail', name: 'Tail', type: 'Notification' },
+    ])
+    const idsIn = (selector: string) =>
+      Array.from(container.querySelectorAll<HTMLElement>(selector)).map((el) =>
+        el.getAttribute('data-step-id'),
+      )
+    const before = idsIn('[data-step-id]')
+    pressKey(document.activeElement as Element, 'ArrowDown')
+    pressKey(document.activeElement as Element, 'ArrowRight')
+    expect(document.activeElement?.getAttribute('data-step-id')).toBe('first')
+    pressKey(document.activeElement as Element, '+')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, '+ Notification')
+    await flushMicrotasks()
+    root.flush()
+
+    const after = idsIn('[data-step-id]')
+    const added = after.find((id) => !before.includes(id))
+    expect(added).toBeDefined()
+    expect(after).toEqual(['rule', 'first', added, 'second', 'tail'])
   })
 
   it('read-only child ignores Alt+arrows, Delete and insert shortcuts', async () => {

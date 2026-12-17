@@ -997,6 +997,10 @@ const RONDO_ORCHESTRATOR_SAMPLES: Readonly<Record<string, Readonly<Record<string
       [FLOW_TREE_A, 'k1:a:b:0', 1],
       [FLOW_TREE_B, 'k1:a:b:1', -1],
     ],
+    flowTreeSlotAfter: [
+      [FLOW_TREE_A, { kind: 'step', key: 'k1:a:b:0' }],
+      [FLOW_TREE_B, { kind: 'start' }],
+    ],
   },
   'rondo-orchestrator:flow-layout': FLOW_LAYOUT_SAMPLES,
   'rondo-orchestrator:canvas-command': {

@@ -78,7 +78,7 @@ import {
 } from './explorer.ts'
 import type { CanvasWorkObserver } from './canvas-work.ts'
 import { FlowCanvas, readOnlyStepKeys } from './FlowCanvas.tsx'
-import { buildFlowTree } from './flow-tree.ts'
+import { buildFlowTree, flowTreeLane, type Slot } from './flow-tree.ts'
 import { analyzeFullStackGraph } from './fullstack-graph.ts'
 import {
   STEP_KIND_TABLE,
@@ -329,6 +329,8 @@ interface StudioWorkbenchState {
   testCases: readonly OrchestrationTestCase[]
   testSuiteRun?: TestSuiteRunRecord | undefined
   schedulerJobs: readonly SchedulerJobHealth[]
+  /** Where the insert tray adds a step when `+` opened it on a Flow node. */
+  insertAt?: Slot | undefined
   failedRuns: readonly FailedRunRecord[]
   opsSamplePreview: boolean
   showAllTestInputs: boolean
@@ -475,6 +477,9 @@ export function resolveLintIssueJump(
 
 function dispatchChrome(st: StudioWorkbenchState, event: StudioChromeEvent): void {
   st.chrome = transitionStudioChrome(st.chrome, event)
+  if (!st.chrome.context.addStepOpen) {
+    st.insertAt = undefined
+  }
 }
 
 function getCachedOrchestrationAnalysis(
@@ -680,12 +685,25 @@ function commitComponentEdit(
   return { status: result.kind }
 }
 
+const END_OF_FLOW: Slot = { lane: { kind: 'root' }, before: null }
+
+/**
+ * The slot the insert tray adds to: the one `+` asked for while it still exists, else the end.
+ * It is kept after an insert, so several steps added in a row stay in order at that place.
+ */
+function insertSlotOf(st: StudioWorkbenchState): Slot {
+  const at = st.insertAt
+  if (at === undefined || st.doc?.family !== 'orchestration') {
+    return END_OF_FLOW
+  }
+  const tree = buildFlowTree(viewOrchestrationDraft(st.doc).rawSnapshot, st.doc.stepIndex)
+  const keys = flowTreeLane(tree, at.lane)
+  const stillThere = keys !== undefined && (at.before === null || keys.includes(at.before))
+  return stillThere ? at : END_OF_FLOW
+}
+
 function insertDraftStep(st: StudioWorkbenchState, stepType: OrchestrationStepType): void {
-  dispatchCanvasAction(st, {
-    kind: 'insert',
-    at: { lane: { kind: 'root' }, before: null },
-    stepKind: stepType,
-  })
+  dispatchCanvasAction(st, { kind: 'insert', at: insertSlotOf(st), stepKind: stepType })
 }
 
 function udoKey(udoType: string, omwObjectName: string): string {
@@ -2277,7 +2295,8 @@ function renderFlowOrComponentTab(options: {
         onFocusInspectorFilter={() => {
           document.querySelector<HTMLInputElement>('[data-inspector-filter="true"]')?.focus()
         }}
-        onOpenInsertPalette={() => {
+        onOpenInsertPalette={(at) => {
+          st.insertAt = at
           if (!st.chrome.context.addStepOpen) {
             dispatchChrome(st, { type: 'TOGGLE_ADD_STEP' })
           }

@@ -55,6 +55,7 @@ import {
   flowTreeLeftTarget,
   flowTreeNodeOrder,
   flowTreeRightTarget,
+  flowTreeSlotAfter,
   nodeRefEquals,
   type FlowTreeMoveCandidate,
   type FlowTreeRow,
@@ -99,7 +100,8 @@ export interface FlowCanvasProps {
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
   readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
   readonly onFocusInspectorFilter?: (() => void) | undefined
-  readonly onOpenInsertPalette?: (() => void) | undefined
+  /** Opens the insert palette for the slot after the focused node. */
+  readonly onOpenInsertPalette?: ((at: Slot) => void) | undefined
   readonly workObserver?: CanvasWorkObserver | undefined
 }
 
@@ -1958,7 +1960,7 @@ function handleFlowFilterKey(context: FlowKeyContext): boolean {
 }
 
 function handleFlowModifierKey(context: FlowKeyContext, currentRef: NodeRef): boolean {
-  const { event, ctx, props } = context
+  const { event, ctx } = context
   if (event.shiftKey && event.key === 'F10') {
     event.preventDefault()
     event.stopPropagation()
@@ -1970,16 +1972,26 @@ function handleFlowModifierKey(context: FlowKeyContext, currentRef: NodeRef): bo
   if (handleFlowFilterKey(context)) {
     return true
   }
+  return handleFlowInsertKey(context, currentRef)
+}
+
+function handleFlowInsertKey(context: FlowKeyContext, currentRef: NodeRef): boolean {
+  const { event, props } = context
   if (event.key !== '+' && event.key !== 'Insert') {
+    return false
+  }
+  // Ctrl and Cmd with + zoom the browser; that stays the browser's.
+  if (event.altKey || event.ctrlKey || event.metaKey) {
     return false
   }
   if (currentRef.kind === 'step' && readOnlyStepKeys(context.tree).has(currentRef.key)) {
     return true
   }
-  if (currentRef.kind !== 'end') {
+  const at = flowTreeSlotAfter(context.tree, currentRef)
+  if (at !== undefined) {
     event.preventDefault()
     event.stopPropagation()
-    props.onOpenInsertPalette?.()
+    props.onOpenInsertPalette?.(at)
   }
   return true
 }

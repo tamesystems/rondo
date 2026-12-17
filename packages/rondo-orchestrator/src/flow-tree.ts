@@ -610,6 +610,22 @@ export function flowTreeRightTarget(
   return { target: current, rememberedRule: undefined }
 }
 
+/**
+ * The slot directly after a node in its own lane: the start of the flow after Start, and
+ * undefined for End, an unknown step, or a lane that cannot take steps.
+ */
+export function flowTreeSlotAfter(tree: FlowTree, node: NodeRef): Slot | undefined {
+  if (node.kind === 'start') {
+    return { lane: { kind: 'root' }, before: tree.rows[0]?.key ?? null }
+  }
+  const location = node.kind === 'step' ? findRow(tree, node.key) : undefined
+  if (location === undefined) {
+    return undefined
+  }
+  const after = flowTreeLane(tree, location.lane)?.[location.index + 1]
+  return { lane: location.lane, before: after ?? null }
+}
+
 /** Picks the declared move exactly one slot up or down in the step's own lane, if it exists. */
 export function flowTreeLaneMoveTarget(
   tree: FlowTree,

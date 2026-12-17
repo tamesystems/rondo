@@ -17,6 +17,7 @@ import {
   planFlowTreeMove,
   type FlowTree,
   type FlowTreeRow,
+  flowTreeSlotAfter,
   type Lane,
   type Slot,
 } from './flow-tree.ts'
@@ -738,6 +739,40 @@ describe('flow-tree kernel: lanes, order and declareMoves', () => {
         ok: true,
         value: [{ kind: 'start' }, { kind: 'end' }],
       })
+    }),
+  )
+
+  it(
+    'names the slot directly after a node in its own lane',
+    safelyRun(() => {
+      const snapshot = {
+        orchestrationSteps: [
+          {
+            id: 'rule',
+            type: 'Rule',
+            trueActions: [{ id: 'first' }, { id: 'second' }],
+            falseActions: [],
+          },
+          { id: 'tail' },
+        ],
+      }
+      const tree = buildFlowTree(snapshot, indexOf(snapshot))
+      const [rule, tail] = tree.rows.map((row) => row.key)
+      const [first, second] = tree.rows[0]!.trueBranch.rows.map((row) => row.key)
+      const branch = { kind: 'branch', parent: rule, arm: 'true' }
+      const after = (key: StepKey | undefined) =>
+        flowTreeSlotAfter(tree, { kind: 'step', key: key as StepKey })
+
+      expect(flowTreeSlotAfter(tree, { kind: 'start' })).toEqual({
+        lane: { kind: 'root' },
+        before: rule,
+      })
+      expect(after(rule)).toEqual({ lane: { kind: 'root' }, before: tail })
+      expect(after(tail)).toEqual({ lane: { kind: 'root' }, before: null })
+      expect(after(first)).toEqual({ lane: branch, before: second })
+      expect(after(second)).toEqual({ lane: branch, before: null })
+      expect(flowTreeSlotAfter(tree, { kind: 'end' })).toBeUndefined()
+      expect(after('missing' as StepKey)).toBeUndefined()
     }),
   )
 

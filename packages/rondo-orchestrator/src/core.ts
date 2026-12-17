@@ -23,6 +23,7 @@ export {
   flowTreeHasKey,
   flowTreeLane,
   flowTreeLaneMoveTarget,
+  flowTreeSlotAfter,
   flowTreeLeftTarget,
   flowTreeNodeOrder,
   flowTreeRightTarget,
