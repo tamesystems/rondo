@@ -40,7 +40,7 @@ describe('R8 web pages witness', () => {
 
   it('renders the home, docs, studio and not-found pages', async () => {
     const home = mountAt('/')
-    expect(home.host.textContent).toContain('The open workflow builder for JD Edwards.')
+    expect(home.host.textContent).toContain('Understand every JD Edwards Orchestration you own.')
     home.root.dispose()
     document.body.innerHTML = ''
 

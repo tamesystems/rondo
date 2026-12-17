@@ -34,8 +34,8 @@ describe('RondoWebApp', () => {
     root.render(<RondoWebApp initialHref="/" />)
     root.flush()
 
-    expect(host.textContent).toContain('The open workflow builder for JD Edwards.')
-    expect(host.textContent).toContain('Launch Live Studio')
+    expect(host.textContent).toContain('Understand every JD Edwards Orchestration you own.')
+    expect(host.textContent).toContain('Open the sample Orchestration')
     expect(host.textContent).toContain('pnpm add @tamesystems/jde')
     expect(host.textContent).not.toContain('XState')
 
@@ -48,6 +48,40 @@ describe('RondoWebApp', () => {
 
     expect(host.textContent).toContain('Start here')
     expect(host.textContent).toContain('README.md')
+    root.dispose()
+  })
+
+  it('answers each Orchestration question on the homepage map', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    root.render(<RondoWebApp initialHref="/" />)
+    root.flush()
+    const questions = () => [...host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')]
+    const ask = (label: string) => {
+      questions()
+        .find((el) => el.textContent?.includes(label))!
+        .click()
+      root.flush()
+    }
+
+    expect(host.textContent).toContain('Writes F4111, F41021')
+    expect(host.textContent).not.toContain('Missing from PD')
+
+    ask('What differs by environment?')
+    expect(host.textContent).toContain('Missing from PD')
+    expect(host.textContent).not.toContain('Writes F4111, F41021')
+
+    ask('What breaks if I change it?')
+    expect(host.textContent?.match(/Retest(?! them)/g)).toHaveLength(3)
+
+    ask('Where can it fail silently?')
+    expect(host.textContent).toContain('No rows is SUCCESS')
+    expect(
+      questions().filter(
+        (el) => el.getAttribute('aria-pressed') === 'true' && el.textContent?.includes('?'),
+      ),
+    ).toHaveLength(1)
     root.dispose()
   })
 

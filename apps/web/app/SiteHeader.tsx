@@ -222,6 +222,7 @@ const navList = css({
 
 const navLink = css({
   padding: '6px 11px',
+  '@media (max-width: 480px)': { paddingInline: '7px' },
   borderRadius: '6px',
   fontSize: typeScale.sm,
   fontWeight: 500,
@@ -250,6 +251,8 @@ const tools = css({
 
 const repoLink = css({
   display: 'inline-flex',
+  // Phones need one header row; the footer also links to GitHub.
+  '@media (max-width: 480px)': { display: 'none' },
   alignItems: 'center',
   gap: '5px',
   padding: '5px 10px',

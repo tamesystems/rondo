@@ -41,7 +41,7 @@ function parseHref(href: string): { pathname: string; search: string; hash: stri
 function titleForRoute(route: WebRoute): string {
   switch (route.kind) {
     case 'home':
-      return 'Rondo — The open workflow builder for JD Edwards'
+      return 'Rondo: The open app and Orchestrator studio for JD Edwards'
     case 'docs': {
       const entry = findDocEntry(route.slug)
       return entry ? `${entry.title} · Rondo Docs` : 'Documentation · Rondo'
