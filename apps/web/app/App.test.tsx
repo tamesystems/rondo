@@ -76,7 +76,7 @@ describe('RondoWebApp', () => {
     expect(host.textContent?.match(/Retest(?! them)/g)).toHaveLength(3)
 
     ask('Where can it fail silently?')
-    expect(host.textContent).toContain('No rows is SUCCESS')
+    expect(host.textContent).toContain('Empty result passes')
     expect(
       questions().filter(
         (el) => el.getAttribute('aria-pressed') === 'true' && el.textContent?.includes('?'),

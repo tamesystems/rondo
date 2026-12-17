@@ -93,14 +93,14 @@ const QUESTIONS: readonly MapQuestion[] = [
   {
     id: 'silent',
     label: 'Where can it fail silently?',
-    hint: 'SUCCESS with nothing posted',
+    hint: 'Success with nothing posted',
     answer:
-      'Two steps can return SUCCESS when nothing happened. Check for a row and a document number before you trust them.',
+      'Two steps can report success when nothing happened. Rondo shows you where to add the missing checks.',
     retestConsumers: false,
     notes: {
-      check: { tone: 'warning', icon: 'alert', label: 'No rows is SUCCESS' },
+      check: { tone: 'warning', icon: 'alert', label: 'Empty result passes' },
       rule: { tone: 'neutral', icon: 'check', label: 'No risk found' },
-      post: { tone: 'warning', icon: 'alert', label: 'No document number check' },
+      post: { tone: 'warning', icon: 'alert', label: 'Success isn’t checked' },
       notify: { tone: 'neutral', icon: 'check', label: 'No risk found' },
     },
   },

@@ -29,7 +29,7 @@ export interface HomePageProps {
 type Navigate = HomePageProps['onNavigate']
 
 const HERO_LEAD =
-  'Start read-only. See what each one touches, how DV, PY, and PD differ, and which failures came back as success. Then turn them into Classic Pages, exception queues, scanner apps, and Ignition HMIs, with no custom base code.'
+  'See what each one touches, how DV, PY, and PD differ, and which failures came back as success. Then turn them into Classic Pages, exception queues, scanner apps, and Ignition HMIs, with no custom base code.'
 const HERO_NOTE = 'Open source · Alpha · No JD Edwards server needed to try it'
 
 const LEVELS: readonly { readonly title: string; readonly detail: string }[] = [
@@ -134,32 +134,32 @@ const OUTCOMES: readonly {
   readonly next: string
 }[] = [
   {
-    reply: 'HTTP 200 with a document number',
+    reply: 'JD Edwards confirms the transfer',
     tone: 'success',
     icon: 'checkCircle',
     label: 'Confirmed',
-    next: 'The label can print.',
+    next: 'The ZPL label prints.',
   },
   {
-    reply: 'HTTP 200, “SUCCESS”, no document number',
+    reply: 'JD Edwards says success, but nothing posted',
     tone: 'warning',
     icon: 'alert',
     label: 'Unconfirmed',
-    next: 'Check EnterpriseOne before anyone sends it again.',
+    next: 'Rondo catches it and holds the row for review.',
   },
   {
-    reply: 'No reply. The Wi-Fi dropped.',
+    reply: 'The Wi-Fi drops mid-transfer',
     tone: 'warning',
     icon: 'alert',
     label: 'Unconfirmed',
-    next: 'The row is held. Rondo never resends it on its own.',
+    next: 'The row waits. Nobody posts it twice by accident.',
   },
   {
-    reply: 'Quantity exceeds availability',
+    reply: 'The lot is short',
     tone: 'danger',
     icon: 'xCircle',
     label: 'Rejected',
-    next: 'Nothing posted. Fix the row and send it again.',
+    next: 'Nothing posted. Fix the quantity and send it again.',
   },
 ]
 
@@ -201,9 +201,9 @@ const START_BODY =
 
 const INSTALL_COMMAND = 'pnpm add @tamesystems/jde'
 const APPS_LEAD =
-  'The transfer above becomes a scanner app for the aisle and a live queue for the lots that stopped. No Data Browser, no Excel, no re-keying one at a time.'
+  'Turn that same transfer into a scanner app for the aisle and a live queue for the lots that need a decision. No more exporting Data Browser to Excel and re‑keying rows one by one.'
 const OUTCOMES_LEAD =
-  'Rondo looks for proof in the reply before it says a transaction went through. If the proof is missing, the row waits for a person instead of posting twice.'
+  'Rondo saves each transaction before sending it, and calls it done only when JD Edwards confirms it. Anything in doubt waits for a person.'
 const SDK_BODY =
   'Sign-in, AIS calls, JD Edwards data types, and safe writes, without adopting the rest of Rondo.'
 const TRADEMARK_NOTICE =
@@ -261,7 +261,7 @@ function renderHero(onNavigate: Navigate): RemixNode {
 function renderLevels(): RemixNode {
   return (
     <section mix={band}>
-      <h2 mix={sectionH2}>Begin with the map. Go as far as you need.</h2>
+      <h2 mix={sectionH2}>Start read-only. Go further when you’re ready.</h2>
       <ol mix={levelList}>
         {LEVELS.map((level, index) => (
           <li key={level.title} mix={levelItem}>
@@ -360,7 +360,7 @@ function renderApps(onNavigate: Navigate): RemixNode {
   return (
     <section mix={band}>
       <div mix={sectionHead}>
-        <h2 mix={sectionH2}>Then turn it into the app people asked for.</h2>
+        <h2 mix={sectionH2}>One screen for the job, without custom base code.</h2>
         <p mix={sectionSub}>{APPS_LEAD}</p>
       </div>
       <div mix={appStage}>
@@ -384,7 +384,7 @@ function renderOutcomes(): RemixNode {
   return (
     <section mix={[band, splitBand]}>
       <div mix={sectionHead}>
-        <h2 mix={sectionH2}>HTTP 200 doesn’t mean it posted.</h2>
+        <h2 mix={sectionH2}>Never silently double‑post when the Wi-Fi drops.</h2>
         <p mix={sectionSub}>{OUTCOMES_LEAD}</p>
       </div>
       <ul mix={[card, outcomeList]}>
@@ -406,7 +406,7 @@ function renderCncQuestions(): RemixNode {
   return (
     <section mix={[band, splitBand]}>
       <div mix={sectionHead}>
-        <h2 mix={sectionH2}>What your CNC will ask</h2>
+        <h2 mix={sectionH2}>Your security, your servers, your promotion path.</h2>
       </div>
       <dl mix={questionGrid}>
         {CNC_QUESTIONS.map((item) => (
