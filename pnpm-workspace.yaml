@@ -38,6 +38,10 @@ catalog:
   xlsx: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
   xstate: 6.0.0-beta.12
 
+# Keep packages inside each checkout. A machine-wide global virtual store breaks type resolution
+# for apps/player-android and makes `pnpm check` report errors that are not in the code.
+virtualStoreType: project
+
 allowBuilds:
   esbuild: true
 
