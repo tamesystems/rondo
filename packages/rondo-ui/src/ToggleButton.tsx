@@ -3,7 +3,7 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 import { Icon, type IconName } from './icons.tsx'
 import { color, typeScale } from './styles.ts'
 
-export type ToggleButtonVariant = 'toolbar' | 'chip' | 'card'
+export type ToggleButtonVariant = 'toolbar' | 'chip' | 'card' | 'bare'
 export type ToggleButtonSize = 'xs' | 'sm' | 'md'
 export type ToggleButtonTone = 'brand' | 'danger'
 
@@ -28,20 +28,27 @@ export interface ToggleButtonProps {
   readonly children?: RemixNode | undefined
 }
 
+function resolveChipStyle(size: ToggleButtonSize, tone: ToggleButtonTone, pressed: boolean) {
+  if (pressed) {
+    return tone === 'danger' ? chipDangerActive : chipActive
+  }
+  return size === 'xs' ? chipXs : chipSm
+}
+
 function resolveStyle(
   variant: ToggleButtonVariant,
   size: ToggleButtonSize,
   tone: ToggleButtonTone,
   pressed: boolean,
 ) {
+  if (variant === 'bare') {
+    return pressed ? bareActive : bareIdle
+  }
   if (variant === 'card') {
     return pressed ? cardActive : cardIdle
   }
   if (variant === 'chip') {
-    if (pressed) {
-      return tone === 'danger' ? chipDangerActive : chipActive
-    }
-    return size === 'xs' ? chipXs : chipSm
+    return resolveChipStyle(size, tone, pressed)
   }
   if (pressed) {
     return tone === 'danger' ? toolbarDangerActive : toolbarActive
@@ -338,5 +345,43 @@ const cardActive = css({
   fontFamily: 'inherit',
   '&:disabled': { opacity: 0.45, cursor: 'default' },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  ...forcedColorsActive,
+})
+
+/** Fills a container that draws its own border, background and pressed state. */
+const bareIdle = css({
+  appearance: 'none',
+  display: 'block',
+  boxSizing: 'border-box',
+  width: '100%',
+  height: '100%',
+  padding: 0,
+  textAlign: 'left',
+  border: 0,
+  borderRadius: 'inherit',
+  background: 'transparent',
+  color: 'inherit',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:disabled': { opacity: 0.45, cursor: 'default' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '3px' },
+})
+
+const bareActive = css({
+  appearance: 'none',
+  display: 'block',
+  boxSizing: 'border-box',
+  width: '100%',
+  height: '100%',
+  padding: 0,
+  textAlign: 'left',
+  border: 0,
+  borderRadius: 'inherit',
+  background: 'transparent',
+  color: 'inherit',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:disabled': { opacity: 0.45, cursor: 'default' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '3px' },
   ...forcedColorsActive,
 })

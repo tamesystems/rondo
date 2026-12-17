@@ -77,6 +77,9 @@ describe('router and doc link resolution', () => {
   it('builds canonical studio and doc hrefs', () => {
     expect(studioHref()).toBe('/studio')
     expect(studioHref({ mode: 'orchestrator' })).toBe('/studio?mode=orchestrator')
+    expect(studioHref({ mode: 'orchestrator', orchestratorTab: 'impact' })).toBe(
+      '/studio?mode=orchestrator&tab=impact',
+    )
     expect(docHref('overview')).toBe('/docs')
     expect(docHref('jde-sdk')).toBe('/docs/jde-sdk')
   })

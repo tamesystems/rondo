@@ -7,6 +7,7 @@ import { ADDRESS_BOOK_STACK } from '@tamesystems/rondo-stacks'
 
 import { StacksWorkbenchApp } from './App.tsx'
 import { createOfflineEnterpriseOne } from './dev-mock.ts'
+import { DRAFT_STORAGE_KEY } from './draft-storage.ts'
 
 // happy-dom lacks `indexedDB`; install a minimal in-memory IndexedDB shim so browser tests
 // exercise the real strict `createBrowserJournalStore()` durability path.
@@ -601,5 +602,35 @@ describe('StacksWorkbenchApp', () => {
     expect(container.querySelector('[data-studio-undo-toast="true"]')).toBeNull()
 
     root.dispose()
+  })
+
+  it('keeps the sample apps on the impact map of a workspace saved without them', async () => {
+    const saved = {
+      version: 1,
+      selectedId: ADDRESS_BOOK_STACK.meta.id,
+      catalog: [ADDRESS_BOOK_STACK],
+    }
+    window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(saved))
+    window.history.replaceState(null, '', '/studio?mode=orchestrator&tab=impact')
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(<StacksWorkbenchApp defaultOfflineSandbox initialMode="orchestrator" />)
+
+    await vi.waitFor(() => {
+      const callers = container.querySelector('ul[aria-label="Used by"]')?.textContent
+      expect(callers).toContain('Lot transfer')
+      expect(callers).toContain('Line 3 staging')
+    })
+
+    const openLotTransfer = Array.from(container.querySelectorAll('button')).filter(
+      (button) => button.textContent?.trim() === 'Open Stack',
+    )[0]
+    openLotTransfer?.click()
+    root.flush()
+    expect(container.textContent).toContain('Moves a scanned lot between warehouse locations.')
+
+    root.dispose()
+    window.history.replaceState(null, '', '/')
   })
 })

@@ -370,4 +370,251 @@ export const ADDRESS_BOOK_STACK: StackSpec = {
   ],
 }
 
-export const SAMPLE_STACKS: readonly StackSpec[] = [HELD_ORDERS_STACK, ADDRESS_BOOK_STACK]
+/** Moves a scanned lot between warehouse locations. */
+export const LOT_TRANSFER_STACK: StackSpec = {
+  version: 1,
+  meta: {
+    id: 'lot-transfer',
+    title: 'Lot transfer',
+    subtitle: 'Scan a lot and move it',
+    description: 'Moves a scanned lot between warehouse locations.',
+    targets: ['android'],
+  },
+  orchestrations: {
+    postTransfer: {
+      name: 'ORCH_InventoryTransfer',
+      label: 'Post transfer',
+      mode: 'mutation',
+      inputFormat: 'inputs',
+      confirmTitle: 'Post this transfer?',
+      confirmMessage:
+        'Move {{state.quantity}} of lot {{state.lotNumber}} from {{state.fromLocation}} to {{state.toLocation}}?',
+      confirmActionLabel: 'Post transfer',
+    },
+  },
+  initialState: {
+    branchPlant: 'M30',
+    itemNumber: '',
+    fromLocation: '',
+    toLocation: '',
+    lotNumber: '',
+    quantity: '',
+    lastReply: undefined,
+  },
+  initialCard: 'transfer',
+  cards: [
+    {
+      id: 'transfer',
+      title: 'Lot transfer',
+      blocks: [
+        {
+          kind: 'form',
+          id: 'lot-form',
+          columns: 2,
+          fields: [
+            {
+              id: 'lot',
+              kind: 'scan',
+              label: 'Lot',
+              stateKey: 'lotNumber',
+              required: true,
+            },
+            {
+              id: 'item',
+              kind: 'scan',
+              label: 'Item',
+              stateKey: 'itemNumber',
+              required: true,
+            },
+            {
+              id: 'from',
+              kind: 'scan',
+              label: 'From',
+              stateKey: 'fromLocation',
+              required: true,
+            },
+            {
+              id: 'to',
+              kind: 'scan',
+              label: 'To',
+              stateKey: 'toLocation',
+              required: true,
+            },
+            {
+              id: 'quantity',
+              kind: 'quantity',
+              label: 'Quantity',
+              stateKey: 'quantity',
+              min: 1,
+              required: true,
+            },
+          ],
+          actions: [
+            {
+              id: 'lot-form-post',
+              label: 'Post transfer',
+              variant: 'primary',
+              disabled: {
+                op: 'or',
+                clauses: [
+                  { op: 'empty', value: { $state: 'itemNumber' } },
+                  { op: 'empty', value: { $state: 'fromLocation' } },
+                  { op: 'empty', value: { $state: 'toLocation' } },
+                  { op: 'empty', value: { $state: 'lotNumber' } },
+                  { op: 'empty', value: { $state: 'quantity' } },
+                ],
+              },
+              actions: [
+                {
+                  type: 'callOrchestration',
+                  binding: 'postTransfer',
+                  confirm: true,
+                  inputs: {
+                    BranchPlant: { $state: 'branchPlant' },
+                    ItemNumber: { $state: 'itemNumber' },
+                    FromLocation: { $state: 'fromLocation' },
+                    ToLocation: { $state: 'toLocation' },
+                    LotNumber: { $state: 'lotNumber' },
+                    Quantity: { $state: 'quantity' },
+                  },
+                  targetStateKey: 'lastReply',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+}
+
+/** Moves the next lot from the warehouse to Line 3. */
+export const LINE_STAGING_STACK: StackSpec = {
+  version: 1,
+  meta: {
+    id: 'line-3-staging',
+    title: 'Line 3 staging',
+    subtitle: 'Bring the next lot to the line',
+    description: 'Moves the next lot from the warehouse to Line 3.',
+    targets: ['ignition'],
+  },
+  tags: {
+    lineStatus: {
+      label: 'Line status',
+      defaultPath: '[default]Line3/Status',
+      mode: 'read',
+      dataType: 'string',
+      requireGoodQuality: false,
+    },
+  },
+  orchestrations: {
+    postTransfer: {
+      name: 'ORCH_InventoryTransfer',
+      label: 'Post transfer',
+      mode: 'mutation',
+      inputFormat: 'inputs',
+      confirmTitle: 'Post this transfer?',
+      confirmMessage:
+        'Move {{state.quantity}} of lot {{state.lotNumber}} from {{state.fromLocation}} to {{state.toLocation}}?',
+      confirmActionLabel: 'Post transfer',
+    },
+  },
+  initialState: {
+    branchPlant: 'M30',
+    itemNumber: '',
+    fromLocation: '',
+    toLocation: 'LINE-3',
+    lotNumber: '',
+    quantity: '',
+    lastReply: undefined,
+  },
+  initialCard: 'staging',
+  cards: [
+    {
+      id: 'staging',
+      title: 'Line 3 staging',
+      blocks: [
+        {
+          kind: 'facts',
+          id: 'line-facts',
+          items: [{ label: 'Line status', value: { $tag: 'lineStatus' } }],
+        },
+        {
+          kind: 'form',
+          id: 'staging-form',
+          columns: 2,
+          fields: [
+            {
+              id: 'lot',
+              kind: 'text',
+              label: 'Lot',
+              stateKey: 'lotNumber',
+              required: true,
+            },
+            {
+              id: 'item',
+              kind: 'text',
+              label: 'Item',
+              stateKey: 'itemNumber',
+              required: true,
+            },
+            {
+              id: 'from',
+              kind: 'text',
+              label: 'From',
+              stateKey: 'fromLocation',
+              required: true,
+            },
+            {
+              id: 'quantity',
+              kind: 'quantity',
+              label: 'Quantity',
+              stateKey: 'quantity',
+              min: 1,
+              required: true,
+            },
+          ],
+          actions: [
+            {
+              id: 'staging-form-post',
+              label: 'Post transfer',
+              variant: 'primary',
+              disabled: {
+                op: 'or',
+                clauses: [
+                  { op: 'empty', value: { $state: 'itemNumber' } },
+                  { op: 'empty', value: { $state: 'fromLocation' } },
+                  { op: 'empty', value: { $state: 'lotNumber' } },
+                  { op: 'empty', value: { $state: 'quantity' } },
+                ],
+              },
+              actions: [
+                {
+                  type: 'callOrchestration',
+                  binding: 'postTransfer',
+                  confirm: true,
+                  inputs: {
+                    BranchPlant: { $state: 'branchPlant' },
+                    ItemNumber: { $state: 'itemNumber' },
+                    FromLocation: { $state: 'fromLocation' },
+                    ToLocation: { $state: 'toLocation' },
+                    LotNumber: { $state: 'lotNumber' },
+                    Quantity: { $state: 'quantity' },
+                  },
+                  targetStateKey: 'lastReply',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+}
+
+export const SAMPLE_STACKS: readonly StackSpec[] = [
+  HELD_ORDERS_STACK,
+  ADDRESS_BOOK_STACK,
+  LOT_TRANSFER_STACK,
+  LINE_STAGING_STACK,
+]

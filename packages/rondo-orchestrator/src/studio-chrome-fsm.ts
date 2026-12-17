@@ -181,8 +181,11 @@ export const studioChromeFSM = chromeSetup.createFSM({
 export type StudioChromeSnapshot = ReturnType<typeof studioChromeFSM.getInitialSnapshot>
 
 /** Creates the initial Orchestrator Studio chrome FSM snapshot. */
-export function createStudioChromeState(): StudioChromeSnapshot {
-  return studioChromeFSM.getInitialSnapshot()
+export function createStudioChromeState(initialTab: StudioTab = 'flow'): StudioChromeSnapshot {
+  const initial = studioChromeFSM.getInitialSnapshot()
+  return initialTab === 'flow'
+    ? initial
+    : transitionStudioChrome(initial, { type: 'SELECT_TAB', tab: initialTab })
 }
 
 /** Pure transition helper for Orchestrator Studio chrome state. */

@@ -287,6 +287,7 @@ export {
 export {
   classifyExecutionRisk,
   extractJdeFootprint,
+  extractStepFootprint,
   filterCatalogFaceted,
   resolveExecutionRiskAsync,
   searchAcrossStudioCatalog,
@@ -353,6 +354,16 @@ export {
   type DryRunTraceStep,
   type StackOrchestrationUsage,
 } from './impact.ts'
+export {
+  buildImpactMap,
+  type ImpactCaller,
+  type ImpactMap,
+  type ImpactMapOptions,
+  type ImpactObjectNode,
+  type ImpactState,
+  type ImpactStepNode,
+  type ImpactTrailStop,
+} from './impact-map.ts'
 export {
   rehydrateUdoFromGitFiles,
   serializeUdoToGitFiles,

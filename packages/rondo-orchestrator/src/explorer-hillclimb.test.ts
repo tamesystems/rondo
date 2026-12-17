@@ -60,8 +60,8 @@ describe('JDE Exploration Hillclimb core intelligence', () => {
     expect(transferKey).toBeDefined()
     expect(quantity?.consumers.map((c) => c.stepKey)).toEqual([ruleKey, transferKey])
     expect(quantity?.consumers.map((c) => c.stepName)).toEqual([
-      'Is Lot Active & Sufficient Qty',
-      'Post Inventory Transfer (P4113)',
+      'Enough quantity?',
+      'Post the transfer',
     ])
   })
 

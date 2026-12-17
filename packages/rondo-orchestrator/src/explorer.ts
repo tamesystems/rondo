@@ -1109,6 +1109,49 @@ function scanLexStatementsForTouchpoints(
   }
 }
 
+function recordStepTouchpoints(
+  step: OrchestrationStepNode,
+  map: Map<string, MutableTouchpoint>,
+): void {
+  const access = accessForStep(step)
+  const stepText = [
+    step.name,
+    step.udoName ?? '',
+    step.description ?? '',
+    ...step.transformations.map((t) => `${t.target} ${t.source}`),
+  ].join(' ')
+  scanTextForJdeObjects(stepText, access, step.name, map)
+  if (step.type === 'Connector') {
+    recordTouchpoint(map, step.udoName ?? step.name, 'connector', 'external', step.name)
+  }
+}
+
+function recordDependencyTouchpoints(
+  dep: UdoDependencyRef,
+  map: Map<string, MutableTouchpoint>,
+): void {
+  let depAccess: JdeTouchpointAccess = 'read'
+  if (dep.udoSubtype === 'FORM_REQUEST') {
+    depAccess = 'write'
+  } else if (dep.udoSubtype === 'CONNECTOR') {
+    depAccess = 'external'
+  }
+  scanTextForJdeObjects(`${dep.name} ${dep.description ?? ''}`, depAccess, dep.name, map)
+}
+
+function sortedTouchpoints(
+  map: ReadonlyMap<string, MutableTouchpoint>,
+): readonly JdeObjectTouchpoint[] {
+  return Array.from(map.values())
+    .map((entry) => ({
+      objectId: entry.objectId,
+      kind: entry.kind,
+      access: entry.access,
+      sources: Array.from(entry.sources),
+    }))
+    .sort((a, b) => a.kind.localeCompare(b.kind) || a.objectId.localeCompare(b.objectId))
+}
+
 /**
  * Extracts every JD Edwards Table (`F*`), Interactive Application (`P*`), Business View (`V*`),
  * Batch Report (`R*`), and external Connector touched by an orchestration or UDO component.
@@ -1122,38 +1165,29 @@ export function extractJdeFootprint(
   scanTextForJdeObjects(docText, 'read', doc.name, map)
   scanLexStatementsForTouchpoints(doc.rawSnapshot['statements'], doc.name, map)
 
-  walkOrchestrationSteps(doc.steps, (step) => {
-    const access = accessForStep(step)
-    const stepText = [
-      step.name,
-      step.udoName ?? '',
-      step.description ?? '',
-      ...step.transformations.map((t) => `${t.target} ${t.source}`),
-    ].join(' ')
-    scanTextForJdeObjects(stepText, access, step.name, map)
-    if (step.type === 'Connector') {
-      recordTouchpoint(map, step.udoName ?? step.name, 'connector', 'external', step.name)
-    }
-  })
+  walkOrchestrationSteps(doc.steps, (step) => recordStepTouchpoints(step, map))
 
   for (const dep of dependencies) {
-    let depAccess: JdeTouchpointAccess = 'read'
-    if (dep.udoSubtype === 'FORM_REQUEST') {
-      depAccess = 'write'
-    } else if (dep.udoSubtype === 'CONNECTOR') {
-      depAccess = 'external'
-    }
-    scanTextForJdeObjects(`${dep.name} ${dep.description ?? ''}`, depAccess, dep.name, map)
+    recordDependencyTouchpoints(dep, map)
   }
 
-  return Array.from(map.values())
-    .map((entry) => ({
-      objectId: entry.objectId,
-      kind: entry.kind,
-      access: entry.access,
-      sources: Array.from(entry.sources),
-    }))
-    .sort((a, b) => a.kind.localeCompare(b.kind) || a.objectId.localeCompare(b.objectId))
+  return sortedTouchpoints(map)
+}
+
+/** The JD Edwards objects one step names, in its own text or in the component it calls. */
+export function extractStepFootprint(
+  step: OrchestrationStepNode,
+  dependencies: readonly UdoDependencyRef[],
+): readonly JdeObjectTouchpoint[] {
+  const map = new Map<string, MutableTouchpoint>()
+  recordStepTouchpoints(step, map)
+  for (const dep of dependencies) {
+    const isCalled = dep.name === step.udoName || dep.omwObjectName === step.udoName
+    if (dep.direction === 'uses' && isCalled) {
+      recordDependencyTouchpoints(dep, map)
+    }
+  }
+  return sortedTouchpoints(map)
 }
 
 /**

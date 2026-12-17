@@ -528,12 +528,12 @@ export function parseSchedulerJobsResponse(payload: unknown): readonly Scheduler
 export function createOfflineSchedulerJobs(): readonly SchedulerJobHealth[] {
   return [
     {
-      jobName: 'SCH_NightlyInventorySync',
+      jobName: 'Nightly restock',
       orchestrationName: 'ORCH_InventoryTransfer',
       status: 'scheduled',
-      intervalLabel: 'Every 30 min',
-      lastRun: '2026-12-11 17:30:00',
-      nextRun: '2026-12-11 18:00:00',
+      intervalLabel: 'Nightly',
+      lastRun: '2026-12-11 02:00:00',
+      nextRun: '2026-12-12 02:00:00',
       p95Ms: 520,
       slaTargetMs: 1000,
       autoStart: true,
@@ -573,7 +573,7 @@ export function createOfflineFailedRuns(): readonly FailedRunRecord[] {
       omwObjectName: 'ORCH_260101001',
       failedAt: '2026-12-11 17:42:18',
       failedStepId: 'step_p4113_transfer',
-      failedStepName: 'Post Inventory Transfer (P4113)',
+      failedStepName: 'Post the transfer',
       errorMessage: 'JDE Form Error 078F: Quantity exceeds lot availability in location A1-01.',
       durationMs: 642,
       payload: {

@@ -3,7 +3,7 @@ import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
-import type { StackSpec } from '@tamesystems/rondo-stacks/core'
+import { SAMPLE_STACKS, type StackSpec } from '@tamesystems/rondo-stacks/core'
 
 import {
   createOfflineStudioClient,
@@ -157,7 +157,7 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).not.toContain('Acyclic Graph')
     expect(container.textContent).toContain('steps')
     expect(container.textContent).toContain('3 paths')
-    expect(container.textContent).toContain('Check F41021 Lot Availability')
+    expect(container.textContent).toContain('Check the lot')
 
     // Open Add Step palette, add a local draft step, and verify local change badge appears
     clickButton(container, 'Add Step')
@@ -1333,5 +1333,57 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).not.toContain('1 Local Change(s)')
+  })
+})
+
+describe('Impact map in Orchestrator Studio', () => {
+  const roots: { dispose(): void }[] = []
+
+  afterEach(() => {
+    for (const root of roots.splice(0)) {
+      root.dispose()
+    }
+    document.body.replaceChildren()
+    localStorage.clear()
+  })
+
+  async function openMap(): Promise<HTMLElement> {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(<OrchestratorStudio initialTab="impact" stacks={SAMPLE_STACKS} />)
+    await flushMicrotasks()
+    const map = container.querySelector<HTMLElement>(
+      'section[aria-labelledby="impact-map-question"]',
+    )
+    expect(map).not.toBeNull()
+    return map!
+  }
+
+  it('opens the sample on its rule and lists what a change reaches', async () => {
+    const map = await openMap()
+    expect(map.querySelector('h2')?.textContent).toBe('What breaks if I change this?')
+    expect(map.querySelector('[aria-pressed="true"]')?.textContent).toContain('Enough quantity?')
+    expect(map.querySelector('[aria-live]')?.textContent).toContain(
+      '2 later steps · 2 JD Edwards objects · 3 callers',
+    )
+    const callers = map.querySelector('ul[aria-label="Used by"]')?.textContent
+    for (const name of ['Lot transfer', 'Line 3 staging', 'Nightly restock', 'Trail stops here']) {
+      expect(callers).toContain(name)
+    }
+  })
+
+  it('asks again when another step is selected', async () => {
+    const map = await openMap()
+    const alert = Array.from(map.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Alert the lead'),
+    )
+    alert?.click()
+    await flushMicrotasks()
+    expect(map.querySelector('[aria-pressed="true"]')?.textContent).toContain('Alert the lead')
+    expect(map.querySelector('[aria-live]')?.textContent).toContain(
+      '0 later steps · 0 JD Edwards objects · 3 callers',
+    )
   })
 })

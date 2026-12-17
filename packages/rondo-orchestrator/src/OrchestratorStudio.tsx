@@ -94,7 +94,10 @@ import {
   validateAndSimulateContract,
   type ContractDryRunResult,
   type DryRunTraceStep,
+  type StackOrchestrationUsage,
 } from './impact.ts'
+import { buildImpactMap } from './impact-map.ts'
+import { renderImpactMap } from './ImpactMapView.tsx'
 import { LifecycleModal, type LifecycleWriteAction } from './LifecycleModal.tsx'
 import {
   renderDebuggerControlsBar,
@@ -215,6 +218,8 @@ export interface OrchestratorStudioProps {
   readonly enterpriseOne?: EnterpriseOne | undefined
   readonly stacks?: readonly StackSpec[] | undefined
   readonly focusOrchestrationName?: string | undefined
+  /** The tab to open on. Later Orchestrations open on Flow. */
+  readonly initialTab?: StudioTab | undefined
   readonly returnStackTitle?: string | undefined
   readonly onReturnToStack?: (() => void) | undefined
   readonly onOpenStack?: ((stackId: string) => void) | undefined
@@ -2338,7 +2343,7 @@ function renderImpactStudioTab(options: {
         .filter((stack) => usedStackIds.has(stack.meta.id))
         .map((stack) => analyzeFullStackGraph(stack, [orchDraft]))
     : []
-  return renderDependenciesAndImpactTab({
+  const details = renderDependenciesAndImpactTab({
     dependencies: effectiveDeps,
     depAnalysis,
     usages,
@@ -2374,6 +2379,44 @@ function renderImpactStudioTab(options: {
         },
         onRender,
       )
+    },
+  })
+  return (
+    <div mix={impactStack}>
+      {renderImpactMapCard({ st, doc, dependencies: effectiveDeps, usages, onRender })}
+      {details}
+    </div>
+  )
+}
+
+function renderImpactMapCard(options: {
+  readonly st: StudioWorkbenchState
+  readonly doc: WorkbenchDoc
+  readonly dependencies: readonly UdoDependencyRef[]
+  readonly usages: readonly StackOrchestrationUsage[]
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, doc, dependencies, usages, onRender } = options
+  if (doc.family !== 'orchestration') {
+    return null
+  }
+  const draft = viewOrchestrationDraft(doc)
+  const keyMap = stepKeyMap(doc, draft)
+  const map = buildImpactMap({
+    doc: draft,
+    dependencies,
+    usages,
+    stepKeyOf: (step) => keyMap.get(step),
+    focusKey: selectedStepKeyOf(doc.selection),
+  })
+  if (map === undefined) {
+    return null
+  }
+  return renderImpactMap({
+    map,
+    onSelectStep: (key) => {
+      dispatchCanvasAction(st, { kind: 'select', to: selectCanvasStep(key) })
+      onRender()
     },
   })
 }
@@ -4136,7 +4179,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     search: '',
     lifecycleFilter: 'all',
     productFilter: 'all',
-    chrome: createStudioChromeState(),
+    chrome: createStudioChromeState(handle.props.initialTab),
     sourceFormat: 'metadata',
     contractInputMode: 'form',
     narrativeExpanded: false,
@@ -4248,6 +4291,12 @@ function resolveWorkbenchGridStyle(catalogCollapsed: boolean, inspectorCollapsed
   return inspectorCollapsed ? workbenchNoInspector : workbenchGrid
 }
 
+const impactStack = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '10px',
+  minWidth: 0,
+})
 const orchStudioShell = css({
   display: 'flex',
   flexDirection: 'column',

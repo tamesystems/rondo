@@ -60,6 +60,7 @@ export function studioHref(options?: {
   readonly mode?: WorkbenchMode | undefined
   readonly preview?: StagePreviewMode | undefined
   readonly stack?: string | undefined
+  readonly orchestratorTab?: 'impact' | undefined
 }): string {
   const params = new URLSearchParams()
   if (options?.mode !== undefined) {
@@ -70,6 +71,9 @@ export function studioHref(options?: {
   }
   if (options?.stack !== undefined) {
     params.set('stack', options.stack)
+  }
+  if (options?.orchestratorTab !== undefined) {
+    params.set('tab', options.orchestratorTab)
   }
   const query = params.toString()
   return query === '' ? '/studio' : `/studio?${query}`

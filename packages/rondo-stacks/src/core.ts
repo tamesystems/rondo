@@ -652,7 +652,13 @@ export {
   type DetectedColumn,
   type DetectedReplyShape,
 } from './reply-inspect.ts'
-export { ADDRESS_BOOK_STACK, HELD_ORDERS_STACK, SAMPLE_STACKS } from './samples.ts'
+export {
+  ADDRESS_BOOK_STACK,
+  HELD_ORDERS_STACK,
+  LINE_STAGING_STACK,
+  LOT_TRANSFER_STACK,
+  SAMPLE_STACKS,
+} from './samples.ts'
 export {
   checkScriptRuntimeSupport,
   type ScriptSupportEnv,

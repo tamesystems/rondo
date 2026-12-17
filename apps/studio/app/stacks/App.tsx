@@ -18,6 +18,7 @@ import {
   type OrchestratorStudioProps,
   type StudioGatewayStatusInfo,
   type StudioReadClient,
+  type StudioTab,
   type StudioWriteClient,
 } from '@tamesystems/rondo-orchestrator'
 import { bakeCurrentPageStackZip } from '@tamesystems/rondo-packager/browser'
@@ -436,6 +437,8 @@ interface ActiveViewOptions {
   readonly simScanDraft: string
   readonly simulatedScan?: { readonly seq: number; readonly value: string } | undefined
   readonly onOpenStackInDesign: (stackId: string) => void
+  readonly orchestratorStacks: readonly StackSpec[]
+  readonly initialOrchestratorTab?: StudioTab | undefined
   readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
   readonly focusOrchestrationName?: string | undefined
   readonly returnStackTitle?: string | undefined
@@ -780,7 +783,8 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
         studioClient={options.studioClient}
         studioWriteClient={options.studioWriteClient}
         enterpriseOne={e1}
-        stacks={options.catalog}
+        stacks={options.orchestratorStacks}
+        initialTab={options.initialOrchestratorTab}
         focusOrchestrationName={options.focusOrchestrationName}
         returnStackTitle={options.returnStackTitle}
         onReturnToStack={options.onReturnToStack}
@@ -1273,6 +1277,7 @@ interface WorkbenchState {
   studioClient: StudioReadClient
   studioWriteClient: StudioWriteClient
   studioClientKey: string
+  readonly initialOrchestratorTab: StudioTab | undefined
   focusOrchestrationName: string | undefined
   returnToStackId: string | undefined
 }
@@ -1365,6 +1370,14 @@ function readInitialPanelFromUrl(): StudioInitialPanel | undefined {
     raw === 'history' ||
     raw === 'flowMap'
   ) {
+    return raw
+  }
+  return undefined
+}
+
+function readInitialOrchestratorTabFromUrl(): StudioTab | undefined {
+  const raw = readUrlParam('tab')
+  if (raw === 'flow' || raw === 'impact' || raw === 'test' || raw === 'diff' || raw === 'ops') {
     return raw
   }
   return undefined
@@ -1477,6 +1490,7 @@ function createWorkbenchState(options: {
     studioClient: createOfflineStudioClient(),
     studioWriteClient: createOfflineStudioWriteClient(),
     studioClientKey: 'offline',
+    initialOrchestratorTab: readInitialOrchestratorTabFromUrl(),
     focusOrchestrationName: undefined,
     returnToStackId: undefined,
   }
@@ -2132,13 +2146,30 @@ function buildRunDebugOptions(st: WorkbenchState, onRender: () => void) {
   }
 }
 
+/** The sample Orchestrations keep their sample apps, even in a workspace saved without them. */
+function stacksForOrchestrator(st: WorkbenchState): readonly StackSpec[] {
+  if (st.studioClient.mode !== 'offline') {
+    return st.catalog
+  }
+  const saved = new Set(st.catalog.map((stack) => stack.meta.id))
+  const missing = SAMPLE_STACKS.filter((stack) => !saved.has(stack.meta.id))
+  return missing.length === 0 ? st.catalog : [...st.catalog, ...missing]
+}
+
 function buildOrchestratorHopOptions(
   st: WorkbenchState,
   activeStack: StackSpec | undefined,
   onRender: () => void,
 ) {
+  const orchestratorStacks = stacksForOrchestrator(st)
   return {
+    orchestratorStacks,
+    initialOrchestratorTab: st.initialOrchestratorTab,
     onOpenStackInDesign: (stackId: string) => {
+      const opened = orchestratorStacks.find((stack) => stack.meta.id === stackId)
+      if (opened !== undefined && !st.catalog.includes(opened)) {
+        st.catalog = [...st.catalog, opened]
+      }
       st.selectedId = stackId
       st.creating = false
       st.activeMode = 'design'

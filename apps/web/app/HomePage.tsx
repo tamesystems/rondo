@@ -69,7 +69,9 @@ function renderInternalAnchor(href: string, labelText: string, onNavigate: Navig
 
 function renderSampleButton(onNavigate: Navigate): RemixNode {
   return (
-    <Button onPress={() => onNavigate(studioHref({ mode: 'orchestrator' }))}>
+    <Button
+      onPress={() => onNavigate(studioHref({ mode: 'orchestrator', orchestratorTab: 'impact' }))}
+    >
       Open the sample Orchestration
       <Icon name="arrowRight" size={16} />
     </Button>

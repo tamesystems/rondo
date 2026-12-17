@@ -68,7 +68,7 @@ const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
       orchestrationSteps: [
         {
           id: 'step_lookup_lot',
-          name: 'Check F41021 Lot Availability',
+          name: 'Check the lot',
           type: 'ServiceRequest',
           subType: 'DATA_REQUEST',
           omwObjectName: 'SREQ_F41021_Availability',
@@ -82,11 +82,10 @@ const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
         },
         {
           id: 'step_rule_lot_ok',
-          name: 'Is Lot Active & Sufficient Qty',
+          name: 'Enough quantity?',
           type: 'Rule',
           omwObjectName: 'RULE_LotActiveAndAvailable',
-          description:
-            'Branches on F41021 lot status blank and available qty >= requested quantity.',
+          description: 'Passes when the lot is active and holds at least the requested quantity.',
           transformations: [
             { input: 'Quantity', output: 'RequestedQty' },
             { input: 'step_lookup_lot.PQOH', output: 'AvailableQty' },
@@ -94,11 +93,11 @@ const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
           trueActions: [
             {
               id: 'step_p4113_transfer',
-              name: 'Post Inventory Transfer (P4113)',
+              name: 'Post the transfer',
               type: 'ServiceRequest',
               subType: 'FORM_REQUEST',
               omwObjectName: 'SREQ_P4113_Transfer',
-              description: 'Submits P4113_W4113A inventory transfer transaction.',
+              description: 'Submits the P4113_W4113A transfer, which writes F4111.',
               errorHandler: 'NTF_TransferFailureAlert',
               transformations: [
                 { input: 'BranchPlant', output: 'BranchPlant' },
@@ -112,7 +111,7 @@ const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
           falseActions: [
             {
               id: 'step_notify_hold',
-              name: 'Notify Supervisor of Held/Short Lot',
+              name: 'Alert the lead',
               type: 'Notification',
               omwObjectName: 'NTF_InventoryShortage',
               description: 'Sends warehouse alert when lot is on hold or short.',
@@ -159,6 +158,13 @@ const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
         name: 'NTF_InventoryShortage',
         udoType: 'NTF',
         description: 'Warehouse supervisor shortage notification',
+        lifecycle: 'shared',
+      },
+      {
+        direction: 'usedBy',
+        omwObjectName: 'SCH_260101040',
+        name: 'Nightly restock',
+        udoType: 'SCHEDULE',
         lifecycle: 'shared',
       },
     ],
@@ -597,15 +603,15 @@ const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
       componentId: 'schedule',
       udoType: 'SCHEDULE',
       omwObjectName: 'SCH_260101040',
-      name: 'SCH_NightlyInventorySync',
-      description: 'Runs every 30 minutes to reconcile cycle count exceptions.',
+      name: 'Nightly restock',
+      description: 'Moves stock to the line every night before first shift.',
       productCode: '41',
       group: 'Shared',
       lifecycle: 'shared',
     },
     metaData: {
-      name: 'SCH_NightlyInventorySync',
-      intervalMinutes: 30,
+      name: 'Nightly restock',
+      intervalMinutes: 1440,
       orchestrationSteps: [],
     },
     dependencies: [],
