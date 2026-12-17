@@ -8,75 +8,57 @@
 
 # The open app and Orchestrator studio for JD Edwards.
 
-**Turn your JD Edwards Orchestrations into real apps for the office, the warehouse, and the plant floor — with no extra middleware servers, no vendor lock-in, and zero risk of double-posting.**
+**Understand every JD Edwards Orchestration you own. Build the apps your teams actually need.**
+
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/impact-map-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/images/impact-map.png" />
+    <img alt="Rondo’s map for the question “What breaks if I change this?”. The rule “Enough quantity?” is selected. The two later steps, the P4113 form, the F4111 table, and the scanner app, Ignition HMI and schedule that call the Orchestration are marked as affected. Two boxes mark where the trail stops." src="./docs/images/impact-map.png" width="820" />
+  </picture>
+</p>
+
+Rondo is in alpha and MIT licensed.
 
 ---
 
-## Turn the JD Edwards you already own into the apps your business actually needs
+## What breaks if I change this?
 
-JD Edwards EnterpriseOne already powers your warehouses, plants, and finance teams — with Premier Support committed through at least 2037 — and you’ve already paid for **Orchestrator, AIS, Classic Pages, and EnterpriseOne security.**
+Pick a step in any Orchestration. Rondo shows you:
 
-**Rondo turns that foundation into purpose-built operational apps in days instead of quarters** — giving business analysts the speed of a visual studio, operators clean, task-focused desktop and handheld workflows, and IT zero-server deployment with full code ownership.
+- the later steps that depend on it
+- the forms and tables it reads and writes
+- the apps and schedules that call it
+- where the trail stops, so you know what to check by hand
 
-| Approach                                | Time to ship | Where it runs                                                                                    | Long-term ownership                                                                         |
-| --------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| **Native E1 Widgets & Form Extensions** | Days         | Desktop KPIs and light form tweaks                                                               | Native UDOs, but hits a ceiling on multi-step workflows, scanning, and batch writes.        |
-| **Proprietary Bolt-On Vendors**         | Months       | Separate vendor per desktop, scanner, or plant tool                                              | Six-figure annual licenses, extra middleware servers, and permanent vendor lock-in.         |
-| **One-Off Custom Development**          | Quarters     | Wherever engineering builds and maintains it                                                     | Full control, but every new workflow starts a long IT queue and bespoke upgrade upkeep.     |
-| **Rondo**                               | **Days**     | **EnterpriseOne desktop, Zebra & Honeywell handhelds, and Ignition plant HMIs — from one build** | **Open, zero extra server for Classic Pages, and clean export to standalone code anytime.** |
+## See what’s different in PD. Before you promote.
 
----
+Compare the same Orchestration across DV, PY and PD, step by step.
 
-## Build once. Run everywhere JD Edwards work happens.
+## “Success” with nothing posted? Rondo catches it.
 
-Design a workflow once in **Rondo Studio** on top of your existing JD Edwards Orchestrations, then publish it wherever your teams actually work — without rebuilding it for each device.
+Rondo counts a write as done only when JD Edwards confirms it. Anything else is flagged for a person to check. It is never retried blindly.
 
-### EnterpriseOne Desktop (Classic Pages)
+## One build. Every screen.
 
-- Runs directly inside EnterpriseOne using the user’s existing sign-in, roles, and security — with **no separate web server** to host or maintain.
-- Turns multi-screen EnterpriseOne processes into a single, task-focused workspace — clear status, fast keyboard navigation, and zero UI design work required.
-- Publish updates instantly through **Rondo Player**, or export a single upload-ready Classic Page package for standard UDO promotion across environments.
+Turn the same Orchestrations into the apps your teams work in, with no custom base code.
 
-### Rugged Warehouse Handhelds (Android & iOS)
+| Where                   | What you get                                                    |
+| ----------------------- | --------------------------------------------------------------- |
+| **EnterpriseOne**       | Classic Pages and exception queues. No more exporting to Excel. |
+| **Zebra and Honeywell** | Scanner apps that keep working in dead zones.                   |
+| **Ignition**            | Plant-floor HMIs where bad readings never post.                 |
 
-- Purpose-built for **Zebra and Honeywell** scanners, bright warehouse lighting, and gloved hands — not a shrunken desktop webpage.
-- Supports hardware barcode scanning, camera capture, attachment photos, and thermal label printing out of the box.
-- **Survives dead zones and dropped sessions.** Work stays saved locally on the device through battery swaps or Wi-Fi drops, and operators can re-authenticate inline without losing their place.
+## Nothing new for your CNC to run.
 
-### Plant-Floor HMIs (Ignition 8.3)
+No extra server. No second sign-in.
 
-- Runs the exact same workflows inside **Ignition Perspective** on high-contrast plant-floor terminals.
-- Connects directly to plant equipment over **OPC-UA**, checking live machine and PLC status before writing back to JD Edwards.
-- Keeps ERP credentials off the plant floor while coordinating shared stations safely through the Ignition Gateway.
-
-### Orchestrator Workbench
-
-- Visualize, inspect, and dry-run your JD Edwards Orchestrations alongside the workflows that depend on them.
-- See which desktop, handheld, and plant-floor apps will be affected **before** you change an orchestration or promote a package.
-
----
-
-## Start in minutes. Never hit a ceiling.
-
-Most tools force a trade-off: easy for business analysts at the start, or flexible for engineers at the end. Rondo gives your team a smooth path from day one to mission-critical scale:
-
-1. **Run** — Operators use published workflows right inside EnterpriseOne, on warehouse scanners, or at plant-floor terminals.
-2. **Adjust** — Power users and business analysts tweak labels, columns, default filters, and instructions without waiting on a sprint cycle.
-3. **Compose** — Business analysts wire existing Orchestrations into multi-step apps using a visual drag-and-drop studio and live device preview.
-4. **Automate** — Technical analysts add validation rules, conditional steps, and custom workflow logic inside a safe, sandboxed runtime.
-5. **Freeze or Eject** — Package an immutable release for formal change control, or export the workflow into a standalone, Git-owned codebase with zero vendor lock-in.
-
----
-
-## Built for real ERP transactions, not demos
-
-In JD Edwards, an unhandled timeout isn’t a harmless UI glitch — it’s a duplicate shipment, a wrong inventory balance, or a broken journal batch. Rondo bakes ERP safety into every workflow automatically:
-
-- **No silent double-posting.** If a connection drops, a session expires, or JD Edwards returns a warning, Rondo never blindly retries a write. It flags the item clearly so the operator can verify in EnterpriseOne before acting again.
-- **No collisions across tabs or stations.** Shared locks prevent the same batch or plant station from running twice at the same time, and interrupted runs recover cleanly instead of vanishing.
-- **True JD Edwards data integrity.** Leading zeros on item numbers, branch/plants, and order numbers are never mangled, and an entered quantity of zero is never mistaken for blank.
-- **Enterprise-ready governance.** Every workflow passes automated pre-flight safety checks before publish, supports promotion across development, test, and production, and complies with EnterpriseOne’s strict upload and browser security rules.
-- **Continuously stress-tested.** Backed by over 1,000 automated tests, multi-frame failure simulations, formal workflow verification, real browser tests, and live EnterpriseOne response drift checks.
+- **Sign-in:** the users and roles you have
+- **Security:** F00950 still decides
+- **Promotion:** OMW, from DV to PY to PD
+- **Hosting:** runs inside Classic Pages
+- **Write guard:** PY and PD start blocked
+- **Open source:** MIT, in your own Git
 
 ---
 
