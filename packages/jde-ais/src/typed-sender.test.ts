@@ -1,4 +1,5 @@
 import {
+  commitsRowsSeparately,
   defineOperation,
   isJdeConfigurationError,
   isJdeError,
@@ -64,6 +65,55 @@ const WRITE_OP = defineOperation({
 })
 
 describe('createTypedSender', () => {
+  const policyError = new Error('Unknown commit policy')
+  it.each([
+    ['one row', [{ item: 'A' }], commitsRowsSeparately, 'rejected'],
+    ['two rows', [{ item: 'A' }, { item: 'B' }], commitsRowsSeparately, 'uncertain'],
+    [
+      'throwing predicate',
+      [{ item: 'A' }],
+      () => {
+        throw policyError
+      },
+      'uncertain',
+    ],
+  ] as const)(
+    'settles a dispatched repeating write with %s',
+    async (label, rows, partialCommit, code) => {
+      type Input = { header: Record<string, unknown>; rows: readonly { item: string }[] }
+      const evaluated: Input[] = []
+      const operation = defineOperation({
+        path: WRITE_OP.path,
+        effect: 'mutation',
+        response: WRITE_OP.response,
+        encoding: 'repeating',
+        inputs: makeSchema(
+          (v): v is Input => isObj(v) && Array.isArray(v['rows']),
+          'expected rows',
+        ),
+        partialCommit: (input) => {
+          evaluated.push(input)
+          return partialCommit(input)
+        },
+      })
+      let dispatched = 0
+      const send = createTypedSender({
+        invoke: async () => {
+          dispatched += 1
+          return { jde__status: 'ERROR', message: 'Second row failed' }
+        },
+      })
+      const input = { header: {}, rows }
+      const error = await send(operation, input).catch((caught: unknown) => caught)
+      expect(error).toMatchObject({ code, dispatch: 'sent', businessMessage: 'Second row failed' })
+      if (label === 'throwing predicate') {
+        expect(isJdeError(error) && error.cause).toBe(policyError)
+      }
+      expect(dispatched).toBe(1)
+      expect(evaluated).toEqual([input])
+    },
+  )
+
   const limitedWrite = defineOperation({
     ...WRITE_OP,
     response: makeSchema(isObj, 'expected object'),

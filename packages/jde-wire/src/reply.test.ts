@@ -485,6 +485,13 @@ describe('classifyReply and envelope helpers', () => {
 })
 
 describe('classifyMutationOutcome', () => {
+  it('settles errors using the partial commit evidence for the attempt', () => {
+    const error = { jde__status: 'ERROR', message: 'Second row failed' }
+    expect(classifyMutationOutcome(error, {}, true).outcome).toBe('uncertain')
+    expect(classifyOutcome(error, 'mutation', {}, false).outcome).toBe('rejected')
+    expect(classifyOutcome({ status: 503 }, 'mutation', {}, false).outcome).toBe('uncertain')
+  })
+
   it.each([
     [
       'mixed service statuses',

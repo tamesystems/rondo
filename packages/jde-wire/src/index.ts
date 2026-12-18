@@ -34,6 +34,7 @@ export {
   decodeOperationResponse,
   defineOperation,
   encodeOperationInputs,
+  evaluatePartialCommit,
   mapAisServiceUrl,
   parseAisEndpoint,
   toInputs,
@@ -49,6 +50,7 @@ export type {
   MapAisServiceUrlOptions,
   NameValue,
   ParseAisEndpointOptions,
+  PartialCommitEvidence,
 } from './operation.ts'
 export {
   classifyMutationOutcome,

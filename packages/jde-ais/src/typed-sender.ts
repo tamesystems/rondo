@@ -1,10 +1,12 @@
 import {
   decodeOperationResponse,
   encodeOperationInputs,
+  evaluatePartialCommit,
   JdeConfigurationError,
   JdeError,
   RESPONSE_BYTES_MAX,
   type JdeOperation,
+  type PartialCommitEvidence,
 } from '@tamesystems/jde-wire'
 
 import { AisSessionExpiredError, isAisSessionExpiredError } from './errors.ts'
@@ -166,8 +168,9 @@ function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignalLike): Promis
 function decodeOrThrow<Input, Output>(
   operation: JdeOperation<Input, Output>,
   raw: unknown,
+  partialCommit: PartialCommitEvidence | undefined,
 ): Output {
-  const decoded = decodeOperationResponse(operation, raw)
+  const decoded = decodeOperationResponse(operation, raw, partialCommit)
   if (decoded.outcome === 'confirmed') {
     return decoded.value
   }
@@ -224,6 +227,10 @@ export function createTypedSender(
       )
     }
     const orchName = orchestrationNameFromPath(operation.path)
+    const partialCommit =
+      operation.effect === 'mutation'
+        ? evaluatePartialCommit(operation.partialCommit, inputs)
+        : undefined
     let raw: unknown
     try {
       const invoked = client.invoke(orchName, encoded, {
@@ -240,7 +247,7 @@ export function createTypedSender(
       }
       throw caught
     }
-    return decodeOrThrow(operation, raw)
+    return decodeOrThrow(operation, raw, partialCommit)
   }
 
   return Object.assign(send, { fits })

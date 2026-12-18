@@ -314,9 +314,11 @@ export function encodeOperationInputs<Input>(
 function makeReplyError(
   code: 'expired' | 'rejected' | 'uncertain' | 'protocol',
   reply: JdeReplyClassification,
+  cause?: unknown,
 ): JdeError {
   return new JdeError(code, {
     dispatch: 'sent',
+    cause,
     ...(reply.message !== undefined ? { businessMessage: reply.message } : {}),
     ...(reply.domainCode !== undefined ? { domainCode: reply.domainCode } : {}),
   })
@@ -393,6 +395,7 @@ function decodeSchemaResponse<Input, Output>(
 export function decodeOperationResponse<Input, Output>(
   operation: JdeOperation<Input, Output>,
   raw: unknown,
+  partialCommit: PartialCommitEvidence = { partial: Boolean(operation.partialCommit) },
 ): DecodeOperationResult<Output> {
   const policy: JdeReplyPolicy = {
     ...(operation.businessMessage !== undefined
@@ -411,29 +414,56 @@ export function decodeOperationResponse<Input, Output>(
         reply,
       }
     case 'error': {
-      const outcome = settleReplyError(
-        raw,
-        operation.effect,
-        ambiguousError || Boolean(operation.partialCommit),
-      )
-      return { outcome, error: makeReplyError(outcome, reply), reply }
+      const outcome = settleReplyError(raw, operation.effect, ambiguousError, partialCommit.partial)
+      return { outcome, error: makeReplyError(outcome, reply, partialCommit.cause), reply }
     }
     case 'warning':
       return {
         outcome: 'uncertain',
-        error: makeReplyError('uncertain', reply),
+        error: makeReplyError('uncertain', reply, partialCommit.cause),
         reply,
       }
     case 'invalid':
       return {
         outcome: 'uncertain',
-        error: makeReplyError(operation.effect === 'mutation' ? 'uncertain' : 'protocol', reply),
+        error: makeReplyError(
+          operation.effect === 'mutation' ? 'uncertain' : 'protocol',
+          reply,
+          partialCommit.cause,
+        ),
         reply,
       }
     case 'ok':
       return decodeSchemaResponse(operation, raw, reply)
     default:
       return assertNever(reply.status)
+  }
+}
+
+/**
+ * Whether a prefix may commit, with the original exception if the attempt's policy threw.
+ *
+ * @public
+ */
+export interface PartialCommitEvidence {
+  readonly partial: boolean
+  readonly cause?: unknown
+}
+
+/**
+ * Evaluates a mutation's partial commit policy on the input to one attempt.
+ * If the predicate cannot establish atomicity, assume a prefix may commit.
+ *
+ * @public
+ */
+export function evaluatePartialCommit<Input>(
+  policy: JdeOperation<Input>['partialCommit'],
+  input: Input,
+): PartialCommitEvidence {
+  try {
+    return { partial: typeof policy === 'function' ? policy(input) !== false : policy === true }
+  } catch (cause) {
+    return { partial: true, cause }
   }
 }
 

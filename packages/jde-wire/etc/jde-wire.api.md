@@ -26,10 +26,10 @@ export function classifyMediaObjectTextReply(reply: unknown): MediaObjectWriteOu
 export function classifyMediaObjectUploadReply(reply: unknown): MediaObjectWriteOutcome;
 
 // @public
-export function classifyMutationOutcome(value: unknown, policy?: JdeReplyPolicy): JdeMutationOutcome;
+export function classifyMutationOutcome(value: unknown, policy?: JdeReplyPolicy, partialCommit?: boolean): JdeMutationOutcome;
 
 // @public
-export function classifyOutcome(value: unknown, effect: JdeOperationEffect, policy?: JdeReplyPolicy): JdeMutationOutcome;
+export function classifyOutcome(value: unknown, effect: JdeOperationEffect, policy?: JdeReplyPolicy, partialCommit?: boolean): JdeMutationOutcome;
 
 // @public
 export function classifyReadOutcome(value: unknown, policy?: JdeReplyPolicy): JdeMutationOutcome;
@@ -54,7 +54,7 @@ export function commitsRowsSeparately(input: {
 }): boolean;
 
 // @public
-export function decodeOperationResponse<Input, Output>(operation: JdeOperation<Input, Output>, raw: unknown): DecodeOperationResult<Output>;
+export function decodeOperationResponse<Input, Output>(operation: JdeOperation<Input, Output>, raw: unknown, partialCommit?: PartialCommitEvidence): DecodeOperationResult<Output>;
 
 // @public
 export type DecodeOperationResult<Output> = {
@@ -101,6 +101,9 @@ export interface DefineOperationOptions<Input = unknown, Output = unknown> {
 
 // @public
 export function encodeOperationInputs<Input>(operation: JdeOperation<Input, unknown>, input: NoInfer<Input>): Record<string, unknown>;
+
+// @public
+export function evaluatePartialCommit<Input>(policy: JdeOperation<Input>["partialCommit"], input: Input): PartialCommitEvidence;
 
 // @public
 export function extractAisErrorMessage(value: unknown): string | undefined;
@@ -395,6 +398,14 @@ export function parseJdeDateUtcMs(raw: unknown, dateFormat?: JdeDateOrder): numb
 
 // @public
 export function parseValidUbeJobNumber(raw: unknown): string | undefined;
+
+// @public
+export interface PartialCommitEvidence {
+    // (undocumented)
+    readonly cause?: unknown;
+    // (undocumented)
+    readonly partial: boolean;
+}
 
 // @public
 export const REPLY_DEPTH_MAX: number;

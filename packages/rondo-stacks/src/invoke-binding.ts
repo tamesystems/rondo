@@ -3,17 +3,26 @@ import {
   type ClaimedAttempt,
   type DispatchResult,
 } from '@tamesystems/durable-effects'
-import { assertNever, classifyFormServiceReply, JdeConfigurationError } from '@tamesystems/jde-wire'
+import {
+  assertNever,
+  classifyFormServiceReply,
+  commitsRowsSeparately,
+  evaluatePartialCommit,
+  JdeConfigurationError,
+  JdeError,
+} from '@tamesystems/jde-wire'
 import {
   SERVICE_VERSION_2,
   type AisFormServiceRequest,
   type AisFormServiceResult,
   type EnterpriseOne,
   type FormServiceCommand,
+  type OrchestrationPayload,
 } from '@tamesystems/rondo-host'
 
 import {
   classifyBindingOutcome,
+  classifyJdeMutationOutcome,
   classifyThrown,
   type ClassifiedThrownError,
   type JdeOutcome,
@@ -33,6 +42,7 @@ import {
   type OrchestrationBinding,
   type QueryBinding,
 } from './spec.ts'
+import { isRecord } from './spec-checks.ts'
 import { toReadOnlyClient, type ReadOnlyFormServiceRequest } from './transport-ports.ts'
 
 // Intent-typed invocation boundary for all `OrchestrationBinding` executions:
@@ -55,6 +65,7 @@ export interface InvokeBindingReplied<
   readonly mode: Mode
   readonly reply: unknown
   readonly extracted: unknown
+  readonly error?: JdeError
   readonly outcome: JdeOutcome
 }
 
@@ -278,6 +289,19 @@ async function executeValidatedQuery(
   }
 }
 
+function repeatingWriteMayPartiallyCommit(payload: OrchestrationPayload): boolean {
+  const details = 'detailInputs' in payload ? payload.detailInputs : undefined
+  if (!Array.isArray(details) || details.length !== 1) {
+    return true
+  }
+  const detail: unknown = details[0]
+  return (
+    !isRecord(detail) ||
+    !Array.isArray(detail.repeatingInputs) ||
+    commitsRowsSeparately({ rows: detail.repeatingInputs })
+  )
+}
+
 async function executeValidatedMutation(
   e1: EnterpriseOne,
   binding: MutationBinding,
@@ -302,10 +326,24 @@ async function executeValidatedMutation(
       }
     }
     if (executed.kind === 'orchestration') {
-      const outcome = classifyBindingOutcome('mutation', executed.reply)
+      const partialCommit =
+        binding.inputFormat === 'repeating' || 'detailInputs' in executed.payload
+          ? evaluatePartialCommit(repeatingWriteMayPartiallyCommit, executed.payload)
+          : undefined
+      const outcome = classifyJdeMutationOutcome(executed.reply, partialCommit?.partial)
+
       return {
         kind: 'replied',
         mode: 'mutation',
+        ...(outcome.status === 'unknown' && partialCommit?.cause !== undefined
+          ? {
+              error: new JdeError('uncertain', {
+                dispatch: 'sent',
+                businessMessage: outcome.message,
+                cause: partialCommit.cause,
+              }),
+            }
+          : {}),
         reply: executed.reply,
         extracted: extractBindingResult(binding, executed.reply),
         outcome,
@@ -414,7 +452,7 @@ export function bindingResultToDispatchResult(
     case 'failure':
       return { outcome: 'rejected', dispatch: 'sent', message: result.outcome.message }
     case 'unknown':
-      return { outcome: 'uncertain', message: result.outcome.message }
+      return { outcome: 'uncertain', message: result.outcome.message, error: result.error }
     default:
       return assertNever(result.outcome.status)
   }

@@ -1,5 +1,6 @@
 import { runDurableEffect } from '@tamesystems/durable-effects'
 import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
+import * as wire from '@tamesystems/jde-wire'
 import { JdeConfigurationError, JdeError } from '@tamesystems/jde-wire'
 import {
   AisAuthError,
@@ -57,6 +58,59 @@ function makeStrictEnv(): {
 }
 
 describe('R5.4: intent-typed invokeBinding, fail-closed classifyThrown & post-policy diagnostics', () => {
+  it.each([
+    ['atomic', 1, 'failure', 'rejected'],
+    ['possible prefix', 2, 'unknown', 'uncertain'],
+    ['throwing predicate', 1, 'unknown', 'uncertain'],
+  ] as const)(
+    'settles the claimed repeating write with %s',
+    async (policy, count, status, outcome) => {
+      const policyError = new JdeConfigurationError('Unavailable row count')
+      using predicate = vi.spyOn(wire, 'commitsRowsSeparately')
+      if (policy === 'throwing predicate') {
+        predicate.mockImplementationOnce(() => {
+          throw policyError
+        })
+      }
+      const binding: MutationBinding = {
+        name: 'ORCH_POST',
+        label: 'Post',
+        mode: 'mutation',
+        inputFormat: 'repeating',
+      }
+      const invoke = vi.fn(async () => ({ jde__status: 'ERROR', message: 'Second row failed' }))
+      const e1: EnterpriseOne = { user: { userId: 'OP1' }, client: { invoke } }
+      const intent = compileBindingWriteIntent(
+        binding,
+        {},
+        {
+          repeatingRows: [{ item: 'A' }, { item: 'B' }].slice(0, count),
+        },
+      )
+      let reply: Awaited<ReturnType<typeof invokeMutation>> | undefined
+      const settled = await runDurableEffect({
+        store: makeStrictEnv().store,
+        scopeKey: 'repeating',
+        payload: { intent },
+        dispatch: async (attempt) => {
+          const result = await invokeMutation(e1, binding, attempt)
+          reply = result
+          return bindingResultToDispatchResult(result)
+        },
+      })
+      expect(reply).toMatchObject({ kind: 'replied', outcome: { status } })
+      if (policy === 'throwing predicate') {
+        const error = settled.outcome === 'uncertain' && settled.error
+        expect(error).toMatchObject({ code: 'uncertain', dispatch: 'sent' })
+        expect(wire.isJdeError(error) && error.cause).toBe(policyError)
+      }
+      expect(invoke).toHaveBeenCalledTimes(1)
+      expect(settled).toMatchObject(
+        outcome === 'rejected' ? { outcome, dispatch: 'sent' } : { outcome },
+      )
+    },
+  )
+
   it('switches exhaustively on binding.mode so query bulk rows succeed on read payloads while mutations require positive ack', async () => {
     const queryBinding: QueryBinding = {
       name: 'ORCH_GET_COUNT',

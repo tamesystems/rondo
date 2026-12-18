@@ -105,9 +105,15 @@ function mapWireOutcome(
   }
 }
 
-function classifyWithEffect(response: unknown, effect: JdeOperationEffect): JdeOutcome {
+function classifyWithEffect(
+  response: unknown,
+  effect: JdeOperationEffect,
+  partialCommit = false,
+): JdeOutcome {
   const wire =
-    effect === 'mutation' ? classifyMutationOutcome(response) : classifyReadOutcome(response)
+    effect === 'mutation'
+      ? classifyMutationOutcome(response, undefined, partialCommit)
+      : classifyReadOutcome(response)
   const rawBody = serializeDiagnostics(response, wire.rawSummary)
   return mapWireOutcome(wire, effect, rawBody)
 }
@@ -122,8 +128,8 @@ export function classifyJdeOutcome(response: unknown): JdeOutcome {
  * `classifyMutationOutcome`: positive confirmation evidence (`isMutationAck`) is required for
  * `success`; empty, truncated, warning, expired, or unrecognized replies settle to `unknown`.
  */
-export function classifyJdeMutationOutcome(response: unknown): JdeOutcome {
-  return classifyWithEffect(response, 'mutation')
+export function classifyJdeMutationOutcome(response: unknown, partialCommit = false): JdeOutcome {
+  return classifyWithEffect(response, 'mutation', partialCommit)
 }
 
 /** Classifies a JD Edwards reply by switching exhaustively on binding mode (`query` | `mutation`). */

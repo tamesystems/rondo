@@ -98,11 +98,10 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
     expect(classifyJdeMutationOutcome(raw).status).toBe('unknown')
   })
 
-  // Follow-up: pass per-attempt partialCommit evidence through the typed sender and adapter.
-  it('maps a standalone second-row error without operation metadata to failure', () => {
-    expect(
-      classifyJdeMutationOutcome({ jde__status: 'ERROR', message: 'Second row failed' }).status,
-    ).toBe('failure')
+  it('keeps a second-row error unknown when the attempt could commit a prefix', () => {
+    const reply = { jde__status: 'ERROR', message: 'Second row failed' }
+    expect(classifyJdeMutationOutcome(reply, true).status).toBe('unknown')
+    expect(classifyJdeMutationOutcome(reply, false).status).toBe('failure')
   })
 
   it('never throws on arbitrary JS values and always returns a valid status', () => {

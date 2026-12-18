@@ -71,6 +71,7 @@ export function classifyOutcome(
   value: unknown,
   effect: JdeOperationEffect,
   policy: JdeReplyPolicy = {},
+  partialCommit?: boolean,
 ): JdeMutationOutcome {
   const { reply, ambiguousError } = inspectReply(value, policy)
   const shared = {
@@ -88,7 +89,10 @@ export function classifyOutcome(
       return { outcome: confirmed ? 'confirmed' : 'uncertain', ...shared }
     }
     case 'error':
-      return { outcome: settleReplyError(value, effect, ambiguousError), ...shared }
+      return {
+        outcome: settleReplyError(value, effect, ambiguousError, partialCommit),
+        ...shared,
+      }
     case 'expired':
       return { outcome: effect === 'mutation' ? 'uncertain' : 'rejected', ...shared }
     case 'warning':
@@ -123,16 +127,19 @@ export function classifyReadOutcome(
 export function classifyMutationOutcome(
   value: unknown,
   policy: JdeReplyPolicy = {},
+  partialCommit?: boolean,
 ): JdeMutationOutcome {
-  return classifyOutcome(value, 'mutation', policy)
+  return classifyOutcome(value, 'mutation', policy, partialCommit)
 }
 
 export function settleReplyError(
   raw: unknown,
   effect: JdeOperationEffect,
   ambiguousError: boolean,
+  partialCommit?: boolean,
 ): 'uncertain' | 'rejected' {
-  return effect === 'mutation' && (ambiguousError || !hasCompleteRejectionStructure(raw))
+  return effect === 'mutation' &&
+    (ambiguousError || partialCommit || !hasCompleteRejectionStructure(raw))
     ? 'uncertain'
     : 'rejected'
 }

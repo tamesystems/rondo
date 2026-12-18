@@ -122,7 +122,11 @@ export interface DurableWriteTransports {
 }
 
 export type DurableWriteExecutionResult =
-  | { readonly kind: 'orchestration'; readonly reply: unknown }
+  | {
+      readonly kind: 'orchestration'
+      readonly reply: unknown
+      readonly payload: OrchestrationPayload
+    }
   | { readonly kind: 'formService'; readonly result: AisFormServiceResult }
   | { readonly kind: 'moText'; readonly reply: unknown }
   | { readonly kind: 'moUpload'; readonly result: MediaObjectUploadResult }
@@ -596,7 +600,7 @@ async function dispatchPreparedIntent(
             dispatchOptions,
           )
         : prepared.client.invoke(prepared.intent.orchestration, prepared.intent.payload))
-      return { kind: 'orchestration', reply }
+      return { kind: 'orchestration', reply, payload: prepared.intent.payload }
     }
     case 'formService': {
       const dispatchOptions = buildHandoffDispatchOptions(
