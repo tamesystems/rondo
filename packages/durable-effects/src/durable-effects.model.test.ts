@@ -279,7 +279,7 @@ function createKernelSut(makeStore: () => ClosableJournalStore) {
               payload: { op: 'crashed' },
               stepIndex: 0,
               steps: [],
-              nowMs: Date.now(),
+              nowMs: Date.now() - 60_000,
             })
             expect(claimed.status).toBe('pending')
             dispatchCount += 1

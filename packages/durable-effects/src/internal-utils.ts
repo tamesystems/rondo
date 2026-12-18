@@ -1,6 +1,7 @@
 import { AttemptConflictError, CheckpointWriteError } from './errors.ts'
 import {
   JOURNAL_RECORD_VERSION,
+  claimWindow,
   encodeJournalRecord,
   type AttemptToken,
   type ClaimRequest,
@@ -300,6 +301,7 @@ export function computeClaimRecord<Payload, Output>(
     attemptId: request.attemptId,
     revision: request.nextRevision,
     status: 'pending',
+    ...claimWindow(request),
     stepIndex: request.stepIndex,
     steps: request.steps,
     payload: request.payload,

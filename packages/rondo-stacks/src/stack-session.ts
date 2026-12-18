@@ -45,6 +45,7 @@ import {
   type EffectScope,
 } from './scope-key.ts'
 import {
+  WriterMayBeLiveError,
   bulkLedgerTokenKey,
   inspectMutationCheckpointSync,
   mutationCheckpointTokenKey,
@@ -3036,7 +3037,7 @@ export class StackSession {
         return false
       }
       try {
-        await resolveMutationCheckpointAsync({
+        const recovery = await resolveMutationCheckpointAsync({
           checkpoint: validated.checkpoint,
           verdict: validated.verdict,
           currentEnvelope: ticket.envelope,
@@ -3045,6 +3046,9 @@ export class StackSession {
           message: options?.message ?? this.#reconcileCheck.summary,
           env: this.#env,
         })
+        if (!recovery.resolved) {
+          throw new WriterMayBeLiveError(recovery.retryAfterMs)
+        }
       } catch (caught: unknown) {
         const guidance = caught instanceof Error ? caught.message : String(caught)
         ticket.commit(() => {
@@ -3164,7 +3168,7 @@ export class StackSession {
         return false
       }
       try {
-        await resolveBulkLedgerAsync({
+        const recovery = await resolveBulkLedgerAsync({
           ledger: recovered,
           verdict: options.verdict,
           currentEnvelope: ticket.envelope,
@@ -3172,6 +3176,9 @@ export class StackSession {
           message: options.message,
           env: this.#env,
         })
+        if (!recovery.resolved) {
+          throw new WriterMayBeLiveError(recovery.retryAfterMs)
+        }
       } catch (caught: unknown) {
         const detail = caught instanceof Error ? caught.message : String(caught)
         ticket.commit(() => {

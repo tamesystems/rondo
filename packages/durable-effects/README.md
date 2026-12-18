@@ -62,3 +62,13 @@ if (result.outcome === 'uncertain') {
   })
 }
 ```
+
+Each claim persists a transport handoff deadline. A permit expires at that deadline.
+Recovery can confirm an applied write immediately when the ownership probe permits it.
+For a pending attempt, an absent read-back must start after the handoff and settlement
+windows have elapsed. Earlier absence returns `verdict: 'retry-after'` with the exact
+Unix epoch time in `retryAfterMs` and keeps the pending record. Repeat the read-back
+at or after that time. The default wait is 60 seconds. Set `maxHandoffMs` (at least 1)
+and `settleGraceMs` (at least 0) on the effect to override the two 30-second windows.
+Both accept integer milliseconds up to 24 hours to bound operator recovery delays.
+Allow for transport settlement and cross-machine clock skew when choosing the grace period.

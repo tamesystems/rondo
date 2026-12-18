@@ -97,6 +97,8 @@ describe('durable-effects internal-utils exact boundaries', () => {
       steps: [],
       payload: '',
       createdAtMs: 1,
+      handoffDeadlineMs: 30001,
+      settleGraceMs: 30000,
       updatedAtMs: 1,
     }
     const overhead = utf8ByteLength(scopeKey) + utf8ByteLength(JSON.stringify(baseRecord))

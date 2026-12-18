@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { createExpoSqliteJournalStore } from './expo-sqlite.ts'
 import {
@@ -288,4 +288,87 @@ describe.each(['Node', 'Expo'] as const)('%s SQLite writes and listing', (adapte
       cleanup()
     }
   })
+})
+
+it.each(['absent', 'confirmed'] as const)(
+  'fences path alias recovery for a live writer with %s evidence',
+  async (verdict) => {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-alias-'))
+    const writer = createNodeSqliteJournalStore({ path: dir + '/journal.db' })
+    const reader = createNodeSqliteJournalStore({ path: dir + '/./journal.db' })
+    let now = 100
+    try {
+      let before: unknown
+      let late: unknown
+      let after: unknown
+      let pending: unknown
+      let stored: unknown
+      await runDurableEffect({
+        store: writer,
+        scopeKey: 'scope',
+        payload: null,
+        clock: () => now,
+        maxHandoffMs: 20,
+        settleGraceMs: 5,
+        dispatch: async (attempt) => {
+          const recover = () =>
+            reconcileAttempt({
+              store: reader,
+              scopeKey: 'scope',
+              attemptId: attempt.attemptId,
+              expectedRevision: attempt.revision,
+              clock: () => now,
+              reconciler: async () => ({ verdict }),
+            })
+          pending = await reader.read('scope')
+          now = 101
+          before = await recover()
+          stored = await reader.read('scope')
+          if (verdict === 'absent') {
+            now = 124
+            late = await recover()
+            now = 125
+            after = await recover()
+          }
+          return { outcome: 'uncertain' }
+        },
+      })
+      if (verdict === 'absent') {
+        expect(before).toMatchObject({ verdict: 'retry-after', retryAfterMs: 125, released: false })
+        expect(late).toEqual(before)
+        expect(stored).toEqual(pending)
+        expect(after).toMatchObject({ verdict: 'absent', released: true })
+      } else {
+        expect(stored).toMatchObject({ status: 'confirmed' })
+      }
+    } finally {
+      await writer.close()
+      await reader.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
+
+it('releases ownership map entries after closing distinct paths', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'durable-idle-'))
+  const insert = vi.spyOn(Map.prototype, 'set')
+  try {
+    for (let i = 0; i < 12; i++) {
+      const path = join(dir, i + '.db')
+      const store = createNodeSqliteJournalStore({ path })
+      await store.read('scope')
+      await store.ownership!.hold('key', async () => {})
+      await store.close()
+      for (const [index, [key]] of insert.mock.calls.entries()) {
+        if (key === path) {
+          const registry = insert.mock.contexts[index]
+          expect(registry).toBeInstanceOf(Map)
+          expect((registry as Map<string, unknown>).has(path)).toBe(false)
+        }
+      }
+    }
+  } finally {
+    insert.mockRestore()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -1,3 +1,5 @@
+import { CheckpointWriteError } from './errors.ts'
+
 /**
  * Durability tier advertised by a `JournalStore` adapter.
  *
@@ -108,10 +110,50 @@ export interface JournalRecord<Payload = unknown, Output = unknown> {
   readonly payload: Payload
   readonly output?: Output | undefined
   readonly message?: string | undefined
+  readonly handoffDeadlineMs?: number | undefined
+  readonly settleGraceMs?: number | undefined
   readonly quarantineReason?: string | undefined
   readonly rawCorruptSnapshot?: string | undefined
   readonly createdAtMs: number
   readonly updatedAtMs: number
+}
+
+/** Per-effect bounds on transport handoff and subsequent remote settlement. @public */
+export interface HandoffOptions {
+  readonly maxHandoffMs?: number | undefined
+  readonly settleGraceMs?: number | undefined
+}
+
+const MAX_WINDOW_MS = 86_400_000
+
+function validWindow(value: unknown, minimum: number): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= minimum &&
+    value <= MAX_WINDOW_MS
+  )
+}
+
+export function validateHandoffOptions(request: HandoffOptions & { readonly scopeKey: string }): {
+  maxHandoffMs: number
+  settleGraceMs: number
+} {
+  const { maxHandoffMs = 30_000, settleGraceMs = 30_000 } = request
+  if (!validWindow(maxHandoffMs, 1) || !validWindow(settleGraceMs, 0)) {
+    throw new CheckpointWriteError('Invalid durable effect handoff or settlement window.', {
+      scopeKey: request.scopeKey,
+    })
+  }
+  return { maxHandoffMs, settleGraceMs }
+}
+
+export function claimWindow(request: ClaimRequest): {
+  handoffDeadlineMs: number
+  settleGraceMs: number
+} {
+  const { maxHandoffMs, settleGraceMs } = validateHandoffOptions(request)
+  return { handoffDeadlineMs: request.nowMs + maxHandoffMs, settleGraceMs }
 }
 
 /**
@@ -119,7 +161,7 @@ export interface JournalRecord<Payload = unknown, Output = unknown> {
  *
  * @public
  */
-export interface ClaimRequest<Payload = unknown> {
+export interface ClaimRequest<Payload = unknown> extends HandoffOptions {
   readonly scopeKey: string
   readonly attemptId: string
   readonly nextRevision: string
@@ -446,6 +488,21 @@ function validateRecordShape(raw: Record<string, unknown>, scopeKey: string): st
   const updatedAtMs = raw['updatedAtMs']
   if (!Number.isFinite(createdAtMs) || !Number.isFinite(updatedAtMs)) {
     return 'Persisted journal record contains invalid timestamps.'
+  }
+  return validatePendingWindow(raw, createdAtMs)
+}
+
+function validatePendingWindow(raw: Record<string, unknown>, createdAtMs: unknown): string | null {
+  if (raw['status'] === 'pending') {
+    const deadline = raw['handoffDeadlineMs']
+    if (
+      typeof deadline !== 'number' ||
+      typeof createdAtMs !== 'number' ||
+      !validWindow(deadline - createdAtMs, 1) ||
+      !validWindow(raw['settleGraceMs'], 0)
+    ) {
+      return 'Persisted pending record has an invalid handoff deadline or settlement grace.'
+    }
   }
   return null
 }

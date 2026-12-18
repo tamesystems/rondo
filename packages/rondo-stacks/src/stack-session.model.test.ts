@@ -456,6 +456,7 @@ function createStackSessionSut() {
             await flushMicrotasks()
           },
           DISMISS_RECOVERY: async () => {
+            now += 60_000
             const recovered = session.snapshot.recoveredBulk
             const expectedToken = recovered !== undefined ? bulkLedgerTokenOf(recovered) : undefined
             if (expectedToken !== undefined) {

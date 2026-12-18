@@ -73,17 +73,13 @@ export interface AttestAttemptOptions<Evidence = unknown> {
 }
 
 // @public
-export interface AttestAttemptResult<Payload = unknown, Evidence = unknown> {
-    // (undocumented)
-    readonly evidence?: Evidence | undefined;
-    // (undocumented)
-    readonly message?: string | undefined;
-    // (undocumented)
-    readonly record: JournalRecord<Payload, unknown> | null;
-    readonly released: boolean;
-    // (undocumented)
+export type AttestAttemptResult<Payload = unknown, Evidence = unknown> = WriterRetry<Payload> | {
     readonly verdict: AttestVerdict;
-}
+    readonly record: JournalRecord<Payload, unknown> | null;
+    readonly evidence?: Evidence | undefined;
+    readonly message?: string | undefined;
+    readonly released: boolean;
+};
 
 // @public
 export type AttestVerdict = "confirmed" | "absent" | "discard-quarantined";
@@ -181,7 +177,7 @@ export type ClaimedAttemptAuthorityCheck = {
 };
 
 // @public
-export interface ClaimRequest<Payload = unknown> {
+export interface ClaimRequest<Payload = unknown> extends HandoffOptions {
     // (undocumented)
     readonly attemptId: string;
     // (undocumented)
@@ -392,6 +388,14 @@ export function fnv1aHex(input: string, seed?: number): string;
 export function freezeCanonicalJson<T>(value: T): T;
 
 // @public
+export interface HandoffOptions {
+    // (undocumented)
+    readonly maxHandoffMs?: number | undefined;
+    // (undocumented)
+    readonly settleGraceMs?: number | undefined;
+}
+
+// @public
 export function isAttemptConflictError(value: unknown): value is AttemptConflictError;
 
 // @public
@@ -428,6 +432,8 @@ export interface JournalRecord<Payload = unknown, Output = unknown> {
     // (undocumented)
     readonly createdAtMs: number;
     // (undocumented)
+    readonly handoffDeadlineMs?: number | undefined;
+    // (undocumented)
     readonly message?: string | undefined;
     // (undocumented)
     readonly output?: Output | undefined;
@@ -443,6 +449,8 @@ export interface JournalRecord<Payload = unknown, Output = unknown> {
     readonly schemaVersion: JournalRecordVersion;
     // (undocumented)
     readonly scopeKey: string;
+    // (undocumented)
+    readonly settleGraceMs?: number | undefined;
     // (undocumented)
     readonly status: JournalRecordStatus;
     // (undocumented)
@@ -594,17 +602,13 @@ export interface ReconcileAttemptOptions<Payload = unknown, Evidence = unknown> 
 }
 
 // @public
-export interface ReconcileAttemptResult<Payload = unknown, Evidence = unknown> {
-    // (undocumented)
-    readonly evidence?: Evidence | undefined;
-    // (undocumented)
-    readonly message?: string | undefined;
-    // (undocumented)
-    readonly record: JournalRecord<Payload, unknown> | null;
-    readonly released: boolean;
-    // (undocumented)
+export type ReconcileAttemptResult<Payload = unknown, Evidence = unknown> = WriterRetry<Payload> | {
     readonly verdict: ReconcileVerdict;
-}
+    readonly record: JournalRecord<Payload, unknown> | null;
+    readonly evidence?: Evidence | undefined;
+    readonly message?: string | undefined;
+    readonly released: boolean;
+};
 
 // @public
 export type Reconciler<Payload = unknown, Evidence = unknown> = (record: JournalRecord<Payload, unknown>, signal?: EffectAbortSignal) => Promise<ReconcileResult<Evidence>>;
@@ -664,7 +668,7 @@ export interface RunDurableDraftEffectOptions<Draft, Result, RejectedError = unk
 export function runDurableEffect<Payload = unknown, Output = unknown>(options: RunDurableEffectOptions<Payload, Output>): Promise<DurableEffectResult<Payload, Output>>;
 
 // @public
-export interface RunDurableEffectOptions<Payload = unknown, Output = unknown> {
+export interface RunDurableEffectOptions<Payload = unknown, Output = unknown> extends HandoffOptions {
     readonly admit?: (() => boolean) | undefined;
     // (undocumented)
     readonly allowBestEffortMutations?: boolean | undefined;
@@ -755,6 +759,22 @@ export type WireJsonPrimitive = string | number | boolean | null;
 
 // @public
 export type WireJsonValue = WireJsonPrimitive | WireJsonArray | WireJsonObject;
+
+// @public
+export interface WriterRetry<Payload = unknown> {
+    // (undocumented)
+    readonly evidence?: undefined;
+    // (undocumented)
+    readonly message?: undefined;
+    // (undocumented)
+    readonly record: JournalRecord<Payload, unknown>;
+    // (undocumented)
+    readonly released: false;
+    // (undocumented)
+    readonly retryAfterMs: number;
+    // (undocumented)
+    readonly verdict: "retry-after";
+}
 
 // (No @packageDocumentation comment for this package)
 

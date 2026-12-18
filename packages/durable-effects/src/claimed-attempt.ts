@@ -13,6 +13,8 @@ import type {
 // synchronously right at transport handoff.
 
 interface LivePermitEntry {
+  readonly clock: () => number
+  readonly deadline: number
   checking: boolean
   readonly signal?: EffectAbortSignal | undefined
   readonly admit?: (() => boolean) | undefined
@@ -131,11 +133,19 @@ function evaluatePermitAuthority(value: unknown): ClaimedAttemptAuthorityCheck {
   // Admission can call back into any public authority check on this same permit.
   entry.checking = true
   try {
-    return (
-      checkEntrySignals(entry) ??
-      checkEntryAdmission(entry) ??
-      checkEntrySignals(entry) ?? { ok: true }
-    )
+    const denied =
+      checkEntrySignals(entry) ?? checkEntryAdmission(entry) ?? checkEntrySignals(entry)
+    if (denied !== undefined) {
+      return denied
+    }
+    if (!(entry.clock() < entry.deadline)) {
+      return {
+        ok: false,
+        reason: 'not-admitted',
+        detail: 'The transport handoff deadline has passed.',
+      }
+    }
+    return { ok: true }
   } finally {
     entry.checking = false
   }
@@ -181,6 +191,7 @@ export function consumeClaimedAttempt(value: unknown): value is ClaimedAttempt {
  * Internal options for `mintClaimedAttempt`.
  */
 export interface MintClaimedAttemptOptions {
+  readonly clock?: (() => number) | undefined
   readonly signal?: EffectAbortSignal | undefined
   readonly admit?: (() => boolean) | undefined
   readonly fence?: DispatchLockFence | undefined
@@ -218,7 +229,7 @@ export function mintClaimedAttempt<Payload>(
   record: JournalRecord<Payload, unknown>,
   options?: MintClaimedAttemptOptions,
 ): ClaimedAttempt<Payload> {
-  if (record.status !== 'pending') {
+  if (record.status !== 'pending' || typeof record.handoffDeadlineMs !== 'number') {
     throw new TypeError(
       `Cannot mint ClaimedAttempt from record with status "${record.status}" (expected "pending").`,
     )
@@ -233,6 +244,8 @@ export function mintClaimedAttempt<Payload>(
     ...(frozenFence !== undefined ? { fence: frozenFence } : {}),
   })
   LIVE_CLAIMED_ATTEMPTS.set(cloned, {
+    clock: options?.clock ?? Date.now,
+    deadline: record.handoffDeadlineMs,
     checking: false,
     signal: options?.signal,
     admit: options?.admit,

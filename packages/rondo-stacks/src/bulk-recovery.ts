@@ -521,10 +521,27 @@ function assertValidBulkVerdict(
   return isQuarantined
 }
 
-export async function resolveBulkLedgerAsync(options: ResolveBulkLedgerOptions): Promise<{
-  readonly resolved: true
-  readonly record: JournalRecord<BulkLedgerPayload, unknown> | null
-}> {
+export class WriterMayBeLiveError extends Error {
+  readonly retryAfterMs: number
+
+  constructor(retryAfterMs: number) {
+    super(`The writer may still be live. Retry after ${new Date(retryAfterMs).toISOString()}.`)
+    this.name = 'WriterMayBeLiveError'
+    this.retryAfterMs = retryAfterMs
+  }
+}
+
+type RecoveryResult<Payload> =
+  | { readonly resolved: true; readonly record: JournalRecord<Payload, unknown> | null }
+  | {
+      readonly resolved: false
+      readonly retryAfterMs: number
+      readonly record: JournalRecord<Payload, unknown>
+    }
+
+export async function resolveBulkLedgerAsync(
+  options: ResolveBulkLedgerOptions,
+): Promise<RecoveryResult<BulkLedgerPayload>> {
   const env = options.env ?? DEFAULT_ENV
   const token = bulkLedgerTokenOf(options.ledger)
   if (token === undefined) {
@@ -561,6 +578,9 @@ export async function resolveBulkLedgerAsync(options: ResolveBulkLedgerOptions):
     clock: env.now,
     createId: () => createUniqueToken('bl-rev'),
   })
+  if (attested.verdict === 'retry-after') {
+    return { resolved: false, retryAfterMs: attested.retryAfterMs, record: attested.record }
+  }
   return { resolved: true, record: attested.record }
 }
 
@@ -693,10 +713,7 @@ function assertValidCheckpointVerdict(
 
 export async function resolveMutationCheckpointAsync(
   options: ResolveMutationCheckpointOptions,
-): Promise<{
-  readonly resolved: true
-  readonly record: JournalRecord<MutationCheckpointPayload, unknown> | null
-}> {
+): Promise<RecoveryResult<MutationCheckpointPayload>> {
   const env = options.env ?? DEFAULT_ENV
   const token = mutationCheckpointTokenOf(options.checkpoint)
   if (token === undefined) {
@@ -735,6 +752,9 @@ export async function resolveMutationCheckpointAsync(
     clock: env.now,
     createId: () => createUniqueToken('rev'),
   })
+  if (attested.verdict === 'retry-after') {
+    return { resolved: false, retryAfterMs: attested.retryAfterMs, record: attested.record }
+  }
   return { resolved: true, record: attested.record }
 }
 

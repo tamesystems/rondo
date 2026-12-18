@@ -952,7 +952,7 @@ describe('v1 journal write and recovery boundaries', () => {
     nowMs: 1,
   }
   const pending =
-    '{"schemaVersion":1,"scopeKey":"order:0001","attemptId":"0001","revision":"r","status":"pending","stepIndex":0,"steps":[],"payload":{},"createdAtMs":1,"updatedAtMs":1}'
+    '{"schemaVersion":1,"scopeKey":"order:0001","attemptId":"0001","revision":"r","status":"pending","handoffDeadlineMs":30001,"settleGraceMs":30000,"stepIndex":0,"steps":[],"payload":{},"createdAtMs":1,"updatedAtMs":1}'
   const receipt =
     '{"schemaVersion":1,"scopeKey":"order:0001","attemptId":"0","revision":"0001","status":"confirmed","stepIndex":1,"steps":[{"stepId":"01","status":"confirmed","attempts":1,"updatedAtMs":2}],"payload":{"order":"0001"},"output":{"01":"0"},"createdAtMs":1,"updatedAtMs":2}'
 

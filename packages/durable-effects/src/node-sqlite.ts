@@ -54,28 +54,36 @@ function normalizeSqlitePathKey(rawPath: string): string {
   return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized
 }
 
-function resolveNodeSqliteOwnershipCounts(
+function resolveNodeSqliteOwnership(
   options: NodeSqliteJournalStoreOptions,
-): Map<string, number> | undefined {
+): JournalDispatchOwnership {
   if (options.database !== undefined) {
     let counts = nodeSqliteDatabaseOwnership.get(options.database)
     if (counts === undefined) {
       counts = new Map<string, number>()
       nodeSqliteDatabaseOwnership.set(options.database, counts)
     }
-    return counts
+    return createInProcessDispatchOwnership(counts)
   }
   const rawPath = options.path?.trim() ?? ''
   if (rawPath === '' || rawPath === ':memory:') {
-    return undefined
+    return createInProcessDispatchOwnership()
   }
   const key = normalizeSqlitePathKey(rawPath)
-  let counts = nodeSqlitePathOwnership.get(key)
-  if (counts === undefined) {
-    counts = new Map<string, number>()
-    nodeSqlitePathOwnership.set(key, counts)
+  return {
+    isHeld: (lock) => nodeSqlitePathOwnership.get(key)?.has(lock) === true,
+    async hold(lock, work) {
+      const counts = nodeSqlitePathOwnership.get(key) ?? new Map<string, number>()
+      nodeSqlitePathOwnership.set(key, counts)
+      try {
+        return await createInProcessDispatchOwnership(counts).hold(lock, work)
+      } finally {
+        if (counts.size === 0 && nodeSqlitePathOwnership.get(key) === counts) {
+          nodeSqlitePathOwnership.delete(key)
+        }
+      }
+    },
   }
-  return counts
 }
 
 /**
@@ -315,7 +323,7 @@ export function createNodeSqliteJournalStore(
   const ownsDatabase = options.database === undefined
 
   const queue = new SerialQueue()
-  const ownership = createInProcessDispatchOwnership(resolveNodeSqliteOwnershipCounts(options))
+  const ownership = resolveNodeSqliteOwnership(options)
   let db: NodeSqliteDatabaseLike | undefined = options.database
   let initialized = false
   let closed = false

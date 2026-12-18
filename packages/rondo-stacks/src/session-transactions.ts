@@ -8,6 +8,7 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
 import { releaseBlobOwnerBestEffort } from './blob-store.ts'
 import {
+  WriterMayBeLiveError,
   holdStackBulkLock,
   type MutationCheckpointToken,
   type StackRuntimeEnv,
@@ -90,7 +91,7 @@ async function reconcileStepScopeInJournalStore(options: {
       },
     )
   }
-  await attestAttempt({
+  const result = await attestAttempt({
     store,
     token: { scopeKey: options.scopeKey, attemptId, revision },
     verdict: existing.status === 'quarantined' ? 'discard-quarantined' : options.verdict,
@@ -99,6 +100,9 @@ async function reconcileStepScopeInJournalStore(options: {
     clock: options.env.now,
     createId: () => createUniqueToken('txr-rev'),
   })
+  if (result.verdict === 'retry-after') {
+    throw new WriterMayBeLiveError(result.retryAfterMs)
+  }
 }
 
 function findBlockingMediaBlobRef(

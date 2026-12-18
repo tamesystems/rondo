@@ -12,7 +12,7 @@ import {
 } from '@tamesystems/durable-effects'
 import type { OrchestrationPayload } from '@tamesystems/rondo-host'
 
-import type { StackRuntimeEnv } from './bulk-recovery.ts'
+import { WriterMayBeLiveError, type StackRuntimeEnv } from './bulk-recovery.ts'
 import { classifyThrown, isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
 import { isDurableWriteIntent, type DurableWriteIntent } from './durable-write-capability.ts'
 import {
@@ -474,7 +474,7 @@ async function releaseEntryJournalClaimAsync(
     return
   }
   const token = resolveOfflineEntryClaimToken(claimScopeKey, entry, record)
-  await attestAttempt({
+  const result = await attestAttempt({
     store,
     token,
     verdict: record.status === 'quarantined' ? 'discard-quarantined' : 'absent',
@@ -483,6 +483,9 @@ async function releaseEntryJournalClaimAsync(
     clock: env.now,
     createId: () => createUniqueToken('oqr-rev'),
   })
+  if (result.verdict === 'retry-after') {
+    throw new WriterMayBeLiveError(result.retryAfterMs)
+  }
 }
 
 /** Appends a mutation entry to the durable FIFO outbox in `JournalStore` under a serialized lock. */

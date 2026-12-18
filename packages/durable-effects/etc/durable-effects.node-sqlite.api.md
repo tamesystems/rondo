@@ -4,8 +4,10 @@
 
 ```ts
 
+// Warning: (ae-forgotten-export) The symbol "HandoffOptions" needs to be exported by the entry point node-sqlite.d.mts
+//
 // @public
-export interface ClaimRequest<Payload = unknown> {
+export interface ClaimRequest<Payload = unknown> extends HandoffOptions {
     // (undocumented)
     readonly attemptId: string;
     // (undocumented)
@@ -57,6 +59,8 @@ export interface JournalRecord<Payload = unknown, Output = unknown> {
     // (undocumented)
     readonly createdAtMs: number;
     // (undocumented)
+    readonly handoffDeadlineMs?: number | undefined;
+    // (undocumented)
     readonly message?: string | undefined;
     // (undocumented)
     readonly output?: Output | undefined;
@@ -72,6 +76,8 @@ export interface JournalRecord<Payload = unknown, Output = unknown> {
     readonly schemaVersion: JournalRecordVersion;
     // (undocumented)
     readonly scopeKey: string;
+    // (undocumented)
+    readonly settleGraceMs?: number | undefined;
     // (undocumented)
     readonly status: JournalRecordStatus;
     // (undocumented)

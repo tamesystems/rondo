@@ -242,6 +242,7 @@ export {
   type WatchlistPollSnapshot,
 } from './alerts.ts'
 export {
+  WriterMayBeLiveError,
   bulkLedgerTokenKey,
   bulkLedgerTokenOf,
   createMemoryStackRuntimeEnv,

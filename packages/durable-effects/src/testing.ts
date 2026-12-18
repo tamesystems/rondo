@@ -718,6 +718,11 @@ async function testStaleRevisionSettlementRejected(
     nowMs: 1000,
   })
 
+  assertCondition(
+    (await store.read(claimed.scopeKey))?.handoffDeadlineMs === 31000,
+    'claim must persist the default handoff deadline',
+  )
+
   let staleError: unknown
   try {
     await store.settle({

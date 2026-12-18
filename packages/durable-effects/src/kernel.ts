@@ -23,6 +23,9 @@ import {
 } from './internal-utils.ts'
 import { dispatchOwnershipKey } from './ownership.ts'
 import {
+  validateHandoffOptions,
+  type HandoffOptions,
+  type ClaimRequest,
   type AttemptToken,
   type ClaimedAttempt,
   type EffectAbortSignal,
@@ -64,7 +67,10 @@ export type DispatchResult<Output = unknown> =
  *
  * @public
  */
-export interface RunDurableEffectOptions<Payload = unknown, Output = unknown> {
+export interface RunDurableEffectOptions<
+  Payload = unknown,
+  Output = unknown,
+> extends HandoffOptions {
   readonly store: JournalStore
   readonly scopeKey: string
   readonly payload: Payload
@@ -137,19 +143,31 @@ export interface ReconcileAttemptOptions<Payload = unknown, Evidence = unknown> 
   readonly createId?: (() => string) | undefined
 }
 
+/** Recovery must repeat the read-back at or after retryAfterMs (Unix epoch milliseconds). @public */
+export interface WriterRetry<Payload = unknown> {
+  readonly verdict: 'retry-after'
+  readonly retryAfterMs: number
+  readonly released: false
+  readonly record: JournalRecord<Payload, unknown>
+  readonly evidence?: undefined
+  readonly message?: undefined
+}
+
 /**
  * Result returned by `reconcileAttempt`.
  *
  * @public
  */
-export interface ReconcileAttemptResult<Payload = unknown, Evidence = unknown> {
-  readonly verdict: ReconcileVerdict
-  readonly record: JournalRecord<Payload, unknown> | null
-  readonly evidence?: Evidence | undefined
-  readonly message?: string | undefined
-  /** True when the scope is no longer locked by the unresolved attempt. */
-  readonly released: boolean
-}
+export type ReconcileAttemptResult<Payload = unknown, Evidence = unknown> =
+  | WriterRetry<Payload>
+  | {
+      readonly verdict: ReconcileVerdict
+      readonly record: JournalRecord<Payload, unknown> | null
+      readonly evidence?: Evidence | undefined
+      readonly message?: string | undefined
+      /** True when the scope is no longer locked by the unresolved attempt. */
+      readonly released: boolean
+    }
 
 /**
  * Operator attestation verdict accepted by `attestAttempt`.
@@ -187,14 +205,16 @@ export interface AttestAttemptOptions<Evidence = unknown> {
  *
  * @public
  */
-export interface AttestAttemptResult<Payload = unknown, Evidence = unknown> {
-  readonly verdict: AttestVerdict
-  readonly record: JournalRecord<Payload, unknown> | null
-  readonly evidence?: Evidence | undefined
-  readonly message?: string | undefined
-  /** True when attestation cleared the record. */
-  readonly released: boolean
-}
+export type AttestAttemptResult<Payload = unknown, Evidence = unknown> =
+  | WriterRetry<Payload>
+  | {
+      readonly verdict: AttestVerdict
+      readonly record: JournalRecord<Payload, unknown> | null
+      readonly evidence?: Evidence | undefined
+      readonly message?: string | undefined
+      /** True when attestation cleared the record. */
+      readonly released: boolean
+    }
 
 /**
  * Options for `releaseTerminalRecord`, clearing a retained terminal (`'confirmed'` or `'rejected'`)
@@ -313,17 +333,7 @@ function formatErrorMessage(error: unknown): string {
 
 async function claimCheckpoint<Payload>(
   store: JournalStore,
-  params: {
-    readonly scopeKey: string
-    readonly attemptId: string
-    readonly nextRevision: string
-    readonly expectedRevision: string | undefined
-    readonly payload: Payload
-    readonly stepIndex: number
-    readonly steps: readonly JournalStepRecord[]
-    readonly output?: unknown
-    readonly nowMs: number
-  },
+  params: ClaimRequest<Payload>,
 ): Promise<JournalRecord<Payload, unknown>> {
   try {
     return await store.claim<Payload, unknown>(params)
@@ -489,6 +499,7 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
   options: RunDurableEffectOptions<Payload, Output>,
 ): Promise<DurableEffectResult<Payload, Output>> {
   const { store, scopeKey, admit } = options
+  const { maxHandoffMs, settleGraceMs } = validateHandoffOptions(options)
   assertDurabilityPolicy(store, scopeKey, options.allowBestEffortMutations)
   assertNotAborted(options.signal)
   const ownership = requireOwnership(store, scopeKey)
@@ -513,6 +524,8 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
         attemptId,
         nextRevision: createId(),
         expectedRevision: options.expectedRevision,
+        maxHandoffMs,
+        settleGraceMs,
         payload: frozenPayload,
         stepIndex: 0,
         steps: [],
@@ -562,6 +575,7 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
         signal: effectiveSignal,
         admit,
         fence: ownershipFence,
+        clock,
       })
       try {
         try {
@@ -711,11 +725,32 @@ export async function reconcileAttempt<Payload = unknown, Evidence = unknown>(
   const clock = options.clock ?? Date.now
   const createId = options.createId ?? createDefaultId
   const current = await loadUnresolvedForReconcile<Payload>(target)
-  const check = await reconciler(current, signal)
+  // Absence must be observed after the window, even if a slow read-back returns later.
+  const observedAtMs = clock()
+  let retryAfterMs: number | undefined
+  if (current.status === 'pending') {
+    if (current.handoffDeadlineMs === undefined || current.settleGraceMs === undefined) {
+      throw new CheckpointWriteError('Pending attempt is missing its handoff window.', { scopeKey })
+    }
+    retryAfterMs = current.handoffDeadlineMs + current.settleGraceMs
+  }
+  const { verdict, evidence, message } = await reconciler(current, signal)
+  const check = { verdict, evidence, message }
   await assertNotActivelyDispatching(store, scopeKey, attemptId, expectedRevision, current.revision)
   assertNotAborted(signal)
+  if (retryAfterMs !== undefined && !(observedAtMs >= retryAfterMs)) {
+    if (check.verdict === 'absent') {
+      return { verdict: 'retry-after', retryAfterMs, record: current, released: false }
+    }
+    // Keep the pending fence across inconclusive probes by other handles.
+    if (check.verdict === 'unknown') {
+      return { ...check, record: current, released: false }
+    }
+  }
   return applyReconcileVerdict(target, current, check, clock(), createId)
 }
+
+const ATTEST_VERDICTS = new Set<AttestVerdict>(['confirmed', 'absent', 'discard-quarantined'])
 
 function assertValidAttemptToken(token: AttemptToken): void {
   if (
@@ -760,7 +795,7 @@ export async function attestAttempt<Payload = unknown, Evidence = unknown>(
   } = options
   const { scopeKey, attemptId, revision } = options.token
   const token = { scopeKey, attemptId, revision }
-  if (verdict !== 'confirmed' && verdict !== 'absent' && verdict !== 'discard-quarantined') {
+  if (!ATTEST_VERDICTS.has(verdict)) {
     throw new TypeError('Invalid attestation verdict.')
   }
   assertValidAttemptToken(token)
@@ -809,6 +844,9 @@ export async function attestAttempt<Payload = unknown, Evidence = unknown>(
       message,
     }),
   })
+  if (reconciled.verdict === 'retry-after') {
+    return reconciled
+  }
   const cleared =
     terminal !== 'retain' &&
     reconciled.record !== null &&

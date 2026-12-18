@@ -4,6 +4,7 @@ import {
   consumeClaimedAttempt,
   createLockManagerDispatchOwnership,
   runDurableEffect,
+  reconcileAttempt,
   type ClaimedAttempt,
 } from './index.ts'
 import { createMemoryJournalStore } from './testing.ts'
@@ -103,4 +104,94 @@ it('promises only the runtime string keys of a claimed attempt', async () => {
     },
   })
   expect(present).toBe(false)
+})
+
+it.each([9, 10, 11])('checks the persisted deadline at handoff after %i ms', async (elapsed) => {
+  let now = 1
+  let sends = 0
+  await runDurableEffect({
+    store: createMemoryJournalStore(),
+    scopeKey: 's',
+    payload: null,
+    maxHandoffMs: 10,
+    clock: () => now,
+    dispatch: async (attempt) => {
+      now += elapsed
+      if (consumeClaimedAttempt(attempt)) {
+        sends++
+      }
+      return { outcome: 'uncertain' }
+    },
+  })
+  expect(sends).toBe(elapsed < 10 ? 1 : 0)
+})
+
+it.each([
+  { maxHandoffMs: 0 },
+  { maxHandoffMs: 1.5 },
+  { settleGraceMs: -1 },
+  { settleGraceMs: Infinity },
+  { maxHandoffMs: 86400001 },
+])('refuses invalid liveness settings %j before claim', async (options) => {
+  const store = createMemoryJournalStore()
+  await expect(
+    runDurableEffect({
+      store,
+      scopeKey: 's',
+      payload: null,
+      ...options,
+      dispatch: async () => ({ outcome: 'uncertain' }),
+    }),
+  ).rejects.toMatchObject({ code: 'CHECKPOINT_WRITE_FAILED' })
+  expect(await store.read('s')).toBeNull()
+})
+
+it.each([undefined, 0, '30000'])(
+  'quarantines a pending record with deadline %j',
+  async (handoffDeadlineMs) => {
+    const store = createMemoryJournalStore()
+    const claim = await store.claim({
+      scopeKey: 's',
+      attemptId: 'a',
+      nextRevision: 'r',
+      payload: null,
+      steps: [],
+      stepIndex: 0,
+      nowMs: 1,
+    })
+    store.seedRawRecord('s', JSON.stringify({ ...claim, handoffDeadlineMs }))
+    expect((await store.read('s'))?.status).toBe('quarantined')
+  },
+)
+
+it('keeps the pending fence across an inconclusive read and a delayed absence result', async () => {
+  const store = createMemoryJournalStore()
+  const claim = await store.claim({
+    scopeKey: 'order',
+    attemptId: 'a',
+    nextRevision: 'r',
+    stepIndex: 0,
+    steps: [],
+    payload: null,
+    nowMs: 100,
+  })
+  let now = 101
+  const options = {
+    store,
+    scopeKey: claim.scopeKey,
+    attemptId: claim.attemptId,
+    expectedRevision: claim.revision,
+    clock: () => now,
+  }
+  await reconcileAttempt({ ...options, reconciler: async () => ({ verdict: 'unknown' }) })
+  expect(await store.read('order')).toEqual(claim)
+  const result = await reconcileAttempt({
+    ...options,
+    reconciler: async () => {
+      now = 60100
+      return { verdict: 'absent' }
+    },
+  })
+  expect(result).toMatchObject({ verdict: 'retry-after', retryAfterMs: 60100, released: false })
+  expect(await store.read('order')).toEqual(claim)
 })
