@@ -40,7 +40,7 @@ function repository({ tagsAtHead = [], describe, tagsBehind, changes = '' }: Rep
         return tags.join(args.includes('--no-column') ? '\n' : '   ')
       }
       case 'describe':
-        return describe
+        return describe ?? (args.includes('--always') ? '800c695' : undefined)
       case undefined:
       default:
         throw new Error(`unexpected git ${args.join(' ')}`)

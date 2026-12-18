@@ -69,12 +69,40 @@ describe('createAisProxyConfig and loadDotEnvFiles', () => {
     }
   })
 
+  it('matches the AIS path and its children without forwarding neighboring routes', () => {
+    const map = createAisProxyConfig({
+      VITE_AIS_PROXY_PATH: '/ais',
+      AIS_URL: 'https://ais.example.com',
+    })
+    const matches = (url: string) =>
+      Object.keys(map).some((key) =>
+        key.startsWith('^') ? new RegExp(key).test(url) : url.startsWith(key),
+      )
+    expect(['/ais', '/ais?x=1', '/ais/task', '/aisle'].map(matches)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ])
+  })
+
+  it('preserves quoted credentials with comments, newlines and spaces', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'jde-classic-credentials-'))
+    dirs.push(dir)
+    writeFileSync(
+      join(dir, '.env'),
+      'VITE_AIS_PROXY_PATH=/ais\nAIS_URL=https://ais.example.com\nAIS_USERNAME="demo" # account\nAIS_PASSWORD="  first\nsecond  "',
+    )
+    const map = createAisProxyConfig(loadDotEnvFiles('development', [dir], {}))
+    expect(Object.values(map)[0]?.auth).toBe('demo:  first\nsecond  ')
+  })
+
   it('rewrites orchestrator and __jderest proxy paths cleanly', () => {
     const config = createAisProxyConfig({
       VITE_AIS_PROXY_PATH: '/ais',
       AIS_URL: 'https://ais.example.com',
     })
-    const rule = config['/ais']
+    const rule = Object.values(config)[0]
     expect(rule).toBeDefined()
     expect(rule?.target).toBe('https://ais.example.com')
     expect(rule?.secure).toBe(true)
@@ -96,7 +124,7 @@ describe('createAisProxyConfig and loadDotEnvFiles', () => {
     expect(loaded['AIS_URL']).toBe('https://override.example.com')
 
     const proxyMap = aisProxy('development', [dir])
-    expect(proxyMap['/ais']?.target).toBe('https://override.example.com')
+    expect(Object.values(proxyMap)[0]?.target).toBe('https://override.example.com')
   })
 })
 
@@ -110,7 +138,7 @@ describe('Vite plugins', () => {
     })
     expect(entryPlugin.name).toBe('jde-classic-page:entry')
     expect(composedPlugins).toHaveLength(2)
-    expect(proxyMap['/ais']?.target).toBe('https://ais.example.com')
+    expect(Object.values(proxyMap)[0]?.target).toBe('https://ais.example.com')
   })
 
   it('renames index.html to home.html via classicPageEntry', () => {
@@ -139,6 +167,32 @@ describe('Vite plugins', () => {
     ])
   })
 
+  it.each(['01.0.0', '1.2.0-01'])('refuses to stamp invalid SemVer %s', (version) => {
+    expect(() => versionMeta('orders', version)).toThrow()
+    expect(versionMeta('orders', '0.0.0-0+01').transformIndexHtml?.()[0]?.attrs?.['content']).toBe(
+      '0.0.0-0+01',
+    )
+  })
+
+  it('requires the HTML asset even when both entry names are home.html', () => {
+    const hook = classicPageEntry({ sourceEntry: 'home.html' }).generateBundle
+    const ctx: ClassicPagePluginContext = {
+      error(message) {
+        throw new Error(message)
+      },
+      emitFile() {
+        throw new Error('unexpected emission')
+      },
+    }
+    const bundle: Record<string, ClassicPageBundleAsset> = { 'app.js': { type: 'chunk' } }
+    expect(() => hook?.call(ctx, {}, bundle)).toThrow(/home.html/)
+    bundle['home.html'] = { type: 'chunk' }
+    expect(() => hook?.call(ctx, {}, bundle)).toThrow(/home.html/)
+    bundle['home.html'] = { type: 'asset', source: '<title>Orders</title>' }
+    hook?.call(ctx, {}, bundle)
+    expect(bundle['home.html']?.source).toBe('<title>Orders</title>')
+  })
+
   it('injects version meta tag and composes plugins in classicPagePlugin', () => {
     const meta = versionMeta('orders', '1.2.0+abc1234')
     expect(meta.transformIndexHtml?.()).toEqual([
@@ -149,7 +203,7 @@ describe('Vite plugins', () => {
       },
     ])
 
-    expect(() => versionMeta('orders', '1.2.0"bad')).toThrow(/HTML attribute/)
+    expect(() => versionMeta('orders', '1.2.0"bad')).toThrow(/SemVer/)
     expect(() => classicPagePlugin({ version: '1.0.0' })).toThrow(/requires options\.page/)
 
     const composed = classicPagePlugin({ page: 'orders', version: '1.0.0' })

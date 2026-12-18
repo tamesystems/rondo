@@ -126,9 +126,11 @@ export function releaseOf(tag: string): string {
  * @public
  */
 export function releaseAt(git: Git, commit: string): string | undefined {
-  const tags = (git(['tag', '--no-column', '--points-at', commit, '--list', TAG_PATTERN]) ?? '')
-    .split('\n')
-    .filter((tag) => tag !== '')
+  const output = git(['tag', '--no-column', '--points-at', commit, '--list', TAG_PATTERN])
+  if (output === undefined) {
+    throw new Error(`git tag could not list release tags on ${commit}.`)
+  }
+  const tags = output.split('\n').filter((tag) => tag !== '')
   const releases = tags.map(releaseOf)
   const final = releases.filter((release) => !release.includes('-'))
   const candidates = final.length > 0 ? final : releases
@@ -141,8 +143,19 @@ export function releaseAt(git: Git, commit: string): string | undefined {
 }
 
 function releaseBefore(git: Git, commit: string): { release: string; position: string } {
-  const described = git(['describe', '--tags', '--long', '--abbrev=7', '--match', TAG_PATTERN])
+  const described = git([
+    'describe',
+    '--always',
+    '--tags',
+    '--long',
+    '--abbrev=7',
+    '--match',
+    TAG_PATTERN,
+  ])
   if (described === undefined) {
+    throw new Error('git describe could not read the release history.')
+  }
+  if (described === commit) {
     return { release: '0.0.0', position: commit }
   }
   const [, tag, ahead, hash] = DESCRIBED.exec(described) ?? []
@@ -225,6 +238,45 @@ function assertPageName(page: string): string {
   return page
 }
 
+function htmlAttributes(text: string): Map<string, string> {
+  const attrs = new Map<string, string>()
+  const attribute =
+    /([^\t\n\f\r /=>]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+)))?/g
+  for (const [, key, double, single, bare] of text.matchAll(attribute)) {
+    const lower = key?.toLowerCase()
+    if (lower !== undefined && !attrs.has(lower)) {
+      attrs.set(lower, double ?? single ?? bare ?? '')
+    }
+  }
+  return attrs
+}
+
+// Consume complete tags so quoted attributes, comments and text-only elements cannot
+// supply a version stamp. Built pages can use quoted or unquoted HTML attributes.
+function metaContent(html: string, name: string): string | undefined {
+  const tags = /<!--[\s\S]*?(?:-->|$)|<([a-z][^\t\n\f\r />]*)((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi
+  for (let tag = tags.exec(html); tag !== null; tag = tags.exec(html)) {
+    const element = tag[1]?.toLowerCase()
+    if (element === 'meta') {
+      const attrs = htmlAttributes(tag[2] ?? '')
+      if (attrs.get('name') === name) {
+        return attrs.get('content')
+      }
+    } else if (
+      element &&
+      /^(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)$/.test(element)
+    ) {
+      const end = new RegExp(`</${element}(?:[\\t\\n\\f\\r /][^>]*)?>`, 'ig')
+      end.lastIndex = tags.lastIndex
+      if (!end.exec(html)) {
+        return undefined
+      }
+      tags.lastIndex = end.lastIndex
+    }
+  }
+  return undefined
+}
+
 /**
  * Reads the stamped build version from `<meta name="<page>-version" content="...">` inside built
  * HTML.
@@ -232,8 +284,8 @@ function assertPageName(page: string): string {
  * @public
  */
 export function versionIn(html: string, page: string): string | undefined {
-  const name = assertPageName(page)
-  const version = new RegExp(`<meta name="${name}-version" content="([^"]+)"`).exec(html)?.[1]
+  const name = `${assertPageName(page)}-version`
+  const version = metaContent(html, name)
   return version !== undefined && isBuildVersion(version) ? version : undefined
 }
 
@@ -244,6 +296,9 @@ export function versionIn(html: string, page: string): string | undefined {
  * @public
  */
 export function packageName(version: string, page: string): string {
+  if (!isBuildVersion(version) || version === UNKNOWN_VERSION) {
+    throw new Error(`"${version}" isn't a packageable build version.`)
+  }
   return `${assertPageName(page)}-classic-page-${version.replaceAll('.', '_')}.zip`
 }
 

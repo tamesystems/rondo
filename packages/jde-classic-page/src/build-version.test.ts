@@ -34,7 +34,7 @@ function repository({ tagsAtHead = [], describe, tagsBehind, changes = '' }: Rep
         return tags.join(args.includes('--no-column') ? '\n' : '   ')
       }
       case 'describe':
-        return describe
+        return describe ?? (args.includes('--always') ? '800c695' : undefined)
       case undefined:
       default:
         throw new Error(`unexpected git ${args.join(' ')}`)
@@ -67,6 +67,11 @@ describe('describeBuild', () => {
     expect(describeBuild(repository(state))).toBe(version)
   })
 
+  it.each(['tag', 'describe'])('refuses a clean version when git %s fails', (command) => {
+    const git: Git = (args) => (args[0] === command ? undefined : repository({})(args))
+    expect(() => describeBuild(git)).toThrow(new RegExp(command))
+  })
+
   it('returns UNKNOWN_VERSION outside a repository', () => {
     expect(describeBuild(() => undefined)).toBe(UNKNOWN_VERSION)
   })
@@ -86,6 +91,16 @@ describe('versionIn and packageName', () => {
     expect(packageName('1.2.0+3.800c695.dirty', 'orders')).toBe(
       'orders-classic-page-1_2_0+3_800c695_dirty.zip',
     )
+  })
+
+  it('reads a genuine meta element with reordered and unquoted attributes', () => {
+    const decoy = '<meta name="orders-version" content="9.9.9">'
+    const html = `<!-- ${decoy} --><script>const example = '${decoy}'</script><meta CONTENT='1.2.0' name=orders-version>`
+    expect(versionIn(html, 'orders')).toBe('1.2.0')
+  })
+
+  it('rejects path separators in package versions', () => {
+    expect(() => packageName('1.0.0/bad', 'orders')).toThrow()
   })
 
   it('rejects missing or unsafe versions', () => {
@@ -110,6 +125,15 @@ describe('savePackage', () => {
     return dir
   }
   const bytes = (text: string): Uint8Array => new TextEncoder().encode(text)
+
+  it.each([UNKNOWN_VERSION, '', ' ', '1.0.0/bad'])(
+    'refuses %j before creating the release directory',
+    (version) => {
+      const parent = makeReleaseDir()
+      expect(() => savePackage(join(parent, 'release'), version, bytes('zip'), 'orders')).toThrow()
+      expect(readdirSync(parent)).toEqual([])
+    },
+  )
 
   it('writes a release once, treats identical bytes as unchanged, and refuses replacement', () => {
     const dir = makeReleaseDir()

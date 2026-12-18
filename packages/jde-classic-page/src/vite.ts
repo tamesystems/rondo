@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { parseEnv } from 'node:util'
 
-import { resolveBuildVersion, UNKNOWN_VERSION } from './build-version.ts'
+import { isBuildVersion, resolveBuildVersion, UNKNOWN_VERSION } from './build-version.ts'
 import { CLASSIC_PAGE_ENTRY_FILE } from './classic-page.ts'
 
 // Vite plugins and dev-server AIS proxy helpers for JD Edwards EnterpriseOne Classic Pages.
@@ -10,7 +11,6 @@ import { CLASSIC_PAGE_ENTRY_FILE } from './classic-page.ts'
 
 const PROXY_PATH_RE = /^(\/[\w-]+)+$/
 const SAFE_PAGE_RE = /^[a-z][a-z0-9-]*$/
-const SAFE_VERSION_ATTR_RE = /^[0-9A-Za-z.+-]+$/
 
 /**
  * Environment variable lookup map used when parsing AIS dev proxy settings.
@@ -178,43 +178,6 @@ export function parseDevProxy(env: EnvRecord): DevProxyConfig | undefined {
   return { path, target, insecureTls: tls === 'true', auth }
 }
 
-function parseDotEnvValue(raw: string): string {
-  const trimmed = raw.trim()
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    return trimmed
-      .slice(1, -1)
-      .replaceAll('\\n', '\n')
-      .replaceAll('\\r', '\r')
-      .replaceAll('\\"', '"')
-  }
-  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
-    return trimmed.slice(1, -1)
-  }
-  const commentIndex = trimmed.indexOf(' #')
-  return commentIndex >= 0 ? trimmed.slice(0, commentIndex).trim() : trimmed
-}
-
-function parseDotEnvContent(content: string): Record<string, string> {
-  const parsed: Record<string, string> = {}
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (line === '' || line.startsWith('#')) {
-      continue
-    }
-    const stripped = line.startsWith('export ') ? line.slice('export '.length).trim() : line
-    const eqIndex = stripped.indexOf('=')
-    if (eqIndex <= 0) {
-      continue
-    }
-    const key = stripped.slice(0, eqIndex).trim()
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-      continue
-    }
-    parsed[key] = parseDotEnvValue(stripped.slice(eqIndex + 1))
-  }
-  return parsed
-}
-
 /**
  * Loads `.env`, `.env.local`, `.env.<mode>`, and `.env.<mode>.local` across `envDirs` in Vite's
  * precedence order and overlays `processEnv` on top.
@@ -232,7 +195,7 @@ export function loadDotEnvFiles(
     for (const fileName of fileNames) {
       const fullPath = join(directory, fileName)
       if (existsSync(fullPath)) {
-        Object.assign(merged, parseDotEnvContent(readFileSync(fullPath, 'utf8')))
+        Object.assign(merged, parseEnv(readFileSync(fullPath, 'utf8')))
       }
     }
   }
@@ -262,7 +225,7 @@ export function createAisProxyConfig(
   }
   const { path, target, insecureTls, auth } = proxy
   return {
-    [path]: {
+    [`^${path}(?:[/?]|$)`]: {
       target,
       changeOrigin: true,
       secure: !insecureTls,
@@ -325,8 +288,8 @@ export function versionMeta(page: string, version: string): ClassicPageVitePlugi
   if (!SAFE_PAGE_RE.test(page)) {
     throw new Error(`"${page}" isn't a valid Classic Page name.`)
   }
-  if (!SAFE_VERSION_ATTR_RE.test(version)) {
-    throw new Error(`"${version}" isn't a version that can go in an HTML attribute.`)
+  if (!isBuildVersion(version)) {
+    throw new Error(`"${version}" isn't a valid SemVer build version.`)
   }
   return {
     name: `jde-classic-page:${page}-version-meta`,
@@ -350,12 +313,16 @@ export function classicPageEntry(options?: ClassicPageEntryOptions): ClassicPage
     apply: 'build',
     enforce: 'post',
     generateBundle(_options, bundle) {
+      const entry = bundle[sourceEntry]
+      if (
+        !sourceEntry.toLowerCase().endsWith('.html') ||
+        entry?.type !== 'asset' ||
+        entry.source === undefined
+      ) {
+        this.error(`The build produced no ${sourceEntry} to rename.`)
+      }
       if (sourceEntry === entryFile) {
         return
-      }
-      const entry = bundle[sourceEntry]
-      if (entry?.type !== 'asset' || entry.source === undefined) {
-        this.error(`The build produced no ${sourceEntry} to rename.`)
       }
       delete bundle[sourceEntry]
       this.emitFile({ type: 'asset', fileName: entryFile, source: entry.source })
