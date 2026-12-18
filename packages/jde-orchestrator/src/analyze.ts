@@ -3,7 +3,6 @@ import {
   getCycles,
   getPatches,
   getPathNodes,
-  getSimplePaths as getGraphSimplePaths,
   getTopologicalSort,
   isAcyclic,
   toDiff,
@@ -15,20 +14,19 @@ import { toMermaidFlowchart, toMermaidState } from '@statelyai/graph/mermaid'
 import { createMachine, type AnyStateMachine } from 'xstate'
 import { getSimplePaths } from 'xstate/graph'
 
-import {
-  walkOrchestrationSteps,
-  type OrchestrationDataType,
-  type OrchestrationDocument,
-  type OrchestrationInputSpec,
-  type OrchestrationOutputSpec,
-  type OrchestrationStepNode,
-  type OrchestrationStepType,
-  type StepTransformation,
+import type {
+  OrchestrationDataType,
+  OrchestrationDocument,
+  OrchestrationInputSpec,
+  OrchestrationOutputSpec,
+  OrchestrationStepNode,
+  OrchestrationStepType,
+  StepTransformation,
 } from './graph-ir.ts'
 import type { UdoDependencyRef, UdoLifecycleState } from './udo-catalog.ts'
 import {
   composeScenarioPairs,
-  countScenarioPairs,
+  countScenarioPairs as projectScenarios,
   formatScenarioTotal,
   SCENARIO_DISPLAY_CAP,
   sumScenarioPairs,
@@ -49,14 +47,18 @@ export type {
   UdoDependencyRef,
   UdoLifecycleState,
 }
-export {
-  composeScenarioPairs,
-  countScenarioPairs,
-  formatScenarioTotal,
-  SCENARIO_DISPLAY_CAP,
-  sumScenarioPairs,
-}
+export { composeScenarioPairs, formatScenarioTotal, SCENARIO_DISPLAY_CAP, sumScenarioPairs }
 export type { ScenarioCount, ScenarioPair }
+
+/**
+ * Counts terminal execution scenarios as exact bigint pairs without materializing examples.
+ * Sequences with unmodelled loops return an explicit marker instead of a finite exact count.
+ *
+ * @public
+ */
+export function countScenarioPairs(steps: readonly OrchestrationStepNode[]): ScenarioCount {
+  return projectScenarios(steps)
+}
 
 // Optional-peer graph & statechart analysis subpath (`@tamesystems/jde-orchestrator/analyze`).
 // Converts lossless OrchestrationDocuments into:
@@ -145,6 +147,8 @@ export interface OrchestrationGraphAnalysis {
   readonly isAcyclic: boolean
   readonly cycleCount: number
   readonly topologicalOrder: readonly string[]
+  // Successful structural paths ignoring loop iterations, capped at Number.MAX_SAFE_INTEGER.
+  // Use executionScenarioCount for exact bigint totals and loop detection.
   readonly graphSimplePathCount: number
   readonly executionScenarios: readonly ExecutionPathScenario[]
   readonly executionScenarioCount: ScenarioCount
@@ -182,7 +186,6 @@ interface BuildEdgesContext {
   readonly nodes: NodeConfig[]
   readonly edges: EdgeConfig[]
   readonly seenNodes: Set<string>
-  edgeSeq: number
 }
 
 function addUniqueNode(ctx: BuildEdgesContext, node: NodeConfig): void {
@@ -193,39 +196,89 @@ function addUniqueNode(ctx: BuildEdgesContext, node: NodeConfig): void {
   ctx.nodes.push(node)
 }
 
-function addEdge(ctx: BuildEdgesContext, sourceId: string, targetId: string, label: string): void {
-  ctx.edgeSeq += 1
+function addEdge(
+  ctx: BuildEdgesContext,
+  sourceId: string,
+  targetId: string,
+  branch: string,
+  handler?: string,
+): void {
   ctx.edges.push({
-    id: `e_${ctx.edgeSeq}_${sourceId}_${targetId}`,
+    id: `e_${sourceId}:${branch}:${targetId}`,
     sourceId,
     targetId,
-    label,
+    label: handler ? `${branch} (${handler})` : branch,
   })
 }
 
+// Reserve a namespace for encoded IDs and duplicate occurrences. Fixed-width UTF-16
+// keeps even literal escape sequences and unpaired surrogates distinct.
 function sanitizeId(raw: string): string {
-  const cleaned = raw.replaceAll(/[^a-zA-Z0-9_]/g, '_')
-  return cleaned === '' ? 'node' : cleaned
+  if (/^[a-zA-Z0-9_]+$/.test(raw) && !raw.startsWith('encoded_')) {
+    return raw
+  }
+  let encoded = 'encoded_'
+  for (let i = 0; i < raw.length; i += 1) {
+    encoded += raw.charCodeAt(i).toString(16).padStart(4, '0')
+  }
+  return encoded
 }
 
-function attachStepErrorEdge(
-  step: OrchestrationStepNode,
-  nodeId: string,
-  ctx: BuildEdgesContext,
-): void {
-  if (step.continueOnError !== true && step.errorHandler === undefined) {
+interface AnalysisStep extends OrchestrationStepNode {
+  readonly stateId: string
+  readonly label: string
+  readonly hasErrorExit: boolean
+  readonly trueActions: readonly AnalysisStep[]
+  readonly falseActions: readonly AnalysisStep[]
+}
+
+function prepareAnalysis(doc: OrchestrationDocument) {
+  const { count, structuralSuccessful, errorSteps } = projectScenarios(doc.steps, 'structural')
+  const occurrences = new Map<string, number>()
+  const rawIds = new Map<string, string>()
+  const prepare = (steps: readonly OrchestrationStepNode[]): AnalysisStep[] =>
+    steps.map((step) => {
+      const occurrence = (occurrences.get(step.id) ?? 0) + 1
+      occurrences.set(step.id, occurrence)
+      const base = sanitizeId(step.id)
+      const stateId =
+        occurrence === 1 ? `step_${base}` : `step_encoded_repeat_${occurrence}_${base}`
+      const diagnostic = occurrence === 1 ? '' : ` (Duplicate step ID ${step.id})`
+      rawIds.set(stateId, step.id)
+      return {
+        ...step,
+        stateId,
+        label: `${step.name} [${step.type}]${diagnostic}`,
+        hasErrorExit: errorSteps.has(step),
+        trueActions: prepare(step.trueActions),
+        falseActions: prepare(step.falseActions),
+      }
+    })
+  return {
+    id: sanitizeId(doc.omwObjectName),
+    steps: prepare(doc.steps),
+    rawIds,
+    count,
+    structuralSuccessful,
+  }
+}
+
+type PreparedAnalysis = ReturnType<typeof prepareAnalysis>
+
+function attachStepErrorEdge(step: AnalysisStep, nodeId: string, ctx: BuildEdgesContext): void {
+  if (!step.hasErrorExit) {
     return
   }
   addUniqueNode(ctx, {
     id: 'error',
-    label: step.errorHandler ? `Error (${step.errorHandler})` : 'Error / Warning',
+    label: 'Error / Warning',
     data: { kind: 'error' },
   })
-  addEdge(ctx, nodeId, 'error', step.continueOnError ? 'warning' : 'error')
+  addEdge(ctx, nodeId, 'error', step.continueOnError ? 'warning' : 'error', step.errorHandler)
 }
 
 function wireStepSequenceToGraph(
-  steps: readonly OrchestrationStepNode[],
+  steps: readonly AnalysisStep[],
   entrySourceIds: readonly { readonly id: string; readonly label: string }[],
   exitTargetId: string,
   ctx: BuildEdgesContext,
@@ -242,17 +295,17 @@ function wireStepSequenceToGraph(
     if (step === undefined) {
       continue
     }
-    const nodeId = `step_${sanitizeId(step.id)}`
+    const nodeId = step.stateId
     addUniqueNode(ctx, {
       id: nodeId,
-      label: `${step.name} [${step.type}]`,
+      label: step.label,
       data: { kind: 'step', stepId: step.id, stepType: step.type, udoName: step.udoName },
     })
     for (const src of incoming) {
       addEdge(ctx, src.id, nodeId, src.label)
     }
     const nextStep = steps[i + 1]
-    const nextTargetId = nextStep ? `step_${sanitizeId(nextStep.id)}` : exitTargetId
+    const nextTargetId = nextStep?.stateId ?? exitTargetId
     if (step.type === 'Rule') {
       wireStepSequenceToGraph(step.trueActions, [{ id: nodeId, label: 'true' }], nextTargetId, ctx)
       wireStepSequenceToGraph(
@@ -278,17 +331,20 @@ function wireStepSequenceToGraph(
  * @public
  */
 export function orchestrationToStatelyGraph(doc: OrchestrationDocument): Graph {
+  return buildGraph(prepareAnalysis(doc))
+}
+
+function buildGraph(doc: PreparedAnalysis): Graph {
   const ctx: BuildEdgesContext = {
     nodes: [],
     edges: [],
     seenNodes: new Set(),
-    edgeSeq: 0,
   }
   addUniqueNode(ctx, { id: 'start', label: 'Start', data: { kind: 'start' } })
   addUniqueNode(ctx, { id: 'complete', label: 'Complete', data: { kind: 'complete' } })
   wireStepSequenceToGraph(doc.steps, [{ id: 'start', label: 'begin' }], 'complete', ctx)
   return createGraph({
-    id: sanitizeId(doc.omwObjectName),
+    id: doc.id,
     mode: 'directed',
     initialNodeId: 'start',
     nodes: ctx.nodes,
@@ -297,7 +353,7 @@ export function orchestrationToStatelyGraph(doc: OrchestrationDocument): Graph {
 }
 
 function wireStepSequenceToXState(
-  steps: readonly OrchestrationStepNode[],
+  steps: readonly AnalysisStep[],
   exitStateId: string,
   states: Record<string, XStateStateConfig>,
 ): string {
@@ -313,9 +369,8 @@ function wireStepSequenceToXState(
     if (step === undefined) {
       continue
     }
-    const stateId = `step_${sanitizeId(step.id)}`
-    const nextStateId =
-      i + 1 < steps.length ? `step_${sanitizeId(steps[i + 1]?.id ?? `next_${i}`)}` : exitStateId
+    const stateId = step.stateId
+    const nextStateId = steps[i + 1]?.stateId ?? exitStateId
     const transitions: Record<string, XStateTransitionTarget> = {}
     if (step.type === 'Rule') {
       const trueEntry = wireStepSequenceToXState(step.trueActions, nextStateId, states)
@@ -324,16 +379,16 @@ function wireStepSequenceToXState(
       transitions['RULE_FALSE'] = { target: falseEntry }
     } else {
       transitions['STEP_OK'] = { target: nextStateId }
-      if (step.continueOnError === true || step.errorHandler !== undefined) {
+      if (step.hasErrorExit) {
         transitions['STEP_ERROR'] = { target: 'failed' }
       }
     }
     states[stateId] = {
-      description: `${step.name} [${step.type}]${step.udoName ? ` (${step.udoName})` : ''}`,
+      description: `${step.label}${step.udoName ? ` (${step.udoName})` : ''}`,
       on: transitions,
     }
   }
-  return `step_${sanitizeId(firstStep.id)}`
+  return firstStep.stateId
 }
 
 /**
@@ -345,6 +400,10 @@ function wireStepSequenceToXState(
 export function compileOrchestrationToXStateConfig(
   doc: OrchestrationDocument,
 ): OrchestrationXStateConfig {
+  return buildXStateConfig(prepareAnalysis(doc))
+}
+
+function buildXStateConfig(doc: PreparedAnalysis): OrchestrationXStateConfig {
   const states: Record<string, XStateStateConfig> = {}
   const entry = wireStepSequenceToXState(doc.steps, 'complete', states)
   states['complete'] = { type: 'final' }
@@ -355,7 +414,7 @@ export function compileOrchestrationToXStateConfig(
     states['failed'] = { type: 'final' }
   }
   return {
-    id: sanitizeId(doc.omwObjectName),
+    id: doc.id,
     initial: entry,
     states,
   }
@@ -428,24 +487,19 @@ function collectExhaustiveScenarios(
     if (finalState !== 'complete' && finalState !== 'failed') {
       continue
     }
-    const visited: string[] = []
-    for (const step of path.steps) {
-      visited.push(String(step.state.value))
-    }
-    visited.push(finalState)
     scenarioIndex += 1
     scenarios.push({
       id: `path_${scenarioIndex}`,
       outcome: finalState === 'complete' ? 'complete' : 'error',
       events: path.steps.map((s) => s.event.type).filter((evt) => evt !== 'xstate.init'),
-      visitedStates: visited,
+      visitedStates: path.steps.map((step) => String(step.state.value)),
     })
   }
   return scenarios
 }
 
 function collectBoundedScenarios(
-  steps: readonly OrchestrationStepNode[],
+  steps: readonly AnalysisStep[],
   bounds: ScenarioBounds,
 ): { readonly scenarios: readonly ExecutionPathScenario[]; readonly stopped: boolean } {
   const scenarios: ExecutionPathScenario[] = []
@@ -472,7 +526,7 @@ function collectBoundedScenarios(
     }
   }
   const visitList = (
-    list: readonly OrchestrationStepNode[],
+    list: readonly AnalysisStep[],
     index: number,
     continuation: () => void,
   ): void => {
@@ -493,7 +547,7 @@ function collectBoundedScenarios(
       stopped = true
       return
     }
-    const stateId = `step_${sanitizeId(step.id)}`
+    const stateId = step.stateId
     visitedStates.push(stateId)
     const eventMark = events.length
     if (step.type === 'Rule') {
@@ -519,7 +573,7 @@ function collectBoundedScenarios(
       events.push('STEP_OK')
       visitList(list, index + 1, continuation)
       events.length = eventMark
-      if (!stopped && (step.continueOnError === true || step.errorHandler !== undefined)) {
+      if (!stopped && step.hasErrorExit) {
         expansions += 1
         if (expansions > bounds.maxExpansions) {
           stopped = true
@@ -567,20 +621,6 @@ function collectReachableStateIds(xstateConfig: OrchestrationXStateConfig): Set<
   return visited
 }
 
-function collectUnreachableStepIds(
-  doc: OrchestrationDocument,
-  reachableStateIds: ReadonlySet<string>,
-): readonly string[] {
-  const unreachableStepIds: string[] = []
-  walkOrchestrationSteps(doc.steps, (step) => {
-    const stateId = `step_${sanitizeId(step.id)}`
-    if (!reachableStateIds.has(stateId)) {
-      unreachableStepIds.push(step.id)
-    }
-  })
-  return unreachableStepIds
-}
-
 /**
  * Runs combined `@statelyai/graph` and `xstate/graph` analysis on an `OrchestrationDocument`:
  * cycle detection, topological order, Mermaid exports, XState compilation, simple path counting,
@@ -592,27 +632,30 @@ export function analyzeOrchestrationGraph(
   doc: OrchestrationDocument,
   options?: AnalyzeOrchestrationGraphOptions,
 ): OrchestrationGraphAnalysis {
-  const graph = orchestrationToStatelyGraph(doc)
+  const prepared = prepareAnalysis(doc)
+  const graph = buildGraph(prepared)
   const acyclic = isAcyclic(graph)
   const cycles = acyclic ? [] : getCycles(graph)
   const topologicalOrder = acyclic ? (getTopologicalSort(graph)?.map((node) => node.id) ?? []) : []
-  const xstateConfig = compileOrchestrationToXStateConfig(doc)
-  const executionScenarioCount = countScenarioPairs(doc.steps)
-  const graphSimplePathCount =
-    executionScenarioCount.kind === 'exact'
-      ? safeCountNumber(executionScenarioCount.successful)
-      : getGraphSimplePaths(graph, { from: 'start', to: 'complete' }).length
+  const xstateConfig = buildXStateConfig(prepared)
+  const executionScenarioCount = prepared.count
+  const graphSimplePathCount = safeCountNumber(prepared.structuralSuccessful)
   const bounds = resolveScenarioBounds(options)
   const scenarios =
     bounds === undefined
       ? collectExhaustiveScenarios(xstateConfig)
-      : collectBoundedScenarios(doc.steps, bounds).scenarios
+      : collectBoundedScenarios(prepared.steps, bounds).scenarios
   const executionScenariosPartial =
     executionScenarioCount.kind === 'unmodelled-loop'
       ? true
       : BigInt(scenarios.length) < executionScenarioCount.total
   const reachableStateIds = collectReachableStateIds(xstateConfig)
-  const unreachableStepIds = collectUnreachableStepIds(doc, reachableStateIds)
+  const unreachableStepIds: string[] = []
+  for (const [stateId, rawId] of prepared.rawIds) {
+    if (!reachableStateIds.has(stateId)) {
+      unreachableStepIds.push(rawId)
+    }
+  }
   return {
     graph,
     xstateConfig,
@@ -644,19 +687,21 @@ export function analyzeDependencyGraph(
   const nodes: NodeConfig[] = [{ id: rootId, label: `${rootLabel} (${rootOmwObjectName})` }]
   const seen = new Set<string>([rootId])
   const edges: EdgeConfig[] = []
-  let seq = 0
+  const occurrences = new Map<string, number>()
   for (const dep of dependencies) {
     const depId = sanitizeId(dep.omwObjectName)
     if (!seen.has(depId)) {
       seen.add(depId)
       nodes.push({ id: depId, label: `${dep.name} [${dep.udoType}]` })
     }
-    seq += 1
-    edges.push(
+    const [sourceId, targetId, label] =
       dep.direction === 'uses'
-        ? { id: `dep_${seq}`, sourceId: rootId, targetId: depId, label: 'uses' }
-        : { id: `dep_${seq}`, sourceId: depId, targetId: rootId, label: 'calls' },
-    )
+        ? ([rootId, depId, 'uses'] as const)
+        : ([depId, rootId, 'calls'] as const)
+    const key = `dep_${sourceId}:${label}:${targetId}`
+    const occurrence = (occurrences.get(key) ?? 0) + 1
+    occurrences.set(key, occurrence)
+    edges.push({ id: `${key}:${occurrence}`, sourceId, targetId, label })
   }
   const graph = createGraph({
     id: `deps_${rootId}`,

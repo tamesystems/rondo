@@ -84,7 +84,10 @@ interface WalkResult {
   readonly visitedSteps: number
 }
 
-function walkSteps(steps: readonly OrchestrationStepNode[]): WalkResult {
+function walkSteps(
+  steps: readonly OrchestrationStepNode[],
+  errorSteps: Set<OrchestrationStepNode>,
+): WalkResult {
   let successful = 1n
   let failed = 0n
   let loop = false
@@ -96,14 +99,15 @@ function walkSteps(steps: readonly OrchestrationStepNode[]): WalkResult {
     }
     let stepPair: ScenarioPair
     if (step.type === 'Rule') {
-      const trueArm = walkSteps(step.trueActions)
-      const falseArm = walkSteps(step.falseActions)
+      const trueArm = walkSteps(step.trueActions, errorSteps)
+      const falseArm = walkSteps(step.falseActions, errorSteps)
       visitedSteps += trueArm.visitedSteps + falseArm.visitedSteps
       if (trueArm.loop || falseArm.loop) {
         loop = true
       }
       stepPair = sumScenarioPairs(trueArm.pair, falseArm.pair)
-    } else if (step.continueOnError === true || step.errorHandler !== undefined) {
+    } else if (step.continueOnError === true || Boolean(step.errorHandler)) {
+      errorSteps.add(step)
       stepPair = { successful: 1n, failed: 1n }
     } else {
       stepPair = { successful: 1n, failed: 0n }
@@ -115,15 +119,7 @@ function walkSteps(steps: readonly OrchestrationStepNode[]): WalkResult {
   return { pair: { successful, failed }, loop, visitedSteps }
 }
 
-/**
- * Counts terminal execution scenarios as exact bigint `(successful, failed)` pairs without
- * materializing scenario examples. Sequences with an unmodelled loop (`iterateOver` or while-loop
- * settings) return `kind: 'unmodelled-loop'` instead of a finite exact count.
- *
- * @public
- */
-export function countScenarioPairs(steps: readonly OrchestrationStepNode[]): ScenarioCount {
-  const result = walkSteps(steps)
+function executionCount(result: WalkResult): ScenarioCount {
   if (result.loop) {
     return { kind: 'unmodelled-loop', visitedSteps: result.visitedSteps }
   }
@@ -134,6 +130,31 @@ export function countScenarioPairs(steps: readonly OrchestrationStepNode[]): Sce
     total: result.pair.successful + result.pair.failed,
     visitedSteps: result.visitedSteps,
   }
+}
+
+// Keep structural facts even when loop iterations make the execution count unknown.
+// Every projection consumes the same set of leaves with a modelled error exit.
+interface ScenarioProjection {
+  readonly count: ScenarioCount
+  readonly structuralSuccessful: bigint
+  readonly errorSteps: ReadonlySet<OrchestrationStepNode>
+}
+
+export function countScenarioPairs(steps: readonly OrchestrationStepNode[]): ScenarioCount
+export function countScenarioPairs(
+  steps: readonly OrchestrationStepNode[],
+  mode: 'structural',
+): ScenarioProjection
+export function countScenarioPairs(
+  steps: readonly OrchestrationStepNode[],
+  mode: 'count' | 'structural' = 'count',
+): ScenarioCount | ScenarioProjection {
+  const errorSteps = new Set<OrchestrationStepNode>()
+  const result = walkSteps(steps, errorSteps)
+  const count = executionCount(result)
+  return mode === 'structural'
+    ? { count, structuralSuccessful: result.pair.successful, errorSteps }
+    : count
 }
 
 function groupThousands(digits: string): string {

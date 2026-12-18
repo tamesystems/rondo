@@ -1,16 +1,25 @@
+import { getSimplePaths as getGraphSimplePaths } from '@statelyai/graph'
 import fc from 'fast-check'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 import { createMachine } from 'xstate'
 import { getSimplePaths } from 'xstate/graph'
 
 import {
   analyzeOrchestrationGraph,
   compileOrchestrationToXStateConfig,
+  countScenarioPairs,
   formatScenarioTotal,
   type OrchestrationDocument,
   type OrchestrationStepNode,
 } from './analyze.ts'
-import { countScenarioPairs } from './scenario-count.ts'
+
+// Fail before an accidental enumeration can allocate all 2^N paths.
+vi.mock('@statelyai/graph', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@statelyai/graph')>()),
+  getSimplePaths: vi.fn(() => {
+    throw new Error('Unexpected structural path enumeration')
+  }),
+}))
 
 function makeStep(
   id: string,
@@ -112,7 +121,7 @@ function independentOracle(doc: OrchestrationDocument): {
       return
     }
     visitList(list, index + 1, continuation)
-    if (step.continueOnError === true || step.errorHandler !== undefined) {
+    if (step.continueOnError === true || step.errorHandler) {
       failed += 1
     }
   }
@@ -178,6 +187,53 @@ const generatedTreeArb: fc.Arbitrary<OrchestrationDocument> = stepsArb(2).map((s
 })
 
 describe('bounded orchestration scenario analysis', () => {
+  it.each([0, 2])(
+    'projects rules-16 with a loop without enumerating paths for %i examples',
+    (limit) => {
+      const doc = makeDoc([...rules16Doc().steps, makeStep('rows', { iterateOver: 'Rows' })])
+      const analysis = analyzeOrchestrationGraph(doc, { maxExecutionScenarios: limit })
+      expect(getGraphSimplePaths).not.toHaveBeenCalled()
+      expect(analysis.graphSimplePathCount).toBe(65536)
+      expect(analysis.executionScenarioCount).toEqual({ kind: 'unmodelled-loop', visitedSteps: 49 })
+      expect(analysis.executionScenarios).toHaveLength(limit)
+      expect(analysis.executionScenariosPartial).toBe(true)
+    },
+  )
+
+  it('keeps parallel empty Rule arms distinct and reports unreachable non-Rule children', () => {
+    const doc = makeDoc([makeRule('r'), makeStep('a-b', { trueActions: [makeStep('a_b')] })])
+    const analysis = analyzeOrchestrationGraph(doc)
+    const arms = analysis.graph.edges.filter((edge) => edge.sourceId === 'step_r')
+    expect(arms.map((edge) => edge.label)).toEqual(['true', 'false'])
+    expect(new Set(arms.map((edge) => edge.id)).size).toBe(2)
+    expect(analysis.unreachableStepIds).toEqual(['a_b'])
+  })
+
+  it('saturates the numeric structural projection while preserving the exact bigint total', () => {
+    const doc = makeDoc(Array.from({ length: 53 }, (_, index) => makeRule(String(index))))
+    const analysis = analyzeOrchestrationGraph(doc, { maxExecutionScenarios: 0 })
+    expect(analysis.graphSimplePathCount).toBe(Number.MAX_SAFE_INTEGER)
+    expect(analysis.executionScenarioCount).toMatchObject({ kind: 'exact', total: 2n ** 53n })
+  })
+
+  it.each([
+    { steps: [], paths: [['complete']] },
+    { steps: [makeStep('A')], paths: [['step_A', 'complete']] },
+    {
+      steps: [makeStep('A', { errorHandler: 'H' })],
+      paths: [
+        ['step_A', 'complete'],
+        ['step_A', 'failed'],
+      ],
+    },
+  ])('visits each terminal once for $paths', ({ steps, paths }) => {
+    const doc = makeDoc(steps)
+    const exhaustive = analyzeOrchestrationGraph(doc).executionScenarios
+    const bounded = analyzeOrchestrationGraph(doc, { maxExecutionScenarios: 5 }).executionScenarios
+    expect(exhaustive.map((path) => path.visitedStates)).toEqual(paths)
+    expect(exhaustive).toEqual(bounded)
+  })
+
   it('independent oracle verifies 65,536 terminal scenarios for rules-16 before capping', () => {
     const doc = rules16Doc()
     const oracle = independentOracle(doc)

@@ -62,6 +62,18 @@ describe('pure scenario pair counting kernel', () => {
     ).toEqual({ successful: 6n, failed: 8n })
   })
 
+  it('retains successful paths and the distinct error leaves even inside looped branches', () => {
+    const handled = step({ errorHandler: 'Handler', iterateOver: 'Rows' })
+    const ordinary = step({ errorHandler: '' })
+    const projection = countScenarioPairs(
+      [rule('r', [ordinary], [handled]), rule('tail')],
+      'structural',
+    )
+    expect(projection.count).toEqual({ kind: 'unmodelled-loop', visitedSteps: 4 })
+    expect(projection.structuralSuccessful).toBe(4n)
+    expect([...projection.errorSteps]).toEqual([handled])
+  })
+
   it('does not report exact counts for unmodelled loops', () => {
     expect(countScenarioPairs([step({ iterateOver: '' })])).toMatchObject({ kind: 'exact' })
     expect(countScenarioPairs([step({ iterateOver: '   ' })])).toMatchObject({ kind: 'exact' })
@@ -93,6 +105,11 @@ describe('pure scenario pair counting kernel', () => {
     expect(
       countScenarioPairs([step({ id: 'rootLoop', iterateOver: 'Rows' }), rule('r', [step()], [])]),
     ).toEqual({ kind: 'unmodelled-loop', visitedSteps: 3 })
+  })
+
+  it('counts an empty handler only when continueOnError adds a warning exit', () => {
+    expectExact(countScenarioPairs([step({ errorHandler: '' })]), 1n, 0n, 1)
+    expectExact(countScenarioPairs([step({ errorHandler: '', continueOnError: true })]), 1n, 1n, 1)
   })
 
   it('counts empty sequences, ordinary leaves and error-capable leaves', () => {
