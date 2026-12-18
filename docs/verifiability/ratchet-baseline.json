@@ -50,8 +50,8 @@
     {
       "id": "jde-wire:reply-scan",
       "file": "packages/jde-wire/src/reply-scan.ts",
-      "total": 307,
-      "killed": 307,
+      "total": 303,
+      "killed": 303,
       "crashed": 0,
       "compileError": 0,
       "survived": 0,
