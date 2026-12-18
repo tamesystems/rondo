@@ -26,6 +26,8 @@ interface FakeIdbHarness {
   readonly locks: WebLockManagerLike
   readonly records: Map<string, unknown>
   readonly transactionOptionsLog: (IndexedDbTransactionOptionsLike | undefined)[]
+  blocked: boolean
+  closes: number
   failNextWriteWithQuota: boolean
 }
 
@@ -40,6 +42,8 @@ function createFakeIdbHarness(
   const harness: FakeIdbHarness & { readonly forceReleaseLocks: () => void } = {
     records: new Map<string, unknown>(),
     transactionOptionsLog,
+    blocked: false,
+    closes: 0,
     failNextWriteWithQuota: false,
     forceReleaseLocks: () => {
       activeLocks.clear()
@@ -211,7 +215,7 @@ function createFakeIdbHarness(
             return tx
           },
           close() {
-            // no-op
+            harness.closes += 1
           },
         }
 
@@ -223,7 +227,12 @@ function createFakeIdbHarness(
           onblocked: null,
         }
         queueMicrotask(() => {
-          openReq.onupgradeneeded?.({})
+          if (harness.blocked) {
+            openReq.onblocked?.({})
+          }
+          if (stores.size === 0) {
+            openReq.onupgradeneeded?.({})
+          }
           openReq.onsuccess?.({})
         })
         return openReq
@@ -262,7 +271,10 @@ runJournalStoreConformance(
     return {
       store,
       seedCorruptRaw: (scopeKey, rawJson) => {
-        harness.records.set(`classic-page-receiving::${scopeKey}`, rawJson)
+        harness.records.set(
+          `classic-page-receiving/${scopeKey.replaceAll('%', '%25').replaceAll(':', '%3A')}`,
+          rawJson,
+        )
       },
       cleanup: async () => {
         await store.close()
@@ -462,3 +474,105 @@ it.each(['relaxed', 'default', null] as const)(
     expect(await store.read('strict')).toBeNull()
   },
 )
+
+function openJournal(harness: FakeIdbHarness, namespace: string, storeName?: string) {
+  return createIndexedDbJournalStore({
+    indexedDB: harness.factory,
+    locks: harness.locks,
+    namespace,
+    storeName,
+  })
+}
+
+function claim(scopeKey: string) {
+  return {
+    scopeKey,
+    attemptId: 'attempt',
+    nextRevision: 'rev',
+    payload: {},
+    stepIndex: 0,
+    steps: [],
+    nowMs: 1,
+  }
+}
+
+it.each([
+  null,
+  undefined,
+  { schemaVersion: 1 },
+  23n,
+  (() => {
+    const value = { self: {} }
+    value.self = value
+    return value
+  })(),
+])('quarantines present malformed IndexedDB values (case %#)', async (raw) => {
+  const harness = createFakeIdbHarness()
+  const journal = openJournal(harness, 'a')
+  await journal.claim(claim('s'))
+  const [key] = harness.records.keys()
+  harness.records.set(key!, raw)
+  await expect(journal.read('s')).resolves.toMatchObject({ status: 'quarantined' })
+  await expect(journal.list()).resolves.toMatchObject([{ scopeKey: 's', status: 'quarantined' }])
+  await expect(journal.claim(claim('s'))).rejects.toSatisfy(isAttemptConflictError)
+  const record = await journal.read('s')
+  expect(record?.quarantineReason).toBe('IndexedDB journal value is not a string.')
+  await expect(journal.clear('s', record!.revision, { allowQuarantined: true })).rejects.toSatisfy(
+    isCheckpointWriteError,
+  )
+  expect(harness.records.has(key!)).toBe(true)
+  expect(harness.records.get(key!)).toBe(raw)
+})
+
+it('isolates delimiter-containing namespace and scope pairs during reads, listing and writes', async () => {
+  const harness = createFakeIdbHarness()
+  const a = openJournal(harness, 'a')
+  const ab = openJournal(harness, 'a::b')
+  const original = await ab.claim(claim('c'))
+  expect(await a.list()).toEqual([])
+  expect(await a.read('b::c')).toBeNull()
+  const independent = await a.claim(claim('b::c'))
+  expect(await ab.read('c')).toEqual(original)
+  const receipt = await ab.settle({
+    scopeKey: 'c',
+    attemptId: 'attempt',
+    expectedRevision: 'rev',
+    nextRevision: 'done',
+    nowMs: 2,
+    status: 'confirmed',
+  })
+  expect(await a.list('b')).toEqual([independent])
+  expect(await ab.list('c')).toEqual([receipt])
+  await ab.clear('c', 'done')
+  expect(await a.read('b::c')).toEqual(independent)
+})
+
+it('explicitly refuses an uninitialized store on an existing database version', async () => {
+  const harness = createFakeIdbHarness()
+  await openJournal(harness, 'app', 'A').read('s')
+  await expect(openJournal(harness, 'app', 'B').read('s')).rejects.toThrow(
+    'IndexedDB journal object store "B" does not exist.',
+  )
+  expect(harness.closes).toBe(1)
+})
+
+it('closes a connection delivered after the open was blocked', async () => {
+  const harness = createFakeIdbHarness()
+  harness.blocked = true
+  await expect(openJournal(harness, 'app').read('s')).rejects.toThrow('open was blocked')
+  expect(harness.closes).toBe(1)
+})
+
+it('refuses a non-string discard token after a malformed string replaces the value', async () => {
+  const harness = createFakeIdbHarness()
+  const store = openJournal(harness, 'a')
+  await store.claim(claim('s'))
+  const [key] = harness.records.keys()
+  harness.records.set(key!, null)
+  const original = await store.read('s')
+  harness.records.set(key!, 'null')
+  await expect(store.clear('s', original!.revision, { allowQuarantined: true })).rejects.toSatisfy(
+    isAttemptConflictError,
+  )
+  expect(harness.records.get(key!)).toBe('null')
+})

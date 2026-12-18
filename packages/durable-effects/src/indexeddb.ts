@@ -9,6 +9,7 @@ import {
 } from './internal-utils.ts'
 import { createLockManagerDispatchOwnership } from './ownership.ts'
 import {
+  buildQuarantinedRecord,
   decodeJournalRecord,
   type ClaimRequest,
   type ClearRecordOptions,
@@ -211,6 +212,7 @@ function openIndexedDb(
       )
       return
     }
+    let refused = false
     req.onupgradeneeded = () => {
       try {
         const db = req.result
@@ -218,6 +220,7 @@ function openIndexedDb(
           db.createObjectStore(storeName)
         }
       } catch (caught: unknown) {
+        refused = true
         reject(
           new CheckpointWriteError('Failed to initialize IndexedDB journal object store.', {
             cause: caught,
@@ -226,7 +229,17 @@ function openIndexedDb(
       }
     }
     req.onsuccess = () => {
-      resolve(req.result)
+      const db = req.result
+      if (refused) {
+        db.close()
+      } else if (!db.objectStoreNames.contains(storeName)) {
+        db.close()
+        reject(
+          new CheckpointWriteError(`IndexedDB journal object store "${storeName}" does not exist.`),
+        )
+      } else {
+        resolve(db)
+      }
     }
     req.onerror = () => {
       reject(
@@ -234,9 +247,61 @@ function openIndexedDb(
       )
     }
     req.onblocked = () => {
+      refused = true
       reject(new CheckpointWriteError('IndexedDB journal database open was blocked.'))
     }
   })
+}
+
+// null means absent. The wrapper preserves a present undefined or null.
+interface StoredValue {
+  readonly value: unknown
+}
+
+function decodeStoredValue<Payload, Output>(
+  scopeKey: string,
+  { value }: StoredValue,
+): JournalRecord<Payload, Output> {
+  if (typeof value === 'string') {
+    return decodeJournalRecord<Payload, Output>(scopeKey, value)
+  }
+  const type = value === null ? 'null' : typeof value
+  const quarantined = buildQuarantinedRecord(
+    scopeKey,
+    'IndexedDB journal value is not a string.',
+    type,
+  )
+  return { ...quarantined, revision: `indexeddb:non-string:${type}` } as JournalRecord<
+    Payload,
+    Output
+  >
+}
+
+function lookupEntry(
+  store: IndexedDbObjectStoreLike,
+  key: string,
+  scopeKey: string,
+  found: (entry: StoredValue | null) => void,
+  fail: (error: unknown) => void,
+): void {
+  // get() alone cannot distinguish a stored undefined from a missing key.
+  const getKeys: ((query: string) => IndexedDbRequestLike<readonly unknown[]>) | undefined =
+    store.getAllKeys?.bind(store)
+  if (!getKeys) {
+    throw new CheckpointWriteError('IndexedDB key lookup is unavailable.', { scopeKey })
+  }
+  const presence = getKeys(key)
+  const request = store.get(key)
+  presence.onerror = () => fail(presence.error)
+  request.onerror = () => fail(request.error)
+  // IDB delivers the presence result before the value in the same transaction.
+  request.onsuccess = () => {
+    try {
+      found(presence.result.includes(key) ? { value: request.result } : null)
+    } catch (error) {
+      fail(error)
+    }
+  }
 }
 
 function readRawFromIdb(
@@ -244,8 +309,8 @@ function readRawFromIdb(
   storeName: string,
   storageKey: string,
   scopeKey: string,
-): Promise<string | null> {
-  return new Promise<string | null>((resolve, reject) => {
+): Promise<StoredValue | null> {
+  return new Promise<StoredValue | null>((resolve, reject) => {
     let tx: IndexedDbTransactionLike
     try {
       tx = db.transaction(storeName, 'readonly')
@@ -259,26 +324,16 @@ function readRawFromIdb(
       return
     }
     const store = tx.objectStore(storeName)
-    const req = store.get(storageKey)
-    let rawValue: string | null = null
-    req.onsuccess = () => {
-      const value = req.result
-      if (value === undefined || value === null) {
-        rawValue = null
-      } else if (typeof value === 'string') {
-        rawValue = value
-      } else {
-        rawValue = JSON.stringify(value)
-      }
-    }
-    req.onerror = () => {
-      reject(
-        new CheckpointWriteError('Failed to read IndexedDB journal entry.', {
-          cause: req.error,
-          scopeKey,
-        }),
-      )
-    }
+    let rawValue: StoredValue | null = null
+    lookupEntry(
+      store,
+      storageKey,
+      scopeKey,
+      (entry) => {
+        rawValue = entry
+      },
+      reject,
+    )
     tx.oncomplete = () => {
       resolve(rawValue)
     }
@@ -301,12 +356,16 @@ function readRawFromIdb(
   })
 }
 
+function encodeScope(scope: string): string {
+  return scope.replaceAll('%', '%25').replaceAll(':', '%3A')
+}
+
 function listRawFromIdb(
   db: IndexedDbDatabaseLike,
   storeName: string,
   namespacePrefix: string,
   scopePrefix: string,
-): Promise<readonly { readonly scopeKey: string; readonly raw: string }[]> {
+): Promise<readonly { readonly scopeKey: string; readonly raw: StoredValue }[]> {
   return new Promise((resolve, reject) => {
     let tx: IndexedDbTransactionLike
     try {
@@ -326,8 +385,8 @@ function listRawFromIdb(
       )
       return
     }
-    const fullPrefix = `${namespacePrefix}${scopePrefix}`
-    const results: { readonly scopeKey: string; readonly raw: string }[] = []
+    const fullPrefix = `${namespacePrefix}${encodeScope(scopePrefix)}`
+    const results: { readonly scopeKey: string; readonly raw: StoredValue }[] = []
     let hasError = false
     const fail = (err: unknown, message: string) => {
       if (!hasError) {
@@ -338,18 +397,18 @@ function listRawFromIdb(
     const keysReq = store.getAllKeys()
     keysReq.onsuccess = () => {
       const rawKeys = Array.isArray(keysReq.result) ? keysReq.result : []
-      const matching = rawKeys
-        .filter((k): k is string => typeof k === 'string' && k.startsWith(fullPrefix))
-        .sort()
+      const matching = rawKeys.filter(
+        (k): k is string => typeof k === 'string' && k.startsWith(fullPrefix) && !k.includes(':'),
+      )
+
       for (const storageKey of matching) {
-        const scopeKey = storageKey.slice(namespacePrefix.length)
+        const scopeKey = storageKey
+          .slice(namespacePrefix.length)
+          .replaceAll('%3A', ':')
+          .replaceAll('%25', '%')
         const getReq = store.get(storageKey)
         getReq.onsuccess = () => {
-          const val = getReq.result
-          if (val !== undefined && val !== null) {
-            const raw = typeof val === 'string' ? val : JSON.stringify(val)
-            results.push({ scopeKey, raw })
-          }
+          results.push({ scopeKey, raw: { value: getReq.result } })
         }
         getReq.onerror = () => {
           fail(getReq.error, 'Failed to read IndexedDB journal entry during list().')
@@ -361,7 +420,14 @@ function listRawFromIdb(
     }
     tx.oncomplete = () => {
       if (!hasError) {
-        resolve(results)
+        resolve(
+          results.sort((a, b) => {
+            if (a.scopeKey === b.scopeKey) {
+              return 0
+            }
+            return a.scopeKey < b.scopeKey ? -1 : 1
+          }),
+        )
       }
     }
     tx.onerror = () => {
@@ -383,7 +449,7 @@ function runAtomicIdbMutation<T>(
   storageKey: string,
   scopeKey: string,
   strictTransactions: boolean,
-  decide: (currentRaw: string | null) => IdbMutationDecision<T>,
+  decide: (existing: JournalRecord | null) => IdbMutationDecision<T>,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let tx: IndexedDbTransactionLike
@@ -411,26 +477,23 @@ function runAtomicIdbMutation<T>(
       return
     }
 
-    let settledError: unknown
     let hasError = false
     let outputReady = false
     let outputValue: T | undefined
 
     const store = tx.objectStore(storeName)
-    const getReq = store.get(storageKey)
-
-    getReq.onsuccess = () => {
-      const raw = getReq.result
-      let currentRaw: string | null
-      if (raw === undefined || raw === null) {
-        currentRaw = null
-      } else if (typeof raw === 'string') {
-        currentRaw = raw
-      } else {
-        currentRaw = JSON.stringify(raw)
-      }
-      try {
-        const decision = decide(currentRaw)
+    lookupEntry(
+      store,
+      storageKey,
+      scopeKey,
+      (entry) => {
+        const decision = decide(entry === null ? null : decodeStoredValue(scopeKey, entry))
+        // The type diagnostic for a structured-clone value is not an exact discard token.
+        if (entry && typeof entry.value !== 'string') {
+          throw new CheckpointWriteError('IndexedDB journal entry cannot be safely removed.', {
+            scopeKey,
+          })
+        }
         outputValue = decision.result
         outputReady = true
         if (decision.action === 'put') {
@@ -438,29 +501,23 @@ function runAtomicIdbMutation<T>(
         } else {
           store.delete(storageKey)
         }
-      } catch (caught: unknown) {
+      },
+      (caught) => {
         hasError = true
-        settledError = caught
         try {
           tx.abort?.()
-        } catch {
-          // Ignore abort errors; tx.onabort or direct reject handles it.
+        } catch (abortError) {
+          reject(
+            new CheckpointWriteError('Failed to abort IndexedDB write transaction.', {
+              scopeKey,
+              cause: new AggregateError([caught, abortError]),
+            }),
+          )
+          return
         }
         reject(caught)
-      }
-    }
-
-    getReq.onerror = () => {
-      if (!hasError) {
-        hasError = true
-        reject(
-          new CheckpointWriteError('Failed to read existing IndexedDB journal entry.', {
-            cause: getReq.error,
-            scopeKey,
-          }),
-        )
-      }
-    }
+      },
+    )
 
     tx.oncomplete = () => {
       if (!hasError) {
@@ -492,11 +549,10 @@ function runAtomicIdbMutation<T>(
       if (!hasError) {
         hasError = true
         reject(
-          settledError ??
-            new CheckpointWriteError('IndexedDB write transaction aborted.', {
-              cause: tx.error,
-              scopeKey,
-            }),
+          new CheckpointWriteError('IndexedDB write transaction aborted.', {
+            cause: tx.error,
+            scopeKey,
+          }),
         )
       }
     }
@@ -595,8 +651,10 @@ export function createIndexedDbJournalStore(
   let dbPromise: Promise<IndexedDbDatabaseLike> | undefined
   let closed = false
 
+  const namespacePrefix = `${encodeURIComponent(namespace)}/`
+
   function scopedStorageKey(scopeKey: string): string {
-    return `${namespace}::${scopeKey}`
+    return namespacePrefix + encodeScope(scopeKey)
   }
 
   function ensureDatabase(scopeKey: string): Promise<IndexedDbDatabaseLike> {
@@ -628,7 +686,7 @@ export function createIndexedDbJournalStore(
 
   function runScopedMutation<T>(
     scopeKey: string,
-    decide: (currentRaw: string | null) => IdbMutationDecision<T>,
+    decide: (existing: JournalRecord | null) => IdbMutationDecision<T>,
   ): Promise<T> {
     return withScopeLock(scopeKey, async () => {
       try {
@@ -660,7 +718,7 @@ export function createIndexedDbJournalStore(
           assertValidScopeKey(scopeKey)
           const db = await ensureDatabase(scopeKey)
           const raw = await readRawFromIdb(db, storeName, scopedStorageKey(scopeKey), scopeKey)
-          return raw === null ? null : decodeJournalRecord<Payload, Output>(scopeKey, raw)
+          return raw === null ? null : decodeStoredValue<Payload, Output>(scopeKey, raw)
         } catch (caught: unknown) {
           wrapIndexedDbError(caught, scopeKey)
         }
@@ -671,10 +729,8 @@ export function createIndexedDbJournalStore(
     ): Promise<readonly JournalRecord<Payload, Output>[]> {
       try {
         const db = await ensureDatabase(prefix || namespace)
-        const entries = await listRawFromIdb(db, storeName, `${namespace}::`, prefix)
-        return entries.map((entry) =>
-          decodeJournalRecord<Payload, Output>(entry.scopeKey, entry.raw),
-        )
+        const entries = await listRawFromIdb(db, storeName, namespacePrefix, prefix)
+        return entries.map((entry) => decodeStoredValue<Payload, Output>(entry.scopeKey, entry.raw))
       } catch (caught: unknown) {
         wrapIndexedDbError(caught, prefix || namespace)
       }
@@ -682,9 +738,7 @@ export function createIndexedDbJournalStore(
     claim<Payload = unknown, Output = unknown>(
       request: ClaimRequest<Payload>,
     ): Promise<JournalRecord<Payload, Output>> {
-      return runScopedMutation<JournalRecord<Payload, Output>>(request.scopeKey, (currentRaw) => {
-        const existing =
-          currentRaw === null ? null : decodeJournalRecord(request.scopeKey, currentRaw)
+      return runScopedMutation<JournalRecord<Payload, Output>>(request.scopeKey, (existing) => {
         const next = computeClaimRecord<Payload, Output>(existing, request)
         const encoded = serializeCheckedRecord(request.scopeKey, next)
         return { action: 'put', value: encoded, result: next }
@@ -693,9 +747,7 @@ export function createIndexedDbJournalStore(
     settle<Payload = unknown, Output = unknown>(
       request: SettleRequest<Output>,
     ): Promise<JournalRecord<Payload, Output>> {
-      return runScopedMutation<JournalRecord<Payload, Output>>(request.scopeKey, (currentRaw) => {
-        const existing =
-          currentRaw === null ? null : decodeJournalRecord(request.scopeKey, currentRaw)
+      return runScopedMutation<JournalRecord<Payload, Output>>(request.scopeKey, (existing) => {
         const next = computeSettledRecord<Payload, Output>(existing, request)
         const encoded = serializeCheckedRecord(request.scopeKey, next)
         return { action: 'put', value: encoded, result: next }
@@ -706,8 +758,7 @@ export function createIndexedDbJournalStore(
       expectedRevision: string,
       clearOptions?: ClearRecordOptions,
     ): Promise<void> {
-      return runScopedMutation<void>(scopeKey, (currentRaw) => {
-        const existing = currentRaw === null ? null : decodeJournalRecord(scopeKey, currentRaw)
+      return runScopedMutation<void>(scopeKey, (existing) => {
         assertCanClearRecord(
           scopeKey,
           existing,
