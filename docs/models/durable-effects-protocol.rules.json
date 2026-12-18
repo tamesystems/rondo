@@ -178,13 +178,13 @@
   "citations": {
     "canAcquireOwnershipA": [
       "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
-      "packages/durable-effects/src/ownership.ts#createInProcessDispatchOwnership:89-114",
-      "packages/durable-effects/src/ownership.ts#createLockManagerDispatchOwnership:99-145"
+      "packages/durable-effects/src/ownership.ts#createInProcessDispatchOwnership:113-125",
+      "packages/durable-effects/src/ownership.ts#createLockManagerDispatchOwnership:163-185"
     ],
     "canAcquireOwnershipB": [
       "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
-      "packages/durable-effects/src/ownership.ts#createInProcessDispatchOwnership:89-114",
-      "packages/durable-effects/src/ownership.ts#createLockManagerDispatchOwnership:99-145"
+      "packages/durable-effects/src/ownership.ts#createInProcessDispatchOwnership:113-125",
+      "packages/durable-effects/src/ownership.ts#createLockManagerDispatchOwnership:163-185"
     ],
     "holdsOwnershipA": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
     "holdsOwnershipB": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",

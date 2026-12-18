@@ -165,7 +165,7 @@ export interface CheckpointWriteErrorOptions {
 // @public
 export interface ClaimedAttempt<Payload = unknown> extends JournalRecord<Payload, unknown> {
     // (undocumented)
-    readonly __claimedAttemptBrand: "ClaimedAttempt";
+    readonly [claimedAttemptBrand]: true;
     readonly fence?: DispatchLockFence | undefined;
     // (undocumented)
     readonly status: "pending";

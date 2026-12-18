@@ -202,6 +202,8 @@ export interface DispatchLockFence {
   readonly signal?: EffectAbortSignal | undefined
 }
 
+declare const claimedAttemptBrand: unique symbol
+
 /**
  * Active durable attempt minted by `runDurableEffect` strictly AFTER acquiring dispatch ownership
  * and committing a `'pending'` checkpoint. Revoked automatically when dispatch ownership exits
@@ -213,7 +215,7 @@ export interface ClaimedAttempt<Payload = unknown> extends JournalRecord<Payload
   readonly status: 'pending'
   /** Explicit server/backend lock lease fencing handle bound to this attempt, if provided by ownership. */
   readonly fence?: DispatchLockFence | undefined
-  readonly __claimedAttemptBrand: 'ClaimedAttempt'
+  readonly [claimedAttemptBrand]: true
 }
 
 /**

@@ -1,4 +1,5 @@
 import { CheckpointWriteError } from './errors.ts'
+import { assertValidScopeKey } from './internal-utils.ts'
 import type { DispatchLockFence, EffectAbortSignal, JournalDispatchOwnership } from './types.ts'
 
 function extractLockSignal(lock: unknown): EffectAbortSignal | undefined {
@@ -19,6 +20,14 @@ function extractLockSignal(lock: unknown): EffectAbortSignal | undefined {
 function readNonEmptyStringProp(obj: Record<string, unknown>, key: string): string | undefined {
   const val = obj[key]
   return typeof val === 'string' && val.trim() !== '' ? val.trim() : undefined
+}
+
+function readFenceIdentifier(rec: Record<string, unknown>, key: string): string | undefined {
+  const value = rec[key]
+  if (value !== undefined && typeof value !== 'string') {
+    throw new TypeError(`Dispatch fence ${key} must be a string.`)
+  }
+  return value
 }
 
 /**
@@ -44,9 +53,9 @@ export function extractDispatchLockFence(
     readNonEmptyStringProp(rec, 'lockName') ??
     readNonEmptyStringProp(rec, 'name') ??
     fallbackLockName
-  const scopeKey = readNonEmptyStringProp(rec, 'scopeKey')
-  const attemptId = readNonEmptyStringProp(rec, 'attemptId')
-  const revision = readNonEmptyStringProp(rec, 'revision')
+  const scopeKey = readFenceIdentifier(rec, 'scopeKey')
+  const attemptId = readFenceIdentifier(rec, 'attemptId')
+  const revision = readFenceIdentifier(rec, 'revision')
   const signal = extractLockSignal(lock)
   return {
     lockName,
@@ -82,11 +91,15 @@ export interface DispatchLockManagerLike {
  * @public
  */
 export function dispatchOwnershipKey(scopeKey: string, attemptId: string): string {
+  assertValidScopeKey(scopeKey)
+  if (typeof attemptId !== 'string' || /[\uD800-\uDFFF]/u.test(attemptId)) {
+    throw new CheckpointWriteError('Journal attemptId must be a well-formed string.', { scopeKey })
+  }
   return `${encodeURIComponent(scopeKey)}:${encodeURIComponent(attemptId)}`
 }
 
 /**
- * Creates a reference-counted in-process `JournalDispatchOwnership` port scoped to one
+ * Creates an exclusive in-process `JournalDispatchOwnership` port scoped to one
  * storage backend (used by single-process memory and SQLite stores, or as the fallback when
  * no cross-frame `LockManager` is available).
  *
@@ -101,16 +114,14 @@ export function createInProcessDispatchOwnership(
       key: string,
       work: (signal?: EffectAbortSignal, fence?: DispatchLockFence) => Promise<T>,
     ): Promise<T> {
-      active.set(key, (active.get(key) ?? 0) + 1)
+      if ((active.get(key) ?? 0) > 0) {
+        throw new CheckpointWriteError(`Exclusive dispatch ownership lock "${key}" was denied.`)
+      }
+      active.set(key, 1)
       try {
         return await work(undefined, undefined)
       } finally {
-        const count = active.get(key) ?? 0
-        if (count <= 1) {
-          active.delete(key)
-        } else {
-          active.set(key, count - 1)
-        }
+        active.delete(key)
       }
     },
     isHeld(key: string): boolean {
@@ -182,7 +193,7 @@ export function createLockManagerDispatchOwnership(
         return locks.request(
           `${options.lockPrefix}${key}`,
           { mode: 'exclusive', ifAvailable: true },
-          (lock) => lock === null,
+          (lock) => lock === null || lock === undefined,
         )
       }
       const fallbackMap = options.fallbackCounts?.()

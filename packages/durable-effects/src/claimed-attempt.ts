@@ -13,6 +13,7 @@ import type {
 // synchronously right at transport handoff.
 
 interface LivePermitEntry {
+  checking: boolean
   readonly signal?: EffectAbortSignal | undefined
   readonly admit?: (() => boolean) | undefined
   readonly fence?: DispatchLockFence | undefined
@@ -110,11 +111,7 @@ function isLivePendingRecord(value: Record<string, unknown>): boolean {
   )
 }
 
-function evaluatePermitAuthority(
-  value: unknown,
-):
-  | { readonly ok: true; readonly entry: LivePermitEntry }
-  | Exclude<ClaimedAttemptAuthorityCheck, { readonly ok: true }> {
+function evaluatePermitAuthority(value: unknown): ClaimedAttemptAuthorityCheck {
   if (!isPlainObject(value)) {
     return {
       ok: false,
@@ -124,22 +121,24 @@ function evaluatePermitAuthority(
     }
   }
   const entry = LIVE_CLAIMED_ATTEMPTS.get(value)
-  if (entry === undefined || !isLivePendingRecord(value)) {
+  if (entry === undefined || entry.checking || !isLivePendingRecord(value)) {
     return {
       ok: false,
       reason: 'invalid',
       detail: 'ClaimedAttempt permit is missing, forged, already consumed, or revoked.',
     }
   }
-  const signalFailure = checkEntrySignals(entry)
-  if (signalFailure !== undefined) {
-    return signalFailure
+  // Admission can call back into any public authority check on this same permit.
+  entry.checking = true
+  try {
+    return (
+      checkEntrySignals(entry) ??
+      checkEntryAdmission(entry) ??
+      checkEntrySignals(entry) ?? { ok: true }
+    )
+  } finally {
+    entry.checking = false
   }
-  const admitFailure = checkEntryAdmission(entry)
-  if (admitFailure !== undefined) {
-    return admitFailure
-  }
-  return { ok: true, entry }
 }
 
 /**
@@ -149,8 +148,7 @@ function evaluatePermitAuthority(
  * @public
  */
 export function checkClaimedAttemptAuthority(value: unknown): ClaimedAttemptAuthorityCheck {
-  const checked = evaluatePermitAuthority(value)
-  return checked.ok ? { ok: true } : checked
+  return evaluatePermitAuthority(value)
 }
 
 /**
@@ -176,8 +174,7 @@ export function consumeClaimedAttempt(value: unknown): value is ClaimedAttempt {
   if (!evaluatePermitAuthority(value).ok) {
     return false
   }
-  LIVE_CLAIMED_ATTEMPTS.delete(value as object)
-  return true
+  return LIVE_CLAIMED_ATTEMPTS.delete(value as object)
 }
 
 /**
@@ -187,6 +184,30 @@ export interface MintClaimedAttemptOptions {
   readonly signal?: EffectAbortSignal | undefined
   readonly admit?: (() => boolean) | undefined
   readonly fence?: DispatchLockFence | undefined
+}
+
+function bindFence(
+  fence: DispatchLockFence | undefined,
+  record: JournalRecord,
+): DispatchLockFence | undefined {
+  if (fence === undefined) {
+    return undefined
+  }
+  for (const key of ['scopeKey', 'attemptId', 'revision'] as const) {
+    const identifier = fence[key]
+    if (identifier !== undefined && identifier !== record[key]) {
+      throw new TypeError(`Dispatch fence ${key} differs from the persisted claim.`)
+    }
+  }
+  return Object.freeze({
+    lockName: fence.lockName,
+    ownerId: fence.ownerId,
+    fenceToken: fence.fenceToken,
+    scopeKey: record.scopeKey,
+    attemptId: record.attemptId,
+    revision: record.revision,
+    ...(fence.signal !== undefined ? { signal: fence.signal } : {}),
+  })
 }
 
 /**
@@ -204,18 +225,7 @@ export function mintClaimedAttempt<Payload>(
   }
   const frozenPayload =
     record.payload === undefined ? undefined : (parseWireJsonValue(record.payload) as Payload)
-  const frozenFence =
-    options?.fence !== undefined
-      ? Object.freeze({
-          lockName: options.fence.lockName,
-          ownerId: options.fence.ownerId,
-          fenceToken: options.fence.fenceToken,
-          scopeKey: options.fence.scopeKey ?? record.scopeKey,
-          attemptId: options.fence.attemptId ?? record.attemptId,
-          revision: options.fence.revision ?? record.revision,
-          ...(options.fence.signal !== undefined ? { signal: options.fence.signal } : {}),
-        })
-      : undefined
+  const frozenFence = bindFence(options?.fence, record)
   const cloned = Object.freeze({
     ...record,
     steps: deepFreezeValue(record.steps.map((step) => ({ ...step }))),
@@ -223,6 +233,7 @@ export function mintClaimedAttempt<Payload>(
     ...(frozenFence !== undefined ? { fence: frozenFence } : {}),
   })
   LIVE_CLAIMED_ATTEMPTS.set(cloned, {
+    checking: false,
     signal: options?.signal,
     admit: options?.admit,
     fence: frozenFence,
