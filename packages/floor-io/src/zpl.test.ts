@@ -3,6 +3,7 @@ import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
 import {
   clampLabelCopies,
   MAX_LABEL_COPIES,
+  prepareZplLabel,
   renderZplLabel,
   sanitizeZplValue,
   type LabelPrinterDriver,
@@ -45,6 +46,61 @@ describe('Zebra ZPL rendering and sanitization', () => {
     expectTypeOf<LabelPrinterDriver['printZpl']>().toEqualTypeOf<
       (request: LabelPrintRequest) => Promise<LabelPrintReceipt>
     >()
+  })
+
+  it('refuses an inline quantity outside 1..50 before rendering', () => {
+    for (const quantity of [51, 0, -1]) {
+      expect(() => renderZplLabel('^XA^PQ' + quantity + '^XZ', {}, 1)).toThrow(
+        'Set the label template quantity to a number from 1 to 50.',
+      )
+    }
+    expect(renderZplLabel('^XA^PQ50,0,1,N^XZ', {}, 1)).toBe('^XA^PQ50,0,1,N^XZ')
+  })
+
+  it('removes scanner separators and other C0 controls while preserving printable Unicode', () => {
+    expect(renderZplLabel('^FD{{lot}}^FS', { lot: 'LOT\u001dA' })).toBe('^FDLOTA^FS')
+    for (let code = 0; code < 32; code++) {
+      const expected = [9, 10, 13].includes(code) ? 'é 碼' : 'é碼'
+      expect(sanitizeZplValue('é' + String.fromCharCode(code) + '碼')).toBe(expected)
+    }
+  })
+
+  it('renders a blank for empty, noncanonical and inherited array-index segments', () => {
+    const items = [{ name: 'A' }, { name: 'B' }]
+    const inherited: unknown[] = []
+    inherited.length = 1
+    Object.setPrototypeOf(inherited, items)
+    expect(
+      renderZplLabel('{{items..name}}|{{items.01.name}}|{{inherited.0.name}}|{{items.1.name}}', {
+        items,
+        inherited,
+      }),
+    ).toBe('|||B')
+  })
+
+  const cyclic: Record<string, unknown> = {}
+  cyclic.self = cyclic
+  it.each([
+    ['bigint', 1n],
+    ['cycle', cyclic],
+    ['symbol', Symbol()],
+  ] as const)(
+    'normalizes unsupported %s fields and rejects them during rendering',
+    (_name, value) => {
+      expect(sanitizeZplValue(value)).toBe('')
+      expect(prepareZplLabel('^XA^XZ', {}, value)).toEqual({
+        error: 'Use a number for the requested label copies.',
+      })
+      expect(() => renderZplLabel('^FD{{value}}^FS', () => value)).toThrow(
+        'Use a supported value for label field "value".',
+      )
+    },
+  )
+
+  it('defaults unsupported copy inputs to one without coercing them', () => {
+    expect(clampLabelCopies(Symbol())).toBe(1)
+    expect(clampLabelCopies(3n)).toBe(1)
+    expect(clampLabelCopies(cyclic)).toBe(1)
   })
 
   it('requires printZpl drivers to resolve a LabelPrintReceipt', () => {

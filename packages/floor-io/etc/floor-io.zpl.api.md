@@ -47,6 +47,17 @@ export interface LabelPrintRequest {
 export const MAX_LABEL_COPIES: number;
 
 // @public
+export function prepareZplLabel(template: string, values: ZplValueResolver | Readonly<Record<string, unknown>>, requestedCopies?: unknown): {
+    readonly zpl: string;
+    readonly copies: number;
+} | {
+    readonly error: string;
+};
+
+// @public
+export function readZplPath(source: unknown, path: string): unknown;
+
+// @public
 export function renderZplLabel(template: string, values: ZplValueResolver | Readonly<Record<string, unknown>>, copies?: number): string;
 
 // @public

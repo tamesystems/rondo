@@ -2,6 +2,8 @@ import {
   clampLabelCopies,
   isLabelPrintNotSentError,
   LabelPrintNotSentError,
+  prepareZplLabel as prepareFloorZplLabel,
+  readZplPath,
   renderZplLabel as renderFloorZplLabel,
   sanitizeZplValue,
   type LabelPrinterDriver,
@@ -9,7 +11,7 @@ import {
   type LabelPrintRequest,
 } from '@tamesystems/floor-io/zpl'
 
-import { readPath, type EvalContext } from './eval.ts'
+import type { EvalContext } from './eval.ts'
 
 // Zebra ZPL label rendering with injection sanitization for plant & warehouse printers
 // (Bluetooth / TCP raw socket 9100 via pluggable `LabelPrinterDriver`).
@@ -27,15 +29,15 @@ export {
 
 function resolveZplToken(token: string, ctx: EvalContext): unknown {
   if (token.startsWith('state.')) {
-    return readPath(ctx.state, token.slice('state.'.length))
+    return readZplPath(ctx.state, token.slice('state.'.length))
   }
   if (token.startsWith('item.')) {
-    return readPath(ctx.item, token.slice('item.'.length))
+    return readZplPath(ctx.item, token.slice('item.'.length))
   }
   if (token.startsWith('user.')) {
-    return readPath(ctx.user, token.slice('user.'.length))
+    return readZplPath(ctx.user, token.slice('user.'.length))
   }
-  return readPath(ctx.state, token)
+  return readZplPath(ctx.state, token)
 }
 
 /**
@@ -44,4 +46,8 @@ function resolveZplToken(token: string, ctx: EvalContext): unknown {
  */
 export function renderZplLabel(template: string, ctx: EvalContext, copies = 1): string {
   return renderFloorZplLabel(template, (token) => resolveZplToken(token, ctx), copies)
+}
+
+export function prepareZplLabel(template: string, ctx: EvalContext, copies: unknown) {
+  return prepareFloorZplLabel(template, (token) => resolveZplToken(token, ctx), copies)
 }

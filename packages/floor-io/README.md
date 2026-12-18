@@ -38,3 +38,11 @@ const zpl = renderZplLabel(
   2,
 )
 ```
+
+## ZPL label preparation
+
+Use `prepareZplLabel(template, values, copies)` to get the rendered ZPL and effective copy count together. A literal `^PQ` quantity takes precedence and must be from 1 through 50. Without a literal quantity, requested numeric copies are rounded down and clamped to that range. Preparation returns an `error` for an out-of-range literal or unsupported input. The string-only `renderZplLabel` helper throws a RangeError for these preparation errors.
+
+Record lookup uses own properties and canonical array indices such as `items.0.name`. Missing paths, empty segments, inherited properties, and noncanonical array indices such as `01` render as an empty string. Printable Unicode is preserved. Runs of carriage returns, line feeds, and tabs become a space. All other C0 controls, including the barcode group separator, are removed along with ZPL command prefixes.
+
+Null and undefined fields render as blank. Strings, numbers, booleans and JSON-serializable records and arrays are supported. Standalone `sanitizeZplValue` returns an empty string for unsupported values, including BigInt, symbols and cyclic data. Standalone `clampLabelCopies` returns one for unsupported copy inputs.

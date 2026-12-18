@@ -78,7 +78,7 @@ export type ZplValueResolver = (path: string) => unknown
 
 const FORBIDDEN_SEGMENTS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
 
-function formatPrimitiveValue(value: unknown): string {
+function formatFieldValue(value: unknown, token: string): string | { readonly error: string } {
   if (value === undefined || value === null) {
     return ''
   }
@@ -88,30 +88,43 @@ function formatPrimitiveValue(value: unknown): string {
   if (typeof value === 'number' || typeof value === 'boolean') {
     return String(value)
   }
-  return JSON.stringify(value) ?? ''
+  const unsupported = { error: `Use a supported value for label field "${token}".` }
+  try {
+    const json = JSON.stringify(value, (_key, field: unknown) => {
+      if (typeof field === 'symbol' || typeof field === 'function') {
+        throw new Error('Unsupported label field')
+      }
+      return field
+    })
+    return json ?? unsupported
+  } catch {
+    return unsupported
+  }
 }
 
-function readOwnPath(source: unknown, path: string): unknown {
+/**
+ * Reads an own dot-separated label field, returning undefined for missing paths.
+ * @public
+ */
+export function readZplPath(source: unknown, path: string): unknown {
   let current: unknown = source
   for (const segment of path.split('.')) {
-    if (FORBIDDEN_SEGMENTS.has(segment) || current === null || current === undefined) {
+    if (
+      segment === '' ||
+      FORBIDDEN_SEGMENTS.has(segment) ||
+      current === null ||
+      typeof current !== 'object' ||
+      !Object.hasOwn(current, segment)
+    ) {
       return undefined
     }
-    if (Array.isArray(current)) {
-      const index = Number(segment)
-      if (!Number.isInteger(index) || index < 0 || index >= current.length) {
-        return undefined
-      }
-      current = current[index]
-    } else if (typeof current === 'object') {
-      const record = current as Record<string, unknown>
-      if (!Object.hasOwn(record, segment)) {
-        return undefined
-      }
-      current = record[segment]
-    } else {
+    if (
+      Array.isArray(current) &&
+      (!/^(0|[1-9]\d*)$/.test(segment) || Number(segment) >= current.length)
+    ) {
       return undefined
     }
+    current = (current as Record<string, unknown>)[segment]
   }
   return current
 }
@@ -122,8 +135,14 @@ function readOwnPath(source: unknown, path: string): unknown {
  * @public
  */
 export function sanitizeZplValue(raw: unknown): string {
-  return formatPrimitiveValue(raw)
+  const text = formatFieldValue(raw, 'value')
+  return typeof text === 'string' ? sanitizeFieldText(text) : ''
+}
+
+function sanitizeFieldText(value: string): string {
+  return value
     .replaceAll(/[\r\n\t]+/g, ' ')
+    .replaceAll(/\p{Cc}/gu, (char) => (char.charCodeAt(0) < 32 ? '' : char))
     .replaceAll('^', '')
     .replaceAll('~', '')
     .trim()
@@ -134,7 +153,17 @@ export function sanitizeZplValue(raw: unknown): string {
  * @public
  */
 export function clampLabelCopies(raw: unknown): number {
-  const num = typeof raw === 'number' ? raw : Number(raw)
+  return parseLabelCopies(raw) ?? 1
+}
+
+function parseLabelCopies(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || typeof raw === 'boolean') {
+    return 1
+  }
+  if (typeof raw !== 'number' && typeof raw !== 'string') {
+    return undefined
+  }
+  const num = Number(raw)
   if (!Number.isFinite(num) || num < 1) {
     return 1
   }
@@ -152,15 +181,53 @@ export function renderZplLabel(
   values: ZplValueResolver | Readonly<Record<string, unknown>>,
   copies: number = 1,
 ): string {
-  const safeCopies = clampLabelCopies(copies)
-  const resolveToken: ZplValueResolver =
-    typeof values === 'function' ? values : (path: string): unknown => readOwnPath(values, path)
+  const job = prepareZplLabel(template, values, copies)
+  if ('error' in job) {
+    throw new RangeError(job.error)
+  }
+  return job.zpl
+}
+
+/**
+ * Prepares the rendered bytes and effective quantity together, or returns a pre-dispatch error.
+ * @public
+ */
+export function prepareZplLabel(
+  template: string,
+  values: ZplValueResolver | Readonly<Record<string, unknown>>,
+  requestedCopies: unknown = 1,
+): { readonly zpl: string; readonly copies: number } | { readonly error: string } {
+  const requested = parseLabelCopies(requestedCopies)
+  if (requested === undefined) {
+    return { error: 'Use a number for the requested label copies.' }
+  }
+  const resolveToken =
+    typeof values === 'function' ? values : (path: string) => readZplPath(values, path)
+  let error: string | undefined
   const interpolated = template.replaceAll(
     /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g,
-    (_match: string, tok: string): string => sanitizeZplValue(resolveToken(tok)),
+    (_match: string, token: string): string => {
+      const text = formatFieldValue(resolveToken(token), token)
+      if (typeof text !== 'string') {
+        error = text.error
+        return ''
+      }
+      return sanitizeFieldText(text)
+    },
   )
-  if (safeCopies > 1 && !interpolated.includes('^PQ') && interpolated.includes('^XZ')) {
-    return interpolated.replace('^XZ', `^PQ${safeCopies}\n^XZ`)
+  if (error !== undefined) {
+    return { error }
   }
-  return interpolated
+  let copies = requested
+  for (const quantity of interpolated.matchAll(/\^PQ(-?\d+)/g)) {
+    copies = Number(quantity[1])
+    if (copies < 1 || copies > MAX_LABEL_COPIES) {
+      return { error: `Set the label template quantity to a number from 1 to ${MAX_LABEL_COPIES}.` }
+    }
+  }
+  const zpl =
+    copies > 1 && !interpolated.includes('^PQ')
+      ? interpolated.replace('^XZ', `^PQ${copies}\n^XZ`)
+      : interpolated
+  return { copies, zpl }
 }

@@ -1,7 +1,7 @@
 import { requireStackEffectMode, type StackEffectMode } from './bulk-recovery.ts'
 import { compileLabelPrintIntent, executeIntent } from './durable-write-capability.ts'
 import { evaluateExpr, evaluateText } from './eval.ts'
-import { clampLabelCopies, renderZplLabel } from './label-print.ts'
+import { prepareZplLabel } from './label-print.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
 import type { StackAction, StackSpec } from './spec.ts'
@@ -124,20 +124,23 @@ function resolvePrintRequest(
   action: PrintLabelAction,
   host: SessionControllerHost,
   item?: Record<string, unknown>,
-): {
-  readonly copies: number
-  readonly endpoint: string | undefined
-  readonly zpl: string
-  readonly copyWord: 'copy' | 'copies'
-} {
+) {
   const ctx = host.context(item)
-  const copies =
-    action.copies !== undefined ? clampLabelCopies(evaluateExpr(action.copies, ctx)) : 1
+  const requested = action.copies !== undefined ? evaluateExpr(action.copies, ctx) : 1
+  const job = prepareZplLabel(action.zplTemplate ?? '', ctx, requested)
+  if ('error' in job) {
+    host.setNotice({
+      status: 'failure',
+      headline: `Could not print "${action.label}"`,
+      guidance: job.error,
+    })
+    host.notify()
+    return undefined
+  }
   const endpoint = action.printerEndpoint
     ? evaluateText(action.printerEndpoint, ctx).trim()
     : undefined
-  const zpl = renderZplLabel(action.zplTemplate ?? '', ctx, copies)
-  return { copies, endpoint, zpl, copyWord: copies === 1 ? 'copy' : 'copies' }
+  return { ...job, endpoint, copyWord: job.copies === 1 ? 'copy' : 'copies' }
 }
 
 async function runSessionPrintZpl(
@@ -146,7 +149,11 @@ async function runSessionPrintZpl(
   item?: Record<string, unknown>,
 ): Promise<boolean> {
   const mode = requireStackEffectMode(host.env)
-  const { copies, endpoint, zpl, copyWord } = resolvePrintRequest(action, host, item)
+  const request = resolvePrintRequest(action, host, item)
+  if (request === undefined) {
+    return false
+  }
+  const { copies, endpoint, zpl, copyWord } = request
   const printer = host.env.labelPrinter
   if (printer === undefined) {
     host.setStateRecord({ ...host.getState(), __lastRenderedZpl: zpl })

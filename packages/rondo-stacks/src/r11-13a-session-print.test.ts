@@ -103,6 +103,34 @@ function makeStrictEnv(options?: {
 }
 
 describe('R11.13a — session print through the durable gateway', () => {
+  it('uses the inline count for the printer, checkpoint and notice', async () => {
+    const printZpl = vi.fn(async () => ({ acknowledged: false }))
+    const { env, store } = makeStrictEnv({ printer: { printZpl } })
+    const session = new StackSession(() => {}, env)
+    session.sync(printSpec(), makeE1())
+    await session.runActions([{ ...PRINT_ACTION, zplTemplate: '^XA^PQ2^XZ', copies: 5 }])
+    expect(printZpl).toHaveBeenCalledWith(expect.objectContaining({ copies: 2, zpl: '^XA^PQ2^XZ' }))
+    expect(await store.list('v2|mutation-checkpoint|')).toMatchObject([
+      { payload: { resolvedInputs: { copies: 2 }, inputsSummary: '2 copies' } },
+    ])
+    expect(session.snapshot.notice?.guidance).toContain('Sent 2 copies')
+    session.dispose()
+  })
+
+  it('refuses an over-cap template before claiming or sending the print', async () => {
+    const printZpl = vi.fn(async () => ({ acknowledged: true }))
+    const { env, store } = makeStrictEnv({ printer: { printZpl } })
+    const session = new StackSession(() => {}, env)
+    session.sync(printSpec(), makeE1())
+    await session.runActions([{ ...PRINT_ACTION, zplTemplate: '^XA^PQ51^XZ' }])
+    expect(printZpl).not.toHaveBeenCalled()
+    expect(await store.list('v2|mutation-checkpoint|')).toHaveLength(0)
+    expect(session.snapshot.notice?.guidance).toBe(
+      'Set the label template quantity to a number from 1 to 50.',
+    )
+    session.dispose()
+  })
+
   it('requires effectMode at the type level and fails closed with a typed error when runtime config omits it', async () => {
     const baseEnv = createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })
     const { effectMode: omittedMode, ...withoutMode } = baseEnv
