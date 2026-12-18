@@ -169,6 +169,62 @@ function paintDot(pixels: Uint8Array, width: number, height: number, cx: number,
   }
 }
 
+// Clip rounded pixel coordinates with exact ratios. For opposite large finite endpoints,
+// even their difference can overflow a Number, and distinct pad edges can round to the same t.
+function clipSegment(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+  height: number,
+): readonly [number, number, number, number] | undefined {
+  // The 3-by-3 brush can reach the pad from one pixel beyond its edges.
+  function withinBrushRange(start: number, end: number, size: number): boolean {
+    return Math.min(start, end) >= -1 && Math.max(start, end) <= size
+  }
+  if (withinBrushRange(x0, x1, width) && withinBrushRange(y0, y1, height)) {
+    return [x0, y0, x1, y1]
+  }
+
+  const x = BigInt(x0)
+  const y = BigInt(y0)
+  const dx = BigInt(x1) - x
+  const dy = BigInt(y1) - y
+  type Ratio = readonly [bigint, bigint]
+  let enter: Ratio = [0n, 1n]
+  let exit: Ratio = [1n, 1n]
+
+  // Each pad edge restricts the interval of t satisfying direction * t <= limit.
+  const edges = [
+    [-dx, x + 1n],
+    [dx, BigInt(width) - x],
+    [-dy, y + 1n],
+    [dy, BigInt(height) - y],
+  ] as const
+  for (const [direction, limit] of edges) {
+    if (direction === 0n && limit < 0n) {
+      return undefined
+    }
+    if (direction < 0n && -limit * enter[1] > enter[0] * -direction) {
+      enter = [-limit, -direction]
+    }
+    if (direction > 0n && limit * exit[1] < exit[0] * direction) {
+      exit = [limit, direction]
+    }
+  }
+  if (enter[0] * exit[1] > exit[0] * enter[1]) {
+    return undefined
+  }
+
+  function pixel(origin: bigint, delta: bigint, [n, d]: Ratio): number {
+    // Shift by one so integer division rounds ties toward +Infinity even at the lower edge.
+    const shifted = (origin + 1n) * d + delta * n
+    return Number((2n * shifted + d) / (2n * d)) - 1
+  }
+  return [pixel(x, dx, enter), pixel(y, dy, enter), pixel(x, dx, exit), pixel(y, dy, exit)]
+}
+
 function drawSegment(
   pixels: Uint8Array,
   width: number,
@@ -176,10 +232,26 @@ function drawSegment(
   a: SignaturePoint,
   b: SignaturePoint,
 ): void {
-  const x0 = Math.round(a.x)
-  const y0 = Math.round(a.y)
-  const x1 = Math.round(b.x)
-  const y1 = Math.round(b.y)
+  if (
+    !Number.isFinite(a.x) ||
+    !Number.isFinite(a.y) ||
+    !Number.isFinite(b.x) ||
+    !Number.isFinite(b.y)
+  ) {
+    throw new RangeError('Signature coordinates must be finite')
+  }
+  const clipped = clipSegment(
+    Math.round(a.x),
+    Math.round(a.y),
+    Math.round(b.x),
+    Math.round(b.y),
+    width,
+    height,
+  )
+  if (!clipped) {
+    return
+  }
+  const [x0, y0, x1, y1] = clipped
   const steps = Math.max(1, Math.abs(x1 - x0), Math.abs(y1 - y0))
   for (let i = 0; i <= steps; i += 1) {
     const t = i / steps
@@ -204,6 +276,11 @@ function rasterizeStrokes(
   }
 }
 
+function rasterDimension(value: number | undefined, fallback: number, maximum: number): number {
+  const dimension = value === undefined || Number.isNaN(value) ? fallback : Math.trunc(value)
+  return Math.max(32, Math.min(dimension, maximum))
+}
+
 /**
  * Rasterizes freehand ink strokes into a valid 8-bit grayscale PNG (`image/png`) with raw bytes
  * and an RFC 2397 base64 data URI.
@@ -213,8 +290,8 @@ export function encodeSignatureRasterPng(
   strokes: readonly SignatureStroke[],
   options?: SignaturePngOptions,
 ): EncodedSignaturePng {
-  const width = Math.max(32, Math.min(options?.width ?? DEFAULT_WIDTH, 640))
-  const height = Math.max(32, Math.min(options?.height ?? DEFAULT_HEIGHT, 320))
+  const width = rasterDimension(options?.width, DEFAULT_WIDTH, 640)
+  const height = rasterDimension(options?.height, DEFAULT_HEIGHT, 320)
   const stride = width + 1
   const raw = new Uint8Array(stride * height)
   raw.fill(0xff)

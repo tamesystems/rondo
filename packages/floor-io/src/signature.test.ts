@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { inflateSync } from 'node:zlib'
+
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { encodeSignatureRasterPng } from './signature.ts'
 
@@ -70,5 +72,96 @@ describe('Freehand signature raster PNG encoder', () => {
     )
     const blankSmall = encodeSignatureRasterPng([], { width: 32, height: 32 })
     expect(inked.bytes).not.toEqual(blankSmall.bytes)
+  })
+})
+
+// Decode the encoder's 8-bit grayscale, filter-0 PNG subset independently of its zlib writer.
+function decodeRows(bytes: Uint8Array): Buffer[] {
+  const png = Buffer.from(bytes)
+  const width = png.readUInt32BE(16)
+  const height = png.readUInt32BE(20)
+  expect(width).toBeGreaterThan(0)
+  expect(height).toBeGreaterThan(0)
+  const idat = []
+  for (let offset = 8; offset < png.length;) {
+    const length = png.readUInt32BE(offset)
+    if (png.toString('ascii', offset + 4, offset + 8) === 'IDAT') {
+      idat.push(png.subarray(offset + 8, offset + 8 + length))
+    }
+    offset += 12 + length
+  }
+  const raw = inflateSync(Buffer.concat(idat))
+  expect(raw.length).toBe((width + 1) * height)
+  return Array.from({ length: height }, (_, y) => {
+    const start = y * (width + 1)
+    expect(raw[start]).toBe(0)
+    return raw.subarray(start + 1, start + 1 + width)
+  })
+}
+
+it.each([
+  [32.5, 32, 32, 32],
+  [NaN, 32, 320, 32],
+  [640, 320.5, 640, 320],
+])('decodes scanlines for dimensions %s by %s', (width, height, expectedWidth, expectedHeight) => {
+  const stroke = [{ x: expectedWidth - 1, y: expectedHeight - 1 }]
+  const rows = decodeRows(encodeSignatureRasterPng([stroke], { width, height }).bytes)
+  expect(rows).toHaveLength(expectedHeight)
+  expect(rows[0]).toHaveLength(expectedWidth)
+  expect(rows[0]?.[0]).toBe(255)
+  expect(rows.at(-1)?.at(-1)).toBe(22)
+})
+
+// Interrupt the legacy unbounded pixel walk deterministically, including on infinite input.
+function withPixelBudget(run: () => void): void {
+  const round = Math.round
+  let calls = 0
+  const spy = vi.spyOn(Math, 'round').mockImplementation((value) => {
+    if (++calls > 4096) {
+      throw new Error('Pixel budget exceeded')
+    }
+    return round(value)
+  })
+  try {
+    run()
+  } finally {
+    spy.mockRestore()
+  }
+}
+
+it('rejects non-finite stroke coordinates', () => {
+  withPixelBudget(() => {
+    for (const point of [
+      { x: Infinity, y: 0 },
+      { x: 0, y: NaN },
+    ]) {
+      expect(() => encodeSignatureRasterPng([[{ x: 0, y: 0 }, point]])).toThrow(RangeError)
+    }
+  })
+})
+
+it('clips distant crossing strokes and discards strokes that miss the pad', () => {
+  const far = Number.MAX_VALUE
+  const strokes = [
+    [
+      { x: -far, y: -far },
+      { x: far, y: far },
+    ],
+    [
+      { x: 10, y: -far },
+      { x: 10, y: far },
+    ],
+    [
+      { x: -far, y: -10 },
+      { x: far, y: -10 },
+    ],
+  ]
+  withPixelBudget(() => {
+    const rows = decodeRows(encodeSignatureRasterPng(strokes, { width: 32, height: 32 }).bytes)
+    for (const [y, row] of rows.entries()) {
+      for (const [x, pixel] of row.entries()) {
+        expect(pixel).toBe(Math.abs(x - y) <= 2 || Math.abs(x - 10) <= 1 ? 22 : 255)
+      }
+    }
   })
 })

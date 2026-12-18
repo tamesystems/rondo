@@ -64,3 +64,26 @@ describe('GPS & Geofence utilities', () => {
     expect(formatLocationSummary(undefined)).toBe('')
   })
 })
+
+it('uses the inclusive unrounded radius for geofence membership', () => {
+  const center = { latitude: 0, longitude: 0 }
+  const point = { latitude: 0.000903, longitude: 0 }
+  expect(evaluateGeofence(point, { ...center, radiusMeters: 100 })).toEqual({
+    inside: false,
+    distanceMeters: 100,
+    radiusMeters: 100,
+  })
+  const radiusMeters = haversineDistanceMeters(point, center)
+  expect(evaluateGeofence(point, { ...center, radiusMeters }).inside).toBe(true)
+})
+
+it('omits invalid accuracy and preserves zero', () => {
+  const point = { latitude: 0, longitude: 0 }
+  for (const accuracyMeters of [-5, Infinity, NaN]) {
+    expect(parseLocationValue({ ...point, accuracyMeters })).toStrictEqual(point)
+  }
+  expect(parseLocationValue({ ...point, accuracyMeters: 0 })).toStrictEqual({
+    ...point,
+    accuracyMeters: 0,
+  })
+})

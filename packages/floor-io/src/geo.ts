@@ -58,10 +58,10 @@ export function haversineDistanceMeters(a: GeoPoint, b: GeoPoint): number {
  * @public
  */
 export function evaluateGeofence(point: GeoPoint, fence: GeofenceSpec): GeofenceCheckResult {
-  const distanceMeters = Math.round(haversineDistanceMeters(point, fence))
+  const distanceMeters = haversineDistanceMeters(point, fence)
   return {
     inside: distanceMeters <= fence.radiusMeters,
-    distanceMeters,
+    distanceMeters: Math.round(distanceMeters),
     radiusMeters: fence.radiusMeters,
   }
 }
@@ -81,11 +81,13 @@ function parseLocationObject(raw: Record<string, unknown>): GeoPoint | undefined
   if (typeof lat !== 'number' || typeof lon !== 'number' || !isValidCoordinates(lat, lon)) {
     return undefined
   }
-  const hasAccuracy = typeof raw.accuracyMeters === 'number' && Number.isFinite(raw.accuracyMeters)
+  const accuracyMeters = raw.accuracyMeters
+  const hasAccuracy =
+    typeof accuracyMeters === 'number' && Number.isFinite(accuracyMeters) && accuracyMeters >= 0
   return {
     latitude: lat,
     longitude: lon,
-    ...(hasAccuracy ? { accuracyMeters: raw.accuracyMeters as number } : {}),
+    ...(hasAccuracy ? { accuracyMeters } : {}),
     ...(typeof raw.capturedAt === 'string' ? { capturedAt: raw.capturedAt } : {}),
   }
 }
