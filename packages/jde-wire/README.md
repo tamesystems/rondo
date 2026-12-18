@@ -18,6 +18,8 @@ Runs in browsers, Node.js, and React Native / Hermes (`ES2022` only — zero DOM
 
 By default, `decodeOperationResponse` uses the same acknowledgement rule as `classifyMutationOutcome` for a mutation. If the operation has its own proof of completion, supply `confirmsMutation` to `defineOperation`. For example, `confirmsMutation: (value) => value.documentNumber > 0` suits a response schema that validates a numeric document number assigned on commit. The decoder checks that the raw envelope is complete and nonempty, validates the response, then requires the predicate to return `true`. A false result or a thrown error settles the write as `uncertain`.
 
+REST enforces the operation’s response byte limit before decoding, with a default of 2 MiB. Parsed-only hosts such as JAS accept operations that omit the limit and refuse explicitly limited operations before dispatch.
+
 ## Quick example
 
 ```ts

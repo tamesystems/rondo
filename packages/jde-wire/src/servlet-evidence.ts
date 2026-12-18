@@ -1,5 +1,6 @@
 import { isCompleteEnvelope } from './grid.ts'
-import { isPlainRecord, ownField } from './reply-scan.ts'
+import { ownEnumerableKeys } from './inspection-budget.ts'
+import { isPlainRecord, ownField, REPLY_NODES_MAX } from './reply-scan.ts'
 import {
   classifyMutationOutcome,
   classifyOutcome,
@@ -634,7 +635,11 @@ function scanRawFormNodes(raw: unknown): RawFormScan {
   }
   const nodes: Readonly<Record<string, unknown>>[] = []
   let malformedCount = 0
-  for (const key of Object.keys(raw)) {
+  let remaining = REPLY_NODES_MAX - 1
+  for (const key of ownEnumerableKeys(raw)) {
+    if (--remaining < 0) {
+      return { nodes, malformedCount: malformedCount + 1 }
+    }
     if (!key.startsWith('fs_')) {
       continue
     }

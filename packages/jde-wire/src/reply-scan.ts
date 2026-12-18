@@ -1,3 +1,5 @@
+import { ownEnumerableKeys, reserve, type InspectionBudget } from './inspection-budget.ts'
+
 /**
  * Maximum nesting depth inspected in a JD Edwards reply envelope.
  *
@@ -188,7 +190,7 @@ function sanitizeSummaryRecord(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   let count = 0
-  for (const key of Object.keys(record)) {
+  for (const key of ownEnumerableKeys(record)) {
     if (count >= SUMMARY_MAX_KEYS) {
       out['...'] = 'truncated'
       break
@@ -233,6 +235,7 @@ interface ScanState {
 interface WorkItem {
   readonly depth: number
   readonly errorContext: boolean
+  readonly businessErrorArray?: boolean
   readonly value: unknown
 }
 
@@ -326,19 +329,6 @@ function isBusinessErrorItem(item: unknown): boolean {
   )
 }
 
-function hasBusinessError(part: unknown): boolean {
-  if (!Array.isArray(part)) {
-    return isBusinessErrorItem(part)
-  }
-  // The scanner already treats an error array outside its visit budget as invalid.
-  for (const item of part.slice(0, REPLY_NODES_MAX)) {
-    if (!isBusinessErrorItem(item)) {
-      return false
-    }
-  }
-  return true
-}
-
 function inspectRecordEntry(
   key: string,
   part: unknown,
@@ -357,7 +347,7 @@ function inspectRecordEntry(
   const isWarn = WARNING_FIELDS.has(key)
   if (isError && isPopulated(part)) {
     state.failure = true
-    if (!hasBusinessError(part)) {
+    if (!Array.isArray(part) && !isBusinessErrorItem(part)) {
       state.ambiguousError = true
     }
   }
@@ -368,6 +358,7 @@ function inspectRecordEntry(
     work.push({
       depth: node.depth + 1,
       errorContext: isError || isWarn || node.errorContext,
+      businessErrorArray: isError,
       value: part,
     })
   }
@@ -386,7 +377,7 @@ function inspectRecordNode(
   if (typeof rootErrorCode === 'string' && rootErrorCode.trim() !== '') {
     state.domainCode = rootErrorCode.trim()
   }
-  for (const key of Object.keys(record)) {
+  for (const key of ownEnumerableKeys(record)) {
     if (--state.budget < 0) {
       state.invalid = true
       return
@@ -417,6 +408,9 @@ function inspectWorkNode(
       return
     }
     for (const child of node.value) {
+      if (node.businessErrorArray && !isBusinessErrorItem(child)) {
+        state.ambiguousError = true
+      }
       work.push({ depth: node.depth + 1, errorContext: node.errorContext, value: child })
     }
     return
@@ -473,8 +467,8 @@ function firstNonEmptyString(
   return undefined
 }
 
-function firstErrorArrayMessage(list: unknown): string | undefined {
-  if (!Array.isArray(list)) {
+function firstErrorArrayMessage(list: unknown, budget: InspectionBudget): string | undefined {
+  if (!Array.isArray(list) || !reserve(budget, list.length)) {
     return undefined
   }
   for (const item of list) {
@@ -491,7 +485,10 @@ function firstErrorArrayMessage(list: unknown): string | undefined {
   return undefined
 }
 
-function extractRecordErrorMessage(record: Record<string, unknown>): string | undefined {
+function extractRecordErrorMessage(
+  record: Record<string, unknown>,
+  budget: InspectionBudget,
+): string | undefined {
   const direct = firstNonEmptyString(record, [
     'jde__simpleMessage',
     'message',
@@ -504,7 +501,7 @@ function extractRecordErrorMessage(record: Record<string, unknown>): string | un
     return direct
   }
   for (const key of ['sysErrors', 'errors', 'jde__errors'] as const) {
-    const found = firstErrorArrayMessage(ownField(record, key))
+    const found = firstErrorArrayMessage(ownField(record, key), budget)
     if (found !== undefined) {
       return found
     }
@@ -516,8 +513,12 @@ function enqueueErrorMessageChildren(
   work: { readonly depth: number; readonly node: Record<string, unknown> }[],
   record: Record<string, unknown>,
   nextDepth: number,
+  budget: InspectionBudget,
 ): void {
-  for (const key of Object.keys(record)) {
+  for (const key of ownEnumerableKeys(record)) {
+    if (!reserve(budget, 1)) {
+      return
+    }
     if (IGNORED_ERROR_MESSAGE_KEYS.has(key)) {
       continue
     }
@@ -525,6 +526,9 @@ function enqueueErrorMessageChildren(
     if (isPlainRecord(child)) {
       work.push({ depth: nextDepth, node: child })
     } else if (Array.isArray(child) && ERROR_MESSAGE_ARRAY_KEYS.has(key)) {
+      if (!reserve(budget, child.length)) {
+        return
+      }
       for (const entry of child) {
         if (isPlainRecord(entry)) {
           work.push({ depth: nextDepth, node: entry })
@@ -546,16 +550,16 @@ export function extractAisErrorMessage(value: unknown): string | undefined {
   const work: { readonly depth: number; readonly node: Record<string, unknown> }[] = [
     { depth: 0, node: value },
   ]
-  let budget = REPLY_NODES_MAX
-  for (let item = work.shift(); item !== undefined; item = work.shift()) {
-    if (item.depth > REPLY_DEPTH_MAX || --budget < 0) {
+  const budget = { remaining: REPLY_NODES_MAX - 1 }
+  for (const item of work) {
+    if (item.depth > REPLY_DEPTH_MAX) {
       return undefined
     }
-    const found = extractRecordErrorMessage(item.node)
+    const found = extractRecordErrorMessage(item.node, budget)
     if (found !== undefined) {
       return found
     }
-    enqueueErrorMessageChildren(work, item.node, item.depth + 1)
+    enqueueErrorMessageChildren(work, item.node, item.depth + 1, budget)
   }
   return undefined
 }
@@ -564,9 +568,13 @@ function enqueuePatternChildren(
   work: { readonly depth: number; readonly value: unknown }[],
   nodeValue: unknown,
   nextDepth: number,
+  budget: InspectionBudget,
   extraKeys?: ReadonlySet<string>,
 ): boolean {
   if (Array.isArray(nodeValue)) {
+    if (!reserve(budget, nodeValue.length)) {
+      return false
+    }
     for (const child of nodeValue) {
       work.push({ depth: nextDepth, value: child })
     }
@@ -575,7 +583,10 @@ function enqueuePatternChildren(
   if (!isPlainRecord(nodeValue)) {
     return false
   }
-  for (const key of Object.keys(nodeValue)) {
+  for (const key of ownEnumerableKeys(nodeValue)) {
+    if (!reserve(budget, 1)) {
+      return false
+    }
     if (IGNORED_PATTERN_KEYS.has(key)) {
       continue
     }
@@ -594,9 +605,9 @@ function scanEnvelopePattern(
   extraKeys?: ReadonlySet<string>,
 ): boolean {
   const work: { readonly depth: number; readonly value: unknown }[] = [{ depth: 0, value }]
-  let budget = REPLY_NODES_MAX
+  const budget = { remaining: REPLY_NODES_MAX - 1 }
   for (let node = work.pop(); node !== undefined; node = work.pop()) {
-    if (node.depth > REPLY_DEPTH_MAX || --budget < 0) {
+    if (node.depth > REPLY_DEPTH_MAX || budget.remaining < 0) {
       return false
     }
     if (typeof node.value === 'string') {
@@ -605,7 +616,7 @@ function scanEnvelopePattern(
       }
       continue
     }
-    if (enqueuePatternChildren(work, node.value, node.depth + 1, extraKeys)) {
+    if (enqueuePatternChildren(work, node.value, node.depth + 1, budget, extraKeys)) {
       return true
     }
   }

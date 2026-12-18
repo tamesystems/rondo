@@ -29,6 +29,8 @@ export interface JdeOperation<Input = unknown, Output = unknown> {
   readonly effect: JdeOperationEffect
   readonly encoding: JdeWireEncoding
   readonly responseBytesMax: number
+  /** True when the caller requires the transport to enforce this limit. */
+  readonly responseBytesMaxExplicit?: boolean | undefined
   confirmsMutation?(value: Output): boolean
   readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined
   readonly domainExceptions?: readonly string[] | undefined
@@ -187,6 +189,7 @@ export function defineOperation<Input, Output>(
     effect: options.effect ?? 'read',
     encoding: options.encoding ?? 'tuples',
     responseBytesMax,
+    responseBytesMaxExplicit: options.responseBytesMax !== undefined,
     ...(options.confirmsMutation !== undefined
       ? { confirmsMutation: options.confirmsMutation }
       : {}),

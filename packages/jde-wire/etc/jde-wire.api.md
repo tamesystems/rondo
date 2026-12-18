@@ -302,6 +302,7 @@ export interface JdeOperation<Input = unknown, Output = unknown> {
     readonly response: StandardSchemaV1<unknown, Output>;
     // (undocumented)
     readonly responseBytesMax: number;
+    readonly responseBytesMaxExplicit?: boolean | undefined;
 }
 
 // @public

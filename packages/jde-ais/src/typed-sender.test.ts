@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   createTypedSender,
+  createAisRestClient,
   isAisSessionExpiredError,
   sameIdentitySnapshot,
   withIdentity,
@@ -63,6 +64,68 @@ const WRITE_OP = defineOperation({
 })
 
 describe('createTypedSender', () => {
+  const limitedWrite = defineOperation({
+    ...WRITE_OP,
+    response: makeSchema(isObj, 'expected object'),
+    responseBytesMax: 1,
+  })
+
+  it('refuses a byte-limited write before dispatch on a parsed-only transport', async () => {
+    let sent = 0
+    const send = createTypedSender({
+      invoke: async () => {
+        sent += 1
+        return { jde__status: 'SUCCESS' }
+      },
+    })
+    await expect(send(limitedWrite, { item: 'A', qty: '1' })).rejects.toMatchObject({
+      code: 'configuration',
+      dispatch: 'not-sent',
+    })
+    await expect(
+      send({ ...limitedWrite, responseBytesMax: 2_097_152 }, { item: 'A', qty: '1' }),
+    ).rejects.toMatchObject({ code: 'configuration', dispatch: 'not-sent' })
+    expect(sent).toBe(0)
+  })
+
+  it('enforces the operation byte limit on the REST response before decoding', async () => {
+    let body = '{"jde__status":"SUCCESS","note":"é"}'
+    let status = 200
+    const client = createAisRestClient({
+      baseUrl: 'https://ais.example.com',
+      auth: {
+        mode: 'bearer',
+        getAccessToken: () => 'token',
+        user: { userId: 'OP', userName: 'Operator' },
+      },
+      fetch: async () => new Response(body, { status }),
+    })
+    const send = createTypedSender(client)
+    const inputs = { item: 'A', qty: '1' }
+    for (const max of [1, body.length]) {
+      await expect(send({ ...limitedWrite, responseBytesMax: max }, inputs)).rejects.toMatchObject({
+        code: 'uncertain',
+        dispatch: 'sent',
+      })
+    }
+    expect(await send({ ...limitedWrite, responseBytesMax: body.length + 1 }, inputs)).toEqual({
+      jde__status: 'SUCCESS',
+      note: 'é',
+    })
+    status = 400
+    await expect(send(limitedWrite, inputs)).rejects.toMatchObject({
+      code: 'uncertain',
+      dispatch: 'sent',
+    })
+    status = 200
+    body = ' '.repeat(2_097_152) + body
+    await expect(send(WRITE_OP, inputs)).rejects.toMatchObject({
+      message: 'The response exceeds the operation byte limit.',
+      code: 'uncertain',
+      dispatch: 'sent',
+    })
+  })
+
   it('checks fits() synchronously and rejects oversized payloads before dispatch', async () => {
     let dispatched = 0
     const client: OrchestrationClient = {

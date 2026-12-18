@@ -1,3 +1,4 @@
+import { ownEnumerableKeys, reserve } from './inspection-budget.ts'
 import {
   isJdeSuccess,
   isPlainRecord,
@@ -59,20 +60,27 @@ function isTruthyMoreRecords(flag: unknown): boolean {
   return flag !== undefined && flag !== false && flag !== 'false'
 }
 
-function hasMoreRecords(value: unknown, depth = 0): boolean {
+function hasMoreRecords(
+  value: unknown,
+  depth = 0,
+  budget = { remaining: REPLY_NODES_MAX - 1 },
+): boolean {
   if (!isPlainRecord(value)) {
     return false
   }
   if (depth > MORE_RECORDS_DEPTH_MAX) {
     throw new RangeError('Incomplete JDE grid (metadata depth exceeded).')
   }
-  for (const key of Object.keys(value)) {
+  for (const key of ownEnumerableKeys(value)) {
+    if (!reserve(budget, 1)) {
+      throw new RangeError('Incomplete JDE grid (metadata budget exceeded).')
+    }
     const child = metadataField(value, key)
     if (key === 'moreRecords') {
       if (isTruthyMoreRecords(child)) {
         return true
       }
-    } else if (hasMoreRecords(child, depth + 1)) {
+    } else if (hasMoreRecords(child, depth + 1, budget)) {
       return true
     }
   }
@@ -206,16 +214,14 @@ function everyFormBody(entry: unknown, matches: (body: unknown) => boolean): boo
   if (!isPlainRecord(entry)) {
     return false
   }
-  const keys = Object.keys(entry)
-  if (keys.length === 0) {
-    return false
-  }
-  for (const key of keys) {
+  let count = 0
+  for (const key of ownEnumerableKeys(entry)) {
+    count += 1
     if (!FORM_KEY_RE.test(key) || !matches(ownField(entry, key))) {
       return false
     }
   }
-  return true
+  return count > 0
 }
 
 function isAcknowledgedFormsList(
@@ -257,6 +263,18 @@ function validateCompleteEnvelopeRecord(
   formEntry: ((entry: unknown) => boolean) | undefined,
   budget: { remaining: number; inspectedRoot?: unknown },
 ): boolean {
+  for (const key of ownEnumerableKeys(record)) {
+    const child = ownField(record, key)
+    if (
+      (FORM_KEY_RE.test(key) || /^ServiceRequest(?:\d+|:\s.+)?$/.test(key)) &&
+      !isPlainRecord(child)
+    ) {
+      return false
+    }
+    if (key !== 'rowset' && !validateCompleteEnvelopeNode(child, depth + 1, formEntry, budget)) {
+      return false
+    }
+  }
   const forms = metadataField(record, 'forms')
   if (
     forms !== undefined &&
@@ -270,18 +288,6 @@ function validateCompleteEnvelopeRecord(
   ) {
     return false
   }
-  for (const key of Object.keys(record)) {
-    const child = ownField(record, key)
-    if (
-      (FORM_KEY_RE.test(key) || /^ServiceRequest(?:\d+|:\s.+)?$/.test(key)) &&
-      !isPlainRecord(child)
-    ) {
-      return false
-    }
-    if (key !== 'rowset' && !validateCompleteEnvelopeNode(child, depth + 1, formEntry, budget)) {
-      return false
-    }
-  }
   return true
 }
 
@@ -291,14 +297,25 @@ function validateCompleteEnvelopeNode(
   formEntry: ((entry: unknown) => boolean) | undefined,
   budget: { remaining: number; inspectedRoot?: unknown },
 ): boolean {
+  if (!reserve(budget, 1)) {
+    return false
+  }
   if (value === null || typeof value !== 'object') {
     return true
   }
-  if (depth > REPLY_DEPTH_MAX || --budget.remaining < 0) {
+  if (depth > REPLY_DEPTH_MAX) {
     return false
   }
   if (Array.isArray(value)) {
-    return value.every((child) => validateCompleteEnvelopeNode(child, depth + 1, formEntry, budget))
+    if (value.length > budget.remaining) {
+      return false
+    }
+    for (const child of value) {
+      if (!validateCompleteEnvelopeNode(child, depth + 1, formEntry, budget)) {
+        return false
+      }
+    }
+    return true
   }
   return validateCompleteEnvelopeRecord(value as Record<string, unknown>, depth, formEntry, budget)
 }

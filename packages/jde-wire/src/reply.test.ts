@@ -16,6 +16,55 @@ import {
 import { summarizeReply } from './reply-scan.ts'
 
 describe('classifyReply and envelope helpers', () => {
+  it.each(['errors', 'forms', 'pattern', 'primitive acknowledgement'] as const)(
+    'bounds array reads for %s',
+    (shape) => {
+      let reads = 0
+      const entries = new Proxy(Array<unknown>(5000).fill(shape === 'errors' ? null : 0), {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) {
+            reads += 1
+          }
+          return Reflect.get(target, key, receiver)
+        },
+      })
+      if (shape === 'errors') {
+        expect(classifyMutationOutcome({ errors: entries }).outcome).toBe('uncertain')
+      } else if (shape === 'forms') {
+        expect(extractAisErrorMessage({ forms: entries })).toBeUndefined()
+      } else if (shape === 'pattern') {
+        expect(isInvalidAisTokenReply(entries)).toBe(false)
+      } else {
+        expect(classifyMutationOutcome({ jde__status: 'SUCCESS', extra: entries }).outcome).toBe(
+          'uncertain',
+        )
+      }
+      expect(reads).toBeLessThanOrEqual(REPLY_NODES_MAX)
+    },
+  )
+
+  it('skips key discovery on non-record message and pattern inputs', () => {
+    let enumerations = 0
+    const handler: ProxyHandler<object> = {
+      ownKeys(target) {
+        enumerations += 1
+        return Reflect.ownKeys(target)
+      },
+    }
+    expect(extractAisErrorMessage(new Proxy([], handler))).toBeUndefined()
+    expect(enumerations).toBe(0)
+    const callback = Object.assign(() => undefined, { CONTINUE_ON_ERROR: true })
+    expect(hasContinueOnErrorWarning(new Proxy(callback, handler))).toBe(false)
+    expect(enumerations).toBe(0)
+  })
+
+  it('reserves the remaining budget before inspecting a record for pattern markers', () => {
+    const record = Object.fromEntries(Array.from({ length: REPLY_NODES_MAX - 1 }, (_, i) => [i, 0]))
+    expect(hasContinueOnErrorWarning({ ...record, CONTINUE_ON_ERROR: true })).toBe(false)
+    delete record[0]
+    expect(hasContinueOnErrorWarning({ ...record, CONTINUE_ON_ERROR: true })).toBe(true)
+  })
+
   it('uses the reply message when the custom diagnostic is blank', () => {
     expect(classifyReply({ message: 'Bad item' }, { businessMessage: () => '   ' }).message).toBe(
       'Bad item',

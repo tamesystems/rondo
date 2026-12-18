@@ -3,6 +3,7 @@ import {
   encodeOperationInputs,
   JdeConfigurationError,
   JdeError,
+  RESPONSE_BYTES_MAX,
   type JdeOperation,
 } from '@tamesystems/jde-wire'
 
@@ -215,10 +216,19 @@ export function createTypedSender(
         `Encoded inputs for "${operation.path}" exceed the ${requestBytesMax}-byte transport limit.`,
       )
     }
+    const requiresByteLimit =
+      operation.responseBytesMaxExplicit || operation.responseBytesMax !== RESPONSE_BYTES_MAX
+    if (requiresByteLimit && client.supportsResponseByteLimit !== true) {
+      throw new JdeConfigurationError(
+        'This transport cannot enforce the operation response byte limit.',
+      )
+    }
     const orchName = orchestrationNameFromPath(operation.path)
     let raw: unknown
     try {
-      const invoked = client.invoke(orchName, encoded)
+      const invoked = client.invoke(orchName, encoded, {
+        responseBytesMax: operation.responseBytesMax,
+      })
       const timed =
         options.timeoutMs !== undefined
           ? withTimeout(invoked, orchName, options.timeoutMs)

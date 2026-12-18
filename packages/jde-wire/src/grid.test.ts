@@ -14,6 +14,30 @@ import {
 import { REPLY_DEPTH_MAX, REPLY_NODES_MAX } from './reply-scan.ts'
 
 describe('extractJdeGridRows', () => {
+  it('bounds metadata key discovery and leaves row arrays opaque', () => {
+    let enumerations = 0
+    const rows = new Proxy([{ moreRecords: true }], {
+      ownKeys(target) {
+        enumerations += 1
+        return Reflect.ownKeys(target)
+      },
+    })
+    const metadata = Object.fromEntries(
+      Array.from({ length: REPLY_NODES_MAX - 3 }, (_, i) => [i, 0]),
+    )
+    expect(() => extractJdeGridRows({ F: { rowset: rows, metadata } }, ['F'])).not.toThrow()
+    expect(enumerations).toBe(0)
+    metadata.extra = 0
+    expect(() => extractJdeGridRows({ F: { rowset: rows, metadata } }, ['F'])).toThrow(
+      'metadata budget exceeded',
+    )
+  })
+
+  it('refuses incomplete structures after primitive fields spend the budget', () => {
+    const extra = Object.fromEntries(Array.from({ length: REPLY_NODES_MAX }, (_, i) => [i, 0]))
+    expect(isCompleteEnvelope({ extra })).toBe(false)
+  })
+
   it('accepts valid grids at the public size, paging, and path boundaries', () => {
     const direct = {
       rowset: [{ id: 1 }],
@@ -376,6 +400,11 @@ describe('positive-evidence envelope predicates', () => {
       'Incomplete JDE grid (metadata depth exceeded).',
     )
 
+    const wideMeta = Object.fromEntries(Array.from({ length: REPLY_NODES_MAX }, (_, i) => [i, 0]))
+    expect(() => extractJdeGridRows({ rowset: [], metadata: wideMeta }, [])).toThrow(
+      'Incomplete JDE grid (metadata budget exceeded).',
+    )
+
     // Exact gridPath, maxRows, and safe-integer bounds.
     const nestPath = (len: number): Record<string, unknown> => {
       let node: unknown = { rowset: [{ ok: 1 }] }
@@ -446,11 +475,11 @@ describe('positive-evidence envelope predicates', () => {
 
     const exactBudget = {
       jde__status: 'SUCCESS',
-      extra: Array.from({ length: REPLY_NODES_MAX - 2 }, () => ({})),
+      extra: Array.from({ length: REPLY_NODES_MAX - 3 }, () => ({})),
     }
     const overBudget = {
       jde__status: 'SUCCESS',
-      extra: Array.from({ length: REPLY_NODES_MAX - 1 }, () => ({})),
+      extra: Array.from({ length: REPLY_NODES_MAX - 2 }, () => ({})),
     }
     expect(isCompleteEnvelope(exactBudget)).toBe(true)
     expect(isCompleteEnvelope(overBudget)).toBe(false)
@@ -659,8 +688,15 @@ describe('exhaustive grid envelope matrix & boundary properties', () => {
   })
 
   it('rejects non-plain-record form entries and deeply nested arrays in complete-envelope validation', () => {
-    const arrayWithFormProp = Object.assign([], { fs_P4312_W4312A: { errors: [] } })
+    let enumerations = 0
+    const arrayWithFormProp = new Proxy(Object.assign([], { fs_P4312_W4312A: { errors: [] } }), {
+      ownKeys(target) {
+        enumerations += 1
+        return Reflect.ownKeys(target)
+      },
+    })
     expect(isMutationAck({ forms: [arrayWithFormProp] })).toBe(false)
+    expect(enumerations).toBe(0)
 
     let deepArray: unknown = ['leaf']
     for (let i = 0; i < REPLY_DEPTH_MAX + 2; i += 1) {

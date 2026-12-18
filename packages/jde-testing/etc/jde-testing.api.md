@@ -528,6 +528,7 @@ export interface OrchestrationClient {
     invoke(orchestration: string, payload: OrchestrationPayload, options?: OrchestrationDispatchOptions): Promise<unknown>;
     invokeWithFiles?(orchestration: string, payload: OrchestrationPayload, files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null, options?: OrchestrationFileOptions): Promise<unknown>;
     readonly supportsDispatchBarrier?: true | undefined;
+    readonly supportsResponseByteLimit?: true | undefined;
 }
 
 // @public
@@ -535,6 +536,7 @@ export interface OrchestrationDispatchOptions {
     readonly beforeSend?: (() => void) | undefined;
     readonly fence?: TransportLockFence | undefined;
     readonly mode?: "read" | "mutation" | undefined;
+    readonly responseBytesMax?: number | undefined;
 }
 
 // @public

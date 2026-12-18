@@ -1,6 +1,7 @@
 import {
   buildAisOrchestrationUrl,
   isInvalidAisTokenReply,
+  JdeError,
   mapAisServiceUrl,
   parseAisEndpoint,
   type AisOrchestrationVersion,
@@ -43,6 +44,7 @@ import {
   createAbortController,
   isPlainRecord,
   parseContentDispositionFilename,
+  readBoundedResponseBytesAsText,
   readBoundedResponseChars,
   resolveFetch,
   type MultipartPartInput,
@@ -153,11 +155,29 @@ function buildQueryParams(payload: unknown, auth: AisRestAuth): Record<string, s
   return params
 }
 
-async function readErrorSummary(response: FetchResponseLike): Promise<string> {
-  const { text } = await readBoundedResponseChars(response, ERROR_BODY_CHARS_MAX).catch(() => ({
-    text: '',
-    complete: false,
-  }))
+async function readOperationResponseText(
+  response: FetchResponseLike,
+  max: number,
+): Promise<string> {
+  const raw = await readBoundedResponseBytesAsText(response, max).catch((cause: unknown) => {
+    throw outcomeUnknown('Unreadable operation response.', cause)
+  })
+  if (raw === undefined) {
+    throw new JdeError('uncertain', {
+      dispatch: 'sent',
+      message: 'The response exceeds the operation byte limit.',
+    })
+  }
+  return raw
+}
+
+async function readErrorSummary(response: FetchResponseLike, max?: number): Promise<string> {
+  const text =
+    max === undefined
+      ? await readBoundedResponseChars(response, ERROR_BODY_CHARS_MAX)
+          .then((body) => body.text)
+          .catch(() => '')
+      : (await readOperationResponseText(response, max)).slice(0, ERROR_BODY_CHARS_MAX)
   return `HTTP ${response.status} ${response.statusText ?? ''} ${text}`.trim()
 }
 
@@ -175,9 +195,10 @@ async function assertHttpResponseOk(
   response: FetchResponseLike,
   authMode: AisRestAuth['mode'],
   onExpired?: (error: AisSessionExpiredError) => void,
+  max?: number,
 ): Promise<void> {
   if (response.status === 444 || (authMode === 'bearer' && response.status === 401)) {
-    const detail = await readErrorSummary(response)
+    const detail = await readErrorSummary(response, max)
     raiseExpired(
       `Your EnterpriseOne session expired (${detail}). Sign in again.`,
       response.status,
@@ -185,7 +206,7 @@ async function assertHttpResponseOk(
     )
   }
   if (!response.ok) {
-    const detail = await readErrorSummary(response)
+    const detail = await readErrorSummary(response, max)
     throw response.status >= 500 ? new OutcomeUnknownError(detail) : new Error(detail)
   }
 }
@@ -195,15 +216,23 @@ async function handleHttpResponse(
   label: string,
   authMode: AisRestAuth['mode'],
   onExpired?: (error: AisSessionExpiredError) => void,
+  responseBytesMax?: number,
 ): Promise<unknown> {
-  await assertHttpResponseOk(response, authMode, onExpired)
+  await assertHttpResponseOk(response, authMode, onExpired, responseBytesMax)
+  const bounded =
+    responseBytesMax === undefined
+      ? undefined
+      : await readOperationResponseText(response, responseBytesMax)
   let parsed: unknown
   try {
-    const { text, complete } = await readBoundedResponseChars(response, RESPONSE_CHARS_MAX)
+    const { text: raw, complete } =
+      bounded === undefined
+        ? await readBoundedResponseChars(response, RESPONSE_CHARS_MAX)
+        : { text: bounded, complete: true }
     if (!complete) {
       throw new Error('The response is too large to read')
     }
-    parsed = text.trim() === '' ? {} : parseResponse(text)
+    parsed = raw.trim() === '' ? {} : parseResponse(raw)
   } catch (cause: unknown) {
     throw outcomeUnknown(`Unreadable response from ${label}.`, cause)
   }
@@ -407,11 +436,12 @@ function createRequestExecutor(
         },
     dispatchOptions?: OrchestrationDispatchOptions,
   ): Promise<unknown> {
+    const max = dispatchOptions?.responseBytesMax
     return executeRawFetch(
       label,
       'application/json',
       buildInit,
-      (response) => handleHttpResponse(response, label, auth.mode, onSessionExpired),
+      (response) => handleHttpResponse(response, label, auth.mode, onSessionExpired, max),
       dispatchOptions,
     )
   }
@@ -539,6 +569,7 @@ export function createAisRestClient(options: AisRestClientOptions): Orchestratio
 
   return {
     supportsDispatchBarrier: true,
+    supportsResponseByteLimit: true,
     invoke(orchestration, payload, dispatchOptions) {
       const url = buildAisOrchestrationUrl(endpoint, orchestration, orchVersion)
       return exec.sendJson(url, 'POST', payload, orchestration, dispatchOptions)

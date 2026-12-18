@@ -59,6 +59,8 @@ export interface TransportLockFence {
  * @public
  */
 export interface OrchestrationDispatchOptions {
+  /** Maximum response body bytes accepted before parsing an orchestration reply. */
+  readonly responseBytesMax?: number | undefined
   /** Synchronous final authority check & single-use permit consumption run immediately before transport handoff. */
   readonly beforeSend?: (() => void) | undefined
   /** Explicit server-side lock lease fencing token bound to this specific attempt. */
@@ -100,6 +102,8 @@ export interface OrchestrationFileOptions extends OrchestrationDispatchOptions {
  * @public
  */
 export interface OrchestrationClient {
+  /** The transport enforces the supplied response byte limit before decoding the body. */
+  readonly supportsResponseByteLimit?: true | undefined
   /**
    * Set to `true` by transports that prepare credentials and request payloads before synchronously
    * running `options.beforeSend()` immediately prior to the actual network or host handoff.

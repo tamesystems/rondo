@@ -35,8 +35,8 @@
     {
       "id": "jde-wire:grid",
       "file": "packages/jde-wire/src/grid.ts",
-      "total": 191,
-      "killed": 191,
+      "total": 198,
+      "killed": 198,
       "crashed": 0,
       "compileError": 0,
       "survived": 0,
@@ -50,8 +50,8 @@
     {
       "id": "jde-wire:reply-scan",
       "file": "packages/jde-wire/src/reply-scan.ts",
-      "total": 297,
-      "killed": 297,
+      "total": 307,
+      "killed": 307,
       "crashed": 0,
       "compileError": 0,
       "survived": 0,
