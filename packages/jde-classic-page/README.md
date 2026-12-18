@@ -6,11 +6,13 @@ Framework-agnostic: works with vanilla HTML/CSS/JS, Vite, React, Vue, Svelte, Re
 
 ## Entry points
 
-| Subpath                                 | Runtime    | Runtime Deps                    | Contents                                                                                                                                                                                                  |
-| --------------------------------------- | ---------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@tamesystems/jde-classic-page`         | Node >= 22 | `0`                             | `validateClassicPageFiles`, `validateClassicPageDirectory`, `writeZip`, `readZipEntries`, `packageClassicPage`, `formatPackageSummary`, `checkProductionConfig`, `resolveBuildVersion`, `UNKNOWN_VERSION` |
-| `@tamesystems/jde-classic-page/vite`    | Node >= 22 | `0` (optional peer `vite >= 6`) | `classicPagePlugin`, `classicPageEntry`, `versionMeta`, `buildVersion`, `aisProxy`, `createAisProxyConfig`, `parseDevProxy`, `parseProxyPath`, `loadDotEnvFiles`                                          |
-| `@tamesystems/jde-classic-page/testing` | Node >= 22 | `0`                             | `startInteractiveE1Shell`, `runInHeadlessE1Shell`, `renderE1ShellHtml`, `findChrome`, `resolveStaticDistFile`                                                                                             |
+| Subpath                                 | Runtime        | Runtime Deps                    | Contents                                                                                                                                                                                                  |
+| --------------------------------------- | -------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@tamesystems/jde-classic-page`         | Node >= 22.2.0 | `0`                             | `validateClassicPageFiles`, `validateClassicPageDirectory`, `writeZip`, `readZipEntries`, `packageClassicPage`, `formatPackageSummary`, `checkProductionConfig`, `resolveBuildVersion`, `UNKNOWN_VERSION` |
+| `@tamesystems/jde-classic-page/vite`    | Node >= 22.2.0 | `0` (optional peer `vite >= 6`) | `classicPagePlugin`, `classicPageEntry`, `versionMeta`, `buildVersion`, `aisProxy`, `createAisProxyConfig`, `parseDevProxy`, `parseProxyPath`, `loadDotEnvFiles`                                          |
+| `@tamesystems/jde-classic-page/testing` | Node >= 22.2.0 | `0`                             | `startInteractiveE1Shell`, `runInHeadlessE1Shell`, `renderE1ShellHtml`, `findChrome`, `resolveStaticDistFile`                                                                                             |
+
+ZIP entries use relative file paths with forward slashes. Both ZIP functions reject drive prefixes and empty, `.` or `..` path segments. Each archive can contain up to 64 MiB of uncompressed file data in total.
 
 ## Quick example
 
