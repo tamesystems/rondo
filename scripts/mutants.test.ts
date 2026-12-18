@@ -48,6 +48,28 @@ describe('what counts as a kill', () => {
     })
   })
 
+  const classicPageTest = 'packages/rondo-packager/src/classic-page.test.ts > Classic Page package'
+  const missing = `${classicPageTest} > rejects no entry file`
+  const nested = `${classicPageTest} > rejects a nested entry file`
+  const grouped = ` FAIL  ${missing}\n FAIL  ${nested}\n`
+
+  it('credits both named tests when Vitest prints their assertion once', () => {
+    const output =
+      grouped + "AssertionError: expected '' to match /home\\.html must be at the root/"
+    expect(readRun(1, output)).toEqual({ kind: 'killed', by: missing, others: [nested] })
+  })
+
+  it('reports the shared runtime crash for grouped failures', () => {
+    const error = 'TypeError: paths.includes is not a function'
+    expect(readRun(1, grouped + error)).toEqual({ kind: 'crashed', by: missing, detail: error })
+  })
+
+  it('uses the shared root cause when a grouped assertion wraps a crash', () => {
+    const error = 'TypeError: paths.includes is not a function'
+    const output = grouped + `AssertionError: promise rejected unexpectedly\nCaused by: ${error}`
+    expect(readRun(1, output)).toEqual({ kind: 'crashed', by: missing, detail: error })
+  })
+
   it('a model-based test divergence with an AssertionError root cause (and fails closed when causeless or wrapping a crash)', () => {
     expect(
       readRun(

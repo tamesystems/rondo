@@ -134,20 +134,21 @@ export function readRun(status: number | null, output: string): Verdict {
 
 function namedFailures(output: string): Verdict[] {
   const verdicts: Verdict[] = []
-  for (const failed of output.matchAll(/^\s*FAIL\s+(\S.* > .+?)\r?\n\s*(\w+)(.*)/gm)) {
-    const [, by, cause, detail = ''] = failed
-    if (by === undefined || cause === undefined) {
+  // Vitest prints consecutive FAIL headings for tests that share the same error block.
+  const failureGroup = /^((?:[ \t]*FAIL[ \t]+\S.* > .+\r?\n)+)\s*(?!FAIL\b)(\w+)(.*)/gm
+  for (const failed of output.matchAll(failureGroup)) {
+    const [, headings, cause, detail = ''] = failed
+    if (headings === undefined || cause === undefined) {
       continue
     }
     const classified = classifyFailureCause(
       { name: cause, detail },
-      extractFailureBlock(output, failed.index),
+      extractFailureBlock(output, failed.index + headings.length),
     )
-    verdicts.push(
-      classified.kind === 'killed'
-        ? { kind: 'killed', by }
-        : { kind: 'crashed', by, detail: classified.detail },
-    )
+    for (const heading of headings.trimEnd().split(/\r?\n/)) {
+      const by = heading.replace(/^[ \t]*FAIL[ \t]+/, '')
+      verdicts.push({ ...classified, by })
+    }
   }
   return verdicts
 }
