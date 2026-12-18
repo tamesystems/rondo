@@ -94,7 +94,7 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
  * @public
  */
 export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
-  if (typeof value !== 'object' || value === null) {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
     return false
   }
   const standard: unknown = (value as { readonly '~standard'?: unknown })['~standard']
@@ -103,7 +103,25 @@ export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
   }
   const version: unknown = (standard as { readonly version?: unknown }).version
   const validate: unknown = (standard as { readonly validate?: unknown }).validate
-  return version === 1 && typeof validate === 'function'
+  const vendor: unknown = (standard as { readonly vendor?: unknown }).vendor
+  return version === 1 && typeof vendor === 'string' && typeof validate === 'function'
+}
+
+function hasValidIssues(issues: unknown): boolean {
+  if (!Array.isArray(issues)) {
+    return false
+  }
+  for (const issue of issues as readonly unknown[]) {
+    if (
+      typeof issue !== 'object' ||
+      issue === null ||
+      !('message' in issue) ||
+      typeof issue.message !== 'string'
+    ) {
+      return false
+    }
+  }
+  return true
 }
 
 /**
@@ -130,6 +148,13 @@ export function validateSync<Input, Output>(
     throw new JdeConfigurationError(
       `Asynchronous Standard Schema validation is not supported for ${context}.`,
     )
+  }
+  if (
+    result === null ||
+    typeof result !== 'object' ||
+    (result.issues === undefined ? !Object.hasOwn(result, 'value') : !hasValidIssues(result.issues))
+  ) {
+    throw new JdeConfigurationError(`Invalid Standard Schema validation result for ${context}.`)
   }
   return result
 }

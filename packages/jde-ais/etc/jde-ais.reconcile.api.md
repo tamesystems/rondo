@@ -156,6 +156,8 @@ export interface JdeOperation<Input = unknown, Output = unknown> {
     // (undocumented)
     readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined;
     // (undocumented)
+    confirmsMutation?(value: Output): boolean;
+    // (undocumented)
     readonly domainExceptions?: readonly string[] | undefined;
     // (undocumented)
     readonly effect: JdeOperationEffect;

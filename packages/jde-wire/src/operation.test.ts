@@ -1,8 +1,9 @@
+import { z } from 'zod'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { isJdeConfigurationError, isJdeError, JdeConfigurationError } from './errors.ts'
-import { jdeBrowseGrid } from './grid.ts'
+import { isNamedFormAck, jdeBrowseGrid } from './grid.ts'
 import {
   buildAisOrchestrationUrl,
   commitsRowsSeparately,
@@ -13,7 +14,8 @@ import {
   parseAisEndpoint,
   toInputs,
 } from './operation.ts'
-import { RESPONSE_BYTES_MAX } from './reply.ts'
+import { classifyMutationOutcome, RESPONSE_BYTES_MAX } from './reply.ts'
+import { isStandardSchema } from './standard-schema.ts'
 import type { StandardSchemaV1 } from './standard-schema.ts'
 
 function syncSchema<Input, Output = Input>(
@@ -48,6 +50,30 @@ const asyncSchema: StandardSchemaV1<Record<string, unknown>, Record<string, unkn
 }
 
 describe('defineOperation and encodeOperationInputs', () => {
+  it('requires a Standard Schema vendor', () => {
+    expect(isStandardSchema({ '~standard': { version: 1, validate: () => ({}) } })).toBe(false)
+  })
+
+  it('accepts callable Standard Schema validators', () => {
+    const schema = Object.assign(() => undefined, anyObjectSchema)
+    expect(isStandardSchema(schema)).toBe(true)
+  })
+
+  it('reports a throwing input validator as a pre-dispatch configuration error', () => {
+    const cause = new Error('Invalid input')
+    const inputs = syncSchema(() => {
+      throw cause
+    })
+    const op = defineOperation({ path: 'orchestrator/WRITE', inputs, response: anyObjectSchema })
+    expect(() => encodeOperationInputs(op, {})).toThrowError(
+      expect.objectContaining({
+        name: 'JdeConfigurationError',
+        dispatch: 'not-sent',
+        cause,
+      }),
+    )
+  })
+
   it('validates operation configuration and freezes the descriptor', () => {
     const op = defineOperation({
       path: 'orchestrator/ORCH_STOCK_LOOKUP',
@@ -184,6 +210,101 @@ describe('defineOperation and encodeOperationInputs', () => {
 })
 
 describe('decodeOperationResponse mutation asymmetry', () => {
+  it('requires acknowledgement even with a permissive response schema', () => {
+    const op = defineOperation({
+      path: 'orchestrator/WRITE',
+      effect: 'mutation',
+      inputs: anyObjectSchema,
+      response: z.unknown(),
+    })
+    const raw = { message: 'Still processing' }
+    expect(classifyMutationOutcome(raw).outcome).toBe('uncertain')
+    expect(decodeOperationResponse(op, raw)).toMatchObject({
+      outcome: 'uncertain',
+      error: { dispatch: 'sent' },
+    })
+  })
+
+  it.each([
+    ['missing value', {}],
+    ['inherited value', Object.create({ value: 42 }) as unknown],
+    ['non-array issues', { issues: 'invalid' }],
+    ['missing issue message', { issues: [{}] }],
+  ] as const)('settles a malformed schema result as uncertain (%s)', (_label, result) => {
+    const response = {
+      '~standard': { version: 1, vendor: 'test', validate: () => result },
+    } as StandardSchemaV1
+    const op = defineOperation({
+      path: 'orchestrator/WRITE',
+      effect: 'mutation',
+      inputs: anyObjectSchema,
+      response,
+    })
+    expect(decodeOperationResponse(op, { jde__status: 'SUCCESS' })).toMatchObject({
+      outcome: 'uncertain',
+      error: { dispatch: 'sent' },
+    })
+  })
+
+  it('accepts an own undefined value on schema success', () => {
+    const op = defineOperation({
+      path: 'orchestrator/WRITE',
+      effect: 'mutation',
+      inputs: anyObjectSchema,
+      response: z.unknown().transform(() => undefined),
+    })
+    expect(decodeOperationResponse(op, { status: 'SUCCESS' })).toMatchObject({
+      outcome: 'confirmed',
+      value: undefined,
+    })
+  })
+
+  it('uses a validated document number as declared write evidence', () => {
+    const op = defineOperation({
+      ...transferMutation,
+      confirmsMutation: (value) => value.documentNumber > 0,
+    })
+    expect(decodeOperationResponse(transferMutation, { DocumentNumber: 42 }).outcome).toBe(
+      'uncertain',
+    )
+    expect(decodeOperationResponse(op, { DocumentNumber: 42 })).toMatchObject({
+      outcome: 'confirmed',
+      value: { documentNumber: 42 },
+    })
+    for (const raw of [{ DocumentNumber: 0 }, { DocumentNumber: 42, moreRecords: true }]) {
+      expect(decodeOperationResponse(op, raw).outcome).toBe('uncertain')
+    }
+  })
+
+  it('keeps sent provenance when the evidence predicate throws', () => {
+    const op = defineOperation({
+      ...transferMutation,
+      confirmsMutation: () => {
+        throw new Error('Unreadable evidence')
+      },
+    })
+    expect(decodeOperationResponse(op, { DocumentNumber: 42 })).toMatchObject({
+      outcome: 'uncertain',
+      error: { dispatch: 'sent' },
+    })
+  })
+
+  it('requires the declared named form even when a sibling form acknowledges', () => {
+    const op = defineOperation({
+      path: 'orchestrator/WRITE',
+      effect: 'mutation',
+      inputs: anyObjectSchema,
+      response: anyObjectSchema,
+      confirmsMutation: (value) => isNamedFormAck(value, 'fs_A'),
+    })
+    expect(
+      decodeOperationResponse(op, { status: 'SUCCESS', forms: [{ fs_A: { errors: [] } }] }).outcome,
+    ).toBe('confirmed')
+    expect(
+      decodeOperationResponse(op, { status: 'SUCCESS', forms: [{ fs_B: { errors: [] } }] }).outcome,
+    ).toBe('uncertain')
+  })
+
   it('keeps sent reply evidence when the business message callback throws', () => {
     const op = defineOperation({
       path: 'orchestrator/WRITE',

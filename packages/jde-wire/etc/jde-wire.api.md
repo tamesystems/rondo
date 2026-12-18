@@ -78,6 +78,7 @@ export function defineOperation<Input, Output>(options: DefineOperationOptions<I
 export interface DefineOperationOptions<Input = unknown, Output = unknown> {
     // (undocumented)
     readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined;
+    readonly confirmsMutation?: ((value: NoInfer<Output>) => boolean) | undefined;
     // (undocumented)
     readonly domainExceptions?: readonly string[] | undefined;
     // (undocumented)
@@ -282,6 +283,8 @@ export function jdeNormalizedLot(value: string | null | undefined): string;
 export interface JdeOperation<Input = unknown, Output = unknown> {
     // (undocumented)
     readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined;
+    // (undocumented)
+    confirmsMutation?(value: Output): boolean;
     // (undocumented)
     readonly domainExceptions?: readonly string[] | undefined;
     // (undocumented)

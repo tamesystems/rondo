@@ -16,6 +16,8 @@ Runs in browsers, Node.js, and React Native / Hermes (`ES2022` only — zero DOM
 3. **Bounded own-property envelope scanning.** Reply inspection enforces `REPLY_DEPTH_MAX = 12` and `REPLY_NODES_MAX = 2048`, reads own properties only, ignores `rowset`/`gridData` business text, and refuses silent grid truncation (`moreRecords` / `summary.records` mismatches).
 4. **Cross-copy safe error branding.** `JdeError` and `JdeConfigurationError` are branded via `Symbol.for('@tamesystems/jde-wire/JdeError')` so `isJdeError` and `isJdeConfigurationError` work across realms and duplicate copies.
 
+By default, `decodeOperationResponse` uses the same acknowledgement rule as `classifyMutationOutcome` for a mutation. If the operation has its own proof of completion, supply `confirmsMutation` to `defineOperation`. For example, `confirmsMutation: (value) => value.documentNumber > 0` suits a response schema that validates a numeric document number assigned on commit. The decoder checks that the raw envelope is complete and nonempty, validates the response, then requires the predicate to return `true`. A false result or a thrown error settles the write as `uncertain`.
+
 ## Quick example
 
 ```ts

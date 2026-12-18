@@ -29,6 +29,7 @@ export interface JdeOperation<Input = unknown, Output = unknown> {
   readonly effect: JdeOperationEffect
   readonly encoding: JdeWireEncoding
   readonly responseBytesMax: number
+  confirmsMutation?(value: Output): boolean
   readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined
   readonly domainExceptions?: readonly string[] | undefined
   readonly recoveryGrids?: readonly JdeBrowseGrid[] | undefined
@@ -48,6 +49,8 @@ export interface DefineOperationOptions<Input = unknown, Output = unknown> {
   readonly effect?: JdeOperationEffect | undefined
   readonly encoding?: JdeWireEncoding | undefined
   readonly responseBytesMax?: number | undefined
+  /** Positive write evidence in the validated response of a complete mutation reply. */
+  readonly confirmsMutation?: ((value: NoInfer<Output>) => boolean) | undefined
   readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined
   readonly domainExceptions?: readonly string[] | undefined
   readonly recoveryGrids?: readonly JdeBrowseGrid[] | undefined
@@ -140,11 +143,11 @@ function formatIssues(issues: readonly StandardSchemaV1Issue[]): string {
   return first ? first.message : 'Schema validation failed.'
 }
 
-function isEmptyRecord(value: unknown): boolean {
-  if (!isPlainRecord(value)) {
-    return true
+function hasRequiredMutationStructure(raw: unknown, domainEvidence: boolean): boolean {
+  if (domainEvidence) {
+    return isPlainRecord(raw) && Object.keys(raw).length > 0 && hasCompleteSuccessStructure(raw)
   }
-  return Object.keys(value).length === 0
+  return hasMutationAckStructure(raw)
 }
 
 function assertValidOperationConfig<Input, Output>(
@@ -184,6 +187,9 @@ export function defineOperation<Input, Output>(
     effect: options.effect ?? 'read',
     encoding: options.encoding ?? 'tuples',
     responseBytesMax,
+    ...(options.confirmsMutation !== undefined
+      ? { confirmsMutation: options.confirmsMutation }
+      : {}),
     ...(options.businessMessage !== undefined ? { businessMessage: options.businessMessage } : {}),
     ...(options.domainExceptions !== undefined
       ? { domainExceptions: Object.freeze([...options.domainExceptions]) }
@@ -244,7 +250,15 @@ export function encodeOperationInputs<Input>(
   operation: JdeOperation<Input, unknown>,
   input: NoInfer<Input>,
 ): Record<string, unknown> {
-  const validated = validateSync(operation.inputs, input, `${operation.path} inputs`)
+  let validated
+  try {
+    validated = validateSync(operation.inputs, input, `${operation.path} inputs`)
+  } catch (cause) {
+    if (isJdeConfigurationError(cause)) {
+      throw cause
+    }
+    throw new JdeConfigurationError(`Input validation failed for "${operation.path}".`, { cause })
+  }
   if (validated.issues !== undefined) {
     throw new JdeConfigurationError(
       `Invalid inputs for "${operation.path}": ${formatIssues(validated.issues)}`,
@@ -295,10 +309,7 @@ function decodeSchemaResponse<Input, Output>(
 ): DecodeOperationResult<Output> {
   if (
     operation.effect === 'mutation' &&
-    (isEmptyRecord(raw) ||
-      !(reply.domainCode === undefined
-        ? hasCompleteSuccessStructure(raw)
-        : hasMutationAckStructure(raw)))
+    !hasRequiredMutationStructure(raw, operation.confirmsMutation !== undefined)
   ) {
     return {
       outcome: 'uncertain',
@@ -321,7 +332,15 @@ function decodeSchemaResponse<Input, Output>(
         reply,
       }
     }
-    return { outcome: 'confirmed', value: validated.value, reply }
+    const value = validated.value
+    if (
+      operation.effect === 'mutation' &&
+      operation.confirmsMutation !== undefined &&
+      operation.confirmsMutation(value) !== true
+    ) {
+      return { outcome: 'uncertain', error: makeReplyError('uncertain', reply), reply }
+    }
+    return { outcome: 'confirmed', value, reply }
   } catch (err: unknown) {
     if (operation.effect === 'mutation') {
       return {
