@@ -30,11 +30,27 @@ function hasBrand(value: unknown, brand: symbol): boolean {
  * @public
  */
 export function errorMessage(error: unknown): string {
-  if (typeof error !== 'object' || error === null || !('message' in error)) {
+  try {
+    if (typeof error === 'object' && error !== null && 'message' in error) {
+      const message: unknown = error.message
+      if (typeof message === 'string' && message !== '') {
+        return message
+      }
+    }
+    return 'Unknown error'
+  } catch {
+    // A rejection may be a proxy or expose a throwing getter.
     return 'Unknown error'
   }
-  const { message } = error as { readonly message?: unknown }
-  return typeof message === 'string' && message !== '' ? message : 'Unknown error'
+}
+
+function errorPrefix(error: unknown): string {
+  try {
+    const name = error instanceof Error ? error.name : undefined
+    return typeof name === 'string' && name !== '' ? `${name}: ` : ''
+  } catch {
+    return ''
+  }
 }
 
 /**
@@ -43,8 +59,9 @@ export function errorMessage(error: unknown): string {
  * @public
  */
 export function describeError(error: unknown): string {
-  const name = error instanceof Error ? `${error.name}: ` : ''
-  return `${name}${errorMessage(error)}`.slice(0, LOG_MESSAGE_CHARS_MAX)
+  return (errorPrefix(error) + errorMessage(error))
+    .replaceAll(/[\r\n\u0085\u2028\u2029]+/g, ' ')
+    .slice(0, LOG_MESSAGE_CHARS_MAX)
 }
 
 /**

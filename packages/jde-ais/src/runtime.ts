@@ -1,4 +1,4 @@
-import { JdeConfigurationError } from '@tamesystems/jde-wire'
+import { JdeConfigurationError, parseAisEndpoint } from '@tamesystems/jde-wire'
 
 import type {
   AbortControllerLike,
@@ -45,17 +45,14 @@ export function readTrimmedText(value: unknown): string | undefined {
   return undefined
 }
 
+const DISPLAY_WRAPPERS_MAX = 32
+
 export function readDisplayString(value: unknown): string {
-  if (typeof value === 'string') {
-    return value.trim()
+  // The same limit covers cycles from structural hosts and deeply nested JSON.
+  for (let depth = 0; depth < DISPLAY_WRAPPERS_MAX && isPlainRecord(value); depth += 1) {
+    value = value['value'] ?? value['internalValue']
   }
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return String(value)
-  }
-  if (isPlainRecord(value)) {
-    return readDisplayString(value['value'] ?? value['internalValue'])
-  }
-  return ''
+  return readTrimmedText(value) ?? ''
 }
 
 export function readFiniteNumber(value: unknown): number | undefined {
@@ -184,7 +181,7 @@ export function utf8Encode(text: string): Uint8Array {
   const out: number[] = []
   for (let i = 0; i < text.length; i += 1) {
     const code = text.codePointAt(i) ?? 0
-    encodeUtf8CodePoint(code, out)
+    encodeUtf8CodePoint(code >= 0xd800 && code <= 0xdfff ? 0xfffd : code, out)
     if (code > 0xffff) {
       i += 1
     }
@@ -196,38 +193,40 @@ export function utf8ByteLength(text: string): number {
   return utf8Encode(text).byteLength
 }
 
-function byteAt(bytes: Uint8Array, index: number): number {
-  return bytes[index] ?? 0
+// Restrict the first continuation to exclude overlong forms, surrogates and values above U+10FFFF.
+function utf8Sequence(lead: number): { width: number; lower: number; upper: number } {
+  if (lead < 0xe0) {
+    return { width: 2, lower: 0x80, upper: 0xbf }
+  }
+  if (lead < 0xf0) {
+    return { width: 3, lower: lead === 0xe0 ? 0xa0 : 0x80, upper: lead === 0xed ? 0x9f : 0xbf }
+  }
+  return { width: 4, lower: lead === 0xf0 ? 0x90 : 0x80, upper: lead === 0xf4 ? 0x8f : 0xbf }
 }
 
 function decodeUtf8Step(
   bytes: Uint8Array,
   i: number,
 ): { readonly char: string; readonly advance: number } {
-  const b0 = byteAt(bytes, i)
-  if (b0 < 0x80) {
-    return { char: String.fromCharCode(b0), advance: 1 }
+  const lead = bytes[i] ?? 0
+  if (lead < 0x80) {
+    return { char: String.fromCharCode(lead), advance: 1 }
   }
-  if ((b0 & 0xe0) === 0xc0 && i + 1 < bytes.length) {
-    return {
-      char: String.fromCharCode(((b0 & 0x1f) << 6) | (byteAt(bytes, i + 1) & 0x3f)),
-      advance: 2,
+  if (lead < 0xc2 || lead > 0xf4) {
+    return { char: '\uFFFD', advance: 1 }
+  }
+
+  const { width, lower, upper } = utf8Sequence(lead)
+  let code = lead & (0x7f >> width)
+  for (let advance = 1; advance < width; advance += 1) {
+    const byte = bytes[i + advance] ?? 0
+    if (byte < (advance === 1 ? lower : 0x80) || byte > (advance === 1 ? upper : 0xbf)) {
+      // Replace the valid prefix once and reprocess the offending byte as a new lead.
+      return { char: '\uFFFD', advance }
     }
+    code = (code << 6) | (byte & 0x3f)
   }
-  if ((b0 & 0xf0) === 0xe0 && i + 2 < bytes.length) {
-    const code =
-      ((b0 & 0x0f) << 12) | ((byteAt(bytes, i + 1) & 0x3f) << 6) | (byteAt(bytes, i + 2) & 0x3f)
-    return { char: String.fromCharCode(code), advance: 3 }
-  }
-  if ((b0 & 0xf8) === 0xf0 && i + 3 < bytes.length) {
-    const cp =
-      ((b0 & 0x07) << 18) |
-      ((byteAt(bytes, i + 1) & 0x3f) << 12) |
-      ((byteAt(bytes, i + 2) & 0x3f) << 6) |
-      (byteAt(bytes, i + 3) & 0x3f)
-    return { char: String.fromCodePoint(cp), advance: 4 }
-  }
-  return { char: '\uFFFD', advance: 1 }
+  return { char: String.fromCodePoint(code), advance: width }
 }
 
 function decodeUtf8Pure(bytes: Uint8Array): string {
@@ -235,7 +234,9 @@ function decodeUtf8Pure(bytes: Uint8Array): string {
   let i = 0
   while (i < bytes.length) {
     const step = decodeUtf8Step(bytes, i)
-    out += step.char
+    if (i !== 0 || step.char !== '\uFEFF') {
+      out += step.char
+    }
     i += step.advance
   }
   return out
@@ -426,28 +427,84 @@ export interface MultipartPartInput {
   readonly bytes: Uint8Array
 }
 
+function validateMultipartName(name: string): void {
+  if (typeof name !== 'string' || name.trim() === '') {
+    throw new JdeConfigurationError('Enter a field or file name for the attachment.')
+  }
+  for (const char of name) {
+    const code = char.charCodeAt(0)
+    if (code < 32 || (code >= 127 && code <= 159) || /["\\\u2028\u2029]/.test(char)) {
+      throw new JdeConfigurationError(
+        'Use a field or file name without quotes, backslashes or control characters.',
+      )
+    }
+  }
+}
+
+const MIME_TOKEN = "[!#$%&'*+.^_`|~A-Za-z0-9-]+"
+const MIME_QUOTED = String.raw`"(?:[ !#-\x5b\x5d-~]|\\[ -~])*"`
+const MIME_TYPE = new RegExp(
+  `^${MIME_TOKEN}/${MIME_TOKEN}(?: *; *${MIME_TOKEN}=(?:${MIME_TOKEN}|${MIME_QUOTED}))*$`,
+)
+
+function containsBoundary(bytes: Uint8Array, boundary: string): boolean {
+  const first = boundary.charCodeAt(0)
+  for (let i = bytes.indexOf(first); i >= 0; i = bytes.indexOf(first, i + 1)) {
+    let j = 1
+    while (j < boundary.length && bytes[i + j] === boundary.charCodeAt(j)) {
+      j += 1
+    }
+    if (j === boundary.length) {
+      return true
+    }
+  }
+  return false
+}
+
+function multipartBoundary(parts: readonly Uint8Array[][]): string {
+  const prefix = '----jdeAisBoundary7MA4YWxkTrZu0gW'
+  let candidate = prefix
+  let attempt = 0
+  while (parts.some((part) => part.some((segment) => containsBoundary(segment, candidate)))) {
+    attempt += 1
+    // Vary the suffix to avoid repeated scans for inputs containing consecutive candidates.
+    candidate = `${prefix}-${attempt}-${Math.random().toString(36).slice(2, 14)}`
+  }
+  return candidate
+}
+
 function buildManualMultipart(
   payloadField: string,
   payloadJson: string,
   parts: readonly MultipartPartInput[],
 ): { readonly body: Uint8Array; readonly contentType: string } {
-  const boundary = '----jdeAisBoundary7MA4YWxkTrZu0gW'
-  const segments: Uint8Array[] = []
-  const pushStr = (s: string) => {
-    segments.push(utf8Encode(s))
-  }
-  pushStr(
-    `--${boundary}\r\nContent-Disposition: form-data; name="${payloadField}"\r\nContent-Type: application/json\r\n\r\n${payloadJson}\r\n`,
-  )
+  validateMultipartName(payloadField)
+  const encoded = [
+    [
+      utf8Encode(
+        `Content-Disposition: form-data; name="${payloadField}"\r\nContent-Type: application/json\r\n\r\n${payloadJson}`,
+      ),
+    ],
+  ]
   for (const part of parts) {
-    const safeName = part.fileName.replaceAll(/["\r\n]/g, '_')
-    pushStr(
-      `--${boundary}\r\nContent-Disposition: form-data; name="${part.fieldName}"; filename="${safeName}"\r\nContent-Type: ${part.mimeType}\r\n\r\n`,
-    )
-    segments.push(part.bytes)
-    pushStr('\r\n')
+    validateMultipartName(part.fieldName)
+    validateMultipartName(part.fileName)
+    if (typeof part.mimeType !== 'string' || !MIME_TYPE.test(part.mimeType)) {
+      throw new JdeConfigurationError('Use a valid media type for the attachment.')
+    }
+    encoded.push([
+      utf8Encode(
+        `Content-Disposition: form-data; name="${part.fieldName}"; filename="${part.fileName}"\r\nContent-Type: ${part.mimeType}\r\n\r\n`,
+      ),
+      part.bytes,
+    ])
   }
-  pushStr(`--${boundary}--\r\n`)
+
+  const boundary = multipartBoundary(encoded)
+  const delimiter = utf8Encode(`--${boundary}\r\n`)
+  const newline = utf8Encode('\r\n')
+  const segments = encoded.flatMap((part) => [delimiter, ...part, newline])
+  segments.push(utf8Encode(`--${boundary}--\r\n`))
   let total = 0
   for (const seg of segments) {
     total += seg.byteLength
@@ -494,32 +551,23 @@ export function getRuntimeOrigin(): string | undefined {
   return undefined
 }
 
-const HTTP_URL_RE = /^https?:\/\/([^/\s?#]+)(?:\/[^\s#]*)?(?:\?[^\s#]*)?(?:#[^\s]*)?$/i
-
-function isValidHost(host: string): boolean {
-  return host !== '' && !host.startsWith('.') && !host.endsWith('.') && !host.includes('..')
-}
-
-function isValidPort(portText: string | undefined): boolean {
-  if (portText === undefined) {
-    return true
-  }
-  const port = Number(portText)
-  return Number.isSafeInteger(port) && port >= 1 && port <= 65535
-}
+const HTTP_URL_RE = /^(https?:\/\/[^/\s?#]+)(?:\/[^\s#]*)?(?:\?[^\s#]*)?(?:#[^\s]*)?$/i
 
 export function isValidHttpUrl(text: string): boolean {
-  const match = HTTP_URL_RE.exec(text)
-  if (!match?.[1]) {
+  const origin = HTTP_URL_RE.exec(text)?.[1]
+  if (!origin) {
     return false
   }
-  const authority = match[1]
-  if (authority.startsWith('[') && authority.includes(']')) {
+  try {
+    // Links may include a path, query and fragment. Only the origin follows AIS endpoint rules.
+    parseAisEndpoint(origin, { allowInsecureHttp: true })
     return true
+  } catch (error) {
+    if (error instanceof JdeConfigurationError) {
+      return false
+    }
+    throw error
   }
-  const hostPart = authority.split('@').pop() ?? ''
-  const [host = '', portText] = hostPart.split(':')
-  return isValidHost(host) && isValidPort(portText)
 }
 
 export function normalizeBinaryReply(
