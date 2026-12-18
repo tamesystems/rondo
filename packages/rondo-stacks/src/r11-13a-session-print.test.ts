@@ -229,6 +229,29 @@ describe('R11.13a — session print through the durable gateway', () => {
     wrongIdentity.dispose()
   })
 
+  it.each([{ acknowledged: 'false' }, { acknowledged: true, detail: 123 }])(
+    'requires reconciliation across reload for malformed print receipt %j',
+    async (receipt) => {
+      const printZpl = vi.fn().mockResolvedValue(receipt)
+      const { env, store } = makeStrictEnv({ printer: { printZpl } })
+      const session = new StackSession(() => {}, env)
+      session.sync(printSpec(), makeE1())
+      await session.runActions([PRINT_ACTION])
+      expect(session.snapshot.notice?.guidance).toContain(
+        'The printer returned an unreadable receipt. Check the printer before reprinting.',
+      )
+      expect(await store.list('v2|mutation-checkpoint|')).toMatchObject([{ status: 'uncertain' }])
+      session.dispose()
+
+      const reloaded = new StackSession(() => {}, env)
+      reloaded.sync(printSpec(), makeE1())
+      expect(await reloaded.runActions([PRINT_ACTION])).toBe('halted')
+      expect(reloaded.snapshot.sessionPhase).toBe('reconciling')
+      expect(printZpl).toHaveBeenCalledTimes(1)
+      reloaded.dispose()
+    },
+  )
+
   it('reports uncertain on reload during an in-flight print and never re-prints automatically', async () => {
     let resolvePrint!: (value: { readonly acknowledged: boolean }) => void
     const printCalls: unknown[] = []

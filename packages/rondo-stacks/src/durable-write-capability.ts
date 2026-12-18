@@ -581,6 +581,18 @@ function consumeAttemptForDirectTransport(
   onHandoffCommitted?.()
 }
 
+function parsePrintReceipt(receipt: unknown): LabelPrintReceipt {
+  if (isPlainRecord(receipt)) {
+    const { acknowledged, detail } = receipt
+    if (typeof acknowledged === 'boolean' && (detail === undefined || typeof detail === 'string')) {
+      return { acknowledged, ...(detail !== undefined ? { detail } : {}) }
+    }
+  }
+  throw new Error(
+    'The printer returned an unreadable receipt. Check the printer before reprinting.',
+  )
+}
+
 async function dispatchPreparedIntent(
   attempt: ClaimedAttempt,
   prepared: PreparedIntentExecution,
@@ -664,12 +676,8 @@ async function dispatchPreparedIntent(
     }
     case 'print': {
       consumeAttemptForDirectTransport(attempt, 'print', onHandoffCommitted)
-      const receipt = await prepared.printer.printZpl(prepared.intent.request)
-      const normalized: LabelPrintReceipt = {
-        acknowledged: receipt.acknowledged,
-        ...(receipt.detail !== undefined ? { detail: receipt.detail } : {}),
-      }
-      return { kind: 'print', receipt: normalized }
+      const receipt: unknown = await prepared.printer.printZpl(prepared.intent.request)
+      return { kind: 'print', receipt: parsePrintReceipt(receipt) }
     }
     case 'tag': {
       consumeAttemptForDirectTransport(attempt, 'tag', onHandoffCommitted)

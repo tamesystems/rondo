@@ -1196,7 +1196,7 @@ async function dispatchPhysicalPrintEffect(options: {
       }
       try {
         const execution = await executeIntent(attempt, { printer, expectedKind: 'print' })
-        if (execution.kind !== 'print' || !execution.receipt.acknowledged) {
+        if (execution.kind !== 'print' || execution.receipt.acknowledged !== true) {
           return {
             outcome: 'uncertain',
             message: `Sent to printer (not confirmed): sent ${copies} label copy/copies for "${step.label}". Printer acceptance is not confirmed.`,

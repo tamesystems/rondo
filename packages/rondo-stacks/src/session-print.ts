@@ -221,11 +221,12 @@ async function runSessionPrintZpl(
           }
         },
         classify: (value) => {
+          const acknowledged = value.acknowledged === true
           const destination = `Zebra printer${endpoint ? ` (${endpoint})` : ''}`
           const sent = `Sent ${copies} ${copyWord} to ${destination}.`
           return {
-            status: value.acknowledged ? 'success' : 'unknown',
-            message: value.acknowledged ? sent : `${sent} Printer acceptance is not confirmed.`,
+            status: acknowledged ? 'success' : 'unknown',
+            message: acknowledged ? sent : `${sent} Printer acceptance is not confirmed.`,
           }
         },
       })

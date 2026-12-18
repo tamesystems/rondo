@@ -345,6 +345,29 @@ describe('@tamesystems/floor-native ZPL printer adapters', () => {
     ).toEqual({ acknowledged: true })
   })
 
+  it.each([
+    {},
+    { sent: false, acknowledged: true },
+    { sent: false },
+    { acknowledged: true },
+    { sent: true, acknowledged: 'false' },
+    null,
+  ])('keeps ambiguous native print evidence %j unconfirmed', async (reply) => {
+    const driver = createNativeLabelPrinterDriver(() => ({ transport: 'tcp', host: 'printer' }), {
+      nativeModule: {
+        sendZplTcp: vi.fn().mockResolvedValue(reply),
+        sendZplBluetooth: vi.fn(),
+        listPairedBluetoothPrinters: vi.fn(),
+      },
+    })
+    await expect(
+      driver.printZpl({ label: 'Pallet', zpl: '^XA^XZ', copies: 1 }),
+    ).rejects.toMatchObject({
+      name: 'Error',
+      message: 'The printer bridge could not confirm whether the label was sent.',
+    })
+  })
+
   it('maps native send receipts to acknowledgement and rejects a job the bridge did not send', async () => {
     const makeDriver = (result: { readonly sent: boolean; readonly acknowledged: boolean }) =>
       createNativeLabelPrinterDriver(() => ({ transport: 'tcp', host: '192.168.10.55' }), {

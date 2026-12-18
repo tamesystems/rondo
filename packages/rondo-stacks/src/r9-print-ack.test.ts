@@ -1,6 +1,6 @@
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
 import type { StackSpec } from './spec.ts'
@@ -137,6 +137,19 @@ describe('R9 item 24 — truthful label print status', () => {
     const stepMessage = run?.steps[0]?.message ?? ''
     expect(stepMessage).not.toContain('Printed')
     expect(stepMessage).toContain('Sent to printer (not confirmed)')
+  })
+
+  it('pauses a transaction for reconciliation when the acknowledgement is the string "false"', async () => {
+    const printZpl = vi.fn().mockResolvedValue({ acknowledged: 'false' })
+    const env = {
+      ...createMemoryStackRuntimeEnv('r9-print-tx-malformed', { effectMode: 'live' }),
+      labelPrinter: { printZpl },
+    }
+    const session = new StackSession(() => {}, env)
+    session.sync(buildPrintSpec(true), makeE1())
+    expect((await session.runTransaction('printTx'))?.status).toBe('paused_unconfirmed')
+    expect(printZpl).toHaveBeenCalledTimes(1)
+    session.dispose()
   })
 
   it('completes a transaction print step when the printer acknowledged the job', async () => {

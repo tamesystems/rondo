@@ -238,12 +238,18 @@ async function dispatchZplJob(
 }
 
 function receiptFromNativeResult(result: NativeLabelPrinterSendResult): LabelPrintReceipt {
-  if (!result.sent) {
-    throw new LabelPrintNotSentError(
-      'Label print failed: the printer bridge reported the job was not sent.',
-    )
+  if (result !== null && typeof result === 'object' && !Array.isArray(result)) {
+    const { sent, acknowledged } = result
+    if (sent === true && typeof acknowledged === 'boolean') {
+      return { acknowledged }
+    }
+    if (sent === false && acknowledged === false) {
+      throw new LabelPrintNotSentError(
+        'Label print failed: the printer bridge reported the job was not sent.',
+      )
+    }
   }
-  return { acknowledged: result.acknowledged }
+  throw new Error('The printer bridge could not confirm whether the label was sent.')
 }
 
 /**

@@ -20,7 +20,7 @@ export interface LabelPrintRequest {
 /**
  * Outcome reported by a `LabelPrinterDriver` after handing a label job to the printer.
  * `acknowledged` is true only when the printer itself confirmed the job; a transport-only
- * socket flush must resolve with `{ acknowledged: false }`.
+ * socket flush must resolve with `{ acknowledged: false }`. A malformed receipt leaves the outcome unconfirmed.
  * @public
  */
 export interface LabelPrintReceipt {
@@ -32,7 +32,7 @@ const LABEL_PRINT_NOT_SENT_ERROR_BRAND = Symbol.for('@tamesystems/floor-io/Label
 
 /**
  * Thrown by a `LabelPrinterDriver` when a label job definitively failed before reaching the
- * printer (for example a native bridge reported `sent: false`).
+ * printer (for example a native bridge reported both `sent: false` and `acknowledged: false`).
  * @public
  */
 export class LabelPrintNotSentError extends Error {
