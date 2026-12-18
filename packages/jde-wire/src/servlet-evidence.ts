@@ -606,33 +606,32 @@ export function classifyUbeSubmitReply(reply: unknown): UbeSubmitWriteOutcome {
   return job.kind === 'valid' ? { ...combined, jobNumber: job.jobNumber } : combined
 }
 
-interface RawFormScan {
-  readonly nodes: readonly Readonly<Record<string, unknown>>[]
-  readonly malformedCount: number
-}
-
-function scanRawFormNodes(raw: unknown): RawFormScan {
+function scanRawFormNodes(raw: unknown) {
+  const stats = { count: 0, clean: 0, hasError: false, hasWarning: false, malformed: false }
   if (!isPlainRecord(raw)) {
-    return { nodes: [], malformedCount: 0 }
+    return stats
   }
-  const nodes: Readonly<Record<string, unknown>>[] = []
-  let malformedCount = 0
   let remaining = REPLY_NODES_MAX - 1
   for (const key of ownEnumerableKeys(raw)) {
     if (--remaining < 0) {
-      return { nodes, malformedCount: malformedCount + 1 }
+      stats.malformed = true
+      break
     }
     if (!key.startsWith('fs_')) {
       continue
     }
     const val = ownField(raw, key)
     if (/^fs_\w+$/.test(key) && isPlainRecord(val) && hasValidFormDiagnostics(val)) {
-      nodes.push(val)
+      const node = inspectSingleFormNode(val)
+      stats.count += 1
+      stats.clean += Number(node.isCleanMutationNode)
+      stats.hasError ||= node.hasError
+      stats.hasWarning ||= node.hasWarning
     } else {
-      malformedCount += 1
+      stats.malformed = true
     }
   }
-  return { nodes, malformedCount }
+  return stats
 }
 
 function hasValidFormDiagnostics(node: Readonly<Record<string, unknown>>): boolean {
@@ -667,29 +666,6 @@ function inspectSingleFormNode(node: Readonly<Record<string, unknown>>): {
   return { hasError, hasWarning, isCleanMutationNode }
 }
 
-function aggregateFormNodeStats(formNodes: readonly Readonly<Record<string, unknown>>[]): {
-  readonly anyNodeError: boolean
-  readonly anyNodeWarning: boolean
-  readonly cleanNodeCount: number
-} {
-  let anyNodeError = false
-  let anyNodeWarning = false
-  let cleanNodeCount = 0
-  for (const node of formNodes) {
-    const inspected = inspectSingleFormNode(node)
-    if (inspected.hasError) {
-      anyNodeError = true
-    }
-    if (inspected.hasWarning) {
-      anyNodeWarning = true
-    }
-    if (inspected.isCleanMutationNode) {
-      cleanNodeCount += 1
-    }
-  }
-  return { anyNodeError, anyNodeWarning, cleanNodeCount }
-}
-
 function formAmbiguousMessage(
   hintWarnings: readonly string[],
   mixedFormNodes: boolean,
@@ -720,37 +696,6 @@ function isFormPositive(
   return effect === 'read' || cleanNodeCount === formCount
 }
 
-function hasTopLevelFormError(raw: unknown): boolean {
-  if (!isPlainRecord(raw)) {
-    return false
-  }
-  return isNonEmptyArray(ownField(raw, 'errors')) || isNonEmptyArray(ownField(raw, 'sysErrors'))
-}
-
-function hasTopLevelFormWarning(raw: unknown): boolean {
-  return isPlainRecord(raw) && isNonEmptyArray(ownField(raw, 'warnings'))
-}
-
-function joinOptionalMessages(items: readonly string[]): string | undefined {
-  return items.length > 0 ? items.join('; ') : undefined
-}
-
-function formReplyHasError(
-  hintErrors: readonly string[],
-  raw: unknown,
-  anyNodeError: boolean,
-): boolean {
-  return hintErrors.length > 0 || hasTopLevelFormError(raw) || anyNodeError
-}
-
-function formReplyHasWarning(
-  hintWarnings: readonly string[],
-  raw: unknown,
-  anyNodeWarning: boolean,
-): boolean {
-  return hintWarnings.length > 0 || hasTopLevelFormWarning(raw) || anyNodeWarning
-}
-
 function inspectFormNodes(
   raw: unknown,
   effect: JdeOperationEffect,
@@ -767,19 +712,22 @@ function inspectFormNodes(
   const scan = scanRawFormNodes(raw)
   const hintErrors = hints?.errors ?? []
   const hintWarnings = hints?.warnings ?? []
-  const stats = aggregateFormNodeStats(scan.nodes)
-  const negative = formReplyHasError(hintErrors, raw, stats.anyNodeError)
-  const hasWarning = formReplyHasWarning(hintWarnings, raw, stats.anyNodeWarning)
-  const mixedFormNodes = effect === 'mutation' && stats.cleanNodeCount > 0 && negative
-  const malformedFormNodes = scan.malformedCount > 0
+  const negative =
+    hintErrors.length > 0 ||
+    isNonEmptyArray(ownField(raw, 'errors')) ||
+    isNonEmptyArray(ownField(raw, 'sysErrors')) ||
+    scan.hasError
+  const hasWarning =
+    hintWarnings.length > 0 || isNonEmptyArray(ownField(raw, 'warnings')) || scan.hasWarning
+  const mixedFormNodes = effect === 'mutation' && scan.clean > 0 && negative
   return {
-    positive: isFormPositive(scan.nodes.length, stats.cleanNodeCount, effect, negative, hasWarning),
+    positive: isFormPositive(scan.count, scan.clean, effect, negative, hasWarning),
     negative,
-    ambiguous: hasWarning || mixedFormNodes || malformedFormNodes,
-    possibleWrite: stats.cleanNodeCount > 0,
-    hasFormNodes: scan.nodes.length > 0,
-    rejectMessage: joinOptionalMessages(hintErrors),
-    ambiguousMessage: formAmbiguousMessage(hintWarnings, mixedFormNodes, malformedFormNodes),
+    ambiguous: hasWarning || mixedFormNodes || scan.malformed,
+    possibleWrite: scan.clean > 0,
+    hasFormNodes: scan.count > 0,
+    rejectMessage: hintErrors.length > 0 ? hintErrors.join('; ') : undefined,
+    ambiguousMessage: formAmbiguousMessage(hintWarnings, mixedFormNodes, scan.malformed),
   }
 }
 
