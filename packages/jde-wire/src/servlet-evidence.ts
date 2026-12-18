@@ -186,49 +186,6 @@ function pickMessage(primary: string | undefined, fallback: string): string {
 }
 
 type ServletWriteEvidence = 'none' | 'possible' | 'complete'
-type ServletEvidenceKey =
-  `${JdeOperationEffect}|${ServletWriteEvidence}|${'clean' | 'error'}|${'well-formed' | 'malformed'}`
-
-/**
- * Single source of retry-safety truth over four independent facts:
- * - `effect`: whether confirmation must survive an explicit error (`read` rejects; `mutation` is
- *   uncertain because a possible write may already have happened);
- * - `writeEvidence`: whether the reply proves `none`, a `possible` write, or a `complete` write;
- * - `errorEvidence`: whether an explicit rejection/failure signal is present;
- * - `wellFormed`: whether the reply is structurally valid and free of ambiguity.
- *
- * Only a complete, clean, well-formed reply confirms. An explicit error without write evidence
- * rejects (and a read never treats any write evidence as a retryable contradiction). Any
- * possible/complete write combined with an error on a mutation, and every malformed combination,
- * settles to `uncertain` so it is never retried blindly.
- */
-const SERVLET_DECISION_TABLE: Readonly<Record<ServletEvidenceKey, ServletWriteOutcome['outcome']>> =
-  {
-    'read|none|clean|well-formed': 'uncertain',
-    'read|none|clean|malformed': 'uncertain',
-    'read|none|error|well-formed': 'rejected',
-    'read|none|error|malformed': 'uncertain',
-    'read|possible|clean|well-formed': 'uncertain',
-    'read|possible|clean|malformed': 'uncertain',
-    'read|possible|error|well-formed': 'rejected',
-    'read|possible|error|malformed': 'uncertain',
-    'read|complete|clean|well-formed': 'confirmed',
-    'read|complete|clean|malformed': 'uncertain',
-    'read|complete|error|well-formed': 'rejected',
-    'read|complete|error|malformed': 'uncertain',
-    'mutation|none|clean|well-formed': 'uncertain',
-    'mutation|none|clean|malformed': 'uncertain',
-    'mutation|none|error|well-formed': 'rejected',
-    'mutation|none|error|malformed': 'uncertain',
-    'mutation|possible|clean|well-formed': 'uncertain',
-    'mutation|possible|clean|malformed': 'uncertain',
-    'mutation|possible|error|well-formed': 'uncertain',
-    'mutation|possible|error|malformed': 'uncertain',
-    'mutation|complete|clean|well-formed': 'confirmed',
-    'mutation|complete|clean|malformed': 'uncertain',
-    'mutation|complete|error|well-formed': 'uncertain',
-    'mutation|complete|error|malformed': 'uncertain',
-  }
 
 interface ServletEvidenceFacts {
   readonly writeEvidence: ServletWriteEvidence
@@ -259,8 +216,13 @@ function decideServletOutcome(
   effect: JdeOperationEffect,
   facts: ServletEvidenceFacts,
 ): ServletWriteOutcome['outcome'] {
-  const key: ServletEvidenceKey = `${effect}|${facts.writeEvidence}|${facts.errorEvidence ? 'error' : 'clean'}|${facts.wellFormed ? 'well-formed' : 'malformed'}`
-  return SERVLET_DECISION_TABLE[key]
+  if (!facts.wellFormed) {
+    return 'uncertain'
+  }
+  if (facts.errorEvidence) {
+    return effect === 'mutation' && facts.writeEvidence !== 'none' ? 'uncertain' : 'rejected'
+  }
+  return facts.writeEvidence === 'complete' ? 'confirmed' : 'uncertain'
 }
 
 function resolveServletOutcomeMessage(
