@@ -25,7 +25,6 @@ import { dispatchOwnershipKey } from './ownership.ts'
 import {
   type AttemptToken,
   type ClaimedAttempt,
-  type DispatchLockFence,
   type EffectAbortSignal,
   type JournalRecord,
   type JournalStepRecord,
@@ -244,16 +243,6 @@ function combineAbortSignals(
   }
 }
 
-async function holdDispatchOwnership<T>(
-  store: JournalStore,
-  scopeKey: string,
-  attemptId: string,
-  work: (ownershipSignal?: EffectAbortSignal, ownershipFence?: DispatchLockFence) => Promise<T>,
-): Promise<T> {
-  const ownership = requireOwnership(store, scopeKey)
-  return ownership.hold(dispatchOwnershipKey(scopeKey, attemptId), work)
-}
-
 async function isActiveDispatch(
   store: JournalStore,
   scopeKey: string,
@@ -383,6 +372,34 @@ async function settleOrKeepUncertain<Payload, Output>(
   }
 }
 
+function uncertainCheckpoint<Payload>(claimed: JournalRecord<Payload, unknown>, error: unknown) {
+  // The pending claim has no output.
+  return { outcome: 'uncertain' as const, record: claimed as JournalRecord<Payload, never>, error }
+}
+
+function readDispatchResult<Output>(result: DispatchResult<Output>): DispatchResult<Output> | null {
+  const outcome = result?.outcome
+  const message = result?.message
+  if (message !== undefined && typeof message !== 'string') {
+    return null
+  }
+  switch (outcome) {
+    case 'confirmed':
+      return 'output' in result ? { outcome, output: result.output, message } : null
+    case 'rejected': {
+      const dispatch = result.dispatch
+      if (dispatch !== undefined && dispatch !== 'sent' && dispatch !== 'not-sent') {
+        return null
+      }
+      return { outcome, dispatch, message, error: result.error }
+    }
+    case 'uncertain':
+      return { outcome, message, error: result.error }
+    default:
+      return null
+  }
+}
+
 async function finalizeEffectResult<Payload, Output>(
   store: JournalStore,
   claimed: JournalRecord<Payload, unknown>,
@@ -453,25 +470,6 @@ async function finalizeEffectResult<Payload, Output>(
   }
 }
 
-async function handleThrownDispatch<Payload, Output>(
-  store: JournalStore,
-  claimed: JournalRecord<Payload, unknown>,
-  caught: unknown,
-  isRejectedError: ((error: unknown) => boolean) | undefined,
-  clock: () => number,
-  createId: () => string,
-): Promise<DurableEffectResult<Payload, Output>> {
-  const decision = decideThrownDispatchOutcome(isRejectedError?.(caught) === true)
-  const message = formatErrorMessage(caught)
-  return finalizeEffectResult(
-    store,
-    claimed,
-    { ...decision, error: caught, message },
-    clock,
-    createId,
-  )
-}
-
 /**
  * Executes a single side effect with strict checkpoint-before-dispatch durability.
  *
@@ -489,8 +487,10 @@ async function handleThrownDispatch<Payload, Output>(
 export async function runDurableEffect<Payload = unknown, Output = unknown>(
   options: RunDurableEffectOptions<Payload, Output>,
 ): Promise<DurableEffectResult<Payload, Output>> {
-  assertDurabilityPolicy(options.store, options.scopeKey, options.allowBestEffortMutations)
+  const { store, scopeKey, admit } = options
+  assertDurabilityPolicy(store, scopeKey, options.allowBestEffortMutations)
   assertNotAborted(options.signal)
+  const ownership = requireOwnership(store, scopeKey)
 
   const clock = options.clock ?? Date.now
   const createId = options.createId ?? createDefaultId
@@ -498,10 +498,8 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
 
   // Acquire backend-scoped dispatch ownership BEFORE committing the `'pending'` checkpoint so
   // no concurrent reconciler can ever observe an unowned live pending record.
-  const result = await holdDispatchOwnership(
-    options.store,
-    options.scopeKey,
-    attemptId,
+  const result = await ownership.hold(
+    dispatchOwnershipKey(scopeKey, attemptId),
     async (ownershipSignal, ownershipFence): Promise<DurableEffectResult<Payload, Output>> => {
       const effectiveSignal = combineAbortSignals(options.signal, ownershipSignal)
       assertNotAborted(effectiveSignal)
@@ -509,8 +507,8 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
         options.payload === undefined
           ? (undefined as Payload)
           : (parseWireJsonValue(options.payload) as Payload)
-      const claimed = await claimCheckpoint<Payload>(options.store, {
-        scopeKey: options.scopeKey,
+      const claimed = await claimCheckpoint<Payload>(store, {
+        scopeKey,
         attemptId,
         nextRevision: createId(),
         expectedRevision: options.expectedRevision,
@@ -522,7 +520,7 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
 
       if (effectiveSignal?.aborted === true) {
         return await finalizeEffectResult(
-          options.store,
+          store,
           claimed,
           {
             outcome: 'rejected',
@@ -535,13 +533,22 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
         )
       }
 
-      if (options.admit !== undefined && options.admit() !== true) {
+      let admitted: boolean
+      let admissionError: unknown
+      try {
+        admitted = admit === undefined || admit() === true
+      } catch (caught) {
+        admitted = false
+        admissionError = caught
+      }
+      if (!admitted) {
         return await finalizeEffectResult(
-          options.store,
+          store,
           claimed,
           {
             outcome: 'rejected',
             dispatch: 'not-sent',
+            error: admissionError,
             message: 'Session changed before sending.',
           },
           clock,
@@ -552,36 +559,38 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
       let dispatchResult: DispatchResult<Output>
       const claimedAttempt = mintClaimedAttempt(claimed, {
         signal: effectiveSignal,
-        admit: options.admit,
+        admit,
         fence: ownershipFence,
       })
       try {
         try {
           dispatchResult = await options.dispatch(claimedAttempt, effectiveSignal)
-        } catch (caught: unknown) {
-          return await handleThrownDispatch(
-            options.store,
-            claimed,
-            caught,
-            options.isRejectedError,
-            clock,
-            createId,
-          )
+        } finally {
+          revokeClaimedAttempt(claimedAttempt)
         }
-      } finally {
-        revokeClaimedAttempt(claimedAttempt)
+      } catch (caught) {
+        try {
+          const decision = decideThrownDispatchOutcome(options.isRejectedError?.(caught) === true)
+          dispatchResult = { ...decision, error: caught, message: formatErrorMessage(caught) }
+        } catch {
+          return uncertainCheckpoint(claimed, caught)
+        }
       }
 
-      return await finalizeEffectResult(options.store, claimed, dispatchResult, clock, createId)
+      try {
+        const result = readDispatchResult(dispatchResult)
+        if (result === null) {
+          return uncertainCheckpoint(claimed, dispatchResult)
+        }
+        return await finalizeEffectResult(store, claimed, result, clock, createId)
+      } catch (caught) {
+        return uncertainCheckpoint(claimed, caught)
+      }
     },
   )
 
   if (shouldReleaseTerminalRecord(options.terminal, result.outcome)) {
-    await bestEffortClearTerminalRecord(
-      options.store,
-      result.record.scopeKey,
-      result.record.revision,
-    )
+    await bestEffortClearTerminalRecord(store, result.record.scopeKey, result.record.revision)
   }
   return result
 }

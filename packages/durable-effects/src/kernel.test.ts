@@ -17,6 +17,9 @@ import {
   reconcileAttempt,
   releaseTerminalRecord,
   runDurableEffect,
+  dispatchOwnershipKey,
+  type DispatchResult,
+  type JournalStore,
   type ClaimedAttempt,
 } from './index.ts'
 import { createMemoryJournalStore } from './testing.ts'
@@ -145,6 +148,180 @@ describe('decodeJournalRecord and quarantine', () => {
 })
 
 describe('runDurableEffect', () => {
+  it('revokes the failed dispatch permit before classification and settlement', async () => {
+    const inner = createMemoryJournalStore()
+    let captured: unknown
+    let liveDuringClassification: boolean | undefined
+    let lateHandoffs = 0
+    const store: JournalStore = {
+      ...inner,
+      async settle(request) {
+        await Promise.resolve()
+        if (consumeClaimedAttempt(captured)) {
+          lateHandoffs++
+        }
+        return inner.settle(request)
+      },
+    }
+    const result = await runDurableEffect({
+      store,
+      scopeKey: 'order',
+      payload: {},
+      dispatch: async (attempt) => {
+        captured = attempt
+        throw new Error('before handoff')
+      },
+      isRejectedError: () => {
+        liveDuringClassification = isClaimedAttempt(captured)
+        return true
+      },
+    })
+    expect(result).toMatchObject({ outcome: 'rejected', dispatch: 'not-sent' })
+    expect((await store.read('order'))?.status).toBe('rejected')
+    expect(lateHandoffs).toBe(0)
+    expect(liveDuringClassification).toBe(false)
+  })
+
+  it('claims and settles the locked store and scope when the options alias changes', async () => {
+    const original = createMemoryJournalStore()
+    const replacement = createMemoryJournalStore()
+    const store: JournalStore = {
+      ...original,
+      ownership: {
+        isHeld: (key) => original.ownership.isHeld(key),
+        hold(key, work) {
+          return original.ownership.hold(key, async () => {
+            options.store = replacement
+            options.scopeKey = 'other'
+            return work()
+          })
+        },
+      },
+    }
+    const options = {
+      store,
+      scopeKey: 'order',
+      attemptId: 'attempt',
+      payload: {},
+      dispatch: async () => {
+        expect(await original.ownership.isHeld(dispatchOwnershipKey('order', 'attempt'))).toBe(true)
+        return { outcome: 'confirmed' as const, output: 1 }
+      },
+    }
+    const result = await runDurableEffect(options)
+    expect(result).toMatchObject({ outcome: 'confirmed', record: { scopeKey: 'order' } })
+    expect(await original.read('order')).toEqual(result.record)
+    expect(await replacement.read('other')).toBeNull()
+  })
+
+  it.each(['classifier', 'formatting'] as const)(
+    'preserves the dispatch error after %s fails',
+    async (failure) => {
+      const store = createMemoryJournalStore()
+      const error: unknown =
+        failure === 'formatting' ? Object.create(null) : new Error('reply lost')
+      let handoffs = 0
+      const result = await runDurableEffect({
+        store,
+        scopeKey: 'order',
+        payload: {},
+        dispatch: async () => {
+          handoffs++
+          throw error
+        },
+        isRejectedError: () => {
+          if (failure === 'classifier') {
+            throw new CheckpointWriteError('classification failed')
+          }
+          return true
+        },
+      })
+      expect(handoffs).toBe(1)
+      expect(result.outcome).toBe('uncertain')
+      expect(result.outcome === 'uncertain' && result.error).toBe(error)
+      expect(result.record.status).toBe('pending')
+      expect(await store.read('order')).toEqual(result.record)
+    },
+  )
+
+  it.each([
+    null,
+    {},
+    { outcome: 'invalid' },
+    { outcome: 'confirmed' },
+    { outcome: 'rejected', dispatch: 'invalid' },
+    { outcome: 'uncertain', message: 42 },
+  ])('keeps the checkpoint for invalid dispatch result %j', async (invalid) => {
+    const store = createMemoryJournalStore()
+    const result = await runDurableEffect({
+      store,
+      scopeKey: 'order',
+      payload: {},
+      dispatch: async () => invalid as unknown as DispatchResult,
+    })
+    expect(result.outcome).toBe('uncertain')
+    expect(result.outcome === 'uncertain' && result.error).toBe(invalid)
+    expect(result.record.status).toBe('pending')
+    expect(await store.read('order')).toEqual(result.record)
+  })
+
+  it.each(['clock', 'createId'] as const)(
+    'keeps the checkpoint when settlement %s throws',
+    async (source) => {
+      const store = createMemoryJournalStore()
+      let sent = false
+      const error = new Error(source)
+      function failAfterDispatch<T>(value: T): T {
+        if (sent) {
+          throw error
+        }
+        return value
+      }
+      const result = await runDurableEffect({
+        store,
+        scopeKey: 'order',
+        attemptId: 'attempt',
+        payload: {},
+        clock: () => (source === 'clock' ? failAfterDispatch(1) : 1),
+        createId: () => (source === 'createId' ? failAfterDispatch('revision') : 'revision'),
+        dispatch: async () => {
+          sent = true
+          return { outcome: 'confirmed', output: 1 }
+        },
+      })
+      expect(result.outcome).toBe('uncertain')
+      expect(result.outcome === 'uncertain' && result.error).toBe(error)
+      expect(result.record.status).toBe('pending')
+      expect(await store.read('order')).toEqual(result.record)
+    },
+  )
+
+  it('settles a throwing initial admission as rejected before handoff', async () => {
+    const store = createMemoryJournalStore()
+    const error = new Error('admission unavailable')
+    let handoffs = 0
+    const result = await runDurableEffect({
+      store,
+      scopeKey: 'order',
+      payload: {},
+      admit: () => {
+        throw error
+      },
+      dispatch: async () => {
+        handoffs++
+        return { outcome: 'confirmed', output: 1 }
+      },
+    })
+    expect(handoffs).toBe(0)
+    expect(result).toMatchObject({
+      outcome: 'rejected',
+      dispatch: 'not-sent',
+      error,
+      record: { status: 'rejected' },
+    })
+    expect(await store.read('order')).toEqual(result.record)
+  })
+
   it('defaults thrown errors (including plain duck-typed dispatch objects) to uncertain unless caller-supplied isRejectedError matches, and propagates dispatch evidence', async () => {
     const store = createMemoryJournalStore()
 
