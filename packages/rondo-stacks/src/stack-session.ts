@@ -3243,19 +3243,19 @@ export class StackSession {
       return true
     }
     const parsedGs1 = parseGs1Barcode(rawScan)
+    if (parsedGs1 === undefined) {
+      return false
+    }
     for (const [aiCode, destKey] of Object.entries(field.gs1Map)) {
       const cleanKey = destKey.trim()
       if (cleanKey === '') {
         continue
       }
-      const aiValue = parsedGs1?.ais[aiCode]
-      if (typeof aiValue !== 'string') {
-        return false
-      }
-      nextState[cleanKey] = aiValue
+      const aiValue = parsedGs1.ais[aiCode]
+      nextState[cleanKey] = typeof aiValue === 'string' ? aiValue : ''
       clearedKeys.push(cleanKey)
     }
-    if (parsedGs1 !== undefined && classified.label === undefined) {
+    if (classified.label === undefined) {
       nextState[`__scan_class_${field.id}`] = { label: 'GS1-128', tone: 'success' }
     }
     return true

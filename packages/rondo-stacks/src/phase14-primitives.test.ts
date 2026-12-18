@@ -20,6 +20,7 @@ function gs1Fixture(accumulateSuffix?: string) {
     label: 'Scan Pallet Label',
     stateKey: 'rawScan',
     clearOnScan: true,
+    onScan: [{ type: 'setState', key: 'afterScanRan', value: true }],
     ...(accumulateSuffix === undefined ? {} : { accumulateSuffix }),
     gs1Map: {
       '01': 'itemGtin',
@@ -84,7 +85,28 @@ describe('Phase 14 — GS1-128 composite barcode parser & GPS/geofence utilities
     })
   })
 
-  it.each(['(01)7(37)ABC', '(37)001'])(
+  it('maps a valid label with an omitted quantity and clears the previous quantity', async () => {
+    const { scanField, spec } = gs1Fixture()
+    const session = new StackSession(
+      () => undefined,
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
+    session.sync(spec, { user: { userId: 'WH1' }, client: { invoke: vi.fn() } })
+    await session.submitScan(scanField, '(01)00881234567891(10)BATCH99(17)270615(37)48')
+    expect(session.snapshot.state.quantity).toBe('48')
+    session.setState('afterScanRan', false)
+    await session.submitScan(scanField, '(01)00012345678905(10)LOT88A(17)261231')
+    expect(session.snapshot.state).toMatchObject({
+      itemGtin: '00012345678905',
+      lotNumber: 'LOT88A',
+      expiryDate: '2026-12-31',
+      quantity: '',
+      __scan_class_gs1Scan: { label: 'GS1-128', tone: 'success' },
+      afterScanRan: true,
+    })
+  })
+
+  it.each(['(01)7(37)ABC', '(10)NEW(17)12', 'PLAIN-SKU'])(
     'keeps the previous complete mapping and flags the incomplete scan %j',
     async (raw) => {
       const { scanField, spec } = gs1Fixture()
@@ -94,12 +116,14 @@ describe('Phase 14 — GS1-128 composite barcode parser & GPS/geofence utilities
       )
       session.sync(spec, { user: { userId: 'WH1' }, client: { invoke: vi.fn() } })
       await session.submitScan(scanField, '(01)00881234567891(10)BATCH99(17)270615(37)48')
+      session.setState('afterScanRan', false)
       expect(await session.submitScan(scanField, raw)).toBeUndefined()
       expect(session.snapshot.state).toMatchObject({
         itemGtin: '00881234567891',
         lotNumber: 'BATCH99',
         expiryDate: '2027-06-15',
         quantity: '48',
+        afterScanRan: false,
         __scan_class_gs1Scan: {
           label: 'Incomplete GS1 scan. Scan the full label again.',
           tone: 'warning',
