@@ -39,18 +39,38 @@ export interface ContractDryRunResult {
   readonly trace: readonly DryRunTraceStep[]
 }
 
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false
+  }
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function ownValue<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined
+}
+
+function matchesShape(type: string, value: unknown): boolean {
+  return (
+    (type !== 'Object' || isPlainRecord(value)) &&
+    (type !== 'Array' || Array.isArray(value)) &&
+    (type !== 'String' || typeof value === 'string')
+  )
+}
+
 function validateTypedValue(
   name: string,
   expectedType: OrchestrationDocument['inputs'][number]['type'],
   value: unknown,
 ): ContractValidationIssue | undefined {
   if (expectedType === 'Numeric') {
-    const num = typeof value === 'number' ? value : Number(String(value))
+    const num = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
     if (!Number.isFinite(num)) {
       return {
         field: name,
         severity: 'error',
-        message: `Input "${name}" expects Numeric value, got "${String(value)}".`,
+        message: `Input "${name}" expects a Numeric value.`,
       }
     }
   }
@@ -66,11 +86,11 @@ function validateTypedValue(
       message: `Input "${name}" expects Boolean value.`,
     }
   }
-  if (expectedType === 'String' && typeof value === 'number') {
+  if (!matchesShape(expectedType, value)) {
     return {
       field: name,
-      severity: 'warning',
-      message: `Input "${name}" is a String (JDE identifier discipline); pass a quoted string to preserve leading zeros.`,
+      severity: 'error',
+      message: `Input "${name}" must match the declared type ${expectedType}.`,
     }
   }
   return undefined
@@ -83,7 +103,7 @@ function validateInputValue(
   required: boolean | undefined,
   issues: ContractValidationIssue[],
 ): void {
-  const missing = value === undefined || value === null || value === ''
+  const missing = value === undefined || value === null || (required === true && value === '')
   if (missing) {
     if (required === true) {
       issues.push({
@@ -104,9 +124,9 @@ function resolveStepInputs(
   step: OrchestrationStepNode,
   payload: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
-  const resolved: Record<string, unknown> = {}
+  const resolved = Object.create(null) as Record<string, unknown>
   for (const tr of step.transformations) {
-    resolved[tr.target] = payload[tr.source] ?? tr.defaultValue ?? `<${tr.source}>`
+    resolved[tr.target] = ownValue(payload, tr.source) ?? tr.defaultValue ?? `<${tr.source}>`
   }
   return resolved
 }
@@ -130,7 +150,8 @@ function simulateSteps(
     const resolvedInputs = resolveStepInputs(step, payload)
     const stepKey = stepKeyOf(step)
     if (step.type === 'Rule') {
-      const decision = (stepKey === undefined ? undefined : ruleOverrides[stepKey]) ?? true
+      const decision =
+        (stepKey === undefined ? undefined : ownValue(ruleOverrides, stepKey)) ?? true
       const branchSteps = decision ? step.trueActions : step.falseActions
       trace.push({
         stepId: step.id,
@@ -156,6 +177,7 @@ function simulateSteps(
 /**
  * Validates a sample JSON input payload against an `OrchestrationDocument` input schema and
  * simulates step-by-step execution across `Rule` branches locally without calling JDE.
+ * Date, File and Unknown inputs are checked for required presence only.
  *
  * @public
  */
@@ -166,14 +188,19 @@ export function validateAndSimulateContract(
   stepKeyOf: (step: OrchestrationStepNode) => string | undefined,
 ): ContractDryRunResult {
   const issues: ContractValidationIssue[] = []
-  const normalizedPayload: Record<string, unknown> = { ...rawPayload }
+  const normalizedPayload: Record<string, unknown> = Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    rawPayload,
+  )
   const declared = new Set<string>()
   for (const inp of doc.inputs) {
     declared.add(inp.name)
-    if (normalizedPayload[inp.name] === undefined && inp.defaultValue !== undefined) {
-      normalizedPayload[inp.name] = inp.defaultValue
+    let value = ownValue(normalizedPayload, inp.name)
+    if (value === undefined && inp.defaultValue !== undefined) {
+      value = inp.defaultValue
+      normalizedPayload[inp.name] = value
     }
-    validateInputValue(inp.name, inp.type, normalizedPayload[inp.name], inp.required, issues)
+    validateInputValue(inp.name, inp.type, value, inp.required, issues)
   }
   for (const key of Object.keys(rawPayload)) {
     if (declared.size > 0 && !declared.has(key)) {
@@ -200,16 +227,18 @@ export function validateAndSimulateContract(
  * @public
  */
 export function buildSampleContractPayload(doc: OrchestrationDocument): Record<string, unknown> {
-  const sample: Record<string, unknown> = {}
+  const sample = Object.create(null) as Record<string, unknown>
   for (const inp of doc.inputs) {
-    if (inp.defaultValue !== undefined) {
+    if (inp.type === 'Object') {
+      sample[inp.name] = {}
+    } else if (inp.type === 'Array') {
+      sample[inp.name] = []
+    } else if (inp.defaultValue !== undefined) {
       sample[inp.name] = inp.defaultValue
     } else if (inp.type === 'Numeric') {
       sample[inp.name] = 1
     } else if (inp.type === 'Boolean') {
       sample[inp.name] = true
-    } else if (inp.type === 'Array') {
-      sample[inp.name] = []
     } else {
       sample[inp.name] = `SAMPLE_${inp.name.toUpperCase().replaceAll(/[^A-Z0-9]/g, '_')}`
     }
