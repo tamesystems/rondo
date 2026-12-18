@@ -165,7 +165,7 @@ export interface LabelPrintRequest {
 }
 
 // @alpha
-export function listPairedBluetoothPrinters(nativeModule?: NativeLabelPrinterModule): Promise<readonly PairedBluetoothPrinter[]>;
+export function listPairedBluetoothPrinters(nativeModule?: NativeLabelPrinterModule, kind?: "mac" | "accessory"): Promise<readonly PairedBluetoothPrinter[]>;
 
 // @alpha
 export interface MockLabelPrinterDriver extends LabelPrinterDriver {
@@ -196,6 +196,8 @@ export interface NativeEventSubscription {
 
 // @alpha
 export interface NativeLabelPrinterDriverOptions {
+    // (undocumented)
+    readonly bluetoothIdentifierKind?: "mac" | "accessory" | undefined;
     // (undocumented)
     readonly getNativeModule?: (() => NativeLabelPrinterModule | undefined) | undefined;
     // (undocumented)
@@ -418,7 +420,7 @@ export interface ScannerEvent {
 export type ScanSymbology = "code128" | "gs1-128" | "code39" | "ean13" | "ean8" | "upca" | "upce" | "itf14" | "datamatrix" | "qr" | "pdf417" | "aztec" | (string & {});
 
 // @alpha
-export function validatePrinterSettings(settings: LabelPrinterSettings): string | undefined;
+export function validatePrinterSettings(settings: LabelPrinterSettings, kind?: "mac" | "accessory"): string | undefined;
 
 // (No @packageDocumentation comment for this package)
 

@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { act } from 'react'
-import { Pressable, View } from 'react-native'
+import { Platform, Pressable, View } from 'react-native'
 import { createRoot, type Root, type TestInstance } from 'test-renderer'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
@@ -20,6 +20,7 @@ import {
   buildLabelPrinterModuleKt,
 } from '../plugins/withE1HardwareAndMdm.ts'
 import { AndroidPlayerApp } from './App.tsx'
+import { PrinterSetupModal } from './hardware/PrinterSetupModal.tsx'
 import type { SecureKeyValueStore } from './auth/secure-session.ts'
 import {
   createAndroidLabelPrinterDriver,
@@ -304,6 +305,65 @@ describe('Phase 12 — Last-mile mobile wiring (offline UI, camera scan, ZPL pri
     expect(callCount).toBe(2)
     act(() => root.unmount())
   })
+
+  it.each([
+    ['ios', 'ZQ521A123', 'ZQ521A123'],
+    ['ios', '42', '42'],
+    ['ios', 'aa:bb:cc:dd:ee:ff', 'aa:bb:cc:dd:ee:ff'],
+    ['ios', ' zQ521a123 ', 'zQ521a123'],
+    ['android', ' aa:bb:cc:dd:ee:ff ', 'AA:BB:CC:DD:EE:FF'],
+  ] as const)(
+    'saves and prints to the selected %s printer %s as %s',
+    async (platform, address, expected) => {
+      const os = Platform.OS
+      const root = createRoot()
+      const onSave = vi.fn()
+      try {
+        Platform.OS = platform
+        await act(async () => {
+          root.render(
+            <NativeThemeProvider>
+              <PrinterSetupModal
+                open
+                settings={{ transport: 'bluetooth' }}
+                nativeModule={{
+                  listPairedBluetoothPrinters: async () => [{ name: 'ZQ521', address }],
+                  sendZplBluetooth: vi.fn(),
+                  sendZplTcp: vi.fn(),
+                }}
+                printerDriver={{ printZpl: vi.fn() }}
+                onSave={onSave}
+                onClose={vi.fn()}
+              />
+            </NativeThemeProvider>,
+          )
+        })
+        await act(async () => {
+          findByTestId(root, 'printer-bt-scan').props['onPress']()
+        })
+        await act(() => findByTestId(root, `printer-bt-pick-${address}`).props['onPress']())
+        await act(() => findByTestId(root, 'printer-save-btn').props['onPress']())
+        expect(onSave).toHaveBeenCalledWith({
+          transport: 'bluetooth',
+          bluetoothAddress: expected,
+          printerName: 'ZQ521',
+        })
+        const sendZplBluetooth = vi.fn().mockResolvedValue({ sent: true, acknowledged: false })
+        const driver = createAndroidLabelPrinterDriver(() => onSave.mock.calls[0]?.[0], {
+          nativeModule: {
+            sendZplBluetooth,
+            sendZplTcp: vi.fn(),
+            listPairedBluetoothPrinters: vi.fn(),
+          },
+        })
+        await driver.printZpl({ label: 'Pallet', zpl: '^XA^XZ', copies: 1 })
+        expect(sendZplBluetooth.mock.calls).toEqual([[expected, '^XA^XZ']])
+      } finally {
+        Platform.OS = os
+        act(() => root.unmount())
+      }
+    },
+  )
 
   it('wires ScanField Cam button to CameraScanModal, PrinterSetupModal to E1LabelPrinterModule, and native i18n formatting', async () => {
     const secureStore = createMemorySecureStore()

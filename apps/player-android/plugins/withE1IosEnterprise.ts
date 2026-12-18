@@ -13,6 +13,66 @@ export interface E1IosEnterprisePluginOptions {
   readonly bundleIdentifier: string
 }
 
+const ACCESSORY_WRITE_SWIFT = `// All stream callbacks and the deadline run on the main run loop. The deadline
+// retains this delegate (and its session) until the job settles.
+private final class AccessoryWrite: NSObject, StreamDelegate {
+  let session: EASession
+  let output: OutputStream
+  let payload: Data
+  let resolve: RCTPromiseResolveBlock
+  let reject: RCTPromiseRejectBlock
+  var offset = 0
+  var timer: Timer?
+
+  init(_ session: EASession, _ output: OutputStream, _ payload: Data,
+       _ resolve: @escaping RCTPromiseResolveBlock, _ reject: @escaping RCTPromiseRejectBlock) {
+    self.session = session
+    self.output = output
+    self.payload = payload
+    self.resolve = resolve
+    self.reject = reject
+  }
+
+  func start() {
+    timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { _ in self.finish(false) }
+    output.delegate = self
+    output.schedule(in: .main, forMode: .default)
+    output.open()
+  }
+
+  func stream(_ stream: Stream, handle event: Stream.Event) {
+    guard timer != nil else { return }
+    switch event {
+    case .hasSpaceAvailable:
+      let written = payload.withUnsafeBytes { raw -> Int in
+        guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return -1 }
+        return output.write(ptr.advanced(by: offset), maxLength: min(1024, payload.count - offset))
+      }
+      guard written > 0 else { finish(false); return }
+      offset += written
+      if offset == payload.count { finish(true) }
+    case .errorOccurred, .endEncountered:
+      finish(false)
+    default:
+      break
+    }
+  }
+
+  private func finish(_ complete: Bool) {
+    guard let timer = timer else { return }
+    self.timer = nil
+    timer.invalidate()
+    output.delegate = nil
+    output.close()
+    output.remove(from: .main, forMode: .default)
+    if complete {
+      resolve(["sent": true, "acknowledged": false])
+    } else {
+      reject("PRINTER_BT_INCOMPLETE", "Could not complete the Bluetooth label write.", nil)
+    }
+  }
+}`
+
 /** Generates `E1IosEnterpriseModule.swift` exposing `E1ManagedConfig` and `E1LabelPrinter` on iOS. */
 export function buildIosEnterpriseModuleSwift(): string {
   return `import Foundation
@@ -44,6 +104,8 @@ class E1ManagedConfig: NSObject {
     resolve(out)
   }
 }
+
+${ACCESSORY_WRITE_SWIFT}
 
 @objc(E1LabelPrinter)
 class E1LabelPrinter: NSObject {
@@ -107,6 +169,11 @@ class E1LabelPrinter: NSObject {
     connection.start(queue: queue)
   }
 
+  private func identifier(_ accessory: EAAccessory) -> String {
+    let serial = accessory.serialNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+    return serial.isEmpty ? String(accessory.connectionID) : serial
+  }
+
   @objc(listPairedBluetoothPrinters:rejecter:)
   func listPairedBluetoothPrinters(
     _ resolve: @escaping RCTPromiseResolveBlock,
@@ -116,7 +183,7 @@ class E1LabelPrinter: NSObject {
     let result: [[String: String]] = accessories.map { acc in
       [
         "name": acc.name.isEmpty ? acc.modelNumber : acc.name,
-        "address": acc.serialNumber.isEmpty ? String(acc.connectionID) : acc.serialNumber,
+        "address": identifier(acc),
       ]
     }
     resolve(result)
@@ -130,9 +197,8 @@ class E1LabelPrinter: NSObject {
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
     let accessories = EAAccessoryManager.shared().connectedAccessories
-    guard let target = accessories.first(where: {
-      $0.serialNumber == address || String($0.connectionID) == address || $0.name == address
-    }) else {
+    let matches = accessories.filter { identifier($0) == address }
+    guard matches.count == 1, let target = matches.first else {
       reject("PRINTER_BT_NOT_FOUND", "Paired MFi Bluetooth printer not found: \\(address)", nil)
       return
     }
@@ -143,17 +209,8 @@ class E1LabelPrinter: NSObject {
       reject("PRINTER_BT_SESSION", "Could not open Bluetooth stream for printer.", nil)
       return
     }
-    output.open()
-    defer { output.close() }
-    let written = payload.withUnsafeBytes { rawBuf -> Int in
-      guard let ptr = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return -1 }
-      return output.write(ptr, maxLength: payload.count)
-    }
-    if written > 0 {
-      // Bluetooth stream write is transport handoff only; no printer acknowledgement was read.
-      resolve(["sent": true, "acknowledged": false])
-    } else {
-      reject("PRINTER_BT_WRITE", "Failed to write ZPL bytes to Bluetooth printer.", nil)
+    DispatchQueue.main.async {
+      AccessoryWrite(session, output, payload, resolve, reject).start()
     }
   }
 }

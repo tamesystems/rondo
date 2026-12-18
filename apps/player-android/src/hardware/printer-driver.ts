@@ -1,4 +1,4 @@
-import { NativeModules } from 'react-native'
+import { NativeModules, Platform } from 'react-native'
 
 import type { LabelPrinterDriver } from '@tamesystems/floor-io/zpl'
 import {
@@ -7,7 +7,7 @@ import {
   formatPrinterSummary,
   listPairedBluetoothPrinters as listFloorPairedBluetoothPrinters,
   resolveNativeLabelPrinterModule,
-  validatePrinterSettings,
+  validatePrinterSettings as validateFloorPrinterSettings,
   type LabelPrinterSettings,
   type LabelPrinterTransport,
   type NativeLabelPrinterModule,
@@ -16,7 +16,15 @@ import {
 
 import type { SecureKeyValueStore } from '../auth/secure-session.ts'
 
-export { DEFAULT_ZPL_TCP_PORT, formatPrinterSummary, validatePrinterSettings }
+export { DEFAULT_ZPL_TCP_PORT, formatPrinterSummary }
+
+function bluetoothIdentifierKind(): 'mac' | 'accessory' {
+  return Platform.OS === 'ios' ? 'accessory' : 'mac'
+}
+
+export function validatePrinterSettings(settings: LabelPrinterSettings): string | undefined {
+  return validateFloorPrinterSettings(settings, bluetoothIdentifierKind())
+}
 export type {
   LabelPrinterSettings,
   LabelPrinterTransport,
@@ -88,7 +96,10 @@ export async function saveLabelPrinterSettings(
 export async function listPairedBluetoothPrinters(
   nativeModule?: NativeLabelPrinterModule,
 ): Promise<readonly PairedBluetoothPrinter[]> {
-  return await listFloorPairedBluetoothPrinters(readNativePrinterModule(nativeModule))
+  return await listFloorPairedBluetoothPrinters(
+    readNativePrinterModule(nativeModule),
+    bluetoothIdentifierKind(),
+  )
 }
 
 /**
@@ -103,6 +114,7 @@ export function createAndroidLabelPrinterDriver(
   },
 ): LabelPrinterDriver {
   return createNativeLabelPrinterDriver(getSettings, {
+    bluetoothIdentifierKind: bluetoothIdentifierKind(),
     getNativeModule: () => readNativePrinterModule(options?.nativeModule),
     timeoutMs: options?.timeoutMs,
     unconfiguredMessage:

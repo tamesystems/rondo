@@ -433,6 +433,23 @@ describe('@tamesystems/floor-native ZPL printer adapters', () => {
     },
   )
 
+  it('keeps an incomplete accessory write uncertain without resending the prefix', async () => {
+    const nativeModule = printerModule()
+    const incomplete = Object.assign(new Error('Wrote 10 of 100 bytes'), {
+      code: 'PRINTER_BT_INCOMPLETE',
+    })
+    nativeModule.sendZplBluetooth.mockRejectedValue(incomplete)
+    const driver = createNativeLabelPrinterDriver(() => undefined, {
+      nativeModule,
+      bluetoothIdentifierKind: 'accessory',
+    })
+    const zpl = 'A'.repeat(100)
+    await expect(
+      driver.printZpl({ ...job, zpl, endpoint: 'bt://Zq521a123' }),
+    ).rejects.toMatchObject({ name: 'Error', cause: incomplete })
+    expect(nativeModule.sendZplBluetooth.mock.calls).toEqual([['Zq521a123', zpl]])
+  })
+
   it.each(['2001:db8::1', '[2001:db8::1]'])('formats saved IPv6 host %s with brackets', (host) => {
     expect(validatePrinterSettings({ transport: 'tcp', host })).toBeUndefined()
     expect(formatPrinterSummary({ transport: 'tcp', host })).toBe('[2001:db8::1]:9100')
@@ -478,6 +495,7 @@ describe('@tamesystems/floor-native ZPL printer adapters', () => {
       listPairedBluetoothPrinters: vi.fn().mockResolvedValue([
         { name: 'ZQ521', address: 'AA:BB:CC:DD:EE:FF' },
         { name: 'Invalid', address: '   ' },
+        { name: 'Serial only', address: 'ZQ521A123' },
       ]),
     }
     expect(resolveNativeLabelPrinterModule(nativeMod)).toBe(nativeMod)

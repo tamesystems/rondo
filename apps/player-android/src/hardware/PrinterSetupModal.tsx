@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useEffect, useState, type ReactNode } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { Platform, StyleSheet, View } from 'react-native'
 
 import type { LabelPrinterDriver } from '@tamesystems/rondo-stacks/core'
 import {
@@ -40,6 +40,14 @@ function parsePortValue(raw: string): number {
   return Number.isInteger(n) ? n : DEFAULT_ZPL_TCP_PORT
 }
 
+function normalizeAddress(value: string): string {
+  const address = value.trim()
+  return Platform.OS === 'ios' ||
+    validatePrinterSettings({ transport: 'bluetooth', bluetoothAddress: address })
+    ? address
+    : address.toUpperCase()
+}
+
 function buildDraftSettings(
   transport: LabelPrinterTransport,
   host: string,
@@ -52,7 +60,7 @@ function buildDraftSettings(
   }
   return {
     transport: 'bluetooth',
-    bluetoothAddress: btAddress.trim().toUpperCase(),
+    bluetoothAddress: normalizeAddress(btAddress),
     ...(btName.trim() ? { printerName: btName.trim() } : {}),
   }
 }
@@ -116,16 +124,18 @@ function renderBluetoothPrinterFields(options: {
               onPress={() => onPickDevice(device)}
               testID={`printer-bt-pick-${device.address}`}
               variant={
-                btAddress.toUpperCase() === device.address.toUpperCase() ? 'filled' : 'tonal'
+                normalizeAddress(btAddress) === normalizeAddress(device.address)
+                  ? 'filled'
+                  : 'tonal'
               }
             />
           ))}
         </View>
       ) : null}
       <NativeTextField
-        label="Bluetooth MAC Address"
+        label={Platform.OS === 'ios' ? 'Bluetooth accessory identifier' : 'Bluetooth MAC Address'}
         onChangeText={onAddressChange}
-        placeholder="AA:BB:CC:DD:EE:FF"
+        placeholder={Platform.OS === 'ios' ? 'ZQ521A123' : 'AA:BB:CC:DD:EE:FF'}
         required
         testID="printer-bt-address"
         value={btAddress}

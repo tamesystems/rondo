@@ -66,6 +66,7 @@ export interface NativeLabelPrinterModule {
  * @alpha
  */
 export interface NativeLabelPrinterDriverOptions {
+  readonly bluetoothIdentifierKind?: 'mac' | 'accessory' | undefined
   readonly nativeModule?: NativeLabelPrinterModule | undefined
   readonly getNativeModule?: (() => NativeLabelPrinterModule | undefined) | undefined
   readonly timeoutMs?: number | undefined
@@ -198,7 +199,26 @@ function parseHost(value: unknown): string | undefined {
     : undefined
 }
 
-function parseDestination(settings: LabelPrinterSettings): PrinterDestination | string {
+type BluetoothIdentifierKind = NonNullable<
+  NativeLabelPrinterDriverOptions['bluetoothIdentifierKind']
+>
+
+function validAddress(address: unknown, kind: BluetoothIdentifierKind): address is string {
+  return (
+    typeof address === 'string' &&
+    (kind === 'accessory' ? address.trim() !== '' : BT_MAC_RE.test(address.trim()))
+  )
+}
+
+const ADDRESS_ERRORS = {
+  accessory: 'Select a connected Bluetooth printer or enter its accessory identifier.',
+  mac: 'Select a paired Bluetooth printer or enter a valid MAC address (AA:BB:CC:DD:EE:FF).',
+}
+
+function parseDestination(
+  settings: LabelPrinterSettings,
+  kind: BluetoothIdentifierKind = 'mac',
+): PrinterDestination | string {
   if (settings?.transport === 'tcp') {
     const host = parseHost(settings.host)
     if (host === undefined) {
@@ -212,15 +232,18 @@ function parseDestination(settings: LabelPrinterSettings): PrinterDestination | 
   }
   if (settings?.transport === 'bluetooth') {
     const address = settings.bluetoothAddress
-    if (typeof address !== 'string' || !BT_MAC_RE.test(address.trim())) {
-      return 'Select a paired Bluetooth printer or enter a valid MAC address (AA:BB:CC:DD:EE:FF).'
+    if (!validAddress(address, kind)) {
+      return ADDRESS_ERRORS[kind]
     }
     return { transport: 'bluetooth', address: address.trim() }
   }
   return 'Select a TCP or Bluetooth printer.'
 }
 
-function parseEndpoint(endpoint: string): PrinterDestination | string {
+function parseEndpoint(
+  endpoint: string,
+  kind: BluetoothIdentifierKind,
+): PrinterDestination | string {
   let settings: LabelPrinterSettings | undefined
   if (typeof endpoint === 'string' && !/\s/.test(endpoint)) {
     if (endpoint.startsWith('bt://')) {
@@ -237,7 +260,7 @@ function parseEndpoint(endpoint: string): PrinterDestination | string {
     }
   }
   if (settings !== undefined) {
-    const destination = parseDestination(settings)
+    const destination = parseDestination(settings, kind)
     if (typeof destination !== 'string') {
       return destination
     }
@@ -250,8 +273,11 @@ function parseEndpoint(endpoint: string): PrinterDestination | string {
  * message when incomplete or invalid.
  * @alpha
  */
-export function validatePrinterSettings(settings: LabelPrinterSettings): string | undefined {
-  const destination = parseDestination(settings)
+export function validatePrinterSettings(
+  settings: LabelPrinterSettings,
+  kind: 'mac' | 'accessory' = 'mac',
+): string | undefined {
+  const destination = parseDestination(settings, kind)
   return typeof destination === 'string' ? destination : undefined
 }
 
@@ -282,14 +308,15 @@ export function formatPrinterSummary(settings: LabelPrinterSettings | undefined)
   )
 }
 
-function isPairedBluetoothPrinter(item: unknown): item is PairedBluetoothPrinter {
+function isPairedBluetoothPrinter(
+  item: unknown,
+  kind: BluetoothIdentifierKind,
+): item is PairedBluetoothPrinter {
   if (item === null || typeof item !== 'object') {
     return false
   }
   const rec = item as { readonly address?: unknown; readonly name?: unknown }
-  return (
-    typeof rec.address === 'string' && rec.address.trim() !== '' && typeof rec.name === 'string'
-  )
+  return validAddress(rec.address, kind) && typeof rec.name === 'string'
 }
 
 /**
@@ -299,12 +326,15 @@ function isPairedBluetoothPrinter(item: unknown): item is PairedBluetoothPrinter
  */
 export async function listPairedBluetoothPrinters(
   nativeModule?: NativeLabelPrinterModule,
+  kind: 'mac' | 'accessory' = 'mac',
 ): Promise<readonly PairedBluetoothPrinter[]> {
   if (nativeModule === undefined) {
     return []
   }
   const rows: unknown = await nativeModule.listPairedBluetoothPrinters()
-  return Array.isArray(rows) ? rows.filter(isPairedBluetoothPrinter) : []
+  return Array.isArray(rows)
+    ? rows.filter((item: unknown) => isPairedBluetoothPrinter(item, kind))
+    : []
 }
 
 const UNCERTAIN_MESSAGE = 'The printer bridge could not confirm whether the label was sent.'
@@ -336,7 +366,7 @@ export function createNativeLabelPrinterDriver(
   getSettings: () => LabelPrinterSettings | undefined,
   options?: NativeLabelPrinterDriverOptions,
 ): LabelPrinterDriver {
-  const { timeoutMs = DEFAULT_ZPL_TCP_TIMEOUT_MS } = options ?? {}
+  const { timeoutMs = DEFAULT_ZPL_TCP_TIMEOUT_MS, bluetoothIdentifierKind = 'mac' } = options ?? {}
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
     throw new RangeError('Printer timeout must be an integer between 1 and 120000 milliseconds.')
   }
@@ -346,10 +376,12 @@ export function createNativeLabelPrinterDriver(
 
   function resolveDestination(endpoint: string | undefined): PrinterDestination | string {
     if (endpoint !== undefined) {
-      return parseEndpoint(endpoint)
+      return parseEndpoint(endpoint, bluetoothIdentifierKind)
     }
     const settings = getSettings()
-    return settings === undefined ? unconfiguredMessage : parseDestination(settings)
+    return settings === undefined
+      ? unconfiguredMessage
+      : parseDestination(settings, bluetoothIdentifierKind)
   }
 
   return {

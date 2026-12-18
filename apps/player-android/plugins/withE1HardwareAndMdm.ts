@@ -95,6 +95,104 @@ export function buildAndroidAppRestrictionsXml(): string {
 `
 }
 
+const DATAWEDGE_PROVISIONING_KT = `  /** Auto-provisions a Zebra DataWedge profile bound to this app using Intent output. */
+  @ReactMethod
+  fun provisionDataWedgeProfile(profileName: String, intentAction: String, promise: Promise) {
+    if (intentAction != ZEBRA_ACTION && intentAction != HONEYWELL_ACTION) {
+      promise.resolve(false)
+      return
+    }
+    try {
+      val intentConfig = Bundle().apply {
+        putString("PLUGIN_NAME", "INTENT")
+        putString("RESET_CONFIG", "true")
+        putBundle("PARAM_LIST", Bundle().apply {
+          putString("intent_output_enabled", "true")
+          putString("intent_action", intentAction)
+          putString("intent_delivery", "2")
+        })
+      }
+      val keystrokeConfig = Bundle().apply {
+        putString("PLUGIN_NAME", "KEYSTROKE")
+        putString("RESET_CONFIG", "true")
+        putBundle("PARAM_LIST", Bundle().apply {
+          putString("keystroke_output_enabled", "false")
+        })
+      }
+      val appEntry = Bundle().apply {
+        putString("PACKAGE_NAME", reactCtx.packageName)
+        putStringArray("ACTIVITY_LIST", arrayOf("*"))
+      }
+      val profileBundle = Bundle().apply {
+        putString("PROFILE_NAME", profileName)
+        putString("PROFILE_ENABLED", "true")
+        putString("CONFIG_MODE", "CREATE_IF_NOT_EXIST")
+        putParcelableArrayList("PLUGIN_CONFIG", arrayListOf(intentConfig, keystrokeConfig))
+        putParcelableArray("APP_LIST", arrayOf(appEntry))
+      }
+      val command = "com.symbol.datawedge.api.SET_CONFIG"
+      val id = UUID.randomUUID().toString()
+      val configIntent = Intent("com.symbol.datawedge.api.ACTION").apply {
+        setPackage("com.symbol.datawedge")
+        putExtra(command, profileBundle)
+        putExtra("SEND_RESULT", "COMPLETE_RESULT")
+        putExtra("COMMAND_IDENTIFIER", id)
+      }
+      // Receiver, expiry, and cleanup all run on one looper.
+      val main = Handler(Looper.getMainLooper())
+      main.post {
+        val resultReceiver = object : BroadcastReceiver(), Runnable {
+          var registered = false
+
+          fun finish(confirmed: Boolean) {
+            if (!registered) return
+            registered = false
+            main.removeCallbacks(this)
+            reactCtx.unregisterReceiver(this)
+            promise.resolve(confirmed)
+          }
+
+          override fun run() = finish(false)
+
+          override fun onReceive(context: Context, intent: Intent) {
+            if (intent.getStringExtra("COMMAND_IDENTIFIER") != id ||
+                intent.getStringExtra("COMMAND") != command) return
+            @Suppress("DEPRECATION")
+            val rows = intent.getParcelableArrayListExtra<Bundle>("RESULT_LIST").orEmpty()
+            val modules = rows.map { it.getString("MODULE") }.toSet()
+            finish(intent.getStringExtra("RESULT") != "FAILURE" &&
+              modules.containsAll(listOf("INTENT", "KEYSTROKE", "APP_LIST")) &&
+              rows.all { row ->
+                val codes = row.getStringArray("RESULT_CODE")?.toList()
+                  ?: listOfNotNull(row.getString("RESULT_CODE"))
+                val success = row.getString("RESULT") == "SUCCESS" || codes.isNotEmpty()
+                success && row.getString("RESULT") != "FAILURE" && codes.all { it == "SUCCESS" }
+              })
+          }
+        }
+        try {
+          val filter = IntentFilter("com.symbol.datawedge.api.RESULT_ACTION").apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+          }
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            reactCtx.registerReceiver(resultReceiver, filter, Context.RECEIVER_EXPORTED)
+          } else {
+            @Suppress("DEPRECATION")
+            reactCtx.registerReceiver(resultReceiver, filter)
+          }
+          resultReceiver.registered = true
+          main.postDelayed(resultReceiver, 5000)
+          reactCtx.sendBroadcast(configIntent)
+        } catch (err: Exception) {
+          if (resultReceiver.registered) resultReceiver.finish(false)
+          else promise.reject("DATAWEDGE_CONFIG_ERROR", err.message, err)
+        }
+      }
+    } catch (err: Exception) {
+      promise.reject("DATAWEDGE_CONFIG_ERROR", err.message, err)
+    }
+  }`
+
 /** Generates `E1HardwareScannerModule.kt` for Zebra DataWedge & Honeywell Scan-to-Intent. */
 export function buildHardwareScannerModuleKt(
   androidPackage: string,
@@ -109,6 +207,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import java.util.UUID
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -206,51 +307,7 @@ class E1HardwareScannerModule(
     return null
   }
 
-  /** Auto-provisions a Zebra DataWedge profile bound to this app using Intent output. */
-  @ReactMethod
-  fun provisionDataWedgeProfile(profileName: String, intentAction: String, promise: Promise) {
-    try {
-      val createIntent = Intent("com.symbol.datawedge.api.ACTION").apply {
-        putExtra("com.symbol.datawedge.api.CREATE_PROFILE", profileName)
-      }
-      reactCtx.sendBroadcast(createIntent)
-
-      val intentConfig = Bundle().apply {
-        putString("PLUGIN_NAME", "INTENT")
-        putString("RESET_CONFIG", "true")
-        putBundle("PARAM_LIST", Bundle().apply {
-          putString("intent_output_enabled", "true")
-          putString("intent_action", intentAction.ifBlank { ZEBRA_ACTION })
-          putString("intent_delivery", "2")
-        })
-      }
-      val keystrokeConfig = Bundle().apply {
-        putString("PLUGIN_NAME", "KEYSTROKE")
-        putString("RESET_CONFIG", "true")
-        putBundle("PARAM_LIST", Bundle().apply {
-          putString("keystroke_output_enabled", "false")
-        })
-      }
-      val appEntry = Bundle().apply {
-        putString("PACKAGE_NAME", reactCtx.packageName)
-        putStringArray("ACTIVITY_LIST", arrayOf("*"))
-      }
-      val profileBundle = Bundle().apply {
-        putString("PROFILE_NAME", profileName)
-        putString("PROFILE_ENABLED", "true")
-        putString("CONFIG_MODE", "UPDATE")
-        putParcelableArrayList("PLUGIN_CONFIG", arrayListOf(intentConfig, keystrokeConfig))
-        putParcelableArray("APP_LIST", arrayOf(appEntry))
-      }
-      val configIntent = Intent("com.symbol.datawedge.api.ACTION").apply {
-        putExtra("com.symbol.datawedge.api.SET_CONFIG", profileBundle)
-      }
-      reactCtx.sendBroadcast(configIntent)
-      promise.resolve(true)
-    } catch (err: Exception) {
-      promise.reject("DATAWEDGE_CONFIG_ERROR", err.message, err)
-    }
-  }
+${DATAWEDGE_PROVISIONING_KT}
 
   companion object {
     const val ZEBRA_ACTION = "${zebraAction}"
@@ -327,9 +384,13 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Native Android ZPL thermal label printer bridge (Zebra ZQ/ZT & Honeywell printers)
@@ -340,12 +401,15 @@ class E1LabelPrinterModule(
 ) : ReactContextBaseJavaModule(reactCtx) {
 
   private val executor = Executors.newSingleThreadExecutor()
+  private val watchdog = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
 
   override fun getName(): String = "E1LabelPrinter"
 
   override fun invalidate() {
     super.invalidate()
     executor.shutdownNow()
+    // Keep already scheduled socket deadlines live during teardown.
+    watchdog.shutdown()
   }
 
   @ReactMethod
@@ -358,12 +422,19 @@ class E1LabelPrinterModule(
     executor.execute {
       try {
         Socket().use { socket ->
-          val timeout = timeoutMs.coerceIn(1000, 30000)
+          val timeout = timeoutMs.coerceIn(1, 120000)
           socket.connect(InetSocketAddress(cleanHost, port), timeout)
-          socket.soTimeout = timeout
-          socket.getOutputStream().use { out ->
+          val finished = AtomicBoolean(false)
+          val alarm = watchdog.schedule({
+            if (finished.compareAndSet(false, true)) socket.close()
+          }, timeout.toLong(), TimeUnit.MILLISECONDS)
+          try {
+            val out = socket.getOutputStream()
             out.write(zpl.toByteArray(StandardCharsets.UTF_8))
             out.flush()
+            if (!finished.compareAndSet(false, true)) throw SocketTimeoutException("Printer write timed out.")
+          } finally {
+            alarm.cancel(false)
           }
         }
         // Raw TCP :9100 flush is transport handoff only; no printer acknowledgement was read.
