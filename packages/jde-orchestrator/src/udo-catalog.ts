@@ -367,15 +367,11 @@ export function matchComponentByUdo(
 ): StudioComponentDescriptor | undefined {
   const normType = udoType.trim().toUpperCase()
   const normSub = udoSubtype?.trim().toUpperCase()
-  if (normSub) {
-    const exact = STUDIO_COMPONENTS.find((c) => c.udoType === normType && c.udoSubtype === normSub)
-    if (exact) {
-      return exact
-    }
-  }
+  const candidates = STUDIO_COMPONENTS.filter((c) => c.udoType === normType)
   return (
-    STUDIO_COMPONENTS.find((c) => c.udoType === normType && c.udoSubtype === undefined) ??
-    STUDIO_COMPONENTS.find((c) => c.udoType === normType)
+    candidates.find((c) => c.udoSubtype === (normSub || undefined)) ??
+    candidates.find((c) => c.udoSubtype === undefined) ??
+    (candidates.length === 1 ? candidates[0] : undefined)
   )
 }
 
@@ -383,8 +379,8 @@ const LIFECYCLE_PATTERNS: readonly (readonly [RegExp, UdoLifecycleState])[] = [
   [/draft|local/, 'draft'],
   [/personal|in progress/, 'personal'],
   [/reserv/, 'reserved'],
-  [/pending|approval|request/, 'pendingApproval'],
   [/rework|reject/, 'rework'],
+  [/pending|approval|request/, 'pendingApproval'],
   [/shared|public|approved/, 'shared'],
 ]
 
@@ -408,7 +404,7 @@ export function normalizeLifecycleState(
   if (raw === '' || raw === 'unknown') {
     return 'unknown'
   }
-  const numeric = NUMERIC_LIFECYCLE_MAP[raw]
+  const numeric = Object.hasOwn(NUMERIC_LIFECYCLE_MAP, raw) ? NUMERIC_LIFECYCLE_MAP[raw] : undefined
   if (numeric !== undefined) {
     return numeric
   }

@@ -27,7 +27,7 @@ packages/
   floor-native/          @tamesystems/floor-native (`0.1.0-alpha.0`, private/gated Wave 2): React Native hardware bridges (Zebra DataWedge, Honeywell, ZPL TCP/BT, camera capture) gated on `DEVICE_MATRIX.md`
   jde-classic-page/      @tamesystems/jde-classic-page (+ ./vite, ./testing): Node-only Oracle Classic Page zip validation & writer, git SemVer, Vite plugins, production-config leak check, E1 Shell harness
   jde-testing/           @tamesystems/jde-testing (+ ./msw, ./node, bin `jde-fixtures`): universal fakes, synthetic JDE fixtures, optional MSW handlers, capture sanitizer & drift-check CLI
-  jde-orchestrator/      @tamesystems/jde-orchestrator (+ ./studio, ./analyze): Gate 1 offline lossless Orchestration Graph IR & 19-family component codecs, Gate 2 allowlisted read-only Studio client, optional `@statelyai/graph`/XState analyzer
+  jde-orchestrator/      @tamesystems/jde-orchestrator (+ ./studio, ./analyze): Gate 1 offline lossless Orchestration Graph IR & 19-family component codecs, Gate 2 allowlisted read-only Studio client, Gate 3 guarded Studio write client and save reconciliation, optional `@statelyai/graph`/XState analyzer
 
   # Rondo product packages (façades + Remix 3 / RN / Ignition product layers):
   rondo-host/            @tamesystems/rondo-host (+ ./testing): compatibility façade over `jde-wire`, `jde-ais`, `jde-jas`, `jde-testing` + Rondo-owned `git-provider.ts`, `ai-copilot.ts`, `ignition-gateway-client.ts`

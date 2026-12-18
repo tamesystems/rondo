@@ -1,6 +1,7 @@
 import {
-  AisSessionExpiredError,
-  DEFAULT_TIMEOUT_MS,
+  isAisSessionExpiredError,
+  sendAisJsonRequest,
+  type AisSessionExpiredError,
   type AbortControllerLike,
   type AbortSignalLike,
   type AisAuthError,
@@ -23,9 +24,8 @@ import {
 } from '@tamesystems/jde-ais'
 import { parseDiscoverResponse } from '@tamesystems/jde-ais/discover'
 import {
-  extractAisErrorMessage,
-  isInvalidAisTokenReply,
-  JdeConfigurationError,
+  classifyReply,
+  extractJdeGridRows,
   parseAisEndpoint,
   type ParseAisEndpointOptions,
 } from '@tamesystems/jde-wire'
@@ -265,88 +265,6 @@ export interface StudioReadClient {
   ): Promise<readonly StudioFormControlInfo[]>
 }
 
-interface RuntimeGlobals {
-  readonly fetch?: FetchLike
-  readonly setTimeout?: (callback: () => void, ms: number) => unknown
-  readonly clearTimeout?: (handle: unknown) => void
-  readonly AbortController?: new () => AbortControllerLike
-}
-
-function runtimeGlobals(): RuntimeGlobals {
-  return globalThis as unknown as RuntimeGlobals
-}
-
-function resolveFetch(provided?: FetchLike): FetchLike {
-  if (provided !== undefined) {
-    return provided
-  }
-  const globalFetch = runtimeGlobals().fetch
-  if (typeof globalFetch !== 'function') {
-    throw new JdeConfigurationError(
-      'No fetch implementation is available in this runtime; pass options.fetch explicitly.',
-    )
-  }
-  return (input, init) => globalFetch.call(globalThis, input, init)
-}
-
-function scheduleTimer(callback: () => void, delayMs: number): unknown {
-  const fn = runtimeGlobals().setTimeout
-  return typeof fn === 'function' ? fn(callback, delayMs) : undefined
-}
-
-function cancelTimer(handle: unknown): void {
-  if (handle === undefined) {
-    return
-  }
-  const fn = runtimeGlobals().clearTimeout
-  if (typeof fn === 'function') {
-    fn(handle)
-  }
-}
-
-function createAbortController(): AbortControllerLike {
-  const Ctor = runtimeGlobals().AbortController
-  if (typeof Ctor === 'function') {
-    return new Ctor()
-  }
-  let aborted = false
-  let reason: unknown
-  const listeners = new Set<() => void>()
-  const signal: AbortSignalLike = {
-    get aborted() {
-      return aborted
-    },
-    get reason() {
-      return reason
-    },
-    addEventListener(_type, listener) {
-      if (aborted) {
-        listener()
-        return
-      }
-      listeners.add(listener)
-    },
-    removeEventListener(_type, listener) {
-      listeners.delete(listener)
-    },
-  }
-  return {
-    signal,
-    abort(nextReason?: unknown) {
-      if (aborted) {
-        return
-      }
-      aborted = true
-      reason = nextReason ?? new Error('Aborted')
-      const snapshot = Array.from(listeners)
-      listeners.clear()
-      for (const listener of snapshot) {
-        listener()
-      }
-    },
-  }
-}
-
 const RESPONSE_CHARS_MAX = 4 * 1024 * 1024
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -393,25 +311,26 @@ function encodeSegment(segment: string): string {
 }
 
 function normalizeBaseOrigin(rawEndpoint: string, options: ParseAisEndpointOptions): string {
-  const parsed = parseAisEndpoint(rawEndpoint, { ...options, allowRelative: true })
+  const parsed = parseAisEndpoint(rawEndpoint, {
+    ...options,
+    allowRelative: options.allowRelative ?? true,
+  })
   return parsed.replace(/\/jderest$/i, '')
 }
 
 function parseMetaDataValue(raw: unknown): Record<string, unknown> {
-  if (isPlainRecord(raw)) {
-    return raw
-  }
-  if (typeof raw === 'string' && raw.trim() !== '') {
+  let value = raw
+  if (typeof raw === 'string') {
     try {
-      const parsed: unknown = JSON.parse(raw)
-      if (isPlainRecord(parsed)) {
-        return parsed
-      }
-    } catch {
-      return { _rawMetaDataText: raw }
+      value = JSON.parse(raw) as unknown
+    } catch (cause) {
+      throw new Error('Studio returned invalid UDO metadata.', { cause })
     }
   }
-  return {}
+  if (!isPlainRecord(value)) {
+    throw new Error('Studio did not return a UDO metadata object.')
+  }
+  return value
 }
 
 function readFirstString(record: Record<string, unknown>, keys: readonly string[]): string {
@@ -450,7 +369,7 @@ function parseTreeAttrNode(
   const desc = findComponentDescriptor(fallbackComponentId)
   const matched =
     matchComponentByUdo(desc.udoType, readString(attr, 'subType') || desc.udoSubtype) ?? desc
-  const group = readString(attr, 'group') || groupName || 'Shared'
+  const group = readGroupOrStatusValue(attr) || groupName || 'Unknown'
   return {
     componentId: matched.id,
     udoType: matched.udoType,
@@ -468,19 +387,25 @@ function parseTreeAttrNode(
   }
 }
 
+function isTreeFolder(attr: Record<string, unknown>): boolean {
+  const groupId = readScalarId(attr['groupId'])
+  return (
+    groupId !== '' && groupId === readScalarId(attr['id']) && !readString(attr, 'omwObjectName')
+  )
+}
+
 function collectEntryItems(
   entry: Record<string, unknown>,
   componentId: StudioComponentId,
 ): readonly UdoCatalogItem[] {
-  const groupAttr = isPlainRecord(entry['attr']) ? entry['attr'] : {}
-  const groupName = readString(groupAttr, 'group') || readString(entry, 'group') || 'Shared'
+  const groupAttr = isPlainRecord(entry['attr']) ? entry['attr'] : entry
+  const groupName = readGroupOrStatusValue(groupAttr) || readGroupOrStatusValue(entry)
   const children = Array.isArray(entry['children']) ? entry['children'] : []
   if (children.length === 0) {
-    const direct = parseTreeAttrNode(
-      isPlainRecord(entry['attr']) ? entry['attr'] : entry,
-      componentId,
-      groupName,
-    )
+    if (isTreeFolder(groupAttr)) {
+      return []
+    }
+    const direct = parseTreeAttrNode(groupAttr, componentId, groupName)
     return direct ? [direct] : []
   }
   const items: UdoCatalogItem[] = []
@@ -518,21 +443,18 @@ export function parseStudioTreeList(
   return items
 }
 
-function readGroupOrStatusValue(item: Record<string, unknown>): string | number | undefined {
-  const status = item['status']
-  if (typeof status === 'string' && status.trim() !== '') {
-    return status
-  }
-  const group = item['group']
-  if (typeof group === 'number' || (typeof group === 'string' && group.trim() !== '')) {
-    return group
-  }
-  return undefined
+function readGroupOrStatusValue(
+  item: Record<string, unknown>,
+  preferred: 'group' | 'status' = 'group',
+): string {
+  const group = readScalarId(item['group'])
+  const status = readScalarId(item['status'])
+  return preferred === 'status' ? status || group : group || status
 }
 
 function parseSingleDependency(
   item: Record<string, unknown>,
-  direction: 'uses' | 'usedBy',
+  direction?: 'uses' | 'usedBy',
 ): UdoDependencyRef | undefined {
   const omwObjectName = readFirstString(item, ['omwObjectName', 'udoId', 'id'])
   const name = readFirstString(item, ['name', 'udoName']) || omwObjectName
@@ -544,19 +466,19 @@ function parseSingleDependency(
   // carrying `typeCode` (e.g. `ORCH`) and numeric `group` (`0`=Personal, `4`=Shared).
   const hasLiveTypeCode = readString(item, 'typeCode') !== ''
   return {
-    direction: hasLiveTypeCode ? 'usedBy' : direction,
+    direction: direction ?? (hasLiveTypeCode ? 'usedBy' : 'uses'),
     omwObjectName: omwObjectName || name,
     name: name || omwObjectName,
     udoType: readFirstString(item, ['typeCode', 'udoType', 'type']) || 'ORCH',
     udoSubtype: subType === '' ? undefined : subType,
     description: readOptionalString(item, 'description'),
-    lifecycle: normalizeLifecycleState(readGroupOrStatusValue(item)),
+    lifecycle: normalizeLifecycleState(readGroupOrStatusValue(item, 'status')),
   }
 }
 
 function collectDependencyList(
   raw: unknown,
-  direction: 'uses' | 'usedBy',
+  direction?: 'uses' | 'usedBy',
 ): readonly UdoDependencyRef[] {
   if (!Array.isArray(raw)) {
     return []
@@ -581,16 +503,14 @@ function collectDependencyList(
  */
 export function parseStudioDependencies(payload: unknown): readonly UdoDependencyRef[] {
   if (Array.isArray(payload)) {
-    return collectDependencyList(payload, 'uses')
+    return collectDependencyList(payload)
   }
   if (!isPlainRecord(payload)) {
     return []
   }
   return [
-    ...collectDependencyList(
-      payload['dependencies'] ?? payload['uses'] ?? payload['children'],
-      'uses',
-    ),
+    ...collectDependencyList(payload['uses'], 'uses'),
+    ...collectDependencyList(payload['dependencies'] ?? payload['children']),
     ...collectDependencyList(
       payload['dependents'] ?? payload['usedBy'] ?? payload['parents'],
       'usedBy',
@@ -654,7 +574,7 @@ export function parseOpenApiCatalog3(payload: unknown): readonly OpenApiOperatio
       continue
     }
     for (const [method, op] of Object.entries(methods)) {
-      if (isPlainRecord(op)) {
+      if (/^(get|put|post|delete|options|head|patch|trace)$/.test(method) && isPlainRecord(op)) {
         results.push(parseOpenApiMethodOp(path, method, op))
       }
     }
@@ -717,15 +637,29 @@ export function buildJasLaunchUrl(
   return `${origin}/jde/ShortcutLauncher?OID=${encodeURIComponent(oid)}`
 }
 
+function requireUdoRecord(raw: unknown): Record<string, unknown> {
+  if (!isPlainRecord(raw)) {
+    throw new Error('Studio did not return a UDO object.')
+  }
+  // Studio also uses status for lifecycle codes, which AIS classifies as warnings.
+  const { status } = classifyReply(raw)
+  if (raw['success'] === false || (status !== 'ok' && status !== 'warning')) {
+    throw new Error('Studio reported an error reading the UDO.')
+  }
+  return raw
+}
+
 function buildSingleUdoResponse(
   raw: unknown,
   udoType: StudioUdoType,
   omwObjectName: string,
 ): StudioSingleUdoResponse {
-  const envelope = isPlainRecord(raw) ? raw : {}
-  const active = isPlainRecord(envelope['activeObject']) ? envelope['activeObject'] : envelope
+  const envelope = requireUdoRecord(raw)
+  const active = isPlainRecord(envelope['activeObject'])
+    ? requireUdoRecord(envelope['activeObject'])
+    : envelope
   const metaData = parseMetaDataValue(active['metaData'] ?? envelope['metaData'])
-  const group = readString(active, 'group') || readString(envelope, 'group') || 'Shared'
+  const group = readGroupOrStatusValue(active) || readGroupOrStatusValue(envelope)
   return {
     omwObjectName: readString(active, 'omwObjectName') || omwObjectName,
     name: readString(active, 'name') || readString(metaData, 'name') || omwObjectName,
@@ -740,40 +674,6 @@ function buildSingleUdoResponse(
   }
 }
 
-async function parseBoundedJsonResponse(response: FetchResponseLike): Promise<unknown> {
-  const text = (await response.text()).slice(0, RESPONSE_CHARS_MAX)
-  if (text.trim() === '') {
-    return undefined
-  }
-  try {
-    return JSON.parse(text) as unknown
-  } catch {
-    return text
-  }
-}
-
-function buildStudioRequestInit(
-  options: StudioReadClientOptions,
-  method: 'GET' | 'POST',
-  body: unknown,
-  signal: AbortSignalLike,
-): FetchInitLike {
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    'Accept-Encoding': 'identity',
-    ...(options.session.token.trim() !== '' ? { 'jde-AIS-Auth': options.session.token } : {}),
-    'jde-AIS-Auth-Device': options.session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
-    ...(options.session.username.trim() !== ''
-      ? { 'jde-User-Name': options.session.username }
-      : {}),
-  }
-  if (method === 'POST') {
-    headers['Content-Type'] = 'application/json'
-    return { method, headers, body: JSON.stringify(body ?? {}), signal }
-  }
-  return { method, headers, signal }
-}
-
 async function dispatchStudioReadJson(
   origin: string,
   options: StudioReadClientOptions,
@@ -784,32 +684,30 @@ async function dispatchStudioReadJson(
   if (!isAllowedStudioReadPath(path)) {
     throw new Error(`Studio read client refused non-allowlisted path: ${path}`)
   }
-  const fetchFn = resolveFetch(options.fetch)
-  const controller = createAbortController()
-  const timer = scheduleTimer(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  const { session } = options
   try {
-    const init = buildStudioRequestInit(options, method, body, controller.signal)
-    const response = await fetchFn(`${origin}${path}`, init)
-    const parsed = await parseBoundedJsonResponse(response)
-    if (response.status === 444 || isInvalidAisTokenReply(parsed)) {
-      const expired = new AisSessionExpiredError(
-        'EnterpriseOne Studio session expired. Re-authenticate to continue.',
-        response.status,
-      )
-      options.onSessionExpired?.(expired)
-      throw expired
+    return await sendAisJsonRequest({
+      url: origin === '/' ? path : `${origin}${path}`,
+      label: 'Studio read',
+      method,
+      fetch: options.fetch,
+      timeoutMs: options.timeoutMs,
+      maxResponseChars: RESPONSE_CHARS_MAX,
+      body: method === 'POST' ? (body ?? {}) : undefined,
+      headers: {
+        'Accept-Encoding': 'identity',
+        ...(session.token.trim() ? { 'jde-AIS-Auth': session.token } : {}),
+        'jde-AIS-Auth-Device': session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
+        ...(session.username.trim() ? { 'jde-User-Name': session.username } : {}),
+      },
+    })
+  } catch (error) {
+    if (isAisSessionExpiredError(error)) {
+      // Preserve the typed error for Studio observers, even if notification fails.
+      const notify = async () => options.onSessionExpired?.(error)
+      void notify().catch(() => undefined)
     }
-    if (!response.ok) {
-      const detail = extractAisErrorMessage(parsed)
-      throw new Error(
-        detail
-          ? `${detail} (HTTP ${response.status})`
-          : `Studio request ${path} failed with HTTP ${response.status}.`,
-      )
-    }
-    return parsed
-  } finally {
-    cancelTimer(timer)
+    throw error
   }
 }
 
@@ -917,8 +815,11 @@ function parseTableColumns(
 }
 
 function extractGridRowset(payload: unknown): readonly unknown[] {
-  const gridData = findDataBrowseGridData(payload)
-  return gridData && Array.isArray(gridData['rowset']) ? gridData['rowset'] : []
+  if (!isPlainRecord(payload)) {
+    return []
+  }
+  const form = Object.keys(payload).find((key) => key.startsWith('fs_DATABROWSE_'))
+  return form ? extractJdeGridRows(payload, [form]) : []
 }
 
 function parseFormList(payload: unknown): readonly StudioFormSummary[] {
@@ -1045,14 +946,15 @@ function parseFormControls(payload: unknown): readonly StudioFormControlInfo[] {
     if (!isPlainRecord(item)) {
       continue
     }
-    const controlId = readFirstString(item, ['controlId', 'controlID', 'id'])
+    const controlId =
+      readScalarId(item['controlId']) || readScalarId(item['controlID']) || readScalarId(item['id'])
     if (controlId === '') {
       continue
     }
     out.push({
       controlId,
       label: readFirstString(item, ['label', 'title', 'name']) || controlId,
-      dataType: readFirstString(item, ['dataType', 'type']) || 'String',
+      dataType: readDataBrowseType(item),
       editable: item['editable'] !== false,
     })
   }
@@ -1070,14 +972,13 @@ export async function probeStudioGatewayStatus(
 ): Promise<StudioGatewayStatusInfo | undefined> {
   const cleanMount = mountPath.replace(/\/+$/, '') || '/api/studio'
   try {
-    const activeFetch = resolveFetch(fetchFn)
-    const res = await activeFetch(`${cleanMount}/__status`, {
-      headers: { Accept: 'application/json' },
+    const parsed = await sendAisJsonRequest({
+      url: `${cleanMount}/__status`,
+      method: 'GET',
+      label: 'Studio Gateway status',
+      fetch: fetchFn,
+      maxResponseChars: RESPONSE_CHARS_MAX,
     })
-    if (!res.ok) {
-      return undefined
-    }
-    const parsed = await parseBoundedJsonResponse(res)
     if (!isPlainRecord(parsed) || parsed['configured'] !== true) {
       return undefined
     }

@@ -1,7 +1,7 @@
 {
   "name": "@tamesystems/jde-orchestrator",
   "version": "0.1.0",
-  "description": "Offline JD Edwards EnterpriseOne Orchestration Graph IR, lossless 19-family component codecs, diff, golden trace redaction, read-only Studio client, and optional Stately/XState graph analysis",
+  "description": "Offline JD Edwards EnterpriseOne Orchestration Graph IR, lossless 19-family component codecs, diff, golden trace redaction, separate Studio read and write clients, and optional Stately/XState graph analysis",
   "keywords": [
     "enterpriseone",
     "graph",

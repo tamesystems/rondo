@@ -1,15 +1,22 @@
-import { AisSessionExpiredError } from '@tamesystems/jde-ais'
+import { readFileSync } from 'node:fs'
+
+import { AisSessionExpiredError, OrchestrationTimeoutError } from '@tamesystems/jde-ais'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
+import { matchComponentByUdo, normalizeLifecycleState } from './index.ts'
 import {
   buildJasLaunchUrl,
   createStudioReadClient,
+  createStudioWriteClient,
   isAllowedStudioReadPath,
+  isAllowedStudioWritePath,
   parseOpenApiCatalog3,
   parseStudioDependencies,
   parseStudioTreeList,
   probeStudioGatewayStatus,
+  reconcileAmbiguousStudioWrite,
   STUDIO_AUTH_DEVICE,
+  StudioConflictError,
   type FetchResponseLike,
 } from './studio.ts'
 
@@ -262,4 +269,208 @@ describe('createStudioReadClient operations and parsers', () => {
       username: 'JDE_DEV',
     })
   })
+})
+
+const session = {
+  endpoint: '/api/studio',
+  token: 'token',
+  username: 'JDE_DEV',
+  environment: 'JDV920',
+  role: '*ALL',
+}
+
+function readClientFor(payload: unknown) {
+  return createStudioReadClient({ session, fetch: async () => jsonResponse(payload) })
+}
+
+describe('Studio read boundaries', () => {
+  it.each([401, 444, 200])(
+    'preserves expiry despite observer failure on HTTP %i',
+    async (status) => {
+      const text = vi.fn(async () => {
+        if (status === 444) {
+          throw new Error('unreadable')
+        }
+        return status === 401 ? '' : '{"message":"Invalid token"}'
+      })
+      const onSessionExpired = vi.fn(() => {
+        throw new Error('observer failed')
+      })
+      const client = createStudioReadClient({
+        session,
+        onSessionExpired,
+        fetch: async () => ({ ...jsonResponse({}, status), text }),
+      })
+      const error = await client.getStudioVersion().catch((cause: unknown) => cause)
+      expect(error).toBeInstanceOf(AisSessionExpiredError)
+      expect(error).toMatchObject({ status })
+      expect(onSessionExpired).toHaveBeenCalledExactlyOnceWith(error)
+      expect(text).toHaveBeenCalledTimes(status === 200 ? 1 : 0)
+    },
+  )
+
+  it.each(['fetch', 'body'])('bounds a stalled %s even when abort is ignored', async (stage) => {
+    vi.useFakeTimers()
+    try {
+      const stalled = () => new Promise<never>(() => {})
+      const client = createStudioReadClient({
+        session,
+        timeoutMs: 10,
+        fetch: async () => (stage === 'fetch' ? stalled() : { ...jsonResponse({}), text: stalled }),
+      })
+      const result = client.getStudioVersion().catch((cause: unknown) => cause)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(await Promise.race([result, Promise.resolve('still pending')])).toBeInstanceOf(
+        OrchestrationTimeoutError,
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['error', { error: 'not found' }],
+    ['error with metadata', { error: 'not found', metaData: {} }],
+    ['nested error', { activeObject: { error: 'not found', metaData: {} } }],
+    ['blank body', '  '],
+    ['broken JSON', '{"metaData":'],
+    ['missing metadata', { activeObject: { name: 'A' } }],
+    ['broken metadata', { activeObject: { metaData: '{' } }],
+    ['non-object metadata', { metaData: '[]' }],
+  ] as const)('rejects a single UDO with %s', async (_, payload) => {
+    await expect(readClientFor(payload).getSingleUdo('ORCH', 'A')).rejects.toThrow()
+  })
+
+  it('rejects an oversized UDO even if the prefix parses', async () => {
+    const body = '{"metaData":{}}'.padEnd(4_194_305)
+    await expect(readClientFor(body).getSingleUdo('ORCH', 'A')).rejects.toThrow(/exceeded/)
+    const cutMidValue = JSON.stringify('a'.repeat(4_194_303))
+    await expect(readClientFor(cutMidValue).getSingleUdo('ORCH', 'A')).rejects.toThrow(/exceeded/)
+  })
+
+  it('honors an explicit ban on relative mounts', () => {
+    expect(() => createStudioReadClient({ session, allowRelative: false })).toThrow()
+  })
+
+  it('joins a root mount with one slash', async () => {
+    const fetch = vi.fn(async () => jsonResponse({ version: '9' }))
+    await createStudioReadClient({
+      session: { ...session, endpoint: '/' },
+      fetch,
+    }).getStudioVersion()
+    expect(fetch).toHaveBeenCalledWith('/jderest/studio/getStudioVersion', expect.anything())
+  })
+})
+
+describe('Studio catalog evidence', () => {
+  it('respects explicit uses alongside live reverse dependencies', () => {
+    const edge = { typeCode: 'SREQ', id: 'B' }
+    expect(parseStudioDependencies({ uses: [edge] })).toMatchObject([{ direction: 'uses' }])
+    expect(parseStudioDependencies({ dependencies: [edge] })).toMatchObject([
+      { direction: 'usedBy' },
+    ])
+  })
+
+  it('preserves personal and unknown single UDO lifecycles', async () => {
+    const personal = readClientFor({ activeObject: { group: 0, metaData: {} } })
+    expect((await personal.getSingleUdo('ORCH', 'A')).lifecycle).toBe('personal')
+    expect((await readClientFor({ metaData: {} }).getSingleUdo('ORCH', 'A')).lifecycle).toBe(
+      'unknown',
+    )
+  })
+
+  it('reads numeric group and status codes at both tree levels and on dependencies', () => {
+    expect(
+      parseStudioTreeList(
+        [
+          { attr: { group: 0 }, children: [{ attr: { id: 'A' } }] },
+          { group: 'Shared', children: [{ attr: { id: 'B', group: 0 } }] },
+          { id: 'C' },
+        ],
+        'orchestration',
+      ),
+    ).toMatchObject([
+      { group: '0', lifecycle: 'personal' },
+      { group: '0', lifecycle: 'personal' },
+      { lifecycle: 'unknown' },
+    ])
+    expect(
+      parseStudioDependencies([
+        { id: 'A', status: 3 },
+        { id: 'B', status: 0, group: 4 },
+      ]),
+    ).toMatchObject([{ lifecycle: 'reserved' }, { lifecycle: 'personal' }])
+  })
+
+  it('omits empty group folders and keeps flat rows', () => {
+    const items = parseStudioTreeList(
+      [
+        { attr: { id: '4', group: 'Shared', groupId: '4' }, children: [] },
+        { attr: { id: '4:A', group: 'Shared', groupId: '4' }, children: [] },
+      ],
+      'orchestration',
+    )
+    expect(items.map((item) => item.omwObjectName)).toEqual(['A'])
+  })
+
+  it('uses the requested tree family for unfamiliar service requests', () => {
+    const items = parseStudioTreeList([{ id: 'A', subType: 'FUTURE' }], 'data_request')
+    expect(items[0]?.componentId).toBe('data_request')
+    expect(matchComponentByUdo('SREQ')).toBeUndefined()
+    expect(matchComponentByUdo('SREQ', 'FUTURE')).toBeUndefined()
+    expect(matchComponentByUdo('SREQ', 'FORM_REQUEST')?.id).toBe('form_request')
+  })
+
+  it.each([
+    ['constructor', 'unknown'],
+    ['Approval Rejected', 'rework'],
+  ])('normalizes %s', (group, expected) => {
+    expect(normalizeLifecycleState(group)).toBe(expected)
+  })
+
+  it.each([
+    ['getApplicationForms', 'F9865', { F9865_FMNM: 'W1' }, { formName: 'W1' }],
+    ['getApplicationVersions', 'F983051', { F983051_VERS: 'V1' }, { version: 'V1' }],
+  ] as const)('rejects incomplete grids in %s', async (method, table, row, expected) => {
+    const grid = (records: number) =>
+      readClientFor({
+        ['fs_DATABROWSE_' + table]: { data: { gridData: { rowset: [row], summary: { records } } } },
+      })
+    await expect(readClientFor([row])[method]('P1')).resolves.toMatchObject([expected])
+    await expect(grid(1)[method]('P1')).resolves.toMatchObject([expected])
+    await expect(grid(2)[method]('P1')).rejects.toThrow(/incomplete JDE grid/i)
+  })
+
+  it('lists only OpenAPI operations', () => {
+    const ops = parseOpenApiCatalog3({ paths: { '/orders': { post: {}, 'x-info': {} } } })
+    expect(ops.map((op) => op.method)).toEqual(['POST'])
+  })
+
+  it('reads numeric IDs and types in direct and native form controls', async () => {
+    const control = { id: 12, dataType: 9 }
+    for (const payload of [{ controls: [control] }, { fs_W1: { data: { amount: control } } }]) {
+      await expect(readClientFor(payload).getFormSpecs('W1')).resolves.toMatchObject([
+        { controlId: '12', dataType: 'Numeric' },
+      ])
+    }
+  })
+})
+
+it('documents the public Gate 3 Studio write exports', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+  const manifest = JSON.parse(
+    readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+  ) as { description: string }
+  expect.soft(manifest.description).toMatch(/write/i)
+  expect
+    .soft(readme.split('\n').find((line) => line.includes('Gate 3')))
+    .toContain('@tamesystems/jde-orchestrator/studio')
+  for (const api of [
+    createStudioWriteClient,
+    isAllowedStudioWritePath,
+    StudioConflictError,
+    reconcileAmbiguousStudioWrite,
+  ]) {
+    expect(readme).toContain(api.name)
+  }
 })

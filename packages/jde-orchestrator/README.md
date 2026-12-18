@@ -1,15 +1,15 @@
 # `@tamesystems/jde-orchestrator`
 
-Platform-neutral JD Edwards EnterpriseOne Orchestrator Studio IR, lossless 19-family component codecs, environment diffing, golden trace redaction, read-only Studio client, and optional Stately/XState graph analysis.
+Platform-neutral JD Edwards EnterpriseOne Orchestrator Studio IR, lossless 19-family component codecs, environment diffing, golden trace redaction, separate Studio read and write clients, and optional Stately/XState graph analysis.
 
 ## Scope & Release Gates
 
-| Gate                                                  | Entrypoint                              | Status       | Runtime Dependencies                                                                                                                    |
-| ----------------------------------------------------- | --------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| **Gate 1 — Offline IR, Codecs, Diff & Golden Traces** | `@tamesystems/jde-orchestrator`         | **Included** | `0` (ES2022 only, zero DOM/Node/AIS)                                                                                                    |
-| **Gate 2 — Online Read-Only Studio Client**           | `@tamesystems/jde-orchestrator/studio`  | **Included** | `@tamesystems/jde-ais`, `@tamesystems/jde-wire` (DOM-free)                                                                              |
-| **Gate 2 — Graph & Statechart Analysis**              | `@tamesystems/jde-orchestrator/analyze` | **Included** | Optional peers: `@statelyai/graph`, `xstate`                                                                                            |
-| **Gate 3 — Studio Write Operations**                  | _(not exported)_                        | **Gated**    | `reserve`, `save`, `delete`, `requestpublish` remain intentionally excluded until release-specific round-trip & conflict gates graduate |
+| Gate                                                  | Entrypoint                              | Status       | Runtime Dependencies                                       |
+| ----------------------------------------------------- | --------------------------------------- | ------------ | ---------------------------------------------------------- |
+| **Gate 1 — Offline IR, Codecs, Diff & Golden Traces** | `@tamesystems/jde-orchestrator`         | **Included** | `0` (ES2022 only, zero DOM/Node/AIS)                       |
+| **Gate 2 — Online Read-Only Studio Client**           | `@tamesystems/jde-orchestrator/studio`  | **Included** | `@tamesystems/jde-ais`, `@tamesystems/jde-wire` (DOM-free) |
+| **Gate 2 — Graph & Statechart Analysis**              | `@tamesystems/jde-orchestrator/analyze` | **Included** | Optional peers: `@statelyai/graph`, `xstate`               |
+| **Gate 3 — Studio Write Operations**                  | `@tamesystems/jde-orchestrator/studio`  | **Included** | `@tamesystems/jde-ais`, `@tamesystems/jde-wire` (DOM-free) |
 
 ## Quick Start
 
@@ -45,21 +45,47 @@ const trace = captureGoldenTrace(doc, { BranchPlant: '   M30', apiToken: 'secret
 ```ts
 import { createStudioReadClient } from '@tamesystems/jde-orchestrator/studio'
 
-const studio = createStudioReadClient({
-  session: {
-    endpoint: 'https://ais.example.com/jderest',
-    token: '<ais-token>',
-    username: 'JDE_DEV',
-    environment: 'JDV920',
-    role: '*ALL',
-  },
-})
+const session = {
+  endpoint: 'https://ais.example.com/jderest',
+  token: '<ais-token>',
+  username: 'JDE_DEV',
+  environment: 'JDV920',
+  role: '*ALL',
+}
+const studio = createStudioReadClient({ session })
 
 const version = await studio.getStudioVersion()
 const udo = await studio.getSingleUdo('ORCH', 'ORCH_260101001')
 ```
 
-All requests pass through `isAllowedStudioReadPath`. Any non-allowlisted route, path traversal attempt, or write endpoint (`save`, `reserve`, `delete`, `requestpublish`, `create`, etc.) is refused before network dispatch.
+All requests from `createStudioReadClient` pass through `isAllowedStudioReadPath`. Any non-allowlisted route, path traversal attempt, or write endpoint (`save`, `reserve`, `delete`, `requestpublish`, `create`, etc.) is refused before network dispatch.
+
+### Guarded Studio writes (`./studio`)
+
+Gate 3 exports a separate client. Reuse the session and read client above to check whether the environment permits authoring and retrieve notes without changing the UDO.
+
+```ts
+import { createStudioWriteClient } from '@tamesystems/jde-orchestrator/studio'
+
+const writer = createStudioWriteClient({ session, readClient: studio })
+const canAuthor = writer.canWriteInEnvironment
+const notes = await writer.getNotes('ORCH', udo.omwObjectName)
+```
+
+`isAllowedStudioWritePath` checks JSON routes against `STUDIO_WRITE_ROUTE_PREFIXES`. `isWriteAllowedEnvironment` applies the configured `StudioWritePolicy`, which defaults to environments starting with DV, JDV, DEV or SANDBOX. The client checks action authority on enabled UDO types where listed.
+
+| Operation                                                           | Client checks before dispatch                                                           |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `reserveUdo`, `unreserveUdo`                                        | Environment and reserve authority                                                       |
+| `saveUdo`                                                           | Environment and create authority, plus a metadata fingerprint check for an existing UDO |
+| `saveAsUdo`                                                         | Environment and create authority                                                        |
+| `requestPublish`                                                    | Environment, publish authority and metadata fingerprint                                 |
+| `updateNote`, `deleteNote`, `stageImportFile`, `commitStagedImport` | Environment                                                                             |
+| `getNotes`, `exportUdoZip`                                          | Read operations without an environment check. ZIP export uses a separate binary route.  |
+
+`deleteNote` removes a note. The client has no operation to delete a UDO. A fingerprint mismatch throws `StudioConflictError` before dispatch. Reload and review the server version before editing again.
+
+After an ambiguous save of an existing UDO, call `reconcileAmbiguousStudioWrite(studio, udoType, omwObjectName, expectedDoc, intendedMetaData)` separately. Preserve the pre-edit snapshot and supply the metadata submitted for a component. Check the server before retrying, especially if the result is `diverged` or `unreachable`. Verify other lifecycle operations against their own server state.
 
 ### Optional Graph & Statechart Analysis (`./analyze`)
 
