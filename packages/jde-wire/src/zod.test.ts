@@ -51,6 +51,15 @@ describe('@tamesystems/jde-wire/zod helpers', () => {
     expect(inputs.safeParse({ Branch: '30', Quantity: 5, Extra: 'x' }).success).toBe(false)
   })
 
+  it.each(['hello', '20260230'])(
+    'reports a validation issue for invalid compact date %s',
+    (raw) => {
+      expect(jdeCell.yyyymmdd.safeParse(raw).error?.issues[0]?.message).toBe(
+        'Invalid YYYYMMDD calendar date.',
+      )
+    },
+  )
+
   it('extracts typed browse grids and enforces positive mutation acknowledgements', () => {
     const grid = jdeBrowseGrid('F41021')
     const rowSchema = z.object({

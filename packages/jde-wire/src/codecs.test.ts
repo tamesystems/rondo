@@ -15,7 +15,7 @@ import {
   parseJdeDateIso,
   parseJdeDateParts,
   parseJdeDateUtcMs,
-} from './codecs.ts'
+} from './index.ts'
 import type { JdeDateOrder } from './codecs.ts'
 
 describe('JDE text and blank codecs', () => {
@@ -77,6 +77,41 @@ describe('JDE date and time codecs', () => {
     expect(parseJdeDateUtcMs('126001')).toBe(Date.UTC(2026, 0, 1))
     expect(parseJdeDateUtcMs('2026-04-11T14:30:00Z')).toBe(Date.parse('2026-04-11T14:30:00Z'))
   })
+
+  it.each([
+    '2026-04-11Tinvalid',
+    '2026-02-30T12:00:00Z',
+    '2026-02-30',
+    'April 11, 2026',
+    '2026-04-11T25:00',
+  ])('rejects invalid or unsupported date %s', (raw) => {
+    expect.soft(parseJdeDateUtcMs(raw)).toBeNaN()
+    expect(parseJdeDateIso(raw)).toBeUndefined()
+  })
+
+  it('preserves calendar dates, timestamp offsets, local times and slash date order', () => {
+    const timestamp = '2026-04-11T00:30:00.123+02:00'
+    expect(parseJdeDateIso(timestamp)).toBe('2026-04-11')
+    expect(parseJdeDateUtcMs(timestamp)).toBe(Date.UTC(2026, 3, 10, 22, 30, 0, 123))
+    expect(parseJdeDateUtcMs('2026-04-11T12:00:00')).toBe(new Date(2026, 3, 11, 12).getTime())
+    expect(parseJdeDateUtcMs('04/11/2026', 'YMD')).toBe(Date.UTC(2026, 3, 11))
+  })
+
+  it.each([
+    [1001, '1901-01-01'],
+    [1, '1900-01-01'],
+    [20260411, '2026-04-11'],
+  ] as const)('decodes numeric wire date %i', (raw, iso) => {
+    expect.soft(parseJdeDateIso(raw)).toBe(iso)
+    expect(parseJdeDateUtcMs(raw)).toBe(Date.parse(iso))
+  })
+
+  it.each([{}, false, Number.NaN])(
+    'distinguishes unsupported value %j from an unset date',
+    (raw) => {
+      expect(isJdeUnsetDate(raw)).toBe(false)
+    },
+  )
 
   it('parses strict MM/DD/YYYY calendar dates without rolling invalid days', () => {
     const valid = parseJdeCalendarDate('02/29/2024')

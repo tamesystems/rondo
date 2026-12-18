@@ -33,6 +33,8 @@ export type JdeDateFormat = 'MMDDYYYY' | 'MM/DD/YY' | 'MM/DD/YYYY' | 'julian'
 export type JdeTimeFormat = 'HHmm' | 'HHmmss'
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ].*)?$/
+const ISO_TIME_RE =
+  /^[T ](?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|24:00(?::00(?:\.0+)?)?)(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?$/
 const COMPACT_DATE_RE = /^(\d{4})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/
 const SLASH_DATE_RE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/
 const YMD_SLASH_RE = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/
@@ -159,11 +161,7 @@ export function jdeEquals(left: unknown, right: unknown): boolean {
  * @public
  */
 export function isJdeUnsetDate(raw: unknown): boolean {
-  if (raw === null || raw === undefined || raw === 0) {
-    return true
-  }
-  const text = asRawString(raw).trim()
-  return text === '' || ZERO_DATE_RE.test(text)
+  return isJdeBlank(raw) || raw === 0 || (typeof raw === 'string' && ZERO_DATE_RE.test(raw.trim()))
 }
 
 /**
@@ -180,6 +178,9 @@ export function parseJdeDateParts(
     return undefined
   }
   const text = asRawString(raw).trim()
+  if (text.length > 10 && !ISO_TIME_RE.test(text.slice(10))) {
+    return undefined
+  }
   const iso = ISO_DATE_RE.exec(text) ?? COMPACT_DATE_RE.exec(text)
   if (iso) {
     const year = Number(iso[1])
@@ -187,7 +188,10 @@ export function parseJdeDateParts(
     const day = Number(iso[3])
     return isValidCalendarDate(year, month, day) ? { year, month, day } : undefined
   }
-  return parseSlashParts(text, dateFormat) ?? parseJulianParts(text)
+  return (
+    parseSlashParts(text, dateFormat) ??
+    parseJulianParts(typeof raw === 'number' ? text.padStart(6, '0') : text)
+  )
 }
 
 /**
@@ -215,21 +219,15 @@ export function parseJdeDateIso(
  * @public
  */
 export function parseJdeDateUtcMs(raw: unknown, dateFormat: JdeDateOrder = 'MDY'): number {
-  if (isJdeUnsetDate(raw)) {
+  const parts = parseJdeDateParts(raw, dateFormat)
+  if (!parts) {
     return Number.NaN
   }
   const text = asRawString(raw).trim()
-  if (text.includes('T') || text.includes(':')) {
-    const exact = Date.parse(text)
-    if (Number.isFinite(exact)) {
-      return exact
-    }
+  if (text.length > 10) {
+    return Date.parse(text.replace(' ', 'T'))
   }
-  const parts = parseJdeDateParts(text, dateFormat)
-  if (parts) {
-    return Date.UTC(parts.year, parts.month - 1, parts.day)
-  }
-  return Date.parse(text)
+  return Date.UTC(parts.year, parts.month - 1, parts.day)
 }
 
 /**

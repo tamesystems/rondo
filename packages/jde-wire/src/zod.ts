@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { jdeTrim, parseJdeCalendarDate } from './codecs.ts'
+import { jdeTrim, parseJdeCalendarDate, parseJdeDateParts } from './codecs.ts'
 import {
   extractJdeGridRows,
   hasExplicitSuccessStatus,
@@ -66,7 +66,12 @@ export const jdeCell: JdeCellSchemas = {
   blank: cellValue.nullish().transform((value) => value ?? ''),
   key: z.union([jdeIdentifierSchema(128), z.number().transform(String)]),
   number: jdeNumericFieldSchema,
-  yyyymmdd: z.string().transform((value) => value.replace(/^(\d{4})(\d{2})(\d{2})$/, '$2/$3/$1')),
+  yyyymmdd: z
+    .string()
+    .refine((value) => /^\d{8}$/.test(value) && parseJdeDateParts(value) !== undefined, {
+      message: 'Invalid YYYYMMDD calendar date.',
+    })
+    .transform((value) => value.replace(/^(\d{4})(\d{2})(\d{2})$/, '$2/$3/$1')),
 } as const
 
 /**
