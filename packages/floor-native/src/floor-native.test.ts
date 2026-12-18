@@ -31,6 +31,7 @@ import {
   type LabelPrinterSettings,
   type NativeEventEmitterLike,
   type NativeLabelPrinterModule,
+  type PhotoCaptureAdapters,
   type RfidTagReading,
   type ScaleWeightReading,
   type ScannerEvent,
@@ -533,6 +534,126 @@ describe('@tamesystems/floor-native ZPL printer adapters', () => {
 })
 
 describe('@tamesystems/floor-native camera scan and photo capture adapters', () => {
+  const adapters: PhotoCaptureAdapters = {
+    requestCameraPermission: async () => true,
+    launchCamera: async () => ({ uri: 'original', width: 800, height: 600 }),
+    compressImage: async () => ({ uri: 'x', base64: 'TQ==' }),
+  }
+
+  it.each(['=', 'A', 'TQ==junk', 'TQ=', 'TWE==', 'T Q==', 'TQ==\n', 'T-Q=', 'TR==', 'TWF='])(
+    'rejects malformed capture data %j',
+    async (base64) => {
+      const driver = createPhotoCaptureDriver({
+        adapters: { ...adapters, compressImage: async () => ({ uri: 'x', base64 }) },
+      })
+      await expect(driver.capturePhoto()).rejects.toThrow(
+        'Captured photo data was not valid base64.',
+      )
+    },
+  )
+
+  it.each(['TQ', 'TQ==', 'TWE', 'TWE=', 'TWFu', '+/8='])(
+    'decodes the complete standard base64 input %j',
+    (input) => {
+      expect(decodeBase64ToBytes(input)).toEqual(new Uint8Array(Buffer.from(input, 'base64')))
+    },
+  )
+
+  it('skips oversized camera data before allocating a decoded buffer', async () => {
+    const compressImage = vi
+      .fn(adapters.compressImage)
+      .mockResolvedValueOnce({ uri: 'large', base64: 'A'.repeat(40_000_000) })
+    const sizes: number[] = []
+    const constructor = new Proxy(Uint8Array, {
+      construct(target, args: [number | ArrayLike<number>]) {
+        sizes.push(typeof args[0] === 'number' ? args[0] : args[0].length)
+        return Reflect.construct(target, args)
+      },
+    })
+    vi.stubGlobal('Uint8Array', constructor)
+    try {
+      await createPhotoCaptureDriver({ adapters: { ...adapters, compressImage } }).capturePhoto()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(sizes).toEqual([1])
+    expect(compressImage).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses measured portrait dimensions before resizing a partially described photo', async () => {
+    const compressImage = vi
+      .fn(adapters.compressImage)
+      .mockResolvedValueOnce({ uri: 'measured', width: 800, height: 4000, base64: 'TQ==' })
+    const driver = createPhotoCaptureDriver({
+      adapters: {
+        ...adapters,
+        launchCamera: async () => ({ uri: 'original', height: 4000 }),
+        compressImage,
+      },
+    })
+    expect((await driver.capturePhoto())?.bytes).toEqual(new Uint8Array([77]))
+    expect(compressImage.mock.calls.map(([{ uri, resize }]) => [uri, resize])).toEqual([
+      ['original', undefined],
+      ['original', { height: 1600 }],
+    ])
+  })
+
+  it('keeps a measured photo within the box at its original size', async () => {
+    const compressImage = vi
+      .fn(adapters.compressImage)
+      .mockResolvedValueOnce({ uri: 'measured', width: 320, height: 480, base64: 'TQ==' })
+    const driver = createPhotoCaptureDriver({
+      maxBytes: 1,
+      adapters: { ...adapters, launchCamera: async () => ({ uri: 'original' }), compressImage },
+    })
+    expect((await driver.capturePhoto())?.bytes).toEqual(new Uint8Array([77]))
+    expect(compressImage.mock.calls.map(([{ resize }]) => resize)).toEqual([undefined])
+  })
+
+  it('refuses a capture whose dimensions cannot be established', async () => {
+    const driver = createPhotoCaptureDriver({
+      adapters: { ...adapters, launchCamera: async () => ({ uri: 'original', height: 4000 }) },
+    })
+    await expect(driver.capturePhoto()).rejects.toThrow(
+      'Could not determine the captured photo dimensions.',
+    )
+  })
+
+  it('sanitizes and bounds fallback filenames', () => {
+    expect(normalizePhotoFilename(null, 123, '../photos/é')).toBe('photos-123.jpg')
+    expect(normalizePhotoFilename(null, 123, 'x'.repeat(200))).toMatch(/^x{1,48}-123\.jpg$/)
+    expect(normalizePhotoFilename(null, 123, 'é')).toBe('floor-photo-123.jpg')
+  })
+
+  it('expires the previous scan after a clock rollback', () => {
+    let clock = 10_000
+    const bridge = createCameraScanBridge({ now: () => clock })
+    expect(bridge.handleCameraFrame('A')).toBe(true)
+    clock = 1_000
+    expect(bridge.handleCameraFrame('A')).toBe(true)
+    expect(bridge.handleCameraFrame('A')).toBe(false)
+  })
+
+  it.each([0, -1, 0.5, NaN, Infinity])(
+    'rejects invalid photo limit %s at construction',
+    (value) => {
+      expect(() => createPhotoCaptureDriver({ adapters, maxDimension: value })).toThrow(
+        /maxDimension/,
+      )
+      expect(() => createPhotoCaptureDriver({ adapters, maxBytes: value })).toThrow(/maxBytes/)
+    },
+  )
+
+  it.each([-1, NaN, Infinity])('rejects invalid camera cooldown %s at construction', (value) => {
+    expect(() => createCameraScanBridge({ dedupeWindowMs: value })).toThrow(/dedupeWindowMs/)
+  })
+
+  it('allows consecutive identical frames when dedupe is disabled', () => {
+    const bridge = createCameraScanBridge({ dedupeWindowMs: 0, now: () => 1000 })
+    expect(bridge.handleCameraFrame('A')).toBe(true)
+    expect(bridge.handleCameraFrame('A')).toBe(true)
+  })
+
   it('debounces rapid duplicate camera frames while allowing distinct scans or post-cooldown rescans', () => {
     let clock = 1_000
     const bridge = createCameraScanBridge({ dedupeWindowMs: 500, now: () => clock })
@@ -567,7 +688,7 @@ describe('@tamesystems/floor-native camera scan and photo capture adapters', () 
     expect(computeBoundedPhotoResize(4000, 3000, 1600)).toEqual({ width: 1600 })
     expect(computeBoundedPhotoResize(2000, 3200, 1600)).toEqual({ height: 1600 })
     expect(computeBoundedPhotoResize(1200, 900, 1600)).toBeUndefined()
-    expect(computeBoundedPhotoResize(undefined, undefined, 1600)).toEqual({ width: 1600 })
+    expect(() => computeBoundedPhotoResize(undefined, undefined, 1600)).toThrow(/dimensions/)
     expect(normalizePhotoFilename('IMG 001.PNG', 555)).toBe('IMG-001.jpg')
     expect(normalizePhotoFilename(null, 555, 'jde-photo')).toBe('jde-photo-555.jpg')
 

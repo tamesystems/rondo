@@ -84,6 +84,10 @@ export interface PickedImageAsset {
  * @alpha
  */
 export interface CompressedImageResult {
+  /** Rendered pixel width, used when the picker omits dimensions. */
+  readonly width?: number | undefined
+  /** Rendered pixel height, used when the picker omits dimensions. */
+  readonly height?: number | undefined
   readonly uri: string
   readonly base64?: string | undefined
 }
@@ -136,7 +140,7 @@ export interface PhotoCaptureDriverOptions {
  * @alpha
  */
 export interface CameraScanBridgeOptions {
-  /** Cooldown in milliseconds suppressing duplicate camera frames for the same barcode (default 750ms). */
+  /** Cooldown in milliseconds suppressing duplicate camera frames for the same barcode (default 750ms, zero disables). */
   readonly dedupeWindowMs?: number | undefined
   readonly now?: (() => number) | undefined
 }
@@ -153,6 +157,10 @@ export interface CameraScanBridge {
   readonly dispose: () => void
 }
 
+function isDimension(value: number | undefined): value is number {
+  return value !== undefined && Number.isFinite(value) && value > 0
+}
+
 /**
  * Computes an aspect-ratio-preserving downscale target; returns `undefined` when the image is
  * already within `maxDimension`.
@@ -163,15 +171,8 @@ export function computeBoundedPhotoResize(
   height: number | undefined,
   maxDimension: number = DEFAULT_PHOTO_MAX_DIMENSION,
 ): PhotoResizeTarget | undefined {
-  if (
-    width === undefined ||
-    height === undefined ||
-    !Number.isFinite(width) ||
-    !Number.isFinite(height) ||
-    width <= 0 ||
-    height <= 0
-  ) {
-    return { width: maxDimension }
+  if (!isDimension(width) || !isDimension(height)) {
+    throw new Error('Could not determine the captured photo dimensions.')
   }
   if (width <= maxDimension && height <= maxDimension) {
     return undefined
@@ -179,32 +180,53 @@ export function computeBoundedPhotoResize(
   return width >= height ? { width: maxDimension } : { height: maxDimension }
 }
 
-/**
- * Pure ES2022 base64 decoder returning raw image bytes without Node `Buffer` or `atob`.
- * @alpha
- */
-export function decodeBase64ToBytes(rawBase64: string): Uint8Array {
-  const clean = rawBase64.replaceAll(/\s+/g, '')
-  const out: number[] = []
+function decodedPhotoSize(input: string): number {
+  const padding = input.endsWith('==') ? 2 : Number(input.endsWith('='))
+  const digits = input.length - padding
+  const remainder = digits % 4
+  const lastDigit = BASE64_CHARS.indexOf(input.charAt(digits - 1))
+  if (
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(input) ||
+    remainder === 1 ||
+    (padding > 0 && input.length % 4 !== 0) ||
+    (remainder === 2 && (lastDigit & 15) !== 0) ||
+    (remainder === 3 && (lastDigit & 3) !== 0)
+  ) {
+    throw new Error('Captured photo data was not valid base64.')
+  }
+  return Math.floor((digits * 3) / 4)
+}
+
+function decodeValidatedPhoto(input: string, size: number): Uint8Array {
+  const bytes = new Uint8Array(size)
   let buffer = 0
   let bits = 0
-  for (let i = 0; i < clean.length; i += 1) {
-    const ch = clean[i] ?? ''
-    if (ch === '=') {
-      break
-    }
-    const idx = BASE64_CHARS.indexOf(ch)
-    if (idx < 0) {
-      throw new Error('Captured photo data was not valid base64.')
-    }
-    buffer = (buffer << 6) | idx
+  let offset = 0
+  for (let i = 0; offset < size; i += 1) {
+    buffer = (buffer << 6) | BASE64_CHARS.indexOf(input.charAt(i))
     bits += 6
     if (bits >= 8) {
       bits -= 8
-      out.push((buffer >> bits) & 0xff)
+      bytes[offset++] = (buffer >> bits) & 0xff
     }
   }
-  return new Uint8Array(out)
+  return bytes
+}
+
+/**
+ * Decodes nonempty standard base64. Final groups of two or three digits may omit padding.
+ * Complete four-digit groups need no padding. Whitespace and nonzero pad bits are invalid.
+ * @alpha
+ */
+export function decodeBase64ToBytes(rawBase64: string): Uint8Array {
+  return decodeValidatedPhoto(rawBase64, decodedPhotoSize(rawBase64))
+}
+
+function safePhotoStem(name: string): string {
+  return name
+    .replaceAll(/[^A-Za-z0-9_-]+/g, '-')
+    .replaceAll(/^-+|-+$/g, '')
+    .slice(0, 48)
 }
 
 /**
@@ -216,12 +238,8 @@ export function normalizePhotoFilename(
   nowMs: number,
   prefix: string = 'floor-photo',
 ): string {
-  const stem = (rawName ?? '')
-    .replace(/\.[^.]+$/, '')
-    .replaceAll(/[^A-Za-z0-9_-]+/g, '-')
-    .replaceAll(/^-+|-+$/g, '')
-    .slice(0, 48)
-  return `${stem || `${prefix}-${nowMs}`}.jpg`
+  const stem = safePhotoStem((rawName ?? '').replace(/\.[^.]+$/, ''))
+  return `${stem || `${safePhotoStem(prefix) || 'floor-photo'}-${nowMs}`}.jpg`
 }
 
 /**
@@ -233,6 +251,12 @@ export function normalizePhotoFilename(
 export function createPhotoCaptureDriver(options: PhotoCaptureDriverOptions): PhotoCaptureDriver {
   const maxBytes = options.maxBytes ?? DEFAULT_PHOTO_MAX_BYTES
   const maxDimension = options.maxDimension ?? DEFAULT_PHOTO_MAX_DIMENSION
+  if (!Number.isInteger(maxBytes) || maxBytes < 1) {
+    throw new RangeError('maxBytes must be a positive integer.')
+  }
+  if (!Number.isInteger(maxDimension) || maxDimension < 1) {
+    throw new RangeError('maxDimension must be a positive integer.')
+  }
   const filenamePrefix = options.filenamePrefix ?? 'floor-photo'
   const permissionDeniedMessage =
     options.permissionDeniedMessage ?? 'Camera permission is required to capture photos.'
@@ -253,24 +277,30 @@ export function createPhotoCaptureDriver(options: PhotoCaptureDriverOptions): Ph
       if (asset === undefined) {
         return undefined
       }
-      const resize = computeBoundedPhotoResize(asset.width, asset.height, maxDimension)
+      let { width, height } = asset
       let lastSize = 0
       for (const quality of COMPRESSION_STEPS) {
-        const compressed = await adapters.compressImage({
-          uri: asset.uri,
-          resize,
-          compress: quality,
-        })
-        if (compressed.base64 === undefined || compressed.base64.trim() === '') {
+        let measured: CompressedImageResult | undefined
+        if (!isDimension(width) || !isDimension(height)) {
+          measured = await adapters.compressImage({ uri: asset.uri, compress: quality })
+          width = measured.width
+          height = measured.height
+        }
+        const resize = computeBoundedPhotoResize(width, height, maxDimension)
+        const compressed =
+          measured !== undefined && resize === undefined
+            ? measured
+            : await adapters.compressImage({ uri: asset.uri, resize, compress: quality })
+        const { base64 } = compressed
+        if (base64 === undefined || base64 === '') {
           throw new Error('Compressed photo did not include image data.')
         }
-        const bytes = decodeBase64ToBytes(compressed.base64)
-        lastSize = bytes.byteLength
-        if (bytes.byteLength <= maxBytes) {
+        lastSize = decodedPhotoSize(base64)
+        if (lastSize <= maxBytes) {
           return {
             fileName: normalizePhotoFilename(asset.fileName, now(), filenamePrefix),
             mimeType: 'image/jpeg',
-            bytes,
+            bytes: decodeValidatedPhoto(base64, lastSize),
           }
         }
       }
@@ -287,7 +317,10 @@ export function createPhotoCaptureDriver(options: PhotoCaptureDriverOptions): Ph
  * @alpha
  */
 export function createCameraScanBridge(options?: CameraScanBridgeOptions): CameraScanBridge {
-  const dedupeWindowMs = Math.max(0, options?.dedupeWindowMs ?? DEFAULT_CAMERA_DEDUPE_WINDOW_MS)
+  const dedupeWindowMs = options?.dedupeWindowMs ?? DEFAULT_CAMERA_DEDUPE_WINDOW_MS
+  if (!Number.isFinite(dedupeWindowMs) || dedupeWindowMs < 0) {
+    throw new RangeError('dedupeWindowMs must be finite and nonnegative.')
+  }
   const now = options?.now ?? Date.now
   const driver = createNativeScannerDriver('camera')
   let lastBarcode: string | undefined
@@ -301,7 +334,7 @@ export function createCameraScanBridge(options?: CameraScanBridgeOptions): Camer
         return false
       }
       const ts = now()
-      if (lastBarcode === clean && ts - lastAcceptedAt < dedupeWindowMs) {
+      if (lastBarcode === clean && ts >= lastAcceptedAt && ts - lastAcceptedAt < dedupeWindowMs) {
         return false
       }
       lastBarcode = clean

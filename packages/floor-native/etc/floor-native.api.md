@@ -37,8 +37,10 @@ export interface CapturedPhotoFile {
 export interface CompressedImageResult {
     // (undocumented)
     readonly base64?: string | undefined;
+    readonly height?: number | undefined;
     // (undocumented)
     readonly uri: string;
+    readonly width?: number | undefined;
 }
 
 // @alpha
