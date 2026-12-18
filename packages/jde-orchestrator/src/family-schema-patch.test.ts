@@ -1094,3 +1094,179 @@ describe('wire patch primitives', () => {
     )
   })
 })
+
+describe('Logic Extension statement preservation', () => {
+  const saved = { id: 'a', type: 'assign' }
+  const branch = { id: 'i', type: 'if', parameters: { if: { statements: [] } } }
+  const added = { id: 'new', kind: 'assignment', target: 'T', expression: 'X', extra: {} } as const
+  const encoded = { type: 'assign', parameters: { target: { dict: 'T' }, source: { dict: 'X' } } }
+
+  function native(rows: Row[]): LogicExtensionDoc {
+    return viewComponentDocument('logic_extension', {
+      lexDefinition: JSON.stringify({ statements: rows }),
+    }) as LogicExtensionDoc
+  }
+
+  function ifRow(doc: LogicExtensionDoc, index: number) {
+    const row = doc.statements[index]
+    if (row?.kind !== 'if_else') {
+      throw new Error('Expected an If statement')
+    }
+    return row
+  }
+
+  it('snapshots parent inserts before adding children during a move', () => {
+    const doc = native([saved, branch])
+    const next: LogicExtensionDoc = {
+      ...doc,
+      statements: [
+        { ...ifRow(doc, 1), thenStatements: [doc.statements[0]!] },
+        { kind: 'while_loop', id: 'loop', condition: '', bodyStatements: [added], extra: {} },
+      ],
+    }
+    const patches = diffComponentToPatches(next)
+    expect(patches.find((p) => p.op === 'insert')).toMatchObject({ value: { type: 'while' } })
+    expect(patches.find((p) => p.op === 'insert')).not.toHaveProperty('value.parameters.statements')
+    for (let replay = 0; replay < 2; replay++) {
+      const wire = applyWirePatches(doc.rawSnapshot, patches)
+      expect(readWirePath(wire, lexPath).value).toEqual([
+        { ...branch, parameters: { if: { statements: [saved] } } },
+        { type: 'while', parameters: { statements: [encoded] } },
+      ])
+    }
+  })
+
+  it.each([{}, { lineNumber: 1 }, { id: 'same' }])(
+    'keeps vendor data with each occurrence when moving duplicate local identities %j',
+    (identity) => {
+      const a = { kind: 'assignment', target: 'A', vendor: 1, ...identity }
+      const b = { kind: 'assignment', target: 'B', vendor: 2, ...identity }
+      const parent = { type: 'if', thenStatements: [a], elseStatements: [b] }
+      const doc = viewComponentDocument('logic_extension', {
+        statements: [parent],
+      }) as LogicExtensionDoc
+      expect(diffComponentToPatches(doc)).toEqual([])
+      const row = ifRow(doc, 0)
+      const wire = serializeComponentDocument({
+        ...doc,
+        statements: [
+          {
+            ...row,
+            thenStatements: [...row.elseStatements, ...row.thenStatements],
+            elseStatements: [],
+          },
+        ],
+      })
+      expect(wire.statements).toEqual([{ ...parent, thenStatements: [b, a], elseStatements: [] }])
+    },
+  )
+
+  it('reserves explicit IDs when disambiguating duplicate rows on the same list', () => {
+    const first = { ...saved, vendor: 'first' }
+    const second = { ...saved, vendor: 'second' }
+    const last = { ...saved, id: 'a_1', vendor: 'last' }
+    const doc = native([first, second, last])
+    const [a, b, c] = doc.statements
+    expect(new Set(doc.statements.map((row) => row.id)).size).toBe(3)
+    expect(c?.id).toBe('a_1')
+    const wire = serializeComponentDocument({ ...doc, statements: [b!, a!, c!] })
+    expect(readWirePath(wire, lexPath).value).toEqual([second, first, last])
+  })
+
+  it('keeps opaque rows in place when moving a sibling into another list', () => {
+    const future = { kind: 'FutureInstruction', vendor: 'keep' }
+    const doc = native([future, saved, branch])
+    const wire = serializeComponentDocument({
+      ...doc,
+      statements: [{ ...ifRow(doc, 1), thenStatements: [doc.statements[0]!] }],
+    })
+    expect(readWirePath(wire, lexPath).value).toEqual([
+      future,
+      { ...branch, parameters: { if: { statements: [saved] } } },
+    ])
+  })
+
+  it.each([{ statements: null }, { lexDefinition: '{"statements":{}}' }])(
+    'preserves malformed roots through header edits and refuses statement edits %j',
+    (raw) => {
+      const doc = viewComponentDocument('logic_extension', raw) as LogicExtensionDoc
+      expect(diffComponentToPatches(doc)).toEqual([])
+      expect(serializeComponentDocument(doc)).toEqual(raw)
+      expect(serializeComponentDocument({ ...doc, name: 'Updated' })).toEqual({
+        ...raw,
+        name: 'Updated',
+      })
+      expect(() => diffComponentToPatches({ ...doc, statements: [added] })).toThrow(
+        'The Logic Extension statements are malformed, so the move was not applied.',
+      )
+    },
+  )
+
+  it('creates a new If before moving a saved row into it', () => {
+    const doc = native([saved])
+    const wire = serializeComponentDocument({
+      ...doc,
+      statements: [
+        {
+          id: 'wrap',
+          kind: 'if_else',
+          condition: '',
+          thenStatements: doc.statements,
+          elseStatements: [],
+          extra: {},
+        },
+      ],
+    })
+    expect(readWirePath(wire, lexPath).value).toEqual([
+      { type: 'if', parameters: { if: { statements: [saved] } } },
+    ])
+  })
+
+  it('moves a surviving child out before deleting its parent', () => {
+    const doc = native([{ ...branch, parameters: { if: { statements: [saved] } } }])
+    const wire = serializeComponentDocument({ ...doc, statements: ifRow(doc, 0).thenStatements })
+    expect(readWirePath(wire, lexPath).value).toEqual([saved])
+  })
+
+  it('inserts the first row before moving a second into an absent branch', () => {
+    const doc = native([saved, { id: 'i', type: 'if' }])
+    const wire = serializeComponentDocument({
+      ...doc,
+      statements: [{ ...ifRow(doc, 1), thenStatements: [added, doc.statements[0]!] }],
+    })
+    expect(readWirePath(wire, lexPath).value).toEqual([
+      { ...branch, parameters: { if: { statements: [encoded, saved] } } },
+    ])
+  })
+
+  it.each([
+    ['assign', 'source', 'expression'],
+    ['assign', 'target', 'target'],
+    ['if', 'condition', 'condition'],
+    ['while', 'condition', 'condition'],
+  ])('protects unrecognized %s %s objects from scalar edits', (type, key, field) => {
+    const doc = native([{ type, parameters: { [key]: { vendor: 'keep' } } }])
+    expect(diffComponentToPatches(doc)).toEqual([])
+    expect(() =>
+      serializeComponentDocument({
+        ...doc,
+        statements: [{ ...doc.statements[0]!, [field]: 'X' }],
+      }),
+    ).toThrow('This Logic Extension expression contains unsupported data and cannot be changed.')
+  })
+
+  it('keeps unsupported native rows with their discriminator outside the editable statements', () => {
+    const future = { type: 'FutureInstruction', lineNumber: 1 }
+    const doc = native([future, saved])
+    expect(doc.statements.map((row) => row.kind)).toEqual(['assignment'])
+    expect(extractKeptAsSavedEntries('logic_extension', doc.rawSnapshot)).toContainEqual({
+      path: 'lexDefinition.statements[0]',
+      key: '0',
+      value: future,
+      reason: 'unmodeled',
+    })
+    expect(diffComponentToPatches(doc)).toEqual([])
+    const wire = serializeComponentDocument({ ...doc, statements: [] })
+    expect(readWirePath(wire, lexPath).value).toEqual([future])
+  })
+})

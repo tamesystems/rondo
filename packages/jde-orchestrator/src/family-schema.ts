@@ -309,6 +309,20 @@ const lexKinds: Record<string, string[]> = {
   array_op: ['arrayFunction', 'array'],
   diagnostics: ['error', 'diagnostic', 'diagnostics'],
 }
+/** Empty for rows that have no editable statement layout. */
+export function lexStatementKind(value: unknown): string {
+  if (typeof value !== 'string') {
+    return ''
+  }
+  const clean = (key: string) => key.toLowerCase().replaceAll(/[\s_-]/g, '')
+  const token = clean(value)
+  return (
+    Object.keys(lexKinds).find((kind) =>
+      [kind, ...(lexKinds[kind] ?? [])].some((alias) => clean(alias) === token),
+    ) ?? ''
+  )
+}
+
 function lexKeys(...keys: string[]): string[] {
   return [...keys.map((k) => 'parameters.' + k), ...keys]
 }
@@ -767,6 +781,14 @@ function seedPatches(
   return patches
 }
 
+function opaqueLexOperand(fieldId: string, value: unknown): boolean {
+  return (
+    ['target', 'expression', 'condition'].includes(fieldId) &&
+    value !== null &&
+    typeof value === 'object'
+  )
+}
+
 /** Emit only edits to the chosen native spelling and explicitly conflicting aliases. @public */
 export function buildFieldPatches(
   schema: FamilySchema,
@@ -786,6 +808,11 @@ export function buildFieldPatches(
     !diffWireTrees(readSchemaField(schema, snapshot, fieldId), nextValue).length
   ) {
     return []
+  }
+  if (schema.componentId === 'logic_extension' && opaqueLexOperand(fieldId, current.value)) {
+    throw new TypeError(
+      'This Logic Extension expression contains unsupported data and cannot be changed.',
+    )
   }
   const patches = seedPatches(spec, snapshot, path, value)
   if (value === undefined) {
@@ -897,6 +924,15 @@ export function isWirePathVerified(componentId: StudioComponentId, dotPath: stri
   return Array.from(paths).some((key) => parentOf(path, key))
 }
 
+const lexListKeys = new Set<WirePathSegment | undefined>([
+  'statements',
+  ...Object.values(lexStatementFields).flatMap((fields) =>
+    fields
+      .filter((spec) => spec.id.endsWith('Statements'))
+      .flatMap((spec) => spec.paths.map((path) => path.at(-1))),
+  ),
+])
+
 /** Lists opaque subtrees once, descending into modeled containers and JSON definitions. @public */
 export function extractKeptAsSavedEntries(
   componentId: StudioComponentId,
@@ -911,7 +947,23 @@ export function extractKeptAsSavedEntries(
       return
     }
     if (Array.isArray(raw)) {
-      raw.forEach((item, i) => visit(item, [...segments, i]))
+      const statements = componentId === 'logic_extension' && lexListKeys.has(segments.at(-1))
+      raw.forEach((item: unknown, i) => {
+        const row = [...segments, i]
+        if (statements && item && typeof item === 'object' && !Array.isArray(item)) {
+          const saved = item as Snapshot
+          if (!lexStatementKind(saved.type ?? saved.kind)) {
+            entries.push({
+              path: formatWirePath(row),
+              key: String(i),
+              value: item,
+              reason: 'unmodeled',
+            })
+            return
+          }
+        }
+        visit(item, row)
+      })
       return
     }
     for (const [key, value] of Object.entries(raw)) {
