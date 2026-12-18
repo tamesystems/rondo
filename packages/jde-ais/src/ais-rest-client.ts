@@ -152,19 +152,12 @@ function attachAuthFields(payload: unknown, auth: AisRestAuth): unknown {
 
 function buildQueryParams(payload: unknown, auth: AisRestAuth): Record<string, string> {
   const params: Record<string, string> = {}
-  if (isPlainRecord(payload)) {
-    for (const [key, val] of Object.entries(payload)) {
+  const fields = attachAuthFields(isPlainRecord(payload) ? payload : {}, auth)
+  if (isPlainRecord(fields)) {
+    for (const [key, val] of Object.entries(fields)) {
       if (val !== undefined && val !== null) {
         params[key] = typeof val === 'string' ? val : JSON.stringify(val)
       }
-    }
-  }
-  if (auth.mode === 'token') {
-    if (!Object.hasOwn(params, 'token')) {
-      params['token'] = auth.session.token
-    }
-    if (!Object.hasOwn(params, 'deviceName')) {
-      params['deviceName'] = auth.session.deviceName
     }
   }
   return params

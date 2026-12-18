@@ -313,7 +313,7 @@ describe('AIS v2/v3 servlet subpaths', () => {
     }
 
     expect(await fetchDataServiceNextPage(client, nextHref ?? '')).toEqual({ rows: [2] })
-    expect(seenQueries[0]).toEqual({ token: 'abc', page: '2' })
+    expect(seenQueries[0]).toEqual({ page: '2' })
 
     const wl = await fetchWatchlistCount(client, 'WL_1')
     expect(wl.status).toBe('critical')

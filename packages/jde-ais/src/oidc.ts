@@ -216,10 +216,11 @@ export function extractOidcUser(
   const userName = readNonEmptyString(claims, 'name')
   const env = fallback?.environment?.trim()
   return {
+    displayOnly: true,
     userId: candidateId ?? 'OIDC_USER',
     ...(userName ? { userName } : {}),
     ...(env ? { environment: env } : {}),
-  } as DisplayOnlyIdentity
+  }
 }
 
 async function parseOidcResponseBody(
@@ -289,21 +290,32 @@ async function fetchBoundedJson(
   return parseOidcResponseBody(response)
 }
 
+function tokenErrorCode(status: number, error: string | undefined) {
+  if (status >= 500) {
+    return 'network'
+  }
+  if (status === 401 || status === 403 || error === 'invalid_grant' || error === 'invalid_client') {
+    return 'credentials'
+  }
+  return 'protocol'
+}
+
 function raiseTokenHttpError(
   status: number,
   rec: Record<string, unknown> | undefined,
-  treatClientErrorAsExpired: boolean,
+  isRefresh: boolean,
 ): never {
   const errDesc = rec ? readNonEmptyString(rec, 'error_description') : undefined
   const errCode = rec ? readNonEmptyString(rec, 'error') : undefined
   const detail = errDesc ?? errCode ?? `HTTP ${status}`
-  if (treatClientErrorAsExpired && (status === 400 || status === 401)) {
+  if (isRefresh && errCode === 'invalid_grant' && (status === 400 || status === 401)) {
     throw new AisSessionExpiredError(
       `Your SSO session expired (${detail}). Sign in again to continue.`,
       status,
     )
   }
-  throw new AisAuthError('credentials', `OIDC token request failed: ${detail}.`, {
+  const code = tokenErrorCode(status, errCode)
+  throw new AisAuthError(code, `OIDC token request failed: ${detail}.`, {
     dispatch: 'sent',
     status,
   })
@@ -314,6 +326,9 @@ function resolveTokenExpiryMs(
   rec: Record<string, unknown>,
   nowMs: number,
 ): number {
+  if (rec['expires_in'] === 0) {
+    return nowMs
+  }
   const claimsExp = decodeJwtClaims(accessToken)?.['exp']
   if (typeof claimsExp === 'number' && Number.isFinite(claimsExp)) {
     return claimsExp * 1_000
@@ -349,11 +364,11 @@ function parseTokenReply(
   reply: { readonly status: number; readonly body: unknown; readonly validJson: boolean },
   nowMs: number,
   fallbackRefreshToken?: string,
-  treatClientErrorAsExpired = false,
+  isRefresh = false,
 ): OidcTokenSet {
   const rec = reply.validJson && isPlainRecord(reply.body) ? reply.body : undefined
   if (reply.status < 200 || reply.status >= 300) {
-    raiseTokenHttpError(reply.status, rec, treatClientErrorAsExpired)
+    raiseTokenHttpError(reply.status, rec, isRefresh)
   }
   const accessToken = rec ? readNonEmptyString(rec, 'access_token') : undefined
   if (rec === undefined || accessToken === undefined) {
@@ -388,6 +403,16 @@ export async function discoverOidcProvider(
       { dispatch: 'sent', status: reply.status },
     )
   }
+  if (reply.body['issuer'] !== issuerUrl) {
+    throw new AisAuthError(
+      'configuration',
+      'OIDC discovery issuer does not match the configured issuer.',
+      {
+        dispatch: 'sent',
+        status: reply.status,
+      },
+    )
+  }
   const authEp = readNonEmptyString(reply.body, 'authorization_endpoint')
   const tokenEp = readNonEmptyString(reply.body, 'token_endpoint')
   if (authEp === undefined || tokenEp === undefined) {
@@ -399,7 +424,7 @@ export async function discoverOidcProvider(
   }
   const userinfoEp = readNonEmptyString(reply.body, 'userinfo_endpoint')
   return {
-    issuer: readNonEmptyString(reply.body, 'issuer') ?? issuer,
+    issuer: issuerUrl,
     authorizationEndpoint: parseAisEndpoint(authEp, options),
     tokenEndpoint: parseAisEndpoint(tokenEp, options),
     ...(userinfoEp ? { userinfoEndpoint: parseAisEndpoint(userinfoEp, options) } : {}),
@@ -477,11 +502,12 @@ export async function refreshOidcTokens(request: OidcRefreshRequest): Promise<Oi
  */
 export function createOidcTokenManager(options: OidcTokenManagerOptions): OidcTokenManager {
   let tokens = options.initialTokens
+  let pendingSave: OidcTokenSet | undefined
   let inflight: Promise<string> | undefined
   const skewMs = options.refreshSkewMs ?? DEFAULT_REFRESH_SKEW_MS
   const now = options.now ?? Date.now
 
-  const runRefresh = async (): Promise<string> => {
+  const refresh = async (): Promise<OidcTokenSet> => {
     const refreshToken = tokens.refreshToken
     if (refreshToken === undefined || refreshToken.trim() === '') {
       const expired = new AisSessionExpiredError(
@@ -492,7 +518,7 @@ export function createOidcTokenManager(options: OidcTokenManagerOptions): OidcTo
       throw expired
     }
     try {
-      const next = await refreshOidcTokens({
+      return await refreshOidcTokens({
         tokenEndpoint: options.tokenEndpoint,
         clientId: options.clientId,
         refreshToken,
@@ -500,11 +526,10 @@ export function createOidcTokenManager(options: OidcTokenManagerOptions): OidcTo
         fetch: options.fetch,
         timeoutMs: options.timeoutMs,
         now,
+        signal: options.signal,
+        allowRelative: options.allowRelative,
         allowInsecureHttp: options.allowInsecureHttp,
       })
-      tokens = next
-      await options.onTokensUpdated?.(next)
-      return next.accessToken
     } catch (caught: unknown) {
       if (isAisSessionExpiredError(caught)) {
         options.onSessionExpired?.(caught)
@@ -513,17 +538,32 @@ export function createOidcTokenManager(options: OidcTokenManagerOptions): OidcTo
     }
   }
 
+  const rotateAndSave = async (): Promise<string> => {
+    pendingSave ??= await refresh()
+    await options.onTokensUpdated?.(pendingSave)
+    tokens = pendingSave
+    pendingSave = undefined
+    if (now() >= tokens.expiresAt) {
+      throw new AisSessionExpiredError('Your SSO access token expired.', 401)
+    }
+    return tokens.accessToken
+  }
+
   return {
     currentTokens: () => tokens,
     getAccessToken: async () => {
-      if (now() < tokens.expiresAt - skewMs) {
+      if (inflight) {
+        return await inflight
+      }
+      const refreshAt = tokens.expiresAt - (tokens.refreshToken?.trim() ? skewMs : 0)
+      if (!pendingSave && now() < refreshAt) {
         return tokens.accessToken
       }
-      if (inflight === undefined) {
-        inflight = runRefresh().finally(() => {
+      inflight = Promise.resolve()
+        .then(rotateAndSave)
+        .finally(() => {
           inflight = undefined
         })
-      }
       return await inflight
     },
   }

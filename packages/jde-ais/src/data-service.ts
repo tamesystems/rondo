@@ -93,6 +93,9 @@ export async function fetchDataServiceNextPage(
   const queryStart = nextHref.indexOf('?')
   const queryText = queryStart >= 0 ? nextHref.slice(queryStart + 1) : nextHref
   const inputs = parseQueryString(queryText)
+  for (const key of ['token', 'deviceName', 'environment', 'role']) {
+    delete inputs[key]
+  }
   return callService(DATA_SERVICE_NEXT, inputs, {
     version: SERVICE_VERSION_2,
     method: 'GET',

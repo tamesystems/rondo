@@ -29,7 +29,7 @@ describe('OIDC PKCE discovery, code exchange, and single-flight refresh', () => 
   it('discovers HTTPS OIDC endpoints and rejects insecure HTTP issuers', async () => {
     const fetcher = vi.fn(async () =>
       jsonResponse({
-        issuer: 'https://idp.example.com',
+        issuer: 'https://idp.example.com/',
         authorization_endpoint: 'https://idp.example.com/oauth2/authorize',
         token_endpoint: 'https://idp.example.com/oauth2/token',
       }),

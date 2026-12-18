@@ -105,7 +105,7 @@ interface BoundedJsonReply {
 }
 
 function normalizeJderestBase(baseUrl: string, options?: ParseAisEndpointOptions): string {
-  const endpoint = parseAisEndpoint(baseUrl, options)
+  const endpoint = parseAisEndpoint(baseUrl, options).replace(/\/$/, '')
   return endpoint.endsWith('/jderest') ? endpoint : `${endpoint}/jderest`
 }
 
@@ -197,11 +197,7 @@ async function postBoundedAuthJson(
   }
 }
 
-const OPTIONAL_USER_FIELDS: readonly (readonly [
-  keyof EnterpriseUser,
-  'reply' | 'info',
-  readonly string[],
-])[] = [
+const OPTIONAL_USER_FIELDS = [
   ['userName', 'info', ['alphaName', 'fullName']],
   ['environment', 'reply', ['environment']],
   ['role', 'reply', ['role']],
@@ -214,14 +210,18 @@ const OPTIONAL_USER_FIELDS: readonly (readonly [
   ['decimalFormat', 'info', ['decimalFormat']],
   ['timeZone', 'info', ['userTimeZone', 'timeZone']],
   ['servicePack', 'reply', ['servicePack']],
-]
+] as const
+
+function nonblankText(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.trim() || undefined : undefined
+}
 
 function firstTextFrom(
   record: Record<string, unknown>,
   keys: readonly string[],
 ): string | undefined {
   for (const key of keys) {
-    const value = readTrimmedText(record[key])
+    const value = key === 'addressNumber' ? readTrimmedText(record[key]) : nonblankText(record[key])
     if (value !== undefined) {
       return value
     }
@@ -231,11 +231,9 @@ function firstTextFrom(
 
 function buildEnterpriseUserFromTokenReply(
   reply: Record<string, unknown>,
-  fallbackUserId: string,
+  userId: string,
 ): EnterpriseUser {
   const info = isPlainRecord(reply['userInfo']) ? reply['userInfo'] : {}
-  const userId =
-    readTrimmedText(reply['username']) ?? readTrimmedText(info['username']) ?? fallbackUserId
   const extras: Record<string, string> = {}
   for (const [target, source, keys] of OPTIONAL_USER_FIELDS) {
     const val = firstTextFrom(source === 'reply' ? reply : info, keys)
@@ -287,6 +285,96 @@ function parseSessionEndpoint(endpointRaw: string, options?: ParseAisEndpointOpt
   }
 }
 
+function invalidSavedIdentity(): never {
+  throw new AisAuthError('configuration', 'Saved EnterpriseOne identity is invalid.', {
+    dispatch: 'not-sent',
+  })
+}
+
+function savedTextFields(raw: unknown, keys: readonly string[]): Record<string, string> {
+  if (!isPlainRecord(raw)) {
+    return invalidSavedIdentity()
+  }
+  const fields: Record<string, string> = {}
+  for (const key of keys) {
+    const value = raw[key]
+    if (value !== undefined) {
+      if (typeof value !== 'string') {
+        return invalidSavedIdentity()
+      }
+      fields[key] = value
+    }
+  }
+  return fields
+}
+
+function parseSavedAuthority(raw: unknown): NonNullable<EnterpriseUser['udoAuthority']> {
+  if (
+    !isPlainRecord(raw) ||
+    typeof raw['canCreate'] !== 'boolean' ||
+    typeof raw['canPublish'] !== 'boolean' ||
+    typeof raw['canReserve'] !== 'boolean'
+  ) {
+    return invalidSavedIdentity()
+  }
+  return {
+    canCreate: raw['canCreate'],
+    canPublish: raw['canPublish'],
+    canReserve: raw['canReserve'],
+  }
+}
+
+function parseSavedRoles(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) {
+    return invalidSavedIdentity()
+  }
+  const roles: string[] = []
+  for (const role of raw) {
+    if (typeof role !== 'string') {
+      return invalidSavedIdentity()
+    }
+    roles.push(role)
+  }
+  return roles
+}
+
+function parseSavedUser(raw: unknown): EnterpriseUser {
+  if (!isPlainRecord(raw) || raw['displayOnly'] !== undefined) {
+    return invalidSavedIdentity()
+  }
+  const userId = nonblankText(raw['userId'])
+  if (!userId) {
+    return invalidSavedIdentity()
+  }
+  const user: EnterpriseUser = {
+    userId,
+    ...savedTextFields(
+      raw,
+      OPTIONAL_USER_FIELDS.map(([key]) => key),
+    ),
+  }
+  for (const key of ['isRtl', 'accessibilityMode'] as const) {
+    const field = raw[key]
+    if (field === undefined) {
+      continue
+    }
+    if (typeof field !== 'boolean') {
+      return invalidSavedIdentity()
+    }
+    user[key] = field
+  }
+  if (raw['roles'] !== undefined) {
+    user.roles = parseSavedRoles(raw['roles'])
+  }
+  if (raw['udoAuthority'] !== undefined) {
+    user.udoAuthority = parseSavedAuthority(raw['udoAuthority'])
+  }
+  if (raw['activePage'] !== undefined) {
+    user.activePage = savedTextFields(raw['activePage'], ['omwObjectName', 'prodCode', 'name'])
+  }
+  return user
+}
+
 /**
  * Validates and freezes a restored serialized `AisTokenSession`.
  *
@@ -301,24 +389,22 @@ export function parseAisTokenSession(
       dispatch: 'not-sent',
     })
   }
-  const endpointRaw = readTrimmedText(raw['endpoint'])
-  const deviceName = readTrimmedText(raw['deviceName'])
-  const token = readTrimmedText(raw['token'])
-  const rawUser = isPlainRecord(raw['user']) ? raw['user'] : undefined
-  const userId = rawUser ? readTrimmedText(rawUser['userId']) : undefined
-  if (!endpointRaw || !deviceName || !token || !rawUser || !userId) {
+  const endpointRaw = nonblankText(raw['endpoint'])
+  const deviceName = nonblankText(raw['deviceName'])
+  const token = nonblankText(raw['token'])
+  if (!endpointRaw || !deviceName || !token) {
     throw new AisAuthError('configuration', 'Saved EnterpriseOne session is incomplete.', {
       dispatch: 'not-sent',
     })
   }
   const endpoint = parseSessionEndpoint(endpointRaw, options)
-  const notice = readTrimmedText(raw['passwordExpiryNotice'])
+  const notice = nonblankText(raw['passwordExpiryNotice'])
   return Object.freeze({
     version: 1,
     endpoint,
     deviceName,
     token,
-    user: { ...(rawUser as unknown as EnterpriseUser), userId },
+    user: parseSavedUser(raw['user']),
     ...(notice !== undefined ? { passwordExpiryNotice: notice } : {}),
   })
 }
@@ -346,25 +432,25 @@ function assertLoginIdentityMatch(
   username: string,
   expectedEnv: string | undefined,
   status: number,
-): string {
+): { token: string; userId: string } {
   const info = isPlainRecord(body['userInfo']) ? body['userInfo'] : undefined
-  const token = readTrimmedText(info?.['token'])
-  const returnedUser = readTrimmedText(body['username'])
+  const token = nonblankText(info?.['token'])
+  const returnedUser = nonblankText(body['username'])
   if (!token || !returnedUser || returnedUser.toUpperCase() !== username.toUpperCase()) {
     throw new AisAuthError('protocol', 'EnterpriseOne returned an invalid authentication reply.', {
       dispatch: 'sent',
       status,
     })
   }
-  const returnedEnv = readTrimmedText(body['environment'])
-  if (expectedEnv && returnedEnv && returnedEnv.toUpperCase() !== expectedEnv.toUpperCase()) {
+  const returnedEnv = nonblankText(body['environment'])
+  if (expectedEnv && returnedEnv?.toUpperCase() !== expectedEnv.toUpperCase()) {
     throw new AisAuthError(
       'protocol',
-      `EnterpriseOne signed into ${returnedEnv} instead of ${expectedEnv}.`,
+      `EnterpriseOne did not confirm the requested environment ${expectedEnv}.`,
       { dispatch: 'sent', status },
     )
   }
-  return token
+  return { token, userId: returnedUser }
 }
 
 function parseLoginResponse(
@@ -375,14 +461,14 @@ function parseLoginResponse(
   deviceName: string,
 ): AisTokenSession {
   const body = assertLoginHttpSuccess(reply)
-  const token = assertLoginIdentityMatch(body, username, expectedEnv, reply.status)
+  const { token, userId } = assertLoginIdentityMatch(body, username, expectedEnv, reply.status)
   const passwordExpiryNotice = extractPasswordExpiryNotice(body)
   return Object.freeze({
     version: 1,
     endpoint,
     deviceName,
     token,
-    user: buildEnterpriseUserFromTokenReply(body, username),
+    user: buildEnterpriseUserFromTokenReply(body, userId),
     ...(passwordExpiryNotice !== undefined ? { passwordExpiryNotice } : {}),
   })
 }
@@ -462,11 +548,11 @@ export function createAisTokenAuthClient(config: AisTokenAuthConfig): AisTokenAu
       if (isInvalidAisTokenReply(reply.body)) {
         return false
       }
-      return isPlainRecord(reply.body) ? reply.body['isValidSession'] !== false : true
+      return isPlainRecord(reply.body) && reply.body['isValidSession'] === true
     },
 
     async logout(session, signal) {
-      await postBoundedAuthJson(
+      const reply = await postBoundedAuthJson(
         fetcher,
         `${session.endpoint}/v2/tokenrequest/logout`,
         {
@@ -477,6 +563,12 @@ export function createAisTokenAuthClient(config: AisTokenAuthConfig): AisTokenAu
         timeoutMs,
         signal,
       )
+      if (reply.status < 200 || reply.status >= 300) {
+        throw new AisAuthError('protocol', 'EnterpriseOne did not confirm sign-out.', {
+          dispatch: 'sent',
+          status: reply.status,
+        })
+      }
     },
   }
 }
