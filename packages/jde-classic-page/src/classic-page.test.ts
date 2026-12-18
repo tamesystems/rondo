@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vite-plus/test'
 import {
   CLASSIC_PAGE_ENTRY_FILE,
   DEFAULT_ALLOWED_EXTENSIONS,
+  injectTrustManifestScriptTag,
   validateClassicPageDirectory,
   validateClassicPageFiles,
 } from './classic-page.ts'
@@ -72,4 +73,52 @@ describe('validateClassicPageDirectory', () => {
     expect(oversized.ok).toBe(false)
     expect(oversized.problems.join('\n')).toMatch(/exceeds limit of 10 bytes/)
   })
+})
+
+it('leaves the validation defaults independent of the exported set', () => {
+  const exported = DEFAULT_ALLOWED_EXTENSIONS as Set<string>
+  exported.delete('html')
+  try {
+    expect(validateClassicPageFiles(['home.html'])).toEqual([])
+  } finally {
+    exported.add('html')
+  }
+})
+
+it('rejects a drive-qualified archive path', () => {
+  expect(validateClassicPageFiles(['home.html', 'C:/assets/app.js']).join(' ')).toMatch(/relative/)
+})
+
+it('requires the configured entry at the root', () => {
+  expect(
+    validateClassicPageFiles(['sub/start.html'], { entryFile: 'sub/start.html' }).join(' '),
+  ).toMatch(/start.html must be at the root/)
+})
+
+it('allows extensionless files when noext is configured', () => {
+  expect(
+    validateClassicPageFiles(['home.html', 'README'], { allowedExtensions: ['html', 'noext'] }),
+  ).toEqual([])
+})
+
+it('reports the custom extension policy that rejected the asset', () => {
+  expect(
+    validateClassicPageFiles(['home.html', 'app.js'], { allowedExtensions: ['html'] }).join(' '),
+  ).toMatch(/allowed.*html/)
+})
+
+it.each([
+  '<!-- trust-manifest.js -->',
+  '<!-- <script type="module"></script> -->',
+  '<title>trust-manifest.js</title>',
+  '<script type="application/json">"trust-manifest.js"</script>',
+  '<script type="application/json" src="./trust-manifest.js"></script>',
+  '<template><script src="./trust-manifest.js"></script></template>',
+])('loads trust before startup with inert markup %s', (prefix) => {
+  const app = '<script type="module" src="./app.js"></script>'
+  const tag = '<script src="./trust-manifest.js"></script>'
+  const injected = injectTrustManifestScriptTag(prefix + app)
+  expect(injected).toContain(prefix)
+  expect(injected.replace(prefix, '').replaceAll(/>\s+</g, '><').trim()).toBe(tag + app)
+  expect(injectTrustManifestScriptTag(injected)).toBe(injected)
 })

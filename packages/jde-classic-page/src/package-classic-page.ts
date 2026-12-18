@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 
@@ -16,7 +24,8 @@ import {
   CLASSIC_PAGE_ENTRY_FILE,
   CLASSIC_PAGE_TRUST_FILE,
   injectTrustManifestScriptTag,
-  validateClassicPageDirectory,
+  visitClassicPageFiles,
+  inventoryProblems,
 } from './classic-page.ts'
 import { writeZip } from './zip.ts'
 
@@ -67,8 +76,7 @@ export interface ProductionConfigCheckOptions {
 
 function resolvePackageVersion(
   options: PackageClassicPageOptions,
-  dist: string,
-  entryFile: string,
+  html: string,
   repoRoot: string,
 ): string {
   if (options.version !== undefined) {
@@ -77,7 +85,6 @@ function resolvePackageVersion(
     }
     return options.version
   }
-  const html = readFileSync(resolve(dist, entryFile), 'utf8')
   const version = versionIn(html, options.page)
   if (version === undefined || version === UNKNOWN_VERSION) {
     const reason = gitProblem(repoRoot) ?? 'Stamp a build version or pass options.version.'
@@ -88,27 +95,28 @@ function resolvePackageVersion(
   return version
 }
 
-function buildPackageEntries(
-  options: PackageClassicPageOptions,
-  dist: string,
-  entryFile: string,
-  files: readonly string[],
-): Map<string, Uint8Array> {
-  const entries = new Map<string, Uint8Array>()
-  for (const path of files) {
-    entries.set(path, new Uint8Array(readFileSync(resolve(dist, path))))
-  }
-  if (options.trustManifestScript === undefined) {
-    return entries
-  }
-  if (options.trustManifestScript.trim() === '') {
-    throw new Error('Trust manifest script cannot be empty.')
-  }
-  const encoder = new TextEncoder()
-  entries.set(CLASSIC_PAGE_TRUST_FILE, encoder.encode(options.trustManifestScript))
-  const html = new TextDecoder().decode(entries.get(entryFile) ?? new Uint8Array())
-  entries.set(entryFile, encoder.encode(injectTrustManifestScriptTag(html)))
+function collectEntries(dist: string): Map<string, Buffer> {
+  const entries = new Map<string, Buffer>()
+  const problems = visitClassicPageFiles(dist, (name, physical, stats) => {
+    const fd = openSync(physical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      const opened = fstatSync(fd)
+      if (!opened.isFile() || opened.dev !== stats.dev || opened.ino !== stats.ino) {
+        throw new Error(`${name}: file changed during packaging`)
+      }
+      entries.set(name, readFileSync(fd))
+    } finally {
+      closeSync(fd)
+    }
+  })
+  rejectInvalidBuild(problems)
   return entries
+}
+
+function rejectInvalidBuild(problems: string[]): void {
+  if (problems.length > 0) {
+    throw new Error(`EnterpriseOne would reject this build:\n  ${problems.join('\n  ')}`)
+  }
 }
 
 /**
@@ -123,21 +131,30 @@ export function packageClassicPage(options: PackageClassicPageOptions): PackageC
   const repoRoot = resolve(options.repoRoot ?? '.')
   const entryFile = options.entryFile ?? CLASSIC_PAGE_ENTRY_FILE
 
-  const validation = validateClassicPageDirectory(dist, {
-    entryFile,
-    allowedExtensions: options.allowedExtensions,
-    maxTotalBytes: options.maxTotalBytes,
-  })
-  if (!validation.ok) {
-    throw new Error(`EnterpriseOne would reject this build:\n  ${validation.problems.join('\n  ')}`)
+  const entries = collectEntries(dist)
+  let entry = entries.get(entryFile)
+  if (entry === undefined) {
+    throw new Error(
+      `EnterpriseOne would reject this build: ${entryFile} must be at the root of the zip`,
+    )
   }
-
-  const version = resolvePackageVersion(options, dist, entryFile, repoRoot)
-  const entries = buildPackageEntries(options, dist, entryFile, validation.files)
-  const orderedPaths = [...entries.keys()].sort()
-  const archive = writeZip(
-    orderedPaths.map((path) => ({ path, data: entries.get(path) ?? new Uint8Array() })),
-  )
+  if (options.trustManifestScript !== undefined) {
+    if (options.trustManifestScript.trim() === '') {
+      throw new Error('Trust manifest script cannot be empty.')
+    }
+    if (entryFile === CLASSIC_PAGE_TRUST_FILE) {
+      throw new Error('The entry HTML and the trust manifest must have different filenames.')
+    }
+    entry = Buffer.from(injectTrustManifestScriptTag(entry.toString('utf8')))
+    entries.set(entryFile, entry)
+    entries.set(CLASSIC_PAGE_TRUST_FILE, Buffer.from(options.trustManifestScript))
+  }
+  const ordered = [...entries].sort(([a], [b]) => Number(a > b) - Number(a < b))
+  const paths = ordered.map(([path]) => path)
+  const totalBytes = ordered.reduce((sum, [, data]) => sum + data.byteLength, 0)
+  rejectInvalidBuild(inventoryProblems(paths, totalBytes, options))
+  const version = resolvePackageVersion(options, entry.toString('utf8'), repoRoot)
+  const archive = writeZip(ordered.map(([path, data]) => ({ path, data })))
   const saved = savePackage(releases, version, archive, options.page)
   const zipPath = join(releases, packageName(version, options.page))
   return {
@@ -203,11 +220,14 @@ export function checkProductionConfig(options: ProductionConfigCheckOptions): vo
     if (run.status !== 0) {
       throw new Error(`The production config check could not build: ${run.stderr}`)
     }
-    for (const entry of readdirSync(output, { recursive: true, withFileTypes: true })) {
-      if (!entry.isFile()) {
-        continue
-      }
-      const source = readFileSync(join(entry.parentPath, entry.name), 'utf8')
+    const entries = collectEntries(output)
+    if (!entries.has(CLASSIC_PAGE_ENTRY_FILE)) {
+      throw new Error(
+        `The production build did not emit ${CLASSIC_PAGE_ENTRY_FILE} at the root of its output directory.`,
+      )
+    }
+    for (const data of entries.values()) {
+      const source = data.toString('utf8')
       if (options.sentinels.some((value) => source.includes(value))) {
         throw new Error('Development settings reached a production asset.')
       }

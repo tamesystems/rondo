@@ -1,5 +1,5 @@
-import { readdirSync, statSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { lstatSync, readdirSync, realpathSync, type Stats } from 'node:fs'
+import { isAbsolute, join, relative, sep } from 'node:path'
 
 // What JD Edwards EnterpriseOne accepts in an "Upload HTML Content" Classic Page zip.
 
@@ -10,35 +10,13 @@ import { resolve } from 'node:path'
  */
 export const CLASSIC_PAGE_ENTRY_FILE = 'home.html'
 
-/**
- * Fixed Classic Page zip entry that carries the deployment-time Ed25519 trust manifest.
- *
- * @public
- */
-export const CLASSIC_PAGE_TRUST_FILE = 'trust-manifest.js'
+export { CLASSIC_PAGE_TRUST_FILE, injectTrustManifestScriptTag } from './trust-script.ts'
 
-const TRUST_SCRIPT_TAG = `<script src="./${CLASSIC_PAGE_TRUST_FILE}"></script>`
-
-/**
- * Injects the `trust-manifest.js` script before the app module (or into `<head>`) so the Player
- * has pinned public keys before boot. Idempotent when the script tag already exists.
- *
- * @public
- */
-export function injectTrustManifestScriptTag(html: string): string {
-  if (html.includes(CLASSIC_PAGE_TRUST_FILE)) {
-    return html
-  }
-  const moduleScript = /<script\b[^>]*\btype=["']module["'][^>]*>/i.exec(html)
-  if (moduleScript?.index !== undefined) {
-    return `${html.slice(0, moduleScript.index)}    ${TRUST_SCRIPT_TAG}\n    ${html.slice(moduleScript.index)}`
-  }
-  const headEnd = /<\/head>/i.exec(html)
-  if (headEnd?.index !== undefined) {
-    return `${html.slice(0, headEnd.index)}    ${TRUST_SCRIPT_TAG}\n  ${html.slice(headEnd.index)}`
-  }
-  return `${TRUST_SCRIPT_TAG}\n${html}`
-}
+const defaultExtensions = new Set(
+  'asp bmp css dat dip gif htm html ico img jfif jpe jpeg jpg js mf pdf png svg tif tiff xml'.split(
+    ' ',
+  ),
+)
 
 /**
  * Oracle's default `E1PageContentExtensionList`. Administrators can customize this list per
@@ -46,10 +24,8 @@ export function injectTrustManifestScriptTag(html: string): string {
  *
  * @public
  */
-export const DEFAULT_ALLOWED_EXTENSIONS: ReadonlySet<string> = new Set(
-  'asp bmp css dat dip gif htm html ico img jfif jpe jpeg jpg js mf pdf png svg tif tiff xml'.split(
-    ' ',
-  ),
+export const DEFAULT_ALLOWED_EXTENSIONS: ReadonlySet<string> = Object.freeze(
+  new Set(defaultExtensions),
 )
 
 /**
@@ -80,7 +56,7 @@ function normalizeAllowedExtensions(
   allowed: ReadonlySet<string> | readonly string[] | undefined,
 ): ReadonlySet<string> {
   if (allowed === undefined) {
-    return DEFAULT_ALLOWED_EXTENSIONS
+    return defaultExtensions
   }
   const normalized = new Set<string>()
   for (const ext of allowed) {
@@ -90,7 +66,13 @@ function normalizeAllowedExtensions(
 }
 
 function hasForbiddenPathStructure(path: string): boolean {
-  if (path === '' || path.startsWith('/') || path.endsWith('/') || path.includes('\\')) {
+  if (
+    (/^[a-z]:/i.test(path) && path.includes('/')) ||
+    path === '' ||
+    path.startsWith('/') ||
+    path.endsWith('/') ||
+    path.includes('\\')
+  ) {
     return true
   }
   const segments = path.split('/')
@@ -106,13 +88,19 @@ function problemWith(path: string, allowedExtensions: ReadonlySet<string>): stri
     return `${path}: names can't contain a semicolon or colon`
   }
   const [stem, extension, ...extra] = name.split('.')
+  if (stem && extension === undefined && allowedExtensions.has('noext')) {
+    return undefined
+  }
   if (!stem || !extension || extra.length > 0) {
     return `${path}: names need exactly one extension`
   }
   if (allowedExtensions.has(extension.toLowerCase())) {
     return undefined
   }
-  return `${path}: .${extension} isn't on the default list`
+  if (allowedExtensions === defaultExtensions) {
+    return `${path}: .${extension} isn't on the default list`
+  }
+  return `${path}: .${extension} isn't allowed (allowed extensions: ${[...allowedExtensions].join(', ')})`
 }
 
 /**
@@ -129,8 +117,59 @@ export function validateClassicPageFiles(
   const entryFile = options?.entryFile ?? CLASSIC_PAGE_ENTRY_FILE
   const allowedExtensions = normalizeAllowedExtensions(options?.allowedExtensions)
   const problems = paths.flatMap((path) => problemWith(path, allowedExtensions) ?? [])
-  if (!paths.includes(entryFile)) {
+  if (entryFile.includes('/') || !paths.includes(entryFile)) {
     problems.unshift(`${entryFile} must be at the root of the zip`)
+  }
+  return problems
+}
+
+/** Walk only physical descendants, passing the filesystem path separately from the ZIP name. */
+export function visitClassicPageFiles(
+  distDir: string,
+  visit: (name: string, physical: string, stats: Stats) => void,
+): string[] {
+  const root = realpathSync(distDir)
+  const problems: string[] = []
+  function walk(directory: string): void {
+    for (const name of readdirSync(directory)) {
+      const path = join(directory, name)
+      const archiveName = relative(root, path).split(sep).join('/')
+      const stats = lstatSync(path)
+      if (stats.isSymbolicLink()) {
+        problems.push(`${archiveName}: symbolic links cannot be packaged`)
+        continue
+      }
+      const physical = realpathSync(path)
+      const rel = relative(root, physical)
+      if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) {
+        problems.push(`${archiveName}: file is outside the build directory`)
+        continue
+      }
+      if (stats.isDirectory()) {
+        walk(physical)
+      }
+      if (stats.isFile()) {
+        visit(archiveName, physical, stats)
+      }
+    }
+  }
+  if (lstatSync(distDir).isSymbolicLink()) {
+    return ['The build directory cannot be a symbolic link.']
+  }
+  walk(root)
+  return problems
+}
+
+export function inventoryProblems(
+  files: string[],
+  totalBytes: number,
+  options?: ClassicPageValidationOptions,
+): string[] {
+  const problems = [...validateClassicPageFiles(files, options)]
+  if (options?.maxTotalBytes !== undefined && totalBytes > options.maxTotalBytes) {
+    problems.push(
+      `Total uncompressed size (${totalBytes} bytes) exceeds limit of ${options.maxTotalBytes} bytes`,
+    )
   }
   return problems
 }
@@ -145,27 +184,14 @@ export function validateClassicPageDirectory(
   distDir: string,
   options?: ClassicPageValidationOptions,
 ): ClassicPageValidationResult {
-  const root = resolve(distDir)
-  const rawEntries = readdirSync(root, { recursive: true, encoding: 'utf8' })
   const files: string[] = []
   let totalBytes = 0
-
-  for (const entry of rawEntries) {
-    const stats = statSync(resolve(root, entry))
-    if (!stats.isFile()) {
-      continue
-    }
-    files.push(entry.replaceAll('\\', '/'))
+  const problems = visitClassicPageFiles(distDir, (name, _path, stats) => {
+    files.push(name)
     totalBytes += stats.size
-  }
-
+  })
   files.sort()
-  const problems = [...validateClassicPageFiles(files, options)]
-  if (options?.maxTotalBytes !== undefined && totalBytes > options.maxTotalBytes) {
-    problems.push(
-      `Total uncompressed size (${totalBytes} bytes) exceeds limit of ${options.maxTotalBytes} bytes`,
-    )
-  }
+  problems.push(...inventoryProblems(files, totalBytes, options))
   return {
     ok: problems.length === 0,
     files,

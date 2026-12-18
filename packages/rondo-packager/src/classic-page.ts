@@ -10,26 +10,10 @@
  */
 const ENTRY_FILE = 'home.html'
 
-/** Classic Page zip entry that carries the deployment-time Ed25519 trust manifest. */
-export const CLASSIC_PAGE_TRUST_FILE = 'trust-manifest.js'
-
-const TRUST_SCRIPT_TAG = `<script src="./${CLASSIC_PAGE_TRUST_FILE}"></script>`
-
-/** Injects the trust manifest script before the app module (or into `<head>`). */
-export function injectTrustManifestScriptTag(html: string): string {
-  if (html.includes(CLASSIC_PAGE_TRUST_FILE)) {
-    return html
-  }
-  const moduleScript = /<script\b[^>]*\btype=["']module["'][^>]*>/i.exec(html)
-  if (moduleScript?.index !== undefined) {
-    return `${html.slice(0, moduleScript.index)}    ${TRUST_SCRIPT_TAG}\n    ${html.slice(moduleScript.index)}`
-  }
-  const headEnd = /<\/head>/i.exec(html)
-  if (headEnd?.index !== undefined) {
-    return `${html.slice(0, headEnd.index)}    ${TRUST_SCRIPT_TAG}\n  ${html.slice(headEnd.index)}`
-  }
-  return `${TRUST_SCRIPT_TAG}\n${html}`
-}
+export {
+  CLASSIC_PAGE_TRUST_FILE,
+  injectTrustManifestScriptTag,
+} from '../../jde-classic-page/src/trust-script.ts'
 
 /**
  * Oracle's default E1PageContentExtensionList. Administrators can change it per installation.

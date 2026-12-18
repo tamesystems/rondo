@@ -6,7 +6,12 @@ import { readZipEntries } from '@tamesystems/jde-classic-page'
 import { parseStackTrustManifestScript, TRUST_MANIFEST_FILE } from '@tamesystems/rondo-host'
 
 import { buildAndroidProjectFiles } from './android-project.ts'
-import { bakeStackClassicPageZip, createBrowserZip, renderBakedStackScript } from './browser-zip.ts'
+import {
+  bakeStackClassicPageZip,
+  createBrowserZip,
+  injectTrustManifestScriptTag,
+  renderBakedStackScript,
+} from './browser-zip.ts'
 import { createZip } from './zip.ts'
 
 describe('isomorphic browser zip writer & Classic Page stack baker', () => {
@@ -126,4 +131,20 @@ describe('isomorphic browser zip writer & Classic Page stack baker', () => {
     expect(androidFiles[TRUST_MANIFEST_FILE]).toContain(publicKeyHex)
     expect(androidFiles['src/trust.ts']).toContain(publicKeyHex)
   })
+})
+
+it.each([
+  '<!-- trust-manifest.js -->',
+  '<!-- <script type="module"></script> -->',
+  '<title>trust-manifest.js</title>',
+  '<script type="application/json">"trust-manifest.js"</script>',
+  '<script type="application/json" src="./trust-manifest.js"></script>',
+  '<template><script src="./trust-manifest.js"></script></template>',
+])('loads trust before startup with inert markup %s', (prefix) => {
+  const app = '<script type="module" src="./app.js"></script>'
+  const tag = '<script src="./trust-manifest.js"></script>'
+  const injected = injectTrustManifestScriptTag(prefix + app)
+  expect(injected).toContain(prefix)
+  expect(injected.replace(prefix, '').replaceAll(/>\s+</g, '><').trim()).toBe(tag + app)
+  expect(injectTrustManifestScriptTag(injected)).toBe(injected)
 })

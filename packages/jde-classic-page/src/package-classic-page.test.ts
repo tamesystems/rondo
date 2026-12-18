@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -9,6 +9,7 @@ import {
   formatPackageSummary,
   packageClassicPage,
 } from './package-classic-page.ts'
+import { validateClassicPageDirectory } from './classic-page.ts'
 import { readZipEntries } from './zip.ts'
 
 describe('packageClassicPage', () => {
@@ -24,6 +25,63 @@ describe('packageClassicPage', () => {
     dirs.push(dir)
     return dir
   }
+
+  function emptyBuild() {
+    const root = makeTempDir('jde-final-inventory-')
+    const distDir = join(root, 'dist')
+    mkdirSync(distDir)
+    writeFileSync(join(distDir, 'home.html'), '')
+    return { distDir, releaseDir: join(root, 'release'), page: 'orders', version: '1.0.0' }
+  }
+
+  it.each([
+    [{ maxTotalBytes: 0, allowedExtensions: ['html'] }, /exceeds limit of 0 bytes/],
+    [{ allowedExtensions: ['html'] }, /trust-manifest.js/],
+  ] as const)('checks injected bytes against %j', (limits, message) => {
+    expect(() =>
+      packageClassicPage({ ...emptyBuild(), ...limits, trustManifestScript: 'pinned()' }),
+    ).toThrow(message)
+  })
+
+  it('accepts a replaced manifest at the exact final budget', () => {
+    const options = emptyBuild()
+    writeFileSync(join(options.distDir, 'trust-manifest.js'), ' '.repeat(500))
+    const script = 'pinned()'
+    const html = '<script src="./trust-manifest.js"></script>\n'
+    const result = packageClassicPage({
+      ...options,
+      trustManifestScript: script,
+      maxTotalBytes: Buffer.byteLength(html + script),
+    })
+    expect(
+      readZipEntries(readFileSync(result.zipPath)).map((entry) =>
+        Buffer.from(entry.data).toString(),
+      ),
+    ).toEqual([html, script])
+  })
+
+  it('rejects linked assets in both directory validation and packaging', () => {
+    const options = emptyBuild()
+    const source = join(options.distDir, '..', 'sibling.js')
+    writeFileSync(source, 'sibling')
+    symlinkSync(source, join(options.distDir, 'app.js'))
+    expect
+      .soft(validateClassicPageDirectory(options.distDir).problems.join(' '))
+      .toMatch(/app.js.*symbolic link/)
+    expect(() => packageClassicPage(options)).toThrow(/app.js.*symbolic link/)
+  })
+
+  it('rejects literal POSIX backslashes without confusing them with directories', () => {
+    if (process.platform === 'win32') {
+      return
+    }
+    const options = emptyBuild()
+    mkdirSync(join(options.distDir, 'a'))
+    writeFileSync(join(options.distDir, 'a', 'b.js'), 'nested')
+    writeFileSync(join(options.distDir, 'a\\b.js'), 'literal')
+    expect.soft(validateClassicPageDirectory(options.distDir).ok).toBe(false)
+    expect(() => packageClassicPage(options)).toThrow(/relative/)
+  })
 
   it('packages a vanilla HTML/CSS/JS build into a verified Classic Page zip', () => {
     const root = makeTempDir('jde-classic-pkg-')
@@ -108,6 +166,21 @@ describe('checkProductionConfig', () => {
     writeFileSync(scriptPath, source)
     return scriptPath
   }
+
+  it('requires the build to emit home.html in the designated output', () => {
+    const appDir = mkdtempSync(join(tmpdir(), 'jde-classic-cfg-empty-'))
+    dirs.push(appDir)
+    const script = join(appDir, 'build.mjs')
+    writeFileSync(script, '')
+    expect(() =>
+      checkProductionConfig({
+        appDir,
+        buildCommand: [process.execPath, script],
+        sentinels: ['dev-only'],
+        env: {},
+      }),
+    ).toThrow(/home.html/)
+  })
 
   it('passes when no dev sentinels reach emitted assets', () => {
     const appDir = mkdtempSync(join(tmpdir(), 'jde-classic-cfg-ok-'))
