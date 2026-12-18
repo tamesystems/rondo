@@ -117,7 +117,7 @@ export const DEFAULT_TEST_LABEL_ZPL: string = [
   '^XZ',
 ].join('\n')
 
-const HOST_RE = /^[A-Za-z0-9._:-]+$/
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
 const BT_MAC_RE = /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/
 
 const DEFAULT_UNCONFIGURED_MESSAGE =
@@ -148,24 +148,101 @@ export function resolveNativeLabelPrinterModule(
   return undefined
 }
 
-function validateTcpSettings(settings: LabelPrinterSettings): string | undefined {
-  const host = settings.host?.trim() ?? ''
-  if (host === '' || !HOST_RE.test(host)) {
-    return 'Enter a valid printer IP address or hostname.'
-  }
-  const port = settings.port ?? DEFAULT_ZPL_TCP_PORT
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    return 'Enter a TCP port between 1 and 65535 (typically 9100).'
-  }
-  return undefined
+type PrinterDestination =
+  | { transport: 'tcp'; host: string; port: number }
+  | { transport: 'bluetooth'; address: string }
+
+function isIpv4(host: string): boolean {
+  const octets = host.split('.')
+  return (
+    octets.length === 4 &&
+    octets.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)
+  )
 }
 
-function validateBluetoothSettings(settings: LabelPrinterSettings): string | undefined {
-  const mac = settings.bluetoothAddress?.trim() ?? ''
-  if (mac === '' || !BT_MAC_RE.test(mac)) {
-    return 'Select a paired Bluetooth printer or enter a valid MAC address (AA:BB:CC:DD:EE:FF).'
+function isIpv6(host: string): boolean {
+  if (host.includes('.')) {
+    const tail = host.lastIndexOf(':') + 1
+    if (!isIpv4(host.slice(tail))) {
+      return false
+    }
+    // An embedded IPv4 address occupies the final two groups.
+    host = host.slice(0, tail) + '0:0'
   }
-  return undefined
+  const halves = host.split('::')
+  const groups = halves.flatMap((half) => (half === '' ? [] : half.split(':')))
+  return (
+    groups.every((part) => /^[a-f0-9]{1,4}$/i.test(part)) &&
+    (halves.length === 1 ? groups.length === 8 : halves.length === 2 && groups.length < 8)
+  )
+}
+
+function parseHost(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined
+  }
+  const host = value.trim()
+  if (host.startsWith('[') && host.endsWith(']')) {
+    const literal = host.slice(1, -1)
+    return isIpv6(literal) ? literal : undefined
+  }
+  if (host.includes(':')) {
+    return isIpv6(host) ? host : undefined
+  }
+  if (/^[\d.]+$/.test(host)) {
+    return isIpv4(host) ? host : undefined
+  }
+  const name = host.endsWith('.') ? host.slice(0, -1) : host
+  return name.length <= 253 && name.split('.').every((part) => DNS_LABEL_RE.test(part))
+    ? host
+    : undefined
+}
+
+function parseDestination(settings: LabelPrinterSettings): PrinterDestination | string {
+  if (settings?.transport === 'tcp') {
+    const host = parseHost(settings.host)
+    if (host === undefined) {
+      return 'Enter a valid printer IP address or hostname.'
+    }
+    const { port = DEFAULT_ZPL_TCP_PORT } = settings
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return 'Enter a TCP port between 1 and 65535 (typically 9100).'
+    }
+    return { transport: 'tcp', host, port }
+  }
+  if (settings?.transport === 'bluetooth') {
+    const address = settings.bluetoothAddress
+    if (typeof address !== 'string' || !BT_MAC_RE.test(address.trim())) {
+      return 'Select a paired Bluetooth printer or enter a valid MAC address (AA:BB:CC:DD:EE:FF).'
+    }
+    return { transport: 'bluetooth', address: address.trim() }
+  }
+  return 'Select a TCP or Bluetooth printer.'
+}
+
+function parseEndpoint(endpoint: string): PrinterDestination | string {
+  let settings: LabelPrinterSettings | undefined
+  if (typeof endpoint === 'string' && !/\s/.test(endpoint)) {
+    if (endpoint.startsWith('bt://')) {
+      settings = { transport: 'bluetooth', bluetoothAddress: endpoint.slice(5) }
+    } else {
+      const tcp = /^tcp:\/\/(\[[\da-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::(\d+))?$/.exec(endpoint)
+      if (tcp) {
+        settings = {
+          transport: 'tcp',
+          host: tcp[1],
+          port: tcp[2] === undefined ? undefined : Number(tcp[2]),
+        }
+      }
+    }
+  }
+  if (settings !== undefined) {
+    const destination = parseDestination(settings)
+    if (typeof destination !== 'string') {
+      return destination
+    }
+  }
+  return `Invalid printer endpoint "${endpoint}". Enter a TCP or Bluetooth printer endpoint.`
 }
 
 /**
@@ -174,9 +251,8 @@ function validateBluetoothSettings(settings: LabelPrinterSettings): string | und
  * @alpha
  */
 export function validatePrinterSettings(settings: LabelPrinterSettings): string | undefined {
-  return settings.transport === 'tcp'
-    ? validateTcpSettings(settings)
-    : validateBluetoothSettings(settings)
+  const destination = parseDestination(settings)
+  return typeof destination === 'string' ? destination : undefined
 }
 
 /**
@@ -188,11 +264,22 @@ export function formatPrinterSummary(settings: LabelPrinterSettings | undefined)
     return 'Not set'
   }
   if (settings.transport === 'tcp') {
-    const host = settings.host?.trim() ?? ''
-    const port = settings.port ?? DEFAULT_ZPL_TCP_PORT
-    return host !== '' ? `${host}:${port}` : 'Not set'
+    const destination = parseDestination(settings)
+    if (typeof destination === 'string' || destination.transport !== 'tcp') {
+      return 'Not set'
+    }
+    const { host, port } = destination
+    return `${host.includes(':') ? `[${host}]` : host}:${port}`
   }
-  return settings.printerName?.trim() || settings.bluetoothAddress?.trim() || 'Bluetooth'
+  if (settings.transport !== 'bluetooth') {
+    return 'Not set'
+  }
+  const { printerName, bluetoothAddress } = settings
+  return (
+    (typeof printerName === 'string' && printerName.trim()) ||
+    (typeof bluetoothAddress === 'string' && bluetoothAddress.trim()) ||
+    'Bluetooth'
+  )
 }
 
 function isPairedBluetoothPrinter(item: unknown): item is PairedBluetoothPrinter {
@@ -220,36 +307,24 @@ export async function listPairedBluetoothPrinters(
   return Array.isArray(rows) ? rows.filter(isPairedBluetoothPrinter) : []
 }
 
-async function dispatchZplJob(
-  mod: NativeLabelPrinterModule,
-  settings: LabelPrinterSettings,
-  zpl: string,
-  timeoutMs: number,
-): Promise<NativeLabelPrinterSendResult> {
-  if (settings.transport === 'tcp') {
-    return await mod.sendZplTcp(
-      settings.host?.trim() ?? '',
-      settings.port ?? DEFAULT_ZPL_TCP_PORT,
-      zpl,
-      timeoutMs,
-    )
-  }
-  return await mod.sendZplBluetooth(settings.bluetoothAddress?.trim() ?? '', zpl)
-}
+const UNCERTAIN_MESSAGE = 'The printer bridge could not confirm whether the label was sent.'
 
-function receiptFromNativeResult(result: NativeLabelPrinterSendResult): LabelPrintReceipt {
-  if (result !== null && typeof result === 'object' && !Array.isArray(result)) {
+function readNativeEvidence(result: NativeLabelPrinterSendResult): NativeLabelPrinterSendResult {
+  if (
+    result !== null &&
+    typeof result === 'object' &&
+    !Array.isArray(result) &&
+    (Object.getPrototypeOf(result) === Object.prototype ||
+      Object.getPrototypeOf(result) === null) &&
+    Object.hasOwn(result, 'sent') &&
+    Object.hasOwn(result, 'acknowledged')
+  ) {
     const { sent, acknowledged } = result
-    if (sent === true && typeof acknowledged === 'boolean') {
-      return { acknowledged }
-    }
-    if (sent === false && acknowledged === false) {
-      throw new LabelPrintNotSentError(
-        'Label print failed: the printer bridge reported the job was not sent.',
-      )
+    if (typeof acknowledged === 'boolean' && (sent === true || (sent === false && !acknowledged))) {
+      return { sent, acknowledged }
     }
   }
-  throw new Error('The printer bridge could not confirm whether the label was sent.')
+  throw new Error(UNCERTAIN_MESSAGE)
 }
 
 /**
@@ -261,27 +336,56 @@ export function createNativeLabelPrinterDriver(
   getSettings: () => LabelPrinterSettings | undefined,
   options?: NativeLabelPrinterDriverOptions,
 ): LabelPrinterDriver {
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_ZPL_TCP_TIMEOUT_MS
+  const { timeoutMs = DEFAULT_ZPL_TCP_TIMEOUT_MS } = options ?? {}
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
+    throw new RangeError('Printer timeout must be an integer between 1 and 120000 milliseconds.')
+  }
   const unconfiguredMessage = options?.unconfiguredMessage ?? DEFAULT_UNCONFIGURED_MESSAGE
   const unavailableModuleMessage =
     options?.unavailableModuleMessage ?? DEFAULT_UNAVAILABLE_MODULE_MESSAGE
 
+  function resolveDestination(endpoint: string | undefined): PrinterDestination | string {
+    if (endpoint !== undefined) {
+      return parseEndpoint(endpoint)
+    }
+    const settings = getSettings()
+    return settings === undefined ? unconfiguredMessage : parseDestination(settings)
+  }
+
   return {
     async printZpl(request: LabelPrintRequest): Promise<LabelPrintReceipt> {
-      const settings = getSettings()
-      if (settings === undefined) {
-        throw new Error(unconfiguredMessage)
+      let send: () => Promise<NativeLabelPrinterSendResult>
+      try {
+        const { endpoint, zpl } = request
+        const destination = resolveDestination(endpoint)
+        if (typeof destination === 'string') {
+          throw new Error(destination)
+        }
+        const mod = options?.nativeModule ?? options?.getNativeModule?.()
+        if (!mod) {
+          throw new Error(unavailableModuleMessage)
+        }
+        send =
+          destination.transport === 'tcp'
+            ? mod.sendZplTcp.bind(mod, destination.host, destination.port, zpl, timeoutMs)
+            : mod.sendZplBluetooth.bind(mod, destination.address, zpl)
+      } catch (cause) {
+        throw new LabelPrintNotSentError(
+          cause instanceof Error ? cause.message : 'Could not prepare the printer connection.',
+        )
       }
-      const validationError = validatePrinterSettings(settings)
-      if (validationError !== undefined) {
-        throw new Error(validationError)
+      let result: NativeLabelPrinterSendResult
+      try {
+        result = readNativeEvidence(await send())
+      } catch (cause) {
+        throw new Error(UNCERTAIN_MESSAGE, { cause })
       }
-      const mod = options?.nativeModule ?? options?.getNativeModule?.()
-      if (mod === undefined) {
-        throw new Error(unavailableModuleMessage)
+      if (!result.sent) {
+        throw new LabelPrintNotSentError(
+          'Label print failed: the printer bridge reported the job was not sent.',
+        )
       }
-      const result = await dispatchZplJob(mod, settings, request.zpl, timeoutMs)
-      return receiptFromNativeResult(result)
+      return { acknowledged: result.acknowledged }
     },
   }
 }

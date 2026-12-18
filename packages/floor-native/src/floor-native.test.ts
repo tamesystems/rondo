@@ -1,3 +1,4 @@
+import { isLabelPrintNotSentError, LabelPrintNotSentError } from '@tamesystems/floor-io/zpl'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
@@ -27,6 +28,7 @@ import {
   provisionZebraDataWedgeProfile,
   resolveNativeLabelPrinterModule,
   validatePrinterSettings,
+  type LabelPrinterSettings,
   type NativeEventEmitterLike,
   type NativeLabelPrinterModule,
   type RfidTagReading,
@@ -240,6 +242,128 @@ describe('@tamesystems/floor-native scanner, RFID, and scale adapters', () => {
 })
 
 describe('@tamesystems/floor-native ZPL printer adapters', () => {
+  const job = { label: 'Pallet', zpl: '^XA^PQ1^XZ', copies: 1 }
+  const saved = { transport: 'tcp', host: 'dock-a' } as const
+  function printerModule() {
+    const result = { sent: true, acknowledged: false }
+    return {
+      sendZplTcp: vi.fn().mockResolvedValue(result),
+      sendZplBluetooth: vi.fn().mockResolvedValue(result),
+      listPairedBluetoothPrinters: vi.fn(),
+    }
+  }
+
+  it.each([
+    ['tcp://dock-b:9100', 'dock-b', 9100],
+    ['tcp://dock-b', 'dock-b', 9100],
+    ['tcp://[2001:db8::2]:65535', '2001:db8::2', 65535],
+    ['tcp://[::ffff:192.0.2.1]:1', '::ffff:192.0.2.1', 1],
+  ] as const)('sends to the explicit TCP endpoint %s', async (endpoint, host, port) => {
+    const nativeModule = printerModule()
+    const driver = createNativeLabelPrinterDriver(() => saved, { nativeModule })
+    await driver.printZpl({ ...job, endpoint })
+    expect(nativeModule.sendZplTcp.mock.calls).toEqual([[host, port, job.zpl, 5000]])
+    expect(nativeModule.sendZplBluetooth).not.toHaveBeenCalled()
+  })
+
+  it('uses the explicit paired Bluetooth printer without saved settings', async () => {
+    const nativeModule = printerModule()
+    const driver = createNativeLabelPrinterDriver(() => undefined, { nativeModule })
+    await driver.printZpl({ ...job, endpoint: 'bt://aa:bb:cc:dd:ee:ff' })
+    expect(nativeModule.sendZplBluetooth.mock.calls).toEqual([['aa:bb:cc:dd:ee:ff', job.zpl]])
+    expect(nativeModule.sendZplTcp).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    '',
+    'usb://dock',
+    'tcp://',
+    'tcp://a:0',
+    'tcp://a:65536',
+    'tcp://a:',
+    'tcp://a/path',
+    'tcp://a?x',
+    'tcp://user@dock',
+    'tcp://::1',
+    'tcp://[dock]',
+    'tcp://[1::2::3]',
+    'tcp://256.1.1.1',
+    'tcp:// leading-space',
+    'bt://bad',
+  ])('refuses invalid endpoint "%s" before sending', async (endpoint) => {
+    const nativeModule = printerModule()
+    const driver = createNativeLabelPrinterDriver(() => saved, { nativeModule })
+    const refusal = driver.printZpl({ ...job, endpoint })
+    await expect(refusal).rejects.toSatisfy(isLabelPrintNotSentError)
+    await expect(refusal).rejects.toThrow(endpoint)
+    expect(nativeModule.sendZplTcp).not.toHaveBeenCalled()
+    expect(nativeModule.sendZplBluetooth).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { transport: 'usb', bluetoothAddress: 'AA:BB:CC:DD:EE:FF' },
+    { transport: 'tcp', host: 42 },
+    { transport: 'bluetooth', bluetoothAddress: 42 },
+    { transport: 'tcp', host: 'printer:9100' },
+    { transport: 'tcp', host: ':' },
+    { transport: 'tcp', host: 'dock-a', port: 0 },
+  ])('refuses invalid saved settings %j before sending', async (input) => {
+    const settings = input as LabelPrinterSettings
+    const nativeModule = printerModule()
+    const driver = createNativeLabelPrinterDriver(() => settings, { nativeModule })
+    expect(validatePrinterSettings(settings)).toEqual(expect.any(String))
+    await expect(driver.printZpl(job)).rejects.toSatisfy(isLabelPrintNotSentError)
+    expect(nativeModule.sendZplTcp).not.toHaveBeenCalled()
+    expect(nativeModule.sendZplBluetooth).not.toHaveBeenCalled()
+  })
+
+  it.each(['no settings', 'no module', 'settings lookup failed', 'module lookup failed'])(
+    'reports zero handoffs when %s',
+    async (failure) => {
+      const nativeModule = printerModule()
+      const driver = createNativeLabelPrinterDriver(
+        () => {
+          if (failure === 'settings lookup failed') {
+            throw new Error('Storage unavailable')
+          }
+          return failure === 'no settings' ? undefined : saved
+        },
+        {
+          getNativeModule: () => {
+            if (failure === 'module lookup failed') {
+              throw new Error('Bridge unavailable')
+            }
+            return failure === 'no module' ? undefined : nativeModule
+          },
+        },
+      )
+      await expect(driver.printZpl(job)).rejects.toSatisfy(isLabelPrintNotSentError)
+      expect(nativeModule.sendZplTcp).not.toHaveBeenCalled()
+      expect(nativeModule.sendZplBluetooth).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([new Error('not sent'), new LabelPrintNotSentError()])(
+    'keeps a native rejection uncertain after one handoff',
+    async (cause) => {
+      const nativeModule = printerModule()
+      nativeModule.sendZplTcp.mockRejectedValue(cause)
+      const driver = createNativeLabelPrinterDriver(() => saved, { nativeModule })
+      await expect(driver.printZpl(job)).rejects.toMatchObject({ name: 'Error' })
+      expect(nativeModule.sendZplTcp).toHaveBeenCalledTimes(1)
+      expect(nativeModule.sendZplBluetooth).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['2001:db8::1', '[2001:db8::1]'])('formats saved IPv6 host %s with brackets', (host) => {
+    expect(validatePrinterSettings({ transport: 'tcp', host })).toBeUndefined()
+    expect(formatPrinterSummary({ transport: 'tcp', host })).toBe('[2001:db8::1]:9100')
+  })
+
+  it.each([NaN, Infinity, 1.5, 0, 120001])('rejects timeout %s at construction', (timeoutMs) => {
+    expect(() => createNativeLabelPrinterDriver(() => saved, { timeoutMs })).toThrow(/timeout/i)
+  })
+
   it('validates settings, formats summaries, resolves native modules, and lists paired Bluetooth printers', async () => {
     expect(
       validatePrinterSettings({ transport: 'tcp', host: '192.168.1.50', port: 9100 }),
@@ -307,10 +431,10 @@ describe('@tamesystems/floor-native ZPL printer adapters', () => {
       () => ({ transport: 'bluetooth', bluetoothAddress: 'AA:BB:CC:DD:EE:FF' }),
       { getNativeModule: () => nativeModule },
     )
-    expect(await btDriver.printZpl({ label: 'Bin', zpl: '^XA^XZ', copies: 2 })).toEqual({
+    expect(await btDriver.printZpl({ label: 'Bin', zpl: '^XA^PQ2^XZ', copies: 2 })).toEqual({
       acknowledged: false,
     })
-    expect(sendZplBluetooth).toHaveBeenCalledWith('AA:BB:CC:DD:EE:FF', '^XA^XZ')
+    expect(sendZplBluetooth).toHaveBeenCalledWith('AA:BB:CC:DD:EE:FF', '^XA^PQ2^XZ')
 
     const unconfigured = createNativeLabelPrinterDriver(() => undefined, { nativeModule })
     await expect(
@@ -346,6 +470,12 @@ describe('@tamesystems/floor-native ZPL printer adapters', () => {
   })
 
   it.each([
+    Object.create({ sent: false, acknowledged: false }),
+    Object.create({ sent: true, acknowledged: true }),
+    Object.assign(Object.create({}), { sent: true, acknowledged: true }),
+    Object.assign([], { sent: true, acknowledged: true }),
+    'ok',
+    { sent: true },
     {},
     { sent: false, acknowledged: true },
     { sent: false },
@@ -398,7 +528,7 @@ describe('@tamesystems/floor-native ZPL printer adapters', () => {
         zpl: '^XA^XZ',
         copies: 1,
       }),
-    ).rejects.toThrow(/not sent/i)
+    ).rejects.toSatisfy(isLabelPrintNotSentError)
   })
 })
 

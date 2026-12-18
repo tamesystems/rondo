@@ -7,7 +7,7 @@ Pure ES2022 React Native hardware bridge adapters implementing `@tamesystems/flo
 
 - **Barcode scanners (`ScannerDriver`):** Zebra DataWedge Intent (`createZebraDataWedgeDriver`, `provisionZebraDataWedgeProfile`), Honeywell Scan-to-Intent (`createHoneywellIntentDriver`), keyboard-wedge (`createKeyboardWedgeDriver`), and `extractHardwareIntentBarcode`.
 - **UHF RFID & Weigh Scales (`RfidReaderDriver`, `ScaleDriver`):** `createNativeRfidReaderDriver` and `createNativeWeighScaleDriver` normalizing leading-zero EPC bursts and serial/Bluetooth weight packets via `@tamesystems/floor-io/rfid` and `@tamesystems/floor-io/scale`.
-- **ZPL Thermal Printers (`LabelPrinterDriver`):** `createNativeLabelPrinterDriver` (TCP raw `:9100` & Bluetooth SPP), `createMockLabelPrinterDriver`, `validatePrinterSettings`, `formatPrinterSummary`, `listPairedBluetoothPrinters`, and `resolveNativeLabelPrinterModule`.
+- **ZPL Thermal Printers (`LabelPrinterDriver`):** `createNativeLabelPrinterDriver` (TCP raw `:9100` & Bluetooth SPP), `createMockLabelPrinterDriver`, `validatePrinterSettings`, `formatPrinterSummary`, `listPairedBluetoothPrinters`, and `resolveNativeLabelPrinterModule`. The driver sends `request.zpl` once as a fully rendered job, including its copy quantity.
 - **Camera Scan & Bounded Photo Capture (`PhotoCaptureDriver`, `CameraScanBridge`):** `createCameraScanBridge` (debounced viewfinder barcode scanner) and `createPhotoCaptureDriver` (aspect-ratio-preserving downscale + adaptive JPEG quality step-down).
 
 ## Architecture
