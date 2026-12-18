@@ -8,7 +8,7 @@ Platform-neutral JD Edwards EnterpriseOne AIS REST transport, token and OIDC PKC
   - Dropped connections, timeouts, HTTP 5xx, and unreadable bodies throw `OutcomeUnknownError`.
   - HTTP 444 / expired token envelopes throw `AisSessionExpiredError` (never `OutcomeUnknownError`).
   - Missing capabilities and invalid/oversized inputs fail before dispatch (`dispatch: 'not-sent'`).
-  - `withIdentity` re-verifies live identity and required roles before every dispatch across `await` boundaries.
+  - `withIdentity` requires a typed sender with `supportsDispatchBarrier` and rechecks identity and roles immediately before handoff.
   - `./reconcile` enforces `moreRecords` and `summary.records` completeness so truncated grids never prove absence.
 
 ## Entry Points
@@ -45,13 +45,17 @@ const authClient = createAisTokenAuthClient({
 const session = await authClient.login({ username: 'JDE', password: 'secret' })
 const e1 = connectAisRest({ auth: { mode: 'token', session } })
 
+// Replace this value on every login and clear it immediately on sign-out.
+let activeSession: typeof session | undefined = session
 const send = withIdentity(createTypedSender(e1.client), {
-  getCurrentIdentity: () => ({
-    userId: session.user.userId,
-    environment: session.user.environment,
-  }),
-  expected: { userId: session.user.userId, environment: session.user.environment },
+  getCurrentIdentity: () => activeSession?.user,
+  expected: session.user,
 })
+
+async function signOut() {
+  activeSession = undefined
+  await authClient.logout(session)
+}
 ```
 
 ## License & Trademarks

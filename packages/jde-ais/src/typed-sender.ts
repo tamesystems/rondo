@@ -10,8 +10,9 @@ import {
   type PartialCommitEvidence,
 } from '@tamesystems/jde-wire'
 
+import { createDispatchDeadline } from './client-middleware.ts'
 import { AisSessionExpiredError } from './errors.ts'
-import { withTimeout, type OrchestrationClient } from './orchestration.ts'
+import type { OrchestrationClient } from './orchestration.ts'
 import { utf8ByteLength } from './runtime.ts'
 import type { AbortSignalLike } from './transport-types.ts'
 
@@ -192,13 +193,47 @@ function assertBeforeInvoke(signal?: AbortSignalLike): void {
   }
 }
 
-function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignalLike): Promise<T> {
+function prepareHandoff(
+  client: OrchestrationClient,
+  deadline: ReturnType<typeof createDispatchDeadline>,
+  signal?: AbortSignalLike,
+  checkIdentity?: () => void,
+): (() => void) | undefined {
+  assertBeforeInvoke(signal)
+  deadline.check()
+  if (client.supportsDispatchBarrier !== true) {
+    if (checkIdentity) {
+      throw new JdeConfigurationError('This transport cannot verify identity at dispatch.')
+    }
+    // Without a barrier, invoke itself is the last point where we know nothing was sent.
+    deadline.handOff()
+    return undefined
+  }
+  return () => {
+    assertBeforeInvoke(signal)
+    deadline.check()
+    checkIdentity?.()
+    assertBeforeInvoke(signal)
+    deadline.handOff()
+  }
+}
+
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  handedOff: () => boolean,
+  signal?: AbortSignalLike,
+): Promise<T> {
   if (signal === undefined) {
     return promise
   }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
-      reject(new JdeError('cancelled', { dispatch: 'sent', cause: signal.reason }))
+      reject(
+        new JdeError('cancelled', {
+          dispatch: handedOff() ? 'sent' : 'not-sent',
+          cause: signal.reason,
+        }),
+      )
     }
     signal.addEventListener?.('abort', onAbort, { once: true })
     if (signal.aborted) {
@@ -235,6 +270,16 @@ function decodeOrThrow<Input, Output>(
   throw decoded.error
 }
 
+// Only senders that carry a check through to beforeSend can be identity guarded.
+type BarrierSend = <Input, Output>(
+  operation: JdeOperation<Input, Output>,
+  inputs: Input,
+  signal?: AbortSignalLike,
+  checkIdentity?: () => void,
+) => Promise<Output>
+
+const barrierSenders = new WeakMap<JdeRequest, BarrierSend>()
+
 /**
  * Wraps an `OrchestrationClient` into a typed `JdeRequest` enforcing pre-dispatch capability
  * checks, synchronous Standard Schema v1 input validation, payload byte limits (`fits()`), and
@@ -265,8 +310,10 @@ export function createTypedSender(
     }
   }
 
-  const send: JdeSend = async (operation, inputs, signal) => {
+  const send: BarrierSend = async (operation, inputs, signal, checkIdentity) => {
     assertBeforeInvoke(signal)
+    const orchName = orchestrationNameFromPath(operation.path)
+    const deadline = createDispatchDeadline(orchName, options.timeoutMs)
     assertCapabilities(operation as JdeOperation<unknown, unknown>, options)
     const encoded = encodeOperationInputs(operation, inputs)
     const serialized = serializePayload(encoded)
@@ -282,32 +329,35 @@ export function createTypedSender(
         'This transport cannot enforce the operation response byte limit.',
       )
     }
-    const orchName = orchestrationNameFromPath(operation.path)
     const version = operation.path.startsWith('v3/') ? 'v3' : undefined
     if (version && client.supportsOrchestrationVersion !== true) {
       throw new JdeConfigurationError('This transport cannot dispatch a versioned orchestration.')
     }
     const payload = parseFrozenJson(serialized) as Record<string, unknown>
     const partialCommit = preparedPartialCommit(operation, inputs, serialized)
-    assertBeforeInvoke(signal)
+    const beforeSend = prepareHandoff(client, deadline, signal, checkIdentity)
     let raw: unknown
     try {
       const invoked = client.invoke(orchName, payload, {
+        beforeSend,
         orchestrationVersion: version,
         responseBytesMax: operation.responseBytesMax,
       })
-      const timed =
-        options.timeoutMs !== undefined
-          ? withTimeout(invoked, orchName, options.timeoutMs)
-          : invoked
-      raw = await raceWithAbort(timed, signal)
+      raw = await raceWithAbort(deadline.wait(invoked), deadline.handedOff, signal)
     } catch (cause) {
-      rethrowAfterInvoke(cause)
+      if (deadline.handedOff()) {
+        rethrowAfterInvoke(cause)
+      }
+      throw cause
+    } finally {
+      deadline.close()
     }
     return decodeOrThrow(operation, raw, partialCommit)
   }
 
-  return Object.assign(send, { fits })
+  const request = Object.assign(send, { fits })
+  barrierSenders.set(request, send)
+  return request
 }
 
 function sameRoles(
@@ -438,14 +488,19 @@ export function withIdentity<Identity extends IdentitySnapshot>(
     }
   }
 
-  const guarded: JdeSend = (operation, inputs, signal) => {
-    try {
-      assertCurrent()
-    } catch (caught: unknown) {
-      return Promise.reject(caught)
+  const send = barrierSenders.get(request)
+  const guarded: BarrierSend = async (operation, inputs, signal, outerCheck) => {
+    assertCurrent()
+    if (!send) {
+      throw new JdeConfigurationError('This sender cannot verify identity at dispatch.')
     }
-    return request(operation, inputs, signal)
+    return send(operation, inputs, signal, () => {
+      assertCurrent()
+      outerCheck?.()
+    })
   }
 
-  return Object.assign(guarded, { fits: request.fits, assertCurrent })
+  const result = Object.assign(guarded, { fits: request.fits, assertCurrent })
+  barrierSenders.set(result, guarded)
+  return result
 }

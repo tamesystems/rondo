@@ -1,6 +1,8 @@
-import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
+import { JdeConfigurationError } from '@tamesystems/jde-wire'
+import { describe, expect, expectTypeOf, it, vi } from 'vite-plus/test'
 
 import {
+  AisAuthError,
   AisSessionExpiredError,
   connectAisRest,
   createAisRestClient,
@@ -64,6 +66,148 @@ const SAMPLE_SESSION: AisTokenSession = {
 }
 
 describe('createAisRestClient & connectAisRest', () => {
+  it('uses the effective REST root for the target identity', async () => {
+    const urls: string[] = []
+    for (const baseUrl of ['https://ais.example', 'https://ais.example/jderest']) {
+      const connection = connectAisRest({
+        baseUrl,
+        auth: { mode: 'token', session: SAMPLE_SESSION },
+        fetch: async (url) => {
+          urls.push(url)
+          return jsonResponse({})
+        },
+      })
+      await connection.client.invoke('POST', {})
+      expect(connection.targetIdentity).toBe('ais:https://ais.example/jderest')
+    }
+    expect(urls).toEqual(Array(2).fill('https://ais.example/jderest/orchestrator/POST'))
+  })
+
+  it('closes the handoff when file bytes resolve after the REST deadline', async () => {
+    vi.useFakeTimers()
+    try {
+      const bytes = Promise.withResolvers<Uint8Array>()
+      const fetch = vi.fn(async () => jsonResponse({}))
+      const beforeSend = vi.fn()
+      const client = createAisRestClient({
+        auth: { mode: 'token', session: SAMPLE_SESSION },
+        timeoutMs: 10,
+        fetch,
+      })
+      const pending = client.invokeWithFiles!(
+        'POST',
+        {},
+        [{ name: 'upload.txt', bytes: () => bytes.promise }],
+        { beforeSend },
+      ).catch((error) => error)
+      await vi.advanceTimersByTimeAsync(10)
+      const error = await pending
+      bytes.resolve(new Uint8Array([1]))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).not.toHaveBeenCalled()
+      expect(beforeSend).not.toHaveBeenCalled()
+      expect(error).toMatchObject({ code: 'network', dispatch: 'not-sent' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('bounds a bearer provider that never settles', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetch = vi.fn(async () => jsonResponse({}))
+      const client = createAisRestClient({
+        baseUrl: SAMPLE_SESSION.endpoint,
+        auth: {
+          mode: 'bearer',
+          user: SAMPLE_SESSION.user,
+          getAccessToken: () => new Promise<string>(() => {}),
+        },
+        timeoutMs: 10,
+        fetch,
+      })
+      const rejected = vi.fn()
+      void client.invoke('POST', {}).catch(rejected)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(rejected).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'network', dispatch: 'not-sent' }),
+      )
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['network', 'expired'] as const)(
+    'preserves bearer %s failures before dispatch',
+    async (code) => {
+      const providerError =
+        code === 'network'
+          ? new AisAuthError(code, 'offline', { dispatch: 'sent', status: 503 })
+          : new AisSessionExpiredError('refresh expired', 400)
+      const fetch = vi.fn(async () => jsonResponse({}))
+      const observed = vi.fn()
+      const onSessionExpired = vi.fn()
+      const e1 = observeEnterpriseOneExpiry(
+        connectAisRest({
+          baseUrl: SAMPLE_SESSION.endpoint,
+          auth: {
+            mode: 'bearer',
+            user: SAMPLE_SESSION.user,
+            getAccessToken: async () => {
+              throw providerError
+            },
+          },
+          fetch,
+          onSessionExpired,
+        }),
+        observed,
+      )
+      const error = await e1.client.invoke('POST', {}).catch((e) => e)
+      expect(error).toMatchObject({ code, dispatch: 'not-sent', status: providerError.status })
+      expect(fetch).not.toHaveBeenCalled()
+      expect(observed).toHaveBeenCalledTimes(code === 'expired' ? 1 : 0)
+      expect(onSessionExpired).toHaveBeenCalledTimes(code === 'expired' ? 1 : 0)
+      if (code === 'expired') {
+        expect(error).toBeInstanceOf(AisSessionExpiredError)
+        expect(observed).toHaveBeenCalledWith(error)
+      }
+    },
+  )
+
+  it.each(['rest', 'wrapper', 'json'])(
+    'keeps sent expiry when a %s observer throws',
+    async (kind) => {
+      const observer = vi.fn(() => {
+        throw new JdeConfigurationError('observer failed')
+      })
+      const fetch = async () => jsonResponse({ message: 'Invalid Token' })
+      const e1 = connectAisRest({
+        auth: { mode: 'token', session: SAMPLE_SESSION },
+        onSessionExpired: kind === 'rest' ? observer : undefined,
+        fetch,
+      })
+      const request =
+        kind === 'json'
+          ? sendAisJsonRequest({
+              url: SAMPLE_SESSION.endpoint,
+              label: 'POST',
+              fetch,
+              onSessionExpired: observer,
+            })
+          : (kind === 'wrapper' ? observeEnterpriseOneExpiry(e1, observer) : e1).client.invoke(
+              'POST',
+              {},
+            )
+      await expect(request).rejects.toMatchObject({
+        code: 'expired',
+        dispatch: 'sent',
+        status: 200,
+      })
+      expect(observer).toHaveBeenCalledTimes(1)
+    },
+  )
+
   it('invokes orchestrations with token auth fields and parses JSON', async () => {
     const calls: { url: string; init: FetchInitLike | undefined }[] = []
     const fetchMock: FetchLike = async (url, init) => {
@@ -272,6 +416,46 @@ describe('sendAisJsonRequest & middleware & helpers', () => {
         fetch: async () => jsonResponse({}, 503),
       }),
     ).rejects.toBeInstanceOf(OutcomeUnknownError)
+  })
+
+  it('forwards prototype capabilities and methods with their original receiver', async () => {
+    class Client {
+      #active = true as const
+      get supportsDispatchBarrier() {
+        return this.#active
+      }
+      get supportsResponseByteLimit() {
+        return this.#active
+      }
+      get supportsOrchestrationVersion() {
+        return this.#active
+      }
+      async invoke() {
+        return this.#active
+      }
+      async callAISService() {
+        return this.#active
+      }
+      async discover() {
+        expect(this.#active).toBe(true)
+        return []
+      }
+      async capabilities() {
+        return { capabilities: this.#active ? ['v3'] : [] }
+      }
+      async invokeWithFiles() {
+        return this.#active
+      }
+    }
+    const wrapped = wrapOrchestrationClient(new Client(), (_call, next) => next())
+    expect(wrapped.supportsDispatchBarrier).toBe(true)
+    expect(wrapped.supportsResponseByteLimit).toBe(true)
+    expect(wrapped.supportsOrchestrationVersion).toBe(true)
+    expect(await wrapped.invoke('POST', {})).toBe(true)
+    expect(await wrapped.callAISService?.('GET', {})).toBe(true)
+    expect(await wrapped.discover?.()).toEqual([])
+    expect(await wrapped.capabilities?.()).toEqual({ capabilities: ['v3'] })
+    expect(await wrapped.invokeWithFiles?.('POST', {}, null)).toBe(true)
   })
 
   it('wraps both invoke and callAISService via wrapOrchestrationClient', async () => {

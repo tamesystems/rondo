@@ -8,11 +8,13 @@ import {
   isNamedFormAck,
   type StandardSchemaV1,
 } from '@tamesystems/jde-wire'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   createTypedSender,
   createAisRestClient,
+  connectAisRest,
+  observeEnterpriseOneExpiry,
   isAisSessionExpiredError,
   sameIdentitySnapshot,
   withIdentity,
@@ -89,6 +91,26 @@ describe('createTypedSender', () => {
     })
     expect(calls).toBe(1)
     reply.reject(new Error('Late transport failure'))
+  })
+
+  it('keeps cancellation sent when fetch aborts the typed call at handoff', async () => {
+    const controller = new AbortController()
+    const fetch = vi.fn(async () => {
+      controller.abort()
+      return new Response('{}')
+    })
+    const send = createTypedSender(
+      createAisRestClient({
+        baseUrl: 'https://ais.example',
+        auth: { mode: 'bearer', user: { userId: 'A' }, getAccessToken: () => 'token' },
+        fetch,
+      }),
+    )
+    await expect(send(WRITE_OP, { item: 'A', qty: '1' }, controller.signal)).rejects.toMatchObject({
+      code: 'cancelled',
+      dispatch: 'sent',
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 
   it.each(['throw', 'reject'] as const)(
@@ -175,13 +197,8 @@ describe('createTypedSender', () => {
     expect(url).toBe('https://ais.example.com/jderest/v3/orchestrator/ADJUST')
     url = ''
     const wrapped = wrapOrchestrationClient(client, (_call, next) => next())
-    await expect(
-      createTypedSender(wrapped)(
-        { ...WRITE_OP, path: 'v3/orchestrator/ADJUST_STOCK' },
-        { item: 'A', qty: '1' },
-      ),
-    ).rejects.toBeInstanceOf(JdeConfigurationError)
-    expect(url).toBe('')
+    await createTypedSender(wrapped)({ ...READ_OP, path: 'v3/orchestrator/ADJUST' }, { item: 'A' })
+    expect(url).toBe('https://ais.example.com/jderest/v3/orchestrator/ADJUST')
   })
 
   it('refuses versioned operations on an unversioned client before handoff', async () => {
@@ -294,6 +311,80 @@ describe('createTypedSender', () => {
     response: makeSchema(isObj, 'expected object'),
     responseBytesMax: 1,
   })
+
+  it.each([444, 401])(
+    'recognizes HTTP %i before reading an oversized diagnostic',
+    async (status) => {
+      const onSessionExpired = vi.fn()
+      const client = createAisRestClient({
+        baseUrl: 'https://ais.example',
+        auth: { mode: 'bearer', user: { userId: 'A' }, getAccessToken: () => 'token' },
+        fetch: async () => new Response('{}', { status }),
+        onSessionExpired,
+      })
+      await expect(
+        createTypedSender(client)(limitedWrite, { item: 'A', qty: '1' }),
+      ).rejects.toMatchObject({
+        code: 'expired',
+        dispatch: 'not-sent',
+        status,
+      })
+      expect(onSessionExpired).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('enforces explicit byte limits through the expiry wrapper', async () => {
+    const fetch = vi.fn(async () => new Response('{}'))
+    const e1 = observeEnterpriseOneExpiry(
+      connectAisRest({
+        baseUrl: 'https://ais.example',
+        auth: { mode: 'bearer', user: { userId: 'A' }, getAccessToken: () => 'token' },
+        fetch,
+      }),
+      vi.fn(),
+    )
+    const send = createTypedSender(e1.client)
+    await expect(send(limitedWrite, { item: 'A', qty: '1' })).rejects.toMatchObject({
+      code: 'uncertain',
+      dispatch: 'sent',
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(e1.client.supportsOrchestrationVersion).toBe(true)
+  })
+
+  it.each(['abort', 'timeout'])(
+    'prevents late fetch after typed %s during bearer preparation',
+    async (stop) => {
+      vi.useFakeTimers()
+      try {
+        const token = Promise.withResolvers<string>()
+        const controller = new AbortController()
+        const fetch = vi.fn(async () => new Response('{}'))
+        const client = createAisRestClient({
+          baseUrl: 'https://ais.example',
+          auth: { mode: 'bearer', user: { userId: 'A' }, getAccessToken: () => token.promise },
+          fetch,
+        })
+        const send = createTypedSender(client, { timeoutMs: 10 })
+        const pending = send(WRITE_OP, { item: 'A', qty: '1' }, controller.signal).catch((e) => e)
+        if (stop === 'abort') {
+          controller.abort()
+        } else {
+          await vi.advanceTimersByTimeAsync(10)
+        }
+        const error = await pending
+        token.resolve('token')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(fetch).not.toHaveBeenCalled()
+        expect(error).toMatchObject({
+          code: stop === 'abort' ? 'cancelled' : 'network',
+          dispatch: 'not-sent',
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
 
   it('refuses a byte-limited write before dispatch on a parsed-only transport', async () => {
     let sent = 0
@@ -454,6 +545,44 @@ describe('createTypedSender', () => {
 })
 
 describe('withIdentity', () => {
+  it.each(['switch', 'sign out'])(
+    'blocks a write after %s during bearer preparation',
+    async (change) => {
+      const token = Promise.withResolvers<string>()
+      const expected = { userId: 'A' }
+      let live: IdentitySnapshot | undefined = expected
+      const fetch = vi.fn(async () => new Response('{}'))
+      const client = createAisRestClient({
+        baseUrl: 'https://ais.example',
+        auth: { mode: 'bearer', user: expected, getAccessToken: () => token.promise },
+        fetch,
+      })
+      const send = withIdentity(createTypedSender(client), {
+        expected,
+        getCurrentIdentity: () => live,
+      })
+      const pending = send(WRITE_OP, { item: 'A', qty: '1' }).catch((e) => e)
+      live = change === 'switch' ? { userId: 'B' } : undefined
+      token.resolve('token')
+      const error = await pending
+      expect(fetch).not.toHaveBeenCalled()
+      expect(error).toMatchObject({ code: live ? 'credentials' : 'expired', dispatch: 'not-sent' })
+    },
+  )
+
+  it('refuses guarded operations without a dispatch barrier', async () => {
+    const invoke = vi.fn(async () => ({ qty: 1, jde__status: 'SUCCESS' }))
+    const send = withIdentity(createTypedSender({ invoke }), {
+      expected: { userId: 'A' },
+      getCurrentIdentity: () => ({ userId: 'A' }),
+    })
+    await expect(send(READ_OP, { item: 'A' })).rejects.toMatchObject({
+      code: 'configuration',
+      dispatch: 'not-sent',
+    })
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
   it('compares against the identity before an in-place session edit', async () => {
     const identity = { userId: 'A', roles: ['picker'] }
     let calls = 0
@@ -544,7 +673,9 @@ describe('withIdentity', () => {
   it('blocks dispatch across await boundaries when identity expires, changes, or loses role', async () => {
     let dispatched = 0
     const client: OrchestrationClient = {
-      invoke: async () => {
+      supportsDispatchBarrier: true,
+      invoke: async (_name, _payload, options) => {
+        options?.beforeSend?.()
         dispatched += 1
         return { jde__status: 'SUCCESS', qty: 10 }
       },

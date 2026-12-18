@@ -9,6 +9,8 @@ import {
 } from '@tamesystems/jde-wire'
 
 import type { AisTokenSession } from './ais-auth.ts'
+import { reportExpiry } from './ais-json-transport.ts'
+import { createDispatchDeadline } from './client-middleware.ts'
 import {
   CAPABILITIES_SERVICE,
   DISCOVER_SERVICE,
@@ -19,6 +21,7 @@ import {
 import {
   AisAuthError,
   AisSessionExpiredError,
+  isAisAuthError,
   isAisSessionExpiredError,
   OutcomeUnknownError,
   outcomeUnknown,
@@ -27,7 +30,6 @@ import {
   DEFAULT_TIMEOUT_MS,
   parseResponse,
   RESPONSE_CHARS_MAX,
-  withTimeout,
   type AISBinaryDownloadResult,
   type AISBinaryUploadPart,
   type AISServiceOptions,
@@ -96,6 +98,11 @@ export interface AisRestClientOptions extends ParseAisEndpointOptions {
   readonly onSessionExpired?: ((error: AisSessionExpiredError) => void) | undefined
 }
 
+// Provider status describes refresh. The operation itself has not left this client.
+class BearerExpiredError extends AisSessionExpiredError {
+  override readonly dispatch = 'not-sent' as const
+}
+
 async function resolveBearerHeader(
   auth: Extract<AisRestAuth, { readonly mode: 'bearer' }>,
 ): Promise<string> {
@@ -103,15 +110,23 @@ async function resolveBearerHeader(
   try {
     token = (await auth.getAccessToken()).trim()
   } catch (cause: unknown) {
-    throw new AisAuthError('expired', 'Could not obtain an OAuth access token for EnterpriseOne.', {
+    if (isAisAuthError(cause)) {
+      if (cause.code === 'expired') {
+        throw new BearerExpiredError(cause.message, cause.status)
+      }
+      throw new AisAuthError(cause.code, cause.message, {
+        dispatch: 'not-sent',
+        status: cause.status,
+        cause,
+      })
+    }
+    throw new AisAuthError('network', 'Could not obtain an OAuth access token for EnterpriseOne.', {
       dispatch: 'not-sent',
       cause,
     })
   }
   if (token === '') {
-    throw new AisAuthError('expired', 'OAuth access token for EnterpriseOne is empty.', {
-      dispatch: 'not-sent',
-    })
+    throw new BearerExpiredError('OAuth access token for EnterpriseOne is empty.')
   }
   return `Bearer ${token}`
 }
@@ -181,16 +196,6 @@ async function readErrorSummary(response: FetchResponseLike, max?: number): Prom
   return `HTTP ${response.status} ${response.statusText ?? ''} ${text}`.trim()
 }
 
-function raiseExpired(
-  message: string,
-  status: number | undefined,
-  onExpired?: (error: AisSessionExpiredError) => void,
-): never {
-  const error = new AisSessionExpiredError(message, status)
-  onExpired?.(error)
-  throw error
-}
-
 async function assertHttpResponseOk(
   response: FetchResponseLike,
   authMode: AisRestAuth['mode'],
@@ -198,12 +203,7 @@ async function assertHttpResponseOk(
   max?: number,
 ): Promise<void> {
   if (response.status === 444 || (authMode === 'bearer' && response.status === 401)) {
-    const detail = await readErrorSummary(response, max)
-    raiseExpired(
-      `Your EnterpriseOne session expired (${detail}). Sign in again.`,
-      response.status,
-      onExpired,
-    )
+    reportExpiry(new AisSessionExpiredError(undefined, response.status), onExpired)
   }
   if (!response.ok) {
     const detail = await readErrorSummary(response, max)
@@ -237,9 +237,11 @@ async function handleHttpResponse(
     throw outcomeUnknown(`Unreadable response from ${label}.`, cause)
   }
   if (isInvalidAisTokenReply(parsed)) {
-    raiseExpired(
-      'Your EnterpriseOne session token is no longer valid. Sign in again.',
-      response.status,
+    reportExpiry(
+      new AisSessionExpiredError(
+        'Your EnterpriseOne session token is no longer valid. Sign in again.',
+        response.status,
+      ),
       onExpired,
     )
   }
@@ -254,7 +256,8 @@ function resolveEndpoint(options: AisRestClientOptions): string {
       dispatch: 'not-sent',
     })
   }
-  return parseAisEndpoint(raw, options)
+  const endpoint = parseAisEndpoint(raw, options).replace(/\/+$/, '')
+  return endpoint.endsWith('/jderest') ? endpoint : `${endpoint}/jderest`
 }
 
 async function handleBinaryHttpResponse(
@@ -377,6 +380,12 @@ function buildJsonOrGetInit(
   }
 }
 
+type PreparedRequest = { readonly url: string; readonly init: FetchInitLike }
+type BuildInit = (
+  headers: Record<string, string>,
+  signal: AbortSignalLike,
+) => PreparedRequest | Promise<PreparedRequest>
+
 function createRequestExecutor(
   auth: AisRestAuth,
   fetcher: FetchLike,
@@ -386,28 +395,22 @@ function createRequestExecutor(
   async function executeRawFetch<T>(
     label: string,
     accept: string,
-    buildInit: (
-      headers: Record<string, string>,
-      signal: AbortSignalLike,
-    ) =>
-      | Promise<{ readonly url: string; readonly init: FetchInitLike }>
-      | {
-          readonly url: string
-          readonly init: FetchInitLike
-        },
+    buildInit: BuildInit,
     parse: (response: FetchResponseLike) => Promise<T>,
     dispatchOptions?: OrchestrationDispatchOptions,
   ): Promise<T> {
-    const headers: Record<string, string> = { Accept: accept }
-    if (auth.mode === 'bearer') {
-      headers['Authorization'] = await resolveBearerHeader(auth)
-    }
     const controller = createAbortController()
+    const deadline = createDispatchDeadline(label, timeoutMs)
     const request = (async () => {
+      const headers: Record<string, string> = { Accept: accept }
+      if (auth.mode === 'bearer') {
+        headers['Authorization'] = await resolveBearerHeader(auth)
+        deadline.check()
+      }
       const { url, init } = await buildInit(headers, controller.signal)
-      // Prepare credentials & multipart/JSON payload FIRST, then run final synchronous authority
-      // check and permit consumption immediately before handing off to `fetcher`.
+      deadline.check()
       dispatchOptions?.beforeSend?.()
+      deadline.handOff()
       let response: FetchResponseLike
       try {
         response = await fetcher(url, init)
@@ -417,7 +420,12 @@ function createRequestExecutor(
       return parse(response)
     })()
     try {
-      return await withTimeout(request, label, timeoutMs)
+      return await deadline.wait(request)
+    } catch (cause) {
+      if (cause instanceof BearerExpiredError) {
+        reportExpiry(cause, onSessionExpired)
+      }
+      throw cause
     } finally {
       controller.abort()
     }
@@ -425,15 +433,7 @@ function createRequestExecutor(
 
   function executeFetch(
     label: string,
-    buildInit: (
-      headers: Record<string, string>,
-      signal: AbortSignalLike,
-    ) =>
-      | Promise<{ readonly url: string; readonly init: FetchInitLike }>
-      | {
-          readonly url: string
-          readonly init: FetchInitLike
-        },
+    buildInit: BuildInit,
     dispatchOptions?: OrchestrationDispatchOptions,
   ): Promise<unknown> {
     const max = dispatchOptions?.responseBytesMax
@@ -538,7 +538,10 @@ function createRequestExecutor(
  * @public
  */
 export function createAisRestClient(options: AisRestClientOptions): OrchestrationClient {
-  const endpoint = resolveEndpoint(options)
+  return createRestClient(options, resolveEndpoint(options))
+}
+
+function createRestClient(options: AisRestClientOptions, endpoint: string): OrchestrationClient {
   const fetcher = resolveFetch(options.fetch)
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const orchVersion: AisOrchestrationVersion = options.orchestrationVersion ?? 'auto'
@@ -608,13 +611,11 @@ export function createAisRestClient(options: AisRestClientOptions): Orchestratio
 export function connectAisRest(options: AisRestClientOptions): EnterpriseOne {
   const user: EnterpriseUser =
     options.auth.mode === 'token' ? options.auth.session.user : options.auth.user
-  const rawEndpoint =
-    options.baseUrl?.trim() || (options.auth.mode === 'token' ? options.auth.session.endpoint : '')
-  const normalizedTarget = rawEndpoint.trim().replace(/\/+$/, '')
+  const endpoint = resolveEndpoint(options)
   return {
     user,
-    client: createAisRestClient(options),
-    ...(normalizedTarget !== '' ? { targetIdentity: `ais:${normalizedTarget}` } : {}),
+    client: createRestClient(options, endpoint),
+    targetIdentity: `ais:${endpoint}`,
   }
 }
 
@@ -626,7 +627,7 @@ async function watchExpiry<T>(
     return await task()
   } catch (caught: unknown) {
     if (isAisSessionExpiredError(caught)) {
-      onExpired(caught)
+      reportExpiry(caught, onExpired)
     }
     throw caught
   }
@@ -648,7 +649,9 @@ export function observeEnterpriseOneExpiry(
   const capabilities = inner.capabilities?.bind(inner)
   const invokeWithFiles = inner.invokeWithFiles?.bind(inner)
   const client: OrchestrationClient = {
-    ...(inner.supportsDispatchBarrier === true ? { supportsDispatchBarrier: true as const } : {}),
+    supportsDispatchBarrier: inner.supportsDispatchBarrier,
+    supportsResponseByteLimit: inner.supportsResponseByteLimit,
+    supportsOrchestrationVersion: inner.supportsOrchestrationVersion,
     invoke: (orchestration, payload, dispatchOptions) =>
       watchExpiry(() => inner.invoke(orchestration, payload, dispatchOptions), onExpired),
     ...(callService !== undefined

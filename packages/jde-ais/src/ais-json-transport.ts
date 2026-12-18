@@ -106,15 +106,27 @@ function extractHttpErrorText(parsed: unknown, label: string, status: number): s
   return `${label} failed with HTTP ${status}.`
 }
 
+// Observer failures cannot change the evidence about whether a write was sent.
+export function reportExpiry(
+  error: AisSessionExpiredError,
+  observer?: (error: AisSessionExpiredError) => void,
+): never {
+  const notify = async () => observer?.(error)
+  void notify().catch(() => undefined)
+  throw error
+}
+
 async function handleAisJsonResponse(
   response: FetchResponseLike,
   options: AisJsonRequestOptions,
 ): Promise<unknown> {
   if (response.status === 444 || response.status === 401) {
-    options.onSessionExpired?.()
-    throw new AisSessionExpiredError(
-      `Session expired during ${options.label}. Sign in again to continue.`,
-      response.status,
+    reportExpiry(
+      new AisSessionExpiredError(
+        `Session expired during ${options.label}. Sign in again to continue.`,
+        response.status,
+      ),
+      () => options.onSessionExpired?.(),
     )
   }
   if (response.status >= 500) {
@@ -129,10 +141,12 @@ async function handleAisJsonResponse(
   )
   const parsed = parseJsonSafely(text, options.label)
   if (isExpiredBody(parsed)) {
-    options.onSessionExpired?.()
-    throw new AisSessionExpiredError(
-      `Session expired during ${options.label}. Sign in again to continue.`,
-      response.status,
+    reportExpiry(
+      new AisSessionExpiredError(
+        `Session expired during ${options.label}. Sign in again to continue.`,
+        response.status,
+      ),
+      () => options.onSessionExpired?.(),
     )
   }
   if (!response.ok) {
