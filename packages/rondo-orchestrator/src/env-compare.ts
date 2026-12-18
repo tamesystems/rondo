@@ -1,5 +1,18 @@
+import { createAisTokenAuthClient, type AisSessionExpiredError } from '@tamesystems/rondo-host'
+import type {
+  EnvCompareSource,
+  OmwPromotionManifest,
+  UdoSnapshotRecord,
+} from '@tamesystems/jde-orchestrator'
+
 import { createOfflineStudioClient } from './sample-studio.ts'
-import type { StudioReadClient } from './studio-client.ts'
+import {
+  createStudioReadClient,
+  STUDIO_AUTH_DEVICE,
+  type FetchLike,
+  type StudioReadClient,
+} from './studio-client.ts'
+import { normalizeLifecycleState, type StudioUdoType } from './udo-catalog.ts'
 
 export {
   compareEnvironmentClosure,
@@ -14,6 +27,273 @@ export {
   type OmwPromotionObject,
   type UdoSnapshotRecord,
 } from '@tamesystems/jde-orchestrator'
+
+export type EnvCompareProvenance = 'live-ais' | 'snapshot' | 'offline-sample'
+
+export interface ConnectLiveTargetEnvOptions {
+  readonly endpoint: string
+  readonly environment: string
+  readonly username: string
+  readonly password?: string | undefined
+  readonly token?: string | undefined
+  readonly role?: string | undefined
+  readonly deviceName?: string | undefined
+  readonly timeoutMs?: number | undefined
+  readonly allowInsecureHttp?: boolean | undefined
+  readonly fetch?: FetchLike | undefined
+  readonly onSessionExpired?: ((error: AisSessionExpiredError) => void) | undefined
+}
+
+export interface LiveTargetEnvConnection {
+  readonly client: StudioReadClient
+  readonly disconnect: () => Promise<void>
+}
+
+export interface TargetEnvSnapshotBundle {
+  readonly environment: string
+  readonly objects:
+    | readonly UdoSnapshotRecord[]
+    | Readonly<Record<string, UdoSnapshotRecord | Readonly<Record<string, unknown>>>>
+}
+
+export interface SnapshotTargetEnvClient extends EnvCompareSource {
+  readonly objectCount: number
+  readonly format: 'bundle' | 'manifest'
+}
+
+const isRec = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v)
+const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+function req(cond: unknown, msg: string): asserts cond {
+  if (!cond) {
+    throw new Error(msg)
+  }
+}
+
+const ENVELOPE_STRING_FIELDS = ['description', 'productCode', 'category', 'udoSubtype'] as const
+
+function pickEnvelopeStrings(info: Record<string, unknown> | undefined): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!info) {
+    return out
+  }
+  for (const key of ENVELOPE_STRING_FIELDS) {
+    const val = info[key]
+    if (typeof val === 'string') {
+      out[key] = val
+    }
+  }
+  return out
+}
+
+function toRecord(
+  id: string,
+  metaData: Record<string, unknown>,
+  info?: Record<string, unknown>,
+  explicitType?: string,
+): UdoSnapshotRecord {
+  const lc = info?.['lifecycle']
+  return {
+    omwObjectName: id,
+    name: str(info?.['name']) || str(metaData['name']) || id,
+    udoType: explicitType || str(info?.['udoType']) || str(metaData['udoType']) || 'ORCH',
+    lifecycle: normalizeLifecycleState(
+      typeof lc === 'string' || typeof lc === 'number' ? lc : 'shared',
+    ),
+    metaData,
+    ...pickEnvelopeStrings(info),
+  } as UdoSnapshotRecord
+}
+
+function splitRollbackKey(rawKey: string): { explicitType: string; id: string } {
+  const trimmed = rawKey.trim()
+  const sep = trimmed.indexOf(':')
+  if (sep > 0 && sep < trimmed.length - 1) {
+    return { explicitType: trimmed.slice(0, sep).trim(), id: trimmed.slice(sep + 1).trim() }
+  }
+  return { explicitType: '', id: trimmed }
+}
+
+function parseManifest(raw: Record<string, unknown>) {
+  const environment = str(raw['targetEnv'])
+  const rollback = raw['rollbackSnapshots']
+  req(environment !== '' && isRec(rollback), 'Manifest requires targetEnv and rollbackSnapshots.')
+  const promo = Array.isArray(raw['objectsToPromote']) ? raw['objectsToPromote'].filter(isRec) : []
+  const records = new Map<string, UdoSnapshotRecord>()
+  const bare = new Map<string, UdoSnapshotRecord>()
+  for (const [k, meta] of Object.entries(rollback)) {
+    const { explicitType, id } = splitRollbackKey(k)
+    req(id !== '' && isRec(meta), `Invalid rollbackSnapshot "${k}".`)
+    const promoMatch = promo.find(
+      (o) =>
+        str(o['omwObjectName']) === id && (!explicitType || str(o['udoType']) === explicitType),
+    )
+    const rec = toRecord(id, meta, promoMatch, explicitType || undefined)
+    records.set(`${rec.udoType}:${rec.omwObjectName}`, rec)
+    if (!explicitType) {
+      bare.set(id, rec)
+    }
+  }
+  return { environment, format: 'manifest' as const, records, bare }
+}
+
+function addBundleEntry(
+  records: Map<string, UdoSnapshotRecord>,
+  bare: Map<string, UdoSnapshotRecord>,
+  label: string,
+  item: unknown,
+  fromArray: boolean,
+): void {
+  req(isRec(item), `Snapshot object "${label}" must be a JSON object.`)
+  const id = str(item['omwObjectName']) || (fromArray ? '' : label.trim())
+  req(id !== '', `Snapshot object at ${label} is missing omwObjectName.`)
+  const hasMeta = fromArray || Object.hasOwn(item, 'metaData')
+  const rawMeta = hasMeta ? item['metaData'] : item
+  const meta: unknown = typeof rawMeta === 'string' ? JSON.parse(rawMeta) : rawMeta
+  req(isRec(meta), `Snapshot "${id}" is missing a valid metaData object.`)
+  const rec = toRecord(id, meta, hasMeta ? item : undefined)
+  records.set(`${rec.udoType}:${rec.omwObjectName}`, rec)
+  if (!str(item['udoType'])) {
+    bare.set(id, rec)
+  }
+}
+
+function parseBundle(raw: Record<string, unknown>) {
+  const environment = str(raw['environment'])
+  const rawObjects = raw['objects']
+  req(
+    Object.hasOwn(raw, 'objects') &&
+      environment !== '' &&
+      (Array.isArray(rawObjects) || isRec(rawObjects)),
+    'Expected { environment, objects } bundle or OMW manifest with rollbackSnapshots.',
+  )
+  const list = Array.isArray(rawObjects)
+    ? rawObjects.map((item: unknown, i) => [`index ${i}`, item, true] as const)
+    : Object.entries(rawObjects as Record<string, unknown>).map(([k, v]) => [k, v, false] as const)
+  const records = new Map<string, UdoSnapshotRecord>()
+  const bare = new Map<string, UdoSnapshotRecord>()
+  for (const [label, item, fromArray] of list) {
+    addBundleEntry(records, bare, label, item, fromArray)
+  }
+  return { environment, format: 'bundle' as const, records, bare }
+}
+
+async function resolveTargetSession(
+  options: ConnectLiveTargetEnvOptions,
+  allowInsecureHttp: boolean,
+) {
+  const endpoint = options.endpoint.trim()
+  const environment = options.environment.trim()
+  const username = options.username.trim()
+  const role = options.role?.trim() || undefined
+  const deviceName = options.deviceName?.trim() || STUDIO_AUTH_DEVICE
+  if (options.token !== undefined) {
+    const token = options.token.trim()
+    req(token !== '', 'Enter a pre-issued EnterpriseOne AIS session token.')
+    return {
+      session: { endpoint, token, username, environment, role: role ?? '*ALL', deviceName },
+      disconnect: async () => {},
+    }
+  }
+  const password = options.password ?? ''
+  req(password !== '', 'Enter the EnterpriseOne password for the target.')
+  const auth = createAisTokenAuthClient({
+    baseUrl: endpoint,
+    environment,
+    role,
+    deviceName,
+    timeoutMs: options.timeoutMs,
+    allowInsecureHttp,
+    fetch: options.fetch,
+  })
+  const logged = await auth.login({ username, password, environment, role })
+  let loggedOut = false
+  return {
+    session: {
+      endpoint: logged.endpoint,
+      token: logged.token,
+      username: logged.user.userId,
+      environment: logged.user.environment ?? environment,
+      role: logged.user.role ?? role ?? '*ALL',
+      deviceName: logged.deviceName,
+    },
+    disconnect: async () => {
+      if (!loggedOut) {
+        loggedOut = true
+        await auth.logout(logged).catch((e: unknown) => {
+          loggedOut = false
+          throw e
+        })
+      }
+    },
+  }
+}
+
+/** Authenticates read-only against a live AIS target via tokenrequest or a pre-issued token. */
+export async function connectLiveTargetEnvClient(
+  options: ConnectLiveTargetEnvOptions,
+): Promise<LiveTargetEnvConnection> {
+  req(
+    options.endpoint.trim() !== '' &&
+      options.environment.trim() !== '' &&
+      options.username.trim() !== '',
+    'Enter target AIS URL, environment, and EnterpriseOne user ID.',
+  )
+  const allowInsecureHttp =
+    options.allowInsecureHttp ??
+    /^http:\/\/(?:localhost|127\.0\.0\.1)\b/i.test(options.endpoint.trim())
+  const { session, disconnect } = await resolveTargetSession(options, allowInsecureHttp)
+  const client = createStudioReadClient({
+    session,
+    timeoutMs: options.timeoutMs,
+    allowInsecureHttp,
+    fetch: options.fetch,
+    onSessionExpired: options.onSessionExpired,
+  })
+  return { client, disconnect }
+}
+
+/** Parses a target snapshot bundle or OmwPromotionManifest JSON into an offline EnvCompareSource. */
+export function createSnapshotTargetEnvClient(
+  input: string | TargetEnvSnapshotBundle | OmwPromotionManifest,
+): SnapshotTargetEnvClient {
+  let raw: unknown = input
+  if (typeof input === 'string') {
+    req(input.trim() !== '', 'Paste a target snapshot or OMW promotion manifest JSON.')
+    try {
+      raw = JSON.parse(input) as unknown
+    } catch (e: unknown) {
+      throw new Error(
+        `Malformed target snapshot JSON: ${e instanceof Error ? e.message : String(e)}`,
+      )
+    }
+  }
+  req(isRec(raw), 'Target snapshot JSON must be a bundle or OMW manifest object.')
+  const parsed = Object.hasOwn(raw, 'rollbackSnapshots') ? parseManifest(raw) : parseBundle(raw)
+  return {
+    environment: parsed.environment,
+    objectCount: parsed.records.size,
+    format: parsed.format,
+    async getSingleUdo(udoType: StudioUdoType, omwObjectName: string): Promise<UdoSnapshotRecord> {
+      const found =
+        parsed.records.get(`${udoType}:${omwObjectName}`) ?? parsed.bare.get(omwObjectName)
+      if (found === undefined) {
+        throw Object.assign(
+          new Error(`${omwObjectName} not found in snapshot (${parsed.environment})`),
+          { code: 'UDO_NOT_FOUND', udoType, omwObjectName },
+        )
+      }
+      return {
+        ...found,
+        udoType,
+        metaData: structuredClone(found.metaData),
+      }
+    },
+    async getDependencies() {
+      return []
+    },
+  }
+}
 
 /**
  * Offline simulated target environment (`JPY920` or `JPD920`) with realistic baseline drift so

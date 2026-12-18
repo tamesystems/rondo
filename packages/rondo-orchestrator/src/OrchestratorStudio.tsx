@@ -215,6 +215,7 @@ export interface OrchestratorStudioProps {
   readonly active?: boolean | undefined
   readonly studioClient?: StudioReadClient | undefined
   readonly studioWriteClient?: StudioWriteClient | undefined
+  readonly targetEnvClients?: Readonly<Record<string, StudioReadClient>> | undefined
   readonly enterpriseOne?: EnterpriseOne | undefined
   readonly stacks?: readonly StackSpec[] | undefined
   readonly focusOrchestrationName?: string | undefined
@@ -3517,6 +3518,7 @@ function renderLifecycleOverlay(options: {
       usages={usages}
       readClient={client}
       writeClient={props.studioWriteClient ?? defaultWriteClient}
+      targetEnvClients={props.targetEnvClients}
       captureTicket={() => captureDocumentTicket(st)}
       isDocumentTicketCurrent={(ticket) => isDocumentTicketCurrent(st, ticket)}
       onAppliedWrite={(result, action, ticket, submittedSnapshot, submittedPatches) =>

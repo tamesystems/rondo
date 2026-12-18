@@ -347,6 +347,26 @@
           {
             "file": "packages/rondo-stacks/src/wave2-2-compare-freshness.test.ts",
             "name": "enforces confirmed and absent safety across all 216 reconcile evidence combinations"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
+            "name": "AT2: compares offline against target snapshot bundle JSON and OmwPromotionManifest rollbackSnapshots, and rejects malformed JSON"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
+            "name": "AT3: live readClient opens Live AIS setup without auto-connect or offline fallback, clears password after connect, supports targetEnvClients, shows Live AIS provenance badge and all field diffs"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
+            "name": "AT4: Snapshot mode parses pasted target snapshot or rollback manifest JSON and labels report provenance as Snapshot"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
+            "name": "AT5: offline readClient defaults to Offline sample, labels report provenance as Offline sample, and keeps Compare Closure button label"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
+            "name": "AT6: discards late connect and compare responses when the open document ticket becomes stale"
           }
         ],
         "steps": [
@@ -453,6 +473,10 @@
           {
             "file": "packages/rondo-stacks/src/approval-r13.test.ts",
             "name": "lint fixture: rejects an ungated mutation reachable from an approval card"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
+            "name": "AT1: connects read-only to a live AIS target via createAisTokenAuthClient, diffs real target UDOs, and logs out on disconnect"
           }
         ],
         "steps": [
@@ -700,6 +724,10 @@
           {
             "file": "packages/jde-wire/src/reply.test.ts",
             "name": "redacts sensitive fields and handles circular structures in rawSummary"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
+            "name": "AT3: live readClient opens Live AIS setup without auto-connect or offline fallback, clears password after connect, supports targetEnvClients, shows Live AIS provenance badge and all field diffs"
           }
         ],
         "steps": [

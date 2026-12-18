@@ -446,12 +446,21 @@ export {
 } from './studio-write-client.ts'
 export {
   compareEnvironmentClosure,
+  connectLiveTargetEnvClient,
   createOfflineTargetEnvClient,
+  createSnapshotTargetEnvClient,
+  type ConnectLiveTargetEnvOptions,
   type EnvClosureDiffEntry,
+  type EnvCompareProvenance,
+  type EnvCompareSource,
   type EnvComparisonReport,
   type EnvDriftHazard,
   type EnvUdoDiffStatus,
+  type LiveTargetEnvConnection,
   type OmwPromotionManifest,
+  type SnapshotTargetEnvClient,
+  type TargetEnvSnapshotBundle,
+  type UdoSnapshotRecord,
 } from './env-compare.ts'
 export {
   buildRecorderActionDragCandidates,

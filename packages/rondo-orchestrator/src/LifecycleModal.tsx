@@ -10,19 +10,26 @@ import {
   ModalDialog,
   requestRender,
   SegmentedControl,
+  SelectField,
   StatusBadge,
   TextAreaField,
   TextField,
   TextInput,
+  type IconName,
   type Tone,
   typeScale,
 } from '@tamesystems/rondo-ui'
 
 import {
   compareEnvironmentClosure,
+  connectLiveTargetEnvClient,
   createOfflineTargetEnvClient,
+  createSnapshotTargetEnvClient,
+  type EnvCompareProvenance,
+  type EnvCompareSource,
   type EnvComparisonReport,
   type EnvUdoDiffStatus,
+  type LiveTargetEnvConnection,
 } from './env-compare.ts'
 import { diffWireTrees, parseOrchestrationMetadata, type WirePatch } from './graph-ir.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
@@ -60,6 +67,7 @@ export interface LifecycleModalProps {
   readonly usages: readonly StackOrchestrationUsage[]
   readonly readClient: StudioReadClient
   readonly writeClient: StudioWriteClient
+  readonly targetEnvClients?: Readonly<Record<string, StudioReadClient>> | undefined
   readonly captureTicket: () => WorkbenchAsyncTicket
   readonly isDocumentTicketCurrent: (ticket: WorkbenchAsyncTicket) => boolean
   readonly onAppliedWrite: (
@@ -79,8 +87,20 @@ interface ModalState {
   busy: boolean
   omwProject: string
   targetEnv: string
+  compareSource: EnvCompareProvenance
   compareTargetEnv: 'JPY920' | 'JPD920'
+  liveForm: {
+    auth: 'credentials' | 'token'
+    endpoint: string
+    env: string
+    user: string
+    secret: string
+    injected: string
+  }
+  liveConnection?: LiveTargetEnvConnection | undefined
+  snapshotJson: string
   envCompareReport?: EnvComparisonReport | undefined
+  envCompareProvenance?: EnvCompareProvenance | undefined
   approverNote: string
   saveAsName: string
   notes: readonly StudioUdoNote[]
@@ -616,58 +636,259 @@ function downloadManifestJson(report: EnvComparisonReport): void {
   }
 }
 
-function renderEnvCompareTab(
+const PROVENANCE_BADGE: Record<EnvCompareProvenance, readonly [Tone, IconName, string]> = {
+  'live-ais': ['success', 'lock', 'Live AIS'],
+  snapshot: ['info', 'file', 'Snapshot'],
+  'offline-sample': ['warning', 'alert', 'Offline sample'],
+}
+const LIVE_SRC_OPTS = [
+  { value: 'live-ais' as const, label: 'Live AIS' },
+  { value: 'snapshot' as const, label: 'Snapshot' },
+] as const
+const OFFLINE_SRC_OPTS = [
+  { value: 'offline-sample' as const, label: 'Offline sample' },
+  ...LIVE_SRC_OPTS,
+] as const
+const LIVE_FIELDS = [
+  ['lc-live-endpoint', 'endpoint', 'Target AIS server URL', 'HTTPS target AIS endpoint.'],
+  ['lc-live-env', 'env', 'Target environment', 'Environment code (JPY920 or JPD920).'],
+  ['lc-live-user', 'user', 'EnterpriseOne user ID', 'Read-only target user ID.'],
+] as const
+
+const injectedTarget = (st: ModalState, props: LifecycleModalProps) =>
+  st.liveForm.injected !== '' && st.liveForm.injected !== '__custom__'
+    ? props.targetEnvClients?.[st.liveForm.injected]
+    : undefined
+
+function renderLiveLogin(st: ModalState, onConnect: () => void, onRender: () => void): RemixNode {
+  const f = st.liveForm
+  const isTok = f.auth === 'token'
+  const ready =
+    f.endpoint.trim() !== '' &&
+    f.env.trim() !== '' &&
+    f.user.trim() !== '' &&
+    (isTok ? f.secret.trim() !== '' : f.secret !== '')
+  return (
+    <div mix={stackCol}>
+      <SegmentedControl<'credentials' | 'token'>
+        ariaLabel="Target AIS authentication method"
+        size="sm"
+        value={f.auth}
+        options={[
+          { value: 'credentials', label: 'AIS login' },
+          { value: 'token', label: 'Pre-issued token' },
+        ]}
+        onChange={(auth) => {
+          f.auth = auth
+          f.secret = ''
+          st.statusBanner = undefined
+          onRender()
+        }}
+      />
+      <div mix={fieldGrid}>
+        {LIVE_FIELDS.map(([id, key, label, hint]) => (
+          <TextField
+            key={id}
+            id={id}
+            label={label}
+            hint={hint}
+            value={f[key]}
+            onChange={(v) => {
+              f[key] = v
+              onRender()
+            }}
+          />
+        ))}
+        <TextField
+          id={isTok ? 'lc-live-token' : 'lc-live-password'}
+          type="password"
+          label={isTok ? 'Pre-issued AIS token' : 'Password'}
+          hint="Cleared from memory immediately after connecting."
+          value={f.secret}
+          onChange={(v) => {
+            f.secret = v
+            onRender()
+          }}
+        />
+      </div>
+      <div mix={btnRow}>
+        <Button size="sm" variant="secondary" disabled={st.busy || !ready} onPress={onConnect}>
+          {st.busy ? 'Connecting…' : 'Connect read-only'}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function renderCompareTarget(
   st: ModalState,
   props: LifecycleModalProps,
-  onRunCompare: () => void,
+  onConnect: () => void,
+  onDisconnect: () => void,
   onRender: () => void,
 ): RemixNode {
+  if (st.compareSource === 'snapshot') {
+    return (
+      <TextAreaField
+        id="lc-compare-snapshot-json"
+        label="Target snapshot or OMW promotion manifest JSON"
+        hint="Paste a { environment, objects } bundle or OMW promotion manifest with rollbackSnapshots."
+        rows={5}
+        value={st.snapshotJson}
+        onChange={(v) => {
+          st.snapshotJson = v
+          onRender()
+        }}
+      />
+    )
+  }
+  if (st.compareSource === 'offline-sample') {
+    return (
+      <div mix={rowBetween}>
+        <span mix={mutedText}>
+          Compares against the built-in offline sample baseline (not a live EnterpriseOne
+          environment).
+        </span>
+        <SegmentedControl<'JPY920' | 'JPD920'>
+          ariaLabel="Target comparison environment"
+          size="sm"
+          mono
+          value={st.compareTargetEnv}
+          options={[
+            { value: 'JPY920', label: 'JPY920' },
+            { value: 'JPD920', label: 'JPD920' },
+          ]}
+          onChange={(env) => {
+            st.compareTargetEnv = env
+            onRender()
+          }}
+        />
+      </div>
+    )
+  }
+  const keys = Object.keys(props.targetEnvClients ?? {})
+  const injected = injectedTarget(st, props)
+  const active = injected ?? st.liveConnection?.client
+  return (
+    <div mix={stackCol}>
+      {keys.length > 0 ? (
+        <SelectField
+          id="lc-compare-injected-target"
+          label="Connected target environment"
+          hint="Select a pre-connected read-only target environment or connect to another AIS server."
+          value={st.liveForm.injected}
+          options={[
+            ...keys.map((k) => ({ value: k, label: k })),
+            { value: '__custom__', label: 'Connect to another AIS server' },
+          ]}
+          onChange={(v) => {
+            st.liveForm.injected = v
+            st.statusBanner = undefined
+            onRender()
+          }}
+        />
+      ) : null}
+      {active ? (
+        <div mix={rowBetween}>
+          <div mix={btnRow}>
+            <StatusBadge
+              tone="success"
+              icon="lock"
+              label={`Connected read-only: ${active.environment}`}
+            />
+            <span mix={mutedText}>
+              {active.username} · {active.endpoint}
+            </span>
+          </div>
+          {!injected && st.liveConnection ? (
+            <Button size="sm" variant="ghost" disabled={st.busy} onPress={onDisconnect}>
+              Disconnect
+            </Button>
+          ) : null}
+        </div>
+      ) : (
+        renderLiveLogin(st, onConnect, onRender)
+      )}
+    </div>
+  )
+}
+
+function compareHeaderInfo(st: ModalState, props: LifecycleModalProps) {
+  const active = injectedTarget(st, props) ?? st.liveConnection?.client
+  if (st.compareSource === 'snapshot') {
+    return { targetLabel: 'Snapshot', canCompare: st.snapshotJson.trim() !== '' }
+  }
+  if (st.compareSource === 'live-ais') {
+    return {
+      targetLabel: active?.environment ?? (st.liveForm.env.trim() || 'Target AIS'),
+      canCompare: active !== undefined,
+    }
+  }
+  return { targetLabel: st.compareTargetEnv, canCompare: true }
+}
+
+function renderEnvCompareTab(options: {
+  readonly st: ModalState
+  readonly props: LifecycleModalProps
+  readonly onConnectLiveTarget: () => void
+  readonly onDisconnectLiveTarget: () => void
+  readonly onRunCompare: () => void
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, props, onConnectLiveTarget, onDisconnectLiveTarget, onRunCompare, onRender } = options
   const report = st.envCompareReport
+  const { targetLabel, canCompare } = compareHeaderInfo(st, props)
+  const prov = st.envCompareProvenance ? PROVENANCE_BADGE[st.envCompareProvenance] : undefined
   return (
     <div mix={stackCol}>
       <div mix={cardBox}>
         <div mix={rowBetween}>
           <strong>
-            Recursive Closure Compare ({props.readClient.environment} → {st.compareTargetEnv})
+            Recursive closure compare ({props.readClient.environment} → {targetLabel})
           </strong>
-          <div mix={btnRow}>
-            <SegmentedControl<'JPY920' | 'JPD920'>
-              ariaLabel="Target comparison environment"
-              size="sm"
-              mono
-              value={st.compareTargetEnv}
-              options={[
-                { value: 'JPY920', label: 'JPY920' },
-                { value: 'JPD920', label: 'JPD920' },
-              ]}
-              onChange={(env) => {
-                st.compareTargetEnv = env
-                onRender()
-              }}
-            />
-            <Button size="sm" variant="primary" disabled={st.busy} onPress={onRunCompare}>
-              {st.busy ? 'Comparing…' : 'Compare Closure'}
-            </Button>
-          </div>
+          <SegmentedControl<EnvCompareProvenance>
+            ariaLabel="Comparison target source"
+            size="sm"
+            value={st.compareSource}
+            options={props.readClient.mode === 'live' ? LIVE_SRC_OPTS : OFFLINE_SRC_OPTS}
+            onChange={(next) => {
+              st.compareSource = next
+              st.statusBanner = undefined
+              onRender()
+            }}
+          />
         </div>
-        <div mix={mutedText}>
-          Walks the root UDO plus all referenced sub-UDOs, flags missing target objects and
-          hardcoded DV hosts, and builds a rollback-ready OMW Promotion Manifest.
+        {renderCompareTarget(st, props, onConnectLiveTarget, onDisconnectLiveTarget, onRender)}
+        <div mix={rowBetween}>
+          <span mix={mutedText}>
+            Reads the root UDO and referenced sub-UDOs without writing to the target environment.
+          </span>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={st.busy || !canCompare}
+            onPress={onRunCompare}
+          >
+            {st.busy ? 'Comparing…' : 'Compare Closure'}
+          </Button>
         </div>
       </div>
 
       {report ? (
         <div mix={cardBox}>
           <div mix={rowBetween}>
-            <StatusBadge
-              tone={report.readyToPromote ? 'success' : 'danger'}
-              icon={report.readyToPromote ? 'checkCircle' : 'xCircle'}
-              label={
-                report.readyToPromote
-                  ? `Ready to Promote (${report.entries.length} UDOs)`
-                  : 'Promotion Blocked by Hazards'
-              }
-            />
+            <div mix={btnRow}>
+              <StatusBadge
+                tone={report.readyToPromote ? 'success' : 'danger'}
+                icon={report.readyToPromote ? 'checkCircle' : 'xCircle'}
+                label={
+                  report.readyToPromote
+                    ? `Ready to promote (${report.entries.length} UDOs)`
+                    : 'Promotion blocked by hazards'
+                }
+              />
+              {prov ? <StatusBadge tone={prov[0]} icon={prov[1]} label={prov[2]} /> : null}
+            </div>
             <Button size="sm" variant="secondary" onPress={() => downloadManifestJson(report)}>
               Download Promotion Manifest + Rollback
             </Button>
@@ -689,10 +910,13 @@ function renderEnvCompareTab(
                 <div>
                   <strong>{entry.name}</strong> <code mix={monoChip}>{entry.omwObjectName}</code>
                   {entry.fieldDiffs.length > 0 ? (
-                    <div mix={mutedText}>
-                      {entry.fieldDiffs[0]?.summary}
-                      {entry.fieldDiffs.length > 1 ? ` (+${entry.fieldDiffs.length - 1} more)` : ''}
-                    </div>
+                    <ul mix={diffList}>
+                      {entry.fieldDiffs.map((diff, idx) => (
+                        <li key={`${diff.path}-${idx}`} mix={mutedText}>
+                          <code mix={monoChip}>{diff.path}</code> {diff.summary}
+                        </li>
+                      ))}
+                    </ul>
                   ) : null}
                 </div>
                 <StatusBadge tone={badge.tone} icon="code" label={badge.label} />
@@ -713,6 +937,8 @@ function renderModalTabContent(options: {
   readonly onLoadNotes: () => void
   readonly onSaveNote: () => void
   readonly onDeleteNote: (note: StudioUdoNote) => void
+  readonly onConnectLiveTarget: () => void
+  readonly onDisconnectLiveTarget: () => void
   readonly onRunCompare: () => void
   readonly onRender: () => void
 }): RemixNode {
@@ -722,20 +948,30 @@ function renderModalTabContent(options: {
     case 'omw':
       return renderOmwTab(options.st, options.props, options.onRender)
     case 'envCompare':
-      return renderEnvCompareTab(options.st, options.props, options.onRunCompare, options.onRender)
+      return renderEnvCompareTab(options)
     case 'stageImport':
       return renderImportTab(options.st, options.props, options.onRender)
   }
 }
 
-function createInitialModalState(doc: WorkbenchDoc): ModalState {
-  const id = workbenchDocumentIdentity(doc)
+function createInitialModalState(props: LifecycleModalProps): ModalState {
+  const id = workbenchDocumentIdentity(props.doc)
   return {
     tab: 'lifecycle',
     busy: false,
     omwProject: `PRJ_${id.productCode}_ORCH`,
     targetEnv: 'JPY920',
+    compareSource: props.readClient.mode === 'live' ? 'live-ais' : 'offline-sample',
     compareTargetEnv: 'JPY920',
+    liveForm: {
+      auth: 'credentials',
+      endpoint: '',
+      env: 'JPY920',
+      user: props.readClient.mode === 'live' ? props.readClient.username : '',
+      secret: '',
+      injected: Object.keys(props.targetEnvClients ?? {})[0] ?? '',
+    },
+    snapshotJson: '',
     approverNote: '',
     saveAsName: `${id.name}_V2`,
     notes: [],
@@ -860,6 +1096,88 @@ function createLifecycleNoteHandlers(
   }
 }
 
+function resolveCompareTarget(st: ModalState, props: LifecycleModalProps): EnvCompareSource {
+  if (st.compareSource === 'live-ais') {
+    const live = injectedTarget(st, props) ?? st.liveConnection?.client
+    if (!live) {
+      throw new Error(
+        'Connect to a target AIS server or choose a pre-connected target environment.',
+      )
+    }
+    return live
+  }
+  if (st.compareSource === 'snapshot') {
+    return createSnapshotTargetEnvClient(st.snapshotJson)
+  }
+  if (props.readClient.mode === 'live') {
+    throw new Error('Offline sample comparisons are disabled while connected to live AIS.')
+  }
+  return createOfflineTargetEnvClient(st.compareTargetEnv)
+}
+
+function createLiveCompareHandlers(
+  st: ModalState,
+  getProps: () => LifecycleModalProps,
+  isCurrent: (ticket: WorkbenchAsyncTicket) => boolean,
+  onRender: () => void,
+) {
+  const runLive = <T,>(headline: string, task: () => Promise<T>, onOk: (v: T) => void) => {
+    const ticket = getProps().captureTicket()
+    st.busy = true
+    st.statusBanner = undefined
+    onRender()
+    void task()
+      .then((v) => {
+        if (isCurrent(ticket)) {
+          onOk(v)
+        }
+      })
+      .catch((e: unknown) => {
+        if (isCurrent(ticket)) {
+          st.statusBanner = {
+            tone: 'danger',
+            headline,
+            detail: e instanceof Error ? e.message : String(e),
+          }
+        }
+      })
+      .finally(() => {
+        if (isCurrent(ticket)) {
+          st.busy = false
+          onRender()
+        }
+      })
+  }
+  return {
+    onConnectLiveTarget: () => {
+      const f = st.liveForm
+      const base = { endpoint: f.endpoint, environment: f.env, username: f.user }
+      const opts =
+        f.auth === 'token' ? { ...base, token: f.secret } : { ...base, password: f.secret }
+      runLive(
+        'Could not connect to target AIS server',
+        () => connectLiveTargetEnvClient(opts),
+        (conn) => {
+          st.liveForm.secret = ''
+          st.liveConnection = conn
+        },
+      )
+    },
+    onDisconnectLiveTarget: () => {
+      const conn = st.liveConnection
+      if (conn) {
+        runLive(
+          'Could not disconnect target AIS session',
+          () => conn.disconnect(),
+          () => {
+            st.liveConnection = undefined
+          },
+        )
+      }
+    },
+  }
+}
+
 function createLifecycleActionHandlers(
   st: ModalState,
   getProps: () => LifecycleModalProps,
@@ -950,10 +1268,22 @@ function createLifecycleActionHandlers(
       const props = getProps()
       const ticket = props.captureTicket()
       const id = workbenchDocumentIdentity(props.doc)
+      const provenance = st.compareSource
+      let targetClient: EnvCompareSource
+      try {
+        targetClient = resolveCompareTarget(st, props)
+      } catch (e: unknown) {
+        st.statusBanner = {
+          tone: 'danger',
+          headline: 'Environment comparison could not start',
+          detail: e instanceof Error ? e.message : String(e),
+        }
+        onRender()
+        return
+      }
       st.busy = true
       st.statusBanner = undefined
       onRender()
-      const targetClient = createOfflineTargetEnvClient(st.compareTargetEnv)
       void compareEnvironmentClosure({
         sourceClient: props.readClient,
         targetClient,
@@ -963,6 +1293,7 @@ function createLifecycleActionHandlers(
         .then((report) => {
           if (isCurrent(ticket)) {
             st.envCompareReport = report
+            st.envCompareProvenance = provenance
           }
         })
         .catch((caught: unknown) => {
@@ -986,11 +1317,17 @@ function createLifecycleActionHandlers(
 
 /** Guarded UDO Lifecycle, Conflict Reconciliation, Import Preview & OMW Handoff modal. */
 export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
-  const st: ModalState = createInitialModalState(handle.props.doc)
+  const st: ModalState = createInitialModalState(handle.props)
   const onRender = () => requestRender(handle)
   const isCurrent = (ticket: WorkbenchAsyncTicket) =>
     !handle.signal.aborted && handle.props.isDocumentTicketCurrent(ticket)
   const { onLoadNotes, onSaveNote, onDeleteNote } = createLifecycleNoteHandlers(
+    st,
+    () => handle.props,
+    isCurrent,
+    onRender,
+  )
+  const { onConnectLiveTarget, onDisconnectLiveTarget } = createLiveCompareHandlers(
     st,
     () => handle.props,
     isCurrent,
@@ -1051,6 +1388,8 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
             onLoadNotes,
             onSaveNote,
             onDeleteNote,
+            onConnectLiveTarget,
+            onDisconnectLiveTarget,
             onRunCompare,
             onRender,
           })}
@@ -1100,6 +1439,7 @@ const fieldGrid = css({
 })
 const subTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
 const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
+const diffList = css({ margin: '4px 0 0', paddingLeft: '16px', display: 'grid', gap: '2px' })
 const monoChip = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
