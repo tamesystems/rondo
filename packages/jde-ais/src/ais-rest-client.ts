@@ -570,8 +570,13 @@ export function createAisRestClient(options: AisRestClientOptions): Orchestratio
   return {
     supportsDispatchBarrier: true,
     supportsResponseByteLimit: true,
+    supportsOrchestrationVersion: true,
     invoke(orchestration, payload, dispatchOptions) {
-      const url = buildAisOrchestrationUrl(endpoint, orchestration, orchVersion)
+      const url = buildAisOrchestrationUrl(
+        endpoint,
+        orchestration,
+        dispatchOptions?.orchestrationVersion ?? orchVersion,
+      )
       return exec.sendJson(url, 'POST', payload, orchestration, dispatchOptions)
     },
     callAISService,

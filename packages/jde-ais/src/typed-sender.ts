@@ -2,6 +2,7 @@ import {
   decodeOperationResponse,
   encodeOperationInputs,
   evaluatePartialCommit,
+  isJdeError,
   JdeConfigurationError,
   JdeError,
   RESPONSE_BYTES_MAX,
@@ -9,7 +10,7 @@ import {
   type PartialCommitEvidence,
 } from '@tamesystems/jde-wire'
 
-import { AisSessionExpiredError, isAisSessionExpiredError } from './errors.ts'
+import { AisSessionExpiredError } from './errors.ts'
 import { withTimeout, type OrchestrationClient } from './orchestration.ts'
 import { utf8ByteLength } from './runtime.ts'
 import type { AbortSignalLike } from './transport-types.ts'
@@ -134,35 +135,86 @@ function assertCapabilities(
   }
 }
 
-function measureEncodedBytes(
-  payload: Record<string, unknown>,
-  overhead: number,
-): number | undefined {
-  let serialized: string
+function serializePayload(payload: Record<string, unknown>): string {
   try {
-    serialized = JSON.stringify(payload)
-  } catch {
+    const serialized = JSON.stringify(payload)
+    if (serialized?.startsWith('{')) {
+      return serialized
+    }
+  } catch (cause) {
+    throw new JdeConfigurationError('The operation inputs cannot be serialized.', { cause })
+  }
+  throw new JdeConfigurationError('The operation inputs must serialize to an object.')
+}
+
+function parseFrozenJson(serialized: string): unknown {
+  return JSON.parse(serialized, (_key, value: unknown) =>
+    typeof value === 'object' && value !== null ? Object.freeze(value) : value,
+  )
+}
+
+function preparedPartialCommit<Input>(
+  operation: JdeOperation<Input>,
+  input: Input,
+  serialized: string,
+): PartialCommitEvidence | undefined {
+  if (operation.effect !== 'mutation') {
     return undefined
   }
-  return utf8ByteLength(serialized) + overhead
+  const policy = operation.partialCommit
+  if (typeof policy !== 'function') {
+    return evaluatePartialCommit(policy, input)
+  }
+  // The predicate accepts the caller's input type. Trust its atomic verdict only if that
+  // input, without the schema transformation, represents exactly the prepared transmission.
+  try {
+    const untransformed = encodeOperationInputs(
+      {
+        ...operation,
+        inputs: {
+          '~standard': { version: 1, vendor: 'identity', validate: (value) => ({ value }) },
+        },
+      },
+      input,
+    )
+    if (JSON.stringify(untransformed) !== serialized) {
+      return { partial: true }
+    }
+    return evaluatePartialCommit(policy, input)
+  } catch (cause) {
+    return { partial: true, cause }
+  }
+}
+
+function assertBeforeInvoke(signal?: AbortSignalLike): void {
+  if (signal?.aborted) {
+    throw new JdeError('cancelled', { dispatch: 'not-sent', cause: signal.reason })
+  }
 }
 
 function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignalLike): Promise<T> {
   if (signal === undefined) {
     return promise
   }
-  if (signal.aborted) {
-    return Promise.reject(new JdeError('cancelled', { dispatch: 'not-sent' }))
-  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
       reject(new JdeError('cancelled', { dispatch: 'sent', cause: signal.reason }))
     }
     signal.addEventListener?.('abort', onAbort, { once: true })
+    if (signal.aborted) {
+      onAbort()
+    }
     promise.then(resolve, reject).finally(() => {
       signal.removeEventListener?.('abort', onAbort)
     })
   })
+}
+
+function rethrowAfterInvoke(cause: unknown): never {
+  if (isJdeError(cause) && cause.code === 'cancelled' && cause.dispatch !== 'sent') {
+    throw new JdeError('cancelled', { dispatch: 'sent', cause })
+  }
+  throw cause
 }
 
 function decodeOrThrow<Input, Output>(
@@ -197,24 +249,28 @@ export function createTypedSender(
   const requestBytesMax = options.requestBytesMax ?? DEFAULT_REQUEST_BYTES_MAX
   const metadataOverhead = options.metadataBytesOverhead ?? DEFAULT_METADATA_BYTES_OVERHEAD
 
+  if (!Number.isInteger(requestBytesMax) || requestBytesMax <= 0) {
+    throw new JdeConfigurationError('requestBytesMax must be a positive integer.')
+  }
+  if (!Number.isInteger(metadataOverhead) || metadataOverhead < 0) {
+    throw new JdeConfigurationError('metadataBytesOverhead must be a nonnegative integer.')
+  }
+
   const fits: JdeRequest['fits'] = (operation, inputs) => {
     try {
       const encoded = encodeOperationInputs(operation, inputs)
-      const bytes = measureEncodedBytes(encoded, metadataOverhead)
-      return bytes !== undefined && bytes <= requestBytesMax
+      return utf8ByteLength(serializePayload(encoded)) + metadataOverhead <= requestBytesMax
     } catch {
       return false
     }
   }
 
   const send: JdeSend = async (operation, inputs, signal) => {
-    if (signal?.aborted) {
-      throw new JdeError('cancelled', { dispatch: 'not-sent', cause: signal.reason })
-    }
+    assertBeforeInvoke(signal)
     assertCapabilities(operation as JdeOperation<unknown, unknown>, options)
     const encoded = encodeOperationInputs(operation, inputs)
-    const bytes = measureEncodedBytes(encoded, metadataOverhead)
-    if (bytes === undefined || bytes > requestBytesMax) {
+    const serialized = serializePayload(encoded)
+    if (utf8ByteLength(serialized) + metadataOverhead > requestBytesMax) {
       throw new JdeConfigurationError(
         `Encoded inputs for "${operation.path}" exceed the ${requestBytesMax}-byte transport limit.`,
       )
@@ -227,13 +283,17 @@ export function createTypedSender(
       )
     }
     const orchName = orchestrationNameFromPath(operation.path)
-    const partialCommit =
-      operation.effect === 'mutation'
-        ? evaluatePartialCommit(operation.partialCommit, inputs)
-        : undefined
+    const version = operation.path.startsWith('v3/') ? 'v3' : undefined
+    if (version && client.supportsOrchestrationVersion !== true) {
+      throw new JdeConfigurationError('This transport cannot dispatch a versioned orchestration.')
+    }
+    const payload = parseFrozenJson(serialized) as Record<string, unknown>
+    const partialCommit = preparedPartialCommit(operation, inputs, serialized)
+    assertBeforeInvoke(signal)
     let raw: unknown
     try {
-      const invoked = client.invoke(orchName, encoded, {
+      const invoked = client.invoke(orchName, payload, {
+        orchestrationVersion: version,
         responseBytesMax: operation.responseBytesMax,
       })
       const timed =
@@ -241,11 +301,8 @@ export function createTypedSender(
           ? withTimeout(invoked, orchName, options.timeoutMs)
           : invoked
       raw = await raceWithAbort(timed, signal)
-    } catch (caught: unknown) {
-      if (isAisSessionExpiredError(caught)) {
-        throw caught
-      }
-      throw caught
+    } catch (cause) {
+      rethrowAfterInvoke(cause)
     }
     return decodeOrThrow(operation, raw, partialCommit)
   }
@@ -295,6 +352,36 @@ function hasRequiredRole(identity: IdentitySnapshot, requiredRole: string): bool
   return identity.roles?.includes(requiredRole) === true
 }
 
+function captureCustomComparison<Identity>(
+  expected: Identity,
+  compare: (actual: Identity, expected: Identity) => boolean,
+): (actual: Identity) => boolean {
+  try {
+    const serialized = JSON.stringify(expected, (_key, value: unknown) => {
+      if (
+        value === null ||
+        typeof value === 'string' ||
+        typeof value === 'boolean' ||
+        Number.isFinite(value) ||
+        Array.isArray(value) ||
+        Object.prototype.toString.call(value) === '[object Object]'
+      ) {
+        return value
+      }
+      throw new TypeError('Invalid JSON value in identity.')
+    })
+    const snapshot = parseFrozenJson(serialized) as Identity
+    return (actual) => compare(actual, snapshot)
+  } catch (cause) {
+    throw new JdeConfigurationError(
+      'Custom identity comparison requires a JSON-serializable identity.',
+      {
+        cause,
+      },
+    )
+  }
+}
+
 /**
  * Guards a `JdeRequest` so every dispatch re-verifies the live identity before sending over the
  * wire — blocking cross-`await` session expiry, user/environment switches, or role revocation
@@ -306,7 +393,19 @@ export function withIdentity<Identity extends IdentitySnapshot>(
   request: JdeRequest,
   options: WithIdentityOptions<Identity>,
 ): IdentityGuardedRequest {
-  const compare = options.isSameIdentity ?? sameIdentitySnapshot
+  const expected = options.expected
+  const customCompare = options.isSameIdentity
+  const snapshot: IdentitySnapshot = {
+    userId: expected.userId,
+    environment: expected.environment,
+    role: expected.role,
+    scopeKey: expected.scopeKey,
+    roles: expected.roles && [...expected.roles],
+  }
+  const matches =
+    customCompare === undefined
+      ? (actual: Identity) => sameIdentitySnapshot(actual, snapshot)
+      : captureCustomComparison(expected, customCompare)
 
   const assertCurrent = (): void => {
     const actual = options.getCurrentIdentity()
@@ -319,7 +418,7 @@ export function withIdentity<Identity extends IdentitySnapshot>(
         )
       )
     }
-    if (!compare(actual, options.expected)) {
+    if (!matches(actual)) {
       throw (
         options.mismatchError?.() ??
         new JdeError('credentials', {

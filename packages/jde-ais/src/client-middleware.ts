@@ -39,6 +39,7 @@ export function wrapOrchestrationClient(
   const baseCallService = base.callAISService?.bind(base)
   return {
     ...base,
+    supportsOrchestrationVersion: undefined,
     invoke(
       orchestration: string,
       payload: OrchestrationPayload,

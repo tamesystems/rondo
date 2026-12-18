@@ -2,6 +2,8 @@ import {
   commitsRowsSeparately,
   defineOperation,
   isJdeConfigurationError,
+  JdeConfigurationError,
+  JdeError,
   isJdeError,
   isNamedFormAck,
   type StandardSchemaV1,
@@ -14,6 +16,7 @@ import {
   isAisSessionExpiredError,
   sameIdentitySnapshot,
   withIdentity,
+  wrapOrchestrationClient,
   type IdentitySnapshot,
   type OrchestrationClient,
 } from './index.ts'
@@ -50,7 +53,7 @@ const READ_OP = defineOperation({
 })
 
 const WRITE_OP = defineOperation({
-  path: 'v3/orchestrator/ADJUST_STOCK',
+  path: 'orchestrator/ADJUST_STOCK',
   effect: 'mutation',
   encoding: 'tuples',
   inputs: makeSchema<{ readonly item: string; readonly qty: string }>(
@@ -65,6 +68,178 @@ const WRITE_OP = defineOperation({
 })
 
 describe('createTypedSender', () => {
+  it('keeps a synchronous abort inside invoke sent and observes the late rejection', async () => {
+    const controller = new AbortController()
+    const reason = new Error('Operator cancelled')
+    const reply = Promise.withResolvers<unknown>()
+    let calls = 0
+    const send = createTypedSender({
+      invoke: () => {
+        calls++
+        controller.abort(reason)
+        return reply.promise
+      },
+    })
+    const pending = send(WRITE_OP, { item: 'A', qty: '1' }, controller.signal)
+    await expect(pending).rejects.toBeInstanceOf(JdeError)
+    await expect(pending).rejects.toMatchObject({
+      code: 'cancelled',
+      dispatch: 'sent',
+      cause: reason,
+    })
+    expect(calls).toBe(1)
+    reply.reject(new Error('Late transport failure'))
+  })
+
+  it.each(['throw', 'reject'] as const)(
+    'keeps a client cancellation sent on %s',
+    async (failure) => {
+      const send = createTypedSender({
+        invoke: () => {
+          const error = new JdeError('cancelled', { dispatch: 'not-sent' })
+          if (failure === 'throw') {
+            throw error
+          }
+          return Promise.reject(error)
+        },
+      })
+      await expect(send(WRITE_OP, { item: 'A', qty: '1' })).rejects.toMatchObject({
+        code: 'cancelled',
+        dispatch: 'sent',
+      })
+    },
+  )
+
+  it('refuses an abort during input preparation before handoff', async () => {
+    const controller = new AbortController()
+    let calls = 0
+    const send = createTypedSender(
+      {
+        invoke: async () => {
+          calls++
+          return {}
+        },
+      },
+      {
+        checkCapability: () => {
+          controller.abort()
+          return undefined
+        },
+      },
+    )
+    await expect(send(WRITE_OP, { item: 'A', qty: '1' }, controller.signal)).rejects.toMatchObject({
+      code: 'cancelled',
+      dispatch: 'not-sent',
+    })
+    expect(calls).toBe(0)
+  })
+
+  it('uses the transmitted rows when a schema expands a repeating write', async () => {
+    const operation = defineOperation({
+      path: 'orchestrator/POST',
+      encoding: 'repeating',
+      effect: 'mutation',
+      inputs: {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate: () => ({ value: { header: {}, rows: [{ item: 'A' }, { item: 'B' }] } }),
+        },
+      } as StandardSchemaV1<{ header: object; rows: { item: string }[] }>,
+      response: WRITE_OP.response,
+      partialCommit: commitsRowsSeparately,
+    })
+    const send = createTypedSender({
+      invoke: async (_name, payload) => {
+        expect(payload).toHaveProperty('detailInputs.0.repeatingInputs.length', 2)
+        return { jde__status: 'ERROR', message: 'Second row failed' }
+      },
+    })
+    await expect(send(operation, { header: {}, rows: [{ item: 'A' }] })).rejects.toMatchObject({
+      code: 'uncertain',
+      dispatch: 'sent',
+    })
+  })
+
+  it('sends a versioned operation to its explicit REST URL', async () => {
+    let url = ''
+    const client = createAisRestClient({
+      baseUrl: 'https://ais.example.com',
+      auth: { mode: 'bearer', getAccessToken: () => 'token', user: { userId: 'A', userName: 'A' } },
+      fetch: async (target) => {
+        url = target
+        return new Response('{"qty":1,"jde__status":"SUCCESS"}')
+      },
+    })
+    await createTypedSender(client)({ ...READ_OP, path: 'v3/orchestrator/ADJUST' }, { item: 'A' })
+    expect(url).toBe('https://ais.example.com/jderest/v3/orchestrator/ADJUST')
+    url = ''
+    const wrapped = wrapOrchestrationClient(client, (_call, next) => next())
+    await expect(
+      createTypedSender(wrapped)(
+        { ...WRITE_OP, path: 'v3/orchestrator/ADJUST_STOCK' },
+        { item: 'A', qty: '1' },
+      ),
+    ).rejects.toBeInstanceOf(JdeConfigurationError)
+    expect(url).toBe('')
+  })
+
+  it('refuses versioned operations on an unversioned client before handoff', async () => {
+    let calls = 0
+    const send = createTypedSender({
+      invoke: async () => {
+        calls++
+        return {}
+      },
+    })
+    await expect(
+      send({ ...WRITE_OP, path: 'v3/orchestrator/ADJUST_STOCK' }, { item: 'A', qty: '1' }),
+    ).rejects.toBeInstanceOf(JdeConfigurationError)
+    expect(calls).toBe(0)
+  })
+
+  it('sends the sized fields while bearer preparation is pending', async () => {
+    const token = Promise.withResolvers<string>()
+    const bodies: unknown[] = []
+    const client = createAisRestClient({
+      baseUrl: 'https://ais.example.com',
+      auth: {
+        mode: 'bearer',
+        getAccessToken: () => token.promise,
+        user: { userId: 'A', userName: 'A' },
+      },
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)))
+        return new Response('{"qty":1,"jde__status":"SUCCESS"}')
+      },
+    })
+    const send = createTypedSender(client, { requestBytesMax: 64, metadataBytesOverhead: 0 })
+    const fields = { items: ['A'] }
+    const pending = send(
+      defineOperation({
+        path: READ_OP.path,
+        response: READ_OP.response,
+        effect: 'read',
+        encoding: 'fields',
+        inputs: makeSchema(isObj, 'expected fields'),
+      }),
+      fields,
+    )
+    fields.items.push('B'.repeat(100))
+    token.resolve('token')
+    await pending
+    expect(bodies).toEqual([expect.objectContaining({ items: ['A'] })])
+  })
+
+  it.each([NaN, Infinity, 0, -1, 1.5])(
+    'rejects requestBytesMax %s at construction',
+    (requestBytesMax) => {
+      expect(() => createTypedSender({ invoke: async () => ({}) }, { requestBytesMax })).toThrow(
+        JdeConfigurationError,
+      )
+    },
+  )
+
   const policyError = new Error('Unknown commit policy')
   it.each([
     ['one row', [{ item: 'A' }], commitsRowsSeparately, 'rejected'],
@@ -220,7 +395,10 @@ describe('createTypedSender', () => {
     const customSend = createTypedSender(client, {
       checkCapability: (op) => (op.path.startsWith('v3/') ? 'v3 not supported' : undefined),
     })
-    const err2 = await customSend(WRITE_OP, { item: 'A', qty: '1' }).catch((e: unknown) => e)
+    const err2 = await customSend(
+      { ...WRITE_OP, path: 'v3/orchestrator/ADJUST_STOCK' },
+      { item: 'A', qty: '1' },
+    ).catch((e: unknown) => e)
     expect(isJdeConfigurationError(err2)).toBe(true)
     expect(dispatched).toBe(0)
   })
@@ -276,6 +454,93 @@ describe('createTypedSender', () => {
 })
 
 describe('withIdentity', () => {
+  it('compares against the identity before an in-place session edit', async () => {
+    const identity = { userId: 'A', roles: ['picker'] }
+    let calls = 0
+    const guarded = withIdentity(
+      createTypedSender({
+        invoke: async () => {
+          calls++
+          return { qty: 1, jde__status: 'SUCCESS' }
+        },
+      }),
+      {
+        expected: identity,
+        getCurrentIdentity: () => identity,
+      },
+    )
+    identity.userId = 'B'
+    await expect(guarded(READ_OP, { item: 'A' })).rejects.toMatchObject({
+      code: 'credentials',
+      dispatch: 'not-sent',
+    })
+    identity.userId = 'A'
+    identity.roles.push('admin')
+    await expect(guarded(READ_OP, { item: 'A' })).rejects.toMatchObject({
+      code: 'credentials',
+      dispatch: 'not-sent',
+    })
+    expect(calls).toBe(0)
+  })
+
+  it('preserves atomic evidence and a frozen custom identity without structuredClone', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'structuredClone')
+    Reflect.deleteProperty(globalThis, 'structuredClone')
+    try {
+      const send = createTypedSender({
+        invoke: async () => ({ jde__status: 'ERROR', message: 'Adjustment rejected' }),
+      })
+      const operation = { ...WRITE_OP, partialCommit: () => false }
+      await expect(send(operation, { item: 'A', qty: '1' })).rejects.toMatchObject({
+        code: 'rejected',
+        dispatch: 'sent',
+      })
+      const session = { userId: 'A', station: { id: 1 } }
+      const guarded = withIdentity(send, {
+        expected: session,
+        getCurrentIdentity: () => session,
+        isSameIdentity: (actual, expected) => {
+          expect(Object.isFrozen(expected)).toBe(true)
+          expect(Object.isFrozen(expected.station)).toBe(true)
+          return actual.station.id === expected.station.id
+        },
+      })
+      guarded.assertCurrent()
+      session.station.id = 2
+      expect(() => guarded.assertCurrent()).toThrow('Active EnterpriseOne identity changed')
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(globalThis, 'structuredClone', descriptor)
+      }
+    }
+  })
+
+  it('rejects non-JSON custom identity data at construction', () => {
+    const send = createTypedSender({ invoke: async () => ({}) })
+    for (const station of [1n, () => 1, new Map([['id', 1]])]) {
+      const session = { userId: 'A', station }
+      expect(() =>
+        withIdentity(send, {
+          expected: session,
+          getCurrentIdentity: () => session,
+          isSameIdentity: () => true,
+        }),
+      ).toThrow(JdeConfigurationError)
+    }
+  })
+
+  it('snapshots nested identity values used by a custom comparator', () => {
+    const session = { userId: 'A', station: { id: 1 } }
+    const guarded = withIdentity(createTypedSender({ invoke: async () => ({}) }), {
+      expected: session,
+      getCurrentIdentity: () => session,
+      isSameIdentity: (current, expected) => current.station.id === expected.station.id,
+    })
+    guarded.assertCurrent()
+    session.station.id = 2
+    expect(() => guarded.assertCurrent()).toThrow('Active EnterpriseOne identity changed')
+  })
+
   it('blocks dispatch across await boundaries when identity expires, changes, or loses role', async () => {
     let dispatched = 0
     const client: OrchestrationClient = {

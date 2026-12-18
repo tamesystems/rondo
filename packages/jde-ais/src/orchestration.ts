@@ -59,6 +59,8 @@ export interface TransportLockFence {
  * @public
  */
 export interface OrchestrationDispatchOptions {
+  /** Explicit version requested for an orchestration invocation. */
+  readonly orchestrationVersion?: 'v3' | undefined
   /** Maximum response body bytes accepted before parsing an orchestration reply. */
   readonly responseBytesMax?: number | undefined
   /** Synchronous final authority check & single-use permit consumption run immediately before transport handoff. */
@@ -102,6 +104,8 @@ export interface OrchestrationFileOptions extends OrchestrationDispatchOptions {
  * @public
  */
 export interface OrchestrationClient {
+  /** The client routes invoke to the requested orchestration version. */
+  readonly supportsOrchestrationVersion?: true | undefined
   /** The transport enforces the supplied response byte limit before decoding the body. */
   readonly supportsResponseByteLimit?: true | undefined
   /**

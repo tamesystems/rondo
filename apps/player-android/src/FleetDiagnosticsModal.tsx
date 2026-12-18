@@ -47,6 +47,7 @@ export function instrumentEnterpriseOneTelemetry(
   const env = enterpriseOne.user.environment
   const client: OrchestrationClient = {
     ...inner,
+    supportsOrchestrationVersion: undefined,
     async invoke(orchestration, payload) {
       const started = Date.now()
       try {

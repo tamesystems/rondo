@@ -200,6 +200,7 @@ describe('R5.4: intent-typed invokeBinding, fail-closed classifyThrown & post-po
     const uncertainCases: readonly unknown[] = [
       new Error('Socket reset'),
       new JdeError('network'),
+      new JdeError('cancelled', { dispatch: 'sent', cause: new Error('Operator cancelled') }),
       new TypeError('Failed to fetch'),
       new OutcomeUnknownError('Timeout waiting for AIS'),
       new AisSessionExpiredError('HTTP 200 expired-token envelope', 200),
