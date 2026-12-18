@@ -10,6 +10,8 @@ import {
   type AISBinaryUploadPart,
   type BinaryFileLike,
   type IdentitySnapshot,
+  type AISServiceOptions,
+  type OrchestrationClient,
 } from '@tamesystems/jde-ais'
 import {
   CAPABILITIES_SERVICE,
@@ -17,11 +19,15 @@ import {
   SERVICE_VERSION_2,
   SERVICE_VERSION_3,
 } from '@tamesystems/jde-ais/discover'
+import { fetchDataServiceNextPage } from '@tamesystems/jde-ais/data-service'
+import { uploadMediaObjectFile } from '@tamesystems/jde-ais/media-objects'
+import { executeWidget } from '@tamesystems/jde-ais/watchlist'
 import { fetchJargonLabels } from '@tamesystems/jde-ais/jargon'
 import { runTransportConformance, type TransportScenarioKind } from '@tamesystems/jde-ais/testing'
 import { fetchUdcOptions } from '@tamesystems/jde-ais/udc'
 import {
   defineOperation,
+  JdeConfigurationError,
   isJdeConfigurationError,
   isJdeError,
   isNamedFormAck,
@@ -961,6 +967,19 @@ describe('integration with @tamesystems/jde-ais & @tamesystems/jde-wire', () => 
     expect(labels).toEqual({ DOCO: 'Order Number' })
   })
 
+  it('keeps a code-only expiry sent through a typed mutation', async () => {
+    const { host, calls } = createLocalFakeHost({
+      respond: (cb) => cb('{"errorCode":"SESSION_EXPIRED"}'),
+    })
+    const send = createTypedSender(connectHost(host).client)
+    await expect(send(RELEASE_HOLD_OP, { OrderNumber: '240118' })).rejects.toMatchObject({
+      name: 'AisSessionExpiredError',
+      dispatch: 'sent',
+      status: undefined,
+    })
+    expect(calls).toHaveLength(1)
+  })
+
   it('never confirms an empty {} JAS callback as a mutation acknowledgement under createTypedSender', async () => {
     const { host } = createLocalFakeHost({ respond: (cb) => cb('{}') })
     const e1 = connectHost({ hostWindow: { top: host } })
@@ -1041,5 +1060,339 @@ describe('integration with @tamesystems/jde-ais & @tamesystems/jde-wire', () => 
     expectTypeOf<Window>().toExtend<HostWindowLike>()
     expectTypeOf<Window>().toExtend<PageHelperWindow>()
     expectTypeOf<MessageEvent>().toExtend<CafeOneInterconnectEvent>()
+  })
+})
+
+const routes = ['orchestration', 'service', 'files'] as const
+
+function dispatch(
+  client: OrchestrationClient,
+  route: (typeof routes)[number],
+  options: AISServiceOptions = {},
+  payload: Record<string, unknown> = {},
+) {
+  switch (route) {
+    case 'orchestration':
+      return client.invoke('O', payload, options)
+    case 'service':
+      return client.callAISService!('/service.ais', payload, options)
+    case 'files':
+      return client.invokeWithFiles!('O', payload, null, options)
+  }
+}
+
+function allRoutes(respond: (callback: AISServiceCallback) => void) {
+  return createLocalFakeHost({ respond, respondService: respond, respondFiles: respond })
+}
+
+function throwOnRead(target: object, key: PropertyKey) {
+  return Object.defineProperty(target, key, {
+    get() {
+      throw new JdeConfigurationError('after handoff')
+    },
+  })
+}
+
+describe.each(routes)('%s dispatch', (route) => {
+  it('treats both expiry codes as sent without an HTTP status', async () => {
+    for (const code of ['SESSION_EXPIRED', 'INVALID_TOKEN']) {
+      for (const key of ['errorCode', 'code']) {
+        const { host } = allRoutes((cb) => cb({ [key]: code, jde__status: 'SUCCESS' }))
+        await expect(dispatch(connectHost(host).client, route)).rejects.toMatchObject({
+          name: 'AisSessionExpiredError',
+          dispatch: 'sent',
+          status: undefined,
+        })
+      }
+    }
+  })
+
+  it('contains callback inspection and never adopts a thenable', async () => {
+    for (const reply of [
+      '<html>login</html>',
+      throwOnRead({}, 'then'),
+      throwOnRead({}, 'errorCode'),
+      Promise.resolve({ ok: true }),
+      { sysErrors: throwOnRead([], 0) },
+    ]) {
+      const { host } = allRoutes((cb) => queueMicrotask(() => cb(reply)))
+      throwOnRead(host, 'CheckForOracleSSOLoginPage')
+      await expect
+        .soft(dispatch(connectHost(host).client, route))
+        .rejects.toBeInstanceOf(OutcomeUnknownError)
+    }
+  })
+
+  it('preserves business data when the host changes its reply after the callback', async () => {
+    const { host } = allRoutes((cb) => {
+      const reply = JSON.parse('{"then":"later"}') as object
+      cb(reply)
+      throwOnRead(reply, 'then')
+      cb('<html>login</html>')
+    })
+    const check = vi.fn()
+    host.CheckForOracleSSOLoginPage = check
+    await expect(dispatch(connectHost(host).client, route)).resolves.toHaveProperty('then', 'later')
+    expect(check).not.toHaveBeenCalled()
+  })
+
+  it('keeps a proxy throw uncertain even if diagnostics throw', async () => {
+    const fail = () => {
+      throw new JdeConfigurationError('after handoff')
+    }
+    const logging = vi.spyOn(console, 'error').mockImplementation(fail)
+    try {
+      await expect(
+        dispatch(connectHost(allRoutes(fail).host).client, route),
+      ).rejects.toBeInstanceOf(OutcomeUnknownError)
+    } finally {
+      logging.mockRestore()
+    }
+  })
+
+  it('prepares once before checking authority and preserves a denied permit', async () => {
+    const order: string[] = []
+    const { host } = allRoutes((cb) => {
+      order.push('send')
+      cb({})
+    })
+    const { client } = connectHost(host)
+    const payload = {
+      get id() {
+        order.push('prepare')
+        return '001'
+      },
+    }
+    const beforeSend = () => {
+      order.push('guard')
+    }
+    await dispatch(client, route, { beforeSend }, payload)
+    expect(order).toEqual(['prepare', 'guard', 'send'])
+    order.length = 0
+    const denied = new JdeConfigurationError('session changed')
+    let current = true
+    const changed = {
+      get id() {
+        current = false
+        return '001'
+      },
+    }
+    await expect(async () =>
+      dispatch(
+        client,
+        route,
+        {
+          beforeSend() {
+            if (!current) {
+              throw denied
+            }
+          },
+        },
+        changed,
+      ),
+    ).rejects.toBe(denied)
+    await expect(async () =>
+      dispatch(
+        client,
+        route,
+        { beforeSend },
+        {
+          get id(): never {
+            throw denied
+          },
+        },
+      ),
+    ).rejects.toBe(denied)
+    expect(order).toEqual([])
+  })
+
+  it('refuses a replaced proxy before consuming a permit', async () => {
+    const respond = vi.fn((cb: AISServiceCallback) => cb({}))
+    const { host } = allRoutes(respond)
+    const { client } = connectHost(host)
+    host.AISProxy = allRoutes(respond).host.AISProxy
+    host.getUserId = () => 'USER2'
+    const beforeSend = vi.fn()
+    await expect(async () => dispatch(client, route, { beforeSend })).rejects.toBeInstanceOf(
+      JdeConfigurationError,
+    )
+    expect(beforeSend).not.toHaveBeenCalled()
+    expect(respond).not.toHaveBeenCalled()
+  })
+
+  it('refuses version and byte requirements before dispatch', async () => {
+    const respond = vi.fn((cb: AISServiceCallback) => cb('{}'))
+    const { client } = connectHost(allRoutes(respond).host)
+    const beforeSend = vi.fn()
+    for (const options of [
+      { orchestrationVersion: 'v3', responseBytesMax: 1 },
+      { orchestrationVersion: 'v3' },
+      { responseBytesMax: 1 },
+    ] as const) {
+      await expect(async () =>
+        dispatch(client, route, { ...options, beforeSend }),
+      ).rejects.toBeInstanceOf(JdeConfigurationError)
+    }
+    expect(beforeSend).not.toHaveBeenCalled()
+    expect(respond).not.toHaveBeenCalled()
+  })
+})
+
+describe('host ownership and service fidelity', () => {
+  it('rejects conflicting page and discovery hosts', () => {
+    const { host } = createLocalFakeHost()
+    const page = { top: createLocalFakeHost().host, callAISService: vi.fn() }
+    expect(() => connectHost(host, { hostWindow: page })).toThrow(JdeConfigurationError)
+    expect(() => connectHost(host, { pageWindow: page })).toThrow(JdeConfigurationError)
+  })
+
+  it('never borrows ambient helpers or switches an invalid explicit host', () => {
+    const { host } = createLocalFakeHost()
+    vi.stubGlobal('window', { top: createLocalFakeHost().host, callAISService: vi.fn() })
+    try {
+      expect.soft('callAISService' in connectHost(host).client).toBe(false)
+      Reflect.deleteProperty(host.AISProxy, 'callOrchestration')
+      expect.soft(() => connectHost(host)).toThrow(JdeConfigurationError)
+      expect.soft(() => connectHost(host, {})).toThrow(JdeConfigurationError)
+      Object.defineProperty(host, 'AISProxy', {
+        get() {
+          throw new Error('blocked')
+        },
+      })
+      expect.soft(() => connectHost(host)).toThrow(JdeConfigurationError)
+      expect.soft(() => connectHost(host, {})).toThrow(JdeConfigurationError)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('refuses multipart and binary services before calling the host', async () => {
+    const { host, serviceCalls } = createLocalFakeHost({ respondService: (cb) => cb({}) })
+    const { client } = connectHost(host)
+    const beforeSend = vi.fn()
+    const part = { fileName: 'a.pdf', mimeType: 'application/pdf', bytes: new Uint8Array([1, 2]) }
+    await expect
+      .soft(
+        uploadMediaObjectFile(client, { ...part, moStructure: 'GT', moKey: ['1'] }, { beforeSend }),
+      )
+      .rejects.toBeInstanceOf(JdeConfigurationError)
+    for (const options of [
+      { files: [part] },
+      { payloadField: 'moAdd' },
+      { responseType: 'binary' },
+    ] as const) {
+      await expect
+        .soft(async () => dispatch(client, 'service', { ...options, beforeSend }))
+        .rejects.toBeInstanceOf(JdeConfigurationError)
+    }
+    expect(beforeSend).not.toHaveBeenCalled()
+    expect(serviceCalls).toEqual([])
+  })
+
+  it('binds a detached version-only helper without advertising metadata', async () => {
+    const pageWindow = {
+      callAISServiceV2(_input: unknown, _service: string, cb: AISServiceCallback) {
+        cb({ bound: this === pageWindow })
+      },
+    }
+    const { client } = connectHost(createLocalFakeHost().host, { pageWindow })
+    await expect(dispatch(client, 'service', { version: SERVICE_VERSION_2 })).resolves.toEqual({
+      bound: true,
+    })
+    expect('discover' in client).toBe(false)
+    expect('capabilities' in client).toBe(false)
+  })
+
+  it('prepares file options and binds the file receiver before the guard', async () => {
+    const { host } = createLocalFakeHost()
+    const proxy = host.AISProxy
+    const order: string[] = []
+    proxy.callOrchestrationHandleFiles = function (input, files, download, name, cb) {
+      order.push('send')
+      cb({ bound: this === proxy, input, files, download, name })
+    }
+    const { client } = connectHost(host)
+    const response = client.invokeWithFiles!('O', {}, null, {
+      get isDownload() {
+        order.push('download')
+        return true
+      },
+      beforeSend() {
+        order.push('guard')
+      },
+    })
+    expect(order).toEqual(['download', 'guard', 'send'])
+    await expect(response).resolves.toEqual({
+      bound: true,
+      input: {},
+      files: null,
+      download: true,
+      name: 'O',
+    })
+  })
+
+  it('requires an exact helper or native service route', async () => {
+    const helper = vi.fn((_input: unknown, _service: string, cb: AISServiceCallback) => cb({}))
+    const pageWindow = { callAISService: helper }
+    const { host, serviceCalls } = createLocalFakeHost({ respondService: (cb) => cb({ ok: true }) })
+    const native = connectHost(host, { pageWindow }).client
+    await native.callAISService!('/service.ais', {}, { version: SERVICE_VERSION_3 })
+    expect
+      .soft(serviceCalls)
+      .toEqual([{ service: '/service.ais', payload: {}, version: SERVICE_VERSION_3 }])
+    const base = connectHost(createLocalFakeHost().host, { pageWindow }).client
+    await expect
+      .soft(fetchDataServiceNextPage(base, 'page=1'))
+      .rejects.toBeInstanceOf(JdeConfigurationError)
+    const v2 = connectHost(createLocalFakeHost().host, {
+      pageWindow: { ...pageWindow, callAISServiceV2: helper },
+    }).client
+    await expect.soft(executeWidget(v2, 'W1')).rejects.toBeInstanceOf(JdeConfigurationError)
+    const beforeSend = vi.fn()
+    await expect
+      .soft(async () => dispatch(base, 'service', { version: SERVICE_VERSION_2, beforeSend }))
+      .rejects.toBeInstanceOf(JdeConfigurationError)
+    expect(beforeSend).not.toHaveBeenCalled()
+    expect(helper).not.toHaveBeenCalled()
+  })
+
+  it.each(['discover', 'capabilities'] as const)(
+    'checks %s envelopes and accepts real empty lists',
+    async (probe) => {
+      const empty = probe === 'discover' ? { services: [] } : { capabilityList: [] }
+      let reply: unknown = empty
+      const { host } = createLocalFakeHost({ respondService: (cb) => cb(reply) })
+      const { client } = connectHost(host)
+      await expect(client[probe]!()).resolves.toEqual(
+        probe === 'discover' ? [] : { capabilities: [] },
+      )
+      if (probe === 'discover') {
+        reply = [{ name: 'O', description: 'Invalid Token' }]
+        await expect.soft(client.discover!()).resolves.toMatchObject([{ name: 'O' }])
+      }
+      for (reply of [
+        { status: 'ERROR', message: 'Access denied' },
+        { ...empty, status: 'ERROR' },
+        { unexpected: true },
+      ]) {
+        await expect.soft(client[probe]!()).rejects.toBeInstanceOf(OutcomeUnknownError)
+        await expect(client.callAISService!('/raw', {})).resolves.toEqual(reply)
+      }
+    },
+  )
+
+  it('keeps login and token terms in business data verbatim', async () => {
+    const check = vi.fn((text: string) => text.includes('Oracle Access Manager'))
+    for (const reply of [
+      { jde__status: 'SUCCESS', product: 'Oracle Access Manager' },
+      { jde__status: 'SUCCESS', description: 'Invalid Token' },
+    ]) {
+      const { host } = createLocalFakeHost({
+        respond: (cb) => cb('product' in reply ? JSON.stringify(reply) : reply),
+      })
+      host.CheckForOracleSSOLoginPage = check
+      await expect.soft(connectHost(host).client.invoke('O', {})).resolves.toEqual(reply)
+    }
+    expect(check).not.toHaveBeenCalled()
   })
 })

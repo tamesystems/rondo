@@ -1,7 +1,7 @@
 import {
   AisSessionExpiredError,
   DEFAULT_TIMEOUT_MS,
-  describeError,
+  RESPONSE_CHARS_MAX,
   outcomeUnknown,
   parseResponse,
   withTimeout,
@@ -10,6 +10,7 @@ import {
   type BinaryFileLike,
   type EnterpriseOne,
   type OrchestrationClient,
+  type OrchestrationDispatchOptions,
   type OrchestrationFileOptions,
   type OrchestrationPayload,
 } from '@tamesystems/jde-ais'
@@ -21,7 +22,7 @@ import {
   SERVICE_VERSION_2,
   SERVICE_VERSION_3,
 } from '@tamesystems/jde-ais/discover'
-import { isInvalidAisTokenReply, JdeConfigurationError } from '@tamesystems/jde-wire'
+import { classifyReply, JdeConfigurationError, RESPONSE_BYTES_MAX } from '@tamesystems/jde-wire'
 
 import { buildShellCapabilities } from './shell-capabilities.ts'
 import type {
@@ -29,6 +30,7 @@ import type {
   AISServiceCaller,
   ConnectHostOptions,
   EnterpriseOneHost,
+  HostWindowLike,
   PageHelperWindow,
 } from './types.ts'
 import { readEnterpriseUser } from './user-profile.ts'
@@ -59,117 +61,76 @@ function normalizeServiceCall(
     service,
     version: options?.version,
     method: options?.method,
-    path: options?.path,
+    path: options?.path?.slice(),
   }
 }
+
+type PreparedCall = (callback: AISServiceCallback) => void
 
 type VersionedServiceBridge = (
   input: unknown,
   service: string,
-  callback: AISServiceCallback,
   options?: AISServiceOptions,
-) => void
+) => PreparedCall
 
-function makeHelperCaller(receiver: {
-  callAISService?: unknown
-  callAISServiceV2?: unknown
-  callAISServiceV3?: unknown
-}): VersionedServiceBridge {
-  const base = receiver.callAISService as AISServiceCaller
-  const v2 =
-    typeof receiver.callAISServiceV2 === 'function'
-      ? (receiver.callAISServiceV2 as AISServiceCaller)
-      : undefined
-  const v3 =
-    typeof receiver.callAISServiceV3 === 'function'
-      ? (receiver.callAISServiceV3 as AISServiceCaller)
-      : undefined
-  return (input, service, cb, options) => {
-    const resolved = normalizeServiceCall(service, options)
-    const safeInput = clonePayload(input)
-    if (resolved.version === SERVICE_VERSION_2 && v2 !== undefined) {
-      v2.call(receiver, safeInput, resolved.service, cb)
-      return
-    }
-    if (resolved.version === SERVICE_VERSION_3 && v3 !== undefined) {
-      v3.call(receiver, safeInput, resolved.service, cb)
-      return
-    }
-    base.call(receiver, safeInput, resolved.service, cb)
-  }
+function serviceHelpers(receiver: PageHelperWindow | undefined) {
+  const bind = (fn: unknown) =>
+    typeof fn === 'function' ? (fn as AISServiceCaller).bind(receiver) : undefined
+  return new Map<string | undefined, AISServiceCaller | undefined>([
+    [undefined, bind(receiver?.callAISService)],
+    [SERVICE_VERSION_2, bind(receiver?.callAISServiceV2)],
+    [SERVICE_VERSION_3, bind(receiver?.callAISServiceV3)],
+  ])
 }
 
 function resolveServiceCaller(
   host: EnterpriseOneHost,
+  proxy: EnterpriseOneHost['AISProxy'],
   pageWindow: PageHelperWindow | undefined,
-): { readonly call: VersionedServiceBridge; readonly discoverService: string } | undefined {
+) {
   const discoverService =
     typeof pageWindow?.DISCOVER_SERVICE === 'string' && pageWindow.DISCOVER_SERVICE.trim() !== ''
       ? pageWindow.DISCOVER_SERVICE
       : DISCOVER_SERVICE
-  const nativeCallService =
-    typeof host.AISProxy.callService === 'function' ? host.AISProxy.callService : undefined
-  if (typeof pageWindow?.callAISService === 'function') {
-    const helperCall = makeHelperCaller(pageWindow)
-    return {
-      call: (input, service, cb, options) => {
-        // `e1pagehelper.js` `callAISService` drops explicit `method` (GET) and `path` options;
-        // delegate those directly to `top.AISProxy.callService` when present.
-        if (
-          nativeCallService !== undefined &&
-          (options?.method !== undefined || options?.path !== undefined)
-        ) {
-          const resolved = normalizeServiceCall(service, options)
-          nativeCallService.call(
-            host.AISProxy,
-            clonePayload(input),
-            resolved.service,
-            cb,
-            resolved.version,
-            resolved.method,
-            resolved.path,
-          )
-          return
-        }
-        helperCall(input, service, cb, options)
-      },
-      discoverService,
-    }
+  const fn = proxy.callService
+  const native = typeof fn === 'function' ? fn.bind(proxy) : undefined
+  const page = serviceHelpers(pageWindow)
+  const top = serviceHelpers(host)
+  if (!native && ![...page.values(), ...top.values()].some(Boolean)) {
+    return undefined
   }
-  if (nativeCallService !== undefined) {
-    return {
-      call: (input, service, cb, options) => {
-        const resolved = normalizeServiceCall(service, options)
-        nativeCallService.call(
-          host.AISProxy,
-          clonePayload(input),
-          resolved.service,
-          cb,
-          resolved.version,
-          resolved.method,
-          resolved.path,
-        )
-      },
-      discoverService,
-    }
+  return {
+    discoverService,
+    metadata: Boolean(native ?? page.get(undefined) ?? top.get(undefined)),
+    call: (input: unknown, service: string, options: AISServiceOptions = {}): PreparedCall => {
+      const { files, payloadField, responseType } = options
+      if (files !== undefined || payloadField !== undefined || responseType === 'binary') {
+        throw new JdeConfigurationError('Page services only support JSON requests and replies.')
+      }
+      const { version, method, path } = normalizeServiceCall(service, options)
+      const safeInput = clonePayload(input)
+      const helper = page.get(version) ?? (native ? undefined : top.get(version))
+      if (helper && method === undefined && path === undefined) {
+        return (cb) => helper(safeInput, service, cb)
+      }
+      if (native) {
+        return (cb) => native(safeInput, service, cb, version, method, path)
+      }
+      throw new JdeConfigurationError('Unsupported service version, method or path.')
+    },
   }
-  if (typeof host.callAISService === 'function') {
-    return { call: makeHelperCaller(host), discoverService }
-  }
-  return undefined
 }
 
 function isSsoSignInResponse(host: EnterpriseOneHost, response: unknown): boolean {
-  if (typeof response !== 'string' || typeof host.CheckForOracleSSOLoginPage !== 'function') {
+  if (
+    typeof response !== 'string' ||
+    response.length > RESPONSE_CHARS_MAX ||
+    !response.trimStart().startsWith('<')
+  ) {
     return false
   }
-  try {
-    return Boolean(
-      (host.CheckForOracleSSOLoginPage as (text: string) => unknown).call(host, response),
-    )
-  } catch {
-    return false
-  }
+  const check = host.CheckForOracleSSOLoginPage
+  return typeof check === 'function' && Boolean(check.call(host, response))
 }
 
 /**
@@ -183,18 +144,33 @@ function isSsoSignInResponse(host: EnterpriseOneHost, response: unknown): boolea
  * - All other parsed replies (including `{}`) are returned verbatim for downstream classification.
  */
 function decodeHostResponse(host: EnterpriseOneHost, label: string, response: unknown): unknown {
-  if (isSsoSignInResponse(host, response)) {
+  let parsed: unknown
+  let expired: boolean
+  let login: boolean
+  try {
+    login = isSsoSignInResponse(host, response)
+    parsed = login ? null : parseResponse(response)
+    if (typeof (parsed as { then?: unknown } | null)?.then === 'function') {
+      throw new Error('Unexpected promise-like reply')
+    }
+    const codes = isPlainRecord(parsed) ? [parsed['code'], parsed['errorCode']] : []
+    expired =
+      codes.includes('SESSION_EXPIRED') ||
+      codes.includes('INVALID_TOKEN') ||
+      classifyReply(parsed).status === 'expired'
+    // A host-owned object could acquire a throwing or callable then between promise resolutions.
+    if (typeof response !== 'string') {
+      parsed = structuredClone(parsed)
+    }
+  } catch (error: unknown) {
+    throw outcomeUnknown(`Unreadable response from ${label}.`, error)
+  }
+  if (login) {
     throw outcomeUnknown(
       `Your EnterpriseOne session appears to have expired while calling ${label}. Sign in again and verify EnterpriseOne.`,
     )
   }
-  let parsed: unknown
-  try {
-    parsed = parseResponse(response)
-  } catch (error: unknown) {
-    throw outcomeUnknown(`Unreadable response from ${label}.`, error)
-  }
-  if (isInvalidAisTokenReply(parsed)) {
+  if (expired) {
     throw new AisSessionExpiredError(
       'Your EnterpriseOne session token is no longer valid. Sign in again.',
     )
@@ -202,78 +178,99 @@ function decodeHostResponse(host: EnterpriseOneHost, label: string, response: un
   return parsed
 }
 
-function invokeService(
+function createHandoff(
   host: EnterpriseOneHost,
+  proxy: EnterpriseOneHost['AISProxy'],
+  timeoutMs: number,
+) {
+  return (orchestration: string, send: PreparedCall, options?: OrchestrationDispatchOptions) => {
+    const { orchestrationVersion, responseBytesMax, beforeSend } = options ?? {}
+    if (
+      orchestrationVersion !== undefined ||
+      (responseBytesMax !== undefined && responseBytesMax !== RESPONSE_BYTES_MAX)
+    ) {
+      throw new JdeConfigurationError(
+        'EnterpriseOne pages cannot enforce an orchestration version or custom response byte limit.',
+      )
+    }
+    if (host.AISProxy !== proxy) {
+      throw new JdeConfigurationError('The EnterpriseOne connection changed. Reconnect.')
+    }
+    let settled = false
+    const call = new Promise<unknown>((resolve, reject) => {
+      const callback = (response: unknown) => {
+        if (settled) {
+          return
+        }
+        settled = true
+        try {
+          resolve(decodeHostResponse(host, orchestration, response))
+        } catch (error: unknown) {
+          reject(error)
+        }
+      }
+      beforeSend?.()
+      try {
+        send(callback)
+      } catch (error: unknown) {
+        settled = true
+        reject(outcomeUnknown(`EnterpriseOne couldn’t send ${orchestration}.`, error))
+      }
+    })
+    return withTimeout(call, orchestration, timeoutMs).finally(() => {
+      settled = true
+    })
+  }
+}
+
+type Handoff = ReturnType<typeof createHandoff>
+
+function invokeService(
+  handoff: Handoff,
   caller: VersionedServiceBridge,
   service: string,
   payload: unknown,
-  timeoutMs: number,
   options?: AISServiceOptions,
 ): Promise<unknown> {
-  // Run synchronous final dispatch authority check right before Classic Page host handoff.
-  options?.beforeSend?.()
-  const call = new Promise<unknown>((resolve, reject) => {
-    try {
-      caller(
-        payload,
-        service,
-        (response) => {
-          try {
-            resolve(decodeHostResponse(host, service, response))
-          } catch (error: unknown) {
-            reject(error)
-          }
-        },
-        options,
-      )
-    } catch (error: unknown) {
-      console.error('EnterpriseOne: the AIS service call failed.', describeError(error))
-      reject(outcomeUnknown(`EnterpriseOne couldn’t call ${service}.`, error))
-    }
-  })
-  return withTimeout(call, service, timeoutMs)
+  return handoff(service, caller(payload, service, options), options)
 }
 
 function buildFilesInvoker(
-  host: EnterpriseOneHost,
-  timeoutMs: number,
+  proxy: EnterpriseOneHost['AISProxy'],
+  handoff: Handoff,
 ): NonNullable<OrchestrationClient['invokeWithFiles']> | undefined {
-  const fn = host.AISProxy.callOrchestrationHandleFiles
+  const fn = proxy.callOrchestrationHandleFiles
   if (typeof fn !== 'function') {
     return undefined
   }
-  return (
+  return async (
     orchestration: string,
     payload: OrchestrationPayload,
     files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null,
     options?: OrchestrationFileOptions,
   ) => {
     const cloned = clonePayload(payload)
-    // Run synchronous final dispatch authority check right before Classic Page host handoff.
-    options?.beforeSend?.()
-    const call = new Promise<unknown>((resolve, reject) => {
-      try {
-        fn.call(
-          host.AISProxy,
-          cloned,
-          files,
-          options?.isDownload ?? false,
-          orchestration,
-          (response) => {
-            try {
-              resolve(decodeHostResponse(host, orchestration, response))
-            } catch (error: unknown) {
-              reject(error)
-            }
-          },
-        )
-      } catch (error: unknown) {
-        console.error('EnterpriseOne: file orchestration call failed.', describeError(error))
-        reject(outcomeUnknown(`EnterpriseOne couldn’t send files to ${orchestration}.`, error))
-      }
-    })
-    return withTimeout(call, orchestration, timeoutMs)
+    const send = fn.bind(proxy, cloned, files, options?.isDownload ?? false, orchestration)
+    return handoff(orchestration, send, options)
   }
+}
+
+function metadata<T>(response: unknown, keys: [string, string], parse: (value: unknown) => T): T {
+  try {
+    if (Array.isArray(response)) {
+      return parse({ [keys[0]]: response })
+    }
+    if (
+      isPlainRecord(response) &&
+      classifyReply(response).status === 'ok' &&
+      keys.some((key) => Object.hasOwn(response, key) && Array.isArray(response[key]))
+    ) {
+      return parse(response)
+    }
+  } catch (error) {
+    throw outcomeUnknown('Could not read EnterpriseOne service information.', error)
+  }
+  throw outcomeUnknown('EnterpriseOne did not return the requested service information.')
 }
 
 function resolveConnectionInputs(
@@ -284,26 +281,24 @@ function resolveConnectionInputs(
   readonly options: ConnectHostOptions
   readonly pageWindow: PageHelperWindow | undefined
 } {
-  if (maybeOptions !== undefined || isEnterpriseOneHost(hostOrOptions)) {
-    const host = hostOrOptions as EnterpriseOneHost
-    const options = maybeOptions ?? {}
-    const pageWindow =
-      'pageWindow' in options
-        ? options.pageWindow
-        : (options.hostWindow ?? readDefaultBrowserWindow())
-    return { host, options, pageWindow }
-  }
-  const options: ConnectHostOptions = hostOrOptions ?? {}
-  const host = findHost(options.hostWindow)
-  if (host === undefined) {
+  const explicit =
+    maybeOptions !== undefined ||
+    (hostOrOptions !== undefined && ('AISProxy' in hostOrOptions || 'getUserId' in hostOrOptions))
+  const options: ConnectHostOptions =
+    (explicit ? maybeOptions : (hostOrOptions as ConnectHostOptions)) ?? {}
+  const source = options.hostWindow ?? (explicit ? undefined : readDefaultBrowserWindow())
+  const host = explicit ? hostOrOptions : findHost(source)
+  if (!isEnterpriseOneHost(host)) {
     throw new JdeConfigurationError(
       'EnterpriseOne host window was not found. Ensure this page is embedded in JD Edwards EnterpriseOne or pass hostWindow.',
     )
   }
-  const pageWindow =
-    'pageWindow' in options
-      ? options.pageWindow
-      : (options.hostWindow ?? readDefaultBrowserWindow())
+  const pageWindow = 'pageWindow' in options ? options.pageWindow : source
+  const conflicts = (page?: HostWindowLike) =>
+    page && (page.top !== undefined || 'AISProxy' in page) && findHost(page) !== host
+  if ([source, pageWindow].some(conflicts)) {
+    throw new JdeConfigurationError('The EnterpriseOne page belongs to a different host.')
+  }
   return { host, options, pageWindow }
 }
 
@@ -327,69 +322,60 @@ export function connectHost(
   hostOrOptions?: EnterpriseOneHost | ConnectHostOptions,
   maybeOptions?: ConnectHostOptions,
 ): EnterpriseOne {
-  const { host, options, pageWindow } = resolveConnectionInputs(hostOrOptions, maybeOptions)
+  try {
+    return connect(resolveConnectionInputs(hostOrOptions, maybeOptions))
+  } catch (error) {
+    if (error instanceof JdeConfigurationError) {
+      throw error
+    }
+    throw new JdeConfigurationError('Could not read the EnterpriseOne host or signed-in user.', {
+      cause: error,
+    })
+  }
+}
+
+function connect(inputs: ReturnType<typeof resolveConnectionInputs>): EnterpriseOne {
+  const { host, options, pageWindow } = inputs
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const serviceBridge = resolveServiceCaller(host, pageWindow)
-  const invokeWithFiles = buildFilesInvoker(host, timeoutMs)
+  const proxy = host.AISProxy
+  const invoke = proxy.callOrchestration.bind(proxy)
+  const handoff = createHandoff(host, proxy, timeoutMs)
+  const serviceBridge = resolveServiceCaller(host, proxy, pageWindow)
+  const invokeWithFiles = buildFilesInvoker(proxy, handoff)
 
   const client: OrchestrationClient = {
     supportsDispatchBarrier: true,
-    invoke(orchestration, payload, dispatchOptions) {
+    async invoke(orchestration, payload, dispatchOptions) {
       const cloned = clonePayload(payload)
-      // Run synchronous final dispatch authority check right before Classic Page host handoff.
-      dispatchOptions?.beforeSend?.()
-      // The proxy's one known channel is this callback; E1AJAX has error paths that never fire it,
-      // so silent failures settle through `withTimeout` as `OrchestrationTimeoutError`.
-      const call = new Promise<unknown>((resolve, reject) => {
-        try {
-          host.AISProxy.callOrchestration(orchestration, cloned, (response) => {
-            try {
-              resolve(decodeHostResponse(host, orchestration, response))
-            } catch (error: unknown) {
-              // Often a sign-in page after the session ended; the request may still have run.
-              reject(error)
-            }
-          })
-        } catch (error: unknown) {
-          // The proxy's internals aren't guaranteed, so a throw can't prove nothing was sent.
-          console.error('EnterpriseOne: the host call failed.', describeError(error))
-          reject(outcomeUnknown(`EnterpriseOne couldn’t send ${orchestration}.`, error))
-        }
-      })
-      return withTimeout(call, orchestration, timeoutMs)
+      return handoff(orchestration, (cb) => invoke(orchestration, cloned, cb), dispatchOptions)
     },
     ...(serviceBridge === undefined
       ? {}
       : {
-          callAISService(service, payload, serviceOptions) {
-            return invokeService(
-              host,
-              serviceBridge.call,
-              service,
-              payload,
-              timeoutMs,
-              serviceOptions,
-            )
+          async callAISService(service, payload, serviceOptions) {
+            return invokeService(handoff, serviceBridge.call, service, payload, serviceOptions)
           },
+        }),
+    ...(!serviceBridge?.metadata
+      ? {}
+      : {
           async discover() {
             const response = await invokeService(
-              host,
+              handoff,
               serviceBridge.call,
               serviceBridge.discoverService,
               {},
-              timeoutMs,
             )
-            return parseDiscoverResponse(response)
+            return metadata(response, ['orchestrations', 'services'], parseDiscoverResponse)
           },
           async capabilities() {
             const response = await invokeService(
-              host,
+              handoff,
               serviceBridge.call,
               CAPABILITIES_SERVICE,
               {},
-              timeoutMs,
             )
-            return parseCapabilitiesResponse(response)
+            return metadata(response, ['capabilityList', 'capabilities'], parseCapabilitiesResponse)
           },
         }),
     ...(invokeWithFiles === undefined ? {} : { invokeWithFiles }),

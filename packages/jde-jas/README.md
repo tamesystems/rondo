@@ -8,29 +8,34 @@ Embedded browser adapter for JD Edwards EnterpriseOne JAS Classic Pages. Connect
   - Raw JSON replies from `top.AISProxy` are returned verbatim without manufacturing HTTP 200 status codes or synthetic business acknowledgements.
   - Silent / dropped proxy callbacks settle to `OrchestrationTimeoutError` (extending `OutcomeUnknownError`).
   - Malformed JSON, oversized strings, synchronous proxy throws, and Oracle SSO login HTML redirects settle to `OutcomeUnknownError`.
-  - Explicit AIS invalid-token envelopes reject with `AisSessionExpiredError` (with `status: undefined`, preserving unavailable HTTP status).
+  - Callback expiry evidence, including `SESSION_EXPIRED` and `INVALID_TOKEN`, raises `AisSessionExpiredError` with `dispatch: 'sent'` and `status: undefined`. A write may have run. Check EnterpriseOne before retrying.
+
+## Connection and dispatch
+
+`connectHost()` uses the browser page and its top host. `connectHost(host)` uses only that host. To include page helpers, supply a matching `hostWindow` or `pageWindow`. A detached helper can be injected for tests. Reconnect if the host replaces its proxy.
+
+Service helpers must match the requested version. Explicit methods and paths require native `AISProxy.callService`. Multipart services, binary service replies, versioned orchestration calls and custom response byte limits are refused before `beforeSend`. The typed sender's default 2 MiB value is accepted as a default, without a byte-limit guarantee. JAS bounds JSON text at 10 million characters.
 
 ## Quick Example
 
+The connected user is a snapshot. Read the current identity again before each typed dispatch, including when the host keeps the same proxy. This example reconnects to read the profile. A deployment with a live session store can use its current identity instead.
+
 ```ts
-import { createTypedSender } from '@tamesystems/jde-ais'
-import { connectHost, findHost, subscribeCafeOneInterconnect } from '@tamesystems/jde-jas'
-import { defineOperation } from '@tamesystems/jde-wire'
+import { createTypedSender, withIdentity } from '@tamesystems/jde-ais'
+import { connectHost } from '@tamesystems/jde-jas'
 
-const host = findHost()
-if (host !== undefined) {
-  const e1 = connectHost(host)
-  const send = createTypedSender(e1.client)
-
-  const unsubscribe = subscribeCafeOneInterconnect((params) => {
-    // React to same-origin JAS CafeOne Form Interconnect updates.
+export function startPage(onRow: (params: Readonly<Record<string, string>>) => void) {
+  const e1 = connectHost()
+  const send = withIdentity(createTypedSender(e1.client), {
+    expected: e1.user,
+    getCurrentIdentity: () => connectHost().user,
   })
-
-  // Launch an interactive EnterpriseOne application with validated IDs.
-  e1.openApp?.({ appId: 'P4210', formId: 'W4210E', version: 'ZJDE0001' })
-  unsubscribe()
+  const unsubscribe = e1.subscribeCafeOneInterconnect?.(onRow)
+  return { send, dispose: () => unsubscribe?.() }
 }
 ```
+
+Use the returned `send` for typed operations. Call `dispose()` when the page unmounts.
 
 ## Testing Without Global Mutation
 
