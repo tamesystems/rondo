@@ -113,6 +113,83 @@ describe('@tamesystems/floor-native scanner, RFID, and scale adapters', () => {
     expect(extractHardwareIntentBarcode('honeywell-intent', null)).toBeUndefined()
   })
 
+  it('accepts barcode strings and own fields of plain intent records', () => {
+    const decode = (payload: unknown) => extractHardwareIntentBarcode('zebra-datawedge', payload)
+    expect(decode('0012')?.barcode).toBe('0012')
+    expect(decode(Object.assign(Object.create(null), { data: '0012' }))?.barcode).toBe('0012')
+    expect(decode(Object.create({ data: '0012' }))).toBeUndefined()
+    expect(decode(Object.assign([], { barcode: '0012' }))).toBeUndefined()
+    expect(decode(Object.assign(new Date(), { barcode: '0012' }))).toBeUndefined()
+  })
+
+  it('accepts only strings and plain EPC records in a native RFID burst', () => {
+    const eventEmitter = createFakeEmitter()
+    const reader = createNativeRfidReaderDriver('generic-rfid', { eventEmitter })
+    const receive = vi.fn()
+    reader.subscribe(receive)
+    eventEmitter.emit(DEFAULT_ZEBRA_RFID_ACTION, [
+      Object.create({ epc: '0001' }),
+      Object.assign([], { epc: '0002' }),
+      '0003',
+    ])
+    expect(receive.mock.calls).toEqual([[[{ epc: '0003' }]]])
+  })
+
+  it('drops RFID readings with an invalid RSSI and preserves zero and absent RSSI', () => {
+    const eventEmitter = createFakeEmitter()
+    const reader = createNativeRfidReaderDriver('generic-rfid', { eventEmitter })
+    const receive = vi.fn()
+    reader.subscribe(receive)
+    const readings = [
+      { epc: '0002', rssiDbm: NaN },
+      { epc: '0003', rssiDbm: Infinity },
+      { epc: '0004', rssiDbm: undefined },
+      { epc: '0005', rssiDbm: 0 },
+      { epc: '0006' },
+    ]
+    eventEmitter.emit(DEFAULT_ZEBRA_RFID_ACTION, [{ epc: '0001', rssiDbm: '-99' }, ...readings])
+    reader.emitBurst(readings)
+    const accepted = [{ epc: '0005', rssiDbm: 0 }, { epc: '0006' }]
+    expect(receive.mock.calls).toEqual([[accepted], [accepted]])
+  })
+
+  it.each([
+    ['barcode', createZebraDataWedgeDriver, DEFAULT_ZEBRA_DATAWEDGE_ACTION, '0012'],
+    [
+      'RFID',
+      (options: { eventEmitter: NativeEventEmitterLike }) =>
+        createNativeRfidReaderDriver('generic-rfid', options),
+      DEFAULT_ZEBRA_RFID_ACTION,
+      ['0001'],
+    ],
+    [
+      'scale',
+      (options: { eventEmitter: NativeEventEmitterLike }) =>
+        createNativeWeighScaleDriver('bluetooth-spp', options),
+      DEFAULT_SCALE_WEIGHT_EVENT,
+      'ST,GS,+00142.50 LB',
+    ],
+  ] as const)(
+    'delivers each %s event once when a listener rebinds',
+    (_kind, create, action, payload) => {
+      const eventEmitter = createFakeEmitter()
+      const driver = create({ eventEmitter })
+      let calls = 0
+      const receive = () => {
+        calls++
+        if (calls === 1) {
+          unsubscribe()
+          driver.subscribe(receive)
+        }
+      }
+      const unsubscribe = driver.subscribe(receive)
+      eventEmitter.emit(action, payload)
+      expect(calls).toBe(1)
+      eventEmitter.emit(action, payload)
+      expect(calls).toBe(2)
+    },
+  )
+
   it('bridges Zebra DataWedge, Honeywell, and keyboard-wedge ScannerDriver ports cleanly', () => {
     const emitter = createFakeEmitter()
     const zebra = createZebraDataWedgeDriver({ eventEmitter: emitter })

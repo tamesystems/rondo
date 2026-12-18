@@ -127,17 +127,24 @@ const HONEYWELL_DATA_KEYS: readonly string[] = [
 
 const SYMBOLOGY_KEYS: readonly string[] = ['com.symbol.datawedge.label_type', 'codeId', 'symbology']
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false
+  }
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return prototype === null || prototype === Object.prototype
+}
+
 function readFirstNonEmptyString(payload: unknown, keys: readonly string[]): string | undefined {
   if (typeof payload === 'string') {
     const trimmed = payload.trim()
     return trimmed !== '' ? trimmed : undefined
   }
-  if (payload === null || typeof payload !== 'object') {
+  if (!isPlainRecord(payload)) {
     return undefined
   }
-  const record = payload as Record<string, unknown>
   for (const key of keys) {
-    const val = record[key]
+    const val = Object.hasOwn(payload, key) ? payload[key] : undefined
     if (typeof val === 'string' && val.trim() !== '') {
       return val.trim()
     }
@@ -200,7 +207,8 @@ export function createNativeScannerDriver(
   let nativeSub: NativeEventSubscription | undefined
 
   const dispatch = (event: ScannerEvent): void => {
-    for (const listener of listeners) {
+    const recipients = [...listeners]
+    for (const listener of recipients) {
       listener(event)
     }
   }
@@ -277,21 +285,23 @@ function normalizeRfidPayloadItem(item: unknown): RfidTagReading | undefined {
     const epc = normalizeRfidEpc(item)
     return epc !== '' ? { epc } : undefined
   }
-  if (item === null || typeof item !== 'object') {
+  if (!isPlainRecord(item) || !Object.hasOwn(item, 'epc')) {
     return undefined
   }
-  const rec = item as Record<string, unknown>
-  const epc = typeof rec.epc === 'string' ? normalizeRfidEpc(rec.epc) : ''
+  const rawEpc = item.epc
+  const epc = typeof rawEpc === 'string' ? normalizeRfidEpc(rawEpc) : ''
   if (epc === '') {
     return undefined
   }
-  const rssiDbm = typeof rec.rssiDbm === 'number' ? rec.rssiDbm : undefined
-  const seenAt = typeof rec.seenAt === 'string' ? rec.seenAt : undefined
-  return {
-    epc,
-    ...(rssiDbm !== undefined ? { rssiDbm } : {}),
-    ...(seenAt !== undefined ? { seenAt } : {}),
+  const seenAt = Object.hasOwn(item, 'seenAt') ? item.seenAt : undefined
+  const reading = { epc, ...(typeof seenAt === 'string' ? { seenAt } : {}) }
+  if (!Object.hasOwn(item, 'rssiDbm')) {
+    return reading
   }
+  const rssiDbm = item.rssiDbm
+  return typeof rssiDbm === 'number' && Number.isFinite(rssiDbm)
+    ? { ...reading, rssiDbm }
+    : undefined
 }
 
 /**
@@ -310,7 +320,8 @@ export function createNativeRfidReaderDriver(
     if (readings.length === 0) {
       return
     }
-    for (const listener of listeners) {
+    const recipients = [...listeners]
+    for (const listener of recipients) {
       listener(readings)
     }
   }
@@ -322,7 +333,7 @@ export function createNativeRfidReaderDriver(
         return
       }
       const readings = payload
-        .map((item) => normalizeRfidPayloadItem(item))
+        .map(normalizeRfidPayloadItem)
         .filter((reading): reading is RfidTagReading => reading !== undefined)
       dispatch(readings)
     })
@@ -338,11 +349,7 @@ export function createNativeRfidReaderDriver(
     },
     emitBurst(epcs: readonly (string | RfidTagReading)[]): void {
       const readings = epcs
-        .map((item): RfidTagReading | undefined => {
-          const reading = typeof item === 'string' ? { epc: item } : item
-          const epc = normalizeRfidEpc(reading.epc)
-          return epc !== '' ? { ...reading, epc } : undefined
-        })
+        .map(normalizeRfidPayloadItem)
         .filter((reading): reading is RfidTagReading => reading !== undefined)
       dispatch(readings)
     },
@@ -367,7 +374,8 @@ export function createNativeWeighScaleDriver(
   let nativeSub: NativeEventSubscription | undefined
 
   const dispatch = (reading: ScaleWeightReading): void => {
-    for (const listener of listeners) {
+    const recipients = [...listeners]
+    for (const listener of recipients) {
       listener(reading)
     }
   }
