@@ -1270,3 +1270,281 @@ describe('Logic Extension statement preservation', () => {
     expect(readWirePath(wire, lexPath).value).toEqual([future])
   })
 })
+
+function component<K extends ComponentCodecDocument['kind']>(kind: K, raw: Row) {
+  return viewComponentDocument(kind, raw) as Extract<ComponentCodecDocument, { kind: K }>
+}
+function request(dataRequest: Row) {
+  return { serviceRequestSteps: [{ dataRequest }] }
+}
+
+describe('component edit fidelity', () => {
+  it('B02 keeps surviving filters in their original complex query', () => {
+    const a = { matchType: 'MATCH_ALL', condition: [{ controlId: 'A', vendor: 1 }] }
+    const b = { matchType: 'MATCH_ANY', condition: [{ controlId: 'B', vendor: 2 }] }
+    const grouped = (query: Row) => request({ query: { complexQuery: [{ query }, { query: b }] } })
+    const doc = component('data_request', grouped(a))
+    expect(serializeComponentDocument({ ...doc, filters: doc.filters.slice(1) })).toEqual(
+      grouped({ ...a, condition: [] }),
+    )
+  })
+
+  const aggregation = { aggregations: [{ column: 'Q', aggregation: 'SUM', vendor: 1 }] }
+  it('B03 keeps controls when deleting the last aggregate', () => {
+    const doc = component('data_request', request({ aggregation, returnControlIDs: 'K' }))
+    expect(serializeComponentDocument({ ...doc, returnFields: doc.returnFields.slice(1) })).toEqual(
+      request({ aggregation: { aggregations: [] }, returnControlIDs: 'K' }),
+    )
+  })
+  it('B03 preserves a control also selected as an aggregate', () => {
+    const doc = component('data_request', request({ aggregation, returnControlIDs: 'Q|K' }))
+    const returnFields = doc.returnFields.map((r) => (r.column === 'K' ? { ...r, column: 'L' } : r))
+    expect(serializeComponentDocument({ ...doc, returnFields })).toEqual(
+      request({ aggregation, returnControlIDs: 'Q|L' }),
+    )
+  })
+  it.each([{ alias: 'Key' }, { aggregate: 'SUM' }])(
+    'B03 refuses unsupported control edits %o',
+    (edit) => {
+      const doc = component('data_request', request({ returnControlIDs: 'K' }))
+      const returnFields = [{ ...doc.returnFields[0]!, ...edit }]
+      expect(() => serializeComponentDocument({ ...doc, returnFields })).toThrow(/returned control/)
+    },
+  )
+
+  const left = { controlID: '1', action: 'A', vendor: 'left' }
+  const right = { controlID: '1', action: 'B', vendor: 'right' }
+  const added = { controlId: '2', command: 'C', extra: {} }
+  it('B07 keeps duplicate action identities on delete and reorder', () => {
+    const doc = component('form_request', { formActions: [left, right] })
+    expect(serializeComponentDocument({ ...doc, actions: doc.actions.slice(1) })).toEqual({
+      formActions: [right],
+    })
+    expect(serializeComponentDocument({ ...doc, actions: [...doc.actions].reverse() })).toEqual({
+      formActions: [right, left],
+    })
+  })
+  it('B07 replaces a row without reusing its vendor fields', () => {
+    const doc = component('form_request', { formActions: [left] })
+    expect(serializeComponentDocument({ ...doc, actions: [added] })).toEqual({
+      formActions: [{ controlId: '2', command: 'C' }],
+    })
+  })
+  it('B07 keeps original conditions and mappings with repeated keys', () => {
+    const conditions = [1, 2].map((vendor) => ({ left: 'K', right: 'V', vendor }))
+    const rule = component('rule', { conditions })
+    expect(serializeComponentDocument({ ...rule, conditions: rule.conditions.slice(1) })).toEqual({
+      conditions: [conditions[1]],
+    })
+    const mappings = [1, 2].map((vendor) => ({ inputKey: 'K', outputValue: 'V', vendor }))
+    const cross = component('cross_reference', { mappings })
+    expect(
+      serializeComponentDocument({ ...cross, mappings: [...cross.mappings].reverse() }),
+    ).toEqual({ mappings: [mappings[1], mappings[0]] })
+  })
+
+  it.each([
+    [0, '0', '1', 1],
+    [[{ content: 0 }, { content: '01' }], '0,01', '0,02', [{ content: 0 }, { content: '02' }]],
+    [
+      [{ content: 'A,B', specialValueId: 'LITERAL' }],
+      'A,B',
+      'A,C',
+      [{ content: 'A,C', specialValueId: 'LITERAL' }],
+    ],
+    [[{ content: '' }, { content: 0 }], ',0', ',2', [{ content: '' }, { content: 2 }]],
+  ] as const)(
+    'B10 preserves condition boundaries and scalar representations for %j',
+    (before, text, value, after) => {
+      const wire = (v: unknown) => request({ query: { condition: [{ controlId: 'K', value: v }] } })
+      const doc = component('data_request', wire(before))
+      expect(doc.filters[0]?.value).toBe(text)
+      expect(
+        serializeComponentDocument({ ...doc, filters: [{ ...doc.filters[0]!, value }] }),
+      ).toEqual(wire(after))
+    },
+  )
+
+  it('B13 leaves empty and opaque step lists untouched', () => {
+    for (const serviceRequestSteps of [[], [null]]) {
+      assertIdentity('form_request', { application: 'P1', formName: 'W1', serviceRequestSteps })
+    }
+  })
+  it('B18 combines flat insertions and deletions with nested edits', () => {
+    const wire = (formActions: Row[]) => ({ serviceRequestSteps: [{ formActions }] })
+    const doc = component('form_request', wire([left]))
+    const first = doc.forms![0]!
+    const nested = [{ ...first, actions: [{ ...first.actions[0]!, value: 'edited' }] }]
+    expect(
+      serializeComponentDocument({ ...doc, forms: nested, actions: [...doc.actions, added] }),
+    ).toEqual(
+      wire([
+        { ...left, value: 'edited' },
+        { controlID: '2', action: 'C' },
+      ]),
+    )
+    expect(() => serializeComponentDocument({ ...doc, forms: nested, actions: [] })).toThrow(
+      /conflict/i,
+    )
+  })
+  it.each(['whitelist', 'cross_reference'] as const)('B19 retains opaque slots in %s', (kind) => {
+    const key = kind === 'whitelist' ? 'entries' : 'inputKeys'
+    const wire = (v: string) => ({ [key]: ['001', null, { vendor: 1 }, v] })
+    const doc = component(kind, wire('002'))
+    expect(serializeComponentDocument({ ...doc, [key]: ['001', '003'] })).toEqual(wire('003'))
+  })
+
+  const schema = getFamilySchema('orchestration')
+  const outputs = {
+    componentId: schema.componentId,
+    fields: schema.fields.find((f) => f.id === 'outputs')!.items!,
+  }
+  const out = { name: 'out', source: 'current', returnControlID: 'old' }
+  it('B20 clears the fallback source on an output row', () => {
+    expect(applyWirePatches(out, buildFieldPatches(outputs, out, 'source', undefined))).toEqual({
+      name: 'out',
+    })
+  })
+  it('B20 clears the fallback source through the component wrapper', () => {
+    const doc = component('orchestration', { outputs: [out] })
+    const document = {
+      ...doc.document,
+      outputs: [{ ...doc.document.outputs[0]!, source: undefined }],
+    }
+    expect(serializeComponentDocument({ ...doc, document })).toEqual({ outputs: [{ name: 'out' }] })
+  })
+  it('B20 clears connector body aliases without clearing unrelated fields', () => {
+    const doc = component('connector', {
+      messageBody: 'current',
+      bodyTemplate: 'old',
+      endpoint: 'keep',
+    })
+    expect(serializeComponentDocument({ ...doc, bodyTemplate: undefined })).toEqual({
+      endpoint: 'keep',
+    })
+  })
+  it.each([{ name: 'Header' }, { serviceRequestSteps: [] }])(
+    'B21 creates typed service steps on %o',
+    (raw) => {
+      const report = component('report', raw)
+      const expected = {
+        ...raw,
+        serviceRequestSteps: [{ type: 'launchUBERequest', launchUBERequest: { reportName: 'R1' } }],
+      }
+      expect(serializeComponentDocument({ ...report, reportName: 'R1' })).toEqual(expected)
+      expect(
+        applyWirePatches(
+          raw,
+          buildFieldPatches(getFamilySchema('report'), raw, 'reportName', 'R1'),
+        ),
+      ).toEqual(expected)
+    },
+  )
+  it('B21 creates native forms on header-only documents and preserves flat services', () => {
+    const form = component('form_request', { name: 'Header' })
+    expect(serializeComponentDocument({ ...form, application: 'P1', formName: 'W1' })).toEqual({
+      name: 'Header',
+      serviceRequestSteps: [{ type: 'formRequest', appOID: 'P1_W1' }],
+    })
+    const report = component('report', { name: 'Header', reportName: 'R1' })
+    expect(serializeComponentDocument({ ...report, reportVersion: 'V' })).toEqual({
+      name: 'Header',
+      reportName: 'R1',
+      reportVersion: 'V',
+    })
+  })
+  it('B22 selects both transformation keys as a pair', () => {
+    const steps = schema.fields.find((f) => f.id === 'steps')!.items!
+    const row = {
+      componentId: schema.componentId,
+      fields: steps.find((f) => f.id === 'transformations')!.items!,
+    }
+    for (const key of ['mapFrom', 'value']) {
+      const mapping = { input: 'To', [key]: 'From' }
+      expect(readSchemaField(row, mapping, 'source')).toBe('From')
+      expect(readSchemaField(row, mapping, 'target')).toBe('To')
+      expect(applyWirePatches(mapping, buildFieldPatches(row, mapping, 'source', 'S'))).toEqual({
+        input: 'To',
+        [key]: 'S',
+      })
+    }
+  })
+  it('B22 prefers the actual inputs array', () => {
+    const raw = { inputTypes: null, inputs: [{ name: 'X' }] }
+    expect(readSchemaField(schema, raw, 'inputs')).toEqual(raw.inputs)
+  })
+  it('B23 separates the maximum row count from page size', () => {
+    const doc = component('data_request', request({ pageSize: 25 }))
+    expect(doc.maxRecords).toBeUndefined()
+    expect(readSchemaField(getFamilySchema('data_request'), doc.rawSnapshot, 'pageSize')).toBe(25)
+    expect(serializeComponentDocument({ ...doc, maxRecords: 100 })).toEqual(
+      request({ pageSize: 25, maxPageSize: 100 }),
+    )
+    const flat = component('data_request', { maxRecords: 25 })
+    expect(serializeComponentDocument({ ...flat, maxRecords: 100 })).toEqual({ maxRecords: 100 })
+  })
+  it('B24 refuses conflicting edits to the same service type', () => {
+    const doc = component('data_request', request({ dataServiceType: 'BROWSE' }))
+    expect(() =>
+      serializeComponentDocument({ ...doc, actionType: 'aggregation', dataServiceType: undefined }),
+    ).toThrow(/conflict/i)
+  })
+  it('B24 refuses conflicting class and BLOB edits', () => {
+    const custom = component('custom_request', { objectName: 'X' })
+    expect(() =>
+      serializeComponentDocument({ ...custom, className: 'A', objectName: 'B' }),
+    ).toThrow(/conflict/i)
+    const blob = component('attachment_request', {
+      serviceRequestSteps: [{ blobTableDetails: { crudOp: 'SELECT' } }],
+    })
+    expect(() =>
+      serializeComponentDocument({ ...blob, action: 'INSERT', blobCrudOp: 'DELETE' }),
+    ).toThrow(/conflict/i)
+  })
+})
+
+describe('component edit conflicts and independent edits', () => {
+  it('B10 refuses ambiguous edits to multiple values containing literal commas', () => {
+    const condition = [{ controlId: 'K', value: [{ content: 'A,B' }, { content: 'C' }] }]
+    const doc = component('data_request', request({ query: { condition } }))
+    expect(diffComponentToPatches(doc)).toEqual([])
+    const filters = [{ ...doc.filters[0]!, value: 'A,D' }]
+    expect(() => serializeComponentDocument({ ...doc, filters })).toThrow(/boundaries/)
+  })
+  it('B18 applies duplicate-key deletions and edits to different actions across opaque slots', () => {
+    const a = { controlID: '1', action: 'A', vendor: 1 }
+    const b = { controlID: '1', action: 'B', vendor: 2 }
+    const wire = (formActions: unknown[]) => ({ serviceRequestSteps: [null, { formActions }] })
+    const doc = component('form_request', wire([a, null, b]))
+    const actions = doc.actions.slice(1)
+    const edited = { ...doc.actions[1]!, value: 'X' }
+    const nested = { ...doc.forms![0]!, actions: [doc.actions[0]!, edited] }
+    expect(serializeComponentDocument({ ...doc, actions, forms: [nested] })).toEqual(
+      wire([null, { ...b, value: 'X' }]),
+    )
+    expect(
+      serializeComponentDocument({ ...doc, actions, forms: [{ ...nested, actions }] }),
+    ).toEqual(wire([null, b]))
+  })
+  it('B19 preserves opaque items on clear and append', () => {
+    const doc = component('cross_reference', { inputKeys: ['A', null, { vendor: 1 }] })
+    expect(serializeComponentDocument({ ...doc, inputKeys: undefined })).toEqual({
+      inputKeys: [null, { vendor: 1 }],
+    })
+    expect(serializeComponentDocument({ ...doc, inputKeys: ['X', 'Y'] })).toEqual({
+      inputKeys: ['X', null, { vendor: 1 }, 'Y'],
+    })
+  })
+  it('B24 permits consistent edits and emits a single write', () => {
+    const doc = component('data_request', request({ dataServiceType: 'BROWSE' }))
+    expect(
+      diffComponentToPatches({ ...doc, actionType: 'aggregation', dataServiceType: 'AGGREGATION' }),
+    ).toEqual([
+      {
+        op: 'set',
+        path: ['serviceRequestSteps', 0, 'dataRequest', 'dataServiceType'],
+        value: 'AGGREGATION',
+      },
+    ])
+  })
+})

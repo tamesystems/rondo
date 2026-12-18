@@ -255,13 +255,20 @@ function domain(id: string, knownValues: string[], ...keys: string[]): FamilyFie
   return field(id, 'open-enum', keys.length ? keys : [id], { knownValues, required: true })
 }
 
+const flatServicePaths = new WeakMap<Snapshot, Path[]>()
+
 function service(type: string, fields: FamilyFieldSpec[], container = type): FamilyFieldSpec[] {
+  const containerSeed = { type }
+  flatServicePaths.set(
+    containerSeed,
+    fields.flatMap((f) => f.paths),
+  )
   const prefix: Path = container
     ? ['serviceRequestSteps', 0, ...container.split('.')]
     : ['serviceRequestSteps', 0]
   return fields.map((f) => ({
     ...f,
-    containerSeed: { type },
+    containerSeed,
     paths: [...f.paths.map((path) => [...prefix, ...path]), ...f.paths],
   }))
 }
@@ -468,7 +475,8 @@ export const STUDIO_FAMILY_SCHEMAS: Readonly<Record<StudioComponentId, FamilySch
       { ...text('targetName', 'targetName', 'tableName'), effect: 'read' },
       domain('targetType', ['table', 'view']),
       domain('actionType', ['select', 'aggregation'], 'dataServiceType', 'actionType'),
-      field('maxRecords', 'number', ['maxPageSize', 'pageSize', 'maxRecords']),
+      field('maxRecords', 'number', ['maxPageSize', 'maxRecords']),
+      field('pageSize', 'number'),
       ...strings('dataServiceType', 'returnControlIDs', 'dataSetVariableName', 'countVariableName'),
       list('filters', filter, 'query.complexQuery.0.query.condition', 'query.condition', 'filters'),
       list('returnFields', returns, 'aggregation.aggregations', 'returnFields'),
@@ -677,13 +685,58 @@ function activePaths(field: FamilyFieldSpec, snapshot: Snapshot): readonly Path[
   return field.paths.filter((path) => path[2] === 'blobTableDetails')
 }
 
+function transformationPath(
+  field: FamilyFieldSpec,
+  paths: readonly Path[],
+  snapshot: Snapshot,
+): Path | undefined {
+  // Transformation direction depends on the complete pair, including for missing leaves.
+  if (
+    (field.id === 'source' || field.id === 'target') &&
+    paths[0]?.[0] === (field.id === 'source' ? 'input' : 'output')
+  ) {
+    const source = field.id === 'source'
+    if ('output' in snapshot || !('mapFrom' in snapshot || 'value' in snapshot)) {
+      return [source ? 'input' : 'output']
+    }
+    const from = 'mapFrom' in snapshot ? 'mapFrom' : 'value'
+    return [source ? from : 'input']
+  }
+  return undefined
+}
+
+function selectedPath(
+  field: FamilyFieldSpec,
+  paths: readonly Path[],
+  snapshot: Snapshot,
+): Path | undefined {
+  if (field.codec === 'array') {
+    const array = paths.find((path) => Array.isArray(readWirePath(snapshot, path).value))
+    if (array) {
+      return array
+    }
+  }
+  return (
+    transformationPath(field, paths, snapshot) ??
+    paths.find((path) => readWirePath(snapshot, path).present)
+  )
+}
+
+function hasFlatService(field: FamilyFieldSpec, snapshot: Snapshot): boolean {
+  if (!field.containerSeed || 'serviceRequestSteps' in snapshot) {
+    return false
+  }
+  const paths = flatServicePaths.get(field.containerSeed)
+  return paths?.some((path) => readWirePath(snapshot, path).present) ?? false
+}
+
 /** Chooses the existing spelling first and a matching container for absent fields. @public */
 export function schemaFieldPath(
   field: FamilyFieldSpec,
   snapshot: Readonly<Record<string, unknown>>,
 ): readonly WirePathSegment[] {
   const paths = activePaths(field, snapshot)
-  const existing = paths.find((path) => readWirePath(snapshot, path).present)
+  const existing = selectedPath(field, paths, snapshot)
   if (existing) {
     return existing
   }
@@ -694,7 +747,7 @@ export function schemaFieldPath(
   if (Object.keys(snapshot).length === 0) {
     return primary
   }
-  if (field.containerSeed && !('serviceRequestSteps' in snapshot)) {
+  if (hasFlatService(field, snapshot)) {
     const flat = field.paths.filter((path) => path[0] !== 'serviceRequestSteps')
     return flat.find((p) => p[0] === field.id) ?? flat[0] ?? primary
   }
@@ -753,7 +806,27 @@ function decodeSimple(codec: FieldValueCodec, raw: unknown): unknown {
   return typeof raw === codec ? raw : undefined
 }
 
+function stringListValue(value: unknown, raw: unknown): unknown {
+  if (Array.isArray(raw) && raw.some((item) => typeof item !== 'string')) {
+    const strings: unknown[] = Array.isArray(value) ? value : []
+    let i = 0
+    const mixed: unknown[] = []
+    for (const item of raw) {
+      if (typeof item !== 'string') {
+        mixed.push(item)
+      } else if (i < strings.length) {
+        mixed.push(strings[i++])
+      }
+    }
+    return [...mixed, ...strings.slice(i)]
+  }
+  return value
+}
+
 function encodedValue(spec: FamilyFieldSpec, value: unknown, raw: unknown): unknown {
+  if (spec.codec === 'string-array') {
+    return stringListValue(value, raw)
+  }
   if (spec.codec === 'open-enum' && value && typeof value === 'object' && 'value' in value) {
     return value.value
   }
@@ -773,7 +846,12 @@ function seedPatches(
   value: unknown,
 ): WirePatch[] {
   const patches: WirePatch[] = []
-  if (spec.containerSeed && !Object.keys(snapshot).length && value !== undefined) {
+  if (
+    spec.containerSeed &&
+    path[0] === 'serviceRequestSteps' &&
+    !readWirePath(snapshot, path.slice(0, 2)).present &&
+    value !== undefined
+  ) {
     for (const [key, seed] of Object.entries(spec.containerSeed)) {
       patches.push({ op: 'set', path: [...path.slice(0, 2), key], value: seed })
     }
@@ -786,6 +864,14 @@ function opaqueLexOperand(fieldId: string, value: unknown): boolean {
     ['target', 'expression', 'condition'].includes(fieldId) &&
     value !== null &&
     typeof value === 'object'
+  )
+}
+
+function clearAliases(spec: FamilyFieldSpec, path: Path, value: unknown): boolean {
+  return (
+    spec.clearAliasesOnWrite === true ||
+    (value === undefined &&
+      (spec.id === 'bodyTemplate' || (spec.id === 'source' && path[0] === 'source')))
   )
 }
 
@@ -820,7 +906,7 @@ export function buildFieldPatches(
   } else {
     patches.push({ op: 'set', path, value })
   }
-  if (spec.clearAliasesOnWrite) {
+  if (clearAliases(spec, path, value)) {
     for (const alias of spec.paths) {
       if (alias !== path && readWirePath(snapshot, alias).present) {
         patches.push({ op: 'clear', path: alias })

@@ -699,10 +699,20 @@ function ioType(raw: string): string {
 }
 
 function conditionValue(value: unknown): string {
-  if (!Array.isArray(value)) {
-    return string(value)
+  if (Array.isArray(value)) {
+    return value.map(conditionValue).join(',')
   }
-  return value.map((v) => (record(v) ? string(v.content ?? v.value) : string(v))).join(',')
+  if (record(value)) {
+    return conditionValue(value.content ?? value.value)
+  }
+  return typeof value === 'number' ? String(value) : string(value)
+}
+
+function conditionPart(raw: unknown, text: string): unknown {
+  if (typeof raw === 'number' && Number.isFinite(Number(text)) && String(Number(text)) === text) {
+    return Number(text)
+  }
+  return text
 }
 
 function inferredAction(schema: FamilySchema, raw: Row): string {
@@ -782,6 +792,10 @@ function formParts(raw: Row): Row {
 function viewRow(componentId: StudioComponentId, field: Spec, raw: Row, index: number): Row {
   const schema = rowSchema(componentId, field, raw)
   const result = viewFields(schema, raw)
+  // Project source positions alongside editable fields so spreads and detached copies retain them.
+  if (indexedList(field)) {
+    result.wireIndex = index
+  }
   if (field.id !== 'where' && !(componentId === 'logic_extension' && field.id === 'mappings')) {
     result.extra = extraFields(schema, raw)
   }
@@ -873,28 +887,29 @@ function filterPaths(raw: Row, field: Spec): Path[] {
   return paths.length ? paths : [schemaFieldPath(field, raw)]
 }
 
-function controlRows(ids: unknown, aggregates: Row[]): Row[] {
-  const seen = new Set(aggregates.map((r) => r.column))
+function controlRows(ids: unknown): Row[] {
   const result: Row[] = []
   for (const id of string(ids).split(/[|,]/)) {
     const column = id.trim()
-    if (!column || seen.has(column)) {
+    if (!column) {
       continue
     }
-    seen.add(column)
-    result.push({ column, extra: {} })
+    result.push({ column, returnedControl: true, extra: {} })
   }
   return result
 }
 
 function exposeData(schema: FamilySchema, raw: Row, view: Row): void {
   const filter = fieldById(schema, 'filters')
-  view.filters = filterPaths(raw, filter).flatMap((path) =>
-    viewList(schema.componentId, filter, readWirePath(raw, path).value),
+  view.filters = filterPaths(raw, filter).flatMap((path, group) =>
+    viewList(schema.componentId, filter, readWirePath(raw, path).value).map((row) => ({
+      ...row,
+      group,
+    })),
   )
   const aggregates = rows(view.returnFields)
 
-  view.returnFields = [...aggregates, ...controlRows(view.returnControlIDs, aggregates)]
+  view.returnFields = [...aggregates, ...controlRows(view.returnControlIDs)]
 }
 
 /** Read a detached typed view, retaining all original wire data for future edits. @public */
@@ -979,16 +994,26 @@ function enumSpelling(field: Spec, raw: Row, path: Path, next: unknown): unknown
 }
 
 function conditionValues(values: unknown[], text: string): unknown[] {
-  return text.split(',').map((part, i) => {
+  const parts = values.length <= 1 ? [text] : text.split(',')
+  if (
+    values.length > 1 &&
+    (parts.length !== values.length || values.some((v) => conditionValue(v).includes(',')))
+  ) {
+    throw new TypeError('Cannot determine the boundaries of these condition values.')
+  }
+  return parts.map((part, i) => {
     const original = values[i]
-    if (typeof original === 'string') {
-      return part
+    if (i < values.length && conditionValue(original) === part) {
+      return original
+    }
+    if (typeof original === 'string' || typeof original === 'number') {
+      return conditionPart(original, part)
     }
     if (!record(original)) {
       return { content: part, specialValueId: 'LITERAL' }
     }
     const key = 'value' in original && !('content' in original) ? 'value' : 'content'
-    return { ...original, [key]: part }
+    return { ...original, [key]: conditionPart(original[key], part) }
   })
 }
 
@@ -1014,8 +1039,14 @@ function scalarEdits(
   if (!changed(previous, next)) {
     return []
   }
-  if (schema.componentId === 'data_request' && field.id === 'value' && Array.isArray(raw.value)) {
-    return conditionEdits(raw.value, string(next))
+  if (schema.componentId === 'data_request' && field.id === 'value') {
+    if (Array.isArray(raw.value)) {
+      return conditionEdits(raw.value, string(next))
+    }
+    if (record(raw.value)) {
+      return [{ op: 'set', path: ['value'], value: conditionValues([raw.value], string(next))[0] }]
+    }
+    next = conditionPart(raw.value, string(next))
   }
   const value = writeValue(schema, field, raw, next)
   return buildFieldPatches(schema, raw, field.id, value)
@@ -1152,6 +1183,18 @@ function rowEdits(
   return edits
 }
 
+function indexedList(field: Spec): boolean {
+  return [
+    'actions',
+    'forms',
+    'filters',
+    'returnFields',
+    'conditions',
+    'mappings',
+    'where',
+  ].includes(field.id)
+}
+
 function listEdits(
   schema: FamilySchema,
   field: Spec,
@@ -1160,61 +1203,95 @@ function listEdits(
   native: boolean,
   path = schemaFieldPath(field, raw),
 ): WirePatch[] {
+  const indexed = indexedList(field)
   const identity = rowIdentity(field)
   const layout = { componentId: schema.componentId, fields: field.items ?? [] }
   return patchWireRows(path, readWirePath(raw, path).value, next, {
-    key: (row) => string(row[identity?.id ?? 'id']),
+    key: (row) => (indexed ? String(row.wireIndex) : string(row[identity?.id ?? 'id'])),
     originalKey: (row, i) => {
       if (statementList(field) && !lexStatementKind(row.type ?? row.kind)) {
         return undefined
       }
+      if (indexed) {
+        return String(i)
+      }
       return identity ? string(scalar(layout, identity, row)) : statementId(row, i)
     },
-    edit: (row, item, _i, inserting) => rowEdits(schema, field, row, item, native, inserting),
+    edit: (row, item, i, inserting) => {
+      // A spare slot assigned to a new row is a replacement, not a rename.
+      if (indexed && !inserting && item.wireIndex !== i) {
+        const value = applyWirePatches({}, rowEdits(schema, field, {}, item, native, true))
+        return [{ op: 'set', path: [], value }]
+      }
+      return rowEdits(schema, field, row, item, native, inserting)
+    },
   })
 }
 
+function mergeActionFields(original: Row, edit: Row, result: Row): void {
+  for (const key of Object.keys(original)) {
+    if (!changed(edit[key], original[key])) {
+      continue
+    }
+    if (changed(result[key], original[key]) && changed(result[key], edit[key])) {
+      throw new TypeError('Conflicting changes to the same form action.')
+    }
+    result[key] = edit[key]
+  }
+}
+
 function mergeActions(previous: Row[], flat: Row[], nested: Row[]): Row[] {
-  if (!changed(flat, previous)) {
+  if (!changed(flat, previous) || !changed(flat, nested)) {
     return nested
   }
   if (!changed(nested, previous)) {
     return flat
   }
-  return nested.map((row, i) => {
-    const original = previous[i]
-    const edit = flat[i]
-    if (!original || !edit) {
-      return row
+  const order = (list: Row[]) => list.map((r) => r.wireIndex)
+  const flatStructure = changed(order(flat), order(previous))
+  const structure = flatStructure ? flat : nested
+  const other = flatStructure ? nested : flat
+  if (changed(order(other), order(previous))) {
+    throw new TypeError('Conflicting changes to the form action order.')
+  }
+  const merged = structure.map((row) => ({ ...row }))
+  const byIndex = new Map(merged.map((row) => [row.wireIndex, row]))
+  for (const [i, original] of previous.entries()) {
+    const edit = other[i]
+    if (!edit || !changed(edit, original)) {
+      continue
     }
-    const result = { ...row }
-    for (const key of Object.keys(original)) {
-      if (!changed(row[key], original[key])) {
-        result[key] = edit[key]
-      }
+    const result = byIndex.get(original.wireIndex)
+    if (!result) {
+      throw new TypeError('Conflicting changes to a deleted form action.')
     }
-    return result
-  })
-}
-
-function hasFlatForm(view: Row): boolean {
-  return flatForm.some((key) =>
-    key === 'actions' ? rows(view.actions).length > 0 : view[key] !== undefined && view[key] !== '',
-  )
+    mergeActionFields(original, edit, result)
+  }
+  return merged
 }
 
 function formEdits(schema: FamilySchema, raw: Row, view: Row): WirePatch[] {
   const field = fieldById(schema, 'forms')
   const forms = rows(view.forms)
-  const previous = rows(raw.serviceRequestSteps)[0]
-  if (!previous && !forms.length && hasFlatForm(view)) {
+  const steps: unknown[] = Array.isArray(raw.serviceRequestSteps) ? raw.serviceRequestSteps : []
+  const previous = steps.find(record)
+  if (!previous) {
+    if (forms.length) {
+      return listEdits(schema, field, raw, forms, true)
+    }
+    const baseline = viewFields(schema, raw)
+    if (!flatForm.some((key) => changed(view[key], baseline[key]))) {
+      return []
+    }
     return listEdits(schema, field, raw, [view], true)
   }
-  if (!previous || !forms.length) {
+  const position = steps.indexOf(previous)
+  const original = viewRow(schema.componentId, field, previous, position)
+  const index = forms.findIndex((row) => row.wireIndex === position)
+  if (index === -1) {
     return listEdits(schema, field, raw, forms, true)
   }
-  const original = viewRow(schema.componentId, field, previous, 0)
-  const first = { ...forms[0] }
+  const first = { ...forms[index] }
   const edits: WirePatch[] = []
   for (const key of flatForm) {
     if (key === 'actions') {
@@ -1225,32 +1302,40 @@ function formEdits(schema: FamilySchema, raw: Row, view: Row): WirePatch[] {
       first[key] = view[key]
     }
   }
-  return [...edits, ...listEdits(schema, field, raw, [first, ...forms.slice(1)], true)]
+  forms[index] = first
+  return [...edits, ...listEdits(schema, field, raw, forms, true)]
 }
 
 function dataFilterEdits(schema: FamilySchema, field: Spec, raw: Row, next: Row[]): WirePatch[] {
   const paths = filterPaths(raw, field)
   const patches: WirePatch[] = []
-  let offset = 0
   for (const [i, path] of paths.entries()) {
-    const count = rows(readWirePath(raw, path).value).length
-    const end = i === paths.length - 1 ? next.length : offset + count
-    patches.push(...listEdits(schema, field, raw, next.slice(offset, end), true, path))
-    offset = end
+    const group = next.filter((row) => (row.group ?? paths.length - 1) === i)
+    patches.push(...listEdits(schema, field, raw, group, true, path))
   }
   return patches
 }
 
 function dataReturnEdits(schema: FamilySchema, field: Spec, raw: Row, next: Row[]): WirePatch[] {
   const path = schemaFieldPath(field, raw)
-  const previous = rows(readWirePath(raw, path).value)
   const ids = readSchemaField(schema, raw, 'returnControlIDs')
-  const controls = controlRows(ids, viewList(schema.componentId, field, previous))
-  const aggregateCount = controls.length ? previous.length : next.length
-  const split =
-    previous.length || next.some((row) => row.aggregate !== undefined) ? aggregateCount : 0
-  const patches = listEdits(schema, field, raw, next.slice(0, split), true, path)
-  const columns = next.slice(split).map((row) => row.column)
+  const controls = controlRows(ids)
+  const isControl = (row: Row) =>
+    row.returnedControl === true || (row.wireIndex === undefined && row.aggregate === undefined)
+  const patches = listEdits(
+    schema,
+    field,
+    raw,
+    next.filter((row) => !isControl(row)),
+    true,
+    path,
+  )
+  const columns = next.filter(isControl).map((row) => {
+    if (row.alias || row.aggregate !== undefined) {
+      throw new TypeError('A returned control cannot have an alias or aggregation.')
+    }
+    return row.column
+  })
   if (
     changed(
       columns,
@@ -1286,6 +1371,19 @@ function fieldEdits(
 function nativeShape(schema: FamilySchema, raw: Row): boolean {
   if (!Object.keys(raw).length) {
     return true
+  }
+  if (schema.componentId === 'form_request') {
+    return (
+      Array.isArray(raw.serviceRequestSteps) ||
+      ![...flatForm, 'formActions'].some((key) => key in raw)
+    )
+  }
+  const service = schema.fields.find((field) => field.containerSeed)
+  if (service) {
+    return (
+      Array.isArray(raw.serviceRequestSteps) ||
+      schemaFieldPath(service, raw)[0] === 'serviceRequestSteps'
+    )
   }
   if (schema.componentId === 'rule') {
     return (
@@ -2260,12 +2358,31 @@ export function diffComponentToPatches(doc: ComponentCodecDocument): readonly Wi
       doc.description,
       doc.document.omwObjectName,
     )
-    return diffOrchestrationToPatches({
+    const patches = diffOrchestrationToPatches({
       ...doc.document,
       name: headers.some((p) => p.path[0] === 'name') ? doc.name : doc.document.name,
       description: headers.some((p) => p.path[0] !== 'name')
         ? doc.description
         : doc.document.description,
+    })
+    // The graph diff clears only the selected spelling. Look up the final row after any moves.
+    let updated: Row | undefined
+    return patches.flatMap((patch): WirePatch[] => {
+      const [list, index, key] = patch.path
+      if (
+        patch.op === 'clear' &&
+        (list === 'outputs' || list === 'outputMappings') &&
+        typeof index === 'number' &&
+        key === 'source' &&
+        patch.path.length === 3
+      ) {
+        updated ??= applyWirePatches(doc.rawSnapshot, patches)
+        const path = [list, index, 'returnControlID']
+        if (readWirePath(updated, path).present) {
+          return [patch, { op: 'clear', path }]
+        }
+      }
+      return [patch]
     })
   }
   const schema = getFamilySchema(doc.kind)
@@ -2282,6 +2399,21 @@ export function diffComponentToPatches(doc: ComponentCodecDocument): readonly Wi
   return finishComponentPatches(doc, schema, raw, view, native, edits)
 }
 
+function firstWrite(writes: Map<string, WirePatch>, patch: WirePatch): boolean {
+  if (patch.op === 'set' || patch.op === 'clear') {
+    const key = JSON.stringify(patch.path)
+    const prior = writes.get(key)
+    if (prior && changed(prior, patch)) {
+      throw new TypeError('Conflicting changes to the same service field.')
+    }
+    if (prior) {
+      return false
+    }
+    writes.set(key, patch)
+  }
+  return true
+}
+
 function finishComponentPatches(
   doc: Exclude<ComponentCodecDocument, { readonly kind: 'orchestration' }>,
   schema: FamilySchema,
@@ -2294,13 +2426,20 @@ function finishComponentPatches(
     return [...edits, ...formEdits(schema, raw, view)]
   }
   const nextEdits = [...edits]
+  const writes = new Map<string, WirePatch>()
   for (const field of schema.fields) {
     if (['name', 'description', 'forms'].includes(field.id) || field.codec === 'json-string') {
       continue
     }
-    nextEdits.push(...fieldEdits(schema, field, raw, view, native))
+    for (const patch of fieldEdits(schema, field, raw, view, native)) {
+      if (firstWrite(writes, patch)) {
+        nextEdits.push(patch)
+      }
+    }
   }
-  return Object.keys(raw).length ? nextEdits : seedNewServiceRequest(schema, nextEdits)
+  return readWirePath(raw, ['serviceRequestSteps', 0]).present
+    ? nextEdits
+    : seedNewServiceRequest(schema, nextEdits)
 }
 
 function seedNewServiceRequest(schema: FamilySchema, edits: WirePatch[]): WirePatch[] {
