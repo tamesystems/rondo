@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { AisSessionExpiredError, OutcomeUnknownError } from '@tamesystems/jde-ais'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { parseOrchestrationMetadata, serializeOrchestrationMetadata } from './graph-ir.ts'
 import {
   createOfflineStudioWriteClient,
+  createStudioWriteClient,
+  type StudioWriteClientOptions,
+  type StudioWriteClient,
   isAllowedStudioWritePath,
   isWriteAllowedEnvironment,
   reconcileAmbiguousStudioWrite,
@@ -195,4 +199,355 @@ describe('Gate 3 Orchestrator Studio write adapter & Oracle 9.2.26.2 wire contra
       writer.saveUdo('ORCH', { ...doc, sourceFingerprint: 'stale-fp' }),
     ).rejects.toBeInstanceOf(StudioConflictError)
   })
+})
+
+const session = {
+  endpoint: '/',
+  token: 'TOK',
+  username: 'JDE',
+  environment: 'JDV920',
+  role: '*ALL',
+}
+const base = { name: 'A', shortDesc: 'old', stateful: false, updateTime: 1 }
+const a = parseOrchestrationMetadata(base, { omwObjectName: 'A', productCode: '55' })
+const copy = {
+  sourceOmwObjectName: 'A',
+  newName: 'B',
+  description: 'copy',
+  productCode: '55',
+  udoType: 'ORCH',
+  doc: a,
+} as const
+const reader: StudioWriteClientOptions['readClient'] = {
+  async getActionSecurity(udoType) {
+    return {
+      udoType,
+      objectTypeEnabled: true,
+      createAuthority: true,
+      reserveAuthority: true,
+      publishAuthority: true,
+    }
+  },
+  async getSingleUdo(udoType, omwObjectName) {
+    return {
+      udoType,
+      omwObjectName,
+      name: 'A',
+      description: 'old',
+      productCode: '55',
+      lifecycle: 'personal',
+      metaData: base,
+      rawEnvelope: {},
+    }
+  },
+}
+
+function writer(
+  fetch: StudioWriteClientOptions['fetch'],
+  overrides: Partial<StudioWriteClientOptions> = {},
+) {
+  return createStudioWriteClient({ session, readClient: reader, fetch, ...overrides })
+}
+
+describe('Live Studio write evidence', () => {
+  it.each(['fetch', 'text', '503 text'])(
+    'keeps a lost %s uncertain after one dispatch',
+    async (failure) => {
+      const lost = async (): Promise<never> => {
+        throw new TypeError('connection lost')
+      }
+      const fetch = vi.fn(async () =>
+        failure === 'fetch'
+          ? lost()
+          : {
+              status: failure === 'text' ? 200 : 503,
+              ok: failure === 'text',
+              headers: new Headers(),
+              text: lost,
+            },
+      )
+      await expect(writer(fetch).saveUdo('ORCH', a)).rejects.toBeInstanceOf(OutcomeUnknownError)
+      expect(fetch).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each([401, 444])(
+    'reports HTTP %i before reading the body even if the observer throws',
+    async (status) => {
+      const text = vi.fn(async () => {
+        if (status === 444) {
+          throw new Error('lost')
+        }
+        return ''
+      })
+      const onSessionExpired = vi.fn(() => {
+        throw new Error('observer')
+      })
+      const client = writer(async () => ({ status, ok: false, headers: new Headers(), text }), {
+        onSessionExpired,
+      })
+      await expect(client.saveUdo('ORCH', a)).rejects.toMatchObject({
+        name: 'AisSessionExpiredError',
+        status,
+        dispatch: 'not-sent',
+      })
+      expect(text).not.toHaveBeenCalled()
+      expect(onSessionExpired).toHaveBeenCalledWith(expect.any(AisSessionExpiredError))
+    },
+  )
+
+  it('reports invalid-token replies separately from sent write uncertainty', async () => {
+    const onSessionExpired = vi.fn(() => {
+      throw new Error('observer')
+    })
+    const client = writer(async () => Response.json({ message: 'Invalid token' }), {
+      onSessionExpired,
+    })
+    await expect(client.saveUdo('ORCH', a)).rejects.toMatchObject({
+      name: 'OutcomeUnknownError',
+      cause: expect.objectContaining({ dispatch: 'sent' }),
+    })
+    expect(onSessionExpired).toHaveBeenCalledWith(expect.any(AisSessionExpiredError))
+  })
+
+  it.each(['save fetch', 'save body', 'export fetch', 'export body'])(
+    'bounds a non-cooperative %s',
+    async (scenario) => {
+      vi.useFakeTimers()
+      try {
+        const stall = () => new Promise<never>(() => {})
+        const fetch = vi.fn(async () =>
+          scenario.endsWith('fetch')
+            ? stall()
+            : { status: 200, ok: true, headers: new Headers(), text: stall, arrayBuffer: stall },
+        )
+        const client = writer(fetch, { timeoutMs: 10 })
+        const rejected = vi.fn()
+        const operation = scenario.startsWith('save')
+          ? client.saveUdo('ORCH', a)
+          : client.exportUdoZip(['A'], true)
+        void operation.catch(rejected)
+        await vi.advanceTimersByTimeAsync(10)
+        expect(fetch).toHaveBeenCalledTimes(1)
+        expect(rejected).toHaveBeenCalledWith(expect.any(OutcomeUnknownError))
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  const mutations: Record<string, (client: StudioWriteClient) => Promise<unknown>> = {
+    reserve: (c) => c.reserveUdo('ORCH', a),
+    unreserve: (c) => c.unreserveUdo('ORCH', a),
+    publish: (c) => c.requestPublish('ORCH', a, 'approve'),
+    update: (c) => c.updateNote('ORCH', 'A', 'note'),
+    delete: (c) => c.deleteNote('ORCH', 'A'),
+    stage: (c) => c.stageImportFile('a.zip', 'uid', 'data'),
+    commit: (c) => c.commitStagedImport('uid', ['A']),
+  }
+  it.each(Object.entries(mutations))('requires positive evidence for %s', async (_name, run) => {
+    for (const reply of [
+      { success: false, errors: ['invalid'] },
+      '',
+      'bad json',
+      { success: true, warnings: ['partial'] },
+      { activeObject: { processing: true } },
+    ]) {
+      await expect(
+        run(
+          writer(async () =>
+            typeof reply === 'string' ? new Response(reply) : Response.json(reply),
+          ),
+        ),
+      ).rejects.toBeInstanceOf(OutcomeUnknownError)
+    }
+  })
+
+  it('does not invent a note identity or accept different note text', async () => {
+    const client = writer(async () => Response.json({ success: true }))
+    await expect(client.updateNote('ORCH', 'A', 'new')).rejects.toBeInstanceOf(OutcomeUnknownError)
+    const stale = writer(async () => Response.json({ success: true, noteId: 'n1', text: 'old' }))
+    await expect(stale.updateNote('ORCH', 'A', 'new')).rejects.toBeInstanceOf(OutcomeUnknownError)
+  })
+
+  it.each([
+    { fileList: ['A', 'A'] },
+    { fileList: ['A', 'B'], uploadComplete: false },
+    { fileList: ['A', 'B'], uniqueId: 'other' },
+  ])('rejects an inconsistent import reply %j', async (reply) => {
+    const client = writer(async () => Response.json(reply))
+    await expect(client.commitStagedImport('uid', ['A', 'B'])).rejects.toBeInstanceOf(
+      OutcomeUnknownError,
+    )
+  })
+
+  it('accepts confirmed lifecycle, note and import replies', async () => {
+    const client = writer(async (path) => {
+      if (path.includes('importexport')) {
+        return Response.json({ uploadComplete: true, fileList: ['A'] })
+      }
+      if (path.includes('updatenote')) {
+        return Response.json({ success: true, noteId: 'n1', noteSequence: 4, note: 'note' })
+      }
+      return Response.json({ success: true, omwObjectName: 'A' })
+    })
+    await expect(client.reserveUdo('ORCH', a)).resolves.toMatchObject({ lifecycle: 'reserved' })
+    await expect(client.unreserveUdo('ORCH', a)).resolves.toMatchObject({ lifecycle: 'personal' })
+    await expect(client.requestPublish('ORCH', a, 'approve')).resolves.toMatchObject({
+      lifecycle: 'pendingApproval',
+    })
+    await expect(client.updateNote('ORCH', 'A', 'note')).resolves.toMatchObject({
+      text: 'note',
+      noteId: 'n1',
+      noteSequence: 4,
+    })
+    await expect(client.deleteNote('ORCH', 'A')).resolves.toBeUndefined()
+    await expect(client.stageImportFile('a.zip', 'uid', 'data')).resolves.toEqual({
+      uniqueId: 'uid',
+      uploadComplete: true,
+      fileList: ['A'],
+    })
+    await expect(client.commitStagedImport('uid', ['A'])).resolves.toEqual(['A'])
+  })
+
+  it('rejects evidence for a different operation, object, sequence or file', async () => {
+    const client = writer(async () =>
+      Response.json({
+        success: true,
+        activeObject: { omwObjectName: 'A', group: 'Personal' },
+        noteSequence: 3,
+        fileList: ['B'],
+      }),
+    )
+    await expect(client.reserveUdo('ORCH', a)).rejects.toBeInstanceOf(OutcomeUnknownError)
+    await expect(client.unreserveUdo('ORCH', { ...a, omwObjectName: 'B' })).rejects.toBeInstanceOf(
+      OutcomeUnknownError,
+    )
+    await expect(client.requestPublish('ORCH', a, 'approve')).rejects.toBeInstanceOf(
+      OutcomeUnknownError,
+    )
+    await expect(client.deleteNote('ORCH', 'A', { noteSequence: 4 })).rejects.toBeInstanceOf(
+      OutcomeUnknownError,
+    )
+    await expect(client.stageImportFile('a.zip', 'uid', 'data')).rejects.toBeInstanceOf(
+      OutcomeUnknownError,
+    )
+    await expect(client.commitStagedImport('uid', ['A'])).rejects.toBeInstanceOf(
+      OutcomeUnknownError,
+    )
+  })
+
+  it.each([
+    { success: false, activeObject: { omwObjectName: 'A' } },
+    { success: true, activeObject: { omwObjectName: 'A' } },
+    { omwObjectName: 'C', activeObject: { omwObjectName: 'B' } },
+    { omwObjectName: 'B', warnings: ['partial'] },
+  ])('does not confirm a contradictory copy %j', async (reply) => {
+    await expect(writer(async () => Response.json(reply)).saveAsUdo(copy)).rejects.toBeInstanceOf(
+      OutcomeUnknownError,
+    )
+  })
+  it('retains the outer copy ID with an empty activeObject', async () => {
+    await expect(
+      writer(async () => Response.json({ omwObjectName: 'B', activeObject: {} })).saveAsUdo(copy),
+    ).resolves.toMatchObject({ omwObjectName: 'B' })
+  })
+
+  it.each([
+    ['ORCH', { orchestrationSteps: [{ type: ' Rule ' }, null] }],
+    ['ORCH', { orchestrationSteps: [null] }],
+    ['ORCH', { steps: [{ type: ' Rule ' }] }],
+    ['ORCH', { steps: [{ type: 'Rule', trueActions: {} }] }],
+    ['ORCH', { orchestrationSteps: {} }],
+    ['SREQ', { steps: [{ type: 'Rule' }] }],
+  ] as const)(
+    'refuses malformed or misplaced %s steps %j before dispatch',
+    async (udoType, metaData) => {
+      const fetch = vi.fn(async () => Response.json({ success: true }))
+      await expect(writer(fetch).saveUdo(udoType, a, undefined, { metaData })).rejects.toThrow(
+        /Refused to save/,
+      )
+      expect(fetch).not.toHaveBeenCalled()
+    },
+  )
+
+  it('validates serialized branches and leaves component-specific steps alone', async () => {
+    const fetch = vi.fn(async () => Response.json({ success: true }))
+    const client = writer(fetch)
+    const hidden = { type: 'Rule', toJSON: () => ({ type: 'Rule', falseActions: [null] }) }
+    await expect(client.saveAsUdo({ ...copy, metaData: { steps: [hidden] } })).rejects.toThrow(
+      /Refused to save/,
+    )
+    await expect(
+      client.saveUdo('ORCH', a, undefined, { metaData: { value: 1n } }),
+    ).rejects.toBeInstanceOf(TypeError)
+    expect(fetch).not.toHaveBeenCalled()
+    await expect(
+      client.saveUdo('SREQ', a, undefined, { metaData: { steps: [{ type: 'component' }] } }),
+    ).resolves.toMatchObject({ omwObjectName: 'A' })
+  })
+
+  it('checks export expiry before reading bytes and accepts a ZIP signature', async () => {
+    const onSessionExpired = vi.fn()
+    const arrayBuffer = vi.fn(async () => new ArrayBuffer(0))
+    const expired = writer(
+      async () => ({
+        status: 401,
+        ok: false,
+        headers: new Headers(),
+        text: async () => '',
+        arrayBuffer,
+      }),
+      { onSessionExpired },
+    )
+    await expect(expired.exportUdoZip(['A'], true)).rejects.toBeInstanceOf(AisSessionExpiredError)
+    expect(arrayBuffer).not.toHaveBeenCalled()
+    expect(onSessionExpired).toHaveBeenCalledOnce()
+    const bytes = new Uint8Array([0x50, 0x4b, 3, 4])
+    await expect(
+      writer(async () => new Response(bytes)).exportUdoZip(['A'], true),
+    ).resolves.toEqual(bytes)
+  })
+
+  it('reports an expired session in a binary export envelope', async () => {
+    const onSessionExpired = vi.fn()
+    const client = writer(
+      async () =>
+        new Response('  {"code":"SESSION_EXPIRED"}', {
+          headers: { 'Content-Type': 'application/octet-stream' },
+        }),
+      { onSessionExpired },
+    )
+    await expect(client.exportUdoZip(['A'], true)).rejects.toBeInstanceOf(AisSessionExpiredError)
+    expect(onSessionExpired).toHaveBeenCalledOnce()
+  })
+
+  it('rejects JSON business errors served as binary ZIP files', async () => {
+    const client = writer(
+      async () =>
+        new Response('{"error":"invalid"}', {
+          headers: { 'Content-Type': 'application/octet-stream' },
+        }),
+    )
+    await expect(client.exportUdoZip(['A'], true)).rejects.toThrow(/ZIP/)
+  })
+  it('honors an explicit ban on relative mounts', () => {
+    expect(() => writer(undefined, { allowRelative: false })).toThrow()
+  })
+  it('joins a root mount with one slash', async () => {
+    const fetch = vi.fn(async () => Response.json({ success: true }))
+    await writer(fetch).saveUdo('ORCH', a)
+    expect(fetch).toHaveBeenCalledWith('/jderest/studio/udo/save/ORCH', expect.anything())
+  })
+  it.each([/^JDV/g, /^JDV/y])(
+    'does not advance the environment policy %s',
+    async (allowedEnvironmentPattern) => {
+      const client = writer(async () => Response.json({ success: true }), {
+        policy: { allowedEnvironmentPattern },
+      })
+      expect(client.canWriteInEnvironment).toBe(true)
+      await expect(client.reserveUdo('ORCH', a)).resolves.toMatchObject({ lifecycle: 'reserved' })
+      expect(allowedEnvironmentPattern.lastIndex).toBe(0)
+    },
+  )
 })

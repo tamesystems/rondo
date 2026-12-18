@@ -2,9 +2,10 @@ import {
   AisSessionExpiredError,
   DEFAULT_TIMEOUT_MS,
   OutcomeUnknownError,
+  sendAisJsonRequest,
+  withTimeout,
   type AbortControllerLike,
   type FetchLike,
-  type FetchResponseLike,
 } from '@tamesystems/jde-ais'
 import {
   classifyReply,
@@ -23,7 +24,11 @@ import {
   type OrchestrationDocument,
 } from './graph-ir.ts'
 import type { StudioReadClient, StudioReadSession } from './studio.ts'
-import type { StudioUdoType, UdoLifecycleState } from './udo-catalog.ts'
+import {
+  normalizeLifecycleState,
+  type StudioUdoType,
+  type UdoLifecycleState,
+} from './udo-catalog.ts'
 
 // Guarded online EnterpriseOne Orchestrator Studio write adapter (Gate 3 — verified live against
 // Oracle EnterpriseOne Tools 9.2.26.2 with zero-residue round-trip, conflict, and reconciliation).
@@ -82,7 +87,7 @@ export function isWriteAllowedEnvironment(
   if (policy.allowNonDevEnvironments === true) {
     return environment.trim() !== ''
   }
-  const pattern = policy.allowedEnvironmentPattern ?? DEFAULT_DV_ENV_RE
+  const pattern = new RegExp(policy.allowedEnvironmentPattern ?? DEFAULT_DV_ENV_RE)
   return pattern.test(environment.trim())
 }
 
@@ -416,8 +421,7 @@ export interface StudioWriteClientOptions extends ParseAisEndpointOptions {
 
 interface WriteRuntimeGlobals {
   readonly fetch?: FetchLike
-  readonly setTimeout?: (callback: () => void, ms: number) => unknown
-  readonly clearTimeout?: (handle: unknown) => void
+  readonly TextDecoder?: new () => { decode(bytes: Uint8Array): string }
   readonly AbortController?: new () => AbortControllerLike
 }
 
@@ -541,61 +545,19 @@ async function assertPreSaveFingerprint(
   }
 }
 
-async function parseJsonOrText(response: FetchResponseLike): Promise<unknown> {
-  const text = await response.text()
-  if (text.trim() === '') {
-    return {}
+function reportExpiry(
+  options: StudioWriteClientOptions,
+  error: AisSessionExpiredError,
+  mutation = false,
+): never {
+  const notify = async () => options.onSessionExpired?.(error)
+  void notify().catch(() => undefined)
+  if (mutation && error.dispatch === 'sent') {
+    throw new OutcomeUnknownError('Studio session expired. Check JD Edwards before retrying.', {
+      cause: error,
+    })
   }
-  try {
-    return JSON.parse(text)
-  } catch {
-    return { raw: text }
-  }
-}
-
-function handleStudioWriteResponse(
-  response: FetchResponseLike,
-  parsed: unknown,
-  path: string,
-  onSessionExpired?: (error: AisSessionExpiredError) => void,
-): unknown {
-  if (response.status === 444 || isInvalidAisTokenReply(parsed)) {
-    const expired = new AisSessionExpiredError(
-      'EnterpriseOne Studio session expired before write completed.',
-      response.status,
-    )
-    onSessionExpired?.(expired)
-    throw expired
-  }
-  if (response.status >= 500) {
-    const detail = extractAisErrorMessage(parsed)
-    throw new OutcomeUnknownError(
-      detail
-        ? `${detail} (HTTP ${response.status}). Reconcile server state before retrying.`
-        : `Studio write ${path} returned HTTP ${response.status}. Reconcile server state before retrying.`,
-    )
-  }
-  if (!response.ok) {
-    const detail = extractAisErrorMessage(parsed)
-    throw new Error(
-      detail
-        ? `Studio write ${path} rejected: ${detail}`
-        : `Studio write ${path} rejected with HTTP ${response.status}.`,
-    )
-  }
-  // Oracle 9.2.26.2 Studio returns HTTP 200 with `{ error: "..." }` on validation/duplicate-name failures.
-  if (
-    isPlainRecord(parsed) &&
-    typeof parsed['error'] === 'string' &&
-    parsed['error'].trim() !== ''
-  ) {
-    const message = `Studio write ${path} rejected: ${parsed['error'].trim()}`
-    if (path.startsWith('/jderest/studio/udo/save/')) {
-      throw new OutcomeUnknownError(message)
-    }
-    throw new Error(message)
-  }
-  return parsed
+  throw error
 }
 
 function buildStudioWriteHeaders(session: StudioReadSession): Record<string, string> {
@@ -618,35 +580,28 @@ async function dispatchStudioWriteJson(
   if (!isAllowedStudioWritePath(path)) {
     throw new Error(`Studio write client refused non-allowlisted path: ${path}`)
   }
-  const fetchFn = resolveFetch(options.fetch)
-  const globals = runtimeGlobals()
-  const controller =
-    typeof globals.AbortController === 'function' ? new globals.AbortController() : undefined
-  const timer =
-    controller !== undefined && typeof globals.setTimeout === 'function'
-      ? globals.setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
-      : undefined
+  const readingNotes = path.startsWith('/jderest/studio/udo/getnotes/')
+  let parsed: unknown
   try {
-    const response = await fetchFn(`${origin}${path}`, {
-      method: 'POST',
+    parsed = await sendAisJsonRequest({
+      url: origin + path,
+      label: `Studio ${path}`,
       headers: buildStudioWriteHeaders(options.session),
-      body: JSON.stringify(body),
-      ...(controller !== undefined ? { signal: controller.signal } : {}),
+      body,
+      fetch: options.fetch,
+      timeoutMs: options.timeoutMs,
     })
-    const parsed = await parseJsonOrText(response)
-    return handleStudioWriteResponse(response, parsed, path, options.onSessionExpired)
-  } catch (caught: unknown) {
-    if (caught instanceof Error && caught.name === 'AbortError') {
-      throw new OutcomeUnknownError(
-        `Studio write ${path} timed out. Reconcile server state before retrying.`,
-      )
+  } catch (cause) {
+    if (cause instanceof AisSessionExpiredError) {
+      reportExpiry(options, cause, !readingNotes)
     }
-    throw caught
-  } finally {
-    if (timer !== undefined) {
-      globals.clearTimeout?.(timer)
-    }
+    throw cause
   }
+  if (isPlainRecord(parsed) && readStr(parsed, 'error')) {
+    const message = `Studio reported an error: ${extractAisErrorMessage(parsed) ?? readStr(parsed, 'error')}`
+    throw readingNotes ? new Error(message) : new OutcomeUnknownError(message)
+  }
+  return parsed
 }
 
 function readOptFiniteNum(rec: Record<string, unknown>, key: string): number | undefined {
@@ -661,25 +616,39 @@ function readOptFiniteNum(rec: Record<string, unknown>, key: string): number | u
 }
 
 function assertValidOrchWireSteps(rawSteps: unknown, path: string): void {
-  if (!Array.isArray(rawSteps)) {
+  if (rawSteps === undefined) {
     return
+  }
+  if (!Array.isArray(rawSteps)) {
+    throw new Error(`Refused to save ORCH payload: ${path} must be an array.`)
   }
   for (let i = 0; i < rawSteps.length; i += 1) {
     const item: unknown = rawSteps[i]
     if (!isPlainRecord(item)) {
-      continue
+      throw new Error(`Refused to save ORCH payload: ${path}[${i}] must be a step.`)
     }
-    const stepType = readStr(item, 'type')
+    const stepType = item['type']
     const rawSubType = typeof item['subType'] === 'string' ? item['subType'] : undefined
-    if (!isValidNativeWireStepType(stepType, rawSubType)) {
-      const label = readStr(item, 'name') || `${path}[${i}]`
+    if (
+      typeof stepType !== 'string' ||
+      item['subType'] !== rawSubType?.trim() ||
+      !isValidNativeWireStepType(stepType, rawSubType)
+    ) {
       throw new Error(
-        `Refused to save ORCH payload: step "${label}" uses non-native wire discriminator "${stepType || '(empty)'}"${rawSubType ? `/${rawSubType}` : ''}. EnterpriseOne 9.2 requires ServiceRequest + subType or one of the 8 native step types.`,
+        `Refused to save ORCH payload: ${path}[${i}] uses a non-native wire discriminator. Check the step type and subtype.`,
       )
     }
     assertValidOrchWireSteps(item['trueActions'], `${path}[${i}].trueActions`)
     assertValidOrchWireSteps(item['falseActions'], `${path}[${i}].falseActions`)
   }
+}
+
+function wireRecord(source: Readonly<Record<string, unknown>>) {
+  const payload: unknown = JSON.parse(JSON.stringify(source))
+  if (!isPlainRecord(payload)) {
+    throw new Error('Refused to save malformed Studio metadata.')
+  }
+  return payload
 }
 
 function prepareStudioWritePayload(
@@ -688,9 +657,23 @@ function prepareStudioWritePayload(
   explicitMetaData: Readonly<Record<string, unknown>> | undefined,
   enforceNativeWireSteps: boolean,
 ): Record<string, unknown> {
+  const source =
+    explicitMetaData ?? (udoType === 'ORCH' ? serializeOrchestrationMetadata(doc) : doc.rawSnapshot)
+  const serialized = enforceNativeWireSteps ? wireRecord(source) : { ...source }
   if (udoType !== 'ORCH') {
-    const payload: Record<string, unknown> =
-      explicitMetaData !== undefined ? { ...explicitMetaData } : { ...doc.rawSnapshot }
+    const payload = serialized
+    const steps = payload['steps']
+    if (
+      enforceNativeWireSteps &&
+      Array.isArray(steps) &&
+      steps.some(
+        (step: unknown) =>
+          isPlainRecord(step) &&
+          isValidNativeWireStepType(readStr(step, 'type'), readStr(step, 'subType')),
+      )
+    ) {
+      throw new Error(`Refused to save ${udoType} payload containing orchestration steps.`)
+    }
     if (
       'orchestrationSteps' in payload ||
       (explicitMetaData === undefined && doc.steps.length > 0)
@@ -701,8 +684,6 @@ function prepareStudioWritePayload(
     }
     return payload
   }
-  const serialized: Record<string, unknown> =
-    explicitMetaData !== undefined ? { ...explicitMetaData } : serializeOrchestrationMetadata(doc)
   if (enforceNativeWireSteps) {
     assertValidOrchWireSteps(serialized['orchestrationSteps'], 'orchestrationSteps')
     assertValidOrchWireSteps(serialized['steps'], 'steps')
@@ -710,54 +691,111 @@ function prepareStudioWritePayload(
   return serialized
 }
 
-function hasSaveFailure(record: Record<string, unknown>): boolean {
-  const { status } = classifyReply(record)
+function hasWriteFailure(record: Record<string, unknown>, save: boolean): boolean {
+  const normalized =
+    save && /^(?:saved|ok)$/i.test(readStr(record, 'status'))
+      ? { ...record, status: 'SUCCESS' }
+      : record
   const failure =
-    /\b(?:errors?|fail(?:ed|ure)?|rejected|denied|invalid|unsuccessful|not saved|unable to save|cannot save|could not save)\b/i
+    /\b(?:warnings?|errors?|fail(?:ed|ure)?|rejected|denied|invalid|unsuccessful|not saved|unable to save|cannot save|could not save)\b/i
   return (
-    status === 'error' ||
-    status === 'expired' ||
-    status === 'invalid' ||
-    record['success'] === false ||
+    classifyReply(normalized).status !== 'ok' ||
+    record['processing'] === true ||
+    record['ok'] === false ||
+    ('success' in record && record['success'] !== true) ||
     readStr(record, 'errorMessage') !== '' ||
     failure.test(readStr(record, 'status')) ||
     failure.test(readStr(record, 'message'))
   )
 }
 
-function hasSaveAcknowledgement(
-  rec: Record<string, unknown>,
-  active: Record<string, unknown>,
-): boolean {
-  if (hasSaveFailure(rec) || hasSaveFailure(active)) {
-    return false
-  }
-  return (
-    readStr(rec, 'omwObjectName') !== '' ||
-    rec['success'] === true ||
-    /^(?:saved|ok|success)$/i.test(readStr(rec, 'status')) ||
-    Object.values(active).some((value) =>
-      typeof value === 'string' ? value.trim() !== '' : value != null,
-    ) ||
-    isPlainRecord(rec['metaData']) ||
-    readStr(rec, 'metaData') !== ''
-  )
-}
-
-function confirmedSaveId(raw: unknown, udoType: StudioUdoType, doc: OrchestrationDocument): string {
+function writeEvidence(raw: unknown, save = false) {
   const rec = isPlainRecord(raw) ? raw : {}
   const active = isPlainRecord(rec['activeObject']) ? rec['activeObject'] : {}
-  if (!hasSaveAcknowledgement(rec, active)) {
+  if (hasWriteFailure(rec, save) || hasWriteFailure(active, save)) {
+    throw new OutcomeUnknownError(
+      'Studio did not confirm the change. Check JD Edwards before retrying.',
+    )
+  }
+  const positive = save ? /^(?:saved|ok|success)$/i : /^success$/i
+  const confirmed = rec['success'] === true || positive.test(readStr(rec, 'status'))
+  return { rec, active, confirmed }
+}
+
+function confirmAction(raw: unknown, id: string, expected: UdoLifecycleState | number) {
+  const { rec, active, confirmed } = writeEvidence(raw)
+  const lifecycle = typeof expected === 'string'
+  const activeId = readStr(active, 'omwObjectName')
+  const mismatch = [rec, active].some((record) => {
+    const object = readStr(record, 'omwObjectName')
+    if (object && object !== id) {
+      return true
+    }
+    if (!lifecycle) {
+      const sequence = readOptFiniteNum(record, 'noteSequence')
+      return expected !== 0 && 'noteSequence' in record && sequence !== expected
+    }
+    return [record['group'], record['lifecycle']].some(
+      (group) =>
+        group !== undefined &&
+        ((typeof group !== 'string' && typeof group !== 'number') ||
+          normalizeLifecycleState(group) !== expected),
+    )
+  })
+  // Gate 3 lifecycle replies can identify the active object without a success flag.
+  const identified = lifecycle && activeId === id
+  if (mismatch || !(confirmed || identified)) {
+    throw new OutcomeUnknownError(
+      `Studio did not confirm the change to ${id}. Check JD Edwards before retrying.`,
+    )
+  }
+  return rec
+}
+
+function confirmedImport(raw: unknown, uniqueId: string, selected?: readonly string[]): string[] {
+  const { rec } = writeEvidence(raw)
+  const files: unknown = rec['fileList']
+  const selection = new Set(selected)
+  if (
+    !Array.isArray(files) ||
+    !files.length ||
+    rec['uploadComplete'] === false ||
+    !files.every(
+      (file: unknown): file is string => typeof file === 'string' && file.trim() !== '',
+    ) ||
+    (rec['uniqueId'] !== undefined && rec['uniqueId'] !== uniqueId) ||
+    (selected === undefined
+      ? rec['uploadComplete'] !== true
+      : files.length !== selected.length || files.some((file) => !selection.delete(file)))
+  ) {
+    throw new OutcomeUnknownError(
+      'Studio did not confirm the import files. Check JD Edwards before retrying.',
+    )
+  }
+  return files
+}
+
+function confirmedSaveId(
+  raw: unknown,
+  udoType: StudioUdoType,
+  doc: OrchestrationDocument,
+  copySource?: string,
+): string {
+  const { rec, active, confirmed } = writeEvidence(raw, true)
+  const existingId = copySource === undefined ? doc.omwObjectName.trim() : ''
+  const returnedIds = [readStr(rec, 'omwObjectName'), readStr(active, 'omwObjectName')].filter(
+    Boolean,
+  )
+  const matchesName = [active, rec['metaData']].some(
+    (value) => doc.name && isPlainRecord(value) && readStr(value, 'name') === doc.name,
+  )
+  if (!returnedIds.length && !confirmed && !matchesName) {
     throw new OutcomeUnknownError(
       `Studio did not confirm the save for "${doc.name}". Check the server before retrying.`,
     )
   }
-  const existingId = doc.omwObjectName.trim()
-  const returnedIds = [readStr(rec, 'omwObjectName'), readStr(active, 'omwObjectName')].filter(
-    Boolean,
-  )
   const savedId = existingId || returnedIds[0]
-  if (returnedIds.some((id) => id !== savedId)) {
+  if (returnedIds.some((id) => id !== savedId || id === copySource?.trim())) {
     throw new OutcomeUnknownError(
       `Studio returned a different object ID while saving "${doc.name}". Check the server catalog before retrying.`,
     )
@@ -826,44 +864,47 @@ function createStudioNotesAndImportOps(
       return parseNotesPayload(raw)
     },
 
-    async updateNote(udoType, omwObjectName, text, context) {
+    async updateNote(udoType, omwObjectName, text, context = {}) {
       assertWriteEnvironmentAllowed(env, options.policy)
-      const noteSequence = context?.noteSequence ?? 0
-      await postWrite(
+      const noteSequence = context.noteSequence ?? 0
+      const reply = await postWrite(
         `/jderest/studio/udo/updatenote/${encodeSeg(udoType)}/${encodeSeg(omwObjectName)}`,
         {
-          name: context?.name ?? omwObjectName,
-          description: context?.description ?? '',
-          productCode: context?.productCode ?? '55',
+          name: context.name ?? omwObjectName,
+          description: context.description ?? '',
+          productCode: context.productCode ?? '55',
           newNote: text,
           note: text,
           noteSequence,
           user: options.session.username,
-          tokenProjectName: context?.tokenProjectName ?? '',
+          tokenProjectName: context.tokenProjectName ?? '',
         },
       )
-      return {
-        noteId: `note_${Date.now().toString(36)}`,
-        noteSequence,
-        author: options.session.username,
-        updatedAt: new Date().toISOString(),
-        text,
+      const rec = confirmAction(reply, omwObjectName, noteSequence)
+      const note = parseSingleNoteItem(rec, 0)
+      if (!readStr(rec, 'noteId') || (note.text && note.text !== text.trim())) {
+        throw new OutcomeUnknownError(
+          'Studio did not confirm the note. Check JD Edwards before retrying.',
+        )
       }
+      return { ...note, noteSequence: note.noteSequence ?? noteSequence, text }
     },
 
     async deleteNote(udoType, omwObjectName, context) {
       assertWriteEnvironmentAllowed(env, options.policy)
-      await postWrite(
+      const noteSequence = context?.noteSequence ?? 0
+      const reply = await postWrite(
         `/jderest/studio/udo/deletenote/${encodeSeg(udoType)}/${encodeSeg(omwObjectName)}`,
         {
           name: context?.name ?? omwObjectName,
           description: context?.description ?? '',
           productCode: context?.productCode ?? '55',
-          noteSequence: context?.noteSequence ?? 0,
+          noteSequence,
           user: options.session.username,
           tokenProjectName: context?.tokenProjectName ?? '',
         },
       )
+      confirmAction(reply, omwObjectName, noteSequence)
     },
 
     async exportUdoZip(omwObjectNames, primaryOnly) {
@@ -875,7 +916,10 @@ function createStudioNotesAndImportOps(
         omwObjectName: omwObjectNames.join(','),
         type: 'ORCH',
       })
-      const response = await fetchFn(`${origin}${path}`, {
+      const Controller = runtimeGlobals().AbortController
+      const controller = Controller && new Controller()
+      const download = fetchFn(`${origin}${path}`, {
+        signal: controller?.signal,
         method: 'POST',
         headers: {
           'Accept-Encoding': 'identity',
@@ -885,29 +929,45 @@ function createStudioNotesAndImportOps(
           'jde-User-Name': options.session.username,
         },
         body: formBody,
+      }).then(async (response) => {
+        if (response.status === 401 || response.status === 444) {
+          reportExpiry(options, new AisSessionExpiredError(undefined, response.status))
+        }
+        if (!response.ok) {
+          throw new Error(`Studio export ${path} rejected with HTTP ${response.status}.`)
+        }
+        if (typeof response.arrayBuffer !== 'function') {
+          throw new Error(`Studio export ${path} response does not support binary arrayBuffer().`)
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        // A JSON business error can arrive as application/octet-stream.
+        const signature = String.fromCharCode(...bytes.subarray(0, 4))
+        if (!['PK\x03\x04', 'PK\x05\x06'].includes(signature)) {
+          const Decoder = runtimeGlobals().TextDecoder
+          if (Decoder && bytes.find((byte) => byte > 32) === 123) {
+            const body: unknown = JSON.parse(new Decoder().decode(bytes))
+            const expired =
+              isPlainRecord(body) && [body['code'], body['errorCode']].includes('SESSION_EXPIRED')
+            if (isInvalidAisTokenReply(body) || expired) {
+              reportExpiry(options, new AisSessionExpiredError(undefined, response.status))
+            }
+          }
+          throw new Error('Studio did not return a ZIP archive. Check the export in JD Edwards.')
+        }
+        return bytes
       })
-      if (!response.ok) {
-        throw new Error(`Studio export ${path} rejected with HTTP ${response.status}.`)
+      try {
+        return await withTimeout(download, 'Studio export', options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+      } finally {
+        controller?.abort()
       }
-      if (typeof response.arrayBuffer !== 'function') {
-        throw new Error(`Studio export ${path} response does not support binary arrayBuffer().`)
-      }
-      return new Uint8Array(await response.arrayBuffer())
     },
 
     async stageImportFile(fileName, uniqueId, base64Content) {
       assertWriteEnvironmentAllowed(env, options.policy)
       const path = `/jderest/studio/importexport/uploadFile/${encodeSeg(fileName)}/${encodeSeg(uniqueId)}/ZIP/true/1`
       const raw = await postWrite(path, { metaData: base64Content })
-      const rec = isPlainRecord(raw) ? raw : {}
-      const files = Array.isArray(rec['fileList'])
-        ? rec['fileList'].filter((x): x is string => typeof x === 'string')
-        : [fileName]
-      return {
-        uniqueId,
-        uploadComplete: rec['uploadComplete'] !== false,
-        fileList: files,
-      }
+      return { uniqueId, uploadComplete: true, fileList: confirmedImport(raw, uniqueId) }
     },
 
     async commitStagedImport(uniqueId, selectedFiles) {
@@ -917,10 +977,7 @@ function createStudioNotesAndImportOps(
         user: options.session.username,
         metaData: JSON.stringify({ selectedFiles }),
       })
-      const rec = isPlainRecord(raw) ? raw : {}
-      return Array.isArray(rec['fileList'])
-        ? rec['fileList'].filter((x): x is string => typeof x === 'string')
-        : selectedFiles
+      return confirmedImport(raw, uniqueId, selectedFiles)
     },
   }
 }
@@ -934,7 +991,7 @@ function createStudioReserveOps(
     async reserveUdo(udoType, doc, project) {
       assertWriteEnvironmentAllowed(env, options.policy)
       await assertActionAuthority(options.readClient, udoType, 'reserve')
-      await postWrite(
+      const reply = await postWrite(
         `/jderest/studio/udo/reserve/${encodeSeg(udoType)}/${encodeSeg(doc.omwObjectName)}`,
         {
           name: doc.name,
@@ -944,6 +1001,7 @@ function createStudioReserveOps(
           ...(project ? { tokenProjectName: project } : {}),
         },
       )
+      confirmAction(reply, doc.omwObjectName, 'reserved')
       return {
         omwObjectName: doc.omwObjectName,
         lifecycle: 'reserved',
@@ -955,7 +1013,7 @@ function createStudioReserveOps(
     async unreserveUdo(udoType, doc, project) {
       assertWriteEnvironmentAllowed(env, options.policy)
       await assertActionAuthority(options.readClient, udoType, 'reserve')
-      await postWrite(
+      const reply = await postWrite(
         `/jderest/studio/udo/unreserve/${encodeSeg(udoType)}/${encodeSeg(doc.omwObjectName)}`,
         {
           name: doc.name,
@@ -965,6 +1023,7 @@ function createStudioReserveOps(
           ...(project ? { tokenProjectName: project } : {}),
         },
       )
+      confirmAction(reply, doc.omwObjectName, 'personal')
       return {
         omwObjectName: doc.omwObjectName,
         lifecycle: 'personal',
@@ -977,7 +1036,7 @@ function createStudioReserveOps(
       assertWriteEnvironmentAllowed(env, options.policy)
       await assertActionAuthority(options.readClient, udoType, 'publish')
       await assertPreSaveFingerprint(options.readClient, udoType, doc)
-      await postWrite(
+      const reply = await postWrite(
         `/jderest/studio/udo/requestpublish/${encodeSeg(udoType)}/${encodeSeg(doc.omwObjectName)}`,
         {
           name: doc.name,
@@ -988,6 +1047,7 @@ function createStudioReserveOps(
           ...(project ? { tokenProjectName: project } : {}),
         },
       )
+      confirmAction(reply, doc.omwObjectName, 'pendingApproval')
       return {
         omwObjectName: doc.omwObjectName,
         lifecycle: 'pendingApproval',
@@ -1006,8 +1066,8 @@ function createStudioReserveOps(
 export function createStudioWriteClient(options: StudioWriteClientOptions): StudioWriteClient {
   const origin = parseAisEndpoint(options.session.endpoint, {
     ...options,
-    allowRelative: true,
-  }).replace(/\/jderest$/i, '')
+    allowRelative: options.allowRelative ?? true,
+  }).replace(/\/(?:jderest)?$/i, '')
   const env = options.session.environment
   const canWrite = isWriteAllowedEnvironment(env, options.policy)
   const postWrite = (path: string, body: unknown) =>
@@ -1075,14 +1135,7 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
           metaData: JSON.stringify(serialized),
         },
       )
-      const rec = isPlainRecord(raw) ? raw : {}
-      const active = isPlainRecord(rec['activeObject']) ? rec['activeObject'] : rec
-      const newId = readStr(active, 'omwObjectName')
-      if (newId === '') {
-        throw new OutcomeUnknownError(
-          `Studio Save As for "${request.sourceOmwObjectName}" returned no new omwObjectName. Inspect the server catalog before retrying to avoid duplicate copies.`,
-        )
-      }
+      const newId = confirmedSaveId(raw, request.udoType, updatedDoc, request.sourceOmwObjectName)
       return {
         omwObjectName: newId,
         lifecycle: 'personal',

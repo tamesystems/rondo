@@ -1019,6 +1019,10 @@ describe('Wave 1 (P0) — StudioWriteClient Project/Note Preservation, Phantom I
     { activeObject: {} },
     { activeObject: { omwObjectName: '   ' } },
     { message: 'Processing' },
+    { success: true, jde__status: 'WARNING' },
+    { omwObjectName: 'ORC_CHECK', warnings: ['partial'] },
+    { activeObject: { processing: true } },
+    { metaData: {} },
     { omwObjectName: 'ORC_OTHER' },
     { omwObjectName: 'ORC_CHECK', activeObject: { omwObjectName: 'ORC_OTHER' } },
     { omwObjectName: 'ORC_CHECK', success: false },
@@ -1096,6 +1100,12 @@ describe('Wave 1 (P0) — StudioWriteClient Project/Note Preservation, Phantom I
             ),
             { status: 200 },
           )
+        }
+        if (
+          String(input).includes('/udo/updatenote/') ||
+          String(input).includes('/udo/deletenote/')
+        ) {
+          return Response.json({ success: true, noteId: 'n1', noteSequence: 4 })
         }
         if (String(input).includes('/udo/getnotes/')) {
           return new Response(
