@@ -45,16 +45,28 @@ const FORM_KEY_RE = /^fs_\w+$/
 const FORMS_MAX = 100
 const MORE_RECORDS_DEPTH_MAX = 8
 
+// A present accessor or undefined value is invalid metadata. Reserve undefined for absence.
+function metadataField(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record)) {
+    return undefined
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(record, key)
+  return descriptor === undefined ? undefined : (descriptor.value ?? null)
+}
+
 function isTruthyMoreRecords(flag: unknown): boolean {
   return flag !== undefined && flag !== false && flag !== 'false'
 }
 
 function hasMoreRecords(value: unknown, depth = 0): boolean {
-  if (depth > MORE_RECORDS_DEPTH_MAX || !isPlainRecord(value)) {
+  if (!isPlainRecord(value)) {
     return false
   }
+  if (depth > MORE_RECORDS_DEPTH_MAX) {
+    throw new RangeError('Incomplete JDE grid (metadata depth exceeded).')
+  }
   for (const key of Object.keys(value)) {
-    const child = ownField(value, key)
+    const child = metadataField(value, key)
     if (key === 'moreRecords') {
       if (isTruthyMoreRecords(child)) {
         return true
@@ -72,18 +84,27 @@ function walkGridPath(
   allowMoreRecords: boolean,
 ): unknown {
   let form = payload
-  for (const key of gridPath) {
-    if (!allowMoreRecords && isTruthyMoreRecords(ownField(form, 'moreRecords'))) {
+  // A terminal rowset still belongs to its grid. Keep the owner for metadata checks.
+  const selectsRowset = gridPath.at(-1) === 'rowset'
+  for (const key of selectsRowset ? gridPath.slice(0, -1) : gridPath) {
+    if (!allowMoreRecords && isTruthyMoreRecords(metadataField(form, 'moreRecords'))) {
       throw new RangeError('Incomplete JDE grid (moreRecords is true).')
     }
     form = ownField(form, key)
+  }
+  if (selectsRowset && !Array.isArray(ownField(form, 'rowset'))) {
+    throw new RangeError('Missing or oversized JDE grid.')
   }
   return form
 }
 
 function assertRecordCountMatches(containers: readonly unknown[], rowCount: number): void {
   for (const container of containers) {
-    const records = ownField(ownField(container, 'summary'), 'records')
+    const summary = metadataField(container, 'summary')
+    if (summary !== undefined && !isPlainRecord(summary)) {
+      throw new RangeError('Incomplete JDE grid (invalid summary).')
+    }
+    const records = metadataField(summary, 'records')
     if (records !== undefined && records !== rowCount && records !== String(rowCount)) {
       throw new RangeError('Incomplete JDE grid (summary.records mismatch).')
     }
@@ -91,7 +112,12 @@ function assertRecordCountMatches(containers: readonly unknown[], rowCount: numb
 }
 
 function resolveRowset(form: unknown, grid: unknown, maxRows: number): readonly unknown[] {
-  const rows = Array.isArray(form) ? form : (ownField(form, 'rowset') ?? ownField(grid, 'rowset'))
+  const direct = metadataField(form, 'rowset')
+  const nested = metadataField(grid, 'rowset')
+  if (direct !== undefined && nested !== undefined) {
+    throw new RangeError('Ambiguous JDE grid (multiple rowsets).')
+  }
+  const rows = Array.isArray(form) ? form : (direct ?? nested)
   if (!Array.isArray(rows) || rows.length > maxRows) {
     throw new RangeError('Missing or oversized JDE grid.')
   }
@@ -189,13 +215,18 @@ function isAcknowledgedFormsList(
   if (!Array.isArray(forms) || forms.length < 1 || forms.length > FORMS_MAX) {
     return false
   }
-  return forms.every(entryPredicate)
+  for (let index = 0; index < forms.length; index += 1) {
+    if (!entryPredicate(Object.getOwnPropertyDescriptor(forms, index)?.value)) {
+      return false
+    }
+  }
+  return true
 }
 
 function hasValidEmbeddedGrid(record: Record<string, unknown>): boolean {
   if (
-    ownField(record, 'rowset') === undefined &&
-    ownField(ownField(record, 'data'), 'gridData') === undefined
+    metadataField(record, 'rowset') === undefined &&
+    metadataField(ownField(record, 'data'), 'gridData') === undefined
   ) {
     return true
   }
@@ -213,21 +244,25 @@ function validateCompleteEnvelopeRecord(
   formEntry: ((entry: unknown) => boolean) | undefined,
   budget: { remaining: number },
 ): boolean {
-  const forms = ownField(record, 'forms')
+  const forms = metadataField(record, 'forms')
   if (
     forms !== undefined &&
     (formEntry === undefined || !isAcknowledgedFormsList(forms, formEntry))
   ) {
     return false
   }
-  if (isTruthyMoreRecords(ownField(record, 'moreRecords')) || !hasValidEmbeddedGrid(record)) {
+  if (isTruthyMoreRecords(metadataField(record, 'moreRecords')) || !hasValidEmbeddedGrid(record)) {
     return false
   }
   for (const key of Object.keys(record)) {
+    const child = ownField(record, key)
     if (
-      key !== 'rowset' &&
-      !validateCompleteEnvelopeNode(ownField(record, key), depth + 1, formEntry, budget)
+      (FORM_KEY_RE.test(key) || /^ServiceRequest(?:\d+|:\s.+)?$/.test(key)) &&
+      !isPlainRecord(child)
     ) {
+      return false
+    }
+    if (key !== 'rowset' && !validateCompleteEnvelopeNode(child, depth + 1, formEntry, budget)) {
       return false
     }
   }

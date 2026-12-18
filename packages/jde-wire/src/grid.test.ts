@@ -39,8 +39,8 @@ describe('extractJdeGridRows', () => {
         fullPath,
       ),
     ).not.toThrow()
-    const deepMetadata = Array.from({ length: 8 }).reduce<unknown>((value) => ({ nested: value }), {
-      moreRecords: true,
+    const deepMetadata = Array.from({ length: 7 }).reduce<unknown>((value) => ({ nested: value }), {
+      moreRecords: false,
     })
     expect(() => extractJdeGridRows({ ...direct, metadata: deepMetadata }, [])).not.toThrow()
     expect(() => jdeBrowseGrid('F41021', [1])).not.toThrow()
@@ -49,6 +49,30 @@ describe('extractJdeGridRows', () => {
     expect(() =>
       isNamedFormAck({ ServiceRequest1: { forms: [{ fs_A: { errors: [] } }] } }, 'fs_A'),
     ).not.toThrow()
+  })
+
+  it('refuses competing direct and nested rowsets', () => {
+    const payload = { F: { rowset: [], data: { gridData: { rowset: [{ id: 7 }] } } } }
+    expect(() => extractJdeGridRows(payload, ['F'])).toThrow(RangeError)
+  })
+
+  it('checks the owner count when a path selects the rowset', () => {
+    const payload = { summary: { records: 2 }, rowset: [] }
+    expect(() => extractJdeGridRows(payload, ['rowset'])).toThrow(RangeError)
+  })
+
+  it('accepts a complete direct rowset at the path and row limits', () => {
+    const path = [...Array.from({ length: GRID_PATH_MAX - 1 }, () => 'p'), 'rowset']
+    let owner: unknown = { rowset: [], summary: { records: '0', moreRecords: false } }
+    for (const key of path.slice(0, -1)) {
+      owner = { [key]: owner }
+    }
+    expect(() => extractJdeGridRows(owner, path, { maxRows: 0 })).not.toThrow()
+  })
+
+  it('requires the explicitly selected rowset even when a nested grid exists', () => {
+    const payload = { data: { gridData: { rowset: [] } } }
+    expect(() => extractJdeGridRows(payload, ['rowset'])).toThrow(RangeError)
   })
 
   it('extracts rows from nested ServiceRequest and fs_DATABROWSE forms', () => {
@@ -86,11 +110,12 @@ describe('extractJdeGridRows', () => {
     expect(() =>
       extractJdeGridRows(truncatedFlag, ['ServiceRequest1', 'fs_DATABROWSE_F41021']),
     ).toThrow(RangeError)
-    expect(
+    const readPartialPage = () =>
       extractJdeGridRows(truncatedFlag, ['ServiceRequest1', 'fs_DATABROWSE_F41021'], {
         allowMoreRecords: true,
-      }),
-    ).toHaveLength(1)
+      })
+    expect(readPartialPage).not.toThrow()
+    expect(readPartialPage()).toHaveLength(1)
 
     const countMismatch = {
       ServiceRequest1: {
@@ -107,11 +132,12 @@ describe('extractJdeGridRows', () => {
     expect(() =>
       extractJdeGridRows(countMismatch, ['ServiceRequest1', 'fs_DATABROWSE_F41021']),
     ).toThrow(RangeError)
-    expect(
+    const readWithoutCount = () =>
       extractJdeGridRows(countMismatch, ['ServiceRequest1', 'fs_DATABROWSE_F41021'], {
         matchRecords: false,
-      }),
-    ).toHaveLength(1)
+      })
+    expect(readWithoutCount).not.toThrow()
+    expect(readWithoutCount()).toHaveLength(1)
   })
 
   it('ignores prototype properties and enforces bounds and envelope success', () => {
@@ -145,7 +171,9 @@ describe('extractJdeGridRows', () => {
 
 describe('jdeBrowseGrid', () => {
   it('constructs frozen browse grid descriptors and rejects invalid names or service indices', () => {
-    const grid = jdeBrowseGrid('F41021', [1, 2])
+    const browse = () => jdeBrowseGrid('F41021', [1, 2])
+    expect(browse).not.toThrow()
+    const grid = browse()
     expect(grid).toEqual({ form: 'fs_DATABROWSE_F41021', services: [1, 2] })
     expect(Object.isFrozen(grid)).toBe(true)
 
@@ -155,7 +183,57 @@ describe('jdeBrowseGrid', () => {
   })
 })
 
+function safelyRun<Args extends unknown[]>(body: (...args: Args) => void): (...args: Args) => void {
+  return (...args) => {
+    try {
+      body(...args)
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AssertionError') {
+        throw error
+      }
+      expect.fail(`Envelope validation threw ${String(error)}`)
+    }
+  }
+}
+
 describe('positive-evidence envelope predicates', () => {
+  it('requires each forms slot to supply acknowledgement evidence', () => {
+    const reply = { ServiceRequest1: { forms: Array(1) } }
+    expect([isMutationAck(reply), isNamedFormAck(reply, 'fs_A')]).toEqual([false, false])
+  })
+
+  it.each(['ServiceRequest1', 'fs_A'])(
+    'refuses success with a null %s wrapper',
+    safelyRun((key: string) => {
+      expect(isMutationAck({ jde__status: 'SUCCESS', [key]: null })).toBe(false)
+    }),
+  )
+
+  it('refuses an unreadable forms field without invoking its getter', () => {
+    let reads = 0
+    const reply = {
+      status: 'SUCCESS',
+      get forms() {
+        reads += 1
+        return [null]
+      },
+    }
+    expect([isMutationAck(reply), reads]).toEqual([false, 0])
+  })
+
+  it('refuses a grid with malformed summary metadata', () => {
+    const reply = { status: 'SUCCESS', data: { gridData: { rowset: [], summary: 'broken' } } }
+    expect(isMutationAck(reply)).toBe(false)
+  })
+
+  it(
+    'accepts null metadata leaves alongside acknowledged forms',
+    safelyRun(() => {
+      const reply = { note: null, ServiceRequest1: { forms: [{ fs_A: { errors: [] } }] } }
+      expect(isCompleteEnvelope(reply)).toBe(true)
+    }),
+  )
+
   it('validates complete and formless envelopes', () => {
     expect(isCompleteEnvelope({ jde__status: 'SUCCESS' })).toBe(true)
     expect(isFormlessEnvelope({ jde__status: 'SUCCESS' })).toBe(true)
@@ -222,6 +300,7 @@ describe('positive-evidence envelope predicates', () => {
         ],
       },
     }
+    expect(() => isNamedFormAck(valid, 'fs_P4114_W4114A')).not.toThrow()
     expect(isNamedFormAck(valid, 'fs_P4114_W4114A')).toBe(true)
     expect(
       isNamedFormAck(
@@ -293,7 +372,9 @@ describe('positive-evidence envelope predicates', () => {
     expect(() => extractJdeGridRows(nestMoreRecords(7), [])).toThrow(
       'Incomplete JDE grid (nested moreRecords is true).',
     )
-    expect(extractJdeGridRows(nestMoreRecords(8), [])).toEqual([{ a: 1 }])
+    expect(() => extractJdeGridRows(nestMoreRecords(8), [])).toThrow(
+      'Incomplete JDE grid (metadata depth exceeded).',
+    )
 
     // Exact gridPath, maxRows, and safe-integer bounds.
     const nestPath = (len: number): Record<string, unknown> => {
@@ -354,6 +435,12 @@ describe('positive-evidence envelope predicates', () => {
       }
       return { jde__status: 'SUCCESS', ...node }
     }
+    // Only container nodes consume depth. A scalar field at the deepest record is readable.
+    let extra: unknown = 7
+    for (let i = 0; i < REPLY_DEPTH_MAX; i += 1) {
+      extra = { extra }
+    }
+    expect(isCompleteEnvelope({ extra })).toBe(true)
     expect(isCompleteEnvelope(nestExtra(REPLY_DEPTH_MAX))).toBe(true)
     expect(isCompleteEnvelope(nestExtra(REPLY_DEPTH_MAX + 1))).toBe(false)
 

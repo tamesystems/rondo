@@ -87,6 +87,19 @@ describe('createRecoveryGridReconciler', () => {
     })
   })
 
+  it('returns unknown when a direct rowset hides a matching nested record', async () => {
+    const reconciler = createRecoveryGridReconciler({
+      operation: ADJUST_OP,
+      query: async () => ({
+        ServiceRequest1: {
+          fs_DATABROWSE_F4111: { rowset: [], data: { gridData: { rowset: [{ id: 7 }] } } },
+        },
+      }),
+      match: (rows) => rows.some((row) => (row as { id: number }).id === 7),
+    })
+    expect((await reconciler({ payload: {} })).verdict).toBe('unknown')
+  })
+
   it('returns absent ONLY when all recovery grids are complete and no row matches', async () => {
     const reconciler = createRecoveryGridReconciler<{ readonly doc: string }>({
       operation: ADJUST_OP,
