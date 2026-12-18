@@ -68,7 +68,7 @@ export interface SubmitDurablyOptions<T, Signal extends EffectAbortSignal = Effe
 export type DraftEffectResult<Draft, Result, RejectedError = unknown> =
   | { readonly outcome: 'confirmed'; readonly draft: Draft; readonly result: Result }
   | { readonly outcome: 'rejected'; readonly draft: Draft; readonly error: RejectedError }
-  | { readonly outcome: 'uncertain'; readonly draft: Draft }
+  | { readonly outcome: 'uncertain'; readonly draft: Draft; readonly error?: unknown }
 
 /**
  * Options for `runDurableDraftEffect`.
@@ -114,11 +114,14 @@ export function isNotSentError(error: unknown): boolean {
   if (!isPlainRecord(error)) {
     return false
   }
-  if (error['dispatch'] === 'not-sent') {
-    return true
-  }
-  const details = error['details']
-  return isPlainRecord(details) && details['dispatch'] === 'not-sent'
+  const direct = Object.hasOwn(error, 'dispatch')
+  const details = Object.hasOwn(error, 'details') ? error['details'] : undefined
+  const nested = isPlainRecord(details) && Object.hasOwn(details, 'dispatch')
+  return (
+    (direct || nested) &&
+    (!direct || error['dispatch'] === 'not-sent') &&
+    (!nested || details['dispatch'] === 'not-sent')
+  )
 }
 
 function throwIfAborted(signal: EffectAbortSignal): void {
@@ -163,8 +166,8 @@ export async function submitDurably<T, Signal extends EffectAbortSignal = Effect
       ? { outcome: 'rejected', error: signal.reason }
       : await submit(pending, signal)
     const { outcome, error } = result
-    if (outcome === 'uncertain') {
-      return { draft: pending, outcome, error }
+    if (outcome !== 'confirmed' && outcome !== 'rejected') {
+      return { draft: pending, outcome: 'uncertain', error }
     }
     const draft = settle(pending, { outcome, error })
     await store.write(draft)
@@ -206,7 +209,14 @@ async function dispatchDraftEffect<Draft, Result, RejectedError, Signal extends 
     }
     return { kind: 'result', result: await dispatch(signal) }
   } catch (error: unknown) {
-    if (rollback !== undefined && canRollback(error)) {
+    if (rollback !== undefined) {
+      try {
+        if (!canRollback(error)) {
+          return { kind: 'short-circuit', output: uncertain }
+        }
+      } catch {
+        return { kind: 'short-circuit', output: { ...uncertain, error } }
+      }
       try {
         const draft = rollback(pending)
         await store.write(draft)

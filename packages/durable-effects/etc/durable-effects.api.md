@@ -289,6 +289,7 @@ export type DraftEffectResult<Draft, Result, RejectedError = unknown> = {
 } | {
     readonly outcome: "uncertain";
     readonly draft: Draft;
+    readonly error?: unknown;
 };
 
 // @public

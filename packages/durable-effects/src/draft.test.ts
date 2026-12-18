@@ -101,6 +101,54 @@ describe('draft-backed durable submission', () => {
     expect(f.store.write.mock.calls).toEqual([[f.pending]])
   })
 
+  it('keeps the pending draft when a submit adapter returns no outcome', async () => {
+    const f = createFixture()
+    f.submit.mockResolvedValueOnce({} as DraftSubmissionStatus)
+    const settle = vi.fn(f.settle)
+    const result = await submitDurably({ ...f, settle })
+    expect(f.submit).toHaveBeenCalledTimes(1)
+    expect(f.store.write.mock.calls).toEqual([[f.pending]])
+    expect(settle).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ outcome: 'uncertain', draft: f.pending })
+  })
+
+  it.each([
+    ['sent with nested not-sent', { dispatch: 'sent', details: { dispatch: 'not-sent' } }],
+    ['not-sent with nested sent', { dispatch: 'not-sent', details: { dispatch: 'sent' } }],
+    ['inherited dispatch', Object.create({ dispatch: 'not-sent' })],
+    ['inherited details', Object.create({ details: { dispatch: 'not-sent' } })],
+    ['inherited nested dispatch', { details: Object.create({ dispatch: 'not-sent' }) }],
+  ])('keeps the pending draft on %s', async (_label, error) => {
+    const f = createFixture()
+    const dispatch = vi.fn().mockRejectedValue(error)
+    const result = await runDurableDraftEffect({
+      ...f,
+      dispatch,
+      rollback: (draft) => ({ ...draft, pending: false }),
+    })
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    expect(f.store.write.mock.calls).toEqual([[f.pending]])
+    expect(result).toMatchObject({ outcome: 'uncertain', draft: f.pending })
+  })
+
+  it('retains the pending draft and dispatch error when the rollback predicate throws', async () => {
+    const f = createFixture()
+    const error = new Error('connection closed')
+    const dispatch = vi.fn().mockRejectedValue(error)
+    const result = await runDurableDraftEffect({
+      ...f,
+      dispatch,
+      rollback: (draft) => ({ ...draft, pending: false }),
+      isNotSentError: (_error): _error is Error => {
+        throw new Error('classification failed')
+      },
+    })
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    expect(f.store.write.mock.calls).toEqual([[f.pending]])
+    expect(result).toMatchObject({ outcome: 'uncertain', draft: f.pending })
+    expect(result).toHaveProperty('error', error)
+  })
+
   it('detects direct and details.dispatch not-sent evidence', () => {
     expect(isNotSentError({ dispatch: 'not-sent' })).toBe(true)
     expect(isNotSentError({ details: { dispatch: 'not-sent' } })).toBe(true)
