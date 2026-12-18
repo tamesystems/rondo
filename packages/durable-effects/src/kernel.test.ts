@@ -940,3 +940,155 @@ describe('releaseTerminalRecord', () => {
     expect((await store.read('term:uncertain'))?.status).toBe('uncertain')
   })
 })
+
+describe('v1 journal write and recovery boundaries', () => {
+  const claim = {
+    scopeKey: 'order:0001',
+    attemptId: '0001',
+    nextRevision: 'r',
+    payload: {},
+    stepIndex: 0,
+    steps: [],
+    nowMs: 1,
+  }
+  const pending =
+    '{"schemaVersion":1,"scopeKey":"order:0001","attemptId":"0001","revision":"r","status":"pending","stepIndex":0,"steps":[],"payload":{},"createdAtMs":1,"updatedAtMs":1}'
+  const receipt =
+    '{"schemaVersion":1,"scopeKey":"order:0001","attemptId":"0","revision":"0001","status":"confirmed","stepIndex":1,"steps":[{"stepId":"01","status":"confirmed","attempts":1,"updatedAtMs":2}],"payload":{"order":"0001"},"output":{"01":"0"},"createdAtMs":1,"updatedAtMs":2}'
+
+  it.each([pending, receipt])(
+    'reads an existing v1 checkpoint without changing its fields',
+    (raw) => {
+      expect(decodeJournalRecord(claim.scopeKey, raw)).toStrictEqual(JSON.parse(raw))
+    },
+  )
+
+  it('preserves omitted output when a v1 pending checkpoint remains unresolved', async () => {
+    const store = createMemoryJournalStore()
+    store.seedRawRecord(claim.scopeKey, pending)
+    await reconcileAttempt({
+      store,
+      scopeKey: claim.scopeKey,
+      attemptId: '0001',
+      expectedRevision: 'r',
+      reconciler: async () => ({ verdict: 'unknown' }),
+    })
+    const retained = await store.read(claim.scopeKey)
+    expect(retained?.status).toBe('uncertain')
+    expect(retained).not.toHaveProperty('output')
+  })
+
+  it.each(['settle', 'claim'])(
+    'rejects an unchanged revision during %s without replacing the checkpoint',
+    async (operation) => {
+      const store = createMemoryJournalStore()
+      await store.claim(claim)
+      if (operation === 'claim') {
+        await store.settle({
+          ...claim,
+          expectedRevision: 'r',
+          nextRevision: 'r2',
+          status: 'confirmed',
+        })
+      }
+      const before = store.snapshotRaw(claim.scopeKey)
+      const write =
+        operation === 'claim'
+          ? store.claim({ ...claim, expectedRevision: 'r2', nextRevision: 'r2' })
+          : store.settle({ ...claim, expectedRevision: 'r', status: 'uncertain' })
+      await expect(write).rejects.toSatisfy(isCheckpointWriteError)
+      expect(store.snapshotRaw(claim.scopeKey)).toBe(before)
+    },
+  )
+
+  it.each([
+    { attemptId: '' },
+    { attemptId: '  ' },
+    { stepIndex: -1 },
+    { stepIndex: 0.5 },
+    { nowMs: Infinity },
+  ])('rejects invalid claim metadata %j before storage', async (patch) => {
+    const store = createMemoryJournalStore()
+    await expect(store.claim({ ...claim, ...patch })).rejects.toSatisfy(isCheckpointWriteError)
+    expect(await store.read(claim.scopeKey)).toBeNull()
+  })
+
+  it('refuses dispatch with a blank attempt id', async () => {
+    const store = createMemoryJournalStore()
+    let calls = 0
+    await expect(
+      runDurableEffect({
+        ...claim,
+        store,
+        attemptId: '',
+        dispatch: async () => {
+          calls++
+          return { outcome: 'confirmed', output: 1 }
+        },
+      }),
+    ).rejects.toSatisfy(isCheckpointWriteError)
+    expect(calls).toBe(0)
+  })
+
+  it.each([NaN, new Map(), new Date(0), () => 1])(
+    'retains pending when confirmed evidence cannot survive JSON (%s)',
+    async (output) => {
+      const store = createMemoryJournalStore()
+      const result = await runDurableEffect({
+        ...claim,
+        store,
+        dispatch: async () => ({ outcome: 'confirmed', output }),
+      })
+      expect(result.outcome).toBe('uncertain')
+      expect(await store.read(claim.scopeKey)).toMatchObject({
+        status: 'pending',
+        attemptId: '0001',
+      })
+    },
+  )
+
+  it.each([
+    { schemaVersion: { toString: null, valueOf: null } },
+    { status: { toString: null, valueOf: null } },
+    { message: 123 },
+    { stepIndex: 1 },
+    { attemptId: '  ' },
+  ])('lists past a malformed v1 field %j', async (patch) => {
+    const store = createMemoryJournalStore()
+    store.seedRawRecord(
+      'bad',
+      JSON.stringify({ ...JSON.parse(pending), scopeKey: 'bad', ...patch }),
+    )
+    store.seedRawRecord(claim.scopeKey, pending)
+    expect((await store.list()).map((row) => row.status)).toEqual(['quarantined', 'pending'])
+  })
+
+  it('keeps quarantine revisions bounded and private while identifying the full raw string', () => {
+    const prefix = 'private-order-detail'.repeat(8192)
+    const revision = decodeJournalRecord(claim.scopeKey, prefix + 'A').revision
+    expect(revision.length).toBeLessThanOrEqual(64)
+    expect(revision).toMatch(/^quarantined:v2:163841:[0-9a-f]{32}$/)
+    expect(revision).not.toContain('private-order-detail')
+    expect(decodeJournalRecord(claim.scopeKey, prefix + 'B').revision).not.toBe(revision)
+    expect(decodeJournalRecord(claim.scopeKey, '\u0100\uD800').revision).toBe(
+      'quarantined:v2:2:66ad33f193757277b806e89d2ca45b92',
+    )
+  })
+
+  it('keeps the colliding damaged replacement at atomic discard', async () => {
+    const inner = createMemoryJournalStore()
+    inner.seedRawRecord(claim.scopeKey, 'costarring')
+    const token = await inner.read(claim.scopeKey)
+    const store: JournalStore = {
+      ...inner,
+      clear(scope, revision, options) {
+        inner.seedRawRecord(scope, 'liquid')
+        return inner.clear(scope, revision, options)
+      },
+    }
+    await expect(
+      attestAttempt({ store, token: token!, verdict: 'discard-quarantined' }),
+    ).rejects.toSatisfy(isAttemptConflictError)
+    expect(inner.snapshotRaw(claim.scopeKey)).toBe('liquid')
+  })
+})

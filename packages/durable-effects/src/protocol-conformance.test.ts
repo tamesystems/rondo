@@ -23,6 +23,7 @@ import {
   runDurableEffect,
   type JournalRecord,
   type JournalStore,
+  type SettleRequest,
   type KeyValueLockManagerLike,
   type KeyValueStorageLike,
 } from './index.ts'
@@ -842,7 +843,12 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
         read: (k) => base.read(k),
         list: (p) => base.list(p),
         claim: (req) => base.claim(req),
-        settle: (req) => base.settle({ ...req, nextRevision: req.expectedRevision }),
+        async settle<Payload, Output>(request: SettleRequest<Output>) {
+          const settled = await base.settle<Payload, Output>(request)
+          const stale = { ...settled, revision: request.expectedRevision }
+          base.seedRawRecord(request.scopeKey, JSON.stringify(stale))
+          return stale
+        },
         clear: (k, r, o) => base.clear(k, r, o),
       }
       const storeA = recorder.wrapStore('A', buggyStore)

@@ -239,6 +239,16 @@ export function serializeCheckedRecord(
   return encoded
 }
 
+function assertFreshRevision(
+  request: Pick<ClaimRequest, 'scopeKey' | 'expectedRevision' | 'nextRevision'>,
+): void {
+  if (request.nextRevision === request.expectedRevision) {
+    throw new CheckpointWriteError('Journal revision must advance on every write.', {
+      scopeKey: request.scopeKey,
+    })
+  }
+}
+
 /**
  * Validates claim preconditions against `existing` and produces the next `'pending'` record.
  * - Blocks claiming over `'pending'`, `'uncertain'`, or `'quarantined'` records.
@@ -283,6 +293,7 @@ export function computeClaimRecord<Payload, Output>(
       },
     )
   }
+  assertFreshRevision(request)
   return {
     schemaVersion: JOURNAL_RECORD_VERSION,
     scopeKey: request.scopeKey,
@@ -340,6 +351,7 @@ export function computeSettledRecord<Payload, Output>(
       },
     )
   }
+  assertFreshRevision(request)
   return {
     schemaVersion: JOURNAL_RECORD_VERSION,
     scopeKey: existing.scopeKey,

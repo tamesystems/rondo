@@ -5,17 +5,17 @@
     {
       "id": "durable-effects:internal-utils",
       "file": "packages/durable-effects/src/internal-utils.ts",
-      "total": 115,
-      "killed": 114,
-      "crashed": 1,
+      "total": 117,
+      "killed": 117,
+      "crashed": 0,
       "compileError": 0,
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "killedPct": 99.13,
+      "killedPct": 100,
       "caughtPct": 100,
       "maxSurvivedCeiling": 0,
-      "maxCrashedCeiling": 1
+      "maxCrashedCeiling": 0
     },
     {
       "id": "jde-orchestrator:scenario-count",

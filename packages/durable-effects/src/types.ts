@@ -1,5 +1,3 @@
-import { fnv1aHex } from './canonical-json.ts'
-
 /**
  * Durability tier advertised by a `JournalStore` adapter.
  *
@@ -327,6 +325,18 @@ const VALID_STEP_STATUSES: ReadonlySet<string> = new Set([
 
 const QUARANTINE_SNAPSHOT_MAX = 4096
 
+// FNV-1a-128 over UTF-16LE preserves every JS code unit, including lone surrogates.
+function quarantineRevision(raw: string): string {
+  const prime = 0x0000000001000000000000000000013bn
+  let hash = 0x6c62272e07bb014262b821756295c58dn
+  for (let i = 0; i < raw.length; i++) {
+    const unit = raw.charCodeAt(i)
+    hash = BigInt.asUintN(128, (hash ^ BigInt(unit & 0xff)) * prime)
+    hash = BigInt.asUintN(128, (hash ^ BigInt(unit >>> 8)) * prime)
+  }
+  return `quarantined:v2:${raw.length}:${hash.toString(16).padStart(32, '0')}`
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -347,7 +357,8 @@ export function buildQuarantinedRecord(
     schemaVersion: JOURNAL_RECORD_VERSION,
     scopeKey,
     attemptId: 'quarantined',
-    revision: `quarantined:${fnv1aHex(rawSnapshot)}`,
+    // The adapter compares this opaque revision again inside its clear transaction.
+    revision: quarantineRevision(rawSnapshot),
     status: 'quarantined',
     stepIndex: 0,
     steps: [],
@@ -391,19 +402,19 @@ function isValidStepRecord(value: unknown): value is JournalStepRecord {
 
 function validateRecordMetadata(raw: Record<string, unknown>, scopeKey: string): string | null {
   if (raw['schemaVersion'] !== JOURNAL_RECORD_VERSION) {
-    return `Unsupported journal schemaVersion: ${String(raw['schemaVersion'])}.`
+    return 'Unsupported journal schemaVersion.'
   }
   if (raw['scopeKey'] !== scopeKey) {
     return 'Persisted journal scopeKey does not match requested scope.'
   }
-  if (typeof raw['attemptId'] !== 'string' || raw['attemptId'].length === 0) {
+  if (typeof raw['attemptId'] !== 'string' || raw['attemptId'].trim().length === 0) {
     return 'Persisted journal record is missing a valid attemptId.'
   }
-  if (typeof raw['revision'] !== 'string' || raw['revision'].length === 0) {
+  if (typeof raw['revision'] !== 'string' || raw['revision'].trim().length === 0) {
     return 'Persisted journal record is missing a valid revision.'
   }
   if (typeof raw['status'] !== 'string' || !VALID_RECORD_STATUSES.has(raw['status'])) {
-    return `Persisted journal record has invalid status: ${String(raw['status'])}.`
+    return 'Persisted journal record has invalid status.'
   }
   return null
 }
@@ -414,21 +425,26 @@ function validateRecordShape(raw: Record<string, unknown>, scopeKey: string): st
     return metaError
   }
   const stepIndex = raw['stepIndex']
-  if (typeof stepIndex !== 'number' || !Number.isInteger(stepIndex) || stepIndex < 0) {
+  if (!isNonNegativeInt(stepIndex)) {
     return 'Persisted journal record has an invalid stepIndex.'
   }
   const steps = raw['steps']
   if (!Array.isArray(steps) || !steps.every(isValidStepRecord)) {
     return 'Persisted journal record contains malformed step entries.'
   }
+  if (stepIndex > steps.length) {
+    return 'Persisted journal stepIndex exceeds the step count.'
+  }
+  if (
+    !isOptionalString(raw['message']) ||
+    !isOptionalString(raw['quarantineReason']) ||
+    !isOptionalString(raw['rawCorruptSnapshot'])
+  ) {
+    return 'Persisted journal record contains malformed text fields.'
+  }
   const createdAtMs = raw['createdAtMs']
   const updatedAtMs = raw['updatedAtMs']
-  if (
-    typeof createdAtMs !== 'number' ||
-    !Number.isFinite(createdAtMs) ||
-    typeof updatedAtMs !== 'number' ||
-    !Number.isFinite(updatedAtMs)
-  ) {
+  if (!Number.isFinite(createdAtMs) || !Number.isFinite(updatedAtMs)) {
     return 'Persisted journal record contains invalid timestamps.'
   }
   return null
@@ -472,6 +488,33 @@ export function decodeJournalRecord<Payload = unknown, Output = unknown>(
   return parsed as unknown as JournalRecord<Payload, Output>
 }
 
+// JSON omits optional undefined object properties. All other enumerable data must survive.
+function survivesEncoding(value: unknown, wire: unknown): boolean {
+  if (Object.is(value, wire)) {
+    return true
+  }
+  if (Array.isArray(value)) {
+    return (
+      Array.isArray(wire) &&
+      value.length === wire.length &&
+      Object.keys(value).length === wire.length &&
+      wire.every((item, index) => survivesEncoding(value[index], item))
+    )
+  }
+  if (!isPlainObject(value) || !isPlainObject(wire)) {
+    return false
+  }
+  const prototype: unknown = Object.getPrototypeOf(value)
+  if (prototype !== null && prototype !== Object.prototype) {
+    return false
+  }
+  const keys = Object.keys(value).filter((key) => value[key] !== undefined)
+  return (
+    keys.length === Object.keys(wire).length &&
+    keys.every((key) => Object.hasOwn(wire, key) && survivesEncoding(value[key], wire[key]))
+  )
+}
+
 /**
  * Serializes a `JournalRecord` to JSON for durable storage.
  *
@@ -481,6 +524,14 @@ export function encodeJournalRecord(record: JournalRecord<unknown, unknown>): st
   const encoded = JSON.stringify(record)
   if (typeof encoded !== 'string') {
     throw new TypeError('Journal record could not be serialized to JSON.')
+  }
+  const wire: unknown = JSON.parse(encoded)
+  if (!isPlainObject(wire) || !survivesEncoding(record, wire)) {
+    throw new TypeError('Journal evidence cannot be preserved in JSON.')
+  }
+  const error = validateRecordShape(wire, record.scopeKey)
+  if (error !== null) {
+    throw new TypeError(error)
   }
   return encoded
 }
