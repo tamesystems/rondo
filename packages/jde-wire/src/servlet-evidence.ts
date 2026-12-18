@@ -470,11 +470,6 @@ export function parseValidUbeJobNumber(raw: unknown): string | undefined {
   return undefined
 }
 
-function normalizeJobNumberForCompare(validJobNumber: string): string {
-  const stripped = validJobNumber.replace(/^0+/, '')
-  return stripped === '' ? '0' : stripped
-}
-
 type UbeJobEvidence =
   | { readonly kind: 'valid'; readonly jobNumber: string }
   | { readonly kind: 'absent' }
@@ -491,11 +486,9 @@ function formatInvalidJobToken(raw: unknown): string {
 function inspectUbeJobNumberEvidence(
   rec: Readonly<Record<string, unknown>> | undefined,
 ): UbeJobEvidence {
-  if (rec === undefined) {
-    return { kind: 'absent' }
-  }
-  const validSeen: string[] = []
-  const canonicalSeen = new Set<string>()
+  let jobNumber: string | undefined
+  let canonical: number | undefined
+  let conflicting = false
   for (const key of UBE_JOB_KEYS) {
     const raw = ownField(rec, key)
     if (isAbsentJobValue(raw)) {
@@ -508,19 +501,17 @@ function inspectUbeJobNumberEvidence(
         message: `JD Edwards returned an invalid batch job number ("${formatInvalidJobToken(raw)}").`,
       }
     }
-    validSeen.push(valid)
-    canonicalSeen.add(normalizeJobNumberForCompare(valid))
+    jobNumber ??= valid
+    canonical ??= Number(valid)
+    conflicting ||= Number(valid) !== canonical
   }
-  if (validSeen.length === 0) {
-    return { kind: 'absent' }
-  }
-  if (canonicalSeen.size > 1) {
+  if (conflicting) {
     return {
       kind: 'invalid',
       message: 'JD Edwards returned conflicting batch job numbers in the submission reply.',
     }
   }
-  return { kind: 'valid', jobNumber: validSeen[0] ?? '' }
+  return jobNumber === undefined ? { kind: 'absent' } : { kind: 'valid', jobNumber }
 }
 
 function classifySingleUbeStatusValue(raw: unknown): 'ok' | 'failed' | 'ambiguous' {

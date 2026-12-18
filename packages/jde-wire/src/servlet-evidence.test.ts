@@ -240,6 +240,13 @@ describe('Tier-0 @tamesystems/jde-wire servlet positive-evidence rules (R6.4a)',
     })
   })
 
+  it('reports an invalid UBE alias even after two valid aliases disagree', () => {
+    expect(classifyUbeSubmitReply({ jobNumber: 7, jobNbr: 8, JCJOBNBR: 'bad' })).toEqual({
+      outcome: 'uncertain',
+      message: 'JD Edwards returned an invalid batch job number ("bad").',
+    })
+  })
+
   it('tightens UBE jobNumber domain so non-numeric values like "unknown" never confirm', () => {
     expect(parseValidUbeJobNumber('9001')).toBe('9001')
     expect(parseValidUbeJobNumber('0009001')).toBe('0009001')
