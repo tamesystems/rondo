@@ -1,5 +1,6 @@
 import { KeyedMutex } from './async-mutex.ts'
 import {
+  AttemptConflictError,
   CheckpointWriteError,
   isAttemptConflictError,
   isCheckpointWriteError,
@@ -250,8 +251,17 @@ export function createFaultyJournalStore(
       maybeThrowFault(faults.failClaim, 'Injected storage failure during claim.', request.scopeKey)
       const corrupt = faults.corruptRecord?.(request.scopeKey)
       if (corrupt !== undefined) {
-        const quarantined = decodeJournalRecord(request.scopeKey, corrupt)
-        return computeClaimRecord<Payload, Output>(quarantined, request)
+        const injected = decodeJournalRecord(request.scopeKey, corrupt)
+        throw new AttemptConflictError(
+          `Claim blocked by injected record on scope "${request.scopeKey}".`,
+          {
+            scopeKey: request.scopeKey,
+            existingStatus: injected.status,
+            existingAttemptId: injected.attemptId,
+            expectedRevision: request.expectedRevision,
+            actualRevision: injected.revision,
+          },
+        )
       }
       return await inner.claim<Payload, Output>(request)
     },

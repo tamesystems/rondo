@@ -39,7 +39,8 @@ export type WireJsonArray = readonly WireJsonValue[]
 export type WireJsonValue = WireJsonPrimitive | WireJsonArray | WireJsonObject
 
 /**
- * Bounds configuration for `parseWireJsonValue`.
+ * Bounds configuration for `parseWireJsonValue`. The node limit counts the root, array entries
+ * and object properties, including omitted undefined values.
  *
  * @public
  */
@@ -74,17 +75,21 @@ function defineOwnDataProperty(target: Record<string, unknown>, key: string, val
 
 /**
  * Recursively clones arrays and plain objects into a deterministic, locale-independent
- * UTF-16 code-unit key order, preserving own data keys (including `"__proto__"`) and
+ * key order (ordinary objects enumerate integer indices numerically), preserving own data keys and
  * omitting `undefined` object properties (matching `JSON.stringify`).
  *
  * @public
  */
 export function canonicalizeJsonValue(value: unknown): unknown {
+  return canonicalClone(value, false)
+}
+
+function canonicalClone(value: unknown, forSerialization: boolean): unknown {
   if (value === null || typeof value !== 'object') {
     return value
   }
   if (Array.isArray(value)) {
-    return value.map((item) => canonicalizeJsonValue(item))
+    return value.map((item) => canonicalClone(item, forSerialization))
   }
   if (!isPlainRecord(value)) {
     return value
@@ -94,10 +99,12 @@ export function canonicalizeJsonValue(value: unknown): unknown {
   for (const key of keys) {
     const entry = value[key]
     if (entry !== undefined) {
-      defineOwnDataProperty(sorted, key, canonicalizeJsonValue(entry))
+      defineOwnDataProperty(sorted, key, canonicalClone(entry, forSerialization))
     }
   }
-  return sorted
+  // JSON.stringify uses [[OwnPropertyKeys]]. An ordinary object would move integer keys
+  // ahead of the other keys even after insertion in UTF-16 order.
+  return forSerialization ? new Proxy(sorted, { ownKeys: () => keys }) : sorted
 }
 
 interface WireParseState {
@@ -120,13 +127,16 @@ function parseWirePrimitive(value: unknown): WireJsonPrimitive {
   throw new TypeError(`Unsupported wire JSON value of type "${typeof value}".`)
 }
 
+function reserveWireNodes(state: WireParseState, count: number): void {
+  state.nodes += count
+  if (state.nodes > state.maxNodes) {
+    throw new RangeError(`Wire JSON value exceeds maximum node count (${state.maxNodes}).`)
+  }
+}
+
 function parseWireNode(value: unknown, depth: number, state: WireParseState): WireJsonValue {
   if (depth > state.maxDepth) {
     throw new RangeError(`Wire JSON value exceeds maximum nesting depth (${state.maxDepth}).`)
-  }
-  state.nodes += 1
-  if (state.nodes > state.maxNodes) {
-    throw new RangeError(`Wire JSON value exceeds maximum node count (${state.maxNodes}).`)
   }
   if (value === null || typeof value !== 'object') {
     return parseWirePrimitive(value)
@@ -139,6 +149,7 @@ function parseWireNode(value: unknown, depth: number, state: WireParseState): Wi
     try {
       const items: WireJsonValue[] = []
       for (const item of value) {
+        reserveWireNodes(state, 1)
         if (item === undefined) {
           throw new TypeError('Wire JSON array cannot contain undefined entries.')
         }
@@ -156,7 +167,9 @@ function parseWireNode(value: unknown, depth: number, state: WireParseState): Wi
   }
   state.ancestors.add(value)
   try {
-    const keys = Object.keys(value).sort(compareCodeUnits)
+    const keys = Object.keys(value)
+    reserveWireNodes(state, keys.length)
+    keys.sort(compareCodeUnits)
     const out: Record<string, WireJsonValue> = {}
     for (const key of keys) {
       const entry = value[key]
@@ -191,7 +204,7 @@ export function parseWireJsonValue(value: unknown, options?: ParseWireJsonOption
   return parseWireNode(value, 0, {
     maxDepth,
     maxNodes,
-    nodes: 0,
+    nodes: 1,
     ancestors: new Set<object>(),
   })
 }
@@ -203,7 +216,7 @@ export function parseWireJsonValue(value: unknown, options?: ParseWireJsonOption
  * @public
  */
 export function canonicalJson(value: unknown): string {
-  const encoded = JSON.stringify(canonicalizeJsonValue(value))
+  const encoded = JSON.stringify(canonicalClone(value, true))
   return encoded ?? 'null'
 }
 
@@ -214,24 +227,18 @@ export function canonicalJson(value: unknown): string {
  * @public
  */
 export function deepFreezeValue<T>(value: T): T {
-  if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) {
-    return value
-  }
-  if (Object.isFrozen(value)) {
-    return value
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      deepFreezeValue(item)
+  const visited = new Set<object>()
+  function freeze(node: unknown): void {
+    if ((!Array.isArray(node) && !isPlainRecord(node)) || visited.has(node)) {
+      return
     }
-    return Object.freeze(value)
-  }
-  if (isPlainRecord(value)) {
-    for (const entry of Object.values(value)) {
-      deepFreezeValue(entry)
+    visited.add(node)
+    for (const child of Object.values(node)) {
+      freeze(child)
     }
-    return Object.freeze(value)
+    Object.freeze(node)
   }
+  freeze(value)
   return value
 }
 

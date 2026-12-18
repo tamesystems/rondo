@@ -18,7 +18,21 @@ Zero-dependency, ERP-agnostic durable side-effect kernel and storage adapters en
 2. **Durability tiers are enforced by default.** Mutations against `'best-effort'` stores fail closed with `DurabilityPolicyError` unless the caller explicitly passes `allowBestEffortMutations: true`.
 3. **Zero automatic replay on uncertainty.** Ambiguous errors, timeouts, or crash-after-ack-before-settlement leave the journal locked in `'pending'` / `'uncertain'`, blocking conflicting dispatches until `reconcileAttempt` runs a caller-supplied `Reconciler` returning `'confirmed' | 'absent' | 'unknown'`.
 4. **Corruption quarantine.** Undecodable or unknown-version records are surfaced as `status: 'quarantined'` and block new claims instead of silently resetting to `null`.
-5. **No `localStorage` adapter.** Generic key-value storage cannot provide atomic claim or revision-checked settlement.
+
+## Storage and dispatch ownership
+
+The root exports `createKeyValueJournalStore` for best-effort storage, including `localStorage` with Web Storage key enumeration. Mutations require `allowBestEffortMutations: true`. The root also exports `createCasKeyValueJournalStore` for backends with atomic compare-and-swap. It defaults to `strict` and requires a crash-durable backend for that tier.
+
+Every writer and recovery handle for a scope must share both the journal and the dispatch ownership mechanism. A matching CAS revision protects the stored record. A writer can still be in flight on another handle.
+
+| Adapter       | Identity required for recovery                                                                                                                                                                                                                                    |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node SQLite   | Use one process and the same file path spelling, or share the same injected database object. Path aliases such as `journal.db` and `./journal.db`, separate injected handles, and separate processes can miss a live writer. In-memory databases are best-effort. |
+| Expo SQLite   | Share the same database object in one runtime. Distinct handles for one file have independent ownership maps.                                                                                                                                                     |
+| IndexedDB     | Across handles, use the same origin, database, object store, namespace and Web Locks domain. Without Web Locks, ownership is local to each journal handle.                                                                                                        |
+| KV and CAS KV | Use the same backend, shared lock manager and lock prefix across clients. Without shared locks, reuse the same storage object in one runtime. Keep storage and lock resolvers stable during dispatch and recovery.                                                |
+
+When handles cannot observe one another's ownership, keep the unresolved checkpoint until the prior writer has stopped or been fenced and the remote outcome can be reconciled.
 
 ## Quick Example
 

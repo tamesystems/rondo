@@ -23,6 +23,41 @@ describe('Tier-0 canonical-json & frozen claim payload authority (R6.4b)', () =>
     expect(canonicalJson(undefined)).toBe('null')
   })
 
+  it('serializes nested integer-like keys in UTF-16 order', () => {
+    expect(canonicalJson([{ '2': true, '10': false }])).toBe('[{"10":false,"2":true}]')
+  })
+
+  it('freezes children reached through a frozen parent', () => {
+    const child = {}
+    deepFreezeValue(Object.freeze({ child }))
+    expect(Object.isFrozen(child)).toBe(true)
+  })
+
+  it('freezes a cyclic graph in place', () => {
+    const children: unknown[] = []
+    const parent = { children }
+    children.push(parent)
+    expect(deepFreezeValue(parent)).toBe(parent)
+    expect(Object.isFrozen(parent)).toBe(true)
+    expect(Object.isFrozen(children)).toBe(true)
+  })
+
+  it('counts omitted properties against the traversal budget', () => {
+    const wide = Object.fromEntries(Array.from({ length: 256 }, (_, i) => [String(i), undefined]))
+    expect(() => parseWireJsonValue(wide, { maxNodes: 1 })).toThrow(RangeError)
+    expect(parseWireJsonValue({ x: undefined }, { maxNodes: 2 })).toEqual({})
+  })
+
+  it('rejects an over-budget object before reading its properties', () => {
+    const wide = {
+      get a() {
+        throw new Error('read before checking width')
+      },
+      b: true,
+    }
+    expect(() => parseWireJsonValue(wide, { maxNodes: 1 })).toThrow(RangeError)
+  })
+
   it('produces identical canonicalJson across arbitrary key permutations (fast-check)', () => {
     fc.assert(
       fc.property(
