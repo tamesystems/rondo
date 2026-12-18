@@ -367,6 +367,14 @@
           {
             "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
             "name": "AT6: discards late connect and compare responses when the open document ticket becomes stale"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/orchestrator-session-scope.test.tsx",
+            "name": "atomically replaces all connection-scoped state when studioClient changes before the next client loads"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/orchestrator-session-scope.test.tsx",
+            "name": "invalidates cached resolvedDependencyMeta when a linked component UDO is saved with a newly mutating step"
           }
         ],
         "steps": [
@@ -477,6 +485,14 @@
           {
             "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
             "name": "AT1: connects read-only to a live AIS target via createAisTokenAuthClient, diffs real target UDOs, and logs out on disconnect"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/orchestrator-session-scope.test.tsx",
+            "name": "disables Lifecycle & OMW writes in live mode without studioWriteClient and preserves document baseline and saved local draft"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/orchestrator-session-scope.test.tsx",
+            "name": "invalidates cached resolvedDependencyMeta when a linked component UDO is saved with a newly mutating step"
           }
         ],
         "steps": [

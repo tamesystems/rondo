@@ -263,12 +263,8 @@ interface TestSuiteRunRecord {
   readonly run: WorkbenchRunStamp
 }
 
-interface StudioWorkbenchState {
+interface StudioWorkbenchState extends ConnectionScope {
   componentId: StudioComponentId
-  globalSearchMode: boolean
-  search: string
-  lifecycleFilter: CatalogLifecycleFilter
-  productFilter: string
   chrome: StudioChromeSnapshot
   sourceFormat: SourceViewFormat
   contractInputMode: ContractInputMode
@@ -279,6 +275,18 @@ interface StudioWorkbenchState {
   inspectorAdvancedOpen: boolean
   wireMapperOpen: boolean
   inspectorFilter: string
+  schedulerJobs: readonly SchedulerJobHealth[]
+  failedRuns: readonly FailedRunRecord[]
+  showAllTestInputs: boolean
+  draftUserId: string
+  workObserver?: CanvasWorkObserver | undefined
+}
+
+interface ConnectionScope {
+  globalSearchMode: boolean
+  search: string
+  lifecycleFilter: CatalogLifecycleFilter
+  productFilter: string
   expandedMappingIndex?: number | undefined
   highlightedVariable?: string | undefined
   schemaPeek?: JdeSchemaPeekState | undefined
@@ -329,16 +337,11 @@ interface StudioWorkbenchState {
   debugSnapshot?: DebugSessionSnapshot | undefined
   testCases: readonly OrchestrationTestCase[]
   testSuiteRun?: TestSuiteRunRecord | undefined
-  schedulerJobs: readonly SchedulerJobHealth[]
   /** Where the insert tray adds a step when `+` opened it on a Flow node. */
   insertAt?: Slot | undefined
-  failedRuns: readonly FailedRunRecord[]
   opsSamplePreview: boolean
-  showAllTestInputs: boolean
   loadedClient?: StudioReadClient | undefined
   appliedFocusOrchestration?: string | undefined
-  draftUserId: string
-  workObserver?: CanvasWorkObserver | undefined
 }
 
 function outcomeTone(status: JdeOutcomeStatus): Tone {
@@ -1499,7 +1502,9 @@ async function executeConfirmedLiveAction(
       }
     }
   } finally {
-    st.liveBusy = false
+    if (isDocumentTicketCurrent(st, docTicket)) {
+      st.liveBusy = false
+    }
     if (st.isAlive()) {
       onRender()
     }
@@ -3423,6 +3428,21 @@ function applySaveReplyToStudio(options: {
   }
 }
 
+function invalidateSavedUdoCaches(
+  st: StudioWorkbenchState,
+  udoType: UdoCatalogItem['udoType'],
+  server: WorkbenchDoc['server'],
+): void {
+  const omwId = server.omwObjectName
+  st.cache.invalidate(udoKey(udoType, omwId))
+  st.cache.invalidate(depsKey(udoType, omwId))
+  st.resolvedDependencyMeta.delete(omwId)
+  if (server.name !== omwId) {
+    st.cache.invalidate(udoKey(udoType, server.name))
+    st.resolvedDependencyMeta.delete(server.name)
+  }
+}
+
 function handleLifecycleWriteApplied(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
@@ -3459,8 +3479,7 @@ function handleLifecycleWriteApplied(options: {
     onRender()
     return
   }
-  st.cache.invalidate(udoKey(desc.udoType, currentDoc.server.omwObjectName))
-  st.cache.invalidate(depsKey(desc.udoType, currentDoc.server.omwObjectName))
+  invalidateSavedUdoCaches(st, desc.udoType, currentDoc.server)
   if (action === 'reserve' || action === 'unreserve' || action === 'publish') {
     const preserved = preserveDraftAcrossLifecycle(scope, {
       lifecycle: result.lifecycle,
@@ -3490,6 +3509,13 @@ function handleLifecycleWriteApplied(options: {
     submittedPatches,
     result,
   })
+  hydrateExecutionRiskInBackground(
+    st,
+    client,
+    st.doc ?? currentDoc,
+    captureDocumentTicket(st),
+    onRender,
+  )
   syncCatalogFamilyAfterNavigation(st, client, currentDoc.family, onRender)
   onRender()
 }
@@ -3498,11 +3524,11 @@ function renderLifecycleOverlay(options: {
   readonly st: StudioWorkbenchState
   readonly doc: WorkbenchDoc | undefined
   readonly client: StudioReadClient
-  readonly defaultWriteClient: StudioWriteClient
+  readonly writeClient: StudioWriteClient
   readonly props: OrchestratorStudioProps
   readonly onRender: () => void
 }): RemixNode {
-  const { st, doc, client, defaultWriteClient, props, onRender } = options
+  const { st, doc, client, writeClient, props, onRender } = options
   if (studioModalOf(st.chrome) !== 'lifecycleModal' || !doc) {
     return null
   }
@@ -3517,11 +3543,14 @@ function renderLifecycleOverlay(options: {
       dependencies={st.dependencies}
       usages={usages}
       readClient={client}
-      writeClient={props.studioWriteClient ?? defaultWriteClient}
+      writeClient={writeClient}
       targetEnvClients={props.targetEnvClients}
       captureTicket={() => captureDocumentTicket(st)}
       isDocumentTicketCurrent={(ticket) => isDocumentTicketCurrent(st, ticket)}
-      onAppliedWrite={(result, action, ticket, submittedSnapshot, submittedPatches) =>
+      onAppliedWrite={(result, action, ticket, submittedSnapshot, submittedPatches) => {
+        if (!writeClient.canWriteInEnvironment) {
+          return
+        }
         handleLifecycleWriteApplied({
           st,
           client,
@@ -3532,7 +3561,7 @@ function renderLifecycleOverlay(options: {
           action,
           onRender,
         })
-      }
+      }}
       onClose={() => {
         dispatchChrome(st, { type: 'CLOSE_MODAL' })
         onRender()
@@ -3689,7 +3718,7 @@ function nextPaneCollapsedForBreakpoint(
 
 function bindResponsiveInspector(
   signal: AbortSignal,
-  st: StudioWorkbenchState,
+  getState: () => StudioWorkbenchState | undefined,
   onRender: () => void,
 ): void {
   if (typeof window === 'undefined') {
@@ -3698,6 +3727,10 @@ function bindResponsiveInspector(
   let wasWide = window.innerWidth >= 1180
   let wasCatalogWide = window.innerWidth >= 900
   const onResize = () => {
+    const st = getState()
+    if (!st) {
+      return
+    }
     const isWide = window.innerWidth >= 1180
     const isCatalogWide = window.innerWidth >= 900
     const nextInspector = nextPaneCollapsedForBreakpoint(wasWide, isWide, st.inspectorCollapsed)
@@ -3765,7 +3798,7 @@ function handleStudioUndoRedoKey(
 
 function bindStudioKeyboardShortcuts(
   signal: AbortSignal,
-  st: StudioWorkbenchState,
+  getState: () => StudioWorkbenchState | undefined,
   isActive: () => boolean,
   onRender: () => void,
 ): void {
@@ -3773,7 +3806,8 @@ function bindStudioKeyboardShortcuts(
     return
   }
   const onKeyDown = (event: KeyboardEvent) => {
-    if (!isActive()) {
+    const st = getState()
+    if (!isActive() || !st) {
       return
     }
     if (event.key === 'Escape') {
@@ -3798,45 +3832,147 @@ function bindStudioKeyboardShortcuts(
   })
 }
 
-function resetStateForClientSwitch(st: StudioWorkbenchState, client: StudioReadClient): void {
-  st.loadedClient = client
-  st.sessionId += 1
-  st.docLoadId += 1
-  st.udoLoad.cancel()
-  st.catalogLoad.cancel()
-  st.riskLoad.cancel()
-  st.familySyncLoad.cancel()
-  st.navSearchLoad.cancel()
-  st.schemaPeekLoad.cancel()
-  st.debuggerLoad.cancel()
-  st.loadingDeps = false
-  st.riskLoading = false
-  st.cache.clear()
-  st.analysisCache.clear()
-  st.resolvedDependencyMeta.clear()
-  st.items = []
-  st.navTrail = []
-  st.doc = undefined
-  st.riskAssessment = undefined
-  st.pendingLiveAction = undefined
-  st.lastLiveRun = undefined
-  st.error = undefined
+function createConnectionScope(
+  loadedClient: StudioReadClient,
+  sessionId: number,
+  docLoadId: number,
+  isAlive: () => boolean,
+  liveConnection: () => EnterpriseOne | undefined,
+): ConnectionScope {
+  return {
+    loadedClient,
+    sessionId,
+    docLoadId,
+    isAlive,
+    liveConnection,
+    udoLoad: createLatestTracker(),
+    catalogLoad: createLatestTracker(),
+    riskLoad: createLatestTracker(),
+    familySyncLoad: createLatestTracker(),
+    navSearchLoad: createLatestTracker(),
+    schemaPeekLoad: createLatestTracker(),
+    debuggerLoad: createLatestTracker(),
+    cache: createResourceCache({ maxEntries: 120, maxPrefetchInFlight: 2 }),
+    analysisCache: createOrchestrationAnalysisCache(),
+    resolvedDependencyMeta: new Map(),
+    globalSearchMode: false,
+    search: '',
+    lifecycleFilter: 'all',
+    productFilter: 'all',
+    loadingCatalog: false,
+    loadingItem: false,
+    loadingDeps: false,
+    riskLoading: false,
+    liveBusy: false,
+    opsSamplePreview: false,
+    items: [],
+    navTrail: [],
+    dependencies: [],
+    payloadText: '{}',
+    ruleOverrides: {},
+    testCases: [],
+  }
 }
 
-function syncClientCatalog(
-  st: StudioWorkbenchState,
-  client: StudioReadClient,
-  queueTask: (fn: () => void) => void,
-  onRender: () => void,
-): void {
-  if (st.loadedClient === client) {
-    return
+function preserveUiStateForScope(
+  prev: StudioWorkbenchState | undefined,
+  props: OrchestratorStudioProps,
+): Omit<StudioWorkbenchState, keyof ConnectionScope> {
+  const draftUserId = props.enterpriseOne?.user.userId || 'local'
+  if (prev !== undefined) {
+    return {
+      componentId: prev.componentId,
+      chrome: transitionStudioChrome(prev.chrome, { type: 'CLOSE_MODAL' }),
+      sourceFormat: prev.sourceFormat,
+      contractInputMode: prev.contractInputMode,
+      narrativeExpanded: prev.narrativeExpanded,
+      catalogCollapsed: prev.catalogCollapsed,
+      inspectorCollapsed: prev.inspectorCollapsed,
+      inspectorTab: prev.inspectorTab,
+      inspectorAdvancedOpen: prev.inspectorAdvancedOpen,
+      wireMapperOpen: prev.wireMapperOpen,
+      inspectorFilter: prev.inspectorFilter,
+      showAllTestInputs: prev.showAllTestInputs,
+      schedulerJobs: prev.schedulerJobs,
+      failedRuns: prev.failedRuns,
+      draftUserId,
+      workObserver: props.workObserver,
+    }
   }
-  resetStateForClientSwitch(st, client)
-  st.appliedFocusOrchestration = undefined
-  queueTask(() => {
-    void loadComponentCatalog(st, client, st.componentId, onRender)
-  })
+  const hasWin = typeof window !== 'undefined'
+  return {
+    componentId: 'orchestration',
+    chrome: createStudioChromeState(props.initialTab),
+    sourceFormat: 'metadata',
+    contractInputMode: 'form',
+    narrativeExpanded: false,
+    catalogCollapsed: hasWin && window.innerWidth < 900,
+    inspectorCollapsed: hasWin && window.innerWidth < 1180,
+    inspectorTab: 'step',
+    inspectorAdvancedOpen: false,
+    wireMapperOpen: false,
+    inspectorFilter: '',
+    showAllTestInputs: false,
+    schedulerJobs: createOfflineSchedulerJobs(),
+    failedRuns: createOfflineFailedRuns(),
+    draftUserId,
+    workObserver: props.workObserver,
+  }
+}
+
+function replaceConnectionScope(
+  prev: StudioWorkbenchState | undefined,
+  scope: ConnectionScope,
+  props: OrchestratorStudioProps,
+): StudioWorkbenchState {
+  if (prev !== undefined) {
+    prev.udoLoad.cancel()
+    prev.catalogLoad.cancel()
+    prev.riskLoad.cancel()
+    prev.familySyncLoad.cancel()
+    prev.navSearchLoad.cancel()
+    prev.schemaPeekLoad.cancel()
+    prev.debuggerLoad.cancel()
+  }
+  return { ...preserveUiStateForScope(prev, props), ...scope }
+}
+
+function resolveStudioWriteClient(
+  client: StudioReadClient,
+  configured: StudioWriteClient | undefined,
+  getOfflineFallback: () => StudioWriteClient,
+): StudioWriteClient {
+  if (configured !== undefined) {
+    return configured
+  }
+  return client.mode === 'live'
+    ? createReadOnlyLiveWriteClient(client.environment)
+    : getOfflineFallback()
+}
+
+function createReadOnlyLiveWriteClient(environment: string): StudioWriteClient {
+  const env = environment.trim() || 'EnterpriseOne'
+  const deny = (): Promise<never> =>
+    Promise.reject(
+      new Error(
+        `Studio writes are disabled for ${env}: no live Studio write client is configured.`,
+      ),
+    )
+  return {
+    environment: env,
+    canWriteInEnvironment: false,
+    reserveUdo: deny,
+    unreserveUdo: deny,
+    saveUdo: deny,
+    saveAsUdo: deny,
+    requestPublish: deny,
+    getNotes: deny,
+    updateNote: deny,
+    deleteNote: deny,
+    exportUdoZip: deny,
+    stageImportFile: deny,
+    commitStagedImport: deny,
+  }
 }
 
 function syncFocusedOrchestration(
@@ -4190,73 +4326,63 @@ function renderLiveRunConfirmModal(options: {
 
 /** Independent JD Edwards EnterpriseOne Orchestrator Studio Workbench built with Remix 3. */
 export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
-  const defaultClient = createOfflineStudioClient()
-  const defaultWriteClient = createOfflineStudioWriteClient()
-  const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 1180
-  const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth < 900
-  const st: StudioWorkbenchState = {
-    componentId: 'orchestration',
-    globalSearchMode: false,
-    search: '',
-    lifecycleFilter: 'all',
-    productFilter: 'all',
-    chrome: createStudioChromeState(handle.props.initialTab),
-    sourceFormat: 'metadata',
-    contractInputMode: 'form',
-    narrativeExpanded: false,
-    catalogCollapsed: isNarrowViewport,
-    inspectorCollapsed: isCompactViewport,
-    inspectorTab: 'step',
-    inspectorAdvancedOpen: false,
-    wireMapperOpen: false,
-    inspectorFilter: '',
-    navTrail: [],
-    loadingCatalog: false,
-    loadingItem: false,
-    loadingDeps: false,
-    udoLoad: createLatestTracker(),
-    catalogLoad: createLatestTracker(),
-    riskLoad: createLatestTracker(),
-    familySyncLoad: createLatestTracker(),
-    navSearchLoad: createLatestTracker(),
-    schemaPeekLoad: createLatestTracker(),
-    debuggerLoad: createLatestTracker(),
-    sessionId: 0,
-    docLoadId: 0,
-    isAlive: () => !handle.signal.aborted,
-    cache: createResourceCache({ maxEntries: 120, maxPrefetchInFlight: 2 }),
-    analysisCache: createOrchestrationAnalysisCache(),
-    resolvedDependencyMeta: new Map(),
-    riskLoading: false,
-    items: [],
-    dependencies: [],
-    payloadText: '{}',
-    ruleOverrides: {},
-    liveBusy: false,
-    liveConnection: () =>
-      handle.signal.aborted || handle.props.active === false
-        ? undefined
-        : handle.props.enterpriseOne,
-    testCases: [],
-    schedulerJobs: createOfflineSchedulerJobs(),
-    failedRuns: createOfflineFailedRuns(),
-    opsSamplePreview: false,
-    showAllTestInputs: false,
-    draftUserId: handle.props.enterpriseOne?.user.userId || 'local',
-  }
+  let defaultClient: StudioReadClient | undefined
+  let offlineWriteClient: StudioWriteClient | undefined
+  let activeSessionId = 0
+  let activeState: StudioWorkbenchState | undefined
+  const liveConnection = () =>
+    handle.signal.aborted || handle.props.active === false ? undefined : handle.props.enterpriseOne
   const onRender = () => requestRender(handle)
   handle.queueTask(() => {
-    bindResponsiveInspector(handle.signal, st, onRender)
-    bindStudioKeyboardShortcuts(handle.signal, st, () => handle.props.active !== false, onRender)
+    bindResponsiveInspector(handle.signal, () => activeState, onRender)
+    bindStudioKeyboardShortcuts(
+      handle.signal,
+      () => activeState,
+      () => handle.props.active !== false,
+      onRender,
+    )
   })
+
+  const getOfflineWriteClient = () => (offlineWriteClient ??= createOfflineStudioWriteClient())
+  const ensureClientScope = (
+    client: StudioReadClient,
+    props: OrchestratorStudioProps,
+  ): StudioWorkbenchState => {
+    if (activeState !== undefined && activeState.loadedClient === client) {
+      activeState.draftUserId = props.enterpriseOne?.user.userId || 'local'
+      activeState.workObserver = props.workObserver
+      return activeState
+    }
+    const sessionId = (activeSessionId += 1)
+    const next = replaceConnectionScope(
+      activeState,
+      createConnectionScope(
+        client,
+        sessionId,
+        (activeState?.docLoadId ?? 0) + 1,
+        () => !handle.signal.aborted && activeSessionId === sessionId,
+        liveConnection,
+      ),
+      props,
+    )
+    activeState = next
+    handle.queueTask(() => {
+      if (next.isAlive()) {
+        void loadComponentCatalog(next, client, next.componentId, onRender)
+      }
+    })
+    return next
+  }
 
   return () => {
     const props = handle.props
-    st.draftUserId = props.enterpriseOne?.user.userId || 'local'
-    st.workObserver = props.workObserver
-    const client = props.studioClient ?? defaultClient
-    const writeClient = props.studioWriteClient ?? defaultWriteClient
-    syncClientCatalog(st, client, (fn) => handle.queueTask(fn), onRender)
+    const client = props.studioClient ?? (defaultClient ??= createOfflineStudioClient())
+    const writeClient = resolveStudioWriteClient(
+      client,
+      props.studioWriteClient,
+      getOfflineWriteClient,
+    )
+    const st = ensureClientScope(client, props)
     syncFocusedOrchestration(
       st,
       client,
@@ -4285,7 +4411,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
           st,
           doc,
           client,
-          defaultWriteClient,
+          writeClient,
           props,
           onRender,
         })}
