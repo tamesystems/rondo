@@ -58,10 +58,15 @@ export function installFakeIndexedDb(): () => void {
       }
       return makeObjectStore(records, { oncomplete: null })
     },
-    transaction(storeNames: string | readonly string[]) {
+    transaction(
+      storeNames: string | readonly string[],
+      _mode?: IDBTransactionMode,
+      options?: IDBTransactionOptions,
+    ) {
       const target = Array.isArray(storeNames) ? storeNames[0] : storeNames
       const backing = stores.get(target) ?? records
       const tx = {
+        durability: options?.durability ?? 'default',
         oncomplete: null as ((e: unknown) => void) | null,
         onerror: null as ((e: unknown) => void) | null,
         onabort: null as ((e: unknown) => void) | null,

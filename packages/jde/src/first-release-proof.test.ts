@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { describe, expect, it } from 'vite-plus/test'
 import { z } from 'zod'
 
@@ -170,8 +174,18 @@ const TRANSPORTS: readonly TransportFixture[] = [
       return { client, writeCalls: () => writes }
     },
     buildStore() {
-      const store = createNodeSqliteJournalStore({ path: ':memory:' })
-      return { store, cleanup: () => store.close() }
+      const dir = mkdtempSync(join(tmpdir(), 'transfer-proof-'))
+      const store = createNodeSqliteJournalStore({ path: join(dir, 'journal.db') })
+      return {
+        store,
+        async cleanup() {
+          try {
+            await store.close()
+          } finally {
+            rmSync(dir, { recursive: true, force: true })
+          }
+        },
+      }
     },
   },
 ]

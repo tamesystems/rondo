@@ -401,6 +401,16 @@ function runAtomicIdbMutation<T>(
       return
     }
 
+    if (strictTransactions && (!('durability' in tx) || tx.durability !== 'strict')) {
+      tx.abort?.()
+      reject(
+        new CheckpointWriteError('IndexedDB did not confirm strict transaction durability.', {
+          scopeKey,
+        }),
+      )
+      return
+    }
+
     let settledError: unknown
     let hasError = false
     let outputReady = false

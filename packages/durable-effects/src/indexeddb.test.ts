@@ -29,7 +29,9 @@ interface FakeIdbHarness {
   failNextWriteWithQuota: boolean
 }
 
-function createFakeIdbHarness(): FakeIdbHarness & { readonly forceReleaseLocks: () => void } {
+function createFakeIdbHarness(
+  effectiveDurability: 'strict' | 'relaxed' | 'default' | null = 'strict',
+): FakeIdbHarness & { readonly forceReleaseLocks: () => void } {
   const stores = new Map<string, Map<string, unknown>>()
   const lockChains = new Map<string, Promise<unknown>>()
   const activeLocks = new Set<string>()
@@ -113,6 +115,7 @@ function createFakeIdbHarness(): FakeIdbHarness & { readonly forceReleaseLocks: 
             }
 
             const tx: IndexedDbTransactionLike = {
+              ...(effectiveDurability === null ? {} : { durability: effectiveDurability }),
               oncomplete: null,
               onerror: null,
               onabort: null,
@@ -433,3 +436,29 @@ describe('indexeddb origin-scoping, durability tier, and fault handling', () => 
     expect(await storeB.read('cross:1')).toBeNull()
   })
 })
+
+it.each(['relaxed', 'default', null] as const)(
+  'refuses a strict write when effective durability is %s',
+  async (effective) => {
+    const harness = createFakeIdbHarness(effective)
+    const store = createIndexedDbJournalStore({
+      namespace: 'test',
+      indexedDB: harness.factory,
+      locks: harness.locks,
+    })
+    let calls = 0
+    await expect(
+      runDurableEffect({
+        store,
+        scopeKey: 'strict',
+        payload: {},
+        dispatch: async () => {
+          calls += 1
+          return { outcome: 'confirmed', output: true }
+        },
+      }),
+    ).rejects.toSatisfy(isCheckpointWriteError)
+    expect(calls).toBe(0)
+    expect(await store.read('strict')).toBeNull()
+  },
+)

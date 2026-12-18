@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { assertTestCoverage, createSut, testPaths } from '@xstate/test'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
@@ -185,6 +189,21 @@ function toScopePhase(status: JournalRecordStatus | undefined): ScopePhase {
     return 'empty'
   }
   return status
+}
+
+function createFileJournal(): NodeSqliteJournalStore {
+  const dir = mkdtempSync(join(tmpdir(), 'durable-model-'))
+  const store = createNodeSqliteJournalStore({ path: join(dir, 'journal.db') })
+  return {
+    ...store,
+    async close() {
+      try {
+        await store.close()
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+  }
 }
 
 function createKernelSut(makeStore: () => ClosableJournalStore) {
@@ -578,7 +597,7 @@ async function applyDstAction(st: DstState, action: DstAction): Promise<void> {
 describe('durable-effects model-based & DST verification', () => {
   it.each([
     ['memory strict store', () => createMemoryJournalStore({ durability: 'strict' })],
-    ['real node:sqlite strict store', () => createNodeSqliteJournalStore({ path: ':memory:' })],
+    ['real node:sqlite strict store', createFileJournal],
   ] as const)('achieves 100% transition & state coverage against %s', async (_label, makeStore) => {
     const { coverage, results } = await testPaths(durableEffectsModel, {
       pathGenerator: 'edges',
@@ -626,7 +645,7 @@ describe('durable-effects model-based & DST verification', () => {
 
     await fc.assert(
       fc.asyncProperty(actionsArb, async (actions) => {
-        const inner = createNodeSqliteJournalStore({ path: ':memory:' })
+        const inner = createFileJournal()
         let seq = 0
         const st: DstState = {
           inner,

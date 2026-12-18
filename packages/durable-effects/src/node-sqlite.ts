@@ -254,12 +254,12 @@ function listNodeRows<Payload, Output>(
     prefix === ''
       ? conn.prepare(`SELECT scope_key, record_json FROM "${tableName}" ORDER BY scope_key ASC`)
       : conn.prepare(
-          `SELECT scope_key, record_json FROM "${tableName}" WHERE substr(scope_key, 1, length(?)) = ? ORDER BY scope_key ASC`,
+          `SELECT scope_key, record_json FROM "${tableName}" WHERE instr(CAST(scope_key AS BLOB), CAST(? AS BLOB)) = 1 ORDER BY scope_key ASC`,
         )
   if (typeof stmt.all !== 'function') {
     throw new CheckpointWriteError('SQLite statement does not support all() for list().')
   }
-  const rows = prefix === '' ? stmt.all() : stmt.all(prefix, prefix)
+  const rows = prefix === '' ? stmt.all() : stmt.all(prefix)
   const records: JournalRecord<Payload, Output>[] = []
   for (const row of rows) {
     const scopeKey = readStringColumn(row, 'scope_key')
@@ -274,6 +274,33 @@ function listNodeRows<Payload, Output>(
   return records
 }
 
+function resolveNodeSqliteConfig(options: NodeSqliteJournalStoreOptions) {
+  if (options.database === undefined && (options.path === undefined || options.path.length === 0)) {
+    throw new CheckpointWriteError(
+      'createNodeSqliteJournalStore requires either a non-empty path or a database instance.',
+    )
+  }
+  const tableName = validateTableName(options.tableName ?? DEFAULT_TABLE_NAME)
+  const busyTimeoutMs = validateBusyTimeout(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS)
+  const isMemoryPath = options.path === ':memory:'
+  const durability: DurabilityTier = options.durability ?? (isMemoryPath ? 'best-effort' : 'strict')
+  if (isMemoryPath && durability === 'strict') {
+    throw new CheckpointWriteError('In-memory SQLite journals require best-effort durability.')
+  }
+  return { tableName, busyTimeoutMs, isMemoryPath, durability }
+}
+
+function verifyStoredRecord(
+  conn: NodeSqliteDatabaseLike,
+  tableName: string,
+  scopeKey: string,
+  encoded: string,
+): void {
+  if (readRawRow(conn, tableName, scopeKey) !== encoded) {
+    throw new CheckpointWriteError('SQLite failed to persist the journal record.', { scopeKey })
+  }
+}
+
 /**
  * Creates a crash-durable `JournalStore` backed by Node's built-in `node:sqlite` (`DatabaseSync`).
  * Configures `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = FULL`, and uses `BEGIN IMMEDIATE`
@@ -284,16 +311,8 @@ function listNodeRows<Payload, Output>(
 export function createNodeSqliteJournalStore(
   options: NodeSqliteJournalStoreOptions,
 ): NodeSqliteJournalStore {
-  if (options.database === undefined && (options.path === undefined || options.path.length === 0)) {
-    throw new CheckpointWriteError(
-      'createNodeSqliteJournalStore requires either a non-empty path or a database instance.',
-    )
-  }
-  const tableName = validateTableName(options.tableName ?? DEFAULT_TABLE_NAME)
-  const busyTimeoutMs = validateBusyTimeout(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS)
-  const isMemoryPath = options.path === ':memory:'
+  const { tableName, busyTimeoutMs, isMemoryPath, durability } = resolveNodeSqliteConfig(options)
   const ownsDatabase = options.database === undefined
-  const durability: DurabilityTier = options.durability ?? 'strict'
 
   const queue = new SerialQueue()
   const ownership = createInProcessDispatchOwnership(resolveNodeSqliteOwnershipCounts(options))
@@ -365,6 +384,7 @@ export function createNodeSqliteJournalStore(
                 `INSERT INTO "${tableName}" (scope_key, record_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(scope_key) DO UPDATE SET record_json = excluded.record_json, updated_at_ms = excluded.updated_at_ms`,
               )
               .run(request.scopeKey, encoded, next.updatedAtMs)
+            verifyStoredRecord(conn, tableName, next.scopeKey, encoded)
             return next
           })
         } catch (caught: unknown) {
@@ -389,6 +409,7 @@ export function createNodeSqliteJournalStore(
                 `UPDATE "${tableName}" SET record_json = ?, updated_at_ms = ? WHERE scope_key = ?`,
               )
               .run(encoded, next.updatedAtMs, request.scopeKey)
+            verifyStoredRecord(conn, tableName, next.scopeKey, encoded)
             return next
           })
         } catch (caught: unknown) {

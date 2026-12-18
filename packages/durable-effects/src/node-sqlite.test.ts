@@ -5,7 +5,9 @@ import { DatabaseSync } from 'node:sqlite'
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import { createExpoSqliteJournalStore } from './expo-sqlite.ts'
 import {
+  isDurabilityPolicyError,
   isAttemptConflictError,
   isCheckpointWriteError,
   reconcileAttempt,
@@ -165,6 +167,125 @@ describe('node-sqlite specific durability & configuration checks', () => {
       await handleA.close()
       await handleB.close()
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+it('requires best-effort mutation opt-in for a volatile SQLite database', async () => {
+  const store = createNodeSqliteJournalStore({ path: ':memory:' })
+  try {
+    let calls = 0
+    await expect(
+      runDurableEffect({
+        store,
+        scopeKey: 'volatile',
+        payload: {},
+        dispatch: async () => {
+          calls += 1
+          return { outcome: 'confirmed', output: true }
+        },
+      }),
+    ).rejects.toSatisfy(isDurabilityPolicyError)
+    expect(calls).toBe(0)
+    expect(() => createNodeSqliteJournalStore({ path: ':memory:', durability: 'strict' })).toThrow()
+  } finally {
+    await store.close()
+  }
+})
+
+// Exercise both adapters' SQL against real SQLite, including trigger behavior.
+describe.each(['Node', 'Expo'] as const)('%s SQLite writes and listing', (adapter) => {
+  function fixture() {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-effects-sql-'))
+    const db = new DatabaseSync(join(dir, 'journal.db'))
+    const store =
+      adapter === 'Node'
+        ? createNodeSqliteJournalStore({ database: db })
+        : createExpoSqliteJournalStore({
+            execAsync: async (sql) => db.exec(sql),
+            runAsync: async (sql, ...params) => db.prepare(sql).run(...params),
+            getAllAsync: async (sql, ...params) => db.prepare(sql).all(...params),
+            async withTransactionAsync(work) {
+              db.exec('BEGIN IMMEDIATE')
+              try {
+                await work()
+                db.exec('COMMIT')
+              } catch (error) {
+                db.exec('ROLLBACK')
+                throw error
+              }
+            },
+          })
+    const claim = (scopeKey: string) =>
+      store.claim({
+        scopeKey,
+        attemptId: 'attempt',
+        nextRevision: 'r1',
+        payload: {},
+        stepIndex: 0,
+        steps: [],
+        nowMs: 1,
+      })
+    return {
+      store,
+      db,
+      claim,
+      cleanup: () => {
+        db.close()
+        rmSync(dir, { recursive: true, force: true })
+      },
+    }
+  }
+
+  it('refuses a claim ignored by an INSERT trigger', async () => {
+    const { store, db, claim, cleanup } = fixture()
+    try {
+      await store.read('order')
+      db.exec(
+        'CREATE TRIGGER ignore_insert BEFORE INSERT ON durable_effects_journal BEGIN SELECT RAISE(IGNORE); END',
+      )
+      await expect(claim('order')).rejects.toSatisfy(isCheckpointWriteError)
+      expect(await store.read('order')).toBeNull()
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('retains the pending checkpoint when an UPDATE trigger ignores settlement', async () => {
+    const { store, db, claim, cleanup } = fixture()
+    try {
+      const pending = await claim('order')
+      db.exec(
+        'CREATE TRIGGER ignore_update BEFORE UPDATE ON durable_effects_journal BEGIN SELECT RAISE(IGNORE); END',
+      )
+      await expect(
+        store.settle({
+          scopeKey: 'order',
+          attemptId: pending.attemptId,
+          expectedRevision: pending.revision,
+          nextRevision: 'r2',
+          status: 'confirmed',
+          nowMs: 2,
+        }),
+      ).rejects.toSatisfy(isCheckpointWriteError)
+      expect(await store.read('order')).toEqual(pending)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('lists exact prefixes containing NUL', async () => {
+    const { store, claim, cleanup } = fixture()
+    try {
+      for (const key of ['A\u0000B', 'A\u0000B1', 'A\u0000C', 'A']) {
+        await claim(key)
+      }
+      expect((await store.list('A\u0000B')).map((row) => row.scopeKey)).toEqual([
+        'A\u0000B',
+        'A\u0000B1',
+      ])
+    } finally {
+      cleanup()
     }
   })
 })

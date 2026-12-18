@@ -236,8 +236,7 @@ async function listExpoRowsAsync<Payload, Output>(
           `SELECT scope_key, record_json FROM "${tableName}" ORDER BY scope_key ASC`,
         )
       : await database.getAllAsync(
-          `SELECT scope_key, record_json FROM "${tableName}" WHERE substr(scope_key, 1, length(?)) = ? ORDER BY scope_key ASC`,
-          prefix,
+          `SELECT scope_key, record_json FROM "${tableName}" WHERE instr(CAST(scope_key AS BLOB), CAST(? AS BLOB)) = 1 ORDER BY scope_key ASC`,
           prefix,
         )
   const records: JournalRecord<Payload, Output>[] = []
@@ -328,6 +327,11 @@ export function createExpoSqliteJournalStore(
               encoded,
               next.updatedAtMs,
             )
+            if ((await readRawRowAsync(txn, tableName, next.scopeKey)) !== encoded) {
+              throw new CheckpointWriteError('Expo SQLite failed to persist the journal record.', {
+                scopeKey: next.scopeKey,
+              })
+            }
             claimed = next
           })
           if (claimed === undefined) {
@@ -360,6 +364,11 @@ export function createExpoSqliteJournalStore(
               next.updatedAtMs,
               request.scopeKey,
             )
+            if ((await readRawRowAsync(txn, tableName, next.scopeKey)) !== encoded) {
+              throw new CheckpointWriteError('Expo SQLite failed to persist the journal record.', {
+                scopeKey: next.scopeKey,
+              })
+            }
             settled = next
           })
           if (settled === undefined) {
