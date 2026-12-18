@@ -28,11 +28,16 @@ export function createOfflineTargetEnvClient(
     environment: targetEnv,
     async getSingleUdo(udoType, omwObjectName) {
       // Simulate new UDOs that haven't been promoted to PY/PD yet
-      if (omwObjectName === 'LEX_260101030' || omwObjectName === 'SREQ_260101025') {
-        throw new Error(`${omwObjectName} not found in ${targetEnv}`)
-      }
-      if (targetEnv === 'JPD920' && omwObjectName === 'NTF_260101013') {
-        throw new Error(`${omwObjectName} not found in ${targetEnv}`)
+      if (
+        omwObjectName === 'LEX_260101030' ||
+        omwObjectName === 'SREQ_260101025' ||
+        (targetEnv === 'JPD920' && omwObjectName === 'NTF_260101013')
+      ) {
+        throw Object.assign(new Error(`${omwObjectName} not found in ${targetEnv}`), {
+          code: 'UDO_NOT_FOUND',
+          udoType,
+          omwObjectName,
+        })
       }
       const orig = await base.getSingleUdo(udoType, omwObjectName)
       // Simulate realistic drift on P4113 Form Request or main Orchestration in PY/PD
