@@ -59,6 +59,80 @@ describe('Weigh scale packet parsing & validation', () => {
     expect(parseScaleWeightValue(123)).toBeUndefined()
   })
 
+  it.each([
+    { grossWeight: ' ' },
+    { grossWeight: 12, netWeight: null },
+    { grossWeight: true },
+    { grossWeight: [] },
+    { grossWeight: Symbol('weight') },
+    { grossWeight: 12, tareWeight: '' },
+  ])('rejects malformed weight fields in %o', (fields) => {
+    expect(parseScaleWeightValue({ ...fields, unit: 'LB' })).toBeUndefined()
+  })
+
+  it.each(['false', null, 0, undefined])(
+    'rejects a present non-boolean stable flag %s',
+    (stable) => {
+      expect(parseScaleWeightValue({ netWeight: 12, unit: 'KG', stable })).toBeUndefined()
+    },
+  )
+
+  it('derives missing gross from net plus tare and preserves numeric strings and zero', () => {
+    expect(parseScaleWeightValue({ netWeight: 8, tareWeight: 2, unit: 'LB' })).toEqual({
+      netWeight: 8,
+      tareWeight: 2,
+      grossWeight: 10,
+      unit: 'LB',
+      stable: true,
+    })
+    expect(
+      parseScaleWeightValue({ grossWeight: ' 2 ', netWeight: '0', tareWeight: 2, unit: 'LB' })
+        ?.netWeight,
+    ).toBe(0)
+  })
+
+  it('rejects inconsistent measurements at four decimal places', () => {
+    const reading = {
+      grossWeight: 10,
+      tareWeight: 2,
+      netWeight: 100,
+      unit: 'LB',
+      stable: true,
+    } as const
+    expect(parseScaleWeightValue(reading)).toBeUndefined()
+    expect(validateScaleWeightReading(reading)).toEqual({
+      valid: false,
+      reason: 'Net weight must equal gross weight minus tare. Check the scale.',
+    })
+    expect(parseScaleWeightValue({ ...reading, netWeight: 8.00001 })?.netWeight).toBe(8)
+    expect(parseScaleWeightValue({ ...reading, netWeight: 8.0001 })).toBeUndefined()
+  })
+
+  it('rejects object, plain and serial weights that overflow during rounding', () => {
+    expect(
+      parseScaleWeightValue({ grossWeight: 1e308, netWeight: 1e308, unit: 'KG' }),
+    ).toBeUndefined()
+    const digits = '1' + '0'.repeat(308)
+    expect(parseScaleWeightValue(digits + ' KG')).toBeUndefined()
+    expect(parseScaleWeightValue('ST,GS,' + digits + ' KG')).toBeUndefined()
+  })
+
+  it.each([{ netWeight: NaN }, { grossWeight: Infinity }, { tareWeight: -Infinity }])(
+    'rejects non-finite weights on typed readings %o',
+    (fields) => {
+      expect(
+        validateScaleWeightReading({
+          grossWeight: 12,
+          netWeight: 12,
+          tareWeight: 0,
+          unit: 'KG',
+          stable: true,
+          ...fields,
+        }),
+      ).toEqual({ valid: false, reason: 'Scale weights must be finite. Check the scale.' })
+    },
+  )
+
   it('treats net weight 0 as valid and rejects unstable, mismatched, negative, or out-of-bounds readings', () => {
     const zeroTared = parseScaleWeightValue({
       grossWeight: 25,

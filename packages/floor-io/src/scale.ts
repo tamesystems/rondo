@@ -92,21 +92,43 @@ function roundWeight(val: number): number {
   return Math.round(val * 10_000) / 10_000
 }
 
+function parseWeight(value: unknown): number {
+  if (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) {
+    return roundWeight(Number(value))
+  }
+  return NaN
+}
+
+function measurementError(gross: number, tare: number, net: number): string | undefined {
+  if (![gross, tare, net].every(Number.isFinite)) {
+    return 'Scale weights must be finite. Check the scale.'
+  }
+  if (roundWeight(gross - tare) !== net) {
+    return 'Net weight must equal gross weight minus tare. Check the scale.'
+  }
+  return undefined
+}
+
 function parseScaleWeightRecord(rec: Record<string, unknown>): ScaleWeightReading | undefined {
   const unit = typeof rec.unit === 'string' ? normalizeUnitToken(rec.unit) : undefined
-  const gross = Number(rec.grossWeight ?? rec.netWeight)
-  const tare = Number(rec.tareWeight ?? 0)
-  const hasNet = rec.netWeight !== undefined && rec.netWeight !== ''
-  const net = hasNet ? Number(rec.netWeight) : roundWeight(gross - tare)
-  if (unit === undefined || ![gross, tare, net].every(Number.isFinite)) {
+  const stable = 'stable' in rec ? rec.stable : true
+  if (unit === undefined || typeof stable !== 'boolean') {
+    return undefined
+  }
+  const tare = 'tareWeight' in rec ? parseWeight(rec.tareWeight) : 0
+  const suppliedNet = parseWeight(rec.netWeight)
+  const gross =
+    'grossWeight' in rec ? parseWeight(rec.grossWeight) : roundWeight(suppliedNet + tare)
+  const net = 'netWeight' in rec ? suppliedNet : roundWeight(gross - tare)
+  if (measurementError(gross, tare, net) !== undefined) {
     return undefined
   }
   return {
-    grossWeight: roundWeight(gross),
-    tareWeight: roundWeight(tare),
-    netWeight: roundWeight(net),
+    grossWeight: gross,
+    tareWeight: tare,
+    netWeight: net,
     unit,
-    stable: rec.stable !== false,
+    stable,
     ...(typeof rec.capturedAt === 'string' ? { capturedAt: rec.capturedAt } : {}),
   }
 }
@@ -117,14 +139,14 @@ function parseSerialScalePacket(trimmed: string): ScaleWeightReading | undefined
     return undefined
   }
   const unit = normalizeUnitToken(match[4] ?? '')
-  const weight = Number(match[3])
+  const weight = roundWeight(Number(match[3]))
   if (unit === undefined || !Number.isFinite(weight)) {
     return undefined
   }
   return {
-    grossWeight: roundWeight(weight),
+    grossWeight: weight,
     tareWeight: 0,
-    netWeight: roundWeight(weight),
+    netWeight: weight,
     unit,
     stable: (match[1] ?? '').toUpperCase() === 'ST',
   }
@@ -136,14 +158,14 @@ function parsePlainScalePacket(trimmed: string): ScaleWeightReading | undefined 
     return undefined
   }
   const unit = normalizeUnitToken(match[2] ?? '')
-  const weight = Number(match[1])
+  const weight = roundWeight(Number(match[1]))
   if (unit === undefined || !Number.isFinite(weight)) {
     return undefined
   }
   return {
-    grossWeight: roundWeight(weight),
+    grossWeight: weight,
     tareWeight: 0,
-    netWeight: roundWeight(weight),
+    netWeight: weight,
     unit,
     stable: true,
   }
@@ -215,6 +237,14 @@ export function validateScaleWeightReading(
       valid: false,
       reason: `Scale unit mismatch: received ${reading.unit}, expected ${bounds.expectedUnit}.`,
     }
+  }
+  const error = measurementError(
+    roundWeight(reading.grossWeight),
+    roundWeight(reading.tareWeight),
+    roundWeight(reading.netWeight),
+  )
+  if (error !== undefined) {
+    return { valid: false, reason: error }
   }
   const boundError = checkScaleWeightBounds(reading, bounds)
   return boundError === undefined ? { valid: true } : { valid: false, reason: boundError }

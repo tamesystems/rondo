@@ -13,6 +13,7 @@ import {
 } from './eval.ts'
 import { validateValue } from './field-rules.ts'
 import { extractBindingResult } from './invoke-binding.ts'
+import { parseScaleWeightValue, validateScaleWeightReading } from './peripherals.ts'
 import { parseDecimalNumber } from './values.ts'
 import type {
   BindingExpr,
@@ -300,6 +301,21 @@ function resolveDynamicBound(
 
 export function validateSingleField(field: FormFieldSpec, ctx: EvalContext): string | undefined {
   const raw = readPath(ctx.state, field.stateKey)
+  if (
+    field.kind === 'scaleWeight' &&
+    raw != null &&
+    !(typeof raw === 'string' && raw.trim() === '')
+  ) {
+    return validateScaleWeightReading(parseScaleWeightValue(raw), field.scale).reason
+  }
+  return validateStandardField(field, ctx, raw)
+}
+
+function validateStandardField(
+  field: FormFieldSpec,
+  ctx: EvalContext,
+  raw: unknown,
+): string | undefined {
   const isTextLike = field.kind === 'text' || field.kind === 'textarea' || field.kind === 'scan'
   const isNumberLike = field.kind === 'number' || field.kind === 'quantity'
   let ruleKind: 'text' | 'number' | 'switch' = 'text'

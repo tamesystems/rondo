@@ -615,7 +615,7 @@ function renderScaleWeightFieldControl(
     onChange({
       grossWeight: 142.5,
       tareWeight: tare,
-      netWeight: Math.max(0, Math.round((142.5 - tare) * 1000) / 1000),
+      netWeight: Math.round((142.5 - tare) * 10_000) / 10_000,
       unit: expectedUnit,
       stable: true,
       capturedAt: new Date().toISOString(),

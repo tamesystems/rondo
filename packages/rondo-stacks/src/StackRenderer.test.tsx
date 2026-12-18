@@ -143,6 +143,75 @@ describe('StackRenderer', () => {
     root.dispose()
   })
 
+  it('blocks submission when the captured gross weight is below tare', async () => {
+    const { client, calls } = createFakeOrchestrationClient(() => ({ jde__status: 'SUCCESS' }))
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'scale-check', title: 'Scale Check' },
+      initialState: { weight: '150.0001 LB' },
+      initialCard: 'main',
+      orchestrations: {
+        save: { name: 'SAVE_WEIGHT', label: 'Save', mode: 'query', inputFormat: 'inputs' },
+      },
+      cards: [
+        {
+          id: 'main',
+          title: 'Weigh',
+          blocks: [
+            {
+              kind: 'form',
+              id: 'weigh',
+              fields: [{ id: 'weight', label: 'Weight', kind: 'scaleWeight', stateKey: 'weight' }],
+              actions: [
+                {
+                  id: 'save',
+                  label: 'Save weight',
+                  actions: [
+                    {
+                      type: 'callOrchestration',
+                      binding: 'save',
+                      inputs: { weight: { $state: 'weight' } },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      root.render(
+        <StackRenderer
+          effectMode="live"
+          spec={spec}
+          enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
+        />,
+      )
+      root.flush()
+      clickButton(container, 'Tare')
+      root.flush()
+      clickButton(container, 'Capture Weight')
+      root.flush()
+      expect(container.querySelector<HTMLInputElement>('#weight')?.value).toContain('-7.5001 LB')
+      expect(container.textContent).toContain('Check Scale')
+      expect(container.textContent).toContain('Net weight cannot be negative. Re-tare the scale.')
+      clickButton(container, 'Save weight')
+      await flushMicrotasks()
+      expect(calls).toHaveLength(0)
+      clickButton(container, 'Tare')
+      root.flush()
+      clickButton(container, 'Save weight')
+      await flushMicrotasks()
+      expect(calls).toHaveLength(1)
+    } finally {
+      root.dispose()
+    }
+  })
+
   it('blocks JDE calls and shows inline field errors when required fields are empty', async () => {
     const { client, calls } = createFakeOrchestrationClient(() => ({
       jde__status: 'SUCCESS',
