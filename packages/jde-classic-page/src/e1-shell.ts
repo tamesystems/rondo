@@ -1,9 +1,17 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
-import { extname, join, relative, resolve } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { CLASSIC_PAGE_ENTRY_FILE } from './classic-page.ts'
 import { renderE1ShellHtml, type E1ShellScenario } from './e1-shell-html.ts'
@@ -124,16 +132,37 @@ export function resolveStaticDistFile(
 ): StaticDistFile | undefined {
   const root = resolve(distDir)
   const filePath = resolve(root, requestPath)
-  const rel = relative(root, filePath)
-  if (rel.startsWith('..') || !existsSync(filePath)) {
+  if (!isContained(root, filePath)) {
     return undefined
   }
-  const contentType = CONTENT_TYPES[extname(filePath).toLowerCase()] ?? 'application/octet-stream'
-  const buf = readFileSync(filePath)
-  return {
-    filePath,
-    contentType,
-    data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+  try {
+    const physicalFile = realpathSync(filePath)
+    if (!isContained(realpathSync(root), physicalFile) || !statSync(physicalFile).isFile()) {
+      return undefined
+    }
+    const contentType = CONTENT_TYPES[extname(filePath).toLowerCase()] ?? 'application/octet-stream'
+    return { filePath, contentType, data: readFileSync(physicalFile) }
+  } catch (error) {
+    if (error instanceof Error && 'code' in error) {
+      return undefined
+    }
+    throw error
+  }
+}
+
+function isContained(root: string, file: string): boolean {
+  const rel = relative(root, file)
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
+function requestPath(request: IncomingMessage): string | undefined {
+  try {
+    return decodeURIComponent(new URL(request.url ?? '/', 'http://127.0.0.1').pathname)
+  } catch (error) {
+    if (error instanceof URIError || error instanceof TypeError) {
+      return undefined
+    }
+    throw error
   }
 }
 
@@ -178,25 +207,49 @@ async function stopBrowser(running: ChildProcess | undefined): Promise<void> {
   } else {
     running.kill()
   }
-  const outcome = await Promise.race([
-    exited.then(() => 'exited'),
-    delay(BROWSER_EXIT_TIMEOUT_MS, 'still running'),
-  ])
-  if (outcome !== 'exited') {
-    running.kill('SIGKILL')
-    process.stderr.write(`The browser (process ${running.pid}) didn't exit when asked.\n`)
+  const grace = setTimeout(() => running.kill('SIGKILL'), BROWSER_EXIT_TIMEOUT_MS)
+  try {
+    await exited
+  } finally {
+    clearTimeout(grace)
   }
 }
 
+const MAX_BODY_BYTES = 8 * 1024 * 1024
+class BodyTooLarge extends Error {}
+
 function readRequestBody(request: IncomingMessage): Promise<string> {
   return new Promise<string>((resolveBody, rejectBody) => {
-    let body = ''
-    request.on('data', (chunk: Buffer) => {
-      body += chunk.toString('utf8')
-    })
-    request.on('end', () => resolveBody(body))
-    request.on('error', rejectBody)
+    const chunks: Buffer[] = []
+    let size = 0
+    function append(chunk: Buffer): void {
+      size += chunk.length
+      if (size > MAX_BODY_BYTES) {
+        request.off('data', append)
+        chunks.length = 0
+        rejectBody(new BodyTooLarge('The shell request body is too large'))
+        return
+      }
+      chunks.push(chunk)
+    }
+    request.on('data', append)
+    request.once('end', () => resolveBody(Buffer.concat(chunks).toString('utf8')))
+    request.once('error', rejectBody)
   })
+}
+
+function parseReport(body: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(body)
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error
+    }
+  }
+  return undefined
 }
 
 function wrapExtraRouteRequest(request: IncomingMessage): HeadlessE1ShellRequest {
@@ -255,80 +308,105 @@ export async function runInHeadlessE1Shell(options: HeadlessE1ShellOptions): Pro
     throw new Error('Neither Chrome nor Edge was found. Set CHROME_PATH.')
   }
   const timeoutMs = options.timeoutMs ?? 30_000
+  const server = createServer()
   const profile = mkdtempSync(join(tmpdir(), 'jde-e1-smoke-'))
   const downloads = join(profile, 'downloads')
-  mkdirSync(join(profile, 'Default'), { recursive: true })
-  writeFileSync(
-    join(profile, 'Default', 'Preferences'),
-    JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false } }),
-  )
-
   let browser: ChildProcess | undefined
   let deadline: ReturnType<typeof setTimeout> | undefined
+  let reported = false
+  try {
+    await new Promise<void>((done, fail) => {
+      deadline = setTimeout(() => fail(new Error('The browser run timed out')), timeoutMs)
+      mkdirSync(join(profile, 'Default'), { recursive: true })
+      writeFileSync(
+        join(profile, 'Default', 'Preferences'),
+        JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false } }),
+      )
 
-  const finished = new Promise<string>((resolveReport, reject) => {
-    const server = createServer((request, response) => {
-      const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
-      if (path === '/') {
-        response.writeHead(200, { 'Content-Type': 'text/html' }).end(options.shellHtml)
-        return
-      }
-      if (path === '/report') {
-        void readRequestBody(request)
-          .then((body) => {
-            response.writeHead(204).end()
-            server.close()
-            resolveReport(body)
-          })
-          .catch(reject)
-        return
-      }
-      const handleFallback = (): void => {
+      async function handleRequest(
+        request: IncomingMessage,
+        response: ServerResponse,
+      ): Promise<void> {
+        const path = requestPath(request)
+        if (path === undefined) {
+          response.writeHead(400).end()
+          return
+        }
+        if (path === '/') {
+          response.writeHead(200, { 'Content-Type': 'text/html' }).end(options.shellHtml)
+          return
+        }
+        if (path === '/report') {
+          if (request.method !== 'POST') {
+            response.writeHead(405, { Allow: 'POST' }).end()
+            return
+          }
+          const report = parseReport(await readRequestBody(request))
+          if (report === undefined) {
+            response.writeHead(400).end()
+            return
+          }
+          response.writeHead(204).end()
+          if (reported) {
+            return
+          }
+          reported = true
+          if (typeof report['error'] === 'string') {
+            throw new Error(report['error'])
+          }
+          await options.onReport(report, downloads)
+          done()
+          return
+        }
+        if (
+          await options.extraRoute?.(
+            path,
+            wrapExtraRouteRequest(request),
+            wrapExtraRouteResponse(response),
+          )
+        ) {
+          return
+        }
         if (path.startsWith(options.pagePath)) {
           serveStaticDist(options.distDir, path.slice(options.pagePath.length), response)
         } else {
           response.writeHead(404).end()
         }
       }
-      if (options.extraRoute !== undefined) {
-        const result = options.extraRoute(
-          path,
-          wrapExtraRouteRequest(request),
-          wrapExtraRouteResponse(response),
-        )
-        void Promise.resolve(result)
-          .then((handled) => {
-            if (!handled) {
-              handleFallback()
+
+      server.on('request', (request, response) => {
+        void handleRequest(request, response).catch((error: unknown) => {
+          if (error instanceof BodyTooLarge && !response.headersSent) {
+            response.writeHead(413).end()
+          } else {
+            fail(error)
+          }
+        })
+      })
+      server.on('error', fail)
+      server.listen(0, '127.0.0.1', () => {
+        try {
+          const address = server.address()
+          if (!address || typeof address === 'string') {
+            throw new Error('The shell has no listening port')
+          }
+          browser = spawnHeadlessChrome(chrome, profile, address.port)
+          browser.once('error', fail)
+          browser.once('exit', (code, signal) => {
+            if (!reported) {
+              fail(new Error(`The browser exited before reporting (${code ?? signal})`))
             }
           })
-          .catch(reject)
-        return
-      }
-      handleFallback()
+        } catch (error) {
+          fail(error)
+        }
+      })
     })
-
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      const port = typeof address === 'object' && address !== null ? address.port : 0
-      browser = spawnHeadlessChrome(chrome, profile, port)
-      browser.once('error', reject)
-      deadline = setTimeout(() => {
-        server.close()
-        reject(new Error('The browser run timed out'))
-      }, timeoutMs)
-    })
-  })
-
-  try {
-    const report = JSON.parse(await finished) as Record<string, unknown>
-    if (typeof report['error'] === 'string') {
-      throw new Error(report['error'])
-    }
-    await options.onReport(report, downloads)
   } finally {
     clearTimeout(deadline)
-    await stopBrowser(browser)
+    const closed = new Promise<void>((finished) => server.close(() => finished()))
+    server.closeAllConnections()
+    await Promise.all([closed, stopBrowser(browser)])
     try {
       rmSync(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
     } catch (error: unknown) {
@@ -357,10 +435,10 @@ export async function startInteractiveE1Shell(options: E1ShellOptions): Promise<
   })
 
   const server = createServer((request, response) => {
-    const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
+    const path = requestPath(request)
     if (path === '/' || path === '/index.html') {
       response.writeHead(200, { 'Content-Type': 'text/html' }).end(shellHtml)
-    } else if (path.startsWith(pagePath)) {
+    } else if (path?.startsWith(pagePath)) {
       serveStaticDist(options.distDir, path.slice(pagePath.length), response)
     } else {
       response.writeHead(404).end()
@@ -374,7 +452,7 @@ export async function startInteractiveE1Shell(options: E1ShellOptions): Promise<
   const address = server.address()
   const actualPort = typeof address === 'object' && address !== null ? address.port : 0
   return {
-    url: `http://${host}:${actualPort}/`,
+    url: `http://${host.includes(':') ? `[${host}]` : host}:${actualPort}/`,
     port: actualPort,
     pagePath,
     close: () =>
