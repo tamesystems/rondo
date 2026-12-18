@@ -202,6 +202,23 @@ export function defineOperation<Input, Output>(
   return Object.freeze(operation)
 }
 
+function isInputRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false
+  }
+  const prototype = Reflect.getPrototypeOf(value)
+  if (prototype === null || prototype === Object.prototype) {
+    return true
+  }
+  // A plain object from another realm has that realm's native Object constructor.
+  const constructor = ownField(prototype, 'constructor')
+  return (
+    Reflect.getPrototypeOf(prototype) === null &&
+    typeof constructor === 'function' &&
+    Function.prototype.toString.call(constructor) === Function.prototype.toString.call(Object)
+  )
+}
+
 function encodeTuples(
   fields: Record<string, unknown>,
 ): readonly { readonly name: string; readonly value: unknown }[] {
@@ -213,7 +230,7 @@ function hasNoReservedFields(fields: Record<string, unknown>): boolean {
 }
 
 function encodeRepeatingPayload(data: unknown, path: string): Record<string, unknown> {
-  if (!isPlainRecord(data)) {
+  if (!isInputRecord(data)) {
     throw new JdeConfigurationError(`Repeating inputs for "${path}" must be an object.`)
   }
   const keys = Object.keys(data)
@@ -224,7 +241,7 @@ function encodeRepeatingPayload(data: unknown, path: string): Record<string, unk
   }
   const header = ownField(data, 'header')
   const rows = ownField(data, 'rows')
-  if (!isPlainRecord(header) || !Array.isArray(rows) || !rows.every(isPlainRecord)) {
+  if (!isInputRecord(header) || !Array.isArray(rows) || !rows.every(isInputRecord)) {
     throw new JdeConfigurationError(
       `Repeating inputs for "${path}" require object "header" and object-array "rows".`,
     )
@@ -267,7 +284,7 @@ export function encodeOperationInputs<Input>(
   const data = validated.value
   switch (operation.encoding) {
     case 'fields': {
-      if (!isPlainRecord(data) || !hasNoReservedFields(data)) {
+      if (!isInputRecord(data) || !hasNoReservedFields(data)) {
         throw new JdeConfigurationError(
           `Field inputs for "${operation.path}" must be a plain object without reserved metadata keys.`,
         )
@@ -275,7 +292,7 @@ export function encodeOperationInputs<Input>(
       return { ...data }
     }
     case 'tuples': {
-      if (!isPlainRecord(data)) {
+      if (!isInputRecord(data)) {
         throw new JdeConfigurationError(
           `Tuple inputs for "${operation.path}" must be a plain object.`,
         )
@@ -455,12 +472,36 @@ function validatePort(portText: string | undefined, scheme: string): string {
   return `:${port}`
 }
 
+function isIpv6Literal(address: string): boolean {
+  // An IPv4 suffix occupies the final two 16-bit groups.
+  if (address.includes('.')) {
+    const start = address.lastIndexOf(':') + 1
+    const octets = address.slice(start).split('.')
+    if (
+      octets.length !== 4 ||
+      !octets.every((octet) => /^(0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255)
+    ) {
+      return false
+    }
+    address = address.slice(0, start) + '0:0'
+  }
+  const halves = address.split('::')
+  const groups = halves.flatMap((half) => (half === '' ? [] : half.split(':')))
+  return (
+    groups.every((group) => /^[\da-f]{1,4}$/i.test(group)) &&
+    (halves.length === 1 ? groups.length === 8 : halves.length === 2 && groups.length < 8)
+  )
+}
+
 function normalizeAuthority(authority: string, scheme: string): string {
   if (authority.includes('@')) {
     throw new JdeConfigurationError('AIS endpoint must not embed credentials.')
   }
   const ipv6 = IPV6_AUTHORITY_RE.exec(authority)
   if (ipv6?.[1] !== undefined) {
+    if (!isIpv6Literal(ipv6[1].slice(1, -1))) {
+      throw new JdeConfigurationError('AIS endpoint is not a valid URL.')
+    }
     return `${ipv6[1].toLowerCase()}${validatePort(ipv6[2], scheme)}`
   }
   const hostMatch = HOST_AUTHORITY_RE.exec(authority)
@@ -474,11 +515,11 @@ function normalizeAuthority(authority: string, scheme: string): string {
   return `${host.toLowerCase()}${validatePort(hostMatch[2], scheme)}`
 }
 
-function parseRelativeEndpoint(trimmed: string): string {
-  if (trimmed.includes('..')) {
+function normalizeEndpointPath(path: string): string {
+  if (path.split('/').some((segment) => /^(?:\.|%2e){2}$/i.test(segment))) {
     throw new JdeConfigurationError('AIS endpoint must not contain path traversal segments.')
   }
-  return trimmed.replace(/\/+$/, '') || '/'
+  return path.replace(/\/+$/, '')
 }
 
 function parseAbsoluteEndpoint(trimmed: string, options: ParseAisEndpointOptions): string {
@@ -494,10 +535,7 @@ function parseAbsoluteEndpoint(trimmed: string, options: ParseAisEndpointOptions
   }
   const authority = normalizeAuthority(match[2], scheme)
   const rawPath = match[3] ?? ''
-  if (rawPath.split('/').includes('..')) {
-    throw new JdeConfigurationError('AIS endpoint must not contain path traversal segments.')
-  }
-  return `${scheme}://${authority}${rawPath.replace(/\/+$/, '')}`
+  return `${scheme}://${authority}${normalizeEndpointPath(rawPath)}`
 }
 
 /**
@@ -515,7 +553,7 @@ export function parseAisEndpoint(raw: string, options: ParseAisEndpointOptions =
     )
   }
   if (options.allowRelative === true && trimmed.startsWith('/') && !trimmed.startsWith('//')) {
-    return parseRelativeEndpoint(trimmed)
+    return normalizeEndpointPath(trimmed) || '/'
   }
   return parseAbsoluteEndpoint(trimmed, options)
 }
@@ -558,7 +596,7 @@ function normalizeServiceSlug(service: string): {
   readonly unversioned?: boolean
 } {
   const trimmed = service.trim()
-  const withoutPrefix = trimmed.replace(/^\/+/, '').replace(/\.ais$/i, '')
+  const withoutPrefix = trimmed.replace(/^\//, '').replace(/\.ais$/i, '')
   if (withoutPrefix.toLowerCase() === 'discover') {
     return { slug: 'discover', unversioned: true }
   }
@@ -570,6 +608,15 @@ function normalizeServiceSlug(service: string): {
     return { slug: versionMatch[2], inferredVersion: versionMatch[1].toLowerCase() }
   }
   return { slug: withoutPrefix }
+}
+
+function isServiceSegment(segment: string): boolean {
+  // URI path characters and percent escapes, excluding dot segments.
+  return (
+    /^(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%[\da-fA-F]{2})+$/.test(segment) &&
+    !segment.includes('..') &&
+    !/^(?:\.|%2e){1,2}$/i.test(segment)
+  )
 }
 
 function encodePathSegments(segments: readonly string[] | undefined): string[] {
@@ -597,7 +644,7 @@ export function mapAisServiceUrl(
 ): string {
   const prefix = normalizeEndpointPrefix(baseUrl)
   const { slug, inferredVersion, unversioned } = normalizeServiceSlug(service)
-  if (slug === '' || slug.includes('..') || hasControlChar(slug)) {
+  if (!slug.split('/').every(isServiceSegment)) {
     throw new JdeConfigurationError(`Invalid AIS service path: ${service}`)
   }
   const extraSegments = encodePathSegments(options?.path)

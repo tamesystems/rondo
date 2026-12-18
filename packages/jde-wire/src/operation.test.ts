@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm'
 import { z } from 'zod'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
@@ -102,6 +103,39 @@ describe('defineOperation and encodeOperationInputs', () => {
         responseBytesMax: RESPONSE_BYTES_MAX + 1,
       }),
     ).toThrow(JdeConfigurationError)
+  })
+
+  it.each(['tuples', 'fields'] as const)('requires plain records for %s encoding', (encoding) => {
+    const op = defineOperation({
+      path: 'orchestrator/WRITE',
+      encoding,
+      inputs: z.unknown(),
+      response: anyObjectSchema,
+    })
+    const expected =
+      encoding === 'tuples' ? { inputs: [{ name: 'Item', value: 'A' }] } : { Item: 'A' }
+    for (const input of [
+      Object.assign(Object.create(null), { Item: 'A' }),
+      runInNewContext('({ Item: "A" })'),
+    ]) {
+      expect(encodeOperationInputs(op, input)).toEqual(expected)
+    }
+    expect(() => encodeOperationInputs(op, new Date(2026, 0, 1))).toThrowError(
+      expect.objectContaining({ name: 'JdeConfigurationError', dispatch: 'not-sent' }),
+    )
+  })
+
+  it.each([
+    { header: new Date(2026, 0, 1), rows: [{}] },
+    { header: {}, rows: [new Date(2026, 0, 1)] },
+  ])('requires record headers and rows for repeating inputs', (input) => {
+    const op = defineOperation({
+      path: 'orchestrator/WRITE',
+      inputs: z.unknown(),
+      response: anyObjectSchema,
+      encoding: 'repeating',
+    })
+    expect(() => encodeOperationInputs(op, input)).toThrow(JdeConfigurationError)
   })
 
   it('encodes tuples, fields, repeating, and inputs wire formats', () => {
@@ -497,6 +531,42 @@ describe('decodeOperationResponse mutation asymmetry', () => {
 })
 
 describe('AIS URL and input helpers', () => {
+  it.each(['[1234]', '[1::2::3]', '[1:2:3:4:5:6:7:8:9]', '[::ffff:192.0.2.256]'])(
+    'rejects malformed IPv6 authority %s',
+    (authority) => {
+      expect(() => parseAisEndpoint(`https://${authority}`)).toThrow(JdeConfigurationError)
+    },
+  )
+
+  it.each(['[2001:DB8::1]', '[1:2:3:4:5:6:7:8]', '[::ffff:192.0.2.1]'])(
+    'accepts IPv6 authority %s',
+    (authority) => {
+      expect(parseAisEndpoint(`https://${authority}`)).toBe(`https://${authority.toLowerCase()}`)
+    },
+  )
+
+  it.each(['', 'https://ais.example'])('checks traversal by path segment under %s', (base) => {
+    expect(parseAisEndpoint(`${base}/release..2`, { allowRelative: true })).toBe(
+      `${base}/release..2`,
+    )
+    expect(() => parseAisEndpoint(`${base}/../admin`, { allowRelative: true })).toThrow(
+      JdeConfigurationError,
+    )
+  })
+
+  it.each(['', 'https://ais.example'])('rejects encoded parent segments under %s', (base) => {
+    expect(() => parseAisEndpoint(`${base}/.%2E/admin`, { allowRelative: true })).toThrow(
+      JdeConfigurationError,
+    )
+  })
+
+  it.each(['data?x', 'data#x', 'file\\list', 'file/./list', 'v2//list', 'file/%2e%2e/list'])(
+    'rejects malformed service slug %s',
+    (slug) => {
+      expect(() => mapAisServiceUrl('https://ais.example', slug)).toThrow(JdeConfigurationError)
+    },
+  )
+
   it('validates and normalizes AIS endpoints without relying on DOM URL', () => {
     expect(parseAisEndpoint('https://AIS.Example.COM:443/jderest/')).toBe(
       'https://ais.example.com/jderest',
