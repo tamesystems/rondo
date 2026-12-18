@@ -328,9 +328,7 @@ function parseStringMediaSequence(raw: string): MediaSequenceEvidence {
     : { kind: 'invalid' }
 }
 
-function inspectMediaSequence(
-  rec: Readonly<Record<string, unknown>> | undefined,
-): MediaSequenceEvidence {
+function inspectMediaSequence(rec: unknown): MediaSequenceEvidence {
   const raw = ownField(rec, 'sequence')
   if (raw === undefined || raw === null) {
     return { kind: 'absent' }
@@ -383,10 +381,9 @@ function classifyMediaObjectReply(
   },
 ): MediaObjectWriteOutcome {
   const wire = classifyMutationOutcome(reply)
-  const rec = isPlainRecord(reply) ? reply : undefined
-  const flag = classifyMediaStatusFlag(ownField(rec, flagKey))
-  const seq = inspectMediaSequence(rec)
-  const bodyMessage = readOptionalTrimmedString(ownField(rec, 'message'))
+  const flag = classifyMediaStatusFlag(ownField(reply, flagKey))
+  const seq = inspectMediaSequence(reply)
+  const bodyMessage = readOptionalTrimmedString(ownField(reply, 'message'))
   let ambiguousMessage: string | undefined
   if (flag === 'ambiguous') {
     ambiguousMessage = messages.flagAmbiguousFallback
@@ -483,9 +480,7 @@ function formatInvalidJobToken(raw: unknown): string {
   return typeof raw === 'string' || typeof raw === 'number' ? String(raw) : typeof raw
 }
 
-function inspectUbeJobNumberEvidence(
-  rec: Readonly<Record<string, unknown>> | undefined,
-): UbeJobEvidence {
+function inspectUbeJobNumberEvidence(rec: unknown): UbeJobEvidence {
   let jobNumber: string | undefined
   let canonical: number | undefined
   let conflicting = false
@@ -528,14 +523,11 @@ function classifySingleUbeStatusValue(raw: unknown): 'ok' | 'failed' | 'ambiguou
   return UBE_OK_STATUS_CODES.has(normalized) ? 'ok' : 'ambiguous'
 }
 
-function inspectUbeStatusEvidence(rec: Readonly<Record<string, unknown>> | undefined): {
+function inspectUbeStatusEvidence(rec: unknown): {
   readonly positive: boolean
   readonly negative: boolean
   readonly ambiguous: boolean
 } {
-  if (rec === undefined) {
-    return { positive: false, negative: false, ambiguous: false }
-  }
   let positive = false
   let negative = false
   let ambiguous = false
@@ -578,10 +570,9 @@ function inspectUbeStatusEvidence(rec: Readonly<Record<string, unknown>> | undef
  */
 export function classifyUbeSubmitReply(reply: unknown): UbeSubmitWriteOutcome {
   const wire = classifyMutationOutcome(reply)
-  const rec = isPlainRecord(reply) ? reply : undefined
-  const job = inspectUbeJobNumberEvidence(rec)
-  const status = inspectUbeStatusEvidence(rec)
-  const bodyMessage = readOptionalTrimmedString(ownField(rec, 'message'))
+  const job = inspectUbeJobNumberEvidence(reply)
+  const status = inspectUbeStatusEvidence(reply)
+  const bodyMessage = readOptionalTrimmedString(ownField(reply, 'message'))
   let rejectMessage: string | undefined
   if (status.negative) {
     rejectMessage = bodyMessage || 'JD Edwards rejected the batch report submission.'

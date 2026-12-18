@@ -222,9 +222,9 @@ function isInputRecord(value: unknown): value is Record<string, unknown> {
   )
 }
 
-function encodeTuples(
-  fields: Record<string, unknown>,
-): readonly { readonly name: string; readonly value: unknown }[] {
+function encodeTuples<Value>(
+  fields: Readonly<Record<string, Value>>,
+): readonly { readonly name: string; readonly value: Value }[] {
   return Object.entries(fields).map(([name, value]) => ({ name, value }))
 }
 
@@ -699,7 +699,5 @@ export function mapAisServiceUrl(
  * @public
  */
 export function toInputs(values: Readonly<Record<string, string>>): InputsPayload {
-  return {
-    inputs: Object.entries(values).map(([name, value]) => ({ name, value })),
-  }
+  return { inputs: encodeTuples(values) }
 }
