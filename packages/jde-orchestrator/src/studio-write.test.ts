@@ -784,3 +784,182 @@ describe('Live Studio write evidence', () => {
     },
   )
 })
+
+describe('Offline Studio sandbox', () => {
+  const revision = { ...a, description: 'B' }
+
+  it('keeps the saved revision across a stale reservation', async () => {
+    const client = createOfflineStudioWriteClient()
+    const saved = await client.saveUdo('ORCH', revision)
+    const reserved = await client.reserveUdo('ORCH', a)
+    await expect(
+      client.saveUdo('ORCH', { ...a, sourceFingerprint: reserved.newFingerprint }),
+    ).rejects.toMatchObject({
+      name: 'StudioConflictError',
+      actualFingerprint: saved.newFingerprint,
+      serverDoc: { description: 'B', lifecycle: 'reserved' },
+    })
+  })
+
+  it('reports the saved document on conflict and rejects stale publication before adding a note', async () => {
+    const client = createOfflineStudioWriteClient()
+    const saved = await client.saveUdo('ORCH', revision)
+    const conflict = {
+      name: 'StudioConflictError',
+      expectedFingerprint: a.sourceFingerprint,
+      actualFingerprint: saved.newFingerprint,
+      serverDoc: {
+        omwObjectName: 'A',
+        description: 'B',
+        rawSnapshot: { ...base, shortDesc: 'B' },
+        sourceFingerprint: saved.newFingerprint,
+      },
+    }
+    await expect.soft(client.saveUdo('ORCH', a)).rejects.toMatchObject(conflict)
+    await expect.soft(client.requestPublish('ORCH', a, 'stale')).rejects.toMatchObject(conflict)
+    expect(await client.getNotes('ORCH', 'A')).toEqual([])
+    await expect(
+      client.requestPublish('ORCH', { ...revision, sourceFingerprint: saved.newFingerprint }, ''),
+    ).resolves.toMatchObject({ lifecycle: 'pendingApproval' })
+  })
+
+  it('isolates families and snapshots explicit metadata independently of caller edits', async () => {
+    const client = createOfflineStudioWriteClient()
+    await client.saveUdo('ORCH', revision)
+    const metaData = { vendor: { interval: 15 } }
+    const schedule = parseOrchestrationMetadata({ interval: 5 }, { omwObjectName: 'A' })
+    await client.saveUdo('SCHEDULE', schedule, undefined, { metaData })
+    metaData.vendor.interval = 30
+    await expect(client.saveUdo('SCHEDULE', schedule)).rejects.toMatchObject({
+      serverDoc: { rawSnapshot: { vendor: { interval: 15 } } },
+    })
+    await expect(client.saveUdo('ORCH', a)).rejects.toMatchObject({
+      serverDoc: { description: 'B' },
+    })
+  })
+
+  it('rejects a stale catalog envelope even when the metadata is unchanged', async () => {
+    const client = createOfflineStudioWriteClient()
+    const schedule = parseOrchestrationMetadata(
+      { interval: 15 },
+      {
+        omwObjectName: 'A',
+        description: 'old',
+      },
+    )
+    const saved = await client.saveUdo('SCHEDULE', { ...schedule, description: 'new' })
+    expect(saved.newFingerprint).toBe(schedule.sourceFingerprint)
+    await expect(client.requestPublish('SCHEDULE', schedule, 'stale')).rejects.toMatchObject({
+      name: 'StudioConflictError',
+      serverDoc: { description: 'new', rawSnapshot: { interval: 15 } },
+    })
+  })
+
+  it('assigns distinct identities to blank IDs', async () => {
+    const client = createOfflineStudioWriteClient()
+    const draft = { ...a, omwObjectName: '' }
+    const first = await client.saveUdo('ORCH', draft)
+    const second = await client.saveUdo('ORCH', { ...draft, description: 'B' })
+    expect(first.omwObjectName.trim()).not.toBe('')
+    expect(second.omwObjectName.trim()).not.toBe('')
+    expect(second.omwObjectName).not.toBe(first.omwObjectName)
+    await expect(
+      client.saveUdo('ORCH', { ...a, omwObjectName: first.omwObjectName }),
+    ).resolves.toMatchObject({ newFingerprint: first.newFingerprint })
+  })
+
+  it('allocates separate copies and hashes the same renamed wire as live Save As', async () => {
+    const client = createOfflineStudioWriteClient()
+    const b = await client.saveAsUdo(copy)
+    const c = await client.saveAsUdo({ ...copy, newName: 'C' })
+    expect.soft(b.omwObjectName).not.toBe(c.omwObjectName)
+    expect(b.omwObjectName).not.toBe('A')
+    const expected = { ...base, name: 'B', shortDesc: 'copy' }
+    const live = writer(
+      async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { metaData: string }
+        expect(JSON.parse(body.metaData)).toEqual(expected)
+        return Response.json({ success: true, omwObjectName: 'B_ID' })
+      },
+      {
+        readClient: {
+          ...reader,
+          async getSingleUdo() {
+            return {
+              ...(await reader.getSingleUdo('ORCH', 'B_ID')),
+              name: 'B',
+              description: 'copy',
+              metaData: expected,
+            }
+          },
+        },
+      },
+    )
+    expect(b.newFingerprint).toBe((await live.saveAsUdo(copy)).newFingerprint)
+    expect(c.newFingerprint).toBe(computeSourceFingerprint({ ...expected, name: 'C' }))
+    await expect(
+      client.saveUdo('ORCH', { ...a, omwObjectName: b.omwObjectName }),
+    ).rejects.toMatchObject({
+      serverDoc: { omwObjectName: b.omwObjectName, name: 'B', rawSnapshot: expected },
+    })
+  })
+
+  it('keeps explicit copy metadata and avoids collisions with existing IDs', async () => {
+    const client = createOfflineStudioWriteClient()
+    const occupied = (await createOfflineStudioWriteClient().saveAsUdo(copy)).omwObjectName
+    await client.reserveUdo('ORCH', { ...a, omwObjectName: occupied })
+    const metaData = { vendor: true }
+    const result = await client.saveAsUdo({
+      ...copy,
+      metaData,
+      productCode: '41',
+      category: 'custom',
+    })
+    expect(result.omwObjectName).not.toBe(occupied)
+    expect(result.newFingerprint).toBe(computeSourceFingerprint(metaData))
+    await expect(
+      client.saveUdo('ORCH', { ...a, omwObjectName: result.omwObjectName }),
+    ).rejects.toMatchObject({
+      serverDoc: { name: 'B', productCode: '41', category: 'custom', rawSnapshot: metaData },
+    })
+  })
+
+  it('never reuses deleted note numbers and replaces only the addressed note', async () => {
+    const client = createOfflineStudioWriteClient()
+    await client.updateNote('ORCH', 'A', 'one')
+    const two = await client.updateNote('ORCH', 'A', 'two')
+    await client.deleteNote('ORCH', 'A', { noteSequence: 1 })
+    const three = await client.updateNote('ORCH', 'A', 'three')
+    expect.soft(three).toMatchObject({ noteId: 'note_3', noteSequence: 3 })
+    const edited = await client.updateNote('ORCH', 'A', 'edited', { noteSequence: 2 })
+    expect.soft(edited).toMatchObject({ noteId: two.noteId, noteSequence: 2, text: 'edited' })
+    expect.soft(await client.getNotes('ORCH', 'A')).toEqual([edited, three])
+    await client.deleteNote('ORCH', 'A', { noteSequence: 2 })
+    expect(await client.getNotes('ORCH', 'A')).toEqual([three])
+    await client.deleteNote('ORCH', 'A', { noteSequence: 3 })
+    await expect(client.updateNote('ORCH', 'A', 'stale', { noteSequence: 3 })).rejects.toThrow(
+      'This note no longer exists. Reload the notes and try again.',
+    )
+    expect(await client.updateNote('ORCH', 'A', 'four')).toMatchObject({ noteSequence: 4 })
+  })
+
+  it('shares note numbering with publication per family and requires a deletion target', async () => {
+    const client = createOfflineStudioWriteClient()
+    const note = await client.updateNote('ORCH', 'A', 'one')
+    await client.requestPublish('ORCH', a, 'Ready')
+    await expect.soft(client.deleteNote('ORCH', 'A')).rejects.toThrow('Select a note to delete.')
+    expect(await client.getNotes('ORCH', 'A')).toEqual([
+      note,
+      expect.objectContaining({ noteSequence: 2, noteId: 'note_2', text: 'OMW Request: Ready' }),
+    ])
+    expect(await client.getNotes('SREQ', 'A')).toEqual([])
+    await client.deleteNote('ORCH', 'A', { noteSequence: 2 })
+    expect(await client.getNotes('ORCH', 'A')).toEqual([note])
+  })
+
+  it('reports ZIP export as unsupported in the sandbox', async () => {
+    await expect(createOfflineStudioWriteClient().exportUdoZip(['A'], true)).rejects.toThrow(
+      'ZIP export is unavailable in the offline sandbox. Connect to JD Edwards to export.',
+    )
+  })
+})

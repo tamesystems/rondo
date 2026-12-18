@@ -448,31 +448,6 @@ function encodeFormUrlEncoded(fields: Readonly<Record<string, string>>): string 
     .join('&')
 }
 
-function encodeUtf8Bytes(text: string): Uint8Array {
-  const bytes: number[] = []
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i)
-    if (code < 0x80) {
-      bytes.push(code)
-    } else if (code < 0x800) {
-      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f))
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1)
-      const cp = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000
-      bytes.push(
-        0xf0 | (cp >> 18),
-        0x80 | ((cp >> 12) & 0x3f),
-        0x80 | ((cp >> 6) & 0x3f),
-        0x80 | (cp & 0x3f),
-      )
-      i += 1
-    } else {
-      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
-    }
-  }
-  return new Uint8Array(bytes)
-}
-
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -1183,8 +1158,90 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
   }
 }
 
+function sandboxKey(type: StudioUdoType, id: string): string {
+  return `${type}:${id}`
+}
+
+function sandboxSnapshot(
+  doc: OrchestrationDocument,
+  id: string,
+  metaData: Readonly<Record<string, unknown>>,
+  lifecycle: UdoLifecycleState,
+) {
+  return parseOrchestrationMetadata(metaData, {
+    ...saveEnvelope(doc),
+    omwObjectName: id,
+    lifecycle,
+  })
+}
+
+function assertSandboxBaseline(
+  current: OrchestrationDocument | undefined,
+  doc: OrchestrationDocument,
+) {
+  const currentFp = current?.sourceFingerprint
+  if (!current) {
+    return
+  }
+  const conflict = () => {
+    return new StudioConflictError({
+      omwObjectName: doc.omwObjectName,
+      expectedFingerprint: doc.sourceFingerprint,
+      actualFingerprint: current.sourceFingerprint,
+      serverDoc: {
+        ...sandboxSnapshot(current, current.omwObjectName, current.rawSnapshot, current.lifecycle),
+        sourceFingerprint: current.sourceFingerprint,
+      },
+    })
+  }
+  if (currentFp !== undefined && currentFp !== doc.sourceFingerprint) {
+    throw conflict()
+  }
+  // A draft may carry edited wire or a previous revision alongside the latest fingerprint.
+  // Only compare catalog fields when the original snapshot is available.
+  if (
+    doc.viewContext &&
+    computeSourceFingerprint(doc.rawSnapshot) === doc.sourceFingerprint &&
+    diffWireTrees(saveEnvelope(originalDocument(doc)), saveEnvelope(current)).length
+  ) {
+    throw conflict()
+  }
+}
+
+interface SandboxNotes {
+  lastSequence: number
+  readonly entries: Map<number, StudioUdoNote>
+}
+
+function writeSandboxNote(
+  notesMap: Map<string, SandboxNotes>,
+  key: string,
+  text: string,
+  sequence?: number,
+) {
+  const notes = notesMap.get(key) ?? {
+    lastSequence: 0,
+    entries: new Map<number, StudioUdoNote>(),
+  }
+  if (sequence !== undefined && !notes.entries.has(sequence)) {
+    throw new Error('This note no longer exists. Reload the notes and try again.')
+  }
+  const noteSequence = sequence ?? ++notes.lastSequence
+  const note = {
+    noteId: `note_${noteSequence}`,
+    noteSequence,
+    author: 'STUDIO_SANDBOX',
+    updatedAt: new Date().toISOString(),
+    text,
+  }
+  notes.entries.set(noteSequence, note)
+  notesMap.set(key, notes)
+  return { ...note }
+}
+
 /**
- * Creates an in-memory writable sandbox client implementing all Gate 3 lifecycle and conflict gates.
+ * Creates an in-memory sandbox with environment and fingerprint checks. It skips live action
+ * security and native step validation. ZIP export is unavailable. Deleting a note requires its sequence.
  *
  * @public
  */
@@ -1192,17 +1249,53 @@ export function createOfflineStudioWriteClient(
   environment = 'SANDBOX',
   policy?: StudioWritePolicy,
 ): StudioWriteClient {
-  const fingerprints = new Map<string, string>()
-  const notesMap = new Map<string, StudioUdoNote[]>()
+  const records = new Map<string, OrchestrationDocument>()
+  const notesMap = new Map<string, SandboxNotes>()
   const canWrite = isWriteAllowedEnvironment(environment, policy)
+  let nextId = 1
+
+  function allocateId(type: StudioUdoType, prefix: string) {
+    let id: string
+    do {
+      id = `${prefix}_${nextId++}`
+    } while (records.has(sandboxKey(type, id)) || notesMap.has(sandboxKey(type, id)))
+    return id
+  }
+
+  function setLifecycle(key: string, doc: OrchestrationDocument, lifecycle: UdoLifecycleState) {
+    const current = records.get(key)
+    if (current) {
+      records.set(key, { ...current, lifecycle })
+    } else {
+      const baseline = sandboxSnapshot(
+        originalDocument(doc),
+        doc.omwObjectName,
+        doc.rawSnapshot,
+        lifecycle,
+      )
+      records.set(key, { ...baseline, sourceFingerprint: doc.sourceFingerprint })
+    }
+  }
+
+  function save(
+    type: StudioUdoType,
+    doc: OrchestrationDocument,
+    id: string,
+    metaData?: Readonly<Record<string, unknown>>,
+  ) {
+    const serialized = prepareStudioWritePayload(type, doc, metaData, false)
+    const saved = sandboxSnapshot(doc, id, serialized, 'personal')
+    records.set(sandboxKey(type, id), saved)
+    return saved.sourceFingerprint
+  }
 
   return {
     environment,
     canWriteInEnvironment: canWrite,
 
-    async reserveUdo(_udoType, doc) {
+    async reserveUdo(udoType, doc) {
       assertWriteEnvironmentAllowed(environment, policy)
-      fingerprints.set(doc.omwObjectName, doc.sourceFingerprint)
+      setLifecycle(sandboxKey(udoType, doc.omwObjectName), doc, 'reserved')
       return {
         omwObjectName: doc.omwObjectName,
         lifecycle: 'reserved',
@@ -1211,8 +1304,9 @@ export function createOfflineStudioWriteClient(
       }
     },
 
-    async unreserveUdo(_udoType, doc) {
+    async unreserveUdo(udoType, doc) {
       assertWriteEnvironmentAllowed(environment, policy)
+      setLifecycle(sandboxKey(udoType, doc.omwObjectName), doc, 'personal')
       return {
         omwObjectName: doc.omwObjectName,
         lifecycle: 'personal',
@@ -1223,37 +1317,28 @@ export function createOfflineStudioWriteClient(
 
     async saveUdo(udoType, doc, _subType, saveOptions) {
       assertWriteEnvironmentAllowed(environment, policy)
-      const currentFp = fingerprints.get(doc.omwObjectName)
-      if (currentFp !== undefined && currentFp !== doc.sourceFingerprint) {
-        throw new StudioConflictError({
-          omwObjectName: doc.omwObjectName,
-          expectedFingerprint: doc.sourceFingerprint,
-          actualFingerprint: currentFp,
-          serverDoc: doc,
-        })
-      }
-      const serialized = prepareStudioWritePayload(udoType, doc, saveOptions?.metaData, false)
-      const nextFp = computeSourceFingerprint(serialized)
-      fingerprints.set(doc.omwObjectName, nextFp)
+      const id = doc.omwObjectName.trim() ? doc.omwObjectName : allocateId(udoType, 'SANDBOX')
+      assertSandboxBaseline(records.get(sandboxKey(udoType, id)), doc)
+      const nextFp = save(udoType, doc, id, saveOptions?.metaData)
       return {
-        omwObjectName: doc.omwObjectName,
+        omwObjectName: id,
         lifecycle: 'personal',
         newFingerprint: nextFp,
-        message: `Saved ${doc.omwObjectName} to ${environment} (fp:${nextFp}).`,
+        message: `Saved ${id} to ${environment} (fp:${nextFp}).`,
       }
     },
 
     async saveAsUdo(request) {
       assertWriteEnvironmentAllowed(environment, policy)
-      const serialized = prepareStudioWritePayload(
-        request.udoType,
-        request.doc,
-        request.metaData,
-        false,
-      )
-      const newId = `${request.sourceOmwObjectName}_COPY`
-      const nextFp = computeSourceFingerprint(serialized)
-      fingerprints.set(newId, nextFp)
+      const updatedDoc: OrchestrationDocument = {
+        ...request.doc,
+        name: request.newName,
+        description: request.description,
+        productCode: request.productCode,
+        category: request.category,
+      }
+      const newId = allocateId(request.udoType, `${request.sourceOmwObjectName}_COPY`)
+      const nextFp = save(request.udoType, updatedDoc, newId, request.metaData)
       return {
         omwObjectName: newId,
         lifecycle: 'personal',
@@ -1262,19 +1347,13 @@ export function createOfflineStudioWriteClient(
       }
     },
 
-    async requestPublish(_udoType, doc, noteToApprover) {
+    async requestPublish(udoType, doc, noteToApprover) {
       assertWriteEnvironmentAllowed(environment, policy)
-      const existingNotes = notesMap.get(doc.omwObjectName) ?? []
+      const key = sandboxKey(udoType, doc.omwObjectName)
+      assertSandboxBaseline(records.get(key), doc)
+      setLifecycle(key, doc, 'pendingApproval')
       if (noteToApprover.trim() !== '') {
-        notesMap.set(doc.omwObjectName, [
-          ...existingNotes,
-          {
-            noteId: `note_${existingNotes.length + 1}`,
-            author: 'STUDIO_SANDBOX',
-            updatedAt: new Date().toISOString(),
-            text: `OMW Request: ${noteToApprover.trim()}`,
-          },
-        ])
+        writeSandboxNote(notesMap, key, `OMW Request: ${noteToApprover.trim()}`)
       }
       return {
         omwObjectName: doc.omwObjectName,
@@ -1284,41 +1363,32 @@ export function createOfflineStudioWriteClient(
       }
     },
 
-    async getNotes(_udoType, omwObjectName) {
-      return notesMap.get(omwObjectName) ?? []
+    async getNotes(udoType, omwObjectName) {
+      const notes = notesMap.get(sandboxKey(udoType, omwObjectName))
+      return notes ? Array.from(notes.entries.values(), (note) => ({ ...note })) : []
     },
 
-    async updateNote(_udoType, omwObjectName, text, context) {
+    async updateNote(udoType, omwObjectName, text, context) {
       assertWriteEnvironmentAllowed(environment, policy)
-      const existing = notesMap.get(omwObjectName) ?? []
-      const noteSequence = context?.noteSequence ?? existing.length + 1
-      const note: StudioUdoNote = {
-        noteId: `note_${existing.length + 1}`,
-        noteSequence,
-        author: 'STUDIO_SANDBOX',
-        updatedAt: new Date().toISOString(),
+      return writeSandboxNote(
+        notesMap,
+        sandboxKey(udoType, omwObjectName),
         text,
-      }
-      notesMap.set(omwObjectName, [...existing, note])
-      return note
+        context?.noteSequence,
+      )
     },
 
-    async deleteNote(_udoType, omwObjectName, context) {
+    async deleteNote(udoType, omwObjectName, context) {
       assertWriteEnvironmentAllowed(environment, policy)
-      if (context?.noteSequence !== undefined) {
-        const existing = notesMap.get(omwObjectName) ?? []
-        notesMap.set(
-          omwObjectName,
-          existing.filter((n) => n.noteSequence !== context.noteSequence),
-        )
-        return
+      if (context?.noteSequence === undefined) {
+        throw new Error('Select a note to delete.')
       }
-      notesMap.delete(omwObjectName)
+      notesMap.get(sandboxKey(udoType, omwObjectName))?.entries.delete(context.noteSequence)
     },
 
-    async exportUdoZip(omwObjectNames, primaryOnly) {
-      return encodeUtf8Bytes(
-        JSON.stringify({ exported: omwObjectNames, primaryOnly, environment }, null, 2),
+    async exportUdoZip() {
+      throw new Error(
+        'ZIP export is unavailable in the offline sandbox. Connect to JD Edwards to export.',
       )
     },
 
