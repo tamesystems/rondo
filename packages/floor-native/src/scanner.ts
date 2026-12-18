@@ -135,6 +135,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return prototype === null || prototype === Object.prototype
 }
 
+function ownField(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined
+}
+
 function readFirstNonEmptyString(payload: unknown, keys: readonly string[]): string | undefined {
   if (typeof payload === 'string') {
     const trimmed = payload.trim()
@@ -144,7 +148,7 @@ function readFirstNonEmptyString(payload: unknown, keys: readonly string[]): str
     return undefined
   }
   for (const key of keys) {
-    const val = Object.hasOwn(payload, key) ? payload[key] : undefined
+    const val = ownField(payload, key)
     if (typeof val === 'string' && val.trim() !== '') {
       return val.trim()
     }
@@ -285,20 +289,20 @@ function normalizeRfidPayloadItem(item: unknown): RfidTagReading | undefined {
     const epc = normalizeRfidEpc(item)
     return epc !== '' ? { epc } : undefined
   }
-  if (!isPlainRecord(item) || !Object.hasOwn(item, 'epc')) {
+  if (!isPlainRecord(item)) {
     return undefined
   }
-  const rawEpc = item.epc
+  const rawEpc = ownField(item, 'epc')
   const epc = typeof rawEpc === 'string' ? normalizeRfidEpc(rawEpc) : ''
   if (epc === '') {
     return undefined
   }
-  const seenAt = Object.hasOwn(item, 'seenAt') ? item.seenAt : undefined
+  const seenAt = ownField(item, 'seenAt')
   const reading = { epc, ...(typeof seenAt === 'string' ? { seenAt } : {}) }
-  if (!Object.hasOwn(item, 'rssiDbm')) {
+  const rssiDbm = ownField(item, 'rssiDbm')
+  if (rssiDbm === undefined) {
     return reading
   }
-  const rssiDbm = item.rssiDbm
   return typeof rssiDbm === 'number' && Number.isFinite(rssiDbm)
     ? { ...reading, rssiDbm }
     : undefined

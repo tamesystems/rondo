@@ -149,8 +149,8 @@ describe('@tamesystems/floor-native scanner, RFID, and scale adapters', () => {
     ]
     eventEmitter.emit(DEFAULT_ZEBRA_RFID_ACTION, [{ epc: '0001', rssiDbm: '-99' }, ...readings])
     reader.emitBurst(readings)
-    const accepted = [{ epc: '0005', rssiDbm: 0 }, { epc: '0006' }]
-    expect(receive.mock.calls).toEqual([[accepted], [accepted]])
+    const accepted = [{ epc: '0004' }, { epc: '0005', rssiDbm: 0 }, { epc: '0006' }]
+    expect(receive.mock.calls).toStrictEqual([[accepted], [accepted]])
   })
 
   it.each([
