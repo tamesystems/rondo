@@ -1,6 +1,5 @@
 import {
   buildAisOrchestrationUrl,
-  isInvalidAisTokenReply,
   JdeError,
   mapAisServiceUrl,
   parseAisEndpoint,
@@ -9,7 +8,7 @@ import {
 } from '@tamesystems/jde-wire'
 
 import type { AisTokenSession } from './ais-auth.ts'
-import { reportExpiry } from './ais-json-transport.ts'
+import { isExpiredBody, readBinaryBody, reportExpiry } from './ais-json-transport.ts'
 import { createDispatchDeadline } from './client-middleware.ts'
 import {
   CAPABILITIES_SERVICE,
@@ -30,7 +29,6 @@ import {
   DEFAULT_TIMEOUT_MS,
   parseResponse,
   RESPONSE_CHARS_MAX,
-  type AISBinaryDownloadResult,
   type AISBinaryUploadPart,
   type AISServiceOptions,
   type EnterpriseOne,
@@ -45,7 +43,6 @@ import {
   buildMultipartPayload,
   createAbortController,
   isPlainRecord,
-  parseContentDispositionFilename,
   readBoundedResponseBytesAsText,
   readBoundedResponseChars,
   resolveFetch,
@@ -60,7 +57,6 @@ import type {
 } from './transport-types.ts'
 
 const ERROR_BODY_CHARS_MAX = 2_000
-const BINARY_BYTES_MAX = 25 * 1024 * 1024
 
 /**
  * Authentication strategy for `createAisRestClient`: direct AIS v2 token session or
@@ -225,11 +221,11 @@ async function handleHttpResponse(
     if (!complete) {
       throw new Error('The response is too large to read')
     }
-    parsed = raw.trim() === '' ? {} : parseResponse(raw)
+    parsed = response.status === 204 && raw === '' ? {} : parseResponse(raw)
   } catch (cause: unknown) {
     throw outcomeUnknown(`Unreadable response from ${label}.`, cause)
   }
-  if (isInvalidAisTokenReply(parsed)) {
+  if (isExpiredBody(parsed)) {
     reportExpiry(
       new AisSessionExpiredError(
         'Your EnterpriseOne session token is no longer valid. Sign in again.',
@@ -251,26 +247,6 @@ function resolveEndpoint(options: AisRestClientOptions): string {
   }
   const endpoint = parseAisEndpoint(raw, options).replace(/\/+$/, '')
   return endpoint.endsWith('/jderest') ? endpoint : `${endpoint}/jderest`
-}
-
-async function handleBinaryHttpResponse(
-  response: FetchResponseLike,
-  label: string,
-  authMode: AisRestAuth['mode'],
-  onExpired?: (error: AisSessionExpiredError) => void,
-): Promise<AISBinaryDownloadResult> {
-  await assertHttpResponseOk(response, authMode, onExpired)
-  if (typeof response.arrayBuffer !== 'function') {
-    throw outcomeUnknown(`Binary response reader unavailable for ${label}.`)
-  }
-  const buf = await response.arrayBuffer()
-  if (buf.byteLength > BINARY_BYTES_MAX) {
-    throw new Error(`Binary response from ${label} exceeds the 25 MB safety limit.`)
-  }
-  const mimeType =
-    response.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream'
-  const fileName = parseContentDispositionFilename(response.headers.get('content-disposition'))
-  return { bytes: new Uint8Array(buf), mimeType, fileName }
 }
 
 function isBinaryUploadPart(
@@ -314,34 +290,27 @@ async function normalizeFileEntries(
 }
 
 interface RequestExecutor {
-  sendJson(
+  sendRequest(
     url: string,
     method: 'GET' | 'POST',
     payload: unknown,
     label: string,
-    dispatchOptions?: OrchestrationDispatchOptions,
+    dispatchOptions?: AISServiceOptions,
   ): Promise<unknown>
-  sendBinary(
-    url: string,
-    method: 'GET' | 'POST',
-    payload: unknown,
-    label: string,
-    dispatchOptions?: OrchestrationDispatchOptions,
-  ): Promise<AISBinaryDownloadResult>
   sendMultipartParts(
     url: string,
     payload: unknown,
     payloadField: string,
     parts: readonly AISBinaryUploadPart[],
     label: string,
-    dispatchOptions?: OrchestrationDispatchOptions,
+    dispatchOptions?: AISServiceOptions,
   ): Promise<unknown>
   sendFiles(
     url: string,
     payload: OrchestrationPayload,
     files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null,
     label: string,
-    dispatchOptions?: OrchestrationDispatchOptions,
+    dispatchOptions?: OrchestrationFileOptions,
   ): Promise<unknown>
 }
 
@@ -428,33 +397,31 @@ function createRequestExecutor(
     label: string,
     buildInit: BuildInit,
     dispatchOptions?: OrchestrationDispatchOptions,
+    download = false,
   ): Promise<unknown> {
     const max = dispatchOptions?.responseBytesMax
     return executeRawFetch(
       label,
-      'application/json',
+      download ? '*/*' : 'application/json',
       buildInit,
-      (response) => handleHttpResponse(response, label, auth.mode, onSessionExpired, max),
+      async (response) => {
+        if (download) {
+          await assertHttpResponseOk(response, auth.mode, onSessionExpired, max)
+          return readBinaryBody(response, label, max, onSessionExpired)
+        }
+        return handleHttpResponse(response, label, auth.mode, onSessionExpired, max)
+      },
       dispatchOptions,
     )
   }
 
   return {
-    sendJson(url, method, payload, label, dispatchOptions) {
+    sendRequest(url, method, payload, label, dispatchOptions) {
       return executeFetch(
         label,
         (headers, signal) => buildJsonOrGetInit(auth, url, method, payload, headers, signal),
         dispatchOptions,
-      )
-    },
-
-    sendBinary(url, method, payload, label, dispatchOptions) {
-      return executeRawFetch(
-        label,
-        '*/*',
-        (headers, signal) => buildJsonOrGetInit(auth, url, method, payload, headers, signal),
-        (response) => handleBinaryHttpResponse(response, label, auth.mode, onSessionExpired),
-        dispatchOptions,
+        dispatchOptions?.responseType === 'binary',
       )
     },
 
@@ -489,6 +456,7 @@ function createRequestExecutor(
           }
         },
         dispatchOptions,
+        dispatchOptions?.responseType === 'binary',
       )
     },
 
@@ -518,6 +486,7 @@ function createRequestExecutor(
           }
         },
         dispatchOptions,
+        dispatchOptions?.isDownload,
       )
     },
   }
@@ -557,10 +526,7 @@ function createRestClient(options: AisRestClientOptions, endpoint: string): Orch
         serviceOptions,
       )
     }
-    if (serviceOptions?.responseType === 'binary') {
-      return exec.sendBinary(url, method, payload, service, serviceOptions)
-    }
-    return exec.sendJson(url, method, payload, service, serviceOptions)
+    return exec.sendRequest(url, method, payload, service, serviceOptions)
   }
 
   return {
@@ -573,7 +539,7 @@ function createRestClient(options: AisRestClientOptions, endpoint: string): Orch
         orchestration,
         dispatchOptions?.orchestrationVersion ?? orchVersion,
       )
-      return exec.sendJson(url, 'POST', payload, orchestration, dispatchOptions)
+      return exec.sendRequest(url, 'POST', payload, orchestration, dispatchOptions)
     },
     callAISService,
     async discover() {

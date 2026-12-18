@@ -329,7 +329,7 @@ async function readStreamChunksBounded(
       }
       total += value.byteLength
       if (total > maxBytes) {
-        await reader.cancel?.().catch(() => undefined)
+        void reader.cancel?.().catch(() => undefined)
         return undefined
       }
       chunks.push(value)
@@ -346,13 +346,38 @@ async function readStreamChunksBounded(
   return combined
 }
 
+function advertisedSizeExceedsLimit(response: FetchResponseLike, maxBytes: number): boolean {
+  const advertised = response.headers.get('content-length')
+  if (advertised !== null && Number(advertised) > maxBytes) {
+    void response.body?.cancel?.().catch(() => undefined)
+    return true
+  }
+  return false
+}
+
+export async function readBoundedBinary(
+  response: FetchResponseLike,
+  maxBytes: number,
+): Promise<Uint8Array | undefined> {
+  if (advertisedSizeExceedsLimit(response, maxBytes)) {
+    return undefined
+  }
+  if (response.body !== undefined && response.body !== null) {
+    return readStreamChunksBounded(response, maxBytes)
+  }
+  // Streamless fetch ports can only enforce unadvertised sizes after buffering.
+  if (!response.arrayBuffer) {
+    throw new Error('Binary response reader unavailable.')
+  }
+  const buffer = await response.arrayBuffer()
+  return buffer.byteLength <= maxBytes ? new Uint8Array(buffer) : undefined
+}
+
 export async function readBoundedResponseBytesAsText(
   response: FetchResponseLike,
   maxBytes: number,
 ): Promise<string | undefined> {
-  const advertised = response.headers.get('content-length')
-  if (advertised !== null && Number(advertised) > maxBytes) {
-    void response.body?.cancel?.().catch(() => undefined)
+  if (advertisedSizeExceedsLimit(response, maxBytes)) {
     return undefined
   }
   if (response.body === undefined || response.body === null) {
@@ -367,38 +392,21 @@ export async function readBoundedResponseChars(
   response: FetchResponseLike,
   maxChars: number,
 ): Promise<{ readonly text: string; readonly complete: boolean }> {
+  // UTF-8 takes at most four bytes per character. Check the decoded length too.
+  const maxBytes = maxChars * 4
+  if (advertisedSizeExceedsLimit(response, maxBytes)) {
+    return { text: '', complete: false }
+  }
   if (response.body === undefined || response.body === null) {
     const text = await response.text()
     return { text: text.slice(0, maxChars), complete: text.length <= maxChars }
   }
-  // Bound raw bytes generously (UTF-8 is at most 4 bytes per char) while checking decoded char count.
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let totalBytes = 0
-  const maxBytes = maxChars * 4
-  try {
-    while (totalBytes <= maxBytes) {
-      const { done, value } = await reader.read()
-      if (done) {
-        const combined = new Uint8Array(totalBytes)
-        let offset = 0
-        for (const chunk of chunks) {
-          combined.set(chunk, offset)
-          offset += chunk.byteLength
-        }
-        const text = utf8Decode(combined)
-        return { text: text.slice(0, maxChars), complete: text.length <= maxChars }
-      }
-      if (value !== undefined) {
-        totalBytes += value.byteLength
-        chunks.push(value)
-      }
-    }
-    await reader.cancel?.().catch(() => undefined)
+  const bytes = await readStreamChunksBounded(response, maxBytes)
+  if (bytes === undefined) {
     return { text: '', complete: false }
-  } finally {
-    reader.releaseLock?.()
   }
+  const text = utf8Decode(bytes)
+  return { text: text.slice(0, maxChars), complete: text.length <= maxChars }
 }
 
 export function parseContentDispositionFilename(

@@ -1,14 +1,20 @@
-import { isInvalidAisTokenReply } from '@tamesystems/jde-wire'
+import { classifyReply, isInvalidAisTokenReply } from '@tamesystems/jde-wire'
 
 import { AisSessionExpiredError, OutcomeUnknownError } from './errors.ts'
-import { DEFAULT_TIMEOUT_MS, RESPONSE_CHARS_MAX } from './orchestration.ts'
 import {
-  cancelTimer,
+  DEFAULT_TIMEOUT_MS,
+  RESPONSE_CHARS_MAX,
+  withTimeout,
+  type AISBinaryDownloadResult,
+} from './orchestration.ts'
+import {
   createAbortController,
   isPlainRecord,
+  parseContentDispositionFilename,
+  readBoundedBinary,
   readBoundedResponseChars,
   resolveFetch,
-  scheduleTimer,
+  utf8Decode,
 } from './runtime.ts'
 import type {
   AbortSignalLike,
@@ -38,10 +44,16 @@ export interface AisJsonRequestOptions {
   readonly beforeSend?: (() => void) | undefined
 }
 
-function isExpiredBody(parsed: unknown): boolean {
-  if (isInvalidAisTokenReply(parsed)) {
-    return true
-  }
+class UnreadableResponseError extends OutcomeUnknownError {
+  readonly code = 'uncertain'
+  readonly dispatch = 'sent'
+}
+
+export function isExpiredBody(parsed: unknown): boolean {
+  return isInvalidAisTokenReply(parsed) || hasExpiryCode(parsed)
+}
+
+function hasExpiryCode(parsed: unknown): boolean {
   if (!isPlainRecord(parsed)) {
     return false
   }
@@ -53,9 +65,16 @@ async function readBoundedJsonText(
   maxChars: number,
   label: string,
 ): Promise<string> {
-  const { text, complete } = await readBoundedResponseChars(response, maxChars)
+  const { text, complete } = await readBoundedResponseChars(response, maxChars).catch(
+    (cause: unknown) => {
+      throw new UnreadableResponseError(
+        `Could not read the response for ${label}. Check JD Edwards before retrying.`,
+        { cause },
+      )
+    },
+  )
   if (!complete) {
-    throw new OutcomeUnknownError(
+    throw new UnreadableResponseError(
       `Response for ${label} exceeded ${maxChars} characters; check JD Edwards before retrying.`,
     )
   }
@@ -63,13 +82,10 @@ async function readBoundedJsonText(
 }
 
 function parseJsonSafely(text: string, label: string): unknown {
-  if (text.trim() === '') {
-    return {}
-  }
   try {
     return JSON.parse(text) as unknown
   } catch (caught: unknown) {
-    throw new OutcomeUnknownError(
+    throw new UnreadableResponseError(
       `Returned invalid JSON for ${label}; check JD Edwards before retrying.`,
       { cause: caught },
     )
@@ -139,7 +155,7 @@ async function handleAisJsonResponse(
     options.maxResponseChars ?? RESPONSE_CHARS_MAX,
     options.label,
   )
-  const parsed = parseJsonSafely(text, options.label)
+  const parsed = response.status === 204 && text === '' ? {} : parseJsonSafely(text, options.label)
   if (isExpiredBody(parsed)) {
     reportExpiry(
       new AisSessionExpiredError(
@@ -169,17 +185,91 @@ export async function sendAisJsonRequest(options: AisJsonRequestOptions): Promis
   const init = buildJsonRequestInit(options, controller.signal)
   // Run synchronous final dispatch authority check after building request init, right before fetch.
   options.beforeSend?.()
-  const timer = scheduleTimer(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
-  let response: FetchResponseLike
+  const request = (async () => {
+    let response: FetchResponseLike
+    try {
+      response = await fetchFn(options.url, init)
+    } catch (cause: unknown) {
+      throw new OutcomeUnknownError(
+        `Could not confirm ${options.label} (${cause instanceof Error ? cause.message : String(cause)}). Check JD Edwards before retrying.`,
+        { cause },
+      )
+    }
+    return handleAisJsonResponse(response, options)
+  })()
   try {
-    response = await fetchFn(options.url, init)
-  } catch (caught: unknown) {
-    throw new OutcomeUnknownError(
-      `Could not confirm ${options.label} (${caught instanceof Error ? caught.message : String(caught)}). Check JD Edwards before retrying.`,
-      { cause: caught },
-    )
+    return await withTimeout(request, options.label, options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   } finally {
-    cancelTimer(timer)
+    controller.abort()
   }
-  return handleAisJsonResponse(response, options)
+}
+
+const BINARY_BYTES_MAX = 25 * 1024 * 1024
+
+// Some AIS endpoints send a JSON error with the requested file's MIME type.
+function downloadEnvelope(bytes: Uint8Array, mimeType: string, label: string): unknown {
+  if (/[/+]json$/i.test(mimeType)) {
+    return parseJsonSafely(utf8Decode(bytes), label)
+  }
+  const first = bytes.find((byte) => byte !== 32 && byte !== 9 && byte !== 10 && byte !== 13)
+  if (first !== 123) {
+    return undefined
+  }
+  try {
+    return JSON.parse(utf8Decode(bytes)) as unknown
+  } catch (cause) {
+    // A binary file can also start with an opening brace.
+    if (cause instanceof SyntaxError) {
+      return undefined
+    }
+    throw new UnreadableResponseError(`Could not read the download for ${label}.`, { cause })
+  }
+}
+
+function checkDownloadEnvelope(
+  parsed: unknown,
+  label: string,
+  status: number,
+  onExpired?: (error: AisSessionExpiredError) => void,
+): void {
+  if (isPlainRecord(parsed) || typeof parsed === 'string') {
+    const reply = classifyReply(parsed)
+    if (reply.status === 'expired' || hasExpiryCode(parsed)) {
+      reportExpiry(new AisSessionExpiredError(undefined, status), onExpired)
+    }
+    if (reply.status !== 'ok') {
+      throw new UnreadableResponseError(
+        reply.message ?? `JD Edwards did not confirm the download for ${label}.`,
+      )
+    }
+  }
+}
+
+export async function readBinaryBody(
+  response: FetchResponseLike,
+  label: string,
+  max: number = BINARY_BYTES_MAX,
+  onExpired?: (error: AisSessionExpiredError) => void,
+  fallbackName?: string,
+): Promise<AISBinaryDownloadResult> {
+  const limit = Number.isNaN(max) ? 0 : Math.min(max, BINARY_BYTES_MAX)
+  const bytes = await readBoundedBinary(response, limit).catch((cause: unknown) => {
+    throw new UnreadableResponseError(
+      `Could not read the download for ${label}. Check JD Edwards before retrying.`,
+      { cause },
+    )
+  })
+  if (bytes === undefined) {
+    throw new UnreadableResponseError(
+      `The download for ${label} exceeds the ${limit} byte limit. Check JD Edwards before retrying.`,
+    )
+  }
+  const mimeType =
+    response.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream'
+  checkDownloadEnvelope(downloadEnvelope(bytes, mimeType, label), label, response.status, onExpired)
+  const fileName = parseContentDispositionFilename(
+    response.headers.get('content-disposition'),
+    fallbackName,
+  )
+  return { bytes, mimeType, fileName }
 }

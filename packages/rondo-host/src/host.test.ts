@@ -200,7 +200,7 @@ describe('transport failures', () => {
     )
   })
 
-  it('dev: extracts JDE JSON error messages and treats Endpoint not defined as a clean failure', async () => {
+  it('dev: extracts JDE JSON error messages and keeps HTTP 500 unknown for Endpoint not defined', async () => {
     vi.stubGlobal('window', { location: { href: 'http://localhost:5173/' } })
     vi.stubGlobal(
       'fetch',
@@ -220,7 +220,7 @@ describe('transport failures', () => {
       .invoke('DEMO_ORCH_HELD_ORDERS_GET', {})
       .catch((caught: unknown) => caught)
     expect(err).toBeInstanceOf(Error)
-    expect(err).not.toBeInstanceOf(OutcomeUnknownError)
+    expect(err).toBeInstanceOf(OutcomeUnknownError)
     expect((err as Error).message).toBe(
       'Endpoint not defined: DEMO_ORCH_HELD_ORDERS_GET. Add the orchestration, or make sure it is shared to this user.',
     )

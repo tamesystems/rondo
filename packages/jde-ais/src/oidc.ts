@@ -269,6 +269,11 @@ async function fetchBoundedJson(
   }
   const controller = createAbortController()
   let abortedBy: 'timeout' | 'cancelled' | undefined
+  const interrupted = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener?.('abort', () => reject(controller.signal.reason), {
+      once: true,
+    })
+  })
   const onExternalAbort = () => {
     abortedBy = 'cancelled'
     controller.abort()
@@ -278,16 +283,18 @@ async function fetchBoundedJson(
     abortedBy = 'timeout'
     controller.abort()
   }, timeoutMs)
-  let response: FetchResponseLike
   try {
-    response = await fetcher(url, { ...init, signal: controller.signal })
+    const request = fetcher(url, { ...init, signal: controller.signal }).then(parseOidcResponseBody)
+    return await Promise.race([request, interrupted])
   } catch (cause: unknown) {
+    if (cause instanceof AisAuthError && cause.code === 'protocol') {
+      throw cause
+    }
     throw classifyOidcFetchError(abortedBy, cause)
   } finally {
     cancelTimer(timer)
     options.signal?.removeEventListener?.('abort', onExternalAbort)
   }
-  return parseOidcResponseBody(response)
 }
 
 function tokenErrorCode(status: number, error: string | undefined) {

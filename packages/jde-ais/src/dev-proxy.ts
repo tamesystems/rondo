@@ -5,6 +5,7 @@ import {
   type NameValue,
 } from '@tamesystems/jde-wire'
 
+import { isExpiredBody, readBinaryBody } from './ais-json-transport.ts'
 import {
   CAPABILITIES_SERVICE,
   DISCOVER_SERVICE,
@@ -17,13 +18,12 @@ import {
   type DiscoveredOrchestration,
   type DiscoveredOutput,
 } from './discover.ts'
-import { OutcomeUnknownError, outcomeUnknown } from './errors.ts'
+import { AisSessionExpiredError, OutcomeUnknownError, outcomeUnknown } from './errors.ts'
 import {
   DEFAULT_TIMEOUT_MS,
   parseResponse,
   RESPONSE_CHARS_MAX,
   withTimeout,
-  type AISBinaryDownloadResult,
   type AISBinaryUploadPart,
   type AISServiceOptions,
   type OrchestrationClient,
@@ -37,7 +37,6 @@ import {
   getRuntimeOrigin,
   isPlainRecord,
   isValidHttpUrl,
-  parseContentDispositionFilename,
   readBoundedResponseChars,
   resolveFetch,
   type MultipartPartInput,
@@ -58,8 +57,6 @@ import type {
 
 const PROXY_PATH_RE = /^(\/[\w-]+)+$/
 const ERROR_BODY_CHARS_MAX = 2_000
-const BINARY_BYTES_MAX = 25 * 1024 * 1024
-const ENDPOINT_NOT_DEFINED_RE = /^Endpoint not defined:/i
 const HTTP_SCHEME_RE = /^https?:\/\//i
 
 /**
@@ -227,33 +224,6 @@ async function readJsonBody(response: FetchResponseLike, label: string): Promise
   }
 }
 
-async function readBinaryBody(
-  response: FetchResponseLike,
-  label: string,
-): Promise<AISBinaryDownloadResult> {
-  try {
-    if (typeof response.arrayBuffer !== 'function') {
-      throw new Error('Binary response reader unavailable.')
-    }
-    const buf = await response.arrayBuffer()
-    if (buf.byteLength > BINARY_BYTES_MAX) {
-      throw new Error('Binary response exceeded size limit.')
-    }
-    const mimeType =
-      response.headers.get('content-type')?.split(';', 1)[0]?.trim() || 'application/octet-stream'
-    return {
-      bytes: new Uint8Array(buf),
-      mimeType,
-      fileName: parseContentDispositionFilename(
-        response.headers.get('content-disposition'),
-        'download',
-      ),
-    }
-  } catch (error: unknown) {
-    throw outcomeUnknown(`Unreadable binary response from ${label}.`, error)
-  }
-}
-
 function extractHttpErrorMessage(status: number, statusText: string, detail: string): string {
   const trimmed = detail.trim()
   if (trimmed.startsWith('{')) {
@@ -274,9 +244,6 @@ async function throwHttpError(response: FetchResponseLike): Promise<never> {
     () => ({ text: '', complete: false }),
   )
   const message = extractHttpErrorMessage(response.status, response.statusText ?? '', detail)
-  if (response.status === 500 && ENDPOINT_NOT_DEFINED_RE.test(message)) {
-    throw new Error(message)
-  }
   throw response.status >= 500 ? new OutcomeUnknownError(message) : new Error(message)
 }
 
@@ -338,12 +305,20 @@ async function executeHttpRequest(
     } catch (error: unknown) {
       throw outcomeUnknown(`No response from ${label}.`, error)
     }
+    if (response.status === 444) {
+      throw new AisSessionExpiredError(undefined, response.status)
+    }
     if (!response.ok) {
       await throwHttpError(response)
     }
-    return options?.responseType === 'binary'
-      ? readBinaryBody(response, label)
-      : readJsonBody(response, label)
+    if (options?.responseType === 'binary') {
+      return readBinaryBody(response, label, options.responseBytesMax, undefined, 'download')
+    }
+    const parsed = await readJsonBody(response, label)
+    if (isExpiredBody(parsed)) {
+      throw new AisSessionExpiredError(undefined, response.status)
+    }
+    return parsed
   })()
   try {
     return await withTimeout(request, label, timeoutMs)

@@ -388,7 +388,7 @@ describe('AIS v2/v3 servlet subpaths', () => {
       url: 'http://localhost:5173/ais/TEST',
     })
     const missingErr = await client.invoke('MISSING', {}).catch((e: unknown) => e)
-    expect(isOutcomeUnknownError(missingErr)).toBe(false)
+    expect(isOutcomeUnknownError(missingErr)).toBe(true)
     const boomErr = await client.invoke('BOOM', {}).catch((e: unknown) => e)
     expect(isOutcomeUnknownError(boomErr)).toBe(true)
   })
