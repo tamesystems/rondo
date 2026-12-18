@@ -83,6 +83,28 @@ const jdeEnvelopeArb: fc.Arbitrary<unknown> = fc.oneof(
 )
 
 describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity invariants', () => {
+  it.each([
+    [
+      'mixed service statuses',
+      { ServiceRequest1: { status: 'SUCCESS' }, ServiceRequest2: { status: 'ERROR' } },
+    ],
+    ['truncated error', { errors: ['Bad item'], moreRecords: true }],
+    ['upstream unavailable', { status: 503 }],
+    ['auth status in body', { status: 444 }],
+    ['null error', { errors: [null] }],
+    ['blank error', { errors: ['   '] }],
+    ['conflicting status zero', { status: 0, jde__status: 'SUCCESS' }],
+  ] as const)('settles %s as unconfirmed', (_label, raw) => {
+    expect(classifyJdeMutationOutcome(raw).status).toBe('unknown')
+  })
+
+  // Follow-up: pass per-attempt partialCommit evidence through the typed sender and adapter.
+  it('maps a standalone second-row error without operation metadata to failure', () => {
+    expect(
+      classifyJdeMutationOutcome({ jde__status: 'ERROR', message: 'Second row failed' }).status,
+    ).toBe('failure')
+  })
+
   it('never throws on arbitrary JS values and always returns a valid status', () => {
     fc.assert(
       fc.property(fc.anything(), (payload) => {
@@ -127,17 +149,27 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
     )
   })
 
-  it('always classifies HTTP >= 400, ERROR/FAIL status, errorCode, or populated form errors as failure', () => {
+  it('keeps numeric HTTP errors distinct from business rejections', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 400, max: 599 }), fc.boolean(), (status, nested) => {
+        const reply = nested ? { ServiceRequest1: { fs_FORM: { status } } } : { status }
+        expect(classifyJdeOutcome(reply).status).toBe('failure')
+        expect(classifyJdeMutationOutcome(reply).status).toBe('unknown')
+      }),
+    )
+  })
+
+  it('classifies business failures as failure for reads and mutations', () => {
     const failedReply = fc.oneof(
       fc
-        .tuple(fc.oneof(errorStatus, fc.integer({ min: 400, max: 599 })), fc.boolean())
+        .tuple(errorStatus, fc.boolean())
         .map(([badStatus, nested]) =>
           nested ? { ServiceRequest1: { fs_FORM: { status: badStatus } } } : { status: badStatus },
         ),
       fc.record({
         ServiceRequest1: fc.record({
           fs_FORM: fc.record({
-            errors: fc.array(fc.string({ minLength: 1 }), { minLength: 1, maxLength: 3 }),
+            errors: fc.array(fc.stringMatching(/^[A-Za-z]+$/), { minLength: 1, maxLength: 3 }),
           }),
         }),
       }),

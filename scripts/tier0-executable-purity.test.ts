@@ -109,6 +109,10 @@ const SAMPLE_RECORD_QUARANTINED = {
 }
 
 const REPLY_SCAN_SAMPLES: Readonly<Record<string, SamplePair>> = {
+  inspectReply: [
+    [{ status: 503 }, {}],
+    [{ status: 'ERROR' }, {}],
+  ],
   isPlainRecord: [[{ a: 1 }], [[1, 2]]],
   ownField: [
     [{ a: 42 }, 'a'],
@@ -134,6 +138,10 @@ const REPLY_SCAN_SAMPLES: Readonly<Record<string, SamplePair>> = {
 const JDE_WIRE_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePair>>>> = {
   'jde-wire:reply': {
     ...REPLY_SCAN_SAMPLES,
+    settleReplyError: [
+      [{ status: 'ERROR' }, 'mutation', false],
+      [{ status: 503 }, 'mutation', true],
+    ],
     classifyOutcome: [
       ['mutation', { jde__status: 'SUCCESS' }, {}],
       ['read', { rows: [{ ID: '1' }] }, {}],
@@ -149,6 +157,10 @@ const JDE_WIRE_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePa
   },
   'jde-wire:reply-scan': REPLY_SCAN_SAMPLES,
   'jde-wire:grid': {
+    hasCompleteRejectionStructure: [
+      [{ errors: ['Bad item'] }],
+      [{ errors: ['Bad item'], moreRecords: true }],
+    ],
     extractJdeGridRows: [
       [{ fs_P4101: { data: { gridData: { rowset: [{ ID: '1' }] } } } }, {}],
       [{ rows: [{ ID: '2' }] }, { maxRows: 10 }],

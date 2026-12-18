@@ -1,6 +1,7 @@
 import { assertNever } from './assert.ts'
-import { isMutationAck } from './grid.ts'
+import { hasCompleteRejectionStructure, isMutationAck } from './grid.ts'
 import {
+  inspectReply,
   classifyReply,
   extractAisErrorMessage,
   hasContinueOnErrorWarning,
@@ -71,7 +72,7 @@ export function classifyOutcome(
   effect: JdeOperationEffect,
   policy: JdeReplyPolicy = {},
 ): JdeMutationOutcome {
-  const reply = classifyReply(value, policy)
+  const { reply, ambiguousError } = inspectReply(value, policy)
   const shared = {
     replyStatus: reply.status,
     ...(reply.message !== undefined ? { message: reply.message } : {}),
@@ -87,7 +88,7 @@ export function classifyOutcome(
       return { outcome: confirmed ? 'confirmed' : 'uncertain', ...shared }
     }
     case 'error':
-      return { outcome: 'rejected', ...shared }
+      return { outcome: settleReplyError(value, effect, ambiguousError), ...shared }
     case 'expired':
       return { outcome: effect === 'mutation' ? 'uncertain' : 'rejected', ...shared }
     case 'warning':
@@ -124,4 +125,14 @@ export function classifyMutationOutcome(
   policy: JdeReplyPolicy = {},
 ): JdeMutationOutcome {
   return classifyOutcome(value, 'mutation', policy)
+}
+
+export function settleReplyError(
+  raw: unknown,
+  effect: JdeOperationEffect,
+  ambiguousError: boolean,
+): 'uncertain' | 'rejected' {
+  return effect === 'mutation' && (ambiguousError || !hasCompleteRejectionStructure(raw))
+    ? 'uncertain'
+    : 'rejected'
 }

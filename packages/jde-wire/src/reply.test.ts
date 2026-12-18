@@ -16,6 +16,23 @@ import {
 import { summarizeReply } from './reply-scan.ts'
 
 describe('classifyReply and envelope helpers', () => {
+  it('inspects missing, malformed, and structured diagnostics without throwing', () => {
+    for (const raw of [
+      null,
+      undefined,
+      [],
+      'text',
+      {},
+      { errors: [null, { DESC: 'Bad item' }] },
+      { status: 400, jde__simpleMessage: false },
+      { error: { detail: 'Bad item' } },
+    ]) {
+      expect(() => classifyMutationOutcome(raw)).not.toThrow()
+      expect(() => extractAisErrorMessage(raw)).not.toThrow()
+      expect(() => isInvalidAisTokenReply(raw)).not.toThrow()
+    }
+  })
+
   it('classifies success, error, warning, expired, and invalid envelopes accurately', () => {
     const transferOk = {
       jde__status: 'SUCCESS',
@@ -368,6 +385,49 @@ describe('classifyReply and envelope helpers', () => {
 })
 
 describe('classifyMutationOutcome', () => {
+  it.each([
+    [
+      'mixed service statuses',
+      { ServiceRequest1: { status: 'SUCCESS' }, ServiceRequest2: { status: 'ERROR' } },
+    ],
+    ['truncated error', { errors: ['Bad item'], moreRecords: true }],
+    ['upstream unavailable', { status: 503 }],
+    ['auth status in body', { status: 444 }],
+    ['null error', { errors: [null] }],
+    ['blank error', { errors: ['   '] }],
+    ['conflicting status zero', { status: 0, jde__status: 'SUCCESS' }],
+  ] as const)('settles %s as unconfirmed', (_label, raw) => {
+    expect(classifyMutationOutcome(raw).outcome).toBe('uncertain')
+    expect(classifyOutcome(raw, 'mutation').outcome).toBe('uncertain')
+  })
+
+  it.each(['DESC', 'TITLE', 'message', 'errorText'])(
+    'recognizes a structured business error with %s',
+    (key) => {
+      expect(classifyMutationOutcome({ errors: [{ [key]: 'Bad item' }] }).outcome).toBe('rejected')
+    },
+  )
+
+  it('rejects complete business errors and preserves envelope diagnostics for ambiguous errors', () => {
+    const badForm = { fs_A: { errors: [{ CODE: '0147' }] } }
+    expect(classifyMutationOutcome({ forms: [badForm] }).outcome).toBe('rejected')
+    expect(classifyMutationOutcome({ forms: [badForm, { fs_B: { errors: [] } }] }).outcome).toBe(
+      'uncertain',
+    )
+    expect(classifyMutationOutcome({ forms: [badForm, { fs_B: {} }] }).outcome).toBe('uncertain')
+    expect(classifyMutationOutcome({ errors: ['Bad item'], moreRecords: false }).outcome).toBe(
+      'rejected',
+    )
+    expect(classifyMutationOutcome({ status: 503 })).toMatchObject({
+      replyStatus: 'error',
+      outcome: 'uncertain',
+    })
+    expect(classifyReadOutcome({ status: 503 }).outcome).toBe('rejected')
+    expect(classifyMutationOutcome({ errors: [{}] }).outcome).toBe('uncertain')
+    expect(classifyMutationOutcome({ error: { detail: 'Bad item' } }).outcome).toBe('rejected')
+    expect(classifyMutationOutcome({ error: true }).outcome).toBe('uncertain')
+  })
+
   it('requires positive confirmation evidence and never treats {} as confirmed', () => {
     expect(classifyMutationOutcome({}).outcome).toBe('uncertain')
     expect(classifyMutationOutcome(null).outcome).toBe('uncertain')

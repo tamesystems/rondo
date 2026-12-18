@@ -161,7 +161,9 @@ function isWireUncertain(effect: JdeOperationEffect, wire: JdeMutationOutcome): 
   return (
     wire.replyStatus === 'warning' ||
     wire.replyStatus === 'invalid' ||
-    (effect === 'mutation' && wire.replyStatus === 'expired')
+    (effect === 'mutation' &&
+      (wire.replyStatus === 'expired' ||
+        (wire.replyStatus === 'error' && wire.outcome === 'uncertain')))
   )
 }
 

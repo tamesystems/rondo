@@ -12,6 +12,17 @@ import {
 } from './index.ts'
 
 describe('Tier-0 @tamesystems/jde-wire servlet positive-evidence rules (R6.4a)', () => {
+  it('keeps endpoint acknowledgements uncertain alongside a server failure', () => {
+    expect(classifyMediaObjectUploadReply({ status: 503, fileUploaded: true }).outcome).toBe(
+      'uncertain',
+    )
+    expect(classifyMediaObjectUploadReply({ status: 503, sequence: 1 }).outcome).toBe('uncertain')
+    expect(classifyUbeSubmitReply({ status: 503, jobNumber: 42 }).outcome).toBe('uncertain')
+    expect(
+      classifyFormServiceReply({ status: 503, fs_A: { errors: [] } }, 'mutation').outcome,
+    ).toBe('uncertain')
+  })
+
   it('combines raw-wire status, endpoint ack, and contradiction BEFORE retry safety', () => {
     const messages = {
       rejectFallback: 'Rejected',

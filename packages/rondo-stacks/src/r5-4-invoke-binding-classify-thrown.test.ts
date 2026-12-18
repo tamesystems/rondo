@@ -352,14 +352,14 @@ describe('R5.4: intent-typed invokeBinding, fail-closed classifyThrown & post-po
   })
 
   it('runs wire classification strictly before diagnostics serialization so non-JSON/oversized debug fields never override wire policy', () => {
-    // 1. Circular reference on explicit JDE ERROR reply -> wire rejection still wins
+    // 1. A circular error reply cannot prove completeness. Preserve the diagnostic message.
     const circularError: Record<string, unknown> = {
       jde__status: 'ERROR',
       message: 'Order 1001 is locked',
     }
     circularError['self'] = circularError
     const errRes = classifyJdeMutationOutcome(circularError)
-    expect(errRes.status).toBe('failure')
+    expect(errRes.status).toBe('unknown')
     expect(errRes.message).toBe('Order 1001 is locked')
     expect(typeof errRes.rawBody).toBe('string')
 

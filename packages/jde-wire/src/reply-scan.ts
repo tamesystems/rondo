@@ -217,6 +217,7 @@ export function summarizeReply(value: unknown): string {
 
 interface ScanState {
   budget: number
+  ambiguousError: boolean
   failure: boolean
   warning: boolean
   expired: boolean
@@ -248,13 +249,14 @@ function inspectStringStatus(
     return
   }
   const upper = trimmed.toUpperCase()
-  if (upper === 'SUCCESS') {
-    return
-  }
   if (FAILED_STATUSES.has(upper)) {
     if (!isDomainException) {
       state.failure = true
     }
+    return
+  }
+  state.ambiguousError = true
+  if (upper === 'SUCCESS') {
     return
   }
   state.warning = true
@@ -266,19 +268,20 @@ function inspectStatusField(
   isDomainException: boolean,
   state: ScanState,
 ): void {
+  if (key === 'status' && typeof part === 'number') {
+    if (part >= 400) {
+      state.failure = true
+      state.ambiguousError = true
+    } else if (part < 200 || part >= 300) {
+      state.warning = true
+    }
+    return
+  }
   if (!isPopulated(part)) {
     return
   }
   if (typeof part === 'string') {
     inspectStringStatus(key, part, isDomainException, state)
-    return
-  }
-  if (key === 'status' && typeof part === 'number') {
-    if (part >= 400) {
-      state.failure = true
-    } else if (part < 200 || part >= 300) {
-      state.warning = true
-    }
     return
   }
   if (key === 'errorCode') {
@@ -304,6 +307,30 @@ function inspectSimpleMessage(part: unknown, state: ScanState): void {
   }
 }
 
+function isBusinessErrorItem(item: unknown): boolean {
+  if (typeof item === 'string') {
+    return item.trim() !== ''
+  }
+  return (
+    isPlainRecord(item) &&
+    firstNonEmptyString(item, ['CODE', 'DESC', 'TITLE', 'message', 'errorText', 'detail']) !==
+      undefined
+  )
+}
+
+function hasBusinessError(part: unknown): boolean {
+  if (!Array.isArray(part)) {
+    return isBusinessErrorItem(part)
+  }
+  // The scanner already treats an error array outside its visit budget as invalid.
+  for (const item of part.slice(0, REPLY_NODES_MAX)) {
+    if (!isBusinessErrorItem(item)) {
+      return false
+    }
+  }
+  return true
+}
+
 function inspectRecordEntry(
   key: string,
   part: unknown,
@@ -322,6 +349,9 @@ function inspectRecordEntry(
   const isWarn = WARNING_FIELDS.has(key)
   if (isError && isPopulated(part)) {
     state.failure = true
+    if (!hasBusinessError(part)) {
+      state.ambiguousError = true
+    }
   }
   if (isWarn && isPopulated(part)) {
     state.warning = true
@@ -407,16 +437,9 @@ function finalizeScanStatus(state: ScanState): JdeReplyStatus {
 function inspectEnvelopeObject(
   value: Record<string, unknown>,
   policy: JdeReplyPolicy,
-): { readonly status: JdeReplyStatus; readonly domainCode: string | undefined } {
+  state: ScanState,
+): void {
   const work: WorkItem[] = [{ depth: 0, errorContext: false, value }]
-  const state: ScanState = {
-    budget: REPLY_NODES_MAX,
-    failure: false,
-    warning: false,
-    expired: false,
-    invalid: false,
-    domainCode: undefined,
-  }
   for (let node = work.pop(); node !== undefined; node = work.pop()) {
     if (node.depth > REPLY_DEPTH_MAX || --state.budget < 0) {
       state.invalid = true
@@ -427,7 +450,6 @@ function inspectEnvelopeObject(
       break
     }
   }
-  return { status: finalizeScanStatus(state), domainCode: state.domainCode }
 }
 
 function firstNonEmptyString(
@@ -620,6 +642,34 @@ function resolveBusinessMessage(value: unknown, policy: JdeReplyPolicy): string 
  * @public
  */
 export function classifyReply(value: unknown, policy: JdeReplyPolicy = {}): JdeReplyClassification {
+  return inspectReply(value, policy).reply
+}
+
+export function inspectReply(
+  value: unknown,
+  policy: JdeReplyPolicy,
+): {
+  readonly reply: JdeReplyClassification
+  readonly ambiguousError: boolean
+} {
+  const state: ScanState = {
+    budget: REPLY_NODES_MAX,
+    ambiguousError: false,
+    failure: false,
+    warning: false,
+    expired: false,
+    invalid: false,
+    domainCode: undefined,
+  }
+  const reply = classifyReplyWithState(value, policy, state)
+  return { reply, ambiguousError: state.ambiguousError }
+}
+
+function classifyReplyWithState(
+  value: unknown,
+  policy: JdeReplyPolicy,
+  state: ScanState,
+): JdeReplyClassification {
   const rawSummary = summarizeReply(value)
   if (typeof value === 'string') {
     if (INVALID_TOKEN_RE.test(value)) {
@@ -633,12 +683,12 @@ export function classifyReply(value: unknown, policy: JdeReplyPolicy = {}): JdeR
   if (!isPlainRecord(value)) {
     return { status: 'invalid', rawSummary }
   }
-  const inspected = inspectEnvelopeObject(value, policy)
+  inspectEnvelopeObject(value, policy, state)
   const message = resolveBusinessMessage(value, policy)
   return {
-    status: inspected.status,
+    status: finalizeScanStatus(state),
     ...(message !== undefined ? { message } : {}),
-    ...(inspected.domainCode !== undefined ? { domainCode: inspected.domainCode } : {}),
+    ...(state.domainCode !== undefined ? { domainCode: state.domainCode } : {}),
     rawSummary,
   }
 }

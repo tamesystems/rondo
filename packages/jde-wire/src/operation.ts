@@ -2,9 +2,9 @@ import { assertNever } from './assert.ts'
 import { isJdeConfigurationError, JdeConfigurationError, JdeError } from './errors.ts'
 import { isCompleteEnvelope } from './grid.ts'
 import type { JdeBrowseGrid } from './grid.ts'
-import { classifyReply, RESPONSE_BYTES_MAX } from './reply.ts'
+import { settleReplyError, RESPONSE_BYTES_MAX } from './reply.ts'
 import type { JdeOperationEffect, JdeReplyClassification, JdeReplyPolicy } from './reply.ts'
-import { isPlainRecord, ownField } from './reply-scan.ts'
+import { inspectReply, isPlainRecord, ownField } from './reply-scan.ts'
 import { isStandardSchema, validateSync } from './standard-schema.ts'
 import type { StandardSchemaV1, StandardSchemaV1Issue } from './standard-schema.ts'
 
@@ -357,7 +357,7 @@ export function decodeOperationResponse<Input, Output>(
       ? { domainExceptions: operation.domainExceptions }
       : {}),
   }
-  const reply = classifyReply(raw, policy)
+  const { reply, ambiguousError } = inspectReply(raw, policy)
   switch (reply.status) {
     case 'expired':
       return {
@@ -365,12 +365,14 @@ export function decodeOperationResponse<Input, Output>(
         error: makeReplyError('expired', reply),
         reply,
       }
-    case 'error':
-      return {
-        outcome: 'rejected',
-        error: makeReplyError('rejected', reply),
-        reply,
-      }
+    case 'error': {
+      const outcome = settleReplyError(
+        raw,
+        operation.effect,
+        ambiguousError || Boolean(operation.partialCommit),
+      )
+      return { outcome, error: makeReplyError(outcome, reply), reply }
+    }
     case 'warning':
       return {
         outcome: 'uncertain',

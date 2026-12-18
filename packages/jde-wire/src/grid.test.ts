@@ -14,6 +14,43 @@ import {
 import { REPLY_DEPTH_MAX, REPLY_NODES_MAX } from './reply-scan.ts'
 
 describe('extractJdeGridRows', () => {
+  it('accepts valid grids at the public size, paging, and path boundaries', () => {
+    const direct = {
+      rowset: [{ id: 1 }],
+      summary: { records: '1' },
+      moreRecords: false,
+      metadata: null,
+    }
+    expect(() => extractJdeGridRows({ F: direct }, ['F'])).not.toThrow()
+    expect(() =>
+      extractJdeGridRows({ rowset: [], summary: { records: 0 } }, [], { maxRows: 0 }),
+    ).not.toThrow()
+    expect(() =>
+      extractJdeGridRows({ F: { ...direct, moreRecords: true, summary: { records: 2 } } }, ['F'], {
+        maxRows: 1,
+        allowMoreRecords: true,
+        matchRecords: false,
+      }),
+    ).not.toThrow()
+    const fullPath = Array.from({ length: GRID_PATH_MAX }, () => 'F')
+    expect(() =>
+      extractJdeGridRows(
+        fullPath.reduce<unknown>((value) => ({ F: value }), direct),
+        fullPath,
+      ),
+    ).not.toThrow()
+    const deepMetadata = Array.from({ length: 8 }).reduce<unknown>((value) => ({ nested: value }), {
+      moreRecords: true,
+    })
+    expect(() => extractJdeGridRows({ ...direct, metadata: deepMetadata }, [])).not.toThrow()
+    expect(() => jdeBrowseGrid('F41021', [1])).not.toThrow()
+    expect(() => isMutationAck({ status: 'SUCCESS', metadata: null })).not.toThrow()
+    expect(() => isMutationAck({ forms: [{ fs_A: null }] })).not.toThrow()
+    expect(() =>
+      isNamedFormAck({ ServiceRequest1: { forms: [{ fs_A: { errors: [] } }] } }, 'fs_A'),
+    ).not.toThrow()
+  })
+
   it('extracts rows from nested ServiceRequest and fs_DATABROWSE forms', () => {
     const payload = {
       jde__status: 'SUCCESS',

@@ -184,6 +184,51 @@ describe('defineOperation and encodeOperationInputs', () => {
 })
 
 describe('decodeOperationResponse mutation asymmetry', () => {
+  it.each([
+    [
+      'mixed service statuses',
+      { ServiceRequest1: { status: 'SUCCESS' }, ServiceRequest2: { status: 'ERROR' } },
+    ],
+    ['truncated error', { errors: ['Bad item'], moreRecords: true }],
+    ['upstream unavailable', { status: 503 }],
+    ['auth status in body', { status: 444 }],
+    ['null error', { errors: [null] }],
+    ['blank error', { errors: ['   '] }],
+    ['conflicting status zero', { status: 0, jde__status: 'SUCCESS' }],
+  ] as const)('settles %s as unconfirmed', (_label, raw) => {
+    const op = defineOperation({
+      path: 'orchestrator/WRITE',
+      inputs: anyObjectSchema,
+      response: anyObjectSchema,
+      effect: 'mutation',
+    })
+    expect(decodeOperationResponse(op, raw)).toMatchObject({
+      outcome: 'uncertain',
+      error: { code: 'uncertain', dispatch: 'sent' },
+    })
+  })
+
+  it.each([true, commitsRowsSeparately, false] as const)(
+    'preserves possible prefix commits for partialCommit %s',
+    (partialCommit) => {
+      const op = defineOperation({
+        path: 'orchestrator/REPEAT',
+        effect: 'mutation',
+        encoding: 'repeating',
+        inputs: syncSchema<{ rows: unknown[] }>(() => ({ ok: true, value: { rows: ['A', 'B'] } })),
+        response: anyObjectSchema,
+        partialCommit,
+      })
+      const expected = partialCommit === false ? 'rejected' : 'uncertain'
+      expect(
+        decodeOperationResponse(op, { jde__status: 'ERROR', message: 'Second row failed' }),
+      ).toMatchObject({
+        outcome: expected,
+        error: { code: expected, dispatch: 'sent' },
+      })
+    },
+  )
+
   const confirmedDocSchema = syncSchema<unknown, { documentNumber: number }>((raw) => {
     const doc = (raw as { DocumentNumber?: unknown } | null)?.DocumentNumber
     if (typeof doc === 'number') {

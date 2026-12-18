@@ -163,6 +163,10 @@ function hasEmptyErrors(body: unknown): boolean {
 }
 
 function isAcknowledgedFormEntry(entry: unknown): boolean {
+  return everyFormBody(entry, hasEmptyErrors)
+}
+
+function everyFormBody(entry: unknown, matches: (body: unknown) => boolean): boolean {
   if (!isPlainRecord(entry)) {
     return false
   }
@@ -171,7 +175,7 @@ function isAcknowledgedFormEntry(entry: unknown): boolean {
     return false
   }
   for (const key of keys) {
-    if (!FORM_KEY_RE.test(key) || !hasEmptyErrors(ownField(entry, key))) {
+    if (!FORM_KEY_RE.test(key) || !matches(ownField(entry, key))) {
       return false
     }
   }
@@ -206,13 +210,13 @@ function hasValidEmbeddedGrid(record: Record<string, unknown>): boolean {
 function validateCompleteEnvelopeRecord(
   record: Record<string, unknown>,
   depth: number,
-  formless: boolean,
+  formEntry: ((entry: unknown) => boolean) | undefined,
   budget: { remaining: number },
 ): boolean {
   const forms = ownField(record, 'forms')
   if (
     forms !== undefined &&
-    (formless || !isAcknowledgedFormsList(forms, isAcknowledgedFormEntry))
+    (formEntry === undefined || !isAcknowledgedFormsList(forms, formEntry))
   ) {
     return false
   }
@@ -222,7 +226,7 @@ function validateCompleteEnvelopeRecord(
   for (const key of Object.keys(record)) {
     if (
       key !== 'rowset' &&
-      !validateCompleteEnvelopeNode(ownField(record, key), depth + 1, formless, budget)
+      !validateCompleteEnvelopeNode(ownField(record, key), depth + 1, formEntry, budget)
     ) {
       return false
     }
@@ -233,7 +237,7 @@ function validateCompleteEnvelopeRecord(
 function validateCompleteEnvelopeNode(
   value: unknown,
   depth: number,
-  formless: boolean,
+  formEntry: ((entry: unknown) => boolean) | undefined,
   budget: { remaining: number },
 ): boolean {
   if (value === null || typeof value !== 'object') {
@@ -243,15 +247,32 @@ function validateCompleteEnvelopeNode(
     return false
   }
   if (Array.isArray(value)) {
-    return value.every((child) => validateCompleteEnvelopeNode(child, depth + 1, formless, budget))
+    return value.every((child) => validateCompleteEnvelopeNode(child, depth + 1, formEntry, budget))
   }
-  return validateCompleteEnvelopeRecord(value as Record<string, unknown>, depth, formless, budget)
+  return validateCompleteEnvelopeRecord(value as Record<string, unknown>, depth, formEntry, budget)
 }
 
-function isValidatedEnvelope(value: unknown, formless: boolean): boolean {
+function isValidatedEnvelope(
+  value: unknown,
+  formEntry: ((entry: unknown) => boolean) | undefined,
+): boolean {
   return (
     isJdeSuccess(value) &&
-    validateCompleteEnvelopeNode(value, 0, formless, { remaining: REPLY_NODES_MAX })
+    validateCompleteEnvelopeNode(value, 0, formEntry, { remaining: REPLY_NODES_MAX })
+  )
+}
+
+// An error envelope may contain failed forms. A clean sibling is evidence of a possible write.
+export function hasCompleteRejectionStructure(value: unknown): boolean {
+  return validateCompleteEnvelopeNode(
+    value,
+    0,
+    (entry) =>
+      everyFormBody(entry, (body) => {
+        const errors = ownField(body, 'errors')
+        return Array.isArray(errors) && errors.length > 0
+      }),
+    { remaining: REPLY_NODES_MAX },
   )
 }
 
@@ -262,7 +283,7 @@ function isValidatedEnvelope(value: unknown, formless: boolean): boolean {
  * @public
  */
 export function isCompleteEnvelope(value: unknown): boolean {
-  return isValidatedEnvelope(value, false)
+  return isValidatedEnvelope(value, isAcknowledgedFormEntry)
 }
 
 /**
@@ -271,7 +292,7 @@ export function isCompleteEnvelope(value: unknown): boolean {
  * @public
  */
 export function isFormlessEnvelope(value: unknown): boolean {
-  return isValidatedEnvelope(value, true)
+  return isValidatedEnvelope(value, undefined)
 }
 
 export function hasExplicitSuccessStatus(value: unknown): boolean {
