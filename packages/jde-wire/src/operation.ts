@@ -681,16 +681,15 @@ export function mapAisServiceUrl(
     throw new JdeConfigurationError(`Invalid AIS service path: ${service}`)
   }
   const extraSegments = encodePathSegments(options?.path)
+  const path = extraSegments.length > 0 ? `${slug}/${extraSegments.join('/')}` : slug
   if (unversioned) {
-    const basePath = `${prefix}/${slug}`
-    return extraSegments.length > 0 ? `${basePath}/${extraSegments.join('/')}` : basePath
+    return `${prefix}/${path}`
   }
   const version = options?.version ?? inferredVersion ?? 'v2'
   if (!VALID_SERVICE_VERSIONS.has(version)) {
     throw new JdeConfigurationError(`Unsupported AIS service version: ${version}`)
   }
-  const basePath = `${prefix}/${version}/${slug}`
-  return extraSegments.length > 0 ? `${basePath}/${extraSegments.join('/')}` : basePath
+  return `${prefix}/${version}/${path}`
 }
 
 /**
