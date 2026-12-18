@@ -149,10 +149,10 @@ function buildHostSyncScript(safePageName: string): string {
 `
 }
 
-function shellScript(pageUrl: string, safePageName: string, safeFixtures: string): string {
+function shellScript(pageUrl: string, safePageName: string): string {
   return `
     const PAGE_URL = ${JSON.stringify(pageUrl).replaceAll('<', '\\u003c')};
-    const FIXTURES = ${safeFixtures};
+    const FIXTURES = JSON.parse(document.getElementById('fixtures').textContent);
     const DEFAULT_DISCOVER = ${DEFAULT_DISCOVER_JSON};
     const DEFAULT_CAPABILITIES = ${DEFAULT_CAPABILITIES_JSON};
     const stage = document.getElementById('stage');
@@ -202,7 +202,9 @@ function shellScript(pageUrl: string, safePageName: string, safeFixtures: string
         const mode = scenarioEl.value;
         const respond = () => {
           let body;
-          if (mode === 'fail' || mode === 'expired') {
+          if (mode === 'expired') {
+            body = { sysErrors: [{ TITLE: 'JAS_MSG317: Invalid Token' }] };
+          } else if (mode === 'fail') {
             body = { status: 'ERROR', message: 'Simulated AIS service failure for ' + service + '.' };
           } else if (Object.prototype.hasOwnProperty.call(FIXTURES, service)) {
             body = FIXTURES[service];
@@ -291,8 +293,13 @@ export function renderE1ShellHtml(options: RenderE1ShellHtmlOptions): string {
   } = options
   const normalizedBase = pagePath.endsWith('/') ? pagePath : `${pagePath}/`
   const pageUrl = `${normalizedBase}${entryFile}`
+  const fixtures: unknown = JSON.parse(fixturesJson)
+  if (typeof fixtures !== 'object' || fixtures === null || Array.isArray(fixtures)) {
+    throw new TypeError('Shell fixtures must be a JSON object.')
+  }
   const safeFixtures = fixturesJson.replaceAll('<', '\\u003c')
   const safePageName = JSON.stringify(page).replaceAll('<', '\\u003c')
+  const environments = new Set([environment, 'JDV920', 'PY920', 'JPD920'])
   const title = `E1 Shell · ${escapeHtml(page)}`
 
   return `<!doctype html>
@@ -310,9 +317,10 @@ export function renderE1ShellHtml(options: RenderE1ShellHtmlOptions): string {
     <label>User <input id="user-id" value="${escapeHtml(userId)}" size="12" /></label>
     <label>Env
       <select id="env-select">
-        <option value="JDV920"${environment === 'JDV920' ? ' selected' : ''}>JDV920</option>
-        <option value="PY920"${environment === 'PY920' ? ' selected' : ''}>PY920</option>
-        <option value="JPD920"${environment === 'JPD920' ? ' selected' : ''}>JPD920</option>
+        ${Array.from(environments, (value) => {
+          const label = escapeHtml(value)
+          return `<option value="${label}"${environment === value ? ' selected' : ''}>${label}</option>`
+        }).join('')}
       </select>
     </label>
     <label>Scenario
@@ -333,7 +341,8 @@ export function renderE1ShellHtml(options: RenderE1ShellHtmlOptions): string {
     <summary>AISProxy call log (<span id="log-count">0</span>)</summary>
     <ul id="log-list"></ul>
   </details>
-  <script>${shellScript(pageUrl, safePageName, safeFixtures)}</script>
+  <script type="application/json" id="fixtures">${safeFixtures}</script>
+  <script>${shellScript(pageUrl, safePageName)}</script>
 </body>
 </html>`
 }

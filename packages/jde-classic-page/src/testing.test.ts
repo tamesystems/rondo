@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { Window, type HTMLSelectElement } from 'happy-dom'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -9,6 +10,7 @@ import {
   renderE1ShellHtml,
   resolveStaticDistFile,
   startInteractiveE1Shell,
+  type RenderE1ShellHtmlOptions,
 } from './testing.ts'
 
 describe('E1 Shell testing harness', () => {
@@ -17,23 +19,6 @@ describe('E1 Shell testing harness', () => {
     for (const dir of dirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
-
-  it('renders an EnterpriseOne JAS shell HTML document with scenario and host globals', () => {
-    const html = renderE1ShellHtml({
-      page: 'orders',
-      pagePath: '/jde/e1pages/orders/',
-      userId: 'OPERATOR1',
-      environment: 'PY920',
-      scenario: 'expired',
-    })
-    expect(html).toContain('/jde/e1pages/orders/home.html')
-    expect(html).toContain('window.AISProxy = realProxy')
-    expect(html).toContain('callService(input, service, reply, version)')
-    expect(html).toContain('window.getUserInfo = () =>')
-    expect(html).toContain('OPERATOR1')
-    expect(html).toContain('<option value="PY920" selected>PY920</option>')
-    expect(html).toContain('<option value="expired" selected>Expired session (444)</option>')
   })
 
   it('starts a local E1 Shell server on port 0, serves shell + assets, blocks traversal, and closes cleanly', async () => {
@@ -92,4 +77,87 @@ describe('E1 Shell testing harness', () => {
 
     expect(findChrome({ CHROME_PATH: homePath })).toBe(homePath)
   })
+})
+
+describe('interactive shell HTML', () => {
+  const page = { page: 'orders', pagePath: '/jde/e1pages/orders/' }
+  const windows: Window[] = []
+
+  type Reply = (json: string) => void
+
+  function openShell(options: Partial<RenderE1ShellHtmlOptions>) {
+    const window = new Window({
+      settings: {
+        enableJavaScriptEvaluation: true,
+        suppressInsecureJavaScriptEnvironmentWarning: true,
+        disableIframePageLoading: true,
+      },
+    })
+    windows.push(window)
+    window.document.write(renderE1ShellHtml({ ...page, ...options }))
+    const host = window as Window & {
+      AISProxy: {
+        callService(input: object, service: string, reply: Reply): void
+        callOrchestration(name: string, input: object, reply: Reply): void
+      }
+      getEnvironment(): string
+      getUserInfo(): { userId: string; env: string }
+    }
+    return host
+  }
+
+  afterEach(async () => {
+    for (const window of windows.splice(0)) {
+      await window.happyDOM.close()
+    }
+  })
+
+  it('returns invalid-token evidence for expired discovery and session text for orchestration', async () => {
+    const host = openShell({ userId: 'OPERATOR1', environment: 'PY920', scenario: 'expired' })
+    expect(host.document.querySelector('iframe')?.getAttribute('src')).toBe(
+      '/jde/e1pages/orders/home.html',
+    )
+    expect(host.getUserInfo()).toMatchObject({ userId: 'OPERATOR1', env: 'PY920' })
+    expect(host.document.querySelector('#scenario option[selected]')?.textContent).toBe(
+      'Expired session (444)',
+    )
+    const selector = host.document.querySelector<HTMLSelectElement>('#scenario')!
+    selector.value = 'expired'
+    selector.dispatchEvent(new host.Event('change'))
+    const orchestration = await new Promise<string>((reply) =>
+      host.AISProxy.callOrchestration('PING', {}, reply),
+    )
+    expect(JSON.parse(orchestration)).toEqual({
+      status: 'ERROR',
+      message: 'JAS session is invalid or expired (444).',
+    })
+    const service = await new Promise<string>((reply) =>
+      host.AISProxy.callService({}, '/discover.ais', reply),
+    )
+    expect(JSON.parse(service)).toEqual({ sysErrors: [{ TITLE: 'JAS_MSG317: Invalid Token' }] })
+  })
+
+  it.each([' ', '{', '[]', 'null', '42', '"text"'])(
+    'rejects invalid fixture records before rendering (%j)',
+    (fixturesJson) => {
+      expect(() => renderE1ShellHtml({ ...page, fixturesJson })).toThrow()
+    },
+  )
+
+  it('returns the own __proto__ fixture with its literal closing script text', async () => {
+    const host = openShell({ fixturesJson: '{"__proto__":{"message":"</script>"}}' })
+    const service = await new Promise<string>((reply) =>
+      host.AISProxy.callService({}, '__proto__', reply),
+    )
+    expect(JSON.parse(service)).toEqual({ message: '</script>' })
+  })
+
+  it.each(['TEST920', 'TEST<&"920'])(
+    'selects the requested environment %s for both identity methods',
+    (environment) => {
+      const host = openShell({ environment })
+      expect(host.getEnvironment()).toBe(environment)
+      expect(host.getUserInfo().env).toBe(environment)
+    },
+  )
 })
