@@ -1,6 +1,6 @@
 import { assertNever } from './assert.ts'
 import { isJdeConfigurationError, JdeConfigurationError, JdeError } from './errors.ts'
-import { isCompleteEnvelope } from './grid.ts'
+import { hasCompleteSuccessStructure, hasMutationAckStructure } from './grid.ts'
 import type { JdeBrowseGrid } from './grid.ts'
 import { settleReplyError, RESPONSE_BYTES_MAX } from './reply.ts'
 import type { JdeOperationEffect, JdeReplyClassification, JdeReplyPolicy } from './reply.ts'
@@ -293,7 +293,13 @@ function decodeSchemaResponse<Input, Output>(
   raw: unknown,
   reply: JdeReplyClassification,
 ): DecodeOperationResult<Output> {
-  if (operation.effect === 'mutation' && (!isCompleteEnvelope(raw) || isEmptyRecord(raw))) {
+  if (
+    operation.effect === 'mutation' &&
+    (isEmptyRecord(raw) ||
+      !(reply.domainCode === undefined
+        ? hasCompleteSuccessStructure(raw)
+        : hasMutationAckStructure(raw)))
+  ) {
     return {
       outcome: 'uncertain',
       error: new JdeError('uncertain', {

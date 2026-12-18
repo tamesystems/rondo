@@ -109,6 +109,7 @@ const SAMPLE_RECORD_QUARANTINED = {
 }
 
 const REPLY_SCAN_SAMPLES: Readonly<Record<string, SamplePair>> = {
+  normalizedStatus: [[' Success '], [null]],
   inspectReply: [
     [{ status: 503 }, {}],
     [{ status: 'ERROR' }, {}],
@@ -157,6 +158,8 @@ const JDE_WIRE_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePa
   },
   'jde-wire:reply-scan': REPLY_SCAN_SAMPLES,
   'jde-wire:grid': {
+    hasCompleteSuccessStructure: [[{ status: 'SUCCESS' }], [{ moreRecords: true }]],
+    hasMutationAckStructure: [[{ status: 'SUCCESS' }], [{ errorCode: 'INFO' }]],
     hasCompleteRejectionStructure: [
       [{ errors: ['Bad item'] }],
       [{ errors: ['Bad item'], moreRecords: true }],

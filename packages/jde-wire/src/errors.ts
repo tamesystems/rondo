@@ -51,10 +51,7 @@ const DEFAULT_MESSAGES: Readonly<Record<JdeErrorCode, string>> = {
 }
 
 function defaultDispatchFor(code: JdeErrorCode): JdeDispatchState {
-  if (code === 'uncertain') {
-    return 'sent'
-  }
-  return 'not-sent'
+  return code === 'configuration' ? 'not-sent' : 'sent'
 }
 
 /**

@@ -184,6 +184,40 @@ describe('defineOperation and encodeOperationInputs', () => {
 })
 
 describe('decodeOperationResponse mutation asymmetry', () => {
+  it('keeps sent reply evidence when the business message callback throws', () => {
+    const op = defineOperation({
+      path: 'orchestrator/WRITE',
+      inputs: anyObjectSchema,
+      response: anyObjectSchema,
+      effect: 'mutation',
+      businessMessage: () => {
+        throw new JdeConfigurationError('missing field')
+      },
+    })
+    expect(decodeOperationResponse(op, { jde__status: 'SUCCESS' }).outcome).toBe('confirmed')
+    expect(decodeOperationResponse(op, { status: 503, message: 'Offline' })).toMatchObject({
+      outcome: 'uncertain',
+      error: { dispatch: 'sent', businessMessage: 'Offline' },
+    })
+  })
+
+  it('decodes explicit success with a configured domain exception', () => {
+    const op = defineOperation({
+      path: 'orchestrator/WRITE',
+      inputs: anyObjectSchema,
+      response: anyObjectSchema,
+      effect: 'mutation',
+      domainExceptions: ['INFO'],
+    })
+    expect(decodeOperationResponse(op, { jde__status: 'SUCCESS', errorCode: 'INFO' }).outcome).toBe(
+      'confirmed',
+    )
+    expect(decodeOperationResponse(op, { errorCode: 'INFO' })).toMatchObject({
+      outcome: 'uncertain',
+      error: { dispatch: 'sent' },
+    })
+  })
+
   it.each([
     [
       'mixed service statuses',

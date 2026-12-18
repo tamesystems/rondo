@@ -121,7 +121,12 @@ function isPopulated(value: unknown): boolean {
 }
 
 function shouldDescendEnvelopeKey(key: string, errorContext: boolean): boolean {
-  if (errorContext || ERROR_FIELDS.has(key) || WARNING_FIELDS.has(key) || MESSAGE_FIELDS.has(key)) {
+  if (
+    (errorContext && !IGNORED_PATTERN_KEYS.has(key)) ||
+    ERROR_FIELDS.has(key) ||
+    WARNING_FIELDS.has(key) ||
+    MESSAGE_FIELDS.has(key)
+  ) {
     return true
   }
   return ENVELOPE_DESCENT_KEYS.has(key) || key.startsWith('fs_') || SERVICE_REQUEST_RE.test(key)
@@ -231,14 +236,17 @@ interface WorkItem {
   readonly value: unknown
 }
 
+export function normalizedStatus(value: unknown): string {
+  return typeof value === 'string' ? value.trim().toUpperCase() : ''
+}
+
 function inspectStringStatus(
   key: string,
   raw: string,
   isDomainException: boolean,
   state: ScanState,
 ): void {
-  const trimmed = raw.trim()
-  if (INVALID_TOKEN_RE.test(trimmed)) {
+  if (INVALID_TOKEN_RE.test(raw)) {
     state.expired = true
     return
   }
@@ -248,7 +256,7 @@ function inspectStringStatus(
     }
     return
   }
-  const upper = trimmed.toUpperCase()
+  const upper = normalizedStatus(raw)
   if (FAILED_STATUSES.has(upper)) {
     if (!isDomainException) {
       state.failure = true
@@ -628,9 +636,13 @@ export function hasContinueOnErrorWarning(value: unknown): boolean {
 }
 
 function resolveBusinessMessage(value: unknown, policy: JdeReplyPolicy): string | undefined {
-  const custom = policy.businessMessage?.(value)
-  if (typeof custom === 'string' && custom.trim() !== '') {
-    return custom.trim()
+  try {
+    const custom = policy.businessMessage?.(value)
+    if (typeof custom === 'string' && custom.trim() !== '') {
+      return custom.trim()
+    }
+  } catch {
+    // A diagnostic callback cannot change the evidence in a dispatched reply.
   }
   return extractAisErrorMessage(value)
 }

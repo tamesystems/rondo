@@ -2,6 +2,7 @@ import {
   isJdeSuccess,
   isPlainRecord,
   ownField,
+  normalizedStatus,
   REPLY_DEPTH_MAX,
   REPLY_NODES_MAX,
 } from './reply-scan.ts'
@@ -148,12 +149,21 @@ export function extractJdeGridRows(
     throw new RangeError('Failed JDE grid.')
   }
   const form = walkGridPath(payload, gridPath, allowMoreRecords)
+  return readGridRows(form, maxRows, allowMoreRecords, options.matchRecords ?? true)
+}
+
+function readGridRows(
+  form: unknown,
+  maxRows: number,
+  allowMoreRecords: boolean,
+  matchRecords: boolean,
+): readonly unknown[] {
   const grid = ownField(ownField(form, 'data'), 'gridData')
   if (!allowMoreRecords && hasMoreRecords(form)) {
     throw new RangeError('Incomplete JDE grid (nested moreRecords is true).')
   }
   const rows = resolveRowset(form, grid, maxRows)
-  if (options.matchRecords ?? true) {
+  if (matchRecords) {
     assertRecordCountMatches([form, grid], rows.length)
   }
   return rows
@@ -223,7 +233,7 @@ function isAcknowledgedFormsList(
   return true
 }
 
-function hasValidEmbeddedGrid(record: Record<string, unknown>): boolean {
+function hasValidEmbeddedGrid(record: Record<string, unknown>, inspectedRoot: unknown): boolean {
   if (
     metadataField(record, 'rowset') === undefined &&
     metadataField(ownField(record, 'data'), 'gridData') === undefined
@@ -231,7 +241,10 @@ function hasValidEmbeddedGrid(record: Record<string, unknown>): boolean {
     return true
   }
   try {
-    extractJdeGridRows(record, [], { matchRecords: true })
+    if (record !== inspectedRoot && !isJdeSuccess(record)) {
+      return false
+    }
+    readGridRows(record, GRID_ROWS_MAX, false, true)
     return true
   } catch {
     return false
@@ -242,7 +255,7 @@ function validateCompleteEnvelopeRecord(
   record: Record<string, unknown>,
   depth: number,
   formEntry: ((entry: unknown) => boolean) | undefined,
-  budget: { remaining: number },
+  budget: { remaining: number; inspectedRoot?: unknown },
 ): boolean {
   const forms = metadataField(record, 'forms')
   if (
@@ -251,7 +264,10 @@ function validateCompleteEnvelopeRecord(
   ) {
     return false
   }
-  if (isTruthyMoreRecords(metadataField(record, 'moreRecords')) || !hasValidEmbeddedGrid(record)) {
+  if (
+    isTruthyMoreRecords(metadataField(record, 'moreRecords')) ||
+    !hasValidEmbeddedGrid(record, budget.inspectedRoot)
+  ) {
     return false
   }
   for (const key of Object.keys(record)) {
@@ -273,7 +289,7 @@ function validateCompleteEnvelopeNode(
   value: unknown,
   depth: number,
   formEntry: ((entry: unknown) => boolean) | undefined,
-  budget: { remaining: number },
+  budget: { remaining: number; inspectedRoot?: unknown },
 ): boolean {
   if (value === null || typeof value !== 'object') {
     return true
@@ -287,14 +303,14 @@ function validateCompleteEnvelopeNode(
   return validateCompleteEnvelopeRecord(value as Record<string, unknown>, depth, formEntry, budget)
 }
 
-function isValidatedEnvelope(
+function hasCompleteStructure(
   value: unknown,
   formEntry: ((entry: unknown) => boolean) | undefined,
 ): boolean {
-  return (
-    isJdeSuccess(value) &&
-    validateCompleteEnvelopeNode(value, 0, formEntry, { remaining: REPLY_NODES_MAX })
-  )
+  return validateCompleteEnvelopeNode(value, 0, formEntry, {
+    remaining: REPLY_NODES_MAX,
+    inspectedRoot: value,
+  })
 }
 
 // An error envelope may contain failed forms. A clean sibling is evidence of a possible write.
@@ -318,7 +334,11 @@ export function hasCompleteRejectionStructure(value: unknown): boolean {
  * @public
  */
 export function isCompleteEnvelope(value: unknown): boolean {
-  return isValidatedEnvelope(value, isAcknowledgedFormEntry)
+  return isJdeSuccess(value) && hasCompleteSuccessStructure(value)
+}
+
+export function hasCompleteSuccessStructure(value: unknown): boolean {
+  return hasCompleteStructure(value, isAcknowledgedFormEntry)
 }
 
 /**
@@ -327,14 +347,14 @@ export function isCompleteEnvelope(value: unknown): boolean {
  * @public
  */
 export function isFormlessEnvelope(value: unknown): boolean {
-  return isValidatedEnvelope(value, undefined)
+  return isJdeSuccess(value) && hasCompleteStructure(value, undefined)
 }
 
 export function hasExplicitSuccessStatus(value: unknown): boolean {
   return (
-    ownField(value, 'jde__status') === 'SUCCESS' ||
-    ownField(value, 'status') === 'SUCCESS' ||
-    ownField(ownField(value, 'ServiceRequest1'), 'status') === 'SUCCESS'
+    normalizedStatus(ownField(value, 'jde__status')) === 'SUCCESS' ||
+    normalizedStatus(ownField(value, 'status')) === 'SUCCESS' ||
+    normalizedStatus(ownField(ownField(value, 'ServiceRequest1'), 'status')) === 'SUCCESS'
   )
 }
 
@@ -361,10 +381,14 @@ function hasFormAck(value: unknown, entryPredicate: (entry: unknown) => boolean)
  * @public
  */
 export function isMutationAck(value: unknown): boolean {
-  if (isFormlessEnvelope(value) && hasExplicitSuccessStatus(value)) {
+  return isJdeSuccess(value) && hasMutationAckStructure(value)
+}
+
+export function hasMutationAckStructure(value: unknown): boolean {
+  if (hasExplicitSuccessStatus(value) && hasCompleteStructure(value, undefined)) {
     return true
   }
-  return isCompleteEnvelope(value) && hasFormAck(value, isAcknowledgedFormEntry)
+  return hasCompleteSuccessStructure(value) && hasFormAck(value, isAcknowledgedFormEntry)
 }
 
 /**

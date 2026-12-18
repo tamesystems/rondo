@@ -35,6 +35,23 @@ describe('JdeError and cross-copy Symbol.for branding', () => {
     expect(isJdeError(rejected)).toBe(true)
   })
 
+  it('requires explicit not-sent evidence except for configuration errors', () => {
+    for (const code of [
+      'network',
+      'credentials',
+      'expired',
+      'protocol',
+      'cancelled',
+      'rejected',
+      'uncertain',
+      'domain',
+    ] as const) {
+      expect(new JdeError(code).dispatch).toBe('sent')
+      expect(new JdeError(code, { dispatch: 'not-sent' }).dispatch).toBe('not-sent')
+    }
+    expect(new JdeError('configuration').dispatch).toBe('not-sent')
+  })
+
   it('brands JdeConfigurationError with code configuration and dispatch not-sent', () => {
     const err = new JdeConfigurationError('Bad path')
     expect(err.code).toBe('configuration')

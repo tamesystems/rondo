@@ -16,6 +16,57 @@ import {
 import { summarizeReply } from './reply-scan.ts'
 
 describe('classifyReply and envelope helpers', () => {
+  it('uses the reply message when the custom diagnostic is blank', () => {
+    expect(classifyReply({ message: 'Bad item' }, { businessMessage: () => '   ' }).message).toBe(
+      'Bad item',
+    )
+  })
+
+  it('recognizes padded success in each acknowledgement status field', () => {
+    for (const raw of [
+      { status: ' SUCCESS ' },
+      { jde__status: ' success ' },
+      { ServiceRequest1: { status: ' Success ' } },
+    ]) {
+      expect(classifyMutationOutcome(raw)).toMatchObject({
+        outcome: 'confirmed',
+        replyStatus: 'ok',
+      })
+    }
+  })
+
+  it.each(['rowset', 'gridData'])(
+    'ignores %s inside an error when inspecting token expiry',
+    (key) => {
+      expect(
+        classifyReply({ errors: [{ DESC: 'Bad item', [key]: [{ note: 'Invalid Token' }] }] })
+          .status,
+      ).toBe('error')
+      expect(classifyReply({ errors: [{ DESC: 'Invalid Token' }] }).status).toBe('expired')
+    },
+  )
+
+  it('requires independent acknowledgement for a configured domain exception', () => {
+    const policy = { domainExceptions: ['INFO'] }
+    const raw = { jde__status: 'SUCCESS', errorCode: 'INFO' }
+    expect(classifyMutationOutcome(raw, policy).outcome).toBe('confirmed')
+    expect(classifyMutationOutcome({ ...raw, rowset: [] }, policy).outcome).toBe('confirmed')
+    const nestedGrid = { rowset: [], errorCode: 'INFO' }
+    expect(classifyMutationOutcome({ ...raw, report: nestedGrid }, policy).outcome).toBe(
+      'uncertain',
+    )
+    let metadata: Record<string, unknown> = {}
+    for (let level = 0; level < 9; level++) {
+      metadata = { nested: metadata }
+    }
+    expect(classifyMutationOutcome({ ...raw, rowset: [], metadata }, policy).outcome).toBe(
+      'uncertain',
+    )
+    expect(classifyMutationOutcome({ ...raw, moreRecords: true }, policy).outcome).toBe('uncertain')
+    expect(classifyMutationOutcome({ errorCode: 'INFO' }, policy).outcome).toBe('uncertain')
+    expect(classifyMutationOutcome(raw).outcome).toBe('uncertain')
+  })
+
   it('inspects missing, malformed, and structured diagnostics without throwing', () => {
     for (const raw of [
       null,

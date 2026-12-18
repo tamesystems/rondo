@@ -1,5 +1,5 @@
 import { assertNever } from './assert.ts'
-import { hasCompleteRejectionStructure, isMutationAck } from './grid.ts'
+import { hasCompleteRejectionStructure, hasMutationAckStructure } from './grid.ts'
 import {
   inspectReply,
   classifyReply,
@@ -83,7 +83,7 @@ export function classifyOutcome(
     case 'ok': {
       const confirmed =
         effect === 'mutation'
-          ? isMutationAck(value)
+          ? hasMutationAckStructure(value)
           : hasReadPayload(value as Readonly<Record<string, unknown>>)
       return { outcome: confirmed ? 'confirmed' : 'uncertain', ...shared }
     }
