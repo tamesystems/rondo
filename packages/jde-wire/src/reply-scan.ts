@@ -509,19 +509,28 @@ function extractRecordErrorMessage(
   return undefined
 }
 
+function* diagnosticKeys(
+  record: Record<string, unknown>,
+  budget: InspectionBudget,
+  ignored: ReadonlySet<string>,
+) {
+  for (const key of ownEnumerableKeys(record)) {
+    if (!reserve(budget, 1)) {
+      return
+    }
+    if (!ignored.has(key)) {
+      yield key
+    }
+  }
+}
+
 function enqueueErrorMessageChildren(
   work: { readonly depth: number; readonly node: Record<string, unknown> }[],
   record: Record<string, unknown>,
   nextDepth: number,
   budget: InspectionBudget,
 ): void {
-  for (const key of ownEnumerableKeys(record)) {
-    if (!reserve(budget, 1)) {
-      return
-    }
-    if (IGNORED_ERROR_MESSAGE_KEYS.has(key)) {
-      continue
-    }
+  for (const key of diagnosticKeys(record, budget, IGNORED_ERROR_MESSAGE_KEYS)) {
     const child = ownField(record, key)
     if (isPlainRecord(child)) {
       work.push({ depth: nextDepth, node: child })
@@ -583,13 +592,7 @@ function enqueuePatternChildren(
   if (!isPlainRecord(nodeValue)) {
     return false
   }
-  for (const key of ownEnumerableKeys(nodeValue)) {
-    if (!reserve(budget, 1)) {
-      return false
-    }
-    if (IGNORED_PATTERN_KEYS.has(key)) {
-      continue
-    }
+  for (const key of diagnosticKeys(nodeValue, budget, IGNORED_PATTERN_KEYS)) {
     const child = ownField(nodeValue, key)
     if (extraKeys?.has(key) && isPopulated(child)) {
       return true
