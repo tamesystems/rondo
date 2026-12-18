@@ -32,6 +32,27 @@ vi.mock('expo-camera', () => ({
   useCameraPermissions: () => [{ granted: false }, async () => ({ granted: true })],
 }))
 
+vi.mock('expo-image-picker', () => ({
+  requestCameraPermissionsAsync: async () => ({ granted: true }),
+  launchCameraAsync: async () => ({ canceled: false, assets: [{ uri: 'file:///capture.jpg' }] }),
+}))
+
+vi.mock('expo-image-manipulator', () => ({
+  SaveFormat: { JPEG: 'jpeg' },
+  ImageManipulator: {
+    manipulate: () => ({
+      renderAsync: async () => ({
+        saveAsync: async () => ({
+          uri: 'file:///saved.jpg',
+          width: 320,
+          height: 480,
+          base64: 'TQ==',
+        }),
+      }),
+    }),
+  },
+}))
+
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 function queryByTestId(root: Root, testID: string): TestInstance | undefined {
@@ -157,6 +178,11 @@ describe('Phase 8 native Android scanner plugin, camera compression, and barcode
       },
     })
     await expect(deniedDriver.capturePhoto()).rejects.toThrow(/Camera permission/i)
+  })
+
+  it('captures through Expo using the rendered dimensions when the picker omits them', async () => {
+    const photo = await createExpoPhotoCaptureDriver().capturePhoto()
+    expect(photo?.bytes).toEqual(new Uint8Array([77]))
   })
 
   it('renders CameraScanModal fallback and delivers a single debounced barcode scan', () => {

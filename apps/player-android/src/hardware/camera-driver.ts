@@ -62,12 +62,11 @@ function buildDefaultAdapters(): PhotoCaptureAdapters {
         context.resize(resize)
       }
       const rendered = await context.renderAsync()
-      const saved = await rendered.saveAsync({
+      return rendered.saveAsync({
         format: manip.SaveFormat.JPEG,
         compress,
         base64: true,
       })
-      return { uri: saved.uri, base64: saved.base64 }
     },
   }
 }
