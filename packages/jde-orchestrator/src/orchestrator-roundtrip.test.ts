@@ -6,6 +6,8 @@ import {
   computeSourceFingerprint,
   countLogicExtensionStatements,
   diffOrchestrationDocuments,
+  diffOrchestrationToPatches,
+  walkOrchestrationSteps,
   findComponentDescriptor,
   formatLifecycleLabel,
   lintOrchestrationDocument,
@@ -483,5 +485,169 @@ describe('Orchestration Graph IR, diff, lint, and dry-run contract simulation', 
     expect(normalizeLifecycleState('0')).toBe('personal')
     expect(normalizeLifecycleState('Pending Approval')).toBe('pendingApproval')
     expect(formatLifecycleLabel('pendingApproval')).toBe('Pending Approval')
+  })
+})
+
+describe('native orchestration integrity', () => {
+  const parse = (raw: Record<string, unknown>) =>
+    parseOrchestrationMetadata(raw, { omwObjectName: 'ORC_Test' })
+
+  it.each([{ stepId: '007' }, {}])('transfers a native branch row with identity %o', (identity) => {
+    const child = {
+      ...identity,
+      type: 'VendorPause',
+      retryCount: null,
+      transformations: [{ mapFrom: 'A', input: 'B' }],
+    }
+    const rule = { stepId: 1, type: 'Rule', trueActions: [child], falseActions: [] }
+    const doc = parse({ steps: [rule] })
+    const moved = {
+      ...doc,
+      steps: doc.steps.map((s) => ({ ...s, trueActions: [], falseActions: s.trueActions })),
+    }
+    expect(serializeOrchestrationMetadata(moved)).toStrictEqual({
+      steps: [{ ...rule, trueActions: [], falseActions: [child] }],
+    })
+    expect(diffOrchestrationToPatches(moved)).toEqual([
+      {
+        op: 'transfer',
+        fromPath: ['steps', 0, 'trueActions'],
+        fromIndex: 0,
+        path: ['steps', 0, 'falseActions'],
+        index: 0,
+      },
+    ])
+  })
+
+  it('keeps duplicate IDs attached to their own raw rows across branches', () => {
+    const first = { stepId: '5', type: 'VendorA', retryCount: null }
+    const second = { stepId: 5, type: 'VendorB', continueOnError: null }
+    const rule = { type: 'Rule', trueActions: [first], falseActions: [second] }
+    const doc = parse({ steps: [rule] })
+    const steps = doc.steps.map((s) => ({
+      ...s,
+      trueActions: s.falseActions,
+      falseActions: s.trueActions,
+    }))
+    expect(serializeOrchestrationMetadata({ ...doc, steps })).toStrictEqual({
+      steps: [{ ...rule, trueActions: [second], falseActions: [first] }],
+    })
+  })
+
+  it('moves a detached copy of a fallback step without storing its display key', () => {
+    const child = { type: 'VendorPause', retryCount: null }
+    const rule = { type: 'Rule', trueActions: [child] }
+    const doc = structuredClone(parse({ steps: [rule] }))
+    const steps = doc.steps.map((s) => ({ ...s, trueActions: [], falseActions: s.trueActions }))
+    expect(serializeOrchestrationMetadata({ ...doc, steps })).toStrictEqual({
+      steps: [{ ...rule, trueActions: [], falseActions: [child] }],
+    })
+  })
+
+  it('edits a moved row using its original aliases and display name', () => {
+    const child = {
+      type: 'VendorPause',
+      retryCount: null,
+      transformations: [{ mapFrom: 'A', input: 'B' }],
+    }
+    const rule = { stepId: 1, type: 'Rule', trueActions: [null, child] }
+    const doc = parse({ steps: [rule] })
+    const moved = {
+      ...doc,
+      steps: doc.steps.map((s) => ({
+        ...s,
+        trueActions: [],
+        falseActions: s.trueActions.map((t) => ({
+          ...t,
+          transformations: t.transformations.map((m) => ({ ...m, source: 'C' })),
+        })),
+      })),
+    }
+    expect(serializeOrchestrationMetadata(moved)).toStrictEqual({
+      steps: [
+        {
+          ...rule,
+          trueActions: [null],
+          falseActions: [{ ...child, transformations: [{ mapFrom: 'C', input: 'B' }] }],
+        },
+      ],
+    })
+  })
+
+  it.each([
+    { steps: [null, { type: 'FormRequest' }], path: 'steps[1]' },
+    { steps: [{ type: ' Pause ' }], path: 'steps[0]' },
+    { steps: [{ type: 'Pause', subType: 1 }], path: 'steps[0]' },
+    {
+      steps: [{ type: 'Rule', trueActions: [null, { type: 'Pause', subType: ' ' }] }],
+      path: 'steps[0].trueActions[1]',
+    },
+  ])('lints the exact outgoing discriminator in $steps', ({ steps, path }) => {
+    expect(lintOrchestrationDocument(parse({ steps }))).toContainEqual(
+      expect.objectContaining({ code: 'INVALID_WIRE_STEP_TYPE', path }),
+    )
+  })
+
+  it('orders distinct Unicode keys consistently for fingerprints', () => {
+    expect(computeSourceFingerprint({ é: 1, 'e\u0301': 2 })).toBe(
+      computeSourceFingerprint({ 'e\u0301': 2, é: 1 }),
+    )
+  })
+
+  it('keeps nested projected edits separate from the snapshot', () => {
+    const raw = { steps: [{ type: 'Pause', vendor: { n: 1 } }] }
+    const doc = parse(raw)
+    const vendor = doc.steps[0]!.extra.vendor as { n: number }
+    vendor.n = 2
+    expect(doc.rawSnapshot).toEqual(raw)
+    expect(diffOrchestrationToPatches(doc)).toEqual([
+      { op: 'set', path: ['steps', 0, 'vendor'], value: { n: 2 } },
+    ])
+  })
+
+  it('distinguishes numeric zero defaults from absent defaults', () => {
+    const raw = {
+      inputs: [
+        { name: 'N', type: 'Numeric', defaultValue: 0 },
+        { name: 'M', type: 'Numeric' },
+      ],
+      steps: [{ type: 'Pause', transformations: [{ input: 'N', output: 'X', defaultValue: 0 }] }],
+    }
+    const doc = parse(raw)
+    expect(doc.inputs.map((i) => i.defaultValue)).toEqual(['0', undefined])
+    expect(buildSampleContractPayload(doc)).toEqual({ N: '0', M: 1 })
+    expect(doc.steps[0]?.transformations[0]?.defaultValue).toBe('0')
+    expect(serializeOrchestrationMetadata(doc)).toStrictEqual(raw)
+  })
+
+  it('recognizes only complete data type spellings', () => {
+    const raw = {
+      inputs: ['Enum', 'Profile', 'Date - MM/dd/yyyy', 'Numeric', 'File', 'Update'].map((type) => ({
+        name: type,
+        type,
+      })),
+    }
+    const doc = parse(raw)
+    expect(doc.inputs.map((i) => i.type)).toEqual([
+      'Unknown',
+      'Unknown',
+      'Date',
+      'Numeric',
+      'File',
+      'Unknown',
+    ])
+    expect(diffOrchestrationToPatches(doc)).toEqual([])
+  })
+
+  it('bounds cyclic graphs during parsing, hashing, walking and serialization', () => {
+    const raw: Record<string, unknown> = {}
+    raw.self = raw
+    const doc = parse({ steps: [{ type: 'Rule' }] })
+    const step = doc.steps[0]!
+    Object.assign(step, { trueActions: [step] })
+    expect.soft(() => parse(raw)).toThrow(/cycl/i)
+    expect.soft(() => computeSourceFingerprint(raw)).toThrow(/cycl/i)
+    expect.soft(() => walkOrchestrationSteps(doc.steps, () => undefined)).toThrow(/cycl/i)
+    expect.soft(() => serializeOrchestrationMetadata(doc)).toThrow(/cycl/i)
   })
 })

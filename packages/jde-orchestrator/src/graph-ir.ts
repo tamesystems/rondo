@@ -6,6 +6,7 @@ import {
 } from './family-schema.ts'
 import {
   applyWirePatches,
+  checkWireTree,
   diffWireTrees,
   formatWirePath,
   patchWireRows,
@@ -458,7 +459,7 @@ export function isValidNativeWireStepType(rawType: string, rawSubType?: string):
   if (rawType === 'ServiceRequest') {
     return STEP_KIND_TABLE.some((row) => row.subType !== undefined && row.subType === rawSubType)
   }
-  return (rawSubType ?? '').trim() === '' && STEP_KIND_TABLE.some((row) => row.wireType === rawType)
+  return (rawSubType ?? '') === '' && STEP_KIND_TABLE.some((row) => row.wireType === rawType)
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -477,6 +478,9 @@ function readOptionalString(record: Record<string, unknown>, key: string): strin
 
 function readExactOptionalString(record: Record<string, unknown>, key: string): string | undefined {
   const val = record[key]
+  if (key === 'defaultValue' && typeof val === 'number' && Number.isFinite(val)) {
+    return String(val)
+  }
   return typeof val === 'string' ? val : undefined
 }
 
@@ -489,7 +493,8 @@ function pickExtra(
   record: Record<string, unknown>,
   knownKeys: ReadonlySet<string>,
 ): Readonly<Record<string, unknown>> {
-  return Object.fromEntries(Object.entries(record).filter(([key]) => !knownKeys.has(key)))
+  const extra = Object.fromEntries(Object.entries(record).filter(([key]) => !knownKeys.has(key)))
+  return applyWirePatches(extra, [])
 }
 
 function canonicalStringify(value: unknown): string {
@@ -499,9 +504,12 @@ function canonicalStringify(value: unknown): string {
   if (Array.isArray(value)) {
     return `[${value.map((item) => canonicalStringify(item)).join(',')}]`
   }
-  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
-    a.localeCompare(b),
-  )
+  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => {
+    if (a === b) {
+      return 0
+    }
+    return a < b ? -1 : 1
+  })
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalStringify(v)}`).join(',')}}`
 }
 
@@ -512,6 +520,7 @@ function canonicalStringify(value: unknown): string {
  * @public
  */
 export function computeSourceFingerprint(snapshot: Readonly<Record<string, unknown>>): string {
+  checkWireTree(snapshot)
   const text = canonicalStringify(snapshot)
   let hash = 0x811c9dc5
   for (let i = 0; i < text.length; i += 1) {
@@ -523,12 +532,12 @@ export function computeSourceFingerprint(snapshot: Readonly<Record<string, unkno
 
 const DATA_TYPE_PATTERNS: readonly (readonly [RegExp, OrchestrationDataType])[] = [
   [/^(?:|string|char|text)$/, 'String'],
-  [/num|integer|^int$|decimal/, 'Numeric'],
-  [/bool/, 'Boolean'],
-  [/date|time/, 'Date'],
-  [/array|list/, 'Array'],
-  [/file|binary/, 'File'],
-  [/obj/, 'Object'],
+  [/^(?:num|number|numeric|integer|int|decimal)$/, 'Numeric'],
+  [/^bool(?:ean)?$/, 'Boolean'],
+  [/^(?:date|time|datetime|timestamp)(?: - [dmyhs:/ .-]+)?$/, 'Date'],
+  [/^(?:array|list)$/, 'Array'],
+  [/^(?:file|binary)$/, 'File'],
+  [/^obj(?:ect)?$/, 'Object'],
 ]
 
 function normalizeDataType(raw: unknown): OrchestrationDataType {
@@ -653,13 +662,76 @@ function parseTransformations(raw: unknown): readonly StepTransformation[] {
   return out
 }
 
-function localStepId(item: Record<string, unknown>, prefix: string, index: number): string {
+function storedId(item: Native): string | undefined {
   for (const id of [item.stepId, item.id]) {
     if (typeof id === 'number' || (typeof id === 'string' && id !== '')) {
       return String(id)
     }
   }
-  return prefix + '_' + String(index + 1)
+  return undefined
+}
+
+const branches = ['trueActions', 'falseActions'] as const
+// Object spread carries the source position through edits and moves, even for
+// duplicate IDs. It stays out of the native properties and serialized JSON.
+const origin = Symbol('original step')
+type ProjectedStep = OrchestrationStepNode & { [origin]?: { id: string; ordinal: number } }
+interface StepKeys {
+  reserved: Set<string>
+  ordinal: number
+}
+
+interface NativeRow {
+  id: string | undefined
+  row: Native
+  index: number
+  path: Path
+  list: unknown[]
+}
+
+function* nativeRows(
+  list: unknown,
+  path: Path,
+  reserved?: Set<string>,
+  prefix = 'step',
+): Generator<NativeRow> {
+  if (!Array.isArray(list)) {
+    return
+  }
+  for (const [index, row] of list.entries()) {
+    if (isPlainRecord(row)) {
+      const id = reserved ? localStepId(row, prefix, index, reserved) : storedId(row)
+      yield { id, row, index, path, list }
+      for (const branch of branches) {
+        const suffix = branch === 'trueActions' ? '_T' : '_F'
+        const childPrefix = reserved ? String(id) + suffix : ''
+        yield* nativeRows(row[branch], [...path, index, branch], reserved, childPrefix)
+      }
+    }
+  }
+}
+
+function reservedIds(list: unknown): Set<string> {
+  const ids = new Set<string>()
+  for (const { id } of nativeRows(list, [])) {
+    if (id !== undefined) {
+      ids.add(id)
+    }
+  }
+  return ids
+}
+
+function localStepId(item: Native, prefix: string, index: number, reserved: Set<string>): string {
+  const stored = storedId(item)
+  if (stored !== undefined) {
+    return stored
+  }
+  let key = prefix + '_' + String(index + 1)
+  while (reserved.has(key)) {
+    key += '_'
+  }
+  reserved.add(key)
+  return key
 }
 
 function stepName(item: Record<string, unknown>, index: number): string {
@@ -692,10 +764,10 @@ function resolveStepObjectKey(
 
 function parseSingleStep(
   item: Record<string, unknown>,
-  prefix: string,
+  id: string,
   index: number,
-): OrchestrationStepNode {
-  const id = localStepId(item, prefix, index)
+  keys: StepKeys,
+): ProjectedStep {
   const objectKey = resolveStepObjectKey(item)
   const udoName = objectKey !== undefined ? readExactOptionalString(item, objectKey) : undefined
   const name = stepName(item, index)
@@ -703,6 +775,7 @@ function parseSingleStep(
   const rawSubType = readExactOptionalString(item, 'subType')
   const normalizedType = fromNativeStepDiscriminator(rawType, rawSubType)
   return {
+    [origin]: { id, ordinal: keys.ordinal++ },
     id,
     name,
     type: normalizedType,
@@ -713,13 +786,17 @@ function parseSingleStep(
     retryCount: retryCount(item),
     errorHandler: readExactOptionalString(item, 'errorHandler'),
     transformations: parseTransformations(item['transformations']),
-    trueActions: parseSteps(item['trueActions'], `${id}_T`),
-    falseActions: parseSteps(item['falseActions'], `${id}_F`),
+    trueActions: parseSteps(item['trueActions'], `${id}_T`, keys),
+    falseActions: parseSteps(item['falseActions'], `${id}_F`, keys),
     extra: pickExtra(item, stepKeys),
   }
 }
 
-function parseSteps(rawSteps: unknown, prefix: string): readonly OrchestrationStepNode[] {
+function parseSteps(
+  rawSteps: unknown,
+  prefix: string,
+  keys: StepKeys = { reserved: reservedIds(rawSteps), ordinal: 0 },
+): readonly OrchestrationStepNode[] {
   if (!Array.isArray(rawSteps)) {
     return []
   }
@@ -729,13 +806,14 @@ function parseSteps(rawSteps: unknown, prefix: string): readonly OrchestrationSt
     if (!isPlainRecord(item)) {
       continue
     }
-    out.push(parseSingleStep(item, prefix, i))
+    out.push(parseSingleStep(item, localStepId(item, prefix, i, keys.reserved), i, keys))
   }
   return out
 }
 
 /**
  * Parses Studio `metaData` JSON into a lossless `OrchestrationDocument` retaining an immutable `rawSnapshot`.
+ * Treat the snapshot as read-only. Projected extras are detached and numeric defaults use decimal text.
  *
  * @public
  */
@@ -858,6 +936,11 @@ interface StepIds {
 function stepIds(doc: OrchestrationDocument, options?: OrchestrationPatchOptions): StepIds {
   const ids = { required: doc.rawSnapshot.requireStepId === true, highest: 0 }
   if (ids.required) {
+    for (const id of reservedIds(arrayValue(doc.rawSnapshot, 'steps'))) {
+      if (Number.isSafeInteger(Number(id))) {
+        ids.highest = Math.max(ids.highest, Number(id))
+      }
+    }
     walkOrchestrationSteps(doc.steps, (step) => {
       const id = Number(step.id)
       if (Number.isSafeInteger(id)) {
@@ -889,18 +972,17 @@ function editIdentity(
   step: OrchestrationStepNode,
   ids: StepIds,
 ): void {
-  if (step.id.startsWith('draft_step_') || step.id === '') {
-    if ('id' in raw) {
-      leaf(patches, 'id', raw.id, undefined)
-    }
-    if (ids.required) {
-      leaf(patches, 'stepId', raw.stepId, allocateStepId(ids))
-    } else {
-      leaf(patches, 'stepId', raw.stepId, undefined)
-    }
+  const number = /^(0|[1-9]\d*)$/.test(step.id) && Number.isSafeInteger(Number(step.id))
+  if (ids.required) {
+    leaf(patches, 'id', raw.id, undefined)
+    leaf(patches, 'stepId', raw.stepId, number ? Number(step.id) : allocateStepId(ids))
     return
   }
-  const number = /^(0|[1-9]\d*)$/.test(step.id) && Number.isSafeInteger(Number(step.id))
+  if (step.id.startsWith('draft_step_') || step.id === '') {
+    leaf(patches, 'id', raw.id, undefined)
+    leaf(patches, 'stepId', raw.stepId, undefined)
+    return
+  }
   const key = 'stepId' in raw || (number && !('id' in raw)) ? 'stepId' : 'id'
   const value = key === 'stepId' && number ? Number(step.id) : step.id
   leaf(patches, key, raw[key], value)
@@ -910,12 +992,12 @@ function stepEdits(
   raw: Native,
   step: OrchestrationStepNode,
   index: number,
-  prefix: string,
+  previousId: string | undefined,
   ids: StepIds,
   inserting: boolean,
 ): WirePatch[] {
   const patches = extraPatches(raw, step.extra, stepKeys)
-  if (inserting || localStepId(raw, prefix, index) !== step.id) {
+  if (inserting || previousId !== step.id) {
     editIdentity(patches, raw, step, ids)
   }
   leaf(patches, 'name', inserting ? undefined : stepName(raw, index), step.name)
@@ -944,25 +1026,97 @@ function stepEdits(
       edit: transformationEdits,
     }),
   )
-  patches.push(...stepList(['trueActions'], raw.trueActions, step.trueActions, step.id + '_T', ids))
-  patches.push(
-    ...stepList(['falseActions'], raw.falseActions, step.falseActions, step.id + '_F', ids),
-  )
   return patches
 }
 
-function stepList(
-  path: Path,
-  raw: unknown,
-  steps: readonly OrchestrationStepNode[],
-  prefix: string,
-  ids: StepIds,
-): WirePatch[] {
-  return patchWireRows(path, raw, steps, {
-    key: (s) => s.id,
-    originalKey: (item, i) => localStepId(item, prefix, i),
-    edit: (item, step, i, inserting) => stepEdits(item, step, i, prefix, ids, inserting),
-  })
+function stepList(path: Path, doc: OrchestrationDocument, ids: StepIds): WirePatch[] {
+  const root = applyWirePatches({ steps: arrayValue(doc.rawSnapshot, 'steps') }, []).steps
+  const sources = Array.from(nativeRows(root, path, reservedIds(root)))
+  const byId = new Map<string, NativeRow>()
+  for (const source of sources) {
+    const id = source.id
+    if (
+      id !== undefined &&
+      (!ids.required || source.row.stepId !== undefined || !storedId(source.row))
+    ) {
+      byId.set(id, source)
+    }
+  }
+  const used = new Set<NativeRow>()
+  const patches: WirePatch[] = []
+  const removals: (() => void)[] = []
+  function findSource(step: ProjectedStep): NativeRow | undefined {
+    const original = step[origin]
+    if (original && sources[original.ordinal]?.id === original.id) {
+      return sources[original.ordinal]
+    }
+    return byId.get(step.id)
+  }
+  function placeRow(list: unknown[], target: Path, index: number, step: ProjectedStep): Native {
+    const slot = findSource(step)
+    if (!slot || used.has(slot)) {
+      const edits = stepEdits({}, step, index, undefined, ids, true)
+      patches.push({ op: 'insert', path: target, index, value: applyWirePatches({}, edits) })
+      const row = {}
+      list.splice(index, 0, row)
+      return row
+    }
+    used.add(slot)
+    const row = slot.row
+    if (list[index] !== row) {
+      const fromIndex = slot.list.indexOf(row)
+      if (slot.list !== list) {
+        const source = Array.from(nativeRows(root, path)).find((s) => s.row === row)
+        if (!source) {
+          throw new TypeError('Missing step transfer source')
+        }
+        patches.push({ op: 'transfer', fromPath: source.path, fromIndex, path: target, index })
+      } else {
+        patches.push({ op: 'move', path: target, fromIndex, toIndex: index })
+      }
+      slot.list.splice(fromIndex, 1)
+      list.splice(index, 0, row)
+    }
+    const edits = stepEdits(row, step, slot.index, slot.id, ids, false)
+    for (const edit of edits) {
+      patches.push({ ...edit, path: [...target, index, ...edit.path] })
+    }
+    return row
+  }
+  // Place parents first. Their paths stay fixed as descendants are transferred
+  // from the remaining suffixes. Defer deletion until every source has been used.
+  function place(list: unknown[], target: Path, steps: readonly OrchestrationStepNode[]): void {
+    let index = 0
+    for (const step of steps) {
+      while (index < list.length && !isPlainRecord(list[index])) {
+        index++
+      }
+      const row = placeRow(list, target, index, step)
+      for (const branch of branches) {
+        const children = row[branch]
+        if (step[branch].length || Array.isArray(children)) {
+          const next = Array.isArray(children) ? children : []
+          row[branch] = next
+          place(next, [...target, index, branch], step[branch])
+        }
+      }
+      index++
+    }
+    removals.push(() => {
+      for (let i = list.length - 1; i >= index; i--) {
+        if (isPlainRecord(list[i])) {
+          patches.push({ op: 'delete', path: target, index: i })
+        }
+      }
+    })
+  }
+  if (Array.isArray(root)) {
+    place(root, path, doc.steps)
+  }
+  for (const remove of removals) {
+    remove()
+  }
+  return patches
 }
 
 function headerEdits(doc: OrchestrationDocument): WirePatch[] {
@@ -989,7 +1143,9 @@ export function diffOrchestrationToPatches(
   doc: OrchestrationDocument,
   options?: OrchestrationPatchOptions,
 ): readonly WirePatch[] {
+  checkWireTree(doc.steps)
   const raw = doc.rawSnapshot
+  checkWireTree(raw)
   const inputs = arrayPath(raw, 'inputs')
   const outputs = arrayPath(raw, 'outputs')
   const steps = arrayPath(raw, 'steps')
@@ -1005,7 +1161,7 @@ export function diffOrchestrationToPatches(
       originalKey: (item) => outputName(item) || undefined,
       edit: outputEdits,
     }),
-    ...stepList(steps, readWirePath(raw, steps).value, doc.steps, 'step', stepIds(doc, options)),
+    ...stepList(steps, doc, stepIds(doc, options)),
   ]
 }
 
@@ -1124,6 +1280,15 @@ export function walkOrchestrationSteps(
   visitor: (step: OrchestrationStepNode, path: string) => void,
   prefix = 'steps',
 ): void {
+  checkWireTree(steps)
+  visitSteps(steps, visitor, prefix)
+}
+
+function visitSteps(
+  steps: readonly OrchestrationStepNode[],
+  visitor: (step: OrchestrationStepNode, path: string) => void,
+  prefix: string,
+): void {
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i]
     if (step === undefined) {
@@ -1132,10 +1297,10 @@ export function walkOrchestrationSteps(
     const path = `${prefix}[${i}]`
     visitor(step, path)
     if (step.trueActions.length > 0) {
-      walkOrchestrationSteps(step.trueActions, visitor, `${path}.trueActions`)
+      visitSteps(step.trueActions, visitor, `${path}.trueActions`)
     }
     if (step.falseActions.length > 0) {
-      walkOrchestrationSteps(step.falseActions, visitor, `${path}.falseActions`)
+      visitSteps(step.falseActions, visitor, `${path}.falseActions`)
     }
   }
 }
@@ -1172,6 +1337,7 @@ function namedRows(value: unknown, group: string): NamedRows | undefined {
   if (!Array.isArray(value)) {
     return undefined
   }
+  const reserved = group.startsWith('steps') ? reservedIds(value) : new Set<string>()
   for (const [index, row] of value.entries()) {
     if (!isPlainRecord(row)) {
       return undefined
@@ -1181,7 +1347,7 @@ function namedRows(value: unknown, group: string): NamedRows | undefined {
       id = outputName(row)
     }
     if (group.startsWith('steps')) {
-      id = localStepId(row, 'step', index)
+      id = localStepId(row, 'step', index, reserved)
     }
     if (!id || rows.has(id)) {
       return undefined
@@ -1413,18 +1579,30 @@ export function lintOrchestrationDocument(
     seenInputs.add(inp.name)
   }
   const wire = serializeOrchestrationMetadata(doc)
-  const wireSteps = arrayValue(wire, 'steps')
+  const rows = nativeRows(arrayValue(wire, 'steps'), ['steps'])
   const seenStepIds = new Set<string>()
-  walkOrchestrationSteps(doc.steps, (step, path) => {
-    const segments = path
-      .replaceAll(/\[(\d+)\]/g, '.$1')
-      .split('.')
-      .slice(1)
-    const raw = readWirePath(wireSteps, segments).value
-    const disc = isPlainRecord(raw)
-      ? { type: readString(raw, 'type'), subType: readExactOptionalString(raw, 'subType') }
-      : toNativeStepDiscriminator(step.type)
-    lintSingleStep(step, path, doc, disc, seenStepIds, seenInputs, issues)
+  walkOrchestrationSteps(doc.steps, (step) => {
+    const next = rows.next()
+    if (next.done) {
+      throw new TypeError('Missing outgoing step')
+    }
+    const { row, path, index } = next.value
+    const disc = {
+      type: readExactOptionalString(row, 'type') ?? '',
+      subType:
+        row.subType === undefined
+          ? undefined
+          : (readExactOptionalString(row, 'subType') ?? '<invalid>'),
+    }
+    lintSingleStep(
+      step,
+      formatWirePath([...path, index]),
+      doc,
+      disc,
+      seenStepIds,
+      seenInputs,
+      issues,
+    )
   })
   const unresolvedDeps = dependencies.filter(
     (d) => d.direction === 'uses' && d.lifecycle === 'draft',

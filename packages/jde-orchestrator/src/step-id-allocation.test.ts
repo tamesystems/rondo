@@ -153,3 +153,69 @@ describe('step ID allocation high-water and duplicate lint', () => {
     )
   })
 })
+
+describe('wire identities and display keys', () => {
+  const parse = (steps: unknown[]) =>
+    parseOrchestrationMetadata({ requireStepId: true, steps }, { omwObjectName: 'ORC_Test' })
+
+  it.each(['localA', '007'])('allocates a required native ID for %s', (id) => {
+    const doc = parse([])
+    expect(
+      serializeOrchestrationMetadata(
+        { ...doc, steps: [draftStep(id, 'A')] },
+        { stepIdHighWater: 20 },
+      ).steps,
+    ).toStrictEqual([{ name: 'A', type: 'Notification', stepId: 21 }])
+  })
+
+  it('keeps explicit numeric authoring and allocates above nested and retired IDs', () => {
+    const doc = parse([
+      { stepId: 1, type: 'Pause' },
+      { stepId: 2, type: 'Pause' },
+    ])
+    for (const stepIdHighWater of [undefined, 1]) {
+      expect(
+        serializeOrchestrationMetadata(
+          { ...doc, steps: [doc.steps[0]!, draftStep('draft_step_B', 'B')] },
+          { stepIdHighWater },
+        ).steps,
+      ).toStrictEqual([
+        { stepId: 1, type: 'Pause' },
+        { stepId: 3, name: 'B', type: 'Notification' },
+      ])
+    }
+    const nested = parse([
+      { stepId: 1, type: 'Rule', trueActions: [{ stepId: '009', type: 'Pause' }] },
+    ])
+    expect(
+      serializeOrchestrationMetadata({
+        ...nested,
+        steps: [draftStep('4', 'B'), draftStep('local', 'C')],
+      }).steps,
+    ).toStrictEqual([
+      { stepId: 4, name: 'B', type: 'Notification' },
+      { stepId: 10, name: 'C', type: 'Notification' },
+    ])
+  })
+
+  it('allocates for a replacement even when its local key matches a saved id', () => {
+    const doc = parse([{ id: 'draft_step_B', type: 'Pause' }])
+    expect(diffOrchestrationToPatches(doc)).toEqual([])
+    expect(
+      serializeOrchestrationMetadata({ ...doc, steps: [draftStep('draft_step_B', 'B')] }).steps,
+    ).toStrictEqual([{ name: 'B', type: 'Notification', stepId: 1 }])
+  })
+
+  it('reserves saved IDs across branches before assigning fallback IDs', () => {
+    const doc = parse([
+      { type: 'Pause' },
+      { id: 'step_1', type: 'Pause' },
+      { stepId: 1, type: 'Rule', trueActions: [{ type: 'Pause' }] },
+      { id: '1_T_1', type: 'Pause' },
+    ])
+    expect(lintOrchestrationDocument(doc).filter((i) => i.code === 'DUPLICATE_STEP_ID')).toEqual([])
+    expect(diffOrchestrationToPatches(doc)).toEqual([])
+    expect(doc.steps[1]?.id).toBe('step_1')
+    expect(doc.steps[3]?.id).toBe('1_T_1')
+  })
+})

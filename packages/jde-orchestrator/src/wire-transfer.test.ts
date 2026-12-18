@@ -1,6 +1,12 @@
 import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
 
-import { applyWirePatch, applyWirePatches, type WirePatch, type WirePathSegment } from './index.ts'
+import {
+  applyWirePatch,
+  applyWirePatches,
+  diffWireTrees,
+  type WirePatch,
+  type WirePathSegment,
+} from './index.ts'
 
 const movedRow = {
   name: 'Moved Step',
@@ -349,5 +355,71 @@ describe('M10 E3 WirePatch transfer', () => {
       readonly path: readonly WirePathSegment[]
       readonly index: number
     }>()
+  })
+})
+
+describe('wire edit integrity', () => {
+  const path = [{ jsonKey: 'j' }, 'items']
+  const transfer = { op: 'transfer', fromPath: path, fromIndex: 0, path, index: 0 } as const
+  it('validates a no-op transfer without rewriting saved JSON', () => {
+    const raw = { j: '{ "items": [1] }' }
+    expect(applyWirePatch(raw, transfer)).toEqual(raw)
+    expect(() => applyWirePatch(raw, { ...transfer, fromIndex: 1 })).toThrow(RangeError)
+  })
+
+  it('refuses to round unrelated embedded integers on edit or transfer', () => {
+    const raw = { lexDefinition: '{"vendor":9007199254740993,"x":1}' }
+    const patch = { op: 'set', path: [{ jsonKey: 'lexDefinition' }, 'x'], value: 2 } as const
+    expect.soft(() => applyWirePatch(raw, patch)).toThrow(/precision/i)
+    expect
+      .soft(() =>
+        applyWirePatch(
+          { j: '{"vendor":-9007199254740993,"items":[1,2]}' },
+          { ...transfer, index: 1 },
+        ),
+      )
+      .toThrow(/precision/i)
+    expect(applyWirePatch(raw, { ...patch, value: 1 })).toEqual(raw)
+    expect(applyWirePatch({ lexDefinition: '{"vendor":"9007199254740993","x":1}' }, patch)).toEqual(
+      { lexDefinition: '{"vendor":"9007199254740993","x":2}' },
+    )
+  })
+
+  it('rejects undefined set and insert values explicitly', () => {
+    expect
+      .soft(() => applyWirePatch({ x: 1 }, { op: 'set', path: ['x'], value: undefined }))
+      .toThrow(/undefined/)
+    expect
+      .soft(() =>
+        applyWirePatch({ x: [] }, { op: 'insert', path: ['x'], index: 0, value: undefined }),
+      )
+      .toThrow(/undefined/)
+  })
+
+  it('rejects active cycles but permits shared noncyclic children', () => {
+    const cycle = () => {
+      const x: Record<string, unknown> = {}
+      x.self = x
+      return x
+    }
+    expect.soft(() => diffWireTrees(cycle(), cycle())).toThrow(/cycl/i)
+    expect.soft(() => applyWirePatches(cycle(), [])).toThrow(/cycl/i)
+    const shared = { n: 1 }
+    expect(
+      applyWirePatch({ a: shared, b: shared }, { op: 'set', path: ['a', 'n'], value: 2 }),
+    ).toEqual({ a: { n: 2 }, b: { n: 1 } })
+  })
+
+  it('bounds deeply nested input, embedded documents and patch paths', () => {
+    const deep = '['.repeat(100000) + '0' + ']'.repeat(100000)
+    expect.soft(() => applyWirePatches({ x: JSON.parse(deep) }, [])).toThrow(/depth/i)
+    expect
+      .soft(() => applyWirePatch({ j: deep }, { op: 'set', path: [{ jsonKey: 'j' }, 0], value: 1 }))
+      .toThrow(/depth/i)
+    expect
+      .soft(() =>
+        applyWirePatch({}, { op: 'set', path: Array<string>(100000).fill('x'), value: 1 }),
+      )
+      .toThrow(/depth/i)
   })
 })

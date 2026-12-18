@@ -57,16 +57,53 @@ function container(value: unknown): value is Row {
   return value !== null && typeof value === 'object'
 }
 
+const MAX_DEPTH = 256
+
+function checkDepth(depth: number): void {
+  if (depth > MAX_DEPTH) {
+    throw new RangeError('Wire depth limit exceeded')
+  }
+}
+
+/** Bound recursive operations to 256 levels and one million visits including shared children. */
+export function checkWireTree(root: unknown, encoding = false): void {
+  const ancestors = new Set<object>()
+  let remaining = 1_000_000
+  function visit(value: unknown, depth: number): void {
+    checkDepth(depth)
+    if (--remaining < 0) {
+      throw new RangeError('Wire size limit exceeded')
+    }
+    if (encoding && typeof value === 'number' && Math.abs(value) > Number.MAX_SAFE_INTEGER) {
+      throw new RangeError('Embedded JSON edit would risk losing numeric precision')
+    }
+    if (!container(value)) {
+      return
+    }
+    if (ancestors.has(value)) {
+      throw new TypeError('Cyclic wire value')
+    }
+    ancestors.add(value)
+    for (const child of Object.values(value)) {
+      visit(child, depth + 1)
+    }
+    ancestors.delete(value)
+  }
+  visit(root, 0)
+}
+
 function decode(value: unknown): unknown {
   if (typeof value !== 'string') {
     return undefined
   }
+  let result: unknown
   try {
-    const result: unknown = JSON.parse(value)
-    return container(result) ? result : undefined
+    result = JSON.parse(value)
   } catch {
     return undefined
   }
+  checkWireTree(result)
+  return container(result) ? result : undefined
 }
 
 function keyOf(segment: WirePathSegment): string | number {
@@ -126,6 +163,8 @@ export interface WireTreeDiffEntry {
 
 /** Compares JSON objects by key and arrays by position, without coercion. @public */
 export function diffWireTrees(before: unknown, after: unknown): readonly WireTreeDiffEntry[] {
+  checkWireTree(before)
+  checkWireTree(after)
   const entries: WireTreeDiffEntry[] = []
   function visit(a: unknown, b: unknown, segments: (string | number)[]): void {
     if (a === b) {
@@ -422,17 +461,26 @@ function applyTransfer(root: Row, patch: Extract<WirePatch, { op: 'transfer' }>)
   if (decoded === undefined) {
     throw new TypeError('Expected a JSON container at ' + prefix.jsonKey)
   }
-  applyPlainTransfer(decoded as Row, {
+  const edited = clone(decoded) as Row
+  applyPlainTransfer(edited, {
     ...patch,
     fromPath: prefix.fromPath,
     path: prefix.path,
   })
+  if (!diffWireTrees(decoded, edited).length) {
+    return
+  }
   Object.defineProperty(root, prefix.jsonKey, {
-    value: JSON.stringify(decoded),
+    value: encode(edited),
     writable: true,
     configurable: true,
     enumerable: true,
   })
+}
+
+function encode(value: unknown): string {
+  checkWireTree(value, true)
+  return JSON.stringify(value)
 }
 
 function checkKey(parent: Row, key: string | number): void {
@@ -483,7 +531,7 @@ function writeChild(
   ) {
     return
   }
-  const value = typeof segment === 'object' ? JSON.stringify(updated) : updated
+  const value = typeof segment === 'object' ? encode(updated) : updated
   Object.defineProperty(parent, key, {
     value,
     writable: true,
@@ -530,14 +578,27 @@ export function applyWirePatch(
   return applyWirePatches(snapshot, [patch])
 }
 
+function checkPatch(patch: WirePatch): void {
+  checkDepth(patch.path.length)
+  if (patch.op === 'set' || patch.op === 'insert') {
+    if (patch.value === undefined) {
+      throw new TypeError('A wire edit cannot write undefined')
+    }
+    checkWireTree(patch.value)
+  }
+}
+
 /** Copies the source once and applies ordered edits, retaining untouched JSON strings verbatim. @public */
 export function applyWirePatches(
   snapshot: Readonly<Record<string, unknown>>,
   patches: readonly WirePatch[],
 ): Record<string, unknown> {
+  checkWireTree(snapshot)
   let result = clone(snapshot) as Row
   for (const patch of patches) {
+    checkPatch(patch)
     if (patch.op === 'transfer') {
+      checkDepth(patch.fromPath.length)
       applyTransfer(result, patch)
       continue
     }
@@ -548,6 +609,9 @@ export function applyWirePatches(
     } else {
       throw new TypeError('Expected a record at the wire root')
     }
+  }
+  if (patches.length) {
+    checkWireTree(result)
   }
   return result
 }
