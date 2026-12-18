@@ -351,7 +351,7 @@ function renderDataRequestEditor(
             label="Target type"
             disabled={!canEditTargetType}
             hint={canEditTargetType ? undefined : 'Kept as saved'}
-            value={doc.targetType}
+            value={doc.targetType ?? ''}
             options={[
               { value: 'table', label: 'Table' },
               { value: 'view', label: 'Business view' },
@@ -363,7 +363,7 @@ function renderDataRequestEditor(
             label="Query mode"
             disabled={!canEditActionType}
             hint={canEditActionType ? undefined : 'Kept as saved'}
-            value={doc.actionType}
+            value={doc.actionType ?? ''}
             options={[
               { value: 'select', label: 'Return rows (select)' },
               { value: 'aggregation', label: 'Aggregation (sum / count)' },
@@ -661,7 +661,7 @@ function renderRuleEditor(
             <SelectField
               id="codec-rule-match"
               label="Match Mode"
-              value={doc.matchType}
+              value={doc.matchType ?? ''}
               options={[
                 { value: 'matchAll', label: 'Match ALL conditions (AND)' },
                 { value: 'matchAny', label: 'Match ANY condition (OR)' },
@@ -746,11 +746,11 @@ function renderCustomEditor(
 ): RemixNode {
   return (
     <div mix={cardBox}>
-      <div mix={cardTitle}>Custom Request ({doc.scriptType.toUpperCase()})</div>
+      <div mix={cardTitle}>Custom Request ({doc.scriptType?.toUpperCase()})</div>
       <SelectField
         id="codec-custom-type"
         label="Runtime Type"
-        value={doc.scriptType}
+        value={doc.scriptType ?? ''}
         options={[
           { value: 'groovy', label: 'Groovy Script (AIS JVM)' },
           { value: 'java', label: 'Deployed Java Class' },

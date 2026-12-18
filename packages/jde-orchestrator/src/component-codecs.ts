@@ -134,8 +134,8 @@ export interface DataRequestDoc {
   readonly name: string
   readonly description: string
   readonly targetName: string
-  readonly targetType: 'table' | 'view'
-  readonly actionType: 'select' | 'aggregation'
+  readonly targetType: 'table' | 'view' | (string & {}) | undefined
+  readonly actionType: 'select' | 'aggregation' | (string & {}) | undefined
   readonly maxRecords?: number | undefined
   readonly dataServiceType?: string | undefined
   readonly returnControlIDs?: string | undefined
@@ -172,7 +172,7 @@ export interface RuleDoc {
   readonly kind: 'rule'
   readonly name: string
   readonly description: string
-  readonly matchType: 'matchAll' | 'matchAny'
+  readonly matchType: 'matchAll' | 'matchAny' | (string & {}) | undefined
   readonly conditions: readonly RuleConditionSpec[]
   readonly customGroovy?: boolean | undefined
   readonly groovyScript?: string | undefined
@@ -191,7 +191,7 @@ export interface CustomRequestDoc {
   readonly kind: 'custom_request'
   readonly name: string
   readonly description: string
-  readonly scriptType: 'groovy' | 'java'
+  readonly scriptType: 'groovy' | 'java' | (string & {}) | undefined
   readonly scriptBody: string
   readonly className?: string | undefined
   readonly scriptLanguage?: string | undefined
@@ -212,7 +212,14 @@ export interface ConnectorDoc {
   readonly kind: 'connector'
   readonly name: string
   readonly description: string
-  readonly connectorType: 'rest' | 'orchestration' | 'ftp' | 'database' | 'openApi'
+  readonly connectorType:
+    | 'rest'
+    | 'orchestration'
+    | 'ftp'
+    | 'database'
+    | 'openApi'
+    | (string & {})
+    | undefined
   readonly connectionName: string
   readonly httpMethod: string
   readonly endpointPath: string
@@ -231,8 +238,7 @@ export interface ConnectorDoc {
  *
  * @public
  */
-export interface NotificationDoc {
-  readonly kind: 'notification' | 'message'
+export type NotificationDoc = {
   readonly name: string
   readonly description: string
   readonly subject: string
@@ -241,13 +247,23 @@ export interface NotificationDoc {
   readonly shortcutForm?: string | undefined
   readonly shortcutVersion?: string | undefined
   readonly actionable?: boolean | undefined
-  readonly oncePerSubscriber?: boolean | undefined
-  readonly watchlistUDOName?: string | undefined
-  readonly scheduleUDOName?: string | undefined
   readonly sourceFingerprint: string
   readonly fallbackName?: string
   readonly rawSnapshot: Readonly<Record<string, unknown>>
-}
+} & (
+  | {
+      readonly kind: 'notification'
+      readonly oncePerSubscriber?: boolean | undefined
+      readonly watchlistUDOName?: string | undefined
+      readonly scheduleUDOName?: string | undefined
+    }
+  | {
+      readonly kind: 'message'
+      readonly oncePerSubscriber?: never
+      readonly watchlistUDOName?: never
+      readonly scheduleUDOName?: never
+    }
+)
 
 /**
  * Input/output parameter declared on a Logic Extension (`LEX`) UDO.
@@ -257,7 +273,7 @@ export interface NotificationDoc {
 export interface LogicExtensionParam {
   readonly name: string
   readonly dataType: string
-  readonly ioType: 'in' | 'out' | 'both'
+  readonly ioType: 'in' | 'out' | 'both' | (string & {}) | undefined
   readonly extra: Readonly<Record<string, unknown>>
 }
 
@@ -340,7 +356,7 @@ export type LogicExtensionStatement =
       readonly id: string
       readonly kind: 'array_op'
       readonly arrayName: string
-      readonly action: 'append' | 'clear' | 'length'
+      readonly action: 'append' | 'clear' | 'length' | (string & {}) | undefined
       readonly value: string
       readonly label?: string | undefined
       readonly extra: Readonly<Record<string, unknown>>
@@ -348,7 +364,7 @@ export type LogicExtensionStatement =
   | {
       readonly id: string
       readonly kind: 'diagnostics'
-      readonly level: 'info' | 'warning' | 'error'
+      readonly level: 'info' | 'warning' | 'error' | (string & {}) | undefined
       readonly message: string
       readonly label?: string | undefined
       readonly extra: Readonly<Record<string, unknown>>
@@ -670,16 +686,16 @@ function normalizedEnum(field: Spec, value: unknown): string {
 }
 
 function connectorType(raw: string): string {
-  if (/orch|^local$|^notification$/i.test(raw)) {
+  if (/^(?:orch|orchestration|local|notification)$/i.test(raw)) {
     return 'orchestration'
   }
-  if (/ftp/i.test(raw)) {
+  if (/^(?:s?ftp|ftps)$/i.test(raw)) {
     return 'ftp'
   }
-  if (/db|data/i.test(raw)) {
+  if (/^(?:db|data|database)$/i.test(raw)) {
     return 'database'
   }
-  if (/openapi|swagger/i.test(raw)) {
+  if (/^(?:openapi|swagger)$/i.test(raw)) {
     return 'openApi'
   }
   return raw
@@ -715,17 +731,19 @@ function conditionPart(raw: unknown, text: string): unknown {
   return text
 }
 
-function inferredAction(schema: FamilySchema, raw: Row): string {
-  if (!Array.isArray(raw.serviceRequestSteps)) {
-    return ''
+function inferredAction(schema: FamilySchema, field: Spec, raw: Row): string | undefined {
+  if (readWirePath(raw, schemaFieldPath(field, raw)).present) {
+    return undefined
   }
-  const aggregations = readSchemaField(schema, raw, 'returnFields')
-  return rows(aggregations).length ? 'aggregation' : ''
+  const path = schemaFieldPath(fieldById(schema, 'returnFields'), raw)
+  return path.at(-1) === 'aggregations' && rows(readWirePath(raw, path).value).length
+    ? 'aggregation'
+    : undefined
 }
 
 function scalar(schema: FamilySchema, field: Spec, raw: Row): unknown {
   const value = readSchemaField(schema, raw, field.id)
-  if (field.codec === 'open-enum' && (field.required || value !== undefined)) {
+  if (field.codec === 'open-enum' && (value !== undefined || field.id === 'operation')) {
     return normalizedEnum(field, value)
   }
   if (field.id === 'value' && schema.componentId === 'data_request') {
@@ -736,7 +754,7 @@ function scalar(schema: FamilySchema, field: Spec, raw: Row): unknown {
 
 function scalarValue(schema: FamilySchema, field: Spec, raw: Row, value: unknown): unknown {
   if (schema.componentId === 'data_request' && field.id === 'actionType' && value === undefined) {
-    return inferredAction(schema, raw)
+    return inferredAction(schema, field, raw)
   }
   if (
     field.id === 'isBlobTable' &&
@@ -745,7 +763,7 @@ function scalarValue(schema: FamilySchema, field: Spec, raw: Row, value: unknown
   ) {
     return true
   }
-  if (value !== undefined || !field.required) {
+  if (value !== undefined || !field.required || field.codec === 'open-enum') {
     return value
   }
   return field.codec === 'string-array' ? [] : ''
@@ -2358,32 +2376,19 @@ export function diffComponentToPatches(doc: ComponentCodecDocument): readonly Wi
       doc.description,
       doc.document.omwObjectName,
     )
-    const patches = diffOrchestrationToPatches({
+    return diffOrchestrationToPatches({
       ...doc.document,
       name: headers.some((p) => p.path[0] === 'name') ? doc.name : doc.document.name,
       description: headers.some((p) => p.path[0] !== 'name')
         ? doc.description
         : doc.document.description,
     })
-    // The graph diff clears only the selected spelling. Look up the final row after any moves.
-    let updated: Row | undefined
-    return patches.flatMap((patch): WirePatch[] => {
-      const [list, index, key] = patch.path
-      if (
-        patch.op === 'clear' &&
-        (list === 'outputs' || list === 'outputMappings') &&
-        typeof index === 'number' &&
-        key === 'source' &&
-        patch.path.length === 3
-      ) {
-        updated ??= applyWirePatches(doc.rawSnapshot, patches)
-        const path = [list, index, 'returnControlID']
-        if (readWirePath(updated, path).present) {
-          return [patch, { op: 'clear', path }]
-        }
-      }
-      return [patch]
-    })
+  }
+  if (
+    doc.kind === 'message' &&
+    ('oncePerSubscriber' in doc || 'watchlistUDOName' in doc || 'scheduleUDOName' in doc)
+  ) {
+    throw new TypeError('Only notifications support subscription, watchlist and schedule settings.')
   }
   const schema = getFamilySchema(doc.kind)
   const raw = doc.rawSnapshot

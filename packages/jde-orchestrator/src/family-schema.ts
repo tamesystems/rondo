@@ -198,7 +198,6 @@ function normalize(path: string): string {
     .replaceAll(/\[\d*\]/g, '[]')
     .replaceAll(/\.\d+(?=\.|$)/g, '[]')
     .replace(/^steps\[\]/, 'orchestrationSteps[]')
-    .replaceAll(/\.(?:trueActions|falseActions)\[\]/g, '')
 }
 
 function unverified(id: StudioComponentId, path: string): UnverifiedWireSpellingSpec | undefined {
@@ -410,7 +409,10 @@ const stepFields = [
   field('udoName', 'string', ['omwObjectName', 'udoName']),
   ...strings('description', 'iterateOver', 'errorHandler'),
   bool('continueOnError'),
-  field('retryCount', 'number'),
+  field('retryCount', 'number', ['retryCount'], {
+    verified: false,
+    editorHint: { label: 'Retry count', readOnly: true },
+  }),
   list('transformations', [
     text('source', 'input', 'mapFrom', 'value'),
     text('target', 'output', 'input'),
@@ -944,70 +946,133 @@ export interface KeptAsSavedEntry {
   readonly path: string
   readonly key: string
   readonly value: unknown
-  readonly reason: 'unmodeled' | 'unverified-wire-spelling'
+  readonly reason: 'unmodeled' | 'unverified-wire-spelling' | 'read-only'
   readonly specRef?: string | undefined
   readonly note?: string | undefined
 }
 
+interface WireNode {
+  children: Map<string, WireNode>
+  modeled: boolean
+  field?: FamilyFieldSpec
+  gate?: UnverifiedWireSpellingSpec
+}
+
+function segmentsOf(path: string): string[] {
+  return path
+    .replaceAll(/\[(\d*)\](?=\.|$)/g, (_, index: string) => '.' + (index || '[]'))
+    .split('.')
+}
+
+function addPath(root: WireNode, keys: string[], modeled: boolean): WireNode {
+  let node = root
+  for (const key of keys) {
+    // Service schemas project only row zero. Complex query filters span every block.
+    const segment = key === '[]' && node.children.has('0') ? '0' : key
+    const child: WireNode = node.children.get(segment) ?? { children: new Map(), modeled }
+    node.children.set(segment, child)
+    node = child
+  }
+  return node
+}
+
+function rowLayout(
+  field: FamilyFieldSpec,
+  prefix: WireNode,
+  id: StudioComponentId,
+  name: string,
+): WireNode | undefined {
+  if (field.items?.length === 0) {
+    // Step and statement branches contain the same row layout as their parent.
+    return prefix
+  }
+  if (!field.items && field.codec !== 'string-array') {
+    return undefined
+  }
+  const row: WireNode = { children: new Map(), modeled: true }
+  collectPaths(field.items ?? [], row, id, name + '[].')
+  if (field.id === 'statements') {
+    for (const layout of Object.values(lexStatementFields)) {
+      collectPaths(layout, row, id)
+    }
+  }
+  return row
+}
+
 function collectPaths(
   fields: readonly FamilyFieldSpec[],
-  prefix: string,
-  paths: Set<string>,
+  prefix: WireNode,
+  id: StudioComponentId,
+  primary = '',
 ): void {
   for (const field of fields) {
-    if (!field.verified) {
-      continue
-    }
+    const name = primary + formatWirePath(field.paths[0] ?? [])
+    const gateInfo = unverified(id, name)
+    const row = rowLayout(field, prefix, id, name)
     for (const path of field.paths) {
-      const key = normalize(prefix + formatWirePath(path))
-      paths.add(key)
-      if (field.items) {
-        collectPaths(field.items, key + '[].', paths)
+      const keys = path.map((part, i) => {
+        if (path[i - 1] === 'complexQuery') {
+          return '[]'
+        }
+        return typeof part === 'object' ? part.jsonKey : String(part)
+      })
+      const node = addPath(prefix, keys, true)
+      node.field = field
+      if (gateInfo) {
+        node.gate = gateInfo
+      }
+      if (row) {
+        node.children.set('[]', row)
       }
     }
   }
 }
 
-function knownPaths(schema: FamilySchema): Set<string> {
-  const paths = new Set<string>()
-  collectPaths(schema.fields, '', paths)
-  if (schema.componentId === 'logic_extension') {
-    for (const prefix of ['lexDefinition.statements[].', 'statements[].']) {
-      for (const fields of Object.values(lexStatementFields)) {
-        collectPaths(fields, prefix, paths)
-      }
+function knownPaths(schema: FamilySchema): WireNode {
+  const root: WireNode = { children: new Map(), modeled: true }
+  collectPaths(schema.fields, root, schema.componentId)
+  for (const item of UNVERIFIED_WIRE_SPELLINGS) {
+    if (item.componentId !== schema.componentId) {
+      continue
+    }
+    for (const path of item.wirePaths) {
+      addPath(root, segmentsOf(path), false).gate = item
     }
   }
-  return paths
+  return root
 }
 
 const modeled = new Map(
   Object.values(STUDIO_FAMILY_SCHEMAS).map((s) => [s.componentId, knownPaths(s)]),
 )
-function modeledPath(path: string): string {
-  return normalize(path).replace(
-    /(statements\[\])\..*\.(?:statements|thenStatements|elseStatements|bodyStatements|then|else|body)\[\]/,
-    '$1',
-  )
+function wireNode(id: StudioComponentId, path: string): WireNode | undefined {
+  let node = modeled.get(id)
+  for (const key of segmentsOf(path)) {
+    if (!node) {
+      return undefined
+    }
+    node = node.children.get(key) ?? (/^\d+$/.test(key) ? node.children.get('[]') : undefined)
+  }
+  return node
 }
-function parentOf(path: string, child: string): boolean {
-  return child.startsWith(path + '.') || child.startsWith(path + '[')
+
+/** Includes modeled fields and pending spellings. @public */
+export function isWirePathKnown(componentId: StudioComponentId, dotPath: string): boolean {
+  return wireNode(componentId, dotPath) !== undefined
 }
 
 /** Unknown and pending paths are both read-only. @public */
 export function isWirePathVerified(componentId: StudioComponentId, dotPath: string): boolean {
-  if (unverified(componentId, dotPath)) {
-    return false
-  }
-  const path = modeledPath(dotPath)
-  const paths = modeled.get(componentId)
-  if (!paths) {
-    return false
-  }
-  if (paths.has(path) || paths.has(path.replace(/\[\]$/, ''))) {
-    return true
-  }
-  return Array.from(paths).some((key) => parentOf(path, key))
+  const node = wireNode(componentId, dotPath)
+  return node?.modeled === true && !node.gate && node.field?.verified !== false
+}
+
+/** A verified path may still have a read-only editor. @public */
+export function isWirePathEditable(componentId: StudioComponentId, dotPath: string): boolean {
+  return (
+    isWirePathVerified(componentId, dotPath) &&
+    !wireNode(componentId, dotPath)?.field?.editorHint?.readOnly
+  )
 }
 
 const lexListKeys = new Set<WirePathSegment | undefined>([
@@ -1019,43 +1084,68 @@ const lexListKeys = new Set<WirePathSegment | undefined>([
   ),
 ])
 
+function acceptsValue(node: WireNode, value: unknown): boolean {
+  const codec = node.field?.codec
+  if (codec === 'open-enum') {
+    return parseOpenDomain(value, []) !== undefined
+  }
+  if (codec && decodeField(codec, value) !== undefined) {
+    return true
+  }
+  if (!node.children.size || !value || typeof value !== 'object') {
+    return false
+  }
+  return Array.isArray(value) === (node.children.has('[]') || node.children.has('0'))
+}
+
 /** Lists opaque subtrees once, descending into modeled containers and JSON definitions. @public */
 export function extractKeptAsSavedEntries(
   componentId: StudioComponentId,
   rawSnapshot: Readonly<Record<string, unknown>>,
 ): readonly KeptAsSavedEntry[] {
   const entries: KeptAsSavedEntry[] = []
-  const pending = UNVERIFIED_WIRE_SPELLINGS.filter(
-    (item) => item.componentId === componentId,
-  ).flatMap((item) => item.wirePaths)
-  function visit(raw: unknown, segments: Path): void {
-    if (!raw || typeof raw !== 'object') {
+  function visit(raw: unknown, segments: Path, parent: WireNode | undefined): void {
+    if (!parent || !raw || typeof raw !== 'object') {
       return
     }
     if (Array.isArray(raw)) {
       const statements = componentId === 'logic_extension' && lexListKeys.has(segments.at(-1))
+      const strings = parent.field?.codec === 'string-array'
       raw.forEach((item: unknown, i) => {
         const row = [...segments, i]
-        if (statements && item && typeof item === 'object' && !Array.isArray(item)) {
-          const saved = item as Snapshot
-          if (!lexStatementKind(saved.type ?? saved.kind)) {
-            entries.push({
-              path: formatWirePath(row),
-              key: String(i),
-              value: item,
-              reason: 'unmodeled',
-            })
-            return
-          }
+        const path = formatWirePath(row)
+        const saved = item as Snapshot
+        const node = parent.children.get(String(i)) ?? parent.children.get('[]')
+        if (strings && typeof item === 'string') {
+          return
         }
-        visit(item, row)
+        if (
+          strings ||
+          !item ||
+          typeof item !== 'object' ||
+          Array.isArray(item) ||
+          !node ||
+          (statements && !lexStatementKind(saved.type ?? saved.kind))
+        ) {
+          entries.push({ path, key: String(i), value: item, reason: 'unmodeled' })
+          return
+        }
+        visit(item, row, node)
       })
       return
     }
+    visitFields(raw, segments, parent)
+  }
+  function visitFields(raw: object, segments: Path, parent: WireNode): void {
     for (const [key, value] of Object.entries(raw)) {
       const child = [...segments, key]
       const path = formatWirePath(child)
-      const gateInfo = unverified(componentId, path)
+      const node = parent.children.get(key)
+      if (!node) {
+        entries.push({ path, key, value, reason: 'unmodeled' })
+        continue
+      }
+      const { gate: gateInfo, field } = node
       if (gateInfo) {
         entries.push({
           path,
@@ -1065,23 +1155,22 @@ export function extractKeptAsSavedEntries(
           specRef: gateInfo.specSection,
           note: gateInfo.description,
         })
-      } else if (componentId === 'logic_extension' && path === 'lexDefinition') {
+      } else if (field?.codec === 'json-string') {
         const inner = readWirePath(raw, [{ jsonKey: key }])
-        if (inner.present) {
-          visit(inner.value, child)
+        if (decodeField('record', inner.value)) {
+          visit(inner.value, child, node)
         } else {
           entries.push({ path, key, value, reason: 'unmodeled' })
         }
-      } else if (
-        isWirePathVerified(componentId, path) ||
-        pending.some((p) => parentOf(normalize(path), p))
-      ) {
-        visit(value, child)
+      } else if (field?.editorHint?.readOnly) {
+        entries.push({ path, key, value, reason: 'read-only' })
+      } else if (acceptsValue(node, value)) {
+        visit(value, child, node)
       } else {
         entries.push({ path, key, value, reason: 'unmodeled' })
       }
     }
   }
-  visit(rawSnapshot, [])
+  visit(rawSnapshot, [], modeled.get(componentId))
   return entries
 }

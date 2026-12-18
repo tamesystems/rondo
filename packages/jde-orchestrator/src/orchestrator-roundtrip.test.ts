@@ -2,6 +2,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
+  applyWirePatch,
   buildSampleContractPayload,
   computeSourceFingerprint,
   countLogicExtensionStatements,
@@ -650,4 +651,18 @@ describe('native orchestration integrity', () => {
     expect.soft(() => walkOrchestrationSteps(doc.steps, () => undefined)).toThrow(/cycl/i)
     expect.soft(() => serializeOrchestrationMetadata(doc)).toThrow(/cycl/i)
   })
+})
+
+it('clears stale output source aliases through the graph serializer and patches', () => {
+  const raw = { outputs: [{ name: 'out', source: 'current', returnControlID: 'old' }] }
+  const doc = parseOrchestrationMetadata(raw, { omwObjectName: 'O' })
+  const edited = { ...doc, outputs: doc.outputs.map((row) => ({ ...row, source: undefined })) }
+  const wire = serializeOrchestrationMetadata(edited)
+  expect(
+    parseOrchestrationMetadata(wire, { omwObjectName: 'O' }).outputs[0]?.source,
+  ).toBeUndefined()
+  expect(wire).toEqual({ outputs: [{ name: 'out' }] })
+  expect(
+    diffOrchestrationToPatches(edited).reduce(applyWirePatch, raw as Record<string, unknown>),
+  ).toEqual(wire)
 })

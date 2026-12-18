@@ -1,5 +1,5 @@
 import fc from 'fast-check'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
 import {
   applyComponentPatches,
   applyWirePatch,
@@ -14,6 +14,8 @@ import {
   extractKeptAsSavedEntries,
   formatWirePath,
   getFamilySchema,
+  isWirePathKnown,
+  isWirePathEditable,
   isWirePathVerified,
   openDomainToString,
   parseOpenDomain,
@@ -422,7 +424,10 @@ describe('original to first serialization', () => {
     for (const [id, fields] of Object.entries(required)) {
       const view = viewComponentDocument(id as StudioComponentId, { name: 'Only' })
       for (const key of fields) {
-        expect(view).toHaveProperty(key, '')
+        expect(view).toHaveProperty(
+          key,
+          ['connectorType', 'scriptType'].includes(key) ? undefined : '',
+        )
       }
     }
     const doc = viewComponentDocument('logic_extension', {
@@ -1546,5 +1551,176 @@ describe('component edit conflicts and independent edits', () => {
         value: 'AGGREGATION',
       },
     ])
+  })
+})
+
+describe('open component domains', () => {
+  it('distinguishes absent, unknown and known values without inventing defaults', () => {
+    for (const value of [undefined, 'FUTURE']) {
+      const connector = viewComponentDocument(
+        'connector',
+        value ? { connectorType: value } : { name: 'Only' },
+      )
+      const rule = viewComponentDocument('rule', { matchType: value })
+      const custom = viewComponentDocument('custom_request', { scriptType: value })
+      const request = viewComponentDocument('data_request', {
+        targetType: value,
+        actionType: value,
+      })
+      const lex = viewComponentDocument('logic_extension', {
+        parameters: [{ ioType: value }],
+        statements: [
+          { kind: 'array_op', action: value },
+          { kind: 'diagnostics', level: value },
+        ],
+      })
+      expect.soft(connector).toHaveProperty('connectorType', value)
+      expect.soft(rule).toHaveProperty('matchType', value)
+      expect.soft(custom).toHaveProperty('scriptType', value)
+      expect.soft(request).toMatchObject({ targetType: value, actionType: value })
+      expect.soft(lex).toMatchObject({
+        parameters: [{ ioType: value }],
+        statements: [{ action: value }, { level: value }],
+      })
+      for (const doc of [connector, rule, custom, request, lex]) {
+        expect(diffComponentToPatches(doc)).toEqual([])
+      }
+      if (rule.kind === 'rule') {
+        expectTypeOf(value).toExtend<typeof rule.matchType>()
+      }
+    }
+    expect(viewComponentDocument('connector', { connectionType: 'FutureDatabase' })).toHaveProperty(
+      'connectorType',
+      'FutureDatabase',
+    )
+    expect(viewComponentDocument('rule', { matchType: 'MATCH_ANY' })).toHaveProperty(
+      'matchType',
+      'matchAny',
+    )
+  })
+
+  it('infers aggregation only from explicit aggregations when service type is absent', () => {
+    const aggregation = { aggregations: [{ column: 'X' }] }
+    const parse = (dataRequest: Row) =>
+      viewComponentDocument('data_request', {
+        serviceRequestSteps: [{ type: 'dataRequest', dataRequest }],
+      })
+    const doc = parse({ aggregation })
+    expect(doc).toHaveProperty('actionType', 'aggregation')
+    expect(diffComponentToPatches(doc)).toEqual([])
+    expect(parse({ aggregation, dataServiceType: 'FUTURE' })).toHaveProperty('actionType', 'FUTURE')
+    expect(parse({ returnFields: [{ column: 'X' }] })).toHaveProperty('actionType', undefined)
+    expect(parse({ aggregation, dataServiceType: ' ' })).toHaveProperty('actionType', undefined)
+  })
+
+  it('rejects notification-only edits on messages and saves them on notifications', () => {
+    const message = viewComponentDocument('message', { subject: 'S' })
+    const notification = viewComponentDocument('notification', { subject: 'S' })
+    if (message.kind !== 'message' || notification.kind !== 'notification') {
+      throw new Error('Wrong family')
+    }
+    for (const edit of [
+      { oncePerSubscriber: true },
+      { watchlistUDOName: 'W' },
+      { scheduleUDOName: 'S' },
+    ]) {
+      const changed = { ...message, ...edit }
+      expectTypeOf(changed).not.toExtend<ComponentCodecDocument>()
+      expect(() =>
+        serializeComponentDocument(changed as unknown as ComponentCodecDocument),
+      ).toThrow(/notification/i)
+      expect(serializeComponentDocument({ ...notification, ...edit })).toMatchObject(edit)
+    }
+    expect(serializeComponentDocument({ ...message, subject: 'New' })).toEqual({ subject: 'New' })
+  })
+})
+
+describe('wire inspection', () => {
+  it('follows only valid list, branch and service positions', () => {
+    expect.soft(isWirePathVerified('orchestration', 'name[0]')).toBe(false)
+    expect
+      .soft(isWirePathVerified('orchestration', 'steps[0].transformations[0].trueActions[0].input'))
+      .toBe(false)
+    expect
+      .soft(isWirePathVerified('logic_extension', 'statements[0].thenStatements[0].target'))
+      .toBe(true)
+    expect
+      .soft(isWirePathVerified('data_request', 'serviceRequestSteps[1].dataRequest.targetName'))
+      .toBe(false)
+    expect(
+      isWirePathVerified('data_request', 'serviceRequestSteps[0].dataRequest.targetName'),
+    ).toBe(true)
+    expect(
+      isWirePathVerified(
+        'data_request',
+        'serviceRequestSteps[0].dataRequest.query.complexQuery[2].query.condition[1].value',
+      ),
+    ).toBe(true)
+    expect(
+      isWirePathVerified(
+        'orchestration',
+        'steps.0.falseActions.2.trueActions.1.transformations.0.input',
+      ),
+    ).toBe(true)
+    expect(
+      isWirePathVerified(
+        'logic_extension',
+        'lexDefinition.statements[0].parameters.if.statements[2].body[0].target',
+      ),
+    ).toBe(true)
+    expect(isWirePathVerified('logic_extension', 'statements[0].unknown.then[0].target')).toBe(
+      false,
+    )
+  })
+
+  it('keeps unsupported fields, opaque slots and malformed modeled values', () => {
+    for (const [steps, path, value] of [
+      [[{ type: 'Pause', retryCount: 3 }], 'steps[0].retryCount', 3],
+      [[null, { type: 'Pause' }], 'steps[0]', null],
+      ['legacy', 'steps', 'legacy'],
+      [[{ type: 'Pause', transformations: [false] }], 'steps[0].transformations[0]', false],
+      [[{ type: 'Pause', continueOnError: 'unknown' }], 'steps[0].continueOnError', 'unknown'],
+    ] as const) {
+      expect
+        .soft(extractKeptAsSavedEntries('orchestration', { steps }))
+        .toEqual([expect.objectContaining({ path, value })])
+    }
+    expect(extractKeptAsSavedEntries('whitelist', { entries: ['OK', null] })).toEqual([
+      expect.objectContaining({ path: 'entries[1]', value: null }),
+    ])
+    const other = { dataRequest: { targetName: 'Other' } }
+    expect(
+      extractKeptAsSavedEntries('data_request', { serviceRequestSteps: [{}, other] }),
+    ).toContainEqual(expect.objectContaining({ path: 'serviceRequestSteps[1]', value: other }))
+  })
+
+  it('reports the form action gate on the command alias', () => {
+    const path = 'serviceRequestSteps[0].formActions[0].command'
+    expect(
+      extractKeptAsSavedEntries('form_request', {
+        serviceRequestSteps: [{ formActions: [{ command: 'Press' }] }],
+      }),
+    ).toEqual([
+      expect.objectContaining({ path, reason: 'unverified-wire-spelling', specRef: '6.2' }),
+    ])
+    expect(
+      extractKeptAsSavedEntries('orchestration', {
+        steps: [{ trueActions: [{ exceptionProcess: 'X' }] }],
+      }),
+    ).toContainEqual(
+      expect.objectContaining({ path: 'steps[0].trueActions[0].exceptionProcess', specRef: '5.6' }),
+    )
+    expect(isWirePathKnown('form_request', path)).toBe(true)
+    expect(isWirePathVerified('form_request', path)).toBe(false)
+    expect(isWirePathEditable('form_request', path)).toBe(false)
+    expect(isWirePathKnown('logic_extension', 'lexDefinition')).toBe(true)
+    expect(isWirePathEditable('logic_extension', 'lexDefinition')).toBe(false)
+    expect(isWirePathEditable('logic_extension', 'lexDefinition.statements[0].target')).toBe(true)
+    expect(isWirePathKnown('orchestration', 'name[0]')).toBe(false)
+    expect(isWirePathEditable('orchestration', 'steps[1].trueActions[3].retryCount')).toBe(false)
+    expect(
+      isWirePathEditable('data_request', 'serviceRequestSteps[1].dataRequest.targetName'),
+    ).toBe(false)
+    expect(isWirePathVerified('logic_extension', 'lexDefinition')).toBe(true)
   })
 })

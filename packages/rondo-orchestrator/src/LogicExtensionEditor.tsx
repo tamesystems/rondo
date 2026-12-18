@@ -138,9 +138,9 @@ function summarizeStatement(stmt: LogicExtensionStatement): string {
     case 'business_function':
       return `${stmt.bfnName}.${stmt.functionName}()`
     case 'array_op':
-      return `${stmt.arrayName}.${stmt.action}(${stmt.value})`
+      return `${stmt.arrayName}.${stmt.action ?? ''}(${stmt.value})`
     case 'diagnostics':
-      return `[${stmt.level.toUpperCase()}] ${stmt.message}`
+      return `[${stmt.level?.toUpperCase() ?? ''}] ${stmt.message}`
   }
 }
 
@@ -439,7 +439,7 @@ function renderStatementInlineEditor(
             <SelectField
               id={`lex-act-${stmt.id}`}
               label="Action"
-              value={stmt.action}
+              value={stmt.action ?? ''}
               options={[
                 { value: 'append', label: 'Append Item' },
                 { value: 'length', label: 'Store Length' },
@@ -468,7 +468,7 @@ function renderStatementInlineEditor(
             <SelectField
               id={`lex-lvl-${stmt.id}`}
               label="Severity"
-              value={stmt.level}
+              value={stmt.level ?? ''}
               options={[
                 { value: 'info', label: 'Info' },
                 { value: 'warning', label: 'Warning' },
@@ -832,7 +832,7 @@ function renderParametersCard(
                 }),
               ]}
             >
-              {param.ioType.toUpperCase()}
+              {param.ioType?.toUpperCase()}
             </button>
             <button
               type="button"
@@ -863,7 +863,7 @@ function nextParamIoType(ioType: LogicExtensionParam['ioType']): LogicExtensionP
   return 'in'
 }
 
-function diagToneForLevel(level: 'info' | 'warning' | 'error'): 'info' | 'warning' | 'danger' {
+function diagToneForLevel(level: string): 'info' | 'warning' | 'danger' {
   if (level === 'error') {
     return 'danger'
   }

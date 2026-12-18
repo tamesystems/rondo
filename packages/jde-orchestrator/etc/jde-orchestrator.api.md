@@ -142,7 +142,7 @@ export interface ConnectorDoc {
     // (undocumented)
     readonly connectionName: string;
     // (undocumented)
-    readonly connectorType: "rest" | "orchestration" | "ftp" | "database" | "openApi";
+    readonly connectorType: "rest" | "orchestration" | "ftp" | "database" | "openApi" | (string & {}) | undefined;
     // (undocumented)
     readonly description: string;
     // (undocumented)
@@ -259,7 +259,7 @@ export interface CustomRequestDoc {
     // (undocumented)
     readonly scriptLanguage?: string | undefined;
     // (undocumented)
-    readonly scriptType: "groovy" | "java";
+    readonly scriptType: "groovy" | "java" | (string & {}) | undefined;
     // (undocumented)
     readonly sourceFingerprint: string;
 }
@@ -267,7 +267,7 @@ export interface CustomRequestDoc {
 // @public
 export interface DataRequestDoc {
     // (undocumented)
-    readonly actionType: "select" | "aggregation";
+    readonly actionType: "select" | "aggregation" | (string & {}) | undefined;
     // (undocumented)
     readonly countVariableName?: string | undefined;
     // (undocumented)
@@ -297,7 +297,7 @@ export interface DataRequestDoc {
     // (undocumented)
     readonly targetName: string;
     // (undocumented)
-    readonly targetType: "table" | "view";
+    readonly targetType: "table" | "view" | (string & {}) | undefined;
 }
 
 // @public
@@ -638,6 +638,12 @@ export function isRecordedGoldenTrace(trace: GoldenExecutionTrace): boolean;
 export function isValidNativeWireStepType(rawType: string, rawSubType?: string): boolean;
 
 // @public
+export function isWirePathEditable(componentId: StudioComponentId, dotPath: string): boolean;
+
+// @public
+export function isWirePathKnown(componentId: StudioComponentId, dotPath: string): boolean;
+
+// @public
 export function isWirePathVerified(componentId: StudioComponentId, dotPath: string): boolean;
 
 // @public
@@ -673,7 +679,7 @@ export interface KeptAsSavedEntry {
     // (undocumented)
     readonly path: string;
     // (undocumented)
-    readonly reason: "unmodeled" | "unverified-wire-spelling";
+    readonly reason: "unmodeled" | "unverified-wire-spelling" | "read-only";
     // (undocumented)
     readonly specRef?: string | undefined;
     // (undocumented)
@@ -720,7 +726,7 @@ export interface LogicExtensionParam {
     // (undocumented)
     readonly extra: Readonly<Record<string, unknown>>;
     // (undocumented)
-    readonly ioType: "in" | "out" | "both";
+    readonly ioType: "in" | "out" | "both" | (string & {}) | undefined;
     // (undocumented)
     readonly name: string;
 }
@@ -770,14 +776,14 @@ export type LogicExtensionStatement = {
     readonly id: string;
     readonly kind: "array_op";
     readonly arrayName: string;
-    readonly action: "append" | "clear" | "length";
+    readonly action: "append" | "clear" | "length" | (string & {}) | undefined;
     readonly value: string;
     readonly label?: string | undefined;
     readonly extra: Readonly<Record<string, unknown>>;
 } | {
     readonly id: string;
     readonly kind: "diagnostics";
-    readonly level: "info" | "warning" | "error";
+    readonly level: "info" | "warning" | "error" | (string & {}) | undefined;
     readonly message: string;
     readonly label?: string | undefined;
     readonly extra: Readonly<Record<string, unknown>>;
@@ -804,38 +810,29 @@ export type NativeWireStepType = "ServiceRequest" | "Rule" | "CrossReference" | 
 export function normalizeLifecycleState(groupOrStatus: string | number | undefined): UdoLifecycleState;
 
 // @public
-export interface NotificationDoc {
-    // (undocumented)
-    readonly actionable?: boolean | undefined;
-    // (undocumented)
-    readonly body: string;
-    // (undocumented)
-    readonly description: string;
-    // (undocumented)
-    readonly fallbackName?: string;
-    // (undocumented)
-    readonly kind: "notification" | "message";
-    // (undocumented)
+export type NotificationDoc = {
     readonly name: string;
-    // (undocumented)
-    readonly oncePerSubscriber?: boolean | undefined;
-    // (undocumented)
-    readonly rawSnapshot: Readonly<Record<string, unknown>>;
-    // (undocumented)
-    readonly scheduleUDOName?: string | undefined;
-    // (undocumented)
-    readonly shortcutApp?: string | undefined;
-    // (undocumented)
-    readonly shortcutForm?: string | undefined;
-    // (undocumented)
-    readonly shortcutVersion?: string | undefined;
-    // (undocumented)
-    readonly sourceFingerprint: string;
-    // (undocumented)
+    readonly description: string;
     readonly subject: string;
-    // (undocumented)
+    readonly body: string;
+    readonly shortcutApp?: string | undefined;
+    readonly shortcutForm?: string | undefined;
+    readonly shortcutVersion?: string | undefined;
+    readonly actionable?: boolean | undefined;
+    readonly sourceFingerprint: string;
+    readonly fallbackName?: string;
+    readonly rawSnapshot: Readonly<Record<string, unknown>>;
+} & ({
+    readonly kind: "notification";
+    readonly oncePerSubscriber?: boolean | undefined;
     readonly watchlistUDOName?: string | undefined;
-}
+    readonly scheduleUDOName?: string | undefined;
+} | {
+    readonly kind: "message";
+    readonly oncePerSubscriber?: never;
+    readonly watchlistUDOName?: never;
+    readonly scheduleUDOName?: never;
+});
 
 // @public
 export interface OmwPromotionManifest {
@@ -1155,7 +1152,7 @@ export interface RuleDoc {
     // (undocumented)
     readonly kind: "rule";
     // (undocumented)
-    readonly matchType: "matchAll" | "matchAny";
+    readonly matchType: "matchAll" | "matchAny" | (string & {}) | undefined;
     // (undocumented)
     readonly name: string;
     // (undocumented)

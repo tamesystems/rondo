@@ -913,6 +913,9 @@ function outputEdits(raw: Native, row: OrchestrationOutputSpec): WirePatch[] {
   const nameKey = !('name' in raw) && 'alias' in raw ? 'alias' : 'name'
   leaf(patches, nameKey, outputName(raw), row.name)
   leaf(patches, sourceKey, readExactOptionalString(raw, sourceKey), row.source)
+  if (typeof raw.source === 'string' && row.source === undefined && 'returnControlID' in raw) {
+    patches.push({ op: 'clear', path: ['returnControlID'] })
+  }
   leaf(patches, 'alias', readExactOptionalString(raw, 'alias'), row.alias)
   leaf(patches, 'type', raw.type === undefined ? undefined : normalizeDataType(raw.type), row.type)
   return patches

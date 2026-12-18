@@ -169,6 +169,8 @@ export {
   readSchemaField,
   buildFieldPatches,
   buildHeaderPatches,
+  isWirePathKnown,
+  isWirePathEditable,
   isWirePathVerified,
   extractKeptAsSavedEntries,
 } from './family-schema.ts'

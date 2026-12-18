@@ -360,7 +360,7 @@ export interface LogicExtensionTraceEntry {
 }
 
 export interface LogicExtensionDiagnosticLog {
-  readonly level: 'info' | 'warning' | 'error'
+  readonly level: string
   readonly message: string
 }
 
@@ -591,7 +591,7 @@ function executeArrayOp(
   ctx.trace.push({
     statementId: stmt.id,
     kind: stmt.kind,
-    summary: `Array ${stmt.arrayName}.${stmt.action}(${stmt.value})`,
+    summary: `Array ${stmt.arrayName}.${stmt.action ?? ''}(${stmt.value})`,
   })
 }
 
@@ -628,11 +628,11 @@ function executeDiagnostics(
   const msg = stmt.message.replaceAll(/\$\{([^}]+)\}/g, (_m, k: string) =>
     formatSimValue(ctx.vars[k.trim()]),
   )
-  ctx.diagnostics.push({ level: stmt.level, message: msg })
+  ctx.diagnostics.push({ level: stmt.level ?? '', message: msg })
   ctx.trace.push({
     statementId: stmt.id,
     kind: stmt.kind,
-    summary: `[${stmt.level.toUpperCase()}] ${msg}`,
+    summary: `[${stmt.level?.toUpperCase() ?? ''}] ${msg}`,
   })
 }
 
