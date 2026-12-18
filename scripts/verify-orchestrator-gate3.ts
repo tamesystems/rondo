@@ -116,15 +116,19 @@ function makeStubReadClient(
       return []
     },
     async getSingleUdo(udoType, omwObjectName) {
+      const metaData = getMeta()
       return {
         omwObjectName,
         name: SAMPLE_DOC_OPTIONS.name,
-        description: SAMPLE_DOC_OPTIONS.description,
+        description:
+          typeof metaData['description'] === 'string'
+            ? metaData['description']
+            : SAMPLE_DOC_OPTIONS.description,
         productCode: SAMPLE_DOC_OPTIONS.productCode,
         category: SAMPLE_DOC_OPTIONS.category,
         udoType,
         lifecycle: 'reserved',
-        metaData: getMeta(),
+        metaData,
         rawEnvelope: {},
       }
     },

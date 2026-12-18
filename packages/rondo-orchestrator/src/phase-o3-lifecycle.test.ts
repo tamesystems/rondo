@@ -155,6 +155,7 @@ describe('Orchestrator Studio Phase O-3: guarded writes, conflict/reconciliation
     const freshDoc = parseOrchestrationMetadata(freshSingle.metaData, {
       omwObjectName: 'ORCH_1',
       name: 'ORCH_Demo',
+      productCode: freshSingle.productCode,
       lifecycle: 'personal',
     })
     const editedDoc = { ...freshDoc, description: 'My clean update' }

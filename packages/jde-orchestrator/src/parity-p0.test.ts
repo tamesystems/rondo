@@ -25,11 +25,7 @@ import {
   type OrchestrationStepType,
   type RuleDoc,
 } from './index.ts'
-import {
-  createStudioWriteClient,
-  type StudioReadClient,
-  type StudioSingleUdoResponse,
-} from './studio.ts'
+import { createStudioWriteClient, type StudioWriteClientOptions } from './studio.ts'
 
 describe('Wave 1 (P0) — Native JDE 9.2.26.2 Wire Discriminators & New Step Serialization', () => {
   const NATIVE_CASES = [
@@ -971,30 +967,36 @@ describe('Wave 1 (P0) — 100% Exact Zero-Delta No-Op Round-Trip Across All 15 L
 })
 
 describe('Wave 1 (P0) — StudioWriteClient Project/Note Preservation, Phantom ID Rejection & Payload Guards', () => {
-  function makeReadClient(metaData: Record<string, unknown>): StudioReadClient {
+  function makeReadClient(
+    metaData: Record<string, unknown>,
+  ): StudioWriteClientOptions['readClient'] {
     return {
-      async getActionSecurity() {
+      async getActionSecurity(udoType) {
         return {
-          udoType: 'ORCH',
+          udoType,
           objectTypeEnabled: true,
           createAuthority: true,
           reserveAuthority: true,
           publishAuthority: true,
         }
       },
-      async getSingleUdo(udoType: string, omwObjectName: string): Promise<StudioSingleUdoResponse> {
+      async getSingleUdo(udoType, omwObjectName) {
+        const snapshot =
+          omwObjectName === 'ORC_SAFE_COPY_99'
+            ? { ...metaData, name: 'ORCH_Safe_Copy', shortDesc: 'Copy', productCode: '55' }
+            : metaData
         return {
           omwObjectName,
-          name: typeof metaData['name'] === 'string' ? metaData['name'] : omwObjectName,
+          name: typeof snapshot['name'] === 'string' ? snapshot['name'] : omwObjectName,
           udoType,
-          description: '',
-          productCode: '55',
+          description: typeof snapshot['shortDesc'] === 'string' ? snapshot['shortDesc'] : '',
+          productCode: typeof snapshot['productCode'] === 'string' ? snapshot['productCode'] : '',
           lifecycle: 'personal',
-          metaData,
+          metaData: snapshot,
           rawEnvelope: {},
         }
       },
-    } as unknown as StudioReadClient
+    }
   }
 
   function saveWithReply(reply: unknown, omwObjectName = 'ORC_CHECK') {

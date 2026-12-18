@@ -460,7 +460,7 @@ describe('M10 E3 cross-lane step transfer', () => {
 })
 
 describe('M10 E3 cross-lane transfer outgoing save', () => {
-  function makeReadClient(metaData: Record<string, unknown>): StudioReadClient {
+  function makeReadClient(getMetaData: () => Record<string, unknown>): StudioReadClient {
     return {
       async getActionSecurity() {
         return {
@@ -476,7 +476,7 @@ describe('M10 E3 cross-lane transfer outgoing save', () => {
         omwObjectName: string,
       ): Promise<StudioSingleUdoResponse> {
         return {
-          ...makeSingle(metaData),
+          ...makeSingle(getMetaData()),
           udoType,
           omwObjectName,
         }
@@ -493,9 +493,10 @@ describe('M10 E3 cross-lane transfer outgoing save', () => {
     }
     const { moved } = makeTransfer(metaData, alias, true)
     const requests: { url: string; body: Record<string, unknown> }[] = []
+    let stored: Record<string, unknown> = metaData
     const client = createStudioWriteClient({
       allowInsecureHttp: true,
-      readClient: makeReadClient(metaData),
+      readClient: makeReadClient(() => stored),
       session: {
         endpoint: 'http://localhost:7077',
         token: 'TOK',
@@ -509,6 +510,7 @@ describe('M10 E3 cross-lane transfer outgoing save', () => {
           url: String(input),
           body: JSON.parse(typeof rawBody === 'string' ? rawBody : '{}') as Record<string, unknown>,
         })
+        stored = JSON.parse(String(requests.at(-1)?.body['metaData'])) as Record<string, unknown>
         return new Response(JSON.stringify({ omwObjectName: 'ORC_1', success: true }), {
           status: 200,
         })
@@ -539,7 +541,7 @@ describe('M10 E3 cross-lane transfer outgoing save', () => {
     const requests: string[] = []
     const client = createStudioWriteClient({
       allowInsecureHttp: true,
-      readClient: makeReadClient(metaData),
+      readClient: makeReadClient(() => metaData),
       session: {
         endpoint: 'http://localhost:7077',
         token: 'TOK',

@@ -23,12 +23,13 @@ import {
   serializeOrchestrationMetadata,
   type OrchestrationDocument,
 } from './graph-ir.ts'
-import type { StudioReadClient, StudioReadSession } from './studio.ts'
+import type { StudioReadClient, StudioReadSession, StudioSingleUdoResponse } from './studio.ts'
 import {
   normalizeLifecycleState,
   type StudioUdoType,
   type UdoLifecycleState,
 } from './udo-catalog.ts'
+import { diffWireTrees } from './wire-patch.ts'
 
 // Guarded online EnterpriseOne Orchestrator Studio write adapter (Gate 3 — verified live against
 // Oracle EnterpriseOne Tools 9.2.26.2 with zero-residue round-trip, conflict, and reconciliation).
@@ -125,7 +126,9 @@ export class StudioConflictError extends Error {
     readonly serverDoc: OrchestrationDocument
   }) {
     super(
-      `Conflict detected saving ${options.omwObjectName}: expected fingerprint ${options.expectedFingerprint}, but server has ${options.actualFingerprint}. Refresh and review changes before retrying.`,
+      options.expectedFingerprint === options.actualFingerprint
+        ? `Studio returned a different object or changed fields for ${options.omwObjectName}. Refresh and review changes before retrying.`
+        : `Conflict detected saving ${options.omwObjectName}: expected fingerprint ${options.expectedFingerprint}, but server has ${options.actualFingerprint}. Refresh and review changes before retrying.`,
     )
     this.name = 'StudioConflictError'
     this.omwObjectName = options.omwObjectName
@@ -276,72 +279,66 @@ export interface AmbiguousWriteReconciliation {
   readonly detail: string
 }
 
-function computeSemanticDocFingerprint(doc: OrchestrationDocument): string {
-  return computeSourceFingerprint({
+function saveEnvelope(doc: OrchestrationDocument | StudioSingleUdoResponse) {
+  return {
     name: doc.name,
     description: doc.description,
     productCode: doc.productCode,
-    inputs: doc.inputs.map((i) => ({ name: i.name, type: i.type, required: i.required === true })),
-    outputs: doc.outputs.map((o) => ({ name: o.name, source: o.source ?? '' })),
-    steps: doc.steps.map((s) => ({
-      name: s.name,
-      type: s.type,
-      udoName: s.udoName ?? '',
-      trueCount: s.trueActions.length,
-      falseCount: s.falseActions.length,
-    })),
-  })
+    category: doc.category ?? '',
+  }
 }
 
-// Only an orchestration with a visible change in its summary can tolerate server stamps.
-// Compare all three metadata records using the same header defaults, without envelope overrides.
-function compareOrchestrationSummaries(
-  expectedDoc: OrchestrationDocument,
-  intended: Readonly<Record<string, unknown>>,
-  server: Readonly<Record<string, unknown>>,
-): 'committed' | 'not_committed' | 'diverged' {
-  const summarize = (metaData: Readonly<Record<string, unknown>>) =>
-    computeSemanticDocFingerprint(
-      parseOrchestrationMetadata(metaData, { omwObjectName: expectedDoc.omwObjectName }),
-    )
-  const baselineSemantic = summarize(expectedDoc.rawSnapshot)
-  const intendedSemantic = summarize(intended)
-  if (intendedSemantic === baselineSemantic) {
-    return 'diverged'
-  }
-  const serverSemantic = summarize(server)
-  if (serverSemantic === intendedSemantic) {
-    return 'committed'
-  }
-  return serverSemantic === baselineSemantic ? 'not_committed' : 'diverged'
+function originalDocument(doc: OrchestrationDocument) {
+  // Parsed documents retain their original catalog overrides. Component wrappers without
+  // parse context supply their envelope directly, separately from the family metadata.
+  return doc.viewContext ? parseOrchestrationMetadata(doc.rawSnapshot, doc.viewContext) : doc
+}
+
+function matchesObject(live: StudioSingleUdoResponse, udoType: StudioUdoType, id: string) {
+  return live.omwObjectName === id && live.udoType === udoType
+}
+
+interface SaveSnapshot {
+  readonly envelope: ReturnType<typeof saveEnvelope>
+  readonly metaData: Readonly<Record<string, unknown>>
+}
+
+function matchesSave(
+  udoType: StudioUdoType,
+  expected: SaveSnapshot,
+  observed: SaveSnapshot,
+): boolean {
+  // Allow only the numeric updateTime stamped at the ORCH metadata root.
+  return diffWireTrees(expected, observed).every(
+    ({ segments, before, after }) =>
+      udoType === 'ORCH' &&
+      segments.length === 2 &&
+      segments[0] === 'metaData' &&
+      segments[1] === 'updateTime' &&
+      (before === undefined || typeof before === 'number') &&
+      typeof after === 'number',
+  )
 }
 
 function compareStudioWrite(
   udoType: StudioUdoType,
-  expectedDoc: OrchestrationDocument,
-  intended: Readonly<Record<string, unknown>>,
-  server: Readonly<Record<string, unknown>>,
-  serverFingerprint: string,
+  baseline: SaveSnapshot,
+  intended: SaveSnapshot,
+  server: SaveSnapshot,
 ): 'committed' | 'not_committed' | 'diverged' {
-  const intendedFingerprint = computeSourceFingerprint(intended)
-  if (
-    intendedFingerprint !== expectedDoc.sourceFingerprint &&
-    serverFingerprint === expectedDoc.sourceFingerprint
-  ) {
-    return 'not_committed'
+  if (matchesSave(udoType, baseline, intended)) {
+    return 'diverged'
   }
-  if (serverFingerprint === intendedFingerprint) {
-    return 'committed'
+  if (matchesSave(udoType, intended, server)) {
+    return matchesSave(udoType, baseline, server) ? 'diverged' : 'committed'
   }
-  return udoType === 'ORCH'
-    ? compareOrchestrationSummaries(expectedDoc, intended, server)
-    : 'diverged'
+  // A changed stamp alone is insufficient evidence that a retry is safe.
+  return diffWireTrees(baseline, server).length === 0 ? 'not_committed' : 'diverged'
 }
 
 /**
- * Re-reads a UDO after an ambiguous save. Pass the same pre-serialized metadata supplied to
- * saveUdo when editing a component through its family codec. Only ORCH supports semantic
- * comparison, and only when the summary distinguishes the edit from its baseline.
+ * Re-reads a UDO after an ambiguous save. Preserve the original rawSnapshot and viewContext
+ * on the edited document and pass the same explicit family metadata supplied to saveUdo.
  *
  * @public
  */
@@ -353,11 +350,18 @@ export async function reconcileAmbiguousStudioWrite(
   intendedMetaData?: Readonly<Record<string, unknown>>,
 ): Promise<AmbiguousWriteReconciliation> {
   try {
+    const original = originalDocument(expectedDoc)
+    const baseline = { envelope: saveEnvelope(original), metaData: original.rawSnapshot }
+    const hasBaseline =
+      computeSourceFingerprint(baseline.metaData) === expectedDoc.sourceFingerprint
+    const intended = {
+      envelope: saveEnvelope(expectedDoc),
+      metaData: prepareStudioWritePayload(udoType, expectedDoc, intendedMetaData, true),
+    }
     const single = await readClient.getSingleUdo(udoType, omwObjectName)
     const serverFingerprint = computeSourceFingerprint(single.metaData)
     if (
-      single.omwObjectName !== omwObjectName ||
-      single.udoType !== udoType ||
+      !matchesObject(single, udoType, omwObjectName) ||
       (expectedDoc.omwObjectName !== '' && expectedDoc.omwObjectName !== omwObjectName)
     ) {
       return {
@@ -367,14 +371,10 @@ export async function reconcileAmbiguousStudioWrite(
         detail: `Studio returned a different object. Reload ${omwObjectName} before retrying.`,
       }
     }
-    const intended = prepareStudioWritePayload(udoType, expectedDoc, intendedMetaData, false)
-    const status = compareStudioWrite(
-      udoType,
-      expectedDoc,
-      intended,
-      single.metaData,
-      serverFingerprint,
-    )
+    const observed = { envelope: saveEnvelope(single), metaData: single.metaData }
+    const status = hasBaseline
+      ? compareStudioWrite(udoType, baseline, intended, observed)
+      : 'diverged'
     if (status === 'committed') {
       return {
         status: 'committed',
@@ -395,7 +395,7 @@ export async function reconcileAmbiguousStudioWrite(
       status: 'diverged',
       serverFingerprint,
       serverLifecycle: single.lifecycle,
-      detail: `Server metadata diverged (fp:${serverFingerprint}, expected baseline ${expectedDoc.sourceFingerprint}). Reload and diff before retrying.`,
+      detail: 'Studio could not confirm the save. Reload and compare the changes before retrying.',
     }
   } catch (caught: unknown) {
     return {
@@ -525,9 +525,14 @@ async function assertPreSaveFingerprint(
   udoType: StudioUdoType,
   doc: OrchestrationDocument,
 ): Promise<void> {
+  const original = saveEnvelope(originalDocument(doc))
   const live = await readClient.getSingleUdo(udoType, doc.omwObjectName)
   const actualFingerprint = computeSourceFingerprint(live.metaData)
-  if (actualFingerprint !== doc.sourceFingerprint) {
+  if (
+    !matchesObject(live, udoType, doc.omwObjectName) ||
+    actualFingerprint !== doc.sourceFingerprint ||
+    diffWireTrees(original, saveEnvelope(live)).length
+  ) {
     const serverDoc = parseOrchestrationMetadata(live.metaData, {
       omwObjectName: live.omwObjectName,
       name: live.name,
@@ -543,6 +548,32 @@ async function assertPreSaveFingerprint(
       serverDoc,
     })
   }
+}
+
+async function refreshSaveFingerprint(
+  readClient: Pick<StudioReadClient, 'getSingleUdo'>,
+  udoType: StudioUdoType,
+  id: string,
+  submitted: SaveSnapshot,
+): Promise<string> {
+  // Do not adopt another writer's intervening change as the baseline for our submission.
+  try {
+    const live = await readClient.getSingleUdo(udoType, id)
+    if (
+      matchesObject(live, udoType, id) &&
+      matchesSave(udoType, submitted, { envelope: saveEnvelope(live), metaData: live.metaData })
+    ) {
+      return computeSourceFingerprint(live.metaData)
+    }
+  } catch (cause: unknown) {
+    throw new OutcomeUnknownError(
+      'Could not read the saved object. Check JD Edwards before retrying.',
+      { cause },
+    )
+  }
+  throw new OutcomeUnknownError(
+    'The saved object differs from the submission. Reload and review the changes before retrying.',
+  )
 }
 
 function reportExpiry(
@@ -1078,19 +1109,18 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
     canWriteInEnvironment: canWrite,
     ...createStudioReserveOps(env, options, postWrite),
 
-    async saveUdo(udoType, doc, subType, saveOptions) {
+    async saveUdo(udoType, draft, subType, saveOptions) {
       assertWriteEnvironmentAllowed(env, options.policy)
+      const doc = { ...draft }
+      const envelope = saveEnvelope(doc)
+      const serialized = prepareStudioWritePayload(udoType, doc, saveOptions?.metaData, true)
       await assertActionAuthority(options.readClient, udoType, 'create')
       if (doc.omwObjectName.trim() !== '') {
         await assertPreSaveFingerprint(options.readClient, udoType, doc)
       }
-      const serialized = prepareStudioWritePayload(udoType, doc, saveOptions?.metaData, true)
       const raw = await postWrite(`/jderest/studio/udo/save/${encodeSeg(udoType)}`, {
         omwObjectName: doc.omwObjectName,
-        name: doc.name,
-        description: doc.description,
-        productCode: doc.productCode,
-        category: doc.category ?? '',
+        ...envelope,
         subType: subType ?? '',
         user: options.session.username,
         tokenProjectName: saveOptions?.tokenProjectName ?? '',
@@ -1100,14 +1130,17 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
       return {
         omwObjectName: savedId,
         lifecycle: doc.lifecycle === 'unknown' ? 'personal' : doc.lifecycle,
-        newFingerprint: computeSourceFingerprint(serialized),
+        newFingerprint: await refreshSaveFingerprint(options.readClient, udoType, savedId, {
+          envelope,
+          metaData: serialized,
+        }),
         message: `Saved ${savedId} to ${env} cleanly.`,
       }
     },
 
-    async saveAsUdo(request) {
+    async saveAsUdo(input) {
       assertWriteEnvironmentAllowed(env, options.policy)
-      await assertActionAuthority(options.readClient, request.udoType, 'create')
+      const request = { ...input }
       const updatedDoc: OrchestrationDocument = {
         ...request.doc,
         name: request.newName,
@@ -1121,14 +1154,13 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
         request.metaData,
         true,
       )
+      const envelope = saveEnvelope(updatedDoc)
+      await assertActionAuthority(options.readClient, request.udoType, 'create')
       const raw = await postWrite(
         `/jderest/studio/udo/saveas/${encodeSeg(request.udoType)}/${encodeSeg(request.sourceOmwObjectName)}`,
         {
           omwObjectName: request.sourceOmwObjectName,
-          name: request.newName,
-          description: request.description,
-          productCode: request.productCode,
-          category: request.category ?? '',
+          ...envelope,
           subType: request.subType ?? '',
           user: options.session.username,
           tokenProjectName: request.tokenProjectName ?? '',
@@ -1139,7 +1171,10 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
       return {
         omwObjectName: newId,
         lifecycle: 'personal',
-        newFingerprint: computeSourceFingerprint(serialized),
+        newFingerprint: await refreshSaveFingerprint(options.readClient, request.udoType, newId, {
+          envelope,
+          metaData: serialized,
+        }),
         message: `Created copy ${newId} from ${request.sourceOmwObjectName}.`,
       }
     },

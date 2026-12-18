@@ -1,7 +1,11 @@
 import { AisSessionExpiredError, OutcomeUnknownError } from '@tamesystems/jde-ais'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { parseOrchestrationMetadata, serializeOrchestrationMetadata } from './graph-ir.ts'
+import {
+  computeSourceFingerprint,
+  parseOrchestrationMetadata,
+  serializeOrchestrationMetadata,
+} from './graph-ir.ts'
 import {
   createOfflineStudioWriteClient,
   createStudioWriteClient,
@@ -22,7 +26,7 @@ function readMetadata(metaData: Record<string, unknown>): Pick<StudioReadClient,
         omwObjectName,
         name: 'Example',
         description: '',
-        productCode: '55',
+        productCode: '',
         lifecycle: 'personal',
         metaData,
         rawEnvelope: {},
@@ -47,7 +51,8 @@ describe('Gate 3 Orchestrator Studio write adapter & Oracle 9.2.26.2 wire contra
       expect(result.status).toBe(status)
       const editedDoc = { ...doc, rawSnapshot: intended }
       const implicit = await reconcileAmbiguousStudioWrite(read, 'SCHEDULE', 'SCH_1', editedDoc)
-      expect(implicit.status).toBe(status)
+      // An edited snapshot alone no longer proves the pre-save wire.
+      expect(implicit.status).toBe('diverged')
     },
   )
 
@@ -146,6 +151,7 @@ describe('Gate 3 Orchestrator Studio write adapter & Oracle 9.2.26.2 wire contra
     }
     const baselineDoc = parseOrchestrationMetadata(baselineMeta, {
       omwObjectName: 'ORC_PROBE',
+      productCode: '55',
       lifecycle: 'personal',
     })
     const editedDoc = {
@@ -171,7 +177,7 @@ describe('Gate 3 Orchestrator Studio write adapter & Oracle 9.2.26.2 wire contra
           rawEnvelope: {},
         }
       },
-    } as unknown as StudioReadClient
+    }
 
     const committed = await reconcileAmbiguousStudioWrite(stubRead, 'ORCH', 'ORC_PROBE', editedDoc)
     expect(committed.status).toBe('committed')
@@ -248,6 +254,206 @@ function writer(
 ) {
   return createStudioWriteClient({ session, readClient: reader, fetch, ...overrides })
 }
+
+describe('Studio save baselines', () => {
+  it.each([
+    ['new', false, 'diverged'],
+    ['old', true, 'diverged'],
+    ['new', true, 'committed'],
+    ['old', false, 'not_committed'],
+  ] as const)(
+    'compares the complete wire for shortDesc=%s and stateful=%s',
+    async (shortDesc, stateful, status) => {
+      const baseline = { name: 'A', shortDesc: 'old', stateful: false }
+      const doc = parseOrchestrationMetadata(baseline, { omwObjectName: 'A', productCode: '55' })
+      const read = {
+        async getSingleUdo() {
+          return {
+            ...(await reader.getSingleUdo('ORCH', 'A')),
+            description: shortDesc,
+            metaData: { name: 'A', shortDesc, stateful },
+          }
+        },
+      }
+      const result = await reconcileAmbiguousStudioWrite(read, 'ORCH', 'A', {
+        ...doc,
+        description: 'new',
+        stateful: true,
+      })
+      expect(result.status).toBe(status)
+    },
+  )
+
+  it.each([
+    ['Old', 'New', 'not_committed'],
+    ['New', 'New', 'committed'],
+    ['Other', 'New', 'diverged'],
+    ['Old', 'Old', 'diverged'],
+  ] as const)(
+    'checks schedule description %s against intent %s',
+    async (description, intended, status) => {
+      const metaData = { interval: 15 }
+      const doc = parseOrchestrationMetadata(metaData, {
+        omwObjectName: 'A',
+        description: 'Old',
+        productCode: '55',
+      })
+      const read = {
+        async getSingleUdo() {
+          return { ...(await reader.getSingleUdo('SCHEDULE', 'A')), description, metaData }
+        },
+      }
+      const result = await reconcileAmbiguousStudioWrite(read, 'SCHEDULE', 'A', {
+        ...doc,
+        description: intended,
+      })
+      expect(result.status).toBe(status)
+      if (status === 'diverged') {
+        expect(result.detail).toBe(
+          'Studio could not confirm the save. Reload and compare the changes before retrying.',
+        )
+      }
+    },
+  )
+
+  it.each([
+    { omwObjectName: 'B' },
+    { udoType: 'SREQ' },
+    { category: 'other' },
+    { name: 'B' },
+    { description: 'other' },
+    { productCode: '42' },
+  ])('blocks a save when only the preflight envelope differs by %j', async (change) => {
+    const live = await reader.getSingleUdo('ORCH', 'A')
+    const readClient = {
+      ...reader,
+      async getSingleUdo() {
+        return { ...live, ...change }
+      },
+    }
+    const fetch = vi.fn(async () => Response.json({ success: true }))
+    await expect(writer(fetch, { readClient }).saveUdo('ORCH', a)).rejects.toMatchObject({
+      name: 'StudioConflictError',
+      message:
+        'Studio returned a different object or changed fields for A. Refresh and review changes before retrying.',
+    })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('does not ignore nested stamps, opaque data, or a stale envelope on a stamped save', async () => {
+    const doc = { ...a, category: 'new' }
+    const intended = { ...base, vendor: { updateTime: 5, enabled: true } }
+    const live = await reader.getSingleUdo('ORCH', 'A')
+    const reconcile = (category: string, vendor: Record<string, unknown>) =>
+      reconcileAmbiguousStudioWrite(
+        {
+          async getSingleUdo() {
+            return { ...live, category, metaData: { ...base, updateTime: 2, vendor } }
+          },
+        },
+        'ORCH',
+        'A',
+        doc,
+        intended,
+      )
+    expect((await reconcile('new', { enabled: true, updateTime: 5 })).status).toBe('committed')
+    expect((await reconcile('', intended.vendor)).status).toBe('diverged')
+    expect((await reconcile('new', { ...intended.vendor, updateTime: 6 })).status).toBe('diverged')
+    expect((await reconcile('new', { ...intended.vendor, enabled: false })).status).toBe('diverged')
+  })
+
+  it('checks the original catalog fields before submitting an envelope edit', async () => {
+    const metaData = { interval: 15 }
+    const doc = parseOrchestrationMetadata(metaData, {
+      omwObjectName: 'A',
+      productCode: '55',
+      description: 'old',
+      category: 'one',
+    })
+    const live = await reader.getSingleUdo('SCHEDULE', 'A')
+    let category = 'one'
+    const readClient = {
+      ...reader,
+      async getSingleUdo() {
+        return { ...live, metaData, category }
+      },
+    }
+    const client = writer(
+      async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { category: string }
+        category = body.category
+        return Response.json({ success: true })
+      },
+      { readClient },
+    )
+    await client.saveUdo('SCHEDULE', { ...doc, category: 'two' })
+    expect(category).toBe('two')
+  })
+
+  it.each(['unreadable', 'object', 'type', 'envelope', 'metadata'])(
+    'keeps a mismatched or unavailable post-save read uncertain (%s)',
+    async (scenario) => {
+      const live = await reader.getSingleUdo('ORCH', 'A')
+      const fetch = vi.fn(async () => Response.json({ success: true }))
+      const readClient = {
+        ...reader,
+        async getSingleUdo() {
+          if (!fetch.mock.calls.length) {
+            return live
+          }
+          if (scenario === 'unreadable') {
+            throw new Error('offline')
+          }
+          return {
+            ...live,
+            omwObjectName: scenario === 'object' ? 'B' : 'A',
+            udoType: scenario === 'type' ? 'SREQ' : 'ORCH',
+            category: scenario === 'envelope' ? 'other' : '',
+            metaData: { ...base, stateful: scenario === 'metadata' },
+          }
+        },
+      }
+      await expect(writer(fetch, { readClient }).saveUdo('ORCH', a)).rejects.toMatchObject({
+        name: 'OutcomeUnknownError',
+        message:
+          scenario === 'unreadable'
+            ? 'Could not read the saved object. Check JD Edwards before retrying.'
+            : 'The saved object differs from the submission. Reload and review the changes before retrying.',
+      })
+      expect(fetch).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('uses the observed updateTime for two consecutive saves', async () => {
+    const live = { ...(await reader.getSingleUdo('ORCH', 'A')) }
+    const readClient = {
+      ...reader,
+      async getSingleUdo() {
+        return live
+      },
+    }
+    let stamp = 1
+    const client = writer(
+      async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { metaData: string }
+        const submitted = JSON.parse(body.metaData) as Record<string, unknown>
+        live.metaData = { ...submitted, updateTime: ++stamp }
+        return Response.json({ success: true })
+      },
+      { readClient },
+    )
+    const first = await client.saveUdo('ORCH', a)
+    const second = await client.saveUdo('ORCH', {
+      ...a,
+      sourceFingerprint: first.newFingerprint,
+      stateful: true,
+    })
+    expect(first.newFingerprint).toBe(computeSourceFingerprint({ ...base, updateTime: 2 }))
+    expect(second.newFingerprint).toBe(
+      computeSourceFingerprint({ ...base, stateful: true, updateTime: 3 }),
+    )
+  })
+})
 
 describe('Live Studio write evidence', () => {
   it.each(['fetch', 'text', '503 text'])(
@@ -448,9 +654,26 @@ describe('Live Studio write evidence', () => {
     )
   })
   it('retains the outer copy ID with an empty activeObject', async () => {
+    const metaData = { ...base, name: 'B', shortDesc: 'copy', updateTime: 2 }
+    const readClient: StudioWriteClientOptions['readClient'] = {
+      ...reader,
+      async getSingleUdo(type, id) {
+        return {
+          ...(await reader.getSingleUdo(type, id)),
+          name: 'B',
+          description: 'copy',
+          metaData,
+        }
+      },
+    }
     await expect(
-      writer(async () => Response.json({ omwObjectName: 'B', activeObject: {} })).saveAsUdo(copy),
-    ).resolves.toMatchObject({ omwObjectName: 'B' })
+      writer(async () => Response.json({ omwObjectName: 'B', activeObject: {} }), {
+        readClient,
+      }).saveAsUdo(copy),
+    ).resolves.toMatchObject({
+      omwObjectName: 'B',
+      newFingerprint: computeSourceFingerprint(metaData),
+    })
   })
 
   it.each([
@@ -473,7 +696,17 @@ describe('Live Studio write evidence', () => {
 
   it('validates serialized branches and leaves component-specific steps alone', async () => {
     const fetch = vi.fn(async () => Response.json({ success: true }))
-    const client = writer(fetch)
+    const metaData = { steps: [{ type: 'component' }] }
+    const readClient = {
+      ...reader,
+      async getSingleUdo() {
+        return {
+          ...(await reader.getSingleUdo('SREQ', 'A')),
+          metaData: fetch.mock.calls.length ? metaData : base,
+        }
+      },
+    }
+    const client = writer(fetch, { readClient })
     const hidden = { type: 'Rule', toJSON: () => ({ type: 'Rule', falseActions: [null] }) }
     await expect(client.saveAsUdo({ ...copy, metaData: { steps: [hidden] } })).rejects.toThrow(
       /Refused to save/,
@@ -482,9 +715,9 @@ describe('Live Studio write evidence', () => {
       client.saveUdo('ORCH', a, undefined, { metaData: { value: 1n } }),
     ).rejects.toBeInstanceOf(TypeError)
     expect(fetch).not.toHaveBeenCalled()
-    await expect(
-      client.saveUdo('SREQ', a, undefined, { metaData: { steps: [{ type: 'component' }] } }),
-    ).resolves.toMatchObject({ omwObjectName: 'A' })
+    await expect(client.saveUdo('SREQ', a, undefined, { metaData })).resolves.toMatchObject({
+      omwObjectName: 'A',
+    })
   })
 
   it('checks export expiry before reading bytes and accepts a ZIP signature', async () => {
