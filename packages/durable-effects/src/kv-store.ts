@@ -201,79 +201,80 @@ async function readIndexedKeys(
   indexKey: string,
 ): Promise<readonly string[]> {
   const raw = await readRawFromStorage(storage, indexKey)
-  if (raw === null || raw.trim() === '') {
+  if (raw === null) {
     return []
   }
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) {
-      return []
+    if (
+      Array.isArray(parsed) &&
+      parsed.every((item): item is string => typeof item === 'string' && item !== indexKey)
+    ) {
+      return parsed
     }
-    return parsed.filter((item): item is string => typeof item === 'string' && item !== indexKey)
-  } catch {
-    return []
+  } catch (cause: unknown) {
+    throw new CheckpointWriteError('Invalid key-value journal catalog.', {
+      scopeKey: indexKey,
+      cause,
+    })
   }
+  throw new CheckpointWriteError('Invalid key-value journal catalog.', { scopeKey: indexKey })
 }
 
 async function enumerateStorageKeys(
   storage: KeyValueStorageLike,
   indexKey: string,
 ): Promise<readonly string[]> {
-  if (typeof storage.keys === 'function') {
-    try {
+  try {
+    if (typeof storage.keys === 'function') {
       const keys = await storage.keys()
       return keys.filter((key) => key !== indexKey)
-    } catch (cause: unknown) {
-      throw new CheckpointWriteError('Failed to enumerate keys from key-value journal storage.', {
-        cause,
-      })
     }
-  }
-  if (typeof storage.length === 'number' && typeof storage.key === 'function') {
-    const out: string[] = []
-    for (let i = 0; i < storage.length; i += 1) {
-      const candidate = storage.key(i)
-      if (candidate !== null && candidate !== indexKey) {
-        out.push(candidate)
+    const length = storage.length
+    if (typeof length === 'number' && typeof storage.key === 'function') {
+      const out: string[] = []
+      for (let i = 0; i < length; i += 1) {
+        const candidate = storage.key(i)
+        if (candidate !== null && candidate !== indexKey) {
+          out.push(candidate)
+        }
       }
+      return out
     }
-    return out
+  } catch (cause: unknown) {
+    throw new CheckpointWriteError('Failed to enumerate keys from key-value journal storage.', {
+      cause,
+    })
   }
   return readIndexedKeys(storage, indexKey)
 }
 
 async function updateFallbackKeyIndex(
   storage: KeyValueStorageLike,
-  mutex: KeyedMutex,
   indexKey: string,
   scopeKey: string,
   action: 'add' | 'remove',
   fence?: DispatchLockFence,
 ): Promise<void> {
-  if (hasNativeKeyEnumeration(storage)) {
-    return
+  const current = await readIndexedKeys(storage, indexKey)
+  const set = new Set(current)
+  if (action === 'add') {
+    if (set.has(scopeKey)) {
+      return
+    }
+    set.add(scopeKey)
+  } else {
+    if (!set.has(scopeKey)) {
+      return
+    }
+    set.delete(scopeKey)
   }
-  await mutex.run(indexKey, async () => {
-    const current = await readIndexedKeys(storage, indexKey)
-    const set = new Set(current)
-    if (action === 'add') {
-      if (set.has(scopeKey)) {
-        return
-      }
-      set.add(scopeKey)
-    } else {
-      if (!set.has(scopeKey)) {
-        return
-      }
-      set.delete(scopeKey)
-    }
-    const next = Array.from(set).sort()
-    if (next.length === 0) {
-      await removeRawFromStorage(storage, indexKey, fence)
-    } else {
-      await writeRawToStorage(storage, indexKey, JSON.stringify(next), fence)
-    }
-  })
+  const next = Array.from(set).sort()
+  if (next.length === 0) {
+    await removeRawFromStorage(storage, indexKey, fence)
+  } else {
+    await writeRawToStorage(storage, indexKey, JSON.stringify(next), fence)
+  }
 }
 
 /**
@@ -297,34 +298,52 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
     fallbackCounts: () => getFallbackOwnershipFor(resolveStorage(options.storage), fallbackCounts),
   })
 
-  const runSerialized = <T>(
-    scopeKey: string,
-    work: (
-      storage: KeyValueStorageLike | undefined,
-      fence: DispatchLockFence | undefined,
-    ) => Promise<T>,
-  ): Promise<T> => {
-    const initialStorage = resolveStorage(options.storage)
-    const mutex = getMutexFor(initialStorage, fallbackMutex)
-    return mutex.run(scopeKey, async () => {
+  const withLock = <T>(
+    storage: KeyValueStorageLike,
+    key: string,
+    work: (fence: DispatchLockFence | undefined) => Promise<T>,
+  ): Promise<T> =>
+    getMutexFor(storage, fallbackMutex).run(key, async () => {
       const locks = resolveLocks(options.locks)
-      const execute = (fence: DispatchLockFence | undefined): Promise<T> =>
-        work(resolveStorage(options.storage), fence)
-      if (locks !== undefined) {
-        const lockName = `${lockPrefix}${scopeKey}`
-        return locks.request(lockName, { ifAvailable: false }, async (lock) => {
-          if (lock === null || lock === undefined) {
-            throw new CheckpointWriteError(
-              `Exclusive lock acquisition denied for scope "${scopeKey}".`,
-              { scopeKey },
-            )
-          }
-          const fence = extractDispatchLockFence(lock, lockName)
-          return execute(fence)
-        })
+      if (locks === undefined) {
+        return work(undefined)
       }
-      return execute(undefined)
+      const lockName = `${lockPrefix}${key}`
+      return locks.request(lockName, { ifAvailable: false }, async (lock) => {
+        if (lock === null || lock === undefined) {
+          throw new CheckpointWriteError(`Exclusive lock acquisition denied for scope "${key}".`, {
+            scopeKey: key,
+          })
+        }
+        return work(extractDispatchLockFence(lock, lockName))
+      })
     })
+
+  const requireStorage = (scopeKey: string): KeyValueStorageLike => {
+    let storage: KeyValueStorageLike | undefined
+    try {
+      storage = resolveStorage(options.storage)
+    } catch (cause: unknown) {
+      throw new CheckpointWriteError('Checkpoint storage is unavailable.', { scopeKey, cause })
+    }
+    if (storage === undefined) {
+      throw new CheckpointWriteError('No checkpoint storage configured.', { scopeKey })
+    }
+    return storage
+  }
+
+  const runSerialized = async <T>(
+    scopeKey: string,
+    work: (storage: KeyValueStorageLike, fence: DispatchLockFence | undefined) => Promise<T>,
+  ): Promise<T> => {
+    assertValidScopeKey(scopeKey)
+    if (scopeKey === indexKey) {
+      throw new CheckpointWriteError('Scope is reserved for the key-value journal catalog.', {
+        scopeKey,
+      })
+    }
+    const storage = requireStorage(scopeKey)
+    return withLock(storage, scopeKey, (fence) => work(storage, fence))
   }
 
   return {
@@ -334,21 +353,15 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
       scopeKey: string,
     ): Promise<JournalRecord<Payload, Output> | null> {
       return runSerialized(scopeKey, async (storage) => {
-        assertValidScopeKey(scopeKey)
-        if (storage === undefined) {
-          return null
-        }
         const raw = await readRawFromStorage(storage, scopeKey)
         return decodeStoredRecord<Payload, Output>(scopeKey, raw)
       })
     },
-    list<Payload = unknown, Output = unknown>(
+    async list<Payload = unknown, Output = unknown>(
       prefix = '',
     ): Promise<readonly JournalRecord<Payload, Output>[]> {
-      return runSerialized(indexKey, async (storage) => {
-        if (storage === undefined) {
-          return []
-        }
+      const storage = requireStorage(prefix)
+      return withLock(storage, indexKey, async () => {
         const allKeys = await enumerateStorageKeys(storage, indexKey)
         const matching = allKeys.filter((key) => key.startsWith(prefix)).sort()
         const records: JournalRecord<Payload, Output>[] = []
@@ -363,41 +376,29 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
       })
     },
     claim<Payload = unknown, Output = unknown>(
-      request: ClaimRequest<Payload>,
+      input: ClaimRequest<Payload>,
     ): Promise<JournalRecord<Payload, Output>> {
+      const request = { ...input }
       return runSerialized(request.scopeKey, async (storage, fence) => {
-        assertValidScopeKey(request.scopeKey)
-        if (storage === undefined) {
-          throw new CheckpointWriteError('No checkpoint storage configured.', {
-            scopeKey: request.scopeKey,
-          })
-        }
         const raw = await readRawFromStorage(storage, request.scopeKey)
         const existing = decodeStoredRecord(request.scopeKey, raw)
         const next = computeClaimRecord<Payload, Output>(existing, request)
         const encoded = serializeCheckedRecord(request.scopeKey, next)
+        if (!hasNativeKeyEnumeration(storage)) {
+          // A stale catalog entry can be skipped. A row missing from the catalog cannot be found.
+          await withLock(storage, indexKey, (indexFence) =>
+            updateFallbackKeyIndex(storage, indexKey, request.scopeKey, 'add', indexFence),
+          )
+        }
         await writeRawToStorage(storage, request.scopeKey, encoded, fence)
-        await updateFallbackKeyIndex(
-          storage,
-          getMutexFor(storage, fallbackMutex),
-          indexKey,
-          request.scopeKey,
-          'add',
-          fence,
-        )
         return next
       })
     },
     settle<Payload = unknown, Output = unknown>(
-      request: SettleRequest<Output>,
+      input: SettleRequest<Output>,
     ): Promise<JournalRecord<Payload, Output>> {
+      const request = { ...input }
       return runSerialized(request.scopeKey, async (storage, fence) => {
-        assertValidScopeKey(request.scopeKey)
-        if (storage === undefined) {
-          throw new CheckpointWriteError('No checkpoint storage configured.', {
-            scopeKey: request.scopeKey,
-          })
-        }
         const raw = await readRawFromStorage(storage, request.scopeKey)
         const existing = decodeStoredRecord(request.scopeKey, raw)
         const next = computeSettledRecord<Payload, Output>(existing, request)
@@ -412,10 +413,6 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
       clearOptions?: ClearRecordOptions,
     ): Promise<void> {
       return runSerialized(scopeKey, async (storage, fence) => {
-        assertValidScopeKey(scopeKey)
-        if (storage === undefined) {
-          throw new CheckpointWriteError('No checkpoint storage configured.', { scopeKey })
-        }
         const raw = await readRawFromStorage(storage, scopeKey)
         const existing = decodeStoredRecord(scopeKey, raw)
         assertCanClearRecord(
@@ -425,14 +422,11 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
           clearOptions?.allowQuarantined === true,
         )
         await removeRawFromStorage(storage, scopeKey, fence)
-        await updateFallbackKeyIndex(
-          storage,
-          getMutexFor(storage, fallbackMutex),
-          indexKey,
-          scopeKey,
-          'remove',
-          fence,
-        )
+        if (!hasNativeKeyEnumeration(storage)) {
+          await withLock(storage, indexKey, (indexFence) =>
+            updateFallbackKeyIndex(storage, indexKey, scopeKey, 'remove', indexFence),
+          )
+        }
       })
     },
   }

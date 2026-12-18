@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   AttemptConflictError,
@@ -20,9 +20,10 @@ import { runJournalStoreConformance } from './testing.ts'
 function createMapStorage(): {
   readonly data: Map<string, string>
   readonly storage: KeyValueStorageLike
+  readonly minimal: KeyValueStorageLike
 } {
   const data = new Map<string, string>()
-  const storage: KeyValueStorageLike = {
+  const minimal: KeyValueStorageLike = {
     getItem: (key) => data.get(key) ?? null,
     setItem: (key, value) => {
       data.set(key, value)
@@ -30,9 +31,55 @@ function createMapStorage(): {
     removeItem: (key) => {
       data.delete(key)
     },
-    keys: () => Array.from(data.keys()),
   }
-  return { data, storage }
+  return { data, minimal, storage: { ...minimal, keys: () => Array.from(data.keys()) } }
+}
+
+const catalogKey = 'durable-effects.kv.__durable_effects_kv_keys__'
+
+function claimRequest(scopeKey: string) {
+  return {
+    scopeKey,
+    attemptId: 'a1',
+    nextRevision: 'r1',
+    payload: {},
+    stepIndex: 0,
+    steps: [],
+    nowMs: 1,
+  }
+}
+
+function createSharedLocks(): KeyValueLockManagerLike {
+  const activeLocks = new Set<string>()
+  const chains = new Map<string, Promise<unknown>>()
+  return {
+    async request(name, options, callback) {
+      if (options.ifAvailable === true && activeLocks.has(name)) {
+        return await callback(null)
+      }
+      const prev = chains.get(name) ?? Promise.resolve()
+      const next = prev.then(async () => {
+        activeLocks.add(name)
+        try {
+          return await callback({ name })
+        } finally {
+          activeLocks.delete(name)
+        }
+      })
+      const settled = next.then(
+        () => undefined,
+        () => undefined,
+      )
+      chains.set(name, settled)
+      try {
+        return await next
+      } finally {
+        if (chains.get(name) === settled) {
+          chains.delete(name)
+        }
+      }
+    },
+  }
 }
 
 runJournalStoreConformance(
@@ -51,6 +98,104 @@ runJournalStoreConformance(
 )
 
 describe('createKeyValueJournalStore', () => {
+  it.each([true, false])(
+    'rejects the catalog scope before writing (enumerable = %s)',
+    async (enumerable) => {
+      const { storage, minimal, data } = createMapStorage()
+      const kv = createKeyValueJournalStore({ storage: enumerable ? storage : minimal })
+      await expect(kv.claim(claimRequest(catalogKey))).rejects.toSatisfy(isCheckpointWriteError)
+      expect(data.size).toBe(0)
+    },
+    500,
+  )
+
+  it('keeps a queued claim from being redirected to the catalog', async () => {
+    const { data, storage } = createMapStorage()
+    const kv = createKeyValueJournalStore({ storage })
+    const request = claimRequest('scope')
+    const pending = kv.claim(request)
+    request.scopeKey = catalogKey
+    expect((await pending).scopeKey).toBe('scope')
+    expect(data.has(catalogKey)).toBe(false)
+  })
+
+  it('claims against the backend selected for the mutex', async () => {
+    const first = createMapStorage()
+    const second = createMapStorage()
+    let selected = first.storage
+    const switching = createKeyValueJournalStore({ storage: () => selected })
+    const pending = switching.claim(claimRequest('scope'))
+    selected = second.storage
+    const stable = createKeyValueJournalStore({ storage: second.storage })
+    await Promise.all([pending, stable.claim(claimRequest('scope'))])
+    expect(first.data.has('scope')).toBe(true)
+    expect(second.data.has('scope')).toBe(true)
+  })
+
+  it.each(['read', 'list'] as const)('reports storage loss during %s', async (operation) => {
+    let storage: KeyValueStorageLike | undefined = createMapStorage().storage
+    const kv = createKeyValueJournalStore({ storage: () => storage })
+    await kv.claim(claimRequest('scope'))
+    storage = undefined
+    await expect(kv[operation]('scope')).rejects.toSatisfy(isCheckpointWriteError)
+  })
+
+  it.each(['{', '', 'null', '["scope",1]'])(
+    'preserves malformed catalog %j on claim',
+    async (raw) => {
+      const { data, minimal } = createMapStorage()
+      data.set(catalogKey, raw)
+      const kv = createKeyValueJournalStore({ storage: minimal })
+      await expect(kv.claim(claimRequest('scope'))).rejects.toSatisfy(isCheckpointWriteError)
+      expect(data.get(catalogKey)).toBe(raw)
+      expect(data.has('scope')).toBe(false)
+      await expect(kv.list()).rejects.toSatisfy(isCheckpointWriteError)
+    },
+  )
+
+  it('discovers a legacy unindexed row by native enumeration', async () => {
+    const { data, storage } = createMapStorage()
+    const native = createKeyValueJournalStore({ storage })
+    const row = await native.claim(claimRequest('orphan'))
+    data.set(catalogKey, '[]')
+    expect(await native.list()).toEqual([row])
+  })
+
+  it.each([catalogKey, 'scope'])(
+    'preserves discovery after a failed write to %s',
+    async (failedKey) => {
+      const { data, minimal } = createMapStorage()
+      const reopened = createKeyValueJournalStore({ storage: minimal })
+      const existing = await reopened.claim(claimRequest('existing'))
+      const failing = createKeyValueJournalStore({
+        storage: {
+          ...minimal,
+          setItem(key, value) {
+            if (key === failedKey) {
+              throw new Error('Interrupted claim')
+            }
+            return minimal.setItem(key, value)
+          },
+        },
+      })
+      await expect(failing.claim(claimRequest('scope'))).rejects.toSatisfy(isCheckpointWriteError)
+      expect(await reopened.read('scope')).toBeNull()
+      expect(await reopened.list()).toEqual([existing])
+      expect(JSON.parse(data.get(catalogKey)!)).toEqual(
+        failedKey === catalogKey ? ['existing'] : ['existing', 'scope'],
+      )
+    },
+  )
+
+  it('preserves both catalog entries across wrappers sharing a lock manager', async () => {
+    const { data, minimal } = createMapStorage()
+    const locks = createSharedLocks()
+    const claim = (scope: string) =>
+      createKeyValueJournalStore({ storage: { ...minimal }, locks }).claim(claimRequest(scope))
+    await Promise.all([claim('a'), claim('b')])
+    expect(JSON.parse(data.get(catalogKey)!)).toEqual(['a', 'b'])
+  })
+
   it('reports best-effort durability, refuses mutations without opt-in, and rejects clear on missing records', async () => {
     const { storage } = createMapStorage()
     const store = createKeyValueJournalStore({ storage })
@@ -132,7 +277,7 @@ describe('createKeyValueJournalStore', () => {
 
   it('fails closed with CheckpointWriteError when storage is unavailable or throws on read/write/clear', async () => {
     const unavailable = createKeyValueJournalStore({ storage: () => undefined })
-    expect(await unavailable.read('kv:scope')).toBeNull()
+    await expect(unavailable.read('kv:scope')).rejects.toSatisfy(isCheckpointWriteError)
     await expect(
       unavailable.claim({
         scopeKey: 'kv:scope',
@@ -173,36 +318,7 @@ describe('createKeyValueJournalStore', () => {
       },
     })
 
-    const activeLocks = new Set<string>()
-    const chains = new Map<string, Promise<unknown>>()
-    const sharedLocks: KeyValueLockManagerLike = {
-      async request(name, options, callback) {
-        if (options.ifAvailable === true && activeLocks.has(name)) {
-          return await callback(null)
-        }
-        const prev = chains.get(name) ?? Promise.resolve()
-        const next = prev.then(async () => {
-          activeLocks.add(name)
-          try {
-            return await callback({ name })
-          } finally {
-            activeLocks.delete(name)
-          }
-        })
-        const settled = next.then(
-          () => undefined,
-          () => undefined,
-        )
-        chains.set(name, settled)
-        try {
-          return await next
-        } finally {
-          if (chains.get(name) === settled) {
-            chains.delete(name)
-          }
-        }
-      },
-    }
+    const sharedLocks = createSharedLocks()
 
     // Two completely separate KV store handles + separate storage wrappers sharing only backing data & LockManager.
     const storeA = createKeyValueJournalStore({
@@ -232,10 +348,7 @@ describe('createKeyValueJournalStore', () => {
         return { outcome: 'uncertain', message: 'Timeout' }
       },
     })
-    for (let i = 0; i < 30 && !entered; i += 1) {
-      await Promise.resolve()
-    }
-    expect(entered).toBe(true)
+    await vi.waitFor(() => expect(entered).toBe(true))
 
     const liveRec = await storeB.read('kv:cross-lock')
     expect(liveRec?.status).toBe('pending')
