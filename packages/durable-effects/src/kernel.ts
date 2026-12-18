@@ -192,7 +192,8 @@ export interface AttestAttemptResult<Payload = unknown, Evidence = unknown> {
   readonly record: JournalRecord<Payload, unknown> | null
   readonly evidence?: Evidence | undefined
   readonly message?: string | undefined
-  readonly released: true
+  /** True when attestation cleared the record. */
+  readonly released: boolean
 }
 
 /**
@@ -595,8 +596,13 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
   return result
 }
 
+type ReconcileTarget = Pick<
+  ReconcileAttemptOptions,
+  'store' | 'scopeKey' | 'attemptId' | 'expectedRevision'
+>
+
 async function loadUnresolvedForReconcile<Payload>(
-  options: ReconcileAttemptOptions<Payload, unknown>,
+  options: ReconcileTarget,
 ): Promise<JournalRecord<Payload, unknown>> {
   await assertNotActivelyDispatching(
     options.store,
@@ -631,7 +637,7 @@ async function loadUnresolvedForReconcile<Payload>(
 }
 
 async function applyReconcileVerdict<Payload, Evidence>(
-  options: ReconcileAttemptOptions<Payload, Evidence>,
+  options: ReconcileTarget & Pick<ReconcileAttemptOptions, 'releaseMode'>,
   current: JournalRecord<Payload, unknown>,
   check: {
     readonly verdict: ReconcileVerdict
@@ -697,21 +703,18 @@ async function applyReconcileVerdict<Payload, Evidence>(
 export async function reconcileAttempt<Payload = unknown, Evidence = unknown>(
   options: ReconcileAttemptOptions<Payload, Evidence>,
 ): Promise<ReconcileAttemptResult<Payload, Evidence>> {
-  assertDurabilityPolicy(options.store, options.scopeKey, options.allowBestEffortMutations)
-  assertNotAborted(options.signal)
+  const { store, scopeKey, attemptId, expectedRevision, releaseMode, signal, reconciler } = options
+  const target = { store, scopeKey, attemptId, expectedRevision, releaseMode }
+  assertDurabilityPolicy(store, scopeKey, options.allowBestEffortMutations)
+  assertNotAborted(signal)
 
   const clock = options.clock ?? Date.now
   const createId = options.createId ?? createDefaultId
-  const current = await loadUnresolvedForReconcile(options)
-  const check = await options.reconciler(current, options.signal)
-  await assertNotActivelyDispatching(
-    options.store,
-    options.scopeKey,
-    options.attemptId,
-    options.expectedRevision,
-    current.revision,
-  )
-  return applyReconcileVerdict(options, current, check, clock(), createId)
+  const current = await loadUnresolvedForReconcile<Payload>(target)
+  const check = await reconciler(current, signal)
+  await assertNotActivelyDispatching(store, scopeKey, attemptId, expectedRevision, current.revision)
+  assertNotAborted(signal)
+  return applyReconcileVerdict(target, current, check, clock(), createId)
 }
 
 function assertValidAttemptToken(token: AttemptToken): void {
@@ -744,73 +747,78 @@ function assertValidAttemptToken(token: AttemptToken): void {
 export async function attestAttempt<Payload = unknown, Evidence = unknown>(
   options: AttestAttemptOptions<Evidence>,
 ): Promise<AttestAttemptResult<Payload, Evidence>> {
-  const { store, token, verdict } = options
+  const {
+    store,
+    verdict,
+    terminal,
+    evidence,
+    message,
+    signal,
+    allowBestEffortMutations,
+    clock,
+    createId,
+  } = options
+  const { scopeKey, attemptId, revision } = options.token
+  const token = { scopeKey, attemptId, revision }
+  if (verdict !== 'confirmed' && verdict !== 'absent' && verdict !== 'discard-quarantined') {
+    throw new TypeError('Invalid attestation verdict.')
+  }
   assertValidAttemptToken(token)
-  assertDurabilityPolicy(store, token.scopeKey, options.allowBestEffortMutations)
-  assertNotAborted(options.signal)
+  assertDurabilityPolicy(store, scopeKey, allowBestEffortMutations)
+  assertNotAborted(signal)
 
-  await assertNotActivelyDispatching(store, token.scopeKey, token.attemptId, token.revision)
+  await assertNotActivelyDispatching(store, scopeKey, attemptId, revision)
 
   if (verdict === 'discard-quarantined') {
-    const current = await store.read<Payload, unknown>(token.scopeKey)
+    const current = await store.read<Payload, unknown>(scopeKey)
     if (!canDiscardQuarantinedRecord(current, token)) {
       throw new AttemptConflictError(
-        `Cannot discard quarantined record on scope "${token.scopeKey}": record is missing, not quarantined, or token is stale.`,
+        `Cannot discard quarantined record on scope "${scopeKey}": record is missing, not quarantined, or token is stale.`,
         {
-          scopeKey: token.scopeKey,
+          scopeKey,
           existingAttemptId: current?.attemptId,
           existingStatus: current?.status,
-          expectedRevision: token.revision,
+          expectedRevision: revision,
           actualRevision: current?.revision,
         },
       )
     }
-    await store.clear(token.scopeKey, token.revision, { allowQuarantined: true })
+    await store.clear(scopeKey, revision, { allowQuarantined: true })
     return {
       verdict: 'discard-quarantined',
       record: null,
-      evidence: options.evidence,
-      message: options.message,
+      evidence,
+      message,
       released: true,
     }
   }
 
   const reconciled = await reconcileAttempt<Payload, Evidence>({
     store,
-    scopeKey: token.scopeKey,
-    attemptId: token.attemptId,
-    expectedRevision: token.revision,
-    allowBestEffortMutations: options.allowBestEffortMutations,
-    signal: options.signal,
+    scopeKey,
+    attemptId,
+    expectedRevision: revision,
+    allowBestEffortMutations,
+    signal,
     releaseMode: 'reject',
-    clock: options.clock,
-    createId: options.createId,
+    clock,
+    createId,
     reconciler: async () => ({
       verdict,
-      evidence: options.evidence,
-      message: options.message,
+      evidence,
+      message,
     }),
   })
-  if (options.terminal !== 'retain' && reconciled.record !== null) {
-    const cleared = await bestEffortClearTerminalRecord(
-      store,
-      token.scopeKey,
-      reconciled.record.revision,
-    )
-    return {
-      verdict,
-      record: cleared ? null : reconciled.record,
-      evidence: options.evidence,
-      message: options.message,
-      released: true,
-    }
-  }
+  const cleared =
+    terminal !== 'retain' &&
+    reconciled.record !== null &&
+    (await bestEffortClearTerminalRecord(store, scopeKey, reconciled.record.revision))
   return {
     verdict,
-    record: reconciled.record,
-    evidence: options.evidence,
-    message: options.message,
-    released: true,
+    record: cleared ? null : reconciled.record,
+    evidence,
+    message,
+    released: cleared,
   }
 }
 

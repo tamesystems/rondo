@@ -577,7 +577,59 @@ describe('runDurableEffect', () => {
   })
 })
 
+async function claimPending(store: JournalStore, scopeKey: string) {
+  return store.claim({
+    scopeKey,
+    attemptId: scopeKey + '-attempt',
+    nextRevision: scopeKey + '-revision',
+    payload: {},
+    stepIndex: 0,
+    steps: [],
+    nowMs: 1,
+  })
+}
+
 describe('attestAttempt', () => {
+  it('rejects an unknown verdict without changing the inspected record', async () => {
+    const store = createMemoryJournalStore()
+    const token = await claimPending(store, 'unknown')
+    await expect(
+      // @ts-expect-error A JavaScript caller can pass a reconciliation-only verdict.
+      attestAttempt({ store, token, verdict: 'unknown' }),
+    ).rejects.toThrow('Invalid attestation verdict.')
+    expect(await store.read(token.scopeKey)).toEqual(token)
+  })
+
+  it.each(['retain', 'release'] as const)(
+    'reports a remaining receipt after %s',
+    async (terminal) => {
+      const inner = createMemoryJournalStore()
+      const store = {
+        ...inner,
+        clear: async () => {
+          throw new Error('clear failed')
+        },
+      }
+      const token = await claimPending(store, 'receipt')
+      const result = await attestAttempt({ store, token, verdict: 'confirmed', terminal })
+      expect(result.record?.status).toBe('confirmed')
+      expect(await store.read(token.scopeKey)).toEqual(result.record)
+      expect(result.released).toBe(false)
+    },
+  )
+
+  it('attests the entry token when its caller immediately reuses it', async () => {
+    const store = createMemoryJournalStore()
+    const a = await claimPending(store, 'A')
+    const b = await claimPending(store, 'B')
+    const token = { scopeKey: a.scopeKey, attemptId: a.attemptId, revision: a.revision }
+    const result = attestAttempt({ store, token, verdict: 'absent' })
+    Object.assign(token, b)
+    expect((await result).released).toBe(true)
+    expect(await store.read('A')).toBeNull()
+    expect(await store.read('B')).toEqual(b)
+  })
+
   it('requires exact non-empty (scopeKey, attemptId, revision) token, enforces terminal-only clear, and checks active dispatch ownership', async () => {
     const store = createMemoryJournalStore()
     const unc = await runDurableEffect({
@@ -634,6 +686,67 @@ describe('attestAttempt', () => {
 })
 
 describe('reconcileAttempt', () => {
+  it('applies read-back evidence to the inspected attempt when options are reused', async () => {
+    const store = createMemoryJournalStore()
+    const other = createMemoryJournalStore()
+    const a = await claimPending(store, 'A')
+    const b = await claimPending(other, 'B')
+    let finish!: () => void
+    const reading = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    let inspected!: () => void
+    const started = new Promise<void>((resolve) => {
+      inspected = resolve
+    })
+    const options = {
+      store,
+      scopeKey: a.scopeKey,
+      attemptId: a.attemptId,
+      expectedRevision: a.revision,
+      reconciler: async (record: { scopeKey: string }) => {
+        inspected()
+        await reading
+        return { verdict: 'confirmed' as const, evidence: record.scopeKey }
+      },
+    }
+    const result = reconcileAttempt(options)
+    await started
+    Object.assign(options, {
+      store: other,
+      scopeKey: b.scopeKey,
+      attemptId: b.attemptId,
+      expectedRevision: b.revision,
+    })
+    finish()
+    expect((await result).record?.scopeKey).toBe('A')
+    expect(await store.read('A')).toMatchObject({ status: 'confirmed', output: 'A' })
+    expect(await other.read('B')).toEqual(b)
+  })
+
+  it('preserves the unresolved record when cancelled during read-back', async () => {
+    const store = createMemoryJournalStore()
+    const token = await claimPending(store, 'cancel')
+    const controller = new AbortController()
+    const reason = new Error('session changed')
+    await expect(
+      reconcileAttempt({
+        store,
+        scopeKey: token.scopeKey,
+        attemptId: token.attemptId,
+        expectedRevision: token.revision,
+        releaseMode: 'clear',
+        signal: controller.signal,
+        reconciler: async () => {
+          await Promise.resolve()
+          controller.abort(reason)
+          return { verdict: 'absent' }
+        },
+      }),
+    ).rejects.toBe(reason)
+    expect(await store.read(token.scopeKey)).toEqual(token)
+  })
+
   it('advances to confirmed, keeps unknown locked, and unlocks absent without auto-replay', async () => {
     const store = createMemoryJournalStore()
 

@@ -80,8 +80,7 @@ export interface AttestAttemptResult<Payload = unknown, Evidence = unknown> {
     readonly message?: string | undefined;
     // (undocumented)
     readonly record: JournalRecord<Payload, unknown> | null;
-    // (undocumented)
-    readonly released: true;
+    readonly released: boolean;
     // (undocumented)
     readonly verdict: AttestVerdict;
 }
