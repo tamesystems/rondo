@@ -1,3 +1,5 @@
+import { isCompleteEnvelope } from './grid.ts'
+import { isPlainRecord, ownField } from './reply-scan.ts'
 import {
   classifyMutationOutcome,
   classifyOutcome,
@@ -136,10 +138,6 @@ const UBE_JOB_DIGITS_RE = /^\d{1,15}$/
 const ALL_ZEROS_RE = /^0+$/
 const POSITIVE_INT_STRING_RE = /^[1-9]\d*$/
 
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 function readOptionalTrimmedString(value: unknown): string {
   if (typeof value === 'string') {
     return value.trim()
@@ -155,6 +153,11 @@ function readPrimitiveStatusString(value: unknown): string {
     return String(value)
   }
   return ''
+}
+
+// An otherwise neutral reply can carry a servlet-only acknowledgement if the envelope is complete.
+function hasIncompleteEnvelope(raw: unknown, wire: JdeMutationOutcome): boolean {
+  return wire.replyStatus === 'ok' && !isCompleteEnvelope(raw)
 }
 
 function isWireUncertain(effect: JdeOperationEffect, wire: JdeMutationOutcome): boolean {
@@ -241,7 +244,7 @@ function deriveServletEvidenceFacts(
   let writeEvidence: ServletWriteEvidence = 'none'
   if (complete) {
     writeEvidence = 'complete'
-  } else if (endpoint.possibleWrite === true) {
+  } else if (wire.outcome === 'confirmed' || endpoint.possibleWrite === true) {
     writeEvidence = 'possible'
   }
   return {
@@ -327,10 +330,7 @@ function parseStringMediaSequence(raw: string): MediaSequenceEvidence {
 function inspectMediaSequence(
   rec: Readonly<Record<string, unknown>> | undefined,
 ): MediaSequenceEvidence {
-  if (rec === undefined || !('sequence' in rec)) {
-    return { kind: 'absent' }
-  }
-  const raw = rec['sequence']
+  const raw = ownField(rec, 'sequence')
   if (raw === undefined || raw === null) {
     return { kind: 'absent' }
   }
@@ -383,9 +383,9 @@ function classifyMediaObjectReply(
 ): MediaObjectWriteOutcome {
   const wire = classifyMutationOutcome(reply)
   const rec = isPlainRecord(reply) ? reply : undefined
-  const flag = classifyMediaStatusFlag(rec?.[flagKey])
+  const flag = classifyMediaStatusFlag(ownField(rec, flagKey))
   const seq = inspectMediaSequence(rec)
-  const bodyMessage = readOptionalTrimmedString(rec?.['message'])
+  const bodyMessage = readOptionalTrimmedString(ownField(rec, 'message'))
   let ambiguousMessage: string | undefined
   if (flag === 'ambiguous') {
     ambiguousMessage = messages.flagAmbiguousFallback
@@ -398,7 +398,8 @@ function classifyMediaObjectReply(
     endpoint: {
       positive: flag === 'positive' || seq.kind === 'valid',
       negative: flag === 'negative',
-      ambiguous: flag === 'ambiguous' || seq.kind === 'invalid',
+      ambiguous:
+        hasIncompleteEnvelope(reply, wire) || flag === 'ambiguous' || seq.kind === 'invalid',
       rejectMessage: flag === 'negative' ? bodyMessage || messages.flagRejectFallback : undefined,
       ambiguousMessage,
     },
@@ -495,7 +496,7 @@ function inspectUbeJobNumberEvidence(
   const validSeen: string[] = []
   const canonicalSeen = new Set<string>()
   for (const key of UBE_JOB_KEYS) {
-    const raw = rec[key]
+    const raw = ownField(rec, key)
     if (isAbsentJobValue(raw)) {
       continue
     }
@@ -547,7 +548,7 @@ function inspectUbeStatusEvidence(rec: Readonly<Record<string, unknown>> | undef
   let negative = false
   let ambiguous = false
   for (const boolKey of ['submitted', 'success'] as const) {
-    const val = rec[boolKey]
+    const val = ownField(rec, boolKey)
     if (val === undefined) {
       continue
     }
@@ -560,7 +561,7 @@ function inspectUbeStatusEvidence(rec: Readonly<Record<string, unknown>> | undef
     }
   }
   for (const key of UBE_STATUS_KEYS) {
-    const raw = rec[key]
+    const raw = ownField(rec, key)
     if (raw === undefined) {
       continue
     }
@@ -588,7 +589,7 @@ export function classifyUbeSubmitReply(reply: unknown): UbeSubmitWriteOutcome {
   const rec = isPlainRecord(reply) ? reply : undefined
   const job = inspectUbeJobNumberEvidence(rec)
   const status = inspectUbeStatusEvidence(rec)
-  const bodyMessage = readOptionalTrimmedString(rec?.['message'])
+  const bodyMessage = readOptionalTrimmedString(ownField(rec, 'message'))
   let rejectMessage: string | undefined
   if (status.negative) {
     rejectMessage = bodyMessage || 'JD Edwards rejected the batch report submission.'
@@ -605,7 +606,7 @@ export function classifyUbeSubmitReply(reply: unknown): UbeSubmitWriteOutcome {
     endpoint: {
       positive: job.kind === 'valid',
       negative: status.negative,
-      ambiguous: job.kind === 'invalid' || status.ambiguous,
+      ambiguous: hasIncompleteEnvelope(reply, wire) || job.kind === 'invalid' || status.ambiguous,
       possibleWrite: status.positive,
       rejectMessage,
       ambiguousMessage,
@@ -633,17 +634,24 @@ function scanRawFormNodes(raw: unknown): RawFormScan {
   }
   const nodes: Readonly<Record<string, unknown>>[] = []
   let malformedCount = 0
-  for (const [key, val] of Object.entries(raw)) {
+  for (const key of Object.keys(raw)) {
     if (!key.startsWith('fs_')) {
       continue
     }
-    if (isPlainRecord(val)) {
+    const val = ownField(raw, key)
+    if (/^fs_\w+$/.test(key) && isPlainRecord(val) && hasValidFormDiagnostics(val)) {
       nodes.push(val)
     } else {
       malformedCount += 1
     }
   }
   return { nodes, malformedCount }
+}
+
+function hasValidFormDiagnostics(node: Readonly<Record<string, unknown>>): boolean {
+  return ['errors', 'sysErrors', 'warnings'].every(
+    (key) => !Object.hasOwn(node, key) || Array.isArray(ownField(node, key)),
+  )
 }
 
 function isNonEmptyArray(value: unknown): boolean {
@@ -659,9 +667,9 @@ function inspectSingleFormNode(node: Readonly<Record<string, unknown>>): {
   readonly hasWarning: boolean
   readonly isCleanMutationNode: boolean
 } {
-  const errs = node['errors']
-  const sysErrs = node['sysErrors']
-  const warns = node['warnings']
+  const errs = ownField(node, 'errors')
+  const sysErrs = ownField(node, 'sysErrors')
+  const warns = ownField(node, 'warnings')
   const hasError = isNonEmptyArray(errs) || isNonEmptyArray(sysErrs)
   const hasWarning = isNonEmptyArray(warns)
   const isCleanMutationNode =
@@ -729,11 +737,11 @@ function hasTopLevelFormError(raw: unknown): boolean {
   if (!isPlainRecord(raw)) {
     return false
   }
-  return isNonEmptyArray(raw['errors']) || isNonEmptyArray(raw['sysErrors'])
+  return isNonEmptyArray(ownField(raw, 'errors')) || isNonEmptyArray(ownField(raw, 'sysErrors'))
 }
 
 function hasTopLevelFormWarning(raw: unknown): boolean {
-  return isPlainRecord(raw) && isNonEmptyArray(raw['warnings'])
+  return isPlainRecord(raw) && isNonEmptyArray(ownField(raw, 'warnings'))
 }
 
 function joinOptionalMessages(items: readonly string[]): string | undefined {
@@ -764,6 +772,7 @@ function inspectFormNodes(
   readonly positive: boolean
   readonly negative: boolean
   readonly ambiguous: boolean
+  readonly possibleWrite: boolean
   readonly hasFormNodes: boolean
   readonly rejectMessage?: string | undefined
   readonly ambiguousMessage?: string | undefined
@@ -780,6 +789,7 @@ function inspectFormNodes(
     positive: isFormPositive(scan.nodes.length, stats.cleanNodeCount, effect, negative, hasWarning),
     negative,
     ambiguous: hasWarning || mixedFormNodes || malformedFormNodes,
+    possibleWrite: stats.cleanNodeCount > 0,
     hasFormNodes: scan.nodes.length > 0,
     rejectMessage: joinOptionalMessages(hintErrors),
     ambiguousMessage: formAmbiguousMessage(hintWarnings, mixedFormNodes, malformedFormNodes),
@@ -808,7 +818,8 @@ export function classifyFormServiceReply(
     endpoint: {
       positive: form.positive || hasWireMutationAckWithFormNodes,
       negative: form.negative,
-      ambiguous: form.ambiguous,
+      possibleWrite: form.possibleWrite,
+      ambiguous: form.ambiguous || hasIncompleteEnvelope(raw, wire),
       requireEndpointPositive: true,
       rejectMessage: form.rejectMessage,
       ambiguousMessage: form.ambiguousMessage,

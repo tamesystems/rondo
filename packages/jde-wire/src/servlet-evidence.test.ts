@@ -414,3 +414,73 @@ describe('Tier-0 @tamesystems/jde-wire servlet positive-evidence rules (R6.4a)',
     )
   })
 })
+
+describe('servlet write settlement', () => {
+  it('keeps endpoint evidence uncertain in an incomplete envelope', () => {
+    for (const fileUploaded of [true, false]) {
+      expect
+        .soft(classifyMediaObjectUploadReply({ fileUploaded, moreRecords: true }).outcome)
+        .toBe('uncertain')
+    }
+    expect.soft(classifyUbeSubmitReply({ jobNumber: 42, forms: [null] }).outcome).toBe('uncertain')
+    expect
+      .soft(
+        classifyFormServiceReply({ fs_A: { errors: [] }, moreRecords: true }, 'mutation').outcome,
+      )
+      .toBe('uncertain')
+  })
+
+  it('preserves evidence of a possible form write alongside a failure', () => {
+    expect
+      .soft(
+        classifyFormServiceReply({ jde__status: 'SUCCESS' }, 'mutation', {
+          errors: ['Form failed'],
+        }).outcome,
+      )
+      .toBe('uncertain')
+    expect
+      .soft(
+        classifyFormServiceReply({ fs_A: { errors: [] }, fs_B: { status: 'ERROR' } }, 'mutation')
+          .outcome,
+      )
+      .toBe('uncertain')
+  })
+
+  it('requires a valid form name and well-formed diagnostic fields', () => {
+    for (const key of ['errors', 'sysErrors', 'warnings']) {
+      expect
+        .soft(
+          classifyFormServiceReply({ jde__status: 'SUCCESS', fs_A: { [key]: '' } }, 'mutation')
+            .outcome,
+        )
+        .toBe('uncertain')
+    }
+    expect
+      .soft(classifyFormServiceReply({ fs_: { errors: [] } }, 'mutation').outcome)
+      .toBe('uncertain')
+  })
+
+  it('ignores inherited endpoint evidence', () => {
+    expect
+      .soft(classifyMediaObjectUploadReply(Object.create({ fileUploaded: false })).outcome)
+      .toBe('uncertain')
+    expect
+      .soft(classifyMediaObjectUploadReply(Object.create({ sequence: 7 })).outcome)
+      .toBe('uncertain')
+    expect
+      .soft(classifyUbeSubmitReply(Object.create({ jobNumber: '42' })).outcome)
+      .toBe('uncertain')
+    expect
+      .soft(classifyFormServiceReply({ fs_A: Object.create({ errors: [] }) }, 'mutation').outcome)
+      .toBe('uncertain')
+  })
+
+  it('classifies endpoint fields without invoking getters', () => {
+    const reply = {
+      get fileUploaded(): boolean {
+        throw new Error('unexpected getter call')
+      },
+    }
+    expect(classifyMediaObjectUploadReply(reply).outcome).toBe('uncertain')
+  })
+})
