@@ -1,5 +1,5 @@
 import { defineOperation, jdeBrowseGrid, type StandardSchemaV1 } from '@tamesystems/jde-wire'
-import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
+import { describe, expect, expectTypeOf, it, vi } from 'vite-plus/test'
 
 import {
   createAisRestClient,
@@ -7,6 +7,7 @@ import {
   type FetchResponseLike,
   type OrchestrationClient,
 } from './index.ts'
+import { createTypedSender } from './typed-sender.ts'
 import { createRecoveryGridReconciler, type RecoveryGridReconciler } from './reconcile.ts'
 import {
   runTransportConformance,
@@ -168,6 +169,126 @@ describe('createRecoveryGridReconciler', () => {
       match: () => false,
     })
     expect((await noGrids({ payload: {} })).verdict).toBe('unknown')
+  })
+
+  it('dispatches typed reads and refuses a mutation before send', async () => {
+    const invoke = vi.fn(async () => ({ fs_DATABROWSE_F4111: { rowset: [] } }))
+    const send = createTypedSender({ invoke })
+    const options = {
+      operation: ADJUST_OP,
+      send,
+      buildInput: (payload: unknown) => payload,
+      match: () => false,
+    }
+    const record = { payload: { doc: 'A' } }
+    const read = createRecoveryGridReconciler({
+      ...options,
+      readOperation: { ...ADJUST_OP, effect: 'read' },
+    })
+    expect((await read(record)).verdict).toBe('absent')
+    const mutation = createRecoveryGridReconciler({ ...options, readOperation: ADJUST_OP })
+    const result = await mutation(record)
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(result.verdict).toBe('unknown')
+  })
+
+  it('invokes the raw orchestration with read intent', async () => {
+    const invoke = vi.fn(async () => ({ fs_DATABROWSE_F4111: { rowset: [] } }))
+    const reconcile = createRecoveryGridReconciler({
+      operation: ADJUST_OP,
+      client: { invoke },
+      orchestration: 'READ_CARDEX',
+      buildPayload: () => ({}),
+      match: () => false,
+    })
+    expect((await reconcile({ payload: {} })).verdict).toBe('absent')
+    expect(invoke).toHaveBeenCalledWith('READ_CARDEX', {}, { mode: 'read' })
+  })
+
+  it('returns unknown when both the root and service contain the requested grid', async () => {
+    const reconcile = createRecoveryGridReconciler({
+      operation: ADJUST_OP,
+      query: async () => ({
+        fs_DATABROWSE_F4111: { rowset: [{ doc: 'A' }] },
+        ServiceRequest1: { fs_DATABROWSE_F4111: { rowset: [] } },
+      }),
+      match: (rows) => rows.some((row) => (row as { doc: string }).doc === 'A'),
+    })
+    expect((await reconcile({ payload: {} })).verdict).toBe('unknown')
+  })
+
+  it.each([
+    ['promise', Promise.resolve(false)],
+    ['empty object', {}],
+    ['string', 'false'],
+    ['string-valued matched', { matched: 'false' }],
+    ['inherited matched', Object.create({ matched: true })],
+  ])('returns unknown for a malformed matcher result (%s)', async (_label, decision) => {
+    const reconcile = createRecoveryGridReconciler({
+      operation: ADJUST_OP,
+      query: async () => ({ fs_DATABROWSE_F4111: { rowset: [] } }),
+      match: () => decision as boolean,
+    })
+    expect((await reconcile({ payload: {} })).verdict).toBe('unknown')
+  })
+
+  it('returns unknown when the matcher reports missing key fields', async () => {
+    const reconcile = createRecoveryGridReconciler({
+      operation: ADJUST_OP,
+      query: async () => ({ fs_DATABROWSE_F4111: { rowset: [{}] } }),
+      match: () => ({ matched: 'inconclusive', message: 'Missing document number' }),
+    })
+    expect(await reconcile({ payload: {} })).toEqual({
+      verdict: 'unknown',
+      message: 'Missing document number',
+    })
+  })
+
+  it.each([
+    { form: 'fs_DATABROWSE_F4111', services: [] },
+    { form: 'fs_DATABROWSE_F4111', services: [1, 0] },
+    { form: 'fs_DATABROWSE_F4111', services: [1.5] },
+    { form: 'fs_DATABROWSE_F4111', services: ['1'] },
+    { form: 'fs_DATABROWSE_', services: [1] },
+    { form: 'F4111', services: [1] },
+    { form: 'fs_DATABROWSE_F4 111', services: [1] },
+  ])('refuses a malformed descriptor before querying ($form, $services)', async (grid) => {
+    const query = vi.fn(async () => ({ jde__status: 'ERROR' }))
+    const reconcile = createRecoveryGridReconciler({
+      recoveryGrids: JSON.parse(JSON.stringify([grid])),
+      query,
+      match: () => false,
+    })
+    const result = await reconcile({ payload: {} })
+    expect(query).not.toHaveBeenCalled()
+    expect(result.verdict).toBe('unknown')
+  })
+
+  it.each([[null], [[]], [1], [new Date(0)]])(
+    'returns unknown for a non-record row (%j)',
+    async (row) => {
+      const reconcile = createRecoveryGridReconciler({
+        operation: ADJUST_OP,
+        query: async () => ({ fs_DATABROWSE_F4111: { rowset: [row] } }),
+        match: (rows) => rows.some((item) => (item as { doc?: string } | null)?.doc === 'A'),
+      })
+      expect((await reconcile({ payload: {} })).verdict).toBe('unknown')
+    },
+  )
+
+  it('returns unknown when the rejected query has unreadable diagnostics', async () => {
+    const reconcile = createRecoveryGridReconciler({
+      operation: ADJUST_OP,
+      query: async () => {
+        throw {
+          get message() {
+            throw new Error('Unreadable diagnostic')
+          },
+        }
+      },
+      match: () => false,
+    })
+    expect((await reconcile({ payload: {} })).verdict).toBe('unknown')
   })
 
   it('is structurally compatible with durable-effects Reconciler', () => {

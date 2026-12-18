@@ -1,6 +1,7 @@
 import {
   extractJdeGridRows,
   GRID_ROWS_MAX,
+  jdeBrowseGrid,
   type InputsPayload,
   type JdeBrowseGrid,
   type JdeOperation,
@@ -83,7 +84,7 @@ export type RecoveryGridReconciler<Payload = unknown, Evidence = unknown> = (
  * @public
  */
 export interface RecoveryGridMatchResult<Evidence = unknown> {
-  readonly matched: boolean
+  readonly matched: boolean | 'inconclusive'
   readonly evidence?: Evidence | undefined
   readonly message?: string | undefined
 }
@@ -127,6 +128,7 @@ export type RecoveryGridReconcilerOptions<
   /**
    * Inspects extracted rows across all verified recovery grids and returns whether the
    * mutation positively committed (`true` / `{ matched: true }`) or is absent (`false` / `{ matched: false }`).
+   * Return `{ matched: 'inconclusive' }` when key fields are missing.
    */
   readonly match: (
     rows: readonly unknown[],
@@ -143,10 +145,16 @@ async function runQuerySource<Payload>(
     return options.query(payload, signal)
   }
   if ('client' in options) {
-    return options.client.invoke(options.orchestration, options.buildPayload(payload))
+    return options.client.invoke(options.orchestration, options.buildPayload(payload), {
+      mode: 'read',
+    })
   }
   const input = options.buildInput(payload)
-  return options.send(options.readOperation, input as never, signal)
+  const operation = options.readOperation
+  if (operation.effect !== 'read') {
+    throw new Error('Recovery requires a read operation.')
+  }
+  return options.send(operation, input as never, signal)
 }
 
 function resolveGridPath(
@@ -155,13 +163,49 @@ function resolveGridPath(
   serviceIndex: number,
 ): readonly string[] {
   const serviceKey = `ServiceRequest${serviceIndex}`
-  if (isPlainRecord(reply) && Object.hasOwn(reply, serviceKey)) {
-    return [serviceKey, grid.form]
-  }
   if (serviceIndex === 1 && isPlainRecord(reply) && Object.hasOwn(reply, grid.form)) {
+    if (Object.hasOwn(reply, serviceKey)) {
+      const service: unknown = Object.getOwnPropertyDescriptor(reply, serviceKey)?.value
+      if (isPlainRecord(service) && Object.hasOwn(service, grid.form)) {
+        throw new Error('The recovery grid appears in two locations.')
+      }
+      return [serviceKey, grid.form]
+    }
     return [grid.form]
   }
   return [serviceKey, grid.form]
+}
+
+function validatedRecoveryGrids(grids: readonly JdeBrowseGrid[]): readonly JdeBrowseGrid[] {
+  if (!Array.isArray(grids) || grids.length === 0) {
+    throw new Error('No recovery grids are configured to verify this operation.')
+  }
+  return Array.from(grids, ({ form, services }: JdeBrowseGrid) => {
+    if (typeof form !== 'string' || !/^fs_DATABROWSE_\S+$/.test(form)) {
+      throw new Error('Invalid recovery grid form.')
+    }
+    if (!Array.isArray(services) || services.length === 0) {
+      throw new Error('The recovery grid needs at least one service index.')
+    }
+    return jdeBrowseGrid(form.slice('fs_DATABROWSE_'.length), services)
+  })
+}
+
+function isRecoveryRow(row: unknown): boolean {
+  if (!isPlainRecord(row)) {
+    return false
+  }
+  const prototype = Reflect.getPrototypeOf(row)
+  if (prototype === null || prototype === Object.prototype) {
+    return true
+  }
+  // JAS can supply an ordinary record from a different frame.
+  const constructor: unknown = Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value
+  return (
+    Reflect.getPrototypeOf(prototype) === null &&
+    typeof constructor === 'function' &&
+    Function.prototype.toString.call(constructor) === Function.prototype.toString.call(Object)
+  )
 }
 
 function extractVerifiedRecoveryRows(
@@ -179,6 +223,9 @@ function extractVerifiedRecoveryRows(
         maxRows,
       })
       for (const row of extracted) {
+        if (!isRecoveryRow(row)) {
+          throw new Error('The recovery grid contains an invalid row.')
+        }
         rows.push(row)
       }
     }
@@ -192,8 +239,19 @@ function normalizeMatchOutcome<Evidence>(
   if (typeof decision === 'boolean') {
     return { verdict: decision ? 'confirmed' : 'absent' }
   }
+  if (!isPlainRecord(decision) || !Object.hasOwn(decision, 'matched')) {
+    return { verdict: 'unknown' }
+  }
+  const { matched } = decision
+  if (typeof matched !== 'boolean' && matched !== 'inconclusive') {
+    return { verdict: 'unknown' }
+  }
+  let verdict: ReconcileVerdict = 'unknown'
+  if (typeof matched === 'boolean') {
+    verdict = matched ? 'confirmed' : 'absent'
+  }
   return {
-    verdict: decision.matched ? 'confirmed' : 'absent',
+    verdict,
     ...(decision.evidence !== undefined ? { evidence: decision.evidence } : {}),
     ...(decision.message !== undefined ? { message: decision.message } : {}),
   }
@@ -218,35 +276,25 @@ export function createRecoveryGridReconciler<Payload = unknown, Evidence = unkno
     record: ReconcileRecordLike<Payload>,
     signal?: AbortSignalLike,
   ): Promise<ReconcileResult<Evidence>> => {
-    const grids = options.recoveryGrids ?? options.operation?.recoveryGrids ?? []
-    if (grids.length === 0) {
-      return {
-        verdict: 'unknown',
-        message: 'No recovery grids are configured to verify this operation.',
+    try {
+      const grids = validatedRecoveryGrids(
+        options.recoveryGrids ?? options.operation?.recoveryGrids ?? [],
+      )
+      if (signal?.aborted) {
+        return { verdict: 'unknown', message: 'Reconciliation was cancelled.' }
       }
-    }
-    if (signal?.aborted) {
-      return { verdict: 'unknown', message: 'Reconciliation was cancelled.' }
-    }
-    let reply: unknown
-    try {
-      reply = await runQuerySource(options, record.payload, signal)
-    } catch (caught: unknown) {
-      return { verdict: 'unknown', message: errorMessage(caught) }
-    }
-    if (signal?.aborted) {
-      return { verdict: 'unknown', message: 'Reconciliation was cancelled.' }
-    }
-    let rows: readonly unknown[]
-    try {
-      rows = extractVerifiedRecoveryRows(reply, grids, maxRows)
-    } catch (caught: unknown) {
-      return { verdict: 'unknown', message: errorMessage(caught) }
-    }
-    try {
+      const reply = await runQuerySource(options, record.payload, signal)
+      if (signal?.aborted) {
+        return { verdict: 'unknown', message: 'Reconciliation was cancelled.' }
+      }
+      const rows = extractVerifiedRecoveryRows(reply, grids, maxRows)
       return normalizeMatchOutcome(options.match(rows, record.payload))
     } catch (caught: unknown) {
-      return { verdict: 'unknown', message: errorMessage(caught) }
+      try {
+        return { verdict: 'unknown', message: errorMessage(caught) }
+      } catch {
+        return { verdict: 'unknown' }
+      }
     }
   }
 }

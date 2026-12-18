@@ -239,7 +239,7 @@ export interface RecoveryGridMatchResult<Evidence = unknown> {
     // (undocumented)
     readonly evidence?: Evidence | undefined;
     // (undocumented)
-    readonly matched: boolean;
+    readonly matched: boolean | "inconclusive";
     // (undocumented)
     readonly message?: string | undefined;
 }
