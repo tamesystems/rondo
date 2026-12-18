@@ -164,6 +164,7 @@ describe('AIS v2/v3 servlet subpaths', () => {
                 gridData: {
                   rowset: [
                     {
+                      F986110_JCJOBNBR: '9001',
                       F986110_JCJOBSTS: 'D',
                       F986110_JCFNDFUF2: 'R014021_XJDE0001',
                       F986110_JCEXEHOST: 'ENT01',

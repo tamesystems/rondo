@@ -194,6 +194,19 @@ function extractNamedArray(reply: unknown, keys: readonly string[]): unknown[] {
   return []
 }
 
+function readMediaSequence(raw: unknown): number | undefined {
+  const sequence = readFiniteNumber(raw)
+  if (
+    sequence === undefined ||
+    !Number.isSafeInteger(sequence) ||
+    sequence < 1 ||
+    (typeof raw === 'string' && raw.trim() !== String(sequence))
+  ) {
+    return undefined
+  }
+  return sequence
+}
+
 /**
  * Lists native JD Edwards Media Object (`F00165`) attachments for a record key.
  *
@@ -211,19 +224,28 @@ export async function listMediaObjects(
     { version: SERVICE_VERSION_2 },
   )
   const rawList = extractNamedArray(reply, ['mediaObjects', 'attachments'])
-  return rawList.filter(isPlainRecord).map((item, idx) => {
+  const items: MediaObjectItem[] = []
+  for (const item of rawList) {
+    if (!isPlainRecord(item)) {
+      continue
+    }
+    const sequence = readMediaSequence(item['sequence'])
+    if (sequence === undefined) {
+      continue
+    }
     const text = readDisplayString(item['text'])
     const link = readDisplayString(item['link'] ?? item['url'])
-    return {
-      sequence: readFiniteNumber(item['sequence']) ?? idx + 1,
+    items.push({
+      sequence,
       name:
         readDisplayString(item['itemName'] ?? item['name'] ?? item['file']) ||
-        `Attachment ${idx + 1}`,
+        `Attachment ${sequence}`,
       type: readDisplayString(item['moType'] ?? item['type']) || 'FILE',
       ...(text === '' ? {} : { text }),
       ...(link === '' ? {} : { link }),
-    }
-  })
+    })
+  }
+  return items
 }
 
 /**

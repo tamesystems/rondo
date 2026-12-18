@@ -90,18 +90,27 @@ function writeLru(
   cache.set(key, value)
 }
 
+function positiveCacheBound(name: string, value: number): number {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new RangeError(`${name} must be a positive safe integer.`)
+  }
+  return value
+}
+
 /**
  * Creates a bounded, epoch-safe in-memory resource cache with in-flight deduplication.
  *
  * @public
  */
 export function createResourceCache(options: ResourceCacheOptions = {}): ResourceCache {
-  const maxEntries = Math.max(1, options.maxEntries ?? 120)
-  const maxPrefetchInFlight = Math.max(1, options.maxPrefetchInFlight ?? 2)
+  const maxEntries = positiveCacheBound('maxEntries', options.maxEntries ?? 120)
+  const maxPrefetchInFlight = positiveCacheBound(
+    'maxPrefetchInFlight',
+    options.maxPrefetchInFlight ?? 2,
+  )
   const entries = new Map<string, unknown>()
   const inFlight = new Map<string, Promise<unknown>>()
   let prefetchActive = 0
-  let epoch = 0
 
   function load<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
     if (entries.has(key)) {
@@ -114,20 +123,24 @@ export function createResourceCache(options: ResourceCacheOptions = {}): Resourc
     if (existing !== undefined) {
       return existing as Promise<T>
     }
-    const requestEpoch = epoch
-    const pending = fetcher()
-      .then((result) => {
-        if (requestEpoch === epoch) {
-          writeLru(entries, key, result, maxEntries)
-        }
-        return result
-      })
-      .finally(() => {
-        if (inFlight.get(key) === pending) {
-          inFlight.delete(key)
-        }
-      })
+    // Register the request before invoking the fetcher, which can synchronously invalidate the key.
+    let start: (() => void) | undefined
+    const pending: Promise<T> = new Promise<T>((resolve) => {
+      start = () => resolve(fetchAndCache())
+    }).finally(() => {
+      if (inFlight.get(key) === pending) {
+        inFlight.delete(key)
+      }
+    })
+    async function fetchAndCache(): Promise<T> {
+      const value = await fetcher()
+      if (inFlight.get(key) === pending) {
+        writeLru(entries, key, value, maxEntries)
+      }
+      return value
+    }
     inFlight.set(key, pending)
+    start?.()
     return pending
   }
 
@@ -147,6 +160,7 @@ export function createResourceCache(options: ResourceCacheOptions = {}): Resourc
     },
 
     set<T>(key: string, value: T): void {
+      inFlight.delete(key)
       writeLru(entries, key, value, maxEntries)
     },
 
@@ -166,18 +180,20 @@ export function createResourceCache(options: ResourceCacheOptions = {}): Resourc
 
     invalidate(keyOrPrefix: string): void {
       if (keyOrPrefix.endsWith(':') || keyOrPrefix.endsWith('/')) {
-        for (const k of entries.keys()) {
-          if (k.startsWith(keyOrPrefix)) {
-            entries.delete(k)
+        for (const map of [entries, inFlight]) {
+          for (const key of map.keys()) {
+            if (key.startsWith(keyOrPrefix)) {
+              map.delete(key)
+            }
           }
         }
         return
       }
+      inFlight.delete(keyOrPrefix)
       entries.delete(keyOrPrefix)
     },
 
     clear(): void {
-      epoch += 1
       entries.clear()
       inFlight.clear()
     },

@@ -14,7 +14,7 @@ import {
   type OrchestrationFileOptions,
   type OrchestrationPayload,
 } from './orchestration.ts'
-import { isPlainRecord, readDisplayString } from './runtime.ts'
+import { firstDisplayString, isPlainRecord } from './runtime.ts'
 import type { BinaryFileLike } from './transport-types.ts'
 import type { InputsPayload, NameValue } from '@tamesystems/jde-wire'
 
@@ -26,13 +26,13 @@ import type { InputsPayload, NameValue } from '@tamesystems/jde-wire'
 export const JARGON_SERVICE: string = '/jargonservice.ais'
 
 function readJargonLabel(item: Record<string, unknown>): string {
-  const raw = readDisplayString(
-    item['colTitle'] ??
-      item['rowDescription'] ??
-      item['description'] ??
-      item['title'] ??
-      item['label'],
-  )
+  const raw = firstDisplayString(item, [
+    'colTitle',
+    'rowDescription',
+    'description',
+    'title',
+    'label',
+  ])
   return raw.replaceAll(/\s+/g, ' ').trim()
 }
 
@@ -48,9 +48,7 @@ function collectJargonArray(items: readonly unknown[], labels: Record<string, st
     if (!isPlainRecord(item)) {
       continue
     }
-    const key = readDisplayString(
-      item['szDict'] ?? item['alias'] ?? item['dataItem'] ?? item['name'],
-    )
+    const key = firstDisplayString(item, ['szDict', 'alias', 'dataItem', 'name'])
     const label = readJargonLabel(item)
     if (key !== '' && label !== '') {
       labels[key.toUpperCase()] = label

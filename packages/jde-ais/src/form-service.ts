@@ -124,31 +124,36 @@ function parseSingleFormMessage(item: unknown): FormServiceMessage | undefined {
   }
 }
 
-function parseFormMessages(raw: unknown): FormServiceMessage[] {
-  if (!Array.isArray(raw)) {
-    return []
-  }
+function parseFormMessages(...sources: unknown[]): FormServiceMessage[] {
   const out: FormServiceMessage[] = []
-  for (const item of raw) {
-    const parsed = parseSingleFormMessage(item)
-    if (parsed !== undefined) {
-      out.push(parsed)
+  for (const raw of sources) {
+    if (!Array.isArray(raw)) {
+      continue
+    }
+    for (const item of raw) {
+      const parsed = parseSingleFormMessage(item)
+      if (parsed !== undefined) {
+        out.push(parsed)
+      }
     }
   }
   return out
 }
 
-function unwrapFormDataNode(reply: unknown, formName: string): Record<string, unknown> | undefined {
+function unwrapFormDataNode(
+  reply: unknown,
+  formName: string,
+): { name: string; node: Record<string, unknown> } | undefined {
   if (!isPlainRecord(reply)) {
     return undefined
   }
   const directKey = `fs_${formName}`
   if (isPlainRecord(reply[directKey])) {
-    return reply[directKey]
+    return { name: formName, node: reply[directKey] }
   }
   for (const [key, val] of Object.entries(reply)) {
     if (key.startsWith('fs_') && isPlainRecord(val)) {
-      return val
+      return { name: key.slice(3), node: val }
     }
   }
   return undefined
@@ -207,14 +212,15 @@ export function parseAisFormServiceResponse(
   reply: unknown,
   requestedFormName: string,
 ): AisFormServiceResult {
-  const formNode = unwrapFormDataNode(reply, requestedFormName)
+  const form = unwrapFormDataNode(reply, requestedFormName)
+  const formNode = form?.node
   const { title, fields, rows } = extractFormFieldsAndRows(formNode)
   const top = isPlainRecord(reply) ? reply : undefined
-  const errors = parseFormMessages(formNode?.['errors'] ?? top?.['errors'])
-  const warnings = parseFormMessages(formNode?.['warnings'] ?? top?.['warnings'])
-  const sysErrors = parseFormMessages(top?.['sysErrors'] ?? formNode?.['sysErrors'])
+  const errors = parseFormMessages(formNode?.['errors'], top?.['errors'])
+  const warnings = parseFormMessages(formNode?.['warnings'], top?.['warnings'])
+  const sysErrors = parseFormMessages(formNode?.['sysErrors'], top?.['sysErrors'])
   return {
-    formName: requestedFormName,
+    formName: form?.name ?? requestedFormName,
     title,
     fields,
     rows,

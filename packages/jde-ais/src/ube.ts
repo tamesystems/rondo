@@ -29,6 +29,7 @@ import {
 import type { BinaryFileLike } from './transport-types.ts'
 import {
   classifyUbeSubmitReply as classifyWireUbeSubmitReply,
+  parseValidUbeJobNumber,
   type InputsPayload,
   type NameValue,
 } from '@tamesystems/jde-wire'
@@ -234,17 +235,24 @@ export async function pollUbeJobStatus(
     { version: SERVICE_VERSION_2 },
   )
   const parsed = parseAisFormServiceResponse(reply, 'DATABROWSE_F986110')
-  const row = parsed.rows[0]
+  const row =
+    parsed.formName === 'DATABROWSE_F986110'
+      ? parsed.rows.find(
+          (candidate) =>
+            parseValidUbeJobNumber(candidate['F986110_JCJOBNBR'] ?? candidate['JCJOBNBR']) ===
+            cleanJob,
+        )
+      : undefined
   const statusCode = readDisplayString(row?.['F986110_JCJOBSTS'] ?? row?.['JCJOBSTS'])
   const fnRaw = readDisplayString(row?.['F986110_JCFNDFUF2'] ?? row?.['JCFNDFUF2'])
-  const [reportName = '', version = ''] = fnRaw.split('_')
+  const [reportName = '', ...versionParts] = fnRaw.split('_')
   const executionServer = readDisplayString(row?.['F986110_JCEXEHOST'] ?? row?.['JCEXEHOST'])
   return {
     jobNumber: cleanJob,
     statusCode,
     status: classifyUbeStatusCode(statusCode),
     reportName,
-    version,
+    version: versionParts.join('_'),
     executionServer,
   }
 }

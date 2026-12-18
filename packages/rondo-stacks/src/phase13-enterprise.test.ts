@@ -200,7 +200,13 @@ describe('Phase 13 — Form Service bindings, Binary Media Objects, UBE polling 
           fs_DATABROWSE_F986110: {
             data: {
               gridData: {
-                rowset: [{ F986110_JCJOBSTS: 'D', F986110_JCFNDFUF2: 'R43500_ZJDE0001' }],
+                rowset: [
+                  {
+                    F986110_JCJOBNBR: '77001',
+                    F986110_JCJOBSTS: 'D',
+                    F986110_JCFNDFUF2: 'R43500_ZJDE0001',
+                  },
+                ],
               },
             },
           },

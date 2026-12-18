@@ -189,7 +189,7 @@ describe('Phase 9 zero-orchestration JDE DataBrowse, UDC, and F00165 on Android'
             return { text: savedNote }
           }
           if (service === MEDIA_OBJECT_LIST_SERVICE) {
-            return { mediaObjects: [{ itemName: 'PackingSlip.pdf', moType: 'FILE' }] }
+            return { mediaObjects: [{ sequence: 1, itemName: 'PackingSlip.pdf', moType: 'FILE' }] }
           }
           if (service === MEDIA_OBJECT_ADDTEXT_SERVICE) {
             const rec = payload as { inputText?: string }

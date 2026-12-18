@@ -32,25 +32,22 @@ export interface UdcOption {
 
 function findFirstFormNode(
   record: Record<string, unknown>,
-  formPrefix: string,
+  formKey: string,
 ): Record<string, unknown> | undefined {
-  for (const [key, val] of Object.entries(record)) {
-    if (key.startsWith(formPrefix) && isPlainRecord(val)) {
-      return val
-    }
-    if (isPlainRecord(val) && isPlainRecord(val[formPrefix])) {
-      return val[formPrefix] as Record<string, unknown>
+  for (const val of Object.values(record)) {
+    if (isPlainRecord(val) && isPlainRecord(val[formKey])) {
+      return val[formKey]
     }
   }
   return undefined
 }
 
-function extractBrowseRowset(reply: unknown, formPrefix: string): Record<string, unknown>[] {
+function extractBrowseRowset(reply: unknown, formKey: string): Record<string, unknown>[] {
   if (!isPlainRecord(reply)) {
     return []
   }
-  const direct = reply[formPrefix]
-  const node = isPlainRecord(direct) ? direct : findFirstFormNode(reply, formPrefix)
+  const direct = reply[formKey]
+  const node = isPlainRecord(direct) ? direct : findFirstFormNode(reply, formKey)
   if (
     !isPlainRecord(node) ||
     !isPlainRecord(node['data']) ||
@@ -66,8 +63,13 @@ function makeUdcOption(code: string, description: string, description2: string):
   return description2 === '' ? { code, description } : { code, description, description2 }
 }
 
+function rawUdcCode(row: Record<string, unknown>): unknown {
+  const cell = row['F0005_KY'] ?? row['KY'] ?? row['code']
+  return isPlainRecord(cell) ? (cell['value'] ?? cell['internalValue']) : cell
+}
+
 function parseUdcRow(row: Record<string, unknown>): UdcOption | undefined {
-  const rawKey = row['F0005_KY'] ?? row['KY'] ?? row['code']
+  const rawKey = rawUdcCode(row)
   const trimmedCode = readDisplayString(rawKey)
   const description = readDisplayString(row['F0005_DL01'] ?? row['DL01'] ?? row['description'])
   const description2 = readDisplayString(row['F0005_DL02'] ?? row['DL02'])

@@ -155,11 +155,13 @@ function classifyWatchlistStatus(
 
 function readWatchlistRecordCount(record: Record<string, unknown>): number {
   const rowcount = isPlainRecord(record['rowcount']) ? record['rowcount'] : undefined
-  return (
-    readFiniteNumber(
-      rowcount?.['records'] ?? record['records'] ?? record['count'] ?? record['watchlistCount'],
-    ) ?? 0
+  const count = readFiniteNumber(
+    rowcount?.['records'] ?? record['records'] ?? record['count'] ?? record['watchlistCount'],
   )
+  if (count === undefined) {
+    throw new Error('JD Edwards did not return a watchlist count.')
+  }
+  return count
 }
 
 /**
@@ -273,8 +275,8 @@ export async function pollWatchlistAlerts(
   for (const rule of rules) {
     const res = await fetchWatchlistCount(client, rule.watchlistId)
     results.push(res)
-    const prev = previousCounts[rule.watchlistId]
-    nextCounts[rule.watchlistId] = res.count
+    const prev = previousCounts[res.watchlistId]
+    nextCounts[res.watchlistId] = res.count
     const thresholdHit = rule.minCount !== undefined && res.count >= rule.minCount
     const escalated = res.status === 'warning' || res.status === 'critical' || thresholdHit
     if (escalated && (prev === undefined || res.count !== prev)) {

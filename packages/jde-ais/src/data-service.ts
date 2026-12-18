@@ -90,9 +90,14 @@ export async function fetchDataServiceNextPage(
   nextHref: string,
 ): Promise<unknown> {
   const callService = requireAisService(client, 'Data Service Next (/dataservice/next.ais)')
-  const queryStart = nextHref.indexOf('?')
-  const queryText = queryStart >= 0 ? nextHref.slice(queryStart + 1) : nextHref
-  const inputs = parseQueryString(queryText)
+  const [href = ''] = nextHref.trim().split('#', 1)
+  const queryStart = href.indexOf('?')
+  const parameter = /^[^=/?&:\s]+=/
+  const query = parameter.test(href) ? href : href.slice(queryStart + 1)
+  if (!query.split('&').every((pair) => parameter.test(pair))) {
+    throw new Error('The next-page link has no valid query.')
+  }
+  const inputs = parseQueryString(query)
   for (const key of ['token', 'deviceName', 'environment', 'role']) {
     delete inputs[key]
   }
