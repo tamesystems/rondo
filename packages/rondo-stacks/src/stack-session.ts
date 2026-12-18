@@ -3238,25 +3238,27 @@ export class StackSession {
     classified: ClassifiedScan,
     nextState: Record<string, unknown>,
     clearedKeys: string[],
-  ): void {
+  ): boolean {
     if (field.gs1Map === undefined) {
-      return
+      return true
     }
     const parsedGs1 = parseGs1Barcode(rawScan)
-    if (parsedGs1 === undefined) {
-      return
-    }
     for (const [aiCode, destKey] of Object.entries(field.gs1Map)) {
-      const aiValue = parsedGs1.ais[aiCode]
       const cleanKey = destKey.trim()
-      if (aiValue !== undefined && cleanKey !== '') {
-        nextState[cleanKey] = aiValue
-        clearedKeys.push(cleanKey)
+      if (cleanKey === '') {
+        continue
       }
+      const aiValue = parsedGs1?.ais[aiCode]
+      if (typeof aiValue !== 'string') {
+        return false
+      }
+      nextState[cleanKey] = aiValue
+      clearedKeys.push(cleanKey)
     }
-    if (classified.label === undefined) {
+    if (parsedGs1 !== undefined && classified.label === undefined) {
       nextState[`__scan_class_${field.id}`] = { label: 'GS1-128', tone: 'success' }
     }
+    return true
   }
 
   #applyBranchPlantChange(clean: string | undefined, notify: boolean): void {
@@ -3652,7 +3654,13 @@ export class StackSession {
         : undefined,
     }
     const clearedKeys = [targetKey]
-    this.#applyGs1ScanMapping(field, submission.value, classified, nextState, clearedKeys)
+    if (!this.#applyGs1ScanMapping(field, submission.value, classified, nextState, clearedKeys)) {
+      this.setState(`__scan_class_${field.id}`, {
+        label: 'Incomplete GS1 scan. Scan the full label again.',
+        tone: 'warning',
+      })
+      return undefined
+    }
     if (field.clearOnScan === true) {
       nextState[field.stateKey] = ''
     } else if (targetKey !== field.stateKey) {

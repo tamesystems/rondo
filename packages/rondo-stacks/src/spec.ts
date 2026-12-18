@@ -1671,6 +1671,12 @@ function checkFormBlock(block: Record<string, unknown>, path: string, errors: st
       checkRequiredString(fld, 'kind', fPath, errors)
       checkRequiredString(fld, 'label', fPath, errors, true)
       checkRequiredString(fld, 'stateKey', fPath, errors, true)
+      const suffix = fld.accumulateSuffix
+      if (typeof suffix === 'string' && suffix.length > 0 && suffix.trim() === '') {
+        errors.push(
+          `${fPath}.accumulateSuffix must include a non-whitespace character or be empty.`,
+        )
+      }
       checkFormFieldActions(fld, fPath, errors)
     })
   }

@@ -42,6 +42,18 @@ describe('Scan submission & declarative classification', () => {
     })
   })
 
+  it('matches the accumulation suffix against the untrimmed buffer', () => {
+    expect(evaluateScanSubmission('A ', ' ')).toEqual({ kind: 'accumulate' })
+    expect(evaluateScanSubmission('A.\t', '.\t')).toEqual({ kind: 'accumulate' })
+    expect(evaluateScanSubmission('A. ', '.')).toEqual({ kind: 'scan', value: 'A.' })
+  })
+
+  it('strips exactly the source characters matched by a folded prefix', () => {
+    const rule = { id: 'ss', label: 'Stock', prefix: 'SS', stripPrefix: true }
+    expect(classifyScannedBarcode('ß123', [rule])).toMatchObject({ rule, value: '123' })
+    expect(classifyScannedBarcode('ß123', [{ ...rule, prefix: 'S' }]).rule).toBeUndefined()
+  })
+
   it('validates regex patterns and enforces SCAN_PATTERN_MAX_CHARS', () => {
     expect(validateScanRulePattern('^LOC-[A-Z0-9]+$')).toBeUndefined()
     expect(validateScanRulePattern('[unclosed')).toBeDefined()
@@ -81,6 +93,47 @@ describe('Scan submission & declarative classification', () => {
 })
 
 describe('GS1-128 / GS1 DataMatrix parser', () => {
+  it.each([
+    '(01)7(37)ABC',
+    '10',
+    'plain(10)LOT',
+    ']C101006141419999961712',
+    '(01)00614141999996(10)',
+    '(01)00614141999996(88)X',
+    '0100614141999996XX',
+    '(37)ABC',
+    '37ABC',
+    '(01)0061414199999X',
+    '010061414199999X',
+    '(10)' + 'X'.repeat(21),
+    '241' + 'X'.repeat(31),
+    '(30)123456789',
+  ])('rejects the whole malformed GS1 input %j', (raw) => {
+    expect(parseGs1Barcode(raw)).toBeUndefined()
+  })
+
+  it.each(['(17)260231', '17260231', '(15)AB0101', '11250229', '(13)261300'])(
+    'rejects invalid GS1 calendar date %j',
+    (raw) => {
+      expect(parseGs1Barcode(raw)).toBeUndefined()
+    },
+  )
+
+  it('resolves leap day and day zero using the encoded month', () => {
+    expect(parseGs1Barcode('(11)240229(17)240200')).toMatchObject({
+      productionDate: '2024-02-29',
+      expiryDate: '2024-02-29',
+    })
+  })
+
+  it.each([']C110LOT(A)', '(10)LOT(A)'])('preserves literal parentheses in %j', (raw) => {
+    expect(parseGs1Barcode(raw)?.lot).toBe('LOT(A)')
+  })
+
+  it('treats even AI-shaped parentheses as literal in a symbology-identified field', () => {
+    expect(parseGs1Barcode(']d210LOT(17)')?.lot).toBe('LOT(17)')
+  })
+
   it('parses parenthesized human-readable GS1 barcodes with normalized dates', () => {
     const parsed = parseGs1Barcode(
       '(01)00614141999996(11)250315(17)271200(10)LOT-88A(37)24(21)SER9001',
@@ -89,14 +142,14 @@ describe('GS1-128 / GS1 DataMatrix parser', () => {
       ais: {
         '01': '00614141999996',
         '11': '2025-03-15',
-        '17': '2027-12-01',
+        '17': '2027-12-31',
         '10': 'LOT-88A',
         '37': '24',
         '21': 'SER9001',
       },
       gtin: '00614141999996',
       productionDate: '2025-03-15',
-      expiryDate: '2027-12-01',
+      expiryDate: '2027-12-31',
       lot: 'LOT-88A',
       quantity: '24',
       serial: 'SER9001',

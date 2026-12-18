@@ -27,7 +27,7 @@ export function evaluateScanSubmission(rawText: string, accumulateSuffix?: strin
   if (
     accumulateSuffix !== undefined &&
     accumulateSuffix !== '' &&
-    value.endsWith(accumulateSuffix)
+    rawText.endsWith(accumulateSuffix)
   ) {
     return { kind: 'accumulate' }
   }
@@ -77,8 +77,22 @@ export interface ScanClassification<TRule extends ScanRule = ScanRule> {
   readonly rule?: TRule | undefined
 }
 
-function matchesPrefix(value: string, prefix: string): boolean {
-  return value.toUpperCase().startsWith(prefix.toUpperCase())
+function matchedPrefixLength(value: string, prefix: string): number | undefined {
+  const expected = prefix.toUpperCase()
+  let foldedOffset = 0
+  let sourceLength = 0
+  for (const character of value) {
+    if (foldedOffset === expected.length) {
+      break
+    }
+    const folded = character.toUpperCase()
+    if (!expected.startsWith(folded, foldedOffset)) {
+      return undefined
+    }
+    foldedOffset += folded.length
+    sourceLength += character.length
+  }
+  return foldedOffset === expected.length ? sourceLength : undefined
 }
 
 function matchesPattern(value: string, pattern: string): boolean {
@@ -94,14 +108,15 @@ function matchSingleRule<TRule extends ScanRule>(
 ): ScanClassification<TRule> | undefined {
   const prefix = rule.prefix?.trim() ?? ''
   const pattern = rule.pattern?.trim() ?? ''
-  if (prefix !== '' && !matchesPrefix(rawValue, prefix)) {
+  const prefixLength = matchedPrefixLength(rawValue, prefix)
+  if (prefixLength === undefined) {
     return undefined
   }
   if (pattern !== '' && !matchesPattern(rawValue, pattern)) {
     return undefined
   }
   const shouldStrip = prefix !== '' && rule.stripPrefix === true
-  const value = shouldStrip ? rawValue.slice(prefix.length).trim() : rawValue
+  const value = shouldStrip ? rawValue.slice(prefixLength).trim() : rawValue
   return { rawValue, value, rule }
 }
 
@@ -158,90 +173,94 @@ const GS1_FIXED_LENGTHS: Readonly<Record<string, number>> = {
   '20': 2,
 }
 
-const GS1_VARIABLE_AI_PREFIXES: readonly string[] = ['240', '241', '10', '21', '30', '37']
+const GS1_VARIABLE_LENGTHS: Readonly<Record<string, number>> = {
+  '10': 20,
+  '21': 20,
+  '240': 30,
+  '241': 30,
+  '30': 8,
+  '37': 8,
+}
 const GS1_DATE_AIS: ReadonlySet<string> = new Set(['11', '13', '15', '17'])
 const GS1_SYMBOLOGY_PREFIX = /^\](?:C1|d2|Q3|e0)/
 const GROUP_SEPARATOR = '\u001d'
 
-function normalizeGs1Date(yymmdd: string): string {
-  if (!/^\d{6}$/.test(yymmdd)) {
-    return yymmdd
-  }
+function normalizeGs1Date(yymmdd: string): string | undefined {
   const yy = Number(yymmdd.slice(0, 2))
-  const mm = yymmdd.slice(2, 4)
-  const dd = yymmdd.slice(4, 6)
   const year = yy >= 80 ? 1900 + yy : 2000 + yy
-  const day = dd === '00' ? '01' : dd
-  return `${year}-${mm}-${day}`
+  const month = Number(yymmdd.slice(2, 4))
+  if (month < 1 || month > 12) {
+    return undefined
+  }
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  const day = Number(yymmdd.slice(4)) || lastDay
+  if (day > lastDay) {
+    return undefined
+  }
+  return `${year}-${yymmdd.slice(2, 4)}-${String(day).padStart(2, '0')}`
 }
 
-function parseParenthesizedGs1(input: string): Record<string, string> {
-  const ais: Record<string, string> = {}
-  const pattern = /\((\d{2,4})\)([^()]+)/g
-  let match = pattern.exec(input)
-  while (match !== null) {
-    const code = match[1]
-    const rawVal = match[2]?.trim()
-    if (code && rawVal) {
-      ais[code] = GS1_DATE_AIS.has(code) ? normalizeGs1Date(rawVal) : rawVal
+function decodeGs1Field(code: string, value: string): string | undefined {
+  const fixed = GS1_FIXED_LENGTHS[code]
+  if (fixed !== undefined) {
+    if (value.length !== fixed || /\D/.test(value)) {
+      return undefined
     }
-    match = pattern.exec(input)
+    return GS1_DATE_AIS.has(code) ? normalizeGs1Date(value) : value
+  }
+  const max = GS1_VARIABLE_LENGTHS[code]
+  if (max === undefined || value.length === 0 || value.length > max) {
+    return undefined
+  }
+  if (code === '30' || code === '37') {
+    return /\D/.test(value) ? undefined : value
+  }
+  // GS1 AI encodable character set 82 (digits, letters, and 20 punctuation characters).
+  return /[^A-Za-z0-9!"%&'()*+,./:;<=>?_-]/.test(value) ? undefined : value
+}
+
+function parseParenthesizedGs1(input: string): Record<string, string> | undefined {
+  const delimiter = /\((\d{2,4})\)/g
+  const ais: Record<string, string> = {}
+  let current = delimiter.exec(input)
+  if (current?.index !== 0) {
+    return undefined
+  }
+  while (current !== null) {
+    const start = delimiter.lastIndex
+    const next = delimiter.exec(input)
+    const code = current[1] ?? ''
+    const value = decodeGs1Field(code, input.slice(start, next?.index))
+    if (value === undefined) {
+      return undefined
+    }
+    ais[code] = value
+    current = next
   }
   return ais
 }
 
-function matchRawGs1Ai(rest: string): { readonly code: string; readonly len: number } | undefined {
-  const two = rest.slice(0, 2)
-  const fixedLen = GS1_FIXED_LENGTHS[two]
-  if (fixedLen !== undefined) {
-    return { code: two, len: fixedLen }
-  }
-  for (const prefix of GS1_VARIABLE_AI_PREFIXES) {
-    if (rest.startsWith(prefix)) {
-      return { code: prefix, len: -1 }
-    }
-  }
-  return undefined
-}
-
-function readRawAiField(
-  stripped: string,
-  valStart: number,
-  found: { readonly code: string; readonly len: number },
-): { readonly value: string; readonly nextCursor: number } | undefined {
-  if (found.len > 0) {
-    const rawVal = stripped.slice(valStart, valStart + found.len)
-    if (rawVal.length < found.len) {
-      return undefined
-    }
-    const value = GS1_DATE_AIS.has(found.code) ? normalizeGs1Date(rawVal) : rawVal
-    return { value, nextCursor: valStart + found.len }
-  }
-  const gsIdx = stripped.indexOf(GROUP_SEPARATOR, valStart)
-  const valEnd = gsIdx === -1 ? stripped.length : gsIdx
-  const nextCursor = gsIdx === -1 ? stripped.length : gsIdx + 1
-  return { value: stripped.slice(valStart, valEnd).trim(), nextCursor }
-}
-
-function parseRawFnc1Gs1(input: string): Record<string, string> {
-  const stripped = input.replace(GS1_SYMBOLOGY_PREFIX, '')
+function parseRawFnc1Gs1(input: string): Record<string, string> | undefined {
   const ais: Record<string, string> = {}
   let cursor = 0
-  while (cursor < stripped.length) {
-    if (stripped[cursor] === GROUP_SEPARATOR) {
-      cursor += 1
-      continue
+  while (cursor < input.length) {
+    const three = input.slice(cursor, cursor + 3)
+    const code = three === '240' || three === '241' ? three : input.slice(cursor, cursor + 2)
+    const start = cursor + code.length
+    const fixed = GS1_FIXED_LENGTHS[code]
+    let end: number
+    if (fixed === undefined) {
+      const separator = input.indexOf(GROUP_SEPARATOR, start)
+      end = separator < 0 ? input.length : separator
+    } else {
+      end = start + fixed
     }
-    const found = matchRawGs1Ai(stripped.slice(cursor))
-    if (found === undefined) {
-      break
+    const value = decodeGs1Field(code, input.slice(start, end))
+    if (value === undefined) {
+      return undefined
     }
-    const read = readRawAiField(stripped, cursor + found.code.length, found)
-    if (read === undefined) {
-      break
-    }
-    ais[found.code] = read.value
-    cursor = read.nextCursor
+    ais[code] = value
+    cursor = input[end] === GROUP_SEPARATOR ? end + 1 : end
   }
   return ais
 }
@@ -286,9 +305,8 @@ export function parseGs1Barcode(raw: string): Gs1ParsedBarcode | undefined {
   if (trimmed === '') {
     return undefined
   }
-  const ais =
-    trimmed.includes('(') && trimmed.includes(')')
-      ? parseParenthesizedGs1(trimmed)
-      : parseRawFnc1Gs1(trimmed)
-  return Object.keys(ais).length === 0 ? undefined : buildGs1ParsedBarcode(ais)
+  const ais = trimmed.startsWith('(')
+    ? parseParenthesizedGs1(trimmed)
+    : parseRawFnc1Gs1(trimmed.replace(GS1_SYMBOLOGY_PREFIX, ''))
+  return ais === undefined || Object.keys(ais).length === 0 ? undefined : buildGs1ParsedBarcode(ais)
 }
