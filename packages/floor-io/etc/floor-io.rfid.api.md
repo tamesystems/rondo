@@ -32,6 +32,7 @@ export interface RfidBatchState {
     readonly epcs: readonly string[];
     // (undocumented)
     readonly ignored: number;
+    readonly overCapacity?: true;
 }
 
 // @public

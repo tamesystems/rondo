@@ -6,7 +6,7 @@
  */
 export type QuantityResult =
   | { readonly kind: 'empty' }
-  | { readonly kind: 'invalid' }
+  | { readonly kind: 'invalid'; readonly message?: string }
   | { readonly kind: 'valid'; readonly value: number }
 
 /**
@@ -14,6 +14,11 @@ export type QuantityResult =
  * @public
  */
 export const positiveQuantityMessage: string = 'Enter a quantity greater than 0.'
+
+function scaledDigits(decimal: string, precision: number): bigint {
+  const [whole = '', fraction = ''] = decimal.split('.')
+  return BigInt(whole + fraction.padEnd(precision, '0'))
+}
 
 /**
  * Parses a plain, nonnegative decimal quantity without coercing partial edits or exponent notation.
@@ -37,12 +42,17 @@ export function parseQuantity(input: string, precision: number): QuantityResult 
     return { kind: 'invalid' }
   }
 
-  const parts = text.split('.')
-  const whole = parts[0] ?? ''
-  const fraction = parts[1] ?? ''
-
-  if (BigInt(`${whole}${fraction.padEnd(precision, '0')}`) > BigInt(Number.MAX_SAFE_INTEGER)) {
+  const scaled = scaledDigits(text, precision)
+  if (scaled > BigInt(Number.MAX_SAFE_INTEGER)) {
     return { kind: 'invalid' }
+  }
+
+  // Fixed-point rounding and the displayed shortest decimal can differ near the scaled limit.
+  if (
+    scaledDigits(value.toFixed(precision), precision) !== scaled ||
+    scaledDigits(String(value), precision) !== scaled
+  ) {
+    return { kind: 'invalid', message: 'Enter a smaller quantity to preserve the decimal places.' }
   }
 
   return { kind: 'valid', value }

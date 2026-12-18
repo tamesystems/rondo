@@ -136,6 +136,7 @@ export type QuantityResult = {
     readonly kind: "empty";
 } | {
     readonly kind: "invalid";
+    readonly message?: string;
 } | {
     readonly kind: "valid";
     readonly value: number;

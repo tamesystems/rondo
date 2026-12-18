@@ -20,6 +20,69 @@ describe('UHF RFID EPC normalization & batch merging', () => {
     expect(readRfidBatchState(null)).toEqual([])
   })
 
+  it('flags restored batches above either cap and preserves captured tags in order', () => {
+    expect(mergeRfidBatch(['A', 'B'], [], { maxTags: 1 })).toEqual({
+      epcs: ['A', 'B'],
+      overCapacity: true,
+      added: 0,
+      ignored: 0,
+    })
+    const captured = Array.from({ length: 2001 }, (_, i) => String(i))
+    expect(mergeRfidBatch(captured, ['NEXT'], { maxTags: 2002 })).toEqual({
+      epcs: captured,
+      overCapacity: true,
+      added: 0,
+      ignored: 1,
+    })
+  })
+
+  it('uses the 250-tag default for unset or invalid limits and rounds fractional limits down', () => {
+    const tags = Array.from({ length: 251 }, (_, i) => String(i))
+    for (const maxTags of [undefined, NaN, Infinity, -Infinity, -1, 0, 0.5]) {
+      expect(mergeRfidBatch([], tags, { maxTags })).toEqual({
+        epcs: tags.slice(0, 250),
+        added: 250,
+        ignored: 1,
+      })
+    }
+    expect(mergeRfidBatch([], ['A', 'B'], { maxTags: 1.5 })).toEqual({
+      epcs: ['A'],
+      added: 1,
+      ignored: 1,
+    })
+  })
+
+  it('deduplicates normalized restored tags only when enabled', () => {
+    const existing = [' 00a', '00 A', 'b']
+    expect(mergeRfidBatch(existing, ['C'], { maxTags: 3 })).toEqual({
+      epcs: ['00A', 'B', 'C'],
+      added: 1,
+      ignored: 0,
+    })
+    expect(mergeRfidBatch(existing, ['C'], { deduplicate: false, maxTags: 2 })).toEqual({
+      epcs: ['00A', '00A', 'B'],
+      overCapacity: true,
+      added: 0,
+      ignored: 1,
+    })
+  })
+
+  it('rejects non-finite signal readings at a threshold and accepts missing or equal readings', () => {
+    const readings = [
+      { epc: 'A', rssiDbm: -Infinity },
+      { epc: 'B', rssiDbm: Infinity },
+      { epc: 'C', rssiDbm: NaN },
+      { epc: 'D', rssiDbm: -65 },
+      { epc: 'E' },
+    ]
+    expect(mergeRfidBatch([], readings, { minRssiDbm: -65 })).toEqual({
+      epcs: ['D', 'E'],
+      added: 2,
+      ignored: 3,
+    })
+    expect(mergeRfidBatch([], readings).added).toBe(5)
+  })
+
   it('enforces prefix, RSSI threshold, deduplication, and maxTags cap', () => {
     const merged = mergeRfidBatch(
       ['003034A0'],

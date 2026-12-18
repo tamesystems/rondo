@@ -769,6 +769,26 @@ function lintNumericRange(
   }
 }
 
+function lintRfidCapacity(
+  field: Extract<StackBlock, { kind: 'form' }>['fields'][number],
+  here: string,
+  env: LintEnv,
+): void {
+  const limit = field.rfid?.maxTags
+  if (
+    field.kind === 'rfidBatch' &&
+    limit !== undefined &&
+    (!Number.isInteger(limit) || limit < 1 || limit > 2000)
+  ) {
+    env.findings.push({
+      severity: 'error',
+      code: 'INVALID_FIELD_RANGE',
+      message: `Set the maximum tag count for "${field.label}" to a whole number from 1 to 2000.`,
+      location: `${here}.${field.id}`,
+    })
+  }
+}
+
 function lintSingleFormField(
   field: Extract<StackBlock, { kind: 'form' }>['fields'][number],
   here: string,
@@ -787,6 +807,7 @@ function lintSingleFormField(
       location: `${here}.${field.id}`,
     })
   }
+  lintRfidCapacity(field, here, env)
   lintLookupField(field, here, env)
   lintScanField(field, here, env)
   lintNumericRange(field, here, env)

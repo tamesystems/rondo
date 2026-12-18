@@ -26,7 +26,7 @@ export interface RfidBatchOptions {
   readonly epcPrefix?: string | undefined
   /** Maximum unique EPC tags retained per batch (defaults to 250, capped at 2000). */
   readonly maxTags?: number | undefined
-  /** Optional minimum RSSI signal threshold in dBm (e.g. `-65`) to filter distant tags. */
+  /** Minimum RSSI in dBm. Missing RSSI bypasses the threshold. Explicit non-finite readings fail it. */
   readonly minRssiDbm?: number | undefined
   /** Deduplicate repeated EPC reads within a burst (defaults to `true`). */
   readonly deduplicate?: boolean | undefined
@@ -38,6 +38,8 @@ export interface RfidBatchOptions {
  */
 export interface RfidBatchState {
   readonly epcs: readonly string[]
+  /** Present when restored EPCs exceed the admission limit. All captured EPCs are retained. */
+  readonly overCapacity?: true
   readonly added: number
   readonly ignored: number
 }
@@ -112,8 +114,7 @@ function shouldAcceptRfidReading(
   if (
     context.minRssi !== undefined &&
     reading.rssiDbm !== undefined &&
-    Number.isFinite(reading.rssiDbm) &&
-    reading.rssiDbm < context.minRssi
+    (!Number.isFinite(reading.rssiDbm) || reading.rssiDbm < context.minRssi)
   ) {
     return false
   }
@@ -121,6 +122,12 @@ function shouldAcceptRfidReading(
     return false
   }
   return context.currentCount < context.maxTags
+}
+
+function rfidCapacity(limit = DEFAULT_MAX_RFID_TAGS): number {
+  return Number.isFinite(limit) && limit >= 1
+    ? Math.min(HARD_MAX_RFID_TAGS, Math.floor(limit))
+    : DEFAULT_MAX_RFID_TAGS
 }
 
 /**
@@ -135,14 +142,12 @@ export function mergeRfidBatch(
 ): RfidBatchState {
   const deduplicate = options?.deduplicate !== false
   const prefix = options?.epcPrefix ? normalizeRfidEpc(options.epcPrefix) : ''
-  const maxTags = Math.max(
-    1,
-    Math.min(HARD_MAX_RFID_TAGS, options?.maxTags ?? DEFAULT_MAX_RFID_TAGS),
-  )
+  const maxTags = rfidCapacity(options?.maxTags)
   const minRssi = options?.minRssiDbm
 
-  const result = existing.map((epc) => normalizeRfidEpc(epc)).filter((epc) => epc !== '')
-  const seen = new Set(result)
+  const normalized = readRfidBatchState(existing)
+  const seen = new Set(normalized)
+  const result = deduplicate ? [...seen] : [...normalized]
   let added = 0
   let ignored = 0
 
@@ -169,5 +174,5 @@ export function mergeRfidBatch(
     added += 1
   }
 
-  return { epcs: result, added, ignored }
+  return { epcs: result, added, ignored, ...(result.length > maxTags && { overCapacity: true }) }
 }

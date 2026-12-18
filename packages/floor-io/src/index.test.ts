@@ -204,6 +204,19 @@ describe('Quantity & UoM input model', () => {
     expect(() => parseQuantity('1', 1.5)).toThrow(RangeError)
   })
 
+  it('rejects quantities that change at the requested resolution or on display', () => {
+    for (const input of ['90071992547409.01', '90071992547409.09', '90071992547409.10']) {
+      expect(parseQuantity(input, 2)).toEqual({
+        kind: 'invalid',
+        message: 'Enter a smaller quantity to preserve the decimal places.',
+      })
+    }
+    expect(parseQuantity('0090071992547409.02', 2)).toEqual({
+      kind: 'valid',
+      value: 90071992547409.02,
+    })
+  })
+
   it('formats quantities with non-breaking space units and rejects non-finite numbers', () => {
     expect(formatQuantity(24, 'EA')).toBe('24\u00A0EA')
     expect(formatQuantity(' 12.5 ', ' LB ')).toBe('12.5\u00A0LB')

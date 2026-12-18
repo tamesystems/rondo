@@ -134,6 +134,47 @@ describe('StackSpec validation, linter, and starter generator', () => {
     }
   })
 
+  it('lints RFID capacity during authoring and still parses legacy limits', () => {
+    for (const maxTags of [0, 1.5, 2001, 1, 2000, undefined]) {
+      const spec: StackSpec = {
+        version: 1,
+        meta: { id: 'rfid', title: 'RFID' },
+        initialState: {},
+        orchestrations: {},
+        initialCard: 'main',
+        cards: [
+          {
+            id: 'main',
+            title: 'Main',
+            blocks: [
+              {
+                kind: 'form',
+                id: 'form',
+                actions: [],
+                fields: [
+                  {
+                    id: 'epcs',
+                    kind: 'rfidBatch',
+                    label: 'Tags',
+                    stateKey: 'epcs',
+                    rfid: { maxTags },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }
+      expect(parseStackSpec(spec).ok).toBe(true)
+      const errors = lintStackSpec(spec).filter((finding) => finding.severity === 'error')
+      expect(errors.map((finding) => finding.message)).toEqual(
+        [0, 1.5, 2001].includes(maxTags ?? 1)
+          ? ['Set the maximum tag count for "Tags" to a whole number from 1 to 2000.']
+          : [],
+      )
+    }
+  })
+
   it('rejects a mutation orchestration wired into card.onEnter', () => {
     const unsafe: StackSpec = {
       ...HELD_ORDERS_STACK,

@@ -172,7 +172,7 @@ These remain product-owned in Rondo or external consumer applications and must n
 - [x] Extract zero-dependency core ports, codecs, and best-effort feedback controllers (decoupled from `StackSpec`, `EvalContext`, and React Native/Expo):
   - [x] `ScannerDriver` / `ScannerEvent`, `OperatorFeedback` / `DisposableOperatorFeedback`, `createOperatorFeedback`, and `createAudioHapticFeedback` (shared by Rondo's `apps/player-android/src/feedback/operator-feedback.ts` and external handheld apps)
   - [x] GS1/AI barcode parser & scan-suffix submission (from `packages/rondo-stacks/src/scan.ts`)
-  - [x] Quantity / UoM input model (integer & decimal parsing, step increment/decrement, bounds clamping, formatting)
+  - [x] Quantity / UoM input model (`parseQuantity`, `formatQuantity`, `positiveQuantityMessage`)
 - [x] Expose additional pure hardware codecs strictly as isolated zero-dep subpaths: `./zpl` (`label-print.ts`), `./rfid` & `./scale` (`peripherals.ts`), `./signature` (`signature.ts`), `./geo` (`geo.ts`), and re-export under `@tamesystems/jde/floor*`.
 - [x] Verify ≤ 5 KB gz budget (**3,912 B gz**) and zero JDE / React / Remix imports (29 tests, 6 `.api.md` baselines, packed tarball smoke green).
 
