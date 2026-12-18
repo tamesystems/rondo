@@ -21,7 +21,7 @@ import {
   compileBindingWriteIntent,
   type InvokeBindingReplied,
 } from './invoke-binding.ts'
-import { clampLabelCopies, renderZplLabel } from './label-print.ts'
+import { prepareZplLabel } from './label-print.ts'
 import {
   bestEffortReleaseTerminalRecord,
   createStackMutationJournalStore,
@@ -1242,9 +1242,13 @@ export async function executePrintLabelStep(
   haltStep: HaltStepFn,
 ): Promise<StepExecResult> {
   const ctx = hooks.getEvalContext(run.stepOutputs)
-  const copies = step.copies !== undefined ? clampLabelCopies(evaluateExpr(step.copies, ctx)) : 1
+  const requested = step.copies !== undefined ? evaluateExpr(step.copies, ctx) : 1
+  const job = prepareZplLabel(step.zplTemplate, ctx, requested)
+  if ('error' in job) {
+    return haltStep(run, stepIndex, false, job.error, hooks)
+  }
+  const { copies, zpl } = job
   const endpoint = step.printerEndpoint ? evaluateText(step.printerEndpoint, ctx).trim() : undefined
-  const zpl = renderZplLabel(step.zplTemplate, ctx, copies)
   const prevAttempts = run.steps[stepIndex]?.attempts ?? 0
 
   const printer = hooks.env.labelPrinter
