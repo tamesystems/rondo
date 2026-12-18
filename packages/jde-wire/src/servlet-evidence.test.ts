@@ -437,6 +437,18 @@ describe('servlet write settlement', () => {
       .toBe('uncertain')
   })
 
+  it('reads form acknowledgement evidence after caller-supplied hints', () => {
+    const form: { errors?: string[] } = { errors: [] }
+    const reply = { fs_A: form }
+    const hints = {
+      get errors() {
+        delete form.errors
+        return []
+      },
+    }
+    expect(classifyFormServiceReply(reply, 'mutation', hints).outcome).toBe('uncertain')
+  })
+
   it('preserves evidence of a possible form write alongside a failure', () => {
     expect
       .soft(
