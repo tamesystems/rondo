@@ -7,7 +7,7 @@ import {
 import { JdeConfigurationError } from '@tamesystems/jde-wire'
 
 import type { EnterpriseOneHost } from './types.ts'
-import { isPlainRecord } from './window.ts'
+import { isPlainRecord, optional } from './window.ts'
 
 export function readOptionalText(value: unknown): string | undefined {
   if (typeof value === 'string') {
@@ -20,13 +20,14 @@ export function readOptionalText(value: unknown): string | undefined {
 }
 
 /** Name and environment are optional, so a problem with one never blocks the connection. */
-function readOptional(host: EnterpriseOneHost, read: unknown): string | undefined {
+function readOptional(host: EnterpriseOneHost, key: keyof EnterpriseOneHost): string | undefined {
+  const read = optional(() => host[key])
   if (typeof read !== 'function') {
     return undefined
   }
   try {
     const value: unknown = (read as () => unknown).call(host)
-    return typeof value === 'string' && value !== '' ? value : undefined
+    return typeof value === 'string' && value.trim() !== '' ? value : undefined
   } catch (error: unknown) {
     console.error('EnterpriseOne: an optional host value could not be read.', describeError(error))
     return undefined
@@ -34,12 +35,13 @@ function readOptional(host: EnterpriseOneHost, read: unknown): string | undefine
 }
 
 function readUserInfoRecord(host: EnterpriseOneHost): Record<string, unknown> | undefined {
-  if (typeof host.getUserInfo !== 'function') {
+  const getInfo = optional(() => host.getUserInfo)
+  if (typeof getInfo !== 'function') {
     return undefined
   }
   try {
-    const info: unknown = (host.getUserInfo as () => unknown).call(host)
-    return isPlainRecord(info) ? info : undefined
+    const info: unknown = (getInfo as () => unknown).call(host)
+    return isPlainRecord(info) && info['displayOnly'] !== true ? info : undefined
   } catch (error: unknown) {
     console.error('EnterpriseOne: getUserInfo could not be read.', describeError(error))
     return undefined
@@ -71,6 +73,12 @@ const USER_PROFILE_FIELDS: readonly (readonly [keyof EnterpriseUser, readonly st
   ['timeZone', ['userTimeZone']],
 ]
 
+function ownField(record: unknown, key: string): unknown {
+  return optional(() =>
+    isPlainRecord(record) && Object.hasOwn(record, key) ? record[key] : undefined,
+  )
+}
+
 function firstInfoText(
   info: Record<string, unknown> | undefined,
   keys: readonly string[],
@@ -79,7 +87,9 @@ function firstInfoText(
     return undefined
   }
   for (const key of keys) {
-    const val = readOptionalText(info[key])
+    const raw = ownField(info, key)
+    const val =
+      typeof raw === 'string' || key === 'addressNumber' ? readOptionalText(raw) : undefined
     if (val !== undefined) {
       return val
     }
@@ -98,31 +108,21 @@ function readProfileExtras(info: Record<string, unknown> | undefined): Partial<E
   return extras as Partial<EnterpriseUser>
 }
 
-function readShellUdoAuthority(host: EnterpriseOneHost): UdoAuthority | undefined {
-  if (!isPlainRecord(host.CHP_SP)) {
+function readShellUdoAuthority(shell: unknown): UdoAuthority | undefined {
+  const create = ownField(shell, 'userHasCreateAuthority')
+  const publish = ownField(shell, 'userHasPublishAuthority')
+  const reserve = ownField(shell, 'userHasReserveAuthority')
+  if (![create, publish, reserve].some((value) => typeof value === 'boolean')) {
     return undefined
   }
-  const canCreate = host.CHP_SP['userHasCreateAuthority'] === true
-  const canPublish = host.CHP_SP['userHasPublishAuthority'] === true
-  const canReserve = host.CHP_SP['userHasReserveAuthority'] === true
-  if (
-    host.CHP_SP['userHasCreateAuthority'] === undefined &&
-    host.CHP_SP['userHasPublishAuthority'] === undefined &&
-    host.CHP_SP['userHasReserveAuthority'] === undefined
-  ) {
-    return undefined
-  }
-  return { canCreate, canPublish, canReserve }
+  return { canCreate: create === true, canPublish: publish === true, canReserve: reserve === true }
 }
 
-function readActiveE1Page(host: EnterpriseOneHost): ActiveE1PageInfo | undefined {
-  if (!isPlainRecord(host.CHP_SP) || !isPlainRecord(host.CHP_SP['activeE1page'])) {
-    return undefined
-  }
-  const active = host.CHP_SP['activeE1page']
-  const omwObjectName = readOptionalText(active['omwObjectName'])
-  const prodCode = readOptionalText(active['prodCode'])
-  const name = readOptionalText(active['name'])
+function readActiveE1Page(shell: unknown): ActiveE1PageInfo | undefined {
+  const active = ownField(shell, 'activeE1page')
+  const omwObjectName = readOptionalText(ownField(active, 'omwObjectName'))
+  const prodCode = readOptionalText(ownField(active, 'prodCode'))
+  const name = readOptionalText(ownField(active, 'name'))
   if (omwObjectName === undefined && prodCode === undefined && name === undefined) {
     return undefined
   }
@@ -135,25 +135,25 @@ function readActiveE1Page(host: EnterpriseOneHost): ActiveE1PageInfo | undefined
 
 function readShellUiPreferences(host: EnterpriseOneHost): Partial<EnterpriseUser> {
   const prefs: Record<string, unknown> = {}
-  const rtl =
-    (isPlainRecord(host.jdeMenuParent) && host.jdeMenuParent['isRtlEnabled'] === true) ||
-    (isPlainRecord(host.e1pagesInfo) &&
-      (host.e1pagesInfo['isRTL'] === true || host.e1pagesInfo['isRTL'] === 'true'))
-  if (rtl) {
+  const shell = optional(() => host.CHP_SP)
+  const menu = optional(() => host.jdeMenuParent)
+  const pages = optional(() => host.e1pagesInfo)
+  const notifications = optional(() => host.notificationsModel)
+  const rtl = ownField(pages, 'isRTL')
+  if (ownField(menu, 'isRtlEnabled') === true || rtl === true || rtl === 'true') {
     prefs['isRtl'] = true
   }
   const a11y =
-    (isPlainRecord(host.jdeMenuParent) && host.jdeMenuParent['isAccessibilityEnabled'] === true) ||
-    (isPlainRecord(host.notificationsModel) &&
-      host.notificationsModel['userAccessibilityMode'] === true)
+    ownField(menu, 'isAccessibilityEnabled') === true ||
+    ownField(notifications, 'userAccessibilityMode') === true
   if (a11y) {
     prefs['accessibilityMode'] = true
   }
-  const authority = readShellUdoAuthority(host)
+  const authority = readShellUdoAuthority(shell)
   if (authority !== undefined) {
     prefs['udoAuthority'] = authority
   }
-  const activePage = readActiveE1Page(host)
+  const activePage = readActiveE1Page(shell)
   if (activePage !== undefined) {
     prefs['activePage'] = activePage
   }
@@ -164,16 +164,16 @@ function readShellUiPreferences(host: EnterpriseOneHost): Partial<EnterpriseUser
 export function readEnterpriseUser(host: EnterpriseOneHost): EnterpriseUser {
   const info = readUserInfoRecord(host)
   const userId = readUserId(host, firstInfoText(info, ['userId']))
-  const userName = firstInfoText(info, ['fullName']) ?? readOptional(host, host.getUserName)
-  const environment = firstInfoText(info, ['env']) ?? readOptional(host, host.getEnvironment)
+  const userName = firstInfoText(info, ['fullName']) ?? readOptional(host, 'getUserName')
+  const environment = firstInfoText(info, ['env']) ?? readOptional(host, 'getEnvironment')
   const role =
     firstInfoText(info, ['role']) ??
-    readOptional(host, host.getLoginRole) ??
-    readOptional(host, host.getRole)
+    readOptional(host, 'getLoginRole') ??
+    readOptional(host, 'getRole')
   return {
     userId,
-    userName,
-    environment,
+    ...(userName === undefined ? {} : { userName }),
+    ...(environment === undefined ? {} : { environment }),
     ...(role === undefined ? {} : { role }),
     ...readProfileExtras(info),
     ...readShellUiPreferences(host),

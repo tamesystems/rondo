@@ -34,7 +34,13 @@ import type {
   PageHelperWindow,
 } from './types.ts'
 import { readEnterpriseUser } from './user-profile.ts'
-import { findHost, isEnterpriseOneHost, isPlainRecord, readDefaultBrowserWindow } from './window.ts'
+import {
+  findHost,
+  isEnterpriseOneHost,
+  isPlainRecord,
+  optional,
+  readDefaultBrowserWindow,
+} from './window.ts'
 
 // EnterpriseOne exposes its session and AIS proxy on the top window of the JAS page that embeds
 // a Classic Page. Oracle's e1pagehelper.js wraps these calls; we call `top.AISProxy` and shell
@@ -77,9 +83,9 @@ function serviceHelpers(receiver: PageHelperWindow | undefined) {
   const bind = (fn: unknown) =>
     typeof fn === 'function' ? (fn as AISServiceCaller).bind(receiver) : undefined
   return new Map<string | undefined, AISServiceCaller | undefined>([
-    [undefined, bind(receiver?.callAISService)],
-    [SERVICE_VERSION_2, bind(receiver?.callAISServiceV2)],
-    [SERVICE_VERSION_3, bind(receiver?.callAISServiceV3)],
+    [undefined, bind(optional(() => receiver?.callAISService))],
+    [SERVICE_VERSION_2, bind(optional(() => receiver?.callAISServiceV2))],
+    [SERVICE_VERSION_3, bind(optional(() => receiver?.callAISServiceV3))],
   ])
 }
 
@@ -88,14 +94,13 @@ function resolveServiceCaller(
   proxy: EnterpriseOneHost['AISProxy'],
   pageWindow: PageHelperWindow | undefined,
 ) {
+  const serviceName = optional(() => pageWindow?.DISCOVER_SERVICE)
   const discoverService =
-    typeof pageWindow?.DISCOVER_SERVICE === 'string' && pageWindow.DISCOVER_SERVICE.trim() !== ''
-      ? pageWindow.DISCOVER_SERVICE
-      : DISCOVER_SERVICE
-  const fn = proxy.callService
+    typeof serviceName === 'string' && serviceName.trim() !== '' ? serviceName : DISCOVER_SERVICE
+  const fn = optional(() => proxy.callService)
   const native = typeof fn === 'function' ? fn.bind(proxy) : undefined
   const page = serviceHelpers(pageWindow)
-  const top = serviceHelpers(host)
+  const top = pageWindow === host ? page : serviceHelpers(host)
   if (!native && ![...page.values(), ...top.values()].some(Boolean)) {
     return undefined
   }
@@ -239,7 +244,7 @@ function buildFilesInvoker(
   proxy: EnterpriseOneHost['AISProxy'],
   handoff: Handoff,
 ): NonNullable<OrchestrationClient['invokeWithFiles']> | undefined {
-  const fn = proxy.callOrchestrationHandleFiles
+  const fn = optional(() => proxy.callOrchestrationHandleFiles)
   if (typeof fn !== 'function') {
     return undefined
   }

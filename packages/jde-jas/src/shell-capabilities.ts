@@ -20,20 +20,24 @@ import type {
   PageHelperWindow,
 } from './types.ts'
 import { readOptionalText } from './user-profile.ts'
-import { subscribeCafeOneInterconnect } from './window.ts'
+import { optional, resolveCafeOneSubscriber } from './window.ts'
 
-function encodeInterconnect(params: Readonly<Record<string, string>> | undefined): {
-  readonly formDSTmpl: string
-  readonly formDSData: string
-} {
-  const entries = Object.entries(params ?? {}).filter(([key]) => key.trim() !== '')
+function encodeInterconnect(params: Readonly<Record<string, string>> | undefined) {
+  const entries = Object.entries(params ?? {})
   if (entries.length === 0) {
     return { formDSTmpl: '', formDSData: '' }
   }
-  const clean = (text: string) => text.replaceAll('|', '').trim()
+  const keys = entries.map(([key]) => key.trim())
+  if (
+    new Set(keys).size !== keys.length ||
+    keys.includes('') ||
+    entries.some(([key, value]) => key.includes('|') || value.includes('|'))
+  ) {
+    return undefined
+  }
   return {
-    formDSTmpl: `|${entries.map(([key]) => clean(key)).join('|')}|`,
-    formDSData: `|${entries.map(([, val]) => clean(val)).join('|')}|`,
+    formDSTmpl: `|${keys.join('|')}|`,
+    formDSData: `|${entries.map(([, val]) => val).join('|')}|`,
   }
 }
 
@@ -67,26 +71,31 @@ function trySpecialAppLaunch(
   formDSTmpl: string,
   formDSData: string,
   request: E1AppLaunchRequest,
+  runners: { watchlist: unknown; query: unknown; udo: unknown },
 ): boolean | undefined {
   const watchlistId = trimmedText(request.watchlistId)
-  if (
-    watchlistId !== '' &&
-    callHostFn(host, host.runE1AppFromWatchlist, [appId, formId, version, watchlistId])
-  ) {
-    return true
-  }
   const queryId = trimmedText(request.queryId)
   const personalFormId = trimmedText(request.personalFormId)
-  if (
-    personalFormId !== '' &&
-    callHostFn(host, host.runE1AppWithUDO, [appId, formId, version, '', queryId, personalFormId])
-  ) {
-    return true
-  }
   const adhocJson = serializeAdhocQuery(request.adhocQueryJSON)
-  if (
-    (queryId !== '' || adhocJson !== '') &&
-    callHostFn(host, host.runE1AppWithQuery, [
+  const hasMode = request.mode !== undefined
+  if (watchlistId) {
+    const incompatible = [hasMode, personalFormId, queryId, adhocJson, formDSTmpl].some(Boolean)
+    return (
+      !incompatible && callHostFn(host, runners.watchlist, [appId, formId, version, watchlistId])
+    )
+  }
+  if (personalFormId) {
+    const incompatible = [hasMode, adhocJson, formDSTmpl].some(Boolean)
+    return (
+      !incompatible &&
+      callHostFn(host, runners.udo, [appId, formId, version, '', queryId, personalFormId])
+    )
+  }
+  if (queryId || adhocJson) {
+    if (hasMode) {
+      return false
+    }
+    return callHostFn(host, runners.query, [
       appId,
       formId,
       version,
@@ -95,23 +104,27 @@ function trySpecialAppLaunch(
       formDSData,
       adhocJson,
     ])
-  ) {
-    return true
   }
   return undefined
+}
+
+function runner<T extends (...args: never[]) => unknown>(read: () => unknown): T | undefined {
+  const fn = optional(read)
+  return typeof fn === 'function' ? (fn as T) : undefined
 }
 
 function resolveAppRunner(
   host: EnterpriseOneHost,
   pageWindow: PageHelperWindow | undefined,
 ): ((request: E1AppLaunchRequest) => boolean) | undefined {
-  const pageRunner =
-    typeof pageWindow?.runE1App === 'function'
-      ? (pageWindow.runE1App as PageHelperAppRunner)
-      : undefined
-  const hostRunner =
-    typeof host.runE1App === 'function' ? (host.runE1App as E1AppRunner) : undefined
-  if (pageRunner === undefined && hostRunner === undefined) {
+  const pageRunner = runner<PageHelperAppRunner>(() => pageWindow?.runE1App)
+  const hostRunner = runner<E1AppRunner>(() => host.runE1App)
+  const runners = {
+    watchlist: runner(() => host.runE1AppFromWatchlist),
+    query: runner(() => host.runE1AppWithQuery),
+    udo: runner(() => host.runE1AppWithUDO),
+  }
+  if (!pageRunner && !hostRunner && !Object.values(runners).some(Boolean)) {
     return undefined
   }
   return (request: E1AppLaunchRequest): boolean => {
@@ -122,7 +135,11 @@ function resolveAppRunner(
     const appId = request.appId.trim().toUpperCase()
     const formId = request.formId.trim().toUpperCase()
     const version = request.version?.trim().toUpperCase() ?? ''
-    const { formDSTmpl, formDSData } = encodeInterconnect(request.params)
+    const encoded = encodeInterconnect(request.params)
+    if (!encoded) {
+      return false
+    }
+    const { formDSTmpl, formDSData } = encoded
     try {
       const special = trySpecialAppLaunch(
         host,
@@ -132,11 +149,12 @@ function resolveAppRunner(
         formDSTmpl,
         formDSData,
         request,
+        runners,
       )
       if (special !== undefined) {
         return special
       }
-      if (pageRunner !== undefined) {
+      if (pageRunner !== undefined && request.mode === undefined) {
         pageRunner.call(pageWindow, appId, formId, version, '', '', formDSTmpl, formDSData)
         return true
       }
@@ -166,15 +184,9 @@ function resolveUbeRunner(
   host: EnterpriseOneHost,
   pageWindow: PageHelperWindow | undefined,
 ): ((request: E1UbeLaunchRequest) => boolean) | undefined {
-  let fn: E1UbeRunner | undefined
-  let receiver: unknown
-  if (typeof pageWindow?.runE1UBE === 'function') {
-    fn = pageWindow.runE1UBE as E1UbeRunner
-    receiver = pageWindow
-  } else if (typeof host.runE1UBE === 'function') {
-    fn = host.runE1UBE as E1UbeRunner
-    receiver = host
-  }
+  const page = runner<E1UbeRunner>(() => pageWindow?.runE1UBE)
+  const receiver = page ? pageWindow : host
+  const fn = page ?? runner<E1UbeRunner>(() => host.runE1UBE)
   if (fn === undefined) {
     return undefined
   }
@@ -204,15 +216,9 @@ function resolvePageLauncher(
   host: EnterpriseOneHost,
   pageWindow: PageHelperWindow | undefined,
 ): ((pageKey: string, pageNav?: string) => boolean) | undefined {
-  let fn: E1PageLauncher | undefined
-  let receiver: unknown
-  if (typeof pageWindow?.launchE1Page === 'function') {
-    fn = pageWindow.launchE1Page as E1PageLauncher
-    receiver = pageWindow
-  } else if (typeof host.launchE1Page === 'function') {
-    fn = host.launchE1Page as E1PageLauncher
-    receiver = host
-  }
+  const page = runner<E1PageLauncher>(() => pageWindow?.launchE1Page)
+  const receiver = page ? pageWindow : host
+  const fn = page ?? runner<E1PageLauncher>(() => host.launchE1Page)
   if (fn === undefined) {
     return undefined
   }
@@ -235,10 +241,10 @@ function resolvePageLauncher(
 function resolveFastPathRunner(
   host: EnterpriseOneHost,
 ): ((command: string) => boolean) | undefined {
-  if (typeof host.doFastPath !== 'function') {
+  const fn = runner<(cmd: string) => void>(() => host.doFastPath)
+  if (fn === undefined) {
     return undefined
   }
-  const fn = host.doFastPath as (cmd: string) => void
   return (command: string): boolean => {
     const problem = validateFastPathCommand(command)
     if (problem !== undefined) {
@@ -275,10 +281,10 @@ function resolveSimpleShellCall(
 }
 
 function resolveCloseGuard(host: EnterpriseOneHost): ((allowClose: boolean) => void) | undefined {
-  if (typeof host.setCloseMainWin !== 'function') {
+  const fn = runner<(allow: boolean) => void>(() => host.setCloseMainWin)
+  if (fn === undefined) {
     return undefined
   }
-  const fn = host.setCloseMainWin as (allow: boolean) => void
   return (allowClose: boolean): void => {
     try {
       fn.call(host, allowClose)
@@ -291,24 +297,13 @@ function resolveCloseGuard(host: EnterpriseOneHost): ((allowClose: boolean) => v
 function pickCafeOneSource(
   host: EnterpriseOneHost,
   pageWindow: PageHelperWindow | undefined,
-):
-  | {
-      formInterconnectAvailable?: unknown
-      getFormInterconnectById?: unknown
-      getFormInterconnectByDesc?: unknown
+  key: 'getFormInterconnectById' | 'getFormInterconnectByDesc',
+) {
+  for (const source of [pageWindow, host]) {
+    const reader = optional(() => source?.[key])
+    if (source && typeof reader === 'function') {
+      return { source, reader }
     }
-  | undefined {
-  if (
-    typeof pageWindow?.getFormInterconnectById === 'function' ||
-    typeof pageWindow?.getFormInterconnectByDesc === 'function'
-  ) {
-    return pageWindow
-  }
-  if (
-    typeof host.getFormInterconnectById === 'function' ||
-    typeof host.getFormInterconnectByDesc === 'function'
-  ) {
-    return host
   }
   return undefined
 }
@@ -317,26 +312,24 @@ function resolveCafeOneReader(
   host: EnterpriseOneHost,
   pageWindow: PageHelperWindow | undefined,
 ): ((keyOrId: string, byDescription?: boolean) => string | undefined) | undefined {
-  const source = pickCafeOneSource(host, pageWindow)
-  if (source === undefined) {
+  const id = pickCafeOneSource(host, pageWindow, 'getFormInterconnectById')
+  const desc = pickCafeOneSource(host, pageWindow, 'getFormInterconnectByDesc')
+  if (!id && !desc) {
     return undefined
   }
+  const unavailable = () => false
+  const pageCheck = optional(() => pageWindow?.formInterconnectAvailable, unavailable)
+  const hostCheck = optional(() => host.formInterconnectAvailable, unavailable)
   return (keyOrId: string, byDescription = false): string | undefined => {
     const clean = keyOrId.trim()
-    if (clean === '') {
+    const selected = byDescription ? desc : id
+    if (!selected || clean === '') {
       return undefined
     }
+    const { source, reader } = selected
     try {
-      if (
-        typeof source.formInterconnectAvailable === 'function' &&
-        !(source.formInterconnectAvailable as () => unknown).call(source)
-      ) {
-        return undefined
-      }
-      const reader = byDescription
-        ? source.getFormInterconnectByDesc
-        : source.getFormInterconnectById
-      if (typeof reader !== 'function') {
+      const available = source === host ? hostCheck : pageCheck
+      if (typeof available === 'function' && !(available as () => unknown).call(source)) {
         return undefined
       }
       return readOptionalText((reader as (key: string) => unknown).call(source, clean))
@@ -349,10 +342,10 @@ function resolveCafeOneReader(
 function resolveEmailSender(
   host: EnterpriseOneHost,
 ): ((request: E1EmailRequest) => boolean) | undefined {
-  if (typeof host.sendEmailRequest !== 'function') {
+  const fn = runner<(payload: Record<string, unknown>) => unknown>(() => host.sendEmailRequest)
+  if (fn === undefined) {
     return undefined
   }
-  const fn = host.sendEmailRequest as (payload: Record<string, unknown>) => unknown
   return (request: E1EmailRequest): boolean => {
     const formTitle = request.formTitle.trim()
     const parameterizedURL = request.parameterizedURL.trim()
@@ -382,10 +375,12 @@ function resolveEmailSender(
 function resolveMeetingInviteSender(
   host: EnterpriseOneHost,
 ): ((request: E1MeetingInviteRequest) => boolean) | undefined {
-  if (typeof host.sendMeetingInviteRequest !== 'function') {
+  const fn = runner<(payload: Record<string, unknown>) => unknown>(
+    () => host.sendMeetingInviteRequest,
+  )
+  if (fn === undefined) {
     return undefined
   }
-  const fn = host.sendMeetingInviteRequest as (payload: Record<string, unknown>) => unknown
   return (request: E1MeetingInviteRequest): boolean => {
     const formTitle = request.formTitle.trim()
     const parameterizedURL = request.parameterizedURL.trim()
@@ -409,18 +404,6 @@ function resolveMeetingInviteSender(
   }
 }
 
-function resolveCafeOneSubscriber(
-  pageWindow: PageHelperWindow | undefined,
-): ((listener: (params: Readonly<Record<string, string>>) => void) => () => void) | undefined {
-  if (
-    typeof pageWindow?.addEventListener !== 'function' ||
-    typeof pageWindow?.removeEventListener !== 'function'
-  ) {
-    return undefined
-  }
-  return (listener) => subscribeCafeOneInterconnect(listener, pageWindow)
-}
-
 function attachMessagingCapabilities(host: EnterpriseOneHost, caps: Record<string, unknown>): void {
   const sendE1Email = resolveEmailSender(host)
   if (sendE1Email !== undefined) {
@@ -434,9 +417,10 @@ function attachMessagingCapabilities(host: EnterpriseOneHost, caps: Record<strin
 
 export function buildShellCapabilities(
   host: EnterpriseOneHost,
-  pageWindow: PageHelperWindow | undefined,
+  target: PageHelperWindow | undefined,
 ): Partial<EnterpriseOne> {
   const caps: Record<string, unknown> = {}
+  const pageWindow = target === host ? undefined : target
   const openApp = resolveAppRunner(host, pageWindow)
   if (openApp !== undefined) {
     caps['openApp'] = openApp
@@ -455,7 +439,7 @@ export function buildShellCapabilities(
   }
   const openMessageCenter = resolveSimpleShellCall(
     host,
-    host.openMessageCenter,
+    optional(() => host.openMessageCenter),
     'openMessageCenter',
   )
   if (openMessageCenter !== undefined) {
@@ -464,7 +448,7 @@ export function buildShellCapabilities(
   attachMessagingCapabilities(host, caps)
   const syncRecentReports = resolveSimpleShellCall(
     host,
-    host.syncRecentReports,
+    optional(() => host.syncRecentReports),
     'syncRecentReports',
   )
   if (syncRecentReports !== undefined) {
@@ -478,7 +462,7 @@ export function buildShellCapabilities(
   if (readCafeOneInterconnect !== undefined) {
     caps['readCafeOneInterconnect'] = readCafeOneInterconnect
   }
-  const subscribeCafeOne = resolveCafeOneSubscriber(pageWindow)
+  const subscribeCafeOne = resolveCafeOneSubscriber(target)
   if (subscribeCafeOne !== undefined) {
     caps['subscribeCafeOneInterconnect'] = subscribeCafeOne
   }

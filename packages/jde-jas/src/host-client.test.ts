@@ -199,7 +199,7 @@ function createFakeMessageWindow(origin = 'https://jde.example') {
   return {
     win,
     listenerCount: () => listeners.size,
-    dispatch(event: CafeOneInterconnectEvent) {
+    dispatch(this: void, event: CafeOneInterconnectEvent) {
       for (const listener of Array.from(listeners)) {
         listener(event)
       }
@@ -687,7 +687,7 @@ describe('user profile hydration & shell capabilities', () => {
         appId: 'p4210',
         formId: 'w4210e',
         version: 'zjde0001',
-        params: { '1': '240118', '2': 'SO|BAD' },
+        params: { '1': '240118', '2': 'SO' },
         mode: 2,
       }),
     ).toBe(true)
@@ -699,7 +699,7 @@ describe('user profile hydration & shell capabilities', () => {
         menuSysCode: '',
         taskName: '',
         formDSTmpl: '|1|2|',
-        formDSData: '|240118|SOBAD|',
+        formDSData: '|240118|SO|',
         mode: 2,
       },
     ])
@@ -1394,5 +1394,303 @@ describe('host ownership and service fidelity', () => {
       await expect.soft(connectHost(host).client.invoke('O', {})).resolves.toEqual(reply)
     }
     expect(check).not.toHaveBeenCalled()
+  })
+})
+
+describe('profile evidence', () => {
+  it.each([
+    { userId: 42, env: 0, role: 7 },
+    Object.create({ userId: 'OLD' }) as object,
+    { displayOnly: true, userId: 'UNVERIFIED', role: 'ADMIN' },
+  ])('requires a trusted fallback for an invalid profile %#', (info) => {
+    const { host } = createLocalFakeHost({ userId: '' })
+    host.getUserInfo = () => info
+    expect.soft(() => connectHost(host)).toThrow(JdeConfigurationError)
+    host.getUserId = () => '00042'
+    expect(connectHost(host).user).toEqual({
+      userId: '00042',
+      userName: 'User One',
+      environment: 'JPD920',
+    })
+  })
+
+  it('accepts only own boolean authority and preserves address numbers', () => {
+    const { host } = createLocalFakeHost()
+    host.CHP_SP = Object.assign(Object.create({ userHasPublishAuthority: true }) as object, {
+      userHasCreateAuthority: true,
+      userHasReserveAuthority: 'true',
+    })
+    for (const addressNumber of [0, '00042']) {
+      host.getUserInfo = () => ({ userId: ' 001 ', addressNumber })
+      expect.soft(connectHost(host).user).toMatchObject({
+        userId: ' 001 ',
+        addressNumber: String(addressNumber),
+        udoAuthority: { canCreate: true, canPublish: false, canReserve: false },
+      })
+    }
+    host.CHP_SP = { userHasPublishAuthority: 1 }
+    expect(connectHost(host).user.udoAuthority).toBeUndefined()
+  })
+
+  it('skips blank fallback fields and tries the next role getter', () => {
+    const { host } = createLocalFakeHost({ environment: '\t', userName: ' ' })
+    host.getLoginRole = () => '   '
+    host.getRole = () => 'OPS'
+    expect(connectHost(host).user).toStrictEqual({ userId: 'USER1', role: 'OPS' })
+  })
+
+  it('isolates unreadable optional properties and wraps a failed required ID lookup', () => {
+    const { host } = createLocalFakeHost()
+    host.getUserId = () => {
+      throw new Error('missing')
+    }
+    expect(() => connectHost(host)).toThrow(JdeConfigurationError)
+    host.getUserId = () => '001'
+    for (const key of [
+      'getUserName',
+      'getUserInfo',
+      'CHP_SP',
+      'runE1UBE',
+      'getFormInterconnectById',
+    ]) {
+      const partial = throwOnRead({ ...host }, key)
+      expect.soft(() => connectHost(partial).user.userId, key).not.toThrow()
+    }
+    host.getUserInfo = () => throwOnRead({ userId: '002' }, 'fullName')
+    expect(connectHost(host).user).toMatchObject({ userId: '002', userName: 'User One' })
+  })
+
+  it('keeps orchestration when optional proxy and page methods are unreadable', async () => {
+    const { host } = createLocalFakeHost()
+    const pageWindow: PageHelperWindow = {}
+    for (const key of ['callService', 'callOrchestrationHandleFiles']) {
+      throwOnRead(host.AISProxy, key)
+      expect.soft(() => connectHost(host), key).not.toThrow()
+    }
+    for (const key of [
+      'callAISService',
+      'callAISServiceV2',
+      'callAISServiceV3',
+      'DISCOVER_SERVICE',
+      'runE1App',
+      'launchE1Page',
+    ]) {
+      throwOnRead(pageWindow, key)
+    }
+    const e1 = connectHost(host, { pageWindow })
+    expect('callAISService' in e1.client).toBe(false)
+    expect('invokeWithFiles' in e1.client).toBe(false)
+    expect(e1.openApp).toBeUndefined()
+    expect(e1.openPage).toBeUndefined()
+    await expect(e1.client.invoke('O', {})).resolves.toEqual({})
+  })
+
+  it('snapshots each optional property once even when the host is the page', () => {
+    const { host } = createLocalFakeHost()
+    const getUserInfo = vi.fn(() => ({ userId: '0001' }))
+    const reads = [
+      ['getUserInfo', getUserInfo],
+      ['CHP_SP', { userHasPublishAuthority: true }],
+      ['runE1App', vi.fn()],
+      ['callAISService', vi.fn()],
+    ] as const
+    const getters = reads.map(([key, value]) => {
+      const get = vi.fn(() => value)
+      Object.defineProperty(host, key, { get })
+      return get
+    })
+    expect(connectHost({ hostWindow: host }).user.userId).toBe('0001')
+    expect(getUserInfo).toHaveBeenCalledTimes(1)
+    expect(getters.map((get) => get.mock.calls.length)).toEqual([1, 1, 1, 1])
+  })
+})
+
+describe('exact app launches', () => {
+  const app = { appId: 'P4210', formId: 'W4210E' }
+  const watchlistId = 'WL_HELD'
+  const params = { '1': '00001' }
+
+  it('refuses missing and incompatible launch variants without fallback', () => {
+    const { host } = createLocalFakeHost()
+    const launch = vi.fn()
+    host.runE1App = launch
+    const ordinary = connectHost(host)
+    for (const variant of [
+      { watchlistId },
+      { queryId: 'Q' },
+      { personalFormId: 'PF' },
+      { adhocQueryJSON: {} },
+    ]) {
+      expect.soft(ordinary.openApp!({ ...app, ...variant })).toBe(false)
+    }
+    host.runE1AppFromWatchlist = launch
+    host.runE1AppWithUDO = launch
+    host.runE1AppWithQuery = launch
+    const full = connectHost(host)
+    for (const variant of [
+      { watchlistId, params },
+      { watchlistId, queryId: 'Q' },
+      { personalFormId: 'PF', adhocQueryJSON: {} },
+      { personalFormId: 'PF', params },
+      { queryId: 'Q', mode: 2 },
+    ]) {
+      expect.soft(full.openApp!({ ...app, ...variant })).toBe(false)
+    }
+    expect(launch).not.toHaveBeenCalled()
+    expect(full.openApp!({ ...app, queryId: 'Q', params })).toBe(true)
+    expect(launch).toHaveBeenCalledWith('P4210', 'W4210E', '', 'Q', '|1|', '|00001|', '')
+  })
+
+  it('exposes a watchlist-only launcher', () => {
+    const { host } = createLocalFakeHost()
+    const launch = vi.fn()
+    host.runE1AppFromWatchlist = launch
+    const e1 = connectHost(host)
+    expect(e1.openApp?.({ ...app, watchlistId })).toBe(true)
+    expect(e1.openApp!(app)).toBe(false)
+    expect(launch).toHaveBeenCalledExactlyOnceWith('P4210', 'W4210E', '', watchlistId)
+  })
+
+  it('preserves explicit mode on the top host or refuses a helper-only launch', () => {
+    const { host } = createLocalFakeHost()
+    const helper = vi.fn()
+    const pageWindow = { runE1App: helper }
+    const request = { ...app, mode: 2 }
+    expect.soft(connectHost(host, { pageWindow }).openApp!(request)).toBe(false)
+    const top = vi.fn()
+    host.runE1App = top
+    for (const e1 of [connectHost({ hostWindow: host }), connectHost(host, { pageWindow })]) {
+      expect(e1.openApp!(request)).toBe(true)
+    }
+    expect(top.mock.calls).toEqual(Array(2).fill(['P4210', 'W4210E', '', '', '', '', '', 2]))
+    expect(helper).not.toHaveBeenCalled()
+  })
+
+  it('rejects ambiguous interconnects and preserves value padding', () => {
+    const { host } = createLocalFakeHost()
+    const launch = vi.fn()
+    host.runE1App = launch
+    const e1 = connectHost(host)
+    const invalid: Record<string, string>[] = [
+      { '1': 'SO|BAD' },
+      { '1': 'A', '1|': 'B' },
+      { '|': 'A' },
+      { ' ': 'A' },
+      { ' DOCO ': '1', DOCO: '2' },
+    ]
+    expect
+      .soft(invalid.map((params) => e1.openApp!({ ...app, params })))
+      .toEqual([false, false, false, false, false])
+    expect.soft(launch).not.toHaveBeenCalled()
+    expect(e1.openApp!({ ...app, params: { ...params, '2': '  M30', '3': '0' } })).toBe(true)
+    expect(launch).toHaveBeenLastCalledWith(
+      'P4210',
+      'W4210E',
+      '',
+      '',
+      '',
+      '|1|2|3|',
+      '|00001|  M30|0|',
+      1,
+    )
+  })
+})
+
+describe('CafeOne boundaries', () => {
+  const origin = 'https://jde.example'
+  const data = { cafeOneParams: { DOCO: '00001' } }
+
+  it('requires known matching origins for standalone and connected subscriptions', () => {
+    const { host } = createLocalFakeHost()
+    const receive = vi.fn()
+    for (const value of [undefined, '', 'null']) {
+      const { win, dispatch } = createFakeMessageWindow()
+      win.location = value === undefined ? undefined : { origin: value }
+      const unsubscribe = subscribeCafeOneInterconnect(receive, win)
+      dispatch({ data, origin: value ?? 'https://other.example' })
+      unsubscribe()
+      expect
+        .soft(connectHost(host, { pageWindow: win }).subscribeCafeOneInterconnect)
+        .toBeUndefined()
+    }
+    const { win, dispatch } = createFakeMessageWindow()
+    const unsubscribe = subscribeCafeOneInterconnect(receive, win)
+    for (const value of [undefined, '', 'null', 'https://other.example', origin]) {
+      dispatch({ data, origin: value })
+    }
+    unsubscribe()
+    expect.soft(receive).toHaveBeenCalledExactlyOnceWith({ DOCO: '00001' })
+    throwOnRead(win, 'location')
+    expect(() => subscribeCafeOneInterconnect(receive, win)()).not.toThrow()
+    expect(connectHost(host, { pageWindow: win }).subscribeCafeOneInterconnect).toBeUndefined()
+  })
+
+  it('uses only own data and rejects ambiguous map keys', () => {
+    const map = parseCafeOneMessagePayload({ cafeOneParams: { ['__proto__']: '00001', DOCO: 0 } })!
+    expect.soft(Object.getPrototypeOf(map)).toBeNull()
+    expect.soft(map['__proto__']).toBe('00001')
+    expect.soft(map['toString']).toBeUndefined()
+    expect(map['DOCO']).toBe('0')
+    expect
+      .soft(parseCafeOneMessagePayload({ cafeOneParams: { ' DOCO ': 1, DOCO: 2 } }))
+      .toBeUndefined()
+    expect.soft(parseCafeOneMessagePayload(Object.create(data))).toBeUndefined()
+    const get = vi.fn(() => {
+      throw new Error('unreadable')
+    })
+    const trap = (key: string) => Object.defineProperty({}, key, { enumerable: true, get })
+    expect(parseCafeOneMessagePayload(trap('cafeOneParams'))).toBeUndefined()
+    expect(parseCafeOneMessagePayload({ cafeOneParams: trap('DOCO') })).toBeUndefined()
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('selects each reader and checks availability on its own receiver', () => {
+    const { host } = createLocalFakeHost()
+    const id = { getFormInterconnectById: () => 0 }
+    const desc = { getFormInterconnectByDesc: () => '0042' }
+    for (const [page, top] of [
+      [id, desc],
+      [desc, id],
+    ] as const) {
+      const available = vi.fn(() => true)
+      const receiver = { ...host, ...top, formInterconnectAvailable: available }
+      const e1 = connectHost({ hostWindow: { top: receiver, ...page } })
+      expect.soft(e1.readCafeOneInterconnect!('Order', true)).toBe('0042')
+      expect.soft(e1.readCafeOneInterconnect!('1')).toBe('0')
+      expect.soft(available.mock.contexts).toEqual([receiver])
+    }
+    const same = connectHost(
+      { ...host, ...id },
+      { pageWindow: { ...id, formInterconnectAvailable: () => false } },
+    )
+    expect(same.readCafeOneInterconnect!('1')).toBeUndefined()
+    const check = vi.fn(() => false)
+    const getter = vi.fn(() => check)
+    const pageWindow = Object.defineProperty({ ...id, ...desc }, 'formInterconnectAvailable', {
+      get: getter,
+    })
+    const readers = connectHost(host, { pageWindow })
+    expect(readers.readCafeOneInterconnect!('1')).toBeUndefined()
+    check.mockReturnValue(true)
+    expect(readers.readCafeOneInterconnect!('Order', true)).toBe('0042')
+    expect(getter).toHaveBeenCalledTimes(1)
+    const blocked = connectHost(host, {
+      pageWindow: throwOnRead({ ...id }, 'formInterconnectAvailable'),
+    })
+    expect(blocked.readCafeOneInterconnect!('1')).toBeUndefined()
+  })
+
+  it('invalidates a removed subscriber during snapshot dispatch and removes once', () => {
+    const { win, dispatch } = createFakeMessageWindow()
+    const remove = vi.fn(win.removeEventListener!)
+    win.removeEventListener = remove
+    const first = subscribeCafeOneInterconnect(() => second(), win)
+    const stale = vi.fn()
+    const second = subscribeCafeOneInterconnect(stale, win)
+    dispatch({ data, origin })
+    second()
+    expect.soft(stale).not.toHaveBeenCalled()
+    expect(remove).toHaveBeenCalledTimes(1)
+    first()
   })
 })

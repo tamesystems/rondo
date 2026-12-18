@@ -16,6 +16,15 @@ export function readDefaultBrowserWindow(): (HostWindowLike & PageHelperWindow) 
   return window as HostWindowLike & PageHelperWindow
 }
 
+/** An inaccessible optional JAS property disables only the feature that needs it. */
+export function optional<T>(read: () => T, fallback?: T): T | undefined {
+  try {
+    return read()
+  } catch {
+    return fallback
+  }
+}
+
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -62,13 +71,23 @@ export function findHost(hostWindow?: HostWindowLike): EnterpriseOneHost | undef
   }
 }
 
+function ownData(source: object, key: string): unknown {
+  return Object.getOwnPropertyDescriptor(source, key)?.value
+}
+
 function normalizeCafeOneMap(source: Record<string, unknown>): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [key, val] of Object.entries(source)) {
+  const out = Object.create(null) as Record<string, string>
+  const seen = new Set<string>()
+  for (const key of Object.keys(source)) {
     const cleanKey = key.trim()
     if (cleanKey === '') {
       continue
     }
+    if (seen.has(cleanKey)) {
+      return {}
+    }
+    seen.add(cleanKey)
+    const val = ownData(source, key)
     if (typeof val === 'string') {
       out[cleanKey] = val
     } else if (typeof val === 'number' && Number.isFinite(val)) {
@@ -86,19 +105,22 @@ function normalizeCafeOneMap(source: Record<string, unknown>): Record<string, st
 export function parseCafeOneMessagePayload(
   data: unknown,
 ): Readonly<Record<string, string>> | undefined {
+  return optional(() => parsePayload(data))
+}
+
+function parsePayload(data: unknown) {
   if (!isPlainRecord(data)) {
     return undefined
   }
-  const nested = data['cafeOneParams'] ?? data['formInterconnect']
+  const nested = ownData(data, 'cafeOneParams') ?? ownData(data, 'formInterconnect')
   if (isPlainRecord(nested)) {
     const map = normalizeCafeOneMap(nested)
     return Object.keys(map).length > 0 ? map : undefined
   }
-  if (
-    (data['type'] === 'e1:cafeone' || data['type'] === 'cafeone:interconnect') &&
-    isPlainRecord(data['params'])
-  ) {
-    const map = normalizeCafeOneMap(data['params'])
+  const type = ownData(data, 'type')
+  const params = ownData(data, 'params')
+  if ((type === 'e1:cafeone' || type === 'cafeone:interconnect') && isPlainRecord(params)) {
+    const map = normalizeCafeOneMap(params)
     return Object.keys(map).length > 0 ? map : undefined
   }
   return undefined
@@ -117,26 +139,49 @@ export function subscribeCafeOneInterconnect(
   listener: (params: Readonly<Record<string, string>>) => void,
   pageWindow?: PageHelperWindow,
 ): () => void {
-  const target = pageWindow ?? readDefaultBrowserWindow()
+  const subscribe = resolveCafeOneSubscriber(pageWindow ?? readDefaultBrowserWindow())
+  return subscribe ? subscribe(listener) : () => {}
+}
+
+export function resolveCafeOneSubscriber(
+  target: PageHelperWindow | undefined,
+): ((listener: (params: Readonly<Record<string, string>>) => void) => () => void) | undefined {
+  const origin = optional(() => target?.location?.origin)
+  const add = optional(() => target?.addEventListener)
+  const remove = optional(() => target?.removeEventListener)
   if (
-    typeof target?.addEventListener !== 'function' ||
-    typeof target?.removeEventListener !== 'function'
+    typeof origin !== 'string' ||
+    origin.trim() === '' ||
+    origin === 'null' ||
+    typeof add !== 'function' ||
+    typeof remove !== 'function'
   ) {
-    return () => {}
+    return undefined
   }
-  const add = target.addEventListener.bind(target)
-  const remove = target.removeEventListener.bind(target)
-  const expectedOrigin = target.location?.origin ?? ''
+  return (listener) => subscribe(listener, origin, add.bind(target), remove.bind(target))
+}
+
+function subscribe(
+  listener: (params: Readonly<Record<string, string>>) => void,
+  origin: string,
+  add: NonNullable<PageHelperWindow['addEventListener']>,
+  remove: NonNullable<PageHelperWindow['removeEventListener']>,
+) {
+  let active = true
   const handler = (event: CafeOneInterconnectEvent): void => {
-    const eventOrigin = event.origin ?? ''
-    if (expectedOrigin !== '' && eventOrigin !== '' && eventOrigin !== expectedOrigin) {
+    if (!active || optional(() => event.origin) !== origin) {
       return
     }
-    const parsed = parseCafeOneMessagePayload(event.data)
-    if (parsed !== undefined) {
+    const parsed = parseCafeOneMessagePayload(optional(() => event.data))
+    if (active && parsed !== undefined) {
       listener(parsed)
     }
   }
   add('message', handler)
-  return () => remove('message', handler)
+  return () => {
+    if (active) {
+      active = false
+      remove('message', handler)
+    }
+  }
 }

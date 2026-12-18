@@ -629,11 +629,13 @@ describe('optional /discover.ais support', () => {
     const { host, appLaunches } = createFakeHost({ enableRunE1App: true })
     const e1 = connectHost(host, { pageWindow: {} })
     expect(typeof e1.openApp).toBe('function')
+    expect(e1.openApp!({ appId: 'P4210', formId: 'W4210E', params: { '2': 'SO|BAD' } })).toBe(false)
+    expect(appLaunches).toEqual([])
     const ok = e1.openApp!({
       appId: 'p4210',
       formId: 'w4210e',
       version: 'zjde0001',
-      params: { '1': '240118', '2': 'SO|BAD' },
+      params: { '1': '240118', '2': 'SO' },
     })
     expect(ok).toBe(true)
     expect(appLaunches).toEqual([
@@ -644,7 +646,7 @@ describe('optional /discover.ais support', () => {
         menuSysCode: '',
         taskName: '',
         formDSTmpl: '|1|2|',
-        formDSData: '|240118|SOBAD|',
+        formDSData: '|240118|SO|',
         mode: 1,
       },
     ])
