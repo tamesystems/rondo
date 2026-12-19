@@ -74,8 +74,8 @@ function toFieldPatchFromDd(entry: JdeDataDictionaryEntry): Partial<Omit<FormFie
     maxLength: entry.maxLength,
     decimals: entry.decimals,
     metadataSource: 'jde',
-    ...(entry.sampleValue !== '' ? { placeholder: `e.g. ${entry.sampleValue}` } : {}),
-    ...(entry.udc ? { udc: { sy: entry.udc.productCode, rt: entry.udc.userDefinedCodes } } : {}),
+    placeholder: entry.sampleValue !== '' ? `e.g. ${entry.sampleValue}` : undefined,
+    udc: entry.udc ? { sy: entry.udc.productCode, rt: entry.udc.userDefinedCodes } : undefined,
   }
 }
 

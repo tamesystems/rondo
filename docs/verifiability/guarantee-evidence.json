@@ -1142,6 +1142,30 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-controls.test.tsx",
             "name": "AT5: shared addCard handler works from top bar and palette and block picker renders enabled/disabled options cleanly"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/studio-allocators.test.tsx",
+            "name": "AT1: pasting a copied section allocates fresh outer/nested block IDs, field IDs, button IDs, and state keys"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/studio-allocators.test.tsx",
+            "name": "AT2: running Generate card again for ORCH_GET_ORDERS allocates fresh cardId and bindingKey without overwriting existing authored card or binding"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/studio-allocators.test.tsx",
+            "name": "AT3: allocates normalized unique state keys against initialState AND existing form fields across Create input form, JDE presets, Visual Assist presets, and duplicate"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/studio-allocators.test.tsx",
+            "name": "AT4: quick-add column checks uniqueness in final COL_* uppercase representation and never recreates COL_COLUMN_3 after deleting COL_COLUMN_2"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/JdeMetadataPanels.test.tsx",
+            "name": "AT5: clears stale udc and placeholder when replacing a UDC-backed DD alias with an alias that has no udc or blank sampleValue"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/JdeMetadataPanels.test.tsx",
+            "name": "AT6: Wire F0005 preserves customized existing binding under a fresh key and reuses an equivalent binding without duplicating"
           }
         ],
         "steps": [

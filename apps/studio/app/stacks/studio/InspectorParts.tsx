@@ -4,7 +4,6 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
   LEAF_DEFS,
   analyzeStackDataFlow,
-  createUniqueId,
   isLeafKind,
   findBlockInTree,
   humanizeColumnKey,
@@ -116,9 +115,13 @@ import {
 import { FieldMetadataLookupBox } from './JdeMetadataPanels.tsx'
 import { OrchestrationTestPanel } from './OrchestrationTestPanel.tsx'
 import {
+  allocateUniqueId,
+  allocateUniqueStateKey,
   buildTransferBlockToCardPatches,
   collectAllCardFieldIds,
+  collectAllStateKeys,
   collectBlockIds,
+  collectCardButtonIdSet,
   findResourceUsages,
   type ResourceUsageTarget,
 } from './studio-helpers.ts'
@@ -1067,7 +1070,7 @@ function renderTableRowRulesEditor(
             save([
               ...rules,
               {
-                id: createUniqueId('row', 'rule', new Set(rules.map((r) => r.id))),
+                id: allocateUniqueId('row', 'rule', new Set(rules.map((r) => r.id))),
                 tone: 'warning',
                 label: 'Review row',
                 when: { op: 'eq', left: { $item: firstCol }, right: '' },
@@ -1418,17 +1421,6 @@ export const JDE_FIELD_PRESETS: readonly JdeFieldPreset[] = [
   },
 ]
 
-function uniqueStateKey(baseKey: string, existing: ReadonlySet<string>): string {
-  if (!existing.has(baseKey)) {
-    return baseKey
-  }
-  let suffix = 2
-  while (existing.has(`${baseKey}${suffix}`)) {
-    suffix += 1
-  }
-  return `${baseKey}${suffix}`
-}
-
 function buildPresetFieldPatch(
   spec: StackSpec,
   cardId: string,
@@ -1436,19 +1428,13 @@ function buildPresetFieldPatch(
   preset: JdeFieldPreset,
 ): { readonly patch: StackPatch; readonly next: StackSelection } {
   const existingIds = new Set<string>()
-  const existingKeys = new Set<string>(Object.keys(spec.initialState))
   for (const c of spec.cards) {
-    walkBlockTree(c.blocks, (b) => {
-      if (b.kind === 'form') {
-        for (const f of b.fields) {
-          existingIds.add(f.id)
-          existingKeys.add(f.stateKey)
-        }
-      }
-    })
+    for (const id of collectAllCardFieldIds(c)) {
+      existingIds.add(id)
+    }
   }
-  const fieldId = createUniqueId('field', preset.id, existingIds)
-  const stateKey = uniqueStateKey(preset.baseKey, existingKeys)
+  const fieldId = allocateUniqueId('field', preset.id, existingIds)
+  const stateKey = allocateUniqueStateKey(preset.baseKey, collectAllStateKeys(spec))
   return {
     patch: {
       op: 'addFormField',
@@ -2455,6 +2441,19 @@ function renderFieldKindSpecificConfig(
   return null
 }
 
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`
+  }
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
 function renderFieldDataDictionaryBox(
   field: FormFieldSpec,
   env: InspectorEnv,
@@ -2466,7 +2465,17 @@ function renderFieldDataDictionaryBox(
       enterpriseOne={env.enterpriseOne}
       metadataFacade={env.metadataFacade}
       onUpdateField={update}
-      onWireUdcBinding={(key, binding) => env.onPatch({ op: 'setOrchestration', key, binding })}
+      onWireUdcBinding={(key, binding) => {
+        const existing = env.spec.orchestrations[key]
+        if (existing !== undefined && canonicalJson(existing) === canonicalJson(binding)) {
+          return
+        }
+        const targetKey =
+          existing === undefined
+            ? key
+            : allocateUniqueStateKey(key, new Set(Object.keys(env.spec.orchestrations)))
+        env.onPatch({ op: 'setOrchestration', key: targetKey, binding })
+      }}
     />
   )
 }
@@ -3191,13 +3200,9 @@ function inferDeclaredInputKind(type: string | undefined, name: string): FormFie
 }
 
 function uniqueCardButtonId(spec: StackSpec, cardId: string, label: string): string {
-  const ids = new Set<string>()
-  walkBlockTree(spec.cards.find((c) => c.id === cardId)?.blocks ?? [], (b) => {
-    if (b.kind === 'form' || b.kind === 'actions') {
-      ;(b.kind === 'form' ? b.actions : b.buttons).forEach((btn) => ids.add(btn.id))
-    }
-  })
-  return createUniqueId('btn', label, ids)
+  const card = spec.cards.find((c) => c.id === cardId)
+  const ids = card ? collectCardButtonIdSet(card) : new Set<string>()
+  return allocateUniqueId('btn', label, ids)
 }
 
 function buildInputFormPatchForOrchestration(
@@ -3207,14 +3212,12 @@ function buildInputFormPatchForOrchestration(
   spec: StackSpec,
 ): { readonly patch: StackPatch; readonly blockId: string } {
   const targetCard = spec.cards.find((c) => c.id === cardId)
-  const existingKeys = new Set<string>(Object.keys(spec.initialState))
+  const existingKeys = collectAllStateKeys(spec)
   const existingFieldIds = new Set(targetCard ? collectAllCardFieldIds(targetCard) : [])
   const existingBlockIds = new Set(targetCard ? collectBlockIds(targetCard.blocks) : [])
   const fields: FormFieldSpec[] = (binding.declaredInputs ?? []).map((inp, idx) => {
-    const stateKey = createUniqueId('', inp.name, existingKeys).replaceAll('-', '_')
-    existingKeys.add(stateKey)
-    const fieldId = createUniqueId('f', `${key}-${idx}`, existingFieldIds)
-    existingFieldIds.add(fieldId)
+    const stateKey = allocateUniqueStateKey(inp.name, existingKeys)
+    const fieldId = allocateUniqueId('f', `${key}-${idx}`, existingFieldIds)
     return {
       id: fieldId,
       label: humanizeColumnKey(inp.name),
@@ -3228,7 +3231,7 @@ function buildInputFormPatchForOrchestration(
       { $state: fields[idx]?.stateKey ?? inp.name },
     ]),
   )
-  const blockId = createUniqueId('form', key, existingBlockIds)
+  const blockId = allocateUniqueId('form', key, existingBlockIds)
   return {
     blockId,
     patch: {

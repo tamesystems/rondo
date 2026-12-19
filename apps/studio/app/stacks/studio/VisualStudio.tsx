@@ -26,7 +26,6 @@ import {
   buildStackCatalogPrompt,
   createMetadataCacheStore,
   createStudioJdeMetadataFacade,
-  createUniqueId,
   detectReplyShape,
   evaluateExpr,
   findBlockInTree,
@@ -114,11 +113,16 @@ import type { AddBlockTarget, StackLifecycleActions } from './InspectorParts.tsx
 import { PatchPreviewModal } from './PatchPreviewModal.tsx'
 import { SnapshotsModal } from './SnapshotsModal.tsx'
 import {
+  allocateUniqueColumnKey,
+  allocateUniqueId,
+  allocateUniqueStateKey,
   applyAutoFixAllFindings,
   buildDeleteSelectionPatch,
   buildDuplicateSelectionPatch,
+  buildPasteBlockPatch,
   buildQuickFixForFinding,
   collectAllCardFieldIds,
+  collectAllStateKeys,
   collectBlockIds,
   collectCardButtonIdSet,
   collectTableColumnKeys,
@@ -1435,6 +1439,7 @@ function attachShortcuts(signal: AbortSignal, handlers: ShortcutHandlers): void 
 }
 
 function buildQuickFieldPatch(
+  spec: StackSpec,
   card: StackCard,
   formId: string,
 ): {
@@ -1443,7 +1448,8 @@ function buildQuickFieldPatch(
 } {
   const existing = collectAllCardFieldIds(card)
   const label = `Field ${existing.length + 1}`
-  const fieldId = createUniqueId('field', label, new Set(existing))
+  const fieldId = allocateUniqueId('field', label, new Set(existing))
+  const stateKey = allocateUniqueStateKey(fieldId, collectAllStateKeys(spec))
   return {
     patch: {
       op: 'addFormField',
@@ -1452,7 +1458,7 @@ function buildQuickFieldPatch(
       field: {
         id: fieldId,
         label,
-        stateKey: fieldId.replaceAll('-', '_'),
+        stateKey,
         kind: 'text',
         placeholder: 'Enter value…',
       },
@@ -1470,7 +1476,7 @@ function buildQuickButtonPatch(
 } {
   const existing = collectCardButtonIdSet(card)
   const label = `Button ${existing.size + 1}`
-  const buttonId = createUniqueId('btn', label, existing)
+  const buttonId = allocateUniqueId('btn', label, existing)
   return {
     patch: {
       op: 'addCardAction',
@@ -1496,7 +1502,7 @@ function buildQuickColumnPatch(
 } {
   const existing = collectTableColumnKeys(card, tableId)
   const label = `Column ${existing.length + 1}`
-  const colKey = createUniqueId('COL', label, new Set(existing)).toUpperCase().replaceAll('-', '_')
+  const colKey = allocateUniqueColumnKey(label, new Set(existing))
   return {
     patch: {
       op: 'addTableColumn',
@@ -1513,7 +1519,7 @@ function buildNewCardPatch(spec: StackSpec): {
   readonly cardId: string
 } {
   const title = `Card ${spec.cards.length + 1}`
-  const cardId = createUniqueId('card', title, new Set(spec.cards.map((c) => c.id)))
+  const cardId = allocateUniqueId('card', title, new Set(spec.cards.map((c) => c.id)))
   return {
     cardId,
     patch: {
@@ -1608,7 +1614,7 @@ function renderStudioWorkspace(opts: StudioWorkspaceProps): RemixNode {
               onAddScript={() => {
                 const existing = Object.keys(spec.scripts ?? {})
                 const label = `Helper ${existing.length + 1}`
-                const scriptId = createUniqueId('script', label, new Set(existing))
+                const scriptId = allocateUniqueId('script', label, new Set(existing))
                 opts.onPatch(
                   {
                     op: 'setScript',
@@ -2601,6 +2607,45 @@ function isGenerateCardCurrent(st: StudioState, token: ScopedAsyncToken, onRende
   return ok
 }
 
+function commitGeneratedOrchestrationCard(options: {
+  readonly st: StudioState
+  readonly spec: StackSpec
+  readonly enterpriseOne: EnterpriseOne
+  readonly orch: Parameters<typeof generateCardFromOrchestration>[0]['orchestration']
+  readonly mode: Parameters<typeof generateCardFromOrchestration>[0]['mode']
+  readonly target: Parameters<typeof generateCardFromOrchestration>[0]['target']
+  readonly onCommitSpec: (nextSpec: StackSpec, nextSelection?: StackSelection) => void
+  readonly onRender: () => void
+}): void {
+  const { st, spec, orch, mode, target } = options
+  const token = beginGenerateCard(st, options.onRender)
+  const client = options.enterpriseOne.client
+  const loadJargon =
+    client.callAISService !== undefined && orch.inputs.length > 0
+      ? fetchJargonLabels(
+          client,
+          orch.inputs.map((inp) => inp.name),
+        ).catch(() => undefined)
+      : Promise.resolve(undefined)
+  void loadJargon.then((jargonLabels) => {
+    if (!isGenerateCardCurrent(st, token, options.onRender)) {
+      return
+    }
+    const cardId = allocateUniqueId('', orch.name, new Set(spec.cards.map((c) => c.id)))
+    const bindingKey = allocateUniqueStateKey(orch.name, new Set(Object.keys(spec.orchestrations)))
+    const generated = generateCardFromOrchestration({
+      orchestration: orch,
+      mode,
+      target,
+      jargonLabels,
+      cardId,
+      bindingKey,
+    })
+    const nextSpec = applyGeneratedCardToSpec(spec, generated)
+    options.onCommitSpec(nextSpec, { kind: 'card', cardId: generated.card.id })
+  })
+}
+
 function renderStudioOverlays(options: {
   readonly st: StudioState
   readonly spec: StackSpec
@@ -2652,30 +2697,18 @@ function renderStudioOverlays(options: {
               { kind: 'orchestration', key },
             )
           }}
-          onGenerateCard={(orch, mode, target) => {
-            const token = beginGenerateCard(st, options.onRender)
-            const client = options.enterpriseOne.client
-            const loadJargon =
-              client.callAISService !== undefined && orch.inputs.length > 0
-                ? fetchJargonLabels(
-                    client,
-                    orch.inputs.map((inp) => inp.name),
-                  ).catch(() => undefined)
-                : Promise.resolve(undefined)
-            void loadJargon.then((jargonLabels) => {
-              if (!isGenerateCardCurrent(st, token, options.onRender)) {
-                return
-              }
-              const generated = generateCardFromOrchestration({
-                orchestration: orch,
-                mode,
-                target,
-                jargonLabels,
-              })
-              const nextSpec = applyGeneratedCardToSpec(spec, generated)
-              options.onCommitSpec(nextSpec, { kind: 'card', cardId: generated.card.id })
+          onGenerateCard={(orch, mode, target) =>
+            commitGeneratedOrchestrationCard({
+              st,
+              spec,
+              enterpriseOne: options.enterpriseOne,
+              orch,
+              mode,
+              target,
+              onCommitSpec: options.onCommitSpec,
+              onRender: options.onRender,
             })
-          }}
+          }
           onClose={() => {
             closeStudioOverlay(st)
             options.onRender()
@@ -3212,20 +3245,10 @@ function bindStudioShortcuts(options: {
       if (!copiedBlockClipboard || hasOpenStudioOverlay(st)) {
         return
       }
-      const card = getSpec().cards.find((c) => c.id === st.activeCardId) ?? getSpec().cards[0]
-      if (!card) {
-        return
+      const plan = buildPasteBlockPatch(getSpec(), st.activeCardId, copiedBlockClipboard)
+      if (plan) {
+        applyPatch(plan.patch, plan.nextSelection)
       }
-      const nextId = createUniqueId(
-        copiedBlockClipboard.kind,
-        copiedBlockClipboard.id,
-        new Set(collectBlockIds(card.blocks)),
-      )
-      const cloned = { ...structuredClone(copiedBlockClipboard), id: nextId } as StackBlock
-      applyPatch(
-        { op: 'addBlock', cardId: card.id, block: cloned },
-        { kind: 'block', cardId: card.id, blockId: nextId },
-      )
     },
     onUndo: () => stepHistory('undo'),
     onRedo: () => stepHistory('redo'),
@@ -3525,7 +3548,7 @@ function buildCanvasStageOptions(
     onCanvasProbeRenderReady: (render) => {
       st.canvasProbeRender = render ?? undefined
     },
-    onQuickAddField: (card, formId) => applyQuick(buildQuickFieldPatch(card, formId)),
+    onQuickAddField: (card, formId) => applyQuick(buildQuickFieldPatch(spec, card, formId)),
     onQuickAddButton: (card, blockId) => applyQuick(buildQuickButtonPatch(card, blockId)),
     onQuickAddColumn: (card, tableId) => applyQuick(buildQuickColumnPatch(card, tableId)),
     onMoveBlock: (c, b, d) => applyPatch({ op: 'moveBlock', cardId: c, blockId: b, direction: d }),

@@ -1,12 +1,17 @@
-import {
-  createUniqueId,
-  findBlockInTree,
-  type FormFieldSpec,
-  type OrchestrationBinding,
-  type StackPatch,
-  type StackSelection,
-  type StackSpec,
+import type {
+  FormFieldSpec,
+  OrchestrationBinding,
+  StackPatch,
+  StackSelection,
+  StackSpec,
 } from '@tamesystems/rondo-stacks'
+
+import {
+  allocateUniqueId,
+  allocateUniqueStateKey,
+  collectAllCardFieldIds,
+  collectAllStateKeys,
+} from './studio-helpers.ts'
 
 // First-class JD Edwards EnterpriseOne UDC (F0005) and Visual Assist (F0101, F4101, F0006)
 // field + orchestration presets. Each preset ensures its read-only lookup orchestration is
@@ -149,29 +154,6 @@ export const JDE_VISUAL_ASSIST_PRESETS: readonly JdeLookupPreset[] = [
   },
 ]
 
-function collectFieldIds(spec: StackSpec, cardId: string, formId: string): Set<string> {
-  const card = spec.cards.find((c) => c.id === cardId)
-  if (!card) {
-    return new Set()
-  }
-  const form = findBlockInTree(card.blocks, formId)
-  if (!form || form.kind !== 'form') {
-    return new Set()
-  }
-  return new Set(form.fields.map((f) => f.id))
-}
-
-function uniqueStateKey(spec: StackSpec, base: string): string {
-  if (!(base in spec.initialState)) {
-    return base
-  }
-  let idx = 2
-  while (`${base}${idx}` in spec.initialState) {
-    idx += 1
-  }
-  return `${base}${idx}`
-}
-
 /** Builds the patch list to declare a JDE Visual Assist or UDC orchestration and add its lookup field. */
 export function buildJdeLookupPresetPatches(
   spec: StackSpec,
@@ -187,9 +169,10 @@ export function buildJdeLookupPresetPatches(
       binding: preset.orchestration,
     })
   }
-  const existingIds = collectFieldIds(spec, cardId, formId)
-  const fieldId = createUniqueId('field', preset.id, existingIds)
-  const stateKey = uniqueStateKey(spec, preset.stateKeyBase)
+  const card = spec.cards.find((c) => c.id === cardId)
+  const existingIds = new Set(card ? collectAllCardFieldIds(card) : [])
+  const fieldId = allocateUniqueId('field', preset.id, existingIds)
+  const stateKey = allocateUniqueStateKey(preset.stateKeyBase, collectAllStateKeys(spec))
   const field: FormFieldSpec = {
     id: fieldId,
     kind: 'lookup',

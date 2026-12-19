@@ -273,7 +273,7 @@ export function createStarterBlock(
   existingIds: readonly string[],
   references: Readonly<Record<string, string>> = {},
 ): StackBlock {
-  const id = createUniqueId(kind, 'block', new Set(existingIds))
+  const id = allocateUniqueId(kind, 'block', new Set(existingIds))
   if (isLeafKind(kind)) {
     return LEAF_DEFS[kind].starter(id)
   }
@@ -525,7 +525,57 @@ function locateBlockWithParent(
   return undefined
 }
 
-function collectAllStateKeys(spec: StackSpec): Set<string> {
+function reserveUnique(base: string, separator: string, existing: Set<string>): string {
+  let candidate = base
+  let suffix = 2
+  while (existing.has(candidate)) {
+    candidate = `${base}${separator}${suffix}`
+    suffix += 1
+  }
+  existing.add(candidate)
+  return candidate
+}
+
+/** Allocates a unique normalized kebab-case ID and reserves it in `existingIds`. */
+export function allocateUniqueId(
+  prefix: string,
+  rawLabel: string,
+  existingIds: Set<string>,
+): string {
+  const id = createUniqueId(prefix, rawLabel, existingIds)
+  existingIds.add(id)
+  return id
+}
+
+function normalizeStateKey(rawName: string): string {
+  const trimmed = rawName.trim()
+  if (/^[a-z][a-zA-Z0-9]*$/.test(trimmed)) {
+    return trimmed
+  }
+  const snake = trimmed
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, '_')
+    .replaceAll(/^_+|_+$/g, '')
+  return snake || 'item'
+}
+
+/** Normalizes to camelCase or snake_case BEFORE checking collisions and reserves the allocated key. */
+export function allocateUniqueStateKey(rawName: string, existingKeys: Set<string>): string {
+  return reserveUnique(normalizeStateKey(rawName), '_', existingKeys)
+}
+
+/** Normalizes to uppercase `COL_*` BEFORE checking collisions and reserves the allocated key. */
+export function allocateUniqueColumnKey(rawLabel: string, existingKeys: Set<string>): string {
+  const slug = rawLabel
+    .trim()
+    .toUpperCase()
+    .replaceAll(/[^A-Z0-9]+/g, '_')
+    .replaceAll(/^_+|_+$/g, '')
+  const base = slug.startsWith('COL_') ? slug : `COL_${slug || 'ITEM'}`
+  return reserveUnique(base, '_', existingKeys)
+}
+
+export function collectAllStateKeys(spec: StackSpec): Set<string> {
   const keys = new Set<string>(Object.keys(spec.initialState))
   for (const card of spec.cards) {
     walkBlockTree(card.blocks, (block) => {
@@ -562,8 +612,7 @@ function cloneButtonWithFreshId(
 ): ActionButtonSpec {
   const copy = structuredClone(button)
   const label = suffixCopy ? `${copy.label} (copy)` : copy.label
-  const id = createUniqueId('btn', label, buttonIds)
-  buttonIds.add(id)
+  const id = allocateUniqueId('btn', label, buttonIds)
   return { ...copy, id, label }
 }
 
@@ -575,14 +624,12 @@ function cloneFieldWithFreshIds(
 ): FormFieldSpec {
   const copy = structuredClone(field)
   const label = suffixCopy ? `${copy.label} (copy)` : copy.label
-  const id = createUniqueId('field', label, fieldIds)
-  fieldIds.add(id)
-  const stateKey = createUniqueId('', `${copy.stateKey}_copy`, stateKeys).replaceAll('-', '_')
-  stateKeys.add(stateKey)
+  const id = allocateUniqueId('field', label, fieldIds)
+  const stateKey = allocateUniqueStateKey(`${copy.stateKey}_copy`, stateKeys)
   return { ...copy, id, label, stateKey }
 }
 
-function cloneBlockWithFreshIds(
+export function cloneBlockWithFreshIds(
   block: StackBlock,
   ids: {
     readonly blockIds: Set<string>
@@ -592,8 +639,7 @@ function cloneBlockWithFreshIds(
   },
 ): StackBlock {
   const copy = structuredClone(block)
-  const nextId = createUniqueId(copy.kind, 'copy', ids.blockIds)
-  ids.blockIds.add(nextId)
+  const nextId = allocateUniqueId(copy.kind, 'copy', ids.blockIds)
   if (getBlockChildLists(copy).length > 0) {
     return {
       ...mapBlockChildLists(copy, (list) =>
@@ -620,10 +666,32 @@ function cloneBlockWithFreshIds(
   return { ...copy, id: nextId }
 }
 
+/** Builds an undoable paste patch with fresh block, field, button IDs and state keys across the entire subtree. */
+export function buildPasteBlockPatch(
+  spec: StackSpec,
+  cardId: string,
+  clipboardBlock: StackBlock,
+): SelectionMutationPlan | undefined {
+  const card = spec.cards.find((c) => c.id === cardId) ?? spec.cards[0]
+  if (!card) {
+    return undefined
+  }
+  const cloned = cloneBlockWithFreshIds(clipboardBlock, {
+    blockIds: new Set(collectBlockIds(card.blocks)),
+    fieldIds: new Set(collectAllCardFieldIds(card)),
+    stateKeys: collectAllStateKeys(spec),
+    buttonIds: collectCardButtonIdSet(card),
+  })
+  return {
+    patch: { op: 'addBlock', cardId: card.id, block: cloned },
+    nextSelection: { kind: 'block', cardId: card.id, blockId: cloned.id },
+  }
+}
+
 function buildDuplicateCardPlan(spec: StackSpec, card: StackCard): SelectionMutationPlan {
   const existingCardIds = new Set(spec.cards.map((c) => c.id))
   const title = `${card.title} (copy)`
-  const cardId = createUniqueId('card', title, existingCardIds)
+  const cardId = allocateUniqueId('card', title, existingCardIds)
   const ids = {
     blockIds: new Set<string>(),
     fieldIds: new Set<string>(),
