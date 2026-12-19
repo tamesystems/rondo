@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test'
 
 import {
   analyzeJdeGroovyScript,
@@ -255,11 +255,21 @@ describe('Logic Extension & Groovy Rule lossless codecs + local simulator', () =
 
 describe('<OrchestratorStudio /> Groovy & Logic Extension UI integration', () => {
   const roots: { dispose(): void }[] = []
+  const originalInnerWidth = window.innerWidth
+
+  beforeEach(() => {
+    Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true, writable: true })
+  })
 
   afterEach(() => {
     for (const r of roots.splice(0)) {
       r.dispose()
     }
+    Object.defineProperty(window, 'innerWidth', {
+      value: originalInnerWidth,
+      configurable: true,
+      writable: true,
+    })
     document.body.innerHTML = ''
   })
 

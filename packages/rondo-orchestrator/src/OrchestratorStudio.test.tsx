@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { SAMPLE_STACKS, type StackSpec } from '@tamesystems/rondo-stacks/core'
@@ -108,12 +108,22 @@ function undoButton(container: HTMLElement): HTMLButtonElement {
 
 describe('<OrchestratorStudio />', () => {
   const roots: { dispose(): void }[] = []
+  const originalInnerWidth = window.innerWidth
+
+  beforeEach(() => {
+    Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true, writable: true })
+  })
 
   afterEach(() => {
     for (const r of roots.splice(0)) {
       r.dispose()
     }
     vi.restoreAllMocks()
+    Object.defineProperty(window, 'innerWidth', {
+      value: originalInnerWidth,
+      configurable: true,
+      writable: true,
+    })
     document.body.innerHTML = ''
     globalThis.localStorage?.clear()
   })

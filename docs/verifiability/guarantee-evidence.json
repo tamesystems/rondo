@@ -679,6 +679,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a0b-inspector-shell.test.tsx",
             "name": "summarises Start inputs and step mappings with non-zero counts"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0c-dock-width-shortcuts.test.tsx",
+            "name": "toggles between 400px standard and 640px wide inspector dock and remembers wide state across nodes and UDOs"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0c-dock-width-shortcuts.test.tsx",
+            "name": "hides the widen toggle and uses standard 400px width at 920px viewport or after resizing from 1440px to 920px"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0c-dock-width-shortcuts.test.tsx",
+            "name": "starts with catalog collapsed and 400px widenable inspector at 1000px Classic Page width with overlay catalog rail"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0c-dock-width-shortcuts.test.tsx",
+            "name": "focuses the inspector filter on slash outside text controls and leaves focus in text inputs"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0c-dock-width-shortcuts.test.tsx",
+            "name": "handles layered Escape: clears non-empty filter, returns focus to selected node, then clears selection"
           }
         ],
         "steps": [

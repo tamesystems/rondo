@@ -1071,6 +1071,9 @@ interface InspectorShellProps {
   readonly openSections: InspectorOpenSections
   readonly onToggleSection: (kind: InspectorKind, id: string) => void
   readonly onClearFilter: () => void
+  readonly inspectorWide?: boolean | undefined
+  readonly canWidenInspector?: boolean | undefined
+  readonly onToggleInspectorWidth?: (() => void) | undefined
 }
 
 interface ShellParts {
@@ -1114,12 +1117,20 @@ const GLYPH_TINT: Readonly<Record<Tone, readonly [ReturnType<typeof css>, string
   neutral: [css({ background: color.neutralTint }), color.neutral],
 }
 
+interface InspectorHeaderActions {
+  readonly onClose: () => void
+  readonly inspectorWide?: boolean | undefined
+  readonly canWidenInspector?: boolean | undefined
+  readonly onToggleInspectorWidth?: (() => void) | undefined
+}
+
 function renderInspectorHeader(
   glyph: { readonly tone: Tone; readonly icon: IconName; readonly label?: string },
   title: string,
-  onClose: () => void,
+  actions: InspectorHeaderActions,
 ): RemixNode {
   const [tint, ink] = GLYPH_TINT[glyph.tone]
+  const widthLabel = actions.inspectorWide ? 'Narrow inspector' : 'Widen inspector'
   return (
     <header mix={inspectorHeader}>
       <span mix={[glyphDisc, tint]}>
@@ -1129,8 +1140,20 @@ function renderInspectorHeader(
         <h2 mix={headerTitle}>{title}</h2>
         {glyph.label ? <span mix={mutedText}>{glyph.label}</span> : null}
       </span>
+      {actions.canWidenInspector && actions.onToggleInspectorWidth ? (
+        <Tooltip label={widthLabel} align="end">
+          <Button
+            variant="ghost"
+            size="sm"
+            ariaLabel={widthLabel}
+            onPress={actions.onToggleInspectorWidth}
+          >
+            <Icon name={actions.inspectorWide ? 'minimize' : 'maximize'} size={14} />
+          </Button>
+        </Tooltip>
+      ) : null}
       <Tooltip label="Close inspector" align="end">
-        <Button variant="ghost" size="sm" ariaLabel="Close inspector" onPress={onClose}>
+        <Button variant="ghost" size="sm" ariaLabel="Close inspector" onPress={actions.onClose}>
           <Icon name="x" size={14} />
         </Button>
       </Tooltip>
@@ -1741,10 +1764,10 @@ function inspectorSections(props: InspectorProps, kind: InspectorKind) {
 function inspectorHeaderFor(props: InspectorProps, kind: InspectorKind): RemixNode {
   if (kind === 'start' || kind === 'end') {
     const glyph = { tone: 'info', icon: kind === 'start' ? 'play' : 'checkCircle' } as const
-    return renderInspectorHeader(glyph, kind === 'start' ? 'Start' : 'End', props.onClose)
+    return renderInspectorHeader(glyph, kind === 'start' ? 'Start' : 'End', props)
   }
   const { step } = props
-  return step ? renderInspectorHeader(stepKindBadge(step), step.name, props.onClose) : null
+  return step ? renderInspectorHeader(stepKindBadge(step), step.name, props) : null
 }
 
 /** One shell for Start, End, a step or no selection: header, filter, reserve banner, sections. */

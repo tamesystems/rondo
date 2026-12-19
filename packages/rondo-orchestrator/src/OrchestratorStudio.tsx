@@ -1,4 +1,4 @@
-import { css, on, type Handle, type RemixNode } from 'remix/component'
+import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import {
   createLatestTracker,
@@ -259,6 +259,8 @@ interface StudioWorkbenchState extends ConnectionScope {
   narrativeExpanded: boolean
   catalogCollapsed: boolean
   inspectorCollapsed: boolean
+  inspectorWide: boolean
+  viewportWidth: number
   inspectorOpenSections: InspectorOpenSections
   wireMapperOpen: boolean
   inspectorFilter: string
@@ -1647,7 +1649,7 @@ function renderCatalogItemsList(
             prefetchCatalogItem(st, client, item)
           }),
           on('click', () => {
-            if (typeof window !== 'undefined' && window.innerWidth < 900) {
+            if (typeof window !== 'undefined' && window.innerWidth < CATALOG_BREAKPOINT) {
               st.catalogCollapsed = true
             }
             void loadSelectedUdo(st, client, item, onRender)
@@ -3573,16 +3575,8 @@ function renderLifecycleOverlay(options: {
   )
 }
 
-function renderInspectorAside(
-  st: StudioWorkbenchState,
-  client: StudioReadClient,
-  doc: WorkbenchDoc | undefined,
-  onRender: () => void,
-): RemixNode {
-  if (st.inspectorCollapsed) {
-    return null
-  }
-  const filterField = (
+function renderInspectorFilterField(st: StudioWorkbenchState, onRender: () => void): RemixNode {
+  return (
     <TextInput
       id="orch-inspector-filter"
       type="search"
@@ -3600,10 +3594,29 @@ function renderInspectorAside(
       }}
     />
   )
+}
+
+function renderInspectorAside(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  doc: WorkbenchDoc | undefined,
+  onRender: () => void,
+): RemixNode {
+  if (st.inspectorCollapsed) {
+    return null
+  }
+  const filterField = renderInspectorFilterField(st, onRender)
+  const canWiden = canWidenInspector(st.viewportWidth, st.catalogCollapsed)
   const shell = {
     filterQuery: st.inspectorFilter,
     filterField,
     openSections: st.inspectorOpenSections,
+    inspectorWide: st.inspectorWide && canWiden,
+    canWidenInspector: canWiden,
+    onToggleInspectorWidth: () => {
+      st.inspectorWide = !st.inspectorWide
+      onRender()
+    },
     onToggleSection: (kind: InspectorKind, id: string) => {
       const open = st.inspectorOpenSections[kind]
       const next = open.includes(id) ? open.filter((x) => x !== id) : [...open, id]
@@ -3722,6 +3735,20 @@ function renderInspectorAside(
   )
 }
 
+const CATALOG_BREAKPOINT = 1360
+const INSPECTOR_BREAKPOINT = 900
+const CATALOG_RAIL_WIDTH = 248
+const INSPECTOR_WIDE_WIDTH = 640
+const MIN_CANVAS_WIDTH = 320
+
+function canWidenInspector(viewportWidth: number, catalogCollapsed: boolean): boolean {
+  const catalogInFlow = !catalogCollapsed && viewportWidth >= CATALOG_BREAKPOINT
+  return (
+    viewportWidth - INSPECTOR_WIDE_WIDTH - (catalogInFlow ? CATALOG_RAIL_WIDTH : 0) >=
+    MIN_CANVAS_WIDTH
+  )
+}
+
 function nextPaneCollapsedForBreakpoint(
   wasWide: boolean,
   isWide: boolean,
@@ -3744,25 +3771,36 @@ function bindResponsiveInspector(
   if (typeof window === 'undefined') {
     return
   }
-  let wasWide = window.innerWidth >= 1180
-  let wasCatalogWide = window.innerWidth >= 900
+  let wasInspectorWide = window.innerWidth >= INSPECTOR_BREAKPOINT
+  let wasCatalogWide = window.innerWidth >= CATALOG_BREAKPOINT
   const onResize = () => {
     const st = getState()
     if (!st) {
       return
     }
-    const isWide = window.innerWidth >= 1180
-    const isCatalogWide = window.innerWidth >= 900
-    const nextInspector = nextPaneCollapsedForBreakpoint(wasWide, isWide, st.inspectorCollapsed)
+    const width = window.innerWidth
+    const prevCanWiden = canWidenInspector(st.viewportWidth, st.catalogCollapsed)
+    const isInspectorWide = width >= INSPECTOR_BREAKPOINT
+    const isCatalogWide = width >= CATALOG_BREAKPOINT
+    const nextInspector = nextPaneCollapsedForBreakpoint(
+      wasInspectorWide,
+      isInspectorWide,
+      st.inspectorCollapsed,
+    )
     const nextCatalog = nextPaneCollapsedForBreakpoint(
       wasCatalogWide,
       isCatalogWide,
       st.catalogCollapsed,
     )
-    const changed = nextInspector !== st.inspectorCollapsed || nextCatalog !== st.catalogCollapsed
+    st.viewportWidth = width
+    const nextCanWiden = canWidenInspector(width, nextCatalog)
+    const changed =
+      nextInspector !== st.inspectorCollapsed ||
+      nextCatalog !== st.catalogCollapsed ||
+      nextCanWiden !== prevCanWiden
     st.inspectorCollapsed = nextInspector
     st.catalogCollapsed = nextCatalog
-    wasWide = isWide
+    wasInspectorWide = isInspectorWide
     wasCatalogWide = isCatalogWide
     if (changed) {
       onRender()
@@ -3779,7 +3817,113 @@ function isEditableTarget(target: EventTarget | null): boolean {
     return false
   }
   const tag = target.tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable ||
+    target.closest('[contenteditable="true"], [contenteditable=""]') !== null
+  )
+}
+
+function activeEventElement(event: KeyboardEvent): Element | null {
+  if (event.target instanceof Element) {
+    return event.target
+  }
+  return typeof document !== 'undefined' ? document.activeElement : null
+}
+
+function findSelectedFlowNode(root: ParentNode, selection: CanvasSelection): HTMLElement | null {
+  if (selection.kind === 'none') {
+    return null
+  }
+  if (selection.kind === 'start' || selection.kind === 'end') {
+    return root.querySelector<HTMLElement>(`[data-flow-node="${selection.kind}"]`)
+  }
+  for (const el of root.querySelectorAll<HTMLElement>('[data-flow-node="step"]')) {
+    if (el.getAttribute('data-flow-node-key') === selection.key) {
+      return el
+    }
+  }
+  return null
+}
+
+function handleInspectorEscape(
+  event: KeyboardEvent,
+  st: StudioWorkbenchState,
+  root: ParentNode,
+  onRender: () => void,
+): boolean {
+  const activeEl = activeEventElement(event)
+  if (
+    activeEl?.closest('aside[aria-label="Step and Orchestration Inspector"]') === null ||
+    !activeEl
+  ) {
+    return false
+  }
+  if (st.inspectorFilter !== '') {
+    event.preventDefault()
+    st.inspectorFilter = ''
+    onRender()
+    return true
+  }
+  if (st.doc?.family === 'orchestration' && st.doc.selection.kind !== 'none') {
+    const selectedNode = findSelectedFlowNode(root, st.doc.selection)
+    if (selectedNode) {
+      event.preventDefault()
+      selectedNode.focus()
+      return true
+    }
+  }
+  return false
+}
+
+function handleStudioEscapeKey(
+  event: KeyboardEvent,
+  st: StudioWorkbenchState,
+  root: ParentNode,
+  onRender: () => void,
+): void {
+  const prev = st.chrome
+  dispatchChrome(st, { type: 'ESCAPE' })
+  if (prev !== st.chrome) {
+    onRender()
+    return
+  }
+  if (handleInspectorEscape(event, st, root, onRender)) {
+    return
+  }
+  if (st.highlightedVariable !== undefined) {
+    st.highlightedVariable = undefined
+    onRender()
+  } else if (st.doc?.family === 'orchestration' && st.doc.selection.kind !== 'none') {
+    dispatchCanvasAction(st, { kind: 'select', to: CANVAS_SELECTION_NONE })
+    onRender()
+  }
+}
+
+function handleStudioSlashKey(
+  event: KeyboardEvent,
+  st: StudioWorkbenchState,
+  root: ParentNode,
+): boolean {
+  if (
+    event.key !== '/' ||
+    event.defaultPrevented ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    studioModalOf(st.chrome) !== 'idle' ||
+    isEditableTarget(activeEventElement(event))
+  ) {
+    return false
+  }
+  const filter = root.querySelector<HTMLElement>('[data-inspector-filter="true"]')
+  if (filter) {
+    event.preventDefault()
+    filter.focus()
+  }
+  return true
 }
 
 function resolveNextDocForUndoRedo(
@@ -3819,6 +3963,7 @@ function handleStudioUndoRedoKey(
 function bindStudioKeyboardShortcuts(
   signal: AbortSignal,
   getState: () => StudioWorkbenchState | undefined,
+  getRootEl: () => HTMLElement | undefined,
   isActive: () => boolean,
   onRender: () => void,
 ): void {
@@ -3830,18 +3975,12 @@ function bindStudioKeyboardShortcuts(
     if (!isActive() || !st) {
       return
     }
+    const root: ParentNode = getRootEl() ?? document
     if (event.key === 'Escape') {
-      const prev = st.chrome
-      dispatchChrome(st, { type: 'ESCAPE' })
-      if (prev !== st.chrome) {
-        onRender()
-      } else if (st.highlightedVariable !== undefined) {
-        st.highlightedVariable = undefined
-        onRender()
-      } else if (st.doc?.family === 'orchestration' && st.doc.selection.kind !== 'none') {
-        dispatchCanvasAction(st, { kind: 'select', to: CANVAS_SELECTION_NONE })
-        onRender()
-      }
+      handleStudioEscapeKey(event, st, root, onRender)
+      return
+    }
+    if (handleStudioSlashKey(event, st, root)) {
       return
     }
     handleStudioUndoRedoKey(event, st, onRender)
@@ -3907,6 +4046,8 @@ function preserveUiStateForScope(
       narrativeExpanded: prev.narrativeExpanded,
       catalogCollapsed: prev.catalogCollapsed,
       inspectorCollapsed: prev.inspectorCollapsed,
+      inspectorWide: prev.inspectorWide,
+      viewportWidth: prev.viewportWidth,
       inspectorOpenSections: prev.inspectorOpenSections,
       wireMapperOpen: prev.wireMapperOpen,
       inspectorFilter: prev.inspectorFilter,
@@ -3918,14 +4059,17 @@ function preserveUiStateForScope(
     }
   }
   const hasWin = typeof window !== 'undefined'
+  const viewportWidth = hasWin ? window.innerWidth : 1440
   return {
     componentId: 'orchestration',
     chrome: createStudioChromeState(props.initialTab),
     sourceFormat: 'metadata',
     contractInputMode: 'form',
     narrativeExpanded: false,
-    catalogCollapsed: hasWin && window.innerWidth < 900,
-    inspectorCollapsed: hasWin && window.innerWidth < 1180,
+    catalogCollapsed: hasWin && viewportWidth < CATALOG_BREAKPOINT,
+    inspectorCollapsed: hasWin && viewportWidth < INSPECTOR_BREAKPOINT,
+    inspectorWide: false,
+    viewportWidth,
     inspectorOpenSections: DEFAULT_INSPECTOR_OPEN_SECTIONS,
     wireMapperOpen: false,
     inspectorFilter: '',
@@ -4340,6 +4484,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
   let offlineWriteClient: StudioWriteClient | undefined
   let activeSessionId = 0
   let activeState: StudioWorkbenchState | undefined
+  let studioRootEl: HTMLElement | undefined
   const liveConnection = () =>
     handle.signal.aborted || handle.props.active === false ? undefined : handle.props.enterpriseOne
   const onRender = () => requestRender(handle)
@@ -4348,6 +4493,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     bindStudioKeyboardShortcuts(
       handle.signal,
       () => activeState,
+      () => studioRootEl,
       () => handle.props.active !== false,
       onRender,
     )
@@ -4403,10 +4549,24 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     const doc = st.doc
     const hideInspectorForTab = st.chrome.context.activeTab !== 'flow'
     const inspectorHidden = st.inspectorCollapsed || hideInspectorForTab
-    const gridStyle = resolveWorkbenchGridStyle(st.catalogCollapsed, inspectorHidden)
+    const effectiveInspectorWide =
+      st.inspectorWide && canWidenInspector(st.viewportWidth, st.catalogCollapsed)
+    const gridStyle = resolveWorkbenchGridStyle(
+      st.catalogCollapsed,
+      inspectorHidden,
+      effectiveInspectorWide,
+    )
 
     return (
-      <section mix={orchStudioShell} aria-label="JDE Orchestrator Studio">
+      <section
+        mix={[
+          orchStudioShell,
+          ref((el: HTMLElement) => {
+            studioRootEl = el
+          }),
+        ]}
+        aria-label="JDE Orchestrator Studio"
+      >
         {renderUnifiedStudioChrome({ st, client, writeClient, doc, props, onRender })}
 
         <div mix={gridStyle}>
@@ -4438,14 +4598,21 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
   }
 }
 
-function resolveWorkbenchGridStyle(catalogCollapsed: boolean, inspectorCollapsed: boolean) {
+function resolveWorkbenchGridStyle(
+  catalogCollapsed: boolean,
+  inspectorCollapsed: boolean,
+  inspectorWide: boolean,
+) {
   if (catalogCollapsed && inspectorCollapsed) {
     return workbenchCenterOnly
   }
   if (catalogCollapsed) {
-    return workbenchNoCatalog
+    return inspectorWide ? workbenchNoCatalogWide : workbenchNoCatalog
   }
-  return inspectorCollapsed ? workbenchNoInspector : workbenchGrid
+  if (inspectorCollapsed) {
+    return workbenchNoInspector
+  }
+  return inspectorWide ? workbenchGridWide : workbenchGrid
 }
 
 const impactStack = css({
@@ -4661,44 +4828,39 @@ const subToolBtn = css({
   '&:hover': { borderColor: color.brand, color: color.brand, background: color.surface },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
-const workbenchGrid = css({
+const workbenchBase = {
   position: 'relative',
   display: 'grid',
-  gridTemplateColumns: '248px minmax(0, 1fr) 296px',
   height: 'calc(100dvh - 118px)',
   minHeight: '520px',
   minWidth: 0,
-  '@media (max-width: 1200px)': {
-    gridTemplateColumns: '228px minmax(0, 1fr)',
-  },
-  '@media (max-width: 900px)': {
-    gridTemplateColumns: 'minmax(0, 1fr)',
-  },
+} as const
+const workbenchGrid = css({
+  ...workbenchBase,
+  gridTemplateColumns: '248px minmax(0, 1fr) 400px',
+  '@media (max-width: 1359px)': { gridTemplateColumns: 'minmax(0, 1fr) 400px' },
+  '@media (max-width: 899px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
+})
+const workbenchGridWide = css({
+  ...workbenchBase,
+  gridTemplateColumns: '248px minmax(0, 1fr) 640px',
+  '@media (max-width: 1359px)': { gridTemplateColumns: 'minmax(0, 1fr) 640px' },
+  '@media (max-width: 899px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
 })
 const workbenchNoCatalog = css({
-  position: 'relative',
-  display: 'grid',
-  gridTemplateColumns: 'minmax(0, 1fr) 296px',
-  height: 'calc(100dvh - 118px)',
-  minHeight: '520px',
-  minWidth: 0,
-  '@media (max-width: 1200px)': {
-    gridTemplateColumns: 'minmax(0, 1fr)',
-  },
+  ...workbenchBase,
+  gridTemplateColumns: 'minmax(0, 1fr) 400px',
+  '@media (max-width: 899px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
+})
+const workbenchNoCatalogWide = css({
+  ...workbenchBase,
+  gridTemplateColumns: 'minmax(0, 1fr) 640px',
+  '@media (max-width: 899px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
 })
 const workbenchNoInspector = css({
-  position: 'relative',
-  display: 'grid',
+  ...workbenchBase,
   gridTemplateColumns: '248px minmax(0, 1fr)',
-  height: 'calc(100dvh - 118px)',
-  minHeight: '520px',
-  minWidth: 0,
-  '@media (max-width: 1200px)': {
-    gridTemplateColumns: '228px minmax(0, 1fr)',
-  },
-  '@media (max-width: 900px)': {
-    gridTemplateColumns: 'minmax(0, 1fr)',
-  },
+  '@media (max-width: 1359px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
 })
 const workbenchCenterOnly = css({
   position: 'relative',
@@ -4763,13 +4925,13 @@ const sidebar = css({
   minWidth: 0,
   minHeight: 0,
   overflow: 'hidden',
-  '@media (max-width: 900px)': {
+  '@media (max-width: 1359px)': {
     position: 'absolute',
     top: 0,
     bottom: 0,
     left: 0,
     width: 'min(264px, 82vw)',
-    zIndex: zIndex.floating,
+    zIndex: zIndex.drawer,
     boxShadow: elevation.lg,
   },
 })
@@ -4902,6 +5064,7 @@ const paneLoadingDim = css({
   transition: 'opacity 120ms ease',
 })
 const inspectorPane = css({
+  containerType: 'inline-size',
   display: 'grid',
   alignContent: 'start',
   gap: '10px',
@@ -4911,13 +5074,13 @@ const inspectorPane = css({
   overflowY: 'auto',
   minWidth: 0,
   minHeight: 0,
-  '@media (max-width: 1200px)': {
+  '@media (max-width: 899px)': {
     position: 'absolute',
     top: 0,
     bottom: 0,
     right: 0,
-    width: 'min(320px, 86vw)',
-    zIndex: zIndex.floating,
+    width: 'min(400px, 86vw)',
+    zIndex: zIndex.drawer,
     boxShadow: elevation.lg,
   },
 })
