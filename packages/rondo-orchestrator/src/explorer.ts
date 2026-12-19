@@ -1,6 +1,14 @@
 import { assert } from '@tamesystems/rondo-host'
 
-import { effectsOf, extractEffectTouchpoints, type Effect } from './effects.ts'
+import {
+  deploymentScopeKey,
+  effectsOf,
+  extractEffectTouchpoints,
+  foldEffects,
+  type Effect,
+  type EffectDependencyEdge,
+  type ExecutionRiskAssessment,
+} from './effects.ts'
 import {
   getStepKindSpec,
   parseOrchestrationMetadata,
@@ -24,27 +32,18 @@ import {
 // Plain-English Narrative Explorer, JDE Object Footprint Extractor, Variable Data-Lineage Tracer,
 // & Faceted Cross-UDO Catalog Search (`@tamesystems/rondo-orchestrator/core`).
 
-export type OrchestrationRiskProfile = 'read-only' | 'mutates-jde' | 'external-io'
+export type { ExecutionRiskAssessment }
+export type OrchestrationRiskProfile = ExecutionRiskAssessment['riskProfile']
 
 /**
  * Full execution risk level including fail-closed `'unknown-unverified'` for unresolved, missing,
  * malformed, or cyclic dependency graphs. Legacy `OrchestrationRiskProfile` consumers map
  * `'unknown-unverified'` conservatively to `'mutates-jde'` so confirmation is never bypassed.
  */
-export type ExecutionRiskLevel = OrchestrationRiskProfile | 'unknown-unverified'
+export type ExecutionRiskLevel = ExecutionRiskAssessment['riskLevel']
 
-export interface ExecutionRiskAssessment {
-  readonly riskProfile: OrchestrationRiskProfile
-  readonly riskLevel: ExecutionRiskLevel
-  readonly requiresConfirmation: boolean
-  readonly hasUnresolvedDependencies: boolean
-  readonly riskReason: string
-  readonly findings: readonly string[]
-  readonly unresolvedRefs: readonly string[]
-  readonly hasCycle: boolean
-}
-
-export type ResolvedComponentLookup = ReadonlyMap<string, Readonly<Record<string, unknown>>>
+type DeploymentView = Readonly<Record<string, unknown>>
+export type ResolvedComponentLookup = ReadonlyMap<string, DeploymentView>
 
 export interface ClassifyExecutionRiskOptions {
   readonly resolvedComponents?: ResolvedComponentLookup | undefined
@@ -108,28 +107,6 @@ export interface FacetedCatalogResult {
   readonly lifecycleCounts: Readonly<Record<CatalogLifecycleFilter, number>>
 }
 
-interface MutableRiskAccumulator {
-  external: boolean
-  mutation: boolean
-  notification: boolean
-  unverified: boolean
-  hasCycle: boolean
-  readonly findings: Set<string>
-  readonly unresolvedRefs: Set<string>
-}
-
-function createRiskAccumulator(): MutableRiskAccumulator {
-  return {
-    external: false,
-    mutation: false,
-    notification: false,
-    unverified: false,
-    hasCycle: false,
-    findings: new Set(),
-    unresolvedRefs: new Set(),
-  }
-}
-
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -146,39 +123,6 @@ function readNonEmptyString(
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-function accumulateRiskEffects(effects: readonly Effect[], acc: MutableRiskAccumulator): void {
-  const flags = {
-    'external-io': 'external',
-    'write-jde': 'mutation',
-    notification: 'notification',
-    unverified: 'unverified',
-  } as const
-  for (const { kind, detail } of effects) {
-    if (kind !== 'read-jde' && kind !== 'dependency-edge') {
-      acc[flags[kind]] = true
-      acc.findings.add(detail)
-    }
-  }
-}
-
-function classifyComponentRisk(
-  raw: Readonly<Record<string, unknown>>,
-  componentId: StudioComponentId | undefined,
-  label: string,
-  acc: MutableRiskAccumulator,
-): void {
-  // Studio also puts empty orchestration step lists on standalone components.
-  // Leave step traversal to walkRiskSteps without masking the component's own effects.
-  const { orchestrationSteps, steps, ...component } = raw
-  const stepList = orchestrationSteps ?? steps
-  if (Array.isArray(stepList)) {
-    const family = componentId ?? (stepList.length > 0 ? 'orchestration' : undefined)
-    accumulateRiskEffects(effectsOf(family, component, label), acc)
-    return
-  }
-  accumulateRiskEffects(effectsOf(componentId, raw, label), acc)
-}
-
 function resolveStepRefId(step: OrchestrationStepNode): string | undefined {
   const fromUdo = step.udoName?.trim()
   if (fromUdo) {
@@ -187,151 +131,104 @@ function resolveStepRefId(step: OrchestrationStepNode): string | undefined {
   return readNonEmptyString(step.extra, 'omwObjectName')
 }
 
-interface RiskWalkContext {
-  readonly resolvedComponents?: ResolvedComponentLookup | undefined
-  readonly activeStack: Set<string>
-  readonly acc: MutableRiskAccumulator
+export interface DeploymentGraphScope {
+  readonly connectionOrigin: string
+  readonly environment: string
+  readonly udoType: StudioUdoType
+  readonly omwObjectName: string
 }
 
-function applyDirectStepRisk(step: OrchestrationStepNode, acc: MutableRiskAccumulator): void {
-  if (step.type === 'Connector' || step.type === 'Custom' || step.type === 'Message') {
-    acc.external = true
-    acc.findings.add(`Step "${step.name}" (${step.type}) performs external I/O or custom code.`)
-  } else if (step.type === 'FormRequest' || step.type === 'Report') {
-    acc.mutation = true
-    acc.findings.add(`Step "${step.name}" (${step.type}) mutates EnterpriseOne records.`)
-  } else if (step.type === 'Notification') {
-    acc.notification = true
-    acc.findings.add(`Step "${step.name}" sends an EnterpriseOne Notification.`)
-  }
+export interface DeploymentGraphNode {
+  readonly scopeKey: string
+  readonly udoType: StudioUdoType
+  readonly omwObjectName: string
+  readonly componentId?: StudioComponentId | undefined
+  readonly effects: readonly Effect[]
+  readonly edges: readonly EffectDependencyEdge[]
 }
 
-function inspectReferencedComponent(
-  step: OrchestrationStepNode,
-  refId: string,
-  ctx: RiskWalkContext,
-): void {
-  if (ctx.activeStack.has(refId)) {
-    ctx.acc.hasCycle = true
-    ctx.acc.unverified = true
-    ctx.acc.findings.add(`Cyclic orchestration dependency detected at "${refId}".`)
-    return
-  }
-  const childMeta = ctx.resolvedComponents?.get(refId)
-  if (childMeta === undefined) {
-    if (getStepKindSpec(step.type)?.requiresResolution ?? true) {
-      ctx.acc.unresolvedRefs.add(refId)
-      ctx.acc.unverified = true
-      ctx.acc.findings.add(
-        `Unresolved ${step.type} dependency "${refId}" in step "${step.name}" requires confirmation.`,
-      )
-    }
-    return
-  }
-  ctx.activeStack.add(refId)
-  classifyComponentRisk(childMeta, getStepKindSpec(step.type)?.componentId, refId, ctx.acc)
-  if (Array.isArray(childMeta['orchestrationSteps'])) {
-    const childDoc = parseOrchestrationMetadata(childMeta, {
-      omwObjectName: refId,
-      name: readNonEmptyString(childMeta, 'name') ?? step.name,
-    })
-    walkRiskSteps(childDoc.steps, ctx)
-  }
-  ctx.activeStack.delete(refId)
+export interface DeploymentGraphSnapshot {
+  readonly scope: DeploymentGraphScope
+  readonly scopeKey: string
+  readonly generation: number
+  readonly nodes: ReadonlyMap<string, DeploymentGraphNode>
+  readonly effects: readonly Effect[]
+  readonly edges: readonly EffectDependencyEdge[]
+  readonly risk: ExecutionRiskAssessment
+  readonly touchpoints: readonly JdeObjectTouchpoint[]
+  readonly resolvedByScopeKey: ResolvedComponentLookup
 }
 
-function walkRiskSteps(steps: readonly OrchestrationStepNode[], ctx: RiskWalkContext): void {
-  for (const step of steps) {
-    applyDirectStepRisk(step, ctx.acc)
-    const refId = resolveStepRefId(step)
-    if (refId !== undefined) {
-      inspectReferencedComponent(step, refId, ctx)
-    } else if (getStepKindSpec(step.type)?.requiresResolution ?? true) {
-      const missingLabel = step.name || step.id
-      ctx.acc.unresolvedRefs.add(missingLabel)
-      ctx.acc.unverified = true
-      ctx.acc.findings.add(
-        `Step "${missingLabel}" (${step.type}) has no resolvable UDO reference and requires confirmation.`,
-      )
-    }
-    if (step.trueActions.length > 0) {
-      walkRiskSteps(step.trueActions, ctx)
-    }
-    if (step.falseActions.length > 0) {
-      walkRiskSteps(step.falseActions, ctx)
-    }
-  }
-}
+export function buildDeploymentGraphSnapshot(options: {
+  readonly scope: DeploymentGraphScope
+  readonly generation: number
+  readonly rootView: DeploymentView
+  readonly componentId?: StudioComponentId | undefined
+  readonly label?: string | undefined
+  readonly resolveNode: (scopeKey: string, edge: EffectDependencyEdge) => DeploymentView | undefined
+}): DeploymentGraphSnapshot {
+  const { scope, generation, resolveNode } = options
+  const keyFor = (ref: DeploymentGraphScope | EffectDependencyEdge) =>
+    deploymentScopeKey(scope.connectionOrigin, scope.environment, ref.udoType, ref.omwObjectName)
+  const scopeKey = keyFor(scope)
+  const nodes = new Map<string, DeploymentGraphNode>()
+  const resolvedByScopeKey = new Map<string, DeploymentView>()
+  const activeStack = new Set<string>()
+  const unresolvedRefs: string[] = []
+  let hasCycle = false
 
-function buildRiskAssessment(acc: MutableRiskAccumulator): ExecutionRiskAssessment {
-  const unresolvedRefs = Array.from(acc.unresolvedRefs).sort()
-  const findings = Array.from(acc.findings)
-  const hasUnresolvedDependencies = unresolvedRefs.length > 0 || acc.unverified || acc.hasCycle
+  function visit(
+    key: string,
+    { udoType, omwObjectName }: DeploymentGraphScope | EffectDependencyEdge,
+    view: DeploymentView,
+    componentId: StudioComponentId | undefined,
+    label = omwObjectName,
+  ): void {
+    const effects = effectsOf(componentId, componentView(view, componentId), label)
+    const edges = effects.flatMap((effect) => effect.edge ?? [])
+    nodes.set(key, { scopeKey: key, udoType, omwObjectName, componentId, effects, edges })
+    activeStack.add(key)
+    for (const edge of edges) {
+      const edgeScopeKey = keyFor(edge)
+      if (activeStack.has(edgeScopeKey)) {
+        hasCycle = true
+      } else if (!nodes.has(edgeScopeKey)) {
+        const child = resolveNode(edgeScopeKey, edge)
+        if (child !== undefined) {
+          resolvedByScopeKey.set(edgeScopeKey, child)
+          visit(edgeScopeKey, edge, child, edge.componentId)
+        } else if (edge.requiresResolution) {
+          unresolvedRefs.push(edge.omwObjectName)
+        }
+      }
+    }
+    activeStack.delete(key)
+  }
 
-  if (acc.external) {
-    return {
-      riskProfile: 'external-io',
-      riskLevel: 'external-io',
-      requiresConfirmation: true,
-      hasUnresolvedDependencies,
-      riskReason:
-        'Invokes external Connector, Message, or Groovy/Java custom code with side effects outside read-only queries.',
-      findings,
-      unresolvedRefs,
-      hasCycle: acc.hasCycle,
-    }
-  }
-  if (acc.mutation) {
-    return {
-      riskProfile: 'mutates-jde',
-      riskLevel: 'mutates-jde',
-      requiresConfirmation: true,
-      hasUnresolvedDependencies,
-      riskReason:
-        'Submits EnterpriseOne Form Requests, UBE reports, mutating attachments/BLOB writes, BSFNs, or mutating Logic Extensions.',
-      findings,
-      unresolvedRefs,
-      hasCycle: acc.hasCycle,
-    }
-  }
-  if (acc.notification) {
-    return {
-      riskProfile: 'external-io',
-      riskLevel: 'external-io',
-      requiresConfirmation: true,
-      hasUnresolvedDependencies,
-      riskReason: 'Dispatches EnterpriseOne notifications or alerts to subscribers.',
-      findings,
-      unresolvedRefs,
-      hasCycle: acc.hasCycle,
-    }
-  }
-  if (hasUnresolvedDependencies) {
-    const detail = acc.hasCycle
-      ? 'Cyclic orchestration dependency prevented full safety verification.'
-      : `Unresolved or unverified dependencies (${unresolvedRefs.join(', ') || 'unknown'}) require explicit confirmation before live execution.`
-    return {
-      riskProfile: 'mutates-jde',
-      riskLevel: 'unknown-unverified',
-      requiresConfirmation: true,
-      hasUnresolvedDependencies: true,
-      riskReason: detail,
-      findings,
-      unresolvedRefs,
-      hasCycle: acc.hasCycle,
-    }
-  }
+  visit(scopeKey, scope, options.rootView, options.componentId, options.label)
+  const ordered = [...nodes.values()]
+  const effects = ordered.flatMap((node) => node.effects)
   return {
-    riskProfile: 'read-only',
-    riskLevel: 'read-only',
-    requiresConfirmation: false,
-    hasUnresolvedDependencies: false,
-    riskReason:
-      'Verified read-only: contains only read-only queries, rules, or read-only logic extensions.',
-    findings,
-    unresolvedRefs: [],
-    hasCycle: false,
+    scope: { ...scope },
+    scopeKey,
+    generation,
+    nodes,
+    effects,
+    edges: ordered.flatMap((node) => node.edges),
+    risk: foldEffects(effects, { hasCycle, unresolvedRefs }),
+    touchpoints: extractEffectTouchpoints(effects),
+    resolvedByScopeKey,
   }
+}
+
+// Studio adds empty step lists to standalone components. They must not mask flat service effects.
+function componentView(view: DeploymentView, componentId?: StudioComponentId): DeploymentView {
+  if (componentId === 'orchestration' || 'exceptionProcess' in view || 'errorHandler' in view) {
+    return view
+  }
+  const { orchestrationSteps, steps, ...component } = view
+  const list = orchestrationSteps ?? steps
+  return Array.isArray(list) && list.length === 0 ? component : view
 }
 
 function isOrchestrationDoc(
@@ -352,24 +249,20 @@ export function classifyExecutionRisk(
   target: OrchestrationDocument | Readonly<Record<string, unknown>>,
   options: ClassifyExecutionRiskOptions = {},
 ): ExecutionRiskAssessment {
-  const acc = createRiskAccumulator()
-  const doc = isOrchestrationDoc(target)
-    ? target
-    : parseOrchestrationMetadata(target, {
-        omwObjectName: readNonEmptyString(target, 'omwObjectName') ?? 'UNKNOWN_UDO',
-        name: readNonEmptyString(target, 'name') ?? 'Unknown',
-      })
-  const activeStack = new Set<string>()
-  if (doc.omwObjectName.trim() !== '') {
-    activeStack.add(doc.omwObjectName.trim())
-  }
-  classifyComponentRisk(doc.rawSnapshot, options.componentId, doc.name || doc.omwObjectName, acc)
-  walkRiskSteps(doc.steps, {
-    resolvedComponents: options.resolvedComponents,
-    activeStack,
-    acc,
-  })
-  return buildRiskAssessment(acc)
+  const { componentId, resolvedComponents } = options
+  const rootView = isOrchestrationDoc(target) ? target.rawSnapshot : target
+  const omwObjectName =
+    (typeof target.omwObjectName === 'string' && target.omwObjectName.trim()) || 'UNKNOWN_UDO'
+  const udoType = componentId ? findComponentDescriptor(componentId).udoType : 'ORCH'
+  return buildDeploymentGraphSnapshot({
+    scope: { connectionOrigin: '', environment: '', udoType, omwObjectName },
+    generation: 0,
+    rootView,
+    componentId,
+    label: (typeof target.name === 'string' && target.name.trim()) || omwObjectName,
+    resolveNode: (key, edge) =>
+      resolvedComponents?.get(key) ?? resolvedComponents?.get(edge.omwObjectName),
+  }).risk
 }
 
 function collectPendingStepRefs(

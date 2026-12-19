@@ -788,7 +788,9 @@ describe('<OrchestratorStudio />', () => {
     const slowDepsClient = {
       ...base,
       async getSingleUdo(udoType: Parameters<typeof base.getSingleUdo>[0], id: string) {
-        singleCalls += 1
+        if (id === first.omwObjectName || id === second.omwObjectName) {
+          singleCalls += 1
+        }
         const res = await base.getSingleUdo(udoType, id)
         if (id === second.omwObjectName && singleCalls === 2) {
           await new Promise<void>((resolve) => delayedSingle.push(resolve))

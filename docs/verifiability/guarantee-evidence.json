@@ -47,6 +47,26 @@
             "name": "uses resolved attachment, Logic Extension and orchestration effects only for the calling step"
           },
           {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "requires confirmation for unresolved exception handlers and follows their writes"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "keeps same-name SREQ and LEX dependencies separate by deployment scope"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "follows a while loop into a mutating Logic Extension and reports its table"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "follows both rule branches and calls from Logic Extensions"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "distinguishes a scoped back edge from a shared read on two branches"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/effects.test.ts",
             "name": "requires confirmation for malformed Logic Extension statements"
           },

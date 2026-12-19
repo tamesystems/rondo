@@ -6,6 +6,8 @@ import {
   extractStepFootprint,
   parseOrchestrationMetadata,
 } from './core.ts'
+import { deploymentScopeKey } from './effects.ts'
+import { buildDeploymentGraphSnapshot } from './explorer.ts'
 
 function documentFor(raw: Record<string, unknown>) {
   return parseOrchestrationMetadata(raw, { omwObjectName: 'EXAMPLE' })
@@ -33,7 +35,7 @@ describe('Explorer execution risk and object access', () => {
       expect.soft(classifyExecutionRisk(meta, options)).toMatchObject({
         riskLevel: 'mutates-jde',
         requiresConfirmation: true,
-        findings: [operation],
+        findings: [`UNKNOWN_UDO — ${operation}`],
       })
     }
     expect(classifyExecutionRisk(blob('SELECT'), options)).toMatchObject({
@@ -97,7 +99,7 @@ describe('Explorer execution risk and object access', () => {
       const risk = classifyExecutionRisk(doc)
       expect(risk.riskLevel).toBe('mutates-jde')
       expect(risk.findings).toEqual([
-        (statement.operation ?? statement.parameters.operation).toUpperCase(),
+        `EXAMPLE — ${(statement.operation ?? statement.parameters.operation).toUpperCase()}`,
       ])
       expect
         .soft(extractJdeFootprint(doc), JSON.stringify(statement))
@@ -110,7 +112,7 @@ describe('Explorer execution risk and object access', () => {
       const statements = [{ type: 'if', thenStatements: [{ type }] }]
       expect(classifyExecutionRisk({ statements })).toMatchObject({
         riskLevel: 'external-io',
-        findings: [type],
+        findings: [`UNKNOWN_UDO — ${type}`],
         requiresConfirmation: true,
       })
     }
@@ -219,5 +221,184 @@ describe('Explorer execution risk and object access', () => {
     expect.soft(extractStepFootprint(doc.steps[0]!, [], resolved)).toMatchObject([points[0]])
     expect.soft(extractStepFootprint(doc.steps[1]!, [], resolved)).toMatchObject(points.slice(2))
     expect.soft(extractStepFootprint(doc.steps[2]!, [], resolved)).toMatchObject([points[1]])
+  })
+})
+
+describe('Deployment graph', () => {
+  const scope = {
+    connectionOrigin: 'https://ais.example',
+    environment: 'DV',
+    udoType: 'ORCH',
+    omwObjectName: 'ORCH_A',
+  } as const
+  const read = { type: 'DataRequest', targetName: 'F4101' }
+  const call = (omwObjectName: string) => ({ type: 'Orchestration', omwObjectName })
+  const write = { statements: [{ kind: 'table_io', operation: 'UPDATE', table: 'F4108' }] }
+  const key = (type: 'ORCH' | 'SREQ' | 'LEX', id: string) => deploymentScopeKey('', '', type, id)
+
+  it('requires confirmation for unresolved exception handlers and follows their writes', () => {
+    const handler = 'ORCH_MutatingHandler'
+    for (const rootView of [
+      { orchestrationSteps: [{ ...read, exceptionProcess: handler }] },
+      { orchestrationSteps: [read], errorHandler: handler },
+    ]) {
+      expect.soft(classifyExecutionRisk(rootView)).toMatchObject({
+        riskLevel: 'unknown-unverified',
+        requiresConfirmation: true,
+        unresolvedRefs: [handler],
+      })
+      const child = { orchestrationSteps: [{ type: 'FormRequest', appOID: 'P4113' }] }
+      const resolvedComponents = new Map([[handler, child]])
+      expect
+        .soft(classifyExecutionRisk(rootView, { resolvedComponents }).riskLevel)
+        .toBe('mutates-jde')
+      const snapshot = buildDeploymentGraphSnapshot({
+        scope,
+        generation: 1,
+        rootView,
+        resolveNode: (_, edge) => resolvedComponents.get(edge.omwObjectName),
+      })
+      expect(snapshot.risk.riskLevel).toBe('mutates-jde')
+      expect(snapshot.edges).toMatchObject([
+        { reason: 'exception-process', omwObjectName: handler },
+      ])
+    }
+  })
+
+  it('keeps same-name SREQ and LEX dependencies separate by deployment scope', () => {
+    const rootView = {
+      orchestrationSteps: [
+        { type: 'ServiceRequest', omwObjectName: 'Shared' },
+        { type: 'LogicExtension', omwObjectName: 'Shared' },
+      ],
+    }
+    const resolvedComponents = new Map<string, Record<string, unknown>>([
+      [key('SREQ', 'Shared'), read],
+      [key('LEX', 'Shared'), write],
+      ['Shared', read],
+    ])
+    expect(classifyExecutionRisk(rootView, { resolvedComponents })).toMatchObject({
+      riskLevel: 'mutates-jde',
+      unresolvedRefs: [],
+    })
+    const sreq = deploymentScopeKey(scope.connectionOrigin, scope.environment, 'SREQ', 'Shared')
+    const lex = deploymentScopeKey(scope.connectionOrigin, scope.environment, 'LEX', 'Shared')
+    const byScope = new Map<string, Record<string, unknown>>([
+      [sreq, read],
+      [lex, write],
+    ])
+    const snapshot = buildDeploymentGraphSnapshot({
+      scope,
+      generation: 7,
+      rootView,
+      resolveNode: (id) => byScope.get(id),
+    })
+    expect(snapshot.scopeKey).toBe(
+      deploymentScopeKey(scope.connectionOrigin, scope.environment, 'ORCH', 'ORCH_A'),
+    )
+    expect(snapshot.generation).toBe(7)
+    expect(snapshot.nodes.size).toBe(3)
+    expect(snapshot.nodes.get(sreq)).toMatchObject({
+      udoType: 'SREQ',
+      effects: [{ kind: 'read-jde' }],
+    })
+    expect(snapshot.nodes.get(lex)).toMatchObject({
+      udoType: 'LEX',
+      effects: [{ kind: 'write-jde' }],
+    })
+    expect(byScope.size).toBe(2)
+    byScope.clear()
+    expect([...snapshot.resolvedByScopeKey]).toEqual([
+      [sreq, read],
+      [lex, write],
+    ])
+  })
+
+  it('follows a while loop into a mutating Logic Extension and reports its table', () => {
+    const whileLoop = [{ type: 'LogicExtension', omwObjectName: 'Update' }]
+    const rootView = { orchestrationSteps: [{ type: 'Rule', whileLoop }] }
+    const resolvedComponents = new Map([['Update', write]])
+    expect(classifyExecutionRisk(rootView, { resolvedComponents }).riskLevel).toBe('mutates-jde')
+    expect(classifyExecutionRisk(rootView)).toMatchObject({
+      riskLevel: 'unknown-unverified',
+      unresolvedRefs: ['Update'],
+    })
+    const snapshot = buildDeploymentGraphSnapshot({
+      scope,
+      generation: 1,
+      rootView,
+      resolveNode: (_, edge) => resolvedComponents.get(edge.omwObjectName),
+    })
+    expect(snapshot.edges).toMatchObject([{ reason: 'while-loop', omwObjectName: 'Update' }])
+    expect(snapshot.risk.riskLevel).toBe('mutates-jde')
+    expect(snapshot.touchpoints).toEqual([
+      { objectId: 'F4108', kind: 'table', access: 'write', sources: ['Update'] },
+    ])
+  })
+
+  it('follows both rule branches and calls from Logic Extensions', () => {
+    const rule = {
+      type: 'Rule',
+      trueActions: [{ type: 'LogicExtension', omwObjectName: 'Dispatch' }],
+      falseActions: [call('Read')],
+    }
+    const children = new Map<string, Record<string, unknown>>([
+      ['Dispatch', { statements: [{ type: 'Orchestration', omwObjectName: 'Send' }] }],
+      ['Send', { orchestrationSteps: [{ type: 'Connector', connectionName: 'Orders' }] }],
+      ['Read', { orchestrationSteps: [read] }],
+    ])
+    const snapshot = buildDeploymentGraphSnapshot({
+      scope,
+      generation: 1,
+      rootView: { orchestrationSteps: [rule] },
+      resolveNode: (_, edge) => children.get(edge.omwObjectName),
+    })
+    expect(snapshot.edges.map((edge) => edge.reason)).toEqual([
+      'rule-true',
+      'rule-false',
+      'lex-call',
+    ])
+    expect(snapshot.risk.riskLevel).toBe('external-io')
+    expect(snapshot.touchpoints).toMatchObject([
+      { objectId: 'Orders', access: 'external' },
+      { objectId: 'F4101', access: 'read' },
+    ])
+  })
+
+  it('distinguishes a scoped back edge from a shared read on two branches', () => {
+    const rootView = { omwObjectName: 'ORCH_A', orchestrationSteps: [call('ORCH_B')] }
+    const child = { orchestrationSteps: [call('ORCH_A')] }
+    const cycle = new Map([[key('ORCH', 'ORCH_B'), child]])
+    expect.soft(classifyExecutionRisk(rootView, { resolvedComponents: cycle })).toMatchObject({
+      hasCycle: true,
+      riskLevel: 'unknown-unverified',
+    })
+    const options = { scope: { ...scope, connectionOrigin: '', environment: '' }, generation: 1 }
+    const cyclic = buildDeploymentGraphSnapshot({
+      ...options,
+      rootView,
+      resolveNode: (id) => cycle.get(id),
+    })
+    expect(cyclic.risk).toMatchObject({ hasCycle: true, riskLevel: 'unknown-unverified' })
+    const branch = { orchestrationSteps: [{ type: 'ServiceRequest', omwObjectName: 'SREQ_R' }] }
+    const diamond = { orchestrationSteps: [call('Read1'), call('Read2')] }
+    const resolvedComponents = new Map<string, Record<string, unknown>>([
+      [key('ORCH', 'Read1'), branch],
+      [key('ORCH', 'Read2'), branch],
+      [key('SREQ', 'SREQ_R'), read],
+    ])
+    expect(classifyExecutionRisk(diamond, { resolvedComponents })).toMatchObject({
+      hasCycle: false,
+      riskLevel: 'read-only',
+    })
+    const snapshot = buildDeploymentGraphSnapshot({
+      ...options,
+      rootView: diamond,
+      resolveNode: (id) => resolvedComponents.get(id),
+    })
+    expect(snapshot.risk).toMatchObject({ hasCycle: false, riskLevel: 'read-only' })
+    expect(snapshot.nodes.size).toBe(4)
+    expect(snapshot.edges).toHaveLength(4)
+    expect(snapshot.effects.filter((effect) => effect.kind === 'read-jde')).toHaveLength(1)
   })
 })
