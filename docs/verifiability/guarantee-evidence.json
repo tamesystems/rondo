@@ -8,6 +8,26 @@
         "tests": [
           {
             "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "resolves exception handlers before assessing an otherwise read-only orchestration"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "reuses only matching scoped metadata and isolates same-name async dependencies"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "fetches while-loop dependencies and follows Logic Extension calls breadth first"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "requires confirmation when a read dependency fails or exceeds the depth limit"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "detects async back edges and fetches a shared read once across a diamond"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
             "name": "requires confirmation for malformed or empty Data Request steps"
           },
           {
@@ -175,6 +195,10 @@
       "title": "No blind repeats, no lost work",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "reuses only matching scoped metadata and isolates same-name async dependencies"
+          },
           {
             "file": "packages/rondo-orchestrator/src/effects.test.ts",
             "name": "requires resolution of each exception process on a read-only step"

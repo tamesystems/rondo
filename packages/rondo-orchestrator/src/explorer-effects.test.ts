@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
+  buildDeploymentGraphSnapshot,
   classifyExecutionRisk,
+  createOfflineStudioClient,
+  deploymentScopeKey,
   extractJdeFootprint,
   extractStepFootprint,
   parseOrchestrationMetadata,
+  resolveDeploymentGraphAsync,
+  resolveExecutionRiskAsync,
+  type StudioReadClient,
 } from './core.ts'
-import { deploymentScopeKey } from './effects.ts'
-import { buildDeploymentGraphSnapshot } from './explorer.ts'
 
 function documentFor(raw: Record<string, unknown>) {
   return parseOrchestrationMetadata(raw, { omwObjectName: 'EXAMPLE' })
@@ -400,5 +404,165 @@ describe('Deployment graph', () => {
     expect(snapshot.nodes.size).toBe(4)
     expect(snapshot.edges).toHaveLength(4)
     expect(snapshot.effects.filter((effect) => effect.kind === 'read-jde')).toHaveLength(1)
+  })
+
+  function graphClient(metadata: Record<string, Record<string, unknown>>) {
+    const calls: string[] = []
+    const client: StudioReadClient = {
+      ...createOfflineStudioClient(),
+      endpoint: scope.connectionOrigin,
+      environment: scope.environment,
+      async getSingleUdo(udoType, omwObjectName) {
+        const id = [udoType, omwObjectName].join('/')
+        calls.push(id)
+        const metaData = metadata[id]
+        if (!metaData) {
+          throw new Error('Fetch denied')
+        }
+        return {
+          omwObjectName,
+          name: omwObjectName,
+          udoType,
+          description: '',
+          productCode: '55',
+          lifecycle: 'shared',
+          metaData,
+          rawEnvelope: {},
+        }
+      },
+    }
+    return { client, calls }
+  }
+
+  const graph = { scope, generation: 42 }
+  const rootDoc = (view: Record<string, unknown>) => parseOrchestrationMetadata(view, scope)
+  const scoped = (type: 'SREQ' | 'LEX', name: string) =>
+    deploymentScopeKey(scope.connectionOrigin, scope.environment, type, name)
+
+  it('resolves exception handlers before assessing an otherwise read-only orchestration', async () => {
+    const handler = 'ORCH_MutatingHandler'
+    for (const doc of [
+      rootDoc({ orchestrationSteps: [{ ...read, exceptionProcess: handler }] }),
+      rootDoc({ orchestrationSteps: [read], errorHandler: handler }),
+    ]) {
+      const { client, calls } = graphClient({
+        'ORCH/ORCH_MutatingHandler': { orchestrationSteps: [{ type: 'FormRequest' }] },
+      })
+      const snapshot = await resolveDeploymentGraphAsync(doc, { ...graph, client })
+      const { risk } = snapshot
+      expect(snapshot.generation).toBe(42)
+      expect(snapshot.edges).toMatchObject([
+        { reason: 'exception-process', omwObjectName: handler },
+      ])
+      expect(risk.riskLevel).toBe('mutates-jde')
+      expect(calls).toEqual(['ORCH/ORCH_MutatingHandler'])
+      await expect(
+        resolveExecutionRiskAsync(doc, { client, initialResolved: snapshot.resolvedByScopeKey }),
+      ).resolves.toEqual(risk)
+      expect(calls).toHaveLength(1)
+    }
+  })
+
+  it('reuses only matching scoped metadata and isolates same-name async dependencies', async () => {
+    const doc = rootDoc({
+      orchestrationSteps: [
+        { type: 'ServiceRequest', omwObjectName: 'Shared' },
+        { type: 'LogicExtension', omwObjectName: 'Shared' },
+      ],
+    })
+    const sreq = scoped('SREQ', 'Shared')
+    const lex = scoped('LEX', 'Shared')
+    const initialResolved = new Map([
+      [sreq, read],
+      [deploymentScopeKey(scope.connectionOrigin, 'PY', 'LEX', 'Shared'), read],
+      [deploymentScopeKey('https://other.example', scope.environment, 'LEX', 'Shared'), read],
+      ['Shared', read],
+    ])
+    const before = [...initialResolved]
+    const { client, calls } = graphClient({ 'LEX/Shared': write })
+    const snapshot = await resolveDeploymentGraphAsync(doc, { ...graph, client, initialResolved })
+    const { risk } = snapshot
+    expect(snapshot.nodes.size).toBe(3)
+    expect(snapshot.nodes.get(sreq)?.udoType).toBe('SREQ')
+    expect(snapshot.nodes.get(lex)?.udoType).toBe('LEX')
+    expect([...snapshot.resolvedByScopeKey]).toEqual([
+      [sreq, read],
+      [lex, write],
+    ])
+    expect(risk.riskLevel).toBe('mutates-jde')
+    expect(calls).toEqual(['LEX/Shared'])
+    expect([...initialResolved]).toEqual(before)
+    expect(initialResolved.has(lex)).toBe(false)
+  })
+
+  it('fetches while-loop dependencies and follows Logic Extension calls breadth first', async () => {
+    const whileLoop = [{ type: 'LogicExtension', omwObjectName: 'Dispatch' }]
+    const doc = rootDoc({
+      orchestrationSteps: [
+        { type: 'Rule', whileLoop },
+        { type: 'ServiceRequest', omwObjectName: 'Read' },
+      ],
+    })
+    const { client, calls } = graphClient({
+      'LEX/Dispatch': { statements: [{ type: 'LogicExtension', omwObjectName: 'Update' }] },
+      'LEX/Update': write,
+      'SREQ/Read': read,
+    })
+    const snapshot = await resolveDeploymentGraphAsync(doc.rawSnapshot, { ...graph, client })
+    const { risk } = snapshot
+    expect(snapshot.edges.map((edge) => edge.reason)).toEqual(['while-loop', 'step', 'lex-call'])
+    expect(snapshot.effects).toContainEqual(
+      expect.objectContaining({ kind: 'write-jde', label: 'Update' }),
+    )
+    expect(snapshot.touchpoints).toMatchObject([
+      { objectId: 'F4101', access: 'read' },
+      { objectId: 'F4108', access: 'write' },
+    ])
+    expect(risk.riskLevel).toBe('mutates-jde')
+    expect(calls).toEqual(['LEX/Dispatch', 'SREQ/Read', 'LEX/Update'])
+  })
+
+  it('requires confirmation when a read dependency fails or exceeds the depth limit', async () => {
+    const branch = { orchestrationSteps: [{ ...read, omwObjectName: 'Read' }] }
+    const { client, calls } = graphClient({ 'ORCH/Branch': branch })
+    const { risk: failed } = await resolveDeploymentGraphAsync(rootDoc(branch), {
+      ...graph,
+      client,
+    })
+    expect.soft(failed).toMatchObject({ requiresConfirmation: true, unresolvedRefs: ['Read'] })
+    const missing = await resolveExecutionRiskAsync(
+      rootDoc({ orchestrationSteps: [call('Missing')] }),
+      {
+        client: createOfflineStudioClient(),
+      },
+    )
+    expect.soft(missing).toMatchObject({ requiresConfirmation: true, unresolvedRefs: ['Missing'] })
+    const doc = rootDoc({ orchestrationSteps: [call('Branch')] })
+    const { risk: limited } = await resolveDeploymentGraphAsync(doc, {
+      ...graph,
+      client,
+      maxDepth: 1,
+      initialResolved: new Map([[scoped('SREQ', 'Read'), read]]),
+    })
+    expect.soft(limited).toMatchObject({ requiresConfirmation: true, unresolvedRefs: ['Read'] })
+    expect(calls).toEqual(['SREQ/Read', 'ORCH/Branch'])
+  })
+
+  it('detects async back edges and fetches a shared read once across a diamond', async () => {
+    const branch = { orchestrationSteps: [{ type: 'ServiceRequest', omwObjectName: 'Read' }] }
+    const { client, calls } = graphClient({
+      'ORCH/ORCH_B': { orchestrationSteps: [call('ORCH_A')] },
+      'ORCH/Left': branch,
+      'ORCH/Right': branch,
+      'SREQ/Read': read,
+    })
+    const cycle = rootDoc({ orchestrationSteps: [read], errorHandler: 'ORCH_B' })
+    const { risk: cyclic } = await resolveDeploymentGraphAsync(cycle, { ...graph, client })
+    expect.soft(cyclic).toMatchObject({ requiresConfirmation: true, hasCycle: true })
+    const rule = { type: 'Rule', trueActions: [call('Left')], falseActions: [call('Right')] }
+    const diamond = rootDoc({ orchestrationSteps: [rule] })
+    const { risk } = await resolveDeploymentGraphAsync(diamond, { ...graph, client })
+    expect(risk).toMatchObject({ riskLevel: 'read-only', hasCycle: false })
+    expect(calls).toEqual(['ORCH/ORCH_B', 'ORCH/Left', 'ORCH/Right', 'SREQ/Read'])
   })
 })

@@ -11,7 +11,6 @@ import {
 } from './effects.ts'
 import {
   getStepKindSpec,
-  parseOrchestrationMetadata,
   walkOrchestrationSteps,
   type OrchestrationDocument,
   type OrchestrationStepNode,
@@ -111,24 +110,12 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function readNonEmptyString(
-  rec: Readonly<Record<string, unknown>>,
-  key: string,
-): string | undefined {
-  const val = rec[key]
+function nonEmptyString(val: unknown): string | undefined {
   if (typeof val !== 'string') {
     return undefined
   }
   const trimmed = val.trim()
   return trimmed.length > 0 ? trimmed : undefined
-}
-
-function resolveStepRefId(step: OrchestrationStepNode): string | undefined {
-  const fromUdo = step.udoName?.trim()
-  if (fromUdo) {
-    return fromUdo
-  }
-  return readNonEmptyString(step.extra, 'omwObjectName')
 }
 
 export interface DeploymentGraphScope {
@@ -159,17 +146,31 @@ export interface DeploymentGraphSnapshot {
   readonly resolvedByScopeKey: ResolvedComponentLookup
 }
 
+function deploymentKeyFor(scope: DeploymentGraphScope) {
+  return (ref: DeploymentGraphScope | EffectDependencyEdge) =>
+    deploymentScopeKey(scope.connectionOrigin, scope.environment, ref.udoType, ref.omwObjectName)
+}
+
+function dependencyEdges(effects: readonly Effect[]): EffectDependencyEdge[] {
+  return effects.flatMap((effect) =>
+    effect.kind === 'dependency-edge' && effect.edge ? [effect.edge] : [],
+  )
+}
+
 export function buildDeploymentGraphSnapshot(options: {
   readonly scope: DeploymentGraphScope
   readonly generation: number
   readonly rootView: DeploymentView
   readonly componentId?: StudioComponentId | undefined
   readonly label?: string | undefined
-  readonly resolveNode: (scopeKey: string, edge: EffectDependencyEdge) => DeploymentView | undefined
+  // An explicit failure (null) blocks even an edge whose inline effects are known.
+  readonly resolveNode: (
+    scopeKey: string,
+    edge: EffectDependencyEdge,
+  ) => DeploymentView | undefined | null
 }): DeploymentGraphSnapshot {
   const { scope, generation, resolveNode } = options
-  const keyFor = (ref: DeploymentGraphScope | EffectDependencyEdge) =>
-    deploymentScopeKey(scope.connectionOrigin, scope.environment, ref.udoType, ref.omwObjectName)
+  const keyFor = deploymentKeyFor(scope)
   const scopeKey = keyFor(scope)
   const nodes = new Map<string, DeploymentGraphNode>()
   const resolvedByScopeKey = new Map<string, DeploymentView>()
@@ -185,7 +186,7 @@ export function buildDeploymentGraphSnapshot(options: {
     label = omwObjectName,
   ): void {
     const effects = effectsOf(componentId, componentView(view, componentId), label)
-    const edges = effects.flatMap((effect) => effect.edge ?? [])
+    const edges = dependencyEdges(effects)
     nodes.set(key, { scopeKey: key, udoType, omwObjectName, componentId, effects, edges })
     activeStack.add(key)
     for (const edge of edges) {
@@ -194,10 +195,10 @@ export function buildDeploymentGraphSnapshot(options: {
         hasCycle = true
       } else if (!nodes.has(edgeScopeKey)) {
         const child = resolveNode(edgeScopeKey, edge)
-        if (child !== undefined) {
+        if (child !== undefined && child !== null) {
           resolvedByScopeKey.set(edgeScopeKey, child)
           visit(edgeScopeKey, edge, child, edge.componentId)
-        } else if (edge.requiresResolution) {
+        } else if (child === null || edge.requiresResolution) {
           unresolvedRefs.push(edge.omwObjectName)
         }
       }
@@ -241,6 +242,11 @@ function isOrchestrationDoc(
   )
 }
 
+function deploymentRoot(target: OrchestrationDocument | DeploymentView, omwObjectName: string) {
+  const rootView = isOrchestrationDoc(target) ? target.rawSnapshot : target
+  return { rootView, label: nonEmptyString(target.name) ?? omwObjectName }
+}
+
 /**
  * Fail-closed recursive dependency-graph risk classifier for orchestrations and Studio components.
  * Unresolved, missing, malformed, or cyclic references ALWAYS require confirmation.
@@ -250,120 +256,104 @@ export function classifyExecutionRisk(
   options: ClassifyExecutionRiskOptions = {},
 ): ExecutionRiskAssessment {
   const { componentId, resolvedComponents } = options
-  const rootView = isOrchestrationDoc(target) ? target.rawSnapshot : target
-  const omwObjectName =
-    (typeof target.omwObjectName === 'string' && target.omwObjectName.trim()) || 'UNKNOWN_UDO'
+  const omwObjectName = nonEmptyString(target.omwObjectName) ?? 'UNKNOWN_UDO'
   const udoType = componentId ? findComponentDescriptor(componentId).udoType : 'ORCH'
   return buildDeploymentGraphSnapshot({
     scope: { connectionOrigin: '', environment: '', udoType, omwObjectName },
     generation: 0,
-    rootView,
+    ...deploymentRoot(target, omwObjectName),
     componentId,
-    label: (typeof target.name === 'string' && target.name.trim()) || omwObjectName,
     resolveNode: (key, edge) =>
       resolvedComponents?.get(key) ?? resolvedComponents?.get(edge.omwObjectName),
   }).risk
 }
 
-function collectPendingStepRefs(
-  steps: readonly OrchestrationStepNode[],
-  out: { readonly udoType: StudioUdoType; readonly omwObjectName: string }[],
-): void {
-  for (const step of steps) {
-    const refId = resolveStepRefId(step)
-    const kind = getStepKindSpec(step.type)
-    if (refId !== undefined && kind?.componentId) {
-      out.push({ udoType: findComponentDescriptor(kind.componentId).udoType, omwObjectName: refId })
-    } else if (refId !== undefined && kind?.wireType === 'ServiceRequest') {
-      out.push({ udoType: 'SREQ', omwObjectName: refId })
-    }
-    if (step.trueActions.length > 0) {
-      collectPendingStepRefs(step.trueActions, out)
-    }
-    if (step.falseActions.length > 0) {
-      collectPendingStepRefs(step.falseActions, out)
-    }
-  }
-}
-
-interface RiskFetchQueueEntry {
-  readonly udoType: StudioUdoType
-  readonly omwObjectName: string
-  readonly depth: number
-}
-
-function enqueueNestedOrchestrationRefs(
-  childMeta: Readonly<Record<string, unknown>>,
-  omwObjectName: string,
-  nextDepth: number,
-  queue: RiskFetchQueueEntry[],
-): void {
-  if (!Array.isArray(childMeta['orchestrationSteps'])) {
-    return
-  }
-  const childDoc = parseOrchestrationMetadata(childMeta, {
-    omwObjectName,
-    name: readNonEmptyString(childMeta, 'name') ?? omwObjectName,
-  })
-  const nestedRefs: { readonly udoType: StudioUdoType; readonly omwObjectName: string }[] = []
-  collectPendingStepRefs(childDoc.steps, nestedRefs)
-  for (const nested of nestedRefs) {
-    queue.push({ ...nested, depth: nextDepth })
-  }
-}
-
-async function fetchOrReuseComponentMeta(
+async function fetchDeploymentView(
   client: StudioReadClient,
-  entry: RiskFetchQueueEntry,
-  resolved: Map<string, Readonly<Record<string, unknown>>>,
-): Promise<Readonly<Record<string, unknown>> | undefined> {
-  const existing = resolved.get(entry.omwObjectName)
-  if (existing !== undefined) {
-    return existing
-  }
-  try {
-    const single = await client.getSingleUdo(entry.udoType, entry.omwObjectName)
-    resolved.set(entry.omwObjectName, single.metaData)
-    return single.metaData
-  } catch {
+  edge: EffectDependencyEdge,
+): Promise<DeploymentView | undefined> {
+  const single = await client.getSingleUdo(edge.udoType, edge.omwObjectName)
+  // The offline client represents a missing UDO with an empty placeholder orchestration.
+  if (
+    client.mode === 'offline' &&
+    single.lifecycle === 'unknown' &&
+    Array.isArray(single.metaData.orchestrationSteps) &&
+    single.metaData.orchestrationSteps.length === 0 &&
+    Object.keys(single.rawEnvelope).length === 0
+  ) {
     return undefined
   }
+  return single.metaData
 }
 
-/**
- * Resolves linked UDOs recursively via `StudioReadClient` and runs fail-closed risk classification.
- * Any failed fetch, missing UDO, depth limit overflow, or cycle fails closed with `requiresConfirmation: true`.
- */
+/** Fetch each scoped dependency at its shortest distance from the root. */
+export async function resolveDeploymentGraphAsync(
+  target: OrchestrationDocument | DeploymentView,
+  options: ResolveExecutionRiskAsyncOptions & {
+    readonly scope: DeploymentGraphScope
+    readonly generation: number
+  },
+): Promise<DeploymentGraphSnapshot> {
+  const { client, scope, generation, componentId, maxDepth = 10 } = options
+  const { rootView, label } = deploymentRoot(target, scope.omwObjectName)
+  const keyFor = deploymentKeyFor(scope)
+  const rootKey = keyFor(scope)
+  const initial = new Map(options.initialResolved)
+  const resolved = new Map<string, DeploymentView | null>()
+  let pending = dependencyEdges(effectsOf(componentId, componentView(rootView, componentId), label))
+
+  for (let depth = 1; pending.length > 0 && depth <= maxDepth; depth++) {
+    const next: EffectDependencyEdge[] = []
+    for (const edge of pending) {
+      const key = keyFor(edge)
+      if (key === rootKey || resolved.has(key)) {
+        continue
+      }
+      let view: DeploymentView | undefined
+      try {
+        view = initial.get(key) ?? (await fetchDeploymentView(client, edge))
+      } catch {
+        resolved.set(key, null)
+        continue
+      }
+      if (!isPlainRecord(view) || Object.keys(view).length === 0) {
+        resolved.set(key, null)
+        continue
+      }
+      resolved.set(key, view)
+      const child = componentView(view, edge.componentId)
+      next.push(...dependencyEdges(effectsOf(edge.componentId, child, edge.omwObjectName)))
+    }
+    pending = next
+  }
+
+  return buildDeploymentGraphSnapshot({
+    scope,
+    generation,
+    rootView,
+    componentId,
+    label,
+    // Only reached entries qualify. Even a cached dependency can exceed the depth limit.
+    resolveNode: (key) => resolved.get(key) ?? null,
+  })
+}
+
 export async function resolveExecutionRiskAsync(
   doc: OrchestrationDocument,
   options: ResolveExecutionRiskAsyncOptions,
 ): Promise<ExecutionRiskAssessment> {
-  const maxDepth = Math.max(1, options.maxDepth ?? 10)
-  const resolved = new Map<string, Readonly<Record<string, unknown>>>(options.initialResolved ?? [])
-  const attempted = new Set<string>()
-  if (doc.omwObjectName.trim() !== '') {
-    attempted.add(doc.omwObjectName.trim())
-  }
-  const initialRefs: { readonly udoType: StudioUdoType; readonly omwObjectName: string }[] = []
-  collectPendingStepRefs(doc.steps, initialRefs)
-  const queue: RiskFetchQueueEntry[] = initialRefs.map((ref) => ({ ...ref, depth: 1 }))
-
-  while (queue.length > 0) {
-    const next = queue.shift()
-    if (next === undefined || attempted.has(next.omwObjectName)) {
-      continue
-    }
-    attempted.add(next.omwObjectName)
-    const childMeta = await fetchOrReuseComponentMeta(options.client, next, resolved)
-    if (childMeta !== undefined && next.depth < maxDepth) {
-      enqueueNestedOrchestrationRefs(childMeta, next.omwObjectName, next.depth + 1, queue)
-    }
-  }
-
-  return classifyExecutionRisk(doc, {
-    resolvedComponents: resolved,
-    componentId: options.componentId,
+  const { client, componentId } = options
+  const snapshot = await resolveDeploymentGraphAsync(doc, {
+    ...options,
+    scope: {
+      connectionOrigin: client.endpoint ?? '',
+      environment: client.environment ?? '',
+      udoType: componentId ? findComponentDescriptor(componentId).udoType : 'ORCH',
+      omwObjectName: doc.omwObjectName,
+    },
+    generation: 0,
   })
+  return snapshot.risk
 }
 
 const STEP_PLAIN_LABELS: Readonly<Partial<Record<OrchestrationStepNode['type'], string>>> = {
@@ -544,7 +534,7 @@ function recordStepTouchpoints(
   dependencies: readonly UdoDependencyRef[],
   resolved?: ResolvedComponentLookup,
 ): readonly UdoDependencyRef[] {
-  const ref = resolveStepRefId(step)
+  const ref = nonEmptyString(step.udoName) ?? nonEmptyString(step.extra.omwObjectName)
   const family = getStepKindSpec(step.type)?.componentId
   const raw = { ...step.extra, type: step.type, name: step.name, udoName: ref }
   const effects = [...effectsOf(family, raw, step.name)]
