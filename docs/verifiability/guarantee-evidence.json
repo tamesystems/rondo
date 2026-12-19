@@ -7,6 +7,10 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/run-record.test.tsx",
+            "name": "replays the failed payload on the default branch in both Flow and the debugger"
+          },
+          {
             "file": "packages/rondo-stacks/src/r9-c-tag-writes.test.ts",
             "name": "reports a Gateway tag write refusal as failed, never success"
           },
@@ -1674,6 +1678,10 @@
       "title": "Stale commands are refused",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-orchestrator/src/run-record.test.tsx",
+            "name": "stales dry runs and suite results on a mapping edit and restores them on undo"
+          },
           {
             "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
             "name": "refuses a stale drop after Ctrl+Z during a drag and keeps Redo available"

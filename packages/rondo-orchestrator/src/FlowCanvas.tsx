@@ -77,6 +77,7 @@ import {
 } from './flow-layout.ts'
 
 type FlowTree = ReturnType<typeof buildFlowTree>
+import { stepNodeKeyMap } from './workbench-doc.ts'
 import type { StepIndex, StepKey } from './step-index.ts'
 
 export type { FlowStepTiming }
@@ -1449,57 +1450,6 @@ function zoomStyleFor(zoom: 85 | 100 | 115) {
   return zoom === 115 ? stageZoom115 : stageZoom100
 }
 
-function isStepRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function buildStepKeyMap(
-  doc: OrchestrationDocument,
-  stepIndex: StepIndex | undefined,
-): ReadonlyMap<OrchestrationStepNode, StepKey> {
-  const out = new Map<OrchestrationStepNode, StepKey>()
-  if (stepIndex === undefined) {
-    return out
-  }
-  const byPath = new Map<string, StepKey>()
-  for (const entry of stepIndex.entries) {
-    byPath.set(JSON.stringify(entry.path), entry.key)
-  }
-  const snapshot = doc.rawSnapshot
-  const rootField = Array.isArray(snapshot['orchestrationSteps']) ? 'orchestrationSteps' : 'steps'
-  const visit = (
-    rawRows: unknown,
-    parsedSteps: readonly OrchestrationStepNode[],
-    prefix: readonly (string | number)[],
-  ): void => {
-    if (!Array.isArray(rawRows)) {
-      return
-    }
-    const rows = rawRows as readonly unknown[]
-    let parsedIndex = 0
-    for (let rawIndex = 0; rawIndex < rows.length; rawIndex += 1) {
-      const row: unknown = rows[rawIndex]
-      if (!isStepRecord(row)) {
-        continue
-      }
-      const node = parsedSteps[parsedIndex]
-      parsedIndex += 1
-      if (node === undefined) {
-        continue
-      }
-      const path = [...prefix, rawIndex]
-      const key = byPath.get(JSON.stringify(path))
-      if (key !== undefined) {
-        out.set(node, key)
-      }
-      visit(row['trueActions'], node.trueActions, [...path, 'trueActions'])
-      visit(row['falseActions'], node.falseActions, [...path, 'falseActions'])
-    }
-  }
-  visit(snapshot[rootField], doc.steps, [rootField])
-  return out
-}
-
 function buildKeyedStepNodes(
   doc: OrchestrationDocument,
   keyOf: (step: OrchestrationStepNode) => StepKey | undefined,
@@ -2195,7 +2145,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       }
       reflow.abort()
     }
-    const keyMap = buildStepKeyMap(propDoc, stepIndex)
+    const keyMap = stepNodeKeyMap(propDoc, stepIndex)
     const keyOf = (step: OrchestrationStepNode): StepKey | undefined => keyMap.get(step)
     const nodesByKey = buildKeyedStepNodes(propDoc, keyOf)
     const hasDryRunTrace = (activeTraceStepKeys?.size ?? 0) > 0

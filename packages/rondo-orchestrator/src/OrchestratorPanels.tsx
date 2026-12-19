@@ -406,6 +406,7 @@ export interface ContractTesterPanelProps {
   readonly parseError?: string | undefined
   readonly ruleOverrides: Readonly<Record<string, boolean>>
   readonly ruleKeyOf: (step: OrchestrationStepNode) => StepKey | undefined
+  readonly dryRunOutOfDate: boolean
   readonly dryRun?: ContractDryRunResult | undefined
   readonly liveResult?:
     | { readonly tone: Tone; readonly summary: string; readonly detail: string }
@@ -856,6 +857,9 @@ export function renderContractTesterTab(props: ContractTesterPanelProps): RemixN
               label={props.dryRun.valid ? 'Contract Valid' : 'Contract Errors'}
             />
           </div>
+          {props.dryRunOutOfDate ? (
+            <Banner tone="warning" headline="Dry run is out of date" guidance="Run it again." />
+          ) : null}
           {props.dryRun.issues.map((issue) => (
             <div
               key={`${issue.field}:${issue.message}`}

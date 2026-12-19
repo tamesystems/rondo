@@ -39,6 +39,7 @@ export interface OrchestrationDebugController {
   start(
     payload: Readonly<Record<string, unknown>>,
     ruleOverrides?: Readonly<Record<string, boolean>>,
+    simulation?: ReturnType<typeof validateAndSimulateContract>,
   ): Promise<DebugSessionSnapshot>
   stepNext(): Promise<DebugSessionSnapshot>
   continueToBreakpoint(): Promise<DebugSessionSnapshot>
@@ -105,12 +106,12 @@ export function createLocalDebugController(
       return snapshot()
     },
 
-    async start(payload, overrides = {}) {
+    async start(payload, overrides = {}, simulation) {
       const current = readView()
       const keys = stepNodeKeyMap(current.doc, current.stepIndex)
-      const sim = validateAndSimulateContract(current.doc, payload, overrides, (step) =>
-        keys.get(step),
-      )
+      const sim =
+        simulation ??
+        validateAndSimulateContract(current.doc, payload, overrides, (step) => keys.get(step))
       plannedTrace = sim.trace
       snap = {
         mode: 'local',

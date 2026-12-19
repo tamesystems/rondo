@@ -369,7 +369,7 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
         <Banner
           tone="warning"
           headline="Test results are out of date"
-          guidance="The flow structure changed after this run. Run the tests again to refresh them."
+          guidance="The draft or test cases changed. Run the tests again to refresh the results."
         />
       ) : null}
       <div mix={listCol}>

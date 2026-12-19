@@ -1,7 +1,6 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import {
-  assert,
   createLatestTracker,
   createResourceCache,
   type EnterpriseOne,
@@ -45,6 +44,7 @@ import {
   type OrchestratorGitBundle,
   type StoredPatchDraft,
 } from './draft-workspace.ts'
+import type { FlowStepTiming } from './golden-trace.ts'
 import type { StepKey } from './step-index.ts'
 import type { WirePatch } from './graph-ir.ts'
 import {
@@ -58,12 +58,7 @@ import {
   type OrchestrationDebugController,
   type SchedulerJobHealth,
 } from './debugger-scheduler.ts'
-import {
-  buildFlowStepTimingsMap,
-  captureGoldenTrace,
-  type FlowStepTiming,
-  type GoldenExecutionTrace,
-} from './golden-trace.ts'
+import * as runs from './run-record.ts'
 import {
   classifyExecutionRisk,
   extractJdeFootprint,
@@ -91,9 +86,7 @@ import {
 import {
   buildSampleContractPayload,
   traceOrchestrationImpact,
-  validateAndSimulateContract,
   type ContractDryRunResult,
-  type DryRunTraceStep,
   type StackOrchestrationUsage,
 } from './impact.ts'
 import { buildImpactMap } from './impact-map.ts'
@@ -178,7 +171,6 @@ import {
   CANVAS_SELECTION_NONE,
   canRedoWorkbenchDoc,
   canUndoWorkbenchDoc,
-  captureWorkbenchRunStamp,
   commitTicketedComponentEdit,
   commitTicketedOrchestrationEdit,
   commitTicketedStepInspectorEdit,
@@ -197,7 +189,7 @@ import {
   viewOrchestrationBaseline,
   viewOrchestrationDraft,
   workbenchDocumentIdentity,
-  workbenchRunFreshness,
+  stepNodeKeyMap,
   type CanvasCommand,
   type CanvasCommandAction,
   type CanvasSelection,
@@ -207,7 +199,6 @@ import {
   type WorkbenchAsyncTicket,
   type WorkbenchDoc,
   type WorkbenchEditRejection,
-  type WorkbenchRunStamp,
 } from './workbench-doc.ts'
 
 export interface OrchestratorStudioProps {
@@ -247,20 +238,9 @@ interface PendingLiveAction {
   readonly review: Extract<LiveExecutionAdmission, { status: 'needs-confirmation' }>
 }
 
-interface DryRunRecord {
-  readonly result: ContractDryRunResult
-  readonly run: WorkbenchRunStamp
-}
-
-interface GoldenTraceRecord {
-  readonly trace: GoldenExecutionTrace
-  readonly stepKeys: readonly StepKey[]
-  readonly run: WorkbenchRunStamp
-}
-
 interface TestSuiteRunRecord {
   readonly results: readonly TestCaseRunResult[]
-  readonly run: WorkbenchRunStamp
+  readonly run: runs.RunRecordStamp
 }
 
 interface StudioWorkbenchState extends ConnectionScope {
@@ -327,8 +307,8 @@ interface ConnectionScope {
   payloadText: string
   payloadParseError?: string | undefined
   ruleOverrides: Record<string, boolean>
-  dryRun?: DryRunRecord | undefined
-  goldenTrace?: GoldenTraceRecord | undefined
+  localRun?: ReturnType<typeof runs.executeLocalDryRun> | undefined
+  debugRunStamp?: runs.RunRecordStamp | undefined
   liveResult?:
     | { readonly tone: Tone; readonly summary: string; readonly detail: string }
     | undefined
@@ -355,62 +335,6 @@ function outcomeTone(status: JdeOutcomeStatus): Tone {
   }
 }
 
-function isStepRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function stepKeyMap(
-  doc: OrchestrationWorkbenchDoc,
-  draft: OrchestrationDocument,
-): ReadonlyMap<OrchestrationStepNode, StepKey> {
-  const out = new Map<OrchestrationStepNode, StepKey>()
-  const byPath = new Map<string, StepKey>()
-  for (const entry of doc.stepIndex.entries) {
-    byPath.set(JSON.stringify(entry.path), entry.key)
-  }
-  const snapshot = draft.rawSnapshot
-  const rootField = Array.isArray(snapshot['orchestrationSteps']) ? 'orchestrationSteps' : 'steps'
-  const visit = (
-    rawRows: unknown,
-    parsedSteps: readonly OrchestrationStepNode[],
-    prefix: readonly (string | number)[],
-  ): void => {
-    if (!Array.isArray(rawRows)) {
-      return
-    }
-    const rows = rawRows as readonly unknown[]
-    let parsedIndex = 0
-    for (let rawIndex = 0; rawIndex < rows.length; rawIndex += 1) {
-      const row: unknown = rows[rawIndex]
-      if (!isStepRecord(row)) {
-        continue
-      }
-      const node = parsedSteps[parsedIndex]
-      parsedIndex += 1
-      if (node === undefined) {
-        continue
-      }
-      const path = [...prefix, rawIndex]
-      const key = byPath.get(JSON.stringify(path))
-      if (key !== undefined) {
-        out.set(node, key)
-      }
-      visit(row['trueActions'], node.trueActions, [...path, 'trueActions'])
-      visit(row['falseActions'], node.falseActions, [...path, 'falseActions'])
-    }
-  }
-  visit(snapshot[rootField], draft.steps, [rootField])
-  return out
-}
-
-function tracedStepKeysOf(trace: readonly DryRunTraceStep[]): readonly StepKey[] {
-  return trace.map((step) => {
-    const key = step.stepKey
-    assert(key !== undefined, `Traced step ${step.stepId} has no StepKey`)
-    return key
-  })
-}
-
 function findStepBySelection(
   doc: OrchestrationWorkbenchDoc,
   draft: OrchestrationDocument,
@@ -419,7 +343,7 @@ function findStepBySelection(
   if (key === undefined) {
     return undefined
   }
-  for (const [step, stepKey] of stepKeyMap(doc, draft)) {
+  for (const [step, stepKey] of stepNodeKeyMap(draft, doc.stepIndex)) {
     if (stepKey === key) {
       return step
     }
@@ -464,7 +388,7 @@ export function resolveLintIssueJump(
     const children = branch[1] === 'trueActions' ? step.trueActions : step.falseActions
     step = children[Number(branch[2])]
   }
-  const key = step === undefined ? undefined : stepKeyMap(doc, draft).get(step)
+  const key = step === undefined ? undefined : stepNodeKeyMap(draft, doc.stepIndex).get(step)
   if (key === undefined) {
     return {
       kind: 'missing',
@@ -572,7 +496,13 @@ function editContextOf(st: StudioWorkbenchState): {
   return { sessionId: st.sessionId, docLoadId: st.docLoadId }
 }
 
+function localInputs(st: StudioWorkbenchState) {
+  const parsed = parseJsonPayloadObject(st.payloadText)
+  return parsed.ok ? { payload: parsed.value, ruleOverrides: st.ruleOverrides } : undefined
+}
+
 interface FlowRunPresentation {
+  readonly debugCurrent: boolean
   readonly traceOutOfDate: boolean
   readonly activeTraceStepKeys?: ReadonlySet<StepKey> | undefined
   readonly stepTimings?: ReadonlyMap<StepKey, FlowStepTiming> | undefined
@@ -583,23 +513,20 @@ function flowRunPresentation(
   doc: OrchestrationWorkbenchDoc,
 ): FlowRunPresentation {
   const context = editContextOf(st)
-  const traceFreshness = workbenchRunFreshness(doc, st.dryRun?.run, context)
-  const goldenTraceFreshness = workbenchRunFreshness(doc, st.goldenTrace?.run, context)
-  const traceOutOfDate =
-    (st.dryRun !== undefined && traceFreshness === 'out-of-date') ||
-    (st.goldenTrace !== undefined && goldenTraceFreshness === 'out-of-date')
-  const activeTraceStepKeys =
-    traceFreshness === 'current' && st.dryRun !== undefined
-      ? new Set<StepKey>(tracedStepKeysOf(st.dryRun.result.trace))
-      : undefined
-  const stepTimings =
-    goldenTraceFreshness === 'current' && st.goldenTrace !== undefined
-      ? buildFlowStepTimingsMap(st.goldenTrace.trace, st.goldenTrace.stepKeys)
-      : undefined
-  return { traceOutOfDate, activeTraceStepKeys, stepTimings }
+  const inputs = localInputs(st)
+  const trace = runs.checkRunRecordFreshness(doc, st.localRun?.stamp, inputs, context)
+  const debug = runs.checkRunRecordFreshness(doc, st.debugRunStamp, inputs, context)
+  const active = trace === 'current' ? st.localRun : undefined
+  return {
+    debugCurrent: debug === 'current',
+    traceOutOfDate: trace === 'out-of-date' || debug === 'out-of-date',
+    activeTraceStepKeys: active && new Set(active.stepKeys),
+    stepTimings: active?.stepTimings,
+  }
 }
 
 interface TestRunPresentation {
+  readonly dryRunOutOfDate: boolean
   readonly dryRun?: ContractDryRunResult | undefined
   readonly results: readonly TestCaseRunResult[]
   readonly resultsOutOfDate: boolean
@@ -610,10 +537,12 @@ function testRunPresentation(
   doc: OrchestrationWorkbenchDoc,
 ): TestRunPresentation {
   const run = st.testSuiteRun
-  const freshness = workbenchRunFreshness(doc, run?.run, editContextOf(st))
-  const results = run?.results ?? []
+  const freshness = runs.checkRunRecordFreshness(doc, run?.run, st.testCases, st)
+  const dry = runs.checkRunRecordFreshness(doc, st.localRun?.stamp, localInputs(st), st)
+  const results = freshness === 'different-document' ? [] : (run?.results ?? [])
   return {
-    dryRun: st.dryRun?.result,
+    dryRun: dry === 'different-document' ? undefined : st.localRun?.result,
+    dryRunOutOfDate: dry === 'out-of-date',
     results,
     resultsOutOfDate: results.length > 0 && freshness === 'out-of-date',
   }
@@ -877,7 +806,7 @@ function applyLoadedSingleUdo(
   st.testSuiteRun = undefined
   if (opened.family === 'orchestration') {
     const draft = viewOrchestrationDraft(opened)
-    const keyMap = stepKeyMap(opened, draft)
+    const keyMap = stepNodeKeyMap(draft, opened.stepIndex)
     st.payloadText = JSON.stringify(buildSampleContractPayload(draft), null, 2)
     st.debugController = createLocalDebugController(() => currentDebugView(st))
     st.debugSnapshot = st.debugController.getSnapshot()
@@ -956,8 +885,8 @@ async function loadSelectedUdo(
   st.error = undefined
   st.notice = undefined
   st.liveResult = undefined
-  st.dryRun = undefined
-  st.goldenTrace = undefined
+  st.localRun = undefined
+  st.debugRunStamp = undefined
   st.highlightedVariable = undefined
   st.schemaPeek = undefined
   const isLoadCurrent = () =>
@@ -1124,29 +1053,14 @@ function runLocalContractDryRun(st: StudioWorkbenchState): void {
     return
   }
   const doc = st.doc
-  const draft = viewOrchestrationDraft(doc)
   const parsed = parseJsonPayloadObject(st.payloadText)
   if (!parsed.ok) {
     st.payloadParseError = parsed.error
     return
   }
   st.payloadParseError = undefined
-  const keyMap = stepKeyMap(doc, draft)
-  const run = captureWorkbenchRunStamp(doc, captureDocumentTicket(st))
-  const result = validateAndSimulateContract(draft, parsed.value, st.ruleOverrides, (step) =>
-    keyMap.get(step),
-  )
-  const trace = captureGoldenTrace(draft, parsed.value, {
-    ruleOverrides: st.ruleOverrides,
-    stepKeyOf: (step) => keyMap.get(step),
-  })
-  const stepKeys = tracedStepKeysOf(result.trace)
-  assert(
-    stepKeys.length === trace.spans.length,
-    'Golden trace spans must match the traced dry-run steps',
-  )
-  st.dryRun = { result, run }
-  st.goldenTrace = { trace, stepKeys, run }
+  const inputs = { payload: parsed.value, ruleOverrides: st.ruleOverrides }
+  st.localRun = runs.executeLocalDryRun(doc, captureDocumentTicket(st), inputs, 'dry-run')
 }
 
 function studioCatalogIdentity(
@@ -1287,7 +1201,7 @@ function blockLiveRun(
 interface StudioDispatch {
   readonly doc: OrchestrationDocument
   readonly docTicket: WorkbenchAsyncTicket
-  readonly run: WorkbenchRunStamp
+  readonly run: runs.RunRecordStamp
   readonly st: StudioWorkbenchState
   readonly enterpriseOne: EnterpriseOne
   readonly ticket: LiveExecutionTicket
@@ -1407,7 +1321,7 @@ async function evaluateLiveAdmission(options: {
   readonly action: PendingLiveAction['action']
   readonly confirmedByOperator: boolean
   readonly docTicket: WorkbenchAsyncTicket
-  readonly run: WorkbenchRunStamp
+  readonly run: runs.RunRecordStamp
   readonly request: LiveExecutionRequest
   readonly enterpriseOne: EnterpriseOne
   readonly pending?: PendingLiveAction | undefined
@@ -1477,7 +1391,7 @@ async function executeConfirmedLiveAction(
     onRender()
     return
   }
-  const run = captureWorkbenchRunStamp(doc, docTicket)
+  const run = runs.stampRun(doc, docTicket, st.testCases)
   st.liveBusy = true
   st.liveResult = undefined
   st.notice = undefined
@@ -2144,7 +2058,7 @@ function runTicketedDebugCommand(
 
 function renderFlowDebuggerPanel(
   st: StudioWorkbenchState,
-  draft: OrchestrationDocument,
+  doc: OrchestrationWorkbenchDoc,
   dbg: OrchestrationDebugController,
   dbgSnap: DebugSessionSnapshot,
   onRender: () => void,
@@ -2156,7 +2070,14 @@ function renderFlowDebuggerPanel(
     snapshot: dbgSnap,
     onStartDebug: () => {
       const parsed = parseJsonPayloadObject(st.payloadText)
-      const payload = parsed.ok ? parsed.value : buildSampleContractPayload(draft)
+      if (!parsed.ok) {
+        st.notice = { tone: 'warning', headline: 'Check the input JSON', detail: parsed.error }
+        onRender()
+        return
+      }
+      const payload = parsed.value
+      const inputs = { payload, ruleOverrides: st.ruleOverrides }
+      st.debugRunStamp = runs.stampRun(doc, captureDocumentTicket(st), inputs)
       runTicketedDebugCommand(st, () => dbg.start(payload, st.ruleOverrides), onRender)
     },
     onStepNext: () => {
@@ -2271,19 +2192,22 @@ function renderFlowOrComponentTab(options: {
   const runPresentation = flowRunPresentation(st, doc)
   const dbg = st.debugController ?? createLocalDebugController(() => currentDebugView(st))
   st.debugController = dbg
-  const dbgSnap = dbg.getSnapshot()
+  const snap = dbg.getSnapshot()
+  const dbgSnap: DebugSessionSnapshot = runPresentation.debugCurrent
+    ? snap
+    : { ...snap, status: 'idle', currentStepName: undefined, watchVariables: {} }
   return (
     <div mix={centerStack}>
       {summaryDrawer}
       {runPresentation.traceOutOfDate ? (
         <Banner
           tone="warning"
-          headline="Trace and timings are out of date"
-          guidance="The flow structure changed after this run. Run the dry run again to refresh them."
+          headline="Run is out of date"
+          guidance="The draft or inputs changed. Start a new run to refresh the trace or debugger."
         />
       ) : null}
       {renderAddStepTray(st, onRender)}
-      {renderFlowDebuggerPanel(st, draft, dbg, dbgSnap, onRender)}
+      {renderFlowDebuggerPanel(st, doc, dbg, dbgSnap, onRender)}
       <FlowCanvas
         doc={draft}
         analysis={analysis}
@@ -2329,8 +2253,7 @@ function renderFlowOrComponentTab(options: {
           onRender()
         }}
         onClearDryRunTrace={() => {
-          st.dryRun = undefined
-          st.goldenTrace = undefined
+          st.localRun = undefined
           onRender()
         }}
         onOpenStepUdo={(step) => {
@@ -2426,7 +2349,7 @@ function renderImpactMapCard(options: {
     return null
   }
   const draft = viewOrchestrationDraft(doc)
-  const keyMap = stepKeyMap(doc, draft)
+  const keyMap = stepNodeKeyMap(draft, doc.stepIndex)
   const map = buildImpactMap({
     doc: draft,
     dependencies,
@@ -2452,36 +2375,31 @@ function loadFailedRunIntoDebugger(
   run: FailedRunRecord,
   onRender: () => void,
 ): void {
-  if (doc.family !== 'orchestration') {
+  const target = run.omwObjectName ?? run.orchestrationName
+  const opened = run.omwObjectName === undefined ? doc.server.name : doc.server.omwObjectName
+  if (doc.family !== 'orchestration' || target !== opened) {
+    const detail = `Open ${run.orchestrationName} to replay this run.`
+    st.notice = { tone: 'warning', headline: 'Replay needs a different service', detail }
+    onRender()
     return
   }
-  const draft = viewOrchestrationDraft(doc)
-  const keyMap = stepKeyMap(doc, draft)
-  const failedKey = [...keyMap].find(([s]) => s.id === run.failedStepId)?.[1]
   const seq = st.debuggerLoad.begin()
   const ticket = captureDocumentTicket(st)
-  const goldenRun = captureWorkbenchRunStamp(doc, ticket)
   st.payloadText = JSON.stringify(run.payload, null, 2)
   st.payloadParseError = undefined
+  st.ruleOverrides = {}
+  const inputs = { payload: run.payload, ruleOverrides: st.ruleOverrides }
+  const local = runs.executeLocalDryRun(doc, ticket, inputs, 'failed-run-replay', run.failedStepId)
+  st.localRun = local
+  st.debugRunStamp = local.stamp
   dispatchChrome(st, { type: 'DEBUG_FAILED_RUN' })
-  st.dryRun = undefined
-  const dry = validateAndSimulateContract(draft, run.payload, {}, (step) => keyMap.get(step))
-  const trace = captureGoldenTrace(draft, run.payload, {
-    failedStepId: run.failedStepId,
-    stepKeyOf: (step) => keyMap.get(step),
-  })
-  const stepKeys = tracedStepKeysOf(dry.trace)
-  assert(
-    stepKeys.length === trace.spans.length,
-    'Golden trace spans must match the traced dry-run steps',
-  )
-  st.goldenTrace = { trace, stepKeys, run: goldenRun }
+  const failedKey = local.stepKeys.find((key) => local.stepTimings.get(key)?.status === 'error')
   const dbg = createLocalDebugController(() => currentDebugView(st))
   if (failedKey !== undefined) {
     dbg.toggleBreakpoint(failedKey)
   }
   st.debugController = dbg
-  void dbg.start(run.payload, st.ruleOverrides).then(async (first) => {
+  void dbg.start(inputs.payload, inputs.ruleOverrides, local.result).then(async (first) => {
     const snap =
       failedKey !== undefined && first.currentStepKey !== failedKey
         ? await dbg.continueToBreakpoint()
@@ -2573,7 +2491,7 @@ function renderTestStudioTab(options: {
     st.lastLiveRun?.omwObjectName === original.omwObjectName &&
     st.lastLiveRun.orchestration === original.name
   const canRunLive = props.enterpriseOne !== undefined && client.mode === 'live'
-  const keyMap = stepKeyMap(doc, draft)
+  const keyMap = stepNodeKeyMap(draft, doc.stepIndex)
   const testRun = testRunPresentation(st, doc)
   return (
     <div mix={centerStack}>
@@ -2586,6 +2504,7 @@ function renderTestStudioTab(options: {
         ruleOverrides: st.ruleOverrides,
         ruleKeyOf: (step) => keyMap.get(step),
         dryRun: testRun.dryRun,
+        dryRunOutOfDate: testRun.dryRunOutOfDate,
         liveResult: st.liveResult,
         liveBusy: st.liveBusy,
         canRunLive,
@@ -2613,7 +2532,6 @@ function renderTestStudioTab(options: {
         },
         onToggleRuleOverride: (key, next) => {
           st.ruleOverrides = { ...st.ruleOverrides, [key]: next }
-          runLocalContractDryRun(st)
           onRender()
         },
         onRunDryRun: () => {
@@ -2631,7 +2549,7 @@ function renderTestStudioTab(options: {
         riskAssessment,
         hasRecordedLiveRun,
         onRunDrySuite: () => {
-          const run = captureWorkbenchRunStamp(doc, captureDocumentTicket(st))
+          const run = runs.stampRun(doc, captureDocumentTicket(st), st.testCases)
           const results = runTestSuiteDryRun(draft, st.testCases, (step) => keyMap.get(step))
           st.testSuiteRun = { results, run }
           onRender()

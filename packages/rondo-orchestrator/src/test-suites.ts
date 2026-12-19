@@ -485,7 +485,7 @@ const RULE_OVERRIDE_LIVE_SKIP_MSG =
 const DUPLICATE_PAYLOAD_LIVE_SKIP_MSG =
   'Duplicate live payload skipped to avoid repeating the same EnterpriseOne operation.'
 
-function canonicalPayloadKey(value: unknown): string {
+export function canonicalPayloadKey(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) => {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) {
       return item
