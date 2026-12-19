@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -175,8 +176,70 @@ function serveStaticDist(distDir: string, requestPath: string, response: ServerR
   response.writeHead(200, { 'Content-Type': resolved.contentType }).end(resolved.data)
 }
 
+const PLAYWRIGHT_CHROMIUM_BINARIES = [
+  join('chrome-linux64', 'chrome'),
+  join('chrome-linux', 'chrome'),
+  join(
+    'chrome-mac-arm64',
+    'Google Chrome for Testing.app',
+    'Contents',
+    'MacOS',
+    'Google Chrome for Testing',
+  ),
+  join(
+    'chrome-mac-x64',
+    'Google Chrome for Testing.app',
+    'Contents',
+    'MacOS',
+    'Google Chrome for Testing',
+  ),
+  join('chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+  join('chrome-win64', 'chrome.exe'),
+  join('chrome-win', 'chrome.exe'),
+] as const
+
+function playwrightRevision(entry: string): number {
+  const match = /^chromium-(\d+)$/.exec(entry)
+  return match?.[1] === undefined ? -1 : Number.parseInt(match[1], 10)
+}
+
+function findPlaywrightChromium(
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  const roots = [
+    env['PLAYWRIGHT_BROWSERS_PATH'],
+    env['HOME'] && join(env['HOME'], '.cache', 'ms-playwright'),
+    env['HOME'] && join(env['HOME'], 'Library', 'Caches', 'ms-playwright'),
+    env['LOCALAPPDATA'] && join(env['LOCALAPPDATA'], 'ms-playwright'),
+  ].filter((root): root is string => typeof root === 'string' && root !== '' && root !== '0')
+
+  for (const root of roots) {
+    if (!existsSync(root)) {
+      continue
+    }
+    let dirs: string[]
+    try {
+      dirs = readdirSync(root)
+        .filter((entry) => playwrightRevision(entry) >= 0)
+        .sort((a, b) => playwrightRevision(b) - playwrightRevision(a))
+    } catch {
+      continue
+    }
+    for (const dir of dirs) {
+      for (const rel of PLAYWRIGHT_CHROMIUM_BINARIES) {
+        const candidate = join(root, dir, rel)
+        if (existsSync(candidate)) {
+          return candidate
+        }
+      }
+    }
+  }
+  return undefined
+}
+
 /**
- * Locates Chrome, Chromium, or Edge on macOS, Linux, or Windows. `CHROME_PATH` takes precedence.
+ * Locates Chrome, Chromium, or Edge on macOS, Linux, or Windows. `CHROME_PATH` takes precedence;
+ * falls back to Playwright's cached Chromium binary when system Chrome/Edge is absent.
  *
  * @public
  */
@@ -188,13 +251,14 @@ export function findChrome(
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
     ...[env['PROGRAMFILES'], env['PROGRAMFILES(X86)'], env['LOCALAPPDATA']].map(
       (root) => root && join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'),
     ),
     env['PROGRAMFILES(X86)'] &&
       join(env['PROGRAMFILES(X86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
   ].filter((path): path is string => typeof path === 'string' && path !== '')
-  return candidates.find((path) => existsSync(path))
+  return candidates.find((path) => existsSync(path)) ?? findPlaywrightChromium(env)
 }
 
 async function stopBrowser(running: ChildProcess | undefined): Promise<void> {

@@ -75,6 +75,7 @@ export function gateSteps(root: string, options: GateOptions): readonly GateStep
       ],
     },
     { id: 'verify', args: [script('check-registry.ts'), '--profile=verify'] },
+    { id: 'browser-ltl', args: [script('browser-ltl.ts'), '--verify-digest'] },
     { id: 'mutation-changed', args: [script('mutation-check.ts'), '--changed', mergeBase] },
     {
       id: 'tier0-ast-mutation-changed',

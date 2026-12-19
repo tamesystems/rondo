@@ -123,13 +123,15 @@ describe('gateSteps', () => {
     expect(steps.map((step) => step.id)).toEqual([
       'delegate-hygiene',
       'verify',
+      'browser-ltl',
       'mutation-changed',
       'tier0-ast-mutation-changed',
     ])
     expect(steps[0]?.args).toContain('--allow=swallowed-error@a.ts')
     expect(steps[0]?.args).toContain('--task=R13-B3')
-    expect(steps[2]?.args.slice(1)).toEqual(['--changed', HEAD])
-    expect(steps[3]?.args.slice(1)).toEqual(['--changed', `--base=${HEAD}`])
+    expect(steps[2]?.args.slice(1)).toEqual(['--verify-digest'])
+    expect(steps[3]?.args.slice(1)).toEqual(['--changed', HEAD])
+    expect(steps[4]?.args.slice(1)).toEqual(['--changed', `--base=${HEAD}`])
   })
 })
 
@@ -181,6 +183,6 @@ describe('gate:main hygiene baseline', () => {
   it('sends hygiene its own base while mutations keep the merge-base', () => {
     const steps = gateSteps('/repo', { mergeBase: HEAD, hygieneBase: SHA, allowances: [] })
     expect(steps[0]?.args).toContain(`--base=${SHA}`)
-    expect(steps[2]?.args.slice(1)).toEqual(['--changed', HEAD])
+    expect(steps[3]?.args.slice(1)).toEqual(['--changed', HEAD])
   })
 })

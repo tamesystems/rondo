@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -76,6 +76,20 @@ describe('E1 Shell testing harness', () => {
     expect(resolveStaticDistFile(distDir, 'missing.html')).toBeUndefined()
 
     expect(findChrome({ CHROME_PATH: homePath })).toBe(homePath)
+
+    const pwRoot = mkdtempSync(join(tmpdir(), 'jde-pw-browsers-'))
+    dirs.push(pwRoot)
+    const olderChrome = join(pwRoot, 'chromium-1200', 'chrome-linux64', 'chrome')
+    const newerChrome = join(pwRoot, 'chromium-1255', 'chrome-linux64', 'chrome')
+    mkdirSync(join(pwRoot, 'chromium-1200', 'chrome-linux64'), { recursive: true })
+    mkdirSync(join(pwRoot, 'chromium-1255', 'chrome-linux64'), { recursive: true })
+    writeFileSync(olderChrome, '')
+    writeFileSync(newerChrome, '')
+    const discovered = findChrome({ PLAYWRIGHT_BROWSERS_PATH: pwRoot })
+    expect(discovered).toBeDefined()
+    if (discovered !== undefined && discovered.startsWith(pwRoot)) {
+      expect(discovered).toBe(newerChrome)
+    }
   })
 })
 
