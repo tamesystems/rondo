@@ -15,25 +15,21 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import {
+  resolveActionAvailability,
   resolveAttachmentsStatusViewModel,
   resolveDecisionBarViewModel,
   uiStateKey,
   type AttachmentLinkItem,
   type DecisionBarViewModel,
 } from '../block-viewmodels.ts'
-import {
-  evaluatePredicate,
-  evaluateText,
-  formatDisplayValue,
-  readPath,
-  type EvalContext,
-} from '../eval.ts'
+import { evaluateText, formatDisplayValue, readPath, type EvalContext } from '../eval.ts'
 import {
   applyColumnMapping,
   parseSpreadsheetFile,
   suggestColumnMapping,
   type ParsedSpreadsheet,
 } from '../file-import.ts'
+import { resolveAcceptedAttachmentExtensions } from '../session-helpers.ts'
 import type { ActionButtonSpec, StackAction, StackBlock } from '../spec.ts'
 import { downloadTemplateCsv } from '../table-utils.ts'
 import {
@@ -74,8 +70,18 @@ import {
   uploadMetaLine,
   uploadTitleWrap,
 } from './block-styles.ts'
-import type { BlockCallbacks } from './block-types.ts'
+import { tr, trOpt, type BlockCallbacks } from './block-types.ts'
 import { renderActionButton } from './canvas-decorator.tsx'
+
+const UPLOAD_TOKENS = new Map<string, number>()
+const uploadTokenKey = (callbacks: BlockCallbacks, blockId: string): string =>
+  `${callbacks.specId ?? ''}:${callbacks.cardId}:${blockId}`
+const advanceUploadToken = (callbacks: BlockCallbacks, blockId: string): number => {
+  const key = uploadTokenKey(callbacks, blockId)
+  const next = (UPLOAD_TOKENS.get(key) ?? 0) + 1
+  UPLOAD_TOKENS.set(key, next)
+  return next
+}
 
 interface UploadMeta {
   readonly filename?: string | undefined
@@ -139,9 +145,10 @@ function renderUploadColumnMapper(options: {
   readonly pending: PendingUploadMapping
   readonly pendingKey: string
   readonly metaKey: string
+  readonly disabled: boolean
   readonly callbacks: BlockCallbacks
 }): RemixNode {
-  const { block, requiredCols, pending, pendingKey, metaKey, callbacks } = options
+  const { block, requiredCols, pending, pendingKey, metaKey, disabled, callbacks } = options
   const allMapped = requiredCols.every((col) => (pending.mapping[col] ?? '').trim() !== '')
   const previewRows = pending.data.rows.slice(0, 3)
   return (
@@ -158,6 +165,7 @@ function renderUploadColumnMapper(options: {
             id={`map-${block.id}-${reqCol}`}
             label={`Required: ${reqCol}`}
             value={pending.mapping[reqCol] ?? ''}
+            disabled={disabled}
             options={[
               { value: '', label: 'Choose spreadsheet column…' },
               ...pending.data.headers.map((hdr) => ({ value: hdr, label: hdr })),
@@ -193,8 +201,9 @@ function renderUploadColumnMapper(options: {
         <Button
           size="sm"
           variant="primary"
-          disabled={!allMapped}
+          disabled={disabled || !allMapped}
           onPress={() => {
+            advanceUploadToken(callbacks, block.id)
             const mappedRows = applyColumnMapping(pending.data.rows, pending.mapping)
             callbacks.onSetState(block.targetStateKey, mappedRows)
             callbacks.onSetState(pendingKey, undefined)
@@ -209,7 +218,11 @@ function renderUploadColumnMapper(options: {
         <Button
           size="sm"
           variant="ghost"
-          onPress={() => callbacks.onSetState(pendingKey, undefined)}
+          disabled={disabled}
+          onPress={() => {
+            advanceUploadToken(callbacks, block.id)
+            callbacks.onSetState(pendingKey, undefined)
+          }}
         >
           Cancel
         </Button>
@@ -222,21 +235,29 @@ function processUploadedSpreadsheet(options: {
   readonly file: File
   readonly block: Extract<StackBlock, { kind: 'fileUpload' }>
   readonly requiredCols: readonly string[]
+  readonly meta: UploadMeta
   readonly metaKey: string
   readonly pendingKey: string
   readonly callbacks: BlockCallbacks
 }): void {
-  const { file, block, requiredCols, metaKey, pendingKey, callbacks } = options
+  const { file, block, requiredCols, meta, metaKey, pendingKey, callbacks } = options
+  const committedMeta: UploadMeta =
+    meta.rowCount !== undefined ? { filename: meta.filename, rowCount: meta.rowCount } : {}
+  const tokenKey = uploadTokenKey(callbacks, block.id)
+  const token = advanceUploadToken(callbacks, block.id)
   void parseSpreadsheetFile(file, { maxRows: block.maxRows }).then((result) => {
+    if (UPLOAD_TOKENS.get(tokenKey) !== token) {
+      return
+    }
     if (!result.ok) {
       callbacks.onSetState(pendingKey, undefined)
-      callbacks.onSetState(metaKey, { filename: file.name, error: result.error })
+      callbacks.onSetState(metaKey, { ...committedMeta, error: result.error })
       return
     }
     const headerSet = new Set(result.data.headers)
     const missing = requiredCols.filter((col) => !headerSet.has(col))
     if (missing.length > 0) {
-      callbacks.onSetState(metaKey, {})
+      callbacks.onSetState(metaKey, committedMeta)
       callbacks.onSetState(pendingKey, {
         data: result.data,
         mapping: suggestColumnMapping(result.data.headers, requiredCols),
@@ -281,7 +302,7 @@ export function renderFileUploadBlock(
   const requiredCols = (block.requiredColumns ?? []).filter((col) => col.trim() !== '')
 
   const handleFile = (file: File) =>
-    processUploadedSpreadsheet({ file, block, requiredCols, metaKey, pendingKey, callbacks })
+    processUploadedSpreadsheet({ file, block, requiredCols, meta, metaKey, pendingKey, callbacks })
 
   return (
     <section key={block.id} mix={[card, uploadCard]}>
@@ -324,7 +345,7 @@ export function renderFileUploadBlock(
                 on('change', (event) => {
                   const file = event.currentTarget.files?.[0]
                   event.currentTarget.value = ''
-                  if (file && !isEditor) {
+                  if (file && !disabled) {
                     handleFile(file)
                   }
                 }),
@@ -335,8 +356,10 @@ export function renderFileUploadBlock(
             show: meta.rowCount !== undefined && !isEditor,
             busy: callbacks.busy,
             onClear: () => {
+              advanceUploadToken(callbacks, block.id)
               callbacks.onSetState(block.targetStateKey, [])
               callbacks.onSetState(metaKey, {})
+              callbacks.onSetState(pendingKey, undefined)
             },
           })}
         </div>
@@ -355,6 +378,7 @@ export function renderFileUploadBlock(
             pending,
             pendingKey,
             metaKey,
+            disabled,
             callbacks,
           })
         : null}
@@ -403,7 +427,8 @@ function renderAttachmentNoteComposer(options: {
     ])
   }
   const composerKey = `__mo_composer_${stateKey}`
-  const isOpen = readPath(ctx.state, composerKey) === true || draftText.trim() !== ''
+  const composerState = readPath(ctx.state, composerKey)
+  const isOpen = typeof composerState === 'boolean' ? composerState : draftText.trim() !== ''
   const canSave = !disabled && draftText.trim() !== ''
   if (!isOpen) {
     return (
@@ -478,9 +503,7 @@ function renderAttachmentBinaryUploader(options: {
   if (!block.uploadBinding || block.uploadBinding.trim() === '') {
     return null
   }
-  const accept = (
-    block.acceptedFileTypes ?? ['.pdf', '.png', '.jpg', '.jpeg', '.xlsx', '.csv']
-  ).join(',')
+  const accept = resolveAcceptedAttachmentExtensions(block.acceptedFileTypes).join(',')
   const maxMb = block.maxFileSizeMb ?? 5
   return (
     <div mix={attachUploadRow}>
@@ -527,6 +550,9 @@ interface InlinePreviewState {
   readonly sequence?: number | undefined
 }
 
+const SAFE_DATA_DOWNLOAD_RE =
+  /^data:(?!text\/html\b|application\/xhtml|text\/javascript\b|application\/javascript\b)[a-z0-9.+-]+\/[a-z0-9.+-]+(?:;[a-z0-9.=+-]+)*;base64,/i
+
 function isSafePreviewUri(uri: string): boolean {
   return (
     uri.startsWith('data:application/pdf;') ||
@@ -535,9 +561,11 @@ function isSafePreviewUri(uri: string): boolean {
   )
 }
 
-function optionalSafeUri(raw: unknown): string | undefined {
+function optionalSafeUri(raw: unknown, allowDownloadData = false): string | undefined {
   const trimmed = typeof raw === 'string' ? raw.trim() : ''
-  return trimmed !== '' && isSafePreviewUri(trimmed) ? trimmed : undefined
+  const safe =
+    isSafePreviewUri(trimmed) || (allowDownloadData && SAFE_DATA_DOWNLOAD_RE.test(trimmed))
+  return trimmed !== '' && safe ? trimmed : undefined
 }
 
 function nonEmptyString(raw: unknown): string | undefined {
@@ -553,16 +581,17 @@ function readInlinePreview(
     return undefined
   }
   const rec = raw as Record<string, unknown>
-  const uri = optionalSafeUri(rec['dataUri'])
+  const uri = optionalSafeUri(rec['dataUri'], true)
+  const previewUrl = optionalSafeUri(rec['previewUrl'])
   const previewError = nonEmptyString(rec['previewError'])
-  if (uri === undefined && previewError === undefined) {
+  if (uri === undefined && previewUrl === undefined && previewError === undefined) {
     return undefined
   }
   return {
     fileName: nonEmptyString(rec['fileName']) ?? 'Attachment',
     mimeType: nonEmptyString(rec['mimeType']) ?? 'application/octet-stream',
     dataUri: uri ?? '',
-    previewUrl: optionalSafeUri(rec['previewUrl']),
+    previewUrl,
     previewError,
     byteLength: typeof rec['byteLength'] === 'number' ? rec['byteLength'] : undefined,
     sequence: typeof rec['sequence'] === 'number' ? rec['sequence'] : undefined,
@@ -645,32 +674,44 @@ function fileExtensionBadge(fileName: string): {
   return { label: ext || 'FILE', tone: 'other' }
 }
 
+function renderDocumentDownloadLink(downloadHref: string, fileName: string): RemixNode {
+  return downloadHref === '' ? null : (
+    <a href={downloadHref} download={fileName} title={`Download ${fileName}`} mix={docToolBtn}>
+      <Icon name="download" size={12} />
+      <span>Download</span>
+    </a>
+  )
+}
+
 function renderDocumentErrorFallback(options: {
   readonly preview: InlinePreviewState
+  readonly downloadOnly?: boolean | undefined
   readonly onRetry?: (() => void) | undefined
 }): RemixNode {
-  const { preview, onRetry } = options
+  const { preview, downloadOnly = false, onRetry } = options
   const downloadHref = preview.previewUrl ?? preview.dataUri
+  const headline = downloadOnly
+    ? 'Inline preview isn’t available for this file type'
+    : 'Could not preview this document'
+  const message = downloadOnly
+    ? `Download ${preview.fileName} to open it in another app.`
+    : preview.previewError
+  const iconColor = downloadOnly ? color.textSecondary : color.dangerText
   return (
-    <div mix={docErrorBox} role="alert">
+    <div mix={docErrorBox} role={downloadOnly ? 'status' : 'alert'}>
       <div mix={docErrorHead}>
-        <Icon name="alert" size={16} color={color.dangerText} />
-        <strong mix={docErrorTitle}>Could not preview this document</strong>
+        <Icon name={downloadOnly ? 'file' : 'alert'} size={16} color={iconColor} />
+        <strong mix={docErrorTitle}>{headline}</strong>
       </div>
-      <p mix={docErrorMsg}>{preview.previewError}</p>
+      <p mix={docErrorMsg}>{message}</p>
       <div mix={docErrorActions}>
-        {onRetry ? (
+        {!downloadOnly && onRetry ? (
           <Button size="sm" variant="secondary" onPress={onRetry}>
             <Icon name="rotate" size={12} />
             Retry
           </Button>
         ) : null}
-        {downloadHref !== '' ? (
-          <a href={downloadHref} download={preview.fileName} mix={docToolBtn}>
-            <Icon name="download" size={12} />
-            <span>Download</span>
-          </a>
-        ) : null}
+        {renderDocumentDownloadLink(downloadHref, preview.fileName)}
       </div>
     </div>
   )
@@ -716,6 +757,9 @@ function renderDocumentStage(options: {
   const { preview, isPdf, zoom, rotation, tall = false, onRetry } = options
   if (preview.previewError !== undefined) {
     return renderDocumentErrorFallback({ preview, onRetry })
+  }
+  if (!isInlineViewable(preview, isPdf)) {
+    return renderDocumentErrorFallback({ preview, downloadOnly: true })
   }
   const src = preview.previewUrl ?? preview.dataUri
   if (isPdf) {
@@ -802,6 +846,16 @@ function isPdfPreview(preview: InlinePreviewState): boolean {
   )
 }
 
+function isInlineViewable(preview: InlinePreviewState, isPdf: boolean): boolean {
+  return (
+    preview.previewError === undefined &&
+    (isPdf ||
+      preview.mimeType.toLowerCase().startsWith('image/') ||
+      preview.dataUri.startsWith('data:image/') ||
+      /\.(png|jpe?g|gif|webp|bmp)$/i.test(preview.fileName))
+  )
+}
+
 function renderFileBadge(fileName: string): RemixNode {
   const badge = fileExtensionBadge(fileName)
   return (
@@ -857,17 +911,7 @@ function renderExpandedDocumentModal(options: {
           </div>
           <div mix={docViewerControls}>
             {renderViewerTransformTools({ zoom, rotation, zoomKey, rotKey, callbacks })}
-            {downloadHref !== '' ? (
-              <a
-                href={downloadHref}
-                download={preview.fileName}
-                title={`Download ${preview.fileName}`}
-                mix={docToolBtn}
-              >
-                <Icon name="download" size={12} />
-                <span>Download</span>
-              </a>
-            ) : null}
+            {renderDocumentDownloadLink(downloadHref, preview.fileName)}
           </div>
         </div>
         <div mix={docViewerModalStage}>
@@ -895,30 +939,21 @@ function renderInlineDocumentViewer(options: {
   const rotation = typeof rawRot === 'number' ? rawRot % 360 : 0
   const expanded = readPath(ctx.state, modalKey) === true
   const isPdf = isPdfPreview(preview)
+  const canInlineView = isInlineViewable(preview, isPdf)
   const downloadHref = preview.previewUrl ?? preview.dataUri
   const sizeLabel = formatAttachmentBytes(preview.byteLength)
 
   return (
     <>
       <div mix={docViewerAttached} data-doc-viewer={stateKey}>
-        {preview.previewError === undefined ? (
+        {canInlineView ? (
           <div mix={docSlimBar}>
             <span mix={docSizeLabel}>{sizeLabel ?? 'Ready to view'}</span>
             <div mix={docViewerControls}>
               {!isPdf
                 ? renderViewerTransformTools({ zoom, rotation, zoomKey, rotKey, callbacks })
                 : null}
-              {downloadHref !== '' ? (
-                <a
-                  href={downloadHref}
-                  download={preview.fileName}
-                  title={`Download ${preview.fileName}`}
-                  mix={docToolBtn}
-                >
-                  <Icon name="download" size={12} />
-                  <span>Download</span>
-                </a>
-              ) : null}
+              {renderDocumentDownloadLink(downloadHref, preview.fileName)}
               <button
                 type="button"
                 mix={[docToolBtn, on('click', () => callbacks.onSetState(modalKey, true))]}
@@ -933,7 +968,7 @@ function renderInlineDocumentViewer(options: {
           {renderDocumentStage({ preview, isPdf, zoom, rotation, onRetry })}
         </div>
       </div>
-      {expanded
+      {expanded && canInlineView
         ? renderExpandedDocumentModal({
             preview,
             isPdf,
@@ -959,10 +994,10 @@ function isPreviewForItem(
   if (preview === undefined) {
     return false
   }
-  return (
-    (item.sequence !== undefined && preview.sequence === item.sequence) ||
-    preview.fileName === item.name
-  )
+  if (item.sequence !== undefined && preview.sequence !== undefined) {
+    return preview.sequence === item.sequence
+  }
+  return preview.fileName === item.name
 }
 
 function renderAttachmentRow(options: {
@@ -1136,13 +1171,7 @@ export function renderAttachmentsBlock(
   const hasData = statusVm.status === 'ready'
   const allowInlinePreview = block.preview === 'inline' || block.preview === 'split'
   const activePreview = allowInlinePreview ? readInlinePreview(ctx.state, stateKey) : undefined
-  const previewMatchedItem =
-    activePreview !== undefined &&
-    items.some(
-      (it) =>
-        (it.sequence !== undefined && activePreview.sequence === it.sequence) ||
-        activePreview.fileName === it.name,
-    )
+  const previewMatchedItem = items.some((it) => isPreviewForItem(activePreview, it))
   const summaryLabel = attachmentSummaryLabel(noteEntries.length, items.length)
 
   return (
@@ -1547,15 +1576,14 @@ function renderSpringboardTiles(
   return (
     <div key={block.id} mix={springboardGrid} role="list" aria-label="EnterpriseOne springboard">
       {block.buttons.map((button) => {
-        const visible = button.visible === undefined || evaluatePredicate(button.visible, ctx)
-        if (!visible && editor === undefined) {
+        const availability = resolveActionAvailability(button, ctx, callbacks.busy)
+        if (!availability.visible && editor === undefined) {
           return null
         }
-        const disabled =
-          editor === undefined &&
-          (callbacks.busy ||
-            (button.disabled !== undefined && evaluatePredicate(button.disabled, ctx)))
+        const disabled = editor === undefined && availability.disabled
         const badge = inferTileBadge(button)
+        const label = tr(callbacks, `button.${button.id}.label`, button.label)
+        const description = trOpt(callbacks, `button.${button.id}.description`, button.description)
         return (
           <button
             key={button.id}
@@ -1589,10 +1617,8 @@ function renderSpringboardTiles(
               <Icon name={badge ? 'external' : 'arrowRight'} size={15} color={color.brand} />
               {badge ? <StatusBadge tone="info" icon="info" label={badge} /> : null}
             </div>
-            <strong mix={springboardTitle}>{button.label}</strong>
-            {button.description ? (
-              <span mix={[muted, springboardDesc]}>{button.description}</span>
-            ) : null}
+            <strong mix={springboardTitle}>{label}</strong>
+            {description ? <span mix={[muted, springboardDesc]}>{description}</span> : null}
           </button>
         )
       })}

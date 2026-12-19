@@ -40,15 +40,17 @@ import {
   saveTableViewPrefs,
   type TableViewPrefs,
 } from '../saved-queries.ts'
+import type { JdeLocalePreferences } from '../i18n.ts'
 import type { StackBlock, TableColumnSpec, TableRowRuleSpec } from '../spec.ts'
 import {
   collectTableValidationErrors,
-  computeMetricValue,
   downloadTableCsv,
   downloadTableXlsx,
   formatCellValue,
+  formatColumnSummaryValue,
   groupTableRows,
   isNumericFormat,
+  MIXED_CURRENCIES_LABEL,
   nextTableSort,
   paginateRows,
   parseClipboardGrid,
@@ -878,16 +880,13 @@ function renderTableLeftContent(options: {
 function formatSelectedSubtotal(
   block: Extract<StackBlock, { kind: 'table' }>,
   selectedRows: readonly Readonly<Record<string, unknown>>[],
+  localePrefs?: JdeLocalePreferences,
 ): string | undefined {
   const sumCol = block.columns.find((col) => col.summary === 'sum')
   if (sumCol === undefined || selectedRows.length === 0) {
     return undefined
   }
-  const total = computeMetricValue(selectedRows, 'sum', sumCol.key, sumCol.formula)
-  return formatCellValue(total, sumCol.format ?? 'number', {
-    decimalShift: sumCol.decimalShift,
-    currencyCode: sumCol.currencyCode,
-  })
+  return formatColumnSummaryValue(sumCol, selectedRows, localePrefs, 'sum')
 }
 
 function renderActiveSelectionToolbar(options: {
@@ -899,7 +898,7 @@ function renderActiveSelectionToolbar(options: {
 }): RemixNode {
   const { block, bulk, selectedRows, selectKey, callbacks } = options
   const count = selectedRows.length
-  const subtotal = formatSelectedSubtotal(block, selectedRows)
+  const subtotal = formatSelectedSubtotal(block, selectedRows, callbacks.localePrefs)
   return (
     <div mix={[tableTopBar, tableTopBarSelected]}>
       <span mix={bulkCountText}>
@@ -1542,7 +1541,13 @@ function buildTableSelectionTools(
   }
 }
 
-function summaryPrefix(summary: NonNullable<TableColumnSpec['summary']>): string {
+function summaryPrefix(
+  summary: NonNullable<TableColumnSpec['summary']>,
+  formatted: string,
+): string {
+  if (formatted === MIXED_CURRENCIES_LABEL) {
+    return ''
+  }
   if (summary === 'avg') {
     return 'Avg '
   }
@@ -1556,6 +1561,7 @@ function renderTableSummaryCell(
   col: TableColumnSpec,
   idx: number,
   filteredRows: readonly Readonly<Record<string, unknown>>[],
+  localePrefs?: JdeLocalePreferences,
 ): RemixNode {
   if (col.summary === undefined) {
     return (
@@ -1564,19 +1570,10 @@ function renderTableSummaryCell(
       </td>
     )
   }
-  const firstRow = filteredRows[0]
-  const rawVal = computeMetricValue(filteredRows, col.summary, col.key, col.formula)
-  const rowCurrency =
-    col.currencyKey && firstRow
-      ? formatDisplayValue(readPath(firstRow, col.currencyKey)).trim()
-      : undefined
-  const formatted = formatCellValue(rawVal, col.format ?? 'number', {
-    decimalShift: col.decimalShift,
-    currencyCode: rowCurrency || col.currencyCode,
-  })
+  const formatted = formatColumnSummaryValue(col, filteredRows, localePrefs)
   return (
     <td key={col.key} mix={[tfootCell, isNumericFormat(col.format) ? tdNumeric : undefined]}>
-      <strong>{`${summaryPrefix(col.summary)}${formatted}`}</strong>
+      <strong>{`${summaryPrefix(col.summary, formatted)}${formatted}`}</strong>
     </td>
   )
 }
@@ -1584,6 +1581,7 @@ function renderTableSummaryCell(
 function renderTableSummaryFooter(options: {
   readonly visibleColumns: readonly TableColumnSpec[]
   readonly filteredRows: readonly Readonly<Record<string, unknown>>[]
+  readonly localePrefs?: JdeLocalePreferences | undefined
   readonly showCheckboxes: boolean
   readonly showBulkStatus: boolean
   readonly hasAction: boolean
@@ -1596,7 +1594,9 @@ function renderTableSummaryFooter(options: {
     <tfoot>
       <tr mix={tfootRow}>
         {showCheckboxes ? <td mix={tfootCell} /> : null}
-        {visibleColumns.map((col, idx) => renderTableSummaryCell(col, idx, filteredRows))}
+        {visibleColumns.map((col, idx) =>
+          renderTableSummaryCell(col, idx, filteredRows, options.localePrefs),
+        )}
         {showBulkStatus ? <td mix={tfootCell} /> : null}
         {hasAction ? <td mix={tfootCell} /> : null}
       </tr>
@@ -1806,7 +1806,7 @@ function renderTableGroupHeaderRow(options: {
             return (
               <td key={col.key} mix={[groupSubtotalTd, numeric ? tdNumeric : undefined]}>
                 {sub !== undefined && col.summary !== undefined
-                  ? `${summaryPrefix(col.summary)}${sub}`
+                  ? `${summaryPrefix(col.summary, sub)}${sub}`
                   : ''}
               </td>
             )
@@ -2031,7 +2031,7 @@ function buildTableGroupState(options: {
   const { block, filteredRows, visibleColumns, activeGroupBy, ctx, callbacks } = options
   const groups =
     callbacks.editor === undefined && activeGroupBy !== ''
-      ? groupTableRows(filteredRows, activeGroupBy, visibleColumns)
+      ? groupTableRows(filteredRows, activeGroupBy, visibleColumns, callbacks.localePrefs)
       : []
   const collapsedKey = uiStateKey.tableCollapsedGroups(block.id)
   const collapsedGroups =
@@ -2158,6 +2158,7 @@ function renderTableGrid(options: {
           {renderTableSummaryFooter({
             visibleColumns,
             filteredRows,
+            localePrefs: callbacks.localePrefs,
             showCheckboxes,
             showBulkStatus,
             hasAction,

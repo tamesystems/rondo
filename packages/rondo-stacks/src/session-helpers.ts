@@ -27,7 +27,7 @@ import type {
   StackSpec,
   TableBulkActionSpec,
 } from './spec.ts'
-import { computeMetricValue, formatCellValue } from './table-utils.ts'
+import { formatColumnSummaryValue } from './table-utils.ts'
 
 // Pure validation, payload, prompt, and media-object helper functions shared across StackSession
 // and its internal domain controllers (`session-bulk`, `session-attachments`, `session-transactions`).
@@ -132,12 +132,7 @@ function summarizeBulkSubtotal(
   if (sumCol === undefined) {
     return undefined
   }
-  const total = computeMetricValue(rows, 'sum', sumCol.key, sumCol.formula)
-  const formatted = formatCellValue(total, sumCol.format ?? 'number', {
-    decimalShift: sumCol.decimalShift,
-    currencyCode: sumCol.currencyCode,
-  })
-  return `${sumCol.label}: ${formatted}`
+  return `${sumCol.label}: ${formatColumnSummaryValue(sumCol, rows, undefined, 'sum')}`
 }
 
 function summarizeBulkFixedInputs(bulk: TableBulkActionSpec): string | undefined {
@@ -657,6 +652,16 @@ const DEFAULT_ATTACHMENT_EXTENSIONS: readonly string[] = [
   '.txt',
 ]
 
+export function resolveAcceptedAttachmentExtensions(
+  acceptedFileTypes?: readonly string[],
+): readonly string[] {
+  const normalized = (acceptedFileTypes ?? [])
+    .map((ext) => ext.trim().toLowerCase())
+    .filter((ext) => ext !== '')
+    .map((ext) => (ext.startsWith('.') ? ext : `.${ext}`))
+  return normalized.length > 0 ? normalized : DEFAULT_ATTACHMENT_EXTENSIONS
+}
+
 export function validateBinaryAttachment(
   file: File,
   acceptedFileTypes?: readonly string[],
@@ -666,12 +671,9 @@ export function validateBinaryAttachment(
   if (file.size > maxBytes) {
     return `"${file.name}" is larger than the ${maxFileSizeMb} MB attachment limit.`
   }
-  const allowed =
-    acceptedFileTypes && acceptedFileTypes.length > 0
-      ? acceptedFileTypes
-      : DEFAULT_ATTACHMENT_EXTENSIONS
+  const allowed = resolveAcceptedAttachmentExtensions(acceptedFileTypes)
   const lower = file.name.toLowerCase()
-  if (!allowed.some((ext) => lower.endsWith(ext.trim().toLowerCase()))) {
+  if (!allowed.some((ext) => lower.endsWith(ext))) {
     return `"${file.name}" is not an allowed file type (${allowed.join(', ')}).`
   }
   return undefined

@@ -209,6 +209,20 @@ function formatNumberWithLocale(
   return new Intl.NumberFormat('en-US', { maximumFractionDigits: maxFractionDigits }).format(value)
 }
 
+function isFractionalPercent(text: string, scaled: number): boolean {
+  return Math.abs(scaled) <= 1 && text.includes('.')
+}
+
+function resolveRowCurrency(
+  row: Readonly<Record<string, unknown>>,
+  column: Pick<TableColumnSpec, 'currencyCode' | 'currencyKey'>,
+): string | undefined {
+  const rowCode = column.currencyKey
+    ? formatDisplayValue(readPath(row, column.currencyKey)).trim()
+    : ''
+  return rowCode !== '' ? rowCode : column.currencyCode
+}
+
 function formatNumericCell(
   text: string,
   num: number,
@@ -220,7 +234,7 @@ function formatNumericCell(
     return formatCurrencyCell(scaled, options)
   }
   if (format === 'percent') {
-    const pct = Math.abs(scaled) <= 1 && text.includes('.') ? scaled * 100 : scaled
+    const pct = isFractionalPercent(text, scaled) ? decimalMul(scaled, 100) : scaled
     return `${formatNumberWithLocale(pct, 2, options?.localePrefs)}%`
   }
   return formatNumberWithLocale(scaled, 4, options?.localePrefs)
@@ -442,9 +456,46 @@ export function downloadTemplateCsv(
   )
 }
 
-function excelNumberFormat(column: TableColumnSpec): string {
+export const MIXED_CURRENCIES_LABEL = 'Mixed currencies'
+
+/** Formats a table column summary (`count`, `sum`, `avg`) with honest currency and count semantics. */
+export function formatColumnSummaryValue(
+  column: TableColumnSpec,
+  rows: readonly Readonly<Record<string, unknown>>[],
+  localePrefs?: JdeLocalePreferences,
+  summaryOverride?: NonNullable<TableColumnSpec['summary']>,
+): string {
+  const summary = summaryOverride ?? column.summary
+  if (summary === undefined) {
+    return ''
+  }
+  const value = computeMetricValue(rows, summary, column.key, column.formula)
+  if (summary === 'count') {
+    return formatNumberWithLocale(value, 0, localePrefs)
+  }
+  let currencyCode = column.currencyCode
+  const currencyKey = column.currencyKey
+  if (column.format === 'currency' && currencyKey !== undefined) {
+    const codes = new Set(
+      rows
+        .map((row) => formatDisplayValue(readPath(row, currencyKey)).trim().toUpperCase())
+        .filter(Boolean),
+    )
+    if (codes.size > 1) {
+      return MIXED_CURRENCIES_LABEL
+    }
+    currencyCode = codes.values().next().value ?? column.currencyCode
+  }
+  return formatCellValue(value, column.format ?? 'number', {
+    decimalShift: column.decimalShift,
+    currencyCode,
+    localePrefs,
+  })
+}
+
+function excelNumberFormat(column: TableColumnSpec, currencyCode?: string): string {
   if (column.format === 'currency') {
-    const code = (column.currencyCode ?? 'USD').toUpperCase()
+    const code = normalizeCurrencyCode(currencyCode ?? column.currencyCode)
     return code === 'USD' ? '$#,##0.00' : `#,##0.00 "${code}"`
   }
   if (column.format === 'percent') {
@@ -462,19 +513,20 @@ function buildXlsxCell(
   row: Readonly<Record<string, unknown>>,
 ): { readonly t: 's' | 'n'; readonly v: string | number; readonly z: string } {
   const raw = resolveColumnValue(row, column)
-  const numericFmt =
-    column.format === 'currency' || column.format === 'number' || column.format === 'percent'
-  if (numericFmt) {
+  const rawText = formatDisplayValue(raw).trim()
+  const rowCurrency = resolveRowCurrency(row, column)
+  if (isNumericFormat(column.format)) {
     const parsed = parseExportNumber(raw)
     if (parsed !== undefined) {
       const scaled = applyDecimalShift(parsed, column.decimalShift)
-      const value = column.format === 'percent' ? scaled / 100 : scaled
-      return { t: 'n', v: value, z: excelNumberFormat(column) }
+      const value =
+        column.format === 'percent' && !isFractionalPercent(rawText, scaled) ? scaled / 100 : scaled
+      return { t: 'n', v: value, z: excelNumberFormat(column, rowCurrency) }
     }
   }
   const formatted = formatCellValue(raw, column.format, {
     decimalShift: column.decimalShift,
-    currencyCode: column.currencyCode,
+    currencyCode: rowCurrency,
   })
   return { t: 's', v: formatted, z: '@' }
 }
@@ -691,20 +743,12 @@ export interface TableRowGroup {
 function formatGroupSubtotals(
   columns: readonly TableColumnSpec[],
   rows: readonly Readonly<Record<string, unknown>>[],
+  localePrefs?: JdeLocalePreferences,
 ): Readonly<Record<string, string>> {
   const out: Record<string, string> = {}
   for (const col of columns) {
-    if (col.summary === undefined) {
-      continue
-    }
-    const val = computeMetricValue(rows, col.summary, col.key, col.formula)
-    if (col.summary === 'count') {
-      out[col.key] = val.toLocaleString('en-US')
-    } else {
-      out[col.key] = formatCellValue(val, col.format ?? 'number', {
-        decimalShift: col.decimalShift,
-        currencyCode: col.currencyCode,
-      })
+    if (col.summary !== undefined) {
+      out[col.key] = formatColumnSummaryValue(col, rows, localePrefs)
     }
   }
   return out
@@ -728,6 +772,7 @@ export function groupTableRows(
   rows: readonly Readonly<Record<string, unknown>>[],
   groupByKey: string | undefined,
   columns: readonly TableColumnSpec[],
+  localePrefs?: JdeLocalePreferences,
 ): TableRowGroup[] {
   const cleanKey = groupByKey?.trim() ?? ''
   if (cleanKey === '' || rows.length === 0) {
@@ -750,7 +795,7 @@ export function groupTableRows(
     key,
     label: bucket.label,
     rows: bucket.rows,
-    subtotals: formatGroupSubtotals(columns, bucket.rows),
+    subtotals: formatGroupSubtotals(columns, bucket.rows, localePrefs),
   }))
 }
 

@@ -375,6 +375,30 @@
           {
             "file": "packages/rondo-orchestrator/src/orchestrator-session-scope.test.tsx",
             "name": "invalidates cached resolvedDependencyMeta when a linked component UDO is saved with a newly mutating step"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2c-format-workflow.test.tsx",
+            "name": "AT1: formats fractional 0.5 and whole 50 percentages identically on screen and in XLSX"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2c-format-workflow.test.tsx",
+            "name": "AT2: handles EUR-only, mixed-currency, and count summaries honestly across subtotals, footer, selection, and XLSX"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2c-format-workflow.test.tsx",
+            "name": "AT3: prevents stale fileUpload imports from overwriting newer files or Clear, keeps committed metadata separate from attempts, and disables mapper when busy"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2c-format-workflow.test.tsx",
+            "name": "AT4: keys attachment previews by sequence, handles download-only previews, preserves draft on Escape, derives accept from validator, and translates springboard tiles"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2c-format-workflow.test.tsx",
+            "name": "AT5 (F2): omits hardcoded 142.5 Capture Weight demo button in live runtime mode while keeping it in editor preview"
+          },
+          {
+            "file": "packages/rondo-ui-native/src/slice-2c-scan-suffix.test.tsx",
+            "name": "AT6 (F3): evaluates accumulateSuffix once on untrimmed nativeEvent.text and dispatches \"A.\" for \"A. \""
           }
         ],
         "steps": [

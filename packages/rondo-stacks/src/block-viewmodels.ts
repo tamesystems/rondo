@@ -1170,6 +1170,7 @@ export interface ResolveTableViewOptions {
   readonly allRows?: readonly Readonly<Record<string, unknown>>[] | undefined
   readonly prefs?: TableViewPrefs | undefined
   readonly isEditor?: boolean | undefined
+  readonly localePrefs?: JdeLocalePreferences | undefined
 }
 
 export interface ResolvedTableView {
@@ -1210,12 +1211,13 @@ function resolveTableGroups(
   block: Extract<StackBlock, { kind: 'table' }>,
   rows: readonly Readonly<Record<string, unknown>>[],
   prefs: TableViewPrefs | undefined,
+  localePrefs: JdeLocalePreferences | undefined,
 ): readonly TableRowGroup[] | undefined {
   const groupByKey = prefs?.groupBy ?? block.groupBy
   if (groupByKey === undefined || groupByKey.trim() === '') {
     return undefined
   }
-  return groupTableRows(rows, groupByKey, block.columns)
+  return groupTableRows(rows, groupByKey, block.columns, localePrefs)
 }
 
 export interface ResolvedGroupAggregate {
@@ -1269,7 +1271,7 @@ export function buildGroupActionItem(
  * filtering, tagged filter selections, search defaults, QBE filters, sorting, and grouping.
  */
 export function resolveTableView(options: ResolveTableViewOptions): ResolvedTableView {
-  const { block, state, prefs, isEditor = false } = options
+  const { block, state, prefs, isEditor = false, localePrefs } = options
   const allRows = options.allRows ?? toRowRecords(readPath(state, block.rowsPath))
   const filterKey = resolveTableFilterStateKey(block)
   const searchKey = uiStateKey.tableSearch(block.id)
@@ -1287,7 +1289,7 @@ export function resolveTableView(options: ResolveTableViewOptions): ResolvedTabl
   const qbeFiltered = filterRowsByQbe(filtered, block.columns, qbe.qbeFilters)
   const searched = searchTableRows(qbeFiltered, block.columns, searchQuery)
   const rows = sortTableRows(searched, activeSort, block.columns)
-  const groups = resolveTableGroups(block, rows, prefs)
+  const groups = resolveTableGroups(block, rows, prefs, localePrefs)
 
   return {
     filterKey,

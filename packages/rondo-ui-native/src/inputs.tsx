@@ -149,6 +149,7 @@ export interface ScanFieldProps extends FieldMetadata {
   readonly value: string
   readonly onChangeText: (value: string) => void
   readonly onScan?: ((value: string) => void) | undefined
+  readonly onSubmitRaw?: ((rawText: string) => void) | undefined
   readonly onCameraScan?: (() => void) | undefined
   readonly accumulateSuffix?: string | undefined
   readonly clearOnScan?: boolean | undefined
@@ -271,6 +272,7 @@ export function ScanField({
   value,
   onChangeText,
   onScan,
+  onSubmitRaw,
   onCameraScan,
   accumulateSuffix,
   clearOnScan = false,
@@ -290,6 +292,10 @@ export function ScanField({
   useScanFieldFocus(inputRef, ref, focusTrigger)
 
   const submitValue = (rawText: string) => {
+    if (onSubmitRaw !== undefined) {
+      onSubmitRaw(rawText)
+      return
+    }
     const submission = evaluateScanSubmission(rawText, accumulateSuffix)
     if (submission.kind !== 'scan') {
       return

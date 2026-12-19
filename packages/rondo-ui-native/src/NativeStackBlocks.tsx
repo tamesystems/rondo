@@ -159,11 +159,9 @@ function renderScanControl(
   return (
     <ScanField
       key={field.id}
-      accumulateSuffix={field.accumulateSuffix}
       classification={
         scanClass?.label ? { label: scanClass.label, tone: scanClass.tone ?? 'info' } : undefined
       }
-      clearOnScan={field.clearOnScan}
       editable={!disabled}
       error={error}
       help={trOpt(cb, `field.${field.id}.hint`, field.hint)}
@@ -173,8 +171,8 @@ function renderScanControl(
         cb.onRequestCameraScan !== undefined ? () => cb.onRequestCameraScan?.(field) : undefined
       }
       onChangeText={(next) => cb.session.setFieldValue(field, next)}
-      onScan={(scanned) => {
-        void cb.session.submitScan(field, scanned)
+      onSubmitRaw={(rawText) => {
+        void cb.session.submitScan(field, rawText)
       }}
       placeholder={trOpt(cb, `field.${field.id}.placeholder`, field.placeholder)}
       required={field.required}

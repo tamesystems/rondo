@@ -654,9 +654,11 @@ function renderScaleWeightFieldControl(
               Tare
             </Button>
           ) : null}
-          <Button size="sm" variant="secondary" disabled={disabled} onPress={captureScaleSample}>
-            Capture Weight
-          </Button>
+          {callbacks.editor !== undefined ? (
+            <Button size="sm" variant="secondary" disabled={disabled} onPress={captureScaleSample}>
+              Capture Weight
+            </Button>
+          ) : null}
         </div>
       </div>
     </div>

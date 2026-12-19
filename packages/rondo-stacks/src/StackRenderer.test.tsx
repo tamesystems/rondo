@@ -194,7 +194,15 @@ describe('StackRenderer', () => {
       root.flush()
       clickButton(container, 'Tare')
       root.flush()
-      clickButton(container, 'Capture Weight')
+      const weightInput = container.querySelector<HTMLInputElement>('#weight')!
+      weightInput.value = JSON.stringify({
+        grossWeight: 142.5,
+        tareWeight: 150.0001,
+        netWeight: -7.5001,
+        unit: 'LB',
+        stable: true,
+      })
+      weightInput.dispatchEvent(new Event('input', { bubbles: true }))
       root.flush()
       expect(container.querySelector<HTMLInputElement>('#weight')?.value).toContain('-7.5001 LB')
       expect(container.textContent).toContain('Check Scale')
