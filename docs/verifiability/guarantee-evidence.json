@@ -473,6 +473,22 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/inspector-primitives.test.tsx",
+            "name": "omits zero counts and empty strings and joins the rest with a middle dot"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/inspector-primitives.test.tsx",
+            "name": "leaves the right side empty when every fact is zero or blank"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/inspector-primitives.test.tsx",
+            "name": "keeps rows readable but renders no Add or row actions when read-only"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/inspector-primitives.test.tsx",
+            "name": "shows one info banner whose headline and Reserve action follow reserve permission"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/deployment-graph-ui.test.tsx",
             "name": "shows the linked LEX table insert in both the Flow header and Impact footprint"
           },
