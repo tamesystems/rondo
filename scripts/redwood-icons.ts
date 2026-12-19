@@ -9,6 +9,32 @@ const ROOT = resolve(import.meta.dirname, '..')
 export const REDWOOD_ICON_DIR = resolve(ROOT, 'packages/rondo-ui/icons/redwood')
 export const REDWOOD_ICON_MODULE = resolve(ROOT, 'packages/rondo-ui/src/redwood-icons.ts')
 
+/**
+ * Parts of the Figma export that are not vendored: logos and flags are other companies' (or
+ * Oracle's) marks, which CC BY 4.0 does not license. The full export lives in tamesystems/rondo-qa.
+ * Entries ending in `/` are folders; others match file paths by prefix.
+ */
+export const REDWOOD_EXCLUDED = [
+  'Companies/',
+  'Oracle/',
+  'Browsers/',
+  'Operating-Systems/',
+  'Flags/',
+  'Credit-Card/cc-amex',
+  'Credit-Card/cc-diners-club',
+  'Credit-Card/cc-discover',
+  'Credit-Card/cc-jcb',
+  'Credit-Card/cc-mastercard',
+  'Credit-Card/cc-unionpay',
+  'Credit-Card/cc-visa',
+  'Applications/kubernetes',
+  'Applications/docker.svg',
+  'Applications/codepen.svg',
+  'Applications/twitter-follow.svg',
+  'Applications/oci-kafka.svg',
+  'Alphanumeric/javascript.svg',
+] as const
+
 /** Rondo icon name → Redwood source file (category/name, as exported from Figma). */
 export const REDWOOD_ICON_SOURCES = {
   check: 'Actions/check',

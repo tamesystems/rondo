@@ -1,0 +1,2906 @@
+Path,Figma category,Figma layer,Node ID
+Weather/weather-moon.svg,Weather,weather-moon,75347:7797
+Weather/weather-sun.svg,Weather,weather-sun,75347:7803
+Weather/weather-haze.svg,Weather,weather-haze,471:2981
+Weather/weather-sunrise.svg,Weather,weather-sunrise,471:2974
+Weather/weather-sunset.svg,Weather,weather-sunset,471:2975
+Weather/weather-cloudy.svg,Weather,weather-cloudy,471:2979
+Weather/overcast.svg,Weather,overcast,471:2978
+Weather/weather-rain.svg,Weather,weather-rain,471:2970
+Weather/weather-sleet.svg,Weather,weather-sleet,471:2971
+Weather/weather-snow.svg,Weather,weather-snow,471:2972
+Weather/weather-lightening.svg,Weather,weather-lightening,471:2968
+Weather/weather-mist.svg,Weather,weather-mist,471:2982
+Weather/weather-tornado.svg,Weather,weather-tornado,471:2980
+Weather/weather-wind.svg,Weather,weather-wind,471:2977
+Weather/weather-dust.svg,Weather,weather-dust,471:2983
+Weather/weather-umbrella.svg,Weather,weather-umbrella,471:2976
+Weather/weather-thermometer.svg,Weather,weather-thermometer,75347:7800
+Weather/latex-tree.svg,Weather,latex-tree,25101:7528
+Weather/redwood-tree.svg,Weather,redwood-tree,25101:7532
+Weather/redwood-tree-alt.svg,Weather,redwood-tree-alt,25101:7533
+Weather/hand-plant.svg,Weather,hand-plant,25101:7526
+Weather/hand-plant-alt.svg,Weather,hand-plant-alt,25101:7544
+Weather/beehive.svg,Weather,beehive,25101:7530
+Weather/bee-pollen.svg,Weather,bee-pollen,25101:7531
+Weather/royal-jelly.svg,Weather,royal-jelly,25101:7529
+Sports-and-Hobbies/soccer.svg,Sports and Hobbies,soccer,476:6539
+Sports-and-Hobbies/chess-queen.svg,Sports and Hobbies,chess-queen,75347:7859
+Sports-and-Hobbies/chess-king.svg,Sports and Hobbies,chess-king,75347:7858
+Sports-and-Hobbies/chess-bishop.svg,Sports and Hobbies,chess-bishop,75347:7860
+Sports-and-Hobbies/chess-rook.svg,Sports and Hobbies,chess-rook,75347:7857
+Sports-and-Hobbies/chess-knight.svg,Sports and Hobbies,chess-knight,75347:7856
+Sports-and-Hobbies/chess-pawn.svg,Sports and Hobbies,chess-pawn,75347:7855
+Shopping/cart.svg,Shopping,cart,980:8646
+Shopping/cart-empty.svg,Shopping,cart-empty,460:2299
+Shopping/cart-add.svg,Shopping,cart-add,460:2305
+Shopping/cart-abandon.svg,Shopping,cart-abandon,460:2298
+Shopping/cart-buy-again.svg,Shopping,cart-buy-again,25101:7774
+Shopping/buy-now.svg,Shopping,buy-now,460:2304
+Shopping/cart-full.svg,Shopping,cart-full,460:2300
+Shopping/bag.svg,Shopping,bag,460:2296
+Shopping/gift.svg,Shopping,gift,460:2301
+Shopping/view-gift.svg,Shopping,view-gift,75529:8899
+Shopping/item-receipt.svg,Shopping,item-receipt,460:2312
+Shopping/transactions.svg,Shopping,transactions,75529:8900
+Shopping/coupon.svg,Shopping,coupon,75529:8901
+Shopping/voucher.svg,Shopping,voucher,460:2303
+Shopping/offers.svg,Shopping,offers,460:2302
+Shopping/shipping-box.svg,Shopping,shipping-box,75529:8903
+Shopping/shipping-box-book.svg,Shopping,shipping-box-book,75529:8904
+Shopping/shipping-box-heart.svg,Shopping,shipping-box-heart,75529:8905
+Shopping/booklet-shipping.svg,Shopping,booklet-shipping,75529:8908
+Shopping/gem-stone.svg,Shopping,gem-stone,460:2316
+Shopping/piggy-bank.svg,Shopping,piggy-bank,460:2317
+Shopping/buy.svg,Shopping,buy,460:2297
+Shopping/vendor-payment.svg,Shopping,vendor-payment,460:2309
+Shopping/vendor-credit.svg,Shopping,vendor-credit,460:2308
+Shopping/vendor-bill.svg,Shopping,vendor-bill,460:2310
+Shopping/sales-order.svg,Shopping,sales-order,460:2307
+Shopping/purchase-order.svg,Shopping,purchase-order,460:2314
+Shopping/reorder-item.svg,Shopping,reorder-item,25101:7773
+Shopping/inventory-cost-revaluation.svg,Shopping,inventory-cost-revaluation,460:2315
+Shopping/sales.svg,Shopping,sales,460:2306
+Shopping/inventory-adjustment.svg,Shopping,inventory-adjustment,460:2313
+Shopping/products.svg,Shopping,products,460:2311
+Shopping/car-rent.svg,Shopping,car-rent,75529:8902
+Shopping/fashion-item-size.svg,Shopping,fashion-item-size,1042:8326
+Shopping/handheld-scanner.svg,Shopping,handheld-scanner,75529:8906
+Shopping/handheld-scanner-settings.svg,Shopping,handheld-scanner-settings,75529:8907
+Settings/gears.svg,Settings,gears,7708:17668
+Settings/integration-alt.svg,Settings,integration-alt,633:9008
+Settings/settings-progress.svg,Settings,settings-progress,25101:7758
+Settings/settings-key.svg,Settings,settings-key,633:9009
+Settings/setting-box.svg,Settings,setting-box,25101:7760
+Settings/gear-on.svg,Settings,gear-on,75530:8946
+Settings/fingerprint.svg,Settings,fingerprint,25101:7755
+Settings/biometrics-face.svg,Settings,biometrics-face,75530:8944
+Settings/biometrics-eye.svg,Settings,biometrics-eye,75530:8945
+Settings/facial-recognition.svg,Settings,facial-recognition,25101:7756
+Settings/pattern-lock.svg,Settings,pattern-lock,25101:7757
+Settings/edit-settings.svg,Settings,edit-settings,25101:7754
+Settings/log-in.svg,Settings,log-in,456:2040
+Settings/log-out.svg,Settings,log-out,456:2041
+Settings/preferences.svg,Settings,preferences,456:2044
+Settings/preferences-check.svg,Settings,preferences-check,456:2045
+Settings/ai-settings.svg,Settings,ai-settings,83222:6185
+Settings/rotate.svg,Settings,rotate,456:2046
+Settings/defer.svg,Settings,defer,456:2037
+Settings/firewall.svg,Settings,firewall,456:2048
+Settings/key.svg,Settings,key,456:2039
+Settings/key-add.svg,Settings,key-add,75530:8924
+Settings/keys.svg,Settings,keys,75530:8926
+Settings/keys-add.svg,Settings,keys-add,75530:8925
+Settings/reset-password.svg,Settings,reset-password,456:2047
+Settings/hand-key.svg,Settings,hand-key,25101:7759
+Notifications/notification.svg,Notifications,notification,665:8967
+Notifications/notification-off.svg,Notifications,notification-off,665:8968
+Notifications/bell-ring.svg,Notifications,bell-ring,25101:7743
+Notifications/bell-ring-2.svg,Notifications,bell-ring,25101:7744
+Notifications/sync.svg,Notifications,sync,75529:8892
+Notifications/unsync.svg,Notifications,unsync,75529:8895
+Notifications/annotation-bubble.svg,Notifications,annotation-bubble,25101:7804
+Navigation/three-boxes-vertical.svg,Navigation,three-boxes-vertical,671:8862
+Navigation/back-parent.svg,Navigation,back-parent,671:8861
+Navigation/plus-square.svg,Navigation,plus-square,671:8860
+Navigation/plus-circle.svg,Navigation,plus-circle,671:8859
+Navigation/overflow-v.svg,Navigation,overflow-v,671:8858
+Navigation/overflow-h.svg,Navigation,overflow-h,671:8857
+Navigation/menu.svg,Navigation,menu,671:8856
+Navigation/home.svg,Navigation,home,671:8855
+Navigation/close.svg,Navigation,close,671:8854
+Navigation/cancel-square-s.svg,Navigation,Navigation / cancel-square-s,671:8853
+Navigation/cancel-square.svg,Navigation,cancel-square,671:8852
+Navigation/cancel-s.svg,Navigation,Navigation / cancel-s,671:8851
+Navigation/cancel.svg,Navigation,cancel,671:8850
+Navigation/applications.svg,Navigation,applications,671:8849
+Medical/heart.svg,Medical,heart,480:18629
+Medical/heart-2.svg,Medical,heart,83104:6782
+Medical/heart-s.svg,Medical,heart-s,480:18628
+Medical/heart-medical.svg,Medical,heart-medical,28342:6893
+Medical/heartbeat.svg,Medical,heartbeat,449:1915
+Medical/broken-heart.svg,Medical,broken-heart,28342:6894
+Medical/blood-donation.svg,Medical,blood-donation,1345:7245
+Medical/person-heart.svg,Medical,person-heart,75347:7663
+Medical/emergency.svg,Medical,emergency,1345:7234
+Medical/emergency-2.svg,Medical,emergency,28443:6940
+Medical/waterdrop.svg,Medical,waterdrop,75347:7692
+Medical/blood-positive.svg,Medical,blood-positive,75347:7693
+Medical/blood-negative.svg,Medical,blood-negative,75347:7696
+Medical/blood-type.svg,Medical,blood-type,1345:7237
+Medical/blood-pressure.svg,Medical,blood-pressure,75347:7694
+Medical/id-medical.svg,Medical,id-medical,1345:7238
+Medical/blood-transfusion.svg,Medical,blood-transfusion,1345:7244
+Medical/medicine.svg,Medical,medicine,1345:7233
+Medical/no-medication.svg,Medical,no-medication,75347:7708
+Medical/pharmacy.svg,Medical,pharmacy,1345:7241
+Medical/hospital-building.svg,Medical,hospital-building,449:1917
+Medical/medical-kit.svg,Medical,medical-kit,75347:7984
+Medical/medical-records.svg,Medical,medical-records,75501:8659
+Medical/medical-kit-2.svg,Medical,medical-kit,449:1919
+Medical/ambulance.svg,Medical,ambulance,449:1923
+Medical/hospital-square.svg,Medical,hospital-square,449:1918
+Medical/hospital.svg,Medical,hospital,449:1916
+Medical/heart-rate-monitor.svg,Medical,heart-rate-monitor,1345:7243
+Medical/dentist.svg,Medical,dentist,1345:7242
+Medical/x-ray.svg,Medical,x-ray,28342:6899
+Medical/clipboard-medicine.svg,Medical,clipboard-medicine,75347:7678
+Medical/bandaid.svg,Medical,bandaid,1345:7232
+Medical/pill.svg,Medical,pill,1345:7235
+Medical/pills.svg,Medical,pills,28342:6902
+Medical/tablet-medical.svg,Medical,tablet-medical,1345:7236
+Medical/swab.svg,Medical,swab,75347:7689
+Medical/vaccine.svg,Medical,vaccine,1345:7239
+Medical/test-tube.svg,Medical,test-tube,1345:7246
+Medical/stethoscope.svg,Medical,stethoscope,449:1920
+Medical/oxygen.svg,Medical,oxygen,75347:7713
+Medical/iv.svg,Medical,iv,75347:7709
+Medical/iv-alt.svg,Medical,iv-alt,75347:7714
+Medical/scale.svg,Medical,scale,75347:7710
+Medical/medical-scale.svg,Medical,medical-scale,75347:7711
+Medical/powder.svg,Medical,powder,75347:7695
+Medical/inhaler.svg,Medical,inhaler,75347:7712
+Medical/skin.svg,Medical,skin,75347:7778
+Medical/glass-half-empty-s.svg,Medical,glass-half-empty-s,75347:7686
+Medical/glass-full-s.svg,Medical,glass-full-s,75347:7683
+Medical/glass.svg,Medical,glass,75347:7679
+Medical/glass-half-empty.svg,Medical,glass-half-empty,75347:7684
+Medical/glass-full.svg,Medical,glass-full,75347:7681
+Medical/urine-cup.svg,Medical,urine-cup,75347:7673
+Medical/urine-cup-text.svg,Medical,urine-cup-text,75347:7677
+Medical/urine-cup-tag.svg,Medical,urine-cup-tag,75347:7675
+Medical/sulfites.svg,Medical,sulfites,25101:7463
+Medical/sulfites-chart.svg,Medical,sulfites-chart,83104:7157
+Medical/microscope.svg,Medical,microscope,28342:6900
+Medical/dna.svg,Medical,dna,1345:7240
+Medical/virus.svg,Medical,virus,75347:7701
+Medical/microbiology.svg,Medical,microbiology,28342:6897
+Medical/allergies-noted.svg,Medical,allergies-noted,75347:7660
+Medical/no-known-allergies.svg,Medical,no-known-allergies,75347:7780
+Medical/no-medication-allergies.svg,Medical,no-medication-allergies,83104:7156
+Medical/unable-assess-allergies.svg,Medical,unable-assess-allergies,83104:7155
+Medical/no-allergies-checked.svg,Medical,no-allergies-checked,75347:7779
+Medical/radiation.svg,Medical,radiation,28342:6905
+Medical/biohazard.svg,Medical,biohazard,28342:6903
+Medical/skull.svg,Medical,skull,28342:6904
+Medical/wheelchair.svg,Medical,wheelchair,449:1922
+Medical/wheelchair-moving.svg,Medical,wheelchair-moving,29351:10096
+Medical/falling.svg,Medical,falling,28342:6892
+Medical/fall-risk.svg,Medical,fall-risk,75347:7961
+Medical/fall-risk-2.svg,Medical,fall-risk,75347:7962
+Medical/fall-risk-3.svg,Medical,fall-risk,75347:7963
+Medical/body-scan.svg,Medical,body-scan,28342:6898
+Medical/body-warning.svg,Medical,body-warning,75347:7697
+Medical/person-height.svg,Medical,person-height,75347:7680
+Medical/no-bp-arm.svg,Medical,no-bp-arm,75347:7666
+Medical/baby.svg,Medical,baby,75347:7662
+Medical/baby-alt.svg,Medical,baby-alt,75347:7707
+Medical/fetus.svg,Medical,fetus,75347:7664
+Medical/user-md.svg,Medical,user-md,449:1921
+Medical/nurse.svg,Medical,nurse,25101:7462
+Medical/patient.svg,Medical,patient,1345:7248
+Medical/doctor.svg,Medical,doctor,1345:7249
+Medical/pregnant.svg,Medical,pregnant,28342:6895
+Medical/head.svg,Medical,head,75347:7669
+Medical/seizure.svg,Medical,seizure,75347:7807
+Medical/face-brain.svg,Medical,face-brain,75347:7661
+Medical/brain-scan.svg,Medical,brain-scan,75347:7702
+Medical/brain.svg,Medical,brain,75347:7667
+Medical/brain-waves.svg,Medical,brain-waves,75347:7668
+Medical/lungs.svg,Medical,lungs,75347:7671
+Medical/nose.svg,Medical,nose,75347:7704
+Medical/nasal-culture.svg,Medical,nasal-culture,75347:7674
+Medical/tongue.svg,Medical,tongue,75347:7705
+Medical/ear.svg,Medical,ear,75347:7670
+Medical/ear-off.svg,Medical,ear-off,75347:7672
+Medical/ear-device.svg,Medical,ear-device,75347:7685
+Medical/ear-check.svg,Medical,ear-check,75347:7682
+Medical/ear-alert.svg,Medical,ear-alert,75347:7687
+Medical/hand-rash.svg,Medical,hand-rash,75347:7781
+Medical/latex-allergies.svg,Medical,latex-allergies,75347:7716
+Medical/hand-heart.svg,Medical,hand-heart,75530:8998
+Medical/thermometer-measure.svg,Medical,thermometer-measure,75347:7690
+Medical/thermometer-measure-2.svg,Medical,thermometer-measure,75347:7691
+Medical/handcuffs.svg,Medical,handcuffs,75347:7715
+Medical/suicide.svg,Medical,suicide,75347:7706
+Medical/breathing.svg,Medical,breathing,75347:7703
+Medical/bubbles.svg,Medical,bubbles,75347:7688
+Medical/wellness.svg,Medical,wellness,28342:6896
+Medical/couch.svg,Medical,couch,28342:6901
+Medical/follow-up.svg,Medical,follow-up,28342:6890
+Medical/cobb-angle.svg,Medical,cobb-angle,83222:6202
+Medical/vital-signs.svg,Medical,vital-signs,75347:7698
+Medical/heart-rate.svg,Medical,heart-rate,75347:7700
+Math/multiply.svg,Math,multiply,471:2070
+Math/division.svg,Math,division,471:2065
+Math/percentage.svg,Math,percentage,471:2072
+Math/dash-left.svg,Math,dash-left,25101:7456
+Math/parenthesis-start.svg,Math,parenthesis-start,25101:7453
+Math/parenthesis-end.svg,Math,parenthesis-end,25101:7454
+Math/parenthesis.svg,Math,parenthesis,25101:7455
+Math/unary.svg,Math,unary,471:2073
+Math/square-root.svg,Math,square-root,75355:8167
+Math/square-root-variable.svg,Math,square-root-variable,75355:8166
+Math/equal.svg,Math,equal,471:2066
+Math/not-equal.svg,Math,not-equal,471:2071
+Math/less-than.svg,Math,less-than,471:2069
+Math/greater-than.svg,Math,greater-than,471:2068
+Math/triangle-alt.svg,Math,triangle-alt,28443:6952
+Math/sigma.svg,Math,sigma,75355:8168
+Math/key-metric.svg,Math,key-metric,1407:7182
+Math/generated-calculation.svg,Math,generated-calculation,1407:7184
+Math/key-metrics.svg,Math,key-metrics,1407:7183
+Math/function-alt.svg,Math,function-alt,471:2067
+Markers/circle.svg,Markers,circle,498:7354
+Markers/circle-s.svg,Markers,circle-s,498:7355
+Markers/highlight-color.svg,Markers,highlight-color,75342:7289
+Markers/circle-half.svg,Markers,circle-half,498:7356
+Markers/circle-half-h.svg,Markers,circle-half-h,498:7357
+Markers/triangle-up.svg,Markers,triangle-up,498:7358
+Markers/triangle-up-s.svg,Markers,triangle-up-s,498:7359
+Markers/triangle-down.svg,Markers,triangle-down,498:7360
+Markers/triangle-down-s.svg,Markers,triangle-down-s,498:7361
+Markers/triangle-left.svg,Markers,triangle-left,498:7362
+Markers/triangle-left-s.svg,Markers,triangle-left-s,498:7363
+Markers/triangle-right.svg,Markers,triangle-right,498:7364
+Markers/triangle-right-s.svg,Markers,triangle-right-s,498:7365
+Markers/square.svg,Markers,square,498:7366
+Markers/square-s.svg,Markers,square-s,498:7367
+Markers/rounded-square-s.svg,Markers,rounded-square-s,498:7368
+Markers/diamond.svg,Markers,diamond,498:7369
+Markers/diamond-s.svg,Markers,diamond-s,498:7370
+Markers/rectangle.svg,Markers,rectangle,498:7371
+Markers/rectangle-s.svg,Markers,rectangle-s,498:7372
+Markers/polygon-alt.svg,Markers,polygon-alt,498:7373
+Markers/polygon.svg,Markers,polygon,498:7374
+Markers/polygon-s.svg,Markers,polygon-s,498:7375
+Markers/Component-1.svg,Markers,Component 1,75529:8851
+Markers/star.svg,Markers,star,498:7376
+Markers/star-2.svg,Markers,star,25101:7518
+Markers/star-s.svg,Markers,star-s,498:7377
+Markers/badge-0.svg,Markers,badge-0,498:7378
+Markers/badge-0-s.svg,Markers,badge-0-s,498:7390
+Markers/badge-1.svg,Markers,badge-1,498:7380
+Markers/badge-1-s.svg,Markers,badge-1-s,498:7391
+Markers/badge-2.svg,Markers,badge-2,498:7381
+Markers/badge-2-s.svg,Markers,badge-2-s,498:7392
+Markers/badge-3.svg,Markers,badge-3,498:7382
+Markers/badge-3-s.svg,Markers,badge-3-s,498:7393
+Markers/badge-4.svg,Markers,badge-4,498:7383
+Markers/badge-4-s.svg,Markers,badge-4-s,498:7394
+Markers/badge-5.svg,Markers,badge-5,498:7384
+Markers/badge-5-s.svg,Markers,badge-5-s,498:7395
+Markers/badge-6.svg,Markers,badge-6,498:7385
+Markers/badge-6-s.svg,Markers,badge-6-s,498:7396
+Markers/badge-7.svg,Markers,badge-7,498:7386
+Markers/badge-7-s.svg,Markers,badge-7-s,498:7397
+Markers/badge-8.svg,Markers,badge-8,498:7387
+Markers/badge-8-s.svg,Markers,badge-8-s,498:7398
+Markers/badge-9.svg,Markers,badge-9,498:7388
+Markers/badge-9-s.svg,Markers,badge-9-s,498:7399
+Markers/badge-undefined.svg,Markers,badge-undefined,498:7379
+Markers/badge-undefined-s.svg,Markers,badge-undefined-s,498:7389
+Markers/badge-alt-0.svg,Markers,badge-alt-0,498:7401
+Markers/badge-alt-0-s.svg,Markers,badge-alt-0-s,498:7412
+Markers/badge-alt-1.svg,Markers,badge-alt-1,498:7402
+Markers/badge-alt-1-s.svg,Markers,badge-alt-1-s,498:7413
+Markers/badge-alt-2.svg,Markers,badge-alt-2,498:7403
+Markers/badge-alt-2-s.svg,Markers,badge-alt-2-s,498:7414
+Markers/badge-alt-3.svg,Markers,badge-alt-3,498:7404
+Markers/badge-alt-3-s.svg,Markers,badge-alt-3-s,498:7415
+Markers/badge-alt-4.svg,Markers,badge-alt-4,498:7405
+Markers/badge-alt-4-s.svg,Markers,badge-alt-4-s,498:7416
+Markers/badge-alt-5.svg,Markers,badge-alt-5,498:7406
+Markers/badge-alt-5-s.svg,Markers,badge-alt-5-s,498:7417
+Markers/badge-alt-6.svg,Markers,badge-alt-6,498:7407
+Markers/badge-alt-6-s.svg,Markers,badge-alt-6-s,498:7418
+Markers/badge-alt-7.svg,Markers,badge-alt-7,498:7408
+Markers/badge-alt-7-s.svg,Markers,badge-alt-7-s,498:7419
+Markers/badge-alt-8.svg,Markers,badge-alt-8,498:7409
+Markers/badge-alt-8-s.svg,Markers,badge-alt-8-s,498:7420
+Markers/badge-alt-9.svg,Markers,badge-alt-9,498:7410
+Markers/badge-alt-9-s.svg,Markers,badge-alt-9-s,498:7421
+Markers/badge-alt-undefined.svg,Markers,badge-alt-undefined,498:7400
+Markers/badge-alt-undefined-s.svg,Markers,badge-alt-undefined-s,498:7411
+Markers/rank.svg,Markers,rank,75355:8431
+Markers/rank-2.svg,Markers,rank,75355:8432
+Markers/rank-1.svg,Markers,rank-1,498:7422
+Markers/rank-1-s.svg,Markers,rank-1-s,498:7427
+Markers/rank-2-2.svg,Markers,rank-2,498:7423
+Markers/rank-2-s.svg,Markers,rank-2-s,498:7428
+Markers/rank-3.svg,Markers,rank-3,498:7424
+Markers/rank-3-s.svg,Markers,rank-3-s,498:7429
+Markers/rank-4.svg,Markers,rank-4,498:7425
+Markers/rank-4-s.svg,Markers,rank-4-s,498:7430
+Markers/rank-5.svg,Markers,rank-5,498:7426
+Markers/rank-5-s.svg,Markers,rank-5-s,498:7431
+Markers/rank-6.svg,Markers,rank,75355:8433
+Markers/rank-7.svg,Markers,rank,75355:8434
+Markers/rank-8.svg,Markers,rank,75355:8435
+Markers/rank-9.svg,Markers,rank,75355:8436
+Markers/rank-10.svg,Markers,rank,75355:8437
+Markers/rank-11.svg,Markers,rank,75355:8438
+Markers/rank-12.svg,Markers,rank,75355:8439
+Markers/rank-13.svg,Markers,rank,75355:8440
+Markers/enabled-square-s.svg,Markers,enabled-square-s,498:7432
+Markers/disabled-square-s.svg,Markers,disabled-square-s,498:7433
+Markers/error-square-s.svg,Markers,error-square-s,498:7434
+Markers/triangle-right-alt-s.svg,Markers,triangle-right-alt-s,25161:7323
+Markers/small-dot.svg,Markers,small-dot,1233:8350
+Markers/plus.svg,Markers,plus,1407:7202
+Markers/star-s-2.svg,Markers,star-s,25101:7521
+Markers/human.svg,Markers,human,87341:6220
+Maps/location-pin-s.svg,Maps,Maps / location-pin-s,480:13030
+Maps/location-pin.svg,Maps,location-pin,480:13028
+Maps/back-to-map.svg,Maps,back-to-map,476:6036
+Maps/geoforce-entry.svg,Maps,geoforce-entry,476:6037
+Maps/geoforce-exit.svg,Maps,geoforce-exit,476:6038
+Maps/location-found.svg,Maps,location-found,476:6039
+Maps/location-searching.svg,Maps,location-searching,476:6040
+Maps/compass.svg,Maps,compass,476:6041
+Maps/map.svg,Maps,map,476:6042
+Maps/airport.svg,Maps,airport,476:6005
+Maps/ferry.svg,Maps,ferry,476:6006
+Maps/bus.svg,Maps,bus,476:6007
+Maps/car.svg,Maps,car,476:6008
+Maps/train.svg,Maps,train,476:6009
+Maps/truck.svg,Maps,truck,476:6010
+Maps/bicycle.svg,Maps,bicycle,476:6011
+Maps/walking.svg,Maps,walking,476:6012
+Maps/arena.svg,Maps,arena,476:6013
+Maps/bank.svg,Maps,bank,476:6014
+Maps/building.svg,Maps,building,476:6015
+Maps/office.svg,Maps,office,476:6016
+Maps/school.svg,Maps,school,476:6017
+Maps/store.svg,Maps,store,476:6018
+Maps/house.svg,Maps,house,25101:7796
+Maps/warehouse.svg,Maps,warehouse,476:6019
+Maps/industry.svg,Maps,industry,476:6020
+Maps/museum.svg,Maps,museum,476:6021
+Maps/traffic-cone.svg,Maps,traffic-cone,29351:10102
+Maps/traffic-lights.svg,Maps,traffic-lights,75530:8933
+Maps/gas-station.svg,Maps,gas-station,476:6022
+Maps/hospitality.svg,Maps,hospitality,476:6028
+Maps/retail.svg,Maps,retail,476:6029
+Maps/gym.svg,Maps,gym,476:6030
+Maps/work.svg,Maps,work,476:6031
+Maps/bed.svg,Maps,bed,476:6032
+Maps/gas.svg,Maps,gas,476:6033
+Maps/builder.svg,Maps,builder,476:6034
+Maps/entertainment.svg,Maps,entertainment,25101:7798
+Maps/oil-and-gas.svg,Maps,oil-and-gas,633:157542
+Maps/communication.svg,Maps,communication,476:6035
+Maps/steep-inlcine.svg,Maps,steep-inlcine,476:6043
+Maps/step-air.svg,Maps,step-air,476:6044
+Maps/talent-acquisition.svg,Maps,talent-acquisition,1407:7073
+Maps/city.svg,Maps,city,25101:7799
+Maps/data-warehouse.svg,Maps,data-warehouse,1407:7083
+Maps/corner-down-left.svg,Maps,corner-down-left,476:6046
+Maps/corner-down-right.svg,Maps,corner-down-right,476:6047
+Maps/corner-left.svg,Maps,corner-left,476:6048
+Maps/corner-left-down.svg,Maps,corner-left-down,476:6049
+Maps/corner-left-up.svg,Maps,corner-left-up,476:6050
+Maps/corner-right.svg,Maps,corner-right,476:6051
+Maps/corner-right-down.svg,Maps,corner-right-down,476:6052
+Maps/corner-right-up.svg,Maps,corner-right-up,476:6053
+Maps/reverse-direction.svg,Maps,reverse-direction,476:6045
+Layout/layout-1-col-2-row.svg,Layout,layout-1-col-2-row,464:2286
+Layout/layout-1-row-2-col.svg,Layout,layout-1-row-2-col,464:2287
+Layout/layout-1-row-3-col.svg,Layout,layout-1-row-3-col,464:2288
+Layout/layout-2-col.svg,Layout,layout-2-col,464:2289
+Layout/layout-2-col-1-row.svg,Layout,layout-2-col-1-row,464:2290
+Layout/layout-2-row.svg,Layout,layout-2-row,464:2291
+Layout/layout-2-row-1-col.svg,Layout,layout-2-row-1-col,464:2292
+Layout/layout-2-row-3-col.svg,Layout,layout-2-row-3-col,464:2293
+Layout/layout-3-col.svg,Layout,layout-3-col,464:2294
+Layout/layout-3-col-1-row.svg,Layout,layout-3-col-1-row,464:2295
+Layout/layout-3-row.svg,Layout,layout-3-row,464:2296
+Layout/layout-footer.svg,Layout,layout-footer,464:2297
+Layout/layout-header.svg,Layout,layout-header,464:2298
+Layout/layout-header-cards.svg,Layout,layout-header-cards,464:2299
+Layout/layout-header-footer.svg,Layout,layout-header-footer,464:2300
+Layout/layout-justify-top.svg,Layout,layout-justify-top,464:2301
+Layout/layout-justify-center.svg,Layout,layout-justify-center,464:2302
+Layout/layout-justify-bottom.svg,Layout,layout-justify-bottom,464:2303
+Layout/layout-justify-v.svg,Layout,layout-justify-v,464:2304
+Layout/layout-justify-center-v.svg,Layout,layout-justify-center-v,464:2305
+Layout/layout-align-center.svg,Layout,layout-align-center,464:2306
+Layout/layout-align-left.svg,Layout,layout-align-left,464:2307
+Layout/layout-align-v.svg,Layout,layout-align-v,464:2308
+Layout/layout-align-right.svg,Layout,layout-align-right,464:2309
+Layout/layout-baseline-h.svg,Layout,layout-baseline-h,464:2310
+Layout/layout-baseline-v.svg,Layout,layout-baseline-v,464:2311
+Layout/layout-align-center-h.svg,Layout,layout-align-center-h,464:2312
+Layout/layout-justify-center-h.svg,Layout,layout-justify-center-h,464:2313
+Layout/layout-justify-right.svg,Layout,layout-justify-right,464:2314
+Layout/layout-justify-left.svg,Layout,layout-justify-left,464:2315
+Layout/layout-justify-top-h.svg,Layout,layout-justify-top-h,464:2316
+Layout/layout-justify-h.svg,Layout,layout-justify-h,464:2317
+Layout/layout-align-h.svg,Layout,layout-align-h,464:2318
+Layout/layout-justify-bottom-h.svg,Layout,layout-justify-bottom-h,464:2319
+Layout/layout-justify-center-h-2.svg,Layout,layout-justify-center-h,464:2320
+Layout/list-rectangles.svg,Layout,list-rectangles,25101:7809
+Layout/cell-all-border-line.svg,Layout,cell-all-border-line,464:2321
+Layout/cell-all-border-none.svg,Layout,cell-all-border-none,464:2322
+Layout/cell-bottom-borderline.svg,Layout,cell-bottom-borderline,464:2323
+Layout/cell-left-borderline.svg,Layout,cell-left-borderline,464:2324
+Layout/cell-right-borderline.svg,Layout,cell-right-borderline,464:2325
+Layout/cell-top-borderline.svg,Layout,cell-top-borderline,464:2326
+Layout/line-dashed.svg,Layout,line-dashed,464:2327
+Layout/line-dotted.svg,Layout,line-dotted,464:2328
+Layout/line-double.svg,Layout,line-double,464:2329
+Layout/linewidth-1.svg,Layout,linewidth-1,464:2330
+Layout/linewidth-3.svg,Layout,linewidth-3,464:2331
+Layout/linewidth-4.svg,Layout,linewidth-4,464:2332
+Layout/linewidth-5.svg,Layout,linewidth-5,464:2333
+Layout/layout-mosaic.svg,Layout,layout-mosaic,464:2334
+Layout/rows.svg,Layout,rows,464:2335
+Layout/columns.svg,Layout,columns,464:2336
+Layout/highlight-columns.svg,Layout,highlight-columns,464:2337
+Layout/pin-columns.svg,Layout,pin-columns,464:2338
+Layout/pin-rows.svg,Layout,pin-rows,464:2339
+Layout/highlight-rows.svg,Layout,highlight-rows,464:2340
+Layout/add-row.svg,Layout,add-row,464:2341
+Layout/remove-row.svg,Layout,remove-row,464:2342
+Layout/add-column.svg,Layout,add-column,464:2343
+Layout/remove-column.svg,Layout,remove-column,464:2344
+Layout/dynamic-layout-alt.svg,Layout,dynamic-layout-alt,464:2345
+Layout/reorder-columns.svg,Layout,reorder-columns,464:2346
+Layout/vertical-layout.svg,Layout,vertical-layout,464:2347
+Layout/horizontal-layout.svg,Layout,horizontal-layout,464:2348
+Layout/outline-layout.svg,Layout,outline-layout,464:2349
+Layout/data-segment.svg,Layout,data-segment,464:2350
+Layout/function-grid.svg,Layout,function-grid,464:2351
+Layout/panel-left.svg,Layout,panel-left,81724:6077
+Layout/panel-right.svg,Layout,panel-right,81724:6078
+Key-Commands/backspace.svg,Key Commands,Key Commands / backspace,473:2667
+Key-Commands/command.svg,Key Commands,Key Commands / command,473:2668
+Key-Commands/control.svg,Key Commands,control,473:2669
+Key-Commands/option.svg,Key Commands,option,473:2670
+Key-Commands/option-alt.svg,Key Commands,option-alt,473:2671
+Key-Commands/caps-lock.svg,Key Commands,caps-lock,473:2672
+Key-Commands/enter.svg,Key Commands,Key Commands / enter,507:6313
+Key-Commands/brightness-low.svg,Key Commands,brightness-low,1169:8466
+Key-Commands/brightness-high.svg,Key Commands,brightness-high,1169:8467
+Image/image.svg,Image,image,25105:7022
+Image/library-image.svg,Image,Image / library-image,479:2202
+Image/library-image-add.svg,Image,library-image-add,25101:7448
+Image/image-custom.svg,Image,Image / image-custom,479:2203
+Image/broken-image.svg,Image,Image / broken-image,479:2204
+Image/mountain.svg,Image,mountain,87227:6145
+Image/aperture.svg,Image,Image / aperture,479:2205
+Image/camera.svg,Image,Image / camera,479:2206
+Image/camera-off.svg,Image,Image / camera-off,479:2207
+Image/camera-view.svg,Image,Image / camera-view,479:2208
+Image/report-snapshot.svg,Image,report-snapshot,25101:7449
+Image/report-snapshot-shortcut.svg,Image,Image / report-snapshot-shortcut,479:2209
+Image/crop.svg,Image,Image / crop,479:2210
+Image/view-finder.svg,Image,Image / view-finder,479:2211
+Image/flash-on.svg,Image,Image / flash-on,479:2212
+Image/flash-off.svg,Image,Image / flash-off,479:2213
+Hospitality/door-alt.svg,Hospitality,door-alt,28342:6891
+Hospitality/door-alt-2.svg,Hospitality,door-alt,29253:9753
+Hospitality/door-check-in.svg,Hospitality,door-check-in,75345:7548
+Hospitality/door-check-out.svg,Hospitality,door-check-out,75345:7549
+Hospitality/door-do-not-enter.svg,Hospitality,door-do-not-enter,75345:7550
+Hospitality/door-alt-3.svg,Hospitality,door-alt,75345:7551
+Hospitality/room-notification.svg,Hospitality,room-notification,75345:7557
+Hospitality/room-skip.svg,Hospitality,room-skip,75345:7559
+Hospitality/room-sleep.svg,Hospitality,room-sleep,75345:7560
+Hospitality/room-inventory.svg,Hospitality,room-inventory,75345:7556
+Hospitality/room-vacant.svg,Hospitality,room-vacant,75345:7546
+Hospitality/expected-arrival.svg,Hospitality,expected-arrival,75345:7536
+Hospitality/check-out.svg,Hospitality,check-out,75345:7537
+Hospitality/expecterd-departure-arrival.svg,Hospitality,expecterd-departure-arrival,75345:7542
+Hospitality/room-occupied.svg,Hospitality,room-occupied,75345:7545
+Hospitality/back-to-back.svg,Hospitality,back-to-back,75345:7533
+Hospitality/check-in.svg,Hospitality,check-in,75345:7540
+Hospitality/expected-departure.svg,Hospitality,expected-departure,75345:7541
+Hospitality/room-guests.svg,Hospitality,room-guests,75345:7555
+Hospitality/clean.svg,Hospitality,clean,75345:7538
+Hospitality/cleaning.svg,Hospitality,cleaning,75345:7539
+Hospitality/broom-dust.svg,Hospitality,broom-dust,75345:7534
+Hospitality/broom-location.svg,Hospitality,broom-location,75345:7535
+Hospitality/linen.svg,Hospitality,linen,75345:7543
+Hospitality/loyalty-membership.svg,Hospitality,loyalty-membership,75345:7563
+Hospitality/makeup-room.svg,Hospitality,makeup-room,75345:7544
+Hospitality/trash-bag.svg,Hospitality,trash-bag,75345:7553
+Hospitality/trash-find.svg,Hospitality,trash-find,75345:7554
+Hospitality/dining-table.svg,Hospitality,dining-table,75345:7564
+Hospitality/dining-table-edit.svg,Hospitality,dining-table-edit,75345:7565
+Hospitality/dining-table-add.svg,Hospitality,dining-table-add,75345:7566
+Hospitality/briefcase-arrow-left.svg,Hospitality,briefcase-arrow-left,75345:7558
+Hospitality/briefcase-arrow-right.svg,Hospitality,briefcase-arrow-right,75345:7561
+Hospitality/briefcase-check.svg,Hospitality,briefcase-check,75345:7562
+Hardware/desktop.svg,Hardware,desktop,477:2696
+Hardware/desktop-code.svg,Hardware,desktop-code,633:9017
+Hardware/browser-abandon.svg,Hardware,browser-abandon,477:2697
+Hardware/tv.svg,Hardware,tv,477:2698
+Hardware/laptop.svg,Hardware,laptop,477:2699
+Hardware/tablet-portrait.svg,Hardware,tablet-portrait,477:2700
+Hardware/tablet-landscape.svg,Hardware,tablet-landscape,477:2701
+Hardware/cell-phone.svg,Hardware,cell-phone,477:2702
+Hardware/push-campaign.svg,Hardware,push-campaign,477:2703
+Hardware/mms-campaign.svg,Hardware,mms-campaign,477:2704
+Hardware/in-app-campaign.svg,Hardware,in-app-campaign,477:2705
+Hardware/adapter.svg,Hardware,adapter,477:2706
+Hardware/ethernet-plug.svg,Hardware,ethernet-plug,477:2707
+Hardware/hdmi.svg,Hardware,hdmi,477:2720
+Hardware/mouse.svg,Hardware,mouse,477:2721
+Hardware/keyboard.svg,Hardware,keyboard,477:2722
+Hardware/headphones.svg,Hardware,headphones,477:2723
+Hardware/headset.svg,Hardware,headset,477:2724
+Hardware/headset-off.svg,Hardware,headset-off,477:2725
+Hardware/speaker.svg,Hardware,speaker,477:2726
+Hardware/game-controller.svg,Hardware,game-controller,477:2727
+Hardware/watch.svg,Hardware,watch,477:2728
+Hardware/dvd.svg,Hardware,dvd,477:2729
+Hardware/fido-authenticator.svg,Hardware,fido-authenticator,477:2730
+Hardware/hardrive.svg,Hardware,hardrive,477:2731
+Hardware/card-sd.svg,Hardware,card-sd,477:2744
+Hardware/card-sim.svg,Hardware,card-sim,477:2745
+Hardware/cpu.svg,Hardware,cpu,477:2746
+Hardware/chip.svg,Hardware,chip,83222:6108
+Hardware/ai-chip.svg,Hardware,ai-chip,83222:6106
+Hardware/add-chip.svg,Hardware,add-chip,83222:6107
+Hardware/pos.svg,Hardware,pos,477:2747
+Hardware/database.svg,Hardware,database,477:2748
+Hardware/database-export.svg,Hardware,database-export,477:2749
+Hardware/database-import.svg,Hardware,database-import,477:2750
+Hardware/database-refresh.svg,Hardware,database-refresh,477:2751
+Hardware/database-file.svg,Hardware,database-file,477:2752
+Hardware/database-settings.svg,Hardware,database-settings,25101:7420
+Hardware/native-file-server.svg,Hardware,native-file-server,25101:7421
+Hardware/database-bolt.svg,Hardware,database-bolt,75355:8346
+Hardware/scheduler-refresh-report-package-datasource-cancelled.svg,Hardware,scheduler-refresh-report-package-datasource-cancelled,75355:8348
+Hardware/database-key.svg,Hardware,database-key,75355:8349
+Hardware/scheduler-refresh-report-package-datasource-success.svg,Hardware,scheduler-refresh-report-package-datasource-success,75355:8347
+Hardware/scheduler-refresh-report-package-datasource-cancelled-2.svg,Hardware,scheduler-refresh-report-package-datasource-cancelled,75355:8352
+Hardware/scheduler-refresh-report-package-datasource-error.svg,Hardware,scheduler-refresh-report-package-datasource-error,75355:8350
+Hardware/scheduler-refresh-report-package-datasource-pending.svg,Hardware,scheduler-refresh-report-package-datasource-pending,75355:8344
+Hardware/scheduler-refresh-report-package-datasource-started.svg,Hardware,scheduler-refresh-report-package-datasource-started,75355:8355
+Hardware/scheduler-refresh-report-package-datasource-success-2.svg,Hardware,scheduler-refresh-report-package-datasource-success,75355:8357
+Hardware/scheduler-refresh-report-package-datasource-error-2.svg,Hardware,scheduler-refresh-report-package-datasource-error,75355:8345
+Hardware/scheduler-refresh-report-package-datasource-pending-2.svg,Hardware,scheduler-refresh-report-package-datasource-pending,75355:8356
+Hardware/scheduler-refresh-report-package-datasource-started-2.svg,Hardware,scheduler-refresh-report-package-datasource-started,75355:8353
+Hardware/autonomous-container-database.svg,Hardware,autonomous-container-database,477:2753
+Hardware/align-data.svg,Hardware,align-data,25101:7426
+Hardware/database-modules.svg,Hardware,database-modules,9623:6561
+Hardware/align-data-alt.svg,Hardware,align-data-alt,25101:7427
+Hardware/data-lake.svg,Hardware,data-lake,75355:8351
+Hardware/data-lake-ai.svg,Hardware,data-lake-ai,75355:8343
+Hardware/data-lake-alt.svg,Hardware,data-lake-alt,75355:8354
+Hardware/persistent-volume.svg,Hardware,persistent-volume,25101:7423
+Hardware/persistent-volume-claim.svg,Hardware,persistent-volume-claim,25101:7424
+Hardware/database-storage-class.svg,Hardware,database-storage-class,25101:7425
+Hardware/radio.svg,Hardware,radio,477:2769
+Hardware/storage.svg,Hardware,storage,477:2754
+Hardware/server.svg,Hardware,server,477:2755
+Hardware/instance-pool.svg,Hardware,instance-pool,477:2768
+Hardware/light-bulb.svg,Hardware,light-bulb,75355:8417
+Hardware/lightbulb-check.svg,Hardware,lightbulb-check,75355:8421
+Hardware/lightbulb-edit.svg,Hardware,lightbulb-edit,75355:8418
+Hardware/lightbulb-question.svg,Hardware,lightbulb-question,75355:8419
+Hardware/lightbulb-preferences.svg,Hardware,lightbulb-preferences,75355:8422
+Hardware/bulb-refresh.svg,Hardware,bulb-refresh,75355:8420
+Gender/accessibility.svg,Gender,accessibility,27048:6889
+Gender/female.svg,Gender,female,488:2058
+Gender/male.svg,Gender,male,488:2059
+Gender/girl.svg,Gender,girl,488:2060
+Gender/boy.svg,Gender,boy,488:2061
+Gender/adult-child.svg,Gender,adult-child,21444:8451
+Gender/adult-child-fill.svg,Gender,adult-child-fill,21444:8453
+Gender/child-adult-fill.svg,Gender,child-adult-fill,21444:8452
+Gender/middle-member.svg,Gender,middle-member,25101:6676
+Gender/parent-solid.svg,Gender,parent-solid,25101:6677
+Gender/child-solid.svg,Gender,child-solid,25101:6678
+Gender/person-rotation.svg,Gender,person-rotation,21444:8454
+Gender/venus.svg,Gender,venus,488:2062
+Gender/mars.svg,Gender,mars,488:2063
+Gender/mercury.svg,Gender,mercury,488:2064
+Gender/mars-double.svg,Gender,mars-double,488:2065
+Gender/venus-double.svg,Gender,venus-double,488:2066
+Gender/venus-mars.svg,Gender,venus-mars,488:2067
+Gender/mars-stroke-v.svg,Gender,mars-stroke-v,488:2068
+Gender/mars-stroke.svg,Gender,mars-stroke,488:2069
+Gender/mars-stroke-h.svg,Gender,mars-stroke-h,488:2070
+Gender/transgender.svg,Gender,transgender,488:2071
+Gender/neutral.svg,Gender,neutral,488:2072
+Food-and-Beverage/coffee.svg,Food and Beverage,coffee,21444:7744
+Food-and-Beverage/wine.svg,Food and Beverage,wine,21444:7741
+Food-and-Beverage/night-life.svg,Food and Beverage,night-life,21444:7742
+Food-and-Beverage/bottle-empty.svg,Food and Beverage,bottle-empty,75347:7836
+Food-and-Beverage/bottle-tag.svg,Food and Beverage,bottle-tag,75347:7838
+Food-and-Beverage/bottle-full.svg,Food and Beverage,bottle-full,75347:7837
+Food-and-Beverage/dining.svg,Food and Beverage,dining,21444:7917
+Food-and-Beverage/meal-in.svg,Food and Beverage,meal-in,21444:7913
+Food-and-Beverage/meal-out.svg,Food and Beverage,meal-out,21444:7915
+Food-and-Beverage/cutlery.svg,Food and Beverage,cutlery,75347:7834
+Food-and-Beverage/cutlery-off.svg,Food and Beverage,cutlery-off,75347:7833
+Food-and-Beverage/cutlery-heart.svg,Food and Beverage,cutlery-heart,75347:7835
+Food-and-Beverage/milk.svg,Food and Beverage,milk,21444:7932
+Food-and-Beverage/beer.svg,Food and Beverage,beer,21444:7743
+Food-and-Beverage/mustard.svg,Food and Beverage,mustard,21444:7934
+Food-and-Beverage/egg.svg,Food and Beverage,egg,21444:7928
+Food-and-Beverage/chicken.svg,Food and Beverage,chicken,21444:7926
+Food-and-Beverage/pork.svg,Food and Beverage,pork,21444:7937
+Food-and-Beverage/beef.svg,Food and Beverage,beef,21444:7921
+Food-and-Beverage/shrimp.svg,Food and Beverage,shrimp,21444:7927
+Food-and-Beverage/fish.svg,Food and Beverage,fish,21444:7929
+Food-and-Beverage/fish-alt.svg,Food and Beverage,fish-alt,75530:8968
+Food-and-Beverage/shellfish.svg,Food and Beverage,shellfish,21444:7933
+Food-and-Beverage/mango.svg,Food and Beverage,mango,21444:7931
+Food-and-Beverage/peach.svg,Food and Beverage,peach,21444:7935
+Food-and-Beverage/tomato.svg,Food and Beverage,tomato,21444:7940
+Food-and-Beverage/gummy.svg,Food and Beverage,gummy,75347:7839
+Food-and-Beverage/celery.svg,Food and Beverage,celery,21444:7923
+Food-and-Beverage/peanut.svg,Food and Beverage,peanut,21444:7936
+Food-and-Beverage/lupin.svg,Food and Beverage,lupin,21444:7930
+Food-and-Beverage/buckwheat.svg,Food and Beverage,buckwheat,21444:7922
+Food-and-Beverage/tree-nuts.svg,Food and Beverage,tree-nuts,21444:7941
+Food-and-Beverage/sesame.svg,Food and Beverage,sesame,21444:7938
+Food-and-Beverage/cereals.svg,Food and Beverage,cereals,21444:7924
+Food-and-Beverage/gluten.svg,Food and Beverage,gluten,21444:7925
+Food-and-Beverage/wheat.svg,Food and Beverage,wheat,21444:7942
+Food-and-Beverage/soybeans.svg,Food and Beverage,soybeans,21444:7939
+Documents-and-Files/attachment.svg,Documents and Files,attachment,354:1333
+Documents-and-Files/cloud.svg,Documents and Files,cloud,354:1334
+Documents-and-Files/cloud-off.svg,Documents and Files,cloud-off,354:1335
+Documents-and-Files/cloud-tag.svg,Documents and Files,cloud-tag,354:1336
+Documents-and-Files/cloud-upload.svg,Documents and Files,cloud-upload,354:1337
+Documents-and-Files/cloud-download.svg,Documents and Files,cloud-download,354:1338
+Documents-and-Files/folder.svg,Documents and Files,folder,354:1339
+Documents-and-Files/folder-shortcut.svg,Documents and Files,folder-shortcut,354:1340
+Documents-and-Files/folder-not-editable.svg,Documents and Files,folder-not-editable,25161:7576
+Documents-and-Files/folder-view-only.svg,Documents and Files,folder-view-only,25161:7577
+Documents-and-Files/folder-lock.svg,Documents and Files,folder-lock,632:8903
+Documents-and-Files/folder-accepted.svg,Documents and Files,folder-accepted,354:1341
+Documents-and-Files/folder-add.svg,Documents and Files,folder-add,354:1342
+Documents-and-Files/folder-remove.svg,Documents and Files,folder-remove,354:1343
+Documents-and-Files/folder-bookmark.svg,Documents and Files,folder-bookmark,354:1344
+Documents-and-Files/folder-download.svg,Documents and Files,folder-download,354:1345
+Documents-and-Files/folder-upload.svg,Documents and Files,folder-upload,77590:6068
+Documents-and-Files/library-fonts.svg,Documents and Files,library-fonts,354:1346
+Documents-and-Files/folder-shared.svg,Documents and Files,folder-shared,632:8904
+Documents-and-Files/folder-closed.svg,Documents and Files,folder-closed,75501:8647
+Documents-and-Files/folder-open.svg,Documents and Files,folder-open,354:1347
+Documents-and-Files/open-folder.svg,Documents and Files,open-folder,75501:8646
+Documents-and-Files/folders.svg,Documents and Files,folders,354:1348
+Documents-and-Files/folder-zip.svg,Documents and Files,folder-zip,87228:6202
+Documents-and-Files/folder-favorite.svg,Documents and Files,folder-favorite,77590:6069
+Documents-and-Files/folder-open-favorite.svg,Documents and Files,folder-open-favorite,77590:6070
+Documents-and-Files/folder-hierarchy.svg,Documents and Files,folder-hierarchy,354:1349
+Documents-and-Files/folder-hierarchy-2.svg,Documents and Files,folder-hierarchy,75529:8846
+Documents-and-Files/file-doc.svg,Documents and Files,file-doc,354:1350
+Documents-and-Files/file-doc-alt.svg,Documents and Files,file-doc-alt,354:1351
+Documents-and-Files/file-generic.svg,Documents and Files,file-generic,354:1352
+Documents-and-Files/file.svg,Documents and Files,file,340:1443
+Documents-and-Files/acl-export.svg,Documents and Files,acl-export,354:1353
+Documents-and-Files/acl-import.svg,Documents and Files,acl-import,354:1354
+Documents-and-Files/file-save.svg,Documents and Files,file-save,25161:7574
+Documents-and-Files/file-stage.svg,Documents and Files,file-stage,340:1448
+Documents-and-Files/document-check.svg,Documents and Files,document-check,340:1456
+Documents-and-Files/document-error.svg,Documents and Files,document-error,340:1457
+Documents-and-Files/file-add.svg,Documents and Files,file-add,340:1447
+Documents-and-Files/add-create-page.svg,Documents and Files,add-create-page,340:1446
+Documents-and-Files/file-remove.svg,Documents and Files,file-remove,340:1449
+Documents-and-Files/add-edit-page.svg,Documents and Files,add-edit-page,340:1451
+Documents-and-Files/add-detail-page.svg,Documents and Files,add-detail-page,340:1452
+Documents-and-Files/file-invalid.svg,Documents and Files,file-invalid,340:1454
+Documents-and-Files/file-view-details.svg,Documents and Files,file-view-details,340:1459
+Documents-and-Files/file-hide.svg,Documents and Files,file-hide,75501:8641
+Documents-and-Files/document-link.svg,Documents and Files,document-link,340:1455
+Documents-and-Files/page-comments.svg,Documents and Files,page-comments,75342:7264
+Documents-and-Files/file-error.svg,Documents and Files,file-error,340:1458
+Documents-and-Files/document-pin.svg,Documents and Files,document-pin,340:1461
+Documents-and-Files/document-attachment.svg,Documents and Files,document-attachment,340:1462
+Documents-and-Files/support-services.svg,Documents and Files,support-services,340:1453
+Documents-and-Files/file-unknown-alt.svg,Documents and Files,file-unknown-alt,87228:6203
+Documents-and-Files/document-withdraw.svg,Documents and Files,document-withdraw,25161:7575
+Documents-and-Files/recent-change.svg,Documents and Files,recent-change,25105:6986
+Documents-and-Files/file-dot-s.svg,Documents and Files,file-dot-s,75342:7065
+Documents-and-Files/file-checked.svg,Documents and Files,file-checked,75342:7047
+Documents-and-Files/file-unchecked.svg,Documents and Files,file-unchecked,75342:7072
+Documents-and-Files/file-list-bullets.svg,Documents and Files,file-list-bullets,75501:8642
+Documents-and-Files/file-edit.svg,Documents and Files,file-edit,75342:7020
+Documents-and-Files/file-timestamp.svg,Documents and Files,file-timestamp,75342:7064
+Documents-and-Files/file-dot.svg,Documents and Files,file-dot,75342:7058
+Documents-and-Files/file-one.svg,Documents and Files,file-one,75342:7046
+Documents-and-Files/file-two.svg,Documents and Files,file-two,75342:7070
+Documents-and-Files/file-three.svg,Documents and Files,file-three,75342:7053
+Documents-and-Files/file-unavailable.svg,Documents and Files,file-unavailable,340:1444
+Documents-and-Files/at-sign.svg,Documents and Files,at-sign,340:1495
+Documents-and-Files/tag.svg,Documents and Files,tag,340:1483
+Documents-and-Files/journal-shortcut.svg,Documents and Files,journal-shortcut,25101:7173
+Documents-and-Files/invoice-create.svg,Documents and Files,invoice-create,340:1464
+Documents-and-Files/content-item.svg,Documents and Files,content-item,340:1434
+Documents-and-Files/tabs-versions.svg,Documents and Files,tabs-versions,75501:8640
+Documents-and-Files/embedded-map.svg,Documents and Files,embedded-map,75530:9011
+Documents-and-Files/receipt-extraction.svg,Documents and Files,receipt-extraction,25101:7159
+Documents-and-Files/door.svg,Documents and Files,door,340:1482
+Documents-and-Files/tags.svg,Documents and Files,tags,340:1484
+Documents-and-Files/file-text.svg,Documents and Files,file-text,340:1465
+Documents-and-Files/invoice-extraction.svg,Documents and Files,invoice-extraction,25101:7161
+Documents-and-Files/journal.svg,Documents and Files,journal,340:1474
+Documents-and-Files/page-fragment.svg,Documents and Files,page-fragment,340:1445
+Documents-and-Files/content-item-detail.svg,Documents and Files,content-item-detail,340:1435
+Documents-and-Files/journals.svg,Documents and Files,journals,340:1476
+Documents-and-Files/content-item-dynamic.svg,Documents and Files,content-item-dynamic,633:157570
+Documents-and-Files/license-extraction.svg,Documents and Files,license-extraction,25101:7162
+Documents-and-Files/invoice-edit.svg,Documents and Files,invoice-edit,340:1466
+Documents-and-Files/document-tag.svg,Documents and Files,document-tag,25101:7160
+Documents-and-Files/passport-extraction.svg,Documents and Files,passport-extraction,25101:7163
+Documents-and-Files/compartment.svg,Documents and Files,compartment,340:1485
+Documents-and-Files/content-item-placeholder.svg,Documents and Files,content-item-placeholder,340:1436
+Documents-and-Files/publication.svg,Documents and Files,publication,340:1477
+Documents-and-Files/file-other.svg,Documents and Files,file-other,340:1467
+Documents-and-Files/content-item-list.svg,Documents and Files,content-item-list,340:1437
+Documents-and-Files/clock-information.svg,Documents and Files,clock-information,75501:8644
+Documents-and-Files/document-gear.svg,Documents and Files,document-gear,340:1460
+Documents-and-Files/list-folder.svg,Documents and Files,list-folder,340:1486
+Documents-and-Files/unpublish.svg,Documents and Files,unpublish,340:1469
+Documents-and-Files/import-from-csv.svg,Documents and Files,import-from-csv,340:1468
+Documents-and-Files/library.svg,Documents and Files,library,340:1478
+Documents-and-Files/library-up.svg,Documents and Files,library-up,340:1479
+Documents-and-Files/ai-books.svg,Documents and Files,ai-books,83222:6194
+Documents-and-Files/task.svg,Documents and Files,task,340:1493
+Documents-and-Files/progress-list-alt.svg,Documents and Files,progress-list-alt,25101:7166
+Documents-and-Files/progress-list-settings.svg,Documents and Files,progress-list-settings,25101:7168
+Documents-and-Files/progress-list-success.svg,Documents and Files,progress-list-success,25101:7169
+Documents-and-Files/progress-list-pending.svg,Documents and Files,progress-list-pending,25101:7167
+Documents-and-Files/progress-list-error.svg,Documents and Files,progress-list-error,25101:7170
+Documents-and-Files/progress-list-cancelled.svg,Documents and Files,progress-list-cancelled,25101:7171
+Documents-and-Files/page-fragment-container.svg,Documents and Files,page-fragment-container,340:1487
+Documents-and-Files/note.svg,Documents and Files,note,340:1488
+Documents-and-Files/notes.svg,Documents and Files,notes,340:1438
+Documents-and-Files/notes-add.svg,Documents and Files,notes-add,340:1491
+Documents-and-Files/note-arrow.svg,Documents and Files,note-arrow,83203:6072
+Documents-and-Files/file-sync.svg,Documents and Files,file-sync,340:1470
+Documents-and-Files/content-item-search.svg,Documents and Files,content-item-search,340:1439
+Documents-and-Files/list-document.svg,Documents and Files,list-document,340:1450
+Documents-and-Files/document-gears.svg,Documents and Files,document-gears,633:157574
+Documents-and-Files/other-assets.svg,Documents and Files,other-assets,340:1489
+Documents-and-Files/create-options.svg,Documents and Files,create-options,340:1440
+Documents-and-Files/draft.svg,Documents and Files,draft,340:1471
+Documents-and-Files/root-page.svg,Documents and Files,root-page,340:1472
+Documents-and-Files/id-card.svg,Documents and Files,id-card,340:1490
+Documents-and-Files/book.svg,Documents and Files,book,340:1480
+Documents-and-Files/data-attribute.svg,Documents and Files,data-attribute,25101:7156
+Documents-and-Files/data-measure.svg,Documents and Files,data-measure,25101:7157
+Documents-and-Files/data-location.svg,Documents and Files,data-location,25101:7192
+Documents-and-Files/notes-dynamic.svg,Documents and Files,notes-dynamic,340:1441
+Documents-and-Files/invoice.svg,Documents and Files,invoice,25101:7165
+Documents-and-Files/get-options.svg,Documents and Files,get-options,340:1442
+Documents-and-Files/invoice-edit-2.svg,Documents and Files,invoice-edit,25101:7164
+Documents-and-Files/data-time.svg,Documents and Files,data-time,25101:7158
+Documents-and-Files/edit-excel.svg,Documents and Files,edit-excel,340:1463
+Documents-and-Files/layers.svg,Documents and Files,layers,340:1492
+Documents-and-Files/ai-layers.svg,Documents and Files,ai-layers,83222:6193
+Documents-and-Files/legal-document.svg,Documents and Files,legal-document,75501:8645
+Documents-and-Files/file-feedback-pending.svg,Documents and Files,file-feedback-pending,75342:7263
+Documents-and-Files/file-feedback-check.svg,Documents and Files,file-feedback-check,75342:7265
+Documents-and-Files/page-content.svg,Documents and Files,page-content,75342:7266
+Documents-and-Files/page-review.svg,Documents and Files,page-review,75342:7267
+Documents-and-Files/file-feedback-cancel.svg,Documents and Files,file-feedback-cancel,75342:7268
+Documents-and-Files/file-note.svg,Documents and Files,file-note,75342:7258
+Documents-and-Files/page-content-table.svg,Documents and Files,page-content-table,75342:7269
+Documents-and-Files/file-refresh-check.svg,Documents and Files,file-refresh-check,75342:7259
+Documents-and-Files/file-refresh-check-2.svg,Documents and Files,file-refresh-check,75501:8643
+Documents-and-Files/page-sign-off.svg,Documents and Files,page-sign-off,75342:7270
+Documents-and-Files/page-current-version.svg,Documents and Files,page-current-version,75342:7271
+Documents-and-Files/page-embedded.svg,Documents and Files,page-embedded,75342:7272
+Documents-and-Files/document-author.svg,Documents and Files,document-author,75342:7262
+Documents-and-Files/project-alt.svg,Documents and Files,project-alt,633:157572
+Documents-and-Files/data-document.svg,Documents and Files,data-document,1407:7101
+Documents-and-Files/documents.svg,Documents and Files,documents,340:1473
+Documents-and-Files/file-text-gear.svg,Documents and Files,file-text-gear,1239:8363
+Documents-and-Files/book-refresh.svg,Documents and Files,book-refresh,340:1481
+Documents-and-Files/file-audio.svg,Documents and Files,file-audio,354:1355
+Documents-and-Files/file-audio-shortcut.svg,Documents and Files,file-audio-shortcut,354:1356
+Documents-and-Files/file-avro.svg,Documents and Files,file-avro,83222:6191
+Documents-and-Files/file-code.svg,Documents and Files,file-code,354:1357
+Documents-and-Files/file-code-shortcut.svg,Documents and Files,file-code-shortcut,354:1358
+Documents-and-Files/file-image.svg,Documents and Files,file-image,354:1359
+Documents-and-Files/file-image-shortcut.svg,Documents and Files,file-image-shortcut,354:1360
+Documents-and-Files/file-media.svg,Documents and Files,file-media,354:1361
+Documents-and-Files/file-media-shortcut.svg,Documents and Files,file-media-shortcut,354:1362
+Documents-and-Files/file-music.svg,Documents and Files,file-music,354:1363
+Documents-and-Files/file-music-shortcut.svg,Documents and Files,file-music-shortcut,354:1364
+Documents-and-Files/file-presentation.svg,Documents and Files,file-presentation,354:1365
+Documents-and-Files/file-presentation-shortcut.svg,Documents and Files,file-presentation-shortcut,354:1366
+Documents-and-Files/file-spreadsheet.svg,Documents and Files,file-spreadsheet,354:1367
+Documents-and-Files/file-spreadsheet-shortcut.svg,Documents and Files,file-spreadsheet-shortcut,354:1368
+Documents-and-Files/file-unknown.svg,Documents and Files,file-unknown,354:1369
+Documents-and-Files/file-unknown-shortcut.svg,Documents and Files,file-unknown-shortcut,354:1370
+Documents-and-Files/file-video.svg,Documents and Files,file-video,354:1371
+Documents-and-Files/file-video-shortcut.svg,Documents and Files,file-video-shortcut,354:1372
+Documents-and-Files/file-web.svg,Documents and Files,file-web,354:1373
+Documents-and-Files/file-web-shortcut.svg,Documents and Files,file-web-shortcut,354:1374
+Documents-and-Files/file-acrobat.svg,Documents and Files,file-acrobat,354:1375
+Documents-and-Files/file-acrobat-shortcut.svg,Documents and Files,file-acrobat-shortcut,354:1376
+Documents-and-Files/file-bin.svg,Documents and Files,file-bin,354:1377
+Documents-and-Files/file-bin-shortcut.svg,Documents and Files,file-bin-shortcut,354:1378
+Documents-and-Files/file-bom.svg,Documents and Files,file-bom,354:1379
+Documents-and-Files/file-css.svg,Documents and Files,file-css,354:1380
+Documents-and-Files/file-css-shortcut.svg,Documents and Files,file-css-shortcut,354:1381
+Documents-and-Files/file-csv.svg,Documents and Files,file-csv,354:1382
+Documents-and-Files/file-csv-shortcut.svg,Documents and Files,file-csv-shortcut,354:1383
+Documents-and-Files/file-document.svg,Documents and Files,file-document,354:1384
+Documents-and-Files/file-doc-shortcut.svg,Documents and Files,file-doc-shortcut,354:1385
+Documents-and-Files/file-dwg.svg,Documents and Files,file-dwg,354:1386
+Documents-and-Files/file-dwg-shortcut.svg,Documents and Files,file-dwg-shortcut,354:1387
+Documents-and-Files/file-excel.svg,Documents and Files,file-excel,354:1388
+Documents-and-Files/file-excel-shortcut.svg,Documents and Files,file-excel-shortcut,354:1389
+Documents-and-Files/export-excel-data.svg,Documents and Files,export-excel-data,354:1390
+Documents-and-Files/import-excel-data.svg,Documents and Files,import-excel-data,354:1391
+Documents-and-Files/file-google-sheets.svg,Documents and Files,file-google-sheets,354:1392
+Documents-and-Files/file-google-sheets-shortcut.svg,Documents and Files,file-google-sheets-shortcut,354:1393
+Documents-and-Files/file-html.svg,Documents and Files,file-html,354:1394
+Documents-and-Files/file-html-shortcut.svg,Documents and Files,file-html-shortcut,354:1395
+Documents-and-Files/file-ifc.svg,Documents and Files,file-ifc,354:1396
+Documents-and-Files/file-ifc-shortcut.svg,Documents and Files,file-ifc-shortcut,354:1397
+Documents-and-Files/file-img.svg,Documents and Files,file-img,354:1398
+Documents-and-Files/file-img-shortcut.svg,Documents and Files,file-img-shortcut,354:1399
+Documents-and-Files/file-jar.svg,Documents and Files,file-jar,354:1400
+Documents-and-Files/file-jar-shortcut.svg,Documents and Files,file-jar-shortcut,354:1401
+Documents-and-Files/file-java.svg,Documents and Files,file-java,354:1402
+Documents-and-Files/file-java-shortcut.svg,Documents and Files,file-java-shortcut,354:1403
+Documents-and-Files/file-js.svg,Documents and Files,file-js,354:1404
+Documents-and-Files/file-js-shortcut.svg,Documents and Files,file-js-shortcut,354:1405
+Documents-and-Files/file-json.svg,Documents and Files,file-json,354:1406
+Documents-and-Files/file-json-shortcut.svg,Documents and Files,file-json-shortcut,354:1407
+Documents-and-Files/file-pdf.svg,Documents and Files,file-pdf,354:1408
+Documents-and-Files/file-pdf-shortcut.svg,Documents and Files,file-pdf-shortcut,354:1409
+Documents-and-Files/file-pom.svg,Documents and Files,file-pom,354:1410
+Documents-and-Files/file-pom-shortcut.svg,Documents and Files,file-pom-shortcut,354:1411
+Documents-and-Files/file-powerpoint.svg,Documents and Files,file-powerpoint,354:1412
+Documents-and-Files/file-powerpoint-shortcut.svg,Documents and Files,file-powerpoint-shortcut,354:1413
+Documents-and-Files/file-ppt.svg,Documents and Files,file-ppt,354:1414
+Documents-and-Files/file-ppt-shortcut.svg,Documents and Files,file-ppt-shortcut,354:1415
+Documents-and-Files/file-scss.svg,Documents and Files,file-scss,354:1416
+Documents-and-Files/file-scss-shortcut.svg,Documents and Files,file-scss-shortcut,354:1417
+Documents-and-Files/file-tar.svg,Documents and Files,file-tar,354:1418
+Documents-and-Files/file-tar-shortcut.svg,Documents and Files,file-tar-shortcut,354:1419
+Documents-and-Files/file-txt.svg,Documents and Files,file-txt,354:1420
+Documents-and-Files/file-txt-shortcut.svg,Documents and Files,file-txt-shortcut,354:1421
+Documents-and-Files/file-war.svg,Documents and Files,file-war,354:1422
+Documents-and-Files/file-war-shortcut.svg,Documents and Files,file-war-shortcut,354:1423
+Documents-and-Files/file-word.svg,Documents and Files,file-word,354:1424
+Documents-and-Files/file-word-shortcut.svg,Documents and Files,file-word-shortcut,354:1425
+Documents-and-Files/file-xbrl.svg,Documents and Files,file-xbrl,354:1426
+Documents-and-Files/file-xbrl-shortcut.svg,Documents and Files,file-xbrl-shortcut,354:1427
+Documents-and-Files/file-xbrl-template.svg,Documents and Files,file-xbrl-template,354:1428
+Documents-and-Files/file-xbrl-template-shortcut.svg,Documents and Files,file-xbrl-template-shortcut,354:1429
+Documents-and-Files/file-xls.svg,Documents and Files,file-xls,354:1430
+Documents-and-Files/file-xls-shortcut.svg,Documents and Files,file-xls-shortcut,354:1431
+Documents-and-Files/file-xml.svg,Documents and Files,file-xml,354:1432
+Documents-and-Files/file-xml-shortcut.svg,Documents and Files,file-xml-shortcut,354:1433
+Documents-and-Files/file-zip.svg,Documents and Files,file-zip,354:1434
+Documents-and-Files/file-zip-shortcut.svg,Documents and Files,file-zip-shortcut,354:1435
+Documents-and-Files/file-unzip.svg,Documents and Files,file-unzip,929:10998
+Documents-and-Files/file-zip-alt.svg,Documents and Files,file-zip-alt,354:1436
+Documents-and-Files/file-zip-alt-shortcut.svg,Documents and Files,file-zip-alt-shortcut,354:1437
+Documents-and-Files/file-3gp.svg,Documents and Files,file-3gp,75342:7021
+Documents-and-Files/file-3gp-2.svg,Documents and Files,file-3gp,75342:7078
+Documents-and-Files/file-7z.svg,Documents and Files,file-7z,75342:7045
+Documents-and-Files/file-aac.svg,Documents and Files,file-aac,75342:7027
+Documents-and-Files/file-aac-2.svg,Documents and Files,file-aac,75342:7075
+Documents-and-Files/file-aiff.svg,Documents and Files,file-aiff,75342:7033
+Documents-and-Files/file-aiff-2.svg,Documents and Files,file-aiff,75342:7079
+Documents-and-Files/file-avi.svg,Documents and Files,file-avi,75342:7034
+Documents-and-Files/file-avi-2.svg,Documents and Files,file-avi,75342:7074
+Documents-and-Files/file-bmp.svg,Documents and Files,file-bmp,75342:7030
+Documents-and-Files/file-bz2.svg,Documents and Files,file-bz2,75342:7061
+Documents-and-Files/file-caf.svg,Documents and Files,file-caf,75342:7025
+Documents-and-Files/file-caf-2.svg,Documents and Files,file-caf,75342:7040
+Documents-and-Files/file-dgn.svg,Documents and Files,file-dgn,75342:7052
+Documents-and-Files/file-docx.svg,Documents and Files,file-docx,75342:7080
+Documents-and-Files/file-e57.svg,Documents and Files,file-e57,75342:7071
+Documents-and-Files/file-exe.svg,Documents and Files,file-exe,75342:7026
+Documents-and-Files/file-exe-2.svg,Documents and Files,file-exe,75342:7073
+Documents-and-Files/file-flv.svg,Documents and Files,file-flv,75342:7044
+Documents-and-Files/file-gif.svg,Documents and Files,file-gif,75342:7049
+Documents-and-Files/file-gz.svg,Documents and Files,file-gz,75342:7056
+Documents-and-Files/file-htm.svg,Documents and Files,file-htm,75342:7076
+Documents-and-Files/file-ini.svg,Documents and Files,file-ini,75342:7032
+Documents-and-Files/file-ini-2.svg,Documents and Files,file-ini,75342:7069
+Documents-and-Files/file-iso.svg,Documents and Files,file-iso,75342:7067
+Documents-and-Files/file-jpe.svg,Documents and Files,file-jpe,75342:7057
+Documents-and-Files/file-jpeg.svg,Documents and Files,file-jpeg,75342:7042
+Documents-and-Files/file-jpg.svg,Documents and Files,file-jpg,75342:7037
+Documents-and-Files/file-las.svg,Documents and Files,file-las,75342:7035
+Documents-and-Files/file-laz.svg,Documents and Files,file-laz,75342:7041
+Documents-and-Files/file-m4a.svg,Documents and Files,file-m4a,75342:7055
+Documents-and-Files/file-mov.svg,Documents and Files,file-mov,75342:7036
+Documents-and-Files/file-mp3.svg,Documents and Files,file-mp3,75342:7051
+Documents-and-Files/file-mp4.svg,Documents and Files,file-mp4,75342:7063
+Documents-and-Files/file-mpeg.svg,Documents and Files,file-mpeg,75342:7028
+Documents-and-Files/file-mpg.svg,Documents and Files,file-mpg,75342:7022
+Documents-and-Files/file-mpp.svg,Documents and Files,file-mpp,75342:7043
+Documents-and-Files/file-nwc.svg,Documents and Files,file-nwc,25161:7580
+Documents-and-Files/file-nwd.svg,Documents and Files,file-nwd,25161:7581
+Documents-and-Files/file-nwf.svg,Documents and Files,file-nwf,25161:7579
+Documents-and-Files/file-png.svg,Documents and Files,file-png,75342:7068
+Documents-and-Files/file-pptx.svg,Documents and Files,file-pptx,75342:7029
+Documents-and-Files/file-parquet.svg,Documents and Files,file-parquet,83222:6192
+Documents-and-Files/file-rar.svg,Documents and Files,file-rar,75342:7048
+Documents-and-Files/file-rtf.svg,Documents and Files,file-rtf,75342:7023
+Documents-and-Files/file-rvt.svg,Documents and Files,file-rvt,25161:7578
+Documents-and-Files/file-tif.svg,Documents and Files,file-tif,75342:7059
+Documents-and-Files/file-tiff.svg,Documents and Files,file-tiff,75342:7024
+Documents-and-Files/file-wav.svg,Documents and Files,file-wav,75342:7060
+Documents-and-Files/file-webm.svg,Documents and Files,file-webm,75342:7050
+Documents-and-Files/file-webp.svg,Documents and Files,file-webp,75342:7062
+Documents-and-Files/file-wma.svg,Documents and Files,file-wma,75342:7066
+Documents-and-Files/file-wma-2.svg,Documents and Files,file-wma,75342:7081
+Documents-and-Files/file-wmv.svg,Documents and Files,file-wmv,75342:7054
+Documents-and-Files/file-wmv-2.svg,Documents and Files,file-wmv,75342:7082
+Documents-and-Files/file-xlc.svg,Documents and Files,file-xlc,75342:7031
+Documents-and-Files/file-xlc-2.svg,Documents and Files,file-xlc,75342:7083
+Documents-and-Files/file-xlsx.svg,Documents and Files,file-xlsx,75342:7038
+Documents-and-Files/file-zipx.svg,Documents and Files,file-zipx,75342:7039
+Documents-and-Files/file-py.svg,Documents and Files,file-py,75342:7260
+Documents-and-Files/file-sql.svg,Documents and Files,file-sql,75342:7261
+Email/send-message.svg,Email,send-message,25101:7242
+Email/send.svg,Email,send,352:4771
+Email/email.svg,Email,email,352:4758
+Email/email-s.svg,Email,email-s,75355:8235
+Email/email-unread.svg,Email,email-unread,352:4759
+Email/envelope-open.svg,Email,envelope-open,352:4760
+Email/email-close.svg,Email,email-close,352:4762
+Email/email-check.svg,Email,email-check,75355:8236
+Email/email-information.svg,Email,email-information,75355:8237
+Email/email-settings.svg,Email,email-settings,25101:7239
+Email/email-schedule.svg,Email,email-schedule,352:4761
+Email/email-information-alt.svg,Email,email-information-alt,75355:8238
+Email/inbox.svg,Email,inbox,352:4763
+Email/inbox-add.svg,Email,inbox-add,352:4764
+Email/outbox.svg,Email,outbox,352:4765
+Email/archive-email.svg,Email,archive-email,352:4766
+Email/show-quoted-text.svg,Email,show-quoted-text,352:4774
+Email/mailing-campaign.svg,Email,mailing-campaign,25101:7241
+Email/inbox-item-template.svg,Email,inbox-item-template,75530:8960
+Email/flag.svg,Email,flag,352:4767
+Email/flagged.svg,Email,Email / flagged,352:4776
+Email/flagged-s.svg,Email,Email / flagged-s,352:4777
+Email/email-reply.svg,Email,email-reply,352:4768
+Email/email-reply-all.svg,Email,email-reply-all,352:4769
+Email/email-forward.svg,Email,email-forward,352:4770
+Email/link-alt.svg,Email,link-alt,1407:7150
+Email/unlink-alt.svg,Email,unlink-alt,1407:7151
+Email/add-link.svg,Email,add-link,25101:7240
+Email/remove-link.svg,Email,remove-link,75530:8961
+Email/external-attachment.svg,Email,external-attachment,75530:8962
+Email/link.svg,Email,link,352:4772
+Email/unlink.svg,Email,unlink,352:4773
+Email/beaker.svg,Email,beaker,352:4775
+Editor/undo.svg,Editor,Editor / undo,350:3650
+Editor/redo.svg,Editor,redo,350:3651
+Editor/undo-alt.svg,Editor,undo-alt,350:3652
+Editor/print.svg,Editor,print,350:3653
+Editor/cut.svg,Editor,cut,350:3702
+Editor/eraser.svg,Editor,eraser,350:3703
+Editor/free-hand.svg,Editor,free-hand,350:3714
+Editor/free-hand-add.svg,Editor,free-hand-add,25101:7322
+Editor/edit-erase.svg,Editor,edit-erase,75355:8088
+Editor/edit-clear-partial.svg,Editor,edit-clear-partial,75355:8085
+Editor/edit-clear-all.svg,Editor,edit-clear-all,75355:8087
+Editor/paint-bucket.svg,Editor,paint-bucket,28443:7004
+Editor/highlight.svg,Editor,highlight,350:3715
+Editor/copy-format.svg,Editor,copy-format,350:3704
+Editor/attach-file.svg,Editor,attach-file,350:3707
+Editor/attach-add.svg,Editor,attach-add,25101:7321
+Editor/zoom-alt.svg,Editor,zoom-alt,25101:7317
+Editor/zoom-in.svg,Editor,zoom-in,350:3654
+Editor/zoom-out.svg,Editor,zoom-out,350:3655
+Editor/find-replace.svg,Editor,find-replace,25101:7320
+Editor/smart-search.svg,Editor,smart-search,25101:7311
+Editor/type-string.svg,Editor,type-string,1224:8437
+Editor/type-string-small.svg,Editor,type-string-small,1224:8432
+Editor/case-change.svg,Editor,case-change,350:3656
+Editor/font-family.svg,Editor,font-family,25101:7323
+Editor/font-style.svg,Editor,font-style,25101:7324
+Editor/font-size.svg,Editor,font-size,25101:7325
+Editor/subscript.svg,Editor,subscript,25101:7326
+Editor/superscript.svg,Editor,superscript,25101:7327
+Editor/squiggly.svg,Editor,squiggly,350:3713
+Editor/text-color.svg,Editor,text-color,350:3661
+Editor/background-color.svg,Editor,background-color,350:3662
+Editor/type-string-input.svg,Editor,type-string-input,1224:8438
+Editor/list-themes.svg,Editor,list-themes,1224:8439
+Editor/letter-space.svg,Editor,letter-space,87227:6155
+Editor/monospace.svg,Editor,monospace,87227:6156
+Editor/starts-with.svg,Editor,starts-with,1224:8433
+Editor/ends-with.svg,Editor,ends-with,1224:8434
+Editor/contains.svg,Editor,contains,1224:8435
+Editor/pattern-match.svg,Editor,pattern-match,1224:8436
+Editor/format-shapes.svg,Editor,format-shapes,350:3712
+Editor/bold.svg,Editor,bold,350:3657
+Editor/bold-alt.svg,Editor,bold-alt,1351:7560
+Editor/italics.svg,Editor,italics,350:3658
+Editor/underline.svg,Editor,underline,350:3659
+Editor/strikethrough.svg,Editor,strikethrough,1351:7559
+Editor/paragraph.svg,Editor,paragraph,350:3687
+Editor/function.svg,Editor,function,350:3720
+Editor/text.svg,Editor,text,350:3708
+Editor/remove-formatting.svg,Editor,remove-formatting,350:3667
+Editor/text-kerning.svg,Editor,text-kerning,350:3665
+Editor/text-leading.svg,Editor,text-leading,350:3666
+Editor/small-caps.svg,Editor,small-caps,350:3668
+Editor/all-caps.svg,Editor,all-caps,350:3669
+Editor/paragraph-alt.svg,Editor,paragraph-alt,25101:7380
+Editor/heading-one.svg,Editor,heading-one,25101:7377
+Editor/heading-two.svg,Editor,heading-two,25101:7378
+Editor/heading-three.svg,Editor,heading-three,25101:7395
+Editor/heading-four.svg,Editor,heading-four,25101:7379
+Editor/autocomplete.svg,Editor,autocomplete,25101:7310
+Editor/word.svg,Editor,word,87227:6158
+Editor/match-whole-word.svg,Editor,match-whole-word,350:3706
+Editor/words.svg,Editor,words,350:3664
+Editor/blockquote.svg,Editor,blockquote,350:3663
+Editor/first-paragraph.svg,Editor,first-paragraph,1351:7580
+Editor/word-text.svg,Editor,word-text,87227:6157
+Editor/align-left.svg,Editor,align-left,350:3670
+Editor/align-center.svg,Editor,align-center,350:3671
+Editor/align-right.svg,Editor,align-right,350:3672
+Editor/justify-all.svg,Editor,justify-all,350:3673
+Editor/justify-left.svg,Editor,justify-left,350:3674
+Editor/justify-center.svg,Editor,justify-center,350:3675
+Editor/justify-right.svg,Editor,justify-right,350:3676
+Editor/leading-default.svg,Editor,leading-default,350:3677
+Editor/leading-increase.svg,Editor,leading-increase,350:3678
+Editor/filter.svg,Editor,filter,350:3725
+Editor/sort-by-size.svg,Editor,sort-by-size,350:3722
+Editor/increase-indent.svg,Editor,increase-indent,350:3679
+Editor/decrease-indent.svg,Editor,decrease-indent,350:3680
+Editor/margins-decrease.svg,Editor,margins-decrease,350:3681
+Editor/margins-increase.svg,Editor,margins-increase,350:3682
+Editor/bullets.svg,Editor,bullets,350:3683
+Editor/list-bulleted.svg,Editor,list-bulleted,25101:6672
+Editor/number-list.svg,Editor,number-list,350:3684
+Editor/format.svg,Editor,format,350:3685
+Editor/paragraph-line.svg,Editor,paragraph-line,350:3686
+Editor/indicate-change.svg,Editor,indicate-change,75355:8092
+Editor/paragraph-line-shortcut.svg,Editor,paragraph-line-shortcut,25101:7328
+Editor/space-decrease.svg,Editor,space-decrease,350:3689
+Editor/space-increase.svg,Editor,space-increase,350:3690
+Editor/expand-all.svg,Editor,expand-all,28443:7070
+Editor/collapse-all.svg,Editor,collapse-all,28443:7071
+Editor/wrap-line.svg,Editor,wrap-line,350:3691
+Editor/filter-alt.svg,Editor,filter-alt,350:3729
+Editor/filter-settings.svg,Editor,filter-settings,633:9036
+Editor/reset-filters.svg,Editor,reset-filters,350:3730
+Editor/filter-alt-off.svg,Editor,filter-alt-off,350:3731
+Editor/limit-by.svg,Editor,limit-by,350:3732
+Editor/filter-visualization.svg,Editor,filter-visualization,350:3733
+Editor/filters-database.svg,Editor,filters-database,1169:8430
+Editor/filter-search.svg,Editor,filter-search,1351:7575
+Editor/no-color.svg,Editor,no-color,75355:8086
+Editor/copy.svg,Editor,copy,350:3692
+Editor/add-duplicate.svg,Editor,add-duplicate,29355:10176
+Editor/vector.svg,Editor,vector,25101:7316
+Editor/override.svg,Editor,override,350:3693
+Editor/clipboard.svg,Editor,clipboard,350:3694
+Editor/clipboard-check-alt.svg,Editor,clipboard-check-alt,29355:10185
+Editor/paste.svg,Editor,paste,350:3695
+Editor/paste-text.svg,Editor,paste-text,350:3696
+Editor/clipboard-up.svg,Editor,clipboard-up,350:3697
+Editor/clipboard-down.svg,Editor,clipboard-down,350:3698
+Editor/clipboard-list.svg,Editor,clipboard-list,350:3699
+Editor/clear-clipboard.svg,Editor,clear-clipboard,350:3701
+Editor/clipboard-add.svg,Editor,clipboard-add,1351:7564
+Editor/clipboard-check.svg,Editor,clipboard-check,25101:7330
+Editor/clipboard-detail.svg,Editor,clipboard-detail,350:3700
+Editor/clipboard-arrow.svg,Editor,clipboard-arrow,29355:10184
+Editor/clipboard-list-2.svg,Editor,clipboard-list,32415:7459
+Editor/select-all.svg,Editor,select-all,350:3734
+Editor/select-text.svg,Editor,select-text,350:3735
+Editor/enlarge.svg,Editor,enlarge,25101:7329
+Editor/rename.svg,Editor,rename,350:3705
+Editor/fixed-height.svg,Editor,fixed-height,25101:7307
+Editor/fixed-width.svg,Editor,fixed-width,25101:7306
+Editor/line-inclined.svg,Editor,line-inclined,350:3709
+Editor/polyline.svg,Editor,polyline,350:3710
+Editor/rectangle-cloud.svg,Editor,rectangle-cloud,350:3711
+Editor/signature.svg,Editor,signature,350:3716
+Editor/stamp.svg,Editor,stamp,350:3717
+Editor/stamp-dynamic.svg,Editor,stamp-dynamic,350:3718
+Editor/call-out.svg,Editor,call-out,350:3719
+Editor/sort.svg,Editor,sort,350:3721
+Editor/sort-relevance-high.svg,Editor,sort-relevance-high,350:3723
+Editor/sort-relevance-low.svg,Editor,sort-relevance-low,350:3724
+Editor/vertical-align-top.svg,Editor,vertical-align-top,350:3726
+Editor/vertical-align-center.svg,Editor,vertical-align-center,350:3727
+Editor/vertical-align-bottom.svg,Editor,vertical-align-bottom,350:3728
+Editor/edge-to-edge.svg,Editor,edge-to-edge,25101:7305
+Editor/marquee.svg,Editor,marquee,350:3736
+Editor/move.svg,Editor,move,350:3737
+Editor/rotate-ccw.svg,Editor,rotate-ccw,350:3738
+Editor/rotate-cw.svg,Editor,rotate-cw,350:3739
+Editor/rotations-lock.svg,Editor,rotations-lock,350:3740
+Editor/separator.svg,Editor,separator,350:3741
+Editor/pagination.svg,Editor,pagination,350:3742
+Editor/th-list.svg,Editor,th-list,350:3743
+Editor/merge-columns.svg,Editor,merge-columns,350:3744
+Editor/merge-rows.svg,Editor,merge-rows,350:3745
+Editor/copy-field-from.svg,Editor,copy-field-from,350:3746
+Editor/copy-field-to.svg,Editor,copy-field-to,350:3747
+Editor/summary.svg,Editor,summary,350:3748
+Editor/summary-block.svg,Editor,summary-block,350:3749
+Editor/article-summary.svg,Editor,article-summary,350:3750
+Editor/article-detail.svg,Editor,article-detail,350:3751
+Editor/custom-article-header.svg,Editor,custom-article-header,350:3752
+Editor/inline-text.svg,Editor,inline-text,25101:7308
+Editor/wrap-text.svg,Editor,wrap-text,25101:7309
+Editor/browse.svg,Editor,browse,350:3753
+Editor/language-detection.svg,Editor,language-detection,25101:7312
+Editor/text-classification.svg,Editor,text-classification,25101:7313
+Editor/text-extraction.svg,Editor,text-extraction,1407:7130
+Editor/text-target.svg,Editor,text-target,25101:7314
+Editor/text-extract.svg,Editor,text-extract,25101:7315
+Editor/regex.svg,Editor,regex,350:3754
+Editor/drag-corner.svg,Editor,drag-corner,350:3755
+Editor/drag-handle.svg,Editor,drag-handle,1224:8431
+Editor/drag-indicator.svg,Editor,drag-indicator,25101:7384
+Editor/line-h.svg,Editor,line-h,25101:7375
+Editor/line-h-alt.svg,Editor,line-h-alt,25101:7376
+Editor/rounded-corners-top-l.svg,Editor,rounded-corners-top-l,25101:7381
+Editor/rounded-corners-top-r.svg,Editor,rounded-corners-top-r,25101:7396
+Editor/rounded-corners-bottom-l.svg,Editor,rounded-corners-bottom-l,25101:7382
+Editor/rounded-corners-bottom-r.svg,Editor,rounded-corners-bottom-r,25101:7383
+Editor/column-middle.svg,Editor,column-middle,75355:8089
+Editor/row-middle.svg,Editor,row-middle,75355:8095
+Editor/column-left.svg,Editor,column-left,75355:8100
+Editor/column-right.svg,Editor,column-right,75355:8090
+Editor/row-bottom.svg,Editor,row-bottom,75355:8093
+Editor/row-top.svg,Editor,row-top,75355:8097
+Editor/dash-border-all-alt.svg,Editor,dash-border-all-alt,75355:8099
+Editor/dash-border-middle.svg,Editor,dash-border-middle,75355:8102
+Editor/dash-border-all.svg,Editor,dash-border-all,75355:8103
+Editor/dash-border-none.svg,Editor,dash-border-none,75355:8091
+Editor/dash-border-middle-v.svg,Editor,dash-border-middle-v,75355:8106
+Editor/dash-border-middle-h.svg,Editor,dash-border-middle-h,75355:8104
+Editor/dash-border-left.svg,Editor,dash-border-left,75355:8094
+Editor/dash-border-right.svg,Editor,dash-border-right,75355:8096
+Editor/dash-border-bottom.svg,Editor,dash-border-bottom,75355:8098
+Editor/dash-border-top.svg,Editor,dash-border-top,75355:8101
+Editor/rectangle-bottom-right.svg,Editor,rectangle-bottom-right,75355:8108
+Editor/rectangle-bottom-right-2.svg,Editor,rectangle-bottom-right,75355:8112
+Editor/rectangle-bottom-left.svg,Editor,rectangle-bottom-left,75355:8109
+Editor/rectangle-bottom-left-2.svg,Editor,rectangle-bottom-left,75355:8113
+Editor/rectangle-top-left.svg,Editor,rectangle-top-left,75355:8110
+Editor/rectangle-top-left-2.svg,Editor,rectangle-top-left,75355:8105
+Editor/rectangle-top-right.svg,Editor,rectangle-top-right,75355:8111
+Editor/rectangle-top-right-2.svg,Editor,rectangle-top-right,75355:8107
+Directional/re-center.svg,Directional,re-center,327:1831
+Directional/arrow.svg,Directional,arrow,327:1832
+Directional/arrows-alt.svg,Directional,arrows-alt,327:1833
+Directional/arrows-corners.svg,Directional,arrows-corners,77590:6048
+Directional/maximize-alt.svg,Directional,maximize-alt,77590:6049
+Directional/arrows-h.svg,Directional,arrows-h,327:1834
+Directional/arrows-v.svg,Directional,arrows-v,327:1835
+Directional/arrow-up.svg,Directional,arrow-up,327:1836
+Directional/arrow-up-alt.svg,Directional,arrow-up-alt,935:8420
+Directional/arrow-down.svg,Directional,arrow-down,327:1837
+Directional/arrow-down-alt.svg,Directional,arrow-down-alt,1358:7124
+Directional/arrow-left-alt.svg,Directional,arrow-left-alt,1358:7123
+Directional/arrow-right-alt.svg,Directional,arrow-right-alt,1358:7122
+Directional/arrow-left.svg,Directional,arrow-left,327:1838
+Directional/arrow-right.svg,Directional,arrow-right,327:1839
+Directional/arrow-up-left.svg,Directional,arrow-up-left,327:1840
+Directional/arrow-up-right.svg,Directional,arrow-up-right,327:1841
+Directional/arrow-down-left.svg,Directional,arrow-down-left,327:1842
+Directional/arrow-down-right.svg,Directional,arrow-down-right,327:1843
+Directional/arrow-link.svg,Directional,arrow-link,327:1844
+Directional/arrow-link-dash.svg,Directional,arrow-link-dash,327:1845
+Directional/arrow-link-curve.svg,Directional,arrow-link-curve,327:1846
+Directional/arrow-link-curve-dash.svg,Directional,arrow-link-curve-dash,327:1847
+Directional/up-parent.svg,Directional,up-parent,327:1848
+Directional/down-parent.svg,Directional,down-parent,25101:7104
+Directional/left-parent.svg,Directional,left-parent,75342:7154
+Directional/right-parent.svg,Directional,right-parent,75342:7155
+Directional/up-down-parent.svg,Directional,up-down-parent,75342:7153
+Directional/exchange-v.svg,Directional,exchange-v,327:1850
+Directional/exchange-h.svg,Directional,exchange-h,327:1849
+Directional/subdirectory-arrow-down-left.svg,Directional,subdirectory-arrow-down-left,327:1851
+Directional/subdirectory-arrow-down-right.svg,Directional,subdirectory-arrow-down-right,327:1852
+Directional/subdirectory-arrow-up-left.svg,Directional,subdirectory-arrow-up-left,327:1853
+Directional/subdirectory-arrow-up-right.svg,Directional,subdirectory-arrow-up-right,327:1854
+Directional/run-parallel.svg,Directional,run-parallel,327:1855
+Directional/switch.svg,Directional,switch,327:1856
+Directional/aggregate.svg,Directional,aggregate,25101:7103
+Directional/life-cycle.svg,Directional,life-cycle,75342:7156
+Directional/arrow-circle-up.svg,Directional,arrow-circle-up,327:1857
+Directional/arrow-circle-up-2.svg,Directional,arrow-circle-up,83222:6175
+Directional/arrow-circle-down.svg,Directional,arrow-circle-down,327:1858
+Directional/arrow-circle-down-2.svg,Directional,arrow-circle-down,83222:6176
+Directional/arrow-circle-left.svg,Directional,arrow-circle-left,327:1859
+Directional/arrow-circle-left-2.svg,Directional,arrow-circle-left,83222:6177
+Directional/arrow-circle-right.svg,Directional,arrow-circle-right,327:1860
+Directional/arrow-circle-right-2.svg,Directional,arrow-circle-right,83222:6178
+Directional/chevron-circle-up.svg,Directional,chevron-circle-up,327:1865
+Directional/chevron-circle-down.svg,Directional,chevron-circle-down,327:1866
+Directional/chevron-circle-left.svg,Directional,chevron-circle-left,327:1867
+Directional/chevron-circle-right.svg,Directional,chevron-circle-right,327:1868
+Directional/chevron-circle-up-alt.svg,Directional,chevron-circle-up-alt,327:1874
+Directional/chevron-circle-down-alt.svg,Directional,chevron-circle-down-alt,327:1875
+Directional/arrows-circle-h.svg,Directional,arrows-circle-h,75530:8972
+Directional/arrows-circle-v.svg,Directional,arrows-circle-v,75530:8973
+Directional/nav-up.svg,Directional,nav-up,632:8850
+Directional/nav-down.svg,Directional,nav-down,632:8851
+Directional/nav-left.svg,Directional,nav-left,632:8852
+Directional/nav-right.svg,Directional,nav-right,632:8853
+Directional/chevron-up.svg,Directional,chevron-up,327:1861
+Directional/chevron-down.svg,Directional,chevron-down,327:1862
+Directional/chevron-left.svg,Directional,chevron-left,327:1863
+Directional/chevron-right.svg,Directional,chevron-right,327:1864
+Directional/chevron-down-up.svg,Directional,chevron-down-up,25101:7102
+Directional/chevron-up-down.svg,Directional,chevron-up-down,327:1869
+Directional/chevron-up-end.svg,Directional,chevron-up-end,327:1870
+Directional/chevron-down-end.svg,Directional,chevron-down-end,327:1871
+Directional/chevron-left-end.svg,Directional,chevron-left-end,327:1872
+Directional/chevron-right-end.svg,Directional,chevron-right-end,327:1873
+Directional/chevron-double-up.svg,Directional,chevron-double-up,327:1876
+Directional/chevron-double-down.svg,Directional,chevron-double-down,327:1877
+Directional/chevron-double-left.svg,Directional,chevron-double-left,327:1878
+Directional/chevron-double-right.svg,Directional,chevron-double-right,327:1879
+Directional/caret-up.svg,Directional,caret-up,327:1880
+Directional/caret-down.svg,Directional,caret-down,327:1881
+Directional/caret-left.svg,Directional,caret-left,327:1882
+Directional/caret-right.svg,Directional,caret-right,327:1883
+Directional/arrow-alt-up.svg,Directional,arrow-alt-up,327:1884
+Directional/arrow-alt-down.svg,Directional,arrow-alt-down,327:1885
+Directional/arrow-alt-left.svg,Directional,arrow-alt-left,327:1886
+Directional/arrow-alt-right.svg,Directional,arrow-alt-right,327:1887
+Directional/arrow-alt-up-left.svg,Directional,arrow-alt-up-left,327:1888
+Directional/arrow-alt-up-right.svg,Directional,arrow-alt-up-right,327:1889
+Directional/arrow-alt-down-left.svg,Directional,arrow-alt-down-left,327:1890
+Directional/arrow-alt-down-right.svg,Directional,arrow-alt-down-right,327:1891
+Directional/hand-drag.svg,Directional,hand-drag,327:1892
+Directional/hand-up.svg,Directional,hand-up,327:1893
+Directional/hand-down.svg,Directional,hand-down,327:1894
+Directional/hand-left.svg,Directional,hand-left,327:1895
+Directional/hand-right.svg,Directional,hand-right,327:1896
+Directional/fast-forward-alt.svg,Directional,fast-forward-alt,327:1897
+Directional/enrollments.svg,Directional,enrollments,25101:7101
+Directional/ingress.svg,Directional,ingress,25101:7100
+Directional/chevron-triple-up.svg,Directional,chevron-triple-up,75342:7152
+Directional/chevron-triple-down.svg,Directional,chevron-triple-down,75342:7151
+Directional/three-arrows-right.svg,Directional,three-arrows-right,75342:7157
+Device/battery.svg,Device,battery,326:1282
+Device/battery-1.svg,Device,battery-1,326:1283
+Device/battery-2.svg,Device,battery-2,326:1284
+Device/battery-3.svg,Device,battery-3,326:1285
+Device/battery-4.svg,Device,battery-4,326:1286
+Device/battery-5.svg,Device,battery-5,326:1287
+Device/battery-6.svg,Device,battery-6,326:1288
+Device/battery-charge.svg,Device,battery-charge,326:1289
+Device/bluetooth.svg,Device,bluetooth,74827:16270
+Device/bluetooth-off.svg,Device,bluetooth-off,74827:16271
+Device/wi-fi-on.svg,Device,wi-fi-on,74827:16264
+Device/wi-fi-fair.svg,Device,wi-fi-fair,74827:16235
+Device/wi-fi-weak.svg,Device,wi-fi-weak,74827:16236
+Device/wi-fi-alert.svg,Device,wi-fi-alert,74827:16234
+Device/wi-fi-off.svg,Device,wi-fi-off,74827:16265
+Device/cellular-signal-strong.svg,Device,cellular-signal-strong,74827:16242
+Device/cellular-signal-good.svg,Device,cellular-signal-good,74827:16241
+Device/cellular-signal-fair.svg,Device,cellular-signal-fair,74827:16240
+Device/cellular-signal-weak.svg,Device,cellular-signal-weak,74827:16239
+Device/cellular-no-signal.svg,Device,cellular-no-signal,74827:16237
+Device/cellular-signal-off.svg,Device,cellular-signal-off,74827:16238
+Device/cellular-signal-weak-alt.svg,Device,cellular-signal-weak-alt,74827:16243
+Device/cellular-signal-fair-alt.svg,Device,cellular-signal-fair-alt,74827:16244
+Device/cellular-signal-good-alt.svg,Device,cellular-signal-good-alt,74827:16245
+Device/cellular-signal-strong-alt.svg,Device,cellular-signal-strong-alt,74827:16246
+Currency/bgp.svg,Currency,bgp,324:1948
+Currency/bitcoin.svg,Currency,bitcoin,324:1949
+Currency/dollar.svg,Currency,dollar,324:1950
+Currency/euro.svg,Currency,euro,324:1951
+Currency/ils.svg,Currency,ils,324:1952
+Currency/inr.svg,Currency,inr,324:1953
+Currency/krw.svg,Currency,krw,324:1954
+Currency/rub.svg,Currency,rub,324:1955
+Currency/try.svg,Currency,try,324:1956
+Currency/yen.svg,Currency,yen,324:1957
+Credit-Card/cc-card.svg,Credit Card,Credit Card / cc-card,503:6659
+Credit-Card/credit-card-refund.svg,Credit Card,Credit Card / credit-card-refund,503:6660
+Controls/checkbox-off.svg,Controls,Controls / checkbox-off,282:1836
+Controls/checkbox-mixed.svg,Controls,Controls / checkbox-mixed,282:1835
+Controls/checkbox-on.svg,Controls,Controls / checkbox-on,282:1837
+Controls/checkbox-off-2.svg,Controls,checkbox-off,25101:6702
+Controls/radio-button-off.svg,Controls,Controls / radio-button-off,282:1838
+Controls/radio-button-on.svg,Controls,Controls / radio-button-on,282:1839
+Controls/radio-button-small-on.svg,Controls,radio-button-small-on,25161:7283
+Controls/radio-button-small-on-2.svg,Controls,radio-button-small-on,25161:7282
+Controls/radio-button-today.svg,Controls,radio-button-today,83277:6238
+Controls/switch-off.svg,Controls,Controls / switch-off,282:1840
+Controls/switch-on.svg,Controls,Controls / switch-on,282:1841
+Controls/star.svg,Controls,star,282:1842
+Controls/star-half.svg,Controls,Controls / star-half,282:1843
+Controls/star-full.svg,Controls,Controls / star-full,282:1844
+Controls/icon-circle.svg,Controls,icon-circle,282:1845
+Controls/extendable-item.svg,Controls,extendable-item,282:1846
+Controls/extendable-item-s.svg,Controls,extendable-item-s,282:1847
+Controls/button-group.svg,Controls,button-group,282:1848
+Controls/progress-linear.svg,Controls,progress-linear,282:1849
+Controls/reference.svg,Controls,reference,282:1850
+Controls/cursor-circle.svg,Controls,cursor-circle,282:1851
+Controls/gauge-rating.svg,Controls,gauge-rating,282:1852
+Controls/radio-grid.svg,Controls,radio-grid,75529:8776
+Controls/menu-overflow.svg,Controls,menu-overflow,282:1853
+Controls/sliders.svg,Controls,sliders,282:1854
+Controls/general-drawer-template.svg,Controls,general-drawer-template,935:8601
+Controls/drawer-popup.svg,Controls,drawer-popup,282:1855
+Controls/drawer-1.svg,Controls,drawer-1,282:1856
+Controls/item-overview.svg,Controls,item-overview,282:1857
+Controls/create-and-edit-drawer-template.svg,Controls,create-and-edit-drawer-template,935:8603
+Controls/overview-page-template.svg,Controls,overview-page-template,935:8604
+Controls/canvas-page-template.svg,Controls,canvas-page-template,75529:8772
+Controls/email-composer.svg,Controls,email-composer,75529:8773
+Controls/detail-view.svg,Controls,detail-view,75529:8774
+Controls/grid-container-h.svg,Controls,grid-container-h,282:1858
+Controls/data-grid-page-template.svg,Controls,data-grid-page-template,935:8607
+Controls/divider-columns.svg,Controls,divider-columns,282:1859
+Controls/divider-rows.svg,Controls,divider-rows,282:1860
+Controls/divider-grid.svg,Controls,divider-grid,282:1861
+Controls/divider-horizontal.svg,Controls,divider-horizontal,282:1862
+Controls/divider-vertical.svg,Controls,divider-vertical,282:1863
+Controls/flow.svg,Controls,flow,282:1864
+Controls/storage-volume.svg,Controls,storage-volume,282:1865
+Controls/flow-play.svg,Controls,flow-play,282:1866
+Controls/guided-process.svg,Controls,guided-process,282:1867
+Controls/advanced-create-and-edit-with-sub-tab-template.svg,Controls,advanced-create-and-edit-with-sub-tab-template,935:8609
+Controls/simple-create-and-edit-template.svg,Controls,simple-create-and-edit-template,935:8610
+Controls/message-banner.svg,Controls,message-banner,282:1868
+Controls/task-card.svg,Controls,task-card,282:1869
+Controls/in-app-navigation.svg,Controls,in-app-navigation,282:1870
+Controls/object-card.svg,Controls,object-card,282:1871
+Controls/welcome-page-template.svg,Controls,welcome-page-template,935:8613
+Controls/page-header.svg,Controls,page-header,282:1872
+Controls/gantt-chart-page-template.svg,Controls,gantt-chart-page-template,935:8615
+Controls/split-gantt.svg,Controls,split-gantt,282:1873
+Controls/bar-container.svg,Controls,bar-container,282:1874
+Controls/grid-container.svg,Controls,grid-container,282:1875
+Controls/page-template.svg,Controls,page-template,282:1876
+Controls/dashboard-landing-page-template.svg,Controls,dashboard-landing-page-template,935:8617
+Controls/advanced-create-and-edit-with-anchor-navigator-template.svg,Controls,advanced-create-and-edit-with-anchor-navigator-template,935:8618
+Controls/smart-filter-and-search-template.svg,Controls,smart-filter-and-search-template,935:8619
+Controls/flex-container.svg,Controls,flex-container,282:1877
+Controls/dialog.svg,Controls,dialog,282:1878
+Controls/tab-panel.svg,Controls,tab-panel,282:1879
+Controls/card-footer.svg,Controls,card-footer,282:1880
+Controls/text-input-area.svg,Controls,text-input-area,282:1881
+Controls/section-edit.svg,Controls,section-edit,25101:6697
+Controls/section-edit-collection.svg,Controls,section-edit-collection,25101:6698
+Controls/score-metric.svg,Controls,score-metric,25101:6699
+Controls/contextual-information-popup.svg,Controls,contextual-information-popup,25101:6687
+Controls/message-component.svg,Controls,message-component,25101:6700
+Controls/monetary-list-item.svg,Controls,monetary-list-item,25101:6701
+Controls/multimedia-content-page-template.svg,Controls,multimedia-content-page-template,25101:6689
+Controls/visual-space.svg,Controls,visual-space,25101:6690
+Controls/media-section.svg,Controls,media-section,25101:6691
+Controls/data-collections-organizer.svg,Controls,data-collections-organizer,25101:6692
+Controls/messages-banner.svg,Controls,messages-banner,25101:6693
+Controls/sort-configuration.svg,Controls,sort-configuration,25101:6694
+Controls/sort-configuration-2.svg,Controls,sort-configuration,25101:6695
+Controls/section-component.svg,Controls,section-component,25101:6696
+Controls/profile-card.svg,Controls,profile-card,282:1882
+Controls/tables-basic.svg,Controls,tables-basic,282:1883
+Controls/preview-card.svg,Controls,preview-card,282:1884
+Controls/menu-select-many.svg,Controls,menu-select-many,282:1885
+Controls/ai-input-rich-text.svg,Controls,ai-input-rich-text,75529:8770
+Controls/completion-panel.svg,Controls,completion-panel,75529:8771
+Controls/component-general.svg,Controls,component-general,282:1886
+Controls/slider-alt.svg,Controls,slider-alt,282:1887
+Controls/gallery-slider.svg,Controls,gallery-slider,282:1888
+Controls/popup-oj.svg,Controls,popup-oj,282:1889
+Controls/color-spectrum.svg,Controls,color-spectrum,282:1890
+Controls/treemap.svg,Controls,treemap,282:1891
+Controls/masonry-layout.svg,Controls,masonry-layout,282:1892
+Controls/masonry-tile.svg,Controls,masonry-tile,282:1893
+Controls/waterfall-layout.svg,Controls,waterfall-layout,282:1894
+Controls/form-layout-jet.svg,Controls,form-layout-jet,282:1895
+Controls/layout-responsive.svg,Controls,layout-responsive,282:1896
+Controls/offcanvas.svg,Controls,offcanvas,282:1897
+Controls/carousel.svg,Controls,carousel,282:1898
+Controls/log.svg,Controls,log,282:1900
+Controls/foldout-panel-template.svg,Controls,foldout-panel-template,282:1901
+Controls/menu-advanced.svg,Controls,menu-advanced,282:1902
+Controls/to-do-list-template.svg,Controls,to-do-list-template,28443:7099
+Controls/ask-oracle-container.svg,Controls,ask-oracle-container,77590:6054
+Controls/page-slot.svg,Controls,page-slot,282:1903
+Controls/expandable-list-item.svg,Controls,expandable-list-item,282:1904
+Controls/messages.svg,Controls,messages,282:1905
+Controls/input-address.svg,Controls,input-address,282:1906
+Controls/button.svg,Controls,button,282:1907
+Controls/gen-ai-button.svg,Controls,gen-ai-button,28443:7098
+Controls/smart-filter.svg,Controls,smart-filter,282:1908
+Controls/input-search.svg,Controls,input-search,282:1909
+Controls/menu-modal.svg,Controls,menu-modal,282:1910
+Controls/single-line-input-rich-text.svg,Controls,single-line-input-rich-text,75529:8779
+Controls/text-input.svg,Controls,text-input,282:1911
+Controls/button-set-one.svg,Controls,button-set-one,282:1912
+Controls/button-set-many.svg,Controls,button-set-many,282:1913
+Controls/progress-button.svg,Controls,progress-button,28443:7100
+Controls/text-input-password.svg,Controls,text-input-password,282:1914
+Controls/badge.svg,Controls,badge,282:1915
+Controls/text-input-combo.svg,Controls,text-input-combo,282:1916
+Controls/text-input-combo-many.svg,Controls,text-input-combo-many,282:1917
+Controls/tooltip.svg,Controls,tooltip,1227:8308
+Controls/text-input-currency.svg,Controls,text-input-currency,282:1918
+Controls/text-input-phone-number.svg,Controls,text-input-phone-number,282:1919
+Controls/input-number.svg,Controls,input-number,282:1920
+Controls/input-number-decimal.svg,Controls,input-number-decimal,87228:6170
+Controls/list-item-template.svg,Controls,list-item-template,282:1921
+Controls/navigation-page-header.svg,Controls,navigation-page-header,282:1922
+Controls/carrousel.svg,Controls,carrousel,75529:8775
+Controls/icon.svg,Controls,icon,282:1923
+Controls/sunburst.svg,Controls,sunburst,282:1924
+Controls/color-palette.svg,Controls,color-palette,282:1925
+Controls/refresher.svg,Controls,refresher,282:1926
+Controls/animation.svg,Controls,animation,282:1927
+Controls/for-each.svg,Controls,for-each,282:1928
+Controls/reset-variable.svg,Controls,reset-variable,282:1929
+Controls/loader.svg,Controls,loader,282:1930
+Controls/display.svg,Controls,display,282:1899
+Controls/form-layout.svg,Controls,form-layout,282:1931
+Controls/swipe-to-reveal.svg,Controls,swipe-to-reveal,282:1932
+Controls/row-expander.svg,Controls,row-expander,282:1933
+Controls/select-single.svg,Controls,select-single,282:1934
+Controls/select-single-currency.svg,Controls,select-single-currency,282:1935
+Controls/menu-button.svg,Controls,menu-button,282:1936
+Controls/select-single-item-template.svg,Controls,select-single-item-template,282:1937
+Controls/validation-component.svg,Controls,validation-component,282:1938
+Controls/label-value.svg,Controls,label-value,282:1939
+Controls/float.svg,Controls,float,282:1940
+Controls/navigation-v.svg,Controls,navigation-v,282:1941
+Controls/condition-builder.svg,Controls,condition-builder,75529:8777
+Controls/key-flex-field.svg,Controls,key-flex-field,282:1942
+Controls/collection-container.svg,Controls,collection-container,282:1943
+Controls/panel.svg,Controls,panel,282:1944
+Controls/label.svg,Controls,label,282:1945
+Controls/validation.svg,Controls,validation,282:1946
+Controls/option.svg,Controls,option,282:1947
+Controls/flow-container.svg,Controls,flow-container,282:1948
+Controls/input-rich-text.svg,Controls,input-rich-text,25101:6685
+Controls/option-group.svg,Controls,option-group,282:1949
+Controls/data-filter.svg,Controls,data-filter,29617:10201
+Controls/router.svg,Controls,router,282:1950
+Controls/chart-picto.svg,Controls,chart-picto,282:1951
+Controls/core-router.svg,Controls,core-router,282:1952
+Controls/film-strip.svg,Controls,film-strip,282:1953
+Controls/navigation.svg,Controls,navigation,282:1954
+Controls/conveyor-belt.svg,Controls,conveyor-belt,282:1955
+Controls/tab-bar.svg,Controls,tab-bar,282:1956
+Controls/toolbar.svg,Controls,toolbar,282:1957
+Controls/range-slider.svg,Controls,range-slider,282:1958
+Controls/ai-output-rich-text.svg,Controls,ai-output-rich-text,75529:8778
+Controls/indexer.svg,Controls,indexer,282:1959
+Controls/tree-view.svg,Controls,tree-view,282:1960
+Controls/progress-list.svg,Controls,progress-list,282:1961
+Controls/radio-set.svg,Controls,radio-set,282:1962
+Controls/input-activity-list.svg,Controls,input-activity-list,25101:6686
+Controls/legend.svg,Controls,legend,282:1963
+Controls/accordion.svg,Controls,accordion,282:1964
+Controls/tags-controls.svg,Controls,tags-controls,282:1965
+Controls/list-item-layout.svg,Controls,list-item-layout,282:1966
+Controls/checkbox-set.svg,Controls,checkbox-set,282:1967
+Controls/colors.svg,Controls,colors,282:1968
+Controls/network-flow-diagram.svg,Controls,network-flow-diagram,25101:6688
+Controls/busy-context.svg,Controls,busy-context,282:1969
+Controls/timeline-horizontal.svg,Controls,timeline-horizontal,282:1970
+Controls/page-structure.svg,Controls,page-structure,282:1971
+Controls/timeline.svg,Controls,timeline,282:1972
+Controls/processes-alt.svg,Controls,processes-alt,282:1973
+Controls/inheritance.svg,Controls,inheritance,282:1974
+Controls/gantt-dependency-lines.svg,Controls,gantt-dependency-lines,282:1975
+Controls/resize.svg,Controls,resize,282:1976
+Controls/if.svg,Controls,if,282:1977
+Controls/local-peering-gateway.svg,Controls,local-peering-gateway,282:1978
+Controls/accessor-more.svg,Controls,accessor-more,282:1979
+Controls/accessor-one.svg,Controls,accessor-one,282:1980
+Controls/train-control.svg,Controls,train-control,282:1981
+Controls/slider.svg,Controls,slider,282:1982
+Controls/validator.svg,Controls,validator,282:1983
+Controls/when.svg,Controls,when,282:1984
+Controls/collapsible.svg,Controls,collapsible,282:1985
+Controls/converter.svg,Controls,converter,282:1986
+Controls/switcher.svg,Controls,switcher,282:1987
+Controls/time-axis.svg,Controls,time-axis,282:1988
+Controls/responsive.svg,Controls,responsive,282:1989
+Controls/foldout-layout.svg,Controls,foldout-layout,282:1990
+Controls/thematic-map.svg,Controls,thematic-map,282:1991
+Controls/use-cases.svg,Controls,use-cases,282:1992
+Controls/nbox.svg,Controls,nbox,282:1993
+Controls/root-page-play.svg,Controls,root-page-play,282:1994
+Controls/git-alt.svg,Controls,git-alt,282:1995
+Controls/binding-control.svg,Controls,binding-control,282:1996
+Controls/chart-use-cases.svg,Controls,chart-use-cases,282:1997
+Controls/variable.svg,Controls,variable,282:1998
+Controls/input-parameter.svg,Controls,input-parameter,282:1999
+Controls/assign-variable.svg,Controls,assign-variable,282:2000
+Controls/new-variable.svg,Controls,new-variable,282:2001
+Controls/call-variable.svg,Controls,call-variable,282:2002
+Controls/call-module-function.svg,Controls,call-module-function,282:2003
+Controls/call-component-function.svg,Controls,call-component-function,282:2004
+Controls/paging-control.svg,Controls,paging-control,282:2005
+Controls/ipsec.svg,Controls,ipsec,282:2006
+Controls/multi-service-data-provider.svg,Controls,multi-service-data-provider,282:2007
+Controls/service-data-provider.svg,Controls,service-data-provider,282:2008
+Controls/array-data-provider.svg,Controls,array-data-provider,282:2009
+Controls/utility-css.svg,Controls,utility-css,282:2010
+Controls/gauge-led.svg,Controls,gauge-led,282:2011
+Controls/header.svg,Controls,header,282:2012
+Controls/memo-present-2.svg,Controls,memo-present-2,282:2013
+Controls/memo-present-1.svg,Controls,memo-present-1,282:2014
+Controls/memo-present.svg,Controls,memo-present,282:2015
+Controls/cell-info.svg,Controls,cell-info,282:2016
+Controls/memo-present-3.svg,Controls,memo-present-3,282:2017
+Communications/satellite-alt.svg,Communications,satellite-alt,75529:8802
+Communications/satellite.svg,Communications,satellite,75529:8801
+Communications/phone.svg,Communications,phone,324:2349
+Communications/call-ring.svg,Communications,call-ring,324:2351
+Communications/call-outgoing.svg,Communications,call-outgoing,324:2352
+Communications/call-incoming.svg,Communications,call-incoming,324:2353
+Communications/call-transfer.svg,Communications,Communications / call-transfer,324:2354
+Communications/conference.svg,Communications,conference,324:2355
+Communications/phone-notification.svg,Communications,phone-notification,75529:8832
+Communications/phone-on.svg,Communications,phone-on,324:2356
+Communications/phone-off.svg,Communications,phone-off,324:2357
+Communications/call-end.svg,Communications,Communications / call-end,324:2358
+Communications/voicemail.svg,Communications,voicemail,324:2360
+Communications/number-pad.svg,Communications,number-pad,324:2359
+Communications/call-received.svg,Communications,Communications / call-received,324:2342
+Communications/call-missed.svg,Communications,Communications / call-missed,324:2343
+Communications/call-missed-outgoing.svg,Communications,Communications / call-missed-outgoing,324:2344
+Communications/call-merge.svg,Communications,Communications / call-merge,324:2345
+Communications/import-export.svg,Communications,Communications / import-export,324:2346
+Communications/comm-out.svg,Communications,Communications / comm-out,324:2347
+Communications/comm-in.svg,Communications,Communications / comm-in,324:2348
+Communications/ico-wave-form.svg,Communications,ico-wave-form,75355:8333
+Communications/ico-wave-form-2.svg,Communications,ico-wave-form,75355:8338
+Communications/ico-wave-form-3.svg,Communications,ico-wave-form,75355:8331
+Communications/ringtone.svg,Communications,ringtone,324:2362
+Communications/send-message.svg,Communications,send-message,324:2376
+Communications/chat.svg,Communications,chat,324:2363
+Communications/chat-s.svg,Communications,chat-s,75529:8828
+Communications/chat-off.svg,Communications,chat-off,324:2364
+Communications/message-alt.svg,Communications,message-alt,324:2365
+Communications/message.svg,Communications,message,324:2366
+Communications/comment.svg,Communications,comment,324:2367
+Communications/sms-received.svg,Communications,sms-received,324:2368
+Communications/comment-delete.svg,Communications,comment-delete,324:2369
+Communications/list-conversation.svg,Communications,list-conversation,324:2370
+Communications/write-feedback.svg,Communications,write-feedback,75529:8831
+Communications/chat-add.svg,Communications,chat-add,25101:6653
+Communications/comment-add.svg,Communications,comment-add,324:2371
+Communications/chat-transfer.svg,Communications,chat-transfer,324:2372
+Communications/chat-reply.svg,Communications,chat-reply,74827:16189
+Communications/chat-reply-alt.svg,Communications,chat-reply-alt,74827:16187
+Communications/forum.svg,Communications,Communications / forum,324:2374
+Communications/disputes.svg,Communications,disputes,324:2375
+Communications/message-notification.svg,Communications,message-notification,74827:16188
+Communications/chat-settings.svg,Communications,chat-settings,75529:8829
+Communications/message-exclamation.svg,Communications,message-exclamation,74827:16190
+Communications/message-check.svg,Communications,message-check,74827:16191
+Communications/message-question.svg,Communications,message-question,74827:16192
+Communications/message-typing-new.svg,Communications,message-typing-new,74827:16193
+Communications/request-information.svg,Communications,request-information,324:2373
+Communications/chat-filter.svg,Communications,chat-filter,75529:8830
+Communications/chat-filter-s.svg,Communications,chat-filter-s,75529:8827
+Communications/translatable.svg,Communications,translatable,1227:8363
+Communications/non-translatable.svg,Communications,non-translatable,1227:8364
+Communications/languages.svg,Communications,languages,1227:8365
+Communications/translate.svg,Communications,translate,1227:8366
+Communications/set-as-translated.svg,Communications,set-as-translated,1227:8381
+Communications/continue-translation-job.svg,Communications,continue-translation-job,1227:8382
+Communications/resubmit-translation-job.svg,Communications,resubmit-translation-job,1227:8383
+Communications/contact.svg,Communications,contact,324:2377
+Communications/user-not-available.svg,Communications,Communications / user-not-available,324:2378
+Communications/user-available.svg,Communications,user-available,324:2379
+Communications/user-configuration.svg,Communications,user-configuration,324:2380
+Communications/contact-edit.svg,Communications,contact-edit,324:2381
+Communications/contact-check.svg,Communications,contact-check,324:2382
+Communications/contact-remove.svg,Communications,contact-remove,324:2383
+Communications/contact-plus.svg,Communications,contact-plus,324:2384
+Communications/contact-minus.svg,Communications,contact-minus,324:2385
+Communications/contact-alert.svg,Communications,contact-alert,75355:8192
+Communications/contact-send.svg,Communications,Communications / contact-send,324:2386
+Communications/contact-permission.svg,Communications,contact-permission,324:2388
+Communications/employee.svg,Communications,employee,1227:8333
+Communications/employee-status.svg,Communications,employee-status,1227:8334
+Communications/contact-view.svg,Communications,contact-view,1227:8338
+Communications/contact-cursor.svg,Communications,contact-cursor,1227:8339
+Communications/contact-search.svg,Communications,contact-search,1227:8340
+Communications/contact-target.svg,Communications,contact-target,1227:8341
+Communications/contact-analytics.svg,Communications,contact-analytics,25101:6655
+Communications/contact-list.svg,Communications,contact-list,75355:8184
+Communications/contact-check-list.svg,Communications,contact-check-list,75355:8185
+Communications/contact-workflow-role.svg,Communications,contact-workflow-role,324:2389
+Communications/customer-service.svg,Communications,customer-service,75355:8193
+Communications/technician.svg,Communications,technician,25101:6656
+Communications/contact-filter.svg,Communications,contact-filter,25101:6654
+Communications/contact-time.svg,Communications,contact-time,1227:8343
+Communications/contact-lock.svg,Communications,contact-lock,324:2387
+Communications/recruiting.svg,Communications,recruiting,25101:6652
+Communications/user-not-available-variant.svg,Communications,user-not-available-variant,1227:8335
+Communications/Communications.svg,Communications,Communications,1227:8342
+Communications/contact-group.svg,Communications,contact-group,1227:8336
+Communications/contact-group-plus.svg,Communications,contact-group-plus,1227:8344
+Communications/contact-group-lock.svg,Communications,contact-group-lock,1227:8337
+Communications/candidate-sourcing.svg,Communications,candidate-sourcing,25101:6648
+Communications/users-key.svg,Communications,users-key,83203:6076
+Communications/group-glasses.svg,Communications,group-glasses,75355:8195
+Communications/people-group.svg,Communications,people-group,75355:8186
+Communications/people-group-off.svg,Communications,people-group-off,75355:8188
+Communications/people-group-body.svg,Communications,people-group-body,75355:8183
+Communications/people-group-body-2.svg,Communications,people-group-body,75355:8180
+Communications/user-building.svg,Communications,user-building,25101:6658
+Communications/instructor-training.svg,Communications,instructor-training,1227:8357
+Communications/instructor-training-plus.svg,Communications,instructor-training-plus,1227:8358
+Communications/contact-magnifier.svg,Communications,contact-magnifier,1227:8367
+Communications/avatar-circle.svg,Communications,avatar-circle,75355:8190
+Communications/avatar-circle-off.svg,Communications,avatar-circle-off,75355:8191
+Communications/people-group-circle-alt.svg,Communications,people-group-circle-alt,75355:8181
+Communications/people-group-circle-off-alt.svg,Communications,people-group-circle-off-alt,75355:8182
+Communications/people-group-circle.svg,Communications,people-group-circle,75355:8187
+Communications/people-group-circle-off.svg,Communications,people-group-circle-off,75355:8189
+Communications/partners.svg,Communications,partners,1227:8359
+Communications/reading.svg,Communications,reading,1227:8360
+Communications/contacts.svg,Communications,contacts,1227:8361
+Communications/person-info-search.svg,Communications,person-info-search,1227:8368
+Communications/convert-lead.svg,Communications,convert-lead,25101:6646
+Communications/shield-user.svg,Communications,shield-user,25101:6647
+Communications/middle-member.svg,Communications,middle-member,25101:6649
+Communications/parent-solid.svg,Communications,parent-solid,25101:6650
+Communications/child-solid.svg,Communications,child-solid,25101:6651
+Communications/person-speaking.svg,Communications,person-speaking,75355:8194
+Communications/contact-card.svg,Communications,contact-card,1227:8362
+Communications/inclusive.svg,Communications,inclusive,1227:8385
+Communications/beacon-entry.svg,Communications,beacon-entry,1227:8386
+Communications/beacon-exit.svg,Communications,beacon-exit,1227:8387
+Communications/idcs-group-avatar.svg,Communications,idcs-group-avatar,1407:7067
+Communications/idcs-external-group-avatar.svg,Communications,idcs-external-group-avatar,1407:7068
+Clock/clock.svg,Clock,clock,352:5086
+Clock/clock-2.svg,Clock,clock,75355:8266
+Clock/clock-warning.svg,Clock,clock-warning,1406:7014
+Clock/variable-date.svg,Clock,variable-date,25101:6640
+Clock/clock-in.svg,Clock,clock-in,7426:8937
+Clock/clock-out.svg,Clock,clock-out,7426:8935
+Clock/clock-history.svg,Clock,clock-history,16972:16933
+Clock/clock-history-edit.svg,Clock,clock-history-edit,352:5088
+Clock/clock-check.svg,Clock,clock-check,25101:6639
+Clock/clock-close.svg,Clock,clock-close,25101:6638
+Clock/clock-arrow-out.svg,Clock,clock-arrow-out,75355:8268
+Clock/clock-arrow-in.svg,Clock,clock-arrow-in,75355:8269
+Clock/clock-comment.svg,Clock,clock-comment,75355:8267
+Clock/clock-timestamp.svg,Clock,clock-timestamp,75355:8265
+Clock/type-time-input.svg,Clock,type-time-input,1108:8871
+Clock/clock-play.svg,Clock,clock-play,83203:6080
+Clock/timer.svg,Clock,timer,352:5085
+Clock/timer-beginning.svg,Clock,timer-beginning,1406:7015
+Clock/timer-middle.svg,Clock,timer-middle,1406:7016
+Clock/timer-end.svg,Clock,timer-end,1406:7017
+Clock/boot-volume-backup.svg,Clock,boot-volume-backup,352:5091
+Clock/stopwatch.svg,Clock,stopwatch,352:5090
+Charts/chart-pie-0.svg,Charts,Charts / chart-pie-0,445:6154
+Charts/chart-pie-100.svg,Charts,Charts / chart-pie-100,445:6155
+Charts/chart-pie-5.svg,Charts,Charts / chart-pie-5,445:6156
+Charts/chart-pie-5-s.svg,Charts,Charts / chart-pie-5-s,445:6157
+Charts/chart-pie-10.svg,Charts,Charts / chart-pie-10,445:6158
+Charts/chart-pie-10-s.svg,Charts,Charts / chart-pie-10-s,445:6159
+Charts/chart-pie-15.svg,Charts,Charts / chart-pie-15,445:6160
+Charts/chart-pie-15-s.svg,Charts,Charts / chart-pie-15-s,445:6161
+Charts/chart-pie-20.svg,Charts,Charts / chart-pie-20,445:6162
+Charts/chart-pie-20-s.svg,Charts,Charts / chart-pie-20-s,445:6163
+Charts/chart-pie-25.svg,Charts,Charts / chart-pie-25,445:6164
+Charts/chart-pie-25-s.svg,Charts,Charts / chart-pie-25-s,445:6165
+Charts/chart-pie-30.svg,Charts,Charts / chart-pie-30,445:6179
+Charts/chart-pie-30-s.svg,Charts,Charts / chart-pie-30-s,445:6180
+Charts/chart-pie-35.svg,Charts,Charts / chart-pie-35,445:6181
+Charts/chart-pie-35-s.svg,Charts,Charts / chart-pie-35-s,445:6182
+Charts/chart-pie-40.svg,Charts,Charts / chart-pie-40,445:6183
+Charts/chart-pie-40-s.svg,Charts,Charts / chart-pie-40-s,445:6184
+Charts/chart-pie-45.svg,Charts,Charts / chart-pie-45,445:6185
+Charts/chart-pie-45-s.svg,Charts,Charts / chart-pie-45-s,445:6186
+Charts/chart-pie-50.svg,Charts,Charts / chart-pie-50,445:6187
+Charts/chart-pie-50-s.svg,Charts,Charts / chart-pie-50-s,445:6188
+Charts/chart-pie-55.svg,Charts,Charts / chart-pie-55,445:6189
+Charts/chart-pie-55-s.svg,Charts,Charts / chart-pie-55-s,445:6190
+Charts/chart-pie-60.svg,Charts,Charts / chart-pie-60,445:6204
+Charts/chart-pie-60-s.svg,Charts,Charts / chart-pie-60-s,445:6205
+Charts/chart-pie-65.svg,Charts,Charts / chart-pie-65,445:6206
+Charts/chart-pie-65-s.svg,Charts,Charts / chart-pie-65-s,445:6207
+Charts/chart-pie-70.svg,Charts,Charts / chart-pie-70,445:6208
+Charts/chart-pie-70-s.svg,Charts,Charts / chart-pie-70-s,445:6209
+Charts/chart-pie-75.svg,Charts,Charts / chart-pie-75,445:6210
+Charts/chart-pie-75-s.svg,Charts,Charts / chart-pie-75-s,445:6211
+Charts/chart-pie-80.svg,Charts,Charts / chart-pie-80,445:6212
+Charts/chart-pie-80-s.svg,Charts,Charts / chart-pie-80-s,445:6213
+Charts/chart-pie-85.svg,Charts,Charts / chart-pie-85,445:6214
+Charts/chart-pie-85-s.svg,Charts,Charts / chart-pie-85-s,445:6215
+Charts/chart-pie-90.svg,Charts,Charts / chart-pie-90,445:6228
+Charts/chart-pie-90-s.svg,Charts,Charts / chart-pie-90-s,445:6229
+Charts/chart-pie-95.svg,Charts,Charts / chart-pie-95,445:6230
+Charts/chart-pie-95-s.svg,Charts,Charts / chart-pie-95-s,445:6231
+Charts/circular-progress.svg,Charts,Charts / circular-progress,445:6232
+Charts/circular-progress-1.svg,Charts,Charts / circular-progress-1,445:6240
+Charts/circular-progress-2.svg,Charts,Charts / circular-progress-2,445:6233
+Charts/circular-progress-3.svg,Charts,Charts / circular-progress-3,445:6234
+Charts/circular-progress-4.svg,Charts,Charts / circular-progress-4,445:6235
+Charts/circular-progress-5.svg,Charts,Charts / circular-progress-5,445:6236
+Charts/circular-progress-6.svg,Charts,Charts / circular-progress-6,445:6237
+Charts/circular-progress-7.svg,Charts,Charts / circular-progress-7,445:6238
+Charts/circular-progress-8.svg,Charts,Charts / circular-progress,445:6239
+Charts/dimensional-bar-graph.svg,Charts,dimensional-bar-graph,25101:7000
+Charts/chart-bar-stack.svg,Charts,chart-bar-stack,531:6324
+Charts/chart.svg,Charts,chart,531:6315
+Charts/chart-bar.svg,Charts,chart-bar,531:6316
+Charts/chart-bar-v.svg,Charts,chart-bar-v,531:6322
+Charts/chart-bar-h.svg,Charts,chart-bar-h,531:6317
+Charts/chart-bar-stacked-100-h.svg,Charts,chart-bar-stacked-100-h,531:6318
+Charts/chart-bar-stacked-100-v.svg,Charts,chart-bar-stacked-100-v,531:6319
+Charts/chart-bar-stacked-h.svg,Charts,chart-bar-stacked-h,531:6320
+Charts/chart-bar-stacked-v.svg,Charts,chart-bar-stacked-v,531:6321
+Charts/overlay-chart.svg,Charts,overlay-chart,1169:8424
+Charts/chart-bar-unstack.svg,Charts,chart-bar-unstack,531:6323
+Charts/chart-gantt.svg,Charts,chart-gantt,531:6325
+Charts/chart-gantt-create.svg,Charts,chart-gantt-create,531:6326
+Charts/chart-area.svg,Charts,chart-area,531:6339
+Charts/chart-area-h.svg,Charts,chart-area-h,531:6345
+Charts/chart-area-v.svg,Charts,chart-area-v,531:6346
+Charts/chart-area-v-2.svg,Charts,chart-area-v,929:10980
+Charts/chart-area-stack.svg,Charts,chart-area-stack,531:6347
+Charts/chart-area-stack-2.svg,Charts,chart-area-stack,929:10982
+Charts/chart-area-100.svg,Charts,chart-area-100,531:6349
+Charts/chart-area-100-2.svg,Charts,chart-area-100,929:10988
+Charts/bargraph.svg,Charts,bargraph,29355:10161
+Charts/chart-running-aggregate.svg,Charts,chart-running-aggregate,531:6342
+Charts/line-graph.svg,Charts,line-graph,531:6372
+Charts/diagnostic.svg,Charts,diagnostic,531:6365
+Charts/comparative-trend-analysis.svg,Charts,comparative-trend-analysis,25101:7002
+Charts/chart-line.svg,Charts,chart-line,531:6373
+Charts/time-index-analysis.svg,Charts,time-index-analysis,25101:7003
+Charts/chart-running-aggregate-alt.svg,Charts,chart-running-aggregate-alt,531:6343
+Charts/analytics.svg,Charts,analytics,531:6348
+Charts/regression-model.svg,Charts,regression-model,1390:7041
+Charts/chart-bubble.svg,Charts,chart-bubble,531:6350
+Charts/chart-scatter.svg,Charts,chart-scatter,531:6340
+Charts/chart-scatter-category.svg,Charts,chart-scatter-category,531:6341
+Charts/chart-scatter-category-alt.svg,Charts,chart-scatter-category-alt,531:6344
+Charts/v-type-h.svg,Charts,v-type-h,75347:8024
+Charts/v-type-v.svg,Charts,v-type-v,75347:8025
+Charts/v-type-stacked-h.svg,Charts,v-type-stacked-h,75347:8026
+Charts/v-type-stacked-v.svg,Charts,v-type-stacked-v,75347:8027
+Charts/chart-range-bar.svg,Charts,chart-range-bar,531:6363
+Charts/waterfall-chart.svg,Charts,waterfall-chart,1238:8361
+Charts/chart-range-bar-h.svg,Charts,chart-range-bar-h,75347:8013
+Charts/chart-range-area.svg,Charts,chart-range-area,531:6364
+Charts/chart-butterfly.svg,Charts,chart-butterfly,531:6366
+Charts/chart-reference-line.svg,Charts,chart-reference-line,531:6367
+Charts/prediction.svg,Charts,prediction,531:6368
+Charts/chart-combo.svg,Charts,chart-combo,531:6374
+Charts/time-series-forecasting.svg,Charts,time-series-forecasting,1390:7042
+Charts/chart-diagram.svg,Charts,chart-diagram,25101:7001
+Charts/distributions-analysis.svg,Charts,distributions-analysis,25101:7004
+Charts/simulation.svg,Charts,simulation,1233:8348
+Charts/chart-funnel.svg,Charts,chart-funnel,531:6369
+Charts/chart-funnel-v.svg,Charts,chart-funnel-v,531:6371
+Charts/chart-funnel-h.svg,Charts,chart-funnel-h,531:6370
+Charts/chart-sunburst-alt.svg,Charts,chart-sunburst-alt,531:6397
+Charts/chart-pie.svg,Charts,chart-pie,531:6387
+Charts/chart-pie-edit.svg,Charts,chart-pie-edit,531:6388
+Charts/chart-pie-alt.svg,Charts,chart-pie-alt,531:6396
+Charts/chart-donut.svg,Charts,chart-donut,531:6389
+Charts/chart-chord-diagram.svg,Charts,chart-chord-diagram,531:6390
+Charts/chart-radar-area.svg,Charts,chart-radar-area,531:6391
+Charts/chart-radar-bar.svg,Charts,chart-radar-bar,531:6392
+Charts/chart-gauge.svg,Charts,chart-gauge,531:6393
+Charts/chart-radar-line.svg,Charts,chart-radar-line,531:6394
+Charts/target.svg,Charts,target,531:6395
+Charts/target-lock.svg,Charts,target-lock,531:6398
+Charts/target-arrow.svg,Charts,target-arrow,1351:7609
+Charts/track.svg,Charts,track,531:6411
+Charts/chart-polar.svg,Charts,chart-polar,531:6421
+Charts/allocations.svg,Charts,allocations,1351:7611
+Charts/chart-gauge-odometer.svg,Charts,chart-gauge-odometer,531:6412
+Charts/odometer-low.svg,Charts,Charts / odometer-low,531:6414
+Charts/odometer-mid.svg,Charts,Charts / odometer-mid,1390:7104
+Charts/odometer.svg,Charts,odometer,531:6413
+Charts/chart-network-circular.svg,Charts,chart-network-circular,531:6416
+Charts/chart-radar.svg,Charts,chart-radar,531:6417
+Charts/chart-network.svg,Charts,chart-network,531:6418
+Charts/virtual-cloud-network.svg,Charts,virtual-cloud-network,531:6422
+Charts/cluster.svg,Charts,cluster,531:6509
+Charts/cluster-alt.svg,Charts,cluster-alt,25101:7011
+Charts/ml-model-single.svg,Charts,ml-model-single,75347:8036
+Charts/ml-logistic-regression.svg,Charts,ml-logistic-regression,75347:8035
+Charts/ml-binary.svg,Charts,ml-binary,75347:8033
+Charts/naives-bayes.svg,Charts,naives-bayes,75347:8042
+Charts/ml-cluster.svg,Charts,ml-cluster,75347:8034
+Charts/chart-outlier.svg,Charts,chart-outlier,531:6536
+Charts/multitier.svg,Charts,multitier,25101:7006
+Charts/chart-marquee-polygon.svg,Charts,chart-marquee-polygon,531:6419
+Charts/chart-marquee-circular.svg,Charts,chart-marquee-circular,531:6420
+Charts/chart-venn-left.svg,Charts,Charts / chart-venn-left,531:6437
+Charts/chart-venn-intersect.svg,Charts,Charts / chart-venn-intersect,531:6438
+Charts/chart-venn-right.svg,Charts,Charts / chart-venn-right,531:6436
+Charts/chart-venn-all.svg,Charts,Charts / chart-venn-all,531:6435
+Charts/chart-venn-intersect-up.svg,Charts,chart-venn-intersect-up,531:6439
+Charts/chart-venn-intersect-down.svg,Charts,chart-venn-intersect-down,531:6440
+Charts/chart-box-plot.svg,Charts,chart-box-plot,531:6444
+Charts/chart-box-plot-h.svg,Charts,chart-box-plot-h,531:6445
+Charts/chart-stock.svg,Charts,chart-stock,531:6441
+Charts/chart-box-h.svg,Charts,chart-box-h,531:6442
+Charts/chart-box-v.svg,Charts,chart-box-v,531:6443
+Charts/side-panel.svg,Charts,side-panel,75347:8014
+Charts/chart-bar-stack-alt.svg,Charts,chart-bar-stack-alt,75347:8015
+Charts/add-visualization.svg,Charts,add-visualization,75347:8023
+Charts/top-individual-analysis.svg,Charts,top-individual-analysis,25101:7007
+Charts/chart-use-cases-alt.svg,Charts,chart-use-cases-alt,531:6446
+Charts/chart-axes.svg,Charts,chart-axes,531:6463
+Charts/chart-axis-x.svg,Charts,chart-axis-x,531:6459
+Charts/chart-axis-y.svg,Charts,chart-axis-y,531:6460
+Charts/chart-axis-y1.svg,Charts,chart-axis-y1,531:6461
+Charts/chart-axis-y2.svg,Charts,chart-axis-y2,531:6462
+Charts/trending-down.svg,Charts,trending-down,531:6464
+Charts/trending-up.svg,Charts,trending-up,531:6465
+Charts/fishbone.svg,Charts,fishbone,75347:8021
+Charts/chart-heat-map.svg,Charts,chart-heat-map,531:6466
+Charts/diagram-h.svg,Charts,diagram-h,75529:8809
+Charts/tables.svg,Charts,tables,531:6467
+Charts/share-object.svg,Charts,share-object,1351:7607
+Charts/table-view.svg,Charts,table-view,531:6468
+Charts/chart-table-edge-label.svg,Charts,chart-table-edge-label,531:6469
+Charts/tables-pivot.svg,Charts,tables-pivot,531:6470
+Charts/page-tab-table.svg,Charts,page-tab-table,75347:8022
+Charts/table-physical.svg,Charts,Charts / table-physical,531:6486
+Charts/table-logical.svg,Charts,Charts / table-logical,531:6487
+Charts/table-presentation.svg,Charts,Charts / table-presentation,531:6488
+Charts/table-alias.svg,Charts,table-alias,531:6485
+Charts/report.svg,Charts,report,531:6483
+Charts/report-package.svg,Charts,report-package,75347:8045
+Charts/report-package-complete.svg,Charts,report-package-complete,75347:8046
+Charts/report-package-future.svg,Charts,report-package-future,75347:8043
+Charts/report-package-overdue.svg,Charts,report-package-overdue,75347:8044
+Charts/report-shortcut.svg,Charts,report-shortcut,1390:7043
+Charts/report-package-shortcut.svg,Charts,report-package-shortcut,25161:56185
+Charts/report-link-shortcut.svg,Charts,report-link-shortcut,1390:7045
+Charts/report-link.svg,Charts,report-link,1390:7044
+Charts/report-package-alt.svg,Charts,report-package-alt,75347:8038
+Charts/report-snapshot.svg,Charts,report-snapshot,25101:7010
+Charts/chart-corellation-matrix.svg,Charts,chart-corellation-matrix,531:6491
+Charts/chart-parallel-coordinates.svg,Charts,chart-parallel-coordinates,531:6492
+Charts/member-selector.svg,Charts,member-selector,531:6493
+Charts/db-system.svg,Charts,db-system,531:6494
+Charts/pipeline-alt.svg,Charts,pipeline-alt,531:6508
+Charts/job-table.svg,Charts,job-table,25101:6999
+Charts/cell-properties.svg,Charts,cell-properties,75347:8031
+Charts/row-middle-h.svg,Charts,row-middle-h,75347:8029
+Charts/column-middle-v.svg,Charts,column-middle-v,75347:8028
+Charts/cell-middle.svg,Charts,cell-middle,75347:8030
+Charts/heatmap-analysis.svg,Charts,heatmap-analysis,25101:7005
+Charts/n-box.svg,Charts,n-box,75529:8810
+Charts/v-type-pivot.svg,Charts,v-type-pivot,75347:8018
+Charts/trellis-rows-v.svg,Charts,trellis-rows-v,75529:8814
+Charts/trellis-rows-h.svg,Charts,trellis-rows-h,75529:8815
+Charts/table.svg,Charts,table,75347:8016
+Charts/product-category.svg,Charts,product-category,531:6510
+Charts/end-node.svg,Charts,end-node,531:6511
+Charts/first-node.svg,Charts,first-node,75347:8037
+Charts/add-node.svg,Charts,add-node,531:6512
+Charts/add-level.svg,Charts,add-level,531:6513
+Charts/load-balancer.svg,Charts,load-balancer,531:6514
+Charts/join-diagram.svg,Charts,join-diagram,75347:8032
+Charts/charts-classification.svg,Charts,charts-classification,531:6515
+Charts/cube-restructure.svg,Charts,cube-restructure,531:6507
+Charts/chart-auto.svg,Charts,chart-auto,531:6518
+Charts/outage.svg,Charts,outage,531:6516
+Charts/status.svg,Charts,status,531:6531
+Charts/chart-line-v.svg,Charts,chart-line-v,531:6533
+Charts/chart-line-h.svg,Charts,chart-line-h,531:6532
+Charts/chart-linear-status.svg,Charts,chart-linear-status,531:6535
+Charts/chart-sankey.svg,Charts,chart-sankey,531:6538
+Charts/forecast.svg,Charts,forecast,1227:8321
+Charts/numbers.svg,Charts,numbers,531:6534
+Charts/compare-heights.svg,Charts,compare-heights,75529:8807
+Charts/compare-parts.svg,Charts,compare-parts,75347:8019
+Charts/ml-numeric-prediction.svg,Charts,ml-numeric-prediction,75347:8039
+Charts/isolated-s.svg,Charts,isolated-s,75529:8812
+Charts/isolated-square.svg,Charts,isolated-square,75529:8813
+Charts/ml-train-model.svg,Charts,ml-train-model,75347:8041
+Charts/mixed-object.svg,Charts,mixed-object,75347:8020
+Charts/chart-pyramid.svg,Charts,chart-pyramid,531:6537
+Charts/poly.svg,Charts,poly,75529:8808
+Charts/balanced.svg,Charts,balanced,75529:8811
+Calendar/calendar.svg,Calendar,calendar,324:3748
+Calendar/calendar-add.svg,Calendar,calendar-add,324:3749
+Calendar/calendar-clock.svg,Calendar,calendar-clock,324:3750
+Calendar/calendar-check.svg,Calendar,calendar-check,87228:6165
+Calendar/calendar-delete.svg,Calendar,calendar-delete,324:3751
+Calendar/calendar-remove.svg,Calendar,calendar-remove,324:3752
+Calendar/calendar-planning.svg,Calendar,calendar-planning,25101:6627
+Calendar/calendar-configuration.svg,Calendar,calendar-configuration,25101:6624
+Calendar/calendar-note.svg,Calendar,calendar-note,25101:6629
+Calendar/calendar-contact.svg,Calendar,calendar-contact,25101:6625
+Calendar/calendar-team.svg,Calendar,calendar-team,25101:6626
+Calendar/calendar-supply-plan.svg,Calendar,calendar-supply-plan,25101:6628
+Calendar/event-available.svg,Calendar,event-available,665:8958
+Calendar/activities.svg,Calendar,activities,324:3747
+Calendar/time-off.svg,Calendar,time-off,324:3756
+Calendar/date.svg,Calendar,date,324:3757
+Calendar/custom-events.svg,Calendar,custom-events,324:3753
+Calendar/accounting-period.svg,Calendar,accounting-period,324:3754
+Calendar/fiscal-calendar.svg,Calendar,fiscal-calendar,324:3755
+Calendar/calendar-day.svg,Calendar,calendar-day,1388:7049
+Calendar/calendar-week.svg,Calendar,calendar-week,1388:7050
+Calendar/calendar-three-day.svg,Calendar,calendar-three-day,1388:7051
+Calendar/calendar-work-week.svg,Calendar,calendar-work-week,1388:7052
+Calendar/calendar-month.svg,Calendar,calendar-month,1388:7053
+Banking/solicitor.svg,Banking,solicitor,326:924
+Banking/coin.svg,Banking,coin,326:926
+Banking/percentage-coin.svg,Banking,percentage-coin,25101:7040
+Banking/two-coins.svg,Banking,two-coins,25101:7062
+Banking/currency-money.svg,Banking,currency-money,25101:7042
+Banking/money-stack.svg,Banking,money-stack,25101:7041
+Banking/dollar-note.svg,Banking,dollar-note,326:927
+Banking/dollar-note-cancel.svg,Banking,dollar-note-cancel,75347:7990
+Banking/cash-management.svg,Banking,cash-management,326:928
+Banking/payment-suspended.svg,Banking,payment-suspended,75347:7994
+Banking/payment-cancel.svg,Banking,payment-cancel,75347:7995
+Banking/credit-memo.svg,Banking,credit-memo,25101:7036
+Banking/money-document.svg,Banking,money-document,75347:7989
+Banking/transfer-money.svg,Banking,transfer-money,326:929
+Banking/fees.svg,Banking,fees,326:925
+Banking/fx-reveal.svg,Banking,fx-reveal,326:930
+Banking/money-cancel.svg,Banking,money-cancel,75347:8008
+Banking/money-suspended.svg,Banking,money-suspended,75347:7992
+Banking/manage-allocations.svg,Banking,manage-allocations,326:931
+Banking/money-analytics.svg,Banking,money-analytics,25101:7038
+Banking/recurring-deposit-alt.svg,Banking,recurring-deposit-alt,25101:7059
+Banking/bank-transfer.svg,Banking,bank-transfer,25101:7060
+Banking/recurring-deposit.svg,Banking,recurring-deposit,25101:7058
+Banking/quote-file.svg,Banking,quote-file,25101:7054
+Banking/money-book.svg,Banking,money-book,25101:7056
+Banking/cash-in-transit.svg,Banking,cash-in-transit,326:932
+Banking/project-accounting.svg,Banking,project-accounting,25101:7055
+Banking/financial-list-create.svg,Banking,financial-list-create,326:934
+Banking/financial-list.svg,Banking,financial-list,326:933
+Banking/cash-suspended.svg,Banking,cash-suspended,75347:7996
+Banking/cash-cancel.svg,Banking,cash-cancel,75347:7997
+Banking/deposits.svg,Banking,deposits,326:936
+Banking/deposit.svg,Banking,deposit,326:937
+Banking/cash-management-overview.svg,Banking,cash-management-overview,326:938
+Banking/lendable.svg,Banking,lendable,326:939
+Banking/handshake.svg,Banking,handshake,75530:8956
+Banking/loan-request.svg,Banking,loan-request,326:940
+Banking/customer-payment.svg,Banking,customer-payment,29808:7052
+Banking/customer-refund.svg,Banking,customer-refund,29808:7055
+Banking/pre-payment.svg,Banking,pre-payment,28452:7126
+Banking/coins-new.svg,Banking,coins-new,326:943
+Banking/coins-certified.svg,Banking,coins-certified,326:944
+Banking/coins-check.svg,Banking,coins-check,326:945
+Banking/coins-plus.svg,Banking,coins-plus,326:946
+Banking/coins-manage.svg,Banking,coins-manage,326:947
+Banking/coins-edit.svg,Banking,coins-edit,25101:7051
+Banking/coins-money.svg,Banking,coins-money,25101:7061
+Banking/time-deposit.svg,Banking,time-deposit,25101:7057
+Banking/currency-exchange-rates.svg,Banking,currency-exchange-rates,25101:7053
+Banking/lease-document.svg,Banking,lease-document,326:960
+Banking/accounts-receivable.svg,Banking,accounts-receivable,326:948
+Banking/accounts-payable.svg,Banking,accounts-payable,326:949
+Banking/check.svg,Banking,check,326:950
+Banking/check-lodged.svg,Banking,check-lodged,1042:8318
+Banking/check-hold.svg,Banking,check-hold,1042:8319
+Banking/check-returned.svg,Banking,check-returned,1042:8320
+Banking/check-cancel.svg,Banking,check-cancel,32415:7451
+Banking/check-realized.svg,Banking,check-realized,1042:8321
+Banking/briefcase.svg,Banking,briefcase,326:951
+Banking/briefcase-export.svg,Banking,briefcase-export,326:952
+Banking/briefcase-clock.svg,Banking,briefcase-clock,326:953
+Banking/briefcase-lock.svg,Banking,briefcase-lock,326:954
+Banking/transfer-order.svg,Banking,transfer-order,326:957
+Banking/settlement.svg,Banking,settlement,326:958
+Banking/financials.svg,Banking,financials,326:959
+Banking/collateral.svg,Banking,collateral,326:955
+Banking/account.svg,Banking,account,326:956
+Banking/currency-file.svg,Banking,currency-file,25101:7052
+Banking/transaction-types.svg,Banking,transaction-types,326:961
+Banking/wallet-arrow.svg,Banking,wallet-arrow,25101:7039
+Banking/wallet-box.svg,Banking,wallet-box,25101:7034
+Banking/card-reader.svg,Banking,card-reader,25101:7043
+Banking/card-reader-alert.svg,Banking,card-reader-alert,25101:7044
+Banking/card-reader-chart.svg,Banking,card-reader-chart,25101:7045
+Banking/calculator-chart.svg,Banking,calculator-chart,25101:7046
+Banking/government-people.svg,Banking,government-people,75530:8937
+Banking/bank-card.svg,Banking,bank-card,25101:7048
+Banking/money-investment.svg,Banking,money-investment,25101:7049
+Banking/bank-money.svg,Banking,bank-money,25101:7050
+Banking/bank-import.svg,Banking,bank-import,25101:7047
+Banking/bank-file-return.svg,Banking,bank-file-return,25101:7063
+Banking/equipment.svg,Banking,equipment,326:962
+Banking/manage-inventory.svg,Banking,manage-inventory,25101:7064
+Banking/percentage-lock.svg,Banking,percentage-lock,25101:7037
+Banking/sales-price.svg,Banking,sales-price,25101:7035
+AV/4k.svg,AV,4k,920:9927
+AV/hd.svg,AV,hd,920:9928
+AV/closed-caption.svg,AV,closed-caption,920:9929
+AV/closed-caption-off.svg,AV,closed-caption-off,25101:6617
+AV/subtitles.svg,AV,subtitles,920:9930
+AV/back.svg,AV,back,920:9931
+AV/rewind.svg,AV,rewind,920:9932
+AV/stop.svg,AV,stop,920:9933
+AV/pause-circle.svg,AV,pause-circle,920:9934
+AV/pause-circle-s.svg,AV,AV / pause-circle-s,920:9935
+AV/pause.svg,AV,pause,920:9936
+AV/play-circle.svg,AV,play-circle,920:9937
+AV/play-circle-s.svg,AV,AV / play-circle-s,920:9938
+AV/not-playable-circle.svg,AV,not-playable-circle,1358:7052
+AV/not-playable-circle-s.svg,AV,not-playable-circle-s,1358:7053
+AV/play.svg,AV,play,920:9939
+AV/not-playable.svg,AV,not-playable,1358:7042
+AV/fast-forward.svg,AV,fast-forward,920:9940
+AV/forward-next.svg,AV,forward-next,920:9941
+AV/shuffle.svg,AV,shuffle,920:9942
+AV/repeat.svg,AV,repeat,920:9943
+AV/repeat-once.svg,AV,repeat-once,920:9944
+AV/forward.svg,AV,forward,1388:6960
+AV/forward-5.svg,AV,forward-5,920:9946
+AV/forward-10.svg,AV,forward-10,920:9947
+AV/forward-30.svg,AV,forward-30,920:9948
+AV/speed-one.svg,AV,speed-one,87227:6142
+AV/speed-two.svg,AV,speed-two,87227:6143
+AV/speed-three.svg,AV,speed-three,87227:6144
+AV/replay.svg,AV,replay,920:9949
+AV/replay-5.svg,AV,replay-5,920:9950
+AV/replay-10.svg,AV,replay-10,920:9951
+AV/replay-30.svg,AV,replay-30,920:9952
+AV/restart.svg,AV,restart,920:9953
+AV/reset.svg,AV,reset,1388:6977
+AV/collapse.svg,AV,collapse,920:9955
+AV/expand.svg,AV,expand,920:9956
+AV/connectivity.svg,AV,connectivity,920:9957
+AV/minimize.svg,AV,minimize,920:9958
+AV/maximize.svg,AV,maximize,920:9959
+AV/capture.svg,AV,capture,920:9960
+AV/music.svg,AV,music,920:9961
+AV/headset-alt.svg,AV,headset-alt,75530:8991
+AV/mic-on.svg,AV,mic-on,920:9962
+AV/mic-off.svg,AV,mic-off,920:9963
+AV/mic-warning.svg,AV,mic-warning,25101:6616
+AV/volume-mute.svg,AV,volume-mute,920:9964
+AV/volume-down.svg,AV,volume-down,920:9965
+AV/volume-on.svg,AV,volume-on,920:9966
+AV/volume-off.svg,AV,volume-off,920:9967
+AV/video-on.svg,AV,video-on,920:9968
+AV/video-off.svg,AV,video-off,920:9969
+AV/record.svg,AV,record,920:9970
+AV/film.svg,AV,film,920:9971
+AV/default-view.svg,AV,default-view,920:9972
+AV/watchlist.svg,AV,watchlist,77590:6083
+AV/cast.svg,AV,cast,920:9973
+AV/add-queue.svg,AV,add-queue,920:9974
+AV/remove-queue.svg,AV,remove-queue,920:9975
+AV/share-screen.svg,AV,share-screen,75530:8992
+AV/airplay.svg,AV,airplay,920:9976
+AV/video-block.svg,AV,video-block,920:9977
+AV/video-create.svg,AV,video-create,920:9978
+AV/video-remove.svg,AV,video-remove,920:9979
+AV/video-face-recognition.svg,AV,video-face-recognition,28443:6986
+AV/video-object-recognition.svg,AV,video-object-recognition,28443:6987
+AV/video-text-recognition.svg,AV,video-text-recognition,28443:6988
+AV/video-label-recognition.svg,AV,video-label-recognition,28443:6989
+AV/miniplayer.svg,AV,miniplayer,920:9980
+AV/slideshow.svg,AV,slideshow,920:9981
+AV/content.svg,AV,content,920:9982
+AV/library-add.svg,AV,library-add,920:9983
+AV/library-books.svg,AV,library-books,920:9984
+AV/video-convert.svg,AV,video-convert,920:9985
+AV/playlist-add-check.svg,AV,playlist-add-check,920:9986
+AV/playlist-add.svg,AV,playlist-add,920:9987
+AV/playlist-play.svg,AV,playlist-play,920:9988
+AV/search-list.svg,AV,search-list,920:9989
+AV/equalizer.svg,AV,equalizer,920:9990
+AV/eject.svg,AV,eject,920:9991
+AV/vr.svg,AV,vr,920:9992
+Applications/mouse-pointer.svg,Applications,mouse-pointer,913:13859
+Applications/shield.svg,Applications,shield,913:13863
+Applications/shield-off.svg,Applications,shield-off,913:13865
+Applications/shield-key.svg,Applications,shield-key,74827:16216
+Applications/shield-trusted.svg,Applications,shield-trusted,913:13864
+Applications/shield-trusted-lock.svg,Applications,shield-trusted-lock,74827:16226
+Applications/shield-arrows-d.svg,Applications,shield-arrows-d,74827:16218
+Applications/shield-arrows-h.svg,Applications,shield-arrows-h,74827:16217
+Applications/shield-undo.svg,Applications,shield-undo,74827:16215
+Applications/ico-shield-aggregate.svg,Applications,ico-shield-aggregate,75355:8308
+Applications/build.svg,Applications,build,913:13862
+Applications/wrench.svg,Applications,wrench,913:13860
+Applications/wrench-off.svg,Applications,wrench-off,913:13861
+Applications/wrench-check.svg,Applications,wrench-check,75529:8875
+Applications/wrench-auto.svg,Applications,wrench-auto,77590:6087
+Applications/bug.svg,Applications,bug,913:13867
+Applications/ghost.svg,Applications,ghost,75530:9015
+Applications/machine-learning.svg,Applications,machine-learning,913:13869
+Applications/robot-action.svg,Applications,robot-action,25105:6832
+Applications/artificial-intelligence.svg,Applications,artificial-intelligence,913:13868
+Applications/robotics-adapter.svg,Applications,robotics-adapter,1108:8456
+Applications/developer.svg,Applications,developer,913:13870
+Applications/ai-configuration.svg,Applications,ai-configuration,83203:6088
+Applications/ai-catalog.svg,Applications,ai-catalog,83203:6089
+Applications/ai-list.svg,Applications,ai-list,83203:6084
+Applications/ai-category.svg,Applications,ai-category,83203:6087
+Applications/generative-ai.svg,Applications,generative-ai,75501:8717
+Applications/chip-ai.svg,Applications,chip-ai,75501:8718
+Applications/agent-factory.svg,Applications,agent-factory,77590:6079
+Applications/ai-booklet.svg,Applications,ai-booklet,83203:6090
+Applications/completed.svg,Applications,completed,913:13884
+Applications/batch-edit.svg,Applications,batch-edit,1224:8429
+Applications/eyedropper.svg,Applications,eyedropper,913:13893
+Applications/apex.svg,Applications,apex,25105:6853
+Applications/touch-device.svg,Applications,touch-device,913:13871
+Applications/wallet.svg,Applications,wallet,913:13872
+Applications/calculator.svg,Applications,calculator,913:13873
+Applications/rule.svg,Applications,rule,913:13874
+Applications/ruleset.svg,Applications,ruleset,1169:8406
+Applications/gavel.svg,Applications,gavel,913:13875
+Applications/trophy.svg,Applications,trophy,913:13876
+Applications/crown.svg,Applications,crown,913:13877
+Applications/education.svg,Applications,education,1108:8587
+Applications/graduation-hat.svg,Applications,graduation-hat,1352:7651
+Applications/verified-alt.svg,Applications,verified-alt,25105:6822
+Applications/verified.svg,Applications,verified,913:13883
+Applications/verified-2.svg,Applications,verified,75529:8792
+Applications/medal.svg,Applications,medal,913:13878
+Applications/certification.svg,Applications,certification,913:13879
+Applications/medal-alt.svg,Applications,medal-alt,913:13880
+Applications/hall-of-fame.svg,Applications,hall-of-fame,913:13881
+Applications/diamond.svg,Applications,diamond,913:13882
+Applications/anchor.svg,Applications,anchor,913:13885
+Applications/puzzle.svg,Applications,puzzle,913:13886
+Applications/integration.svg,Applications,integration,913:13887
+Applications/pen.svg,Applications,pen,913:13890
+Applications/theme-alt.svg,Applications,theme-alt,913:13891
+Applications/theme.svg,Applications,theme,913:13892
+Applications/leaf.svg,Applications,leaf,913:13894
+Applications/fire.svg,Applications,fire,913:13911
+Applications/waterdrop.svg,Applications,waterdrop,913:13895
+Applications/water-off.svg,Applications,water-off,8353:23971
+Applications/future-ready.svg,Applications,future-ready,913:13896
+Applications/dirty-data.svg,Applications,dirty-data,25105:6824
+Applications/dirty-data-reset.svg,Applications,dirty-data-reset,25105:6825
+Applications/flashlight.svg,Applications,flashlight,913:13897
+Applications/binoculars.svg,Applications,binoculars,913:13898
+Applications/sunglasses.svg,Applications,sunglasses,913:13899
+Applications/user-assistance.svg,Applications,user-assistance,913:13900
+Applications/flower-application.svg,Applications,flower-application,913:13901
+Applications/flower-dimension.svg,Applications,flower-dimension,913:13902
+Applications/application-flower-variant.svg,Applications,application-flower-variant,913:13903
+Applications/dimension-flower-variant.svg,Applications,dimension-flower-variant,913:13904
+Applications/hour-glass-end.svg,Applications,hour-glass-end,913:13905
+Applications/hour-glass-middle.svg,Applications,hour-glass-middle,913:13906
+Applications/hour-glass-start.svg,Applications,hour-glass-start,913:13907
+Applications/ruler.svg,Applications,ruler,913:13908
+Applications/ruler-set.svg,Applications,ruler-set,913:13909
+Applications/deploy.svg,Applications,deploy,913:13910
+Applications/birthday-cake.svg,Applications,birthday-cake,913:13912
+Applications/release.svg,Applications,release,913:13913
+Applications/domain.svg,Applications,domain,913:13914
+Applications/two-pillar.svg,Applications,two-pillar,25105:6843
+Applications/domain-entry.svg,Applications,domain-entry,25105:6844
+Applications/external-web.svg,Applications,external-web,75501:8719
+Applications/government-care.svg,Applications,government-care,75501:8720
+Applications/domain-form.svg,Applications,domain-form,25105:6846
+Applications/domain-search.svg,Applications,domain-search,25105:6847
+Applications/domain-location.svg,Applications,domain-location,25105:6848
+Applications/domain-region.svg,Applications,domain-region,25105:6849
+Applications/domain-offline.svg,Applications,domain-offline,25105:6850
+Applications/domain-filing.svg,Applications,domain-filing,25105:6851
+Applications/timezone.svg,Applications,timezone,75529:8876
+Applications/domain-percentage.svg,Applications,domain-percentage,25105:6845
+Applications/emerging-technologies.svg,Applications,emerging-technologies,913:13915
+Applications/balance.svg,Applications,balance,87228:6191
+Applications/unbalanced.svg,Applications,unbalanced,87228:6192
+Applications/actions.svg,Applications,actions,913:13916
+Applications/administration.svg,Applications,administration,913:13917
+Applications/flag-checkered.svg,Applications,flag-checkered,913:13918
+Applications/flag.svg,Applications,flag,964:8294
+Applications/priority-normal.svg,Applications,priority-normal,964:8301
+Applications/priority-normal-2.svg,Applications,priority-normal,964:8302
+Applications/priority-low.svg,Applications,priority-low,964:8295
+Applications/bullhorn.svg,Applications,bullhorn,964:8303
+Applications/bullhorn-2.svg,Applications,bullhorn,964:8304
+Applications/bullhorn-off.svg,Applications,bullhorn-off,964:8305
+Applications/inbox-cart.svg,Applications,inbox-cart,964:8296
+Applications/cards.svg,Applications,cards,964:8297
+Applications/ungroup.svg,Applications,ungroup,964:8298
+Applications/viewpoint-subscription.svg,Applications,viewpoint-subscription,1108:8681
+Applications/viewpoint-validation.svg,Applications,viewpoint-validation,1108:8682
+Applications/manage-groups.svg,Applications,manage-groups,28452:7141
+Applications/shapes.svg,Applications,shapes,964:8299
+Applications/group-by.svg,Applications,group-by,75501:8709
+Applications/order-set.svg,Applications,order-set,75501:8705
+Applications/order-set-container.svg,Applications,order-set-container,75501:8707
+Applications/collection.svg,Applications,collection,1108:8583
+Applications/components.svg,Applications,components,964:8300
+Applications/content-layout.svg,Applications,content-layout,964:8322
+Applications/route-table.svg,Applications,route-table,964:8320
+Applications/component-block-container.svg,Applications,component-block-container,964:8321
+Applications/apps-grid.svg,Applications,apps-grid,8438:24411
+Applications/scan-barcode.svg,Applications,scan-barcode,964:8323
+Applications/barcode.svg,Applications,barcode,964:8324
+Applications/qr-code.svg,Applications,qr-code,1224:8416
+Applications/cloud-heart.svg,Applications,cloud-heart,964:8325
+Applications/application-type-1.svg,Applications,application-type-1,964:8326
+Applications/application-type-4.svg,Applications,application-type-4,964:8327
+Applications/cloud-magnifying-glass.svg,Applications,cloud-magnifying-glass,964:8355
+Applications/cloud-code.svg,Applications,cloud-code,964:8328
+Applications/cloud-dollar.svg,Applications,cloud-dollar,1169:8408
+Applications/cloud-layout.svg,Applications,cloud-layout,964:8329
+Applications/cloud-mobile.svg,Applications,cloud-mobile,964:8330
+Applications/cloud-hospitality.svg,Applications,cloud-hospitality,964:8344
+Applications/cloud-exadata-infrastructure.svg,Applications,cloud-exadata-infrastructure,964:8345
+Applications/application-type-2.svg,Applications,application-type-2,964:8346
+Applications/application-type-3.svg,Applications,application-type-3,964:8347
+Applications/cloud-settings.svg,Applications,cloud-settings,964:8348
+Applications/cloud-screen-pencil.svg,Applications,cloud-screen-pencil,75501:8696
+Applications/cloud-edit.svg,Applications,cloud-edit,75501:8712
+Applications/recent.svg,Applications,recent,964:8349
+Applications/metadata.svg,Applications,metadata,964:8350
+Applications/metadata-export.svg,Applications,metadata-export,964:8351
+Applications/metadata-import.svg,Applications,metadata-import,964:8352
+Applications/import-from-live.svg,Applications,import-from-live,964:8353
+Applications/import-from-dev.svg,Applications,import-from-dev,964:8354
+Applications/import-from-bo.svg,Applications,import-from-bo,964:8368
+Applications/get-data.svg,Applications,get-data,964:8369
+Applications/bind-data.svg,Applications,bind-data,964:8370
+Applications/set-data.svg,Applications,set-data,964:8371
+Applications/mixed-data-set.svg,Applications,mixed-data-set,964:8372
+Applications/user-data.svg,Applications,user-data,1354:7161
+Applications/vector-db.svg,Applications,vector-db,87379:6279
+Applications/transaction-processing-database.svg,Applications,transaction-processing-database,1354:7162
+Applications/badge-id.svg,Applications,badge-id,964:8373
+Applications/decimal.svg,Applications,decimal,964:8374
+Applications/edit-analytics.svg,Applications,edit-analytics,25105:6854
+Applications/customer-blog.svg,Applications,customer-blog,964:8375
+Applications/public-assets-not-available.svg,Applications,public-assets-not-available,964:8401
+Applications/computer-stats.svg,Applications,computer-stats,75501:8698
+Applications/self-study.svg,Applications,self-study,964:8376
+Applications/dashboard.svg,Applications,dashboard,964:8377
+Applications/analytics-play.svg,Applications,analytics-play,25105:6859
+Applications/dashboard20.svg,Applications,dashboard20,964:8378
+Applications/live-virtual-class.svg,Applications,live-virtual-class,964:8379
+Applications/live-virtual-class-plus.svg,Applications,live-virtual-class-plus,964:8392
+Applications/customer-facing-service.svg,Applications,customer-facing-service,25105:6808
+Applications/resource-facing-service.svg,Applications,resource-facing-service,25105:6809
+Applications/resource-service.svg,Applications,resource-service,25105:6810
+Applications/gallery.svg,Applications,gallery,964:8393
+Applications/desktop-analytics.svg,Applications,desktop-analytics,25105:6820
+Applications/fusion-analytic-warehouse.svg,Applications,fusion-analytic-warehouse,25105:6805
+Applications/advertisement.svg,Applications,advertisement,964:8394
+Applications/training-on-demand.svg,Applications,training-on-demand,964:8395
+Applications/edit-infolet.svg,Applications,edit-infolet,25105:6855
+Applications/site-settings.svg,Applications,site-settings,25105:6860
+Applications/browser-analytics.svg,Applications,browser-analytics,25105:6884
+Applications/software.svg,Applications,software,964:8396
+Applications/developer-tools.svg,Applications,developer-tools,964:8397
+Applications/create-site.svg,Applications,create-site,964:8398
+Applications/next-site.svg,Applications,next-site,964:8399
+Applications/infolet.svg,Applications,infolet,964:8402
+Applications/infolet-play.svg,Applications,infolet-play,25105:6857
+Applications/web-window.svg,Applications,web-window,75501:8702
+Applications/iframe.svg,Applications,iframe,75501:8700
+Applications/page-overview.svg,Applications,page-overview,75501:8704
+Applications/web-template.svg,Applications,web-template,75501:8706
+Applications/web-user.svg,Applications,web-user,75501:8708
+Applications/web-government.svg,Applications,web-government,75501:8710
+Applications/list-sites.svg,Applications,list-sites,964:8400
+Applications/table-fact.svg,Applications,table-fact,25105:6865
+Applications/table-lookup.svg,Applications,table-lookup,25105:6867
+Applications/list-templates.svg,Applications,list-templates,964:8403
+Applications/success-slide.svg,Applications,success-slide,964:8416
+Applications/web-campaign.svg,Applications,web-campaign,964:8417
+Applications/dynamic-layout.svg,Applications,dynamic-layout,964:8418
+Applications/artifact-audit-file.svg,Applications,artifact-audit-file,964:8419
+Applications/newspaper.svg,Applications,newspaper,964:8420
+Applications/simple-form.svg,Applications,simple-form,964:8421
+Applications/master-form.svg,Applications,master-form,964:8423
+Applications/composite-form.svg,Applications,composite-form,964:8422
+Applications/success-story.svg,Applications,success-story,964:8424
+Applications/sites.svg,Applications,sites,964:8425
+Applications/component-bind-dom.svg,Applications,component-bind-dom,964:8426
+Applications/blog-post-detail.svg,Applications,blog-post-detail,964:8427
+Applications/address.svg,Applications,address,1108:8359
+Applications/audits.svg,Applications,audits,1108:8360
+Applications/hero.svg,Applications,hero,1108:8361
+Applications/batch-download.svg,Applications,batch-download,25105:6816
+Applications/boolean.svg,Applications,boolean,1108:8362
+Applications/theming.svg,Applications,theming,1108:8363
+Applications/content-group.svg,Applications,content-group,1108:8364
+Applications/artifacts.svg,Applications,artifacts,1108:8365
+Applications/margin-padding.svg,Applications,margin-padding,1108:8366
+Applications/artifacts-gear.svg,Applications,artifacts-gear,1108:8367
+Applications/rendition-image.svg,Applications,rendition-image,1108:8368
+Applications/rendition-video.svg,Applications,rendition-video,1108:8369
+Applications/rendition-document.svg,Applications,rendition-document,1108:8370
+Applications/hide-bezel.svg,Applications,hide-bezel,1108:8383
+Applications/angle.svg,Applications,angle,1108:8394
+Applications/stage-gate.svg,Applications,stage-gate,1108:8384
+Applications/three-point-arc.svg,Applications,three-point-arc,1108:8385
+Applications/arc.svg,Applications,arc,1108:8386
+Applications/snap-to-arc-center.svg,Applications,snap-to-arc-center,1108:8387
+Applications/code-or.svg,Applications,code-or,1108:8388
+Applications/run.svg,Applications,run,1108:8389
+Applications/add-column.svg,Applications,add-column,1108:8390
+Applications/select-column.svg,Applications,select-column,1108:8391
+Applications/edit-column.svg,Applications,edit-column,1108:8392
+Applications/configmap.svg,Applications,configmap,25105:6823
+Applications/secret-list.svg,Applications,secret-list,25105:6833
+Applications/code-equal.svg,Applications,code-equal,1108:8393
+Applications/code-not-equal.svg,Applications,code-not-equal,1108:8407
+Applications/severity-enhancement.svg,Applications,severity-enhancement,1108:8408
+Applications/severity-minor.svg,Applications,severity-minor,1108:8409
+Applications/severity-normal.svg,Applications,severity-normal,1108:8410
+Applications/severity-major.svg,Applications,severity-major,1108:8411
+Applications/severity-critical.svg,Applications,severity-critical,1108:8412
+Applications/severity-blocker.svg,Applications,severity-blocker,1108:8413
+Applications/pivot-table.svg,Applications,pivot-table,1108:8414
+Applications/duplicate-items.svg,Applications,duplicate-items,29355:10167
+Applications/daemon-set.svg,Applications,daemon-set,25105:6826
+Applications/isolated-alt.svg,Applications,isolated-alt,75529:8878
+Applications/namespace.svg,Applications,namespace,25105:6856
+Applications/duplicate-namespace.svg,Applications,duplicate-namespace,29355:10168
+Applications/replica-set.svg,Applications,replica-set,25105:6830
+Applications/stateful-set.svg,Applications,stateful-set,25105:6831
+Applications/group.svg,Applications,group,1108:8415
+Applications/zoom-box.svg,Applications,zoom-box,1108:8416
+Applications/vertex.svg,Applications,vertex,1108:8417
+Applications/bind-field.svg,Applications,bind-field,1108:8418
+Applications/bind-section.svg,Applications,bind-section,1108:8431
+Applications/dynamic-template.svg,Applications,dynamic-template,1108:8432
+Applications/split-by-level.svg,Applications,split-by-level,25105:6863
+Applications/dynamic-form.svg,Applications,dynamic-form,1108:8433
+Applications/dynamic-table.svg,Applications,dynamic-table,1108:8434
+Applications/dynamic-config.svg,Applications,dynamic-config,1108:8435
+Applications/file-adapter.svg,Applications,file-adapter,1108:8436
+Applications/soap-adapter.svg,Applications,soap-adapter,1108:8437
+Applications/ftp-adapter.svg,Applications,ftp-adapter,1108:8438
+Applications/rest-adapter.svg,Applications,rest-adapter,1108:8439
+Applications/soa-adapter.svg,Applications,soa-adapter,1108:8440
+Applications/database-adapter.svg,Applications,database-adapter,1108:8441
+Applications/ics-adapter.svg,Applications,ics-adapter,1108:8442
+Applications/messaging-adapter.svg,Applications,messaging-adapter,1108:8455
+Applications/queuing-adapter.svg,Applications,queuing-adapter,1108:8457
+Applications/mq-adapter.svg,Applications,mq-adapter,1108:8458
+Applications/view-life-cycle.svg,Applications,view-life-cycle,25105:6870
+Applications/view-drawer-details.svg,Applications,view-drawer-details,25105:6872
+Applications/batch-view.svg,Applications,batch-view,25105:6815
+Applications/view-children-details.svg,Applications,view-children-details,25105:6875
+Applications/view-children-details-alt.svg,Applications,view-children-details-alt,25105:6877
+Applications/micros-consulting.svg,Applications,micros-consulting,1108:8459
+Applications/vault.svg,Applications,vault,1108:8460
+Applications/billboard.svg,Applications,billboard,1108:8461
+Applications/assets.svg,Applications,assets,1108:8462
+Applications/breadcrumb.svg,Applications,breadcrumb,1108:8463
+Applications/pipeline.svg,Applications,pipeline,1108:8464
+Applications/aconex-certification.svg,Applications,aconex-certification,1108:8465
+Applications/index.svg,Applications,index,1108:8480
+Applications/leads.svg,Applications,leads,1108:8481
+Applications/scope.svg,Applications,scope,1108:8482
+Applications/keep-selected.svg,Applications,keep-selected,1108:8483
+Applications/remove-selected.svg,Applications,remove-selected,1108:8484
+Applications/recommendations.svg,Applications,recommendations,1108:8485
+Applications/configurator.svg,Applications,configurator,1108:8486
+Applications/delete-all.svg,Applications,delete-all,1108:8487
+Applications/manage-work-definitions.svg,Applications,manage-work-definitions,1108:8488
+Applications/webhook.svg,Applications,webhook,1108:8489
+Applications/annotation.svg,Applications,annotation,1108:8490
+Applications/menu-expand.svg,Applications,menu-expand,1108:8491
+Applications/menu-collapse.svg,Applications,menu-collapse,1108:8504
+Applications/active-edges-left.svg,Applications,active-edges-left,1108:8505
+Applications/active-edges-right.svg,Applications,active-edges-right,1108:8506
+Applications/active-edges-top.svg,Applications,active-edges-top,1108:8507
+Applications/active-edges-down.svg,Applications,active-edges-down,1108:8508
+Applications/step-over.svg,Applications,step-over,1108:8509
+Applications/otherwise.svg,Applications,otherwise,1108:8510
+Applications/divert.svg,Applications,divert,1108:8511
+Applications/distribute.svg,Applications,distribute,75501:8716
+Applications/hierarchy-tabs.svg,Applications,hierarchy-tabs,3902:10687
+Applications/expand-row.svg,Applications,expand-row,1108:8512
+Applications/message-queue.svg,Applications,message-queue,1108:8513
+Applications/collapse-row.svg,Applications,collapse-row,1108:8514
+Applications/data-bin.svg,Applications,data-bin,1108:8515
+Applications/processes.svg,Applications,processes,1108:8528
+Applications/split.svg,Applications,split,1108:8529
+Applications/audit-trail.svg,Applications,audit-trail,1233:8346
+Applications/rearrange.svg,Applications,rearrange,1108:8530
+Applications/copy-of.svg,Applications,copy-of,1108:8531
+Applications/replace.svg,Applications,replace,1108:8563
+Applications/fit-width.svg,Applications,fit-width,1108:8532
+Applications/func-folders.svg,Applications,func-folders,1108:8533
+Applications/withdraw-request.svg,Applications,withdraw-request,25105:6880
+Applications/learning-path.svg,Applications,learning-path,1108:8534
+Applications/longest-path.svg,Applications,longest-path,25105:6828
+Applications/certificate-path.svg,Applications,certificate-path,1108:8535
+Applications/viewpoint-compare.svg,Applications,viewpoint-compare,1108:8536
+Applications/terminal.svg,Applications,terminal,1108:8537
+Applications/workflow.svg,Applications,workflow,1108:8538
+Applications/dynamic-content.svg,Applications,dynamic-content,1108:8539
+Applications/add-room.svg,Applications,add-room,75529:8877
+Applications/inheritance-square.svg,Applications,inheritance-square,75501:8713
+Applications/inheritance-square-arrow.svg,Applications,inheritance-square-arrow,75501:8715
+Applications/background.svg,Applications,background,1108:8552
+Applications/panel-collapse-left.svg,Applications,panel-collapse-left,1108:8553
+Applications/panel-expand-left.svg,Applications,panel-expand-left,1108:8554
+Applications/panel-expand-right.svg,Applications,panel-expand-right,1108:8555
+Applications/panel-collapse-right.svg,Applications,panel-collapse-right,1108:8556
+Applications/panel-collapse-bottom.svg,Applications,panel-collapse-bottom,1354:7246
+Applications/panel-expand-top.svg,Applications,panel-expand-top,1354:7247
+Applications/panel-expand-bottom.svg,Applications,panel-expand-bottom,1354:7248
+Applications/panel-collapse-top.svg,Applications,panel-collapse-top,1354:7249
+Applications/machine-learning-model.svg,Applications,machine-learning-model,25105:6879
+Applications/zoom-100.svg,Applications,zoom-100,25105:6806
+Applications/monitor-data.svg,Applications,monitor-data,25105:6874
+Applications/monitor-model.svg,Applications,monitor-model,25105:6876
+Applications/boilerplate.svg,Applications,boilerplate,1108:8561
+Applications/new-version.svg,Applications,new-version,1108:8562
+Applications/enable-all.svg,Applications,enable-all,1108:8576
+Applications/action-alt.svg,Applications,action-alt,1108:8577
+Applications/serving.svg,Applications,serving,1108:8578
+Applications/call-method.svg,Applications,call-method,1108:8579
+Applications/step-out.svg,Applications,step-out,1108:8580
+Applications/sequence.svg,Applications,sequence,75501:8714
+Applications/collection-2.svg,Applications,collection,1108:8581
+Applications/custom-properties.svg,Applications,custom-properties,1108:8582
+Applications/ess-base-dimension.svg,Applications,ess-base-dimension,75501:8699
+Applications/codebox.svg,Applications,codebox,1108:8584
+Applications/return-box.svg,Applications,return-box,25105:6838
+Applications/wrench-box.svg,Applications,wrench-box,25105:6839
+Applications/inventory-transfer.svg,Applications,inventory-transfer,25105:6882
+Applications/structure.svg,Applications,structure,25105:6883
+Applications/bursting-definition.svg,Applications,bursting-definition,1108:8600
+Applications/bursting-definition-shortcut.svg,Applications,bursting-definition-shortcut,1108:8601
+Applications/scheduler-execute-burst-pending.svg,Applications,scheduler-execute-burst-pending,29253:9186
+Applications/scheduler-execute-burst-success.svg,Applications,scheduler-execute-burst-success,29253:9187
+Applications/scheduler-execute-burst-cancelled.svg,Applications,scheduler-execute-burst-cancelled,29253:9188
+Applications/scheduler-execute-burst-started.svg,Applications,scheduler-execute-burst-started,29253:9189
+Applications/scheduler-execute-burst-error.svg,Applications,scheduler-execute-burst-error,29253:9190
+Applications/application-suite.svg,Applications,application-suite,1108:8586
+Applications/box.svg,Applications,box,1108:8602
+Applications/bursting-definition-pending.svg,Applications,bursting-definition-pending,28452:7136
+Applications/bursting-definition-success.svg,Applications,bursting-definition-success,28452:7137
+Applications/bursting-definition-cancelled.svg,Applications,bursting-definition-cancelled,28452:7138
+Applications/bursting-definition-started.svg,Applications,bursting-definition-started,28452:7139
+Applications/bursting-definition-error.svg,Applications,bursting-definition-error,28452:7140
+Applications/box-shortcut.svg,Applications,box-shortcut,1108:8603
+Applications/add-to-assets.svg,Applications,add-to-assets,1108:8604
+Applications/box-settings.svg,Applications,box-settings,25105:6829
+Applications/receiving-box.svg,Applications,receiving-box,25105:6840
+Applications/fullfilment-box.svg,Applications,fullfilment-box,25105:6841
+Applications/invetory-count.svg,Applications,invetory-count,25105:6842
+Applications/data-location.svg,Applications,data-location,25105:6852
+Applications/refresh-app.svg,Applications,refresh-app,1108:8605
+Applications/model-change-mgmt.svg,Applications,model-change-mgmt,1108:8606
+Applications/box-grid.svg,Applications,box-grid,1108:8607
+Applications/assign-dimension.svg,Applications,assign-dimension,1238:8333
+Applications/network-box-alt.svg,Applications,network-box-alt,87379:6280
+Applications/app-info.svg,Applications,app-info,1108:8608
+Applications/dimension.svg,Applications,dimension,1108:8609
+Applications/preview-dimension.svg,Applications,preview-dimension,1108:8610
+Applications/hidden-line.svg,Applications,hidden-line,1108:8611
+Applications/left-view.svg,Applications,left-view,1108:8624
+Applications/right-view.svg,Applications,right-view,1108:8625
+Applications/shaded-wire.svg,Applications,shaded-wire,1108:8626
+Applications/shaded.svg,Applications,shaded,1108:8627
+Applications/front-view.svg,Applications,front-view,1108:8628
+Applications/top-view.svg,Applications,top-view,1108:8629
+Applications/back-view.svg,Applications,back-view,1108:8630
+Applications/bottom-view.svg,Applications,bottom-view,1108:8631
+Applications/wire-polygons.svg,Applications,wire-polygons,1108:8632
+Applications/wireframe.svg,Applications,wireframe,1108:8633
+Applications/perspective.svg,Applications,perspective,1108:8634
+Applications/section-yz.svg,Applications,section-yz,1108:8635
+Applications/section-xy.svg,Applications,section-xy,1108:8648
+Applications/section-xz.svg,Applications,section-xz,1108:8649
+Applications/package.svg,Applications,package,1108:8650
+Applications/add-to-assets-s.svg,Applications,add-to-assets-s,75501:8703
+Applications/section.svg,Applications,section,1108:8651
+Applications/section-plus.svg,Applications,section-plus,1108:8652
+Applications/product-variants.svg,Applications,product-variants,75501:8701
+Applications/box-dash.svg,Applications,box-dash,1108:8653
+Applications/cloud-points.svg,Applications,cloud-points,75501:8711
+Applications/box-dash-alt.svg,Applications,box-dash-alt,75501:8697
+Applications/snap-to-vertex.svg,Applications,snap-to-vertex,1108:8654
+Applications/snap-to-edge-center.svg,Applications,snap-to-edge-center,1108:8655
+Applications/edge.svg,Applications,edge,1108:8656
+Applications/surface.svg,Applications,surface,1108:8657
+Applications/snap-to-plane.svg,Applications,snap-to-plane,1108:8658
+Applications/debug-preview.svg,Applications,debug-preview,1108:8659
+Applications/open.svg,Applications,open,1108:8672
+Applications/list-review.svg,Applications,list-review,1108:8673
+Applications/edi-translate.svg,Applications,edi-translate,1108:8675
+Applications/churn.svg,Applications,churn,1108:8676
+Applications/transform.svg,Applications,transform,1108:8677
+Applications/distance.svg,Applications,distance,1108:8678
+Applications/transparency.svg,Applications,transparency,1108:8679
+Applications/405.svg,Applications,405,1108:8680
+Applications/crosshair.svg,Applications,crosshair,1108:8683
+Applications/node-tree.svg,Applications,node-tree,1108:8696
+Applications/node-type.svg,Applications,node-type,1108:8697
+Applications/node-set.svg,Applications,node-set,1108:8698
+Applications/cluster.svg,Applications,cluster,1108:8699
+Applications/node-group.svg,Applications,node-group,83203:6085
+Applications/node-mesh.svg,Applications,node-mesh,83203:6086
+Applications/rules.svg,Applications,rules,81724:6072
+Applications/lookup-set.svg,Applications,lookup-set,1108:8700
+Applications/journal-tool.svg,Applications,journal-tool,1108:8704
+Applications/enter-identifier.svg,Applications,enter-identifier,1108:8706
+Applications/zoom-dynamic.svg,Applications,zoom-dynamic,1108:8701
+Applications/locate-node-left.svg,Applications,locate-node-left,1108:8702
+Applications/locate-node-right.svg,Applications,locate-node-right,1108:8703
+Applications/audit-general-file.svg,Applications,audit-general-file,1108:8705
+Applications/service-gateway.svg,Applications,service-gateway,1108:8707
+Applications/key-value-extraction.svg,Applications,key-value-extraction,25105:6862
+Applications/hierarchy-tabs-2.svg,Applications,hierarchy-tabs,25105:6881
+Applications/data-workflow.svg,Applications,data-workflow,1108:8720
+Applications/action.svg,Applications,action,1108:8721
+Applications/add-sibling.svg,Applications,add-sibling,1108:8722
+Applications/taxonomy.svg,Applications,taxonomy,1108:8723
+Applications/taxonomy-category.svg,Applications,taxonomy-category,1108:8724
+Applications/add-child.svg,Applications,add-child,1108:8725
+Applications/taxonomy-delete-draft.svg,Applications,taxonomy-delete-draft,1108:8726
+Applications/taxonomy-collapse.svg,Applications,taxonomy-collapse,1108:8727
+Applications/expand-to-last-level.svg,Applications,expand-to-last-level,1108:8728
+Applications/assign-category.svg,Applications,assign-category,1108:8729
+Applications/reject-category.svg,Applications,reject-category,1108:8730
+Applications/workflow-role.svg,Applications,workflow-role,1108:8731
+Applications/workflow-enable.svg,Applications,workflow-enable,1108:8744
+Applications/workflow-disable.svg,Applications,workflow-disable,1108:8745
+Applications/workflow-register.svg,Applications,workflow-register,1108:8746
+Applications/workflow-unregister.svg,Applications,workflow-unregister,1108:8747
+Applications/throw-event.svg,Applications,throw-event,1108:8748
+Applications/catch-event.svg,Applications,catch-event,1108:8749
+Applications/ico-polymorph.svg,Applications,ico-polymorph,75501:8690
+Applications/unmatched.svg,Applications,unmatched,1108:8750
+Applications/lineage.svg,Applications,lineage,83203:6102
+Applications/networking.svg,Applications,networking,1108:8751
+Applications/site-plan.svg,Applications,site-plan,1108:8752
+Applications/ethernet.svg,Applications,ethernet,1108:8753
+Applications/object-classification.svg,Applications,object-classification,1169:8418
+Applications/orphaned-nodes.svg,Applications,orphaned-nodes,25105:6817
+Applications/document-classification.svg,Applications,document-classification,25105:6818
+Applications/binary.svg,Applications,binary,1108:8754
+Applications/multi-class.svg,Applications,multi-class,1108:8755
+Applications/project.svg,Applications,project,1108:8768
+Applications/endpoint.svg,Applications,endpoint,25105:6834
+Applications/endpoint-slice.svg,Applications,endpoint-slice,25105:6835
+Applications/git-head.svg,Applications,git-head,1108:8769
+Applications/git-parent.svg,Applications,git-parent,1108:8771
+Applications/git-parent-top.svg,Applications,git-parent-top,1354:7115
+Applications/commit.svg,Applications,commit,1108:8774
+Applications/rule-selector.svg,Applications,rule-selector,1108:8775
+Applications/merge.svg,Applications,merge,1108:8796
+Applications/branch.svg,Applications,branch,1108:8797
+Applications/pull-request.svg,Applications,pull-request,1108:8798
+Applications/code-fork.svg,Applications,code-fork,1108:8776
+Applications/git-parent-left.svg,Applications,git-parent-left,1354:7116
+Applications/git-parent-right.svg,Applications,git-parent-right,1354:7117
+Applications/steps.svg,Applications,steps,75501:8695
+Applications/git-switch.svg,Applications,git-switch,1354:7137
+Applications/create-branch.svg,Applications,create-branch,1354:7121
+Applications/delete-branch.svg,Applications,delete-branch,1354:7122
+Applications/git-push.svg,Applications,git-push,1357:6999
+Applications/trunk.svg,Applications,trunk,1108:8793
+Applications/custom-publishing-channel.svg,Applications,custom-publishing-channel,1108:8794
+Applications/publish-content.svg,Applications,publish-content,25105:6811
+Applications/subscribe-content.svg,Applications,subscribe-content,25105:6812
+Applications/publishing.svg,Applications,publishing,25105:6813
+Applications/custom-publishing-channel-edit.svg,Applications,custom-publishing-channel-edit,1108:8795
+Applications/network-box.svg,Applications,network-box,87379:6277
+Applications/create-branch-alt.svg,Applications,create-branch-alt,1108:8799
+Applications/delete-branch-alt.svg,Applications,delete-branch-alt,1108:8800
+Applications/refresh-branch.svg,Applications,refresh-branch,1108:8801
+Applications/warning-branch.svg,Applications,warning-branch,1108:8802
+Applications/error-branch.svg,Applications,error-branch,1108:8803
+Applications/custom-components.svg,Applications,custom-components,1108:8816
+Applications/business-objects.svg,Applications,business-objects,1108:8817
+Applications/step-into.svg,Applications,step-into,1108:8818
+Applications/semantic-model.svg,Applications,semantic-model,1108:8820
+Applications/business-model.svg,Applications,business-model,1108:8821
+Applications/text-cursor.svg,Applications,text-cursor,1108:8822
+Applications/variable-static.svg,Applications,variable-static,1108:8823
+Applications/variable-session.svg,Applications,variable-session,1108:8824
+Applications/assign-variables.svg,Applications,assign-variables,1108:8825
+Applications/drill-through.svg,Applications,drill-through,1108:8826
+Applications/seeded-components.svg,Applications,seeded-components,1108:8827
+Applications/themed-components.svg,Applications,themed-components,1108:8840
+Applications/list-components.svg,Applications,list-components,1108:8841
+Applications/components-group.svg,Applications,components-group,1108:8842
+Applications/all-components.svg,Applications,all-components,1108:8843
+Applications/modal.svg,Applications,modal,1108:8844
+Applications/create-modal.svg,Applications,create-modal,1108:8845
+Applications/subject-area.svg,Applications,subject-area,1108:8846
+Applications/secure-subject-area.svg,Applications,secure-subject-area,1108:8847
+Applications/create-subject-area.svg,Applications,create-subject-area,1108:8848
+Applications/modify-subject-area.svg,Applications,modify-subject-area,1108:8849
+Applications/fit-size.svg,Applications,fit-size,1108:8850
+Applications/fit-height.svg,Applications,fit-height,1108:8851
+Applications/dashboard-filter.svg,Applications,dashboard-filter,1108:8864
+Applications/boolean-alt.svg,Applications,boolean-alt,1108:8865
+Applications/type-boolean-input.svg,Applications,type-boolean-input,1108:8866
+Applications/type-date-input.svg,Applications,type-date-input,1108:8867
+Applications/connector-middle.svg,Applications,connector-middle,87228:6190
+Applications/connector-end-alt.svg,Applications,connector-end-alt,87228:6187
+Applications/connector-end.svg,Applications,connector-end,87228:6188
+Applications/code.svg,Applications,code,1108:8868
+Applications/inline-code.svg,Applications,inline-code,25105:6885
+Applications/code-shortcut.svg,Applications,code-shortcut,25105:6871
+Applications/code-download.svg,Applications,code-download,25105:6873
+Applications/horizontal-scaling.svg,Applications,horizontal-scaling,25105:6861
+Applications/backup-code.svg,Applications,backup-code,1108:8874
+Applications/add-dimension.svg,Applications,add-dimension,1108:8872
+Applications/extend-dimension.svg,Applications,extend-dimension,1108:8873
+Applications/throw-error.svg,Applications,throw-error,1238:8356
+Applications/throw-error-2.svg,Applications,throw-error,1238:8357
+Applications/type-reference-input.svg,Applications,type-reference-input,1108:8875
+Applications/array.svg,Applications,array,1108:8888
+Applications/store-embeddings.svg,Applications,store-embeddings,87379:6278
+Applications/type-array-input.svg,Applications,type-array-input,1108:8889
+Applications/deployment.svg,Applications,deployment,75501:8694
+Applications/brackets.svg,Applications,brackets,1108:8894
+Applications/type-object-input.svg,Applications,type-object-input,1108:8895
+Applications/compute-node.svg,Applications,compute-node,1108:8896
+Applications/local-bug-db.svg,Applications,local-bug-db,25105:6864
+Applications/text-detection.svg,Applications,text-detection,1169:8414
+Applications/object-detection.svg,Applications,object-detection,1169:8416
+Applications/auto-machine-learning.svg,Applications,auto-machine-learning,25105:6869
+Applications/hashtag.svg,Applications,hashtag,1388:7006
+Applications/type-number-input.svg,Applications,type-number-input,1224:8335
+Applications/extend-fact.svg,Applications,extend-fact,1224:8334
+Applications/asterisk-indicator.svg,Applications,asterisk-indicator,1224:8344
+Applications/asterisk.svg,Applications,asterisk,1224:8337
+Applications/type-any-input.svg,Applications,type-any-input,1224:8338
+Applications/conflict.svg,Applications,conflict,87228:6189
+Applications/copyright.svg,Applications,copyright,1108:8869
+Applications/creative-commons.svg,Applications,creative-commons,1108:8870
+Applications/manage-extension.svg,Applications,manage-extension,25105:6878
+Applications/waste-water-off.svg,Applications,waste-water-off,8353:23967
+Applications/electric-off.svg,Applications,electric-off,8353:23968
+Applications/disconnect.svg,Applications,disconnect,25105:6868
+Applications/gas-off.svg,Applications,gas-off,8353:23969
+Applications/oil-gas-off.svg,Applications,oil-gas-off,8353:23972
+Applications/garbage-off.svg,Applications,garbage-off,8353:23970
+Alerts/success.svg,Alerts, success,359:1547
+Alerts/success-s.svg,Alerts, success-s,359:1548
+Alerts/error.svg,Alerts, error,359:1531
+Alerts/error-s.svg,Alerts, error-s,359:1533
+Alerts/minus-circle.svg,Alerts,minus-circle,75347:7940
+Alerts/minus-circle-2.svg,Alerts,minus-circle,75347:7955
+Alerts/information.svg,Alerts, information,359:1543
+Alerts/information-s.svg,Alerts, information-s,359:1544
+Alerts/exclamation.svg,Alerts,exclamation,28443:6934
+Alerts/exclamation-2.svg,Alerts,exclamation,28443:6935
+Alerts/in-progress.svg,Alerts,in-progress,9623:6586
+Alerts/do-not-enter.svg,Alerts,do-not-enter,75530:8951
+Alerts/out-of-order.svg,Alerts,out-of-order,75347:7929
+Alerts/incident.svg,Alerts,incident,25098:21423
+Alerts/incident-2.svg,Alerts,incident,25098:21426
+Alerts/incident-s-alt.svg,Alerts,incident-s-alt,29351:10087
+Alerts/warning.svg,Alerts, warning,359:1551
+Alerts/warning-s.svg,Alerts, warning-s,359:1552
+Alerts/help.svg,Alerts, help,359:1535
+Alerts/help-s.svg,Alerts, help-s,359:1536
+Alerts/positive-s.svg,Alerts,positive-s,75347:7938
+Alerts/positive-s-2.svg,Alerts,positive-s,75347:7951
+Alerts/out-of-range-high-s-alt.svg,Alerts,out-of-range-high-s-alt,75347:7936
+Alerts/out-of-range-high-s-alt-2.svg,Alerts,out-of-range-high-s-alt,29351:10085
+Alerts/out-of-range-low-s-alt.svg,Alerts,out-of-range-low-s-alt,75347:7937
+Alerts/out-of-range-low-s-alt-2.svg,Alerts,out-of-range-low-s-alt,29351:10086
+Alerts/bolt-s.svg,Alerts,bolt-s,75347:7939
+Alerts/bolt-s-2.svg,Alerts,bolt-s,75347:7948
+Alerts/top-left-triangle-info.svg,Alerts,top-left-triangle-info,75347:7927
+Alerts/top-letf-triangle-warning.svg,Alerts,top-letf-triangle-warning,75347:7928
+Alerts/request-information.svg,Alerts,request-information,25098:21428
+Alerts/request-information-2.svg,Alerts,request-information,75347:7978
+Alerts/square-help.svg,Alerts,square-help,75347:7925
+Alerts/square-help-more.svg,Alerts,square-help-more,75347:7926
+Alphanumeric/and.svg,Alphanumeric,and,1224:8366
+Alphanumeric/code-and.svg,Alphanumeric,code-and,1224:8367
+Alphanumeric/code-x.svg,Alphanumeric,code-x,1224:8340
+Alphanumeric/variable-preset.svg,Alphanumeric,variable-preset,25098:21506
+Alphanumeric/stitch.svg,Alphanumeric,stitch,1224:8339
+Alphanumeric/variable-number.svg,Alphanumeric,variable-number,25098:21486
+Alphanumeric/variable-text.svg,Alphanumeric,variable-text,25098:21487
+Alphanumeric/adf.svg,Alphanumeric,adf,1224:8368
+Alphanumeric/pmi-capture.svg,Alphanumeric,pmi-capture,1224:8381
+Alphanumeric/pmi-dimensions.svg,Alphanumeric,pmi-dimensions,1224:8382
+Alphanumeric/pmi-datum-feature-symbol.svg,Alphanumeric,pmi-datum-feature-symbol,1224:8383
+Alphanumeric/pmi-datum-target.svg,Alphanumeric,pmi-datum-target,1224:8384
+Alphanumeric/pmi-wire.svg,Alphanumeric,pmi-wire,1224:8386
+Alphanumeric/pmi-spot-weld.svg,Alphanumeric,pmi-spot-weld,1224:8387
+Alphanumeric/pmi-view.svg,Alphanumeric,pmi-view,1224:8388
+Alphanumeric/pmi-surface.svg,Alphanumeric,pmi-surface,1224:8389
+Alphanumeric/pmi-feature-control.svg,Alphanumeric,pmi-feature-control,1224:8390
+Alphanumeric/pmi-line-weld.svg,Alphanumeric,pmi-line-weld,1224:8391
+Alphanumeric/pmi-group.svg,Alphanumeric,pmi-group,1224:8392
+Alphanumeric/pmi-coordinate-system.svg,Alphanumeric,pmi-coordinate-system,1224:8405
+Alphanumeric/pmi-type.svg,Alphanumeric,pmi-type,1224:8406
+Alphanumeric/pmi-reference.svg,Alphanumeric,pmi-reference,1224:8407
+Alphanumeric/pmi-locator.svg,Alphanumeric,pmi-locator,1224:8408
+Alphanumeric/pmi-note.svg,Alphanumeric,pmi-note,1224:8409
+Alphanumeric/pmi-reference-geometry.svg,Alphanumeric,pmi-reference-geometry,1224:8410
+Alphanumeric/mod.svg,Alphanumeric,mod,1224:8411
+Alphanumeric/or.svg,Alphanumeric,or,1224:8415
+Alphanumeric/in-mapping.svg,Alphanumeric,in-mapping,1224:8412
+Alphanumeric/not-in-mapping.svg,Alphanumeric,not-in-mapping,1224:8413
+Alphanumeric/not-in.svg,Alphanumeric,not-in,1224:8414
+Alphanumeric/bdp.svg,Alphanumeric,bdp,22307:7964
+Alphanumeric/type-adp-input.svg,Alphanumeric,type-adp-input,1224:8363
+Alphanumeric/pmi-info.svg,Alphanumeric,pmi-info,1224:8364
+Alphanumeric/type-sdp-input.svg,Alphanumeric,type-sdp-input,1224:8365
+Alphanumeric/binary-data.svg,Alphanumeric,binary-data,22307:7965
+Alphanumeric/decimal-convert.svg,Alphanumeric,decimal-convert,87228:6175
+Alphanumeric/decimal-split.svg,Alphanumeric,decimal-split,87228:6176
+Alphanumeric/decimal-alt.svg,Alphanumeric,decimal-alt,87228:6174
+Alphanumeric/value-full.svg,Alphanumeric,value-full,22307:7966
+Alphanumeric/compare-values.svg,Alphanumeric,compare-values,75517:8750
+Alphanumeric/value-scaled.svg,Alphanumeric,value-scaled,22307:7967
+Alphanumeric/null-value.svg,Alphanumeric,null-value,1224:8341
+Alphanumeric/generate-barcode.svg,Alphanumeric,generate-barcode,1224:8361
+Alphanumeric/spell-check.svg,Alphanumeric,spell-check,1224:8362
+Alphanumeric/slug.svg,Alphanumeric,slug,1224:8342
+Alphanumeric/string.svg,Alphanumeric,string,1224:8343
+Alphanumeric/attribute.svg,Alphanumeric,attribute,1224:8357
+Alphanumeric/aidp-square.svg,Alphanumeric,aidp-square,75517:8752
+Alphanumeric/sql-square.svg,Alphanumeric,sql-square,75517:8751
+Alphanumeric/numeric.svg,Alphanumeric,numeric,1224:8358
+Alphanumeric/presentation-layer-object.svg,Alphanumeric,presentation-layer-object,1224:8360
+Alphanumeric/logical-layer-object.svg,Alphanumeric,logical-layer-object,1224:8359
+Alphanumeric/chart-tile.svg,Alphanumeric,chart-tile,25101:7030
+Alphanumeric/object-c.svg,Alphanumeric,object-c,25098:21488
+Alphanumeric/object-co.svg,Alphanumeric,object-co,25098:21490
+Alphanumeric/object-g.svg,Alphanumeric,object-g,25098:21491
+Alphanumeric/object-ic.svg,Alphanumeric,object-ic,25098:21494
+Alphanumeric/object-ir.svg,Alphanumeric,object-ir,25098:21493
+Alphanumeric/object-is.svg,Alphanumeric,object-is,25098:21495
+Alphanumeric/object-s.svg,Alphanumeric,object-s,25098:21489
+Alphanumeric/object-ss.svg,Alphanumeric,object-ss,25098:21492
+Actions/veryhappy.svg,Actions,veryhappy,980:8468
+Actions/veryhappy-s.svg,Actions,veryhappy-s,980:8469
+Actions/emoji-smile.svg,Actions,emoji-smile,980:8470
+Actions/emoji-smile-s.svg,Actions,emoji-smile-s,980:8471
+Actions/emoji-meh.svg,Actions,emoji-meh,980:8472
+Actions/emoji-meh-s.svg,Actions,emoji-meh-s,980:8473
+Actions/emoji-sad.svg,Actions,emoji-sad,980:8474
+Actions/emoji-sad-s.svg,Actions,emoji-sad-s,980:8475
+Actions/veryunhappy.svg,Actions,veryunhappy,980:8478
+Actions/veryunhappy-s.svg,Actions,veryunhappy-s,980:8479
+Actions/upset.svg,Actions,upset,75529:8762
+Actions/upset-2.svg,Actions,upset,75529:8763
+Actions/check-circle.svg,Actions,check-circle,980:8476
+Actions/check-circle-s.svg,Actions,check-circle-s,980:8477
+Actions/delete-circle.svg,Actions,delete-circle,980:8490
+Actions/delete-circle-2.svg,Actions,delete-circle,28443:7028
+Actions/heart.svg,Actions,heart,25101:7479
+Actions/heart-2.svg,Actions,heart,28443:7032
+Actions/bookmark.svg,Actions,bookmark,980:8484
+Actions/bookmark-s.svg,Actions,bookmark-s,980:8485
+Actions/thumbs-up.svg,Actions,thumbs-up,980:8480
+Actions/thumbs-up-s.svg,Actions,thumbs-up-s,980:8481
+Actions/thumbs-down.svg,Actions,thumbs-down,980:8482
+Actions/thumbs-down-s.svg,Actions,thumbs-down-s,980:8483
+Actions/pin.svg,Actions,pin,913:13888
+Actions/pin-s.svg,Actions,pin-s,3734:10580
+Actions/unpin.svg,Actions,unpin,913:13889
+Actions/pin-select.svg,Actions,pin-select,75530:8978
+Actions/share.svg,Actions,share,980:8510
+Actions/share-2.svg,Actions,share,75529:8863
+Actions/minus-square.svg,Actions,minus-square,980:8492
+Actions/library-remove.svg,Actions,library-remove,75530:9005
+Actions/checkbox-checked.svg,Actions,checkbox-checked,980:8494
+Actions/check.svg,Actions,check,980:8495
+Actions/checkbox-partial.svg,Actions,checkbox-partial,980:8496
+Actions/minus.svg,Actions,minus,980:8497
+Actions/plus.svg,Actions,plus,980:8493
+Actions/add-shortcut.svg,Actions,add-shortcut,25098:21407
+Actions/power-off.svg,Actions,power-off,980:8498
+Actions/power-on.svg,Actions,power-on,980:8499
+Actions/refresh.svg,Actions,refresh,980:8500
+Actions/refresh-circle.svg,Actions,refresh-circle,75530:9018
+Actions/edit-circle.svg,Actions,edit-circle,75530:9019
+Actions/view.svg,Actions,view,980:8501
+Actions/view-hide.svg,Actions,view-hide,980:8502
+Actions/view-partialview-partial.svg,Actions,view-partialview-partial,980:8503
+Actions/search.svg,Actions,search,980:8537
+Actions/search-more.svg,Actions,search-more,75529:8872
+Actions/trash.svg,Actions,trash,980:8504
+Actions/external-link.svg,Actions,external-link,980:8506
+Actions/export.svg,Actions,export,980:8507
+Actions/import.svg,Actions,import,980:8508
+Actions/ios-share.svg,Actions,ios-share,980:8509
+Actions/export-alt.svg,Actions,export-alt,25098:21400
+Actions/mark-all-as-read-alt.svg,Actions,mark-all-as-read-alt,25098:21402
+Actions/mark-all-as-read.svg,Actions,mark-all-as-read,25098:21401
+Actions/bookmark-add.svg,Actions,bookmark-add,980:8511
+Actions/bookmark-remove.svg,Actions,bookmark-remove,980:8512
+Actions/bookmark-favorite.svg,Actions,bookmark-favorite,980:8513
+Actions/upload.svg,Actions,upload,980:8514
+Actions/download.svg,Actions,download,980:8515
+Actions/download-complete.svg,Actions,download-complete,980:8516
+Actions/download-error.svg,Actions,download-error,980:8517
+Actions/compress-all.svg,Actions,compress-all,75530:8979
+Actions/extract-partial.svg,Actions,extract-partial,75530:8982
+Actions/compress-partial.svg,Actions,compress-partial,75530:8980
+Actions/extract-all.svg,Actions,extract-all,75530:8981
+Actions/layout-2-col.svg,Actions,layout-2-col,980:8518
+Actions/side-bar.svg,Actions,side-bar,980:8519
+Actions/template.svg,Actions,template,980:8520
+Actions/panel.svg,Actions,panel,980:8521
+Actions/panel-collapse.svg,Actions,panel-collapse,980:8522
+Actions/panel-expand.svg,Actions,panel-expand,980:8523
+Actions/grid-view-large.svg,Actions,grid-view-large,980:8524
+Actions/collections.svg,Actions,collections,980:8525
+Actions/grid-view-small.svg,Actions,grid-view-small,980:8526
+Actions/list.svg,Actions,list,980:8527
+Actions/snap-to-grid.svg,Actions,snap-to-grid,980:8528
+Actions/snap-to-grid-up.svg,Actions,snap-to-grid-up,980:8529
+Actions/snap-to-grid-down.svg,Actions,snap-to-grid-down,980:8530
+Actions/list-h.svg,Actions,list-h,980:8531
+Actions/list-round.svg,Actions,list-round,980:8532
+Actions/deselect-list.svg,Actions,deselect-list,75530:9004
+Actions/apps-grid.svg,Actions,apps-grid,25098:21403
+Actions/hide-grid.svg,Actions,hide-grid,25098:21404
+Actions/hidden-grid.svg,Actions,hidden-grid,25098:21405
+Actions/select.svg,Actions,select,980:8533
+Actions/archive.svg,Actions,archive,980:8536
+Actions/unarchive.svg,Actions,unarchive,75530:8977
+Actions/settings.svg,Actions,settings,980:8538
+Actions/edit.svg,Actions,edit,980:8539
+Actions/unedit.svg,Actions,unedit,980:8540
+Actions/edit-plus.svg,Actions,edit-plus,980:8541
+Actions/edit-inline.svg,Actions,edit-inline,980:8486
+Actions/edit-inline-2.svg,Actions,edit-inline,980:8487
+Actions/edit-box.svg,Actions,edit-box,980:8542
+Actions/save.svg,Actions,save,980:8543
+Actions/save-template.svg,Actions,save-template,75530:9001
+Actions/save-as.svg,Actions,save-as,980:8544
+Actions/save-and-close.svg,Actions,save-and-close,980:8553
+Actions/lock.svg,Actions,lock,980:8545
+Actions/lock-open.svg,Actions,lock-open,980:8546
+Actions/edit-lock.svg,Actions,edit-lock,25098:21406
+Actions/compress.svg,Actions,compress,980:8547
+Actions/move-together.svg,Actions,move-together,980:8548
+Actions/event.svg,Actions,event,980:8549
+Actions/avatar.svg,Actions,avatar,980:8488
+Actions/external-avatar.svg,Actions,external-avatar,980:8554
+Actions/group-avatar.svg,Actions,group-avatar,980:8555
+Actions/external-group-avatar.svg,Actions,external-group-avatar,980:8556
+Actions/accessibility.svg,Actions,accessibility,980:8489
+Actions/assign-to-me.svg,Actions,assign-to-me,980:8550
+Actions/enable.svg,Actions,enable,980:8551
+Actions/disable.svg,Actions,disable,980:8552
+Actions/grippie.svg,Actions,grippie,75529:8867
+Actions/drag-h.svg,Actions,drag-h,980:8534
+Actions/drag-v.svg,Actions,drag-v,980:8535
+Actions/drag-h-alt.svg,Actions,drag-h-alt,28443:7023
+Actions/drag-v-alt.svg,Actions,drag-v-alt,28443:7024
+Actions/drag-handle-alt.svg,Actions,drag-handle-alt,36744:6977

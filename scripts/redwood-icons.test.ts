@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   parseRedwoodSvg,
+  REDWOOD_EXCLUDED,
   REDWOOD_ICON_DIR,
   REDWOOD_ICON_MODULE,
   REDWOOD_ICON_SOURCES,
@@ -20,15 +21,37 @@ describe('Redwood icons', () => {
     expect(readFileSync(REDWOOD_ICON_MODULE, 'utf8')).toBe(renderRedwoodIconsModule())
   })
 
-  it('ships exactly the SVGs the mapping uses, with their attribution', () => {
-    const files = readdirSync(REDWOOD_ICON_DIR, { recursive: true, encoding: 'utf8' })
-      .filter((file) => file.endsWith('.svg'))
-      .map((file) => relative(REDWOOD_ICON_DIR, resolve(REDWOOD_ICON_DIR, file)))
-      .map((file) => file.replaceAll('\\', '/').replace(/\.svg$/, ''))
-    expect(files.sort()).toEqual([...new Set(Object.values(REDWOOD_ICON_SOURCES))].sort())
+  const vendored = readdirSync(REDWOOD_ICON_DIR, { recursive: true, encoding: 'utf8' })
+    .filter((file) => file.endsWith('.svg'))
+    .map((file) =>
+      relative(REDWOOD_ICON_DIR, resolve(REDWOOD_ICON_DIR, file)).replaceAll('\\', '/'),
+    )
+    .sort((a, b) => a.localeCompare(b))
+
+  it('vendors every icon the mapping uses, with its attribution', () => {
+    const missing = Object.values(REDWOOD_ICON_SOURCES).filter(
+      (source) => !vendored.includes(`${source}.svg`),
+    )
+    expect(missing).toEqual([])
     const attribution = readFileSync(resolve(REDWOOD_ICON_DIR, 'ATTRIBUTION.txt'), 'utf8')
     expect(attribution).toContain('Icon Library by Oracle')
     expect(attribution).toContain('CC BY 4.0')
+  })
+
+  it('lists exactly the vendored SVGs in index.csv', () => {
+    const [header, ...rows] = readFileSync(resolve(REDWOOD_ICON_DIR, 'index.csv'), 'utf8')
+      .trim()
+      .split(/\r?\n/)
+    expect(header).toBe('Path,Figma category,Figma layer,Node ID')
+    const listed = rows.map((row) => row.split(',')[0] ?? '')
+    expect(listed.sort((a, b) => a.localeCompare(b))).toEqual(vendored)
+  })
+
+  it('vendors no logos or flags', () => {
+    const excluded = vendored.filter((file) =>
+      REDWOOD_EXCLUDED.some((prefix) => file.startsWith(prefix)),
+    )
+    expect(excluded).toEqual([])
   })
 
   it('reads paths in any attribute order and keeps the even-odd rule', () => {

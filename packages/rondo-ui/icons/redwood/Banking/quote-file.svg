@@ -1,0 +1,15 @@
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M4 2H6.125V4H5V3.9H4V2Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+<path d="M8.375 2H10.625V4H8.375V2Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+<path d="M14.4142 2H12.875V4H13V4.25H13.8358L13.9179 4.33211L14 4.25H15V3.25L15.3321 2.91789L14.4142 2Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+<path d="M16.4179 6.83211L15.1679 5.58211L16.5821 4.16789L17.8321 5.41789L16.4179 6.83211Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+<path d="M4 5.7V7.5H6V5.7H4Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+<path d="M17.75 8.16421L17.6679 8.08211L17.75 8V7H18.75L19.0821 6.66789L20 7.58579V9.08333H18V9H17.75V8.16421Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+<path d="M15 7V6.75H13V9H15.25V7H15Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+<path d="M20 11.25V13.4167H18V11.25H20Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+<path d="M20 17.75V15.5833H18V17.75H20Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+<path d="M20 19.9167V22H18.125V21H18V19.9167H20Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+<path d="M11.7471 22H12.875V20H12.6956C12.5377 20.7452 12.2069 21.4265 11.7471 22Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+<path d="M16.375 22H14.625V20H16.375V22Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+<path d="M5 11V12H4C2.34315 12 1 13.3431 1 15C1 16.6569 2.34315 18 4 18H5V20H2V22H5V23H7V22H8C9.65685 22 11 20.6569 11 19C11 17.3431 9.65685 16 8 16H7V14H10V12H7V11H5ZM4 14H5V16H4C3.44772 16 3 15.5523 3 15C3 14.4477 3.44772 14 4 14ZM7 20V18H8C8.55228 18 9 18.4477 9 19C9 19.5523 8.55228 20 8 20H7Z" fill-rule="evenodd" clip-rule="evenodd" fill="#161513"/>
+</svg>

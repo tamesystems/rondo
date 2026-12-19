@@ -55,9 +55,10 @@ DVT chart colors, and status that never relies on color alone.
 - **Type:** system-ui stack (Oracle Sans if licensed). 12 / 13 / 14 / 16 / 20 / 24px; weights
   400 / 600; line-height 1.3–1.5; `font-variant-numeric: tabular-nums` for counts.
 - **Icons:** Oracle's Redwood icon library (CC BY 4.0), filled 24px paths drawn at 16px in
-  `currentColor` by `Icon`. To add or swap one, put the Figma SVG under
-  `packages/rondo-ui/icons/redwood/`, map it in `scripts/redwood-icons.ts`, and run
-  `pnpm run icons:redwood`. Brand logos from the library are trademarks; don't use them.
+  `currentColor` by `Icon`. The library is vendored in `packages/rondo-ui/icons/redwood/`
+  (`index.csv` lists every icon); to use one, map it in `scripts/redwood-icons.ts` and run
+  `pnpm run icons:redwood`. Logos and flags are left out (`REDWOOD_EXCLUDED`) because they are
+  trademarks CC BY 4.0 does not license; the full export is in `tamesystems/rondo-qa`.
 - **Spacing:** 4px base — 4, 8, 12, 16, 24, 32, 48.
 - **Controls:** 32–36px tall. **Table rows:** 36px.
 - **Radius:** 4px controls, 8px cards and dialogs, pill for badges.
