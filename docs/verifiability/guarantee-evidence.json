@@ -65,6 +65,14 @@
           {
             "file": "packages/rondo-stacks/src/slice-2a-write-admission.test.ts",
             "name": "AT4: settles notice as unknown (never success) when JDE replies 200 OK but durable journal settle fails"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "AT1: blocks shared-name query/mutation orchestrations in Sandbox live identically to docked preview"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "AT3: surfaces a sandbox error banner on thrown errors and JDE error replies rather than storing empty rows"
           }
         ],
         "steps": [
@@ -463,6 +471,18 @@
           {
             "file": "packages/rondo-stacks/src/slice-2b2-table-toolbar-empty.test.tsx",
             "name": "AT3: renders identical row state attributes (data-edited, checkbox state, bulk status badge, and row actions) in grouped and flat modes through the shared row renderer"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "AT3: surfaces a sandbox error banner on thrown errors and JDE error replies rather than storing empty rows"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "AT4: derives Loading… from active revision and card, clearing immediately on card switch or edit and ignoring late replies"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "AT5: transitions scenario back to sample on Reset to sample data and clears sandbox state when switching to empty, error, or unconfirmed"
           }
         ],
         "steps": [
@@ -493,6 +513,14 @@
           {
             "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
             "name": "blocks every DurableWriteIntent transport kind and keeps read-only calls working"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "AT1: blocks shared-name query/mutation orchestrations in Sandbox live identically to docked preview"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "AT2: forwards evaluated Data Service queryConditions, generic, and repeating payloads via invokeQuery and fails cleanly without callAISService"
           },
           {
             "file": "scripts/browser-ltl.test.ts",
@@ -1973,6 +2001,14 @@
           {
             "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
             "name": "blocks every DurableWriteIntent transport kind and keeps read-only calls working"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "AT1: blocks shared-name query/mutation orchestrations in Sandbox live identically to docked preview"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "AT2: forwards evaluated Data Service queryConditions, generic, and repeating payloads via invokeQuery and fails cleanly without callAISService"
           },
           {
             "file": "scripts/browser-ltl.test.ts",

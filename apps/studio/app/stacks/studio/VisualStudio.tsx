@@ -14,8 +14,6 @@ import {
   NOTIFICATIONS_SERVICE,
   REPORT_DOWNLOAD_SERVICE,
   REPORT_STATUS_SERVICE,
-  SERVICE_VERSION_2,
-  toInputs,
   WATCHLIST_SERVICE,
   WIDGET_DISCOVERY_SERVICE,
   WIDGET_EXECUTE_SERVICE,
@@ -23,25 +21,29 @@ import {
   type OrchestrationClient,
 } from '@tamesystems/rondo-host'
 import {
-  AIS_DATA_SERVICE,
   applyGeneratedCardToSpec,
   applyStackPatch,
-  buildDataServicePayload,
   buildStackCatalogPrompt,
   createMetadataCacheStore,
   createStudioJdeMetadataFacade,
   createUniqueId,
   detectReplyShape,
+  evaluateExpr,
   findBlockInTree,
   generateCardFromOrchestration,
+  invokeQuery,
   lintStackScripts,
   lintStackSpec,
+  readPath,
   StackRenderer,
   walkBlockTree,
   type CanvasDataScenario,
   type CanvasGhostDiffStatus,
   type CanvasInlineRenameTarget,
+  type EvalContext,
+  type InvokeQueryResult,
   type LintFinding,
+  type StackAction,
   type StackBlock,
   type StackCanvasEditor,
   type StackCard,
@@ -338,6 +340,7 @@ interface CanvasStageOptions {
   readonly previewState?: Readonly<Record<string, unknown>> | undefined
   readonly previewScenario?: CanvasDataScenario | undefined
   readonly previewScenarioBusy?: boolean | undefined
+  readonly previewScenarioError?: string | undefined
   readonly previewRowIndex?: number | undefined
   readonly previewRowCount?: number | undefined
   readonly dockedPreviewOpen?: boolean | undefined
@@ -395,22 +398,27 @@ interface CanvasStageOptions {
 
 function renderLivePreviewBanner(options: {
   readonly previewState: Readonly<Record<string, unknown>> | undefined
+  readonly busy?: boolean | undefined
   readonly rowIndex: number
   readonly rowCount: number
   readonly onStepRow?: ((delta: -1 | 1) => void) | undefined
   readonly onClear?: (() => void) | undefined
 }): RemixNode {
-  if (!options.previewState || Object.keys(options.previewState).length === 0 || !options.onClear) {
+  const hasLiveData =
+    options.previewState !== undefined && Object.keys(options.previewState).length > 0
+  if ((!hasLiveData && options.busy !== true) || !options.onClear) {
     return null
   }
   return (
     <div mix={livePreviewStrip}>
       <span mix={livePreviewLabel}>
         <Icon name="activity" size={13} color={color.brand} />
-        Previewing live JD Edwards data
+        {options.busy === true && !hasLiveData
+          ? 'Loading live JD Edwards data…'
+          : 'Previewing live JD Edwards data'}
       </span>
       <div mix={livePreviewControls}>
-        {options.rowCount > 1 && options.onStepRow ? (
+        {hasLiveData && options.rowCount > 1 && options.onStepRow ? (
           <div mix={rowStepper} role="group" aria-label="Preview row switcher">
             <button
               type="button"
@@ -433,6 +441,36 @@ function renderLivePreviewBanner(options: {
           Reset to sample data
         </Button>
       </div>
+    </div>
+  )
+}
+
+function renderSandboxErrorBanner(options: {
+  readonly error: string | undefined
+  readonly busy?: boolean | undefined
+  readonly previewState: Readonly<Record<string, unknown>> | undefined
+  readonly onReset: (() => void) | undefined
+}): RemixNode {
+  if (!options.error) {
+    return null
+  }
+  const hasLiveBanner =
+    options.busy === true ||
+    (options.previewState !== undefined && Object.keys(options.previewState).length > 0)
+  return (
+    <div data-studio-sandbox-error="true">
+      <Banner
+        tone="danger"
+        headline="Sandbox live query could not load data"
+        guidance={options.error}
+        action={
+          !hasLiveBanner && options.onReset ? (
+            <Button size="sm" variant="ghost" onPress={options.onReset}>
+              Reset to sample data
+            </Button>
+          ) : undefined
+        }
+      />
     </div>
   )
 }
@@ -788,39 +826,124 @@ export function createReadOnlyPreviewHost(base: EnterpriseOne, spec: StackSpec):
   }
 }
 
+interface SandboxPreviewResult {
+  readonly entries: Record<string, unknown>
+  readonly error: string | undefined
+}
+
+type SandboxCallStep = Extract<StackAction, { type: 'callOrchestration' }>
+
+function resolveSandboxInputs(
+  inputs: SandboxCallStep['inputs'],
+  evalCtx: EvalContext,
+): Record<string, unknown> {
+  const resolved: Record<string, unknown> = {}
+  for (const [key, expr] of Object.entries(inputs)) {
+    resolved[key] = evaluateExpr(expr, evalCtx)
+  }
+  return resolved
+}
+
+function resolveSandboxRepeatingRows(
+  step: SandboxCallStep,
+  evalCtx: EvalContext,
+): readonly Readonly<Record<string, unknown>>[] | undefined {
+  const rowsPath = step.repeatingRowsPath?.trim()
+  if (!rowsPath) {
+    return undefined
+  }
+  const raw = readPath(evalCtx.state, rowsPath)
+  const rows = Array.isArray(raw) ? raw.filter(isPlainRecord) : []
+  const mappings = step.repeatingInputs
+  if (mappings === undefined || Object.keys(mappings).length === 0) {
+    return rows
+  }
+  return rows.map((row) => resolveSandboxInputs(mappings, { ...evalCtx, item: row }))
+}
+
+function sandboxQueryErrorMessage(
+  bindingLabel: string,
+  result: InvokeQueryResult,
+): string | undefined {
+  if (result.kind === 'thrown') {
+    return `${bindingLabel}: ${result.thrown.message}`
+  }
+  if (isPlainRecord(result.reply) && result.reply['simulated'] === true) {
+    const rawMsg = result.reply['message']
+    return typeof rawMsg === 'string' && rawMsg.trim() !== ''
+      ? rawMsg
+      : `Blocked (simulated): sandbox preview blocked live call to ${bindingLabel} (read-only safety guard).`
+  }
+  if (result.outcome.status !== 'success') {
+    return `${bindingLabel}: ${result.outcome.message}`
+  }
+  return undefined
+}
+
+function extractSandboxQueryValue(
+  result: Extract<InvokeQueryResult, { kind: 'replied' }>,
+): unknown {
+  if (Array.isArray(result.extracted)) {
+    return result.extracted
+  }
+  return detectReplyShape(result.reply).sampleRows
+}
+
+async function executeSandboxQueryStep(
+  spec: StackSpec,
+  step: SandboxCallStep,
+  readOnlyHost: EnterpriseOne,
+  entries: Record<string, unknown>,
+): Promise<string | undefined> {
+  const binding = spec.orchestrations[step.binding]
+  if (!binding || binding.mode !== 'query') {
+    return undefined
+  }
+  const evalCtx: EvalContext = {
+    state: { ...spec.initialState, ...entries },
+    user: readOnlyHost.user,
+    ...(spec.derived ? { derivedDefs: spec.derived } : {}),
+  }
+  const resolvedInputs = resolveSandboxInputs(step.inputs, evalCtx)
+  const repeatingRows =
+    binding.inputFormat === 'repeating' ? resolveSandboxRepeatingRows(step, evalCtx) : undefined
+  const result = await invokeQuery(
+    readOnlyHost,
+    binding,
+    resolvedInputs,
+    repeatingRows !== undefined ? { repeatingRows } : undefined,
+  )
+  const errorMessage = sandboxQueryErrorMessage(binding.label || binding.name, result)
+  if (errorMessage !== undefined) {
+    return errorMessage
+  }
+  if (result.kind === 'replied') {
+    entries[step.targetStateKey ?? step.binding] = extractSandboxQueryValue(result)
+  }
+  return undefined
+}
+
 async function runCardReadOnlySandboxPreview(
   spec: StackSpec,
   card: StackCard,
   enterpriseOne: EnterpriseOne,
-): Promise<Record<string, unknown>> {
-  const collected: Record<string, unknown> = {}
+): Promise<SandboxPreviewResult> {
+  const readOnlyHost = createReadOnlyPreviewHost(enterpriseOne, spec)
+  const entries: Record<string, unknown> = {}
+  const errors: string[] = []
   const queryCalls = (card.onEnter ?? []).filter(
-    (step): step is Extract<typeof step, { type: 'callOrchestration' }> =>
-      step.type === 'callOrchestration',
+    (step): step is SandboxCallStep => step.type === 'callOrchestration',
   )
   for (const step of queryCalls) {
-    const binding = spec.orchestrations[step.binding]
-    if (!binding || binding.mode !== 'query') {
-      continue
-    }
-    const targetKey = step.targetStateKey ?? step.binding
-    try {
-      let reply: unknown
-      if (binding.dataService && enterpriseOne.client.callAISService) {
-        const payload = buildDataServicePayload(binding.dataService, {})
-        reply = await enterpriseOne.client.callAISService(AIS_DATA_SERVICE, payload, {
-          version: SERVICE_VERSION_2,
-        })
-      } else {
-        reply = await enterpriseOne.client.invoke(binding.name, toInputs({}))
-      }
-      const detected = detectReplyShape(reply)
-      collected[targetKey] = detected?.sampleRows ?? []
-    } catch {
-      collected[targetKey] = []
+    const stepError = await executeSandboxQueryStep(spec, step, readOnlyHost, entries)
+    if (stepError !== undefined) {
+      errors.push(stepError)
     }
   }
-  return collected
+  return {
+    entries,
+    error: errors.length > 0 ? errors.join(' ') : undefined,
+  }
 }
 
 function findParentCardForDrawer(spec: StackSpec, drawerCardId: string): StackCard | undefined {
@@ -1211,10 +1334,17 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
           {renderGhostDiffBanner(opts)}
           {renderLivePreviewBanner({
             previewState: opts.previewState,
+            busy: opts.previewScenarioBusy,
             rowIndex: opts.previewRowIndex ?? 0,
             rowCount: opts.previewRowCount ?? 0,
             onStepRow: opts.onStepPreviewRow,
             onClear: opts.onClearPreviewData,
+          })}
+          {renderSandboxErrorBanner({
+            error: opts.previewScenarioError,
+            busy: opts.previewScenarioBusy,
+            previewState: opts.previewState,
+            onReset: opts.onClearPreviewData,
           })}
           {renderCanvasHeaders(
             spec,
@@ -1424,6 +1554,7 @@ interface StudioWorkspaceProps {
   readonly previewState?: Readonly<Record<string, unknown>> | undefined
   readonly previewScenario: CanvasDataScenario
   readonly previewScenarioBusy: boolean
+  readonly previewScenarioError?: string | undefined
   readonly dockedPreviewOpen: boolean
   readonly drawerContextOpen: boolean
   readonly onChangeScenario: (next: CanvasDataScenario) => void
@@ -1525,6 +1656,7 @@ function renderWorkspaceCenter(opts: StudioWorkspaceProps): RemixNode {
     previewState: opts.previewState,
     previewScenario: opts.previewScenario,
     previewScenarioBusy: opts.previewScenarioBusy,
+    previewScenarioError: opts.previewScenarioError,
     dockedPreviewOpen: opts.dockedPreviewOpen,
     drawerContextOpen: opts.drawerContextOpen,
     parentCardForDrawer: findParentCardForDrawer(spec, activeCard.id),
@@ -1675,6 +1807,12 @@ interface StudioMoveMenuState {
   focusPending: boolean
 }
 
+interface PendingSandboxRequest {
+  readonly token: DocumentRevisionToken
+  readonly cardId: string
+  readonly seq: number
+}
+
 interface StudioState {
   history: ReturnType<typeof createHistory<StackSpec | undefined>>
   trackedSpecId: string
@@ -1684,7 +1822,8 @@ interface StudioState {
   selection: StackSelection
   previewState: Readonly<Record<string, unknown>> | undefined
   previewScenario: CanvasDataScenario
-  previewScenarioBusy: boolean
+  pendingSandboxRequest: PendingSandboxRequest | undefined
+  previewScenarioError: string | undefined
   dockedPreviewOpen: boolean
   drawerContextOpen: boolean
   previewRowIndex: number
@@ -1726,7 +1865,8 @@ function resetStudioOverlays(st: StudioState): void {
   st.undoToast = undefined
   st.previewState = undefined
   st.previewScenario = 'sample'
-  st.previewScenarioBusy = false
+  st.pendingSandboxRequest = undefined
+  st.previewScenarioError = undefined
   st.dockedPreviewOpen = false
   st.drawerContextOpen = false
   st.previewRowIndex = 0
@@ -1777,7 +1917,8 @@ function createInitialStudioState(props?: Partial<VisualStudioProps>): StudioSta
     selection: { kind: 'stack' },
     previewState: undefined,
     previewScenario: 'sample',
-    previewScenarioBusy: false,
+    pendingSandboxRequest: undefined,
+    previewScenarioError: undefined,
     dockedPreviewOpen: false,
     drawerContextOpen: false,
     previewRowIndex: 0,
@@ -3296,7 +3437,23 @@ function commitStudioInlineEdit(
   onRender()
 }
 
-function handleStudioScenarioChange(
+function isPendingSandboxRequestCurrent(
+  st: StudioState,
+  activeCardId: string | undefined,
+  expectedSeq?: number,
+): boolean {
+  const pending = st.pendingSandboxRequest
+  return (
+    st.previewScenario === 'sandbox' &&
+    pending !== undefined &&
+    activeCardId !== undefined &&
+    pending.cardId === activeCardId &&
+    (expectedSeq === undefined || pending.seq === expectedSeq) &&
+    isSameDocumentRevision(pending.token, st.trackedSpecId, st.documentRevision)
+  )
+}
+
+function transitionStudioScenario(
   st: StudioState,
   viewSpec: StackSpec,
   activeCard: StackCard | undefined,
@@ -3306,30 +3463,26 @@ function handleStudioScenarioChange(
 ): void {
   st.previewScenario = next
   const reqSeq = ++st.previewScenarioSeq
+  st.pendingSandboxRequest = undefined
+  st.previewScenarioError = undefined
+  st.previewState = undefined
+  st.previewRowIndex = 0
   if (next === 'sandbox' && activeCard !== undefined) {
     const revToken = captureDocumentRevision(st.trackedSpecId, st.documentRevision)
     const targetCardId = activeCard.id
-    st.previewScenarioBusy = true
+    st.pendingSandboxRequest = { token: revToken, cardId: targetCardId, seq: reqSeq }
     onRender()
-    void runCardReadOnlySandboxPreview(viewSpec, activeCard, enterpriseOne).then((entries) => {
-      if (
-        st.previewScenarioSeq !== reqSeq ||
-        st.previewScenario !== 'sandbox' ||
-        st.activeCardId !== targetCardId ||
-        !isSameDocumentRevision(revToken, st.trackedSpecId, st.documentRevision)
-      ) {
+    void runCardReadOnlySandboxPreview(viewSpec, activeCard, enterpriseOne).then((result) => {
+      if (!isPendingSandboxRequestCurrent(st, st.activeCardId, reqSeq)) {
         return
       }
-      st.previewScenarioBusy = false
-      st.previewState = entries
+      st.pendingSandboxRequest = undefined
+      st.previewState = Object.keys(result.entries).length > 0 ? result.entries : undefined
+      st.previewScenarioError = result.error
       st.previewRowIndex = 0
       onRender()
     })
     return
-  }
-  st.previewScenarioBusy = false
-  if (next === 'sample' || next === 'dense') {
-    st.previewState = undefined
   }
   onRender()
 }
@@ -3358,7 +3511,7 @@ function buildScenarioAndFlowHandlers(args: StudioWorkspaceBuilderArgs) {
   const { st, viewSpec, activeCard, enterpriseOne, applyPatch, onRender } = args
   return {
     onChangeScenario: (next: CanvasDataScenario) =>
-      handleStudioScenarioChange(st, viewSpec, activeCard, enterpriseOne, next, onRender),
+      transitionStudioScenario(st, viewSpec, activeCard, enterpriseOne, next, onRender),
     onToggleDockedPreview: () => {
       st.dockedPreviewOpen = !st.dockedPreviewOpen
       if (st.dockedPreviewOpen && st.inspectorOpen) {
@@ -3431,7 +3584,8 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
     activeDragId: st.activeDragId,
     previewState: st.previewState,
     previewScenario: st.previewScenario,
-    previewScenarioBusy: st.previewScenarioBusy,
+    previewScenarioBusy: isPendingSandboxRequestCurrent(st, activeCard?.id),
+    previewScenarioError: st.previewScenarioError,
     dockedPreviewOpen: st.dockedPreviewOpen,
     drawerContextOpen: st.drawerContextOpen,
     ...buildScenarioAndFlowHandlers(args),
@@ -3510,6 +3664,7 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
     onDuplicateSelection: duplicateSelection,
     onPreviewData: (entries) => {
       st.previewState = { ...st.previewState, ...entries }
+      st.previewScenarioError = undefined
       st.previewRowIndex = 0
       onRender()
     },
@@ -3517,11 +3672,8 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
       stepLivePreviewRow(st, viewSpec, delta)
       onRender()
     },
-    onClearPreviewData: () => {
-      st.previewState = undefined
-      st.previewRowIndex = 0
-      onRender()
-    },
+    onClearPreviewData: () =>
+      transitionStudioScenario(st, viewSpec, activeCard, enterpriseOne, 'sample', onRender),
     onOpenAddOrchestration: () => openOverlay(openAddOrchOverlay('orchestration')),
     onOpenAddDataService: () => openOverlay(openAddOrchOverlay('dataService')),
     onOpenAiPrompt: () => openOverlay(openAiPromptOverlay()),

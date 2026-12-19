@@ -13,6 +13,7 @@ import {
   submitUbeReport,
   uploadMediaObjectFile,
   type EnterpriseOne,
+  type OrchestrationClient,
 } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import { lintStackSpec, type DurableWriteIntent, type StackSpec } from '@tamesystems/rondo-stacks'
@@ -593,5 +594,644 @@ describe('Docked preview (M5: previewing causes no effects)', () => {
       message: expect.stringMatching(/blocked \(simulated\)/i),
     })
     expect(calls).toHaveLength(1)
+  })
+})
+
+function mountStudioCanvas(spec: StackSpec, enterpriseOne: EnterpriseOne) {
+  expect(lintStackSpec(spec).filter((finding) => finding.severity === 'error')).toEqual([])
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const onChange = vi.fn()
+  root.render(<VisualStudio spec={spec} enterpriseOne={enterpriseOne} onChange={onChange} />)
+  root.flush()
+  return { container, root, onChange }
+}
+
+function getScenarioBar(container: ParentNode): HTMLElement {
+  const bar = container.querySelector<HTMLElement>('[data-studio-scenario-bar="true"]')
+  if (!bar) {
+    throw new Error('Scenario bar not rendered')
+  }
+  return bar
+}
+
+function clickCardPill(container: ParentNode, title: string): void {
+  const group = container.querySelector<HTMLElement>('[aria-label="Cards in this Stack"]')
+  if (!group) {
+    throw new Error('Card pills group not found')
+  }
+  const pill = [...group.querySelectorAll('button')].find((btn) =>
+    (btn.textContent ?? '').includes(title),
+  )
+  if (!pill) {
+    throw new Error(`Card pill "${title}" not found`)
+  }
+  pill.click()
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const SHARED_NAME_ORDERS_SPEC: StackSpec = {
+  version: 1,
+  meta: { id: 'sandbox-shared-name', title: 'Shared Name Orders', targets: ['e1'] },
+  initialCard: 'main',
+  initialState: { orders: [] },
+  orchestrations: {
+    readOrders: {
+      name: 'ORCH_ORDERS',
+      label: 'Read orders',
+      mode: 'query',
+      inputFormat: 'inputs',
+    },
+    mutateOrders: {
+      name: 'ORCH_ORDERS',
+      label: 'Mutate orders',
+      mode: 'mutation',
+      inputFormat: 'inputs',
+    },
+  },
+  cards: [
+    {
+      id: 'main',
+      title: 'Main',
+      onEnter: [
+        { type: 'callOrchestration', binding: 'readOrders', inputs: {}, targetStateKey: 'orders' },
+      ],
+      blocks: [
+        {
+          kind: 'table',
+          id: 'orders-table',
+          title: 'Orders',
+          rowsPath: 'orders',
+          columns: [{ key: 'DOCO', label: 'Order' }],
+        },
+        {
+          kind: 'actions',
+          id: 'order-actions',
+          buttons: [
+            {
+              id: 'run-read',
+              label: 'Reload orders',
+              actions: [
+                {
+                  type: 'callOrchestration',
+                  binding: 'readOrders',
+                  inputs: {},
+                  targetStateKey: 'orders',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+}
+
+const AUTHORED_PAYLOADS_SPEC: StackSpec = {
+  version: 1,
+  meta: { id: 'sandbox-authored-payloads', title: 'Authored Payloads', targets: ['e1'] },
+  initialCard: 'main',
+  initialState: {
+    plant: '30',
+    filterRows: [
+      { item: 'ITEM-1', qty: 5 },
+      { item: 'ITEM-2', qty: 2 },
+    ],
+  },
+  derived: {
+    filterBranch: { $template: 'BP-{{state.plant}}' },
+  },
+  orchestrations: {
+    browseOrders: {
+      name: 'F4201_BROWSE',
+      label: 'Browse orders',
+      mode: 'query',
+      inputFormat: 'inputs',
+      dataService: {
+        targetName: 'F4201',
+        targetType: 'table',
+        queryConditions: [{ field: 'MCU', operator: 'EQUAL', valueInput: 'branchInput' }],
+      },
+    },
+    genericLookup: {
+      name: 'ORCH_GENERIC_QUERY',
+      label: 'Generic lookup',
+      mode: 'query',
+      inputFormat: 'generic',
+    },
+    repeatingLookup: {
+      name: 'ORCH_REPEATING_QUERY',
+      label: 'Repeating lookup',
+      mode: 'query',
+      inputFormat: 'repeating',
+      detailName: 'LineItems',
+    },
+  },
+  cards: [
+    {
+      id: 'main',
+      title: 'Main',
+      onEnter: [
+        {
+          type: 'callOrchestration',
+          binding: 'browseOrders',
+          inputs: { branchInput: { $derived: 'filterBranch' } },
+          targetStateKey: 'browseRows',
+        },
+        {
+          type: 'callOrchestration',
+          binding: 'genericLookup',
+          inputs: { branch: { $derived: 'filterBranch' }, tag: 'LIVE' },
+          targetStateKey: 'genericRows',
+        },
+        {
+          type: 'callOrchestration',
+          binding: 'repeatingLookup',
+          inputs: { headerPlant: { $state: 'plant' } },
+          repeatingRowsPath: 'filterRows',
+          repeatingInputs: { LITM: { $item: 'item' }, UORG: { $item: 'qty' } },
+          targetStateKey: 'repeatingRows',
+        },
+      ],
+      blocks: [
+        {
+          kind: 'table',
+          id: 'browse-table',
+          title: 'Browse rows',
+          rowsPath: 'browseRows',
+          columns: [{ key: 'F4201_DOCO', label: 'Order' }],
+        },
+      ],
+    },
+  ],
+}
+
+const SINGLE_QUERY_SPEC: StackSpec = {
+  version: 1,
+  meta: { id: 'sandbox-single-query', title: 'Single Query', targets: ['e1'] },
+  initialCard: 'main',
+  initialState: {},
+  orchestrations: {
+    loadOrders: {
+      name: 'ORCH_LOAD_ORDERS',
+      label: 'Load orders',
+      mode: 'query',
+      inputFormat: 'inputs',
+      resultPath: 'rows',
+    },
+  },
+  cards: [
+    {
+      id: 'main',
+      title: 'Main',
+      onEnter: [
+        { type: 'callOrchestration', binding: 'loadOrders', inputs: {}, targetStateKey: 'orders' },
+      ],
+      blocks: [
+        {
+          kind: 'table',
+          id: 'orders-table',
+          title: 'Orders',
+          rowsPath: 'orders',
+          columns: [{ key: 'DOCO', label: 'Order' }],
+        },
+      ],
+    },
+  ],
+}
+
+const TWO_CARD_SANDBOX_SPEC: StackSpec = {
+  version: 1,
+  meta: { id: 'sandbox-two-cards', title: 'Two Cards', targets: ['e1'] },
+  initialCard: 'card-a',
+  initialState: {},
+  orchestrations: {
+    loadA: {
+      name: 'ORCH_LOAD_A',
+      label: 'Load A',
+      mode: 'query',
+      inputFormat: 'inputs',
+      resultPath: 'rows',
+    },
+    loadB: {
+      name: 'ORCH_LOAD_B',
+      label: 'Load B',
+      mode: 'query',
+      inputFormat: 'inputs',
+      resultPath: 'rows',
+    },
+  },
+  cards: [
+    {
+      id: 'card-a',
+      title: 'Card A',
+      onEnter: [
+        { type: 'callOrchestration', binding: 'loadA', inputs: {}, targetStateKey: 'rowsA' },
+      ],
+      blocks: [
+        {
+          kind: 'table',
+          id: 'table-a',
+          title: 'Table A',
+          rowsPath: 'rowsA',
+          columns: [{ key: 'DOCO', label: 'Order A' }],
+        },
+      ],
+    },
+    {
+      id: 'card-b',
+      title: 'Card B',
+      onEnter: [
+        { type: 'callOrchestration', binding: 'loadB', inputs: {}, targetStateKey: 'rowsB' },
+      ],
+      blocks: [
+        {
+          kind: 'table',
+          id: 'table-b',
+          title: 'Table B',
+          rowsPath: 'rowsB',
+          columns: [{ key: 'DOCO', label: 'Order B' }],
+        },
+      ],
+    },
+  ],
+}
+
+describe('Sandbox live preview safety and scenario ownership', () => {
+  it('AT1: blocks shared-name query/mutation orchestrations in Sandbox live identically to docked preview', async () => {
+    const { client, calls } = createFakeOrchestrationClient(() => ({
+      jde__status: 'SUCCESS',
+      rows: [{ DOCO: '1001' }],
+    }))
+    const e1: EnterpriseOne = { client, user: { userId: 'BAUSER', environment: 'JDV920' } }
+    const { container, root } = mountStudioCanvas(SHARED_NAME_ORDERS_SPEC, e1)
+
+    findButton(getScenarioBar(container), 'Sandbox live').click()
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    expect(
+      calls,
+      'sandbox must not call underlying client.invoke for shared mutation name',
+    ).toEqual([])
+    const errorBanner = container.querySelector<HTMLElement>('[data-studio-sandbox-error="true"]')
+    expect(errorBanner).not.toBeNull()
+    expect(errorBanner?.textContent).toMatch(/blocked \(simulated\)/i)
+    expect(container.textContent).not.toContain('Previewing live JD Edwards data')
+
+    // Docked preview enforces the exact same read-only host policy on the same spec.
+    findButton(container, 'Live preview').click()
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+    const preview = container.querySelector<HTMLElement>('[data-studio-docked-preview="true"]')
+    expect(preview).not.toBeNull()
+    findButton(preview!, 'Reload orders').click()
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+    expect(calls).toEqual([])
+    expectBlockedSimulatedLabel(preview!)
+
+    root.dispose()
+  })
+
+  it('AT2: forwards evaluated Data Service queryConditions, generic, and repeating payloads via invokeQuery and fails cleanly without callAISService', async () => {
+    const { client, calls, serviceCalls } = createFakeOrchestrationClient(
+      () => ({ jde__status: 'SUCCESS', rows: [{ DOCO: '2001' }] }),
+      {
+        serviceHandler: () => ({
+          fs_DATABROWSE_F4201: { data: { gridData: { rowset: [{ F4201_DOCO: '9001' }] } } },
+        }),
+      },
+    )
+    const { container, root } = mountStudioCanvas(AUTHORED_PAYLOADS_SPEC, {
+      client,
+      user: { userId: 'BAUSER', environment: 'JDV920' },
+    })
+
+    findButton(getScenarioBar(container), 'Sandbox live').click()
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    const dsCall = serviceCalls.find((call) => call.service === DATA_SERVICE)
+    expect(dsCall).toBeDefined()
+    expect(dsCall?.payload).toMatchObject({
+      targetName: 'F4201',
+      dataServiceType: 'BROWSE',
+      query: {
+        condition: [
+          {
+            controlId: 'F4201.MCU',
+            operator: 'EQUAL',
+            value: [{ content: 'BP-30', specialValueId: 'LITERAL' }],
+          },
+        ],
+      },
+    })
+
+    const genericCall = calls.find((call) => call.orchestration === 'ORCH_GENERIC_QUERY')
+    expect(genericCall?.payload).toEqual({ branch: 'BP-30', tag: 'LIVE' })
+
+    const repeatingCall = calls.find((call) => call.orchestration === 'ORCH_REPEATING_QUERY')
+    expect(repeatingCall?.payload).toEqual({
+      inputs: [{ name: 'headerPlant', value: '30' }],
+      detailInputs: [
+        {
+          name: 'LineItems',
+          repeatingInputs: [
+            {
+              inputs: [
+                { name: 'LITM', value: 'ITEM-1' },
+                { name: 'UORG', value: 5 },
+              ],
+            },
+            {
+              inputs: [
+                { name: 'LITM', value: 'ITEM-2' },
+                { name: 'UORG', value: 2 },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    expect(container.textContent).toContain('9001')
+    root.dispose()
+
+    // Data Service binding on a client without callAISService must surface an error, never fall through to client.invoke.
+    const dsOnlySpec: StackSpec = {
+      ...AUTHORED_PAYLOADS_SPEC,
+      meta: { id: 'sandbox-ds-no-service', title: 'DS No Service', targets: ['e1'] },
+      cards: [
+        {
+          ...AUTHORED_PAYLOADS_SPEC.cards[0]!,
+          onEnter: [AUTHORED_PAYLOADS_SPEC.cards[0]!.onEnter![0]!],
+        },
+      ],
+    }
+    const invokeSpy = vi.fn(() => Promise.resolve({ jde__status: 'SUCCESS' }))
+    const clientWithoutService: OrchestrationClient = { invoke: invokeSpy }
+    const noServiceMount = mountStudioCanvas(dsOnlySpec, {
+      client: clientWithoutService,
+      user: { userId: 'BAUSER', environment: 'JDV920' },
+    })
+
+    findButton(getScenarioBar(noServiceMount.container), 'Sandbox live').click()
+    noServiceMount.root.flush()
+    await flushMicrotasks()
+    noServiceMount.root.flush()
+
+    expect(invokeSpy).not.toHaveBeenCalled()
+    expect(
+      noServiceMount.container.querySelector('[data-studio-sandbox-error="true"]'),
+    ).not.toBeNull()
+    noServiceMount.root.dispose()
+  })
+
+  it('AT3: surfaces a sandbox error banner on thrown errors and JDE error replies rather than storing empty rows', async () => {
+    const thrownClient: OrchestrationClient = {
+      invoke: () => Promise.reject(new Error('AIS gateway offline')),
+    }
+    const thrownMount = mountStudioCanvas(SINGLE_QUERY_SPEC, {
+      client: thrownClient,
+      user: { userId: 'BAUSER', environment: 'JDV920' },
+    })
+    findButton(getScenarioBar(thrownMount.container), 'Sandbox live').click()
+    thrownMount.root.flush()
+    await flushMicrotasks()
+    thrownMount.root.flush()
+    const thrownBanner = thrownMount.container.querySelector<HTMLElement>(
+      '[data-studio-sandbox-error="true"]',
+    )
+    expect(thrownBanner).not.toBeNull()
+    expect(thrownBanner?.textContent).toMatch(/AIS gateway offline/i)
+    expect(thrownMount.container.textContent).not.toContain('Previewing live JD Edwards data')
+    thrownMount.root.dispose()
+
+    const { client: errorClient } = createFakeOrchestrationClient(() => ({
+      jde__status: 'ERROR',
+      message: 'Invalid branch plant 999',
+    }))
+    const errorMount = mountStudioCanvas(SINGLE_QUERY_SPEC, {
+      client: errorClient,
+      user: { userId: 'BAUSER', environment: 'JDV920' },
+    })
+    findButton(getScenarioBar(errorMount.container), 'Sandbox live').click()
+    errorMount.root.flush()
+    await flushMicrotasks()
+    errorMount.root.flush()
+    const errorBanner = errorMount.container.querySelector<HTMLElement>(
+      '[data-studio-sandbox-error="true"]',
+    )
+    expect(errorBanner).not.toBeNull()
+    expect(errorBanner?.textContent).toContain('Invalid branch plant 999')
+    expect(errorMount.container.textContent).not.toContain('Previewing live JD Edwards data')
+    errorMount.root.dispose()
+
+    // Control: a confirmed zero-row query shows live preview banner and no sandbox error banner.
+    const { client: emptySuccessClient } = createFakeOrchestrationClient(() => ({
+      jde__status: 'SUCCESS',
+      rows: [],
+    }))
+    const successMount = mountStudioCanvas(SINGLE_QUERY_SPEC, {
+      client: emptySuccessClient,
+      user: { userId: 'BAUSER', environment: 'JDV920' },
+    })
+    findButton(getScenarioBar(successMount.container), 'Sandbox live').click()
+    successMount.root.flush()
+    await flushMicrotasks()
+    successMount.root.flush()
+    expect(successMount.container.querySelector('[data-studio-sandbox-error="true"]')).toBeNull()
+    expect(successMount.container.textContent).toContain('Previewing live JD Edwards data')
+    successMount.root.dispose()
+  })
+
+  it('AT4: derives Loading… from active revision and card, clearing immediately on card switch or edit and ignoring late replies', async () => {
+    const deferredA = createDeferred<unknown>()
+    const deferredB = createDeferred<unknown>()
+    const client: OrchestrationClient = {
+      invoke: (orch) => (orch === 'ORCH_LOAD_A' ? deferredA.promise : deferredB.promise),
+    }
+    const e1: EnterpriseOne = { client, user: { userId: 'BAUSER', environment: 'JDV920' } }
+    const { container, root } = mountStudioCanvas(TWO_CARD_SANDBOX_SPEC, e1)
+
+    findButton(getScenarioBar(container), 'Sandbox live').click()
+    root.flush()
+    expect(getScenarioBar(container).textContent).toContain('Loading…')
+
+    // Switching to Card B immediately clears Loading…
+    clickCardPill(container, 'Card B')
+    root.flush()
+    expect(getScenarioBar(container).textContent).not.toContain('Loading…')
+
+    // Start a newer sandbox fetch on Card B before Card A resolves.
+    findButton(getScenarioBar(container), 'Sample').click()
+    root.flush()
+    findButton(getScenarioBar(container), 'Sandbox live').click()
+    root.flush()
+    expect(getScenarioBar(container).textContent).toContain('Loading…')
+
+    // Card A's late reply arrives: must not overwrite previewState or clear Card B's Loading…
+    deferredA.resolve({ jde__status: 'SUCCESS', rows: [{ DOCO: 'STALE-A' }] })
+    await flushMicrotasks()
+    root.flush()
+    expect(getScenarioBar(container).textContent).toContain('Loading…')
+    expect(container.textContent).not.toContain('STALE-A')
+
+    // Card B resolves cleanly.
+    deferredB.resolve({ jde__status: 'SUCCESS', rows: [{ DOCO: 'FRESH-B' }] })
+    await flushMicrotasks()
+    root.flush()
+    expect(getScenarioBar(container).textContent).not.toContain('Loading…')
+    expect(container.textContent).toContain('FRESH-B')
+    root.dispose()
+
+    // Editing the stack while a sandbox request is in flight immediately clears Loading… and discards the late reply.
+    const deferredEdit = createDeferred<unknown>()
+    const editClient: OrchestrationClient = { invoke: () => deferredEdit.promise }
+    const editE1: EnterpriseOne = {
+      client: editClient,
+      user: { userId: 'BAUSER', environment: 'JDV920' },
+    }
+    const editMount = mountStudioCanvas(SINGLE_QUERY_SPEC, editE1)
+    findButton(getScenarioBar(editMount.container), 'Sandbox live').click()
+    editMount.root.flush()
+    expect(getScenarioBar(editMount.container).textContent).toContain('Loading…')
+
+    const editedSpec: StackSpec = {
+      ...SINGLE_QUERY_SPEC,
+      meta: { ...SINGLE_QUERY_SPEC.meta, title: 'Single Query Edited' },
+    }
+    editMount.root.render(
+      <VisualStudio spec={editedSpec} enterpriseOne={editE1} onChange={editMount.onChange} />,
+    )
+    editMount.root.flush()
+    expect(getScenarioBar(editMount.container).textContent).not.toContain('Loading…')
+
+    deferredEdit.resolve({ jde__status: 'SUCCESS', rows: [{ DOCO: 'STALE-REV' }] })
+    await flushMicrotasks()
+    editMount.root.flush()
+    expect(editMount.container.textContent).not.toContain('STALE-REV')
+    expect(editMount.container.textContent).not.toContain('Previewing live JD Edwards data')
+    editMount.root.dispose()
+  })
+
+  it('AT5: transitions scenario back to sample on Reset to sample data and clears sandbox state when switching to empty, error, or unconfirmed', async () => {
+    const { client: liveClient } = createFakeOrchestrationClient(() => ({
+      jde__status: 'SUCCESS',
+      rows: [{ DOCO: 'LIVE-100' }],
+    }))
+    const liveMount = mountStudioCanvas(SINGLE_QUERY_SPEC, {
+      client: liveClient,
+      user: { userId: 'BAUSER', environment: 'JDV920' },
+    })
+
+    // Loaded live data -> Reset to sample data transitions previewScenario back to 'sample'.
+    findButton(getScenarioBar(liveMount.container), 'Sandbox live').click()
+    liveMount.root.flush()
+    await flushMicrotasks()
+    liveMount.root.flush()
+    expect(liveMount.container.textContent).toContain('Previewing live JD Edwards data')
+    expect(
+      findButton(getScenarioBar(liveMount.container), 'Sandbox live').getAttribute('aria-pressed'),
+    ).toBe('true')
+
+    findButton(liveMount.container, 'Reset to sample data').click()
+    liveMount.root.flush()
+    expect(
+      findButton(getScenarioBar(liveMount.container), 'Sample').getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(liveMount.container.textContent).not.toContain('Previewing live JD Edwards data')
+    expect(liveMount.container.querySelector('[data-studio-sandbox-error="true"]')).toBeNull()
+
+    // Switching from Sandbox live to Empty, Error, or Unconfirmed clears sandbox-owned state so the live banner never lingers.
+    for (const label of ['Empty', 'Error', 'Unconfirmed'] as const) {
+      findButton(getScenarioBar(liveMount.container), 'Sandbox live').click()
+      liveMount.root.flush()
+      await flushMicrotasks()
+      liveMount.root.flush()
+      expect(liveMount.container.textContent).toContain('Previewing live JD Edwards data')
+
+      findButton(getScenarioBar(liveMount.container), label).click()
+      liveMount.root.flush()
+      expect(liveMount.container.textContent, `after switching to ${label}`).not.toContain(
+        'Previewing live JD Edwards data',
+      )
+      expect(
+        liveMount.container.querySelector('[data-studio-sandbox-error="true"]'),
+        `error banner after switching to ${label}`,
+      ).toBeNull()
+    }
+    liveMount.root.dispose()
+
+    // In-flight sandbox fetch -> Reset to sample data cancels loading and discards the late reply.
+    const deferredReset = createDeferred<unknown>()
+    const pendingMount = mountStudioCanvas(SINGLE_QUERY_SPEC, {
+      client: { invoke: () => deferredReset.promise },
+      user: { userId: 'BAUSER', environment: 'JDV920' },
+    })
+    findButton(getScenarioBar(pendingMount.container), 'Sandbox live').click()
+    pendingMount.root.flush()
+    expect(getScenarioBar(pendingMount.container).textContent).toContain('Loading…')
+
+    findButton(pendingMount.container, 'Reset to sample data').click()
+    pendingMount.root.flush()
+    expect(
+      findButton(getScenarioBar(pendingMount.container), 'Sample').getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(getScenarioBar(pendingMount.container).textContent).not.toContain('Loading…')
+
+    deferredReset.resolve({ jde__status: 'SUCCESS', rows: [{ DOCO: 'DISCARDED-RESET' }] })
+    await flushMicrotasks()
+    pendingMount.root.flush()
+    expect(pendingMount.container.textContent).not.toContain('DISCARDED-RESET')
+    expect(pendingMount.container.textContent).not.toContain('Previewing live JD Edwards data')
+    pendingMount.root.dispose()
+
+    // Error state -> Reset to sample data and switching to Empty both clear previewScenarioError.
+    const { client: failClient } = createFakeOrchestrationClient(() => ({
+      jde__status: 'ERROR',
+      message: 'Sandbox failure',
+    }))
+    const failMount = mountStudioCanvas(SINGLE_QUERY_SPEC, {
+      client: failClient,
+      user: { userId: 'BAUSER', environment: 'JDV920' },
+    })
+    findButton(getScenarioBar(failMount.container), 'Sandbox live').click()
+    failMount.root.flush()
+    await flushMicrotasks()
+    failMount.root.flush()
+    expect(failMount.container.querySelector('[data-studio-sandbox-error="true"]')).not.toBeNull()
+
+    findButton(failMount.container, 'Reset to sample data').click()
+    failMount.root.flush()
+    expect(
+      findButton(getScenarioBar(failMount.container), 'Sample').getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(failMount.container.querySelector('[data-studio-sandbox-error="true"]')).toBeNull()
+
+    findButton(getScenarioBar(failMount.container), 'Sandbox live').click()
+    failMount.root.flush()
+    await flushMicrotasks()
+    failMount.root.flush()
+    expect(failMount.container.querySelector('[data-studio-sandbox-error="true"]')).not.toBeNull()
+
+    findButton(getScenarioBar(failMount.container), 'Empty').click()
+    failMount.root.flush()
+    expect(failMount.container.querySelector('[data-studio-sandbox-error="true"]')).toBeNull()
+    failMount.root.dispose()
   })
 })

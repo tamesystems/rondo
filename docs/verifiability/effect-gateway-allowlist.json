@@ -30,13 +30,6 @@
       "reason": "Live orchestration test panel invokes a query binding through raw client.invoke instead of the read-only port or a durable gateway."
     },
     {
-      "file": "apps/studio/app/stacks/studio/VisualStudio.tsx",
-      "symbol": "invoke",
-      "locator": "runCardReadOnlySandboxPreview",
-      "r9": 1,
-      "reason": "Docked preview sandbox invokes live query orchestration directly through client.invoke instead of a read-only port or gateway (R9 #1 preview boundary)."
-    },
-    {
       "file": "packages/jde-ais/src/reconcile.ts",
       "symbol": "invoke",
       "locator": "runQuerySource",
