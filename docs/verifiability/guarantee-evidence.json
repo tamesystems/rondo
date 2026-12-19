@@ -7,6 +7,10 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/slice-1c-refs-exports.test.tsx",
+            "name": "reports export callback failures for both actions"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/run-record.test.tsx",
             "name": "replays the failed payload on the default branch in both Flow and the debugger"
           },
@@ -352,6 +356,10 @@
       "title": "Displayed data is honest",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-orchestrator/src/slice-1c-refs-exports.test.tsx",
+            "name": "describes the actual files for orchestration and component exports"
+          },
           {
             "file": "packages/rondo-stacks/src/r9-m4-honest-data.test.tsx",
             "name": "halts and stages nothing for a missing, malformed, zero or negative configured row quantity"
@@ -947,6 +955,10 @@
       "title": "Editing does exactly what the screen showed",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-orchestrator/src/slice-1c-refs-exports.test.tsx",
+            "name": "filters step fields and mappings and reveals matching advanced options"
+          },
           {
             "file": "packages/jde-orchestrator/src/wire-transfer.test.ts",
             "name": "moves a raw row verbatim and resolves the destination after removal"

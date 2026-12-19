@@ -77,6 +77,7 @@ import { buildFlowTree, flowTreeLane, type Slot } from './flow-tree.ts'
 import { analyzeFullStackGraph } from './fullstack-graph.ts'
 import {
   STEP_KIND_TABLE,
+  getStepKindSpec,
   lintOrchestrationDocument,
   walkOrchestrationSteps,
   type OrchestrationDocument,
@@ -216,7 +217,9 @@ export interface OrchestratorStudioProps {
   readonly onReturnToStack?: (() => void) | undefined
   readonly onOpenStack?: ((stackId: string) => void) | undefined
   readonly onCreateStackFromOrchestration?: ((doc: OrchestrationDocument) => void) | undefined
-  readonly onExportGitBundle?: ((bundle: OrchestratorGitBundle) => void) | undefined
+  readonly onExportGitBundle?:
+    | ((bundle: OrchestratorGitBundle) => ExportOutcome | Promise<ExportOutcome>)
+    | undefined
   readonly onCaptureGoldenFixture?:
     | ((fixture: SanitizedGoldenFixture, file: GoldenFixtureFile) => boolean | GoldenFixtureResult)
     | undefined
@@ -227,6 +230,8 @@ interface GoldenFixtureFile {
   readonly filename: string
   readonly bytes: Uint8Array
 }
+
+type ExportOutcome = void | boolean | GoldenFixtureResult
 
 interface GoldenFixtureResult {
   readonly ok: boolean
@@ -274,7 +279,6 @@ interface ConnectionScope {
   currentCatalogItem?: UdoCatalogItem | undefined
   loadingCatalog: boolean
   loadingItem: boolean
-  loadingDeps: boolean
   udoLoad: LatestTracker
   catalogLoad: LatestTracker
   riskLoad: LatestTracker
@@ -298,7 +302,6 @@ interface ConnectionScope {
   selectedOmwId?: string | undefined
   doc?: WorkbenchDoc | undefined
   resolvedDependencyMeta: Map<string, Readonly<Record<string, unknown>>>
-  riskAssessment?: ExecutionRiskAssessment | undefined
   riskLoading: boolean
   pendingLiveAction?: PendingLiveAction | undefined
   readonly liveConnection: () => EnterpriseOne | undefined
@@ -739,7 +742,6 @@ function hydrateExecutionRiskInBackground(
   onRender: () => void,
 ): void {
   const initial = classifyWorkbenchRisk(st, doc)
-  st.riskAssessment = initial
   if (doc.family !== 'orchestration' || initial.unresolvedRefs.length === 0) {
     st.riskLoad.cancel()
     st.riskLoading = false
@@ -763,11 +765,10 @@ function hydrateExecutionRiskInBackground(
     componentId: doc.family,
     initialResolved: st.resolvedDependencyMeta,
   })
-    .then((assessment) => {
+    .then(() => {
       if (!st.riskLoad.isCurrent(riskSeq) || !isDocumentTicketCurrent(st, ticket)) {
         return
       }
-      st.riskAssessment = assessment
       st.riskLoading = false
       onRender()
     })
@@ -833,22 +834,20 @@ function hydrateDependenciesInBackground(
   )
   if (cachedDeps !== undefined) {
     st.dependencies = cachedDeps
-    st.loadingDeps = false
     return
   }
-  st.loadingDeps = true
   void fetchDependenciesCached(st, client, item.udoType, item.omwObjectName)
     .then((deps) => {
       if (!st.udoLoad.isCurrent(seq) || !isDocumentTicketCurrent(st, ticket)) {
         return
       }
       st.dependencies = deps
-      st.loadingDeps = false
       onRender()
     })
     .catch(() => {
       if (st.udoLoad.isCurrent(seq) && isDocumentTicketCurrent(st, ticket)) {
-        st.loadingDeps = false
+        st.error = 'Could not load dependencies. Reopen the UDO and try again.'
+        onRender()
       }
     })
 }
@@ -1015,7 +1014,6 @@ async function loadComponentCatalog(
       st.docLoadId += 1
       st.selectedOmwId = undefined
       st.doc = undefined
-      st.riskAssessment = undefined
       st.riskLoading = false
       st.lastLiveRun = undefined
       st.dependencies = []
@@ -1156,6 +1154,14 @@ function downloadGoldenFixtureJson(
   fixture: SanitizedGoldenFixture,
   file: GoldenFixtureFile,
 ): GoldenFixtureResult {
+  downloadJson(file)
+  return {
+    ok: true,
+    detail: `Started the download of ${file.filename} from the recorded ${fixture.environment} response.`,
+  }
+}
+
+function downloadJson(file: GoldenFixtureFile): void {
   const url = URL.createObjectURL(
     new Blob([new Uint8Array(file.bytes)], { type: 'application/json' }),
   )
@@ -1165,10 +1171,6 @@ function downloadGoldenFixtureJson(
     link.download = file.filename
     document.body.append(link)
     link.click()
-    return {
-      ok: true,
-      detail: `Started the download of ${file.filename} from the recorded ${fixture.environment} response.`,
-    }
   } finally {
     link.remove()
     setTimeout(() => URL.revokeObjectURL(url), 1_000)
@@ -1484,20 +1486,44 @@ function handleExportGoldenFixture(
   onRender()
 }
 
-function downloadBundleJson(bundle: OrchestratorGitBundle): void {
+function downloadBundleJson(bundle: OrchestratorGitBundle): GoldenFixtureResult {
   try {
-    const bytes = new TextEncoder().encode(JSON.stringify(bundle, null, 2))
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/json' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${bundle.omwObjectName.toLowerCase()}.git-bundle.json`
-    document.body.append(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 1_000)
+    downloadJson({
+      filename: `${bundle.omwObjectName.toLowerCase()}.git-bundle.json`,
+      bytes: new TextEncoder().encode(JSON.stringify(bundle, null, 2)),
+    })
+    return { ok: true }
   } catch {
-    // Non-DOM or download blocked
+    return { ok: false, detail: 'Allow browser downloads and try exporting again.' }
   }
+}
+
+async function exportBundle(
+  st: StudioWorkbenchState,
+  props: OrchestratorStudioProps,
+  bundle: OrchestratorGitBundle,
+  label: string,
+  detail: string,
+  onRender: () => void,
+): Promise<void> {
+  const ticket = captureDocumentTicket(st)
+  let result: GoldenFixtureResult
+  try {
+    const outcome = await (props.onExportGitBundle ?? downloadBundleJson)(bundle)
+    result = typeof outcome === 'boolean' ? { ok: outcome } : (outcome ?? { ok: true })
+  } catch {
+    result = { ok: false }
+  }
+  if (!isDocumentTicketCurrent(st, ticket)) {
+    return
+  }
+  const action = props.onExportGitBundle ? 'Exported' : 'Started download of'
+  st.notice = {
+    tone: result.ok ? 'info' : 'warning',
+    headline: result.ok ? `${action} ${label}` : `Could not export ${label}`,
+    detail: result.ok ? detail : (result.detail ?? 'Check the export destination and try again.'),
+  }
+  onRender()
 }
 
 function buildPreservedDraftBundle(draft: StoredPatchDraft): OrchestratorGitBundle {
@@ -1702,10 +1728,17 @@ function openStepReferencedUdo(
   if (!targetName) {
     return
   }
-  const matchedDep = st.dependencies.find(
-    (d) => d.name === targetName || d.omwObjectName === targetName,
-  )
-  if (matchedDep) {
+  const spec = getStepKindSpec(step.type)
+  const fallback = spec?.wireType === 'ServiceRequest' ? 'SREQ' : undefined
+  const expected = spec?.componentId ? findComponentDescriptor(spec.componentId).udoType : fallback
+  const reference = `${expected ?? 'UDO'} "${targetName}"`
+  const navSeq = st.navSearchLoad.begin()
+  const navTicket = captureDocumentTicket(st)
+  function open(matchedDep: UdoDependencyRef | UdoCatalogItem) {
+    if ('componentId' in matchedDep) {
+      drillIntoUdoItem(st, client, matchedDep, onRender)
+      return
+    }
     const desc = matchComponentByUdo(matchedDep.udoType, matchedDep.udoSubtype)
     if (desc) {
       drillIntoUdoItem(
@@ -1724,28 +1757,57 @@ function openStepReferencedUdo(
         },
         onRender,
       )
-      return
+    } else {
+      warn(`${reference} not found`)
     }
   }
-  const navSeq = st.navSearchLoad.begin()
-  const navTicket = captureDocumentTicket(st)
-  void searchAcrossStudioCatalog(client, targetName).then((found) => {
-    if (!isDocumentTicketCurrent(st, navTicket) || !st.navSearchLoad.isCurrent(navSeq)) {
-      return
-    }
-    const exact =
-      found.find((i) => i.name === targetName || i.omwObjectName === targetName) ?? found[0]
-    if (exact) {
-      drillIntoUdoItem(st, client, exact, onRender)
-    } else {
-      st.notice = {
-        tone: 'info',
-        headline: `UDO "${targetName}" not found in loaded catalog`,
-        detail: 'Switch to All types or connect to a live JDE Studio server.',
+  const typed = (item: { udoType: string }) => !expected || item.udoType === expected
+  const dependencies = st.dependencies.filter(typed)
+  const dependency = dependencies.find((d) => d.omwObjectName === targetName)
+  if (dependency && matchComponentByUdo(dependency.udoType, dependency.udoSubtype)) {
+    return open(dependency)
+  }
+  // Filter before global search deduplicates by ID and record partial catalog failures.
+  let failed = false
+  const scoped: StudioReadClient = {
+    ...client,
+    async listComponentTree(family) {
+      try {
+        return typed(findComponentDescriptor(family))
+          ? (await client.listComponentTree(family)).filter(typed)
+          : []
+      } catch {
+        failed = true
+        return []
       }
-      onRender()
-    }
-  })
+    },
+  }
+  function warn(headline: string) {
+    st.notice = { tone: 'warning', headline, detail: 'Check the target UDO name and try again.' }
+    onRender()
+  }
+  void searchAcrossStudioCatalog(scoped, targetName)
+    .catch(() => undefined)
+    .then((found) => {
+      if (!isDocumentTicketCurrent(st, navTicket) || !st.navSearchLoad.isCurrent(navSeq)) {
+        return
+      }
+      if (failed || !found) {
+        return warn(`Could not look up ${reference}`)
+      }
+      const exact = found.find((item) => item.omwObjectName === targetName) ?? dependency
+      if (exact) {
+        return open(exact)
+      }
+      const named = [...dependencies, ...found].filter((item) => item.name === targetName)
+      const unique = new Map(named.map((item) => [`${item.udoType}:${item.omwObjectName}`, item]))
+      const [match] = unique.values()
+      if (unique.size === 1 && match) {
+        open(match)
+      } else {
+        warn(unique.size ? `${reference} is ambiguous` : `${reference} not found`)
+      }
+    })
 }
 
 async function inspectJdeTouchpoint(
@@ -2845,17 +2907,12 @@ function renderDocumentActions(options: {
         variant="secondary"
         onPress={() => {
           const bundle = buildWorkbenchGitBundle(doc, st.dependencies)
-          if (props.onExportGitBundle) {
-            props.onExportGitBundle(bundle)
-          } else {
-            downloadBundleJson(bundle)
-          }
-          st.notice = {
-            tone: 'info',
-            headline: `Exported Git review bundle (${Object.keys(bundle.files).length} files)`,
-            detail: `Includes lossless metadata, Mermaid flowchart, XState v6 JSON, dependencies, and lint report.`,
-          }
-          onRender()
+          const detail =
+            doc.family === 'orchestration'
+              ? 'Includes lossless metadata, Mermaid flowchart, XState v6 JSON, dependencies, and lint report.'
+              : 'Includes native metadata, manifest, dependencies, and wire diffs.'
+          const label = `Git review bundle (${Object.keys(bundle.files).length} files)`
+          void exportBundle(st, props, bundle, label, detail, onRender)
         }}
       >
         <Icon name="download" size={14} />
@@ -3520,6 +3577,7 @@ function renderInspectorAside(
         onRender()
       }
       content = renderStepInspector({
+        filterQuery: st.inspectorFilter,
         doc: draft,
         componentId: doc.family,
         selection: doc.selection,
@@ -3585,6 +3643,7 @@ function renderInspectorAside(
       })
     } else {
       content = renderComponentInspector({
+        filterQuery: st.inspectorFilter,
         identity: workbenchDocumentIdentity(doc),
         rawSnapshot: currentWireSnapshot(doc),
         includeKeptAsSaved: !doc.editable,
@@ -3779,7 +3838,6 @@ function createConnectionScope(
     productFilter: 'all',
     loadingCatalog: false,
     loadingItem: false,
-    loadingDeps: false,
     riskLoading: false,
     liveBusy: false,
     opsSamplePreview: false,
@@ -3991,17 +4049,9 @@ function renderBaselineConflictBanner(
               variant="secondary"
               onPress={() => {
                 const bundle = buildPreservedDraftBundle(preservedDraft)
-                if (props.onExportGitBundle) {
-                  props.onExportGitBundle(bundle)
-                } else {
-                  downloadBundleJson(bundle)
-                }
-                st.notice = {
-                  tone: 'info',
-                  headline: `Exported saved draft for ${preservedDraft.scope.omwObjectName}`,
-                  detail: 'The saved draft was not applied to the latest server snapshot.',
-                }
-                onRender()
+                const label = `saved draft for ${bundle.omwObjectName}`
+                const detail = 'The saved draft was not applied to the latest server snapshot.'
+                void exportBundle(st, props, bundle, label, detail, onRender)
               }}
             >
               Export saved draft
