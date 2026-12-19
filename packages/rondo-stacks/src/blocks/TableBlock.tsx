@@ -164,10 +164,18 @@ interface TableRenderContext {
   readonly slice: PaginatedSlice<AddressedRow>
   readonly sel: ReturnType<typeof buildTableSelectionTools>
   readonly handlers: ReturnType<typeof createTablePrefHandlers>
-  readonly pageKey: string
   readonly fillOpen: boolean
   readonly fillOpenKey: string
   readonly callbacks: BlockCallbacks
+}
+
+interface TableGridState {
+  readonly showCheckboxes: boolean
+  readonly showBulkStatus: boolean
+  readonly hasAction: boolean
+  readonly totalColSpan: number
+  readonly outcomeByRow: ReadonlyMap<Readonly<Record<string, unknown>>, BulkRowOutcome>
+  readonly editedRowSet: ReadonlySet<number>
 }
 
 function handleGridCellEnter(
@@ -1844,40 +1852,15 @@ function renderTableGroupHeaderRow(options: {
   )
 }
 
-function renderGroupedTableBody(options: {
-  readonly block: Extract<StackBlock, { kind: 'table' }>
-  readonly groups: readonly TableRowGroup[]
-  readonly groupColLabel: string
-  readonly collapsedGroups: ReadonlySet<string>
-  readonly onToggleGroup: (groupKey: string) => void
-  readonly visibleColumns: readonly TableColumnSpec[]
-  readonly compact: boolean
-  readonly ctx: EvalContext
-  readonly hasAction: boolean
-  readonly showCheckboxes: boolean
-  readonly showBulkStatus: boolean
-  readonly outcomeByRow: ReadonlyMap<Readonly<Record<string, unknown>>, BulkRowOutcome>
-  readonly editedRowSet: ReadonlySet<number>
-  readonly sel: ReturnType<typeof buildTableSelectionTools>
-  readonly callbacks: BlockCallbacks
-}): RemixNode {
-  const {
-    block,
-    groups,
-    groupColLabel,
-    collapsedGroups,
-    onToggleGroup,
-    visibleColumns,
-    compact,
-    ctx,
-    hasAction,
-    showCheckboxes,
-    showBulkStatus,
-    outcomeByRow,
-    editedRowSet,
-    sel,
-    callbacks,
-  } = options
+function renderGroupedTableBody(
+  rc: TableRenderContext,
+  grid: TableGridState,
+  renderRow: (row: Readonly<Record<string, unknown>>, rowId: number) => RemixNode,
+): RemixNode {
+  const { block, vp, ctx, sel, callbacks } = rc
+  const { visibleColumns } = vp
+  const { showCheckboxes, showBulkStatus, hasAction } = grid
+  const { groups, groupColLabel, collapsedGroups, toggleGroup } = sel.grp
   const rendered: RemixNode[] = []
   for (const group of groups) {
     const collapsed = collapsedGroups.has(group.key)
@@ -1885,7 +1868,7 @@ function renderGroupedTableBody(options: {
       renderTableGroupHeaderRow({
         block,
         group,
-        activeGroupBy: sel.vp.activeGroupBy,
+        activeGroupBy: vp.activeGroupBy,
         groupColLabel,
         collapsed,
         visibleColumns,
@@ -1894,118 +1877,62 @@ function renderGroupedTableBody(options: {
         hasAction,
         ctx,
         callbacks,
-        onToggle: () => onToggleGroup(group.key),
+        onToggle: () => toggleGroup(group.key),
       }),
     )
     if (!collapsed) {
       group.rows.forEach((row, idx) => {
         const rowId = sel.view.addressByRow.get(row)?.sourceIndex ?? idx
-        rendered.push(
-          renderTableRow({
-            block,
-            visibleColumns,
-            compact,
-            row,
-            rowId,
-            ctx,
-            hasAction,
-            showCheckboxes,
-            showBulkStatus,
-            bulkOutcome: outcomeByRow.get(row),
-            edited: editedRowSet.has(rowId),
-            checked: sel.selectedIds.has(rowId),
-            onToggleCheck: () => sel.toggleRow(rowId),
-            sel,
-            callbacks,
-          }),
-        )
+        rendered.push(renderRow(row, rowId))
       })
     }
   }
   return rendered
 }
 
-function renderTableBodyRows(options: {
-  readonly block: Extract<StackBlock, { kind: 'table' }>
-  readonly sliceItems: readonly AddressedRow[]
-  readonly groups: readonly TableRowGroup[]
-  readonly groupColLabel: string
-  readonly collapsedGroups: ReadonlySet<string>
-  readonly onToggleGroup: (groupKey: string) => void
-  readonly visibleColumns: readonly TableColumnSpec[]
-  readonly compact: boolean
-  readonly ctx: EvalContext
-  readonly totalColSpan: number
-  readonly hasAction: boolean
-  readonly showCheckboxes: boolean
-  readonly showBulkStatus: boolean
-  readonly outcomeByRow: ReadonlyMap<Readonly<Record<string, unknown>>, BulkRowOutcome>
-  readonly editedRowSet: ReadonlySet<number>
-  readonly sel: ReturnType<typeof buildTableSelectionTools>
-  readonly callbacks: BlockCallbacks
-}): RemixNode {
-  if (options.sliceItems.length === 0) {
+function renderTableBodyRows(rc: TableRenderContext, grid: TableGridState): RemixNode {
+  const { block, vp, ctx, slice, sel, callbacks } = rc
+  const { hasAction, showCheckboxes, showBulkStatus, outcomeByRow, editedRowSet, totalColSpan } =
+    grid
+  if (slice.items.length === 0) {
     return (
       <tr>
-        <td colSpan={options.totalColSpan} mix={[tdStyle, muted]}>
-          {options.sel.statusVm.emptyMessage}
+        <td colSpan={totalColSpan} mix={[tdStyle, muted]}>
+          {sel.statusVm.emptyMessage}
         </td>
       </tr>
     )
   }
-  if (options.groups.length > 0) {
-    return renderGroupedTableBody(options)
-  }
-  return options.sliceItems.map((entry) => {
-    const { row, sourceIndex: rowId } = entry
-    return renderTableRow({
-      block: options.block,
-      visibleColumns: options.visibleColumns,
-      compact: options.compact,
+  const renderRow = (row: Readonly<Record<string, unknown>>, rowId: number) =>
+    renderTableRow({
+      block,
+      visibleColumns: vp.visibleColumns,
+      compact: vp.prefs.compact,
       row,
       rowId,
-      ctx: options.ctx,
-      hasAction: options.hasAction,
-      showCheckboxes: options.showCheckboxes,
-      showBulkStatus: options.showBulkStatus,
-      bulkOutcome: options.outcomeByRow.get(row),
-      edited: options.editedRowSet.has(rowId),
-      checked: options.sel.selectedIds.has(rowId),
-      onToggleCheck: () => options.sel.toggleRow(rowId),
-      sel: options.sel,
-      callbacks: options.callbacks,
+      ctx,
+      hasAction,
+      showCheckboxes,
+      showBulkStatus,
+      bulkOutcome: outcomeByRow.get(row),
+      edited: editedRowSet.has(rowId),
+      checked: sel.selectedIds.has(rowId),
+      onToggleCheck: () => sel.toggleRow(rowId),
+      sel,
+      callbacks,
     })
-  })
+  if (sel.grp.groups.length > 0) {
+    return renderGroupedTableBody(rc, grid, renderRow)
+  }
+  return slice.items.map(({ row, sourceIndex }) => renderRow(row, sourceIndex))
 }
 
-function renderTableHead(options: {
-  readonly block: Extract<StackBlock, { kind: 'table' }>
-  readonly visibleColumns: readonly TableColumnSpec[]
-  readonly activeSort: TableSortState | undefined
-  readonly onToggleSort: (columnKey: string) => void
-  readonly qbeOpen: boolean
-  readonly qbeKey: string
-  readonly qbeFilters: Readonly<Record<string, string>>
-  readonly showCheckboxes: boolean
-  readonly showBulkStatus: boolean
-  readonly hasAction: boolean
-  readonly sel: ReturnType<typeof buildTableSelectionTools>
-  readonly callbacks: BlockCallbacks
-}): RemixNode {
-  const {
-    block,
-    visibleColumns,
-    activeSort,
-    onToggleSort,
-    qbeOpen,
-    qbeKey,
-    qbeFilters,
-    showCheckboxes,
-    showBulkStatus,
-    hasAction,
-    sel,
-    callbacks,
-  } = options
+function renderTableHead(rc: TableRenderContext, grid: TableGridState): RemixNode {
+  const { block, vp, view, handlers, sel, callbacks } = rc
+  const { visibleColumns } = vp
+  const { activeSort, qbeOpen, qbeKey, qbeFilters } = view
+  const { onToggleSort } = handlers
+  const { showCheckboxes, showBulkStatus, hasAction } = grid
   return (
     <thead>
       <tr>
@@ -2075,45 +2002,13 @@ function buildTableGroupState(options: {
   return { groups, isGrouped: groups.length > 0, collapsedGroups, groupColLabel, toggleGroup }
 }
 
-function renderTableGrid(options: {
-  readonly block: Extract<StackBlock, { kind: 'table' }>
-  readonly visibleColumns: readonly TableColumnSpec[]
-  readonly compact: boolean
-  readonly filteredRows: readonly Readonly<Record<string, unknown>>[]
-  readonly activeGroupBy: string
-  readonly ctx: EvalContext
-  readonly slice: PaginatedSlice<AddressedRow>
-  readonly totalRows: number
-  readonly summary: string
-  readonly activeSort: TableSortState | undefined
-  readonly onToggleSort: (columnKey: string) => void
-  readonly qbeOpen: boolean
-  readonly qbeKey: string
-  readonly qbeFilters: Readonly<Record<string, string>>
-  readonly pageKey: string
-  readonly showCheckboxes: boolean
-  readonly hasAction: boolean
-  readonly sel: ReturnType<typeof buildTableSelectionTools>
-  readonly callbacks: BlockCallbacks
-}): RemixNode {
-  const {
-    block,
-    visibleColumns,
-    compact,
-    filteredRows,
-    ctx,
-    slice,
-    summary,
-    activeSort,
-    onToggleSort,
-    qbeOpen,
-    qbeKey,
-    qbeFilters,
-    showCheckboxes,
-    hasAction,
-    sel,
-    callbacks,
-  } = options
+function renderTableGrid(rc: TableRenderContext): RemixNode {
+  const { block, isEditor, isPreview, vp, view, slice, sel, callbacks } = rc
+  const { visibleColumns } = vp
+  const { rows: filteredRows } = view
+  const summary = tableSummaryLabel(filteredRows.length, isPreview)
+  const showCheckboxes = !isEditor && !callbacks.inspectMode && block.bulkAction !== undefined
+  const hasAction = tableHasActionColumn(block, isEditor, callbacks)
   const editedRowSet = new Set(callbacks.editedTableRows?.[block.rowsPath] ?? [])
   const { outcomeByRow, showBulkStatus } = buildBulkOutcomeLookup(callbacks, filteredRows)
   const inspectInertBody =
@@ -2126,6 +2021,14 @@ function renderTableGrid(options: {
     showBulkStatus,
     hasAction,
   )
+  const grid: TableGridState = {
+    showCheckboxes,
+    showBulkStatus,
+    hasAction,
+    totalColSpan,
+    outcomeByRow,
+    editedRowSet,
+  }
   const { grp } = sel
   return (
     <>
@@ -2135,41 +2038,8 @@ function renderTableGrid(options: {
         rowCount={grp.isGrouped ? filteredRows.length : slice.items.length}
       >
         <table mix={tableStyle}>
-          {renderTableHead({
-            block,
-            visibleColumns,
-            activeSort,
-            onToggleSort,
-            qbeOpen,
-            qbeKey,
-            qbeFilters,
-            showCheckboxes,
-            showBulkStatus,
-            hasAction,
-            sel,
-            callbacks,
-          })}
-          <tbody mix={inspectInertBody}>
-            {renderTableBodyRows({
-              block,
-              sliceItems: slice.items,
-              groups: grp.groups,
-              groupColLabel: grp.groupColLabel,
-              collapsedGroups: grp.collapsedGroups,
-              onToggleGroup: grp.toggleGroup,
-              visibleColumns,
-              compact,
-              ctx,
-              totalColSpan,
-              hasAction,
-              showCheckboxes,
-              showBulkStatus,
-              outcomeByRow,
-              editedRowSet,
-              sel,
-              callbacks,
-            })}
-          </tbody>
+          {renderTableHead(rc, grid)}
+          <tbody mix={inspectInertBody}>{renderTableBodyRows(rc, grid)}</tbody>
           {renderTableSummaryFooter({
             visibleColumns,
             filteredRows,
@@ -2465,34 +2335,14 @@ function renderTableOptionalPanels(rc: TableRenderContext): RemixNode {
 }
 
 function renderTableBodySection(rc: TableRenderContext): RemixNode {
-  const { block, isEditor, isPreview, vp, view, slice, ctx, handlers, pageKey, sel, callbacks } = rc
+  const { block, vp, view, slice, ctx, sel, callbacks } = rc
   if (view.rows.length === 0 && (sel.isHandheld || !view.qbeOpen)) {
     return <p mix={[muted, emptyState]}>{sel.statusVm.emptyMessage}</p>
   }
   if (sel.isHandheld) {
     return renderHandheldTableCards(block, vp.visibleColumns, slice.items, ctx, callbacks)
   }
-  return renderTableGrid({
-    block,
-    visibleColumns: vp.visibleColumns,
-    compact: vp.prefs.compact,
-    filteredRows: view.rows,
-    activeGroupBy: vp.activeGroupBy,
-    ctx,
-    slice,
-    totalRows: view.rows.length,
-    summary: tableSummaryLabel(view.rows.length, isPreview),
-    activeSort: view.activeSort,
-    onToggleSort: handlers.onToggleSort,
-    qbeOpen: view.qbeOpen,
-    qbeKey: view.qbeKey,
-    qbeFilters: view.qbeFilters,
-    pageKey,
-    showCheckboxes: !isEditor && !callbacks.inspectMode && block.bulkAction !== undefined,
-    hasAction: tableHasActionColumn(block, isEditor, callbacks),
-    sel,
-    callbacks,
-  })
+  return renderTableGrid(rc)
 }
 
 function resolveEditorTableRows(
@@ -2570,7 +2420,6 @@ export function renderTableBlock(
     slice,
     sel,
     handlers,
-    pageKey,
     fillOpen,
     fillOpenKey,
     callbacks,

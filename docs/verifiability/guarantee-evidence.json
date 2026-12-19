@@ -459,6 +459,10 @@
           {
             "file": "packages/rondo-stacks/src/slice-2b2-table-toolbar-empty.test.tsx",
             "name": "AT2: uses resolveTableStatusViewModel for empty-result messaging when QBE is open across desktop and handheld viewports"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2b2-table-toolbar-empty.test.tsx",
+            "name": "AT3: renders identical row state attributes (data-edited, checkbox state, bulk status badge, and row actions) in grouped and flat modes through the shared row renderer"
           }
         ],
         "steps": [
