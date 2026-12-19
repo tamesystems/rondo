@@ -1,5 +1,6 @@
 import { assert } from '@tamesystems/rondo-host'
 
+import { effectsOf, extractEffectTouchpoints, type Effect } from './effects.ts'
 import {
   getStepKindSpec,
   parseOrchestrationMetadata,
@@ -12,6 +13,7 @@ import type { StepKey } from './step-index.ts'
 import type { StudioReadClient } from './studio-client.ts'
 import {
   findComponentDescriptor,
+  matchComponentByUdo,
   type StudioComponentId,
   type StudioUdoType,
   type UdoCatalogItem,
@@ -139,27 +141,6 @@ const READ_ONLY_DATA_SERVICE_TYPES = new Set([
   'QUERY',
   'DATABROWSE',
 ])
-const LEX_WRITE_OPS_UPPER = new Set([
-  'INSERT',
-  'UPDATE',
-  'DELETE',
-  'UPSERT',
-  'UPDATEALL',
-  'DELETEALL',
-])
-const LEX_MUTATION_STMT_TYPES = new Set([
-  'bsfn',
-  'businessfunction',
-  'business_function',
-  'formrequest',
-  'form_request',
-  'report',
-  'ube',
-  'workflow',
-])
-const LEX_EXTERNAL_STMT_TYPES = new Set(['connector', 'custom', 'rest'])
-const LEX_NOTIFICATION_STMT_TYPES = new Set(['notification', 'message'])
-const LEX_UNVERIFIED_CALL_TYPES = new Set(['orchestration', 'logicextension', 'lex'])
 
 interface MutableRiskAccumulator {
   external: boolean
@@ -391,140 +372,6 @@ function classifyServiceRequestStep(
   acc.findings.add(`Unrecognized serviceRequestStep in ${label} cannot be verified read-only.`)
 }
 
-function collectNestedLexBranches(rec: Readonly<Record<string, unknown>>): readonly unknown[] {
-  const out: unknown[] = [
-    rec['thenStatements'],
-    rec['elseStatements'],
-    rec['bodyStatements'],
-    rec['body'],
-    rec['statements'],
-  ]
-  const params = isPlainRecord(rec['parameters']) ? rec['parameters'] : undefined
-  if (params === undefined) {
-    return out
-  }
-  out.push(params['statements'])
-  if (isPlainRecord(params['if'])) {
-    out.push(params['if']['statements'])
-  }
-  if (isPlainRecord(params['else'])) {
-    out.push(params['else']['statements'])
-  }
-  for (const key of ['elseif', 'cases'] as const) {
-    const list = params[key]
-    if (!Array.isArray(list)) {
-      continue
-    }
-    for (const entry of list) {
-      if (!isPlainRecord(entry)) {
-        continue
-      }
-      out.push(entry['statements'])
-      if (isPlainRecord(entry['parameters'])) {
-        out.push(entry['parameters']['statements'])
-      }
-    }
-  }
-  return out
-}
-
-function classifyLexTableIo(
-  rec: Readonly<Record<string, unknown>>,
-  label: string,
-  acc: MutableRiskAccumulator,
-): void {
-  const params = isPlainRecord(rec['parameters']) ? rec['parameters'] : undefined
-  const rawOp =
-    readNonEmptyString(rec, 'operation') ??
-    (params !== undefined ? readNonEmptyString(params, 'operation') : undefined)
-  if (rawOp === undefined) {
-    acc.unverified = true
-    acc.findings.add(`Logic Extension ${label} has Table I/O statement with missing operation.`)
-  } else if (LEX_WRITE_OPS_UPPER.has(rawOp.toUpperCase())) {
-    acc.mutation = true
-    acc.findings.add(`Logic Extension ${label} performs Table I/O "${rawOp}".`)
-  }
-}
-
-function classifyLexStatementKind(
-  rec: Readonly<Record<string, unknown>>,
-  label: string,
-  acc: MutableRiskAccumulator,
-): void {
-  const rawKind = readNonEmptyString(rec, 'kind') ?? readNonEmptyString(rec, 'type') ?? ''
-  const kind = normalizeToken(rawKind)
-  if (LEX_EXTERNAL_STMT_TYPES.has(kind)) {
-    acc.external = true
-    acc.findings.add(`Logic Extension ${label} invokes "${rawKind}" external operation.`)
-  } else if (LEX_NOTIFICATION_STMT_TYPES.has(kind)) {
-    acc.notification = true
-    acc.findings.add(`Logic Extension ${label} sends a "${rawKind}" notification/message.`)
-  } else if (LEX_MUTATION_STMT_TYPES.has(kind)) {
-    acc.mutation = true
-    acc.findings.add(`Logic Extension ${label} invokes mutating statement "${rawKind}".`)
-  } else if (LEX_UNVERIFIED_CALL_TYPES.has(kind)) {
-    acc.unverified = true
-    acc.findings.add(`Logic Extension ${label} calls nested "${rawKind}" with unverified effects.`)
-  } else if (kind === 'tableio' || kind === 'table_io') {
-    classifyLexTableIo(rec, label, acc)
-  }
-}
-
-function classifyLexStatements(
-  rawStatements: unknown,
-  label: string,
-  acc: MutableRiskAccumulator,
-): void {
-  if (!Array.isArray(rawStatements)) {
-    return
-  }
-  for (const raw of rawStatements) {
-    if (!isPlainRecord(raw)) {
-      continue
-    }
-    classifyLexStatementKind(raw, label, acc)
-    for (const branch of collectNestedLexBranches(raw)) {
-      classifyLexStatements(branch, label, acc)
-    }
-  }
-}
-
-function classifyLexDefinition(
-  raw: Readonly<Record<string, unknown>>,
-  componentId: StudioComponentId | undefined,
-  label: string,
-  acc: MutableRiskAccumulator,
-): void {
-  const lexDefRaw = raw['lexDefinition']
-  let inspected = false
-  if (typeof lexDefRaw === 'string') {
-    inspected = true
-    try {
-      const parsed: unknown = JSON.parse(lexDefRaw)
-      if (!isPlainRecord(parsed)) {
-        acc.unverified = true
-        acc.findings.add(`Logic Extension ${label} lexDefinition is not a JSON object.`)
-      } else {
-        classifyLexStatements(parsed['statements'], label, acc)
-      }
-    } catch {
-      acc.unverified = true
-      acc.findings.add(`Logic Extension ${label} has malformed lexDefinition JSON.`)
-    }
-  } else if (isPlainRecord(lexDefRaw)) {
-    inspected = true
-    classifyLexStatements(lexDefRaw['statements'], label, acc)
-  }
-  if (Array.isArray(raw['statements'])) {
-    inspected = true
-    classifyLexStatements(raw['statements'], label, acc)
-  }
-  if (componentId === 'logic_extension' && !inspected) {
-    acc.unverified = true
-    acc.findings.add(`Logic Extension ${label} contains neither lexDefinition nor statements.`)
-  }
-}
-
 function isNotificationPayload(
   raw: Readonly<Record<string, unknown>>,
   componentId: StudioComponentId | undefined,
@@ -573,6 +420,21 @@ function classifyComponentByIdAndFlatKeys(
   }
 }
 
+function accumulateRiskEffects(effects: readonly Effect[], acc: MutableRiskAccumulator): void {
+  const flags = {
+    'external-io': 'external',
+    'write-jde': 'mutation',
+    notification: 'notification',
+    unverified: 'unverified',
+  } as const
+  for (const { kind, detail } of effects) {
+    if (kind !== 'read-jde' && kind !== 'dependency-edge') {
+      acc[flags[kind]] = true
+      acc.findings.add(detail)
+    }
+  }
+}
+
 function classifyComponentRisk(
   raw: Readonly<Record<string, unknown>>,
   componentId: StudioComponentId | undefined,
@@ -598,12 +460,8 @@ function classifyComponentRisk(
       classifyAttachmentAction(raw, label, acc)
     }
   }
-  if (
-    componentId === 'logic_extension' ||
-    raw['lexDefinition'] !== undefined ||
-    Array.isArray(raw['statements'])
-  ) {
-    classifyLexDefinition(raw, componentId, label, acc)
+  if (componentId === 'logic_extension' || 'lexDefinition' in raw || 'statements' in raw) {
+    accumulateRiskEffects(effectsOf(componentId ?? 'logic_extension', raw, label), acc)
   }
 }
 
@@ -1033,87 +891,70 @@ function scanTextForJdeObjects(
   sourceLabel: string,
   map: Map<string, MutableTouchpoint>,
 ): void {
-  for (const match of text.matchAll(JDE_TABLE_RE)) {
-    const id = match[1]
-    if (id) {
-      recordTouchpoint(map, id, 'table', defaultAccess, sourceLabel)
-    }
-  }
-  for (const match of text.matchAll(JDE_APP_RE)) {
-    const id = match[1]
-    if (id) {
-      recordTouchpoint(map, id, 'application', 'write', sourceLabel)
-    }
-  }
-  for (const match of text.matchAll(JDE_VIEW_RE)) {
-    const id = match[1]
-    if (id) {
-      recordTouchpoint(map, id, 'view', 'read', sourceLabel)
-    }
-  }
-  for (const match of text.matchAll(JDE_REPORT_RE)) {
-    const id = match[1]
-    if (id) {
-      recordTouchpoint(map, id, 'report', 'write', sourceLabel)
+  for (const [kind, pattern] of [
+    ['table', JDE_TABLE_RE],
+    ['application', JDE_APP_RE],
+    ['view', JDE_VIEW_RE],
+    ['report', JDE_REPORT_RE],
+  ] as const) {
+    for (const match of text.matchAll(pattern)) {
+      if (match[1]) {
+        recordTouchpoint(map, match[1], kind, defaultAccess, sourceLabel)
+      }
     }
   }
 }
 
-function accessForStep(step: OrchestrationStepNode): JdeTouchpointAccess {
-  if (step.type === 'FormRequest' || step.type === 'Report') {
+function recordEffects(
+  effects: readonly Effect[],
+  map: Map<string, MutableTouchpoint>,
+): JdeTouchpointAccess {
+  for (const point of extractEffectTouchpoints(effects)) {
+    for (const source of point.sources) {
+      recordTouchpoint(map, point.objectId, point.kind, point.access, source)
+    }
+  }
+  if (effects.some((e) => e.kind === 'write-jde')) {
     return 'write'
   }
-  if (step.type === 'Connector' || step.type === 'Custom') {
-    return 'external'
-  }
-  return 'read'
+  return effects.some((e) => e.kind === 'external-io' || e.kind === 'notification')
+    ? 'external'
+    : 'read'
 }
 
-const LEX_WRITE_OPS = new Set(['insert', 'update', 'delete'])
-
-function recordLexTableIoTouchpoint(
-  rec: Record<string, unknown>,
-  docName: string,
-  map: Map<string, MutableTouchpoint>,
-): void {
-  const stmtKind = rec['kind'] ?? rec['type']
-  if (stmtKind !== 'table_io' || typeof rec['table'] !== 'string') {
-    return
-  }
-  const table = rec['table'].trim()
-  if (!table) {
-    return
-  }
-  const op = typeof rec['operation'] === 'string' ? rec['operation'] : 'fetchSingle'
-  const access: JdeTouchpointAccess = LEX_WRITE_OPS.has(op) ? 'write' : 'read'
-  recordTouchpoint(map, table, 'table', access, `${docName} (${op})`)
-}
-
-function scanLexStatementsForTouchpoints(
-  rawStatements: unknown,
-  docName: string,
-  map: Map<string, MutableTouchpoint>,
-): void {
-  if (!Array.isArray(rawStatements)) {
-    return
-  }
-  for (const raw of rawStatements) {
-    if (typeof raw !== 'object' || raw === null) {
-      continue
-    }
-    const rec = raw as Record<string, unknown>
-    recordLexTableIoTouchpoint(rec, docName, map)
-    scanLexStatementsForTouchpoints(rec['thenStatements'], docName, map)
-    scanLexStatementsForTouchpoints(rec['elseStatements'], docName, map)
-    scanLexStatementsForTouchpoints(rec['bodyStatements'] ?? rec['body'], docName, map)
-  }
+function dependencyEffects(
+  dep: UdoDependencyRef,
+  resolved?: ResolvedComponentLookup,
+): readonly Effect[] {
+  const family = matchComponentByUdo(dep.udoType, dep.udoSubtype)?.id
+  const raw = resolved?.get(dep.omwObjectName) ?? resolved?.get(dep.name) ?? {}
+  return effectsOf(family, raw, dep.name)
 }
 
 function recordStepTouchpoints(
   step: OrchestrationStepNode,
   map: Map<string, MutableTouchpoint>,
-): void {
-  const access = accessForStep(step)
+  dependencies: readonly UdoDependencyRef[],
+  resolved?: ResolvedComponentLookup,
+): readonly UdoDependencyRef[] {
+  const ref = resolveStepRefId(step)
+  const family = getStepKindSpec(step.type)?.componentId
+  const raw = { ...step.extra, type: step.type, name: step.name, udoName: ref }
+  const effects = [...effectsOf(family, raw, step.name)]
+  // The step can reference a catalog name while the resolved metadata is keyed by OMW ID.
+  const called = dependencies.filter(
+    (dep) => dep.direction === 'uses' && (dep.name === ref || dep.omwObjectName === ref),
+  )
+  if (called.length === 0 && ref) {
+    const component = resolved?.get(ref)
+    if (component) {
+      effects.push(...effectsOf(family, component, step.name))
+    }
+  }
+  for (const dep of called) {
+    effects.push(...dependencyEffects(dep, resolved))
+  }
+  const access = recordEffects(effects, map)
   const stepText = [
     step.name,
     step.udoName ?? '',
@@ -1121,22 +962,10 @@ function recordStepTouchpoints(
     ...step.transformations.map((t) => `${t.target} ${t.source}`),
   ].join(' ')
   scanTextForJdeObjects(stepText, access, step.name, map)
-  if (step.type === 'Connector') {
-    recordTouchpoint(map, step.udoName ?? step.name, 'connector', 'external', step.name)
+  for (const dep of called) {
+    scanTextForJdeObjects(`${dep.name} ${dep.description ?? ''}`, access, dep.name, map)
   }
-}
-
-function recordDependencyTouchpoints(
-  dep: UdoDependencyRef,
-  map: Map<string, MutableTouchpoint>,
-): void {
-  let depAccess: JdeTouchpointAccess = 'read'
-  if (dep.udoSubtype === 'FORM_REQUEST') {
-    depAccess = 'write'
-  } else if (dep.udoSubtype === 'CONNECTOR') {
-    depAccess = 'external'
-  }
-  scanTextForJdeObjects(`${dep.name} ${dep.description ?? ''}`, depAccess, dep.name, map)
+  return called
 }
 
 function sortedTouchpoints(
@@ -1159,18 +988,22 @@ function sortedTouchpoints(
 export function extractJdeFootprint(
   doc: OrchestrationDocument,
   dependencies: readonly UdoDependencyRef[] = [],
+  resolvedComponents?: ResolvedComponentLookup,
 ): readonly JdeObjectTouchpoint[] {
   const map = new Map<string, MutableTouchpoint>()
   const docText = `${doc.name} ${doc.description} ${JSON.stringify(doc.rawSnapshot)}`
   scanTextForJdeObjects(docText, 'read', doc.name, map)
-  scanLexStatementsForTouchpoints(doc.rawSnapshot['statements'], doc.name, map)
-
-  walkOrchestrationSteps(doc.steps, (step) => recordStepTouchpoints(step, map))
-
-  for (const dep of dependencies) {
-    recordDependencyTouchpoints(dep, map)
+  recordEffects(effectsOf(undefined, doc.rawSnapshot, doc.name), map)
+  const remaining = new Set(dependencies)
+  walkOrchestrationSteps(doc.steps, (step) => {
+    for (const dep of recordStepTouchpoints(step, map, dependencies, resolvedComponents)) {
+      remaining.delete(dep)
+    }
+  })
+  for (const dep of remaining) {
+    const access = recordEffects(dependencyEffects(dep, resolvedComponents), map)
+    scanTextForJdeObjects(`${dep.name} ${dep.description ?? ''}`, access, dep.name, map)
   }
-
   return sortedTouchpoints(map)
 }
 
@@ -1178,15 +1011,10 @@ export function extractJdeFootprint(
 export function extractStepFootprint(
   step: OrchestrationStepNode,
   dependencies: readonly UdoDependencyRef[],
+  resolvedComponents?: ResolvedComponentLookup,
 ): readonly JdeObjectTouchpoint[] {
   const map = new Map<string, MutableTouchpoint>()
-  recordStepTouchpoints(step, map)
-  for (const dep of dependencies) {
-    const isCalled = dep.name === step.udoName || dep.omwObjectName === step.udoName
-    if (dep.direction === 'uses' && isCalled) {
-      recordDependencyTouchpoints(dep, map)
-    }
-  }
+  recordStepTouchpoints(step, map, dependencies, resolvedComponents)
   return sortedTouchpoints(map)
 }
 

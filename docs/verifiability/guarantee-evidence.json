@@ -7,6 +7,34 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "requires confirmation for malformed native and flat Logic Extension statements"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "reports Table I/O writes consistently in risk and footprints"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "retains external and notification findings from nested Logic Extension statements"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "keeps read targets separate from writes and uses resolved effects for dependency text"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "reports BLOB inserts on standalone attachments and inline steps"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "uses external access for Message and Notification text and dependencies"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "uses resolved attachment, Logic Extension and orchestration effects only for the calling step"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/effects.test.ts",
             "name": "requires confirmation for malformed Logic Extension statements"
           },

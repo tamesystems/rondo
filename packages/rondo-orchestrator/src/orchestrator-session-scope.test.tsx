@@ -90,7 +90,7 @@ function makeMutatingLexMeta(omwObjectName: string): Record<string, unknown> {
           kind: 'business_function',
           label: 'Post inventory update',
           functionName: 'B4100100',
-          parameters: [],
+          parameters: {},
         },
       ],
     }),
