@@ -7,6 +7,7 @@ import type { TagQualityFault, TagSnapshot } from './ignition-tags.ts'
 import type { JournalRunRecord } from './mutation-journal.ts'
 import type { OfflineQueueEntry } from './offline-queue.ts'
 import type { EffectScope } from './scope-key.ts'
+import type { PreparedActionEnvelope } from './session-dispatch-gate.ts'
 import type { OrchestrationBinding, StackAction, StackSpec, TableBulkActionSpec } from './spec.ts'
 import type {
   ActionRunOutcome,
@@ -37,6 +38,7 @@ export interface ConfirmPromptRequest {
   readonly run: () => Promise<boolean | void>
   readonly remaining?: readonly StackAction[] | undefined
   readonly item?: Record<string, unknown> | undefined
+  readonly confirmToken?: string | undefined
 }
 
 export type SessionWorkKind = 'work' | 'bulk' | 'reconcile'
@@ -117,6 +119,8 @@ export interface SessionControllerHost {
   readonly recordActivity: (entry: Omit<ActivityLogEntry, 'id' | 'timestamp'>) => void
   readonly preflightMutationGate: (options: MutationGateOptions) => boolean
   readonly awaitHydration: () => Promise<void>
+  readonly prepareAction?: <T>(k: string, p: T, t?: string) => PreparedActionEnvelope<T> | undefined
+  readonly isPreparedEnvelopeFresh?: (p: PreparedActionEnvelope<unknown>) => boolean
   readonly clearOfflineSnapshotGuard: () => void
   readonly blockIfBulkGridInvalid: (
     spec: StackSpec,

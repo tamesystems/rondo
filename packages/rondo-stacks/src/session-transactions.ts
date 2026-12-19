@@ -54,6 +54,7 @@ import {
 import { buildOrchestrationPayload } from './payload.ts'
 import type { EffectScope } from './scope-key.ts'
 import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
+import type { PreparedActionEnvelope } from './session-dispatch-gate.ts'
 import { resolveInputs, summarizeInputs } from './session-helpers.ts'
 import type { BindingExpr, MutationBinding, QueryBinding, StackAction, StackSpec } from './spec.ts'
 import {
@@ -411,10 +412,13 @@ async function executeTransactionNow(
 
 async function awaitHydrationAndPreflightGate(
   host: SessionControllerHost,
-  options: Parameters<SessionControllerHost['preflightMutationGate']>[0],
+  options: Parameters<SessionControllerHost['preflightMutationGate']>[0] & {
+    readonly prepared?: PreparedActionEnvelope<unknown>
+  },
 ): Promise<boolean> {
   await host.awaitHydration()
-  if (host.isDisposed()) {
+  const stale = options.prepared && !host.isPreparedEnvelopeFresh?.(options.prepared)
+  if (host.isDisposed() || stale) {
     return false
   }
   return host.preflightMutationGate(options)
@@ -475,9 +479,17 @@ export async function runSessionTransaction(
   if (tx === undefined) {
     return undefined
   }
+  const prepared = host.prepareAction?.(transactionId, transactionId)
+  if (!prepared) {
+    return undefined
+  }
   const runId = `tx_${host.env.now()}_${host.nextTxSeq()}`
   const blobStore = resolveBlobStore(host.env)
   const blobRefs = await stageTransactionBlobs(tx, host.getState(), blobStore, runId)
+  if (host.isPreparedEnvelopeFresh?.(prepared) !== true) {
+    await releaseStagedBlobOwners(blobStore, runId, blobRefs)
+    return undefined
+  }
   if (isOfflineForTransaction(options?.forceOfflineQueue) && tx.offlineQueueable === true) {
     return queueStagedTransactionOffline(host, transactionId, runId, blobRefs, blobStore)
   }
@@ -487,6 +499,7 @@ export async function runSessionTransaction(
     orchestration: transactionId,
     mode: 'mutation',
     allowSnapshotFreshnessStep: startsWithFreshness,
+    prepared,
   })
   if (!allowed) {
     await releaseStagedBlobOwners(blobStore, runId, blobRefs)
@@ -1531,7 +1544,7 @@ export async function runSessionTransactionAction(
     const result = await runSessionTransaction(host, action.transactionId)
     const ok = result?.status === 'completed' || result?.status === 'queued'
     if (ok && action.onSuccess) {
-      await host.runActions(action.onSuccess, item)
+      return (await host.runActions(action.onSuccess, item)) === 'completed'
     }
     return ok
   }

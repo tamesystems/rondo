@@ -35,6 +35,7 @@ import {
 import { buildOrchestrationPayload } from './payload.ts'
 import type { EffectScope } from './scope-key.ts'
 import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
+import { createConfirmToken, type PreparedActionEnvelope } from './session-dispatch-gate.ts'
 import {
   buildBulkConfirmPrompt,
   formatBulkSuccessGuidance,
@@ -76,11 +77,13 @@ type BulkRowDispatchOutcome =
       readonly message: string
     }
 
+type PreparedBulkRow = NonNullable<ReturnType<typeof prepBulk>>['evaluatedPayload'][number]
+
 async function dispatchQueryBulkRow(
   host: SessionControllerHost,
   bulk: TableBulkActionSpec,
   binding: QueryBinding,
-  row: Readonly<Record<string, unknown>>,
+  row: PreparedBulkRow,
   ticket: SessionWorkTicket,
 ): Promise<BulkRowDispatchOutcome> {
   const e1 = ticket.e1
@@ -92,8 +95,7 @@ async function dispatchQueryBulkRow(
       staleView: true,
     }
   }
-  const resolvedInputs = resolveInputs(bulk.inputs, host.context(row))
-  const payload = buildOrchestrationPayload(binding, resolvedInputs)
+  const { resolvedInputs, payload } = row
   const startedAt = host.env.now()
   const invoked = await invokeQuery(e1, binding, resolvedInputs, { preparedPayload: payload })
   const staleView = !ticket.isCurrent()
@@ -239,7 +241,7 @@ async function dispatchDurableBulkRow(options: {
   readonly executionEnvelope: SessionExecutionEnvelope
   readonly bulk: TableBulkActionSpec
   readonly binding: MutationBinding
-  readonly row: Readonly<Record<string, unknown>>
+  readonly row: PreparedBulkRow
   readonly rowIndex: number
   readonly total: number
   readonly succeeded: number
@@ -271,13 +273,12 @@ async function dispatchDurableBulkRow(options: {
       staleView: true,
     }
   }
-  const resolvedInputs = freezeCanonicalJson(resolveInputs(bulk.inputs, host.context(row)))
-  const rowIdentity = deriveBulkRowIdentity(bulk, row, resolvedInputs, rowIndex)
+  const { rowIdentity, inputsSummary } = row
   if (!rowIdentity.ok) {
     return { kind: 'blocked', message: rowIdentity.message }
   }
-  const inputsSummary = summarizeInputs(resolvedInputs)
-  const payload = freezeCanonicalJson(buildOrchestrationPayload(binding, resolvedInputs))
+  const resolvedInputs = freezeCanonicalJson(row.resolvedInputs)
+  const payload = freezeCanonicalJson(row.payload)
   const intent = compileBindingWriteIntent(binding, resolvedInputs, { preparedPayload: payload })
   const ledgerPayload: BulkLedgerPayload = {
     schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
@@ -529,7 +530,7 @@ async function runLockedBulk(
   effectScope: EffectScope,
   bulk: TableBulkActionSpec,
   binding: OrchestrationBinding,
-  rows: readonly Readonly<Record<string, unknown>>[],
+  rows: readonly PreparedBulkRow[],
   onSuccessClear?: () => void,
 ): Promise<{ readonly notice: ExecutionNotice; readonly runOnSuccess: boolean } | undefined> {
   const store = createStackMutationJournalStore(host.env)
@@ -585,7 +586,7 @@ async function runLockedBulk(
     const next = handleBulkRowOutcome({
       host,
       bulk,
-      row,
+      row: row.row,
       rowIndex: i,
       total: rows.length,
       ticket,
@@ -636,23 +637,46 @@ function resolveBulkEffectScope(
   return branchPlant !== undefined ? { stackId: specId, branchPlant } : { stackId: specId }
 }
 
+function prepBulk(
+  host: SessionControllerHost,
+  bulk: TableBulkActionSpec,
+  binding: OrchestrationBinding,
+  rows: readonly Readonly<Record<string, unknown>>[],
+  token?: string,
+) {
+  const evaluated = rows.map((row, rowIndex) => {
+    const resolvedInputs = resolveInputs(bulk.inputs, host.context(row))
+    const payload = buildOrchestrationPayload(binding, resolvedInputs)
+    const inputsSummary = summarizeInputs(resolvedInputs)
+    const rowIdentity = deriveBulkRowIdentity(bulk, row, resolvedInputs, rowIndex)
+    return { row, rowIndex, resolvedInputs, payload, inputsSummary, rowIdentity }
+  })
+  return host.prepareAction?.(bulk.binding, evaluated, token)
+}
+
 export async function executeSessionBulk(
   host: SessionControllerHost,
   bulk: TableBulkActionSpec,
   binding: OrchestrationBinding,
   rows: readonly Readonly<Record<string, unknown>>[],
   onSuccessClear?: () => void,
+  preparedArg?: PreparedActionEnvelope<readonly PreparedBulkRow[]>,
 ): Promise<void> {
   const spec = host.getSpec()
   if (host.isDisposed() || host.getEnterpriseOne() === undefined || spec === undefined) {
     return
   }
   const effectScope = resolveBulkEffectScope(host, spec.meta.id)
-  if (effectScope === undefined) {
+  const prepared = preparedArg ?? prepBulk(host, bulk, binding, rows)
+  if (effectScope === undefined || prepared === undefined) {
     return
   }
+  const isFresh = (): boolean => host.isPreparedEnvelopeFresh?.(prepared) === true
   if (binding.mode === 'mutation') {
     await host.awaitHydration()
+    if (!isFresh()) {
+      return
+    }
     const syntheticCall: CallAction = {
       type: 'callOrchestration',
       binding: bulk.binding,
@@ -673,10 +697,16 @@ export async function executeSessionBulk(
   const lockResult = await holdStackBulkLock(
     effectScope,
     async () => {
+      if (!isFresh()) {
+        return
+      }
       let unacknowledged: BulkLedgerRecord | undefined
       try {
         unacknowledged = await readBulkLedgerAsync(effectScope, host.env)
       } catch (caught: unknown) {
+        if (!isFresh()) {
+          return
+        }
         const detail = caught instanceof Error ? caught.message : String(caught)
         host.setNotice({
           status: 'failure',
@@ -684,6 +714,9 @@ export async function executeSessionBulk(
           guidance: `${detail} Nothing was sent to JD Edwards.`,
         })
         host.notify()
+        return
+      }
+      if (!isFresh()) {
         return
       }
       if (unacknowledged !== undefined) {
@@ -705,7 +738,7 @@ export async function executeSessionBulk(
             ticket.effectScope ?? effectScope,
             bulk,
             binding,
-            rows,
+            prepared.evaluatedPayload,
             onSuccessClear,
           ),
         ),
@@ -720,7 +753,7 @@ export async function executeSessionBulk(
     },
     host.env,
   )
-  if (lockResult.kind === 'busy') {
+  if (lockResult.kind === 'busy' && isFresh()) {
     host.setNotice({
       status: 'unknown',
       headline: `${bulk.label} is already running`,
@@ -747,6 +780,10 @@ export function runSessionBulkAction(
   }
   const confirms =
     binding.mode === 'mutation' && (bulk.confirm === true || binding.confirmMessage !== undefined)
+  const prepared = prepBulk(host, bulk, binding, rows, confirms ? createConfirmToken() : undefined)
+  if (!prepared) {
+    return
+  }
   if (confirms) {
     const prompt = buildBulkConfirmPrompt({
       spec,
@@ -759,11 +796,12 @@ export function runSessionBulkAction(
       title: prompt.title,
       message: prompt.message,
       actionLabel: prompt.actionLabel,
-      run: () => executeSessionBulk(host, bulk, binding, rows, onSuccessClear),
+      confirmToken: prepared.confirmToken,
+      run: () => executeSessionBulk(host, bulk, binding, rows, onSuccessClear, prepared),
     })
     return
   }
-  void executeSessionBulk(host, bulk, binding, rows, onSuccessClear)
+  void executeSessionBulk(host, bulk, binding, rows, onSuccessClear, prepared)
 }
 
 export function retrySessionFailedBulkRows(host: SessionControllerHost): void {

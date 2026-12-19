@@ -61,6 +61,10 @@
           {
             "file": "packages/rondo-stacks/src/blob-lifetime.model.test.ts",
             "name": "pinned B2: discard deletes the photo only after its discard journal commit succeeds"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2a-write-admission.test.ts",
+            "name": "AT4: settles notice as unknown (never success) when JDE replies 200 OK but durable journal settle fails"
           }
         ],
         "steps": [
@@ -182,6 +186,18 @@
           {
             "file": "scripts/architecture.test.ts",
             "name": "keeps retired fallback helper names out of production code"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2a-write-admission.test.ts",
+            "name": "AT1: awaits async bulk recovery before mutating callOrchestration, writeTag, or runTransaction and fails closed when bulk storage throws"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2a-write-admission.test.ts",
+            "name": "AT2: enforces single-use confirmToken so captured onConfirm after dismissConfirm or double-invoke dispatches at most once"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2a-write-admission.test.ts",
+            "name": "AT5: propagates halted and suspended outcomes from nested onSuccess in callOrchestration and runTransaction without running outerNext"
           }
         ],
         "steps": [
@@ -300,6 +316,10 @@
           {
             "file": "packages/rondo-stacks/src/slice-2b-table-row-model.test.tsx",
             "name": "AT5: Enter advances along displayed rows and only appends at the true end of the dataset"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2a-write-admission.test.ts",
+            "name": "AT3: freezes evaluated payload before confirm/await for callOrchestration, writeTag, and bulk, and aborts with blob release on scope change across awaits"
           }
         ],
         "steps": [
@@ -427,6 +447,10 @@
           {
             "file": "packages/rondo-stacks/src/slice-2b-table-row-model.test.tsx",
             "name": "AT7: evaluates $item validation rules identically to bulk submit, paginates handheld cards, honors rowActionDisabled, and gates inspectMode toolbar"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2a-write-admission.test.ts",
+            "name": "AT6: invalidates query-loaded rows, pagination cursors, and dirty table baselines when switching branch/plant"
           }
         ],
         "steps": [

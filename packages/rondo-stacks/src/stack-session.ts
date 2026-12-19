@@ -166,6 +166,7 @@ import type {
   SessionWorkKind,
   SessionWorkTicket,
 } from './session-controller-host.ts'
+import * as gate from './session-dispatch-gate.ts'
 import {
   isSessionBusyPhase,
   sessionPhaseOf,
@@ -619,6 +620,7 @@ export class StackSession {
   #bulkProgress: BulkRunProgress | undefined
   #bulkSummary: BulkRunSummary | undefined
   #recoveredBulk: BulkLedgerRecord | undefined
+  #bulkRecovery: gate.BulkRecoveryState = { state: 'idle' }
   #pendingReconcile: MutationCheckpoint | undefined
   #reconcileCheck: ReconcileCheckState = INITIAL_RECONCILE_CHECK
   #checkpointHydration: 'idle' | 'hydrating' | 'ready' | 'error' = 'idle'
@@ -638,10 +640,12 @@ export class StackSession {
   #activePdfPreview: ActivePdfPreview | undefined
   #notice: ExecutionNotice | undefined
   #pendingConfirm: PendingConfirmation | undefined
+  #activeConfirmToken: string | undefined
   #lastRefreshedAt: number | undefined
   #tableBaselines = new Map<string, readonly unknown[]>()
   #editedTableRows = new Map<string, Set<number>>()
   #nextPageLinks = new Map<string, { readonly bindingKey: string; readonly href: string }>()
+  #scopedQueryStateKeys = new Set<string>()
   #resourceCache: ResourceCache = createResourceCache({ maxEntries: 120 })
   #tagBridge: StackTagBridge | undefined
   #tagUnsub: (() => void) | undefined
@@ -742,11 +746,9 @@ export class StackSession {
       revokePreviewBlobUrl: (stateKey) => this.#revokePreviewBlobUrl(stateKey),
       recordActivity: (entry) => this.#recordActivity(entry),
       preflightMutationGate: (options) => this.#preflightMutationGate(options),
-      awaitHydration: async () => {
-        await this.#awaitCheckpointHydration()
-        await this.#awaitJournalHydration()
-        await this.#awaitOfflineHydration()
-      },
+      awaitHydration: () => this.#awaitRecoveryBarrier(),
+      prepareAction: (k, p, t) => this.#capturePreparedEnvelope(k, p, t),
+      isPreparedEnvelopeFresh: (p) => this.#isPreparedFresh(p),
       clearOfflineSnapshotGuard: () => {
         this.#clearOfflineSnapshotGuard()
       },
@@ -801,6 +803,7 @@ export class StackSession {
     this.#fsm = result.snapshot
     const nextPhase = sessionPhaseOf(this.#fsm)
     if (prevPhase === 'confirming' && nextPhase !== 'confirming') {
+      this.#activeConfirmToken = undefined
       this.#pendingConfirm = undefined
     }
     if (isSessionBusyPhase(prevPhase) && !isSessionBusyPhase(nextPhase)) {
@@ -861,6 +864,15 @@ export class StackSession {
       branchPlant,
       targetIdentity: this.#env.targetIdentity,
     })
+  }
+
+  #capturePreparedEnvelope<T>(key: string, payload: T, token?: string) {
+    const env = this.#buildActiveEnvelope()
+    return env ? gate.capture(this.#captureEpochTicket(), env, key, payload, token) : undefined
+  }
+
+  #isPreparedFresh(p: gate.PreparedActionEnvelope<unknown>): boolean {
+    return gate.isFresh(p, this.#effectScope(), this.#buildActiveEnvelope())
   }
 
   #workTransitionEvents(kind: 'work' | 'bulk'): {
@@ -1001,16 +1013,23 @@ export class StackSession {
     readonly run: () => Promise<boolean | void>
     readonly remaining?: readonly StackAction[] | undefined
     readonly item?: Record<string, unknown> | undefined
+    readonly confirmToken?: string | undefined
   }): void {
     const epochTicket = this.#captureEpochTicket()
     if (!this.#transitionPhase({ type: 'PROMPT_CONFIRM' })) {
       return
     }
+    const token = options.confirmToken ?? gate.createConfirmToken()
+    this.#activeConfirmToken = token
     this.#pendingConfirm = {
       title: options.title,
       message: options.message,
       actionLabel: options.actionLabel,
       onConfirm: () => {
+        if (!gate.isConfirmTokenActive(this.#activeConfirmToken, token)) {
+          return
+        }
+        this.#activeConfirmToken = undefined
         if (
           !epochTicket.isCurrent() ||
           this.#stateRevision !== epochTicket.stateRevision ||
@@ -1211,6 +1230,7 @@ export class StackSession {
   /** Invalidates all in-flight calls and stops further state updates when the frame unmounts. */
   dispose(): void {
     this.#disposed = true
+    this.#activeConfirmToken = undefined
     this.#advanceEpoch()
     this.#stateRevision += 1
     this.#runSeq += 1
@@ -1334,6 +1354,7 @@ export class StackSession {
     this.#bulkProgress = undefined
     this.#bulkSummary = undefined
     this.#recoveredBulk = undefined
+    this.#bulkRecovery = { state: 'idle' }
     this.#pendingReconcile = undefined
     this.#reconcileCheck = INITIAL_RECONCILE_CHECK
     this.#checkpointHydration = 'idle'
@@ -1352,6 +1373,7 @@ export class StackSession {
     this.#activePdfPreview = undefined
     this.#notice = undefined
     this.#pendingConfirm = undefined
+    this.#activeConfirmToken = undefined
     this.#activeDraftScopeKey = ''
     this.#draftRevision = 0
     this.#pendingDraft = undefined
@@ -1363,6 +1385,7 @@ export class StackSession {
     this.#tableBaselines.clear()
     this.#editedTableRows.clear()
     this.#nextPageLinks.clear()
+    this.#scopedQueryStateKeys.clear()
     this.#fsm = stackSessionFSM.getInitialSnapshot()
     this.#activeWorkTicketId = undefined
     this.#advanceEpoch()
@@ -1435,13 +1458,28 @@ export class StackSession {
     }
   }
 
+  async #awaitRecoveryBarrier(): Promise<void> {
+    const scope = this.#effectScope()
+    if (this.#bulkRecovery.state === 'idle' && scope) {
+      const p = this.#checkBulkRecovery(scope, this.#captureEpochTicket(scope))
+      this.#bulkRecovery = { state: 'hydrating', promise: p }
+    }
+    await Promise.all([
+      this.#awaitCheckpointHydration(),
+      this.#bulkRecovery.promise,
+      this.#awaitJournalHydration(),
+      this.#awaitOfflineHydration(),
+    ])
+  }
+
   #hydrateEffectsForCurrentScope(epochTicket: SessionEpochTicket): void {
     const scope = epochTicket.scope
     if (scope === undefined) {
       return
     }
     this.#startCheckpointHydration(scope, epochTicket)
-    void this.#checkBulkRecovery(scope, epochTicket)
+    const p = this.#checkBulkRecovery(scope, epochTicket)
+    this.#bulkRecovery = { state: 'hydrating', promise: p }
     this.#startOfflineHydration(scope, epochTicket)
     this.#startJournalHydration(scope, epochTicket)
   }
@@ -1651,6 +1689,7 @@ export class StackSession {
       if (!epochTicket.isCurrent() || this.#resourceGen.get(plan.id) !== gen) {
         return
       }
+      this.#scopedQueryStateKeys.add(plan.targetStateKey)
       this.#state = withClearedAttachmentPreview(this.#state, plan.targetStateKey, moValue)
       this.#onChange()
     } catch {
@@ -1763,6 +1802,7 @@ export class StackSession {
       options.targetStateKey,
       options.spec,
     )
+    this.#scopedQueryStateKeys.add(options.targetStateKey)
     this.#state = { ...baseState, [options.targetStateKey]: cached.data }
     this.#activeSnapshots.set(options.targetStateKey, {
       stateKey: options.targetStateKey,
@@ -1827,6 +1867,7 @@ export class StackSession {
   }): void {
     const { spec, e1, plan, binding, reply, extracted, cacheSpec, startedAt } = options
     const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
+    this.#scopedQueryStateKeys.add(plan.targetStateKey)
     this.#state = { ...baseState, [plan.targetStateKey]: extracted }
     if (cacheSpec !== undefined) {
       this.#recordLiveSnapshotRead({
@@ -1903,6 +1944,7 @@ export class StackSession {
     }>(resCacheKey)
     if (cachedEntry !== undefined) {
       const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
+      this.#scopedQueryStateKeys.add(plan.targetStateKey)
       this.#state = { ...baseState, [plan.targetStateKey]: cachedEntry.extracted }
       this.#onChange()
       return
@@ -1965,6 +2007,7 @@ export class StackSession {
     if (!epochTicket.isCurrent() || this.#resourceGen.get(sigKey) !== gen) {
       return
     }
+    this.#scopedQueryStateKeys.add(plan.stateKey)
     this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, moValue)
     this.#onChange()
   }
@@ -1993,6 +2036,7 @@ export class StackSession {
       this.#failAutoLoadAttachment(plan.stateKey, invoked.outcome.status, invoked.outcome.message)
       return
     }
+    this.#scopedQueryStateKeys.add(plan.stateKey)
     this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, invoked.extracted)
     this.#onChange()
   }
@@ -2085,9 +2129,6 @@ export class StackSession {
     transactionId: string,
     options?: { readonly forceOfflineQueue?: boolean | undefined },
   ): Promise<JournalRunRecord | undefined> {
-    await this.#awaitCheckpointHydration()
-    await this.#awaitJournalHydration()
-    await this.#awaitOfflineHydration()
     return runSessionTransaction(this.#host, transactionId, options)
   }
 
@@ -2226,6 +2267,7 @@ export class StackSession {
             const appended = Array.isArray(nextRows)
               ? [...existing, ...(nextRows as unknown[])]
               : existing
+            this.#scopedQueryStateKeys.add(rowsPath)
             this.#state = { ...this.#state, [rowsPath]: appended }
             const nextHref = extractNextPageHref(reply)
             if (nextHref !== undefined) {
@@ -2488,6 +2530,7 @@ export class StackSession {
       return false
     }
     if (recSpec.targetStateKey) {
+      this.#scopedQueryStateKeys.add(recSpec.targetStateKey)
       this.#state = { ...this.#state, [recSpec.targetStateKey]: extracted }
     }
     this.#reconcileCheck = this.#buildReconcileCheckOutcome(checkpoint, recSpec, reply, extracted)
@@ -2709,9 +2752,7 @@ export class StackSession {
 
   /** Drains queued offline mutations in FIFO order under the unified safety gate & station lock. */
   async syncOfflineQueue(): Promise<OfflineSyncResult> {
-    await this.#awaitCheckpointHydration()
-    await this.#awaitJournalHydration()
-    await this.#awaitOfflineHydration()
+    await this.#awaitRecoveryBarrier()
     return syncSessionOfflineQueue(this.#host)
   }
 
@@ -3131,14 +3172,17 @@ export class StackSession {
       )
     } catch (caught: unknown) {
       epochTicket.commitInScope(() => {
-        this.#markCheckpointReadError(
-          caught instanceof Error
-            ? caught.message
-            : 'Durable bulk recovery storage could not be read. Writes are blocked until storage recovers.',
-        )
+        const error = caught instanceof Error ? caught.message : 'Bulk recovery storage unreadable.'
+        this.#bulkRecovery = { state: 'error', error }
+        this.#notice = this.#hydrationBlockingNotice('bulk recovery')
+        this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
+        this.#onChange()
       })
       return
     }
+    epochTicket.commitInScope(() => {
+      this.#bulkRecovery = { state: 'ready' }
+    })
     if (recovered !== undefined) {
       epochTicket.commitInScope(() => {
         this.#recoveredBulk = recovered
@@ -3289,6 +3333,7 @@ export class StackSession {
     this.#checkpointReadError = undefined
     this.#checkpointHydrationPromise = undefined
     this.#recoveredBulk = undefined
+    this.#bulkRecovery = { state: 'idle' }
     this.#offlineQueue = []
     this.#offlineHydration = 'idle'
     this.#offlineReadError = undefined
@@ -3297,6 +3342,21 @@ export class StackSession {
     this.#journalHydration = 'idle'
     this.#journalCorruptMessage = undefined
     this.#journalHydrationPromise = undefined
+    const spec = this.#spec
+    for (const k of this.#scopedQueryStateKeys) {
+      const s = spec ? clearStaleSelectionsForStateKey(this.#state, k, spec) : { ...this.#state }
+      if (spec && Object.hasOwn(spec.initialState, k)) {
+        s[k] = spec.initialState[k]
+      } else {
+        delete s[k]
+      }
+      this.#state = s
+    }
+    this.#scopedQueryStateKeys.clear()
+    this.#tableBaselines.clear()
+    this.#editedTableRows.clear()
+    this.#nextPageLinks.clear()
+    this.#stateRevision += 1
     this.#resourceSignatures.clear()
     this.#resourceCache.clear()
     this.#transitionPhase({ type: 'CHANGE_CONTEXT' })
@@ -4082,6 +4142,7 @@ export class StackSession {
   }
 
   dismissConfirm(): void {
+    this.#activeConfirmToken = undefined
     this.#pendingConfirm = undefined
     this.#transitionPhase({ type: 'CANCEL_CONFIRM' })
     this.#onChange()
@@ -4175,6 +4236,9 @@ export class StackSession {
     const extracted = extractResult(binding, reply)
     const nextHref = extractNextPageHref(reply)
     if (action.targetStateKey !== undefined) {
+      if (binding.mode === 'query') {
+        this.#scopedQueryStateKeys.add(action.targetStateKey)
+      }
       this.#state = { ...this.#state, [action.targetStateKey]: extracted }
       this.#tableBaselines.delete(action.targetStateKey)
       this.#editedTableRows.delete(action.targetStateKey)
@@ -4255,7 +4319,7 @@ export class StackSession {
           'Wait for offline outbox recovery state to finish loading before sending a write.',
       }
     }
-    return undefined
+    return gate.bulkNotice(this.#bulkRecovery, label)
   }
 
   #blockIfReconcilePending(label: string): boolean {
@@ -4305,6 +4369,7 @@ export class StackSession {
     action: CallAction,
     binding: OrchestrationBinding,
     item?: Record<string, unknown>,
+    confirmToken?: string,
   ) {
     const resolvedInputs = resolveInputs(action.inputs, this.context(item))
     const repeatingRows =
@@ -4316,7 +4381,24 @@ export class StackSession {
       repeatingRows !== undefined
         ? `${summarizeInputs(resolvedInputs)} (${repeatingRows.length} detail ${repeatingRows.length === 1 ? 'row' : 'rows'})`
         : summarizeInputs(resolvedInputs)
-    return { resolvedInputs, repeatingRows, payload, inputsSummary }
+    const limits = validateRepeatingPayloadLimits({
+      binding,
+      payload,
+      rowCount: repeatingRows?.length,
+      maxRows: action.maxRows,
+      maxBytes: action.maxBytes,
+    })
+    if (!limits.ok) {
+      this.#notice = {
+        status: 'failure',
+        headline: `${binding.label} blocked — payload too large`,
+        guidance: limits.reason ?? 'Request payload exceeds JD Edwards size limit.',
+      }
+      this.#onChange()
+      return undefined
+    }
+    const evalData = { resolvedInputs, repeatingRows, payload, inputsSummary }
+    return this.#capturePreparedEnvelope(action.binding, evalData, confirmToken)
   }
 
   #captureBaselineRows(
@@ -4392,6 +4474,8 @@ export class StackSession {
     if (!ticket.isCurrent()) {
       return { ok: false, outcomeStatus: 'unknown', stale: true }
     }
+    const apply = (v: InvokeBindingReplied, status: JdeOutcomeStatus) =>
+      this.#applyReply(action, binding, v.reply, { ...v.outcome, status, message: result.message })
 
     if (result.outcome === 'blocked') {
       ticket.commit(() => {
@@ -4420,7 +4504,7 @@ export class StackSession {
           inputsSummary: prepared.inputsSummary,
         })
         if (result.value !== undefined) {
-          this.#applyReply(action, binding, result.value.reply, result.value.outcome)
+          apply(result.value, 'unknown')
         } else {
           this.#notice = {
             status: 'unknown',
@@ -4445,7 +4529,7 @@ export class StackSession {
           inputsSummary: prepared.inputsSummary,
         })
         if (result.value !== undefined) {
-          this.#applyReply(action, binding, result.value.reply, result.value.outcome)
+          apply(result.value, 'failure')
         } else {
           this.#notice = {
             status: 'failure',
@@ -4469,7 +4553,7 @@ export class StackSession {
           message: result.message,
           inputsSummary: prepared.inputsSummary,
         })
-        const applied = this.#applyReply(action, binding, result.value.reply, result.value.outcome)
+        const applied = apply(result.value, 'success')
         this.#onChange()
         return applied
       }) === true
@@ -4633,16 +4717,14 @@ export class StackSession {
     binding: OrchestrationBinding,
     action: CallAction,
     item?: Record<string, unknown>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!ok) {
-      return
+      return false
     }
     if (binding.mode === 'mutation') {
       this.invalidateResources()
     }
-    if (action.onSuccess) {
-      await this.runActions(action.onSuccess, item)
-    }
+    return action.onSuccess ? (await this.runActions(action.onSuccess, item)) === 'completed' : true
   }
 
   async #afterCallFinished(
@@ -4651,29 +4733,37 @@ export class StackSession {
     binding: OrchestrationBinding,
     action: CallAction,
     item?: Record<string, unknown>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (ok) {
-      await this.#afterCallCompleted(ok, binding, action, item)
-      return
+      return this.#afterCallCompleted(ok, binding, action, item)
     }
     if (outcomeStatus === 'failure' && action.onFailure && action.onFailure.length > 0) {
       await this.runActions(action.onFailure, item)
     }
+    return false
   }
 
   async #executeCall(
     action: CallAction,
     binding: OrchestrationBinding,
     item?: Record<string, unknown>,
+    preparedArg?: gate.PreparedActionEnvelope<{
+      readonly resolvedInputs: Readonly<Record<string, unknown>>
+      readonly payload: ReturnType<typeof buildOrchestrationPayload>
+      readonly inputsSummary: string
+    }>,
   ): Promise<boolean> {
-    if (binding.mode === 'mutation') {
-      await this.#awaitCheckpointHydration()
-      await this.#awaitJournalHydration()
-      await this.#awaitOfflineHydration()
-    }
-    if (!this.#canExecuteCall(action, binding) || this.#e1 === undefined) {
+    const env = preparedArg ?? this.#prepareCallInput(action, binding, item)
+    if (env === undefined) {
       return false
     }
+    if (binding.mode === 'mutation') {
+      await this.#awaitRecoveryBarrier()
+    }
+    if (!this.#isPreparedFresh(env) || !this.#canExecuteCall(action, binding) || !this.#e1) {
+      return false
+    }
+    const prepared = env.evaluatedPayload
     const startedAt = this.#env.now()
     const outcome = await this.#runWork(
       'work',
@@ -4687,25 +4777,6 @@ export class StackSession {
           this.#notice = undefined
           this.#onChange()
         })
-        const prepared = this.#prepareCallInput(action, binding, item)
-        const limits = validateRepeatingPayloadLimits({
-          binding,
-          payload: prepared.payload,
-          rowCount: prepared.repeatingRows?.length,
-          maxRows: action.maxRows,
-          maxBytes: action.maxBytes,
-        })
-        if (!limits.ok) {
-          ticket.commit(() => {
-            this.#notice = {
-              status: 'failure',
-              headline: `${binding.label} blocked — payload too large`,
-              guidance: limits.reason ?? 'Request payload exceeds JD Edwards size limit.',
-            }
-            this.#onChange()
-          })
-          return { ok: false, outcomeStatus: 'unknown' as JdeOutcomeStatus, stale: false }
-        }
         switch (binding.mode) {
           case 'mutation': {
             if (dispatchedSpecId === '') {
@@ -4747,8 +4818,7 @@ export class StackSession {
     if (outcome === undefined || outcome.stale) {
       return false
     }
-    await this.#afterCallFinished(outcome.ok, outcome.outcomeStatus, binding, action, item)
-    return outcome.ok
+    return this.#afterCallFinished(outcome.ok, outcome.outcomeStatus, binding, action, item)
   }
 
   #requestConfirmation(
@@ -4757,13 +4827,18 @@ export class StackSession {
     remaining: readonly StackAction[],
     item?: Record<string, unknown>,
   ): void {
+    const prepared = this.#prepareCallInput(action, binding, item, gate.createConfirmToken())
+    if (prepared === undefined) {
+      return
+    }
     this.#promptConfirm({
       title: binding.confirmTitle ?? `Confirm ${binding.label}?`,
       message:
         binding.confirmMessage ??
         `Run ${binding.name} in JD Edwards EnterpriseOne as ${this.#e1?.user.userId ?? ''}?`,
       actionLabel: binding.confirmActionLabel ?? binding.label,
-      run: () => this.#executeCall(action, binding, item),
+      confirmToken: prepared.confirmToken,
+      run: () => this.#executeCall(action, binding, item, prepared),
       remaining,
       item,
     })
@@ -4946,9 +5021,7 @@ export class StackSession {
   async #executeScript(script: StackScript, item?: Record<string, unknown>): Promise<boolean> {
     const inputsSummary = item ? '(selected row)' : '(card state)'
     if (script.mutates === true) {
-      await this.#awaitCheckpointHydration()
-      await this.#awaitJournalHydration()
-      await this.#awaitOfflineHydration()
+      await this.#awaitRecoveryBarrier()
     }
     if (!this.#canExecuteScript(script, inputsSummary) || !this.#spec || !this.#e1) {
       return false
@@ -5501,11 +5574,10 @@ export class StackSession {
     readonly label: string
     readonly orchestration: string
     readonly mode: 'query' | 'mutation' | 'script' | 'app'
+    readonly prepared?: gate.PreparedActionEnvelope<unknown> | undefined
   }): Promise<boolean> {
-    await this.#awaitCheckpointHydration()
-    await this.#awaitJournalHydration()
-    await this.#awaitOfflineHydration()
-    if (this.#disposed) {
+    await this.#awaitRecoveryBarrier()
+    if (this.#disposed || (options.prepared && !this.#isPreparedFresh(options.prepared))) {
       return false
     }
     return this.#preflightMutationGate(options)
@@ -5593,19 +5665,40 @@ export class StackSession {
     return true
   }
 
+  #prepareWriteTag(
+    spec: StackSpec,
+    action: Extract<StackAction, { type: 'writeTag' }>,
+    item?: Record<string, unknown>,
+    token?: string,
+  ) {
+    const k = action.tag
+    const value = evaluateExpr(action.value, this.context(item))
+    const tagPath = spec.tags?.[k]?.defaultPath?.trim() || k
+    const data = { tagKey: k, tagPath, value, inputsSummary: `${k}=${formatDisplayValue(value)}` }
+    return this.#capturePreparedEnvelope(`tag:${k}`, data, token)
+  }
+
   async #executeWriteTag(
     spec: StackSpec,
     action: Extract<StackAction, { type: 'writeTag' }>,
     item?: Record<string, unknown>,
+    preparedArg?: gate.PreparedActionEnvelope<
+      Record<'tagKey' | 'tagPath' | 'inputsSummary', string> & { readonly value: unknown }
+    >,
   ): Promise<boolean> {
     const tagSpec = spec.tags?.[action.tag]
     const label = tagSpec?.label ?? action.tag
     const activityLabel = `Write PLC Tag (${label})`
+    const prepared = preparedArg ?? this.#prepareWriteTag(spec, action, item)
+    if (prepared === undefined) {
+      return false
+    }
     if (
       !(await this.#awaitHydrationAndPreflight({
         label: activityLabel,
         orchestration: `tag:${action.tag}`,
         mode: 'app',
+        prepared,
       }))
     ) {
       return false
@@ -5629,9 +5722,7 @@ export class StackSession {
       this.#onChange()
       return false
     }
-    const value = evaluateExpr(action.value, this.context(item))
-    const tagPath = tagSpec.defaultPath?.trim() || action.tag
-    const inputsSummary = `${action.tag}=${formatDisplayValue(value)}`
+    const { tagPath, value, inputsSummary } = prepared.evaluatedPayload
     const startedAt = this.#env.now()
     const ok = await this.#runWork<boolean>(
       'work',
@@ -5714,11 +5805,16 @@ export class StackSession {
     const tagSpec = spec.tags?.[action.tag]
     const label = tagSpec?.label ?? action.tag
     const valueText = evaluateText(action.value, this.context(item))
+    const prepared = this.#prepareWriteTag(spec, action, item, gate.createConfirmToken())
+    if (prepared === undefined) {
+      return Promise.resolve(false)
+    }
     this.#promptConfirm({
       title: `Write PLC tag "${label}"?`,
       message: `Set ${tagSpec?.defaultPath ?? action.tag} to "${valueText}"?`,
       actionLabel: 'Write Tag',
-      run: () => this.#executeWriteTag(spec, action, item),
+      confirmToken: prepared.confirmToken,
+      run: () => this.#executeWriteTag(spec, action, item, prepared),
       remaining,
       item,
     })
@@ -5730,6 +5826,7 @@ export class StackSession {
     this.#stateRevision += 1
     this.#tableBaselines.clear()
     this.#editedTableRows.clear()
+    this.#scopedQueryStateKeys.clear()
     this.#fieldErrors = {}
     this.#formErrors = []
     this.#notice = undefined
@@ -6081,6 +6178,7 @@ export class StackSession {
       )
     }
     if (action.targetStateKey?.trim()) {
+      this.#scopedQueryStateKeys.add(action.targetStateKey.trim())
       this.#state = { ...this.#state, [action.targetStateKey.trim()]: extracted }
     }
     this.#clearOfflineSnapshotGuard()
