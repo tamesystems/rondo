@@ -451,6 +451,14 @@
           {
             "file": "packages/rondo-stacks/src/slice-2a-write-admission.test.ts",
             "name": "AT6: invalidates query-loaded rows, pagination cursors, and dirty table baselines when switching branch/plant"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2b2-table-toolbar-empty.test.tsx",
+            "name": "AT1: renders title, mass-fill, and revert-edits controls on a single-column table even when search, export, and add-row are disabled"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2b2-table-toolbar-empty.test.tsx",
+            "name": "AT2: uses resolveTableStatusViewModel for empty-result messaging when QBE is open across desktop and handheld viewports"
           }
         ],
         "steps": [

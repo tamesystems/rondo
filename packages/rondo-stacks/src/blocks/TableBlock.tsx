@@ -12,7 +12,6 @@ import {
   Select,
   StatusBadge,
   TextInput,
-  type FilterOption,
   type IconName,
   type Tone,
 } from '@tamesystems/rondo-ui'
@@ -28,7 +27,6 @@ import {
   toRowRecords,
   uiStateKey,
   type ResolvedTableView,
-  type TableFilterOption,
 } from '../block-viewmodels.ts'
 import type { BulkRowOutcome } from '../bulk-recovery.ts'
 import { dragTargetKey, type StackDragTarget } from '../drag-candidates.ts'
@@ -152,6 +150,26 @@ import {
 import { isColumnSelected } from './canvas-decorator.tsx'
 import { renderHandheldTableCards } from './HandheldTableCards.tsx'
 
+function isEditableColumn(col: TableColumnSpec): boolean {
+  return col.editable === true && col.formula === undefined && col.template === undefined
+}
+
+interface TableRenderContext {
+  readonly block: Extract<StackBlock, { kind: 'table' }>
+  readonly ctx: EvalContext
+  readonly isEditor: boolean
+  readonly isPreview: boolean
+  readonly vp: ReturnType<typeof resolveTableViewPrefsState>
+  readonly view: ResolvedTableView
+  readonly slice: PaginatedSlice<AddressedRow>
+  readonly sel: ReturnType<typeof buildTableSelectionTools>
+  readonly handlers: ReturnType<typeof createTablePrefHandlers>
+  readonly pageKey: string
+  readonly fillOpen: boolean
+  readonly fillOpenKey: string
+  readonly callbacks: BlockCallbacks
+}
+
 function handleGridCellEnter(
   event: KeyboardEvent,
   block: Extract<StackBlock, { kind: 'table' }>,
@@ -197,9 +215,7 @@ function handleGridCellPaste(
   if (matrix === undefined) {
     return
   }
-  const editableCols = sel.vp.visibleColumns.filter(
-    (col) => col.editable === true && col.formula === undefined && col.template === undefined,
-  )
+  const editableCols = sel.vp.visibleColumns.filter(isEditableColumn)
   const startColIdx = editableCols.findIndex((col) => col.key === column.key)
   const startPos = sel.visibleIds.indexOf(rowId)
   if (startColIdx < 0 || startPos < 0) {
@@ -300,11 +316,9 @@ function renderCell(
   const raw = resolveColumnValue(row, column)
   const rawText = formatDisplayValue(raw)
   const canInlineEdit =
-    column.editable === true &&
+    isEditableColumn(column) &&
     callbacks.editor === undefined &&
-    callbacks.onUpdateTableCell !== undefined &&
-    column.formula === undefined &&
-    column.template === undefined
+    callbacks.onUpdateTableCell !== undefined
   if (canInlineEdit) {
     return renderEditableCell({
       block,
@@ -330,14 +344,6 @@ function renderCell(
     localePrefs: callbacks.localePrefs,
   })
   return formatted === '' ? <span mix={muted}>—</span> : formatted
-}
-
-function toUiFilterOptions(options: readonly TableFilterOption[]): FilterOption[] {
-  return options.map((opt) => ({
-    value: opt.value,
-    label: opt.label,
-    count: opt.count,
-  }))
 }
 
 function ariaSortValue(dir: 'asc' | 'desc' | undefined): 'ascending' | 'descending' | 'none' {
@@ -667,12 +673,6 @@ function renderTableQbeToggleButton(options: {
   )
 }
 
-function tableHasEditableColumns(block: Extract<StackBlock, { kind: 'table' }>): boolean {
-  return block.columns.some(
-    (col) => col.editable === true && col.formula === undefined && col.template === undefined,
-  )
-}
-
 function renderTableFillToggleButton(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
   readonly isEditor: boolean
@@ -686,7 +686,7 @@ function renderTableFillToggleButton(options: {
     isEditor ||
     callbacks.inspectMode ||
     block.bulkAction !== undefined ||
-    !tableHasEditableColumns(block) ||
+    !block.columns.some(isEditableColumn) ||
     callbacks.onBulkUpdateTableCells === undefined ||
     visibleRowCount === 0
   ) {
@@ -726,48 +726,51 @@ function renderIdleBulkButton(
   )
 }
 
-function renderTableRightTools(options: {
-  readonly block: Extract<StackBlock, { kind: 'table' }>
-  readonly visibleColumns: readonly TableColumnSpec[]
-  readonly visibleRows: readonly Readonly<Record<string, unknown>>[]
-  readonly searchQuery: string
-  readonly searchKey: string
-  readonly qbeOpen: boolean
-  readonly onToggleQbe: () => void
-  readonly qbeKey: string
-  readonly activeQbeCount: number
-  readonly fillOpen: boolean
-  readonly fillOpenKey: string
-  readonly viewOpen: boolean
-  readonly viewOpenKey: string
-  readonly hasCustomView: boolean
-  readonly selectedCount: number
-  readonly callbacks: BlockCallbacks
-}): RemixNode {
-  const {
-    block,
-    visibleColumns,
-    visibleRows,
-    searchQuery,
-    searchKey,
-    qbeOpen,
-    onToggleQbe,
-    qbeKey,
-    activeQbeCount,
-    fillOpen,
-    fillOpenKey,
-    viewOpen,
-    viewOpenKey,
-    hasCustomView,
-    selectedCount,
-    callbacks,
-  } = options
-  const editor = callbacks.editor
-  const isEditor = editor !== undefined
-  const showSearch = !isEditor && block.searchable !== false
+function resolveRightToolsState(rc: TableRenderContext) {
+  const { block, isEditor, view, callbacks } = rc
+  const showSearch = view.searchable
   const showExport = !isEditor && block.exportable !== false
   const showAddRow =
     !isEditor && !callbacks.inspectMode && block.allowAddRow && callbacks.onAddTableRow
+  const hasStaticTools = Boolean(
+    showSearch || showExport || showAddRow || callbacks.editor?.onQuickAddColumn,
+  )
+  return { showSearch, showExport, showAddRow, hasStaticTools }
+}
+
+function renderTableRightTools(rc: TableRenderContext): RemixNode {
+  const { block, isEditor, vp, view, sel, handlers, fillOpen, fillOpenKey, callbacks } = rc
+  const { visibleColumns, viewOpen, viewOpenKey, hasCustomView } = vp
+  const { rows: visibleRows, searchQuery, searchKey, qbeOpen, qbeKey, activeQbeCount } = view
+  const { onToggleQbe } = handlers
+  const editor = callbacks.editor
+  const { showSearch, showExport, showAddRow, hasStaticTools } = resolveRightToolsState(rc)
+  const selectedCount = sel.selectedRows.length
+  const fillBtn = renderTableFillToggleButton({
+    block,
+    isEditor,
+    fillOpen,
+    fillOpenKey,
+    visibleRowCount: visibleRows.length,
+    callbacks,
+  })
+  const revertBtn = renderTableRevertButton(block, isEditor, callbacks)
+  const viewBtn = renderTableViewToggleButton({
+    block,
+    isEditor,
+    viewOpen,
+    viewOpenKey,
+    hasCustomView,
+    callbacks,
+  })
+  const idleBulkBtn = renderIdleBulkButton(
+    block,
+    isEditor || callbacks.inspectMode === true,
+    selectedCount,
+  )
+  if (!hasStaticTools && [fillBtn, revertBtn, viewBtn, idleBulkBtn].every((t) => t === null)) {
+    return null
+  }
   return (
     <div mix={tableRightControls}>
       {showSearch ? (
@@ -794,15 +797,8 @@ function renderTableRightTools(options: {
           + Add row
         </Button>
       ) : null}
-      {renderTableFillToggleButton({
-        block,
-        isEditor,
-        fillOpen,
-        fillOpenKey,
-        visibleRowCount: visibleRows.length,
-        callbacks,
-      })}
-      {renderTableRevertButton(block, isEditor, callbacks)}
+      {fillBtn}
+      {revertBtn}
       {renderTableQbeToggleButton({
         block,
         isEditor,
@@ -812,15 +808,8 @@ function renderTableRightTools(options: {
         activeQbeCount,
         callbacks,
       })}
-      {renderTableViewToggleButton({
-        block,
-        isEditor,
-        viewOpen,
-        viewOpenKey,
-        hasCustomView,
-        callbacks,
-      })}
-      {renderIdleBulkButton(block, isEditor || callbacks.inspectMode === true, selectedCount)}
+      {viewBtn}
+      {idleBulkBtn}
       {showExport ? (
         <>
           <Button
@@ -860,20 +849,15 @@ function renderTableRightTools(options: {
   )
 }
 
-function renderTableLeftContent(options: {
-  readonly block: Extract<StackBlock, { kind: 'table' }>
-  readonly filterOptions: readonly TableFilterOption[]
-  readonly activeFilterEncoded: string
-  readonly filterKey: string
-  readonly callbacks: BlockCallbacks
-}): RemixNode {
-  const { block, filterOptions, activeFilterEncoded, filterKey, callbacks } = options
+function renderTableLeftContent(rc: TableRenderContext): RemixNode {
+  const { block, view, callbacks } = rc
+  const { filterOptions, activeFilterEncoded, filterKey } = view
   if (block.filterField) {
     return (
       <FilterBar
         label={block.filterLabel ?? `Filter ${block.title}`}
         value={activeFilterEncoded}
-        options={toUiFilterOptions(filterOptions)}
+        options={filterOptions}
         onChange={(next) => {
           if (callbacks.editor === undefined) {
             callbacks.onSetState(
@@ -944,49 +928,22 @@ function renderActiveSelectionToolbar(options: {
   )
 }
 
-function renderTableControls(options: {
-  readonly block: Extract<StackBlock, { kind: 'table' }>
-  readonly visibleColumns: readonly TableColumnSpec[]
-  readonly allRows: readonly Readonly<Record<string, unknown>>[]
-  readonly visibleRows: readonly Readonly<Record<string, unknown>>[]
-  readonly filterOptions: readonly TableFilterOption[]
-  readonly activeFilterEncoded: string
-  readonly filterKey: string
-  readonly searchQuery: string
-  readonly searchKey: string
-  readonly qbeOpen: boolean
-  readonly onToggleQbe: () => void
-  readonly qbeKey: string
-  readonly activeQbeCount: number
-  readonly fillOpen: boolean
-  readonly fillOpenKey: string
-  readonly viewOpen: boolean
-  readonly viewOpenKey: string
-  readonly hasCustomView: boolean
-  readonly selectedRows: readonly Readonly<Record<string, unknown>>[]
-  readonly selectKey: string
-  readonly callbacks: BlockCallbacks
-}): RemixNode {
-  const { block, selectedRows, selectKey, callbacks } = options
-  const editor = callbacks.editor
+function renderTableControls(rc: TableRenderContext): RemixNode {
+  const { block, isEditor, sel, callbacks } = rc
+  const { selectedRows, selectKey } = sel
   const bulk = block.bulkAction
-  if (editor === undefined && bulk !== undefined && selectedRows.length > 0) {
+  if (!isEditor && bulk !== undefined && selectedRows.length > 0) {
     return renderActiveSelectionToolbar({ block, bulk, selectedRows, selectKey, callbacks })
   }
-  const filterField = block.filterField
-  const hasRuntimeTools =
-    editor === undefined &&
-    (block.searchable !== false ||
-      block.exportable !== false ||
-      block.allowAddRow === true ||
-      block.columns.length > 1)
-  if (!filterField && !hasRuntimeTools && !editor?.onQuickAddColumn) {
+  const left = renderTableLeftContent(rc)
+  const right = renderTableRightTools(rc)
+  if (left === null && right === null) {
     return null
   }
   return (
     <div mix={tableTopBar}>
-      <div mix={tableLeftControls}>{renderTableLeftContent(options)}</div>
-      {renderTableRightTools({ ...options, selectedCount: selectedRows.length })}
+      {left !== null ? <div mix={tableLeftControls}>{left}</div> : null}
+      {right}
     </div>
   )
 }
@@ -1011,9 +968,7 @@ function renderBulkFillControls(options: {
   readonly callbacks: BlockCallbacks
 }): RemixNode {
   const { block, ctx, selectedIds, labelPrefix, onApplied, callbacks } = options
-  const editableCols = block.columns.filter(
-    (col) => col.editable === true && col.formula === undefined && col.template === undefined,
-  )
+  const editableCols = block.columns.filter(isEditableColumn)
   const firstEditable = editableCols[0]
   if (
     firstEditable === undefined ||
@@ -1521,17 +1476,6 @@ function renderTableRow(options: {
   )
 }
 
-function computeTableView(
-  block: Extract<StackBlock, { kind: 'table' }>,
-  allRows: readonly Readonly<Record<string, unknown>>[] | undefined,
-  ctx: EvalContext,
-  isEditor: boolean,
-  prefs: TableViewPrefs,
-  localePrefs?: JdeLocalePreferences,
-): ResolvedTableView {
-  return resolveTableView({ block, state: ctx.state, allRows, prefs, isEditor, localePrefs })
-}
-
 function buildTableSelectionTools(
   block: Extract<StackBlock, { kind: 'table' }>,
   view: ResolvedTableView,
@@ -1541,8 +1485,16 @@ function buildTableSelectionTools(
   callbacks: BlockCallbacks,
 ) {
   const isEditor = callbacks.editor !== undefined
+  const statusVm = resolveTableStatusViewModel({
+    block,
+    totalRowCount: view.allRows.length,
+    visibleRowCount: view.rows.length,
+    searchQuery: view.searchQuery,
+    busy: !isEditor && callbacks.busy,
+    hasLoadError: callbacks.hasLoadError,
+  })
   const selectKey = `__selected_${block.id}`
-  const groups = isEditor ? [] : (view.groups ?? [])
+  const groups = view.groups ?? []
   const { activeGroupBy } = vp
   const grp = buildTableGroupState({ block, groups, activeGroupBy, ctx, callbacks })
   const isHandheld = callbacks.viewport === 'handheld' && !isEditor
@@ -1592,6 +1544,7 @@ function buildTableSelectionTools(
     isHandheld,
     vp,
     view,
+    statusVm,
     canAppend,
     validation,
     visibleIds,
@@ -1995,7 +1948,7 @@ function renderTableBodyRows(options: {
     return (
       <tr>
         <td colSpan={options.totalColSpan} mix={[tdStyle, muted]}>
-          No rows match the active column filters.
+          {options.sel.statusVm.emptyMessage}
         </td>
       </tr>
     )
@@ -2456,7 +2409,7 @@ function createTablePrefHandlers(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
   readonly userId: string
   readonly vp: ReturnType<typeof resolveTableViewPrefsState>
-  readonly view: ReturnType<typeof computeTableView>
+  readonly view: ResolvedTableView
   readonly callbacks: BlockCallbacks
 }) {
   const { block, userId, vp, view, callbacks } = options
@@ -2484,24 +2437,15 @@ function createTablePrefHandlers(options: {
   return { savePrefs, onToggleSort, onToggleQbe, onResetPrefs }
 }
 
-function renderTableOptionalPanels(options: {
-  readonly block: Extract<StackBlock, { kind: 'table' }>
-  readonly ctx: EvalContext
-  readonly fillOpen: boolean
-  readonly fillOpenKey: string
-  readonly filteredRowIds: ReadonlySet<number>
-  readonly vp: ReturnType<typeof resolveTableViewPrefsState>
-  readonly handlers: ReturnType<typeof createTablePrefHandlers>
-  readonly callbacks: BlockCallbacks
-}): RemixNode {
-  const { block, ctx, fillOpen, fillOpenKey, filteredRowIds, vp, handlers, callbacks } = options
+function renderTableOptionalPanels(rc: TableRenderContext): RemixNode {
+  const { block, ctx, fillOpen, fillOpenKey, vp, view, handlers, callbacks } = rc
   return (
     <>
       {fillOpen && !callbacks.inspectMode && block.bulkAction === undefined
         ? renderBulkFillControls({
             block,
             ctx,
-            selectedIds: filteredRowIds,
+            selectedIds: new Set(view.addressedRows.map((entry) => entry.sourceIndex)),
             labelPrefix: 'Fill filtered:',
             onApplied: () => callbacks.onSetState(fillOpenKey, false),
             callbacks,
@@ -2520,33 +2464,12 @@ function renderTableOptionalPanels(options: {
   )
 }
 
-function renderTableBodySection(options: {
-  readonly block: Extract<StackBlock, { kind: 'table' }>
-  readonly isEditor: boolean
-  readonly isPreview: boolean
-  readonly vp: ReturnType<typeof resolveTableViewPrefsState>
-  readonly view: ReturnType<typeof computeTableView>
-  readonly slice: ReturnType<typeof paginateRows<AddressedRow>>
-  readonly ctx: EvalContext
-  readonly handlers: ReturnType<typeof createTablePrefHandlers>
-  readonly pageKey: string
-  readonly sel: ReturnType<typeof buildTableSelectionTools>
-  readonly callbacks: BlockCallbacks
-}): RemixNode {
-  const { block, isEditor, isPreview, vp, view, slice, ctx, handlers, pageKey, sel, callbacks } =
-    options
-  if (view.rows.length === 0 && !view.qbeOpen) {
-    const statusVm = resolveTableStatusViewModel({
-      block,
-      totalRowCount: 1,
-      visibleRowCount: 0,
-      searchQuery: view.searchQuery,
-      busy: !isEditor && callbacks.busy,
-      hasLoadError: callbacks.hasLoadError,
-    })
-    return <p mix={[muted, emptyState]}>{statusVm.emptyMessage}</p>
+function renderTableBodySection(rc: TableRenderContext): RemixNode {
+  const { block, isEditor, isPreview, vp, view, slice, ctx, handlers, pageKey, sel, callbacks } = rc
+  if (view.rows.length === 0 && (sel.isHandheld || !view.qbeOpen)) {
+    return <p mix={[muted, emptyState]}>{sel.statusVm.emptyMessage}</p>
   }
-  if (callbacks.viewport === 'handheld' && !isEditor) {
+  if (sel.isHandheld) {
     return renderHandheldTableCards(block, vp.visibleColumns, slice.items, ctx, callbacks)
   }
   return renderTableGrid({
@@ -2611,7 +2534,14 @@ export function renderTableBlock(
   }
   const vp = resolveTableViewPrefsState(block, ctx, isEditor, callbacks)
   const previewRows = isPreview ? allRows : undefined
-  const view = computeTableView(block, previewRows, ctx, isEditor, vp.prefs, callbacks.localePrefs)
+  const view = resolveTableView({
+    block,
+    state: ctx.state,
+    allRows: previewRows,
+    prefs: vp.prefs,
+    isEditor,
+    localePrefs: callbacks.localePrefs,
+  })
   const pageKey = uiStateKey.tablePage(block.id)
   const fillOpenKey = uiStateKey.tableFillOpen(block.id)
   const fillOpen = !isEditor && readPath(ctx.state, fillOpenKey) === true
@@ -2622,7 +2552,6 @@ export function renderTableBlock(
     isEditor ? 0 : (block.pageSize ?? 25),
   )
   const sel = buildTableSelectionTools(block, view, slice, vp, ctx, callbacks)
-  const filteredRowIds = new Set(view.addressedRows.map((entry) => entry.sourceIndex))
   const onPage = (p: number) => callbacks.onSetState(pageKey, p)
   const handlers = createTablePrefHandlers({
     block,
@@ -2631,43 +2560,27 @@ export function renderTableBlock(
     view,
     callbacks,
   })
+  const rc: TableRenderContext = {
+    block,
+    ctx,
+    isEditor,
+    isPreview,
+    vp,
+    view,
+    slice,
+    sel,
+    handlers,
+    pageKey,
+    fillOpen,
+    fillOpenKey,
+    callbacks,
+  }
 
   return (
     <div key={block.id} mix={stackGap}>
-      {renderTableControls({
-        block,
-        visibleColumns: vp.visibleColumns,
-        allRows,
-        visibleRows: view.rows,
-        filterOptions: view.filterOptions,
-        activeFilterEncoded: view.activeFilterEncoded,
-        filterKey: view.filterKey,
-        searchQuery: view.searchQuery,
-        searchKey: view.searchKey,
-        qbeOpen: view.qbeOpen,
-        onToggleQbe: handlers.onToggleQbe,
-        qbeKey: view.qbeKey,
-        activeQbeCount: view.activeQbeCount,
-        fillOpen,
-        fillOpenKey,
-        viewOpen: vp.viewOpen,
-        viewOpenKey: vp.viewOpenKey,
-        hasCustomView: vp.hasCustomView,
-        selectedRows: sel.selectedRows,
-        selectKey: sel.selectKey,
-        callbacks,
-      })}
+      {renderTableControls(rc)}
       {renderTableRuntimeBanners(block, sel.validation.errors, ctx, isEditor, callbacks)}
-      {renderTableOptionalPanels({
-        block,
-        ctx,
-        fillOpen,
-        fillOpenKey,
-        filteredRowIds,
-        vp,
-        handlers,
-        callbacks,
-      })}
+      {renderTableOptionalPanels(rc)}
       {renderBulkSelectionBar({
         block,
         ctx,
@@ -2676,19 +2589,7 @@ export function renderTableBlock(
         selectKey: sel.selectKey,
         callbacks,
       })}
-      {renderTableBodySection({
-        block,
-        isEditor,
-        isPreview,
-        vp,
-        view,
-        slice,
-        ctx,
-        handlers,
-        pageKey,
-        sel,
-        callbacks,
-      })}
+      {renderTableBodySection(rc)}
       {view.rows.length > 0 && (sel.isHandheld || !sel.grp.isGrouped)
         ? renderPaginationFooter({ slice, totalRows: view.rows.length, onPage })
         : null}
