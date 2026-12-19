@@ -33,6 +33,21 @@
       "maxCrashedCeiling": 0
     },
     {
+      "id": "jde-orchestrator:step-kinds",
+      "file": "packages/jde-orchestrator/src/step-kinds.ts",
+      "total": 34,
+      "killed": 34,
+      "crashed": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "killedPct": 100,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 0
+    },
+    {
       "id": "jde-wire:grid",
       "file": "packages/jde-wire/src/grid.ts",
       "total": 198,
@@ -82,6 +97,21 @@
       "file": "packages/rondo-orchestrator/src/canvas-command.ts",
       "total": 127,
       "killed": 127,
+      "crashed": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "killedPct": 100,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 0
+    },
+    {
+      "id": "rondo-orchestrator:effects",
+      "file": "packages/rondo-orchestrator/src/effects.ts",
+      "total": 175,
+      "killed": 175,
       "crashed": 0,
       "compileError": 0,
       "survived": 0,

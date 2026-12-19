@@ -183,6 +183,14 @@
       "guarantee": "truthful-outcomes"
     },
     {
+      "id": "jde-orchestrator:step-kinds",
+      "file": "packages/jde-orchestrator/src/step-kinds.ts",
+      "owner": "jde-orchestrator",
+      "tests": ["packages/jde-orchestrator/src/step-kinds.test.ts"],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    },
+    {
       "id": "rondo-orchestrator:step-index",
       "file": "packages/rondo-orchestrator/src/step-index.ts",
       "owner": "rondo-orchestrator",
@@ -215,6 +223,14 @@
       "tests": ["packages/rondo-orchestrator/src/canvas-command.test.ts"],
       "tier": 0,
       "guarantee": "truthful-outcomes"
+    },
+    {
+      "id": "rondo-orchestrator:effects",
+      "file": "packages/rondo-orchestrator/src/effects.ts",
+      "owner": "rondo-orchestrator",
+      "tests": ["packages/rondo-orchestrator/src/effects.test.ts"],
+      "tier": 0,
+      "guarantee": "safe-effects"
     },
     {
       "id": "rondo-ui:drag-choice",

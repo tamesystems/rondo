@@ -896,6 +896,14 @@ const FLOW_LAYOUT_SAMPLES: Readonly<Record<string, SamplePair>> = {
   ],
 }
 
+const TABLE_READ = {
+  kind: 'read-jde',
+  label: 'Lookup',
+  detail: 'SELECT',
+  target: { kind: 'table', objectId: 'F4101' },
+}
+const TABLE_WRITE = { ...TABLE_READ, kind: 'write-jde', label: 'Adjust', detail: 'UPDATE' }
+
 const RONDO_ORCHESTRATOR_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePair>>>> = {
   'rondo-orchestrator:step-index': {
     allocateStepAllocationStamp: [[0], [41]],
@@ -1044,6 +1052,24 @@ const RONDO_ORCHESTRATOR_SAMPLES: Readonly<Record<string, Readonly<Record<string
       ],
     ],
   },
+  'rondo-orchestrator:effects': {
+    deploymentScopeKey: [
+      ['https://ais.example', 'DV', 'ORCH', 'ORDERS'],
+      ['https://ais.example', 'PY', 'LEX', 'ADJUST'],
+    ],
+    effectsOf: [
+      ['orchestration', { steps: [{ type: 'Rule', trueActions: [{ type: 'Connector' }] }] }],
+      [
+        'logic_extension',
+        { statements: [{ kind: 'TableIO', operation: 'SELECT', table: 'F4101' }] },
+      ],
+    ],
+    foldEffects: [
+      [[TABLE_READ], { hasCycle: false, unresolvedRefs: [] }],
+      [[TABLE_WRITE], { hasCycle: true, unresolvedRefs: ['Z', 'A', 'Z'] }],
+    ],
+    extractEffectTouchpoints: [[[TABLE_READ, TABLE_WRITE]], [[TABLE_READ]]],
+  },
 }
 
 const RONDO_UI_SAMPLES: Readonly<Record<string, SamplePair>> = {
@@ -1142,6 +1168,15 @@ const TIER0_PURITY_SAMPLES: Readonly<Record<string, Readonly<Record<string, Samp
   'durable-effects:internal-utils': DURABLE_EFFECTS_SAMPLES,
   ...RONDO_STACKS_SAMPLES,
   'jde-orchestrator:scenario-count': ORCHESTRATOR_SCENARIO_SAMPLES,
+  'jde-orchestrator:step-kinds': {
+    getStepKindSpec: [['Attachment'], ['Unknown']],
+    toNativeStepDiscriminator: [['DataRequest'], ['Rule']],
+    fromNativeStepDiscriminator: [['ServiceRequest', 'FORM_REQUEST'], ['LEX']],
+    isValidNativeWireStepType: [
+      ['ServiceRequest', 'DATA_REQUEST'],
+      ['Rule', 'DATA_REQUEST'],
+    ],
+  },
   ...RONDO_ORCHESTRATOR_SAMPLES,
   'rondo-ui:drag-choice': RONDO_UI_SAMPLES,
 }
