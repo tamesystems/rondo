@@ -101,14 +101,16 @@ import {
   renderTestSuitesCard,
 } from './OperationsAndDebugPanels.tsx'
 import {
+  DEFAULT_INSPECTOR_OPEN_SECTIONS,
   renderComponentInspector,
   renderContractTesterTab,
   renderDependenciesAndImpactTab,
   renderDiffAndSourceTab,
   renderExecutionPathsCard,
-  renderStepInspector,
+  renderInspector,
   type ContractInputMode,
-  type InspectorTab,
+  type InspectorKind,
+  type InspectorOpenSections,
   type JdeSchemaPeekState,
   type SourceViewFormat,
 } from './OrchestratorPanels.tsx'
@@ -257,8 +259,7 @@ interface StudioWorkbenchState extends ConnectionScope {
   narrativeExpanded: boolean
   catalogCollapsed: boolean
   inspectorCollapsed: boolean
-  inspectorTab: InspectorTab
-  inspectorAdvancedOpen: boolean
+  inspectorOpenSections: InspectorOpenSections
   wireMapperOpen: boolean
   inspectorFilter: string
   schedulerJobs: readonly SchedulerJobHealth[]
@@ -2326,13 +2327,6 @@ function renderFlowOrComponentTab(options: {
         dispatch={(command) => {
           const outcome = dispatchCanvasCommand(st, command)
           if (command.action.kind === 'select') {
-            const selection =
-              st.doc?.family === 'orchestration' ? st.doc.selection : CANVAS_SELECTION_NONE
-            if (selection.kind === 'step') {
-              st.inspectorTab = 'step'
-            } else if (selection.kind === 'start' || selection.kind === 'end') {
-              st.inspectorTab = 'udo'
-            }
             st.expandedMappingIndex = undefined
           } else if (outcome.status === 'rejected') {
             st.notice = rejectedDropNotice(outcome.reason)
@@ -2706,7 +2700,6 @@ function renderActiveStudioTab(options: {
           st.notice = jump.notice
         } else {
           dispatchCanvasAction(st, { kind: 'select', to: selectCanvasStep(jump.key) })
-          st.inspectorTab = 'step'
         }
         dispatchChrome(st, { type: 'SELECT_TAB', tab: 'flow' })
         onRender()
@@ -3589,7 +3582,40 @@ function renderInspectorAside(
   if (st.inspectorCollapsed) {
     return null
   }
-  let content: RemixNode = null
+  const filterField = (
+    <TextInput
+      id="orch-inspector-filter"
+      type="search"
+      size="sm"
+      leadingIcon="search"
+      ariaLabel="Find an option"
+      placeholder="Find an option"
+      value={st.inspectorFilter}
+      onChange={(next) => {
+        st.inspectorFilter = next
+        onRender()
+      }}
+      onInputRef={(el) => {
+        el.setAttribute('data-inspector-filter', 'true')
+      }}
+    />
+  )
+  const shell = {
+    filterQuery: st.inspectorFilter,
+    filterField,
+    openSections: st.inspectorOpenSections,
+    onToggleSection: (kind: InspectorKind, id: string) => {
+      const open = st.inspectorOpenSections[kind]
+      const next = open.includes(id) ? open.filter((x) => x !== id) : [...open, id]
+      st.inspectorOpenSections = { ...st.inspectorOpenSections, [kind]: next }
+      onRender()
+    },
+    onClearFilter: () => {
+      st.inspectorFilter = ''
+      onRender()
+    },
+  }
+  let content: RemixNode = filterField
   if (doc) {
     if (doc.family === 'orchestration') {
       const draft = viewOrchestrationDraft(doc)
@@ -3611,8 +3637,8 @@ function renderInspectorAside(
         }
         onRender()
       }
-      content = renderStepInspector({
-        filterQuery: st.inspectorFilter,
+      content = renderInspector({
+        ...shell,
         doc: draft,
         componentId: doc.family,
         selection: doc.selection,
@@ -3620,20 +3646,18 @@ function renderInspectorAside(
         readOnly,
         security: st.security,
         monitorUrl: st.monitorUrl,
-        activeTab: st.inspectorTab,
-        advancedOpen: st.inspectorAdvancedOpen,
         wireMapperOpen: st.wireMapperOpen,
         samplePayload: (() => {
           const p = parseJsonPayloadObject(st.payloadText)
           return p.ok ? p.value : buildSampleContractPayload(draft)
         })(),
         expandedMappingIndex: st.expandedMappingIndex,
-        onChangeTab: (tab) => {
-          st.inspectorTab = tab
+        onClose: () => {
+          dispatchCanvasAction(st, { kind: 'select', to: CANVAS_SELECTION_NONE })
           onRender()
         },
-        onToggleAdvanced: () => {
-          st.inspectorAdvancedOpen = !st.inspectorAdvancedOpen
+        onReserve: () => {
+          dispatchChrome(st, { type: 'OPEN_LIFECYCLE_MODAL' })
           onRender()
         },
         onToggleWireMapper: () => {
@@ -3678,7 +3702,7 @@ function renderInspectorAside(
       })
     } else {
       content = renderComponentInspector({
-        filterQuery: st.inspectorFilter,
+        ...shell,
         identity: workbenchDocumentIdentity(doc),
         rawSnapshot: currentWireSnapshot(doc),
         includeKeptAsSaved: !doc.editable,
@@ -3693,22 +3717,6 @@ function renderInspectorAside(
       aria-label="Step and Orchestration Inspector"
       aria-busy={st.loadingItem ? 'true' : undefined}
     >
-      <TextInput
-        id="orch-inspector-filter"
-        type="search"
-        size="sm"
-        leadingIcon="search"
-        ariaLabel="Find an option"
-        placeholder="Find an option"
-        value={st.inspectorFilter}
-        onChange={(next) => {
-          st.inspectorFilter = next
-          onRender()
-        }}
-        onInputRef={(el) => {
-          el.setAttribute('data-inspector-filter', 'true')
-        }}
-      />
       {content}
     </aside>
   )
@@ -3899,8 +3907,7 @@ function preserveUiStateForScope(
       narrativeExpanded: prev.narrativeExpanded,
       catalogCollapsed: prev.catalogCollapsed,
       inspectorCollapsed: prev.inspectorCollapsed,
-      inspectorTab: prev.inspectorTab,
-      inspectorAdvancedOpen: prev.inspectorAdvancedOpen,
+      inspectorOpenSections: prev.inspectorOpenSections,
       wireMapperOpen: prev.wireMapperOpen,
       inspectorFilter: prev.inspectorFilter,
       showAllTestInputs: prev.showAllTestInputs,
@@ -3919,8 +3926,7 @@ function preserveUiStateForScope(
     narrativeExpanded: false,
     catalogCollapsed: hasWin && window.innerWidth < 900,
     inspectorCollapsed: hasWin && window.innerWidth < 1180,
-    inspectorTab: 'step',
-    inspectorAdvancedOpen: false,
+    inspectorOpenSections: DEFAULT_INSPECTOR_OPEN_SECTIONS,
     wireMapperOpen: false,
     inspectorFilter: '',
     showAllTestInputs: false,

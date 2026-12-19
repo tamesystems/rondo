@@ -289,7 +289,9 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     if (container.textContent?.includes('Show Inspector')) {
       await clickAndFlush(container, root, 'Show Inspector')
     }
-    await clickAndFlush(container, root, 'UDO & Inputs')
+    container.querySelector<HTMLElement>('[data-flow-node="start"] button')!.click()
+    await flushMicrotasks()
+    root.flush()
 
     const orchKept = container.querySelector('[aria-label="Kept as saved"]')
     expect(orchKept).not.toBeNull()

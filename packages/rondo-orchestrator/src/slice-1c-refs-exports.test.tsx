@@ -37,6 +37,10 @@ async function mount(props: OrchestratorStudioProps = {}) {
     container,
     notices: () =>
       Array.from(container.querySelectorAll('[role="status"]'), (n) => n.textContent).join(' '),
+    async selectStart() {
+      container.querySelector<HTMLElement>('[data-flow-node="start"] button')!.click()
+      await settle()
+    },
     async click(label: string) {
       const button = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes(label),
@@ -158,13 +162,13 @@ it('filters step fields and mappings and reveals matching advanced options', asy
   }
   await ui.click('ItemNumber')
   expect(ui.container.querySelector('[id^="tr-in-"]')?.id).toMatch(/-1$/)
-  expect((await ui.filter('zilch')).textContent).toContain('No inspector options match "zilch"')
+  expect((await ui.filter('zilch')).textContent).toContain('No options match “zilch”')
   expect((await ui.filter(' ')).textContent).not.toContain('Auto-Retry')
 })
 
 it('filters UDO inputs, outputs and identity separately', async () => {
   const ui = await mount()
-  await ui.click('UDO & Inputs')
+  await ui.selectStart()
   const inputs = await ui.filter('BranchPlant')
   expect(inputs.textContent).toContain('BranchPlant')
   expect(inputs.textContent).not.toMatch(/ItemNumber|UDO Identity|DocumentNumber/)
@@ -172,14 +176,14 @@ it('filters UDO inputs, outputs and identity separately', async () => {
   expect(outputs.textContent).toContain('DocumentNumber')
   expect(outputs.textContent).not.toMatch(/BranchPlant|Status/)
   expect((await ui.filter('Identity')).textContent).toContain('ORCH_260101001')
-  expect((await ui.filter('zilch')).textContent).toContain('No inspector options match "zilch"')
+  expect((await ui.filter('zilch')).textContent).toContain('No options match “zilch”')
 })
 
 it('filters the component inspector after opening a unique display name', async () => {
   const ui = await mount()
   await ui.click('Open UDO →')
   expect((await ui.filter('Identity')).textContent).toContain('SREQ_260101010')
-  expect((await ui.filter('zilch')).textContent).toContain('No inspector options match "zilch"')
+  expect((await ui.filter('zilch')).textContent).toContain('No options match “zilch”')
 })
 
 function preserveDraft() {
@@ -271,7 +275,7 @@ it('filters individual settings kept as saved by their visible words', async () 
       },
     },
   })
-  await ui.click('UDO & Inputs')
+  await ui.selectStart()
   const panel = await ui.filter('custom option')
   expect(panel.textContent).toContain('1 setting kept as saved')
   panel.querySelector<HTMLButtonElement>('[aria-label="Kept as saved"] button')!.click()

@@ -4,6 +4,7 @@ import {
   Banner,
   Button,
   color,
+  density,
   font,
   Icon,
   ModalDialog,
@@ -14,6 +15,7 @@ import {
   TextAreaField,
   TextField,
   ToggleButton,
+  Tooltip,
   type IconName,
   type Tone,
   typeScale,
@@ -31,6 +33,7 @@ import {
   type OrchestrationDiffEntry,
   type OrchestrationDiffKind,
   type OrchestrationDocument,
+  type KeptAsSavedEntry,
   type OrchestrationInputSpec,
   type OrchestrationLintIssue,
   type OrchestrationLintSeverity,
@@ -38,6 +41,13 @@ import {
   type StepTransformation,
 } from './graph-ir.ts'
 import type { ContractDryRunResult, StackOrchestrationUsage } from './impact.ts'
+import {
+  matchesQuery,
+  renderFilterStatus,
+  renderInspectorSection,
+  renderReserveBanner,
+  type InspectorFact,
+} from './inspector-primitives.tsx'
 import { KeptAsSavedSection } from './KeptAsSavedSection.tsx'
 import type { StepKey } from './step-index.ts'
 import {
@@ -52,6 +62,7 @@ import {
   type StudioComponentId,
   type UdoActionSecurity,
   type UdoDependencyRef,
+  type UdoLifecycleState,
 } from './udo-catalog.ts'
 import { WireMapper } from './WireMapper.tsx'
 import type { CanvasSelection, WorkbenchDocumentIdentity } from './workbench-doc.ts'
@@ -1027,16 +1038,104 @@ export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNod
   )
 }
 
-export type InspectorTab = 'step' | 'udo'
+export type InspectorKind = 'start' | 'end' | 'step' | 'none' | 'component'
+export type InspectorOpenSections = Readonly<Record<InspectorKind, readonly string[]>>
 
-function inspectorMatch(query = '') {
-  const needle = query.trim().toLowerCase()
-  return (...values: (string | undefined)[]) =>
-    values.some((value) => value?.toLowerCase().includes(needle))
+export const DEFAULT_INSPECTOR_OPEN_SECTIONS: InspectorOpenSections = {
+  start: ['inputs', 'identity'],
+  end: ['outputs'],
+  step: ['step', 'mappings'],
+  none: ['identity'],
+  component: ['identity'],
 }
 
-function noOptions(query = '') {
-  return <div mix={mutedText}>{`No inspector options match "${query.trim()}"`}</div>
+const EDITABLE_LIFECYCLES = new Set<UdoLifecycleState>(['reserved', 'personal', 'draft', 'rework'])
+
+function queryMatcher(query = '') {
+  return (...values: (string | undefined)[]) =>
+    values.some((value) => value !== undefined && matchesQuery(value, query))
+}
+
+interface ShellSection {
+  readonly id: string
+  readonly title: string
+  readonly summary?: readonly InspectorFact[] | undefined
+  /** Matching options or rows; 0 hides the section while the filter is non-empty. */
+  readonly matches: number
+  readonly body: RemixNode
+}
+
+interface InspectorShellProps {
+  readonly filterQuery?: string | undefined
+  readonly filterField: RemixNode
+  readonly openSections: InspectorOpenSections
+  readonly onToggleSection: (kind: InspectorKind, id: string) => void
+  readonly onClearFilter: () => void
+}
+
+interface ShellParts {
+  readonly header: RemixNode
+  readonly banner: RemixNode
+  readonly sections: readonly ShellSection[]
+  readonly kept: readonly KeptAsSavedEntry[]
+}
+
+function renderShell(props: InspectorShellProps, kind: InspectorKind, parts: ShellParts) {
+  const query = props.filterQuery ?? ''
+  const filtering = query.trim() !== ''
+  const visible = filtering ? parts.sections.filter((s) => s.matches > 0) : parts.sections
+  const matchCount = visible.reduce((n, s) => n + s.matches, parts.kept.length)
+  return (
+    <div mix={inspectorShell}>
+      {parts.header}
+      {props.filterField}
+      {renderFilterStatus({ query, matchCount, onClear: props.onClearFilter })}
+      {parts.banner}
+      <div mix={sectionStack}>
+        {visible.map((section) =>
+          renderInspectorSection({
+            ...section,
+            id: `inspector-${kind}-${section.id}`,
+            expanded: filtering || props.openSections[kind].includes(section.id),
+            onToggle: () => props.onToggleSection(kind, section.id),
+          }),
+        )}
+      </div>
+      <KeptAsSavedSection entries={parts.kept} variant="inspector" />
+    </div>
+  )
+}
+
+const GLYPH_TINT: Readonly<Record<Tone, readonly [ReturnType<typeof css>, string]>> = {
+  info: [css({ background: color.brandTint }), color.brand],
+  success: [css({ background: color.successTint }), color.success],
+  warning: [css({ background: color.warningTint }), color.warning],
+  danger: [css({ background: color.dangerTint }), color.danger],
+  neutral: [css({ background: color.neutralTint }), color.neutral],
+}
+
+function renderInspectorHeader(
+  glyph: { readonly tone: Tone; readonly icon: IconName; readonly label?: string },
+  title: string,
+  onClose: () => void,
+): RemixNode {
+  const [tint, ink] = GLYPH_TINT[glyph.tone]
+  return (
+    <header mix={inspectorHeader}>
+      <span mix={[glyphDisc, tint]}>
+        <Icon name={glyph.icon} size={13} color={ink} />
+      </span>
+      <span mix={headerTitleRow}>
+        <h2 mix={headerTitle}>{title}</h2>
+        {glyph.label ? <span mix={mutedText}>{glyph.label}</span> : null}
+      </span>
+      <Tooltip label="Close inspector" align="end">
+        <Button variant="ghost" size="sm" ariaLabel="Close inspector" onPress={onClose}>
+          <Icon name="x" size={14} />
+        </Button>
+      </Tooltip>
+    </header>
+  )
 }
 
 function filteredSettings(
@@ -1044,14 +1143,13 @@ function filteredSettings(
   raw: Readonly<Record<string, unknown>>,
   query = '',
 ) {
-  const matches = inspectorMatch(query)
+  const matches = queryMatcher(query)
   return extractKeptAsSavedEntries(family, raw).filter(({ path, note, key }) =>
     matches('Kept as saved', path, note, key.replaceAll(/([a-z])([A-Z])/g, '$1 $2')),
   )
 }
 
-export interface StepInspectorProps {
-  readonly filterQuery?: string | undefined
+export interface InspectorProps extends InspectorShellProps {
   readonly doc: OrchestrationDocument
   readonly componentId?: StudioComponentId | undefined
   readonly selection?: CanvasSelection | undefined
@@ -1059,13 +1157,11 @@ export interface StepInspectorProps {
   readonly readOnly?: boolean | undefined
   readonly security?: UdoActionSecurity | undefined
   readonly monitorUrl?: string | undefined
-  readonly activeTab?: InspectorTab | undefined
-  readonly advancedOpen?: boolean | undefined
   readonly wireMapperOpen?: boolean | undefined
   readonly samplePayload?: Readonly<Record<string, unknown>> | undefined
   readonly expandedMappingIndex?: number | undefined
-  readonly onChangeTab?: ((tab: InspectorTab) => void) | undefined
-  readonly onToggleAdvanced?: (() => void) | undefined
+  readonly onClose: () => void
+  readonly onReserve: () => void
   readonly onToggleWireMapper?: (() => void) | undefined
   readonly onToggleMappingRow?: ((index: number | undefined) => void) | undefined
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
@@ -1083,13 +1179,12 @@ function renderUdoIdentityCard(
   query: string | undefined,
 ): RemixNode {
   const label = `UDO Identity ${identity.omwObjectName} Sys ${identity.productCode} ${formatLifecycleLabel(identity.lifecycle)}`
-  if (!inspectorMatch(query)(label)) {
+  if (!queryMatcher(query)(label)) {
     return null
   }
   return (
-    <div mix={compactCardBox}>
+    <div mix={denseListCol}>
       <div mix={rowBetween}>
-        <div mix={cardTitle}>UDO Identity</div>
         <StatusBadge
           tone={identity.lifecycle === 'shared' ? 'success' : 'warning'}
           icon={identity.lifecycle === 'shared' ? 'checkCircle' : 'clock'}
@@ -1167,10 +1262,7 @@ function renderMappingEditorBody(
   )
 }
 
-function renderTransformationMapper(
-  props: StepInspectorProps,
-  step: OrchestrationStepNode,
-): RemixNode {
+function renderTransformationMapper(props: InspectorProps, step: OrchestrationStepNode): RemixNode {
   const {
     doc,
     expandedMappingIndex,
@@ -1182,7 +1274,7 @@ function renderTransformationMapper(
     onRemoveTransformation: onRemove,
     onUpdateStep,
   } = props
-  const matches = inspectorMatch(props.filterQuery)
+  const matches = queryMatcher(props.filterQuery)
   const sources = collectMappableSources(doc)
   const wireModal =
     wireMapperOpen && onToggleWireMapper ? (
@@ -1267,7 +1359,6 @@ function renderTransformationMapper(
   return (
     <div mix={denseListCol}>
       <div mix={rowBetween}>
-        <div mix={subTitle}>Input mappings ({step.transformations.length})</div>
         <div mix={btnRow}>
           {onToggleWireMapper ? (
             <SegmentedControl<'table' | 'wire'>
@@ -1314,16 +1405,13 @@ function renderOrchestrationInputsCard(
   onRemoveInput: (name: string) => void,
   readOnly = false,
   query = '',
-): RemixNode {
-  const matches = inspectorMatch(query)
+): ShellSection {
+  const matches = queryMatcher(query)
   const inputs = doc.inputs.filter((i) => matches('Inputs', i.name, i.type))
-  if (!inputs.length && !matches('Inputs')) {
-    return null
-  }
-  return (
-    <div mix={compactCardBox}>
+  const required = doc.inputs.filter((i) => i.required).length
+  const body = (
+    <div mix={denseListCol}>
       <div mix={rowBetween}>
-        <div mix={cardTitle}>Inputs ({inputs.length})</div>
         {!readOnly ? (
           <Button
             size="sm"
@@ -1367,47 +1455,18 @@ function renderOrchestrationInputsCard(
       )}
     </div>
   )
+  return {
+    id: 'inputs',
+    title: 'Inputs',
+    summary: [{ count: doc.inputs.length, noun: 'input' }, required ? `${required} required` : ''],
+    matches: inputs.length || (matches('Inputs') ? 1 : 0),
+    body,
+  }
 }
 
-function renderStepAdvancedSection(
-  step: OrchestrationStepNode,
-  props: StepInspectorProps,
-): RemixNode {
-  const { onToggleAdvanced } = props
-  const hasAdvanced =
-    Boolean(step.iterateOver) ||
-    Boolean(step.errorHandler) ||
-    step.continueOnError === true ||
-    (step.retryCount ?? 0) > 0
-  function renderToggle() {
-    return (
-      <button
-        type="button"
-        aria-expanded={expanded}
-        mix={[sectionToggleBtn, on('click', () => onToggleAdvanced?.())]}
-      >
-        <span>{hasAdvanced ? 'Iteration & Error Handling •' : 'Iteration & Error Handling'}</span>
-        <span mix={mutedTiny}>{expanded ? 'Hide' : 'Configure'}</span>
-      </button>
-    )
-  }
-  const filtering = Boolean(props.filterQuery?.trim())
-  const expanded = filtering || props.advancedOpen === true
-  const fields = advancedFields(step, props, expanded)
-  if (filtering && !fields.some(Boolean)) {
-    return null
-  }
-  return (
-    <div mix={inspectorDividerSection}>
-      {filtering ? null : renderToggle()}
-      {expanded ? <div mix={listCol}>{fields}</div> : null}
-    </div>
-  )
-}
-
-function advancedFields(step: OrchestrationStepNode, props: StepInspectorProps, expanded: boolean) {
+function advancedFields(step: OrchestrationStepNode, props: InspectorProps, expanded: boolean) {
   const { onUpdateStep } = props
-  const matches = inspectorMatch(props.filterQuery)
+  const matches = queryMatcher(props.filterQuery)
   const fields = expanded
     ? [
         matches('Iteration', 'Iterate Over Input Array', step.iterateOver) && (
@@ -1462,13 +1521,11 @@ function advancedFields(step: OrchestrationStepNode, props: StepInspectorProps, 
   return fields
 }
 
-function renderSelectedStepBody(props: StepInspectorProps, step: OrchestrationStepNode): RemixNode {
-  const matches = inspectorMatch(props.filterQuery)
-  const badge = stepKindBadge(step)
+function renderSelectedStepBody(props: InspectorProps, step: OrchestrationStepNode) {
+  const matches = queryMatcher(props.filterQuery)
   function renderHeader() {
     return (
       <div mix={rowBetween}>
-        <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
         {step.udoName && props.onOpenStepUdo ? (
           <Button size="sm" variant="ghost" onPress={() => props.onOpenStepUdo?.(step)}>
             Open UDO →
@@ -1503,36 +1560,48 @@ function renderSelectedStepBody(props: StepInspectorProps, step: OrchestrationSt
       />
     ),
   ]
-  const mappings =
-    matches('Input mappings') || step.transformations.some((tr) => matches(tr.source, tr.target))
-  const advanced = renderStepAdvancedSection(step, props)
-  if (![...fields, mappings, advanced].some(Boolean)) {
-    return noOptions(props.filterQuery)
-  }
-  return (
+  const advancedOpen =
+    Boolean(props.filterQuery?.trim()) || props.openSections.step.includes('advanced')
+  const advanced = advancedFields(step, props, advancedOpen).filter(Boolean)
+  const body = (
     <div mix={inspectorBody}>
       {matches('Target UDO Name', 'Open UDO', step.udoName) ? renderHeader() : null}
       {fields}
-      {mappings ? (
-        <div mix={inspectorDividerSection}>{renderTransformationMapper(props, step)}</div>
-      ) : null}
-      {advanced}
     </div>
   )
+  return [
+    { id: 'step', title: 'Step', matches: fields.filter(Boolean).length, body },
+    mappingsSection(props, step, renderTransformationMapper(props, step)),
+    {
+      id: 'advanced',
+      title: 'Iteration & Error Handling',
+      summary: [{ count: step.retryCount ?? 0, noun: { one: 'retry', other: 'retries' } }],
+      matches: advanced.length,
+      body: <div mix={listCol}>{advanced}</div>,
+    },
+  ]
 }
 
-function renderReadOnlySelectedStepBody(
-  props: StepInspectorProps,
-  step: OrchestrationStepNode,
-): RemixNode {
-  const matches = inspectorMatch(props.filterQuery)
+function mappingsSection(props: InspectorProps, step: OrchestrationStepNode, body: RemixNode) {
+  const matches = queryMatcher(props.filterQuery)
+  const rows = step.transformations.filter((tr) => matches('Input mappings', tr.source, tr.target))
+  return {
+    id: 'mappings',
+    title: 'Mappings',
+    summary: [{ count: step.transformations.length, noun: 'mapping' }],
+    matches: rows.length || (matches('Input mappings') ? 1 : 0),
+    body,
+  }
+}
+
+function renderReadOnlySelectedStepBody(props: InspectorProps, step: OrchestrationStepNode) {
+  const matches = queryMatcher(props.filterQuery)
   const fields = [
     ['Name', step.name],
     ['Target UDO Name', step.udoName],
     ['Description', step.description],
   ].filter(([label, value]) => matches(label, value))
   const rows = step.transformations.filter((tr) => matches('Input mappings', tr.source, tr.target))
-  const badge = stepKindBadge(step)
   const details = (
     <>
       <Banner
@@ -1541,7 +1610,6 @@ function renderReadOnlySelectedStepBody(
         guidance="This step is stored under a step that is not a Rule, so it cannot be changed here."
       />
       <div mix={rowBetween}>
-        <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
         {step.udoName && props.onOpenStepUdo ? (
           <Button size="sm" variant="ghost" onPress={() => props.onOpenStepUdo?.(step)}>
             Open UDO →
@@ -1560,8 +1628,7 @@ function renderReadOnlySelectedStepBody(
   )
   const mappings =
     rows.length || matches('Input mappings') ? (
-      <div mix={inspectorDividerSection}>
-        <div mix={subTitle}>Input mappings ({rows.length})</div>
+      <div mix={listCol}>
         {rows.length === 0 ? (
           <div mix={mutedText}>No input mappings configured.</div>
         ) : (
@@ -1581,25 +1648,26 @@ function renderReadOnlySelectedStepBody(
         )}
       </div>
     ) : null
-  return (
-    <div mix={inspectorBody}>
-      {fields.length || mappings ? details : noOptions(props.filterQuery)}
-      {mappings}
-    </div>
-  )
+  return [
+    {
+      id: 'step',
+      title: 'Step',
+      matches: fields.length,
+      body: <div mix={inspectorBody}>{details}</div>,
+    },
+    mappingsSection(props, step, mappings),
+  ]
 }
 
-function renderOrchestrationOutputsSection(doc: OrchestrationDocument, query = ''): RemixNode {
-  const matches = inspectorMatch(query)
-  const effectiveOutputs = extractEffectiveOrchestrationOutputs(doc).filter((out) =>
+function renderOrchestrationOutputsSection(doc: OrchestrationDocument, query = ''): ShellSection {
+  const matches = queryMatcher(query)
+  const all = extractEffectiveOrchestrationOutputs(doc)
+  const effectiveOutputs = all.filter((out) =>
     matches('Orchestration Outputs', out.name, out.source),
   )
-  if (effectiveOutputs.length === 0) {
-    return null
-  }
-  return (
-    <div mix={inspectorDividerSection}>
-      <div mix={cardTitle}>Orchestration Outputs ({effectiveOutputs.length})</div>
+  const body = (
+    <div mix={listCol}>
+      {all.length === 0 ? <div mix={mutedText}>No outputs selected</div> : null}
       <div mix={denseListCol}>
         {effectiveOutputs.map((out) => (
           <div key={out.name} mix={compactInputRow}>
@@ -1610,10 +1678,20 @@ function renderOrchestrationOutputsSection(doc: OrchestrationDocument, query = '
       </div>
     </div>
   )
+  return {
+    id: 'outputs',
+    title: 'Outputs',
+    summary: [{ count: all.length, noun: 'output' }],
+    matches: effectiveOutputs.length || (matches('Orchestration Outputs') ? 1 : 0),
+    body,
+  }
 }
 
-export interface ComponentInspectorProps {
-  readonly filterQuery?: string | undefined
+function identitySection(body: RemixNode): ShellSection {
+  return { id: 'identity', title: 'UDO Identity', matches: body === null ? 0 : 1, body }
+}
+
+export interface ComponentInspectorProps extends InspectorShellProps {
   readonly identity: WorkbenchDocumentIdentity
   readonly rawSnapshot: Readonly<Record<string, unknown>>
   readonly includeKeptAsSaved?: boolean | undefined
@@ -1629,95 +1707,67 @@ export function renderComponentInspector(props: ComponentInspectorProps): RemixN
       ? filteredSettings(props.identity.family, props.rawSnapshot, filterQuery)
       : []
   const identity = renderUdoIdentityCard(props.identity, security, monitorUrl, filterQuery)
-  return (
-    <div mix={inspectorShell}>
-      <div mix={inspectorBody}>
-        {identity ?? (keptEntries.length ? null : noOptions(filterQuery))}
-        {keptEntries.length > 0 ? (
-          <KeptAsSavedSection entries={keptEntries} variant="inspector" />
-        ) : null}
-      </div>
-    </div>
-  )
+  return renderShell(props, 'component', {
+    header: null,
+    banner: null,
+    sections: [identitySection(identity)],
+    kept: keptEntries,
+  })
 }
 
-function resolveInspectorTab(props: StepInspectorProps): InspectorTab {
-  if (
-    props.step === undefined ||
-    props.selection?.kind === 'start' ||
-    props.selection?.kind === 'end'
-  ) {
-    return 'udo'
+function inspectorSections(props: InspectorProps, kind: InspectorKind) {
+  const { doc, step, security, monitorUrl, filterQuery, onAddInput, onRemoveInput } = props
+  const readOnly = props.readOnly === true
+  if (kind === 'step' && step) {
+    return readOnly
+      ? renderReadOnlySelectedStepBody(props, step)
+      : renderSelectedStepBody(props, step)
   }
-  return props.activeTab ?? 'step'
-}
-
-function renderUdoOverviewBody(props: StepInspectorProps): RemixNode {
-  const { doc, selection, security, monitorUrl, onAddInput, onRemoveInput } = props
-  const isOrchestration = (props.componentId ?? 'orchestration') === 'orchestration'
-  const keptEntries = isOrchestration
-    ? filteredSettings('orchestration', doc.rawSnapshot, props.filterQuery)
-    : []
-  const inputsCard = renderOrchestrationInputsCard(
+  const identity = identitySection(renderUdoIdentityCard(doc, security, monitorUrl, filterQuery))
+  if (kind !== 'start' && kind !== 'end') {
+    return [identity]
+  }
+  const inputs = renderOrchestrationInputsCard(
     doc,
     onAddInput,
     onRemoveInput,
-    props.readOnly === true,
-    props.filterQuery,
+    readOnly,
+    filterQuery,
   )
-  const outputsCard = renderOrchestrationOutputsSection(doc, props.filterQuery)
-  const identity = renderUdoIdentityCard(doc, security, monitorUrl, props.filterQuery)
-  if (!identity && !outputsCard && !inputsCard && !keptEntries.length) {
-    return noOptions(props.filterQuery)
-  }
-  return (
-    <div mix={inspectorBody}>
-      {identity}
-      {selection?.kind === 'end' ? (
-        <>
-          {outputsCard}
-          {inputsCard}
-        </>
-      ) : (
-        <>
-          {inputsCard}
-          {outputsCard}
-        </>
-      )}
-      {isOrchestration ? <KeptAsSavedSection entries={keptEntries} variant="inspector" /> : null}
-    </div>
-  )
+  const outputs = renderOrchestrationOutputsSection(doc, filterQuery)
+  return kind === 'end' ? [outputs, inputs, identity] : [inputs, outputs, identity]
 }
 
-export function renderStepInspector(props: StepInspectorProps): RemixNode {
-  const { doc, step } = props
-  const effectiveTab = resolveInspectorTab(props)
-  let body: RemixNode
-  if (effectiveTab === 'step' && step) {
-    body =
-      props.readOnly === true
-        ? renderReadOnlySelectedStepBody(props, step)
-        : renderSelectedStepBody(props, step)
-  } else {
-    body = renderUdoOverviewBody(props)
+function inspectorHeaderFor(props: InspectorProps, kind: InspectorKind): RemixNode {
+  if (kind === 'start' || kind === 'end') {
+    const glyph = { tone: 'info', icon: kind === 'start' ? 'play' : 'checkCircle' } as const
+    return renderInspectorHeader(glyph, kind === 'start' ? 'Start' : 'End', props.onClose)
   }
-  return (
-    <div mix={inspectorShell}>
-      <SegmentedControl<InspectorTab>
-        ariaLabel="Inspector sections"
-        role="tablist"
-        size="sm"
-        fullWidth
-        value={effectiveTab}
-        options={[
-          { value: 'step', label: 'Step', disabled: step === undefined },
-          { value: 'udo', label: `UDO & Inputs (${doc.inputs.length})` },
-        ]}
-        onChange={(next) => props.onChangeTab?.(next)}
-      />
-      {body}
-    </div>
-  )
+  const { step } = props
+  return step ? renderInspectorHeader(stepKindBadge(step), step.name, props.onClose) : null
+}
+
+/** One shell for Start, End, a step or no selection: header, filter, reserve banner, sections. */
+export function renderInspector(props: InspectorProps): RemixNode {
+  const { doc, step, selection } = props
+  let kind: InspectorKind = step ? 'step' : 'none'
+  if (selection?.kind === 'start' || selection?.kind === 'end') {
+    kind = selection.kind
+  }
+  const isOrchestration = (props.componentId ?? 'orchestration') === 'orchestration'
+  return renderShell(props, kind, {
+    header: inspectorHeaderFor(props, kind),
+    banner: renderReserveBanner({
+      editable: EDITABLE_LIFECYCLES.has(doc.lifecycle),
+      canReserve: props.security?.reserveAuthority,
+      onReserve: props.onReserve,
+    }),
+    sections: inspectorSections(props, kind),
+    kept:
+      kind !== 'step' && isOrchestration
+        ? filteredSettings('orchestration', doc.rawSnapshot, props.filterQuery)
+        : [],
+  })
 }
 
 const panelStack = css({
@@ -1734,6 +1784,25 @@ const inspectorShell = css({
   minWidth: 0,
   alignContent: 'start',
 })
+const sectionStack = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0 })
+const inspectorHeader = css({ display: 'flex', alignItems: 'center', gap: '8px', height: '44px' })
+const glyphDisc = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  flex: '0 0 auto',
+  width: '24px',
+  height: '24px',
+  borderRadius: density.radiusPill,
+})
+const headerTitleRow = css({
+  display: 'flex',
+  alignItems: 'baseline',
+  gap: '8px',
+  flex: 1,
+  minWidth: 0,
+})
+const headerTitle = css({ margin: 0, fontSize: typeScale.md, fontWeight: 600, color: color.text })
 const inspectorBody = css({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
@@ -1749,23 +1818,6 @@ const inspectorDividerSection = css({
   borderTop: `1px solid ${color.border}`,
   minWidth: 0,
 })
-const sectionToggleBtn = css({
-  appearance: 'none',
-  border: 'none',
-  background: 'transparent',
-  padding: 0,
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  width: '100%',
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  color: color.textSecondary,
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  '&:hover': { color: color.text },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
-})
 const cardBox = css({
   display: 'grid',
   gap: '8px',
@@ -1776,12 +1828,6 @@ const cardBox = css({
   minWidth: 0,
 })
 const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
-const subTitle = css({
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  color: color.textSecondary,
-  marginTop: '4px',
-})
 const splitGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',

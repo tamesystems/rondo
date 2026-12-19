@@ -667,6 +667,18 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a0d-canvas-terminals.test.tsx",
             "name": "offers Add the first step, which opens the insert palette at the start of the root lane"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0b-inspector-shell.test.tsx",
+            "name": "shows one reserve banner under the filter only when the orchestration is not editable"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0b-inspector-shell.test.tsx",
+            "name": "renders disclosure sections with non-zero summaries and remembers open sections per kind"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0b-inspector-shell.test.tsx",
+            "name": "summarises Start inputs and step mappings with non-zero counts"
           }
         ],
         "steps": [
