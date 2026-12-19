@@ -120,6 +120,7 @@ import {
   buildQuickFixForFinding,
   collectAllCardFieldIds,
   collectBlockIds,
+  collectCardButtonIdSet,
   collectTableColumnKeys,
   createStarterBlock,
   reconcileSelectionAfterSpecChange,
@@ -162,7 +163,7 @@ import { renderVisualStudioCanvasSurface } from './visual-studio-surface.tsx'
 
 export type { StudioInitialPanel } from './studio-overlay.ts'
 
-export interface VisualStudioProps {
+interface VisualStudioProps {
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
   readonly offline?: boolean | undefined
@@ -196,38 +197,23 @@ function BlockPickerOptionCard(handle: Handle<BlockPickerOptionCardProps>) {
   return () => {
     const { option, spec, onPick } = handle.props
     const availability = blockStarterAvailability(option.kind, spec)
-    if (!availability.available) {
-      return (
-        <button
-          type="button"
-          data-block-picker-option={option.kind}
-          disabled
-          aria-disabled="true"
-          mix={[pickerOption, pickerOptionDisabled]}
-        >
-          <BlockMiniPreview kind={option.kind} />
-          <span mix={pickerOptTop}>
-            <span mix={pickerIconWrap}>
-              <Icon name={option.icon} size={14} color={color.brand} />
-            </span>
-            <span mix={pickerOptTitle}>{option.label}</span>
-          </span>
-          <span mix={pickerOptDesc}>{option.description}</span>
-          <span mix={pickerReason} data-block-picker-reason>
-            {availability.reason}
-          </span>
-        </button>
-      )
-    }
+    const disabled = !availability.available
+    const choices = disabled ? [] : availability.choices
     const references: Record<string, string> = {}
-    for (const choice of availability.choices) {
+    for (const choice of choices) {
       references[choice.field] = selected[choice.field] ?? choice.options[0]?.value ?? ''
     }
     const button = (
       <button
         type="button"
         data-block-picker-option={option.kind}
-        mix={[pickerOption, blockMiniTrigger, on('click', () => onPick(option.kind, references))]}
+        disabled={disabled}
+        aria-disabled={disabled ? 'true' : undefined}
+        mix={
+          disabled
+            ? [pickerOption, pickerOptionDisabled]
+            : [pickerOption, blockMiniTrigger, on('click', () => onPick(option.kind, references))]
+        }
       >
         <BlockMiniPreview kind={option.kind} />
         <span mix={pickerOptTop}>
@@ -237,15 +223,20 @@ function BlockPickerOptionCard(handle: Handle<BlockPickerOptionCardProps>) {
           <span mix={pickerOptTitle}>{option.label}</span>
         </span>
         <span mix={pickerOptDesc}>{option.description}</span>
+        {disabled ? (
+          <span mix={pickerReason} data-block-picker-reason>
+            {availability.reason}
+          </span>
+        ) : null}
       </button>
     )
-    if (availability.choices.length === 0) {
+    if (choices.length === 0) {
       return button
     }
     return (
       <div data-block-picker-option={option.kind} mix={pickerOptionCard}>
         {button}
-        {availability.choices.map((choice) => (
+        {choices.map((choice) => (
           <label key={choice.field} mix={pickerRefRow}>
             <span mix={pickerRefLabel}>{choice.label}</span>
             <Select
@@ -353,7 +344,6 @@ interface CanvasStageOptions {
   readonly onChangeScenario?: ((next: CanvasDataScenario) => void) | undefined
   readonly onToggleDockedPreview?: (() => void) | undefined
   readonly onToggleDrawerContext?: (() => void) | undefined
-  readonly addBlockTarget: AddBlockTarget | undefined
   readonly onCanvasHostRef: (el: HTMLElement) => void
   readonly onSelect: (next: StackSelection) => void
   readonly onDragPointerDown: (
@@ -372,10 +362,6 @@ interface CanvasStageOptions {
   readonly onDuplicateBlock?: ((cardId: string, blockId: string) => void) | undefined
   readonly onDeleteBlock?: ((cardId: string, blockId: string) => void) | undefined
   readonly onOpenAddBlock: (target: AddBlockTarget | undefined) => void
-  readonly onPickBlock: (
-    kind: StackBlock['kind'],
-    references: Readonly<Record<string, string>>,
-  ) => void
   readonly onStepPreviewRow?: ((delta: -1 | 1) => void) | undefined
   readonly onClearPreviewData?: (() => void) | undefined
   readonly ghostDiff?: Readonly<Record<string, CanvasGhostDiffStatus>> | undefined
@@ -511,9 +497,11 @@ function renderInlineHeaderInput(
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
             event.preventDefault()
+            event.stopPropagation()
             finish((event.currentTarget as HTMLInputElement).value)
           } else if (event.key === 'Escape') {
             event.preventDefault()
+            event.stopPropagation()
             committed = true
             onCancel()
           }
@@ -1397,7 +1385,6 @@ interface ShortcutHandlers {
 function dispatchModShortcut(event: KeyboardEvent, handlers: ShortcutHandlers): void {
   const lower = event.key.toLowerCase()
   const map: Record<string, () => void> = {
-    k: handlers.onCommandPalette,
     '\\': handlers.onToggleInspector,
     i: handlers.onOpenCopilot,
     c: handlers.onCopyBlock,
@@ -1474,18 +1461,6 @@ function buildQuickFieldPatch(
   }
 }
 
-function collectCardButtonIds(card: StackCard): string[] {
-  const ids: string[] = []
-  walkBlockTree(card.blocks, (block) => {
-    if (block.kind === 'form') {
-      ids.push(...block.actions.map((b) => b.id))
-    } else if (block.kind === 'actions') {
-      ids.push(...block.buttons.map((b) => b.id))
-    }
-  })
-  return ids
-}
-
 function buildQuickButtonPatch(
   card: StackCard,
   blockId: string,
@@ -1493,9 +1468,9 @@ function buildQuickButtonPatch(
   readonly patch: StackPatch
   readonly next: StackSelection
 } {
-  const existing = collectCardButtonIds(card)
-  const label = `Button ${existing.length + 1}`
-  const buttonId = createUniqueId('btn', label, new Set(existing))
+  const existing = collectCardButtonIdSet(card)
+  const label = `Button ${existing.size + 1}`
+  const buttonId = createUniqueId('btn', label, existing)
   return {
     patch: {
       op: 'addCardAction',
@@ -1554,60 +1529,27 @@ interface StudioWorkspaceProps {
   readonly enterpriseOne: EnterpriseOne
   readonly metadataFacade: StudioJdeMetadataFacade
   readonly selection: StackSelection
-  readonly activeDragId?: string | undefined
   readonly previewState?: Readonly<Record<string, unknown>> | undefined
-  readonly previewScenario: CanvasDataScenario
-  readonly previewScenarioBusy: boolean
-  readonly previewScenarioError?: string | undefined
-  readonly dockedPreviewOpen: boolean
-  readonly drawerContextOpen: boolean
-  readonly onChangeScenario: (next: CanvasDataScenario) => void
-  readonly onToggleDockedPreview: () => void
-  readonly onToggleDrawerContext: () => void
   readonly onConnectCards: (
     fromCardId: string,
     toCardId: string,
     presentation: 'card' | 'drawer',
   ) => void
   readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
-  readonly previewRowIndex: number
-  readonly previewRowCount: number
-  readonly ghostDiff?: Readonly<Record<string, CanvasGhostDiffStatus>> | undefined
-  readonly onApplyGhostPreview?: (() => void) | undefined
-  readonly onExitGhostPreview?: (() => void) | undefined
   readonly outlineOpen: boolean
   readonly inspectorOpen: boolean
-  readonly focusMode: boolean
   readonly flowMapOpen: boolean
-  readonly canvasViewport: CanvasViewportMode
-  readonly measuredFrameWidth?: number | undefined
-  readonly onChangeViewport: (next: CanvasViewportMode) => void
-  readonly onCanvasFrameRef: (el: HTMLElement) => void
-  readonly onToggleFocusMode: () => void
-  readonly addBlockTarget: AddBlockTarget | undefined
-  readonly onCanvasHostRef: (el: HTMLElement) => void
+  readonly canvasStage: CanvasStageOptions | undefined
   readonly onSelect: (next: StackSelection) => void
   readonly onSelectCard: (cardId: string) => void
   readonly onOpenCardCanvas: (cardId: string) => void
   readonly onCloseFlowMap: () => void
   readonly onAddCard: () => void
-  readonly onDragPointerDown: (
-    target: StackDragTarget,
-    event: PointerEvent,
-    sourceEl: HTMLElement,
-  ) => void
-  readonly onOpenMoveMenu?: ((target: StackDragTarget, anchor: HTMLElement) => void) | undefined
-  readonly onCanvasProbeRenderReady?:
-    | ((render: ((candidateSpec: StackSpec) => RemixNode) | undefined) => void)
-    | undefined
   readonly onCloseOutline: () => void
   readonly onPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
-  readonly onDeleteBlockWithToast?: ((cardId: string, blockId: string) => void) | undefined
   readonly onOpenAddBlock: (target: AddBlockTarget | undefined) => void
   readonly onDuplicateSelection: (selection: StackSelection) => void
   readonly onPreviewData: (entries: Readonly<Record<string, unknown>>) => void
-  readonly onStepPreviewRow: (delta: -1 | 1) => void
-  readonly onClearPreviewData: () => void
   readonly onOpenAddOrchestration: () => void
   readonly onOpenAddDataService: () => void
   readonly onOpenAiPrompt: () => void
@@ -1616,17 +1558,6 @@ interface StudioWorkspaceProps {
   readonly onOpenSnapshots: () => void
   readonly onOpenPublish: () => void
   readonly onOpenDriftCheck: () => void
-  readonly inlineEditTarget?: 'stackTitle' | 'cardDesc' | undefined
-  readonly onStartInlineEdit?: ((target: 'stackTitle' | 'cardDesc' | undefined) => void) | undefined
-  readonly onCommitInlineEdit?:
-    | ((target: 'stackTitle' | 'cardDesc', value: string) => void)
-    | undefined
-  readonly canvasInlineRenameKey?: string | undefined
-  readonly onStartCanvasRename?: ((key: string) => void) | undefined
-  readonly onCommitCanvasRename?:
-    | ((target: CanvasInlineRenameTarget, nextValue: string) => void)
-    | undefined
-  readonly onCancelCanvasRename?: (() => void) | undefined
   readonly stackActions?: StackLifecycleActions | undefined
 }
 
@@ -1648,88 +1579,7 @@ function renderWorkspaceCenter(opts: StudioWorkspaceProps): RemixNode {
       onClose: opts.onCloseFlowMap,
     })
   }
-  if (activeCard === undefined) {
-    return null
-  }
-  return renderCanvasStage({
-    spec,
-    activeCard,
-    enterpriseOne: opts.enterpriseOne,
-    selection,
-    activeDragId: opts.activeDragId,
-    previewState: opts.previewState,
-    previewScenario: opts.previewScenario,
-    previewScenarioBusy: opts.previewScenarioBusy,
-    previewScenarioError: opts.previewScenarioError,
-    dockedPreviewOpen: opts.dockedPreviewOpen,
-    drawerContextOpen: opts.drawerContextOpen,
-    parentCardForDrawer: findParentCardForDrawer(spec, activeCard.id),
-    onChangeScenario: opts.onChangeScenario,
-    onToggleDockedPreview: opts.onToggleDockedPreview,
-    onToggleDrawerContext: opts.onToggleDrawerContext,
-    previewRowIndex: opts.previewRowIndex,
-    previewRowCount: opts.previewRowCount,
-    addBlockTarget: opts.addBlockTarget,
-    onCanvasHostRef: opts.onCanvasHostRef,
-    onSelect: opts.onSelect,
-    onDragPointerDown: opts.onDragPointerDown,
-    onOpenMoveMenu: opts.onOpenMoveMenu,
-    onCanvasProbeRenderReady: opts.onCanvasProbeRenderReady,
-    onQuickAddField: (card, formId) => {
-      const { patch, next } = buildQuickFieldPatch(card, formId)
-      opts.onPatch(patch, next)
-    },
-    onQuickAddButton: (card, blockId) => {
-      const { patch, next } = buildQuickButtonPatch(card, blockId)
-      opts.onPatch(patch, next)
-    },
-    onQuickAddColumn: (card, tableId) => {
-      const { patch, next } = buildQuickColumnPatch(card, tableId)
-      opts.onPatch(patch, next)
-    },
-    onMoveBlock: (cardId, blockId, direction) =>
-      opts.onPatch({ op: 'moveBlock', cardId, blockId, direction }),
-    onDuplicateBlock: (cardId, blockId) =>
-      opts.onDuplicateSelection({ kind: 'block', cardId, blockId }),
-    onDeleteBlock: (cardId, blockId) => {
-      opts.onDeleteBlockWithToast?.(cardId, blockId)
-    },
-    onOpenAddBlock: opts.onOpenAddBlock,
-    onStepPreviewRow: opts.onStepPreviewRow,
-    onClearPreviewData: opts.onClearPreviewData,
-    ghostDiff: opts.ghostDiff,
-    onApplyGhostPreview: opts.onApplyGhostPreview,
-    onExitGhostPreview: opts.onExitGhostPreview,
-    canvasViewport: opts.canvasViewport,
-    measuredFrameWidth: opts.measuredFrameWidth,
-    onChangeViewport: opts.onChangeViewport,
-    onCanvasFrameRef: opts.onCanvasFrameRef,
-    focusMode: opts.focusMode,
-    onToggleFocusMode: opts.onToggleFocusMode,
-    inlineEditTarget: opts.inlineEditTarget,
-    onStartInlineEdit: opts.onStartInlineEdit,
-    onCommitInlineEdit: opts.onCommitInlineEdit,
-    canvasInlineRenameKey: opts.canvasInlineRenameKey,
-    onStartCanvasRename: opts.onStartCanvasRename,
-    onCommitCanvasRename: opts.onCommitCanvasRename,
-    onCancelCanvasRename: opts.onCancelCanvasRename,
-    onPickBlock: (kind, references) => {
-      const target = opts.addBlockTarget
-      const block = createStarterBlock(kind, collectBlockIds(activeCard.blocks), references)
-      opts.onOpenAddBlock(undefined)
-      opts.onPatch(
-        {
-          op: 'addBlock',
-          cardId: target?.cardId ?? activeCard.id,
-          parentBlockId: target?.parentBlockId,
-          pane: target?.pane,
-          index: target?.index,
-          block,
-        },
-        { kind: 'block', cardId: target?.cardId ?? activeCard.id, blockId: block.id },
-      )
-    },
-  })
+  return opts.canvasStage === undefined ? null : renderCanvasStage(opts.canvasStage)
 }
 
 function resolveWorkspaceGridMix(outlineOpen: boolean, inspectorOpen: boolean) {
@@ -2070,7 +1920,6 @@ function launchD2Drag(options: {
 function startCanvasDragSession(options: {
   readonly st: StudioState
   readonly baseSpec: StackSpec
-  readonly enterpriseOne: EnterpriseOne
   readonly target: StackDragTarget
   readonly event: PointerEvent
   readonly sourceEl: HTMLElement
@@ -2524,6 +2373,26 @@ function handleStudioEscape(st: StudioState): void {
   st.selection = stepUpSelection(st.selection)
 }
 
+function toggleStudioOutline(st: StudioState, onRender?: () => void): void {
+  st.outlineOpen = !st.outlineOpen
+  st.focusMode &&= !st.outlineOpen
+  onRender?.()
+}
+function toggleStudioInspector(st: StudioState, onRender: () => void): void {
+  st.inspectorOpen = !st.inspectorOpen
+  st.focusMode &&= !st.inspectorOpen
+  onRender()
+}
+function addStudioCard(
+  st: StudioState,
+  spec: StackSpec,
+  applyPatch: (patch: StackPatch, nextSelection?: StackSelection) => void,
+): void {
+  const { patch, cardId } = buildNewCardPatch(spec)
+  st.activeCardId = cardId
+  applyPatch(patch, { kind: 'card', cardId })
+}
+
 const PALETTE_STATE_MUTATORS: Record<
   Exclude<NonNullable<PaletteCommand['actionId']>, 'addCard' | 'addBlock'>,
   (st: StudioState) => void
@@ -2531,9 +2400,7 @@ const PALETTE_STATE_MUTATORS: Record<
   flowMap: (st) => {
     st.flowMapOpen = !st.flowMapOpen
   },
-  outline: (st) => {
-    st.outlineOpen = !st.outlineOpen
-  },
+  outline: (st) => toggleStudioOutline(st),
   preflight: (st) => {
     st.activeOverlay = { kind: 'preflight' }
   },
@@ -2577,9 +2444,7 @@ function runPaletteAction(options: {
     return
   }
   if (actionId === 'addCard') {
-    const { patch, cardId } = buildNewCardPatch(spec)
-    st.activeCardId = cardId
-    applyPatch(patch, { kind: 'card', cardId })
+    addStudioCard(st, spec, applyPatch)
     return
   }
   PALETTE_STATE_MUTATORS[actionId](st)
@@ -3156,20 +3021,8 @@ function renderStudioTopBar(options: {
       findings={findings}
       preflightOpen={st.activeOverlay.kind === 'preflight'}
       onOpenSnapshots={onOpenSnapshots}
-      onToggleOutline={() => {
-        st.outlineOpen = !st.outlineOpen
-        if (st.outlineOpen && st.focusMode) {
-          st.focusMode = false
-        }
-        onRender()
-      }}
-      onToggleInspector={() => {
-        st.inspectorOpen = !st.inspectorOpen
-        if (st.inspectorOpen && st.focusMode) {
-          st.focusMode = false
-        }
-        onRender()
-      }}
+      onToggleOutline={() => toggleStudioOutline(st, onRender)}
+      onToggleInspector={() => toggleStudioInspector(st, onRender)}
       onToggleFlowMap={() => {
         st.flowMapOpen = !st.flowMapOpen
         closeOverlayIfKind(st, 'addBlock')
@@ -3197,11 +3050,7 @@ function renderStudioTopBar(options: {
           onRender,
         })
       }
-      onAddCard={() => {
-        const { patch, cardId } = buildNewCardPatch(spec)
-        st.activeCardId = cardId
-        applyPatch(patch, { kind: 'card', cardId })
-      }}
+      onAddCard={() => addStudioCard(st, spec, applyPatch)}
       onAddJdeData={onAddJdeData}
       onUndo={() => stepHistory('undo')}
       onRedo={() => stepHistory('redo')}
@@ -3320,10 +3169,6 @@ function syncScriptLint(
 
 let copiedBlockClipboard: StackBlock | undefined
 
-function findBlockById(blocks: readonly StackBlock[], blockId: string): StackBlock | undefined {
-  return findBlockInTree(blocks, blockId)
-}
-
 function bindStudioShortcuts(options: {
   readonly signal: AbortSignal
   readonly st: StudioState
@@ -3345,13 +3190,7 @@ function bindStudioShortcuts(options: {
       st.activeOverlay = toggleSimpleStudioOverlay(st.activeOverlay, 'commandPalette')
       onRender()
     },
-    onToggleInspector: () => {
-      st.inspectorOpen = !st.inspectorOpen
-      if (st.inspectorOpen && st.focusMode) {
-        st.focusMode = false
-      }
-      onRender()
-    },
+    onToggleInspector: () => toggleStudioInspector(st, onRender),
     onOpenCopilot: () => {
       st.activeOverlay = { kind: 'copilot' }
       onRender()
@@ -3362,7 +3201,7 @@ function bindStudioShortcuts(options: {
         return
       }
       const card = getSpec().cards.find((c) => c.id === sel.cardId)
-      const found = card ? findBlockById(card.blocks, sel.blockId) : undefined
+      const found = card ? findBlockInTree(card.blocks, sel.blockId) : undefined
       if (found) {
         copiedBlockClipboard = structuredClone(found)
         st.undoToast = { kind: 'notice', message: `Copied ${found.kind} block` }
@@ -3491,11 +3330,12 @@ function commitStudioInlineEdit(
     applyPatch({ op: 'setMeta', title: trimmed })
     return
   }
-  if (target === 'cardDesc' && activeCard !== undefined) {
+  const unchangedDesc = target === 'cardDesc' && trimmed === (activeCard?.description ?? '').trim()
+  if (target === 'cardDesc' && activeCard !== undefined && !unchangedDesc) {
     applyPatch({
       op: 'updateCard',
       cardId: activeCard.id,
-      description: trimmed || undefined,
+      description: trimmed,
     })
     return
   }
@@ -3573,7 +3413,7 @@ function connectFlowCardsPatch(
 }
 
 function buildScenarioAndFlowHandlers(args: StudioWorkspaceBuilderArgs) {
-  const { st, viewSpec, activeCard, enterpriseOne, applyPatch, onRender } = args
+  const { st, viewSpec, activeCard, enterpriseOne, onRender } = args
   return {
     onChangeScenario: (next: CanvasDataScenario) =>
       transitionStudioScenario(st, viewSpec, activeCard, enterpriseOne, next, onRender),
@@ -3588,8 +3428,6 @@ function buildScenarioAndFlowHandlers(args: StudioWorkspaceBuilderArgs) {
       st.drawerContextOpen = !st.drawerContextOpen
       onRender()
     },
-    onConnectCards: (fromCardId: string, toCardId: string, presentation: 'card' | 'drawer') =>
-      applyPatch(connectFlowCardsPatch(viewSpec, fromCardId, toCardId, presentation)),
   }
 }
 
@@ -3625,14 +3463,15 @@ function createCanvasFrameMeasurer(st: StudioState, onRender: () => void) {
   }
 }
 
-function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
+function buildCanvasStageOptions(
+  args: StudioWorkspaceBuilderArgs,
+  activeCard: StackCard,
+): CanvasStageOptions {
   const {
     st,
     spec,
     viewSpec,
-    activeCard,
     enterpriseOne,
-    stackActions,
     setSelection,
     commitSpec,
     applyPatch,
@@ -3640,28 +3479,25 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
     openOverlay,
     onRender,
   } = args
-  return renderStudioWorkspace({
+  const applyQuick = (q: ReturnType<typeof buildQuickFieldPatch>) => applyPatch(q.patch, q.next)
+  return {
     spec: viewSpec,
     activeCard,
     enterpriseOne,
-    metadataFacade: args.metadataFacade,
     selection: st.selection,
     activeDragId: st.activeDragId,
     previewState: st.previewState,
     previewScenario: st.previewScenario,
-    previewScenarioBusy: isPendingSandboxRequestCurrent(st, activeCard?.id),
+    previewScenarioBusy: isPendingSandboxRequestCurrent(st, activeCard.id),
     previewScenarioError: st.previewScenarioError,
     dockedPreviewOpen: st.dockedPreviewOpen,
     drawerContextOpen: st.drawerContextOpen,
+    parentCardForDrawer: findParentCardForDrawer(viewSpec, activeCard.id),
     ...buildScenarioAndFlowHandlers(args),
-    onOpenInOrchestrator: args.onOpenInOrchestrator,
     previewRowIndex: st.previewRowIndex,
     previewRowCount: computePreviewRowCount(st.previewState),
     ...buildGhostPreviewProps(st, commitSpec, onRender),
-    outlineOpen: st.outlineOpen,
-    inspectorOpen: st.inspectorOpen,
     focusMode: st.focusMode,
-    flowMapOpen: st.flowMapOpen,
     canvasViewport: st.canvasViewport,
     measuredFrameWidth: st.measuredFrameWidth,
     onChangeViewport: (next) => {
@@ -3671,40 +3507,14 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
     },
     onCanvasFrameRef: createCanvasFrameMeasurer(st, onRender),
     onToggleFocusMode: () => toggleStudioFocusMode(st, onRender),
-    addBlockTarget: st.activeOverlay.kind === 'addBlock' ? st.activeOverlay.target : undefined,
     onCanvasHostRef: (el) => {
       st.canvasHostEl = el
     },
     onSelect: setSelection,
-    onSelectCard: (cardId) => {
-      st.activeCardId = cardId
-      if (st.activeOverlay.kind === 'addBlock') {
-        st.activeOverlay = STUDIO_OVERLAY_NONE
-      }
-      setSelection({ kind: 'card', cardId })
-    },
-    onOpenCardCanvas: (cardId) => {
-      st.activeCardId = cardId
-      st.flowMapOpen = false
-      if (st.activeOverlay.kind === 'addBlock') {
-        st.activeOverlay = STUDIO_OVERLAY_NONE
-      }
-      setSelection({ kind: 'card', cardId })
-    },
-    onCloseFlowMap: () => {
-      st.flowMapOpen = false
-      onRender()
-    },
-    onAddCard: () => {
-      const { patch, cardId } = buildNewCardPatch(spec)
-      st.activeCardId = cardId
-      applyPatch(patch, { kind: 'card', cardId })
-    },
     onDragPointerDown: (target, event, sourceEl) =>
       startCanvasDragSession({
         st,
         baseSpec: st.history.present ?? spec,
-        enterpriseOne,
         target,
         event,
         sourceEl,
@@ -3715,12 +3525,12 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
     onCanvasProbeRenderReady: (render) => {
       st.canvasProbeRender = render ?? undefined
     },
-    onCloseOutline: () => {
-      st.outlineOpen = false
-      onRender()
-    },
-    onPatch: applyPatch,
-    onDeleteBlockWithToast: (cardId, blockId) => {
+    onQuickAddField: (card, formId) => applyQuick(buildQuickFieldPatch(card, formId)),
+    onQuickAddButton: (card, blockId) => applyQuick(buildQuickButtonPatch(card, blockId)),
+    onQuickAddColumn: (card, tableId) => applyQuick(buildQuickColumnPatch(card, tableId)),
+    onMoveBlock: (c, b, d) => applyPatch({ op: 'moveBlock', cardId: c, blockId: b, direction: d }),
+    onDuplicateBlock: (cardId, blockId) => duplicateSelection({ kind: 'block', cardId, blockId }),
+    onDeleteBlock: (cardId, blockId) => {
       if (applyPatch({ op: 'removeBlock', cardId, blockId }, { kind: 'card', cardId })) {
         st.undoToast = { kind: 'undo', message: 'Removed block', revision: st.documentRevision }
         onRender()
@@ -3728,27 +3538,12 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
     },
     onOpenAddBlock: (target) =>
       openOverlay(target ? openAddBlockOverlay(target) : STUDIO_OVERLAY_NONE),
-    onDuplicateSelection: duplicateSelection,
-    onPreviewData: (entries) => {
-      st.previewState = { ...st.previewState, ...entries }
-      st.previewScenarioError = undefined
-      st.previewRowIndex = 0
-      onRender()
-    },
     onStepPreviewRow: (delta) => {
       stepLivePreviewRow(st, viewSpec, delta)
       onRender()
     },
     onClearPreviewData: () =>
       transitionStudioScenario(st, viewSpec, activeCard, enterpriseOne, 'sample', onRender),
-    onOpenAddOrchestration: () => openOverlay(openAddOrchOverlay('orchestration')),
-    onOpenAddDataService: () => openOverlay(openAddOrchOverlay('dataService')),
-    onOpenAiPrompt: () => openOverlay(openAiPromptOverlay()),
-    onOpenPatchPreview: () => openOverlay(openPatchPreviewOverlay()),
-    onOpenCopilot: () => openOverlay({ kind: 'copilot' }),
-    onOpenSnapshots: () => openOverlay({ kind: 'snapshots' }),
-    onOpenPublish: () => openOverlay({ kind: 'publish' }),
-    onOpenDriftCheck: () => openOverlay({ kind: 'drift' }),
     inlineEditTarget: st.inlineEditTarget,
     onStartInlineEdit: (target) => {
       st.inlineEditTarget = target
@@ -3769,7 +3564,54 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
       st.canvasInlineRenameKey = undefined
       commitCanvasInlineRename(target, rawValue, applyPatch, onRender)
     },
-    stackActions,
+  }
+}
+
+function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
+  const { st, spec, viewSpec, activeCard, setSelection, applyPatch, openOverlay, onRender } = args
+  const selectCard = (cardId: string, closeFlowMap = false) => {
+    st.activeCardId = cardId
+    st.flowMapOpen = closeFlowMap ? false : st.flowMapOpen
+    closeOverlayIfKind(st, 'addBlock')
+    setSelection({ kind: 'card', cardId })
+  }
+  const closePanel = (panel: 'flowMapOpen' | 'outlineOpen') => () => {
+    st[panel] = false
+    onRender()
+  }
+  return renderStudioWorkspace({
+    ...args,
+    spec: viewSpec,
+    selection: st.selection,
+    previewState: st.previewState,
+    onConnectCards: (from, to, pres) => applyPatch(connectFlowCardsPatch(viewSpec, from, to, pres)),
+    outlineOpen: st.outlineOpen,
+    inspectorOpen: st.inspectorOpen,
+    flowMapOpen: st.flowMapOpen,
+    canvasStage: activeCard ? buildCanvasStageOptions(args, activeCard) : undefined,
+    onSelect: setSelection,
+    onSelectCard: selectCard,
+    onOpenCardCanvas: (cardId) => selectCard(cardId, true),
+    onCloseFlowMap: closePanel('flowMapOpen'),
+    onAddCard: () => addStudioCard(st, spec, applyPatch),
+    onCloseOutline: closePanel('outlineOpen'),
+    onPatch: applyPatch,
+    onOpenAddBlock: (t) => openOverlay(t ? openAddBlockOverlay(t) : STUDIO_OVERLAY_NONE),
+    onDuplicateSelection: args.duplicateSelection,
+    onPreviewData: (entries) => {
+      st.previewState = { ...st.previewState, ...entries }
+      st.previewScenarioError = undefined
+      st.previewRowIndex = 0
+      onRender()
+    },
+    onOpenAddOrchestration: () => openOverlay(openAddOrchOverlay('orchestration')),
+    onOpenAddDataService: () => openOverlay(openAddOrchOverlay('dataService')),
+    onOpenAiPrompt: () => openOverlay(openAiPromptOverlay()),
+    onOpenPatchPreview: () => openOverlay(openPatchPreviewOverlay()),
+    onOpenCopilot: () => openOverlay({ kind: 'copilot' }),
+    onOpenSnapshots: () => openOverlay({ kind: 'snapshots' }),
+    onOpenPublish: () => openOverlay({ kind: 'publish' }),
+    onOpenDriftCheck: () => openOverlay({ kind: 'drift' }),
   })
 }
 
@@ -4052,6 +3894,7 @@ const workspaceCanvasOnly = css({
 })
 
 const workspaceOutlineOnly = css({
+  gridTemplateColumns: 'minmax(0, 1fr)',
   '@media (min-width: 960px)': {
     gridTemplateColumns: '200px minmax(0, 1fr)',
   },

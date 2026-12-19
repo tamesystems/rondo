@@ -1118,6 +1118,30 @@
           {
             "file": "apps/studio/app/stacks/studio/InspectorParts.lossless.test.tsx",
             "name": "AT6: omits dead inline-edit validation controls on template columns and dead file input fallback in renderStackMetaInspector"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-controls.test.tsx",
+            "name": "AT1: clears card description when inline edit is submitted blank or blurred"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-controls.test.tsx",
+            "name": "AT1 (unchanged): emits no patch when inline card description is committed unchanged"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-controls.test.tsx",
+            "name": "AT2: Escape in inline header editor cancels edit and stops propagation so selection does not step up"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-controls.test.tsx",
+            "name": "AT3: Command Palette outline toggle and rail toggles share focus-mode exit behavior"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-controls.test.tsx",
+            "name": "AT4: outline-only workspace grid reserves a single canvas column below 960px"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-controls.test.tsx",
+            "name": "AT5: shared addCard handler works from top bar and palette and block picker renders enabled/disabled options cleanly"
           }
         ],
         "steps": [

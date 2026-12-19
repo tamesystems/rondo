@@ -539,7 +539,7 @@ function collectAllStateKeys(spec: StackSpec): Set<string> {
   return keys
 }
 
-function collectCardButtonIdSet(card: StackCard): Set<string> {
+export function collectCardButtonIdSet(card: StackCard): Set<string> {
   const ids = new Set<string>()
   walkBlockTree(card.blocks, (block) => {
     if (block.kind === 'form') {
