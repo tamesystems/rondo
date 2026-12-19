@@ -1078,6 +1078,30 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.test.tsx",
             "name": "reaches end of True lane and before the next root sibling as separate pointer moves"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/InspectorParts.lossless.test.tsx",
+            "name": "AT1: preserves sibling non-orchestration onEnter steps across edit, add, and delete"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/InspectorParts.lossless.test.tsx",
+            "name": "AT2: preserves secondary orderBy sort keys when editing column, direction, or clearing primary column"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/InspectorParts.lossless.test.tsx",
+            "name": "AT3: collects a non-empty column before adding a Data Service filter, allocates unique valueInput, and offers CONTAINS"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/InspectorParts.lossless.test.tsx",
+            "name": "AT4: restricts field.onChange editor to read-only actions/bindings while manual button editor keeps mutation choices"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/InspectorParts.lossless.test.tsx",
+            "name": "AT5: allocates unique IDs for row rules after deletion and repeated Create input form / Add button to card clicks"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/InspectorParts.lossless.test.tsx",
+            "name": "AT6: omits dead inline-edit validation controls on template columns and dead file input fallback in renderStackMetaInspector"
           }
         ],
         "steps": [

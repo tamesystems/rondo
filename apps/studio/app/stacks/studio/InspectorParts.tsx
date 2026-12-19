@@ -117,6 +117,8 @@ import { FieldMetadataLookupBox } from './JdeMetadataPanels.tsx'
 import { OrchestrationTestPanel } from './OrchestrationTestPanel.tsx'
 import {
   buildTransferBlockToCardPatches,
+  collectAllCardFieldIds,
+  collectBlockIds,
   findResourceUsages,
   type ResourceUsageTarget,
 } from './studio-helpers.ts'
@@ -130,7 +132,7 @@ export interface StackLifecycleActions {
   readonly onDownloadJson: () => void
   readonly onDelete: () => void
   readonly onImportJson: (text: string) => void
-  readonly onOpenImportModal?: (() => void) | undefined
+  readonly onOpenImportModal: () => void
   readonly onTestCafeOne?: ((urlSearch: string) => void) | undefined
   readonly onResetSamples: () => void
 }
@@ -172,30 +174,10 @@ function renderStackLifecycleRow(actions: StackLifecycleActions | undefined, tab
       <Button size="sm" variant="secondary" onPress={actions.onDuplicate}>
         Duplicate Stack
       </Button>
-      {actions.onOpenImportModal ? (
-        <Button size="sm" variant="secondary" onPress={actions.onOpenImportModal}>
-          <Icon name="upload" size={14} />
-          Import .stack.json
-        </Button>
-      ) : (
-        <label mix={fileBtnLabel}>
-          Import .stack.json
-          <input
-            type="file"
-            accept=".json,application/json"
-            mix={[
-              hiddenFileInput,
-              on('change', (event) => {
-                const file = event.currentTarget.files?.[0]
-                event.currentTarget.value = ''
-                if (file) {
-                  void file.text().then((text) => actions.onImportJson(text))
-                }
-              }),
-            ]}
-          />
-        </label>
-      )}
+      <Button size="sm" variant="secondary" onPress={actions.onOpenImportModal}>
+        <Icon name="upload" size={14} />
+        Import .stack.json
+      </Button>
     </div>
   )
 }
@@ -575,11 +557,12 @@ function renderCardAutoLoad(card: StackCard, env: InspectorEnv) {
   const queryBindings = Object.entries(env.spec.orchestrations).filter(
     ([, binding]) => binding.mode === 'query',
   )
-  const callSteps = (card.onEnter ?? []).filter(
-    (step): step is CallStep => step.type === 'callOrchestration',
+  const onEnter = card.onEnter ?? []
+  const callSteps = onEnter.flatMap((step, rawIndex) =>
+    step.type === 'callOrchestration' ? [{ step, rawIndex }] : [],
   )
   const knownKeys = collectKnownStateKeys(env.spec)
-  const saveSteps = (next: readonly CallStep[]) =>
+  const saveSteps = (next: readonly StackAction[]) =>
     env.onPatch({
       op: 'updateCard',
       cardId: card.id,
@@ -604,6 +587,7 @@ function renderCardAutoLoad(card: StackCard, env: InspectorEnv) {
           onChange={(value) => {
             if (value !== '') {
               saveSteps([
+                ...onEnter,
                 {
                   type: 'callOrchestration',
                   binding: value,
@@ -622,7 +606,7 @@ function renderCardAutoLoad(card: StackCard, env: InspectorEnv) {
   return (
     <div mix={stepsBox}>
       <span mix={areaLabel}>{`When this card opens (${callSteps.length})`}</span>
-      {callSteps.map((step, index) =>
+      {callSteps.map(({ step, rawIndex }, index) =>
         renderAutoLoadStepCard({
           index,
           step,
@@ -631,9 +615,9 @@ function renderCardAutoLoad(card: StackCard, env: InspectorEnv) {
           env,
           onChange: (next) => {
             if (next === null) {
-              saveSteps(callSteps.filter((_, i) => i !== index))
+              saveSteps(onEnter.filter((_, i) => i !== rawIndex))
             } else {
-              saveSteps(callSteps.map((item, i) => (i === index ? next : item)))
+              saveSteps(onEnter.map((item, i) => (i === rawIndex ? next : item)))
             }
           },
         }),
@@ -644,7 +628,7 @@ function renderCardAutoLoad(card: StackCard, env: InspectorEnv) {
           variant="secondary"
           onPress={() =>
             saveSteps([
-              ...callSteps,
+              ...onEnter,
               {
                 type: 'callOrchestration',
                 binding: firstQuery,
@@ -1083,7 +1067,7 @@ function renderTableRowRulesEditor(
             save([
               ...rules,
               {
-                id: `row-rule-${rules.length + 1}`,
+                id: createUniqueId('row', 'rule', new Set(rules.map((r) => r.id))),
                 tone: 'warning',
                 label: 'Review row',
                 when: { op: 'eq', left: { $item: firstCol }, right: '' },
@@ -2610,6 +2594,7 @@ export function renderFieldInspector(
             steps: field.onChange ?? [],
             env,
             allowOnSuccess: false,
+            trigger: 'onChange',
             onChange: (onChange) =>
               update({ onChange: onChange.length > 0 ? onChange : undefined }),
           })}
@@ -2802,54 +2787,17 @@ function renderColumnValueSource(
         }}
       />
       {mode === 'template' ? (
-        <>
-          <TemplateField
-            id="insp-col-template"
-            label="Template expression"
-            spec={spec}
-            itemColumns={tableColumns}
-            bareRowColumns
-            value={column.template ?? ''}
-            placeholder="{{F4201_DOCO}}-{{F4201_DCTO}}"
-            hint="Type {{ to combine any columns on the same row."
-            onChange={(value) => update({ template: value })}
-          />
-          <SwitchField
-            id="insp-col-required"
-            label="Required cell (block submit if blank)"
-            checked={column.required === true}
-            onChange={(required) => update({ required: required || undefined })}
-          />
-          {column.editType === 'number' ? (
-            <div mix={twoUpConstraints}>
-              <TextField
-                id="insp-col-min"
-                label="Minimum value"
-                type="number"
-                value={column.min !== undefined ? String(column.min) : ''}
-                onChange={(val) => update({ min: val.trim() === '' ? undefined : Number(val) })}
-              />
-              <TextField
-                id="insp-col-max"
-                label="Maximum value"
-                type="number"
-                value={column.max !== undefined ? String(column.max) : ''}
-                onChange={(val) => update({ max: val.trim() === '' ? undefined : Number(val) })}
-              />
-            </div>
-          ) : (
-            <TextField
-              id="insp-col-maxlen"
-              label="Max length (optional)"
-              type="number"
-              value={column.maxLength !== undefined ? String(column.maxLength) : ''}
-              onChange={(val) => {
-                const parsed = Number.parseInt(val, 10)
-                update({ maxLength: Number.isInteger(parsed) && parsed > 0 ? parsed : undefined })
-              }}
-            />
-          )}
-        </>
+        <TemplateField
+          id="insp-col-template"
+          label="Template expression"
+          spec={spec}
+          itemColumns={tableColumns}
+          bareRowColumns
+          value={column.template ?? ''}
+          placeholder="{{F4201_DOCO}}-{{F4201_DCTO}}"
+          hint="Type {{ to combine any columns on the same row."
+          onChange={(value) => update({ template: value })}
+        />
       ) : null}
       {mode === 'formula' && column.formula ? (
         <>
@@ -3242,18 +3190,33 @@ function inferDeclaredInputKind(type: string | undefined, name: string): FormFie
   return 'text'
 }
 
+function uniqueCardButtonId(spec: StackSpec, cardId: string, label: string): string {
+  const ids = new Set<string>()
+  walkBlockTree(spec.cards.find((c) => c.id === cardId)?.blocks ?? [], (b) => {
+    if (b.kind === 'form' || b.kind === 'actions') {
+      ;(b.kind === 'form' ? b.actions : b.buttons).forEach((btn) => ids.add(btn.id))
+    }
+  })
+  return createUniqueId('btn', label, ids)
+}
+
 function buildInputFormPatchForOrchestration(
   key: string,
   binding: OrchestrationBinding,
   cardId: string,
   spec: StackSpec,
 ): { readonly patch: StackPatch; readonly blockId: string } {
+  const targetCard = spec.cards.find((c) => c.id === cardId)
   const existingKeys = new Set<string>(Object.keys(spec.initialState))
+  const existingFieldIds = new Set(targetCard ? collectAllCardFieldIds(targetCard) : [])
+  const existingBlockIds = new Set(targetCard ? collectBlockIds(targetCard.blocks) : [])
   const fields: FormFieldSpec[] = (binding.declaredInputs ?? []).map((inp, idx) => {
     const stateKey = createUniqueId('', inp.name, existingKeys).replaceAll('-', '_')
     existingKeys.add(stateKey)
+    const fieldId = createUniqueId('f', `${key}-${idx}`, existingFieldIds)
+    existingFieldIds.add(fieldId)
     return {
-      id: `f-${key}-${idx}`,
+      id: fieldId,
       label: humanizeColumnKey(inp.name),
       stateKey,
       kind: inferDeclaredInputKind(inp.type, inp.name),
@@ -3265,7 +3228,7 @@ function buildInputFormPatchForOrchestration(
       { $state: fields[idx]?.stateKey ?? inp.name },
     ]),
   )
-  const blockId = `form-${key}-${spec.cards.length}`
+  const blockId = createUniqueId('form', key, existingBlockIds)
   return {
     blockId,
     patch: {
@@ -3278,7 +3241,7 @@ function buildInputFormPatchForOrchestration(
         fields,
         actions: [
           {
-            id: `btn-${key}-run`,
+            id: uniqueCardButtonId(spec, cardId, `${key}-run`),
             label: binding.label,
             variant: binding.mode === 'mutation' ? 'primary' : 'secondary',
             actions: [
@@ -3304,6 +3267,7 @@ const DATA_SERVICE_OP_OPTIONS: readonly {
   { value: 'EQUAL', label: 'Equals (=)' },
   { value: 'NOT_EQUAL', label: 'Does not equal (≠)' },
   { value: 'STR_CONTAIN', label: 'Contains text' },
+  { value: 'CONTAINS', label: 'Contains' },
   { value: 'GREATER', label: 'Greater than (>)' },
   { value: 'LESS', label: 'Less than (<)' },
   { value: 'LIST', label: 'In list' },
@@ -3311,15 +3275,18 @@ const DATA_SERVICE_OP_OPTIONS: readonly {
 
 function renderDataServiceConditionRow(options: {
   readonly cond: DataServiceConditionSpec
-  readonly index: number
+  readonly index: number | 'draft'
   readonly onChange: (next: DataServiceConditionSpec) => void
   readonly onRemove: () => void
+  readonly footer?: RemixNode | undefined
 }): RemixNode {
-  const { cond, index, onChange, onRemove } = options
+  const { cond, index, onChange, onRemove, footer } = options
   return (
     <div key={`ds-cond-${index}`} mix={ruleRowCard}>
       <div mix={ruleRowTop}>
-        <strong mix={ruleRowTitle}>{`Filter ${index + 1}`}</strong>
+        <strong mix={ruleRowTitle}>
+          {index === 'draft' ? 'New filter' : `Filter ${index + 1}`}
+        </strong>
         <Button size="sm" variant="ghost" onPress={onRemove}>
           <Icon name="trash" size={12} />
         </Button>
@@ -3355,6 +3322,7 @@ function renderDataServiceConditionRow(options: {
           onChange({ ...cond, defaultValue: value.trim() === '' ? undefined : value })
         }
       />
+      {footer ?? null}
     </div>
   )
 }
@@ -3363,6 +3331,7 @@ function renderDataServiceSortSection(
   ds: DataServiceQuerySpec,
   updateDs: (patch: Partial<DataServiceQuerySpec>) => void,
 ): RemixNode {
+  const tail = ds.orderBy?.slice(1) ?? []
   return (
     <div mix={subSectionBox}>
       <span mix={subSectionTitle}>Server-side sort (ORDER BY)</span>
@@ -3374,12 +3343,10 @@ function renderDataServiceSortSection(
           placeholder="TRDJ or OTOT"
           onChange={(value) => {
             const clean = value.trim().toUpperCase()
-            updateDs({
-              orderBy:
-                clean === ''
-                  ? undefined
-                  : [{ field: clean, direction: ds.orderBy?.[0]?.direction ?? 'DESC' }],
-            })
+            const next = clean
+              ? [{ field: clean, direction: ds.orderBy?.[0]?.direction ?? 'DESC' }, ...tail]
+              : tail
+            updateDs({ orderBy: next.length > 0 ? next : undefined })
           }}
         />
         <SelectField
@@ -3394,7 +3361,7 @@ function renderDataServiceSortSection(
             const field = ds.orderBy?.[0]?.field ?? ''
             if (field !== '') {
               updateDs({
-                orderBy: [{ field, direction: value === 'ASC' ? 'ASC' : 'DESC' }],
+                orderBy: [{ field, direction: value === 'ASC' ? 'ASC' : 'DESC' }, ...tail],
               })
             }
           }}
@@ -3404,27 +3371,65 @@ function renderDataServiceSortSection(
   )
 }
 
+function DataServiceFiltersEditor(
+  handle: Handle<{
+    readonly ds: DataServiceQuerySpec
+    readonly updateDs: (patch: Partial<DataServiceQuerySpec>) => void
+  }>,
+) {
+  let draft: DataServiceConditionSpec | undefined
+  const setDraft = (next?: DataServiceConditionSpec) => {
+    draft = next
+    requestRender(handle)
+  }
+  return () => {
+    const { ds, updateDs } = handle.props
+    const conditions = ds.queryConditions ?? []
+    const used = new Set(conditions.map((c) => c.valueInput))
+    let n = 1
+    while (used.has(`filter_${n}`)) {
+      n += 1
+    }
+    const nextInput = `filter_${n}`
+    const commit = () => {
+      const field = draft?.field.trim()
+      if (draft && field) {
+        const next = { ...draft, field, valueInput: draft.valueInput.trim() || nextInput }
+        setDraft()
+        updateDs({ queryConditions: [...conditions, next] })
+      }
+    }
+    const draftRow = draft
+      ? renderDataServiceConditionRow({
+          cond: draft,
+          index: 'draft',
+          onChange: setDraft,
+          onRemove: setDraft,
+          footer: (
+            <Button size="sm" variant="primary" disabled={!draft.field.trim()} onPress={commit}>
+              Add filter
+            </Button>
+          ),
+        })
+      : null
+    return renderDataServiceFiltersSection(ds, updateDs, draftRow, () =>
+      setDraft({ field: '', operator: 'EQUAL', valueInput: nextInput }),
+    )
+  }
+}
+
 function renderDataServiceFiltersSection(
   ds: DataServiceQuerySpec,
   updateDs: (patch: Partial<DataServiceQuerySpec>) => void,
+  draftRow: RemixNode,
+  onStartAdd: () => void,
 ): RemixNode {
   const conditions = ds.queryConditions ?? []
   return (
     <div mix={subSectionBox}>
       <div mix={subSectionHeader}>
         <span mix={subSectionTitle}>{`WHERE filters (${conditions.length})`}</span>
-        <Button
-          size="sm"
-          variant="ghost"
-          onPress={() =>
-            updateDs({
-              queryConditions: [
-                ...conditions,
-                { field: '', operator: 'EQUAL', valueInput: `filter_${conditions.length + 1}` },
-              ],
-            })
-          }
-        >
+        <Button size="sm" variant="ghost" onPress={onStartAdd}>
           + Add filter
         </Button>
       </div>
@@ -3442,7 +3447,8 @@ function renderDataServiceFiltersSection(
           }
         />
       ) : null}
-      {conditions.length === 0 ? (
+      {draftRow}
+      {conditions.length === 0 && !draftRow ? (
         <p mix={[muted, metaLine]}>
           No filters yet. Add a WHERE filter to bind search inputs to this JDE table.
         </p>
@@ -3467,6 +3473,7 @@ function renderDataServiceFiltersSection(
 }
 
 function renderDataServiceEditor(
+  bindingKey: string,
   binding: OrchestrationBinding,
   update: (patch: Partial<OrchestrationBinding>) => void,
 ): RemixNode {
@@ -3530,7 +3537,7 @@ function renderDataServiceEditor(
           })
         }}
       />
-      {renderDataServiceFiltersSection(ds, updateDs)}
+      <DataServiceFiltersEditor key={bindingKey} ds={ds} updateDs={updateDs} />
       {renderDataServiceSortSection(ds, updateDs)}
     </>
   )
@@ -3591,7 +3598,7 @@ export function renderOrchestrationInspector(
         value={binding.label}
         onChange={(value) => update({ label: value })}
       />
-      {isDataService ? renderDataServiceEditor(binding, update) : null}
+      {isDataService ? renderDataServiceEditor(key, binding, update) : null}
       {isFormService ? renderFormServiceBindingEditor(binding, update) : null}
       {!isDataService && !isFormService ? (
         <>
@@ -3656,7 +3663,7 @@ export function renderOrchestrationInspector(
               op: 'addCardAction',
               cardId: activeCardId,
               button: {
-                id: `btn-${key}-${env.spec.cards.length}`,
+                id: uniqueCardButtonId(env.spec, activeCardId, key),
                 label: binding.label,
                 variant: binding.mode === 'mutation' ? 'primary' : 'secondary',
                 actions: [
@@ -3830,7 +3837,7 @@ export function ScriptInspectorPanel(
                 op: 'addCardAction',
                 cardId: activeCardId,
                 button: {
-                  id: `btn-${scriptId}-${env.spec.cards.length}`,
+                  id: uniqueCardButtonId(env.spec, activeCardId, scriptId),
                   label: script.label,
                   variant: 'secondary',
                   actions: [{ type: 'runScript', scriptId }],
@@ -3849,34 +3856,6 @@ export function ScriptInspectorPanel(
 
 const formGrid = css({ display: 'grid', gap: '12px', minWidth: 0 })
 const btnRow = css({ display: 'flex', flexWrap: 'wrap', gap: '8px', paddingTop: '4px' })
-const fileBtnLabel = css({
-  position: 'relative',
-  display: 'inline-flex',
-  alignItems: 'center',
-  height: '30px',
-  padding: '0 10px',
-  borderRadius: '4px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  cursor: 'pointer',
-  '&:hover': { background: color.surfaceSubtle },
-  '&:focus-within': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
-})
-const hiddenFileInput = css({
-  position: 'absolute',
-  width: '1px',
-  height: '1px',
-  padding: 0,
-  margin: '-1px',
-  overflow: 'hidden',
-  clip: 'rect(0 0 0 0)',
-  whiteSpace: 'nowrap',
-  border: 0,
-  opacity: 0,
-})
 const dangerRow = css({ paddingTop: '8px', borderTop: `1px solid ${color.border}` })
 const metaLine = css({ margin: 0, fontSize: typeScale.xs })
 const monoInline = css({ fontFamily: font.mono, fontSize: typeScale.xs })

@@ -41,6 +41,7 @@ export interface StepsListEditorOptions {
   readonly env: InspectorEnv
   readonly itemColumns?: readonly TableColumnSpec[] | undefined
   readonly allowOnSuccess?: boolean | undefined
+  readonly trigger?: 'manual' | 'onChange' | undefined
   readonly onChange: (next: readonly StackAction[]) => void
 }
 
@@ -475,10 +476,14 @@ function renderOrchestrationStepEditor(options: {
   readonly knownKeys: readonly KnownStateOption[]
   readonly itemColumns?: readonly TableColumnSpec[] | undefined
   readonly allowOnSuccess: boolean
+  readonly trigger: 'manual' | 'onChange'
   readonly onReplace: (next: StackAction) => void
 }): RemixNode {
   const { idPrefix, step, env, knownKeys, itemColumns, allowOnSuccess, onReplace } = options
-  const orchOptions = Object.entries(env.spec.orchestrations).map(([key, b]) => ({
+  const orchEntries = Object.entries(env.spec.orchestrations).filter(
+    ([key, b]) => options.trigger !== 'onChange' || b.mode === 'query' || key === step.binding,
+  )
+  const orchOptions = orchEntries.map(([key, b]) => ({
     value: key,
     label: `${b.label} (${b.name})`,
   }))
@@ -531,6 +536,7 @@ function renderOrchestrationStepEditor(options: {
               env,
               itemColumns,
               allowOnSuccess: false,
+              trigger: options.trigger,
               onChange: (next) =>
                 onReplace({ ...step, onSuccess: next.length > 0 ? next : undefined }),
             })
@@ -812,9 +818,12 @@ function renderRunScriptStepEditor(
   idPrefix: string,
   step: Extract<StackAction, { type: 'runScript' }>,
   env: InspectorEnv,
+  trigger: 'manual' | 'onChange',
   onReplace: (next: StackAction) => void,
 ): RemixNode {
-  const scripts = Object.entries(env.spec.scripts ?? {})
+  const scripts = Object.entries(env.spec.scripts ?? {}).filter(
+    ([id, s]) => trigger !== 'onChange' || s.mutates !== true || id === step.scriptId,
+  )
   return (
     <div mix={stepBody}>
       <SelectField
@@ -944,6 +953,7 @@ function renderStepBody(options: {
   readonly knownKeys: readonly KnownStateOption[]
   readonly itemColumns?: readonly TableColumnSpec[] | undefined
   readonly allowOnSuccess: boolean
+  readonly trigger: 'manual' | 'onChange'
   readonly onReplace: (next: StackAction) => void
 }): RemixNode {
   const { idPrefix, step, env, knownKeys, itemColumns, allowOnSuccess, onReplace } = options
@@ -965,12 +975,13 @@ function renderStepBody(options: {
         knownKeys,
         itemColumns,
         allowOnSuccess,
+        trigger: options.trigger,
         onReplace,
       })
     case 'navigate':
       return renderNavigateStepEditor(idPrefix, step, env, onReplace)
     case 'runScript':
-      return renderRunScriptStepEditor(idPrefix, step, env, onReplace)
+      return renderRunScriptStepEditor(idPrefix, step, env, options.trigger, onReplace)
     case 'setState':
       return renderSetStateStepEditor(idPrefix, step, env, itemColumns, onReplace)
     case 'openE1App':
@@ -1289,16 +1300,33 @@ function renderWaveFlowAddButtons(
   )
 }
 
+const E1_MSG_BASE = {
+  formTitle: 'EnterpriseOne Review',
+  parameterizedURL: '',
+  showParameterizedURL: true,
+} as const
+const MUTATING_HOST_ADD_STEPS: readonly (readonly [string, StackAction])[] = [
+  ['+ Run UBE', { type: 'openE1Ube', ubeId: 'R014021', version: 'XJDE0001', syncRecent: true }],
+  ['+ E1 Email', { type: 'sendE1Email', ...E1_MSG_BASE, mailtoInNewWindow: true }],
+  ['+ E1 Invite', { type: 'sendE1MeetingInvite', ...E1_MSG_BASE }],
+]
+
 function renderAddStepToolbar(options: {
   readonly env: InspectorEnv
   readonly knownKeys: readonly KnownStateOption[]
   readonly itemColumns?: readonly TableColumnSpec[] | undefined
+  readonly trigger: 'manual' | 'onChange'
   readonly appendStep: (step: StackAction) => void
 }): RemixNode {
   const { env, knownKeys, itemColumns, appendStep } = options
-  const firstOrch = Object.keys(env.spec.orchestrations)[0]
+  const readOnly = options.trigger === 'onChange'
+  const firstOrch = Object.entries(env.spec.orchestrations).find(
+    ([, b]) => !readOnly || b.mode === 'query',
+  )?.[0]
   const firstCard = env.spec.cards[0]
-  const firstScript = Object.keys(env.spec.scripts ?? {})[0]
+  const firstScript = Object.entries(env.spec.scripts ?? {}).find(
+    ([, s]) => !readOnly || s.mutates !== true,
+  )?.[0]
   return (
     <div mix={addStepRow}>
       {firstOrch !== undefined ? (
@@ -1352,20 +1380,6 @@ function renderAddStepToolbar(options: {
       <Button
         size="sm"
         variant="ghost"
-        onPress={() =>
-          appendStep({
-            type: 'openE1Ube',
-            ubeId: 'R014021',
-            version: 'XJDE0001',
-            syncRecent: true,
-          })
-        }
-      >
-        + Run UBE
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
         onPress={() => appendStep({ type: 'openFastPath', command: 'WSJ' })}
       >
         + Fast Path
@@ -1373,35 +1387,12 @@ function renderAddStepToolbar(options: {
       <Button size="sm" variant="ghost" onPress={() => appendStep({ type: 'openMessageCenter' })}>
         + Work Center
       </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        onPress={() =>
-          appendStep({
-            type: 'sendE1Email',
-            formTitle: 'EnterpriseOne Review',
-            parameterizedURL: '',
-            showParameterizedURL: true,
-            mailtoInNewWindow: true,
-          })
-        }
-      >
-        + E1 Email
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        onPress={() =>
-          appendStep({
-            type: 'sendE1MeetingInvite',
-            formTitle: 'EnterpriseOne Review',
-            parameterizedURL: '',
-            showParameterizedURL: true,
-          })
-        }
-      >
-        + E1 Invite
-      </Button>
+      {!readOnly &&
+        MUTATING_HOST_ADD_STEPS.map(([label, step]) => (
+          <Button key={label} size="sm" variant="ghost" onPress={() => appendStep(step)}>
+            {label}
+          </Button>
+        ))}
       <Button
         size="sm"
         variant="ghost"
@@ -1424,6 +1415,7 @@ function renderAddStepToolbar(options: {
 export function renderStepsListEditor(options: StepsListEditorOptions): RemixNode {
   const { idPrefix, heading, emptyText, steps, env, itemColumns, onChange } = options
   const allowOnSuccess = options.allowOnSuccess ?? true
+  const trigger = options.trigger ?? 'manual'
   const knownKeys = collectKnownStateKeys(env.spec)
   const appendStep = (step: StackAction) => onChange([...steps, step])
 
@@ -1485,13 +1477,14 @@ export function renderStepsListEditor(options: StepsListEditorOptions): RemixNod
               knownKeys,
               itemColumns,
               allowOnSuccess,
+              trigger,
               onReplace: (next) =>
                 onChange(steps.map((existing, i) => (i === index ? next : existing))),
             })}
           </div>
         ))
       )}
-      {renderAddStepToolbar({ env, knownKeys, itemColumns, appendStep })}
+      {renderAddStepToolbar({ env, knownKeys, itemColumns, trigger, appendStep })}
     </div>
   )
 }
