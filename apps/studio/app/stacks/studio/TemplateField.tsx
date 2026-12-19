@@ -1,6 +1,6 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
-import { evaluateText, type StackSpec, type TableColumnSpec } from '@tamesystems/rondo-stacks'
+import type { StackSpec, TableColumnSpec } from '@tamesystems/rondo-stacks'
 import {
   color,
   createListboxController,
@@ -14,6 +14,7 @@ import {
   TextInput,
   typeScale,
   zIndex,
+  type ComboboxAriaProps,
   type ListboxController,
   type ListboxGroup,
 } from '@tamesystems/rondo-ui'
@@ -21,16 +22,18 @@ import {
 import {
   BINDABLE_CATEGORY_ORDER,
   collectBindableValues,
+  evaluateTemplatePreview,
   filterBindableValues,
   findActiveTemplateQuery,
-  findUnknownTemplateTokens,
+  findUnknownTemplateTokenMatches,
+  inferColumnValueType,
   insertTemplateTokenAt,
   suggestClosestTemplateToken,
   type BindableValueOption,
   type BindableValueType,
 } from './InspectorControls.tsx'
 
-export interface TemplateFieldProps {
+interface TemplateFieldProps {
   readonly id: string
   readonly label: string
   readonly value: string
@@ -56,16 +59,6 @@ interface TemplateFieldState {
   controllerId: string
 }
 
-function columnType(format: string | undefined): BindableValueType {
-  if (format === 'number' || format === 'currency') {
-    return 'number'
-  }
-  if (format === 'date') {
-    return 'date'
-  }
-  return 'text'
-}
-
 function buildOptionsForField(props: TemplateFieldProps): BindableValueOption[] {
   if (props.bareRowColumns && props.itemColumns) {
     return props.itemColumns.map((col) => ({
@@ -73,7 +66,7 @@ function buildOptionsForField(props: TemplateFieldProps): BindableValueOption[] 
       token: `{{${col.key}}}`,
       label: col.label === col.key ? col.key : `${col.label} (${col.key})`,
       category: 'Row columns' as const,
-      valueType: columnType(col.format),
+      valueType: inferColumnValueType(col.format),
     }))
   }
   return collectBindableValues(props.spec, props.itemColumns, props.previewState)
@@ -99,10 +92,14 @@ function renderBindMetaBadges(entry: BindableValueOption): RemixNode {
   }
   return (
     <span mix={optionMetaRow}>
-      {entry.ddAlias ? <span mix={metaChipDd}>{`DD:${entry.ddAlias}`}</span> : null}
-      {entry.udcCode ? <span mix={metaChipUdc}>{`UDC ${entry.udcCode}`}</span> : null}
+      {entry.ddAlias ? <span mix={[metaChipBase, metaChipDd]}>{`DD:${entry.ddAlias}`}</span> : null}
+      {entry.udcCode ? (
+        <span mix={[metaChipBase, metaChipUdc]}>{`UDC ${entry.udcCode}`}</span>
+      ) : null}
       {prov ? (
-        <span mix={entry.provenance === 'jde' ? metaChipJde : metaChipInferred}>{prov}</span>
+        <span mix={[metaChipBase, entry.provenance === 'jde' ? metaChipJde : metaChipInferred]}>
+          {prov}
+        </span>
       ) : null}
     </span>
   )
@@ -143,11 +140,9 @@ function commitTokenInsertion(
   token: string,
   rerender: () => void,
 ): void {
-  const caret = st.inputEl?.selectionStart ?? st.caret ?? props.value.length
+  const caret = st.inputEl?.selectionStart ?? st.caret
   const inserted = insertTemplateTokenAt(props.value, caret, token)
-  st.menuMode = 'closed'
-  st.pickerFilter = ''
-  st.controller.reset()
+  setVariableMenuMode(st, 'closed')
   st.caret = inserted.caret
   props.onChange(inserted.value)
   rerender()
@@ -164,16 +159,19 @@ function commitTokenInsertion(
   })
 }
 
-function openVariablePicker(
+function setVariableMenuMode(
   st: TemplateFieldState,
-  props: TemplateFieldProps,
-  rerender: () => void,
+  mode: 'closed' | 'picker',
+  rerender?: () => void,
+  props?: TemplateFieldProps,
 ): void {
-  st.caret = st.inputEl?.selectionStart ?? props.value.length
-  st.menuMode = 'picker'
+  if (mode === 'picker' && props) {
+    st.caret = st.inputEl?.selectionStart ?? props.value.length
+  }
+  st.menuMode = mode
   st.pickerFilter = ''
   st.controller.reset()
-  rerender()
+  rerender?.()
 }
 
 function handleFieldKeyDown(
@@ -186,7 +184,7 @@ function handleFieldKeyDown(
   if (st.menuMode === 'closed') {
     if (event.key === ' ' && (event.ctrlKey || event.metaKey)) {
       event.preventDefault()
-      openVariablePicker(st, props, rerender)
+      setVariableMenuMode(st, 'picker', rerender, props)
     }
     return
   }
@@ -196,11 +194,7 @@ function handleFieldKeyDown(
     selectOnTab: true,
     allowHomeEnd: st.menuMode === 'picker',
     onSelect: (chosen) => commitTokenInsertion(st, props, chosen.token, rerender),
-    onEscape: () => {
-      st.menuMode = 'closed'
-      st.pickerFilter = ''
-      rerender()
-    },
+    onEscape: () => setVariableMenuMode(st, 'closed', rerender),
     onRender: rerender,
   })
 }
@@ -214,7 +208,10 @@ function renderSuggestionMenu(options: {
   readonly rerender: () => void
 }): RemixNode {
   const { st, props, grouped, ordered, activeQuery, rerender } = options
-  const pickerCombo = st.controller.comboboxProps(ordered.length > 0, ordered.length)
+  const pickerCombo = st.controller.comboboxProps(
+    st.menuMode === 'picker' && ordered.length > 0,
+    ordered.length,
+  )
 
   return (
     <div mix={[popover, on('mousedown', (event) => event.preventDefault())]}>
@@ -222,10 +219,11 @@ function renderSuggestionMenu(options: {
         {st.menuMode === 'picker' ? (
           <div mix={pickerSearchWrap}>
             <TextInput
-              type="search"
+              type="text"
               size="xs"
               leadingIcon="search"
               autoFocus
+              role={pickerCombo.role}
               ariaAutocomplete={pickerCombo.ariaAutocomplete}
               ariaExpanded={pickerCombo.ariaExpanded}
               ariaControls={pickerCombo.ariaControls}
@@ -251,14 +249,7 @@ function renderSuggestionMenu(options: {
         <button
           type="button"
           aria-label="Close variable suggestions"
-          mix={[
-            popoverCloseBtn,
-            on('click', () => {
-              st.menuMode = 'closed'
-              st.pickerFilter = ''
-              rerender()
-            }),
-          ]}
+          mix={[popoverCloseBtn, on('click', () => setVariableMenuMode(st, 'closed', rerender))]}
         >
           <Icon name="x" size={12} />
         </button>
@@ -312,15 +303,21 @@ function renderTemplateFeedback(
   }
   const unknown = props.bareRowColumns
     ? []
-    : findUnknownTemplateTokens(props.value, props.spec, props.itemColumns, props.previewState)
-  if (unknown.length > 0) {
-    const firstUnknown = unknown[0] ?? ''
-    const suggestion = suggestClosestTemplateToken(firstUnknown, allOptions)
+    : findUnknownTemplateTokenMatches(
+        props.value,
+        props.spec,
+        props.itemColumns,
+        props.previewState,
+        allOptions,
+      )
+  const firstMatch = unknown[0]
+  if (firstMatch !== undefined) {
+    const suggestion = suggestClosestTemplateToken(firstMatch.raw, allOptions)
     return (
       <div mix={warnRow} role="status">
         <span mix={warnCopy}>
           <Icon name="alert" size={12} color={color.dangerText} />
-          {`Unknown variable: ${unknown.map((t) => `{{${t}}}`).join(', ')}`}
+          {`Unknown variable: ${unknown.map((m) => `{{${m.raw}}}`).join(', ')}`}
         </span>
         {suggestion ? (
           <button
@@ -328,7 +325,7 @@ function renderTemplateFeedback(
             mix={[
               quickFixBtn,
               on('click', () => {
-                const next = props.value.replace(`{{${firstUnknown}}}`, suggestion.token)
+                const next = `${props.value.slice(0, firstMatch.start)}${suggestion.token}${props.value.slice(firstMatch.end)}`
                 props.onChange(next)
               }),
             ]}
@@ -343,13 +340,11 @@ function renderTemplateFeedback(
   if (props.bareRowColumns) {
     return null
   }
-  const state = props.previewState
-    ? { ...props.spec.initialState, ...props.previewState }
-    : { ...props.spec.initialState }
-  const resolved = evaluateText(
+  const resolved = evaluateTemplatePreview(
     { $template: props.value },
-    { state, user: { userId: 'JDE_USER', environment: 'JDV920' } },
-  ).trim()
+    props.spec,
+    props.previewState,
+  )
   return (
     <p mix={previewBar}>
       <span mix={previewPill}>Preview</span>
@@ -376,18 +371,14 @@ function renderTemplateInputControl(options: {
   readonly props: TemplateFieldProps
   readonly st: TemplateFieldState
   readonly ordered: readonly BindableValueOption[]
-  readonly isMenuOpen: boolean
-  readonly listboxId: string
-  readonly activeOptionId: string | undefined
+  readonly combo: ComboboxAriaProps
   readonly syncFromInput: (nextValue: string, caretPos: number) => void
   readonly rerender: () => void
 }): RemixNode {
-  const { props, st, ordered, isMenuOpen, listboxId, activeOptionId, syncFromInput, rerender } =
-    options
+  const { props, st, ordered, combo, syncFromInput, rerender } = options
   const closeTriggerOnBlur = () => {
     if (st.menuMode === 'trigger') {
-      st.menuMode = 'closed'
-      rerender()
+      setVariableMenuMode(st, 'closed', rerender)
     }
   }
   if (props.multiline) {
@@ -397,10 +388,10 @@ function renderTemplateInputControl(options: {
         rows={props.rows ?? 3}
         value={props.value}
         placeholder={props.placeholder}
-        aria-autocomplete="list"
-        aria-expanded={isMenuOpen}
-        aria-controls={isMenuOpen ? listboxId : undefined}
-        aria-activedescendant={activeOptionId}
+        aria-autocomplete={combo.ariaAutocomplete}
+        aria-expanded={combo.ariaExpanded}
+        aria-controls={combo.ariaControls}
+        aria-activedescendant={combo.ariaActiveDescendant}
         mix={[
           input,
           areaInput,
@@ -424,11 +415,11 @@ function renderTemplateInputControl(options: {
       size={props.compact ? 'xs' : 'md'}
       value={props.value}
       placeholder={props.placeholder}
-      role="combobox"
-      ariaAutocomplete="list"
-      ariaExpanded={isMenuOpen}
-      ariaControls={isMenuOpen ? listboxId : undefined}
-      ariaActiveDescendant={activeOptionId}
+      role={combo.role}
+      ariaAutocomplete={combo.ariaAutocomplete}
+      ariaExpanded={combo.ariaExpanded}
+      ariaControls={combo.ariaControls}
+      ariaActiveDescendant={combo.ariaActiveDescendant}
       onInputRef={(el) => {
         st.inputEl = el
       }}
@@ -462,16 +453,16 @@ export function TemplateField(handle: Handle<TemplateFieldProps>) {
       st.controller = createListboxController(props.id)
       st.controllerId = props.id
     }
-    const allOptions = buildOptionsForField(props)
+    const isMenuOpen = st.menuMode !== 'closed'
+    const allOptions = isMenuOpen || props.value.includes('{{') ? buildOptionsForField(props) : []
     const activeMatch = findActiveTemplateQuery(props.value, st.caret)
     const query = resolveMenuQuery(st.menuMode, activeMatch?.query, st.pickerFilter)
-    const isMenuOpen = st.menuMode !== 'closed'
     const grouped = isMenuOpen ? groupOptions(filterBindableValues(allOptions, query)) : []
     const ordered = flattenListboxGroups(grouped)
     st.controller.clamp(ordered.length)
     const combo = st.controller.comboboxProps(
-      isMenuOpen,
-      st.menuMode === 'trigger' ? ordered.length : 0,
+      st.menuMode === 'trigger' && ordered.length > 0,
+      ordered.length,
     )
 
     const syncFromInput = (nextValue: string, caretPos: number) => {
@@ -481,7 +472,7 @@ export function TemplateField(handle: Handle<TemplateFieldProps>) {
         st.menuMode = 'trigger'
         st.controller.reset()
       } else if (st.menuMode === 'trigger') {
-        st.menuMode = 'closed'
+        setVariableMenuMode(st, 'closed')
       }
       props.onChange(nextValue)
       rerender()
@@ -502,13 +493,14 @@ export function TemplateField(handle: Handle<TemplateFieldProps>) {
               varTriggerBtn,
               isMenuOpen ? varTriggerBtnOpen : undefined,
               on('mousedown', (event) => event.preventDefault()),
-              on('click', () => {
-                st.caret = st.inputEl?.selectionStart ?? props.value.length
-                st.menuMode = st.menuMode === 'picker' ? 'closed' : 'picker'
-                st.pickerFilter = ''
-                st.controller.reset()
-                rerender()
-              }),
+              on('click', () =>
+                setVariableMenuMode(
+                  st,
+                  st.menuMode === 'picker' ? 'closed' : 'picker',
+                  rerender,
+                  props,
+                ),
+              ),
             ]}
           >
             <Icon name="code" size={12} />
@@ -521,9 +513,7 @@ export function TemplateField(handle: Handle<TemplateFieldProps>) {
             props,
             st,
             ordered,
-            isMenuOpen,
-            listboxId: st.controller.listboxId,
-            activeOptionId: combo.ariaActiveDescendant,
+            combo,
             syncFromInput,
             rerender,
           })}
@@ -874,12 +864,15 @@ const optionMetaRow = css({
   marginTop: '2px',
 })
 
-const metaChipDd = css({
-  fontFamily: font.mono,
+const metaChipBase = css({
   fontSize: typeScale.xxs,
   fontWeight: 600,
   padding: '0 4px',
   borderRadius: '3px',
+})
+
+const metaChipDd = css({
+  fontFamily: font.mono,
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
   color: color.text,
@@ -887,28 +880,17 @@ const metaChipDd = css({
 
 const metaChipUdc = css({
   fontFamily: font.mono,
-  fontSize: typeScale.xxs,
-  fontWeight: 600,
-  padding: '0 4px',
-  borderRadius: '3px',
   background: color.brandTint,
   color: color.brand,
 })
 
 const metaChipJde = css({
-  fontSize: typeScale.xxs,
   fontWeight: 700,
-  padding: '0 4px',
-  borderRadius: '3px',
   background: color.successTint,
   color: color.successText,
 })
 
 const metaChipInferred = css({
-  fontSize: typeScale.xxs,
-  fontWeight: 600,
-  padding: '0 4px',
-  borderRadius: '3px',
   background: color.surfaceSubtle,
   color: color.textSecondary,
 })

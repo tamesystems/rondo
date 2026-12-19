@@ -10,6 +10,7 @@ import {
   findActiveTemplateQuery,
   findUnknownTemplateTokens,
   insertTemplateTokenAt,
+  renderBindingPreviewChip,
   suggestClosestTemplateToken,
 } from './InspectorControls.tsx'
 import { TemplateField } from './TemplateField.tsx'
@@ -240,6 +241,333 @@ describe('TemplateField & typed variable autocomplete', () => {
     ])
     expect(inputEl.getAttribute('aria-activedescendant')).toBe(domOptions[5]?.id)
     expect(domOptions[5]?.getAttribute('aria-selected')).toBe('true')
+
+    container.remove()
+  })
+
+  it('AT1: recognizes spec.derived tokens, evaluates live preview with derivedDefs, and suggests fixes for derived typos', () => {
+    const derivedSpec: StackSpec = {
+      ...SAMPLE_SPEC,
+      derived: {
+        totalQty: { $sum: { from: 'lots', field: 'qty' } },
+      },
+    }
+    const previewState = { lots: [{ qty: 4 }, { qty: 6 }] }
+
+    expect(
+      findUnknownTemplateTokens(
+        'Total: {{derived.totalQty}}',
+        derivedSpec,
+        undefined,
+        previewState,
+      ),
+    ).toEqual([])
+    const bindables = collectBindableValues(derivedSpec, undefined, previewState)
+    expect(
+      bindables.some((v) => v.key === 'derived.totalQty' && v.token === '{{derived.totalQty}}'),
+    ).toBe(true)
+    expect(
+      findUnknownTemplateTokens(
+        'Total: {{derived.totalQyt}}',
+        derivedSpec,
+        undefined,
+        previewState,
+      ),
+    ).toEqual(['derived.totalQyt'])
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    let value = 'Total: {{derived.totalQty}}'
+    const root = createRoot(container)
+    roots.push(root)
+    const rerender = () => {
+      root.render(
+        <div>
+          <TemplateField
+            id="derived-tpl"
+            label="Summary"
+            spec={derivedSpec}
+            previewState={previewState}
+            value={value}
+            onChange={(next) => {
+              value = next
+              rerender()
+            }}
+          />
+          <div data-chip="1">
+            {renderBindingPreviewChip({
+              spec: derivedSpec,
+              expr: { $template: value },
+              previewState,
+            })}
+          </div>
+        </div>,
+      )
+      root.flush()
+    }
+    rerender()
+
+    expect(container.textContent).not.toContain('Unknown variable')
+    expect(container.textContent).toContain('Total: 10')
+    expect(container.querySelector('[data-chip="1"]')?.textContent).toContain('Total: 10')
+
+    // Misspelled derived token is reported as unknown and offers a 1-click quick fix
+    value = 'Total: {{derived.totalQyt}}'
+    rerender()
+    expect(container.textContent).toContain('Unknown variable')
+    const fixBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Use {{derived.totalQty}}'),
+    )
+    expect(fixBtn).not.toBeUndefined()
+    fixBtn?.click()
+    root.flush()
+    expect(value).toBe('Total: {{derived.totalQty}}')
+    expect(container.textContent).not.toContain('Unknown variable')
+    expect(container.textContent).toContain('Total: 10')
+
+    container.remove()
+  })
+
+  it('AT2: replaces exact matched {{ ... }} span when quick-fixing a typo with interior whitespace', () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    let value = 'Check {{ selectedLot.F4108_LOT }} before shipping'
+    const root = createRoot(container)
+    roots.push(root)
+    const rerender = () => {
+      root.render(
+        <TemplateField
+          id="ws-typo-tpl"
+          label="Notice"
+          spec={SAMPLE_SPEC}
+          value={value}
+          onChange={(next) => {
+            value = next
+            rerender()
+          }}
+        />,
+      )
+      root.flush()
+    }
+    rerender()
+
+    expect(container.textContent).toContain('Unknown variable')
+    const fixBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Use {{selectedLot.F4108_LOTN}}'),
+    )
+    expect(fixBtn).not.toBeUndefined()
+    fixBtn?.click()
+    root.flush()
+    expect(value).toBe('Check {{selectedLot.F4108_LOTN}} before shipping')
+
+    container.remove()
+  })
+
+  it('AT3: omits dangling aria-controls and sets aria-expanded="false" when {{ trigger matches zero variables', () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    let value = ''
+    const root = createRoot(container)
+    roots.push(root)
+    const rerender = () => {
+      root.render(
+        <TemplateField
+          id="empty-trigger-tpl"
+          label="Prompt"
+          spec={SAMPLE_SPEC}
+          value={value}
+          onChange={(next) => {
+            value = next
+            rerender()
+          }}
+        />,
+      )
+      root.flush()
+    }
+    rerender()
+
+    const inputEl = container.querySelector('#empty-trigger-tpl') as HTMLInputElement
+    inputEl.value = '{{zzzz_missing'
+    inputEl.setSelectionRange(14, 14)
+    inputEl.dispatchEvent(new Event('input', { bubbles: true }))
+    root.flush()
+
+    expect(container.querySelector('[role="listbox"]')).toBeNull()
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      'No matching variables in this Stack.',
+    )
+    expect(inputEl.getAttribute('aria-controls')).toBeNull()
+    expect(inputEl.getAttribute('aria-expanded')).toBe('false')
+    expect(inputEl.getAttribute('aria-activedescendant')).toBeNull()
+
+    container.remove()
+  })
+
+  it('AT4: picker filter input owns combobox ARIA while open and clears aria-controls on zero matches without main input claiming listbox', () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    let value = 'Prefix '
+    const root = createRoot(container)
+    roots.push(root)
+    const rerender = () => {
+      root.render(
+        <TemplateField
+          id="picker-a11y-tpl"
+          label="Prompt"
+          spec={SAMPLE_SPEC}
+          value={value}
+          onChange={(next) => {
+            value = next
+            rerender()
+          }}
+        />,
+      )
+      root.flush()
+    }
+    rerender()
+
+    const mainInput = container.querySelector('#picker-a11y-tpl') as HTMLInputElement
+    const varsBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Variables'),
+    )
+    expect(varsBtn).not.toBeUndefined()
+    varsBtn?.click()
+    root.flush()
+
+    const filterInput = container.querySelector(
+      'input[aria-label="Filter variables"]',
+    ) as HTMLInputElement
+    const listbox = container.querySelector('[role="listbox"]') as HTMLElement
+    const firstOpt = listbox?.querySelector('[role="option"]') as HTMLElement
+    expect(filterInput).not.toBeNull()
+    expect(listbox).not.toBeNull()
+    expect(filterInput.getAttribute('role')).toBe('combobox')
+    expect(filterInput.getAttribute('aria-expanded')).toBe('true')
+    expect(filterInput.getAttribute('aria-controls')).toBe(listbox.id)
+    expect(filterInput.getAttribute('aria-activedescendant')).toBe(firstOpt.id)
+    // Main input must not claim aria-controls while picker search input owns the listbox
+    expect(mainInput.getAttribute('aria-controls')).toBeNull()
+    expect(mainInput.getAttribute('aria-expanded')).toBe('false')
+    expect(mainInput.getAttribute('aria-activedescendant')).toBeNull()
+
+    // Filtering to zero matches clears aria-controls and sets aria-expanded="false"
+    filterInput.value = 'zzzz_missing'
+    filterInput.dispatchEvent(new Event('input', { bubbles: true }))
+    root.flush()
+
+    expect(container.querySelector('[role="listbox"]')).toBeNull()
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      'No matching variables in this Stack.',
+    )
+    expect(filterInput.getAttribute('role')).toBe('combobox')
+    expect(filterInput.getAttribute('aria-controls')).toBeNull()
+    expect(filterInput.getAttribute('aria-expanded')).toBe('false')
+    expect(filterInput.getAttribute('aria-activedescendant')).toBeNull()
+    expect(mainInput.getAttribute('aria-controls')).toBeNull()
+
+    container.remove()
+  })
+
+  it('AT5: lazily skips option collection on plain closed inputs, avoids duplicate collection, unifies picker transitions, and restores focus/caret on insertion', async () => {
+    let cardsReads = 0
+    const spySpec: StackSpec = {
+      ...SAMPLE_SPEC,
+      get cards() {
+        cardsReads += 1
+        return SAMPLE_SPEC.cards
+      },
+    }
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    let value = 'Plain text without tokens'
+    const root = createRoot(container)
+    roots.push(root)
+    const rerender = () => {
+      root.render(
+        <TemplateField
+          id="lazy-picker-tpl"
+          label="Prompt"
+          spec={spySpec}
+          value={value}
+          onChange={(next) => {
+            value = next
+            rerender()
+          }}
+        />,
+      )
+      root.flush()
+    }
+    rerender()
+
+    // Closed plain-text field must not eagerly collect bindable options
+    expect(cardsReads).toBe(0)
+
+    // With a {{ token, options are collected once (shared with unknown-token validation)
+    value = 'Branch {{branch}}'
+    rerender()
+    expect(cardsReads).toBe(1)
+
+    const mainInput = container.querySelector('#lazy-picker-tpl') as HTMLInputElement
+    const varsBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Variables'),
+    )
+    expect(varsBtn).not.toBeUndefined()
+
+    // Open & close via Variables toggle button
+    varsBtn?.click()
+    root.flush()
+    expect(container.querySelector('input[aria-label="Filter variables"]')).not.toBeNull()
+    varsBtn?.click()
+    root.flush()
+    expect(container.querySelector('input[aria-label="Filter variables"]')).toBeNull()
+
+    // Open via Ctrl+Space & close via Escape
+    mainInput.dispatchEvent(
+      new KeyboardEvent('keydown', { key: ' ', ctrlKey: true, bubbles: true }),
+    )
+    root.flush()
+    const filterAfterCtrl = container.querySelector(
+      'input[aria-label="Filter variables"]',
+    ) as HTMLInputElement
+    expect(filterAfterCtrl).not.toBeNull()
+    filterAfterCtrl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    root.flush()
+    expect(container.querySelector('input[aria-label="Filter variables"]')).toBeNull()
+
+    // Open via Variables button & close via Close button
+    varsBtn?.click()
+    root.flush()
+    const closeBtn = container.querySelector(
+      'button[aria-label="Close variable suggestions"]',
+    ) as HTMLButtonElement
+    expect(closeBtn).not.toBeNull()
+    closeBtn.click()
+    root.flush()
+    expect(container.querySelector('input[aria-label="Filter variables"]')).toBeNull()
+
+    // Insert token via picker and verify focus/caret restoration
+    value = 'Hello world'
+    rerender()
+    mainInput.focus()
+    mainInput.setSelectionRange(6, 6)
+    varsBtn?.click()
+    root.flush()
+    const filterInput = container.querySelector(
+      'input[aria-label="Filter variables"]',
+    ) as HTMLInputElement
+    filterInput.value = 'branch'
+    filterInput.dispatchEvent(new Event('input', { bubbles: true }))
+    root.flush()
+    filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    root.flush()
+    await Promise.resolve()
+
+    expect(value).toBe('Hello {{branch}}world')
+    expect(container.querySelector('[role="listbox"]')).toBeNull()
+    expect(document.activeElement).toBe(mainInput)
+    expect(mainInput.selectionStart).toBe('Hello {{branch}}'.length)
+    expect(mainInput.selectionEnd).toBe('Hello {{branch}}'.length)
 
     container.remove()
   })

@@ -1,11 +1,15 @@
 import { css, on, type RemixNode } from 'remix/component'
 
+import { assertNever } from '@tamesystems/rondo-host'
 import {
+  classifyTemplateToken,
+  evaluateExpr,
   evaluateText,
   formatRelativeDate,
   getBlockChildLists,
   JDE_DATA_DICTIONARY,
   readPath,
+  TEMPLATE_TOKEN_RE,
   walkBlockTree,
   type BindingExpr,
   type FormFieldSpec,
@@ -174,7 +178,7 @@ function inferFieldValueType(kind: string): BindableValueType {
   return 'text'
 }
 
-function inferColumnValueType(format: string | undefined): BindableValueType {
+export function inferColumnValueType(format: string | undefined): BindableValueType {
   if (format === 'number' || format === 'currency') {
     return 'number'
   }
@@ -225,11 +229,28 @@ function summarizeLiveValue(raw: unknown): string | undefined {
   return text.length > 22 ? `${text.slice(0, 21)}…` : text
 }
 
+const PREVIEW_USER = { userId: 'JDE_USER', environment: 'JDV920' } as const
+
 function mergedPreviewState(
   spec: StackSpec,
   previewState?: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
   return previewState ? { ...spec.initialState, ...previewState } : { ...spec.initialState }
+}
+
+/** Evaluates a binding or template expression against merged preview state and `spec.derived`. */
+export function evaluateTemplatePreview(
+  expr: BindingExpr,
+  spec: StackSpec,
+  previewState?: Readonly<Record<string, unknown>>,
+): string {
+  const target: BindingExpr =
+    typeof expr === 'string' && expr.includes('{{') ? { $template: expr } : expr
+  return evaluateText(target, {
+    state: mergedPreviewState(spec, previewState),
+    derivedDefs: spec.derived,
+    user: PREVIEW_USER,
+  }).trim()
 }
 
 function visitBlocksForValues(
@@ -314,6 +335,28 @@ function addCafeOneBindableValues(
   }
 }
 
+function addDerivedBindableValues(
+  spec: StackSpec,
+  state: Readonly<Record<string, unknown>>,
+  seen: Map<string, BindableValueOption>,
+): void {
+  if (!spec.derived) {
+    return
+  }
+  for (const [name, expr] of Object.entries(spec.derived)) {
+    const value = evaluateExpr(expr, { state, derivedDefs: spec.derived, user: PREVIEW_USER })
+    seen.set(`derived.${name}`, {
+      key: `derived.${name}`,
+      token: `{{derived.${name}}}`,
+      label: `${name} (derived)`,
+      category: 'Saved state',
+      valueType: inferRuntimeValueType(value),
+      valuePreview: summarizeLiveValue(value),
+      provenance: 'state',
+    })
+  }
+}
+
 /** Collects categorized form fields, state keys, selected table columns, and user tokens with live value previews. */
 export function collectBindableValues(
   spec: StackSpec,
@@ -359,6 +402,7 @@ export function collectBindableValues(
   for (const card of spec.cards) {
     visitBlocksForValues(card.blocks, state, seen)
   }
+  addDerivedBindableValues(spec, state, seen)
   addCafeOneBindableValues(spec, state, seen)
   if (spec.tags) {
     for (const [tagKey, tagSpec] of Object.entries(spec.tags)) {
@@ -482,47 +526,71 @@ export function renderInsertValuePicker(options: {
   )
 }
 
-const TEMPLATE_TOKEN_RE = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g
-
 function normalizeTemplateToken(token: string): string {
   return token.startsWith('state.') ? token.slice('state.'.length) : token
 }
 
-const IMPLICIT_TEMPLATE_ROOTS = new Set(['user', 'item', 'response', 'step'])
+function isKnownStatePath(
+  path: string,
+  rootKey: string,
+  known: ReadonlySet<string>,
+  rootsWithFields: ReadonlySet<string>,
+): boolean {
+  return (
+    path !== '' &&
+    (known.has(path) ||
+      (!(path.includes('.') && rootsWithFields.has(rootKey)) && known.has(rootKey)))
+  )
+}
 
 function isKnownTemplateToken(
   raw: string,
   known: ReadonlySet<string>,
   rootsWithFields: ReadonlySet<string>,
 ): boolean {
-  if (raw === '' || known.has(raw)) {
+  if (known.has(raw)) {
     return true
   }
-  const normalized = normalizeTemplateToken(raw)
-  if (known.has(normalized)) {
-    return true
+  const ref = classifyTemplateToken(raw)
+  switch (ref.kind) {
+    case 'today':
+      return true
+    case 'response':
+    case 'step':
+      return ref.path !== ''
+    case 'item':
+      return ref.path !== '' && !rootsWithFields.has('item')
+    case 'derived':
+    case 'tag':
+    case 'tagQuality':
+    case 'user':
+      return false
+    case 'state':
+      return isKnownStatePath(ref.path, ref.rootKey, known, rootsWithFields)
+    default:
+      return assertNever(ref)
   }
-  const dot = normalized.indexOf('.')
-  const root = dot > 0 ? normalized.slice(0, dot) : normalized
-  if (dot > 0 && rootsWithFields.has(root)) {
-    return false
-  }
-  return known.has(root) || IMPLICIT_TEMPLATE_ROOTS.has(root)
 }
 
-/** Returns any `{{token}}` references in a template string that do not match known state, row, tag, or user keys. */
-export function findUnknownTemplateTokens(
+export interface UnknownTemplateTokenMatch {
+  readonly raw: string
+  readonly start: number
+  readonly end: number
+}
+
+/** Returns unknown `{{token}}` references with their matched source spans so callers can replace them cleanly. */
+export function findUnknownTemplateTokenMatches(
   text: string,
   spec: StackSpec,
   itemColumns?: readonly TableColumnSpec[],
   previewState?: Readonly<Record<string, unknown>>,
-): string[] {
+  knownOptions?: readonly BindableValueOption[],
+): UnknownTemplateTokenMatch[] {
   if (!text.includes('{{')) {
     return []
   }
-  const known = new Set(
-    collectBindableValues(spec, itemColumns, previewState).map((entry) => entry.key),
-  )
+  const options = knownOptions ?? collectBindableValues(spec, itemColumns, previewState)
+  const known = new Set(options.map((entry) => entry.key))
   const rootsWithFields = new Set<string>()
   for (const key of known) {
     const dot = key.indexOf('.')
@@ -530,14 +598,30 @@ export function findUnknownTemplateTokens(
       rootsWithFields.add(key.slice(0, dot))
     }
   }
-  const unknown: string[] = []
+  const unknown: UnknownTemplateTokenMatch[] = []
+  const seen = new Set<string>()
   for (const match of text.matchAll(TEMPLATE_TOKEN_RE)) {
     const raw = match[1]?.trim() ?? ''
-    if (!isKnownTemplateToken(raw, known, rootsWithFields) && !unknown.includes(raw)) {
-      unknown.push(raw)
+    if (raw !== '' && !isKnownTemplateToken(raw, known, rootsWithFields) && !seen.has(raw)) {
+      seen.add(raw)
+      const start = match.index
+      unknown.push({ raw, start, end: start + match[0].length })
     }
   }
   return unknown
+}
+
+/** Returns any `{{token}}` references in a template string that do not match known state, row, tag, derived, or user keys. */
+export function findUnknownTemplateTokens(
+  text: string,
+  spec: StackSpec,
+  itemColumns?: readonly TableColumnSpec[],
+  previewState?: Readonly<Record<string, unknown>>,
+  knownOptions?: readonly BindableValueOption[],
+): string[] {
+  return findUnknownTemplateTokenMatches(text, spec, itemColumns, previewState, knownOptions).map(
+    (entry) => entry.raw,
+  )
 }
 
 export interface ActiveTemplateQuery {
@@ -686,11 +770,7 @@ export function renderBindingPreviewChip(options: {
   if (!isDynamic || options.expr === undefined) {
     return null
   }
-  const state = mergedPreviewState(options.spec, options.previewState)
-  const resolved = evaluateText(options.expr, {
-    state,
-    user: { userId: 'JDE_USER', environment: 'JDV920' },
-  }).trim()
+  const resolved = evaluateTemplatePreview(options.expr, options.spec, options.previewState)
   return (
     <p mix={livePreviewChip}>
       <span mix={livePreviewLabel}>Preview</span>
