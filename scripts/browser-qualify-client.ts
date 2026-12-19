@@ -443,7 +443,7 @@ export async function runOrchestratorScenario(page: ScenarioPage): Promise<Scena
   await page.waitForText('Export Git Bundle', 'Orchestrator document actions')
   const preAction = page.snapshot()
   await page.clickButton('Export Git Bundle')
-  await page.waitForText('Exported Git review bundle', 'Orchestrator export notice')
+  await page.waitForText('Started download of Git review bundle', 'Orchestrator export notice')
   const postAction = page.snapshot()
 
   const checks: ScenarioCheck[] = []
@@ -464,7 +464,7 @@ export async function runOrchestratorScenario(page: ScenarioPage): Promise<Scena
     'post-action Orchestrator state rendered its local export notice',
     allOf(
       postAction.mode === 'orchestrator',
-      page.hasText('Exported Git review bundle'),
+      page.hasText('Started download of Git review bundle'),
       !postAction.busy,
     ),
     `mode=${postAction.mode} busy=${postAction.busy}`,

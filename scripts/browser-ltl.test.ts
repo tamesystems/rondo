@@ -520,7 +520,7 @@ class FakeOrchestratorPage extends FakePageBase {
       this.texts.push(text)
       return
     }
-    if (text === 'Exported Git review bundle') {
+    if (text === 'Started download of Git review bundle') {
       if (this.#options.missingNotice !== true) {
         this.texts.push(text)
       }
