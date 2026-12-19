@@ -7,6 +7,14 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/deployment-graph-ui.test.tsx",
+            "name": "lists an omitted exception orchestration and confirms its write before live execution"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/deployment-graph-ui.test.tsx",
+            "name": "keeps a linked read unverified during hydration and at preflight after lookup failure"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
             "name": "resolves exception handlers before assessing an otherwise read-only orchestration"
           },
@@ -342,6 +350,10 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/deployment-graph-ui.test.tsx",
+            "name": "isolates same-ID LEX and SREQ effects across a connection switch with a late LEX reply"
+          },
+          {
             "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
             "name": "Quick Publish refuses to name a selected environment that differs from the connected destination"
           },
@@ -460,6 +472,10 @@
       "title": "Displayed data is honest",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-orchestrator/src/deployment-graph-ui.test.tsx",
+            "name": "shows the linked LEX table insert in both the Flow header and Impact footprint"
+          },
           {
             "file": "packages/rondo-orchestrator/src/slice-1c-refs-exports.test.tsx",
             "name": "describes the actual files for orchestration and component exports"
@@ -634,6 +650,14 @@
       "title": "Only Run and explicit live commands cause effects",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-orchestrator/src/deployment-graph-ui.test.tsx",
+            "name": "lists an omitted exception orchestration and confirms its write before live execution"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/deployment-graph-ui.test.tsx",
+            "name": "keeps a linked read unverified during hydration and at preflight after lookup failure"
+          },
           {
             "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
             "name": "blocks Form Service writes, Media Object note writes and UBE submits before reaching live JDE"

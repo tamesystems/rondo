@@ -11,6 +11,7 @@ import {
 
 import {
   classifyExecutionRisk,
+  type DeploymentGraphScope,
   type ExecutionRiskAssessment,
   type ResolvedComponentLookup,
 } from './explorer.ts'
@@ -101,6 +102,7 @@ export interface LiveExecutionPorts {
 type Payload = Readonly<Record<string, unknown>>
 
 export type LiveExecutionRequest = {
+  readonly deploymentScope?: DeploymentGraphScope | undefined
   readonly doc: OrchestrationDocument
   readonly target: ExecutionTargetBinding
   readonly resolvedComponents?: ResolvedComponentLookup | undefined
@@ -241,8 +243,9 @@ export function evaluateExecutionPreflight(
   doc: OrchestrationDocument,
   target: ExecutionTargetBinding,
   resolvedComponents?: ResolvedComponentLookup,
+  deploymentScope?: DeploymentGraphScope,
 ): ExecutionPreflightDecision {
-  const riskAssessment = classifyExecutionRisk(doc, { resolvedComponents })
+  const riskAssessment = classifyExecutionRisk(doc, { resolvedComponents, deploymentScope })
   const blockReasons = collectIdentityBlockReasons(doc, target)
   const confirmReasons: string[] = []
   const warnings: string[] = []
@@ -638,6 +641,7 @@ function captureReview(
     }
     const currentRisk = classifyExecutionRisk(next.doc, {
       resolvedComponents: next.resolvedComponents,
+      deploymentScope: next.deploymentScope,
     })
     return key === reviewKey(next, currentRisk)
   }
@@ -701,6 +705,7 @@ export async function admitLiveExecution(
       ambiguousName: canResolve ? false : target.ambiguousName,
     },
     request.resolvedComponents,
+    request.deploymentScope,
   )
   if (decision.status === 'blocked') {
     return { status: 'blocked', reasons: decision.reasons }

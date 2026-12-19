@@ -45,6 +45,7 @@ type DeploymentView = Readonly<Record<string, unknown>>
 export type ResolvedComponentLookup = ReadonlyMap<string, DeploymentView>
 
 export interface ClassifyExecutionRiskOptions {
+  readonly deploymentScope?: DeploymentGraphScope | undefined
   readonly resolvedComponents?: ResolvedComponentLookup | undefined
   readonly componentId?: StudioComponentId | undefined
 }
@@ -255,16 +256,19 @@ export function classifyExecutionRisk(
   target: OrchestrationDocument | Readonly<Record<string, unknown>>,
   options: ClassifyExecutionRiskOptions = {},
 ): ExecutionRiskAssessment {
-  const { componentId, resolvedComponents } = options
+  const { resolvedComponents, deploymentScope } = options
+  const componentId =
+    options.componentId ?? (deploymentScope?.udoType === 'ORCH' ? 'orchestration' : undefined)
   const omwObjectName = nonEmptyString(target.omwObjectName) ?? 'UNKNOWN_UDO'
   const udoType = componentId ? findComponentDescriptor(componentId).udoType : 'ORCH'
   return buildDeploymentGraphSnapshot({
-    scope: { connectionOrigin: '', environment: '', udoType, omwObjectName },
+    scope: deploymentScope ?? { connectionOrigin: '', environment: '', udoType, omwObjectName },
     generation: 0,
     ...deploymentRoot(target, omwObjectName),
     componentId,
     resolveNode: (key, edge) =>
-      resolvedComponents?.get(key) ?? resolvedComponents?.get(edge.omwObjectName),
+      resolvedComponents?.get(key) ??
+      (deploymentScope ? null : resolvedComponents?.get(edge.omwObjectName)),
   }).risk
 }
 
@@ -406,9 +410,12 @@ export function summarizeOrchestrationNarrative(
   dependencies: readonly UdoDependencyRef[] = [],
   usages: readonly StackOrchestrationUsage[] = [],
   componentId?: StudioComponentId,
-  resolvedComponents?: ResolvedComponentLookup,
+  deployment?: DeploymentGraphSnapshot | ResolvedComponentLookup,
 ): OrchestrationNarrativeSummary {
-  const assessment = classifyExecutionRisk(doc, { componentId, resolvedComponents })
+  const assessment =
+    deployment && 'risk' in deployment
+      ? deployment.risk
+      : classifyExecutionRisk(doc, { componentId, resolvedComponents: deployment })
   const plainSteps: string[] = []
   appendNarrativeSteps(doc.steps, '', plainSteps)
   let totalStepCount = 0
@@ -506,17 +513,24 @@ function recordEffects(
   effects: readonly Effect[],
   map: Map<string, MutableTouchpoint>,
 ): JdeTouchpointAccess {
-  for (const point of extractEffectTouchpoints(effects)) {
-    for (const source of point.sources) {
-      recordTouchpoint(map, point.objectId, point.kind, point.access, source)
-    }
-  }
+  mergeTouchpoints(map, extractEffectTouchpoints(effects))
   if (effects.some((e) => e.kind === 'write-jde')) {
     return 'write'
   }
   return effects.some((e) => e.kind === 'external-io' || e.kind === 'notification')
     ? 'external'
     : 'read'
+}
+
+function mergeTouchpoints(
+  map: Map<string, MutableTouchpoint>,
+  points: readonly JdeObjectTouchpoint[],
+): void {
+  for (const point of points) {
+    for (const source of point.sources) {
+      recordTouchpoint(map, point.objectId, point.kind, point.access, source)
+    }
+  }
 }
 
 function dependencyEffects(
@@ -585,9 +599,15 @@ function sortedTouchpoints(
 export function extractJdeFootprint(
   doc: OrchestrationDocument,
   dependencies: readonly UdoDependencyRef[] = [],
-  resolvedComponents?: ResolvedComponentLookup,
+  deployment?: DeploymentGraphSnapshot | ResolvedComponentLookup,
 ): readonly JdeObjectTouchpoint[] {
   const map = new Map<string, MutableTouchpoint>()
+  let resolvedComponents: ResolvedComponentLookup | undefined
+  if (deployment && 'touchpoints' in deployment) {
+    mergeTouchpoints(map, deployment.touchpoints)
+  } else {
+    resolvedComponents = deployment
+  }
   const docText = `${doc.name} ${doc.description} ${JSON.stringify(doc.rawSnapshot)}`
   scanTextForJdeObjects(docText, 'read', doc.name, map)
   recordEffects(effectsOf(undefined, doc.rawSnapshot, doc.name), map)

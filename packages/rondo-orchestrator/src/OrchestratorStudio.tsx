@@ -59,14 +59,16 @@ import {
   type SchedulerJobHealth,
 } from './debugger-scheduler.ts'
 import * as runs from './run-record.ts'
+import { deploymentScopeKey } from './effects.ts'
 import {
-  classifyExecutionRisk,
+  buildDeploymentGraphSnapshot,
   extractJdeFootprint,
   filterCatalogFaceted,
-  resolveExecutionRiskAsync,
+  resolveDeploymentGraphAsync,
   searchAcrossStudioCatalog,
   summarizeOrchestrationNarrative,
   type CatalogLifecycleFilter,
+  type DeploymentGraphSnapshot,
   type ExecutionRiskAssessment,
   type ExecutionRiskLevel,
   type JdeObjectTouchpoint,
@@ -79,7 +81,6 @@ import {
   STEP_KIND_TABLE,
   getStepKindSpec,
   lintOrchestrationDocument,
-  walkOrchestrationSteps,
   type OrchestrationDocument,
   type OrchestrationStepNode,
   type OrchestrationStepType,
@@ -301,7 +302,9 @@ interface ConnectionScope {
   items: readonly UdoCatalogItem[]
   selectedOmwId?: string | undefined
   doc?: WorkbenchDoc | undefined
-  resolvedDependencyMeta: Map<string, Readonly<Record<string, unknown>>>
+  deploymentGraphGeneration: number
+  deploymentGraph?: DeploymentGraphSnapshot | undefined
+  deploymentGraphFingerprint?: string | undefined
   riskLoading: boolean
   pendingLiveAction?: PendingLiveAction | undefined
   readonly liveConnection: () => EnterpriseOne | undefined
@@ -704,23 +707,44 @@ function buildDraftScopeForUdo(
   }
 }
 
-function classifyWorkbenchRisk(
-  st: StudioWorkbenchState,
-  doc: WorkbenchDoc,
-): ExecutionRiskAssessment {
-  const target =
-    doc.family === 'orchestration' ? viewOrchestrationBaseline(doc) : currentWireSnapshot(doc)
-  return classifyExecutionRisk(target, {
+function invalidateDeploymentGraph(st: ConnectionScope): void {
+  st.deploymentGraphGeneration += 1
+  st.deploymentGraph = undefined
+  st.deploymentGraphFingerprint = undefined
+  st.riskLoad.cancel()
+  st.riskLoading = false
+}
+
+function currentDeploymentGraph(st: ConnectionScope, doc: WorkbenchDoc): DeploymentGraphSnapshot {
+  const connectionOrigin = executionOrigin(st.loadedClient?.endpoint, globalThis.location?.origin)
+  const environment = st.loadedClient?.environment ?? ''
+  const { udoType, omwObjectName, fingerprint, snapshot, name } = doc.server
+  const key = deploymentScopeKey(connectionOrigin, environment, udoType, omwObjectName)
+  const graph = st.deploymentGraph
+  if (
+    graph?.scopeKey === key &&
+    graph.generation === st.deploymentGraphGeneration &&
+    st.deploymentGraphFingerprint === fingerprint
+  ) {
+    return graph
+  }
+  st.deploymentGraph = buildDeploymentGraphSnapshot({
+    scope: { connectionOrigin, environment, udoType, omwObjectName },
+    generation: st.deploymentGraphGeneration,
+    rootView: snapshot,
     componentId: doc.family,
-    resolvedComponents: st.resolvedDependencyMeta,
+    label: name,
+    resolveNode: () => null,
   })
+  st.deploymentGraphFingerprint = fingerprint
+  return st.deploymentGraph
 }
 
 function resolveEffectiveRiskAssessment(
   st: StudioWorkbenchState,
   doc: WorkbenchDoc,
 ): ExecutionRiskAssessment {
-  const assessment = classifyWorkbenchRisk(st, doc)
+  const assessment = currentDeploymentGraph(st, doc).risk
   if (st.riskLoading && !assessment.requiresConfirmation) {
     return {
       ...assessment,
@@ -741,40 +765,40 @@ function hydrateExecutionRiskInBackground(
   ticket: WorkbenchAsyncTicket,
   onRender: () => void,
 ): void {
-  const initial = classifyWorkbenchRisk(st, doc)
-  if (doc.family !== 'orchestration' || initial.unresolvedRefs.length === 0) {
-    st.riskLoad.cancel()
-    st.riskLoading = false
+  const { scope, generation, edges } = currentDeploymentGraph(st, doc)
+  if (edges.length === 0) {
     return
   }
-  const baseline = viewOrchestrationBaseline(doc)
   const riskSeq = st.riskLoad.begin()
   st.riskLoading = true
+  const isCurrent = () =>
+    st.riskLoad.isCurrent(riskSeq) &&
+    isDocumentTicketCurrent(st, ticket) &&
+    st.deploymentGraphGeneration === generation &&
+    st.deploymentGraphFingerprint === doc.server.fingerprint
   const cachingClient: StudioReadClient = {
     ...client,
-    async getSingleUdo(udoType, omwObjectName) {
-      const single = await fetchSingleUdoCached(st, client, udoType, omwObjectName)
-      if (st.riskLoad.isCurrent(riskSeq) && isDocumentTicketCurrent(st, ticket)) {
-        st.resolvedDependencyMeta.set(omwObjectName, single.metaData)
-      }
-      return single
-    },
+    getSingleUdo: (type, id) => fetchSingleUdoCached(st, client, type, id),
   }
-  void resolveExecutionRiskAsync(baseline, {
+  const deployed =
+    doc.family === 'orchestration' ? viewOrchestrationBaseline(doc) : doc.server.snapshot
+  void resolveDeploymentGraphAsync(deployed, {
     client: cachingClient,
+    scope,
+    generation,
     componentId: doc.family,
-    initialResolved: st.resolvedDependencyMeta,
   })
-    .then(() => {
-      if (!st.riskLoad.isCurrent(riskSeq) || !isDocumentTicketCurrent(st, ticket)) {
-        return
+    .then((snapshot) => {
+      if (isCurrent()) {
+        st.deploymentGraph = snapshot
+        st.riskLoading = false
+        onRender()
       }
-      st.riskLoading = false
-      onRender()
     })
     .catch(() => {
-      if (st.riskLoad.isCurrent(riskSeq) && isDocumentTicketCurrent(st, ticket)) {
+      if (isCurrent()) {
         st.riskLoading = false
+        st.error = 'Could not load dependencies. Reopen the UDO and try again.'
         onRender()
       }
     })
@@ -875,6 +899,7 @@ async function loadSelectedUdo(
   item: UdoCatalogItem,
   onRender: () => void,
 ): Promise<void> {
+  invalidateDeploymentGraph(st)
   const seq = st.udoLoad.begin()
   st.docLoadId += 1
   const loadSessionId = st.sessionId
@@ -1014,7 +1039,7 @@ async function loadComponentCatalog(
       st.docLoadId += 1
       st.selectedOmwId = undefined
       st.doc = undefined
-      st.riskLoading = false
+      invalidateDeploymentGraph(st)
       st.lastLiveRun = undefined
       st.dependencies = []
     }
@@ -1126,7 +1151,13 @@ function currentLiveRequest(
   }
   const doc = viewOrchestrationBaseline(st.doc)
   const target = studioLiveTarget(st, client, st.doc, doc, enterpriseOne, confirmed)
-  const common = { doc, target, resolvedComponents: st.resolvedDependencyMeta }
+  const snapshot = currentDeploymentGraph(st, st.doc)
+  const common = {
+    doc,
+    target,
+    resolvedComponents: snapshot.resolvedByScopeKey,
+    deploymentScope: snapshot.scope,
+  }
   if (action === 'suite') {
     return { ...common, cases: st.testCases }
   }
@@ -1544,31 +1575,28 @@ function buildPreservedDraftBundle(draft: StoredPatchDraft): OrchestratorGitBund
 }
 
 function deriveGraphUsesDependencies(
-  draft: OrchestrationDocument,
+  snapshot: DeploymentGraphSnapshot,
   reported: readonly UdoDependencyRef[],
 ): readonly UdoDependencyRef[] {
-  const hasReportedUses = reported.some((d) => d.direction === 'uses')
-  if (hasReportedUses) {
-    return reported
-  }
-  const seen = new Set<string>()
-  const derived: UdoDependencyRef[] = []
-  walkOrchestrationSteps(draft.steps, (step) => {
-    const omwId = step.udoName?.trim()
-    if (!omwId || seen.has(omwId)) {
-      return
+  const dependencies = [...reported]
+  const seen = new Set(
+    reported.filter((d) => d.direction === 'uses').map((d) => udoKey(d.udoType, d.omwObjectName)),
+  )
+  for (const { udoType, omwObjectName, componentId } of snapshot.edges) {
+    const key = udoKey(udoType, omwObjectName)
+    if (seen.has(key)) {
+      continue
     }
-    seen.add(omwId)
-    derived.push({
-      omwObjectName: omwId,
-      name: step.name || omwId,
-      udoType: step.type === 'Rule' ? 'RULE' : 'SREQ',
-      udoSubtype: step.type,
+    seen.add(key)
+    dependencies.push({
+      omwObjectName,
+      name: omwObjectName,
+      udoType,
+      udoSubtype: componentId && findComponentDescriptor(componentId).udoSubtype,
       direction: 'uses',
-      lifecycle: 'shared',
     })
-  })
-  return derived.length > 0 ? [...derived, ...reported] : reported
+  }
+  return dependencies
 }
 
 function formatCatalogItemName(name: string): string {
@@ -2226,15 +2254,16 @@ function renderFlowOrComponentTab(options: {
     return <div mix={centerStack}>{renderReadOnlyNonOrchInspection(doc)}</div>
   }
   const draft = viewOrchestrationDraft(doc)
-  const effectiveDeps = deriveGraphUsesDependencies(draft, st.dependencies)
+  const snapshot = currentDeploymentGraph(st, doc)
+  const effectiveDeps = deriveGraphUsesDependencies(snapshot, st.dependencies)
   const narrative = summarizeOrchestrationNarrative(
     draft,
     effectiveDeps,
     traceOrchestrationImpact(draft, props.stacks ?? []),
     doc.family,
-    st.resolvedDependencyMeta,
+    snapshot,
   )
-  const footprint = extractJdeFootprint(draft, effectiveDeps)
+  const footprint = extractJdeFootprint(draft, effectiveDeps, snapshot)
   const summaryDrawer = st.narrativeExpanded
     ? renderExecutiveNarrativeCard(narrative, {
         footprint,
@@ -2340,13 +2369,16 @@ function renderImpactStudioTab(options: {
   const { st, client, doc, props, onRender } = options
   const id = workbenchDocumentIdentity(doc)
   const orchDraft = doc.family === 'orchestration' ? viewOrchestrationDraft(doc) : undefined
-  const effectiveDeps = orchDraft
-    ? deriveGraphUsesDependencies(orchDraft, st.dependencies)
-    : st.dependencies
+  const snapshot = currentDeploymentGraph(st, doc)
+  const effectiveDeps = deriveGraphUsesDependencies(snapshot, st.dependencies)
   const depAnalysis = analyzeDependencyGraph(id.omwObjectName, id.name, effectiveDeps)
   const allStacks = props.stacks ?? []
   const usages = orchDraft ? traceOrchestrationImpact(orchDraft, allStacks) : []
-  const footprint = extractJdeFootprint(orchDraft ?? toLifecycleEnvelope(doc), effectiveDeps)
+  const footprint = extractJdeFootprint(
+    orchDraft ?? toLifecycleEnvelope(doc),
+    effectiveDeps,
+    snapshot,
+  )
   const usedStackIds = new Set(usages.map((u) => u.stackId))
   const fullStackReports = orchDraft
     ? allStacks
@@ -2660,7 +2692,7 @@ function renderActiveStudioTab(options: {
       graphDiff: diffOrchestrationGraphs(baseline, draft),
       lintIssues: lintOrchestrationDocument(
         draft,
-        deriveGraphUsesDependencies(draft, st.dependencies),
+        deriveGraphUsesDependencies(currentDeploymentGraph(st, doc), st.dependencies),
       ),
       sourceFormat: st.sourceFormat,
       metadataOverride: currentWireSnapshot(doc),
@@ -2757,9 +2789,8 @@ function buildTabLabels(
   stacks: readonly StackSpec[],
 ): readonly TabDescriptor[] {
   const orchDraft = doc.family === 'orchestration' ? viewOrchestrationDraft(doc) : undefined
-  const effectiveDeps = orchDraft
-    ? deriveGraphUsesDependencies(orchDraft, st.dependencies)
-    : st.dependencies
+  const snapshot = currentDeploymentGraph(st, doc)
+  const effectiveDeps = deriveGraphUsesDependencies(snapshot, st.dependencies)
   const usagesCount = orchDraft ? traceOrchestrationImpact(orchDraft, stacks).length : 0
   const diffsCount = diffWorkbenchDocEntries(doc).length
   const lintCount = orchDraft ? lintOrchestrationDocument(orchDraft, effectiveDeps).length : 0
@@ -3077,13 +3108,20 @@ function renderFlowContextTools(options: {
     return null
   }
   const orchDraft = doc.family === 'orchestration' ? viewOrchestrationDraft(doc) : undefined
-  const footprint = extractJdeFootprint(orchDraft ?? toLifecycleEnvelope(doc), st.dependencies)
+  const snapshot = currentDeploymentGraph(st, doc)
+  const effectiveDeps = deriveGraphUsesDependencies(snapshot, st.dependencies)
+  const footprint = extractJdeFootprint(
+    orchDraft ?? toLifecycleEnvelope(doc),
+    effectiveDeps,
+    snapshot,
+  )
   const narrativeSteps = orchDraft
     ? summarizeOrchestrationNarrative(
         orchDraft,
-        st.dependencies,
+        effectiveDeps,
         traceOrchestrationImpact(orchDraft, props.stacks ?? []),
         doc.family,
+        snapshot,
       ).plainSteps.length
     : 0
   const hasChips = footprint.length > 0
@@ -3411,10 +3449,8 @@ function invalidateSavedUdoCaches(
   const omwId = server.omwObjectName
   st.cache.invalidate(udoKey(udoType, omwId))
   st.cache.invalidate(depsKey(udoType, omwId))
-  st.resolvedDependencyMeta.delete(omwId)
   if (server.name !== omwId) {
     st.cache.invalidate(udoKey(udoType, server.name))
-    st.resolvedDependencyMeta.delete(server.name)
   }
 }
 
@@ -3445,45 +3481,44 @@ function handleLifecycleWriteApplied(options: {
     currentDoc.family,
     currentDoc.server.omwObjectName,
   )
+  invalidateDeploymentGraph(st)
   st.cache.invalidate(treeKey(currentDoc.family))
   if (
     action === 'saveAs' ||
     (result.omwObjectName && result.omwObjectName !== currentDoc.server.omwObjectName)
   ) {
-    syncCatalogFamilyAfterNavigation(st, client, currentDoc.family, onRender)
-    onRender()
-    return
-  }
-  invalidateSavedUdoCaches(st, desc.udoType, currentDoc.server)
-  if (action === 'reserve' || action === 'unreserve' || action === 'publish') {
-    const preserved = preserveDraftAcrossLifecycle(scope, {
-      lifecycle: result.lifecycle,
-      serverSourceFingerprint: result.newFingerprint,
-    })
-    if (preserved?.writeError !== undefined) {
-      st.notice = {
-        tone: 'danger',
-        headline: 'Could not store local draft',
-        detail: preserved.writeError,
+    st.cache.invalidate(udoKey(desc.udoType, result.omwObjectName))
+    st.cache.invalidate(depsKey(desc.udoType, result.omwObjectName))
+  } else {
+    invalidateSavedUdoCaches(st, desc.udoType, currentDoc.server)
+    if (action === 'reserve' || action === 'unreserve' || action === 'publish') {
+      const preserved = preserveDraftAcrossLifecycle(scope, {
+        lifecycle: result.lifecycle,
+        serverSourceFingerprint: result.newFingerprint,
+      })
+      if (preserved?.writeError !== undefined) {
+        st.notice = {
+          tone: 'danger',
+          headline: 'Could not store local draft',
+          detail: preserved.writeError,
+        }
       }
+      st.doc = applyWorkbenchLifecycleUpdate(currentDoc, {
+        lifecycle: result.lifecycle,
+        serverFingerprint: result.newFingerprint,
+      })
+    } else {
+      applySaveReplyToStudio({
+        st,
+        scope,
+        currentDoc,
+        ticket,
+        submittedSnapshot,
+        submittedPatches,
+        result,
+      })
     }
-    st.doc = applyWorkbenchLifecycleUpdate(currentDoc, {
-      lifecycle: result.lifecycle,
-      serverFingerprint: result.newFingerprint,
-    })
-    syncCatalogFamilyAfterNavigation(st, client, currentDoc.family, onRender)
-    onRender()
-    return
   }
-  applySaveReplyToStudio({
-    st,
-    scope,
-    currentDoc,
-    ticket,
-    submittedSnapshot,
-    submittedPatches,
-    result,
-  })
   hydrateExecutionRiskInBackground(
     st,
     client,
@@ -3831,7 +3866,7 @@ function createConnectionScope(
     debuggerLoad: createLatestTracker(),
     cache: createResourceCache({ maxEntries: 120, maxPrefetchInFlight: 2 }),
     analysisCache: createOrchestrationAnalysisCache(),
-    resolvedDependencyMeta: new Map(),
+    deploymentGraphGeneration: 1,
     globalSearchMode: false,
     search: '',
     lifecycleFilter: 'all',
@@ -3904,7 +3939,8 @@ function replaceConnectionScope(
   if (prev !== undefined) {
     prev.udoLoad.cancel()
     prev.catalogLoad.cancel()
-    prev.riskLoad.cancel()
+    invalidateDeploymentGraph(prev)
+    scope.deploymentGraphGeneration = prev.deploymentGraphGeneration
     prev.familySyncLoad.cancel()
     prev.navSearchLoad.cancel()
     prev.schemaPeekLoad.cancel()
