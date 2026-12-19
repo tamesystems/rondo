@@ -7,6 +7,18 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/effects.test.ts",
+            "name": "requires confirmation for malformed Logic Extension statements"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/effects.test.ts",
+            "name": "requires confirmation for every malformed service request step"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/effects.test.ts",
+            "name": "agrees on write and external access across BLOB, Table I/O, Message and Notification"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/slice-1c-refs-exports.test.tsx",
             "name": "reports export callback failures for both actions"
           },
@@ -103,6 +115,14 @@
       "title": "No blind repeats, no lost work",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-orchestrator/src/effects.test.ts",
+            "name": "requires resolution of each exception process on a read-only step"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/effects.test.ts",
+            "name": "isolates deployment scope by origin, environment, UDO type and OMW ID"
+          },
           {
             "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
             "name": "refuses publish when no durable journal port is provided and sends nothing"
