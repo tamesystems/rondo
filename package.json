@@ -35,6 +35,7 @@
     "ecosystem:verify-tarballs": "node scripts/verify-tarballs.ts",
     "fuzz:browser": "pnpm run stacks:build && node scripts/browser-ltl.ts --verify-digest --explore",
     "fuzz:orchestrator": "pnpm run stacks:build && node scripts/browser-ltl.ts --verify-digest --explore --mode=orchestrator",
+    "icons:redwood": "node scripts/redwood-icons.ts",
     "ignition:build": "pnpm run ignition:web:build && gradle -p packages/rondo-ignition-module build --no-daemon",
     "ignition:test": "node scripts/check-registry.ts --step=ignition-gateway-tests",
     "ignition:web:build": "pnpm --filter @tamesystems/rondo-ignition-web build",

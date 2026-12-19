@@ -1,0 +1,4 @@
+Redwood Design System - Icon Library by Oracle
+https://www.figma.com/community/file/1671243394957018583/redwood-design-system-icon-library
+Licensed under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+Exported as individual SVGs from Figma. Filenames normalized and grouped by category.

@@ -48,6 +48,16 @@ SOFTWARE.
 
 ---
 
+## Redwood Design System - Icon Library (Oracle)
+
+Applies to `packages/rondo-ui/icons/redwood/**` and the path data generated from those files (`packages/rondo-ui/src/redwood-icons.ts`).
+
+"Redwood Design System - Icon Library" by Oracle, https://www.figma.com/community/file/1671243394957018583/redwood-design-system-icon-library, licensed under Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/.
+
+Changes: individual icons were exported from Figma as SVG, and their path data is rendered inline in the icon's current colour instead of the original `#161513` fill. Rondo is not affiliated with or endorsed by Oracle. Oracle and Redwood are trademarks of Oracle and/or its affiliates; CC BY 4.0 grants no trademark rights.
+
+---
+
 ## Stately AI Agent Skills (`statelyai/skills`)
 
 Applies to `.agents/skills/stately/`, `.agents/skills/inspect-app/`, `.agents/skills/model-based-testing/`, `.agents/skills/state-management/`, and `.agents/skills/xstate-v6/`. The bundled checking engine under `.agents/skills/stately/scripts/engine/` additionally retains its upstream MIT license in `.agents/skills/stately/scripts/engine/LICENSE.md` (`Copyright (c) 2026 Lauren Tan`).

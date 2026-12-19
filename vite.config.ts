@@ -163,6 +163,8 @@ export default defineConfig({
       'packages/rondo-ui/src/kento-tokens.ts',
       'packages/rondo-ui-native/src/kento-tokens.ts',
       'packages/rondo-ui/tokens/**',
+      'packages/rondo-ui/src/redwood-icons.ts',
+      'packages/rondo-ui/icons/**',
     ],
     singleQuote: true,
     semi: false,
