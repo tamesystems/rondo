@@ -6,9 +6,9 @@ import {
   formatTableColumnValue,
   resolveActionAvailability,
   resolveHandheldCardFields,
-  resolveTableRowIdentityKey,
   type HandheldCardFields,
 } from '../block-viewmodels.ts'
+import type { AddressedRow } from '../table-row-model.ts'
 import { evaluatePredicate, formatDisplayValue, type EvalContext } from '../eval.ts'
 import type { JdeLocalePreferences } from '../i18n.ts'
 import type { StackBlock, TableColumnSpec } from '../spec.ts'
@@ -116,9 +116,14 @@ function handleHandheldCardClick(
   event: Event,
   block: Extract<StackBlock, { kind: 'table' }>,
   row: Readonly<Record<string, unknown>>,
+  rowCtx: EvalContext,
   callbacks: BlockCallbacks,
 ): void {
-  if (!block.selectStateKey || (block.rowActions?.length ?? 0) > 0) {
+  const disabled =
+    callbacks.busy ||
+    callbacks.inspectMode === true ||
+    (block.rowActionDisabled !== undefined && evaluatePredicate(block.rowActionDisabled, rowCtx))
+  if (!block.selectStateKey || (block.rowActions?.length ?? 0) > 0 || disabled) {
     return
   }
   if (!(event.target as HTMLElement | null)?.closest('button')) {
@@ -129,11 +134,11 @@ function handleHandheldCardClick(
 function renderHandheldCardRow(
   block: Extract<StackBlock, { kind: 'table' }>,
   fields: HandheldCardFields,
-  row: Readonly<Record<string, unknown>>,
-  idx: number,
+  entry: AddressedRow,
   ctx: EvalContext,
   callbacks: BlockCallbacks,
 ): RemixNode {
+  const { row, sourceIndex: idx, rowKey } = entry
   const rowCtx: EvalContext = { ...ctx, item: row }
   const titleText = readHandheldColText(row, fields.titleCol, `Row ${idx + 1}`)
   const subtitleText = readHandheldColText(row, fields.subtitleCol)
@@ -142,11 +147,11 @@ function renderHandheldCardRow(
   const metricText = formatHandheldColumnText(row, fields.metricCol, callbacks.localePrefs)
   return (
     <div
-      key={resolveTableRowIdentityKey(block, row, idx)}
+      key={rowKey}
       mix={[
         card,
         handheldRowCard,
-        on('click', (event) => handleHandheldCardClick(event, block, row, callbacks)),
+        on('click', (event) => handleHandheldCardClick(event, block, row, rowCtx, callbacks)),
       ]}
     >
       <div mix={handheldCardHead}>
@@ -181,14 +186,14 @@ function renderHandheldCardRow(
 export function renderHandheldTableCards(
   block: Extract<StackBlock, { kind: 'table' }>,
   visibleColumns: readonly TableColumnSpec[],
-  rows: readonly Readonly<Record<string, unknown>>[],
+  rows: readonly AddressedRow[],
   ctx: EvalContext,
   callbacks: BlockCallbacks,
 ): RemixNode {
   const fields = resolveHandheldCardFields(block, visibleColumns)
   return (
     <div mix={handheldCardList}>
-      {rows.map((row, idx) => renderHandheldCardRow(block, fields, row, idx, ctx, callbacks))}
+      {rows.map((entry) => renderHandheldCardRow(block, fields, entry, ctx, callbacks))}
     </div>
   )
 }

@@ -43,19 +43,22 @@ import {
 import type { JdeLocalePreferences } from '../i18n.ts'
 import type { StackBlock, TableColumnSpec, TableRowRuleSpec } from '../spec.ts'
 import {
-  collectTableValidationErrors,
+  buildTableValidationModel,
+  findGridCell,
+  resolveDisplayedRowIds,
+  type AddressedRow,
+} from '../table-row-model.ts'
+import {
   downloadTableCsv,
   downloadTableXlsx,
   formatCellValue,
   formatColumnSummaryValue,
-  groupTableRows,
   isNumericFormat,
   MIXED_CURRENCIES_LABEL,
   nextTableSort,
   paginateRows,
   parseClipboardGrid,
   resolveColumnValue,
-  validateEditableCell,
   type PaginatedSlice,
   type TableCellValidationError,
   type TableRowGroup,
@@ -154,6 +157,7 @@ function handleGridCellEnter(
   block: Extract<StackBlock, { kind: 'table' }>,
   column: TableColumnSpec,
   rowId: number,
+  sel: ReturnType<typeof buildTableSelectionTools>,
   callbacks: BlockCallbacks,
 ): void {
   if (event.key !== 'Enter') {
@@ -161,16 +165,18 @@ function handleGridCellEnter(
   }
   event.preventDefault()
   const root = (event.currentTarget as HTMLElement | null)?.closest('table')
-  const nextSelector = `[data-grid-cell="${block.id}:${rowId + 1}:${column.key}"]`
-  const nextEl = root?.querySelector<HTMLElement>(nextSelector)
-  if (nextEl) {
-    nextEl.focus()
+  const pos = sel.visibleIds.indexOf(rowId)
+  const nextRowId = pos >= 0 ? sel.visibleIds[pos + 1] : undefined
+  const targetKey = `${block.id}:${nextRowId ?? sel.view.rawRowCount}:${column.key}`
+  if (nextRowId !== undefined) {
+    findGridCell(root, targetKey)?.focus()
     return
   }
-  if (block.allowAddRow === true && callbacks.onAddTableRow) {
+  const atEnd = pos === sel.visibleIds.length - 1 && sel.canAppend
+  if (atEnd && block.allowAddRow === true && callbacks.onAddTableRow) {
     callbacks.onAddTableRow(block.rowsPath, block.newRowTemplate)
     queueMicrotask(() => {
-      root?.querySelector<HTMLElement>(nextSelector)?.focus()
+      findGridCell(root, targetKey)?.focus()
     })
   }
 }
@@ -180,6 +186,7 @@ function handleGridCellPaste(
   block: Extract<StackBlock, { kind: 'table' }>,
   column: TableColumnSpec,
   rowId: number,
+  sel: ReturnType<typeof buildTableSelectionTools>,
   callbacks: BlockCallbacks,
 ): void {
   if (callbacks.onPasteTableCells === undefined) {
@@ -190,11 +197,12 @@ function handleGridCellPaste(
   if (matrix === undefined) {
     return
   }
-  const editableCols = block.columns.filter(
+  const editableCols = sel.vp.visibleColumns.filter(
     (col) => col.editable === true && col.formula === undefined && col.template === undefined,
   )
   const startColIdx = editableCols.findIndex((col) => col.key === column.key)
-  if (startColIdx < 0) {
+  const startPos = sel.visibleIds.indexOf(rowId)
+  if (startColIdx < 0 || startPos < 0) {
     return
   }
   event.preventDefault()
@@ -202,6 +210,7 @@ function handleGridCellPaste(
   const pasted = callbacks.onPasteTableCells({
     rowsPath: block.rowsPath,
     startRow: rowId,
+    targetRows: sel.visibleIds.slice(startPos),
     columnKeys: targetKeys,
     matrix,
     allowAddRow: block.allowAddRow === true,
@@ -222,12 +231,13 @@ function renderEditableCell(options: {
   readonly rowId: number
   readonly rawText: string
   readonly disabled: boolean
+  readonly sel: ReturnType<typeof buildTableSelectionTools>
   readonly callbacks: BlockCallbacks
 }): RemixNode {
-  const { block, column, rowId, rawText, disabled, callbacks } = options
+  const { block, column, rowId, rawText, disabled, sel, callbacks } = options
   const ariaLabel = `Edit ${column.label} for row ${rowId + 1}`
   const cellKeyAttr = `${block.id}:${rowId}:${column.key}`
-  const cellError = validateEditableCell(column, rawText)
+  const cellError = sel.validation.errorByCell.get(`${rowId}:${column.key}`)
   if (column.editType === 'select' && column.editOptions && column.editOptions.length > 0) {
     return (
       <Select
@@ -239,7 +249,7 @@ function renderEditableCell(options: {
         value={rawText}
         disabled={disabled}
         options={column.editOptions}
-        onKeyDown={(event) => handleGridCellEnter(event, block, column, rowId, callbacks)}
+        onKeyDown={(event) => handleGridCellEnter(event, block, column, rowId, sel, callbacks)}
         onChange={(nextVal) =>
           callbacks.onUpdateTableCell?.(block.rowsPath, rowId, column.key, nextVal)
         }
@@ -258,8 +268,8 @@ function renderEditableCell(options: {
       numeric={numeric}
       value={rawText}
       disabled={disabled}
-      onKeyDown={(event) => handleGridCellEnter(event, block, column, rowId, callbacks)}
-      onPaste={(event) => handleGridCellPaste(event, block, column, rowId, callbacks)}
+      onKeyDown={(event) => handleGridCellEnter(event, block, column, rowId, sel, callbacks)}
+      onPaste={(event) => handleGridCellPaste(event, block, column, rowId, sel, callbacks)}
       onChange={(nextVal) =>
         callbacks.onUpdateTableCell?.(block.rowsPath, rowId, column.key, nextVal)
       }
@@ -284,6 +294,7 @@ function renderCell(
   column: TableColumnSpec,
   row: Readonly<Record<string, unknown>>,
   rowId: number,
+  sel: ReturnType<typeof buildTableSelectionTools>,
   callbacks: BlockCallbacks,
 ): RemixNode {
   const raw = resolveColumnValue(row, column)
@@ -301,6 +312,7 @@ function renderCell(
       rowId,
       rawText,
       disabled: callbacks.busy,
+      sel,
       callbacks,
     })
   }
@@ -596,6 +608,7 @@ function renderTableRevertButton(
 ): RemixNode {
   if (
     isEditor ||
+    callbacks.inspectMode ||
     callbacks.onRevertTableEdits === undefined ||
     callbacks.dirtyTablePaths?.includes(block.rowsPath) !== true
   ) {
@@ -671,6 +684,7 @@ function renderTableFillToggleButton(options: {
   const { block, isEditor, fillOpen, fillOpenKey, visibleRowCount, callbacks } = options
   if (
     isEditor ||
+    callbacks.inspectMode ||
     block.bulkAction !== undefined ||
     !tableHasEditableColumns(block) ||
     callbacks.onBulkUpdateTableCells === undefined ||
@@ -753,7 +767,7 @@ function renderTableRightTools(options: {
   const showSearch = !isEditor && block.searchable !== false
   const showExport = !isEditor && block.exportable !== false
   const showAddRow =
-    !isEditor && block.allowAddRow === true && callbacks.onAddTableRow !== undefined
+    !isEditor && !callbacks.inspectMode && block.allowAddRow && callbacks.onAddTableRow
   return (
     <div mix={tableRightControls}>
       {showSearch ? (
@@ -806,7 +820,7 @@ function renderTableRightTools(options: {
         hasCustomView,
         callbacks,
       })}
-      {renderIdleBulkButton(block, isEditor, selectedCount)}
+      {renderIdleBulkButton(block, isEditor || callbacks.inspectMode === true, selectedCount)}
       {showExport ? (
         <>
           <Button
@@ -1093,7 +1107,7 @@ function renderBulkSelectionBar(options: {
 }
 
 function renderPaginationFooter(options: {
-  readonly slice: PaginatedSlice<Readonly<Record<string, unknown>>>
+  readonly slice: PaginatedSlice<unknown>
   readonly totalRows: number
   readonly onPage: (nextPage: number) => void
 }): RemixNode {
@@ -1160,6 +1174,7 @@ function renderTableRowActions(options: {
           onPress={() => {
             if (block.selectStateKey !== undefined) {
               callbacks.onSetState(block.selectStateKey, row)
+              callbacks.onSetState(uiStateKey.tableActiveRow(block.id), rowId)
             }
             if (block.rowActions !== undefined) {
               callbacks.onRunActions(block.rowActions, row)
@@ -1184,6 +1199,7 @@ function renderTableRowActions(options: {
             onPress={() => {
               if (block.selectStateKey !== undefined) {
                 callbacks.onSetState(block.selectStateKey, row)
+                callbacks.onSetState(uiStateKey.tableActiveRow(block.id), rowId)
               }
               callbacks.onRunActions(btn.actions, row)
             }}
@@ -1256,6 +1272,9 @@ function rowRuleStyleForTone(tone: TableRowRuleSpec['tone'] | undefined) {
 function isRowActivelySelected(
   row: Readonly<Record<string, unknown>>,
   selectedValue: unknown,
+  rowId: number,
+  activeRaw: unknown,
+  allAddressed: readonly AddressedRow[],
 ): boolean {
   if (selectedValue === undefined || selectedValue === null || typeof selectedValue !== 'object') {
     return false
@@ -1263,7 +1282,10 @@ function isRowActivelySelected(
   if (row === selectedValue) {
     return true
   }
-  return JSON.stringify(row) === JSON.stringify(selectedValue)
+  if (typeof activeRaw !== 'number' || allAddressed.some((c) => c.row === selectedValue)) {
+    return false
+  }
+  return rowId === activeRaw
 }
 
 function isInteractiveRowTarget(target: EventTarget | null): boolean {
@@ -1276,6 +1298,7 @@ function isInteractiveRowTarget(target: EventTarget | null): boolean {
 function activateTableRowSelection(
   block: Extract<StackBlock, { kind: 'table' }>,
   row: Readonly<Record<string, unknown>>,
+  rowId: number,
   ctx: EvalContext,
   callbacks: BlockCallbacks,
 ): void {
@@ -1285,6 +1308,7 @@ function activateTableRowSelection(
   }
   if (block.selectStateKey !== undefined) {
     callbacks.onSetState(block.selectStateKey, row)
+    callbacks.onSetState(uiStateKey.tableActiveRow(block.id), rowId)
   }
   if (block.rowActions !== undefined) {
     callbacks.onRunActions(block.rowActions, row)
@@ -1295,6 +1319,7 @@ function handleTableRowKeyDown(
   event: KeyboardEvent,
   block: Extract<StackBlock, { kind: 'table' }>,
   row: Readonly<Record<string, unknown>>,
+  rowId: number,
   ctx: EvalContext,
   callbacks: BlockCallbacks,
 ): void {
@@ -1310,26 +1335,32 @@ function handleTableRowKeyDown(
     ;(tr?.previousElementSibling as HTMLElement | null)?.focus()
   } else if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault()
-    activateTableRowSelection(block, row, ctx, callbacks)
+    activateTableRowSelection(block, row, rowId, ctx, callbacks)
   }
 }
 
 function resolveTableRowMeta(
   block: Extract<StackBlock, { kind: 'table' }>,
   row: Readonly<Record<string, unknown>>,
+  rowId: number,
   ctx: EvalContext,
   disabled: boolean,
+  sel: ReturnType<typeof buildTableSelectionTools>,
   callbacks: BlockCallbacks,
 ) {
   const matchedRule = matchTableRowRule(block.rowRules, { ...ctx, item: row })
   const selectedVal =
     block.selectStateKey !== undefined ? readPath(ctx.state, block.selectStateKey) : undefined
-  const activelySelected = callbacks.editor === undefined && isRowActivelySelected(row, selectedVal)
+  const activeRaw = readPath(ctx.state, uiStateKey.tableActiveRow(block.id))
+  const activelySelected =
+    callbacks.editor === undefined &&
+    isRowActivelySelected(row, selectedVal, rowId, activeRaw, sel.view.allAddressedRows)
   const clickable =
     !disabled &&
     !callbacks.inspectMode &&
     (block.selectStateKey !== undefined || block.rowActions !== undefined)
-  return { matchedRule, activelySelected, clickable }
+  const rowKey = sel.view.addressByRow.get(row)?.rowKey ?? rowId
+  return { matchedRule, activelySelected, clickable, rowKey }
 }
 
 function buildRowStateMix(options: {
@@ -1354,11 +1385,12 @@ function handleTableRowClick(
   clickable: boolean,
   block: Extract<StackBlock, { kind: 'table' }>,
   row: Readonly<Record<string, unknown>>,
+  rowId: number,
   ctx: EvalContext,
   callbacks: BlockCallbacks,
 ): void {
   if (clickable && !isInteractiveRowTarget(event.target)) {
-    activateTableRowSelection(block, row, ctx, callbacks)
+    activateTableRowSelection(block, row, rowId, ctx, callbacks)
   }
 }
 
@@ -1410,6 +1442,7 @@ function renderTableRow(options: {
   readonly edited: boolean
   readonly checked: boolean
   readonly onToggleCheck: () => void
+  readonly sel: ReturnType<typeof buildTableSelectionTools>
   readonly callbacks: BlockCallbacks
 }): RemixNode {
   const {
@@ -1426,15 +1459,18 @@ function renderTableRow(options: {
     edited,
     checked,
     onToggleCheck,
+    sel,
     callbacks,
   } = options
   const disabled = callbacks.busy || callbacks.editor !== undefined
   const cellDensity = compact ? tdCompact : undefined
-  const { matchedRule, activelySelected, clickable } = resolveTableRowMeta(
+  const { matchedRule, activelySelected, clickable, rowKey } = resolveTableRowMeta(
     block,
     row,
+    rowId,
     ctx,
     disabled,
+    sel,
     callbacks,
   )
   const stateMix = buildRowStateMix({
@@ -1446,7 +1482,7 @@ function renderTableRow(options: {
   })
   return (
     <tr
-      key={rowId}
+      key={rowKey}
       data-row=""
       data-edited={edited ? 'true' : undefined}
       data-selected={activelySelected ? 'true' : undefined}
@@ -1456,10 +1492,12 @@ function renderTableRow(options: {
       tabIndex={clickable ? 0 : undefined}
       mix={[
         ...stateMix,
-        on('click', (event) => handleTableRowClick(event, clickable, block, row, ctx, callbacks)),
+        on('click', (event) =>
+          handleTableRowClick(event, clickable, block, row, rowId, ctx, callbacks),
+        ),
         on('keydown', (event) => {
           if (clickable) {
-            handleTableRowKeyDown(event, block, row, ctx, callbacks)
+            handleTableRowKeyDown(event, block, row, rowId, ctx, callbacks)
           }
         }),
       ]}
@@ -1470,7 +1508,7 @@ function renderTableRow(options: {
           key={column.key}
           mix={[tdStyle, cellDensity, isNumericFormat(column.format) ? tdNumeric : undefined]}
         >
-          {renderCell(block, column, row, rowId, callbacks)}
+          {renderCell(block, column, row, rowId, sel, callbacks)}
         </td>
       ))}
       {showBulkStatus ? renderRowBulkStatusCell(bulkOutcome, cellDensity) : null}
@@ -1485,28 +1523,46 @@ function renderTableRow(options: {
 
 function computeTableView(
   block: Extract<StackBlock, { kind: 'table' }>,
-  allRows: readonly Readonly<Record<string, unknown>>[],
+  allRows: readonly Readonly<Record<string, unknown>>[] | undefined,
   ctx: EvalContext,
   isEditor: boolean,
   prefs: TableViewPrefs,
+  localePrefs?: JdeLocalePreferences,
 ): ResolvedTableView {
-  return resolveTableView({ block, state: ctx.state, allRows, prefs, isEditor })
+  return resolveTableView({ block, state: ctx.state, allRows, prefs, isEditor, localePrefs })
 }
 
 function buildTableSelectionTools(
-  allRows: readonly Readonly<Record<string, unknown>>[],
-  visibleRows: readonly Readonly<Record<string, unknown>>[],
+  block: Extract<StackBlock, { kind: 'table' }>,
+  view: ResolvedTableView,
+  slice: PaginatedSlice<AddressedRow>,
+  vp: ReturnType<typeof resolveTableViewPrefsState>,
   ctx: EvalContext,
-  blockId: string,
   callbacks: BlockCallbacks,
 ) {
-  const selectKey = `__selected_${blockId}`
-  const idByRow = new Map<Readonly<Record<string, unknown>>, number>()
-  allRows.forEach((row, idx) => idByRow.set(row, idx))
-  const selectedIds = readSelectedRowIds(ctx.state, selectKey)
-  const visibleIds = visibleRows.map((row, i) => idByRow.get(row) ?? i)
+  const isEditor = callbacks.editor !== undefined
+  const selectKey = `__selected_${block.id}`
+  const groups = isEditor ? [] : (view.groups ?? [])
+  const { activeGroupBy } = vp
+  const grp = buildTableGroupState({ block, groups, activeGroupBy, ctx, callbacks })
+  const isHandheld = callbacks.viewport === 'handheld' && !isEditor
+  const shown = isHandheld ? [] : grp.groups
+  const { addressByRow: byRow, allAddressedRows: all, rows } = view
+  const visibleIds = resolveDisplayedRowIds(shown, grp.collapsedGroups, slice.items, byRow)
+  const validIds = new Set(all.map((e) => e.sourceIndex))
+  const rawSel = [...readSelectedRowIds(ctx.state, selectKey)]
+  const selectedIds = new Set(rawSel.filter((id) => validIds.has(id)))
   const allVisibleChecked = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id))
-  const selectedRows = allRows.filter((_, idx) => selectedIds.has(idx))
+  const someVisibleChecked = !allVisibleChecked && visibleIds.some((id) => selectedIds.has(id))
+  const picked = all.filter((e) => selectedIds.has(e.sourceIndex)).map((e) => e.row)
+  const selectedRows = callbacks.inspectMode ? [] : picked
+  const atLast = grp.isGrouped ? visibleIds.length === rows.length : slice.page >= slice.totalPages
+  const canAppend =
+    view.filterSelection.kind === 'none' &&
+    !view.searchQuery.trim() &&
+    !view.activeQbeCount &&
+    atLast
+  const validation = buildTableValidationModel(block.columns, all, ctx, isEditor)
 
   const toggleRow = (id: number) => {
     const next = new Set(selectedIds)
@@ -1532,9 +1588,16 @@ function buildTableSelectionTools(
 
   return {
     selectKey,
-    idByRow,
+    grp,
+    isHandheld,
+    vp,
+    view,
+    canAppend,
+    validation,
+    visibleIds,
     selectedIds,
     allVisibleChecked,
+    someVisibleChecked,
     selectedRows,
     toggleRow,
     toggleAllVisible,
@@ -1709,6 +1772,7 @@ function readCollapsedGroups(
 function renderTableGroupHeaderActions(
   block: Extract<StackBlock, { kind: 'table' }>,
   group: TableRowGroup,
+  activeGroupBy: string,
   ctx: EvalContext,
   callbacks: BlockCallbacks,
 ): RemixNode {
@@ -1716,7 +1780,7 @@ function renderTableGroupHeaderActions(
   if (actions.length === 0) {
     return null
   }
-  const groupItem = buildGroupActionItem(group, block.groupBy ?? '')
+  const groupItem = buildGroupActionItem(group, activeGroupBy)
   const groupCtx: EvalContext = { ...ctx, item: groupItem }
   const visibleButtons = actions.filter(
     (btn) => btn.visible === undefined || evaluatePredicate(btn.visible, groupCtx),
@@ -1746,9 +1810,15 @@ function renderTableGroupHeaderActions(
   )
 }
 
+function firstSub(c: TableColumnSpec | undefined, g: TableRowGroup, i: number, chk: boolean) {
+  const s = i === 0 && !chk && c ? g.subtotals[c.key] : undefined
+  return c?.summary && s ? `${c.label}: ${summaryPrefix(c.summary, s)}${s}` : ''
+}
+
 function renderTableGroupHeaderRow(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
   readonly group: TableRowGroup
+  readonly activeGroupBy: string
   readonly groupColLabel: string
   readonly collapsed: boolean
   readonly visibleColumns: readonly TableColumnSpec[]
@@ -1762,6 +1832,7 @@ function renderTableGroupHeaderRow(options: {
   const {
     block,
     group,
+    activeGroupBy,
     groupColLabel,
     collapsed,
     visibleColumns,
@@ -1775,6 +1846,7 @@ function renderTableGroupHeaderRow(options: {
   const rowWord = group.rows.length === 1 ? 'row' : 'rows'
   const aggregates = computeGroupHeaderAggregates(group, block.groupHeader?.aggregates)
   const firstSummaryIdx = visibleColumns.findIndex((col) => group.subtotals[col.key] !== undefined)
+  const firstLabel = firstSub(visibleColumns[0], group, firstSummaryIdx, showCheckboxes)
   const labelSpan =
     firstSummaryIdx === -1
       ? countTableSpanCols(visibleColumns.length, showCheckboxes, showBulkStatus, hasAction)
@@ -1792,15 +1864,16 @@ function renderTableGroupHeaderRow(options: {
             <span mix={groupColTag}>{`${groupColLabel}:`}</span>
             <strong mix={groupValueLabel}>{group.label}</strong>
             <span mix={groupCountPill}>{`${group.rows.length} ${rowWord}`}</span>
+            {firstLabel ? <span mix={groupCountPill}>{firstLabel}</span> : null}
             {aggregates.map((agg) => (
               <span key={agg.label} mix={groupCountPill}>{`${agg.label}: ${agg.formatted}`}</span>
             ))}
           </button>
-          {renderTableGroupHeaderActions(block, group, ctx, callbacks)}
+          {renderTableGroupHeaderActions(block, group, activeGroupBy, ctx, callbacks)}
         </div>
       </td>
       {firstSummaryIdx !== -1
-        ? visibleColumns.slice(firstSummaryIdx).map((col) => {
+        ? visibleColumns.slice(firstLabel ? 1 : firstSummaryIdx).map((col) => {
             const sub = group.subtotals[col.key]
             const numeric = isNumericFormat(col.format) || col.summary === 'count'
             return (
@@ -1859,6 +1932,7 @@ function renderGroupedTableBody(options: {
       renderTableGroupHeaderRow({
         block,
         group,
+        activeGroupBy: sel.vp.activeGroupBy,
         groupColLabel,
         collapsed,
         visibleColumns,
@@ -1872,7 +1946,7 @@ function renderGroupedTableBody(options: {
     )
     if (!collapsed) {
       group.rows.forEach((row, idx) => {
-        const rowId = sel.idByRow.get(row) ?? idx
+        const rowId = sel.view.addressByRow.get(row)?.sourceIndex ?? idx
         rendered.push(
           renderTableRow({
             block,
@@ -1888,6 +1962,7 @@ function renderGroupedTableBody(options: {
             edited: editedRowSet.has(rowId),
             checked: sel.selectedIds.has(rowId),
             onToggleCheck: () => sel.toggleRow(rowId),
+            sel,
             callbacks,
           }),
         )
@@ -1899,7 +1974,7 @@ function renderGroupedTableBody(options: {
 
 function renderTableBodyRows(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
-  readonly sliceItems: readonly Readonly<Record<string, unknown>>[]
+  readonly sliceItems: readonly AddressedRow[]
   readonly groups: readonly TableRowGroup[]
   readonly groupColLabel: string
   readonly collapsedGroups: ReadonlySet<string>
@@ -1928,8 +2003,8 @@ function renderTableBodyRows(options: {
   if (options.groups.length > 0) {
     return renderGroupedTableBody(options)
   }
-  return options.sliceItems.map((row, idx) => {
-    const rowId = options.sel.idByRow.get(row) ?? idx
+  return options.sliceItems.map((entry) => {
+    const { row, sourceIndex: rowId } = entry
     return renderTableRow({
       block: options.block,
       visibleColumns: options.visibleColumns,
@@ -1944,6 +2019,7 @@ function renderTableBodyRows(options: {
       edited: options.editedRowSet.has(rowId),
       checked: options.sel.selectedIds.has(rowId),
       onToggleCheck: () => options.sel.toggleRow(rowId),
+      sel: options.sel,
       callbacks: options.callbacks,
     })
   })
@@ -1983,9 +2059,10 @@ function renderTableHead(options: {
         {showCheckboxes ? (
           <th scope="col" mix={[thStyle, checkboxCell]}>
             <Checkbox
+              key={sel.someVisibleChecked ? 'indet' : 'det'}
               ariaLabel={`Select all visible rows in ${block.title}`}
               checked={sel.allVisibleChecked}
-              indeterminate={!sel.allVisibleChecked && sel.selectedIds.size > 0}
+              indeterminate={sel.someVisibleChecked}
               disabled={callbacks.busy}
               onChange={sel.toggleAllVisible}
             />
@@ -2022,17 +2099,12 @@ function renderTableHead(options: {
 
 function buildTableGroupState(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
-  readonly filteredRows: readonly Readonly<Record<string, unknown>>[]
-  readonly visibleColumns: readonly TableColumnSpec[]
+  readonly groups: readonly TableRowGroup[]
   readonly activeGroupBy: string
   readonly ctx: EvalContext
   readonly callbacks: BlockCallbacks
 }) {
-  const { block, filteredRows, visibleColumns, activeGroupBy, ctx, callbacks } = options
-  const groups =
-    callbacks.editor === undefined && activeGroupBy !== ''
-      ? groupTableRows(filteredRows, activeGroupBy, visibleColumns, callbacks.localePrefs)
-      : []
+  const { block, groups, activeGroupBy, ctx, callbacks } = options
   const collapsedKey = uiStateKey.tableCollapsedGroups(block.id)
   const collapsedGroups =
     groups.length > 0 ? readCollapsedGroups(ctx.state, collapsedKey) : new Set<string>()
@@ -2057,7 +2129,7 @@ function renderTableGrid(options: {
   readonly filteredRows: readonly Readonly<Record<string, unknown>>[]
   readonly activeGroupBy: string
   readonly ctx: EvalContext
-  readonly slice: PaginatedSlice<Readonly<Record<string, unknown>>>
+  readonly slice: PaginatedSlice<AddressedRow>
   readonly totalRows: number
   readonly summary: string
   readonly activeSort: TableSortState | undefined
@@ -2076,17 +2148,14 @@ function renderTableGrid(options: {
     visibleColumns,
     compact,
     filteredRows,
-    activeGroupBy,
     ctx,
     slice,
-    totalRows,
     summary,
     activeSort,
     onToggleSort,
     qbeOpen,
     qbeKey,
     qbeFilters,
-    pageKey,
     showCheckboxes,
     hasAction,
     sel,
@@ -2104,14 +2173,7 @@ function renderTableGrid(options: {
     showBulkStatus,
     hasAction,
   )
-  const grp = buildTableGroupState({
-    block,
-    filteredRows,
-    visibleColumns,
-    activeGroupBy,
-    ctx,
-    callbacks,
-  })
+  const { grp } = sel
   return (
     <>
       <ScrollingTable
@@ -2165,13 +2227,6 @@ function renderTableGrid(options: {
           })}
         </table>
       </ScrollingTable>
-      {grp.isGrouped
-        ? null
-        : renderPaginationFooter({
-            slice,
-            totalRows,
-            onPage: (nextPage) => callbacks.onSetState(pageKey, nextPage),
-          })}
     </>
   )
 }
@@ -2244,7 +2299,7 @@ function renderEmptyTableBlock(
   isEditor: boolean,
   callbacks: BlockCallbacks,
 ): RemixNode {
-  const canAdd = !isEditor && block.allowAddRow === true && callbacks.onAddTableRow !== undefined
+  const canAdd = !isEditor && !callbacks.inspectMode && block.allowAddRow && callbacks.onAddTableRow
   const revertBtn = renderTableRevertButton(block, isEditor, callbacks)
   const statusVm = resolveTableStatusViewModel({
     block,
@@ -2364,9 +2419,7 @@ function renderGridValidationBar(
         size="sm"
         variant="ghost"
         onPress={() => {
-          const el = document.querySelector<HTMLElement>(
-            `[data-grid-cell="${blockId}:${first.rowIndex}:${first.columnKey}"]`,
-          )
+          const el = findGridCell(document, `${blockId}:${first.rowIndex}:${first.columnKey}`)
           el?.focus()
           if (el && typeof el.scrollIntoView === 'function') {
             el.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -2381,7 +2434,7 @@ function renderGridValidationBar(
 
 function renderTableRuntimeBanners(
   block: Extract<StackBlock, { kind: 'table' }>,
-  allRows: readonly Readonly<Record<string, unknown>>[],
+  gridErrors: readonly TableCellValidationError[],
   ctx: EvalContext,
   isEditor: boolean,
   callbacks: BlockCallbacks,
@@ -2391,7 +2444,6 @@ function renderTableRuntimeBanners(
   }
   const pasteMsgKey = uiStateKey.tablePasteMsg(block.id)
   const pasteMsg = formatDisplayValue(readPath(ctx.state, pasteMsgKey))
-  const gridErrors = collectTableValidationErrors(block.columns, allRows)
   return (
     <>
       {renderPasteStatusNotice(pasteMsg, () => callbacks.onSetState(pasteMsgKey, ''))}
@@ -2445,7 +2497,7 @@ function renderTableOptionalPanels(options: {
   const { block, ctx, fillOpen, fillOpenKey, filteredRowIds, vp, handlers, callbacks } = options
   return (
     <>
-      {fillOpen && block.bulkAction === undefined
+      {fillOpen && !callbacks.inspectMode && block.bulkAction === undefined
         ? renderBulkFillControls({
             block,
             ctx,
@@ -2474,7 +2526,7 @@ function renderTableBodySection(options: {
   readonly isPreview: boolean
   readonly vp: ReturnType<typeof resolveTableViewPrefsState>
   readonly view: ReturnType<typeof computeTableView>
-  readonly slice: ReturnType<typeof paginateRows<Readonly<Record<string, unknown>>>>
+  readonly slice: ReturnType<typeof paginateRows<AddressedRow>>
   readonly ctx: EvalContext
   readonly handlers: ReturnType<typeof createTablePrefHandlers>
   readonly pageKey: string
@@ -2513,7 +2565,7 @@ function renderTableBodySection(options: {
     qbeKey: view.qbeKey,
     qbeFilters: view.qbeFilters,
     pageKey,
-    showCheckboxes: !isEditor && block.bulkAction !== undefined,
+    showCheckboxes: !isEditor && !callbacks.inspectMode && block.bulkAction !== undefined,
     hasAction: tableHasActionColumn(block, isEditor, callbacks),
     sel,
     callbacks,
@@ -2558,18 +2610,20 @@ export function renderTableBlock(
     return renderEmptyTableBlock(block, isEditor, callbacks)
   }
   const vp = resolveTableViewPrefsState(block, ctx, isEditor, callbacks)
-  const view = computeTableView(block, allRows, ctx, isEditor, vp.prefs)
+  const previewRows = isPreview ? allRows : undefined
+  const view = computeTableView(block, previewRows, ctx, isEditor, vp.prefs, callbacks.localePrefs)
   const pageKey = uiStateKey.tablePage(block.id)
   const fillOpenKey = uiStateKey.tableFillOpen(block.id)
   const fillOpen = !isEditor && readPath(ctx.state, fillOpenKey) === true
   const rawPage = Number(readPath(ctx.state, pageKey))
   const slice = paginateRows(
-    view.rows,
+    view.addressedRows,
     rawPage > 0 ? rawPage : 1,
     isEditor ? 0 : (block.pageSize ?? 25),
   )
-  const sel = buildTableSelectionTools(allRows, view.rows, ctx, block.id, callbacks)
-  const filteredRowIds = new Set(view.rows.map((row, i) => sel.idByRow.get(row) ?? i))
+  const sel = buildTableSelectionTools(block, view, slice, vp, ctx, callbacks)
+  const filteredRowIds = new Set(view.addressedRows.map((entry) => entry.sourceIndex))
+  const onPage = (p: number) => callbacks.onSetState(pageKey, p)
   const handlers = createTablePrefHandlers({
     block,
     userId: ctx.user.userId,
@@ -2603,7 +2657,7 @@ export function renderTableBlock(
         selectKey: sel.selectKey,
         callbacks,
       })}
-      {renderTableRuntimeBanners(block, allRows, ctx, isEditor, callbacks)}
+      {renderTableRuntimeBanners(block, sel.validation.errors, ctx, isEditor, callbacks)}
       {renderTableOptionalPanels({
         block,
         ctx,
@@ -2635,6 +2689,9 @@ export function renderTableBlock(
         sel,
         callbacks,
       })}
+      {view.rows.length > 0 && (sel.isHandheld || !sel.grp.isGrouped)
+        ? renderPaginationFooter({ slice, totalRows: view.rows.length, onPage })
+        : null}
       {renderTableLoadMoreFooter(block.rowsPath, isEditor, callbacks)}
     </div>
   )

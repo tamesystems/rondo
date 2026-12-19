@@ -620,11 +620,12 @@ export function clearStaleSelectionsForStateKey(
   }
   const next: Record<string, unknown> = { ...state }
   for (const card of spec.cards) {
-    for (const block of card.blocks) {
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'table' && block.rowsPath === targetStateKey) {
         delete next[`__selected_${block.id}`]
+        delete next[`__active_row_${block.id}`]
       }
-    }
+    })
   }
   return next
 }

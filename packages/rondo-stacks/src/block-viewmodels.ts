@@ -28,6 +28,7 @@ import type {
   TableRowRuleSpec,
   TabsPaneSpec,
 } from './spec.ts'
+import { addressRawTableRows, type AddressedRow, type RowAddress } from './table-row-model.ts'
 import {
   computeMetricValue,
   filterRowsByQbe,
@@ -59,6 +60,7 @@ export const uiStateKey = {
   tableSort: (blockId: string): string => `__sort_${blockId}`,
   tablePage: (blockId: string): string => `__page_${blockId}`,
   tableSelected: (blockId: string): string => `__selected_${blockId}`,
+  tableActiveRow: (blockId: string): string => `__active_row_${blockId}`,
   tableCollapsedGroups: (blockId: string): string => `__collapsed_groups_${blockId}`,
   tablePrefs: (blockId: string): string => `__table_prefs_${blockId}`,
   tableViewOpen: (blockId: string): string => `__table_view_open_${blockId}`,
@@ -1180,6 +1182,9 @@ export interface ResolvedTableView {
   readonly qbeKey: string
   readonly qbeOpenKey: string
   readonly allRows: readonly Readonly<Record<string, unknown>>[]
+  readonly rawRowCount: number
+  readonly allAddressedRows: readonly AddressedRow[]
+  readonly addressByRow: ReadonlyMap<Readonly<Record<string, unknown>>, RowAddress>
   readonly filterSelection: TableFilterSelection
   readonly activeFilterEncoded: string
   readonly filterOptions: readonly TableFilterOption[]
@@ -1190,6 +1195,7 @@ export interface ResolvedTableView {
   readonly qbeOpen: boolean
   readonly activeSort: TableSortState | undefined
   readonly rows: readonly Readonly<Record<string, unknown>>[]
+  readonly addressedRows: readonly AddressedRow[]
   readonly groups: readonly TableRowGroup[] | undefined
 }
 
@@ -1272,7 +1278,13 @@ export function buildGroupActionItem(
  */
 export function resolveTableView(options: ResolveTableViewOptions): ResolvedTableView {
   const { block, state, prefs, isEditor = false, localePrefs } = options
-  const allRows = options.allRows ?? toRowRecords(readPath(state, block.rowsPath))
+  const keyOf = (r: Readonly<Record<string, unknown>>, i: number) =>
+    resolveTableRowIdentityKey(block, r, i)
+  const rawSource = options.allRows ?? readPath(state, block.rowsPath)
+  const rawRowCount = Array.isArray(rawSource) ? rawSource.length : 0
+  const allAddressedRows = addressRawTableRows(rawSource, keyOf)
+  const allRows = allAddressedRows.map((entry) => entry.row)
+  const addressByRow = new Map(allAddressedRows.map((e) => [e.row, e]))
   const filterKey = resolveTableFilterStateKey(block)
   const searchKey = uiStateKey.tableSearch(block.id)
   const sortKey = uiStateKey.tableSort(block.id)
@@ -1289,7 +1301,10 @@ export function resolveTableView(options: ResolveTableViewOptions): ResolvedTabl
   const qbeFiltered = filterRowsByQbe(filtered, block.columns, qbe.qbeFilters)
   const searched = searchTableRows(qbeFiltered, block.columns, searchQuery)
   const rows = sortTableRows(searched, activeSort, block.columns)
-  const groups = resolveTableGroups(block, rows, prefs, localePrefs)
+  const addressedRows = rows.map(
+    (row, i) => addressByRow.get(row) ?? { sourceIndex: i, rowKey: keyOf(row, i), row },
+  )
+  const groups = isEditor ? undefined : resolveTableGroups(block, rows, prefs, localePrefs)
 
   return {
     filterKey,
@@ -1297,6 +1312,9 @@ export function resolveTableView(options: ResolveTableViewOptions): ResolvedTabl
     sortKey,
     ...qbe,
     allRows,
+    rawRowCount,
+    allAddressedRows,
+    addressByRow,
     filterSelection,
     activeFilterEncoded: encodeTableFilterOption(filterSelection),
     filterOptions,
@@ -1304,6 +1322,7 @@ export function resolveTableView(options: ResolveTableViewOptions): ResolvedTabl
     searchQuery,
     activeSort,
     rows,
+    addressedRows,
     groups,
   }
 }

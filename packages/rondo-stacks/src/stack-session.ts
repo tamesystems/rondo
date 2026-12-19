@@ -230,6 +230,7 @@ import type {
   StackSpec,
   TableBulkActionSpec,
 } from './spec.ts'
+import { pasteTargetRow } from './table-row-model.ts'
 import { collectTableValidationErrors, readAllowedUrlParams } from './table-utils.ts'
 
 // Pure session controller for executing a StackSpec (zero UI runtime dependency).
@@ -3711,7 +3712,10 @@ export class StackSession {
   }
 
   setState(key: string, value: unknown): void {
-    this.#state = { ...this.#state, [key]: value }
+    const baseState = key.startsWith('__')
+      ? this.#state
+      : clearStaleSelectionsForStateKey(this.#state, key, this.#spec)
+    this.#state = { ...baseState, [key]: value }
     this.#tableBaselines.delete(key)
     this.#editedTableRows.delete(key)
     if (!key.startsWith('__')) {
@@ -3768,7 +3772,8 @@ export class StackSession {
     if (baseline === undefined) {
       return
     }
-    this.#state = { ...this.#state, [rowsPath]: [...baseline] }
+    const baseState = clearStaleSelectionsForStateKey(this.#state, rowsPath, this.#spec)
+    this.#state = { ...baseState, [rowsPath]: [...baseline] }
     this.#stateRevision += 1
     this.#tableBaselines.delete(rowsPath)
     this.#editedTableRows.delete(rowsPath)
@@ -3819,7 +3824,8 @@ export class StackSession {
       }
       this.#editedTableRows.set(rowsPath, shifted)
     }
-    this.#state = { ...this.#state, [rowsPath]: nextRows }
+    const baseState = clearStaleSelectionsForStateKey(this.#state, rowsPath, this.#spec)
+    this.#state = { ...baseState, [rowsPath]: nextRows }
     this.#stateRevision += 1
     this.#dirty = true
     this.#scheduleDraftPersist(rowsPath)
@@ -3939,6 +3945,7 @@ export class StackSession {
   pasteTableCells(options: {
     readonly rowsPath: string
     readonly startRow: number
+    readonly targetRows?: readonly number[] | undefined
     readonly columnKeys: readonly string[]
     readonly matrix: readonly (readonly string[])[]
     readonly allowAddRow: boolean
@@ -3956,7 +3963,10 @@ export class StackSession {
     this.#ensureTableBaseline(rowsPath, baseRows)
     const touched: number[] = []
     for (let rOffset = 0; rOffset < matrix.length; rOffset += 1) {
-      const targetIdx = startRow + rOffset
+      const targetIdx = pasteTargetRow(options.targetRows, startRow, rOffset, baseRows.length)
+      if (targetIdx < 0) {
+        continue
+      }
       if (targetIdx >= baseRows.length) {
         if (!allowAddRow) {
           break
@@ -5744,7 +5754,8 @@ export class StackSession {
       return false
     }
     if (result.changed) {
-      this.#state = { ...this.#state, [action.target]: [...result.rows] }
+      const baseState = clearStaleSelectionsForStateKey(this.#state, action.target, this.#spec)
+      this.#state = { ...baseState, [action.target]: [...result.rows] }
       this.#stateRevision += 1
       this.#tableBaselines.delete(action.target)
       this.#editedTableRows.delete(action.target)

@@ -280,6 +280,26 @@
           {
             "file": "packages/rondo-stacks/src/r5-9-ownership-capability-tickets-recovery.test.ts",
             "name": "retires FSM cleanly on mid-work branch change (no running wedge), gates stale tx sends, enforces unified preflight, and returns truthful stale guarded-write outcomes"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2b-table-row-model.test.tsx",
+            "name": "AT1: addresses raw rows before dropping non-records so editing/deleting row B targets sourceIndex 2"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2b-table-row-model.test.tsx",
+            "name": "AT2: clears stale selections for nested tables on delete/setState and tracks active highlight by row address"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2b-table-row-model.test.tsx",
+            "name": "AT3: scopes select-all and indeterminate tri-state strictly to displayed page/expanded rows"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2b-table-row-model.test.tsx",
+            "name": "AT4: pastes 2x2 matrix strictly along visible filtered rows and visible editable columns"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2b-table-row-model.test.tsx",
+            "name": "AT5: Enter advances along displayed rows and only appends at the true end of the dataset"
           }
         ],
         "steps": [
@@ -399,6 +419,14 @@
           {
             "file": "packages/rondo-ui-native/src/slice-2c-scan-suffix.test.tsx",
             "name": "AT6 (F3): evaluates accumulateSuffix once on untrimmed nativeEvent.text and dispatches \"A.\" for \"A. \""
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2b-table-row-model.test.tsx",
+            "name": "AT6: keeps hidden computed column grouping intact, passes activeGroupBy to group actions, and aligns first-column subtotals"
+          },
+          {
+            "file": "packages/rondo-stacks/src/slice-2b-table-row-model.test.tsx",
+            "name": "AT7: evaluates $item validation rules identically to bulk submit, paginates handheld cards, honors rowActionDisabled, and gates inspectMode toolbar"
           }
         ],
         "steps": [

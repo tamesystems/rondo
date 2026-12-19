@@ -150,6 +150,7 @@ export interface BlockCallbacks {
     | ((options: {
         readonly rowsPath: string
         readonly startRow: number
+        readonly targetRows?: readonly number[] | undefined
         readonly columnKeys: readonly string[]
         readonly matrix: readonly (readonly string[])[]
         readonly allowAddRow: boolean
