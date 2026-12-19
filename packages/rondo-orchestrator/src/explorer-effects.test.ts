@@ -12,6 +12,60 @@ function documentFor(raw: Record<string, unknown>) {
 }
 
 describe('Explorer execution risk and object access', () => {
+  it('requires confirmation for malformed or empty Data Request steps', () => {
+    const browse = { dataRequest: { dataServiceType: 'BROWSE' } }
+    for (const serviceRequestSteps of [[null], {}, [], [browse, null]]) {
+      const risk = classifyExecutionRisk({ serviceRequestSteps }, { componentId: 'data_request' })
+      expect.soft(risk, JSON.stringify(serviceRequestSteps)).toMatchObject({
+        riskLevel: 'unknown-unverified',
+        requiresConfirmation: true,
+      })
+    }
+  })
+
+  it('reports standalone attachment writes by operation and allows BLOB reads', () => {
+    const options = { componentId: 'attachment_request' } as const
+    const blob = (crudOp: string) => ({ blobTableDetails: { crudOp, tableName: 'F00165' } })
+    for (const [meta, operation] of [
+      [blob('INSERT'), 'INSERT'],
+      [{ action: 'UPLOAD' }, 'UPLOAD'],
+    ] as const) {
+      expect.soft(classifyExecutionRisk(meta, options)).toMatchObject({
+        riskLevel: 'mutates-jde',
+        requiresConfirmation: true,
+        findings: [operation],
+      })
+    }
+    expect(classifyExecutionRisk(blob('SELECT'), options)).toMatchObject({
+      riskLevel: 'read-only',
+      requiresConfirmation: false,
+      findings: [],
+    })
+  })
+
+  it('distinguishes JDE writes from external calls in flat component payloads', () => {
+    for (const meta of [
+      { objectName: 'B4100120', functionName: 'F41021Update' },
+      { launchUBERequest: { reportName: 'R42565' } },
+      { type: 'FormRequest', appOID: 'P4113' },
+    ]) {
+      expect.soft(classifyExecutionRisk(meta), JSON.stringify(meta)).toMatchObject({
+        riskLevel: 'mutates-jde',
+        requiresConfirmation: true,
+      })
+    }
+    for (const meta of [
+      { connectorRequest: { connectionName: 'Orders' } },
+      { messageRequest: { messageDetails: {} } },
+      { messageSubject: 'Alert', messageBody: 'Order received' },
+    ]) {
+      expect.soft(classifyExecutionRisk(meta), JSON.stringify(meta)).toMatchObject({
+        riskLevel: 'external-io',
+        requiresConfirmation: true,
+      })
+    }
+  })
+
   it('requires confirmation for malformed native and flat Logic Extension statements', () => {
     const malformedCall = { kind: 'business_function', functionName: 'B4100100', parameters: [] }
     for (const meta of [

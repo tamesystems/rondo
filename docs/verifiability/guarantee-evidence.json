@@ -8,6 +8,18 @@
         "tests": [
           {
             "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "requires confirmation for malformed or empty Data Request steps"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "reports standalone attachment writes by operation and allows BLOB reads"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "distinguishes JDE writes from external calls in flat component payloads"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
             "name": "requires confirmation for malformed native and flat Logic Extension statements"
           },
           {
