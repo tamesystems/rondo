@@ -27,6 +27,8 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
+import { createScopedAsyncGuard } from './document-revision.ts'
+
 // On-demand Studio JDE metadata UI panels wired to `StudioJdeMetadataFacade`.
 // Surfaces explicit Live / Empty / Denied (View Security) / Offline status badges so BAs
 // never confuse JDE security denial or offline fallback with an empty table.
@@ -259,59 +261,63 @@ function renderUdcControlsSection(options: {
   )
 }
 
+const udcKey = (field: FormFieldSpec) => (field.udc ? `${field.udc.sy}/${field.udc.rt}` : '')
+const resolveFacade = (p: FieldMetadataLookupBoxProps) =>
+  p.metadataFacade ?? createStudioJdeMetadataFacade({ enterpriseOne: p.enterpriseOne })
+
 /** Field Inspector Data Dictionary + live F9210 / F0005 UDC lookup panel. */
 export function FieldMetadataLookupBox(handle: Handle<FieldMetadataLookupBoxProps>) {
   let aliasInput = handle.props.field.ddAlias ?? ''
   let lastFieldId = handle.props.field.id
-  let ddLoading = false
+  let lastFacade: object | undefined = handle.props.metadataFacade ?? handle.props.enterpriseOne
+  let facadeRev = 0
   let ddResult: MetadataLookupResult<JdeDataDictionaryEntry, undefined> | undefined
-  let udcLoading = false
   let udcExpanded = false
   let udcResult: MetadataLookupResult<readonly UdcOption[]> | undefined
   let udcLookupKey = ''
-  let ddSeq = 0
-  let udcSeq = 0
-
-  function getFacade(): StudioJdeMetadataFacade {
-    return (
-      handle.props.metadataFacade ??
-      createStudioJdeMetadataFacade({ enterpriseOne: handle.props.enterpriseOne })
-    )
-  }
+  const scope = (k: string) => ({ documentId: lastFieldId, revision: facadeRev, ownerKey: k })
+  const ddGuard = createScopedAsyncGuard(() => scope('dd'), handle.signal)
+  const udcGuard = createScopedAsyncGuard(() => scope(udcKey(handle.props.field)), handle.signal)
 
   async function lookupDd(forceRefresh = false): Promise<void> {
     const query = aliasInput.trim()
     if (query === '') {
       return
     }
-    const seq = ++ddSeq
-    ddLoading = true
+    const token = ddGuard.begin(scope('dd'))
     requestRender(handle)
-    const res = await getFacade().lookupDataDictionaryAlias(query, { forceRefresh })
-    if (seq !== ddSeq) {
+    const res = await resolveFacade(handle.props).lookupDataDictionaryAlias(query, { forceRefresh })
+    if (!ddGuard.isCurrent(token)) {
       return
     }
-    ddLoading = false
+    ddGuard.invalidate()
     ddResult = res
     requestRender(handle)
   }
 
   async function previewUdc(sy: string, rt: string, forceRefresh = false): Promise<void> {
-    const seq = ++udcSeq
-    udcLoading = true
     udcLookupKey = `${sy}/${rt}`
+    const token = udcGuard.begin(scope(udcLookupKey))
     requestRender(handle)
-    const res = await getFacade().lookupUdcValues(sy, rt, { forceRefresh })
-    if (seq !== udcSeq) {
+    const res = await resolveFacade(handle.props).lookupUdcValues(sy, rt, { forceRefresh })
+    if (!udcGuard.isCurrent(token)) {
       return
     }
-    udcLoading = false
+    udcGuard.invalidate()
     udcResult = res
     requestRender(handle)
   }
 
   return () => {
     const { field, onUpdateField, onWireUdcBinding } = handle.props
+    const curFacade: object | undefined = handle.props.metadataFacade ?? handle.props.enterpriseOne
+    if (curFacade !== lastFacade) {
+      lastFacade = curFacade
+      facadeRev += 1
+      ddResult = udcResult = undefined
+      udcExpanded = false
+      udcLookupKey = ''
+    }
     if (field.id !== lastFieldId) {
       lastFieldId = field.id
       aliasInput = field.ddAlias ?? ''
@@ -320,12 +326,14 @@ export function FieldMetadataLookupBox(handle: Handle<FieldMetadataLookupBoxProp
       udcExpanded = false
       udcLookupKey = ''
     }
-    const currentUdcKey = field.udc ? `${field.udc.sy}/${field.udc.rt}` : ''
+    const currentUdcKey = udcKey(field)
     if (udcLookupKey !== '' && udcLookupKey !== currentUdcKey) {
       udcResult = undefined
       udcExpanded = false
       udcLookupKey = ''
     }
+    const ddLoading = ddGuard.isPending(scope('dd'))
+    const udcLoading = udcGuard.isPending(scope(currentUdcKey))
 
     return (
       <div mix={boxStyle} data-dd-metadata-box="true">
@@ -432,28 +440,35 @@ function catalogEntriesFromResult(
 /** Live F9860 Object Librarian search panel for Direct AIS Data Service tables and views. */
 export function DataServiceCatalogSearch(handle: Handle<DataServiceCatalogSearchProps>) {
   let query = ''
-  let loading = false
+  let lastFacade = handle.props.metadataFacade
+  let facadeRev = 0
   let result: MetadataLookupResult<readonly JdeObjectCatalogEntry[]> | undefined
-  let searchSeq = 0
+  const scope = () => ({ documentId: 'f9860-catalog', revision: facadeRev, ownerKey: 'catalog' })
+  const guard = createScopedAsyncGuard(scope, handle.signal)
 
   async function runSearch(forceRefresh = false): Promise<void> {
-    const seq = ++searchSeq
-    loading = true
+    const token = guard.begin(scope())
     requestRender(handle)
     const res = await handle.props.metadataFacade.searchCatalogObjects(query, {
       objectKind: 'all',
       forceRefresh,
       maxPageSize: 30,
     })
-    if (seq !== searchSeq) {
+    if (!guard.isCurrent(token)) {
       return
     }
-    loading = false
+    guard.invalidate()
     result = res
     requestRender(handle)
   }
 
   return () => {
+    if (handle.props.metadataFacade !== lastFacade) {
+      lastFacade = handle.props.metadataFacade
+      facadeRev += 1
+      result = undefined
+    }
+    const loading = guard.isPending(scope())
     const badge = result ? badgeForMetadataResult(result, 'F9860') : undefined
     const items = result ? catalogEntriesFromResult(result) : []
     const selectedUpper = (handle.props.selectedObjectName ?? '').trim().toUpperCase()

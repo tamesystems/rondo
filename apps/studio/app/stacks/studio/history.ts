@@ -93,6 +93,20 @@ export function canRedo<T>(history: SpecHistory<T>): boolean {
   return history.future.length > 0
 }
 
+/** Replaces `present` for an external same-document sync and drops any abandoned redo branch. */
+export function replaceHistoryPresent<T>(h: SpecHistory<T>, next: T, label = h.presentLabel) {
+  return {
+    ...h,
+    present: next,
+    presentLabel: label,
+    presentTimestamp: Date.now(),
+    presentCoalesceKey: undefined,
+    future: [],
+    futureLabels: [],
+    futureTimestamps: [],
+  }
+}
+
 export function undoHistory<T>(history: SpecHistory<T>): SpecHistory<T> {
   const previous = history.past[history.past.length - 1]
   if (previous === undefined) {

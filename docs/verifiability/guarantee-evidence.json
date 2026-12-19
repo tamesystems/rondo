@@ -483,6 +483,22 @@
           {
             "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
             "name": "AT5: transitions scenario back to sample on Reset to sample data and clears sandbox state when switching to empty, error, or unconfirmed"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/JdeMetadataPanels.test.tsx",
+            "name": "AT4: clears DD loading immediately and discards late replies across field switch and facade swap"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/JdeMetadataPanels.test.tsx",
+            "name": "AT4: clears F0005 UDC loading and discards late replies across UDC pair change and facade swap"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/JdeMetadataPanels.test.tsx",
+            "name": "AT4: clears DataServiceCatalogSearch loading and discards late replies when metadataFacade swaps"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-revision-history.test.tsx",
+            "name": "AT3: clears stale scriptFindings immediately when script is edited or stack switches to another non-empty script while lint is pending"
           }
         ],
         "steps": [
@@ -1769,6 +1785,22 @@
           {
             "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
             "name": "E4 refuses a stale Move to… choice after undo and leaves the document unchanged"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-revision-history.test.tsx",
+            "name": "AT1: discards stale onGenerateCard after stack edit, stack switch, or unmount and surfaces notice when mounted"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-revision-history.test.tsx",
+            "name": "AT2: clears dragPreviewSpec and activeDragId immediately on stack switch or revision advance mid-drag and ignores subsequent drag callbacks"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-revision-history.test.tsx",
+            "name": "AT5: clears abandoned redo future on same-ID external sync and reconciles selection and activeCardId on undo/redo/jump/commit"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-revision-history.test.tsx",
+            "name": "AT6: copy toast has no Undo button and delete undo toast is revision-bound and cleared on subsequent edits"
           }
         ],
         "steps": [

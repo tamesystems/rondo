@@ -30,3 +30,38 @@ export function isSameDocumentRevision(
     expected !== undefined && expected.documentId === documentId && expected.revision === revision
   )
 }
+
+export type ScopedAsyncScope = DocumentRevisionToken & { readonly ownerKey: string }
+export type ScopedAsyncToken = ScopedAsyncScope & { readonly seq: number }
+export interface ScopedAsyncGuard {
+  begin(scope: ScopedAsyncScope): ScopedAsyncToken
+  isCurrent(token: ScopedAsyncToken | undefined, scope?: ScopedAsyncScope): boolean
+  isPending(scope: ScopedAsyncScope): boolean
+  invalidate(): void
+}
+/** Tracks `{ documentId, revision, ownerKey, seq }` ownership across async completions and aborts. */
+export function createScopedAsyncGuard(
+  getScope?: () => ScopedAsyncScope,
+  signal?: AbortSignal,
+): ScopedAsyncGuard {
+  let seq = 0
+  let active: ScopedAsyncToken | undefined
+  const same = (a: ScopedAsyncScope, b: ScopedAsyncScope) =>
+    a.documentId === b.documentId && a.revision === b.revision && a.ownerKey === b.ownerKey
+  return {
+    begin: (scope) => {
+      const token: ScopedAsyncToken = { ...scope, seq: ++seq }
+      active = signal?.aborted ? undefined : token
+      return token
+    },
+    isCurrent: (t, s) =>
+      Boolean(
+        !signal?.aborted && t && active?.seq === t.seq && same(t, s ?? getScope?.() ?? active),
+      ),
+    isPending: (s) => Boolean(!signal?.aborted && active && same(active, s)),
+    invalidate: () => {
+      seq += 1
+      active = undefined
+    },
+  }
+}

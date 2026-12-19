@@ -91,8 +91,11 @@ import { createDomSampler, d, startDeclarativeDrag, type Candidate } from './dec
 import {
   advanceDocumentRevision,
   captureDocumentRevision,
+  createScopedAsyncGuard,
   isSameDocumentRevision,
   type DocumentRevisionToken,
+  type ScopedAsyncGuard,
+  type ScopedAsyncToken,
 } from './document-revision.ts'
 import { DriftCheckModal } from './DriftCheckModal.tsx'
 import { extractCardFlowGraph, renderFlowMapView } from './FlowMapView.tsx'
@@ -104,6 +107,7 @@ import {
   jumpToPastHistory,
   pushHistory,
   redoHistory,
+  replaceHistoryPresent,
   undoHistory,
 } from './history.ts'
 import type { AddBlockTarget, StackLifecycleActions } from './InspectorParts.tsx'
@@ -1813,6 +1817,10 @@ interface PendingSandboxRequest {
   readonly seq: number
 }
 
+type StudioStatusToast =
+  | { readonly kind: 'notice'; readonly message: string }
+  | { readonly kind: 'undo'; readonly message: string; readonly revision: number }
+
 interface StudioState {
   history: ReturnType<typeof createHistory<StackSpec | undefined>>
   trackedSpecId: string
@@ -1836,6 +1844,10 @@ interface StudioState {
       }
     | undefined
   activeDragId: string | undefined
+  disposeActiveDrag: (() => void) | undefined
+  generateCardGuard: ScopedAsyncGuard
+  dragGuard: ScopedAsyncGuard
+  scriptLintGuard: ScopedAsyncGuard
   canvasHostEl: HTMLElement | undefined
   canvasProbeRender: ((candidateSpec: StackSpec) => RemixNode) | undefined
   moveMenu: StudioMoveMenuState | undefined
@@ -1851,10 +1863,21 @@ interface StudioState {
   inlineEditTarget: 'stackTitle' | 'cardDesc' | undefined
   canvasInlineRenameKey: string | undefined
   activeOverlay: StudioActiveOverlay
-  undoToast: string | undefined
+  undoToast: StudioStatusToast | undefined
   patchError: string | undefined
   scriptSig: string
   scriptFindings: readonly LintFinding[]
+}
+
+function studioScope(st: StudioState, ownerKey: string) {
+  return { documentId: st.trackedSpecId, revision: st.documentRevision, ownerKey }
+}
+
+function clearActiveDrag(st: StudioState): void {
+  st.dragGuard.invalidate()
+  st.dragPreviewSpec = st.activeDragId = undefined
+  st.disposeActiveDrag?.()
+  st.disposeActiveDrag = undefined
 }
 
 function resetStudioOverlays(st: StudioState): void {
@@ -1872,12 +1895,40 @@ function resetStudioOverlays(st: StudioState): void {
   st.previewRowIndex = 0
   st.moveMenu = undefined
   st.moveAnnouncement = undefined
+  st.scriptSig = ''
+  st.scriptFindings = []
+  clearActiveDrag(st)
 }
 
 function selectInitialStudioCard(st: StudioState, spec: StackSpec): void {
   const initialCard = spec.cards.find((c) => c.id === spec.initialCard) ?? spec.cards[0]
   st.activeCardId = initialCard?.id ?? ''
   st.selection = initialCard ? { kind: 'card', cardId: initialCard.id } : { kind: 'stack' }
+}
+
+function applyStudioHistoryTransition(
+  st: StudioState,
+  nextHistory: ReturnType<typeof createHistory<StackSpec | undefined>>,
+  onChange?: (spec: StackSpec) => void,
+  onRender?: () => void,
+  nextSelection?: StackSelection,
+): void {
+  st.history = nextHistory
+  st.patchError = st.copilotGhostPreview = st.undoToast = undefined
+  st.documentRevision = advanceDocumentRevision(st.documentRevision)
+  clearActiveDrag(st)
+  const present = nextHistory.present
+  if (present !== undefined) {
+    st.selection = reconcileSelectionAfterSpecChange(present, nextSelection ?? st.selection)
+    if ('cardId' in st.selection) {
+      st.activeCardId = st.selection.cardId
+    } else if (!present.cards.some((c) => c.id === st.activeCardId)) {
+      st.activeCardId =
+        (present.cards.find((c) => c.id === present.initialCard) ?? present.cards[0])?.id ?? ''
+    }
+    onChange?.(present)
+  }
+  onRender?.()
 }
 
 function syncStudioState(st: StudioState, spec: StackSpec): void {
@@ -1891,12 +1942,8 @@ function syncStudioState(st: StudioState, spec: StackSpec): void {
     return
   }
   if (st.history.present !== spec) {
-    st.history = { ...st.history, present: spec }
-    st.documentRevision = advanceDocumentRevision(st.documentRevision)
-    st.copilotGhostPreview = undefined
-    st.dragPreviewSpec = undefined
-  }
-  if (!spec.cards.some((c) => c.id === st.activeCardId)) {
+    applyStudioHistoryTransition(st, replaceHistoryPresent(st.history, spec))
+  } else if (!spec.cards.some((c) => c.id === st.activeCardId)) {
     selectInitialStudioCard(st, spec)
   }
 }
@@ -1925,6 +1972,10 @@ function createInitialStudioState(props?: Partial<VisualStudioProps>): StudioSta
     dragPreviewSpec: undefined,
     copilotGhostPreview: undefined,
     activeDragId: undefined,
+    disposeActiveDrag: undefined,
+    generateCardGuard: createScopedAsyncGuard(),
+    dragGuard: createScopedAsyncGuard(),
+    scriptLintGuard: createScopedAsyncGuard(),
     canvasHostEl: undefined,
     canvasProbeRender: undefined,
     moveMenu: undefined,
@@ -1969,9 +2020,12 @@ function launchD2Drag(options: {
       state: () => candidate.state,
     }),
   )
-  const dragToken = captureDocumentRevision(options.st.trackedSpecId, options.st.documentRevision)
+  clearActiveDrag(options.st)
+  const dragToken = options.st.dragGuard.begin(studioScope(options.st, plan.dragKey))
+  const isCurrent = () =>
+    options.st.dragGuard.isCurrent(dragToken, studioScope(options.st, plan.dragKey))
   const dragSpec = d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin')
-  startDeclarativeDrag({
+  options.st.disposeActiveDrag = startDeclarativeDrag({
     event: options.event,
     sourceEl: options.sourceEl,
     hostEl: options.hostEl,
@@ -1983,28 +2037,31 @@ function launchD2Drag(options: {
       renderCandidate: options.renderCandidate,
     }),
     dragSpec,
-    validateCommit: () =>
-      isSameDocumentRevision(dragToken, options.st.trackedSpecId, options.st.documentRevision),
+    validateCommit: isCurrent,
     onPreview: (nextSpec, activeKey) => {
+      if (!isCurrent()) {
+        return
+      }
       options.st.dragPreviewSpec = nextSpec
       options.st.activeDragId = activeKey
       options.onRender()
     },
     onCommit: (finalSpec) => {
-      options.st.dragPreviewSpec = undefined
-      options.st.activeDragId = undefined
-      if (
-        finalSpec !== options.spec &&
-        isSameDocumentRevision(dragToken, options.st.trackedSpecId, options.st.documentRevision)
-      ) {
+      if (!isCurrent()) {
+        return
+      }
+      clearActiveDrag(options.st)
+      if (finalSpec !== options.spec) {
         options.onCommit(finalSpec)
       } else {
         options.onRender()
       }
     },
     onCancel: () => {
-      options.st.dragPreviewSpec = undefined
-      options.st.activeDragId = undefined
+      if (!isCurrent()) {
+        return
+      }
+      clearActiveDrag(options.st)
       options.onRender()
     },
   })
@@ -2660,6 +2717,25 @@ function renderBlockPickerOverlay(options: {
   )
 }
 
+function beginGenerateCard(st: StudioState, onRender: () => void): ScopedAsyncToken {
+  const token = st.generateCardGuard.begin(studioScope(st, 'generateCard'))
+  closeStudioOverlay(st)
+  onRender()
+  return token
+}
+
+function isGenerateCardCurrent(st: StudioState, token: ScopedAsyncToken, onRender: () => void) {
+  if (st.ownerSignal?.aborted) {
+    return false
+  }
+  const ok = st.generateCardGuard.isCurrent(token, studioScope(st, 'generateCard'))
+  if (!ok) {
+    st.undoToast = { kind: 'notice', message: 'Skipped generated card; stack changed.' }
+    onRender()
+  }
+  return ok
+}
+
 function renderStudioOverlays(options: {
   readonly st: StudioState
   readonly spec: StackSpec
@@ -2668,7 +2744,7 @@ function renderStudioOverlays(options: {
   readonly lastFailedTrace?: SimulatorCallTrace | undefined
   readonly onSelect: (next: StackSelection) => void
   readonly onPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
-  readonly onCommitSpec: (nextSpec: StackSpec) => void
+  readonly onCommitSpec: (nextSpec: StackSpec, nextSelection?: StackSelection) => void
   readonly onRender: () => void
 }): RemixNode {
   const { st, spec } = options
@@ -2712,8 +2788,7 @@ function renderStudioOverlays(options: {
             )
           }}
           onGenerateCard={(orch, mode, target) => {
-            closeStudioOverlay(st)
-            options.onRender()
+            const token = beginGenerateCard(st, options.onRender)
             const client = options.enterpriseOne.client
             const loadJargon =
               client.callAISService !== undefined && orch.inputs.length > 0
@@ -2723,6 +2798,9 @@ function renderStudioOverlays(options: {
                   ).catch(() => undefined)
                 : Promise.resolve(undefined)
             void loadJargon.then((jargonLabels) => {
+              if (!isGenerateCardCurrent(st, token, options.onRender)) {
+                return
+              }
               const generated = generateCardFromOrchestration({
                 orchestration: orch,
                 mode,
@@ -2730,8 +2808,7 @@ function renderStudioOverlays(options: {
                 jargonLabels,
               })
               const nextSpec = applyGeneratedCardToSpec(spec, generated)
-              options.onCommitSpec(nextSpec)
-              options.onSelect({ kind: 'card', cardId: generated.card.id })
+              options.onCommitSpec(nextSpec, { kind: 'card', cardId: generated.card.id })
             })
           }}
           onClose={() => {
@@ -2819,14 +2896,8 @@ function stepStudioHistory(
   if (!allowed) {
     return
   }
-  st.history = direction === 'undo' ? undoHistory(st.history) : redoHistory(st.history)
-  st.documentRevision = advanceDocumentRevision(st.documentRevision)
-  st.copilotGhostPreview = undefined
-  st.dragPreviewSpec = undefined
-  if (st.history.present !== undefined) {
-    onChange(st.history.present)
-  }
-  onRender()
+  const next = direction === 'undo' ? undoHistory(st.history) : redoHistory(st.history)
+  applyStudioHistoryTransition(st, next, onChange, onRender)
 }
 
 function jumpToPreflightFinding(
@@ -2931,19 +3002,12 @@ function jumpStudioHistory(
   onChange: (spec: StackSpec) => void,
   onRender: () => void,
 ): void {
-  st.history =
+  const next =
     target.kind === 'past'
       ? jumpToPastHistory(st.history, target.index)
       : jumpToFutureHistory(st.history, target.index)
-  st.documentRevision = advanceDocumentRevision(st.documentRevision)
-  st.copilotGhostPreview = undefined
-  st.dragPreviewSpec = undefined
   closeStudioOverlay(st)
-  if (st.history.present !== undefined) {
-    st.selection = reconcileSelectionAfterSpecChange(st.history.present, st.selection)
-    onChange(st.history.present)
-  }
-  onRender()
+  applyStudioHistoryTransition(st, next, onChange, onRender)
 }
 
 function patchCoalesceKey(patch: StackPatch): string | undefined {
@@ -2975,14 +3039,8 @@ function commitStudioSpec(
   label?: string,
   coalesceKey?: string,
 ): void {
-  st.patchError = undefined
-  st.documentRevision = advanceDocumentRevision(st.documentRevision)
-  st.copilotGhostPreview = undefined
-  st.dragPreviewSpec = undefined
-  st.history = pushHistory(st.history, nextSpec, label, coalesceKey)
-  st.selection = reconcileSelectionAfterSpecChange(nextSpec, nextSelection ?? st.selection)
-  onChange(nextSpec)
-  onRender()
+  const next = pushHistory(st.history, nextSpec, label, coalesceKey)
+  applyStudioHistoryTransition(st, next, onChange, onRender, nextSelection)
 }
 
 function applyStudioPatch(
@@ -2992,12 +3050,12 @@ function applyStudioPatch(
   onChange: (spec: StackSpec) => void,
   onRender: () => void,
   nextSelection?: StackSelection,
-): void {
+): boolean {
   const res = applyStackPatch(baseSpec, patch)
   if (!res.ok) {
     st.patchError = res.errors.join(' ')
     onRender()
-    return
+    return false
   }
   commitStudioSpec(
     st,
@@ -3008,6 +3066,7 @@ function applyStudioPatch(
     describePatchLabel(patch, baseSpec),
     patchCoalesceKey(patch),
   )
+  return true
 }
 
 function openStudioOverlay(
@@ -3235,17 +3294,23 @@ function syncScriptLint(
   onRender: () => void,
 ): void {
   const nextScriptSig = JSON.stringify(viewSpec.scripts ?? {})
-  if (nextScriptSig === st.scriptSig) {
+  const nextKey = `${st.trackedSpecId}\0${nextScriptSig}`
+  if (nextKey === st.scriptSig) {
     return
   }
-  st.scriptSig = nextScriptSig
+  st.scriptSig = nextKey
+  st.scriptFindings = []
+  st.scriptLintGuard.invalidate()
   if (Object.keys(viewSpec.scripts ?? {}).length === 0) {
-    st.scriptFindings = []
     return
   }
+  const token = st.scriptLintGuard.begin(studioScope(st, nextScriptSig))
   queueTask(() => {
     void lintStackScripts(viewSpec).then((results) => {
-      if (st.scriptSig === nextScriptSig) {
+      if (
+        !st.ownerSignal?.aborted &&
+        st.scriptLintGuard.isCurrent(token, studioScope(st, nextScriptSig))
+      ) {
         st.scriptFindings = results
         onRender()
       }
@@ -3300,7 +3365,7 @@ function bindStudioShortcuts(options: {
       const found = card ? findBlockById(card.blocks, sel.blockId) : undefined
       if (found) {
         copiedBlockClipboard = structuredClone(found)
-        st.undoToast = `Copied ${found.kind} block`
+        st.undoToast = { kind: 'notice', message: `Copied ${found.kind} block` }
         onRender()
       }
     },
@@ -3350,7 +3415,7 @@ interface StudioWorkspaceBuilderArgs {
   readonly stackActions: VisualStudioProps['stackActions']
   readonly setSelection: (next: StackSelection) => void
   readonly commitSpec: (nextSpec: StackSpec, nextSelection?: StackSelection) => void
-  readonly applyPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
+  readonly applyPatch: (patch: StackPatch, nextSelection?: StackSelection) => boolean
   readonly duplicateSelection: (target: StackSelection) => void
   readonly openOverlay: (overlay: StudioActiveOverlay) => void
   readonly onOpenMoveMenu: (target: StackDragTarget, anchor: HTMLElement) => void
@@ -3656,8 +3721,10 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
     },
     onPatch: applyPatch,
     onDeleteBlockWithToast: (cardId, blockId) => {
-      st.undoToast = 'Removed block'
-      applyPatch({ op: 'removeBlock', cardId, blockId }, { kind: 'card', cardId })
+      if (applyPatch({ op: 'removeBlock', cardId, blockId }, { kind: 'card', cardId })) {
+        st.undoToast = { kind: 'undo', message: 'Removed block', revision: st.documentRevision }
+        onRender()
+      }
     },
     onOpenAddBlock: (target) =>
       openOverlay(target ? openAddBlockOverlay(target) : STUDIO_OVERLAY_NONE),
@@ -3745,20 +3812,17 @@ function renderUndoToast(
   if (st.undoToast === undefined) {
     return null
   }
-  return (
-    <div role="status" mix={undoToastBar} data-studio-undo-toast="true">
-      <span>{st.undoToast}</span>
-      <Button
-        size="sm"
-        variant="secondary"
-        disabled={!canUndo(st.history)}
-        onPress={() => {
-          st.undoToast = undefined
-          stepHistory('undo')
-        }}
-      >
+  const toast = st.undoToast
+  const undoBtn =
+    toast.kind === 'undo' && toast.revision === st.documentRevision && canUndo(st.history) ? (
+      <Button size="sm" variant="secondary" onPress={() => stepHistory('undo')}>
         Undo
       </Button>
+    ) : null
+  return (
+    <div role="status" mix={undoToastBar} data-studio-undo-toast="true">
+      <span>{toast.message}</span>
+      {undoBtn}
       <Button
         size="sm"
         variant="ghost"
@@ -3921,7 +3985,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           lastFailedTrace: handle.props.lastFailedTrace,
           onSelect: setSelection,
           onPatch: applyPatch,
-          onCommitSpec: (nextSpec) => commitSpec(nextSpec),
+          onCommitSpec: commitSpec,
           onRender,
         })}
         {renderConnectedWorkspace({

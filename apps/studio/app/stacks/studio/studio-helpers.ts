@@ -1,4 +1,4 @@
-import { assert } from '@tamesystems/rondo-host'
+import { assert, assertNever } from '@tamesystems/rondo-host'
 import {
   LEAF_DEFS,
   applyStackPatch,
@@ -45,16 +45,51 @@ export function collectAllCardFieldIds(card: StackCard): string[] {
   return ids
 }
 
+function reconcileCardMemberSelection(
+  card: StackCard,
+  selection: Extract<StackSelection, { readonly kind: 'card' | 'block' | 'column' | 'action' }>,
+): StackSelection {
+  const fallback: StackSelection = { kind: 'card', cardId: card.id }
+  switch (selection.kind) {
+    case 'card':
+      return selection
+    case 'block':
+      return findBlockInTree(card.blocks, selection.blockId) ? selection : fallback
+    case 'column':
+      return collectTableColumnKeys(card, selection.tableId).includes(selection.columnKey)
+        ? selection
+        : fallback
+    case 'action': {
+      const b = findBlockInTree(card.blocks, selection.blockId)
+      return b && findButtonOnBlock(b, selection.buttonId) ? selection : fallback
+    }
+    default:
+      return assertNever(selection)
+  }
+}
+
 export function reconcileSelectionAfterSpecChange(
   spec: StackSpec,
   selection: StackSelection,
 ): StackSelection {
-  if (selection.kind !== 'field') {
-    return selection
+  if (!('cardId' in selection)) {
+    switch (selection.kind) {
+      case 'stack':
+        return selection
+      case 'orchestration':
+        return Object.hasOwn(spec.orchestrations, selection.key) ? selection : { kind: 'stack' }
+      case 'script':
+        return spec.scripts?.[selection.scriptId] ? selection : { kind: 'stack' }
+      default:
+        return assertNever(selection)
+    }
   }
   const card = spec.cards.find((c) => c.id === selection.cardId)
   if (!card) {
-    return selection
+    return { kind: 'stack' }
+  }
+  if (selection.kind !== 'field') {
+    return reconcileCardMemberSelection(card, selection)
   }
   let matchedFormId: string | undefined
   walkBlockTree(card.blocks, (block) => {
@@ -62,7 +97,9 @@ export function reconcileSelectionAfterSpecChange(
       matchedFormId = block.id
     }
   })
-  return matchedFormId !== undefined ? { ...selection, formId: matchedFormId } : selection
+  return matchedFormId !== undefined
+    ? { ...selection, formId: matchedFormId }
+    : { kind: 'card', cardId: card.id }
 }
 
 export function collectFormFieldIds(card: StackCard, formId: string): string[] {
