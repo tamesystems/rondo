@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -34,7 +42,7 @@ afterEach(() => {
 function createDiskStorage(): { readonly dir: string; readonly storage: StackStorage } {
   const dir = mkdtempSync(join(tmpdir(), 'rondo-wave3-checkpoint-'))
   tempDirs.push(dir)
-  const fileFor = (key: string) => join(dir, `${encodeURIComponent(key)}.json`)
+  const fileFor = (key: string) => join(dir, `${Buffer.from(key, 'utf8').toString('hex')}.json`)
   const storage: StackStorage = {
     getItem(key) {
       const target = fileFor(key)
@@ -113,7 +121,7 @@ const MUTATION_SPEC: StackSpec = {
 
 describe('Wave 3 single-mutation JournalStore durability', () => {
   it('persists new uncertain single-mutation checkpoints as v1 JournalRecord envelopes and quarantines corrupt records fail-closed', async () => {
-    const { storage } = createDiskStorage()
+    const { dir, storage } = createDiskStorage()
     const key = mutationCheckpointScopeKey('wave3-po-release')
     const env = makeEnv(storage)
 
@@ -135,6 +143,12 @@ describe('Wave 3 single-mutation JournalStore durability', () => {
         inputs: { OrderNumber: { $state: 'orderNo' } },
       },
     ])
+
+    const persistedFiles = readdirSync(dir)
+    expect(persistedFiles.length).toBeGreaterThan(0)
+    for (const fileName of persistedFiles) {
+      expect(fileName).not.toMatch(/[*:|<>?"/\\]/)
+    }
 
     const persistedRaw = await storage.getItem(key)
     expect(typeof persistedRaw).toBe('string')

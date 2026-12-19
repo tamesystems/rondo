@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve, win32 } from 'node:path'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { formatStatus, parseCauses } from './andon.ts'
@@ -161,6 +161,14 @@ function write(dir: string, path: string, text: string): void {
   writeFileSync(join(dir, path), text)
 }
 
+function siblingWorktreePath(
+  dir: string,
+  attempt: number,
+  pathOps: Pick<typeof win32, 'basename' | 'join'> = { basename, join },
+): string {
+  return pathOps.join(dir, '..', `${pathOps.basename(dir)}-wt${attempt}`)
+}
+
 function repo(): string {
   const dir = mkdtempSync(join(tmpdir(), 'line-stop-'))
   tempDirs.push(dir)
@@ -201,6 +209,12 @@ As in the template.
 `
 
 describe('the line, end to end', () => {
+  it('derives sibling worktree paths across Windows backslash directories', () => {
+    expect(siblingWorktreePath('C:\\Users\\runner\\Temp\\line-stop-abc', 1, win32)).toBe(
+      'C:\\Users\\runner\\Temp\\line-stop-abc-wt1',
+    )
+  })
+
   it('stops, refuses new work, and restarts only after main is green again', () => {
     const dir = repo()
     write(dir, 'draft.md', draft('Make thing return 1.'))
@@ -247,7 +261,7 @@ describe('the line, end to end', () => {
       'packages/x/src/thing.acceptance.test.ts',
     ])
     for (let attempt = 1; attempt <= MAX_TRIES; attempt += 1) {
-      const worktree = join(dir, '..', `${dir.split('/').at(-1) ?? ''}-wt${attempt}`)
+      const worktree = siblingWorktreePath(dir, attempt)
       tempDirs.push(worktree)
       gitIn(dir, ['worktree', 'add', '-q', '-b', `t3/try${attempt}`, worktree, 'main'])
       const reset = run(dir, [
