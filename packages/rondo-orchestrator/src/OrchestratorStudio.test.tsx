@@ -1229,7 +1229,7 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).not.toContain('1 Local Change(s)')
   })
 
-  it('supports Start/Complete canvas selection, uniform non-ORCH Undo/Redo + wire diff, and ticket-gated async lifecycle replies', async () => {
+  it('supports Start/End canvas selection, uniform non-ORCH Undo/Redo + wire diff, and ticket-gated async lifecycle replies', async () => {
     const baseRead = createOfflineStudioClient()
     const baseWrite = createOfflineStudioWriteClient()
     let resolveDelayedReserve: ((value: StudioWriteResult) => void) | undefined
@@ -1253,24 +1253,21 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
 
-    // 1. Select Start and Complete nodes on FlowCanvas
-    const startBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('Start'),
-    )
-    expect(startBtn).toBeDefined()
+    // 1. Select Start and End nodes on FlowCanvas
+    const startBtn = container.querySelector<HTMLButtonElement>('[data-flow-node="start"] button')
+    expect(startBtn).not.toBeNull()
     startBtn?.click()
     await flushMicrotasks()
     root.flush()
-    expect(startBtn?.getAttribute('aria-current')).toBe('true')
+    expect(startBtn?.getAttribute('aria-pressed')).toBe('true')
 
-    const completeBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent?.includes('Complete'),
-    )
-    expect(completeBtn).toBeDefined()
-    completeBtn?.click()
+    const endBtn = container.querySelector<HTMLButtonElement>('[data-flow-node="end"] button')
+    expect(endBtn).not.toBeNull()
+    endBtn?.click()
     await flushMicrotasks()
     root.flush()
-    expect(completeBtn?.getAttribute('aria-current')).toBe('true')
+    expect(endBtn?.getAttribute('aria-pressed')).toBe('true')
+    expect(startBtn?.getAttribute('aria-pressed')).toBe('false')
 
     // 2. Start Reserve UDO on orchestration, close modal & switch family BEFORE Reserve resolves -> stale reply must be ignored!
     clickButton(container, 'Lifecycle & OMW')

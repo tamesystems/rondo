@@ -100,8 +100,8 @@ function clickButton(container: HTMLElement, text: string): void {
   button?.click()
 }
 
-function startButton(container: HTMLElement): HTMLButtonElement {
-  const button = container.querySelector<HTMLButtonElement>('[data-node="start"] button')
+function startButton(container: HTMLElement): HTMLElement {
+  const button = container.querySelector<HTMLElement>('[data-flow-node="start"]')
   expect(button).not.toBeNull()
   if (button === null) {
     throw new Error('Missing Start node')
@@ -109,8 +109,8 @@ function startButton(container: HTMLElement): HTMLButtonElement {
   return button
 }
 
-function endButton(container: HTMLElement): HTMLButtonElement {
-  const button = container.querySelector<HTMLButtonElement>('[data-node="end"] button')
+function endButton(container: HTMLElement): HTMLElement {
+  const button = container.querySelector<HTMLElement>('[data-flow-node="end"]')
   expect(button).not.toBeNull()
   if (button === null) {
     throw new Error('Missing End node')

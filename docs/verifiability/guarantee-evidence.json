@@ -647,6 +647,26 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-revision-history.test.tsx",
             "name": "AT3: clears stale scriptFindings immediately when script is edited or stack switches to another non-empty script while lint is pending"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0d-canvas-terminals.test.tsx",
+            "name": "renders Start and End as stadium articles with empty-state lines and pressed toggles"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0d-canvas-terminals.test.tsx",
+            "name": "keeps roving focus and Home/End keys on the terminal nodes"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0d-canvas-terminals.test.tsx",
+            "name": "shows non-zero Start and End pills in priority order and names them in the label"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0d-canvas-terminals.test.tsx",
+            "name": "omits zero mappings and flags unbound, iterating and continue-on-error steps"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a0d-canvas-terminals.test.tsx",
+            "name": "offers Add the first step, which opens the insert palette at the start of the root lane"
           }
         ],
         "steps": [

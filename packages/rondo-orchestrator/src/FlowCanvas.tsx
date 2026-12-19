@@ -15,6 +15,9 @@ import {
   startDeclarativeDrag,
   StatusBadge,
   ToggleButton,
+  Button,
+  density,
+  plural,
   type IconName,
   type RetargetableTween,
   type Sampler,
@@ -600,17 +603,11 @@ function renderStepBadges(
     <div mix={stepBadgeGroup}>
       <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
       {isPaused ? <StatusBadge tone="info" icon="play" label="Paused Here" /> : null}
-      {step.iterateOver ? (
-        <StatusBadge tone="info" icon="rotate" label={`Iterate: ${step.iterateOver}`} />
-      ) : null}
       {(step.retryCount ?? 0) > 0 ? (
         <StatusBadge tone="warning" icon="rotate" label={`Retry ×${step.retryCount}`} />
       ) : null}
       {step.errorHandler ? (
         <StatusBadge tone="danger" icon="alert" label={`On Error → ${step.errorHandler}`} />
-      ) : null}
-      {step.continueOnError ? (
-        <StatusBadge tone="warning" icon="alert" label="Continue on Error" />
       ) : null}
       {renderTimingBadge(timing)}
       {isTraced && !timing ? <StatusBadge tone="success" icon="check" label="Traced" /> : null}
@@ -830,45 +827,82 @@ function renderAnalysisStrip(options: {
   )
 }
 
-function renderCompleteTerminal(doc: OrchestrationDocument, ctx: StepRenderContext): RemixNode {
-  const effectiveOutputs = extractEffectiveOrchestrationOutputs(doc)
-  const names = effectiveOutputs
-    .slice(0, 3)
-    .map((o) => o.name)
-    .join(', ')
-  const extra = effectiveOutputs.length > 3 ? ` +${effectiveOutputs.length - 3}` : ''
-  const selected = ctx.selection.kind === 'end'
-  const nodeRef: NodeRef = { kind: 'end' }
+function startPills(doc: OrchestrationDocument): readonly string[] {
+  const required = doc.inputs.filter((input) => input.required === true).length
+  const schedule = doc.rawSnapshot['scheduleUDOName']
+  return [
+    ...(doc.inputs.length > 0 ? [plural(doc.inputs.length, 'input')] : []),
+    ...(required > 0 ? [plural(required, { one: 'required', other: 'required' })] : []),
+    ...(doc.stateful === true ? ['Stateful'] : []),
+    ...(typeof schedule === 'string' && schedule !== '' ? ['Scheduled'] : []),
+  ]
+}
+
+function endPills(doc: OrchestrationDocument): readonly string[] {
+  const outputs = extractEffectiveOrchestrationOutputs(doc).length
+  return outputs > 0 ? [plural(outputs, 'output')] : []
+}
+
+function renderTerminalNode(
+  kind: 'start' | 'end',
+  doc: OrchestrationDocument,
+  ctx: StepRenderContext,
+): RemixNode {
+  const isStart = kind === 'start'
+  const title = isStart ? 'Start' : 'End'
+  const pills = isStart ? startPills(doc) : endPills(doc)
+  const emptyLine = isStart ? 'Takes no inputs' : 'No outputs selected'
+  const label = [title, ...(pills.length > 0 ? pills : [emptyLine])].join(', ')
+  const selected = ctx.selection.kind === kind
+  const nodeRef: NodeRef = { kind }
   return (
-    <button
-      type="button"
-      data-flow-node="end"
+    <article
+      data-flow-node={kind}
+      aria-label={label}
       tabIndex={nodeRefEquals(ctx.focusedNode, nodeRef) ? 0 : -1}
-      aria-current={selected ? 'true' : undefined}
       mix={[
         terminalNode,
         ...(selected ? [terminalNodeSelected] : []),
+        ref((node: HTMLElement) => {
+          if (isStart && ctx.ui.autoFocusStart) {
+            ctx.ui.autoFocusStart = false
+            node.focus()
+          }
+        }),
         on('focus', () => {
           if (!nodeRefEquals(ctx.ui.focusedNode, nodeRef)) {
             ctx.ui.focusedNode = nodeRef
             ctx.onRender()
           }
         }),
-        on('click', () => ctx.select(CANVAS_SELECTION_END)),
+        // A click lands on the toggle; keep keyboard focus on the node so arrows keep working.
+        on('click', (ev) => ev.currentTarget.focus()),
       ]}
     >
-      <Icon name="check" size={13} color={color.success} />
-      <strong>Complete</strong>
-      <span mix={metaMuted}>
-        {effectiveOutputs.length} output{effectiveOutputs.length === 1 ? '' : 's'}
-      </span>
-      {effectiveOutputs.length > 0 ? (
-        <span mix={outputSummary}>
-          {names}
-          {extra}
+      <ToggleButton
+        variant="bare"
+        tabIndex={-1}
+        pressed={selected}
+        ariaLabel={label}
+        onToggle={() => ctx.select(isStart ? CANVAS_SELECTION_START : CANVAS_SELECTION_END)}
+      >
+        <span mix={terminalBody}>
+          <span mix={terminalGlyph}>
+            <Icon name={isStart ? 'play' : 'checkCircle'} size={13} color={color.brand} />
+          </span>
+          <span mix={terminalTitle}>{title}</span>
+          {pills.length > 0 ? (
+            pills.map((pill) => (
+              <span key={pill} mix={summaryPill}>
+                {pill}
+              </span>
+            ))
+          ) : (
+            <span mix={metaMuted}>{emptyLine}</span>
+          )}
         </span>
-      ) : null}
-    </button>
+      </ToggleButton>
+    </article>
   )
 }
 
@@ -1164,12 +1198,19 @@ function renderStageStepMetaRow(
       </span>
     )
   }
+  const mappings = step.transformations.length
   return (
     <>
-      {step.udoName ? <code mix={codeChip}>{step.udoName}</code> : <span />}
-      <span mix={metaMuted}>
-        {step.transformations.length} mapping{step.transformations.length === 1 ? '' : 's'}
-      </span>
+      {step.udoName ? (
+        <code mix={codeChip}>{step.udoName}</code>
+      ) : (
+        <StatusBadge tone="warning" icon="alert" label="Choose a component" />
+      )}
+      {mappings > 0 ? <span mix={summaryPill}>{plural(mappings, 'mapping')}</span> : null}
+      {step.iterateOver ? <span mix={summaryPill}>Repeats per row</span> : null}
+      {step.continueOnError ? (
+        <StatusBadge tone="warning" icon="alert" label="Continues on error" />
+      ) : null}
     </>
   )
 }
@@ -1262,42 +1303,9 @@ function renderStageTerminal(
   doc: OrchestrationDocument,
   ctx: StepRenderContext,
 ): RemixNode {
-  const startRef: NodeRef = { kind: 'start' }
   return (
     <div key={kind} data-node={kind} style={stageBoxStyle(box)} mix={stageTerminalBox}>
-      {kind === 'end' ? (
-        renderCompleteTerminal(doc, ctx)
-      ) : (
-        <button
-          type="button"
-          data-flow-node="start"
-          tabIndex={nodeRefEquals(ctx.focusedNode, startRef) ? 0 : -1}
-          aria-current={ctx.selection.kind === 'start' ? 'true' : undefined}
-          mix={[
-            terminalNode,
-            ...(ctx.selection.kind === 'start' ? [terminalNodeSelected] : []),
-            ref((node: HTMLButtonElement) => {
-              if (ctx.ui.autoFocusStart) {
-                ctx.ui.autoFocusStart = false
-                node.focus()
-              }
-            }),
-            on('focus', () => {
-              if (!nodeRefEquals(ctx.ui.focusedNode, startRef)) {
-                ctx.ui.focusedNode = startRef
-                ctx.onRender()
-              }
-            }),
-            on('click', () => ctx.select(CANVAS_SELECTION_START)),
-          ]}
-        >
-          <Icon name="play" size={13} color={color.brand} />
-          <strong>Start</strong>
-          <span mix={metaMuted}>
-            {doc.inputs.length} input{doc.inputs.length === 1 ? '' : 's'}
-          </span>
-        </button>
-      )}
+      {renderTerminalNode(kind, doc, ctx)}
     </div>
   )
 }
@@ -1323,6 +1331,61 @@ function renderStageInsertSlots(
       </div>
     )
   })
+}
+
+const EMPTY_FLOW_GAP = 72
+
+/** With no steps, End moves down to leave room for the empty-flow line between the terminals. */
+function withEmptyFlowGap(layout: LayoutResult, tree: FlowTree): LayoutResult {
+  if (tree.rows.length > 0) {
+    return layout
+  }
+  return {
+    ...layout,
+    size: { ...layout.size, height: layout.size.height + EMPTY_FLOW_GAP },
+    boxes: layout.boxes.map((box) =>
+      box.ref.kind === 'end' ? { ...box, y: box.y + EMPTY_FLOW_GAP } : box,
+    ),
+    edges: layout.edges.map((edge) => ({
+      points: edge.points.map((point, index) =>
+        index === edge.points.length - 1 ? { ...point, y: point.y + EMPTY_FLOW_GAP } : point,
+      ),
+    })),
+  }
+}
+
+function renderEmptyFlow(
+  tree: FlowTree,
+  boxesByRef: ReadonlyMap<string, NodeBox>,
+  ctx: StepRenderContext,
+): RemixNode {
+  const start = boxesByRef.get('start')
+  if (tree.rows.length > 0 || start === undefined) {
+    return null
+  }
+  const openPalette = (): void => {
+    ctx.ui.openInsertKey = slotKeyFor({ kind: 'root' }, 0)
+    ctx.onRender()
+  }
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        left: '0',
+        top: `${start.y + start.height}px`,
+        width: `${start.width}px`,
+        height: `${EMPTY_FLOW_GAP - 16}px`,
+      }}
+      mix={emptyFlow}
+    >
+      <span mix={metaMuted}>No steps yet</span>
+      {ctx.dispatchAction === undefined ? null : (
+        <Button variant="primary" size="sm" onPress={openPalette}>
+          Add the first step
+        </Button>
+      )}
+    </div>
+  )
 }
 
 function measureSampleCard(node: HTMLDivElement, ctx: StepRenderContext): void {
@@ -1355,8 +1418,8 @@ function renderFlowStage(
         <span mix={stepDesc}>Sample description</span>
       </ToggleButton>
       <div mix={stepMetaRow}>
-        <code mix={codeChip}>UDO_SAMPLE</code>
-        <span mix={metaMuted}>0 mappings</span>
+        <StatusBadge tone="warning" icon="alert" label="Choose a component" />
+        <span mix={summaryPill}>1 mapping</span>
       </div>
     </div>
   )
@@ -1415,6 +1478,7 @@ function renderFlowStage(
             </span>
           )
         })}
+        {renderEmptyFlow(tree, boxesByRef, ctx)}
         {renderStageInsertSlots(tree, boxesByRef, ctx)}
         <div style={{ position: 'absolute', inset: '0' }}>
           <div
@@ -2157,7 +2221,10 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     const metrics = flowCardMetrics(ui.cardHeight)
     const arrangement = arrangementForWidth(stageWidth)
     const cardWidth = flowCardWidth({ tree: baseTree, metrics, width: stageWidth, arrangement })
-    const layout = layoutFlow({ tree: baseTree, metrics, cardWidth, arrangement })
+    const layout = withEmptyFlowGap(
+      layoutFlow({ tree: baseTree, metrics, cardWidth, arrangement }),
+      baseTree,
+    )
     props.workObserver?.layoutComputed?.()
     const ctx = createCanvasStepContext({
       props,
@@ -2366,19 +2433,15 @@ const canvasStage = css({
   overflowX: 'auto',
 })
 const terminalNode = css({
-  appearance: 'none',
-  display: 'inline-flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  gap: '6px',
-  padding: '5px 14px',
-  borderRadius: '999px',
+  boxSizing: 'border-box',
+  width: '100%',
+  maxWidth: '580px',
+  minHeight: '40px',
+  borderRadius: density.radiusPill,
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   boxShadow: elevation.xs,
-  fontSize: typeScale.xs,
   color: color.text,
-  fontFamily: 'inherit',
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
@@ -2389,10 +2452,39 @@ const terminalNodeSelected = css({
   boxShadow: `0 0 0 2px ${color.brandTint}`,
   '@media (forced-colors: active)': { outline: '2px solid Highlight', outlineOffset: '2px' },
 })
-const outputSummary = css({
-  fontFamily: font.mono,
-  fontSize: typeScale.xxs,
+const terminalBody = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  minHeight: '40px',
+  padding: '0 16px 0 8px',
+  overflow: 'hidden',
+  whiteSpace: 'nowrap',
+})
+const terminalGlyph = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  flex: '0 0 auto',
+  width: '24px',
+  height: '24px',
+  borderRadius: density.radiusPill,
+  background: color.brandTint,
+})
+const terminalTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
+const summaryPill = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  height: '20px',
+  padding: '0 8px',
+  borderRadius: density.radiusPill,
+  background: color.surfaceSubtle,
   color: color.textSecondary,
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  fontVariantNumeric: 'tabular-nums',
+  whiteSpace: 'nowrap',
+  '@media (forced-colors: active)': { border: '1px solid CanvasText', background: 'none' },
 })
 const edgeWrap = css({
   display: 'flex',
@@ -2573,7 +2665,6 @@ const stepMetaRow = css({
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
-  justifyContent: 'space-between',
   gap: '8px',
 })
 const codeChip = css({
@@ -2616,11 +2707,13 @@ const stageCardLayout = css({
   '& div': { flexWrap: 'nowrap', minWidth: 0, overflow: 'hidden' },
   '& span, & code': { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
 })
-const stageTerminalBox = css({
+const emptyFlow = css({
   display: 'flex',
   alignItems: 'center',
-  '& > button': { width: '100%', minHeight: '40px', justifyContent: 'flex-start' },
+  justifyContent: 'center',
+  gap: '12px',
 })
+const stageTerminalBox = css({ display: 'flex', alignItems: 'center', justifyContent: 'center' })
 const stageZoom85 = css({ transform: 'scale(0.85)', transformOrigin: 'top center' })
 const stageZoom100 = css({ transform: 'none', transformOrigin: 'top center' })
 const stageZoom115 = css({ transform: 'scale(1.15)', transformOrigin: 'top center' })
