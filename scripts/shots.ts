@@ -6,6 +6,7 @@ import {
   renderReviewGallery,
   serveStaticDist,
 } from '../packages/rondo-packager/src/index.ts'
+import { handleMockAisStudioRoute } from './op1-a-shots-fixtures.ts'
 
 // Reproducible headless Chrome CDP screenshot matrix & HTML review gallery for Rondo Studio and
 // Rondo Player inside an EnterpriseOne Classic Page shell.
@@ -272,6 +273,389 @@ async function run() {
     check: 'Dark Redwood surfaces, cards, badges, and filters maintain high legibility.',
   })
 
+  // ---------------------------------------------------------------------------
+  // Wave OP1-A Visual Sign-Off Matrix (docs/ORCHESTRATOR_UX_SPEC.md §9)
+  // ---------------------------------------------------------------------------
+  function setField(doc, selector, value) {
+    const el = doc.querySelector(selector)
+    if (!el) throw new Error('Missing input: ' + selector)
+    el.focus()
+    el.value = value
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  function clickBtn(doc, match, label) {
+    const btn = Array.from(doc.querySelectorAll('button')).find(match)
+    if (!btn) throw new Error('Missing button: ' + label)
+    btn.click()
+    return btn
+  }
+  async function openOrchMockSession(width, height, theme, forcedColors = 'none') {
+    await post('/emulate', { width, height, colorScheme: theme === 'dark' ? 'dark' : 'light', forcedColors })
+    const frame = await openScene(
+      '${STUDIO_PATH}home.html?mode=orchestrator&theme=' + theme,
+      (d) => Array.from(d.querySelectorAll('button')).some((b) => (b.textContent || '').includes('Connect AIS')),
+      'Orchestrator shell ' + width + ' ' + theme,
+    )
+    const d = frame.contentDocument
+    clickBtn(d, (b) => (b.textContent || '').includes('Connect AIS'), 'Connect AIS')
+    await until(() => Boolean(d.querySelector('#direct-ais-url')), 'Direct AIS modal')
+    setField(d, '#direct-ais-url', location.origin + '/jderest')
+    setField(d, '#direct-ais-user', 'SHOTS_BA')
+    setField(d, '#direct-ais-password', 'demo')
+    await wait(100)
+    clickBtn(d, (b) => (b.textContent || '').trim().includes('Connect to AIS'), 'Connect to AIS')
+    await until(() => (d.body?.innerText || '').includes('ORCH_OrderFulfillment'), 'ORCH_OrderFulfillment loaded')
+    await wait(300)
+    const dismissBtn = Array.from(d.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === 'Dismiss')
+    if (dismissBtn) {
+      dismissBtn.click()
+      await wait(150)
+    }
+    return frame
+  }
+  function selectNode(el) {
+    if (!el) throw new Error('Node element missing')
+    const btn = el.querySelector('button[aria-pressed]')
+    if (btn) btn.click()
+    else el.click()
+  }
+  async function selectOrchByName(doc, name) {
+    if (doc.querySelector('[data-insert-palette="true"]')) {
+      const inp = doc.querySelector('input[aria-label="Find a step type"]')
+      if (inp) inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await wait(150)
+    }
+    const showCat = Array.from(doc.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Show Catalog'))
+    if (showCat) {
+      showCat.click()
+      await wait(250)
+    }
+    await until(
+      () => Array.from(doc.querySelectorAll('#orch-catalog-sidebar button')).some((b) => (b.textContent || '').includes(name)),
+      'Catalog item ' + name + ' (sidebar=' + Boolean(doc.querySelector('#orch-catalog-sidebar')) + ', btns=' + Array.from(doc.querySelectorAll('#orch-catalog-sidebar button')).map((b) => (b.textContent || '').trim().slice(0, 32)).join('|') + ')',
+    )
+    const item = Array.from(doc.querySelectorAll('#orch-catalog-sidebar button')).find((b) => (b.textContent || '').includes(name))
+    if (!item) throw new Error('Catalog item not found: ' + name)
+    item.click()
+    await until(() => {
+      const busy = doc.querySelector('aside[aria-busy="true"]')
+      const heading = Array.from(doc.querySelectorAll('h1, h2')).find((h) => (h.textContent || '').trim() === name)
+      return !busy && Boolean(heading)
+    }, 'Loaded ' + name)
+    await wait(350)
+    const hideCat = Array.from(doc.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Hide Catalog'))
+    if (hideCat && window.innerWidth < 1360) {
+      hideCat.click()
+      await wait(200)
+    }
+    doc.defaultView?.scrollTo(0, 0)
+  }
+  async function setInspectorSection(doc, titleText, wantExpanded) {
+    const findBtn = () => {
+      const aside = doc.querySelector('aside[aria-label="Step and Orchestration Inspector"]')
+      if (!aside) throw new Error('Inspector aside missing')
+      return Array.from(aside.querySelectorAll('button[aria-expanded]')).find((b) => (b.textContent || '').trim().startsWith(titleText))
+    }
+    const btn = findBtn()
+    if (!btn) throw new Error('Inspector section not found: ' + titleText)
+    const cur = btn.getAttribute('aria-expanded') === 'true'
+    if (cur !== wantExpanded) {
+      btn.click()
+      await until(() => (findBtn()?.getAttribute('aria-expanded') === 'true') === wantExpanded, titleText + ' expanded=' + wantExpanded)
+      await wait(150)
+    }
+  }
+
+  // OP1-A #1: Start selected, Inputs open, 6 inputs including OrderLines array parent & children (Light 1000x760)
+  const op1aLight = await openOrchMockSession(1000, 760, 'light')
+  const d1 = op1aLight.contentDocument
+  clickBtn(d1, (b) => (b.textContent || '').includes('OrderLines') && b.hasAttribute('aria-expanded'), 'Expand OrderLines array')
+  await until(() => Boolean(d1.querySelector('[data-array-children]')), 'OrderLines array children')
+  const aside1 = d1.querySelector('aside[aria-label="Step and Orchestration Inspector"]')
+  if (aside1) aside1.scrollTop = 100
+  await wait(250)
+  await post('/capture', {
+    id: 'op1a-01-start-inputs-array-1000-light',
+    title: 'OP1-A §9.1 — Start Inputs + Array Children (1000×760 Light)',
+    action: 'Select Start on ORCH_OrderFulfillment and expand OrderLines array input row.',
+    check: 'Six inputs visible, OrderLines shows array of 3 fields with 16px indented child fields, zero nested boxes.',
+  })
+
+  // OP1-A #2: Start selected, filter set to "file" (Light 1000x760)
+  if (aside1) aside1.scrollTop = 0
+  setField(d1, 'input[aria-label="Find an option"]', 'file')
+  await wait(300)
+  await post('/capture', {
+    id: 'op1a-02-start-filter-file-1000-light',
+    title: 'OP1-A §9.2 — Start Filter "file" with Highlights (1000×760 Light)',
+    action: 'Type "file" into Find an option on Start inspector.',
+    check: 'Matches shown across Inputs and Files with <mark> highlights and polite match count under filter.',
+  })
+  setField(d1, 'input[aria-label="Find an option"]', '')
+  await wait(250)
+
+  // OP1-A #3a: Start all sections collapsed on configured orchestration
+  await setInspectorSection(d1, 'Inputs', false)
+  await wait(200)
+  await post('/capture', {
+    id: 'op1a-03a-start-collapsed-configured-1000-light',
+    title: 'OP1-A §9.3a — Start All Sections Collapsed (Configured, 1000×760)',
+    action: 'Collapse Inputs so all Start sections show header summaries.',
+    check: 'Non-zero summaries only (inputs/required, files, variables, step values, Stateful/Monitored, schedule).',
+  })
+
+  // OP1-A #3b: Start all sections collapsed on empty orchestration
+  await selectOrchByName(d1, 'ORCH_EmptyDraft')
+  await setInspectorSection(d1, 'Inputs', false)
+  await wait(250)
+  await post('/capture', {
+    id: 'op1a-03b-start-collapsed-empty-1000-light',
+    title: 'OP1-A §9.3b — Start Collapsed Empty Orchestration (1000×760)',
+    action: 'Open ORCH_EmptyDraft with all Start sections collapsed.',
+    check: 'Zero section summaries, Start shows "Takes no inputs", End shows "No outputs selected", empty stage CTA visible.',
+  })
+
+  // OP1-A #4: End selected, Outputs open, grid expanded, indeterminate group checkbox, Missing source row
+  await selectOrchByName(d1, 'ORCH_OrderFulfillment')
+  selectNode(d1.querySelector('[data-flow-node="end"]'))
+  await until(() => (d1.querySelector('aside[aria-label="Step and Orchestration Inspector"]')?.textContent || '').includes('Lot availability grid'), 'End outputs tree')
+  await wait(250)
+  clickBtn(d1, (b) => (b.textContent || '').includes('Lot availability grid') && b.hasAttribute('aria-expanded'), 'Expand Lot availability grid')
+  await wait(250)
+  const endScroll1 = d1.querySelector('aside[aria-label="Step and Orchestration Inspector"] [role="region"]')
+  if (endScroll1) endScroll1.scrollTop = endScroll1.scrollHeight
+  const endAside1 = d1.querySelector('aside[aria-label="Step and Orchestration Inspector"]')
+  if (endAside1) endAside1.scrollTop = 240
+  await wait(200)
+  await post('/capture', {
+    id: 'op1a-04-end-outputs-grid-missing-1000-light',
+    title: 'OP1-A §9.4 — End Outputs, Grid Expanded & Missing Source (1000×760 Light)',
+    action: 'Select End on ORCH_OrderFulfillment and expand Lot availability grid.',
+    check: 'Indeterminate Inputs checkbox, expanded grid options, and Missing source StatusBadge + Remove from outputs.',
+  })
+
+  // OP1-A #5: End selected, Output script open with Groovy runtime notice
+  await setInspectorSection(d1, 'Outputs', false)
+  await setInspectorSection(d1, 'Output script', true)
+  await wait(250)
+  await post('/capture', {
+    id: 'op1a-05-end-output-script-notice-1000-light',
+    title: 'OP1-A §9.5 — End Output Script + Runtime Notice (1000×760 Light)',
+    action: 'Open Output script section on End inspector when Groovy is not installed on server.',
+    check: 'Warning Banner states "Groovy is not installed on this server" with Jython guidance.',
+  })
+
+  // OP1-A #6: Step selected, Mappings open at standard 400px dock (Mapped, Uses default, Required, Missing source)
+  const checkLotNode = Array.from(d1.querySelectorAll('[data-flow-node="step"]')).find((el) => (el.textContent || '').includes('Check the lot'))
+  selectNode(checkLotNode)
+  await until(() => (d1.querySelector('aside[aria-label="Step and Orchestration Inspector"]')?.textContent || '').includes('WarehouseCode'), 'Step live sync inputs')
+  await wait(350)
+  await post('/capture', {
+    id: 'op1a-06-step-mappings-standard-1000-light',
+    title: 'OP1-A §9.6 — Step Mappings Standard 400px Dock (1000×760 Light)',
+    action: 'Select "Check the lot" step at 1000×760 standard 400px dock.',
+    check: 'Rows show Mapped, Uses default, Required, and Missing source badges cleanly without crowding.',
+  })
+
+  // OP1-A #7: Same step in wide 640px dock
+  clickBtn(d1, (b) => b.getAttribute('aria-label') === 'Widen inspector', 'Widen inspector')
+  await wait(350)
+  await post('/capture', {
+    id: 'op1a-07-step-mappings-wide-1000-light',
+    title: 'OP1-A §9.7 — Step Mappings Wide 640px Dock (1000×760 Light)',
+    action: 'Click Widen inspector on "Check the lot" at 1000×760.',
+    check: '640px dock shows single-line mapping rows while leaving 360px canvas visible beside it.',
+  })
+  clickBtn(d1, (b) => b.getAttribute('aria-label') === 'Narrow inspector', 'Narrow inspector')
+  await wait(250)
+
+  // OP1-A #8b: Wire view in XL ModalDialog at 1000px
+  clickBtn(d1, (b) => (b.textContent || '').includes('Open wire view'), 'Open wire view modal')
+  await until(() => Boolean(d1.querySelector('[aria-label="Visual Wire Mapper"]')), 'WireMapper modal')
+  await wait(450)
+  await post('/capture', {
+    id: 'op1a-08b-wire-view-modal-1000-light',
+    title: 'OP1-A §9.8b — Wire View XL Dialog (1000×760 Light)',
+    action: 'Open wire view at 1000×760 (< 1360px).',
+    check: 'Opens inside ModalDialog size="xl" with paired tables, solid brand wires, dashed danger missing wire, Close wire view CTA.',
+  })
+  clickBtn(d1, (b) => (b.textContent || '').includes('Close wire view'), 'Close wire view modal')
+  await wait(250)
+
+  // OP1-A #9: If this step fails with Continue + orchestration handler (2 inputs)
+  const postTransferNode = Array.from(d1.querySelectorAll('[data-flow-node="step"]')).find((el) => (el.textContent || '').includes('Post the transfer'))
+  selectNode(postTransferNode)
+  await wait(300)
+  await setInspectorSection(d1, 'Step', false)
+  await setInspectorSection(d1, 'Mappings', false)
+  await setInspectorSection(d1, 'If this step fails', true)
+  await wait(250)
+  await post('/capture', {
+    id: 'op1a-09-step-if-fails-1000-light',
+    title: 'OP1-A §9.9 — If This Step Fails (Continue + Handler, 1000×760)',
+    action: 'Select "Post the transfer" and open If this step fails.',
+    check: 'SegmentedControl on Continue, errorResponseVariable & additionalErrorText visible, summary shows Continues · Runs ORCH_FailureEscalation.',
+  })
+
+  // OP1-A #10a & #10b: Insert palette open & filtered to "rep"
+  const addStepEdge = d1.querySelector('button[aria-label="Add a step here"]')
+  if (!addStepEdge) throw new Error('Edge + button not found')
+  addStepEdge.click()
+  await until(() => Boolean(d1.querySelector('[data-insert-palette="true"]')), 'Insert palette open')
+  await wait(300)
+  await post('/capture', {
+    id: 'op1a-10a-insert-palette-open-1000-light',
+    title: 'OP1-A §9.10a — Insert Palette Open (1000×760 Light)',
+    action: 'Click edge + button to open grouped 16-entry insert palette.',
+    check: 'Popover does not clip, sentence-case group headings, icon + title + description rows.',
+  })
+  setField(d1, 'input[aria-label="Find a step type"]', 'rep')
+  await wait(250)
+  await post('/capture', {
+    id: 'op1a-10b-insert-palette-rep-1000-light',
+    title: 'OP1-A §9.10b — Insert Palette Filtered "rep" (1000×760 Light)',
+    action: 'Type "rep" into Find a step type.',
+    check: 'Filters cleanly to matching step types (Report, While loop, etc.) with unclipped popover.',
+  })
+  d1.querySelector('input[aria-label="Find a step type"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await wait(200)
+
+  // OP1-A #11: 15-step branched sample at 1000px with End selected & keyboard focus on a branch step
+  await selectOrchByName(d1, 'ORCH_Branched15')
+  selectNode(d1.querySelector('[data-flow-node="end"]'))
+  await wait(300)
+  const branchSteps = Array.from(d1.querySelectorAll('[data-flow-node="step"]'))
+  const focusTarget = branchSteps[3] || branchSteps[1] || branchSteps[0]
+  if (focusTarget) {
+    focusTarget.scrollIntoView({ block: 'center' })
+    focusTarget.focus()
+    focusTarget.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  }
+  await wait(350)
+  await post('/capture', {
+    id: 'op1a-11-branched-15-focus-end-1000-light',
+    title: 'OP1-A §9.11 — 15-Step Branched Sample, Branch Focused & End Selected (1000×760)',
+    action: 'Open 15-step branched sample at 1000×760, select End, focus a branch step via keyboard.',
+    check: 'End inspector stays open while visible keyboard focus ring sits on a branch step; zero horizontal page overflow.',
+  })
+
+  // OP1-A #12: Read-only orchestration with single Reserve banner
+  await selectOrchByName(d1, 'ORCH_SharedReadOnly')
+  await wait(300)
+  await post('/capture', {
+    id: 'op1a-12-readonly-reserve-banner-1000-light',
+    title: 'OP1-A §9.12 — Read-Only Orchestration with Reserve Banner (1000×760)',
+    action: 'Open ORCH_SharedReadOnly (Shared lifecycle).',
+    check: 'Single info Banner under filter ("Reserve this orchestration to make changes" + Reserve), disabled controls, no Add/Remove buttons.',
+  })
+
+  // OP1-A #8a: Wire view docked beside canvas at 1440x900
+  const op1a1440 = await openOrchMockSession(1440, 900, 'light')
+  const d1440 = op1a1440.contentDocument
+  const step1440 = Array.from(d1440.querySelectorAll('[data-flow-node="step"]')).find((el) => (el.textContent || '').includes('Check the lot'))
+  selectNode(step1440)
+  await until(() => (d1440.querySelector('aside[aria-label="Step and Orchestration Inspector"]')?.textContent || '').includes('WarehouseCode'), 'Step sync 1440')
+  await setInspectorSection(d1440, 'Step', false)
+  await wait(200)
+  clickBtn(d1440, (b) => (b.textContent || '').includes('Open wire view'), 'Open wire view docked')
+  await until(() => Boolean(d1440.querySelector('[aria-label="Visual Wire Mapper"]')), 'Docked WireMapper')
+  await wait(450)
+  await post('/capture', {
+    id: 'op1a-08a-wire-view-docked-1440-light',
+    title: 'OP1-A §9.8a — Wire View Docked Beside Canvas (1440×900 Light)',
+    action: 'Open wire view on "Check the lot" at 1440×900.',
+    check: 'Dock widens to min(820px, ...), canvas stays visible beside it, solid + dashed danger bezier wires align with rows.',
+  })
+
+  // OP1-A Dark mode 1000x760 (Start Inputs + End Outputs + Step Mappings)
+  const op1aDark = await openOrchMockSession(1000, 760, 'dark')
+  const dDark = op1aDark.contentDocument
+  clickBtn(dDark, (b) => (b.textContent || '').includes('OrderLines') && b.hasAttribute('aria-expanded'), 'Dark expand OrderLines')
+  await wait(300)
+  await post('/capture', {
+    id: 'op1a-dark-01-start-inputs-1000',
+    title: 'OP1-A Dark 1000×760 — Start Inputs + Array Children',
+    action: 'Open ORCH_OrderFulfillment Start inspector in dark theme at 1000×760.',
+    check: 'Dark Redwood tokens preserve contrast across pills, array indentation, switches, and inputs.',
+  })
+  selectNode(dDark.querySelector('[data-flow-node="end"]'))
+  await until(() => (dDark.querySelector('aside[aria-label="Step and Orchestration Inspector"]')?.textContent || '').includes('Lot availability grid'), 'Dark End outputs')
+  await wait(250)
+  clickBtn(dDark, (b) => (b.textContent || '').includes('Lot availability grid') && b.hasAttribute('aria-expanded'), 'Dark expand grid')
+  await wait(300)
+  await post('/capture', {
+    id: 'op1a-dark-04-end-outputs-1000',
+    title: 'OP1-A Dark 1000×760 — End Outputs + Grid + Missing Source',
+    action: 'Select End on ORCH_OrderFulfillment in dark theme and expand grid.',
+    check: 'Dark checkboxes, indeterminate state, grid panel, and Missing source badge preserve contrast.',
+  })
+  const stepDark = Array.from(dDark.querySelectorAll('[data-flow-node="step"]')).find((el) => (el.textContent || '').includes('Check the lot'))
+  selectNode(stepDark)
+  await until(() => (dDark.querySelector('aside[aria-label="Step and Orchestration Inspector"]')?.textContent || '').includes('WarehouseCode'), 'Dark step sync')
+  await wait(350)
+  await post('/capture', {
+    id: 'op1a-dark-06-step-mappings-1000',
+    title: 'OP1-A Dark 1000×760 — Step Mappings Standard Dock',
+    action: 'Select "Check the lot" step in dark theme at 1000×760.',
+    check: 'All four mapping status badges and live sync line maintain WCAG AA contrast in dark mode.',
+  })
+
+  // OP1-A 640px wide CaféOne pane (Light & Dark)
+  const op1a640 = await openOrchMockSession(640, 760, 'light')
+  const d640 = op1a640.contentDocument
+  await wait(250)
+  await post('/capture', {
+    id: 'op1a-640-canvas-light',
+    title: 'OP1-A 640×760 — CaféOne Narrow Canvas (Light)',
+    action: 'Open ORCH_OrderFulfillment at 640px CaféOne width.',
+    check: 'Inspector closed by default, Start shows at most 3 pills + "+N" overflow, zero horizontal page overflow.',
+  })
+  selectNode(d640.querySelector('[data-flow-node="start"]'))
+  await wait(300)
+  const showInsp640 = Array.from(d640.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Show Inspector'))
+  if (showInsp640) {
+    showInsp640.click()
+    await wait(300)
+  }
+  await post('/capture', {
+    id: 'op1a-640-inspector-light',
+    title: 'OP1-A 640×760 — CaféOne Narrow Inspector Open (Light)',
+    action: 'Open inspector at 640px wide.',
+    check: 'Inspector opens cleanly as overlay/drawer without widen button or horizontal overflow.',
+  })
+
+  // OP1-A 640px wide CaféOne pane (Dark)
+  const op1a640Dark = await openOrchMockSession(640, 760, 'dark')
+  const d640d = op1a640Dark.contentDocument
+  const showInsp640d = Array.from(d640d.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Show Inspector'))
+  if (showInsp640d) {
+    showInsp640d.click()
+    await wait(300)
+  }
+  await post('/capture', {
+    id: 'op1a-640-inspector-dark',
+    title: 'OP1-A 640×760 — CaféOne Narrow Inspector Open (Dark)',
+    action: 'Open inspector at 640px wide in dark mode.',
+    check: 'Dark narrow inspector drawer/overlay has clean contrast and zero horizontal overflow.',
+  })
+
+  // OP1-A #13: forced-colors: active with Start selected and focused (1000x760)
+  const op1aFc = await openOrchMockSession(1000, 760, 'light', 'active')
+  const dFc = op1aFc.contentDocument
+  const startFc = dFc.querySelector('[data-flow-node="start"]')
+  if (startFc) {
+    selectNode(startFc)
+    startFc.focus()
+  }
+  await wait(300)
+  await post('/capture', {
+    id: 'op1a-13-forced-colors-start-focused-1000',
+    title: 'OP1-A §9.13 — Forced Colors Active, Start Selected & Focused (1000×760)',
+    action: 'Emulate forced-colors: active at 1000×760 with Start selected and keyboard-focused.',
+    check: 'CanvasText borders, Highlight selection/focus outline, pills with 1px CanvasText border.',
+  })
+
   await post('/done', {})
 }
 
@@ -299,8 +683,11 @@ async function main(): Promise<void> {
     width: 1000,
     height: 760,
     deviceScaleFactor: 2,
-    timeoutMs: 90_000,
-    extraRoute: (path, _req, res) => {
+    timeoutMs: 180_000,
+    extraRoute: (path, req, res) => {
+      if (handleMockAisStudioRoute(path, req, res)) {
+        return true
+      }
       if (path.startsWith(PLAYER_PATH)) {
         serveStaticDist(PLAYER_DIST, path.slice(PLAYER_PATH.length), res)
         return true

@@ -178,6 +178,7 @@ export function renderStepErrorSection(ctx: StepInspectorContext) {
     <Sw
       id={`insp-step-ex-faf-${step.id}`}
       label={O_EX_FAF.label}
+      hint={`Runs ${handlerName}`}
       checked={step.extra['exProcFireAndForget'] === true}
       disabled={ro}
       onChange={(v) => setEx(u, 'exProcFireAndForget', v)}

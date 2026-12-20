@@ -2102,7 +2102,7 @@ function renderCatalogSidebar(options: {
     <aside id="orch-catalog-sidebar" mix={sidebar} aria-label="JDE UDO Catalog">
       <div mix={sidebarTopControls}>
         <div mix={sidebarHeader}>
-          <span mix={railSectionTitle}>UDO CATALOG</span>
+          <span mix={railSectionTitle}>Catalog</span>
           <span mix={railStatusMeta}>
             {client.mode === 'live' ? `Live · ${client.environment}` : 'Sandbox'}
             {shortTools ? ` · ${shortTools}` : ''}
@@ -5008,16 +5008,9 @@ const subBarTools = css({
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
-  gap: '5px',
+  gap: '4px',
   padding: '2px 0',
-  '@media (max-width: 900px)': {
-    flexWrap: 'nowrap',
-    overflowX: 'auto',
-    minWidth: 0,
-    width: '100%',
-    scrollbarWidth: 'none',
-    '&::-webkit-scrollbar': { display: 'none' },
-  },
+  minWidth: 0,
 })
 const undoRedoGroup = css({
   display: 'inline-flex',
@@ -5211,9 +5204,8 @@ const sidebarHeader = css({
   gap: '6px',
 })
 const railSectionTitle = css({
-  fontSize: typeScale.xxs,
-  fontWeight: 700,
-  letterSpacing: '0.05em',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
   color: color.textSecondary,
 })
 const railStatusMeta = css({
@@ -5329,8 +5321,8 @@ const inspectorPane = css({
   containerType: 'inline-size',
   display: 'grid',
   alignContent: 'start',
-  gap: '10px',
-  padding: '10px 12px',
+  gap: '8px',
+  padding: '0 12px 12px',
   background: color.surface,
   borderLeft: `1px solid ${color.border}`,
   overflowY: 'auto',

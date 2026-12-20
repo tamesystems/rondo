@@ -18,6 +18,7 @@ import {
   type IconName,
   type Tone,
   typeScale,
+  zIndex,
 } from '@tamesystems/rondo-ui'
 
 import { renderEndInspectorSections, type EndInspectorProps } from './end-inspector.tsx'
@@ -1096,9 +1097,11 @@ function renderShell(props: InspectorShellProps, kind: InspectorKind, parts: She
   const matchCount = visible.reduce((n, s) => n + s.matches, parts.kept.length)
   return (
     <div mix={inspectorShell}>
-      {parts.header}
-      {props.filterField}
-      {renderFilterStatus({ query, matchCount, onClear: props.onClearFilter })}
+      <div mix={inspectorStickyTop}>
+        {parts.header}
+        {props.filterField}
+        {renderFilterStatus({ query, matchCount, onClear: props.onClearFilter })}
+      </div>
       {parts.banner}
       <div mix={sectionStack}>
         {visible.map((section) =>
@@ -1262,7 +1265,8 @@ function renderUdoIdentityCard(
 }
 
 function renderStepMappingsWithWire(p: InspectorProps, step: OrchestrationStepNode, ro: boolean) {
-  const sec = SMS.renderStepMappingsSection({ ...p, step, readOnly: ro })
+  const hideRows = Boolean(p.wireMapperOpen && p.wireMapperDocked)
+  const sec = SMS.renderStepMappingsSection({ ...p, step, readOnly: ro, hideRows })
   if (!p.wireMapperOpen) {
     return sec
   }
@@ -1475,9 +1479,21 @@ const panelStack = css({
 const inspectorShell = css({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
-  gap: '10px',
+  gap: '8px',
   minWidth: 0,
   alignContent: 'start',
+})
+const inspectorStickyTop = css({
+  position: 'sticky',
+  top: 0,
+  zIndex: zIndex.sticky,
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '8px',
+  paddingTop: '8px',
+  paddingBottom: '4px',
+  background: color.surface,
+  minWidth: 0,
 })
 const sectionStack = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0 })
 const inspectorHeader = css({ display: 'flex', alignItems: 'center', gap: '8px', height: '44px' })

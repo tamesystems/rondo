@@ -4,7 +4,6 @@ import {
   Banner,
   Button,
   color,
-  font,
   requestRender,
   StatusBadge,
   ToggleButton,
@@ -69,9 +68,9 @@ function renderLoopStrip(
           )
         })}
         {step.iterateOver ? (
-          <button type="button" mix={[pillBtn, on('click', () => onUpdateIterateOver(undefined))]}>
-            Clear Loop
-          </button>
+          <Button variant="ghost" size="sm" onPress={() => onUpdateIterateOver(undefined)}>
+            Clear repeat
+          </Button>
         ) : null}
       </div>
     </div>
@@ -155,6 +154,42 @@ function collectConnectedWires(
   return wires
 }
 
+const rowInClip = (el: HTMLElement, y: number) => {
+  const c = el.closest('[role="region"]')?.getBoundingClientRect()
+  return !c || c.height <= 0 || (y >= c.top && y <= c.bottom)
+}
+
+function clampWireSpan(
+  panes: readonly [DOMRect, DOMRect] | undefined,
+  srcEl: HTMLElement | undefined,
+  dstEl: HTMLElement | undefined,
+) {
+  if (!srcEl || !dstEl) {
+    return undefined
+  }
+  const [srcR, dstR] = [srcEl.getBoundingClientRect(), dstEl.getBoundingClientRect()]
+  if (panes ? panes[0].right >= panes[1].left : srcR.right >= dstR.left) {
+    return 'stacked' as const
+  }
+  const [y1, y2] = [srcR.top + srcR.height / 2, dstR.top + dstR.height / 2]
+  if (!rowInClip(srcEl, y1) || !rowInClip(dstEl, y2)) {
+    return undefined
+  }
+  const [x1, x2] = [
+    panes ? Math.min(srcR.right, panes[0].right) : srcR.right,
+    panes ? Math.max(dstR.left, panes[1].left) : dstR.left,
+  ]
+  return x1 < x2 ? { x1, y1, x2, y2 } : undefined
+}
+
+function paneRects(gridEl: HTMLDivElement): readonly [DOMRect, DOMRect] | undefined {
+  const [l, r] = [
+    gridEl.firstElementChild?.getBoundingClientRect(),
+    gridEl.children[2]?.getBoundingClientRect(),
+  ]
+  return l && r && Math.min(l.width, r.width) > 0 ? [l, r] : undefined
+}
+
 function measureDomWires(
   gridEl: HTMLDivElement | undefined,
   sources: WireSources,
@@ -167,6 +202,7 @@ function measureDomWires(
   if (gridRect.width <= 0 || gridRect.height <= 0) {
     return undefined
   }
+  const panes = paneRects(gridEl)
   const connected = collectConnectedWires(sources, transformations)
   const sourceEls = new Map<string, HTMLElement>()
   for (const el of gridEl.querySelectorAll<HTMLElement>('[data-wire-source]')) {
@@ -183,16 +219,16 @@ function measureDomWires(
   }
   const measured: MeasuredWire[] = []
   for (const wire of connected) {
-    const srcEl = sourceEls.get(srcKey(wire.srcPath, wire.isMissing))
-    const dstEl = getT(targetEls, wire.dstTarget, wire.dstIdx)
-    if (!srcEl || !dstEl) {
-      continue
-    }
-    const srcRect = srcEl.getBoundingClientRect()
-    const dstRect = dstEl.getBoundingClientRect()
-    // Only draw horizontal wires when the two columns are side by side.
-    if (srcRect.right >= dstRect.left) {
+    const span = clampWireSpan(
+      panes,
+      sourceEls.get(srcKey(wire.srcPath, wire.isMissing)),
+      getT(targetEls, wire.dstTarget, wire.dstIdx),
+    )
+    if (span === 'stacked') {
       return { width: gridRect.width, height: gridRect.height, wires: [] }
+    }
+    if (!span) {
+      continue
     }
     measured.push({
       key: `${wire.srcIdx}-${wire.dstIdx}`,
@@ -200,10 +236,10 @@ function measureDomWires(
       dstIdx: wire.dstIdx,
       dstTarget: wire.dstTarget,
       isMissing: wire.isMissing,
-      x1: Math.round(srcRect.right - gridRect.left),
-      y1: Math.round(srcRect.top + srcRect.height / 2 - gridRect.top),
-      x2: Math.round(dstRect.left - gridRect.left),
-      y2: Math.round(dstRect.top + dstRect.height / 2 - gridRect.top),
+      x1: Math.round(span.x1 - gridRect.left),
+      y1: Math.round(span.y1 - gridRect.top),
+      x2: Math.round(span.x2 - gridRect.left),
+      y2: Math.round(span.y2 - gridRect.top),
       label: wire.label,
     })
   }
@@ -442,7 +478,9 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
           ]}
         >
           <div mix={laneList}>
-            <span mix={sectionLabel}>Available values</span>
+            <div mix={laneHeader}>
+              <span mix={sectionLabel}>Available values</span>
+            </div>
             {renderAvailableValuesTable({ ...av1, ...av2 })}
           </div>
 
@@ -484,11 +522,9 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
 const mapperRoot = css({ display: 'grid', gap: '8px', minWidth: 0, containerType: 'inline-size' })
 const loopBox = css({
   display: 'grid',
-  gap: '5px',
+  gap: '4px',
   minWidth: 0,
-  padding: '7px 8px',
-  borderRadius: '6px',
-  border: `1px solid ${color.border}`,
+  padding: '8px 12px',
   background: color.surfaceSubtle,
 })
 const loopHeader = css({
@@ -508,26 +544,13 @@ const mutedTiny = css({
   whiteSpace: 'nowrap',
 })
 const chipRow = css({ display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: 0 })
-const pillBtn = css({
-  appearance: 'none',
-  padding: '2px 7px',
-  borderRadius: '999px',
-  border: `1px solid ${color.border}`,
-  background: color.surface,
-  color: color.textSecondary,
-  fontSize: typeScale.xxs,
-  fontFamily: font.mono,
-  cursor: 'pointer',
-  '&:hover': { borderColor: color.brand, color: color.brand },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
-})
 const splitGrid = css({
   position: 'relative',
   display: 'grid',
   gap: '8px',
   minWidth: 0,
   '@container (min-width: 720px)': {
-    gridTemplateColumns: 'minmax(0, 1fr) 84px minmax(0, 1.25fr)',
+    gridTemplateColumns: 'minmax(0, 1fr) 48px minmax(0, 1.55fr)',
     alignItems: 'start',
   },
 })
@@ -535,7 +558,7 @@ const wireSpacerCol = css({
   display: 'none',
   '@container (min-width: 720px)': {
     display: 'block',
-    width: '84px',
+    width: '48px',
   },
 })
 const wireOverlaySvg = css({

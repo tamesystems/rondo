@@ -21,6 +21,7 @@ export interface StepMappingsSectionProps {
   readonly recordedPayload?: Payload | undefined
   readonly expandedMappingIndex?: number | undefined
   readonly wireMapperOpen?: boolean | undefined
+  readonly hideRows?: boolean | undefined
   readonly onToggleMappingRow?: ((index: number | undefined) => void) | undefined
   readonly onToggleWireMapper?: (() => void) | undefined
   readonly onRetryStepLiveSync?: (() => void) | undefined
@@ -283,15 +284,16 @@ export function renderStepMappingsSection(p: StepMappingsSectionProps) {
   const { vis, matches } = filterRows(rows, q)
   const [mN, uN] = [rows.filter(isM).length, rows.filter(isU).length]
   const summary: readonly P.InspectorFact[] = [mN ? `${mN} mapped` : '', uN ? `${uN} unmapped` : '']
+  const rowsEl = rows.length ? (
+    <div mix={listCss}>{vis.map(({ r, i }) => renderRow(p, r, i, av, q))}</div>
+  ) : (
+    <p mix={[subCss, mt8]}>This component takes no inputs</p>
+  )
   const body = (
     <div mix={colCss}>
       {renderToolbar(p, rows, av)}
       <LiveSyncStatus sync={sync} onRetry={p.onRetryStepLiveSync} />
-      {rows.length ? (
-        <div mix={listCss}>{vis.map(({ r, i }) => renderRow(p, r, i, av, q))}</div>
-      ) : (
-        <p mix={[subCss, mt8]}>This component takes no inputs</p>
-      )}
+      {p.hideRows ? null : rowsEl}
     </div>
   )
   return { id: 'mappings', title: 'Mappings', summary, matches, body } as const

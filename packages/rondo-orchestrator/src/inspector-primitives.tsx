@@ -82,11 +82,13 @@ export interface InspectorSectionProps {
   readonly highlightQuery?: string | undefined
 }
 
+const DANGER_FACT_RE = /\b(?:missing|unmapped)\b/
+
 /** A stacked disclosure separated by a 1px divider: no box, background or radius. */
 export function renderInspectorSection(props: InspectorSectionProps): RemixNode {
   const { id, title, summary = [], expanded, onToggle, body, highlightQuery } = props
   const bodyId = `${id}-body`
-  const facts = summaryText(summary)
+  const parts = factTexts(summary)
   const chevron: IconName = expanded ? 'chevronDown' : 'chevronRight'
   return (
     <div mix={sectionWrap}>
@@ -100,7 +102,20 @@ export function renderInspectorSection(props: InspectorSectionProps): RemixNode 
         <span mix={sectionTitle}>
           {highlightQuery ? highlightMatch(title, highlightQuery) : title}
         </span>
-        {facts === '' ? null : <span mix={[secondaryText, sectionSummary]}>{facts}</span>}
+        {parts.length === 0 ? null : (
+          <span mix={[secondaryText, sectionSummary]}>
+            {parts.map((part, i) => {
+              const bad = DANGER_FACT_RE.test(part)
+              return (
+                <span key={part} mix={bad ? dangerFact : undefined}>
+                  {i > 0 ? ' · ' : null}
+                  {bad ? <Icon name="alert" size={12} color={color.dangerText} /> : null}
+                  {part}
+                </span>
+              )
+            })}
+          </span>
+        )}
       </button>
       <div id={bodyId} hidden={!expanded} mix={sectionBody}>
         {expanded ? body : null}
@@ -298,8 +313,26 @@ const secondaryText = css({
   fontVariantNumeric: 'tabular-nums',
 })
 const sectionHeader = css({ width: '100%', padding: '0 12px' })
-const sectionTitle = css({ flex: '1 1 auto', minWidth: 0, fontSize: typeScale.sm, fontWeight: 600 })
-const sectionSummary = css({ whiteSpace: 'nowrap' })
+const sectionTitle = css({
+  flex: '0 0 auto',
+  whiteSpace: 'nowrap',
+  fontSize: typeScale.sm,
+  fontWeight: 600,
+})
+const sectionSummary = css({
+  marginInlineStart: 'auto',
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+const dangerFact = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  color: color.dangerText,
+  fontWeight: 600,
+})
 const sectionBody = css({ padding: '8px 12px 16px', minWidth: 0 })
 const rowListWrap = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0 })
 const rowGroup = css({ borderBottom: `1px solid ${color.border}`, minWidth: 0 })
@@ -317,7 +350,7 @@ const rowActions = css({
   gap: '4px',
   opacity: 0,
   ':where([data-inspector-row]:is(:hover, :focus-within, [data-open])) &': { opacity: 1 },
-  '@media (hover: none)': { opacity: 1 },
+  '@media (hover: none) and (pointer: coarse)': { opacity: 1 },
 })
 const rowEditor = css({
   display: 'grid',

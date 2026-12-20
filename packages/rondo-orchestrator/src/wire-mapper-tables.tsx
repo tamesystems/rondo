@@ -219,7 +219,9 @@ function inputRowCells(r: Row, isMiss: boolean, p: StepInputsTableProps) {
       {req}
     </span>
   )
-  const from = src ? icRow(scIc(r.matchedValue?.group), mono(r.source), clr) : null
+  const from = src
+    ? icRow(scIc(r.matchedValue?.group), <span mix={[monoCss, fromEll]}>{r.source}</span>, clr)
+    : null
   const def = r.defaultValue !== undefined ? mono(r.defaultValue || '""') : null
   const rm =
     !p.readOnly && r.status === 'no-longer-in-component' ? (
@@ -264,14 +266,14 @@ export function renderStepInputsTable(props: StepInputsTableProps): RemixNode {
 const [sec, sub, nw] = [C.textSecondary, C.surfaceSubtle, 'nowrap' as const]
 const fcO = { outline: '2px solid Highlight', outlineOffset: '-2px' }
 const grp = { display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '4px 8px' }
-const th = { padding: '8px', textAlign: 'start', fontWeight: 600, color: sec, whiteSpace: nw }
+const th = { padding: '4px 6px', textAlign: 'start', fontWeight: 600, color: sec, whiteSpace: nw }
 const off = { cursor: 'not-allowed', color: sec, background: sub, opacity: 0.72 }
 const tableCss = css({
   width: '100%',
   borderCollapse: 'collapse',
   fontSize: T.xs,
   '& th': th,
-  '& td': { padding: '8px', verticalAlign: 'middle', color: C.text },
+  '& td': { padding: '6px 6px', verticalAlign: 'middle', color: C.text },
   '& tr': { borderBottom: `1px solid ${C.border}` },
   '& thead tr, & tr[data-grp]': { background: sub },
   '& th[data-grp]': { padding: 0 },
@@ -294,5 +296,12 @@ const [nameCss, pathCss] = [
 const monoCss = css({ fontFamily: font.mono })
 const valCss = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px' })
 const inCss = css({ display: 'inline-flex', alignItems: 'center', gap: '4px', minWidth: 0 })
-const ell = { display: 'inline-block', maxWidth: '140px', overflow: 'hidden' }
+const ell = { display: 'inline-block', maxWidth: '104px', overflow: 'hidden' }
 const smpCss = css({ ...ell, textOverflow: 'ellipsis', whiteSpace: nw, color: sec })
+const fromEll = css({
+  display: 'inline-block',
+  maxWidth: '108px',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: nw,
+})
