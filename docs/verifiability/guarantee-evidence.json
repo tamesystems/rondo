@@ -811,6 +811,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a2a-1-end-model.test.ts",
             "name": "AT5: builds pretty-printed example responses from saved exampleOutput or returned outputs, and collects End value picker groups in §1.6 order"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2a-2-end-outputs-ui.test.tsx",
+            "name": "AT1: filters All vs Returned via FilterBar with non-zero counts, previews and copies example response, and patches nullDateAsString"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2a-2-end-outputs-ui.test.tsx",
+            "name": "AT2: shows indeterminate group checkboxes, toggles rows and groups cleanly, and renames returned outputs inline"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2a-2-end-outputs-ui.test.tsx",
+            "name": "AT3: expands grid options and patches only confirmed gridOutputMappings keys without returnAllRows"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2a-2-end-outputs-ui.test.tsx",
+            "name": "AT4: shows Missing source with Remove from outputs, fireAndForget note with zero children, read-only enforcement, and empty state"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2a-2-end-outputs-ui.test.tsx",
+            "name": "AT5: filters Outputs for nullDateAsString, rowsOnly, and output names with mark highlights and live match counts"
           }
         ],
         "steps": [

@@ -176,6 +176,11 @@ it('filters UDO inputs, outputs and identity separately', async () => {
   const outputs = await ui.filter('DocumentNumber')
   expect(outputs.textContent).toContain('DocumentNumber')
   expect(outputs.textContent).not.toMatch(/BranchPlant|Status/)
+  ui.container
+    .querySelector<HTMLElement>(
+      'aside[aria-label="Step and Orchestration Inspector"] [aria-label="Close inspector"]',
+    )!
+    .click()
   expect((await ui.filter('Identity')).textContent).toContain('ORCH_260101001')
   expect((await ui.filter('zilch')).textContent).toContain('No options match “zilch”')
 })

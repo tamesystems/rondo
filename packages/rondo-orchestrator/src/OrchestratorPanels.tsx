@@ -22,11 +22,11 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import { collectMappableSources } from './draft-workspace.ts'
+import { renderEndInspectorSections, type EndInspectorProps } from './end-inspector.tsx'
 import type { ExecutionRiskAssessment, JdeObjectTouchpoint } from './explorer.ts'
 import { stepKindBadge } from './FlowCanvas.tsx'
 import type { FullStackGraphReport } from './fullstack-graph.ts'
 import {
-  extractEffectiveOrchestrationOutputs,
   extractKeptAsSavedEntries,
   serializeOrchestrationMetadata,
   type OrchestrationDiffEntry,
@@ -1174,7 +1174,10 @@ function filteredSettings(
 }
 
 export interface InspectorProps
-  extends InspectorShellProps, Omit<StartInspectorProps, 'doc' | 'readOnly'> {
+  extends
+    InspectorShellProps,
+    Omit<StartInspectorProps, 'doc' | 'readOnly'>,
+    Omit<EndInspectorProps, 'doc' | 'readOnly' | 'filterQuery' | 'onPatchWire'> {
   readonly doc: OrchestrationDocument
   readonly componentId?: StudioComponentId | undefined
   readonly selection?: CanvasSelection | undefined
@@ -1617,34 +1620,6 @@ function renderReadOnlySelectedStepBody(props: InspectorProps, step: Orchestrati
   ]
 }
 
-function renderOrchestrationOutputsSection(doc: OrchestrationDocument, query = ''): ShellSection {
-  const matches = queryMatcher(query)
-  const all = extractEffectiveOrchestrationOutputs(doc)
-  const effectiveOutputs = all.filter((out) =>
-    matches('Orchestration Outputs', out.name, out.source),
-  )
-  const body = (
-    <div mix={listCol}>
-      {all.length === 0 ? <div mix={mutedText}>No outputs selected</div> : null}
-      <div mix={denseListCol}>
-        {effectiveOutputs.map((out) => (
-          <div key={out.name} mix={compactInputRow}>
-            <code mix={monoChip}>{out.name}</code>
-            {out.source ? <span mix={mutedTiny}>{out.source}</span> : null}
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-  return {
-    id: 'outputs',
-    title: 'Outputs',
-    summary: [{ count: all.length, noun: 'output' }],
-    matches: effectiveOutputs.length || (matches('Orchestration Outputs') ? 1 : 0),
-    body,
-  }
-}
-
 function identitySection(body: RemixNode): ShellSection {
   return { id: 'identity', title: 'UDO Identity', matches: body === null ? 0 : 1, body }
 }
@@ -1687,11 +1662,13 @@ function inspectorSections(props: InspectorProps, kind: InspectorKind) {
       readOnly: readOnly || !EDITABLE_LIFECYCLES.has(doc.lifecycle),
     })
   }
-  const identity = identitySection(renderUdoIdentityCard(doc, security, monitorUrl, filterQuery))
   if (kind === 'end') {
-    return [renderOrchestrationOutputsSection(doc, filterQuery), identity]
+    return renderEndInspectorSections({
+      ...props,
+      readOnly: readOnly || !EDITABLE_LIFECYCLES.has(doc.lifecycle),
+    })
   }
-  return [identity]
+  return [identitySection(renderUdoIdentityCard(doc, security, monitorUrl, filterQuery))]
 }
 
 function inspectorHeaderFor(props: InspectorProps, kind: InspectorKind): RemixNode {

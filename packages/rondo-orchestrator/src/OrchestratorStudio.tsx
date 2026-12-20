@@ -279,6 +279,9 @@ interface ConnectionScope {
   expandedInputIndex?: number | undefined
   expandedFileIndex?: number | undefined
   exampleRequestOpen?: boolean | undefined
+  endOutputFilter?: 'all' | 'returned' | undefined
+  exampleResponseOpen?: boolean | undefined
+  expandedEndGridKey?: string | undefined
   highlightedVariable?: string | undefined
   schemaPeek?: JdeSchemaPeekState | undefined
   navTrail: UdoCatalogItem[]
@@ -931,6 +934,9 @@ async function loadSelectedUdo(
   st.expandedInputIndex = undefined
   st.expandedFileIndex = undefined
   st.exampleRequestOpen = false
+  st.endOutputFilter = 'all'
+  st.exampleResponseOpen = false
+  st.expandedEndGridKey = undefined
   st.error = undefined
   st.notice = undefined
   st.liveResult = undefined
@@ -3625,6 +3631,12 @@ function startWireBindings(st: StudioWorkbenchState, client: StudioReadClient, r
       st.expandedFileIndex = idx
       render()
     },
+    endOutputFilter: st.endOutputFilter,
+    onEndOutputFilterChange: (f: 'all' | 'returned') => ((st.endOutputFilter = f), render()),
+    exampleResponseOpen: st.exampleResponseOpen,
+    onToggleExampleResponse: () => ((st.exampleResponseOpen = !st.exampleResponseOpen), render()),
+    expandedEndGridKey: st.expandedEndGridKey,
+    onExpandedEndGridChange: (k: string | undefined) => ((st.expandedEndGridKey = k), render()),
     onPatchWire: (patches: readonly WirePatch[]) => {
       commitOrchestrationWirePatches(st, captureDocumentTicket(st), patches)
       render()

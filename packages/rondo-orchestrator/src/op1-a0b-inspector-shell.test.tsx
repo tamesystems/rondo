@@ -229,7 +229,8 @@ it('renders disclosure sections with non-zero summaries and remembers open secti
 
   await ui.select('end')
   expect(ui.section('Outputs')?.getAttribute('aria-expanded')).toBe('true')
-  expect(ui.section('UDO Identity')?.getAttribute('aria-expanded')).toBe('false')
+  await ui.press(ui.aside().querySelector<HTMLElement>('[aria-label="Close inspector"]'))
+  expect(ui.section('UDO Identity')?.getAttribute('aria-expanded')).toBe('true')
   await ui.select('start')
   expect(ui.section('System values')?.getAttribute('aria-expanded')).toBe('true')
   expect(ui.section('Inputs')?.getAttribute('aria-expanded')).toBe('false')
