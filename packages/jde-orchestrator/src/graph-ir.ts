@@ -80,6 +80,44 @@ export type OrchestrationDataType =
   | 'File'
   | 'Unknown'
 
+/** Read-only runtime system value supplied by JD Edwards on every orchestration run. @public */
+export interface OrchestrationSystemValueSpec {
+  readonly name: string
+  readonly type: OrchestrationDataType
+}
+
+/** The 11 native JD Edwards EnterpriseOne Orchestrator Studio system values in display order. @public */
+export const ORCHESTRATION_SYSTEM_VALUES: readonly OrchestrationSystemValueSpec[] = [
+  { name: "User's Address Book Number", type: 'Numeric' },
+  { name: "User's Name", type: 'String' },
+  { name: 'User ID', type: 'String' },
+  { name: 'User ID Long', type: 'String' },
+  { name: 'System Date', type: 'Date' },
+  { name: 'System Time', type: 'String' },
+  { name: 'Orchestration Input', type: 'Object' },
+  { name: 'Environment', type: 'String' },
+  { name: 'Orchestration Name', type: 'String' },
+  { name: 'Orchestration ID', type: 'String' },
+  { name: "User's Language", type: 'String' },
+]
+
+/** Selectable EnterpriseOne Orchestration input and variable data type option. @public */
+export interface OrchestrationInputTypeOption {
+  readonly value: Exclude<OrchestrationDataType, 'Unknown'>
+  readonly label: string
+}
+
+/** Known selectable EnterpriseOne Orchestration input and variable data types with plain labels. @public */
+export const ORCHESTRATION_INPUT_TYPES: readonly OrchestrationInputTypeOption[] = [
+  { value: 'String', label: 'Text' },
+  { value: 'Numeric', label: 'Number' },
+  { value: 'Boolean', label: 'Yes/No' },
+  { value: 'Date', label: 'Date' },
+  { value: 'Array', label: 'Array' },
+  { value: 'Object', label: 'Object' },
+  { value: 'File', label: 'File' },
+]
+
 /**
  * Lossless input parameter descriptor on an `OrchestrationDocument`.
  *

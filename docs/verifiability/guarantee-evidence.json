@@ -699,6 +699,30 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a0c-dock-width-shortcuts.test.tsx",
             "name": "handles layered Escape: clears non-empty filter, returns focus to selected node, then clears selection"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1a-1-start-model.test.ts",
+            "name": "AT1: exports all 11 native ORCHESTRATION_SYSTEM_VALUES in §3.4 order and the 7 ORCHESTRATION_INPUT_TYPES with plain labels"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1a-1-start-model.test.ts",
+            "name": "AT2: allocates the first unused Input_N name and checks duplicate sibling names while ignoring self"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1a-1-start-model.test.ts",
+            "name": "AT3: reads raw wire input types from rawSnapshot and distinguishes known from unknown wire types"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1a-1-start-model.test.ts",
+            "name": "AT4: preserves nested array[] child fields alongside unrelated extra keys and emits updating pretty-printed example JSON"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1a-1-start-model.test.ts",
+            "name": "AT5: extracts step-produced values across form, grid, rule, direct, and branch outputMappings, returning [] when none exist"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1a-1-start-model.test.ts",
+            "name": "AT6: matches START_OPTIONS against optionMatches for sections and Oracle wire keywords"
           }
         ],
         "steps": [

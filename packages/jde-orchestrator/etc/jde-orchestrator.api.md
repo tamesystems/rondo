@@ -895,6 +895,12 @@ export type OpenDomainValue<K extends string = string> = {
 };
 
 // @public
+export const ORCHESTRATION_INPUT_TYPES: readonly OrchestrationInputTypeOption[];
+
+// @public
+export const ORCHESTRATION_SYSTEM_VALUES: readonly OrchestrationSystemValueSpec[];
+
+// @public
 export interface OrchestrationComponentDoc {
     // (undocumented)
     readonly description: string;
@@ -978,6 +984,14 @@ export interface OrchestrationInputSpec {
 }
 
 // @public
+export interface OrchestrationInputTypeOption {
+    // (undocumented)
+    readonly label: string;
+    // (undocumented)
+    readonly value: Exclude<OrchestrationDataType, "Unknown">;
+}
+
+// @public
 export interface OrchestrationLintIssue {
     // (undocumented)
     readonly code: string;
@@ -1043,6 +1057,14 @@ export interface OrchestrationStepNode {
 
 // @public
 export type OrchestrationStepType = "ServiceRequest" | "FormRequest" | "DataRequest" | "Connector" | "Custom" | "Report" | "Message" | "Rule" | "Orchestration" | "Notification" | "LogicExtension" | "Watchlist" | "Attachment" | "CrossReference" | "WhiteList" | "Pause" | "Unknown";
+
+// @public
+export interface OrchestrationSystemValueSpec {
+    // (undocumented)
+    readonly name: string;
+    // (undocumented)
+    readonly type: OrchestrationDataType;
+}
 
 // @public
 export function parseComponentDocument(componentId: StudioComponentId, metaData: Readonly<Record<string, unknown>>, fallbackName?: string): ComponentCodecDocument;
