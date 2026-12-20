@@ -435,6 +435,7 @@ describe('Orchestration Graph IR, diff, lint, and dry-run contract simulation', 
         'CONTINUE_ON_ERROR_STEP',
         'UNKNOWN_ITERATION_SOURCE',
         'CUSTOM_SCRIPT_REVIEW',
+        'UNBOUND_STEP',
         'UNSHARED_DEPENDENCY',
       ]),
     )

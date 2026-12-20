@@ -45,13 +45,17 @@ async function appendStepAtRoot(
   root: ReturnType<typeof createRoot>,
   currentLength: number,
 ): Promise<void> {
-  clickButtonByLabel(container, `Insert step at root:${currentLength}`)
+  const trigger = container.querySelector<HTMLButtonElement>(
+    `button[aria-label="Add a step here"][data-insert-slot="root:${currentLength}"]`,
+  )
+  expect(trigger, `Expected edge insert button at root:${currentLength}`).not.toBeNull()
+  trigger?.click()
   await flushMicrotasks()
   root.flush()
-  const option = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
-    (b) => b.textContent?.trim() === '+ Data',
-  )
-  expect(option, 'Expected inline + Data insert option').toBeDefined()
+  const option = Array.from(
+    container.querySelectorAll<HTMLButtonElement>('[data-insert-palette="true"] [role="option"]'),
+  ).find((b) => b.textContent?.includes('Data request'))
+  expect(option, 'Expected Data request insert palette option').toBeDefined()
   option?.click()
   await flushMicrotasks()
   root.flush()

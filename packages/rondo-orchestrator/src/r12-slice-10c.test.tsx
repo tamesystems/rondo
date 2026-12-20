@@ -148,16 +148,16 @@ describe('R12 slice 10c read-only children of non-Rule steps', () => {
     expect(child.querySelector('[aria-label^="Move "]')).toBeNull()
     expect(child.querySelector('[aria-label^="Delete "]')).toBeNull()
 
-    const insertButtons = [...container.querySelectorAll<HTMLElement>('button')].filter((button) =>
-      (button.getAttribute('aria-label') ?? '').startsWith('Insert step at '),
-    )
-    expect(insertButtons.map((button) => button.getAttribute('aria-label'))).toEqual([
-      'Insert step at root:0',
-      'Insert step at root:1',
-      'Insert step at root:2',
+    const insertButtons = [
+      ...container.querySelectorAll<HTMLElement>('button[aria-label="Add a step here"]'),
+    ]
+    expect(insertButtons.map((button) => button.getAttribute('data-insert-slot'))).toEqual([
+      'root:0',
+      'root:1',
+      'root:2',
     ])
-    expect(container.querySelector('[aria-label*=":true:"]')).toBeNull()
-    expect(container.querySelector('[aria-label*=":false:"]')).toBeNull()
+    expect(container.querySelector('[data-insert-slot*=":true:"]')).toBeNull()
+    expect(container.querySelector('[data-insert-slot*=":false:"]')).toBeNull()
 
     const parentCard = container.querySelector<HTMLElement>('[data-step-id="service-step"]')
     expect(parentCard?.hasAttribute('data-drag-id')).toBe(true)

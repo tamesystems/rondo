@@ -1482,8 +1482,23 @@ function advancedFields(step: OrchestrationStepNode, props: InspectorProps, expa
   return fields
 }
 
+function pauseStatefulBanner(p: InspectorProps, step: OrchestrationStepNode): RemixNode {
+  if (step.type !== 'Pause' || p.doc.stateful) {
+    return null
+  }
+  const on = () => p.onPatchWire([{ op: 'set', path: ['stateful'], value: true }])
+  const edit = !p.readOnly && EDITABLE_LIFECYCLES.has(p.doc.lifecycle)
+  const act = edit ? (
+    <Button size="sm" variant="secondary" onPress={on}>
+      Turn on Stateful
+    </Button>
+  ) : undefined
+  return <Banner tone="warning" headline="Pause needs a stateful orchestration" action={act} />
+}
+
 function renderSelectedStepBody(props: InspectorProps, step: OrchestrationStepNode) {
   const matches = queryMatcher(props.filterQuery)
+  const pauseBanner = pauseStatefulBanner(props, step)
   function renderHeader() {
     return (
       <div mix={rowBetween}>
@@ -1526,12 +1541,15 @@ function renderSelectedStepBody(props: InspectorProps, step: OrchestrationStepNo
   const advanced = advancedFields(step, props, advancedOpen).filter(Boolean)
   const body = (
     <div mix={inspectorBody}>
+      {pauseBanner}
       {matches('Target UDO Name', 'Open UDO', step.udoName) ? renderHeader() : null}
       {fields}
     </div>
   )
+  const pauseHit =
+    pauseBanner !== null && matches('Pause needs a stateful orchestration', 'Turn on Stateful')
   return [
-    { id: 'step', title: 'Step', matches: fields.filter(Boolean).length, body },
+    { id: 'step', title: 'Step', matches: fields.filter(Boolean).length + Number(pauseHit), body },
     mappingsSection(props, step, renderTransformationMapper(props, step)),
     {
       id: 'advanced',

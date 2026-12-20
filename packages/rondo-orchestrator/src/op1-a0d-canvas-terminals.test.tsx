@@ -247,9 +247,9 @@ describe('op1-a0d empty flow', () => {
     expect(add).toBeDefined()
     add?.click()
     await flush()
-    const palette = container.querySelector('[aria-label="Choose step type to insert"]')
+    const palette = container.querySelector('[data-insert-palette="true"]')
     expect(palette).not.toBeNull()
-    const option = [...(palette?.querySelectorAll<HTMLButtonElement>('button') ?? [])][0]
+    const option = [...(palette?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])][0]
     option?.click()
     await flush()
     const insert = commands.find((command) => command.action.kind === 'insert')

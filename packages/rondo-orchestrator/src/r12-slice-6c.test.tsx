@@ -133,11 +133,13 @@ describe('R12 slice 6c: lint jumps, variable lineage and live debugger paths use
         id: 'rule_root',
         name: 'Root Rule',
         type: 'Rule',
+        omwObjectName: 'RULE_ROOT',
         trueActions: [
           {
             id: 'nested_warn',
             name: 'Nested Warning',
             type: 'Notification',
+            omwObjectName: 'NTF_NESTED',
             continueOnError: true,
           },
         ],

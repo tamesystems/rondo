@@ -81,6 +81,7 @@ import {
 
 type FlowTree = ReturnType<typeof buildFlowTree>
 import { stepNodeKeyMap } from './workbench-doc.ts'
+import { InsertPalette } from './insert-palette.tsx'
 import type { StepIndex, StepKey } from './step-index.ts'
 
 export type { FlowStepTiming }
@@ -106,6 +107,7 @@ export interface FlowCanvasProps {
   readonly onFocusInspectorFilter?: (() => void) | undefined
   /** Opens the insert palette for the slot after the focused node. */
   readonly onOpenInsertPalette?: ((at: Slot) => void) | undefined
+  readonly onInsertWhileLoop?: ((at: Slot) => void) | undefined
   readonly workObserver?: CanvasWorkObserver | undefined
 }
 
@@ -213,23 +215,6 @@ function flowCardMetrics(cardHeight: number | undefined): CardMetrics {
   }
 }
 
-const QUICK_INSERT_TYPES: readonly {
-  readonly type: OrchestrationStepType
-  readonly label: string
-}[] = [
-  { type: 'DataRequest', label: 'Data' },
-  { type: 'FormRequest', label: 'Form' },
-  { type: 'Rule', label: 'Rule' },
-  { type: 'LogicExtension', label: 'Logic Ext' },
-  { type: 'Custom', label: 'Groovy' },
-  { type: 'Connector', label: 'Connector' },
-  { type: 'Notification', label: 'Notify' },
-  { type: 'Report', label: 'Report' },
-  { type: 'Message', label: 'Message' },
-  { type: 'Orchestration', label: 'Sub-Orch' },
-  { type: 'Pause', label: 'Pause' },
-]
-
 function slotKeyFor(target: StepBranchTarget, index: number): string {
   return target.kind === 'root' ? `root:${index}` : `${target.ruleStepId}:${target.branch}:${index}`
 }
@@ -251,6 +236,7 @@ interface StepRenderContext {
   readonly onRender: () => void
   readonly select: (selection: CanvasSelection) => void
   readonly dispatchAction?: ((action: CanvasCommandAction) => void) | undefined
+  readonly onInsertWhileLoop?: ((at: Slot) => void) | undefined
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
   readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
   readonly onBeginStepDrag?:
@@ -270,32 +256,39 @@ function renderFlowEdge(
   ctx: StepRenderContext,
 ): RemixNode {
   const key = slotKeyFor(target, index)
-  const isPickerOpen = ctx.ui.openInsertKey === key
-  const insertAction =
-    ctx.dispatchAction !== undefined && lane !== undefined && canInsert
-      ? (stepKind: OrchestrationStepType) => {
-          ctx.dispatchAction?.({
-            kind: 'insert',
-            at: { lane, before: beforeKey },
-            stepKind,
-          })
-        }
-      : undefined
+  const open = ctx.ui.openInsertKey === key
+  const slot: Slot | undefined = lane !== undefined ? { lane, before: beforeKey } : undefined
+  const canOpen = ctx.dispatchAction !== undefined && slot !== undefined && canInsert
+  const close = () => {
+    ctx.ui.openInsertKey = undefined
+    ctx.onRender()
+    ctx.ui.canvasEl?.querySelector<HTMLButtonElement>(`button[data-insert-slot="${key}"]`)?.focus()
+  }
+  const pick = (stepKind: OrchestrationStepType, whileLoop: boolean) => {
+    ctx.ui.openInsertKey = undefined
+    if (slot && whileLoop && ctx.onInsertWhileLoop) {
+      ctx.onInsertWhileLoop(slot)
+    } else if (slot) {
+      ctx.dispatchAction?.({ kind: 'insert', at: slot, stepKind })
+    }
+    ctx.onRender()
+  }
   return (
     <div mix={edgeInteractiveWrap}>
       <div mix={edgeWrap}>
-        {insertAction ? (
+        {canOpen ? (
           <button
             type="button"
             tabIndex={-1}
-            aria-label={`Insert step at ${key}`}
-            aria-expanded={isPickerOpen}
-            title="Insert step here"
+            data-insert-slot={key}
+            aria-label="Add a step here"
+            aria-expanded={open}
+            title="Add a step here"
             mix={[
-              isPickerOpen ? edgePlusActive : edgePlusBtn,
+              open ? edgePlusActive : edgePlusBtn,
               on('click', (ev) => {
                 ev.stopPropagation()
-                ctx.ui.openInsertKey = isPickerOpen ? undefined : key
+                ctx.ui.openInsertKey = open ? undefined : key
                 ctx.onRender()
               }),
             ]}
@@ -304,27 +297,14 @@ function renderFlowEdge(
           </button>
         ) : null}
       </div>
-      {isPickerOpen && insertAction ? (
-        <div mix={inlineInsertBar} role="group" aria-label="Choose step type to insert">
-          {QUICK_INSERT_TYPES.map((item) => (
-            <button
-              key={item.type}
-              type="button"
-              tabIndex={-1}
-              mix={[
-                inlineInsertOption,
-                on('click', (ev) => {
-                  ev.stopPropagation()
-                  ctx.ui.openInsertKey = undefined
-                  insertAction(item.type)
-                  ctx.onRender()
-                }),
-              ]}
-            >
-              + {item.label}
-            </button>
-          ))}
-        </div>
+      {open && canOpen ? (
+        <InsertPalette
+          key={key}
+          id={key.replaceAll(':', '-')}
+          inline={(ctx.ui.stageWidth ?? 0) > 0 && (ctx.ui.stageWidth ?? 0) < 480}
+          onClose={close}
+          onSelect={pick}
+        />
       ) : null}
     </div>
   )
@@ -599,9 +579,11 @@ function renderStepBadges(
   lineageRefs: readonly VariableConsumerRef[],
 ): RemixNode {
   const badge = stepKindBadge(step)
+  const isWhile = step.type === 'Rule' && step.extra['whileLoop'] === true
   return (
     <div mix={stepBadgeGroup}>
       <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
+      {isWhile ? <StatusBadge tone="info" icon="rotate" label="While" /> : null}
       {isPaused ? <StatusBadge tone="info" icon="play" label="Paused Here" /> : null}
       {(step.retryCount ?? 0) > 0 ? (
         <StatusBadge tone="warning" icon="rotate" label={`Retry ×${step.retryCount}`} />
@@ -1201,11 +1183,10 @@ function renderStageStepMetaRow(
   const mappings = step.transformations.length
   return (
     <>
-      {step.udoName ? (
-        <code mix={codeChip}>{step.udoName}</code>
-      ) : (
+      {step.udoName ? <code mix={codeChip}>{step.udoName}</code> : null}
+      {!step.udoName && getStepKindSpec(step.type)?.componentId !== undefined ? (
         <StatusBadge tone="warning" icon="alert" label="Choose a component" />
-      )}
+      ) : null}
       {mappings > 0 ? <span mix={summaryPill}>{plural(mappings, 'mapping')}</span> : null}
       {step.iterateOver ? <span mix={summaryPill}>Repeats per row</span> : null}
       {step.continueOnError ? (
@@ -1783,6 +1764,7 @@ function createCanvasStepContext(options: {
     onRender,
     select,
     dispatchAction,
+    onInsertWhileLoop: props.onInsertWhileLoop,
     onOpenStepUdo: props.onOpenStepUdo,
     onToggleBreakpoint: props.onToggleBreakpoint,
     onBeginStepDrag,
@@ -2718,6 +2700,7 @@ const stageZoom85 = css({ transform: 'scale(0.85)', transformOrigin: 'top center
 const stageZoom100 = css({ transform: 'none', transformOrigin: 'top center' })
 const stageZoom115 = css({ transform: 'scale(1.15)', transformOrigin: 'top center' })
 const edgeInteractiveWrap = css({
+  position: 'relative',
   display: 'grid',
   justifyItems: 'center',
   gap: '4px',
@@ -2768,28 +2751,4 @@ const edgePlusActive = css({
   justifyContent: 'center',
   cursor: 'pointer',
   fontFamily: 'inherit',
-})
-const inlineInsertBar = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  justifyContent: 'center',
-  gap: '4px',
-  padding: '5px 8px',
-  borderRadius: '8px',
-  border: `1px solid ${color.brand}`,
-  background: color.surface,
-  boxShadow: elevation.sm,
-})
-const inlineInsertOption = css({
-  appearance: 'none',
-  padding: '3px 7px',
-  borderRadius: '5px',
-  border: `1px solid ${color.border}`,
-  background: color.surfaceSubtle,
-  color: color.text,
-  fontSize: typeScale.xxs,
-  fontWeight: 600,
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  '&:hover': { borderColor: color.brand, color: color.brand, background: color.brandTint },
 })

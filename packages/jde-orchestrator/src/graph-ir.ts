@@ -6,6 +6,7 @@ import {
 } from './family-schema.ts'
 import {
   fromNativeStepDiscriminator,
+  getStepKindSpec,
   isValidNativeWireStepType,
   toNativeStepDiscriminator,
 } from './step-kinds.ts'
@@ -1328,6 +1329,7 @@ function lintStepBehavior(
 
 function lintSingleStep(
   step: OrchestrationStepNode,
+  stepNumber: number,
   path: string,
   doc: OrchestrationDocument,
   discriminator: NativeStepDiscriminator,
@@ -1351,6 +1353,14 @@ function lintSingleStep(
       severity: 'error',
       path,
       message: `Step "${step.name}" serializes non-native wire discriminator "${disc.type}"${disc.subType ? `/${disc.subType}` : ''}; EnterpriseOne 9.2 requires ServiceRequest + subType or one of the 8 native step types.`,
+    })
+  }
+  if (getStepKindSpec(step.type)?.componentId !== undefined && !step.udoName?.trim()) {
+    issues.push({
+      code: 'UNBOUND_STEP',
+      severity: 'error',
+      path,
+      message: `Step ${stepNumber} has no component. Choose one or remove the step`,
     })
   }
   lintStepBehavior(step, path, doc, knownInputs, issues)
@@ -1389,7 +1399,9 @@ export function lintOrchestrationDocument(
   const wire = serializeOrchestrationMetadata(doc)
   const rows = nativeRows(arrayValue(wire, 'steps'), ['steps'])
   const seenStepIds = new Set<string>()
+  let stepNumber = 0
   walkOrchestrationSteps(doc.steps, (step) => {
+    stepNumber += 1
     const next = rows.next()
     if (next.done) {
       throw new TypeError('Missing outgoing step')
@@ -1404,6 +1416,7 @@ export function lintOrchestrationDocument(
     }
     lintSingleStep(
       step,
+      stepNumber,
       formatWirePath([...path, index]),
       doc,
       disc,

@@ -883,6 +883,22 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a3a-studio-live-endpoints.test.ts",
             "name": "AT4: offline studio client derives typed getInputs, getStepInputs, and getAvailableOutputs for sample UDOs and returns [] for unknown IDs"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3b-insert-palette.test.tsx",
+            "name": "AT1: opens 16-entry grouped searchable Insert Palette, filters by label and Oracle keywords, inserts via ArrowDown+Enter, and restores focus on Escape"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3b-insert-palette.test.tsx",
+            "name": "AT2: inserts While loop as native Rule with whileLoop: true and renders a While badge on the canvas card"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3b-insert-palette.test.tsx",
+            "name": "AT3: inserts Pause when stateful is off, shows warning banner with Turn on Stateful, and patches stateful: true on click"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3b-insert-palette.test.tsx",
+            "name": "AT4: emits UNBOUND_STEP lint error for unbound component steps, skips Pause, and blocks OMW promotion until bound"
           }
         ],
         "steps": [

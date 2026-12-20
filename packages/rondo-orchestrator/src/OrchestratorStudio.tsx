@@ -2359,6 +2359,20 @@ function renderFlowOrComponentTab(options: {
           }
           onRender()
         }}
+        onInsertWhileLoop={(at) => {
+          const out = dispatchCanvasAction(st, { kind: 'insert', at, stepKind: 'Rule' })
+          if (out.status === 'rejected') {
+            st.notice = rejectedDropNotice(out.reason)
+          } else if (st.doc?.family === 'orchestration') {
+            const k = selectedStepKeyOf(st.doc.selection)
+            const path = k && st.doc.stepIndex.byKey.get(k)?.path
+            if (path) {
+              const p: WirePatch = { op: 'set', path: [...path, 'whileLoop'], value: true }
+              commitOrchestrationWirePatches(st, captureDocumentTicket(st), [p])
+            }
+          }
+          onRender()
+        }}
         dispatch={(command) => {
           const outcome = dispatchCanvasCommand(st, command)
           if (command.action.kind === 'select') {

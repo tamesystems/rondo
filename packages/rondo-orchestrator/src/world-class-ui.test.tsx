@@ -127,12 +127,12 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
 
     // W1: Inline + edge insert directly on FlowCanvas
     const plusBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Insert step at root:0"]',
+      'button[aria-label="Add a step here"][data-insert-slot="root:0"]',
     )
     expect(plusBtn).not.toBeNull()
     plusBtn?.click()
     await flushMicrotasks()
-    clickButton(container, '+ Logic Ext')
+    clickButton(container, 'Logic extension')
     await flushMicrotasks()
     expect(container.textContent).toContain('New LogicExtension Step')
 
