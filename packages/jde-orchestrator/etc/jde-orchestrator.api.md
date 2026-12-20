@@ -1217,6 +1217,9 @@ export interface ScheduleDoc {
 }
 
 // @public
+export function schemaFieldPath(field: FamilyFieldSpec, snapshot: Readonly<Record<string, unknown>>): readonly WirePathSegment[];
+
+// @public
 export function serializeComponentDocument(doc: ComponentCodecDocument): Record<string, unknown>;
 
 // @public

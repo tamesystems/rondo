@@ -170,6 +170,7 @@ export {
   getFamilySchema,
   STUDIO_FAMILY_SCHEMAS,
   UNVERIFIED_WIRE_SPELLINGS,
+  schemaFieldPath,
   readSchemaField,
   buildFieldPatches,
   buildHeaderPatches,

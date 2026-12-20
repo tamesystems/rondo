@@ -24,9 +24,13 @@ import {
 } from './data-request-model.ts'
 import {
   applyWirePatches,
+  buildFieldPatches,
   diffWireTrees,
+  getFamilySchema,
+  isWirePathEditable,
   isWirePathVerified,
   readWirePath,
+  schemaFieldPath,
   UNVERIFIED_WIRE_SPELLINGS,
 } from './graph-ir.ts'
 import { factTexts, summaryText } from './inspector-primitives.tsx'
@@ -689,5 +693,348 @@ describe('op1-b2a pure Data Request model and surgical WirePatch builders', () =
     expect(readDataRequestModel(seededAgg).aggregations).toHaveLength(1)
     expect(readDataRequestModel(seededAgg).aggregations[0]?.alias).toBe('TotalOnHand')
     assertNoFlatRootShadows(seededAgg)
+  })
+
+  it('AT1 (schema-paths): reads flat aliased Data Request snapshots via FamilySchema and edits tableName/filters/returnFields/maxRecords in place with zero shadow keys', () => {
+    const flat: Record<string, unknown> = {
+      name: 'DR_Flat',
+      tableName: 'F0101',
+      filters: [{ column: 'F0101.AN8', operator: 'EQUAL', value: '4242' }],
+      returnFields: [{ column: 'F0101.ALPH' }],
+      maxRecords: 100,
+    }
+    const view = readDataRequestModel(flat)
+
+    expect(view.targetName).toBe('F0101')
+    expect(view.maxPageSize).toBe(100)
+    expect(view.mode).toBe('return_rows')
+    expect(view.filterContainer).toBe('filters')
+    expect(view.filters).toHaveLength(1)
+    expect(view.filters[0]?.column).toBe('F0101.AN8')
+    expect(view.filters[0]?.operator).toBe('EQUAL')
+    expect(view.filters[0]?.value).toBe('4242')
+    expect(view.filters[0]?.wirePath).toEqual(['filters', 0])
+    expect(view.aggregations).toHaveLength(1)
+    expect(view.aggregations[0]?.column).toBe('F0101.ALPH')
+    expect(view.aggregations[0]?.wirePath).toEqual(['returnFields', 0])
+
+    // Exact one-leaf diff on aliased tableName; never creates serviceRequestSteps or targetName shadow
+    const renamed = applyWirePatches(flat, patchDataTargetName(flat, 'F0111'))
+    expect(diffWireTrees(flat, renamed).map((d) => d.path)).toEqual(['tableName'])
+    expect(Object.hasOwn(renamed, 'serviceRequestSteps')).toBe(false)
+    expect(Object.hasOwn(renamed, 'targetName')).toBe(false)
+    expect(readDataRequestModel(renamed).targetName).toBe('F0111')
+
+    // Zero-delta no-op edits emit []
+    expect(patchDataTargetName(flat, 'F0101')).toEqual([])
+    expect(patchFilterConditionColumn(flat, 0, 'F0101.AN8')).toEqual([])
+    expect(patchFilterConditionValue(flat, 0, '4242')).toEqual([])
+    expect(patchAggregationColumn(flat, 0, 'F0101.ALPH')).toEqual([])
+    expect(patchDataMoreOption(flat, 'maxPageSize', 100)).toEqual([])
+
+    // Flat sibling edits stay flat and target exact aliased paths
+    const colEdited = applyWirePatches(flat, patchFilterConditionColumn(flat, 0, 'F0101.MCU'))
+    expect(diffWireTrees(flat, colEdited).map((d) => d.path)).toEqual(['filters[0].column'])
+    const valEdited = applyWirePatches(colEdited, patchFilterConditionValue(colEdited, 0, '9001'))
+    expect(diffWireTrees(colEdited, valEdited).map((d) => d.path)).toEqual(['filters[0].value'])
+    const retEdited = applyWirePatches(valEdited, patchAggregationColumn(valEdited, 0, 'F0101.AT1'))
+    expect(diffWireTrees(valEdited, retEdited).map((d) => d.path)).toEqual([
+      'returnFields[0].column',
+    ])
+    const maxEdited = applyWirePatches(
+      retEdited,
+      patchDataMoreOption(retEdited, 'maxPageSize', 250),
+    )
+    expect(diffWireTrees(retEdited, maxEdited).map((d) => d.path)).toEqual(['maxRecords'])
+    const dsEdited = applyWirePatches(
+      maxEdited,
+      patchDataSetVariableName(maxEdited, 'FlatAddresses'),
+    )
+    expect(diffWireTrees(maxEdited, dsEdited).map((d) => d.path)).toEqual(['dataSetVariableName'])
+    expect(Object.hasOwn(dsEdited, 'serviceRequestSteps')).toBe(false)
+
+    // Flat insert & delete on filters and returnFields stay flat
+    const insFilter = applyWirePatches(flat, patchInsertFilterCondition(flat, 'F0101.AT1', 'C'))
+    expect(Object.hasOwn(insFilter, 'serviceRequestSteps')).toBe(false)
+    expect(readDataRequestModel(insFilter).filters).toHaveLength(2)
+    expect(applyWirePatches(insFilter, patchDeleteFilterCondition(insFilter, 1))).toEqual(flat)
+
+    const insRet = applyWirePatches(flat, patchInsertAggregation(flat, 'F0101.AN8'))
+    expect(Object.hasOwn(insRet, 'serviceRequestSteps')).toBe(false)
+    expect(readDataRequestModel(insRet).aggregations).toHaveLength(2)
+    expect(applyWirePatches(insRet, patchDeleteAggregation(insRet, 1))).toEqual(flat)
+  })
+
+  it('AT2 (schema-paths): resolves nested Sample 13 and nested aliased Data Request paths via FamilySchema with one-leaf diffs and read-only unverified keys', () => {
+    const nested = sample13Fixture()
+    const schema = getFamilySchema('data_request')
+    const targetSpec = schema.fields.find((f) => f.id === 'targetName')!
+    expect(schemaFieldPath(targetSpec, nested)).toEqual([
+      'serviceRequestSteps',
+      0,
+      'dataRequest',
+      'targetName',
+    ])
+    expect(
+      isWirePathEditable('data_request', 'serviceRequestSteps[0].dataRequest.dataServiceType'),
+    ).toBe(false)
+    expect(
+      isWirePathEditable('data_request', 'serviceRequestSteps[0].dataRequest.targetType'),
+    ).toBe(false)
+    expect(
+      isWirePathEditable(
+        'data_request',
+        'serviceRequestSteps[0].dataRequest.query.complexQuery[0].query.condition[0].operator',
+      ),
+    ).toBe(false)
+    expect(
+      isWirePathEditable(
+        'data_request',
+        'serviceRequestSteps[0].dataRequest.aggregation.aggregations[0].aggregation',
+      ),
+    ).toBe(false)
+    expect(
+      isWirePathEditable('data_request', 'serviceRequestSteps[0].dataRequest.targetName'),
+    ).toBe(true)
+    const view = readDataRequestModel(nested)
+    expect(view.editableFlags.dataServiceType).toBe(false)
+    expect(view.editableFlags.targetType).toBe(false)
+    expect(view.editableFlags.filterOperator).toBe(false)
+    expect(view.editableFlags.aggregationFunction).toBe(false)
+    expect(view.editableFlags.targetName).toBe(true)
+    expect(view.editableFlags.returnControlIDs).toBe(true)
+    expect(view.editableFlags.dataSetVariableName).toBe(true)
+    expect(view.editableFlags.countVariableName).toBe(true)
+
+    const nextTarget = applyWirePatches(nested, patchDataTargetName(nested, 'F4102'))
+    expect(diffWireTrees(nested, nextTarget).map((d) => d.path)).toEqual([
+      'serviceRequestSteps[0].dataRequest.targetName',
+    ])
+    expect(patchDataTargetName(nested, 'F41021')).toEqual([])
+
+    // Nested aliased keys inside serviceRequestSteps[0].dataRequest resolve to their concrete spellings
+    const nestedAliased: Record<string, unknown> = {
+      name: 'SREQ_NestedAlias',
+      serviceRequestSteps: [
+        {
+          type: 'dataRequest',
+          dataRequest: {
+            tableName: 'F41021',
+            targetType: 'table',
+            dataServiceType: 'AGGREGATION',
+            maxRecords: 250,
+            filters: [{ name: 'F41021.MCU', operator: 'EQUAL', value: 'M30' }],
+            returnFields: [{ name: 'F41021.PQOH', aggregation: 'SUM' }],
+          },
+        },
+      ],
+    }
+    const aliasedView = readDataRequestModel(nestedAliased)
+    expect(aliasedView.targetName).toBe('F41021')
+    expect(aliasedView.maxPageSize).toBe(250)
+    expect(aliasedView.filters[0]?.column).toBe('F41021.MCU')
+    expect(aliasedView.aggregations[0]?.column).toBe('F41021.PQOH')
+    expect(aliasedView.editableFlags.dataServiceType).toBe(false)
+    expect(aliasedView.editableFlags.targetType).toBe(false)
+    expect(aliasedView.editableFlags.filterOperator).toBe(false)
+    expect(aliasedView.editableFlags.aggregationFunction).toBe(false)
+
+    const a1 = applyWirePatches(nestedAliased, patchDataTargetName(nestedAliased, 'F4101'))
+    expect(diffWireTrees(nestedAliased, a1).map((d) => d.path)).toEqual([
+      'serviceRequestSteps[0].dataRequest.tableName',
+    ])
+    const a2 = applyWirePatches(a1, patchFilterConditionColumn(a1, 0, 'F4101.ITM'))
+    expect(diffWireTrees(a1, a2).map((d) => d.path)).toEqual([
+      'serviceRequestSteps[0].dataRequest.filters[0].name',
+    ])
+    const a3 = applyWirePatches(a2, patchAggregationColumn(a2, 0, 'F4101.LITM'))
+    expect(diffWireTrees(a2, a3).map((d) => d.path)).toEqual([
+      'serviceRequestSteps[0].dataRequest.returnFields[0].name',
+    ])
+    const a4 = applyWirePatches(a3, patchDataMoreOption(a3, 'maxPageSize', 300))
+    expect(diffWireTrees(a3, a4).map((d) => d.path)).toEqual([
+      'serviceRequestSteps[0].dataRequest.maxRecords',
+    ])
+    expect(
+      readWirePath(a4, ['serviceRequestSteps', 0, 'dataRequest', 'dataServiceType']).value,
+    ).toBe('AGGREGATION')
+    expect(readWirePath(a4, ['serviceRequestSteps', 0, 'dataRequest', 'targetType']).value).toBe(
+      'table',
+    )
+    expect(
+      readWirePath(a4, ['serviceRequestSteps', 0, 'dataRequest', 'filters', 0, 'operator']).value,
+    ).toBe('EQUAL')
+    expect(
+      readWirePath(a4, ['serviceRequestSteps', 0, 'dataRequest', 'returnFields', 0, 'aggregation'])
+        .value,
+    ).toBe('SUM')
+  })
+
+  it('AT3 (schema-paths): preserves opaque rows, unknown vendor keys, and malformed serviceRequestSteps: [null] byte-for-byte without throwing or fabricating containers', () => {
+    const withOpaqueRows: Record<string, unknown> = {
+      name: 'SREQ_OpaqueRows',
+      serviceRequestSteps: [
+        {
+          type: 'dataRequest',
+          dataRequest: {
+            targetName: 'F41021',
+            vendorRootTag: { nested: true },
+            query: {
+              matchType: 'MATCH_ALL',
+              condition: [
+                'opaque-condition-token',
+                {
+                  controlId: 'F41021.MCU',
+                  operator: 'EQUAL',
+                  value: [{ content: 'M30', specialValueId: 'LITERAL', vendorMeta: 7 }],
+                  vendorFilterFlag: 'keep-me',
+                },
+              ],
+            },
+            aggregation: {
+              aggregations: [
+                null,
+                {
+                  column: 'F41021.PQOH',
+                  aggregation: 'SUM',
+                  vendorAggFlag: { preserve: 42 },
+                },
+              ],
+            },
+          },
+        },
+      ],
+    }
+
+    const view = readDataRequestModel(withOpaqueRows)
+    expect(view.filters).toHaveLength(1)
+    expect(view.filters[0]?.conditionIndex).toBe(1)
+    expect(view.aggregations).toHaveLength(1)
+    expect(view.aggregations[0]?.index).toBe(1)
+
+    // No-op emits zero patches
+    expect(patchFilterConditionColumn(withOpaqueRows, 0, 'F41021.MCU')).toEqual([])
+    expect(patchFilterConditionValue(withOpaqueRows, 0, 'M30')).toEqual([])
+    expect(patchAggregationColumn(withOpaqueRows, 0, 'F41021.PQOH')).toEqual([])
+
+    // Single-leaf edits target raw index 1 and preserve opaque index 0 and unknown vendor keys byte-for-byte
+    const e1 = applyWirePatches(
+      withOpaqueRows,
+      patchFilterConditionColumn(withOpaqueRows, 0, 'F41021.LOCN'),
+    )
+    expect(diffWireTrees(withOpaqueRows, e1).map((d) => d.path)).toEqual([
+      'serviceRequestSteps[0].dataRequest.query.condition[1].controlId',
+    ])
+    const e2 = applyWirePatches(e1, patchFilterConditionValue(e1, 0, 'M40'))
+    expect(diffWireTrees(e1, e2).map((d) => d.path)).toEqual([
+      'serviceRequestSteps[0].dataRequest.query.condition[1].value[0].content',
+    ])
+    const e3 = applyWirePatches(e2, patchAggregationColumn(e2, 0, 'F41021.PCOM'))
+    expect(diffWireTrees(e2, e3).map((d) => d.path)).toEqual([
+      'serviceRequestSteps[0].dataRequest.aggregation.aggregations[1].column',
+    ])
+
+    expect(
+      readWirePath(e3, ['serviceRequestSteps', 0, 'dataRequest', 'query', 'condition', 0]).value,
+    ).toBe('opaque-condition-token')
+    expect(
+      readWirePath(e3, [
+        'serviceRequestSteps',
+        0,
+        'dataRequest',
+        'query',
+        'condition',
+        1,
+        'vendorFilterFlag',
+      ]).value,
+    ).toBe('keep-me')
+    expect(
+      readWirePath(e3, [
+        'serviceRequestSteps',
+        0,
+        'dataRequest',
+        'query',
+        'condition',
+        1,
+        'value',
+        0,
+        'vendorMeta',
+      ]).value,
+    ).toBe(7)
+    expect(
+      readWirePath(e3, ['serviceRequestSteps', 0, 'dataRequest', 'aggregation', 'aggregations', 0])
+        .value,
+    ).toBeNull()
+    expect(
+      readWirePath(e3, [
+        'serviceRequestSteps',
+        0,
+        'dataRequest',
+        'aggregation',
+        'aggregations',
+        1,
+        'vendorAggFlag',
+      ]).value,
+    ).toEqual({ preserve: 42 })
+
+    // Deleting projected index 0 deletes raw index 1, preserving opaque index 0 byte-for-byte
+    const delCond = applyWirePatches(e3, patchDeleteFilterCondition(e3, 0))
+    expect(
+      readWirePath(delCond, ['serviceRequestSteps', 0, 'dataRequest', 'query', 'condition']).value,
+    ).toEqual(['opaque-condition-token'])
+    const delAgg = applyWirePatches(delCond, patchDeleteAggregation(delCond, 0))
+    expect(
+      readWirePath(delAgg, ['serviceRequestSteps', 0, 'dataRequest', 'aggregation', 'aggregations'])
+        .value,
+    ).toEqual([null])
+    expect(
+      readWirePath(delAgg, ['serviceRequestSteps', 0, 'dataRequest', 'vendorRootTag']).value,
+    ).toEqual({
+      nested: true,
+    })
+
+    // Malformed serviceRequestSteps: [null] never throws or fabricates nested containers
+    const nullStep: Record<string, unknown> = {
+      name: 'DR_NullStep',
+      serviceRequestSteps: [null],
+      vendorExtra: 'untouched',
+    }
+    expect(readDataRequestModel(nullStep).targetName).toBe('')
+    for (const patches of [
+      patchDataTargetName(nullStep, 'F41021'),
+      patchDataSetVariableName(nullStep, 'Rows'),
+      patchInsertFilterCondition(nullStep, 'F41021.MCU', 'M30'),
+      patchInsertAggregation(nullStep, 'F41021.PQOH'),
+      patchDataMoreOption(nullStep, 'maxPageSize', 500),
+      patchDataSortRows(nullStep, [{ column: 'F41021.MCU', direction: 'ASC' }]),
+    ]) {
+      expect(patches).toEqual([])
+      expect(applyWirePatches(nullStep, patches)).toEqual(nullStep)
+    }
+
+    // Malformed serviceRequestSteps: [null] alongside flat tableName edits tableName cleanly
+    const nullStepWithFlat: Record<string, unknown> = {
+      name: 'DR_NullStepFlat',
+      tableName: 'F0101',
+      serviceRequestSteps: [null],
+    }
+    expect(readDataRequestModel(nullStepWithFlat).targetName).toBe('F0101')
+    const editedFlat = applyWirePatches(
+      nullStepWithFlat,
+      patchDataTargetName(nullStepWithFlat, 'F0111'),
+    )
+    expect(diffWireTrees(nullStepWithFlat, editedFlat).map((d) => d.path)).toEqual(['tableName'])
+    expect(editedFlat['serviceRequestSteps']).toEqual([null])
+  })
+
+  it('AT4 (schema-paths): seeds empty Data Request snapshot {} through FamilySchema buildFieldPatches cleanly', () => {
+    const schema = getFamilySchema('data_request')
+    const patches = patchDataTargetName({}, 'F41021')
+    expect(patches).toEqual(buildFieldPatches(schema, {}, 'targetName', 'F41021'))
+    const seeded = applyWirePatches({}, patches)
+    expect(seeded).toEqual({
+      serviceRequestSteps: [{ type: 'dataRequest', dataRequest: { targetName: 'F41021' } }],
+    })
+    assertNoFlatRootShadows(seeded)
   })
 })

@@ -1041,6 +1041,22 @@
             "name": "AT5: handles edge shapes cleanly (no-ops, clears, BETWEEN second value, unary operators, string findOnEntry/groupBy, multi-block complexQuery, out-of-range guards)"
           },
           {
+            "file": "packages/rondo-orchestrator/src/op1-b2a-data-model.test.ts",
+            "name": "AT1 (schema-paths): reads flat aliased Data Request snapshots via FamilySchema and edits tableName/filters/returnFields/maxRecords in place with zero shadow keys"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2a-data-model.test.ts",
+            "name": "AT2 (schema-paths): resolves nested Sample 13 and nested aliased Data Request paths via FamilySchema with one-leaf diffs and read-only unverified keys"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2a-data-model.test.ts",
+            "name": "AT3 (schema-paths): preserves opaque rows, unknown vendor keys, and malformed serviceRequestSteps: [null] byte-for-byte without throwing or fabricating containers"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2a-data-model.test.ts",
+            "name": "AT4 (schema-paths): seeds empty Data Request snapshot {} through FamilySchema buildFieldPatches cleanly"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/op1-b0-editor-grammar.test.tsx",
             "name": "AT1: renders all 5 editor bands in order with notices capped at 2, no nested card borders, 720px master/detail stacking, and inspector Kept as saved"
           },
