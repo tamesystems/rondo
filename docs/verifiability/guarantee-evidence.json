@@ -1159,6 +1159,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b1b-1-form-editor-detail.test.tsx",
             "name": "AT5: enforces readOnly mode, surfaces getFormSpecs load failures honestly, handles empty forms, and clears optional More options cleanly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b1b-2-form-editor-shell.test.tsx",
+            "name": "AT1: renders Sample 12 ordered Forms master list with non-zero action counts, selects Form 2 showing its 6 actions, plus readOnly banner, More options, and Kept as saved"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b1b-2-form-editor-shell.test.tsx",
+            "name": "AT2: renders searchable 3rd pane Form controls emitting patchInsertFormAction/patchToggleReturnControl, discards stale replies, shows warning Banner with Try again on failure, and displays Sample data when offline"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b1b-2-form-editor-shell.test.tsx",
+            "name": "AT3: Master list Add form, Move up/Move down buttons, Alt+ArrowUp/Alt+ArrowDown keys, and Remove form emit patchInsertFormStep, patchMoveFormStep, and patchDeleteFormStep cleanly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b1b-2-form-editor-shell.test.tsx",
+            "name": "AT4: renders empty Form Request guidance with Add form and zero zero-count noise, supports FormRecorderPanel, and hides step reorder/add buttons on flat Form Request"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b1b-2-form-editor-shell.test.tsx",
+            "name": "AT5: covers loading/loaded status lines, empty controls returned, error details hide, boundary keydown/move/delete selection tracking, and readOnly hiding"
           }
         ],
         "steps": [
