@@ -1039,6 +1039,22 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b2a-data-model.test.ts",
             "name": "AT5: handles edge shapes cleanly (no-ops, clears, BETWEEN second value, unary operators, string findOnEntry/groupBy, multi-block complexQuery, out-of-range guards)"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b0-editor-grammar.test.tsx",
+            "name": "AT1: renders all 5 editor bands in order with notices capped at 2, no nested card borders, 720px master/detail stacking, and inspector Kept as saved"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b0-editor-grammar.test.tsx",
+            "name": "AT2: renders ModeSwitchConfirmModal with title, discard explanation, confirm button, and cancel button"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b0-editor-grammar.test.tsx",
+            "name": "AT3: renders ComponentEditorPanel without cardBox/schemaBox borders, with inspector Kept as saved, and forwards editor bindings cleanly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b0-editor-grammar.test.tsx",
+            "name": "AT4: commits valid component WirePatch[] via commitComponentWirePatches in OrchestratorStudio and rejects stale tickets or baseline conflicts without mutating st.doc"
           }
         ],
         "steps": [

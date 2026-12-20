@@ -23,9 +23,10 @@ import {
   type FormRequestDoc,
   type NotificationDoc,
   type RuleDoc,
+  type WirePatch,
 } from './component-codecs.ts'
+import * as P from './component-editor-primitives.tsx'
 import { getFamilySchema } from './graph-ir.ts'
-import { KeptAsSavedSection } from './KeptAsSavedSection.tsx'
 import {
   isEditableComponentCodecDocument,
   type EditableComponentCodecDocument,
@@ -43,6 +44,7 @@ import type {
   StudioReadClient,
   StudioTableColumnInfo,
 } from './studio-client.ts'
+import type { StudioComponentId, UdoCatalogItem } from './udo-catalog.ts'
 
 export interface ComponentEditorPanelProps {
   readonly doc: EditableComponentCodecDocument
@@ -54,6 +56,14 @@ export interface ComponentEditorPanelProps {
     next: EditableComponentCodecDocument,
     ticket: WorkbenchAsyncTicket,
   ) => LogicExtensionCommitOutcome
+  readonly onPatchWire?: ((patches: readonly WirePatch[]) => void) | undefined
+  readonly readOnly?: boolean | undefined
+  readonly environment?: string | undefined
+  readonly scriptRuntimeAvailability?: P.ScriptRuntimeAvailability | undefined
+  readonly onSearchComponents?:
+    | ((family: StudioComponentId, query: string) => Promise<readonly UdoCatalogItem[]>)
+    | undefined
+  readonly onOpenComponent?: ((item: UdoCatalogItem) => void) | undefined
 }
 
 interface SchemaLookupState {
@@ -72,7 +82,7 @@ function renderFormSchemaPickers(
   return (
     <>
       {schema.appForms.length > 0 ? (
-        <div mix={schemaBox}>
+        <div mix={subtleWash}>
           <div mix={subTitle}>Discovered Forms ({schema.appForms.length})</div>
           <div mix={chipRow}>
             {schema.appForms.map((f) => (
@@ -89,7 +99,7 @@ function renderFormSchemaPickers(
         </div>
       ) : null}
       {schema.formControls.length > 0 ? (
-        <div mix={schemaBox}>
+        <div mix={subtleWash}>
           <div mix={subTitle}>Discovered Form Controls — click to add SetControlValue</div>
           <div mix={chipRow}>
             {schema.formControls.map((ctrl) => (
@@ -135,7 +145,7 @@ function renderFormRequestEditor(
   return (
     <div mix={editorStack}>
       <FormRecorderPanel doc={doc} studioClient={studioClient} onApplyCompiled={onChange} />
-      <div mix={cardBox}>
+      <div data-editor-section="" mix={sectionBand}>
         <div mix={rowBetween}>
           <div mix={cardTitle}>Form Request Configuration</div>
           <div mix={btnRow}>
@@ -208,7 +218,7 @@ function renderFormActionsList(
   onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
   return (
-    <div mix={cardBox}>
+    <div data-editor-section="" mix={sectionBand}>
       <div mix={rowBetween}>
         <div mix={cardTitle}>Form Actions ({doc.actions.length})</div>
         <Button
@@ -325,7 +335,7 @@ function renderDataRequestEditor(
   const canEditActionType = isDataRequestFieldEditable('actionType')
   return (
     <div mix={editorStack}>
-      <div mix={cardBox}>
+      <div data-editor-section="" mix={sectionBand}>
         <div mix={rowBetween}>
           <div mix={cardTitle}>Data Request Configuration</div>
           <Button
@@ -374,7 +384,7 @@ function renderDataRequestEditor(
           />
         </div>
         {schema.tableColumns.length > 0 ? (
-          <div mix={schemaBox}>
+          <div mix={subtleWash}>
             <div mix={subTitle}>
               {doc.targetName} Columns ({schema.tableColumns.length}) — click to add Return Field
             </div>
@@ -413,7 +423,7 @@ function renderDataFiltersCard(
 ): RemixNode {
   const canEditOperator = isDataRequestFieldEditable('filters', 'operator')
   return (
-    <div mix={cardBox}>
+    <div data-editor-section="" mix={sectionBand}>
       <div mix={rowBetween}>
         <div mix={cardTitle}>Filters ({doc.filters.length})</div>
         <Button
@@ -508,7 +518,7 @@ function renderDataReturnFieldsCard(
   onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
   return (
-    <div mix={cardBox}>
+    <div data-editor-section="" mix={sectionBand}>
       <div mix={rowBetween}>
         <div mix={cardTitle}>Return fields ({doc.returnFields.length})</div>
         <Button
@@ -610,7 +620,7 @@ function renderRuleEditor(
   const isGroovy = doc.customGroovy === true
   return (
     <div mix={editorStack}>
-      <div mix={cardBox}>
+      <div data-editor-section="" mix={sectionBand}>
         <div mix={rowBetween}>
           <div mix={cardTitle}>
             {isGroovy ? 'Custom Groovy Rule' : `Rule Predicates (${doc.conditions.length})`}
@@ -745,7 +755,7 @@ function renderCustomEditor(
   onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
   return (
-    <div mix={cardBox}>
+    <div data-editor-section="" mix={sectionBand}>
       <div mix={cardTitle}>Custom Request ({doc.scriptType?.toUpperCase()})</div>
       <SelectField
         id="codec-custom-type"
@@ -782,7 +792,7 @@ function renderConnectorEditor(
   onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
   return (
-    <div mix={cardBox}>
+    <div data-editor-section="" mix={sectionBand}>
       <div mix={cardTitle}>Connector Configuration</div>
       <div mix={fieldGrid}>
         <TextField
@@ -821,7 +831,7 @@ function renderNotificationEditor(
   onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
   return (
-    <div mix={cardBox}>
+    <div data-editor-section="" mix={sectionBand}>
       <div mix={cardTitle}>Notification / Message Template</div>
       <TextField
         id="codec-ntf-subject"
@@ -853,6 +863,20 @@ function renderNotificationEditor(
       </div>
     </div>
   )
+}
+
+function editorNotices(p: ComponentEditorPanelProps, error?: string): readonly RemixNode[] {
+  const { doc } = p
+  const isGroovy =
+    (doc.kind === 'custom_request' && doc.scriptType !== 'java') ||
+    (doc.kind === 'rule' && doc.customGroovy === true)
+  return [
+    error ? <Banner tone="danger" headline="Schema lookup failed" guidance={error} /> : null,
+    isGroovy && p.scriptRuntimeAvailability
+      ? P.renderScriptRuntimeNotice('groovy', p.scriptRuntimeAvailability)
+      : null,
+    p.readOnly ? P.renderEditorReadOnlyBanner({ editable: false, canReserve: false }) : null,
+  ]
 }
 
 /** Visual codec editor & live read-only Studio schema assistant for non-orchestration UDOs. */
@@ -942,17 +966,11 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
         break
     }
 
-    const keptEntries = extractKeptAsSavedEntries(doc.kind, doc.rawSnapshot)
-
-    return (
-      <div mix={editorStack}>
-        {schema.error ? (
-          <Banner tone="danger" headline="Schema lookup failed" guidance={schema.error} />
-        ) : null}
-        {body}
-        <KeptAsSavedSection entries={keptEntries} variant="card" />
-      </div>
-    )
+    return P.renderComponentEditorSurface({
+      notices: editorNotices(handle.props, schema.error),
+      work: body,
+      keptEntries: extractKeptAsSavedEntries(doc.kind, doc.rawSnapshot),
+    })
   }
 }
 
@@ -962,14 +980,12 @@ const editorStack = css({
   gap: '10px',
   minWidth: 0,
 })
-const cardBox = css({
+const sectionBand = css({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
-  gap: '10px',
-  padding: '12px',
-  borderRadius: '8px',
-  border: `1px solid ${color.border}`,
-  background: color.surface,
+  gap: '12px',
+  padding: '12px 0 0',
+  borderTop: `1px solid ${color.border}`,
   minWidth: 0,
 })
 const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
@@ -988,13 +1004,12 @@ const fieldGrid = css({
   alignItems: 'start',
   gap: '8px',
 })
-const schemaBox = css({
+const subtleWash = css({
   display: 'grid',
-  gap: '6px',
-  padding: '8px',
-  borderRadius: '6px',
+  gap: '8px',
+  padding: '8px 12px',
   background: color.surfaceSubtle,
-  border: `1px solid ${color.border}`,
+  minWidth: 0,
 })
 const chipRow = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
 const listCol = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '6px' })

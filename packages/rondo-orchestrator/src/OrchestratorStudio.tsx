@@ -618,6 +618,27 @@ function commitOrchestrationWirePatches(
   st.doc = pushWorkbenchPatches(doc, patches)
 }
 
+/** Applies ticket-checked surgical `WirePatch[]` edits to an open editable component document. */
+export function commitComponentWirePatches(
+  st: { doc?: WorkbenchDoc | undefined; readonly sessionId: number; readonly docLoadId: number },
+  ticket: WorkbenchAsyncTicket,
+  patches: readonly WirePatch[],
+): boolean {
+  const doc = st.doc
+  if (
+    !doc ||
+    doc.family === 'orchestration' ||
+    !doc.editable ||
+    doc.conflict !== undefined ||
+    patches.length === 0 ||
+    !isWorkbenchEditTicketCurrent(doc, ticket, st)
+  ) {
+    return false
+  }
+  st.doc = pushWorkbenchPatches(doc, patches)
+  return true
+}
+
 function dispatchCanvasCommand(
   st: StudioWorkbenchState,
   command: CanvasCommand,
@@ -2254,6 +2275,15 @@ function renderEditableComponentEditor(options: {
           commitComponentEdit(st, captureDocumentTicket(st), nextComponent)
           onRender()
         }}
+        onPatchWire={(patches) => {
+          if (commitComponentWirePatches(st, captureDocumentTicket(st), patches)) {
+            onRender()
+          }
+        }}
+        environment={client.environment}
+        scriptRuntimeAvailability={st.scriptRuntimeAvailability}
+        onSearchComponents={makeComponentSearch(st, client)}
+        onOpenComponent={(item) => drillIntoUdoItem(st, client, item, onRender)}
         captureEditTicket={() => captureDocumentTicket(st)}
         isEditTicketCurrent={(ticket) =>
           isWorkbenchEditTicketCurrent(st.doc, ticket, editContextOf(st))
@@ -3648,6 +3678,14 @@ function renderInspectorFilterField(st: StudioWorkbenchState, onRender: () => vo
   )
 }
 
+function makeComponentSearch(st: StudioWorkbenchState, client: StudioReadClient) {
+  return async (family: StudioComponentId, q: string) => {
+    const all = await st.cache.load(treeKey(family), () => client.listComponentTree(family))
+    const s = q.trim().toLowerCase()
+    return s ? all.filter((i) => `${i.name}\0${i.omwObjectName}`.toLowerCase().includes(s)) : all
+  }
+}
+
 function startWireBindings(
   st: StudioWorkbenchState,
   client: StudioReadClient,
@@ -3656,11 +3694,7 @@ function startWireBindings(
   readOnly = false,
 ) {
   syncStepLiveMetadata(st, client, render)
-  const searchComponents = async (family: StudioComponentId, q: string) => {
-    const all = await st.cache.load(treeKey(family), () => client.listComponentTree(family))
-    const s = q.trim().toLowerCase()
-    return s ? all.filter((i) => `${i.name}\0${i.omwObjectName}`.toLowerCase().includes(s)) : all
-  }
+  const searchComponents = makeComponentSearch(st, client)
   const fam = selectedStep ? getStepKindSpec(selectedStep.type)?.componentId : undefined
   const cached = fam ? (st.cache.get<readonly UdoCatalogItem[]>(treeKey(fam)) ?? []) : []
   const componentDescriptions = Object.fromEntries(
