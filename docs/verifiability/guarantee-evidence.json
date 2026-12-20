@@ -1111,6 +1111,14 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b2b-2-data-editor-shell.test.tsx",
             "name": "AT5: covers Table or view lookup, Save the rows as, deselect-all, search empty/Clear filter, error details toggle, empty target, and readOnly action hiding"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2c-data-cutover.test.tsx",
+            "name": "AT1: OrchestratorStudio renders DataRequestEditor inside ComponentEditorPanel and loads F41021 columns without double surface wrapping"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2c-data-cutover.test.tsx",
+            "name": "AT2: ComponentEditorPanel emits WirePatch[] via onPatchWire for flat and nested data_request docs, falls back to applyWirePatches + onChange when onPatchWire is omitted, and removes all legacy inline code"
           }
         ],
         "steps": [

@@ -359,13 +359,10 @@ describe('op1-b0-editor-grammar', () => {
     expect(panelProps.onOpenComponent).toBe(onOpenComponent)
 
     const { container, settle } = mount(<ComponentEditorPanel {...panelProps} />)
-    expect(container.textContent).toContain('Data Request Configuration')
-
-    // Trigger schema lookup and verify discovered schema wash has zero card box border/radius.
-    const lookupBtn = findButton(container, 'Lookup Table/View Schema')
-    expect(lookupBtn).toBeDefined()
-    lookupBtn!.click()
     await settle()
+    expect(container.textContent).toContain('Table or view')
+    expect(container.textContent).toContain('Save the rows as')
+    expect(container.querySelector('[data-data-request-columns]')).not.toBeNull()
     expect(container.textContent).toContain('PQOH')
 
     // Kept as saved renders with inspector divider variant (no bordered card box).
@@ -375,14 +372,11 @@ describe('op1-b0-editor-grammar', () => {
     expect(keptCss).toMatch(/border-top:\s*1px solid/)
     expect(keptCss).not.toMatch(/border-radius:|\bborder:\s*1px solid/)
 
-    // Every section wrapper inside ComponentEditorPanel avoids bordered card boxes.
-    const surface = container.querySelector<HTMLElement>('[data-component-editor-surface]')
-    expect(surface).not.toBeNull()
-    for (const el of Array.from(surface!.querySelectorAll<HTMLElement>('[data-editor-section]'))) {
-      const cssText = rulesFor(el)
-      expect(cssText).toMatch(/border-top:\s*1px solid/)
-      expect(cssText).not.toMatch(/border-radius:|\bborder:\s*1px solid/)
-    }
+    // Data Request renders directly in a single 5-band surface (no double surface or card boxes).
+    expect(container.querySelectorAll('[data-component-editor-surface]')).toHaveLength(1)
+    expect(container.querySelector('[data-editor-target-band]')).not.toBeNull()
+    expect(container.querySelector('[data-editor-mode-bar]')).not.toBeNull()
+    expect(container.querySelector('[data-editor-master-detail]')).not.toBeNull()
 
     // Forwarding scriptRuntimeAvailability surfaces runtime warning inside Groovy Custom Request.
     const customItems = await studioClient.listComponentTree('custom_request')
@@ -399,6 +393,19 @@ describe('op1-b0-editor-grammar', () => {
       />,
     )
     expect(customView.container.textContent).toContain('Groovy is not installed on this server')
+    const customSurface = customView.container.querySelector<HTMLElement>(
+      '[data-component-editor-surface]',
+    )
+    expect(customSurface).not.toBeNull()
+    const customSections = Array.from(
+      customSurface!.querySelectorAll<HTMLElement>('[data-editor-section]'),
+    )
+    expect(customSections.length).toBeGreaterThan(0)
+    for (const el of customSections) {
+      const cssText = rulesFor(el)
+      expect(cssText).toMatch(/border-top:\s*1px solid/)
+      expect(cssText).not.toMatch(/border-radius:|\bborder:\s*1px solid/)
+    }
   })
 
   it('AT4: commits valid component WirePatch[] via commitComponentWirePatches in OrchestratorStudio and rejects stale tickets or baseline conflicts without mutating st.doc', async () => {

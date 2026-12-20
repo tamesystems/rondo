@@ -675,7 +675,7 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     expect(onExportGitBundle).toHaveBeenCalledTimes(1)
 
-    // Switch component family to Data Requests and trigger Table/View Schema Lookup
+    // Switch component family to Data Requests and verify DataRequestEditor auto-loads Table/View schema
     const select = container.querySelector('#orch-component-type') as HTMLSelectElement | null
     expect(select).not.toBeNull()
     if (select) {
@@ -683,15 +683,11 @@ describe('<OrchestratorStudio />', () => {
       select.dispatchEvent(new Event('change', { bubbles: true }))
     }
     await flushMicrotasks()
-    root.flush()
-    expect(container.textContent).toContain('Data Request Configuration')
-
-    const lookupBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Lookup Table/View Schema'),
-    )
-    lookupBtn?.click()
     await flushMicrotasks()
     root.flush()
+    expect(container.textContent).toContain('Table or view')
+    expect(container.textContent).toContain('Save the rows as')
+    expect(container.querySelector('[data-data-request-columns]')).not.toBeNull()
     expect(container.textContent).toContain('PQOH')
 
     // Open Lifecycle & OMW modal, reserve UDO, and inspect OMW checklist
@@ -1135,7 +1131,8 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('Data Request Configuration')
+    expect(container.textContent).toContain('Table or view')
+    expect(container.textContent).toContain('Save the rows as')
 
     clickButton(container, 'Lifecycle & OMW')
     await flushMicrotasks()
@@ -1298,7 +1295,7 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('Data Request Configuration')
+    expect(container.textContent).toContain('Table or view')
 
     // Resolve stale Reserve from the previous orchestration — must NOT overwrite Data Request lifecycle!
     resolveDelayedReserve?.({
@@ -1309,15 +1306,23 @@ describe('<OrchestratorStudio />', () => {
     })
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('Data Request Configuration')
+    expect(container.textContent).toContain('Table or view')
     expect(container.textContent).not.toContain('Reserved stale orchestration')
 
     // 3. Edit a Data Request field, verify local change badge + Undo + Redo work uniformly
-    const targetInput = container.querySelector<HTMLInputElement>('#codec-dr-target')
+    const targetInput = container.querySelector<HTMLInputElement>('#dr-target-name')
     expect(targetInput).not.toBeNull()
     if (targetInput) {
+      targetInput.dispatchEvent(new FocusEvent('focus', { bubbles: true }))
       targetInput.value = 'F4102'
       targetInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 220))
+      root.flush()
+      const option = Array.from(container.querySelectorAll<HTMLElement>('[role="option"]')).find(
+        (el) => el.textContent?.trim() === 'F4102',
+      )
+      expect(option).toBeDefined()
+      option?.click()
     }
     await flushMicrotasks()
     root.flush()

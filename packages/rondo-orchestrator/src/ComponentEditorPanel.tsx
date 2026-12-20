@@ -16,17 +16,18 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import {
+  applyWirePatches,
   extractKeptAsSavedEntries,
+  parseComponentDocument,
   type ConnectorDoc,
   type CustomRequestDoc,
-  type DataRequestDoc,
   type FormRequestDoc,
   type NotificationDoc,
   type RuleDoc,
   type WirePatch,
 } from './component-codecs.ts'
 import * as P from './component-editor-primitives.tsx'
-import { getFamilySchema } from './graph-ir.ts'
+import { DataRequestEditor } from './data-request-editor.tsx'
 import {
   isEditableComponentCodecDocument,
   type EditableComponentCodecDocument,
@@ -38,12 +39,7 @@ import { FormRecorderPanel } from './FormRecorderPanel.tsx'
 import { GroovyCodeEditor } from './GroovyCodeEditor.tsx'
 import { JDE_GROOVY_SNIPPETS } from './groovy-lex.ts'
 import { LogicExtensionEditor, type LogicExtensionCommitOutcome } from './LogicExtensionEditor.tsx'
-import type {
-  StudioFormControlInfo,
-  StudioFormSummary,
-  StudioReadClient,
-  StudioTableColumnInfo,
-} from './studio-client.ts'
+import type { StudioFormControlInfo, StudioFormSummary, StudioReadClient } from './studio-client.ts'
 import type { StudioComponentId, UdoCatalogItem } from './udo-catalog.ts'
 
 export interface ComponentEditorPanelProps {
@@ -69,7 +65,6 @@ export interface ComponentEditorPanelProps {
 interface SchemaLookupState {
   busy: boolean
   error?: string | undefined
-  tableColumns: readonly StudioTableColumnInfo[]
   appForms: readonly StudioFormSummary[]
   formControls: readonly StudioFormControlInfo[]
 }
@@ -298,312 +293,6 @@ function renderFormActionsList(
           })}
         </div>
       )}
-    </div>
-  )
-}
-
-function isDataRequestFieldEditable(fieldId: string, itemFieldId?: string): boolean {
-  const schema = getFamilySchema('data_request')
-  const spec = schema.fields.find((field) => field.id === fieldId)
-  if (!spec) {
-    return false
-  }
-  if (!itemFieldId) {
-    return spec.verified
-  }
-  return spec.items?.find((item) => item.id === itemFieldId)?.verified === true
-}
-
-const DATA_FILTER_OPERATOR_OPTIONS: readonly { readonly value: string; readonly label: string }[] =
-  [
-    { value: 'EQUAL', label: 'equals' },
-    { value: 'NOT_EQUAL', label: 'does not equal' },
-    { value: 'GREATER', label: 'is greater than' },
-    { value: 'GREATER_EQUAL', label: 'is at least' },
-    { value: 'LESS', label: 'is less than' },
-    { value: 'LESS_EQUAL', label: 'is at most' },
-    { value: 'CONTAINS', label: 'contains' },
-  ]
-
-function renderDataRequestEditor(
-  doc: DataRequestDoc,
-  schema: SchemaLookupState,
-  onChange: (next: EditableComponentCodecDocument) => void,
-  onLookupTable: (targetName: string) => void,
-): RemixNode {
-  const canEditTargetType = isDataRequestFieldEditable('targetType')
-  const canEditActionType = isDataRequestFieldEditable('actionType')
-  return (
-    <div mix={editorStack}>
-      <div data-editor-section="" mix={sectionBand}>
-        <div mix={rowBetween}>
-          <div mix={cardTitle}>Data Request Configuration</div>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={schema.busy || doc.targetName.trim() === ''}
-            onPress={() => onLookupTable(doc.targetName)}
-          >
-            <Icon name="search" size={14} />
-            Lookup Table/View Schema
-          </Button>
-        </div>
-        <div mix={fieldGrid}>
-          <TextField
-            id="codec-dr-target"
-            label="Table or business view"
-            hint="For example, F41021"
-            value={doc.targetName}
-            onChange={(targetName) => onChange({ ...doc, targetName })}
-          />
-          <SelectField
-            id="codec-dr-type"
-            label="Target type"
-            disabled={!canEditTargetType}
-            hint={canEditTargetType ? undefined : 'Kept as saved'}
-            value={doc.targetType ?? ''}
-            options={[
-              { value: 'table', label: 'Table' },
-              { value: 'view', label: 'Business view' },
-            ]}
-            onChange={(v) => onChange({ ...doc, targetType: v === 'view' ? 'view' : 'table' })}
-          />
-          <SelectField
-            id="codec-dr-action"
-            label="Query mode"
-            disabled={!canEditActionType}
-            hint={canEditActionType ? undefined : 'Kept as saved'}
-            value={doc.actionType ?? ''}
-            options={[
-              { value: 'select', label: 'Return rows (select)' },
-              { value: 'aggregation', label: 'Aggregation (sum / count)' },
-            ]}
-            onChange={(v) =>
-              onChange({ ...doc, actionType: v === 'aggregation' ? 'aggregation' : 'select' })
-            }
-          />
-        </div>
-        {schema.tableColumns.length > 0 ? (
-          <div mix={subtleWash}>
-            <div mix={subTitle}>
-              {doc.targetName} Columns ({schema.tableColumns.length}) — click to add Return Field
-            </div>
-            <div mix={chipRow}>
-              {schema.tableColumns.map((col) => (
-                <Button
-                  key={col.alias}
-                  size="sm"
-                  variant="ghost"
-                  onPress={() =>
-                    onChange({
-                      ...doc,
-                      returnFields: [
-                        ...doc.returnFields,
-                        { column: `${col.table}.${col.alias}`, alias: col.title, extra: {} },
-                      ],
-                    })
-                  }
-                >
-                  + {col.alias} ({col.title})
-                </Button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-      </div>
-
-      {renderDataFiltersAndReturns(doc, onChange)}
-    </div>
-  )
-}
-
-function renderDataFiltersCard(
-  doc: DataRequestDoc,
-  onChange: (next: EditableComponentCodecDocument) => void,
-): RemixNode {
-  const canEditOperator = isDataRequestFieldEditable('filters', 'operator')
-  return (
-    <div data-editor-section="" mix={sectionBand}>
-      <div mix={rowBetween}>
-        <div mix={cardTitle}>Filters ({doc.filters.length})</div>
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={() =>
-            onChange({
-              ...doc,
-              filters: [
-                ...doc.filters,
-                {
-                  column: `${doc.targetName || 'F41021'}.MCU`,
-                  operator: 'EQUAL',
-                  value: '',
-                  extra: {},
-                },
-              ],
-            })
-          }
-        >
-          + Add filter
-        </Button>
-      </div>
-      {doc.filters.length === 0 ? (
-        <div mix={mutedText}>No filters configured. Add a filter to narrow returned rows.</div>
-      ) : (
-        <div mix={listCol}>
-          <div mix={fourColHeader} aria-hidden="true">
-            <span>Column</span>
-            <span>Condition</span>
-            <span>Value</span>
-            <span />
-          </div>
-          {doc.filters.map((f, idx) => {
-            const updateFilter = (patch: Partial<DataRequestDoc['filters'][number]>) =>
-              onChange({
-                ...doc,
-                filters: doc.filters.map((entry, i) =>
-                  i === idx ? { ...entry, ...patch } : entry,
-                ),
-              })
-            const operatorOptions = DATA_FILTER_OPERATOR_OPTIONS.some(
-              (opt) => opt.value === f.operator,
-            )
-              ? DATA_FILTER_OPERATOR_OPTIONS
-              : [...DATA_FILTER_OPERATOR_OPTIONS, { value: f.operator, label: f.operator }]
-            return (
-              <div key={`flt-${idx}`} mix={actionRow}>
-                <TextInput
-                  ariaLabel={`Filter ${idx + 1} column`}
-                  size="xs"
-                  monospace
-                  value={f.column}
-                  onChange={(column) => updateFilter({ column })}
-                />
-                <Select
-                  ariaLabel={`Filter ${idx + 1} operator`}
-                  title={canEditOperator ? undefined : 'Kept as saved'}
-                  disabled={!canEditOperator}
-                  size="xs"
-                  width="auto"
-                  value={f.operator}
-                  options={operatorOptions}
-                  onChange={(operator) => updateFilter({ operator })}
-                />
-                <TextInput
-                  ariaLabel={`Filter ${idx + 1} value`}
-                  size="xs"
-                  value={f.value}
-                  onChange={(value) => updateFilter({ value })}
-                />
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onPress={() =>
-                    onChange({ ...doc, filters: doc.filters.filter((_, i) => i !== idx) })
-                  }
-                >
-                  Remove
-                </Button>
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function renderDataReturnFieldsCard(
-  doc: DataRequestDoc,
-  onChange: (next: EditableComponentCodecDocument) => void,
-): RemixNode {
-  return (
-    <div data-editor-section="" mix={sectionBand}>
-      <div mix={rowBetween}>
-        <div mix={cardTitle}>Return fields ({doc.returnFields.length})</div>
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={() =>
-            onChange({
-              ...doc,
-              returnFields: [
-                ...doc.returnFields,
-                {
-                  column: `${doc.targetName || 'F41021'}.MCU`,
-                  alias: '',
-                  extra: {},
-                },
-              ],
-            })
-          }
-        >
-          + Add return field
-        </Button>
-      </div>
-      {doc.returnFields.length === 0 ? (
-        <div mix={mutedText}>
-          No return fields selected. Use Lookup Table/View Schema or + Add return field.
-        </div>
-      ) : (
-        <div mix={listCol}>
-          <div mix={threeColHeader} aria-hidden="true">
-            <span>Column</span>
-            <span>Output name</span>
-            <span />
-          </div>
-          {doc.returnFields.map((r, idx) => {
-            const updateRet = (patch: Partial<DataRequestDoc['returnFields'][number]>) =>
-              onChange({
-                ...doc,
-                returnFields: doc.returnFields.map((entry, i) =>
-                  i === idx ? { ...entry, ...patch } : entry,
-                ),
-              })
-            return (
-              <div key={`ret-${idx}`} mix={returnFieldRow}>
-                <TextInput
-                  ariaLabel={`Return field ${idx + 1} column`}
-                  size="xs"
-                  monospace
-                  value={r.column}
-                  onChange={(column) => updateRet({ column })}
-                />
-                <TextInput
-                  ariaLabel={`Return field ${idx + 1} output name`}
-                  size="xs"
-                  value={r.alias ?? ''}
-                  onChange={(val) => updateRet({ alias: val.trim() || undefined })}
-                />
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onPress={() =>
-                    onChange({
-                      ...doc,
-                      returnFields: doc.returnFields.filter((_, i) => i !== idx),
-                    })
-                  }
-                >
-                  Remove
-                </Button>
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function renderDataFiltersAndReturns(
-  doc: DataRequestDoc,
-  onChange: (next: EditableComponentCodecDocument) => void,
-): RemixNode {
-  return (
-    <div mix={editorStack}>
-      {renderDataFiltersCard(doc, onChange)}
-      {renderDataReturnFieldsCard(doc, onChange)}
     </div>
   )
 }
@@ -883,7 +572,6 @@ function editorNotices(p: ComponentEditorPanelProps, error?: string): readonly R
 export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) {
   const schema: SchemaLookupState = {
     busy: false,
-    tableColumns: [],
     appForms: [],
     formControls: [],
   }
@@ -912,6 +600,28 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
       isEditTicketCurrent,
       commitComponentEditWithTicket,
     } = handle.props
+    if (doc.kind === 'data_request') {
+      const emit = (patches: readonly WirePatch[]) => {
+        const next = parseComponentDocument(
+          doc.kind,
+          applyWirePatches(doc.rawSnapshot, patches),
+          doc.fallbackName ?? doc.name,
+        )
+        if (isEditableComponentCodecDocument(next)) {
+          onChange(next)
+        }
+      }
+      const { environment, onPatchWire = emit, readOnly = false } = handle.props
+      return (
+        <DataRequestEditor
+          rawSnapshot={doc.rawSnapshot}
+          studioClient={studioClient}
+          environment={environment}
+          readOnly={readOnly}
+          onPatchWire={onPatchWire}
+        />
+      )
+    }
     let body: RemixNode
     switch (doc.kind) {
       case 'form_request':
@@ -931,13 +641,6 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
             })
           },
         )
-        break
-      case 'data_request':
-        body = renderDataRequestEditor(doc, schema, onChange, (target) => {
-          void runLookup(async () => {
-            schema.tableColumns = await studioClient.getTableOrViewSchema(target)
-          })
-        })
         break
       case 'rule':
         body = renderRuleEditor(doc, onChange)
@@ -1025,18 +728,6 @@ const fourColHeader = css({
     color: color.textSecondary,
   },
 })
-const threeColHeader = css({
-  display: 'none',
-  '@media (min-width: 640px)': {
-    display: 'grid',
-    gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr) 76px',
-    gap: '8px',
-    padding: '0 8px',
-    fontSize: typeScale.xs,
-    fontWeight: 600,
-    color: color.textSecondary,
-  },
-})
 const actionRow = css({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
@@ -1046,19 +737,6 @@ const actionRow = css({
   background: color.surfaceSubtle,
   '@media (min-width: 640px)': {
     gridTemplateColumns: 'minmax(0, 1.2fr) 156px minmax(0, 1fr) 76px',
-    alignItems: 'center',
-    gap: '8px',
-  },
-})
-const returnFieldRow = css({
-  display: 'grid',
-  gridTemplateColumns: 'minmax(0, 1fr)',
-  gap: '6px',
-  padding: '6px 8px',
-  borderRadius: '6px',
-  background: color.surfaceSubtle,
-  '@media (min-width: 640px)': {
-    gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr) 76px',
     alignItems: 'center',
     gap: '8px',
   },
