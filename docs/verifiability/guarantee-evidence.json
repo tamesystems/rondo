@@ -1071,6 +1071,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b0-editor-grammar.test.tsx",
             "name": "AT4: commits valid component WirePatch[] via commitComponentWirePatches in OrchestratorStudio and rejects stale tickets or baseline conflicts without mutating st.doc"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2b-1-data-editor-detail.test.tsx",
+            "name": "AT1: renders Sample 13 Filters with Match all and read-only Operator, Totals with read-only SUM and RowCount, and non-zero More options summary"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2b-1-data-editor-detail.test.tsx",
+            "name": "AT2: emits surgical WirePatch[] for Filters, Sort order, Totals, Group by, and all 8 More options while leaving unverified wire spellings untouched"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2b-1-data-editor-detail.test.tsx",
+            "name": "AT3: invokes guarded Preview 10 rows callback and renders rows in ScrollingTable headed Preview, or shows honest offline notice without fabricating rows"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2b-1-data-editor-detail.test.tsx",
+            "name": "AT4: omits Summarize-only Totals and Group by sections for return_rows Data Requests while rendering Filters and Sort order cleanly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2b-1-data-editor-detail.test.tsx",
+            "name": "AT5: covers filter add/remove/BETWEEN/unary, sort and group reorder, totals alias/add/remove, preview states, string findOnEntry, and readOnly mode"
           }
         ],
         "steps": [
