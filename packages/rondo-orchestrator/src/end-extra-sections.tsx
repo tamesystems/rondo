@@ -173,6 +173,15 @@ function renderAssertionsSection(doc: IR.OrchestrationDocument, q: string) {
   return { id: 'assertions', title: 'Assertions', summary, matches, body } as const
 }
 
+const scriptNotice = (
+  hasScript: boolean,
+  lang: string,
+  avail: ScriptRuntimeAvailability | undefined,
+) =>
+  hasScript || avail?.status !== 'known'
+    ? renderScriptRuntimeNotice(lang || undefined, avail)
+    : null
+
 function renderOutputScriptSection(p: EndExtraSectionsProps, q: string) {
   const hl = (s: string) => P.highlightMatch(s, q)
   const raw = p.doc.rawSnapshot
@@ -186,7 +195,7 @@ function renderOutputScriptSection(p: EndExtraSectionsProps, q: string) {
   const body = (
     <div mix={colCss}>
       <p mix={subCss}>{hl(O_LANG.hint ?? '')}</p>
-      {renderScriptRuntimeNotice(rawLang || undefined, p.scriptRuntimeAvailability)}
+      {scriptNotice(hasScript, rawLang, p.scriptRuntimeAvailability)}
       <p mix={subCss}>{hl(SCRIPT_NOTE)}</p>
       {kv(hl(O_LANG.label), hl(label))}
       {cue(O_LANG, langHit ? q : '', [label])}

@@ -576,7 +576,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     await flushMicrotasks()
     root.flush()
 
-    clickButton(container, 'Open UDO →')
+    clickButton(container, 'Open component')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()

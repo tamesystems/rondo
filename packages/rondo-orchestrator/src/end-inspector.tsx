@@ -157,8 +157,10 @@ function renderLeaf(c: Ctx, r: M.EndOutputRow, d: number) {
     <div key={key} mix={leafCss} style={pad(d)}>
       <Cb ariaLabel={al} checked={r.returned} disabled={ro} onChange={tog} />
       {name}
-      <TextInput size="xs" ariaLabel={rl} value={r.outputName} disabled={off} onChange={ren} />
-      <span mix={subCss}>{hl(tOf(r.type))}</span>
+      <span mix={[outNameSlot, ...(!r.returned ? [outNameUnchecked] : [])]}>
+        <TextInput size="xs" ariaLabel={rl} value={r.outputName} disabled={off} onChange={ren} />
+      </span>
+      <span mix={[subCss, typeSlot]}>{hl(tOf(r.type))}</span>
     </div>
   )
 }
@@ -271,7 +273,27 @@ const treeCss = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', mi
 const barCss = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
 const rB = { alignItems: 'center', gap: '8px', minHeight: density.rowHeight, padding: '4px 8px' }
 const hdrCss = css({ display: 'flex', ...rB, borderBottom: bd })
-const leafCss = [hdrCss, css({ display: 'grid', gridTemplateColumns: 'auto 1fr 1fr auto' })]
+const leafCss = [
+  hdrCss,
+  css({
+    display: 'grid',
+    gridTemplateColumns: 'auto minmax(0, 1fr) auto',
+    '@container (min-width: 600px)': {
+      gridTemplateColumns: 'auto minmax(0, 1fr) minmax(120px, 1fr) auto',
+    },
+  }),
+]
+const outNameSlot = css({
+  gridRow: 2,
+  gridColumn: '2 / -1',
+  minWidth: 0,
+  '@container (min-width: 600px)': { gridRow: 'auto', gridColumn: 'auto' },
+})
+const outNameUnchecked = css({
+  display: 'none',
+  '@container (min-width: 600px)': { display: 'block' },
+})
+const typeSlot = css({ whiteSpace: 'nowrap', justifySelf: 'end' })
 const gBtnCss = css({ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '0 4px' })
 const panelCss = [treeCss, css({ gap: '12px', padding: '12px', background: C.surfaceSubtle })]
 const nameCss = css({ fontSize: T.sm, color: C.text })

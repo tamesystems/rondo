@@ -38,6 +38,7 @@ import {
   type OrchestrationStepNode,
   type OrchestrationStepType,
 } from './graph-ir.ts'
+import { buildEndOutputsTree } from './end-inspector-model.ts'
 import { formatScenarioTotal, type OrchestrationGraphAnalysis } from './stately-graph.ts'
 import {
   CANVAS_SELECTION_END,
@@ -543,7 +544,7 @@ function renderStepInlineControls(
             }),
           ]}
         >
-          Open UDO →
+          Open component
         </button>
       ) : null}
     </div>
@@ -709,6 +710,9 @@ function renderVariableLineageRibbon(
   )
 }
 
+const exactPaths = (total: bigint) =>
+  `${formatScenarioTotal(total)} ${total === 1n ? 'path' : 'paths'}`
+
 function renderAnalysisStrip(options: {
   readonly inputCount: number
   readonly traceRibbonOpen: boolean
@@ -744,15 +748,13 @@ function renderAnalysisStrip(options: {
           mix={statChip}
           title={
             analysis.executionScenarioCount.kind === 'exact'
-              ? `Steps: ${analysis.graph.nodes.length} · Edges: ${analysis.graph.edges.length} · Possible paths: ${formatScenarioTotal(analysis.executionScenarioCount.total)}`
-              : `Steps: ${analysis.graph.nodes.length} · Edges: ${analysis.graph.edges.length} · Loops not counted`
+              ? `Steps: ${Math.max(0, analysis.graph.nodes.length - 2)} · Edges: ${analysis.graph.edges.length} · Possible paths: ${formatScenarioTotal(analysis.executionScenarioCount.total)}`
+              : `Steps: ${Math.max(0, analysis.graph.nodes.length - 2)} · Edges: ${analysis.graph.edges.length} · Loops not counted`
           }
         >
-          <strong>{analysis.graph.nodes.length}</strong> steps ·{' '}
+          <strong>{plural(Math.max(0, analysis.graph.nodes.length - 2), 'step')}</strong> ·{' '}
           {analysis.executionScenarioCount.kind === 'exact' ? (
-            <>
-              <strong>{formatScenarioTotal(analysis.executionScenarioCount.total)}</strong> paths
-            </>
+            <strong>{exactPaths(analysis.executionScenarioCount.total)}</strong>
           ) : (
             <>loops not counted</>
           )}
@@ -810,19 +812,45 @@ function renderAnalysisStrip(options: {
 }
 
 function startPills(doc: OrchestrationDocument): readonly string[] {
+  const r = doc.rawSnapshot
   const required = doc.inputs.filter((input) => input.required === true).length
-  const schedule = doc.rawSnapshot['scheduleUDOName']
+  const arrays = doc.inputs.filter(
+    (i) => Array.isArray(i.extra['array']) && i.extra['array'].length,
+  ).length
+  const schedule = r['scheduleUDOName']
   return [
     ...(doc.inputs.length > 0 ? [plural(doc.inputs.length, 'input')] : []),
     ...(required > 0 ? [plural(required, { one: 'required', other: 'required' })] : []),
+    ...(arrays > 0 ? [plural(arrays, 'array')] : []),
     ...(doc.stateful === true ? ['Stateful'] : []),
     ...(typeof schedule === 'string' && schedule !== '' ? ['Scheduled'] : []),
+    ...(r['monitorOnStart'] === true ? ['Monitored'] : []),
   ]
 }
 
 function endPills(doc: OrchestrationDocument): readonly string[] {
   const outputs = extractEffectiveOrchestrationOutputs(doc).length
-  return outputs > 0 ? [plural(outputs, 'output')] : []
+  const hasScr =
+    typeof doc.rawSnapshot['groovyOutputScript'] === 'string' &&
+    doc.rawSnapshot['groovyOutputScript'].trim() !== ''
+  return [...(outputs > 0 ? [plural(outputs, 'output')] : []), ...(hasScr ? ['Output script'] : [])]
+}
+
+function renderTerminalPills(pills: readonly string[], missing: number, emptyLine: string) {
+  return (
+    <>
+      {missing > 0 ? <StatusBadge tone="danger" icon="alert" label={`${missing} missing`} /> : null}
+      {pills.map((pill, idx) => (
+        <span key={pill} mix={[summaryPill, ...(idx >= 2 ? [pillHideNarrow] : [])]}>
+          {pill}
+        </span>
+      ))}
+      {pills.length > 2 ? (
+        <span mix={[summaryPill, pillMoreNarrow]} aria-hidden="true">{`+${pills.length - 2}`}</span>
+      ) : null}
+      {pills.length === 0 && missing === 0 ? <span mix={metaMuted}>{emptyLine}</span> : null}
+    </>
+  )
 }
 
 function renderTerminalNode(
@@ -833,8 +861,10 @@ function renderTerminalNode(
   const isStart = kind === 'start'
   const title = isStart ? 'Start' : 'End'
   const pills = isStart ? startPills(doc) : endPills(doc)
+  const missing = isStart ? 0 : buildEndOutputsTree(doc).missingCount
   const emptyLine = isStart ? 'Takes no inputs' : 'No outputs selected'
-  const label = [title, ...(pills.length > 0 ? pills : [emptyLine])].join(', ')
+  const all = [...(missing > 0 ? [`${missing} missing`] : []), ...pills]
+  const label = [title, ...(all.length > 0 ? all : [emptyLine])].join(', ')
   const selected = ctx.selection.kind === kind
   const nodeRef: NodeRef = { kind }
   return (
@@ -873,15 +903,7 @@ function renderTerminalNode(
             <Icon name={isStart ? 'play' : 'checkCircle'} size={13} color={color.brand} />
           </span>
           <span mix={terminalTitle}>{title}</span>
-          {pills.length > 0 ? (
-            pills.map((pill) => (
-              <span key={pill} mix={summaryPill}>
-                {pill}
-              </span>
-            ))
-          ) : (
-            <span mix={metaMuted}>{emptyLine}</span>
-          )}
+          {renderTerminalPills(pills, missing, emptyLine)}
         </span>
       </ToggleButton>
     </article>
@@ -1263,15 +1285,17 @@ function renderStageStepCard(
         {renderStepInlineControls(step, meta.index, meta.laneKeys, meta.lane, key, isReadOnly, ctx)}
       </div>
       <ToggleButton
-        variant="card"
+        variant="bare"
         dataDragBody
         tabIndex={-1}
         draggable={dragEnabled}
         pressed={isSelected}
         onToggle={selectStep}
       >
-        <span mix={stepTitle}>{step.name}</span>
-        {step.description ? <span mix={stepDesc}>{step.description}</span> : null}
+        <span mix={stepCardBody}>
+          <span mix={stepTitle}>{step.name}</span>
+          {step.description ? <span mix={stepDesc}>{step.description}</span> : null}
+        </span>
       </ToggleButton>
       <div mix={stepMetaRow}>{renderStageStepMetaRow(step, isReadOnly, readOnlyMarking)}</div>
     </article>
@@ -1359,12 +1383,14 @@ function renderEmptyFlow(
       }}
       mix={emptyFlow}
     >
-      <span mix={metaMuted}>No steps yet</span>
-      {ctx.dispatchAction === undefined ? null : (
-        <Button variant="primary" size="sm" onPress={openPalette}>
-          Add the first step
-        </Button>
-      )}
+      <span mix={emptyFlowPrompt}>
+        <span mix={metaMuted}>No steps yet</span>
+        {ctx.dispatchAction === undefined ? null : (
+          <Button variant="primary" size="sm" onPress={openPalette}>
+            Add the first step
+          </Button>
+        )}
+      </span>
     </div>
   )
 }
@@ -1455,12 +1481,11 @@ function renderFlowStage(
               }}
               mix={arm === 'true' ? branchLabelTrue : branchLabelFalse}
             >
-              {`${arm === 'true' ? 'TRUE' : 'FALSE'} (${branch?.rows.length ?? 0})`}
+              {`${arm === 'true' ? 'True' : 'False'} (${branch?.rows.length ?? 0})`}
             </span>
           )
         })}
         {renderEmptyFlow(tree, boxesByRef, ctx)}
-        {renderStageInsertSlots(tree, boxesByRef, ctx)}
         <div style={{ position: 'absolute', inset: '0' }}>
           <div
             data-flow-stage-list="true"
@@ -1483,6 +1508,7 @@ function renderFlowStage(
             })}
           </div>
         </div>
+        {renderStageInsertSlots(tree, boxesByRef, ctx)}
       </div>
     </>
   )
@@ -2415,6 +2441,7 @@ const canvasStage = css({
   overflowX: 'auto',
 })
 const terminalNode = css({
+  containerType: 'inline-size',
   boxSizing: 'border-box',
   width: '100%',
   maxWidth: '580px',
@@ -2428,6 +2455,26 @@ const terminalNode = css({
   '&:hover': { borderColor: color.brand },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
   '@media (forced-colors: active)': { border: '1px solid CanvasText' },
+})
+const pillHideNarrow = css({ '@container (max-width: 480px)': { display: 'none' } })
+const pillMoreNarrow = css({
+  display: 'none',
+  '@container (max-width: 480px)': { display: 'inline-flex' },
+})
+const stepCardBody = css({
+  display: 'grid',
+  gap: '2px',
+  textAlign: 'start',
+  minWidth: 0,
+  width: '100%',
+})
+const emptyFlowPrompt = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '4px 12px',
+  borderRadius: density.radiusCard,
+  background: color.surfaceSubtle,
 })
 const terminalNodeSelected = css({
   borderColor: color.brand,
@@ -2665,15 +2712,19 @@ const readOnlyMark = css({
 })
 const branchLabelTrue = css({
   fontSize: typeScale.xxs,
-  fontWeight: 700,
-  letterSpacing: '0.03em',
+  fontWeight: 600,
   color: color.success,
+  background: color.surfaceSubtle,
+  width: 'auto',
+  paddingRight: '4px',
 })
 const branchLabelFalse = css({
   fontSize: typeScale.xxs,
-  fontWeight: 700,
-  letterSpacing: '0.03em',
+  fontWeight: 600,
   color: color.warning,
+  background: color.surfaceSubtle,
+  width: 'auto',
+  paddingRight: '4px',
 })
 const stageContent = css({
   display: 'grid',

@@ -229,6 +229,7 @@ export interface AccessibleListboxOptions<T> {
   readonly onRender: () => void
   readonly maxHeight?: string | undefined
   readonly listMix?: CssRule | undefined
+  readonly groupHeadingMix?: CssRule | undefined
   readonly optionMix?: CssRule | undefined
   readonly activeOptionMix?: CssRule | undefined
   readonly selectedOptionMix?: CssRule | undefined
@@ -304,6 +305,7 @@ export function renderAccessibleListbox<T>(options: AccessibleListboxOptions<T>)
     onRender,
     maxHeight,
     listMix,
+    groupHeadingMix,
     optionMix,
     activeOptionMix,
     selectedOptionMix,
@@ -340,7 +342,7 @@ export function renderAccessibleListbox<T>(options: AccessibleListboxOptions<T>)
                 aria-labelledby={headingId}
                 mix={groupBox}
               >
-                <div id={headingId} mix={groupHeading}>
+                <div id={headingId} mix={[groupHeading, groupHeadingMix]}>
                   {group.label}
                 </div>
                 {group.items.map((item) => {

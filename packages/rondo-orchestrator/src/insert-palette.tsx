@@ -108,7 +108,7 @@ export function InsertPalette(handle: Handle<InsertPaletteProps>) {
       onSelect: choose,
       onRender,
       maxHeight: '304px',
-      listMix: listCss,
+      groupHeadingMix: grpHeadCss,
       optionMix: optCss,
       activeOptionMix: actCss,
       renderOption,
@@ -149,8 +149,12 @@ const ctr = css({ position: 'absolute', left: '50%', transform: 'translateX(-50%
 const below = css({ top: '100%', width: '320px', marginTop: '4px' })
 const above = css({ bottom: '100%', width: '320px', marginBottom: '4px' })
 const inl = css({ position: 'relative', width: '100%' })
-const gh = '& [role="group"] > div:first-child'
-const listCss = css({ [gh]: { fontSize: T.xs, fontWeight: 600, textTransform: 'none' } })
+const grpHeadCss = css({
+  fontSize: T.xs,
+  fontWeight: 600,
+  textTransform: 'none',
+  letterSpacing: 'normal',
+})
 const optCss = css({ padding: '4px 8px', border: 'none', background: 'transparent' })
 const actCss = css({ background: C.brandTint })
 const rowCss = css({ display: 'flex', alignItems: 'center', gap: '8px', minHeight: '32px' })

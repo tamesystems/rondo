@@ -750,11 +750,11 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).toContain('JDE Object Schema: F41021')
     expect(container.textContent).toContain('PQOH')
 
-    // 3. Return to Flow tab, click "Open UDO →" on first step -> drills into Data Request with Back breadcrumb
+    // 3. Return to Flow tab, click "Open component" on first step -> drills into Data Request with Back breadcrumb
     clickButton(container, 'Flow', 'tab')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Open UDO →')
+    clickButton(container, 'Open component')
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).toContain('← Back')

@@ -99,7 +99,7 @@ it.each([
   'refuses a %s reference to %s without a unique typed match',
   async (type, target, expected, reason) => {
     const ui = await mount({ studioClient: referenceClient(target, type) })
-    await ui.click('Open UDO →')
+    await ui.click('Open component')
     expect(ui.notices()).toMatch(new RegExp(expected + '.*' + target + '.*' + reason, 'i'))
     expect(ui.container.textContent).not.toContain('← Back')
     expect(ui.container.textContent).toContain('ORCH_InventoryTransfer')
@@ -124,7 +124,7 @@ it('prefers an exact catalog ID over a dependency display name', async () => {
       },
     },
   })
-  await ui.click('Open UDO →')
+  await ui.click('Open component')
   expect((await ui.filter('Identity')).textContent).toContain('SREQ_260101010')
 })
 
@@ -141,7 +141,7 @@ it('keeps the orchestration open if a matching catalog fails to load', async () 
       },
     },
   })
-  await ui.click('Open UDO →')
+  await ui.click('Open component')
   expect(ui.notices()).toContain('Could not look up SREQ "SREQ_F41021_Availability"')
   expect(ui.container.textContent).not.toContain('← Back')
 })
@@ -189,7 +189,7 @@ it('filters UDO inputs, outputs and identity separately', async () => {
 
 it('filters the component inspector after opening a unique display name', async () => {
   const ui = await mount()
-  await ui.click('Open UDO →')
+  await ui.click('Open component')
   expect((await ui.filter('Identity')).textContent).toContain('SREQ_260101010')
   expect((await ui.filter('zilch')).textContent).toContain('No options match “zilch”')
 })
@@ -263,7 +263,7 @@ it('describes the actual files for orchestration and component exports', async (
   expect(ui.notices()).toContain(
     'metadata, Mermaid flowchart, XState v6 JSON, dependencies, and lint report',
   )
-  await ui.click('Open UDO →')
+  await ui.click('Open component')
   await ui.click('Export Git Bundle')
   expect(ui.notices()).toContain('native metadata, manifest, dependencies, and wire diffs')
   expect(ui.notices()).not.toMatch(/Mermaid|XState|lint report/)
@@ -298,7 +298,7 @@ it('reports a rejected component export', async () => {
       throw new Error('rejected')
     },
   })
-  await ui.click('Open UDO →')
+  await ui.click('Open component')
   await ui.click('Export Git Bundle')
   expect(ui.notices()).toContain('Could not export Git review bundle')
   expect(ui.notices()).not.toContain('Exported')
