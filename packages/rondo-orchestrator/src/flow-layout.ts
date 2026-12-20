@@ -107,13 +107,16 @@ interface WalkSink {
   readonly slot?: (lane: Lane, before: StepKey | null, point: Point) => void
   readonly edge?: (edge: Polyline) => void
 }
+interface ExitPort {
+  readonly point: Point
+  readonly leaveY: number | undefined
+  readonly bypassX: number | undefined
+}
 interface RowWalk {
   readonly width: number
   readonly height: number
   readonly visits: number
-}
-interface WalkResult extends RowWalk {
-  readonly lastBottom: Point
+  readonly exits: readonly ExitPort[]
 }
 interface RemovedRows {
   readonly rows: readonly FlowTreeRow[]
@@ -181,6 +184,27 @@ function branchLane(parent: StepKey, arm: 'true' | 'false'): Lane {
 function startAnchor(ctx: GeometryContext): Point {
   return { x: ctx.cardWidth / 2, y: ctx.cardHeight }
 }
+function routeEdge(from: ExitPort, to: Point, enterY: number): Polyline {
+  if (from.bypassX !== undefined && from.leaveY !== undefined) {
+    return {
+      points: [
+        from.point,
+        { x: from.point.x, y: from.leaveY },
+        { x: from.bypassX, y: from.leaveY },
+        { x: from.bypassX, y: enterY },
+        { x: to.x, y: enterY },
+        to,
+      ],
+    }
+  }
+  if (from.point.x === to.x) {
+    return { points: [from.point, to] }
+  }
+  const busY = from.leaveY === undefined ? enterY : from.leaveY
+  return {
+    points: [from.point, { x: from.point.x, y: busY }, { x: to.x, y: busY }, to],
+  }
+}
 function walkBranch(
   rows: readonly FlowTreeRow[],
   lane: Lane,
@@ -188,20 +212,15 @@ function walkBranch(
   top: number,
   ctx: GeometryContext,
   sink: WalkSink,
-  incoming: Point,
+  incoming: readonly ExitPort[],
+  enterY: number,
 ): RowWalk {
-  const content = walkRows(rows, lane, left, top + ctx.laneLabelHeight, ctx, sink, incoming)
+  const content = walkRows(rows, lane, left, top + ctx.laneLabelHeight, ctx, sink, incoming, enterY)
   const width = Math.max(ctx.cardWidth, content.width)
   const height = ctx.laneLabelHeight + content.height
   sink.lane?.({ lane, x: left, y: top, width, height })
-  sink.label?.({
-    lane,
-    x: left,
-    y: top,
-    width,
-    height: ctx.laneLabelHeight,
-  })
-  return { width, height, visits: content.visits }
+  sink.label?.({ lane, x: left, y: top, width, height: ctx.laneLabelHeight })
+  return { width, height, visits: content.visits, exits: rows.length !== 0 ? content.exits : [] }
 }
 function walkRow(
   row: FlowTreeRow,
@@ -218,20 +237,22 @@ function walkRow(
     height: ctx.cardHeight,
   }
   sink.box?.(card)
+  const bottom: Point = { x: left + ctx.cardWidth / 2, y: top + ctx.cardHeight }
+  const plainExit: ExitPort = { point: bottom, leaveY: undefined, bypassX: undefined }
   if (!hasBranchLanes(row)) {
-    return { width: ctx.cardWidth, height: ctx.cardHeight, visits: 1 }
+    return { width: ctx.cardWidth, height: ctx.cardHeight, visits: 1, exits: [plainExit] }
   }
-  const parentBottom = { x: left + ctx.cardWidth / 2, y: top + ctx.cardHeight }
+  const splitY = bottom.y + ctx.branchGap / 2
   const branchTop = top + ctx.cardHeight + ctx.branchGap
-  const trueLane = branchLane(row.key, 'true')
   const trueBranch = walkBranch(
     row.trueBranch.rows,
-    trueLane,
+    branchLane(row.key, 'true'),
     left,
     branchTop,
     ctx,
     sink,
-    parentBottom,
+    [{ point: bottom, leaveY: splitY, bypassX: undefined }],
+    splitY,
   )
   if (ctx.arrangement === 'lanes') {
     const falseLeft = left + trueBranch.width + ctx.laneGap
@@ -242,12 +263,15 @@ function walkRow(
       branchTop,
       ctx,
       sink,
-      parentBottom,
+      [{ point: bottom, leaveY: splitY, bypassX: undefined }],
+      splitY,
     )
+    const exits = [...trueBranch.exits, ...falseBranch.exits]
     return {
       width: Math.max(ctx.cardWidth, trueBranch.width + ctx.laneGap + falseBranch.width),
       height: ctx.cardHeight + ctx.branchGap + Math.max(trueBranch.height, falseBranch.height),
       visits: 1 + trueBranch.visits + falseBranch.visits,
+      exits: exits.length !== 0 ? exits : [plainExit],
     }
   }
   const falseTop = branchTop + trueBranch.height + ctx.branchGap
@@ -258,12 +282,23 @@ function walkRow(
     falseTop,
     ctx,
     sink,
-    parentBottom,
+    [{ point: bottom, leaveY: splitY, bypassX: left + ctx.cardWidth + 6 }],
+    falseTop - ctx.branchGap / 2,
   )
+  const trueExits =
+    falseBranch.exits.length !== 0
+      ? trueBranch.exits.map((exit) => ({
+          point: exit.point,
+          leaveY: exit.point.y + ctx.branchGap / 2,
+          bypassX: left - 6,
+        }))
+      : trueBranch.exits
+  const exits = [...trueExits, ...falseBranch.exits]
   return {
     width: Math.max(ctx.cardWidth, Math.max(trueBranch.width, falseBranch.width)),
     height: ctx.cardHeight + ctx.branchGap + trueBranch.height + ctx.branchGap + falseBranch.height,
     visits: 1 + trueBranch.visits + falseBranch.visits,
+    exits: exits.length !== 0 ? exits : [plainExit],
   }
 }
 function walkRows(
@@ -273,27 +308,31 @@ function walkRows(
   top: number,
   ctx: GeometryContext,
   sink: WalkSink,
-  incoming: Point,
-): WalkResult {
+  incoming: readonly ExitPort[],
+  firstEnterY: number,
+): RowWalk {
   let cursor = top
   let width = 0
   let visits = 0
-  let lastBottom = incoming
+  let exits = incoming
+  let enterY = firstEnterY
   for (const row of rows) {
     sink.slot?.(lane, row.key, { x: left, y: cursor })
     const cardTop = cursor
     const topCenter = { x: left + ctx.cardWidth / 2, y: cardTop }
-    sink.edge?.({ points: [lastBottom, topCenter] })
+    for (const from of exits) {
+      sink.edge?.(routeEdge(from, topCenter, enterY))
+    }
     const placed = walkRow(row, left, cardTop, ctx, sink)
     const gap = hasBranchLanes(row) ? ctx.ruleGap : ctx.rowGap
     cursor = cardTop + placed.height + gap
     width = Math.max(width, placed.width)
     visits = visits + placed.visits
-    lastBottom = { x: left + ctx.cardWidth / 2, y: cardTop + ctx.cardHeight }
+    exits = placed.exits
+    enterY = cursor - gap / 2
   }
   sink.slot?.(lane, null, { x: left, y: cursor })
-  const height = cursor - top
-  return { width, height, visits, lastBottom }
+  return { width, height: cursor - top, visits, exits }
 }
 function removeFromRows(rows: readonly FlowTreeRow[], wanted: StepKey, lane: Lane): RemovedRows {
   let visits = 0
@@ -374,7 +413,17 @@ export function layoutFlow(input: LayoutInput): LayoutResult {
     edge: (edge) => edges.push(edge),
   }
   const startBottom = startAnchor(ctx)
-  const rootWalk = walkRows(input.tree.rows, { kind: 'root' }, 0, rowsTop, ctx, sink, startBottom)
+  const startExit: ExitPort = { point: startBottom, leaveY: undefined, bypassX: undefined }
+  const rootWalk = walkRows(
+    input.tree.rows,
+    { kind: 'root' },
+    0,
+    rowsTop,
+    ctx,
+    sink,
+    [startExit],
+    rowsTop,
+  )
   const endTop = rowsTop + rootWalk.height
   const endBox: NodeBox = {
     ref: { kind: 'end' },
@@ -384,7 +433,10 @@ export function layoutFlow(input: LayoutInput): LayoutResult {
     height: ctx.cardHeight,
   }
   boxes.push(endBox)
-  edges.push({ points: [rootWalk.lastBottom, { x: ctx.cardWidth / 2, y: endTop }] })
+  const endTopCenter = { x: ctx.cardWidth / 2, y: endTop }
+  for (const from of rootWalk.exits) {
+    edges.push(routeEdge(from, endTopCenter, endTop - ctx.ruleGap / 2))
+  }
   const width = Math.max(ctx.cardWidth, rootWalk.width)
   const rootLane: LaneBox = {
     lane: { kind: 'root' },
@@ -418,8 +470,18 @@ export function flowLandings(input: FlowLandingInput): FlowLandingResult {
     },
   }
   const startBottom = startAnchor(ctx)
+  const startExit: ExitPort = { point: startBottom, leaveY: undefined, bypassX: undefined }
   const rowsTop = ctx.cardHeight + ctx.rowGap
-  const walked = walkRows(baseTree.rows, { kind: 'root' }, 0, rowsTop, ctx, sink, startBottom)
+  const walked = walkRows(
+    baseTree.rows,
+    { kind: 'root' },
+    0,
+    rowsTop,
+    ctx,
+    sink,
+    [startExit],
+    rowsTop,
+  )
   const positions = new Map<string, Point>()
   for (const candidate of input.candidates) {
     const slot = candidate.move

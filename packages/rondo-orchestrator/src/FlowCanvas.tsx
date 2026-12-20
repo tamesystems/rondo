@@ -971,9 +971,14 @@ function stageBoxStyle(box: Pick<NodeBox, 'x' | 'y' | 'width' | 'height'>) {
 }
 
 type FlowSceneBox = Pick<NodeBox, 'x' | 'y' | 'width' | 'height'>
+interface FlowSceneEdge {
+  readonly from: string
+  readonly to: string
+  readonly points: readonly Point[]
+}
 interface FlowScene {
   readonly boxes: ReadonlyMap<string, FlowSceneBox>
-  readonly edges: readonly { readonly from: string; readonly to: string }[]
+  readonly edges: readonly FlowSceneEdge[]
   readonly order: readonly string[]
   readonly size: { readonly width: number; readonly height: number }
   readonly signature: string
@@ -983,7 +988,8 @@ interface StageElements {
   readonly world: HTMLElement
   readonly list: HTMLElement
   readonly svg: SVGSVGElement
-  readonly polylines: readonly SVGPolylineElement[]
+  readonly polylines: SVGPolylineElement[]
+  readonly detached: SVGPolylineElement[]
   readonly elements: ReadonlyMap<string, HTMLElement>
 }
 
@@ -1012,14 +1018,16 @@ function flowSceneOfLayout(layout: LayoutResult): FlowScene {
     const from = bottoms.get(`${start.x}|${start.y}`)
     const to = tops.get(`${end.x}|${end.y}`)
     assert(from !== undefined && to !== undefined, 'Flow layout edge must attach to boxes')
-    return { from, to }
+    return { from, to, points: edge.points }
   })
   const order = layout.order.map(stageRefKey)
   const size = { width: layout.size.width, height: layout.size.height }
   const boxesSignature = [...boxes]
     .map(([key, box]) => `${key}:${box.x},${box.y},${box.width},${box.height}`)
     .join(';')
-  const edgesSignature = edges.map((edge) => `${edge.from}>${edge.to}`).join(';')
+  const edgesSignature = edges
+    .map((edge) => `${edge.from}>${edge.to}:${edge.points.map((p) => `${p.x},${p.y}`).join(' ')}`)
+    .join(';')
   const signature = `${boxesSignature}|${edgesSignature}|${order.join(';')}|${size.width},${size.height}`
   return { boxes, edges, order, size, signature }
 }
@@ -1078,7 +1086,56 @@ function findStageElements(hostEl: HTMLElement): StageElements {
     list,
     svg,
     polylines: [...svg.querySelectorAll<SVGPolylineElement>('polyline')],
+    detached: [],
     elements,
+  }
+}
+
+function sceneEdgePoints(
+  edge: FlowSceneEdge,
+  fromBox: FlowSceneBox,
+  toBox: FlowSceneBox,
+): readonly Point[] {
+  const start: Point = { x: fromBox.x + fromBox.width / 2, y: fromBox.y + fromBox.height }
+  const end: Point = { x: toBox.x + toBox.width / 2, y: toBox.y }
+  const [p0, p1, p2, p3, , p5] = edge.points
+  if (edge.points.length === 4 && p0 && p1 && p3) {
+    const busY = p1.y - p0.y <= 12 ? start.y + (p1.y - p0.y) : end.y + (p1.y - p3.y)
+    return [start, { x: start.x, y: busY }, { x: end.x, y: busY }, end]
+  }
+  if (edge.points.length === 6 && p0 && p1 && p2 && p3 && p5) {
+    const leaveY = start.y + (p1.y - p0.y)
+    const enterY = end.y + (p3.y - p5.y)
+    return [
+      start,
+      { x: start.x, y: leaveY },
+      { x: p2.x, y: leaveY },
+      { x: p2.x, y: enterY },
+      { x: end.x, y: enterY },
+      end,
+    ]
+  }
+  return [start, end]
+}
+
+function syncStagePolylines(stage: StageElements, count: number): void {
+  const stroke = stage.polylines[0]?.getAttribute('stroke') ?? color.borderStrong
+  while (stage.polylines.length < count) {
+    const next =
+      stage.detached.pop() ?? document.createElementNS('http://www.w3.org/2000/svg', 'polyline')
+    next.setAttribute('fill', 'none')
+    next.setAttribute('stroke', stroke)
+    next.setAttribute('stroke-width', '1.5')
+    next.setAttribute('vector-effect', 'non-scaling-stroke')
+    stage.svg.appendChild(next)
+    stage.polylines.push(next)
+  }
+  while (stage.polylines.length > count) {
+    const removed = stage.polylines.pop()
+    if (removed !== undefined) {
+      removed.remove()
+      stage.detached.push(removed)
+    }
   }
 }
 
@@ -1105,10 +1162,7 @@ function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { valu
   stage.svg.setAttribute('width', String(scene.size.width))
   stage.svg.setAttribute('height', String(scene.size.height))
   stage.svg.setAttribute('viewBox', `0 0 ${scene.size.width} ${scene.size.height}`)
-  assert(
-    stage.polylines.length === scene.edges.length,
-    'Flow connector count must match layout edges',
-  )
+  syncStagePolylines(stage, scene.edges.length)
   for (const [index, edge] of scene.edges.entries()) {
     const fromBox = scene.boxes.get(edge.from)
     const toBox = scene.boxes.get(edge.to)
@@ -1117,7 +1171,9 @@ function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { valu
     assert(polyline !== undefined, `Flow connector polyline ${index} must exist`)
     polyline.setAttribute(
       'points',
-      `${fromBox.x + fromBox.width / 2},${fromBox.y + fromBox.height} ${toBox.x + toBox.width / 2},${toBox.y}`,
+      sceneEdgePoints(edge, fromBox, toBox)
+        .map((point) => `${point.x},${point.y}`)
+        .join(' '),
     )
   }
 }
@@ -1309,7 +1365,12 @@ function renderStageTerminal(
   ctx: StepRenderContext,
 ): RemixNode {
   return (
-    <div key={kind} data-node={kind} style={stageBoxStyle(box)} mix={stageTerminalBox}>
+    <div
+      key={kind}
+      data-node={kind}
+      style={stageBoxStyle(box)}
+      mix={kind === 'start' ? stageTerminalStart : stageTerminalEnd}
+    >
       {renderTerminalNode(kind, doc, ctx)}
     </div>
   )
@@ -1324,6 +1385,9 @@ function renderStageInsertSlots(
     return null
   }
   const rootLane: Lane = { kind: 'root' }
+  if (tree.rows.length === 0 && ctx.ui.openInsertKey !== slotKeyFor({ kind: 'root' }, 0)) {
+    return null
+  }
   const centerX = (boxesByRef.get('start')?.width ?? 220) / 2
   const beforeKeys: (StepKey | null)[] = [...tree.rows.map((row) => row.key), null]
   return beforeKeys.map((before, index) => {
@@ -1365,7 +1429,8 @@ function renderEmptyFlow(
   ctx: StepRenderContext,
 ): RemixNode {
   const start = boxesByRef.get('start')
-  if (tree.rows.length > 0 || start === undefined) {
+  const end = boxesByRef.get('end')
+  if (tree.rows.length > 0 || start === undefined || end === undefined) {
     return null
   }
   const openPalette = (): void => {
@@ -1379,7 +1444,7 @@ function renderEmptyFlow(
         left: '0',
         top: `${start.y + start.height}px`,
         width: `${start.width}px`,
-        height: `${EMPTY_FLOW_GAP - 16}px`,
+        height: `${Math.max(40, end.y - (start.y + start.height))}px`,
       }}
       mix={emptyFlow}
     >
@@ -1430,12 +1495,17 @@ function renderFlowStage(
       </div>
     </div>
   )
+  const termTrim = Math.max(0, Math.round((boxesByRef.get('start')?.height ?? 40) - 40))
   return (
     <>
       {sample}
       <div
         data-flow-stage-world="true"
-        style={{ width: `${layout.size.width}px`, height: `${layout.size.height}px` }}
+        style={{
+          width: `${layout.size.width}px`,
+          height: `${layout.size.height}px`,
+          marginTop: `${-termTrim}px`,
+        }}
         mix={stageWorld}
       >
         <svg
@@ -2714,17 +2784,11 @@ const branchLabelTrue = css({
   fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.success,
-  background: color.surfaceSubtle,
-  width: 'auto',
-  paddingRight: '4px',
 })
 const branchLabelFalse = css({
   fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.warning,
-  background: color.surfaceSubtle,
-  width: 'auto',
-  paddingRight: '4px',
 })
 const stageContent = css({
   display: 'grid',
@@ -2746,7 +2810,16 @@ const emptyFlow = css({
   justifyContent: 'center',
   gap: '12px',
 })
-const stageTerminalBox = css({ display: 'flex', alignItems: 'center', justifyContent: 'center' })
+const stageTerminalStart = css({
+  display: 'flex',
+  alignItems: 'flex-end',
+  justifyContent: 'center',
+})
+const stageTerminalEnd = css({
+  display: 'flex',
+  alignItems: 'flex-start',
+  justifyContent: 'center',
+})
 const stageZoom85 = css({ transform: 'scale(0.85)', transformOrigin: 'top center' })
 const stageZoom100 = css({ transform: 'none', transformOrigin: 'top center' })
 const stageZoom115 = css({ transform: 'scale(1.15)', transformOrigin: 'top center' })
@@ -2763,7 +2836,6 @@ const edgePlusBtn = css({
   appearance: 'none',
   width: '18px',
   height: '18px',
-  marginLeft: '4px',
   borderRadius: '999px',
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
@@ -2789,7 +2861,6 @@ const edgePlusActive = css({
   appearance: 'none',
   width: '18px',
   height: '18px',
-  marginLeft: '4px',
   borderRadius: '999px',
   border: `1px solid ${color.brand}`,
   background: color.brand,

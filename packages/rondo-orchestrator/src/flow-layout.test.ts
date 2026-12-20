@@ -280,6 +280,20 @@ function treeFromRowSpecs(specs: readonly RowSpec[]): FlowTree {
   return treeOf(buildRows(specs))
 }
 
+function assertEdgesOrthogonal(edges: LayoutResult['edges']): void {
+  for (const edge of edges) {
+    expect(edge.points.length).toBeGreaterThanOrEqual(2)
+    for (const [index, point] of edge.points.entries()) {
+      expect(Number.isFinite(point.x)).toBe(true)
+      expect(Number.isFinite(point.y)).toBe(true)
+      const prev = edge.points[index - 1]
+      if (prev !== undefined) {
+        expect(prev.x === point.x || prev.y === point.y).toBe(true)
+      }
+    }
+  }
+}
+
 function assertLayoutInvariants(tree: FlowTree, result: LayoutResult): void {
   expect(result.order).toEqual(flowTreeNodeOrder(tree))
   const stepKeys = flowTreeStepKeys(tree)
@@ -328,13 +342,7 @@ function assertLayoutInvariants(tree: FlowTree, result: LayoutResult): void {
       expect(overlaps(label, box)).toBe(false)
     }
   }
-  for (const edge of result.edges) {
-    expect(edge.points.length).toBeGreaterThanOrEqual(2)
-    for (const point of edge.points) {
-      expect(Number.isFinite(point.x)).toBe(true)
-      expect(Number.isFinite(point.y)).toBe(true)
-    }
-  }
+  assertEdgesOrthogonal(result.edges)
   assertChildSubtreeInside(result, tree.rows, { kind: 'root' })
   const visitRow = (row: FlowTreeRow): void => {
     const hasBranches =
@@ -533,12 +541,22 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
         {
           points: [
             { x: 141, y: 200 },
+            { x: 141, y: 204 },
+            { x: 439, y: 204 },
             { x: 439, y: 224 },
           ],
         },
         {
           points: [
-            { x: 141, y: 200 },
+            { x: 141, y: 354 },
+            { x: 141, y: 380 },
+          ],
+        },
+        {
+          points: [
+            { x: 439, y: 284 },
+            { x: 439, y: 372 },
+            { x: 141, y: 372 },
             { x: 141, y: 380 },
           ],
         },
@@ -609,12 +627,26 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
         {
           points: [
             { x: 170, y: 200 },
+            { x: 170, y: 204 },
+            { x: 346, y: 204 },
+            { x: 346, y: 368 },
+            { x: 170, y: 368 },
             { x: 170, y: 388 },
           ],
         },
         {
           points: [
-            { x: 170, y: 200 },
+            { x: 170, y: 354 },
+            { x: 170, y: 358 },
+            { x: -6, y: 358 },
+            { x: -6, y: 466 },
+            { x: 170, y: 466 },
+            { x: 170, y: 474 },
+          ],
+        },
+        {
+          points: [
+            { x: 170, y: 448 },
             { x: 170, y: 474 },
           ],
         },
@@ -661,9 +693,55 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
         ['branch|r|true', 138, 16],
         ['branch|r|false', 138, 16],
       ])
+      expect(emptyRuleLanes.edges).toEqual([
+        {
+          points: [
+            { x: 141, y: 60 },
+            { x: 141, y: 70 },
+          ],
+        },
+        {
+          points: [
+            { x: 141, y: 130 },
+            { x: 141, y: 170 },
+          ],
+        },
+      ])
 
       const emptyRuleStacked = layoutFor(treeOf([rule('r', [], [])]), 360, 'stacked')
       expect(emptyRuleStacked.size).toEqual({ width: 340, height: 254 })
+      expect(emptyRuleStacked.edges).toEqual([
+        {
+          points: [
+            { x: 170, y: 60 },
+            { x: 170, y: 70 },
+          ],
+        },
+        {
+          points: [
+            { x: 170, y: 130 },
+            { x: 170, y: 194 },
+          ],
+        },
+      ])
+
+      const trueOnlyStacked = layoutFor(treeOf([rule('r', [leaf('t')], [])]), 360, 'stacked')
+      expect(trueOnlyStacked.edges.at(-1)).toEqual({
+        points: [
+          { x: 170, y: 214 },
+          { x: 170, y: 264 },
+        ],
+      })
+
+      const finalRuleLanes = layoutFor(treeOf([rule('r', [leaf('t')], [leaf('f')])]), 600, 'lanes')
+      expect(finalRuleLanes.edges.at(-1)).toEqual({
+        points: [
+          { x: 439, y: 214 },
+          { x: 439, y: 232 },
+          { x: 141, y: 232 },
+          { x: 141, y: 240 },
+        ],
+      })
 
       const nonRuleTrue = layoutFor(treeOf([rule('p', [leaf('c')], [], false)]), 600, 'lanes')
       expect(nonRuleTrue.size.width).toBe(580)
