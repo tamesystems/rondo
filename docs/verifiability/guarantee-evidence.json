@@ -947,6 +947,22 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a3d-1-mappings-model-sync.test.tsx",
             "name": "AT4: OrchestratorStudio guards live getStepInputs/getAvailableOutputs against out-of-order step switch and revision bump, handles offline sample mode, and retries after failure"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-2a-mappings-table-ui.test.tsx",
+            "name": "AT1: renders Map matching names, Add unmapped as orchestration inputs, and Open/Close wire view ghost button (never Table/Visual Wire)"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-2a-mappings-table-ui.test.tsx",
+            "name": "AT2: renders all §1.7 live sync states (checking, current, sample, failed with Try again and expandable raw error)"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-2a-mappings-table-ui.test.tsx",
+            "name": "AT3: displays exact §5.3 StatusBadges for all 8 statuses, Remove mapping for removed inputs, non-zero header summary, empty copy, and filter mark highlights"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-2a-mappings-table-ui.test.tsx",
+            "name": "AT4: open row editor renders grouped From Select in §1.6 order, unavailable switch, Default value preserving \"\" vs absent, Preview Sample/Recorded, and no TRANSFORM_OPTIONS"
           }
         ],
         "steps": [
