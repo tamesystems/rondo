@@ -99,25 +99,25 @@ Goal: Wire every OP0-A fix through the Studio workbench UI, host bindings, Git s
 
 Goal: Full 9.2.26.2 orchestration contract parity with superior UX (first-class selectable Start/End nodes, persistent searchable inspectors, WireMapper paired with typed scope tables).
 
-- [ ] **Start Node Inspector (100% Native Options)** (`packages/rondo-orchestrator/src/OrchestratorPanels.tsx`, `FlowCanvas.tsx`, `OrchestratorStudio.tsx` — per [ORCHESTRATOR_UX_SPEC.md](ORCHESTRATOR_UX_SPEC.md))
-  - Adopt 400px/640px collapsible-section inspector dock, `CanvasSelection` union (`none | start | end | step`), and **Kept as saved** read-only section (gating all 26 unverified wire spellings in §8 until fixture-confirmed).
-  - Typed inputs with inline rename, `displayName`, `required`, `useBlankDefault`, `defaultValue`, key/order, nested `array[]` + default arrays, raw date format selector (`Date - MM/dd/yyyy`, etc.). *(Note: `nullDateAsString` belongs in End → Outputs per native Studio and UX spec.)*
+- [x] **Start Node Inspector (100% Native Options)** (`packages/rondo-orchestrator/src/start-inspector*.{ts,tsx}`, `start-files-vars.tsx`, `start-run-schedule.tsx`, `OrchestratorPanels.tsx`, `FlowCanvas.tsx`, `OrchestratorStudio.tsx` — per [ORCHESTRATOR_UX_SPEC.md](ORCHESTRATOR_UX_SPEC.md); landed in `989a0f7`, `258cc02`, `900ddbe`, `ee2c8df`, `b913dc4`, `6772b18`)
+  - Adopt 400px/640px collapsible-section inspector dock, `CanvasSelection` union (`none | start | end | step`), `/` and layered `Escape` shortcuts, and **Kept as saved** read-only section (gating all 26 unverified wire spellings in §8 until fixture-confirmed).
+  - Typed inputs with inline rename, `displayName`, `required`, `useBlankDefault`, `defaultValue`, key/order, nested `array[]` + default arrays, raw date format selector (`Date - MM/dd/yyyy`, etc.), and `View example request` / `Copy example`. *(Note: `nullDateAsString` belongs in End → Outputs per native Studio and UX spec.)*
   - Input Format mode toggle (`Generic` vs `JDE Standard`).
   - File Inputs (`fileInput`: `acceptingFiles`, `fileProcessing`, `arrayProcessing`, `arrayName`, `arrayContentType`, `fileInputsRequired`, `keepTempFiles`, `overwriteFile`, `fileList[]` with `fileNamePattern`, `contentType`, `variableName`, `required`).
-  - Variables (`variableTypes[]` with name, type, default), System Values reference table, Step Values output variable list.
-  - Run Options (`jobQueue`, `stateful`, `statefulVersion`, `publicStatefulVersion`, `requireStepId`, monitoring switches `monitorOnStart`, `monitorAllEnvironments`, `monitorAllUsers`, `monitorEnvironments[]`, `monitorUsers[]`, `monitoringLevel[]`).
-  - Schedule link (`scheduleUDOName`, `scheduleName`, `scheduleInput`).
-- [ ] **End Node Inspector (100% Native Options)** (`packages/rondo-orchestrator/src/OrchestratorPanels.tsx`)
-  - Full End Outputs tree (`outputMappings.formOutputMappings[]`, `gridOutputMappings[]`, `ruleOutputMapping`, `inputsToOutputMappings`, `variablesToOutputMappings`, `systemValuesToOutputMappings`, `nullDateAsString`, rows-only / output-to-file controls) — recovering all 37 discovery outputs across the 13 nonempty sampled ORCHs without inventing mappings on the other 4.
-  - Assertions editor (`assertions[]`: field, operator, test value, selection).
-  - Manipulate Outputs editor (server runtime script template + availability notice).
-  - Response Messages & telemetry switches (`includeStatus`, `includeTimestamp`, `includeExecutionTime`, `includeMessage`, `includeWarningMessage`, `includeErrorMessage`, `message`, `warningMessage`, `errorMessage`).
-  - File Outputs (`fileOutput`: JSON / single-file / ZIP response modes, `isZipOutput`, `includeJSONOutputFile`, `useResponseBytes`, `orchOutputFiles[]`).
-- [ ] **Step Inspector, Full Insert Palette & Native WireMapper** (`packages/rondo-orchestrator/src/OrchestratorPanels.tsx`, `FlowCanvas.tsx`, `WireMapper.tsx`, `packages/jde-orchestrator/src/studio.ts`)
-  - Full insert palette covering all 8 native types + 8 ServiceRequest subtypes + `While` loop (`whileLoop` + `MaxWhileLoopIterations` awareness) + `Pause` step + role-filtered OMW ID picker preserving all 175 IDs.
-  - Native 9.2.26.2 Error Handling (`continueOnError`, `additionalErrorText`, `errorResponseVariable`, `exceptionProcess`, `exceptionProcessName`, `exceptionProcessType`, `exProcFireAndForget`, `excInputs[]`) — remove unverified `retryCount` control from native ORCH step UI.
-  - Step execution options (`iterateOver`, `fireAndForget`, `includeRawOutput`, `asynchronous`, object input mapping).
-  - Wire native `orchestrator/getInputs`, `orchestrator/getStepInputs`, and `orchestrator/getAvailableOutputs` into `WireMapper.tsx` (with stale-response guards and typed source/scope/type/destination/default/branch-eligibility table alongside visual wires).
+  - Variables (read-only behind `Kept as saved` per `UNVERIFIED_WIRE_SPELLINGS['variables']`), System Values 11-row reference table, Step Values clickable output variable list.
+  - Run Options (`stateful`, `statefulVersion`, `publicStatefulVersion`, `requireStepId`, monitoring switches `monitorOnStart`, `monitorAllEnvironments`, `monitorAllUsers`, `monitorEnvironments[]`, `monitorUsers[]`, with unverified `jobQueue`/`monitoringLevel` gated under `Kept as saved`).
+  - Schedule link (`scheduleUDOName`, `scheduleName`, `Open schedule`, `Remove schedule`).
+- [x] **End Node Inspector (100% Native Options)** (`packages/rondo-orchestrator/src/end-inspector*.{ts,tsx}`, `end-messages-section.tsx`, `end-extra-sections.tsx`, `OrchestratorPanels.tsx`; landed in `d3c488c`, `36119a2`, `18252a0`, `2f3a57b`)
+  - Full End Outputs tree (`outputMappings.formOutputMappings[]`, `gridOutputMappings[]`, `ruleOutputMapping`, `inputsToOutputMappings`, `variablesToOutputMappings`, `systemValuesToOutputMappings`, `nullDateAsString`, confirmed grid options, `View`/`Copy example response`, `Missing source` + `Remove from outputs`, `fireAndForget` note) — recovering all 37 discovery outputs across the 13 nonempty sampled ORCHs without inventing mappings on the other 4.
+  - Assertions section (read-only behind `Kept as saved` per `UNVERIFIED_WIRE_SPELLINGS['assertions']`).
+  - Manipulate Outputs / Output script section (server runtime availability notice via `/jderest/v2/defaultconfig`, read-only per `UNVERIFIED_WIRE_SPELLINGS['outputScript']`).
+  - Response Messages & telemetry switches (`includeStatus`, `includeTimestamp`, `includeExecutionTime`, `includeMessage`, `includeWarningMessage`, `includeErrorMessage`, `message`, `warningMessage`, `errorMessage`, grouped `Insert a value` picker).
+  - File Outputs section (read-only behind `Kept as saved` per `UNVERIFIED_WIRE_SPELLINGS['fileOutput']`).
+- [x] **Step Inspector, Full Insert Palette & Native WireMapper** (`packages/rondo-orchestrator/src/insert-palette.tsx`, `step-inspector.tsx`, `step-error-section.tsx`, `step-mappings-model.ts`, `step-mappings-section.tsx`, `wire-mapper-tables.tsx`, `WireMapper.tsx`, `OrchestratorPanels.tsx`, `packages/jde-orchestrator/src/{studio,graph-ir}.ts`; landed in `b085686`, `2c158d1`, `b6294e3`, `40f0f4b`, `81f8eed`, `39fbb49`, `8980854`, `96b378a`, `a723515`, `e33d1d7`)
+  - Full 16-entry grouped searchable insert palette covering all 8 native types + 8 ServiceRequest subtypes + `While` loop (`whileLoop` + `whileLoopMaxIter` awareness) + `Pause` step (stateful warning + `Turn on Stateful`) + `UNBOUND_STEP` lint error + role-filtered OMW ID picker preserving all 175 IDs.
+  - Native 9.2.26.2 Error Handling (`continueOnError`, `additionalErrorText`, `errorResponseVariable`, `exceptionProcess`, `exceptionProcessName`, `exceptionProcessType`, `exProcFireAndForget`, `excInputs[]`, step-scoped `Kept as saved`) — removed unverified `retryCount` and free-text fallback UDO controls from native ORCH step UI.
+  - Step execution options (`iterateOver`, `fireAndForget`, `includeRawOutput`, `whileLoopMaxIter`, plus unverified keys preserved under `Kept as saved`).
+  - Wired native `orchestrator/getInputs`, `orchestrator/getStepInputs`, and `orchestrator/getAvailableOutputs` into `OrchestratorStudio.tsx`, `step-mappings-section.tsx`, and native paired-table `WireMapper.tsx` (stale-reply guards, docked `>= 1360px` vs XL `ModalDialog` `< 1360px`, `@container (min-width: 720px)`, dashed `color.danger` missing-source wires, keyboard `Enter`/`Delete`/`Escape` + pointer drag wiring, synchronized highlights, `Map N matching names`, deleted `TRANSFORM_OPTIONS`).
 
 ---
 
