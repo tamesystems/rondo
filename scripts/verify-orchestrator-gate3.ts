@@ -166,6 +166,15 @@ function makeStubReadClient(
     async getFormSpecs() {
       return []
     },
+    async getInputs() {
+      return []
+    },
+    async getStepInputs() {
+      return []
+    },
+    async getAvailableOutputs() {
+      return []
+    },
   }
 }
 

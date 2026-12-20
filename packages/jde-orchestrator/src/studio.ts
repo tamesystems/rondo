@@ -174,6 +174,35 @@ export interface StudioFormControlInfo {
   readonly editable: boolean
 }
 
+/** Input descriptor returned by `/orchestrator/getInputs` or `/orchestrator/getStepInputs`. @public */
+export interface StudioStepInputInfo {
+  readonly name: string
+  readonly type: string
+  readonly required?: boolean | undefined
+  readonly defaultValue?: string | undefined
+  readonly description?: string | undefined
+}
+
+/** Step descriptor passed to `/orchestrator/getStepInputs`. @public */
+export interface StudioStepInputsRequest {
+  readonly omwObjectName: string
+  readonly stepType?: string | undefined
+  readonly subType?: string | undefined
+  readonly udoType?: StudioUdoType | undefined
+  readonly metaData?: Readonly<Record<string, unknown>> | undefined
+}
+
+/** Upstream or step output descriptor returned by `/orchestrator/getAvailableOutputs`. @public */
+export interface StudioAvailableOutputInfo {
+  readonly name: string
+  readonly type: string
+  readonly stepId?: string | undefined
+  readonly stepName?: string | undefined
+  readonly scope?: string | undefined
+  readonly isArray?: boolean | undefined
+  readonly description?: string | undefined
+}
+
 /**
  * Authenticated AIS session descriptor supplied to `createStudioReadClient`.
  *
@@ -263,6 +292,11 @@ export interface StudioReadClient {
     version?: string,
     formMode?: string,
   ): Promise<readonly StudioFormControlInfo[]>
+  getInputs(omwObjectName: string, udoType?: StudioUdoType): Promise<readonly StudioStepInputInfo[]>
+  getStepInputs(request: StudioStepInputsRequest): Promise<readonly StudioStepInputInfo[]>
+  getAvailableOutputs(
+    orchestrationMetaData: Readonly<Record<string, unknown>>,
+  ): Promise<readonly StudioAvailableOutputInfo[]>
 }
 
 const RESPONSE_CHARS_MAX = 4 * 1024 * 1024
@@ -961,6 +995,146 @@ function parseFormControls(payload: unknown): readonly StudioFormControlInfo[] {
   return out
 }
 
+const BOOL_STR: Readonly<Record<string, boolean>> = { true: true, false: false }
+const optBool = (r: Record<string, unknown>, k: string) =>
+  typeof r[k] === 'boolean' ? r[k] : BOOL_STR[String(r[k])]
+const fieldType = (r: Record<string, unknown>) =>
+  readDataBrowseType({ dataType: r['type'] ?? r['dataType'] ?? r['inputType'] ?? r['outputType'] })
+const uniqueBy = <T>(
+  xs: readonly (T | undefined)[],
+  key: (x: T) => string,
+  s = new Set<string>(),
+) => xs.filter((x): x is T => Boolean(x && key(x) && !s.has(key(x)) && s.add(key(x))))
+
+function parseStepInput(item: unknown): StudioStepInputInfo | undefined {
+  if (typeof item === 'string') {
+    return item.trim() ? { name: item.trim(), type: 'String' } : undefined
+  }
+  const name = isPlainRecord(item)
+    ? readFirstString(item, ['name', 'inputName', 'id', 'variableName', 'alias'])
+    : ''
+  if (!isPlainRecord(item) || !name) {
+    return undefined
+  }
+  const required = optBool(item, 'required')
+  const rawDef = item['defaultValue'] ?? item['default']
+  const defaultValue = readScalarId(rawDef) || (typeof rawDef === 'boolean' ? String(rawDef) : '')
+  const description = readFirstString(item, ['description', 'label', 'title', 'displayName'])
+  return {
+    name,
+    type: fieldType(item),
+    ...(required !== undefined && { required }),
+    ...(defaultValue && { defaultValue }),
+    ...(description && { description }),
+  }
+}
+
+const parseStepInputs = (payload: unknown): readonly StudioStepInputInfo[] =>
+  uniqueBy(
+    extractArrayPayload(payload, ['inputs', 'inputTypes', 'orchInputs', 'stepInputs']).map(
+      parseStepInput,
+    ),
+    (x) => x.name,
+  )
+
+type OutCtx = { readonly stepId?: string; readonly stepName?: string; readonly scope?: string }
+
+const STEP_ID_K = { leaf: ['stepId', 'sourceStepId'], nest: ['stepId', 'id', 'stepKey'] } as const
+const STEP_NM_K = {
+  leaf: ['stepName', 'sourceStep', 'source'],
+  nest: ['stepName', 'name', 'label'],
+} as const
+
+function mergeCtx(r: Record<string, unknown>, c: OutCtx, mode: 'leaf' | 'nest'): OutCtx {
+  const stepId = readFirstString(r, STEP_ID_K[mode]) || c.stepId
+  const stepName = readFirstString(r, STEP_NM_K[mode]) || c.stepName
+  const scope =
+    readFirstString(r, ['scope', 'category']) || c.scope || (mode === 'nest' ? 'step' : undefined)
+  return { ...(stepId && { stepId }), ...(stepName && { stepName }), ...(scope && { scope }) }
+}
+
+function parseLeafOutput(item: Record<string, unknown>, ctx: OutCtx) {
+  const name = readFirstString(item, ['name', 'outputName', 'variableName', 'alias', 'id'])
+  if (!name) {
+    return undefined
+  }
+  const type = fieldType(item)
+  const isArray =
+    optBool(item, 'isArray') ??
+    optBool(item, 'repeating') ??
+    (type.toLowerCase() === 'array' ? true : undefined)
+  const description = readFirstString(item, ['description', 'label', 'title'])
+  return {
+    name,
+    type,
+    ...mergeCtx(item, ctx, 'leaf'),
+    ...(isArray !== undefined && { isArray }),
+    ...(description && { description }),
+  }
+}
+
+function collectOutputs(
+  raw: readonly unknown[],
+  ctx: OutCtx,
+): (StudioAvailableOutputInfo | undefined)[] {
+  return raw.flatMap((item) => {
+    if (typeof item === 'string') {
+      return item.trim() ? [{ name: item.trim(), type: 'String', ...ctx }] : []
+    }
+    if (!isPlainRecord(item)) {
+      return []
+    }
+    const nested = [item['outputs'], item['availableOutputs'], item['stepOutputs']].filter(
+      Array.isArray,
+    )
+    return nested.length === 0
+      ? [parseLeafOutput(item, ctx)]
+      : nested.flatMap((list) => collectOutputs(list, mergeCtx(item, ctx, 'nest')))
+  })
+}
+
+const OUT_BUCKETS: readonly [string, OutCtx][] = [
+  ['availableOutputs', {}],
+  ['outputs', {}],
+  ['stepOutputs', { scope: 'step' }],
+  ['steps', { scope: 'step' }],
+  ['orchestrationSteps', { scope: 'step' }],
+]
+
+function parseAvailableOutputs(payload: unknown): readonly StudioAvailableOutputInfo[] {
+  const buckets: [unknown, OutCtx][] = Array.isArray(payload) ? [[payload, {}]] : []
+  if (isPlainRecord(payload)) {
+    buckets.push(...OUT_BUCKETS.map(([k, c]): [unknown, OutCtx] => [payload[k], c]))
+    if (isPlainRecord(payload['stepOutputs'])) {
+      buckets.push(
+        ...Object.entries(payload['stepOutputs']).map(([stepName, list]): [unknown, OutCtx] => [
+          list,
+          { stepName, scope: 'step' },
+        ]),
+      )
+    }
+  }
+  return uniqueBy(
+    buckets.flatMap(([list, ctx]) => (Array.isArray(list) ? collectOutputs(list, ctx) : [])),
+    (e) => `${e.stepId ?? ''}\0${e.stepName ?? ''}\0${e.scope ?? ''}\0${e.name}`,
+  )
+}
+
+function createStudioLiveMetadataMethods(
+  requestReadJson: StudioReadClient['requestReadJson'],
+): Pick<StudioReadClient, 'getInputs' | 'getStepInputs' | 'getAvailableOutputs'> {
+  const post = (p: string, body: unknown) =>
+    requestReadJson('POST', `/jderest/studio/orchestrator/${p}`, body)
+  const postInputs = async (p: string, omw: string, body: Record<string, unknown>) =>
+    omw.trim() ? parseStepInputs(await post(p, { ...body, omwObjectName: omw.trim() })) : []
+  return {
+    getInputs: (omw, udoType) => postInputs('getInputs', omw, udoType ? { udoType } : {}),
+    getStepInputs: (req) => postInputs('getStepInputs', req.omwObjectName, { ...req }),
+    getAvailableOutputs: async (meta) =>
+      parseAvailableOutputs(await post('getAvailableOutputs', meta)),
+  }
+}
+
 /**
  * Probes a same-origin Studio Gateway (`/__status`) without exposing credentials.
  *
@@ -1141,6 +1315,8 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
       const raw = await requestReadJson('POST', path, {})
       return parseFormControls(raw)
     },
+
+    ...createStudioLiveMetadataMethods(requestReadJson),
   }
 }
 

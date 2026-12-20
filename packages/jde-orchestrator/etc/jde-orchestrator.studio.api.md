@@ -386,6 +386,24 @@ export const STUDIO_READ_ROUTE_PREFIXES: readonly string[];
 export const STUDIO_WRITE_ROUTE_PREFIXES: readonly string[];
 
 // @public
+export interface StudioAvailableOutputInfo {
+    // (undocumented)
+    readonly description?: string | undefined;
+    // (undocumented)
+    readonly isArray?: boolean | undefined;
+    // (undocumented)
+    readonly name: string;
+    // (undocumented)
+    readonly scope?: string | undefined;
+    // (undocumented)
+    readonly stepId?: string | undefined;
+    // (undocumented)
+    readonly stepName?: string | undefined;
+    // (undocumented)
+    readonly type: string;
+}
+
+// @public
 export type StudioComponentId = "orchestration" | "notification" | "schedule" | "form_request" | "data_request" | "connector" | "custom_request" | "report" | "message" | "connection" | "cross_reference" | "rule" | "workflow" | "widget" | "logic_extension" | "whitelist" | "watchlist_request" | "attachment_request" | "jet_development";
 
 // @public
@@ -479,17 +497,23 @@ export interface StudioReadClient {
     // (undocumented)
     getApplicationVersions(application: string): Promise<readonly StudioVersionSummary[]>;
     // (undocumented)
+    getAvailableOutputs(orchestrationMetaData: Readonly<Record<string, unknown>>): Promise<readonly StudioAvailableOutputInfo[]>;
+    // (undocumented)
     getCategories(udoType?: StudioUdoType): Promise<readonly string[]>;
     // (undocumented)
     getDependencies(udoType: StudioUdoType, omwObjectName: string): Promise<readonly UdoDependencyRef[]>;
     // (undocumented)
     getFormSpecs(formName: string, version?: string, formMode?: string): Promise<readonly StudioFormControlInfo[]>;
     // (undocumented)
+    getInputs(omwObjectName: string, udoType?: StudioUdoType): Promise<readonly StudioStepInputInfo[]>;
+    // (undocumented)
     getJasMonitorUrl(target: "monitor" | "stateful" | "workflow"): Promise<string | undefined>;
     // (undocumented)
     getOpenApiCatalog(): Promise<readonly OpenApiOperationSummary[]>;
     // (undocumented)
     getSingleUdo(udoType: StudioUdoType, omwObjectName: string): Promise<StudioSingleUdoResponse>;
+    // (undocumented)
+    getStepInputs(request: StudioStepInputsRequest): Promise<readonly StudioStepInputInfo[]>;
     // (undocumented)
     getStudioVersion(): Promise<StudioVersionInfo>;
     // (undocumented)
@@ -586,6 +610,34 @@ export interface StudioSingleUdoResponse {
     readonly udoSubtype?: string | undefined;
     // (undocumented)
     readonly udoType: string;
+}
+
+// @public
+export interface StudioStepInputInfo {
+    // (undocumented)
+    readonly defaultValue?: string | undefined;
+    // (undocumented)
+    readonly description?: string | undefined;
+    // (undocumented)
+    readonly name: string;
+    // (undocumented)
+    readonly required?: boolean | undefined;
+    // (undocumented)
+    readonly type: string;
+}
+
+// @public
+export interface StudioStepInputsRequest {
+    // (undocumented)
+    readonly metaData?: Readonly<Record<string, unknown>> | undefined;
+    // (undocumented)
+    readonly omwObjectName: string;
+    // (undocumented)
+    readonly stepType?: string | undefined;
+    // (undocumented)
+    readonly subType?: string | undefined;
+    // (undocumented)
+    readonly udoType?: StudioUdoType | undefined;
 }
 
 // @public

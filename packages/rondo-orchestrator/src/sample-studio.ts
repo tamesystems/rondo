@@ -1,10 +1,12 @@
 import type { DiscoveredOrchestration } from '@tamesystems/rondo-host'
 
 import type {
+  StudioAvailableOutputInfo,
   StudioFormControlInfo,
   StudioFormSummary,
   StudioReadClient,
   StudioSingleUdoResponse,
+  StudioStepInputInfo,
   StudioTableColumnInfo,
   StudioVersionSummary,
 } from './studio-client.ts'
@@ -687,6 +689,145 @@ const OFFLINE_FORM_CONTROLS: Readonly<Record<string, readonly StudioFormControlI
   ],
 }
 
+type Rec = Readonly<Record<string, unknown>>
+const recs = (v: unknown): Rec[] =>
+  Array.isArray(v)
+    ? v.filter((x): x is Rec => x !== null && typeof x === 'object' && !Array.isArray(x))
+    : []
+const str = (r: Rec, k: string) => (typeof r[k] === 'string' ? r[k].trim() : '')
+const mkIn = (name: string, type = 'String', description?: string): StudioStepInputInfo => ({
+  name,
+  type,
+  ...(description && { description }),
+})
+const findSample = (id: string, t?: StudioUdoType) =>
+  SAMPLE_FIXTURES.find(
+    (f) =>
+      id.trim() !== '' &&
+      (f.item.omwObjectName === id.trim() || f.item.name === id.trim()) &&
+      (!t || f.item.udoType === t),
+  )
+const lookupCol = (ref: string) => {
+  const [tbl = '', alias = ref] = ref.includes('.') ? ref.split('.') : []
+  return OFFLINE_TABLE_SCHEMAS[tbl.toUpperCase()]?.find(
+    (c) => c.alias.toUpperCase() === alias.toUpperCase(),
+  )
+}
+const flatSteps = (v: unknown): Rec[] =>
+  recs(v).flatMap((s) => [s, ...flatSteps(s['trueActions']), ...flatSteps(s['falseActions'])])
+const dedupeBy = <T>(xs: readonly T[], key: (x: T) => string, s = new Set<string>()): T[] =>
+  xs.filter((x) => {
+    const k = key(x)
+    return k !== '' && !s.has(k) && Boolean(s.add(k))
+  })
+
+function metaInputs(m: Rec): StudioStepInputInfo[] {
+  return [
+    ...[...recs(m['inputTypes']), ...recs(m['inputs'])].map((r) => ({
+      ...mkIn(str(r, 'name'), str(r, 'type') || 'String', str(r, 'description') || undefined),
+      ...(typeof r['required'] === 'boolean' && { required: r['required'] }),
+      ...(str(r, 'defaultValue') && { defaultValue: str(r, 'defaultValue') }),
+    })),
+    ...recs(m['parameters'])
+      .filter((p) => str(p, 'ioType') !== 'out')
+      .map((p) => mkIn(str(p, 'name'), str(p, 'dataType') || str(p, 'type') || 'String')),
+    ...recs(m['filters']).map((f) => {
+      const c = lookupCol(str(f, 'column'))
+      return mkIn(str(f, 'column'), c?.dataType ?? 'String', c?.title)
+    }),
+    ...recs(m['conditions']).flatMap((c) => {
+      const type = ['>', '>=', '<', '<='].includes(str(c, 'operator')) ? 'Numeric' : 'String'
+      const rhs = str(c, 'right')
+      return (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(rhs) ? [str(c, 'left'), rhs] : [str(c, 'left')]).map(
+        (n) => mkIn(n, type),
+      )
+    }),
+    ...(['subject', 'body', 'bodyTemplate'] as const).flatMap((k) =>
+      [...str(m, k).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_.]*)\}/g)].map((g) => mkIn(g[1] ?? '')),
+    ),
+  ]
+}
+
+function deriveOfflineInputs(fx: SampleUdoFixture | undefined, extra?: Rec) {
+  const bound = fx
+    ? SAMPLE_FIXTURES.flatMap((o) => {
+        const types = new Map(
+          recs(o.metaData['inputTypes']).map((i) => [str(i, 'name'), str(i, 'type') || 'String']),
+        )
+        const ids = [fx.item.omwObjectName, fx.item.name]
+        return flatSteps(o.metaData['orchestrationSteps']).flatMap((s) =>
+          ids.includes(str(s, 'omwObjectName'))
+            ? recs(s['transformations']).map((t) =>
+                mkIn(str(t, 'output'), types.get(str(t, 'input'))),
+              )
+            : [],
+        )
+      })
+    : []
+  return dedupeBy(
+    [...(fx ? metaInputs(fx.metaData) : []), ...(extra ? metaInputs(extra) : []), ...bound],
+    (x) => x.name,
+  )
+}
+
+function stepOutputsFor(step: Rec): StudioAvailableOutputInfo[] {
+  const b = {
+    stepId: str(step, 'id') || undefined,
+    stepName: str(step, 'name') || str(step, 'omwObjectName') || undefined,
+    scope: 'step',
+  }
+  const mk = (name: string, type = 'String', description?: string) => ({
+    ...b,
+    name,
+    type,
+    ...(description && { description }),
+  })
+  const fx = findSample(str(step, 'omwObjectName'))
+  return [
+    ...recs(fx?.metaData['returnFields']).map((f) => {
+      const c = lookupCol(str(f, 'column'))
+      return mk(str(f, 'alias') || str(f, 'column'), c?.dataType ?? 'String', c?.title)
+    }),
+    ...[...recs(fx?.metaData['outputs']), ...recs(step['outputs'])].map((o) =>
+      mk(str(o, 'name'), str(o, 'type') || 'String'),
+    ),
+    ...recs(fx?.metaData['parameters'])
+      .filter((p) => ['out', 'both'].includes(str(p, 'ioType')))
+      .map((p) => mk(str(p, 'name'), str(p, 'dataType') || 'String')),
+    ...(fx?.item.componentId === 'rule' ? [mk('RuleResult', 'Boolean', fx.item.description)] : []),
+  ]
+}
+
+function deriveOfflineOutputs(input: Rec): readonly StudioAvailableOutputInfo[] {
+  const hasInline = recs(input['orchestrationSteps']).length + recs(input['outputs']).length > 0
+  const m = hasInline
+    ? input
+    : findSample(str(input, 'omwObjectName') || str(input, 'name'))?.metaData
+  if (!m) {
+    return []
+  }
+  const orchOuts = recs(m['outputs']).map((o) => ({
+    name: str(o, 'name'),
+    type: str(o, 'type') || 'String',
+    scope: 'orchestration',
+    ...(str(o, 'source') && { description: `From ${str(o, 'source')}` }),
+  }))
+  return dedupeBy<StudioAvailableOutputInfo>(
+    [...flatSteps(m['orchestrationSteps']).flatMap(stepOutputsFor), ...orchOuts],
+    (e) => (e.name ? `${e.stepId ?? ''}\0${e.scope ?? ''}\0${e.name}` : ''),
+  )
+}
+
+const OFFLINE_METADATA_METHODS: Pick<
+  StudioReadClient,
+  'getInputs' | 'getStepInputs' | 'getAvailableOutputs'
+> = {
+  getInputs: async (omw, t) => deriveOfflineInputs(findSample(omw, t)),
+  getStepInputs: async (r) =>
+    deriveOfflineInputs(findSample(r.omwObjectName, r.udoType), r.metaData),
+  getAvailableOutputs: async (m) => deriveOfflineOutputs(m),
+}
+
 /** Creates a rich offline read-only Studio client for local exploration, authoring, and testing. */
 export function createOfflineStudioClient(): StudioReadClient {
   return {
@@ -836,5 +977,7 @@ export function createOfflineStudioClient(): StudioReadClient {
     async getFormSpecs(formName: string): Promise<readonly StudioFormControlInfo[]> {
       return OFFLINE_FORM_CONTROLS[formName.trim().toUpperCase()] ?? []
     },
+
+    ...OFFLINE_METADATA_METHODS,
   }
 }
