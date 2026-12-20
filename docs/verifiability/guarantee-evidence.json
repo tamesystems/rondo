@@ -847,6 +847,22 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a2b-1-end-messages.test.tsx",
             "name": "AT4: filters Response messages accurately for includeMessage, includeStatus, includeExecutionTime, and Custom messages with mark highlights and live match counts"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2b-2-end-assertions-script-file.test.tsx",
+            "name": "AT1: renders saved assertions read-only with required hint, kept-as-saved line, non-zero header count (empty when 0), and no Add/edit/remove buttons"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2b-2-end-assertions-script-file.test.tsx",
+            "name": "AT2: shows Groovy not installed warning banner naming JRuby from capabilities(), renders script read-only with language header summary, and shows info banner when capabilities() is unavailable or rejects"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2b-2-end-assertions-script-file.test.tsx",
+            "name": "AT3: renders File output header summaries (ZIP / Single file / empty JSON) and read-only mode & file list without writing unverified fileOutput keys"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2b-2-end-assertions-script-file.test.tsx",
+            "name": "AT4: renders all 5 End sections in §4 order and filters assertions, groovyOutputScript, scriptLanguage, fileOutput, and isZipOutput with mark highlights and live match counts"
           }
         ],
         "steps": [

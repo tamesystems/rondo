@@ -1,6 +1,7 @@
 import { css, on, type RemixNode } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
 
+import { renderEndExtraSections, type ScriptRuntimeAvailability } from './end-extra-sections.tsx'
 import * as M from './end-inspector-model.ts'
 import { renderEndResponseMessagesSection } from './end-messages-section.tsx'
 import * as IR from './graph-ir.ts'
@@ -17,6 +18,7 @@ export interface EndInspectorProps {
   readonly onToggleExampleResponse: () => void
   readonly expandedEndGridKey?: string | undefined
   readonly onExpandedEndGridChange: (key: string | undefined) => void
+  readonly scriptRuntimeAvailability?: ScriptRuntimeAvailability | undefined
   readonly onPatchWire: (patches: readonly IR.WirePatch[]) => void
 }
 
@@ -255,9 +257,13 @@ export function renderEndInspectorSections(p: EndInspectorProps) {
     </div>
   )
   const { summary, matches } = st
+  const extra = renderEndExtraSections(p)
   return [
     { id: 'outputs', title: 'Outputs', summary, matches, body },
+    extra.assertions,
+    extra.outputScript,
     renderEndResponseMessagesSection(p),
+    extra.fileOutput,
   ] as const
 }
 const bd = `1px solid ${C.border}`

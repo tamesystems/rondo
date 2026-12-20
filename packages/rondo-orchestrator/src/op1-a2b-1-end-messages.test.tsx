@@ -213,9 +213,15 @@ describe('op1-a2b-1 End Node Inspector Response messages & telemetry switches', 
   it('AT1: renders 3 stacked message blocks with persistent hints, disables text areas when switches are off, patches switches and message text, and updates header summary to Custom messages', async () => {
     const ui = await mountEnd()
 
-    // Response messages sits after Outputs and starts with an empty summary.
+    // All 5 End sections render in §4 order and Response messages starts with an empty summary.
     const titles = ui.sectionHeaders().map((b) => b.querySelector('span')!.textContent)
-    expect(titles).toEqual(['Outputs', 'Response messages'])
+    expect(titles).toEqual([
+      'Outputs',
+      'Assertions',
+      'Output script',
+      'Response messages',
+      'File output',
+    ])
     expect(ui.section('Response messages')!.textContent!.trim()).toBe('Response messages')
 
     await ui.press(ui.section('Response messages'))

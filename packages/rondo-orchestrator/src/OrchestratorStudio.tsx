@@ -57,6 +57,10 @@ import {
   type SchedulerJobHealth,
 } from './debugger-scheduler.ts'
 import * as runs from './run-record.ts'
+import {
+  parseScriptRuntimeAvailability,
+  type ScriptRuntimeAvailability,
+} from './end-extra-sections.tsx'
 import { deploymentScopeKey } from './effects.ts'
 import {
   buildDeploymentGraphSnapshot,
@@ -282,6 +286,7 @@ interface ConnectionScope {
   endOutputFilter?: 'all' | 'returned' | undefined
   exampleResponseOpen?: boolean | undefined
   expandedEndGridKey?: string | undefined
+  scriptRuntimeAvailability?: ScriptRuntimeAvailability | undefined
   highlightedVariable?: string | undefined
   schemaPeek?: JdeSchemaPeekState | undefined
   navTrail: UdoCatalogItem[]
@@ -3637,6 +3642,7 @@ function startWireBindings(st: StudioWorkbenchState, client: StudioReadClient, r
     onToggleExampleResponse: () => ((st.exampleResponseOpen = !st.exampleResponseOpen), render()),
     expandedEndGridKey: st.expandedEndGridKey,
     onExpandedEndGridChange: (k: string | undefined) => ((st.expandedEndGridKey = k), render()),
+    scriptRuntimeAvailability: st.scriptRuntimeAvailability,
     onPatchWire: (patches: readonly WirePatch[]) => {
       commitOrchestrationWirePatches(st, captureDocumentTicket(st), patches)
       render()
@@ -4057,6 +4063,33 @@ function bindStudioKeyboardShortcuts(
   signal.addEventListener('abort', () => window.removeEventListener('keydown', onKeyDown), {
     once: true,
   })
+}
+
+function loadScriptRuntimeAvailability(
+  st: StudioWorkbenchState,
+  sessionId: number,
+  e1: EnterpriseOne | undefined,
+  onRender: () => void,
+): void {
+  if (e1 === undefined || e1.client.capabilities === undefined) {
+    st.scriptRuntimeAvailability = { status: 'unavailable' }
+    return
+  }
+  st.scriptRuntimeAvailability = { status: 'loading' }
+  const set = (next: ScriptRuntimeAvailability) => {
+    if (st.isAlive() && st.sessionId === sessionId) {
+      st.scriptRuntimeAvailability = next
+      onRender()
+    }
+  }
+  const client = e1.client
+  void Promise.resolve()
+    .then(() => client.capabilities?.())
+    .then(
+      (caps) => set(parseScriptRuntimeAvailability(caps)),
+      (err: unknown) =>
+        set({ status: 'unavailable', reason: err instanceof Error ? err.message : String(err) }),
+    )
 }
 
 function createConnectionScope(
@@ -4590,9 +4623,11 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
       props,
     )
     activeState = next
+    const capsSource = props.enterpriseOne
     handle.queueTask(() => {
-      if (next.isAlive()) {
+      if (next.isAlive() && next.sessionId === sessionId) {
         void loadComponentCatalog(next, client, next.componentId, onRender)
+        loadScriptRuntimeAvailability(next, sessionId, capsSource, onRender)
       }
     })
     return next
