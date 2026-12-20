@@ -3,6 +3,7 @@ import * as UI from '@tamesystems/rondo-ui'
 
 import * as IR from './graph-ir.ts'
 import * as P from './inspector-primitives.tsx'
+import { inputSummaryMeta, StartInputRowEditor } from './start-inputs-editor.tsx'
 import * as M from './start-inspector-model.ts'
 
 type In = IR.OrchestrationInputSpec
@@ -22,7 +23,7 @@ const HINT = 'JD Edwards fills these in on every run. Use them in mappings, mess
 const TYPES = new Map<string, string>(IR.ORCHESTRATION_INPUT_TYPES.map((o) => [o.value, o.label]))
 const typeOf = (t: IR.OrchestrationDataType) => TYPES.get(t) ?? t
 const tf = (n: string, t: IR.OrchestrationDataType) => [n, t, typeOf(t)]
-const { Button: Btn, SwitchField: Sw, TextField: Tf, color: C, font, typeScale: T } = UI
+const { Button: Btn, color: C, font, typeScale: T } = UI
 const gBtn = (label: RemixNode, onPress: () => void, ariaExpanded?: boolean) => (
   <Btn variant="ghost" size="sm" ariaExpanded={ariaExpanded} onPress={onPress}>
     {label}
@@ -53,9 +54,7 @@ export function renderStartInspectorSections(p: StartInspectorProps) {
   const fmt = doc.rawSnapshot['inputFormat'] === 'JDE Standard' ? 'JDE Standard' : 'Generic'
   const example = open ? M.buildExampleRequest(doc.inputs, fmt) : ''
   const visExp = exp === undefined ? undefined : inF.rows.findIndex((r) => r.index === exp)
-  const set = (i: number, x: Partial<In>) => u((r) => r.map((v, k) => (k - i ? v : { ...v, ...x })))
-  const nm = (k: number) => (name: string) => set(k, { name })
-  const rq = (k: number) => (required: boolean) => set(k, { required })
+  const replace = (i: number) => (next: In) => u((r) => r.map((v, k) => (k === i ? next : v)))
   const copy = () => void navigator.clipboard?.writeText(example)?.catch(() => undefined)
   const nextIn = M.nextUnusedInputName
   const onAdd = () => {
@@ -81,17 +80,14 @@ export function renderStartInspectorSections(p: StartInspectorProps) {
       })
     }
   }
-  const renderSummary = ({ input: i }: { input: In }) => (
+  const renderSummary = ({ input: i, index: k }: { input: In; index: number }) => (
     <span mix={rowCss}>
       <span mix={nameCss}>{hl(i.name)}</span>
-      <span mix={subCss}>{hl(i.required ? `${typeOf(i.type)} · Required` : typeOf(i.type))}</span>
+      <span mix={subCss}>{hl(inputSummaryMeta(doc, k))}</span>
     </span>
   )
   const renderEditor = ({ input: i, index: k }: { input: In; index: number }) => (
-    <>
-      <Tf id={`sn-${k}`} label="Name" value={i.name} disabled={ro} onChange={nm(k)} />
-      <Sw id={`sr-${k}`} label="Required" checked={!!i.required} disabled={ro} onChange={rq(k)} />
-    </>
+    <StartInputRowEditor doc={doc} input={i} index={k} readOnly={ro} onUpdate={replace(k)} />
   )
   const list = P.renderRowList({
     id: 'start-inputs-list',
