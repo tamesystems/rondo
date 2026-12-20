@@ -975,6 +975,18 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a3d-2b-wire-mappings-dock.test.tsx",
             "name": "AT3: opens ModalDialog size=\"xl\" titled \"Map inputs for <step name>\" with Close wire view footer at < 1360px and closes via button or Escape"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3a-wire-mapper-tables.test.tsx",
+            "name": "AT1: renders Available values in ScrollingTable with 5 columns, pinned Missing source row, §1.6 disclosure groups, disabled unavailable rows, and full sample Tooltip"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3a-wire-mapper-tables.test.tsx",
+            "name": "AT2: arms usable values via Enter or click, ignores unavailable and missing rows, highlights on focus/hover, and toggles disclosure groups"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3a-wire-mapper-tables.test.tsx",
+            "name": "AT3: renders Step inputs in ScrollingTable with 5 columns, §5.3 StatusBadges, verbatim transforms with zero select controls, Enter connect, Delete remove, and hover/focus highlight"
           }
         ],
         "steps": [
