@@ -1091,6 +1091,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b2b-1-data-editor-detail.test.tsx",
             "name": "AT5: covers filter add/remove/BETWEEN/unary, sort and group reorder, totals alias/add/remove, preview states, string findOnEntry, and readOnly mode"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2b-2-data-editor-shell.test.tsx",
+            "name": "AT1: renders Sample 13 Target band, read-only Summarize Mode bar with Kept as saved hint, Detail Filters/Totals, active More options, and Kept as saved"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2b-2-data-editor-shell.test.tsx",
+            "name": "AT2: emits exact data-request-model WirePatch[] for return-column toggle, indeterminate select-all, column search, filter/sort/total/group buttons, and flat tableName alias with zero shadow keys"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2b-2-data-editor-shell.test.tsx",
+            "name": "AT3: discards stale getTableOrViewSchema replies after target change, shows warning Banner with Try again on failure keeping saved rows intact, and displays Sample data when offline"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2b-2-data-editor-shell.test.tsx",
+            "name": "AT4: clicking Use the view behind a form searches forms via studioClient.getApplicationForms and patches target via patchDataTargetName"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b2b-2-data-editor-shell.test.tsx",
+            "name": "AT5: covers Table or view lookup, Save the rows as, deselect-all, search empty/Clear filter, error details toggle, empty target, and readOnly action hiding"
           }
         ],
         "steps": [
