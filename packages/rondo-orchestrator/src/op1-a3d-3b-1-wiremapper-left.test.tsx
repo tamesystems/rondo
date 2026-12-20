@@ -362,8 +362,8 @@ describe('OP1-A3d-3b-1 WireMapper left Available values, Banner, container query
       'tr[data-missing-source][data-wire-source="DeletedField"]',
     )!
     const validRow = container.querySelector<HTMLElement>('tr[data-wire-source="OrderNumber"]')!
-    const dst0 = container.querySelector<HTMLElement>('[data-wire-target="0"]')!
-    const dst1 = container.querySelector<HTMLElement>('[data-wire-target="1"]')!
+    const dst0 = container.querySelector<HTMLElement>('tr[data-wire-target="OrderNo"]')!
+    const dst1 = container.querySelector<HTMLElement>('tr[data-wire-target="LegacyCode"]')!
 
     const rect = (left: number, top: number, width: number, height: number): DOMRect =>
       ({
@@ -447,11 +447,11 @@ describe('OP1-A3d-3b-1 WireMapper left Available values, Banner, container query
     orderRow.click()
     root!.flush()
 
-    const connectBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent?.includes('Wire OrderNumber'),
+    const targetRow = container.querySelector<HTMLTableRowElement>(
+      'tr[data-wire-target="LegacyCode"]',
     )
-    expect(connectBtn).toBeDefined()
-    connectBtn!.click()
+    expect(targetRow).not.toBeNull()
+    targetRow!.click()
     root!.flush()
 
     expect(onUpsert).toHaveBeenCalledTimes(1)

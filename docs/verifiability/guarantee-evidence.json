@@ -1003,6 +1003,22 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a3d-3b-1-wiremapper-left.test.tsx",
             "name": "AT4: renders zero transform select controls and connects armed source as raw path without transform wrapper"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-2-wiremapper-paired.test.tsx",
+            "name": "AT1: renders Step inputs ScrollingTable with all §5.3 columns, StatusBadges, Remove mapping on removed input, and zero legacy target-card controls"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-2-wiremapper-paired.test.tsx",
+            "name": "AT2: connects via keyboard Enter arm-and-target preserving defaultValue and extra, removes via Delete, and blocks both when readOnly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-2-wiremapper-paired.test.tsx",
+            "name": "AT3: connects via pointer drag ignoring disabled/missing/readOnly, and synchronizes paired row and wire highlights on hover and focus"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-2-wiremapper-paired.test.tsx",
+            "name": "AT4: maps all matching names via Map N matching names toolbar button and omits it when 0 match or readOnly"
           }
         ],
         "steps": [

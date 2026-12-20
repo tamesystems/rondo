@@ -144,7 +144,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     clickButton(container, 'Open wire view')
     await flushMicrotasks()
     expect(container.textContent).toContain('Available values')
-    expect(container.textContent).toContain('Step Inputs')
+    expect(container.textContent).toContain('Step inputs')
 
     // W5 + W6: Ops tab → Pause job + 1-click Replay in debugger → jumps to Flow with latency badges
     clickButton(container, 'Ops')
