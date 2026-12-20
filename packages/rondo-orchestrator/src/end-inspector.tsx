@@ -2,6 +2,7 @@ import { css, on, type RemixNode } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
 
 import * as M from './end-inspector-model.ts'
+import { renderEndResponseMessagesSection } from './end-messages-section.tsx'
 import * as IR from './graph-ir.ts'
 import * as P from './inspector-primitives.tsx'
 
@@ -254,7 +255,10 @@ export function renderEndInspectorSections(p: EndInspectorProps) {
     </div>
   )
   const { summary, matches } = st
-  return [{ id: 'outputs', title: 'Outputs', summary, matches, body }] as const
+  return [
+    { id: 'outputs', title: 'Outputs', summary, matches, body },
+    renderEndResponseMessagesSection(p),
+  ] as const
 }
 const bd = `1px solid ${C.border}`
 const treeCss = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0 })

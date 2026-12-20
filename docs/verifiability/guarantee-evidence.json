@@ -831,6 +831,22 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a2a-2-end-outputs-ui.test.tsx",
             "name": "AT5: filters Outputs for nullDateAsString, rowsOnly, and output names with mark highlights and live match counts"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2b-1-end-messages.test.tsx",
+            "name": "AT1: renders 3 stacked message blocks with persistent hints, disables text areas when switches are off, patches switches and message text, and updates header summary to Custom messages"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2b-1-end-messages.test.tsx",
+            "name": "AT2: inserts ${value} from the grouped Insert a value Select in §1.6 order, patches wire snapshot, and resets the Select cleanly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2b-1-end-messages.test.tsx",
+            "name": "AT3: toggles Status, Timestamp, and Server run time under Include in every response with undo/redo support, and disables all controls in read-only mode"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a2b-1-end-messages.test.tsx",
+            "name": "AT4: filters Response messages accurately for includeMessage, includeStatus, includeExecutionTime, and Custom messages with mark highlights and live match counts"
           }
         ],
         "steps": [
