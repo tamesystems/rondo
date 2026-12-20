@@ -241,7 +241,8 @@ it('opens Step and Mappings for a step and shows identity without a selection', 
   await ui.select('step')
   expect(ui.section('Step')?.getAttribute('aria-expanded')).toBe('true')
   expect(ui.section('Mappings')?.getAttribute('aria-expanded')).toBe('true')
-  expect(ui.section('Iteration & Error Handling')?.getAttribute('aria-expanded')).toBe('false')
+  expect(ui.section('Run behavior')?.getAttribute('aria-expanded')).toBe('false')
+  expect(ui.section('If this step fails')?.getAttribute('aria-expanded')).toBe('false')
   for (const header of ui.sectionHeaders()) {
     expect(header.textContent).not.toMatch(/\b0 (inputs|outputs|mappings)\b/)
   }

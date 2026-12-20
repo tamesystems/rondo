@@ -54,6 +54,7 @@ import {
   renderStepRunBehaviorSection,
   type StepInspectorContext,
 } from './step-inspector.tsx'
+import { renderStepErrorSection, stepKeptAsSavedEntries } from './step-error-section.tsx'
 import type { StepKey } from './step-index.ts'
 import {
   formatScenarioTotal,
@@ -1432,75 +1433,17 @@ function renderTransformationMapper(props: InspectorProps, step: OrchestrationSt
   )
 }
 
-function advancedFields(step: OrchestrationStepNode, props: InspectorProps, expanded: boolean) {
-  const { onUpdateStep } = props
-  const matches = queryMatcher(props.filterQuery)
-  const fields = expanded
-    ? [
-        matches('Auto-Retry on Failure') && (
-          <SelectField
-            id={`insp-step-retry-${step.id}`}
-            label="Auto-Retry on Failure"
-            value={String(step.retryCount ?? 0)}
-            options={[
-              { value: '0', label: 'No retries (fail fast)' },
-              { value: '1', label: '1 retry' },
-              { value: '2', label: '2 retries' },
-              { value: '3', label: '3 retries' },
-              { value: '5', label: '5 retries' },
-            ]}
-            onChange={(val) => {
-              const parsed = Number.parseInt(val, 10)
-              onUpdateStep((s) => ({
-                ...s,
-                retryCount: Number.isFinite(parsed) && parsed > 0 ? parsed : undefined,
-              }))
-            }}
-          />
-        ),
-        matches('Error handling', 'Exception / Fallback Orchestration UDO', step.errorHandler) && (
-          <TextField
-            id={`insp-step-err-${step.id}`}
-            label="Exception / Fallback Orchestration UDO"
-            value={step.errorHandler ?? ''}
-            onChange={(val) => onUpdateStep((s) => ({ ...s, errorHandler: val || undefined }))}
-          />
-        ),
-        matches('Error handling', 'Continue orchestration on step error') && (
-          <SwitchField
-            id={`insp-step-coe-${step.id}`}
-            label="Continue orchestration on step error"
-            checked={step.continueOnError === true}
-            onChange={(val) =>
-              onUpdateStep((s) => ({ ...s, continueOnError: val ? true : undefined }))
-            }
-          />
-        ),
-      ]
-    : []
-  return fields
-}
-
 function renderSelectedStepBody(props: InspectorProps, step: OrchestrationStepNode) {
   const ctx: StepInspectorContext = {
     ...props,
     step,
     readOnly: props.readOnly === true || !EDITABLE_LIFECYCLES.has(props.doc.lifecycle),
   }
-  const advancedOpen =
-    Boolean(props.filterQuery?.trim()) || props.openSections.step.includes('advanced')
-  const advanced = advancedFields(step, props, advancedOpen).filter(Boolean)
   return [
     renderStepCoreSection(ctx),
     mappingsSection(props, step, renderTransformationMapper(props, step)),
     renderStepRunBehaviorSection(ctx),
-    {
-      id: 'advanced',
-      title: 'Iteration & Error Handling',
-      summary: [{ count: step.retryCount ?? 0, noun: { one: 'retry', other: 'retries' } }],
-      matches: advanced.length,
-      body: <div mix={listCol}>{advanced}</div>,
-    },
+    renderStepErrorSection(ctx),
   ]
 }
 
@@ -1648,6 +1591,12 @@ export function renderInspector(props: InspectorProps): RemixNode {
     kind = selection.kind
   }
   const isOrchestration = (props.componentId ?? 'orchestration') === 'orchestration'
+  let kept: readonly KeptAsSavedEntry[] = []
+  if (kind === 'step' && step) {
+    kept = stepKeptAsSavedEntries(step, props.filterQuery)
+  } else if (kind !== 'step' && isOrchestration) {
+    kept = filteredSettings('orchestration', doc.rawSnapshot, props.filterQuery)
+  }
   return renderShell(props, kind, {
     header: inspectorHeaderFor(props, kind),
     banner: renderReserveBanner({
@@ -1656,10 +1605,7 @@ export function renderInspector(props: InspectorProps): RemixNode {
       onReserve: props.onReserve,
     }),
     sections: inspectorSections(props, kind),
-    kept:
-      kind !== 'step' && isOrchestration
-        ? filteredSettings('orchestration', doc.rawSnapshot, props.filterQuery)
-        : [],
+    kept,
   })
 }
 

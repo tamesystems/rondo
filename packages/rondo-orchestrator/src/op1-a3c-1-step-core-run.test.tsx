@@ -411,8 +411,8 @@ describe('OP1-A3c-1: Step inspector core & Run behavior (§5.2 & §5.5)', () => 
     expect(runHeader()?.textContent).toContain("Repeats per row · Doesn't wait · Raw response")
 
     // Verify iterateOver is not duplicated in the remaining error section.
-    await ui.press(ui.section('Iteration & Error Handling'))
-    expect(ui.sectionBody('Iteration & Error Handling')?.textContent).not.toContain(
+    await ui.press(ui.section('If this step fails'))
+    expect(ui.sectionBody('If this step fails')?.textContent).not.toContain(
       'Iterate Over Input Array',
     )
 

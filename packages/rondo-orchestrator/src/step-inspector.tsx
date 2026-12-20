@@ -32,10 +32,10 @@ export const STEP_OPTIONS: readonly P.InspectorOption[] = [
   "fire-and-forget|Run behavior|Don't wait for this step to finish|fireAndForget|fire and forget;async;Doesn't wait|The orchestration moves on immediately. Later steps and End can't use this step's values",
   "include-raw-output|Run behavior|Return the raw response|includeRawOutput|raw output;Raw response|Adds this step's full, unshaped response to the outputs",
   'while-max-iter|Run behavior|Stop after|whileLoopMaxIter|while loop;max iterations;repeats|Maximum repeats before this while loop stops',
-  'continue-on-error|If this step fails|If this step fails|continueOnError|continue on error;stop;abort;error handling',
+  'continue-on-error|If this step fails|If this step fails|continueOnError|Stop the orchestration;Continue to the next step;continue on error;stop;abort;error handling',
   'error-response-var|If this step fails|Save the failed response to|errorResponseVariable|error response|A variable later steps can read',
   'additional-error-text|If this step fails|Add to the error message|additionalErrorText|error message|Added to the error callers receive',
-  'exception-process|If this step fails|Then run|exceptionProcessType|exceptionProcess;exceptionProcessName;exProcFireAndForget;excInputs;error handler',
+  "exception-process|If this step fails|Don't wait for it to finish|exProcFireAndForget|Then run;exceptionProcessType;exceptionProcess;exceptionProcessName;excInputs;error handler",
 ].map((line) => {
   const [id = '', section = '', label = '', wirePath = '', kw = '', hint] = line.split('|')
   return { id: `step-${id}`, section, label, hint, keywords: kw ? kw.split(';') : [], wirePath }

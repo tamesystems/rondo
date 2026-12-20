@@ -915,6 +915,22 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a3c-1-step-core-run.test.tsx",
             "name": "AT4: filters step options via #orch-inspector-filter for fireAndForget, Don't wait, iterateOver, includeRawOutput, omwObjectName, and whileLoopMaxIter with mark highlights and live match counts"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3c-2-step-error-handling.test.tsx",
+            "name": "AT1: replaces legacy Auto-Retry and free-text fallback with native continueOnError SegmentedControl, conditional errorResponseVariable, dynamic hints, and explicit false preservation"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3c-2-step-error-handling.test.tsx",
+            "name": "AT2: edits additionalErrorText and exProcFireAndForget with Runs handler header summary and disables all controls in read-only mode"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3c-2-step-error-handling.test.tsx",
+            "name": "AT3: surfaces step-scoped unverified wire keys in Kept as saved without editing or rewriting them"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3c-2-step-error-handling.test.tsx",
+            "name": "AT4: renders all 4 Step sections in §5 order and filters If this step fails options with mark highlights and live match counts"
           }
         ],
         "steps": [

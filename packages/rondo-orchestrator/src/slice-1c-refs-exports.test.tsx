@@ -149,12 +149,12 @@ it('keeps the orchestration open if a matching catalog fails to load', async () 
 it('filters step fields and mappings and reveals matching advanced options', async () => {
   const ui = await mount()
   expect((await ui.filter('')).textContent).toContain('Step name')
-  const retry = await ui.filter('  ReTrY ')
-  expect(retry.textContent).toContain('Auto-Retry on Failure')
-  expect(retry.textContent).not.toMatch(/Step name|Repeat for each row in|Input mappings/)
+  const err = await ui.filter('  CoNtInUe ')
+  expect(err.textContent).toContain('Continue to the next step')
+  expect(err.textContent).not.toMatch(/Step name|Repeat for each row in|Input mappings/)
   const iterate = await ui.filter('iterate')
   expect(iterate.textContent).toContain('Repeat for each row in')
-  expect(iterate.textContent).not.toContain('Auto-Retry')
+  expect(iterate.textContent).not.toContain('Continue to the next step')
   for (const query of ['ItemNumber', 'F41021.LITM']) {
     const mappings = await ui.filter(query)
     expect(mappings.textContent).toContain('ItemNumber')
@@ -163,7 +163,7 @@ it('filters step fields and mappings and reveals matching advanced options', asy
   await ui.click('ItemNumber')
   expect(ui.container.querySelector('[id^="tr-in-"]')?.id).toMatch(/-1$/)
   expect((await ui.filter('zilch')).textContent).toContain('No options match “zilch”')
-  expect((await ui.filter(' ')).textContent).not.toContain('Auto-Retry')
+  expect((await ui.filter(' ')).textContent).not.toContain('Continue to the next step')
 })
 
 it('filters UDO inputs, outputs and identity separately', async () => {
