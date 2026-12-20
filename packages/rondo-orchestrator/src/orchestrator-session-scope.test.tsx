@@ -323,8 +323,8 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     expect(container.textContent).toContain('9.2.26.1')
     expect(container.textContent).toContain('Read-Only')
 
-    // Verify security & monitorUrl in Inspector UDO tab
-    clickButton(container, 'Start')
+    // Verify security & monitorUrl in Inspector no-selection UDO Identity view
+    container.querySelector<HTMLElement>('[aria-label="Close inspector"]')?.click()
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).toContain('UDO Identity')
@@ -433,8 +433,8 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     expect(container.textContent).not.toContain('Client A studio load failed')
     expect(container.textContent).not.toContain('Exported Git review bundle')
 
-    // Inspector UDO tab on Client B must NOT show Client A's security badges or monitorUrl
-    clickButton(container, 'Start')
+    // Inspector no-selection UDO Identity on Client B must NOT show Client A's security badges or monitorUrl
+    container.querySelector<HTMLElement>('[aria-label="Close inspector"]')?.click()
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).toContain('UDO Identity')

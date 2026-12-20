@@ -723,6 +723,22 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a1a-1-start-model.test.ts",
             "name": "AT6: matches START_OPTIONS against optionMatches for sections and Oracle wire keywords"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1a-2-start-shell-refs.test.tsx",
+            "name": "AT1: renders Inputs row list, updating font.mono example request preview with Copy example, empty state, and read-only enforcement"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1a-2-start-shell-refs.test.tsx",
+            "name": "AT2: renders all 11 native System values read-only with types, hint, no header summary, and zero edit controls"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1a-2-start-shell-refs.test.tsx",
+            "name": "AT3: lists Values from steps, selects the producing step on click, and shows empty copy when no step produces values"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1a-2-start-shell-refs.test.tsx",
+            "name": "AT4: filters Start options, section titles, input names, system value names, and step value names with mark highlights and live match counts"
           }
         ],
         "steps": [

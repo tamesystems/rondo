@@ -37,9 +37,7 @@ import {
   deleteScopedDraft,
   loadScopedDraft,
   preserveDraftAcrossLifecycle,
-  removeOrchestrationInput,
   saveScopedDraft,
-  upsertOrchestrationInput,
   type DraftScope,
   type OrchestratorGitBundle,
   type StoredPatchDraft,
@@ -277,6 +275,8 @@ interface ConnectionScope {
   lifecycleFilter: CatalogLifecycleFilter
   productFilter: string
   expandedMappingIndex?: number | undefined
+  expandedInputIndex?: number | undefined
+  exampleRequestOpen?: boolean | undefined
   highlightedVariable?: string | undefined
   schemaPeek?: JdeSchemaPeekState | undefined
   navTrail: UdoCatalogItem[]
@@ -909,6 +909,8 @@ async function loadSelectedUdo(
   const loadDocId = st.docLoadId
   st.selectedOmwId = item.omwObjectName
   st.currentCatalogItem = item
+  st.expandedInputIndex = undefined
+  st.exampleRequestOpen = false
   st.error = undefined
   st.notice = undefined
   st.liveResult = undefined
@@ -3665,6 +3667,8 @@ function renderInspectorAside(
           return p.ok ? p.value : buildSampleContractPayload(draft)
         })(),
         expandedMappingIndex: st.expandedMappingIndex,
+        expandedInputIndex: st.expandedInputIndex,
+        exampleRequestOpen: st.exampleRequestOpen,
         onClose: () => {
           dispatchCanvasAction(st, { kind: 'select', to: CANVAS_SELECTION_NONE })
           onRender()
@@ -3679,6 +3683,14 @@ function renderInspectorAside(
         },
         onToggleMappingRow: (idx) => {
           st.expandedMappingIndex = idx
+          onRender()
+        },
+        onExpandedInputChange: (idx) => {
+          st.expandedInputIndex = idx
+          onRender()
+        },
+        onToggleExampleRequest: () => {
+          st.exampleRequestOpen = !st.exampleRequestOpen
           onRender()
         },
         onOpenStepUdo: (step) => {
@@ -3700,16 +3712,18 @@ function renderInspectorAside(
             transformations: step.transformations.filter((_, i) => i !== index),
           }))
         },
-        onAddInput: (input) => {
-          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>
-            upsertOrchestrationInput(current, input),
-          )
+        onUpdateInputs: (fn) => {
+          commitOrchestrationEdit(st, captureDocumentTicket(st), (c) => ({
+            ...c,
+            inputs: fn(c.inputs),
+          }))
           onRender()
         },
-        onRemoveInput: (name) => {
-          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>
-            removeOrchestrationInput(current, name),
-          )
+        onSelectStep: (id) => {
+          const key = [...stepNodeKeyMap(draft, doc.stepIndex)].find(([s]) => s.id === id)?.[1]
+          if (key) {
+            dispatchCanvasAction(st, { kind: 'select', to: selectCanvasStep(key) })
+          }
           onRender()
         },
       })

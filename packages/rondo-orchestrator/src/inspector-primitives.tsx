@@ -79,11 +79,12 @@ export interface InspectorSectionProps {
   readonly expanded: boolean
   readonly onToggle: () => void
   readonly body: RemixNode
+  readonly highlightQuery?: string | undefined
 }
 
 /** A stacked disclosure separated by a 1px divider: no box, background or radius. */
 export function renderInspectorSection(props: InspectorSectionProps): RemixNode {
-  const { id, title, summary = [], expanded, onToggle, body } = props
+  const { id, title, summary = [], expanded, onToggle, body, highlightQuery } = props
   const bodyId = `${id}-body`
   const facts = summaryText(summary)
   const chevron: IconName = expanded ? 'chevronDown' : 'chevronRight'
@@ -96,7 +97,9 @@ export function renderInspectorSection(props: InspectorSectionProps): RemixNode 
         mix={[disclosure, inlineRow, sectionHeader, on('click', onToggle)]}
       >
         <Icon name={chevron} size={12} />
-        <span mix={sectionTitle}>{title}</span>
+        <span mix={sectionTitle}>
+          {highlightQuery ? highlightMatch(title, highlightQuery) : title}
+        </span>
         {facts === '' ? null : <span mix={[secondaryText, sectionSummary]}>{facts}</span>}
       </button>
       <div id={bodyId} hidden={!expanded} mix={sectionBody}>
@@ -276,7 +279,7 @@ export function renderReserveBanner(props: ReserveBannerProps): RemixNode {
 
 const markStyle = css({ background: color.brandTintStrong, color: color.text, padding: 0 })
 const sectionWrap = css({ borderTop: `1px solid ${color.border}`, minWidth: 0 })
-const disclosure = css({
+export const disclosure = css({
   appearance: 'none',
   border: 'none',
   background: 'transparent',

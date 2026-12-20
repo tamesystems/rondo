@@ -29,7 +29,6 @@ import {
   extractEffectiveOrchestrationOutputs,
   extractKeptAsSavedEntries,
   serializeOrchestrationMetadata,
-  type OrchestrationDataType,
   type OrchestrationDiffEntry,
   type OrchestrationDiffKind,
   type OrchestrationDocument,
@@ -49,6 +48,7 @@ import {
   type InspectorFact,
 } from './inspector-primitives.tsx'
 import { KeptAsSavedSection } from './KeptAsSavedSection.tsx'
+import { renderStartInspectorSections, type StartInspectorProps } from './start-inspector.tsx'
 import type { StepKey } from './step-index.ts'
 import {
   formatScenarioTotal,
@@ -1042,7 +1042,7 @@ export type InspectorKind = 'start' | 'end' | 'step' | 'none' | 'component'
 export type InspectorOpenSections = Readonly<Record<InspectorKind, readonly string[]>>
 
 export const DEFAULT_INSPECTOR_OPEN_SECTIONS: InspectorOpenSections = {
-  start: ['inputs', 'identity'],
+  start: ['inputs'],
   end: ['outputs'],
   step: ['step', 'mappings'],
   none: ['identity'],
@@ -1101,6 +1101,7 @@ function renderShell(props: InspectorShellProps, kind: InspectorKind, parts: She
             id: `inspector-${kind}-${section.id}`,
             expanded: filtering || props.openSections[kind].includes(section.id),
             onToggle: () => props.onToggleSection(kind, section.id),
+            highlightQuery: query,
           }),
         )}
       </div>
@@ -1172,7 +1173,8 @@ function filteredSettings(
   )
 }
 
-export interface InspectorProps extends InspectorShellProps {
+export interface InspectorProps
+  extends InspectorShellProps, Omit<StartInspectorProps, 'doc' | 'readOnly'> {
   readonly doc: OrchestrationDocument
   readonly componentId?: StudioComponentId | undefined
   readonly selection?: CanvasSelection | undefined
@@ -1191,8 +1193,6 @@ export interface InspectorProps extends InspectorShellProps {
   readonly onUpdateStep: (updater: (step: OrchestrationStepNode) => OrchestrationStepNode) => void
   readonly onUpsertTransformation: (index: number | undefined, tr: StepTransformation) => void
   readonly onRemoveTransformation: (index: number) => void
-  readonly onAddInput: (input: OrchestrationInputSpec) => void
-  readonly onRemoveInput: (name: string) => void
 }
 
 function renderUdoIdentityCard(
@@ -1420,71 +1420,6 @@ function renderTransformationMapper(props: InspectorProps, step: OrchestrationSt
       {wireModal}
     </div>
   )
-}
-
-function renderOrchestrationInputsCard(
-  doc: OrchestrationDocument,
-  onAddInput: (input: OrchestrationInputSpec) => void,
-  onRemoveInput: (name: string) => void,
-  readOnly = false,
-  query = '',
-): ShellSection {
-  const matches = queryMatcher(query)
-  const inputs = doc.inputs.filter((i) => matches('Inputs', i.name, i.type))
-  const required = doc.inputs.filter((i) => i.required).length
-  const body = (
-    <div mix={denseListCol}>
-      <div mix={rowBetween}>
-        {!readOnly ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() =>
-              onAddInput({
-                name: `Input_${doc.inputs.length + 1}`,
-                type: 'String' satisfies OrchestrationDataType,
-                required: false,
-                extra: {},
-              })
-            }
-          >
-            + Input
-          </Button>
-        ) : null}
-      </div>
-      {doc.inputs.length === 0 ? (
-        <div mix={mutedText}>No inputs declared.</div>
-      ) : (
-        <div mix={denseListCol}>
-          {inputs.map((inp) => (
-            <div key={inp.name} mix={compactInputRow}>
-              <div mix={inputMetaWrap}>
-                <code mix={monoChip}>{inp.name}</code>
-                <span mix={mutedTiny}>{inp.type}</span>
-              </div>
-              {!readOnly ? (
-                <button
-                  type="button"
-                  aria-label={`Remove input ${inp.name}`}
-                  title={`Remove input ${inp.name}`}
-                  mix={[iconRemoveBtn, on('click', () => onRemoveInput(inp.name))]}
-                >
-                  <Icon name="x" size={12} />
-                </button>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  )
-  return {
-    id: 'inputs',
-    title: 'Inputs',
-    summary: [{ count: doc.inputs.length, noun: 'input' }, required ? `${required} required` : ''],
-    matches: inputs.length || (matches('Inputs') ? 1 : 0),
-    body,
-  }
 }
 
 function advancedFields(step: OrchestrationStepNode, props: InspectorProps, expanded: boolean) {
@@ -1739,26 +1674,24 @@ export function renderComponentInspector(props: ComponentInspectorProps): RemixN
 }
 
 function inspectorSections(props: InspectorProps, kind: InspectorKind) {
-  const { doc, step, security, monitorUrl, filterQuery, onAddInput, onRemoveInput } = props
+  const { doc, step, security, monitorUrl, filterQuery } = props
   const readOnly = props.readOnly === true
   if (kind === 'step' && step) {
     return readOnly
       ? renderReadOnlySelectedStepBody(props, step)
       : renderSelectedStepBody(props, step)
   }
-  const identity = identitySection(renderUdoIdentityCard(doc, security, monitorUrl, filterQuery))
-  if (kind !== 'start' && kind !== 'end') {
-    return [identity]
+  if (kind === 'start') {
+    return renderStartInspectorSections({
+      ...props,
+      readOnly: readOnly || !EDITABLE_LIFECYCLES.has(doc.lifecycle),
+    })
   }
-  const inputs = renderOrchestrationInputsCard(
-    doc,
-    onAddInput,
-    onRemoveInput,
-    readOnly,
-    filterQuery,
-  )
-  const outputs = renderOrchestrationOutputsSection(doc, filterQuery)
-  return kind === 'end' ? [outputs, inputs, identity] : [inputs, outputs, identity]
+  const identity = identitySection(renderUdoIdentityCard(doc, security, monitorUrl, filterQuery))
+  if (kind === 'end') {
+    return [renderOrchestrationOutputsSection(doc, filterQuery), identity]
+  }
+  return [identity]
 }
 
 function inspectorHeaderFor(props: InspectorProps, kind: InspectorKind): RemixNode {
@@ -2037,34 +1970,6 @@ const compactInputRow = css({
   padding: '3px 7px',
   borderRadius: '6px',
   background: color.surfaceSubtle,
-  minWidth: 0,
-  overflow: 'hidden',
-})
-const iconRemoveBtn = css({
-  appearance: 'none',
-  flexShrink: 0,
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  width: '24px',
-  height: '24px',
-  padding: 0,
-  borderRadius: '4px',
-  border: '1px solid transparent',
-  background: 'transparent',
-  color: color.textSecondary,
-  cursor: 'pointer',
-  '&:hover': { background: color.dangerTint, borderColor: color.danger, color: color.danger },
-  '&:focus-visible': {
-    outline: `2px solid ${color.focus}`,
-    outlineOffset: '1px',
-    color: color.danger,
-  },
-})
-const inputMetaWrap = css({
-  display: 'flex',
-  alignItems: 'center',
-  gap: '5px',
   minWidth: 0,
   overflow: 'hidden',
 })
