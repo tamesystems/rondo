@@ -44,6 +44,7 @@ import {
 } from './draft-workspace.ts'
 import type { FlowStepTiming } from './golden-trace.ts'
 import type { StepKey } from './step-index.ts'
+import * as SM from './step-mappings-model.ts'
 import type { WirePatch } from './graph-ir.ts'
 import {
   createLocalDebugController,
@@ -289,6 +290,7 @@ interface ConnectionScope {
   scriptRuntimeAvailability?: ScriptRuntimeAvailability | undefined
   highlightedVariable?: string | undefined
   schemaPeek?: JdeSchemaPeekState | undefined
+  stepLiveSync?: SM.StepLiveSyncState | undefined
   navTrail: UdoCatalogItem[]
   currentCatalogItem?: UdoCatalogItem | undefined
   loadingCatalog: boolean
@@ -299,6 +301,7 @@ interface ConnectionScope {
   familySyncLoad: LatestTracker
   navSearchLoad: LatestTracker
   schemaPeekLoad: LatestTracker
+  stepLiveSyncLoad: LatestTracker
   debuggerLoad: LatestTracker
   sessionId: number
   docLoadId: number
@@ -949,6 +952,8 @@ async function loadSelectedUdo(
   st.debugRunStamp = undefined
   st.highlightedVariable = undefined
   st.schemaPeek = undefined
+  st.stepLiveSync = undefined
+  st.stepLiveSyncLoad.cancel()
   const isLoadCurrent = () =>
     st.isAlive() &&
     st.udoLoad.isCurrent(seq) &&
@@ -3649,6 +3654,7 @@ function startWireBindings(
   render: () => void,
   selectedStep?: OrchestrationStepNode,
 ) {
+  syncStepLiveMetadata(st, client, render)
   const searchComponents = async (family: StudioComponentId, q: string) => {
     const all = await st.cache.load(treeKey(family), () => client.listComponentTree(family))
     const s = q.trim().toLowerCase()
@@ -3675,6 +3681,8 @@ function startWireBindings(
     expandedEndGridKey: st.expandedEndGridKey,
     onExpandedEndGridChange: (k: string | undefined) => ((st.expandedEndGridKey = k), render()),
     scriptRuntimeAvailability: st.scriptRuntimeAvailability,
+    stepLiveSync: st.stepLiveSync,
+    onRetryStepLiveSync: () => retryStepLiveSync(st, client, render),
     onPatchWire: (patches: readonly WirePatch[]) => {
       commitOrchestrationWirePatches(st, captureDocumentTicket(st), patches)
       render()
@@ -3685,6 +3693,50 @@ function startWireBindings(
     onSearchSchedules: (q: string) => searchComponents('schedule', q),
     onOpenSchedule: (item: UdoCatalogItem) => drillIntoUdoItem(st, client, item, render),
   }
+}
+
+function selectedStepSyncTarget(st: StudioWorkbenchState) {
+  const doc = st.doc?.family === 'orchestration' ? st.doc : undefined
+  const step = doc ? findStepBySelection(doc, viewOrchestrationDraft(doc)) : undefined
+  if (!doc || !step) {
+    return undefined
+  }
+  const objectId = step.udoName?.trim() ?? ''
+  const key = { objectId, stepId: step.id, documentRevision: doc.revision }
+  return { doc, step, key, keyStr: SM.stepLiveSyncKey(key) }
+}
+
+function syncStepLiveMetadata(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  onRender: () => void,
+  force = false,
+): void {
+  const target = selectedStepSyncTarget(st)
+  if (!target) {
+    st.stepLiveSyncLoad.cancel()
+    st.stepLiveSync = undefined
+    return
+  }
+  const { doc, step, key, keyStr } = target
+  if (!force && st.stepLiveSync && SM.stepLiveSyncKey(st.stepLiveSync.key) === keyStr) {
+    return
+  }
+  const [seq, ticket] = [st.stepLiveSyncLoad.begin(), captureDocumentTicket(st)]
+  st.stepLiveSync = { key, status: 'checking', stepInputs: [], availableOutputs: [] }
+  const snap = viewOrchestrationDraft(doc).rawSnapshot
+  void SM.loadStepLiveSync(client, step, snap, key).then((next) => {
+    const ok = isDocumentTicketCurrent(st, ticket) && st.stepLiveSyncLoad.isCurrent(seq)
+    if (ok && selectedStepSyncTarget(st)?.keyStr === keyStr) {
+      st.stepLiveSync = next
+      onRender()
+    }
+  })
+}
+
+function retryStepLiveSync(st: StudioWorkbenchState, client: StudioReadClient, render: () => void) {
+  syncStepLiveMetadata(st, client, render, true)
+  render()
 }
 
 function renderInspectorAside(
@@ -4140,6 +4192,7 @@ function createConnectionScope(
     familySyncLoad: createLatestTracker(),
     navSearchLoad: createLatestTracker(),
     schemaPeekLoad: createLatestTracker(),
+    stepLiveSyncLoad: createLatestTracker(),
     debuggerLoad: createLatestTracker(),
     cache: createResourceCache({ maxEntries: 120, maxPrefetchInFlight: 2 }),
     analysisCache: createOrchestrationAnalysisCache(),
@@ -4224,6 +4277,7 @@ function replaceConnectionScope(
     prev.familySyncLoad.cancel()
     prev.navSearchLoad.cancel()
     prev.schemaPeekLoad.cancel()
+    prev.stepLiveSyncLoad.cancel()
     prev.debuggerLoad.cancel()
   }
   return { ...preserveUiStateForScope(prev, props), ...scope }

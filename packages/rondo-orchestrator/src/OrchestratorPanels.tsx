@@ -55,6 +55,7 @@ import {
   type StepInspectorContext,
 } from './step-inspector.tsx'
 import { renderStepErrorSection, stepKeptAsSavedEntries } from './step-error-section.tsx'
+import type { StepLiveSyncState } from './step-mappings-model.ts'
 import type { StepKey } from './step-index.ts'
 import {
   formatScenarioTotal,
@@ -1195,6 +1196,8 @@ export interface InspectorProps
   readonly samplePayload?: Readonly<Record<string, unknown>> | undefined
   readonly componentDescriptions?: Readonly<Record<string, string>> | undefined
   readonly expandedMappingIndex?: number | undefined
+  readonly stepLiveSync?: StepLiveSyncState | undefined
+  readonly onRetryStepLiveSync?: (() => void) | undefined
   readonly onSearchComponents: StepInspectorContext['onSearchComponents']
   readonly onClose: () => void
   readonly onReserve: () => void
