@@ -141,7 +141,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
       clickButton(container, 'Show Inspector')
       await flushMicrotasks()
     }
-    clickButton(container, 'Visual Wire')
+    clickButton(container, 'Open wire view')
     await flushMicrotasks()
     expect(container.textContent).toContain('Upstream Outputs')
     expect(container.textContent).toContain('Step Inputs')
@@ -212,6 +212,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
   })
 
   it('shows calm Read-Only Environment Mode pill for JPD920, avoids nested buttons on FlowCanvas, and opens wide SVG Wire Mapper modal', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 1000, configurable: true, writable: true })
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
@@ -256,7 +257,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     firstCard?.click()
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Visual Wire')
+    clickButton(container, 'Open wire view')
     await flushMicrotasks()
     root.flush()
     const dialog = container.querySelector('dialog')

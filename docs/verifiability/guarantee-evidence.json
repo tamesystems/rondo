@@ -963,6 +963,18 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a3d-2a-mappings-table-ui.test.tsx",
             "name": "AT4: open row editor renders grouped From Select in §1.6 order, unavailable switch, Default value preserving \"\" vs absent, Preview Sample/Recorded, and no TRANSFORM_OPTIONS"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-2b-wire-mappings-dock.test.tsx",
+            "name": "AT1: renders §5.3 Mappings section without Table/Visual Wire SegmentedControl, shows §1.7 offline Sample data and live checking/failed/current states, and mutates draft cleanly with undo/redo"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-2b-wire-mappings-dock.test.tsx",
+            "name": "AT2: docks WireMapper inside inspector at >= 1360px, widens dock while keeping canvas visible, and restores standard or wide width on Close wire view"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3d-2b-wire-mappings-dock.test.tsx",
+            "name": "AT3: opens ModalDialog size=\"xl\" titled \"Map inputs for <step name>\" with Close wire view footer at < 1360px and closes via button or Escape"
           }
         ],
         "steps": [

@@ -161,7 +161,9 @@ it('filters step fields and mappings and reveals matching advanced options', asy
     expect(mappings.textContent).not.toMatch(/BranchPlant|Description/)
   }
   await ui.click('ItemNumber')
-  expect(ui.container.querySelector('[id^="tr-in-"]')?.id).toMatch(/-1$/)
+  expect(ui.container.querySelector('[id^="map-"][id$="-f"]')?.id).toBe(
+    'map-step_lookup_lot-F41021_LITM-f',
+  )
   expect((await ui.filter('zilch')).textContent).toContain('No options match “zilch”')
   expect((await ui.filter(' ')).textContent).not.toContain('Continue to the next step')
 })

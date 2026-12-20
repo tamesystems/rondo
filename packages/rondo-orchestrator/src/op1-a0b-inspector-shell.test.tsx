@@ -257,5 +257,5 @@ it('summarises Start inputs and step mappings with non-zero counts', async () =>
   await ui.select('start')
   expect(ui.section('Inputs')?.textContent).toContain('6 inputs · 5 required')
   await ui.select('step')
-  expect(ui.section('Mappings')?.textContent).toContain('4 mappings')
+  expect(ui.section('Mappings')?.textContent).toContain('4 mapped')
 })

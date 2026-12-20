@@ -19,7 +19,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function mount() {
+async function mount(editable = false) {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -47,10 +47,19 @@ async function mount() {
     payload().dispatchEvent(new Event('input', { bubbles: true }))
     await flush()
   }
-  root.render(<OrchestratorStudio studioClient={createOfflineStudioClient()} />)
+  const base = createOfflineStudioClient()
+  const studioClient = editable
+    ? {
+        ...base,
+        async getSingleUdo(udoType: Parameters<typeof base.getSingleUdo>[0], id: string) {
+          return { ...(await base.getSingleUdo(udoType, id)), lifecycle: 'reserved' as const }
+        },
+      }
+    : base
+  root.render(<OrchestratorStudio studioClient={studioClient} />)
   root.flush()
   await flush()
-  return { container, click, select, payload, edit }
+  return { container, click, select, payload, edit, flush }
 }
 
 it('marks a dry run stale on payload and rule edits and restores matching inputs', async () => {
@@ -74,7 +83,7 @@ it('marks a dry run stale on payload and rule edits and restores matching inputs
 })
 
 it('stales dry runs and suite results on a mapping edit and restores them on undo', async () => {
-  const { container, click, select } = await mount()
+  const { container, click, select, flush } = await mount(true)
   await click('Test')
   await click('Run Local Dry-Run')
   await click('Run All Dry-Run Tests')
@@ -84,7 +93,12 @@ it('stales dry runs and suite results on a mapping edit and restores them on und
     await click('Show Inspector')
   }
   await select('[data-step-id="step_lookup_lot"]')
-  await click('+ Add mapping')
+  await select('[data-mapping-target="F41021.MCU"] button')
+  const defInput = container.querySelector<HTMLInputElement>('#map-step_lookup_lot-F41021_MCU-d')
+  expect(defInput).not.toBeNull()
+  defInput!.value = 'M40'
+  defInput!.dispatchEvent(new Event('input', { bubbles: true }))
+  await flush()
   await click('Test')
   expect.soft(container.textContent?.includes('Test results are out of date')).toBe(true)
   expect.soft(container.textContent?.includes('Dry run is out of date')).toBe(true)

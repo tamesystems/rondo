@@ -3653,6 +3653,7 @@ function startWireBindings(
   client: StudioReadClient,
   render: () => void,
   selectedStep?: OrchestrationStepNode,
+  readOnly = false,
 ) {
   syncStepLiveMetadata(st, client, render)
   const searchComponents = async (family: StudioComponentId, q: string) => {
@@ -3683,6 +3684,25 @@ function startWireBindings(
     scriptRuntimeAvailability: st.scriptRuntimeAvailability,
     stepLiveSync: st.stepLiveSync,
     onRetryStepLiveSync: () => retryStepLiveSync(st, client, render),
+    wireMapperDocked: st.viewportWidth >= CATALOG_BREAKPOINT,
+    onAddUnmappedInputs: (add: ReturnType<typeof SM.computeUnmappedInputsToAdd>) => {
+      const cur = st.doc
+      const key = cur?.family === 'orchestration' ? selectedStepKeyOf(cur.selection) : undefined
+      if (readOnly || !key || cur?.family !== 'orchestration' || !add.transformations.length) {
+        return
+      }
+      commitOrchestrationEdit(st, captureDocumentTicket(st), (c) => {
+        const hit = [...stepNodeKeyMap(c, cur.stepIndex)].find(([, k]) => k === key)?.[0]
+        if (hit) {
+          const byT = new Map(add.transformations.map((t) => [t.target, t]))
+          const kept = hit.transformations.map((t) => byT.get(t.target) ?? t)
+          const rest = add.transformations.filter((t) => !kept.some((x) => x.target === t.target))
+          Object.assign(hit, { transformations: [...kept, ...rest] })
+        }
+        return hit ? { ...c, inputs: [...c.inputs, ...add.inputs] } : c
+      })
+      render()
+    },
     onPatchWire: (patches: readonly WirePatch[]) => {
       commitOrchestrationWirePatches(st, captureDocumentTicket(st), patches)
       render()
@@ -3810,7 +3830,7 @@ function renderInspectorAside(
         expandedMappingIndex: st.expandedMappingIndex,
         expandedInputIndex: st.expandedInputIndex,
         exampleRequestOpen: st.exampleRequestOpen,
-        ...startWireBindings(st, client, onRender, selectedStep),
+        ...startWireBindings(st, client, onRender, selectedStep, readOnly),
         onClose: () => {
           dispatchCanvasAction(st, { kind: 'select', to: CANVAS_SELECTION_NONE })
           onRender()
@@ -3952,7 +3972,8 @@ function bindResponsiveInspector(
     const changed =
       nextInspector !== st.inspectorCollapsed ||
       nextCatalog !== st.catalogCollapsed ||
-      nextCanWiden !== prevCanWiden
+      nextCanWiden !== prevCanWiden ||
+      (st.wireMapperOpen && isCatalogWide !== wasCatalogWide)
     st.inspectorCollapsed = nextInspector
     st.catalogCollapsed = nextCatalog
     wasInspectorWide = isInspectorWide
@@ -4737,10 +4758,16 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     const inspectorHidden = st.inspectorCollapsed || hideInspectorForTab
     const effectiveInspectorWide =
       st.inspectorWide && canWidenInspector(st.viewportWidth, st.catalogCollapsed)
+    const wireDocked =
+      st.wireMapperOpen &&
+      st.viewportWidth >= CATALOG_BREAKPOINT &&
+      doc?.family === 'orchestration' &&
+      selectedStepKeyOf(doc.selection) !== undefined
     const gridStyle = resolveWorkbenchGridStyle(
       st.catalogCollapsed,
       inspectorHidden,
       effectiveInspectorWide,
+      wireDocked,
     )
 
     return (
@@ -4788,9 +4815,13 @@ function resolveWorkbenchGridStyle(
   catalogCollapsed: boolean,
   inspectorCollapsed: boolean,
   inspectorWide: boolean,
+  wireDocked: boolean,
 ) {
   if (catalogCollapsed && inspectorCollapsed) {
     return workbenchCenterOnly
+  }
+  if (!inspectorCollapsed && wireDocked) {
+    return catalogCollapsed ? workbenchNoCatalogWire : workbenchGridWire
   }
   if (catalogCollapsed) {
     return inspectorWide ? workbenchNoCatalogWide : workbenchNoCatalog
@@ -5033,6 +5064,12 @@ const workbenchGridWide = css({
   '@media (max-width: 1359px)': { gridTemplateColumns: 'minmax(0, 1fr) 640px' },
   '@media (max-width: 899px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
 })
+const workbenchGridWire = css({
+  ...workbenchBase,
+  gridTemplateColumns: '248px minmax(0, 1fr) min(820px, calc(100% - 568px))',
+  '@media (max-width: 1359px)': { gridTemplateColumns: 'minmax(0, 1fr) 400px' },
+  '@media (max-width: 899px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
+})
 const workbenchNoCatalog = css({
   ...workbenchBase,
   gridTemplateColumns: 'minmax(0, 1fr) 400px',
@@ -5041,6 +5078,11 @@ const workbenchNoCatalog = css({
 const workbenchNoCatalogWide = css({
   ...workbenchBase,
   gridTemplateColumns: 'minmax(0, 1fr) 640px',
+  '@media (max-width: 899px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
+})
+const workbenchNoCatalogWire = css({
+  ...workbenchBase,
+  gridTemplateColumns: 'minmax(0, 1fr) min(820px, calc(100% - 320px))',
   '@media (max-width: 899px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
 })
 const workbenchNoInspector = css({

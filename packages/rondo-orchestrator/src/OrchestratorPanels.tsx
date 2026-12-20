@@ -1,4 +1,4 @@
-import { css, on, type RemixNode } from 'remix/component'
+import { css, type RemixNode } from 'remix/component'
 
 import {
   Banner,
@@ -9,7 +9,6 @@ import {
   Icon,
   ModalDialog,
   SegmentedControl,
-  SelectField,
   StatusBadge,
   SwitchField,
   TextAreaField,
@@ -21,7 +20,6 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
-import { collectMappableSources } from './draft-workspace.ts'
 import { renderEndInspectorSections, type EndInspectorProps } from './end-inspector.tsx'
 import type { ExecutionRiskAssessment, JdeObjectTouchpoint } from './explorer.ts'
 import { stepKindBadge } from './FlowCanvas.tsx'
@@ -55,6 +53,7 @@ import {
   type StepInspectorContext,
 } from './step-inspector.tsx'
 import { renderStepErrorSection, stepKeptAsSavedEntries } from './step-error-section.tsx'
+import * as SMS from './step-mappings-section.tsx'
 import type { StepLiveSyncState } from './step-mappings-model.ts'
 import type { StepKey } from './step-index.ts'
 import {
@@ -1193,6 +1192,7 @@ export interface InspectorProps
   readonly security?: UdoActionSecurity | undefined
   readonly monitorUrl?: string | undefined
   readonly wireMapperOpen?: boolean | undefined
+  readonly wireMapperDocked?: boolean | undefined
   readonly samplePayload?: Readonly<Record<string, unknown>> | undefined
   readonly componentDescriptions?: Readonly<Record<string, string>> | undefined
   readonly expandedMappingIndex?: number | undefined
@@ -1207,6 +1207,7 @@ export interface InspectorProps
   readonly onUpdateStep: (updater: (step: OrchestrationStepNode) => OrchestrationStepNode) => void
   readonly onUpsertTransformation: (index: number | undefined, tr: StepTransformation) => void
   readonly onRemoveTransformation: (index: number) => void
+  readonly onAddUnmappedInputs?: SMS.StepMappingsSectionProps['onAddUnmappedInputs']
 }
 
 function renderUdoIdentityCard(
@@ -1260,180 +1261,36 @@ function renderUdoIdentityCard(
   )
 }
 
-function renderMappingEditorBody(
-  step: OrchestrationStepNode,
-  tr: StepTransformation,
-  idx: number,
-  sources: readonly string[],
-  onUpsert: (index: number | undefined, tr: StepTransformation) => void,
-  onRemove: (index: number) => void,
-): RemixNode {
-  return (
-    <div mix={mappingEditorBody}>
-      <TextField
-        id={`tr-in-${step.id}-${idx}`}
-        label="Step Input"
-        value={tr.target}
-        onChange={(target) => onUpsert(idx, { ...tr, target })}
-      />
-      <SelectField
-        id={`tr-src-${step.id}-${idx}`}
-        label="Map From"
-        value={tr.source}
-        options={[
-          ...(sources.includes(tr.source) ? [] : [{ value: tr.source, label: tr.source }]),
-          ...sources.map((s) => ({ value: s, label: s })),
-        ]}
-        onChange={(source) => onUpsert(idx, { ...tr, source })}
-      />
-      <TextField
-        id={`tr-def-${step.id}-${idx}`}
-        label="Default Value (optional)"
-        value={tr.defaultValue ?? ''}
-        onChange={(val) => onUpsert(idx, { ...tr, defaultValue: val || undefined })}
-      />
-      <Button size="sm" variant="ghost" onPress={() => onRemove(idx)}>
-        Remove Mapping
-      </Button>
-    </div>
-  )
-}
-
-function renderTransformationMapper(props: InspectorProps, step: OrchestrationStepNode): RemixNode {
-  const {
-    doc,
-    expandedMappingIndex,
-    wireMapperOpen = false,
-    samplePayload,
-    onToggleMappingRow,
-    onToggleWireMapper,
-    onUpsertTransformation: onUpsert,
-    onRemoveTransformation: onRemove,
-    onUpdateStep,
-  } = props
-  const matches = queryMatcher(props.filterQuery)
-  const sources = collectMappableSources(doc)
-  const wireModal =
-    wireMapperOpen && onToggleWireMapper ? (
-      <ModalDialog
-        title={`Visual Wire Mapper — ${step.name}`}
-        subtitle="Connect upstream outputs to step inputs."
-        size="xl"
-        onCancel={onToggleWireMapper}
-        footer={
-          <Button size="sm" variant="primary" onPress={onToggleWireMapper}>
-            Done
-          </Button>
-        }
-      >
-        <WireMapper
-          key={step.id}
-          doc={doc}
-          step={step}
-          samplePayload={samplePayload}
-          onUpsertTransformation={onUpsert}
-          onRemoveTransformation={onRemove}
-          onUpdateIterateOver={(iterateOver) => onUpdateStep((s) => ({ ...s, iterateOver }))}
-        />
-      </ModalDialog>
-    ) : null
-
-  let body: RemixNode
-  if (wireMapperOpen && !onToggleWireMapper) {
-    body = (
-      <WireMapper
-        key={step.id}
-        doc={doc}
-        step={step}
-        samplePayload={samplePayload}
-        onUpsertTransformation={onUpsert}
-        onRemoveTransformation={onRemove}
-        onUpdateIterateOver={(iterateOver) => onUpdateStep((s) => ({ ...s, iterateOver }))}
-      />
-    )
-  } else if (step.transformations.length === 0) {
-    body = <div mix={mutedText}>No input mappings configured.</div>
-  } else {
-    const sourceOrder = new Map(sources.map((src, order) => [src, order]))
-    const orderedRows = step.transformations
-      .map((tr, idx) => ({
-        tr,
-        idx,
-        srcOrder: sourceOrder.get(tr.source) ?? Number.MAX_SAFE_INTEGER,
-      }))
-      .filter(({ tr }) => matches('Input mappings', tr.source, tr.target))
-      .sort((a, b) => a.srcOrder - b.srcOrder || a.idx - b.idx)
-    body = (
-      <div mix={mappingTable}>
-        {orderedRows.map(({ tr, idx }) => {
-          const isOpen = expandedMappingIndex === idx
-          return (
-            <div key={`${step.id}-tr-${idx}`} mix={mappingRowShell}>
-              <button
-                type="button"
-                aria-expanded={isOpen}
-                mix={[
-                  isOpen ? mappingSummaryBtnOpen : mappingSummaryBtn,
-                  on('click', () => onToggleMappingRow?.(isOpen ? undefined : idx)),
-                ]}
-              >
-                <span mix={mappingFlowText}>
-                  <code mix={mappingSrcCode}>{tr.source}</code>
-                  <span mix={mappingArrow} aria-hidden="true">
-                    →
-                  </span>
-                  <code mix={mappingDstCode}>{tr.target}</code>
-                </span>
-                <span mix={mutedTiny}>{isOpen ? 'Done' : 'Edit'}</span>
-              </button>
-              {isOpen ? renderMappingEditorBody(step, tr, idx, sources, onUpsert, onRemove) : null}
-            </div>
-          )
-        })}
-      </div>
-    )
+function renderStepMappingsWithWire(p: InspectorProps, step: OrchestrationStepNode, ro: boolean) {
+  const sec = SMS.renderStepMappingsSection({ ...p, step, readOnly: ro })
+  if (!p.wireMapperOpen) {
+    return sec
   }
-  return (
-    <div mix={denseListCol}>
-      <div mix={rowBetween}>
-        <div mix={btnRow}>
-          {onToggleWireMapper ? (
-            <SegmentedControl<'table' | 'wire'>
-              ariaLabel="Mapping editor view"
-              size="xs"
-              value={wireMapperOpen ? 'wire' : 'table'}
-              options={[
-                { value: 'table', label: 'Table' },
-                { value: 'wire', label: 'Visual Wire' },
-              ]}
-              onChange={(next) => {
-                if ((next === 'wire') !== wireMapperOpen) {
-                  onToggleWireMapper()
-                }
-              }}
-            />
-          ) : null}
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() => {
-              const nextIndex = step.transformations.length
-              onUpsert(undefined, {
-                target: `Param${nextIndex + 1}`,
-                source: sources[0] ?? 'Input1',
-                extra: {},
-              })
-              onToggleMappingRow?.(nextIndex)
-            }}
-          >
-            + Add mapping
-          </Button>
-        </div>
+  const onIter = (iterateOver: string | undefined) => p.onUpdateStep((s) => ({ ...s, iterateOver }))
+  const wire = <WireMapper key={step.id} {...p} step={step} onUpdateIterateOver={onIter} />
+  const close = p.onToggleWireMapper
+  const btn = close ? (
+    <Button size="sm" variant="primary" onPress={close}>
+      Close wire view
+    </Button>
+  ) : null
+  const view =
+    !p.wireMapperDocked && close ? (
+      <ModalDialog title={`Map inputs for ${step.name}`} size="xl" onCancel={close} footer={btn}>
+        {wire}
+      </ModalDialog>
+    ) : (
+      wire
+    )
+  return {
+    ...sec,
+    body: (
+      <div mix={denseListCol}>
+        {sec.body}
+        {view}
       </div>
-      {body}
-      {wireModal}
-    </div>
-  )
+    ),
+  }
 }
 
 function renderSelectedStepBody(props: InspectorProps, step: OrchestrationStepNode) {
@@ -1444,22 +1301,10 @@ function renderSelectedStepBody(props: InspectorProps, step: OrchestrationStepNo
   }
   return [
     renderStepCoreSection(ctx),
-    mappingsSection(props, step, renderTransformationMapper(props, step)),
+    renderStepMappingsWithWire(props, step, ctx.readOnly),
     renderStepRunBehaviorSection(ctx),
     renderStepErrorSection(ctx),
   ]
-}
-
-function mappingsSection(props: InspectorProps, step: OrchestrationStepNode, body: RemixNode) {
-  const matches = queryMatcher(props.filterQuery)
-  const rows = step.transformations.filter((tr) => matches('Input mappings', tr.source, tr.target))
-  return {
-    id: 'mappings',
-    title: 'Mappings',
-    summary: [{ count: step.transformations.length, noun: 'mapping' }],
-    matches: rows.length || (matches('Input mappings') ? 1 : 0),
-    body,
-  }
 }
 
 function renderReadOnlySelectedStepBody(props: InspectorProps, step: OrchestrationStepNode) {
@@ -1522,7 +1367,13 @@ function renderReadOnlySelectedStepBody(props: InspectorProps, step: Orchestrati
       matches: fields.length,
       body: <div mix={inspectorBody}>{details}</div>,
     },
-    mappingsSection(props, step, mappings),
+    {
+      id: 'mappings',
+      title: 'Mappings',
+      summary: [{ count: step.transformations.length, noun: 'mapping' }],
+      matches: rows.length || (matches('Input mappings') ? 1 : 0),
+      body: mappings,
+    },
   ]
 }
 
@@ -1759,48 +1610,6 @@ const kvRow = css({
   fontSize: typeScale.xs,
 })
 const secRow = css({ display: 'flex', flexWrap: 'wrap', gap: '6px', paddingTop: '4px' })
-const mappingTable = css({
-  display: 'grid',
-  gap: '4px',
-})
-const mappingRowShell = css({
-  borderRadius: '6px',
-  border: `1px solid ${color.border}`,
-  background: color.surfaceSubtle,
-  overflow: 'hidden',
-})
-const mappingSummaryBtn = css({
-  appearance: 'none',
-  width: '100%',
-  border: 'none',
-  background: 'transparent',
-  padding: '6px 8px',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '6px',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  textAlign: 'left',
-  '&:hover': { background: color.surface },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
-})
-const mappingSummaryBtnOpen = css({
-  appearance: 'none',
-  width: '100%',
-  border: 'none',
-  borderBottom: `1px solid ${color.border}`,
-  background: color.brandTint,
-  padding: '6px 8px',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '6px',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  textAlign: 'left',
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
-})
 const mappingFlowText = css({
   display: 'flex',
   alignItems: 'center',
@@ -1825,12 +1634,6 @@ const mappingDstCode = css({
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
-})
-const mappingEditorBody = css({
-  display: 'grid',
-  gap: '6px',
-  padding: '8px',
-  background: color.surface,
 })
 const compactCardBox = css({
   display: 'grid',
