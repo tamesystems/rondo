@@ -403,7 +403,7 @@ describe('op1-a1a-1 Start inspector data tables, option registry, and pure model
   it('AT6: matches START_OPTIONS against optionMatches for sections and Oracle wire keywords', () => {
     const ids = START_OPTIONS.map((option) => option.id)
     expect(new Set(ids).size).toBe(START_OPTIONS.length)
-    expect(START_OPTIONS.length).toBe(12)
+    expect(START_OPTIONS.length).toBe(19)
 
     const matchIds = (query: string) =>
       START_OPTIONS.filter((option) => optionMatches(option, query)).map((option) => option.id)
@@ -427,6 +427,16 @@ describe('op1-a1a-1 Start inspector data tables, option registry, and pure model
     ])
     expect(matchIds('system values')).toEqual(['start-system-values'])
     expect(matchIds('step values')).toEqual(['start-step-values'])
+    expect(matchIds('Run options')).toEqual([
+      'start-stateful',
+      'start-require-step-id',
+      'start-stateful-version',
+      'start-monitor-on-start',
+      'start-monitor-environments',
+      'start-monitor-users',
+    ])
+    expect(matchIds('scheduleUDOName')).toEqual(['start-schedule'])
+    expect(matchIds('monitorOnStart')).toEqual(['start-monitor-on-start'])
     expect(matchIds('zzzz-no-match')).toEqual([])
   })
 })

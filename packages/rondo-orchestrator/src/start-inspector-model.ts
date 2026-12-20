@@ -7,6 +7,7 @@ import {
 } from './graph-ir.ts'
 import type { InspectorOption } from './inspector-primitives.tsx'
 import { START_FILES_VARS_OPTIONS } from './start-files-vars.tsx'
+import { START_RUN_SCHEDULE_OPTIONS } from './start-run-schedule.tsx'
 
 export type StartInputFormat = 'Generic' | 'JDE Standard'
 
@@ -67,6 +68,7 @@ export const START_OPTIONS: readonly InspectorOption[] = [
     keywords: ['step values', 'getAvailableOutputs', 'outputMappings'],
     wirePath: 'orchestrationSteps[].outputMappings',
   },
+  ...START_RUN_SCHEDULE_OPTIONS,
 ]
 
 const KNOWN_WIRE_TYPES = new Set<string>(ORCHESTRATION_INPUT_TYPES.map((o) => o.value))

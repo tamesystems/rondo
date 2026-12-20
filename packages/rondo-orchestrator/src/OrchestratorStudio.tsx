@@ -3618,17 +3618,25 @@ function renderInspectorFilterField(st: StudioWorkbenchState, onRender: () => vo
   )
 }
 
-function startWireBindings(st: StudioWorkbenchState, onRender: () => void) {
+function startWireBindings(st: StudioWorkbenchState, client: StudioReadClient, render: () => void) {
   return {
     expandedFileIndex: st.expandedFileIndex,
     onExpandedFileChange: (idx: number | undefined) => {
       st.expandedFileIndex = idx
-      onRender()
+      render()
     },
     onPatchWire: (patches: readonly WirePatch[]) => {
       commitOrchestrationWirePatches(st, captureDocumentTicket(st), patches)
-      onRender()
+      render()
     },
+    environment: client.environment,
+    onSearchSchedules: async (q: string) => {
+      const load = () => client.listComponentTree('schedule')
+      const all = await st.cache.load(treeKey('schedule'), load)
+      const s = q.trim().toLowerCase()
+      return s ? all.filter((i) => `${i.name}\0${i.omwObjectName}`.toLowerCase().includes(s)) : all
+    },
+    onOpenSchedule: (item: UdoCatalogItem) => drillIntoUdoItem(st, client, item, render),
   }
 }
 
@@ -3703,7 +3711,7 @@ function renderInspectorAside(
         expandedMappingIndex: st.expandedMappingIndex,
         expandedInputIndex: st.expandedInputIndex,
         exampleRequestOpen: st.exampleRequestOpen,
-        ...startWireBindings(st, onRender),
+        ...startWireBindings(st, client, onRender),
         onClose: () => {
           dispatchCanvasAction(st, { kind: 'select', to: CANVAS_SELECTION_NONE })
           onRender()

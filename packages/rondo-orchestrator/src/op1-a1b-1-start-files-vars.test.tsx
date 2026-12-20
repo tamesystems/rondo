@@ -370,6 +370,8 @@ describe('op1-a1b-1 Start Files and Variables sections', () => {
       'Variables',
       'System values',
       'Values from steps',
+      'Run options',
+      'Schedule',
     ])
 
     for (const [query, expectedSection, expectedMark] of [

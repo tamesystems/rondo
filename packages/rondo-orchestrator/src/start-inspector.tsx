@@ -6,6 +6,8 @@ import * as P from './inspector-primitives.tsx'
 import { renderStartFilesAndVarsSections } from './start-files-vars.tsx'
 import { inputSummaryMeta, StartInputRowEditor } from './start-inputs-editor.tsx'
 import * as M from './start-inspector-model.ts'
+import { renderStartRunAndScheduleSections } from './start-run-schedule.tsx'
+import type { UdoCatalogItem } from './udo-catalog.ts'
 
 type In = IR.OrchestrationInputSpec
 export interface StartInspectorProps {
@@ -21,6 +23,9 @@ export interface StartInspectorProps {
   readonly onUpdateInputs: (updater: (rs: readonly In[]) => readonly In[]) => void
   readonly onPatchWire: (patches: readonly IR.WirePatch[]) => void
   readonly onSelectStep: (stepId: string) => void
+  readonly environment: string
+  readonly onSearchSchedules: (query: string) => Promise<readonly UdoCatalogItem[]>
+  readonly onOpenSchedule: (item: UdoCatalogItem) => void
 }
 
 const HINT = 'JD Edwards fills these in on every run. Use them in mappings, messages and outputs'
@@ -150,12 +155,15 @@ export function renderStartInspectorSections(p: StartInspectorProps) {
   const inSum = [{ count: doc.inputs.length, noun: 'input' }, req ? `${req} required` : '']
   const ss = [{ count: stepVals.length, noun: 'value' }]
   const [filesSec, varsSec] = renderStartFilesAndVarsSections(p)
+  const [runSec, schedSec] = renderStartRunAndScheduleSections(p)
   return [
     { id: 'inputs', title: 'Inputs', summary: inSum, matches: inF.matches, body: inputsBody },
     filesSec,
     varsSec,
     { id: 'system-values', title: 'System values', matches: sysF.matches, body: sysBody },
     { id: 'step-values', title: 'Values from steps', summary: ss, matches: stF.matches, body: sb },
+    runSec,
+    schedSec,
   ]
 }
 

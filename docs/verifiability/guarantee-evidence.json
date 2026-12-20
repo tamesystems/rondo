@@ -775,6 +775,22 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a1b-1-start-files-vars.test.tsx",
             "name": "AT4: renders Start sections in §3 order and filters Files and Variables with mark highlights and live match counts"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1b-2-start-run-schedule.test.tsx",
+            "name": "AT1: toggles Stateful, conditionally reveals requireStepId and read-only Stateful version, updates header summary, and hides them when off"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1b-2-start-run-schedule.test.tsx",
+            "name": "AT2: patches monitorOnStart, Environments, and Users via WirePatch and never writes jobQueue or monitoringLevel"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1b-2-start-run-schedule.test.tsx",
+            "name": "AT3: shows always-visible Schedule banner, selects without name deduplication, opens/removes schedule, and enforces read-only"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a1b-2-start-run-schedule.test.tsx",
+            "name": "AT4: renders all 7 Start sections in §3 order and filters Run options and Schedule with mark highlights and live match counts"
           }
         ],
         "steps": [
