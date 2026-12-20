@@ -1139,6 +1139,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b1a-form-model.test.ts",
             "name": "AT5: handles edge shapes cleanly (string numeric preservation, comma returnControlIDs, action value modes, sentence variants, interconnect object defaultValue, malformed containers, and root flag summaries)"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b1b-1-form-editor-detail.test.tsx",
+            "name": "AT1: renders Sample 12 Form 2 read-only Form title, 6 action sentences, disabled Action with Kept as saved + native mono name, and surgical value/mappedTo patches preserving defaultValue shape"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b1b-1-form-editor-detail.test.tsx",
+            "name": "AT2: emits exact nested WirePatch[] for formInterconnects[], returnControlIDs checkboxes, and all 4 collapsed More options sections with active-only header summaries"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b1b-1-form-editor-detail.test.tsx",
+            "name": "AT3: renders 0-action Sample 12 Form 3 with This form runs no actions, Add action button, and zero-count noise omitted"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b1b-1-form-editor-detail.test.tsx",
+            "name": "AT4: edits flat Form Request via FamilySchema-resolved WirePatch[] without fabricating serviceRequestSteps"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b1b-1-form-editor-detail.test.tsx",
+            "name": "AT5: enforces readOnly mode, surfaces getFormSpecs load failures honestly, handles empty forms, and clears optional More options cleanly"
           }
         ],
         "steps": [
