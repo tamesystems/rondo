@@ -6,6 +6,7 @@ import {
   type OrchestrationInputSpec,
 } from './graph-ir.ts'
 import type { InspectorOption } from './inspector-primitives.tsx'
+import { START_FILES_VARS_OPTIONS } from './start-files-vars.tsx'
 
 export type StartInputFormat = 'Generic' | 'JDE Standard'
 
@@ -50,6 +51,7 @@ export const START_OPTIONS: readonly InspectorOption[] = [
     keywords: ['array', 'nested', 'default rows'],
     wirePath: 'inputTypes[].array',
   },
+  ...START_FILES_VARS_OPTIONS,
   {
     id: 'start-system-values',
     section: 'System values',

@@ -3,6 +3,7 @@ import * as UI from '@tamesystems/rondo-ui'
 
 import * as IR from './graph-ir.ts'
 import * as P from './inspector-primitives.tsx'
+import { renderStartFilesAndVarsSections } from './start-files-vars.tsx'
 import { inputSummaryMeta, StartInputRowEditor } from './start-inputs-editor.tsx'
 import * as M from './start-inspector-model.ts'
 
@@ -13,9 +14,12 @@ export interface StartInspectorProps {
   readonly filterQuery?: string | undefined
   readonly expandedInputIndex?: number | undefined
   readonly onExpandedInputChange: (index: number | undefined) => void
+  readonly expandedFileIndex?: number | undefined
+  readonly onExpandedFileChange: (index: number | undefined) => void
   readonly exampleRequestOpen?: boolean | undefined
   readonly onToggleExampleRequest: () => void
   readonly onUpdateInputs: (updater: (rs: readonly In[]) => readonly In[]) => void
+  readonly onPatchWire: (patches: readonly IR.WirePatch[]) => void
   readonly onSelectStep: (stepId: string) => void
 }
 
@@ -145,8 +149,11 @@ export function renderStartInspectorSections(p: StartInspectorProps) {
   const sb = stepVals.length ? <div mix={colCss}>{stF.rows.map(stepRow)}</div> : empty
   const inSum = [{ count: doc.inputs.length, noun: 'input' }, req ? `${req} required` : '']
   const ss = [{ count: stepVals.length, noun: 'value' }]
+  const [filesSec, varsSec] = renderStartFilesAndVarsSections(p)
   return [
     { id: 'inputs', title: 'Inputs', summary: inSum, matches: inF.matches, body: inputsBody },
+    filesSec,
+    varsSec,
     { id: 'system-values', title: 'System values', matches: sysF.matches, body: sysBody },
     { id: 'step-values', title: 'Values from steps', summary: ss, matches: stF.matches, body: sb },
   ]

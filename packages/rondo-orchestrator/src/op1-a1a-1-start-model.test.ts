@@ -403,19 +403,28 @@ describe('op1-a1a-1 Start inspector data tables, option registry, and pure model
   it('AT6: matches START_OPTIONS against optionMatches for sections and Oracle wire keywords', () => {
     const ids = START_OPTIONS.map((option) => option.id)
     expect(new Set(ids).size).toBe(START_OPTIONS.length)
-    expect(START_OPTIONS.length).toBe(5)
+    expect(START_OPTIONS.length).toBe(12)
 
     const matchIds = (query: string) =>
       START_OPTIONS.filter((option) => optionMatches(option, query)).map((option) => option.id)
 
-    expect(matchIds('Inputs')).toEqual(['start-input-format', 'start-inputs', 'start-input-array'])
+    expect(matchIds('Inputs')).toEqual([
+      'start-input-format',
+      'start-inputs',
+      'start-input-array',
+      'start-files-required',
+    ])
     expect(matchIds('System values')).toEqual(['start-system-values'])
     expect(matchIds('Values from steps')).toEqual(['start-step-values'])
     expect(matchIds('inputTypes')).toEqual(['start-inputs', 'start-input-array'])
     expect(matchIds('useBlankDefault')).toEqual(['start-inputs'])
     expect(matchIds('displayName')).toEqual(['start-inputs'])
     expect(matchIds('defaultValue')).toEqual(['start-inputs'])
-    expect(matchIds('array')).toEqual(['start-input-array'])
+    expect(matchIds('array')).toEqual([
+      'start-input-array',
+      'start-files-array-name',
+      'start-files-array-content-type',
+    ])
     expect(matchIds('system values')).toEqual(['start-system-values'])
     expect(matchIds('step values')).toEqual(['start-step-values'])
     expect(matchIds('zzzz-no-match')).toEqual([])

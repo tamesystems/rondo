@@ -180,6 +180,7 @@ import {
   currentWireSnapshot,
   diffWorkbenchDocEntries,
   openWorkbenchDoc,
+  pushWorkbenchPatches,
   rebaseWorkbenchConflict,
   redoWorkbenchDoc,
   resetWorkbenchDraft,
@@ -276,6 +277,7 @@ interface ConnectionScope {
   productFilter: string
   expandedMappingIndex?: number | undefined
   expandedInputIndex?: number | undefined
+  expandedFileIndex?: number | undefined
   exampleRequestOpen?: boolean | undefined
   highlightedVariable?: string | undefined
   schemaPeek?: JdeSchemaPeekState | undefined
@@ -586,6 +588,23 @@ function commitOrchestrationEdit(
     return { status: 'rejected', reason: result.reason }
   }
   return { status: result.kind }
+}
+
+function commitOrchestrationWirePatches(
+  st: StudioWorkbenchState,
+  ticket: WorkbenchAsyncTicket,
+  patches: readonly WirePatch[],
+): void {
+  const doc = st.doc
+  if (
+    doc?.family !== 'orchestration' ||
+    doc.conflict !== undefined ||
+    patches.length === 0 ||
+    !isWorkbenchEditTicketCurrent(doc, ticket, editContextOf(st))
+  ) {
+    return
+  }
+  st.doc = pushWorkbenchPatches(doc, patches)
 }
 
 function dispatchCanvasCommand(
@@ -910,6 +929,7 @@ async function loadSelectedUdo(
   st.selectedOmwId = item.omwObjectName
   st.currentCatalogItem = item
   st.expandedInputIndex = undefined
+  st.expandedFileIndex = undefined
   st.exampleRequestOpen = false
   st.error = undefined
   st.notice = undefined
@@ -3598,6 +3618,20 @@ function renderInspectorFilterField(st: StudioWorkbenchState, onRender: () => vo
   )
 }
 
+function startWireBindings(st: StudioWorkbenchState, onRender: () => void) {
+  return {
+    expandedFileIndex: st.expandedFileIndex,
+    onExpandedFileChange: (idx: number | undefined) => {
+      st.expandedFileIndex = idx
+      onRender()
+    },
+    onPatchWire: (patches: readonly WirePatch[]) => {
+      commitOrchestrationWirePatches(st, captureDocumentTicket(st), patches)
+      onRender()
+    },
+  }
+}
+
 function renderInspectorAside(
   st: StudioWorkbenchState,
   client: StudioReadClient,
@@ -3669,6 +3703,7 @@ function renderInspectorAside(
         expandedMappingIndex: st.expandedMappingIndex,
         expandedInputIndex: st.expandedInputIndex,
         exampleRequestOpen: st.exampleRequestOpen,
+        ...startWireBindings(st, onRender),
         onClose: () => {
           dispatchCanvasAction(st, { kind: 'select', to: CANVAS_SELECTION_NONE })
           onRender()
@@ -3693,9 +3728,8 @@ function renderInspectorAside(
           st.exampleRequestOpen = !st.exampleRequestOpen
           onRender()
         },
-        onOpenStepUdo: (step) => {
-          openStepReferencedUdo(st, client, step, draft.productCode, onRender)
-        },
+        onOpenStepUdo: (step) =>
+          openStepReferencedUdo(st, client, step, draft.productCode, onRender),
         onUpdateStep: (updater) => editStep(updater),
         onUpsertTransformation: (index, tr) =>
           editStep((step) => ({
