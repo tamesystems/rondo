@@ -1411,6 +1411,22 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b4c-panel-cutover.test.tsx",
             "name": "AT3: OrchestratorStudio switches across Connector, Custom Request, and Notification offline fixtures using dedicated editors with single surfaces"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7a-lex-model.test.ts",
+            "name": "AT1: decodes Sample 23 native lexDefinition with sequential line numbers, sentence summaries, unsupported read-only flags, and flat fixture fallback"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7a-lex-model.test.ts",
+            "name": "AT2: surgically patches structure[] and variables[] via jsonKey lexDefinition with automatic ID counters while preserving specVersion, testSuite[], and statements[] byte-for-byte"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7a-lex-model.test.ts",
+            "name": "AT3: supports all 14 statement inserts, label/meta/body/assignment edits, delete, move, and Tab/Shift+Tab indent while keeping maxControlId/lineNumber consistent and preserving unsupported siblings byte-for-byte"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7a-lex-model.test.ts",
+            "name": "AT4: exports all 14 native Logic Extension statement palette entries with searchable keywords and plain descriptions"
           }
         ],
         "steps": [
