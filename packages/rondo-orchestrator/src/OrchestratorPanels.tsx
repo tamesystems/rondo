@@ -49,6 +49,11 @@ import {
 } from './inspector-primitives.tsx'
 import { KeptAsSavedSection } from './KeptAsSavedSection.tsx'
 import { renderStartInspectorSections, type StartInspectorProps } from './start-inspector.tsx'
+import {
+  renderStepCoreSection,
+  renderStepRunBehaviorSection,
+  type StepInspectorContext,
+} from './step-inspector.tsx'
 import type { StepKey } from './step-index.ts'
 import {
   formatScenarioTotal,
@@ -1187,7 +1192,9 @@ export interface InspectorProps
   readonly monitorUrl?: string | undefined
   readonly wireMapperOpen?: boolean | undefined
   readonly samplePayload?: Readonly<Record<string, unknown>> | undefined
+  readonly componentDescriptions?: Readonly<Record<string, string>> | undefined
   readonly expandedMappingIndex?: number | undefined
+  readonly onSearchComponents: StepInspectorContext['onSearchComponents']
   readonly onClose: () => void
   readonly onReserve: () => void
   readonly onToggleWireMapper?: (() => void) | undefined
@@ -1430,14 +1437,6 @@ function advancedFields(step: OrchestrationStepNode, props: InspectorProps, expa
   const matches = queryMatcher(props.filterQuery)
   const fields = expanded
     ? [
-        matches('Iteration', 'Iterate Over Input Array', step.iterateOver) && (
-          <TextField
-            id={`insp-step-iter-${step.id}`}
-            label="Iterate Over Input Array"
-            value={step.iterateOver ?? ''}
-            onChange={(val) => onUpdateStep((s) => ({ ...s, iterateOver: val || undefined }))}
-          />
-        ),
         matches('Auto-Retry on Failure') && (
           <SelectField
             id={`insp-step-retry-${step.id}`}
@@ -1482,75 +1481,19 @@ function advancedFields(step: OrchestrationStepNode, props: InspectorProps, expa
   return fields
 }
 
-function pauseStatefulBanner(p: InspectorProps, step: OrchestrationStepNode): RemixNode {
-  if (step.type !== 'Pause' || p.doc.stateful) {
-    return null
-  }
-  const on = () => p.onPatchWire([{ op: 'set', path: ['stateful'], value: true }])
-  const edit = !p.readOnly && EDITABLE_LIFECYCLES.has(p.doc.lifecycle)
-  const act = edit ? (
-    <Button size="sm" variant="secondary" onPress={on}>
-      Turn on Stateful
-    </Button>
-  ) : undefined
-  return <Banner tone="warning" headline="Pause needs a stateful orchestration" action={act} />
-}
-
 function renderSelectedStepBody(props: InspectorProps, step: OrchestrationStepNode) {
-  const matches = queryMatcher(props.filterQuery)
-  const pauseBanner = pauseStatefulBanner(props, step)
-  function renderHeader() {
-    return (
-      <div mix={rowBetween}>
-        {step.udoName && props.onOpenStepUdo ? (
-          <Button size="sm" variant="ghost" onPress={() => props.onOpenStepUdo?.(step)}>
-            Open UDO →
-          </Button>
-        ) : null}
-      </div>
-    )
+  const ctx: StepInspectorContext = {
+    ...props,
+    step,
+    readOnly: props.readOnly === true || !EDITABLE_LIFECYCLES.has(props.doc.lifecycle),
   }
-  const fields = [
-    matches('Step Name', step.name) && (
-      <TextField
-        id={`insp-step-name-${step.id}`}
-        label="Step Name"
-        value={step.name}
-        onChange={(name) => props.onUpdateStep((s) => ({ ...s, name }))}
-      />
-    ),
-    matches('Target UDO Name', 'Open UDO', step.udoName) && (
-      <TextField
-        id={`insp-step-udo-${step.id}`}
-        label="Target UDO Name"
-        value={step.udoName ?? ''}
-        onChange={(val) => props.onUpdateStep((s) => ({ ...s, udoName: val || undefined }))}
-      />
-    ),
-    matches('Description', step.description) && (
-      <TextField
-        id={`insp-step-desc-${step.id}`}
-        label="Description"
-        value={step.description ?? ''}
-        onChange={(description) => props.onUpdateStep((s) => ({ ...s, description }))}
-      />
-    ),
-  ]
   const advancedOpen =
     Boolean(props.filterQuery?.trim()) || props.openSections.step.includes('advanced')
   const advanced = advancedFields(step, props, advancedOpen).filter(Boolean)
-  const body = (
-    <div mix={inspectorBody}>
-      {pauseBanner}
-      {matches('Target UDO Name', 'Open UDO', step.udoName) ? renderHeader() : null}
-      {fields}
-    </div>
-  )
-  const pauseHit =
-    pauseBanner !== null && matches('Pause needs a stateful orchestration', 'Turn on Stateful')
   return [
-    { id: 'step', title: 'Step', matches: fields.filter(Boolean).length + Number(pauseHit), body },
+    renderStepCoreSection(ctx),
     mappingsSection(props, step, renderTransformationMapper(props, step)),
+    renderStepRunBehaviorSection(ctx),
     {
       id: 'advanced',
       title: 'Iteration & Error Handling',
@@ -1577,8 +1520,7 @@ function renderReadOnlySelectedStepBody(props: InspectorProps, step: Orchestrati
   const matches = queryMatcher(props.filterQuery)
   const fields = [
     ['Name', step.name],
-    ['Target UDO Name', step.udoName],
-    ['Description', step.description],
+    ['Component', step.udoName],
   ].filter(([label, value]) => matches(label, value))
   const rows = step.transformations.filter((tr) => matches('Input mappings', tr.source, tr.target))
   const details = (
@@ -1591,7 +1533,7 @@ function renderReadOnlySelectedStepBody(props: InspectorProps, step: Orchestrati
       <div mix={rowBetween}>
         {step.udoName && props.onOpenStepUdo ? (
           <Button size="sm" variant="ghost" onPress={() => props.onOpenStepUdo?.(step)}>
-            Open UDO →
+            Open component
           </Button>
         ) : null}
       </div>

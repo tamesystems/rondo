@@ -148,12 +148,12 @@ it('keeps the orchestration open if a matching catalog fails to load', async () 
 
 it('filters step fields and mappings and reveals matching advanced options', async () => {
   const ui = await mount()
-  expect((await ui.filter('')).textContent).toContain('Step Name')
+  expect((await ui.filter('')).textContent).toContain('Step name')
   const retry = await ui.filter('  ReTrY ')
   expect(retry.textContent).toContain('Auto-Retry on Failure')
-  expect(retry.textContent).not.toMatch(/Step Name|Iterate Over|Input mappings/)
+  expect(retry.textContent).not.toMatch(/Step name|Repeat for each row in|Input mappings/)
   const iterate = await ui.filter('iterate')
-  expect(iterate.textContent).toContain('Iterate Over Input Array')
+  expect(iterate.textContent).toContain('Repeat for each row in')
   expect(iterate.textContent).not.toContain('Auto-Retry')
   for (const query of ['ItemNumber', 'F41021.LITM']) {
     const mappings = await ui.filter(query)

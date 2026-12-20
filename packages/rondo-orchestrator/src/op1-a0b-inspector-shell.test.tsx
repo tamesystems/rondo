@@ -145,7 +145,7 @@ it('auto-expands matching sections, announces the match count and clears an unma
   expect(ui.liveStatus()?.textContent).toBe('')
 
   await ui.select('step')
-  await ui.press(ui.button('Open UDO →'))
+  await ui.press(ui.button('Open component'))
   await ui.filter('zilch')
   expect(ui.liveStatus()?.textContent).toContain('No options match “zilch”')
   await ui.press(ui.button('Clear filter'))

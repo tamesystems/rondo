@@ -43,12 +43,21 @@ afterEach(() => {
   setViewportWidth(originalInnerWidth)
 })
 
-async function mountAt(width: number) {
+async function mountAt(width: number, editable = false) {
   setViewportWidth(width)
+  const base = createOfflineStudioClient()
+  const studioClient = editable
+    ? {
+        ...base,
+        async getSingleUdo(udoType: Parameters<typeof base.getSingleUdo>[0], id: string) {
+          return { ...(await base.getSingleUdo(udoType, id)), lifecycle: 'reserved' as const }
+        },
+      }
+    : base
   const container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
-  root.render(<OrchestratorStudio studioClient={createOfflineStudioClient()} />)
+  root.render(<OrchestratorStudio studioClient={studioClient} />)
   root.flush()
   async function settle() {
     await new Promise((resolve) => setTimeout(resolve, 25))
@@ -205,7 +214,7 @@ it('starts with catalog collapsed and 400px widenable inspector at 1000px Classi
 })
 
 it('focuses the inspector filter on slash outside text controls and leaves focus in text inputs', async () => {
-  const ui = await mountAt(1440)
+  const ui = await mountAt(1440, true)
   const filter = ui.filterInput()!
   expect(filter.getAttribute('data-inspector-filter')).toBe('true')
 

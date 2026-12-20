@@ -3643,7 +3643,25 @@ function renderInspectorFilterField(st: StudioWorkbenchState, onRender: () => vo
   )
 }
 
-function startWireBindings(st: StudioWorkbenchState, client: StudioReadClient, render: () => void) {
+function startWireBindings(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  render: () => void,
+  selectedStep?: OrchestrationStepNode,
+) {
+  const searchComponents = async (family: StudioComponentId, q: string) => {
+    const all = await st.cache.load(treeKey(family), () => client.listComponentTree(family))
+    const s = q.trim().toLowerCase()
+    return s ? all.filter((i) => `${i.name}\0${i.omwObjectName}`.toLowerCase().includes(s)) : all
+  }
+  const fam = selectedStep ? getStepKindSpec(selectedStep.type)?.componentId : undefined
+  const cached = fam ? (st.cache.get<readonly UdoCatalogItem[]>(treeKey(fam)) ?? []) : []
+  const componentDescriptions = Object.fromEntries(
+    [...st.dependencies, ...cached].flatMap((x) => {
+      const t = x.description?.trim()
+      return t ? [...(x.name ? [[x.name, t] as const] : []), [x.omwObjectName, t] as const] : []
+    }),
+  )
   return {
     expandedFileIndex: st.expandedFileIndex,
     onExpandedFileChange: (idx: number | undefined) => {
@@ -3662,12 +3680,9 @@ function startWireBindings(st: StudioWorkbenchState, client: StudioReadClient, r
       render()
     },
     environment: client.environment,
-    onSearchSchedules: async (q: string) => {
-      const load = () => client.listComponentTree('schedule')
-      const all = await st.cache.load(treeKey('schedule'), load)
-      const s = q.trim().toLowerCase()
-      return s ? all.filter((i) => `${i.name}\0${i.omwObjectName}`.toLowerCase().includes(s)) : all
-    },
+    componentDescriptions,
+    onSearchComponents: searchComponents,
+    onSearchSchedules: (q: string) => searchComponents('schedule', q),
     onOpenSchedule: (item: UdoCatalogItem) => drillIntoUdoItem(st, client, item, render),
   }
 }
@@ -3743,7 +3758,7 @@ function renderInspectorAside(
         expandedMappingIndex: st.expandedMappingIndex,
         expandedInputIndex: st.expandedInputIndex,
         exampleRequestOpen: st.exampleRequestOpen,
-        ...startWireBindings(st, client, onRender),
+        ...startWireBindings(st, client, onRender, selectedStep),
         onClose: () => {
           dispatchCanvasAction(st, { kind: 'select', to: CANVAS_SELECTION_NONE })
           onRender()

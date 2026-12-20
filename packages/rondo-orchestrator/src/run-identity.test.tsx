@@ -243,15 +243,16 @@ describe('R12 slice 6b: run results bind to the document revision and StepKeys',
     await flushMicrotasks()
     mounted.root.flush()
 
-    const description = mounted.container.querySelector<HTMLInputElement>('#insp-step-desc-step_a')
-    expect(description).not.toBeNull()
-    if (description !== null) {
-      description.value = 'Updated field only'
-      description.dispatchEvent(new Event('input', { bubbles: true }))
-      await flushMicrotasks()
-      mounted.root.flush()
-    }
-    expect(mounted.container.textContent).toContain('Updated field only')
+    clickButton(mounted.container, 'Run behavior')
+    await flushMicrotasks()
+    mounted.root.flush()
+
+    const rawOutput = mounted.container.querySelector<HTMLButtonElement>('#insp-step-raw-step_a')
+    expect(rawOutput).not.toBeNull()
+    rawOutput?.click()
+    await flushMicrotasks()
+    mounted.root.flush()
+    expect(mounted.container.textContent).toContain('Raw response')
     expect(mounted.container.textContent).not.toContain('out of date')
     expect(timingOn(mounted.container, 'step_a')).toBe(true)
     expect(timingOn(mounted.container, 'step_b')).toBe(true)

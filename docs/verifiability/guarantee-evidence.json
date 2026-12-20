@@ -899,6 +899,22 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-a3b-insert-palette.test.tsx",
             "name": "AT4: emits UNBOUND_STEP lint error for unbound component steps, skips Pause, and blocks OMW promotion until bound"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3c-1-step-core-run.test.tsx",
+            "name": "AT1: renders Step name, role-filtered Component LookupField preserving duplicate names, Open component only when bound, read-only About this component, and empty-family hint"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3c-1-step-core-run.test.tsx",
+            "name": "AT2: omits component picker for Pause with working Turn on Stateful banner, and labels While loop picker Repeat while this rule is true"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3c-1-step-core-run.test.tsx",
+            "name": "AT3: updates iterateOver, fireAndForget, includeRawOutput, and whileLoopMaxIter in Run behavior with non-zero summary and never writes unverified keys"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-a3c-1-step-core-run.test.tsx",
+            "name": "AT4: filters step options via #orch-inspector-filter for fireAndForget, Don't wait, iterateOver, includeRawOutput, omwObjectName, and whileLoopMaxIter with mark highlights and live match counts"
           }
         ],
         "steps": [
