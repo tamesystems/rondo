@@ -1267,7 +1267,9 @@ function renderStepMappingsWithWire(p: InspectorProps, step: OrchestrationStepNo
     return sec
   }
   const onIter = (iterateOver: string | undefined) => p.onUpdateStep((s) => ({ ...s, iterateOver }))
-  const wire = <WireMapper key={step.id} {...p} step={step} onUpdateIterateOver={onIter} />
+  const wire = (
+    <WireMapper key={step.id} {...p} step={step} readOnly={ro} onUpdateIterateOver={onIter} />
+  )
   const close = p.onToggleWireMapper
   const btn = close ? (
     <Button size="sm" variant="primary" onPress={close}>

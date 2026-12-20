@@ -1,11 +1,11 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import {
+  Banner,
   Button,
   color,
   font,
   requestRender,
-  Select,
   StatusBadge,
   TextInput,
   ToggleButton,
@@ -17,34 +17,24 @@ import type {
   OrchestrationStepNode,
   StepTransformation,
 } from './graph-ir.ts'
+import * as SM from './step-mappings-model.ts'
+import { renderAvailableValuesTable, type AvailableValueGroup } from './wire-mapper-tables.tsx'
 import {
   collectIterableDataSets,
-  collectUpstreamCatalog,
   computeAutoWireMatches,
-  formatWireExpression,
-  parseWireExpression,
-  previewWireMapping,
   type UpstreamVariableItem,
-  type WireTransformKind,
 } from './wire-mapper.ts'
 
 export interface WireMapperProps {
   readonly doc: OrchestrationDocument
   readonly step: OrchestrationStepNode
   readonly samplePayload?: Readonly<Record<string, unknown>> | undefined
+  readonly stepLiveSync?: SM.StepLiveSyncState | undefined
+  readonly readOnly?: boolean | undefined
   readonly onUpsertTransformation: (index: number | undefined, tr: StepTransformation) => void
   readonly onRemoveTransformation: (index: number) => void
   readonly onUpdateIterateOver: (iterateOver: string | undefined) => void
 }
-
-const TRANSFORM_OPTIONS: readonly { readonly value: WireTransformKind; readonly label: string }[] =
-  [
-    { value: 'raw', label: 'As is' },
-    { value: 'trim', label: 'Trim spaces' },
-    { value: 'upper', label: 'Uppercase' },
-    { value: 'lower', label: 'Lowercase' },
-    { value: 'date_jde', label: 'JDE date' },
-  ]
 
 function renderLoopStrip(
   step: OrchestrationStepNode,
@@ -89,52 +79,11 @@ function renderLoopStrip(
   )
 }
 
-function renderSourceColumn(
-  sources: readonly UpstreamVariableItem[],
-  armedSource: string | undefined,
-  hoveredSource: string | undefined,
-  onSelectSource: (path: string | undefined) => void,
-  onHoverSource: (path: string | undefined) => void,
-): RemixNode {
-  return (
-    <div mix={laneBox}>
-      <div mix={laneHeader}>
-        <span mix={sectionLabel}>Upstream Outputs ({sources.length})</span>
-        <span mix={mutedTiny}>
-          {armedSource ? 'Click target input →' : 'Click an output to wire'}
-        </span>
-      </div>
-      <div mix={laneList}>
-        {sources.map((src) => {
-          const isArmed = armedSource === src.path
-          return (
-            <ToggleButton
-              key={src.path}
-              variant="card"
-              dataWireSource={src.path}
-              pressed={isArmed}
-              onHoverChange={(hovered) => onHoverSource(hovered ? src.path : undefined)}
-              onToggle={() => onSelectSource(isArmed ? undefined : src.path)}
-            >
-              <span mix={monoLabel}>{src.label}</span>
-              <span mix={mutedTiny}>{src.samplePreview ?? src.dataType}</span>
-            </ToggleButton>
-          )
-        })}
-      </div>
-    </div>
-  )
-}
-
-function formatSourceCaption(
-  sourcePath: string,
-  targetInput: string,
-  transform: WireTransformKind,
-): string {
+function formatSourceCaption(sourcePath: string, targetInput: string): string {
   if (!sourcePath) {
     return '(unmapped)'
   }
-  return sourcePath === targetInput && transform === 'raw' ? '← same name' : `← ${sourcePath}`
+  return sourcePath === targetInput ? '← same name' : `← ${sourcePath}`
 }
 
 function renderTargetRow(options: {
@@ -142,27 +91,15 @@ function renderTargetRow(options: {
   readonly idx: number
   readonly armedSource: string | undefined
   readonly activeWire: boolean
-  readonly samplePayload: Readonly<Record<string, unknown>>
   readonly onHoverTarget: (sourcePath: string | undefined, idx: number | undefined) => void
   readonly onWireArmed: (idx: number) => void
   readonly onUpsert: WireMapperProps['onUpsertTransformation']
   readonly onRemove: WireMapperProps['onRemoveTransformation']
 }): RemixNode {
-  const {
-    tr,
-    idx,
-    armedSource,
-    activeWire,
-    samplePayload,
-    onHoverTarget,
-    onWireArmed,
-    onUpsert,
-    onRemove,
-  } = options
-  const parsed = parseWireExpression(tr.source)
-  const preview = previewWireMapping(tr, samplePayload)
-  const hasConcretePreview = preview !== '' && preview !== '(runtime value)'
-  const sourceCaption = formatSourceCaption(parsed.sourcePath, tr.target, parsed.transform)
+  const { tr, idx, armedSource, activeWire, onHoverTarget, onWireArmed, onUpsert, onRemove } =
+    options
+  const srcPath = tr.source.trim()
+  const sourceCaption = formatSourceCaption(srcPath, tr.target)
   return (
     <div
       key={`${tr.target}-${idx}`}
@@ -170,7 +107,7 @@ function renderTargetRow(options: {
       mix={[
         targetCard,
         ...(armedSource || activeWire ? [targetCardReady] : []),
-        on('mouseenter', () => onHoverTarget(parsed.sourcePath || undefined, idx)),
+        on('mouseenter', () => onHoverTarget(srcPath || undefined, idx)),
         on('mouseleave', () => onHoverTarget(undefined, undefined)),
       ]}
     >
@@ -202,29 +139,7 @@ function renderTargetRow(options: {
         )}
       </div>
       <div mix={wireRow}>
-        <code mix={[sourceTag, !parsed.sourcePath ? sourceTagUnmapped : undefined]}>
-          {sourceCaption}
-        </code>
-        {hasConcretePreview ? (
-          <span mix={previewWrap} title={`Sample preview: ${preview}`}>
-            <span mix={mutedTiny}>Sample</span>
-            <code mix={previewCode}>{preview}</code>
-          </span>
-        ) : null}
-        <Select
-          ariaLabel={`Transform for ${tr.target}`}
-          size="xs"
-          width="auto"
-          value={parsed.transform}
-          options={TRANSFORM_OPTIONS}
-          onChange={(nextVal) => {
-            const nextKind = nextVal as WireTransformKind
-            onUpsert(idx, {
-              ...tr,
-              source: formatWireExpression(parsed.sourcePath, nextKind),
-            })
-          }}
-        />
+        <code mix={[sourceTag, !srcPath ? sourceTagUnmapped : undefined]}>{sourceCaption}</code>
       </div>
     </div>
   )
@@ -234,6 +149,7 @@ interface MeasuredWire {
   readonly key: string
   readonly srcPath: string
   readonly dstIdx: number
+  readonly isMissing: boolean
   readonly x1: number
   readonly y1: number
   readonly x2: number
@@ -247,31 +163,57 @@ interface MeasuredWireOverlay {
   readonly wires: readonly MeasuredWire[]
 }
 
+type WireSources = readonly [readonly SM.AvailableValueItem[], readonly string[]]
+const srcKey = (key: string, miss: boolean) => (miss ? `\0${key}` : key)
+const getT = (m: Map<string, HTMLElement>, k: string, i: number) => m.get(k) ?? m.get(String(i))
+const MISS_P = { stroke: color.danger, 'stroke-dasharray': '4 4', 'data-missing-wire': 'true' }
+
+function wireSources({ doc, step, stepLiveSync: s, samplePayload }: WireMapperProps): WireSources {
+  const items = SM.collectStepAvailableValues(doc, step, s?.availableOutputs ?? [], samplePayload)
+  const lIn = s?.status === 'current' || s?.status === 'sample' ? s.stepInputs : undefined
+  const m = (r: SM.StepMappingRow) => (r.status === 'missing-source' ? r.source.trim() : '')
+  const rows = SM.mergeStepMappingRows(step.transformations, lIn, items)
+  return [items, [...new Set(rows.map(m).filter(Boolean))]]
+}
+
 function collectConnectedWires(
-  sources: readonly UpstreamVariableItem[],
+  [items, missing]: WireSources,
   transformations: readonly StepTransformation[],
 ): readonly {
   readonly srcIdx: number
   readonly srcPath: string
   readonly dstIdx: number
+  readonly dstTarget: string
+  readonly isMissing: boolean
   readonly label: string
 }[] {
-  const sourceIndexByPath = new Map(sources.map((s, idx) => [s.path, idx]))
+  const byKey = new Map<string, readonly [number, string, boolean]>()
+  missing.forEach((s, i) => byKey.set(s, [i, s, true]))
+  items.forEach((v, i) => {
+    if (!v.whereUsable) {
+      const e = [missing.length + i, v.path, false] as const
+      byKey.set(v.name, byKey.get(v.name) ?? e).set(v.path, e)
+    }
+  })
   const wires: {
     readonly srcIdx: number
     readonly srcPath: string
     readonly dstIdx: number
+    readonly dstTarget: string
+    readonly isMissing: boolean
     readonly label: string
   }[] = []
   transformations.forEach((tr, dstIdx) => {
-    const parsed = parseWireExpression(tr.source)
-    const srcIdx = sourceIndexByPath.get(parsed.sourcePath)
-    if (srcIdx !== undefined) {
+    const hit = byKey.get(tr.source.trim())
+    if (hit) {
+      const [srcIdx, srcPath, isMissing] = hit
       wires.push({
         srcIdx,
-        srcPath: parsed.sourcePath,
+        srcPath,
         dstIdx,
-        label: `${parsed.sourcePath} → ${tr.target}`,
+        dstTarget: tr.target,
+        isMissing,
+        label: `${srcPath} → ${tr.target}`,
       })
     }
   })
@@ -280,7 +222,7 @@ function collectConnectedWires(
 
 function measureDomWires(
   gridEl: HTMLDivElement | undefined,
-  sources: readonly UpstreamVariableItem[],
+  sources: WireSources,
   transformations: readonly StepTransformation[],
 ): MeasuredWireOverlay | undefined {
   if (!gridEl) {
@@ -295,20 +237,19 @@ function measureDomWires(
   for (const el of gridEl.querySelectorAll<HTMLElement>('[data-wire-source]')) {
     const key = el.dataset.wireSource
     if (key) {
-      sourceEls.set(key, el)
+      sourceEls.set(srcKey(key, el.hasAttribute('data-missing-source')), el)
     }
   }
-  const targetEls = new Map<number, HTMLElement>()
+  const targetEls = new Map<string, HTMLElement>()
   for (const el of gridEl.querySelectorAll<HTMLElement>('[data-wire-target]')) {
-    const idx = Number(el.dataset.wireTarget)
-    if (Number.isInteger(idx)) {
-      targetEls.set(idx, el)
+    if (el.dataset.wireTarget) {
+      targetEls.set(el.dataset.wireTarget, el)
     }
   }
   const measured: MeasuredWire[] = []
   for (const wire of connected) {
-    const srcEl = sourceEls.get(wire.srcPath)
-    const dstEl = targetEls.get(wire.dstIdx)
+    const srcEl = sourceEls.get(srcKey(wire.srcPath, wire.isMissing))
+    const dstEl = getT(targetEls, wire.dstTarget, wire.dstIdx)
     if (!srcEl || !dstEl) {
       continue
     }
@@ -322,6 +263,7 @@ function measureDomWires(
       key: `${wire.srcIdx}-${wire.dstIdx}`,
       srcPath: wire.srcPath,
       dstIdx: wire.dstIdx,
+      isMissing: wire.isMissing,
       x1: Math.round(srcRect.right - gridRect.left),
       y1: Math.round(srcRect.top + srcRect.height / 2 - gridRect.top),
       x2: Math.round(dstRect.left - gridRect.left),
@@ -344,7 +286,7 @@ function wireOverlaySignature(overlay: MeasuredWireOverlay | undefined): string 
 }
 
 function renderBezierWireOverlay(
-  sources: readonly UpstreamVariableItem[],
+  sources: WireSources,
   transformations: readonly StepTransformation[],
   measured: MeasuredWireOverlay | undefined,
   activeSource: string | undefined,
@@ -364,12 +306,13 @@ function renderBezierWireOverlay(
           const d = `M ${w.x1} ${w.y1} C ${w.x1 + span} ${w.y1}, ${w.x2 - span} ${w.y2}, ${w.x2} ${w.y2}`
           const isHighlighted =
             !hasFocus || w.srcPath === activeSource || w.dstIdx === activeTargetIdx
+          const [clr, miss] = w.isMissing ? [color.danger, 'true'] : [color.brand, undefined]
           return (
-            <g key={w.key} style={{ opacity: isHighlighted ? 1 : 0.22 }}>
+            <g key={w.key} data-missing-wire={miss} style={{ opacity: isHighlighted ? 1 : 0.22 }}>
               <path
                 d={d}
                 fill="none"
-                stroke={color.brand}
+                {...(w.isMissing ? MISS_P : { stroke: color.brand })}
                 stroke-width={hasFocus && isHighlighted ? '2.75' : '1.75'}
                 stroke-linecap="round"
               />
@@ -377,7 +320,7 @@ function renderBezierWireOverlay(
                 cx={w.x1}
                 cy={w.y1}
                 r={hasFocus && isHighlighted ? '4.5' : '3.5'}
-                fill={color.brand}
+                fill={clr}
                 stroke={color.surface}
                 stroke-width="1.5"
               />
@@ -385,7 +328,7 @@ function renderBezierWireOverlay(
                 cx={w.x2}
                 cy={w.y2}
                 r={hasFocus && isHighlighted ? '4.5' : '3.5'}
-                fill={color.brand}
+                fill={clr}
                 stroke={color.surface}
                 stroke-width="1.5"
               />
@@ -396,7 +339,8 @@ function renderBezierWireOverlay(
     )
   }
   const connected = collectConnectedWires(sources, transformations)
-  const height = Math.max(96, Math.max(sources.length * 36, transformations.length * 98))
+  const srcCount = sources[1].length + sources[0].length
+  const height = Math.max(96, Math.max(srcCount * 36, transformations.length * 98))
   return (
     <div mix={wireSvgCol} aria-hidden={connected.length === 0 ? 'true' : undefined}>
       <svg
@@ -410,17 +354,18 @@ function renderBezierWireOverlay(
           const y1 = 44 + w.srcIdx * 34
           const y2 = 74 + w.dstIdx * 98
           const d = `M 4 ${y1} C 42 ${y1}, 42 ${y2}, 80 ${y2}`
+          const [clr, miss] = w.isMissing ? [color.danger, 'true'] : [color.brand, undefined]
           return (
-            <g key={`${w.srcIdx}-${w.dstIdx}-${idx}`}>
-              <circle cx="4" cy={y1} r="3.5" fill={color.brand} />
+            <g key={`${w.srcIdx}-${w.dstIdx}-${idx}`} data-missing-wire={miss}>
+              <circle cx="4" cy={y1} r="3.5" fill={clr} />
               <path
                 d={d}
                 fill="none"
-                stroke={color.brand}
+                {...(w.isMissing ? MISS_P : { stroke: color.brand })}
                 stroke-width="2"
                 stroke-linecap="round"
               />
-              <circle cx="80" cy={y2} r="3.5" fill={color.brand} />
+              <circle cx="80" cy={y2} r="3.5" fill={clr} />
             </g>
           )
         })}
@@ -431,12 +376,11 @@ function renderBezierWireOverlay(
 
 function renderTargetColumn(options: {
   readonly step: OrchestrationStepNode
-  readonly sources: readonly UpstreamVariableItem[]
+  readonly sources: WireSources
   readonly autoMatches: ReturnType<typeof computeAutoWireMatches>
   readonly armedSource: string | undefined
   readonly activeSource: string | undefined
   readonly activeTargetIdx: number | undefined
-  readonly samplePayload: Readonly<Record<string, unknown>>
   readonly onHoverTarget: (sourcePath: string | undefined, idx: number | undefined) => void
   readonly onUpsertTransformation: WireMapperProps['onUpsertTransformation']
   readonly onRemoveTransformation: WireMapperProps['onRemoveTransformation']
@@ -449,7 +393,6 @@ function renderTargetColumn(options: {
     armedSource,
     activeSource,
     activeTargetIdx,
-    samplePayload,
     onHoverTarget,
     onUpsertTransformation,
     onRemoveTransformation,
@@ -478,7 +421,7 @@ function renderTargetColumn(options: {
             size="sm"
             variant="ghost"
             onPress={() => {
-              const source = armedSource ?? sources[0]?.path ?? ''
+              const source = armedSource ?? sources[0].find((v) => !v.whereUsable)?.path ?? ''
               onUpsertTransformation(undefined, {
                 target: `Input_${step.transformations.length + 1}`,
                 source,
@@ -496,18 +439,16 @@ function renderTargetColumn(options: {
       ) : (
         <div mix={laneList}>
           {(() => {
-            const sourceOrder = new Map(sources.map((s, order) => [s.path, order]))
+            const sourceOrder = new Map(sources[0].map((s, order) => [s.path, order]))
             const ordered = step.transformations
               .map((tr, idx) => ({
                 tr,
                 idx,
-                srcOrder:
-                  sourceOrder.get(parseWireExpression(tr.source).sourcePath) ??
-                  Number.MAX_SAFE_INTEGER,
+                srcOrder: sourceOrder.get(tr.source.trim()) ?? Number.MAX_SAFE_INTEGER,
               }))
               .sort((a, b) => a.srcOrder - b.srcOrder || a.idx - b.idx)
             return ordered.map(({ tr, idx }) => {
-              const parsedSrc = parseWireExpression(tr.source).sourcePath
+              const parsedSrc = tr.source.trim()
               const activeWire =
                 activeTargetIdx === idx ||
                 (activeSource !== undefined && parsedSrc === activeSource)
@@ -516,7 +457,6 @@ function renderTargetColumn(options: {
                 idx,
                 armedSource,
                 activeWire,
-                samplePayload,
                 onHoverTarget,
                 onWireArmed: (targetIdx) => {
                   if (!armedSource) {
@@ -526,11 +466,7 @@ function renderTargetColumn(options: {
                   if (!current) {
                     return
                   }
-                  const parsed = parseWireExpression(current.source)
-                  onUpsertTransformation(targetIdx, {
-                    ...current,
-                    source: formatWireExpression(armedSource, parsed.transform),
-                  })
+                  onUpsertTransformation(targetIdx, { ...current, source: armedSource })
                   onClearArmed()
                 },
                 onUpsert: onUpsertTransformation,
@@ -552,9 +488,23 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
   let gridEl: HTMLDivElement | undefined
   let measuredOverlay: MeasuredWireOverlay | undefined
   let lastLayoutKey = ''
-  let latestSources: readonly UpstreamVariableItem[] = []
+  let latestSources: WireSources = [[], []]
   let latestTransformations: readonly StepTransformation[] = []
+  const collapsedGroups = new Set<AvailableValueGroup>()
   const onRender = () => requestRender(handle)
+  const setArmed = (v?: string) => ((armedSource = v), onRender())
+  const onEsc = on<HTMLDivElement, 'keydown'>('keydown', (e) =>
+    e.key === 'Escape' && armedSource
+      ? (e.preventDefault(), e.stopPropagation(), setArmed())
+      : undefined,
+  )
+  const cancel = <Button size="sm" variant="ghost" onPress={() => setArmed()} children="Cancel" />
+  const onToggleGroup = (g: AvailableValueGroup) => (
+    collapsedGroups[collapsedGroups.has(g) ? 'delete' : 'add'](g),
+    onRender(),
+    handle.queueTask(syncWireGeometry)
+  )
+  const hl = (s?: string) => ((hoveredSource = s), (hoveredTargetIdx = undefined), onRender())
 
   const syncWireGeometry = () => {
     const next = measureDomWires(gridEl, latestSources, latestTransformations)
@@ -569,43 +519,33 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
       doc,
       step,
       samplePayload = {},
+      readOnly,
       onUpsertTransformation,
       onRemoveTransformation,
       onUpdateIterateOver,
     } = handle.props
-    const sources = collectUpstreamCatalog(doc, step.id, samplePayload)
+    armedSource = readOnly ? undefined : armedSource
+    const sources = wireSources(handle.props)
+    const [items, missingSources] = sources
     const iterables = collectIterableDataSets(doc, step.id, samplePayload)
     const autoMatches = computeAutoWireMatches(doc, step)
     latestSources = sources
     latestTransformations = step.transformations
-    const layoutKey = `${step.id}:${sources.map((s) => s.path).join(',')}:${step.transformations.map((t) => `${t.target}=${t.source}`).join(',')}`
+    const layoutKey = `${step.id}:${missingSources.join(',')}:${items.map((v) => v.path).join(',')}:${step.transformations.map((t) => `${t.target}=${t.source}`).join(',')}`
     if (layoutKey !== lastLayoutKey) {
       lastLayoutKey = layoutKey
       handle.queueTask(() => syncWireGeometry())
     }
+    const onArmSource = (p: string) => setArmed(readOnly || armedSource === p ? undefined : p)
+    const av1 = { items, missingSources, collapsedGroups, armedSource, readOnly, onArmSource }
+    const av2 = { highlightedSource: hoveredSource, onToggleGroup, onHighlightSource: hl }
 
     return (
-      <div mix={mapperRoot} aria-label="Visual Wire Mapper">
+      <div mix={[mapperRoot, onEsc]} aria-label="Visual Wire Mapper">
         {renderLoopStrip(step, iterables, onUpdateIterateOver)}
 
         {armedSource ? (
-          <div mix={armedBanner}>
-            <span>
-              Armed <code mix={monoLabel}>{armedSource}</code> — click a target input to wire
-            </span>
-            <button
-              type="button"
-              mix={[
-                pillBtn,
-                on('click', () => {
-                  armedSource = undefined
-                  onRender()
-                }),
-              ]}
-            >
-              Cancel
-            </button>
-          </div>
+          <Banner tone="info" headline={`Choose a step input for ${armedSource}`} action={cancel} />
         ) : null}
 
         <div
@@ -626,20 +566,10 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
             }),
           ]}
         >
-          {renderSourceColumn(
-            sources,
-            armedSource,
-            hoveredSource,
-            (next) => {
-              armedSource = next
-              onRender()
-            },
-            (src) => {
-              hoveredSource = src
-              hoveredTargetIdx = undefined
-              onRender()
-            },
-          )}
+          <div mix={laneList}>
+            <span mix={sectionLabel}>Available values</span>
+            {renderAvailableValuesTable({ ...av1, ...av2 })}
+          </div>
 
           {measuredOverlay !== undefined ? (
             <div aria-hidden="true" mix={wireSpacerCol} />
@@ -660,9 +590,9 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
             armedSource,
             activeSource: hoveredSource ?? armedSource,
             activeTargetIdx: hoveredTargetIdx,
-            samplePayload,
             onHoverTarget: (src, idx) => {
-              hoveredSource = src
+              const hit = items.find((v) => !v.whereUsable && (v.path === src || v.name === src))
+              hoveredSource = hit?.path ?? src
               hoveredTargetIdx = idx
               onRender()
             },
@@ -689,23 +619,7 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
   }
 }
 
-const mapperRoot = css({ display: 'grid', gap: '8px', minWidth: 0, width: '100%' })
-const armedBanner = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '6px',
-  minWidth: 0,
-  padding: '5px 8px',
-  borderRadius: '6px',
-  border: `1px solid ${color.brand}`,
-  background: color.brandTint,
-  color: color.brand,
-  fontSize: typeScale.xxs,
-  fontWeight: 600,
-  overflowWrap: 'anywhere',
-})
+const mapperRoot = css({ display: 'grid', gap: '8px', minWidth: 0, containerType: 'inline-size' })
 const loopBox = css({
   display: 'grid',
   gap: '5px',
@@ -750,21 +664,21 @@ const splitGrid = css({
   display: 'grid',
   gap: '8px',
   minWidth: 0,
-  '@media (min-width: 680px)': {
+  '@container (min-width: 720px)': {
     gridTemplateColumns: 'minmax(0, 1fr) 84px minmax(0, 1.25fr)',
     alignItems: 'start',
   },
 })
 const wireSpacerCol = css({
   display: 'none',
-  '@media (min-width: 680px)': {
+  '@container (min-width: 720px)': {
     display: 'block',
     width: '84px',
   },
 })
 const wireOverlaySvg = css({
   display: 'none',
-  '@media (min-width: 680px)': {
+  '@container (min-width: 720px)': {
     display: 'block',
     position: 'absolute',
     inset: 0,
@@ -776,7 +690,7 @@ const wireOverlaySvg = css({
 })
 const wireSvgCol = css({
   display: 'none',
-  '@media (min-width: 680px)': {
+  '@container (min-width: 720px)': {
     display: 'flex',
     alignItems: 'flex-start',
     justifyContent: 'center',
@@ -808,15 +722,6 @@ const laneHeader = css({
   minHeight: '28px',
 })
 const laneList = css({ display: 'grid', gap: '4px', minWidth: 0 })
-const monoLabel = css({
-  fontFamily: font.mono,
-  fontSize: typeScale.xxs,
-  fontWeight: 600,
-  minWidth: 0,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-})
 const targetCard = css({
   display: 'grid',
   gap: '4px',
@@ -910,23 +815,4 @@ const sourceTag = css({
 const sourceTagUnmapped = css({
   color: color.textSecondary,
   fontStyle: 'italic',
-})
-const previewWrap = css({
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '4px',
-  flexShrink: 0,
-  maxWidth: '148px',
-  minWidth: 0,
-})
-const previewCode = css({
-  fontFamily: font.mono,
-  fontSize: typeScale.xxs,
-  color: color.text,
-  width: 'auto',
-  maxWidth: '104px',
-  flexShrink: 1,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
 })
