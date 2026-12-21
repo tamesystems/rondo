@@ -1371,6 +1371,22 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b6b-1-message-editor.test.tsx",
             "name": "AT4: shows renderEditorReadOnlyBanner in Band 1 and disables or hides all edit, add, and remove controls when readOnly is true"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b6b-2-notification-editor.test.tsx",
+            "name": "AT1: renders native Notification Target band (oncePerSubscriber, allowSubscriberOverrides, Send a test to me) and all 6 sections in Oracle order with accurate non-zero header summaries and KeptAsSavedSection"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b6b-2-notification-editor.test.tsx",
+            "name": "AT2: emits exact root Notification WirePatch[] across Target band, Inputs, Watchlist, Rule, Message, Schedule, and Monitoring and edits aliased NTF_InventoryShortage in place without writing serviceRequestSteps or monitoringLevel"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b6b-2-notification-editor.test.tsx",
+            "name": "AT3: shows Schedule info Banner (Attaching a schedule does not start a job / Start and stop scheduled jobs in Scheduler) and invokes guarded Send a test to me callback with honest status and error handling"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b6b-2-notification-editor.test.tsx",
+            "name": "AT4: omits zero-count summaries (no 0 inputs) and hides Open component when no Rule is bound on an empty Notification, and enforces readOnly mode"
           }
         ],
         "steps": [
