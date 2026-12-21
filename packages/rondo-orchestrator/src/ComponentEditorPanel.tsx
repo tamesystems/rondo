@@ -1,11 +1,8 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
 import {
-  Banner,
   Button,
   color,
-  Icon,
-  requestRender,
   Select,
   SelectField,
   SwitchField,
@@ -21,13 +18,13 @@ import {
   parseComponentDocument,
   type ConnectorDoc,
   type CustomRequestDoc,
-  type FormRequestDoc,
   type NotificationDoc,
   type RuleDoc,
   type WirePatch,
 } from './component-codecs.ts'
 import * as P from './component-editor-primitives.tsx'
 import { DataRequestEditor } from './data-request-editor.tsx'
+import { FormRequestEditor } from './form-request-editor.tsx'
 import {
   isEditableComponentCodecDocument,
   type EditableComponentCodecDocument,
@@ -35,11 +32,10 @@ import {
 } from './workbench-doc.ts'
 
 export { isEditableComponentCodecDocument, type EditableComponentCodecDocument }
-import { FormRecorderPanel } from './FormRecorderPanel.tsx'
 import { GroovyCodeEditor } from './GroovyCodeEditor.tsx'
 import { JDE_GROOVY_SNIPPETS } from './groovy-lex.ts'
 import { LogicExtensionEditor, type LogicExtensionCommitOutcome } from './LogicExtensionEditor.tsx'
-import type { StudioFormControlInfo, StudioFormSummary, StudioReadClient } from './studio-client.ts'
+import type { StudioReadClient } from './studio-client.ts'
 import type { StudioComponentId, UdoCatalogItem } from './udo-catalog.ts'
 
 export interface ComponentEditorPanelProps {
@@ -60,241 +56,6 @@ export interface ComponentEditorPanelProps {
     | ((family: StudioComponentId, query: string) => Promise<readonly UdoCatalogItem[]>)
     | undefined
   readonly onOpenComponent?: ((item: UdoCatalogItem) => void) | undefined
-}
-
-interface SchemaLookupState {
-  busy: boolean
-  error?: string | undefined
-  appForms: readonly StudioFormSummary[]
-  formControls: readonly StudioFormControlInfo[]
-}
-
-function renderFormSchemaPickers(
-  doc: FormRequestDoc,
-  schema: SchemaLookupState,
-  onChange: (next: EditableComponentCodecDocument) => void,
-): RemixNode {
-  return (
-    <>
-      {schema.appForms.length > 0 ? (
-        <div mix={subtleWash}>
-          <div mix={subTitle}>Discovered Forms ({schema.appForms.length})</div>
-          <div mix={chipRow}>
-            {schema.appForms.map((f) => (
-              <Button
-                key={f.formName}
-                size="sm"
-                variant="ghost"
-                onPress={() => onChange({ ...doc, formName: f.formName })}
-              >
-                {f.formName} ({f.title})
-              </Button>
-            ))}
-          </div>
-        </div>
-      ) : null}
-      {schema.formControls.length > 0 ? (
-        <div mix={subtleWash}>
-          <div mix={subTitle}>Discovered Form Controls — click to add SetControlValue</div>
-          <div mix={chipRow}>
-            {schema.formControls.map((ctrl) => (
-              <Button
-                key={ctrl.controlId}
-                size="sm"
-                variant="ghost"
-                onPress={() =>
-                  onChange({
-                    ...doc,
-                    actions: [
-                      ...doc.actions,
-                      {
-                        controlId: ctrl.controlId,
-                        command: ctrl.editable ? 'SetControlValue' : 'DoAction',
-                        value: ctrl.editable
-                          ? `\${${ctrl.label.replaceAll(/\s+/g, '')}}`
-                          : undefined,
-                        extra: {},
-                      },
-                    ],
-                  })
-                }
-              >
-                + {ctrl.controlId} {ctrl.label}
-              </Button>
-            ))}
-          </div>
-        </div>
-      ) : null}
-    </>
-  )
-}
-
-function renderFormRequestEditor(
-  doc: FormRequestDoc,
-  schema: SchemaLookupState,
-  studioClient: StudioReadClient,
-  onChange: (next: EditableComponentCodecDocument) => void,
-  onLookupApp: (app: string) => void,
-  onLookupControls: (formName: string, version: string) => void,
-): RemixNode {
-  return (
-    <div mix={editorStack}>
-      <FormRecorderPanel doc={doc} studioClient={studioClient} onApplyCompiled={onChange} />
-      <div data-editor-section="" mix={sectionBand}>
-        <div mix={rowBetween}>
-          <div mix={cardTitle}>Form Request Configuration</div>
-          <div mix={btnRow}>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={schema.busy || doc.application.trim() === ''}
-              onPress={() => onLookupApp(doc.application)}
-            >
-              <Icon name="search" size={14} />
-              Lookup Forms
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={schema.busy || doc.formName.trim() === ''}
-              onPress={() => onLookupControls(doc.formName, doc.version)}
-            >
-              Lookup Controls
-            </Button>
-          </div>
-        </div>
-        <div mix={fieldGrid}>
-          <TextField
-            id="codec-fr-app"
-            label="Application"
-            hint="For example, P4113"
-            value={doc.application}
-            onChange={(application) => onChange({ ...doc, application })}
-          />
-          <TextField
-            id="codec-fr-form"
-            label="Form"
-            hint="For example, P4113_W4113A"
-            value={doc.formName}
-            onChange={(formName) => onChange({ ...doc, formName })}
-          />
-          <TextField
-            id="codec-fr-version"
-            label="Version"
-            hint="For example, ZJDE0001"
-            value={doc.version}
-            onChange={(version) => onChange({ ...doc, version })}
-          />
-          <TextField
-            id="codec-fr-return"
-            label="Return controls"
-            hint="Comma-separated control IDs"
-            value={doc.returnControlIDs ?? ''}
-            onChange={(val) => onChange({ ...doc, returnControlIDs: val || undefined })}
-          />
-        </div>
-        <SwitchField
-          id="codec-fr-bypasser"
-          label="Skip form event rules"
-          hint="Bypass EnterpriseOne Form Service event rules when running this request."
-          checked={doc.bypassER === true}
-          onChange={(val) => onChange({ ...doc, bypassER: val ? true : undefined })}
-        />
-        {renderFormSchemaPickers(doc, schema, onChange)}
-      </div>
-
-      {renderFormActionsList(doc, onChange)}
-    </div>
-  )
-}
-
-function renderFormActionsList(
-  doc: FormRequestDoc,
-  onChange: (next: EditableComponentCodecDocument) => void,
-): RemixNode {
-  return (
-    <div data-editor-section="" mix={sectionBand}>
-      <div mix={rowBetween}>
-        <div mix={cardTitle}>Form Actions ({doc.actions.length})</div>
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={() =>
-            onChange({
-              ...doc,
-              actions: [
-                ...doc.actions,
-                { controlId: '1[20]', command: 'SetControlValue', value: '', extra: {} },
-              ],
-            })
-          }
-        >
-          + Add Action
-        </Button>
-      </div>
-      {doc.actions.length === 0 ? (
-        <div mix={mutedText}>No form actions mapped yet. Use Lookup Controls or + Add Action.</div>
-      ) : (
-        <div mix={listCol}>
-          <div mix={fourColHeader} aria-hidden="true">
-            <span>Control</span>
-            <span>Action</span>
-            <span>Value</span>
-            <span />
-          </div>
-          {doc.actions.map((act, idx) => {
-            const updateAct = (patch: Partial<FormRequestDoc['actions'][number]>) =>
-              onChange({
-                ...doc,
-                actions: doc.actions.map((entry, i) =>
-                  i === idx ? { ...entry, ...patch } : entry,
-                ),
-              })
-            return (
-              <div key={`act-${idx}`} mix={actionRow}>
-                <TextInput
-                  ariaLabel={`Action ${idx + 1} control ID`}
-                  size="xs"
-                  monospace
-                  value={act.controlId}
-                  onChange={(controlId) => updateAct({ controlId })}
-                />
-                <Select
-                  ariaLabel={`Action ${idx + 1} command`}
-                  size="xs"
-                  width="auto"
-                  value={act.command}
-                  options={[
-                    { value: 'SetControlValue', label: 'SetControlValue' },
-                    { value: 'DoAction', label: 'DoAction' },
-                    { value: 'SelectRow', label: 'SelectRow' },
-                    { value: 'SelectAllRows', label: 'SelectAllRows' },
-                    { value: 'SetQBEValue', label: 'SetQBEValue' },
-                  ]}
-                  onChange={(command) => updateAct({ command })}
-                />
-                <TextInput
-                  ariaLabel={`Action ${idx + 1} value`}
-                  size="xs"
-                  value={act.value ?? ''}
-                  onChange={(val) => updateAct({ value: val || undefined })}
-                />
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onPress={() =>
-                    onChange({ ...doc, actions: doc.actions.filter((_, i) => i !== idx) })
-                  }
-                >
-                  Remove
-                </Button>
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </div>
-  )
 }
 
 function defaultGroovyRuleScript(): string {
@@ -554,13 +315,12 @@ function renderNotificationEditor(
   )
 }
 
-function editorNotices(p: ComponentEditorPanelProps, error?: string): readonly RemixNode[] {
+function editorNotices(p: ComponentEditorPanelProps): readonly RemixNode[] {
   const { doc } = p
   const isGroovy =
     (doc.kind === 'custom_request' && doc.scriptType !== 'java') ||
     (doc.kind === 'rule' && doc.customGroovy === true)
   return [
-    error ? <Banner tone="danger" headline="Schema lookup failed" guidance={error} /> : null,
     isGroovy && p.scriptRuntimeAvailability
       ? P.renderScriptRuntimeNotice('groovy', p.scriptRuntimeAvailability)
       : null,
@@ -570,27 +330,6 @@ function editorNotices(p: ComponentEditorPanelProps, error?: string): readonly R
 
 /** Visual codec editor & live read-only Studio schema assistant for non-orchestration UDOs. */
 export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) {
-  const schema: SchemaLookupState = {
-    busy: false,
-    appForms: [],
-    formControls: [],
-  }
-  const onRender = () => requestRender(handle)
-
-  const runLookup = async (task: () => Promise<void>) => {
-    schema.busy = true
-    schema.error = undefined
-    onRender()
-    try {
-      await task()
-    } catch (caught: unknown) {
-      schema.error = caught instanceof Error ? caught.message : String(caught)
-    } finally {
-      schema.busy = false
-      onRender()
-    }
-  }
-
   return () => {
     const {
       doc,
@@ -600,7 +339,7 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
       isEditTicketCurrent,
       commitComponentEditWithTicket,
     } = handle.props
-    if (doc.kind === 'data_request') {
+    if (doc.kind === 'data_request' || doc.kind === 'form_request') {
       const emit = (patches: readonly WirePatch[]) => {
         const next = parseComponentDocument(
           doc.kind,
@@ -612,7 +351,7 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
         }
       }
       const { environment, onPatchWire = emit, readOnly = false } = handle.props
-      return (
+      return doc.kind === 'data_request' ? (
         <DataRequestEditor
           rawSnapshot={doc.rawSnapshot}
           studioClient={studioClient}
@@ -620,28 +359,20 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
           readOnly={readOnly}
           onPatchWire={onPatchWire}
         />
+      ) : (
+        <FormRequestEditor
+          rawSnapshot={doc.rawSnapshot}
+          studioClient={studioClient}
+          environment={environment}
+          readOnly={readOnly}
+          onPatchWire={onPatchWire}
+          recorderDoc={doc}
+          onApplyRecorded={onChange}
+        />
       )
     }
     let body: RemixNode
     switch (doc.kind) {
-      case 'form_request':
-        body = renderFormRequestEditor(
-          doc,
-          schema,
-          studioClient,
-          onChange,
-          (app) => {
-            void runLookup(async () => {
-              schema.appForms = await studioClient.getApplicationForms(app)
-            })
-          },
-          (formName, version) => {
-            void runLookup(async () => {
-              schema.formControls = await studioClient.getFormSpecs(formName, version)
-            })
-          },
-        )
-        break
       case 'rule':
         body = renderRuleEditor(doc, onChange)
         break
@@ -670,7 +401,7 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
     }
 
     return P.renderComponentEditorSurface({
-      notices: editorNotices(handle.props, schema.error),
+      notices: editorNotices(handle.props),
       work: body,
       keptEntries: extractKeptAsSavedEntries(doc.kind, doc.rawSnapshot),
     })
@@ -692,7 +423,6 @@ const sectionBand = css({
   minWidth: 0,
 })
 const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
-const subTitle = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
 const rowBetween = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -700,21 +430,12 @@ const rowBetween = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const btnRow = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
 const fieldGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
   alignItems: 'start',
   gap: '8px',
 })
-const subtleWash = css({
-  display: 'grid',
-  gap: '8px',
-  padding: '8px 12px',
-  background: color.surfaceSubtle,
-  minWidth: 0,
-})
-const chipRow = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
 const listCol = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '6px' })
 const fourColHeader = css({
   display: 'none',
@@ -741,4 +462,3 @@ const actionRow = css({
     gap: '8px',
   },
 })
-const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })

@@ -204,10 +204,15 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     await flushMicrotasks()
     expect(container.textContent).toContain('Compiled to Form Request')
 
-    // Sprint 2: Inline-editable Form Actions (no static read-only chips)
-    const ctrlInput = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Action 1 control ID"]',
+    // Inline-editable Form Actions inside FormRequestEditor (no static read-only chips)
+    const firstActionBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-controls="fr-act-row-0-editor"]',
     )
+    expect(firstActionBtn).not.toBeNull()
+    firstActionBtn?.click()
+    await flushMicrotasks()
+    root.flush()
+    const ctrlInput = container.querySelector<HTMLInputElement>('#fr-ac-0')
     expect(ctrlInput).not.toBeNull()
   })
 
