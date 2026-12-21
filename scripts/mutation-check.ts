@@ -1,15 +1,23 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 import { MUTANTS } from './mutants.ts'
 import {
   copyWorkspaceForMutants,
-  listChangedFiles,
+  listChangedFilesWithStatus,
   readRun,
   removeWorkspaceCopy,
   runVitestTargetsSync,
   type Verdict,
 } from './mutation-runner.ts'
+import {
+  createSafetyMutantHasher,
+  extractKnownKillers,
+  loadSafetyMutantCache,
+  saveSafetyMutantCache,
+  workspacePackageOf,
+  type SafetyMutantCache,
+} from './safety-mutant-cache.ts'
 
 // One deliberate break at a time, in a throwaway copy, with a passing whole-suite baseline. A
 // mutant no test catches is a gap unless it's triaged as equivalent. See docs/TESTING.md.
@@ -91,13 +99,19 @@ function confirmKill(verdict: Verdict, run: Run): Verdict {
 }
 
 /**
- * A confirmed local kill is enough evidence. Anything else gets the whole suite, and a survivor,
- * crash or unconfirmed kill there gets one more whole-suite run, without --bail, before it can fail
- * the gate: the first failing test can be a crash elsewhere (intermittent or not) that hides an
- * assertion kill. Runs that disagree
- * without a confirmed kill are inconclusive, never quietly passed.
+ * A confirmed kill by the preferred killer or local directory is enough evidence. Anything else
+ * gets the whole suite, and a survivor, crash or unconfirmed kill there gets one more whole-suite
+ * run, without --bail, before it can fail the gate: the first failing test can be a crash
+ * elsewhere (intermittent or not) that hides an assertion kill. Runs that disagree without a
+ * confirmed kill are inconclusive, never quietly passed.
  */
-export function testMutation(file: string, run: Run): Verdict {
+export function testMutation(file: string, run: Run, preferredKillerFile?: string): Verdict {
+  if (preferredKillerFile !== undefined) {
+    const preferred = confirmKill(run(preferredKillerFile, true), run)
+    if (preferred.kind === 'killed') {
+      return preferred
+    }
+  }
   const local = confirmKill(run(dirname(file)), run)
   if (local.kind === 'killed') {
     return local
@@ -139,44 +153,115 @@ export function gapIn(mutant: Mutant, verdict: Verdict): string | undefined {
   }
 }
 
-/** Test or harness edits can weaken any assertion, so they select the complete risk list. */
+export interface SelectMutantsOptions {
+  /** Repo-relative paths newly added in this diff (cannot weaken existing assertions). */
+  readonly addedFiles?: ReadonlySet<string> | undefined
+  /** Recorded killing test file per mutant name, used to scope edits to existing tests. */
+  readonly knownKillers?: ReadonlyMap<string, string> | undefined
+}
+
+const WHOLE_SUITE_TRIGGER_RE =
+  /(?:\/testing\.tsx?$|^scripts\/|(?:^|\/)vite\.config\.ts$|(?:^|\/)package\.json$|^pnpm-(?:lock|workspace)\.yaml$)/
+const TEST_FILE_TRIGGER_RE = /\.test\.tsx?$/
+
+/**
+ * Selects safety mutants impacted by a diff:
+ * - Harness/config edits select the full list.
+ * - Newly added test files cannot weaken existing assertions and select 0 extra mutants.
+ * - Modified or deleted existing test files select mutants in the same package, mutants whose
+ *   recorded killer is that test file, and (conservatively) any mutant without a recorded killer.
+ * - Production source edits select mutants targeting those files.
+ */
 export function selectMutants(
   mutants: readonly Mutant[],
   changed: readonly string[],
+  options: SelectMutantsOptions = {},
 ): readonly Mutant[] {
-  const wholeSuite = changed.some((file) =>
-    /(?:\.test\.tsx?$|\/testing\.tsx?$|^scripts\/|(?:^|\/)vite\.config\.ts$|(?:^|\/)package\.json$|^pnpm-(?:lock|workspace)\.yaml$)/.test(
-      file,
-    ),
-  )
-  if (wholeSuite) {
+  if (changed.some((file) => WHOLE_SUITE_TRIGGER_RE.test(file))) {
     return mutants
   }
-  const files = new Set(changed)
-  return mutants.filter((mutant) => files.has(mutant.file))
+  const addedFiles = options.addedFiles
+  const knownKillers = options.knownKillers
+  const changedSourceFiles = new Set<string>()
+  const editedTestFiles = new Set<string>()
+  const editedTestPackages = new Set<string>()
+
+  for (const file of changed) {
+    if (TEST_FILE_TRIGGER_RE.test(file)) {
+      if (addedFiles?.has(file) === true) {
+        continue
+      }
+      editedTestFiles.add(file)
+      editedTestPackages.add(workspacePackageOf(file))
+    } else {
+      changedSourceFiles.add(file)
+    }
+  }
+
+  return mutants.filter((mutant) => {
+    if (changedSourceFiles.has(mutant.file)) {
+      return true
+    }
+    if (editedTestFiles.size === 0) {
+      return false
+    }
+    const killer = knownKillers?.get(mutant.name)
+    if (killer === undefined) {
+      return true
+    }
+    return editedTestFiles.has(killer) || editedTestPackages.has(workspacePackageOf(mutant.file))
+  })
 }
 
-function changedMutants(reference: string | undefined): readonly Mutant[] {
-  const files = listChangedFiles(ROOT, reference)
-  if (files === undefined) {
+function changedMutants(
+  reference: string | undefined,
+  knownKillers: ReadonlyMap<string, string>,
+): readonly Mutant[] {
+  const entries = listChangedFilesWithStatus(ROOT, reference)
+  if (entries === undefined) {
     console.error('No reachable release tag; checking every mutant.')
     return MUTANTS
   }
-  return selectMutants(MUTANTS, files)
+  const files = entries.map((entry) => entry.path)
+  const addedFiles = new Set(
+    entries.filter((entry) => entry.status === 'added').map((entry) => entry.path),
+  )
+  return selectMutants(MUTANTS, files, { addedFiles, knownKillers })
 }
 
-function requestedMutants(): readonly Mutant[] {
-  const [filter, reference, extra] = process.argv.slice(2)
-  if (extra !== undefined || (filter !== '--changed' && reference !== undefined)) {
-    throw new Error('Usage: pnpm run mutation [name-filter | --changed [ref]]')
+interface ParsedMutationArgs {
+  readonly mode: 'changed' | 'full'
+  readonly filterOrRef: string | undefined
+  readonly useCache: boolean
+}
+
+function parseMutationArgs(argv: readonly string[]): ParsedMutationArgs {
+  const noCache = argv.includes('--no-cache')
+  const positional = argv.filter((arg) => arg !== '--no-cache')
+  const [first, second, extra] = positional
+  if (extra !== undefined || (first !== '--changed' && second !== undefined)) {
+    throw new Error('Usage: pnpm run mutation [name-filter | --changed [ref]] [--no-cache]')
   }
+  if (first === '--changed') {
+    return { mode: 'changed', filterOrRef: second, useCache: !noCache }
+  }
+  // Full sweeps always run fresh (and refresh the cache) so scheduled CI is never cached.
+  return { mode: 'full', filterOrRef: first, useCache: false }
+}
+
+function requestedMutants(
+  parsed: ParsedMutationArgs,
+  knownKillers: ReadonlyMap<string, string>,
+): readonly Mutant[] {
   const mutants =
-    filter === '--changed'
-      ? changedMutants(reference)
-      : MUTANTS.filter((mutant) => filter === undefined || mutant.name.includes(filter))
+    parsed.mode === 'changed'
+      ? changedMutants(parsed.filterOrRef, knownKillers)
+      : MUTANTS.filter(
+          (mutant) => parsed.filterOrRef === undefined || mutant.name.includes(parsed.filterOrRef),
+        )
   if (mutants.length === 0) {
-    if (filter !== '--changed') {
-      throw new Error(`No mutants match ${filter}`)
+    if (parsed.mode !== 'changed') {
+      throw new Error(`No mutants match ${parsed.filterOrRef}`)
     }
     console.error('No changed mutation targets; the full sweep remains a separate check.')
     return []
@@ -208,33 +293,131 @@ export function checkBaseline(
   warn(`[flaky] the unmutated suite failed once, then passed: ${describeVerdict(first)}\n`)
 }
 
-function main() {
-  const mutants = requestedMutants()
-  if (mutants.length === 0) {
-    return
+function tryReadCachedKill(
+  mutant: Mutant,
+  cache: SafetyMutantCache,
+  hasher: ReturnType<typeof createSafetyMutantHasher>,
+): { readonly by: string; readonly killerFile: string } | undefined {
+  if (mutant.equivalent !== undefined) {
+    return undefined
+  }
+  const entry = cache.entries[mutant.name]
+  if (entry === undefined) {
+    return undefined
+  }
+  const expectedHash = hasher.computeInputHash(mutant, entry.killerFile)
+  if (expectedHash === undefined || expectedHash !== entry.inputHash) {
+    return undefined
+  }
+  return { by: entry.by, killerFile: entry.killerFile }
+}
+
+function partitionMutantsForExecution(
+  mutants: readonly Mutant[],
+  useCache: boolean,
+  cache: SafetyMutantCache,
+  hasher: ReturnType<typeof createSafetyMutantHasher>,
+): {
+  readonly toExecute: readonly Mutant[]
+  readonly gaps: string[]
+  readonly cachedCount: number
+} {
+  const gaps: string[] = []
+  const toExecute: Mutant[] = []
+  let cachedCount = 0
+
+  for (const mutant of mutants) {
+    const source = readFileSync(join(ROOT, mutant.file), 'utf8')
+    if (!appliesTo(mutant, source)) {
+      gaps.push(`stale: ${mutant.name}`)
+      continue
+    }
+    const hit = useCache ? tryReadCachedKill(mutant, cache, hasher) : undefined
+    if (hit !== undefined) {
+      cachedCount += 1
+      console.error(`${'cached'.padEnd(12)} ${mutant.name}  <- ${hit.by}`)
+      continue
+    }
+    toExecute.push(mutant)
+  }
+  return { toExecute, gaps, cachedCount }
+}
+
+function recordKilledInCache(
+  mutant: Mutant,
+  verdict: Verdict,
+  cache: SafetyMutantCache,
+  hasher: ReturnType<typeof createSafetyMutantHasher>,
+): boolean {
+  if (verdict.kind !== 'killed' || mutant.equivalent !== undefined) {
+    return false
+  }
+  const killer = killingFile(verdict.by)
+  if (killer === undefined) {
+    return false
+  }
+  const inputHash = hasher.computeInputHash(mutant, killer)
+  if (inputHash === undefined) {
+    return false
+  }
+  cache.entries[mutant.name] = { inputHash, by: verdict.by, killerFile: killer }
+  return true
+}
+
+function executeUncachedMutants(
+  toExecute: readonly Mutant[],
+  mode: ParsedMutationArgs['mode'],
+  cache: SafetyMutantCache,
+  hasher: ReturnType<typeof createSafetyMutantHasher>,
+  gaps: string[],
+): boolean {
+  if (toExecute.length === 0) {
+    return false
   }
   const copy = copyWorkspaceForMutants(ROOT, 'e1-pages-mutants-')
-  const gaps: string[] = []
+  const verifiedBaselines = new Set<string>()
+  const ensureBaseline = (scope: string | undefined): void => {
+    const key = scope ?? '__WHOLE_SUITE__'
+    if (verifiedBaselines.has(key) || verifiedBaselines.has('__WHOLE_SUITE__')) {
+      return
+    }
+    checkBaseline(() => runTests(copy, scope))
+    verifiedBaselines.add(key)
+  }
+  let cacheDirty = false
   try {
-    checkBaseline(() => runTests(copy))
-    for (const mutant of mutants) {
+    if (mode === 'full') {
+      ensureBaseline(undefined)
+    }
+    for (const mutant of toExecute) {
       const path = join(copy, mutant.file)
       const source = readFileSync(path, 'utf8')
-      if (!appliesTo(mutant, source)) {
-        gaps.push(`stale: ${mutant.name}`)
-        continue
-      }
-      writeFileSync(
-        path,
-        source.replace(mutant.find, () => mutant.replace),
+      const rawPreferred = cache.entries[mutant.name]?.killerFile
+      const preferredKiller =
+        rawPreferred !== undefined && existsSync(join(copy, rawPreferred))
+          ? rawPreferred
+          : undefined
+      const verdict = testMutation(
+        mutant.file,
+        (target, thorough) => {
+          ensureBaseline(target)
+          writeFileSync(
+            path,
+            source.replace(mutant.find, () => mutant.replace),
+          )
+          try {
+            return runTests(copy, target, thorough)
+          } finally {
+            writeFileSync(path, source)
+          }
+        },
+        preferredKiller,
       )
-      const verdict = testMutation(mutant.file, (target, thorough) =>
-        runTests(copy, target, thorough),
-      )
-      writeFileSync(path, source)
       const gap = gapIn(mutant, verdict)
       if (gap !== undefined) {
         gaps.push(gap)
+      } else if (recordKilledInCache(mutant, verdict, cache, hasher)) {
+        cacheDirty = true
       }
       const by = verdict.kind === 'killed' ? `  <- ${verdict.by}` : ''
       console.error(`${verdict.kind.padEnd(12)} ${mutant.name}${by}`)
@@ -242,7 +425,32 @@ function main() {
   } finally {
     removeWorkspaceCopy(ROOT, copy)
   }
-  console.error(`\n${mutants.length} mutants, ${gaps.length} needing attention`)
+  return cacheDirty
+}
+
+function main() {
+  const parsed = parseMutationArgs(process.argv.slice(2))
+  const cache = loadSafetyMutantCache(ROOT)
+  const mutants = requestedMutants(parsed, extractKnownKillers(cache))
+  if (mutants.length === 0) {
+    return
+  }
+
+  const hasher = createSafetyMutantHasher(ROOT)
+  const { toExecute, gaps, cachedCount } = partitionMutantsForExecution(
+    mutants,
+    parsed.useCache,
+    cache,
+    hasher,
+  )
+  const cacheDirty = executeUncachedMutants(toExecute, parsed.mode, cache, hasher, gaps)
+  if (cacheDirty) {
+    saveSafetyMutantCache(ROOT, cache)
+  }
+
+  console.error(
+    `\n${mutants.length} mutants (${cachedCount} cached, ${toExecute.length} executed), ${gaps.length} needing attention`,
+  )
   for (const gap of gaps) {
     console.error(`  ${gap}`)
   }

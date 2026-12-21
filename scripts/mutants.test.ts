@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 
@@ -12,7 +14,9 @@ import {
   testMutation,
   type Verdict,
 } from './mutation-check.ts'
+import { parseChangedFileStatuses } from './mutation-runner.ts'
 import { MUTANTS } from './mutants.ts'
+import { createSafetyMutantHasher, workspacePackageOf } from './safety-mutant-cache.ts'
 
 describe('the mutant list', () => {
   it('still matches the code, so a refactor can’t quietly retire a check', () => {
@@ -236,23 +240,137 @@ describe('what counts as a kill', () => {
 
 describe('targeted mutation selection', () => {
   const mutants = [
-    { name: 'a', file: 'app/a.ts', find: 'a', replace: 'b' },
-    { name: 'b', file: 'app/b.ts', find: 'a', replace: 'b' },
+    { name: 'a', file: 'packages/pkg-a/src/a.ts', find: 'a', replace: 'b' },
+    { name: 'b', file: 'packages/pkg-b/src/b.ts', find: 'a', replace: 'b' },
   ]
   it('selects changed source files, including added files', () => {
-    expect(selectMutants(mutants, ['app/b.ts'])).toEqual([mutants[1]])
+    expect(selectMutants(mutants, ['packages/pkg-b/src/b.ts'])).toEqual([mutants[1]])
   })
   it.each([
-    'app/a.test.ts',
-    'app/testing.ts',
+    'packages/pkg-a/src/a.test.ts',
+    'packages/pkg-a/src/testing.ts',
     'scripts/mutants.ts',
     'vite.config.ts',
     'package.json',
-  ])('checks all risks when %s changes', (file) => {
+  ])('checks all risks when %s changes without a known-killer map', (file) => {
     expect(selectMutants(mutants, [file])).toEqual(mutants)
+  })
+  it('skips newly added test files since they cannot weaken existing assertions', () => {
+    expect(
+      selectMutants(mutants, ['packages/pkg-a/src/new-feature.test.tsx'], {
+        addedFiles: new Set(['packages/pkg-a/src/new-feature.test.tsx']),
+      }),
+    ).toEqual([])
+  })
+  it('scopes modified test files to same-package mutants and cross-package recorded killers', () => {
+    const knownKillers = new Map<string, string>([
+      ['a', 'packages/pkg-a/src/a.test.ts'],
+      ['b', 'packages/pkg-b/src/b.test.ts'],
+    ])
+    expect(selectMutants(mutants, ['packages/pkg-a/src/a.test.ts'], { knownKillers })).toEqual([
+      mutants[0],
+    ])
+
+    // Cross-package killer test edit still pulls in the mutant it kills
+    const crossKillers = new Map<string, string>([
+      ['a', 'packages/pkg-a/src/a.test.ts'],
+      ['b', 'apps/player/src/cross.test.tsx'],
+    ])
+    expect(
+      selectMutants(mutants, ['apps/player/src/cross.test.tsx'], { knownKillers: crossKillers }),
+    ).toEqual([mutants[1]])
+
+    // Unknown killer falls back conservatively to selecting the mutant
+    const partialKillers = new Map<string, string>([['a', 'packages/pkg-a/src/a.test.ts']])
+    expect(
+      selectMutants(mutants, ['packages/pkg-c/src/c.test.ts'], { knownKillers: partialKillers }),
+    ).toEqual([mutants[1]])
+  })
+  it('still checks all risks on harness or config edits even when addedFiles and knownKillers are set', () => {
+    const knownKillers = new Map<string, string>([
+      ['a', 'packages/pkg-a/src/a.test.ts'],
+      ['b', 'packages/pkg-b/src/b.test.ts'],
+    ])
+    expect(
+      selectMutants(mutants, ['vite.config.ts'], {
+        addedFiles: new Set(),
+        knownKillers,
+      }),
+    ).toEqual(mutants)
   })
   it('does not rerun mutations for documentation alone', () => {
     expect(selectMutants(mutants, ['docs/BEHAVIOR.md'])).toEqual([])
+  })
+})
+
+describe('changed file status parsing and cache hashing', () => {
+  it('distinguishes added, modified, deleted, and renamed files', () => {
+    const diffZ = [
+      'A',
+      'packages/a/new.test.ts',
+      'M',
+      'packages/a/mod.ts',
+      'D',
+      'packages/a/old.test.ts',
+      'R100',
+      'packages/b/before.test.ts',
+      'packages/b/after.test.ts',
+      '',
+    ].join('\0')
+    const untrackedZ = 'packages/c/untracked.test.ts\0'
+    expect(parseChangedFileStatuses(diffZ, untrackedZ)).toEqual([
+      { path: 'packages/a/mod.ts', status: 'modified' },
+      { path: 'packages/a/new.test.ts', status: 'added' },
+      { path: 'packages/a/old.test.ts', status: 'deleted' },
+      { path: 'packages/b/after.test.ts', status: 'added' },
+      { path: 'packages/b/before.test.ts', status: 'deleted' },
+      { path: 'packages/c/untracked.test.ts', status: 'added' },
+    ])
+  })
+
+  it('invalidates safety-mutant input hash on target, killer, or transitive workspace dep change', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'safety-cache-test-'))
+    try {
+      mkdirSync(join(dir, 'packages/core/src'), { recursive: true })
+      mkdirSync(join(dir, 'packages/app/src'), { recursive: true })
+      mkdirSync(join(dir, 'packages/other/src'), { recursive: true })
+      writeFileSync(join(dir, 'packages/core/package.json'), JSON.stringify({ name: '@tame/core' }))
+      writeFileSync(
+        join(dir, 'packages/app/package.json'),
+        JSON.stringify({ name: '@tame/app', dependencies: { '@tame/core': 'workspace:*' } }),
+      )
+      writeFileSync(
+        join(dir, 'packages/other/package.json'),
+        JSON.stringify({ name: '@tame/other' }),
+      )
+      writeFileSync(join(dir, 'packages/core/src/helper.ts'), 'export const x = 1\n')
+      writeFileSync(join(dir, 'packages/app/src/target.ts'), 'export const y = 2\n')
+      writeFileSync(join(dir, 'packages/app/src/target.test.ts'), 'export const t = 1\n')
+      writeFileSync(join(dir, 'packages/other/src/unrelated.ts'), 'export const z = 1\n')
+
+      const mutant = { name: 'm1', file: 'packages/app/src/target.ts', find: '2', replace: '3' }
+      const killer = 'packages/app/src/target.test.ts'
+
+      expect(workspacePackageOf(mutant.file)).toBe('packages/app')
+      const baseHash = createSafetyMutantHasher(dir).computeInputHash(mutant, killer)
+      expect(baseHash).toBeDefined()
+
+      // Unrelated package edit must NOT invalidate the hash
+      writeFileSync(join(dir, 'packages/other/src/unrelated.ts'), 'export const z = 999\n')
+      expect(createSafetyMutantHasher(dir).computeInputHash(mutant, killer)).toBe(baseHash)
+
+      // Transitive workspace dependency edit MUST invalidate the hash
+      writeFileSync(join(dir, 'packages/core/src/helper.ts'), 'export const x = 2\n')
+      const afterCore = createSafetyMutantHasher(dir).computeInputHash(mutant, killer)
+      expect(afterCore).not.toBe(baseHash)
+
+      // Killer test file edit MUST invalidate the hash
+      writeFileSync(join(dir, 'packages/app/src/target.test.ts'), 'export const t = 2\n')
+      const afterKiller = createSafetyMutantHasher(dir).computeInputHash(mutant, killer)
+      expect(afterKiller).not.toBe(afterCore)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
@@ -327,6 +445,34 @@ describe('mutation test scope', () => {
     expect(testMutation('app/a/module.ts', () => ({ kind: 'survived' }))).toEqual({
       kind: 'survived',
     })
+  })
+
+  it('tries a preferred killer file first and falls back to local/whole-suite when it does not kill', () => {
+    const hitScopes: (string | undefined)[] = []
+    expect(
+      testMutation(
+        'app/a/module.ts',
+        (scope) => {
+          hitScopes.push(scope)
+          return KILL
+        },
+        'app/a/module.test.ts',
+      ),
+    ).toEqual(KILL)
+    expect(hitScopes).toEqual(['app/a/module.test.ts', 'app/a/module.test.ts'])
+
+    const missScopes: (string | undefined)[] = []
+    expect(
+      testMutation(
+        'app/a/module.ts',
+        (scope) => {
+          missScopes.push(scope)
+          return scope === 'app/a/stale.test.ts' ? { kind: 'survived' } : KILL
+        },
+        'app/a/stale.test.ts',
+      ),
+    ).toEqual(KILL)
+    expect(missScopes).toEqual(['app/a/stale.test.ts', 'app/a', 'app/a/module.test.ts'])
   })
 
   it('finds the killing test file in a vitest failure name', () => {

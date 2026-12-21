@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -175,7 +176,10 @@ function workspaceNodeModules(rootDir: string): string[] {
 
 /** Creates an isolated throwaway workspace copy with junction-linked `node_modules`. */
 export function copyWorkspaceForMutants(rootDir: string, prefix = 'e1-pages-mut-'): string {
-  const copy = mkdtempSync(join(tmpdir(), prefix))
+  // Resolve canonical path (e.g. expanding Windows 8.3 short paths like RUNNER~1) so Vitest
+  // module IDs match Vite's `import.meta.dirname` alias paths inside the throwaway copy.
+  const rawCopy = mkdtempSync(join(tmpdir(), prefix))
+  const copy = typeof realpathSync.native === 'function' ? realpathSync.native(rawCopy) : rawCopy
   cpSync(rootDir, copy, {
     recursive: true,
     filter: (path) => {
@@ -408,15 +412,97 @@ export function listChangedFiles(
   rootDir: string,
   explicitRef?: string,
 ): readonly string[] | undefined {
+  const entries = listChangedFilesWithStatus(rootDir, explicitRef)
+  if (entries === undefined) {
+    return undefined
+  }
+  return [...new Set(entries.map((entry) => entry.path))].sort(compareCodePoints)
+}
+
+export interface ChangedFileEntry {
+  readonly path: string
+  readonly status: 'added' | 'modified' | 'deleted'
+}
+
+const STATUS_RANK: Record<ChangedFileEntry['status'], number> = {
+  added: 0,
+  deleted: 1,
+  modified: 2,
+}
+
+function recordChangedStatus(
+  byPath: Map<string, ChangedFileEntry['status']>,
+  path: string,
+  status: ChangedFileEntry['status'],
+): void {
+  if (path === '') {
+    return
+  }
+  const prev = byPath.get(path)
+  if (prev === undefined || STATUS_RANK[status] > STATUS_RANK[prev]) {
+    byPath.set(path, status)
+  }
+}
+
+function statusForGitCode(kind: string | undefined): ChangedFileEntry['status'] {
+  if (kind === 'A') {
+    return 'added'
+  }
+  return kind === 'D' ? 'deleted' : 'modified'
+}
+
+/**
+ * Parses `git diff --name-status -z` output alongside untracked files into deduplicated status
+ * entries. Renames emit the old path as `deleted` and the new path as `added` so renamed test
+ * files conservatively invalidate checks on the old path.
+ */
+export function parseChangedFileStatuses(
+  diffNameStatusZ: string,
+  untrackedZ: string,
+): readonly ChangedFileEntry[] {
+  const byPath = new Map<string, ChangedFileEntry['status']>()
+  const tokens = diffNameStatusZ.split('\0')
+  let idx = 0
+  while (idx < tokens.length) {
+    const code = tokens[idx]
+    if (code === undefined || code === '') {
+      idx += 1
+      continue
+    }
+    const kind = code[0]
+    if (kind === 'R' || kind === 'C') {
+      if (kind === 'R') {
+        recordChangedStatus(byPath, tokens[idx + 1] ?? '', 'deleted')
+      }
+      recordChangedStatus(byPath, tokens[idx + 2] ?? '', 'added')
+      idx += 3
+      continue
+    }
+    recordChangedStatus(byPath, tokens[idx + 1] ?? '', statusForGitCode(kind))
+    idx += 2
+  }
+  for (const path of untrackedZ.split('\0')) {
+    recordChangedStatus(byPath, path, 'added')
+  }
+  return [...byPath.entries()]
+    .sort(([a], [b]) => compareCodePoints(a, b))
+    .map(([path, status]) => ({ path, status }))
+}
+
+/** Lists all changed and untracked files with their git status relative to `baseCommit`. */
+export function listChangedFilesWithStatus(
+  rootDir: string,
+  explicitRef?: string,
+): readonly ChangedFileEntry[] | undefined {
   const git = gitAt(rootDir)
   const commit = resolveChangedBaseRef({ explicitRef, git })
   if (commit === undefined) {
     return undefined
   }
-  const changed = git(['diff', '--name-only', '-z', commit, '--'])
+  const changed = git(['diff', '--name-status', '-z', commit, '--'])
   const added = git(['ls-files', '--others', '--exclude-standard', '-z'])
   if (changed === undefined || added === undefined) {
     throw new Error('Could not determine changed files; no mutation check was run.')
   }
-  return [...new Set(`${changed}\0${added}`.split('\0').filter(Boolean))].sort(compareCodePoints)
+  return parseChangedFileStatuses(changed, added)
 }

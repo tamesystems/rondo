@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import { createAisRestClient, OutcomeUnknownError } from '../packages/jde-ais/src/index.ts'
+import { createAisRestClient, isOutcomeUnknownError } from '../packages/jde-ais/src/index.ts'
 import { createAisTokenAuthClient } from '../packages/jde-ais/src/auth.ts'
 import {
   CAPABILITIES_SERVICE,
@@ -345,9 +345,7 @@ async function checkAmbiguousWriteHalt(): Promise<Gate3CheckItem> {
       edited,
     )
     const ok =
-      error instanceof OutcomeUnknownError &&
-      saveAttempts === 1 &&
-      reconciliation.status === 'committed'
+      isOutcomeUnknownError(error) && saveAttempts === 1 && reconciliation.status === 'committed'
     return {
       id: 'ambiguous-write-halt',
       label: 'Ambiguous write halts with OutcomeUnknownError, zero retries, and reconciles',
