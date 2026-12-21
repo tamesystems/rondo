@@ -1467,6 +1467,18 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b7b-2-lex-outline-detail.test.tsx",
             "name": "supports statement-specific detail editors (tableIO, if, while, bsfn, arrayFunction, error) and readOnly enforcement"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7c-lex-integration.test.tsx",
+            "name": "AT1: renders Sample 23 4-tab bar with counts and Valid badge, sequential outline, read-only workflow detail, surgical lexDefinition patches, and fallback onChange without exposing ID counters"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7c-lex-integration.test.tsx",
+            "name": "AT2: opens the 14-type searchable Add statement palette and inserts every native type into lexDefinition.statements preserving unsupported siblings byte-for-byte"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7c-lex-integration.test.tsx",
+            "name": "AT3: preserves data-lex-host declarative-drag list and Simulate Locally alongside the §6.8 4-tab outline"
           }
         ],
         "steps": [

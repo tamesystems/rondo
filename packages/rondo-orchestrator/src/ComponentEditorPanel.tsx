@@ -47,14 +47,11 @@ export interface ComponentEditorPanelProps {
   readonly onOpenComponent?: ((item: UdoCatalogItem) => void) | undefined
 }
 
-function renderDirectComponentEditor(
-  doc: Exclude<EditableComponentCodecDocument, { readonly kind: 'logic_extension' }>,
+function resolvePatchWire(
+  doc: EditableComponentCodecDocument,
   p: ComponentEditorPanelProps,
-): RemixNode {
-  const { studioClient, onChange, environment, readOnly = false } = p
-  const searchComponents = p.onSearchComponents
-  const offline = studioClient.mode === 'offline'
-  const onPatchWire =
+): (patches: readonly WirePatch[]) => void {
+  return (
     p.onPatchWire ??
     ((patches: readonly WirePatch[]) => {
       const next = parseComponentDocument(
@@ -63,9 +60,20 @@ function renderDirectComponentEditor(
         doc.fallbackName ?? doc.name,
       )
       if (isEditableComponentCodecDocument(next)) {
-        onChange(next)
+        p.onChange(next)
       }
     })
+  )
+}
+
+function renderDirectComponentEditor(
+  doc: Exclude<EditableComponentCodecDocument, { readonly kind: 'logic_extension' }>,
+  p: ComponentEditorPanelProps,
+): RemixNode {
+  const { studioClient, onChange, environment, readOnly = false } = p
+  const searchComponents = p.onSearchComponents
+  const offline = studioClient.mode === 'offline'
+  const onPatchWire = resolvePatchWire(doc, p)
   switch (doc.kind) {
     case 'rule':
       return (
@@ -189,6 +197,8 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
           doc={doc}
           studioClient={studioClient}
           onChange={onChange}
+          onPatchWire={resolvePatchWire(doc, p)}
+          readOnly={p.readOnly}
           captureEditTicket={captureEditTicket}
           isEditTicketCurrent={isEditTicketCurrent}
           commitEdit={commitComponentEditWithTicket}

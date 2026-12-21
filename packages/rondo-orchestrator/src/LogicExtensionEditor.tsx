@@ -1,5 +1,6 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
+import { assertNever } from '@tamesystems/rondo-host'
 import {
   Banner,
   Button,
@@ -9,6 +10,8 @@ import {
   font,
   Icon,
   requestRender,
+  segmentedPanelId,
+  segmentedTabId,
   SelectField,
   startDeclarativeDrag,
   StatusBadge,
@@ -21,20 +24,36 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import {
+  applyWirePatches,
   countLogicExtensionStatements,
   diffComponentToPatches,
+  parseComponentDocument,
   type LogicExtensionDoc,
   type LogicExtensionFieldMap,
-  type LogicExtensionParam,
   type LogicExtensionStatement,
   type LogicExtensionTableOp,
+  type WirePatch,
 } from './component-codecs.ts'
+import { renderEditorMasterDetail } from './component-editor-primitives.tsx'
 import {
   buildLexStatementDragCandidates,
   simulateLogicExtension,
   type LexStatementDragCandidate,
   type LogicExtensionSimulationResult,
 } from './groovy-lex.ts'
+import { readLexDefinitionModel, type LexOutlineStatementView } from './lex-editor-model.ts'
+import {
+  lexStatementPathKey,
+  renderLexOutlineMaster,
+  renderLexStatementDetail,
+} from './lex-outline-detail.tsx'
+import {
+  renderLexStructureTab,
+  renderLexTabHeader,
+  renderLexTestsTab,
+  renderLexVariablesTab,
+  type LexTabId,
+} from './lex-tabs-views.tsx'
 import { lexStatementPlacement, prepareLexStackLandings } from './logic-extension-layout.ts'
 import type { StudioReadClient, StudioTableColumnInfo } from './studio-client.ts'
 import type { WorkbenchAsyncTicket } from './workbench-doc.ts'
@@ -45,6 +64,8 @@ export interface LogicExtensionEditorProps {
   readonly doc: LogicExtensionDoc
   readonly studioClient: StudioReadClient
   readonly onChange: (next: LogicExtensionDoc) => void
+  readonly onPatchWire?: ((patches: readonly WirePatch[]) => void) | undefined
+  readonly readOnly?: boolean | undefined
   readonly captureEditTicket: () => WorkbenchAsyncTicket
   readonly isEditTicketCurrent: (ticket: WorkbenchAsyncTicket) => boolean
   readonly commitEdit: (
@@ -239,6 +260,8 @@ interface LexMenuState {
 }
 
 interface LexEditorLocalState {
+  activeTab: LexTabId
+  selectedStmtPathKey?: string | undefined
   expandedStmtId?: string | undefined
   lookupTable?: string | undefined
   lookupColumns: readonly StudioTableColumnInfo[]
@@ -782,87 +805,6 @@ function renderStatementList(
   )
 }
 
-function renderParametersCard(
-  doc: LogicExtensionDoc,
-  onChange: (next: LogicExtensionDoc) => void,
-): RemixNode {
-  return (
-    <div mix={cardBox}>
-      <div mix={rowBetween}>
-        <div mix={cardTitle}>Data Structure Parameters ({doc.parameters.length})</div>
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={() =>
-            onChange({
-              ...doc,
-              parameters: [
-                ...doc.parameters,
-                {
-                  name: `Param${doc.parameters.length + 1}`,
-                  dataType: 'String',
-                  ioType: 'in',
-                  extra: {},
-                },
-              ],
-            })
-          }
-        >
-          + Add Parameter
-        </Button>
-      </div>
-      <div mix={paramGrid}>
-        {doc.parameters.map((param, idx) => (
-          <div key={`${param.name}-${idx}`} mix={paramRow}>
-            <code mix={monoChip}>{param.name}</code>
-            <span mix={metaLabel}>{param.dataType}</span>
-            <button
-              type="button"
-              title="Click to cycle IN / OUT / BOTH"
-              mix={[
-                ioBadgeBtn,
-                on('click', () => {
-                  const nextIo = nextParamIoType(param.ioType)
-                  onChange({
-                    ...doc,
-                    parameters: doc.parameters.map((p, i) =>
-                      i === idx ? { ...p, ioType: nextIo } : p,
-                    ),
-                  })
-                }),
-              ]}
-            >
-              {param.ioType?.toUpperCase()}
-            </button>
-            <button
-              type="button"
-              aria-label={`Remove ${param.name}`}
-              mix={[
-                miniRemoveBtn,
-                on('click', () =>
-                  onChange({ ...doc, parameters: doc.parameters.filter((_, i) => i !== idx) }),
-                ),
-              ]}
-            >
-              ×
-            </button>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function nextParamIoType(ioType: LogicExtensionParam['ioType']): LogicExtensionParam['ioType'] {
-  if (ioType === 'in') {
-    return 'out'
-  }
-  if (ioType === 'out') {
-    return 'both'
-  }
-  return 'in'
-}
-
 function diagToneForLevel(level: string): 'info' | 'warning' | 'danger' {
   if (level === 'error') {
     return 'danger'
@@ -881,7 +823,7 @@ function renderSimulatorCard(
 ): RemixNode {
   const inputParams = doc.parameters.filter((p) => p.ioType === 'in' || p.ioType === 'both')
   return (
-    <div mix={cardBox}>
+    <div mix={flatSection}>
       <div mix={rowBetween}>
         <div mix={chipGroup}>
           <div mix={cardTitle}>Local Logic Extension Simulator</div>
@@ -1400,26 +1342,138 @@ function createLexStatementContext(options: {
   }
 }
 
+function flattenOutlineStatements(
+  list: readonly LexOutlineStatementView[],
+): readonly LexOutlineStatementView[] {
+  return list.flatMap((stmt) => [
+    stmt,
+    ...stmt.branches.flatMap((branch) => flattenOutlineStatements(branch.statements)),
+  ])
+}
+
+function renderNonLogicTab(
+  tab: Exclude<LexTabId, 'logic'>,
+  rawSnapshot: Readonly<Record<string, unknown>>,
+  view: ReturnType<typeof readLexDefinitionModel>,
+  readOnly: boolean,
+  onPatchWire: (patches: readonly WirePatch[]) => void,
+): RemixNode {
+  switch (tab) {
+    case 'structure':
+      return renderLexStructureTab({ rawSnapshot, view, readOnly, onPatchWire })
+    case 'variables':
+      return renderLexVariablesTab({ rawSnapshot, view, readOnly, onPatchWire })
+    case 'tests':
+      return renderLexTestsTab({ view })
+    default:
+      return assertNever(tab)
+  }
+}
+
+function renderLogicOutlinePanel(o: {
+  readonly rawSnapshot: Readonly<Record<string, unknown>>
+  readonly view: ReturnType<typeof readLexDefinitionModel>
+  readonly local: LexEditorLocalState
+  readonly readOnly: boolean
+  readonly onPatchWire: (patches: readonly WirePatch[]) => void
+  readonly onRender: () => void
+}): RemixNode {
+  const { rawSnapshot, view, local, readOnly, onPatchWire, onRender } = o
+  const flat = flattenOutlineStatements(view.statements)
+  const stmt = flat.find((s) => lexStatementPathKey(s) === local.selectedStmtPathKey) ?? flat[0]
+  const selectedPathKey = stmt ? lexStatementPathKey(stmt) : undefined
+  const onSelectStatement = (s: LexOutlineStatementView) => {
+    local.selectedStmtPathKey = lexStatementPathKey(s)
+    onRender()
+  }
+  const master = renderLexOutlineMaster({
+    rawSnapshot,
+    view,
+    selectedPathKey,
+    onSelectStatement,
+    readOnly,
+    onPatchWire,
+  })
+  const detail = renderLexStatementDetail({ rawSnapshot, statement: stmt, readOnly, onPatchWire })
+  return (
+    <div
+      role="tabpanel"
+      id={segmentedPanelId('lex-editor', 'logic')}
+      aria-labelledby={segmentedTabId('lex-editor', 'logic')}
+      data-lex-tab="logic"
+      mix={rootCol}
+    >
+      {renderEditorMasterDetail({
+        masterLabel: 'Statement outline',
+        detailLabel: 'Statement details',
+        master,
+        detail,
+      })}
+    </div>
+  )
+}
+
 export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) {
   const local: LexEditorLocalState = {
+    activeTab: 'logic',
     lookupColumns: [],
     simInputs: { CustomerAN8: '4242' },
     notice: undefined,
   }
   const onRender = () => requestRender(handle)
   const readProps: LexPropsReader = () => handle.props
+  const emitWirePatches = (patches: readonly WirePatch[]) => {
+    const current = readProps()
+    if (patches.length === 0 || current.readOnly) {
+      return
+    }
+    if (current.onPatchWire) {
+      current.onPatchWire(patches)
+      return
+    }
+    const nextRaw = applyWirePatches(current.doc.rawSnapshot, patches)
+    const parsed = parseComponentDocument(
+      'logic_extension',
+      nextRaw,
+      current.doc.fallbackName ?? current.doc.name,
+    )
+    if (parsed.kind === 'logic_extension') {
+      current.onChange(parsed)
+    }
+  }
 
   return () => {
-    const { doc, onChange } = handle.props
+    const { doc, readOnly = false } = handle.props
+    const view = readLexDefinitionModel(doc.rawSnapshot)
     const displayedStatements = local.previewStatements ?? doc.statements
     const stmtCtx = createLexStatementContext({
       readProps,
       local,
       onRender,
-      interactive: true,
+      interactive: !readOnly,
       ownerSignal: handle.signal,
       zoom: handle.props.zoom,
     })
+    const tabHeader = renderLexTabHeader({
+      view,
+      activeTab: local.activeTab,
+      onTabChange: (next) => {
+        local.activeTab = next
+        onRender()
+      },
+    })
+    if (local.activeTab !== 'logic') {
+      return (
+        <div mix={rootCol}>
+          {renderMoveNotice(local.notice, () => {
+            local.notice = undefined
+            onRender()
+          })}
+          {tabHeader}
+          {renderNonLogicTab(local.activeTab, doc.rawSnapshot, view, readOnly, emitWirePatches)}
+        </div>
+      )
+    }
 
     return (
       <div mix={rootCol}>
@@ -1432,9 +1486,17 @@ export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) 
             {local.announcement}
           </div>
         ) : null}
-        {renderParametersCard(doc, onChange)}
+        {tabHeader}
+        {renderLogicOutlinePanel({
+          rawSnapshot: doc.rawSnapshot,
+          view,
+          local,
+          readOnly,
+          onPatchWire: emitWirePatches,
+          onRender,
+        })}
 
-        <div mix={cardBox}>
+        <div mix={flatSection}>
           <div mix={rowBetween}>
             <div mix={cardTitle}>Logic Statements ({doc.statementCount})</div>
             <div mix={chipRow}>
@@ -1448,26 +1510,28 @@ export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) 
                   ['array_op', '+ Array'],
                   ['diagnostics', '+ Diagnostics'],
                 ] as const
-              ).map(([kind, label]) => (
-                <Button
-                  key={kind}
-                  size="sm"
-                  variant="secondary"
-                  onPress={() => {
-                    const next = createStarterStatement(kind)
-                    commitLexMutation({
-                      props: readProps(),
-                      local,
-                      statements: [...readProps().doc.statements, next],
-                      onRender,
-                    })
-                    local.expandedStmtId = next.id
-                    onRender()
-                  }}
-                >
-                  {label}
-                </Button>
-              ))}
+              )
+                .filter(() => !readOnly)
+                .map(([kind, label]) => (
+                  <Button
+                    key={kind}
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => {
+                      const next = createStarterStatement(kind)
+                      commitLexMutation({
+                        props: readProps(),
+                        local,
+                        statements: [...readProps().doc.statements, next],
+                        onRender,
+                      })
+                      local.expandedStmtId = next.id
+                      onRender()
+                    }}
+                  >
+                    {label}
+                  </Button>
+                ))}
             </div>
           </div>
           <div
@@ -1494,14 +1558,12 @@ export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) 
   }
 }
 
-const rootCol = css({ display: 'grid', gap: '10px', minWidth: 0 })
-const cardBox = css({
+const rootCol = css({ display: 'grid', gap: '12px', minWidth: 0 })
+const flatSection = css({
   display: 'grid',
   gap: '9px',
-  padding: '12px',
-  borderRadius: '8px',
-  border: `1px solid ${color.border}`,
-  background: color.surface,
+  paddingTop: '12px',
+  borderTop: `1px solid ${color.border}`,
 })
 const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
 const metaLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
@@ -1514,33 +1576,6 @@ const rowBetween = css({
 })
 const chipGroup = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
 const chipRow = css({ display: 'flex', flexWrap: 'wrap', gap: '5px' })
-const paramGrid = css({
-  display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
-  gap: '6px',
-})
-const paramRow = css({
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '6px',
-  padding: '5px 8px',
-  borderRadius: '6px',
-  border: `1px solid ${color.border}`,
-  background: color.surfaceSubtle,
-})
-const ioBadgeBtn = css({
-  appearance: 'none',
-  padding: '1px 6px',
-  borderRadius: '999px',
-  border: `1px solid ${color.brand}`,
-  background: color.brandTint,
-  color: color.brand,
-  fontSize: typeScale.xxs,
-  fontWeight: 700,
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-})
 const stmtList = css({ display: 'grid', gap: '6px' })
 const stmtCard = css({
   display: 'grid',
