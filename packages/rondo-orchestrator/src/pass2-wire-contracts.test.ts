@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test'
 
+import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
+
 import {
+  admitLiveExecution,
+  createLiveDebugTicketGuard,
   createLiveStudioDebugController,
   createOfflineStudioClient,
   createStepBaseline,
@@ -198,9 +202,41 @@ describe('Oracle 9.2.26.2 Pass 2 live wire contracts', () => {
     expect(rootKey).toBeDefined()
     const sentBodies: Record<string, unknown>[] = []
     let step = 0
+    async function admitDebug(payload: Record<string, unknown>) {
+      const { client } = createFakeOrchestrationClient(async () => ({}))
+      const enterpriseOne = { client, user: { userId: 'JDE', environment: 'JDV920' } }
+      const admission = await admitLiveExecution(
+        { enterpriseOne },
+        {
+          doc,
+          payload,
+          target: {
+            omwObjectName: doc.omwObjectName,
+            orchestrationName: doc.name,
+            environment: 'JDV920',
+            catalogEnvironment: 'JDV920',
+            hostOrigin: 'http://localhost:7077',
+            catalogOrigin: 'http://localhost:7077',
+            ambiguousName: false,
+            verifiedOmwIdentity: true,
+            metadataStale: false,
+            hasUnsavedDraftEdits: false,
+            confirmedDeployedVersionDespiteDraft: false,
+            confirmedByOperator: true,
+          },
+        },
+      )
+      if (admission.status !== 'admitted') {
+        throw new Error('Expected live debug admission')
+      }
+      return createLiveDebugTicketGuard(enterpriseOne, admission.ticket, {
+        isTicketStillValid: () => true,
+      })
+    }
     const dbg = createLiveStudioDebugController(
       { doc, stepIndex },
       {
+        ticketGuard: await admitDebug({ ProductCode: '00' }),
         allowInsecureHttp: true,
         session: {
           endpoint: 'http://localhost:7077',

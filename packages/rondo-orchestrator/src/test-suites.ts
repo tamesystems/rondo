@@ -23,6 +23,8 @@ import {
 } from './graph-ir.ts'
 import { buildSampleContractPayload, validateAndSimulateContract } from './impact.ts'
 import type { StepKey } from './step-index.ts'
+import type { StudioReadSession } from './studio-client.ts'
+import { isWriteAllowedEnvironment, type StudioWritePolicy } from './studio-write-client.ts'
 
 // Declarative Orchestration Contract Test Suites, Unified Execution Safety Preflight,
 // Assertion Runner & Sanitized Golden Fixture Capture.
@@ -756,6 +758,74 @@ function authorityIsCurrent(authority: LiveAuthority, enterpriseOne: EnterpriseO
     (!ports.discoveredOrchestrations ||
       routeIsVerified(ports.discoveredOrchestrations, request.target))
   )
+}
+
+export interface LiveDebugTicketGuardOptions extends LiveExecutionOptions {
+  readonly policy?: StudioWritePolicy | undefined
+}
+
+export interface LiveDebugTicketGuard {
+  assertBeforeStep(): void
+}
+
+// A consumed ticket grants one debugger session. A structural copy of a guard grants none.
+const debugGrants = new WeakMap<LiveDebugTicketGuard, LiveAuthority>()
+
+export function assertDebugEnvironment(environment: string, policy?: StudioWritePolicy): void {
+  if (!isWriteAllowedEnvironment(environment) || !isWriteAllowedEnvironment(environment, policy)) {
+    throw new Error(
+      `Live debugging is blocked in "${environment}" because execution can mutate JDE records. Switch to a DV/Sandbox environment.`,
+    )
+  }
+}
+
+export function createLiveDebugTicketGuard(
+  enterpriseOne: EnterpriseOne,
+  ticket: LiveExecutionTicket,
+  options: LiveDebugTicketGuardOptions,
+): LiveDebugTicketGuard {
+  const authority = takeTicket(ticket)
+  if (!authority || authority.suite) {
+    throw new Error(
+      'Live debugging needs a new single-run ticket. Suite tickets cannot start a debug session.',
+    )
+  }
+  assertDebugEnvironment(ticket.environment, options.policy)
+  const guard = Object.freeze({
+    assertBeforeStep() {
+      if (options.isTicketStillValid() !== true || !authorityIsCurrent(authority, enterpriseOne)) {
+        throw new Error(STALE_RUN)
+      }
+      assertDebugEnvironment(ticket.environment, options.policy)
+    },
+  })
+  debugGrants.set(guard, authority)
+  return guard
+}
+
+export function claimDebugSession(
+  guard: LiveDebugTicketGuard,
+  doc: OrchestrationDocument,
+  session: StudioReadSession,
+  payload: Payload,
+): void {
+  const grant = debugGrants.get(guard)
+  debugGrants.delete(guard)
+  if (!grant) {
+    throw new Error('Review the run again to get a new live debugging ticket.')
+  }
+  const { target, doc: reviewed } = grant.request
+  if (
+    session.environment !== target.environment ||
+    executionOrigin(session.endpoint) !== target.hostOrigin ||
+    session.username !== grant.ports.enterpriseOne.user.userId ||
+    doc.omwObjectName !== target.omwObjectName ||
+    doc.sourceFingerprint !== reviewed.sourceFingerprint ||
+    canonicalPayloadKey(payload) !== grant.payloadKey ||
+    Object.keys(payload).some((key) => key.startsWith('jde__debug'))
+  ) {
+    throw new Error(STALE_RUN)
+  }
 }
 
 export async function executeLiveOrchestration(

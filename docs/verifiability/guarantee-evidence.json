@@ -7,6 +7,22 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "keeps native groups, duplicate names, last output and root trace identity"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "reports native errors instead of completing a failed debug step"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "allows cleanup after review expiry and surfaces a rejected stop"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "records an HTTP failure in the debug snapshot"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/deployment-graph-ui.test.tsx",
             "name": "lists an omitted exception orchestration and confirms its write before live execution"
           },
@@ -373,6 +389,34 @@
       "title": "Effects land where the screen says",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "consumes one genuine single-run ticket and rejects forged, copied and suite tickets"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "blocks production tickets and rechecks environment policy before dispatch"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "rejects changes to the reviewed connection, environment, route and Studio session"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "prevents replay and substitution of the reviewed inputs"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "rejects stale reviews at start, step and continue without dispatch"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "posts native controls and forwards the server debug id through stop"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "checks the review after serializing the debug inputs"
+          },
           {
             "file": "packages/rondo-orchestrator/src/deployment-graph-ui.test.tsx",
             "name": "isolates same-ID LEX and SREQ effects across a connection switch with a late LEX reply"

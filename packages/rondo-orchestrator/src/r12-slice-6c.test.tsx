@@ -2,8 +2,12 @@
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
+import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
+
 import {
   applyCanvasCommand,
+  admitLiveExecution,
+  createLiveDebugTicketGuard,
   createLiveStudioDebugController,
   createOfflineStudioClient,
   createStepBaseline,
@@ -304,9 +308,41 @@ describe('R12 slice 6c: lint jumps, variable lineage and live debugger paths use
     }
 
     const rootRequests: Record<string, unknown>[] = []
+    async function admitDebug(payload: Record<string, unknown>) {
+      const { client } = createFakeOrchestrationClient(async () => ({}))
+      const enterpriseOne = { client, user: { userId: 'JDE', environment: 'JDV920' } }
+      const admission = await admitLiveExecution(
+        { enterpriseOne },
+        {
+          doc,
+          payload,
+          target: {
+            omwObjectName: doc.omwObjectName,
+            orchestrationName: doc.name,
+            environment: 'JDV920',
+            catalogEnvironment: 'JDV920',
+            hostOrigin: 'http://localhost:7077',
+            catalogOrigin: 'http://localhost:7077',
+            ambiguousName: false,
+            verifiedOmwIdentity: true,
+            metadataStale: false,
+            hasUnsavedDraftEdits: false,
+            confirmedDeployedVersionDespiteDraft: false,
+            confirmedByOperator: true,
+          },
+        },
+      )
+      if (admission.status !== 'admitted') {
+        throw new Error('Expected live debug admission')
+      }
+      return createLiveDebugTicketGuard(enterpriseOne, admission.ticket, {
+        isTicketStillValid: () => true,
+      })
+    }
     const rootDbg = createLiveStudioDebugController(
       { doc, stepIndex },
       {
+        ticketGuard: await admitDebug({}),
         allowInsecureHttp: true,
         session,
         fetch: async (_input, init) => {
@@ -339,6 +375,7 @@ describe('R12 slice 6c: lint jumps, variable lineage and live debugger paths use
     const nestedDbg = createLiveStudioDebugController(
       { doc, stepIndex },
       {
+        ticketGuard: await admitDebug({}),
         allowInsecureHttp: true,
         session,
         fetch: async (_input, init) => {

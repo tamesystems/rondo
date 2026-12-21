@@ -267,6 +267,8 @@ export {
   toggleSchedulerJobStatus,
   type DebugDocumentView,
   type DebugSessionSnapshot,
+  type DebugVariableGroup,
+  type LiveDebugControllerOptions,
   type FailedRunRecord,
   type LiveDebugProtocolOptions,
   type OrchestrationDebugController,
@@ -330,6 +332,7 @@ export {
 } from './explorer.ts'
 export {
   admitLiveExecution,
+  createLiveDebugTicketGuard,
   buildSanitizedGoldenFixture,
   executeLiveOrchestration,
   executionOrigin,
@@ -342,6 +345,8 @@ export {
   type ExecutionPreflightDecision,
   type ExecutionPreflightStatus,
   type ExecutionTargetBinding,
+  type LiveDebugTicketGuard,
+  type LiveDebugTicketGuardOptions,
   type LiveExecutionAdmission,
   type LiveExecutionOptions,
   type LiveExecutionPorts,

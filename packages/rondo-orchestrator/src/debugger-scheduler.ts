@@ -9,7 +9,12 @@ import type { OrchestrationDocument } from './graph-ir.ts'
 import { validateAndSimulateContract, type DryRunTraceStep } from './impact.ts'
 import type { StepIndex, StepKey } from './step-index.ts'
 import { STUDIO_AUTH_DEVICE, type StudioReadSession } from './studio-client.ts'
-import { isWriteAllowedEnvironment, type StudioWritePolicy } from './studio-write-client.ts'
+import type { StudioWritePolicy } from './studio-write-client.ts'
+import {
+  assertDebugEnvironment,
+  claimDebugSession,
+  type LiveDebugTicketGuard,
+} from './test-suites.ts'
 import { stepNodeKeyMap } from './workbench-doc.ts'
 
 // Interactive Step Debugger (local simulation + Oracle 9.2.26.2 `/jderest/studio/client/orchestrator`
@@ -20,6 +25,11 @@ export interface DebugDocumentView {
   readonly stepIndex: StepIndex
 }
 
+export interface DebugVariableGroup {
+  readonly label: string
+  readonly entries: readonly { readonly name: string; readonly value: unknown }[]
+}
+
 export interface DebugSessionSnapshot {
   readonly mode: 'local' | 'live'
   readonly status: 'idle' | 'paused' | 'completed' | 'stopped' | 'error'
@@ -28,6 +38,8 @@ export interface DebugSessionSnapshot {
   readonly currentStepId?: string | undefined
   readonly currentStepName?: string | undefined
   readonly breakpoints: readonly StepKey[]
+  readonly variableGroups: readonly DebugVariableGroup[]
+  readonly lastStepOutput?: unknown
   readonly watchVariables: Readonly<Record<string, unknown>>
   readonly executedSteps: readonly DryRunTraceStep[]
   readonly errorMessage?: string | undefined
@@ -58,6 +70,7 @@ export function createLocalDebugController(
     currentStepIndex: -1,
     breakpoints: [],
     watchVariables: {},
+    variableGroups: [],
     executedSteps: [],
   }
 
@@ -119,6 +132,7 @@ export function createLocalDebugController(
         currentStepIndex: -1,
         breakpoints: [],
         watchVariables: { ...sim.normalizedPayload },
+        variableGroups: [],
         executedSteps: [],
       }
       return advanceTo(0)
@@ -161,30 +175,43 @@ export interface LiveDebugProtocolOptions extends ParseAisEndpointOptions {
   readonly fetch?: typeof globalThis.fetch | undefined
 }
 
+export interface LiveDebugControllerOptions extends LiveDebugProtocolOptions {
+  readonly ticketGuard: LiveDebugTicketGuard
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function extractDebugDataVars(reply: Record<string, unknown>, vars: Record<string, unknown>): void {
-  const groups = reply['jde__debugData']
+function extractDebugDataVars(
+  groups: unknown,
+  vars: Record<string, unknown>,
+): DebugVariableGroup[] {
+  const result: DebugVariableGroup[] = []
   if (!Array.isArray(groups)) {
-    return
+    return result
   }
   for (const group of groups) {
     if (!isPlainRecord(group)) {
       continue
     }
-    for (const entries of Object.values(group)) {
-      if (!Array.isArray(entries)) {
+    for (const [label, items] of Object.entries(group)) {
+      if (!Array.isArray(items)) {
         continue
       }
-      for (const item of entries) {
+      const entries = []
+      for (const item of items) {
         if (isPlainRecord(item) && typeof item['name'] === 'string' && item['name'] !== '') {
           vars[item['name']] = item['value']
+          entries.push({ name: item['name'], value: item['value'] })
         }
+      }
+      if (label.trim() && entries.length > 0) {
+        result.push({ label, entries })
       }
     }
   }
+  return result
 }
 
 function liveRootServerPathKeyMap(
@@ -240,7 +267,8 @@ function mergeLiveDebugReply(
   const rawNext = reply['jde__debugNextStep']
   const nextStep = typeof rawNext === 'string' && rawNext !== '' ? rawNext : undefined
   const vars: Record<string, unknown> = { ...prev.watchVariables }
-  extractDebugDataVars(reply, vars)
+  const variableGroups = extractDebugDataVars(reply['jde__debugData'], vars)
+  const lastStepOutput = reply['jde__debugLastStepOutput']
   for (const [k, v] of Object.entries(reply)) {
     if (!k.startsWith('jde__debug') && k !== 'jde__stepMap') {
       vars[k] = v
@@ -248,40 +276,115 @@ function mergeLiveDebugReply(
   }
   const executedSteps = parseLiveDebugTraceSteps(reply, prev.executedSteps, keyByServerPath)
   const pausedOnInit = isInitReply && Array.isArray(reply['jde__debugData'])
-  if (!nextStep && !pausedOnInit) {
-    return {
-      ...prev,
-      status: 'completed',
-      currentStepIndex: nextIndex,
-      currentStepKey: undefined,
-      currentStepId: undefined,
-      currentStepName: undefined,
-      watchVariables: vars,
-      executedSteps,
-      errorMessage: undefined,
-    }
-  }
-  const activeStep = nextStep ?? '0'
+  const activeStep = nextStep ?? (pausedOnInit ? '0' : undefined)
   return {
     ...prev,
-    status: 'paused',
+    status: activeStep === undefined ? 'completed' : 'paused',
     currentStepIndex: nextIndex,
-    currentStepKey: keyByServerPath.get(activeStep),
+    currentStepKey: activeStep === undefined ? undefined : keyByServerPath.get(activeStep),
     currentStepId: activeStep,
     currentStepName: activeStep,
+    variableGroups,
+    lastStepOutput,
     watchVariables: vars,
     executedSteps,
     errorMessage: undefined,
   }
 }
 
+function parseDebugReply(parsed: unknown): Record<string, unknown> {
+  if (!isPlainRecord(parsed)) {
+    throw new Error(
+      'Studio returned an unreadable debug reply. Check JD Edwards before continuing.',
+    )
+  }
+  for (const error of [parsed['jde__debugError'], parsed['error']]) {
+    if (error === undefined || error === null || error === false || error === '') {
+      continue
+    }
+    const message = isPlainRecord(error) ? error['message'] : error
+    throw new Error(
+      typeof message === 'string' && message.trim()
+        ? message
+        : 'Studio reported a debug error. Check JD Edwards before continuing.',
+    )
+  }
+  return parsed
+}
+
+function assertStudioSession(session: StudioReadSession, options: LiveDebugProtocolOptions): void {
+  const current = options.session
+  assertDebugEnvironment(current.environment, options.policy)
+  if (
+    session.endpoint !== current.endpoint ||
+    session.environment !== current.environment ||
+    session.username !== current.username ||
+    session.token !== current.token ||
+    session.role !== current.role ||
+    session.deviceName !== current.deviceName
+  ) {
+    throw new Error('The Studio connection changed. Review the run again.')
+  }
+}
+
+function debugTransport(
+  omwObjectName: string,
+  session: StudioReadSession,
+  options: LiveDebugProtocolOptions,
+) {
+  const origin = parseAisEndpoint(session.endpoint, options).replace(/\/jderest$/i, '')
+  const url = `${origin}/jderest/studio/client/orchestrator/${encodeURIComponent(omwObjectName)}`
+  const fetch = options.fetch ?? globalThis.fetch
+  return async (body: Record<string, unknown>, beforeSend: () => void) => {
+    const parsed = await sendAisJsonRequest({
+      url,
+      method: 'POST',
+      headers: {
+        'Accept-Encoding': 'identity',
+        'jde-AIS-Auth': session.token,
+        'jde-AIS-Auth-Device': session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
+        'jde-User-Name': session.username,
+      },
+      body,
+      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      fetch,
+      label: `Studio debug (${omwObjectName})`,
+      beforeSend,
+    })
+    return parseDebugReply(parsed)
+  }
+}
+
+function snapshotDebugInputs(payload: unknown): Record<string, unknown> {
+  const inputs: unknown = JSON.parse(JSON.stringify(payload))
+  if (!isPlainRecord(inputs)) {
+    throw new Error('Review the live debugging inputs again.')
+  }
+  return inputs
+}
+
+function debugBreakpointPaths(
+  keys: readonly StepKey[],
+  serverPathByKey: ReadonlyMap<StepKey, string>,
+): string {
+  return keys
+    .map((key) => {
+      const serverPath = serverPathByKey.get(key)
+      if (serverPath === undefined) {
+        throw new Error('Live debugger has no proven server path for this breakpoint.')
+      }
+      return serverPath
+    })
+    .join(',')
+}
+
 /**
- * Live Oracle 9.2.26.2 Studio debugger client (`/jderest/studio/client/orchestrator/{nameOrOmwId}`)
+ * Live Oracle 9.2.26.2 Studio debugger client (`/jderest/studio/client/orchestrator/{omwObjectName}`)
  * gated strictly behind DV/Sandbox environment policy because live debugging executes real JDE steps.
  */
 export function createLiveStudioDebugController(
   view: DebugDocumentView,
-  options: LiveDebugProtocolOptions,
+  options: LiveDebugControllerOptions,
 ): OrchestrationDebugController {
   const { doc, stepIndex } = view
   const keyByServerPath = liveRootServerPathKeyMap(doc, stepIndex)
@@ -289,9 +392,13 @@ export function createLiveStudioDebugController(
   for (const [serverPath, key] of keyByServerPath) {
     serverPathByKey.set(key, serverPath)
   }
-  const origin = parseAisEndpoint(options.session.endpoint, options).replace(/\/jderest$/i, '')
-  const fetchFn = options.fetch ?? globalThis.fetch
+  const { ticketGuard } = options
+  const session = { ...options.session }
+  const { omwObjectName, sourceFingerprint } = doc
+  const send = debugTransport(omwObjectName, session, options)
   const breakpoints = new Set<StepKey>()
+  let debugId: string | number | undefined
+  let started = false
   let lastPayload: Readonly<Record<string, unknown>> = {}
   let snap: DebugSessionSnapshot = {
     mode: 'live',
@@ -299,6 +406,7 @@ export function createLiveStudioDebugController(
     currentStepIndex: -1,
     breakpoints: [],
     watchVariables: {},
+    variableGroups: [],
     executedSteps: [],
   }
 
@@ -306,42 +414,43 @@ export function createLiveStudioDebugController(
     return stepIndex.keys.filter((key) => breakpoints.has(key))
   }
 
-  function requestBreakpoints(): string {
-    return activeBreakpoints()
-      .map((key) => {
-        const serverPath = serverPathByKey.get(key)
-        if (serverPath === undefined) {
-          throw new Error('Live debugger has no proven server path for this breakpoint.')
-        }
-        return serverPath
-      })
-      .join(',')
-  }
-
   async function callDebugEndpoint(
     controls: Record<string, unknown>,
+    payload?: Readonly<Record<string, unknown>>,
   ): Promise<Record<string, unknown>> {
-    if (!isWriteAllowedEnvironment(options.session.environment, options.policy)) {
-      throw new Error(
-        `Live debugging is blocked in "${options.session.environment}" because execution can mutate JDE records. Switch to a DV/Sandbox environment.`,
-      )
+    try {
+      const init = controls['jde__debugInit'] === true
+      const stop = controls['jde__debugStop'] === true
+      const inputs = init ? snapshotDebugInputs(payload) : lastPayload
+      const reply = await send({ ...inputs, ...controls, jde__debugId: debugId }, () => {
+        if (!stop) {
+          ticketGuard.assertBeforeStep()
+          if (doc.omwObjectName !== omwObjectName || doc.sourceFingerprint !== sourceFingerprint) {
+            throw new Error('The deployed definition changed. Review the run again.')
+          }
+        }
+        assertStudioSession(session, options)
+        if (init) {
+          claimDebugSession(ticketGuard, doc, session, inputs)
+          lastPayload = inputs
+          started = true
+        } else if (!started || (!stop && snap.status !== 'paused')) {
+          throw new Error('Start a new live debugging session before continuing.')
+        }
+      })
+      const id = reply['jde__debugId']
+      if (typeof id === 'string' || typeof id === 'number') {
+        debugId = id
+      }
+      return reply
+    } catch (error) {
+      snap = {
+        ...snap,
+        status: 'error',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      }
+      throw error
     }
-    const url = `${origin}/jderest/studio/client/orchestrator/${encodeURIComponent(doc.omwObjectName)}`
-    const parsed = await sendAisJsonRequest({
-      url,
-      method: 'POST',
-      headers: {
-        'Accept-Encoding': 'identity',
-        'jde-AIS-Auth': options.session.token,
-        'jde-AIS-Auth-Device': options.session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
-        'jde-User-Name': options.session.username,
-      },
-      body: { ...lastPayload, ...controls },
-      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      fetch: fetchFn,
-      label: `Studio debug (${doc.omwObjectName})`,
-    })
-    return isPlainRecord(parsed) ? parsed : {}
   }
 
   return {
@@ -376,12 +485,14 @@ export function createLiveStudioDebugController(
     },
 
     async start(payload) {
-      lastPayload = payload
-      const reply = await callDebugEndpoint({
-        jde__debugInit: true,
-        jde__debugBreakpoints: requestBreakpoints(),
-        jde__debugInputsShown: true,
-      })
+      const reply = await callDebugEndpoint(
+        {
+          jde__debugInit: true,
+          jde__debugBreakpoints: debugBreakpointPaths(activeBreakpoints(), serverPathByKey),
+          jde__debugInputsShown: true,
+        },
+        payload,
+      )
       snap = mergeLiveDebugReply(snap, reply, 0, true, keyByServerPath)
       return snap
     },
@@ -389,7 +500,7 @@ export function createLiveStudioDebugController(
     async stepNext() {
       const reply = await callDebugEndpoint({
         jde__debugStepInto: true,
-        jde__debugBreakpoints: requestBreakpoints(),
+        jde__debugBreakpoints: debugBreakpointPaths(activeBreakpoints(), serverPathByKey),
       })
       snap = mergeLiveDebugReply(snap, reply, snap.currentStepIndex + 1, false, keyByServerPath)
       return snap
@@ -398,15 +509,23 @@ export function createLiveStudioDebugController(
     async continueToBreakpoint() {
       const reply = await callDebugEndpoint({
         jde__debugStepInto: false,
-        jde__debugBreakpoints: requestBreakpoints(),
+        jde__debugBreakpoints: debugBreakpointPaths(activeBreakpoints(), serverPathByKey),
       })
       snap = mergeLiveDebugReply(snap, reply, snap.currentStepIndex + 1, false, keyByServerPath)
       return snap
     },
 
     async stop() {
-      await callDebugEndpoint({ jde__debugStop: true }).catch(() => undefined)
-      snap = { ...snap, status: 'stopped', currentStepId: undefined, currentStepName: undefined }
+      await callDebugEndpoint({ jde__debugStop: true })
+      started = false
+      snap = {
+        ...snap,
+        status: 'stopped',
+        currentStepKey: undefined,
+        currentStepId: undefined,
+        currentStepName: undefined,
+        errorMessage: undefined,
+      }
       return snap
     },
   }

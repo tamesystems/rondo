@@ -5,6 +5,8 @@ import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import {
   buildSampleContractPayload,
   buildSanitizedGoldenFixture,
+  admitLiveExecution,
+  createLiveDebugTicketGuard,
   createLiveStudioDebugController,
   createLocalDebugController,
   createOfflineSchedulerJobs,
@@ -199,9 +201,41 @@ describe('Orchestrator Studio Phase O-4: narrative explorer, test suites, step d
     expect(sDone.status).toBe('completed')
 
     // Live debugger blocks PD environments
+    async function admitDebug(payload: Record<string, unknown>) {
+      const { client } = createFakeOrchestrationClient(async () => ({}))
+      const enterpriseOne = { client, user: { userId: 'JDE', environment: 'JDV920' } }
+      const admission = await admitLiveExecution(
+        { enterpriseOne },
+        {
+          doc,
+          payload,
+          target: {
+            omwObjectName: doc.omwObjectName,
+            orchestrationName: doc.name,
+            environment: 'JDV920',
+            catalogEnvironment: 'JDV920',
+            hostOrigin: 'http://localhost:7077',
+            catalogOrigin: 'http://localhost:7077',
+            ambiguousName: false,
+            verifiedOmwIdentity: true,
+            metadataStale: false,
+            hasUnsavedDraftEdits: false,
+            confirmedDeployedVersionDespiteDraft: false,
+            confirmedByOperator: true,
+          },
+        },
+      )
+      if (admission.status !== 'admitted') {
+        throw new Error('Expected live debug admission')
+      }
+      return createLiveDebugTicketGuard(enterpriseOne, admission.ticket, {
+        isTicketStillValid: () => true,
+      })
+    }
     const pdDbg = createLiveStudioDebugController(
       { doc, stepIndex },
       {
+        ticketGuard: await admitDebug({}),
         allowInsecureHttp: true,
         session: {
           endpoint: 'http://localhost:7077',
@@ -220,6 +254,7 @@ describe('Orchestrator Studio Phase O-4: narrative explorer, test suites, step d
     const dvDbg = createLiveStudioDebugController(
       { doc, stepIndex },
       {
+        ticketGuard: await admitDebug({ ItemNumber: '210' }),
         allowInsecureHttp: true,
         session: {
           endpoint: 'http://localhost:7077',

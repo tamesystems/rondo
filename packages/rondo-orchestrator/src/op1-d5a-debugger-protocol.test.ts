@@ -1,0 +1,278 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
+
+import {
+  admitLiveExecution,
+  createLiveDebugTicketGuard,
+  createLiveStudioDebugController,
+  createStepBaseline,
+  foldStepIdentity,
+  parseOrchestrationMetadata,
+} from './core.ts'
+
+const endpoint = 'https://dv.example.test'
+const doc = parseOrchestrationMetadata(
+  {
+    name: 'Debug',
+    orchestrationSteps: [
+      { name: 'First', type: 'Notification' },
+      { name: 'Second', type: 'Notification' },
+    ],
+  },
+  { name: 'Debug', omwObjectName: 'ORC_DEBUG' },
+)
+const stepIndex = foldStepIdentity(
+  createStepBaseline({ namespace: 'debug', snapshot: doc.rawSnapshot }),
+  [],
+).index
+const payload = { ProductCode: '00' }
+
+async function admit(environment = 'JDV920', suite = false) {
+  const { client } = createFakeOrchestrationClient(async () => ({}))
+  const enterpriseOne = { client, user: { userId: 'JDE', environment }, targetIdentity: endpoint }
+  const discoveredOrchestrations = [
+    {
+      name: doc.name,
+      omwObjectName: doc.omwObjectName,
+      description: '',
+      inputs: [],
+      inputFormat: undefined,
+    },
+  ]
+  const admission = await admitLiveExecution(
+    { enterpriseOne, discoveredOrchestrations },
+    {
+      doc,
+      target: {
+        omwObjectName: doc.omwObjectName,
+        orchestrationName: doc.name,
+        environment,
+        catalogEnvironment: environment,
+        hostOrigin: endpoint,
+        catalogOrigin: endpoint,
+        ambiguousName: false,
+        verifiedOmwIdentity: true,
+        metadataStale: false,
+        hasUnsavedDraftEdits: false,
+        confirmedDeployedVersionDespiteDraft: false,
+        confirmedByOperator: true,
+      },
+      ...(suite ? { cases: [] } : { payload }),
+    },
+  )
+  if (admission.status !== 'admitted') {
+    throw new Error(JSON.stringify(admission))
+  }
+  return { enterpriseOne, ticket: admission.ticket, discoveredOrchestrations }
+}
+
+async function debug(replies: unknown[] = [], status = 200) {
+  const admission = await admit()
+  const session = { endpoint, environment: 'JDV920', username: 'JDE', role: '*ALL', token: 'test' }
+  const review = { current: true }
+  const ticketGuard = createLiveDebugTicketGuard(admission.enterpriseOne, admission.ticket, {
+    isTicketStillValid: () => review.current,
+  })
+  const requests: { url: string; body: Record<string, unknown> }[] = []
+  const controller = createLiveStudioDebugController(
+    { doc, stepIndex },
+    {
+      session,
+      ticketGuard,
+      fetch: async (url, init) => {
+        if (typeof url !== 'string' || typeof init?.body !== 'string') {
+          throw new Error('Expected a Studio URL and JSON body')
+        }
+        requests.push({ url, body: JSON.parse(init.body) })
+        return Response.json(replies.shift() ?? { jde__debugNextStep: '1' }, { status })
+      },
+    },
+  )
+  return { controller, review, requests, session, ticketGuard, ...admission }
+}
+
+describe('Studio live debug protocol', () => {
+  it('consumes one genuine single-run ticket and rejects forged, copied and suite tickets', async () => {
+    const { enterpriseOne, ticket } = await admit()
+    const options = { isTicketStillValid: () => true }
+    const guard = createLiveDebugTicketGuard(enterpriseOne, ticket, options)
+    expect(() => guard.assertBeforeStep()).not.toThrow()
+    for (const invalid of [ticket, { ...ticket }, { ...ticket, nonce: 'forged' }]) {
+      expect(() => createLiveDebugTicketGuard(enterpriseOne, invalid, options)).toThrow(/ticket/i)
+    }
+    const suite = await admit('JDV920', true)
+    expect(() => createLiveDebugTicketGuard(suite.enterpriseOne, suite.ticket, options)).toThrow(
+      /suite/i,
+    )
+  })
+
+  it('blocks production tickets and rechecks environment policy before dispatch', async () => {
+    const { enterpriseOne, ticket } = await admit('JPD920')
+    expect(() =>
+      createLiveDebugTicketGuard(enterpriseOne, ticket, { isTicketStillValid: () => true }),
+    ).toThrow(/blocked in "JPD920"/)
+    const dv = await admit()
+    const policy = { allowedEnvironmentPattern: /DV/ }
+    const guard = createLiveDebugTicketGuard(dv.enterpriseOne, dv.ticket, {
+      isTicketStillValid: () => true,
+      policy,
+    })
+    guard.assertBeforeStep()
+    policy.allowedEnvironmentPattern = /SANDBOX/
+    expect(() => guard.assertBeforeStep()).toThrow(/blocked in "JDV920"/)
+  })
+
+  it('rejects changes to the reviewed connection, environment, route and Studio session', async () => {
+    for (const change of [
+      (run: Awaited<ReturnType<typeof debug>>) => {
+        run.enterpriseOne.targetIdentity = 'https://elsewhere.test'
+      },
+      (run: Awaited<ReturnType<typeof debug>>) => {
+        run.enterpriseOne.user.environment = 'JPD920'
+      },
+      (run: Awaited<ReturnType<typeof debug>>) => {
+        run.discoveredOrchestrations.length = 0
+      },
+      (run: Awaited<ReturnType<typeof debug>>) => {
+        run.session.endpoint = 'https://elsewhere.test'
+      },
+      (run: Awaited<ReturnType<typeof debug>>) => {
+        run.session.environment = 'JPD920'
+      },
+    ]) {
+      const run = await debug()
+      await run.controller.start(payload)
+      change(run)
+      await expect(run.controller.stepNext()).rejects.toThrow(/changed|blocked/)
+      expect(run.requests).toHaveLength(1)
+      expect(run.controller.getSnapshot().status).toBe('error')
+    }
+  })
+
+  it('prevents replay and substitution of the reviewed inputs', async () => {
+    const run = await debug()
+    await expect(run.controller.start({ ProductCode: '01' })).rejects.toThrow(/changed/)
+    expect(run.requests).toHaveLength(0)
+    const second = await debug()
+    await second.controller.start(payload)
+    await expect(second.controller.start(payload)).rejects.toThrow(/ticket/i)
+    expect(second.requests).toHaveLength(1)
+  })
+
+  it('rejects stale reviews at start, step and continue without dispatch', async () => {
+    for (const action of ['start', 'stepNext', 'continueToBreakpoint'] as const) {
+      const { controller, review, requests } = await debug()
+      if (action !== 'start') {
+        await controller.start(payload)
+      }
+      review.current = false
+      await expect(controller[action](payload)).rejects.toThrow(/reviewed run changed/i)
+      expect(requests).toHaveLength(action === 'start' ? 0 : 1)
+      expect(controller.getSnapshot()).toMatchObject({
+        status: 'error',
+        errorMessage: expect.stringMatching(/reviewed run changed/i),
+      })
+    }
+  })
+
+  it('keeps native groups, duplicate names, last output and root trace identity', async () => {
+    const inputs = [{ name: 'ProductCode', value: '00' }]
+    const outputs = [{ name: 'ProductCode', value: '01' }]
+    const { controller } = await debug([
+      {
+        jde__debugData: [{ 'Orchestration Inputs': inputs, Empty: [] }, { Result: outputs }],
+        jde__debugLastStepOutput: { Result: '01' },
+        jde__debugTrace: '0|1',
+      },
+    ])
+    const snap = await controller.start(payload)
+    expect(snap.variableGroups).toEqual([
+      { label: 'Orchestration Inputs', entries: inputs },
+      { label: 'Result', entries: outputs },
+    ])
+    expect(snap.watchVariables).toEqual({ ProductCode: '01' })
+    expect(snap.lastStepOutput).toEqual({ Result: '01' })
+    expect(snap.executedSteps.map((step) => step.stepKey)).toEqual(stepIndex.keys)
+  })
+
+  it('posts native controls and forwards the server debug id through stop', async () => {
+    const { controller, requests } = await debug([
+      { jde__debugId: 'first', jde__debugNextStep: '0' },
+      { jde__debugId: 'second', jde__debugNextStep: '1' },
+    ])
+    for (const key of stepIndex.keys) {
+      controller.toggleBreakpoint(key)
+    }
+    await controller.start(payload)
+    await controller.stepNext()
+    await controller.continueToBreakpoint()
+    await controller.stop()
+    expect(requests.map((r) => r.url)).toEqual(
+      Array(4).fill(endpoint + '/jderest/studio/client/orchestrator/ORC_DEBUG'),
+    )
+    expect(requests.map((r) => r.body)).toEqual([
+      {
+        ...payload,
+        jde__debugInit: true,
+        jde__debugBreakpoints: '0,1',
+        jde__debugInputsShown: true,
+      },
+      { ...payload, jde__debugStepInto: true, jde__debugBreakpoints: '0,1', jde__debugId: 'first' },
+      {
+        ...payload,
+        jde__debugStepInto: false,
+        jde__debugBreakpoints: '0,1',
+        jde__debugId: 'second',
+      },
+      { ...payload, jde__debugStop: true, jde__debugId: 'second' },
+    ])
+  })
+
+  it('reports native errors instead of completing a failed debug step', async () => {
+    for (const reply of [{ jde__debugError: 'Rejected' }, { error: 'Rejected' }]) {
+      const { controller } = await debug([{ jde__debugNextStep: '0' }, reply])
+      await controller.start(payload)
+      await expect(controller.stepNext()).rejects.toThrow('Rejected')
+      expect(controller.getSnapshot()).toMatchObject({ status: 'error', errorMessage: 'Rejected' })
+    }
+  })
+
+  it('allows cleanup after review expiry and surfaces a rejected stop', async () => {
+    const { controller, review, requests } = await debug([
+      { jde__debugNextStep: '0', jde__debugId: 42 },
+      { error: { message: 'Stop rejected' } },
+    ])
+    await controller.start(payload)
+    review.current = false
+    await expect(controller.continueToBreakpoint()).rejects.toThrow(/changed/)
+    await expect(controller.stop()).rejects.toThrow('Stop rejected')
+    expect(requests[1]?.body).toEqual({ ...payload, jde__debugStop: true, jde__debugId: 42 })
+    expect(controller.getSnapshot()).toMatchObject({
+      status: 'error',
+      errorMessage: 'Stop rejected',
+    })
+  })
+
+  it('checks the review after serializing the debug inputs', async () => {
+    const { controller, review, requests } = await debug()
+    await expect(
+      controller.start({
+        toJSON() {
+          review.current = false
+          return payload
+        },
+      }),
+    ).rejects.toThrow(/changed/)
+    expect(requests).toHaveLength(0)
+  })
+
+  it('records an HTTP failure in the debug snapshot', async () => {
+    const { controller } = await debug([{}], 503)
+    await expect(controller.start(payload)).rejects.toThrow(/503/)
+    expect(controller.getSnapshot()).toMatchObject({
+      status: 'error',
+      errorMessage: expect.stringContaining('503'),
+    })
+  })
+})
