@@ -308,7 +308,7 @@ describe('<OrchestratorStudio /> Groovy & Logic Extension UI integration', () =>
     // Switch to Edit Code mode
     clickButton(container, 'Edit Code')
     await flushMicrotasks()
-    const textarea = container.querySelector<HTMLTextAreaElement>('#codec-custom-groovy')
+    const textarea = container.querySelector<HTMLTextAreaElement>('#custom-groovy-method')
     expect(textarea).not.toBeNull()
     expect(textarea?.value).toContain('OrchestrationAttributes')
 

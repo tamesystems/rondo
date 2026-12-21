@@ -393,19 +393,26 @@ describe('op1-b0-editor-grammar', () => {
       />,
     )
     expect(customView.container.textContent).toContain('Groovy is not installed on this server')
+    expect(customView.container.querySelectorAll('[data-component-editor-surface]')).toHaveLength(1)
     const customSurface = customView.container.querySelector<HTMLElement>(
       '[data-component-editor-surface]',
     )
     expect(customSurface).not.toBeNull()
-    const customSections = Array.from(
-      customSurface!.querySelectorAll<HTMLElement>('[data-editor-section]'),
+    expect(customSurface!.querySelector('[data-custom-script]')).not.toBeNull()
+    const customBands = Array.from(
+      customSurface!.querySelectorAll<HTMLElement>(':scope > [data-editor-band]'),
     )
-    expect(customSections.length).toBeGreaterThan(0)
-    for (const el of customSections) {
-      const cssText = rulesFor(el)
-      expect(cssText).toMatch(/border-top:\s*1px solid/)
-      expect(cssText).not.toMatch(/border-radius:|\bborder:\s*1px solid/)
+    expect(customBands.length).toBeGreaterThan(0)
+    for (const el of customBands) {
+      expect(rulesFor(el)).not.toMatch(/border-radius:|\bborder:\s*1px solid/)
     }
+    const customMoreSection = customSurface!.querySelector<HTMLElement>(
+      '#custom-more-options-body',
+    )?.parentElement
+    expect(customMoreSection).not.toBeNull()
+    const moreCss = rulesFor(customMoreSection)
+    expect(moreCss).toMatch(/border-top:\s*1px solid/)
+    expect(moreCss).not.toMatch(/border-radius:|\bborder:\s*1px solid/)
   })
 
   it('AT4: commits valid component WirePatch[] via commitComponentWirePatches in OrchestratorStudio and rejects stale tickets or baseline conflicts without mutating st.doc', async () => {

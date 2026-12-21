@@ -1,21 +1,21 @@
-import { css, type Handle, type RemixNode } from 'remix/component'
+import type { Handle, RemixNode } from 'remix/component'
 
-import { color, SelectField, TextAreaField, TextField, typeScale } from '@tamesystems/rondo-ui'
+import { assertNever } from '@tamesystems/rondo-host'
 
 import {
   applyWirePatches,
   extractKeptAsSavedEntries,
   parseComponentDocument,
-  type ConnectorDoc,
-  type CustomRequestDoc,
-  type NotificationDoc,
   type WirePatch,
 } from './component-codecs.ts'
 import * as P from './component-editor-primitives.tsx'
+import { ConnectorEditor } from './connector-editor.tsx'
+import { CustomRequestEditor } from './custom-request-editor.tsx'
 import { DataRequestEditor } from './data-request-editor.tsx'
 import { FormRequestEditor } from './form-request-editor.tsx'
-import { GroovyCodeEditor } from './GroovyCodeEditor.tsx'
 import { LogicExtensionEditor, type LogicExtensionCommitOutcome } from './LogicExtensionEditor.tsx'
+import { MessageEditor } from './message-editor.tsx'
+import { NotificationEditor } from './notification-editor.tsx'
 import { RuleEditor } from './rule-editor.tsx'
 import type { StudioReadClient } from './studio-client.ts'
 import type { StudioComponentId, UdoCatalogItem } from './udo-catalog.ts'
@@ -47,140 +47,13 @@ export interface ComponentEditorPanelProps {
   readonly onOpenComponent?: ((item: UdoCatalogItem) => void) | undefined
 }
 
-function renderCustomEditor(
-  doc: CustomRequestDoc,
-  onChange: (next: EditableComponentCodecDocument) => void,
-): RemixNode {
-  return (
-    <div data-editor-section="" mix={sectionBand}>
-      <div mix={cardTitle}>Custom Request ({doc.scriptType?.toUpperCase()})</div>
-      <SelectField
-        id="codec-custom-type"
-        label="Runtime Type"
-        value={doc.scriptType ?? ''}
-        options={[
-          { value: 'groovy', label: 'Groovy Script (AIS JVM)' },
-          { value: 'java', label: 'Deployed Java Class' },
-        ]}
-        onChange={(v) => onChange({ ...doc, scriptType: v === 'java' ? 'java' : 'groovy' })}
-      />
-      {doc.scriptType === 'java' ? (
-        <TextField
-          id="codec-custom-class"
-          label="Java Class Name"
-          value={doc.className ?? ''}
-          onChange={(val) => onChange({ ...doc, className: val || undefined })}
-        />
-      ) : (
-        <GroovyCodeEditor
-          id="codec-custom-groovy"
-          mode="custom_request"
-          label="Groovy Script Body"
-          value={doc.scriptBody}
-          onChange={(scriptBody) => onChange({ ...doc, scriptBody })}
-        />
-      )}
-    </div>
-  )
-}
-
-function renderConnectorEditor(
-  doc: ConnectorDoc,
-  onChange: (next: EditableComponentCodecDocument) => void,
-): RemixNode {
-  return (
-    <div data-editor-section="" mix={sectionBand}>
-      <div mix={cardTitle}>Connector Configuration</div>
-      <div mix={fieldGrid}>
-        <TextField
-          id="codec-conn-name"
-          label="Connection UDO"
-          value={doc.connectionName}
-          onChange={(connectionName) => onChange({ ...doc, connectionName })}
-        />
-        <SelectField
-          id="codec-conn-method"
-          label="HTTP Method"
-          value={doc.httpMethod}
-          options={['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => ({ value: m, label: m }))}
-          onChange={(httpMethod) => onChange({ ...doc, httpMethod })}
-        />
-        <TextField
-          id="codec-conn-path"
-          label="Endpoint Path"
-          value={doc.endpointPath}
-          onChange={(endpointPath) => onChange({ ...doc, endpointPath })}
-        />
-      </div>
-      <TextAreaField
-        id="codec-conn-body"
-        label="Body Template"
-        rows={4}
-        value={doc.bodyTemplate ?? ''}
-        onChange={(val) => onChange({ ...doc, bodyTemplate: val || undefined })}
-      />
-    </div>
-  )
-}
-
-function renderNotificationEditor(
-  doc: NotificationDoc,
-  onChange: (next: EditableComponentCodecDocument) => void,
-): RemixNode {
-  return (
-    <div data-editor-section="" mix={sectionBand}>
-      <div mix={cardTitle}>Notification / Message Template</div>
-      <TextField
-        id="codec-ntf-subject"
-        label="Subject"
-        value={doc.subject}
-        onChange={(subject) => onChange({ ...doc, subject })}
-      />
-      <TextAreaField
-        id="codec-ntf-body"
-        label="Body"
-        rows={4}
-        value={doc.body}
-        onChange={(body) => onChange({ ...doc, body })}
-      />
-      <div mix={fieldGrid}>
-        <TextField
-          id="codec-ntf-app"
-          label="Shortcut application"
-          hint="For example, P4113"
-          value={doc.shortcutApp ?? ''}
-          onChange={(val) => onChange({ ...doc, shortcutApp: val || undefined })}
-        />
-        <TextField
-          id="codec-ntf-form"
-          label="Shortcut form"
-          value={doc.shortcutForm ?? ''}
-          onChange={(val) => onChange({ ...doc, shortcutForm: val || undefined })}
-        />
-      </div>
-    </div>
-  )
-}
-
-function editorNotices(p: ComponentEditorPanelProps): readonly RemixNode[] {
-  const { doc } = p
-  const isGroovy = doc.kind === 'custom_request' && doc.scriptType !== 'java'
-  return [
-    isGroovy && p.scriptRuntimeAvailability
-      ? P.renderScriptRuntimeNotice('groovy', p.scriptRuntimeAvailability)
-      : null,
-    p.readOnly ? P.renderEditorReadOnlyBanner({ editable: false, canReserve: false }) : null,
-  ]
-}
-
 function renderDirectComponentEditor(
-  doc: Extract<
-    EditableComponentCodecDocument,
-    { readonly kind: 'data_request' | 'form_request' | 'rule' }
-  >,
+  doc: Exclude<EditableComponentCodecDocument, { readonly kind: 'logic_extension' }>,
   p: ComponentEditorPanelProps,
 ): RemixNode {
   const { studioClient, onChange, environment, readOnly = false } = p
+  const searchComponents = p.onSearchComponents
+  const offline = studioClient.mode === 'offline'
   const onPatchWire =
     p.onPatchWire ??
     ((patches: readonly WirePatch[]) => {
@@ -193,43 +66,109 @@ function renderDirectComponentEditor(
         onChange(next)
       }
     })
-  if (doc.kind === 'rule') {
-    return (
-      <RuleEditor
-        rawSnapshot={doc.rawSnapshot}
-        readOnly={readOnly}
-        scriptRuntimeAvailability={p.scriptRuntimeAvailability}
-        onPatchWire={onPatchWire}
-      />
-    )
+  switch (doc.kind) {
+    case 'rule':
+      return (
+        <RuleEditor
+          rawSnapshot={doc.rawSnapshot}
+          readOnly={readOnly}
+          scriptRuntimeAvailability={p.scriptRuntimeAvailability}
+          onPatchWire={onPatchWire}
+        />
+      )
+    case 'data_request':
+      return (
+        <DataRequestEditor
+          rawSnapshot={doc.rawSnapshot}
+          studioClient={studioClient}
+          environment={environment}
+          readOnly={readOnly}
+          onPatchWire={onPatchWire}
+        />
+      )
+    case 'form_request':
+      return (
+        <FormRequestEditor
+          rawSnapshot={doc.rawSnapshot}
+          studioClient={studioClient}
+          environment={environment}
+          readOnly={readOnly}
+          onPatchWire={onPatchWire}
+          recorderDoc={doc}
+          onApplyRecorded={onChange}
+        />
+      )
+    case 'connector':
+      return (
+        <ConnectorEditor
+          rawSnapshot={doc.rawSnapshot}
+          readOnly={readOnly}
+          offline={offline}
+          scriptRuntimeAvailability={p.scriptRuntimeAvailability}
+          onSearchConnections={
+            searchComponents
+              ? (query) =>
+                  searchComponents('connection', query).then((items) =>
+                    items.map((item) => ({
+                      value: item.name || item.omwObjectName,
+                      label: item.name || item.omwObjectName,
+                    })),
+                  )
+              : undefined
+          }
+          onSearchTargets={
+            searchComponents
+              ? (kind, query) =>
+                  searchComponents(kind, query).then((items) =>
+                    items.map((item) => ({
+                      value: item.omwObjectName,
+                      label: item.name,
+                    })),
+                  )
+              : undefined
+          }
+          onPatchWire={onPatchWire}
+        />
+      )
+    case 'custom_request':
+      return (
+        <CustomRequestEditor
+          rawSnapshot={doc.rawSnapshot}
+          readOnly={readOnly}
+          environment={environment}
+          offline={offline}
+          scriptRuntimeAvailability={p.scriptRuntimeAvailability}
+          onPatchWire={onPatchWire}
+        />
+      )
+    case 'message':
+      return (
+        <MessageEditor
+          rawSnapshot={doc.rawSnapshot}
+          readOnly={readOnly}
+          onPatchWire={onPatchWire}
+        />
+      )
+    case 'notification':
+      return (
+        <NotificationEditor
+          rawSnapshot={doc.rawSnapshot}
+          readOnly={readOnly}
+          environment={environment}
+          onSearchComponents={searchComponents}
+          onOpenComponent={p.onOpenComponent}
+          onPatchWire={onPatchWire}
+        />
+      )
+    default:
+      return assertNever(doc)
   }
-  if (doc.kind === 'data_request') {
-    return (
-      <DataRequestEditor
-        rawSnapshot={doc.rawSnapshot}
-        studioClient={studioClient}
-        environment={environment}
-        readOnly={readOnly}
-        onPatchWire={onPatchWire}
-      />
-    )
-  }
-  return (
-    <FormRequestEditor
-      rawSnapshot={doc.rawSnapshot}
-      studioClient={studioClient}
-      environment={environment}
-      readOnly={readOnly}
-      onPatchWire={onPatchWire}
-      recorderDoc={doc}
-      onApplyRecorded={onChange}
-    />
-  )
 }
 
 /** Visual codec editor & live read-only Studio schema assistant for non-orchestration UDOs. */
 export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) {
   return () => {
+    const p = handle.props
     const {
       doc,
       studioClient,
@@ -237,56 +176,25 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
       captureEditTicket,
       isEditTicketCurrent,
       commitComponentEditWithTicket,
-    } = handle.props
-    if (doc.kind === 'data_request' || doc.kind === 'form_request' || doc.kind === 'rule') {
-      return renderDirectComponentEditor(doc, handle.props)
+    } = p
+    if (doc.kind !== 'logic_extension') {
+      return renderDirectComponentEditor(doc, p)
     }
-    let body: RemixNode
-    switch (doc.kind) {
-      case 'custom_request':
-        body = renderCustomEditor(doc, onChange)
-        break
-      case 'connector':
-        body = renderConnectorEditor(doc, onChange)
-        break
-      case 'notification':
-      case 'message':
-        body = renderNotificationEditor(doc, onChange)
-        break
-      case 'logic_extension':
-        body = (
-          <LogicExtensionEditor
-            doc={doc}
-            studioClient={studioClient}
-            onChange={onChange}
-            captureEditTicket={captureEditTicket}
-            isEditTicketCurrent={isEditTicketCurrent}
-            commitEdit={commitComponentEditWithTicket}
-          />
-        )
-        break
-    }
-
     return P.renderComponentEditorSurface({
-      notices: editorNotices(handle.props),
-      work: body,
+      notices: [
+        p.readOnly ? P.renderEditorReadOnlyBanner({ editable: false, canReserve: false }) : null,
+      ],
+      work: (
+        <LogicExtensionEditor
+          doc={doc}
+          studioClient={studioClient}
+          onChange={onChange}
+          captureEditTicket={captureEditTicket}
+          isEditTicketCurrent={isEditTicketCurrent}
+          commitEdit={commitComponentEditWithTicket}
+        />
+      ),
       keptEntries: extractKeptAsSavedEntries(doc.kind, doc.rawSnapshot),
     })
   }
 }
-
-const sectionBand = css({
-  display: 'grid',
-  gridTemplateColumns: 'minmax(0, 1fr)',
-  gap: '12px',
-  padding: '12px 0 0',
-  borderTop: `1px solid ${color.border}`,
-  minWidth: 0,
-})
-const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
-const fieldGrid = css({
-  display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-  alignItems: 'start',
-  gap: '8px',
-})

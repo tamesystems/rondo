@@ -1387,6 +1387,30 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b6b-2-notification-editor.test.tsx",
             "name": "AT4: omits zero-count summaries (no 0 inputs) and hides Open component when no Rule is bound on an empty Notification, and enforces readOnly mode"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4c-panel-cutover.test.tsx",
+            "name": "AT1a: ComponentEditorPanel renders ConnectorEditor directly for native and flat sample-studio fixtures with WirePatch[], fallback onChange, runtime availability, search forwarding, and readOnly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4c-panel-cutover.test.tsx",
+            "name": "AT1b: ComponentEditorPanel renders CustomRequestEditor directly for native and flat sample-studio fixtures with WirePatch[], fallback onChange, scriptRuntimeAvailability, environment, and readOnly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4c-panel-cutover.test.tsx",
+            "name": "AT1c: ComponentEditorPanel renders MessageEditor directly (separate from NotificationEditor) for native and flat fixtures with WirePatch[], fallback onChange, and readOnly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4c-panel-cutover.test.tsx",
+            "name": "AT1d: ComponentEditorPanel renders NotificationEditor directly (separate from MessageEditor) for native and flat sample-studio fixtures with WirePatch[], fallback onChange, environment, onSearchComponents, onOpenComponent, and readOnly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4c-panel-cutover.test.tsx",
+            "name": "AT2: ComponentEditorPanel.tsx deletes legacy renderConnectorEditor, renderCustomEditor, and shared renderNotificationEditor and cleanly separates case message from case notification"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4c-panel-cutover.test.tsx",
+            "name": "AT3: OrchestratorStudio switches across Connector, Custom Request, and Notification offline fixtures using dedicated editors with single surfaces"
           }
         ],
         "steps": [
