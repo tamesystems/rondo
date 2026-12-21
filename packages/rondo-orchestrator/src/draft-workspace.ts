@@ -790,6 +790,7 @@ export const SCOPED_DRAFT_KEY_PREFIX = 'e1.orchestrator.draft.v3::'
 
 const VALID_COMPONENT_IDS: ReadonlySet<string> = new Set(STUDIO_COMPONENTS.map((c) => c.id))
 const VALID_LIFECYCLES: ReadonlySet<string> = new Set<UdoLifecycleState>([
+  'inactive',
   'shared',
   'personal',
   'reserved',

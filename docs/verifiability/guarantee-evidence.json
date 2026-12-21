@@ -181,6 +181,30 @@
           {
             "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
             "name": "AT3: surfaces a sandbox error banner on thrown errors and JDE error replies rather than storing empty rows"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
+            "name": "blocks all writes while security is unresolved, missing, mismatched or denied"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
+            "name": "explains empty, conflicted, unknown, pending and inactive documents and limits inactive copies"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
+            "name": "offers reserve for shared objects and save for editable objects under each separate authority"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
+            "name": "distinguishes lifecycle restrictions from read-only settings and missing role permissions"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
+            "name": "targets the chosen note for edits and deletes and allocates max plus one for new project notes"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
+            "name": "rejects stale or ambiguous note targets without switching to a different note"
           }
         ],
         "steps": [
@@ -1479,6 +1503,18 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b7c-lex-integration.test.tsx",
             "name": "AT3: preserves data-lex-host declarative-drag list and Simulate Locally alongside the §6.8 4-tab outline"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
+            "name": "preserves inactive EnterpriseOne statuses through labels and stored draft validation"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
+            "name": "keeps 175 OMW IDs searchable and distinct across 167 names and eight collisions"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
+            "name": "keeps description keys safe when display names overlap object IDs and prototype keys"
           }
         ],
         "steps": [

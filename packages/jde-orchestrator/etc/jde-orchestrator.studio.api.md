@@ -817,7 +817,7 @@ export interface UdoDependencyRef {
 }
 
 // @public
-export type UdoLifecycleState = "draft" | "personal" | "reserved" | "pendingApproval" | "rework" | "shared" | "unknown";
+export type UdoLifecycleState = "inactive" | "draft" | "personal" | "reserved" | "pendingApproval" | "rework" | "shared" | "unknown";
 
 // (No @packageDocumentation comment for this package)
 

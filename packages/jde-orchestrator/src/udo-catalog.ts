@@ -256,6 +256,7 @@ export const STUDIO_COMPONENTS: readonly StudioComponentDescriptor[] = [
  * @public
  */
 export type UdoLifecycleState =
+  | 'inactive'
   | 'draft'
   | 'personal'
   | 'reserved'
@@ -376,6 +377,7 @@ export function matchComponentByUdo(
 }
 
 const LIFECYCLE_PATTERNS: readonly (readonly [RegExp, UdoLifecycleState])[] = [
+  [/inactive|disabled/, 'inactive'],
   [/draft|local/, 'draft'],
   [/personal|in progress/, 'personal'],
   [/reserv/, 'reserved'],
@@ -423,6 +425,8 @@ export function normalizeLifecycleState(
  */
 export function formatLifecycleLabel(state: UdoLifecycleState): string {
   switch (state) {
+    case 'inactive':
+      return 'Inactive'
     case 'draft':
       return 'Local Draft'
     case 'personal':

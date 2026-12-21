@@ -529,3 +529,4 @@ export {
   type UdoDependencyRef,
   type UdoLifecycleState,
 } from './udo-catalog.ts'
+export * from './lifecycle-permissions.ts'
