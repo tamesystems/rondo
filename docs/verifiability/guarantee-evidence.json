@@ -1295,6 +1295,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b4b-2-connector-editor-shell.test.tsx",
             "name": "AT5: enforces readOnly banner and control disabling, handles offline/failed Test connection and DB Preview honestly, and avoids zero-count noise"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b5a-custom-model.test.ts",
+            "name": "AT1: reads native Groovy, native Business Function, and flat SREQ_FormatGs1Barcode via FamilySchema with accurate mode detection"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b5a-custom-model.test.ts",
+            "name": "AT2: surgically patches native, flat alias, empty {}, and opaque/malformed snapshots while preserving defaultValue shapes and emitting [] on no-ops"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b5a-custom-model.test.ts",
+            "name": "AT3: formats script language options with server runtime availability labels"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b5a-custom-model.test.ts",
+            "name": "AT4: plans destructive mode switches with confirmation, plain-language discard summary, and exact WirePatch[], while empty switches skip confirmation"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b5a-custom-model.test.ts",
+            "name": "AT5: handles edge shapes cleanly (positional insert with opaque rows, BSFN target clearing, malformed containers, non-schema flat keys, numeric coercion, and single-item discard copy)"
           }
         ],
         "steps": [
