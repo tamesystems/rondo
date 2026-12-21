@@ -701,7 +701,7 @@ export interface StudioWriteClient {
     // (undocumented)
     readonly environment: string;
     // (undocumented)
-    exportUdoZip(omwObjectNames: readonly string[], primaryOnly: boolean): Promise<Uint8Array>;
+    exportUdoZip(omwObjectNames: readonly string[], primaryOnly: boolean, udoType?: StudioUdoType): Promise<Uint8Array>;
     // (undocumented)
     getNotes(udoType: StudioUdoType, omwObjectName: string): Promise<readonly StudioUdoNote[]>;
     // (undocumented)

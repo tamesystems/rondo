@@ -23,6 +23,22 @@
             "name": "records an HTTP failure in the debug snapshot"
           },
           {
+            "file": "packages/rondo-orchestrator/src/op1-d2a-native-zip-protocol.test.ts",
+            "name": "blocks both import phases when the environment or security check denies access"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d2a-native-zip-protocol.test.ts",
+            "name": "requires confirmed staged files and an explicit selection before commit"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d2a-native-zip-protocol.test.ts",
+            "name": "refuses incomplete or mismatched uploads and never commits an incomplete stage"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d2a-native-zip-protocol.test.ts",
+            "name": "stages once and sends only confirmed files without retrying an uncertain commit"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/deployment-graph-ui.test.tsx",
             "name": "lists an omitted exception orchestration and confirms its write before live execution"
           },
@@ -540,6 +556,18 @@
       "title": "Displayed data is honest",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d2a-native-zip-protocol.test.ts",
+            "name": "maps Include Dependencies to the inverse Studio primaryOnly flag"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d2a-native-zip-protocol.test.ts",
+            "name": "counts distinct IDs in a category even when display names match"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d2a-native-zip-protocol.test.ts",
+            "name": "distinguishes importable Studio archives from JSON review bundles"
+          },
           {
             "file": "packages/rondo-orchestrator/src/inspector-primitives.test.tsx",
             "name": "omits zero counts and empty strings and joins the rest with a middle dot"

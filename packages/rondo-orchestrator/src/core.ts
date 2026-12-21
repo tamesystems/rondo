@@ -535,3 +535,4 @@ export {
   type UdoLifecycleState,
 } from './udo-catalog.ts'
 export * from './lifecycle-permissions.ts'
+export * from './native-zip-transfer.ts'

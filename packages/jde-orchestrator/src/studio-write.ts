@@ -258,7 +258,11 @@ export interface StudioWriteClient {
     omwObjectName: string,
     context?: StudioNoteContext,
   ): Promise<void>
-  exportUdoZip(omwObjectNames: readonly string[], primaryOnly: boolean): Promise<Uint8Array>
+  exportUdoZip(
+    omwObjectNames: readonly string[],
+    primaryOnly: boolean,
+    udoType?: StudioUdoType,
+  ): Promise<Uint8Array>
   stageImportFile(
     fileName: string,
     uniqueId: string,
@@ -913,14 +917,18 @@ function createStudioNotesAndImportOps(
       confirmAction(reply, omwObjectName, noteSequence)
     },
 
-    async exportUdoZip(omwObjectNames, primaryOnly) {
+    async exportUdoZip(omwObjectNames, primaryOnly, udoType = 'ORCH') {
+      if (!omwObjectNames.length || omwObjectNames.some((name) => !name.trim())) {
+        throw new Error('Select objects with valid IDs to export.')
+      }
       const path = `/jderest/studio/importexport/export/${primaryOnly ? 'true' : 'false'}`
       const fetchFn = resolveFetch(options.fetch)
+      const deviceName = options.session.deviceName?.trim() || WRITE_AUTH_DEVICE
       const formBody = encodeFormUrlEncoded({
         token: options.session.token,
-        deviceName: options.session.deviceName?.trim() || WRITE_AUTH_DEVICE,
+        deviceName,
         omwObjectName: omwObjectNames.join(','),
-        type: 'ORCH',
+        type: udoType,
       })
       const Controller = runtimeGlobals().AbortController
       const controller = Controller && new Controller()
@@ -931,7 +939,7 @@ function createStudioNotesAndImportOps(
           'Accept-Encoding': 'identity',
           'Content-Type': 'application/x-www-form-urlencoded',
           'jde-AIS-Auth': options.session.token,
-          'jde-AIS-Auth-Device': options.session.deviceName?.trim() || WRITE_AUTH_DEVICE,
+          'jde-AIS-Auth-Device': deviceName,
           'jde-User-Name': options.session.username,
         },
         body: formBody,
