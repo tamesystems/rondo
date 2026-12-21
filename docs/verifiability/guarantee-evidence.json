@@ -1315,6 +1315,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b5a-custom-model.test.ts",
             "name": "AT5: handles edge shapes cleanly (positional insert with opaque rows, BSFN target clearing, malformed containers, non-schema flat keys, numeric coercion, and single-item discard copy)"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b5b-custom-editor.test.tsx",
+            "name": "AT1: renders Groovy runtime warning in Band 1, Language availability labels, GroovyCodeEditor patching serviceRequestSteps[0].groovyMethod, Inputs/Outputs row lists, and More options csvHasHeaders"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b5b-custom-editor.test.tsx",
+            "name": "AT2: renders Business Function mode with read-only Data structure (D4200310A), Parameters, and Values to keep emitting surgical bsfnInputs[] and bsfnReturnControls[] patches"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b5b-custom-editor.test.tsx",
+            "name": "AT3: switching a populated Groovy Custom Request to Business function opens confirmation ModalDialog; Keep Script emits 0 patches and Switch to Business function emits planned WirePatch[]"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b5b-custom-editor.test.tsx",
+            "name": "AT4: shows failed-lookup warning Banner with retry while keeping saved bsfnInputs[] and bsfnReturnControls[] rows intact"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b5b-custom-editor.test.tsx",
+            "name": "AT5: supports BSFN->Script confirmation, empty mode switches without modal, grouped value picker with missing source, Business function lookup selection, and read-only enforcement"
           }
         ],
         "steps": [
