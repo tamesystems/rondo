@@ -1447,6 +1447,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b7b-1-lex-tabs-views.test.tsx",
             "name": "enforces readOnly mode, empty states, and honest parse-error banners across tabs"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7b-2-lex-outline-detail.test.tsx",
+            "name": "AT1: renders Sample 23 top-level outline rows with sequential line numbers, edits assign Label/Description/rows via lexDefinition patches, and shows workflow read-only with zero edit controls"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7b-2-lex-outline-detail.test.tsx",
+            "name": "AT2: filters all 14 LEX_STATEMENT_PALETTE entries live by keyword (work, tab, bsfn) and activates onInsert emitting patchLexInsertStatement"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7b-2-lex-outline-detail.test.tsx",
+            "name": "AT3: reorders focused statement rows with Alt+ArrowUp/Alt+ArrowDown and indents/outdents with Tab/Shift+Tab via onPatchWire"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7b-2-lex-outline-detail.test.tsx",
+            "name": "AT4: renders nested If / Otherwise if / Otherwise branch groups with 16px child indentation and collapses to {n} statements"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7b-2-lex-outline-detail.test.tsx",
+            "name": "supports statement-specific detail editors (tableIO, if, while, bsfn, arrayFunction, error) and readOnly enforcement"
           }
         ],
         "steps": [
