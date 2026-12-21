@@ -1427,6 +1427,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b7a-lex-model.test.ts",
             "name": "AT4: exports all 14 native Logic Extension statement palette entries with searchable keywords and plain descriptions"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7b-1-lex-tabs-views.test.tsx",
+            "name": "AT1: renders 4 labelled tabs with non-zero badges only and Valid / Has errors StatusBadge from Sample 23"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7b-1-lex-tabs-views.test.tsx",
+            "name": "AT2: adds, edits (name, dataType, ioType In/Out/Both, required, array), indents nested rows, and removes structure rows via surgical lexDefinition patches without exposing maxStructId or id"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7b-1-lex-tabs-views.test.tsx",
+            "name": "AT3: adds, edits, and removes variables via surgical lexDefinition patches without exposing maxVarId"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7b-1-lex-tabs-views.test.tsx",
+            "name": "AT4: renders saved testSuite[] cases with inputs and expected values strictly read-only with no edit or delete buttons"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b7b-1-lex-tabs-views.test.tsx",
+            "name": "enforces readOnly mode, empty states, and honest parse-error banners across tabs"
           }
         ],
         "steps": [
