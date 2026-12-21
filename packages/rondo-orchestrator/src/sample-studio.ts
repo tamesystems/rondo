@@ -618,6 +618,25 @@ const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
     },
     dependencies: [],
   },
+  {
+    item: {
+      componentId: 'workflow',
+      udoType: 'WORKFLOW',
+      udoSubtype: 'WORKFLOW',
+      omwObjectName: 'WF_260101050',
+      name: 'WF_CreditApproval',
+      description: 'Routes credit limit increases for manager approval.',
+      productCode: '03B',
+      group: 'Shared',
+      lifecycle: 'shared',
+    },
+    metaData: {
+      name: 'WF_CreditApproval',
+      processName: 'K03BCRED',
+      version: '1',
+    },
+    dependencies: [],
+  },
 ]
 
 const OFFLINE_TABLE_SCHEMAS: Readonly<Record<string, readonly StudioTableColumnInfo[]>> = {

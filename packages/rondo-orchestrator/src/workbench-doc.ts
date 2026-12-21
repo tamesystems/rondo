@@ -8,8 +8,10 @@ import {
   diffWireTrees,
   parseComponentDocument,
   parseOrchestrationMetadata,
+  type AttachmentRequestDoc,
   type ComponentCodecDocument,
   type ConnectorDoc,
+  type CrossReferenceDoc,
   type CustomRequestDoc,
   type DataRequestDoc,
   type FormRequestDoc,
@@ -18,7 +20,11 @@ import {
   type OrchestrationDiffEntry,
   type OrchestrationDocument,
   type OrchestrationStepNode,
+  type ReportRequestDoc,
   type RuleDoc,
+  type ScheduleDoc,
+  type WatchlistRequestDoc,
+  type WhiteListDoc,
   type WirePatch,
   type WireTreeDiffEntry,
 } from './component-codecs.ts'
@@ -97,6 +103,12 @@ export type EditableComponentFamily =
   | 'notification'
   | 'message'
   | 'logic_extension'
+  | 'report'
+  | 'attachment_request'
+  | 'watchlist_request'
+  | 'schedule'
+  | 'cross_reference'
+  | 'whitelist'
 
 export type ReadOnlyComponentFamily = Exclude<
   StudioComponentId,
@@ -113,6 +125,12 @@ export type EditableComponentCodecDocument =
   | ConnectorDoc
   | NotificationDoc
   | LogicExtensionDoc
+  | ReportRequestDoc
+  | AttachmentRequestDoc
+  | WatchlistRequestDoc
+  | ScheduleDoc
+  | CrossReferenceDoc
+  | WhiteListDoc
 
 const EDITABLE_COMPONENT_FAMILIES: ReadonlySet<StudioComponentId> = new Set<StudioComponentId>([
   'form_request',
@@ -123,6 +141,12 @@ const EDITABLE_COMPONENT_FAMILIES: ReadonlySet<StudioComponentId> = new Set<Stud
   'notification',
   'message',
   'logic_extension',
+  'report',
+  'attachment_request',
+  'watchlist_request',
+  'schedule',
+  'cross_reference',
+  'whitelist',
 ])
 
 export function isEditableComponentFamily(
@@ -222,13 +246,13 @@ export interface ReadOnlyWorkbenchDoc<F extends ReadOnlyComponentFamily = ReadOn
 }
 
 export type WorkbenchDoc<F extends StudioComponentId = StudioComponentId> =
-  F extends 'orchestration'
-    ? OrchestrationWorkbenchDoc
-    : F extends EditableComponentFamily
-      ? ComponentWorkbenchDoc<F>
-      : F extends ReadOnlyComponentFamily
-        ? ReadOnlyWorkbenchDoc<F>
-        : never
+  | (Extract<F, 'orchestration'> extends never ? never : OrchestrationWorkbenchDoc)
+  | (Extract<F, EditableComponentFamily> extends never
+      ? never
+      : ComponentWorkbenchDoc<Extract<F, EditableComponentFamily>>)
+  | (Extract<F, ReadOnlyComponentFamily> extends never
+      ? never
+      : ReadOnlyWorkbenchDoc<Extract<F, ReadOnlyComponentFamily>>)
 
 export type EditableWorkbenchDoc = OrchestrationWorkbenchDoc | ComponentWorkbenchDoc
 

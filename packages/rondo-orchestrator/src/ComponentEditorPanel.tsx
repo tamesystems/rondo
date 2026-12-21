@@ -2,6 +2,7 @@ import type { Handle, RemixNode } from 'remix/component'
 
 import { assertNever } from '@tamesystems/rondo-host'
 
+import { AttachmentEditor } from './attachment-editor.tsx'
 import {
   applyWirePatches,
   extractKeptAsSavedEntries,
@@ -16,14 +17,17 @@ import { FormRequestEditor } from './form-request-editor.tsx'
 import { LogicExtensionEditor, type LogicExtensionCommitOutcome } from './LogicExtensionEditor.tsx'
 import { MessageEditor } from './message-editor.tsx'
 import { NotificationEditor } from './notification-editor.tsx'
+import { ReportEditor } from './report-editor.tsx'
 import { RuleEditor } from './rule-editor.tsx'
 import type { StudioReadClient } from './studio-client.ts'
 import type { StudioComponentId, UdoCatalogItem } from './udo-catalog.ts'
+import { ScheduleEditor, WatchlistEditor } from './watchlist-schedule-editors.tsx'
 import {
   isEditableComponentCodecDocument,
   type EditableComponentCodecDocument,
   type WorkbenchAsyncTicket,
 } from './workbench-doc.ts'
+import { CrossReferenceEditor, WhiteListEditor } from './xref-whitelist-editors.tsx'
 
 export { isEditableComponentCodecDocument, type EditableComponentCodecDocument }
 
@@ -66,14 +70,155 @@ function resolvePatchWire(
   )
 }
 
+async function searchReportVersions(
+  studioClient: StudioReadClient,
+  reportName: string,
+  query: string,
+): Promise<readonly { readonly value: string; readonly label: string }[]> {
+  const target = reportName.trim()
+  if (!target) {
+    return []
+  }
+  const versions = await studioClient.getApplicationVersions(target)
+  const q = query.trim().toLowerCase()
+  return versions
+    .map((item) => ({ value: item.version, label: item.title || item.version }))
+    .filter(
+      (opt) => !q || opt.value.toLowerCase().includes(q) || opt.label.toLowerCase().includes(q),
+    )
+}
+
+function connectorSearchHandlers(
+  searchComponents: ComponentEditorPanelProps['onSearchComponents'],
+) {
+  if (!searchComponents) {
+    return { onSearchConnections: undefined, onSearchTargets: undefined }
+  }
+  return {
+    onSearchConnections: (query: string) =>
+      searchComponents('connection', query).then((items) =>
+        items.map((item) => ({
+          value: item.name || item.omwObjectName,
+          label: item.name || item.omwObjectName,
+        })),
+      ),
+    onSearchTargets: (kind: StudioComponentId, query: string) =>
+      searchComponents(kind, query).then((items) =>
+        items.map((item) => ({ value: item.omwObjectName, label: item.name })),
+      ),
+  }
+}
+
+type DirectComponentDoc = Exclude<
+  EditableComponentCodecDocument,
+  { readonly kind: 'logic_extension' }
+>
+
+type Op1cDirectDoc = Extract<
+  DirectComponentDoc,
+  {
+    readonly kind:
+      | 'report'
+      | 'attachment_request'
+      | 'watchlist_request'
+      | 'schedule'
+      | 'cross_reference'
+      | 'whitelist'
+  }
+>
+
+function isOp1cDirectDoc(doc: DirectComponentDoc): doc is Op1cDirectDoc {
+  return (
+    doc.kind === 'report' ||
+    doc.kind === 'attachment_request' ||
+    doc.kind === 'watchlist_request' ||
+    doc.kind === 'schedule' ||
+    doc.kind === 'cross_reference' ||
+    doc.kind === 'whitelist'
+  )
+}
+
+function renderOp1cComponentEditor(
+  doc: Op1cDirectDoc,
+  p: ComponentEditorPanelProps,
+  onPatchWire: (patches: readonly WirePatch[]) => void,
+): RemixNode {
+  const { studioClient, environment, readOnly = false } = p
+  const offline = studioClient.mode === 'offline'
+  switch (doc.kind) {
+    case 'report':
+      return (
+        <ReportEditor
+          rawSnapshot={doc.rawSnapshot}
+          readOnly={readOnly}
+          environment={environment}
+          offline={offline}
+          onSearchVersions={(reportName, query) =>
+            searchReportVersions(studioClient, reportName, query)
+          }
+          onPatchWire={onPatchWire}
+        />
+      )
+    case 'attachment_request':
+      return (
+        <AttachmentEditor
+          rawSnapshot={doc.rawSnapshot}
+          studioClient={studioClient}
+          readOnly={readOnly}
+          environment={environment}
+          offline={offline}
+          onPatchWire={onPatchWire}
+        />
+      )
+    case 'watchlist_request':
+      return (
+        <WatchlistEditor
+          rawSnapshot={doc.rawSnapshot}
+          readOnly={readOnly}
+          environment={environment}
+          onSearchComponents={p.onSearchComponents}
+          onPatchWire={onPatchWire}
+        />
+      )
+    case 'schedule':
+      return (
+        <ScheduleEditor
+          rawSnapshot={doc.rawSnapshot}
+          readOnly={readOnly}
+          onPatchWire={onPatchWire}
+        />
+      )
+    case 'cross_reference':
+      return (
+        <CrossReferenceEditor
+          rawSnapshot={doc.rawSnapshot}
+          readOnly={readOnly}
+          onPatchWire={onPatchWire}
+        />
+      )
+    case 'whitelist':
+      return (
+        <WhiteListEditor
+          rawSnapshot={doc.rawSnapshot}
+          readOnly={readOnly}
+          onPatchWire={onPatchWire}
+        />
+      )
+    default:
+      return assertNever(doc)
+  }
+}
+
 function renderDirectComponentEditor(
-  doc: Exclude<EditableComponentCodecDocument, { readonly kind: 'logic_extension' }>,
+  doc: DirectComponentDoc,
   p: ComponentEditorPanelProps,
 ): RemixNode {
   const { studioClient, onChange, environment, readOnly = false } = p
-  const searchComponents = p.onSearchComponents
   const offline = studioClient.mode === 'offline'
   const onPatchWire = resolvePatchWire(doc, p)
+  if (isOp1cDirectDoc(doc)) {
+    return renderOp1cComponentEditor(doc, p, onPatchWire)
+  }
   switch (doc.kind) {
     case 'rule':
       return (
@@ -113,28 +258,7 @@ function renderDirectComponentEditor(
           readOnly={readOnly}
           offline={offline}
           scriptRuntimeAvailability={p.scriptRuntimeAvailability}
-          onSearchConnections={
-            searchComponents
-              ? (query) =>
-                  searchComponents('connection', query).then((items) =>
-                    items.map((item) => ({
-                      value: item.name || item.omwObjectName,
-                      label: item.name || item.omwObjectName,
-                    })),
-                  )
-              : undefined
-          }
-          onSearchTargets={
-            searchComponents
-              ? (kind, query) =>
-                  searchComponents(kind, query).then((items) =>
-                    items.map((item) => ({
-                      value: item.omwObjectName,
-                      label: item.name,
-                    })),
-                  )
-              : undefined
-          }
+          {...connectorSearchHandlers(p.onSearchComponents)}
           onPatchWire={onPatchWire}
         />
       )
@@ -163,7 +287,7 @@ function renderDirectComponentEditor(
           rawSnapshot={doc.rawSnapshot}
           readOnly={readOnly}
           environment={environment}
-          onSearchComponents={searchComponents}
+          onSearchComponents={p.onSearchComponents}
           onOpenComponent={p.onOpenComponent}
           onPatchWire={onPatchWire}
         />

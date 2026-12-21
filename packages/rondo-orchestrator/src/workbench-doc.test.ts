@@ -195,26 +195,27 @@ describe('Wave A7-3: Family-discriminated WorkbenchDoc<F> & per-scope patch draf
 
   it('enforces zero patches on read-only families even when saved drafts or edits are passed', () => {
     const single: StudioSingleUdoResponse = {
-      omwObjectName: 'SCH_9901',
-      name: 'SCH_Nightly',
-      description: 'Nightly schedule',
-      udoType: 'SCH',
+      omwObjectName: 'WF_9901',
+      name: 'WF_CreditApproval',
+      description: 'Credit approval workflow',
+      udoType: 'WORKFLOW',
+      udoSubtype: 'WORKFLOW',
       productCode: '55',
       lifecycle: 'shared',
-      metaData: { name: 'SCH_Nightly', cronString: '0 0 * * *' },
-      rawEnvelope: { name: 'SCH_Nightly', cronString: '0 0 * * *' },
+      metaData: { name: 'WF_CreditApproval', processName: 'K03BCRED' },
+      rawEnvelope: { name: 'WF_CreditApproval', processName: 'K03BCRED' },
     }
-    const opened = openWorkbenchDoc({ family: 'schedule', single })
+    const opened = openWorkbenchDoc({ family: 'workflow', single })
     expect(opened.editable).toBe(false)
     expect(opened.patches).toEqual([])
     expect(opened.cursor).toBe(0)
 
     const attempted = pushWorkbenchPatches(opened, [
-      { op: 'set', path: ['cronString'], value: '0 1 * * *' },
+      { op: 'set', path: ['processName'], value: 'K03BNEW' },
     ])
     expect(attempted).toBe(opened)
     expect(outgoingWireDiffs(attempted)).toEqual([])
-    expect(currentWireSnapshot(attempted)['cronString']).toBe('0 0 * * *')
+    expect(currentWireSnapshot(attempted)['processName']).toBe('K03BCRED')
   })
 
   it('opens on Start, supports CanvasSelection union (none | start | end | step key), and reconciles selection on undo', async () => {
