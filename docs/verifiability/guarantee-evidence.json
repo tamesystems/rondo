@@ -1255,6 +1255,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b4a-connector-model.test.ts",
             "name": "AT5: covers edge shapes (move rows, pathExt alias, flat FTP/DB, OpenAPI->REST switch, malformed containers, opaque rows in mode switches, and bodyMode/FTP fallbacks)"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4b-1-connector-rest-sections.test.tsx",
+            "name": "AT1: displays Hidden by the server for masked headers and emits surgical WirePatch[] for HTTP method, path segments, parameters, and all Body modes on nested Sample 25/26 and flat SREQ_PlantLabelConnector without touching masked headers or unverified keys"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4b-1-connector-rest-sections.test.tsx",
+            "name": "AT2: toggles Response switches (Keep the status code, Save the response to a file, keep/overwrite temp files) and edits Values to keep (outputs[]) and Response headers to keep (responseHeaders[]) via surgical WirePatch[]"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4b-1-connector-rest-sections.test.tsx",
+            "name": "AT3: renders shared renderScriptRuntimeNotice warning banner when Groovy is not installed and emits surgical WirePatch[] when editing scriptLanguage, groovyScript, and Array columns"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4b-1-connector-rest-sections.test.tsx",
+            "name": "AT4: renders Service definition and Operation LookupFields above REST sections in OpenAPI mode and shows neutral From the definition badges on generated rows"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4b-1-connector-rest-sections.test.tsx",
+            "name": "AT5: supports explicit masked header replacement, path reorder/remove, section collapse, empty states, and read-only enforcement"
           }
         ],
         "steps": [
