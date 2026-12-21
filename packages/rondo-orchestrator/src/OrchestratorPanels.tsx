@@ -47,6 +47,7 @@ import {
   type InspectorFact,
 } from './inspector-primitives.tsx'
 import { KeptAsSavedSection } from './KeptAsSavedSection.tsx'
+import type * as lifecycle from './lifecycle-permissions.ts'
 import { renderStartInspectorSections, type StartInspectorProps } from './start-inspector.tsx'
 import {
   renderStepCoreSection,
@@ -69,7 +70,6 @@ import {
   type StudioComponentId,
   type UdoActionSecurity,
   type UdoDependencyRef,
-  type UdoLifecycleState,
 } from './udo-catalog.ts'
 import { WireMapper } from './WireMapper.tsx'
 import type { CanvasSelection, WorkbenchDocumentIdentity } from './workbench-doc.ts'
@@ -1056,8 +1056,6 @@ export const DEFAULT_INSPECTOR_OPEN_SECTIONS: InspectorOpenSections = {
   component: ['identity'],
 }
 
-const EDITABLE_LIFECYCLES = new Set<UdoLifecycleState>(['reserved', 'personal', 'draft', 'rework'])
-
 function queryMatcher(query = '') {
   return (...values: (string | undefined)[]) =>
     values.some((value) => value !== undefined && matchesQuery(value, query))
@@ -1073,6 +1071,9 @@ interface ShellSection {
 }
 
 interface InspectorShellProps {
+  readonly securityState: lifecycle.LifecyclePermissionInput['securityState']
+  readonly security: UdoActionSecurity | undefined
+  readonly permissions: lifecycle.LifecyclePermissionMatrix
   readonly filterQuery?: string | undefined
   readonly filterField: RemixNode
   readonly openSections: InspectorOpenSections
@@ -1192,7 +1193,6 @@ export interface InspectorProps
   readonly selection?: CanvasSelection | undefined
   readonly step?: OrchestrationStepNode | undefined
   readonly readOnly?: boolean | undefined
-  readonly security?: UdoActionSecurity | undefined
   readonly monitorUrl?: string | undefined
   readonly wireMapperOpen?: boolean | undefined
   readonly wireMapperDocked?: boolean | undefined
@@ -1213,12 +1213,19 @@ export interface InspectorProps
   readonly onAddUnmappedInputs?: SMS.StepMappingsSectionProps['onAddUnmappedInputs']
 }
 
+function verifiedSecurity({ securityState, security, permissions }: InspectorShellProps) {
+  return securityState === 'ready' && security?.objectTypeEnabled && permissions.status !== 'failed'
+    ? security
+    : undefined
+}
+
 function renderUdoIdentityCard(
   identity: Pick<OrchestrationDocument, 'omwObjectName' | 'productCode' | 'lifecycle'>,
-  security: UdoActionSecurity | undefined,
+  access: InspectorShellProps,
   monitorUrl: string | undefined,
   query: string | undefined,
 ): RemixNode {
+  const security = verifiedSecurity(access)
   const label = `UDO Identity ${identity.omwObjectName} Sys ${identity.productCode} ${formatLifecycleLabel(identity.lifecycle)}`
   if (!queryMatcher(query)(label)) {
     return null
@@ -1303,7 +1310,7 @@ function renderSelectedStepBody(props: InspectorProps, step: OrchestrationStepNo
   const ctx: StepInspectorContext = {
     ...props,
     step,
-    readOnly: props.readOnly === true || !EDITABLE_LIFECYCLES.has(props.doc.lifecycle),
+    readOnly: props.readOnly === true || !props.permissions.actions.save.allowed,
   }
   return [
     renderStepCoreSection(ctx),
@@ -1391,28 +1398,27 @@ export interface ComponentInspectorProps extends InspectorShellProps {
   readonly identity: WorkbenchDocumentIdentity
   readonly rawSnapshot: Readonly<Record<string, unknown>>
   readonly includeKeptAsSaved?: boolean | undefined
-  readonly security?: UdoActionSecurity | undefined
   readonly monitorUrl?: string | undefined
 }
 
 /** Family-native inspector for non-orchestration UDOs (zero OrchestrationDocument projection). */
 export function renderComponentInspector(props: ComponentInspectorProps): RemixNode {
-  const { filterQuery, security, monitorUrl } = props
+  const { filterQuery, monitorUrl } = props
   const keptEntries =
     props.includeKeptAsSaved === true
       ? filteredSettings(props.identity.family, props.rawSnapshot, filterQuery)
       : []
-  const identity = renderUdoIdentityCard(props.identity, security, monitorUrl, filterQuery)
+  const identity = renderUdoIdentityCard(props.identity, props, monitorUrl, filterQuery)
   return renderShell(props, 'component', {
     header: null,
-    banner: null,
+    banner: permissionNotice(props.permissions),
     sections: [identitySection(identity)],
     kept: keptEntries,
   })
 }
 
 function inspectorSections(props: InspectorProps, kind: InspectorKind) {
-  const { doc, step, security, monitorUrl, filterQuery } = props
+  const { doc, step, monitorUrl, filterQuery } = props
   const readOnly = props.readOnly === true
   if (kind === 'step' && step) {
     return readOnly
@@ -1422,16 +1428,16 @@ function inspectorSections(props: InspectorProps, kind: InspectorKind) {
   if (kind === 'start') {
     return renderStartInspectorSections({
       ...props,
-      readOnly: readOnly || !EDITABLE_LIFECYCLES.has(doc.lifecycle),
+      readOnly: readOnly || !props.permissions.actions.save.allowed,
     })
   }
   if (kind === 'end') {
     return renderEndInspectorSections({
       ...props,
-      readOnly: readOnly || !EDITABLE_LIFECYCLES.has(doc.lifecycle),
+      readOnly: readOnly || !props.permissions.actions.save.allowed,
     })
   }
-  return [identitySection(renderUdoIdentityCard(doc, security, monitorUrl, filterQuery))]
+  return [identitySection(renderUdoIdentityCard(doc, props, monitorUrl, filterQuery))]
 }
 
 function inspectorHeaderFor(props: InspectorProps, kind: InspectorKind): RemixNode {
@@ -1441,6 +1447,22 @@ function inspectorHeaderFor(props: InspectorProps, kind: InspectorKind): RemixNo
   }
   const { step } = props
   return step ? renderInspectorHeader(stepKindBadge(step), step.name, props) : null
+}
+
+function permissionNotice(
+  { actions, status }: lifecycle.LifecyclePermissionMatrix,
+  inspector?: InspectorProps,
+) {
+  if (status === 'shared' && inspector) {
+    const canReserve = actions.reserve.allowed
+    return renderReserveBanner({ editable: false, canReserve, onReserve: inspector.onReserve })
+  }
+  const reason = status === 'shared' ? actions.reserve.reason : actions.save.reason
+  const guidance =
+    status === 'failed' && inspector?.doc.lifecycle === 'shared'
+      ? 'Reserve this orchestration to make changes once your permissions are verified.'
+      : undefined
+  return reason ? <Banner tone="warning" headline={reason} guidance={guidance} /> : null
 }
 
 /** One shell for Start, End, a step or no selection: header, filter, reserve banner, sections. */
@@ -1459,11 +1481,7 @@ export function renderInspector(props: InspectorProps): RemixNode {
   }
   return renderShell(props, kind, {
     header: inspectorHeaderFor(props, kind),
-    banner: renderReserveBanner({
-      editable: EDITABLE_LIFECYCLES.has(doc.lifecycle),
-      canReserve: props.security?.reserveAuthority,
-      onReserve: props.onReserve,
-    }),
+    banner: permissionNotice(props.permissions, props),
     sections: inspectorSections(props, kind),
     kept,
   })

@@ -3,6 +3,7 @@ import * as UI from '@tamesystems/rondo-ui'
 
 import * as IR from './graph-ir.ts'
 import * as P from './inspector-primitives.tsx'
+import { buildAuthoringPickerOptions } from './lifecycle-permissions.ts'
 import * as UC from './udo-catalog.ts'
 import { collectIterableDataSets } from './wire-mapper.ts'
 
@@ -97,7 +98,7 @@ function StepComponentPicker(h: Handle<{ readonly ctx: StepInspectorContext; rea
         empty = !empty
         requestRender(h)
       }
-      return found.map((it) => ({ value: it.omwObjectName, label: it.name }))
+      return buildAuthoringPickerOptions(found)
     }
     const ch = (v: string) => u((s) => ({ ...s, udoName: v || undefined }))
     const openBtn = id && open ? btn('Open component', () => open(step)) : null

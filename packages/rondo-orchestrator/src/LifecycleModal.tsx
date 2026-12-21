@@ -32,6 +32,7 @@ import {
   type LiveTargetEnvConnection,
 } from './env-compare.ts'
 import { diffWireTrees, parseOrchestrationMetadata, type WirePatch } from './graph-ir.ts'
+import * as lifecycle from './lifecycle-permissions.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
 import {
   buildOmwPromotionChecklist,
@@ -43,7 +44,6 @@ import {
   reconcileAmbiguousStudioWrite,
   StudioConflictError,
   type AmbiguousWriteReconciliation,
-  type StudioNoteContext,
   type StudioUdoNote,
   type StudioWriteClient,
   type StudioWriteResult,
@@ -62,6 +62,8 @@ import {
 export type LifecycleWriteAction = 'reserve' | 'unreserve' | 'save' | 'saveAs' | 'publish'
 
 export interface LifecycleModalProps {
+  readonly securityState?: lifecycle.LifecyclePermissionInput['securityState'] | undefined
+  readonly security?: lifecycle.LifecyclePermissionInput['security']
   readonly doc: WorkbenchDoc
   readonly dependencies: readonly UdoDependencyRef[]
   readonly usages: readonly StackOrchestrationUsage[]
@@ -120,64 +122,90 @@ function resolveNonOrchMetaData(doc: WorkbenchDoc): Readonly<Record<string, unkn
   return doc.family === 'orchestration' ? undefined : currentWireSnapshot(doc)
 }
 
-function buildNoteContext(
-  st: ModalState,
-  doc: WorkbenchDoc,
-  noteSequence?: number,
-): StudioNoteContext {
-  const project = st.omwProject.trim() || undefined
-  const id = workbenchDocumentIdentity(doc)
-  return {
-    ...(noteSequence !== undefined ? { noteSequence } : {}),
-    ...(project !== undefined ? { tokenProjectName: project } : {}),
-    productCode: id.productCode,
-    description: id.description,
-    name: id.name,
-  }
+type Access = Pick<LifecycleModalProps, 'doc' | 'securityState' | 'security' | 'writeClient'>
+export function documentPermissions({ doc, securityState, security, writeClient }: Access) {
+  return lifecycle.evaluateLifecyclePermissionMatrix({
+    lifecycle: doc.server.lifecycle,
+    udoType: doc.server.udoType,
+    isEmptyDocument: !doc.server.omwObjectName.trim(),
+    hasConflict: doc.conflict !== undefined,
+    environmentAllowsWrite: writeClient.canWriteInEnvironment,
+    editable: doc.editable,
+    securityState: securityState ?? 'failed',
+    security,
+  })
+}
+
+function selectNote(st: ModalState, note?: StudioUdoNote) {
+  st.activeNoteSequence = note?.noteSequence
+  st.noteDraft = note?.text ?? ''
 }
 
 function renderNotesCard(options: {
   readonly st: ModalState
-  readonly props: LifecycleModalProps
-  readonly canWrite: boolean
+  readonly permissions: lifecycle.LifecyclePermissionMatrix
   readonly onLoadNotes: () => void
   readonly onSaveNote: () => void
   readonly onDeleteNote: (note: StudioUdoNote) => void
   readonly onRender: () => void
 }): RemixNode {
-  const { st, canWrite, onLoadNotes, onSaveNote, onDeleteNote, onRender } = options
+  const { st, permissions, onLoadNotes, onSaveNote, onDeleteNote, onRender } = options
+  const canLoad = permissions.canInspect && !st.busy
+  const { allowed, reason } = permissions.actions.editNotes
+  const choose = (note?: StudioUdoNote) => {
+    selectNote(st, note)
+    onRender()
+  }
+  function controls(note: StudioUdoNote) {
+    const seq = note.noteSequence
+    if (seq === undefined || !lifecycle.selectNoteForEdit(st.notes, seq)) {
+      return <span mix={mutedText}>Reload the notes to verify the note number.</span>
+    }
+    const disabled = !canLoad || !st.notesLoaded || !allowed
+    const action = { size: 'sm', variant: 'ghost', disabled } as const
+    return (
+      <div mix={btnRow}>
+        <Button {...action} onPress={() => choose(note)}>
+          Edit
+        </Button>
+        <Button {...action} onPress={() => onDeleteNote(note)}>
+          Delete
+        </Button>
+      </div>
+    )
+  }
   return (
     <div mix={cardBox}>
       <div mix={rowBetween}>
-        <div mix={subTitle}>UDO Notes ({st.notes.length})</div>
-        <Button size="sm" variant="ghost" disabled={st.busy} onPress={onLoadNotes}>
+        <div mix={subTitle}>Notes</div>
+        <Button size="sm" variant="ghost" disabled={!canLoad} onPress={onLoadNotes}>
           {st.notesLoaded ? 'Refresh Notes' : 'Load Notes'}
         </Button>
       </div>
+      {reason ? <div mix={mutedText}>{reason}</div> : null}
       {st.notes.map((note) => (
         <div key={note.noteId} mix={rowBetween}>
           <div mix={mutedText}>
             <strong>{note.author}</strong>
             {note.noteSequence !== undefined ? ` (#${note.noteSequence})` : ''}: {note.text}
           </div>
-          {canWrite ? (
-            <Button size="sm" variant="ghost" disabled={st.busy} onPress={() => onDeleteNote(note)}>
-              Delete
-            </Button>
-          ) : null}
+          {controls(note)}
         </div>
       ))}
-      {canWrite ? (
+      {allowed && st.notesLoaded ? (
         <Field
           id="lc-udo-note"
-          label="Add or Update UDO Note"
-          hint="Document authoring rationale for EnterpriseOne OMW reviewers."
+          label={
+            st.activeNoteSequence === undefined ? 'New note' : `Edit note #${st.activeNoteSequence}`
+          }
+          hint="Describe the change for reviewers."
         >
           <div mix={inlineActionRow}>
             <div mix={growField}>
               <TextInput
                 id="lc-udo-note"
                 value={st.noteDraft}
+                disabled={st.busy}
                 describedBy="lc-udo-note-hint"
                 onChange={(v) => {
                   st.noteDraft = v
@@ -185,9 +213,13 @@ function renderNotesCard(options: {
                 }}
               />
             </div>
+            <Button size="sm" variant="ghost" disabled={st.busy} onPress={() => choose()}>
+              New note
+            </Button>
             <Button
               size="md"
               variant="secondary"
+              title={st.noteDraft.trim() ? undefined : 'Enter a note to save it.'}
               disabled={st.busy || st.noteDraft.trim() === ''}
               onPress={onSaveNote}
             >
@@ -200,14 +232,25 @@ function renderNotesCard(options: {
   )
 }
 
+function actionProps(action: lifecycle.LifecyclePermission, busy: boolean, missing?: string) {
+  return {
+    variant: action.primary ? 'primary' : 'secondary',
+    title: action.reason ?? missing,
+    disabled: !action.allowed || busy || !!missing,
+  } as const
+}
+
 function renderPublishAndSaveAsCards(options: {
   readonly st: ModalState
   readonly props: LifecycleModalProps
-  readonly canWrite: boolean
+  readonly permissions: lifecycle.LifecyclePermissionMatrix
   readonly runAction: (action: LifecycleWriteAction, task: () => Promise<StudioWriteResult>) => void
   readonly onRender: () => void
 }): RemixNode {
-  const { st, props, canWrite, runAction, onRender } = options
+  const { st, props, permissions, runAction, onRender } = options
+  const { publish, saveAs } = permissions.actions
+  const saveAsHint = st.saveAsName.trim() ? undefined : 'Enter a name for the copy.'
+  const publishHint = st.approverNote.trim() ? undefined : 'Enter a note for the approver.'
   const { doc } = props
   const id = workbenchDocumentIdentity(doc)
   const envelope = toLifecycleEnvelope(doc)
@@ -227,6 +270,7 @@ function renderPublishAndSaveAsCards(options: {
               <TextInput
                 id="lc-approver-note"
                 value={st.approverNote}
+                disabled={!publish.allowed || st.busy}
                 describedBy="lc-approver-note-hint"
                 onChange={(v) => {
                   st.approverNote = v
@@ -236,8 +280,7 @@ function renderPublishAndSaveAsCards(options: {
             </div>
             <Button
               size="md"
-              variant="secondary"
-              disabled={!canWrite || st.busy || st.approverNote.trim() === ''}
+              {...actionProps(publish, st.busy, publishHint)}
               onPress={() =>
                 runAction('publish', () =>
                   props.writeClient.requestPublish(id.udoType, envelope, st.approverNote, project),
@@ -248,6 +291,7 @@ function renderPublishAndSaveAsCards(options: {
             </Button>
           </div>
         </Field>
+        {publish.reason ? <div mix={mutedText}>{publish.reason}</div> : null}
       </div>
 
       <div mix={cardBox}>
@@ -258,6 +302,7 @@ function renderPublishAndSaveAsCards(options: {
               <TextInput
                 id="lc-saveas-name"
                 value={st.saveAsName}
+                disabled={!saveAs.allowed || st.busy}
                 onChange={(v) => {
                   st.saveAsName = v
                   onRender()
@@ -266,8 +311,7 @@ function renderPublishAndSaveAsCards(options: {
             </div>
             <Button
               size="md"
-              variant="secondary"
-              disabled={!canWrite || st.busy || st.saveAsName.trim() === ''}
+              {...actionProps(saveAs, st.busy, saveAsHint)}
               onPress={() =>
                 runAction('saveAs', () =>
                   props.writeClient.saveAsUdo({
@@ -289,6 +333,7 @@ function renderPublishAndSaveAsCards(options: {
             </Button>
           </div>
         </Field>
+        {saveAs.reason ? <div mix={mutedText}>{saveAs.reason}</div> : null}
       </div>
     </>
   )
@@ -332,8 +377,18 @@ function buildSaveUdoOptions(
   }
 }
 
-function canSubmitLifecycleWrites(canWrite: boolean, doc: WorkbenchDoc): boolean {
-  return canWrite && doc.conflict === undefined
+function renderProjectField(st: ModalState, onRender: () => void) {
+  return (
+    <TextField
+      id="omw-project"
+      label="OMW project"
+      value={st.omwProject}
+      onChange={(v) => {
+        st.omwProject = v
+        onRender()
+      }}
+    />
+  )
 }
 
 function renderLifecycleActionsTab(options: {
@@ -353,12 +408,15 @@ function renderLifecycleActionsTab(options: {
   const envelope = toLifecycleEnvelope(doc)
   const isReadOnlyFamily = !doc.editable
   const envAllowsWrite = props.writeClient.canWriteInEnvironment
-  const canWrite = envAllowsWrite && !isReadOnlyFamily
-  const canSubmit = canSubmitLifecycleWrites(canWrite, doc)
+  const permissions = documentPermissions(props)
+  const { reserve, save, unreserve } = permissions.actions
+  const canWrite = Object.values(permissions.actions).some((action) => action.allowed)
+  const reason = reserve.primary ? reserve.reason : save.reason
   const project = st.omwProject.trim() || undefined
   const saveOpts = buildSaveUdoOptions(st, doc)
   return (
     <div mix={stackCol}>
+      {reason ? <Banner tone="warning" headline={reason} /> : null}
       {isReadOnlyFamily ? (
         <Banner
           tone="warning"
@@ -397,11 +455,11 @@ function renderLifecycleActionsTab(options: {
         <div mix={mutedText} title={`Snapshot ${id.baseFingerprint}`}>
           Current lifecycle: <strong>{formatLifecycleLabel(id.lifecycle)}</strong>
         </div>
+        {renderProjectField(st, onRender)}
         <div mix={btnRow}>
           <Button
             size="sm"
-            variant="secondary"
-            disabled={!canSubmit || st.busy}
+            {...actionProps(reserve, st.busy)}
             onPress={() =>
               runAction('reserve', () =>
                 props.writeClient.reserveUdo(id.udoType, envelope, project),
@@ -412,8 +470,7 @@ function renderLifecycleActionsTab(options: {
           </Button>
           <Button
             size="sm"
-            variant="primary"
-            disabled={!canSubmit || st.busy}
+            {...actionProps(save, st.busy)}
             onPress={() =>
               runAction('save', () =>
                 props.writeClient.saveUdo(id.udoType, envelope, id.udoSubtype, saveOpts),
@@ -424,8 +481,7 @@ function renderLifecycleActionsTab(options: {
           </Button>
           <Button
             size="sm"
-            variant="secondary"
-            disabled={!canSubmit || st.busy}
+            {...actionProps(unreserve, st.busy)}
             onPress={() =>
               runAction('unreserve', () =>
                 props.writeClient.unreserveUdo(id.udoType, envelope, project),
@@ -438,8 +494,8 @@ function renderLifecycleActionsTab(options: {
       </div>
 
       {renderAmbiguousReconcileCards(st, onReconcile)}
-      {renderPublishAndSaveAsCards({ st, props, canWrite: canSubmit, runAction, onRender })}
-      {renderNotesCard({ st, props, canWrite, onLoadNotes, onSaveNote, onDeleteNote, onRender })}
+      {renderPublishAndSaveAsCards({ st, props, permissions, runAction, onRender })}
+      {renderNotesCard({ st, permissions, onLoadNotes, onSaveNote, onDeleteNote, onRender })}
     </div>
   )
 }
@@ -457,15 +513,7 @@ function renderOmwTab(st: ModalState, props: LifecycleModalProps, onRender: () =
   return (
     <div mix={stackCol}>
       <div mix={fieldGrid}>
-        <TextField
-          id="omw-project"
-          label="OMW Project ID"
-          value={st.omwProject}
-          onChange={(v) => {
-            st.omwProject = v
-            onRender()
-          }}
-        />
+        {renderProjectField(st, onRender)}
         <TextField
           id="omw-target-env"
           label="Target Environment"
@@ -982,6 +1030,38 @@ function createInitialModalState(props: LifecycleModalProps): ModalState {
   }
 }
 
+function noteContext(
+  st: ModalState,
+  onRender: () => void,
+  props: LifecycleModalProps,
+  seq?: number,
+  deleting = false,
+) {
+  if (st.busy || !st.notesLoaded || !documentPermissions(props).actions.editNotes.allowed) {
+    return undefined
+  }
+  try {
+    const context = lifecycle.buildNoteMutationContext(st.notes, {
+      ...workbenchDocumentIdentity(props.doc),
+      tokenProjectName: st.omwProject,
+      ...(seq === undefined
+        ? { kind: 'create' }
+        : { kind: deleting ? 'delete' : 'edit', noteSequence: seq }),
+    })
+    st.statusBanner = undefined
+    const { noteSequence: _, ...offlineCreate } = context
+    return seq === undefined && props.readClient.mode === 'offline' ? offlineCreate : context
+  } catch (caught) {
+    st.statusBanner = {
+      tone: 'danger',
+      headline: 'Could not select a note number',
+      detail: caught instanceof Error ? caught.message : String(caught),
+    }
+    onRender()
+    return undefined
+  }
+}
+
 function createLifecycleNoteHandlers(
   st: ModalState,
   getProps: () => LifecycleModalProps,
@@ -994,6 +1074,8 @@ function createLifecycleNoteHandlers(
       const ticket = props.captureTicket()
       const id = workbenchDocumentIdentity(props.doc)
       st.busy = true
+      st.notesLoaded = false
+      st.statusBanner = undefined
       onRender()
       void props.writeClient
         .getNotes(id.udoType, id.omwObjectName)
@@ -1003,7 +1085,7 @@ function createLifecycleNoteHandlers(
           }
           st.notes = notes
           st.notesLoaded = true
-          st.activeNoteSequence = notes[0]?.noteSequence
+          selectNote(st)
         })
         .catch((caught: unknown) => {
           if (!isCurrent(ticket)) {
@@ -1028,21 +1110,26 @@ function createLifecycleNoteHandlers(
         return
       }
       const props = getProps()
+      const seq = st.activeNoteSequence
+      const ctx = noteContext(st, onRender, props, seq)
+      if (!ctx) {
+        return
+      }
       const ticket = props.captureTicket()
       const id = workbenchDocumentIdentity(props.doc)
       st.busy = true
       onRender()
-      const ctx = buildNoteContext(st, props.doc, st.activeNoteSequence)
       void props.writeClient
         .updateNote(id.udoType, id.omwObjectName, text, ctx)
         .then((saved) => {
           if (!isCurrent(ticket)) {
             return
           }
-          st.notes = [saved, ...st.notes.filter((n) => n.noteId !== saved.noteId)]
-          st.notesLoaded = true
-          st.noteDraft = ''
-          st.activeNoteSequence = saved.noteSequence
+          st.notes =
+            seq === undefined
+              ? [...st.notes, saved]
+              : st.notes.map((n) => (n.noteSequence === seq ? saved : n))
+          selectNote(st)
         })
         .catch((caught: unknown) => {
           if (!isCurrent(ticket)) {
@@ -1050,7 +1137,10 @@ function createLifecycleNoteHandlers(
           }
           st.statusBanner = {
             tone: 'danger',
-            headline: 'Could not save UDO note',
+            headline:
+              caught instanceof OutcomeUnknownError
+                ? 'Note update is unconfirmed. Check JD Edwards before trying again.'
+                : 'Could not save the note',
             detail: caught instanceof Error ? caught.message : String(caught),
           }
         })
@@ -1063,18 +1153,27 @@ function createLifecycleNoteHandlers(
     },
     onDeleteNote: (note: StudioUdoNote) => {
       const props = getProps()
+      const ctx =
+        note.noteSequence === undefined
+          ? undefined
+          : noteContext(st, onRender, props, note.noteSequence, true)
+      if (!ctx) {
+        return
+      }
       const ticket = props.captureTicket()
       const id = workbenchDocumentIdentity(props.doc)
       st.busy = true
       onRender()
-      const ctx = buildNoteContext(st, props.doc, note.noteSequence)
       void props.writeClient
         .deleteNote(id.udoType, id.omwObjectName, ctx)
         .then(() => {
           if (!isCurrent(ticket)) {
             return
           }
-          st.notes = st.notes.filter((n) => n.noteId !== note.noteId)
+          st.notes = st.notes.filter((n) => n.noteSequence !== note.noteSequence)
+          if (st.activeNoteSequence === note.noteSequence) {
+            selectNote(st)
+          }
         })
         .catch((caught: unknown) => {
           if (!isCurrent(ticket)) {
@@ -1082,7 +1181,10 @@ function createLifecycleNoteHandlers(
           }
           st.statusBanner = {
             tone: 'danger',
-            headline: 'Could not delete UDO note',
+            headline:
+              caught instanceof OutcomeUnknownError
+                ? 'Note deletion is unconfirmed. Check JD Edwards before trying again.'
+                : 'Could not delete the note',
             detail: caught instanceof Error ? caught.message : String(caught),
           }
         })
@@ -1187,7 +1289,7 @@ function createLifecycleActionHandlers(
   return {
     runAction: (action: LifecycleWriteAction, task: () => Promise<StudioWriteResult>) => {
       const props = getProps()
-      if (props.doc.conflict !== undefined) {
+      if (st.busy || !documentPermissions(props).actions[action].allowed) {
         return
       }
       const ticket = props.captureTicket()

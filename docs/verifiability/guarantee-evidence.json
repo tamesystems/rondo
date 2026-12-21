@@ -39,6 +39,30 @@
             "name": "stages once and sends only confirmed files without retrying an uncertain commit"
           },
           {
+            "file": "packages/rondo-orchestrator/src/op1-d1b-lifecycle-ui.test.tsx",
+            "name": "blocks Studio writes while checking permissions and after a rejected check"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1b-lifecycle-ui.test.tsx",
+            "name": "shows role denial in Studio and disables every write for a disabled object type"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1b-lifecycle-ui.test.tsx",
+            "name": "changes the primary action and gates every write by lifecycle and authority"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1b-lifecycle-ui.test.tsx",
+            "name": "shares the project with the checklist and sends it with all five lifecycle actions"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1b-lifecycle-ui.test.tsx",
+            "name": "edits and deletes the selected note and allocates new sequences without replacing note one"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1b-lifecycle-ui.test.tsx",
+            "name": "allocates the next live note after the highest sequence"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/deployment-graph-ui.test.tsx",
             "name": "lists an omitted exception orchestration and confirms its write before live execution"
           },
@@ -567,6 +591,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-d2a-native-zip-protocol.test.ts",
             "name": "distinguishes importable Studio archives from JSON review bundles"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1b-lifecycle-ui.test.tsx",
+            "name": "blocks Studio writes while checking permissions and after a rejected check"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1b-lifecycle-ui.test.tsx",
+            "name": "shows role denial in Studio and disables every write for a disabled object type"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1b-lifecycle-ui.test.tsx",
+            "name": "changes the primary action and gates every write by lifecycle and authority"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1b-lifecycle-ui.test.tsx",
+            "name": "edits and deletes the selected note and allocates new sequences without replacing note one"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1b-lifecycle-ui.test.tsx",
+            "name": "keeps 175 picker IDs searchable and resolves descriptions by ID despite colliding names"
           },
           {
             "file": "packages/rondo-orchestrator/src/inspector-primitives.test.tsx",

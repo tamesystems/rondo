@@ -96,7 +96,12 @@ import {
 } from './impact.ts'
 import { buildImpactMap } from './impact-map.ts'
 import { renderImpactMap } from './ImpactMapView.tsx'
-import { LifecycleModal, type LifecycleWriteAction } from './LifecycleModal.tsx'
+import * as lifecycle from './lifecycle-permissions.ts'
+import {
+  documentPermissions,
+  LifecycleModal,
+  type LifecycleWriteAction,
+} from './LifecycleModal.tsx'
 import {
   renderDebuggerControlsBar,
   renderExecutiveNarrativeCard,
@@ -311,6 +316,8 @@ interface ConnectionScope {
   error?: string | undefined
   notice?: { readonly tone: Tone; readonly headline: string; readonly detail: string } | undefined
   versionInfo?: StudioVersionInfo | undefined
+  securityState: 'checking' | 'ready' | 'failed'
+  securityType?: UdoCatalogItem['udoType']
   security?: UdoActionSecurity | undefined
   monitorUrl?: string | undefined
   statefulUrl?: string | undefined
@@ -958,6 +965,9 @@ async function loadSelectedUdo(
   st.docLoadId += 1
   const loadSessionId = st.sessionId
   const loadDocId = st.docLoadId
+  if (st.securityType !== item.udoType) {
+    checkActionSecurity(st, client, item.udoType, onRender)
+  }
   st.selectedOmwId = item.omwObjectName
   st.currentCatalogItem = item
   st.expandedInputIndex = undefined
@@ -1010,10 +1020,32 @@ async function loadSelectedUdo(
   }
 }
 
-function hydrateStudioMetadataInBackground(
+function checkActionSecurity(
   st: StudioWorkbenchState,
   client: StudioReadClient,
   udoType: UdoCatalogItem['udoType'],
+  onRender: () => void,
+) {
+  st.securityType = udoType
+  st.securityState = 'checking'
+  st.security = undefined
+  const session = st.sessionId
+  const settle = (security?: UdoActionSecurity) => {
+    if (!st.isAlive() || st.sessionId !== session || st.securityType !== udoType) {
+      return
+    }
+    st.security = security?.udoType === udoType ? security : undefined
+    st.securityState = st.security ? 'ready' : 'failed'
+    onRender()
+  }
+  void st.cache
+    .load(`meta:security:${udoType}`, () => client.getActionSecurity(udoType))
+    .then(settle, () => settle())
+}
+
+function hydrateStudioMetadataInBackground(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
   seq: number,
   sessionId: number,
   onRender: () => void,
@@ -1025,15 +1057,6 @@ function hydrateStudioMetadataInBackground(
     .then((versionInfo) => {
       if (isCurrent()) {
         st.versionInfo = versionInfo
-        onRender()
-      }
-    })
-    .catch(() => undefined)
-  void st.cache
-    .load(`meta:security:${udoType}`, () => client.getActionSecurity(udoType))
-    .then((security) => {
-      if (isCurrent()) {
-        st.security = security
         onRender()
       }
     })
@@ -1068,7 +1091,8 @@ async function loadComponentCatalog(
   const desc = findComponentDescriptor(componentId)
   st.componentId = componentId
   st.error = undefined
-  hydrateStudioMetadataInBackground(st, client, desc.udoType, seq, sessionId, onRender)
+  checkActionSecurity(st, client, desc.udoType, onRender)
+  hydrateStudioMetadataInBackground(st, client, seq, sessionId, onRender)
 
   const cachedItems = st.globalSearchMode
     ? undefined
@@ -3311,6 +3335,7 @@ function renderEnvironmentModePill(
   client: StudioReadClient,
   writeClient: StudioWriteClient,
   hostEnvironment: string | undefined,
+  canMutate: boolean,
 ): RemixNode {
   if (client.mode === 'offline') {
     const hostEnv = (hostEnvironment ?? '').trim().toUpperCase()
@@ -3337,7 +3362,7 @@ function renderEnvironmentModePill(
     )
   }
   const env = (client.environment || writeClient.environment || 'JDV920').trim().toUpperCase()
-  const canAuthor = writeClient.canWriteInEnvironment
+  const canAuthor = writeClient.canWriteInEnvironment && canMutate
   return (
     <span
       data-env-mode={canAuthor ? 'authoring' : 'read-only'}
@@ -3345,7 +3370,7 @@ function renderEnvironmentModePill(
       title={
         canAuthor
           ? `${env} allows guarded local drafting and DV write operations.`
-          : `${env} server is read-only; edits stay local in your browser workspace.`
+          : `Changes stay in your browser until you can write to ${env}.`
       }
     >
       {canAuthor ? `Authoring ${env}` : `Local draft · ${env} read-only`}
@@ -3363,6 +3388,10 @@ function renderUnifiedStudioChrome(options: {
 }): RemixNode {
   const { st, client, writeClient, doc, props, onRender } = options
   const stacks = props.stacks ?? []
+  const { securityState, security } = st
+  const access = doc && documentPermissions({ doc, writeClient, securityState, security })
+  const hostEnv = props.enterpriseOne?.user.environment
+  const canMutate = !!access && Object.values(access.actions).some((action) => action.allowed)
   const tabs = doc ? buildTabLabels(st, doc, stacks) : []
   return (
     <header mix={studioChromeHeader}>
@@ -3381,7 +3410,7 @@ function renderUnifiedStudioChrome(options: {
           })}
           {st.navTrail.length > 0 && doc ? renderBreadcrumbTrail(st, client, onRender) : null}
           {renderStudioTitleMeta(st, doc)}
-          {renderEnvironmentModePill(client, writeClient, props.enterpriseOne?.user.environment)}
+          {renderEnvironmentModePill(client, writeClient, hostEnv, canMutate)}
         </div>
         <div mix={studioTopRight}>
           {doc ? renderDocumentActions({ st, client, doc, props, onRender }) : null}
@@ -3631,6 +3660,8 @@ function renderLifecycleOverlay(options: {
       usages={usages}
       readClient={client}
       writeClient={writeClient}
+      securityState={st.securityState}
+      security={st.security}
       targetEnvClients={props.targetEnvClients}
       captureTicket={() => captureDocumentTicket(st)}
       isDocumentTicketCurrent={(ticket) => isDocumentTicketCurrent(st, ticket)}
@@ -3681,8 +3712,7 @@ function renderInspectorFilterField(st: StudioWorkbenchState, onRender: () => vo
 function makeComponentSearch(st: StudioWorkbenchState, client: StudioReadClient) {
   return async (family: StudioComponentId, q: string) => {
     const all = await st.cache.load(treeKey(family), () => client.listComponentTree(family))
-    const s = q.trim().toLowerCase()
-    return s ? all.filter((i) => `${i.name}\0${i.omwObjectName}`.toLowerCase().includes(s)) : all
+    return lifecycle.filterAuthoringPickerItems(all, q)
   }
 }
 
@@ -3697,12 +3727,7 @@ function startWireBindings(
   const searchComponents = makeComponentSearch(st, client)
   const fam = selectedStep ? getStepKindSpec(selectedStep.type)?.componentId : undefined
   const cached = fam ? (st.cache.get<readonly UdoCatalogItem[]>(treeKey(fam)) ?? []) : []
-  const componentDescriptions = Object.fromEntries(
-    [...st.dependencies, ...cached].flatMap((x) => {
-      const t = x.description?.trim()
-      return t ? [...(x.name ? [[x.name, t] as const] : []), [x.omwObjectName, t] as const] : []
-    }),
-  )
+  const descriptions = lifecycle.buildComponentDescriptionIndex([...st.dependencies, ...cached])
   return {
     expandedFileIndex: st.expandedFileIndex,
     onExpandedFileChange: (idx: number | undefined) => {
@@ -3742,7 +3767,7 @@ function startWireBindings(
       render()
     },
     environment: client.environment,
-    componentDescriptions,
+    componentDescriptions: descriptions,
     onSearchComponents: searchComponents,
     onSearchSchedules: (q: string) => searchComponents('schedule', q),
     onOpenSchedule: (item: UdoCatalogItem) => drillIntoUdoItem(st, client, item, render),
@@ -3793,20 +3818,27 @@ function retryStepLiveSync(st: StudioWorkbenchState, client: StudioReadClient, r
   render()
 }
 
+function inspectorPayload(text: string, draft: OrchestrationDocument) {
+  const parsed = parseJsonPayloadObject(text)
+  return parsed.ok ? parsed.value : buildSampleContractPayload(draft)
+}
+
 function renderInspectorAside(
   st: StudioWorkbenchState,
   client: StudioReadClient,
   doc: WorkbenchDoc | undefined,
+  writeClient: StudioWriteClient,
   onRender: () => void,
 ): RemixNode {
   if (st.inspectorCollapsed) {
     return null
   }
-  const filterField = renderInspectorFilterField(st, onRender)
   const canWiden = canWidenInspector(st.viewportWidth, st.catalogCollapsed)
   const shell = {
+    securityState: st.securityState,
+    security: st.security,
     filterQuery: st.inspectorFilter,
-    filterField,
+    filterField: renderInspectorFilterField(st, onRender),
     openSections: st.inspectorOpenSections,
     inspectorWide: st.inspectorWide && canWiden,
     canWidenInspector: canWiden,
@@ -3825,8 +3857,9 @@ function renderInspectorAside(
       onRender()
     },
   }
-  let content: RemixNode = filterField
+  let content: RemixNode = shell.filterField
   if (doc) {
+    const permissions = documentPermissions({ doc, writeClient, ...shell })
     if (doc.family === 'orchestration') {
       const draft = viewOrchestrationDraft(doc)
       const selectedStep = findStepBySelection(doc, draft)
@@ -3854,13 +3887,10 @@ function renderInspectorAside(
         selection: doc.selection,
         step: selectedStep,
         readOnly,
-        security: st.security,
+        permissions,
         monitorUrl: st.monitorUrl,
         wireMapperOpen: st.wireMapperOpen,
-        samplePayload: (() => {
-          const p = parseJsonPayloadObject(st.payloadText)
-          return p.ok ? p.value : buildSampleContractPayload(draft)
-        })(),
+        samplePayload: inspectorPayload(st.payloadText, draft),
         expandedMappingIndex: st.expandedMappingIndex,
         expandedInputIndex: st.expandedInputIndex,
         exampleRequestOpen: st.exampleRequestOpen,
@@ -3928,7 +3958,7 @@ function renderInspectorAside(
         identity: workbenchDocumentIdentity(doc),
         rawSnapshot: currentWireSnapshot(doc),
         includeKeptAsSaved: !doc.editable,
-        security: st.security,
+        permissions,
         monitorUrl: st.monitorUrl,
       })
     }
@@ -4241,6 +4271,7 @@ function createConnectionScope(
     docLoadId,
     isAlive,
     liveConnection,
+    securityState: 'checking',
     udoLoad: createLatestTracker(),
     catalogLoad: createLatestTracker(),
     riskLoad: createLatestTracker(),
@@ -4821,7 +4852,9 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
 
           {renderCenterMainPane({ st, client, doc, props, onRender })}
 
-          {!hideInspectorForTab ? renderInspectorAside(st, client, doc, onRender) : null}
+          {!hideInspectorForTab
+            ? renderInspectorAside(st, client, doc, writeClient, onRender)
+            : null}
         </div>
 
         {renderLifecycleOverlay({
