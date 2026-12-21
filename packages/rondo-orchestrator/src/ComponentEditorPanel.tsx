@@ -1,16 +1,6 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
-import {
-  Button,
-  color,
-  Select,
-  SelectField,
-  SwitchField,
-  TextAreaField,
-  TextField,
-  TextInput,
-  typeScale,
-} from '@tamesystems/rondo-ui'
+import { color, SelectField, TextAreaField, TextField, typeScale } from '@tamesystems/rondo-ui'
 
 import {
   applyWirePatches,
@@ -19,12 +9,16 @@ import {
   type ConnectorDoc,
   type CustomRequestDoc,
   type NotificationDoc,
-  type RuleDoc,
   type WirePatch,
 } from './component-codecs.ts'
 import * as P from './component-editor-primitives.tsx'
 import { DataRequestEditor } from './data-request-editor.tsx'
 import { FormRequestEditor } from './form-request-editor.tsx'
+import { GroovyCodeEditor } from './GroovyCodeEditor.tsx'
+import { LogicExtensionEditor, type LogicExtensionCommitOutcome } from './LogicExtensionEditor.tsx'
+import { RuleEditor } from './rule-editor.tsx'
+import type { StudioReadClient } from './studio-client.ts'
+import type { StudioComponentId, UdoCatalogItem } from './udo-catalog.ts'
 import {
   isEditableComponentCodecDocument,
   type EditableComponentCodecDocument,
@@ -32,11 +26,6 @@ import {
 } from './workbench-doc.ts'
 
 export { isEditableComponentCodecDocument, type EditableComponentCodecDocument }
-import { GroovyCodeEditor } from './GroovyCodeEditor.tsx'
-import { JDE_GROOVY_SNIPPETS } from './groovy-lex.ts'
-import { LogicExtensionEditor, type LogicExtensionCommitOutcome } from './LogicExtensionEditor.tsx'
-import type { StudioReadClient } from './studio-client.ts'
-import type { StudioComponentId, UdoCatalogItem } from './udo-catalog.ts'
 
 export interface ComponentEditorPanelProps {
   readonly doc: EditableComponentCodecDocument
@@ -56,148 +45,6 @@ export interface ComponentEditorPanelProps {
     | ((family: StudioComponentId, query: string) => Promise<readonly UdoCatalogItem[]>)
     | undefined
   readonly onOpenComponent?: ((item: UdoCatalogItem) => void) | undefined
-}
-
-function defaultGroovyRuleScript(): string {
-  const snippet = JDE_GROOVY_SNIPPETS.find((s) => s.id === 'groovy-rule')
-  return snippet?.code ?? 'return true\n'
-}
-
-function renderRuleEditor(
-  doc: RuleDoc,
-  onChange: (next: EditableComponentCodecDocument) => void,
-): RemixNode {
-  const isGroovy = doc.customGroovy === true
-  return (
-    <div mix={editorStack}>
-      <div data-editor-section="" mix={sectionBand}>
-        <div mix={rowBetween}>
-          <div mix={cardTitle}>
-            {isGroovy ? 'Custom Groovy Rule' : `Rule Predicates (${doc.conditions.length})`}
-          </div>
-          {isGroovy ? null : (
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() =>
-                onChange({
-                  ...doc,
-                  conditions: [
-                    ...doc.conditions,
-                    { left: 'AvailableQty', operator: '>=', right: 'RequestedQty', extra: {} },
-                  ],
-                })
-              }
-            >
-              + Add Condition
-            </Button>
-          )}
-        </div>
-        <SwitchField
-          id="codec-rule-groovy"
-          label="Use Custom Groovy Script (return boolean true/false)"
-          checked={isGroovy}
-          onChange={(checked) =>
-            onChange({
-              ...doc,
-              customGroovy: checked ? true : undefined,
-              groovyScript:
-                checked && !(doc.groovyScript ?? '').trim()
-                  ? defaultGroovyRuleScript()
-                  : doc.groovyScript,
-            })
-          }
-        />
-        {isGroovy ? (
-          <GroovyCodeEditor
-            id="codec-rule-groovy-body"
-            mode="rule"
-            label="Groovy Rule Expression"
-            value={doc.groovyScript ?? ''}
-            onChange={(groovyScript) => onChange({ ...doc, groovyScript })}
-          />
-        ) : (
-          <>
-            <SelectField
-              id="codec-rule-match"
-              label="Match Mode"
-              value={doc.matchType ?? ''}
-              options={[
-                { value: 'matchAll', label: 'Match ALL conditions (AND)' },
-                { value: 'matchAny', label: 'Match ANY condition (OR)' },
-              ]}
-              onChange={(v) =>
-                onChange({ ...doc, matchType: v === 'matchAny' ? 'matchAny' : 'matchAll' })
-              }
-            />
-            <div mix={listCol}>
-              {doc.conditions.length > 0 ? (
-                <div mix={fourColHeader} aria-hidden="true">
-                  <span>Field</span>
-                  <span>Condition</span>
-                  <span>Value</span>
-                  <span />
-                </div>
-              ) : null}
-              {doc.conditions.map((cond, idx) => {
-                const updateCond = (patch: Partial<RuleDoc['conditions'][number]>) =>
-                  onChange({
-                    ...doc,
-                    conditions: doc.conditions.map((entry, i) =>
-                      i === idx ? { ...entry, ...patch } : entry,
-                    ),
-                  })
-                return (
-                  <div key={`cond-${idx}`} mix={actionRow}>
-                    <TextInput
-                      ariaLabel={`Condition ${idx + 1} left operand`}
-                      size="xs"
-                      monospace
-                      value={cond.left}
-                      onChange={(left) => updateCond({ left })}
-                    />
-                    <Select
-                      ariaLabel={`Condition ${idx + 1} operator`}
-                      size="xs"
-                      width="auto"
-                      value={cond.operator}
-                      options={[
-                        { value: '==', label: '==' },
-                        { value: '!=', label: '!=' },
-                        { value: '>=', label: '>=' },
-                        { value: '<=', label: '<=' },
-                        { value: '>', label: '>' },
-                        { value: '<', label: '<' },
-                      ]}
-                      onChange={(operator) => updateCond({ operator })}
-                    />
-                    <TextInput
-                      ariaLabel={`Condition ${idx + 1} right operand`}
-                      size="xs"
-                      value={cond.right}
-                      onChange={(right) => updateCond({ right })}
-                    />
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onPress={() =>
-                        onChange({
-                          ...doc,
-                          conditions: doc.conditions.filter((_, i) => i !== idx),
-                        })
-                      }
-                    >
-                      Remove
-                    </Button>
-                  </div>
-                )
-              })}
-            </div>
-          </>
-        )}
-      </div>
-    </div>
-  )
 }
 
 function renderCustomEditor(
@@ -317,15 +164,67 @@ function renderNotificationEditor(
 
 function editorNotices(p: ComponentEditorPanelProps): readonly RemixNode[] {
   const { doc } = p
-  const isGroovy =
-    (doc.kind === 'custom_request' && doc.scriptType !== 'java') ||
-    (doc.kind === 'rule' && doc.customGroovy === true)
+  const isGroovy = doc.kind === 'custom_request' && doc.scriptType !== 'java'
   return [
     isGroovy && p.scriptRuntimeAvailability
       ? P.renderScriptRuntimeNotice('groovy', p.scriptRuntimeAvailability)
       : null,
     p.readOnly ? P.renderEditorReadOnlyBanner({ editable: false, canReserve: false }) : null,
   ]
+}
+
+function renderDirectComponentEditor(
+  doc: Extract<
+    EditableComponentCodecDocument,
+    { readonly kind: 'data_request' | 'form_request' | 'rule' }
+  >,
+  p: ComponentEditorPanelProps,
+): RemixNode {
+  const { studioClient, onChange, environment, readOnly = false } = p
+  const onPatchWire =
+    p.onPatchWire ??
+    ((patches: readonly WirePatch[]) => {
+      const next = parseComponentDocument(
+        doc.kind,
+        applyWirePatches(doc.rawSnapshot, patches),
+        doc.fallbackName ?? doc.name,
+      )
+      if (isEditableComponentCodecDocument(next)) {
+        onChange(next)
+      }
+    })
+  if (doc.kind === 'rule') {
+    return (
+      <RuleEditor
+        rawSnapshot={doc.rawSnapshot}
+        readOnly={readOnly}
+        scriptRuntimeAvailability={p.scriptRuntimeAvailability}
+        onPatchWire={onPatchWire}
+      />
+    )
+  }
+  if (doc.kind === 'data_request') {
+    return (
+      <DataRequestEditor
+        rawSnapshot={doc.rawSnapshot}
+        studioClient={studioClient}
+        environment={environment}
+        readOnly={readOnly}
+        onPatchWire={onPatchWire}
+      />
+    )
+  }
+  return (
+    <FormRequestEditor
+      rawSnapshot={doc.rawSnapshot}
+      studioClient={studioClient}
+      environment={environment}
+      readOnly={readOnly}
+      onPatchWire={onPatchWire}
+      recorderDoc={doc}
+      onApplyRecorded={onChange}
+    />
+  )
 }
 
 /** Visual codec editor & live read-only Studio schema assistant for non-orchestration UDOs. */
@@ -339,43 +238,11 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
       isEditTicketCurrent,
       commitComponentEditWithTicket,
     } = handle.props
-    if (doc.kind === 'data_request' || doc.kind === 'form_request') {
-      const emit = (patches: readonly WirePatch[]) => {
-        const next = parseComponentDocument(
-          doc.kind,
-          applyWirePatches(doc.rawSnapshot, patches),
-          doc.fallbackName ?? doc.name,
-        )
-        if (isEditableComponentCodecDocument(next)) {
-          onChange(next)
-        }
-      }
-      const { environment, onPatchWire = emit, readOnly = false } = handle.props
-      return doc.kind === 'data_request' ? (
-        <DataRequestEditor
-          rawSnapshot={doc.rawSnapshot}
-          studioClient={studioClient}
-          environment={environment}
-          readOnly={readOnly}
-          onPatchWire={onPatchWire}
-        />
-      ) : (
-        <FormRequestEditor
-          rawSnapshot={doc.rawSnapshot}
-          studioClient={studioClient}
-          environment={environment}
-          readOnly={readOnly}
-          onPatchWire={onPatchWire}
-          recorderDoc={doc}
-          onApplyRecorded={onChange}
-        />
-      )
+    if (doc.kind === 'data_request' || doc.kind === 'form_request' || doc.kind === 'rule') {
+      return renderDirectComponentEditor(doc, handle.props)
     }
     let body: RemixNode
     switch (doc.kind) {
-      case 'rule':
-        body = renderRuleEditor(doc, onChange)
-        break
       case 'custom_request':
         body = renderCustomEditor(doc, onChange)
         break
@@ -408,12 +275,6 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
   }
 }
 
-const editorStack = css({
-  display: 'grid',
-  gridTemplateColumns: 'minmax(0, 1fr)',
-  gap: '10px',
-  minWidth: 0,
-})
 const sectionBand = css({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
@@ -423,42 +284,9 @@ const sectionBand = css({
   minWidth: 0,
 })
 const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
-const rowBetween = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '8px',
-})
 const fieldGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
   alignItems: 'start',
   gap: '8px',
-})
-const listCol = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '6px' })
-const fourColHeader = css({
-  display: 'none',
-  '@media (min-width: 640px)': {
-    display: 'grid',
-    gridTemplateColumns: 'minmax(0, 1.2fr) 156px minmax(0, 1fr) 76px',
-    gap: '8px',
-    padding: '0 8px',
-    fontSize: typeScale.xs,
-    fontWeight: 600,
-    color: color.textSecondary,
-  },
-})
-const actionRow = css({
-  display: 'grid',
-  gridTemplateColumns: 'minmax(0, 1fr)',
-  gap: '6px',
-  padding: '6px 8px',
-  borderRadius: '6px',
-  background: color.surfaceSubtle,
-  '@media (min-width: 640px)': {
-    gridTemplateColumns: 'minmax(0, 1.2fr) 156px minmax(0, 1fr) 76px',
-    alignItems: 'center',
-    gap: '8px',
-  },
 })

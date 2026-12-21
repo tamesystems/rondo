@@ -1227,6 +1227,14 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b3b-rule-editor.test.tsx",
             "name": "AT5: covers typed Second value controls (Text, Date, Boolean, Value picker with missing source), condition reorder/remove, Script->Conditions confirmation, readOnly reserve banner, and Kept as saved"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b3c-rule-cutover.test.tsx",
+            "name": "AT1: ComponentEditorPanel renders RuleEditor directly for Sample 15 with single surface, WirePatch[] via onPatchWire, onChange fallback, zero shadow keys, and zero legacy code"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b3c-rule-cutover.test.tsx",
+            "name": "AT2: OrchestratorStudio renders RuleEditor inside ComponentEditorPanel for Sample 15 without double surface wrapping and commits WirePatch[] edits"
           }
         ],
         "steps": [
