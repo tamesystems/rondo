@@ -1335,6 +1335,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b5b-custom-editor.test.tsx",
             "name": "AT5: supports BSFN->Script confirmation, empty mode switches without modal, grouped value picker with missing source, Business function lookup selection, and read-only enforcement"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b6a-message-ntf-model.test.ts",
+            "name": "AT1: reads Sample 19 native Message and flat Message via FamilySchema with read-only recipient summaries backed by isWirePathVerified"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b6a-message-ntf-model.test.ts",
+            "name": "AT2: surgically patches nested Sample 19, flat Message, opaque serviceRequestSteps: [null], and empty {} with zero shadow keys and [] on no-ops"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b6a-message-ntf-model.test.ts",
+            "name": "AT3: reads native Notification and aliased NTF_InventoryShortage via FamilySchema and computes accurate non-zero §6.7 section header summaries"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b6a-message-ntf-model.test.ts",
+            "name": "AT4: surgically patches native Notification and aliased NTF_InventoryShortage in place without shadow keys, never writes serviceRequestSteps or monitoringLevel, and emits [] on no-ops"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b6a-message-ntf-model.test.ts",
+            "name": "AT5: handles edge shapes, alias keys, opaque rows, clearing, and boundary summaries cleanly"
           }
         ],
         "steps": [
