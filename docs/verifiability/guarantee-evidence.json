@@ -1275,6 +1275,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b4b-1-connector-rest-sections.test.tsx",
             "name": "AT5: supports explicit masked header replacement, path reorder/remove, section collapse, empty states, and read-only enforcement"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4b-2-connector-editor-shell.test.tsx",
+            "name": "AT1: renders Sample 8 Orchestration connector with disabled Mode bar, Target band (LOCAL, sign-in switch, guarded Test connection), Orchestration options, and Inputs to send / Values to keep row lists"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4b-2-connector-editor-shell.test.tsx",
+            "name": "AT2: delegates Sample 25/26 REST, OpenAPI, and flat SREQ_PlantLabelConnector to renderConnectorRestSections and emits exact FamilySchema-resolved WirePatch[] via onPatchWire"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4b-2-connector-editor-shell.test.tsx",
+            "name": "AT3: renders Database mode with guarded Preview results for SELECT and hides preview behind warning Banner for UPDATE, while patching Statement, Parameters, and Result columns"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4b-2-connector-editor-shell.test.tsx",
+            "name": "AT4: renders File server FTP/SFTP mode and emits exact WirePatch[] when editing Action, sourceFileName, targetFileName, useTempLocation, removeFile, and csvHeaders"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b4b-2-connector-editor-shell.test.tsx",
+            "name": "AT5: enforces readOnly banner and control disabling, handles offline/failed Test connection and DB Preview honestly, and avoids zero-count noise"
           }
         ],
         "steps": [
