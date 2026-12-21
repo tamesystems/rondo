@@ -1187,6 +1187,26 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-b1c-form-cutover.test.tsx",
             "name": "AT2: ComponentEditorPanel emits WirePatch[] via onPatchWire for Sample 12, falls back to applyWirePatches + parseComponentDocument + onChange when omitted, supports flat docs + FormRecorderPanel, and removes legacy code"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b3a-rule-model.test.ts",
+            "name": "AT1: reads Sample 15 native Rule fixture, detects conditions mode, exposes read-only operator/type flags, and formats sentence summary"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b3a-rule-model.test.ts",
+            "name": "AT2: surgically patches native conditions, flat/aliased groovy and matchType casing in place, preserves opaque rows byte-for-byte, and emits [] on no-ops"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b3a-rule-model.test.ts",
+            "name": "AT3: patches native Script mode scriptLanguage, groovyMethod, and attributesToSet[] directly with zero shadow scriptBody writes"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b3a-rule-model.test.ts",
+            "name": "AT4: plans Rule mode switches with confirmation + plain-language discard summary when populated and no confirmation when empty"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b3a-rule-model.test.ts",
+            "name": "AT5: handles edge shapes cleanly (loaded scriptBody alias, string defaultValue, opaque script inputs, malformed containers, sentence variants, and implicit script mode)"
           }
         ],
         "steps": [
