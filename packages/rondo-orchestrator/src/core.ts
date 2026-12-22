@@ -276,6 +276,12 @@ export {
   type SchedulerJobStatus,
 } from './debugger-scheduler.ts'
 export {
+  buildSchedulerViewState,
+  type SchedulerServiceRow,
+  type SchedulerViewInput,
+  type SchedulerViewState,
+} from './scheduler-view-model.ts'
+export {
   buildFlowStepTimingsMap,
   captureGoldenTrace,
   isRecordedGoldenTrace,
@@ -431,6 +437,7 @@ export {
   isAllowedStudioReadPath,
   parseOpenApiCatalog3,
   parseStudioDependencies,
+  parseStudioSchedulerData,
   parseStudioTreeList,
   probeStudioGatewayStatus,
   STUDIO_AUTH_DEVICE,
@@ -441,6 +448,9 @@ export {
   type StudioReadClient,
   type StudioReadClientOptions,
   type StudioReadSession,
+  type StudioSchedulerData,
+  type StudioSchedulerEngineStatus,
+  type StudioSchedulerServiceEntry,
   type StudioSingleUdoResponse,
   type StudioTableColumnInfo,
   type StudioVersionSummary,

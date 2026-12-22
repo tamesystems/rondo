@@ -1,10 +1,12 @@
 import type { DiscoveredOrchestration } from '@tamesystems/rondo-host'
 
+import { createOfflineSchedulerJobs } from './debugger-scheduler.ts'
 import type {
   StudioAvailableOutputInfo,
   StudioFormControlInfo,
   StudioFormSummary,
   StudioReadClient,
+  StudioSchedulerData,
   StudioSingleUdoResponse,
   StudioStepInputInfo,
   StudioTableColumnInfo,
@@ -857,6 +859,20 @@ export function createOfflineStudioClient(): StudioReadClient {
 
     async requestReadJson(): Promise<unknown> {
       return {}
+    },
+
+    async getSchedulerData(): Promise<StudioSchedulerData> {
+      return {
+        provenance: 'sample',
+        engineStatus: 'running',
+        autoStartScheduler: true,
+        services: createOfflineSchedulerJobs().map(({ orchestrationName, ...job }) => ({
+          ...job,
+          serviceName: orchestrationName,
+          omwObjectName: findSample(orchestrationName, 'ORCH')?.item.omwObjectName,
+          scheduleName: job.jobName,
+        })),
+      }
     },
 
     async getStudioVersion(): Promise<StudioVersionInfo> {

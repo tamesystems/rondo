@@ -102,6 +102,9 @@ function makeStubReadClient(
     async requestReadJson() {
       return {}
     },
+    async getSchedulerData() {
+      throw new Error('The Gate 3 write fixture does not provide scheduler data.')
+    },
     async getStudioVersion() {
       return {
         version: '9.2.26.2',

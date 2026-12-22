@@ -621,6 +621,34 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/op1-d3a-scheduler-data.test.ts",
+            "name": "posts through the Studio read client and keeps failed jobs in a successful scheduler read"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d3a-scheduler-data.test.ts",
+            "name": "normalizes scheduler flags and service lists without inventing missing telemetry"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d3a-scheduler-data.test.ts",
+            "name": "rejects malformed scheduler data and failure envelopes even alongside valid jobs"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d3a-scheduler-data.test.ts",
+            "name": "returns deterministic sample services in offline Studio and the canvas fixture"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d3a-scheduler-data.test.ts",
+            "name": "shows only confirmed live scheduler state and gates pause by environment and job status"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d3a-scheduler-data.test.ts",
+            "name": "clears stale scheduler rows and engine state while checking or when live evidence is missing"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d3a-scheduler-data.test.ts",
+            "name": "marks offline and explicit preview rows as samples and never relabels a live snapshot"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/op1-d2a-native-zip-protocol.test.ts",
             "name": "maps Include Dependencies to the inverse Studio primaryOnly flag"
           },

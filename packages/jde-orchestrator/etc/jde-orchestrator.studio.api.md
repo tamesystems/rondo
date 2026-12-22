@@ -335,6 +335,9 @@ export function parseOpenApiCatalog3(payload: unknown): readonly OpenApiOperatio
 export function parseStudioDependencies(payload: unknown): readonly UdoDependencyRef[];
 
 // @public
+export function parseStudioSchedulerData(payload: unknown): StudioSchedulerData;
+
+// @public
 export function parseStudioTreeList(payload: unknown, componentId: StudioComponentId): readonly UdoCatalogItem[];
 
 // @public
@@ -511,6 +514,8 @@ export interface StudioReadClient {
     // (undocumented)
     getOpenApiCatalog(): Promise<readonly OpenApiOperationSummary[]>;
     // (undocumented)
+    getSchedulerData(): Promise<StudioSchedulerData>;
+    // (undocumented)
     getSingleUdo(udoType: StudioUdoType, omwObjectName: string): Promise<StudioSingleUdoResponse>;
     // (undocumented)
     getStepInputs(request: StudioStepInputsRequest): Promise<readonly StudioStepInputInfo[]>;
@@ -586,6 +591,45 @@ export interface StudioSaveUdoOptions {
     readonly metaData?: Readonly<Record<string, unknown>> | undefined;
     // (undocumented)
     readonly tokenProjectName?: string | undefined;
+}
+
+// @public (undocumented)
+export interface StudioSchedulerData {
+    // (undocumented)
+    readonly autoStartScheduler: boolean | undefined;
+    // (undocumented)
+    readonly engineStatus: StudioSchedulerEngineStatus;
+    // (undocumented)
+    readonly provenance: "live" | "sample";
+    // (undocumented)
+    readonly services: readonly StudioSchedulerServiceEntry[];
+}
+
+// @public (undocumented)
+export type StudioSchedulerEngineStatus = "running" | "stopped" | "unknown";
+
+// @public (undocumented)
+export interface StudioSchedulerServiceEntry {
+    // (undocumented)
+    readonly autoStart: boolean | undefined;
+    // (undocumented)
+    readonly intervalLabel?: string | undefined;
+    // (undocumented)
+    readonly jobName: string;
+    // (undocumented)
+    readonly lastException?: string | undefined;
+    // (undocumented)
+    readonly lastRun?: string | undefined;
+    // (undocumented)
+    readonly nextRun?: string | undefined;
+    // (undocumented)
+    readonly omwObjectName?: string | undefined;
+    // (undocumented)
+    readonly scheduleName?: string | undefined;
+    // (undocumented)
+    readonly serviceName: string;
+    // (undocumented)
+    readonly status: "running" | "scheduled" | "paused" | "error" | "unknown";
 }
 
 // @public

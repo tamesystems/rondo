@@ -260,6 +260,31 @@ export interface StudioGatewayStatusInfo {
   readonly username?: string | undefined
 }
 
+/** @public */
+export type StudioSchedulerEngineStatus = 'running' | 'stopped' | 'unknown'
+
+/** @public */
+export interface StudioSchedulerServiceEntry {
+  readonly jobName: string
+  readonly serviceName: string
+  readonly omwObjectName?: string | undefined
+  readonly scheduleName?: string | undefined
+  readonly intervalLabel?: string | undefined
+  readonly status: 'running' | 'scheduled' | 'paused' | 'error' | 'unknown'
+  readonly autoStart: boolean | undefined
+  readonly lastRun?: string | undefined
+  readonly nextRun?: string | undefined
+  readonly lastException?: string | undefined
+}
+
+/** @public */
+export interface StudioSchedulerData {
+  readonly provenance: 'live' | 'sample'
+  readonly engineStatus: StudioSchedulerEngineStatus
+  readonly autoStartScheduler: boolean | undefined
+  readonly services: readonly StudioSchedulerServiceEntry[]
+}
+
 /**
  * Allowlisted read-only EnterpriseOne Orchestrator Studio client (Gate 2).
  * Structurally satisfies `EnvCompareSource` from the root `@tamesystems/jde-orchestrator` entrypoint.
@@ -272,6 +297,7 @@ export interface StudioReadClient {
   readonly username: string
   readonly endpoint: string
   requestReadJson(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown>
+  getSchedulerData(): Promise<StudioSchedulerData>
   getStudioVersion(): Promise<StudioVersionInfo>
   getActionSecurity(udoType: StudioUdoType): Promise<UdoActionSecurity>
   getCategories(udoType?: StudioUdoType): Promise<readonly string[]>
@@ -380,6 +406,121 @@ function readFirstString(record: Record<string, unknown>, keys: readonly string[
 function readOptionalString(record: Record<string, unknown>, key: string): string | undefined {
   const val = readString(record, key)
   return val === '' ? undefined : val
+}
+
+const INVALID_SCHEDULER_DATA = 'JD Edwards did not return valid scheduler data.'
+
+function schedulerFlag(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') {
+    return value
+  }
+  if (typeof value === 'string') {
+    const flag = value.trim().toLowerCase()
+    if (flag === 'true' || flag === 'false') {
+      return flag === 'true'
+    }
+  }
+  return undefined
+}
+
+function schedulerEngineStatus(record: Record<string, unknown>): StudioSchedulerEngineStatus {
+  const value = record['schedulerRunning'] ?? record['running'] ?? record['status']
+  const flag = schedulerFlag(value)
+  if (flag !== undefined) {
+    return flag ? 'running' : 'stopped'
+  }
+  const status = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  return status === 'running' || status === 'stopped' ? status : 'unknown'
+}
+
+function schedulerServiceStatus(
+  record: Record<string, unknown>,
+): StudioSchedulerServiceEntry['status'] {
+  const status = readString(record, 'status').toLowerCase()
+  if (status === 'running' || status === 'executing') {
+    return 'running'
+  }
+  if (
+    ['error', 'fail', 'failed', 'failure'].includes(status) ||
+    readString(record, 'lastException')
+  ) {
+    return 'error'
+  }
+  if (status === 'paused' || status === 'stopped') {
+    return 'paused'
+  }
+  return status === 'scheduled' ? status : 'unknown'
+}
+
+function schedulerInterval(record: Record<string, unknown>): string | undefined {
+  const interval = readFirstString(record, ['intervalLabel', 'interval', 'scheduleCronString'])
+  const minutes = record['scheduleIntervalMinutes']
+  return (
+    interval || (typeof minutes === 'number' && minutes > 0 ? `Every ${minutes} min` : undefined)
+  )
+}
+
+function parseSchedulerService(row: unknown): StudioSchedulerServiceEntry {
+  if (!isPlainRecord(row)) {
+    throw new Error(INVALID_SCHEDULER_DATA)
+  }
+  const scheduleName = readFirstString(row, [
+    'scheduleName',
+    'omwScheduleLongName',
+    'omwScheduleObjectName',
+  ])
+  const omwObjectName = readFirstString(row, ['omwObjectName', 'omwServiceObjectName'])
+  const serviceName =
+    readFirstString(row, ['serviceName', 'serviceLongEndpoint', 'orchestrationName', 'endpoint']) ||
+    omwObjectName
+  const jobName =
+    readFirstString(row, ['jobName', 'name', 'jobEndpointRequested']) || scheduleName || serviceName
+  if (!jobName) {
+    throw new Error(INVALID_SCHEDULER_DATA)
+  }
+  return {
+    jobName,
+    serviceName: serviceName || jobName,
+    omwObjectName: omwObjectName || undefined,
+    scheduleName: scheduleName || undefined,
+    intervalLabel: schedulerInterval(row),
+    status: schedulerServiceStatus(row),
+    autoStart: schedulerFlag(row['autoStart']),
+    lastRun: readOptionalString(row, 'lastRun'),
+    nextRun: readOptionalString(row, 'nextRun'),
+    lastException: readOptionalString(row, 'lastException'),
+  }
+}
+
+/**
+ * Parse a Studio scheduler read. A missing list cannot confirm an empty scheduler.
+ * @public
+ */
+export function parseStudioSchedulerData(payload: unknown): StudioSchedulerData {
+  if (
+    !isPlainRecord(payload) ||
+    schedulerFlag(payload['success']) === false ||
+    payload['provenance'] === 'sample' ||
+    payload['errorMessage']
+  ) {
+    throw new Error(INVALID_SCHEDULER_DATA)
+  }
+  // Studio also uses status for engine state, which AIS classifies as a warning.
+  const { status } = classifyReply(payload)
+  const rows =
+    payload['scheduledServices'] ??
+    payload['scheduledJobs'] ??
+    payload['jobs'] ??
+    payload['services']
+  if ((status !== 'ok' && status !== 'warning') || !Array.isArray(rows)) {
+    throw new Error(INVALID_SCHEDULER_DATA)
+  }
+  return {
+    provenance: 'live',
+    engineStatus: schedulerEngineStatus(payload),
+    autoStartScheduler: schedulerFlag(payload['autoStartScheduler']),
+    services: rows.map(parseSchedulerService),
+  }
 }
 
 function stripTreeStatusPrefix(id: string): string {
@@ -1193,6 +1334,11 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
     username: options.session.username,
     endpoint: origin,
     requestReadJson,
+
+    async getSchedulerData(): Promise<StudioSchedulerData> {
+      const raw = await requestReadJson('POST', '/jderest/studio/scheduler/getSchedulerData', {})
+      return parseStudioSchedulerData(raw)
+    },
 
     async getStudioVersion(): Promise<StudioVersionInfo> {
       const raw = await requestReadJson('POST', '/jderest/studio/getStudioVersion', {})
