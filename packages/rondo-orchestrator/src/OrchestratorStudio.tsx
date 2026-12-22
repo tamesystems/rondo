@@ -36,7 +36,12 @@ import {
 
 import { AiArchitectModal } from './AiArchitectModal.tsx'
 import { ComponentEditorPanel } from './ComponentEditorPanel.tsx'
-import { connectionSecretKey, type ConnectionSecretReplacement } from './connection-editor-model.ts'
+import {
+  connectionSecretKey,
+  isConnectionSecretTargetValid,
+  retainValidConnectionSecrets,
+  type ConnectionSecretReplacement,
+} from './connection-editor-model.ts'
 import {
   deleteScopedDraft,
   loadScopedDraft,
@@ -2077,6 +2082,18 @@ function activeConnectionSecrets(st: StudioWorkbenchState): readonly ConnectionS
     st.connectionSecretsDocLoadId = st.docLoadId
     return []
   }
+  if (st.connectionSecrets.size > 0) {
+    const validKeys = new Set(
+      retainValidConnectionSecrets(currentWireSnapshot(st.doc), [
+        ...st.connectionSecrets.values(),
+      ]).map((r) => connectionSecretKey(r.target)),
+    )
+    for (const key of st.connectionSecrets.keys()) {
+      if (!validKeys.has(key)) {
+        st.connectionSecrets.delete(key)
+      }
+    }
+  }
   return [...st.connectionSecrets.values()]
 }
 
@@ -2091,7 +2108,12 @@ function stageConnectionSecret(
     st.connectionSecrets.clear()
     st.connectionSecretsDocLoadId = st.docLoadId
   }
-  st.connectionSecrets.set(connectionSecretKey(replacement.target), replacement)
+  const key = connectionSecretKey(replacement.target)
+  if (!isConnectionSecretTargetValid(currentWireSnapshot(st.doc), replacement.target)) {
+    st.connectionSecrets.delete(key)
+    return
+  }
+  st.connectionSecrets.set(key, replacement)
 }
 
 function renderEditableComponentEditor(options: {

@@ -4,6 +4,7 @@ import {
   applyConnectionSecretOverridesForSubmit,
   assertConnectionExportAllowed,
   CONNECTION_TAB_LABELS,
+  connectionSecretKey,
   createConnectionSecretReplacement,
   evaluateConnectionWriteGuard,
   hasUnreplacedMaskedSecrets,
@@ -13,7 +14,9 @@ import {
   patchConnectionField,
   patchConnectionInsertPropertyRow,
   patchConnectionPropertyRow,
+  propertySecretTarget,
   readConnectionEditorModel,
+  retainValidConnectionSecrets,
 } from './connection-editor-model.ts'
 import { saveScopedDraft } from './draft-workspace.ts'
 import { applyWirePatches, diffWireTrees, getFamilySchema, schemaFieldPath } from './graph-ir.ts'
@@ -412,6 +415,9 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
     expect(maskedRowPatches).toEqual([])
 
     // Calling createConnectionSecretReplacement with explicitReplace: false, blank, or masked sentinel returns undefined
+    const maskedProps = readConnectionEditorModel(raw).provider.properties
+    const propTarget1 = propertySecretTarget(maskedProps[1]!)!
+    const propTarget4 = propertySecretTarget(maskedProps[4]!)!
     const rejectedReplacements = [
       createConnectionSecretReplacement(raw, {
         target: { kind: 'field', field: 'clientSecret' },
@@ -419,7 +425,7 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
         explicitReplace: false,
       }),
       createConnectionSecretReplacement(raw, {
-        target: { kind: 'property', index: 1 },
+        target: propTarget1,
         nextValue: 'brand-new-prop-secret',
         explicitReplace: false,
       }),
@@ -449,7 +455,7 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
         explicitReplace: true,
       }),
       createConnectionSecretReplacement(raw, {
-        target: { kind: 'property', index: 4 },
+        target: propTarget4,
         nextValue: MASKED_SERVER_SECRET_LABEL,
         explicitReplace: true,
       }),
@@ -472,7 +478,6 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
     })
     expect(oauthRep).toEqual({
       target: { kind: 'field', field: 'clientSecret' },
-      wirePath: ['oauth', 'clientSecret'],
       nextValue: 'rotated-oauth-secret-2026',
     })
     const afterOauth = applyConnectionSecretOverridesForSubmit({
@@ -492,7 +497,10 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
       nextValue: 'rotated-proxy-pass-99',
       explicitReplace: true,
     })
-    expect(proxyRep?.wirePath).toEqual(['proxy', 'proxyPassword', 'value'])
+    expect(proxyRep).toEqual({
+      target: { kind: 'field', field: 'proxyPassword' },
+      nextValue: 'rotated-proxy-pass-99',
+    })
     const afterProxy = applyConnectionSecretOverridesForSubmit({
       serverSnapshot: raw,
       draftSnapshot: raw,
@@ -506,12 +514,19 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
     })
 
     // Replace a masked Provider property row preserving sibling metadata and other rows
+    const webhookTarget = propertySecretTarget(
+      readConnectionEditorModel(raw).provider.properties[1]!,
+    )!
     const propRep = createConnectionSecretReplacement(raw, {
-      target: { kind: 'property', index: 1 },
+      target: webhookTarget,
       nextValue: 'rotated-webhook-secret',
       explicitReplace: true,
     })
-    expect(propRep?.wirePath).toEqual(['provider', 'properties', 1, 'value'])
+    expect(propRep).toEqual({
+      target: webhookTarget,
+      nextValue: 'rotated-webhook-secret',
+    })
+    expect(connectionSecretKey(webhookTarget)).not.toBe('property:1')
     const afterProp = applyConnectionSecretOverridesForSubmit({
       serverSnapshot: raw,
       draftSnapshot: raw,
@@ -615,6 +630,7 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
       { op: 'set', path: ['proxyHost'], value: 'flat-proxy-2.corp' },
     ])
     const flatDraft = applyWirePatches(flatRaw, flatPatches)
+    const flatPropTarget = propertySecretTarget(flatView.provider.properties[0]!)!
     const flatSecrets = [
       createConnectionSecretReplacement(flatRaw, {
         target: { kind: 'field', field: 'clientSecret' },
@@ -627,21 +643,26 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
         explicitReplace: true,
       })!,
       createConnectionSecretReplacement(flatRaw, {
-        target: { kind: 'property', index: 0 },
+        target: flatPropTarget,
         nextValue: 'flat-prop-secret',
         explicitReplace: true,
       })!,
     ]
-    expect(flatSecrets.map((s) => s.wirePath)).toEqual([
-      ['clientSecret'],
-      ['proxyPassword'],
-      ['properties', 0, 'value'],
+    expect(flatSecrets.map((s) => s.target)).toEqual([
+      { kind: 'field', field: 'clientSecret' },
+      { kind: 'field', field: 'proxyPassword' },
+      flatPropTarget,
     ])
     const flatNext = applyConnectionSecretOverridesForSubmit({
       serverSnapshot: flatRaw,
       draftSnapshot: flatDraft,
       pendingSecrets: flatSecrets,
     })
+    expect(
+      diffWireTrees(flatDraft, flatNext)
+        .map((d) => d.path)
+        .sort(),
+    ).toEqual(['clientSecret', 'properties[0].value', 'proxyPassword'])
     expect(Object.hasOwn(flatNext, 'oauth')).toBe(false)
     expect(Object.hasOwn(flatNext, 'proxy')).toBe(false)
     expect(Object.hasOwn(flatNext, 'provider')).toBe(false)
@@ -744,5 +765,209 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
         policy: { allowNonDevEnvironments: true },
       }).allowed,
     ).toBe(false)
+  })
+})
+
+function shiftedPropertiesConnectionFixture(includeApiToken = false): Record<string, unknown> {
+  const properties: Record<string, unknown>[] = [
+    { key: 'host', value: 'api.example.com' },
+    { key: 'clientSecret', value: '****', refId: 'srv-client-secret' },
+    { key: 'region', value: 'us-east-1' },
+  ]
+  if (includeApiToken) {
+    properties.push({ key: 'apiToken', value: '[masked]', refId: 'srv-api-token' })
+  }
+  return {
+    name: 'CONN_ShiftSecrets',
+    connectionType: 'REST',
+    endpoint: 'https://api.example.com/v1',
+    environment: 'JDV920',
+    role: '*ALL',
+    owner: 'SEC_ADMIN',
+    user: 'SVC_USER',
+    softCodingKey: 'SC_SHIFT',
+    provider: {
+      providerType: 'CUSTOM',
+      properties,
+    },
+  }
+}
+
+describe('a10-3a stable connection property secret identity', () => {
+  it('AT1: applies staged secret to moved masked property after deleting a non-masked row above without leaking plaintext into neighboring rows', () => {
+    const serverSnapshot = shiftedPropertiesConnectionFixture()
+    const secretTarget = propertySecretTarget(
+      readConnectionEditorModel(serverSnapshot).provider.properties[1]!,
+    )!
+    expect(secretTarget.rowKey).toBe('clientSecret')
+    expect(secretTarget.maskedDigest.length).toBeGreaterThan(0)
+    const staged = createConnectionSecretReplacement(serverSnapshot, {
+      target: secretTarget,
+      nextValue: 'rotated-client-secret-plain',
+      explicitReplace: true,
+    })
+    expect(staged).toBeDefined()
+
+    const draftSnapshot = applyWirePatches(
+      serverSnapshot,
+      patchConnectionDeletePropertyRow(serverSnapshot, 0),
+    )
+    expect(retainValidConnectionSecrets(draftSnapshot, [staged!])).toEqual([staged!])
+    const submitted = applyConnectionSecretOverridesForSubmit({
+      serverSnapshot,
+      draftSnapshot,
+      pendingSecrets: [staged!],
+    })
+    const props = (submitted['provider'] as Record<string, unknown>)['properties'] as Record<
+      string,
+      unknown
+    >[]
+    expect(props).toHaveLength(2)
+    expect(props[0]).toEqual({
+      key: 'clientSecret',
+      value: 'rotated-client-secret-plain',
+      refId: 'srv-client-secret',
+    })
+    expect(props[1]).toEqual({ key: 'region', value: 'us-east-1' })
+    expect(isMaskedServerSecret(props[0]!['value'])).toBe(false)
+  })
+
+  it('AT2: preserves untouched masked property across benign index shift while throwing on mutation or removal', () => {
+    const serverSnapshot = shiftedPropertiesConnectionFixture(true)
+    const secretTarget = propertySecretTarget(
+      readConnectionEditorModel(serverSnapshot).provider.properties[1]!,
+    )!
+    const staged = createConnectionSecretReplacement(serverSnapshot, {
+      target: secretTarget,
+      nextValue: 'rotated-client-secret-plain',
+      explicitReplace: true,
+    })
+    expect(staged).toBeDefined()
+
+    const draftSnapshot = applyWirePatches(
+      serverSnapshot,
+      patchConnectionDeletePropertyRow(serverSnapshot, 0),
+    )
+    const submitted = applyConnectionSecretOverridesForSubmit({
+      serverSnapshot,
+      draftSnapshot,
+      pendingSecrets: [staged!],
+    })
+    const props = (submitted['provider'] as Record<string, unknown>)['properties'] as Record<
+      string,
+      unknown
+    >[]
+    expect(props).toEqual([
+      { key: 'clientSecret', value: 'rotated-client-secret-plain', refId: 'srv-client-secret' },
+      { key: 'region', value: 'us-east-1' },
+      { key: 'apiToken', value: '[masked]', refId: 'srv-api-token' },
+    ])
+
+    const mutatedApiTokenDraft = structuredClone(draftSnapshot)
+    const mutatedProps = (mutatedApiTokenDraft['provider'] as Record<string, unknown>)[
+      'properties'
+    ] as Record<string, unknown>[]
+    mutatedProps[2] = { key: 'apiToken', value: 'tampered-token', refId: 'srv-api-token' }
+    expect(() =>
+      applyConnectionSecretOverridesForSubmit({
+        serverSnapshot,
+        draftSnapshot: mutatedApiTokenDraft,
+        pendingSecrets: [staged!],
+      }),
+    ).toThrow(/apiToken/)
+
+    const removedApiTokenDraft = structuredClone(draftSnapshot)
+    const removedProps = (removedApiTokenDraft['provider'] as Record<string, unknown>)[
+      'properties'
+    ] as Record<string, unknown>[]
+    removedProps.splice(2, 1)
+    expect(() =>
+      applyConnectionSecretOverridesForSubmit({
+        serverSnapshot,
+        draftSnapshot: removedApiTokenDraft,
+        pendingSecrets: [staged!],
+      }),
+    ).toThrow(/apiToken/)
+  })
+
+  it('AT3: throws an explicit error when a staged masked property row is removed, altered, or duplicated in draftSnapshot', () => {
+    const serverSnapshot = shiftedPropertiesConnectionFixture()
+    const secretTarget = propertySecretTarget(
+      readConnectionEditorModel(serverSnapshot).provider.properties[1]!,
+    )!
+    const staged = createConnectionSecretReplacement(serverSnapshot, {
+      target: secretTarget,
+      nextValue: 'rotated-client-secret-plain',
+      explicitReplace: true,
+    })
+    expect(staged).toBeDefined()
+
+    // Case 1: staged row removed and replaced by a non-masked row at the same position
+    const removedDraft = structuredClone(serverSnapshot)
+    ;(removedDraft['provider'] as Record<string, unknown>)['properties'] = [
+      { key: 'host', value: 'api.example.com' },
+      { key: 'region', value: 'us-east-1' },
+    ]
+    expect(retainValidConnectionSecrets(removedDraft, [staged!])).toEqual([])
+    expect(() =>
+      applyConnectionSecretOverridesForSubmit({
+        serverSnapshot,
+        draftSnapshot: removedDraft,
+        pendingSecrets: [staged!],
+      }),
+    ).toThrow(/clientSecret/)
+
+    // Case 2: staged row altered (masked digest changed)
+    const alteredDraft = structuredClone(serverSnapshot)
+    ;(alteredDraft['provider'] as Record<string, unknown>)['properties'] = [
+      { key: 'host', value: 'api.example.com' },
+      { key: 'clientSecret', value: '****', refId: 'srv-different-ref' },
+      { key: 'region', value: 'us-east-1' },
+    ]
+    expect(retainValidConnectionSecrets(alteredDraft, [staged!])).toEqual([])
+    expect(() =>
+      applyConnectionSecretOverridesForSubmit({
+        serverSnapshot,
+        draftSnapshot: alteredDraft,
+        pendingSecrets: [staged!],
+      }),
+    ).toThrow(/clientSecret/)
+
+    // Case 3: staged row duplicated (ambiguous rowKey + maskedDigest)
+    const duplicateDraft = structuredClone(serverSnapshot)
+    ;(duplicateDraft['provider'] as Record<string, unknown>)['properties'] = [
+      { key: 'host', value: 'api.example.com' },
+      { key: 'clientSecret', value: '****', refId: 'srv-client-secret' },
+      { key: 'clientSecret', value: '****', refId: 'srv-client-secret' },
+      { key: 'region', value: 'us-east-1' },
+    ]
+    expect(retainValidConnectionSecrets(duplicateDraft, [staged!])).toEqual([])
+    expect(() =>
+      applyConnectionSecretOverridesForSubmit({
+        serverSnapshot,
+        draftSnapshot: duplicateDraft,
+        pendingSecrets: [staged!],
+      }),
+    ).toThrow(/ambiguous/i)
+  })
+
+  it('AT4: resolves hasUnreplacedMaskedSecrets by stable row identity after deleting a non-masked row above a staged secret', () => {
+    const serverSnapshot = shiftedPropertiesConnectionFixture()
+    const secretTarget = propertySecretTarget(
+      readConnectionEditorModel(serverSnapshot).provider.properties[1]!,
+    )!
+    const staged = createConnectionSecretReplacement(serverSnapshot, {
+      target: secretTarget,
+      nextValue: 'rotated-client-secret-plain',
+      explicitReplace: true,
+    })
+    expect(staged).toBeDefined()
+
+    const draftSnapshot = applyWirePatches(
+      serverSnapshot,
+      patchConnectionDeletePropertyRow(serverSnapshot, 0),
+    )
+    expect(hasUnreplacedMaskedSecrets(draftSnapshot, [staged!])).toBe(false)
+    expect(hasUnreplacedMaskedSecrets(draftSnapshot, [])).toBe(true)
   })
 })

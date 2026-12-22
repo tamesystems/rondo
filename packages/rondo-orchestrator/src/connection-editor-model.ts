@@ -24,9 +24,14 @@ type MappedA = 'role' | 'owner' | 'user' | 'providerType' | 'driverClass'
 type MappedF = MappedA | PolicyF | OAuthF | ProxyF
 export type ConnectionEditableFieldId = SchemaF | MappedF
 export type ConnectionFieldId = ConnectionEditableFieldId | ConnectionSecretFieldId
+export type ConnectionPropertySecretTarget = {
+  readonly kind: 'property'
+  readonly rowKey: S
+  readonly maskedDigest: S
+}
 export type ConnectionSecretTarget =
   | { readonly kind: 'field'; readonly field: ConnectionSecretFieldId }
-  | { readonly kind: 'property'; readonly index: N }
+  | ConnectionPropertySecretTarget
 export interface ConnectionSecretReplacementInput {
   readonly target: ConnectionSecretTarget
   readonly nextValue: S
@@ -107,6 +112,7 @@ function mkPropRow(entry: Rec, index: N, rawIndex: N, basePath: Path) {
     isMaskedServerSecret(entry) || (SECRET_KEY_RE.test(key) && hasSecretValue(entry['value']))
   const value = isMasked ? '' : rs(entry['value'])
   const maskedLabel = isMasked ? MASKED_SERVER_SECRET_LABEL : ''
+  const maskedDigest = isMasked ? IR.computeSourceFingerprint(entry) : undefined
   return {
     index,
     rawIndex,
@@ -115,6 +121,7 @@ function mkPropRow(entry: Rec, index: N, rawIndex: N, basePath: Path) {
     value,
     isMasked,
     maskedLabel,
+    maskedDigest,
   }
 }
 const readPropertyRows = (raw: Rec, basePath: Path): readonly ConnectionPropertyRowView[] =>
@@ -246,31 +253,92 @@ export function patchConnectionDeletePropertyRow(raw: Rec, index: N): WP {
 
 export interface ConnectionSecretReplacement {
   readonly target: ConnectionSecretTarget
-  readonly wirePath: Path
   readonly nextValue: S
 }
 
-export function connectionSecretKey(target: ConnectionSecretTarget): S {
-  return target.kind === 'field' ? `field:${target.field}` : `property:${target.index}`
+/** Builds the stable identity target for a masked provider property row. */
+export function propertySecretTarget(
+  row: Pick<ConnectionPropertyRowView, 'key' | 'isMasked' | 'maskedDigest'>,
+): ConnectionPropertySecretTarget | undefined {
+  return row.isMasked && row.maskedDigest !== undefined
+    ? { kind: 'property', rowKey: row.key, maskedDigest: row.maskedDigest }
+    : undefined
 }
 
-function secretTargetPath(raw: Rec, target: ConnectionSecretTarget): Path | undefined {
+export function connectionSecretKey(target: ConnectionSecretTarget): S {
+  return target.kind === 'field'
+    ? `field:${target.field}`
+    : `property:${JSON.stringify([target.rowKey, target.maskedDigest])}`
+}
+
+type SecretTargetResolution =
+  | { readonly ok: true; readonly wirePath: Path }
+  | { readonly ok: false; readonly reason: S }
+
+function resolveSecretTargetPath(raw: Rec, target: ConnectionSecretTarget): SecretTargetResolution {
   switch (target.kind) {
     case 'field': {
       const basePath = sP(target.field, raw)
       const cur = rp(raw, basePath)
-      return cur.present && isRec(cur.value) && 'value' in cur.value
-        ? [...basePath, 'value']
-        : basePath
+      const wirePath: Path =
+        cur.present && isRec(cur.value) && 'value' in cur.value ? [...basePath, 'value'] : basePath
+      return canDesc(raw, wirePath)
+        ? { ok: true, wirePath }
+        : {
+            ok: false,
+            reason: `Connection secret field "${target.field}" path "${IR.formatWirePath(wirePath)}" cannot be verified. Reload the connection before saving.`,
+          }
     }
     case 'property': {
-      const row = readPropertyRows(raw, propertiesPathOf(raw))[target.index]
-      return row ? ([...row.wirePath, 'value'] as Path) : undefined
+      const rows = readPropertyRows(raw, propertiesPathOf(raw))
+      const matches = rows.filter(
+        (row) =>
+          row.isMasked && row.key === target.rowKey && row.maskedDigest === target.maskedDigest,
+      )
+      const [match, extra] = matches
+      if (!match) {
+        const state = rows.some((row) => row.key === target.rowKey)
+          ? 'changed unexpectedly'
+          : 'is missing from the draft'
+        return {
+          ok: false,
+          reason: `Connection secret property "${target.rowKey}" ${state} and cannot be verified. Reload the connection before saving.`,
+        }
+      }
+      if (extra) {
+        return {
+          ok: false,
+          reason: `Connection secret property "${target.rowKey}" is ambiguous (${matches.length} matching rows) and cannot be verified. Reload the connection before saving.`,
+        }
+      }
+      const wirePath: Path = [...match.wirePath, 'value']
+      return canDesc(raw, wirePath)
+        ? { ok: true, wirePath }
+        : {
+            ok: false,
+            reason: `Connection secret property "${target.rowKey}" cannot be verified at its current path. Reload the connection before saving.`,
+          }
     }
     default:
       return assertNever(target)
   }
 }
+
+/** Returns true when a secret target uniquely resolves to a writable path in the snapshot. */
+export function isConnectionSecretTargetValid(raw: Rec, target: ConnectionSecretTarget): B {
+  return resolveSecretTargetPath(raw, target).ok
+}
+
+/** Retains only staged secret replacements whose targets uniquely resolve in the current snapshot. */
+export function retainValidConnectionSecrets(
+  raw: Rec,
+  pending: readonly ConnectionSecretReplacement[],
+): readonly ConnectionSecretReplacement[] {
+  return pending.filter((item) => resolveSecretTargetPath(raw, item.target).ok)
+}
+
+const isValidReplacementValue = (v: S): B =>
+  typeof v === 'string' && v.trim() !== '' && !isMaskedServerSecret(v)
 
 /**
  * Stages an in-memory secret replacement without emitting any WirePatch, so plaintext
@@ -280,27 +348,48 @@ export function createConnectionSecretReplacement(
   raw: Rec,
   input: ConnectionSecretReplacementInput,
 ): ConnectionSecretReplacement | undefined {
-  const valid =
-    input.explicitReplace === true &&
-    typeof input.nextValue === 'string' &&
-    input.nextValue.trim() !== '' &&
-    !isMaskedServerSecret(input.nextValue)
-  const wirePath = valid ? secretTargetPath(raw, input.target) : undefined
-  return wirePath && canDesc(raw, wirePath)
-    ? { target: input.target, wirePath, nextValue: input.nextValue }
+  if (input.explicitReplace !== true || !isValidReplacementValue(input.nextValue)) {
+    return undefined
+  }
+  return resolveSecretTargetPath(raw, input.target).ok
+    ? { target: input.target, nextValue: input.nextValue }
     : undefined
 }
 
-function maskedSecretPathsOf(raw: Rec): readonly Path[] {
+function maskedSecretFieldsOf(raw: Rec): readonly ConnectionSecretFieldView[] {
   const v = readConnectionEditorModel(raw)
-  const fields = [
+  return [
     v.auth.password,
     v.auth.apiKey,
     v.oauth.clientSecret,
     v.oauth.accessToken,
     v.proxy.proxyPassword,
-  ]
-  return [...fields, ...v.provider.properties].filter((x) => x.isMasked).map((x) => x.wirePath)
+  ].filter((x) => x.isMasked)
+}
+
+function maskedPropertyRowsOf(raw: Rec): readonly ConnectionPropertyRowView[] {
+  return readPropertyRows(raw, propertiesPathOf(raw)).filter((row) => row.isMasked)
+}
+
+function groupMaskedPropertyEntries(
+  raw: Rec,
+): ReadonlyMap<S, { readonly rowKey: S; readonly entries: readonly U[] }> {
+  const groups = new Map<S, { readonly rowKey: S; entries: U[] }>()
+  for (const row of maskedPropertyRowsOf(raw)) {
+    const target = propertySecretTarget(row)
+    if (!target) {
+      continue
+    }
+    const key = connectionSecretKey(target)
+    const entry = at(raw, row.wirePath)
+    const existing = groups.get(key)
+    if (existing) {
+      existing.entries.push(entry)
+    } else {
+      groups.set(key, { rowKey: row.key, entries: [entry] })
+    }
+  }
+  return groups
 }
 
 /** Returns true when a wire path targets a read-only connection secret field or masked property row. */
@@ -309,12 +398,10 @@ export function isConnectionSecretWirePath(raw: Rec, path: Path): B {
   if (!editAt(path)) {
     return true
   }
-  return readPropertyRows(raw, propertiesPathOf(raw))
-    .filter((row) => row.isMasked)
-    .some((row) => {
-      const base = IR.formatWirePath(row.wirePath)
-      return dot === base || dot.startsWith(`${base}.`) || dot.startsWith(`${base}[`)
-    })
+  return maskedPropertyRowsOf(raw).some((row) => {
+    const base = IR.formatWirePath(row.wirePath)
+    return dot === base || dot.startsWith(`${base}.`) || dot.startsWith(`${base}[`)
+  })
 }
 
 /** Returns true when any server-masked secret on the connection has not been replaced in memory. */
@@ -322,36 +409,96 @@ export function hasUnreplacedMaskedSecrets(
   raw: Rec,
   pending: readonly ConnectionSecretReplacement[] = [],
 ): B {
-  const replaced = new Set(pending.map((item) => IR.formatWirePath(item.wirePath)))
-  return maskedSecretPathsOf(raw).some((p) => {
-    const dot = IR.formatWirePath(p)
-    return !replaced.has(dot) && !replaced.has(`${dot}.value`)
+  const replaced = new Set(
+    retainValidConnectionSecrets(raw, pending).map((item) => connectionSecretKey(item.target)),
+  )
+  const unreplacedField = maskedSecretFieldsOf(raw).some(
+    (field) => !replaced.has(connectionSecretKey({ kind: 'field', field: field.id })),
+  )
+  if (unreplacedField) {
+    return true
+  }
+  return maskedPropertyRowsOf(raw).some((row) => {
+    const target = propertySecretTarget(row)
+    return !target || !replaced.has(connectionSecretKey(target))
   })
 }
 
-/** Verifies untouched masked paths still match the server snapshot and applies ephemeral secret replacements. */
+function resolvePendingSecretPatches(
+  draftSnapshot: Rec,
+  pending: readonly ConnectionSecretReplacement[],
+): { readonly patches: readonly IR.WirePatch[]; readonly replacedFields: ReadonlySet<S> } {
+  const patches: IR.WirePatch[] = []
+  const replacedFields = new Set<S>()
+  for (const item of pending) {
+    if (!isValidReplacementValue(item.nextValue)) {
+      throw new Error(
+        'Connection secret replacement contains an empty or masked value and cannot be applied.',
+      )
+    }
+    const resolved = resolveSecretTargetPath(draftSnapshot, item.target)
+    if (!resolved.ok) {
+      throw new Error(resolved.reason)
+    }
+    if (item.target.kind === 'field') {
+      replacedFields.add(item.target.field)
+    }
+    patches.push({ op: 'set', path: resolved.wirePath, value: item.nextValue })
+  }
+  return { patches, replacedFields }
+}
+
+function assertUntouchedMaskedFieldsIntact(
+  serverSnapshot: Rec,
+  draftSnapshot: Rec,
+  replacedFields: ReadonlySet<S>,
+): void {
+  for (const field of maskedSecretFieldsOf(serverSnapshot)) {
+    if (replacedFields.has(field.id)) {
+      continue
+    }
+    const [exp, act] = [rp(serverSnapshot, field.wirePath), rp(draftSnapshot, field.wirePath)]
+    if (exp.present !== act.present || IR.diffWireTrees(exp.value, act.value).length > 0) {
+      throw new Error(
+        `Connection secret path "${IR.formatWirePath(field.wirePath)}" changed unexpectedly. Reload the connection before saving.`,
+      )
+    }
+  }
+}
+
+function assertServerMaskedPropertiesIntact(serverSnapshot: Rec, draftSnapshot: Rec): void {
+  const draftPropGroups = groupMaskedPropertyEntries(draftSnapshot)
+  for (const [key, srvGroup] of groupMaskedPropertyEntries(serverSnapshot)) {
+    const draftEntries = draftPropGroups.get(key)?.entries ?? []
+    const matching = draftEntries.filter((draftEntry) =>
+      srvGroup.entries.some((srvEntry) => IR.diffWireTrees(srvEntry, draftEntry).length === 0),
+    )
+    if (matching.length < srvGroup.entries.length) {
+      throw new Error(
+        `Connection secret property "${srvGroup.rowKey}" changed unexpectedly or was removed. Reload the connection before saving.`,
+      )
+    }
+    if (matching.length > srvGroup.entries.length) {
+      throw new Error(
+        `Connection secret property "${srvGroup.rowKey}" is ambiguous (${matching.length} matching rows). Reload the connection before saving.`,
+      )
+    }
+  }
+}
+
+/** Verifies untouched masked secrets still match the server snapshot and applies ephemeral secret replacements. */
 export function applyConnectionSecretOverridesForSubmit(input: {
   readonly serverSnapshot: Rec
   readonly draftSnapshot: Rec
   readonly pendingSecrets?: readonly ConnectionSecretReplacement[] | undefined
 }): Rec {
-  const pending = input.pendingSecrets ?? []
-  const replaced = new Set(pending.map((item) => IR.formatWirePath(item.wirePath)))
-  for (const path of maskedSecretPathsOf(input.serverSnapshot)) {
-    const dot = IR.formatWirePath(path)
-    if (!replaced.has(dot) && !replaced.has(`${dot}.value`)) {
-      const [exp, act] = [rp(input.serverSnapshot, path), rp(input.draftSnapshot, path)]
-      if (exp.present !== act.present || IR.diffWireTrees(exp.value, act.value).length > 0) {
-        throw new Error(
-          `Connection secret path "${dot}" changed unexpectedly. Reload the connection before saving.`,
-        )
-      }
-    }
-  }
-  return IR.applyWirePatches(
+  const { patches, replacedFields } = resolvePendingSecretPatches(
     input.draftSnapshot,
-    pending.map((item) => ({ op: 'set', path: item.wirePath, value: item.nextValue })),
+    input.pendingSecrets ?? [],
   )
+  assertUntouchedMaskedFieldsIntact(input.serverSnapshot, input.draftSnapshot, replacedFields)
+  assertServerMaskedPropertiesIntact(input.serverSnapshot, input.draftSnapshot)
+  return IR.applyWirePatches(input.draftSnapshot, patches)
 }
 
 /** Refuses Save As or Git review bundle export when masked or pending plaintext secrets exist. */

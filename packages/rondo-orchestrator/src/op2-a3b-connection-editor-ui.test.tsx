@@ -8,6 +8,8 @@ import { ConnectionEditor, type ConnectionEditorProps } from './connection-edito
 import {
   applyConnectionSecretOverridesForSubmit,
   MASKED_SERVER_SECRET_LABEL,
+  propertySecretTarget,
+  readConnectionEditorModel,
   type ConnectionSecretReplacement,
 } from './connection-editor-model.ts'
 import { applyWirePatches, diffWireTrees, formatWirePath, type WirePatch } from './graph-ir.ts'
@@ -580,7 +582,6 @@ describe('op2-a3b-connection-editor-ui', () => {
     expect(staged).toHaveLength(1)
     expect(staged[0]).toEqual({
       target: { kind: 'field', field: 'clientSecret' },
-      wirePath: ['oauth', 'clientSecret'],
       nextValue: 'rotated-oauth-secret-2026',
     })
     expect(container.textContent).not.toContain('rotated-oauth-secret-2026')
@@ -622,8 +623,7 @@ describe('op2-a3b-connection-editor-ui', () => {
     expect(emitted).toHaveLength(0)
     expect(staged).toHaveLength(2)
     expect(staged[1]).toEqual({
-      target: { kind: 'property', index: 1 },
-      wirePath: ['provider', 'properties', 1, 'value'],
+      target: propertySecretTarget(readConnectionEditorModel(initial).provider.properties[1]!)!,
       nextValue: 'rotated-webhook-secret-2026',
     })
 
@@ -645,7 +645,6 @@ describe('op2-a3b-connection-editor-ui', () => {
     expect(staged).toHaveLength(3)
     expect(staged[2]).toEqual({
       target: { kind: 'field', field: 'proxyPassword' },
-      wirePath: ['proxy', 'proxyPassword', 'value'],
       nextValue: 'rotated-proxy-secret-2026',
     })
     const submitted = applyConnectionSecretOverridesForSubmit({
@@ -827,5 +826,94 @@ describe('op2-a3b-connection-editor-ui', () => {
     )!
     expect(noticeBand2.textContent).toContain('You can view this component but not change it')
     expect(findButton(noticeBand2, 'Reserve')).toBeUndefined()
+  })
+
+  it('AT6 (a10-3a AT5): keeps staged secret indicator bound to moved masked property after deleting a non-masked row above it and submits without leaking into neighboring rows', async () => {
+    const initial: Record<string, unknown> = {
+      name: 'CONN_ShiftUi',
+      connectionType: 'REST',
+      endpoint: 'https://api.example.com/v1',
+      environment: 'JDV920',
+      role: '*ALL',
+      owner: 'SEC_ADMIN',
+      user: 'SVC_USER',
+      softCodingKey: 'SC_SHIFT_UI',
+      provider: {
+        providerType: 'CUSTOM',
+        properties: [
+          { key: 'host', value: 'api.example.com' },
+          { key: 'clientSecret', value: '****', refId: 'srv-client-secret' },
+          { key: 'region', value: 'us-east-1' },
+        ],
+      },
+    }
+    let latestSnapshot = initial
+    const staged: ConnectionSecretReplacement[] = []
+    const { container, settle } = mount(
+      <ConnectionHarness
+        initial={initial}
+        environment="JDV920"
+        canWriteInEnvironment={true}
+        readOnly={false}
+        onPatches={(_patches, next) => {
+          latestSnapshot = next
+        }}
+        onStageSecret={(replacement) => staged.push(replacement)}
+      />,
+    )
+
+    findTab(container, 'Provider')!.click()
+    await settle()
+
+    // Expand clientSecret (row 1) and stage a replacement secret
+    const secretRowBtn = findButtonContaining(container, 'clientSecret')!
+    secretRowBtn.click()
+    await settle()
+    findButton(rowEditorFor(secretRowBtn), 'Replace secret')!.click()
+    await settle()
+    const dialog = container.querySelector<HTMLDialogElement>('dialog')!
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[type="password"]')!,
+      'rotated-ui-secret-2026',
+    )
+    await settle()
+    findButton(dialog, 'Save new secret')!.click()
+    await settle()
+
+    expect(staged).toHaveLength(1)
+    expect(staged[0]?.target).toEqual(
+      propertySecretTarget(readConnectionEditorModel(initial).provider.properties[1]!)!,
+    )
+    expect(rowEditorFor(findButtonContaining(container, 'clientSecret')!).textContent).toContain(
+      'Replacement staged in memory until Save',
+    )
+
+    // Delete non-masked row 0 ("host") above "clientSecret"
+    const removeButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-label="Remove property"]'),
+    )
+    removeButtons[0]!.click()
+    await settle()
+
+    // Staged indicator stays bound to moved "clientSecret" row (now at index 0)
+    const movedSecretBtn = findButtonContaining(container, 'clientSecret')!
+    expect(rowEditorFor(movedSecretBtn).textContent).toContain(
+      'Replacement staged in memory until Save',
+    )
+
+    // Submit produces the exact shifted secret without leaking into "region"
+    const submitted = applyConnectionSecretOverridesForSubmit({
+      serverSnapshot: initial,
+      draftSnapshot: latestSnapshot,
+      pendingSecrets: staged,
+    })
+    const props = (submitted['provider'] as Record<string, unknown>)['properties'] as Record<
+      string,
+      unknown
+    >[]
+    expect(props).toEqual([
+      { key: 'clientSecret', value: 'rotated-ui-secret-2026', refId: 'srv-client-secret' },
+      { key: 'region', value: 'us-east-1' },
+    ])
   })
 })

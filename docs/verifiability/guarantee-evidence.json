@@ -2466,8 +2466,28 @@
             "name": "AT4: emits surgical set patch at exact existing wire path when patchConnectionSecretReplacement runs with explicitReplace: true and a non-masked secret"
           },
           {
+            "file": "packages/rondo-orchestrator/src/op2-a3a-connection-model.test.ts",
+            "name": "AT1: applies staged secret to moved masked property after deleting a non-masked row above without leaking plaintext into neighboring rows"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a3a-connection-model.test.ts",
+            "name": "AT2: preserves untouched masked property across benign index shift while throwing on mutation or removal"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a3a-connection-model.test.ts",
+            "name": "AT3: throws an explicit error when a staged masked property row is removed, altered, or duplicated in draftSnapshot"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a3a-connection-model.test.ts",
+            "name": "AT4: resolves hasUnreplacedMaskedSecrets by stable row identity after deleting a non-masked row above a staged secret"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/op2-a3b-connection-editor-ui.test.tsx",
             "name": "AT3: supports explicit Replace secret confirmation for masked fields and masked Provider property rows while canceling or submitting masked sentinels emits zero patches"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a3b-connection-editor-ui.test.tsx",
+            "name": "AT6 (a10-3a AT5): keeps staged secret indicator bound to moved masked property after deleting a non-masked row above it and submits without leaking into neighboring rows"
           },
           {
             "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",

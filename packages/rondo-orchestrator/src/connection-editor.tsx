@@ -126,7 +126,7 @@ function secretControl(
   const hint = staged ? 'Replacement staged in memory until Save' : defaultHint
   const field = <Tf {...{ id, label, value: val, disabled: true, hint, onChange: noop }} />
   const k = target.kind === 'field' ? 'data-secret-field' : 'data-secret-property'
-  const dVal = target.kind === 'field' ? target.field : target.index
+  const dVal = target.kind === 'field' ? target.field : target.rowKey
   return (
     <div key={id} {...{ [k]: dVal }} mix={col4Css}>
       {[field, <div>{btn}</div>]}
@@ -176,10 +176,17 @@ function renderProviderTab(c: Ctx): RN {
     )
   }
   const renderEditor = (r: M.ConnectionPropertyRowView, i: N) => {
-    if (r.isMasked) {
+    const propTarget = M.propertySecretTarget(r)
+    if (r.isMasked && propTarget) {
       const kP = { id: `cm-pk-${i}`, label: 'Key', value: r.key, disabled: true, onChange: noop }
-      const t = { kind: 'property' as const, index: i }
-      const vEl = secretControl(c, `cm-pv-${i}`, 'Value', true, t, r.key || `property ${i + 1}`)
+      const vEl = secretControl(
+        c,
+        `cm-pv-${i}`,
+        'Value',
+        true,
+        propTarget,
+        r.key || `property ${i + 1}`,
+      )
       return [<Tf key="k" {...kP} hint="Protected server secret property" />, vEl]
     }
     const onK = (key: S) => emit(M.patchConnectionPropertyRow(raw, i, { key }))
@@ -279,11 +286,18 @@ export function ConnectionEditor(handle: Handle<ConnectionEditorProps>) {
     const evalG = (ro: B) => M.evaluateConnectionWriteGuard({ ...gA, ...gB, readOnly: ro })
     const [guard, envGuard] = [evalG(p.readOnly), p.readOnly ? evalG(false) : evalG(p.readOnly)]
     const locked = !guard.allowed || p.readOnly
-    st.pending = locked ? undefined : st.pending
+    st.pending =
+      locked || (st.pending && !M.isConnectionSecretTargetValid(raw, st.pending.target))
+        ? undefined
+        : st.pending
     const emit: Emit = (xs) => (!locked && xs.length > 0 ? p.onPatchWire(xs) : undefined)
     const stageSecret = (r: M.ConnectionSecretReplacement) =>
       !locked ? p.onStageSecretReplacement?.(r) : undefined
-    const stagedKeys = new Set((p.pendingSecrets ?? []).map((r) => M.connectionSecretKey(r.target)))
+    const stagedKeys = new Set(
+      M.retainValidConnectionSecrets(raw, p.pendingSecrets ?? []).map((r) =>
+        M.connectionSecretKey(r.target),
+      ),
+    )
     const c: Ctx = { raw, v, locked, emit, stageSecret, stagedKeys, st }
     const gBan = envGuard.allowed ? null : (
       <Banner key="g" tone="warning" headline={BLK_HEAD} guidance={envGuard.reason} />
