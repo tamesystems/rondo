@@ -1,0 +1,1033 @@
+import {
+  AttemptConflictError,
+  attestAttempt,
+  createInProcessDispatchOwnership,
+  createJournalStore,
+  createMemoryCasKv,
+  runDurableEffect,
+  type CasKv,
+  type JournalStore,
+} from '@tamesystems/durable-effects'
+import type { EnterpriseOne } from '@tamesystems/rondo-host'
+import { describe, expect, it } from 'vite-plus/test'
+
+import { createMemoryBlobStore, releaseBlobOwnerBestEffort } from './blob-store.ts'
+import type { StackRuntimeEnv } from './bulk-recovery.ts'
+import type { EvalContext } from './eval.ts'
+import {
+  buildSessionExecutionEnvelope,
+  buildTransactionExecutionEnvelope,
+} from './execution-envelope.ts'
+import {
+  JournalCorruptionError,
+  transactionBlobScopeKey,
+  transactionPrintScopeKey,
+  transactionStepScopeKey,
+  transactionSubUnitScopeKey,
+} from './mutation-journal.ts'
+import {
+  buildPersistedRunPlan,
+  runLifecycleScopeKey,
+  runLocalStepScopeKey,
+  runOutputRepairScopeKey,
+  runPlanScopeKey,
+  runUnitManifestScopeKey,
+  type PersistedRunPlan,
+  type PlanBlobRef,
+  type RunPlanUnitManifestItem,
+} from './run-plan.ts'
+import {
+  createRunPlanAsync,
+  discardRunPlanAsync,
+  ensureRunPlanPersistedAsync,
+  finalizeCompletedRunAsync,
+  markRunLifecycleAsync,
+  projectLiveRunAsync,
+  projectScopeRunsAsync,
+  recordLocalStepOutcomeAsync,
+  recordOutputRepairAsync,
+  recoverProjectedRunsAsync,
+  stageForEachUnitManifestAsync,
+} from './run-store.ts'
+import type { EffectScopeInput } from './scope-key.ts'
+import type { StackSpec, TransactionSpec } from './spec.ts'
+
+function createTrackingCasKv() {
+  const inner = createMemoryCasKv()
+  const casWritesByKey = new Map<string, number>()
+  const casKv: CasKv = {
+    get: (key) => inner.get(key),
+    list: (prefix) => inner.list(prefix),
+    cas: async (key, expectedRevision, nextValue) => {
+      const result = await inner.cas(key, expectedRevision, nextValue)
+      if (result.status === 'committed') {
+        casWritesByKey.set(key, (casWritesByKey.get(key) ?? 0) + 1)
+      }
+      return result
+    },
+  }
+  return { casKv, inner, casWritesByKey }
+}
+
+function makeTransaction(): TransactionSpec {
+  return {
+    label: 'Receive & Pack Order',
+    offlineQueueable: true,
+    steps: [
+      {
+        id: 'checkFresh',
+        label: 'Verify Order Freshness',
+        kind: 'freshness',
+        binding: 'queryOrder',
+        inputs: { orderNo: { $state: 'order.number' } },
+        stagedRowsPath: 'stagedLines',
+        keys: ['lineNo'],
+      },
+      {
+        id: 'createHeader',
+        label: 'Create Receipt Header',
+        kind: 'orchestration',
+        binding: 'postHeader',
+        inputs: { orderNo: { $state: 'order.number' } },
+      },
+      {
+        id: 'createPallets',
+        label: 'Create Pallet Containers',
+        kind: 'forEach',
+        rowsPath: 'pallets',
+        itemKeyFields: ['tempId'],
+        binding: 'postPallet',
+        inputs: {
+          docNo: { $step: 'createHeader.docNo' },
+          palletCode: { $item: 'code' },
+        },
+        tempIdField: 'tempId',
+        serverIdPath: 'palletServerId',
+      },
+      {
+        id: 'uploadPhotos',
+        label: 'Attach Dock Photos',
+        kind: 'mediaUpload',
+        structure: 'GT4312',
+        keyInputs: [{ $step: 'createHeader.docNo' }],
+        filesStateKey: 'photoUploads',
+      },
+      {
+        id: 'printPalletLabel',
+        label: 'Print Pallet Label',
+        kind: 'printLabel',
+        zplTemplate: '^XA^FO20,20^FD{{step.createHeader.docNo}}^FS^XZ',
+      },
+    ],
+  }
+}
+
+function makeSpec(transaction: TransactionSpec): StackSpec {
+  return {
+    version: 1,
+    meta: { id: 'recv-stack', title: 'Receiving' },
+    orchestrations: {
+      queryOrder: { name: 'ORCH_QRY_ORDER', mode: 'query', inputFormat: 'json' },
+      postHeader: {
+        name: 'ORCH_POST_HDR',
+        mode: 'mutation',
+        inputFormat: 'json',
+        offlineQueueable: true,
+      },
+      postPallet: {
+        name: 'ORCH_POST_PLT',
+        mode: 'mutation',
+        inputFormat: 'json',
+        offlineQueueable: true,
+      },
+    },
+    transactions: {
+      receiveOrder: transaction,
+    },
+    cards: [],
+  } as unknown as StackSpec
+}
+
+function createFixture() {
+  const { casKv, inner, casWritesByKey } = createTrackingCasKv()
+  const store = createJournalStore(casKv, createInProcessDispatchOwnership(), 'strict')
+  let clock = 10_000
+  const now = () => {
+    clock += 10
+    return clock
+  }
+  const blobStore = createMemoryBlobStore(now)
+  const env: StackRuntimeEnv = {
+    ownerId: 'test-owner',
+    now,
+    storage: () => undefined,
+    locks: () => undefined,
+    blobStore: () => blobStore,
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clearTimeout: (handle) => globalThis.clearTimeout(handle),
+    effectMode: 'live',
+    journalStore: store,
+  }
+  const e1: EnterpriseOne = {
+    user: { userId: '00421', environment: 'JPD920', displayName: 'Ada' },
+  } as unknown as EnterpriseOne
+  const transaction = makeTransaction()
+  const spec = makeSpec(transaction)
+  const branchPlant = '00030'
+  const scope: EffectScopeInput = { stackId: spec.meta.id, branchPlant }
+  const sessionEnv = buildSessionExecutionEnvelope({ spec, enterpriseOne: e1, branchPlant })
+  const executionEnvelope = buildTransactionExecutionEnvelope({
+    envelope: sessionEnv,
+    spec,
+    transactionId: 'receiveOrder',
+    transaction,
+  })
+  const evalContext: EvalContext = {
+    state: {
+      order: { number: 'PO-9001' },
+      stagedLines: [{ lineNo: '1', qty: 10 }],
+      pallets: [{ tempId: 'TMP-P1', code: 'PLT-1' }],
+    },
+    user: e1.user,
+    roles: ['WHSE_OPS'],
+    operatingContext: { branchPlant, entitlements: ['RECEIVING'] },
+  }
+
+  async function stageBlobForRun(
+    runId: string,
+    stepId = 'uploadPhotos',
+    attachmentIndex = 0,
+    fileName = 'dock.jpg',
+  ): Promise<PlanBlobRef> {
+    const blobId = await blobStore.put(
+      { fileName, mimeType: 'image/jpeg', bytes: new Uint8Array([1, 2, 3, attachmentIndex]) },
+      { runId, stepId, attachmentIndex },
+    )
+    return { stepId, attachmentIndex, blobId, fileName, mimeType: 'image/jpeg' }
+  }
+
+  function buildPlan(overrides?: {
+    readonly runId?: string
+    readonly initialStatus?: 'running' | 'queued'
+    readonly blobRefs?: readonly PlanBlobRef[]
+    readonly createdAt?: number
+  }): PersistedRunPlan {
+    return buildPersistedRunPlan({
+      runId: overrides?.runId ?? 'run-1',
+      spec,
+      transactionId: 'receiveOrder',
+      transaction,
+      executionEnvelope,
+      evalContext,
+      initialStatus: overrides?.initialStatus ?? 'running',
+      blobRefs: overrides?.blobRefs ?? [],
+      branchPlant,
+      now: overrides?.createdAt ?? 1_000,
+    })
+  }
+
+  return {
+    casKv,
+    inner,
+    casWritesByKey,
+    store,
+    blobStore,
+    env,
+    spec,
+    transaction,
+    scope,
+    branchPlant,
+    stageBlobForRun,
+    buildPlan,
+  }
+}
+
+async function seedClaim(options: {
+  readonly store: JournalStore
+  readonly scopeKey: string
+  readonly attemptId: string
+  readonly status: 'pending' | 'confirmed' | 'rejected' | 'uncertain'
+  readonly output?: unknown
+  readonly message?: string
+  readonly nowMs: number
+}) {
+  const { store, scopeKey, attemptId, status, output, message, nowMs } = options
+  if (status === 'pending') {
+    return store.claim({
+      scopeKey,
+      attemptId,
+      nextRevision: `rev-${attemptId}-1`,
+      payload: { seeded: true },
+      stepIndex: 0,
+      steps: [],
+      nowMs,
+      maxHandoffMs: 30_000,
+      settleGraceMs: 30_000,
+    })
+  }
+  const result = await runDurableEffect({
+    store,
+    scopeKey,
+    attemptId,
+    payload: { seeded: true },
+    terminal: 'retain',
+    clock: () => nowMs,
+    dispatch: async () => {
+      if (status === 'confirmed') {
+        return { outcome: 'confirmed' as const, output, message }
+      }
+      if (status === 'rejected') {
+        return { outcome: 'rejected' as const, dispatch: 'sent' as const, message }
+      }
+      return { outcome: 'uncertain' as const, message }
+    },
+  })
+  return result.record
+}
+
+const SAMPLE_UNITS: readonly RunPlanUnitManifestItem[] = [
+  {
+    unitKey: 'createPallets::TMP-P1',
+    tempId: 'TMP-P1',
+    resolvedInputs: { code: 'PLT-1' },
+    mappedPayload: { code: 'PLT-1' },
+  },
+]
+
+describe('run-store: single-authority plan/claim transaction store facade', () => {
+  describe('AT1: write-once plan persistence and pure live/reload projection with zero plan overwrites', () => {
+    it('projects step progress, outputs, idMap, and outputRepairKind strictly from claims and sub-records with zero overwrites of the plan key', async () => {
+      const fx = createFixture()
+      const blobRef = await fx.stageBlobForRun('run-1')
+      const plan = fx.buildPlan({ runId: 'run-1', initialStatus: 'queued', blobRefs: [blobRef] })
+      const planKey = runPlanScopeKey(fx.scope, plan.runId)
+
+      const created = await createRunPlanAsync(plan, fx.env)
+      expect(created.run.status).toBe('queued')
+      expect(created.run.currentStepIndex).toBe(0)
+      expect(created.activeRuns).toHaveLength(1)
+      expect(fx.casWritesByKey.get(planKey)).toBe(1)
+
+      // createRunPlanAsync is strictly write-once; ensureRunPlanPersistedAsync is idempotent without overwriting
+      await expect(createRunPlanAsync(plan, fx.env)).rejects.toBeInstanceOf(AttemptConflictError)
+      const ensured = await ensureRunPlanPersistedAsync(plan, fx.env)
+      expect(ensured.plan.planHash).toBe(plan.planHash)
+      expect(fx.casWritesByKey.get(planKey)).toBe(1)
+
+      // Lifecycle marker + local freshness step + unit manifest + claims settle without touching plan key
+      const started = await markRunLifecycleAsync(fx.scope, plan.runId, 'running', fx.env)
+      expect(started.run.status).toBe('running')
+
+      const afterFresh = await recordLocalStepOutcomeAsync(
+        fx.scope,
+        plan.runId,
+        'checkFresh',
+        { status: 'confirmed', output: { fresh: true, verified: 1 }, message: 'Fresh' },
+        fx.env,
+      )
+      expect(afterFresh.run.currentStepIndex).toBe(1)
+      expect(afterFresh.run.stepOutputs['checkFresh']).toEqual({ fresh: true, verified: 1 })
+
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, plan.runId, 'createHeader'),
+        attemptId: 'att-hdr',
+        status: 'confirmed',
+        output: { reply: { docNo: 'DOC-42' }, extracted: { docNo: 'DOC-42' } },
+        nowMs: 1_100,
+      })
+
+      const staged = await stageForEachUnitManifestAsync(
+        fx.scope,
+        plan.runId,
+        'createPallets',
+        SAMPLE_UNITS,
+        fx.env,
+      )
+      expect(staged.run.currentStepIndex).toBe(2)
+      expect(staged.run.steps[2]?.subUnits).toHaveLength(1)
+
+      // Staging unit manifest a second time is rejected write-once
+      await expect(
+        stageForEachUnitManifestAsync(fx.scope, plan.runId, 'createPallets', SAMPLE_UNITS, fx.env),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionSubUnitScopeKey(
+          fx.scope,
+          plan.runId,
+          'createPallets',
+          'createPallets::TMP-P1',
+        ),
+        attemptId: 'att-plt',
+        status: 'confirmed',
+        output: { serverId: 'LPN-100', requiresServerId: true },
+        nowMs: 1_200,
+      })
+
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionBlobScopeKey(
+          fx.scope,
+          plan.runId,
+          'uploadPhotos',
+          blobRef.attachmentIndex,
+          blobRef.blobId,
+        ),
+        attemptId: 'att-blob',
+        status: 'confirmed',
+        nowMs: 1_300,
+      })
+
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionPrintScopeKey(fx.scope, plan.runId, 'printPalletLabel'),
+        attemptId: 'att-print',
+        status: 'pending',
+        nowMs: 1_400,
+      })
+
+      // Live projection keeps in-flight print pending; reload projection demotes it to uncertain
+      const live = await projectLiveRunAsync(fx.scope, plan.runId, fx.env)
+      expect(live).toBeDefined()
+      const liveRun = live!.run
+      expect(liveRun.status).toBe('running')
+      expect(liveRun.currentStepIndex).toBe(4)
+      expect(liveRun.stepOutputs['createHeader']).toEqual({
+        docNo: 'DOC-42',
+        value: { docNo: 'DOC-42' },
+      })
+      expect(liveRun.stepOutputs['createPallets']).toEqual({
+        units: [
+          {
+            unitKey: 'createPallets::TMP-P1',
+            tempId: 'TMP-P1',
+            serverId: 'LPN-100',
+            status: 'confirmed',
+          },
+        ],
+        idMap: { 'TMP-P1': 'LPN-100' },
+      })
+      expect(liveRun.blobRefs[0]!.uploaded).toBe(true)
+      expect(liveRun.steps[4]!.status).toBe('pending')
+
+      const reloaded = await projectScopeRunsAsync(fx.scope, fx.env, 'reload')
+      expect(reloaded.runs).toHaveLength(1)
+      const reloadRun = reloaded.runs[0]!
+      expect(reloadRun.status).toBe('paused_unconfirmed')
+      expect(reloadRun.currentStepIndex).toBe(4)
+      expect(reloadRun.steps[4]!.status).toBe('uncertain')
+      expect(reloadRun.steps[4]!.attemptId).toBe('att-print')
+      expect(reloaded.plans[plan.runId]!.planHash).toBe(plan.planHash)
+
+      // Plan key was written ONCE at creation and NEVER overwritten through all step transitions
+      expect(fx.casWritesByKey.get(planKey)).toBe(1)
+
+      // Missing run projects as undefined
+      expect(await projectLiveRunAsync(fx.scope, 'run-missing', fx.env)).toBeUndefined()
+    })
+
+    it('ensureRunPlanPersistedAsync creates a missing plan once and rejects mismatched planHash for an existing runId', async () => {
+      const fx = createFixture()
+      const plan = fx.buildPlan({ runId: 'run-ensure' })
+      const planKey = runPlanScopeKey(fx.scope, plan.runId)
+
+      const first = await ensureRunPlanPersistedAsync(plan, fx.env)
+      expect(first.run.runId).toBe('run-ensure')
+      expect(fx.casWritesByKey.get(planKey)).toBe(1)
+
+      const tampered: PersistedRunPlan = {
+        ...plan,
+        planHash: 'different-plan-hash',
+      }
+      await expect(ensureRunPlanPersistedAsync(tampered, fx.env)).rejects.toBeInstanceOf(
+        AttemptConflictError,
+      )
+      expect(fx.casWritesByKey.get(planKey)).toBe(1)
+
+      // Concurrent ensureRunPlanPersistedAsync calls on a new runId settle with one single write
+      const racePlan = fx.buildPlan({ runId: 'run-race' })
+      const raceKey = runPlanScopeKey(fx.scope, racePlan.runId)
+      const [r1, r2] = await Promise.all([
+        ensureRunPlanPersistedAsync(racePlan, fx.env),
+        ensureRunPlanPersistedAsync(racePlan, fx.env),
+      ])
+      expect(r1.plan.planHash).toBe(racePlan.planHash)
+      expect(r2.plan.planHash).toBe(racePlan.planHash)
+      expect(fx.casWritesByKey.get(raceKey)).toBe(1)
+
+      // Blank stackId scope returns undefined and invalid step mutations fail closed
+      expect(await projectLiveRunAsync('', 'run-ensure', fx.env)).toBeUndefined()
+      await expect(
+        stageForEachUnitManifestAsync(fx.scope, plan.runId, 'createHeader', SAMPLE_UNITS, fx.env),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+      await expect(
+        recordLocalStepOutcomeAsync(
+          fx.scope,
+          plan.runId,
+          'noSuchStep',
+          { status: 'rejected', message: 'Nope' },
+          fx.env,
+        ),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+    })
+  })
+
+  describe('AT2: token-verified output repair for forEach units and orchestration steps', () => {
+    it('rejects mismatched attemptId, revision, scopeKey, or empty values without persisting, and projects repaired serverId/stepOutput on exact token', async () => {
+      const fx = createFixture()
+      const plan = fx.buildPlan({ runId: 'run-repair' })
+      await createRunPlanAsync(plan, fx.env)
+      await recordLocalStepOutcomeAsync(
+        fx.scope,
+        plan.runId,
+        'checkFresh',
+        { status: 'confirmed', output: { fresh: true } },
+        fx.env,
+      )
+
+      const hdrClaim = await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, plan.runId, 'createHeader'),
+        attemptId: 'att-hdr-1',
+        status: 'confirmed',
+        output: undefined,
+        nowMs: 1_100,
+      })
+
+      await stageForEachUnitManifestAsync(
+        fx.scope,
+        plan.runId,
+        'createPallets',
+        SAMPLE_UNITS,
+        fx.env,
+      )
+      const pltClaim = await seedClaim({
+        store: fx.store,
+        scopeKey: transactionSubUnitScopeKey(
+          fx.scope,
+          plan.runId,
+          'createPallets',
+          'createPallets::TMP-P1',
+        ),
+        attemptId: 'att-plt-1',
+        status: 'confirmed',
+        output: { requiresServerId: true },
+        nowMs: 1_200,
+      })
+
+      // Before repair, both steps surface exact outputRepairKind
+      const before = (await projectLiveRunAsync(fx.scope, plan.runId, fx.env))!.run
+      expect(before.status).toBe('paused_unconfirmed')
+      expect(before.steps[1]!.outputRepairKind).toBe('missing-step-output')
+      expect(before.steps[2]!.outputRepairKind).toBe('missing-server-id')
+
+      const hdrRepairKey = runOutputRepairScopeKey(fx.scope, plan.runId, 'createHeader')
+      const pltRepairKey = runOutputRepairScopeKey(
+        fx.scope,
+        plan.runId,
+        'createPallets',
+        'createPallets::TMP-P1',
+      )
+
+      // Mismatched attemptId / revision / scopeKey / missing value all throw AttemptConflictError and persist nothing
+      await expect(
+        recordOutputRepairAsync({
+          scope: fx.scope,
+          runId: plan.runId,
+          kind: 'missing-step-output',
+          stepId: 'createHeader',
+          token: {
+            scopeKey: hdrClaim.scopeKey,
+            attemptId: 'wrong-attempt',
+            revision: hdrClaim.revision,
+          },
+          repairedOutput: { docNo: 'DOC-99' },
+          env: fx.env,
+        }),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      await expect(
+        recordOutputRepairAsync({
+          scope: fx.scope,
+          runId: plan.runId,
+          kind: 'missing-step-output',
+          stepId: 'createHeader',
+          token: {
+            scopeKey: hdrClaim.scopeKey,
+            attemptId: hdrClaim.attemptId,
+            revision: 'wrong-revision',
+          },
+          repairedOutput: { docNo: 'DOC-99' },
+          env: fx.env,
+        }),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      await expect(
+        recordOutputRepairAsync({
+          scope: fx.scope,
+          runId: plan.runId,
+          kind: 'missing-server-id',
+          stepId: 'createPallets',
+          unitKey: 'createPallets::TMP-P1',
+          token: {
+            scopeKey: hdrClaim.scopeKey,
+            attemptId: hdrClaim.attemptId,
+            revision: hdrClaim.revision,
+          },
+          repairedServerId: 'LPN-777',
+          env: fx.env,
+        }),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      await expect(
+        recordOutputRepairAsync({
+          scope: fx.scope,
+          runId: plan.runId,
+          kind: 'missing-server-id',
+          stepId: 'createPallets',
+          unitKey: 'createPallets::TMP-P1',
+          token: {
+            scopeKey: pltClaim.scopeKey,
+            attemptId: pltClaim.attemptId,
+            revision: pltClaim.revision,
+          },
+          repairedServerId: '   ',
+          env: fx.env,
+        }),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      expect(await fx.store.data.getData(hdrRepairKey)).toBeNull()
+      expect(await fx.store.data.getData(pltRepairKey)).toBeNull()
+
+      // Valid exact-token repairs persist write-once and project both step & unit as confirmed
+      const afterHdr = await recordOutputRepairAsync({
+        scope: fx.scope,
+        runId: plan.runId,
+        kind: 'missing-step-output',
+        stepId: 'createHeader',
+        token: {
+          scopeKey: hdrClaim.scopeKey,
+          attemptId: hdrClaim.attemptId,
+          revision: hdrClaim.revision,
+        },
+        repairedOutput: { docNo: 'DOC-99' },
+        env: fx.env,
+      })
+      expect(afterHdr.run.steps[1]!.status).toBe('confirmed')
+      expect(afterHdr.run.steps[1]!.outputRepairKind).toBeUndefined()
+      expect(afterHdr.run.stepOutputs['createHeader']).toEqual({ docNo: 'DOC-99' })
+
+      const afterPlt = await recordOutputRepairAsync({
+        scope: fx.scope,
+        runId: plan.runId,
+        kind: 'missing-server-id',
+        stepId: 'createPallets',
+        unitKey: 'createPallets::TMP-P1',
+        token: {
+          scopeKey: pltClaim.scopeKey,
+          attemptId: pltClaim.attemptId,
+          revision: pltClaim.revision,
+        },
+        repairedServerId: ' LPN-777 ',
+        env: fx.env,
+      })
+      expect(afterPlt.run.steps[2]!.status).toBe('confirmed')
+      expect(afterPlt.run.steps[2]!.outputRepairKind).toBeUndefined()
+      expect(afterPlt.run.steps[2]!.subUnits![0]!.serverId).toBe('LPN-777')
+      expect(afterPlt.run.stepOutputs['createPallets']).toEqual({
+        units: [
+          {
+            unitKey: 'createPallets::TMP-P1',
+            tempId: 'TMP-P1',
+            serverId: 'LPN-777',
+            status: 'confirmed',
+          },
+        ],
+        idMap: { 'TMP-P1': 'LPN-777' },
+      })
+
+      // Retained confirmed claims remain intact in JournalStore (zero duplicate dispatches) and repair is write-once
+      expect((await fx.store.read(hdrClaim.scopeKey))!.status).toBe('confirmed')
+      expect((await fx.store.read(pltClaim.scopeKey))!.status).toBe('confirmed')
+      await expect(
+        recordOutputRepairAsync({
+          scope: fx.scope,
+          runId: plan.runId,
+          kind: 'missing-step-output',
+          stepId: 'createHeader',
+          token: {
+            scopeKey: hdrClaim.scopeKey,
+            attemptId: hdrClaim.attemptId,
+            revision: hdrClaim.revision,
+          },
+          repairedOutput: { docNo: 'DOC-TAMPER' },
+          env: fx.env,
+        }),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+    })
+
+    it('refuses output repair when the underlying claim is not confirmed (e.g. uncertain)', async () => {
+      const fx = createFixture()
+      const plan = fx.buildPlan({ runId: 'run-unc-repair' })
+      await createRunPlanAsync(plan, fx.env)
+      const uncClaim = await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, plan.runId, 'createHeader'),
+        attemptId: 'att-unc',
+        status: 'uncertain',
+        message: 'Timed out',
+        nowMs: 1_100,
+      })
+
+      await expect(
+        recordOutputRepairAsync({
+          scope: fx.scope,
+          runId: plan.runId,
+          kind: 'missing-step-output',
+          stepId: 'createHeader',
+          token: {
+            scopeKey: uncClaim.scopeKey,
+            attemptId: uncClaim.attemptId,
+            revision: uncClaim.revision,
+          },
+          repairedOutput: { docNo: 'DOC-1' },
+          env: fx.env,
+        }),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+    })
+  })
+
+  describe('AT3: completed run finalization and reload auto-cleanup preserve sibling active runs', () => {
+    async function seedCompletedRun(
+      fx: ReturnType<typeof createFixture>,
+      runId: string,
+      createdAt: number,
+    ) {
+      const blobRef = await fx.stageBlobForRun(runId)
+      const plan = fx.buildPlan({ runId, blobRefs: [blobRef], createdAt })
+      await createRunPlanAsync(plan, fx.env)
+      await recordLocalStepOutcomeAsync(
+        fx.scope,
+        runId,
+        'checkFresh',
+        { status: 'confirmed', output: { fresh: true } },
+        fx.env,
+      )
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, runId, 'createHeader'),
+        attemptId: `att-${runId}-hdr`,
+        status: 'confirmed',
+        output: { docNo: `DOC-${runId}` },
+        nowMs: 1_100,
+      })
+      await stageForEachUnitManifestAsync(fx.scope, runId, 'createPallets', SAMPLE_UNITS, fx.env)
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionSubUnitScopeKey(
+          fx.scope,
+          runId,
+          'createPallets',
+          'createPallets::TMP-P1',
+        ),
+        attemptId: `att-${runId}-plt`,
+        status: 'confirmed',
+        output: { serverId: `LPN-${runId}` },
+        nowMs: 1_200,
+      })
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionBlobScopeKey(fx.scope, runId, 'uploadPhotos', 0, blobRef.blobId),
+        attemptId: `att-${runId}-blob`,
+        status: 'confirmed',
+        nowMs: 1_300,
+      })
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionPrintScopeKey(fx.scope, runId, 'printPalletLabel'),
+        attemptId: `att-${runId}-print`,
+        status: 'confirmed',
+        output: { printed: true },
+        nowMs: 1_400,
+      })
+      return { plan, blobRef }
+    }
+
+    it('finalizeCompletedRunAsync cleans up completed run records, claims, and staged blobs while leaving sibling runs untouched', async () => {
+      const fx = createFixture()
+      const done = await seedCompletedRun(fx, 'run-1', 1_000)
+
+      // Sibling run ('run-10') with an in-flight step and un-uploaded blob must survive untouched
+      const siblingBlob = await fx.stageBlobForRun('run-10', 'uploadPhotos', 0, 'sibling.jpg')
+      const siblingPlan = fx.buildPlan({
+        runId: 'run-10',
+        blobRefs: [siblingBlob],
+        createdAt: 2_000,
+      })
+      await createRunPlanAsync(siblingPlan, fx.env)
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, 'run-10', 'createHeader'),
+        attemptId: 'att-sib-hdr',
+        status: 'uncertain',
+        message: 'Waiting for verification',
+        nowMs: 2_100,
+      })
+
+      // Refuses finalizing an incomplete run
+      await expect(finalizeCompletedRunAsync(fx.scope, 'run-10', fx.env)).rejects.toBeInstanceOf(
+        AttemptConflictError,
+      )
+
+      const finalized = await finalizeCompletedRunAsync(fx.scope, 'run-1', fx.env)
+      expect(finalized.run.status).toBe('completed')
+      expect(finalized.cleanup).toEqual({
+        deletedPlan: true,
+        deletedSubRecords: 2,
+        releasedClaims: 4,
+      })
+      expect(finalized.activeRuns).toHaveLength(1)
+      expect(finalized.activeRuns[0]?.runId).toBe('run-10')
+
+      // Completed run plan, sub-records, claims, and staged blob are all cleaned up
+      expect(await fx.store.data.getData(runPlanScopeKey(fx.scope, 'run-1'))).toBeNull()
+      expect(
+        await fx.store.data.getData(runLocalStepScopeKey(fx.scope, 'run-1', 'checkFresh')),
+      ).toBeNull()
+      expect(
+        await fx.store.data.getData(runUnitManifestScopeKey(fx.scope, 'run-1', 'createPallets')),
+      ).toBeNull()
+      expect(
+        await fx.store.read(transactionStepScopeKey(fx.scope, 'run-1', 'createHeader')),
+      ).toBeNull()
+      expect(await fx.blobStore.get(done.blobRef.blobId)).toBeUndefined()
+
+      // Sibling run and its un-uploaded blob remain completely intact
+      expect(await fx.store.data.getData(runPlanScopeKey(fx.scope, 'run-10'))).not.toBeNull()
+      expect(await fx.blobStore.get(siblingBlob.blobId)).toBeDefined()
+    })
+
+    it('recoverProjectedRunsAsync auto-cleans completed runs on reload, releases uploaded blobs on active runs, and preserves un-uploaded blobs', async () => {
+      const fx = createFixture()
+      const done = await seedCompletedRun(fx, 'run-done', 1_000)
+
+      // Active sibling run has 2 blobs: index 0 already uploaded (confirmed), index 1 still pending
+      const activeUploaded = await fx.stageBlobForRun('run-active', 'uploadPhotos', 0, 'done.jpg')
+      const activePending = await fx.stageBlobForRun('run-active', 'uploadPhotos', 1, 'pending.jpg')
+      const activePlan = fx.buildPlan({
+        runId: 'run-active',
+        blobRefs: [activeUploaded, activePending],
+        createdAt: 2_000,
+      })
+      await createRunPlanAsync(activePlan, fx.env)
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionBlobScopeKey(
+          fx.scope,
+          'run-active',
+          'uploadPhotos',
+          0,
+          activeUploaded.blobId,
+        ),
+        attemptId: 'att-act-b0',
+        status: 'confirmed',
+        nowMs: 2_100,
+      })
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionBlobScopeKey(
+          fx.scope,
+          'run-active',
+          'uploadPhotos',
+          1,
+          activePending.blobId,
+        ),
+        attemptId: 'att-act-b1',
+        status: 'pending',
+        nowMs: 2_200,
+      })
+
+      const recovered = await recoverProjectedRunsAsync(fx.scope, fx.env)
+      expect(recovered).toHaveLength(1)
+      expect(recovered[0]?.runId).toBe('run-active')
+      expect(recovered[0]?.status).toBe('paused_unconfirmed')
+      expect(recovered[0]?.blobRefs[0]?.uploaded).toBe(true)
+      expect(recovered[0]?.blobRefs[1]?.uploaded).toBe(false)
+      expect(recovered[0]?.blobRefs[1]?.status).toBe('uncertain')
+
+      // Completed run cleaned up completely
+      expect(await fx.store.data.getData(runPlanScopeKey(fx.scope, 'run-done'))).toBeNull()
+      expect(
+        await fx.store.read(transactionPrintScopeKey(fx.scope, 'run-done', 'printPalletLabel')),
+      ).toBeNull()
+      expect(await fx.blobStore.get(done.blobRef.blobId)).toBeUndefined()
+
+      // Active run: uploaded blob released, un-uploaded blob preserved for retry/discard
+      expect(await fx.blobStore.get(activeUploaded.blobId)).toBeUndefined()
+      expect(await fx.blobStore.get(activePending.blobId)).toBeDefined()
+    })
+
+    it('recoverProjectedRunsAsync also auto-cleans crashed-mid-discard runs and releases their staged blobs', async () => {
+      const fx = createFixture()
+      const blobRef = await fx.stageBlobForRun('run-crashed-discard')
+      const plan = fx.buildPlan({
+        runId: 'run-crashed-discard',
+        blobRefs: [blobRef],
+        createdAt: 1_000,
+      })
+      await createRunPlanAsync(plan, fx.env)
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, plan.runId, 'createHeader'),
+        attemptId: 'att-cd-1',
+        status: 'confirmed',
+        output: { docNo: 'DOC-CD' },
+        nowMs: 1_100,
+      })
+      await markRunLifecycleAsync(fx.scope, plan.runId, 'discarded', fx.env)
+
+      const recovered = await recoverProjectedRunsAsync(fx.scope, fx.env)
+      expect(recovered).toEqual([])
+      expect(await fx.store.data.getData(runPlanScopeKey(fx.scope, plan.runId))).toBeNull()
+      expect(await fx.store.data.getData(runLifecycleScopeKey(fx.scope, plan.runId))).toBeNull()
+      expect(
+        await fx.store.read(transactionStepScopeKey(fx.scope, plan.runId, 'createHeader')),
+      ).toBeNull()
+      expect(await fx.blobStore.get(blobRef.blobId)).toBeUndefined()
+    })
+  })
+
+  describe('AT4: discardRunPlanAsync blocks on active claims and commits cleanup after attestation', () => {
+    it('refuses discard with AttemptConflictError while a blocking claim exists, then commits discard cleanup after attestation and leaves blob release to caller', async () => {
+      const fx = createFixture()
+      const blobRef = await fx.stageBlobForRun('run-discard')
+      const plan = fx.buildPlan({ runId: 'run-discard', blobRefs: [blobRef], createdAt: 1_000 })
+      await createRunPlanAsync(plan, fx.env)
+
+      const siblingPlan = fx.buildPlan({
+        runId: 'run-keep',
+        initialStatus: 'queued',
+        createdAt: 2_000,
+      })
+      await createRunPlanAsync(siblingPlan, fx.env)
+
+      const confirmedClaim = await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, plan.runId, 'createHeader'),
+        attemptId: 'att-disc-hdr',
+        status: 'confirmed',
+        output: { docNo: 'DOC-DISC' },
+        nowMs: 1_050,
+      })
+
+      await stageForEachUnitManifestAsync(
+        fx.scope,
+        plan.runId,
+        'createPallets',
+        SAMPLE_UNITS,
+        fx.env,
+      )
+      const uncClaim = await seedClaim({
+        store: fx.store,
+        scopeKey: transactionSubUnitScopeKey(
+          fx.scope,
+          plan.runId,
+          'createPallets',
+          'createPallets::TMP-P1',
+        ),
+        attemptId: 'att-disc-unc',
+        status: 'uncertain',
+        message: 'Dropped connection',
+        nowMs: 1_100,
+      })
+
+      // Blocking claim prevents both markRunLifecycleAsync('discarded') and discardRunPlanAsync
+      await expect(
+        markRunLifecycleAsync(fx.scope, plan.runId, 'discarded', fx.env),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+      await expect(discardRunPlanAsync(fx.scope, plan.runId, fx.env)).rejects.toBeInstanceOf(
+        AttemptConflictError,
+      )
+
+      // Plan, lifecycle marker, and staged blob remain completely untouched on refusal
+      expect(await fx.store.data.getData(runPlanScopeKey(fx.scope, plan.runId))).not.toBeNull()
+      expect(await fx.store.data.getData(runLifecycleScopeKey(fx.scope, plan.runId))).toBeNull()
+      expect(await fx.blobStore.get(blobRef.blobId)).toBeDefined()
+
+      // Operator attests the blocking claim as absent (clears the blocking claim)
+      const attested = await attestAttempt({
+        store: fx.store,
+        token: {
+          scopeKey: uncClaim.scopeKey,
+          attemptId: uncClaim.attemptId,
+          revision: uncClaim.revision,
+        },
+        verdict: 'absent',
+        message: 'Verified absent in JD Edwards before discard.',
+        clock: fx.env.now,
+      })
+      expect(attested.verdict).toBe('absent')
+
+      // Discard now commits cleanly, removes plan + sub-records + retained terminal claims, keeps sibling run
+      const discarded = await discardRunPlanAsync(fx.scope, plan.runId, fx.env)
+      expect(discarded.run.status).toBe('discarded')
+      expect(discarded.cleanup.deletedPlan).toBe(true)
+      expect(discarded.cleanup.releasedClaims).toBe(1)
+      expect(discarded.activeRuns).toHaveLength(1)
+      expect(discarded.activeRuns[0]?.runId).toBe('run-keep')
+
+      expect(await fx.store.data.getData(runPlanScopeKey(fx.scope, plan.runId))).toBeNull()
+      expect(await fx.store.data.getData(runLifecycleScopeKey(fx.scope, plan.runId))).toBeNull()
+      expect(await fx.store.read(confirmedClaim.scopeKey)).toBeNull()
+      expect(await fx.store.read(uncClaim.scopeKey)).toBeNull()
+
+      // Staged blob stays readable until caller releases it strictly AFTER discard commits
+      expect(await fx.blobStore.get(blobRef.blobId)).toBeDefined()
+      for (const ref of discarded.plan.blobRefs) {
+        await releaseBlobOwnerBestEffort(fx.blobStore, ref.blobId, {
+          runId: plan.runId,
+          stepId: ref.stepId,
+          attachmentIndex: ref.attachmentIndex,
+        })
+      }
+      expect(await fx.blobStore.get(blobRef.blobId)).toBeUndefined()
+    })
+  })
+
+  describe('AT5: fail-closed JournalCorruptionError on corrupt plans and orphaned blocking claims', () => {
+    it('throws JournalCorruptionError when a persisted plan is corrupt JSON', async () => {
+      const fx = createFixture()
+      await fx.inner.cas(runPlanScopeKey(fx.scope, 'run-corrupt'), null, '{bad-json')
+
+      await expect(recoverProjectedRunsAsync(fx.scope, fx.env)).rejects.toBeInstanceOf(
+        JournalCorruptionError,
+      )
+      await expect(projectScopeRunsAsync(fx.scope, fx.env, 'reload')).rejects.toBeInstanceOf(
+        JournalCorruptionError,
+      )
+      await expect(projectLiveRunAsync(fx.scope, 'run-corrupt', fx.env)).rejects.toBeInstanceOf(
+        JournalCorruptionError,
+      )
+    })
+
+    it('throws JournalCorruptionError when an orphaned blocking claim exists without a parent plan', async () => {
+      const fx = createFixture()
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, 'orphan-run', 'createHeader'),
+        attemptId: 'att-orphan',
+        status: 'pending',
+        nowMs: 2_000,
+      })
+
+      await expect(recoverProjectedRunsAsync(fx.scope, fx.env)).rejects.toBeInstanceOf(
+        JournalCorruptionError,
+      )
+      await expect(
+        createRunPlanAsync(fx.buildPlan({ runId: 'run-new' }), fx.env),
+      ).rejects.toBeInstanceOf(JournalCorruptionError)
+    })
+  })
+})
