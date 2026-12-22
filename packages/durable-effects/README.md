@@ -19,9 +19,18 @@ Zero-dependency, ERP-agnostic durable side-effect kernel and storage adapters en
 3. **Zero automatic replay on uncertainty.** Ambiguous errors, timeouts, or crash-after-ack-before-settlement leave the journal locked in `'pending'` / `'uncertain'`, blocking conflicting dispatches until `reconcileAttempt` runs a caller-supplied `Reconciler` returning `'confirmed' | 'absent' | 'unknown'`.
 4. **Corruption quarantine.** Undecodable or unknown-version records are surfaced as `status: 'quarantined'` and block new claims instead of silently resetting to `null`.
 
+## Storage primitives and journal interfaces
+
+Every built-in adapter implements the minimal single-key compare-and-swap primitive `CasKv` (opaque revisions, atomic `cas(key, expectedRevision, value, options)`, and code-point sorted `list(prefix)`) and delegates journal state transitions to the single generic `createJournalStore(casKv, ownership, durability, hooks?)` factory:
+
+- **`CasKv`** — single-key compare-and-swap storage primitive. The root exports `createMemoryCasKv` (in-memory strict CAS for tests and deterministic simulations) and `createKeyValueCasKv` (for `KeyValueStorageLike` backends); backend subpaths export `createNodeSqliteCasKv`, `createIndexedDbCasKv`, and `createExpoSqliteCasKv`.
+- **`createJournalStore`** — single authority for `JournalStore` claim, settlement, clear, and quarantine logic over any `CasKv`, binding `durability` once and attaching `store.data` (`JournalDataStore`).
+- **`JournalReader`** — narrow read-only view (`durability`, `read`, `list`) without claim, settle, clear, or dispatch-ownership authority, intended for read-only inspectors and Studio helpers.
+- **`JournalDataStore`** — ordinary typed JSON record storage (`getData`, `listData`, `putData`, `deleteData`, also constructible via `createJournalDataStore`) backed by single atomic `CasKv.cas` writes with `ifMatch` preconditions and fail-closed corruption surfacing, without remote-effect `JournalRecord` wrappers.
+
 ## Storage and dispatch ownership
 
-The root exports `createKeyValueJournalStore` for best-effort storage, including `localStorage` with Web Storage key enumeration. Mutations require `allowBestEffortMutations: true`. The root also exports `createCasKeyValueJournalStore` for backends with atomic compare-and-swap. It defaults to `strict` and requires a crash-durable backend for that tier.
+The root exports `createKeyValueJournalStore` for best-effort storage, including `localStorage` with Web Storage key enumeration. Mutations require `allowBestEffortMutations: true`. The root also exports `createCasKeyValueJournalStore` for backends with atomic compare-and-swap. It defaults to `strict` and requires a crash-durable backend for that tier. Both factories build on `CasKv` and `createJournalStore`.
 
 Every writer and recovery handle for a scope must share both the journal and the dispatch ownership mechanism. A matching CAS revision protects the stored record. A writer can still be in flight on another handle.
 

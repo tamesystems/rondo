@@ -3806,3 +3806,291 @@ it('drives Studio Gateway route allowlists from canonical @tamesystems/jde-orche
   expect(gatewaySource).toContain('STUDIO_EXECUTE_ROUTE_PREFIXES')
   expect(gatewaySource).not.toMatch(/\bconst\s+GATEWAY_(?:READ|WRITE)_PREFIXES\b/)
 })
+
+const JOURNAL_TRANSITION_HELPERS: ReadonlySet<string> = new Set([
+  'computeClaimRecord',
+  'computeSettledRecord',
+  'assertCanClearRecord',
+])
+
+const JOURNAL_TRANSITION_ALLOWED_FILES: ReadonlySet<string> = new Set([
+  'packages/durable-effects/src/journal-store.ts',
+  'packages/durable-effects/src/internal-utils.ts',
+])
+
+const JOURNAL_BACKEND_FILES: readonly string[] = [
+  'packages/durable-effects/src/indexeddb.ts',
+  'packages/durable-effects/src/node-sqlite.ts',
+  'packages/durable-effects/src/expo-sqlite.ts',
+  'packages/durable-effects/src/kv-store.ts',
+  'packages/durable-effects/src/testing.ts',
+]
+
+const R64D3_JOURNAL_STORE_RECEIVER_NAMES: ReadonlySet<string> = new Set([
+  'store',
+  'journalStore',
+  'primary',
+  'createJournalStore',
+  'createCasKeyValueJournalStore',
+  'createIndexedDbJournalStore',
+  'createExpoSqliteJournalStore',
+  'createNodeSqliteJournalStore',
+  'createMemoryJournalStore',
+  'createStackMutationJournalStore',
+  'createBrowserJournalStore',
+  'createKeyValueJournalStore',
+])
+
+function isUnitTestFile(file: string): boolean {
+  return /(?:\.test|\.test-support)\.tsx?$/.test(file) || file.includes('/__tests__/')
+}
+
+function readMemberPropertyName(member: EstreeNode): string | undefined {
+  if (!isEstreeNode(member.property)) {
+    return undefined
+  }
+  return member.computed === true
+    ? staticStringValue(member.property)
+    : readIdentifierName(member.property)
+}
+
+function journalTransitionAuthorityViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source to check journal transition single-authority`]
+  }
+  const failures: string[] = []
+  if (file === 'packages/durable-effects/src/journal-store.ts') {
+    const called = collectAllCalledNamesInAst(program)
+    for (const helper of JOURNAL_TRANSITION_HELPERS) {
+      if (!called.has(helper)) {
+        failures.push(`${file}: generic createJournalStore must call "${helper}"`)
+      }
+    }
+    return failures
+  }
+  if (JOURNAL_TRANSITION_ALLOWED_FILES.has(file)) {
+    return failures
+  }
+  for (const importedNames of collectProgramValueImports(program).values()) {
+    for (const name of importedNames) {
+      if (JOURNAL_TRANSITION_HELPERS.has(name)) {
+        failures.push(
+          `${file}: importing "${name}" is forbidden outside packages/durable-effects/src/journal-store.ts`,
+        )
+      }
+    }
+  }
+  walkAstNodes(program, (node) => {
+    if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+      return
+    }
+    const called = extractCalledName(node.callee)
+    if (called !== undefined && JOURNAL_TRANSITION_HELPERS.has(called)) {
+      const line = lineOfOffset(sourceText, typeof node.start === 'number' ? node.start : 0)
+      failures.push(
+        `${file}:${line}: "${called}" may only be called in packages/durable-effects/src/journal-store.ts (and internal-utils.ts)`,
+      )
+    }
+  })
+  return failures
+}
+
+function checkR64d3JournalTransitionAuthority(): string[] {
+  const failures: string[] = []
+  for (const backendFile of JOURNAL_BACKEND_FILES) {
+    if (!existsSync(backendFile)) {
+      failures.push(`${backendFile}: expected durable-effects backend file is missing`)
+    }
+  }
+  for (const file of sourceFiles('packages/durable-effects/src')) {
+    if (isUnitTestFile(file)) {
+      continue
+    }
+    const { sourceText, program } = parseFileCached(file)
+    failures.push(...journalTransitionAuthorityViolations(file, sourceText, program))
+  }
+  return failures
+}
+
+function isDirectJournalClearCall(node: EstreeNode, callee: EstreeNode): boolean {
+  const args = Array.isArray(node.arguments) ? node.arguments : []
+  if (args.length > 0) {
+    return true
+  }
+  const receiver = isEstreeNode(callee.object)
+    ? readClearReceiverName(unwrapExpression(callee.object))
+    : undefined
+  return receiver !== undefined && R64D3_JOURNAL_STORE_RECEIVER_NAMES.has(receiver)
+}
+
+function directJournalMutationCallViolation(
+  file: string,
+  sourceText: string,
+  node: EstreeNode,
+): string | undefined {
+  if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+    return undefined
+  }
+  const callee = unwrapExpression(node.callee)
+  if (callee.type !== 'MemberExpression') {
+    return undefined
+  }
+  const method = readMemberPropertyName(callee)
+  const line = lineOfOffset(sourceText, typeof node.start === 'number' ? node.start : 0)
+  if (method === 'claim' || method === 'settle') {
+    return `${file}:${line}: direct JournalStore.${method}(...) is forbidden in packages/rondo-stacks/src/** (route remote effects through runDurableEffect/reconcileAttempt/attestAttempt and ordinary records through store.data)`
+  }
+  if (method === 'clear' && isDirectJournalClearCall(node, callee)) {
+    return `${file}:${line}: direct JournalStore.clear(...) is forbidden in packages/rondo-stacks/src/** (use releaseTerminalRecord / attestAttempt or store.data.deleteData)`
+  }
+  return undefined
+}
+
+function directRondoStacksJournalMutationViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source to check direct JournalStore mutations`]
+  }
+  const failures: string[] = []
+  walkAstNodes(program, (node) => {
+    const violation = directJournalMutationCallViolation(file, sourceText, node)
+    if (violation !== undefined) {
+      failures.push(violation)
+    }
+  })
+  return failures
+}
+
+function checkR64d3RondoStacksNoDirectJournalMutations(): string[] {
+  const failures: string[] = []
+  for (const file of sourceFiles('packages/rondo-stacks/src')) {
+    if (isTest(file)) {
+      continue
+    }
+    const { sourceText, program } = parseFileCached(file)
+    failures.push(...directRondoStacksJournalMutationViolations(file, sourceText, program))
+  }
+  return failures
+}
+
+function aggregateLockViolations(
+  file: string,
+  requiredLockName: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source to check ${requiredLockName}`]
+  }
+  const failures: string[] = []
+  if (findNamedFunctionDecl(program, requiredLockName) === undefined) {
+    failures.push(
+      `${file}: "${requiredLockName}" declaration must remain present until R6.4e removes multi-row aggregate RMW locking`,
+    )
+  }
+  if (!collectAllCalledNamesInAst(program).has(requiredLockName)) {
+    failures.push(
+      `${file}: "${requiredLockName}" must remain called until R6.4e removes multi-row aggregate RMW locking`,
+    )
+  }
+  return failures
+}
+
+function checkR64d3AggregateLockPresence(): string[] {
+  const requiredLocks: readonly (readonly [string, string])[] = [
+    ['packages/rondo-stacks/src/mutation-journal.ts', 'withJournalLock'],
+    ['packages/rondo-stacks/src/offline-queue.ts', 'withOfflineQueueRmwLock'],
+  ]
+  const failures: string[] = []
+  for (const [file, lockName] of requiredLocks) {
+    const { sourceText, program } = parseFileCached(file)
+    failures.push(...aggregateLockViolations(file, lockName, sourceText, program))
+  }
+  return failures
+}
+
+function checkR64d3SingleAuthorityAndLockGuards(): string[] {
+  return [
+    ...checkR64d3JournalTransitionAuthority(),
+    ...checkR64d3RondoStacksNoDirectJournalMutations(),
+    ...checkR64d3AggregateLockPresence(),
+  ]
+}
+
+it('enforces R6.4d-3 single-authority journal transitions, zero direct rondo-stacks JournalStore mutations, and retained aggregate RMW locks', () => {
+  expect(checkR64d3SingleAuthorityAndLockGuards()).toEqual([])
+  expect(
+    journalTransitionAuthorityViolations(
+      'packages/durable-effects/src/indexeddb.ts',
+      [
+        "import { computeClaimRecord, computeSettledRecord, assertCanClearRecord } from './internal-utils.ts'",
+        'export function bad(ex: unknown, req: unknown) {',
+        '  computeClaimRecord(ex, req)',
+        '  computeSettledRecord(ex, req)',
+        "  assertCanClearRecord('k', ex, 'r')",
+        '}',
+      ].join('\n'),
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/computeClaimRecord/),
+      expect.stringMatching(/computeSettledRecord/),
+      expect.stringMatching(/assertCanClearRecord/),
+    ]),
+  )
+  expect(
+    journalTransitionAuthorityViolations(
+      'packages/durable-effects/src/testing.ts',
+      'export function bad(ex: unknown, req: unknown) { return computeClaimRecord(ex, req) }',
+    ),
+  ).toEqual([expect.stringMatching(/computeClaimRecord/)])
+  expect(
+    directRondoStacksJournalMutationViolations(
+      'packages/rondo-stacks/src/negative-fixture.ts',
+      [
+        'export async function bad(store: { claim: (r: unknown) => void; settle: (r: unknown) => void; clear: (...args: unknown[]) => void }) {',
+        '  await store.claim({})',
+        '  await store.settle({})',
+        "  await store.clear('k', 'rev')",
+        '  await store?.clear()',
+        '}',
+      ].join('\n'),
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/direct JournalStore\.claim/),
+      expect.stringMatching(/direct JournalStore\.settle/),
+      expect.stringMatching(/direct JournalStore\.clear/),
+    ]),
+  )
+  expect(
+    directRondoStacksJournalMutationViolations(
+      'packages/rondo-stacks/src/negative-fixture.ts',
+      'export function ok(cache: Map<string, string>) { cache.clear() }',
+    ),
+  ).toEqual([])
+  expect(
+    aggregateLockViolations(
+      'packages/rondo-stacks/src/mutation-journal.ts',
+      'withJournalLock',
+      'export async function commitJournalRunAsync() {}',
+    ),
+  ).toEqual(expect.arrayContaining([expect.stringMatching(/withJournalLock/)]))
+  expect(
+    aggregateLockViolations(
+      'packages/rondo-stacks/src/offline-queue.ts',
+      'withOfflineQueueRmwLock',
+      'export async function enqueueOfflineActionAsync() {}',
+    ),
+  ).toEqual(expect.arrayContaining([expect.stringMatching(/withOfflineQueueRmwLock/)]))
+})

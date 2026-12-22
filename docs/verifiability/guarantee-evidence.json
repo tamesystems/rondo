@@ -590,6 +590,10 @@
           {
             "file": "packages/rondo-stacks/src/r6-4d3-data-ops.test.ts",
             "name": "AT1b: put/get/list/deleteJournalIndexRecord use store.data directly, enforce CAS/corrupt guards, and fail closed without store.data"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "enforces R6.4d-3 single-authority journal transitions, zero direct rondo-stacks JournalStore mutations, and retained aggregate RMW locks"
           }
         ],
         "steps": [
@@ -3911,6 +3915,10 @@
           {
             "file": "packages/durable-effects/src/journal-store.test.ts",
             "name": "AT4: JournalDataStore stores plain typed JSON via single atomic CasKv.cas calls without JournalRecord envelopes, surfaces corruption, and enforces ifMatch"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "enforces R6.4d-3 single-authority journal transitions, zero direct rondo-stacks JournalStore mutations, and retained aggregate RMW locks"
           }
         ],
         "steps": [

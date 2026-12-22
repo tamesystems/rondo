@@ -14,6 +14,12 @@ import {
   type RecordedProtocolTrace,
 } from '../../../scripts/protocol-conform.ts'
 import {
+  createExpoSqliteJournalStore,
+  type ExpoSqlParam,
+  type ExpoSqliteDatabaseLike,
+  type ExpoSqliteTransactionLike,
+} from './expo-sqlite.ts'
+import {
   AttemptConflictError,
   CheckpointWriteError,
   attestAttempt,
@@ -27,6 +33,18 @@ import {
   type KeyValueLockManagerLike,
   type KeyValueStorageLike,
 } from './index.ts'
+import {
+  createIndexedDbJournalStore,
+  type IndexedDbDatabaseLike,
+  type IndexedDbFactoryLike,
+  type IndexedDbJournalStore,
+  type IndexedDbObjectStoreLike,
+  type IndexedDbOpenRequestLike,
+  type IndexedDbRequestLike,
+  type IndexedDbTransactionLike,
+  type IndexedDbTransactionOptionsLike,
+  type WebLockManagerLike,
+} from './indexeddb.ts'
 import { createNodeSqliteJournalStore } from './node-sqlite.ts'
 import { createInProcessDispatchOwnership, dispatchOwnershipKey } from './ownership.ts'
 import { createFaultyJournalStore, createMemoryJournalStore } from './testing.ts'
@@ -261,6 +279,356 @@ function createCrossHandleKvLocksBackend(): BackendFixture {
     reopenHandleB: () => makeHandle('tab-B-reopened'),
     seedCorrupt: (scopeKey, rawJson) => {
       backing.set(scopeKey, rawJson)
+    },
+    cleanup: () => undefined,
+  }
+}
+
+function createIndexedDbBackend(): BackendFixture {
+  const namespace = 'proto-conformance-idb'
+  const scopedKey = (scopeKey: string): string =>
+    `${namespace}/${scopeKey.replaceAll('%', '%25').replaceAll(':', '%3A')}`
+  const records = new Map<string, unknown>()
+  const stores = new Map<string, Map<string, unknown>>()
+  const activeByName = new Map<string, string>()
+  const chains = new Map<string, Promise<unknown>>()
+  const opened: IndexedDbJournalStore[] = []
+
+  const makeOwnerLocks = (owner: string): WebLockManagerLike => ({
+    async request(name, options, callback) {
+      if (options.ifAvailable === true && activeByName.has(name)) {
+        return await callback(null)
+      }
+      const prev = chains.get(name) ?? Promise.resolve()
+      const next = prev.then(async () => {
+        activeByName.set(name, owner)
+        try {
+          return await callback({ name, owner })
+        } finally {
+          if (activeByName.get(name) === owner) {
+            activeByName.delete(name)
+          }
+        }
+      })
+      const settled = next.then(
+        () => undefined,
+        () => undefined,
+      )
+      chains.set(name, settled)
+      try {
+        return await next
+      } finally {
+        if (chains.get(name) === settled) {
+          chains.delete(name)
+        }
+      }
+    },
+  })
+
+  const createObjectStoreView = (map: Map<string, unknown>): IndexedDbObjectStoreLike => ({
+    get: (key) => ({ result: map.get(key), onsuccess: null, onerror: null }),
+    put: (val, key) => {
+      if (key !== undefined) {
+        map.set(key, val)
+      }
+      return { result: key, onsuccess: null, onerror: null }
+    },
+    delete: (key) => {
+      map.delete(key)
+      return { result: undefined, onsuccess: null, onerror: null }
+    },
+  })
+
+  const factory: IndexedDbFactoryLike = {
+    open(_name: string, _version?: number): IndexedDbOpenRequestLike {
+      const db: IndexedDbDatabaseLike = {
+        objectStoreNames: {
+          contains: (storeName) => stores.has(storeName),
+        },
+        createObjectStore(storeName: string): IndexedDbObjectStoreLike {
+          if (!stores.has(storeName)) {
+            stores.set(storeName, records)
+          }
+          return createObjectStoreView(stores.get(storeName)!)
+        },
+        transaction(
+          storeNames: string | readonly string[],
+          mode: 'readonly' | 'readwrite' = 'readonly',
+          _options?: IndexedDbTransactionOptionsLike,
+        ): IndexedDbTransactionLike {
+          const targetName = Array.isArray(storeNames) ? storeNames[0] : storeNames
+          const backing = stores.get(targetName) ?? records
+          let aborted = false
+          const staged = new Map(backing)
+          let pendingReadOps = 0
+          const finishReadOp = () => {
+            pendingReadOps -= 1
+            if (mode === 'readonly' && !aborted && pendingReadOps === 0) {
+              queueMicrotask(() => {
+                if (!aborted && pendingReadOps === 0) {
+                  tx.oncomplete?.({})
+                }
+              })
+            }
+          }
+          const tx: IndexedDbTransactionLike & { readonly durability: 'strict' } = {
+            durability: 'strict',
+            oncomplete: null,
+            onerror: null,
+            onabort: null,
+            abort() {
+              aborted = true
+              queueMicrotask(() => {
+                tx.onabort?.({})
+              })
+            },
+            objectStore(): IndexedDbObjectStoreLike {
+              return {
+                get(key: string): IndexedDbRequestLike<unknown> {
+                  pendingReadOps += 1
+                  const req: IndexedDbRequestLike<unknown> = {
+                    result: staged.get(key),
+                    onsuccess: null,
+                    onerror: null,
+                  }
+                  queueMicrotask(() => {
+                    req.onsuccess?.({})
+                    finishReadOp()
+                  })
+                  return req
+                },
+                getAllKeys(): IndexedDbRequestLike<readonly unknown[]> {
+                  pendingReadOps += 1
+                  const req: IndexedDbRequestLike<readonly unknown[]> = {
+                    result: Array.from(staged.keys()),
+                    onsuccess: null,
+                    onerror: null,
+                  }
+                  queueMicrotask(() => {
+                    req.onsuccess?.({})
+                    finishReadOp()
+                  })
+                  return req
+                },
+                put(value: unknown, key?: string): IndexedDbRequestLike<unknown> {
+                  const req: IndexedDbRequestLike<unknown> = {
+                    result: key,
+                    onsuccess: null,
+                    onerror: null,
+                  }
+                  if (key !== undefined) {
+                    staged.set(key, value)
+                  }
+                  queueMicrotask(() => {
+                    req.onsuccess?.({})
+                    if (!aborted) {
+                      backing.clear()
+                      for (const [k, v] of staged.entries()) {
+                        backing.set(k, v)
+                      }
+                      tx.oncomplete?.({})
+                    }
+                  })
+                  return req
+                },
+                delete(key: string): IndexedDbRequestLike<unknown> {
+                  const req: IndexedDbRequestLike<unknown> = {
+                    result: undefined,
+                    onsuccess: null,
+                    onerror: null,
+                  }
+                  staged.delete(key)
+                  queueMicrotask(() => {
+                    req.onsuccess?.({})
+                    if (!aborted) {
+                      backing.clear()
+                      for (const [k, v] of staged.entries()) {
+                        backing.set(k, v)
+                      }
+                      tx.oncomplete?.({})
+                    }
+                  })
+                  return req
+                },
+              }
+            },
+          }
+          return tx
+        },
+        close() {
+          // No-op for in-memory fake IDB handle.
+        },
+      }
+      const openReq: IndexedDbOpenRequestLike = {
+        result: db,
+        onsuccess: null,
+        onerror: null,
+        onupgradeneeded: null,
+        onblocked: null,
+      }
+      queueMicrotask(() => {
+        if (stores.size === 0) {
+          openReq.onupgradeneeded?.({})
+        }
+        openReq.onsuccess?.({})
+      })
+      return openReq
+    },
+  }
+
+  const makeHandle = (owner: string): IndexedDbJournalStore => {
+    const store = createIndexedDbJournalStore({
+      namespace,
+      indexedDB: factory,
+      locks: makeOwnerLocks(owner),
+    })
+    opened.push(store)
+    return store
+  }
+
+  return {
+    name: 'indexeddb',
+    createHandleA: () => makeHandle('idb-tab-A'),
+    createHandleB: () => makeHandle('idb-tab-B'),
+    observePersistedRecord: async (scopeKey) => {
+      const raw = records.get(scopedKey(scopeKey))
+      return typeof raw === 'string' ? decodeJournalRecord(scopeKey, raw) : null
+    },
+    simulateCrashA: () => {
+      for (const [name, holder] of activeByName.entries()) {
+        if (holder === 'idb-tab-A') {
+          activeByName.delete(name)
+          chains.delete(name)
+        }
+      }
+    },
+    reopenHandleB: () => makeHandle('idb-tab-B-reopened'),
+    seedCorrupt: (scopeKey, rawJson) => {
+      records.set(scopedKey(scopeKey), rawJson)
+    },
+    cleanup: async () => {
+      await Promise.all(opened.map((s) => s.close()))
+    },
+  }
+}
+
+function createExpoSqliteBackend(): BackendFixture {
+  const rows = new Map<string, string>()
+  let txnChain: Promise<unknown> = Promise.resolve()
+
+  const queryRows = (
+    target: Map<string, string>,
+    sql: string,
+    params: readonly ExpoSqlParam[],
+  ): readonly unknown[] => {
+    if (sql === 'PRAGMA journal_mode') {
+      return [{ journal_mode: 'wal' }]
+    }
+    if (sql === 'PRAGMA synchronous') {
+      return [{ synchronous: 2 }]
+    }
+    if (sql.includes('SELECT scope_key, record_json')) {
+      const prefix = params.length > 0 ? String(params[0] ?? '') : ''
+      return Array.from(target.entries())
+        .filter(([k]) => k.startsWith(prefix))
+        .sort(([a], [b]) => {
+          if (a < b) {
+            return -1
+          }
+          return a > b ? 1 : 0
+        })
+        .map(([scope_key, record_json]) => ({ scope_key, record_json }))
+    }
+    if (sql.includes('SELECT record_json')) {
+      const key = String(params[0] ?? '')
+      const val = target.get(key)
+      return val === undefined ? [] : [{ record_json: val }]
+    }
+    return []
+  }
+
+  const applySql = (
+    target: Map<string, string>,
+    sql: string,
+    params: readonly ExpoSqlParam[],
+  ): void => {
+    if (sql.startsWith('INSERT INTO')) {
+      target.set(String(params[0] ?? ''), String(params[1] ?? ''))
+    } else if (sql.startsWith('UPDATE')) {
+      target.set(String(params[2] ?? ''), String(params[0] ?? ''))
+    } else if (sql.startsWith('DELETE FROM')) {
+      target.delete(String(params[0] ?? ''))
+    }
+  }
+
+  const createDbHandle = (): ExpoSqliteDatabaseLike => {
+    let activeSnapshot: Map<string, string> | undefined
+    const makeExecutor = (target: () => Map<string, string>): ExpoSqliteTransactionLike => ({
+      async execAsync(): Promise<void> {
+        // PRAGMA and DDL handled against the in-memory table backing.
+      },
+      async getAllAsync(
+        sql: string,
+        ...params: readonly ExpoSqlParam[]
+      ): Promise<readonly unknown[]> {
+        return queryRows(target(), sql, params)
+      },
+      async runAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<unknown> {
+        applySql(target(), sql, params)
+        return {}
+      },
+    })
+
+    const outer = makeExecutor(() => activeSnapshot ?? rows)
+    const runSerializedTxn = async (
+      work: (txn: ExpoSqliteTransactionLike) => Promise<void>,
+    ): Promise<void> => {
+      const prev = txnChain
+      const next = prev.then(async () => {
+        const snapshot = new Map(rows)
+        activeSnapshot = snapshot
+        const txnExec = makeExecutor(() => snapshot)
+        try {
+          await work(txnExec)
+          rows.clear()
+          for (const [k, v] of snapshot.entries()) {
+            rows.set(k, v)
+          }
+        } finally {
+          activeSnapshot = undefined
+        }
+      })
+      txnChain = next.then(
+        () => undefined,
+        () => undefined,
+      )
+      await next
+    }
+
+    return {
+      execAsync: (sql) => outer.execAsync(sql),
+      getAllAsync: (sql, ...params) => outer.getAllAsync(sql, ...params),
+      runAsync: (sql, ...params) => outer.runAsync(sql, ...params),
+      withTransactionAsync: (run) => runSerializedTxn(() => run()),
+      withExclusiveTransactionAsync: (run) => runSerializedTxn(run),
+    }
+  }
+
+  const sharedDb = createDbHandle()
+
+  return {
+    name: 'expo-sqlite',
+    allowBestEffort: true,
+    createHandleA: () => createExpoSqliteJournalStore(sharedDb),
+    createHandleB: () => createExpoSqliteJournalStore(sharedDb),
+    observePersistedRecord: async (scopeKey) => {
+      const raw = rows.get(scopeKey)
+      return raw === undefined ? null : decodeJournalRecord(scopeKey, raw)
+    },
+    simulateCrashA: () => undefined,
+    reopenHandleB: () => createExpoSqliteJournalStore(createDbHandle()),
+    seedCorrupt: (scopeKey, rawJson) => {
+      rows.set(scopeKey, rawJson)
     },
     cleanup: () => undefined,
   }
@@ -664,6 +1032,8 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
   const backends: readonly { readonly label: string; readonly make: () => BackendFixture }[] = [
     { label: 'memory', make: createMemoryBackend },
     { label: 'node-sqlite', make: createSqliteBackend },
+    { label: 'indexeddb', make: createIndexedDbBackend },
+    { label: 'expo-sqlite', make: createExpoSqliteBackend },
     { label: 'cross-handle-kv-locks', make: createCrossHandleKvLocksBackend },
   ]
 
