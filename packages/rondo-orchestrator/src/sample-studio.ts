@@ -32,6 +32,134 @@ interface SampleUdoFixture {
   readonly dependencies: readonly UdoDependencyRef[]
 }
 
+// EnterpriseOne wire discriminators: these three are native step types; every other kind is a ServiceRequest with a subType.
+const NATIVE_STEP_TYPES: Readonly<Record<string, string>> = {
+  RULE: 'Rule',
+  NTF: 'Notification',
+  LEX: 'LogicExtension',
+}
+// A step of the large fulfillment sample; `maps` pairs each value source with a component input.
+const step = (
+  id: string,
+  name: string,
+  omwObjectName: string,
+  kind: string,
+  maps: Record<string, string> = {},
+  extra: Record<string, unknown> = {},
+) => ({
+  id: `step_${id}`,
+  name,
+  ...(NATIVE_STEP_TYPES[kind]
+    ? { type: NATIVE_STEP_TYPES[kind] }
+    : { type: 'ServiceRequest', subType: kind }),
+  omwObjectName,
+  transformations: Object.entries(maps).map(([input, output]) => ({ input, output })),
+  ...extra,
+})
+const uses = (omwObjectName: string, name: string, udoType: StudioUdoType): UdoDependencyRef => ({
+  direction: 'uses',
+  omwObjectName,
+  name,
+  udoType,
+  lifecycle: 'shared',
+})
+const stock = (id: string, name: string, extra?: Record<string, unknown>) =>
+  step(
+    id,
+    name,
+    'SREQ_F41021_Availability',
+    'DATA_REQUEST',
+    {
+      BranchPlant: 'F41021.MCU',
+      'OrderLines.ItemNumber': 'F41021.LITM',
+      'OrderLines.Location': 'F41021.LOCN',
+      'OrderLines.LotNumber': 'F41021.LOTN',
+    },
+    extra,
+  )
+const enough = (id: string, name: string, trueActions: unknown[], falseActions: unknown[]) =>
+  step(
+    id,
+    name,
+    'RULE_LotActiveAndAvailable',
+    'RULE',
+    { 'OrderLines.Quantity': 'RequestedQty', 'step_check_stock.PQOH': 'AvailableQty' },
+    { trueActions, falseActions },
+  )
+const transfer = (id: string, name: string, maps: Record<string, string> = {}) =>
+  step(id, name, 'SREQ_P4113_Transfer', 'FORM_REQUEST', {
+    BranchPlant: 'BranchPlant',
+    'OrderLines.ItemNumber': 'ItemNumber',
+    'OrderLines.Location': 'FromLocation',
+    StagingLocation: 'ToLocation',
+    ...maps,
+  })
+const shortage = (id: string, name: string) =>
+  step(id, name, 'NTF_InventoryShortage', 'NTF', {
+    'OrderLines.ItemNumber': 'Item',
+    'OrderLines.LotNumber': 'Lot',
+    BranchPlant: 'BranchPlant',
+  })
+const label = (id: string, name: string) =>
+  step(id, name, 'SREQ_PlantLabelConnector', 'CONNECTOR', { OrderNumber: 'WorkOrder' })
+
+// The transfer in the first branch leaves the required Quantity input unmapped on purpose.
+const FULFILLMENT_STEPS = [
+  step('lookup_customer', 'Look up the customer', 'SREQ_F0101_Lookup', 'DATA_REQUEST', {
+    CustomerNumber: 'F0101.AN8',
+  }),
+  step('credit', 'Check credit exposure', 'LEX_CreditExposure', 'LEX', {
+    CustomerNumber: 'CustomerAN8',
+  }),
+  stock('check_stock', 'Check stock for each line', { iterateOver: 'OrderLines' }),
+  enough(
+    'stock_ok',
+    'Enough stock?',
+    [
+      step(
+        'format_lot',
+        'Normalize the lot barcode',
+        'SREQ_FormatGs1Barcode',
+        'CUSTOM',
+        {},
+        { iterateOver: 'OrderLines' },
+      ),
+      transfer('stage', 'Stage the stock'),
+      enough(
+        'lot_ok',
+        'Lot still active?',
+        [
+          step('complete', 'Complete the work order', 'SREQ_P31114_Completion', 'FORM_REQUEST', {
+            OrderNumber: 'OrderNumber',
+            'OrderLines.Quantity': 'QtyCompleted',
+            ScrapQuantity: 'QtyScrapped',
+          }),
+          label('print', 'Print the shipping label'),
+        ],
+        [shortage('notify_held', 'Alert the lead about a held lot')],
+      ),
+    ],
+    [
+      shortage('notify_short', 'Alert the lead about a shortage'),
+      step('find_work_order', 'Find the supply work order', 'SREQ_F4801_Header', 'DATA_REQUEST', {
+        OrderNumber: 'F4801.DOCO',
+      }),
+      stock('recheck', 'Check other locations'),
+      enough(
+        'alternate_ok',
+        'Stock elsewhere?',
+        [
+          transfer('transfer_alternate', 'Move stock from the other location', {
+            'OrderLines.Quantity': 'Quantity',
+          }),
+          label('label_alternate', 'Print the replenishment label'),
+        ],
+        [shortage('notify_backorder', 'Report a backorder')],
+      ),
+    ],
+  ),
+]
+
 const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
   {
     item: {
@@ -715,6 +843,54 @@ const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
       entryPoint: 'jet/warehouse-board/index.html',
     },
     dependencies: [],
+  },
+  {
+    item: {
+      componentId: 'orchestration',
+      udoType: 'ORCH',
+      omwObjectName: 'ORCH_260101050',
+      name: 'ORCH_50_ComplexFulfillment',
+      description: 'Checks credit and stock for each order line, then stages, ships or reports it.',
+      productCode: '42',
+      category: 'Order Management',
+      group: 'Shared',
+      lifecycle: 'shared',
+    },
+    metaData: {
+      name: 'ORCH_50_ComplexFulfillment',
+      productCode: '42',
+      category: 'Order Management',
+      version: 'v3',
+      inputTypes: [
+        { name: 'CustomerNumber', type: 'String', required: true, defaultValue: '4242' },
+        { name: 'OrderNumber', type: 'String', required: true, defaultValue: '100452' },
+        { name: 'BranchPlant', type: 'String', required: true, defaultValue: 'M30' },
+        { name: 'StagingLocation', type: 'String', required: true, defaultValue: 'B02' },
+        { name: 'ScrapQuantity', type: 'Numeric', defaultValue: '0' },
+        {
+          name: 'OrderLines',
+          type: 'Array',
+          array: [
+            { name: 'ItemNumber', type: 'String' },
+            { name: 'Location', type: 'String' },
+            { name: 'LotNumber', type: 'String' },
+            { name: 'Quantity', type: 'Numeric' },
+          ],
+        },
+      ],
+      orchestrationSteps: FULFILLMENT_STEPS,
+    },
+    dependencies: [
+      uses('SREQ_260101010', 'SREQ_F41021_Availability', 'SREQ'),
+      uses('RULE_260101011', 'RULE_LotActiveAndAvailable', 'RULE'),
+      uses('SREQ_260101012', 'SREQ_P4113_Transfer', 'SREQ'),
+      uses('NTF_260101013', 'NTF_InventoryShortage', 'NTF'),
+      uses('SREQ_260101020', 'SREQ_F4801_Header', 'SREQ'),
+      uses('SREQ_260101021', 'SREQ_P31114_Completion', 'SREQ'),
+      uses('SREQ_260101022', 'SREQ_PlantLabelConnector', 'SREQ'),
+      uses('SREQ_260101025', 'SREQ_FormatGs1Barcode', 'SREQ'),
+      uses('LEX_260101030', 'LEX_CreditExposure', 'LEX'),
+    ],
   },
 ]
 

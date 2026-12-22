@@ -840,7 +840,7 @@ function resolveEffectiveRiskAssessment(
       riskLevel: 'unknown-unverified',
       requiresConfirmation: true,
       hasUnresolvedDependencies: true,
-      riskReason: 'Resolving linked UDO dependencies before execution safety can be verified.',
+      riskReason: 'Checking linked components before running live.',
     }
   }
   return assessment
@@ -1442,13 +1442,12 @@ function renderCatalogItemsList(
           {formatCatalogItemName(item.name)}
         </div>
         <div mix={catalogItemFooter}>
-          <span
-            mix={catalogItemSub}
-            title={`${item.category ? `${item.category} · ` : ''}${item.omwObjectName}`}
-          >
-            {item.category ? <span>{item.category} · </span> : null}
-            <code mix={monoSmall}>{item.omwObjectName}</code>
-          </span>
+          {item.category ? (
+            <span mix={catalogItemSub} title={item.category}>
+              {item.category}
+            </span>
+          ) : null}
+          <code mix={catalogItemId}>{item.omwObjectName}</code>
           {showBadge ? (
             <span mix={catalogBadgeWrap}>
               <StatusBadge
@@ -1753,6 +1752,24 @@ function renderCatalogFacets(
   )
 }
 
+const SYSTEM_CODE_NAMES: Readonly<Record<string, string>> = {
+  '00': 'Foundation',
+  '01': 'Address Book',
+  '03B': 'Accounts Receivable',
+  '04': 'Accounts Payable',
+  '09': 'General Accounting',
+  '31': 'Shop Floor Management',
+  '41': 'Inventory Management',
+  '42': 'Sales Order Management',
+  '43': 'Procurement',
+  '55': 'Custom Objects',
+}
+
+function systemCodeTitle(code: string): string {
+  const name = SYSTEM_CODE_NAMES[code]
+  return name ? `System ${code} — ${name}` : `System ${code}`
+}
+
 function renderProductCodeFilter(
   st: StudioWorkbenchState,
   productCodes: readonly string[],
@@ -1767,9 +1784,15 @@ function renderProductCodeFilter(
         ariaLabel="Filter by JDE product code"
         size="xs"
         value={st.productFilter}
+        title={st.productFilter === 'all' ? undefined : systemCodeTitle(st.productFilter)}
         options={[
-          { value: 'all', label: `All System Codes (${productCodes.length})` },
-          ...productCodes.map((code) => ({ value: code, label: `Sys ${code}` })),
+          { value: 'all', label: `All system codes (${productCodes.length})` },
+          ...productCodes.map((code) => ({
+            value: code,
+            label: SYSTEM_CODE_NAMES[code]
+              ? `Sys ${code} — ${SYSTEM_CODE_NAMES[code]}`
+              : `Sys ${code}`,
+          })),
         ]}
         onChange={(nextVal) => {
           st.productFilter = nextVal
@@ -1796,6 +1819,7 @@ function renderProductCodeFilter(
           key={code}
           variant="chip"
           size="xs"
+          title={systemCodeTitle(code)}
           pressed={st.productFilter === code}
           onToggle={() => {
             st.productFilter = code
@@ -3205,6 +3229,9 @@ function renderStudioTitleMeta(st: StudioWorkbenchState, doc: WorkbenchDoc | und
   const id = workbenchDocumentIdentity(doc)
   const assessment = resolveEffectiveRiskAssessment(st, doc)
   const risk = riskChipSpec(assessment.riskLevel)
+  // An editable component whose effect is read-only must not look like a read-only editor.
+  const readsData =
+    doc.family !== 'orchestration' && doc.editable && assessment.riskLevel === 'read-only'
   return (
     <div mix={docTitleGroup}>
       <h2 mix={docTitle} title={id.description || id.name}>
@@ -3212,7 +3239,11 @@ function renderStudioTitleMeta(st: StudioWorkbenchState, doc: WorkbenchDoc | und
       </h2>
       <code mix={monoHeaderId}>{id.omwObjectName}</code>
       <span mix={badgeNoShrink}>
-        <StatusBadge tone={risk.tone} icon={risk.icon} label={risk.label} />
+        <StatusBadge
+          tone={risk.tone}
+          icon={risk.icon}
+          label={readsData ? 'Reads data' : risk.label}
+        />
       </span>
     </div>
   )
@@ -5005,8 +5036,8 @@ const studioTopBar = css({
   flexWrap: 'nowrap',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: '6px 10px',
-  padding: '5px 10px',
+  gap: '4px 8px',
+  padding: '3px 10px',
   borderBottom: `1px solid ${color.border}`,
   minWidth: 0,
   '@media (max-width: 1200px)': {
@@ -5076,8 +5107,8 @@ const studioSubBar = css({
   flexWrap: 'nowrap',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: '6px 8px',
-  padding: '4px 10px',
+  gap: '4px 8px',
+  padding: '2px 10px',
   background: color.surface,
   minWidth: 0,
   overflowX: 'auto',
@@ -5088,20 +5119,32 @@ const studioSubBar = css({
     overflowX: 'visible',
   },
 })
+// Phones scroll these rows sideways; the right-edge fade shows there is more, and the padding lets the last control scroll clear of it.
+const narrowScrollCue = {
+  flexWrap: 'nowrap',
+  overflowX: 'auto',
+  maxWidth: '100%',
+  paddingRight: '24px',
+  scrollbarWidth: 'none',
+  maskImage: 'linear-gradient(to right, black calc(100% - 24px), transparent)',
+  '& > *': { flexShrink: 0 },
+} as const
 const subBarTabsWrap = css({
   minWidth: 0,
   maxWidth: '100%',
   overflowX: 'auto',
   scrollbarWidth: 'none',
   '&::-webkit-scrollbar': { display: 'none' },
+  '@media (max-width: 640px)': narrowScrollCue,
 })
 const subBarTools = css({
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
   gap: '4px',
-  padding: '2px 0',
+  padding: '1px 0',
   minWidth: 0,
+  '@media (max-width: 640px)': narrowScrollCue,
 })
 const undoRedoGroup = css({
   display: 'inline-flex',
@@ -5371,17 +5414,22 @@ const catalogItemName = css({
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
 })
-const catalogBadgeWrap = css({ flexShrink: 0 })
+const catalogBadgeWrap = css({ flexShrink: 0, marginLeft: 'auto' })
+const catalogItemId = css({
+  flexShrink: 0,
+  fontFamily: font.mono,
+  fontSize: typeScale.xxs,
+  color: color.textSecondary,
+})
 const catalogItemSub = css({
   fontSize: typeScale.xxs,
   color: color.textSecondary,
   minWidth: 0,
-  flex: 1,
+  flex: '1 1 100%',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
 })
-const monoSmall = css({ fontFamily: font.mono, fontSize: typeScale.xxs })
 const mutedSmall = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const centerPane = css({
   display: 'grid',
