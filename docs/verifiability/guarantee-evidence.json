@@ -2310,6 +2310,10 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/op2-b3a-wire-diff-cache.test.tsx",
+            "name": "never prints plaintext or masked secret values"
+          },
+          {
             "file": "packages/jde-testing/src/fixtures.test.ts",
             "name": "deterministically strips tokens, passwords, PS_TOKEN, JWTs, cookies, emails, auth headers, and private origins"
           },
