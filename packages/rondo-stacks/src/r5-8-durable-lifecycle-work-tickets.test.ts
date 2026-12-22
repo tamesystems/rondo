@@ -168,11 +168,7 @@ describe('R5.8 — Single Durable Lifecycle, JournalStore.list(prefix), Media/Pr
           discardedMidClaim = true
           // Simulate concurrent operator discard of the queued item record before dispatch executes.
           await discardOfflineEntryAsync(specId, 'non-matching-noop', baseEnv)
-          const itemKey = offlineItemScopeKey(specId, entryId)
-          const itemRec = await baseStore.read(itemKey)
-          if (itemRec !== null) {
-            await baseStore.clear(itemKey, itemRec.revision)
-          }
+          await baseStore.data.deleteData(offlineItemScopeKey(specId, entryId))
         }
         return claimed
       },
@@ -242,15 +238,18 @@ describe('R5.8 — Single Durable Lifecycle, JournalStore.list(prefix), Media/Pr
     let failParentConfirmWrite = true
     const flakyStore = {
       ...baseStore,
-      async claim<P = unknown, O = unknown>(req: Parameters<typeof baseStore.claim>[0]) {
-        if (
-          failParentConfirmWrite &&
-          req.scopeKey.startsWith('v2|tx-run|') &&
-          JSON.stringify(req.payload).includes('"currentStepIndex":1')
-        ) {
-          throw new Error('Transient SQLite busy error on parent run commit')
-        }
-        return baseStore.claim<P, O>(req as never)
+      data: {
+        ...baseStore.data,
+        async putData<T>(key: string, value: T, options?: { readonly ifMatch?: string | null }) {
+          if (
+            failParentConfirmWrite &&
+            key.startsWith('v2|tx-run|') &&
+            JSON.stringify(value).includes('"currentStepIndex":1')
+          ) {
+            throw new Error('Transient SQLite busy error on parent run commit')
+          }
+          return baseStore.data.putData(key, value, options)
+        },
       },
     }
     const { env: baseEnv } = createSplitDomainEnv({ journalStore: baseStore })

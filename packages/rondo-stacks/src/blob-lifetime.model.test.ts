@@ -158,8 +158,20 @@ function createHarness(): ModelHarness {
       throw new Error('Injected journal commit failure')
     }
   }
+  const baseData = baseJournalStore.data!
   const journalStore: JournalStore = {
     ...baseJournalStore,
+    data: {
+      ...baseData,
+      putData(key, value, options) {
+        maybeFailTxRun(key)
+        return baseData.putData(key, value, options)
+      },
+      deleteData(key, options) {
+        maybeFailTxRun(key)
+        return baseData.deleteData(key, options)
+      },
+    },
     claim(request) {
       maybeFailTxRun(request.scopeKey)
       return baseJournalStore.claim(request)

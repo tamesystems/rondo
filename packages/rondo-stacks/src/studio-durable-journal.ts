@@ -3,6 +3,7 @@ import {
   createCasKeyValueJournalStore,
   reconcileAttempt,
   type CasKeyValueEntry,
+  type JournalReader,
   type JournalRecord,
   type JournalStore,
 } from '@tamesystems/durable-effects'
@@ -132,7 +133,7 @@ export function resolveStudioDurableJournalStore(
 
 /** Reads an unresolved (`pending` or `uncertain`) Studio claim at `scopeKey`, if any. */
 export async function inspectStudioUnresolvedClaim(
-  store: JournalStore,
+  store: JournalReader,
   scopeKey: string,
 ): Promise<JournalRecord | undefined> {
   const record = await store.read(scopeKey)
@@ -143,7 +144,7 @@ export async function inspectStudioUnresolvedClaim(
 
 /** Lists unresolved (`pending` or `uncertain`) Studio claims matching `scopePrefix`. */
 export async function listUnresolvedStudioClaims(
-  store: JournalStore,
+  store: JournalReader,
   scopePrefix = '["studio-v1",',
 ): Promise<readonly JournalRecord[]> {
   return (await store.list(scopePrefix)).filter(

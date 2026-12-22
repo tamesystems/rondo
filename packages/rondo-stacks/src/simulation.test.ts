@@ -148,22 +148,29 @@ class SimDurableJournalCluster {
         }
         return result
       })
+    const buildListSnapshot = (prefix: string) => {
+      const snapshot = createMemoryJournalStore({ durability: 'strict' })
+      for (const [k, raw] of this.#rawEntries.entries()) {
+        if (k.startsWith(prefix)) {
+          snapshot.seedRawRecord(k, raw)
+        }
+      }
+      return snapshot
+    }
     return {
       durability: 'strict',
       ownership: createLockManagerDispatchOwnership({
         locks: () => locks,
         lockPrefix: 'sim-own:',
       }),
-      read: (scopeKey) => runOp(scopeKey, (s) => s.read(scopeKey)),
-      list: async (prefix = '') => {
-        const snapshot = createMemoryJournalStore({ durability: 'strict' })
-        for (const [k, raw] of this.#rawEntries.entries()) {
-          if (k.startsWith(prefix)) {
-            snapshot.seedRawRecord(k, raw)
-          }
-        }
-        return snapshot.list(prefix)
+      data: {
+        getData: (key) => runOp(key, (s) => s.data.getData(key)),
+        listData: async (prefix = '') => buildListSnapshot(prefix).data.listData(prefix),
+        putData: (key, value, options) => runOp(key, (s) => s.data.putData(key, value, options)),
+        deleteData: (key, options) => runOp(key, (s) => s.data.deleteData(key, options)),
       },
+      read: (scopeKey) => runOp(scopeKey, (s) => s.read(scopeKey)),
+      list: async (prefix = '') => buildListSnapshot(prefix).list(prefix),
       claim: (request) => runOp(request.scopeKey, (s) => s.claim(request)),
       settle: (request) => runOp(request.scopeKey, (s) => s.settle(request)),
       clear: (scopeKey, expectedRevision, clearOptions) =>

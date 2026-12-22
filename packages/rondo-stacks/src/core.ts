@@ -789,12 +789,18 @@ export {
   type StudioScopeKeyInput,
 } from './studio-durable-journal.ts'
 export {
+  createJournalDataStore,
+  createJournalStore,
+  createKeyValueCasKv,
   createMemoryCasKv,
   type CasKv,
   type CasKvEntry,
   type CasKvMutationOptions,
   type CasKvValue,
   type CasResult,
+  type JournalDataEntry,
+  type JournalDataStore,
+  type JournalReader,
   type JournalStore,
 } from '@tamesystems/durable-effects'
 export {

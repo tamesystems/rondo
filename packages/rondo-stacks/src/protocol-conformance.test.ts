@@ -109,6 +109,26 @@ function reopenSharedMemoryStore(backing: MemoryJournalStore): JournalStore {
   return {
     durability: backing.durability,
     ownership: fresh.ownership,
+    data: {
+      getData<T = unknown>(key: string) {
+        syncIn(key)
+        return fresh.data.getData<T>(key)
+      },
+      listData<T = unknown>(prefix = '') {
+        return backing.data.listData<T>(prefix)
+      },
+      async putData<T>(key: string, value: T, options?: { readonly ifMatch?: string | null }) {
+        syncIn(key)
+        const res = await fresh.data.putData(key, value, options)
+        syncOut(key)
+        return res
+      },
+      async deleteData(key: string, options?: { readonly ifMatch?: string | null }) {
+        syncIn(key)
+        await fresh.data.deleteData(key, options)
+        await backing.data.deleteData(key, options)
+      },
+    },
     read<Payload = unknown, Output = unknown>(scopeKey: string) {
       syncIn(scopeKey)
       return fresh.read<Payload, Output>(scopeKey)
@@ -323,6 +343,31 @@ async function recordSingleMutationLiveReconcileAndLostReply(): Promise<Recorded
   return recorder.finalize()
 }
 
+function wrapRecordedStore(
+  recorder: DurableProtocolTraceRecorder,
+  actor: 'A' | 'B',
+  inner: JournalStore,
+): JournalStore {
+  const wrapped = recorder.wrapStore(actor, inner)
+  return {
+    get durability() {
+      return wrapped.durability
+    },
+    get ownership() {
+      return wrapped.ownership
+    },
+    get data() {
+      return inner.data
+    },
+    read: (scopeKey) => wrapped.read(scopeKey),
+    list: (prefix) => wrapped.list(prefix),
+    claim: (request) => wrapped.claim(request),
+    settle: (request) => wrapped.settle(request),
+    clear: (scopeKey, expectedRevision, clearOptions) =>
+      wrapped.clear(scopeKey, expectedRevision, clearOptions),
+  }
+}
+
 async function recordBulkSettleFailAndCrashRemoteCommit(): Promise<RecordedProtocolTrace> {
   const scopeKey = bulkLedgerScopeKey(CONFORM_STACK.meta.id)
   const fakeRemote = createFakeRemote()
@@ -338,7 +383,7 @@ async function recordBulkSettleFailAndCrashRemoteCommit(): Promise<RecordedProto
   const flakyA = createFaultyJournalStore(backing, {
     killBeforeSettle: () => failSettle,
   })
-  const storeA = recorder.wrapStore('A', flakyA)
+  const storeA = wrapRecordedStore(recorder, 'A', flakyA)
   const envA = makeEnv('frame-A', storeA)
 
   // Phase 1: Bulk row confirms on JDE, settlement write fails -> stays pending & blocks Frame B.
@@ -383,7 +428,7 @@ async function recordBulkSettleFailAndCrashRemoteCommit(): Promise<RecordedProto
       })
     },
   }
-  const crashStoreA = recorder.wrapStore('A', backing)
+  const crashStoreA = wrapRecordedStore(recorder, 'A', backing)
   const crashSessionA = new StackSession(() => undefined, makeEnv('frame-A2', crashStoreA))
   crashSessionA.sync(CONFORM_STACK, { client: crashClientA, user: { userId: 'OP1' } })
   await waitUntil(() => !crashSessionA.snapshot.busy, 'crashSessionA initial hydration')

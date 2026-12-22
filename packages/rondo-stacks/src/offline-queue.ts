@@ -6,6 +6,8 @@ import {
   runDurableEffect,
   type ClaimedAttempt,
   type DispatchResult,
+  type JournalDataEntry,
+  type JournalReader,
   type JournalRecord,
   type JournalRecordStatus,
   type JournalStore,
@@ -28,10 +30,13 @@ import {
   createStackMutationJournalStore,
   createUniqueToken,
   deleteJournalIndexRecord,
+  getJournalIndexRecord,
+  listJournalIndexRecords,
   putJournalIndexRecord,
 } from './mutation-checkpoint-journal.ts'
 import {
   effectScopeKey,
+  effectScopePrefix,
   matchEffectScopeKey,
   parseEffectScopeKey,
   resolveEffectScope,
@@ -46,7 +51,6 @@ import {
 // no cross-user/env/remapped-binding replay), and retaining terminal receipts until outbox
 // cleanup completes (no post-confirm drop to uncertain).
 
-const V2_OFFLINE_LIST_PREFIX = 'v2|offline-'
 const OFFLINE_QUEUE_RMW_LOCK_PREFIX = 'e1-stacks.offline-queue-rmw.'
 const MAX_OFFLINE_QUEUE_ITEMS = 200
 const INTERRUPTED_DISPATCH_MESSAGE =
@@ -283,7 +287,6 @@ async function finalizeRetainedConfirmedOfflineClaim(options: {
     await deleteJournalIndexRecord({
       store,
       scopeKey: offlineItemScopeKey(scope, entryId),
-      nowMs: env.now(),
     })
     await bestEffortReleaseTerminalRecord({
       store,
@@ -302,38 +305,36 @@ async function finalizeRetainedConfirmedOfflineClaim(options: {
 
 function collectV2ItemRecordsIntoMap(
   scope: EffectScopeInput,
-  itemRecords: readonly JournalRecord<OfflineQueueEntry, unknown>[],
+  itemRecords: readonly JournalDataEntry<OfflineQueueEntry>[],
   entriesById: Map<string, OfflineQueueEntry>,
   now: number,
 ): void {
   const stackId = resolveEffectScope(scope).stackId
   for (const itemRecord of itemRecords) {
-    const segments = matchEffectScopeKey(itemRecord.scopeKey, 'offline-item', scope, 1)
+    const segments = matchEffectScopeKey(itemRecord.key, 'offline-item', scope, 1)
     if (segments === undefined) {
       continue
     }
     const entryId = segments[0] ?? ''
-    if (itemRecord.status === 'quarantined') {
+    if (itemRecord.status === 'corrupt') {
       entriesById.set(
         entryId,
         buildQuarantinedQueueEntry(stackId, now, {
           id: entryId,
-          scopeKey: itemRecord.scopeKey,
-          attemptId: itemRecord.attemptId,
+          scopeKey: itemRecord.key,
           revision: itemRecord.revision,
-          lastError: itemRecord.quarantineReason ?? CORRUPT_QUEUE_MESSAGE,
+          lastError: itemRecord.reason || CORRUPT_QUEUE_MESSAGE,
         }),
       )
       continue
     }
-    const parsed = parsePersistedOfflineEntry(itemRecord.payload)
+    const parsed = parsePersistedOfflineEntry(itemRecord.value)
     if (parsed === undefined) {
       entriesById.set(
         entryId,
         buildQuarantinedQueueEntry(stackId, now, {
           id: entryId,
-          scopeKey: itemRecord.scopeKey,
-          attemptId: itemRecord.attemptId,
+          scopeKey: itemRecord.key,
           revision: itemRecord.revision,
         }),
       )
@@ -381,6 +382,9 @@ async function overlayOfflineClaimRecordAsync(options: {
   })
 }
 
+const listOfflineEntryClaims = (reader: JournalReader, scope: EffectScopeInput) =>
+  reader.list<OfflineQueueEntry>(effectScopePrefix('offline-entry', scope))
+
 export async function readOfflineQueueAsync(
   scope: EffectScopeInput,
   env: StackRuntimeEnv,
@@ -390,13 +394,16 @@ export async function readOfflineQueueAsync(
     return []
   }
   const store = createStackMutationJournalStore(env)
-  const v2AllRecords = await store.list<OfflineQueueEntry>(V2_OFFLINE_LIST_PREFIX)
+  const [v2ItemEntries, v2ClaimRecords] = await Promise.all([
+    listJournalIndexRecords<OfflineQueueEntry>(store, effectScopePrefix('offline-item', scope)),
+    listOfflineEntryClaims(store, scope),
+  ])
 
   const now = env.now()
   const entriesById = new Map<string, OfflineQueueEntry>()
-  collectV2ItemRecordsIntoMap(scope, v2AllRecords, entriesById, now)
+  collectV2ItemRecordsIntoMap(scope, v2ItemEntries, entriesById, now)
 
-  for (const claim of v2AllRecords) {
+  for (const claim of v2ClaimRecords) {
     const segments = matchEffectScopeKey(claim.scopeKey, 'offline-entry', scope, 1)
     if (segments === undefined) {
       continue
@@ -419,15 +426,13 @@ export async function readOfflineQueueAsync(
 async function persistOfflineItemAsync(
   entry: OfflineQueueEntry,
   store: JournalStore,
-  env: StackRuntimeEnv,
+  _env: StackRuntimeEnv,
 ): Promise<void> {
   const scope = entryEffectScope(entry)
   await putJournalIndexRecord({
     store,
     scopeKey: offlineItemScopeKey(scope, entry.id),
     payload: entry,
-    nowMs: env.now(),
-    idPrefix: 'oqi',
   })
 }
 
@@ -619,7 +624,6 @@ export async function discardOfflineEntryAsync(
     await deleteJournalIndexRecord({
       store,
       scopeKey: offlineItemScopeKey(specId, entryId),
-      nowMs: env.now(),
       allowQuarantined: true,
     })
     return existing.filter((entry) => entry.id !== entryId)
@@ -687,11 +691,13 @@ async function readLiveItemForVerification(
   entryId: string,
   store: JournalStore,
 ): Promise<OfflineQueueEntry | undefined> {
-  const itemRec = await store.read<OfflineQueueEntry>(offlineItemScopeKey(specId, entryId))
-  if (itemRec !== null && itemRec.status !== 'quarantined') {
-    return parsePersistedOfflineEntry(itemRec.payload)
-  }
-  return undefined
+  const itemRec = await getJournalIndexRecord<OfflineQueueEntry>(
+    store,
+    offlineItemScopeKey(specId, entryId),
+  )
+  return itemRec !== null && itemRec.status === 'ok'
+    ? parsePersistedOfflineEntry(itemRec.value)
+    : undefined
 }
 
 async function verifyAndMarkEntryPending(
@@ -760,7 +766,6 @@ async function settleEntrySuccessById(
       await deleteJournalIndexRecord({
         store,
         scopeKey: offlineItemScopeKey(specId, pending.id),
-        nowMs: env.now(),
       })
       const remaining = await readOfflineQueueAsync(specId, env)
       return { ok: true, remaining }
@@ -818,7 +823,7 @@ function classifyOfflineExecuteResult(result: {
 }
 
 async function readBlockingTokenForConflict(
-  store: JournalStore,
+  store: JournalReader,
   scopeKey: string,
   caught: unknown,
 ): Promise<

@@ -566,6 +566,30 @@
           {
             "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
             "name": "lists only valid drafts under SCOPED_DRAFT_KEY_PREFIX without cross-scope bleed and preserves lifecycle via CAS without advancing baseFingerprint"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d3-data-ops.test.ts",
+            "name": "AT1: persists and deletes tx-run and offline-item records via store.data with zero claim/settle/clear calls and no remote-effect wrapper"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d3-data-ops.test.ts",
+            "name": "AT2: surfaces corrupt JSON at v2|tx-run| and v2|offline-item| keys fail-closed"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d3-data-ops.test.ts",
+            "name": "AT3: detects orphaned blocking effect claims across tx-step/tx-unit/tx-blob/tx-print and offline-entry without parent data records"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d3-data-ops.test.ts",
+            "name": "AT4: read-only Studio helpers execute cleanly with a narrow JournalReader without claim/settle/clear/ownership"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d3-data-ops.test.ts",
+            "name": "AT5: retains multi-row aggregate locking for concurrent journal commits and offline enqueues"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d3-data-ops.test.ts",
+            "name": "AT1b: put/get/list/deleteJournalIndexRecord use store.data directly, enforce CAS/corrupt guards, and fail closed without store.data"
           }
         ],
         "steps": [

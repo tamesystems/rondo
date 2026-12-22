@@ -447,15 +447,15 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
       env,
     )
     const itemKey = offlineItemScopeKey('pending-reload-spec', 'off-pending')
-    const queuedRecord = await strictStore.read<OfflineQueueEntry>(itemKey)
+    const queuedRecord = await strictStore.data.getData<OfflineQueueEntry>(itemKey)
     expect(queuedRecord).not.toBeNull()
-    if (queuedRecord !== null) {
+    if (queuedRecord !== null && queuedRecord.status === 'ok') {
       const pendingEntry: OfflineQueueEntry = {
-        ...queuedRecord.payload,
+        ...queuedRecord.value,
         status: 'pending',
         attempts: 1,
       }
-      strictStore.seedRawRecord(itemKey, JSON.stringify({ ...queuedRecord, payload: pendingEntry }))
+      strictStore.seedRawRecord(itemKey, JSON.stringify(pendingEntry))
     }
     const reloaded = await readOfflineQueueAsync('pending-reload-spec', env)
     expect(reloaded).toHaveLength(1)

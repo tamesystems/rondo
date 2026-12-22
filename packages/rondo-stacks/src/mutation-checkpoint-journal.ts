@@ -1,10 +1,12 @@
 import {
-  AttemptConflictError,
-  attestAttempt,
+  CheckpointWriteError,
   createKeyValueJournalStore,
   isBlockingStatus,
   releaseTerminalRecord,
   type AttemptToken,
+  type JournalDataEntry,
+  type JournalDataPutResult,
+  type JournalDataStore,
   type JournalRecord,
   type JournalStore,
 } from '@tamesystems/durable-effects'
@@ -338,136 +340,73 @@ export function createStackMutationJournalStore(env: StackRuntimeEnv): JournalSt
   return store
 }
 
-/**
- * Persists a workflow index document (transaction run or offline outbox entry) directly inside
- * `JournalStore` so workflow indexes share the exact same durability domain as their claims.
- * Uses `claim` + `settle('confirmed')` with optional compare-and-swap `expectedRevision`.
- */
+function requireDataStore(store: JournalStore, scopeKey: string): JournalDataStore {
+  if (store.data === undefined) {
+    throw new CheckpointWriteError(
+      `JournalStore does not expose ordinary data ops required for "${scopeKey}".`,
+      { scopeKey },
+    )
+  }
+  return store.data
+}
+
+/** Reads an ordinary typed JSON index record from `JournalStore.data`. */
+export async function getJournalIndexRecord<Payload>(
+  store: JournalStore,
+  scopeKey: string,
+): Promise<JournalDataEntry<Payload> | null> {
+  return requireDataStore(store, scopeKey).getData<Payload>(scopeKey)
+}
+
+/** Lists ordinary typed JSON index records under `prefix` from `JournalStore.data`. */
+export async function listJournalIndexRecords<Payload>(
+  store: JournalStore,
+  prefix: string,
+): Promise<readonly JournalDataEntry<Payload>[]> {
+  return requireDataStore(store, prefix || '*').listData<Payload>(prefix)
+}
+
+/** Persists a workflow index document directly via `JournalStore.data.putData`. */
 export async function putJournalIndexRecord<Payload>(options: {
   readonly store: JournalStore
   readonly scopeKey: string
   readonly payload: Payload
-  readonly expectedRevision?: string | undefined
-  readonly nowMs: number
-  readonly idPrefix?: string | undefined
-}): Promise<JournalRecord<Payload, undefined>> {
-  const prefix = options.idPrefix ?? 'idx'
-  let expectedRevision = options.expectedRevision
-  const existing = await options.store.read(options.scopeKey)
-  if (existing !== null && existing.status === 'pending') {
-    // Recover an interrupted pure-local index write before advancing to the next revision.
-    if (expectedRevision !== undefined && existing.revision !== expectedRevision) {
-      throw new AttemptConflictError(
-        `Revision mismatch while updating index scope "${options.scopeKey}".`,
-        {
-          scopeKey: options.scopeKey,
-          existingAttemptId: existing.attemptId,
-          existingStatus: existing.status,
-          expectedRevision,
-          actualRevision: existing.revision,
-        },
-      )
-    }
-    const settledPending = await options.store.settle({
-      scopeKey: options.scopeKey,
-      attemptId: existing.attemptId,
-      expectedRevision: existing.revision,
-      nextRevision: createUniqueToken(`${prefix}-rec`),
-      status: 'confirmed',
-      nowMs: options.nowMs,
-    })
-    expectedRevision = settledPending.revision
-  } else if (
-    expectedRevision === undefined &&
-    existing !== null &&
-    (existing.status === 'confirmed' || existing.status === 'rejected')
-  ) {
-    expectedRevision = existing.revision
-  }
-  const attemptId = createUniqueToken(`${prefix}-att`)
-  const claimed = await options.store.claim<Payload, undefined>({
-    scopeKey: options.scopeKey,
-    attemptId,
-    nextRevision: createUniqueToken(`${prefix}-rev`),
-    ...(expectedRevision !== undefined ? { expectedRevision } : {}),
-    payload: options.payload,
-    stepIndex: 0,
-    steps: [],
-    nowMs: options.nowMs,
-  })
-  return options.store.settle<Payload, undefined>({
-    scopeKey: options.scopeKey,
-    attemptId: claimed.attemptId,
-    expectedRevision: claimed.revision,
-    nextRevision: createUniqueToken(`${prefix}-rev`),
-    status: 'confirmed',
-    nowMs: options.nowMs,
-  })
+  readonly ifMatch?: string | null | undefined
+}): Promise<JournalDataPutResult> {
+  const data = requireDataStore(options.store, options.scopeKey)
+  return data.putData(
+    options.scopeKey,
+    options.payload,
+    options.ifMatch !== undefined ? { ifMatch: options.ifMatch } : undefined,
+  )
 }
 
-/**
- * Removes a workflow index document from `JournalStore` via `@tamesystems/durable-effects`
- * `releaseTerminalRecord` (or `attestAttempt` with `'discard-quarantined'` when explicitly
- * discarding a quarantined index entry).
- */
+/** Removes a workflow index document directly via `JournalStore.data.deleteData`. */
 export async function deleteJournalIndexRecord(options: {
   readonly store: JournalStore
   readonly scopeKey: string
-  readonly nowMs: number
+  readonly ifMatch?: string | null | undefined
   readonly allowQuarantined?: boolean | undefined
 }): Promise<void> {
-  const existing = await options.store.read(options.scopeKey)
+  const data = requireDataStore(options.store, options.scopeKey)
+  if (options.ifMatch !== undefined || options.allowQuarantined === true) {
+    await data.deleteData(
+      options.scopeKey,
+      options.ifMatch !== undefined ? { ifMatch: options.ifMatch } : undefined,
+    )
+    return
+  }
+  const existing = await data.getData(options.scopeKey)
   if (existing === null) {
     return
   }
-  if (existing.status === 'quarantined') {
-    if (options.allowQuarantined !== true) {
-      throw new AttemptConflictError(
-        `Cannot remove quarantined index record on scope "${options.scopeKey}" without explicit discard.`,
-        {
-          scopeKey: options.scopeKey,
-          existingAttemptId: existing.attemptId,
-          existingStatus: existing.status,
-          actualRevision: existing.revision,
-        },
-      )
-    }
-    await attestAttempt({
-      store: options.store,
-      token: {
-        scopeKey: existing.scopeKey,
-        attemptId: existing.attemptId,
-        revision: existing.revision,
-      },
-      verdict: 'discard-quarantined',
-      allowBestEffortMutations: true,
-      clock: () => options.nowMs,
-      createId: () => createUniqueToken('idx-disc'),
-    })
-    return
+  if (existing.status === 'corrupt') {
+    throw new CheckpointWriteError(
+      `Cannot remove corrupt index record on scope "${options.scopeKey}" without explicit discard.`,
+      { scopeKey: options.scopeKey },
+    )
   }
-  let target = existing
-  if (target.status === 'pending') {
-    target = await options.store.settle({
-      scopeKey: target.scopeKey,
-      attemptId: target.attemptId,
-      expectedRevision: target.revision,
-      nextRevision: createUniqueToken('idx-fin'),
-      status: 'confirmed',
-      nowMs: options.nowMs,
-    })
-  }
-  if (target.status === 'confirmed' || target.status === 'rejected') {
-    await releaseTerminalRecord({
-      store: options.store,
-      token: {
-        scopeKey: target.scopeKey,
-        attemptId: target.attemptId,
-        revision: target.revision,
-      },
-      allowBestEffortMutations: true,
-    })
-  }
+  await data.deleteData(options.scopeKey, { ifMatch: existing.revision })
 }
 
 /**
