@@ -25,11 +25,10 @@ import {
   transactionRunScopeKey,
   transactionStepScopeKey,
   transactionSubUnitScopeKey,
-  writeJournalRunsAsync,
   type JournalRunRecord,
 } from './mutation-journal.ts'
 import type { PersistedRunPlan } from './run-plan.ts'
-import { createRunPlanAsync, projectScopeRunsAsync } from './run-store.ts'
+import { createRunPlanAsync, discardRunPlanAsync, projectScopeRunsAsync } from './run-store.ts'
 import {
   discardOfflineEntryAsync,
   enqueueOfflineMutationAsync,
@@ -179,21 +178,22 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
   it('AT1: persists and deletes tx-run and offline-item records via store.data with zero claim/settle/clear calls and no remote-effect wrapper', async () => {
     const { casKv, env, spies } = createSpiedCasJournalEnv()
     const specId = 'at1-data-ops'
-    const run = makeSampleRun(specId, 'run-1')
+    const plan = makeSamplePlan(specId, 'run-1')
 
-    await writeJournalRunsAsync(specId, [run], env)
+    const created = await createRunPlanAsync(plan, env)
     const runKey = transactionRunScopeKey(specId, 'run-1')
     const rawRun = casKv.snapshotRaw(runKey)?.value
     expect(rawRun).toBeDefined()
     const parsedRun = JSON.parse(rawRun!) as Record<string, unknown>
     expect(parsedRun['runId']).toBe('run-1')
     expect(parsedRun['attemptId']).toBeUndefined()
-    expect(parsedRun['status']).toBe('queued')
+    expect(parsedRun['initialStatus']).toBe('queued')
+    expect(created.run.status).toBe('queued')
 
     const inspected = await inspectJournalRunsAsync(specId, env)
-    expect(inspected).toEqual({ status: 'ok', runs: [run] })
+    expect(inspected).toEqual({ status: 'ok', runs: [created.run] })
 
-    await writeJournalRunsAsync(specId, [{ ...run, status: 'completed' }], env)
+    await discardRunPlanAsync(specId, 'run-1', env)
     expect(casKv.snapshotRaw(runKey)).toBeNull()
 
     await enqueueOfflineMutationAsync(

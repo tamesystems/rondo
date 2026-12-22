@@ -8,21 +8,25 @@ import {
   readMutationCheckpointAsync,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
-import { EXECUTION_ENVELOPE_SCHEMA_VERSION } from './execution-envelope.ts'
+import {
+  buildSessionExecutionEnvelope,
+  buildTransactionExecutionEnvelope,
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
+} from './execution-envelope.ts'
 import { bulkLedgerScopeKey, mutationCheckpointScopeKey } from './mutation-checkpoint-journal.ts'
 import {
   inspectJournalRunsAsync,
   transactionPrintScopeKey,
   transactionStepScopeKey,
   transactionSubUnitScopeKey,
-  writeJournalRunsAsync,
-  type JournalRunRecord,
 } from './mutation-journal.ts'
 import {
   enqueueOfflineMutationAsync,
   offlineEntryScopeKey,
   readOfflineQueueAsync,
 } from './offline-queue.ts'
+import { buildPersistedRunPlan, type PersistedRunPlan } from './run-plan.ts'
+import { createRunPlanAsync } from './run-store.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
 
@@ -118,31 +122,31 @@ function makeOfflineSpec(options?: {
   }
 }
 
-function makeRun(specId: string, runId: string, branchPlant?: string): JournalRunRecord {
-  return {
-    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
-    runId,
-    specId,
-    ...(branchPlant !== undefined ? { branchPlant } : {}),
-    transactionId: 'twoStep',
-    label: 'Two-Step Receipt',
-    status: 'paused_unconfirmed',
-    currentStepIndex: 0,
-    steps: [
-      {
-        stepId: 'step1',
-        label: 'Header',
-        kind: 'orchestration',
-        status: 'uncertain',
-        attempts: 1,
-        updatedAt: 1_700_000_000_000,
-      },
-    ],
-    stepOutputs: {},
-    blobRefs: [],
-    createdAt: 1_700_000_000_000,
-    updatedAt: 1_700_000_000_000,
+function makePlan(specId: string, runId: string, branchPlant?: string): PersistedRunPlan {
+  const spec = makeOfflineSpec({ id: specId })
+  const transaction = spec.transactions!['twoStep']!
+  const e1: EnterpriseOne = {
+    user: { userId: 'USER_A', environment: 'JDV920' },
+    client: { invoke: async () => ({ jde__status: 'SUCCESS' }) },
   }
+  const sessionEnv = buildSessionExecutionEnvelope({ spec, enterpriseOne: e1, branchPlant })
+  const executionEnvelope = buildTransactionExecutionEnvelope({
+    envelope: sessionEnv,
+    spec,
+    transactionId: 'twoStep',
+    transaction,
+  })
+  return buildPersistedRunPlan({
+    runId,
+    spec,
+    transactionId: 'twoStep',
+    transaction,
+    executionEnvelope,
+    evalContext: { state: { orderNo: 'SO-100' }, user: e1.user },
+    initialStatus: 'running',
+    ...(branchPlant !== undefined ? { branchPlant } : {}),
+    now: 1_700_000_000_000,
+  })
 }
 
 describe('R6.2a — Versioned Tier-0 Effect Scope Keys & Bound Execution Envelopes', () => {
@@ -150,7 +154,7 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys & Bound Execution Envelop
     const { env, journalStore } = createStrictEnv()
 
     // Seed blocking claims and records on `recv.v2` and on `recv` branch `00030`.
-    await writeJournalRunsAsync('recv.v2', [makeRun('recv.v2', 'tx.2026.1')], env)
+    await createRunPlanAsync(makePlan('recv.v2', 'tx.2026.1'), env)
     await journalStore.claim({
       scopeKey: transactionStepScopeKey('recv.v2', 'tx.2026.1', 'step1'),
       attemptId: 'att-v2-step',

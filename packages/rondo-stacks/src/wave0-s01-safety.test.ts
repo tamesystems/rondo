@@ -1,3 +1,4 @@
+import { runDurableEffect } from '@tamesystems/durable-effects'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
@@ -7,6 +8,7 @@ import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import {
   buildStackScopeKey,
   createMemoryStackRuntimeEnv,
+  createStackMutationJournalStore,
   EFFECT_SCOPE_KEY_PREFIX,
   EFFECT_SCOPE_KEY_VERSION,
   effectScopeKey,
@@ -23,44 +25,13 @@ import {
   resolveStackScope,
   sameEffectScope,
   StackSession,
+  transactionStepScopeKey,
   UNSPECIFIED_BRANCH_PLANT,
-  writeJournalRunsAsync,
   type EffectScopeKind,
-  type JournalRunRecord,
   type StackSpec,
 } from './core.ts'
 import type { PersistedRunPlan } from './run-plan.ts'
 import { createRunPlanAsync, projectScopeRunsAsync } from './run-store.ts'
-
-function makeRun(
-  runId: string,
-  status: JournalRunRecord['status'],
-  specId = 'stack-s01',
-): JournalRunRecord {
-  return {
-    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
-    runId,
-    specId,
-    transactionId: 'tx1',
-    label: `Run ${runId}`,
-    status,
-    currentStepIndex: 0,
-    steps: [
-      {
-        stepId: 'step1',
-        label: 'Step 1',
-        kind: 'orchestration',
-        status: status === 'paused_unconfirmed' ? 'uncertain' : 'pending',
-        attempts: 1,
-        updatedAt: 1000,
-      },
-    ],
-    stepOutputs: {},
-    blobRefs: [],
-    createdAt: 1000,
-    updatedAt: 1000,
-  }
-}
 
 function makePlan(runId: string, specId: string): PersistedRunPlan {
   return {
@@ -136,7 +107,7 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     const inspected = await inspectJournalRunsAsync('stack-s01', env)
     expect(inspected.status).toBe('corrupt')
     await expect(readJournalRunsAsync('stack-s01', env)).rejects.toThrow(JournalCorruptionError)
-    await expect(writeJournalRunsAsync('stack-s01', [], env)).rejects.toThrow(
+    await expect(createRunPlanAsync(makePlan('r2', 'stack-s01'), env)).rejects.toThrow(
       JournalCorruptionError,
     )
     // Original corrupt key must remain intact (never silently overwritten or copied).
@@ -197,16 +168,26 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     expect(inspected.status).toBe('corrupt')
   })
 
-  it('never evicts unsettled runs when journal exceeds MAX_JOURNAL_RUNS and serializes concurrent upserts', async () => {
+  it('never evicts unsettled runs when journal exceeds 50 plans and serializes concurrent plan creates', async () => {
     const env = createMemoryStackRuntimeEnv('owner-3', { effectMode: 'live' })
-    const runs: JournalRunRecord[] = [makeRun('unconfirmed-first', 'paused_unconfirmed')]
+    const store = createStackMutationJournalStore(env)
+    await createRunPlanAsync(makePlan('unconfirmed-first', 'stack-s01'), env)
+    await runDurableEffect({
+      store,
+      scopeKey: transactionStepScopeKey('stack-s01', 'unconfirmed-first', 'step1'),
+      payload: { stepId: 'step1' },
+      terminal: 'retain',
+      allowBestEffortMutations: true,
+      dispatch: async () => ({ outcome: 'uncertain', message: 'Gateway timeout' }),
+    })
     for (let i = 0; i < 60; i += 1) {
-      runs.push(makeRun(`queued-${i}`, 'queued'))
+      await createRunPlanAsync(makePlan(`queued-${i}`, 'stack-s01'), env)
     }
-    await writeJournalRunsAsync('stack-s01', runs, env)
     const stored = await readJournalRunsAsync('stack-s01', env)
-    expect(stored.some((r) => r.runId === 'unconfirmed-first')).toBe(true)
-    expect(stored.length).toBeLessThanOrEqual(50)
+    expect(
+      stored.some((r) => r.runId === 'unconfirmed-first' && r.status === 'paused_unconfirmed'),
+    ).toBe(true)
+    expect(stored).toHaveLength(61)
 
     const env2 = createMemoryStackRuntimeEnv('owner-4', { effectMode: 'live' })
     await Promise.all([
@@ -216,6 +197,8 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     ])
     const concurrentStored = await projectScopeRunsAsync('stack-c', env2, 'live')
     expect(concurrentStored.runs.map((r) => r.runId).sort()).toEqual(['c1', 'c2', 'c3'])
+    const concurrentRead = await readJournalRunsAsync('stack-c', env2)
+    expect(concurrentRead.map((r) => r.runId).sort()).toEqual(['c1', 'c2', 'c3'])
   })
 
   it('encodes, parses, and exact-matches versioned v2 effectScopeKey tuples across all kinds with zero prefix collisions', () => {

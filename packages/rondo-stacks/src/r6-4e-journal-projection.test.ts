@@ -10,27 +10,39 @@ import {
   buildForEachProjectedOutput,
   captureProjectedStepOutput,
   createMemoryStackRuntimeEnv,
-  EXECUTION_ENVELOPE_SCHEMA_VERSION,
   projectRun,
   recoverInterruptedRunsAsync,
   resolveBlobStore,
   transactionBlobScopeKey,
   transactionStepScopeKey,
   transactionSubUnitScopeKey,
-  writeJournalRunsAsync,
-  type ImmutableRunPlan,
-  type JournalBlobRef,
-  type JournalRunRecord,
   type RunClaimInput,
   type StackRuntimeEnv,
 } from './core.ts'
+import type { EnterpriseOne } from '@tamesystems/rondo-host'
+import {
+  buildSessionExecutionEnvelope,
+  buildTransactionExecutionEnvelope,
+} from './execution-envelope.ts'
 import {
   buildForEachStepOutput,
   captureTransactionStepOutput,
   transactionPrintScopeKey,
-  type JournalStepRecord,
   type JournalSubUnitRecord,
 } from './mutation-journal.ts'
+import {
+  buildPersistedRunPlan,
+  putLocalStepReceiptAsync,
+  type PersistedRunPlan,
+  type PlanBlobRef,
+  type RunPlanUnitManifestItem,
+} from './run-plan.ts'
+import {
+  createRunPlanAsync,
+  recordOutputRepairAsync,
+  stageForEachUnitManifestAsync,
+} from './run-store.ts'
+import type { StackSpec, TransactionStepSpec } from './spec.ts'
 
 function makeEnv(nowMs = 1_780_000_000_000): {
   readonly env: StackRuntimeEnv
@@ -52,6 +64,15 @@ function makeEnv(nowMs = 1_780_000_000_000): {
   }
 }
 
+function makeUnitManifest(unitKey: string, tempId: string): RunPlanUnitManifestItem {
+  return {
+    unitKey,
+    tempId,
+    resolvedInputs: { TempId: tempId },
+    mappedPayload: { TempId: tempId },
+  }
+}
+
 function makeSubUnit(
   unitKey: string,
   tempId: string,
@@ -69,149 +90,114 @@ function makeSubUnit(
   }
 }
 
-function makeForEachRun(
-  specId: string,
-  runId: string,
-  subUnits: readonly JournalSubUnitRecord[],
-  options?: {
-    readonly stepOverrides?: Partial<JournalRunRecord['steps'][number]>
-    readonly secondStep?: boolean
-    readonly now?: number
-  },
-): JournalRunRecord {
-  const now = options?.now ?? 1_780_000_000_000
-  const steps: JournalRunRecord['steps'] = [
+async function seedPlanAsync(options: {
+  readonly specId: string
+  readonly runId: string
+  readonly transactionId: string
+  readonly label: string
+  readonly steps: readonly TransactionStepSpec[]
+  readonly blobRefs?: readonly PlanBlobRef[]
+  readonly now?: number
+  readonly env: StackRuntimeEnv
+}): Promise<PersistedRunPlan> {
+  const now = options.now ?? 1_780_000_000_000
+  const transaction = { label: options.label, steps: options.steps }
+  const spec: StackSpec = {
+    version: 1,
+    meta: { id: options.specId, title: options.label },
+    initialCard: 'main',
+    initialState: {},
+    orchestrations: {
+      queryFresh: { name: 'ORCH_FRESH', label: 'Fresh', mode: 'query', inputFormat: 'inputs' },
+      postMutation: { name: 'ORCH_POST', label: 'Post', mode: 'mutation', inputFormat: 'inputs' },
+    },
+    transactions: { [options.transactionId]: transaction },
+    cards: [{ id: 'main', title: 'Main', blocks: [] }],
+  }
+  const e1: EnterpriseOne = {
+    user: { userId: 'OP1', environment: 'JDV920' },
+    client: { invoke: async () => ({ jde__status: 'SUCCESS' }) },
+  }
+  const sessionEnv = buildSessionExecutionEnvelope({ spec, enterpriseOne: e1 })
+  const executionEnvelope = buildTransactionExecutionEnvelope({
+    envelope: sessionEnv,
+    spec,
+    transactionId: options.transactionId,
+    transaction,
+  })
+  const plan = buildPersistedRunPlan({
+    runId: options.runId,
+    spec,
+    transactionId: options.transactionId,
+    transaction,
+    executionEnvelope,
+    evalContext: { state: {}, user: e1.user },
+    initialStatus: 'running',
+    blobRefs: options.blobRefs ?? [],
+    now,
+  })
+  await createRunPlanAsync(plan, options.env)
+  return plan
+}
+
+function makeForEachStepSpecs(secondStep?: boolean): readonly TransactionStepSpec[] {
+  return [
     {
-      stepId: 'createUnits',
+      id: 'createUnits',
       label: 'Create Units',
       kind: 'forEach',
-      status: 'pending',
-      attempts: 1,
-      subUnits,
-      updatedAt: now,
-      ...options?.stepOverrides,
+      rowsPath: 'rows',
+      itemKeyFields: ['tempId'],
+      binding: 'postMutation',
+      inputs: {},
+      tempIdField: 'tempId',
+      serverIdPath: 'serverId',
     },
-    ...(options?.secondStep
+    ...(secondStep
       ? [
           {
-            stepId: 'finalize',
+            id: 'finalize',
             label: 'Finalize',
             kind: 'orchestration' as const,
-            status: 'pending' as const,
-            attempts: 0,
-            updatedAt: now,
+            binding: 'postMutation',
+            inputs: {},
           },
         ]
       : []),
   ]
-  return {
-    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
-    runId,
-    specId,
-    transactionId: 'tx-foreach',
-    label: 'ForEach Transaction',
-    status: 'running',
-    currentStepIndex: 0,
-    steps,
-    stepOutputs: {},
-    blobRefs: [],
-    createdAt: now,
-    updatedAt: now,
-  }
 }
 
-function makeMediaRun(
-  specId: string,
-  runId: string,
-  blobRefs: readonly JournalBlobRef[],
-  options?: {
-    readonly stepOverrides?: Partial<JournalRunRecord['steps'][number]>
-    readonly secondStep?: boolean
-    readonly now?: number
-  },
-): JournalRunRecord {
-  const now = options?.now ?? 1_780_000_000_000
-  const steps: JournalRunRecord['steps'] = [
+function makeMediaStepSpecs(secondStep?: boolean): readonly TransactionStepSpec[] {
+  return [
     {
-      stepId: 'uploadDocs',
+      id: 'uploadDocs',
       label: 'Upload Attachments',
       kind: 'mediaUpload',
-      status: 'pending',
-      attempts: 1,
-      updatedAt: now,
-      ...options?.stepOverrides,
+      structure: 'GT4312',
+      keyInputs: [],
+      filesStateKey: 'files',
     },
-    ...(options?.secondStep
+    ...(secondStep
       ? [
           {
-            stepId: 'afterUpload',
+            id: 'afterUpload',
             label: 'After Upload',
             kind: 'orchestration' as const,
-            status: 'pending' as const,
-            attempts: 0,
-            updatedAt: now,
+            binding: 'postMutation',
+            inputs: {},
           },
         ]
       : []),
   ]
-  return {
-    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
-    runId,
-    specId,
-    transactionId: 'tx-media',
-    label: 'Media Transaction',
-    status: 'running',
-    currentStepIndex: 0,
-    steps,
-    stepOutputs: {},
-    blobRefs,
-    createdAt: now,
-    updatedAt: now,
-  }
 }
 
-function makeBlobRef(
-  attachmentIndex: number,
-  blobId: string,
-  overrides?: Partial<JournalBlobRef>,
-): JournalBlobRef {
+function makePlanBlobRef(attachmentIndex: number, blobId: string): PlanBlobRef {
   return {
     stepId: 'uploadDocs',
     attachmentIndex,
     blobId,
     fileName: `photo-${attachmentIndex}.jpg`,
     mimeType: 'image/jpeg',
-    uploaded: false,
-    status: 'pending',
-    ...overrides,
-  }
-}
-
-function planForSingleStep(run: JournalRunRecord): ImmutableRunPlan {
-  return {
-    runId: run.runId,
-    specId: run.specId,
-    branchPlant: run.branchPlant,
-    executionEnvelope: run.executionEnvelope,
-    transactionId: run.transactionId,
-    label: run.label,
-    createdAt: run.createdAt,
-    initialStatus: 'running',
-    steps: run.steps.map((s) => ({
-      stepId: s.stepId,
-      label: s.label,
-      kind: s.kind,
-      requiresStepOutput: false,
-      requiresServerId: false,
-      dependsOnStepIds: [],
-    })),
-    blobRefs: run.blobRefs.map(({ stepId, attachmentIndex, blobId, fileName, mimeType }) => ({
-      stepId,
-      attachmentIndex,
-      blobId,
-      fileName,
-      mimeType,
-    })),
   }
 }
 
@@ -227,6 +213,23 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
       const k1 = transactionSubUnitScopeKey(specId, runId, 'createUnits', 'u1')
       const k2 = transactionSubUnitScopeKey(specId, runId, 'createUnits', 'u2')
       const k3 = transactionSubUnitScopeKey(specId, runId, 'createUnits', 'u3')
+
+      const plan = await seedPlanAsync({
+        specId,
+        runId,
+        transactionId: 'tx-foreach',
+        label: 'ForEach Transaction',
+        steps: makeForEachStepSpecs(true),
+        now,
+        env,
+      })
+      const units = [
+        makeUnitManifest('u0', 'T0'),
+        makeUnitManifest('u1', 'T1'),
+        makeUnitManifest('u2', 'T2'),
+        makeUnitManifest('u3', 'T3'),
+      ]
+      await stageForEachUnitManifestAsync(specId, runId, 'createUnits', units, env)
 
       const c0 = await runDurableEffect({
         store,
@@ -261,35 +264,6 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
       await casKv.cas(k3, null, '{corrupt-unit-json')
       const c3 = (await store.read(k3))!
       expect(c3.status).toBe('quarantined')
-
-      const subUnits = [
-        makeSubUnit('u0', 'T0', {
-          status: 'pending',
-          attempts: 1,
-          scopeKey: k0,
-          attemptId: c0.record.attemptId,
-        }),
-        makeSubUnit('u1', 'T1', {
-          status: 'pending',
-          attempts: 1,
-          scopeKey: k1,
-          attemptId: c1.attemptId,
-        }),
-        makeSubUnit('u2', 'T2', {
-          status: 'pending',
-          attempts: 1,
-          scopeKey: k2,
-          attemptId: c2.record.attemptId,
-        }),
-        makeSubUnit('u3', 'T3', {
-          status: 'pending',
-          attempts: 1,
-          scopeKey: k3,
-          attemptId: c3.attemptId,
-        }),
-      ]
-      const run = makeForEachRun(specId, runId, subUnits, { secondStep: true, now })
-      await writeJournalRunsAsync(run.specId, [run], env)
 
       const claims: RunClaimInput[] = [
         {
@@ -329,16 +303,9 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
           updatedAtMs: now,
         },
       ]
-      const expected = projectRun(planForSingleStep(run), claims, {
+      const expected = projectRun(plan, claims, {
         mode: 'reload',
-        unitManifests: {
-          createUnits: subUnits.map(({ unitKey, resolvedInputs, mappedPayload, tempId }) => ({
-            unitKey,
-            resolvedInputs,
-            mappedPayload,
-            tempId,
-          })),
-        },
+        unitManifests: { createUnits: units },
       })
 
       const [recovered] = await recoverInterruptedRunsAsync(specId, env)
@@ -374,14 +341,14 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
         })),
       )
 
-      // Confirmed receipt released; pending, uncertain, and quarantined claims retained.
-      expect(await store.read(k0)).toBeNull()
+      // Active run retains confirmed, pending, uncertain, and quarantined claims under write-once plans.
+      expect((await store.read(k0))?.status).toBe('confirmed')
       expect((await store.read(k1))?.status).toBe('pending')
       expect((await store.read(k2))?.status).toBe('uncertain')
       expect((await store.read(k3))?.status).toBe('quarantined')
     })
 
-    it('prioritizes missing-server-id outputRepair over uncertain units, retains missing-server-id confirmed receipt, and releases confirmed receipt with serverId', async () => {
+    it('prioritizes missing-server-id outputRepair over uncertain units and retains receipts on active runs', async () => {
       const now = 1_780_000_000_000
       const { env, store } = makeEnv(now)
       const specId = 'proj-fe-repair'
@@ -391,7 +358,24 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
       const k1 = transactionSubUnitScopeKey(specId, runId, 'createUnits', 'u1')
       const k2 = transactionSubUnitScopeKey(specId, runId, 'createUnits', 'u2')
 
-      const c0 = await runDurableEffect({
+      await seedPlanAsync({
+        specId,
+        runId,
+        transactionId: 'tx-foreach',
+        label: 'ForEach Transaction',
+        steps: makeForEachStepSpecs(true),
+        now,
+        env,
+      })
+      await stageForEachUnitManifestAsync(
+        specId,
+        runId,
+        'createUnits',
+        [makeUnitManifest('u0', 'T0'), makeUnitManifest('u1', 'T1'), makeUnitManifest('u2', 'T2')],
+        env,
+      )
+
+      await runDurableEffect({
         store,
         scopeKey: k0,
         payload: { unitKey: 'u0' },
@@ -411,7 +395,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
           output: { requiresServerId: true },
         }),
       })
-      const c2 = await runDurableEffect({
+      await runDurableEffect({
         store,
         scopeKey: k2,
         payload: { unitKey: 'u2' },
@@ -421,29 +405,6 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
           output: { serverId: 'SRV-2', requiresServerId: true },
         }),
       })
-
-      const subUnits = [
-        makeSubUnit('u0', 'T0', {
-          status: 'pending',
-          attempts: 1,
-          scopeKey: k0,
-          attemptId: c0.record.attemptId,
-        }),
-        makeSubUnit('u1', 'T1', {
-          status: 'pending',
-          attempts: 1,
-          scopeKey: k1,
-          attemptId: c1.record.attemptId,
-        }),
-        makeSubUnit('u2', 'T2', {
-          status: 'pending',
-          attempts: 1,
-          scopeKey: k2,
-          attemptId: c2.record.attemptId,
-        }),
-      ]
-      const run = makeForEachRun(specId, runId, subUnits, { secondStep: true, now })
-      await writeJournalRunsAsync(run.specId, [run], env)
 
       const [recovered] = await recoverInterruptedRunsAsync(specId, env)
       expect(recovered?.status).toBe('paused_unconfirmed')
@@ -465,8 +426,8 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
         idMap: { T2: 'SRV-2' },
       })
 
-      // Confirmed receipt WITH serverId released; missing-server-id confirmed receipt RETAINED.
-      expect(await store.read(k2)).toBeNull()
+      // Active run retains confirmed & uncertain claims until terminal cleanup.
+      expect((await store.read(k2))?.status).toBe('confirmed')
       expect((await store.read(k1))?.status).toBe('confirmed')
       expect((await store.read(k0))?.status).toBe('uncertain')
     })
@@ -478,7 +439,23 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
       const runId = 'run-fe-rej'
 
       const k0 = transactionSubUnitScopeKey(specId, runId, 'createUnits', 'u0')
-      const c0 = await runDurableEffect({
+      await seedPlanAsync({
+        specId,
+        runId,
+        transactionId: 'tx-foreach',
+        label: 'ForEach Transaction',
+        steps: makeForEachStepSpecs(false),
+        now,
+        env,
+      })
+      await stageForEachUnitManifestAsync(
+        specId,
+        runId,
+        'createUnits',
+        [makeUnitManifest('u0', 'T0'), makeUnitManifest('u1', 'T1')],
+        env,
+      )
+      await runDurableEffect({
         store,
         scopeKey: k0,
         payload: { unitKey: 'u0' },
@@ -488,26 +465,6 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
           message: 'Validation failed on u0',
         }),
       })
-
-      const subUnits = [
-        makeSubUnit('u0', 'T0', {
-          status: 'pending',
-          attempts: 1,
-          scopeKey: k0,
-          attemptId: c0.record.attemptId,
-          revision: c0.record.revision,
-        }),
-        makeSubUnit('u1', 'T1'),
-      ]
-      const run = makeForEachRun(specId, runId, subUnits, {
-        stepOverrides: {
-          scopeKey: k0,
-          attemptId: c0.record.attemptId,
-          revision: c0.record.revision,
-        },
-        now,
-      })
-      await writeJournalRunsAsync(run.specId, [run], env)
 
       const [recovered] = await recoverInterruptedRunsAsync(specId, env)
       const rec = recovered!
@@ -527,7 +484,23 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
       const partialSpec = 'proj-fe-partial'
       const partialRunId = 'run-fe-partial'
       const kp0 = transactionSubUnitScopeKey(partialSpec, partialRunId, 'createUnits', 'u0')
-      const cp0 = await runDurableEffect({
+      await seedPlanAsync({
+        specId: partialSpec,
+        runId: partialRunId,
+        transactionId: 'tx-foreach',
+        label: 'ForEach Transaction',
+        steps: makeForEachStepSpecs(false),
+        now,
+        env,
+      })
+      await stageForEachUnitManifestAsync(
+        partialSpec,
+        partialRunId,
+        'createUnits',
+        [makeUnitManifest('u0', 'T0'), makeUnitManifest('u1', 'T1')],
+        env,
+      )
+      await runDurableEffect({
         store,
         scopeKey: kp0,
         payload: { unitKey: 'u0' },
@@ -537,24 +510,6 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
           output: { serverId: 'SRV-10', requiresServerId: true },
         }),
       })
-      const partialRun = makeForEachRun(
-        partialSpec,
-        partialRunId,
-        [
-          makeSubUnit('u0', 'T0', {
-            status: 'pending',
-            attempts: 1,
-            scopeKey: kp0,
-            attemptId: cp0.record.attemptId,
-          }),
-          makeSubUnit('u1', 'T1'),
-        ],
-        {
-          stepOverrides: { scopeKey: kp0, attemptId: cp0.record.attemptId },
-          now,
-        },
-      )
-      await writeJournalRunsAsync(partialRun.specId, [partialRun], env)
 
       const [recPartial] = await recoverInterruptedRunsAsync(partialSpec, env)
       const pRun = recPartial!
@@ -572,7 +527,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
         ],
         idMap: { T0: 'SRV-10' },
       })
-      expect(await store.read(kp0)).toBeNull()
+      expect((await store.read(kp0))?.status).toBe('confirmed')
     })
 
     it('completes forEach step when previously confirmed unit plus retained confirmed receipt finish all units', async () => {
@@ -580,8 +535,35 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
       const { env, store } = makeEnv(now)
       const doneSpec = 'proj-fe-done'
       const doneRunId = 'run-fe-done'
+      const kd0 = transactionSubUnitScopeKey(doneSpec, doneRunId, 'createUnits', 'u0')
       const kd1 = transactionSubUnitScopeKey(doneSpec, doneRunId, 'createUnits', 'u1')
-      const cd1 = await runDurableEffect({
+      await seedPlanAsync({
+        specId: doneSpec,
+        runId: doneRunId,
+        transactionId: 'tx-foreach',
+        label: 'ForEach Transaction',
+        steps: makeForEachStepSpecs(true),
+        now,
+        env,
+      })
+      await stageForEachUnitManifestAsync(
+        doneSpec,
+        doneRunId,
+        'createUnits',
+        [makeUnitManifest('u0', 'T0'), makeUnitManifest('u1', 'T1')],
+        env,
+      )
+      await runDurableEffect({
+        store,
+        scopeKey: kd0,
+        payload: { unitKey: 'u0' },
+        terminal: 'retain',
+        dispatch: async () => ({
+          outcome: 'confirmed',
+          output: { serverId: 'SRV-10', requiresServerId: true },
+        }),
+      })
+      await runDurableEffect({
         store,
         scopeKey: kd1,
         payload: { unitKey: 'u1' },
@@ -591,21 +573,6 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
           output: { serverId: 'SRV-20', requiresServerId: true },
         }),
       })
-      const doneRun = makeForEachRun(
-        doneSpec,
-        doneRunId,
-        [
-          makeSubUnit('u0', 'T0', { status: 'confirmed', attempts: 1, serverId: 'SRV-10' }),
-          makeSubUnit('u1', 'T1', {
-            status: 'pending',
-            attempts: 1,
-            scopeKey: kd1,
-            attemptId: cd1.record.attemptId,
-          }),
-        ],
-        { secondStep: true, now },
-      )
-      await writeJournalRunsAsync(doneRun.specId, [doneRun], env)
 
       const [recDone] = await recoverInterruptedRunsAsync(doneSpec, env)
       const dRun = recDone!
@@ -619,12 +586,12 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
         ],
         idMap: { T0: 'SRV-10', T1: 'SRV-20' },
       })
-      expect(await store.read(kd1)).toBeNull()
+      expect((await store.read(kd1))?.status).toBe('confirmed')
     })
   })
 
   describe('AT2: mediaUpload blob recovery parity with projectRun', () => {
-    it('projects confirmed, pending in-flight, and uncertain blob claims with exact projectRun parity and releases only confirmed receipts & blob owners', async () => {
+    it('projects confirmed, pending in-flight, and uncertain blob claims with exact projectRun parity and releases uploaded blob owners', async () => {
       const now = 1_780_000_000_000
       const { env, store } = makeEnv(now)
       const blobStore = resolveBlobStore(env)
@@ -647,6 +614,17 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
       const k0 = transactionBlobScopeKey(specId, runId, 'uploadDocs', 0, b0Id)
       const k1 = transactionBlobScopeKey(specId, runId, 'uploadDocs', 1, b1Id)
       const k2 = transactionBlobScopeKey(specId, runId, 'uploadDocs', 2, b2Id)
+
+      const plan = await seedPlanAsync({
+        specId,
+        runId,
+        transactionId: 'tx-media',
+        label: 'Media Transaction',
+        steps: makeMediaStepSpecs(true),
+        blobRefs: [makePlanBlobRef(0, b0Id), makePlanBlobRef(1, b1Id), makePlanBlobRef(2, b2Id)],
+        now,
+        env,
+      })
 
       const c0 = await runDurableEffect({
         store,
@@ -676,14 +654,6 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
         dispatch: async () => ({ outcome: 'uncertain', message: 'LTE drop on photo 2' }),
       })
 
-      const blobRefs = [
-        makeBlobRef(0, b0Id, { scopeKey: k0, attemptId: c0.record.attemptId }),
-        makeBlobRef(1, b1Id, { scopeKey: k1, attemptId: c1.attemptId }),
-        makeBlobRef(2, b2Id, { scopeKey: k2, attemptId: c2.record.attemptId }),
-      ]
-      const run = makeMediaRun(specId, runId, blobRefs, { secondStep: true, now })
-      await writeJournalRunsAsync(run.specId, [run], env)
-
       const claims: RunClaimInput[] = [
         {
           target: { kind: 'blob', stepId: 'uploadDocs', attachmentIndex: 0, blobId: b0Id },
@@ -712,7 +682,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
           updatedAtMs: now,
         },
       ]
-      const expected = projectRun(planForSingleStep(run), claims, { mode: 'reload' })
+      const expected = projectRun(plan, claims, { mode: 'reload' })
 
       const [recovered] = await recoverInterruptedRunsAsync(specId, env)
       expect(recovered).toBeDefined()
@@ -723,8 +693,8 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
       expect(recovered!.steps[0]?.attemptId).toBe(expected.steps[0]?.attemptId)
       expect(recovered!.steps[0]?.revision).toBe(expected.steps[0]?.revision)
 
-      // Confirmed receipt & blob bytes released; pending/uncertain receipts & blobs retained.
-      expect(await store.read(k0)).toBeNull()
+      // Uploaded blob bytes released; confirmed, pending, and uncertain receipts & unuploaded blobs retained.
+      expect((await store.read(k0))?.status).toBe('confirmed')
       expect((await store.read(k1))?.status).toBe('pending')
       expect((await store.read(k2))?.status).toBe('uncertain')
       expect(await blobStore.get(b0Id)).toBeUndefined()
@@ -737,24 +707,32 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
       const { env, store } = makeEnv(now)
       const doneSpec = 'proj-media-done'
       const doneRunId = 'run-media-done'
+      const kd0 = transactionBlobScopeKey(doneSpec, doneRunId, 'uploadDocs', 0, 'blob-0')
       const kd1 = transactionBlobScopeKey(doneSpec, doneRunId, 'uploadDocs', 1, 'blob-1')
-      const cd1 = await runDurableEffect({
+      await seedPlanAsync({
+        specId: doneSpec,
+        runId: doneRunId,
+        transactionId: 'tx-media',
+        label: 'Media Transaction',
+        steps: makeMediaStepSpecs(true),
+        blobRefs: [makePlanBlobRef(0, 'blob-0'), makePlanBlobRef(1, 'blob-1')],
+        now,
+        env,
+      })
+      await runDurableEffect({
+        store,
+        scopeKey: kd0,
+        payload: { blobId: 'blob-0' },
+        terminal: 'retain',
+        dispatch: async () => ({ outcome: 'confirmed', output: { uploaded: true } }),
+      })
+      await runDurableEffect({
         store,
         scopeKey: kd1,
         payload: { blobId: 'blob-1' },
         terminal: 'retain',
         dispatch: async () => ({ outcome: 'confirmed', output: { uploaded: true } }),
       })
-      const doneRun = makeMediaRun(
-        doneSpec,
-        doneRunId,
-        [
-          makeBlobRef(0, 'blob-0', { uploaded: true, status: 'confirmed' }),
-          makeBlobRef(1, 'blob-1', { scopeKey: kd1, attemptId: cd1.record.attemptId }),
-        ],
-        { secondStep: true, now },
-      )
-      await writeJournalRunsAsync(doneRun.specId, [doneRun], env)
 
       const [recDone] = await recoverInterruptedRunsAsync(doneSpec, env)
       const dRun = recDone!
@@ -763,37 +741,34 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
       expect(dRun.steps[0]!.status).toBe('confirmed')
       expect(dRun.stepOutputs['uploadDocs']).toEqual({ uploadedCount: 2 })
       expect(dRun.blobRefs.every((ref) => ref.uploaded && ref.status === 'confirmed')).toBe(true)
-      expect(await store.read(kd1)).toBeNull()
+      expect((await store.read(kd1))?.status).toBe('confirmed')
     })
 
     it('avoids false paused_unconfirmed on partial confirmed blob with unstarted sibling or rejected blob claim', async () => {
       const now = 1_780_000_000_000
       const { env, store } = makeEnv(now)
 
-      // 1. Partial confirmed blob 0 + unstarted blob 1 with stale step.attemptId -> paused_failed.
+      // 1. Partial confirmed blob 0 + unstarted blob 1 -> paused_failed.
       const partialSpec = 'proj-media-partial'
       const partialRunId = 'run-media-partial'
       const kp0 = transactionBlobScopeKey(partialSpec, partialRunId, 'uploadDocs', 0, 'blob-p0')
-      const cp0 = await runDurableEffect({
+      await seedPlanAsync({
+        specId: partialSpec,
+        runId: partialRunId,
+        transactionId: 'tx-media',
+        label: 'Media Transaction',
+        steps: makeMediaStepSpecs(false),
+        blobRefs: [makePlanBlobRef(0, 'blob-p0'), makePlanBlobRef(1, 'blob-p1')],
+        now,
+        env,
+      })
+      await runDurableEffect({
         store,
         scopeKey: kp0,
         payload: { blobId: 'blob-p0' },
         terminal: 'retain',
         dispatch: async () => ({ outcome: 'confirmed', output: { uploaded: true } }),
       })
-      const partialRun = makeMediaRun(
-        partialSpec,
-        partialRunId,
-        [
-          makeBlobRef(0, 'blob-p0', { scopeKey: kp0, attemptId: cp0.record.attemptId }),
-          makeBlobRef(1, 'blob-p1'),
-        ],
-        {
-          stepOverrides: { scopeKey: kp0, attemptId: cp0.record.attemptId },
-          now,
-        },
-      )
-      await writeJournalRunsAsync(partialRun.specId, [partialRun], env)
 
       const [recPartial] = await recoverInterruptedRunsAsync(partialSpec, env)
       const pRun = recPartial!
@@ -804,29 +779,29 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
       expect(pRun.blobRefs[0]!.status).toBe('confirmed')
       expect(pRun.blobRefs[1]!.uploaded).toBe(false)
       expect(pRun.blobRefs[1]!.status).toBe('pending')
-      expect(await store.read(kp0)).toBeNull()
+      expect((await store.read(kp0))?.status).toBe('confirmed')
 
       // 2. Rejected blob claim -> rejected step & paused_failed run (not paused_unconfirmed).
       const rejSpec = 'proj-media-rejected'
       const rejRunId = 'run-media-rej'
       const kr0 = transactionBlobScopeKey(rejSpec, rejRunId, 'uploadDocs', 0, 'blob-r0')
-      const cr0 = await runDurableEffect({
+      await seedPlanAsync({
+        specId: rejSpec,
+        runId: rejRunId,
+        transactionId: 'tx-media',
+        label: 'Media Transaction',
+        steps: makeMediaStepSpecs(false),
+        blobRefs: [makePlanBlobRef(0, 'blob-r0')],
+        now,
+        env,
+      })
+      await runDurableEffect({
         store,
         scopeKey: kr0,
         payload: { blobId: 'blob-r0' },
         terminal: 'retain',
         dispatch: async () => ({ outcome: 'rejected', message: 'Attachment rejected by AIS' }),
       })
-      const rejRun = makeMediaRun(
-        rejSpec,
-        rejRunId,
-        [makeBlobRef(0, 'blob-r0', { scopeKey: kr0, attemptId: cr0.record.attemptId })],
-        {
-          stepOverrides: { scopeKey: kr0, attemptId: cr0.record.attemptId },
-          now,
-        },
-      )
-      await writeJournalRunsAsync(rejRun.specId, [rejRun], env)
 
       const [recRej] = await recoverInterruptedRunsAsync(rejSpec, env)
       const rRun = recRej!
@@ -859,42 +834,47 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
   })
 })
 
-function makeDirectRun(
-  specId: string,
-  runId: string,
-  steps: readonly JournalStepRecord[],
-  options?: {
-    readonly stepOutputs?: Readonly<Record<string, unknown>>
-    readonly status?: JournalRunRecord['status']
-    readonly currentStepIndex?: number
-    readonly now?: number
-  },
-): JournalRunRecord {
-  const now = options?.now ?? 1_780_000_000_000
+function orchStep(id: string, label: string): TransactionStepSpec {
+  return { id, label, kind: 'orchestration', binding: 'postMutation', inputs: {} }
+}
+
+function printStep(id: string, label: string): TransactionStepSpec {
+  return { id, label, kind: 'printLabel', zplTemplate: '^XA^FDLPN^FS^XZ' }
+}
+
+function freshStep(id: string, label: string): TransactionStepSpec {
   return {
-    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
-    runId,
-    specId,
-    transactionId: 'tx-direct',
-    label: 'Direct Transaction',
-    status: options?.status ?? 'running',
-    currentStepIndex: options?.currentStepIndex ?? 0,
-    steps,
-    stepOutputs: options?.stepOutputs ?? {},
-    blobRefs: [],
-    createdAt: now,
-    updatedAt: now,
+    id,
+    label,
+    kind: 'freshness',
+    binding: 'queryFresh',
+    inputs: {},
+    stagedRowsPath: 'rows',
+    keys: ['id'],
   }
 }
 
 describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) recovery delegates to Tier-0 projectRun', () => {
-  it('projects confirmed orchestration claims with { stepOutput } and { reply, extracted } through projectRun and releases receipts', async () => {
+  it('projects confirmed orchestration claims with { stepOutput } and { reply, extracted } through projectRun and retains active receipts', async () => {
     const now = 1_780_000_000_000
     const { env, store } = makeEnv(now)
     const specOk = 'proj-direct-confirmed'
     const runIdOk = 'run-direct-ok'
     const k1 = transactionStepScopeKey(specOk, runIdOk, 'createHdr')
     const k2 = transactionStepScopeKey(specOk, runIdOk, 'createLine')
+    const okPlan = await seedPlanAsync({
+      specId: specOk,
+      runId: runIdOk,
+      transactionId: 'tx-direct',
+      label: 'Direct Transaction',
+      steps: [
+        orchStep('createHdr', 'Create Header'),
+        orchStep('createLine', 'Create Line'),
+        orchStep('finalize', 'Finalize'),
+      ],
+      now,
+      env,
+    })
     const c1 = await runDurableEffect({
       store,
       scopeKey: k1,
@@ -917,45 +897,9 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
         message: 'Line created',
       }),
     })
-    const okRun = makeDirectRun(
-      specOk,
-      runIdOk,
-      [
-        {
-          stepId: 'createHdr',
-          label: 'Create Header',
-          kind: 'orchestration',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: k1,
-          attemptId: c1.record.attemptId,
-          updatedAt: now,
-        },
-        {
-          stepId: 'createLine',
-          label: 'Create Line',
-          kind: 'orchestration',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: k2,
-          attemptId: c2.record.attemptId,
-          updatedAt: now,
-        },
-        {
-          stepId: 'finalize',
-          label: 'Finalize',
-          kind: 'orchestration',
-          status: 'pending',
-          attempts: 0,
-          updatedAt: now,
-        },
-      ],
-      { now },
-    )
-    await writeJournalRunsAsync(okRun.specId, [okRun], env)
 
     const expectedOk = projectRun(
-      planForSingleStep(okRun),
+      okPlan,
       [
         {
           target: { kind: 'step', stepId: 'createHdr' },
@@ -994,18 +938,27 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       lineNo: 10,
       value: 'L-10',
     })
-    expect(await store.read(k1)).toBeNull()
-    expect(await store.read(k2)).toBeNull()
+    expect((await store.read(k1))?.status).toBe('confirmed')
+    expect((await store.read(k2))?.status).toBe('confirmed')
   })
 
-  it('projects confirmed orchestration claim with undefined output using existing stepOutputs or missing-step-output repair', async () => {
+  it('projects confirmed orchestration claim with undefined output using recorded outputRepair or missing-step-output repair', async () => {
     const now = 1_780_000_000_000
     const { env, store } = makeEnv(now)
 
-    // 1. Existing stepOutputs[stepId] present -> confirms & releases receipt.
+    // 1. Persisted outputRepair present -> confirms & retains confirmed receipt while nextStep is pending.
     const specExist = 'proj-direct-existing-out'
     const runIdExist = 'run-direct-exist'
     const kExist = transactionStepScopeKey(specExist, runIdExist, 'postHdr')
+    await seedPlanAsync({
+      specId: specExist,
+      runId: runIdExist,
+      transactionId: 'tx-direct',
+      label: 'Direct Transaction',
+      steps: [orchStep('postHdr', 'Post Header'), orchStep('nextStep', 'Next Step')],
+      now,
+      env,
+    })
     const cExist = await runDurableEffect({
       store,
       scopeKey: kExist,
@@ -1013,32 +966,15 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       terminal: 'retain',
       dispatch: async () => ({ outcome: 'confirmed', output: undefined }),
     })
-    const existRun = makeDirectRun(
-      specExist,
-      runIdExist,
-      [
-        {
-          stepId: 'postHdr',
-          label: 'Post Header',
-          kind: 'orchestration',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: kExist,
-          attemptId: cExist.record.attemptId,
-          updatedAt: now,
-        },
-        {
-          stepId: 'nextStep',
-          label: 'Next Step',
-          kind: 'orchestration',
-          status: 'pending',
-          attempts: 0,
-          updatedAt: now,
-        },
-      ],
-      { stepOutputs: { postHdr: { docNumber: 'EXISTING-77' } }, now },
-    )
-    await writeJournalRunsAsync(existRun.specId, [existRun], env)
+    await recordOutputRepairAsync({
+      scope: specExist,
+      runId: runIdExist,
+      kind: 'missing-step-output',
+      stepId: 'postHdr',
+      token: cExist.record,
+      repairedOutput: { docNumber: 'EXISTING-77' },
+      env,
+    })
 
     const [recoveredExist] = await recoverInterruptedRunsAsync(specExist, env)
     const recExist = recoveredExist!
@@ -1048,12 +984,21 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
     expect(recExist.steps[0]!.outputRepairKind).toBeUndefined()
     expect(recExist.steps[0]!.message).toBeUndefined()
     expect(recExist.stepOutputs['postHdr']).toEqual({ docNumber: 'EXISTING-77' })
-    expect(await store.read(kExist)).toBeNull()
+    expect((await store.read(kExist))?.status).toBe('confirmed')
 
-    // 2. Missing stepOutputs[stepId] -> enters missing-step-output & retains confirmed receipt.
+    // 2. Missing outputRepair -> enters missing-step-output & retains confirmed receipt.
     const specMiss = 'proj-direct-missing-out'
     const runIdMiss = 'run-direct-miss'
     const kMiss = transactionStepScopeKey(specMiss, runIdMiss, 'postHdr')
+    const missPlan = await seedPlanAsync({
+      specId: specMiss,
+      runId: runIdMiss,
+      transactionId: 'tx-direct',
+      label: 'Direct Transaction',
+      steps: [orchStep('postHdr', 'Post Header')],
+      now,
+      env,
+    })
     const cMiss = await runDurableEffect({
       store,
       scopeKey: kMiss,
@@ -1061,27 +1006,9 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       terminal: 'retain',
       dispatch: async () => ({ outcome: 'confirmed', output: undefined }),
     })
-    const missRun = makeDirectRun(
-      specMiss,
-      runIdMiss,
-      [
-        {
-          stepId: 'postHdr',
-          label: 'Post Header',
-          kind: 'orchestration',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: kMiss,
-          attemptId: cMiss.record.attemptId,
-          updatedAt: now,
-        },
-      ],
-      { now },
-    )
-    await writeJournalRunsAsync(missRun.specId, [missRun], env)
 
     const expectedMiss = projectRun(
-      planForSingleStep(missRun),
+      missPlan,
       [
         {
           target: { kind: 'step', stepId: 'postHdr' },
@@ -1117,6 +1044,19 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
     const kPend = transactionStepScopeKey(specBlk, runIdBlk, 'sPend')
     const kUnc = transactionStepScopeKey(specBlk, runIdBlk, 'sUnc')
     const kQuar = transactionStepScopeKey(specBlk, runIdBlk, 'sQuar')
+    const blkPlan = await seedPlanAsync({
+      specId: specBlk,
+      runId: runIdBlk,
+      transactionId: 'tx-direct',
+      label: 'Direct Transaction',
+      steps: [
+        orchStep('sPend', 'Pending Step'),
+        orchStep('sUnc', 'Uncertain Step'),
+        orchStep('sQuar', 'Quarantined Step'),
+      ],
+      now,
+      env,
+    })
     const cPend = await store.claim({
       scopeKey: kPend,
       attemptId: 'att-pend',
@@ -1137,47 +1077,8 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
     const cQuar = (await store.read(kQuar))!
     expect(cQuar.status).toBe('quarantined')
 
-    const blkRun = makeDirectRun(
-      specBlk,
-      runIdBlk,
-      [
-        {
-          stepId: 'sPend',
-          label: 'Pending Step',
-          kind: 'orchestration',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: kPend,
-          attemptId: cPend.attemptId,
-          updatedAt: now,
-        },
-        {
-          stepId: 'sUnc',
-          label: 'Uncertain Step',
-          kind: 'orchestration',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: kUnc,
-          attemptId: cUnc.record.attemptId,
-          updatedAt: now,
-        },
-        {
-          stepId: 'sQuar',
-          label: 'Quarantined Step',
-          kind: 'orchestration',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: kQuar,
-          attemptId: cQuar.attemptId,
-          updatedAt: now,
-        },
-      ],
-      { now },
-    )
-    await writeJournalRunsAsync(blkRun.specId, [blkRun], env)
-
     const expectedBlk = projectRun(
-      planForSingleStep(blkRun),
+      blkPlan,
       [
         {
           target: { kind: 'step', stepId: 'sPend' },
@@ -1234,39 +1135,29 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
     expect((await store.read(kQuar))!.status).toBe('quarantined')
   })
 
-  it('projects rejected orchestration claim as paused_failed and in-flight attemptId without store claim as paused_unconfirmed', async () => {
+  it('projects rejected orchestration claim as paused_failed and in-flight pending claim as paused_unconfirmed', async () => {
     const now = 1_780_000_000_000
     const { env, store } = makeEnv(now)
 
     const specRej = 'proj-direct-rejected'
     const runIdRej = 'run-direct-rej'
     const kRej = transactionStepScopeKey(specRej, runIdRej, 'postOrder')
-    const cRej = await runDurableEffect({
+    await seedPlanAsync({
+      specId: specRej,
+      runId: runIdRej,
+      transactionId: 'tx-direct',
+      label: 'Direct Transaction',
+      steps: [orchStep('postOrder', 'Post Order')],
+      now,
+      env,
+    })
+    await runDurableEffect({
       store,
       scopeKey: kRej,
       payload: { step: 'postOrder' },
       terminal: 'retain',
       dispatch: async () => ({ outcome: 'rejected', message: 'JDE validation failed' }),
     })
-    const rejRun = makeDirectRun(
-      specRej,
-      runIdRej,
-      [
-        {
-          stepId: 'postOrder',
-          label: 'Post Order',
-          kind: 'orchestration',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: kRej,
-          attemptId: cRej.record.attemptId,
-          revision: cRej.record.revision,
-          updatedAt: now,
-        },
-      ],
-      { now },
-    )
-    await writeJournalRunsAsync(rejRun.specId, [rejRun], env)
 
     const [recoveredRej] = await recoverInterruptedRunsAsync(specRej, env)
     const recRej = recoveredRej!
@@ -1276,25 +1167,27 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
     expect(recRej.steps[0]!.attemptId).toBeUndefined()
     expect(recRej.steps[0]!.scopeKey).toBeUndefined()
 
-    const specFly = 'proj-direct-inflight-noclaim'
+    const specFly = 'proj-direct-inflight-pending'
     const runIdFly = 'run-direct-fly'
-    const flyRun = makeDirectRun(
-      specFly,
-      runIdFly,
-      [
-        {
-          stepId: 'postOrder',
-          label: 'Post Order',
-          kind: 'orchestration',
-          status: 'pending',
-          attempts: 1,
-          attemptId: 'fly-att-1',
-          updatedAt: now,
-        },
-      ],
-      { now },
-    )
-    await writeJournalRunsAsync(flyRun.specId, [flyRun], env)
+    const kFly = transactionStepScopeKey(specFly, runIdFly, 'postOrder')
+    await seedPlanAsync({
+      specId: specFly,
+      runId: runIdFly,
+      transactionId: 'tx-direct',
+      label: 'Direct Transaction',
+      steps: [orchStep('postOrder', 'Post Order')],
+      now,
+      env,
+    })
+    await store.claim({
+      scopeKey: kFly,
+      attemptId: 'fly-att-1',
+      nextRevision: 'rev-fly-1',
+      payload: { step: 'postOrder' },
+      stepIndex: 0,
+      steps: [],
+      nowMs: now,
+    })
     const [recoveredFly] = await recoverInterruptedRunsAsync(specFly, env)
     const recFly = recoveredFly!
     expect(recFly.status).toBe('paused_unconfirmed')
@@ -1302,7 +1195,7 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
     expect(recFly.steps[0]!.attemptId).toBe('fly-att-1')
   })
 
-  it('projects confirmed printLabel claims (with and without output) through projectRun and releases receipts', async () => {
+  it('projects confirmed printLabel claims (with and without output) through projectRun and cleans up completed runs', async () => {
     const now = 1_780_000_000_000
     const { env, store } = makeEnv(now)
 
@@ -1310,7 +1203,23 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
     const specDone = 'proj-print-done'
     const runIdDone = 'run-print-done'
     const kPrint = transactionPrintScopeKey(specDone, runIdDone, 'printTag')
-    const cPrint = await runDurableEffect({
+    await seedPlanAsync({
+      specId: specDone,
+      runId: runIdDone,
+      transactionId: 'tx-direct',
+      label: 'Direct Transaction',
+      steps: [freshStep('checkFresh', 'Check Freshness'), printStep('printTag', 'Print Tag')],
+      now,
+      env,
+    })
+    await putLocalStepReceiptAsync(
+      specDone,
+      runIdDone,
+      'checkFresh',
+      { status: 'confirmed', updatedAtMs: now },
+      store,
+    )
+    await runDurableEffect({
       store,
       scopeKey: kPrint,
       payload: { step: 'printTag' },
@@ -1321,32 +1230,6 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
         message: 'Printed 2 labels',
       }),
     })
-    const doneRun = makeDirectRun(
-      specDone,
-      runIdDone,
-      [
-        {
-          stepId: 'checkFresh',
-          label: 'Check Freshness',
-          kind: 'freshness',
-          status: 'confirmed',
-          attempts: 1,
-          updatedAt: now,
-        },
-        {
-          stepId: 'printTag',
-          label: 'Print Tag',
-          kind: 'printLabel',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: kPrint,
-          attemptId: cPrint.record.attemptId,
-          updatedAt: now,
-        },
-      ],
-      { currentStepIndex: 1, now },
-    )
-    await writeJournalRunsAsync(doneRun.specId, [doneRun], env)
     expect(await recoverInterruptedRunsAsync(specDone, env)).toEqual([])
     expect(await store.read(kPrint)).toBeNull()
 
@@ -1354,39 +1237,22 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
     const specNoOut = 'proj-print-no-out'
     const runIdNoOut = 'run-print-no-out'
     const kNoOut = transactionPrintScopeKey(specNoOut, runIdNoOut, 'printTag')
-    const cNoOut = await runDurableEffect({
+    await seedPlanAsync({
+      specId: specNoOut,
+      runId: runIdNoOut,
+      transactionId: 'tx-direct',
+      label: 'Direct Transaction',
+      steps: [printStep('printTag', 'Print Tag'), orchStep('afterPrint', 'After Print')],
+      now,
+      env,
+    })
+    await runDurableEffect({
       store,
       scopeKey: kNoOut,
       payload: { step: 'printTag' },
       terminal: 'retain',
       dispatch: async () => ({ outcome: 'confirmed', output: undefined, message: 'Printer ack' }),
     })
-    const noOutRun = makeDirectRun(
-      specNoOut,
-      runIdNoOut,
-      [
-        {
-          stepId: 'printTag',
-          label: 'Print Tag',
-          kind: 'printLabel',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: kNoOut,
-          attemptId: cNoOut.record.attemptId,
-          updatedAt: now,
-        },
-        {
-          stepId: 'afterPrint',
-          label: 'After Print',
-          kind: 'orchestration',
-          status: 'pending',
-          attempts: 0,
-          updatedAt: now,
-        },
-      ],
-      { now },
-    )
-    await writeJournalRunsAsync(noOutRun.specId, [noOutRun], env)
     const [recoveredNoOut] = await recoverInterruptedRunsAsync(specNoOut, env)
     const recNoOut = recoveredNoOut!
     expect(recNoOut.status).toBe('paused_failed')
@@ -1394,7 +1260,7 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
     expect(recNoOut.steps[0]!.status).toBe('confirmed')
     expect(recNoOut.steps[0]!.outputRepairKind).toBeUndefined()
     expect(recNoOut.steps[0]!.message).toBe('Printer ack')
-    expect(await store.read(kNoOut)).toBeNull()
+    expect((await store.read(kNoOut))?.status).toBe('confirmed')
   })
 
   it('projects printLabel uncertain, quarantined, and rejected claims with exact projectRun parity', async () => {
@@ -1405,6 +1271,15 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
     const runIdBlk = 'run-print-blk'
     const kPUnc = transactionPrintScopeKey(specBlk, runIdBlk, 'print1')
     const kPQuar = transactionPrintScopeKey(specBlk, runIdBlk, 'print2')
+    const pBlkPlan = await seedPlanAsync({
+      specId: specBlk,
+      runId: runIdBlk,
+      transactionId: 'tx-direct',
+      label: 'Direct Transaction',
+      steps: [printStep('print1', 'Print 1'), printStep('print2', 'Print 2')],
+      now,
+      env,
+    })
     const cPUnc = await runDurableEffect({
       store,
       scopeKey: kPUnc,
@@ -1414,37 +1289,9 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
     })
     await casKv.cas(kPQuar, null, '{corrupt-print-claim')
     const cPQuar = (await store.read(kPQuar))!
-    const pBlkRun = makeDirectRun(
-      specBlk,
-      runIdBlk,
-      [
-        {
-          stepId: 'print1',
-          label: 'Print 1',
-          kind: 'printLabel',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: kPUnc,
-          attemptId: cPUnc.record.attemptId,
-          updatedAt: now,
-        },
-        {
-          stepId: 'print2',
-          label: 'Print 2',
-          kind: 'printLabel',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: kPQuar,
-          attemptId: cPQuar.attemptId,
-          updatedAt: now,
-        },
-      ],
-      { now },
-    )
-    await writeJournalRunsAsync(pBlkRun.specId, [pBlkRun], env)
 
     const expPBlk = projectRun(
-      planForSingleStep(pBlkRun),
+      pBlkPlan,
       [
         {
           target: { kind: 'print', stepId: 'print1' },
@@ -1478,32 +1325,22 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
     const specPRej = 'proj-print-rejected'
     const runIdPRej = 'run-print-rej'
     const kPRej = transactionPrintScopeKey(specPRej, runIdPRej, 'printTag')
-    const cPRej = await runDurableEffect({
+    await seedPlanAsync({
+      specId: specPRej,
+      runId: runIdPRej,
+      transactionId: 'tx-direct',
+      label: 'Direct Transaction',
+      steps: [printStep('printTag', 'Print Tag')],
+      now,
+      env,
+    })
+    await runDurableEffect({
       store,
       scopeKey: kPRej,
       payload: { step: 'printTag' },
       terminal: 'retain',
       dispatch: async () => ({ outcome: 'rejected', message: 'Printer offline before send' }),
     })
-    const pRejRun = makeDirectRun(
-      specPRej,
-      runIdPRej,
-      [
-        {
-          stepId: 'printTag',
-          label: 'Print Tag',
-          kind: 'printLabel',
-          status: 'pending',
-          attempts: 1,
-          scopeKey: kPRej,
-          attemptId: cPRej.record.attemptId,
-          revision: cPRej.record.revision,
-          updatedAt: now,
-        },
-      ],
-      { now },
-    )
-    await writeJournalRunsAsync(pRejRun.specId, [pRejRun], env)
     const [recoveredPRej] = await recoverInterruptedRunsAsync(specPRej, env)
     const recPRej = recoveredPRej!
     expect(recPRej.status).toBe('paused_failed')

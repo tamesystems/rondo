@@ -143,7 +143,6 @@ export {
   transactionStepScopeKey,
   transactionSubUnitScopeKey,
   updateJournalStep,
-  writeJournalRunsAsync,
   type JournalBlobRef,
   type JournalOutputRepairKind,
   type JournalReadResult,

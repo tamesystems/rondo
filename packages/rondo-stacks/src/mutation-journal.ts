@@ -1,9 +1,5 @@
 import {
-  AttemptConflictError,
   CheckpointWriteError,
-  isBlockingStatus,
-  type JournalDataEntry,
-  type JournalReader,
   type JournalRecord,
   type JournalStepStatus,
   type JournalStore,
@@ -11,36 +7,21 @@ import {
 import { createFSM } from 'xstate/fsm'
 import { releaseBlobOwnerBestEffort, resolveBlobStore } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
+import type { TransactionExecutionEnvelope } from './execution-envelope.ts'
 import {
-  EXECUTION_ENVELOPE_SCHEMA_VERSION,
-  isTransactionExecutionEnvelope,
-  type TransactionExecutionEnvelope,
-} from './execution-envelope.ts'
-import {
-  bestEffortReleaseTerminalRecord,
   createStackMutationJournalStore,
   createUniqueToken,
-  deleteJournalIndexRecord,
-  listJournalIndexRecords,
-  putJournalIndexRecord,
 } from './mutation-checkpoint-journal.ts'
 import * as PR from './project-run.ts'
+import { cleanupTerminalRunRecordsAsync, loadScopeProjectedRunsAsync } from './run-plan.ts'
 import {
   effectScopeKey,
   effectScopePrefix,
-  matchEffectScopeKey,
   resolveEffectScope,
   type EffectScopeInput,
 } from './scope-key.ts'
 export type { JournalStepStatus }
 const JOURNAL_LOCK_PREFIX = 'e1-stacks.mutation-journal-lock.'
-const V2_TX_CLAIM_SPECS = [
-  { kind: 'tx-step', arity: 2 },
-  { kind: 'tx-unit', arity: 3 },
-  { kind: 'tx-blob', arity: 4 },
-  { kind: 'tx-print', arity: 2 },
-] as const
-const MAX_JOURNAL_RUNS = 50
 type S = EffectScopeInput
 export function transactionRunScopeKey(scope: EffectScopeInput, runId: string): string {
   return effectScopeKey('tx-run', scope, runId)
@@ -255,137 +236,18 @@ export function findOutputRepairSubUnit(
 ): JournalSubUnitRecord | undefined {
   return step?.subUnits?.find((unit) => unit.outputRepairKind !== undefined)
 }
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-const ST: ReadonlySet<unknown> = new Set(['pending', 'confirmed', 'rejected', 'uncertain'])
-const RUN_STRING_FIELDS: readonly string[] = ['runId', 'specId', 'transactionId', 'label', 'status']
-const isR = isPlainRecord
-const okSub = (r: unknown) => isR(r) && typeof r['unitKey'] === 'string' && ST.has(r['status'])
-const okSubs = (v: unknown) => v === undefined || (Array.isArray(v) && v.every(okSub))
-const okStep = (r: unknown): r is JournalStepRecord =>
-  isR(r) && typeof r['stepId'] === 'string' && ST.has(r['status']) && okSubs(r['subUnits'])
-const okRun = (r: Record<string, unknown>) =>
-  r['schemaVersion'] === EXECUTION_ENVELOPE_SCHEMA_VERSION &&
-  RUN_STRING_FIELDS.every((f) => typeof r[f] === 'string') &&
-  typeof r['currentStepIndex'] === 'number' &&
-  Array.isArray(r['steps']) &&
-  r['steps'].every(okStep) &&
-  (r['executionEnvelope'] === undefined || isTransactionExecutionEnvelope(r['executionEnvelope']))
-const parseJournalRunRecord = (r: unknown) =>
-  isPlainRecord(r) && okRun(r) ? (r as unknown as JournalRunRecord) : undefined
-const cmpRun = (a: JournalRunRecord, b: JournalRunRecord) =>
-  a.createdAt - b.createdAt || (a.runId < b.runId ? -1 : +(a.runId > b.runId))
-const sortJournalRuns = (runs: readonly JournalRunRecord[]) => [...runs].sort(cmpRun)
-function findV2OrphanedBlockingClaims(
-  scope: EffectScopeInput,
-  knownRunIds: ReadonlySet<string>,
-  v2Claims: readonly {
-    readonly kind: 'tx-step' | 'tx-unit' | 'tx-blob' | 'tx-print'
-    readonly arity: number
-    readonly records: readonly JournalRecord<unknown, unknown>[]
-  }[],
-): string | undefined {
-  for (const group of v2Claims) {
-    for (const rec of group.records) {
-      if (!isBlockingStatus(rec.status)) {
-        continue
-      }
-      const segments = matchEffectScopeKey(rec.scopeKey, group.kind, scope, group.arity)
-      if (segments === undefined) {
-        continue
-      }
-      const runId = segments[0]
-      if (runId === undefined || !knownRunIds.has(runId)) {
-        return `Orphaned ${rec.status} transaction claim "${rec.scopeKey}" has no parent run record. Verify in JD Edwards before continuing.`
-      }
-    }
-  }
-  return undefined
-}
-function collectV2TxRunRecordsIntoMap(
-  scope: EffectScopeInput,
-  records: readonly JournalDataEntry<JournalRunRecord>[],
-  runsById: Map<string, JournalRunRecord>,
-): JournalReadResult | undefined {
-  for (const rec of records) {
-    const segments = matchEffectScopeKey(rec.key, 'tx-run', scope, 1)
-    if (segments === undefined) {
-      continue
-    }
-    if (rec.status === 'corrupt') {
-      return {
-        status: 'corrupt',
-        message:
-          rec.reason ||
-          'Durable transaction journal contains a corrupt record. Verify in JD Edwards before continuing.',
-      }
-    }
-    const run = parseJournalRunRecord(rec.value)
-    if (run === undefined) {
-      return {
-        status: 'corrupt',
-        message:
-          'Durable transaction journal contains unrecognized or malformed entries. Preserved raw record for recovery and blocked new writes.',
-      }
-    }
-    runsById.set(run.runId, run)
-  }
-  return undefined
-}
-async function listV2TxClaimsForScope(reader: JournalReader, scope: EffectScopeInput) {
-  return Promise.all(
-    V2_TX_CLAIM_SPECS.map(async ({ kind, arity }) => ({
-      kind,
-      arity,
-      records: await reader.list(effectScopePrefix(kind, scope)),
-    })),
-  )
-}
 export async function inspectJournalRunsAsync(
   scope: EffectScopeInput,
   env: StackRuntimeEnv,
-  options?: { readonly allowedRunIds?: ReadonlySet<string> | undefined },
 ): Promise<JournalReadResult> {
-  const resolved = resolveEffectScope(scope)
-  if (resolved.stackId === '') {
-    return { status: 'ok', runs: [] }
-  }
-  const store = createStackMutationJournalStore(env)
-  let runEntries: readonly JournalDataEntry<JournalRunRecord>[]
-  let v2Claims: Awaited<ReturnType<typeof listV2TxClaimsForScope>>
-  try {
-    ;[runEntries, v2Claims] = await Promise.all([
-      listJournalIndexRecords<JournalRunRecord>(store, effectScopePrefix('tx-run', scope)),
-      listV2TxClaimsForScope(store, scope),
-    ])
-  } catch (cause: unknown) {
-    return {
-      status: 'corrupt',
-      message:
-        cause instanceof Error
-          ? `Cannot read durable transaction journal: ${cause.message}`
-          : 'Cannot read durable transaction journal.',
-    }
-  }
-  const runsById = new Map<string, JournalRunRecord>()
-  const v2Corrupt = collectV2TxRunRecordsIntoMap(scope, runEntries, runsById)
-  if (v2Corrupt !== undefined) {
-    return v2Corrupt
-  }
-  const knownRunIds = new Set([...runsById.keys(), ...(options?.allowedRunIds ?? [])])
-  const v2Orphan = findV2OrphanedBlockingClaims(scope, knownRunIds, v2Claims)
-  if (v2Orphan !== undefined) {
-    return { status: 'corrupt', message: v2Orphan }
-  }
-  return { status: 'ok', runs: sortJournalRuns(Array.from(runsById.values())) }
+  const res = await loadScopeProjectedRunsAsync(scope, createStackMutationJournalStore(env), 'live')
+  return res.status === 'corrupt' ? res : { status: 'ok', runs: res.runs }
 }
 export async function readJournalRunsAsync(
   scope: EffectScopeInput,
   env: StackRuntimeEnv,
-  options?: { readonly allowedRunIds?: ReadonlySet<string> | undefined },
 ): Promise<readonly JournalRunRecord[]> {
-  const inspected = await inspectJournalRunsAsync(scope, env, options)
+  const inspected = await inspectJournalRunsAsync(scope, env)
   if (inspected.status === 'corrupt') {
     throw new JournalCorruptionError(inspected.message, {
       scopeKey: resolveEffectScope(scope).stackId,
@@ -393,84 +255,11 @@ export async function readJournalRunsAsync(
   }
   return inspected.runs
 }
-const isUnsettledRun = (r: JournalRunRecord) =>
-  r.status === 'running' || r.status === 'paused_unconfirmed' || hasUnconfirmedJournalStep(r)
-function boundActiveRunsPreservingUnsettled(
-  runs: readonly JournalRunRecord[],
-): readonly JournalRunRecord[] {
-  const active = runs.filter((run) => run.status !== 'completed' && run.status !== 'discarded')
-  if (active.length <= MAX_JOURNAL_RUNS) {
-    return active
-  }
-  const unsettled = active.filter(isUnsettledRun)
-  const remainingSlots = Math.max(0, MAX_JOURNAL_RUNS - unsettled.length)
-  const other = active.filter((run) => !isUnsettledRun(run)).slice(-remainingSlots)
-  const keptIds = new Set([...unsettled.map((r) => r.runId), ...other.map((r) => r.runId)])
-  return active.filter((run) => keptIds.has(run.runId))
-}
-async function cleanupObsoleteJournalRuns(
-  scope: EffectScopeInput,
-  store: JournalStore,
-  activeIds: ReadonlySet<string>,
-): Promise<void> {
-  const persisted = await listJournalIndexRecords<JournalRunRecord>(
-    store,
-    effectScopePrefix('tx-run', scope),
-  )
-  for (const rec of persisted) {
-    const segments = matchEffectScopeKey(rec.key, 'tx-run', scope, 1)
-    const runId = segments?.[0]
-    if (runId !== undefined && !activeIds.has(runId)) {
-      await deleteJournalIndexRecord({ store, scopeKey: rec.key, ifMatch: rec.revision })
-    }
-  }
-}
-export async function writeJournalRunsAsync(
-  scope: EffectScopeInput,
-  runs: readonly JournalRunRecord[],
-  env: StackRuntimeEnv,
-): Promise<void> {
-  const resolved = resolveEffectScope(scope)
-  if (resolved.stackId === '') {
-    return
-  }
-  const allowedRunIds = new Set(runs.map((run) => run.runId))
-  const existing = await inspectJournalRunsAsync(scope, env, { allowedRunIds })
-  if (existing.status === 'corrupt') {
-    throw new JournalCorruptionError(existing.message, { scopeKey: resolved.stackId })
-  }
-  const active = boundActiveRunsPreservingUnsettled(runs)
-  const store = createStackMutationJournalStore(env)
-  try {
-    const activeIds = new Set(active.map((run) => run.runId))
-    for (const run of active) {
-      await putJournalIndexRecord({
-        store,
-        scopeKey: transactionRunScopeKey(scope, run.runId),
-        payload: run,
-      })
-    }
-    await cleanupObsoleteJournalRuns(scope, store, activeIds)
-  } catch (cause: unknown) {
-    if (cause instanceof CheckpointWriteError || cause instanceof AttemptConflictError) {
-      throw cause
-    }
-    throw new CheckpointWriteError('Cannot persist durable transaction journal.', {
-      scopeKey: resolved.stackId,
-      cause,
-    })
-  }
-}
-interface ReceiptToken {
-  readonly scopeKey: string
-  readonly attemptId: string
-  readonly revision: string
-}
 export const buildForEachStepOutput = PR.buildForEachProjectedOutput
 export function captureTransactionStepOutput(reply: unknown, extracted: unknown): unknown {
   return PR.captureProjectedStepOutput(reply, extracted)
 }
-type PArgs = [JournalRunRecord, JournalStepRecord, JournalStore, number, ReceiptToken[]]
+type PArgs = [JournalRunRecord, JournalStepRecord, JournalStore, number]
 const pick = <T extends object, K extends keyof T>(o: T, ...ks: K[]) =>
   Object.fromEntries(ks.flatMap((k) => (o[k] !== undefined ? [[k, o[k]]] : []))) as Pick<T, K>
 const qm = (c: JournalRecord) =>
@@ -545,7 +334,7 @@ function projectionOpts(...[run, s, cl, c0]: OArgs): PR.ProjectRunOptions {
   const unitManifests = u ? { [stepId]: u } : undefined
   return { mode: 'reload', unitManifests, outputRepairs, localSteps }
 }
-async function recoverProjectedStep(...[run, step, store, now, rel]: PArgs) {
+async function recoverProjectedStep(...[run, step, store, now]: PArgs) {
   const refs =
     step.kind === 'mediaUpload' ? run.blobRefs.filter((r) => r.stepId === step.stepId) : []
   const { live, cl } = await readStepClaims(run, step, refs, store, now)
@@ -558,13 +347,7 @@ async function recoverProjectedStep(...[run, step, store, now, rel]: PArgs) {
     next.subUnits?.map((x) => x.status === 'confirmed') ??
     (pb.length > 0 ? pb.map((x) => x.uploaded) : [next.status === 'confirmed'])
   const done = step.subUnits?.map((x) => x.status === 'confirmed') ?? refs.map((x) => x.uploaded)
-  let recoveredConfirmed = false
-  live.forEach((c, i) => {
-    if (c?.status === 'confirmed' && ok[i]) {
-      rel.push(c)
-      recoveredConfirmed ||= !done[i]
-    }
-  })
+  const recoveredConfirmed = live.some((c, i) => c?.status === 'confirmed' && ok[i] && !done[i])
   const blobRefs = run.blobRefs.map((r) => pb[refs.indexOf(r)] ?? r)
   const out = rv !== undefined ? { hasRecoveredOutput: true as const, recoveredOutput: rv } : {}
   const kept = pick(step, 'inputsSummary', 'preparedInputs', 'preparedPayload')
@@ -602,8 +385,8 @@ function resolveRecoveredRunStatus(
   }
   return 'paused_failed'
 }
-type SArgs = [JournalRunRecord, JournalStore, number, ReceiptToken[]]
-async function recoverSingleRunAsync(...[run, store, now, receiptsToRelease]: SArgs) {
+type SArgs = [JournalRunRecord, JournalStore, number]
+async function recoverSingleRunAsync(...[run, store, now]: SArgs) {
   if (run.status !== 'running' && run.status !== 'paused_unconfirmed') {
     return run
   }
@@ -618,7 +401,7 @@ async function recoverSingleRunAsync(...[run, store, now, receiptsToRelease]: SA
       continue
     }
     const curRun = { ...run, blobRefs: currentBlobRefs, stepOutputs: nextStepOutputs }
-    const recovered = await recoverProjectedStep(curRun, step, store, now, receiptsToRelease)
+    const recovered = await recoverProjectedStep(curRun, step, store, now)
     currentBlobRefs = recovered.blobRefs
     hadInFlight = hadInFlight || recovered.hadInFlight
     recoveredConfirmed = recoveredConfirmed || recovered.recoveredConfirmed
@@ -626,9 +409,6 @@ async function recoverSingleRunAsync(...[run, store, now, receiptsToRelease]: SA
       nextStepOutputs = { ...nextStepOutputs, [step.stepId]: recovered.recoveredOutput }
     }
     recoveredSteps.push(recovered.step)
-  }
-  if (run.status === 'paused_unconfirmed' && !recoveredConfirmed) {
-    return run
   }
   const nextStepIndex = advanceConfirmedStepIndex(run.currentStepIndex, recoveredSteps)
   const nextStatus = resolveRecoveredRunStatus(
@@ -650,35 +430,26 @@ export async function recoverInterruptedRunsAsync(scope: S, env: StackRuntimeEnv
     }
     const store = createStackMutationJournalStore(env)
     const now = env.now()
-    let mutated = false
-    const receiptsToRelease: ReceiptToken[] = []
-    const recovered: JournalRunRecord[] = []
-    for (const run of existing) {
-      const next = await recoverSingleRunAsync(run, store, now, receiptsToRelease)
-      if (next !== run) {
-        mutated = true
-      }
-      recovered.push(next)
-    }
-    if (mutated) {
-      await writeJournalRunsAsync(scope, recovered, env)
-    }
-    for (const token of receiptsToRelease) {
-      await bestEffortReleaseTerminalRecord({ store, token, env })
-    }
     const blobStore = resolveBlobStore(env)
-    for (const run of recovered) {
-      for (const ref of run.blobRefs) {
-        if (ref.uploaded || run.status === 'completed' || run.status === 'discarded') {
+    const active: JournalRunRecord[] = []
+    for (const run of existing) {
+      const next = await recoverSingleRunAsync(run, store, now)
+      if (next.status === 'completed' || next.status === 'discarded') {
+        await cleanupTerminalRunRecordsAsync(scope, next.runId, store, env)
+      } else {
+        active.push(next)
+      }
+      for (const ref of next.blobRefs) {
+        if (ref.uploaded || next.status === 'completed' || next.status === 'discarded') {
           await releaseBlobOwnerBestEffort(blobStore, ref.blobId, {
-            runId: run.runId,
+            runId: next.runId,
             stepId: ref.stepId,
             attachmentIndex: ref.attachmentIndex,
           })
         }
       }
     }
-    return boundActiveRunsPreservingUnsettled(recovered)
+    return active
   })
 }
 export function updateJournalStep(
