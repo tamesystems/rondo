@@ -1,7 +1,10 @@
 import * as DE from '@tamesystems/durable-effects'
 import { releaseBlobOwnerBestEffort, resolveBlobStore, type StackBlobStore } from './blob-store.ts'
 import type { StackRuntimeEnv as Env } from './bulk-recovery.ts'
-import { createStackMutationJournalStore as storeOf } from './mutation-checkpoint-journal.ts'
+import {
+  createStackMutationJournalStore as storeOf,
+  getJournalIndexRecord as getIdx,
+} from './mutation-checkpoint-journal.ts'
 import * as MJ from './mutation-journal.ts'
 import type {
   LocalStepRecord as Loc,
@@ -26,10 +29,17 @@ export type ProjectedRunSnapshot = ProjectedRunEntry & { readonly activeRuns: Ru
 export type ScopeProjectedRuns = {
   readonly runs: Runs
   readonly plans: Readonly<Record<string, Plan>>
+  readonly orphans: readonly RP.OrphanRunClaim[]
 }
-export type TerminalRunResult = ProjectedRunSnapshot & {
+export type TerminalRunResult = {
+  readonly plan: Plan | undefined
+  readonly run: ProjectedRun
+  readonly activeRuns: Runs
   readonly cleanup: RP.CleanupTerminalRunResult
+  readonly alreadyFinalized?: true | undefined
 }
+export { assertRunHeadRunningAsync, readRunHeadAsync, transitionRunHeadAsync } from './run-plan.ts'
+export type { OrphanRunClaim, RunHeadRecord, RunHeadState } from './run-plan.ts'
 export interface RecordOutputRepairOptions {
   readonly scope: S
   readonly runId: string
@@ -59,12 +69,16 @@ export function runPlanEffectScope(plan: Pick<Plan, 'specId' | 'branchPlant'>): 
   const bp = trim(plan.branchPlant)
   return bp ? { stackId: plan.specId, branchPlant: bp } : plan.specId
 }
-async function loadScopeOrThrow(s: S, st: St, mode: RunProjectionMode) {
+async function loadScopeOrThrow(
+  s: S,
+  st: St,
+  mode: RunProjectionMode,
+): Promise<ScopeProjectedRuns> {
   const res = await RP.loadScopeProjectedRunsAsync(s, st, mode)
   if (res.status === 'corrupt') {
     throw corrupt(res.message, SK.resolveEffectScope(s).stackId)
   }
-  return { runs: res.runs, plans: res.plans }
+  return { runs: res.runs, plans: res.plans, orphans: res.orphans }
 }
 async function requireLiveRun(s: S, id: string, st: St): Promise<ProjectedRunEntry> {
   const res = await RP.loadSingleProjectedRunAsync(s, id, st, 'live')
@@ -83,12 +97,6 @@ async function loadSnapshot(s: S, id: string, st: St): Promise<ProjectedRunSnaps
     throw corrupt(`Persisted run plan "${id}" could not be projected.`, RP.runPlanScopeKey(s, id))
   }
   return { plan, run, activeRuns: activeOf(loaded.runs) }
-}
-function assertSamePlan(a: Plan, b: Plan, s: S): void {
-  if (a.transactionId !== b.transactionId || a.planHash !== b.planHash) {
-    const msg = `Transaction run "${b.runId}" already exists with a different run plan.`
-    throw conflict(msg, RP.runPlanScopeKey(s, b.runId))
-  }
 }
 async function assertNoBlockingClaims(s: S, id: string, st: St): Promise<void> {
   const groups = await Promise.all(
@@ -157,29 +165,52 @@ async function finishTerminal(s: S, id: string, env: Env, st: St, entry: Project
   const activeRuns = activeOf((await loadScopeOrThrow(s, st, 'live')).runs)
   return { ...entry, cleanup, activeRuns }
 }
-export async function createRunPlanAsync(plan: Plan, env: Env): Promise<ProjectedRunSnapshot> {
+async function notFoundDone(s: S, id: string, status: 'completed' | 'discarded', env: Env, st: St) {
+  const cleanup = await RP.cleanupTerminalRunRecordsAsync(s, id, st, env)
+  const activeRuns = activeOf((await loadScopeOrThrow(s, st, 'live')).runs)
+  const now = env.now()
+  const run = RP.makeSyntheticRun(s, id, status, [], [now, now])
+  return { plan: undefined, run, activeRuns, cleanup, alreadyFinalized: true as const }
+}
+async function readHead(s: S, id: string, st: St) {
+  const cur = await RP.readRunHeadAsync(s, id, st)
+  if (cur === 'corrupt') {
+    throw corrupt(`Run "${id}" head record is corrupt.`, RP.runHeadScopeKey(s, id))
+  }
+  return cur
+}
+async function tryHeadNext(s: S, id: string, next: RP.RunHeadState, st: St, now: number) {
+  try {
+    await RP.transitionRunHeadAsync(s, id, next, st, now)
+  } catch (caught: unknown) {
+    const cur = DE.isAttemptConflictError(caught) ? await readHead(s, id, st) : undefined
+    if (cur === undefined || (cur !== null && cur.head.state !== next && cur.head.state !== 'gc')) {
+      throw caught
+    }
+  }
+}
+async function toGc(s: S, id: string, term: 'completed' | 'discarded', st: St, now: number) {
+  const cur = await readHead(s, id, st)
+  if (cur !== null && cur.head.state !== 'gc') {
+    if (cur.head.state === 'running' && term === 'completed') {
+      await tryHeadNext(s, id, 'completed', st, now)
+    }
+    if (cur.head.state !== 'running' || term === 'completed') {
+      await tryHeadNext(s, id, 'gc', st, now)
+    }
+  }
+}
+export async function persistNewRunPlanAsync(plan: Plan, env: Env) {
   const [s, st] = [runPlanEffectScope(plan), storeOf(env)]
   await loadScopeOrThrow(s, st, 'live')
   await RP.persistRunPlanOnceAsync(plan, st)
-  return loadSnapshot(s, plan.runId, st)
+  const ep = plan.initialStatus === 'queued' ? 0 : 1
+  const { head, revision } = await RP.initRunHeadOnceAsync(s, plan.runId, ep, env.now(), st)
+  return { plan, head, headRevision: revision, committed: true as const }
 }
-export async function ensureRunPlanPersistedAsync(plan: Plan, env: Env) {
-  const [s, st] = [runPlanEffectScope(plan), storeOf(env)]
-  const cur = await projectLiveRunAsync(s, plan.runId, env)
-  if (cur !== undefined) {
-    assertSamePlan(cur.plan, plan, s)
-    return { ...cur, activeRuns: activeOf((await loadScopeOrThrow(s, st, 'live')).runs) }
-  }
-  await loadScopeOrThrow(s, st, 'live')
-  try {
-    await RP.persistRunPlanOnceAsync(plan, st)
-  } catch (caught: unknown) {
-    if (!DE.isAttemptConflictError(caught)) {
-      throw caught
-    }
-    assertSamePlan((await requireLiveRun(s, plan.runId, st)).plan, plan, s)
-  }
-  return loadSnapshot(s, plan.runId, st)
+export async function createRunPlanAsync(plan: Plan, env: Env): Promise<ProjectedRunSnapshot> {
+  await persistNewRunPlanAsync(plan, env)
+  return loadSnapshot(runPlanEffectScope(plan), plan.runId, storeOf(env))
 }
 export async function projectLiveRunAsync(s: S, id: string, env: Env) {
   if (SK.resolveEffectScope(s).stackId === '') {
@@ -199,6 +230,8 @@ export async function recoverProjectedRunsAsync(s: S, env: Env): Promise<readonl
   const active: ProjectedRun[] = []
   for (const run of loaded.runs) {
     if (!isActive(run)) {
+      const term = run.status === 'completed' ? 'completed' : 'discarded'
+      await toGc(s, run.runId, term, st, env.now())
       await RP.cleanupTerminalRunRecordsAsync(s, run.runId, st, env)
       await releaseBlobs(bs, run.runId, run.blobRefs)
     } else {
@@ -226,12 +259,9 @@ export const recordLocalStepOutcomeAsync = (s: S, id: string, t: string, o: Loc,
     const rec = { ...o, updatedAtMs: o.updatedAtMs ?? env.now() }
     await RP.putLocalStepReceiptAsync(s, id, t, rec, st)
   })
-export const markRunLifecycleAsync = (s: S, id: string, stt: RP.RunLifecycleStatus, env: Env) =>
+export const resumeRunHeadAsync = (s: S, id: string, env: Env) =>
   updateSubRecord(s, id, env, async (_cur, st) => {
-    if (stt === 'discarded') {
-      await assertNoBlockingClaims(s, id, st)
-    }
-    await RP.putRunLifecycleAsync(s, id, stt, env.now(), st)
+    await RP.transitionRunHeadAsync(s, id, 'running', st, env.now())
   })
 export const recordOutputRepairAsync = (o: RecordOutputRepairOptions) =>
   updateSubRecord(o.scope, o.runId, o.env, async (cur, st) => {
@@ -240,20 +270,42 @@ export const recordOutputRepairAsync = (o: RecordOutputRepairOptions) =>
     await RP.persistOutputRepairOnceAsync(o.scope, o.runId, repair, st)
   })
 export async function finalizeCompletedRunAsync(s: S, id: string, env: Env) {
-  const st = storeOf(env)
-  const cur = await requireLiveRun(s, id, st)
+  const [st, cur] = [storeOf(env), await projectLiveRunAsync(s, id, env)]
+  if (cur === undefined) {
+    return notFoundDone(s, id, 'completed', env, st)
+  }
   if (cur.run.status !== 'completed') {
     const msg = `Cannot finalize "${id}" with status "${cur.run.status}".`
     throw conflict(msg, RP.runPlanScopeKey(s, id))
   }
+  await toGc(s, id, 'completed', st, env.now())
   const done = await finishTerminal(s, id, env, st, cur)
   await releaseBlobs(resolveBlobStore(env), id, cur.plan.blobRefs)
   return done
 }
 export async function discardRunPlanAsync(s: S, id: string, env: Env): Promise<TerminalRunResult> {
   const st = storeOf(env)
-  await requireLiveRun(s, id, st)
+  const pe = await getIdx(st, RP.runPlanScopeKey(s, id))
+  if (pe === null) {
+    return notFoundDone(s, id, 'discarded', env, st)
+  }
+  if (pe.status === 'corrupt') {
+    throw corrupt(pe.reason, RP.runPlanScopeKey(s, id))
+  }
+  const h0 = await readHead(s, id, st)
+  if (h0 === null || h0.head.state === 'running') {
+    await RP.transitionRunHeadAsync(s, id, 'discarding', st, env.now())
+  } else if (h0.head.state === 'completed') {
+    throw conflict(`Cannot discard completed run "${id}".`, RP.runHeadScopeKey(s, id))
+  }
   await assertNoBlockingClaims(s, id, st)
-  await RP.putRunLifecycleAsync(s, id, 'discarded', env.now(), st)
-  return finishTerminal(s, id, env, st, await requireLiveRun(s, id, st))
+  if ((await readHead(s, id, st))?.head.state === 'discarding') {
+    await tryHeadNext(s, id, 'discarded', st, env.now())
+  }
+  const snap = await projectLiveRunAsync(s, id, env)
+  if (snap === undefined) {
+    return notFoundDone(s, id, 'discarded', env, st)
+  }
+  await toGc(s, id, 'discarded', st, env.now())
+  return finishTerminal(s, id, env, st, snap)
 }

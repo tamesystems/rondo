@@ -348,7 +348,7 @@ async function commitRun(x: Run, n: 'running' | 'paused_failed', e: StackRuntime
   const [s, id] = [scopeOf(x), x.steps[x.currentStepIndex]?.stepId ?? x.steps[0]?.stepId]
   const rec = { status: 'rejected' as const, message: rej }
   await (n === 'running'
-    ? RS.markRunLifecycleAsync(s, x.runId, 'running', e)
+    ? RS.resumeRunHeadAsync(s, x.runId, e)
     : id && rej !== undefined && RS.recordLocalStepOutcomeAsync(s, x.runId, id, rec, e))
   return projectSnap(x, e, n === 'paused_failed')
 }

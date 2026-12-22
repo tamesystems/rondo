@@ -299,9 +299,12 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
         nowMs: 1_700_000_000_000,
       })
       const inspected = await inspectJournalRunsAsync(testCase.specId, env)
-      expect(inspected.status).toBe('corrupt')
-      if (inspected.status === 'corrupt') {
-        expect(inspected.message).toContain('Orphaned')
+      expect(inspected.status).toBe('ok')
+      if (inspected.status === 'ok') {
+        expect(inspected.runs).toHaveLength(1)
+        expect(inspected.runs[0]?.runId).toBe('run-orphan')
+        expect(inspected.runs[0]?.status).toBe('paused_unconfirmed')
+        expect(inspected.runs[0]?.steps[0]?.message).toContain('Orphaned')
       }
     }
 

@@ -628,6 +628,30 @@
             "name": "AT1b: put/get/list/deleteJournalIndexRecord use store.data directly, enforce CAS/corrupt guards, and fail closed without store.data"
           },
           {
+            "file": "packages/rondo-stacks/src/run-plan.test.ts",
+            "name": "AT2: quarantines orphaned blocking claim per-run without failing healthy sibling run in the same scope"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-plan.test.ts",
+            "name": "enforces CAS head state machine transitions, monotonic epoch, and assertRunHeadRunningAsync fencing"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-plan.test.ts",
+            "name": "AT3: cleanupTerminalRunRecordsAsync releases terminal claims FIRST, deletes sub-records SECOND, and deletes plan LAST"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-store.test.ts",
+            "name": "AT1: discardRunPlanAsync CAS-transitions head to discarding BEFORE scanning claims, keeps head fenced in discarding, and refuses transition back to running"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-store.test.ts",
+            "name": "AT3b: finalizeCompletedRunAsync succeeds idempotently when a concurrent tab already cleaned up a confirmed run (not_found)"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-store.test.ts",
+            "name": "AT4: persistNewRunPlanAsync commits plan and initial head (ifMatch: null) BEFORE any post-write scope read and rejects duplicate runId with AttemptConflictError"
+          },
+          {
             "file": "scripts/architecture.test.ts",
             "name": "enforces R6.4d-3 single-authority journal transitions, zero direct rondo-stacks JournalStore mutations, and retained aggregate RMW locks"
           }

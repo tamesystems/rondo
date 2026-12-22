@@ -227,9 +227,12 @@ describe('R5.8 — Single Durable Lifecycle, JournalStore.list(prefix), Media/Pr
       nowMs: 1_700_000_000_000,
     })
     const inspected = await inspectJournalRunsAsync(orphanSpecId, env)
-    expect(inspected.status).toBe('corrupt')
-    if (inspected.status === 'corrupt') {
-      expect(inspected.message).toContain('Orphaned')
+    expect(inspected.status).toBe('ok')
+    if (inspected.status === 'ok') {
+      expect(inspected.runs).toHaveLength(1)
+      expect(inspected.runs[0]?.runId).toBe('tx-orphan-run')
+      expect(inspected.runs[0]?.status).toBe('paused_unconfirmed')
+      expect(inspected.runs[0]?.steps[0]?.message).toContain('Orphaned')
     }
   })
 

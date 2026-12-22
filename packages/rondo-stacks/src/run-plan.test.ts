@@ -28,6 +28,7 @@ import {
 import { createRunPlanAsync } from './run-store.ts'
 import { executeJournalRun } from './transaction-runner.ts'
 import {
+  assertRunHeadRunningAsync,
   buildFrozenEvalContext,
   buildPersistedRunPlan,
   cleanupTerminalRunRecordsAsync,
@@ -38,12 +39,13 @@ import {
   persistRunPlanOnceAsync,
   persistUnitManifestOnceAsync,
   putLocalStepReceiptAsync,
-  putRunLifecycleAsync,
-  runLifecycleScopeKey,
+  readRunHeadAsync,
+  runHeadScopeKey,
   runLocalStepScopeKey,
   runOutputRepairScopeKey,
   runPlanScopeKey,
   runUnitManifestScopeKey,
+  transitionRunHeadAsync,
   type PersistedRunPlan,
   type RunPlanUnitManifestItem,
 } from './run-plan.ts'
@@ -508,7 +510,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
     async function seedAndRepairFullRun() {
       const fx = makePlanFixture({ initialStatus: 'queued' })
       await persistRunPlanOnceAsync(fx.plan, fx.store)
-      await putRunLifecycleAsync(fx.scope, fx.plan.runId, 'running', 1_020, fx.store)
+      await transitionRunHeadAsync(fx.scope, fx.plan.runId, 'running', fx.store, 1_020)
       await putLocalStepReceiptAsync(
         fx.scope,
         fx.plan.runId,
@@ -781,7 +783,8 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
         { status: 'confirmed', output: { fresh: true }, updatedAtMs: 1_020 },
         fx.store,
       )
-      await putRunLifecycleAsync(fx.scope, fx.plan.runId, 'discarded', 1_030, fx.store)
+      await transitionRunHeadAsync(fx.scope, fx.plan.runId, 'discarding', fx.store, 1_030)
+      await transitionRunHeadAsync(fx.scope, fx.plan.runId, 'discarded', fx.store, 1_040)
       const discarded = await loadSingleProjectedRunAsync(fx.scope, fx.plan.runId, fx.store, 'live')
       expect(discarded.status === 'ok' ? discarded.run.status : '').toBe('discarded')
     })
@@ -857,24 +860,32 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       })
 
       const scopeRes = await loadScopeProjectedRunsAsync(fx.scope, fx.store, 'reload')
-      expect(scopeRes.status).toBe('corrupt')
-      if (scopeRes.status === 'corrupt') {
-        expect(scopeRes.message).toContain('Orphaned')
+      expect(scopeRes.status).toBe('ok')
+      if (scopeRes.status === 'ok') {
+        expect(scopeRes.orphans).toHaveLength(1)
+        expect(scopeRes.orphans[0]?.runId).toBe(entry.runId)
+        expect(scopeRes.orphans[0]?.message).toContain('Orphaned')
+        expect(scopeRes.runs).toHaveLength(1)
+        expect(scopeRes.runs[0]?.status).toBe('paused_unconfirmed')
+        expect(scopeRes.runs[0]?.steps[0]?.message).toContain('Orphaned')
       }
 
       const singleRes = await loadSingleProjectedRunAsync(fx.scope, entry.runId, fx.store, 'reload')
       expect(singleRes.status).toBe('corrupt')
     })
 
-    it('fails closed on quarantined orphaned claim with no parent plan', async () => {
+    it('quarantines quarantined orphaned claim per-run in scope load and fails closed on single-run load', async () => {
       const fx = makePlanFixture()
       const orphanKey = transactionStepScopeKey(fx.scope, 'orphan-quar', 'createHeader')
       await fx.casKv.cas(orphanKey, null, '<<<corrupt claim>>>')
 
       const scopeRes = await loadScopeProjectedRunsAsync(fx.scope, fx.store, 'reload')
-      expect(scopeRes.status).toBe('corrupt')
-      if (scopeRes.status === 'corrupt') {
-        expect(scopeRes.message).toContain('Orphaned')
+      expect(scopeRes.status).toBe('ok')
+      if (scopeRes.status === 'ok') {
+        expect(scopeRes.orphans).toHaveLength(1)
+        expect(scopeRes.orphans[0]?.runId).toBe('orphan-quar')
+        expect(scopeRes.orphans[0]?.message).toContain('Orphaned')
+        expect(scopeRes.runs[0]?.status).toBe('paused_unconfirmed')
       }
 
       const singleRes = await loadSingleProjectedRunAsync(
@@ -916,7 +927,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       expect(badRepair.status).toBe('corrupt')
 
       // Corrupt JSON at a sub-record fails closed
-      await fx.casKv.cas(runLifecycleScopeKey(fx.scope, 'run-corrupt-sub'), null, '{bad')
+      await fx.casKv.cas(`d/${runHeadScopeKey(fx.scope, 'run-corrupt-sub')}`, null, '{bad')
       const badSub = await loadScopeProjectedRunsAsync(fx.scope, fx.store, 'reload')
       expect(badSub.status).toBe('corrupt')
     })
@@ -947,8 +958,9 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       await persistRunPlanOnceAsync(fx.plan, fx.store)
       await persistRunPlanOnceAsync(siblingPlan, fx.store)
 
-      // Target run sub-records: state, units, repair, local
-      await putRunLifecycleAsync(fx.scope, 'run-1', 'discarded', 1_900, fx.store)
+      // Target run sub-records: head, units, repair, local
+      await transitionRunHeadAsync(fx.scope, 'run-1', 'discarding', fx.store, 1_890)
+      await transitionRunHeadAsync(fx.scope, 'run-1', 'discarded', fx.store, 1_900)
       await putLocalStepReceiptAsync(
         fx.scope,
         'run-1',
@@ -1009,7 +1021,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       })
 
       // Sibling run ('run-10') sub-records and claims must survive untouched
-      await putRunLifecycleAsync(fx.scope, 'run-10', 'running', 2_050, fx.store)
+      await transitionRunHeadAsync(fx.scope, 'run-10', 'running', fx.store, 2_050)
       await putLocalStepReceiptAsync(
         fx.scope,
         'run-10',
@@ -1033,7 +1045,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
 
       // Target plan, all sub-records, and all claims are completely removed
       expect(await fx.store.data.getData(runPlanScopeKey(fx.scope, 'run-1'))).toBeNull()
-      expect(await fx.store.data.getData(runLifecycleScopeKey(fx.scope, 'run-1'))).toBeNull()
+      expect(await fx.store.data.getData(runHeadScopeKey(fx.scope, 'run-1'))).toBeNull()
       expect(
         await fx.store.data.getData(runLocalStepScopeKey(fx.scope, 'run-1', 'checkFresh')),
       ).toBeNull()
@@ -1090,7 +1102,8 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
 
     it('cleans leftover sub-records and retained terminal claims even if the plan was already deleted', async () => {
       const fx = makePlanFixture({ runId: 'run-partial' })
-      await putRunLifecycleAsync(fx.scope, 'run-partial', 'discarded', 1_500, fx.store)
+      await transitionRunHeadAsync(fx.scope, 'run-partial', 'discarding', fx.store, 1_490)
+      await transitionRunHeadAsync(fx.scope, 'run-partial', 'discarded', fx.store, 1_500)
       await seedClaim({
         store: fx.store,
         scopeKey: transactionStepScopeKey(fx.scope, 'run-partial', 'createHeader'),
@@ -1111,7 +1124,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
         deletedSubRecords: 1,
         releasedClaims: 1,
       })
-      expect(await fx.store.data.getData(runLifecycleScopeKey(fx.scope, 'run-partial'))).toBeNull()
+      expect(await fx.store.data.getData(runHeadScopeKey(fx.scope, 'run-partial'))).toBeNull()
       expect(
         await fx.store.read(transactionStepScopeKey(fx.scope, 'run-partial', 'createHeader')),
       ).toBeNull()
@@ -1603,6 +1616,191 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       expect(halted.blobRefs[0]?.revision).toBe(blockingRecord.revision)
       expect(await conflictFx.blobStore.get(cBlobId)).toBeDefined()
       expect(conflictFx.uploadCalls).toHaveLength(0)
+    })
+  })
+
+  describe('A10-1b: per-run orphan quarantine and plan-last cleanup order', () => {
+    it('AT2: quarantines orphaned blocking claim per-run without failing healthy sibling run in the same scope', async () => {
+      const fx = makePlanFixture({ runId: 'run-good', createdAt: 1_000 })
+      await persistRunPlanOnceAsync(fx.plan, fx.store)
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, 'run-orphan', 'createHeader'),
+        attemptId: 'att-orphan-1',
+        status: 'uncertain',
+        message: 'Orphaned claim without plan',
+        nowMs: 2_000,
+      })
+
+      const res = await loadScopeProjectedRunsAsync(fx.scope, fx.store, 'reload')
+      expect(res.status).toBe('ok')
+      if (res.status === 'ok') {
+        const good = res.runs.find((r) => r.runId === 'run-good')
+        const orphan = res.runs.find((r) => r.runId === 'run-orphan')
+        expect(good?.runId).toBe('run-good')
+        expect(res.plans['run-good']?.planHash).toBe(fx.plan.planHash)
+        expect(res.plans['run-orphan']).toBeUndefined()
+        expect(res.orphans).toHaveLength(1)
+        expect(res.orphans[0]?.runId).toBe('run-orphan')
+        expect(orphan?.status).toBe('paused_unconfirmed')
+        expect(orphan?.steps[0]?.status).toBe('uncertain')
+        expect(orphan?.steps[0]?.message).toContain('Orphaned')
+      }
+    })
+
+    it('enforces CAS head state machine transitions, monotonic epoch, and assertRunHeadRunningAsync fencing', async () => {
+      const fx = makePlanFixture({ runId: 'run-head-fsm' })
+      expect(await readRunHeadAsync(fx.scope, 'run-head-fsm', fx.store)).toBeNull()
+      await expect(
+        assertRunHeadRunningAsync(fx.scope, 'run-head-fsm', undefined, fx.store),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      // Illegal initial transitions fail closed
+      await expect(
+        transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'completed', fx.store, 1_000),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+      await expect(
+        transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'discarded', fx.store, 1_000),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+      await expect(
+        transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'gc', fx.store, 1_000),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      // Legal initial -> running (epoch 1) -> running (epoch 2)
+      const t1 = await transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'running', fx.store, 1_010)
+      expect(t1.head).toEqual({ epoch: 1, state: 'running', updatedAtMs: 1_010 })
+      const ok1 = await assertRunHeadRunningAsync(fx.scope, 'run-head-fsm', 1, fx.store)
+      expect(ok1.head.epoch).toBe(1)
+      await expect(
+        assertRunHeadRunningAsync(fx.scope, 'run-head-fsm', 2, fx.store),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      // Stale ifMatch or wrong expectedEpoch is rejected
+      await expect(
+        transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'running', fx.store, 1_015, {
+          ifMatch: 'stale-rev',
+        }),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+      await expect(
+        transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'running', fx.store, 1_015, {
+          expectedEpoch: 99,
+        }),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      const t2 = await transitionRunHeadAsync(
+        fx.scope,
+        'run-head-fsm',
+        'running',
+        fx.store,
+        1_020,
+        {
+          expectedEpoch: 1,
+        },
+      )
+      expect(t2.head.epoch).toBe(2)
+
+      // running -> discarding (epoch 3) fences out assertRunHeadRunningAsync and refuses -> running
+      const t3 = await transitionRunHeadAsync(
+        fx.scope,
+        'run-head-fsm',
+        'discarding',
+        fx.store,
+        1_030,
+      )
+      expect(t3.head).toEqual({ epoch: 3, state: 'discarding', updatedAtMs: 1_030 })
+      await expect(
+        assertRunHeadRunningAsync(fx.scope, 'run-head-fsm', undefined, fx.store),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+      await expect(
+        transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'running', fx.store, 1_035),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      // discarding -> discarded (epoch 4) -> gc (epoch 5), refusing -> running at every step
+      const t4 = await transitionRunHeadAsync(
+        fx.scope,
+        'run-head-fsm',
+        'discarded',
+        fx.store,
+        1_040,
+      )
+      expect(t4.head.epoch).toBe(4)
+      await expect(
+        transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'running', fx.store, 1_045),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+      const t5 = await transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'gc', fx.store, 1_050)
+      expect(t5.head.epoch).toBe(5)
+      await expect(
+        transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'running', fx.store, 1_055),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      // completed -> gc is legal, completed -> running is forbidden
+      await transitionRunHeadAsync(fx.scope, 'run-head-done', 'running', fx.store, 2_000)
+      const tc = await transitionRunHeadAsync(
+        fx.scope,
+        'run-head-done',
+        'completed',
+        fx.store,
+        2_010,
+      )
+      expect(tc.head.epoch).toBe(2)
+      await expect(
+        transitionRunHeadAsync(fx.scope, 'run-head-done', 'running', fx.store, 2_015),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+      const tgc = await transitionRunHeadAsync(fx.scope, 'run-head-done', 'gc', fx.store, 2_020)
+      expect(tgc.head.epoch).toBe(3)
+
+      // Corrupt head returns 'corrupt' and fails closed
+      await fx.casKv.cas(`d/${runHeadScopeKey(fx.scope, 'run-head-corrupt')}`, null, '{bad')
+      expect(await readRunHeadAsync(fx.scope, 'run-head-corrupt', fx.store)).toBe('corrupt')
+      await expect(
+        assertRunHeadRunningAsync(fx.scope, 'run-head-corrupt', undefined, fx.store),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+    })
+
+    it('AT3: cleanupTerminalRunRecordsAsync releases terminal claims FIRST, deletes sub-records SECOND, and deletes plan LAST', async () => {
+      const fx = makePlanFixture({ runId: 'run-order', createdAt: 1_000 })
+      await persistRunPlanOnceAsync(fx.plan, fx.store)
+      await putLocalStepReceiptAsync(
+        fx.scope,
+        'run-order',
+        'checkFresh',
+        { status: 'confirmed', output: { fresh: true }, updatedAtMs: 1_050 },
+        fx.store,
+      )
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, 'run-order', 'createHeader'),
+        attemptId: 'att-order-1',
+        status: 'confirmed',
+        output: { docNo: 'DOC-ORD' },
+        nowMs: 1_100,
+      })
+
+      const events: string[] = []
+      const planKey = runPlanScopeKey(fx.scope, 'run-order')
+      const origClear = fx.store.clear.bind(fx.store)
+      const origDeleteData = fx.store.data.deleteData.bind(fx.store.data)
+      vi.spyOn(fx.store, 'clear').mockImplementation(async (scopeKey, expectedRevision, opts) => {
+        events.push(`clear:${scopeKey}`)
+        return origClear(scopeKey, expectedRevision, opts)
+      })
+      vi.spyOn(fx.store.data, 'deleteData').mockImplementation(async (key, opts) => {
+        events.push(key === planKey ? `delete-plan:${key}` : `delete-sub:${key}`)
+        return origDeleteData(key, opts)
+      })
+
+      const first = await cleanupTerminalRunRecordsAsync(fx.scope, 'run-order', fx.store, fx.env)
+      expect(first.deletedPlan).toBe(true)
+      expect(first.releasedClaims).toBe(1)
+      expect(events[0]).toMatch(/^clear:/)
+      expect(events.at(-1)).toBe(`delete-plan:${planKey}`)
+      const lastSubIdx = events.findLastIndex((e) => e.startsWith('delete-sub:'))
+      const planIdx = events.indexOf(`delete-plan:${planKey}`)
+      expect(lastSubIdx).toBeGreaterThan(0)
+      expect(lastSubIdx).toBeLessThan(planIdx)
+
+      const second = await cleanupTerminalRunRecordsAsync(fx.scope, 'run-order', fx.store, fx.env)
+      expect(second).toEqual({ deletedPlan: false, deletedSubRecords: 0, releasedClaims: 0 })
     })
   })
 })

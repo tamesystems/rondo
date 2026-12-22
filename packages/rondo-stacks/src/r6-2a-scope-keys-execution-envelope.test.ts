@@ -245,14 +245,16 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys & Bound Execution Envelop
       expect(recvV2Journal.runs.map((r) => r.runId)).toEqual(['tx.2026.1'])
     }
 
-    // Meanwhile, branch `00030` on `recv` DOES detect its own genuine orphaned print claim.
+    // Meanwhile, branch `00030` on `recv` DOES detect and quarantine its own genuine orphaned print claim.
     const branch30Journal = await inspectJournalRunsAsync(
       { stackId: 'recv', branchPlant: '00030' },
       env,
     )
-    expect(branch30Journal.status).toBe('corrupt')
-    if (branch30Journal.status === 'corrupt') {
-      expect(branch30Journal.message).toContain('Orphaned')
+    expect(branch30Journal.status).toBe('ok')
+    if (branch30Journal.status === 'ok') {
+      expect(branch30Journal.runs).toHaveLength(1)
+      expect(branch30Journal.runs[0]?.status).toBe('paused_unconfirmed')
+      expect(branch30Journal.runs[0]?.steps[0]?.message).toContain('Orphaned')
     }
   })
 

@@ -20,13 +20,15 @@ type Step = Spec.TransactionStepSpec
 type Ref = BR.TemplateTokenRef
 type O = PR.ProjectRunOptions
 type Units = readonly RunPlanUnitManifestItem[]
-type Life = NonNullable<O['lifecycleStatus']>
+type Head = RunHeadState
+type HOpt = TransitionRunHeadOptions
+type HCur = { readonly head: RunHeadRecord; readonly revision: string } | null
 type Loc = PR.LocalStepRecord
 type Rep = PR.ProjectedOutputRepair
 type CK = 'tx-step' | 'tx-unit' | 'tx-blob' | 'tx-print'
 type CG = readonly [CK, number, readonly DE.JournalRecord[]]
 type Sub = {
-  lifecycleStatus?: Life
+  head?: RunHeadRecord
   localSteps: Record<string, Loc>
   unitManifests: Record<string, Units>
   outputRepairs: Rep[]
@@ -34,11 +36,25 @@ type Sub = {
 type Plan = PersistedRunPlan
 type PM = Map<string, Plan>
 type SM = Map<string, Sub>
-type CCtx = { s: S; known: Set<string>; byRun: Map<string, PR.RunClaimInput[]> }
+type CM = Map<string, PR.RunClaimInput[]>
+type CCtx = { s: S; known: Set<string>; byRun: CM; orphans: OrphanRunClaim[] }
 type FK = 'state' | 'user' | 'roles' | 'tags' | 'operatingContext' | 'lastResponse'
 export type PlanBlobRef = PR.ImmutableRunPlan['blobRefs'][number]
 export type RunPlanUnitManifestItem = NonNullable<O['unitManifests']>[string][number]
-export type RunLifecycleStatus = Life
+export type RunHeadState = NonNullable<O['lifecycleStatus']>
+export type RunHeadRecord = {
+  readonly epoch: number
+  readonly state: Head
+  readonly updatedAtMs: number
+}
+export type TransitionRunHeadOptions =
+  | { readonly ifMatch: string | null; readonly expectedEpoch: number | null }
+  | { readonly expectedEpoch: number }
+  | { readonly ifMatch: string | null }
+export type OrphanRunClaim = Pick<
+  DE.JournalRecord,
+  'scopeKey' | 'attemptId' | 'revision' | 'status' | 'updatedAtMs'
+> & { readonly runId: string; readonly message: string }
 export type FrozenRunInputs = Pick<EvalContext, FK>
 export type PersistedRunPlan = PR.ImmutableRunPlan & {
   readonly schemaVersion: typeof EE.EXECUTION_ENVELOPE_SCHEMA_VERSION
@@ -62,6 +78,12 @@ export type LoadSingleRunResult = Awaited<ReturnType<typeof loadSingleProjectedR
 export type CleanupTerminalRunResult = Awaited<ReturnType<typeof cleanupTerminalRunRecordsAsync>>
 const ARITY: Record<CK, number> = { 'tx-step': 2, 'tx-unit': 3, 'tx-blob': 4, 'tx-print': 2 }
 const AR = Object.entries(ARITY) as [CK, number][]
+const HEAD_STATES = new Set<unknown>('running,discarding,discarded,completed,gc'.split(','))
+const HNEXT = new Set(
+  'running>running,running>discarding,running>completed,discarding>discarded,discarding>gc,discarded>gc,completed>gc'.split(
+    ',',
+  ),
+)
 const KINDS = new Set<unknown>('orchestration,mediaUpload,forEach,printLabel,freshness'.split(','))
 const BKS = new Set('stepId,attachmentIndex,blobId,fileName,mimeType'.split(','))
 const CORRUPT = 'Durable transaction journal contains malformed run plan or sub-record.'
@@ -87,7 +109,7 @@ function pick<T>(m: RO<T> | undefined, ks: Set<string>) {
   return Object.fromEntries(ent) as Record<string, T>
 }
 export const runPlanScopeKey = (s: S, id: string) => key('tx-run', s, id)
-export const runLifecycleScopeKey = (s: S, id: string) => key('tx-run', s, id, 'state')
+export const runHeadScopeKey = (s: S, id: string) => key('tx-run', s, id, 'head')
 export const runUnitManifestScopeKey = (s: S, r: string, t: string) =>
   key('tx-run', s, r, 'units', t)
 export const runLocalStepScopeKey = (s: S, r: string, t: string) => key('tx-run', s, r, 'local', t)
@@ -162,20 +184,83 @@ export function buildFrozenEvalContext(p: Plan, steps: RO<unknown>, m?: FrozenEv
   const [tagSpecs, derivedDefs] = [m?.tagSpecs ?? m?.tags, m?.derivedDefs ?? m?.derived]
   return { ...p.frozenInputs, steps, tagSpecs, derivedDefs, item: m?.item, now: m?.now }
 }
-const put = (store: St, scopeKey: string, payload: unknown, once?: true) =>
-  putIdx({ store, scopeKey, payload, ...(once ? { ifMatch: null } : {}) })
+const put = (store: St, scopeKey: string, payload: unknown, ifMatch: string | null) =>
+  putIdx({ store, scopeKey, payload, ifMatch })
 const ps = (p: Plan): S =>
   p.branchPlant ? { stackId: p.specId, branchPlant: p.branchPlant } : p.specId
 export const persistRunPlanOnceAsync = (p: Plan, st: St) =>
-  put(st, runPlanScopeKey(ps(p), p.runId), p, true)
+  put(st, runPlanScopeKey(ps(p), p.runId), p, null)
 export const persistUnitManifestOnceAsync = (s: S, r: string, t: string, u: Units, st: St) =>
-  put(st, runUnitManifestScopeKey(s, r, t), { units: freeze(u) }, true)
+  put(st, runUnitManifestScopeKey(s, r, t), { units: freeze(u) }, null)
 export const persistOutputRepairOnceAsync = (s: S, r: string, v: Rep, st: St) =>
-  put(st, runOutputRepairScopeKey(s, r, v.stepId, v.unitKey), freeze(v), true)
-export const putLocalStepReceiptAsync = (s: S, r: string, t: string, v: Loc, st: St) =>
-  put(st, runLocalStepScopeKey(s, r, t), freeze(v))
-export const putRunLifecycleAsync = (s: S, r: string, status: Life, updatedAtMs: number, st: St) =>
-  put(st, runLifecycleScopeKey(s, r), { status, updatedAtMs })
+  put(st, runOutputRepairScopeKey(s, r, v.stepId, v.unitKey), freeze(v), null)
+const headErr = (m: string, scopeKey: string, r?: string) =>
+  new DE.AttemptConflictError(m, r !== undefined ? { scopeKey, actualRevision: r } : { scopeKey })
+export async function putLocalStepReceiptAsync(s: S, r: string, t: string, v: Loc, st: St) {
+  const k = runLocalStepScopeKey(s, r, t)
+  const cur = await getIdx(st, k)
+  if (cur?.status === 'corrupt') {
+    throw headErr(`Local step receipt "${k}" is corrupt.`, k)
+  }
+  return put(st, k, freeze(v), cur ? cur.revision : null)
+}
+const parseHead = (v: unknown): RunHeadRecord | undefined =>
+  isRec(v) && HEAD_STATES.has(v['state']) && isIdx(v['epoch']) && Number.isFinite(v['updatedAtMs'])
+    ? freeze(v as unknown as RunHeadRecord)
+    : undefined
+export async function initRunHeadOnceAsync(s: S, id: string, epoch: number, now: number, st: St) {
+  const head: RunHeadRecord = freeze({ epoch, state: 'running', updatedAtMs: now })
+  return { head, revision: (await put(st, runHeadScopeKey(s, id), head, null)).revision }
+}
+export async function readRunHeadAsync(s: S, id: string, st: St) {
+  const e = await getIdx(st, runHeadScopeKey(s, id))
+  if (e === null) {
+    return null
+  }
+  const head = e.status === 'ok' ? parseHead(e.value) : undefined
+  return head ? { head, revision: e.revision } : ('corrupt' as const)
+}
+function checkHead(id: string, k: string, cur: HCur, next: Head, exp: number | null | undefined) {
+  if (exp !== undefined && exp !== null && cur?.head.epoch !== exp) {
+    throw headErr(`Run "${id}" head epoch mismatch (expected ${exp}).`, k, cur?.revision)
+  }
+  const okT =
+    cur === null ? okSt(next, 'running', 'discarding') : HNEXT.has(`${cur.head.state}>${next}`)
+  if (!okT) {
+    const from = cur ? cur.head.state : 'initial'
+    throw headErr(`Illegal run "${id}" head transition "${from}" -> "${next}".`, k, cur?.revision)
+  }
+}
+export async function transitionRunHeadAsync(
+  s: S,
+  id: string,
+  next: Head,
+  st: St,
+  now: number,
+  o?: HOpt,
+) {
+  const [k, cur] = [runHeadScopeKey(s, id), await readRunHeadAsync(s, id, st)]
+  if (cur === 'corrupt') {
+    throw headErr(`Run "${id}" head record is corrupt.`, k)
+  }
+  checkHead(id, k, cur, next, o && 'expectedEpoch' in o ? o.expectedEpoch : undefined)
+  const curRev = cur?.revision ?? null
+  const ifMatch = o && 'ifMatch' in o ? o.ifMatch : curRev
+  const head = freeze({ epoch: (cur?.head.epoch ?? 0) + 1, state: next, updatedAtMs: now })
+  return { head, revision: (await put(st, k, head, ifMatch)).revision }
+}
+export async function assertRunHeadRunningAsync(s: S, id: string, exp: number | undefined, st: St) {
+  const k = runHeadScopeKey(s, id)
+  const cur = await readRunHeadAsync(s, id, st)
+  if (cur === null || cur === 'corrupt') {
+    throw headErr(`Run "${id}" head ${cur === 'corrupt' ? 'is corrupt' : 'is missing'}.`, k)
+  } else if (cur.head.state !== 'running') {
+    throw headErr(`Run "${id}" is "${cur.head.state}" and no longer running.`, k, cur.revision)
+  } else if (exp !== undefined && cur.head.epoch !== exp) {
+    throw headErr(`Run "${id}" head epoch ${cur.head.epoch} != ${exp}.`, k, cur.revision)
+  }
+  return cur
+}
 const okSt = (v: unknown, a: string, b: string) => v === a || v === b
 const isArr = (v: unknown, fn: (x: unknown) => boolean) => Array.isArray(v) && v.every(fn)
 const okStepB = (v: Rec) =>
@@ -211,10 +296,12 @@ function parsePlan(raw: unknown, id: string): Plan | undefined {
   return okP ? freeze(raw as unknown as Plan) : undefined
 }
 const putRec = <T>(m: Record<string, T>, k: string, v: unknown) => ((m[k] = v as T), true)
-const setLife = (b: Sub, v: unknown) => ((b.lifecycleStatus = v as Life), true)
+const setHead = (b: Sub, v: unknown) => {
+  const h = parseHead(v)
+  return h !== undefined ? ((b.head = h), true) : false
+}
 const SUBS: Record<string, (b: Sub, v: Rec, n: number, t: string, u?: string) => boolean> = {
-  state: (b, v, n) =>
-    n === 2 && okSt(v['status'], 'running', 'discarded') && setLife(b, v['status']),
+  head: (b, v, n) => n === 2 && setHead(b, v),
   units: (b, v, n, t) =>
     n === 3 && !!t && isArr(v['units'], okUnit) && putRec(b.unitManifests, t, v['units']),
   local: (b, v, n, t) =>
@@ -246,16 +333,52 @@ const listClaims = (st: St, s: S, id?: string): Promise<CG[]> =>
   Promise.all(AR.map(async ([k, a]) => [k, a, await st.list(pfxOf(k, s, id))] as const))
 const fetchRun = (s: S, id: string, st: St, pk = runPlanScopeKey(s, id)) =>
   Promise.all([getIdx(st, pk), listIdx(st, `${pk}|`), listClaims(st, s, id)])
+const OKIND: RO<PR.ProjectedRun['steps'][number]['kind']> = {
+  'tx-unit': 'forEach',
+  'tx-blob': 'mediaUpload',
+  'tx-print': 'printLabel',
+}
+type SynSt = PR.ProjectedRun['status']
+type SynSteps = PR.ProjectedRun['steps']
+type Pair = [number, number]
+export function makeSyntheticRun(s: S, id: string, st: SynSt, steps: SynSteps, at: Pair) {
+  const { stackId, branchPlant: raw } = SK.resolveEffectScope(s)
+  const bp = raw !== SK.UNSPECIFIED_BRANCH_PLANT ? { branchPlant: raw } : {}
+  const txId = st === 'paused_unconfirmed' ? '__orphaned__' : ''
+  const base = { schemaVersion: VER, runId: id, specId: stackId, ...bp, transactionId: txId }
+  const label = txId ? `Orphaned run (${id})` : id
+  const meta = { label, status: st, currentStepIndex: 0, steps, stepOutputs: {}, blobRefs: [] }
+  return { ...base, ...meta, createdAt: at[0], updatedAt: at[1] } as PR.ProjectedRun
+}
+function buildOrphanRun(s: S, runId: string, list: readonly OrphanRunClaim[]): PR.ProjectedRun {
+  const times = list.map((x) => x.updatedAtMs)
+  const steps = list.map((o, i) => {
+    const kind = OKIND[SK.parseEffectScopeKey(o.scopeKey)?.kind ?? ''] ?? 'orchestration'
+    const tok = { scopeKey: o.scopeKey, attemptId: o.attemptId, revision: o.revision }
+    const m = { stepId: `orphan-${i + 1}`, label: 'Orphaned transaction claim', kind, attempts: 1 }
+    const end = { status: 'uncertain' as const, message: o.message, updatedAt: o.updatedAtMs }
+    return { ...m, ...tok, ...end }
+  })
+  const at: Pair = [Math.min(...times), Math.max(...times)]
+  return makeSyntheticRun(s, runId, 'paused_unconfirmed', steps, at)
+}
 function addClaim(g: CG, r: DE.JournalRecord, c: CCtx) {
   const sg = matchKey(r.scopeKey, g[0], c.s, g[1])
   if (!sg?.[0]) {
     return undefined
-  } else if (!c.known.has(sg[0])) {
-    const orphan = `Orphaned ${r.status} transaction claim "${r.scopeKey}" has no parent run plan.`
-    return isBlk(r.status) ? orphan : undefined
+  }
+  const message = r.status === 'quarantined' ? (r.quarantineReason ?? r.message) : r.message
+  if (!c.known.has(sg[0])) {
+    if (isBlk(r.status)) {
+      const base = `Orphaned ${r.status} transaction claim "${r.scopeKey}" has no parent run plan.`
+      const tok = { scopeKey: r.scopeKey, attemptId: r.attemptId, revision: r.revision }
+      const rest = { status: r.status, updatedAtMs: r.updatedAtMs }
+      const msg = message ? `${base} ${message}` : base
+      c.orphans.push({ runId: sg[0], ...tok, ...rest, message: msg })
+    }
+    return undefined
   }
   const target = claimTarget(g[0], sg)
-  const message = r.status === 'quarantined' ? (r.quarantineReason ?? r.message) : r.message
   const x = target && { ...r, target, message }
   return x ? (c.byRun.set(sg[0], [...(c.byRun.get(sg[0]) ?? []), x]), undefined) : CORRUPT
 }
@@ -274,18 +397,25 @@ function parseEntry(s: S, e: E, plans: PM, subs: SM) {
 function projectEntries(s: S, entries: readonly E[], groups: readonly CG[], mode: M) {
   const [plansById, subByRun]: [PM, SM] = [new Map(), new Map()]
   const eErr = entries.map((e) => parseEntry(s, e, plansById, subByRun)).find(Boolean)
-  const c: CCtx = { s, known: new Set(plansById.keys()), byRun: new Map() }
+  const c: CCtx = { s, known: new Set(plansById.keys()), byRun: new Map(), orphans: [] }
   const err = eErr ?? groups.flatMap((g) => g[2].map((r) => addClaim(g, r, c))).find(Boolean)
   if (err) {
     return bad(err)
   }
-  const sorted = [...plansById.values()].sort(
-    (a, b) => a.createdAt - b.createdAt || (a.runId < b.runId ? -1 : Number(a.runId > b.runId)),
-  )
-  const runs = sorted.map((p) =>
-    PR.projectRun(p, c.byRun.get(p.runId) ?? [], { mode, ...subByRun.get(p.runId) }),
-  )
-  return { status: 'ok' as const, runs, plans: Object.fromEntries(sorted.map((p) => [p.runId, p])) }
+  const cmp = (a: { createdAt: number; runId: string }, b: { createdAt: number; runId: string }) =>
+    a.createdAt - b.createdAt || (a.runId < b.runId ? -1 : Number(a.runId > b.runId))
+  const sorted = [...plansById.values()].sort(cmp)
+  const runs = sorted.map((p) => {
+    const [sub, h] = [subByRun.get(p.runId), subByRun.get(p.runId)?.head]
+    const skip = h?.state === 'running' && h.epoch === 0 && p.initialStatus === 'queued'
+    const opts = { mode, ...sub, lifecycleStatus: skip ? undefined : h?.state }
+    return PR.projectRun(p, c.byRun.get(p.runId) ?? [], opts)
+  })
+  const byO = new Map<string, OrphanRunClaim[]>()
+  c.orphans.forEach((o) => byO.set(o.runId, [...(byO.get(o.runId) ?? []), o]))
+  const oRuns = [...byO.entries()].map(([id, list]) => buildOrphanRun(s, id, list)).sort(cmp)
+  const plans = Object.fromEntries(sorted.map((p) => [p.runId, p]))
+  return { status: 'ok' as const, runs: [...runs, ...oRuns], plans, orphans: c.orphans }
 }
 async function tryLoad<T>(fn: () => Promise<T>) {
   try {
@@ -305,8 +435,11 @@ export const loadSingleProjectedRunAsync = (s: S, id: string, st: St, mode: M) =
   tryLoad(async () => {
     const [pe, se, g] = await fetchRun(s, id, st)
     const res = projectEntries(s, pe ? [pe, ...se] : se, g, mode)
-    if (res.status === 'corrupt' || !pe) {
-      return res.status === 'corrupt' ? res : { status: 'not_found' as const }
+    if (res.status === 'corrupt') {
+      return res
+    }
+    if (!pe) {
+      return res.orphans[0] ? bad(res.orphans[0].message) : { status: 'not_found' as const }
     }
     const [plan, run] = [res.plans[id], res.runs[0]]
     return plan && run ? { status: 'ok' as const, plan, run } : bad(CORRUPT)
@@ -320,12 +453,24 @@ export async function cleanupTerminalRunRecordsAsync(s: S, id: string, store: St
     const meta = { scopeKey, existingAttemptId: attemptId, existingStatus: status }
     throw new DE.AttemptConflictError(`Cannot clean up "${id}" with ${status} claim.`, meta)
   }
-  const del = ({ key: scopeKey, revision: ifMatch, status }: E) =>
-    delIdx({ store, scopeKey, ifMatch, allowQuarantined: status === 'corrupt' })
-  await (pe && del(pe))
-  const subs = se.filter((e) => matchKey(e.key, 'tx-run', s)?.[0] === id)
-  await Promise.all(subs.map(del))
+  const del = async ({ key: scopeKey, revision: ifMatch, status }: E) => {
+    try {
+      await delIdx({ store, scopeKey, ifMatch, allowQuarantined: status === 'corrupt' })
+      return true
+    } catch (caught: unknown) {
+      if (DE.isAttemptConflictError(caught) && (await getIdx(store, scopeKey)) === null) {
+        return false
+      }
+      throw caught
+    }
+  }
   const rel = await Promise.all(term.map((token) => relTerm({ store, token, env })))
-  const releasedClaims = rel.filter(Boolean).length
-  return { deletedPlan: pe !== null, deletedSubRecords: subs.length, releasedClaims }
+  const subs = se.filter((e) => matchKey(e.key, 'tx-run', s)?.[0] === id)
+  const delSubs = await Promise.all(subs.map(del))
+  const deletedPlan = pe !== null && (await del(pe))
+  return {
+    deletedPlan,
+    deletedSubRecords: delSubs.filter(Boolean).length,
+    releasedClaims: rel.filter(Boolean).length,
+  }
 }

@@ -9,7 +9,7 @@ import {
   type JournalStore,
 } from '@tamesystems/durable-effects'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { createMemoryBlobStore, releaseBlobOwnerBestEffort } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
@@ -27,7 +27,7 @@ import {
 } from './mutation-journal.ts'
 import {
   buildPersistedRunPlan,
-  runLifecycleScopeKey,
+  runHeadScopeKey,
   runLocalStepScopeKey,
   runOutputRepairScopeKey,
   runPlanScopeKey,
@@ -37,19 +37,22 @@ import {
   type RunPlanUnitManifestItem,
 } from './run-plan.ts'
 import {
+  assertRunHeadRunningAsync,
   createRunPlanAsync,
   discardRunPlanAsync,
-  ensureRunPlanPersistedAsync,
   finalizeCompletedRunAsync,
-  markRunLifecycleAsync,
+  persistNewRunPlanAsync,
   projectLiveRunAsync,
   projectScopeRunsAsync,
+  readRunHeadAsync,
   recordLocalStepOutcomeAsync,
   recordOutputRepairAsync,
   recoverProjectedRunsAsync,
+  resumeRunHeadAsync,
   stageForEachUnitManifestAsync,
+  transitionRunHeadAsync,
 } from './run-store.ts'
-import type { EffectScopeInput } from './scope-key.ts'
+import { effectScopeKey, type EffectScopeInput } from './scope-key.ts'
 import type { StackSpec, TransactionSpec } from './spec.ts'
 
 function createTrackingCasKv() {
@@ -308,14 +311,15 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
       expect(created.activeRuns).toHaveLength(1)
       expect(fx.casWritesByKey.get(planKey)).toBe(1)
 
-      // createRunPlanAsync is strictly write-once; ensureRunPlanPersistedAsync is idempotent without overwriting
+      // createRunPlanAsync & persistNewRunPlanAsync are strictly write-once without overwriting
       await expect(createRunPlanAsync(plan, fx.env)).rejects.toBeInstanceOf(AttemptConflictError)
-      const ensured = await ensureRunPlanPersistedAsync(plan, fx.env)
-      expect(ensured.plan.planHash).toBe(plan.planHash)
+      await expect(persistNewRunPlanAsync(plan, fx.env)).rejects.toBeInstanceOf(
+        AttemptConflictError,
+      )
       expect(fx.casWritesByKey.get(planKey)).toBe(1)
 
-      // Lifecycle marker + local freshness step + unit manifest + claims settle without touching plan key
-      const started = await markRunLifecycleAsync(fx.scope, plan.runId, 'running', fx.env)
+      // CAS head resume + local freshness step + unit manifest + claims settle without touching plan key
+      const started = await resumeRunHeadAsync(fx.scope, plan.runId, fx.env)
       expect(started.run.status).toBe('running')
 
       const afterFresh = await recordLocalStepOutcomeAsync(
@@ -428,37 +432,37 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
       expect(await projectLiveRunAsync(fx.scope, 'run-missing', fx.env)).toBeUndefined()
     })
 
-    it('ensureRunPlanPersistedAsync creates a missing plan once and rejects mismatched planHash for an existing runId', async () => {
+    it('persistNewRunPlanAsync commits plan and initial head once, rejects duplicates, and resolves cleanly before any post-write scope read', async () => {
       const fx = createFixture()
-      const plan = fx.buildPlan({ runId: 'run-ensure' })
+      const plan = fx.buildPlan({ runId: 'run-persist-once' })
       const planKey = `d/${runPlanScopeKey(fx.scope, plan.runId)}`
 
-      const first = await ensureRunPlanPersistedAsync(plan, fx.env)
-      expect(first.run.runId).toBe('run-ensure')
+      const first = await persistNewRunPlanAsync(plan, fx.env)
+      expect(first.committed).toBe(true)
+      expect(first.plan.runId).toBe('run-persist-once')
+      expect(first.head.state).toBe('running')
+      expect(first.head.epoch).toBe(1)
       expect(fx.casWritesByKey.get(planKey)).toBe(1)
 
-      const tampered: PersistedRunPlan = {
-        ...plan,
-        planHash: 'different-plan-hash',
-      }
-      await expect(ensureRunPlanPersistedAsync(tampered, fx.env)).rejects.toBeInstanceOf(
+      // Duplicate call for the same runId fails with AttemptConflictError without overwriting
+      await expect(persistNewRunPlanAsync(plan, fx.env)).rejects.toBeInstanceOf(
         AttemptConflictError,
       )
       expect(fx.casWritesByKey.get(planKey)).toBe(1)
 
-      // Concurrent ensureRunPlanPersistedAsync calls on a new runId settle with one single write
+      // Concurrent persistNewRunPlanAsync calls on a new runId commit strictly once
       const racePlan = fx.buildPlan({ runId: 'run-race' })
       const raceKey = `d/${runPlanScopeKey(fx.scope, racePlan.runId)}`
-      const [r1, r2] = await Promise.all([
-        ensureRunPlanPersistedAsync(racePlan, fx.env),
-        ensureRunPlanPersistedAsync(racePlan, fx.env),
+      const settled = await Promise.allSettled([
+        persistNewRunPlanAsync(racePlan, fx.env),
+        persistNewRunPlanAsync(racePlan, fx.env),
       ])
-      expect(r1.plan.planHash).toBe(racePlan.planHash)
-      expect(r2.plan.planHash).toBe(racePlan.planHash)
+      expect(settled.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+      expect(settled.filter((r) => r.status === 'rejected')).toHaveLength(1)
       expect(fx.casWritesByKey.get(raceKey)).toBe(1)
 
       // Blank stackId scope returns undefined and invalid step mutations fail closed
-      expect(await projectLiveRunAsync('', 'run-ensure', fx.env)).toBeUndefined()
+      expect(await projectLiveRunAsync('', 'run-persist-once', fx.env)).toBeUndefined()
       await expect(
         stageForEachUnitManifestAsync(fx.scope, plan.runId, 'createHeader', SAMPLE_UNITS, fx.env),
       ).rejects.toBeInstanceOf(AttemptConflictError)
@@ -785,7 +789,7 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
       expect(finalized.run.status).toBe('completed')
       expect(finalized.cleanup).toEqual({
         deletedPlan: true,
-        deletedSubRecords: 2,
+        deletedSubRecords: 3,
         releasedClaims: 4,
       })
       expect(finalized.activeRuns).toHaveLength(1)
@@ -886,12 +890,13 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
         output: { docNo: 'DOC-CD' },
         nowMs: 1_100,
       })
-      await markRunLifecycleAsync(fx.scope, plan.runId, 'discarded', fx.env)
+      await transitionRunHeadAsync(fx.scope, plan.runId, 'discarding', fx.store, fx.env.now())
+      await transitionRunHeadAsync(fx.scope, plan.runId, 'discarded', fx.store, fx.env.now())
 
       const recovered = await recoverProjectedRunsAsync(fx.scope, fx.env)
       expect(recovered).toEqual([])
       expect(await fx.store.data.getData(runPlanScopeKey(fx.scope, plan.runId))).toBeNull()
-      expect(await fx.store.data.getData(runLifecycleScopeKey(fx.scope, plan.runId))).toBeNull()
+      expect(await fx.store.data.getData(runHeadScopeKey(fx.scope, plan.runId))).toBeNull()
       expect(
         await fx.store.read(transactionStepScopeKey(fx.scope, plan.runId, 'createHeader')),
       ).toBeNull()
@@ -943,17 +948,21 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
         nowMs: 1_100,
       })
 
-      // Blocking claim prevents both markRunLifecycleAsync('discarded') and discardRunPlanAsync
-      await expect(
-        markRunLifecycleAsync(fx.scope, plan.runId, 'discarded', fx.env),
-      ).rejects.toBeInstanceOf(AttemptConflictError)
+      // Blocking claim prevents discardRunPlanAsync, while Dekker Step 1 fences head in 'discarding'
       await expect(discardRunPlanAsync(fx.scope, plan.runId, fx.env)).rejects.toBeInstanceOf(
         AttemptConflictError,
       )
+      await expect(
+        assertRunHeadRunningAsync(fx.scope, plan.runId, undefined, fx.store),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+      await expect(resumeRunHeadAsync(fx.scope, plan.runId, fx.env)).rejects.toBeInstanceOf(
+        AttemptConflictError,
+      )
 
-      // Plan, lifecycle marker, and staged blob remain completely untouched on refusal
+      // Plan and staged blob remain intact on refusal while head is fenced in 'discarding'
       expect(await fx.store.data.getData(runPlanScopeKey(fx.scope, plan.runId))).not.toBeNull()
-      expect(await fx.store.data.getData(runLifecycleScopeKey(fx.scope, plan.runId))).toBeNull()
+      const fencedHead = await readRunHeadAsync(fx.scope, plan.runId, fx.store)
+      expect(fencedHead && fencedHead !== 'corrupt' ? fencedHead.head.state : '').toBe('discarding')
       expect(await fx.blobStore.get(blobRef.blobId)).toBeDefined()
 
       // Operator attests the blocking claim as absent (clears the blocking claim)
@@ -979,13 +988,13 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
       expect(discarded.activeRuns[0]?.runId).toBe('run-keep')
 
       expect(await fx.store.data.getData(runPlanScopeKey(fx.scope, plan.runId))).toBeNull()
-      expect(await fx.store.data.getData(runLifecycleScopeKey(fx.scope, plan.runId))).toBeNull()
+      expect(await fx.store.data.getData(runHeadScopeKey(fx.scope, plan.runId))).toBeNull()
       expect(await fx.store.read(confirmedClaim.scopeKey)).toBeNull()
       expect(await fx.store.read(uncClaim.scopeKey)).toBeNull()
 
       // Staged blob stays readable until caller releases it strictly AFTER discard commits
       expect(await fx.blobStore.get(blobRef.blobId)).toBeDefined()
-      for (const ref of discarded.plan.blobRefs) {
+      for (const ref of discarded.plan?.blobRefs ?? []) {
         await releaseBlobOwnerBestEffort(fx.blobStore, ref.blobId, {
           runId: plan.runId,
           stepId: ref.stepId,
@@ -993,10 +1002,19 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
         })
       }
       expect(await fx.blobStore.get(blobRef.blobId)).toBeUndefined()
+
+      // Calling discardRunPlanAsync a second time succeeds idempotently
+      const secondDiscard = await discardRunPlanAsync(fx.scope, plan.runId, fx.env)
+      expect(secondDiscard.run.status).toBe('discarded')
+      expect(secondDiscard.cleanup).toEqual({
+        deletedPlan: false,
+        deletedSubRecords: 0,
+        releasedClaims: 0,
+      })
     })
   })
 
-  describe('AT5: fail-closed JournalCorruptionError on corrupt plans and orphaned blocking claims', () => {
+  describe('AT5: fail-closed JournalCorruptionError on corrupt plans and per-run orphan quarantine', () => {
     it('throws JournalCorruptionError when a persisted plan is corrupt JSON', async () => {
       const fx = createFixture()
       await fx.inner.cas(`d/${runPlanScopeKey(fx.scope, 'run-corrupt')}`, null, '{bad-json')
@@ -1012,7 +1030,7 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
       )
     })
 
-    it('throws JournalCorruptionError when an orphaned blocking claim exists without a parent plan', async () => {
+    it('quarantines orphaned blocking claim per-run as paused_unconfirmed while allowing healthy runs in the same scope', async () => {
       const fx = createFixture()
       await seedClaim({
         store: fx.store,
@@ -1022,12 +1040,162 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
         nowMs: 2_000,
       })
 
-      await expect(recoverProjectedRunsAsync(fx.scope, fx.env)).rejects.toBeInstanceOf(
-        JournalCorruptionError,
+      const recovered = await recoverProjectedRunsAsync(fx.scope, fx.env)
+      expect(recovered).toHaveLength(1)
+      expect(recovered[0]?.runId).toBe('orphan-run')
+      expect(recovered[0]?.status).toBe('paused_unconfirmed')
+      expect(recovered[0]?.steps[0]?.message).toContain('Orphaned')
+
+      const created = await createRunPlanAsync(fx.buildPlan({ runId: 'run-new' }), fx.env)
+      expect(created.run.runId).toBe('run-new')
+      expect(created.activeRuns.map((r) => r.runId).sort()).toEqual(['orphan-run', 'run-new'])
+    })
+  })
+
+  describe('A10-1b: Dekker discard fence, idempotent not_found finalization, and separated plan commit vs projection', () => {
+    it('AT1: discardRunPlanAsync CAS-transitions head to discarding BEFORE scanning claims, keeps head fenced in discarding, and refuses transition back to running', async () => {
+      const fx = createFixture()
+      const plan = fx.buildPlan({ runId: 'run-dekker' })
+      await createRunPlanAsync(plan, fx.env)
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, plan.runId, 'createHeader'),
+        attemptId: 'att-dekker',
+        status: 'pending',
+        nowMs: 1_100,
+      })
+
+      const headKey = effectScopeKey('tx-run', fx.scope, plan.runId, 'head')
+      const events: string[] = []
+      const origPutData = fx.store.data.putData.bind(fx.store.data)
+      const origList = fx.store.list.bind(fx.store)
+      vi.spyOn(fx.store.data, 'putData').mockImplementation(async (key, value, opts) => {
+        if (key === headKey) {
+          events.push(
+            `put-head:${(value as { state?: string }).state}:ifMatch=${String(opts?.ifMatch)}`,
+          )
+        }
+        return origPutData(key, value, opts)
+      })
+      vi.spyOn(fx.store, 'list').mockImplementation(async (prefix) => {
+        events.push(`list:${prefix}`)
+        return origList(prefix)
+      })
+
+      await expect(discardRunPlanAsync(fx.scope, plan.runId, fx.env)).rejects.toBeInstanceOf(
+        AttemptConflictError,
       )
+      expect(events[0]).toMatch(/^put-head:discarding:ifMatch=/)
+      expect(events[0]).not.toContain('ifMatch=undefined')
+      const headEntry = await readRunHeadAsync(fx.scope, plan.runId, fx.store)
+      expect(headEntry && headEntry !== 'corrupt' ? headEntry.head.state : '').toBe('discarding')
+      expect(headEntry && headEntry !== 'corrupt' ? headEntry.head.epoch : 0).toBe(2)
       await expect(
-        createRunPlanAsync(fx.buildPlan({ runId: 'run-new' }), fx.env),
-      ).rejects.toBeInstanceOf(JournalCorruptionError)
+        assertRunHeadRunningAsync(fx.scope, plan.runId, undefined, fx.store),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+      await expect(
+        transitionRunHeadAsync(fx.scope, plan.runId, 'running', fx.store, fx.env.now()),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+    })
+
+    it('AT3b: finalizeCompletedRunAsync succeeds idempotently when a concurrent tab already cleaned up a confirmed run (not_found)', async () => {
+      const fx = createFixture()
+      const plan = fx.buildPlan({ runId: 'run-already-done' })
+      await createRunPlanAsync(plan, fx.env)
+      await recordLocalStepOutcomeAsync(
+        fx.scope,
+        plan.runId,
+        'checkFresh',
+        { status: 'confirmed', output: { fresh: true } },
+        fx.env,
+      )
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, plan.runId, 'createHeader'),
+        attemptId: 'att-h',
+        status: 'confirmed',
+        output: { docNo: 'DOC-1' },
+        nowMs: 1_100,
+      })
+      await stageForEachUnitManifestAsync(
+        fx.scope,
+        plan.runId,
+        'createPallets',
+        SAMPLE_UNITS,
+        fx.env,
+      )
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionSubUnitScopeKey(
+          fx.scope,
+          plan.runId,
+          'createPallets',
+          'createPallets::TMP-P1',
+        ),
+        attemptId: 'att-p',
+        status: 'confirmed',
+        output: { serverId: 'LPN-1' },
+        nowMs: 1_200,
+      })
+      await recordLocalStepOutcomeAsync(
+        fx.scope,
+        plan.runId,
+        'uploadPhotos',
+        { status: 'confirmed', output: { uploadedCount: 0, moKey: [] } },
+        fx.env,
+      )
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionPrintScopeKey(fx.scope, plan.runId, 'printPalletLabel'),
+        attemptId: 'att-pr',
+        status: 'confirmed',
+        output: { printed: true },
+        nowMs: 1_300,
+      })
+
+      const first = await finalizeCompletedRunAsync(fx.scope, plan.runId, fx.env)
+      expect(first.run.status).toBe('completed')
+
+      // Concurrent second tab calls finalizeCompletedRunAsync after plan was already deleted -> idempotent success
+      const second = await finalizeCompletedRunAsync(fx.scope, plan.runId, fx.env)
+      expect(second.run.status).toBe('completed')
+      expect(second.cleanup).toEqual({
+        deletedPlan: false,
+        deletedSubRecords: 0,
+        releasedClaims: 0,
+      })
+    })
+
+    it('AT4: persistNewRunPlanAsync commits plan and initial head (ifMatch: null) BEFORE any post-write scope read and rejects duplicate runId with AttemptConflictError', async () => {
+      const fx = createFixture()
+      const plan = fx.buildPlan({ runId: 'run-init-head' })
+      const origListData = fx.store.data.listData.bind(fx.store.data)
+      let listCalls = 0
+      vi.spyOn(fx.store.data, 'listData').mockImplementation(async (prefix) => {
+        listCalls += 1
+        if (listCalls > 1) {
+          throw new Error('Transient post-write scope reload failure')
+        }
+        return origListData(prefix)
+      })
+
+      const committed = await persistNewRunPlanAsync(plan, fx.env)
+      expect(committed.committed).toBe(true)
+      expect(committed.plan.runId).toBe('run-init-head')
+      expect(committed.head.state).toBe('running')
+      expect(committed.head.epoch).toBe(1)
+
+      // Subsequent scope read throws, proving commit was cleanly separated from post-write projection
+      await expect(projectScopeRunsAsync(fx.scope, fx.env, 'live')).rejects.toThrow(
+        /post-write scope reload failure/,
+      )
+
+      vi.restoreAllMocks()
+      const headEntry = await readRunHeadAsync(fx.scope, plan.runId, fx.store)
+      expect(headEntry && headEntry !== 'corrupt' ? headEntry.head.state : '').toBe('running')
+      await expect(persistNewRunPlanAsync(plan, fx.env)).rejects.toBeInstanceOf(
+        AttemptConflictError,
+      )
     })
   })
 })
