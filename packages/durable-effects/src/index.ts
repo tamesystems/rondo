@@ -81,7 +81,13 @@ export {
   type DurabilityTier,
   type EffectAbortSignal,
   type EffectOutcome,
+  type JournalDataDeleteOptions,
+  type JournalDataEntry,
+  type JournalDataPutOptions,
+  type JournalDataPutResult,
+  type JournalDataStore,
   type JournalDispatchOwnership,
+  type JournalReader,
   type JournalRecord,
   type JournalRecordStatus,
   type JournalRecordVersion,
@@ -107,6 +113,13 @@ export {
   type CasResult,
   type MemoryCasKv,
 } from './cas-kv.ts'
+
+export {
+  createJournalDataStore,
+  createJournalStore,
+  type CasJournalStore,
+  type CreateJournalStoreHooks,
+} from './journal-store.ts'
 
 export {
   createCasKeyValueJournalStore,

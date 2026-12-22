@@ -12,6 +12,7 @@ let adaptedWriteSeq = 0
 export interface CasKvValue {
   readonly value: string
   readonly revision: string
+  readonly corruptReason?: string | undefined
 }
 
 /**
@@ -29,6 +30,8 @@ export interface CasKvEntry extends CasKvValue {
 export interface CasKvMutationOptions {
   readonly fence?: DispatchLockFence | undefined
   readonly attemptId?: string | undefined
+  readonly revision?: string | undefined
+  readonly nowMs?: number | undefined
 }
 
 /**
@@ -199,7 +202,9 @@ export function adaptCasKeyValueStorageToCasKv(storage: CasKeyValueStorageLike):
       options?: CasKvMutationOptions,
     ): Promise<CasResult> {
       const revision =
-        value === null ? null : computeOpaqueCasRevision(value, (adaptedWriteSeq += 1))
+        value === null
+          ? null
+          : (options?.revision ?? computeOpaqueCasRevision(value, (adaptedWriteSeq += 1)))
       const mutOpts = buildCasStorageMutationOptions(options, revision)
       let committed: boolean
       try {

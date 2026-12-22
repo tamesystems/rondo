@@ -115,14 +115,15 @@ export interface JournalStepRecord<StepOutput = unknown> {
 // @public
 export type JournalStepStatus = "pending" | "confirmed" | "rejected" | "uncertain";
 
+// Warning: (ae-forgotten-export) The symbol "JournalReader" needs to be exported by the entry point node-sqlite.d.mts
+//
 // @public
-export interface JournalStore {
+export interface JournalStore extends JournalReader {
     claim<Payload = unknown, Output = unknown>(request: ClaimRequest<Payload>): Promise<JournalRecord<Payload, Output>>;
     clear(scopeKey: string, expectedRevision: string, options?: ClearRecordOptions): Promise<void>;
-    readonly durability: DurabilityTier;
-    list<Payload = unknown, Output = unknown>(prefix?: string): Promise<readonly JournalRecord<Payload, Output>[]>;
+    // Warning: (ae-forgotten-export) The symbol "JournalDataStore" needs to be exported by the entry point node-sqlite.d.mts
+    readonly data?: JournalDataStore | undefined;
     readonly ownership: JournalDispatchOwnership;
-    read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
     settle<Payload = unknown, Output = unknown>(request: SettleRequest<Output>): Promise<JournalRecord<Payload, Output>>;
 }
 

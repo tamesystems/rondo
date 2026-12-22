@@ -100,6 +100,12 @@ export function canonicalJson(value: unknown): string;
 export function canSettleTransition(from: JournalRecordStatus, to: EffectOutcome): boolean;
 
 // @public
+export interface CasJournalStore extends JournalStore {
+    // (undocumented)
+    readonly data: JournalDataStore;
+}
+
+// @public
 export interface CasKeyValueEntry {
     // (undocumented)
     readonly key: string;
@@ -162,10 +168,16 @@ export interface CasKvMutationOptions {
     readonly attemptId?: string | undefined;
     // (undocumented)
     readonly fence?: DispatchLockFence | undefined;
+    // (undocumented)
+    readonly nowMs?: number | undefined;
+    // (undocumented)
+    readonly revision?: string | undefined;
 }
 
 // @public
 export interface CasKvValue {
+    // (undocumented)
+    readonly corruptReason?: string | undefined;
     // (undocumented)
     readonly revision: string;
     // (undocumented)
@@ -263,6 +275,20 @@ export function createCasKeyValueJournalStore(options: CasKeyValueJournalStoreOp
 
 // @public
 export function createInProcessDispatchOwnership(backingCounts?: Map<string, number>): JournalDispatchOwnership;
+
+// @public
+export function createJournalDataStore(casKv: CasKv, hooks?: CreateJournalStoreHooks): JournalDataStore;
+
+// @public
+export function createJournalStore(casKv: CasKv, ownership: JournalDispatchOwnership, durability: DurabilityTier, hooks?: CreateJournalStoreHooks): CasJournalStore;
+
+// @public
+export interface CreateJournalStoreHooks {
+    // (undocumented)
+    readonly validateScopeKey?: ((scopeKey: string) => void) | undefined;
+    // (undocumented)
+    readonly withWriteLock?: (<T>(scopeKey: string, work: (fence?: DispatchLockFence) => Promise<T>) => Promise<T>) | undefined;
+}
 
 // @public
 export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions): JournalStore;
@@ -473,9 +499,61 @@ export function isQuarantinedRecordError(value: unknown): value is QuarantinedRe
 export const JOURNAL_RECORD_VERSION: JournalRecordVersion;
 
 // @public
+export type JournalDataDeleteOptions = JournalDataPutOptions;
+
+// @public
+export type JournalDataEntry<T = unknown> = {
+    readonly status: "ok";
+    readonly key: string;
+    readonly value: T;
+    readonly revision: string;
+} | {
+    readonly status: "corrupt";
+    readonly key: string;
+    readonly revision: string;
+    readonly reason: string;
+    readonly raw: string;
+};
+
+// @public
+export interface JournalDataPutOptions {
+    // (undocumented)
+    readonly ifMatch?: string | null | undefined;
+}
+
+// @public
+export interface JournalDataPutResult {
+    // (undocumented)
+    readonly key: string;
+    // (undocumented)
+    readonly revision: string;
+}
+
+// @public
+export interface JournalDataStore {
+    // (undocumented)
+    deleteData(key: string, options?: JournalDataDeleteOptions): Promise<void>;
+    // (undocumented)
+    getData<T = unknown>(key: string): Promise<JournalDataEntry<T> | null>;
+    // (undocumented)
+    listData<T = unknown>(prefix?: string): Promise<readonly JournalDataEntry<T>[]>;
+    // (undocumented)
+    putData<T>(key: string, value: T, options?: JournalDataPutOptions): Promise<JournalDataPutResult>;
+}
+
+// @public
 export interface JournalDispatchOwnership {
     hold<T>(key: string, work: (signal?: EffectAbortSignal, fence?: DispatchLockFence) => Promise<T>): Promise<T>;
     isHeld(key: string): boolean | Promise<boolean>;
+}
+
+// @public
+export interface JournalReader {
+    readonly durability: DurabilityTier;
+    // (undocumented)
+    list<Payload = unknown, Output = unknown>(prefix?: string): Promise<readonly JournalRecord<Payload, Output>[]>;
+    // (undocumented)
+    read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
 }
 
 // @public
@@ -542,13 +620,11 @@ export interface JournalStepRecord<StepOutput = unknown> {
 export type JournalStepStatus = "pending" | "confirmed" | "rejected" | "uncertain";
 
 // @public
-export interface JournalStore {
+export interface JournalStore extends JournalReader {
     claim<Payload = unknown, Output = unknown>(request: ClaimRequest<Payload>): Promise<JournalRecord<Payload, Output>>;
     clear(scopeKey: string, expectedRevision: string, options?: ClearRecordOptions): Promise<void>;
-    readonly durability: DurabilityTier;
-    list<Payload = unknown, Output = unknown>(prefix?: string): Promise<readonly JournalRecord<Payload, Output>[]>;
+    readonly data?: JournalDataStore | undefined;
     readonly ownership: JournalDispatchOwnership;
-    read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
     settle<Payload = unknown, Output = unknown>(request: SettleRequest<Output>): Promise<JournalRecord<Payload, Output>>;
 }
 

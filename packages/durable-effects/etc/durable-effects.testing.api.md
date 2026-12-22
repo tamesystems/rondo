@@ -5,6 +5,12 @@
 ```ts
 
 // @public
+export interface CasJournalStore extends JournalStore {
+    // (undocumented)
+    readonly data: JournalDataStore;
+}
+
+// @public
 export interface CasKv {
     // (undocumented)
     cas(key: string, expectedRevision: string | null, value: string | null, options?: CasKvMutationOptions): Promise<CasResult>;
@@ -40,10 +46,16 @@ export interface CasKvMutationOptions {
     //
     // (undocumented)
     readonly fence?: DispatchLockFence | undefined;
+    // (undocumented)
+    readonly nowMs?: number | undefined;
+    // (undocumented)
+    readonly revision?: string | undefined;
 }
 
 // @public
 export interface CasKvValue {
+    // (undocumented)
+    readonly corruptReason?: string | undefined;
     // (undocumented)
     readonly revision: string;
     // (undocumented)
@@ -156,10 +168,62 @@ export function getCasKvConformanceCases(createKv: CasKvConformanceFactory): rea
 export function getJournalStoreConformanceCases(createStore: ConformanceStoreFactory): readonly ConformanceTestCase[];
 
 // @public
+export type JournalDataDeleteOptions = JournalDataPutOptions;
+
+// @public
+export type JournalDataEntry<T = unknown> = {
+    readonly status: "ok";
+    readonly key: string;
+    readonly value: T;
+    readonly revision: string;
+} | {
+    readonly status: "corrupt";
+    readonly key: string;
+    readonly revision: string;
+    readonly reason: string;
+    readonly raw: string;
+};
+
+// @public
+export interface JournalDataPutOptions {
+    // (undocumented)
+    readonly ifMatch?: string | null | undefined;
+}
+
+// @public
+export interface JournalDataPutResult {
+    // (undocumented)
+    readonly key: string;
+    // (undocumented)
+    readonly revision: string;
+}
+
+// @public
+export interface JournalDataStore {
+    // (undocumented)
+    deleteData(key: string, options?: JournalDataDeleteOptions): Promise<void>;
+    // (undocumented)
+    getData<T = unknown>(key: string): Promise<JournalDataEntry<T> | null>;
+    // (undocumented)
+    listData<T = unknown>(prefix?: string): Promise<readonly JournalDataEntry<T>[]>;
+    // (undocumented)
+    putData<T>(key: string, value: T, options?: JournalDataPutOptions): Promise<JournalDataPutResult>;
+}
+
+// @public
 export interface JournalDispatchOwnership {
     // Warning: (ae-forgotten-export) The symbol "EffectAbortSignal" needs to be exported by the entry point testing.d.mts
     hold<T>(key: string, work: (signal?: EffectAbortSignal, fence?: DispatchLockFence) => Promise<T>): Promise<T>;
     isHeld(key: string): boolean | Promise<boolean>;
+}
+
+// @public
+export interface JournalReader {
+    readonly durability: DurabilityTier;
+    // (undocumented)
+    list<Payload = unknown, Output = unknown>(prefix?: string): Promise<readonly JournalRecord<Payload, Output>[]>;
+    // (undocumented)
+    read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
 }
 
 // @public
@@ -226,13 +290,11 @@ export interface JournalStepRecord<StepOutput = unknown> {
 export type JournalStepStatus = "pending" | "confirmed" | "rejected" | "uncertain";
 
 // @public
-export interface JournalStore {
+export interface JournalStore extends JournalReader {
     claim<Payload = unknown, Output = unknown>(request: ClaimRequest<Payload>): Promise<JournalRecord<Payload, Output>>;
     clear(scopeKey: string, expectedRevision: string, options?: ClearRecordOptions): Promise<void>;
-    readonly durability: DurabilityTier;
-    list<Payload = unknown, Output = unknown>(prefix?: string): Promise<readonly JournalRecord<Payload, Output>[]>;
+    readonly data?: JournalDataStore | undefined;
     readonly ownership: JournalDispatchOwnership;
-    read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
     settle<Payload = unknown, Output = unknown>(request: SettleRequest<Output>): Promise<JournalRecord<Payload, Output>>;
 }
 
@@ -285,7 +347,7 @@ export type JournalTraceOperation = "read" | "claim" | "settle" | "clear" | "own
 export type JournalTraceOutcome = "ok" | "conflict" | "write-error" | "error";
 
 // @public
-export interface MemoryJournalStore extends JournalStore {
+export interface MemoryJournalStore extends CasJournalStore {
     seedRawRecord(scopeKey: string, rawJson: string): void;
     snapshotRaw(scopeKey: string): string | undefined;
 }

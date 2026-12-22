@@ -295,38 +295,33 @@ export interface JournalDispatchOwnership {
   isHeld(key: string): boolean | Promise<boolean>
 }
 
+/** Read-only view of a `JournalStore` without claim, settle, clear, or ownership authority. @public */
+export interface JournalReader {
+  /** Declared durability tier verified by `@tamesystems/durable-effects/testing`. */
+  readonly durability: DurabilityTier
+  read<Payload = unknown, Output = unknown>(
+    scopeKey: string,
+  ): Promise<JournalRecord<Payload, Output> | null>
+  list<Payload = unknown, Output = unknown>(
+    prefix?: string,
+  ): Promise<readonly JournalRecord<Payload, Output>[]>
+}
+
 /**
  * Storage port enforcing atomic claim, revision-checked settlement, and fail-closed corruption
  * quarantine. Generic key-value `getItem`/`setItem` pairs are insufficient to implement this port.
  *
  * @public
  */
-export interface JournalStore {
-  /** Declared durability tier verified by `@tamesystems/durable-effects/testing`. */
-  readonly durability: DurabilityTier
+export interface JournalStore extends JournalReader {
   /**
    * Required backend-scoped active-dispatch ownership port used by `runDurableEffect`,
    * `reconcileAttempt`, and `attestAttempt` to coordinate ownership before claim and block
    * concurrent reconciliation of live in-flight dispatches.
    */
   readonly ownership: JournalDispatchOwnership
-  /**
-   * Reads the persisted record for `scopeKey`, returning `null` if absent.
-   * Undecodable or unknown-version records MUST be returned with `status: 'quarantined'`
-   * rather than discarded as `null`.
-   */
-  read<Payload = unknown, Output = unknown>(
-    scopeKey: string,
-  ): Promise<JournalRecord<Payload, Output> | null>
-  /**
-   * Lists persisted records whose `scopeKey` starts with `prefix` (or all records when
-   * `prefix` is omitted or empty), sorted deterministically by `scopeKey`.
-   * Undecodable or unknown-version records matching `prefix` MUST be returned with
-   * `status: 'quarantined'` rather than skipped or discarded.
-   */
-  list<Payload = unknown, Output = unknown>(
-    prefix?: string,
-  ): Promise<readonly JournalRecord<Payload, Output>[]>
+  /** Optional ordinary typed JSON data store backed by the same storage primitive. */
+  readonly data?: JournalDataStore | undefined
   /**
    * Atomically claims `scopeKey` by persisting a `'pending'` record before dispatch.
    * Rejects with `AttemptConflictError` if an unresolved/quarantined record exists or
@@ -591,4 +586,37 @@ export function encodeJournalRecord(record: JournalRecord<unknown, unknown>): st
     throw new TypeError(error)
   }
   return encoded
+}
+
+/** Typed JSON entry or fail-closed corrupt diagnostic returned by `JournalDataStore`. @public */
+export type JournalDataEntry<T = unknown> =
+  | { readonly status: 'ok'; readonly key: string; readonly value: T; readonly revision: string }
+  | {
+      readonly status: 'corrupt'
+      readonly key: string
+      readonly revision: string
+      readonly reason: string
+      readonly raw: string
+    }
+
+/** Result of a committed `JournalDataStore.putData` write. @public */
+export interface JournalDataPutResult {
+  readonly key: string
+  readonly revision: string
+}
+
+/** Optional compare-and-swap precondition for `JournalDataStore.putData`. @public */
+export interface JournalDataPutOptions {
+  readonly ifMatch?: string | null | undefined
+}
+
+/** Optional compare-and-swap precondition for `JournalDataStore.deleteData`. @public */
+export type JournalDataDeleteOptions = JournalDataPutOptions
+
+/** Ordinary typed JSON data store over `CasKv` without remote-effect `JournalRecord` envelopes. @public */
+export interface JournalDataStore {
+  getData<T = unknown>(key: string): Promise<JournalDataEntry<T> | null>
+  listData<T = unknown>(prefix?: string): Promise<readonly JournalDataEntry<T>[]>
+  putData<T>(key: string, value: T, options?: JournalDataPutOptions): Promise<JournalDataPutResult>
+  deleteData(key: string, options?: JournalDataDeleteOptions): Promise<void>
 }

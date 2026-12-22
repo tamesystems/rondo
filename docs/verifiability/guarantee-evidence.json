@@ -496,6 +496,14 @@
             "name": "AT5: adaptCasKeyValueStorageToCasKv returns { status: ambiguous, message, cause } when cas rejects or throws"
           },
           {
+            "file": "packages/durable-effects/src/journal-store.test.ts",
+            "name": "AT2: maps CasKv conflict to AttemptConflictError and ambiguous or thrown errors to CheckpointWriteError across claim, settle, and clear"
+          },
+          {
+            "file": "packages/durable-effects/src/journal-store.test.ts",
+            "name": "AT4: JournalDataStore stores plain typed JSON via single atomic CasKv.cas calls without JournalRecord envelopes, surfaces corruption, and enforces ifMatch"
+          },
+          {
             "file": "packages/rondo-stacks/src/protocol-conformance.test.ts",
             "name": "replays live StackSession single-mutation, bulk, reconcile, and quarantine traces against durable-effects-protocol.json"
           },
@@ -3847,6 +3855,22 @@
           {
             "file": "packages/durable-effects/src/cas-kv.test.ts",
             "name": "AT5: adaptCasKeyValueStorageToCasKv returns { status: ambiguous, message, cause } when cas rejects or throws"
+          },
+          {
+            "file": "packages/durable-effects/src/journal-store.test.ts",
+            "name": "AT1: passes all 10 JournalStore conformance cases via standalone runJournalStoreConformance and forwards hooks/revision metadata"
+          },
+          {
+            "file": "packages/durable-effects/src/journal-store.test.ts",
+            "name": "AT2: maps CasKv conflict to AttemptConflictError and ambiguous or thrown errors to CheckpointWriteError across claim, settle, and clear"
+          },
+          {
+            "file": "packages/durable-effects/src/journal-store.test.ts",
+            "name": "AT3: surfaces CasKv entries with corruptReason as deterministic quarantined records with matching revision and blocks claim"
+          },
+          {
+            "file": "packages/durable-effects/src/journal-store.test.ts",
+            "name": "AT4: JournalDataStore stores plain typed JSON via single atomic CasKv.cas calls without JournalRecord envelopes, surfaces corruption, and enforces ifMatch"
           }
         ],
         "steps": [

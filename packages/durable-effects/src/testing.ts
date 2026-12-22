@@ -1,6 +1,6 @@
-import { KeyedMutex } from './async-mutex.ts'
 import {
   adaptCasKeyValueStorageToCasKv,
+  createMemoryCasKv,
   type CasKv,
   type CasKvEntry,
   type CasKvMutationOptions,
@@ -14,13 +14,7 @@ import {
   isCheckpointWriteError,
   isDurabilityPolicyError,
 } from './errors.ts'
-import {
-  assertCanClearRecord,
-  assertValidScopeKey,
-  computeClaimRecord,
-  computeSettledRecord,
-  serializeCheckedRecord,
-} from './internal-utils.ts'
+import { createJournalStore, type CasJournalStore } from './journal-store.ts'
 import { reconcileAttempt, runDurableEffect } from './kernel.ts'
 import { createInProcessDispatchOwnership } from './ownership.ts'
 import {
@@ -31,7 +25,13 @@ import {
   type DurabilityTier,
   type EffectAbortSignal,
   type EffectOutcome,
+  type JournalDataDeleteOptions,
+  type JournalDataEntry,
+  type JournalDataPutOptions,
+  type JournalDataPutResult,
+  type JournalDataStore,
   type JournalDispatchOwnership,
+  type JournalReader,
   type JournalRecord,
   type JournalRecordStatus,
   type JournalRecordVersion,
@@ -42,6 +42,7 @@ import {
 } from './types.ts'
 
 export type {
+  CasJournalStore,
   CasKv,
   CasKvEntry,
   CasKvMutationOptions,
@@ -51,7 +52,13 @@ export type {
   ClearRecordOptions,
   DurabilityTier,
   EffectOutcome,
+  JournalDataDeleteOptions,
+  JournalDataEntry,
+  JournalDataPutOptions,
+  JournalDataPutResult,
+  JournalDataStore,
   JournalDispatchOwnership,
+  JournalReader,
   JournalRecord,
   JournalRecordStatus,
   JournalRecordVersion,
@@ -76,7 +83,7 @@ export interface MemoryJournalStoreOptions {
  *
  * @public
  */
-export interface MemoryJournalStore extends JournalStore {
+export interface MemoryJournalStore extends CasJournalStore {
   /** Seeds an arbitrary raw string (including corrupt JSON) under `scopeKey`. */
   seedRawRecord(scopeKey: string, rawJson: string): void
   /** Returns the raw serialized JSON stored under `scopeKey`, if any. */
@@ -90,85 +97,18 @@ export interface MemoryJournalStore extends JournalStore {
  * @public
  */
 export function createMemoryJournalStore(options?: MemoryJournalStoreOptions): MemoryJournalStore {
-  const entries = new Map<string, string>()
-  const mutex = new KeyedMutex()
+  const casKv = createMemoryCasKv()
   const ownership = createInProcessDispatchOwnership()
   const durability: DurabilityTier = options?.durability ?? 'strict'
+  const store = createJournalStore(casKv, ownership, durability)
 
   return {
-    durability,
-    ownership,
+    ...store,
     seedRawRecord(scopeKey: string, rawJson: string): void {
-      entries.set(scopeKey, rawJson)
+      casKv.seedRaw(scopeKey, rawJson)
     },
     snapshotRaw(scopeKey: string): string | undefined {
-      return entries.get(scopeKey)
-    },
-    read<Payload = unknown, Output = unknown>(
-      scopeKey: string,
-    ): Promise<JournalRecord<Payload, Output> | null> {
-      return mutex.run(scopeKey, async () => {
-        assertValidScopeKey(scopeKey)
-        const raw = entries.get(scopeKey)
-        return raw === undefined ? null : decodeJournalRecord<Payload, Output>(scopeKey, raw)
-      })
-    },
-    async list<Payload = unknown, Output = unknown>(
-      prefix = '',
-    ): Promise<readonly JournalRecord<Payload, Output>[]> {
-      const matching = Array.from(entries.keys())
-        .filter((key) => key.startsWith(prefix))
-        .sort()
-      const records: JournalRecord<Payload, Output>[] = []
-      for (const scopeKey of matching) {
-        const raw = entries.get(scopeKey)
-        if (raw !== undefined) {
-          records.push(decodeJournalRecord<Payload, Output>(scopeKey, raw))
-        }
-      }
-      return records
-    },
-    claim<Payload = unknown, Output = unknown>(
-      request: ClaimRequest<Payload>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      return mutex.run(request.scopeKey, async () => {
-        assertValidScopeKey(request.scopeKey)
-        const raw = entries.get(request.scopeKey)
-        const existing = raw === undefined ? null : decodeJournalRecord(request.scopeKey, raw)
-        const next = computeClaimRecord<Payload, Output>(existing, request)
-        entries.set(request.scopeKey, serializeCheckedRecord(request.scopeKey, next))
-        return next
-      })
-    },
-    settle<Payload = unknown, Output = unknown>(
-      request: SettleRequest<Output>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      return mutex.run(request.scopeKey, async () => {
-        assertValidScopeKey(request.scopeKey)
-        const raw = entries.get(request.scopeKey)
-        const existing = raw === undefined ? null : decodeJournalRecord(request.scopeKey, raw)
-        const next = computeSettledRecord<Payload, Output>(existing, request)
-        entries.set(request.scopeKey, serializeCheckedRecord(request.scopeKey, next))
-        return next
-      })
-    },
-    clear(
-      scopeKey: string,
-      expectedRevision: string,
-      clearOptions?: ClearRecordOptions,
-    ): Promise<void> {
-      return mutex.run(scopeKey, async () => {
-        assertValidScopeKey(scopeKey)
-        const raw = entries.get(scopeKey)
-        const existing = raw === undefined ? null : decodeJournalRecord(scopeKey, raw)
-        assertCanClearRecord(
-          scopeKey,
-          existing,
-          expectedRevision,
-          clearOptions?.allowQuarantined === true,
-        )
-        entries.delete(scopeKey)
-      })
+      return casKv.snapshotRaw(scopeKey)?.value
     },
   }
 }
@@ -235,6 +175,9 @@ export function createFaultyJournalStore(
     },
     get ownership(): JournalDispatchOwnership {
       return inner.ownership
+    },
+    get data(): JournalDataStore | undefined {
+      return inner.data
     },
     async read<Payload = unknown, Output = unknown>(
       scopeKey: string,
@@ -459,6 +402,9 @@ export function createTracingJournalStore(
     },
     get ownership(): JournalDispatchOwnership {
       return tracedOwnership
+    },
+    get data(): JournalDataStore | undefined {
+      return inner.data
     },
     get events(): readonly JournalTraceEntry[] {
       return entries
