@@ -721,6 +721,30 @@ describe('op2-a1b-workflow-editor-ui', () => {
     const activeNotices = activeC.querySelector<HTMLElement>('[data-editor-band="notices"]')
     expect(activeNotices?.textContent).toContain('already active')
 
+    // Dirty draft refuses workflow actions and read-only status field is disabled
+    const { container: dirtyC, settle: dirtyS } = mount(
+      <WorkflowEditor
+        rawSnapshot={{ processName: 'DRAFT_OTHER', version: '9', status: 'Inactive', tasks: [] }}
+        serverSnapshot={{ processName: 'K0801', version: '1', status: 'Draft', tasks: [] }}
+        sourceFingerprint="fp-saved-1"
+        hasUnsavedChanges={true}
+        environment="JDV920"
+        readOnly={false}
+        writeClient={dvClient}
+        onPatchWire={vi.fn()}
+      />,
+    )
+    expect(dirtyC.querySelector<HTMLInputElement>('#wf-status')?.disabled).toBe(true)
+    for (const actionLabel of ['Create workflow', 'Activate workflow', 'Deactivate workflow']) {
+      const btn = findButton(dirtyC, actionLabel)!
+      expect(btn.disabled).toBe(true)
+      btn.click()
+    }
+    await dirtyS()
+    expect(dirtyC.querySelector('[data-editor-band="notices"]')?.textContent).toContain(
+      'Save or discard',
+    )
+
     expect(runSpy).not.toHaveBeenCalled()
 
     // §7 guardrails & WRITING_STYLE.md & R10.1 static checks on workflow-editor.tsx

@@ -1147,6 +1147,62 @@ describe('Workflow lifecycle write routes', () => {
     ).rejects.toBeInstanceOf(OutcomeUnknownError)
   })
 
+  it('rejects bare { success: true } workflow replies without target+state confirmation unless readback verifies the saved workflow, and enforces beforeSend + sourceFingerprint', async () => {
+    // 1. Bare { success: true } with non-matching server readback -> OutcomeUnknownError
+    const bareClient = writer(async () => Response.json({ success: true }))
+    for (const action of ['create', 'activate', 'deactivate'] as const) {
+      await expect(
+        bareClient.dispatchWorkflowAction({ ...workflowReq, action }),
+      ).rejects.toBeInstanceOf(OutcomeUnknownError)
+    }
+
+    // 2. Bare { success: true } with matching verified readback -> confirmed
+    const verifiedReadClient = {
+      ...reader,
+      getSingleUdo: vi.fn(async () => ({
+        udoType: 'WORKFLOW' as const,
+        omwObjectName: 'WF_K0801',
+        name: 'K0801',
+        description: '',
+        productCode: '55',
+        lifecycle: 'shared' as const,
+        metaData: { processName: 'K0801', version: '1', status: 'Active' },
+        rawEnvelope: {},
+      })),
+    }
+    const readbackClient = writer(async () => Response.json({ success: true }), {
+      readClient: verifiedReadClient,
+    })
+    await expect(
+      readbackClient.dispatchWorkflowAction({ ...workflowReq, action: 'activate' }),
+    ).resolves.toMatchObject({ action: 'activate', active: true, omwObjectName: 'WF_K0801' })
+
+    // 3. beforeSend aborts right before HTTP dispatch after getActionSecurity resolves
+    const fetchSpy = vi.fn(async () =>
+      Response.json({ success: true, processName: 'K0801', version: '1', active: true }),
+    )
+    const beforeSendClient = writer(fetchSpy)
+    await expect(
+      beforeSendClient.dispatchWorkflowAction({
+        ...workflowReq,
+        beforeSend: () => {
+          throw new Error('Admission revoked right before send')
+        },
+      }),
+    ).rejects.toThrow('Admission revoked right before send')
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    // 4. Stale sourceFingerprint throws StudioConflictError before HTTP dispatch
+    const conflictClient = writer(fetchSpy, { readClient: verifiedReadClient })
+    await expect(
+      conflictClient.dispatchWorkflowAction({
+        ...workflowReq,
+        sourceFingerprint: 'stale-fp-mismatch',
+      }),
+    ).rejects.toBeInstanceOf(StudioConflictError)
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
   it('validates workflow identifiers before dispatch and supports offline sandbox workflow actions', async () => {
     const fetch = vi.fn(async () => Response.json({ success: true }))
     const live = writer(fetch)

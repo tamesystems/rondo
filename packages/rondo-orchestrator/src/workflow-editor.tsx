@@ -20,9 +20,10 @@ type Opt<K extends S, V = S> = Readonly<Partial<Record<K, V | undefined>>>
 export type WorkflowEditorViewMode = 'tasks' | 'tree' | 'graph'
 export interface WorkflowEditorProps
   extends
-    Opt<'environment' | 'omwObjectName' | 'endpoint' | 'username'>,
-    Opt<'readOnly' | 'canReserve', B> {
+    Opt<'environment' | 'omwObjectName' | 'endpoint' | 'username' | 'sourceFingerprint'>,
+    Opt<'readOnly' | 'canReserve' | 'hasUnsavedChanges', B> {
   readonly rawSnapshot: Rec
+  readonly serverSnapshot?: Rec | undefined
   readonly onReserve?: (() => void) | undefined
   readonly lifecycle?: Life | undefined
   readonly writePolicy?: SW.StudioWritePolicy | undefined
@@ -69,8 +70,7 @@ const V_FIELDS: Readonly<Record<M.KnownWorkflowTaskVariant, S>> = {
   rule: 'ruleName:Rule|expression~condition:Expression:a',
 }
 const TARGETS = 'processName:Process name|version:Version|action:Action|status:Status'.split('|')
-const ENV_BLK =
-  'Workflow changes are blocked in this environment. Switch to a development or sandbox environment.'
+const ENV_BLK = DR.WORKFLOW_ENV_BLOCKED
 const MODES: readonly P.EditorModeOption<WorkflowEditorViewMode>[] = [
   { value: 'tasks', label: 'Tasks', hint: 'Edit workflow task steps and properties' },
   { value: 'tree', label: 'Workflow tree', hint: 'Browse active and inactive workflows' },
@@ -93,23 +93,21 @@ const rawT = (raw: Rec, t: M.WorkflowTaskView): Rec => {
 const kOf = (t: Rec, k: S, alt?: S): S => (alt && !(k in t) && alt in t ? alt : k)
 const bdg = (st: M.WorkflowActivationState): RN => <StatusBadge {...ST_B[st]} />
 const strV = (v: unknown): S => (typeof v === 'string' || typeof v === 'number' ? `${v}` : '')
-const envOk = (p: WorkflowEditorProps, env: S): B => {
-  const c = p.writeClient
-  const w = (s: S) => Boolean(s.trim() && SW.isWriteAllowedEnvironment(s, p.writePolicy))
-  const eq = (a: S, b: S) => a.trim().toUpperCase() === b.trim().toUpperCase()
-  return w(env) && (!c || (c.canWriteInEnvironment && w(c.environment) && eq(c.environment, env)))
-}
-function guardAct(p: WorkflowEditorProps, v: M.WorkflowEditorView, action: Act) {
-  const env = envOf(p)
-  const lf = p.lifecycle ? { lifecycle: p.lifecycle } : {}
-  const pl = p.writePolicy ? { policy: p.writePolicy } : {}
-  const a = { action, environment: env, readOnly: p.readOnly === true }
-  const b = { processName: v.processName, version: v.version, status: v.status || undefined }
-  const d = M.evaluateWorkflowLifecycleGuard({ ...a, ...b, ...lf, ...pl })
-  const noC = 'Connect a writable Studio session before changing workflows.'
-  const why = (!envOk(p, env) ? ENV_BLK : undefined) ?? (!p.writeClient ? noC : undefined)
-  return d.allowed && why ? { ...d, allowed: false, reason: why } : d
-}
+const envOk = (p: WorkflowEditorProps, env: S): B =>
+  DR.isWorkflowEnvAllowed(env, p.writeClient, p.writePolicy)
+const savedViewOf = (p: WorkflowEditorProps) =>
+  M.readWorkflowEditorModel(p.serverSnapshot ?? p.rawSnapshot)
+const guardAct = (p: WorkflowEditorProps, saved: M.WorkflowEditorView, action: Act) =>
+  DR.evaluateWorkflowActionGuard({
+    action,
+    env: envOf(p),
+    readOnly: p.readOnly === true,
+    hasUnsavedChanges: p.hasUnsavedChanges === true,
+    saved,
+    lifecycle: p.lifecycle,
+    writePolicy: p.writePolicy,
+    writeClient: p.writeClient,
+  })
 function claimBtn(p: WorkflowEditorProps, st: St): RN | undefined {
   if (!st.unkScope) {
     return undefined
@@ -238,21 +236,21 @@ function renderGraph({ p, v, em }: Ctx): RN {
 }
 async function runAct(handle: Handle<WorkflowEditorProps>, st: St, action: Act) {
   const [p, env] = [handle.props, envOf(handle.props)]
-  const [v, client] = [M.readWorkflowEditorModel(p.rawSnapshot), p.writeClient]
-  if (st.busy || !client || !guardAct(p, v, action).allowed) {
+  const [sv, client] = [savedViewOf(p), p.writeClient]
+  if (st.busy || !client || !guardAct(p, sv, action).allowed) {
     return
   }
   const [seq, [label, busyH, okHeadline]] = [++st.seq, ACT_M[action]]
   const live = () => !handle.signal.aborted && seq === st.seq
   const admit = () => {
-    const [c, m] = [handle.props, M.readWorkflowEditorModel(handle.props.rawSnapshot)]
+    const [c, m] = [handle.props, savedViewOf(handle.props)]
     return live() && c.writeClient === client && guardAct(c, m, action).allowed
   }
   Object.assign(st, { busy: true, notice: { tone: 'info', headline: busyH } })
   st.rr()
-  const { processName, version } = v
-  const { omwObjectName, endpoint, username, journalStore } = p
-  const a = { action, processName, version, environment: env, omwObjectName }
+  const { processName, version } = sv
+  const { omwObjectName, sourceFingerprint, endpoint, username, journalStore } = p
+  const a = { action, processName, version, environment: env, omwObjectName, sourceFingerprint }
   const b = { endpoint, username, journalStore, client, admit, label, okHeadline }
   const out = await DR.dispatchWorkflowDurableAction({ ...a, ...b })
   if (live()) {
@@ -290,12 +288,12 @@ export function WorkflowEditor(handle: Handle<WorkflowEditorProps>) {
       const r1 = { session, client: p.writeClient, seq: st.seq + 1 }
       Object.assign(st, r1, { busy: false, notice: undefined })
     }
-    const v = M.readWorkflowEditorModel(raw)
+    const [v, sv] = [M.readWorkflowEditorModel(raw), savedViewOf(p)]
     if (st.exp !== undefined && st.exp >= v.tasks.length) {
       st.exp = v.tasks.length ? v.tasks.length - 1 : undefined
     }
     const ctx: Ctx = { p, v, em: (xs) => (xs.length > 0 ? p.onPatchWire(xs) : undefined), st }
-    const g = Object.fromEntries(ACTS.map((a) => [a, guardAct(p, v, a)])) as GMap
+    const g = Object.fromEntries(ACTS.map((a) => [a, guardAct(p, sv, a)])) as GMap
     const fields = TARGETS.map((pair) => {
       const [id, label] = pair.split(':') as [M.WorkflowFieldId, S]
       const ed = v.editableFlags[id]
@@ -308,7 +306,7 @@ export function WorkflowEditor(handle: Handle<WorkflowEditorProps>) {
       const vr: UI.ButtonVariant = a === 'activate' ? 'primary' : 'secondary'
       return btnEl(ACT_M[a][0], () => void runAct(handle, st, a), st.busy || !g[a].allowed, vr, a)
     }
-    const stBdg = bdg(M.normalizeWorkflowStatus(v.status || undefined, p.lifecycle))
+    const stBdg = bdg(M.normalizeWorkflowStatus(sv.status || undefined, p.lifecycle))
     const m1 = { id: 'workflow-view-mode', ariaLabel: 'Workflow view', activeValue: st.view }
     const onV = (n: WorkflowEditorViewMode) => ((st.view = n), st.rr())
     const m2 = { options: MODES, trailing: box(fxCss, stBdg, ...ACTS.map(actBtn)), onChange: onV }

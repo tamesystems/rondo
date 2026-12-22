@@ -426,13 +426,7 @@ describe('op2-a4-panel-cutover', () => {
     await draftView.settle()
 
     expect(draftView.container.querySelectorAll('[data-component-editor-surface]')).toHaveLength(1)
-    const versionInput = draftView.container.querySelector<HTMLInputElement>('#wf-version')
-    expect(versionInput?.value).toBe('1')
-    setInputValue(versionInput!, '2')
-    await draftView.settle()
-    expect(emitted.at(-1)).toEqual([{ op: 'set', path: ['version'], value: '2' }])
-
-    // Create workflow -> routes through runStudioDurableIntent + compileStudioWorkflowActionIntent
+    // Create workflow on clean saved draft -> routes through runStudioDurableIntent + compileStudioWorkflowActionIntent
     const createBtn = findButton(draftView.container, 'Create workflow')
     expect(createBtn?.disabled).toBe(false)
     createBtn!.click()
@@ -441,7 +435,7 @@ describe('op2-a4-panel-cutover', () => {
       expect.objectContaining({
         action: 'create',
         processName: 'K43APPR',
-        version: '2',
+        version: '1',
         environment: 'JDV920',
         omwObjectName: 'WF_260101050',
       }),
@@ -460,6 +454,13 @@ describe('op2-a4-panel-cutover', () => {
     )
     expect(durableSpy).toHaveBeenCalledTimes(2)
     expect(draftView.container.textContent).toContain('Workflow activated')
+
+    // Editing version emits a minimal WirePatch[]
+    const versionInput = draftView.container.querySelector<HTMLInputElement>('#wf-version')
+    expect(versionInput?.value).toBe('1')
+    setInputValue(versionInput!, '2')
+    await draftView.settle()
+    expect(emitted.at(-1)).toEqual([{ op: 'set', path: ['version'], value: '2' }])
 
     // Workflow tree view displays threaded workflowItems
     findButton(draftView.container, 'Workflow tree')!.click()

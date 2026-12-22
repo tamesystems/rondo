@@ -32,7 +32,7 @@ export type WorkflowTaskPatchCommand =
   | { readonly op: 'delete'; readonly index: N }
 export type WorkflowAlignmentOptions = Opt<'originX' | 'originY' | 'columnGap' | 'rowGap', N>
 export type WorkflowGraphEdge = Readonly<{ from: S; to: S }>
-type GOpt = { lifecycle?: UdoLifecycleState; policy?: StudioWritePolicy }
+type GOpt = { lifecycle?: UdoLifecycleState; policy?: StudioWritePolicy; hasUnsavedChanges?: B }
 type GReq = Record<'environment' | 'processName' | 'version', S> & { action: Act; readOnly: B }
 export type WorkflowLifecycleGuardInput = Readonly<GReq & GOpt & { status: S | undefined }>
 type Dec = Readonly<{ allowed: B; action: Act; normalizedStatus: St; reason?: S }>
@@ -152,6 +152,9 @@ export function patchWorkflowField(raw: Rec, field: WorkflowFieldId, value: S | 
     case 'version':
     case 'action':
     case 'status':
+      if (!eW(fP(field, raw))) {
+        return []
+      }
       return value === undefined ? clrP(raw, fP(field, raw)) : setF(raw, field, value)
     default:
       return assertNever(field)
@@ -319,6 +322,10 @@ export function evaluateWorkflowLifecycleGuard(input: WorkflowLifecycleGuardInpu
   const base = { action: input.action, normalizedStatus }
   const checks: readonly (readonly [B, S])[] = [
     [input.readOnly, R.ro],
+    [
+      input.hasUnsavedChanges === true,
+      'Save or discard your draft changes before running workflow actions.',
+    ],
     [!input.environment.trim(), R.blank],
     [!isWriteAllowedEnvironment(input.environment, input.policy), R.env],
     [!input.processName.trim(), 'Enter a workflow process name before continuing.'],

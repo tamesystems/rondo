@@ -298,12 +298,13 @@ describe('op2-a1a pure FamilySchema-resolved Workflow Editor model', () => {
     let nCur = applyWirePatches(native, pNativeProc)
     nCur = applyWirePatches(nCur, patchWorkflowField(nCur, 'version', '2'))
     nCur = applyWirePatches(nCur, patchWorkflowField(nCur, 'action', 'UPDATE'))
-    nCur = applyWirePatches(nCur, patchWorkflowField(nCur, 'status', 'Inactive'))
+    // status is read-only in FamilySchema: patching status emits [] and preserves saved status
+    expect(patchWorkflowField(nCur, 'status', 'Inactive')).toEqual([])
     expect(nCur['processName']).toBe('K03BNEW')
     expect(Object.hasOwn(nCur, 'workflowName')).toBe(false)
     expect(nCur['version']).toBe('2')
     expect(nCur['action']).toBe('UPDATE')
-    expect(nCur['status']).toBe('Inactive')
+    expect(nCur['status']).toBe('Active')
     expect(nCur['auditMetadata']).toEqual({ createdBy: 'JDE', revision: 4 })
 
     // Aliased workflowName read and patch preserves workflowName with zero shadow processName
@@ -328,6 +329,17 @@ describe('op2-a1a pure FamilySchema-resolved Workflow Editor model', () => {
 
     // Clearing fields and empty snapshot defaults
     expect(patchWorkflowField({}, 'processName', '')).toEqual([])
+    expect(
+      evaluateWorkflowLifecycleGuard({
+        action: 'activate',
+        environment: 'JDV920',
+        readOnly: false,
+        processName: 'K03BCRED',
+        version: '1',
+        status: 'Draft',
+        hasUnsavedChanges: true,
+      }),
+    ).toMatchObject({ allowed: false, reason: expect.stringMatching(/Save or discard/i) })
     expect(patchWorkflowField({}, 'processName', undefined)).toEqual([])
     const cleared = applyWirePatches(aliased, patchWorkflowField(aliased, 'action', undefined))
     expect(Object.hasOwn(cleared, 'action')).toBe(false)

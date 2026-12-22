@@ -141,8 +141,11 @@ export interface StudioWorkflowActionReceipt {
 }
 
 export interface StudioWorkflowActionTransport {
+  readonly supportsDispatchBarrier?: true | undefined
   dispatchWorkflowAction(
-    request: Omit<StudioWorkflowActionWriteIntent, 'kind' | 'environment'>,
+    request: Omit<StudioWorkflowActionWriteIntent, 'kind' | 'environment'> & {
+      readonly beforeSend?: (() => void) | undefined
+    },
   ): Promise<StudioWorkflowActionReceipt>
 }
 
@@ -174,6 +177,7 @@ export interface StudioWorkflowActionWriteIntent {
   readonly version: string
   readonly environment: string
   readonly omwObjectName?: string | undefined
+  readonly sourceFingerprint?: string | undefined
   readonly description?: string | undefined
   readonly productCode?: string | undefined
   readonly tokenProjectName?: string | undefined
@@ -480,6 +484,7 @@ export function compileStudioWorkflowActionIntent({
   version,
   environment,
   omwObjectName,
+  sourceFingerprint,
   description,
   productCode,
   tokenProjectName,
@@ -493,6 +498,10 @@ export function compileStudioWorkflowActionIntent({
     environment: typeof environment === 'string' ? environment.trim() : environment,
     omwObjectName:
       typeof omwObjectName === 'string' ? omwObjectName.trim() || undefined : omwObjectName,
+    sourceFingerprint:
+      typeof sourceFingerprint === 'string'
+        ? sourceFingerprint.trim() || undefined
+        : sourceFingerprint,
     description,
     productCode,
     tokenProjectName,
@@ -882,6 +891,20 @@ async function dispatchStudioIntent(
   prepared: PreparedStudioExecution,
   onHandoffCommitted: (() => void) | undefined,
 ): Promise<DurableWriteExecutionResult> {
+  if (prepared.kind === 'studioWorkflowAction') {
+    const { kind: _kind, environment: _environment, transport, ...request } = prepared
+    const commitHandoff = () =>
+      consumeAttemptForDirectTransport(attempt, 'studioWorkflowAction', onHandoffCommitted)
+    const dispatchReq =
+      transport.supportsDispatchBarrier === true
+        ? { ...request, beforeSend: commitHandoff }
+        : (commitHandoff(), request)
+    const receipt = confirmStudioWorkflowReceipt(
+      await transport.dispatchWorkflowAction(dispatchReq),
+      request,
+    )
+    return { kind: prepared.kind, receipt }
+  }
   consumeAttemptForDirectTransport(attempt, prepared.kind, onHandoffCommitted)
   switch (prepared.kind) {
     case 'studioImportStage': {
@@ -912,14 +935,6 @@ async function dispatchStudioIntent(
     case 'studioDebugStep': {
       const reply = await prepared.transport.dispatchStep(prepared.action)
       return { kind: prepared.kind, reply }
-    }
-    case 'studioWorkflowAction': {
-      const { kind: _kind, environment: _environment, transport, ...request } = prepared
-      const receipt = confirmStudioWorkflowReceipt(
-        await transport.dispatchWorkflowAction(request),
-        request,
-      )
-      return { kind: prepared.kind, receipt }
     }
     default:
       return assertNever(prepared)

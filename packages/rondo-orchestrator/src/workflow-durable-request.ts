@@ -1,15 +1,66 @@
 import { assert, isOutcomeUnknownError } from '@tamesystems/rondo-host'
 import * as GW from '@tamesystems/rondo-stacks/core'
 import type { BannerProps } from '@tamesystems/rondo-ui'
-import type { StudioWriteClient } from './studio-write-client.ts'
-import type { WorkflowLifecycleAction } from './workflow-editor-model.ts'
+import * as SW from './studio-write-client.ts'
+import type { UdoLifecycleState as Life } from './udo-catalog.ts'
+import * as M from './workflow-editor-model.ts'
+
+export const WORKFLOW_ENV_BLOCKED =
+  'Workflow changes are blocked in this environment. Switch to a development or sandbox environment.'
+
+export function isWorkflowEnvAllowed(
+  env: string,
+  writeClient?: SW.StudioWriteClient,
+  policy?: SW.StudioWritePolicy,
+): boolean {
+  const w = (s: string) => Boolean(s.trim() && SW.isWriteAllowedEnvironment(s, policy))
+  const eq = (a: string, b: string) => a.trim().toUpperCase() === b.trim().toUpperCase()
+  return (
+    w(env) &&
+    (!writeClient ||
+      (writeClient.canWriteInEnvironment &&
+        w(writeClient.environment) &&
+        eq(writeClient.environment, env)))
+  )
+}
+
+export function evaluateWorkflowActionGuard(input: {
+  readonly action: M.WorkflowLifecycleAction
+  readonly env: string
+  readonly readOnly: boolean
+  readonly hasUnsavedChanges: boolean
+  readonly saved: M.WorkflowEditorView
+  readonly lifecycle?: Life | undefined
+  readonly writePolicy?: SW.StudioWritePolicy | undefined
+  readonly writeClient?: SW.StudioWriteClient | undefined
+}) {
+  const { saved, env } = input
+  const d = M.evaluateWorkflowLifecycleGuard({
+    action: input.action,
+    environment: env,
+    readOnly: input.readOnly,
+    hasUnsavedChanges: input.hasUnsavedChanges,
+    processName: saved.processName,
+    version: saved.version,
+    status: saved.status || undefined,
+    ...(input.lifecycle ? { lifecycle: input.lifecycle } : {}),
+    ...(input.writePolicy ? { policy: input.writePolicy } : {}),
+  })
+  const noC = 'Connect a writable Studio session before changing workflows.'
+  const why =
+    (!isWorkflowEnvAllowed(env, input.writeClient, input.writePolicy)
+      ? WORKFLOW_ENV_BLOCKED
+      : undefined) ?? (!input.writeClient ? noC : undefined)
+  return d.allowed && why ? { ...d, allowed: false, reason: why } : d
+}
 
 export interface WorkflowDurableRequestInput {
-  readonly action: WorkflowLifecycleAction
+  readonly action: M.WorkflowLifecycleAction
   readonly processName: string
   readonly version: string
   readonly environment: string
   readonly omwObjectName?: string | undefined
+  readonly sourceFingerprint?: string | undefined
   readonly endpoint?: string | undefined
   readonly username?: string | undefined
   readonly journalStore?: GW.JournalStore | undefined
@@ -23,6 +74,7 @@ export function buildWorkflowDurableRequest(i: WorkflowDurableRequestInput) {
     version: i.version,
     environment: i.environment,
     omwObjectName: omw,
+    ...(i.sourceFingerprint ? { sourceFingerprint: i.sourceFingerprint } : {}),
   })
   const scopeKey = GW.studioScopeKey({
     kind: intent.kind,
@@ -38,7 +90,7 @@ export function buildWorkflowDurableRequest(i: WorkflowDurableRequestInput) {
 
 export async function dispatchWorkflowDurableAction(
   i: WorkflowDurableRequestInput & {
-    readonly client: StudioWriteClient
+    readonly client: SW.StudioWriteClient
     readonly admit: () => boolean
     readonly label: string
     readonly okHeadline: string

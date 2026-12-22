@@ -644,7 +644,8 @@ export const STUDIO_FAMILY_SCHEMAS: Readonly<Record<StudioComponentId, FamilySch
   ),
   workflow: schema('workflow', [
     text('processName', 'processName', 'workflowName'),
-    ...strings('version', 'action', 'status'),
+    ...strings('version', 'action'),
+    field('status', 'string', ['status'], { editorHint: { label: 'Status', readOnly: true } }),
   ]),
   widget: schema('widget', [
     text('widgetType'),

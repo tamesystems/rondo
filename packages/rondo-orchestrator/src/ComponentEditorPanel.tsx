@@ -57,6 +57,9 @@ export interface ComponentEditorPanelProps {
   readonly onOpenComponent?: ((item: UdoCatalogItem) => void) | undefined
   readonly studioWriteClient?: StudioWriteClient | undefined
   readonly omwObjectName?: string | undefined
+  readonly serverSnapshot?: Readonly<Record<string, unknown>> | undefined
+  readonly sourceFingerprint?: string | undefined
+  readonly hasUnsavedChanges?: boolean | undefined
   readonly lifecycle?: UdoLifecycleState | undefined
   readonly jetCapability?: JetCapabilityInput | JetCapabilityCheck | undefined
   readonly workflowItems?: readonly WorkflowCatalogEntry[] | undefined
@@ -272,6 +275,9 @@ function renderOp2ComponentEditor(
       return (
         <WorkflowEditor
           rawSnapshot={doc.rawSnapshot}
+          serverSnapshot={p.serverSnapshot}
+          sourceFingerprint={p.sourceFingerprint}
+          hasUnsavedChanges={p.hasUnsavedChanges}
           readOnly={readOnly}
           environment={environment}
           endpoint={studioClient.endpoint}

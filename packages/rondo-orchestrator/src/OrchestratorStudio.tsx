@@ -2459,6 +2459,9 @@ function renderEditableComponentEditor(options: {
         studioClient={client}
         studioWriteClient={writeClient}
         omwObjectName={doc.server.omwObjectName}
+        serverSnapshot={doc.server.snapshot}
+        sourceFingerprint={doc.server.fingerprint}
+        hasUnsavedChanges={doc.cursor > 0}
         lifecycle={doc.server.lifecycle}
         jetCapability={studioJetCapability(st)}
         workflowItems={workflowItems}

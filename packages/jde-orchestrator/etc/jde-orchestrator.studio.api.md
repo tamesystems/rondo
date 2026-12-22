@@ -753,6 +753,7 @@ export interface StudioVersionSummary {
 export interface StudioWorkflowActionRequest {
     // (undocumented)
     readonly action: StudioWorkflowLifecycleAction;
+    readonly beforeSend?: (() => void) | undefined;
     // (undocumented)
     readonly description?: string | undefined;
     // (undocumented)
@@ -763,6 +764,8 @@ export interface StudioWorkflowActionRequest {
     readonly processName: string;
     // (undocumented)
     readonly productCode?: string | undefined;
+    // (undocumented)
+    readonly sourceFingerprint?: string | undefined;
     // (undocumented)
     readonly tokenProjectName?: string | undefined;
     // (undocumented)
@@ -814,6 +817,7 @@ export interface StudioWriteClient {
     saveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, subType?: string, options?: StudioSaveUdoOptions): Promise<StudioWriteResult>;
     // (undocumented)
     stageImportFile(fileName: string, uniqueId: string, base64Content: string): Promise<StudioImportStageResult>;
+    readonly supportsDispatchBarrier?: true | undefined;
     // (undocumented)
     unreserveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, project?: string): Promise<StudioWriteResult>;
     // (undocumented)

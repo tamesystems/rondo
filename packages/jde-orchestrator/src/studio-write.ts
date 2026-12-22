@@ -271,10 +271,13 @@ export interface StudioWorkflowActionRequest {
   readonly processName: string
   readonly version: string
   readonly omwObjectName?: string | undefined
+  readonly sourceFingerprint?: string | undefined
   readonly description?: string | undefined
   readonly productCode?: string | undefined
   readonly tokenProjectName?: string | undefined
   readonly metaData?: Readonly<Record<string, unknown>> | undefined
+  /** Synchronous final admission/TOCTOU check executed immediately before HTTP dispatch. */
+  readonly beforeSend?: (() => void) | undefined
 }
 
 /**
@@ -299,6 +302,8 @@ export interface StudioWorkflowActionResult {
 export interface StudioWriteClient {
   readonly environment: string
   readonly canWriteInEnvironment: boolean
+  /** True when live workflow dispatch runs `request.beforeSend` synchronously right before `fetch`. */
+  readonly supportsDispatchBarrier?: true | undefined
   reserveUdo(
     udoType: StudioUdoType,
     doc: OrchestrationDocument,
@@ -663,6 +668,7 @@ async function dispatchStudioWriteJson(
   options: StudioWriteClientOptions,
   path: string,
   body: unknown,
+  beforeSend?: () => void,
 ): Promise<unknown> {
   if (!isAllowedStudioWritePath(path)) {
     throw new Error(`Studio write client refused non-allowlisted path: ${path}`)
@@ -677,6 +683,7 @@ async function dispatchStudioWriteJson(
       body,
       fetch: options.fetch,
       timeoutMs: options.timeoutMs,
+      ...(beforeSend ? { beforeSend } : {}),
     })
   } catch (cause) {
     if (cause instanceof AisSessionExpiredError) {
@@ -953,10 +960,12 @@ function validateWorkflowRequest(request: StudioWorkflowActionRequest) {
     processName,
     version,
     omwObjectName: request.omwObjectName?.trim() || undefined,
+    sourceFingerprint: request.sourceFingerprint?.trim() || undefined,
     description: request.description,
     productCode: request.productCode,
     tokenProjectName: request.tokenProjectName,
     metaData: request.metaData,
+    beforeSend: request.beforeSend,
   }
 }
 
@@ -968,31 +977,73 @@ function readScalarStr(rec: Record<string, unknown>, key: string): string {
   return typeof val === 'number' && Number.isFinite(val) ? String(val) : ''
 }
 
+const WF_STATE_MAP: Readonly<Record<string, 'active' | 'inactive'>> = {
+  active: 'active',
+  a: 'active',
+  inactive: 'inactive',
+  inactivated: 'inactive',
+  deactivated: 'inactive',
+  i: 'inactive',
+}
+
+function readWfState(value: unknown): 'active' | 'inactive' | undefined {
+  if (typeof value === 'boolean') {
+    return value ? 'active' : 'inactive'
+  }
+  return typeof value === 'string' ? WF_STATE_MAP[value.trim().toLowerCase()] : undefined
+}
+
+const WF_WANT: Readonly<Partial<Record<StudioWorkflowLifecycleAction, 'active' | 'inactive'>>> = {
+  activate: 'active',
+  deactivate: 'inactive',
+}
+const wantWfState = (action: StudioWorkflowLifecycleAction) => WF_WANT[action]
+
+const readWfProc = (rec: Record<string, unknown>) =>
+  readStr(rec, 'processName') || readStr(rec, 'workflowName')
+
 function hasWorkflowActiveMismatch(value: unknown, action: StudioWorkflowLifecycleAction): boolean {
   if (value === undefined) {
     return false
   }
-  if (typeof value !== 'boolean') {
-    return true
-  }
-  return action !== 'create' && value !== (action === 'activate')
+  return typeof value !== 'boolean' || (action !== 'create' && value !== (action === 'activate'))
 }
 
-function hasWorkflowRecordMismatch(
-  record: Record<string, unknown>,
-  expected: WorkflowActionKey,
+function hasWorkflowRecordMismatch(rec: Record<string, unknown>, exp: WorkflowActionKey): boolean {
+  const [proc, ver, omw, act] = [
+    readWfProc(rec),
+    readScalarStr(rec, 'version'),
+    readStr(rec, 'omwObjectName'),
+    readStr(rec, 'action').toLowerCase(),
+  ]
+  const want = wantWfState(exp.action)
+  const st = readWfState(rec['status'])
+  return [
+    proc !== '' && proc !== exp.processName,
+    ver !== '' && ver !== exp.version,
+    Boolean(exp.omwObjectName) && omw !== '' && omw !== exp.omwObjectName,
+    act !== '' && act !== exp.action,
+    hasWorkflowActiveMismatch(rec['active'], exp.action),
+    Boolean(want && st && st !== want),
+  ].some(Boolean)
+}
+
+function hasExplicitWorkflowConfirm(
+  rec: Record<string, unknown>,
+  active: Record<string, unknown>,
+  exp: WorkflowActionKey,
 ): boolean {
-  const proc = readStr(record, 'processName')
-  const ver = readScalarStr(record, 'version')
-  const omw = readStr(record, 'omwObjectName')
-  const act = readStr(record, 'action').toLowerCase()
-  return (
-    (proc !== '' && proc !== expected.processName) ||
-    (ver !== '' && ver !== expected.version) ||
-    (Boolean(expected.omwObjectName) && omw !== '' && omw !== expected.omwObjectName) ||
-    (act !== '' && act !== expected.action) ||
-    hasWorkflowActiveMismatch(record['active'], expected.action)
+  const entries = [rec, active]
+  const targetOk = entries.some(
+    (e) =>
+      readWfProc(e) === exp.processName ||
+      (Boolean(exp.omwObjectName) && readStr(e, 'omwObjectName') === exp.omwObjectName),
   )
+  const want = wantWfState(exp.action)
+  const stateOk =
+    !want ||
+    entries.some((e) => readWfState(e['active']) === want || readWfState(e['status']) === want)
+  return targetOk && stateOk
 }
 
 function resolveWorkflowActive(
@@ -1000,26 +1051,85 @@ function resolveWorkflowActive(
   active: Record<string, unknown>,
   action: StudioWorkflowLifecycleAction,
 ): boolean {
-  if (typeof rec['active'] === 'boolean') {
-    return rec['active']
-  }
-  if (typeof active['active'] === 'boolean') {
-    return active['active']
-  }
-  return action === 'activate'
+  const st =
+    readWfState(rec['active'] ?? rec['status']) ?? readWfState(active['active'] ?? active['status'])
+  return st !== undefined ? st === 'active' : action === 'activate'
 }
 
-function confirmWorkflowAction(
+async function verifyWorkflowActionReadback(
+  readClient: Pick<StudioReadClient, 'getSingleUdo'>,
+  exp: WorkflowActionKey,
+): Promise<boolean> {
+  if (!exp.omwObjectName) {
+    return false
+  }
+  let server: StudioSingleUdoResponse
+  try {
+    server = await readClient.getSingleUdo('WORKFLOW', exp.omwObjectName)
+  } catch (cause: unknown) {
+    throw new OutcomeUnknownError(
+      `Studio did not confirm workflow ${exp.action} for ${exp.processName} (${exp.version}) and readback failed. Check JD Edwards before retrying.`,
+      { cause },
+    )
+  }
+  const meta = isPlainRecord(server.metaData) ? server.metaData : {}
+  const [proc, ver, want] = [
+    readWfProc(meta),
+    readScalarStr(meta, 'version'),
+    wantWfState(exp.action),
+  ]
+  const actual =
+    readWfState(meta['active'] ?? meta['status']) ??
+    (server.lifecycle === 'inactive' ? 'inactive' : undefined)
+  return (
+    server.omwObjectName === exp.omwObjectName &&
+    proc === exp.processName &&
+    (ver === '' || ver === exp.version) &&
+    (!want || actual === want)
+  )
+}
+
+async function assertSavedWorkflowBeforeDispatch(
+  readClient: Pick<StudioReadClient, 'getSingleUdo'>,
+  req: WorkflowActionKey & { readonly sourceFingerprint?: string | undefined },
+): Promise<void> {
+  if (!req.omwObjectName || !req.sourceFingerprint) {
+    return
+  }
+  const latest = await readClient.getSingleUdo('WORKFLOW', req.omwObjectName)
+  const actualFp = computeSourceFingerprint(latest.metaData)
+  if (actualFp !== req.sourceFingerprint) {
+    throw new StudioConflictError({
+      omwObjectName: req.omwObjectName,
+      expectedFingerprint: req.sourceFingerprint,
+      actualFingerprint: actualFp,
+      serverDoc: parseOrchestrationMetadata(latest.metaData, latest),
+    })
+  }
+  const meta = isPlainRecord(latest.metaData) ? latest.metaData : {}
+  const [proc, ver] = [readWfProc(meta), readScalarStr(meta, 'version')]
+  if ((proc !== '' && proc !== req.processName) || (ver !== '' && ver !== req.version)) {
+    throw new Error(
+      `Saved workflow ${req.omwObjectName} identity (${proc} v${ver}) does not match requested ${req.processName} v${req.version}.`,
+    )
+  }
+}
+
+async function confirmWorkflowAction(
+  readClient: Pick<StudioReadClient, 'getSingleUdo'>,
   raw: unknown,
   expected: WorkflowActionKey,
   env: string,
-): StudioWorkflowActionResult {
+): Promise<StudioWorkflowActionResult> {
   const { rec, active, confirmed } = writeEvidence(raw)
-  if (
-    !confirmed ||
-    hasWorkflowRecordMismatch(rec, expected) ||
-    hasWorkflowRecordMismatch(active, expected)
-  ) {
+  const valid =
+    confirmed &&
+    !hasWorkflowRecordMismatch(rec, expected) &&
+    !hasWorkflowRecordMismatch(active, expected)
+  const ok =
+    (valid && hasExplicitWorkflowConfirm(rec, active, expected)) ||
+    (valid && (await verifyWorkflowActionReadback(readClient, expected)))
+  if (!ok) {
     throw new OutcomeUnknownError(
       `Studio did not confirm workflow ${expected.action} for ${expected.processName} (${expected.version}). Check JD Edwards before retrying.`,
     )
@@ -1422,12 +1532,13 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
   }).replace(/\/(?:jderest)?$/i, '')
   const env = options.session.environment
   const canWrite = isWriteAllowedEnvironment(env, options.policy)
-  const postWrite = (path: string, body: unknown) =>
-    dispatchStudioWriteJson(origin, options, path, body)
+  const postWrite = (path: string, body: unknown, beforeSend?: () => void) =>
+    dispatchStudioWriteJson(origin, options, path, body, beforeSend)
 
   return {
     environment: env,
     canWriteInEnvironment: canWrite,
+    supportsDispatchBarrier: true,
     ...createStudioReserveOps(env, options, postWrite),
 
     async saveUdo(udoType, draft, subType, saveOptions) {
@@ -1512,17 +1623,31 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
         'WORKFLOW',
         validated.action === 'create' ? 'create' : 'publish',
       )
-      const reply = await postWrite(`/jderest/studio/workflow/${validated.action}`, {
-        processName: validated.processName,
-        version: validated.version,
-        ...(validated.omwObjectName ? { omwObjectName: validated.omwObjectName } : {}),
-        ...(validated.description !== undefined ? { description: validated.description } : {}),
-        ...(validated.productCode !== undefined ? { productCode: validated.productCode } : {}),
-        user: options.session.username,
-        ...(validated.tokenProjectName ? { tokenProjectName: validated.tokenProjectName } : {}),
-        ...(serializedMeta !== undefined ? { metaData: JSON.stringify(serializedMeta) } : {}),
-      })
-      return confirmWorkflowAction(reply, validated, env)
+      await assertSavedWorkflowBeforeDispatch(options.readClient, validated)
+      const beforeSend = () => {
+        assertWriteEnvironmentAllowed(env, options.policy)
+        if (options.session.environment.trim().toUpperCase() !== env.trim().toUpperCase()) {
+          throw new Error(
+            `Studio session environment drifted outside "${env}" before workflow ${validated.action} could be sent.`,
+          )
+        }
+        validated.beforeSend?.()
+      }
+      const reply = await postWrite(
+        `/jderest/studio/workflow/${validated.action}`,
+        {
+          processName: validated.processName,
+          version: validated.version,
+          ...(validated.omwObjectName ? { omwObjectName: validated.omwObjectName } : {}),
+          ...(validated.description !== undefined ? { description: validated.description } : {}),
+          ...(validated.productCode !== undefined ? { productCode: validated.productCode } : {}),
+          user: options.session.username,
+          ...(validated.tokenProjectName ? { tokenProjectName: validated.tokenProjectName } : {}),
+          ...(serializedMeta !== undefined ? { metaData: JSON.stringify(serializedMeta) } : {}),
+        },
+        beforeSend,
+      )
+      return confirmWorkflowAction(options.readClient, reply, validated, env)
     },
   }
 }
