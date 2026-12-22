@@ -661,4 +661,40 @@ describe('createIndexedDbCasKv quota/abort and durability handling', () => {
       await store.close()
     }
   })
+
+  it('issues distinct monotonic/nonce revisions across separate IndexedDbCasKv instances on identical-bytes delete+recreate', async () => {
+    const harness = createFakeIdbHarness()
+    const kvA = createIndexedDbCasKv({
+      namespace: 'app-cas-aba',
+      indexedDB: harness.factory,
+      locks: harness.locks,
+    })
+    const kvB = createIndexedDbCasKv({
+      namespace: 'app-cas-aba',
+      indexedDB: harness.factory,
+      locks: harness.locks,
+    })
+    try {
+      const first = await kvA.cas('aba:k', null, 'same')
+      expect(first.status).toBe('committed')
+      if (first.status !== 'committed' || first.revision === null) {
+        throw new Error('Expected first commit')
+      }
+      expect(await kvA.cas('aba:k', first.revision, null)).toEqual({
+        status: 'committed',
+        revision: null,
+      })
+      const second = await kvB.cas('aba:k', null, 'same')
+      expect(second.status).toBe('committed')
+      if (second.status !== 'committed' || second.revision === null) {
+        throw new Error('Expected second commit')
+      }
+      expect(second.revision).not.toBe(first.revision)
+      expect(await kvA.cas('aba:k', first.revision, 'stale')).toEqual({ status: 'conflict' })
+      expect(await kvB.get('aba:k')).toEqual({ value: 'same', revision: second.revision })
+    } finally {
+      await kvA.close()
+      await kvB.close()
+    }
+  })
 })

@@ -324,6 +324,26 @@ function resolveNodeSqliteConfig(options: NodeSqliteJournalStoreOptions) {
   return { tableName, busyTimeoutMs, isMemoryPath, durability }
 }
 
+let nodeSqliteLastWriteSeq = 0
+
+function nextMonotonicUpdatedAtMs(
+  conn: NodeSqliteDatabaseLike,
+  tableName: string,
+  current: StoredSqliteRow | null,
+  nowMs: number | undefined,
+): number {
+  const baseNow = typeof nowMs === 'number' && Number.isInteger(nowMs) ? nowMs : Date.now()
+  const maxRow = conn
+    .prepare(`SELECT MAX(updated_at_ms) AS max_updated_at_ms FROM "${tableName}"`)
+    .get()
+  const floor = Math.max(
+    nodeSqliteLastWriteSeq,
+    readNumberColumn(maxRow, 'max_updated_at_ms') ?? 0,
+    current?.updatedAtMs ?? 0,
+  )
+  return (nodeSqliteLastWriteSeq = baseNow > floor ? baseNow : floor + 1)
+}
+
 function writeNodeRow(
   conn: NodeSqliteDatabaseLike,
   tableName: string,
@@ -332,9 +352,7 @@ function writeNodeRow(
   value: string,
   nowMs: number | undefined,
 ): CasResult {
-  const baseNow = typeof nowMs === 'number' && Number.isInteger(nowMs) ? nowMs : Date.now()
-  const updatedAtMs =
-    current !== null && baseNow <= current.updatedAtMs ? current.updatedAtMs + 1 : baseNow
+  const updatedAtMs = nextMonotonicUpdatedAtMs(conn, tableName, current, nowMs)
   if (current === null) {
     conn
       .prepare(
@@ -373,6 +391,7 @@ function executeNodeSqliteCas(
     return writeNodeRow(conn, tableName, key, current, value, casOptions?.nowMs)
   }
   if (current !== null) {
+    nodeSqliteLastWriteSeq = Math.max(nodeSqliteLastWriteSeq, current.updatedAtMs)
     conn.prepare(`DELETE FROM "${tableName}" WHERE scope_key = ?`).run(key)
     if (readRawRow(conn, tableName, key) !== null) {
       throw new CheckpointWriteError('SQLite failed to delete the journal record.', {

@@ -114,7 +114,9 @@ const gatewayFetch: typeof fetch = async (input) => {
     )
   }
   if (url.includes('/checkpoints/')) {
-    return new Response(JSON.stringify({ entries: [], dispatches: [] }), { status: 200 })
+    return url.includes('?prefix=')
+      ? new Response(JSON.stringify({ entries: [], dispatches: [] }), { status: 200 })
+      : new Response(JSON.stringify({ error: 'NOT_FOUND' }), { status: 404 })
   }
   return new Response('', { status: 404 })
 }

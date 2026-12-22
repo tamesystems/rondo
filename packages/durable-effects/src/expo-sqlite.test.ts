@@ -11,17 +11,29 @@ import {
 import { isCheckpointWriteError, isDurabilityPolicyError, runDurableEffect } from './index.ts'
 import { runCasKvConformance, runJournalStoreConformance } from './testing.ts'
 
+interface FakeExpoRow {
+  readonly record_json: string
+  readonly updated_at_ms: number
+}
+
 interface FakeExpoDb {
   readonly db: ExpoSqliteDatabaseLike
-  readonly rows: Map<string, string>
+  readonly rows: Map<string, FakeExpoRow>
   readonly pragmasExecuted: string[]
 }
 
 function queryFakeExpoRows(
-  map: Map<string, string>,
+  map: Map<string, FakeExpoRow>,
   sql: string,
   params: readonly ExpoSqlParam[],
 ): readonly unknown[] {
+  if (sql.includes('MAX(updated_at_ms)')) {
+    let max: number | null = null
+    for (const row of map.values()) {
+      max = max === null ? row.updated_at_ms : Math.max(max, row.updated_at_ms)
+    }
+    return [{ max_updated_at_ms: max }]
+  }
   if (sql.includes('SELECT scope_key, record_json')) {
     const prefix = params.length > 0 ? String(params[0] ?? '') : ''
     return Array.from(map.entries())
@@ -32,25 +44,37 @@ function queryFakeExpoRows(
         }
         return a > b ? 1 : 0
       })
-      .map(([scope_key, record_json]) => ({ scope_key, record_json }))
+      .map(([scope_key, row]) => ({
+        scope_key,
+        record_json: row.record_json,
+        updated_at_ms: row.updated_at_ms,
+      }))
   }
   if (sql.includes('SELECT record_json')) {
     const key = String(params[0] ?? '')
-    const val = map.get(key)
-    return val === undefined ? [] : [{ record_json: val }]
+    const row = map.get(key)
+    return row === undefined
+      ? []
+      : [{ record_json: row.record_json, updated_at_ms: row.updated_at_ms }]
   }
   return []
 }
 
 function applyFakeExpoSql(
-  target: Map<string, string>,
+  target: Map<string, FakeExpoRow>,
   sql: string,
   params: readonly ExpoSqlParam[],
 ): void {
   if (sql.startsWith('INSERT INTO')) {
-    target.set(String(params[0] ?? ''), String(params[1] ?? ''))
+    target.set(String(params[0] ?? ''), {
+      record_json: String(params[1] ?? ''),
+      updated_at_ms: Number(params[2] ?? 0),
+    })
   } else if (sql.startsWith('UPDATE')) {
-    target.set(String(params[2] ?? ''), String(params[0] ?? ''))
+    target.set(String(params[2] ?? ''), {
+      record_json: String(params[0] ?? ''),
+      updated_at_ms: Number(params[1] ?? 0),
+    })
   } else if (sql.startsWith('DELETE FROM')) {
     target.delete(String(params[0] ?? ''))
   }
@@ -63,11 +87,11 @@ function createFakeExpoDatabase(options?: {
   readonly throwOnRun?: (sql: string) => Error | undefined
   readonly omitExclusiveTransaction?: boolean
 }): FakeExpoDb {
-  const rows = new Map<string, string>()
+  const rows = new Map<string, FakeExpoRow>()
   const pragmasExecuted: string[] = []
-  let activeSnapshot: Map<string, string> | undefined
+  let activeSnapshot: Map<string, FakeExpoRow> | undefined
 
-  const currentMap = (): Map<string, string> => activeSnapshot ?? rows
+  const currentMap = (): Map<string, FakeExpoRow> => activeSnapshot ?? rows
 
   let inExclusiveTxn = false
   const assertNotOuterInTxn = (method: string): void => {
@@ -176,7 +200,7 @@ runJournalStoreConformance(
     return {
       store,
       seedCorruptRaw: (scopeKey, rawJson) => {
-        fake.rows.set(scopeKey, rawJson)
+        fake.rows.set(scopeKey, { record_json: rawJson, updated_at_ms: 1 })
       },
     }
   },
@@ -290,6 +314,31 @@ describe('expo-sqlite durability tier and PRAGMA enforcement', () => {
       key: 'draft:scan-1',
       value: { qty: 4 },
       revision: saved.revision,
+    })
+  })
+
+  it('advances updated_at_ms monotonically under frozen nowMs across separate ExpoSqliteCasKv instances after delete+recreate', async () => {
+    const fake = createFakeExpoDatabase()
+    const kvA = createExpoSqliteCasKv(fake.db)
+    const kvB = createExpoSqliteCasKv(fake.db)
+
+    const first = await kvA.cas('aba:expo', null, 'same', { nowMs: 100 })
+    expect(first.status).toBe('committed')
+    if (first.status !== 'committed' || first.revision === null) {
+      throw new Error('Expected first commit')
+    }
+    expect(await kvA.cas('aba:expo', first.revision, null, { nowMs: 100 })).toEqual({
+      status: 'committed',
+      revision: null,
+    })
+    const second = await kvB.cas('aba:expo', null, 'same', { nowMs: 100 })
+    expect(second.status).toBe('committed')
+    if (second.status !== 'committed' || second.revision === null) {
+      throw new Error('Expected second commit')
+    }
+    expect(second.revision).not.toBe(first.revision)
+    expect(await kvA.cas('aba:expo', first.revision, 'stale', { nowMs: 100 })).toEqual({
+      status: 'conflict',
     })
   })
 })

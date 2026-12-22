@@ -6,6 +6,7 @@ import {
   type CasKvValue,
   type CasResult,
 } from './cas-kv.ts'
+import { createDefaultId } from './default-id.ts'
 import { CheckpointWriteError } from './errors.ts'
 import { createJournalStore } from './journal-store.ts'
 import { createLockManagerDispatchOwnership, extractDispatchLockFence } from './ownership.ts'
@@ -13,6 +14,26 @@ import type { DispatchLockFence, DurabilityTier, JournalStore } from './types.ts
 
 const DEFAULT_LOCK_PREFIX = 'durable-effects.kv.'
 const KV_KEY_INDEX_SUFFIX = '__durable_effects_kv_keys__'
+const KV_REV_KEY_PREFIX = '__durable_effects_kv_rev__.'
+let kvWriteSeq = 0
+
+function nextKvRevision(value: string): string {
+  return computeOpaqueCasRevision(value, `${(kvWriteSeq += 1)}:${createDefaultId()}`)
+}
+
+function decodeKvRevMeta(value: string, rawMeta: string | null): string {
+  const hash = computeOpaqueCasRevision(value)
+  if (rawMeta === null) {
+    return hash
+  }
+  try {
+    const parsed = JSON.parse(rawMeta) as Readonly<Record<string, unknown>> | null
+    const rev = parsed && typeof parsed === 'object' ? parsed['revision'] : undefined
+    return typeof rev === 'string' && rev !== '' && parsed?.['hash'] === hash ? rev : hash
+  } catch {
+    return hash
+  }
+}
 
 /**
  * Optional write/delete modifiers passed by `createKeyValueJournalStore` when the backing lock
@@ -204,18 +225,20 @@ async function readIndexedKeys(
 async function enumerateStorageKeys(
   storage: KeyValueStorageLike,
   indexKey: string,
+  revPrefix: string,
 ): Promise<readonly string[]> {
+  const isInternal = (key: string): boolean => key === indexKey || key.startsWith(revPrefix)
   try {
     if (typeof storage.keys === 'function') {
       const keys = await storage.keys()
-      return keys.filter((key) => key !== indexKey)
+      return keys.filter((key) => !isInternal(key))
     }
     const length = storage.length
     if (typeof length === 'number' && typeof storage.key === 'function') {
       const out: string[] = []
       for (let i = 0; i < length; i += 1) {
         const candidate = storage.key(i)
-        if (candidate !== null && candidate !== indexKey) {
+        if (candidate !== null && !isInternal(candidate)) {
           out.push(candidate)
         }
       }
@@ -257,6 +280,39 @@ async function updateFallbackKeyIndex(
   }
 }
 
+async function loadKvEntry(
+  storage: KeyValueStorageLike,
+  key: string,
+  revPrefix: string,
+): Promise<CasKvValue | null> {
+  const raw = await readRawFromStorage(storage, key)
+  return raw === null
+    ? null
+    : {
+        value: raw,
+        revision: decodeKvRevMeta(raw, await readRawFromStorage(storage, `${revPrefix}${key}`)),
+      }
+}
+
+async function commitKvEntry(
+  storage: KeyValueStorageLike,
+  scopeKey: string,
+  revPrefix: string,
+  value: string | null,
+  nextRevision: string | null,
+  fence: DispatchLockFence | undefined,
+): Promise<void> {
+  const revKey = `${revPrefix}${scopeKey}`
+  if (value === null || nextRevision === null) {
+    await removeRawFromStorage(storage, scopeKey, fence)
+    await removeRawFromStorage(storage, revKey, fence)
+    return
+  }
+  await writeRawToStorage(storage, scopeKey, value, fence)
+  const meta = JSON.stringify({ revision: nextRevision, hash: computeOpaqueCasRevision(value) })
+  await writeRawToStorage(storage, revKey, meta, fence)
+}
+
 /**
  * Adapts a key-value `getItem`/`setItem`/`removeItem` backend into a `CasKv` and `'best-effort'`
  * `JournalStore` backed by `@tamesystems/durable-effects`'s proven claim/settle/clear kernel.
@@ -270,6 +326,7 @@ function createKeyValueCasBackend(options: KeyValueJournalStoreOptions) {
   const fallbackCounts = new Map<string, number>()
   const lockPrefix = options.lockPrefix ?? DEFAULT_LOCK_PREFIX
   const indexKey = kvIndexKeyFor(lockPrefix)
+  const revPrefix = `${lockPrefix}${KV_REV_KEY_PREFIX}`
   const ownership = createLockManagerDispatchOwnership({
     locks: () => resolveLocks(options.locks),
     lockPrefix: `${lockPrefix}dispatch.`,
@@ -314,7 +371,7 @@ function createKeyValueCasBackend(options: KeyValueJournalStoreOptions) {
     scopeKey: string,
     work: (storage: KeyValueStorageLike, fence: DispatchLockFence | undefined) => Promise<T>,
   ): Promise<T> => {
-    if (scopeKey === indexKey) {
+    if (scopeKey === indexKey || scopeKey.startsWith(revPrefix)) {
       throw new CheckpointWriteError('Scope is reserved for the key-value journal catalog.', {
         scopeKey,
       })
@@ -322,13 +379,8 @@ function createKeyValueCasBackend(options: KeyValueJournalStoreOptions) {
     const storage = requireStorage(scopeKey)
     return withLock(storage, scopeKey, (fence) => work(storage, fence))
   }
-  const loadFromStorage = async (
-    storage: KeyValueStorageLike,
-    key: string,
-  ): Promise<CasKvValue | null> => {
-    const raw = await readRawFromStorage(storage, key)
-    return raw === null ? null : { value: raw, revision: computeOpaqueCasRevision(raw) }
-  }
+  const loadFromStorage = (storage: KeyValueStorageLike, key: string): Promise<CasKvValue | null> =>
+    loadKvEntry(storage, key, revPrefix)
   const syncFallbackIndex = async (
     storage: KeyValueStorageLike,
     scopeKey: string,
@@ -355,10 +407,9 @@ function createKeyValueCasBackend(options: KeyValueJournalStoreOptions) {
       // A stale catalog entry can be skipped. A row missing from the catalog cannot be found.
       await syncFallbackIndex(storage, scopeKey, 'add')
     }
+    const nextRevision = v === null ? null : nextKvRevision(v)
     try {
-      await (v === null
-        ? removeRawFromStorage(storage, scopeKey, fence)
-        : writeRawToStorage(storage, scopeKey, v, fence))
+      await commitKvEntry(storage, scopeKey, revPrefix, v, nextRevision, fence)
     } catch (cause: unknown) {
       const message =
         cause instanceof Error && cause.message !== ''
@@ -371,7 +422,7 @@ function createKeyValueCasBackend(options: KeyValueJournalStoreOptions) {
     }
     return {
       status: 'committed' as const,
-      revision: v === null ? null : computeOpaqueCasRevision(v),
+      revision: nextRevision,
     }
   }
   const casKv: CasKv = {
@@ -379,13 +430,13 @@ function createKeyValueCasBackend(options: KeyValueJournalStoreOptions) {
     async list(prefix = '') {
       const storage = requireStorage(prefix)
       return withLock(storage, indexKey, async () => {
-        const allKeys = await enumerateStorageKeys(storage, indexKey)
+        const allKeys = await enumerateStorageKeys(storage, indexKey, revPrefix)
         const matching = allKeys.filter((key) => key.startsWith(prefix)).sort()
         const records: { key: string; value: string; revision: string }[] = []
         for (const key of matching) {
-          const raw = await readRawFromStorage(storage, key)
-          if (raw !== null) {
-            records.push({ key, value: raw, revision: computeOpaqueCasRevision(raw) })
+          const entry = await loadFromStorage(storage, key)
+          if (entry !== null) {
+            records.push({ key, value: entry.value, revision: entry.revision })
           }
         }
         return records

@@ -195,13 +195,21 @@ async function initializeExpoDatabase(
   })
 }
 
+let expoSqliteLastWriteSeq = 0
+
+interface StoredExpoRow {
+  readonly value: string
+  readonly updatedAtMs: number
+  readonly revision: string
+}
+
 async function readRawRowAsync(
   db: ExpoSqliteTransactionLike,
   tableName: string,
   scopeKey: string,
-): Promise<string | null> {
+): Promise<StoredExpoRow | null> {
   const rows = await db.getAllAsync(
-    `SELECT record_json FROM "${tableName}" WHERE scope_key = ? LIMIT 2`,
+    `SELECT record_json, updated_at_ms FROM "${tableName}" WHERE scope_key = ? LIMIT 2`,
     scopeKey,
   )
   if (rows.length > 1) {
@@ -212,13 +220,33 @@ async function readRawRowAsync(
   if (rows.length === 0) {
     return null
   }
-  const json = readStringColumn(rows[0], 'record_json')
-  if (json === undefined) {
-    throw new CheckpointWriteError('Persisted SQLite journal row is missing record_json.', {
-      scopeKey,
-    })
+  const value = readStringColumn(rows[0], 'record_json')
+  const updatedAtMs = readNumberColumn(rows[0], 'updated_at_ms')
+  if (value === undefined || updatedAtMs === undefined) {
+    throw new CheckpointWriteError(
+      'Persisted SQLite journal row is missing record_json or updated_at_ms.',
+      { scopeKey },
+    )
   }
-  return json
+  return { value, updatedAtMs, revision: computeOpaqueCasRevision(value, updatedAtMs) }
+}
+
+async function nextMonotonicExpoUpdatedAtMsAsync(
+  txn: ExpoSqliteTransactionLike,
+  tableName: string,
+  current: StoredExpoRow | null,
+  nowMs: number | undefined,
+): Promise<number> {
+  const baseNow = typeof nowMs === 'number' && Number.isInteger(nowMs) ? nowMs : Date.now()
+  const maxRows = await txn.getAllAsync(
+    `SELECT MAX(updated_at_ms) AS max_updated_at_ms FROM "${tableName}"`,
+  )
+  const floor = Math.max(
+    expoSqliteLastWriteSeq,
+    readNumberColumn(maxRows[0], 'max_updated_at_ms') ?? 0,
+    current?.updatedAtMs ?? 0,
+  )
+  return (expoSqliteLastWriteSeq = baseNow > floor ? baseNow : floor + 1)
 }
 
 function wrapExpoError(caught: unknown, scopeKey?: string): never {
@@ -250,22 +278,27 @@ async function listExpoRowsAsync(
   const rows =
     prefix === ''
       ? await database.getAllAsync(
-          `SELECT scope_key, record_json FROM "${tableName}" ORDER BY scope_key ASC`,
+          `SELECT scope_key, record_json, updated_at_ms FROM "${tableName}" ORDER BY scope_key ASC`,
         )
       : await database.getAllAsync(
-          `SELECT scope_key, record_json FROM "${tableName}" WHERE instr(CAST(scope_key AS BLOB), CAST(? AS BLOB)) = 1 ORDER BY scope_key ASC`,
+          `SELECT scope_key, record_json, updated_at_ms FROM "${tableName}" WHERE instr(CAST(scope_key AS BLOB), CAST(? AS BLOB)) = 1 ORDER BY scope_key ASC`,
           prefix,
         )
   const records: CasKvEntry[] = []
   for (const row of rows) {
     const scopeKey = readStringColumn(row, 'scope_key')
     const raw = readStringColumn(row, 'record_json')
-    if (scopeKey === undefined || raw === undefined) {
+    const updatedAtMs = readNumberColumn(row, 'updated_at_ms')
+    if (scopeKey === undefined || raw === undefined || updatedAtMs === undefined) {
       throw new CheckpointWriteError(
-        'Persisted SQLite journal row is missing scope_key or record_json.',
+        'Persisted SQLite journal row is missing scope_key, record_json, or updated_at_ms.',
       )
     }
-    records.push({ key: scopeKey, value: raw, revision: computeOpaqueCasRevision(raw) })
+    records.push({
+      key: scopeKey,
+      value: raw,
+      revision: computeOpaqueCasRevision(raw, updatedAtMs),
+    })
   }
   return records
 }
@@ -274,13 +307,20 @@ async function applyExpoCasMutation(
   txn: ExpoSqliteTransactionLike,
   tableName: string,
   key: string,
-  currentRaw: string | null,
+  current: StoredExpoRow | null,
   value: string | null,
-  nowMs: number,
+  requestedNowMs: number | undefined,
 ): Promise<CasResult> {
+  const nowMs =
+    value === null
+      ? 0
+      : await nextMonotonicExpoUpdatedAtMsAsync(txn, tableName, current, requestedNowMs)
   if (value === null) {
-    await txn.runAsync(`DELETE FROM "${tableName}" WHERE scope_key = ?`, key)
-  } else if (currentRaw === null) {
+    if (current !== null) {
+      expoSqliteLastWriteSeq = Math.max(expoSqliteLastWriteSeq, current.updatedAtMs)
+      await txn.runAsync(`DELETE FROM "${tableName}" WHERE scope_key = ?`, key)
+    }
+  } else if (current === null) {
     await txn.runAsync(
       `INSERT INTO "${tableName}" (scope_key, record_json, updated_at_ms) VALUES (?, ?, ?)`,
       key,
@@ -295,12 +335,17 @@ async function applyExpoCasMutation(
       key,
     )
   }
-  if ((await readRawRowAsync(txn, tableName, key)) !== value) {
+  const stored = await readRawRowAsync(txn, tableName, key)
+  if (
+    value === null
+      ? stored !== null
+      : stored === null || stored.value !== value || stored.updatedAtMs !== nowMs
+  ) {
     throw new CheckpointWriteError('Expo SQLite failed to persist the journal record.', {
       scopeKey: key,
     })
   }
-  return { status: 'committed', revision: value === null ? null : computeOpaqueCasRevision(value) }
+  return { status: 'committed', revision: stored === null ? null : stored.revision }
 }
 
 /**
@@ -332,8 +377,8 @@ export function createExpoSqliteCasKv(
       return queue.run(async () => {
         try {
           await ensureReady()
-          const raw = await readRawRowAsync(database, tableName, key)
-          return raw === null ? null : { value: raw, revision: computeOpaqueCasRevision(raw) }
+          const row = await readRawRowAsync(database, tableName, key)
+          return row === null ? null : { value: row.value, revision: row.revision }
         } catch (caught: unknown) {
           wrapExpoError(caught, key)
         }
@@ -364,19 +409,12 @@ export function createExpoSqliteCasKv(
         try {
           let outcome: CasResult | undefined
           await runExclusiveTransaction(database, async (txn) => {
-            const currentRaw = await readRawRowAsync(txn, tableName, key)
-            const currentRev = currentRaw === null ? null : computeOpaqueCasRevision(currentRaw)
+            const current = await readRawRowAsync(txn, tableName, key)
+            const currentRev = current === null ? null : current.revision
             outcome =
               expectedRevision !== currentRev
                 ? { status: 'conflict' }
-                : await applyExpoCasMutation(
-                    txn,
-                    tableName,
-                    key,
-                    currentRaw,
-                    value,
-                    casOptions?.nowMs ?? Date.now(),
-                  )
+                : await applyExpoCasMutation(txn, tableName, key, current, value, casOptions?.nowMs)
           })
           return outcome ?? { status: 'ambiguous', message: 'Expo SQLite CAS did not complete.' }
         } catch (caught: unknown) {

@@ -1569,6 +1569,50 @@ async function testCasKvLateArrivingRacer(fixture: CasKvConformanceFixture): Pro
   )
 }
 
+async function testCasKvDeleteRecreateIdenticalBytesAba(
+  fixture: CasKvConformanceFixture,
+): Promise<void> {
+  const { kv } = fixture
+  const key = 'conformance:cas:aba-delete-recreate'
+  const created = await kv.cas(key, null, 'same', { nowMs: 100 })
+  assertCondition(
+    created.status === 'committed' && created.revision !== null && created.revision !== '',
+    'initial create for ABA test must commit with a non-empty revision',
+  )
+  const rev1 = created.status === 'committed' && created.revision !== null ? created.revision : ''
+
+  const deleted = await kv.cas(key, rev1, null, { nowMs: 100 })
+  assertCondition(
+    deleted.status === 'committed' && deleted.revision === null,
+    'revision-checked delete for ABA test must commit with null revision',
+  )
+
+  const recreated = await kv.cas(key, null, 'same', { nowMs: 100 })
+  assertCondition(
+    recreated.status === 'committed' && recreated.revision !== null && recreated.revision !== '',
+    'recreating deleted key with identical bytes must commit with a non-empty revision',
+  )
+  const rev2 =
+    recreated.status === 'committed' && recreated.revision !== null ? recreated.revision : ''
+
+  assertCondition(
+    rev2 !== rev1,
+    `recreating a deleted key with identical bytes must issue a strictly new revision (got "${rev2}" === "${rev1}")`,
+  )
+
+  const staleWrite = await kv.cas(key, rev1, 'stale', { nowMs: 100 })
+  assertCondition(
+    staleWrite.status === 'conflict',
+    'stale CAS write using pre-delete revision must return conflict after identical-bytes recreate',
+  )
+
+  const stored = await kv.get(key)
+  assertCondition(
+    stored !== null && stored.value === 'same' && stored.revision === rev2,
+    'rejected stale ABA write must leave recreated value and rev2 intact',
+  )
+}
+
 /**
  * Returns the full set of `CasKv` conformance test cases bound to `createKv`.
  *
@@ -1601,6 +1645,10 @@ export function getCasKvConformanceCases(
     {
       name: 'preserves arbitrary opaque string payloads including empty strings and malformed JSON',
       run: () => withCasKvFixture(createKv, testCasKvOpaquePayloads),
+    },
+    {
+      name: 'delete then recreate with identical bytes issues a strictly new revision and rejects stale pre-delete CAS (ABA)',
+      run: () => withCasKvFixture(createKv, testCasKvDeleteRecreateIdenticalBytesAba),
     },
     {
       name: 'lost or ambiguous CAS response surfaces status ambiguous and never silently reports conflict',

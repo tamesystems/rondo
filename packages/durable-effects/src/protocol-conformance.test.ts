@@ -492,7 +492,17 @@ function createIndexedDbBackend(): BackendFixture {
     createHandleB: () => makeHandle('idb-tab-B'),
     observePersistedRecord: async (scopeKey) => {
       const raw = records.get(scopedKey(scopeKey))
-      return typeof raw === 'string' ? decodeJournalRecord(scopeKey, raw) : null
+      if (typeof raw === 'string') {
+        return decodeJournalRecord(scopeKey, raw)
+      }
+      if (
+        typeof raw === 'object' &&
+        raw !== null &&
+        typeof (raw as { readonly value?: unknown }).value === 'string'
+      ) {
+        return decodeJournalRecord(scopeKey, (raw as { readonly value: string }).value)
+      }
+      return null
     },
     simulateCrashA: () => {
       for (const [name, holder] of activeByName.entries()) {
@@ -513,11 +523,15 @@ function createIndexedDbBackend(): BackendFixture {
 }
 
 function createExpoSqliteBackend(): BackendFixture {
-  const rows = new Map<string, string>()
+  interface FakeRow {
+    readonly record_json: string
+    readonly updated_at_ms: number
+  }
+  const rows = new Map<string, FakeRow>()
   let txnChain: Promise<unknown> = Promise.resolve()
 
   const queryRows = (
-    target: Map<string, string>,
+    target: Map<string, FakeRow>,
     sql: string,
     params: readonly ExpoSqlParam[],
   ): readonly unknown[] => {
@@ -526,6 +540,13 @@ function createExpoSqliteBackend(): BackendFixture {
     }
     if (sql === 'PRAGMA synchronous') {
       return [{ synchronous: 2 }]
+    }
+    if (sql.includes('MAX(updated_at_ms)')) {
+      let max: number | null = null
+      for (const row of target.values()) {
+        max = max === null ? row.updated_at_ms : Math.max(max, row.updated_at_ms)
+      }
+      return [{ max_updated_at_ms: max }]
     }
     if (sql.includes('SELECT scope_key, record_json')) {
       const prefix = params.length > 0 ? String(params[0] ?? '') : ''
@@ -537,33 +558,45 @@ function createExpoSqliteBackend(): BackendFixture {
           }
           return a > b ? 1 : 0
         })
-        .map(([scope_key, record_json]) => ({ scope_key, record_json }))
+        .map(([scope_key, row]) => ({
+          scope_key,
+          record_json: row.record_json,
+          updated_at_ms: row.updated_at_ms,
+        }))
     }
     if (sql.includes('SELECT record_json')) {
       const key = String(params[0] ?? '')
-      const val = target.get(key)
-      return val === undefined ? [] : [{ record_json: val }]
+      const row = target.get(key)
+      return row === undefined
+        ? []
+        : [{ record_json: row.record_json, updated_at_ms: row.updated_at_ms }]
     }
     return []
   }
 
   const applySql = (
-    target: Map<string, string>,
+    target: Map<string, FakeRow>,
     sql: string,
     params: readonly ExpoSqlParam[],
   ): void => {
     if (sql.startsWith('INSERT INTO')) {
-      target.set(String(params[0] ?? ''), String(params[1] ?? ''))
+      target.set(String(params[0] ?? ''), {
+        record_json: String(params[1] ?? ''),
+        updated_at_ms: Number(params[2] ?? 0),
+      })
     } else if (sql.startsWith('UPDATE')) {
-      target.set(String(params[2] ?? ''), String(params[0] ?? ''))
+      target.set(String(params[2] ?? ''), {
+        record_json: String(params[0] ?? ''),
+        updated_at_ms: Number(params[1] ?? 0),
+      })
     } else if (sql.startsWith('DELETE FROM')) {
       target.delete(String(params[0] ?? ''))
     }
   }
 
   const createDbHandle = (): ExpoSqliteDatabaseLike => {
-    let activeSnapshot: Map<string, string> | undefined
-    const makeExecutor = (target: () => Map<string, string>): ExpoSqliteTransactionLike => ({
+    let activeSnapshot: Map<string, FakeRow> | undefined
+    const makeExecutor = (target: () => Map<string, FakeRow>): ExpoSqliteTransactionLike => ({
       async execAsync(): Promise<void> {
         // PRAGMA and DDL handled against the in-memory table backing.
       },
@@ -622,13 +655,13 @@ function createExpoSqliteBackend(): BackendFixture {
     createHandleA: () => createExpoSqliteJournalStore(sharedDb),
     createHandleB: () => createExpoSqliteJournalStore(sharedDb),
     observePersistedRecord: async (scopeKey) => {
-      const raw = rows.get(scopeKey)
-      return raw === undefined ? null : decodeJournalRecord(scopeKey, raw)
+      const row = rows.get(scopeKey)
+      return row === undefined ? null : decodeJournalRecord(scopeKey, row.record_json)
     },
     simulateCrashA: () => undefined,
     reopenHandleB: () => createExpoSqliteJournalStore(createDbHandle()),
     seedCorrupt: (scopeKey, rawJson) => {
-      rows.set(scopeKey, rawJson)
+      rows.set(scopeKey, { record_json: rawJson, updated_at_ms: 1 })
     },
     cleanup: () => undefined,
   }

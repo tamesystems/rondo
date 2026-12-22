@@ -7,6 +7,7 @@ import {
   type CasKvValue,
   type CasResult,
 } from './cas-kv.ts'
+import { createDefaultId } from './default-id.ts'
 import { CheckpointWriteError, isAttemptConflictError, isCheckpointWriteError } from './errors.ts'
 import { assertValidScopeKey } from './internal-utils.ts'
 import { createJournalStore } from './journal-store.ts'
@@ -275,7 +276,33 @@ interface StoredValue {
   readonly value: unknown
 }
 
+const IDB_CAS_ENVELOPE_TAG = 'tamesystems.cas-kv.v1'
+let indexedDbWriteSeq = 0
+
+interface StoredCasEnvelope {
+  readonly $casKv: typeof IDB_CAS_ENVELOPE_TAG
+  readonly value: string
+  readonly revision: string
+}
+
+function isStoredCasEnvelope(value: unknown): value is StoredCasEnvelope {
+  return (
+    isObjectRecord(value) &&
+    value['$casKv'] === IDB_CAS_ENVELOPE_TAG &&
+    typeof value['value'] === 'string' &&
+    typeof value['revision'] === 'string' &&
+    value['revision'] !== ''
+  )
+}
+
+function nextIndexedDbRevision(value: string): string {
+  return computeOpaqueCasRevision(value, `${(indexedDbWriteSeq += 1)}:${createDefaultId()}`)
+}
+
 function toCasKvValue({ value }: StoredValue): CasKvValue {
+  if (isStoredCasEnvelope(value)) {
+    return { value: value.value, revision: value.revision }
+  }
   if (typeof value === 'string') {
     return { value, revision: computeOpaqueCasRevision(value) }
   }
@@ -450,7 +477,7 @@ function listRawFromIdb(
 }
 
 type IdbMutationDecision<T> =
-  | { readonly action: 'put'; readonly value: string; readonly result: T }
+  | { readonly action: 'put'; readonly value: StoredCasEnvelope; readonly result: T }
   | { readonly action: 'delete'; readonly result: T }
   | { readonly action: 'abort'; readonly result: T }
 
@@ -506,7 +533,7 @@ function runAtomicIdbMutation<T>(
           return
         }
         // The type diagnostic for a structured-clone value is not an exact discard token.
-        if (entry && typeof entry.value !== 'string') {
+        if (entry && typeof entry.value !== 'string' && !isStoredCasEnvelope(entry.value)) {
           throw new CheckpointWriteError('IndexedDB journal entry cannot be safely removed.', {
             scopeKey,
           })
@@ -655,8 +682,12 @@ function decideCasMutation(
   if (value === null) {
     return { action: 'delete', result: { status: 'committed', revision: null } }
   }
-  const revision = computeOpaqueCasRevision(value)
-  return { action: 'put', value, result: { status: 'committed', revision } }
+  const revision = nextIndexedDbRevision(value)
+  return {
+    action: 'put',
+    value: { $casKv: IDB_CAS_ENVELOPE_TAG, value, revision },
+    result: { status: 'committed', revision },
+  }
 }
 
 function toAmbiguousCasResult(key: string, caught: unknown): CasResult {

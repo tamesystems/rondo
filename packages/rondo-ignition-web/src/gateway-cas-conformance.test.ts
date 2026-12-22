@@ -721,4 +721,83 @@ describe('R6.4d-3: createIgnitionGatewayCasKv explicit conflict vs ambiguous cla
     expect(await kv.list('')).toEqual([])
     expect(sim.lockRequests).toBe(0)
   })
+
+  it('A10-4b AT2: cas(key, null, null) verifies absence via GET without issuing DELETE ?expectedRevision= and rejects when present', async () => {
+    const sim = createStrictGatewaySimulator()
+    const lockRes = await sim.fetch('/data/e1-stacks/locks/line-absent-del/cas-absent-lock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'csrf-ad' },
+      body: JSON.stringify({ clientNonce: 'n-ad' }),
+    })
+    const lockBody = (await lockRes.json()) as { ownerId: string; fenceToken: string }
+    const registeredFence = {
+      lockName: 'cas-absent-lock',
+      ownerId: lockBody.ownerId,
+      fenceToken: lockBody.fenceToken,
+    }
+    const seenRequests: { method: string; url: string }[] = []
+    const recordingFetch: typeof fetch = async (input, init) => {
+      seenRequests.push({
+        method: init?.method ?? 'GET',
+        url: urlOf(input).pathname + urlOf(input).search,
+      })
+      return sim.fetch(input, init)
+    }
+    const kv = createIgnitionGatewayCasKv({
+      stationKey: 'line-absent-del',
+      csrfToken: 'csrf-ad',
+      fetch: recordingFetch,
+    })
+
+    // Absent key: commits { status: 'committed', revision: null } without issuing DELETE.
+    const absentResult = await kv.cas('absent-key', null, null, { fence: registeredFence })
+    expect(absentResult).toEqual({ status: 'committed', revision: null })
+    expect(seenRequests.some((req) => req.method === 'DELETE')).toBe(false)
+    expect(seenRequests.some((req) => req.url.includes('expectedRevision='))).toBe(false)
+
+    // Present key: returns { status: 'conflict' } without issuing DELETE and leaves row intact.
+    sim.checkpoints.set(cpKey('line-absent-del', 'present-key'), {
+      key: 'present-key',
+      value: '{"ok":true}',
+      revision: 'rev-live',
+    })
+    seenRequests.length = 0
+    const presentResult = await kv.cas('present-key', null, null, { fence: registeredFence })
+    expect(presentResult).toEqual({ status: 'conflict' })
+    expect(seenRequests.some((req) => req.method === 'DELETE')).toBe(false)
+    expect(sim.checkpoints.has(cpKey('line-absent-del', 'present-key'))).toBe(true)
+
+    // Missing fence still fails closed as ambiguous without calling fetch.
+    seenRequests.length = 0
+    const unfenced = await kv.cas('absent-key', null, null)
+    expect(unfenced.status).toBe('ambiguous')
+    expect(seenRequests).toEqual([])
+  })
+
+  it('A10-4b AT3: surfaces corruptReason on non-string GET value and never silently drops malformed LIST entries', async () => {
+    const malformedGetKv = createIgnitionGatewayCasKv({
+      stationKey: 'line-corrupt',
+      fetch: async () => jsonRes({ value: 123, revision: 'r1' }, 200),
+    })
+    const got = await malformedGetKv.get('k-num')
+    expect(got).not.toBeNull()
+    expect(got?.corruptReason).toBeTypeOf('string')
+    expect(got?.corruptReason?.trim().length).toBeGreaterThan(0)
+
+    const malformedListValueKv = createIgnitionGatewayCasKv({
+      stationKey: 'line-corrupt',
+      fetch: async () => jsonRes({ entries: [{ key: 'k', value: null, revision: 'r1' }] }, 200),
+    })
+    const listed = await malformedListValueKv.list('')
+    expect(listed).toHaveLength(1)
+    expect(listed[0]?.key).toBe('k')
+    expect(listed[0]?.corruptReason).toBeTypeOf('string')
+    expect(listed[0]?.corruptReason?.trim().length).toBeGreaterThan(0)
+
+    const malformedListKeylessKv = createIgnitionGatewayCasKv({
+      stationKey: 'line-corrupt',
+      fetch: async () => jsonRes({ entries: [{ key: 42, value: 'ok' }] }, 200),
+    })
+    await expect(malformedListKeylessKv.list('')).rejects.toThrow(/malformed|key/i)
+  })
 })

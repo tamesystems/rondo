@@ -217,6 +217,35 @@ describe('createKeyValueCasKv', () => {
     expect(data.has(catalogKey)).toBe(false)
     expect((await kv.list('ws:')).map((entry) => entry.key)).toEqual(['ws:a', 'ws:b'])
   })
+
+  it('persists store-assigned monotonic/nonce revisions across separate instances and preserves direct raw-string seeds', async () => {
+    const { data, storage } = createMapStorage()
+    const kvA = createKeyValueCasKv({ storage })
+    const kvB = createKeyValueCasKv({ storage })
+
+    const first = await kvA.cas('aba:kv', null, 'same')
+    expect(first.status).toBe('committed')
+    if (first.status !== 'committed' || first.revision === null) {
+      throw new Error('Expected first commit')
+    }
+    expect(await kvA.cas('aba:kv', first.revision, null)).toEqual({
+      status: 'committed',
+      revision: null,
+    })
+    const second = await kvB.cas('aba:kv', null, 'same')
+    expect(second.status).toBe('committed')
+    if (second.status !== 'committed' || second.revision === null) {
+      throw new Error('Expected second commit')
+    }
+    expect(second.revision).not.toBe(first.revision)
+    expect(await kvA.cas('aba:kv', first.revision, 'stale')).toEqual({ status: 'conflict' })
+
+    // Direct raw-string test seed remains readable and CAS-replaceable.
+    data.set('raw:seed', '{raw-payload')
+    const seeded = await kvB.get('raw:seed')
+    expect(seeded?.value).toBe('{raw-payload')
+    expect(seeded?.revision).toBeTypeOf('string')
+  })
 })
 
 runJournalStoreConformance(
@@ -355,7 +384,9 @@ describe('createKeyValueJournalStore', () => {
     let readCount = 0
     const slowStorage: KeyValueStorageLike = {
       async getItem(key) {
-        readCount += 1
+        if (key === 'kv:race') {
+          readCount += 1
+        }
         await new Promise((resolve) => setTimeout(resolve, 10))
         return data.get(key) ?? null
       },

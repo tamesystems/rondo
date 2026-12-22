@@ -1,7 +1,6 @@
 import {
   computeOpaqueCasRevision,
   createCasKeyValueJournalStore,
-  type CasKeyValueEntry,
   type CasKeyValueStorageLike,
   type CasKv,
   type CasKvEntry,
@@ -465,23 +464,43 @@ async function classifyGatewayCasError(
   return { status: 'ambiguous', message: cause.message, cause }
 }
 
-function parseCasEntries(rawEntries: unknown): readonly CasKeyValueEntry[] {
-  if (!Array.isArray(rawEntries)) {
-    return []
+function toGatewayMalformedValue(rawPayload: unknown, key: string): CasKvValue {
+  const raw =
+    typeof rawPayload === 'object' && rawPayload !== null && !Array.isArray(rawPayload)
+      ? (rawPayload as Record<string, unknown>)['value']
+      : rawPayload
+  const valueType = raw === null ? 'null' : typeof raw
+  return {
+    value: valueType,
+    revision: `gateway:non-string:${valueType}`,
+    corruptReason: `Gateway checkpoint value for "${key}" is not a string (got ${valueType}).`,
   }
-  const out: CasKeyValueEntry[] = []
+}
+
+function parseCasEntries(rawEntries: unknown, prefix: string): readonly CasKvEntry[] {
+  if (!Array.isArray(rawEntries)) {
+    throw new Error(`Gateway checkpoint list payload for "${prefix}" is missing an entries array.`)
+  }
+  const out: CasKvEntry[] = []
   for (const item of rawEntries) {
-    if (typeof item !== 'object' || item === null) {
-      continue
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      throw new Error(`Gateway checkpoint list for "${prefix}" contained a malformed entry.`)
     }
     const rec = item as Record<string, unknown>
-    if (typeof rec['key'] === 'string' && typeof rec['value'] === 'string') {
-      const rev =
-        typeof rec['revision'] === 'string' && rec['revision'] !== ''
-          ? rec['revision']
-          : extractRevisionFromValueJson(rec['value'])
-      out.push({ key: rec['key'], value: rec['value'], revision: rev })
+    if (typeof rec['key'] !== 'string' || rec['key'] === '') {
+      throw new Error(
+        `Gateway checkpoint list for "${prefix}" contained an entry without a valid string key.`,
+      )
     }
+    if (typeof rec['value'] !== 'string') {
+      out.push({ key: rec['key'], ...toGatewayMalformedValue(rec, rec['key']) })
+      continue
+    }
+    const rev =
+      typeof rec['revision'] === 'string' && rec['revision'] !== ''
+        ? rec['revision']
+        : extractRevisionFromValueJson(rec['value'])
+    out.push({ key: rec['key'], value: rec['value'], revision: rev })
   }
   return out
 }
@@ -496,14 +515,19 @@ async function executeGatewayCasDelete(
   key: string,
   expectedRevision: string | null,
   lease: IgnitionLockLease,
+  readEntry: (k: string) => Promise<CasKvValue | null>,
 ): Promise<CasResult> {
-  const expected = expectedRevision ?? ''
-  const delUrl = `${endpointUrl}?expectedRevision=${encodeURIComponent(expected)}`
+  if (expectedRevision === null) {
+    return (await readEntry(key)) === null
+      ? { status: 'committed', revision: null }
+      : { status: 'conflict' }
+  }
+  const delUrl = `${endpointUrl}?expectedRevision=${encodeURIComponent(expectedRevision)}`
   const res = await options.fetchFn(delUrl, {
     method: 'DELETE',
     credentials: 'same-origin',
     headers: gatewayHeaders(options.stationKey, options.csrfToken, false, lease, {
-      'X-E1-Expected-Revision': expected,
+      'X-E1-Expected-Revision': expectedRevision,
       'X-E1-Scope-Key': key,
     }),
   })
@@ -527,7 +551,8 @@ async function executeGatewayCasPut(
   mutOpts?: CasKvMutationOptions,
 ): Promise<CasResult> {
   const nextRevision =
-    nonBlankStr(mutOpts?.revision) ?? computeOpaqueCasRevision(value, (gatewayCasWriteSeq += 1))
+    nonBlankStr(mutOpts?.revision) ??
+    computeOpaqueCasRevision(value, `${(gatewayCasWriteSeq += 1)}:${createClientNonce()}`)
   const res = await options.fetchFn(endpointUrl, {
     method: 'PUT',
     credentials: 'same-origin',
@@ -572,7 +597,7 @@ export function createIgnitionGatewayCasKv(options: IgnitionGatewayCasKvOptions)
   const listEndpointFor = (prefix: string) =>
     `${basePath}/checkpoints/${encodeURIComponent(options.stationKey)}?prefix=${encodeURIComponent(prefix)}`
 
-  return {
+  const casKv: CasKv = {
     async get(key: string): Promise<CasKvValue | null> {
       const res = await fetchFn(endpointFor(key), {
         method: 'GET',
@@ -585,9 +610,17 @@ export function createIgnitionGatewayCasKv(options: IgnitionGatewayCasKvOptions)
       if (!res.ok) {
         throw new Error(`Gateway checkpoint read failed (HTTP ${res.status}) for "${key}".`)
       }
-      const parsed = (await res.json()) as { readonly value?: unknown; readonly revision?: unknown }
-      if (typeof parsed.value !== 'string') {
-        return null
+      const parsed = (await res.json()) as {
+        readonly value?: unknown
+        readonly revision?: unknown
+      } | null
+      if (
+        typeof parsed !== 'object' ||
+        parsed === null ||
+        Array.isArray(parsed) ||
+        typeof parsed.value !== 'string'
+      ) {
+        return toGatewayMalformedValue(parsed, key)
       }
       const revision =
         typeof parsed.revision === 'string' && parsed.revision !== ''
@@ -608,7 +641,7 @@ export function createIgnitionGatewayCasKv(options: IgnitionGatewayCasKvOptions)
         throw new Error(`Gateway checkpoint list failed (HTTP ${res.status}) for "${prefix}".`)
       }
       const parsed = (await res.json()) as { readonly entries?: unknown }
-      return parseCasEntries(parsed.entries)
+      return parseCasEntries(parsed.entries, prefix)
         .filter((entry) => entry.key.startsWith(prefix))
         .sort((a, b) => Number(a.key > b.key) - Number(a.key < b.key))
     },
@@ -625,7 +658,14 @@ export function createIgnitionGatewayCasKv(options: IgnitionGatewayCasKvOptions)
           key,
         )
         return value === null
-          ? await executeGatewayCasDelete(reqOpts, endpointFor(key), key, expectedRevision, lease)
+          ? await executeGatewayCasDelete(
+              reqOpts,
+              endpointFor(key),
+              key,
+              expectedRevision,
+              lease,
+              (k) => casKv.get(k),
+            )
           : await executeGatewayCasPut(
               reqOpts,
               endpointFor(key),
@@ -640,6 +680,7 @@ export function createIgnitionGatewayCasKv(options: IgnitionGatewayCasKvOptions)
       }
     },
   }
+  return casKv
 }
 
 function createGatewayCasStorage(options: IgnitionGatewayCasKvOptions): CasKeyValueStorageLike {

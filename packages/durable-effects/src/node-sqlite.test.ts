@@ -481,4 +481,40 @@ describe('createNodeSqliteCasKv SQLite-specific invariants', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('advances updated_at_ms monotonically across delete+recreate under frozen nowMs and reopen', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-effects-caskv-aba-'))
+    const dbPath = join(dir, 'aba.db')
+    const kvA = createNodeSqliteCasKv({ path: dbPath })
+    try {
+      const first = await kvA.cas('aba:node', null, 'same', { nowMs: 100 })
+      expect(first.status).toBe('committed')
+      if (first.status !== 'committed' || first.revision === null) {
+        throw new Error('Expected first commit')
+      }
+      expect(await kvA.cas('aba:node', first.revision, null, { nowMs: 100 })).toEqual({
+        status: 'committed',
+        revision: null,
+      })
+      await kvA.close()
+
+      const kvB = createNodeSqliteCasKv({ path: dbPath })
+      try {
+        const second = await kvB.cas('aba:node', null, 'same', { nowMs: 100 })
+        expect(second.status).toBe('committed')
+        if (second.status !== 'committed' || second.revision === null) {
+          throw new Error('Expected second commit')
+        }
+        expect(second.revision).not.toBe(first.revision)
+        expect(await kvB.cas('aba:node', first.revision, 'stale', { nowMs: 100 })).toEqual({
+          status: 'conflict',
+        })
+      } finally {
+        await kvB.close()
+      }
+    } finally {
+      await kvA.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

@@ -698,6 +698,30 @@
           {
             "file": "scripts/architecture.test.ts",
             "name": "enforces R6.4d-3 single-authority journal transitions, zero direct rondo-stacks JournalStore mutations, and retained aggregate RMW locks"
+          },
+          {
+            "file": "packages/durable-effects/src/indexeddb.test.ts",
+            "name": "issues distinct monotonic/nonce revisions across separate IndexedDbCasKv instances on identical-bytes delete+recreate"
+          },
+          {
+            "file": "packages/durable-effects/src/expo-sqlite.test.ts",
+            "name": "advances updated_at_ms monotonically under frozen nowMs across separate ExpoSqliteCasKv instances after delete+recreate"
+          },
+          {
+            "file": "packages/durable-effects/src/node-sqlite.test.ts",
+            "name": "advances updated_at_ms monotonically across delete+recreate under frozen nowMs and reopen"
+          },
+          {
+            "file": "packages/durable-effects/src/kv-store.test.ts",
+            "name": "persists store-assigned monotonic/nonce revisions across separate instances and preserves direct raw-string seeds"
+          },
+          {
+            "file": "packages/rondo-ignition-web/src/gateway-cas-conformance.test.ts",
+            "name": "A10-4b AT2: cas(key, null, null) verifies absence via GET without issuing DELETE ?expectedRevision= and rejects when present"
+          },
+          {
+            "file": "packages/rondo-ignition-web/src/gateway-cas-conformance.test.ts",
+            "name": "A10-4b AT3: surfaces corruptReason on non-string GET value and never silently drops malformed LIST entries"
           }
         ],
         "steps": [
