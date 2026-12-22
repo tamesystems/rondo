@@ -257,6 +257,7 @@ export {
   type WorkbenchServerState,
 } from './workbench-doc.ts'
 export {
+  createDurableLiveDebugController,
   createLiveStudioDebugController,
   createLocalDebugController,
   createOfflineFailedRuns,

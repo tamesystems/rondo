@@ -4,6 +4,8 @@ import {
   Banner,
   Button,
   color,
+  density,
+  SegmentedControl,
   font,
   Icon,
   ScrollingTable,
@@ -188,6 +190,9 @@ export function renderExecutiveNarrativeCard(
 
 export interface DebuggerControlsProps {
   readonly snapshot: DebugSessionSnapshot
+  readonly liveAvailable: boolean
+  readonly busy: boolean
+  readonly onModeChange: (mode: DebugSessionSnapshot['mode']) => void
   readonly onStartDebug: () => void
   readonly onStepNext: () => void
   readonly onContinue: () => void
@@ -207,22 +212,81 @@ function debugStatusTone(status: DebugSessionSnapshot['status']): Tone {
   return 'neutral'
 }
 
+function debugStartDisabled({ snapshot, busy, liveAvailable }: DebuggerControlsProps) {
+  return busy || (snapshot.mode === 'live' && (snapshot.status === 'paused' || !liveAvailable))
+}
+
+function renderDebugMode(props: DebuggerControlsProps) {
+  const { snapshot } = props
+  const live = snapshot.mode === 'live'
+  const isPaused = snapshot.status === 'paused'
+  return props.liveAvailable || live ? (
+    <SegmentedControl
+      ariaLabel="Debug mode"
+      size="sm"
+      value={snapshot.mode}
+      options={[
+        { value: 'local', label: 'Local simulation', disabled: props.busy || (live && isPaused) },
+        { value: 'live', label: 'Live Studio', disabled: props.busy || !props.liveAvailable },
+      ]}
+      onChange={props.onModeChange}
+    />
+  ) : null
+}
+
+function renderVariables(snapshot: DebugSessionSnapshot) {
+  const { variableGroups, watchVariables } = snapshot
+  const entries = Object.entries(watchVariables).map(([name, value]) => ({ name, value }))
+  const groups = variableGroups.length ? variableGroups : [{ label: 'Variables', entries }]
+  return (
+    <>
+      {groups.map(({ label, entries }, group) =>
+        entries.length ? (
+          <div key={group}>
+            <strong mix={cardTitle}>{label}</strong>
+            <div mix={watchGrid}>
+              {entries.map(({ name, value }, index) => (
+                <div key={index} mix={watchChip}>
+                  <code>{name}</code>
+                  <span mix={mutedText}>=</span>
+                  <strong>{typeof value === 'string' ? value : JSON.stringify(value)}</strong>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null,
+      )}
+      {snapshot.lastStepOutput !== undefined ? (
+        <div>
+          <strong mix={cardTitle}>Last step output</strong>
+          <div mix={bodyText}>
+            <code>{JSON.stringify(snapshot.lastStepOutput)}</code>
+          </div>
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 /** Visual step-through debugger bar + watch variables table synced with `<FlowCanvas />`. */
 export function renderDebuggerControlsBar(props: DebuggerControlsProps): RemixNode {
   const { snapshot, onStartDebug, onStepNext, onContinue, onStop } = props
-  const watchEntries = Object.entries(snapshot.watchVariables)
+  const live = snapshot.mode === 'live'
   const isPaused = snapshot.status === 'paused'
+  const disabled = !isPaused || props.busy
+  const localStart = isPaused ? 'Restart' : 'Start Local Debug'
   return (
     <div mix={debuggerBarBox}>
       <div mix={rowBetween}>
         <div mix={rowLeft}>
           <strong mix={cardTitle}>Step Debugger</strong>
+          {renderDebugMode(props)}
           <StatusBadge
             tone={debugStatusTone(snapshot.status)}
             icon={snapshot.status === 'error' ? 'xCircle' : 'play'}
-            label={`${snapshot.mode.toUpperCase()} · ${snapshot.status}`}
+            label={`${live ? 'Live Studio' : 'Local simulation'} · ${snapshot.status}`}
           />
-          {snapshot.currentStepName ? (
+          {isPaused && snapshot.currentStepName ? (
             <span mix={mutedText}>
               Paused at <strong>{snapshot.currentStepName}</strong> (#
               {snapshot.currentStepIndex + 1})
@@ -233,40 +297,35 @@ export function renderDebuggerControlsBar(props: DebuggerControlsProps): RemixNo
           ) : null}
         </div>
         <div mix={btnRow}>
-          <Button size="sm" variant={isPaused ? 'secondary' : 'primary'} onPress={onStartDebug}>
+          <Button
+            size="sm"
+            variant={isPaused ? 'secondary' : 'primary'}
+            disabled={debugStartDisabled(props)}
+            onPress={onStartDebug}
+          >
             <Icon name="play" size={14} />
-            {isPaused ? 'Restart' : 'Start Local Debug'}
+            {live ? 'Start live debug' : localStart}
           </Button>
           <Button
             size="sm"
             variant={isPaused ? 'primary' : 'secondary'}
-            disabled={!isPaused}
+            disabled={disabled}
             onPress={onStepNext}
           >
             Step Next
           </Button>
-          <Button size="sm" variant="secondary" disabled={!isPaused} onPress={onContinue}>
+          <Button size="sm" variant="secondary" disabled={disabled} onPress={onContinue}>
             Continue
           </Button>
-          <Button size="sm" variant="ghost" disabled={!isPaused} onPress={onStop}>
+          <Button size="sm" variant="ghost" disabled={disabled} onPress={onStop}>
             Stop
           </Button>
         </div>
       </div>
-      {watchEntries.length > 0 ? (
-        <div mix={watchGrid}>
-          {watchEntries.slice(0, 4).map(([k, v]) => (
-            <div key={k} mix={watchChip}>
-              <code mix={monoChip}>{k}</code>
-              <span mix={mutedText}>=</span>
-              <strong>{typeof v === 'string' ? v : JSON.stringify(v)}</strong>
-            </div>
-          ))}
-          {watchEntries.length > 4 ? (
-            <span mix={mutedText}>+{watchEntries.length - 4} more inputs</span>
-          ) : null}
-        </div>
+      {snapshot.errorMessage ? (
+        <Banner tone="danger" headline="Debugger error" guidance={snapshot.errorMessage} />
       ) : null}
+      {renderVariables(snapshot)}
     </div>
   )
 }
@@ -713,9 +772,11 @@ const walkthroughWrap = css({
 })
 const debuggerBarBox = css({
   display: 'grid',
-  gap: '6px',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  overflowWrap: 'anywhere',
+  gap: '8px',
   padding: '8px 12px',
-  borderRadius: '8px',
+  borderRadius: density.radiusCard,
   border: `1px solid ${color.border}`,
   background: color.surface,
 })
@@ -816,15 +877,15 @@ const caseName = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.tex
 const watchGrid = css({
   display: 'flex',
   flexWrap: 'wrap',
-  gap: '6px',
+  gap: '8px',
   paddingTop: '4px',
 })
 const watchChip = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '4px',
-  padding: '3px 6px',
-  borderRadius: '4px',
+  maxWidth: '100%',
+  padding: '4px 8px',
   background: color.surfaceSubtle,
   fontSize: typeScale.xxs,
   color: color.text,

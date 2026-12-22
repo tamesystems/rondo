@@ -44,10 +44,11 @@ import {
   type StoredPatchDraft,
 } from './draft-workspace.ts'
 import type { FlowStepTiming } from './golden-trace.ts'
-import type { StepKey } from './step-index.ts'
+import { foldStepIdentity, type StepKey } from './step-index.ts'
 import * as SM from './step-mappings-model.ts'
 import type { WirePatch } from './graph-ir.ts'
 import {
+  createDurableLiveDebugController,
   createLocalDebugController,
   createOfflineFailedRuns,
   type DebugDocumentView,
@@ -147,11 +148,16 @@ import {
   type StudioChromeSnapshot,
   type StudioTab,
 } from './studio-chrome-fsm.ts'
-import type { StudioReadClient, StudioSingleUdoResponse } from './studio-client.ts'
+import type {
+  StudioReadClient,
+  StudioReadSession,
+  StudioSingleUdoResponse,
+} from './studio-client.ts'
 import { createOfflineStudioWriteClient, type StudioWriteClient } from './studio-write-client.ts'
 import {
   buildSanitizedGoldenFixture,
   admitLiveExecution,
+  createLiveDebugTicketGuard,
   executeLiveOrchestration,
   executionOrigin,
   generateDefaultTestSuite,
@@ -220,6 +226,7 @@ import {
 export interface OrchestratorStudioProps {
   /** Whether the Orchestrator view is currently visible (when mounted in a keep-alive container). */
   readonly active?: boolean | undefined
+  readonly studioDebugSession?: StudioReadSession | undefined
   readonly studioClient?: StudioReadClient | undefined
   readonly studioWriteClient?: StudioWriteClient | undefined
   readonly targetEnvClients?: Readonly<Record<string, StudioReadClient>> | undefined
@@ -254,7 +261,8 @@ interface GoldenFixtureResult {
 }
 
 interface PendingLiveAction {
-  readonly action: 'single' | 'suite'
+  readonly action: 'single' | 'suite' | 'debug'
+  readonly isCurrent: () => boolean
   readonly review: Extract<LiveExecutionAdmission, { status: 'needs-confirmation' }>
 }
 
@@ -346,6 +354,10 @@ interface ConnectionScope {
     | { readonly tone: Tone; readonly summary: string; readonly detail: string }
     | undefined
   liveBusy: boolean
+  debugMode: DebugSessionSnapshot['mode']
+  readonly debugSession: () => StudioReadSession | undefined
+  debugBusy: boolean
+  debugCurrent?: (() => boolean) | undefined
   debugController?: OrchestrationDebugController | undefined
   debugSnapshot?: DebugSessionSnapshot | undefined
   testCases: readonly OrchestrationTestCase[]
@@ -893,6 +905,10 @@ function applyLoadedSingleUdo(
   st.ruleOverrides = {}
   st.lastLiveRun = undefined
   st.pendingLiveAction = undefined
+  st.debugMode = 'local'
+  st.debugCurrent = undefined
+  st.debugBusy = false
+  st.liveBusy = false
   st.testSuiteRun = undefined
   if (opened.family === 'orchestration') {
     const draft = viewOrchestrationDraft(opened)
@@ -1427,13 +1443,50 @@ function buildLiveTicketValidator(options: {
   }
 }
 
+async function startLiveDebug(
+  dispatch: StudioDispatch,
+  payload: Readonly<Record<string, unknown>>,
+) {
+  const { st, doc, enterpriseOne, ticket, isTicketStillValid } = dispatch
+  const session = st.debugSession()
+  if (!session || st.doc?.family !== 'orchestration' || !isTicketStillValid()) {
+    blockLiveRun(st)
+    return
+  }
+  const ticketGuard = createLiveDebugTicketGuard(enterpriseOne, ticket, { isTicketStillValid })
+  // A reviewed draft can differ from the deployed definition, including its step order.
+  const stepIndex = foldStepIdentity(st.doc.stepIdentity, []).index
+  const controller = createDurableLiveDebugController({ doc, stepIndex }, { session, ticketGuard })
+  for (const key of st.debugController?.getSnapshot().breakpoints ?? []) {
+    const next = controller.toggleBreakpoint(key)
+    if (next.errorMessage) {
+      blockLiveRun(st, next.errorMessage)
+      return
+    }
+  }
+  st.debugController = controller
+  st.debugCurrent = isTicketStillValid
+  st.debugSnapshot = controller.getSnapshot()
+  const next = await controller.start(payload).catch((error: unknown) => ({
+    ...controller.getSnapshot(),
+    status: 'error' as const,
+    errorMessage: errorMessage(error),
+  }))
+  if (st.debugController === controller && isTicketStillValid()) {
+    st.debugSnapshot = next
+  }
+}
+
 async function dispatchAdmittedLiveRequest(
   dispatch: StudioDispatch,
   request: LiveExecutionRequest,
+  action: PendingLiveAction['action'],
 ): Promise<void> {
   dispatch.st.lastLiveRun = undefined
   if ('cases' in request) {
     await runConfirmedLiveSuite(dispatch, request.cases)
+  } else if (action === 'debug') {
+    await startLiveDebug(dispatch, request.payload)
   } else {
     await runLiveOrchestrationCall(dispatch, request.payload)
   }
@@ -1451,6 +1504,8 @@ async function evaluateLiveAdmission(options: {
 }): Promise<void> {
   const { st, action, confirmedByOperator, docTicket, run, request, enterpriseOne, pending } =
     options
+  const session = st.debugSession()
+  const token = session?.token
   const admission = await admitLiveExecution({ enterpriseOne }, request)
   if (!isDocumentTicketCurrent(st, docTicket)) {
     return
@@ -1459,7 +1514,7 @@ async function evaluateLiveAdmission(options: {
     blockLiveRun(st, admission.reasons.join(' '))
     return
   }
-  const isTicketStillValid = buildLiveTicketValidator({
+  const reviewed = buildLiveTicketValidator({
     st,
     action,
     confirmedByOperator,
@@ -1468,7 +1523,24 @@ async function evaluateLiveAdmission(options: {
     enterpriseOne,
     admission,
   })
-  if (!isTicketStillValid() || (pending && !pending.review.matches(enterpriseOne, request))) {
+  let current = true
+  const isTicketStillValid = () => {
+    current =
+      current &&
+      reviewed() &&
+      (action !== 'debug' ||
+        (st.debugMode === 'live' &&
+          session !== undefined &&
+          session === st.debugSession() &&
+          session.token === token &&
+          Boolean(token?.trim()) &&
+          isWorkbenchEditTicketCurrent(st.doc, docTicket, st)))
+    return current
+  }
+  if (
+    !isTicketStillValid() ||
+    (pending && (!pending.isCurrent() || !pending.review.matches(enterpriseOne, request)))
+  ) {
     blockLiveRun(st)
     return
   }
@@ -1477,7 +1549,7 @@ async function evaluateLiveAdmission(options: {
       blockLiveRun(st)
       return
     }
-    st.pendingLiveAction = { action, review: admission }
+    st.pendingLiveAction = { action, review: admission, isCurrent: isTicketStillValid }
     dispatchChrome(st, { type: 'OPEN_LIVE_RUN_CONFIRM' })
     return
   }
@@ -1492,6 +1564,7 @@ async function evaluateLiveAdmission(options: {
       isTicketStillValid,
     },
     request,
+    action,
   )
 }
 
@@ -1530,8 +1603,12 @@ async function executeConfirmedLiveAction(
       enterpriseOne,
       pending,
     })
-  } catch {
+  } catch (error) {
     if (isDocumentTicketCurrent(st, docTicket)) {
+      if (action === 'debug') {
+        blockLiveRun(st, errorMessage(error))
+        return
+      }
       st.notice = {
         tone: 'danger',
         headline: 'Live run unconfirmed',
@@ -2226,14 +2303,52 @@ function runTicketedDebugCommand(
   task: () => Promise<DebugSessionSnapshot>,
   onRender: () => void,
 ): void {
+  if (st.debugBusy || st.liveBusy) {
+    return
+  }
   const seq = st.debuggerLoad.begin()
   const ticket = captureDocumentTicket(st)
-  void task().then((next) => {
+  const controller = st.debugController
+  st.debugBusy = true
+  onRender()
+  const commit = (next: DebugSessionSnapshot | undefined) => {
     if (isDocumentTicketCurrent(st, ticket) && st.debuggerLoad.isCurrent(seq)) {
+      st.debugBusy = false
       st.debugSnapshot = next
       onRender()
     }
+  }
+  void task().then(commit, (error: unknown) => {
+    const snap = controller?.getSnapshot()
+    commit(snap && { ...snap, status: 'error', errorMessage: errorMessage(error) })
   })
+}
+
+function presentedDebugSnapshot(
+  st: StudioWorkbenchState,
+  dbg: OrchestrationDebugController,
+  current: boolean,
+): DebugSessionSnapshot {
+  if (st.debugMode === 'local') {
+    const snap = dbg.getSnapshot()
+    return current
+      ? snap
+      : { ...snap, status: 'idle', currentStepName: undefined, watchVariables: {} }
+  }
+  const snap = st.debugSnapshot ?? dbg.getSnapshot()
+  if (st.debugCurrent && !st.debugCurrent()) {
+    return {
+      ...snap,
+      mode: 'live',
+      status: 'error',
+      variableGroups: [],
+      watchVariables: {},
+      lastStepOutput: undefined,
+      errorMessage:
+        'The draft, inputs or connection changed. Check JD Edwards before starting another live debug session.',
+    }
+  }
+  return { ...snap, mode: 'live' }
 }
 
 function renderFlowDebuggerPanel(
@@ -2243,16 +2358,31 @@ function renderFlowDebuggerPanel(
   dbgSnap: DebugSessionSnapshot,
   onRender: () => void,
 ): RemixNode {
-  if (!st.chrome.context.debuggerOpen && dbgSnap.status !== 'paused') {
+  if (!st.chrome.context.debuggerOpen && dbgSnap.status !== 'paused' && !dbgSnap.errorMessage) {
     return null
   }
   return renderDebuggerControlsBar({
     snapshot: dbgSnap,
+    busy: st.liveBusy || st.debugBusy || !!st.pendingLiveAction,
+    liveAvailable: !!st.debugSession(),
+    onModeChange: (mode) => {
+      st.debuggerLoad.cancel()
+      st.debugMode = mode
+      st.debugRunStamp = undefined
+      st.debugCurrent = undefined
+      st.debugController = createLocalDebugController(() => currentDebugView(st))
+      st.debugSnapshot = st.debugController.getSnapshot()
+      onRender()
+    },
     onStartDebug: () => {
       const parsed = parseJsonPayloadObject(st.payloadText)
       if (!parsed.ok) {
         st.notice = { tone: 'warning', headline: 'Check the input JSON', detail: parsed.error }
         onRender()
+        return
+      }
+      if (st.debugMode === 'live') {
+        requestLiveExecution(st, 'debug', onRender)
         return
       }
       const payload = parsed.value
@@ -2382,10 +2512,7 @@ function renderFlowOrComponentTab(options: {
   const runPresentation = flowRunPresentation(st, doc)
   const dbg = st.debugController ?? createLocalDebugController(() => currentDebugView(st))
   st.debugController = dbg
-  const snap = dbg.getSnapshot()
-  const dbgSnap: DebugSessionSnapshot = runPresentation.debugCurrent
-    ? snap
-    : { ...snap, status: 'idle', currentStepName: undefined, watchVariables: {} }
+  const dbgSnap = presentedDebugSnapshot(st, dbg, runPresentation.debugCurrent)
   return (
     <div mix={centerStack}>
       {summaryDrawer}
@@ -2457,7 +2584,9 @@ function renderFlowOrComponentTab(options: {
           openStepReferencedUdo(st, client, step, draft.productCode, onRender)
         }}
         onToggleBreakpoint={(key) => {
-          st.debugSnapshot = dbg.toggleBreakpoint(key as StepKey)
+          if (!st.debugBusy && !st.liveBusy) {
+            st.debugSnapshot = dbg.toggleBreakpoint(key as StepKey)
+          }
           onRender()
         }}
       />
@@ -2591,6 +2720,9 @@ function loadFailedRunIntoDebugger(
   const inputs = { payload: run.payload, ruleOverrides: st.ruleOverrides }
   const local = runs.executeLocalDryRun(doc, ticket, inputs, 'failed-run-replay', run.failedStepId)
   st.localRun = local
+  st.debugMode = 'local'
+  st.debugCurrent = undefined
+  st.debugBusy = false
   st.debugRunStamp = local.stamp
   dispatchChrome(st, { type: 'DEBUG_FAILED_RUN' })
   const failedKey = local.stepKeys.find((key) => local.stepTimings.get(key)?.status === 'error')
@@ -4335,6 +4467,7 @@ function createConnectionScope(
   docLoadId: number,
   isAlive: () => boolean,
   liveConnection: () => EnterpriseOne | undefined,
+  debugSession: ConnectionScope['debugSession'],
 ): ConnectionScope {
   return {
     loadedClient,
@@ -4342,6 +4475,9 @@ function createConnectionScope(
     docLoadId,
     isAlive,
     liveConnection,
+    debugSession,
+    debugMode: 'local',
+    debugBusy: false,
     securityState: 'checking',
     udoLoad: createLatestTracker(),
     catalogLoad: createLatestTracker(),
@@ -4777,9 +4913,10 @@ function renderLiveRunConfirmModal(options: {
     .trim()
     .toUpperCase()
   const preflight = pending.review.decision
+  const verb = pending.action === 'debug' ? 'Debug' : 'Run'
   const title = isSuite
     ? `Run Live Suite (${st.testCases.length} cases) for "${original.name}" on ${envLabel}?`
-    : `Run "${original.name}" live on ${envLabel}?`
+    : `${verb} "${original.name}" live on ${envLabel}?`
   const closeModal = () => {
     st.pendingLiveAction = undefined
     dispatchChrome(st, { type: 'CLOSE_MODAL' })
@@ -4858,6 +4995,8 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
         (activeState?.docLoadId ?? 0) + 1,
         () => !handle.signal.aborted && activeSessionId === sessionId,
         liveConnection,
+        () =>
+          client.mode === 'live' && liveConnection() ? handle.props.studioDebugSession : undefined,
       ),
       props,
     )

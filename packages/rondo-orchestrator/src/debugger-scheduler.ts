@@ -1,9 +1,18 @@
 import {
+  AisAuthError,
+  assert,
+  errorMessage,
+  OutcomeUnknownError,
   DEFAULT_TIMEOUT_MS,
   parseAisEndpoint,
   sendAisJsonRequest,
   type ParseAisEndpointOptions,
 } from '@tamesystems/rondo-host'
+import {
+  compileStudioDebugStepIntent,
+  runStudioDurableIntent,
+  type StudioDebugAction,
+} from '@tamesystems/rondo-stacks/core'
 
 import type { OrchestrationDocument } from './graph-ir.ts'
 import { validateAndSimulateContract, type DryRunTraceStep } from './impact.ts'
@@ -331,6 +340,7 @@ function debugTransport(
   omwObjectName: string,
   session: StudioReadSession,
   options: LiveDebugProtocolOptions,
+  mode: 'protocol' | 'durable',
 ) {
   const origin = parseAisEndpoint(session.endpoint, options).replace(/\/jderest$/i, '')
   const url = `${origin}/jderest/studio/client/orchestrator/${encodeURIComponent(omwObjectName)}`
@@ -351,7 +361,16 @@ function debugTransport(
       label: `Studio debug (${omwObjectName})`,
       beforeSend,
     })
-    return parseDebugReply(parsed)
+    try {
+      return parseDebugReply(parsed)
+    } catch (cause) {
+      if (mode === 'protocol') {
+        throw cause
+      }
+      throw new OutcomeUnknownError(`${errorMessage(cause)} Check JD Edwards before retrying.`, {
+        cause,
+      })
+    }
   }
 }
 
@@ -386,6 +405,59 @@ export function createLiveStudioDebugController(
   view: DebugDocumentView,
   options: LiveDebugControllerOptions,
 ): OrchestrationDebugController {
+  return liveDebugController(view, options, 'protocol')
+}
+
+export function createDurableLiveDebugController(
+  view: DebugDocumentView,
+  options: LiveDebugControllerOptions,
+): OrchestrationDebugController {
+  return liveDebugController(view, options, 'durable')
+}
+
+async function durableDebugStep(
+  omwObjectName: string,
+  session: StudioReadSession,
+  action: StudioDebugAction,
+  send: ReturnType<typeof debugTransport>,
+  body: Record<string, unknown>,
+  authorize: () => void,
+): Promise<Record<string, unknown>> {
+  const { endpoint, environment, username } = session
+  const intent = compileStudioDebugStepIntent({ omwObjectName, environment, action })
+  const result = await runStudioDurableIntent({
+    intent,
+    scopeKey: JSON.stringify([intent.kind, endpoint, environment, username, omwObjectName]),
+    transports: {
+      studioDebug: {
+        dispatchStep(control) {
+          assert(control === action, 'Unexpected Studio debug action.')
+          return send(body, () => {
+            try {
+              authorize()
+            } catch (cause) {
+              throw new AisAuthError('cancelled', errorMessage(cause), {
+                dispatch: 'not-sent',
+                cause,
+              })
+            }
+          })
+        },
+      },
+    },
+  })
+  assert(
+    result.kind === 'studioDebugStep' && isPlainRecord(result.reply),
+    'Expected a Studio debug reply.',
+  )
+  return result.reply
+}
+
+function liveDebugController(
+  view: DebugDocumentView,
+  options: LiveDebugControllerOptions,
+  mode: 'protocol' | 'durable',
+): OrchestrationDebugController {
   const { doc, stepIndex } = view
   const keyByServerPath = liveRootServerPathKeyMap(doc, stepIndex)
   const serverPathByKey = new Map<StepKey, string>()
@@ -395,7 +467,7 @@ export function createLiveStudioDebugController(
   const { ticketGuard } = options
   const session = { ...options.session }
   const { omwObjectName, sourceFingerprint } = doc
-  const send = debugTransport(omwObjectName, session, options)
+  const send = debugTransport(omwObjectName, session, options, mode)
   const breakpoints = new Set<StepKey>()
   let debugId: string | number | undefined
   let started = false
@@ -410,20 +482,19 @@ export function createLiveStudioDebugController(
     executedSteps: [],
   }
 
-  function activeBreakpoints(): readonly StepKey[] {
-    return stepIndex.keys.filter((key) => breakpoints.has(key))
-  }
+  const activeBreakpoints = () => stepIndex.keys.filter((key) => breakpoints.has(key))
 
   async function callDebugEndpoint(
+    action: StudioDebugAction,
     controls: Record<string, unknown>,
     payload?: Readonly<Record<string, unknown>>,
   ): Promise<Record<string, unknown>> {
     try {
-      const init = controls['jde__debugInit'] === true
-      const stop = controls['jde__debugStop'] === true
+      const init = action === 'start'
+      const stop = action === 'stop'
       const inputs = init ? snapshotDebugInputs(payload) : lastPayload
-      const reply = await send({ ...inputs, ...controls, jde__debugId: debugId }, () => {
-        if (!stop) {
+      const authorize = () => {
+        if (!stop || mode === 'durable') {
           ticketGuard.assertBeforeStep()
           if (doc.omwObjectName !== omwObjectName || doc.sourceFingerprint !== sourceFingerprint) {
             throw new Error('The deployed definition changed. Review the run again.')
@@ -437,18 +508,23 @@ export function createLiveStudioDebugController(
         } else if (!started || (!stop && snap.status !== 'paused')) {
           throw new Error('Start a new live debugging session before continuing.')
         }
-      })
+      }
+      const body = { ...inputs, ...controls, jde__debugId: debugId }
+      const reply =
+        mode === 'durable'
+          ? await durableDebugStep(omwObjectName, session, action, send, body, authorize)
+          : await send(body, authorize)
+      if (mode === 'durable') {
+        ticketGuard.assertBeforeStep()
+        assertStudioSession(session, options)
+      }
       const id = reply['jde__debugId']
       if (typeof id === 'string' || typeof id === 'number') {
         debugId = id
       }
       return reply
     } catch (error) {
-      snap = {
-        ...snap,
-        status: 'error',
-        errorMessage: error instanceof Error ? error.message : String(error),
-      }
+      snap = { ...snap, status: 'error', errorMessage: errorMessage(error) }
       throw error
     }
   }
@@ -486,6 +562,7 @@ export function createLiveStudioDebugController(
 
     async start(payload) {
       const reply = await callDebugEndpoint(
+        'start',
         {
           jde__debugInit: true,
           jde__debugBreakpoints: debugBreakpointPaths(activeBreakpoints(), serverPathByKey),
@@ -498,7 +575,7 @@ export function createLiveStudioDebugController(
     },
 
     async stepNext() {
-      const reply = await callDebugEndpoint({
+      const reply = await callDebugEndpoint('stepNext', {
         jde__debugStepInto: true,
         jde__debugBreakpoints: debugBreakpointPaths(activeBreakpoints(), serverPathByKey),
       })
@@ -507,7 +584,7 @@ export function createLiveStudioDebugController(
     },
 
     async continueToBreakpoint() {
-      const reply = await callDebugEndpoint({
+      const reply = await callDebugEndpoint('continueToBreakpoint', {
         jde__debugStepInto: false,
         jde__debugBreakpoints: debugBreakpointPaths(activeBreakpoints(), serverPathByKey),
       })
@@ -516,7 +593,7 @@ export function createLiveStudioDebugController(
     },
 
     async stop() {
-      await callDebugEndpoint({ jde__debugStop: true })
+      await callDebugEndpoint('stop', { jde__debugStop: true })
       started = false
       snap = {
         ...snap,
