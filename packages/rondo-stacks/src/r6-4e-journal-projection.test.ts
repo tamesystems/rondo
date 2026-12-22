@@ -16,6 +16,7 @@ import {
   recoverInterruptedRunsAsync,
   resolveBlobStore,
   transactionBlobScopeKey,
+  transactionStepScopeKey,
   transactionSubUnitScopeKey,
   type ImmutableRunPlan,
   type JournalBlobRef,
@@ -26,6 +27,8 @@ import {
 import {
   buildForEachStepOutput,
   captureTransactionStepOutput,
+  transactionPrintScopeKey,
+  type JournalStepRecord,
   type JournalSubUnitRecord,
 } from './mutation-journal.ts'
 
@@ -853,5 +856,659 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
         captureProjectedStepOutput(reply, undefined),
       )
     })
+  })
+})
+
+function makeDirectRun(
+  specId: string,
+  runId: string,
+  steps: readonly JournalStepRecord[],
+  options?: {
+    readonly stepOutputs?: Readonly<Record<string, unknown>>
+    readonly status?: JournalRunRecord['status']
+    readonly currentStepIndex?: number
+    readonly now?: number
+  },
+): JournalRunRecord {
+  const now = options?.now ?? 1_780_000_000_000
+  return {
+    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
+    runId,
+    specId,
+    transactionId: 'tx-direct',
+    label: 'Direct Transaction',
+    status: options?.status ?? 'running',
+    currentStepIndex: options?.currentStepIndex ?? 0,
+    steps,
+    stepOutputs: options?.stepOutputs ?? {},
+    blobRefs: [],
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) recovery delegates to Tier-0 projectRun', () => {
+  it('projects confirmed orchestration claims with { stepOutput } and { reply, extracted } through projectRun and releases receipts', async () => {
+    const now = 1_780_000_000_000
+    const { env, store } = makeEnv(now)
+    const specOk = 'proj-direct-confirmed'
+    const runIdOk = 'run-direct-ok'
+    const k1 = transactionStepScopeKey(specOk, runIdOk, 'createHdr')
+    const k2 = transactionStepScopeKey(specOk, runIdOk, 'createLine')
+    const c1 = await runDurableEffect({
+      store,
+      scopeKey: k1,
+      payload: { step: 'createHdr' },
+      terminal: 'retain',
+      dispatch: async () => ({
+        outcome: 'confirmed',
+        output: { stepOutput: { docNumber: '42001' } },
+        message: 'Header created',
+      }),
+    })
+    const c2 = await runDurableEffect({
+      store,
+      scopeKey: k2,
+      payload: { step: 'createLine' },
+      terminal: 'retain',
+      dispatch: async () => ({
+        outcome: 'confirmed',
+        output: { reply: { jde__status: 'SUCCESS', lineNo: 10 }, extracted: 'L-10' },
+        message: 'Line created',
+      }),
+    })
+    const okRun = makeDirectRun(
+      specOk,
+      runIdOk,
+      [
+        {
+          stepId: 'createHdr',
+          label: 'Create Header',
+          kind: 'orchestration',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: k1,
+          attemptId: c1.record.attemptId,
+          updatedAt: now,
+        },
+        {
+          stepId: 'createLine',
+          label: 'Create Line',
+          kind: 'orchestration',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: k2,
+          attemptId: c2.record.attemptId,
+          updatedAt: now,
+        },
+        {
+          stepId: 'finalize',
+          label: 'Finalize',
+          kind: 'orchestration',
+          status: 'pending',
+          attempts: 0,
+          updatedAt: now,
+        },
+      ],
+      { now },
+    )
+    await commitJournalRunAsync(okRun, env)
+
+    const expectedOk = projectRun(
+      planForSingleStep(okRun),
+      [
+        {
+          target: { kind: 'step', stepId: 'createHdr' },
+          scopeKey: c1.record.scopeKey,
+          attemptId: c1.record.attemptId,
+          revision: c1.record.revision,
+          status: 'confirmed',
+          output: c1.record.output,
+          message: c1.record.message,
+          updatedAtMs: now,
+        },
+        {
+          target: { kind: 'step', stepId: 'createLine' },
+          scopeKey: c2.record.scopeKey,
+          attemptId: c2.record.attemptId,
+          revision: c2.record.revision,
+          status: 'confirmed',
+          output: c2.record.output,
+          message: c2.record.message,
+          updatedAtMs: now,
+        },
+      ],
+      { mode: 'reload' },
+    )
+
+    const [recovered] = await recoverInterruptedRunsAsync(specOk, env)
+    const recOk = recovered!
+    expect(recOk.status).toBe(expectedOk.status)
+    expect(recOk.currentStepIndex).toBe(expectedOk.currentStepIndex)
+    expect(recOk.stepOutputs).toEqual(expectedOk.stepOutputs)
+    expect(recOk.steps[0]!.status).toBe('confirmed')
+    expect(recOk.steps[0]!.message).toBe('Header created')
+    expect(recOk.steps[1]!.status).toBe('confirmed')
+    expect(recOk.stepOutputs['createLine']).toEqual({
+      jde__status: 'SUCCESS',
+      lineNo: 10,
+      value: 'L-10',
+    })
+    expect(await store.read(k1)).toBeNull()
+    expect(await store.read(k2)).toBeNull()
+  })
+
+  it('projects confirmed orchestration claim with undefined output using existing stepOutputs or missing-step-output repair', async () => {
+    const now = 1_780_000_000_000
+    const { env, store } = makeEnv(now)
+
+    // 1. Existing stepOutputs[stepId] present -> confirms & releases receipt.
+    const specExist = 'proj-direct-existing-out'
+    const runIdExist = 'run-direct-exist'
+    const kExist = transactionStepScopeKey(specExist, runIdExist, 'postHdr')
+    const cExist = await runDurableEffect({
+      store,
+      scopeKey: kExist,
+      payload: { step: 'postHdr' },
+      terminal: 'retain',
+      dispatch: async () => ({ outcome: 'confirmed', output: undefined }),
+    })
+    const existRun = makeDirectRun(
+      specExist,
+      runIdExist,
+      [
+        {
+          stepId: 'postHdr',
+          label: 'Post Header',
+          kind: 'orchestration',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: kExist,
+          attemptId: cExist.record.attemptId,
+          updatedAt: now,
+        },
+        {
+          stepId: 'nextStep',
+          label: 'Next Step',
+          kind: 'orchestration',
+          status: 'pending',
+          attempts: 0,
+          updatedAt: now,
+        },
+      ],
+      { stepOutputs: { postHdr: { docNumber: 'EXISTING-77' } }, now },
+    )
+    await commitJournalRunAsync(existRun, env)
+
+    const [recoveredExist] = await recoverInterruptedRunsAsync(specExist, env)
+    const recExist = recoveredExist!
+    expect(recExist.status).toBe('paused_failed')
+    expect(recExist.currentStepIndex).toBe(1)
+    expect(recExist.steps[0]!.status).toBe('confirmed')
+    expect(recExist.steps[0]!.outputRepairKind).toBeUndefined()
+    expect(recExist.steps[0]!.message).toBeUndefined()
+    expect(recExist.stepOutputs['postHdr']).toEqual({ docNumber: 'EXISTING-77' })
+    expect(await store.read(kExist)).toBeNull()
+
+    // 2. Missing stepOutputs[stepId] -> enters missing-step-output & retains confirmed receipt.
+    const specMiss = 'proj-direct-missing-out'
+    const runIdMiss = 'run-direct-miss'
+    const kMiss = transactionStepScopeKey(specMiss, runIdMiss, 'postHdr')
+    const cMiss = await runDurableEffect({
+      store,
+      scopeKey: kMiss,
+      payload: { step: 'postHdr' },
+      terminal: 'retain',
+      dispatch: async () => ({ outcome: 'confirmed', output: undefined }),
+    })
+    const missRun = makeDirectRun(
+      specMiss,
+      runIdMiss,
+      [
+        {
+          stepId: 'postHdr',
+          label: 'Post Header',
+          kind: 'orchestration',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: kMiss,
+          attemptId: cMiss.record.attemptId,
+          updatedAt: now,
+        },
+      ],
+      { now },
+    )
+    await commitJournalRunAsync(missRun, env)
+
+    const expectedMiss = projectRun(
+      planForSingleStep(missRun),
+      [
+        {
+          target: { kind: 'step', stepId: 'postHdr' },
+          scopeKey: cMiss.record.scopeKey,
+          attemptId: cMiss.record.attemptId,
+          revision: cMiss.record.revision,
+          status: 'confirmed',
+          output: undefined,
+          updatedAtMs: now,
+        },
+      ],
+      { mode: 'reload' },
+    )
+    const [recoveredMiss] = await recoverInterruptedRunsAsync(specMiss, env)
+    const recMiss = recoveredMiss!
+    const missStep = recMiss.steps[0]!
+    const expMissStep = expectedMiss.steps[0]!
+    expect(recMiss.status).toBe(expectedMiss.status)
+    expect(missStep.status).toBe(expMissStep.status)
+    expect(missStep.outputRepairKind).toBe('missing-step-output')
+    expect(missStep.scopeKey).toBe(expMissStep.scopeKey)
+    expect(missStep.attemptId).toBe(expMissStep.attemptId)
+    expect(missStep.revision).toBe(expMissStep.revision)
+    expect(missStep.message).toBe(expMissStep.message)
+    expect((await store.read(kMiss))!.status).toBe('confirmed')
+  })
+
+  it('projects orchestration pending, uncertain, and quarantined claims with exact projectRun parity', async () => {
+    const now = 1_780_000_000_000
+    const { env, casKv, store } = makeEnv(now)
+    const specBlk = 'proj-direct-blocking'
+    const runIdBlk = 'run-direct-blk'
+    const kPend = transactionStepScopeKey(specBlk, runIdBlk, 'sPend')
+    const kUnc = transactionStepScopeKey(specBlk, runIdBlk, 'sUnc')
+    const kQuar = transactionStepScopeKey(specBlk, runIdBlk, 'sQuar')
+    const cPend = await store.claim({
+      scopeKey: kPend,
+      attemptId: 'att-pend',
+      nextRevision: 'rev-pend',
+      payload: { step: 'sPend' },
+      stepIndex: 0,
+      steps: [],
+      nowMs: now,
+    })
+    const cUnc = await runDurableEffect({
+      store,
+      scopeKey: kUnc,
+      payload: { step: 'sUnc' },
+      terminal: 'retain',
+      dispatch: async () => ({ outcome: 'uncertain', message: 'AIS gateway timed out on sUnc' }),
+    })
+    await casKv.cas(kQuar, null, '{corrupt-direct-step')
+    const cQuar = (await store.read(kQuar))!
+    expect(cQuar.status).toBe('quarantined')
+
+    const blkRun = makeDirectRun(
+      specBlk,
+      runIdBlk,
+      [
+        {
+          stepId: 'sPend',
+          label: 'Pending Step',
+          kind: 'orchestration',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: kPend,
+          attemptId: cPend.attemptId,
+          updatedAt: now,
+        },
+        {
+          stepId: 'sUnc',
+          label: 'Uncertain Step',
+          kind: 'orchestration',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: kUnc,
+          attemptId: cUnc.record.attemptId,
+          updatedAt: now,
+        },
+        {
+          stepId: 'sQuar',
+          label: 'Quarantined Step',
+          kind: 'orchestration',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: kQuar,
+          attemptId: cQuar.attemptId,
+          updatedAt: now,
+        },
+      ],
+      { now },
+    )
+    await commitJournalRunAsync(blkRun, env)
+
+    const expectedBlk = projectRun(
+      planForSingleStep(blkRun),
+      [
+        {
+          target: { kind: 'step', stepId: 'sPend' },
+          scopeKey: cPend.scopeKey,
+          attemptId: cPend.attemptId,
+          revision: cPend.revision,
+          status: 'pending',
+          updatedAtMs: now,
+        },
+        {
+          target: { kind: 'step', stepId: 'sUnc' },
+          scopeKey: cUnc.record.scopeKey,
+          attemptId: cUnc.record.attemptId,
+          revision: cUnc.record.revision,
+          status: 'uncertain',
+          message: cUnc.record.message,
+          updatedAtMs: now,
+        },
+        {
+          target: { kind: 'step', stepId: 'sQuar' },
+          scopeKey: cQuar.scopeKey,
+          attemptId: cQuar.attemptId,
+          revision: cQuar.revision,
+          status: 'quarantined',
+          message: cQuar.quarantineReason ?? cQuar.message,
+          updatedAtMs: now,
+        },
+      ],
+      { mode: 'reload' },
+    )
+
+    const [recoveredBlk] = await recoverInterruptedRunsAsync(specBlk, env)
+    const recBlk = recoveredBlk!
+    expect(recBlk.status).toBe(expectedBlk.status)
+    expect(
+      recBlk.steps.map((s) => ({
+        status: s.status,
+        scopeKey: s.scopeKey,
+        attemptId: s.attemptId,
+        revision: s.revision,
+        message: s.message,
+      })),
+    ).toEqual(
+      expectedBlk.steps.map((s) => ({
+        status: s.status,
+        scopeKey: s.scopeKey,
+        attemptId: s.attemptId,
+        revision: s.revision,
+        message: s.message,
+      })),
+    )
+    expect((await store.read(kPend))!.status).toBe('pending')
+    expect((await store.read(kUnc))!.status).toBe('uncertain')
+    expect((await store.read(kQuar))!.status).toBe('quarantined')
+  })
+
+  it('projects rejected orchestration claim as paused_failed and in-flight attemptId without store claim as paused_unconfirmed', async () => {
+    const now = 1_780_000_000_000
+    const { env, store } = makeEnv(now)
+
+    const specRej = 'proj-direct-rejected'
+    const runIdRej = 'run-direct-rej'
+    const kRej = transactionStepScopeKey(specRej, runIdRej, 'postOrder')
+    const cRej = await runDurableEffect({
+      store,
+      scopeKey: kRej,
+      payload: { step: 'postOrder' },
+      terminal: 'retain',
+      dispatch: async () => ({ outcome: 'rejected', message: 'JDE validation failed' }),
+    })
+    const rejRun = makeDirectRun(
+      specRej,
+      runIdRej,
+      [
+        {
+          stepId: 'postOrder',
+          label: 'Post Order',
+          kind: 'orchestration',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: kRej,
+          attemptId: cRej.record.attemptId,
+          revision: cRej.record.revision,
+          updatedAt: now,
+        },
+      ],
+      { now },
+    )
+    await commitJournalRunAsync(rejRun, env)
+
+    const [recoveredRej] = await recoverInterruptedRunsAsync(specRej, env)
+    const recRej = recoveredRej!
+    expect(recRej.status).toBe('paused_failed')
+    expect(recRej.steps[0]!.status).toBe('rejected')
+    expect(recRej.steps[0]!.message).toBe('JDE validation failed')
+    expect(recRej.steps[0]!.attemptId).toBeUndefined()
+    expect(recRej.steps[0]!.scopeKey).toBeUndefined()
+
+    const specFly = 'proj-direct-inflight-noclaim'
+    const runIdFly = 'run-direct-fly'
+    const flyRun = makeDirectRun(
+      specFly,
+      runIdFly,
+      [
+        {
+          stepId: 'postOrder',
+          label: 'Post Order',
+          kind: 'orchestration',
+          status: 'pending',
+          attempts: 1,
+          attemptId: 'fly-att-1',
+          updatedAt: now,
+        },
+      ],
+      { now },
+    )
+    await commitJournalRunAsync(flyRun, env)
+    const [recoveredFly] = await recoverInterruptedRunsAsync(specFly, env)
+    const recFly = recoveredFly!
+    expect(recFly.status).toBe('paused_unconfirmed')
+    expect(recFly.steps[0]!.status).toBe('uncertain')
+    expect(recFly.steps[0]!.attemptId).toBe('fly-att-1')
+  })
+
+  it('projects confirmed printLabel claims (with and without output) through projectRun and releases receipts', async () => {
+    const now = 1_780_000_000_000
+    const { env, store } = makeEnv(now)
+
+    // 1. Confirmed printLabel with output after confirmed freshness step -> completes run & releases receipt.
+    const specDone = 'proj-print-done'
+    const runIdDone = 'run-print-done'
+    const kPrint = transactionPrintScopeKey(specDone, runIdDone, 'printTag')
+    const cPrint = await runDurableEffect({
+      store,
+      scopeKey: kPrint,
+      payload: { step: 'printTag' },
+      terminal: 'retain',
+      dispatch: async () => ({
+        outcome: 'confirmed',
+        output: { printed: true, copies: 2, zpl: '^XA^FDLPN^FS^XZ' },
+        message: 'Printed 2 labels',
+      }),
+    })
+    const doneRun = makeDirectRun(
+      specDone,
+      runIdDone,
+      [
+        {
+          stepId: 'checkFresh',
+          label: 'Check Freshness',
+          kind: 'freshness',
+          status: 'confirmed',
+          attempts: 1,
+          updatedAt: now,
+        },
+        {
+          stepId: 'printTag',
+          label: 'Print Tag',
+          kind: 'printLabel',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: kPrint,
+          attemptId: cPrint.record.attemptId,
+          updatedAt: now,
+        },
+      ],
+      { currentStepIndex: 1, now },
+    )
+    await commitJournalRunAsync(doneRun, env)
+    expect(await recoverInterruptedRunsAsync(specDone, env)).toEqual([])
+    expect(await store.read(kPrint)).toBeNull()
+
+    // 2. Confirmed printLabel with output: undefined confirms (no missing-step-output) & advances to next step.
+    const specNoOut = 'proj-print-no-out'
+    const runIdNoOut = 'run-print-no-out'
+    const kNoOut = transactionPrintScopeKey(specNoOut, runIdNoOut, 'printTag')
+    const cNoOut = await runDurableEffect({
+      store,
+      scopeKey: kNoOut,
+      payload: { step: 'printTag' },
+      terminal: 'retain',
+      dispatch: async () => ({ outcome: 'confirmed', output: undefined, message: 'Printer ack' }),
+    })
+    const noOutRun = makeDirectRun(
+      specNoOut,
+      runIdNoOut,
+      [
+        {
+          stepId: 'printTag',
+          label: 'Print Tag',
+          kind: 'printLabel',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: kNoOut,
+          attemptId: cNoOut.record.attemptId,
+          updatedAt: now,
+        },
+        {
+          stepId: 'afterPrint',
+          label: 'After Print',
+          kind: 'orchestration',
+          status: 'pending',
+          attempts: 0,
+          updatedAt: now,
+        },
+      ],
+      { now },
+    )
+    await commitJournalRunAsync(noOutRun, env)
+    const [recoveredNoOut] = await recoverInterruptedRunsAsync(specNoOut, env)
+    const recNoOut = recoveredNoOut!
+    expect(recNoOut.status).toBe('paused_failed')
+    expect(recNoOut.currentStepIndex).toBe(1)
+    expect(recNoOut.steps[0]!.status).toBe('confirmed')
+    expect(recNoOut.steps[0]!.outputRepairKind).toBeUndefined()
+    expect(recNoOut.steps[0]!.message).toBe('Printer ack')
+    expect(await store.read(kNoOut)).toBeNull()
+  })
+
+  it('projects printLabel uncertain, quarantined, and rejected claims with exact projectRun parity', async () => {
+    const now = 1_780_000_000_000
+    const { env, casKv, store } = makeEnv(now)
+
+    const specBlk = 'proj-print-blocking'
+    const runIdBlk = 'run-print-blk'
+    const kPUnc = transactionPrintScopeKey(specBlk, runIdBlk, 'print1')
+    const kPQuar = transactionPrintScopeKey(specBlk, runIdBlk, 'print2')
+    const cPUnc = await runDurableEffect({
+      store,
+      scopeKey: kPUnc,
+      payload: { step: 'print1' },
+      terminal: 'retain',
+      dispatch: async () => ({ outcome: 'uncertain', message: 'Bluetooth printer disconnected' }),
+    })
+    await casKv.cas(kPQuar, null, '{corrupt-print-claim')
+    const cPQuar = (await store.read(kPQuar))!
+    const pBlkRun = makeDirectRun(
+      specBlk,
+      runIdBlk,
+      [
+        {
+          stepId: 'print1',
+          label: 'Print 1',
+          kind: 'printLabel',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: kPUnc,
+          attemptId: cPUnc.record.attemptId,
+          updatedAt: now,
+        },
+        {
+          stepId: 'print2',
+          label: 'Print 2',
+          kind: 'printLabel',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: kPQuar,
+          attemptId: cPQuar.attemptId,
+          updatedAt: now,
+        },
+      ],
+      { now },
+    )
+    await commitJournalRunAsync(pBlkRun, env)
+
+    const expPBlk = projectRun(
+      planForSingleStep(pBlkRun),
+      [
+        {
+          target: { kind: 'print', stepId: 'print1' },
+          scopeKey: cPUnc.record.scopeKey,
+          attemptId: cPUnc.record.attemptId,
+          revision: cPUnc.record.revision,
+          status: 'uncertain',
+          message: cPUnc.record.message,
+          updatedAtMs: now,
+        },
+        {
+          target: { kind: 'print', stepId: 'print2' },
+          scopeKey: cPQuar.scopeKey,
+          attemptId: cPQuar.attemptId,
+          revision: cPQuar.revision,
+          status: 'quarantined',
+          message: cPQuar.quarantineReason ?? cPQuar.message,
+          updatedAtMs: now,
+        },
+      ],
+      { mode: 'reload' },
+    )
+    const [recoveredPBlk] = await recoverInterruptedRunsAsync(specBlk, env)
+    const recPBlk = recoveredPBlk!
+    expect(recPBlk.status).toBe('paused_unconfirmed')
+    expect(recPBlk.steps[0]!.message).toBe(expPBlk.steps[0]!.message)
+    expect(recPBlk.steps[0]!.revision).toBe(expPBlk.steps[0]!.revision)
+    expect(recPBlk.steps[1]!.message).toBe(expPBlk.steps[1]!.message)
+    expect(recPBlk.steps[1]!.revision).toBe(expPBlk.steps[1]!.revision)
+
+    const specPRej = 'proj-print-rejected'
+    const runIdPRej = 'run-print-rej'
+    const kPRej = transactionPrintScopeKey(specPRej, runIdPRej, 'printTag')
+    const cPRej = await runDurableEffect({
+      store,
+      scopeKey: kPRej,
+      payload: { step: 'printTag' },
+      terminal: 'retain',
+      dispatch: async () => ({ outcome: 'rejected', message: 'Printer offline before send' }),
+    })
+    const pRejRun = makeDirectRun(
+      specPRej,
+      runIdPRej,
+      [
+        {
+          stepId: 'printTag',
+          label: 'Print Tag',
+          kind: 'printLabel',
+          status: 'pending',
+          attempts: 1,
+          scopeKey: kPRej,
+          attemptId: cPRej.record.attemptId,
+          revision: cPRej.record.revision,
+          updatedAt: now,
+        },
+      ],
+      { now },
+    )
+    await commitJournalRunAsync(pRejRun, env)
+    const [recoveredPRej] = await recoverInterruptedRunsAsync(specPRej, env)
+    const recPRej = recoveredPRej!
+    expect(recPRej.status).toBe('paused_failed')
+    expect(recPRej.steps[0]!.status).toBe('rejected')
+    expect(recPRej.steps[0]!.message).toBe('Printer offline before send')
+    expect(recPRej.steps[0]!.attemptId).toBeUndefined()
   })
 })
