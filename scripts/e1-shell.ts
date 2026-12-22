@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-import { startInteractiveE1Shell } from '../packages/rondo-packager/src/index.ts'
+import { startInteractiveE1Shell } from '../packages/rondo-packager/src/testing.ts'
 
 // Interactive local EnterpriseOne JAS Shell for manually testing any built Classic Page inside a
 // real same-origin iframe (`top.AISProxy.callOrchestration` + `top.getUserId`).

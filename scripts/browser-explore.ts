@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
-import { runInHeadlessE1Shell } from '../packages/rondo-packager/src/index.ts'
+import { runInHeadlessE1Shell } from '../packages/rondo-packager/src/testing.ts'
 import { QUALIFICATION_READ_ALLOWLIST } from './browser-qualify-client.ts'
 import { injectPageInstrumentation } from './browser-page-instrumentation.ts'
 import type { BrowserCliOptions } from './browser-ltl.ts'

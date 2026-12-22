@@ -5,7 +5,7 @@ import {
   captureInHeadlessE1Shell,
   renderReviewGallery,
   serveStaticDist,
-} from '../packages/rondo-packager/src/index.ts'
+} from '../packages/rondo-packager/src/testing.ts'
 import { handleMockAisStudioRoute } from './op1-a-shots-fixtures.ts'
 
 // Reproducible headless Chrome CDP screenshot matrix & HTML review gallery for Rondo Studio and

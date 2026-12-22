@@ -4,11 +4,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 import * as XLSX from 'xlsx'
 
-import {
-  checkProductionConfig,
-  findPackageProblems,
-  runInHeadlessE1Shell,
-} from '../packages/rondo-packager/src/index.ts'
+import { checkProductionConfig, findPackageProblems } from '../packages/rondo-packager/src/index.ts'
+import { runInHeadlessE1Shell } from '../packages/rondo-packager/src/testing.ts'
 import { computeDistDigest, resolveBuildReceiptPath, verifyDistDigest } from './check-registry.ts'
 
 // Real headless Chrome smoke test for `apps/studio` behind a stand-in EnterpriseOne Classic Page

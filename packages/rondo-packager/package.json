@@ -18,6 +18,7 @@
     "./browser": "./src/browser-zip.ts",
     "./compile": "./src/target-compiler.ts",
     "./ignition": "./src/ignition-project.ts",
+    "./testing": "./src/testing.ts",
     "./vite": "./src/vite.ts"
   },
   "dependencies": {

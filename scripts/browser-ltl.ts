@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { resolve } from 'node:path'
 
-import { runInHeadlessE1Shell } from '../packages/rondo-packager/src/index.ts'
+import { runInHeadlessE1Shell } from '../packages/rondo-packager/src/testing.ts'
 import type { StackSpec } from '../packages/rondo-stacks/src/core.ts'
 import { injectPageInstrumentation } from './browser-page-instrumentation.ts'
 import {

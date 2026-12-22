@@ -1,10 +1,8 @@
 import { resolve } from 'node:path'
 
 import { HELD_ORDERS_STACK } from '../packages/rondo-stacks/src/core.ts'
-import {
-  checkProductionConfig,
-  runInHeadlessE1Shell,
-} from '../packages/rondo-packager/src/index.ts'
+import { checkProductionConfig } from '../packages/rondo-packager/src/index.ts'
+import { runInHeadlessE1Shell } from '../packages/rondo-packager/src/testing.ts'
 import { assertDistFreeOfTestSentinels } from './check-registry.ts'
 
 // Real headless Chrome smoke test for Mode A `apps/player` behind a stand-in EnterpriseOne shell.

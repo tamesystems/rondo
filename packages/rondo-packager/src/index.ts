@@ -12,8 +12,10 @@ import {
 } from '@tamesystems/rondo-host'
 
 export {
+  checkProductionConfig,
   formatPackageSummary,
   type PackageClassicPageResult as PackageResult,
+  type ProductionConfigCheckOptions,
 } from '@tamesystems/jde-classic-page'
 
 export const CLASSIC_PAGE_TRUST_FILE = JDE_CLASSIC_PAGE_TRUST_FILE
@@ -84,25 +86,6 @@ export {
   type CompileTargetOptions,
   type CompileTargetSpecLike,
 } from './target-compiler.ts'
-export {
-  captureInHeadlessE1Shell,
-  renderReviewGallery,
-  type CapturedStep,
-  type HeadlessCaptureOptions,
-  type ReviewGalleryOptions,
-} from './e1-capture.ts'
-export {
-  checkProductionConfig,
-  findChrome,
-  renderInteractiveE1Shell,
-  runInHeadlessE1Shell,
-  serveStaticDist,
-  startInteractiveE1Shell,
-  type HeadlessSmokeOptions,
-  type InteractiveShellOptions,
-  type InteractiveShellServerOptions,
-  type ProductionConfigCheckOptions,
-} from './e1-shell.ts'
 export {
   buildTeamsApprovalCard,
   createPortalGatewayHandler,
