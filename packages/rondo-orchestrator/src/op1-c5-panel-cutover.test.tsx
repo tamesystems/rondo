@@ -223,8 +223,8 @@ async function expandKeptAsSaved(
 ): Promise<{ readonly section: HTMLElement; readonly rawPaths: string }> {
   const section = container.querySelector<HTMLElement>('[aria-label="Kept as saved"]')
   expect(section).not.toBeNull()
-  const showBtn = findButton(section!, 'Show')
-  expect(showBtn).toBeDefined()
+  const showBtn = section!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')
+  expect(showBtn).not.toBeNull()
   showBtn!.click()
   await settle()
   const rawPaths = Array.from(section!.querySelectorAll<HTMLElement>('[title]'))
@@ -639,7 +639,9 @@ describe('op1-c5-panel-cutover', () => {
     expect(moKept.rawPaths).toContain('action')
     expect(moKept.rawPaths).toContain('moKeys')
     expect(moKept.rawPaths).toContain('vendorMoTag')
-    expect(moKept.section.textContent).toContain('Media object structure, keys and actions')
+    expect(moKept.section.textContent).toContain('Media object structure')
+    expect(moKept.section.textContent).toContain('Media object keys')
+    expect(moKept.section.textContent).toContain('Action command')
     expect(moKept.section.textContent).toContain('keep-mo-root')
 
     // 3. Read-only mode

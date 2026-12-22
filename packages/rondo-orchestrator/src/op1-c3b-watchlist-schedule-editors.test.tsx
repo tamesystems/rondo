@@ -522,9 +522,9 @@ describe('op1-c3b-watchlist-schedule-editors', () => {
     // KeptAsSavedSection surfaces unverified intervalType and unmodeled keys
     const kept = container.querySelector<HTMLElement>('[aria-label="Kept as saved"]')
     expect(kept).not.toBeNull()
-    findButton(kept!, 'Show')!.click()
+    kept!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
     await settle()
-    expect(kept!.textContent).toContain('Schedule interval units')
+    expect(kept!.textContent).toContain('Schedule interval unit')
     expect(kept!.textContent).toContain('Minutes')
     expect(kept!.textContent).toContain('Vendor schedule flag')
 

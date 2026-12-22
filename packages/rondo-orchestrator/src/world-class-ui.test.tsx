@@ -311,7 +311,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
 
     const orchKept = container.querySelector('[aria-label="Kept as saved"]')
     expect(orchKept).not.toBeNull()
-    expect(orchKept!.textContent).toContain('7 settings kept as saved')
+    expect(orchKept!.textContent).toContain('Kept as saved7 settings')
     expect(orchKept!.textContent).not.toContain('server fixture')
     expect(orchKept!.textContent).not.toContain('inputTypes[0].type')
 

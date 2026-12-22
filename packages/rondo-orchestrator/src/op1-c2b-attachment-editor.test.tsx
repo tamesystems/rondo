@@ -685,11 +685,19 @@ describe('op1-c2b-attachment-editor', () => {
     expect(findControlByLabel<HTMLInputElement>(gtC, 'Value')!.disabled).toBe(true)
 
     // KeptAsSavedSection surfaces unverified gtStructureName / moKeys / action
-    const keptBtn = findButton(gtC.querySelector('[aria-label="Kept as saved"]')!, 'Show')!
+    const keptBtn = gtC
+      .querySelector('[aria-label="Kept as saved"]')!
+      .querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!
     keptBtn.click()
     await gtSettle()
     expect(gtC.querySelector('[aria-label="Kept as saved"]')!.textContent).toContain(
-      'Media object structure, keys and actions',
+      'Media object structure',
+    )
+    expect(gtC.querySelector('[aria-label="Kept as saved"]')!.textContent).toContain(
+      'Media object keys',
+    )
+    expect(gtC.querySelector('[aria-label="Kept as saved"]')!.textContent).toContain(
+      'Action command',
     )
   })
 

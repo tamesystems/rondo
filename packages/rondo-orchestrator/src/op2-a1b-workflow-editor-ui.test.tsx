@@ -415,7 +415,7 @@ describe('op2-a1b-workflow-editor-ui', () => {
     // Extra unknown root wire keys appear read-only in KeptAsSavedSection and stay untouched
     const kept = container.querySelector<HTMLElement>('[aria-label="Kept as saved"]')
     expect(kept).not.toBeNull()
-    findButton(kept!, 'Show')!.click()
+    kept!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
     await settle()
     expect(kept!.textContent).toContain('Vendor envelope')
     expect(kept!.textContent).toContain('Audit metadata')

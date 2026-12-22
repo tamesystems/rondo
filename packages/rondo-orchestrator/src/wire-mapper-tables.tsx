@@ -29,15 +29,39 @@ export interface StepInputsTableProps extends BaseProps {
   readonly onConnectArmed: (row: Row) => void
   readonly onRemoveMapping: (row: Row) => void
   readonly onHighlightTarget?: HlFn<Row>
+  readonly picker?: SourcePicker | undefined
+}
+export interface SourcePicker {
+  readonly items: readonly Val[]
+  readonly onPick: (row: Row, source: string) => void
+}
+interface TableFrame {
+  readonly label: string
+  readonly noun: string
+  readonly empty: string
+  readonly cols: readonly string[]
+  /** First column index that hides on narrow layouts. */
+  readonly secondaryFrom?: number | undefined
 }
 
 const { Button: Btn, color: C, density, font, Icon, plural } = UI
-const { ScrollingTable, StatusBadge, Tooltip, typeScale: T } = UI
+const { ScrollingTable, Select, StatusBadge, Tooltip, typeScale: T } = UI
 const G = SM.AVAILABLE_VALUE_GROUPS
 const TYPES = new Map<string, string>(ORCHESTRATION_INPUT_TYPES.map((o) => [o.value, o.label]))
 const SC_IC: readonly UI.IconName[] = ['arrowRight', 'sliders', 'flow', 'rows', 'clock']
-const AV_F = 'Available values|value|No available values|Value,Scope,Type,Sample,Where usable'
-const IN_F = 'Step inputs|input|This component takes no inputs|Input,Type,From,Default,Status'
+const AV_F: TableFrame = {
+  label: 'Available values',
+  noun: 'value',
+  empty: 'No available values',
+  cols: ['Value', 'Scope', 'Type', 'Sample', 'Where usable'],
+  secondaryFrom: 2,
+}
+const IN_F: TableFrame = {
+  label: 'Step inputs',
+  noun: 'input',
+  empty: 'This component takes no inputs',
+  cols: ['Input', 'Type', 'From', 'Default', 'Status'],
+}
 const fl = (v: boolean) => (v ? '' : undefined)
 const scIc = (g?: AvailableValueGroup): UI.IconName =>
   (g ? SC_IC[G.indexOf(g)] : undefined) ?? 'alert'
@@ -50,7 +74,8 @@ const avTy = (v: Val) => {
 }
 const hasMap = (r: Row) =>
   r.transformationIndex !== undefined || r.source.trim() !== '' || r.defaultValue !== undefined
-const fromBtn = (e: Event) => e.target instanceof HTMLElement && e.target.closest('button') !== null
+const fromBtn = (e: Event) =>
+  e.target instanceof HTMLElement && e.target.closest('button, select') !== null
 const leftEl = (e: FocusEvent) =>
   !(e.currentTarget instanceof Node) ||
   !(e.relatedTarget instanceof Node) ||
@@ -61,7 +86,13 @@ const hoverFocus = <V,>(fn: HlFn<V>, v: V) => [
   on<Tr, 'focusin'>('focusin', () => fn?.(v)),
   on<Tr, 'focusout'>('focusout', (e) => (leftEl(e) ? fn?.(undefined) : undefined)),
 ]
-const cells = (xs: readonly RemixNode[]) => xs.map((c, i) => <td key={i}>{c}</td>)
+const priority = (i: number, from = Infinity) => (i >= from ? ('secondary' as const) : undefined)
+const cells = (xs: readonly RemixNode[], from?: number) =>
+  xs.map((c, i) => (
+    <td key={i} data-col-priority={priority(i, from)}>
+      {c}
+    </td>
+  ))
 const mut = (s: string) => (s ? <span mix={mutCss}>{s}</span> : null)
 const mono = (s: string) => <span mix={monoCss}>{s}</span>
 const icRow = (name: UI.IconName, text: RemixNode, clr: string = C.textSecondary) => (
@@ -70,10 +101,10 @@ const icRow = (name: UI.IconName, text: RemixNode, clr: string = C.textSecondary
     {text}
   </span>
 )
-function frame(spec: string, n: number, body: RemixNode) {
-  const [label = '', noun = '', empty = '', cols = ''] = spec.split('|')
-  const ths = cols.split(',').map((c) => (
-    <th key={c} scope="col">
+function frame(config: TableFrame, n: number, body: RemixNode) {
+  const { label, noun, empty, cols, secondaryFrom } = config
+  const ths = cols.map((c, i) => (
+    <th key={c} scope="col" data-col-priority={priority(i, secondaryFrom)}>
       {c}
     </th>
   ))
@@ -103,7 +134,7 @@ function missingRow(src: string, p: AvailableValuesTableProps): RemixNode {
   const [hl, hf] = [fl(p.highlightedSource === src), hoverFocus(p.onHighlightSource, src)]
   return (
     <tr key={`m:${src}`} {...a} data-highlighted={hl} mix={hf}>
-      {cells([mono(src), b, null, null, null])}
+      {cells([mono(src), b, null, null, null], AV_F.secondaryFrom)}
     </tr>
   )
 }
@@ -142,7 +173,7 @@ function availRow(v: Val, p: AvailableValuesTableProps): RemixNode {
   const scEl = icRow(scIc(v.group), <span>{v.scopeLabel}</span>)
   return (
     <tr key={v.path} {...a} mix={[onClk, onKey, ...hoverFocus(p.onHighlightSource, v.path)]}>
-      {cells([valEl, scEl, mut(avTy(v)), smpEl, mut(v.whereUsable ?? '')])}
+      {cells([valEl, scEl, mut(avTy(v)), smpEl, mut(v.whereUsable ?? '')], AV_F.secondaryFrom)}
     </tr>
   )
 }
@@ -208,8 +239,42 @@ function inputKeyMix(r: Row, canCon: boolean, p: StepInputsTableProps) {
     }),
   ]
 }
+function sourcePicker(r: Row, picker: SourcePicker) {
+  const src = r.source.trim()
+  const saved = r.status === 'missing-source' ? `${src} (missing)` : src
+  const usable = picker.items.filter((v) => v.whereUsable === undefined)
+  const groups = G.flatMap((g) => {
+    const options = usable
+      .filter((v) => v.group === g)
+      .map((v) => ({ value: v.path, label: v.name }))
+    return options.length ? [{ label: g, options }] : []
+  })
+  return (
+    <div mix={pickerCss}>
+      <Select
+        size="sm"
+        ariaLabel={`Source for ${r.target}`}
+        value={r.matchedValue?.path ?? r.source}
+        options={[
+          { value: '', label: 'None' },
+          ...(src && !r.matchedValue ? [{ value: r.source, label: saved }] : []),
+        ]}
+        groups={groups}
+        onChange={(v) => picker.onPick(r, v)}
+      />
+    </div>
+  )
+}
+function fromCell(r: Row, p: StepInputsTableProps, clr: string) {
+  if (p.picker && !p.readOnly) {
+    return sourcePicker(r, p.picker)
+  }
+  return r.source.trim()
+    ? icRow(scIc(r.matchedValue?.group), <span mix={[monoCss, fromEll]}>{r.source}</span>, clr)
+    : null
+}
 function inputRowCells(r: Row, isMiss: boolean, p: StepInputsTableProps) {
-  const [badge, src] = [mappingStatusBadge(r.status), r.source.trim()]
+  const badge = mappingStatusBadge(r.status)
   const clr = isMiss ? C.dangerText : sec
   const req =
     r.required && r.status !== 'required' ? <span mix={[mutCss, boldCss]}>Required</span> : null
@@ -219,9 +284,7 @@ function inputRowCells(r: Row, isMiss: boolean, p: StepInputsTableProps) {
       {req}
     </span>
   )
-  const from = src
-    ? icRow(scIc(r.matchedValue?.group), <span mix={[monoCss, fromEll]}>{r.source}</span>, clr)
-    : null
+  const from = fromCell(r, p, clr)
   const def = r.defaultValue !== undefined ? mono(r.defaultValue || '""') : null
   const rm =
     !p.readOnly && r.status === 'no-longer-in-component' ? (
@@ -264,6 +327,7 @@ export function renderStepInputsTable(props: StepInputsTableProps): RemixNode {
 }
 
 const [sec, sub, nw] = [C.textSecondary, C.surfaceSubtle, 'nowrap' as const]
+const hidden = { display: 'none' }
 const fcO = { outline: '2px solid Highlight', outlineOffset: '-2px' }
 const grp = { display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '4px 8px' }
 const th = { padding: '4px 6px', textAlign: 'start', fontWeight: 600, color: sec, whiteSpace: nw }
@@ -287,7 +351,10 @@ const tableCss = css({
   '& tr[data-armed-ready]:hover, & tr[data-highlighted]': { background: C.brandTint },
   '& tr[data-armed]': { background: C.brandTintStrong, '@media (forced-colors: active)': fcO },
   '& tr[data-disabled]': off,
+  '@media (max-width: 1099px)': { '& [data-col-priority="secondary"]': hidden },
+  '@container (max-width: 440px)': { '& [data-col-priority="secondary"]': hidden },
 })
+const pickerCss = css({ minWidth: 0, '& select': { width: '100%', minHeight: '36px' } })
 const [boldCss, gap8, mutCss] = [css({ fontWeight: 600 }), css({ gap: '8px' }), css({ color: sec })]
 const [nameCss, pathCss] = [
   css({ fontSize: T.sm, fontWeight: 600 }),

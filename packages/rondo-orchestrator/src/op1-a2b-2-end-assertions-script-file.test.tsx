@@ -445,6 +445,7 @@ describe('op1-a2b-2 End Node Inspector Assertions, Output script, and File outpu
       'Output script',
       'Response messages',
       'File output',
+      'Kept as saved',
     ])
 
     const cases: readonly (readonly [string, string])[] = [

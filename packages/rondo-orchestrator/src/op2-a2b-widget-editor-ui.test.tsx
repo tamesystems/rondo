@@ -303,7 +303,7 @@ describe('op2-a2b-widget-editor-ui', () => {
     // Extra unknown keys appear read-only in KeptAsSavedSection; edited fields do not
     const kept = container.querySelector<HTMLElement>('[aria-label="Kept as saved"]')
     expect(kept).not.toBeNull()
-    findButton(kept!, 'Show')!.click()
+    kept!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
     await settle()
     expect(kept!.textContent).toContain('Product code')
     expect(kept!.textContent).toContain('42')
@@ -355,7 +355,7 @@ describe('op2-a2b-widget-editor-ui', () => {
     ])
     const nestedKept = nestedC.querySelector<HTMLElement>('[aria-label="Kept as saved"]')!
     expect(nestedKept).not.toBeNull()
-    findButton(nestedKept, 'Show')!.click()
+    nestedKept.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
     await nestedS()
     expect(nestedKept.textContent).toContain('keep-nested')
   })

@@ -1,8 +1,9 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
-import { Button, color, requestRender, typeScale } from '@tamesystems/rondo-ui'
+import { color, requestRender, typeScale } from '@tamesystems/rondo-ui'
 
 import type { KeptAsSavedEntry } from './graph-ir.ts'
+import { renderInspectorSection } from './inspector-primitives.tsx'
 
 export interface KeptAsSavedSectionProps {
   readonly entries: readonly KeptAsSavedEntry[]
@@ -15,6 +16,24 @@ interface GroupedKeptRow {
   readonly summary: string
   readonly rawPaths: string
 }
+
+const FRIENDLY_NAMES = new Map([
+  ['jobQueue', 'Job queue'],
+  ['monitoringLevel', 'Monitoring levels'],
+  ['variables', 'Variables'],
+  ['assertions', 'Assertions'],
+  ['outputScript', 'Output script'],
+  ['fileOutput', 'File outputs'],
+  ['gtStructureName', 'Media object structure'],
+  ['moKeys', 'Media object keys'],
+  ['intervalType', 'Schedule interval unit'],
+  ['retryCount', 'Retry count'],
+  ['allowCache', 'Response caching'],
+  ['cacheTime', 'Cache duration'],
+  ['action', 'Action command'],
+  ['formActions', 'Form actions'],
+  ['serviceRequestSteps', 'Service request steps'],
+])
 
 function humanizeWirePath(path: string): string {
   const cleaned = path
@@ -72,13 +91,12 @@ function formatHumanValue(value: unknown): string {
 function groupKeptEntries(entries: readonly KeptAsSavedEntry[]): readonly GroupedKeptRow[] {
   const buckets = new Map<string, { label: string; items: KeptAsSavedEntry[] }>()
   for (const entry of entries) {
-    const label = entry.note ?? humanizeWirePath(entry.path)
-    const bucketKey = entry.note ? `note:${entry.note}` : `label:${label}`
-    const existing = buckets.get(bucketKey)
+    const label = FRIENDLY_NAMES.get(entry.key) ?? entry.note ?? humanizeWirePath(entry.path)
+    const existing = buckets.get(label)
     if (existing) {
       existing.items.push(entry)
     } else {
-      buckets.set(bucketKey, { label, items: [entry] })
+      buckets.set(label, { label, items: [entry] })
     }
   }
   const rows: GroupedKeptRow[] = []
@@ -100,18 +118,21 @@ function groupKeptEntries(entries: readonly KeptAsSavedEntry[]): readonly Groupe
 /** Collapsible read-only disclosure for settings preserved unchanged on save. */
 export function KeptAsSavedSection(handle: Handle<KeptAsSavedSectionProps>) {
   let expanded = false
+  const toggle = () => {
+    expanded = !expanded
+    requestRender(handle)
+  }
   return () => {
     const { entries, variant = 'card' } = handle.props
     if (entries.length === 0) {
       return null
     }
-    const countLabel =
-      entries.length === 1 ? '1 setting kept as saved' : `${entries.length} settings kept as saved`
     const rows = expanded ? groupKeptEntries(entries) : []
-    const body: RemixNode = expanded ? (
+    const body: RemixNode = (
       <div mix={bodyCol}>
         <div mix={helperText}>
-          Studio does not edit these settings yet. They are saved back exactly as loaded.
+          These settings were made in Oracle's Studio. Rondo keeps them exactly as they are when you
+          save
         </div>
         <div mix={rowsCol}>
           {rows.map((row) => (
@@ -121,63 +142,36 @@ export function KeptAsSavedSection(handle: Handle<KeptAsSavedSectionProps>) {
             </div>
           ))}
         </div>
+        <div mix={helperText}>Inspect the full raw JSON in Diff & Source.</div>
       </div>
-    ) : null
+    )
     return (
       <div mix={variant === 'inspector' ? inspectorWrap : cardWrap} aria-label="Kept as saved">
-        <div mix={headerRow}>
-          <span mix={headerTitle}>{countLabel}</span>
-          <Button
-            size="sm"
-            variant="ghost"
-            ariaExpanded={expanded}
-            onPress={() => {
-              expanded = !expanded
-              requestRender(handle)
-            }}
-          >
-            {expanded ? 'Hide' : 'Show'}
-          </Button>
-        </div>
-        {body}
+        {renderInspectorSection({
+          id: `kept-${handle.id}`,
+          title: 'Kept as saved',
+          summary: [{ count: entries.length, noun: 'setting' }],
+          expanded,
+          onToggle: toggle,
+          body,
+        })}
       </div>
     )
   }
 }
 
+// The wrapper owns the divider or border, so the section inside draws none.
 const cardWrap = css({
-  display: 'grid',
-  gridTemplateColumns: 'minmax(0, 1fr)',
-  gap: '8px',
-  padding: '10px 12px',
   borderRadius: '8px',
   border: `1px solid ${color.border}`,
   background: color.surface,
   minWidth: 0,
+  '& > div': { borderTop: 0 },
 })
 const inspectorWrap = css({
-  display: 'grid',
-  gridTemplateColumns: 'minmax(0, 1fr)',
-  gap: '8px',
-  paddingTop: '10px',
   borderTop: `1px solid ${color.border}`,
   minWidth: 0,
-})
-const headerRow = css({
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '8px',
-  minWidth: 0,
-})
-const headerTitle = css({
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  color: color.textSecondary,
-  minWidth: 0,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
+  '& > div': { borderTop: 0 },
 })
 const bodyCol = css({
   display: 'grid',

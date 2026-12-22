@@ -221,6 +221,7 @@ describe('op1-a2b-1 End Node Inspector Response messages & telemetry switches', 
       'Output script',
       'Response messages',
       'File output',
+      'Kept as saved',
     ])
     expect(ui.section('Response messages')!.textContent!.trim()).toBe('Response messages')
 

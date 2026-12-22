@@ -310,7 +310,7 @@ describe('op2-a3b-connection-editor-ui', () => {
     expect(latest['unknownVendorBlock']).toEqual({ preserved: true, nested: [1, 2, 3] })
     const keptRegion = container.querySelector<HTMLElement>('[aria-label="Kept as saved"]')
     expect(keptRegion).not.toBeNull()
-    findButton(keptRegion!, 'Show')!.click()
+    keptRegion!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
     await settle()
     expect(keptRegion!.textContent).toContain('Extra wire flag')
     expect(keptRegion!.textContent).toContain('42')
@@ -339,7 +339,7 @@ describe('op2-a3b-connection-editor-ui', () => {
     ])
     expect(Object.hasOwn(emittedCanonical.at(-1)!.next, 'uri')).toBe(false)
     const kept2 = canonical.container.querySelector<HTMLElement>('[aria-label="Kept as saved"]')!
-    findButton(kept2, 'Show')!.click()
+    kept2.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
     await canonical.settle()
     expect(kept2.textContent).toContain('Policy custom policy flag')
     expect(kept2.textContent).toContain('keep-me')
@@ -489,7 +489,7 @@ describe('op2-a3b-connection-editor-ui', () => {
 
     // Expand KeptAsSavedSection and ensure no secret ever leaked into it
     const keptRegion = container.querySelector<HTMLElement>('[aria-label="Kept as saved"]')!
-    findButton(keptRegion, 'Show')!.click()
+    keptRegion.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
     await settle()
     assertNoSecretLeakInDom(container)
 

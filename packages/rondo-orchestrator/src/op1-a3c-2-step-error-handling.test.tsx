@@ -334,7 +334,7 @@ describe('OP1-A3c-2: Step If this step fails (§5.6) and step-scoped Kept as sav
     await ui.selectStep('step_unverified')
     const kept = ui.aside().querySelector<HTMLElement>('[aria-label="Kept as saved"]')
     expect(kept).not.toBeNull()
-    expect(kept?.textContent).toContain('8 settings kept as saved')
+    expect(kept?.textContent).toContain('Kept as saved8 settings')
 
     // Expand Kept as saved and verify all unverified step keys are listed read-only.
     await ui.press(kept!.querySelector<HTMLButtonElement>('button'))
@@ -475,7 +475,13 @@ describe('OP1-A3c-2: Step If this step fails (§5.6) and step-scoped Kept as sav
     const sectionTitles = ui
       .sectionHeaders()
       .map((btn) => btn.querySelectorAll('span')[0]?.textContent?.trim())
-    expect(sectionTitles).toEqual(['Step', 'Mappings', 'Run behavior', 'If this step fails'])
+    expect(sectionTitles).toEqual([
+      'Step',
+      'Mappings',
+      'Run behavior',
+      'If this step fails',
+      'Kept as saved',
+    ])
 
     for (const query of [
       'continueOnError',

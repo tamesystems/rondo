@@ -8,6 +8,7 @@ import {
   StatusBadge,
   ToggleButton,
   typeScale,
+  zIndex,
 } from '@tamesystems/rondo-ui'
 
 import type {
@@ -97,6 +98,8 @@ interface MeasuredWireOverlay {
 }
 
 type Row = SM.StepMappingRow
+/** Below this mapper width, each step input offers its own source picker. */
+const PICKER_BELOW_PX = 680
 type WireSources = readonly [readonly SM.AvailableValueItem[], readonly string[], readonly Row[]]
 const srcKey = (key: string, miss: boolean) => (miss ? `\0${key}` : key)
 const getT = (m: Map<string, HTMLElement>, k: string, i: number) => m.get(k) ?? m.get(String(i))
@@ -359,6 +362,38 @@ const mapBtn = (n: number, ro: boolean | undefined, onPress: () => void) => {
   return !ro && n ? <Button size="sm" variant="secondary" onPress={onPress} children={l} /> : null
 }
 
+function isNarrow(grid: HTMLDivElement | undefined): boolean {
+  const width = grid?.getBoundingClientRect().width ?? 0
+  return width > 0 && width < PICKER_BELOW_PX
+}
+
+function pickSource(props: WireMapperProps, r: Row, src: string): void {
+  const { step, onUpsertTransformation: up, onRemoveTransformation: rm } = props
+  const ti = r.transformationIndex
+  if (src !== '' || r.defaultValue !== undefined) {
+    up(ti, applyRow(src, r, step.transformations))
+  } else if (ti !== undefined) {
+    rm(ti)
+  }
+}
+
+const renderArmedBanner = (source: string, onCancel: () => void) => (
+  <div mix={armedBanner}>
+    <Banner
+      tone="info"
+      headline={`Choose a step input for ${source}`}
+      action={<Button size="sm" variant="ghost" onPress={onCancel} children="Cancel" />}
+    />
+  </div>
+)
+
+const renderLaneHeader = (title: string, action?: RemixNode) => (
+  <div mix={laneHeader}>
+    <span mix={sectionLabel}>{title}</span>
+    {action}
+  </div>
+)
+
 /** Interactive split-pane Visual Wire Mapper & DataSet Loop editor for orchestration step inputs. */
 export function WireMapper(handle: Handle<WireMapperProps>) {
   let armedSource: string | undefined
@@ -368,17 +403,18 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
   let gridEl: HTMLDivElement | undefined
   let measuredOverlay: MeasuredWireOverlay | undefined
   let lastLayoutKey = ''
+  let narrow = false
   let latestSources: WireSources = [[], [], []]
   let latestTransformations: readonly StepTransformation[] = []
   const collapsedGroups = new Set<AvailableValueGroup>()
   const onRender = () => requestRender(handle)
   const setArmed = (v?: string) => ((armedSource = v), onRender())
+  const onPickSource = (r: Row, src: string) => (pickSource(handle.props, r, src), setArmed())
   const onEsc = on<HTMLDivElement, 'keydown'>('keydown', (e) =>
     e.key === 'Escape' && armedSource
       ? (e.preventDefault(), e.stopPropagation(), setArmed())
       : undefined,
   )
-  const cancel = <Button size="sm" variant="ghost" onPress={() => setArmed()} children="Cancel" />
   const onToggleGroup = (g: AvailableValueGroup) => (
     collapsedGroups[collapsedGroups.has(g) ? 'delete' : 'add'](g),
     onRender(),
@@ -408,7 +444,12 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
 
   const syncWireGeometry = () => {
     const next = measureDomWires(gridEl, latestSources, latestTransformations)
-    if (wireOverlaySignature(next) !== wireOverlaySignature(measuredOverlay)) {
+    const nextNarrow = isNarrow(gridEl)
+    if (
+      nextNarrow !== narrow ||
+      wireOverlaySignature(next) !== wireOverlaySignature(measuredOverlay)
+    ) {
+      narrow = nextNarrow
       measuredOverlay = next
       onRender()
     }
@@ -441,7 +482,8 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
     const av2 = { highlightedSource: hoveredSource, onToggleGroup, onHighlightSource: hl }
     const rm = ({ transformationIndex: i }: Row) =>
       !readOnly && i !== undefined ? onRemoveTransformation(i) : undefined
-    const in1 = { rows, armedSource, highlightedTarget: hoveredTarget, readOnly }
+    const picker = narrow ? { items, onPick: onPickSource } : undefined
+    const in1 = { rows, armedSource, highlightedTarget: hoveredTarget, readOnly, picker }
     const in2 = { highlightedSource: hoveredSource ?? armedSource, onRemoveMapping: rm }
     const in3 = { onConnectArmed: (r: Row) => connect(armedSource, r), onHighlightTarget: hlT }
     const map = () => {
@@ -453,9 +495,7 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
       <div mix={[mapperRoot, onEsc]} aria-label="Visual Wire Mapper">
         {renderLoopStrip(step, iterables, onUpdateIterateOver)}
 
-        {armedSource ? (
-          <Banner tone="info" headline={`Choose a step input for ${armedSource}`} action={cancel} />
-        ) : null}
+        {armedSource ? renderArmedBanner(armedSource, () => setArmed()) : null}
 
         <div
           mix={[
@@ -478,9 +518,7 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
           ]}
         >
           <div mix={laneList}>
-            <div mix={laneHeader}>
-              <span mix={sectionLabel}>Available values</span>
-            </div>
+            {renderLaneHeader('Available values')}
             {renderAvailableValuesTable({ ...av1, ...av2 })}
           </div>
 
@@ -497,10 +535,7 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
           )}
 
           <div mix={laneList}>
-            <div mix={laneHeader}>
-              <span mix={sectionLabel}>Step inputs</span>
-              {mapBtn(matchable.length, readOnly, map)}
-            </div>
+            {renderLaneHeader('Step inputs', mapBtn(matchable.length, readOnly, map))}
             {renderStepInputsTable({ ...in1, ...in2, ...in3 })}
           </div>
 
@@ -519,7 +554,20 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
   }
 }
 
-const mapperRoot = css({ display: 'grid', gap: '8px', minWidth: 0, containerType: 'inline-size' })
+// Flex, not grid: a sticky grid item cannot leave its own row, so the armed banner would not stick.
+const mapperRoot = css({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '8px',
+  minWidth: 0,
+  containerType: 'inline-size',
+})
+const armedBanner = css({
+  position: 'sticky',
+  top: 0,
+  zIndex: zIndex.sticky,
+  background: color.surface,
+})
 const loopBox = css({
   display: 'grid',
   gap: '4px',
@@ -546,6 +594,7 @@ const mutedTiny = css({
 const chipRow = css({ display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: 0 })
 const splitGrid = css({
   position: 'relative',
+  isolation: 'isolate',
   display: 'grid',
   gap: '8px',
   minWidth: 0,
@@ -594,6 +643,6 @@ const laneHeader = css({
   justifyContent: 'space-between',
   gap: '6px',
   minWidth: 0,
-  minHeight: '28px',
+  minHeight: '32px',
 })
 const laneList = css({ display: 'grid', gap: '4px', minWidth: 0 })
