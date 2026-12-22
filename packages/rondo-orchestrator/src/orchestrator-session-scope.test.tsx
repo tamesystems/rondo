@@ -356,7 +356,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     root.flush()
     expect(container.textContent).toContain('Client A studio load failed')
 
-    clickButton(container, 'Export Git Bundle')
+    clickButton(container, 'Export Git review bundle')
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).toContain('Exported Git review bundle')

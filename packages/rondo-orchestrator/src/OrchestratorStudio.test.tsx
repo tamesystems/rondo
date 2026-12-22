@@ -667,9 +667,9 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     expect(container.textContent).toContain('1 Local Change(s)')
 
-    // Export Git bundle
+    // Export Git review bundle
     const exportBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Export Git Bundle'),
+      b.textContent?.includes('Export Git review bundle'),
     )
     exportBtn?.click()
     await flushMicrotasks()

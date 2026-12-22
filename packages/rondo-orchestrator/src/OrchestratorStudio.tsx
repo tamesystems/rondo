@@ -103,6 +103,10 @@ import {
   type LifecycleWriteAction,
 } from './LifecycleModal.tsx'
 import {
+  GIT_REVIEW_BUNDLE_DESCRIPTOR,
+  STUDIO_ZIP_TRANSFER_DESCRIPTOR,
+} from './native-zip-transfer.ts'
+import {
   renderDebuggerControlsBar,
   renderExecutiveNarrativeCard,
   renderOperationsTab,
@@ -3027,6 +3031,7 @@ function renderDocumentActions(options: {
       <Button
         size="sm"
         variant="secondary"
+        title={`Import or export a ${STUDIO_ZIP_TRANSFER_DESCRIPTOR.label}`}
         onPress={() => {
           dispatchChrome(st, { type: 'OPEN_LIFECYCLE_MODAL' })
           onRender()
@@ -3037,18 +3042,19 @@ function renderDocumentActions(options: {
       <Button
         size="sm"
         variant="secondary"
+        title={GIT_REVIEW_BUNDLE_DESCRIPTOR.description}
         onPress={() => {
           const bundle = buildWorkbenchGitBundle(doc, st.dependencies)
           const detail =
             doc.family === 'orchestration'
               ? 'Includes lossless metadata, Mermaid flowchart, XState v6 JSON, dependencies, and lint report.'
               : 'Includes native metadata, manifest, dependencies, and wire diffs.'
-          const label = `Git review bundle (${Object.keys(bundle.files).length} files)`
+          const label = `${GIT_REVIEW_BUNDLE_DESCRIPTOR.label} (${Object.keys(bundle.files).length} files)`
           void exportBundle(st, props, bundle, label, detail, onRender)
         }}
       >
         <Icon name="download" size={14} />
-        Export Git Bundle
+        {`Export ${GIT_REVIEW_BUNDLE_DESCRIPTOR.label}`}
       </Button>
       {props.onReturnToStack && props.returnStackTitle ? (
         <Button size="sm" variant="secondary" onPress={props.onReturnToStack}>
@@ -3656,6 +3662,7 @@ function renderLifecycleOverlay(options: {
     <LifecycleModal
       key={`${doc.family}:${doc.server.omwObjectName}:${st.docLoadId}`}
       doc={doc}
+      catalogItems={st.cache.get<readonly UdoCatalogItem[]>(treeKey(doc.family))}
       dependencies={st.dependencies}
       usages={usages}
       readClient={client}

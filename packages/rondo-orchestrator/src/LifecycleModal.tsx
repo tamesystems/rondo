@@ -39,6 +39,7 @@ import {
   previewUdoImportDiff,
   type UdoImportPreviewReport,
 } from './omw-handoff.ts'
+import { NativeZipTransferPanel } from './NativeZipTransferPanel.tsx'
 import type { StudioReadClient } from './studio-client.ts'
 import {
   reconcileAmbiguousStudioWrite,
@@ -48,7 +49,7 @@ import {
   type StudioWriteClient,
   type StudioWriteResult,
 } from './studio-write-client.ts'
-import { formatLifecycleLabel, type UdoDependencyRef } from './udo-catalog.ts'
+import { formatLifecycleLabel, type UdoCatalogItem, type UdoDependencyRef } from './udo-catalog.ts'
 import {
   activeWorkbenchPatches,
   currentWireSnapshot,
@@ -62,6 +63,7 @@ import {
 export type LifecycleWriteAction = 'reserve' | 'unreserve' | 'save' | 'saveAs' | 'publish'
 
 export interface LifecycleModalProps {
+  readonly catalogItems?: readonly UdoCatalogItem[] | undefined
   readonly securityState?: lifecycle.LifecyclePermissionInput['securityState'] | undefined
   readonly security?: lifecycle.LifecyclePermissionInput['security']
   readonly doc: WorkbenchDoc
@@ -82,7 +84,7 @@ export interface LifecycleModalProps {
   readonly onClose: () => void
 }
 
-type ModalTab = 'lifecycle' | 'omw' | 'envCompare' | 'stageImport'
+type ModalTab = 'lifecycle' | 'omw' | 'envCompare' | 'stageImport' | 'studioZip'
 
 interface ModalState {
   tab: ModalTab
@@ -997,6 +999,8 @@ function renderModalTabContent(options: {
       return renderOmwTab(options.st, options.props, options.onRender)
     case 'envCompare':
       return renderEnvCompareTab(options)
+    case 'studioZip':
+      return <NativeZipTransferPanel {...options.props} />
     case 'stageImport':
       return renderImportTab(options.st, options.props, options.onRender)
   }
@@ -1466,6 +1470,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
               { value: 'omw', label: 'OMW Checklist' },
               { value: 'envCompare', label: 'Compare environments' },
               { value: 'stageImport', label: 'Import Diff' },
+              { value: 'studioZip', label: 'Studio ZIP' },
             ]}
             onChange={(nextTab) => {
               st.tab = nextTab

@@ -188,7 +188,7 @@ const SKIP_LABELS = [
   'Export CSV',
   'Copy AI catalog prompt',
   'Reset built-in samples',
-  'Export Git Bundle',
+  'Export Git review bundle',
   'Download Promotion Manifest',
   'Download .zip',
   'Download Golden',
@@ -276,7 +276,7 @@ async function run() {
     if (sandboxBtn) {
       sandboxBtn.click()
       await until(
-        () => frame.contentDocument?.body?.innerText?.includes('Export Git Bundle'),
+        () => frame.contentDocument?.body?.innerText?.includes('Export Git review bundle'),
         'orchestrator sandbox mount',
       )
     }

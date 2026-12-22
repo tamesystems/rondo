@@ -440,9 +440,9 @@ export async function runPreviewScenario(page: ScenarioPage): Promise<ScenarioRe
 export async function runOrchestratorScenario(page: ScenarioPage): Promise<ScenarioResult> {
   await page.open('home.html?mode=orchestrator')
   await page.waitForSelector('section[aria-label="JDE Orchestrator Studio"]', 'Orchestrator Studio')
-  await page.waitForText('Export Git Bundle', 'Orchestrator document actions')
+  await page.waitForText('Export Git review bundle', 'Orchestrator document actions')
   const preAction = page.snapshot()
-  await page.clickButton('Export Git Bundle')
+  await page.clickButton('Export Git review bundle')
   await page.waitForText('Started download of Git review bundle', 'Orchestrator export notice')
   const postAction = page.snapshot()
 
