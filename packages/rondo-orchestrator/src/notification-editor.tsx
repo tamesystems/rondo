@@ -39,6 +39,7 @@ const mkSt = (rr: () => void) => ({
   openIn: undefined as N | undefined,
   drafts: { env: '', user: '' },
   names: new Map<S, S>(),
+  items: new Map<S, UdoCatalogItem>(),
   test: { s: 'idle', seq: 0, msg: '' } as TestSt,
   upd: (fn: () => void) => (fn(), rr()),
 })
@@ -62,7 +63,7 @@ const T_OPTS = IR.ORCHESTRATION_INPUT_TYPES.map(({ value: v, label: l }) =>
 )
 const SYS_O = IR.ORCHESTRATION_SYSTEM_VALUES.map((s) => opt(s.name, `${s.name} (${s.type})`))
 const SYS_G: Groups = [{ label: 'System values', options: SYS_O }]
-const UB = { description: '', productCode: '55', group: 'Shared', lifecycle: 'shared' } as const
+const UB = { description: '', productCode: '', group: '', lifecycle: 'unknown' } as const
 type UdoK = 'watchlist' | 'rule' | 'schedule'
 const { patchNotificationWatchlist: pWl, patchNotificationRule: pRl } = M
 const { patchNotificationSchedule: pSc } = M
@@ -186,7 +187,11 @@ function renderInputs({ raw, v, ro, em, st }: Ctx, sum: S): RN {
 }
 function udoSearch(st: St, fam: StudioComponentId, srch?: SearchFn, cs?: CompSrch) {
   const toO = (x: UdoCatalogItem) => opt(x.omwObjectName, x.name)
-  const rawS = srch ?? (cs ? (q: S) => cs(fam, q).then((xs) => xs.map(toO)) : undefined)
+  const found = (xs: readonly UdoCatalogItem[]) => (
+    xs.forEach((x) => st.items.set(`${fam}:${x.omwObjectName}`, x)),
+    xs.map(toO)
+  )
+  const rawS = srch ?? (cs ? (q: S) => cs(fam, q).then(found) : undefined)
   const keep = (xs: readonly Opt[]) => (
     xs.forEach((o) => st.names.set(`${fam}:${o.value}`, o.label)),
     xs
@@ -212,7 +217,8 @@ function renderUdo(c: Ctx, k: UdoK, sum: S): RN {
   const openFn = p.onOpenComponent
   const doOpen = () => {
     if (openFn && 'u' in d) {
-      openFn({ ...UB, omwObjectName: id, name: nm || id, componentId: d.fam, udoType: d.u })
+      const bare = { ...UB, omwObjectName: id, name: nm || id, componentId: d.fam, udoType: d.u }
+      openFn(st.items.get(`${d.fam}:${id}`) ?? bare)
     }
   }
   const oBtn = id && openFn && 'o' in d ? btn('ghost', d.o, doOpen) : null

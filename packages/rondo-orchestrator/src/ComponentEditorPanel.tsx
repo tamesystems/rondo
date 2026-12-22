@@ -3,20 +3,21 @@ import type { Handle, RemixNode } from 'remix/component'
 import { assertNever } from '@tamesystems/rondo-host'
 
 import { AttachmentEditor } from './attachment-editor.tsx'
-import {
-  applyWirePatches,
-  extractKeptAsSavedEntries,
-  parseComponentDocument,
-  type WirePatch,
-} from './component-codecs.ts'
+import { extractKeptAsSavedEntries, type WirePatch } from './component-codecs.ts'
 import * as P from './component-editor-primitives.tsx'
 import { ConnectionEditor } from './connection-editor.tsx'
 import type { ConnectionSecretReplacement } from './connection-editor-model.ts'
 import { ConnectorEditor } from './connector-editor.tsx'
 import { CustomRequestEditor } from './custom-request-editor.tsx'
 import { DataRequestEditor } from './data-request-editor.tsx'
+import {
+  canWriteConnectionInEnvironment,
+  connectorSearchHandlers,
+  resolvePatchWire,
+  searchReportVersions,
+  workflowOpenHandler,
+} from './editor-wire-kit.ts'
 import { FormRequestEditor } from './form-request-editor.tsx'
-import { resolveStudioWriteAuthority } from './lifecycle-permissions.ts'
 import { LogicExtensionEditor, type LogicExtensionCommitOutcome } from './LogicExtensionEditor.tsx'
 import { MessageEditor } from './message-editor.tsx'
 import { NotificationEditor } from './notification-editor.tsx'
@@ -69,84 +70,6 @@ export interface ComponentEditorPanelProps {
   readonly onStageConnectionSecret?:
     | ((replacement: ConnectionSecretReplacement) => void)
     | undefined
-}
-
-function resolvePatchWire(
-  doc: EditableComponentCodecDocument,
-  p: ComponentEditorPanelProps,
-): (patches: readonly WirePatch[]) => void {
-  return (
-    p.onPatchWire ??
-    ((patches: readonly WirePatch[]) => {
-      const next = parseComponentDocument(
-        doc.kind,
-        applyWirePatches(doc.rawSnapshot, patches),
-        doc.fallbackName ?? doc.name,
-      )
-      if (isEditableComponentCodecDocument(next)) {
-        p.onChange(next)
-      }
-    })
-  )
-}
-
-async function searchReportVersions(
-  studioClient: StudioReadClient,
-  reportName: string,
-  query: string,
-): Promise<readonly { readonly value: string; readonly label: string }[]> {
-  const target = reportName.trim()
-  if (!target) {
-    return []
-  }
-  const versions = await studioClient.getApplicationVersions(target)
-  const q = query.trim().toLowerCase()
-  return versions
-    .map((item) => ({ value: item.version, label: item.title || item.version }))
-    .filter(
-      (opt) => !q || opt.value.toLowerCase().includes(q) || opt.label.toLowerCase().includes(q),
-    )
-}
-
-function connectorSearchHandlers(
-  searchComponents: ComponentEditorPanelProps['onSearchComponents'],
-) {
-  if (!searchComponents) {
-    return { onSearchConnections: undefined, onSearchTargets: undefined }
-  }
-  return {
-    onSearchConnections: (query: string) =>
-      searchComponents('connection', query).then((items) =>
-        items.map((item) => ({
-          value: item.name || item.omwObjectName,
-          label: item.name || item.omwObjectName,
-        })),
-      ),
-    onSearchTargets: (kind: StudioComponentId, query: string) =>
-      searchComponents(kind, query).then((items) =>
-        items.map((item) => ({ value: item.omwObjectName, label: item.name })),
-      ),
-  }
-}
-
-function workflowOpenHandler(
-  onOpenComponent: ComponentEditorPanelProps['onOpenComponent'],
-): ((item: WorkflowCatalogEntry) => void) | undefined {
-  if (!onOpenComponent) {
-    return undefined
-  }
-  return (item) =>
-    onOpenComponent({
-      componentId: 'workflow',
-      udoType: 'WORKFLOW',
-      udoSubtype: 'WORKFLOW',
-      omwObjectName: item.omwObjectName,
-      name: item.name,
-      description: item.description ?? '',
-      productCode: item.productCode ?? '55',
-      group: item.group ?? '',
-      lifecycle: item.lifecycle ?? 'unknown',
-    })
 }
 
 type DirectComponentDoc = Exclude<
@@ -256,16 +179,6 @@ type Op2DirectDoc = Extract<
 
 function isOp2DirectDoc(doc: DirectComponentDoc): doc is Op2DirectDoc {
   return doc.kind === 'workflow' || doc.kind === 'widget' || doc.kind === 'connection'
-}
-
-function canWriteConnectionInEnvironment(
-  writeClient: StudioWriteClient | undefined,
-  env: string,
-): boolean {
-  return (
-    writeClient !== undefined &&
-    resolveStudioWriteAuthority({ environment: env, writeClient }).allowed
-  )
 }
 
 function renderOp2ComponentEditor(
