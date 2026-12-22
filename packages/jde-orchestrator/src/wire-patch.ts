@@ -712,3 +712,21 @@ export function patchWireRows<T>(
   }
   return patches
 }
+
+/** Display label for server-masked secret placeholders. @public */
+export const MASKED_SERVER_SECRET_LABEL = 'Hidden by the server'
+
+const MASKED_SECRET_RE =
+  /^(?:[*•]{3,}|(?:bearer|basic|token|apikey)\s+[*•]{3,}|\*{2,}.*\*{2,}|\[(?:masked|redacted|hidden|secret)\]|<(?:masked|redacted|hidden|secret)>|__+masked__+|hidden by the server)$/i
+const MASKED_SECRET_FLAGS = ['masked', 'isMasked', 'encrypted', 'isSecret'] as const
+
+/** Returns true when a wire value is a server-masked secret sentinel or wrapped masked object. @public */
+export function isMaskedServerSecret(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return MASKED_SECRET_RE.test(value.trim())
+  }
+  if (!container(value) || Array.isArray(value)) {
+    return false
+  }
+  return MASKED_SECRET_FLAGS.some((k) => value[k] === true) || isMaskedServerSecret(value['value'])
+}

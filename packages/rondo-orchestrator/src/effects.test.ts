@@ -332,6 +332,23 @@ describe('service requests and flat component metadata', () => {
     expect(
       kinds(effectsOf('attachment_request', { blobTableDetails: { crudOp: 'update' } })),
     ).toEqual([write])
+    // Flat BLOB aliases (isBlobTable, blobCrudOp, blobTableName) agree with attachment-editor-model
+    expect(
+      effectsOf('attachment_request', {
+        isBlobTable: true,
+        blobCrudOp: 'INSERT',
+        blobTableName: 'F4108',
+      }),
+    ).toMatchObject([{ kind: write, target: table, detail: 'INSERT' }])
+    expect(service({ blobCrudOp: 'SELECT', blobTableName: 'F4108' })).toMatchObject([
+      { kind: read, target: table, detail: 'SELECT' },
+    ])
+    expect(kinds(service({ blobCrudOp: 'DELETE' }))).toEqual([write])
+    unverified(service({ isBlobTable: true, action: 'GET' }))
+    unverified(service({ blobTableName: 'F4108', action: 'GET' }))
+    expect(kinds(effectsOf('attachment_request', { isBlobTable: false, action: 'GET' }))).toEqual([
+      read,
+    ])
   })
   it('distinguishes query targets from form actions, updates, reports, BSFNs and external requests', () => {
     for (const dataServiceType of 'browse aggregation count select query databrowse'.split(' ')) {
@@ -410,6 +427,35 @@ describe('service requests and flat component metadata', () => {
     ])
     expect(kinds(effectsOf('report', { messageBody: 'Body' }))).toEqual([write])
     expect(kinds(effectsOf('data_request', { formActions: [{}] }))).toEqual([write])
+    // Schedule & Widget referencing orchestrationName emit a required dependency-edge and are NOT read-only until resolved
+    for (const family of ['schedule', 'widget'] as const) {
+      const refEffects = effectsOf(family, { orchestrationName: ' ORC_Target ' }, 'Caller')
+      expect(refEffects).toEqual([
+        {
+          kind: 'dependency-edge',
+          label: 'Caller',
+          detail: 'ORC_Target',
+          edge: {
+            udoType: 'ORCH',
+            omwObjectName: 'ORC_Target',
+            componentId: 'orchestration',
+            reason: 'step',
+            requiresResolution: true,
+          },
+        },
+      ])
+      expect(foldEffects(refEffects, resolved)).toMatchObject({
+        riskLevel: 'unknown-unverified',
+        requiresConfirmation: true,
+      })
+      expect(foldEffects([...refEffects, sample(write, 'ORC_Target')], resolved)).toMatchObject({
+        riskLevel: 'mutates-jde',
+        requiresConfirmation: true,
+      })
+    }
+    expect(kinds(effectsOf('jet_development', { orchestrationName: 'ORC_Ignored' }))).toEqual([
+      read,
+    ])
   })
 })
 

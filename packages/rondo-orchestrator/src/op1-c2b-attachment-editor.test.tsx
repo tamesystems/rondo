@@ -694,11 +694,36 @@ describe('op1-c2b-attachment-editor', () => {
   })
 
   it('AT3: opens renderModeSwitchConfirmModal with plain-English discardSummary when switching populated modes, emits nothing on cancel, and emits planned WirePatches on confirm', async () => {
-    // 1. Populated BLOB table -> Attachments on a record
+    // 1a. Opaque blobTableDetails key (vendorBlobTag) blocks switching to Attachments on a record
+    const opaqueEmitted: Array<{ patches: readonly WirePatch[]; next: Record<string, unknown> }> =
+      []
+    const { container: oC, settle: oS } = mount(
+      <AttachmentHarness
+        initial={sample51Fixture()}
+        onPatches={(patches, next) => opaqueEmitted.push({ patches, next })}
+      />,
+    )
+    const blockedMoBtn = findButton(
+      oC.querySelector('[data-editor-band="mode"]')!,
+      'Attachments on a record',
+    )!
+    expect(blockedMoBtn.disabled).toBe(true)
+    blockedMoBtn.click()
+    await oS()
+    expect(oC.querySelector('dialog')).toBeNull()
+    expect(opaqueEmitted).toHaveLength(0)
+
+    // 1b. Clean modeled BLOB table -> Attachments on a record opens confirmation modal
+    const cleanBlob = sample51Fixture()
+    delete (
+      (cleanBlob['serviceRequestSteps'] as Record<string, unknown>[])[0]![
+        'blobTableDetails'
+      ] as Record<string, unknown>
+    )['vendorBlobTag']
     const blobEmitted: Array<{ patches: readonly WirePatch[]; next: Record<string, unknown> }> = []
     const { container: bC, settle: bS } = mount(
       <AttachmentHarness
-        initial={sample51Fixture()}
+        initial={cleanBlob}
         onPatches={(patches, next) => blobEmitted.push({ patches, next })}
       />,
     )
@@ -732,11 +757,34 @@ describe('op1-c2b-attachment-editor', () => {
       readWirePath(blobEmitted[0]!.next, ['serviceRequestSteps', 0, 'blobTableDetails']).present,
     ).toBe(false)
 
-    // 2. Populated Media Object -> File stored in a table
+    // 2a. Gated Media Object (gtStructureName/moKeys/action) blocks switching to File stored in a table
+    const gatedMoEmitted: Array<{ patches: readonly WirePatch[]; next: Record<string, unknown> }> =
+      []
+    const { container: gC, settle: gS } = mount(
+      <AttachmentHarness
+        initial={moGtFixture()}
+        onPatches={(patches, next) => gatedMoEmitted.push({ patches, next })}
+      />,
+    )
+    const blockedSwitchBtn = findButton(
+      gC.querySelector('[data-editor-band="mode"]')!,
+      'File stored in a table',
+    )!
+    expect(blockedSwitchBtn.disabled).toBe(true)
+    blockedSwitchBtn.click()
+    await gS()
+    expect(gC.querySelector('dialog')).toBeNull()
+    expect(gatedMoEmitted).toHaveLength(0)
+
+    // 2b. Editable Media Object -> File stored in a table confirms and switches cleanly
     const moEmitted: Array<{ patches: readonly WirePatch[]; next: Record<string, unknown> }> = []
     const { container: mC, settle: mS } = mount(
       <AttachmentHarness
-        initial={moGtFixture()}
+        initial={{
+          serviceRequestSteps: [
+            { type: 'attachments', moStructure: 'ABGT', moKey: 'AN8', appendOnNewLine: true },
+          ],
+        }}
         onPatches={(patches, next) => moEmitted.push({ patches, next })}
       />,
     )
@@ -746,16 +794,16 @@ describe('op1-c2b-attachment-editor', () => {
     const moDlg = mC.querySelector<HTMLElement>('dialog')!
     expect(moDlg).not.toBeNull()
     expect(moDlg.textContent).toContain('Switch to File stored in a table?')
-    expect(moDlg.textContent).toContain('3 record keys')
+    expect(moDlg.textContent).toContain('record attachment settings')
 
     findButton(moDlg, 'Switch to File stored in a table')!.click()
     await mS()
     expect(mC.querySelector('dialog')).toBeNull()
     expect(moEmitted).toHaveLength(1)
     expect(readAttachmentEditorModel(moEmitted[0]!.next).mode).toBe('blob_table')
-    expect(readWirePath(moEmitted[0]!.next, ['serviceRequestSteps', 0, 'moKeys']).present).toBe(
-      false,
-    )
+    expect(
+      readWirePath(moEmitted[0]!.next, ['serviceRequestSteps', 0, 'moStructure']).present,
+    ).toBe(false)
 
     // 3. Empty snapshot mode switch needs no confirmation modal and emits immediately
     const emptyEmitted: Array<{ patches: readonly WirePatch[]; next: Record<string, unknown> }> = []

@@ -632,6 +632,9 @@ export interface GoldenTraceStepSpan {
 }
 
 // @public
+export function isMaskedServerSecret(value: unknown): boolean;
+
+// @public
 export function isRecordedGoldenTrace(trace: GoldenExecutionTrace): boolean;
 
 // @public
@@ -791,6 +794,9 @@ export type LogicExtensionStatement = {
 
 // @public
 export type LogicExtensionTableOp = "fetchSingle" | "select" | "fetchNext" | "insert" | "update" | "delete" | (string & {});
+
+// @public
+export const MASKED_SERVER_SECRET_LABEL = "Hidden by the server";
 
 // @public
 export function matchComponentByUdo(udoType: string, udoSubtype?: string): StudioComponentDescriptor | undefined;

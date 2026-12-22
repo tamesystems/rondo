@@ -1,10 +1,9 @@
 import { assertNever } from '@tamesystems/rondo-host'
 
-import { isMaskedServerSecret, MASKED_SERVER_SECRET_LABEL } from './connector-editor-model.ts'
 import * as IR from './graph-ir.ts'
 import { isWriteAllowedEnvironment, type StudioWritePolicy } from './studio-write-client.ts'
 
-export { isMaskedServerSecret, MASKED_SERVER_SECRET_LABEL }
+export const { isMaskedServerSecret, MASKED_SERVER_SECRET_LABEL } = IR
 
 type S = string
 type N = number
@@ -71,14 +70,6 @@ const num = (v: U): N | undefined => {
 }
 const at = (r: Rec, p: Path): U => rp(r, p).value
 const editAt = (p: Path): B => IR.isWirePathEditable('connection', IR.formatWirePath(p))
-const paths = (spec: S): readonly Path[] => spec.split('|').map((item) => item.split('.'))
-const parseMap = <K extends S>(spec: S): Readonly<Record<K, readonly Path[]>> =>
-  Object.fromEntries(
-    spec.split(';').map((entry) => {
-      const [k, v = ''] = entry.split('=')
-      return [k, paths(v)]
-    }),
-  ) as Readonly<Record<K, readonly Path[]>>
 const canDesc = (r: Rec, p: Path): B =>
   p.slice(1).every((seg, i) => {
     const cur = rp(r, p.slice(0, i + 1))
@@ -86,34 +77,24 @@ const canDesc = (r: Rec, p: Path): B =>
   })
 const canIns = (r: Rec, p: Path): B =>
   canDesc(r, p) && (!rp(r, p).present || Array.isArray(at(r, p)))
-const resolvePath = (raw: Rec, candidates: readonly Path[]): Path =>
-  candidates.find((c) => rp(raw, c).present) ?? candidates[0] ?? []
-const PROP_PATHS = paths('provider.properties|properties')
 const propertiesPathOf = (raw: Rec): Path => {
-  const p = resolvePath(raw, PROP_PATHS)
+  const p = sP('properties', raw)
   return rp(raw, p).present || isRec(raw['provider']) ? p : ['properties']
 }
-const FIELD_CANDIDATES = parseMap<MappedF>(
-  'role=role;owner=owner;user=user|username;timeoutMs=policy.timeoutMs|policy.timeout|timeoutMs|timeout;' +
-    'maxRetries=policy.maxRetries|maxRetries|retries;useConnectionSecurity=policy.useConnectionSecurity|useConnectionSecurity;' +
-    'securityPolicy=policy.securityPolicy|policy.name|securityPolicy|policyName;oauthEnabled=oauth.enabled|oauthEnabled;' +
-    'grantType=oauth.grantType|grantType;tokenUrl=oauth.tokenUrl|tokenUrl;clientId=oauth.clientId|clientId;scope=oauth.scope|scope;' +
-    'proxyEnabled=proxy.enabled|useProxy|proxyEnabled;proxyHost=proxy.host|proxy.proxyHost|proxyHost;' +
-    'proxyPort=proxy.port|proxy.proxyPort|proxyPort;proxyUser=proxy.user|proxy.proxyUser|proxyUser;' +
-    'nonProxyHosts=proxy.nonProxyHosts|nonProxyHosts;providerType=provider.providerType|provider.type|providerType;driverClass=provider.driverClass|driverClass',
-)
-const SECRET_CANDIDATES = parseMap<ConnectionSecretFieldId>(
-  'password=password;apiKey=apiKey;clientSecret=oauth.clientSecret|clientSecret;' +
-    'accessToken=oauth.accessToken|accessToken;proxyPassword=proxy.proxyPassword|proxy.password|proxyPassword',
-)
-const SECRET_FIELDS: ReadonlySet<S> = new Set<S>(Object.keys(SECRET_CANDIDATES))
+const SECRET_FIELDS: ReadonlySet<S> = new Set<S>([
+  'password',
+  'apiKey',
+  'clientSecret',
+  'accessToken',
+  'proxyPassword',
+])
 const SCHEMA_FIELDS: ReadonlySet<S> = new Set(['connectionType', 'environment', 'softCodingKey'])
 const hasSecretValue = (v: U): B =>
   isMaskedServerSecret(v) ||
   (typeof v === 'string' ? v.trim() !== '' : isRec(v) && str(v['value']) !== '')
 
 function readSecretField(raw: Rec, id: ConnectionSecretFieldId) {
-  const wirePath = resolvePath(raw, SECRET_CANDIDATES[id])
+  const wirePath = sP(id, raw)
   const entry = rp(raw, wirePath)
   const isMasked = entry.present && hasSecretValue(entry.value)
   const maskedLabel = isMasked ? MASKED_SERVER_SECRET_LABEL : ''
@@ -153,7 +134,7 @@ function pp(raw: Rec, path: Path, value: U): WP {
 export function readConnectionEditorModel(raw: Rec) {
   const [ctPath, epPath] = [sP('connectionType', raw), sP('endpoint', raw)]
   const [envPath, scPath] = [sP('environment', raw), sP('softCodingKey', raw)]
-  const f = (id: MappedF): U => at(raw, resolvePath(raw, FIELD_CANDIDATES[id]))
+  const f = (id: MappedF): U => at(raw, sP(id, raw))
   const sec = (id: ConnectionSecretFieldId) => readSecretField(raw, id)
   const propertiesPath = propertiesPathOf(raw)
   const properties = readPropertyRows(raw, propertiesPath)
@@ -211,7 +192,8 @@ export function patchConnectionField(raw: Rec, field: ConnectionFieldId, value: 
   if (SCHEMA_FIELDS.has(field)) {
     return patchSchemaField(raw, field, value)
   }
-  return pp(raw, resolvePath(raw, FIELD_CANDIDATES[field as MappedF]), value)
+  const path = sP(field, raw)
+  return editAt(path) ? pp(raw, path, value) : []
 }
 
 /** Emits surgical WirePatch[] for non-masked Provider property rows; masked rows always emit []. */
@@ -277,7 +259,7 @@ export function patchConnectionSecretReplacement(
   const { target } = input
   switch (target.kind) {
     case 'field': {
-      const basePath = resolvePath(raw, SECRET_CANDIDATES[target.field])
+      const basePath = sP(target.field, raw)
       const cur = rp(raw, basePath)
       const writePath =
         cur.present && isRec(cur.value) && 'value' in cur.value ? [...basePath, 'value'] : basePath

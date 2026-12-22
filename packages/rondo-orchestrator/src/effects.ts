@@ -191,14 +191,19 @@ const READ_ONLY_ATTACHMENT_ACTIONS = words(
   'LIST GET DOWNLOAD TEXT_GET GET_TEXT LIST_ATTACHMENTS GET_ATTACHMENT VIEW',
 )
 const READ_ONLY_DATA_SERVICE_TYPES = words('BROWSE AGGREGATION COUNT SELECT QUERY DATABROWSE')
+const isBlobAttachment = (r: Row) =>
+  r.blobTable === true ||
+  r.isBlobTable === true ||
+  fields(r, 'blobTableDetails blobCrudOp blobTableName').length > 0
+
 function attachment(r: Row, label: string) {
   const blob = record(r.blobTableDetails) ? r.blobTableDetails : {}
-  const isBlob = 'blobTableDetails' in r || r.blobTable === true
+  const isBlob = isBlobAttachment(r)
   const action = r.action ?? r.attachmentAction ?? r.mediaObjectAction ?? r.moAction
-  const op = str(isBlob ? blob.crudOp : action).toUpperCase()
+  const op = str(isBlob ? (blob.crudOp ?? r.blobCrudOp) : action).toUpperCase()
   const ops = isBlob ? READ_ONLY_BLOB_OPS : READ_ONLY_ATTACHMENT_ACTIONS
   const kind = ops.includes(op) ? read : write
-  const table = target('table', str(blob.tableName))
+  const table = target('table', str(blob.tableName ?? r.blobTableName))
   return effect(op ? kind : unknown, label, op || 'Missing attachment action', table)
 }
 function dataTarget(id: string, type: string) {
@@ -226,7 +231,8 @@ function direct(key: string, r: Row, label: string, kind: EffectKind) {
 const remote =
   'connectorRequest messageRequest customServiceRequest connection endpoint script groovy groovyScript scriptBody groovyMethod connectionName endpointPath'
 const writes = 'formActions formRequests applicationStack appOID formName bsfnInputs'
-const media = 'blobTableDetails moStructure attachmentAction mediaObjectAction moAction'
+const media =
+  'blobTableDetails blobCrudOp blobTableName moStructure attachmentAction mediaObjectAction moAction'
 function serviceKey(r: Row, key: string) {
   const declared = lookup(key)?.[3]
   if (declared === external) {
@@ -247,7 +253,22 @@ function serviceKey(r: Row, key: string) {
 }
 function isMedia(r: Row, key: string) {
   const types = 'attachmentrequest attachment attachments mediaobject'
-  return words(types).includes(key) || fields(r, media).length || r.blobTable === true
+  return words(types).includes(key) || fields(r, media).length > 0 || isBlobAttachment(r)
+}
+function fallbackService(r: Row, key: string, kind: Direct | undefined, label: string): Effect {
+  const omwObjectName = str(r.orchestrationName)
+  if (omwObjectName && words('schedule widget').includes(key)) {
+    const edge: EffectDependencyEdge = {
+      udoType: 'ORCH',
+      omwObjectName,
+      componentId: 'orchestration',
+      reason: 'step',
+      requiresResolution: true,
+    }
+    return { kind: 'dependency-edge', label, detail: omwObjectName, edge }
+  }
+  const known = words('schedule widget jetdevelopment').includes(key) || record(r.watchlistRequest)
+  return direct(key, r, label, known ? read : (kind ?? unknown))
 }
 function service(r: Row, label: string, f?: StudioComponentId): Effect {
   const key = serviceKey(r, token(f ?? r.type))
@@ -261,8 +282,7 @@ function service(r: Row, label: string, f?: StudioComponentId): Effect {
   if (record(r.dataRequest)) {
     return data(r.dataRequest, label, false)
   }
-  const known = words('schedule widget jetdevelopment').includes(key) || record(r.watchlistRequest)
-  return direct(key, r, label, known ? read : (kind ?? unknown))
+  return fallbackService(r, key, kind, label)
 }
 function orchestration(view: Row, label: string) {
   const raw = 'orchestrationSteps' in view ? view.orchestrationSteps : view.steps

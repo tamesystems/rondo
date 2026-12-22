@@ -592,11 +592,58 @@ export const STUDIO_FAMILY_SCHEMAS: Readonly<Record<StudioComponentId, FamilySch
     bool('cronEnabled'),
     field('orchestrationName'),
   ]),
-  connection: schema('connection', [
-    text('connectionType'),
-    { ...text('endpoint', 'endpoint', 'uri'), effect: 'external' },
-    ...strings('environment', 'softCodingKey'),
-  ]),
+  connection: schema(
+    'connection',
+    [
+      text('connectionType'),
+      text('endpoint', 'endpoint', 'uri'),
+      ...strings('environment', 'softCodingKey', 'role', 'owner'),
+      field('user', 'string', ['user', 'username']),
+      field('timeoutMs', 'number', ['policy.timeoutMs', 'policy.timeout', 'timeoutMs', 'timeout']),
+      field('maxRetries', 'number', ['policy.maxRetries', 'maxRetries', 'retries']),
+      field('useConnectionSecurity', 'boolean', [
+        'policy.useConnectionSecurity',
+        'useConnectionSecurity',
+      ]),
+      field('securityPolicy', 'string', [
+        'policy.securityPolicy',
+        'policy.name',
+        'securityPolicy',
+        'policyName',
+      ]),
+      field('oauthEnabled', 'boolean', ['oauth.enabled', 'oauthEnabled']),
+      field('grantType', 'string', ['oauth.grantType', 'grantType']),
+      field('tokenUrl', 'string', ['oauth.tokenUrl', 'tokenUrl']),
+      field('clientId', 'string', ['oauth.clientId', 'clientId']),
+      field('scope', 'string', ['oauth.scope', 'scope']),
+      field('proxyEnabled', 'boolean', ['proxy.enabled', 'useProxy', 'proxyEnabled']),
+      field('proxyHost', 'string', ['proxy.host', 'proxy.proxyHost', 'proxyHost']),
+      field('proxyPort', 'number', ['proxy.port', 'proxy.proxyPort', 'proxyPort']),
+      field('proxyUser', 'string', ['proxy.user', 'proxy.proxyUser', 'proxyUser']),
+      field('nonProxyHosts', 'string', ['proxy.nonProxyHosts', 'nonProxyHosts']),
+      field('providerType', 'string', ['provider.providerType', 'provider.type', 'providerType']),
+      field('driverClass', 'string', ['provider.driverClass', 'driverClass']),
+      list(
+        'properties',
+        [field('key', 'string', ['key', 'name']), field('value')],
+        'provider.properties',
+        'properties',
+      ),
+      field('password', 'string', ['password'], {
+        editorHint: { label: 'Password', readOnly: true },
+      }),
+      field('apiKey', 'string', ['apiKey'], { editorHint: { label: 'API key', readOnly: true } }),
+      field('clientSecret', 'string', ['oauth.clientSecret', 'clientSecret'], {
+        editorHint: { label: 'Client secret', readOnly: true },
+      }),
+      field('accessToken', 'string', ['oauth.accessToken', 'accessToken'], {
+        editorHint: { label: 'Access token', readOnly: true },
+      }),
+      field('proxyPassword', 'string', ['proxy.proxyPassword', 'proxy.password', 'proxyPassword'], {
+        editorHint: { label: 'Proxy password', readOnly: true },
+      }),
+    ].map((f) => ({ ...f, effect: 'external' as const })),
+  ),
   cross_reference: schema('cross_reference', [
     text('crossReferenceType'),
     field('objectType'),

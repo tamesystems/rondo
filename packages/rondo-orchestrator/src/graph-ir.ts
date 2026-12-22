@@ -1,4 +1,5 @@
 export {
+  MASKED_SERVER_SECRET_LABEL,
   ORCHESTRATION_INPUT_TYPES,
   ORCHESTRATION_SYSTEM_VALUES,
   STEP_KIND_TABLE,
@@ -18,8 +19,10 @@ export {
   fromNativeStepDiscriminator,
   getFamilySchema,
   getStepKindSpec,
+  isMaskedServerSecret,
   isValidNativeWireStepType,
   isWirePathEditable,
+  isWirePathKnown,
   isWirePathVerified,
   lintOrchestrationDocument,
   openDomainToString,

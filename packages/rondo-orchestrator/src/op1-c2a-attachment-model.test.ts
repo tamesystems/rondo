@@ -442,8 +442,26 @@ describe('op1-c2a pure FamilySchema-resolved Attachments (MO + BLOB) model and W
       ],
     }
 
-    // 1. Mode switch BLOB -> MO requires confirmation with plain-English summary (no BLOB/crudOp jargon)
-    const toMo = planAttachmentModeSwitch(withVendor, 'media_object')
+    // 1a. Mode switch BLOB -> MO is BLOCKED when blobTableDetails contains opaque vendor/server keys
+    const blockedToMo = planAttachmentModeSwitch(withVendor, 'media_object')
+    expect(blockedToMo.blocked).toBe(true)
+    expect(blockedToMo.blockedReason).toContain('Keep File stored in a table mode')
+    expect(blockedToMo.needsConfirmation).toBe(false)
+    expect(blockedToMo.patches).toEqual([])
+
+    // 1b. Mode switch BLOB -> MO on clean modeled blobTableDetails requires confirmation with plain-English summary (no BLOB/crudOp jargon)
+    const cleanBlob: Record<string, unknown> = {
+      ...raw,
+      vendorRoot: { keep: 1 },
+      serviceRequestSteps: [
+        {
+          ...(raw['serviceRequestSteps'] as Record<string, unknown>[])[0]!,
+          vendorStepTag: 'preserve-step',
+        },
+      ],
+    }
+    const toMo = planAttachmentModeSwitch(cleanBlob, 'media_object')
+    expect(toMo.blocked).toBe(false)
     expect(toMo.currentMode).toBe('blob_table')
     expect(toMo.nextMode).toBe('media_object')
     expect(toMo.currentLabel).toBe('File stored in a table')
@@ -453,7 +471,7 @@ describe('op1-c2a pure FamilySchema-resolved Attachments (MO + BLOB) model and W
     expect(toMo.discardSummary).toMatch(/1 row key/i)
     expect(toMo.discardSummary).not.toMatch(/\bBLOB\b|crudOp/)
 
-    const afterToMo = applyWirePatches(withVendor, toMo.patches)
+    const afterToMo = applyWirePatches(cleanBlob, toMo.patches)
     expect(readAttachmentEditorModel(afterToMo).mode).toBe('media_object')
     expect(readWirePath(afterToMo, ['serviceRequestSteps', 0, 'blobTable']).value).toBe(false)
     expect(readWirePath(afterToMo, ['serviceRequestSteps', 0, 'blobTableDetails']).present).toBe(
@@ -464,22 +482,39 @@ describe('op1-c2a pure FamilySchema-resolved Attachments (MO + BLOB) model and W
       'preserve-step',
     )
 
-    // 2. Mode switch MO -> BLOB requires confirmation and clears MO settings
+    // 2a. Mode switch MO -> BLOB is BLOCKED when schema-gated read-only MO fields (gtStructureName/moKeys/action) are present
     const mo = moGtFixture()
-    const toBlob = planAttachmentModeSwitch(mo, 'blob_table')
+    const blockedToBlob = planAttachmentModeSwitch(mo, 'blob_table')
+    expect(blockedToBlob.blocked).toBe(true)
+    expect(blockedToBlob.blockedReason).toContain('Keep Attachments on a record mode')
+    expect(blockedToBlob.patches).toEqual([])
+
+    // 2b. Mode switch MO -> BLOB on editable MO settings requires confirmation and clears MO settings
+    const editableMo: Record<string, unknown> = {
+      serviceRequestSteps: [
+        {
+          type: 'attachments',
+          moStructure: 'ABGT',
+          moKey: 'AN8',
+          appendOnNewLine: true,
+        },
+      ],
+    }
+    const toBlob = planAttachmentModeSwitch(editableMo, 'blob_table')
+    expect(toBlob.blocked).toBe(false)
     expect(toBlob.currentMode).toBe('media_object')
     expect(toBlob.nextMode).toBe('blob_table')
     expect(toBlob.needsConfirmation).toBe(true)
     expect(toBlob.discardSummary).toMatch(/record attachment settings/i)
-    expect(toBlob.discardSummary).toMatch(/3 record keys/i)
-    const afterToBlob = applyWirePatches(mo, toBlob.patches)
+    expect(toBlob.discardSummary).toMatch(/text and file options/i)
+    const afterToBlob = applyWirePatches(editableMo, toBlob.patches)
     expect(readAttachmentEditorModel(afterToBlob).mode).toBe('blob_table')
     expect(readWirePath(afterToBlob, ['serviceRequestSteps', 0, 'blobTable']).value).toBe(true)
-    expect(readWirePath(afterToBlob, ['serviceRequestSteps', 0, 'gtStructureName']).present).toBe(
+    expect(readWirePath(afterToBlob, ['serviceRequestSteps', 0, 'moStructure']).present).toBe(false)
+    expect(readWirePath(afterToBlob, ['serviceRequestSteps', 0, 'moKey']).present).toBe(false)
+    expect(readWirePath(afterToBlob, ['serviceRequestSteps', 0, 'appendOnNewLine']).present).toBe(
       false,
     )
-    expect(readWirePath(afterToBlob, ['serviceRequestSteps', 0, 'moKeys']).present).toBe(false)
-    expect(readWirePath(afterToBlob, ['serviceRequestSteps', 0, 'action']).present).toBe(false)
 
     // Switching onto nested MO->BLOB then setting blobTableDetails.crudOp writes to blobTableDetails, never shadow step.blobCrudOp
     const blobOpAfterSwitch = applyWirePatches(

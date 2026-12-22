@@ -156,6 +156,8 @@ export {
   diffWireTrees,
   parseOpenDomain,
   openDomainToString,
+  MASKED_SERVER_SECRET_LABEL,
+  isMaskedServerSecret,
 } from './wire-patch.ts'
 /** @public */
 export type {

@@ -51,8 +51,6 @@ const { SegmentedControl: Seg, Select, SelectField, StatusBadge, SwitchField: Sw
 const { TextField: Tf, typeScale: T } = UI
 const KEPT = 'Kept as saved'
 const FAIL_G = 'Showing the saved file table settings. Enter column names directly'
-const MO_H = 'Read or update attachments linked to a JD Edwards record'
-const TBL_H = 'Read or write a file stored in a JD Edwards table column'
 const MO_SW =
   'appendOnNewLine:Add to the end on a new line|htmlText:The text is HTML|richText:The text is rich text|keepTempFiles:Keep temporary files|overwriteFile:Overwrite existing files'
     .split('|')
@@ -156,11 +154,8 @@ function renderTarget(c: Ctx, srchT: (q: S) => Promise<readonly Opt[]>): RN {
   return P.renderEditorTargetBand({ ariaLabel: 'File table target', children: [tEl, colEl] })
 }
 function renderMode({ p, v, ro, em, st }: Ctx) {
-  const [raw, disabled] = [p.rawSnapshot, ro || !v.editableFlags.blobTable]
-  const options: readonly P.EditorModeOption<Mode>[] = [
-    { value: 'media_object', label: M.ATTACHMENT_MODE_LABELS.media_object, disabled, hint: MO_H },
-    { value: 'blob_table', label: M.ATTACHMENT_MODE_LABELS.blob_table, disabled, hint: TBL_H },
-  ]
+  const [raw, dis] = [p.rawSnapshot, ro || !v.editableFlags.blobTable]
+  const options = M.buildAttachmentModeOptions(raw, dis)
   const onChange = (next: Mode) => {
     const plan = ro || next === v.mode ? undefined : M.planAttachmentModeSwitch(raw, next)
     if (!plan?.patches.length) {
@@ -335,14 +330,17 @@ const g1 = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0
 const col = (gap?: S) => css({ ...g1, ...(gap ? { gap } : {}) })
 const [min0Css, col4Css] = [css({ minWidth: 0 }), col('4px')]
 const [col8Css, col12Css] = [col('8px'), col('12px')]
-const gA = { ...g1, gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }
-const fxB = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } as const
-const [gridCss, fxCss] = [css(gA), css(fxB)]
+const [gridCss, fxCss] = [
+  css({ ...g1, gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }),
+  css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }),
+]
 const subB = { fontSize: T.xs, color: C.textSecondary } as const
 const [lblCss, subCss] = [css({ ...subB, fontWeight: 600 }), css({ ...subB, margin: 0 })]
 const monoCss = css({ fontFamily: font.mono, fontSize: T.xxs, color: C.textSecondary })
-const moB = { minWidth: 0, '& [role="option"] > span + span': { fontFamily: font.mono } }
-const monoOptCss = css(moB)
+const monoOptCss = css({
+  minWidth: 0,
+  '& [role="option"] > span + span': { fontFamily: font.mono },
+})
 const stCss = css({ ...subB, display: 'flex', alignItems: 'center', gap: '4px', minHeight: '20px' })
 const errB = { margin: 0, padding: '8px', background: C.surfaceSubtle, fontFamily: font.mono }
 const errCss = css({ ...errB, fontSize: T.xs, color: C.text, whiteSpace: 'pre-wrap' })

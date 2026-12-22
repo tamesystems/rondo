@@ -224,10 +224,18 @@ function joinSummary(parts: readonly S[]): S {
       : (parts[0] ?? '')
   return b ? `${b.slice(0, 1).toUpperCase()}${b.slice(1)} will be removed` : ''
 }
-const planRes = (parts: readonly S[], patches: WP) => ({
-  needsConfirmation: parts.length > 0,
-  discardSummary: joinSummary(parts),
-  patches,
+const GATED_MO_KEYS = w('gtStructureName moKeys action')
+const KNOWN_BLOB_DETAIL_KEYS = new Set(
+  w(
+    'tableName targetType blobColumnAlias crudOp fileName removeFile statusVariable numRowsChangedVariable blobTableFields',
+  ),
+)
+const planRes = (parts: readonly S[], patches: WP, blockedReason = '') => ({
+  blocked: blockedReason !== '',
+  blockedReason,
+  needsConfirmation: blockedReason === '' && parts.length > 0,
+  discardSummary: blockedReason === '' ? joinSummary(parts) : '',
+  patches: blockedReason === '' ? patches : ([] as WP),
 })
 const hasBlobCfg = (b: AttachmentEditorView['blob']) =>
   b.removeFile !== undefined ||
@@ -257,6 +265,17 @@ export function planAttachmentModeSwitch(raw: Rec, nextAttachmentMode: Attachmen
     ? bfp(SCHEMA, raw, 'isBlobTable', nextAttachmentMode === 'blob_table')
     : []
   if (nextAttachmentMode === 'media_object') {
+    const details = at(raw, [...bp, 'blobTableDetails'])
+    if (isRec(details) && Object.keys(details).some((k) => !KNOWN_BLOB_DETAIL_KEYS.has(k))) {
+      return {
+        ...base,
+        ...planRes(
+          [],
+          [],
+          'Keep File stored in a table mode so saved file table details are not removed.',
+        ),
+      }
+    }
     const parts = [
       hasBlobCfg(v.blob) ? 'the file table settings' : '',
       noun(v.blob.blobTableFields.length, 'row key', 'row keys'),
@@ -266,6 +285,16 @@ export function planAttachmentModeSwitch(raw: Rec, nextAttachmentMode: Attachmen
       ...FLAT_BLOB_KEYS.map((k) => [...bp, k]),
     ])
     return { ...base, ...planRes(parts, [...flagP, ...clears]) }
+  }
+  if (GATED_MO_KEYS.some((k) => rp(raw, [...bp, k]).present && !editAt([...bp, k]))) {
+    return {
+      ...base,
+      ...planRes(
+        [],
+        [],
+        'Keep Attachments on a record mode so saved record attachment settings are not removed.',
+      ),
+    }
   }
   const m = v.mediaObject
   const parts = [
@@ -278,6 +307,21 @@ export function planAttachmentModeSwitch(raw: Rec, nextAttachmentMode: Attachmen
     MO_CLEAR_KEYS.map((k) => [...bp, k]),
   )
   return { ...base, ...planRes(parts, [...flagP, ...clears]) }
+}
+export function buildAttachmentModeOptions(raw: Rec, disabled: B) {
+  const hints: Readonly<Record<AttachmentEditorMode, S>> = {
+    media_object: 'Read or update attachments linked to a JD Edwards record',
+    blob_table: 'Read or write a file stored in a JD Edwards table column',
+  }
+  return (['media_object', 'blob_table'] as const).map((value) => {
+    const plan = planAttachmentModeSwitch(raw, value)
+    return {
+      value,
+      label: ATTACHMENT_MODE_LABELS[value],
+      disabled: disabled || plan.blocked,
+      hint: plan.blocked ? plan.blockedReason : hints[value],
+    }
+  })
 }
 const pBlob = (r: Rec, id: S, key: S, v: S | undefined): WP =>
   ppStr(r, bP(r, stepBase(r), id, key), v)

@@ -53,22 +53,9 @@ const EMPTY_SEC_HINT = 'No secret stored on the server yet'
 const MODAL_COPY = 'Enter a new secret value. Cancel to keep the current server secret untouched.'
 const ERR_MASKED = 'Enter a non-masked secret value before saving'
 const REJECT_HINT = 'Masked placeholders and blank values are rejected'
-const ws = (s: S) => new Set(s.split(' '))
-const OWNED_ROOT = ws(
-  'role owner user username timeoutMs timeout maxRetries retries useConnectionSecurity securityPolicy policyName oauthEnabled grantType tokenUrl clientId scope useProxy proxyEnabled proxyHost proxyPort proxyUser nonProxyHosts providerType driverClass properties password apiKey clientSecret accessToken proxyPassword',
-)
-const OWNED_SUB: Readonly<Record<S, ReadonlySet<S>>> = {
-  policy: ws('timeoutMs timeout maxRetries retries useConnectionSecurity securityPolicy name'),
-  oauth: ws('enabled grantType tokenUrl clientId scope clientSecret accessToken'),
-  proxy: ws(
-    'enabled host proxyHost port proxyPort user proxyUser nonProxyHosts proxyPassword password',
-  ),
-  provider: ws('providerType type driverClass properties'),
-}
 const SECRET_RE =
   /(?:password|passwd|secret|token|api[-_]?key|private[-_]?key|passphrase|credential)/i
 
-const isRec = (v: unknown): v is Rec => v !== null && typeof v === 'object' && !Array.isArray(v)
 const noop = () => undefined
 const box = (mix: ReturnType<typeof css>, ...xs: RN[]) => <div mix={mix}>{xs}</div>
 const col = (...xs: RN[]) => box(col12Css, ...xs)
@@ -84,20 +71,9 @@ const safeKept = (k: S, val: unknown): unknown =>
     : val
 
 function keptEntriesOf(raw: Rec): readonly KeptAsSavedEntry[] {
-  const out: KeptAsSavedEntry[] = []
-  for (const e of extractKeptAsSavedEntries('connection', raw)) {
-    const sub = e.reason === 'unmodeled' ? OWNED_SUB[e.path] : undefined
-    if (sub && isRec(e.value)) {
-      for (const [k, val] of Object.entries(e.value)) {
-        if (!sub.has(k)) {
-          out.push({ path: `${e.path}.${k}`, key: k, value: safeKept(k, val), reason: 'unmodeled' })
-        }
-      }
-    } else if (e.reason !== 'unmodeled' || !OWNED_ROOT.has(e.path)) {
-      out.push({ ...e, value: safeKept(e.key, e.value) })
-    }
-  }
-  return out
+  return extractKeptAsSavedEntries('connection', raw)
+    .filter((e) => e.reason !== 'read-only')
+    .map((e) => ({ ...e, value: safeKept(e.key, e.value) }))
 }
 
 const setF = (c: Ctx, f: FieldId, v: unknown) => c.emit(M.patchConnectionField(c.raw, f, v))

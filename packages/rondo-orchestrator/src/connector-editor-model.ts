@@ -1,4 +1,6 @@
 import * as IR from './graph-ir.ts'
+export const MASKED_SERVER_SECRET_LABEL = IR.MASKED_SERVER_SECRET_LABEL
+export const isMaskedServerSecret = IR.isMaskedServerSecret
 type S = string
 type N = number
 type B = boolean
@@ -25,7 +27,6 @@ export type ConnectorOutputView = ReturnType<typeof mkOutput>
 export type ConnectorEditableFlags = ConnectorEditorView['editableFlags']
 export type ConnectorEditorView = ReturnType<typeof readConnectorEditorModel>
 export type ConnectorModeSwitchPlan = ReturnType<typeof planConnectorModeSwitch>
-export const MASKED_SERVER_SECRET_LABEL = 'Hidden by the server'
 export const CONNECTOR_MODE_LABELS = Object.fromEntries(
   'orchestration:Orchestration|rest:REST service|openApi:OpenAPI service|database:Database|ftp:File server'
     .split('|')
@@ -71,13 +72,6 @@ const ppS = (r: Rec, p: Path, v: U, c: RP): WP =>
 const ppO = (r: Rec, p: Path, v: U, cl: B, c: RP): WP => (cl ? ppC(p, c) : ppS(r, p, v, c))
 const pp = (r: Rec, p: Path, v: U, cl = false): WP =>
   canDesc(r, p) ? ppO(r, p, v, cl, rp(r, p)) : []
-const MASK_RE =
-  /^(?:[*•]{3,}|(?:bearer|basic|token|apikey)\s+[*•]{3,}|\*{2,}.*\*{2,}|\[(?:masked|redacted|hidden|secret)\]|<(?:masked|redacted|hidden|secret)>|__+masked__+|hidden by the server)$/i
-const MASK_F = w('masked isMasked encrypted isSecret')
-export const isMaskedServerSecret = (v: U): B =>
-  typeof v === 'string'
-    ? MASK_RE.test(v.trim())
-    : isRec(v) && (MASK_F.some((k) => v[k] === true) || isMaskedServerSecret(v['value']))
 const SQL_STRIP = /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"/g
 const SQL_MUT =
   /\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|REPLACE|EXEC|EXECUTE|CALL|GRANT|REVOKE|COMMIT|ROLLBACK|SAVEPOINT|LOCK|SET|UPSERT|COPY|BULK|INTO)\b/i
