@@ -1,6 +1,7 @@
 import { compareRows, extractRowsForCompare, isTruncatedJdeReply } from './compare.ts'
 import { evaluateExpr, evaluateText, readPath } from './eval.ts'
-import { updateJournalStep, type JournalRunRecord } from './mutation-journal.ts'
+import { journalRunEffectScope, type JournalRunRecord } from './mutation-journal.ts'
+import { recordLocalStepOutcomeAsync } from './run-store.ts'
 import type { TransactionStepSpec } from './spec.ts'
 import { syncProjectedRunUpdate, type StepExecResult } from './transaction-foreach.ts'
 import type { TransactionExecutionHooks } from './transaction-runner.ts'
@@ -71,16 +72,17 @@ export async function executeFreshnessStep(
     const reason = custom !== '' ? `${custom} (${compared.summary})` : compared.summary
     return haltStep(run, stepIndex, false, `${reason} Nothing was posted to JD Edwards.`, hooks)
   }
-  const nextOutputs = {
-    ...run.stepOutputs,
-    [step.id]: { fresh: true, verified: compared.matchedCount },
+  const outcome = {
+    status: 'confirmed' as const,
+    output: { fresh: true, verified: compared.matchedCount },
+    message: compared.summary,
   }
-  const succeeded = updateJournalStep(
-    run,
-    stepIndex,
-    { status: 'confirmed', message: compared.summary },
-    { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
-    hooks.env.now(),
+  await recordLocalStepOutcomeAsync(
+    journalRunEffectScope(run),
+    run.runId,
+    step.id,
+    outcome,
+    hooks.env,
   )
-  return { run: await syncProjectedRunUpdate(succeeded, hooks, stepIndex), ok: true }
+  return { run: await syncProjectedRunUpdate(run, hooks), ok: true }
 }
