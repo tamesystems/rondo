@@ -1,12 +1,21 @@
 import {
+  AisAuthError,
+  OutcomeUnknownError,
   resolveDiscoveredOrchestration,
   type DiscoveredOrchestration,
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
 import {
   classifyBindingOutcome,
+  compileOrchestrationWriteIntent,
+  createMemoryStackRuntimeEnv,
+  createPreparedDispatchUnit,
+  dispatchPreparedMutation,
+  inspectStudioUnresolvedClaim,
+  resolveStudioDurableJournalStore,
   type JdeOutcome,
   type JdeOutcomeStatus,
+  type JournalStore,
 } from '@tamesystems/rondo-stacks/core'
 
 import {
@@ -127,10 +136,15 @@ type LiveReviewCheck = (enterpriseOne: EnterpriseOne, request: LiveExecutionRequ
 
 export interface LiveExecutionOptions {
   readonly isTicketStillValid: () => boolean
+  readonly journalStore?: JournalStore | undefined
 }
 
 export type LiveExecutionResult =
-  | { readonly status: 'blocked'; readonly reason: string }
+  | {
+      readonly status: 'blocked'
+      readonly reason: string
+      readonly unconfirmedScopeKey?: string | undefined
+    }
   | { readonly status: 'sent'; readonly response: unknown; readonly outcome: JdeOutcome }
 
 export type ExecutionPreflightStatus = 'allowed' | 'needs-confirmation' | 'blocked'
@@ -149,6 +163,7 @@ export interface RunTestSuiteLiveOptions {
   readonly isTicketStillValid?: (() => boolean) | undefined
   readonly liveGuard?: ExecutionTargetBinding | undefined
   readonly resolvedComponents?: ResolvedComponentLookup | undefined
+  readonly journalStore?: JournalStore | undefined
 }
 
 export interface TestSuiteRunReport {
@@ -828,6 +843,117 @@ export function claimDebugSession(
   }
 }
 
+const UNCONFIRMED_LIVE_RUN =
+  'An earlier live run of this orchestration is still unconfirmed. Check JD Edwards and reconcile before running again.'
+
+export function studioLiveOrchestrationScopeKey(
+  e1: EnterpriseOne,
+  target: {
+    readonly hostOrigin?: string
+    readonly environment: string
+    readonly omwObjectName?: string
+  },
+  fallbackOmw = '',
+): string {
+  return JSON.stringify([
+    'studio-v1',
+    'studioLiveOrchestration',
+    (target.hostOrigin || executionOrigin(e1.targetIdentity))
+      .trim()
+      .toLowerCase()
+      .replace(/\/+$/, ''),
+    target.environment.trim().toUpperCase(),
+    (e1.user?.userId ?? '').trim().toUpperCase(),
+    (target.omwObjectName || fallbackOmw).trim(),
+  ])
+}
+
+async function projectDurableLiveResult(
+  store: JournalStore,
+  scopeKey: string,
+  res: Awaited<ReturnType<typeof dispatchPreparedMutation<unknown>>>,
+  outcome: JdeOutcome | undefined,
+  isNotSent: () => boolean,
+): Promise<LiveExecutionResult> {
+  if (res.outcome === 'blocked') {
+    const unresolved = await inspectStudioUnresolvedClaim(store, scopeKey)
+    return unresolved
+      ? { status: 'blocked', reason: UNCONFIRMED_LIVE_RUN, unconfirmedScopeKey: scopeKey }
+      : { status: 'blocked', reason: res.message }
+  }
+  if (res.outcome === 'rejected' && res.notSent) {
+    if (isNotSent() || res.error === undefined) {
+      return { status: 'blocked', reason: STALE_RUN }
+    }
+    throw res.error
+  }
+  if (res.outcome === 'uncertain' && outcome === undefined) {
+    throw res.error ?? new OutcomeUnknownError(res.message)
+  }
+  const value = res.value
+  return {
+    status: 'sent',
+    response: value,
+    outcome: outcome ?? classifyBindingOutcome('mutation', value),
+  }
+}
+
+async function dispatchLiveOrchestration(
+  call: {
+    readonly store: JournalStore | undefined
+    readonly e1: EnterpriseOne
+    readonly ticket: LiveExecutionTicket
+    readonly payload: Payload
+    readonly valid: () => boolean
+    readonly isNotSent: () => boolean
+  },
+  invokeRaw: () => Promise<unknown>,
+): Promise<LiveExecutionResult> {
+  const { store, e1, ticket, payload, valid, isNotSent } = call
+  const mode = ticket.riskAssessment.requiresConfirmation ? 'mutation' : 'query'
+  if (store === undefined) {
+    try {
+      const response = await invokeRaw()
+      return { status: 'sent', response, outcome: classifyBindingOutcome(mode, response) }
+    } catch (error) {
+      if (isNotSent()) {
+        return { status: 'blocked', reason: STALE_RUN }
+      }
+      throw error
+    }
+  }
+  const { invokeName: name, omwObjectName: omw } = ticket
+  const scopeKey = studioLiveOrchestrationScopeKey(e1, ticket)
+  let outcome: JdeOutcome | undefined
+  const env = createMemoryStackRuntimeEnv(`studio:${e1.user.userId}`, {
+    mutationDurability: 'strict',
+    effectMode: 'live',
+  })
+  const unit = createPreparedDispatchUnit({
+    scopeKey,
+    specId: omw,
+    bindingKey: name,
+    orchestration: name,
+    label: name,
+    inputsSummary: name,
+    resolvedInputs: payload,
+    mappedPayload: payload,
+    intent: compileOrchestrationWriteIntent(name, payload),
+    now: Date.now(),
+  })
+  const res = await dispatchPreparedMutation({
+    unit,
+    env: { ...env, journalStore: store },
+    beforeSend: valid,
+    send: invokeRaw,
+    classify: (response) => {
+      outcome = classifyBindingOutcome('mutation', response)
+      return { status: outcome.status, message: outcome.message }
+    },
+  })
+  return projectDurableLiveResult(store, scopeKey, res, outcome, isNotSent)
+}
+
 export async function executeLiveOrchestration(
   enterpriseOne: EnterpriseOne,
   ticket: LiveExecutionTicket,
@@ -848,12 +974,23 @@ export async function executeLiveOrchestration(
   }
   let handedOff = false
   let rejected = false
-  try {
+  const store = ticket.riskAssessment.requiresConfirmation
+    ? resolveStudioDurableJournalStore(options.journalStore)
+    : undefined
+  const call = {
+    store,
+    e1: enterpriseOne,
+    ticket,
+    payload,
+    valid,
+    isNotSent: () => rejected && !handedOff,
+  }
+  return dispatchLiveOrchestration(call, async () => {
     const response = await enterpriseOne.client.invoke(ticket.invokeName, payload, {
       beforeSend: () => {
         if (handedOff || !valid()) {
           rejected = true
-          throw new Error(STALE_RUN)
+          throw new AisAuthError('cancelled', STALE_RUN, { dispatch: 'not-sent' })
         }
         handedOff = true
       },
@@ -863,14 +1000,8 @@ export async function executeLiveOrchestration(
         'The connection did not confirm dispatch. Check EnterpriseOne before running again.',
       )
     }
-    const mode = ticket.riskAssessment.requiresConfirmation ? 'mutation' : 'query'
-    return { status: 'sent', response, outcome: classifyBindingOutcome(mode, response) }
-  } catch (error) {
-    if (rejected && !handedOff) {
-      return blocked
-    }
-    throw error
-  }
+    return response
+  })
 }
 
 async function executeSingleLiveCase(
@@ -1046,6 +1177,7 @@ async function runLiveSuiteGuarded(
     seenPayloads.add(payloadKey)
     const result = await dispatchSuiteCase(authority, enterpriseOne, testCase, {
       isTicketStillValid,
+      journalStore: options.journalStore,
       refreshRoute: executedCount > 0,
       payloadKey,
     })

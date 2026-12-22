@@ -103,6 +103,26 @@
             "name": "records an HTTP failure in the debug snapshot"
           },
           {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "rejects unacknowledged non-empty replies lacking expected debug keys in protocol and durable modes"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
+            "name": "confirms and clears durable debug claims when replies carry valid action-specific debug acknowledgements"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/test-suites.test.ts",
+            "name": "retains a durable uncertain claim on ambiguous reply and blocks duplicate execution until reconciled"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/test-suites.test.ts",
+            "name": "retains a durable uncertain claim when a mutation throws after handoff and blocks retries until reconciled"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/test-suites.test.ts",
+            "name": "persists uncertain claims for mutation-capable live test suites and blocks a second suite run until reconciled"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/op1-d2a-native-zip-protocol.test.ts",
             "name": "blocks both import phases when the environment or security check denies access"
           },
@@ -418,6 +438,18 @@
           {
             "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",
             "name": "blocks replay after a dropped Studio reply in both supplied and default journals"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/test-suites.test.ts",
+            "name": "retains a durable uncertain claim on ambiguous reply and blocks duplicate execution until reconciled"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/test-suites.test.ts",
+            "name": "persists uncertain claims for mutation-capable live test suites and blocks a second suite run until reconciled"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "retains unconfirmed live mutation outcomes across document switches and blocks duplicate dispatch until reconciled"
           },
           {
             "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",

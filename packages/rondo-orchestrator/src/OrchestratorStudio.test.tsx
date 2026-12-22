@@ -1060,6 +1060,97 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).toContain('does not match execution environment')
   })
 
+  it('retains unconfirmed live mutation outcomes across document switches and blocks duplicate dispatch until reconciled', async () => {
+    const pendingInvoke = Promise.withResolvers<Record<string, unknown>>()
+    let callCount = 0
+    const invoke = vi.fn<EnterpriseOne['client']['invoke']>(async (_name, _payload, options) => {
+      options?.beforeSend?.()
+      callCount += 1
+      if (callCount === 1) {
+        return pendingInvoke.promise
+      }
+      return { jde__status: 'SUCCESS', DocumentNumber: 'DOC-AFTER-RECONCILE' }
+    })
+    const enterpriseOne: EnterpriseOne = {
+      user: { userId: 'DEV_TEST', environment: 'SANDBOX' },
+      client: { invoke, supportsDispatchBarrier: true },
+      targetIdentity: 'ais:https://ais.example.invalid/jderest',
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(
+      <OrchestratorStudio
+        studioClient={{
+          ...createOfflineStudioClient(),
+          mode: 'live',
+          endpoint: 'https://ais.example.invalid',
+        }}
+        enterpriseOne={enterpriseOne}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    // Start a live mutation on ORCH_InventoryTransfer
+    clickButton(container, 'Test', 'tab')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Run Live on SANDBOX')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Run Live Now')
+    await flushMicrotasks()
+    root.flush()
+    expect(invoke).toHaveBeenCalledTimes(1)
+
+    // Switch to a second document mid-run before the first live call settles
+    clickButton(container, 'ORCH_WorkOrderCompletion')
+    await flushMicrotasks()
+    root.flush()
+
+    // Settle the first document's live mutation with an ambiguous (unknown) reply
+    pendingInvoke.resolve({ ok: true })
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('ORCH_InventoryTransfer')
+    expect(container.textContent).toMatch(/did not confirm|unconfirmed/i)
+
+    // Switch back to ORCH_InventoryTransfer (reopening the document)
+    clickButton(container, 'ORCH_InventoryTransfer')
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toMatch(/did not confirm|unconfirmed/i)
+
+    // Attempting duplicate live dispatch on ORCH_InventoryTransfer must be blocked with zero new invokes
+    clickButton(container, 'Test', 'tab')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Run Live on SANDBOX')
+    await flushMicrotasks()
+    root.flush()
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toContain('Live execution blocked by safety preflight')
+
+    // Reconcile explicitly and verify a fresh live run can proceed
+    clickButton(container, 'Mark reconciled')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Run Live on SANDBOX')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Run Live Now')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    expect(invoke).toHaveBeenCalledTimes(2)
+  })
+
   it('preserves unsaved draft edits across Reserve UDO and sends native component metaData (without orchestrationSteps) on non-ORCH Save', async () => {
     const baseRead = createOfflineStudioClient()
     const cleanReadClient = {

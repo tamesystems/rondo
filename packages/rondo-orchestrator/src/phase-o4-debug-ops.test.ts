@@ -271,7 +271,7 @@ describe('Orchestrator Studio Phase O-4: narrative explorer, test suites, step d
             JSON.stringify(
               callCount === 1
                 ? { jde__debugNextStep: 'step_lookup_lot', PQOH: 50 }
-                : { DocumentNumber: '777' },
+                : { jde__debugTrace: '0', DocumentNumber: '777' },
             ),
             { status: 200 },
           )

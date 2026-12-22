@@ -73,9 +73,11 @@ import {
 import {
   blockLiveRun,
   executeConfirmedLiveAction,
+  reconcileUnconfirmedLiveOutcome,
   requestLiveExecution,
   downloadJson,
   handleExportGoldenFixture,
+  type UnconfirmedLiveOutcomeRecord,
 } from './live-dispatch.ts'
 import * as runs from './run-record.ts'
 import {
@@ -379,6 +381,7 @@ interface ConnectionScope {
   liveResult?:
     | { readonly tone: Tone; readonly summary: string; readonly detail: string }
     | undefined
+  readonly unconfirmedLiveOutcomes: Map<string, UnconfirmedLiveOutcomeRecord>
   liveBusy: boolean
   debugMode: DebugSessionSnapshot['mode']
   readonly debugSession: () => StudioReadSession | undefined
@@ -4396,6 +4399,7 @@ function createConnectionScope(
     loadingItem: false,
     riskLoading: false,
     liveBusy: false,
+    unconfirmedLiveOutcomes: new Map(),
     opsSamplePreview: false,
     items: [],
     navTrail: [],
@@ -4700,6 +4704,23 @@ function renderCenterStatusBanners(
         <Banner tone="danger" headline="Studio request failed" guidance={st.error} />
       ) : null}
       {renderBaselineConflictBanner(st, client, doc, props, onRender)}
+      {[...st.unconfirmedLiveOutcomes.values()].map((entry) => (
+        <Banner
+          key={entry.scopeKey}
+          tone="warning"
+          headline={entry.headline}
+          guidance={entry.detail}
+          action={
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => void reconcileUnconfirmedLiveOutcome(st, entry.scopeKey, onRender)}
+            >
+              Mark reconciled
+            </Button>
+          }
+        />
+      ))}
       {st.notice ? (
         <Banner
           tone={st.notice.tone}

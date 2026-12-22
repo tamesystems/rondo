@@ -1,6 +1,7 @@
 import {
   AisAuthError,
   assert,
+  assertNever,
   errorMessage,
   OutcomeUnknownError,
   DEFAULT_TIMEOUT_MS,
@@ -307,7 +308,35 @@ function mergeLiveDebugReply(
   }
 }
 
-function parseDebugReply(parsed: unknown): Record<string, unknown> {
+const hasText = (v: unknown): boolean => typeof v === 'string' && v.trim() !== ''
+const STEP_KEYS = ['jde__debugId', 'jde__debugNextStep', 'jde__debugTrace'] as const
+const STOP_FLAGS = ['jde__debugStopped', 'jde__debugStop', 'stopped'] as const
+const STOP_STATUS = ['jde__debugStatus', 'jde__status', 'status'] as const
+
+const hasStepAck = (r: Record<string, unknown>): boolean =>
+  STEP_KEYS.some((k) => hasText(r[k])) ||
+  (typeof r['jde__debugId'] === 'number' && Number.isFinite(r['jde__debugId'])) ||
+  Array.isArray(r['jde__debugData']) ||
+  (r['jde__debugLastStepOutput'] ?? null) !== null
+
+function hasActionDebugAck(reply: Record<string, unknown>, action: StudioDebugAction): boolean {
+  switch (action) {
+    case 'start':
+    case 'stepNext':
+    case 'continueToBreakpoint':
+      return hasStepAck(reply)
+    case 'stop':
+      return (
+        hasStepAck(reply) ||
+        STOP_FLAGS.some((k) => reply[k] === true) ||
+        STOP_STATUS.some((k) => hasText(reply[k]))
+      )
+    default:
+      return assertNever(action)
+  }
+}
+
+function parseDebugReply(parsed: unknown, action: StudioDebugAction): Record<string, unknown> {
   if (!isPlainRecord(parsed)) {
     throw new Error(
       'Studio returned an unreadable debug reply. Check JD Edwards before continuing.',
@@ -322,6 +351,11 @@ function parseDebugReply(parsed: unknown): Record<string, unknown> {
       typeof message === 'string' && message.trim()
         ? message
         : 'Studio reported a debug error. Check JD Edwards before continuing.',
+    )
+  }
+  if (Object.keys(parsed).length === 0 || !hasActionDebugAck(parsed, action)) {
+    throw new Error(
+      'Studio did not acknowledge the live debug step. Check JD Edwards before continuing.',
     )
   }
   return parsed
@@ -354,7 +388,11 @@ function debugTransport(
   const origin = parseAisEndpoint(session.endpoint, options).replace(/\/jderest$/i, '')
   const url = `${origin}/jderest/studio/client/orchestrator/${encodeURIComponent(omwObjectName)}`
   const fetch = options.fetch ?? globalThis.fetch
-  return async (body: Record<string, unknown>, beforeSend: () => void) => {
+  return async (
+    action: StudioDebugAction,
+    body: Record<string, unknown>,
+    beforeSend: () => void,
+  ) => {
     const parsed = await sendAisJsonRequest({
       url,
       method: 'POST',
@@ -371,7 +409,7 @@ function debugTransport(
       beforeSend,
     })
     try {
-      return parseDebugReply(parsed)
+      return parseDebugReply(parsed, action)
     } catch (cause) {
       if (mode === 'protocol') {
         throw cause
@@ -465,7 +503,7 @@ async function durableDebugStep(
       studioDebug: {
         dispatchStep(control) {
           assert(control === action, 'Unexpected Studio debug action.')
-          return send(body, () => {
+          return send(action, body, () => {
             try {
               authorize()
             } catch (cause) {
@@ -561,7 +599,7 @@ function liveDebugController(
               body,
               authorize,
             )
-          : await send(body, authorize)
+          : await send(action, body, authorize)
       if (mode === 'durable') {
         ticketGuard.assertBeforeStep()
         assertStudioSession(session, options)

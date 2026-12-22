@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 
+import { OutcomeUnknownError } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import {
   listUnresolvedStudioClaims,
@@ -368,5 +369,159 @@ describe('Studio live debug protocol', () => {
     } finally {
       ;(globalThis as Record<string, unknown>)['localStorage'] = prev
     }
+  })
+
+  function createStrictStudioJournalStore() {
+    const map = new Map<string, string>()
+    const fakeLs = {
+      get length() {
+        return map.size
+      },
+      key: (i: number) => [...map.keys()][i] ?? null,
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    }
+    const prev = (globalThis as Record<string, unknown>)['localStorage']
+    ;(globalThis as Record<string, unknown>)['localStorage'] = fakeLs
+    try {
+      return resolveStudioDurableJournalStore()!
+    } finally {
+      ;(globalThis as Record<string, unknown>)['localStorage'] = prev
+    }
+  }
+
+  it.each(['start', 'stepNext', 'continueToBreakpoint', 'stop'] as const)(
+    'rejects empty {} reply on %s as OutcomeUnknownError, retains uncertain claim, and blocks retries until reconciled',
+    async (action) => {
+      const journalStore = createStrictStudioJournalStore()
+      const admission = await admit()
+      const session = {
+        endpoint,
+        environment: 'JDV920',
+        username: 'JDE',
+        role: '*ALL',
+        token: 't1',
+      }
+      const ticketGuard = createLiveDebugTicketGuard(admission.enterpriseOne, admission.ticket, {
+        isTicketStillValid: () => true,
+      })
+      let calls = 0
+      const controller = createDurableLiveDebugController(
+        { doc, stepIndex },
+        {
+          session,
+          ticketGuard,
+          journalStore,
+          fetch: async () => {
+            calls += 1
+            if (action !== 'start' && calls === 1) {
+              return Response.json({ jde__debugId: 'dbg-empty', jde__debugNextStep: '0' })
+            }
+            return Response.json({})
+          },
+        },
+      )
+      if (action !== 'start') {
+        await controller.start(payload)
+        expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
+      }
+      const callsBeforeEmpty = calls
+      const rejected = await (
+        action === 'start' ? controller.start(payload) : controller[action]()
+      ).catch((error: unknown) => error)
+      expect(rejected).toBeInstanceOf(OutcomeUnknownError)
+      expect(calls).toBe(callsBeforeEmpty + 1)
+
+      const unresolved = await listUnresolvedStudioClaims(journalStore)
+      expect(unresolved).toHaveLength(1)
+      expect(unresolved[0]?.status).toBe('uncertain')
+
+      const blocked = await (
+        action === 'start' ? controller.start(payload) : controller[action]()
+      ).catch((error: unknown) => error)
+      expect(blocked).toBeInstanceOf(OutcomeUnknownError)
+      expect((blocked as Error).message).toMatch(/still unconfirmed/)
+      expect(calls).toBe(callsBeforeEmpty + 1)
+
+      expect(
+        await reconcileStudioDurableClaim({
+          store: journalStore,
+          scopeKey: unresolved[0]!.scopeKey,
+          verdict: 'absent',
+          message: 'Verified absent in JD Edwards.',
+        }),
+      ).toBe(true)
+      expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
+    },
+  )
+
+  it('rejects unacknowledged non-empty replies lacking expected debug keys in protocol and durable modes', async () => {
+    const protocol = await debug([{ ok: true }])
+    await expect(protocol.controller.start(payload)).rejects.toThrow(/acknowledg|debug reply/i)
+    expect(protocol.controller.getSnapshot().status).toBe('error')
+
+    const journalStore = createStrictStudioJournalStore()
+    const admission = await admit()
+    const session = { endpoint, environment: 'JDV920', username: 'JDE', role: '*ALL', token: 't1' }
+    const ticketGuard = createLiveDebugTicketGuard(admission.enterpriseOne, admission.ticket, {
+      isTicketStillValid: () => true,
+    })
+    const durable = createDurableLiveDebugController(
+      { doc, stepIndex },
+      {
+        session,
+        ticketGuard,
+        journalStore,
+        fetch: async () => Response.json({ jde__status: 'OK' }),
+      },
+    )
+    await expect(durable.start(payload)).rejects.toBeInstanceOf(OutcomeUnknownError)
+    const unresolved = await listUnresolvedStudioClaims(journalStore)
+    expect(unresolved).toHaveLength(1)
+    expect(unresolved[0]?.status).toBe('uncertain')
+  })
+
+  it('confirms and clears durable debug claims when replies carry valid action-specific debug acknowledgements', async () => {
+    const journalStore = createStrictStudioJournalStore()
+    const admission = await admit()
+    const session = { endpoint, environment: 'JDV920', username: 'JDE', role: '*ALL', token: 't1' }
+    const ticketGuard = createLiveDebugTicketGuard(admission.enterpriseOne, admission.ticket, {
+      isTicketStillValid: () => true,
+    })
+    const replies: Record<string, unknown>[] = [
+      { jde__debugId: 'dbg-ok', jde__debugNextStep: '0' },
+      { jde__debugId: 'dbg-ok', jde__debugNextStep: '1', jde__debugData: [], jde__debugTrace: '0' },
+      {
+        jde__debugId: 'dbg-ok',
+        jde__debugTrace: '0|1',
+        jde__debugLastStepOutput: { Result: 'OK' },
+      },
+      { jde__debugStopped: true },
+    ]
+    const controller = createDurableLiveDebugController(
+      { doc, stepIndex },
+      {
+        session,
+        ticketGuard,
+        journalStore,
+        fetch: async () => Response.json(replies.shift() ?? {}),
+      },
+    )
+    const started = await controller.start(payload)
+    expect(started.status).toBe('paused')
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
+
+    const stepped = await controller.stepNext()
+    expect(stepped.status).toBe('paused')
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
+
+    const continued = await controller.continueToBreakpoint()
+    expect(continued.status).toBe('completed')
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
+
+    const stopped = await controller.stop()
+    expect(stopped.status).toBe('stopped')
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
   })
 })

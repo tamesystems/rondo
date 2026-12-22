@@ -1,6 +1,11 @@
 import { createFSM } from 'xstate/fsm'
 import { errorMessage, type EnterpriseOne } from '@tamesystems/rondo-host'
-import type { JdeOutcomeStatus } from '@tamesystems/rondo-stacks/core'
+import {
+  reconcileStudioDurableClaim,
+  resolveStudioDurableJournalStore,
+  type JdeOutcomeStatus,
+  type JournalStore,
+} from '@tamesystems/rondo-stacks/core'
 import type { Tone } from '@tamesystems/rondo-ui'
 import { createDurableLiveDebugController } from './debugger-scheduler.ts'
 import type { OrchestrationDocument } from './graph-ir.ts'
@@ -19,6 +24,7 @@ import {
   createLiveDebugTicketGuard,
   executeLiveOrchestration,
   runOrchestrationTestSuite,
+  studioLiveOrchestrationScopeKey,
   type LiveExecutionAdmission,
   type LiveExecutionRequest,
   type OrchestrationTestCase,
@@ -26,10 +32,17 @@ import {
 } from './test-suites.ts'
 import { isWorkbenchEditTicketCurrent, type WorkbenchAsyncTicket } from './workbench-doc.ts'
 
+export interface UnconfirmedLiveOutcomeRecord {
+  readonly scopeKey: string
+  readonly headline: string
+  readonly detail: string
+}
+
 export interface LiveDispatchPort extends Pick<
   StudioDispatch,
   'doc' | 'enterpriseOne' | 'ticket' | 'isTicketStillValid' | 'isDocumentCurrent' | 'run'
 > {
+  readonly journalStore?: JournalStore | undefined
   readonly st: Pick<
     StudioDispatch['st'],
     | 'doc'
@@ -42,6 +55,7 @@ export interface LiveDispatchPort extends Pick<
     | 'liveConnection'
     | 'liveResult'
     | 'testSuiteRun'
+    | 'unconfirmedLiveOutcomes'
   >
 }
 
@@ -199,22 +213,84 @@ function outcomeTone(status: JdeOutcomeStatus): Tone {
   }
 }
 
+const UNCONFIRMED_DETAIL = 'Check the result in EnterpriseOne and reconcile before running again.'
+
+function recordUnconfirmed(
+  { st, ticket }: Pick<LiveDispatchPort, 'st' | 'ticket'>,
+  scopeKey: string,
+  detail = UNCONFIRMED_DETAIL,
+): void {
+  st.unconfirmedLiveOutcomes?.set(scopeKey, {
+    scopeKey,
+    headline: `EnterpriseOne did not confirm the live run of ${ticket.invokeName}`,
+    detail: detail || UNCONFIRMED_DETAIL,
+  })
+}
+
+function unconfirmedBlockReason(
+  st: Pick<LiveDispatchPort['st'], 'unconfirmedLiveOutcomes'>,
+  e1: EnterpriseOne,
+  req: LiveExecutionRequest,
+): string | undefined {
+  const key = req.target && studioLiveOrchestrationScopeKey(e1, req.target, req.doc.omwObjectName)
+  const entry = key ? st.unconfirmedLiveOutcomes?.get(key) : undefined
+  return entry && `${entry.headline}. ${UNCONFIRMED_DETAIL}`
+}
+
+export async function reconcileUnconfirmedLiveOutcome(
+  st: Pick<StudioDispatch['st'], 'unconfirmedLiveOutcomes' | 'notice' | 'isAlive'>,
+  scopeKey: string,
+  onRender: () => void,
+): Promise<void> {
+  const store = resolveStudioDurableJournalStore()
+  if (store !== undefined) {
+    await reconcileStudioDurableClaim({
+      store,
+      scopeKey,
+      verdict: 'absent',
+      message: 'Reconciled in Studio.',
+    })
+  }
+  st.unconfirmedLiveOutcomes.delete(scopeKey)
+  st.notice = undefined
+  if (st.isAlive()) {
+    onRender()
+  }
+}
+
 export async function runLiveOrchestrationCall(
   dispatch: LiveDispatchPort,
   payload: Readonly<Record<string, unknown>>,
 ): Promise<void> {
   const { st, isDocumentCurrent, enterpriseOne, ticket, isTicketStillValid } = dispatch
+  const scopeKey = studioLiveOrchestrationScopeKey(
+    enterpriseOne,
+    ticket,
+    dispatch.doc.omwObjectName,
+  )
   const result = await executeLiveOrchestration(enterpriseOne, ticket, payload, {
     isTicketStillValid,
+    journalStore: dispatch.journalStore,
+  }).catch((error: unknown) => {
+    recordUnconfirmed(dispatch, scopeKey)
+    throw error
   })
   if (result.status === 'blocked') {
-    blockLiveRun(st, result.reason)
+    if (result.unconfirmedScopeKey !== undefined) {
+      recordUnconfirmed(dispatch, result.unconfirmedScopeKey, result.reason)
+    }
+    if (isDocumentCurrent() && st.liveConnection() === enterpriseOne) {
+      blockLiveRun(st, result.reason)
+    }
     return
+  }
+  const { outcome } = result
+  if (outcome.status === 'unknown') {
+    recordUnconfirmed(dispatch, scopeKey, outcome.message)
   }
   if (!isDocumentCurrent() || st.liveConnection() !== enterpriseOne) {
     return
   }
-  const { outcome } = result
   if (hasNonEmptyRawResponse(result.response)) {
     st.lastLiveRun = buildSanitizedGoldenFixture({
       doc: dispatch.doc,
@@ -236,6 +312,7 @@ export async function runConfirmedLiveSuite(
   cases: readonly OrchestrationTestCase[],
 ): Promise<void> {
   const { st, doc, isDocumentCurrent, enterpriseOne, ticket, isTicketStillValid } = dispatch
+  const scopeKey = studioLiveOrchestrationScopeKey(enterpriseOne, ticket, doc.omwObjectName)
   const report = await runOrchestrationTestSuite({
     mode: 'live',
     doc,
@@ -243,7 +320,11 @@ export async function runConfirmedLiveSuite(
     enterpriseOne,
     ticket,
     isTicketStillValid,
+    journalStore: dispatch.journalStore,
   })
+  if (report.haltedOnUncertainOutcome) {
+    recordUnconfirmed(dispatch, scopeKey)
+  }
   if (!isDocumentCurrent() || st.liveConnection() !== enterpriseOne) {
     return
   }
@@ -424,6 +505,12 @@ export async function executeConfirmedLiveAction(
   const request = host.currentLiveRequest(st, action, confirmedByOperator)
   if (!enterpriseOne || !request || doc?.family !== 'orchestration') {
     blockLiveRun(st)
+    onRender()
+    return
+  }
+  const blockedReason = unconfirmedBlockReason(st, enterpriseOne, request)
+  if (blockedReason !== undefined) {
+    blockLiveRun(st, blockedReason)
     onRender()
     return
   }
