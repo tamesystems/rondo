@@ -832,7 +832,7 @@ export function buildDraftScopeKey(scope: DraftScope): string {
   const user = scope.user.trim().toUpperCase() || 'UNKNOWN_USER'
   const family = scope.componentId.trim().toLowerCase()
   const omw = scope.omwObjectName.trim()
-  return `${origin}::${env}::${user}::${family}::${omw}`
+  return [origin, env, user, family, omw].map(encodeURIComponent).join('::')
 }
 
 /** Builds the dedicated per-scope KV storage key (`one key per scope`). */
@@ -1335,6 +1335,11 @@ export interface ScopedDraftCasEntry {
   readonly revision: string
 }
 
+export type ScopedDraftCasInspectResult =
+  | { readonly status: 'absent' }
+  | { readonly status: 'ok'; readonly draft: StoredPatchDraft; readonly revision: string }
+  | { readonly status: 'corrupt'; readonly revision: string; readonly reason: string }
+
 type ScopedDraftCasFailure = {
   readonly ok: false
   readonly reason: 'conflict' | 'ambiguous'
@@ -1355,6 +1360,7 @@ export type ScopedDraftCasLifecycleResult = (
 ) & { readonly draft: StoredPatchDraft; readonly hasBaselineConflict: boolean }
 
 export interface ScopedDraftCasStore {
+  inspect(scope: DraftScope): Promise<ScopedDraftCasInspectResult>
   load(scope: DraftScope): Promise<ScopedDraftCasEntry | undefined>
   save(
     options: SaveScopedPatchDraftOptions,
@@ -1380,18 +1386,54 @@ const DRAFT_CAS_DELETE_MESSAGES: CasMessages = {
   ambiguous:
     'Could not confirm whether the draft was removed. Reload the draft to verify its current state.',
 }
+const DRAFT_CAS_CORRUPT_STORAGE_MESSAGE = 'The saved local draft failed storage integrity checks.'
+const DRAFT_CAS_CORRUPT_JSON_MESSAGE =
+  'The saved local draft could not be read because its JSON is malformed.'
+const DRAFT_CAS_CORRUPT_SCHEMA_MESSAGE = 'The saved local draft is invalid and could not be loaded.'
+const DRAFT_CAS_CORRUPT_SCOPE_MESSAGE =
+  'The saved local draft belongs to a different scope and could not be loaded.'
 
-function decodeCasDraftEntry(
+function inspectCasDraftEntry(
   expectedKey: string,
   entry: CasKvValue | null,
-): ScopedDraftCasEntry | undefined {
-  if (entry === null || entry.corruptReason !== undefined) {
-    return undefined
+): ScopedDraftCasInspectResult {
+  if (entry === null) {
+    return { status: 'absent' }
   }
-  const parsed = parseStoredPatchDraft(entry.value)
-  return parsed && buildScopedDraftStorageKey(parsed.scope) === expectedKey
-    ? { draft: parsed, revision: entry.revision }
-    : undefined
+  if (entry.corruptReason !== undefined) {
+    const reason = entry.corruptReason.replace(/\s+/g, ' ').trim()
+    return {
+      status: 'corrupt',
+      revision: entry.revision,
+      reason: reason || DRAFT_CAS_CORRUPT_STORAGE_MESSAGE,
+    }
+  }
+  let decoded: unknown
+  try {
+    decoded = JSON.parse(entry.value)
+  } catch {
+    return {
+      status: 'corrupt',
+      revision: entry.revision,
+      reason: DRAFT_CAS_CORRUPT_JSON_MESSAGE,
+    }
+  }
+  const parsed = parseStoredPatchDraft(decoded)
+  if (!parsed) {
+    return {
+      status: 'corrupt',
+      revision: entry.revision,
+      reason: DRAFT_CAS_CORRUPT_SCHEMA_MESSAGE,
+    }
+  }
+  if (buildScopedDraftStorageKey(parsed.scope) !== expectedKey) {
+    return {
+      status: 'corrupt',
+      revision: entry.revision,
+      reason: DRAFT_CAS_CORRUPT_SCOPE_MESSAGE,
+    }
+  }
+  return { status: 'ok', draft: parsed, revision: entry.revision }
 }
 
 async function runDraftCas(
@@ -1429,9 +1471,15 @@ async function runDraftCas(
 
 /** Revision-checked per-scope patch draft store backed by `CasKv`. */
 export function createScopedDraftCasStore(casKv: CasKv): ScopedDraftCasStore {
-  const load = async (scope: DraftScope): Promise<ScopedDraftCasEntry | undefined> => {
+  const inspect = async (scope: DraftScope): Promise<ScopedDraftCasInspectResult> => {
     const key = buildScopedDraftStorageKey(scope)
-    return decodeCasDraftEntry(key, await casKv.get(key))
+    return inspectCasDraftEntry(key, await casKv.get(key))
+  }
+  const load = async (scope: DraftScope): Promise<ScopedDraftCasEntry | undefined> => {
+    const inspected = await inspect(scope)
+    return inspected.status === 'ok'
+      ? { draft: inspected.draft, revision: inspected.revision }
+      : undefined
   }
   const writeDraft = async (
     scope: DraftScope,
@@ -1454,6 +1502,7 @@ export function createScopedDraftCasStore(casKv: CasKv): ScopedDraftCasStore {
       : { ok: true, draft, revision: out.revision }
   }
   return {
+    inspect,
     load,
     async save(options, casOptions) {
       return writeDraft(options.scope, casOptions.ifMatch, buildValidatedScopedPatchDraft(options))
@@ -1466,10 +1515,13 @@ export function createScopedDraftCasStore(casKv: CasKv): ScopedDraftCasStore {
     async list() {
       const entries = await casKv.list(SCOPED_DRAFT_KEY_PREFIX)
       return entries.flatMap((entry) => {
-        const decoded = entry.key.startsWith(SCOPED_DRAFT_KEY_PREFIX)
-          ? decodeCasDraftEntry(entry.key, entry)
-          : undefined
-        return decoded ? [decoded] : []
+        if (!entry.key.startsWith(SCOPED_DRAFT_KEY_PREFIX)) {
+          return []
+        }
+        const inspected = inspectCasDraftEntry(entry.key, entry)
+        return inspected.status === 'ok'
+          ? [{ draft: inspected.draft, revision: inspected.revision }]
+          : []
       })
     },
     async preserveAcrossLifecycle(scope, update, casOptions) {

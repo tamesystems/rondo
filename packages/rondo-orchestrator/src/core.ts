@@ -187,6 +187,7 @@ export {
   type SaveScopedPatchDraftOptions,
   type ScopedDraftCasDeleteResult,
   type ScopedDraftCasEntry,
+  type ScopedDraftCasInspectResult,
   type ScopedDraftCasLifecycleResult,
   type ScopedDraftCasStore,
   type ScopedDraftCasWriteResult,

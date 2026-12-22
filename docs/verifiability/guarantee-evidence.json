@@ -604,6 +604,18 @@
             "name": "lists only valid drafts under SCOPED_DRAFT_KEY_PREFIX without cross-scope bleed and preserves lifecycle via CAS without advancing baseFingerprint"
           },
           {
+            "file": "packages/rondo-orchestrator/src/workbench-doc.test.ts",
+            "name": "escapes :: and % in DraftScope components so distinct scopes never collide on keys or storage"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/workbench-doc.test.ts",
+            "name": "exposes corrupt draft revisions via inspect() and recovers via CAS delete and overwrite"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/workbench-doc.test.ts",
+            "name": "returns absent when missing and ok with draft and revision when valid via inspect()"
+          },
+          {
             "file": "packages/rondo-stacks/src/r6-4d3-data-ops.test.ts",
             "name": "AT1: persists and deletes tx-run and offline-item records via store.data with zero claim/settle/clear calls and no remote-effect wrapper"
           },

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vite-plus/test'
 
+import { createMemoryCasKv, type CasKv } from '@tamesystems/rondo-stacks/core'
+
 import {
   activeWorkbenchPatches,
   applyCanvasCommand,
   applyWorkbenchLifecycleUpdate,
   applyWorkbenchSaveReply,
+  buildDraftScopeKey,
   buildScopedDraftStorageKey,
   buildWorkbenchGitBundle,
   CANVAS_SELECTION_END,
@@ -15,6 +18,7 @@ import {
   commitWorkbenchSave,
   computeSourceFingerprint,
   createOfflineStudioClient,
+  createScopedDraftCasStore,
   currentWireSnapshot,
   deleteScopedDraft,
   diffWorkbenchDocEntries,
@@ -494,6 +498,284 @@ describe('Wave A7-3: Family-discriminated WorkbenchDoc<F> & per-scope patch draf
       expect(reset.server.snapshot).toEqual(submittedSnapshot)
       expect(reset.server.fingerprint).toBe(reply.fingerprint)
       expect(reset.baseFingerprint).toBe(reply.fingerprint)
+    })
+  })
+
+  describe('A10-6c1: Scoped draft key escaping and corrupt CAS draft inspection', () => {
+    it('escapes :: and % in DraftScope components so distinct scopes never collide on keys or storage', async () => {
+      const scopeA: DraftScope = {
+        serverOrigin: 'https://a',
+        environment: 'JDV::1',
+        user: 'U1',
+        componentId: 'orchestration',
+        omwObjectName: 'ORCH_1',
+      }
+      const scopeB: DraftScope = {
+        serverOrigin: 'https://a',
+        environment: 'JDV',
+        user: '1::U1',
+        componentId: 'orchestration',
+        omwObjectName: 'ORCH_1',
+      }
+      const scopePercent: DraftScope = {
+        serverOrigin: 'https://a',
+        environment: 'JDV%3A%3A1',
+        user: 'U1',
+        componentId: 'orchestration',
+        omwObjectName: 'ORCH_1',
+      }
+      const scopeOriginColon: DraftScope = {
+        serverOrigin: 'https://a::jdv',
+        environment: '1',
+        user: 'U1',
+        componentId: 'orchestration',
+        omwObjectName: 'ORCH_1',
+      }
+      const scopeOmwColon: DraftScope = {
+        serverOrigin: 'https://a',
+        environment: 'JDV',
+        user: 'U1',
+        componentId: 'orchestration',
+        omwObjectName: 'ORCH::1',
+      }
+      const scopeOmwPercent: DraftScope = {
+        serverOrigin: 'https://a',
+        environment: 'JDV',
+        user: 'U1',
+        componentId: 'orchestration',
+        omwObjectName: 'ORCH%3A%3A1',
+      }
+
+      const scopes = [
+        scopeA,
+        scopeB,
+        scopePercent,
+        scopeOriginColon,
+        scopeOmwColon,
+        scopeOmwPercent,
+      ]
+      const scopeKeys = scopes.map(buildDraftScopeKey)
+      const storageKeys = scopes.map(buildScopedDraftStorageKey)
+      expect(new Set(scopeKeys).size).toBe(scopes.length)
+      expect(new Set(storageKeys).size).toBe(scopes.length)
+
+      // KeyValueStore persistence: saving scopeA and scopeB never collides or overwrites
+      const kvStore = createSpyStore()
+      const baseSnap = { name: 'ORCH_1', description: 'Original' }
+      const savedA = saveScopedDraft(
+        {
+          scope: scopeA,
+          baselineSnapshot: baseSnap,
+          baseFingerprint: 'fp-a',
+          patches: [{ op: 'set', path: ['description'], value: 'Draft A' }],
+        },
+        kvStore,
+      )
+      const savedB = saveScopedDraft(
+        {
+          scope: scopeB,
+          baselineSnapshot: baseSnap,
+          baseFingerprint: 'fp-b',
+          patches: [{ op: 'set', path: ['description'], value: 'Draft B' }],
+        },
+        kvStore,
+      )
+      expect(savedA.ok).toBe(true)
+      expect(savedB.ok).toBe(true)
+      expect(kvStore.data.size).toBe(2)
+      expect(loadScopedDraft(scopeA, kvStore)?.patches).toEqual([
+        { op: 'set', path: ['description'], value: 'Draft A' },
+      ])
+      expect(loadScopedDraft(scopeB, kvStore)?.patches).toEqual([
+        { op: 'set', path: ['description'], value: 'Draft B' },
+      ])
+
+      // CasKv persistence: saving scopeA and scopeB with ifMatch: null both succeed independently
+      const casStore = createScopedDraftCasStore(createMemoryCasKv())
+      const casA = await casStore.save(
+        {
+          scope: scopeA,
+          baselineSnapshot: baseSnap,
+          baseFingerprint: 'fp-a',
+          patches: [{ op: 'set', path: ['description'], value: 'CAS A' }],
+        },
+        { ifMatch: null },
+      )
+      const casB = await casStore.save(
+        {
+          scope: scopeB,
+          baselineSnapshot: baseSnap,
+          baseFingerprint: 'fp-b',
+          patches: [{ op: 'set', path: ['description'], value: 'CAS B' }],
+        },
+        { ifMatch: null },
+      )
+      expect(casA.ok).toBe(true)
+      expect(casB.ok).toBe(true)
+      expect((await casStore.load(scopeA))?.draft.patches).toEqual([
+        { op: 'set', path: ['description'], value: 'CAS A' },
+      ])
+      expect((await casStore.load(scopeB))?.draft.patches).toEqual([
+        { op: 'set', path: ['description'], value: 'CAS B' },
+      ])
+    })
+
+    it('exposes corrupt draft revisions via inspect() and recovers via CAS delete and overwrite', async () => {
+      const kv = createMemoryCasKv()
+      const store = createScopedDraftCasStore(kv)
+      const scope: DraftScope = {
+        serverOrigin: 'https://ais.example.test',
+        environment: 'JDV920',
+        user: 'ALICE',
+        componentId: 'orchestration',
+        omwObjectName: 'ORCH_CORRUPT_RECOVERY',
+      }
+      const key = buildScopedDraftStorageKey(scope)
+      const validOptions = {
+        scope,
+        baselineSnapshot: { name: 'ORCH_CORRUPT_RECOVERY', description: 'Original' },
+        baseFingerprint: 'fp-clean',
+        patches: [{ op: 'set', path: ['description'], value: 'Recovered' }] as const,
+        savedAt: '2026-12-22T12:00:00Z',
+      }
+
+      // 1. Corrupt JSON entry: inspect returns revision + reason; CAS delete clears it cleanly
+      const seededCorrupt = kv.seedRaw(key, '{not-valid-json')
+      const inspectedCorrupt = await store.inspect(scope)
+      expect(inspectedCorrupt.status).toBe('corrupt')
+      if (inspectedCorrupt.status !== 'corrupt') {
+        throw new Error('Expected corrupt status for malformed JSON')
+      }
+      expect(inspectedCorrupt.revision).toBe(seededCorrupt.revision)
+      expect(inspectedCorrupt.reason.trim().length).toBeGreaterThan(0)
+      expect(inspectedCorrupt.reason).not.toContain('\n')
+
+      // Without the corrupt revision, ifMatch: null conflicts instead of clobbering
+      const wedgedSave = await store.save(validOptions, { ifMatch: null })
+      expect(wedgedSave).toMatchObject({ ok: false, reason: 'conflict' })
+
+      const cleared = await store.delete(scope, { ifMatch: inspectedCorrupt.revision })
+      expect(cleared).toEqual({ ok: true })
+      expect(await store.inspect(scope)).toEqual({ status: 'absent' })
+
+      // 2. Schema-invalid draft JSON: inspect returns revision + reason; CAS save overwrites cleanly
+      const seededInvalid = kv.seedRaw(
+        key,
+        JSON.stringify({ schemaVersion: 2, scope, patches: [] }),
+      )
+      const inspectedInvalid = await store.inspect(scope)
+      expect(inspectedInvalid.status).toBe('corrupt')
+      if (inspectedInvalid.status !== 'corrupt') {
+        throw new Error('Expected corrupt status for schema-invalid draft')
+      }
+      expect(inspectedInvalid.revision).toBe(seededInvalid.revision)
+      expect(inspectedInvalid.reason.trim().length).toBeGreaterThan(0)
+      expect(inspectedInvalid.reason).not.toContain('\n')
+
+      const overwritten = await store.save(validOptions, { ifMatch: inspectedInvalid.revision })
+      expect(overwritten.ok).toBe(true)
+      if (!overwritten.ok) {
+        throw new Error('Expected CAS overwrite of schema-invalid draft to succeed')
+      }
+      expect(overwritten.revision).not.toBe(seededInvalid.revision)
+      expect(await store.inspect(scope)).toEqual({
+        status: 'ok',
+        draft: overwritten.draft,
+        revision: overwritten.revision,
+      })
+
+      // 3. Scope-mismatched payload under scope key also reports corrupt with its revision
+      const otherScope: DraftScope = { ...scope, user: 'BOB' }
+      const mismatchedPayload = JSON.stringify({ ...overwritten.draft, scope: otherScope })
+      const seededMismatch = kv.seedRaw(key, mismatchedPayload)
+      const inspectedMismatch = await store.inspect(scope)
+      expect(inspectedMismatch.status).toBe('corrupt')
+      if (inspectedMismatch.status !== 'corrupt') {
+        throw new Error('Expected corrupt status for scope-mismatched draft')
+      }
+      expect(inspectedMismatch.revision).toBe(seededMismatch.revision)
+      expect(inspectedMismatch.reason.trim().length).toBeGreaterThan(0)
+      expect(await store.delete(scope, { ifMatch: inspectedMismatch.revision })).toEqual({
+        ok: true,
+      })
+
+      // 4. Storage-flagged corruptReason on CasKvValue preserves revision and reason
+      const flaggedKv: CasKv = {
+        get: async () => ({
+          value: '{}',
+          revision: 'rev-crc-bad',
+          corruptReason: 'Checksum mismatch on stored draft',
+        }),
+        list: async () => [],
+        cas: async (_k, expected, _v) =>
+          expected === 'rev-crc-bad'
+            ? { status: 'committed', revision: null }
+            : { status: 'conflict' },
+      }
+      const flaggedStore = createScopedDraftCasStore(flaggedKv)
+      const inspectedFlagged = await flaggedStore.inspect(scope)
+      expect(inspectedFlagged).toEqual({
+        status: 'corrupt',
+        revision: 'rev-crc-bad',
+        reason: 'Checksum mismatch on stored draft',
+      })
+      expect(await flaggedStore.delete(scope, { ifMatch: 'rev-crc-bad' })).toEqual({ ok: true })
+
+      const blankReasonStore = createScopedDraftCasStore({
+        get: async () => ({
+          value: '{}',
+          revision: 'rev-blank-reason',
+          corruptReason: '   ',
+        }),
+        list: async () => [],
+        cas: async () => ({ status: 'committed', revision: null }),
+      })
+      const inspectedBlank = await blankReasonStore.inspect(scope)
+      expect(inspectedBlank.status).toBe('corrupt')
+      if (inspectedBlank.status !== 'corrupt') {
+        throw new Error('Expected corrupt status for blank corruptReason')
+      }
+      expect(inspectedBlank.revision).toBe('rev-blank-reason')
+      expect(inspectedBlank.reason.trim().length).toBeGreaterThan(0)
+      expect(inspectedBlank.reason).not.toContain('\n')
+    })
+
+    it('returns absent when missing and ok with draft and revision when valid via inspect()', async () => {
+      const store = createScopedDraftCasStore(createMemoryCasKv())
+      const scope: DraftScope = {
+        serverOrigin: 'https://ais.example.test',
+        environment: 'JDV920',
+        user: 'ALICE',
+        componentId: 'data_request',
+        omwObjectName: 'SREQ_9001',
+      }
+
+      expect(await store.inspect(scope)).toEqual({ status: 'absent' })
+
+      const saved = await store.save(
+        {
+          scope,
+          baselineSnapshot: { name: 'SREQ_9001', targetName: 'F41021' },
+          baseFingerprint: 'fp-1',
+          patches: [{ op: 'set', path: ['targetName'], value: 'F4102' }],
+          lifecycle: 'reserved',
+          savedAt: '2026-12-22T12:15:00Z',
+        },
+        { ifMatch: null },
+      )
+      expect(saved.ok).toBe(true)
+      if (!saved.ok) {
+        throw new Error('Expected initial draft save to succeed')
+      }
+
+      expect(await store.inspect(scope)).toEqual({
+        status: 'ok',
+        draft: saved.draft,
+        revision: saved.revision,
+      })
+
+      expect(await store.delete(scope, { ifMatch: saved.revision })).toEqual({ ok: true })
+      expect(await store.inspect(scope)).toEqual({ status: 'absent' })
     })
   })
 })
