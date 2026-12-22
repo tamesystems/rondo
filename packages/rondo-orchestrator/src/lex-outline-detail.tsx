@@ -157,7 +157,12 @@ function renderOutlineNode(s: Stmt, count: N, ctx: RowCtx): RN {
   const cIc = ic(isCol ? 'chevronRight' : 'chevronDown', 12)
   const chev = hasBr ? btn('ghost', cIc, () => onTog(key), cX) : null
   const cnt = isCol && s.childCount > 0 ? spn(plural(s.childCount, 'statement'), tabCss) : null
-  const [lnS, icS] = [spn(String(s.lineNumber), lineCss), ic(iconOf(s), 14, C.brand)]
+  const lnS = spn(String(s.lineNumber), lineCss)
+  const icS = (
+    <span data-lex-stmt-icon="" mix={stmtIcCss}>
+      {ic(iconOf(s), 14, C.brand)}
+    </span>
+  )
   const tP = { variant: 'bare' as const, fullWidth: true, pressed: isSel, onToggle: () => onSel(s) }
   const mv = (o: -1 | 1) =>
     emit(M.patchLexMoveStatement(raw, s.listPath, s.indexInList, s.indexInList + o))
@@ -171,7 +176,12 @@ function renderOutlineNode(s: Stmt, count: N, ctx: RowCtx): RN {
   const onK = on<HTMLDivElement, 'keydown'>('keydown', (e) => handleRowKey(e, raw, s, ro, emit))
   const mix = [rowCss, ...(isSel ? [tintCss] : []), onK]
   const tb = <Tb {...tP}>{<span mix={fxCss}>{[lnS, icS, spn(s.summary, sumCss), cnt]}</span>}</Tb>
-  const row = dBox({ ...rA, ...rB, style: pad(s.depth), mix }, [chev, box(mainCss, tb), acts])
+  const slot = (
+    <span data-lex-chevron-slot="true" mix={chevCss}>
+      {chev}
+    </span>
+  )
+  const row = dBox({ ...rA, ...rB, style: pad(s.depth), mix }, [slot, box(mainCss, tb), acts])
   const brs = (hasBr && !isCol ? s.branches : [])
     .filter((b) => b.statements.length > 0 || b.condition)
     .map((b) => {
@@ -305,9 +315,11 @@ export function renderLexStatementDetail(props: LexStatementDetailProps): RN {
   return dBox({ ...detA, mix: col12Css }, kids)
 }
 
-const g1 = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0 } as const
+const g0 = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0 } as const
+const g1 = { ...g0, '& > *': { minWidth: 0 } } as const
 const fx = { display: 'flex', alignItems: 'center', gap: '8px' } as const
-const tr = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } as const
+const clip = { overflow: 'hidden', textOverflow: 'ellipsis' } as const
+const tr = { ...clip, minWidth: 0, whiteSpace: 'nowrap' } as const
 const tab = { fontSize: T.xs, color: C.textSecondary, fontVariantNumeric: 'tabular-nums' } as const
 const bd = `1px solid ${C.border}`
 const g2 = { '@container (min-width: 600px)': { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' } }
@@ -322,6 +334,12 @@ const lineCss = css({ ...tab, minWidth: '20px', textAlign: 'end', flexShrink: 0 
 const monoCss = css({ fontFamily: font.mono, fontSize: T.xxs, color: C.textSecondary })
 const rowCss = css({ ...fx, minHeight: D.rowHeight, minWidth: 0, padding: '4px', borderBottom: bd })
 const [tintCss, mainCss] = [css({ background: C.brandTint }), css({ minWidth: 0, flex: 1 })]
+const chevCss = css({
+  width: '24px',
+  flexShrink: 0,
+  '& button': { width: '24px', minWidth: 0, padding: 0 },
+})
+const stmtIcCss = css({ display: 'inline-flex', width: '14px', flexShrink: 0 })
 const actsCss = css({ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 })
 const brLblCss = css({ ...tab, fontWeight: 600, padding: '4px 0', borderBottom: bd })
 const addWrapCss = css({ position: 'relative', display: 'grid', gap: '8px', justifyItems: 'start' })

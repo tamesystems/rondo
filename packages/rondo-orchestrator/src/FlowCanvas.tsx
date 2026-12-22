@@ -597,9 +597,6 @@ function renderStepBadges(
       {(step.retryCount ?? 0) > 0 ? (
         <StatusBadge tone="warning" icon="rotate" label={`Retry ×${step.retryCount}`} />
       ) : null}
-      {step.errorHandler ? (
-        <StatusBadge tone="danger" icon="alert" label={`On Error → ${step.errorHandler}`} />
-      ) : null}
       {renderTimingBadge(timing)}
       {isTraced && !timing ? <StatusBadge tone="success" icon="check" label="Traced" /> : null}
       {lineageRefs.length > 0 ? (
@@ -931,17 +928,94 @@ function endPills(doc: OrchestrationDocument): readonly string[] {
   return [...(outputs > 0 ? [plural(outputs, 'output')] : []), ...(hasScr ? ['Output script'] : [])]
 }
 
-function renderTerminalPills(pills: readonly string[], missing: number, emptyLine: string) {
+interface CardPill {
+  readonly label: string
+  readonly tone?: Tone
+}
+
+/** Pills never truncate: those past the estimated lines fold into a `+N` pill that names them. */
+function renderFoldedPills(
+  pills: readonly CardPill[],
+  width: number,
+  lines = 1,
+  lead = 0,
+): RemixNode {
+  let used = lead
+  let line = 1
+  let shown = 0
+  for (const [index, pill] of pills.entries()) {
+    const size = pill.label.length * 6.5 + (pill.tone ? 44 : 24)
+    const reserve = line === lines && index + 1 < pills.length ? 36 : 0
+    if (used > 0 && used + size + reserve > width) {
+      if (line < lines) {
+        line += 1
+        used = 0
+      } else if (shown > 0) {
+        break
+      }
+    }
+    used += size
+    shown += 1
+  }
+  const folded = pills.slice(shown).map((pill) => pill.label)
   return (
     <>
-      {missing > 0 ? <StatusBadge tone="danger" icon="alert" label={`${missing} missing`} /> : null}
+      {pills.slice(0, shown).map((pill) => (
+        <span key={pill.label} data-pill-no-clip="true" mix={pillKeep}>
+          {pill.tone ? (
+            <StatusBadge tone={pill.tone} icon="alert" label={pill.label} />
+          ) : (
+            <span mix={summaryPill}>{pill.label}</span>
+          )}
+        </span>
+      ))}
+      {folded.length > 0 ? (
+        <span
+          data-pill-more="true"
+          title={folded.join(', ')}
+          aria-label={folded.join(', ')}
+          mix={[summaryPill, pillKeep]}
+        >
+          {`+${folded.length}`}
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+function renderTerminalPills(pills: readonly string[], missing: number, emptyLine: string) {
+  // A 220px stadium holds one pill beside the title, and the missing badge takes that place.
+  const tight = missing > 0 ? 0 : 1
+  return (
+    <>
+      {missing > 0 ? (
+        <span data-pill-no-clip="true" mix={pillKeep}>
+          <StatusBadge tone="danger" icon="alert" label={`${missing} missing`} />
+        </span>
+      ) : null}
       {pills.map((pill, idx) => (
-        <span key={pill} mix={[summaryPill, ...(idx >= 2 ? [pillHideNarrow] : [])]}>
+        <span
+          key={pill}
+          data-pill-no-clip="true"
+          mix={[
+            summaryPill,
+            noShrink,
+            ...(idx >= 2 ? [pillHideNarrow] : []),
+            ...(idx >= tight ? [pillHideTight] : []),
+          ]}
+        >
           {pill}
         </span>
       ))}
       {pills.length > 2 ? (
-        <span mix={[summaryPill, pillMoreNarrow]} aria-hidden="true">{`+${pills.length - 2}`}</span>
+        <span mix={[summaryPill, noShrink, pillMoreNarrow]} aria-hidden="true">
+          {`+${pills.length - 2}`}
+        </span>
+      ) : null}
+      {pills.length > tight ? (
+        <span mix={[summaryPill, noShrink, pillMoreTight]} aria-hidden="true">
+          {`+${pills.length - tight}`}
+        </span>
       ) : null}
       {pills.length === 0 && missing === 0 ? <span mix={metaMuted}>{emptyLine}</span> : null}
     </>
@@ -1343,16 +1417,34 @@ function createFlowReflow() {
 
 const flagAttr = (on: boolean): 'true' | undefined => (on ? 'true' : undefined)
 
-function renderUnmappedBadge(count = 0): RemixNode {
-  return count > 0 ? <StatusBadge tone="danger" icon="alert" label={`${count} unmapped`} /> : null
+function renderHandlerLine(handler: string): RemixNode {
+  return (
+    <span mix={handlerLine}>
+      <StatusBadge tone="warning" icon="alert" label={`Runs ${handler} on failure`} />
+    </span>
+  )
+}
+
+function stepCardPills(step: OrchestrationStepNode, unmapped: number): readonly CardPill[] {
+  const mappings = step.transformations.length
+  const needsComponent = !step.udoName && getStepKindSpec(step.type)?.componentId !== undefined
+  const all: readonly (CardPill | false)[] = [
+    needsComponent && { label: 'Choose a component', tone: 'warning' },
+    unmapped > 0 && { label: `${unmapped} unmapped`, tone: 'danger' },
+    mappings > 0 && { label: plural(mappings, 'mapping') },
+    Boolean(step.iterateOver) && { label: 'Repeats per row' },
+    step.continueOnError === true && { label: 'Continues on error', tone: 'warning' },
+    step.extra['fireAndForget'] === true && { label: "Doesn't wait" },
+  ]
+  return all.filter((pill) => pill !== false)
 }
 
 function renderStageStepMetaRow(
   step: OrchestrationStepNode,
   isReadOnly: boolean,
   readOnlyMarking: string,
-  unmappedCounts: ReadonlyMap<StepKey, number> | undefined,
-  key: StepKey,
+  unmapped: number,
+  width: number,
 ): RemixNode {
   if (isReadOnly) {
     return (
@@ -1361,20 +1453,20 @@ function renderStageStepMetaRow(
       </span>
     )
   }
-  const mappings = step.transformations.length
+  const chip = step.udoName ? Math.min(step.udoName.length * 7 + 12, CHIP_MAX) + 8 : 0
+  // Card padding and border take 26px. Without a failure handler, pills may use its line too.
+  const lines = step.errorHandler ? 1 : 2
   return (
     <>
-      {step.udoName ? <code mix={codeChip}>{step.udoName}</code> : null}
-      {!step.udoName && getStepKindSpec(step.type)?.componentId !== undefined ? (
-        <StatusBadge tone="warning" icon="alert" label="Choose a component" />
-      ) : null}
-      {renderUnmappedBadge(unmappedCounts?.get(key))}
-      {mappings > 0 ? <span mix={summaryPill}>{plural(mappings, 'mapping')}</span> : null}
-      {step.iterateOver ? <span mix={summaryPill}>Repeats per row</span> : null}
-      {step.continueOnError ? (
-        <StatusBadge tone="warning" icon="alert" label="Continues on error" />
-      ) : null}
-      {step.extra['fireAndForget'] === true ? <span mix={summaryPill}>Doesn't wait</span> : null}
+      <span mix={metaLine}>
+        {step.udoName ? (
+          <code mix={codeChip} title={step.udoName}>
+            {step.udoName}
+          </code>
+        ) : null}
+        {renderFoldedPills(stepCardPills(step, unmapped), width - 26, lines, chip)}
+      </span>
+      {step.errorHandler ? renderHandlerLine(step.errorHandler) : null}
     </>
   )
 }
@@ -1475,7 +1567,13 @@ function renderStageStepCard(
         {renderStepCardText(step)}
       </ToggleButton>
       <div mix={stepMetaRow}>
-        {renderStageStepMetaRow(step, isReadOnly, readOnlyMarking, ctx.stepUnmappedCounts, key)}
+        {renderStageStepMetaRow(
+          step,
+          isReadOnly,
+          readOnlyMarking,
+          ctx.stepUnmappedCounts?.get(key) ?? 0,
+          box.width,
+        )}
       </div>
     </article>
   )
@@ -1607,14 +1705,26 @@ function renderFlowStage(
       style={{ position: 'absolute', left: -10000, width: 220, visibility: 'hidden' }}
       mix={[stageCardLayout, stepCard, ref((node: HTMLDivElement) => measureSampleCard(node, ctx))]}
     >
-      <StatusBadge tone="neutral" icon="list" label="Step" />
-      <ToggleButton variant="card" pressed={false} onToggle={() => undefined}>
-        <span mix={stepTitle}>Sample step title</span>
-        <span mix={stepDesc}>Sample description</span>
+      <div mix={stepTopBar}>
+        <div mix={stepBadgeGroup}>
+          <StatusBadge tone="neutral" icon="list" label="Business Function" />
+        </div>
+        <div mix={cardInlineActions}>
+          <span mix={cardMiniBtn}>Actions</span>
+          <span mix={cardInspectBtn}>Open component</span>
+        </div>
+      </div>
+      <ToggleButton variant="bare" tabIndex={-1} pressed={false} onToggle={() => undefined}>
+        <span mix={stepCardBody}>
+          <span mix={stepTitle}>Sample step title</span>
+          <span mix={stepDesc}>Sample description</span>
+        </span>
       </ToggleButton>
       <div mix={stepMetaRow}>
-        <StatusBadge tone="warning" icon="alert" label="Choose a component" />
-        <span mix={summaryPill}>1 mapping</span>
+        <span mix={metaLine}>
+          {renderFoldedPills([{ label: 'Choose a component', tone: 'warning' }], 0)}
+        </span>
+        {renderHandlerLine('a handler')}
       </div>
     </div>
   )
@@ -2664,6 +2774,34 @@ const canvasStage = css({
   backgroundSize: '20px 20px',
   overflowX: 'auto',
 })
+const truncate = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } as const
+const CHIP_MAX = 120
+const pillKeep = css({ display: 'inline-flex', flex: '0 0 auto' })
+const metaLine = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '4px 8px',
+  minWidth: 0,
+})
+const handlerLine = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  justifyItems: 'start',
+  minWidth: 0,
+  '& > span': { minWidth: 0 },
+})
+const noShrink = css({ flex: '0 0 auto' })
+const pillHideNarrow = css({ '@container (max-width: 480px)': { display: 'none' } })
+const pillHideTight = css({ '@container (max-width: 300px)': { display: 'none' } })
+const pillMoreNarrow = css({
+  display: 'none',
+  '@container (min-width: 301px) and (max-width: 480px)': { display: 'inline-flex' },
+})
+const pillMoreTight = css({
+  display: 'none',
+  '@container (max-width: 300px)': { display: 'inline-flex' },
+})
 const terminalNode = css({
   containerType: 'inline-size',
   boxSizing: 'border-box',
@@ -2679,11 +2817,6 @@ const terminalNode = css({
   '&:hover': { borderColor: color.brand },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
   '@media (forced-colors: active)': { border: '1px solid CanvasText' },
-})
-const pillHideNarrow = css({ '@container (max-width: 480px)': { display: 'none' } })
-const pillMoreNarrow = css({
-  display: 'none',
-  '@container (max-width: 480px)': { display: 'inline-flex' },
 })
 const stepCardBody = css({
   display: 'grid',
@@ -2759,6 +2892,7 @@ const stepBadgeGroup = css({
   alignItems: 'center',
   gap: '5px',
   minWidth: 0,
+  '& > span': { minWidth: 0 },
 })
 const cardInlineActions = css({
   display: 'inline-flex',
@@ -2915,15 +3049,23 @@ const stepCardLineageHit = css({
 const stepCardDimmed = css({
   opacity: 0.42,
 })
-const stepTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
-const stepDesc = css({ fontSize: typeScale.xs, color: color.textSecondary, lineHeight: 1.35 })
-const stepMetaRow = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  gap: '8px',
+const stepTitle = css({
+  ...truncate,
+  fontSize: typeScale.sm,
+  fontWeight: 600,
+  color: color.text,
 })
+const stepDesc = css({
+  ...truncate,
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
+  lineHeight: 1.35,
+})
+const stepMetaRow = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '4px' })
 const codeChip = css({
+  ...truncate,
+  flex: '0 1 auto',
+  maxWidth: `${CHIP_MAX}px`,
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
   padding: '1px 6px',
@@ -2933,6 +3075,7 @@ const codeChip = css({
 })
 const metaMuted = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const readOnlyMark = css({
+  ...truncate,
   fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
@@ -2967,7 +3110,7 @@ const stageWorld = css({
 })
 const stageCardLayout = css({
   '& div': { flexWrap: 'nowrap', minWidth: 0, overflow: 'hidden' },
-  '& span, & code': { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+  '& span, & code': { whiteSpace: 'nowrap' },
   '& [data-reveal-on-active]': { opacity: 0 },
   '&:hover [data-reveal-on-active], &:focus-within [data-reveal-on-active]': { opacity: 1 },
   '&[data-selected] [data-reveal-on-active]': { opacity: 1 },

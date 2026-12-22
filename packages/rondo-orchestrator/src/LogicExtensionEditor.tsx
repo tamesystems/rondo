@@ -1558,9 +1558,16 @@ export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) 
   }
 }
 
-const rootCol = css({ display: 'grid', gap: '12px', minWidth: 0 })
+const rootCol = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  minWidth: 0,
+  gap: '12px',
+})
 const flatSection = css({
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  minWidth: 0,
   gap: '9px',
   paddingTop: '12px',
   borderTop: `1px solid ${color.border}`,
@@ -1576,9 +1583,16 @@ const rowBetween = css({
 })
 const chipGroup = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
 const chipRow = css({ display: 'flex', flexWrap: 'wrap', gap: '5px' })
-const stmtList = css({ display: 'grid', gap: '6px' })
+const stmtList = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  minWidth: 0,
+  gap: '6px',
+})
 const stmtCard = css({
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  minWidth: 0,
   gap: '6px',
   padding: '8px 10px',
   borderRadius: '7px',
@@ -1699,17 +1713,27 @@ const menuItemBtn = css({
 })
 const editorBody = css({
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  minWidth: 0,
   gap: '8px',
   paddingTop: '8px',
   borderTop: `1px solid ${color.border}`,
 })
 const fieldGrid = css({
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))',
+  minWidth: 0,
+  '& > *': { minWidth: 0 },
   gap: '8px',
 })
 const subList = css({ display: 'grid', gap: '5px' })
-const mapInlineRow = css({ display: 'flex', alignItems: 'center', gap: '6px' })
+const mapInlineRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+  minWidth: 0,
+})
 const schemaColChip = css({
   appearance: 'none',
   padding: '3px 7px',
@@ -1725,6 +1749,8 @@ const schemaColChip = css({
 const nestedGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+  minWidth: 0,
+  '& > *': { minWidth: 0 },
   gap: '8px',
   paddingTop: '4px',
   '@media (max-width: 720px)': { gridTemplateColumns: '1fr' },
@@ -1768,7 +1794,9 @@ const monoChip = css({
 })
 const simInputRow = css({
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(min(140px, 100%), 1fr))',
+  minWidth: 0,
+  '& > *': { minWidth: 0 },
   gap: '6px',
 })
 const simInputChip = css({
