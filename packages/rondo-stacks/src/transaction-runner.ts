@@ -1,7 +1,4 @@
 import {
-  AttemptConflictError,
-  checkClaimedAttemptAuthority,
-  isBlockingStatus,
   runDurableEffect,
   type ClaimedAttempt,
   type JournalStore,
@@ -15,7 +12,7 @@ import {
   type StackBlobStore,
 } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
-import { classifyThrown, isThrownNotSentRejection } from './classify.ts'
+import { classifyThrown } from './classify.ts'
 import {
   compileMediaObjectUploadIntent,
   executeIntent,
@@ -29,13 +26,11 @@ import {
 import {
   bindingResultToDispatchResult,
   compileBindingWriteIntent,
-  type InvokeBindingReplied,
   type InvokeBindingResult,
 } from './invoke-binding.ts'
 import {
   bestEffortReleaseTerminalRecord,
   createStackMutationJournalStore,
-  createUniqueToken,
 } from './mutation-checkpoint-journal.ts'
 import {
   captureTransactionStepOutput,
@@ -52,6 +47,9 @@ import {
 } from './mutation-journal.ts'
 import { buildOrchestrationPayload, validateRepeatingPayloadLimits } from './payload.ts'
 import { freezeJsonClone } from './prepared-dispatch.ts'
+import { areStepPrerequisitesConfirmed, type ImmutableRunPlan } from './project-run.ts'
+import { runChildEffect, type RunChildEffectResult } from './run-child-effect.ts'
+import { extractStepDependencies } from './run-plan.ts'
 import type {
   MutationBinding,
   OrchestrationBinding,
@@ -67,6 +65,9 @@ import { executeFreshnessStep } from './transaction-freshness.ts'
 // Every mutating orchestration step, binary Media Object upload, and `forEach` unit executes
 // through `@tamesystems/durable-effects` `runDurableEffect` with revision-checked run commits,
 // guaranteeing atomic claim-before-dispatch and zero automatic replay on unconfirmed writes.
+
+const runRetainedEffect: typeof runDurableEffect = (opts) =>
+  runDurableEffect({ ...opts, terminal: 'retain' })
 
 export interface TransactionExecutionHooks {
   readonly spec: StackSpec
@@ -287,36 +288,6 @@ function prepareOrchestrationStepPayload(
   }
 }
 
-async function handleStepClaimConflict(
-  run: JournalRunRecord,
-  stepIndex: number,
-  scopeKey: string,
-  store: JournalStore,
-  caught: unknown,
-  hooks: TransactionExecutionHooks,
-): Promise<{ readonly run: JournalRunRecord; readonly ok: false }> {
-  const message = caught instanceof Error ? caught.message : String(caught)
-  if (caught instanceof AttemptConflictError) {
-    let blockingToken:
-      | { readonly scopeKey: string; readonly attemptId: string; readonly revision: string }
-      | undefined
-    try {
-      const existing = await store.read(scopeKey)
-      if (existing !== null && isBlockingStatus(existing.status)) {
-        blockingToken = {
-          scopeKey: existing.scopeKey,
-          attemptId: existing.attemptId,
-          revision: existing.revision,
-        }
-      }
-    } catch {
-      // Fall back to conflict error details without re-sending.
-    }
-    return haltStepRun(run, stepIndex, true, message, hooks, blockingToken)
-  }
-  return haltStepRun(run, stepIndex, false, message, hooks)
-}
-
 async function settleConfirmedOrchestrationStep(options: {
   readonly dispatchedRun: JournalRunRecord
   readonly stepIndex: number
@@ -397,9 +368,7 @@ interface OrchestrationStepDispatchOutput {
 }
 
 async function settleOrchestrationStepOutcome(options: {
-  readonly effectResult: Awaited<
-    ReturnType<typeof runDurableEffect<unknown, OrchestrationStepDispatchOutput>>
-  >
+  readonly effectResult: RunChildEffectResult<unknown, OrchestrationStepDispatchOutput | undefined>
   readonly dispatchedRun: JournalRunRecord
   readonly stepIndex: number
   readonly step: Extract<TransactionStepSpec, { kind: 'orchestration' }>
@@ -407,12 +376,19 @@ async function settleOrchestrationStepOutcome(options: {
   readonly hooks: TransactionExecutionHooks
 }): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean }> {
   const { effectResult, dispatchedRun, stepIndex, step, store, hooks } = options
-  const receiptToken = {
-    scopeKey: effectResult.record.scopeKey,
-    attemptId: effectResult.record.attemptId,
-    revision: effectResult.record.revision,
+  if (effectResult.kind === 'conflict' || effectResult.kind === 'error') {
+    const token = effectResult.kind === 'conflict' ? effectResult.blockingToken : undefined
+    return haltStepRun(
+      dispatchedRun,
+      stepIndex,
+      effectResult.kind === 'conflict',
+      effectResult.message,
+      hooks,
+      token,
+    )
   }
-  if (effectResult.outcome === 'rejected') {
+  const receiptToken = effectResult.token
+  if (effectResult.kind === 'rejected') {
     const halted = await haltStepRun(
       dispatchedRun,
       stepIndex,
@@ -423,7 +399,7 @@ async function settleOrchestrationStepOutcome(options: {
     await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
     return halted
   }
-  if (effectResult.outcome === 'uncertain') {
+  if (effectResult.kind === 'uncertain') {
     return haltStepRun(
       dispatchedRun,
       stepIndex,
@@ -437,8 +413,8 @@ async function settleOrchestrationStepOutcome(options: {
     dispatchedRun,
     stepIndex,
     step,
-    reply: effectResult.output.reply,
-    extracted: effectResult.output.extracted,
+    reply: effectResult.output?.reply,
+    extracted: effectResult.output?.extracted,
     message: effectResult.message ?? 'OK',
     store,
     receiptToken,
@@ -483,102 +459,63 @@ async function executeOrchestrationStep(
           preparedPayload: frozenPayload as ReturnType<typeof buildOrchestrationPayload>,
         })
       : undefined
-  let effectResult: Awaited<
-    ReturnType<
-      typeof runDurableEffect<
+  const effectResult = await runChildEffect<unknown, OrchestrationStepDispatchOutput>({
+    store,
+    scopeKey,
+    attemptPrefix: 'txs',
+    runEffect: runRetainedEffect,
+    payload: {
+      runId: run.runId,
+      stepId: step.id,
+      orchestration: binding.name,
+      inputs: frozenInputs,
+      payload: frozenPayload,
+      ...(intent !== undefined ? { intent } : {}),
+    },
+    admit: hooks.beforeStepSend,
+    allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
+    clock: hooks.env.now,
+    onClaimed: async (attempt) => {
+      const nextDispatched = updateJournalStep(
+        run,
+        stepIndex,
         {
-          readonly runId: string
-          readonly stepId: string
-          readonly orchestration: string
-          readonly inputs: Readonly<Record<string, unknown>>
-          readonly payload: unknown
-          readonly intent?: DurableWriteIntent | undefined
+          status: 'pending',
+          attempts: prevAttempts + 1,
+          scopeKey: attempt.scopeKey,
+          attemptId: attempt.attemptId,
+          revision: attempt.revision,
+          preparedInputs: frozenInputs,
+          preparedPayload: frozenPayload,
+          message: undefined,
         },
-        InvokeBindingReplied & { readonly stepOutput: unknown }
-      >
-    >
-  >
-  try {
-    effectResult = await runDurableEffect({
-      store,
-      scopeKey,
-      attemptId: createUniqueToken('txs'),
-      payload: {
-        runId: run.runId,
-        stepId: step.id,
-        orchestration: binding.name,
-        inputs: frozenInputs,
-        payload: frozenPayload,
-        ...(intent !== undefined ? { intent } : {}),
-      },
-      admit: hooks.beforeStepSend,
-      allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-      terminal: 'retain',
-      clock: hooks.env.now,
-      createId: () => createUniqueToken('txs-rev'),
-      isRejectedError: isThrownNotSentRejection,
-      dispatch: async (attempt) => {
-        const nextDispatched = updateJournalStep(
-          run,
-          stepIndex,
-          {
-            status: 'pending',
-            attempts: prevAttempts + 1,
-            scopeKey: attempt.scopeKey,
-            attemptId: attempt.attemptId,
-            revision: attempt.revision,
-            preparedInputs: frozenInputs,
-            preparedPayload: frozenPayload,
-            message: undefined,
+        { status: 'running', currentStepIndex: stepIndex },
+        hooks.env.now(),
+      )
+      const committed = await commitJournalRunAsync(nextDispatched, hooks.env, {
+        expectedRevision: run.revision,
+      })
+      dispatchedRun = committed.run
+      hooks.onRunUpdated(committed.run, committed.activeRuns)
+    },
+    dispatch: async (attempt) => {
+      const invoked =
+        binding.mode === 'mutation'
+          ? await hooks.invokeMutationStep(binding, attempt)
+          : await hooks.invokeQueryStep(binding, frozenInputs, frozenPayload)
+      const dispatched = bindingResultToDispatchResult(invoked)
+      if (dispatched.outcome === 'confirmed') {
+        return {
+          ...dispatched,
+          output: {
+            ...dispatched.output,
+            stepOutput: captureStepOutput(dispatched.output.reply, dispatched.output.extracted),
           },
-          { status: 'running', currentStepIndex: stepIndex },
-          hooks.env.now(),
-        )
-        try {
-          const committed = await commitJournalRunAsync(nextDispatched, hooks.env, {
-            expectedRevision: run.revision,
-          })
-          dispatchedRun = committed.run
-          hooks.onRunUpdated(committed.run, committed.activeRuns)
-        } catch (commitError: unknown) {
-          return {
-            outcome: 'rejected',
-            dispatch: 'not-sent',
-            error: commitError,
-            message: commitError instanceof Error ? commitError.message : String(commitError),
-          }
         }
-        if (binding.mode !== 'mutation') {
-          const authority = checkClaimedAttemptAuthority(attempt)
-          if (!authority.ok) {
-            return {
-              outcome: 'rejected',
-              dispatch: 'not-sent',
-              error: authority.cause,
-              message: authority.detail,
-            }
-          }
-        }
-        const invoked =
-          binding.mode === 'mutation'
-            ? await hooks.invokeMutationStep(binding, attempt)
-            : await hooks.invokeQueryStep(binding, frozenInputs, frozenPayload)
-        const dispatched = bindingResultToDispatchResult(invoked)
-        if (dispatched.outcome === 'confirmed') {
-          return {
-            ...dispatched,
-            output: {
-              ...dispatched.output,
-              stepOutput: captureStepOutput(dispatched.output.reply, dispatched.output.extracted),
-            },
-          }
-        }
-        return dispatched
-      },
-    })
-  } catch (caught: unknown) {
-    return handleStepClaimConflict(run, stepIndex, scopeKey, store, caught, hooks)
-  }
+      }
+      return dispatched
+    },
+  })
 
   return settleOrchestrationStepOutcome({
     effectResult,
@@ -609,15 +546,32 @@ async function settleSingleUploadedBlob(options: {
   readonly store: JournalStore
   readonly uploadedCount: number
   readonly hooks: TransactionExecutionHooks
-  readonly uploadEffect: Awaited<ReturnType<typeof runDurableEffect>>
+  readonly uploadEffect: RunChildEffectResult<unknown, unknown>
 }): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean; readonly uploaded: boolean }> {
   const { dispatchedRun, stepIndex, ref, store, uploadedCount, hooks, uploadEffect } = options
-  const receiptToken = {
-    scopeKey: uploadEffect.record.scopeKey,
-    attemptId: uploadEffect.record.attemptId,
-    revision: uploadEffect.record.revision,
+  if (uploadEffect.kind === 'conflict' || uploadEffect.kind === 'error') {
+    const token = uploadEffect.kind === 'conflict' ? uploadEffect.blockingToken : undefined
+    const isUnknown = uploadEffect.kind === 'conflict' || uploadedCount > 0
+    const blobRefs =
+      uploadEffect.kind === 'conflict'
+        ? patchRunBlobRef(dispatchedRun, ref, {
+            status: 'uncertain',
+            ...token,
+            message: uploadEffect.message,
+          })
+        : dispatchedRun.blobRefs
+    const halted = await haltStepRun(
+      { ...dispatchedRun, blobRefs },
+      stepIndex,
+      isUnknown,
+      uploadEffect.message,
+      hooks,
+      token,
+    )
+    return { ...halted, uploaded: false }
   }
-  if (uploadEffect.outcome === 'uncertain') {
+  const receiptToken = uploadEffect.token
+  if (uploadEffect.kind === 'uncertain') {
     // Keep staged bytes intact in blobStore until upload confirmation or explicit discard!
     const uncertainRefs = patchRunBlobRef(dispatchedRun, ref, {
       status: 'uncertain',
@@ -636,7 +590,7 @@ async function settleSingleUploadedBlob(options: {
     )
     return { ...halted, uploaded: false }
   }
-  if (uploadEffect.outcome === 'rejected') {
+  if (uploadEffect.kind === 'rejected') {
     const rejectedRefs = patchRunBlobRef(dispatchedRun, ref, {
       status: 'rejected',
       scopeKey: undefined,
@@ -726,10 +680,11 @@ async function uploadSingleTransactionBlob(options: {
     bytes: stored.bytes,
   })
   let dispatchedRun = currentRun
-  const uploadEffect = await runDurableEffect({
+  const uploadEffect = await runChildEffect({
     store,
     scopeKey: blobScopeKey,
-    attemptId: createUniqueToken('txb'),
+    attemptPrefix: 'txb',
+    runEffect: runRetainedEffect,
     payload: {
       runId: currentRun.runId,
       stepId: step.id,
@@ -740,11 +695,8 @@ async function uploadSingleTransactionBlob(options: {
     },
     admit: hooks.beforeStepSend,
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-    terminal: 'retain',
     clock: hooks.env.now,
-    createId: () => createUniqueToken('txb-rev'),
-    isRejectedError: isThrownNotSentRejection,
-    dispatch: async (attempt) => {
+    onClaimed: async (attempt) => {
       const nextRefs = patchRunBlobRef(currentRun, ref, {
         status: 'pending',
         scopeKey: attempt.scopeKey,
@@ -765,20 +717,13 @@ async function uploadSingleTransactionBlob(options: {
         { status: 'running', currentStepIndex: stepIndex, blobRefs: nextRefs },
         hooks.env.now(),
       )
-      try {
-        const committed = await commitJournalRunAsync(claimedRun, hooks.env, {
-          expectedRevision: currentRun.revision,
-        })
-        dispatchedRun = committed.run
-        hooks.onRunUpdated(committed.run, committed.activeRuns)
-      } catch (commitError: unknown) {
-        return {
-          outcome: 'rejected',
-          dispatch: 'not-sent',
-          error: commitError,
-          message: commitError instanceof Error ? commitError.message : String(commitError),
-        }
-      }
+      const committed = await commitJournalRunAsync(claimedRun, hooks.env, {
+        expectedRevision: currentRun.revision,
+      })
+      dispatchedRun = committed.run
+      hooks.onRunUpdated(committed.run, committed.activeRuns)
+    },
+    dispatch: async (attempt) => {
       const executed = await executeIntent(attempt, {
         client: hooks.e1.client,
         mediaUploadBytes: stored.bytes,
@@ -985,26 +930,29 @@ async function dispatchTransactionStep(
 function findMissingDependentStepOutput(
   step: TransactionStepSpec,
   run: JournalRunRecord,
+  hooks: TransactionExecutionHooks,
 ): string | undefined {
-  if (step.kind === 'forEach' && step.parentStepId?.trim()) {
-    const parentId = step.parentStepId.trim()
-    if (run.stepOutputs[parentId] === undefined) {
-      return `Dependent step "${step.label}" requires confirmed output from parent step "${parentId}", which is missing.`
-    }
+  const dependsOnStepIds = extractStepDependencies(step, hooks.spec.derived)
+  if (dependsOnStepIds.length === 0) {
+    return undefined
   }
-  const serialized = JSON.stringify(step)
-  for (let idx = 0; idx < run.currentStepIndex; idx += 1) {
-    const prior = run.steps[idx]
-    if (prior === undefined || prior.status !== 'confirmed') {
-      continue
-    }
-    const referencesPrior =
-      serialized.includes(`steps.${prior.stepId}`) || serialized.includes(`"steps.${prior.stepId}`)
-    if (referencesPrior && run.stepOutputs[prior.stepId] === undefined) {
-      return `Dependent step "${step.label}" references output from confirmed step "${prior.stepId}", which is missing.`
-    }
+  const planStep = {
+    stepId: step.id,
+    label: step.label,
+    kind: step.kind,
+    requiresStepOutput: false,
+    requiresServerId: false,
+    dependsOnStepIds,
   }
-  return undefined
+  const plan: ImmutableRunPlan = { ...run, initialStatus: 'running', steps: [planStep] }
+  const prereqs = areStepPrerequisitesConfirmed(plan, run, step.id)
+  if (prereqs.ok) {
+    return undefined
+  }
+  const dep = run.steps.find((entry) => entry.stepId === prereqs.missingStepId)
+  return dep?.status !== 'confirmed'
+    ? `Dependent step "${step.label}" requires confirmed prerequisite step "${prereqs.missingStepId}".`
+    : `Dependent step "${step.label}" references output from confirmed step "${prereqs.missingStepId}", which is missing.`
 }
 
 function hasStepInFlightPriorWork(
@@ -1050,7 +998,7 @@ export async function executeJournalRun(
     if (step === undefined) {
       continue
     }
-    const missingOutputReason = findMissingDependentStepOutput(step, run)
+    const missingOutputReason = findMissingDependentStepOutput(step, run, hooks)
     if (missingOutputReason !== undefined) {
       return (await haltStepRun(run, i, true, missingOutputReason, hooks)).run
     }

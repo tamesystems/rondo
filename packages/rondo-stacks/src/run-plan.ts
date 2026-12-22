@@ -42,16 +42,15 @@ export type RunLifecycleStatus = Life
 export type FrozenRunInputs = Pick<EvalContext, FK>
 export type PersistedRunPlan = PR.ImmutableRunPlan & {
   readonly schemaVersion: typeof EE.EXECUTION_ENVELOPE_SCHEMA_VERSION
-  readonly executionEnvelope: EE.TransactionExecutionEnvelope
-  readonly planHash: string
   readonly frozenInputs: FrozenRunInputs
 }
 export type FrozenEvalSpecMeta = Partial<Pick<Spec.StackSpec, 'tags' | 'derived'>> &
   Pick<EvalContext, 'tagSpecs' | 'derivedDefs' | 'item' | 'now'>
 export type BuildPersistedRunPlanOptions = Pick<
   Plan,
-  'runId' | 'transactionId' | 'initialStatus' | 'branchPlant' | 'executionEnvelope'
+  'runId' | 'transactionId' | 'initialStatus' | 'branchPlant'
 > & {
+  readonly executionEnvelope: EE.TransactionExecutionEnvelope
   readonly spec: Spec.StackSpec
   readonly transaction: Spec.TransactionSpec
   readonly evalContext: EvalContext
@@ -139,7 +138,10 @@ function freezeInputs(steps: readonly Step[], ctx: EvalContext, defs?: Defs): Fr
   const base = { state: pick(ctx.state, sk), user: ctx.user, roles: ctx.roles, lastResponse }
   return freeze({ ...base, operatingContext: ctx.operatingContext, tags: outTags })
 }
-export function buildPersistedRunPlan(o: BuildPersistedRunPlanOptions): Plan {
+export function buildPersistedRunPlan(o: BuildPersistedRunPlanOptions): Plan & {
+  readonly executionEnvelope: EE.TransactionExecutionEnvelope
+  readonly planHash: string
+} {
   const { executionEnvelope: env, transaction: tx, spec, runId, transactionId, initialStatus } = o
   const deps = tx.steps.map((s) => extractStepDependencies(s, spec.derived))
   const steps: PR.ImmutableRunPlanStep[] = tx.steps.map((s, i) => {
@@ -197,11 +199,15 @@ const okM2 = (r: Rec) =>
   okSt(r['initialStatus'], 'running', 'queued')
 const okFr = (v: unknown) =>
   isRec(v) && isRec(v['state']) && isRec(v['user']) && isStr(v['user']['userId'])
+const okEnv = (r: Rec) => {
+  const env = r['executionEnvelope']
+  return env === undefined
+    ? r['planHash'] === undefined || isStr(r['planHash'])
+    : isTxEnv(env) && r['planHash'] === env.planHash
+}
 function parsePlan(raw: unknown, id: string): Plan | undefined {
-  const env = isRec(raw) ? raw['executionEnvelope'] : undefined
-  const okE = isRec(raw) && isTxEnv(env) && raw['planHash'] === env.planHash
   const okA = isRec(raw) && isArr(raw['steps'], okStep) && isArr(raw['blobRefs'], okBlob)
-  const okP = okE && okA && okM(raw, id) && okM2(raw) && okFr(raw['frozenInputs'])
+  const okP = okA && okEnv(raw) && okM(raw, id) && okM2(raw) && okFr(raw['frozenInputs'])
   return okP ? freeze(raw as unknown as Plan) : undefined
 }
 const putRec = <T>(m: Record<string, T>, k: string, v: unknown) => ((m[k] = v as T), true)

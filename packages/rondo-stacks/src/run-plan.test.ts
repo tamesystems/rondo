@@ -7,20 +7,26 @@ import {
   type JournalStore,
 } from '@tamesystems/durable-effects'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
+import { createMemoryBlobStore } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import { evaluateExpr, evaluateText, type EvalContext } from './eval.ts'
 import {
   buildSessionExecutionEnvelope,
   buildTransactionExecutionEnvelope,
+  verifyTransactionExecutionEnvelope,
 } from './execution-envelope.ts'
 import {
+  commitJournalRunAsync,
+  journalRunEffectScope,
   transactionBlobScopeKey,
   transactionPrintScopeKey,
   transactionStepScopeKey,
   transactionSubUnitScopeKey,
+  updateJournalStep,
 } from './mutation-journal.ts'
+import { buildNewJournalRun, executeJournalRun } from './transaction-runner.ts'
 import {
   buildFrozenEvalContext,
   buildPersistedRunPlan,
@@ -1109,6 +1115,449 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       expect(
         await fx.store.read(transactionStepScopeKey(fx.scope, 'run-partial', 'createHeader')),
       ).toBeNull()
+    })
+  })
+
+  describe('AT3 (R6.4e-3b2): optional executionEnvelope in parsePlan', () => {
+    it('loads a persisted plan with executionEnvelope undefined so envelope verification fails closed on resume, while rejecting malformed or mismatched envelopes as corrupt', async () => {
+      const fx = makePlanFixture({ runId: 'run-no-env' })
+      const { executionEnvelope: _omitted, ...planWithoutEnvelope } = fx.plan
+      await fx.store.data.putData(runPlanScopeKey(fx.scope, 'run-no-env'), planWithoutEnvelope)
+
+      const loadedScope = await loadScopeProjectedRunsAsync(fx.scope, fx.store, 'reload')
+      expect(loadedScope.status).toBe('ok')
+      if (loadedScope.status === 'ok') {
+        expect(loadedScope.runs).toHaveLength(1)
+        const loadedRun = loadedScope.runs[0]!
+        expect(loadedRun.runId).toBe('run-no-env')
+        expect(loadedRun.executionEnvelope).toBeUndefined()
+        const sessionEnvelope = buildSessionExecutionEnvelope({
+          spec: fx.spec,
+          enterpriseOne: fx.e1,
+          branchPlant: fx.plan.branchPlant,
+        })
+        const check = verifyTransactionExecutionEnvelope({
+          persisted: loadedRun.executionEnvelope,
+          transactionId: loadedRun.transactionId,
+          spec: fx.spec,
+          currentEnvelope: sessionEnvelope,
+        })
+        expect(check.ok).toBe(false)
+        if (!check.ok) {
+          expect(check.message).toMatch(/missing persisted execution envelope/i)
+        }
+      }
+
+      const loadedSingle = await loadSingleProjectedRunAsync(
+        fx.scope,
+        'run-no-env',
+        fx.store,
+        'live',
+      )
+      expect(loadedSingle.status).toBe('ok')
+
+      // Malformed non-undefined executionEnvelope MUST fail closed as corrupt
+      const badEnvFx = makePlanFixture({ runId: 'run-bad-env' })
+      await badEnvFx.store.data.putData(runPlanScopeKey(badEnvFx.scope, 'run-bad-env'), {
+        ...badEnvFx.plan,
+        executionEnvelope: { bogus: true },
+      })
+      const badEnvRes = await loadScopeProjectedRunsAsync(badEnvFx.scope, badEnvFx.store, 'reload')
+      expect(badEnvRes.status).toBe('corrupt')
+
+      // Mismatched planHash with valid executionEnvelope MUST fail closed as corrupt
+      const mismatchFx = makePlanFixture({ runId: 'run-bad-hash' })
+      await mismatchFx.store.data.putData(runPlanScopeKey(mismatchFx.scope, 'run-bad-hash'), {
+        ...mismatchFx.plan,
+        planHash: '0000000000000000',
+      })
+      const mismatchRes = await loadScopeProjectedRunsAsync(
+        mismatchFx.scope,
+        mismatchFx.store,
+        'reload',
+      )
+      expect(mismatchRes.status).toBe('corrupt')
+    })
+  })
+
+  describe('AT1 & AT2 (R6.4e-3b2): binding-refs prerequisite gating and runChildEffect consolidation in executeJournalRun', () => {
+    function makeRunnerFixture(
+      transaction: TransactionSpec,
+      options?: {
+        readonly derived?: StackSpec['derived']
+        readonly state?: Record<string, unknown>
+      },
+    ) {
+      const fx = createFixture()
+      const blobStore = createMemoryBlobStore(fx.env.now)
+      const printCalls: string[] = []
+      const uploadCalls: unknown[] = []
+      const env: StackRuntimeEnv = {
+        ...fx.env,
+        blobStore: () => blobStore,
+        labelPrinter: {
+          printZpl: vi.fn(async (req: { readonly zpl: string }) => {
+            printCalls.push(req.zpl)
+            return { acknowledged: true, copies: 1 }
+          }),
+        },
+      }
+      const e1 = {
+        user: fx.e1.user,
+        client: {
+          invoke: vi.fn(async () => ({ jde__status: 'SUCCESS' })),
+          uploadMediaObject: vi.fn(async (req: unknown) => {
+            uploadCalls.push(req)
+            return { status: 'success', sequence: 1, message: 'Uploaded' }
+          }),
+        },
+      } as unknown as EnterpriseOne
+      const spec = {
+        ...makeSpec(transaction),
+        derived: options?.derived ?? {
+          derivedOrderId: { $step: 's1.orderId' },
+        },
+        transactions: { tx: transaction },
+      } as unknown as StackSpec
+      const invokeQueryStep = vi.fn(async () => ({
+        kind: 'replied' as const,
+        mode: 'query' as const,
+        reply: { jde__status: 'SUCCESS', ok: true },
+        extracted: { ok: true },
+        outcome: { status: 'success' as const, message: 'OK', rawBody: '{}' },
+      }))
+      const invokeMutationStep = vi.fn(async () => ({
+        kind: 'replied' as const,
+        mode: 'mutation' as const,
+        reply: { jde__status: 'SUCCESS', ok: true },
+        extracted: { ok: true },
+        outcome: { status: 'success' as const, message: 'OK', rawBody: '{}' },
+      }))
+      const hooks = {
+        spec,
+        transaction,
+        e1,
+        env,
+        blobStore,
+        getEvalContext: (stepOutputs: Readonly<Record<string, unknown>>): EvalContext => ({
+          state: options?.state ?? {
+            pallets: [{ tempId: 'TMP-1', code: 'PLT-1' }],
+            palletLines: [{ lineId: 'L1', parentTempId: 'TMP-1', sku: 'SKU-1' }],
+          },
+          user: fx.e1.user,
+          derivedDefs: spec.derived,
+          steps: stepOutputs,
+        }),
+        invokeQueryStep,
+        invokeMutationStep,
+        onApplyTargetState: vi.fn(),
+        onRunUpdated: vi.fn(),
+      }
+      return {
+        ...fx,
+        env,
+        e1,
+        blobStore,
+        spec,
+        hooks,
+        invokeQueryStep,
+        invokeMutationStep,
+        printCalls,
+        uploadCalls,
+      }
+    }
+
+    it.each([
+      {
+        name: '$step expression in orchestration inputs (missing stepOutputs)',
+        step2: {
+          id: 's2',
+          label: 'Post Followup',
+          kind: 'orchestration' as const,
+          binding: 'postPallet',
+          inputs: { orderId: { $step: 's1.orderId' } },
+        },
+        s1Status: 'confirmed' as const,
+        stepOutputs: {} as Record<string, unknown>,
+      },
+      {
+        name: '$step expression in orchestration inputs (prerequisite step not confirmed)',
+        step2: {
+          id: 's2',
+          label: 'Post Followup',
+          kind: 'orchestration' as const,
+          binding: 'postPallet',
+          inputs: { orderId: { $step: 's1.orderId' } },
+        },
+        s1Status: 'pending' as const,
+        stepOutputs: { s1: { orderId: 'ORD-1' } } as Record<string, unknown>,
+      },
+      {
+        name: '{{step.s1.orderId}} template in orchestration inputs',
+        step2: {
+          id: 's2',
+          label: 'Post Template Input',
+          kind: 'orchestration' as const,
+          binding: 'postPallet',
+          inputs: { note: { $template: 'Order {{step.s1.orderId}}' } },
+        },
+        s1Status: 'confirmed' as const,
+        stepOutputs: {} as Record<string, unknown>,
+      },
+      {
+        name: '{{step.s1.orderId}} template in mediaUpload keyInputs',
+        step2: {
+          id: 's2',
+          label: 'Upload Photo',
+          kind: 'mediaUpload' as const,
+          structure: 'GT4312',
+          keyInputs: ['{{step.s1.orderId}}'],
+          filesStateKey: 'photos',
+        },
+        s1Status: 'confirmed' as const,
+        stepOutputs: {} as Record<string, unknown>,
+      },
+      {
+        name: '{{step.s1.orderId}} template in printLabel zplTemplate',
+        step2: {
+          id: 's2',
+          label: 'Print Order Label',
+          kind: 'printLabel' as const,
+          zplTemplate: '^XA^FO20,20^FD{{step.s1.orderId}}^FS^XZ',
+        },
+        s1Status: 'confirmed' as const,
+        stepOutputs: {} as Record<string, unknown>,
+      },
+      {
+        name: '$derived expression referencing $step in orchestration inputs',
+        step2: {
+          id: 's2',
+          label: 'Post Derived Followup',
+          kind: 'orchestration' as const,
+          binding: 'postPallet',
+          inputs: { orderRef: { $derived: 'derivedOrderId' } },
+        },
+        s1Status: 'confirmed' as const,
+        stepOutputs: {} as Record<string, unknown>,
+      },
+      {
+        name: 'forEach.parentStepId when parent step is not confirmed even if stepOutputs has partial idMap',
+        step2: {
+          id: 's2',
+          label: 'Post Child Lines',
+          kind: 'forEach' as const,
+          rowsPath: 'palletLines',
+          itemKeyFields: ['lineId'],
+          parentStepId: 's1',
+          parentKeyField: 'parentTempId',
+          binding: 'postLine',
+          inputs: { parentLpn: { $item: '__parentServerId' }, sku: { $item: 'sku' } },
+        },
+        s1Status: 'rejected' as const,
+        stepOutputs: { s1: { idMap: { 'TMP-1': 'SRV-1' }, units: [] } } as Record<string, unknown>,
+      },
+    ])(
+      'halts paused_unconfirmed with zero dispatches for $name',
+      async ({ step2, s1Status, stepOutputs }) => {
+        const transaction: TransactionSpec = {
+          label: 'Gated Saga',
+          steps: [
+            {
+              id: 's1',
+              label: 'Create Header',
+              kind: 'orchestration',
+              binding: 'postHeader',
+              inputs: { orderNo: 'PO-1' },
+            },
+            step2,
+          ],
+        }
+        const fx = makeRunnerFixture(transaction)
+        const blobId =
+          step2.kind === 'mediaUpload'
+            ? await fx.blobStore.put(
+                { fileName: 'a.jpg', mimeType: 'image/jpeg', bytes: new Uint8Array([1, 2, 3]) },
+                { runId: 'run-gate', stepId: 's2', attachmentIndex: 0 },
+              )
+            : undefined
+        const initial = buildNewJournalRun({
+          runId: 'run-gate',
+          specId: fx.spec.meta.id,
+          transactionId: 'tx',
+          transaction,
+          blobRefs:
+            blobId !== undefined
+              ? [
+                  {
+                    stepId: 's2',
+                    attachmentIndex: 0,
+                    blobId,
+                    fileName: 'a.jpg',
+                    mimeType: 'image/jpeg',
+                    uploaded: false,
+                  },
+                ]
+              : [],
+          initialStatus: 'running',
+          now: fx.env.now(),
+        })
+        const seededRun = updateJournalStep(
+          initial,
+          0,
+          { status: s1Status, attempts: 1 },
+          { currentStepIndex: 1, stepOutputs },
+          fx.env.now(),
+        )
+        const committed = await commitJournalRunAsync(seededRun, fx.env)
+
+        const result = await executeJournalRun(committed.run, fx.hooks)
+        expect(result.status).toBe('paused_unconfirmed')
+        expect(result.currentStepIndex).toBe(1)
+        expect(result.steps[1]?.status).toBe('uncertain')
+        expect(result.steps[1]?.message).toContain('s1')
+        expect(fx.invokeMutationStep).not.toHaveBeenCalled()
+        expect(fx.invokeQueryStep).not.toHaveBeenCalled()
+        expect(fx.printCalls).toHaveLength(0)
+        expect(fx.uploadCalls).toHaveLength(0)
+      },
+    )
+
+    it('short-circuits retained confirmed orchestration and mediaUpload receipts via runChildEffect with zero remote dispatches and preserves blockingToken on blob claim conflict', async () => {
+      const transaction: TransactionSpec = {
+        label: 'Orchestration + MediaUpload',
+        steps: [
+          {
+            id: 's1',
+            label: 'Create Header',
+            kind: 'orchestration',
+            binding: 'postHeader',
+            inputs: { orderNo: 'PO-77' },
+          },
+          {
+            id: 's2',
+            label: 'Attach Photo',
+            kind: 'mediaUpload',
+            structure: 'GT4312',
+            keyInputs: [{ $step: 's1.docNo' }],
+            filesStateKey: 'photos',
+          },
+        ],
+      }
+      const fx = makeRunnerFixture(transaction)
+      const blobId = await fx.blobStore.put(
+        { fileName: 'dock.jpg', mimeType: 'image/jpeg', bytes: new Uint8Array([7, 8, 9]) },
+        { runId: 'run-idemp', stepId: 's2', attachmentIndex: 0 },
+      )
+      const initial = buildNewJournalRun({
+        runId: 'run-idemp',
+        specId: fx.spec.meta.id,
+        transactionId: 'tx',
+        transaction,
+        blobRefs: [
+          {
+            stepId: 's2',
+            attachmentIndex: 0,
+            blobId,
+            fileName: 'dock.jpg',
+            mimeType: 'image/jpeg',
+            uploaded: false,
+          },
+        ],
+        initialStatus: 'running',
+        now: fx.env.now(),
+      })
+      const committed = await commitJournalRunAsync(initial, fx.env)
+      const scope = journalRunEffectScope(committed.run)
+
+      // Seed retained 'confirmed' receipts for BOTH s1 and s2 blob before executeJournalRun runs
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(scope, 'run-idemp', 's1'),
+        attemptId: 'att-s1-prev',
+        status: 'confirmed',
+        output: {
+          reply: { jde__status: 'SUCCESS', docNo: 'DOC-77' },
+          extracted: { docNo: 'DOC-77' },
+          stepOutput: { docNo: 'DOC-77' },
+        },
+        message: 'Already confirmed header',
+        nowMs: fx.env.now(),
+      })
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionBlobScopeKey(scope, 'run-idemp', 's2', 0, blobId),
+        attemptId: 'att-blob-prev',
+        status: 'confirmed',
+        output: { uploaded: true, sequence: 1 },
+        message: 'Already uploaded blob',
+        nowMs: fx.env.now(),
+      })
+
+      const finished = await executeJournalRun(committed.run, fx.hooks)
+      expect(finished.status).toBe('completed')
+      expect(finished.stepOutputs['s1']).toEqual({
+        jde__status: 'SUCCESS',
+        docNo: 'DOC-77',
+        value: { docNo: 'DOC-77' },
+      })
+      expect(finished.blobRefs[0]?.uploaded).toBe(true)
+      expect(await fx.blobStore.get(blobId)).toBeUndefined()
+      expect(fx.invokeMutationStep).not.toHaveBeenCalled()
+      expect(fx.uploadCalls).toHaveLength(0)
+
+      // Blocking uncertain blob claim MUST halt paused_unconfirmed with exact blockingToken and intact staged bytes
+      const conflictFx = makeRunnerFixture(transaction)
+      const cBlobId = await conflictFx.blobStore.put(
+        { fileName: 'blocked.jpg', mimeType: 'image/jpeg', bytes: new Uint8Array([4, 5, 6]) },
+        { runId: 'run-blob-conflict', stepId: 's2', attachmentIndex: 0 },
+      )
+      const cInit = buildNewJournalRun({
+        runId: 'run-blob-conflict',
+        specId: conflictFx.spec.meta.id,
+        transactionId: 'tx',
+        transaction,
+        blobRefs: [
+          {
+            stepId: 's2',
+            attachmentIndex: 0,
+            blobId: cBlobId,
+            fileName: 'blocked.jpg',
+            mimeType: 'image/jpeg',
+            uploaded: false,
+          },
+        ],
+        initialStatus: 'running',
+        now: conflictFx.env.now(),
+      })
+      const cStep1Done = updateJournalStep(
+        cInit,
+        0,
+        { status: 'confirmed', attempts: 1 },
+        { currentStepIndex: 1, stepOutputs: { s1: { docNo: 'DOC-88' } } },
+        conflictFx.env.now(),
+      )
+      const cCommitted = await commitJournalRunAsync(cStep1Done, conflictFx.env)
+      const cScope = journalRunEffectScope(cCommitted.run)
+      const blockingRecord = await seedClaim({
+        store: conflictFx.store,
+        scopeKey: transactionBlobScopeKey(cScope, 'run-blob-conflict', 's2', 0, cBlobId),
+        attemptId: 'att-blob-uncertain',
+        status: 'uncertain',
+        message: 'Upload timed out in prior tab',
+        nowMs: conflictFx.env.now(),
+      })
+
+      const halted = await executeJournalRun(cCommitted.run, conflictFx.hooks)
+      expect(halted.status).toBe('paused_unconfirmed')
+      expect(halted.steps[1]?.status).toBe('uncertain')
+      expect(halted.steps[1]?.attemptId).toBe(blockingRecord.attemptId)
+      expect(halted.steps[1]?.revision).toBe(blockingRecord.revision)
+      expect(halted.steps[1]?.scopeKey).toBe(blockingRecord.scopeKey)
+      expect(halted.blobRefs[0]?.status).toBe('uncertain')
+      expect(halted.blobRefs[0]?.attemptId).toBe(blockingRecord.attemptId)
+      expect(halted.blobRefs[0]?.revision).toBe(blockingRecord.revision)
+      expect(await conflictFx.blobStore.get(cBlobId)).toBeDefined()
+      expect(conflictFx.uploadCalls).toHaveLength(0)
     })
   })
 })
