@@ -778,7 +778,11 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
   const isOrch = !options.creating && options.mode === 'orchestrator'
   const showOrch = isOrch || options.orchestratorMounted
   const orchestratorNode = showOrch ? (
-    <div style={{ display: isOrch ? 'block' : 'none' }} data-orchestrator-keepalive="true">
+    <div
+      mix={orchKeepalive}
+      style={{ display: isOrch ? 'flex' : 'none' }}
+      data-orchestrator-keepalive="true"
+    >
       <OrchestratorStudio
         active={isOrch}
         studioClient={options.studioClient}
@@ -2488,7 +2492,12 @@ function renderWorkbenchConnectedBody(options: {
     e1.user.environment ??
     'AIS'
   return (
-    <div mix={shellGrid}>
+    <div
+      mix={[
+        shellGrid,
+        !st.creating && st.activeMode === 'orchestrator' ? shellGridFill : undefined,
+      ]}
+    >
       {renderWorkbenchNotices(st.exportNotice, () => {
         st.exportNotice = undefined
         onRender()
@@ -2711,7 +2720,20 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
   }
 }
 
-const shellGrid = css({ display: 'grid', gap: '10px', minWidth: 0 })
+const shellGrid = css({
+  display: 'flex',
+  flexDirection: 'column',
+  flex: '1 0 auto',
+  gap: '10px',
+  minWidth: 0,
+})
+const shellGridFill = css({ flex: '1 1 auto', minHeight: 0, overflow: 'hidden' })
+const orchKeepalive = css({
+  flexDirection: 'column',
+  flex: '1 1 auto',
+  minHeight: 0,
+  overflow: 'hidden',
+})
 const cafeOneBar = css({
   display: 'flex',
   flexWrap: 'wrap',

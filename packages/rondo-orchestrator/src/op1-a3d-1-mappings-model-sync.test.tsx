@@ -235,6 +235,10 @@ function createDeferredLiveClient() {
       return id === 'ORCH_260101001' ? { ...single, lifecycle: 'reserved' } : single
     },
     getStepInputs(req) {
+      // The canvas badge prefetch asks by name only; these calls count the inspector's sync.
+      if (req.stepType === undefined) {
+        return Promise.resolve([])
+      }
       const deferred = createDeferred<readonly StudioStepInputInfo[]>()
       inputCalls.push({ objectId: req.omwObjectName, deferred })
       return deferred.promise

@@ -164,7 +164,11 @@ async function verifyLiveSyncStates(): Promise<void> {
   const liveClient = buildEditableClient({
     mode: 'live',
     endpoint: 'https://jde.example.test/jderest',
-    getStepInputs: () => {
+    getStepInputs: (req) => {
+      // The canvas badge prefetch asks by name only; these calls count the inspector's sync.
+      if (req.stepType === undefined) {
+        return Promise.resolve([])
+      }
       stepInputsCalls += 1
       return stepInputsCalls === 1 ? firstCall.promise : secondCall.promise
     },

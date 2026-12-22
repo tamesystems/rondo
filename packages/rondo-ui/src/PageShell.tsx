@@ -353,10 +353,11 @@ const contentFullHeight = css({
   flex: '1 1 auto',
   minHeight: 0,
   overflowY: 'auto',
-  scrollbarGutter: 'stable',
-  alignContent: 'start',
+  display: 'flex',
+  flexDirection: 'column',
   padding: '10px 14px',
   gap: '10px',
+  '@media (max-width: 1100px)': { padding: '6px 8px' },
   '@media print': { overflow: 'visible' },
 })
 

@@ -13,6 +13,7 @@ import {
   Banner,
   Button,
   color,
+  DetailDrawer,
   elevation,
   font,
   Icon,
@@ -56,6 +57,13 @@ import {
   type FailedRunRecord,
   type OrchestrationDebugController,
 } from './debugger-scheduler.ts'
+import { extractKeptAsSavedEntries } from './graph-ir.ts'
+import { OutgoingWireDiffDrawer } from './OutgoingWireDiffDrawer.tsx'
+import {
+  computeStepUnmappedCounts,
+  prefetchOrchestrationStepInputs,
+  StepInputsCache,
+} from './step-inputs-cache.ts'
 import {
   blockLiveRun,
   executeConfirmedLiveAction,
@@ -288,6 +296,7 @@ interface StudioWorkbenchState extends ConnectionScope {
   viewportWidth: number
   inspectorOpenSections: InspectorOpenSections
   wireMapperOpen: boolean
+  wireDiffDrawerOpen: boolean
   inspectorFilter: string
   failedRuns: readonly FailedRunRecord[]
   showAllTestInputs: boolean
@@ -332,6 +341,7 @@ interface ConnectionScope {
   readonly isAlive: () => boolean
   cache: ResourceCache
   analysisCache: OrchestrationAnalysisCache
+  stepInputsCache: StepInputsCache
   error?: string | undefined
   notice?: { readonly tone: Tone; readonly headline: string; readonly detail: string } | undefined
   versionInfo?: StudioVersionInfo | undefined
@@ -1002,6 +1012,7 @@ async function loadSelectedUdo(
   st.liveResult = undefined
   st.localRun = undefined
   st.debugRunStamp = undefined
+  st.wireDiffDrawerOpen = false
   st.highlightedVariable = undefined
   st.schemaPeek = undefined
   st.stepLiveSync = undefined
@@ -2179,6 +2190,7 @@ function renderFlowOrComponentTab(options: {
   const dbg = st.debugController ?? createLocalDebugController(() => currentDebugView(st))
   st.debugController = dbg
   const dbgSnap = presentedDebugSnapshot(st, dbg, runPresentation.debugCurrent)
+  prefetchOrchestrationStepInputs(client, draft, st.stepInputsCache, st.isAlive, onRender)
   return (
     <div mix={centerStack}>
       {summaryDrawer}
@@ -2189,6 +2201,7 @@ function renderFlowOrComponentTab(options: {
           guidance="The draft or inputs changed. Start a new run to refresh the trace or debugger."
         />
       ) : null}
+      {renderStepInputsFailure(st, client, draft, doc.stepIndex)}
       {renderAddStepTray(st, onRender)}
       {renderFlowDebuggerPanel(st, doc, dbg, dbgSnap, onRender)}
       <FlowCanvas
@@ -2197,6 +2210,9 @@ function renderFlowOrComponentTab(options: {
         workObserver={props.workObserver}
         selection={doc.selection}
         stepIndex={doc.stepIndex}
+        stepUnmappedCounts={computeStepUnmappedCounts(draft, doc.stepIndex, (udo) =>
+          st.stepInputsCache.inputsFor(client, udo),
+        )}
         activeTraceStepKeys={runPresentation.activeTraceStepKeys}
         stepTimings={runPresentation.stepTimings}
         highlightedVariable={st.highlightedVariable}
@@ -2635,6 +2651,27 @@ function renderTestStudioTab(options: {
   )
 }
 
+function renderStepInputsFailure(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  draft: OrchestrationDocument,
+  stepIndex: OrchestrationWorkbenchDoc['stepIndex'],
+): RemixNode {
+  for (const [step] of stepNodeKeyMap(draft, stepIndex)) {
+    const error = step.udoName && st.stepInputsCache.errorFor(client, step.udoName)
+    if (error) {
+      return (
+        <Banner
+          tone="warning"
+          headline="Unmapped counts are incomplete"
+          guidance={`Could not load inputs for ${step.udoName}: ${error}`}
+        />
+      )
+    }
+  }
+  return null
+}
+
 function renderActiveStudioTab(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
@@ -2696,6 +2733,7 @@ function renderActiveStudioTab(options: {
     lintIssues: [],
     sourceFormat: 'metadata',
     metadataOverride: currentWireSnapshot(doc),
+    keptAsSavedEntries: extractKeptAsSavedEntries(doc.family, currentWireSnapshot(doc)),
     onChangeSourceFormat: (fmt) => {
       st.sourceFormat = fmt
       onRender()
@@ -2844,6 +2882,16 @@ function renderDocumentActions(options: {
   return (
     <div mix={headerActions}>
       {doc.conflict ? <StatusBadge tone="danger" icon="alert" label="Baseline Conflict" /> : null}
+      <Button
+        size="sm"
+        variant={diffs.length > 0 ? 'primary' : 'ghost'}
+        onPress={() => {
+          st.wireDiffDrawerOpen = true
+          onRender()
+        }}
+      >
+        Review wire changes
+      </Button>
       {diffs.length > 0 && doc.editable ? (
         <>
           <StatusBadge tone="warning" icon="alert" label={`${diffs.length} Local Change(s)`} />
@@ -3446,14 +3494,17 @@ function applySaveReplyToStudio(options: {
 
 function invalidateSavedUdoCaches(
   st: StudioWorkbenchState,
+  client: StudioReadClient,
   udoType: UdoCatalogItem['udoType'],
   server: WorkbenchDoc['server'],
 ): void {
   const omwId = server.omwObjectName
   st.cache.invalidate(udoKey(udoType, omwId))
   st.cache.invalidate(depsKey(udoType, omwId))
+  st.stepInputsCache.invalidate(client, omwId)
   if (server.name !== omwId) {
     st.cache.invalidate(udoKey(udoType, server.name))
+    st.stepInputsCache.invalidate(client, server.name)
   }
 }
 
@@ -3493,7 +3544,7 @@ function handleLifecycleWriteApplied(options: {
     st.cache.invalidate(udoKey(desc.udoType, result.omwObjectName))
     st.cache.invalidate(depsKey(desc.udoType, result.omwObjectName))
   } else {
-    invalidateSavedUdoCaches(st, desc.udoType, currentDoc.server)
+    invalidateSavedUdoCaches(st, client, desc.udoType, currentDoc.server)
     if (action === 'reserve' || action === 'unreserve' || action === 'publish') {
       const preserved = preserveDraftAcrossLifecycle(scope, {
         lifecycle: result.lifecycle,
@@ -3738,6 +3789,57 @@ function inspectorPayload(text: string, draft: OrchestrationDocument) {
   return parsed.ok ? parsed.value : buildSampleContractPayload(draft)
 }
 
+function isNarrow(st: StudioWorkbenchState): boolean {
+  return st.viewportWidth < INSPECTOR_BREAKPOINT
+}
+
+/** Below the inspector breakpoint a side pane is a modal drawer, not a docked column. */
+function renderSidePane(
+  st: StudioWorkbenchState,
+  title: string,
+  pane: RemixNode,
+  onClose: () => void,
+): RemixNode {
+  return isNarrow(st) ? (
+    <DetailDrawer title={title} onClose={onClose}>
+      {pane}
+    </DetailDrawer>
+  ) : (
+    pane
+  )
+}
+
+function hasOpenDrawer(st: StudioWorkbenchState): boolean {
+  const inspectorOpen = !st.inspectorCollapsed && st.chrome.context.activeTab === 'flow'
+  return st.wireDiffDrawerOpen || (isNarrow(st) && (!st.catalogCollapsed || inspectorOpen))
+}
+
+function renderWireDiffDrawer(st: StudioWorkbenchState, onRender: () => void): RemixNode {
+  const { doc } = st
+  if (!doc) {
+    return null
+  }
+  const close = () => {
+    st.wireDiffDrawerOpen = false
+    onRender()
+  }
+  return (
+    <OutgoingWireDiffDrawer
+      doc={doc}
+      open={st.wireDiffDrawerOpen}
+      onClose={close}
+      onProceedToSave={() => {
+        dispatchChrome(st, { type: 'OPEN_LIFECYCLE_MODAL' })
+        close()
+      }}
+      onOpenDiffAndSource={() => {
+        dispatchChrome(st, { type: 'SELECT_TAB', tab: 'diff' })
+        close()
+      }}
+    />
+  )
+}
+
 function renderInspectorAside(
   st: StudioWorkbenchState,
   client: StudioReadClient,
@@ -3745,9 +3847,6 @@ function renderInspectorAside(
   writeClient: StudioWriteClient,
   onRender: () => void,
 ): RemixNode {
-  if (st.inspectorCollapsed) {
-    return null
-  }
   const canWiden = canWidenInspector(st.viewportWidth, st.catalogCollapsed)
   const shell = {
     securityState: st.securityState,
@@ -3952,6 +4051,7 @@ function bindResponsiveInspector(
       nextInspector !== st.inspectorCollapsed ||
       nextCatalog !== st.catalogCollapsed ||
       nextCanWiden !== prevCanWiden ||
+      isInspectorWide !== wasInspectorWide ||
       (st.wireMapperOpen && isCatalogWide !== wasCatalogWide)
     st.inspectorCollapsed = nextInspector
     st.catalogCollapsed = nextCatalog
@@ -4132,6 +4232,10 @@ function bindStudioKeyboardShortcuts(
     }
     const root: ParentNode = getRootEl() ?? document
     if (event.key === 'Escape') {
+      // An open drawer owns Escape; the studio must not also clear the selection behind it.
+      if (hasOpenDrawer(st)) {
+        return
+      }
       handleStudioEscapeKey(event, st, root, onRender)
       return
     }
@@ -4207,6 +4311,7 @@ function createConnectionScope(
     debuggerLoad: createLatestTracker(),
     cache: createResourceCache({ maxEntries: 120, maxPrefetchInFlight: 2 }),
     analysisCache: createOrchestrationAnalysisCache(),
+    stepInputsCache: new StepInputsCache(),
     deploymentGraphGeneration: 1,
     globalSearchMode: false,
     search: '',
@@ -4244,6 +4349,7 @@ function preserveUiStateForScope(
       viewportWidth: prev.viewportWidth,
       inspectorOpenSections: prev.inspectorOpenSections,
       wireMapperOpen: prev.wireMapperOpen,
+      wireDiffDrawerOpen: false,
       inspectorFilter: prev.inspectorFilter,
       showAllTestInputs: prev.showAllTestInputs,
       failedRuns: prev.failedRuns,
@@ -4267,6 +4373,7 @@ function preserveUiStateForScope(
     viewportWidth,
     inspectorOpenSections: DEFAULT_INSPECTOR_OPEN_SECTIONS,
     wireMapperOpen: false,
+    wireDiffDrawerOpen: false,
     inspectorFilter: '',
     showAllTestInputs: false,
     failedRuns: createOfflineFailedRuns(),
@@ -4292,6 +4399,7 @@ function replaceConnectionScope(
     prev.schemaPeekLoad.cancel()
     prev.stepLiveSyncLoad.cancel()
     prev.debuggerLoad.cancel()
+    prev.stepInputsCache.clear()
   }
   return { ...preserveUiStateForScope(prev, props), ...scope }
 }
@@ -4782,12 +4890,25 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
         {renderUnifiedStudioChrome({ st, client, writeClient, doc, props, onRender })}
 
         <div mix={gridStyle}>
-          {!st.catalogCollapsed ? renderCatalogSidebar({ st, client, onRender }) : null}
+          {!st.catalogCollapsed
+            ? renderSidePane(st, 'Catalog', renderCatalogSidebar({ st, client, onRender }), () => {
+                st.catalogCollapsed = true
+                onRender()
+              })
+            : null}
 
           {renderCenterMainPane({ st, client, writeClient, doc, props, onRender })}
 
-          {!hideInspectorForTab
-            ? renderInspectorAside(st, client, doc, writeClient, onRender)
+          {!hideInspectorForTab && !st.inspectorCollapsed
+            ? renderSidePane(
+                st,
+                'Inspector',
+                renderInspectorAside(st, client, doc, writeClient, onRender),
+                () => {
+                  st.inspectorCollapsed = true
+                  onRender()
+                },
+              )
             : null}
         </div>
 
@@ -4800,6 +4921,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
           onRender,
         })}
         {renderAiArchitectOverlay(st, client, onRender)}
+        {renderWireDiffDrawer(st, onRender)}
         {renderLiveRunConfirmModal({
           st,
           doc,
@@ -4842,6 +4964,8 @@ const impactStack = css({
 const orchStudioShell = css({
   display: 'flex',
   flexDirection: 'column',
+  flex: '1 1 auto',
+  minHeight: 0,
   background: color.surface,
   border: `1px solid ${color.border}`,
   borderRadius: '8px',
@@ -5042,8 +5166,9 @@ const subToolBtn = css({
 const workbenchBase = {
   position: 'relative',
   display: 'grid',
-  height: 'calc(100dvh - 118px)',
-  minHeight: '520px',
+  gridTemplateRows: 'minmax(0, 1fr)',
+  flex: '1 1 auto',
+  minHeight: 0,
   minWidth: 0,
 } as const
 const workbenchGrid = css({
@@ -5085,12 +5210,8 @@ const workbenchNoInspector = css({
   '@media (max-width: 1359px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
 })
 const workbenchCenterOnly = css({
-  position: 'relative',
-  display: 'grid',
+  ...workbenchBase,
   gridTemplateColumns: 'minmax(0, 1fr)',
-  height: 'calc(100dvh - 118px)',
-  minHeight: '520px',
-  minWidth: 0,
 })
 const facetRow = css({ display: 'flex', flexWrap: 'wrap', gap: '3px' })
 const breadcrumbBar = css({
@@ -5155,6 +5276,12 @@ const sidebar = css({
     width: 'min(264px, 82vw)',
     zIndex: zIndex.drawer,
     boxShadow: elevation.lg,
+  },
+  '@media (max-width: 899px)': {
+    position: 'static',
+    width: 'auto',
+    borderRight: 'none',
+    boxShadow: 'none',
   },
 })
 const sidebarTopControls = css({
@@ -5295,15 +5422,8 @@ const inspectorPane = css({
   overflowY: 'auto',
   minWidth: 0,
   minHeight: 0,
-  '@media (max-width: 899px)': {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    right: 0,
-    width: 'min(400px, 86vw)',
-    zIndex: zIndex.drawer,
-    boxShadow: elevation.lg,
-  },
+  // Inside a drawer the drawer body is the only scroller.
+  '@media (max-width: 899px)': { borderLeft: 'none', overflowY: 'visible' },
 })
 const docTitle = css({
   margin: 0,
