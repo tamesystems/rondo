@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { matchComponentByUdo, normalizeLifecycleState } from './index.ts'
 import {
   buildJasLaunchUrl,
+  classifyStudioRoute,
   createStudioReadClient,
   createStudioWriteClient,
   isAllowedStudioExecutePath,
@@ -17,9 +18,12 @@ import {
   probeStudioGatewayStatus,
   reconcileAmbiguousStudioWrite,
   STUDIO_AUTH_DEVICE,
+  STUDIO_CANONICAL_ROUTES,
   STUDIO_EXECUTE_ROUTE_PREFIXES,
   STUDIO_GATEWAY_READ_ROUTE_PREFIXES,
   STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES,
+  STUDIO_READ_ROUTE_PREFIXES,
+  STUDIO_WRITE_ROUTE_PREFIXES,
   StudioConflictError,
   type FetchResponseLike,
 } from './studio.ts'
@@ -727,4 +731,214 @@ it('documents the public Gate 3 Studio write exports', () => {
   ]) {
     expect(readme).toContain(api.name)
   }
+})
+
+describe('canonical Studio route descriptor table (A10-2a)', () => {
+  it('AT1: exposes typed descriptors with binary export, non-idempotent execute, and no studioFormService read', () => {
+    expect(STUDIO_CANONICAL_ROUTES.length).toBeGreaterThan(0)
+    const paths = new Set<string>()
+    for (const entry of STUDIO_CANONICAL_ROUTES) {
+      expect(typeof entry.path).toBe('string')
+      expect(entry.path.startsWith('/jderest/')).toBe(true)
+      expect(paths.has(entry.path)).toBe(false)
+      paths.add(entry.path)
+      expect(Array.isArray(entry.method)).toBe(true)
+      expect(entry.method.length).toBeGreaterThan(0)
+      for (const method of entry.method) {
+        expect(['GET', 'POST']).toContain(method)
+      }
+      expect(['read', 'write', 'execute']).toContain(entry.kind)
+      expect(['json', 'binary']).toContain(entry.body)
+      expect(typeof entry.idempotent).toBe('boolean')
+    }
+
+    const exportRoute = STUDIO_CANONICAL_ROUTES.find(
+      (entry) => entry.path === '/jderest/studio/importexport/export/',
+    )
+    expect(exportRoute).toMatchObject({
+      path: '/jderest/studio/importexport/export/',
+      kind: 'write',
+      body: 'binary',
+    })
+
+    const executeRoute = STUDIO_CANONICAL_ROUTES.find(
+      (entry) => entry.path === '/jderest/studio/client/orchestrator/',
+    )
+    expect(executeRoute).toMatchObject({
+      path: '/jderest/studio/client/orchestrator/',
+      kind: 'execute',
+      body: 'json',
+      idempotent: false,
+    })
+
+    const formServiceRoute = STUDIO_CANONICAL_ROUTES.find(
+      (entry) => entry.path === '/jderest/studio/studioFormService',
+    )
+    expect(formServiceRoute?.kind).not.toBe('read')
+    expect(formServiceRoute).toBeUndefined()
+  })
+
+  it('AT2: rejects /jderest/studio/studioFormService in isAllowedStudioReadPath', () => {
+    expect(isAllowedStudioReadPath('/jderest/studio/studioFormService')).toBe(false)
+  })
+
+  it('AT3: classifies canonical (pathname, method) pairs and denies bad methods, non-canonical paths, and unlisted routes', () => {
+    expect(classifyStudioRoute('/jderest/studio/udo/getSingle/ORCH/X', 'GET')).toMatchObject({
+      path: '/jderest/studio/udo/getSingle/',
+      kind: 'read',
+      body: 'json',
+      idempotent: true,
+    })
+    expect(classifyStudioRoute('/jderest/studio/udo/getSingle/ORCH/X', 'POST')).toMatchObject({
+      path: '/jderest/studio/udo/getSingle/',
+      kind: 'read',
+      body: 'json',
+      idempotent: true,
+    })
+    expect(classifyStudioRoute('/jderest/studio/udo/save/ORCH/X', 'POST')).toMatchObject({
+      path: '/jderest/studio/udo/save/',
+      kind: 'write',
+      body: 'json',
+      idempotent: false,
+    })
+    expect(classifyStudioRoute('/jderest/studio/client/orchestrator/X', 'POST')).toMatchObject({
+      path: '/jderest/studio/client/orchestrator/',
+      kind: 'execute',
+      body: 'json',
+      idempotent: false,
+    })
+    expect(classifyStudioRoute('/jderest/studio/importexport/export/true', 'POST')).toMatchObject({
+      path: '/jderest/studio/importexport/export/',
+      kind: 'write',
+      body: 'binary',
+    })
+    expect(
+      classifyStudioRoute('/jderest/studio/importexport/uploadFile/pkg.zip/u1/ZIP/true/1', 'post'),
+    ).toMatchObject({
+      path: '/jderest/studio/importexport/uploadFile/',
+      kind: 'write',
+      body: 'json',
+    })
+
+    // Disallowed HTTP methods for known paths
+    expect(classifyStudioRoute('/jderest/studio/udo/getSingle/ORCH/X', 'DELETE')).toBeUndefined()
+    expect(classifyStudioRoute('/jderest/studio/udo/save/ORCH/X', 'GET')).toBeUndefined()
+    expect(classifyStudioRoute('/jderest/studio/client/orchestrator/X', 'GET')).toBeUndefined()
+    expect(
+      classifyStudioRoute('/jderest/studio/datarequest/getTableOrView/F41021', 'GET'),
+    ).toBeUndefined()
+    expect(classifyStudioRoute('/jderest/v3/open-api-catalog3', 'POST')).toBeUndefined()
+
+    // Non-canonical paths: %, ;, //, .., \, single-dot segments, query, fragment, control chars
+    for (const badPath of [
+      '/jderest/studio/udo/getSingle/ORCH/%2e%2e/save',
+      '/jderest/studio/udo/getSingle/ORCH/X;jsessionid=1',
+      '/jderest/studio//udo/getSingle/ORCH/X',
+      '/jderest/studio/udo/getSingle/ORCH/../save/ORCH/X',
+      '/jderest/studio/udo/getSingle/ORCH\\X',
+      '/jderest/studio/./getStudioVersion',
+      '/jderest/studio/udo/getSingle/.',
+      '/jderest/studio/udo/getSingle/ORCH/X?action=delete',
+      '/jderest/studio/udo/getSingle/ORCH/X#frag',
+      '/jderest/studio/getStudioVersion\r\nX-Inject: 1',
+      'jderest/studio/getStudioVersion',
+    ]) {
+      expect(classifyStudioRoute(badPath, 'GET')).toBeUndefined()
+      expect(classifyStudioRoute(badPath, 'POST')).toBeUndefined()
+    }
+
+    // Unlisted routes including studioFormService and trailing segments on exact routes
+    for (const unlisted of [
+      '/jderest/studio/studioFormService',
+      '/jderest/studio/udo/delete/ORCH/X',
+      '/jderest/studio/workflow/create/extra',
+      '/jderest/v2/formservice',
+    ]) {
+      expect(classifyStudioRoute(unlisted, 'GET')).toBeUndefined()
+      expect(classifyStudioRoute(unlisted, 'POST')).toBeUndefined()
+    }
+  })
+
+  it('AT4: derives all five allowlist prefix arrays from STUDIO_CANONICAL_ROUTES preserving all routes except studioFormService', () => {
+    const expectedRead = [
+      '/jderest/studio/getStudioVersion',
+      '/jderest/studio/getAllSecurity',
+      '/jderest/studio/getProductCodes',
+      '/jderest/studio/getE1LaunchUrl',
+      '/jderest/studio/udo/getActionSecurity/',
+      '/jderest/studio/udo/getcategories/',
+      '/jderest/studio/udo/getList/',
+      '/jderest/studio/udo/getTreeList/',
+      '/jderest/studio/udo/getTreeListForSubType/',
+      '/jderest/studio/udo/getSingle/',
+      '/jderest/studio/udo/readSingle/',
+      '/jderest/studio/udo/dependencies/',
+      '/jderest/studio/udo/getnotes/',
+      '/jderest/studio/orchestrator/getInputs',
+      '/jderest/studio/orchestrator/getStepInputs',
+      '/jderest/studio/orchestrator/getAvailableOutputs',
+      '/jderest/studio/datarequest/getTableOrView/',
+      '/jderest/studio/formrequest/getFormList/',
+      '/jderest/studio/formrequest/getVersionList/',
+      '/jderest/studio/formrequest/getFormSpecs/',
+      '/jderest/studio/connector/getSoftCodingList',
+      '/jderest/studio/scheduler/getSchedulerData',
+      '/jderest/v2/scheduler/discover',
+      '/jderest/v2/scheduler/list',
+      '/jderest/v2/scheduler/listJobs',
+      '/jderest/v2/scheduler/listExecuting',
+      '/jderest/v2/scheduler/view',
+      '/jderest/discover',
+      '/jderest/v3/open-api-catalog3',
+    ]
+    const expectedGatewayRead = [
+      '/jderest/v2/defaultconfig',
+      '/jderest/studio/login',
+      ...expectedRead,
+    ]
+    const expectedGatewayWrite = [
+      '/jderest/studio/udo/reserve/',
+      '/jderest/studio/udo/unreserve/',
+      '/jderest/studio/udo/save/',
+      '/jderest/studio/udo/saveas/',
+      '/jderest/studio/udo/requestpublish/',
+      '/jderest/studio/udo/updatenote/',
+      '/jderest/studio/udo/deletenote/',
+      '/jderest/studio/clearAllUserCaches',
+      '/jderest/studio/importexport/export/',
+      '/jderest/studio/importexport/uploadFile/',
+      '/jderest/studio/importexport/saveUploadedFile/',
+      '/jderest/studio/workflow/create',
+      '/jderest/studio/workflow/activate',
+      '/jderest/studio/workflow/deactivate',
+    ]
+    const expectedWrite = ['/jderest/studio/udo/getnotes/', ...expectedGatewayWrite]
+    const expectedExecute = ['/jderest/studio/client/orchestrator/']
+
+    expect(STUDIO_READ_ROUTE_PREFIXES).toEqual(expectedRead)
+    expect(STUDIO_GATEWAY_READ_ROUTE_PREFIXES).toEqual(expectedGatewayRead)
+    expect([...STUDIO_WRITE_ROUTE_PREFIXES].toSorted()).toEqual([...expectedWrite].toSorted())
+    expect(STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES).toEqual(expectedGatewayWrite)
+    expect(STUDIO_EXECUTE_ROUTE_PREFIXES).toEqual(expectedExecute)
+
+    expect(STUDIO_READ_ROUTE_PREFIXES).toEqual(
+      STUDIO_CANONICAL_ROUTES.filter((r) => r.kind === 'read' && r.gatewayOnly !== true).map(
+        (r) => r.path,
+      ),
+    )
+    expect(STUDIO_GATEWAY_READ_ROUTE_PREFIXES).toEqual(
+      STUDIO_CANONICAL_ROUTES.filter((r) => r.kind === 'read').map((r) => r.path),
+    )
+    expect(STUDIO_WRITE_ROUTE_PREFIXES).toEqual(
+      STUDIO_CANONICAL_ROUTES.filter(
+        (r) => r.kind === 'write' || r.writeClientAllowed === true,
+      ).map((r) => r.path),
+    )
+    expect(STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES).toEqual(
+      STUDIO_CANONICAL_ROUTES.filter((r) => r.kind === 'write').map((r) => r.path),
+    )
+    expect(STUDIO_EXECUTE_ROUTE_PREFIXES).toEqual(
+      STUDIO_CANONICAL_ROUTES.filter((r) => r.kind === 'execute').map((r) => r.path),
+    )
+  })
 })

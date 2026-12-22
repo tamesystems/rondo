@@ -31,6 +31,7 @@ import {
   type ParseAisEndpointOptions,
 } from '@tamesystems/jde-wire'
 
+import { STUDIO_CANONICAL_ROUTES } from './studio-routes.ts'
 import {
   findComponentDescriptor,
   matchComponentByUdo,
@@ -93,43 +94,14 @@ export const STUDIO_AUTH_DEVICE: string = 'JDE__Studio'
 
 /**
  * Explicit allowlist of read-only Studio and public AIS route prefixes permitted by Gate 2.
- * Any write route (`save`, `reserve`, `delete`, `requestpublish`, `create`, etc.) is refused
+ * Derived directly from `STUDIO_CANONICAL_ROUTES`; any write or execute route is refused
  * before network dispatch.
  *
  * @public
  */
-export const STUDIO_READ_ROUTE_PREFIXES: readonly string[] = [
-  '/jderest/studio/getStudioVersion',
-  '/jderest/studio/getAllSecurity',
-  '/jderest/studio/getProductCodes',
-  '/jderest/studio/getE1LaunchUrl',
-  '/jderest/studio/udo/getActionSecurity/',
-  '/jderest/studio/udo/getcategories/',
-  '/jderest/studio/udo/getList/',
-  '/jderest/studio/udo/getTreeList/',
-  '/jderest/studio/udo/getTreeListForSubType/',
-  '/jderest/studio/udo/getSingle/',
-  '/jderest/studio/udo/readSingle/',
-  '/jderest/studio/udo/dependencies/',
-  '/jderest/studio/udo/getnotes/',
-  '/jderest/studio/orchestrator/getInputs',
-  '/jderest/studio/orchestrator/getStepInputs',
-  '/jderest/studio/orchestrator/getAvailableOutputs',
-  '/jderest/studio/datarequest/getTableOrView/',
-  '/jderest/studio/formrequest/getFormList/',
-  '/jderest/studio/formrequest/getVersionList/',
-  '/jderest/studio/formrequest/getFormSpecs/',
-  '/jderest/studio/studioFormService',
-  '/jderest/studio/connector/getSoftCodingList',
-  '/jderest/studio/scheduler/getSchedulerData',
-  '/jderest/v2/scheduler/discover',
-  '/jderest/v2/scheduler/list',
-  '/jderest/v2/scheduler/listJobs',
-  '/jderest/v2/scheduler/listExecuting',
-  '/jderest/v2/scheduler/view',
-  '/jderest/discover',
-  '/jderest/v3/open-api-catalog3',
-] as const
+export const STUDIO_READ_ROUTE_PREFIXES: readonly string[] = STUDIO_CANONICAL_ROUTES.filter(
+  (route) => route.kind === 'read' && route.gatewayOnly !== true,
+).map((route) => route.path)
 
 /**
  * Canonical read-only routes for the same-origin Studio Gateway (includes login and defaultconfig
@@ -137,11 +109,9 @@ export const STUDIO_READ_ROUTE_PREFIXES: readonly string[] = [
  *
  * @public
  */
-export const STUDIO_GATEWAY_READ_ROUTE_PREFIXES: readonly string[] = [
-  '/jderest/v2/defaultconfig',
-  '/jderest/studio/login',
-  ...STUDIO_READ_ROUTE_PREFIXES,
-] as const
+export const STUDIO_GATEWAY_READ_ROUTE_PREFIXES: readonly string[] = STUDIO_CANONICAL_ROUTES.filter(
+  (route) => route.kind === 'read',
+).map((route) => route.path)
 
 /**
  * Table or Business View column descriptor returned by `/datarequest/getTableOrView`.
@@ -1516,6 +1486,13 @@ export type {
   OrchestrationStepType,
   StepTransformation,
 } from './graph-ir.ts'
+export { classifyStudioRoute, STUDIO_CANONICAL_ROUTES } from './studio-routes.ts'
+export type {
+  StudioRouteBody,
+  StudioRouteDescriptor,
+  StudioRouteKind,
+  StudioRouteMethod,
+} from './studio-routes.ts'
 export {
   createOfflineStudioWriteClient,
   createStudioWriteClient,

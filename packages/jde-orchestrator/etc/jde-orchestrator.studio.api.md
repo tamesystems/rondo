@@ -74,6 +74,9 @@ export interface AmbiguousWriteReconciliation {
 export function buildJasLaunchUrl(baseE1Url: string, target: JasLaunchTarget): string | undefined;
 
 // @public
+export function classifyStudioRoute(pathname: string, method: string): StudioRouteDescriptor | undefined;
+
+// @public
 export function createOfflineStudioWriteClient(environment?: string, policy?: StudioWritePolicy): StudioWriteClient;
 
 // @public
@@ -389,6 +392,9 @@ export interface StepTransformation {
 export const STUDIO_AUTH_DEVICE: string;
 
 // @public
+export const STUDIO_CANONICAL_ROUTES: readonly StudioRouteDescriptor[];
+
+// @public
 export const STUDIO_EXECUTE_ROUTE_PREFIXES: readonly string[];
 
 // @public
@@ -575,6 +581,26 @@ export interface StudioReadSession {
     // (undocumented)
     readonly username: string;
 }
+
+// @public
+export type StudioRouteBody = "json" | "binary";
+
+// @public
+export interface StudioRouteDescriptor {
+    readonly body: StudioRouteBody;
+    readonly gatewayOnly?: true | undefined;
+    readonly idempotent: boolean;
+    readonly kind: StudioRouteKind;
+    readonly method: readonly StudioRouteMethod[];
+    readonly path: string;
+    readonly writeClientAllowed?: true | undefined;
+}
+
+// @public
+export type StudioRouteKind = "read" | "write" | "execute";
+
+// @public
+export type StudioRouteMethod = "GET" | "POST";
 
 // @public
 export interface StudioSaveAsRequest {

@@ -2173,6 +2173,22 @@
           {
             "file": "packages/rondo-orchestrator/src/live-dispatch.test.ts",
             "name": "blocks debug startup without a session or current ticket"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio.test.ts",
+            "name": "AT1: exposes typed descriptors with binary export, non-idempotent execute, and no studioFormService read"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio.test.ts",
+            "name": "AT2: rejects /jderest/studio/studioFormService in isAllowedStudioReadPath"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio.test.ts",
+            "name": "AT3: classifies canonical (pathname, method) pairs and denies bad methods, non-canonical paths, and unlisted routes"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio.test.ts",
+            "name": "AT4: derives all five allowlist prefix arrays from STUDIO_CANONICAL_ROUTES preserving all routes except studioFormService"
           }
         ],
         "steps": [

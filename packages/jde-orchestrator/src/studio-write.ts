@@ -23,6 +23,7 @@ import {
   serializeOrchestrationMetadata,
   type OrchestrationDocument,
 } from './graph-ir.ts'
+import { STUDIO_CANONICAL_ROUTES } from './studio-routes.ts'
 import type { StudioReadClient, StudioReadSession, StudioSingleUdoResponse } from './studio.ts'
 import {
   normalizeLifecycleState,
@@ -43,44 +44,33 @@ const WRITE_AUTH_DEVICE = 'JDE__Studio'
 
 /**
  * Explicit allowlist of EnterpriseOne Orchestrator Studio write route prefixes permitted by Gate 3.
+ * Derived directly from `STUDIO_CANONICAL_ROUTES`.
  *
  * @public
  */
-export const STUDIO_WRITE_ROUTE_PREFIXES: readonly string[] = [
-  '/jderest/studio/udo/reserve/',
-  '/jderest/studio/udo/unreserve/',
-  '/jderest/studio/udo/save/',
-  '/jderest/studio/udo/saveas/',
-  '/jderest/studio/udo/requestpublish/',
-  '/jderest/studio/udo/getnotes/',
-  '/jderest/studio/udo/updatenote/',
-  '/jderest/studio/udo/deletenote/',
-  '/jderest/studio/clearAllUserCaches',
-  '/jderest/studio/importexport/export/',
-  '/jderest/studio/importexport/uploadFile/',
-  '/jderest/studio/importexport/saveUploadedFile/',
-  '/jderest/studio/workflow/create',
-  '/jderest/studio/workflow/activate',
-  '/jderest/studio/workflow/deactivate',
-] as const
+export const STUDIO_WRITE_ROUTE_PREFIXES: readonly string[] = STUDIO_CANONICAL_ROUTES.filter(
+  (route) => route.kind === 'write' || route.writeClientAllowed === true,
+).map((route) => route.path)
 
 /**
  * Canonical Studio write routes for the same-origin Studio Gateway (excludes read-only `getnotes`).
+ * Derived directly from `STUDIO_CANONICAL_ROUTES`.
  *
  * @public
  */
 export const STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES: readonly string[] =
-  STUDIO_WRITE_ROUTE_PREFIXES.filter((prefix) => prefix !== '/jderest/studio/udo/getnotes/')
+  STUDIO_CANONICAL_ROUTES.filter((route) => route.kind === 'write').map((route) => route.path)
 
 /**
  * Canonical Studio live-execution routes (e.g. interactive debugger stepping). Must always require
  * write authorization, a confirmed environment, and zero automatic replay.
+ * Derived directly from `STUDIO_CANONICAL_ROUTES`.
  *
  * @public
  */
-export const STUDIO_EXECUTE_ROUTE_PREFIXES: readonly string[] = [
-  '/jderest/studio/client/orchestrator/',
-] as const
+export const STUDIO_EXECUTE_ROUTE_PREFIXES: readonly string[] = STUDIO_CANONICAL_ROUTES.filter(
+  (route) => route.kind === 'execute',
+).map((route) => route.path)
 
 /**
  * Returns `true` when `path` matches an allowlisted Orchestrator Studio execute route and contains
