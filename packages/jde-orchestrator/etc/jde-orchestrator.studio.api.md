@@ -71,7 +71,7 @@ export interface AmbiguousWriteReconciliation {
 }
 
 // @public
-export function buildJasLaunchUrl(baseE1Url: string, target: "monitor" | "stateful" | "workflow"): string | undefined;
+export function buildJasLaunchUrl(baseE1Url: string, target: JasLaunchTarget): string | undefined;
 
 // @public
 export function createOfflineStudioWriteClient(environment?: string, policy?: StudioWritePolicy): StudioWriteClient;
@@ -209,6 +209,9 @@ export function isAllowedStudioWritePath(path: string): boolean;
 
 // @public
 export function isWriteAllowedEnvironment(environment: string, policy?: StudioWritePolicy): boolean;
+
+// @public
+export type JasLaunchTarget = "e1Home" | "monitor" | "stateful" | "workflow" | "udoManagement" | "crossReference" | "whiteList";
 
 // @public
 export interface OpenApiOperationSummary {
@@ -510,7 +513,7 @@ export interface StudioReadClient {
     // (undocumented)
     getInputs(omwObjectName: string, udoType?: StudioUdoType): Promise<readonly StudioStepInputInfo[]>;
     // (undocumented)
-    getJasMonitorUrl(target: "monitor" | "stateful" | "workflow"): Promise<string | undefined>;
+    getJasMonitorUrl(target: JasLaunchTarget): Promise<string | undefined>;
     // (undocumented)
     getOpenApiCatalog(): Promise<readonly OpenApiOperationSummary[]>;
     // (undocumented)

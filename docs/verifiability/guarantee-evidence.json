@@ -637,6 +637,38 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/op1-d4a-compare-tools.test.ts",
+            "name": "rejects credentials, controls, malformed authorities and unknown JAS targets"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d4a-compare-tools.test.ts",
+            "name": "launches all seven native Tools destinations from a single secret-free JAS origin"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d4a-compare-tools.test.ts",
+            "name": "lists the native Tools links and in-app Scheduler and Studio ZIP actions"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d4a-compare-tools.test.ts",
+            "name": "withholds every external link offline or without a safe JAS address"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d4a-compare-tools.test.ts",
+            "name": "gates workflow, stateful and scheduler independently by advertised capabilities"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d4a-compare-tools.test.ts",
+            "name": "requires explicit source and target connections and rejects fake live comparisons"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d4a-compare-tools.test.ts",
+            "name": "rejects normalized self-comparisons and identifies both sides of a distinct live comparison"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d4a-compare-tools.test.ts",
+            "name": "requires a matching snapshot bundle and keeps explicit offline samples labeled"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/op1-d3a-scheduler-data.test.ts",
             "name": "posts through the Studio read client and keeps failed jobs in a successful scheduler read"
           },

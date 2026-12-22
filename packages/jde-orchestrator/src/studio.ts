@@ -26,6 +26,7 @@ import { parseDiscoverResponse } from '@tamesystems/jde-ais/discover'
 import {
   classifyReply,
   extractJdeGridRows,
+  isJdeConfigurationError,
   parseAisEndpoint,
   type ParseAisEndpointOptions,
 } from '@tamesystems/jde-wire'
@@ -309,7 +310,7 @@ export interface StudioReadClient {
   ): Promise<readonly UdoDependencyRef[]>
   discoverOrchestrations(): Promise<readonly DiscoveredOrchestration[]>
   getOpenApiCatalog(): Promise<readonly OpenApiOperationSummary[]>
-  getJasMonitorUrl(target: 'monitor' | 'stateful' | 'workflow'): Promise<string | undefined>
+  getJasMonitorUrl(target: JasLaunchTarget): Promise<string | undefined>
   getTableOrViewSchema(tableOrView: string): Promise<readonly StudioTableColumnInfo[]>
   getApplicationForms(application: string): Promise<readonly StudioFormSummary[]>
   getApplicationVersions(application: string): Promise<readonly StudioVersionSummary[]>
@@ -757,59 +758,86 @@ export function parseOpenApiCatalog3(payload: unknown): readonly OpenApiOperatio
   return results
 }
 
-const JAS_LAUNCH_OIDS = {
-  monitor: 'P980060X_W980060XB',
-  stateful: 'P980080_W980080A',
-  workflow: 'P98860X_W98860XA',
-} as const
-
-const HTTP_ORIGIN_RE = /^(https?:\/\/([^/\s?#]+))(?:\/[^\s#]*)?(?:\?[^\s#]*)?(?:#[^\s]*)?$/i
-
-function isValidHttpHost(host: string): boolean {
-  return host !== '' && !host.startsWith('.') && !host.endsWith('.') && !host.includes('..')
-}
-
-function isValidHttpPort(portText: string | undefined): boolean {
-  if (portText === undefined) {
-    return true
-  }
-  const port = Number(portText)
-  return Number.isSafeInteger(port) && port >= 1 && port <= 65535
-}
-
-function extractHttpOrigin(rawUrl: string): string | undefined {
-  const match = HTTP_ORIGIN_RE.exec(rawUrl)
-  if (!match?.[1] || !match[2]) {
-    return undefined
-  }
-  const authority = match[2]
-  if (authority.startsWith('[') && authority.includes(']')) {
-    return match[1]
-  }
-  const hostPart = authority.split('@').pop() ?? ''
-  const [host = '', portText] = hostPart.split(':')
-  return isValidHttpHost(host) && isValidHttpPort(portText) ? match[1] : undefined
-}
-
 /**
- * Builds a JAS ShortcutLauncher URL for the EnterpriseOne Monitor, Stateful, or Workflow screen.
+ * Native EnterpriseOne destinations available from the Studio Tools menu.
  *
  * @public
  */
-export function buildJasLaunchUrl(
-  baseE1Url: string,
-  target: 'monitor' | 'stateful' | 'workflow',
-): string | undefined {
-  const clean = baseE1Url.trim()
-  if (clean === '') {
+export type JasLaunchTarget =
+  | 'e1Home'
+  | 'monitor'
+  | 'stateful'
+  | 'workflow'
+  | 'udoManagement'
+  | 'crossReference'
+  | 'whiteList'
+
+const JAS_LAUNCH_OIDS: Record<Exclude<JasLaunchTarget, 'e1Home'>, string> = {
+  monitor: 'P980060X_W980060XB',
+  stateful: 'P980080_W980080A',
+  workflow: 'P98860X_W98860XA',
+  udoManagement: 'P98220U_W98220UA',
+  crossReference: 'P952000_W952000A',
+  whiteList: 'P952000_W952000A',
+}
+
+function isValidJasHost(host: string): boolean {
+  const labels = host.split('.')
+  // Reject ambiguous numeric hosts that browsers reinterpret as IPv4.
+  if (/(?:^|\.)(?:\d+|0x[\da-f]*)$/i.test(host)) {
+    return (
+      labels.length === 4 &&
+      labels.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)
+    )
+  }
+  return (
+    host.length <= 253 &&
+    labels.every((part) => part.length <= 63 && !part.startsWith('-') && !part.endsWith('-'))
+  )
+}
+
+function jasOrigin(raw: string): string | undefined {
+  if (/[\p{Cc}\\]/u.test(raw)) {
     return undefined
   }
-  const origin = extractHttpOrigin(clean)
+  const authority = /^https?:\/\/([^/?#\s]+)/i.exec(raw.trim())
+  if (!authority?.[1] || /\s/.test(raw.trim())) {
+    return undefined
+  }
+  const host = authority[1].split(':')[0] ?? ''
+  if (!host.startsWith('[') && !isValidJasHost(host)) {
+    return undefined
+  }
+  try {
+    return parseAisEndpoint(authority[0], { allowInsecureHttp: true })
+  } catch (error) {
+    if (isJdeConfigurationError(error)) {
+      return undefined
+    }
+    throw error
+  }
+}
+
+/**
+ * Builds a fixed Studio destination using only the validated EnterpriseOne origin.
+ *
+ * @public
+ */
+export function buildJasLaunchUrl(baseE1Url: string, target: JasLaunchTarget): string | undefined {
+  return jasDestination(jasOrigin(baseE1Url), target)
+}
+
+function jasDestination(origin: string | undefined, target: JasLaunchTarget): string | undefined {
   if (origin === undefined) {
     return undefined
   }
-  const oid = JAS_LAUNCH_OIDS[target]
-  return `${origin}/jde/ShortcutLauncher?OID=${encodeURIComponent(oid)}`
+  if (target === 'e1Home') {
+    return origin + '/jde/E1Menu.maf'
+  }
+  if (!Object.hasOwn(JAS_LAUNCH_OIDS, target)) {
+    return undefined
+  }
+  return `${origin}/jde/ShortcutLauncher?OID=${JAS_LAUNCH_OIDS[target]}`
 }
 
 function requireUdoRecord(raw: unknown): Record<string, unknown> {
@@ -1326,7 +1354,7 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
     path: string,
     body?: unknown,
   ): Promise<unknown> => dispatchStudioReadJson(origin, options, method, path, body)
-  let e1LaunchBasePromise: Promise<string> | undefined
+  let e1LaunchBasePromise: Promise<string | undefined> | undefined
 
   return {
     mode: 'live',
@@ -1410,16 +1438,17 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
       return parseOpenApiCatalog3(await requestReadJson('GET', '/jderest/v3/open-api-catalog3'))
     },
 
-    async getJasMonitorUrl(
-      target: 'monitor' | 'stateful' | 'workflow',
-    ): Promise<string | undefined> {
+    async getJasMonitorUrl(target: JasLaunchTarget): Promise<string | undefined> {
       e1LaunchBasePromise ??= requestReadJson('POST', '/jderest/studio/getE1LaunchUrl', {})
-        .then((raw) => (isPlainRecord(raw) ? readString(raw, 'genericInput') : ''))
+        .then((raw) => {
+          const url = isPlainRecord(raw) ? raw['genericInput'] : undefined
+          return typeof url === 'string' ? jasOrigin(url) : undefined
+        })
         .catch((err: unknown) => {
           e1LaunchBasePromise = undefined
           throw err
         })
-      return buildJasLaunchUrl(await e1LaunchBasePromise, target)
+      return jasDestination(await e1LaunchBasePromise, target)
     },
 
     async getTableOrViewSchema(tableOrView: string): Promise<readonly StudioTableColumnInfo[]> {

@@ -442,6 +442,7 @@ export {
   probeStudioGatewayStatus,
   STUDIO_AUTH_DEVICE,
   STUDIO_READ_ROUTE_PREFIXES,
+  type JasLaunchTarget,
   type StudioFormControlInfo,
   type StudioFormSummary,
   type StudioGatewayStatusInfo,
@@ -546,3 +547,4 @@ export {
 } from './udo-catalog.ts'
 export * from './lifecycle-permissions.ts'
 export * from './native-zip-transfer.ts'
+export * from './tools-launcher.ts'
