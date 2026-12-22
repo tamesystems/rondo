@@ -1168,7 +1168,7 @@ describe('<OrchestratorStudio />', () => {
     const select = container.querySelector<HTMLSelectElement>('#orch-component-type')
     expect(select).not.toBeNull()
     if (select) {
-      select.value = 'workflow'
+      select.value = 'jet_development'
       select.dispatchEvent(new Event('change', { bubbles: true }))
     }
     await flushMicrotasks()

@@ -46,12 +46,7 @@ const OP1C_FAMILIES: readonly Op1cFamily[] = [
   'whitelist',
 ]
 
-const P2_READ_ONLY_FAMILIES: readonly StudioComponentId[] = [
-  'connection',
-  'workflow',
-  'widget',
-  'jet_development',
-]
+const P2_READ_ONLY_FAMILIES: readonly StudioComponentId[] = ['jet_development']
 
 function nativeReportSnapshot(): Record<string, unknown> {
   return {
@@ -1033,8 +1028,8 @@ describe('op1-c5-panel-cutover', () => {
     await settle(60)
     expect(container.textContent).toContain('2 Local Change(s)')
 
-    // Select workflow -> read-only inspection mode with write controls disabled
-    setSelectValue(familySelect!, 'workflow')
+    // Select jet_development -> read-only inspection mode with write controls disabled
+    setSelectValue(familySelect!, 'jet_development')
     await settle(80)
     expect(container.textContent).toContain('read-only inspection mode')
     expect(container.querySelectorAll('[data-component-editor-surface]')).toHaveLength(0)

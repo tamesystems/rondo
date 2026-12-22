@@ -10,6 +10,7 @@ import {
   type WirePatch,
 } from './component-codecs.ts'
 import * as P from './component-editor-primitives.tsx'
+import { ConnectionEditor } from './connection-editor.tsx'
 import { ConnectorEditor } from './connector-editor.tsx'
 import { CustomRequestEditor } from './custom-request-editor.tsx'
 import { DataRequestEditor } from './data-request-editor.tsx'
@@ -20,13 +21,18 @@ import { NotificationEditor } from './notification-editor.tsx'
 import { ReportEditor } from './report-editor.tsx'
 import { RuleEditor } from './rule-editor.tsx'
 import type { StudioReadClient } from './studio-client.ts'
-import type { StudioComponentId, UdoCatalogItem } from './udo-catalog.ts'
+import type { StudioWriteClient } from './studio-write-client.ts'
+import type { StudioComponentId, UdoCatalogItem, UdoLifecycleState } from './udo-catalog.ts'
 import { ScheduleEditor, WatchlistEditor } from './watchlist-schedule-editors.tsx'
+import type { JetCapabilityCheck, JetCapabilityInput } from './widget-editor-model.ts'
+import { WidgetEditor } from './widget-editor.tsx'
 import {
   isEditableComponentCodecDocument,
   type EditableComponentCodecDocument,
   type WorkbenchAsyncTicket,
 } from './workbench-doc.ts'
+import type { WorkflowCatalogEntry } from './workflow-editor-model.ts'
+import { WorkflowEditor } from './workflow-editor.tsx'
 import { CrossReferenceEditor, WhiteListEditor } from './xref-whitelist-editors.tsx'
 
 export { isEditableComponentCodecDocument, type EditableComponentCodecDocument }
@@ -49,6 +55,11 @@ export interface ComponentEditorPanelProps {
     | ((family: StudioComponentId, query: string) => Promise<readonly UdoCatalogItem[]>)
     | undefined
   readonly onOpenComponent?: ((item: UdoCatalogItem) => void) | undefined
+  readonly studioWriteClient?: StudioWriteClient | undefined
+  readonly omwObjectName?: string | undefined
+  readonly lifecycle?: UdoLifecycleState | undefined
+  readonly jetCapability?: JetCapabilityInput | JetCapabilityCheck | undefined
+  readonly workflowItems?: readonly WorkflowCatalogEntry[] | undefined
 }
 
 function resolvePatchWire(
@@ -107,6 +118,26 @@ function connectorSearchHandlers(
         items.map((item) => ({ value: item.omwObjectName, label: item.name })),
       ),
   }
+}
+
+function workflowOpenHandler(
+  onOpenComponent: ComponentEditorPanelProps['onOpenComponent'],
+): ((item: WorkflowCatalogEntry) => void) | undefined {
+  if (!onOpenComponent) {
+    return undefined
+  }
+  return (item) =>
+    onOpenComponent({
+      componentId: 'workflow',
+      udoType: 'WORKFLOW',
+      udoSubtype: 'WORKFLOW',
+      omwObjectName: item.omwObjectName,
+      name: item.name,
+      description: item.description ?? '',
+      productCode: item.productCode ?? '55',
+      group: item.group ?? '',
+      lifecycle: item.lifecycle ?? 'unknown',
+    })
 }
 
 type DirectComponentDoc = Exclude<
@@ -209,6 +240,77 @@ function renderOp1cComponentEditor(
   }
 }
 
+type Op2DirectDoc = Extract<
+  DirectComponentDoc,
+  { readonly kind: 'workflow' | 'widget' | 'connection' }
+>
+
+function isOp2DirectDoc(doc: DirectComponentDoc): doc is Op2DirectDoc {
+  return doc.kind === 'workflow' || doc.kind === 'widget' || doc.kind === 'connection'
+}
+
+function canWriteConnectionInEnvironment(
+  writeClient: StudioWriteClient | undefined,
+  env: string,
+): boolean {
+  return (
+    writeClient?.canWriteInEnvironment === true &&
+    env.trim() !== '' &&
+    writeClient.environment.trim().toUpperCase() === env.trim().toUpperCase()
+  )
+}
+
+function renderOp2ComponentEditor(
+  doc: Op2DirectDoc,
+  p: ComponentEditorPanelProps,
+  onPatchWire: (patches: readonly WirePatch[]) => void,
+): RemixNode {
+  const { studioClient, environment, readOnly = false } = p
+  const offline = studioClient.mode === 'offline'
+  switch (doc.kind) {
+    case 'workflow':
+      return (
+        <WorkflowEditor
+          rawSnapshot={doc.rawSnapshot}
+          readOnly={readOnly}
+          environment={environment}
+          omwObjectName={p.omwObjectName}
+          lifecycle={p.lifecycle}
+          writeClient={p.studioWriteClient}
+          workflowItems={p.workflowItems}
+          onOpenWorkflow={workflowOpenHandler(p.onOpenComponent)}
+          onPatchWire={onPatchWire}
+        />
+      )
+    case 'widget':
+      return (
+        <WidgetEditor
+          rawSnapshot={doc.rawSnapshot}
+          readOnly={readOnly}
+          environment={environment}
+          jetCapability={p.jetCapability}
+          offline={offline}
+          onSearchComponents={p.onSearchComponents}
+          onPatchWire={onPatchWire}
+        />
+      )
+    case 'connection': {
+      const connEnv = environment ?? p.studioWriteClient?.environment ?? ''
+      return (
+        <ConnectionEditor
+          rawSnapshot={doc.rawSnapshot}
+          environment={connEnv}
+          canWriteInEnvironment={canWriteConnectionInEnvironment(p.studioWriteClient, connEnv)}
+          readOnly={readOnly}
+          onPatchWire={onPatchWire}
+        />
+      )
+    }
+    default:
+      return assertNever(doc)
+  }
+}
+
 function renderDirectComponentEditor(
   doc: DirectComponentDoc,
   p: ComponentEditorPanelProps,
@@ -218,6 +320,9 @@ function renderDirectComponentEditor(
   const onPatchWire = resolvePatchWire(doc, p)
   if (isOp1cDirectDoc(doc)) {
     return renderOp1cComponentEditor(doc, p, onPatchWire)
+  }
+  if (isOp2DirectDoc(doc)) {
+    return renderOp2ComponentEditor(doc, p, onPatchWire)
   }
   switch (doc.kind) {
     case 'rule':

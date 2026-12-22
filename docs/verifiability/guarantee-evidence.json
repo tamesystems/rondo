@@ -341,6 +341,14 @@
           {
             "file": "packages/rondo-orchestrator/src/op2-a3b-connection-editor-ui.test.tsx",
             "name": "AT5: shows the shared renderEditorReadOnlyBanner notice when readOnly is true and disables all editable fields and secret-replacement buttons"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a4-panel-cutover.test.tsx",
+            "name": "AT2: ComponentEditorPanel renders WorkflowEditor, emits minimal WirePatch[], routes create/activate/deactivate strictly through runStudioDurableIntent in JDV920, and fails closed in PY/PD/blank"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a4-panel-cutover.test.tsx",
+            "name": "AT4: ComponentEditorPanel renders ConnectionEditor with masked secrets untouched on edit in JDV920 and fails closed without a writable client or on PY/PD/blank"
           }
         ],
         "steps": [
@@ -522,6 +530,14 @@
           {
             "file": "packages/rondo-stacks/src/slice-2a-write-admission.test.ts",
             "name": "AT5: propagates halted and suspended outcomes from nested onSuccess in callOrchestration and runTransaction without running outerNext"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a4-panel-cutover.test.tsx",
+            "name": "AT1: promotes workflow, widget, and connection into EditableComponentFamily with lossless round-trip and leaves jet_development as the sole ReadOnlyComponentFamily"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a4-panel-cutover.test.tsx",
+            "name": "AT2: ComponentEditorPanel renders WorkflowEditor, emits minimal WirePatch[], routes create/activate/deactivate strictly through runStudioDurableIntent in JDV920, and fails closed in PY/PD/blank"
           }
         ],
         "steps": [
@@ -1907,6 +1923,18 @@
           {
             "file": "packages/rondo-orchestrator/src/op2-a3b-connection-editor-ui.test.tsx",
             "name": "AT3: supports explicit Replace secret confirmation for masked fields and masked Provider property rows while canceling or submitting masked sentinels emits zero patches"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a4-panel-cutover.test.tsx",
+            "name": "AT3: ComponentEditorPanel renders WidgetEditor with fail-closed JET capability gating, Sample data offline Preview, and JET enabled when confirmed"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a4-panel-cutover.test.tsx",
+            "name": "AT4: ComponentEditorPanel renders ConnectionEditor with masked secrets untouched on edit in JDV920 and fails closed without a writable client or on PY/PD/blank"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a4-panel-cutover.test.tsx",
+            "name": "AT5: OrchestratorStudio offline opens dedicated 5-band editors for workflow, widget, and connection while keeping jet_development in read-only inspection mode with Save/Reserve disabled"
           }
         ],
         "steps": [

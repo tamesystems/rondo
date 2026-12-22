@@ -185,6 +185,7 @@ import {
   type UdoCatalogItem,
   type UdoDependencyRef,
 } from './udo-catalog.ts'
+import type { JetCapabilityInput } from './widget-editor-model.ts'
 import {
   activeWorkbenchPatches,
   applyCanvasCommand,
@@ -2424,19 +2425,40 @@ function renderReadOnlyNonOrchInspection(doc: WorkbenchDoc): RemixNode {
   )
 }
 
+function studioJetCapability(st: StudioWorkbenchState): JetCapabilityInput {
+  const status = st.scriptRuntimeAvailability?.status
+  if (status === 'loading') {
+    return { capabilityStatus: 'loading' }
+  }
+  if (status === 'known') {
+    return { capabilityStatus: 'known', capabilities: st.toolCapabilities }
+  }
+  return { capabilityStatus: 'unavailable' }
+}
+
 function renderEditableComponentEditor(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
+  readonly writeClient: StudioWriteClient
   readonly doc: ComponentWorkbenchDoc
   readonly onRender: () => void
 }): RemixNode {
-  const { st, client, doc, onRender } = options
+  const { st, client, writeClient, doc, onRender } = options
+  const workflowItems =
+    doc.family === 'workflow'
+      ? st.items.filter((item) => item.componentId === 'workflow')
+      : undefined
   return (
     <div mix={centerStack}>
       <ComponentEditorPanel
         key={doc.server.omwObjectName}
         doc={viewEditableComponentDraft(doc)}
         studioClient={client}
+        studioWriteClient={writeClient}
+        omwObjectName={doc.server.omwObjectName}
+        lifecycle={doc.server.lifecycle}
+        jetCapability={studioJetCapability(st)}
+        workflowItems={workflowItems}
         onChange={(nextComponent) => {
           commitComponentEdit(st, captureDocumentTicket(st), nextComponent)
           onRender()
@@ -2479,14 +2501,15 @@ function renderEditableComponentEditor(options: {
 function renderFlowOrComponentTab(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
+  readonly writeClient: StudioWriteClient
   readonly doc: WorkbenchDoc
   readonly props: OrchestratorStudioProps
   readonly onRender: () => void
 }): RemixNode {
-  const { st, client, doc, props, onRender } = options
+  const { st, client, writeClient, doc, props, onRender } = options
   if (doc.family !== 'orchestration') {
     if (doc.editable) {
-      return renderEditableComponentEditor({ st, client, doc, onRender })
+      return renderEditableComponentEditor({ st, client, writeClient, doc, onRender })
     }
     return <div mix={centerStack}>{renderReadOnlyNonOrchInspection(doc)}</div>
   }
@@ -2980,14 +3003,15 @@ function renderTestStudioTab(options: {
 function renderActiveStudioTab(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
+  readonly writeClient: StudioWriteClient
   readonly doc: WorkbenchDoc
   readonly props: OrchestratorStudioProps
   readonly onRender: () => void
 }): RemixNode {
-  const { st, client, doc, props, onRender } = options
+  const { st, client, writeClient, doc, props, onRender } = options
   const activeTab = st.chrome.context.activeTab
   if (activeTab === 'flow') {
-    return renderFlowOrComponentTab({ st, client, doc, props, onRender })
+    return renderFlowOrComponentTab({ st, client, writeClient, doc, props, onRender })
   }
   if (activeTab === 'ops') {
     return renderOpsStudioTab({ st, client, doc, props, onRender })
@@ -4861,11 +4885,12 @@ function renderCenterStatusBanners(
 function renderCenterMainPane(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
+  readonly writeClient: StudioWriteClient
   readonly doc: WorkbenchDoc | undefined
   readonly props: OrchestratorStudioProps
   readonly onRender: () => void
 }): RemixNode {
-  const { st, client, doc, props, onRender } = options
+  const { st, client, writeClient, doc, props, onRender } = options
   return (
     <main mix={centerPane} aria-busy={st.loadingItem ? 'true' : undefined}>
       {renderCenterStatusBanners(st, client, doc, props, onRender)}
@@ -4876,7 +4901,7 @@ function renderCenterMainPane(options: {
           aria-labelledby={segmentedTabId('orch-studio', st.chrome.context.activeTab)}
           mix={st.loadingItem ? [centerStack, paneLoadingDim] : centerStack}
         >
-          {renderActiveStudioTab({ st, client, doc, props, onRender })}
+          {renderActiveStudioTab({ st, client, writeClient, doc, props, onRender })}
         </div>
       ) : (
         <div mix={emptyCenter}>
@@ -5101,7 +5126,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
         <div mix={gridStyle}>
           {!st.catalogCollapsed ? renderCatalogSidebar({ st, client, onRender }) : null}
 
-          {renderCenterMainPane({ st, client, doc, props, onRender })}
+          {renderCenterMainPane({ st, client, writeClient, doc, props, onRender })}
 
           {!hideInspectorForTab
             ? renderInspectorAside(st, client, doc, writeClient, onRender)

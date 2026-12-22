@@ -10,6 +10,7 @@ import {
   parseOrchestrationMetadata,
   type AttachmentRequestDoc,
   type ComponentCodecDocument,
+  type ConnectionDoc,
   type ConnectorDoc,
   type CrossReferenceDoc,
   type CustomRequestDoc,
@@ -25,8 +26,10 @@ import {
   type ScheduleDoc,
   type WatchlistRequestDoc,
   type WhiteListDoc,
+  type WidgetDoc,
   type WirePatch,
   type WireTreeDiffEntry,
+  type WorkflowDoc,
 } from './component-codecs.ts'
 import {
   buildOrchestratorGitBundle,
@@ -109,6 +112,9 @@ export type EditableComponentFamily =
   | 'schedule'
   | 'cross_reference'
   | 'whitelist'
+  | 'workflow'
+  | 'widget'
+  | 'connection'
 
 export type ReadOnlyComponentFamily = Exclude<
   StudioComponentId,
@@ -131,6 +137,9 @@ export type EditableComponentCodecDocument =
   | ScheduleDoc
   | CrossReferenceDoc
   | WhiteListDoc
+  | WorkflowDoc
+  | WidgetDoc
+  | ConnectionDoc
 
 const EDITABLE_COMPONENT_FAMILIES: ReadonlySet<StudioComponentId> = new Set<StudioComponentId>([
   'form_request',
@@ -147,6 +156,9 @@ const EDITABLE_COMPONENT_FAMILIES: ReadonlySet<StudioComponentId> = new Set<Stud
   'schedule',
   'cross_reference',
   'whitelist',
+  'workflow',
+  'widget',
+  'connection',
 ])
 
 export function isEditableComponentFamily(

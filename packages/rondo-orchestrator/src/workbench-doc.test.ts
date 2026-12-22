@@ -195,27 +195,27 @@ describe('Wave A7-3: Family-discriminated WorkbenchDoc<F> & per-scope patch draf
 
   it('enforces zero patches on read-only families even when saved drafts or edits are passed', () => {
     const single: StudioSingleUdoResponse = {
-      omwObjectName: 'WF_9901',
-      name: 'WF_CreditApproval',
-      description: 'Credit approval workflow',
-      udoType: 'WORKFLOW',
-      udoSubtype: 'WORKFLOW',
+      omwObjectName: 'JET_9901',
+      name: 'JET_WarehouseBoard',
+      description: 'Warehouse dispatch JET board',
+      udoType: 'WLST',
+      udoSubtype: 'FORM_REQUEST',
       productCode: '55',
       lifecycle: 'shared',
-      metaData: { name: 'WF_CreditApproval', processName: 'K03BCRED' },
-      rawEnvelope: { name: 'WF_CreditApproval', processName: 'K03BCRED' },
+      metaData: { name: 'JET_WarehouseBoard', entryPoint: 'jet/board/index.html' },
+      rawEnvelope: { name: 'JET_WarehouseBoard', entryPoint: 'jet/board/index.html' },
     }
-    const opened = openWorkbenchDoc({ family: 'workflow', single })
+    const opened = openWorkbenchDoc({ family: 'jet_development', single })
     expect(opened.editable).toBe(false)
     expect(opened.patches).toEqual([])
     expect(opened.cursor).toBe(0)
 
     const attempted = pushWorkbenchPatches(opened, [
-      { op: 'set', path: ['processName'], value: 'K03BNEW' },
+      { op: 'set', path: ['entryPoint'], value: 'jet/board/v2.html' },
     ])
     expect(attempted).toBe(opened)
     expect(outgoingWireDiffs(attempted)).toEqual([])
-    expect(currentWireSnapshot(attempted)['processName']).toBe('K03BCRED')
+    expect(currentWireSnapshot(attempted)['entryPoint']).toBe('jet/board/index.html')
   })
 
   it('opens on Start, supports CanvasSelection union (none | start | end | step key), and reconciles selection on undo', async () => {
