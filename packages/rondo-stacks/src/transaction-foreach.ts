@@ -1,5 +1,6 @@
 import {
   runDurableEffect,
+  type AttemptToken,
   type DispatchResult,
   type JournalStore,
 } from '@tamesystems/durable-effects'
@@ -61,6 +62,16 @@ type ForEachStep = Extract<TransactionStepSpec, { kind: 'forEach' }>
 type PrintLabelStep = Extract<TransactionStepSpec, { kind: 'printLabel' }>
 
 export type StepExecResult = { readonly run: JournalRunRecord; readonly ok: boolean }
+
+export async function commitRunUpdate(
+  nextRun: JournalRunRecord,
+  prevRevision: string | undefined,
+  hooks: TransactionExecutionHooks,
+): Promise<JournalRunRecord> {
+  const c = await commitJournalRunAsync(nextRun, hooks.env, { expectedRevision: prevRevision })
+  hooks.onRunUpdated(c.run, c.activeRuns)
+  return c.run
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -278,58 +289,6 @@ function patchSubUnit(
   )
 }
 
-function buildSubUnitTokenFields(
-  tokenPatch:
-    | {
-        readonly scopeKey?: string | undefined
-        readonly attemptId?: string | undefined
-        readonly revision?: string | undefined
-      }
-    | undefined,
-): Partial<Pick<JournalSubUnitRecord, 'scopeKey' | 'attemptId' | 'revision'>> {
-  if (tokenPatch === undefined) {
-    return {}
-  }
-  return {
-    ...(tokenPatch.scopeKey !== undefined ? { scopeKey: tokenPatch.scopeKey } : {}),
-    ...(tokenPatch.attemptId !== undefined ? { attemptId: tokenPatch.attemptId } : {}),
-    ...(tokenPatch.revision !== undefined ? { revision: tokenPatch.revision } : {}),
-  }
-}
-
-function buildHaltedForEachStepPatch(options: {
-  readonly run: JournalRunRecord
-  readonly stepIndex: number
-  readonly updatedUnits: readonly JournalSubUnitRecord[]
-  readonly isUnknown: boolean
-  readonly message: string
-  readonly tokenPatch?:
-    | {
-        readonly scopeKey?: string | undefined
-        readonly attemptId?: string | undefined
-        readonly revision?: string | undefined
-      }
-    | undefined
-  readonly outputRepairKind?: 'missing-server-id' | undefined
-}) {
-  const { run, stepIndex, updatedUnits, isUnknown, message, tokenPatch, outputRepairKind } = options
-  const unitStatus = isUnknown ? ('uncertain' as const) : ('rejected' as const)
-  const stepToken = isUnknown
-    ? buildSubUnitTokenFields({
-        scopeKey: tokenPatch?.scopeKey,
-        attemptId: tokenPatch?.attemptId ?? run.steps[stepIndex]?.attemptId,
-        revision: tokenPatch?.revision,
-      })
-    : {}
-  return {
-    status: unitStatus,
-    subUnits: updatedUnits,
-    message,
-    ...stepToken,
-    ...(outputRepairKind !== undefined ? { outputRepairKind } : {}),
-  }
-}
-
 async function haltSubUnitRun(options: {
   readonly run: JournalRunRecord
   readonly stepIndex: number
@@ -339,13 +298,7 @@ async function haltSubUnitRun(options: {
   readonly isUnknown: boolean
   readonly message: string
   readonly hooks: TransactionExecutionHooks
-  readonly tokenPatch?:
-    | {
-        readonly scopeKey?: string | undefined
-        readonly attemptId?: string | undefined
-        readonly revision?: string | undefined
-      }
-    | undefined
+  readonly tokenPatch?: AttemptToken | undefined
   readonly outputRepairKind?: 'missing-server-id' | undefined
 }): Promise<StepExecResult> {
   const {
@@ -368,24 +321,20 @@ async function haltSubUnitRun(options: {
     {
       status: unitStatus,
       message,
-      ...buildSubUnitTokenFields(tokenPatch),
+      ...tokenPatch,
       ...(outputRepairKind !== undefined ? { outputRepairKind } : {}),
     },
     now,
   )
   const nextOutputs = { ...run.stepOutputs, [step.id]: buildForEachStepOutput(updatedUnits) }
+  const priorAttemptId = run.steps[stepIndex]?.attemptId
+  const fallbackToken = priorAttemptId !== undefined ? { attemptId: priorAttemptId } : {}
+  const stepToken = isUnknown ? (tokenPatch ?? fallbackToken) : {}
+  const repair = outputRepairKind !== undefined ? { outputRepairKind } : {}
   const halted = updateJournalStep(
     run,
     stepIndex,
-    buildHaltedForEachStepPatch({
-      run,
-      stepIndex,
-      updatedUnits,
-      isUnknown,
-      message,
-      tokenPatch,
-      outputRepairKind,
-    }),
+    { status: unitStatus, subUnits: updatedUnits, message, ...stepToken, ...repair },
     {
       status: isUnknown ? 'paused_unconfirmed' : 'paused_failed',
       currentStepIndex: stepIndex,
@@ -394,11 +343,7 @@ async function haltSubUnitRun(options: {
     now,
   )
   try {
-    const committed = await commitJournalRunAsync(halted, hooks.env, {
-      expectedRevision: run.revision,
-    })
-    hooks.onRunUpdated(committed.run, committed.activeRuns)
-    return { run: committed.run, ok: false }
+    return { run: await commitRunUpdate(halted, run.revision, hooks), ok: false }
   } catch {
     hooks.onRunUpdated(halted, [halted])
     return { run: halted, ok: false }
@@ -482,12 +427,9 @@ async function settleConfirmedForEachUnit(options: {
       { stepOutputs: nextOutputs },
       hooks.env.now(),
     )
-    const committed = await commitJournalRunAsync(cleanStepRun, hooks.env, {
-      expectedRevision: dispatchedRun.revision,
-    })
+    const committed = await commitRunUpdate(cleanStepRun, dispatchedRun.revision, hooks)
     await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
-    hooks.onRunUpdated(committed.run, committed.activeRuns)
-    return { run: committed.run, ok: true }
+    return { run: committed, ok: true }
   } catch (caught: unknown) {
     const detail = caught instanceof Error ? caught.message : String(caught)
     return haltSubUnitRun({
@@ -605,48 +547,6 @@ function attachForEachServerIdReceipt<T extends { readonly reply: unknown }>(
   }
 }
 
-async function commitClaimedForEachUnitInRun(options: {
-  readonly run: JournalRunRecord
-  readonly stepIndex: number
-  readonly subUnits: readonly JournalSubUnitRecord[]
-  readonly unit: JournalSubUnitRecord
-  readonly unitIndex: number
-  readonly attempt: {
-    readonly scopeKey: string
-    readonly attemptId: string
-    readonly revision: string
-  }
-  readonly hooks: TransactionExecutionHooks
-}): Promise<{ readonly run: JournalRunRecord; readonly units: readonly JournalSubUnitRecord[] }> {
-  const { run, stepIndex, subUnits, unit, unitIndex, attempt, hooks } = options
-  const now = hooks.env.now()
-  const claimedUnits = patchSubUnit(
-    subUnits,
-    unitIndex,
-    {
-      status: 'pending',
-      attempts: unit.attempts + 1,
-      scopeKey: attempt.scopeKey,
-      attemptId: attempt.attemptId,
-      revision: attempt.revision,
-      message: undefined,
-    },
-    now,
-  )
-  const claimedRun = updateJournalStep(
-    run,
-    stepIndex,
-    { status: 'pending', attemptId: attempt.attemptId, subUnits: claimedUnits },
-    { status: 'running', currentStepIndex: stepIndex },
-    now,
-  )
-  const committed = await commitJournalRunAsync(claimedRun, hooks.env, {
-    expectedRevision: run.revision,
-  })
-  hooks.onRunUpdated(committed.run, committed.activeRuns)
-  return { run: committed.run, units: claimedUnits }
-}
-
 function compileForEachUnitIntent(
   binding: OrchestrationBinding,
   unit: JournalSubUnitRecord,
@@ -748,10 +648,15 @@ async function dispatchSingleForEachUnit(options: {
     admit: hooks.beforeStepSend,
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
     clock: hooks.env.now,
-    onClaimed: async (attempt) => {
-      const committed = await commitClaimedForEachUnitInRun({ ...options, subUnits, unit, attempt })
-      dispatchedRun = committed.run
-      dispatchedUnits = committed.units
+    onClaimed: async ({ scopeKey: claimScope, attemptId, revision }) => {
+      const now = hooks.env.now()
+      const token = { scopeKey: claimScope, attemptId, revision, message: undefined }
+      const unitPatch = { ...token, status: 'pending' as const, attempts: unit.attempts + 1 }
+      dispatchedUnits = patchSubUnit(subUnits, unitIndex, unitPatch, now)
+      const stepPatch = { status: 'pending' as const, attemptId, subUnits: dispatchedUnits }
+      const runPatch = { status: 'running' as const, currentStepIndex: stepIndex }
+      const claimed = updateJournalStep(run, stepIndex, stepPatch, runPatch, now)
+      dispatchedRun = await commitRunUpdate(claimed, run.revision, hooks)
     },
     dispatch: async (attempt) => {
       const invoked =
@@ -795,11 +700,7 @@ async function ensureForEachUnitsStaged(options: {
     hooks.env.now(),
   )
   try {
-    const committed = await commitJournalRunAsync(staged, hooks.env, {
-      expectedRevision: run.revision,
-    })
-    hooks.onRunUpdated(committed.run, committed.activeRuns)
-    return { run: committed.run, ok: true }
+    return { run: await commitRunUpdate(staged, run.revision, hooks), ok: true }
   } catch (caught: unknown) {
     const detail = caught instanceof Error ? caught.message : String(caught)
     return haltStep(run, stepIndex, false, detail, hooks)
@@ -870,11 +771,7 @@ export async function executeForEachStep(
     { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
     hooks.env.now(),
   )
-  const committed = await commitJournalRunAsync(succeeded, hooks.env, {
-    expectedRevision: currentRun.revision,
-  })
-  hooks.onRunUpdated(committed.run, committed.activeRuns)
-  return { run: committed.run, ok: true }
+  return { run: await commitRunUpdate(succeeded, currentRun.revision, hooks), ok: true }
 }
 
 type HaltStepFn = (
@@ -890,38 +787,26 @@ type HaltStepFn = (
   },
 ) => Promise<{ readonly run: JournalRunRecord; readonly ok: false }>
 
-async function commitConfirmedPrintStep(options: {
-  readonly dispatchedRun: JournalRunRecord
-  readonly stepIndex: number
-  readonly step: PrintLabelStep
-  readonly copies: number
-  readonly output: { readonly printed: true; readonly copies: number; readonly zpl: string }
-  readonly message: string | undefined
-  readonly store: JournalStore
-  readonly receiptToken: {
-    readonly scopeKey: string
-    readonly attemptId: string
-    readonly revision: string
-  }
-  readonly hooks: TransactionExecutionHooks
-  readonly haltStep: HaltStepFn
-}): Promise<StepExecResult> {
-  const {
-    dispatchedRun,
-    stepIndex,
-    step,
-    copies,
-    output,
-    message,
-    store,
-    receiptToken,
-    hooks,
-    haltStep,
-  } = options
+type PrintOutput = { readonly printed: true; readonly copies: number; readonly zpl: string }
+type ConfirmedPrintEffect = Extract<
+  RunChildEffectResult<unknown, PrintOutput>,
+  { readonly kind: 'confirmed' }
+>
+
+async function commitConfirmedPrintStep(
+  dispatchedRun: JournalRunRecord,
+  stepIndex: number,
+  step: PrintLabelStep,
+  copies: number,
+  effectResult: ConfirmedPrintEffect,
+  store: JournalStore,
+  hooks: TransactionExecutionHooks,
+  haltStep: HaltStepFn,
+): Promise<StepExecResult> {
   try {
     const nextOutputs = {
       ...dispatchedRun.stepOutputs,
-      [step.id]: output,
+      [step.id]: effectResult.output,
     }
     const succeeded = updateJournalStep(
       dispatchedRun,
@@ -930,17 +815,14 @@ async function commitConfirmedPrintStep(options: {
         status: 'confirmed',
         attemptId: undefined,
         revision: undefined,
-        message: message ?? `Printed ${copies} label copy/copies for "${step.label}".`,
+        message: effectResult.message ?? `Printed ${copies} label copy/copies for "${step.label}".`,
       },
       { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
       hooks.env.now(),
     )
-    const committed = await commitJournalRunAsync(succeeded, hooks.env, {
-      expectedRevision: dispatchedRun.revision,
-    })
-    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
-    hooks.onRunUpdated(committed.run, committed.activeRuns)
-    return { run: committed.run, ok: true }
+    const committed = await commitRunUpdate(succeeded, dispatchedRun.revision, hooks)
+    await bestEffortReleaseTerminalRecord({ store, token: effectResult.token, env: hooks.env })
+    return { run: committed, ok: true }
   } catch (caught: unknown) {
     const detail = caught instanceof Error ? caught.message : String(caught)
     return haltStep(
@@ -1022,11 +904,7 @@ async function dispatchPhysicalPrintEffect(options: {
         { status: 'running', currentStepIndex: stepIndex },
         hooks.env.now(),
       )
-      const committed = await commitJournalRunAsync(claimed, hooks.env, {
-        expectedRevision: run.revision,
-      })
-      dispatchedRun = committed.run
-      hooks.onRunUpdated(committed.run, committed.activeRuns)
+      dispatchedRun = await commitRunUpdate(claimed, run.revision, hooks)
     },
     dispatch: async (attempt) => {
       try {
@@ -1100,11 +978,7 @@ export async function executePrintLabelStep(
       { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
       hooks.env.now(),
     )
-    const committed = await commitJournalRunAsync(succeeded, hooks.env, {
-      expectedRevision: run.revision,
-    })
-    hooks.onRunUpdated(committed.run, committed.activeRuns)
-    return { run: committed.run, ok: true }
+    return { run: await commitRunUpdate(succeeded, run.revision, hooks), ok: true }
   }
 
   const store = createStackMutationJournalStore(hooks.env)
@@ -1140,16 +1014,14 @@ export async function executePrintLabelStep(
       receiptToken,
     )
   }
-  return commitConfirmedPrintStep({
+  return commitConfirmedPrintStep(
     dispatchedRun,
     stepIndex,
     step,
     copies,
-    output: effectResult.output,
-    message: effectResult.message,
+    effectResult,
     store,
-    receiptToken,
     hooks,
     haltStep,
-  })
+  )
 }

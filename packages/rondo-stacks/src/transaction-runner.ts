@@ -34,7 +34,6 @@ import {
 } from './mutation-checkpoint-journal.ts'
 import {
   captureTransactionStepOutput,
-  commitJournalRunAsync,
   isJournalStepInFlight,
   journalRunEffectScope,
   transactionBlobScopeKey,
@@ -58,7 +57,11 @@ import type {
   TransactionSpec,
   TransactionStepSpec,
 } from './spec.ts'
-import { executeForEachStep, executePrintLabelStep } from './transaction-foreach.ts'
+import {
+  commitRunUpdate,
+  executeForEachStep,
+  executePrintLabelStep,
+} from './transaction-foreach.ts'
 import { executeFreshnessStep } from './transaction-freshness.ts'
 
 // Durable multi-step client Saga runner (Phase 20 — Wave 2 / R5.3).
@@ -238,11 +241,7 @@ async function haltStepRun(
     hooks.env.now(),
   )
   try {
-    const committed = await commitJournalRunAsync(halted, hooks.env, {
-      expectedRevision: run.revision,
-    })
-    hooks.onRunUpdated(committed.run, committed.activeRuns)
-    return { run: committed.run, ok: false }
+    return { run: await commitRunUpdate(halted, run.revision, hooks), ok: false }
   } catch {
     // Storage still holds the pre-dispatch durable claim (which recovers as `paused_unconfirmed`);
     // surface the halted record in memory without turning a confirmed/claimed step into `paused_failed`.
@@ -343,12 +342,9 @@ async function settleConfirmedOrchestrationStep(options: {
       { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
       hooks.env.now(),
     )
-    const committed = await commitJournalRunAsync(succeeded, hooks.env, {
-      expectedRevision: dispatchedRun.revision,
-    })
+    const committed = await commitRunUpdate(succeeded, dispatchedRun.revision, hooks)
     await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
-    hooks.onRunUpdated(committed.run, committed.activeRuns)
-    return { run: committed.run, ok: true }
+    return { run: committed, ok: true }
   } catch (caught: unknown) {
     const detail = caught instanceof Error ? caught.message : String(caught)
     return haltStepRun(
@@ -492,11 +488,7 @@ async function executeOrchestrationStep(
         { status: 'running', currentStepIndex: stepIndex },
         hooks.env.now(),
       )
-      const committed = await commitJournalRunAsync(nextDispatched, hooks.env, {
-        expectedRevision: run.revision,
-      })
-      dispatchedRun = committed.run
-      hooks.onRunUpdated(committed.run, committed.activeRuns)
+      dispatchedRun = await commitRunUpdate(nextDispatched, run.revision, hooks)
     },
     dispatch: async (attempt) => {
       const invoked =
@@ -629,17 +621,14 @@ async function settleSingleUploadedBlob(options: {
     { blobRefs: nextRefs },
     hooks.env.now(),
   )
-  const committed = await commitJournalRunAsync(committedRun, hooks.env, {
-    expectedRevision: dispatchedRun.revision,
-  })
+  const committed = await commitRunUpdate(committedRun, dispatchedRun.revision, hooks)
   await releaseBlobOwnerBestEffort(
     hooks.blobStore,
     ref.blobId,
     blobOwnerForRef(dispatchedRun.runId, ref),
   )
   await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
-  hooks.onRunUpdated(committed.run, committed.activeRuns)
-  return { run: committed.run, ok: true, uploaded: true }
+  return { run: committed, ok: true, uploaded: true }
 }
 
 async function uploadSingleTransactionBlob(options: {
@@ -717,11 +706,7 @@ async function uploadSingleTransactionBlob(options: {
         { status: 'running', currentStepIndex: stepIndex, blobRefs: nextRefs },
         hooks.env.now(),
       )
-      const committed = await commitJournalRunAsync(claimedRun, hooks.env, {
-        expectedRevision: currentRun.revision,
-      })
-      dispatchedRun = committed.run
-      hooks.onRunUpdated(committed.run, committed.activeRuns)
+      dispatchedRun = await commitRunUpdate(claimedRun, currentRun.revision, hooks)
     },
     dispatch: async (attempt) => {
       const executed = await executeIntent(attempt, {
@@ -775,33 +760,6 @@ function mediaUploadSuccessMessage(uploadedCount: number, structure: string): st
     : `No pending attachments for ${structure}.`
 }
 
-async function commitStartedMediaUploadStep(
-  run: JournalRunRecord,
-  stepIndex: number,
-  hooks: TransactionExecutionHooks,
-): Promise<JournalRunRecord> {
-  const prevAttempts = run.steps[stepIndex]?.attempts ?? 0
-  const started = updateJournalStep(
-    run,
-    stepIndex,
-    {
-      status: 'pending',
-      attempts: prevAttempts + 1,
-      scopeKey: undefined,
-      attemptId: undefined,
-      revision: undefined,
-      message: undefined,
-    },
-    { status: 'running', currentStepIndex: stepIndex },
-    hooks.env.now(),
-  )
-  const committed = await commitJournalRunAsync(started, hooks.env, {
-    expectedRevision: run.revision,
-  })
-  hooks.onRunUpdated(committed.run, committed.activeRuns)
-  return committed.run
-}
-
 async function executeMediaUploadStep(
   run: JournalRunRecord,
   stepIndex: number,
@@ -815,7 +773,12 @@ async function executeMediaUploadStep(
 
   let currentRun: JournalRunRecord
   try {
-    currentRun = await commitStartedMediaUploadStep(run, stepIndex, hooks)
+    const clear = { scopeKey: undefined, attemptId: undefined, revision: undefined }
+    const attempts = (run.steps[stepIndex]?.attempts ?? 0) + 1
+    const stepPatch = { ...clear, status: 'pending' as const, attempts, message: undefined }
+    const runPatch = { status: 'running' as const, currentStepIndex: stepIndex }
+    const started = updateJournalStep(run, stepIndex, stepPatch, runPatch, hooks.env.now())
+    currentRun = await commitRunUpdate(started, run.revision, hooks)
   } catch (caught: unknown) {
     const message = caught instanceof Error ? caught.message : String(caught)
     return haltStepRun(run, stepIndex, false, message, hooks)
@@ -848,9 +811,7 @@ async function executeMediaUploadStep(
       if (!res.ok) {
         return { run: currentRun, ok: false }
       }
-      if (res.uploaded) {
-        uploadedCount += 1
-      }
+      uploadedCount += Number(res.uploaded)
     }
     const nextOutputs = {
       ...currentRun.stepOutputs,
@@ -866,11 +827,7 @@ async function executeMediaUploadStep(
       { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
       hooks.env.now(),
     )
-    const committed = await commitJournalRunAsync(succeeded, hooks.env, {
-      expectedRevision: currentRun.revision,
-    })
-    hooks.onRunUpdated(committed.run, committed.activeRuns)
-    return { run: committed.run, ok: true }
+    return { run: await commitRunUpdate(succeeded, currentRun.revision, hooks), ok: true }
   } catch (caught: unknown) {
     const thrown = classifyThrown(caught)
     const isUnknown = thrown.outcome === 'uncertain' || uploadedCount > 0 || remoteUploadAttempted
@@ -1025,9 +982,5 @@ export async function executeJournalRun(
     currentStepIndex: hooks.transaction.steps.length,
     updatedAt: hooks.env.now(),
   }
-  const committed = await commitJournalRunAsync(completed, hooks.env, {
-    expectedRevision: run.revision,
-  })
-  hooks.onRunUpdated(committed.run, committed.activeRuns)
-  return committed.run
+  return commitRunUpdate(completed, run.revision, hooks)
 }
