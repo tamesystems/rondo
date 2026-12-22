@@ -316,3 +316,253 @@ describe('Wave A9-1b Studio Gateway execute class, workflow routes, and binary Z
     expect(Array.from(res.body as Uint8Array)).toEqual(Array.from(rawZipBytes))
   })
 })
+
+describe('Wave A10-2b Studio Gateway canonical URL classification, session binding, and binary ZIP hardening', () => {
+  it('AT1: rejects %2e%2e, %2E%2E, ;, //, dot-segment, control-char, and cross-origin traversal with 403 and zero upstream fetch calls', async () => {
+    let fetchCalls = 0
+    const gateway = createStudioGatewayHandler({
+      upstreamBaseUrl: 'https://ais.example.com',
+      environment: 'JDV920',
+      allowWrites: true,
+      devAuth: { username: 'BA', password: 'mock' },
+      fetch: async () => {
+        fetchCalls += 1
+        return Response.json({ ok: true })
+      },
+    })
+
+    const traversalUrls = [
+      '/api/studio/jderest/studio/udo/getSingle/%2e%2e/%2e%2e/%2e%2e/v2/orchestrator/X',
+      '/api/studio/jderest/studio/udo/getSingle/ORCH/%2e%2e/X',
+      '/api/studio/jderest/studio/udo/getSingle/%2E%2E/%2E%2E/v2/orchestrator/X',
+      '/api/studio/jderest/studio/udo/getSingle/ORCH;jsessionid=1/X',
+      '/api/studio/jderest/studio/udo/getSingle//ORCH/X',
+      '/api/studio/jderest/studio/udo/getSingle/./ORCH/X',
+      '/api/studio/jderest/studio/udo/getSingle/ORCH/.',
+      '/api/studio/jderest/studio/udo/getSingle/ORCH/..',
+      '/api/studio/jderest/studio/udo/getSingle/ORCH/X\\Y',
+      '/api/studio/jderest/studio/udo/getSingle/ORCH/X\0',
+      '/api/studio//evil.example/jderest/studio/getStudioVersion',
+      'https://evil.example/jderest/studio/getStudioVersion',
+    ]
+
+    for (const url of traversalUrls) {
+      const res = await gateway.handle({ method: 'GET', url, headers: {} })
+      expect(res.status, `expected 403 for ${url}`).toBe(403)
+    }
+    expect(fetchCalls).toBe(0)
+  })
+
+  it('AT2: rejects /jderest/studio/studioFormService and disallowed HTTP methods with 403 and zero upstream fetch calls', async () => {
+    let fetchCalls = 0
+    const gateway = createStudioGatewayHandler({
+      upstreamBaseUrl: 'https://ais.example.com',
+      environment: 'JDV920',
+      allowWrites: true,
+      devAuth: { username: 'BA', password: 'mock' },
+      fetch: async () => {
+        fetchCalls += 1
+        return Response.json({ ok: true })
+      },
+    })
+
+    const deniedCases: readonly { method: string; url: string }[] = [
+      { method: 'POST', url: '/api/studio/jderest/studio/studioFormService' },
+      { method: 'GET', url: '/api/studio/jderest/studio/studioFormService' },
+      { method: 'DELETE', url: '/api/studio/jderest/studio/udo/getSingle/ORCH/X' },
+      { method: 'PUT', url: '/api/studio/jderest/studio/udo/getSingle/ORCH/X' },
+      { method: 'GET', url: '/api/studio/jderest/studio/udo/save/ORCH' },
+      { method: 'GET', url: '/api/studio/jderest/studio/client/orchestrator/ORCH_1' },
+      { method: 'POST', url: '/api/studio/jderest/v3/open-api-catalog3' },
+    ]
+
+    for (const { method, url } of deniedCases) {
+      const res = await gateway.handle({ method, url, headers: {} })
+      expect(res.status, `expected 403 for ${method} ${url}`).toBe(403)
+    }
+    expect(fetchCalls).toBe(0)
+  })
+
+  it('AT3: isolates caller sessions by token hash so spoofed jde-user-name never steals cookies or confirmed-env write grants', async () => {
+    const sentRequests: { url: string; cookie: string | undefined; user: string | undefined }[] = []
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = requestUrlOf(input)
+      const hdrs = (init?.headers ?? {}) as Record<string, string>
+      sentRequests.push({ url, cookie: hdrs['Cookie'], user: hdrs['jde-user-name'] })
+      if (url.endsWith('/jderest/studio/login')) {
+        return new Response(
+          JSON.stringify({ userAuthorized: true, token: 'TOK_USER_A', environment: 'JDV920' }),
+          {
+            status: 200,
+            headers: { 'set-cookie': 'JSESSIONID=A; Path=/; HttpOnly' },
+          },
+        )
+      }
+      return Response.json({ ok: true })
+    }
+
+    const gateway = createStudioGatewayHandler({
+      upstreamBaseUrl: 'https://ais.example.com',
+      environment: 'JDV920',
+      allowWrites: true,
+      fetch: fakeFetch,
+    })
+
+    // Caller A logs in and receives JSESSIONID=A + confirmed JDV920
+    const loginA = await gateway.handle({
+      method: 'POST',
+      url: '/api/studio/jderest/studio/login',
+      headers: { 'jde-user-name': 'userA', 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'userA', password: 'pwA' }),
+    })
+    expect(loginA.status).toBe(200)
+
+    // Caller B spoofs jde-user-name: userA with a different token on a read route -> NEVER gets JSESSIONID=A
+    const readWithDifferentTok = await gateway.handle({
+      method: 'GET',
+      url: '/api/studio/jderest/studio/getStudioVersion',
+      headers: { 'jde-user-name': 'userA', 'jde-ais-auth': 'TOK_USER_B' },
+    })
+    expect(readWithDifferentTok.status).toBe(200)
+    expect(sentRequests.at(-1)?.cookie).toBeUndefined()
+
+    // Caller B spoofs jde-user-name: userA with NO token on a read route -> NEVER gets JSESSIONID=A
+    const readWithNoTok = await gateway.handle({
+      method: 'GET',
+      url: '/api/studio/jderest/studio/getStudioVersion',
+      headers: { 'jde-user-name': 'userA' },
+    })
+    expect(readWithNoTok.status).toBe(200)
+    expect(sentRequests.at(-1)?.cookie).toBeUndefined()
+
+    const beforeBlockedWrites = sentRequests.length
+
+    // Caller B spoofs jde-user-name: userA with different token or no token on a write route -> 403
+    const writeWithDifferentTok = await gateway.handle({
+      method: 'POST',
+      url: '/api/studio/jderest/studio/udo/save/ORCH',
+      headers: { 'jde-user-name': 'userA', 'jde-ais-auth': 'TOK_USER_B' },
+      body: '{}',
+    })
+    expect(writeWithDifferentTok.status).toBe(403)
+
+    const writeWithNoTok = await gateway.handle({
+      method: 'POST',
+      url: '/api/studio/jderest/studio/udo/save/ORCH',
+      headers: { 'jde-user-name': 'userA' },
+      body: '{}',
+    })
+    expect(writeWithNoTok.status).toBe(403)
+
+    // Mismatched jde-user-name against bound session token -> 403
+    const mismatchedUser = await gateway.handle({
+      method: 'GET',
+      url: '/api/studio/jderest/studio/getStudioVersion',
+      headers: { 'jde-user-name': 'userB', 'jde-ais-auth': 'TOK_USER_A' },
+    })
+    expect(mismatchedUser.status).toBe(403)
+    expect(sentRequests).toHaveLength(beforeBlockedWrites)
+
+    // Caller A with matching token and username still succeeds with JSESSIONID=A
+    const validWriteA = await gateway.handle({
+      method: 'POST',
+      url: '/api/studio/jderest/studio/udo/save/ORCH',
+      headers: { 'jde-user-name': 'userA', 'jde-ais-auth': 'TOK_USER_A' },
+      body: '{}',
+    })
+    expect(validWriteA.status).toBe(200)
+    expect(sentRequests.at(-1)?.cookie).toBe('JSESSIONID=A')
+
+    // Even when devAuth is configured in its own slot, spoofed jde-user-name: userA with no token
+    // is rejected with 403 and never receives either userA's cookie or devAuth's write grant.
+    const devSentCookies: (string | undefined)[] = []
+    const devGateway = createStudioGatewayHandler({
+      upstreamBaseUrl: 'https://ais.example.com',
+      environment: 'JDV920',
+      allowWrites: true,
+      devAuth: { username: 'DEV_BA', password: 'devpw' },
+      fetch: async (input, init) => {
+        const url = requestUrlOf(input)
+        const hdrs = (init?.headers ?? {}) as Record<string, string>
+        devSentCookies.push(hdrs['Cookie'])
+        if (url.endsWith('/jderest/studio/login')) {
+          const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {}
+          const isDev = body.username === 'DEV_BA'
+          return new Response(
+            JSON.stringify({
+              userAuthorized: true,
+              token: isDev ? 'DEV_TOK' : 'TOK_USER_A',
+              environment: 'JDV920',
+            }),
+            {
+              status: 200,
+              headers: {
+                'set-cookie': isDev
+                  ? 'JSESSIONID=DEV; Path=/; HttpOnly'
+                  : 'JSESSIONID=A; Path=/; HttpOnly',
+              },
+            },
+          )
+        }
+        return Response.json({ ok: true })
+      },
+    })
+    expect(
+      (
+        await devGateway.handle({
+          method: 'POST',
+          url: '/api/studio/jderest/studio/login',
+          headers: { 'jde-user-name': 'userA', 'content-type': 'application/json' },
+          body: JSON.stringify({ username: 'userA', password: 'pwA' }),
+        })
+      ).status,
+    ).toBe(200)
+    const spoofedOnDevGateway = await devGateway.handle({
+      method: 'POST',
+      url: '/api/studio/jderest/studio/udo/save/ORCH',
+      headers: { 'jde-user-name': 'userA' },
+      body: '{}',
+    })
+    expect(spoofedOnDevGateway.status).toBe(403)
+    expect(devSentCookies).not.toContain('JSESSIONID=A')
+  })
+
+  it('AT4: preserves exact raw ZIP bytes when upstream 200 export returns text/plain or omits content-type', async () => {
+    const rawZipBytes = Uint8Array.from([
+      0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe, 0x00, 0x80, 0xc3, 0x28, 0x14, 0x00,
+    ])
+    const responseHeadersCases: readonly Record<string, string>[] = [
+      { 'content-type': 'text/plain' },
+      { 'content-type': '' },
+      {},
+    ]
+
+    for (const upstreamHeaders of responseHeadersCases) {
+      const gateway = createStudioGatewayHandler({
+        upstreamBaseUrl: 'https://ais.example.com',
+        environment: 'JDV920',
+        allowWrites: true,
+        devAuth: { username: 'BA', password: 'mock' },
+        fetch: async (input) => {
+          if (requestUrlOf(input).endsWith('/jderest/studio/login')) {
+            return Response.json({ token: 'DV_TOK', environment: 'JDV920' })
+          }
+          return new Response(rawZipBytes, {
+            status: 200,
+            headers: upstreamHeaders,
+          })
+        },
+      })
+
+      const res = await gateway.handle({
+        method: 'POST',
+        url: '/api/studio/jderest/studio/importexport/export/ORCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ objects: ['ORCH_1'] }),
+      })
+      expect(res.status).toBe(200)
+      expect(res.body).toBeInstanceOf(Uint8Array)
+      expect(Array.from(res.body as Uint8Array)).toEqual(Array.from(rawZipBytes))
+    }
+  })
+})

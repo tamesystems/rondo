@@ -3801,10 +3801,11 @@ it('drives Studio Gateway route allowlists from canonical @tamesystems/jde-orche
     readFileSync('packages/rondo-packager/src/studio-gateway.ts', 'utf8'),
   )
   expect(gatewaySource).toContain("'@tamesystems/jde-orchestrator/studio'")
-  expect(gatewaySource).toContain('STUDIO_GATEWAY_READ_ROUTE_PREFIXES')
-  expect(gatewaySource).toContain('STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES')
-  expect(gatewaySource).toContain('STUDIO_EXECUTE_ROUTE_PREFIXES')
+  expect(gatewaySource).toContain('classifyStudioRoute')
   expect(gatewaySource).not.toMatch(/\bconst\s+GATEWAY_(?:READ|WRITE)_PREFIXES\b/)
+  expect(gatewaySource).not.toMatch(
+    /\bSTUDIO_(?:GATEWAY_READ|GATEWAY_WRITE|EXECUTE)_ROUTE_PREFIXES\b/,
+  )
 })
 
 const JOURNAL_TRANSITION_HELPERS: ReadonlySet<string> = new Set([
@@ -4483,6 +4484,116 @@ it('enforces A10-1c full-scope onRunUpdated halt projection and explicit ifMatch
         'export async function ok(store: any, k: string, v: unknown, rev: string | null) {',
         '  await putJournalIndexRecord({ store, scopeKey: k, payload: v, ifMatch: rev })',
         '  await store.data.putData(k, v, { ifMatch: null })',
+        '}',
+      ].join('\n'),
+    ),
+  ).toEqual([])
+})
+
+const STUDIO_GATEWAY_FILE = 'packages/rondo-packager/src/studio-gateway.ts'
+
+function isMountPathStartsWithArg(arg: unknown): boolean {
+  if (!isEstreeNode(arg)) {
+    return false
+  }
+  const expr = unwrapExpression(arg)
+  if (expr.type === 'Identifier') {
+    return expr.name === 'mountPath'
+  }
+  if (expr.type === 'TemplateLiteral' && Array.isArray(expr.expressions)) {
+    return (
+      expr.expressions.length === 1 &&
+      isEstreeNode(expr.expressions[0]) &&
+      readIdentifierName(unwrapExpression(expr.expressions[0])) === 'mountPath'
+    )
+  }
+  return false
+}
+
+function studioGatewayCanonicalRoutingViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source to check Studio Gateway canonical routing`]
+  }
+  const failures: string[] = []
+  const importedFromStudio = collectProgramValueImports(program).get(
+    '@tamesystems/jde-orchestrator/studio',
+  )
+  if (importedFromStudio === undefined || !importedFromStudio.has('classifyStudioRoute')) {
+    failures.push(
+      `${file}: must import classifyStudioRoute from "@tamesystems/jde-orchestrator/studio"`,
+    )
+  }
+  const calledNames = collectAllCalledNamesInAst(program)
+  if (!calledNames.has('classifyStudioRoute')) {
+    failures.push(`${file}: must call classifyStudioRoute(url.pathname, method)`)
+  }
+  let constructsUrl = false
+  walkAstNodes(program, (node) => {
+    if (
+      node.type === 'NewExpression' &&
+      isEstreeNode(node.callee) &&
+      readIdentifierName(unwrapExpression(node.callee)) === 'URL'
+    ) {
+      constructsUrl = true
+    }
+    if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+      return
+    }
+    const callee = unwrapExpression(node.callee)
+    if (callee.type !== 'MemberExpression' || readMemberPropertyName(callee) !== 'startsWith') {
+      return
+    }
+    const args = Array.isArray(node.arguments) ? node.arguments : []
+    if (!isMountPathStartsWithArg(args[0])) {
+      const line = lineOfOffset(sourceText, typeof node.start === 'number' ? node.start : 0)
+      failures.push(
+        `${file}:${line}: raw-path startsWith(...) classification is forbidden in Studio Gateway; parse once with new URL(...) and classify via classifyStudioRoute`,
+      )
+    }
+  })
+  if (!constructsUrl) {
+    failures.push(`${file}: must parse incoming upstreamPath via new URL(upstreamPath, origin)`)
+  }
+  return failures
+}
+
+it('enforces A10-2b canonical URL parsing and forbids raw-path startsWith classification in Studio Gateway', () => {
+  const { sourceText, program } = parseFileCached(STUDIO_GATEWAY_FILE)
+  expect(studioGatewayCanonicalRoutingViolations(STUDIO_GATEWAY_FILE, sourceText, program)).toEqual(
+    [],
+  )
+  expect(
+    studioGatewayCanonicalRoutingViolations(
+      STUDIO_GATEWAY_FILE,
+      [
+        "import { classifyStudioRoute } from '@tamesystems/jde-orchestrator/studio'",
+        'export function bad(path: string, prefixes: string[], origin: string) {',
+        '  const u = new URL(path, origin)',
+        "  if (path.startsWith('/jderest/studio/importexport/export/')) return true",
+        '  if (prefixes.some((p) => path.startsWith(p))) return true',
+        "  return classifyStudioRoute(u.pathname, 'GET')",
+        '}',
+      ].join('\n'),
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/raw-path startsWith\(\.\.\.\) classification is forbidden/),
+    ]),
+  )
+  expect(
+    studioGatewayCanonicalRoutingViolations(
+      STUDIO_GATEWAY_FILE,
+      [
+        "import { classifyStudioRoute } from '@tamesystems/jde-orchestrator/studio'",
+        'export function ok(reqUrl: string, mountPath: string, origin: string) {',
+        '  const upstream = reqUrl.startsWith(`${mountPath}/`) ? reqUrl.slice(mountPath.length) : reqUrl',
+        '  const u = new URL(upstream, origin)',
+        "  return classifyStudioRoute(u.pathname, 'GET')",
         '}',
       ].join('\n'),
     ),

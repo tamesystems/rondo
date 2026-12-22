@@ -1,10 +1,9 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import {
-  STUDIO_EXECUTE_ROUTE_PREFIXES,
-  STUDIO_GATEWAY_READ_ROUTE_PREFIXES,
-  STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES,
+  classifyStudioRoute,
+  type StudioRouteDescriptor,
 } from '@tamesystems/jde-orchestrator/studio'
 import { parseAisEndpoint, type ParseAisEndpointOptions } from '@tamesystems/rondo-host'
 
@@ -66,38 +65,72 @@ export interface StudioGatewayResponse {
   readonly body: string | Uint8Array
 }
 
-interface CachedDevSession {
+interface BoundStudioSession {
   readonly environment: string | undefined
   readonly token: string
-  readonly username: string
-  readonly deviceName: string
-  readonly cookie?: string | undefined
+  readonly username: string | undefined
+  readonly deviceName: string | undefined
+  readonly cookie: string | undefined
 }
 
-function matchesPrefix(path: string, prefixes: readonly string[]): boolean {
-  if (path.includes('..') || path.includes('\\') || /[\r\n]/.test(path)) {
-    return false
-  }
-  return prefixes.some((p) => path === p || (p.endsWith('/') && path.startsWith(p)))
+const RAW_CONTROL_OR_HASH_RE = /[\p{Cc}#]/u
+const RAW_UNSAFE_PATH_RE = /[%\\;\s]|\/\/|\.\.|(?:^|\/)\.(?:\/|$)/
+
+type ResolvedGatewayTarget =
+  | { readonly kind: 'status'; readonly auditPath: string }
+  | { readonly kind: 'denied'; readonly auditPath: string }
+  | {
+      readonly kind: StudioRouteDescriptor['kind']
+      readonly route: StudioRouteDescriptor
+      readonly url: URL
+      readonly auditPath: string
+    }
+
+function hashSessionToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex')
 }
 
-type StudioGatewayRouteKind = 'status' | 'read' | 'write' | 'execute' | 'denied'
+function stripMountPrefix(url: string, mountPath: string): string {
+  if (url === mountPath) {
+    return '/'
+  }
+  return mountPath !== '' && url.startsWith(`${mountPath}/`) ? url.slice(mountPath.length) : url
+}
 
-function classifyGatewayPath(upstreamPath: string): StudioGatewayRouteKind {
-  const pathOnly = upstreamPath.split('?', 1)[0] ?? ''
-  if (pathOnly === '/__status') {
-    return 'status'
+function isUnsafeRawUpstreamPath(upstreamPath: string, rawPath: string): boolean {
+  return (
+    RAW_CONTROL_OR_HASH_RE.test(upstreamPath) ||
+    rawPath[0] !== '/' ||
+    RAW_UNSAFE_PATH_RE.test(rawPath)
+  )
+}
+
+function resolveGatewayTarget(
+  upstreamPath: string,
+  method: string,
+  origin: string,
+  expectedOrigin: string,
+): ResolvedGatewayTarget {
+  const rawPath = upstreamPath.split('?', 1)[0] ?? ''
+  if (isUnsafeRawUpstreamPath(upstreamPath, rawPath)) {
+    return { kind: 'denied', auditPath: rawPath }
   }
-  if (matchesPrefix(pathOnly, STUDIO_EXECUTE_ROUTE_PREFIXES)) {
-    return 'execute'
+  let url: URL
+  try {
+    url = new URL(upstreamPath, origin)
+  } catch {
+    return { kind: 'denied', auditPath: rawPath }
   }
-  if (matchesPrefix(pathOnly, STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES)) {
-    return 'write'
+  if (url.origin !== expectedOrigin) {
+    return { kind: 'denied', auditPath: rawPath }
   }
-  if (matchesPrefix(pathOnly, STUDIO_GATEWAY_READ_ROUTE_PREFIXES)) {
-    return 'read'
+  if (url.pathname === '/__status' && method === 'GET') {
+    return { kind: 'status', auditPath: url.pathname }
   }
-  return 'denied'
+  const route = classifyStudioRoute(url.pathname, method)
+  return route === undefined
+    ? { kind: 'denied', auditPath: url.pathname }
+    : { kind: route.kind, route, url, auditPath: url.pathname }
 }
 
 function isBinaryContentType(contentType: string | undefined): boolean {
@@ -111,23 +144,14 @@ function isBinaryContentType(contentType: string | undefined): boolean {
 }
 
 function shouldForwardBinaryResponse(
-  upstreamPath: string,
+  route: StudioRouteDescriptor,
   upstreamRes: Response,
   contentType: string,
 ): boolean {
   if (!upstreamRes.ok) {
     return false
   }
-  if (isBinaryContentType(contentType)) {
-    return true
-  }
-  const pathOnly = upstreamPath.split('?', 1)[0] ?? ''
-  const mime = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
-  return (
-    pathOnly.startsWith('/jderest/studio/importexport/export/') &&
-    !mime.includes('json') &&
-    !mime.startsWith('text/')
-  )
+  return route.body === 'binary' || isBinaryContentType(contentType)
 }
 
 function headerValue(
@@ -159,6 +183,8 @@ function parseStudioLoginToken(body: string): {
   readonly environment?: string | undefined
   readonly token?: string | undefined
   readonly cookie?: string | undefined
+  readonly username?: string | undefined
+  readonly deviceName?: string | undefined
 } {
   try {
     const parsed: unknown = JSON.parse(body)
@@ -172,16 +198,32 @@ function parseStudioLoginToken(body: string): {
         : undefined
     const token = readNonEmptyString(userInfo?.token) ?? readNonEmptyString(rec.token)
     const cookie = readNonEmptyString(rec.aisSessionCookie)
-    return { token, cookie, environment: readNonEmptyString(rec.environment) }
+    const username =
+      readNonEmptyString(userInfo?.username) ??
+      readNonEmptyString(rec.username) ??
+      readNonEmptyString(userInfo?.user)
+    const deviceName = readNonEmptyString(rec.deviceName)
+    return { token, cookie, environment: readNonEmptyString(rec.environment), username, deviceName }
   } catch {
     return {}
   }
 }
 
+function isSessionUserMismatch(
+  req: StudioGatewayRequest,
+  session: BoundStudioSession | undefined,
+): boolean {
+  const reqUser = readNonEmptyString(headerValue(req.headers, 'jde-user-name'))
+  return (
+    reqUser !== undefined &&
+    session?.username !== undefined &&
+    reqUser.toLowerCase() !== session.username.toLowerCase()
+  )
+}
+
 function buildUpstreamHeaders(
   req: StudioGatewayRequest,
-  storedCookie: string | undefined,
-  devSession: CachedDevSession | undefined,
+  boundSession: BoundStudioSession | undefined,
 ): Record<string, string> {
   const out: Record<string, string> = {
     Accept: 'application/json',
@@ -194,14 +236,17 @@ function buildUpstreamHeaders(
       out[name] = val
     }
   }
-  if (!out['jde-ais-auth'] && devSession !== undefined) {
-    out['jde-ais-auth'] = devSession.token
-    out['jde-ais-auth-device'] = devSession.deviceName
-    out['jde-user-name'] = devSession.username
-  }
-  const cookie = storedCookie ?? devSession?.cookie
-  if (cookie) {
-    out['Cookie'] = cookie
+  if (boundSession !== undefined) {
+    out['jde-ais-auth'] = boundSession.token
+    if (boundSession.deviceName) {
+      out['jde-ais-auth-device'] = boundSession.deviceName
+    }
+    if (boundSession.username) {
+      out['jde-user-name'] = boundSession.username
+    }
+    if (boundSession.cookie) {
+      out['Cookie'] = boundSession.cookie
+    }
   }
   return out
 }
@@ -211,9 +256,10 @@ async function loginDevStudioSession(
   devAuth: StudioGatewayDevAuth,
   environment: string,
   fetchFn: typeof globalThis.fetch,
-): Promise<CachedDevSession | undefined> {
+): Promise<BoundStudioSession | undefined> {
   const deviceName = devAuth.deviceName?.trim() || STUDIO_AUTH_DEVICE
-  const res = await fetchFn(`${origin}/jderest/studio/login`, {
+  const loginUrl = new URL('/jderest/studio/login', origin)
+  const res = await fetchFn(loginUrl.href, {
     method: 'POST',
     headers: {
       Accept: 'application/json',
@@ -269,14 +315,15 @@ function buildUpstreamInit(
 }
 
 async function buildGatewayResponse(
-  upstreamPath: string,
+  route: StudioRouteDescriptor,
   upstreamRes: Response,
   requestId: string,
 ): Promise<StudioGatewayResponse> {
-  const contentType = upstreamRes.headers.get('content-type') ?? 'application/json'
-  const body = shouldForwardBinaryResponse(upstreamPath, upstreamRes, contentType)
-    ? Buffer.from(await upstreamRes.arrayBuffer())
-    : await upstreamRes.text()
+  const rawContentType = upstreamRes.headers.get('content-type')?.trim() ?? ''
+  const binary = shouldForwardBinaryResponse(route, upstreamRes, rawContentType)
+  const fallbackType = binary ? 'application/octet-stream' : 'application/json'
+  const contentType = rawContentType || fallbackType
+  const body = binary ? Buffer.from(await upstreamRes.arrayBuffer()) : await upstreamRes.text()
   const headers: Record<string, string> = {
     'content-type': contentType,
     'x-e1-request-id': requestId,
@@ -288,6 +335,41 @@ async function buildGatewayResponse(
   return { status: upstreamRes.status, headers, body }
 }
 
+async function rememberCallerLogin(
+  callerSessions: Map<string, BoundStudioSession>,
+  req: StudioGatewayRequest,
+  callerToken: string | undefined,
+  res: Response,
+): Promise<void> {
+  const login = parseStudioLoginToken(await res.clone().text())
+  if (!res.ok) {
+    if (callerToken) {
+      callerSessions.delete(hashSessionToken(callerToken))
+    }
+    if (login.token) {
+      callerSessions.delete(hashSessionToken(login.token))
+    }
+    return
+  }
+  if (!login.token) {
+    return
+  }
+  const reqLogin = typeof req.body === 'string' ? parseStudioLoginToken(req.body) : {}
+  callerSessions.set(hashSessionToken(login.token), {
+    token: login.token,
+    environment: login.environment,
+    cookie: extractCookiePair(res.headers.get('set-cookie')) ?? login.cookie,
+    username:
+      login.username ??
+      reqLogin.username ??
+      readNonEmptyString(headerValue(req.headers, 'jde-user-name')),
+    deviceName:
+      login.deviceName ??
+      reqLogin.deviceName ??
+      readNonEmptyString(headerValue(req.headers, 'jde-ais-auth-device')),
+  })
+}
+
 /**
  * Pure request handler for the same-origin Studio Gateway. Keeps cookies server-side in memory,
  * blocks non-allowlisted or non-DV write routes, and emits body-free audit records.
@@ -296,6 +378,7 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
   handle(req: StudioGatewayRequest): Promise<StudioGatewayResponse>
 } {
   const origin = parseAisEndpoint(options.upstreamBaseUrl, options).replace(/\/jderest$/i, '')
+  const expectedOrigin = new URL(origin).origin
   const mountPath = (options.mountPath ?? '/api/studio').replace(/\/+$/, '')
   const fetchFn = options.fetch ?? globalThis.fetch
   const envPattern = options.allowedEnvironmentPattern ?? DEFAULT_DV_ENV_RE
@@ -305,9 +388,8 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
     environment !== '' &&
     envPattern.test(options.environment.trim()) &&
     (options.devAuth?.environment?.trim().toUpperCase() || environment) === environment
-  const confirmedTokens = new Map<string, string>()
-  const cookieJar = new Map<string, string>()
-  let cachedDevSession: CachedDevSession | undefined
+  const callerSessions = new Map<string, BoundStudioSession>()
+  let cachedDevSession: BoundStudioSession | undefined
 
   async function resolveDevSession(req: StudioGatewayRequest, forceRefresh = false) {
     if (headerValue(req.headers, 'jde-ais-auth') || options.devAuth === undefined) {
@@ -324,49 +406,75 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
     return cachedDevSession
   }
 
-  async function rememberLogin(userKey: string, res: Response) {
-    confirmedTokens.delete(userKey)
-    const login = parseStudioLoginToken(await res.clone().text())
-    if (res.ok && login.token && login.environment?.toUpperCase() === environment) {
-      confirmedTokens.set(userKey, login.token)
+  async function resolveBoundSession(
+    req: StudioGatewayRequest,
+    isLoginRoute: boolean,
+    callerKey: string | undefined,
+  ): Promise<BoundStudioSession | undefined> {
+    if (isLoginRoute) {
+      return undefined
+    }
+    if (callerKey !== undefined) {
+      return callerSessions.get(callerKey)
+    }
+    return resolveDevSession(req)
+  }
+
+  function persistSessionCookie(
+    res: Response,
+    session: BoundStudioSession | undefined,
+    callerKey: string | undefined,
+  ): void {
+    const cookiePair = extractCookiePair(res.headers.get('set-cookie'))
+    if (!cookiePair || session === undefined) {
+      return
+    }
+    const updated: BoundStudioSession = { ...session, cookie: cookiePair }
+    if (callerKey !== undefined) {
+      callerSessions.set(callerKey, updated)
+    } else {
+      cachedDevSession = updated
     }
   }
 
   async function forwardRequest(
     req: StudioGatewayRequest,
-    upstreamPath: string,
+    route: StudioRouteDescriptor,
+    url: URL,
     write: boolean,
   ): Promise<Response> {
     const method = req.method.toUpperCase()
-    const hasCallerAuth = Boolean(headerValue(req.headers, 'jde-ais-auth'))
-    let devSession = await resolveDevSession(req)
-    const userKey = headerValue(req.headers, 'jde-user-name') ?? devSession?.username ?? 'default'
-    function send(cookie: string | undefined) {
-      const callerToken = headerValue(req.headers, 'jde-ais-auth')
-      const confirmed = callerToken
-        ? confirmedTokens.get(userKey) === callerToken
-        : devSession?.environment?.toUpperCase() === environment
-      if (write && !confirmed) {
+    const isLoginRoute = url.pathname === '/jderest/studio/login'
+    const callerToken = readNonEmptyString(headerValue(req.headers, 'jde-ais-auth'))
+    const callerKey = callerToken !== undefined ? hashSessionToken(callerToken) : undefined
+    let boundSession = await resolveBoundSession(req, isLoginRoute, callerKey)
+
+    function send(session: BoundStudioSession | undefined) {
+      if (!isLoginRoute && isSessionUserMismatch(req, session)) {
+        return Response.json({ error: 'Studio session user mismatch.' }, { status: 403 })
+      }
+      if (write && session?.environment?.toUpperCase() !== environment) {
         return Response.json(
           { error: 'Sign in to confirm the Studio environment before making changes.' },
           { status: 403 },
         )
       }
-      const headers = buildUpstreamHeaders(req, cookie, devSession)
-      return fetchFn(`${origin}${upstreamPath}`, buildUpstreamInit(method, headers, req.body))
+      const headers = buildUpstreamHeaders(req, session)
+      return fetchFn(url.href, buildUpstreamInit(method, headers, req.body))
     }
-    let res = await send(cookieJar.get(userKey))
-    if (res.status === 444 && !write && !hasCallerAuth && options.devAuth !== undefined) {
-      devSession = await resolveDevSession(req, true)
-      res = await send(undefined)
+
+    let res = await send(boundSession)
+    const canReplay444 =
+      res.status === 444 && !write && route.idempotent && callerToken === undefined
+    if (canReplay444 && options.devAuth !== undefined) {
+      boundSession = await resolveDevSession(req, true)
+      res = await send(boundSession)
     }
-    if (upstreamPath.split('?')[0] === '/jderest/studio/login') {
-      await rememberLogin(userKey, res)
+    if (isLoginRoute) {
+      await rememberCallerLogin(callerSessions, req, callerToken, res)
+      return res
     }
-    const cookiePair = extractCookiePair(res.headers.get('set-cookie'))
-    if (cookiePair) {
-      cookieJar.set(userKey, cookiePair)
-    }
+    persistSessionCookie(res, boundSession, callerKey)
     return res
   }
 
@@ -374,16 +482,16 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
     async handle(req: StudioGatewayRequest): Promise<StudioGatewayResponse> {
       const requestId = randomUUID()
       const start = Date.now()
-      const upstreamPath = req.url.startsWith(mountPath)
-        ? req.url.slice(mountPath.length) || '/'
-        : req.url
-      const kind = classifyGatewayPath(upstreamPath)
+      const method = req.method.toUpperCase()
+      const upstreamPath = stripMountPrefix(req.url, mountPath)
+      const resolved = resolveGatewayTarget(upstreamPath, method, origin, expectedOrigin)
+      const { kind } = resolved
       const isMutating = kind === 'write' || kind === 'execute'
       const emit = (status: number) => {
         options.onAudit?.({
           requestId,
-          method: req.method.toUpperCase(),
-          upstreamPath: upstreamPath.split('?', 1)[0] ?? upstreamPath,
+          method,
+          upstreamPath: resolved.auditPath,
           environment: options.environment,
           writeOperation: isMutating,
           status,
@@ -417,8 +525,8 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
         })
       }
 
-      const upstreamRes = await forwardRequest(req, upstreamPath, isMutating)
-      const response = await buildGatewayResponse(upstreamPath, upstreamRes, requestId)
+      const upstreamRes = await forwardRequest(req, resolved.route, resolved.url, isMutating)
+      const response = await buildGatewayResponse(resolved.route, upstreamRes, requestId)
       emit(upstreamRes.status)
       return response
     },

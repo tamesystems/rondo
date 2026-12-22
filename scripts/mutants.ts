@@ -672,8 +672,15 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveA9: studio-gateway classifies execute routes as read, bypassing write gating and 444 replay block',
     file: 'packages/rondo-packager/src/studio-gateway.ts',
-    find: "  if (matchesPrefix(pathOnly, STUDIO_EXECUTE_ROUTE_PREFIXES)) {\n    return 'execute'\n  }",
+    find: "      const isMutating = kind === 'write' || kind === 'execute'",
+    replace: "      const isMutating = kind === 'write'",
+  },
+  // --- Wave A10 Audit #10 P0 safety mutants ---
+  {
+    name: 'waveA10: studio-gateway skips pre-normalization %2e%2e and dot-segment path-traversal guard',
+    file: 'packages/rondo-packager/src/studio-gateway.ts',
+    find: "  if (isUnsafeRawUpstreamPath(upstreamPath, rawPath)) {\n    return { kind: 'denied', auditPath: rawPath }\n  }",
     replace:
-      "  if (matchesPrefix(pathOnly, STUDIO_EXECUTE_ROUTE_PREFIXES)) {\n    return 'read'\n  }",
+      "  if (false && isUnsafeRawUpstreamPath(upstreamPath, rawPath)) {\n    return { kind: 'denied', auditPath: rawPath }\n  }",
   },
 ]

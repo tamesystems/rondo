@@ -2255,6 +2255,22 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-packager/src/studio-gateway.test.ts",
+            "name": "AT1: rejects %2e%2e, %2E%2E, ;, //, dot-segment, control-char, and cross-origin traversal with 403 and zero upstream fetch calls"
+          },
+          {
+            "file": "packages/rondo-packager/src/studio-gateway.test.ts",
+            "name": "AT2: rejects /jderest/studio/studioFormService and disallowed HTTP methods with 403 and zero upstream fetch calls"
+          },
+          {
+            "file": "packages/rondo-packager/src/studio-gateway.test.ts",
+            "name": "AT4: preserves exact raw ZIP bytes when upstream 200 export returns text/plain or omits content-type"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "enforces A10-2b canonical URL parsing and forbids raw-path startsWith classification in Studio Gateway"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/deployment-graph-ui.test.tsx",
             "name": "lists an omitted exception orchestration and confirms its write before live execution"
           },
@@ -2609,6 +2625,10 @@
       "title": "Secrets stay where they belong",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-packager/src/studio-gateway.test.ts",
+            "name": "AT3: isolates caller sessions by token hash so spoofed jde-user-name never steals cookies or confirmed-env write grants"
+          },
           {
             "file": "packages/rondo-orchestrator/src/op2-b3a-wire-diff-cache.test.tsx",
             "name": "never prints plaintext or masked secret values"
