@@ -333,6 +333,14 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
             "name": "rejects stale or ambiguous note targets without switching to a different note"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a3b-connection-editor-ui.test.tsx",
+            "name": "AT4: fails closed on PY/PD, blank environment, and canWriteInEnvironment: false with a Band 1 warning Banner, disabled controls, and zero emitted patches"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a3b-connection-editor-ui.test.tsx",
+            "name": "AT5: shows the shared renderEditorReadOnlyBanner notice when readOnly is true and disables all editable fields and secret-replacement buttons"
           }
         ],
         "steps": [
@@ -1887,6 +1895,18 @@
           {
             "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
             "name": "keeps description keys safe when display names overlap object IDs and prototype keys"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a3b-connection-editor-ui.test.tsx",
+            "name": "AT1: preserves existing uri/endpoint wire spelling with zero shadow writes on DV edits and shows extra unknown keys read-only in KeptAsSavedSection"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a3b-connection-editor-ui.test.tsx",
+            "name": "AT2: displays Hidden by the server for every masked secret across Policy, OAuth, Proxy, and Provider tabs and emits zero patches to secrets when switching tabs or editing non-secret fields"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a3b-connection-editor-ui.test.tsx",
+            "name": "AT3: supports explicit Replace secret confirmation for masked fields and masked Provider property rows while canceling or submitting masked sentinels emits zero patches"
           }
         ],
         "steps": [
