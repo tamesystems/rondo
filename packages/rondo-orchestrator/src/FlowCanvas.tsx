@@ -14,6 +14,7 @@ import {
   SegmentedControl,
   startDeclarativeDrag,
   StatusBadge,
+  TextInput,
   ToggleButton,
   Button,
   density,
@@ -94,6 +95,8 @@ export interface FlowCanvasProps {
   readonly stepIndex: StepIndex
   readonly activeTraceStepKeys?: ReadonlySet<StepKey> | undefined
   readonly stepTimings?: ReadonlyMap<StepKey, FlowStepTiming> | undefined
+  /** Required inputs with no source and no default, per step. */
+  readonly stepUnmappedCounts?: ReadonlyMap<StepKey, number> | undefined
   readonly highlightedVariable?: string | undefined
   readonly breakpoints?: ReadonlySet<string> | undefined
   readonly pausedStepKey?: StepKey | undefined
@@ -152,6 +155,8 @@ interface CanvasInteractionState {
   ownerSignal?: AbortSignal | undefined
   traceRibbonOpen: boolean
   zoom: 85 | 100 | 115
+  searchQuery: string
+  searchCurrent?: StepKey | undefined
   focusDoc?: string | undefined
   focusedNode?: NodeRef | undefined
   rememberedRule?: StepKey | undefined
@@ -226,6 +231,8 @@ interface StepRenderContext {
   readonly keyOf: (step: OrchestrationStepNode) => StepKey | undefined
   readonly activeTraceStepKeys?: ReadonlySet<StepKey> | undefined
   readonly stepTimings?: ReadonlyMap<StepKey, FlowStepTiming> | undefined
+  readonly stepUnmappedCounts?: ReadonlyMap<StepKey, number> | undefined
+  readonly searchMatches: ReadonlySet<StepKey>
   readonly highlightedVariable?: string | undefined
   readonly highlightedConsumersByStep: ReadonlyMap<StepKey, readonly VariableConsumerRef[]>
   readonly breakpoints?: ReadonlySet<string> | undefined
@@ -536,6 +543,7 @@ function renderStepInlineControls(
         <button
           type="button"
           tabIndex={-1}
+          data-reveal-on-active="true"
           mix={[
             cardInspectBtn,
             on('click', (ev) => {
@@ -611,6 +619,7 @@ function stepCardMixStyles(flags: {
   readonly isPaused: boolean
   readonly isLineageHit: boolean
   readonly isDimmedByLineage: boolean
+  readonly isSearchMatch: boolean
 }) {
   return [
     stepCard,
@@ -619,6 +628,7 @@ function stepCardMixStyles(flags: {
     ...(flags.isPaused ? [stepCardPaused] : []),
     ...(flags.isLineageHit ? [stepCardLineageHit] : []),
     ...(flags.isDimmedByLineage ? [stepCardDimmed] : []),
+    ...(flags.isSearchMatch ? [stepCardSearchMatch] : []),
   ]
 }
 
@@ -721,6 +731,7 @@ function renderAnalysisStrip(options: {
   readonly highlightedVariable: string | undefined
   readonly hasDryRunTrace: boolean
   readonly zoom: 85 | 100 | 115
+  readonly search: RemixNode
   readonly onChangeZoom: (next: 85 | 100 | 115) => void
   readonly onSelectVariable?: ((variableName: string | undefined) => void) | undefined
   readonly onClearDryRunTrace?: (() => void) | undefined
@@ -780,6 +791,7 @@ function renderAnalysisStrip(options: {
             <Icon name={traceExpanded ? 'chevronDown' : 'chevronRight'} size={12} />
           </button>
         ) : null}
+        {options.search}
       </div>
       <div mix={analysisRight}>
         {hasDryRunTrace && onClearDryRunTrace ? (
@@ -808,6 +820,89 @@ function renderAnalysisStrip(options: {
         />
       </div>
     </div>
+  )
+}
+
+function findStepMatches(
+  tree: FlowTree,
+  nodesByKey: ReadonlyMap<StepKey, OrchestrationStepNode>,
+  query: string,
+): readonly StepKey[] {
+  const needle = query.trim().toLowerCase()
+  if (needle === '') {
+    return []
+  }
+  return flowTreeNodeOrder(tree).flatMap((node) => {
+    const step = node.kind === 'step' ? nodesByKey.get(node.key) : undefined
+    if (node.kind !== 'step' || step === undefined) {
+      return []
+    }
+    const fields = [step.name, step.udoName ?? '', step.type, stepKindBadge(step).label]
+    return fields.some((field) => field.toLowerCase().includes(needle)) ? [node.key] : []
+  })
+}
+
+function renderStepSearch(
+  ui: CanvasInteractionState,
+  matches: readonly StepKey[],
+  onRender: () => void,
+): RemixNode {
+  const position = ui.searchCurrent === undefined ? -1 : matches.indexOf(ui.searchCurrent)
+  const jump = (delta: 1 | -1): void => {
+    const from = position === -1 && delta === -1 ? 0 : position
+    const key = matches[(from + delta + matches.length) % matches.length]
+    if (key === undefined) {
+      return
+    }
+    const node: NodeRef = { kind: 'step', key }
+    ui.searchCurrent = key
+    ui.focusedNode = node
+    onRender()
+    const card = nodeElement(ui.canvasEl, node)
+    card?.focus({ preventScroll: true })
+    card?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  return (
+    <span mix={searchGroup}>
+      <span mix={searchField}>
+        <TextInput
+          type="search"
+          size="xs"
+          ariaLabel="Find a step"
+          placeholder="Find a step"
+          value={ui.searchQuery}
+          onChange={(next) => {
+            ui.searchQuery = next
+            ui.searchCurrent = undefined
+            onRender()
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              event.stopPropagation()
+              jump(event.shiftKey ? -1 : 1)
+            }
+          }}
+        />
+      </span>
+      {ui.searchQuery.trim() === '' ? null : (
+        <span mix={statChip} data-step-search-count="true" aria-live="polite">
+          {`${position + 1}/${matches.length}`}
+        </span>
+      )}
+      {(['Previous match', 'Next match'] as const).map((label) => (
+        <button
+          key={label}
+          type="button"
+          aria-label={label}
+          title={label}
+          disabled={matches.length === 0}
+          mix={[cardMiniBtn, on('click', () => jump(label === 'Next match' ? 1 : -1))]}
+        >
+          {label === 'Next match' ? '↓' : '↑'}
+        </button>
+      ))}
+    </span>
   )
 }
 
@@ -1246,10 +1341,18 @@ function createFlowReflow() {
   }
 }
 
+const flagAttr = (on: boolean): 'true' | undefined => (on ? 'true' : undefined)
+
+function renderUnmappedBadge(count = 0): RemixNode {
+  return count > 0 ? <StatusBadge tone="danger" icon="alert" label={`${count} unmapped`} /> : null
+}
+
 function renderStageStepMetaRow(
   step: OrchestrationStepNode,
   isReadOnly: boolean,
   readOnlyMarking: string,
+  unmappedCounts: ReadonlyMap<StepKey, number> | undefined,
+  key: StepKey,
 ): RemixNode {
   if (isReadOnly) {
     return (
@@ -1265,12 +1368,29 @@ function renderStageStepMetaRow(
       {!step.udoName && getStepKindSpec(step.type)?.componentId !== undefined ? (
         <StatusBadge tone="warning" icon="alert" label="Choose a component" />
       ) : null}
+      {renderUnmappedBadge(unmappedCounts?.get(key))}
       {mappings > 0 ? <span mix={summaryPill}>{plural(mappings, 'mapping')}</span> : null}
       {step.iterateOver ? <span mix={summaryPill}>Repeats per row</span> : null}
       {step.continueOnError ? (
         <StatusBadge tone="warning" icon="alert" label="Continues on error" />
       ) : null}
+      {step.extra['fireAndForget'] === true ? <span mix={summaryPill}>Doesn't wait</span> : null}
     </>
+  )
+}
+
+function renderStepCardText(step: OrchestrationStepNode): RemixNode {
+  return (
+    <span mix={stepCardBody}>
+      <span mix={stepTitle} title={step.name}>
+        {step.name}
+      </span>
+      {step.description ? (
+        <span mix={stepDesc} title={step.description}>
+          {step.description}
+        </span>
+      ) : null}
+    </span>
   )
 }
 
@@ -1289,6 +1409,7 @@ function renderStageStepCard(
   const isLineageHit = lineageRefs.length > 0
   const isDimmedByLineage = ctx.highlightedVariable !== undefined && !isLineageHit
   const isReadOnly = meta.readOnly
+  const isSearchMatch = ctx.searchMatches.has(key)
   const readOnlyMarking = 'Read-only: stored under a non-Rule step'
   const dragEnabled = ctx.onBeginStepDrag !== undefined && !isReadOnly
   const selectStep = (): void => ctx.select(selectCanvasStep(key))
@@ -1300,6 +1421,8 @@ function renderStageStepCard(
       data-step-id={step.id}
       data-step-key={key}
       data-drag-id={dragEnabled ? key : undefined}
+      data-selected={flagAttr(isSelected)}
+      data-search-match={flagAttr(isSearchMatch)}
       data-flow-node="step"
       data-flow-node-key={key}
       aria-label={isReadOnly ? `${step.name}, ${readOnlyMarking}` : step.name}
@@ -1313,6 +1436,7 @@ function renderStageStepCard(
           isPaused,
           isLineageHit,
           isDimmedByLineage,
+          isSearchMatch,
         }),
         ...(dragEnabled ? [stepCardDraggable] : []),
         ...(ctx.ui.openMenu?.key === key ? [stageCardMenuOpen] : []),
@@ -1348,12 +1472,11 @@ function renderStageStepCard(
         pressed={isSelected}
         onToggle={selectStep}
       >
-        <span mix={stepCardBody}>
-          <span mix={stepTitle}>{step.name}</span>
-          {step.description ? <span mix={stepDesc}>{step.description}</span> : null}
-        </span>
+        {renderStepCardText(step)}
       </ToggleButton>
-      <div mix={stepMetaRow}>{renderStageStepMetaRow(step, isReadOnly, readOnlyMarking)}</div>
+      <div mix={stepMetaRow}>
+        {renderStageStepMetaRow(step, isReadOnly, readOnlyMarking, ctx.stepUnmappedCounts, key)}
+      </div>
     </article>
   )
 }
@@ -1551,7 +1674,9 @@ function renderFlowStage(
               }}
               mix={arm === 'true' ? branchLabelTrue : branchLabelFalse}
             >
-              {`${arm === 'true' ? 'True' : 'False'} (${branch?.rows.length ?? 0})`}
+              <span mix={branchPill}>
+                {`${arm === 'true' ? 'True' : 'False'} (${branch?.rows.length ?? 0})`}
+              </span>
             </span>
           )
         })}
@@ -1733,6 +1858,7 @@ function createCanvasStepContext(options: {
   readonly renderStats: { cards: number }
   readonly onRender: () => void
   readonly baseLayout: LayoutResult
+  readonly searchMatches: readonly StepKey[]
   readonly reflow: ReturnType<typeof createFlowReflow>
 }): StepRenderContext {
   const {
@@ -1849,6 +1975,8 @@ function createCanvasStepContext(options: {
     keyOf,
     activeTraceStepKeys: props.activeTraceStepKeys,
     stepTimings: props.stepTimings,
+    stepUnmappedCounts: props.stepUnmappedCounts,
+    searchMatches: new Set(options.searchMatches),
     highlightedVariable: props.highlightedVariable,
     highlightedConsumersByStep: buildLineageLookup(targetDoc, props.highlightedVariable, keyOf),
     breakpoints: props.breakpoints,
@@ -2196,6 +2324,25 @@ function isEditableFlowKeyTarget(target: Element | null): boolean {
   )
 }
 
+const ZOOM_LEVELS = [85, 100, 115] as const
+
+function handleFlowZoomKey(context: FlowKeyContext): boolean {
+  const { event, ctx } = context
+  const { ui } = ctx
+  // Ctrl and Cmd with these keys zoom the browser; that stays the browser's.
+  if (event.altKey || event.ctrlKey || event.metaKey || !['-', '=', '0'].includes(event.key)) {
+    return false
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  const step = event.key === '-' ? -1 : 1
+  const next = ZOOM_LEVELS[ZOOM_LEVELS.indexOf(ui.zoom) + step] ?? ui.zoom
+  ui.zoom = event.key === '0' ? 100 : next
+  ui.announcement = `Zoom ${ui.zoom}%`
+  ctx.onRender()
+  return true
+}
+
 function handleFlowCanvasKeyDown(context: FlowKeyContext): void {
   const { event, target, ctx } = context
   if (isEditableFlowKeyTarget(target)) {
@@ -2204,7 +2351,7 @@ function handleFlowCanvasKeyDown(context: FlowKeyContext): void {
   if (event.key !== 'ArrowRight') {
     ctx.ui.rememberedRule = undefined
   }
-  if (handleFlowMenuKey(context)) {
+  if (handleFlowMenuKey(context) || handleFlowZoomKey(context)) {
     return
   }
   const nodeTarget =
@@ -2235,6 +2382,8 @@ function initializeCanvasFocus(
     ui.rememberedRule = undefined
     ui.openMenu = undefined
     ui.focusMenuFirst = false
+    ui.searchQuery = ''
+    ui.searchCurrent = undefined
     ui.autoFocusStart = selection.kind === 'start'
   }
   const focusedBeforeRender = ui.focusedNode
@@ -2251,6 +2400,7 @@ function createCanvasInteractionState(signal: AbortSignal): CanvasInteractionSta
   return {
     traceRibbonOpen: false,
     zoom: 100,
+    searchQuery: '',
     ownerSignal: signal,
     focusMenuFirst: false,
     autoFocusStart: false,
@@ -2292,7 +2442,6 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     const nodesByKey = buildKeyedStepNodes(propDoc, keyOf)
     const hasDryRunTrace = (activeTraceStepKeys?.size ?? 0) > 0
     const renderStats = { cards: 0 }
-    const stageZoomStyle = zoomStyleFor(ui.zoom)
     const stageWidth = ui.stageWidth ?? 0
     const baseTree = buildFlowTree(propDoc.rawSnapshot, stepIndex)
     initializeCanvasFocus(ui, propDoc.omwObjectName, selection, baseTree)
@@ -2304,6 +2453,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       baseTree,
     )
     props.workObserver?.layoutComputed?.()
+    const searchMatches = findStepMatches(baseTree, nodesByKey, ui.searchQuery)
     const ctx = createCanvasStepContext({
       props,
       selection,
@@ -2314,6 +2464,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       renderStats,
       onRender,
       baseLayout: layout,
+      searchMatches,
       reflow,
     })
     const renderedStage = renderFlowStage(doc, layout, baseTree, nodesByKey, ctx)
@@ -2349,6 +2500,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
             highlightedVariable,
             hasDryRunTrace,
             zoom: ui.zoom,
+            search: renderStepSearch(ui, searchMatches, onRender),
             onChangeZoom: (next) => {
               ui.zoom = next
               onRender()
@@ -2391,7 +2543,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
             data-flow-stage-host="true"
             mix={[
               stageContent,
-              stageZoomStyle,
+              zoomStyleFor(ui.zoom),
               ref((node: HTMLDivElement) => {
                 ui.stageHostEl = node
               }),
@@ -2493,6 +2645,8 @@ const varChipCount = css({
   background: color.surface,
   color: color.textSecondary,
 })
+const searchGroup = css({ display: 'inline-flex', alignItems: 'center', gap: '4px' })
+const searchField = css({ display: 'inline-flex', width: '150px' })
 const statChip = css({
   fontSize: typeScale.xxs,
   color: color.textSecondary,
@@ -2737,11 +2891,14 @@ const stepCard = css({
     borderStyle: 'dashed',
     borderColor: color.brand,
   },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
 const stepCardSelected = css({
   borderColor: color.brand,
-  boxShadow: `0 0 0 2px ${color.brandTint}`,
+})
+const stepCardSearchMatch = css({
+  borderColor: color.brand,
+  borderStyle: 'dashed',
 })
 const stepCardTraced = css({
   borderColor: color.success,
@@ -2790,6 +2947,14 @@ const branchLabelFalse = css({
   fontWeight: 600,
   color: color.warning,
 })
+const branchPill = css({
+  padding: '0 7px',
+  lineHeight: '14px',
+  borderRadius: density.radiusPill,
+  border: '1px solid currentColor',
+  background: color.surface,
+  whiteSpace: 'nowrap',
+})
 const stageContent = css({
   display: 'grid',
   justifyItems: 'center',
@@ -2803,6 +2968,10 @@ const stageWorld = css({
 const stageCardLayout = css({
   '& div': { flexWrap: 'nowrap', minWidth: 0, overflow: 'hidden' },
   '& span, & code': { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+  '& [data-reveal-on-active]': { opacity: 0 },
+  '&:hover [data-reveal-on-active], &:focus-within [data-reveal-on-active]': { opacity: 1 },
+  '&[data-selected] [data-reveal-on-active]': { opacity: 1 },
+  '@media (hover: none)': { '& [data-reveal-on-active]': { opacity: 1 } },
 })
 const emptyFlow = css({
   display: 'flex',
