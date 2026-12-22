@@ -488,6 +488,14 @@
             "name": "durable-effects model-driven protocol trace conformance (native-conform.mjs)"
           },
           {
+            "file": "packages/durable-effects/src/cas-kv.test.ts",
+            "name": "AT3: 8 concurrent cas(key, null, payload) calls yield exactly 1 committed and 7 conflict results"
+          },
+          {
+            "file": "packages/durable-effects/src/cas-kv.test.ts",
+            "name": "AT5: adaptCasKeyValueStorageToCasKv returns { status: ambiguous, message, cause } when cas rejects or throws"
+          },
+          {
             "file": "packages/rondo-stacks/src/protocol-conformance.test.ts",
             "name": "replays live StackSession single-mutation, bulk, reconcile, and quarantine traces against durable-effects-protocol.json"
           },
@@ -3831,6 +3839,14 @@
           {
             "file": "packages/durable-effects/src/protocol-conformance.test.ts",
             "name": "durable-effects model-driven protocol trace conformance (native-conform.mjs)"
+          },
+          {
+            "file": "packages/durable-effects/src/cas-kv.test.ts",
+            "name": "AT3: 8 concurrent cas(key, null, payload) calls yield exactly 1 committed and 7 conflict results"
+          },
+          {
+            "file": "packages/durable-effects/src/cas-kv.test.ts",
+            "name": "AT5: adaptCasKeyValueStorageToCasKv returns { status: ambiguous, message, cause } when cas rejects or throws"
           }
         ],
         "steps": [

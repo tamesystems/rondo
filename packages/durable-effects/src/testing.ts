@@ -1,5 +1,13 @@
 import { KeyedMutex } from './async-mutex.ts'
 import {
+  adaptCasKeyValueStorageToCasKv,
+  type CasKv,
+  type CasKvEntry,
+  type CasKvMutationOptions,
+  type CasKvValue,
+  type CasResult,
+} from './cas-kv.ts'
+import {
   AttemptConflictError,
   CheckpointWriteError,
   isAttemptConflictError,
@@ -34,6 +42,11 @@ import {
 } from './types.ts'
 
 export type {
+  CasKv,
+  CasKvEntry,
+  CasKvMutationOptions,
+  CasKvValue,
+  CasResult,
   ClaimRequest,
   ClearRecordOptions,
   DurabilityTier,
@@ -1208,6 +1221,424 @@ export function runJournalStoreConformance(
   const cases = getJournalStoreConformanceCases(createStore)
   if (runner !== undefined) {
     runner.describe(`JournalStore conformance: ${name}`, () => {
+      for (const testCase of cases) {
+        runner.it(testCase.name, testCase.run)
+      }
+    })
+    return
+  }
+  return (async () => {
+    const caseNames: string[] = []
+    for (const testCase of cases) {
+      await testCase.run()
+      caseNames.push(testCase.name)
+    }
+    return {
+      suiteName: name,
+      passed: caseNames.length,
+      caseNames,
+    }
+  })()
+}
+
+/**
+ * Conformance test fixture returning a fresh `CasKv` instance (and optional cleanup /
+ * lost-response fault hooks).
+ *
+ * @public
+ */
+export interface CasKvConformanceFixture {
+  readonly kv: CasKv
+  readonly cleanup?: (() => Promise<void> | void) | undefined
+  /**
+   * Optional hook returning a `CasKv` view whose `cas(...)` simulates a lost/ambiguous response.
+   * When omitted, the suite wraps `kv` via `adaptCasKeyValueStorageToCasKv` with a commit-then-throw
+   * transport to validate ambiguous-commit handling.
+   */
+  readonly createLostResponseKv?: ((inner: CasKv) => CasKv) | undefined
+}
+
+/**
+ * Factory creating an isolated `CasKv` fixture for each conformance test case.
+ *
+ * @public
+ */
+export type CasKvConformanceFactory = () =>
+  | Promise<CasKv | CasKvConformanceFixture>
+  | CasKv
+  | CasKvConformanceFixture
+
+async function withCasKvFixture(
+  createKv: CasKvConformanceFactory,
+  fn: (fixture: CasKvConformanceFixture) => Promise<void>,
+): Promise<void> {
+  const created = await createKv()
+  const fixture: CasKvConformanceFixture = 'kv' in created ? created : { kv: created }
+  try {
+    await fn(fixture)
+  } finally {
+    await fixture.cleanup?.()
+  }
+}
+
+async function testCasKvAbsentGetAndCreate(fixture: CasKvConformanceFixture): Promise<void> {
+  const { kv } = fixture
+  const key = 'conformance:cas:create'
+  assertCondition((await kv.get(key)) === null, 'absent key must return null')
+
+  const created = await kv.cas(key, null, '{"step":1}')
+  assertCondition(
+    created.status === 'committed' &&
+      typeof created.revision === 'string' &&
+      created.revision.length > 0,
+    'cas(key, null, value) on absent key must commit with a non-empty opaque revision',
+  )
+  const stored = await kv.get(key)
+  assertCondition(
+    stored !== null &&
+      stored.value === '{"step":1}' &&
+      created.status === 'committed' &&
+      stored.revision === created.revision,
+    'get(key) after create must return the committed { value, revision }',
+  )
+}
+
+async function testCasKvConflictAndStaleRevision(fixture: CasKvConformanceFixture): Promise<void> {
+  const { kv } = fixture
+  const key = 'conformance:cas:conflict'
+  const created = await kv.cas(key, null, 'v1')
+  assertCondition(
+    created.status === 'committed' && created.revision !== null,
+    'initial create must commit',
+  )
+  const rev1 = created.status === 'committed' && created.revision !== null ? created.revision : ''
+
+  const duplicateCreate = await kv.cas(key, null, 'overwrite-null')
+  assertCondition(
+    duplicateCreate.status === 'conflict',
+    'cas(key, null, value) on existing key must return conflict',
+  )
+
+  const wrongRev = await kv.cas(key, 'wrong-revision', 'overwrite-wrong')
+  assertCondition(
+    wrongRev.status === 'conflict',
+    'cas(key, wrongRevision, value) must return conflict',
+  )
+
+  const stillV1 = await kv.get(key)
+  assertCondition(
+    stillV1 !== null && stillV1.value === 'v1' && stillV1.revision === rev1,
+    'rejected CAS writes must leave stored value and revision unchanged',
+  )
+
+  const updated = await kv.cas(key, rev1, 'v2')
+  assertCondition(
+    updated.status === 'committed' && updated.revision !== null && updated.revision !== rev1,
+    'cas(key, rev1, v2) must commit with a new revision',
+  )
+  const rev2 = updated.status === 'committed' && updated.revision !== null ? updated.revision : ''
+
+  const stale = await kv.cas(key, rev1, 'v3-stale')
+  assertCondition(stale.status === 'conflict', 'cas with stale prior revision must return conflict')
+
+  const stillV2 = await kv.get(key)
+  assertCondition(
+    stillV2 !== null && stillV2.value === 'v2' && stillV2.revision === rev2,
+    'rejected stale CAS write must leave v2 and rev2 intact',
+  )
+}
+
+async function testCasKvConcurrentCreateRace(fixture: CasKvConformanceFixture): Promise<void> {
+  const { kv } = fixture
+  const key = 'conformance:cas:race'
+  const outcomes = await Promise.all(
+    Array.from({ length: 8 }, (_, index) => kv.cas(key, null, `racer-${index}`)),
+  )
+  const committed = outcomes.filter((result) => result.status === 'committed')
+  const conflicts = outcomes.filter((result) => result.status === 'conflict')
+
+  assertCondition(
+    committed.length === 1,
+    `expected exactly 1 committed winner, got ${committed.length}`,
+  )
+  assertCondition(
+    conflicts.length === 7,
+    `expected exactly 7 conflict losers, got ${conflicts.length}`,
+  )
+
+  const winnerIndex = outcomes.findIndex((result) => result.status === 'committed')
+  const winner = committed[0]
+  const stored = await kv.get(key)
+  assertCondition(
+    stored !== null &&
+      winner?.status === 'committed' &&
+      stored.value === `racer-${winnerIndex}` &&
+      stored.revision === winner.revision,
+    'stored entry must match the single winning racer',
+  )
+}
+
+async function testCasKvPrefixListAndCheckedDelete(
+  fixture: CasKvConformanceFixture,
+): Promise<void> {
+  const { kv } = fixture
+  const seeds: readonly (readonly [string, string])[] = [
+    ['conformance:list:b', 'val-b'],
+    ['conformance:list:B', 'val-B'],
+    ['conformance:list:a:10', 'val-a10'],
+    ['conformance:list:a:2', 'val-a2'],
+    ['conformance:list2:overlap', 'val-overlap'],
+    ['conformance:other:z', 'val-z'],
+  ]
+  const revisions = new Map<string, string>()
+  for (const [key, value] of seeds) {
+    const res = await kv.cas(key, null, value)
+    assertCondition(
+      res.status === 'committed' && res.revision !== null,
+      `seed create failed for ${key}`,
+    )
+    if (res.status === 'committed' && res.revision !== null) {
+      revisions.set(key, res.revision)
+    }
+  }
+
+  const expectedBefore = [
+    'conformance:list:B',
+    'conformance:list:a:10',
+    'conformance:list:a:2',
+    'conformance:list:b',
+  ]
+  const listedBefore = await kv.list('conformance:list:')
+  assertCondition(
+    listedBefore.length === expectedBefore.length &&
+      listedBefore.every(
+        (entry, index) =>
+          entry.key === expectedBefore[index] && entry.revision === revisions.get(entry.key),
+      ),
+    `list(prefix) must return code-point sorted matching entries (got ${listedBefore.map((e) => e.key).join(', ')})`,
+  )
+
+  const revB = revisions.get('conformance:list:b') ?? ''
+  const wrongDelete = await kv.cas('conformance:list:b', 'wrong-rev', null)
+  assertCondition(
+    wrongDelete.status === 'conflict',
+    'delete with wrong revision must return conflict',
+  )
+  const nullDelete = await kv.cas('conformance:list:b', null, null)
+  assertCondition(
+    nullDelete.status === 'conflict',
+    'delete with null expectedRevision on existing key must return conflict',
+  )
+
+  const deleted = await kv.cas('conformance:list:b', revB, null)
+  assertCondition(
+    deleted.status === 'committed' && deleted.revision === null,
+    'delete with matching revision must commit with null revision',
+  )
+  assertCondition(
+    (await kv.get('conformance:list:b')) === null,
+    'get(key) after delete must return null',
+  )
+
+  const listedAfter = await kv.list('conformance:list:')
+  assertCondition(
+    listedAfter.map((entry) => entry.key).join(',') ===
+      'conformance:list:B,conformance:list:a:10,conformance:list:a:2',
+    'list(prefix) after delete must omit the deleted key and preserve sort order',
+  )
+
+  const doubleDelete = await kv.cas('conformance:list:b', revB, null)
+  assertCondition(
+    doubleDelete.status === 'conflict',
+    'deleting an already-deleted key with its old revision must return conflict',
+  )
+
+  const recreated = await kv.cas('conformance:list:b', null, 'reborn')
+  assertCondition(
+    recreated.status === 'committed' && recreated.revision !== null,
+    're-creating a deleted key with expectedRevision null must commit',
+  )
+}
+
+async function testCasKvOpaquePayloads(fixture: CasKvConformanceFixture): Promise<void> {
+  const { kv } = fixture
+  const emptyRes = await kv.cas('conformance:opaque:empty', null, '')
+  const corruptRes = await kv.cas('conformance:opaque:corrupt', null, '{not valid json')
+  assertCondition(
+    emptyRes.status === 'committed' &&
+      emptyRes.revision !== null &&
+      corruptRes.status === 'committed' &&
+      corruptRes.revision !== null,
+    'CasKv must commit empty strings and arbitrary non-JSON payloads without parsing',
+  )
+  const emptyEntry = await kv.get('conformance:opaque:empty')
+  const corruptEntry = await kv.get('conformance:opaque:corrupt')
+  assertCondition(
+    emptyEntry !== null &&
+      emptyEntry.value === '' &&
+      corruptEntry !== null &&
+      corruptEntry.value === '{not valid json',
+    'CasKv must return opaque payloads verbatim',
+  )
+}
+
+function createSimulatedLostResponseKv(kv: CasKv, lostError: Error): CasKv {
+  return adaptCasKeyValueStorageToCasKv({
+    async get(k) {
+      const entry = await kv.get(k)
+      return entry === null ? null : { key: k, value: entry.value, revision: entry.revision }
+    },
+    async list(prefix) {
+      return await kv.list(prefix)
+    },
+    async cas(k, expectedRevision, value, options) {
+      await kv.cas(k, expectedRevision, value, options)
+      throw lostError
+    },
+  })
+}
+
+async function assertPostLossReconciliationState(
+  kv: CasKv,
+  key: string,
+  initialRev: string,
+): Promise<void> {
+  const after = await kv.get(key)
+  assertCondition(
+    after !== null,
+    'lost CAS response must leave storage readable for reconciliation',
+  )
+  if (after === null) {
+    return
+  }
+  if (after.value !== 'after-lost-reply') {
+    assertCondition(
+      after.value === 'initial' && after.revision === initialRev,
+      'uncommitted write behind a lost response must leave prior value and revision intact',
+    )
+    return
+  }
+  assertCondition(
+    after.revision !== initialRev,
+    'committed write behind a lost response must advance the stored revision',
+  )
+  const staleRetry = await kv.cas(key, initialRev, 'blind-retry')
+  assertCondition(
+    staleRetry.status === 'conflict',
+    'blind retry with pre-loss revision after a landed write must return conflict',
+  )
+  const verified = await kv.get(key)
+  assertCondition(
+    verified !== null &&
+      verified.value === 'after-lost-reply' &&
+      verified.revision === after.revision,
+    'rejected blind retry must leave the landed write untouched',
+  )
+}
+
+async function testCasKvLostAmbiguousResponse(fixture: CasKvConformanceFixture): Promise<void> {
+  const { kv } = fixture
+  const key = 'conformance:cas:ambiguous'
+  const created = await kv.cas(key, null, 'initial')
+  if (created.status !== 'committed' || created.revision === null || created.revision === '') {
+    throw new Error(
+      'Conformance assertion failed: initial CAS create must commit with a non-empty opaque revision',
+    )
+  }
+  const initialRev = created.revision
+  const lostError = new Error('Simulated lost CAS response after write')
+  const lostKv =
+    fixture.createLostResponseKv !== undefined
+      ? fixture.createLostResponseKv(kv)
+      : createSimulatedLostResponseKv(kv, lostError)
+
+  const outcome = await lostKv.cas(key, initialRev, 'after-lost-reply')
+  assertCondition(
+    outcome.status === 'ambiguous',
+    `lost CAS response must surface status "ambiguous", never "${outcome.status}"`,
+  )
+  if (outcome.status === 'ambiguous') {
+    assertCondition(
+      outcome.message.trim().length > 0,
+      'ambiguous CAS result must carry a non-empty diagnostic message',
+    )
+    if (fixture.createLostResponseKv === undefined) {
+      assertCondition(
+        outcome.cause === lostError,
+        'ambiguous CAS result must preserve the underlying error cause',
+      )
+    }
+  }
+  await assertPostLossReconciliationState(kv, key, initialRev)
+}
+
+/**
+ * Returns the full set of `CasKv` conformance test cases bound to `createKv`.
+ *
+ * @public
+ */
+export function getCasKvConformanceCases(
+  createKv: CasKvConformanceFactory,
+): readonly ConformanceTestCase[] {
+  return [
+    {
+      name: 'absent key returns null and cas(key, null, value) commits { value, revision }',
+      run: () => withCasKvFixture(createKv, testCasKvAbsentGetAndCreate),
+    },
+    {
+      name: 'null or stale expectedRevision returns conflict without mutating stored entry',
+      run: () => withCasKvFixture(createKv, testCasKvConflictAndStaleRevision),
+    },
+    {
+      name: 'concurrent create race allows exactly one committed winner and rejects all others',
+      run: () => withCasKvFixture(createKv, testCasKvConcurrentCreateRace),
+    },
+    {
+      name: 'list(prefix) returns code-point sorted matching entries and omits revision-checked deletes',
+      run: () => withCasKvFixture(createKv, testCasKvPrefixListAndCheckedDelete),
+    },
+    {
+      name: 'preserves arbitrary opaque string payloads including empty strings and malformed JSON',
+      run: () => withCasKvFixture(createKv, testCasKvOpaquePayloads),
+    },
+    {
+      name: 'lost or ambiguous CAS response surfaces status ambiguous and never silently reports conflict',
+      run: () => withCasKvFixture(createKv, testCasKvLostAmbiguousResponse),
+    },
+  ]
+}
+
+/**
+ * Runs or registers the full `CasKv` conformance suite.
+ *
+ * When `runner` (`{ describe, it }`) is provided, each case is registered individually with that
+ * test runner. When omitted, all cases execute sequentially and return a summary (throwing on
+ * the first failure).
+ *
+ * @public
+ */
+export function runCasKvConformance(
+  name: string,
+  createKv: CasKvConformanceFactory,
+  runner: ConformanceTestRunner,
+): void
+/**
+ * Runs the full `CasKv` conformance suite sequentially and returns a summary.
+ *
+ * @public
+ */
+export function runCasKvConformance(
+  name: string,
+  createKv: CasKvConformanceFactory,
+): Promise<ConformanceRunSummary>
+export function runCasKvConformance(
+  name: string,
+  createKv: CasKvConformanceFactory,
+  runner?: ConformanceTestRunner,
+): void | Promise<ConformanceRunSummary> {
+  const cases = getCasKvConformanceCases(createKv)
+  if (runner !== undefined) {
+    runner.describe(`CasKv conformance: ${name}`, () => {
       for (const testCase of cases) {
         runner.it(testCase.name, testCase.run)
       }

@@ -5,6 +5,9 @@
 ```ts
 
 // @public
+export function adaptCasKeyValueStorageToCasKv(storage: CasKeyValueStorageLike): CasKv;
+
+// @public
 export class AttemptConflictError extends Error {
     constructor(message?: string, options?: AttemptConflictErrorOptions);
     // (undocumented)
@@ -138,6 +141,50 @@ export interface CasKeyValueStorageLike {
 }
 
 // @public
+export interface CasKv {
+    // (undocumented)
+    cas(key: string, expectedRevision: string | null, value: string | null, options?: CasKvMutationOptions): Promise<CasResult>;
+    // (undocumented)
+    get(key: string): Promise<CasKvValue | null>;
+    // (undocumented)
+    list(prefix: string): Promise<readonly CasKvEntry[]>;
+}
+
+// @public
+export interface CasKvEntry extends CasKvValue {
+    // (undocumented)
+    readonly key: string;
+}
+
+// @public
+export interface CasKvMutationOptions {
+    // (undocumented)
+    readonly attemptId?: string | undefined;
+    // (undocumented)
+    readonly fence?: DispatchLockFence | undefined;
+}
+
+// @public
+export interface CasKvValue {
+    // (undocumented)
+    readonly revision: string;
+    // (undocumented)
+    readonly value: string;
+}
+
+// @public
+export type CasResult = {
+    readonly status: "committed";
+    readonly revision: string | null;
+} | {
+    readonly status: "conflict";
+} | {
+    readonly status: "ambiguous";
+    readonly message: string;
+    readonly cause?: unknown;
+};
+
+// @public
 export function checkClaimedAttemptAuthority(value: unknown): ClaimedAttemptAuthorityCheck;
 
 // @public
@@ -206,6 +253,9 @@ export interface ClearRecordOptions {
 }
 
 // @public
+export function computeOpaqueCasRevision(value: string, nonce?: string | number): string;
+
+// @public
 export function consumeClaimedAttempt(value: unknown): value is ClaimedAttempt;
 
 // @public
@@ -219,6 +269,9 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
 
 // @public
 export function createLockManagerDispatchOwnership(options: LockManagerDispatchOwnershipOptions): JournalDispatchOwnership;
+
+// @public
+export function createMemoryCasKv(): MemoryCasKv;
 
 // @public
 export function decodeJournalRecord<Payload = unknown, Output = unknown>(scopeKey: string, rawJson: string): JournalRecord<Payload, Output>;
@@ -540,6 +593,12 @@ export interface LockManagerDispatchOwnershipOptions {
     readonly lockPrefix: string;
     // (undocumented)
     readonly locks: () => DispatchLockManagerLike | undefined;
+}
+
+// @public
+export interface MemoryCasKv extends CasKv {
+    seedRaw(key: string, value: string): CasKvValue;
+    snapshotRaw(key: string): CasKvValue | null;
 }
 
 // @public
