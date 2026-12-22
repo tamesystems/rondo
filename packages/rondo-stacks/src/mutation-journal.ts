@@ -25,6 +25,7 @@ import {
   listJournalIndexRecords,
   putJournalIndexRecord,
 } from './mutation-checkpoint-journal.ts'
+import * as PR from './project-run.ts'
 import {
   effectScopeKey,
   effectScopePrefix,
@@ -609,27 +610,12 @@ export function buildForEachStepOutput(subUnits: readonly JournalSubUnitRecord[]
   }[]
   readonly idMap: Readonly<Record<string, string>>
 } {
-  const idMap: Record<string, string> = {}
-  const units = subUnits.map((u) => {
-    if (u.tempId !== undefined && u.serverId !== undefined && u.serverId !== '') {
-      idMap[u.tempId] = u.serverId
-    }
-    return {
-      unitKey: u.unitKey,
-      ...(u.tempId !== undefined ? { tempId: u.tempId } : {}),
-      ...(u.serverId !== undefined ? { serverId: u.serverId } : {}),
-      status: u.status,
-    }
-  })
-  return { units, idMap }
+  return PR.buildForEachProjectedOutput(subUnits)
 }
 
 /** Captures the canonical `stepOutputs[stepId]` object from an orchestration step reply. */
 export function captureTransactionStepOutput(reply: unknown, extracted: unknown): unknown {
-  if (isPlainRecord(reply) && extracted !== undefined && extracted !== reply) {
-    return { ...reply, value: extracted }
-  }
-  return extracted !== undefined ? extracted : reply
+  return PR.captureProjectedStepOutput(reply, extracted)
 }
 
 function extractRecoveredDirectStepOutput(
@@ -656,121 +642,6 @@ function extractRecoveredDirectStepOutput(
   return { found: true, value: claimOutput }
 }
 
-function extractRecoveredSubUnitServerId(claimOutput: unknown): {
-  readonly serverId?: string | undefined
-  readonly missingRequired: boolean
-} {
-  if (!isPlainRecord(claimOutput)) {
-    return { missingRequired: false }
-  }
-  const rawServerId = claimOutput['serverId']
-  const serverId =
-    typeof rawServerId === 'string' && rawServerId.trim() !== '' ? rawServerId.trim() : undefined
-  const requiresServerId = claimOutput['requiresServerId'] === true
-  return {
-    ...(serverId !== undefined ? { serverId } : {}),
-    missingRequired: requiresServerId && serverId === undefined,
-  }
-}
-
-function recoverConfirmedSubUnitFromReceipt(
-  unit: JournalSubUnitRecord,
-  claim: JournalRecord<unknown, unknown>,
-  now: number,
-  receiptsToRelease: ReceiptToken[],
-): {
-  readonly unit: JournalSubUnitRecord
-  readonly hadInFlight: boolean
-  readonly recoveredConfirmed: boolean
-  readonly outputRepairKind?: JournalOutputRepairKind | undefined
-  readonly repairMessage?: string | undefined
-  readonly repairToken?: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
-} {
-  const extracted = extractRecoveredSubUnitServerId(claim.output)
-  const restoredServerId = extracted.serverId ?? unit.serverId
-  if (extracted.missingRequired && restoredServerId === undefined) {
-    const repairMessage =
-      'JD Edwards confirmed this item, but did not return its document number. Enter the confirmed number from JD Edwards to continue without resending.'
-    return {
-      hadInFlight: true,
-      recoveredConfirmed: false,
-      outputRepairKind: 'missing-server-id',
-      repairMessage,
-      repairToken: {
-        scopeKey: claim.scopeKey,
-        attemptId: claim.attemptId,
-        revision: claim.revision,
-      },
-      unit: {
-        ...unit,
-        scopeKey: claim.scopeKey,
-        attemptId: claim.attemptId,
-        revision: claim.revision,
-        outputRepairKind: 'missing-server-id',
-        status: 'uncertain',
-        message: repairMessage,
-        updatedAt: now,
-      },
-    }
-  }
-  receiptsToRelease.push({
-    scopeKey: claim.scopeKey,
-    attemptId: claim.attemptId,
-    revision: claim.revision,
-  })
-  return {
-    hadInFlight: false,
-    recoveredConfirmed: true,
-    unit: {
-      ...unit,
-      status: 'confirmed',
-      attemptId: undefined,
-      revision: undefined,
-      outputRepairKind: undefined,
-      ...(restoredServerId !== undefined ? { serverId: restoredServerId } : {}),
-      message: claim.message ?? 'Recovered confirmed unit from durable receipt.',
-      updatedAt: now,
-    },
-  }
-}
-
-function recoverSingleSubUnitFromClaim(
-  unit: JournalSubUnitRecord,
-  claim: JournalRecord<unknown, unknown> | null,
-  now: number,
-  receiptsToRelease: ReceiptToken[],
-): {
-  readonly unit: JournalSubUnitRecord
-  readonly hadInFlight: boolean
-  readonly recoveredConfirmed: boolean
-  readonly outputRepairKind?: JournalOutputRepairKind | undefined
-  readonly repairMessage?: string | undefined
-  readonly repairToken?: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
-} {
-  if (claim !== null && claim.status === 'confirmed' && unit.status !== 'confirmed') {
-    return recoverConfirmedSubUnitFromReceipt(unit, claim, now, receiptsToRelease)
-  }
-  const hasBlocking = claim !== null && isBlockingStatus(claim.status)
-  if (!hasBlocking && !isJournalStepInFlight(unit)) {
-    return { unit, hadInFlight: false, recoveredConfirmed: false }
-  }
-  const claimPatch = hasBlocking
-    ? { scopeKey: claim.scopeKey, attemptId: claim.attemptId, revision: claim.revision }
-    : {}
-  return {
-    hadInFlight: true,
-    recoveredConfirmed: false,
-    unit: {
-      ...unit,
-      ...claimPatch,
-      status: 'uncertain',
-      message:
-        'Session closed or interrupted while this unit was in flight. Verify in JD Edwards before retrying or continuing.',
-      updatedAt: now,
-    },
-  }
-}
-
 async function readActiveTransactionClaim(
   store: JournalReader,
   v2Key: string,
@@ -782,126 +653,56 @@ async function readActiveTransactionClaim(
   return record.status === 'confirmed' || isBlockingStatus(record.status) ? record : null
 }
 
-async function recoverSubUnitsWithJournalStore(
-  run: JournalRunRecord,
-  stepId: string,
-  subUnits: readonly JournalSubUnitRecord[],
-  store: JournalStore,
-  now: number,
-  receiptsToRelease: ReceiptToken[],
-): Promise<{
-  readonly subUnits: readonly JournalSubUnitRecord[]
-  readonly hadInFlight: boolean
-  readonly recoveredConfirmed: boolean
-  readonly outputRepairKind?: JournalOutputRepairKind | undefined
-  readonly repairMessage?: string | undefined
-  readonly repairToken?: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
-}> {
-  let hadInFlight = false
-  let recoveredConfirmed = false
-  let outputRepairKind: JournalOutputRepairKind | undefined
-  let repairMessage: string | undefined
-  let repairToken:
-    | Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
-    | undefined
-  const recoveredUnits: JournalSubUnitRecord[] = []
-  const runScope = journalRunEffectScope(run)
-  for (const unit of subUnits) {
-    const claim = await readActiveTransactionClaim(
-      store,
-      transactionSubUnitScopeKey(runScope, run.runId, stepId, unit.unitKey),
-    )
-    const next = recoverSingleSubUnitFromClaim(unit, claim, now, receiptsToRelease)
-    hadInFlight = hadInFlight || next.hadInFlight
-    recoveredConfirmed = recoveredConfirmed || next.recoveredConfirmed
-    if (next.outputRepairKind !== undefined && outputRepairKind === undefined) {
-      outputRepairKind = next.outputRepairKind
-      repairMessage = next.repairMessage
-      repairToken = next.repairToken
-    }
-    recoveredUnits.push(next.unit)
-  }
-  return {
-    subUnits: recoveredUnits,
-    hadInFlight,
-    recoveredConfirmed,
-    ...(outputRepairKind !== undefined ? { outputRepairKind } : {}),
-    ...(repairMessage !== undefined ? { repairMessage } : {}),
-    ...(repairToken !== undefined ? { repairToken } : {}),
-  }
+type PArgs = [JournalRunRecord, JournalStepRecord, JournalStore, number, ReceiptToken[]]
+const pick = <T extends object, K extends keyof T>(o: T, ...ks: K[]) =>
+  Object.fromEntries(ks.flatMap((k) => (o[k] !== undefined ? [[k, o[k]]] : []))) as Pick<T, K>
+const qm = (c: JournalRecord) =>
+  c.status === 'quarantined' ? (c.quarantineReason ?? c.message) : c.message
+function unitIn(u: JournalSubUnitRecord, c: JournalRecord | null, s: string, k: string, n: number) {
+  const target: PR.RunClaimTarget = { kind: 'unit', stepId: s, unitKey: u.unitKey }
+  const fl = isJournalStepInFlight(u)
+  const { attemptId = '', revision = '', message, status: st, attempts, serverId } = u
+  const [scopeKey, updatedAtMs] = [u.scopeKey ?? (fl ? k : ''), fl ? n : u.updatedAt]
+  const rec = { target, scopeKey, attemptId, revision, status: st, attempts, message, updatedAtMs }
+  const fb: PR.RunClaimInput[] = st === 'pending' && !fl ? [] : [{ ...rec, output: { serverId } }]
+  return c ? [{ ...c, target, attempts: attempts || 1, message: qm(c), updatedAtMs: n }] : fb
 }
-
-async function recoverMediaStepBlobsWithJournalStore(options: {
-  readonly run: JournalRunRecord
-  readonly step: JournalStepRecord
-  readonly store: JournalStore
-  readonly now: number
-  readonly receiptsToRelease: ReceiptToken[]
-}): Promise<{
-  readonly blobRefs: readonly JournalBlobRef[]
-  readonly hadInFlight: boolean
-  readonly recoveredConfirmed: boolean
-  readonly tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
-}> {
-  const { run, step, store, receiptsToRelease } = options
-  let hadInFlight = false
+function blobIn(r: JournalBlobRef, c: JournalRecord | null, now: number): PR.RunClaimInput[] {
+  const { stepId, attachmentIndex, blobId, uploaded, attemptId = '', revision = '', message } = r
+  const target: PR.RunClaimTarget = { kind: 'blob', stepId, attachmentIndex, blobId }
+  const status = uploaded ? ('confirmed' as const) : (r.status ?? 'pending')
+  const rec = { target, scopeKey: r.scopeKey ?? '', attemptId, revision, status, message }
+  const fb = status === 'pending' && !r.attemptId ? [] : [{ ...rec, updatedAtMs: now }]
+  return c ? [{ ...c, target, message: qm(c), updatedAtMs: now }] : fb
+}
+async function recoverProjectedStep(...[run, step, store, now, rel]: PArgs) {
+  const [scope, id, { stepId, subUnits: units }] = [journalRunEffectScope(run), run.runId, step]
+  const refs = step.kind === 'mediaUpload' ? run.blobRefs.filter((r) => r.stepId === stepId) : []
+  const keys = units
+    ? units.map((u) => transactionSubUnitScopeKey(scope, id, stepId, u.unitKey))
+    : refs.map((r) => transactionBlobScopeKey(scope, id, stepId, r.attachmentIndex, r.blobId))
+  const live = await Promise.all(keys.map((k) => store.read(k)))
+  const cl: PR.RunClaimInput[] = units
+    ? units.flatMap((u, i) => unitIn(u, live[i] ?? null, stepId, keys[i] ?? '', now))
+    : refs.flatMap((r, i) => blobIn(r, live[i] ?? null, now))
+  const ps = { ...step, requiresStepOutput: false, requiresServerId: false, dependsOnStepIds: [] }
+  const b = refs.map((r) => pick(r, 'stepId', 'attachmentIndex', 'blobId', 'fileName', 'mimeType'))
+  const u = units?.map((x) => pick(x, 'unitKey', 'resolvedInputs', 'mappedPayload', 'tempId'))
+  const opts = { mode: 'reload' as const, unitManifests: u ? { [stepId]: u } : undefined }
+  const p = PR.projectRun({ ...run, initialStatus: 'running', steps: [ps], blobRefs: b }, cl, opts)
+  const [next, pb, rv] = [p.steps[0] ?? step, p.blobRefs, p.stepOutputs[stepId]]
+  const ok = next.subUnits?.map((x) => x.status === 'confirmed') ?? pb.map((x) => x.uploaded)
   let recoveredConfirmed = false
-  let tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>> = {}
-  const updatedRefs: JournalBlobRef[] = []
-  const runScope = journalRunEffectScope(run)
-
-  for (const ref of run.blobRefs) {
-    if (ref.stepId !== step.stepId || ref.uploaded) {
-      updatedRefs.push(ref)
-      continue
+  live.forEach((c, i) => {
+    if (c?.status === 'confirmed' && ok[i]) {
+      rel.push(c)
+      recoveredConfirmed ||= !(units ? units[i]?.status === 'confirmed' : refs[i]?.uploaded)
     }
-    const claim = await readActiveTransactionClaim(
-      store,
-      transactionBlobScopeKey(runScope, run.runId, step.stepId, ref.attachmentIndex, ref.blobId),
-    )
-    if (claim !== null && claim.status === 'confirmed') {
-      recoveredConfirmed = true
-      receiptsToRelease.push({
-        scopeKey: claim.scopeKey,
-        attemptId: claim.attemptId,
-        revision: claim.revision,
-      })
-      updatedRefs.push({
-        ...ref,
-        uploaded: true,
-        status: 'confirmed',
-        scopeKey: undefined,
-        attemptId: undefined,
-        revision: undefined,
-        message: claim.message ?? 'Recovered confirmed attachment upload from durable receipt.',
-      })
-      continue
-    }
-    if (claim !== null && isBlockingStatus(claim.status)) {
-      hadInFlight = true
-      if (tokenPatch.scopeKey === undefined) {
-        tokenPatch = {
-          scopeKey: claim.scopeKey,
-          attemptId: claim.attemptId,
-          revision: claim.revision,
-        }
-      }
-      updatedRefs.push({
-        ...ref,
-        status: 'uncertain',
-        scopeKey: claim.scopeKey,
-        attemptId: claim.attemptId,
-        revision: claim.revision,
-        message:
-          claim.message ??
-          'Session interrupted while uploading this attachment. Verify in JD Edwards before retrying or continuing.',
-      })
-      continue
-    }
-    updatedRefs.push(ref)
-  }
-
-  return { blobRefs: updatedRefs, hadInFlight, recoveredConfirmed, tokenPatch }
+  })
+  const blobRefs = run.blobRefs.map((r) => pb[refs.indexOf(r)] ?? r)
+  const out = rv !== undefined ? { hasRecoveredOutput: true as const, recoveredOutput: rv } : {}
+  const s = { ...next, attempts: Math.max(step.attempts, next.attempts), updatedAt: now }
+  return { hadInFlight: next.status === 'uncertain', recoveredConfirmed, blobRefs, ...out, step: s }
 }
 
 function stepClaimScopeKey(run: JournalRunRecord, step: JournalStepRecord): string | undefined {
@@ -1001,9 +802,9 @@ async function recoverStepWithJournalStore(
   receiptsToRelease: ReceiptToken[],
 ): Promise<StepRecoveryOutcome> {
   let hadInFlight = isJournalStepInFlight(step)
-  let recoveredConfirmed = false
+  const recoveredConfirmed = false
   let tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>> = {}
-  let blobRefs = run.blobRefs
+  const blobRefs = run.blobRefs
 
   const direct = await recoverDirectStepClaim(run, step, store, now, receiptsToRelease)
   if (direct.confirmedStep !== undefined) {
@@ -1023,41 +824,8 @@ async function recoverStepWithJournalStore(
   }
 
   if (step.kind === 'mediaUpload') {
-    const media = await recoverMediaStepBlobsWithJournalStore({
-      run,
-      step,
-      store,
-      now,
-      receiptsToRelease,
-    })
-    blobRefs = media.blobRefs
-    recoveredConfirmed = media.recoveredConfirmed
-    if (media.hadInFlight) {
-      hadInFlight = true
-      tokenPatch = media.tokenPatch
-    } else if (
-      media.recoveredConfirmed &&
-      blobRefs.every((ref) => ref.stepId !== step.stepId || ref.uploaded)
-    ) {
-      const uploadedCount = blobRefs.filter(
-        (ref) => ref.stepId === step.stepId && ref.uploaded,
-      ).length
-      return {
-        hadInFlight: false,
-        recoveredConfirmed: true,
-        blobRefs,
-        hasRecoveredOutput: true,
-        recoveredOutput: { uploadedCount },
-        step: {
-          ...step,
-          status: 'confirmed',
-          scopeKey: undefined,
-          attemptId: undefined,
-          revision: undefined,
-          message: 'Recovered confirmed attachments from durable receipt.',
-          updatedAt: now,
-        },
-      }
+    if (step.status !== 'confirmed' && run.blobRefs.some((r) => r.stepId === step.stepId)) {
+      return recoverProjectedStep(run, step, store, now, receiptsToRelease)
     }
   }
 
@@ -1147,59 +915,12 @@ async function finalizeStepRecoveryWithSubUnits(options: {
   readonly missingOutputMessage?: string | undefined
 }): Promise<StepRecoveryOutcome> {
   const { run, step, store, now, receiptsToRelease, blobRefs } = options
-  let hadInFlight = options.hadInFlight
-  let recoveredConfirmed = options.recoveredConfirmed
-  let tokenPatch = options.tokenPatch
-  let outputRepairKind = options.outputRepairKind
-  let missingOutputMessage = options.missingOutputMessage
-  let subUnits = step.subUnits
-  let forEachOutput: unknown
-  let hasForEachOutput = false
-
-  if (subUnits !== undefined) {
-    const units = await recoverSubUnitsWithJournalStore(
-      run,
-      step.stepId,
-      subUnits,
-      store,
-      now,
-      receiptsToRelease,
-    )
-    subUnits = units.subUnits
-    recoveredConfirmed = recoveredConfirmed || units.recoveredConfirmed
-    if (units.recoveredConfirmed) {
-      forEachOutput = buildForEachStepOutput(subUnits)
-      hasForEachOutput = true
-    }
-    if (units.outputRepairKind !== undefined) {
-      outputRepairKind = units.outputRepairKind
-      missingOutputMessage = units.repairMessage ?? missingOutputMessage
-      if (units.repairToken !== undefined) {
-        tokenPatch = units.repairToken
-      }
-    }
-    if (units.hadInFlight) {
-      hadInFlight = true
-    } else if (units.recoveredConfirmed && subUnits.every((unit) => unit.status === 'confirmed')) {
-      return {
-        hadInFlight: false,
-        recoveredConfirmed: true,
-        blobRefs,
-        hasRecoveredOutput: true,
-        recoveredOutput: forEachOutput,
-        step: {
-          ...step,
-          status: 'confirmed',
-          attemptId: undefined,
-          revision: undefined,
-          outputRepairKind: undefined,
-          subUnits,
-          message: `Recovered ${subUnits.length} confirmed unit(s) from durable receipt.`,
-          updatedAt: now,
-        },
-      }
-    }
+  if (step.status !== 'confirmed' && step.subUnits !== undefined) {
+    return recoverProjectedStep(run, step, store, now, receiptsToRelease)
   }
+  const { hadInFlight, recoveredConfirmed, tokenPatch, outputRepairKind } = options
+  const [subUnits, forEachOutput, hasForEachOutput] = [step.subUnits, undefined, false] as const
+  const { missingOutputMessage } = options
 
   return buildFinalStepRecoveryOutcome({
     step,
