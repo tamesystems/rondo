@@ -162,9 +162,9 @@ Goal: Operational parity with native Studio Tools menu and safe lifecycle manage
 
 ## Wave OP2-A — Remaining Families: Workflow, Widget & Connections (P2)
 
-- [ ] **Workflow Editor** — Active/inactive workflow tree, dedicated `/workflow/create` / `/workflow/activate` / `/workflow/deactivate` routes, task property variants, graph alignment.
-- [ ] **Widget Editor** — Widget definition, data source binding, preview, and JET capability check before advertising JET support.
-- [ ] **Connections Manager** — Role, environment, endpoint, ownership, policy/OAuth/proxy/provider tabs while preserving masked server secrets as opaque references (never exposing or overwriting secrets).
+- [x] **Workflow Editor** (`cbd3311`, `5d4ec40`, `80a09b9`, `726e028`) — Active/inactive workflow tree, dedicated `/workflow/create` / `/workflow/activate` / `/workflow/deactivate` routes through the durable Studio write gateway & confirmed-environment policy, task property variants, graph alignment, and `Kept as saved` preservation.
+- [x] **Widget Editor** (`5545d76`, `0eda0fc`, `726e028`) — `FamilySchema`-resolved widget definition, data source binding, honest read-only preview (`Sample data` badge offline/unconfirmed), and fail-closed JET capability check before advertising JET support.
+- [x] **Connections Manager** (`9aba788`, `da95886`, `726e028`) — Role, environment, endpoint (`endpoint`/`uri`), ownership, and Policy/OAuth/Proxy/Provider tabs while strictly preserving masked server secrets as opaque references (`Hidden by the server`) and failing closed on PY/PD or unconfirmed environments.
 
 ---
 
