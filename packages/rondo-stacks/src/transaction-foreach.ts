@@ -1,13 +1,10 @@
 import {
-  AttemptConflictError,
-  checkClaimedAttemptAuthority,
-  isBlockingStatus,
   runDurableEffect,
   type DispatchResult,
   type JournalStore,
 } from '@tamesystems/durable-effects'
 
-import { classifyThrown, isThrownNotSentRejection } from './classify.ts'
+import { classifyThrown } from './classify.ts'
 import { extractRowsForCompare } from './compare.ts'
 import {
   compileLabelPrintIntent,
@@ -25,7 +22,6 @@ import { prepareZplLabel } from './label-print.ts'
 import {
   bestEffortReleaseTerminalRecord,
   createStackMutationJournalStore,
-  createUniqueToken,
 } from './mutation-checkpoint-journal.ts'
 import {
   buildForEachStepOutput,
@@ -40,6 +36,7 @@ import {
 } from './mutation-journal.ts'
 import { buildOrchestrationPayload, validateRepeatingPayloadLimits } from './payload.ts'
 import { freezeJsonClone } from './prepared-dispatch.ts'
+import { runChildEffect, type RunChildEffectResult } from './run-child-effect.ts'
 import type { OrchestrationBinding, TransactionStepSpec } from './spec.ts'
 import type { TransactionExecutionHooks } from './transaction-runner.ts'
 
@@ -49,6 +46,16 @@ import type { TransactionExecutionHooks } from './transaction-runner.ts'
 // before sending and updates the run index with compare-and-swap revision checks.
 
 const DEFAULT_MAX_FOREACH_ITEMS = 200
+
+const runRetainedEffect: typeof runDurableEffect = (opts) =>
+  runDurableEffect({ ...opts, terminal: 'retain' })
+
+const isUnsettled = (
+  r: RunChildEffectResult<unknown, unknown>,
+): r is Extract<RunChildEffectResult<unknown, unknown>, { readonly kind: 'conflict' | 'error' }> =>
+  r.kind === 'conflict' || r.kind === 'error'
+const blockingTokenOf = (r: RunChildEffectResult<unknown, unknown>) =>
+  r.kind === 'conflict' ? r.blockingToken : undefined
 
 type ForEachStep = Extract<TransactionStepSpec, { kind: 'forEach' }>
 type PrintLabelStep = Extract<TransactionStepSpec, { kind: 'printLabel' }>
@@ -496,71 +503,8 @@ async function settleConfirmedForEachUnit(options: {
   }
 }
 
-async function handleForEachUnitClaimConflict(options: {
-  readonly run: JournalRunRecord
-  readonly stepIndex: number
-  readonly step: ForEachStep
-  readonly subUnits: readonly JournalSubUnitRecord[]
-  readonly unitIndex: number
-  readonly scopeKey: string
-  readonly store: JournalStore
-  readonly caught: unknown
-  readonly hooks: TransactionExecutionHooks
-}): Promise<StepExecResult> {
-  const { run, stepIndex, step, subUnits, unitIndex, scopeKey, store, caught, hooks } = options
-  const message = caught instanceof Error ? caught.message : String(caught)
-  if (caught instanceof AttemptConflictError) {
-    let blockingToken:
-      | { readonly scopeKey: string; readonly attemptId: string; readonly revision: string }
-      | undefined
-    try {
-      const existing = await store.read(scopeKey)
-      if (existing !== null && isBlockingStatus(existing.status)) {
-        blockingToken = {
-          scopeKey: existing.scopeKey,
-          attemptId: existing.attemptId,
-          revision: existing.revision,
-        }
-      }
-    } catch {
-      // Keep fail-closed halt without sending.
-    }
-    return haltSubUnitRun({
-      run,
-      stepIndex,
-      step,
-      subUnits,
-      unitIndex,
-      isUnknown: true,
-      message,
-      hooks,
-      tokenPatch: blockingToken,
-    })
-  }
-  return haltSubUnitRun({
-    run,
-    stepIndex,
-    step,
-    subUnits,
-    unitIndex,
-    isUnknown: false,
-    message,
-    hooks,
-  })
-}
-
 async function applyForEachUnitEffectResult(options: {
-  readonly effectResult: Awaited<
-    ReturnType<
-      typeof runDurableEffect<
-        unknown,
-        InvokeBindingReplied & {
-          readonly serverId?: string | undefined
-          readonly requiresServerId?: boolean | undefined
-        }
-      >
-    >
-  >
+  readonly effectResult: RunChildEffectResult<unknown, InvokeBindingReplied>
   readonly dispatchedRun: JournalRunRecord
   readonly dispatchedUnits: readonly JournalSubUnitRecord[]
   readonly stepIndex: number
@@ -581,12 +525,20 @@ async function applyForEachUnitEffectResult(options: {
     store,
     hooks,
   } = options
-  const receiptToken = {
-    scopeKey: effectResult.record.scopeKey,
-    attemptId: effectResult.record.attemptId,
-    revision: effectResult.record.revision,
+  if (isUnsettled(effectResult)) {
+    const isUnknown = effectResult.kind === 'conflict'
+    const tokenPatch = blockingTokenOf(effectResult)
+    const base = {
+      ...options,
+      run: dispatchedRun,
+      subUnits: dispatchedUnits,
+      isUnknown,
+      tokenPatch,
+    }
+    return haltSubUnitRun({ ...base, message: effectResult.message })
   }
-  if (effectResult.outcome === 'rejected') {
+  const receiptToken = effectResult.token
+  if (effectResult.kind === 'rejected') {
     const halted = await haltSubUnitRun({
       run: dispatchedRun,
       stepIndex,
@@ -600,7 +552,7 @@ async function applyForEachUnitEffectResult(options: {
     await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
     return halted
   }
-  if (effectResult.outcome === 'uncertain') {
+  if (effectResult.kind === 'uncertain') {
     return haltSubUnitRun({
       run: dispatchedRun,
       stepIndex,
@@ -782,115 +734,35 @@ async function dispatchSingleForEachUnit(options: {
   let dispatchedUnits = subUnits
   const intent = compileForEachUnitIntent(binding, unit)
 
-  try {
-    const effectResult = await runDurableEffect<
-      {
-        readonly runId: string
-        readonly stepId: string
-        readonly orchestration: string
-        readonly unitKey: string
-        readonly resolvedInputs: Readonly<Record<string, unknown>>
-        readonly mappedPayload: unknown
-        readonly intent?: DurableWriteIntent | undefined
-      },
-      InvokeBindingReplied & {
-        readonly serverId?: string | undefined
-        readonly requiresServerId?: boolean | undefined
-      }
-    >({
-      store,
-      scopeKey,
-      attemptId: createUniqueToken('txu'),
-      payload: {
-        runId: run.runId,
-        stepId: step.id,
-        orchestration: binding.name,
-        unitKey: unit.unitKey,
-        resolvedInputs: unit.resolvedInputs,
-        mappedPayload: unit.mappedPayload,
-        ...(intent !== undefined ? { intent } : {}),
-      },
-      admit: hooks.beforeStepSend,
-      allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-      terminal: 'retain',
-      clock: hooks.env.now,
-      createId: () => createUniqueToken('txu-rev'),
-      isRejectedError: isThrownNotSentRejection,
-      dispatch: async (
-        attempt,
-      ): Promise<
-        DispatchResult<
-          InvokeBindingReplied & {
-            readonly serverId?: string | undefined
-            readonly requiresServerId?: boolean | undefined
-          }
-        >
-      > => {
-        try {
-          const committed = await commitClaimedForEachUnitInRun({
-            run,
-            stepIndex,
-            subUnits,
-            unit,
-            unitIndex,
-            attempt,
-            hooks,
-          })
-          dispatchedRun = committed.run
-          dispatchedUnits = committed.units
-        } catch (commitError: unknown) {
-          return {
-            outcome: 'rejected',
-            dispatch: 'not-sent',
-            error: commitError,
-            message: commitError instanceof Error ? commitError.message : String(commitError),
-          }
-        }
-        if (binding.mode !== 'mutation') {
-          const authority = checkClaimedAttemptAuthority(attempt)
-          if (!authority.ok) {
-            return {
-              outcome: 'rejected',
-              dispatch: 'not-sent',
-              error: authority.cause,
-              message: authority.detail,
-            }
-          }
-        }
-        const invoked =
-          binding.mode === 'mutation'
-            ? await hooks.invokeMutationStep(binding, attempt)
-            : await hooks.invokeQueryStep(binding, unit.resolvedInputs, unit.mappedPayload)
-        return attachForEachServerIdReceipt(
-          bindingResultToDispatchResult(invoked),
-          step.serverIdPath,
-        )
-      },
-    })
-    return applyForEachUnitEffectResult({
-      effectResult,
-      dispatchedRun,
-      dispatchedUnits,
-      stepIndex,
-      step,
-      unit,
-      unitIndex,
-      store,
-      hooks,
-    })
-  } catch (caught: unknown) {
-    return handleForEachUnitClaimConflict({
-      run,
-      stepIndex,
-      step,
-      subUnits,
-      unitIndex,
-      scopeKey,
-      store,
-      caught,
-      hooks,
-    })
-  }
+  const { unitKey, resolvedInputs, mappedPayload } = unit
+  const basePayload = { runId: run.runId, stepId: step.id, orchestration: binding.name, unitKey }
+  const intentField = intent !== undefined ? { intent } : {}
+  const payload = { ...basePayload, resolvedInputs, mappedPayload, ...intentField }
+
+  const effectResult = await runChildEffect({
+    store,
+    scopeKey,
+    attemptPrefix: 'txu',
+    runEffect: runRetainedEffect,
+    payload,
+    admit: hooks.beforeStepSend,
+    allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
+    clock: hooks.env.now,
+    onClaimed: async (attempt) => {
+      const committed = await commitClaimedForEachUnitInRun({ ...options, subUnits, unit, attempt })
+      dispatchedRun = committed.run
+      dispatchedUnits = committed.units
+    },
+    dispatch: async (attempt) => {
+      const invoked =
+        binding.mode === 'mutation'
+          ? await hooks.invokeMutationStep(binding, attempt)
+          : await hooks.invokeQueryStep(binding, unit.resolvedInputs, unit.mappedPayload)
+      return attachForEachServerIdReceipt(bindingResultToDispatchResult(invoked), step.serverIdPath)
+    },
+  })
+  const settled = { ...options, effectResult, dispatchedRun, dispatchedUnits, unit, store }
+  return applyForEachUnitEffectResult(settled)
 }
 
 async function ensureForEachUnitsStaged(options: {
@@ -1018,34 +890,6 @@ type HaltStepFn = (
   },
 ) => Promise<{ readonly run: JournalRunRecord; readonly ok: false }>
 
-async function handlePrintClaimConflict(options: {
-  readonly run: JournalRunRecord
-  readonly stepIndex: number
-  readonly scopeKey: string
-  readonly store: JournalStore
-  readonly caught: unknown
-  readonly hooks: TransactionExecutionHooks
-  readonly haltStep: HaltStepFn
-}): Promise<StepExecResult> {
-  const { run, stepIndex, scopeKey, store, caught, hooks, haltStep } = options
-  const message = caught instanceof Error ? caught.message : String(caught)
-  const isConflict = caught instanceof AttemptConflictError
-  let blockingToken:
-    | { readonly scopeKey: string; readonly attemptId: string; readonly revision: string }
-    | undefined
-  if (isConflict) {
-    const existing = await store.read(scopeKey).catch(() => null)
-    if (existing !== null && isBlockingStatus(existing.status)) {
-      blockingToken = {
-        scopeKey: existing.scopeKey,
-        attemptId: existing.attemptId,
-        revision: existing.revision,
-      }
-    }
-  }
-  return haltStep(run, stepIndex, isConflict, message, hooks, blockingToken)
-}
-
 async function commitConfirmedPrintStep(options: {
   readonly dispatchedRun: JournalRunRecord
   readonly stepIndex: number
@@ -1137,7 +981,7 @@ async function dispatchPhysicalPrintEffect(options: {
   } = options
   const printIntent = compileLabelPrintIntent({ label: step.label, zpl, copies, endpoint })
   let dispatchedRun = run
-  const effectResult = await runDurableEffect<
+  const effectResult = await runChildEffect<
     {
       readonly runId: string
       readonly stepId: string
@@ -1150,7 +994,8 @@ async function dispatchPhysicalPrintEffect(options: {
   >({
     store,
     scopeKey,
-    attemptId: createUniqueToken('txp'),
+    attemptPrefix: 'txp',
+    runEffect: runRetainedEffect,
     payload: {
       runId: run.runId,
       stepId: step.id,
@@ -1161,11 +1006,8 @@ async function dispatchPhysicalPrintEffect(options: {
     },
     admit: hooks.beforeStepSend,
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-    terminal: 'retain',
     clock: hooks.env.now,
-    createId: () => createUniqueToken('txp-rev'),
-    isRejectedError: isThrownNotSentRejection,
-    dispatch: async (attempt) => {
+    onClaimed: async (attempt) => {
       const claimed = updateJournalStep(
         run,
         stepIndex,
@@ -1180,20 +1022,13 @@ async function dispatchPhysicalPrintEffect(options: {
         { status: 'running', currentStepIndex: stepIndex },
         hooks.env.now(),
       )
-      try {
-        const committed = await commitJournalRunAsync(claimed, hooks.env, {
-          expectedRevision: run.revision,
-        })
-        dispatchedRun = committed.run
-        hooks.onRunUpdated(committed.run, committed.activeRuns)
-      } catch (commitError: unknown) {
-        return {
-          outcome: 'rejected',
-          dispatch: 'not-sent',
-          error: commitError,
-          message: commitError instanceof Error ? commitError.message : String(commitError),
-        }
-      }
+      const committed = await commitJournalRunAsync(claimed, hooks.env, {
+        expectedRevision: run.revision,
+      })
+      dispatchedRun = committed.run
+      hooks.onRunUpdated(committed.run, committed.activeRuns)
+    },
+    dispatch: async (attempt) => {
       try {
         const execution = await executeIntent(attempt, { printer, expectedKind: 'print' })
         if (execution.kind !== 'print' || execution.receipt.acknowledged !== true) {
@@ -1275,34 +1110,16 @@ export async function executePrintLabelStep(
   const store = createStackMutationJournalStore(hooks.env)
   const scopeKey = transactionPrintScopeKey(journalRunEffectScope(run), run.runId, step.id)
 
-  let effectResult: Awaited<ReturnType<typeof dispatchPhysicalPrintEffect>>['effectResult']
-  let dispatchedRun: JournalRunRecord
-  try {
-    const dispatched = await dispatchPhysicalPrintEffect({
-      run,
-      stepIndex,
-      step,
-      prevAttempts,
-      copies,
-      endpoint,
-      zpl,
-      printer,
-      store,
-      scopeKey,
-      hooks,
-    })
-    effectResult = dispatched.effectResult
-    dispatchedRun = dispatched.dispatchedRun
-  } catch (caught: unknown) {
-    return handlePrintClaimConflict({ run, stepIndex, scopeKey, store, caught, hooks, haltStep })
+  const printJob = { run, stepIndex, step, prevAttempts, copies, endpoint, zpl, printer }
+  const printArgs = { ...printJob, store, scopeKey, hooks }
+  const { effectResult, dispatchedRun } = await dispatchPhysicalPrintEffect(printArgs)
+  if (isUnsettled(effectResult)) {
+    const isConflict = effectResult.kind === 'conflict'
+    const tok = blockingTokenOf(effectResult)
+    return haltStep(dispatchedRun, stepIndex, isConflict, effectResult.message, hooks, tok)
   }
-
-  const receiptToken = {
-    scopeKey: effectResult.record.scopeKey,
-    attemptId: effectResult.record.attemptId,
-    revision: effectResult.record.revision,
-  }
-  if (effectResult.outcome === 'rejected') {
+  const receiptToken = effectResult.token
+  if (effectResult.kind === 'rejected') {
     const halted = await haltStep(
       dispatchedRun,
       stepIndex,
@@ -1313,7 +1130,7 @@ export async function executePrintLabelStep(
     await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
     return halted
   }
-  if (effectResult.outcome === 'uncertain') {
+  if (effectResult.kind === 'uncertain') {
     return haltStep(
       dispatchedRun,
       stepIndex,

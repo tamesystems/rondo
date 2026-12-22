@@ -30,6 +30,8 @@ export interface RunChildEffectOptions<Payload = unknown, Output = unknown> exte
   readonly onClaimed?: ((attempt: ClaimedAttempt<Payload>) => Promise<void> | void) | undefined
   /** Prefix used when generating default `attemptId` and revision tokens. */
   readonly attemptPrefix?: string | undefined
+  /** Optional durable-effect runner override (defaults to `runDurableEffect`). */
+  readonly runEffect?: typeof runDurableEffect | undefined
 }
 
 interface ChildEffectReceipt<Payload, Output> {
@@ -193,7 +195,8 @@ export async function runChildEffect<Payload = unknown, Output = unknown>(
     }
     const priorRejectedRevision =
       existing !== null && existing.status === 'rejected' ? existing.revision : undefined
-    const effectResult = await runDurableEffect<Payload, Output>({
+    const runEffect = options.runEffect ?? runDurableEffect
+    const effectResult = await runEffect<Payload, Output>({
       ...options,
       attemptId: options.attemptId ?? createUniqueToken(prefix),
       createId: options.createId ?? (() => createUniqueToken(`${prefix}-rev`)),

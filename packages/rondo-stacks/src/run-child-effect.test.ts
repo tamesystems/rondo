@@ -5,9 +5,11 @@ import {
   createMemoryCasKv,
   isAttemptConflictError,
   isDurabilityPolicyError,
+  runDurableEffect,
   type ClaimRequest,
   type ClaimedAttempt,
   type JournalStore,
+  type RunDurableEffectOptions,
 } from '@tamesystems/durable-effects'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
@@ -644,6 +646,113 @@ describe('runChildEffect (R6.4e-3a)', () => {
     expect(emptyConflictRes.kind).toBe('conflict')
     if (emptyConflictRes.kind === 'conflict') {
       expect(emptyConflictRes.blockingToken).toBeUndefined()
+    }
+  })
+
+  it('AT6: forwards claim/dispatch through custom runEffect while preserving terminal retain, CAS retry, short-circuit, onClaimed, and conflict extraction', async () => {
+    const { store } = createStrictStore()
+    const scopeKey = 'v2|tx-unit|stack-1|run-6|step-1|unit-1'
+    const capturedCalls: RunDurableEffectOptions<unknown, unknown>[] = []
+    const customRunEffect: typeof runDurableEffect = (opts) => {
+      capturedCalls.push(opts as RunDurableEffectOptions<unknown, unknown>)
+      return runDurableEffect(opts)
+    }
+
+    // 1. Initial call rejected -> routed through custom runEffect with terminal: 'retain'
+    const rejected = await runChildEffect({
+      store,
+      scopeKey,
+      attemptPrefix: 'txu',
+      clock: createClock(),
+      payload: { unitKey: 'unit-1' },
+      runEffect: customRunEffect,
+      dispatch: async () => ({
+        outcome: 'rejected',
+        dispatch: 'sent',
+        message: 'First attempt rejected.',
+      }),
+    })
+    expect(capturedCalls).toHaveLength(1)
+    expect(capturedCalls[0]?.terminal).toBe('retain')
+    expect(capturedCalls[0]?.expectedRevision).toBeUndefined()
+    expect(rejected.kind).toBe('rejected')
+    if (rejected.kind !== 'rejected') {
+      return
+    }
+
+    // 2. Retry replaces rejected receipt via expectedRevision CAS and runs onClaimed before dispatch
+    const events: string[] = []
+    const confirmed = await runChildEffect({
+      store,
+      scopeKey,
+      attemptPrefix: 'txu',
+      clock: createClock(1_750_000_010_000),
+      payload: { unitKey: 'unit-1' },
+      runEffect: customRunEffect,
+      onClaimed: () => {
+        events.push('onClaimed')
+      },
+      dispatch: async () => {
+        events.push('dispatch')
+        return { outcome: 'confirmed', output: { serverId: 'SO-77' }, message: 'Confirmed.' }
+      },
+    })
+    expect(capturedCalls).toHaveLength(2)
+    expect(capturedCalls[1]?.terminal).toBe('retain')
+    expect(capturedCalls[1]?.expectedRevision).toBe(rejected.token.revision)
+    expect(events).toEqual(['onClaimed', 'dispatch'])
+    expect(confirmed.kind).toBe('confirmed')
+    if (confirmed.kind !== 'confirmed') {
+      return
+    }
+    expect(confirmed.alreadyConfirmed).toBe(false)
+    expect(confirmed.output).toEqual({ serverId: 'SO-77' })
+
+    // 3. Subsequent call short-circuits on retained confirmed receipt with zero customRunEffect calls
+    const replay = await runChildEffect<{ unitKey: string }, { serverId: string }>({
+      store,
+      scopeKey,
+      attemptPrefix: 'txu',
+      clock: createClock(1_750_000_020_000),
+      payload: { unitKey: 'unit-1' },
+      runEffect: customRunEffect,
+      dispatch: vi.fn(),
+    })
+    expect(capturedCalls).toHaveLength(2)
+    expect(replay.kind).toBe('confirmed')
+    if (replay.kind === 'confirmed') {
+      expect(replay.alreadyConfirmed).toBe(true)
+      expect(replay.output).toEqual({ serverId: 'SO-77' })
+    }
+
+    // 4. Blocking pending record triggers AttemptConflictError through customRunEffect and extracts blockingToken
+    const conflictScope = 'v2|tx-print|stack-1|run-6|print-1'
+    const pending = await store.claim({
+      scopeKey: conflictScope,
+      attemptId: 'txp-pending-6',
+      nextRevision: 'txp-rev-pending-6',
+      payload: { label: 'Tag' },
+      stepIndex: 0,
+      steps: [],
+      nowMs: 1_750_000_000_000,
+    })
+    const conflict = await runChildEffect({
+      store,
+      scopeKey: conflictScope,
+      attemptPrefix: 'txp',
+      clock: createClock(),
+      payload: { label: 'Tag' },
+      runEffect: customRunEffect,
+      dispatch: vi.fn(),
+    })
+    expect(capturedCalls).toHaveLength(3)
+    expect(conflict.kind).toBe('conflict')
+    if (conflict.kind === 'conflict') {
+      expect(conflict.blockingToken).toEqual({
+        scopeKey: pending.scopeKey,
+        attemptId: pending.attemptId,
+        revision: pending.revision,
+      })
     }
   })
 })
