@@ -4650,6 +4650,7 @@ function createReadOnlyLiveWriteClient(environment: string): StudioWriteClient {
     exportUdoZip: deny,
     stageImportFile: deny,
     commitStagedImport: deny,
+    dispatchWorkflowAction: deny,
   }
 }
 

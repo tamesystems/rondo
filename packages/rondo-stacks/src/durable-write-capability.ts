@@ -128,6 +128,25 @@ export interface StudioDebugStepTransport {
   dispatchStep(action: StudioDebugAction): Promise<unknown>
 }
 
+const workflowControls = ['create', 'activate', 'deactivate'] as const
+const workflowActions: ReadonlySet<unknown> = new Set(workflowControls)
+export type StudioWorkflowAction = (typeof workflowControls)[number]
+
+export interface StudioWorkflowActionReceipt {
+  readonly action: StudioWorkflowAction
+  readonly processName: string
+  readonly version: string
+  readonly omwObjectName?: string | undefined
+  readonly active?: boolean | undefined
+  readonly message?: string | undefined
+}
+
+export interface StudioWorkflowActionTransport {
+  dispatchWorkflowAction(
+    request: Omit<StudioWorkflowActionWriteIntent, 'kind' | 'environment'>,
+  ): Promise<StudioWorkflowActionReceipt>
+}
+
 export interface StudioImportStageWriteIntent {
   readonly kind: 'studioImportStage'
   readonly fileName: string
@@ -149,10 +168,24 @@ export interface StudioDebugStepWriteIntent {
   readonly action: StudioDebugAction
 }
 
+export interface StudioWorkflowActionWriteIntent {
+  readonly kind: 'studioWorkflowAction'
+  readonly action: StudioWorkflowAction
+  readonly processName: string
+  readonly version: string
+  readonly environment: string
+  readonly omwObjectName?: string | undefined
+  readonly description?: string | undefined
+  readonly productCode?: string | undefined
+  readonly tokenProjectName?: string | undefined
+  readonly metaData?: Readonly<Record<string, unknown>> | undefined
+}
+
 type StudioWriteIntent =
   | StudioImportStageWriteIntent
   | StudioImportCommitWriteIntent
   | StudioDebugStepWriteIntent
+  | StudioWorkflowActionWriteIntent
 
 export type DurableWriteIntent =
   | StudioWriteIntent
@@ -171,6 +204,7 @@ export interface DurableWriteTransports {
   readonly tagBridge?: StackTagBridge | undefined
   readonly studioImport?: StudioImportTransport | undefined
   readonly studioDebug?: StudioDebugStepTransport | undefined
+  readonly studioWorkflow?: StudioWorkflowActionTransport | undefined
   /** Binary bytes for Media Object uploads and Studio ZIP staging, verified before handoff. */
   readonly mediaUploadBytes?: Uint8Array | undefined
   /** Optional expected intent kind guard (fails closed before consuming permit on mismatch). */
@@ -185,6 +219,7 @@ export type DurableWriteExecutionResult =
   | { readonly kind: 'studioImportStage'; readonly receipt: StudioImportStageReceipt }
   | { readonly kind: 'studioImportCommit'; readonly result: readonly string[] }
   | { readonly kind: 'studioDebugStep'; readonly reply: unknown }
+  | { readonly kind: 'studioWorkflowAction'; readonly receipt: StudioWorkflowActionReceipt }
   | {
       readonly kind: 'orchestration'
       readonly reply: unknown
@@ -352,6 +387,20 @@ export function compileTagWriteIntent(options: {
   })
 }
 
+function isStudioWorkflowActionIntent(value: Record<string, unknown>): boolean {
+  return (
+    workflowActions.has(value['action']) &&
+    isNonEmptyString(value['processName']) &&
+    isNonEmptyString(value['version']) &&
+    isNonEmptyString(value['environment']) &&
+    isOptionalString(value['omwObjectName']) &&
+    isOptionalString(value['description']) &&
+    isOptionalString(value['productCode']) &&
+    isOptionalString(value['tokenProjectName']) &&
+    (value['metaData'] === undefined || isPlainRecord(value['metaData']))
+  )
+}
+
 function isStudioIntent(value: Record<string, unknown>): boolean {
   switch (value['kind']) {
     case 'studioImportStage':
@@ -369,9 +418,15 @@ function isStudioIntent(value: Record<string, unknown>): boolean {
         isNonEmptyString(value['environment']) &&
         debugActions.has(value['action'])
       )
+    case 'studioWorkflowAction':
+      return isStudioWorkflowActionIntent(value)
     default:
       return false
   }
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === 'string'
 }
 
 function isPositiveLength(length: unknown): boolean {
@@ -418,6 +473,32 @@ export function compileStudioDebugStepIntent({
   action,
 }: Omit<StudioDebugStepWriteIntent, 'kind'>): StudioDebugStepWriteIntent {
   return compileStudioIntent({ kind: 'studioDebugStep', omwObjectName, environment, action })
+}
+
+export function compileStudioWorkflowActionIntent({
+  action,
+  processName,
+  version,
+  environment,
+  omwObjectName,
+  description,
+  productCode,
+  tokenProjectName,
+  metaData,
+}: Omit<StudioWorkflowActionWriteIntent, 'kind'>): StudioWorkflowActionWriteIntent {
+  return compileStudioIntent({
+    kind: 'studioWorkflowAction',
+    action,
+    processName: typeof processName === 'string' ? processName.trim() : processName,
+    version: typeof version === 'string' ? version.trim() : version,
+    environment: typeof environment === 'string' ? environment.trim() : environment,
+    omwObjectName:
+      typeof omwObjectName === 'string' ? omwObjectName.trim() || undefined : omwObjectName,
+    description,
+    productCode,
+    tokenProjectName,
+    metaData,
+  })
 }
 
 function isOrchestrationIntent(raw: Record<string, unknown>): raw is Record<string, unknown> {
@@ -551,6 +632,7 @@ type PreparedStudioExecution =
   | (StudioImportStageWriteIntent & { transport: StudioImportTransport; base64: string })
   | (StudioImportCommitWriteIntent & { transport: StudioImportTransport })
   | (StudioDebugStepWriteIntent & { transport: StudioDebugStepTransport })
+  | (StudioWorkflowActionWriteIntent & { transport: StudioWorkflowActionTransport })
 
 type PreparedIntentExecution =
   | PreparedStudioExecution
@@ -595,7 +677,8 @@ function isStudioWrite(intent: DurableWriteIntent): intent is StudioWriteIntent 
   return (
     intent.kind === 'studioImportStage' ||
     intent.kind === 'studioImportCommit' ||
-    intent.kind === 'studioDebugStep'
+    intent.kind === 'studioDebugStep' ||
+    intent.kind === 'studioWorkflowAction'
   )
 }
 
@@ -607,6 +690,13 @@ function prepareStudioIntent(
     const transport = transports.studioDebug
     if (!transport) {
       throw new JdeConfigurationError('Connect to Studio before debugging.')
+    }
+    return { ...intent, transport }
+  }
+  if (intent.kind === 'studioWorkflowAction') {
+    const transport = transports.studioWorkflow
+    if (!transport) {
+      throw new JdeConfigurationError('Connect to Studio before updating a workflow.')
     }
     return { ...intent, transport }
   }
@@ -763,6 +853,31 @@ function parsePrintReceipt(receipt: unknown): LabelPrintReceipt {
   )
 }
 
+function confirmStudioWorkflowReceipt(
+  receipt: StudioWorkflowActionReceipt,
+  request: Omit<StudioWorkflowActionWriteIntent, 'kind' | 'environment'>,
+): StudioWorkflowActionReceipt {
+  const activeMismatch =
+    receipt?.active !== undefined &&
+    request.action !== 'create' &&
+    receipt.active !== (request.action === 'activate')
+  if (
+    !isPlainRecord(receipt) ||
+    receipt.action !== request.action ||
+    receipt.processName !== request.processName ||
+    receipt.version !== request.version ||
+    (request.omwObjectName !== undefined &&
+      receipt.omwObjectName !== undefined &&
+      receipt.omwObjectName !== request.omwObjectName) ||
+    activeMismatch
+  ) {
+    throw new OutcomeUnknownError(
+      'Studio did not confirm the workflow action. Check JD Edwards before retrying.',
+    )
+  }
+  return receipt
+}
+
 async function dispatchStudioIntent(
   attempt: ClaimedAttempt,
   prepared: PreparedStudioExecution,
@@ -798,6 +913,14 @@ async function dispatchStudioIntent(
     case 'studioDebugStep': {
       const reply = await prepared.transport.dispatchStep(prepared.action)
       return { kind: prepared.kind, reply }
+    }
+    case 'studioWorkflowAction': {
+      const { kind: _kind, environment: _environment, transport, ...request } = prepared
+      const receipt = confirmStudioWorkflowReceipt(
+        await transport.dispatchWorkflowAction(request),
+        request,
+      )
+      return { kind: prepared.kind, receipt }
     }
     default:
       return assertNever(prepared)
@@ -979,7 +1102,7 @@ export async function runStudioDurableIntent(options: {
   const { scopeKey, transports, journalStore, admit } = options
   const intent = compileStudioIntent(options.intent)
   if (!isStudioWrite(intent)) {
-    throw new JdeConfigurationError('Select a Studio import or debug action.')
+    throw new JdeConfigurationError('Select a Studio import, debug, or workflow action.')
   }
   const result = await runDurableEffect({
     store: journalStore ?? studioMemoryJournal,

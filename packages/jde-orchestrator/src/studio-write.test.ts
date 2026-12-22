@@ -965,3 +965,223 @@ describe('Offline Studio sandbox', () => {
     )
   })
 })
+
+describe('Workflow lifecycle write routes', () => {
+  const workflowReq = {
+    action: 'activate' as const,
+    processName: 'K0801',
+    version: '1',
+    omwObjectName: 'WF_K0801',
+  }
+
+  it('allows dedicated workflow lifecycle paths and rejects traversal or non-allowlisted paths', () => {
+    for (const allowed of [
+      '/jderest/studio/workflow/create',
+      '/jderest/studio/workflow/activate',
+      '/jderest/studio/workflow/deactivate',
+    ]) {
+      expect(isAllowedStudioWritePath(allowed)).toBe(true)
+    }
+    for (const denied of [
+      '/jderest/studio/workflow/delete',
+      '/jderest/studio/workflow/create/extra',
+      '/jderest/studio/workflow/create/../delete',
+      '/jderest/studio/workflow/../udo/save/WORKFLOW',
+      '/jderest/studio/workflow/activate\\extra',
+      '/jderest/studio/workflow/deactivate\r\nX-Test: 1',
+      '/jderest/studio/workflow/activate?force=true',
+    ]) {
+      expect(isAllowedStudioWritePath(denied)).toBe(false)
+    }
+  })
+
+  it('blocks workflow create, activate and deactivate on PY, PD and blank environments before dispatch', async () => {
+    for (const environment of ['JPY920', 'JPD920', '', '   ']) {
+      const getActionSecurity = vi.fn(reader.getActionSecurity)
+      const fetch = vi.fn(async () => Response.json({ success: true }))
+      const live = createStudioWriteClient({
+        session: { ...session, environment },
+        readClient: { ...reader, getActionSecurity },
+        fetch,
+      })
+      const offline = createOfflineStudioWriteClient(environment)
+      expect(live.canWriteInEnvironment).toBe(false)
+      expect(offline.canWriteInEnvironment).toBe(false)
+      for (const action of ['create', 'activate', 'deactivate'] as const) {
+        const req = { ...workflowReq, action }
+        await expect(live.dispatchWorkflowAction(req)).rejects.toThrow(/blocked/)
+        await expect(offline.dispatchWorkflowAction(req)).rejects.toThrow(/blocked/)
+      }
+      expect(getActionSecurity).not.toHaveBeenCalled()
+      expect(fetch).not.toHaveBeenCalled()
+    }
+  })
+
+  it('enforces WORKFLOW action security and posts to dedicated workflow routes in JDV920', async () => {
+    for (const [action, deniedFlags, allowedFlags] of [
+      [
+        'create',
+        { objectTypeEnabled: true, createAuthority: false, publishAuthority: true },
+        { objectTypeEnabled: true, createAuthority: true, publishAuthority: false },
+      ],
+      [
+        'activate',
+        { objectTypeEnabled: true, createAuthority: true, publishAuthority: false },
+        { objectTypeEnabled: true, createAuthority: false, publishAuthority: true },
+      ],
+      [
+        'deactivate',
+        { objectTypeEnabled: true, createAuthority: true, publishAuthority: false },
+        { objectTypeEnabled: true, createAuthority: false, publishAuthority: true },
+      ],
+    ] as const) {
+      const disabledFetch = vi.fn(async () => Response.json({ success: true }))
+      const disabledClient = writer(disabledFetch, {
+        readClient: {
+          ...reader,
+          getActionSecurity: vi.fn(async (udoType) => ({
+            udoType,
+            objectTypeEnabled: false,
+            createAuthority: true,
+            reserveAuthority: true,
+            publishAuthority: true,
+          })),
+        },
+      })
+      await expect(
+        disabledClient.dispatchWorkflowAction({ ...workflowReq, action }),
+      ).rejects.toThrow(/disabled/)
+      expect(disabledFetch).not.toHaveBeenCalled()
+
+      const deniedFetch = vi.fn(async () => Response.json({ success: true }))
+      const deniedClient = writer(deniedFetch, {
+        readClient: {
+          ...reader,
+          getActionSecurity: vi.fn(async (udoType) => ({
+            udoType,
+            ...deniedFlags,
+            reserveAuthority: true,
+          })),
+        },
+      })
+      await expect(deniedClient.dispatchWorkflowAction({ ...workflowReq, action })).rejects.toThrow(
+        /lacks/,
+      )
+      expect(deniedFetch).not.toHaveBeenCalled()
+
+      const getActionSecurity = vi.fn(async (udoType: 'WORKFLOW') => ({
+        udoType,
+        ...allowedFlags,
+        reserveAuthority: false,
+      }))
+      const fetch = vi.fn(async () =>
+        Response.json({
+          success: true,
+          processName: 'K0801',
+          version: '1',
+          omwObjectName: 'WF_K0801',
+          active: action === 'activate',
+        }),
+      )
+      const client = writer(fetch, {
+        readClient: {
+          ...reader,
+          getActionSecurity:
+            getActionSecurity as StudioWriteClientOptions['readClient']['getActionSecurity'],
+        },
+      })
+      const result = await client.dispatchWorkflowAction({
+        ...workflowReq,
+        action,
+        description: 'Approval workflow',
+        productCode: '55',
+        tokenProjectName: 'PRJ_WF',
+        metaData: { processName: 'K0801' },
+      })
+      expect(getActionSecurity).toHaveBeenCalledWith('WORKFLOW')
+      expect(fetch).toHaveBeenCalledWith(
+        `/jderest/studio/workflow/${action}`,
+        expect.objectContaining({ method: 'POST' }),
+      )
+      expect(result).toMatchObject({
+        action,
+        processName: 'K0801',
+        version: '1',
+        omwObjectName: 'WF_K0801',
+        active: action === 'activate',
+      })
+      expect(result.message).not.toBe('')
+    }
+  })
+
+  it('throws OutcomeUnknownError on empty HTTP 200 or unconfirmed workflow replies', async () => {
+    for (const action of ['create', 'activate', 'deactivate'] as const) {
+      const otherAction = action === 'activate' ? 'deactivate' : 'activate'
+      for (const reply of [
+        {},
+        { processName: 'K0801', version: '1' },
+        { success: false },
+        { success: true, warnings: ['partial'] },
+        { success: true, processName: 'OTHER' },
+        { success: true, version: '99' },
+        { success: true, action: otherAction },
+        { success: true, omwObjectName: 'WF_OTHER' },
+      ]) {
+        const client = writer(async () => Response.json(reply))
+        await expect(
+          client.dispatchWorkflowAction({ ...workflowReq, action }),
+        ).rejects.toBeInstanceOf(OutcomeUnknownError)
+      }
+    }
+    await expect(
+      writer(async () => Response.json({ success: true, active: false })).dispatchWorkflowAction({
+        ...workflowReq,
+        action: 'activate',
+      }),
+    ).rejects.toBeInstanceOf(OutcomeUnknownError)
+    await expect(
+      writer(async () => Response.json({ success: true, active: true })).dispatchWorkflowAction({
+        ...workflowReq,
+        action: 'deactivate',
+      }),
+    ).rejects.toBeInstanceOf(OutcomeUnknownError)
+  })
+
+  it('validates workflow identifiers before dispatch and supports offline sandbox workflow actions', async () => {
+    const fetch = vi.fn(async () => Response.json({ success: true }))
+    const live = writer(fetch)
+    await expect(
+      live.dispatchWorkflowAction({ action: 'create', processName: ' ', version: '1' }),
+    ).rejects.toThrow()
+    await expect(
+      live.dispatchWorkflowAction({ action: 'activate', processName: 'K0801', version: '' }),
+    ).rejects.toThrow()
+    expect(fetch).not.toHaveBeenCalled()
+
+    const offline = createOfflineStudioWriteClient('JDV920')
+    await expect(
+      offline.dispatchWorkflowAction({ ...workflowReq, action: 'create' }),
+    ).resolves.toMatchObject({
+      action: 'create',
+      processName: 'K0801',
+      version: '1',
+      active: false,
+    })
+    await expect(
+      offline.dispatchWorkflowAction({ ...workflowReq, action: 'activate' }),
+    ).resolves.toMatchObject({
+      action: 'activate',
+      processName: 'K0801',
+      version: '1',
+      active: true,
+    })
+    await expect(
+      offline.dispatchWorkflowAction({ ...workflowReq, action: 'deactivate' }),
+    ).resolves.toMatchObject({
+      action: 'deactivate',
+      processName: 'K0801',
+      version: '1',
+      active: false,
+    })
+  })
+})

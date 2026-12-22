@@ -2310,6 +2310,7 @@ function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
     'compileStudioImportStageIntent',
     'compileStudioImportCommitIntent',
     'compileStudioDebugStepIntent',
+    'compileStudioWorkflowActionIntent',
     'runStudioDurableIntent',
   ]
   for (const name of studioExports.filter((name) => !capExports.has(name))) {

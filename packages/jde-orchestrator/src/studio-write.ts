@@ -59,6 +59,9 @@ export const STUDIO_WRITE_ROUTE_PREFIXES: readonly string[] = [
   '/jderest/studio/importexport/export/',
   '/jderest/studio/importexport/uploadFile/',
   '/jderest/studio/importexport/saveUploadedFile/',
+  '/jderest/studio/workflow/create',
+  '/jderest/studio/workflow/activate',
+  '/jderest/studio/workflow/deactivate',
 ] as const
 
 /**
@@ -219,6 +222,43 @@ export interface StudioImportStageResult {
 }
 
 /**
+ * Dedicated EnterpriseOne Orchestrator Studio workflow lifecycle action.
+ *
+ * @public
+ */
+export type StudioWorkflowLifecycleAction = 'create' | 'activate' | 'deactivate'
+
+/**
+ * Payload for `StudioWriteClient.dispatchWorkflowAction`.
+ *
+ * @public
+ */
+export interface StudioWorkflowActionRequest {
+  readonly action: StudioWorkflowLifecycleAction
+  readonly processName: string
+  readonly version: string
+  readonly omwObjectName?: string | undefined
+  readonly description?: string | undefined
+  readonly productCode?: string | undefined
+  readonly tokenProjectName?: string | undefined
+  readonly metaData?: Readonly<Record<string, unknown>> | undefined
+}
+
+/**
+ * Confirmed result returned by `StudioWriteClient.dispatchWorkflowAction`.
+ *
+ * @public
+ */
+export interface StudioWorkflowActionResult {
+  readonly action: StudioWorkflowLifecycleAction
+  readonly processName: string
+  readonly version: string
+  readonly omwObjectName?: string | undefined
+  readonly active: boolean
+  readonly message: string
+}
+
+/**
  * Guarded EnterpriseOne Orchestrator Studio write adapter (Gate 3).
  *
  * @public
@@ -272,6 +312,7 @@ export interface StudioWriteClient {
     base64Content: string,
   ): Promise<StudioImportStageResult>
   commitStagedImport(uniqueId: string, selectedFiles: readonly string[]): Promise<readonly string[]>
+  dispatchWorkflowAction(request: StudioWorkflowActionRequest): Promise<StudioWorkflowActionResult>
 }
 
 /**
@@ -854,6 +895,132 @@ function parseNotesPayload(raw: unknown): readonly StudioUdoNote[] {
   return out
 }
 
+const WORKFLOW_VERBS: Readonly<Record<StudioWorkflowLifecycleAction, string>> = {
+  create: 'Created',
+  activate: 'Activated',
+  deactivate: 'Deactivated',
+}
+
+type WorkflowActionKey = Pick<
+  StudioWorkflowActionRequest,
+  'action' | 'processName' | 'version' | 'omwObjectName'
+>
+
+function validateWorkflowRequest(request: StudioWorkflowActionRequest) {
+  if (!Object.hasOwn(WORKFLOW_VERBS, request.action)) {
+    throw new Error(`Unsupported Studio workflow action: "${String(request.action)}"`)
+  }
+  const processName = request.processName.trim()
+  const version = request.version.trim()
+  if (processName === '' || version === '') {
+    throw new Error('Workflow action requires a non-empty processName and version.')
+  }
+  return {
+    action: request.action,
+    processName,
+    version,
+    omwObjectName: request.omwObjectName?.trim() || undefined,
+    description: request.description,
+    productCode: request.productCode,
+    tokenProjectName: request.tokenProjectName,
+    metaData: request.metaData,
+  }
+}
+
+function readScalarStr(rec: Record<string, unknown>, key: string): string {
+  const val = rec[key]
+  if (typeof val === 'string') {
+    return val.trim()
+  }
+  return typeof val === 'number' && Number.isFinite(val) ? String(val) : ''
+}
+
+function hasWorkflowActiveMismatch(value: unknown, action: StudioWorkflowLifecycleAction): boolean {
+  if (value === undefined) {
+    return false
+  }
+  if (typeof value !== 'boolean') {
+    return true
+  }
+  return action !== 'create' && value !== (action === 'activate')
+}
+
+function hasWorkflowRecordMismatch(
+  record: Record<string, unknown>,
+  expected: WorkflowActionKey,
+): boolean {
+  const proc = readStr(record, 'processName')
+  const ver = readScalarStr(record, 'version')
+  const omw = readStr(record, 'omwObjectName')
+  const act = readStr(record, 'action').toLowerCase()
+  return (
+    (proc !== '' && proc !== expected.processName) ||
+    (ver !== '' && ver !== expected.version) ||
+    (Boolean(expected.omwObjectName) && omw !== '' && omw !== expected.omwObjectName) ||
+    (act !== '' && act !== expected.action) ||
+    hasWorkflowActiveMismatch(record['active'], expected.action)
+  )
+}
+
+function resolveWorkflowActive(
+  rec: Record<string, unknown>,
+  active: Record<string, unknown>,
+  action: StudioWorkflowLifecycleAction,
+): boolean {
+  if (typeof rec['active'] === 'boolean') {
+    return rec['active']
+  }
+  if (typeof active['active'] === 'boolean') {
+    return active['active']
+  }
+  return action === 'activate'
+}
+
+function confirmWorkflowAction(
+  raw: unknown,
+  expected: WorkflowActionKey,
+  env: string,
+): StudioWorkflowActionResult {
+  const { rec, active, confirmed } = writeEvidence(raw)
+  if (
+    !confirmed ||
+    hasWorkflowRecordMismatch(rec, expected) ||
+    hasWorkflowRecordMismatch(active, expected)
+  ) {
+    throw new OutcomeUnknownError(
+      `Studio did not confirm workflow ${expected.action} for ${expected.processName} (${expected.version}). Check JD Edwards before retrying.`,
+    )
+  }
+  const returnedOmw =
+    expected.omwObjectName ??
+    (readStr(rec, 'omwObjectName') || readStr(active, 'omwObjectName') || undefined)
+  return {
+    action: expected.action,
+    processName: expected.processName,
+    version: expected.version,
+    ...(returnedOmw !== undefined ? { omwObjectName: returnedOmw } : {}),
+    active: resolveWorkflowActive(rec, active, expected.action),
+    message: `${WORKFLOW_VERBS[expected.action]} workflow ${expected.processName} version ${expected.version} in ${env}.`,
+  }
+}
+
+async function dispatchOfflineWorkflowAction(
+  request: StudioWorkflowActionRequest,
+  environment: string,
+  policy: StudioWritePolicy | undefined,
+): Promise<StudioWorkflowActionResult> {
+  assertWriteEnvironmentAllowed(environment, policy)
+  const { action, processName, version, omwObjectName } = validateWorkflowRequest(request)
+  return {
+    action,
+    processName,
+    version,
+    ...(omwObjectName !== undefined ? { omwObjectName } : {}),
+    active: action === 'activate',
+    message: `${WORKFLOW_VERBS[action]} workflow ${processName} version ${version} in ${environment}.`,
+  }
+}
+
 function createStudioNotesAndImportOps(
   origin: string,
   env: string,
@@ -1166,6 +1333,29 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
     },
 
     ...createStudioNotesAndImportOps(origin, env, options, postWrite),
+
+    async dispatchWorkflowAction(request) {
+      assertWriteEnvironmentAllowed(env, options.policy)
+      const validated = validateWorkflowRequest(request)
+      const serializedMeta =
+        validated.metaData !== undefined ? wireRecord(validated.metaData) : undefined
+      await assertActionAuthority(
+        options.readClient,
+        'WORKFLOW',
+        validated.action === 'create' ? 'create' : 'publish',
+      )
+      const reply = await postWrite(`/jderest/studio/workflow/${validated.action}`, {
+        processName: validated.processName,
+        version: validated.version,
+        ...(validated.omwObjectName ? { omwObjectName: validated.omwObjectName } : {}),
+        ...(validated.description !== undefined ? { description: validated.description } : {}),
+        ...(validated.productCode !== undefined ? { productCode: validated.productCode } : {}),
+        user: options.session.username,
+        ...(validated.tokenProjectName ? { tokenProjectName: validated.tokenProjectName } : {}),
+        ...(serializedMeta !== undefined ? { metaData: JSON.stringify(serializedMeta) } : {}),
+      })
+      return confirmWorkflowAction(reply, validated, env)
+    },
   }
 }
 
@@ -1412,5 +1602,8 @@ export function createOfflineStudioWriteClient(
       assertWriteEnvironmentAllowed(environment, policy)
       return selectedFiles
     },
+
+    dispatchWorkflowAction: (request) =>
+      dispatchOfflineWorkflowAction(request, environment, policy),
   }
 }

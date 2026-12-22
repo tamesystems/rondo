@@ -749,6 +749,7 @@ export {
   compileStudioDebugStepIntent,
   compileStudioImportCommitIntent,
   compileStudioImportStageIntent,
+  compileStudioWorkflowActionIntent,
   compileTagWriteIntent,
   compileUbeSubmitIntent,
   executeIntent,
@@ -771,6 +772,10 @@ export {
   type StudioImportStageReceipt,
   type StudioImportStageWriteIntent,
   type StudioImportTransport,
+  type StudioWorkflowAction,
+  type StudioWorkflowActionReceipt,
+  type StudioWorkflowActionTransport,
+  type StudioWorkflowActionWriteIntent,
   type TagWriteWriteIntent,
   type UbeSubmitWriteIntent,
 } from './durable-write-capability.ts'

@@ -738,6 +738,45 @@ export interface StudioVersionSummary {
 }
 
 // @public
+export interface StudioWorkflowActionRequest {
+    // (undocumented)
+    readonly action: StudioWorkflowLifecycleAction;
+    // (undocumented)
+    readonly description?: string | undefined;
+    // (undocumented)
+    readonly metaData?: Readonly<Record<string, unknown>> | undefined;
+    // (undocumented)
+    readonly omwObjectName?: string | undefined;
+    // (undocumented)
+    readonly processName: string;
+    // (undocumented)
+    readonly productCode?: string | undefined;
+    // (undocumented)
+    readonly tokenProjectName?: string | undefined;
+    // (undocumented)
+    readonly version: string;
+}
+
+// @public
+export interface StudioWorkflowActionResult {
+    // (undocumented)
+    readonly action: StudioWorkflowLifecycleAction;
+    // (undocumented)
+    readonly active: boolean;
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly omwObjectName?: string | undefined;
+    // (undocumented)
+    readonly processName: string;
+    // (undocumented)
+    readonly version: string;
+}
+
+// @public
+export type StudioWorkflowLifecycleAction = "create" | "activate" | "deactivate";
+
+// @public
 export interface StudioWriteClient {
     // (undocumented)
     readonly canWriteInEnvironment: boolean;
@@ -745,6 +784,8 @@ export interface StudioWriteClient {
     commitStagedImport(uniqueId: string, selectedFiles: readonly string[]): Promise<readonly string[]>;
     // (undocumented)
     deleteNote(udoType: StudioUdoType, omwObjectName: string, context?: StudioNoteContext): Promise<void>;
+    // (undocumented)
+    dispatchWorkflowAction(request: StudioWorkflowActionRequest): Promise<StudioWorkflowActionResult>;
     // (undocumented)
     readonly environment: string;
     // (undocumented)
