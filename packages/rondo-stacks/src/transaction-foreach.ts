@@ -20,13 +20,9 @@ import {
   type InvokeBindingReplied,
 } from './invoke-binding.ts'
 import { prepareZplLabel } from './label-print.ts'
-import {
-  bestEffortReleaseTerminalRecord,
-  createStackMutationJournalStore,
-} from './mutation-checkpoint-journal.ts'
+import { createStackMutationJournalStore } from './mutation-checkpoint-journal.ts'
 import {
   buildForEachStepOutput,
-  commitJournalRunAsync,
   isJournalStepInFlight,
   journalRunEffectScope,
   transactionPrintScopeKey,
@@ -38,6 +34,7 @@ import {
 import { buildOrchestrationPayload, validateRepeatingPayloadLimits } from './payload.ts'
 import { freezeJsonClone } from './prepared-dispatch.ts'
 import { runChildEffect, type RunChildEffectResult } from './run-child-effect.ts'
+import * as RS from './run-store.ts'
 import type { OrchestrationBinding, TransactionStepSpec } from './spec.ts'
 import type { TransactionExecutionHooks } from './transaction-runner.ts'
 
@@ -63,14 +60,27 @@ type PrintLabelStep = Extract<TransactionStepSpec, { kind: 'printLabel' }>
 
 export type StepExecResult = { readonly run: JournalRunRecord; readonly ok: boolean }
 
-export async function commitRunUpdate(
-  nextRun: JournalRunRecord,
-  prevRevision: string | undefined,
-  hooks: TransactionExecutionHooks,
-): Promise<JournalRunRecord> {
-  const c = await commitJournalRunAsync(nextRun, hooks.env, { expectedRevision: prevRevision })
-  hooks.onRunUpdated(c.run, c.activeRuns)
-  return c.run
+type Run = JournalRunRecord
+type H = TransactionExecutionHooks
+const { recordLocalStepOutcomeAsync: putLoc, stageForEachUnitManifestAsync: stageUnits } = RS
+export async function syncProjectedRunUpdate(run: Run, h: H, i?: number) {
+  const [sc, s] = [journalRunEffectScope(run), i !== undefined ? run.steps[i] : undefined]
+  const hasB = s?.kind === 'mediaUpload' && run.blobRefs.some((b) => b.stepId === s.stepId)
+  const st = s?.status === 'confirmed' ? ('confirmed' as const) : ('rejected' as const)
+  const rec = s && { status: st, output: run.stepOutputs[s.stepId], message: s.message }
+  await (s && !(hasB && st === 'confirmed') && rec && putLoc(sc, run.runId, s.stepId, rec, h.env))
+  const { runs } = await RS.projectScopeRunsAsync(sc, h.env, 'live')
+  const next = runs.find((e) => e.runId === run.runId)
+  if (!next) {
+    throw new Error(`Persisted run plan "${run.runId}" could not be projected.`)
+  }
+  const live = runs.filter((e) => e.status !== 'completed' && e.status !== 'discarded')
+  return (h.onRunUpdated(next, live), next)
+}
+export async function syncHaltedRun(run: Run, i: number, unk: boolean, tok: boolean, h: H) {
+  const next = !unk || tok ? await syncProjectedRunUpdate(run, h, unk ? undefined : i) : undefined
+  const out = next?.status === run.status ? next : (h.onRunUpdated(run, [run]), run)
+  return { run: out, ok: false as const }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -343,7 +353,7 @@ async function haltSubUnitRun(options: {
     now,
   )
   try {
-    return { run: await commitRunUpdate(halted, run.revision, hooks), ok: false }
+    return await syncHaltedRun(halted, stepIndex, true, true, hooks)
   } catch {
     hooks.onRunUpdated(halted, [halted])
     return { run: halted, ok: false }
@@ -359,7 +369,6 @@ async function settleConfirmedForEachUnit(options: {
   readonly unitIndex: number
   readonly reply: unknown
   readonly message: string
-  readonly store: JournalStore
   readonly receiptToken: {
     readonly scopeKey: string
     readonly attemptId: string
@@ -376,7 +385,6 @@ async function settleConfirmedForEachUnit(options: {
     unitIndex,
     reply,
     message,
-    store,
     receiptToken,
     hooks,
   } = options
@@ -427,8 +435,7 @@ async function settleConfirmedForEachUnit(options: {
       { stepOutputs: nextOutputs },
       hooks.env.now(),
     )
-    const committed = await commitRunUpdate(cleanStepRun, dispatchedRun.revision, hooks)
-    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
+    const committed = await syncProjectedRunUpdate(cleanStepRun, hooks)
     return { run: committed, ok: true }
   } catch (caught: unknown) {
     const detail = caught instanceof Error ? caught.message : String(caught)
@@ -453,20 +460,10 @@ async function applyForEachUnitEffectResult(options: {
   readonly step: ForEachStep
   readonly unit: JournalSubUnitRecord
   readonly unitIndex: number
-  readonly store: JournalStore
   readonly hooks: TransactionExecutionHooks
 }): Promise<StepExecResult> {
-  const {
-    effectResult,
-    dispatchedRun,
-    dispatchedUnits,
-    stepIndex,
-    step,
-    unit,
-    unitIndex,
-    store,
-    hooks,
-  } = options
+  const { effectResult, dispatchedRun, dispatchedUnits, stepIndex, step, unit, unitIndex, hooks } =
+    options
   if (isUnsettled(effectResult)) {
     const isUnknown = effectResult.kind === 'conflict'
     const tokenPatch = blockingTokenOf(effectResult)
@@ -491,7 +488,6 @@ async function applyForEachUnitEffectResult(options: {
       message: effectResult.message ?? `Unit "${unit.unitKey}" was rejected by EnterpriseOne.`,
       hooks,
     })
-    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
     return halted
   }
   if (effectResult.kind === 'uncertain') {
@@ -516,7 +512,6 @@ async function applyForEachUnitEffectResult(options: {
     unitIndex,
     reply: effectResult.output.reply,
     message: effectResult.message ?? 'OK',
-    store,
     receiptToken,
     hooks,
   })
@@ -656,7 +651,7 @@ async function dispatchSingleForEachUnit(options: {
       const stepPatch = { status: 'pending' as const, attemptId, subUnits: dispatchedUnits }
       const runPatch = { status: 'running' as const, currentStepIndex: stepIndex }
       const claimed = updateJournalStep(run, stepIndex, stepPatch, runPatch, now)
-      dispatchedRun = await commitRunUpdate(claimed, run.revision, hooks)
+      dispatchedRun = await syncProjectedRunUpdate(claimed, hooks)
     },
     dispatch: async (attempt) => {
       const invoked =
@@ -666,7 +661,7 @@ async function dispatchSingleForEachUnit(options: {
       return attachForEachServerIdReceipt(bindingResultToDispatchResult(invoked), step.serverIdPath)
     },
   })
-  const settled = { ...options, effectResult, dispatchedRun, dispatchedUnits, unit, store }
+  const settled = { ...options, effectResult, dispatchedRun, dispatchedUnits, unit }
   return applyForEachUnitEffectResult(settled)
 }
 
@@ -700,7 +695,8 @@ async function ensureForEachUnitsStaged(options: {
     hooks.env.now(),
   )
   try {
-    return { run: await commitRunUpdate(staged, run.revision, hooks), ok: true }
+    await stageUnits(journalRunEffectScope(run), run.runId, step.id, prepared.subUnits, hooks.env)
+    return { run: await syncProjectedRunUpdate(staged, hooks), ok: true }
   } catch (caught: unknown) {
     const detail = caught instanceof Error ? caught.message : String(caught)
     return haltStep(run, stepIndex, false, detail, hooks)
@@ -771,7 +767,7 @@ export async function executeForEachStep(
     { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
     hooks.env.now(),
   )
-  return { run: await commitRunUpdate(succeeded, currentRun.revision, hooks), ok: true }
+  return { run: await syncProjectedRunUpdate(succeeded, hooks), ok: true }
 }
 
 type HaltStepFn = (
@@ -799,7 +795,6 @@ async function commitConfirmedPrintStep(
   step: PrintLabelStep,
   copies: number,
   effectResult: ConfirmedPrintEffect,
-  store: JournalStore,
   hooks: TransactionExecutionHooks,
   haltStep: HaltStepFn,
 ): Promise<StepExecResult> {
@@ -820,8 +815,7 @@ async function commitConfirmedPrintStep(
       { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
       hooks.env.now(),
     )
-    const committed = await commitRunUpdate(succeeded, dispatchedRun.revision, hooks)
-    await bestEffortReleaseTerminalRecord({ store, token: effectResult.token, env: hooks.env })
+    const committed = await syncProjectedRunUpdate(succeeded, hooks)
     return { run: committed, ok: true }
   } catch (caught: unknown) {
     const detail = caught instanceof Error ? caught.message : String(caught)
@@ -904,7 +898,7 @@ async function dispatchPhysicalPrintEffect(options: {
         { status: 'running', currentStepIndex: stepIndex },
         hooks.env.now(),
       )
-      dispatchedRun = await commitRunUpdate(claimed, run.revision, hooks)
+      dispatchedRun = await syncProjectedRunUpdate(claimed, hooks)
     },
     dispatch: async (attempt) => {
       try {
@@ -978,7 +972,7 @@ export async function executePrintLabelStep(
       { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
       hooks.env.now(),
     )
-    return { run: await commitRunUpdate(succeeded, run.revision, hooks), ok: true }
+    return { run: await syncProjectedRunUpdate(succeeded, hooks, stepIndex), ok: true }
   }
 
   const store = createStackMutationJournalStore(hooks.env)
@@ -1001,7 +995,6 @@ export async function executePrintLabelStep(
       effectResult.message ?? 'Label print failed before sending.',
       hooks,
     )
-    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
     return halted
   }
   if (effectResult.kind === 'uncertain') {
@@ -1020,7 +1013,6 @@ export async function executePrintLabelStep(
     step,
     copies,
     effectResult,
-    store,
     hooks,
     haltStep,
   )

@@ -178,9 +178,11 @@ describe('R9 item 24 — truthful label print status', () => {
     expect(run?.status).toBe('paused_failed')
     expect(run?.steps[0]).toMatchObject({
       status: 'rejected',
-      attempts: 0,
+      attempts: 1,
       message: 'Set the label template quantity to a number from 1 to 50.',
     })
+    expect(run?.steps[0]?.scopeKey).toBeUndefined()
+    expect(run?.steps[0]?.attemptId).toBeUndefined()
     expect(claim).not.toHaveBeenCalledWith(
       expect.objectContaining({ scopeKey: expect.stringMatching(/^v2\|tx-print\|/) }),
     )

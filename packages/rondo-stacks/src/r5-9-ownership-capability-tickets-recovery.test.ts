@@ -36,14 +36,16 @@ import {
 } from './core.ts'
 import { createMemoryBlobStore } from './blob-store.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
+import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
+import { transactionStepScopeKey, transactionSubUnitScopeKey } from './mutation-journal.ts'
+import { buildPersistedRunPlan } from './run-plan.ts'
 import {
-  commitJournalRunAsync,
-  recoverInterruptedRunsAsync,
-  transactionStepScopeKey,
-  transactionSubUnitScopeKey,
-} from './mutation-journal.ts'
+  createRunPlanAsync,
+  recoverProjectedRunsAsync,
+  stageForEachUnitManifestAsync,
+} from './run-store.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
-import { buildNewJournalRun, executeJournalRun } from './transaction-runner.ts'
+import { executeJournalRun } from './transaction-runner.ts'
 
 function makeStrictEnv(): {
   readonly env: StackRuntimeEnv
@@ -624,21 +626,33 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
       initialCard: 'main',
       cards: [{ id: 'main', title: 'Main', blocks: [] }],
     }
-    const run = buildNewJournalRun({
+    const dummyE1: EnterpriseOne = {
+      user: { userId: 'OP1' },
+      client: { invoke: async () => ({}) },
+    }
+    const plan = buildPersistedRunPlan({
       runId: 'tx-rec-1',
-      specId: orchSpec.meta.id,
+      spec: orchSpec,
+      executionEnvelope: buildTransactionExecutionEnvelope({
+        spec: orchSpec,
+        enterpriseOne: dummyE1,
+        transactionId: 'orderTx',
+        transaction: orchSpec.transactions!['orderTx']!,
+      }),
       transactionId: 'orderTx',
       transaction: orchSpec.transactions!['orderTx']!,
+      evalContext: { state: {}, user: { userId: 'OP1' } },
       blobRefs: [],
       initialStatus: 'running',
       now: 1000,
     })
-    const step1Scope = transactionStepScopeKey(orchSpec.meta.id, run.runId, 'hdr')
-    // Simulate durable confirmed receipt persisted right before tab crash (parent run still has step 0 pending).
+    await createRunPlanAsync(plan, env)
+    const step1Scope = transactionStepScopeKey(orchSpec.meta.id, plan.runId, 'hdr')
+    // Simulate durable confirmed receipt persisted right before tab crash.
     const receipt = await runDurableEffect({
       store,
       scopeKey: step1Scope,
-      payload: { runId: run.runId, stepId: 'hdr' },
+      payload: { runId: plan.runId, stepId: 'hdr' },
       terminal: 'retain',
       dispatch: async () => ({
         outcome: 'confirmed',
@@ -648,31 +662,14 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
       }),
     })
     expect(receipt.outcome).toBe('confirmed')
-    await commitJournalRunAsync(
-      {
-        ...run,
-        steps: run.steps.map((s, idx) =>
-          idx === 0
-            ? {
-                ...s,
-                status: 'pending',
-                attempts: 1,
-                scopeKey: step1Scope,
-                attemptId: receipt.record.attemptId,
-              }
-            : s,
-        ),
-      },
-      env,
-    )
 
-    const recovered = await recoverInterruptedRunsAsync(orchSpec.meta.id, env)
+    const recovered = await recoverProjectedRunsAsync(orchSpec.meta.id, env)
     expect(recovered).toHaveLength(1)
     expect(recovered[0]!.steps[0]!.status).toBe('confirmed')
     expect(recovered[0]!.currentStepIndex).toBe(1)
     expect(recovered[0]!.stepOutputs['hdr']).toEqual({ jde__status: 'SUCCESS', docNumber: '42001' })
-    // Receipt released ONLY AFTER stepOutputs was durably restored into the parent run!
-    expect(await store.read(step1Scope)).toBeNull()
+    // Receipt remains retained while step 2 is still pending, then cleaned up on completion!
+    expect((await store.read(step1Scope))?.status).toBe('confirmed')
 
     // Resuming step 2 passes the restored docNumber '42001' to JDE!
     const receivedInputs: Record<string, unknown>[] = []
@@ -701,8 +698,9 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     })
     expect(finished.status).toBe('completed')
     expect(JSON.stringify(receivedInputs)).toContain('42001')
+    expect(await store.read(step1Scope)).toBeNull()
 
-    // Case 2: forEach unit confirmed with serverId in durable receipt before parent run committed.
+    // Case 2: forEach unit confirmed with serverId in durable receipt before reload.
     const feSpecId = 'r59-recover-foreach'
     const feTx = {
       label: 'Container Saga',
@@ -727,105 +725,96 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
         },
       ],
     }
-    const feRun = buildNewJournalRun({
+    const feSpec: StackSpec = {
+      ...orchSpec,
+      meta: { id: feSpecId, title: 'R5.9 Container Spec' },
+      transactions: { containerTx: feTx },
+    }
+    const fePlan = buildPersistedRunPlan({
       runId: 'tx-fe-1',
-      specId: feSpecId,
+      spec: feSpec,
+      executionEnvelope: buildTransactionExecutionEnvelope({
+        spec: feSpec,
+        enterpriseOne: dummyE1,
+        transactionId: 'containerTx',
+        transaction: feTx,
+      }),
       transactionId: 'containerTx',
       transaction: feTx,
+      evalContext: { state: {}, user: { userId: 'OP1' } },
       blobRefs: [],
       initialStatus: 'running',
       now: 2000,
     })
+    await createRunPlanAsync(fePlan, env)
     const unitKey = 'containers::TMP-1'
-    const unitScope = transactionSubUnitScopeKey(feSpecId, feRun.runId, 'containers', unitKey)
-    const feReceipt = await runDurableEffect({
+    await stageForEachUnitManifestAsync(
+      feSpecId,
+      fePlan.runId,
+      'containers',
+      [{ unitKey, tempId: 'TMP-1', resolvedInputs: {}, mappedPayload: {} }],
+      env,
+    )
+    const unitScope = transactionSubUnitScopeKey(feSpecId, fePlan.runId, 'containers', unitKey)
+    await runDurableEffect({
       store,
       scopeKey: unitScope,
-      payload: { runId: feRun.runId, stepId: 'containers', unitKey },
+      payload: { runId: fePlan.runId, stepId: 'containers', unitKey },
       terminal: 'retain',
       dispatch: async () => ({
         outcome: 'confirmed',
         output: { serverId: 'LPN-9001', requiresServerId: true },
       }),
     })
-    await commitJournalRunAsync(
-      {
-        ...feRun,
-        steps: [
-          {
-            ...feRun.steps[0]!,
-            subUnits: [
-              {
-                unitKey,
-                tempId: 'TMP-1',
-                status: 'pending',
-                attempts: 1,
-                scopeKey: unitScope,
-                attemptId: feReceipt.record.attemptId,
-                revision: feReceipt.record.revision,
-                resolvedInputs: {},
-                mappedPayload: {},
-                updatedAt: 2000,
-              },
-            ],
-          },
-          feRun.steps[1]!,
-        ],
-      },
-      env,
-    )
-    const feRecovered = await recoverInterruptedRunsAsync(feSpecId, env)
-    expect(feRecovered[0]?.steps[0]?.status).toBe('confirmed')
-    expect(feRecovered[0]?.currentStepIndex).toBe(1)
-    expect(feRecovered[0]?.steps[0]?.subUnits?.[0]?.serverId).toBe('LPN-9001')
-    expect(
-      (feRecovered[0]?.stepOutputs['containers'] as { idMap?: Record<string, string> })?.idMap,
-    ).toEqual({ 'TMP-1': 'LPN-9001' })
-    expect(await store.read(unitScope)).toBeNull()
+    const feRecovered = await recoverProjectedRunsAsync(feSpecId, env)
+    const feRec0 = feRecovered[0]!
+    expect(feRec0.steps[0]!.status).toBe('confirmed')
+    expect(feRec0.currentStepIndex).toBe(1)
+    expect(feRec0.steps[0]!.subUnits![0]!.serverId).toBe('LPN-9001')
+    expect((feRec0.stepOutputs['containers'] as { idMap?: Record<string, string> }).idMap).toEqual({
+      'TMP-1': 'LPN-9001',
+    })
+    expect((await store.read(unitScope))!.status).toBe('confirmed')
 
     // Case 3 (Negative control): confirmed receipt with MISSING required output pauses as
     // `paused_unconfirmed` and retains the receipt instead of advancing dependent steps!
     const missingSpecId = 'r59-missing-output'
-    const missingRun = buildNewJournalRun({
+    const missingSpec: StackSpec = {
+      ...orchSpec,
+      meta: { id: missingSpecId, title: 'R5.9 Missing Output' },
+    }
+    const missingPlan = buildPersistedRunPlan({
       runId: 'tx-miss-1',
-      specId: missingSpecId,
+      spec: missingSpec,
+      executionEnvelope: buildTransactionExecutionEnvelope({
+        spec: missingSpec,
+        enterpriseOne: dummyE1,
+        transactionId: 'orderTx',
+        transaction: orchSpec.transactions!['orderTx']!,
+      }),
       transactionId: 'orderTx',
       transaction: orchSpec.transactions!['orderTx']!,
+      evalContext: { state: {}, user: { userId: 'OP1' } },
       blobRefs: [],
       initialStatus: 'running',
       now: 3000,
     })
-    const missScope = transactionStepScopeKey(missingSpecId, missingRun.runId, 'hdr')
-    const missReceipt = await runDurableEffect({
+    await createRunPlanAsync(missingPlan, env)
+    const missScope = transactionStepScopeKey(missingSpecId, missingPlan.runId, 'hdr')
+    await runDurableEffect({
       store,
       scopeKey: missScope,
-      payload: { runId: missingRun.runId, stepId: 'hdr' },
+      payload: { runId: missingPlan.runId, stepId: 'hdr' },
       terminal: 'retain',
       dispatch: async () => ({
         outcome: 'confirmed',
         output: undefined,
       }),
     })
-    await commitJournalRunAsync(
-      {
-        ...missingRun,
-        steps: missingRun.steps.map((s, idx) =>
-          idx === 0
-            ? {
-                ...s,
-                status: 'pending',
-                attempts: 1,
-                scopeKey: missScope,
-                attemptId: missReceipt.record.attemptId,
-              }
-            : s,
-        ),
-      },
-      env,
-    )
-    const missRecovered = await recoverInterruptedRunsAsync(missingSpecId, env)
-    expect(missRecovered[0]?.status).toBe('paused_unconfirmed')
-    expect(missRecovered[0]?.currentStepIndex).toBe(0)
+    const missRecovered = await recoverProjectedRunsAsync(missingSpecId, env)
+    const missRec0 = missRecovered[0]!
+    expect(missRec0.status).toBe('paused_unconfirmed')
+    expect(missRec0.currentStepIndex).toBe(0)
     expect(await store.read(missScope)).not.toBeNull()
   })
 })

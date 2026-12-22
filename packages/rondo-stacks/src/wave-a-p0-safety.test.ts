@@ -10,7 +10,10 @@ import {
   buildSessionExecutionEnvelope,
   buildTransactionExecutionEnvelope,
 } from './execution-envelope.ts'
-import { commitJournalRunAsync } from './mutation-journal.ts'
+import { createStackMutationJournalStore } from './mutation-checkpoint-journal.ts'
+import { transactionStepScopeKey } from './mutation-journal.ts'
+import { buildPersistedRunPlan } from './run-plan.ts'
+import { createRunPlanAsync } from './run-store.ts'
 import {
   enqueueOfflineMutationAsync,
   flushOfflineQueueAsync,
@@ -30,12 +33,16 @@ import { buildNewJournalRun, executeJournalRun, resolveBlobStore } from './trans
 function createAsyncEnv(options?: {
   readonly backing?: Map<string, string>
   readonly failOnSet?: (key: string, value: string) => boolean
+  readonly failOnGet?: (key: string, backing: ReadonlyMap<string, string>) => boolean
   readonly journalStore?: StackRuntimeEnv['journalStore']
 }): { readonly env: StackRuntimeEnv; readonly backing: Map<string, string> } {
   const backing = options?.backing ?? new Map<string, string>()
   const storage: StackStorage = {
     async getItem(key) {
       await Promise.resolve()
+      if (options?.failOnGet?.(key, backing)) {
+        throw new Error('Injected storage read failure')
+      }
       return backing.get(key) ?? null
     },
     async setItem(key, value) {
@@ -172,9 +179,9 @@ describe('Wave A P0 safety & integrity invariants', () => {
       },
       env,
     )
-    const txRun = buildNewJournalRun({
+    const txPlan = buildPersistedRunPlan({
       runId: 'tx-1',
-      specId: spec.meta.id,
+      spec,
       executionEnvelope: buildTransactionExecutionEnvelope({
         envelope: userAEnvJdv,
         spec,
@@ -183,22 +190,25 @@ describe('Wave A P0 safety & integrity invariants', () => {
       }),
       transactionId: 'twoStep',
       transaction: spec.transactions!.twoStep!,
+      evalContext: {
+        state: spec.initialState,
+        user: { userId: 'USER_A', environment: 'JDV920' },
+      },
       blobRefs: [],
       initialStatus: 'running',
       now: 100,
     })
-    await commitJournalRunAsync(
-      {
-        ...txRun,
-        steps: txRun.steps.map((s) => ({
-          ...s,
-          status: 'pending' as const,
-          attemptId: 'att-1',
-          attempts: 1,
-        })),
-      },
-      env,
-    )
+    await createRunPlanAsync(txPlan, env)
+    const txStore = createStackMutationJournalStore(env)
+    await txStore.claim({
+      scopeKey: transactionStepScopeKey(spec.meta.id, 'tx-1', 's1'),
+      attemptId: 'att-1',
+      nextRevision: 'rev-1',
+      payload: { runId: 'tx-1', stepId: 's1' },
+      stepIndex: 0,
+      steps: [],
+      nowMs: 100,
+    })
 
     const e1 = makeE1('USER_A', 'JDV920', async () => ({ rows: [{ id: 1 }] }))
     const session = new StackSession(() => {}, env)
@@ -285,8 +295,11 @@ describe('Wave A P0 safety & integrity invariants', () => {
 
   it('A.3: transaction post-reply settlement write failure halts as paused_unconfirmed and refuses double-dispatch', async () => {
     const { env } = createAsyncEnv({
-      failOnSet: (key, value) =>
-        key.startsWith('v2|tx-run|') && value.includes('"currentStepIndex":1'),
+      failOnGet: (key, map) =>
+        key.includes('v2|tx-run|') &&
+        Array.from(map.entries()).some(
+          ([k, v]) => k.includes('v2|tx-step|') && v.includes('"status":"confirmed"'),
+        ),
     })
     const spec = makeBaseSpec({
       cards: [{ id: 'main', title: 'Main', blocks: [] }],

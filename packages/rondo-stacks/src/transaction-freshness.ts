@@ -1,12 +1,8 @@
 import { compareRows, extractRowsForCompare, isTruncatedJdeReply } from './compare.ts'
 import { evaluateExpr, evaluateText, readPath } from './eval.ts'
-import {
-  commitJournalRunAsync,
-  updateJournalStep,
-  type JournalRunRecord,
-} from './mutation-journal.ts'
+import { updateJournalStep, type JournalRunRecord } from './mutation-journal.ts'
 import type { TransactionStepSpec } from './spec.ts'
-import type { StepExecResult } from './transaction-foreach.ts'
+import { syncProjectedRunUpdate, type StepExecResult } from './transaction-foreach.ts'
 import type { TransactionExecutionHooks } from './transaction-runner.ts'
 
 // Read-only pre-dispatch freshness verification step for durable transactions.
@@ -86,9 +82,5 @@ export async function executeFreshnessStep(
     { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
     hooks.env.now(),
   )
-  const committed = await commitJournalRunAsync(succeeded, hooks.env, {
-    expectedRevision: run.revision,
-  })
-  hooks.onRunUpdated(committed.run, committed.activeRuns)
-  return { run: committed.run, ok: true }
+  return { run: await syncProjectedRunUpdate(succeeded, hooks, stepIndex), ok: true }
 }

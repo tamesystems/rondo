@@ -24,13 +24,10 @@ import {
 } from './execution-envelope.ts'
 import { compileBindingWriteIntent, invokeMutation, invokeQuery } from './invoke-binding.ts'
 import {
-  bestEffortReleaseTerminalRecord,
   createStackMutationJournalStore,
   createUniqueToken,
 } from './mutation-checkpoint-journal.ts'
 import {
-  buildForEachStepOutput,
-  commitJournalRunAsync,
   findOutputRepairSubUnit,
   isJournalStepInFlight,
   journalRunEffectScope,
@@ -39,11 +36,9 @@ import {
   transactionPrintScopeKey,
   transactionStepScopeKey,
   transactionSubUnitScopeKey,
-  updateJournalStep,
   type JournalBlobRef,
   type JournalRunRecord,
   type JournalStepRecord,
-  type JournalSubUnitRecord,
 } from './mutation-journal.ts'
 import {
   discardOfflineEntryAsync,
@@ -54,17 +49,14 @@ import {
   type OfflineSyncResult,
 } from './offline-queue.ts'
 import { buildOrchestrationPayload } from './payload.ts'
+import * as RP from './run-plan.ts'
+import * as RS from './run-store.ts'
 import type { EffectScope } from './scope-key.ts'
 import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
 import type { PreparedActionEnvelope } from './session-dispatch-gate.ts'
 import { resolveInputs, summarizeInputs } from './session-helpers.ts'
 import type { BindingExpr, MutationBinding, QueryBinding, StackAction, StackSpec } from './spec.ts'
-import {
-  buildNewJournalRun,
-  executeJournalRun,
-  resolveBlobStore,
-  stageTransactionBlobs,
-} from './transaction-runner.ts'
+import { executeJournalRun, resolveBlobStore, stageTransactionBlobs } from './transaction-runner.ts'
 
 // Internal durable multi-step transactions (Sagas) & FIFO offline outbox controller.
 
@@ -73,6 +65,7 @@ async function reconcileStepScopeInJournalStore(options: {
   readonly attemptId?: string | undefined
   readonly revision?: string | undefined
   readonly verdict: 'confirmed' | 'absent'
+  readonly evidence?: unknown
   readonly message: string
   readonly env: StackRuntimeEnv
 }): Promise<void> {
@@ -98,6 +91,8 @@ async function reconcileStepScopeInJournalStore(options: {
     store,
     token: { scopeKey: options.scopeKey, attemptId, revision },
     verdict: existing.status === 'quarantined' ? 'discard-quarantined' : options.verdict,
+    evidence: options.verdict === 'confirmed' ? options.evidence : undefined,
+    terminal: 'retain',
     message: options.message,
     allowBestEffortMutations: options.env.mutationDurability === 'accept-best-effort',
     clock: options.env.now,
@@ -165,6 +160,7 @@ async function reconcileSingleMediaBlobClaimAsync(
     attemptId: ref.attemptId ?? (matchingStepToken ? step.attemptId : undefined),
     revision: ref.revision ?? (matchingStepToken ? step.revision : undefined),
     verdict,
+    evidence: verdict === 'confirmed' ? { uploaded: true } : undefined,
     message,
     env,
   })
@@ -202,6 +198,7 @@ async function reconcileStepClaimsAsync(
   message: string,
   env: StackRuntimeEnv,
   singleMediaBlobOnly = false,
+  ev?: unknown,
 ): Promise<JournalBlobRef | undefined> {
   const runScope = journalRunEffectScope(run)
   if (step.subUnits !== undefined) {
@@ -216,6 +213,7 @@ async function reconcileStepClaimsAsync(
         attemptId: unit.attemptId,
         revision: unit.revision,
         verdict,
+        evidence: ev,
         message,
         env,
       })
@@ -235,6 +233,7 @@ async function reconcileStepClaimsAsync(
     attemptId: step.attemptId,
     revision: step.revision,
     verdict,
+    evidence: step.kind === 'printLabel' ? { printed: true } : ev,
     message,
     env,
   })
@@ -247,6 +246,7 @@ function buildTransactionHooks(
   spec: StackSpec,
   transaction: NonNullable<StackSpec['transactions']>[string],
   e1: EnterpriseOne,
+  plan: RP.PersistedRunPlan,
 ) {
   const blobStore = resolveBlobStore(host.env)
   return {
@@ -256,10 +256,8 @@ function buildTransactionHooks(
     env: host.env,
     blobStore,
     beforeStepSend: () => ticket.isCurrent(),
-    getEvalContext: (stepOutputs: Readonly<Record<string, unknown>>) => ({
-      ...host.context(),
-      steps: stepOutputs,
-    }),
+    getEvalContext: (steps: Readonly<Record<string, unknown>>) =>
+      RP.buildFrozenEvalContext(plan, steps, { ...spec, now: new Date(host.env.now()) }),
     invokeQueryStep: (
       binding: QueryBinding,
       resolvedInputs: Readonly<Record<string, unknown>>,
@@ -330,34 +328,40 @@ export interface JournalCommandOptions {
 
 type Run = JournalRunRecord
 type Step = JournalStepRecord
-type ROut = Partial<Pick<Run, 'stepOutputs' | 'blobRefs'>>
-type RunNext = Run | 'running' | 'paused_failed' | 'discarded'
-const CLR_A = { attemptId: undefined, revision: undefined }
-const CLR_T = { scopeKey: undefined, ...CLR_A }
-const CLR_R = { ...CLR_A, outputRepairKind: undefined }
-const OP_OK = 'Confirmed in JD Edwards by operator.'
-const MSG_RCPT =
-  'Cannot repair missing output: retained confirmed receipt is missing or revision changed.'
-const stOf = (ok: boolean) => (ok ? ('confirmed' as const) : ('pending' as const))
-const isBlk = (u: JournalSubUnitRecord) => u.status === 'uncertain' || isJournalStepInFlight(u)
-const oP = (r: Run, id: string, v: unknown) =>
-  v === undefined ? {} : { stepOutputs: { ...r.stepOutputs, [id]: v } }
-const stepRun = (run: Run, sp: Partial<Step>, rp: ROut, done: boolean, now: number) => {
-  const idx = done ? { currentStepIndex: run.currentStepIndex + 1 } : {}
-  const p = { ...sp, status: stOf(done) }
-  return updateJournalStep(run, run.currentStepIndex, p, { status: 'running', ...idx, ...rp }, now)
-}
+type Plan = RP.PersistedRunPlan
+const scopeOf = journalRunEffectScope
+const isLive = (r: Run) => r.status !== 'completed' && r.status !== 'discarded'
 function must(ok: unknown, msg: string, opts: AttemptConflictErrorOptions): asserts ok {
   if (!ok) {
     throw new AttemptConflictError(msg, opts)
   }
 }
-function commitRun(x: Run, n: RunNext, env: StackRuntimeEnv, rej?: string) {
-  const t = env.now()
-  const sp = rej !== undefined ? { status: 'rejected' as const, message: rej } : undefined
-  const r = sp ? updateJournalStep(x, x.currentStepIndex, sp, { status: 'paused_failed' }, t) : n
-  const rec = typeof r === 'string' ? { ...x, status: r, updatedAt: t } : r
-  return commitJournalRunAsync(rec, env, { expectedRevision: x.revision })
+async function projectSnap(x: Run, env: StackRuntimeEnv, pause?: boolean) {
+  const { runs, plans } = await RS.projectScopeRunsAsync(scopeOf(x), env, 'live')
+  const [f, plan] = [runs.find((e) => e.runId === x.runId) ?? x, plans[x.runId]]
+  must(plan, `Transaction run "${x.runId}" does not exist.`, { scopeKey: x.runId })
+  const run = pause ? { ...f, status: 'paused_failed' as const } : f
+  const activeRuns = runs.filter(isLive).map((e) => (e.runId === run.runId ? run : e))
+  return { plan, run, activeRuns }
+}
+async function commitRun(x: Run, n: 'running' | 'paused_failed', e: StackRuntimeEnv, rej?: string) {
+  const [s, id] = [scopeOf(x), x.steps[x.currentStepIndex]?.stepId ?? x.steps[0]?.stepId]
+  const rec = { status: 'rejected' as const, message: rej }
+  await (n === 'running'
+    ? RS.markRunLifecycleAsync(s, x.runId, 'running', e)
+    : id && rej !== undefined && RS.recordLocalStepOutcomeAsync(s, x.runId, id, rec, e))
+  return projectSnap(x, e, n === 'paused_failed')
+}
+function attestEv(plan: Plan, step: Step | undefined, v: 'confirmed' | 'absent', out: unknown) {
+  const p = step && v === 'confirmed' ? plan.steps.find((e) => e.stepId === step.stepId) : undefined
+  if (!p || !step) {
+    return undefined
+  }
+  const sid = step.kind === 'forEach' ? extractRepairedServerId(out) : undefined
+  const fe = sid ? { serverId: sid } : { ...(p.requiresServerId && { requiresServerId: true }) }
+  const noOut = p.requiresStepOutput ? undefined : {}
+  const or = out !== undefined ? { stepOutput: out } : noOut
+  return step.kind === 'forEach' ? fe : or
 }
 
 async function queueTransactionOffline(
@@ -378,9 +382,10 @@ async function queueTransactionOffline(
       transactionId,
       transaction: tx,
     })
-    const queued = buildNewJournalRun({
+    const queued = RP.buildPersistedRunPlan({
       runId,
-      specId: ticket.effectScope?.stackId ?? (ticket.scopeId || spec.meta.id),
+      spec,
+      evalContext: host.context(),
       branchPlant: ticket.branchPlant,
       executionEnvelope,
       transactionId,
@@ -389,7 +394,7 @@ async function queueTransactionOffline(
       initialStatus: 'queued',
       now: host.env.now(),
     })
-    const committed = await commitJournalRunAsync(queued, host.env)
+    const committed = await RS.createRunPlanAsync(queued, host.env)
     ticket.commit(() => {
       host.setJournalRuns(committed.activeRuns)
       host.setNotice({
@@ -421,9 +426,10 @@ async function executeTransactionNow(
       transactionId,
       transaction: tx,
     })
-    const initial = buildNewJournalRun({
+    const initial = RP.buildPersistedRunPlan({
       runId,
-      specId: ticket.effectScope?.stackId ?? (ticket.scopeId || spec.meta.id),
+      spec,
+      evalContext: host.context(),
       branchPlant: ticket.branchPlant,
       executionEnvelope,
       transactionId,
@@ -432,9 +438,10 @@ async function executeTransactionNow(
       initialStatus: 'running',
       now: host.env.now(),
     })
+    const { run } = await RS.createRunPlanAsync(initial, host.env)
     const finalRun = await executeJournalRun(
-      initial,
-      buildTransactionHooks(host, ticket, spec, tx, e1),
+      run,
+      buildTransactionHooks(host, ticket, spec, tx, e1, initial),
     )
     ticket.commit(() => {
       reportJournalRunResult(host, finalRun)
@@ -636,7 +643,7 @@ export async function resumeSessionJournalRun(
       })
       const finalRun = await executeJournalRun(
         committed.run,
-        buildTransactionHooks(host, ticket, spec, tx, e1),
+        buildTransactionHooks(host, ticket, spec, tx, e1, committed.plan),
       )
       ticket.commit(() => {
         reportJournalRunResult(host, finalRun)
@@ -658,43 +665,19 @@ export async function resumeSessionJournalRun(
   })
 }
 
-function buildResolvedMediaStepRun(run: Run, t: JournalBlobRef, confirmed: boolean, now: number) {
-  const bMsg = confirmed ? OP_OK : 'Operator confirmed absent in JDE; retrying attachment.'
-  const p = { ...CLR_T, uploaded: confirmed, status: stOf(confirmed), message: bMsg }
-  const blobRefs = run.blobRefs.map((r) => (r === t ? { ...r, ...p } : r))
-  const done = confirmed && blobRefs.every((r) => r.stepId !== t.stepId || r.uploaded)
-  const pendingMsg = confirmed
-    ? 'Operator confirmed attachment upload; continuing remaining attachments.'
-    : 'Operator confirmed attachment absent in JDE; retrying upload.'
-  return stepRun(run, { ...CLR_T, message: done ? OP_OK : pendingMsg }, { blobRefs }, done, now)
-}
-
-function resolveRun(run: Run, ok: boolean, now: number, o?: unknown, b?: JournalBlobRef): Run {
-  const step = run.steps[run.currentStepIndex]
-  if (step === undefined) {
-    return { ...run, status: 'running', updatedAt: now }
-  } else if (step.kind === 'mediaUpload' && b) {
-    return buildResolvedMediaStepRun(run, b, ok, now)
-  } else if (ok && !step.subUnits?.some(isBlk)) {
-    return stepRun(run, { message: OP_OK }, oP(run, step.stepId, o), true, now)
-  }
-  const uMsg = 'Operator confirmed absent in JDE; retrying unit.'
-  const sMsg = 'Operator confirmed absent in JDE; retrying step.'
-  const [uP, m] = ok
-    ? [{ status: 'confirmed' as const, message: OP_OK }, 'Operator confirmed unconfirmed unit.']
-    : [{ ...CLR_A, status: 'pending' as const, message: uMsg }, sMsg]
-  const subUnits = step.subUnits?.map((u) => (isBlk(u) ? { ...u, ...uP, updatedAt: now } : u))
-  return stepRun(run, { ...CLR_A, ...(subUnits ? { subUnits } : {}), message: m }, {}, false, now)
-}
-
 async function continueResolvedJournalRun(
   host: SessionControllerHost,
   ticket: SessionWorkTicket,
   committedRun: JournalRunRecord,
+  plan: Plan,
   spec: StackSpec,
   tx: NonNullable<StackSpec['transactions']>[string],
   e1: EnterpriseOne,
 ): Promise<JournalRunRecord> {
+  if (committedRun.status === 'paused_unconfirmed') {
+    ticket.commit(() => (reportJournalRunResult(host, committedRun), host.notify()))
+    return committedRun
+  }
   const nextStep = tx.steps[committedRun.currentStepIndex]
   if (committedRun.currentStepIndex < tx.steps.length) {
     const envelopeCheck = verifyTransactionExecutionEnvelope({
@@ -735,7 +718,7 @@ async function continueResolvedJournalRun(
   }
   const finalRun = await executeJournalRun(
     committedRun,
-    buildTransactionHooks(host, ticket, spec, tx, e1),
+    buildTransactionHooks(host, ticket, spec, tx, e1, plan),
   )
   ticket.commit(() => {
     reportJournalRunResult(host, finalRun)
@@ -867,18 +850,7 @@ function extractRepairedServerId(confirmedOutput: unknown): string | undefined {
   return undefined
 }
 
-function repairRun(run: Run, s: Step, out: unknown, now: number, k?: string, sid?: string) {
-  const m = 'Repaired missing JD Edwards server ID on confirmed unit.'
-  const p = sid && { ...CLR_R, status: 'confirmed' as const, serverId: sid, updatedAt: now }
-  const us = p && s.subUnits?.map((u) => (u.unitKey === k ? { ...u, ...p, message: m } : u))
-  const done = !us || us.every((u) => u.status === 'confirmed')
-  const message = us ? m : 'Repaired missing output on confirmed step.'
-  const sp = { ...CLR_T, outputRepairKind: undefined, ...(us ? { subUnits: us } : {}), message }
-  return stepRun(run, sp, oP(run, s.stepId, us ? buildForEachStepOutput(us) : out), done, now)
-}
-
 async function repairOutput(run: Run, step: Step, out: unknown, env: StackRuntimeEnv) {
-  const store = createStackMutationJournalStore(env)
   const u = findOutputRepairSubUnit(step)
   const opt = { scopeKey: (u ?? step).scopeKey ?? run.runId }
   const [sub, want, sid] = u
@@ -887,24 +859,11 @@ async function repairOutput(run: Run, step: Step, out: unknown, env: StackRuntim
   must(u ? sid : out !== undefined, `Cannot repair confirmed ${sub}: provide ${want}.`, opt)
   const token = readTokenFromStepTarget(run, step)
   must(token, `Cannot repair confirmed ${sub} without an immutable receipt token.`, opt)
-  const { scopeKey, attemptId, revision } = token
-  const e = await store.read(scopeKey)
-  const ok = e?.status === 'confirmed' && e.attemptId === attemptId && e.revision === revision
-  const ex = e ? { existingAttemptId: e.attemptId, existingStatus: e.status } : {}
-  must(ok, MSG_RCPT, { scopeKey, expectedRevision: revision, actualRevision: e?.revision, ...ex })
-  const committed = await commitRun(run, repairRun(run, step, out, env.now(), u?.unitKey, sid), env)
-  await bestEffortReleaseTerminalRecord({ store, token, env })
-  return committed
-}
-
-async function releaseRetainedConfirmedReceiptsForStepAsync(step: Step, env: StackRuntimeEnv) {
-  const store = createStackMutationJournalStore(env)
-  for (const target of step.subUnits ?? [step]) {
-    const token = toCheckpointToken(target.scopeKey, target.attemptId, target.revision)
-    if (target.outputRepairKind !== undefined && token !== undefined) {
-      await bestEffortReleaseTerminalRecord({ store, token, env })
-    }
-  }
+  const o = u
+    ? { kind: 'missing-server-id' as const, unitKey: u.unitKey, repairedServerId: sid }
+    : { kind: 'missing-step-output' as const, repairedOutput: out }
+  const req = { scope: scopeOf(run), runId: run.runId, stepId: step.stepId, ...o, token, env }
+  return (await RS.recordOutputRepairAsync(req), projectSnap(run, env))
 }
 
 async function runUnconfirmedResolutionWork(options: {
@@ -938,26 +897,19 @@ async function runUnconfirmedResolutionWork(options: {
       : 'Operator confirmed absent in JDE; releasing lock for explicit retry.'
   const expectedToken = commandOptions?.expectedToken
   try {
+    const [live, { spec, e1 }] = [await projectSnap(run, host.env), ticket]
     assertExpectedStepTokenMatches(run, activeStep, expectedToken)
     if (isRepair) {
       const out = await repairOutput(run, activeStep, confirmedOutput, host.env)
       ticket.commit(() => host.setJournalRuns(out.activeRuns))
-      return await continueResolvedJournalRun(host, ticket, out.run, ticket.spec, tx, ticket.e1)
+      return await continueResolvedJournalRun(host, ticket, out.run, out.plan, spec, tx, e1)
     }
+    const ev = attestEv(live.plan, activeStep, verdict, confirmedOutput)
     const reconciledMediaBlob =
       activeStep !== undefined
-        ? await reconcileStepClaimsAsync(run, activeStep, verdict, reason, host.env, true)
+        ? await reconcileStepClaimsAsync(run, activeStep, verdict, reason, host.env, true, ev)
         : undefined
-    const nextRun = resolveRun(
-      run,
-      resolution === 'confirmed-succeeded',
-      host.env.now(),
-      confirmedOutput,
-      reconciledMediaBlob,
-    )
-    const committed = await commitJournalRunAsync(nextRun, host.env, {
-      expectedRevision: run.revision,
-    })
+    const committed = await projectSnap(run, host.env)
     // Release staged bytes ONLY AFTER upload confirmation has been durably committed.
     if (resolution === 'confirmed-succeeded' && reconciledMediaBlob !== undefined) {
       await releaseStagedBlobOwners(resolveBlobStore(host.env), run.runId, [reconciledMediaBlob])
@@ -965,7 +917,7 @@ async function runUnconfirmedResolutionWork(options: {
     ticket.commit(() => {
       host.setJournalRuns(committed.activeRuns)
     })
-    return await continueResolvedJournalRun(host, ticket, committed.run, ticket.spec, tx, ticket.e1)
+    return await continueResolvedJournalRun(host, ticket, committed.run, live.plan, spec, tx, e1)
   } catch (caught: unknown) {
     ticket.commit(() => {
       host.setNotice({
@@ -1085,9 +1037,8 @@ export async function discardSessionJournalRun(
           'Operator discarded transaction run after verifying JD Edwards.',
           host.env,
         )
-        await releaseRetainedConfirmedReceiptsForStepAsync(step, host.env)
       }
-      const committed = await commitRun(run, 'discarded', host.env)
+      const committed = await RS.discardRunPlanAsync(scopeOf(run), run.runId, host.env)
       // Release staged bytes ONLY AFTER the durable discard commit succeeded.
       await releaseStagedBlobOwners(resolveBlobStore(host.env), run.runId, committed.run.blobRefs)
       ticket.commit(() => {
@@ -1182,7 +1133,7 @@ export async function syncSessionQueuedTransactions(
       })
       const finalRun = await executeJournalRun(
         committed.run,
-        buildTransactionHooks(host, ticket, spec, tx, e1),
+        buildTransactionHooks(host, ticket, spec, tx, e1, committed.plan),
       )
       results.push(finalRun)
       ticket.commit(() => {

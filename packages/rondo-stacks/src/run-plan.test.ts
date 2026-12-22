@@ -18,7 +18,6 @@ import {
   verifyTransactionExecutionEnvelope,
 } from './execution-envelope.ts'
 import {
-  commitJournalRunAsync,
   journalRunEffectScope,
   transactionBlobScopeKey,
   transactionPrintScopeKey,
@@ -26,7 +25,8 @@ import {
   transactionSubUnitScopeKey,
   updateJournalStep,
 } from './mutation-journal.ts'
-import { buildNewJournalRun, executeJournalRun } from './transaction-runner.ts'
+import { createRunPlanAsync } from './run-store.ts'
+import { executeJournalRun } from './transaction-runner.ts'
 import {
   buildFrozenEvalContext,
   buildPersistedRunPlan,
@@ -1380,11 +1380,24 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
                 { runId: 'run-gate', stepId: 's2', attachmentIndex: 0 },
               )
             : undefined
-        const initial = buildNewJournalRun({
+        const plan = buildPersistedRunPlan({
           runId: 'run-gate',
-          specId: fx.spec.meta.id,
+          spec: fx.spec,
+          executionEnvelope: buildTransactionExecutionEnvelope({
+            spec: fx.spec,
+            enterpriseOne: {
+              user: { userId: 'OP1', environment: 'JDV920' },
+              client: { invoke: async () => ({}) },
+            },
+            transactionId: 'tx',
+            transaction,
+          }),
           transactionId: 'tx',
           transaction,
+          evalContext: {
+            state: fx.spec.initialState,
+            user: { userId: 'OP1', environment: 'JDV920' },
+          },
           blobRefs:
             blobId !== undefined
               ? [
@@ -1394,13 +1407,13 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
                     blobId,
                     fileName: 'a.jpg',
                     mimeType: 'image/jpeg',
-                    uploaded: false,
                   },
                 ]
               : [],
           initialStatus: 'running',
           now: fx.env.now(),
         })
+        const { run: initial } = await createRunPlanAsync(plan, fx.env)
         const seededRun = updateJournalStep(
           initial,
           0,
@@ -1408,9 +1421,8 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
           { currentStepIndex: 1, stepOutputs },
           fx.env.now(),
         )
-        const committed = await commitJournalRunAsync(seededRun, fx.env)
 
-        const result = await executeJournalRun(committed.run, fx.hooks)
+        const result = await executeJournalRun(seededRun, fx.hooks)
         expect(result.status).toBe('paused_unconfirmed')
         expect(result.currentStepIndex).toBe(1)
         expect(result.steps[1]?.status).toBe('uncertain')
@@ -1448,11 +1460,24 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
         { fileName: 'dock.jpg', mimeType: 'image/jpeg', bytes: new Uint8Array([7, 8, 9]) },
         { runId: 'run-idemp', stepId: 's2', attachmentIndex: 0 },
       )
-      const initial = buildNewJournalRun({
+      const idempPlan = buildPersistedRunPlan({
         runId: 'run-idemp',
-        specId: fx.spec.meta.id,
+        spec: fx.spec,
+        executionEnvelope: buildTransactionExecutionEnvelope({
+          spec: fx.spec,
+          enterpriseOne: {
+            user: { userId: 'OP1', environment: 'JDV920' },
+            client: { invoke: async () => ({}) },
+          },
+          transactionId: 'tx',
+          transaction,
+        }),
         transactionId: 'tx',
         transaction,
+        evalContext: {
+          state: fx.spec.initialState,
+          user: { userId: 'OP1', environment: 'JDV920' },
+        },
         blobRefs: [
           {
             stepId: 's2',
@@ -1460,13 +1485,12 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
             blobId,
             fileName: 'dock.jpg',
             mimeType: 'image/jpeg',
-            uploaded: false,
           },
         ],
         initialStatus: 'running',
         now: fx.env.now(),
       })
-      const committed = await commitJournalRunAsync(initial, fx.env)
+      const committed = await createRunPlanAsync(idempPlan, fx.env)
       const scope = journalRunEffectScope(committed.run)
 
       // Seed retained 'confirmed' receipts for BOTH s1 and s2 blob before executeJournalRun runs
@@ -1478,7 +1502,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
         output: {
           reply: { jde__status: 'SUCCESS', docNo: 'DOC-77' },
           extracted: { docNo: 'DOC-77' },
-          stepOutput: { docNo: 'DOC-77' },
+          stepOutput: { jde__status: 'SUCCESS', docNo: 'DOC-77', value: { docNo: 'DOC-77' } },
         },
         message: 'Already confirmed header',
         nowMs: fx.env.now(),
@@ -1511,11 +1535,24 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
         { fileName: 'blocked.jpg', mimeType: 'image/jpeg', bytes: new Uint8Array([4, 5, 6]) },
         { runId: 'run-blob-conflict', stepId: 's2', attachmentIndex: 0 },
       )
-      const cInit = buildNewJournalRun({
+      const cPlan = buildPersistedRunPlan({
         runId: 'run-blob-conflict',
-        specId: conflictFx.spec.meta.id,
+        spec: conflictFx.spec,
+        executionEnvelope: buildTransactionExecutionEnvelope({
+          spec: conflictFx.spec,
+          enterpriseOne: {
+            user: { userId: 'OP1', environment: 'JDV920' },
+            client: { invoke: async () => ({}) },
+          },
+          transactionId: 'tx',
+          transaction,
+        }),
         transactionId: 'tx',
         transaction,
+        evalContext: {
+          state: conflictFx.spec.initialState,
+          user: { userId: 'OP1', environment: 'JDV920' },
+        },
         blobRefs: [
           {
             stepId: 's2',
@@ -1523,21 +1560,29 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
             blobId: cBlobId,
             fileName: 'blocked.jpg',
             mimeType: 'image/jpeg',
-            uploaded: false,
           },
         ],
         initialStatus: 'running',
         now: conflictFx.env.now(),
       })
+      const cCreated = await createRunPlanAsync(cPlan, conflictFx.env)
+      const cScope = journalRunEffectScope(cCreated.run)
+      await seedClaim({
+        store: conflictFx.store,
+        scopeKey: transactionStepScopeKey(cScope, 'run-blob-conflict', 's1'),
+        attemptId: 'att-s1-done',
+        status: 'confirmed',
+        output: { stepOutput: { docNo: 'DOC-88' } },
+        message: 'Confirmed header',
+        nowMs: conflictFx.env.now(),
+      })
       const cStep1Done = updateJournalStep(
-        cInit,
+        cCreated.run,
         0,
         { status: 'confirmed', attempts: 1 },
         { currentStepIndex: 1, stepOutputs: { s1: { docNo: 'DOC-88' } } },
         conflictFx.env.now(),
       )
-      const cCommitted = await commitJournalRunAsync(cStep1Done, conflictFx.env)
-      const cScope = journalRunEffectScope(cCommitted.run)
       const blockingRecord = await seedClaim({
         store: conflictFx.store,
         scopeKey: transactionBlobScopeKey(cScope, 'run-blob-conflict', 's2', 0, cBlobId),
@@ -1547,7 +1592,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
         nowMs: conflictFx.env.now(),
       })
 
-      const halted = await executeJournalRun(cCommitted.run, conflictFx.hooks)
+      const halted = await executeJournalRun(cStep1Done, conflictFx.hooks)
       expect(halted.status).toBe('paused_unconfirmed')
       expect(halted.steps[1]?.status).toBe('uncertain')
       expect(halted.steps[1]?.attemptId).toBe(blockingRecord.attemptId)

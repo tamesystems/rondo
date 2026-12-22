@@ -7,6 +7,10 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT1.3: attests uncertain steps with terminal retain, projects strictly from projectRun, and records output-repair without releasing confirmed receipts prematurely"
+          },
+          {
             "file": "packages/jde-orchestrator/src/studio-write.test.ts",
             "name": "allows dedicated workflow lifecycle paths and rejects traversal or non-allowlisted paths"
           },
@@ -372,6 +376,14 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT1.1: writes v2|tx-run|<stack>|<branch>|<runId> ONCE with ifMatch: null across orchestration -> forEach -> mediaUpload -> printLabel and cleans up plan, sub-records, and retained claims on completion"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT1.3: attests uncertain steps with terminal retain, projects strictly from projectRun, and records output-repair without releasing confirmed receipts prematurely"
+          },
+          {
             "file": "packages/rondo-stacks/src/op2-a0-workflow-durable-routes.test.ts",
             "name": "consumes a single-use ClaimedAttempt permit atomically before dispatching studioWorkflowAction"
           },
@@ -617,6 +629,10 @@
       "title": "Effects land where the screen says",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT1.2: evaluates queued and resumed transactions against deeply frozen external inputs with zero drift from mutated live session.state"
+          },
           {
             "file": "apps/studio/app/stacks/studio-auth.test.ts",
             "name": "keeps AIS login environment %j bound to Studio write authorization"

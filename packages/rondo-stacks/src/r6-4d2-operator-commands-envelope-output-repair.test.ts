@@ -1,3 +1,4 @@
+import { runDurableEffect } from '@tamesystems/durable-effects'
 import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
@@ -5,23 +6,22 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import {
   bulkLedgerScopeKey,
   bulkLedgerTokenOf,
-  buildNewJournalRun,
   buildSessionExecutionEnvelope,
   buildTransactionExecutionEnvelope,
-  commitJournalRunAsync,
   createMemoryStackRuntimeEnv,
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
   mutationCheckpointTokenOf,
   offlineEntryScopeKey,
   readMutationCheckpointAsync,
-  recoverInterruptedRunsAsync,
   StackSession,
+  transactionStepScopeKey,
   transactionSubUnitScopeKey,
-  updateJournalStep,
   type StackRuntimeEnv,
   type StackSpec,
 } from './core.ts'
+import { buildPersistedRunPlan } from './run-plan.ts'
+import { createRunPlanAsync, recoverProjectedRunsAsync } from './run-store.ts'
 
 function makeEnv(targetIdentity = 'ais-prod-a'): {
   readonly env: StackRuntimeEnv
@@ -354,9 +354,9 @@ describe('R6.4d-2: target envelope verification, ticket-bound operator commands,
     expect(sessionAlpha.snapshot.recoveredBulk).toBeUndefined()
 
     // --- TRANSACTION (confirmed-succeeded AND discard previously skipped envelope verification!) ---
-    const txRun = buildNewJournalRun({
+    const txPlan = buildPersistedRunPlan({
       runId: 'tx-env-1',
-      specId: spec.meta.id,
+      spec,
       executionEnvelope: buildTransactionExecutionEnvelope({
         envelope: alphaEnvEnvelope,
         spec,
@@ -365,18 +365,19 @@ describe('R6.4d-2: target envelope verification, ticket-bound operator commands,
       }),
       transactionId: 'twoStep',
       transaction: spec.transactions!['twoStep']!,
+      evalContext: { state: spec.initialState, user: e1Alpha.user },
       blobRefs: [],
       initialStatus: 'running',
       now: env.now(),
     })
-    const pausedTx = updateJournalStep(
-      txRun,
-      0,
-      { status: 'uncertain', attemptId: 'tx-att-1', revision: 'tx-rev-1' },
-      { status: 'paused_unconfirmed', currentStepIndex: 0 },
-      env.now(),
-    )
-    await commitJournalRunAsync(pausedTx, env)
+    await createRunPlanAsync(txPlan, env)
+    await runDurableEffect({
+      store,
+      scopeKey: transactionStepScopeKey(spec.meta.id, 'tx-env-1', 's1'),
+      payload: { runId: 'tx-env-1', stepId: 's1' },
+      terminal: 'retain',
+      dispatch: async () => ({ outcome: 'uncertain', message: 'Timeout on s1' }),
+    })
 
     const sessionBetaTx = new StackSession(() => {}, envBeta)
     const txInvokeBeta = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
@@ -458,7 +459,7 @@ describe('R6.4d-2: target envelope verification, ticket-bound operator commands,
     expect(retainedReceipt?.revision).toBe(unit0.revision)
 
     // 2. Reload recovery produces the exact same no-resend output-repair state and keeps receipt retained!
-    const recoveredRuns = await recoverInterruptedRunsAsync({ stackId: spec.meta.id }, env)
+    const recoveredRuns = await recoverProjectedRunsAsync({ stackId: spec.meta.id }, env)
     expect(recoveredRuns[0]?.status).toBe('paused_unconfirmed')
     expect(recoveredRuns[0]?.steps[0]?.outputRepairKind).toBe('missing-server-id')
     expect((await store.read(retainedKey))?.status).toBe('confirmed')

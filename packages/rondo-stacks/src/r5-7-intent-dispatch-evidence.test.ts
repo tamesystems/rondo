@@ -39,7 +39,10 @@ import {
   type StackSpec,
 } from './core.ts'
 import { createMemoryBlobStore } from './blob-store.ts'
-import { buildNewJournalRun, executeJournalRun } from './transaction-runner.ts'
+import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
+import { buildPersistedRunPlan } from './run-plan.ts'
+import { createRunPlanAsync } from './run-store.ts'
+import { executeJournalRun } from './transaction-runner.ts'
 
 function makeStrictEnv(): {
   readonly env: StackRuntimeEnv
@@ -377,11 +380,21 @@ describe('R5.7: Parse/Type-Enforced Invocation Intent & Unified Fail-Closed Disp
         callAISService: vi.fn(async () => ({})),
       },
     }
-    const initialRun = buildNewJournalRun({
+    const plan = buildPersistedRunPlan({
       runId: 'run-media-1',
-      specId: txSpec.meta.id,
+      spec: txSpec,
+      executionEnvelope: buildTransactionExecutionEnvelope({
+        spec: txSpec,
+        enterpriseOne: e1EmptyUpload,
+        transactionId: 'uploadTx',
+        transaction: txSpec.transactions!['uploadTx']!,
+      }),
       transactionId: 'uploadTx',
       transaction: txSpec.transactions!['uploadTx']!,
+      evalContext: {
+        state: {},
+        user: e1EmptyUpload.user,
+      },
       blobRefs: [
         {
           stepId: 'up1',
@@ -389,12 +402,12 @@ describe('R5.7: Parse/Type-Enforced Invocation Intent & Unified Fail-Closed Disp
           blobId,
           fileName: 'proof.jpg',
           mimeType: 'image/jpeg',
-          uploaded: false,
         },
       ],
       initialStatus: 'running',
       now: txEnv.now(),
     })
+    const { run: initialRun } = await createRunPlanAsync(plan, txEnv)
     const haltedRun = await executeJournalRun(initialRun, {
       spec: txSpec,
       transaction: txSpec.transactions!['uploadTx']!,

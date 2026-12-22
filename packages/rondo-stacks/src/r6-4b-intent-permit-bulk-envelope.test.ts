@@ -37,8 +37,9 @@ import {
   type StackSpec,
   type TableBulkActionSpec,
 } from './core.ts'
-import { commitJournalRunAsync } from './mutation-journal.ts'
-import { buildNewJournalRun } from './transaction-runner.ts'
+import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
+import { buildPersistedRunPlan } from './run-plan.ts'
+import { createRunPlanAsync } from './run-store.ts'
 
 function makeStrictEnv(targetIdentity?: string): {
   readonly env: StackRuntimeEnv
@@ -422,16 +423,23 @@ describe('R6.4b: Intent-Bound Write Permit, Bulk Row Freeze & Unified ticket.env
     // 4. Close the queued -> paused_failed -> Resume envelope bypass!
     // Seed a queued v2 transaction run missing executionEnvelope.
     const { env: bypassEnv } = makeStrictEnv()
-    const noEnvelopeRun = buildNewJournalRun({
+    const builtNoEnv = buildPersistedRunPlan({
       runId: 'tx-bypass-test',
-      specId: spec.meta.id,
+      spec,
+      executionEnvelope: buildTransactionExecutionEnvelope({
+        spec,
+        enterpriseOne: e1DevSpy,
+        transactionId: 'releaseTx',
+        transaction: spec.transactions!['releaseTx']!,
+      }),
       transactionId: 'releaseTx',
       transaction: spec.transactions!['releaseTx']!,
+      evalContext: { state: spec.initialState, user: e1DevSpy.user },
       blobRefs: [],
       initialStatus: 'queued',
       now: 1000,
     })
-    await commitJournalRunAsync(noEnvelopeRun, bypassEnv)
+    await createRunPlanAsync({ ...builtNoEnv, executionEnvelope: undefined }, bypassEnv)
 
     const bypassSession = new StackSession(() => {}, bypassEnv)
     bypassSession.sync(spec, e1DevSpy)

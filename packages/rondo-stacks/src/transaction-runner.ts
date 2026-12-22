@@ -28,10 +28,7 @@ import {
   compileBindingWriteIntent,
   type InvokeBindingResult,
 } from './invoke-binding.ts'
-import {
-  bestEffortReleaseTerminalRecord,
-  createStackMutationJournalStore,
-} from './mutation-checkpoint-journal.ts'
+import { createStackMutationJournalStore } from './mutation-checkpoint-journal.ts'
 import {
   captureTransactionStepOutput,
   isJournalStepInFlight,
@@ -49,6 +46,7 @@ import { freezeJsonClone } from './prepared-dispatch.ts'
 import { areStepPrerequisitesConfirmed, type ImmutableRunPlan } from './project-run.ts'
 import { runChildEffect, type RunChildEffectResult } from './run-child-effect.ts'
 import { extractStepDependencies } from './run-plan.ts'
+import * as RS from './run-store.ts'
 import type {
   MutationBinding,
   OrchestrationBinding,
@@ -58,9 +56,10 @@ import type {
   TransactionStepSpec,
 } from './spec.ts'
 import {
-  commitRunUpdate,
   executeForEachStep,
   executePrintLabelStep,
+  syncHaltedRun,
+  syncProjectedRunUpdate,
 } from './transaction-foreach.ts'
 import { executeFreshnessStep } from './transaction-freshness.ts'
 
@@ -241,7 +240,7 @@ async function haltStepRun(
     hooks.env.now(),
   )
   try {
-    return { run: await commitRunUpdate(halted, run.revision, hooks), ok: false }
+    return await syncHaltedRun(halted, stepIndex, isUnknown, Boolean(tokenPatch), hooks)
   } catch {
     // Storage still holds the pre-dispatch durable claim (which recovers as `paused_unconfirmed`);
     // surface the halted record in memory without turning a confirmed/claimed step into `paused_failed`.
@@ -294,7 +293,6 @@ async function settleConfirmedOrchestrationStep(options: {
   readonly reply: unknown
   readonly extracted: unknown
   readonly message: string
-  readonly store: JournalStore
   readonly receiptToken: {
     readonly scopeKey: string
     readonly attemptId: string
@@ -302,8 +300,7 @@ async function settleConfirmedOrchestrationStep(options: {
   }
   readonly hooks: TransactionExecutionHooks
 }): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean }> {
-  const { dispatchedRun, stepIndex, step, reply, extracted, message, store, receiptToken, hooks } =
-    options
+  const { dispatchedRun, stepIndex, step, reply, extracted, message, receiptToken, hooks } = options
   // JD Edwards confirmed success: retain the 'confirmed' receipt until the parent run commits.
   // Any post-reply commit error leaves the 'confirmed' receipt intact for recovery instead of
   // demoting a confirmed write into an unrecoverable uncertain state.
@@ -342,8 +339,7 @@ async function settleConfirmedOrchestrationStep(options: {
       { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
       hooks.env.now(),
     )
-    const committed = await commitRunUpdate(succeeded, dispatchedRun.revision, hooks)
-    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
+    const committed = await syncProjectedRunUpdate(succeeded, hooks)
     return { run: committed, ok: true }
   } catch (caught: unknown) {
     const detail = caught instanceof Error ? caught.message : String(caught)
@@ -368,10 +364,9 @@ async function settleOrchestrationStepOutcome(options: {
   readonly dispatchedRun: JournalRunRecord
   readonly stepIndex: number
   readonly step: Extract<TransactionStepSpec, { kind: 'orchestration' }>
-  readonly store: ReturnType<typeof createStackMutationJournalStore>
   readonly hooks: TransactionExecutionHooks
 }): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean }> {
-  const { effectResult, dispatchedRun, stepIndex, step, store, hooks } = options
+  const { effectResult, dispatchedRun, stepIndex, step, hooks } = options
   if (effectResult.kind === 'conflict' || effectResult.kind === 'error') {
     const token = effectResult.kind === 'conflict' ? effectResult.blockingToken : undefined
     return haltStepRun(
@@ -392,7 +387,6 @@ async function settleOrchestrationStepOutcome(options: {
       effectResult.message ?? 'EnterpriseOne rejected this step.',
       hooks,
     )
-    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
     return halted
   }
   if (effectResult.kind === 'uncertain') {
@@ -409,10 +403,9 @@ async function settleOrchestrationStepOutcome(options: {
     dispatchedRun,
     stepIndex,
     step,
-    reply: effectResult.output?.reply,
+    reply: effectResult.output?.reply ?? effectResult.output,
     extracted: effectResult.output?.extracted,
     message: effectResult.message ?? 'OK',
-    store,
     receiptToken,
     hooks,
   })
@@ -455,7 +448,7 @@ async function executeOrchestrationStep(
           preparedPayload: frozenPayload as ReturnType<typeof buildOrchestrationPayload>,
         })
       : undefined
-  const effectResult = await runChildEffect<unknown, OrchestrationStepDispatchOutput>({
+  const effectResult = await runChildEffect<unknown, OrchestrationStepDispatchOutput | undefined>({
     store,
     scopeKey,
     attemptPrefix: 'txs',
@@ -488,7 +481,7 @@ async function executeOrchestrationStep(
         { status: 'running', currentStepIndex: stepIndex },
         hooks.env.now(),
       )
-      dispatchedRun = await commitRunUpdate(nextDispatched, run.revision, hooks)
+      dispatchedRun = await syncProjectedRunUpdate(nextDispatched, hooks)
     },
     dispatch: async (attempt) => {
       const invoked =
@@ -497,12 +490,10 @@ async function executeOrchestrationStep(
           : await hooks.invokeQueryStep(binding, frozenInputs, frozenPayload)
       const dispatched = bindingResultToDispatchResult(invoked)
       if (dispatched.outcome === 'confirmed') {
+        const stepOutput = captureStepOutput(dispatched.output.reply, dispatched.output.extracted)
         return {
           ...dispatched,
-          output: {
-            ...dispatched.output,
-            stepOutput: captureStepOutput(dispatched.output.reply, dispatched.output.extracted),
-          },
+          output: stepOutput === undefined ? undefined : { ...dispatched.output, stepOutput },
         }
       }
       return dispatched
@@ -514,7 +505,6 @@ async function executeOrchestrationStep(
     dispatchedRun,
     stepIndex,
     step,
-    store,
     hooks,
   })
 }
@@ -535,12 +525,11 @@ async function settleSingleUploadedBlob(options: {
   readonly dispatchedRun: JournalRunRecord
   readonly stepIndex: number
   readonly ref: JournalBlobRef
-  readonly store: JournalStore
   readonly uploadedCount: number
   readonly hooks: TransactionExecutionHooks
   readonly uploadEffect: RunChildEffectResult<unknown, unknown>
 }): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean; readonly uploaded: boolean }> {
-  const { dispatchedRun, stepIndex, ref, store, uploadedCount, hooks, uploadEffect } = options
+  const { dispatchedRun, stepIndex, ref, uploadedCount, hooks, uploadEffect } = options
   if (uploadEffect.kind === 'conflict' || uploadEffect.kind === 'error') {
     const token = uploadEffect.kind === 'conflict' ? uploadEffect.blockingToken : undefined
     const isUnknown = uploadEffect.kind === 'conflict' || uploadedCount > 0
@@ -597,7 +586,6 @@ async function settleSingleUploadedBlob(options: {
       uploadEffect.message ?? 'Media Object upload failed.',
       hooks,
     )
-    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
     return { ...halted, uploaded: false }
   }
   // Commit uploaded: true FIRST before deleting staged bytes or releasing the 'confirmed' receipt!
@@ -621,13 +609,12 @@ async function settleSingleUploadedBlob(options: {
     { blobRefs: nextRefs },
     hooks.env.now(),
   )
-  const committed = await commitRunUpdate(committedRun, dispatchedRun.revision, hooks)
+  const committed = await syncProjectedRunUpdate(committedRun, hooks)
   await releaseBlobOwnerBestEffort(
     hooks.blobStore,
     ref.blobId,
     blobOwnerForRef(dispatchedRun.runId, ref),
   )
-  await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
   return { run: committed, ok: true, uploaded: true }
 }
 
@@ -706,7 +693,7 @@ async function uploadSingleTransactionBlob(options: {
         { status: 'running', currentStepIndex: stepIndex, blobRefs: nextRefs },
         hooks.env.now(),
       )
-      dispatchedRun = await commitRunUpdate(claimedRun, currentRun.revision, hooks)
+      dispatchedRun = await syncProjectedRunUpdate(claimedRun, hooks)
     },
     dispatch: async (attempt) => {
       const executed = await executeIntent(attempt, {
@@ -747,7 +734,6 @@ async function uploadSingleTransactionBlob(options: {
     dispatchedRun,
     stepIndex,
     ref,
-    store,
     uploadedCount,
     hooks,
     uploadEffect,
@@ -778,7 +764,7 @@ async function executeMediaUploadStep(
     const stepPatch = { ...clear, status: 'pending' as const, attempts, message: undefined }
     const runPatch = { status: 'running' as const, currentStepIndex: stepIndex }
     const started = updateJournalStep(run, stepIndex, stepPatch, runPatch, hooks.env.now())
-    currentRun = await commitRunUpdate(started, run.revision, hooks)
+    currentRun = await syncProjectedRunUpdate(started, hooks)
   } catch (caught: unknown) {
     const message = caught instanceof Error ? caught.message : String(caught)
     return haltStepRun(run, stepIndex, false, message, hooks)
@@ -827,7 +813,7 @@ async function executeMediaUploadStep(
       { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
       hooks.env.now(),
     )
-    return { run: await commitRunUpdate(succeeded, currentRun.revision, hooks), ok: true }
+    return { run: await syncProjectedRunUpdate(succeeded, hooks, stepIndex), ok: true }
   } catch (caught: unknown) {
     const thrown = classifyThrown(caught)
     const isUnknown = thrown.outcome === 'uncertain' || uploadedCount > 0 || remoteUploadAttempted
@@ -976,11 +962,6 @@ export async function executeJournalRun(
       return run
     }
   }
-  const completed: JournalRunRecord = {
-    ...run,
-    status: 'completed',
-    currentStepIndex: hooks.transaction.steps.length,
-    updatedAt: hooks.env.now(),
-  }
-  return commitRunUpdate(completed, run.revision, hooks)
+  const done = await RS.finalizeCompletedRunAsync(journalRunEffectScope(run), run.runId, hooks.env)
+  return (hooks.onRunUpdated(done.run, done.activeRuns), done.run)
 }

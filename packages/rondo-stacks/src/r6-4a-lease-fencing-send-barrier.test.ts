@@ -14,9 +14,12 @@ import {
 import { createMemoryBlobStore } from './blob-store.ts'
 import { invokeMutation, invokeQuery } from './invoke-binding.ts'
 import { enqueueOfflineMutationAsync, flushOfflineQueueAsync } from './offline-queue.ts'
+import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
+import { buildPersistedRunPlan } from './run-plan.ts'
+import { createRunPlanAsync } from './run-store.ts'
 import type { StackSpec, TransactionSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
-import { buildNewJournalRun, executeJournalRun } from './transaction-runner.ts'
+import { executeJournalRun } from './transaction-runner.ts'
 
 function createDeferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -30,17 +33,23 @@ function wrapStorageWithCommitGate(
   inner: StackStorage,
   onRunWrite: () => Promise<void>,
 ): StackStorage {
+  let claimed = false
   let gatedOnce = false
   return {
-    getItem: (key) => inner.getItem(key),
-    removeItem: (key) => inner.removeItem(key),
-    ...(inner.keys ? { keys: () => inner.keys!() } : {}),
-    async setItem(key, value) {
-      if (!gatedOnce && key.includes('tx-run')) {
+    async getItem(key) {
+      if (claimed && !gatedOnce && key.includes('tx-run')) {
         gatedOnce = true
         await onRunWrite()
       }
+      return inner.getItem(key)
+    },
+    removeItem: (key) => inner.removeItem(key),
+    ...(inner.keys ? { keys: () => inner.keys!() } : {}),
+    async setItem(key, value) {
       await inner.setItem(key, value)
+      if (key.includes('tx-step')) {
+        claimed = true
+      }
     },
   }
 }
@@ -179,16 +188,25 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
     }
 
     const tx = spec.transactions!['tx1']!
-    const initialRun = buildNewJournalRun({
+    const plan = buildPersistedRunPlan({
       runId: 'run-branch-1',
-      specId: spec.meta.id,
+      spec,
       branchPlant: 'M30',
+      executionEnvelope: buildTransactionExecutionEnvelope({
+        spec,
+        enterpriseOne: e1,
+        branchPlant: 'M30',
+        transactionId: 'tx1',
+        transaction: tx,
+      }),
       transactionId: 'tx1',
       transaction: tx,
+      evalContext: { state: spec.initialState, user: e1.user },
       blobRefs: [],
       initialStatus: 'running',
       now: env.now(),
     })
+    const { run: initialRun } = await createRunPlanAsync(plan, baseEnv)
 
     const runPromise = executeJournalRun(initialRun, {
       spec,
@@ -263,22 +281,28 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
       const locks = createAbortableLockManager(leaseController)
       const baseEnv = createMemoryStackRuntimeEnv(`r64a-${testCase.name}`, { effectMode: 'live' })
       const baseStorage = baseEnv.storage()!
+      let claimed = false
       let abortedOnClaimCommit = false
       const gatedStorage: StackStorage = {
-        getItem: (key) => baseStorage.getItem(key),
-        removeItem: (key) => baseStorage.removeItem(key),
-        ...(baseStorage.keys ? { keys: () => baseStorage.keys!() } : {}),
-        async setItem(key, value) {
-          // Abort the Ignition lease signal right as the post-claim parent run commit writes!
-          const isPostClaimCommit =
-            value.includes('"attemptId":"txu-') ||
-            value.includes('"attemptId":"txb-') ||
-            value.includes('"attemptId":"txp-')
-          if (!abortedOnClaimCommit && key.includes('tx-run') && isPostClaimCommit) {
+        async getItem(key) {
+          // Abort the Ignition lease signal right as the post-claim projection reads tx-run!
+          if (claimed && !abortedOnClaimCommit && key.includes('tx-run')) {
             abortedOnClaimCommit = true
             leaseController.abort(new Error(`Lease lost during ${testCase.name} commit`))
           }
+          return baseStorage.getItem(key)
+        },
+        removeItem: (key) => baseStorage.removeItem(key),
+        ...(baseStorage.keys ? { keys: () => baseStorage.keys!() } : {}),
+        async setItem(key, value) {
           await baseStorage.setItem(key, value)
+          if (
+            value.includes('"attemptId":"txu-') ||
+            value.includes('"attemptId":"txb-') ||
+            value.includes('"attemptId":"txp-')
+          ) {
+            claimed = true
+          }
         },
       }
       let remoteSends = 0
@@ -327,16 +351,25 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
         },
       }
 
-      const initialRun = buildNewJournalRun({
+      const plan = buildPersistedRunPlan({
         runId: `run-lease-${testCase.name}`,
-        specId: spec.meta.id,
+        spec,
         branchPlant: 'M30',
+        executionEnvelope: buildTransactionExecutionEnvelope({
+          spec,
+          enterpriseOne: e1,
+          branchPlant: 'M30',
+          transactionId: 'tx1',
+          transaction: tx,
+        }),
         transactionId: 'tx1',
         transaction: tx,
+        evalContext: { state: spec.initialState, user: e1.user },
         blobRefs,
         initialStatus: 'running',
         now: env.now(),
       })
+      const { run: initialRun } = await createRunPlanAsync(plan, baseEnv)
 
       const finalRun = await executeJournalRun(initialRun, {
         spec,

@@ -275,7 +275,7 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     // 1. CAS revision check rejects stale writer on commitJournalRunAsync.
     const run = buildNewJournalRun({
       runId: 'cas-run-1',
-      specId: txSpec.meta.id,
+      specId: 'r5-3-cas-unit',
       transactionId: 'batchTx',
       transaction: txSpec.transactions!.batchTx!,
       blobRefs: [],
@@ -347,9 +347,15 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     expect(directRes.status).toBe('paused_unconfirmed')
     expect(calls).toEqual(['L1', 'L2'])
 
-    // Because directRes bumped the persisted run revision, session's stale revision is rejected!
+    // Supplying a stale receipt token revision MUST be rejected with zero extra dispatches!
     expect(
-      await session.resolveUnconfirmedJournalStep(paused!.runId, 'explicit-retry'),
+      await session.resolveUnconfirmedJournalStep(paused!.runId, 'explicit-retry', undefined, {
+        expectedToken: {
+          scopeKey: unitScope,
+          attemptId: persistedClaim!.attemptId,
+          revision: 'stale-revision',
+        },
+      }),
     ).toBeUndefined()
     expect(calls).toEqual(['L1', 'L2'])
 

@@ -7,17 +7,18 @@ import { MEDIA_OBJECT_UPLOAD_SERVICE, type EnterpriseOne } from '@tamesystems/ro
 
 import {
   createMemoryBlobStore,
+  createStackMutationJournalStore,
   lintStackSpec,
   parseStackSpec,
   StackRenderer,
   StackSession,
-  commitJournalRunAsync,
-  updateJournalStep,
+  transactionStepScopeKey,
   type StackRuntimeEnv,
   type StackSpec,
 } from './index.ts'
 import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
-import { buildNewJournalRun } from './transaction-runner.ts'
+import { buildPersistedRunPlan } from './run-plan.ts'
+import { createRunPlanAsync } from './run-store.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
@@ -368,9 +369,9 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
     }
 
     // Seed a run whose Step 1 was `dispatched` right before browser crash
-    const initial = buildNewJournalRun({
+    const crashedPlan = buildPersistedRunPlan({
       runId: 'run-crashed',
-      specId: spec.meta.id,
+      spec,
       executionEnvelope: buildTransactionExecutionEnvelope({
         spec,
         enterpriseOne: e1,
@@ -379,18 +380,21 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
       }),
       transactionId: 'tx1',
       transaction: spec.transactions!['tx1']!,
+      evalContext: { state: spec.initialState, user: e1.user },
       blobRefs: [],
       initialStatus: 'running',
       now: env.now(),
     })
-    const crashed = updateJournalStep(
-      initial,
-      0,
-      { status: 'pending', attemptId: 'crash-att-1', attempts: 1 },
-      { status: 'running', currentStepIndex: 0 },
-      env.now(),
-    )
-    await commitJournalRunAsync(crashed, env)
+    await createRunPlanAsync(crashedPlan, env)
+    await createStackMutationJournalStore(env).claim({
+      scopeKey: transactionStepScopeKey(spec.meta.id, 'run-crashed', 's1'),
+      attemptId: 'crash-att-1',
+      nextRevision: 'rev-crash-1',
+      payload: { runId: 'run-crashed', stepId: 's1' },
+      stepIndex: 0,
+      steps: [],
+      nowMs: env.now(),
+    })
 
     const session = new StackSession(() => {}, env)
     session.sync(spec, e1)

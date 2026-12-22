@@ -1,22 +1,28 @@
+import { attestAttempt } from '@tamesystems/durable-effects'
 import { assertTestCoverage, createSut, propertyTest, testPaths } from '@xstate/test'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 import { createMachine, types } from 'xstate'
 
 import {
-  buildNewJournalRun,
   classifyBindingOutcome,
-  commitJournalRunAsync,
   createMemoryBlobStore,
+  createStackMutationJournalStore,
   executeJournalRun,
-  readJournalRunsAsync,
-  recoverInterruptedRunsAsync,
-  updateJournalStep,
+  transactionStepScopeKey,
   type JournalRunRecord,
   type OrchestrationBinding,
   type StackRuntimeEnv,
   type StackSpec,
 } from './core.ts'
+import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
+import { buildPersistedRunPlan } from './run-plan.ts'
+import {
+  createRunPlanAsync,
+  discardRunPlanAsync,
+  projectScopeRunsAsync,
+  recoverProjectedRunsAsync,
+} from './run-store.ts'
 
 // Model-Based Testing (@xstate/test v2 + XState v6) + 30-seed DST for the Wave 2 MutationJournal:
 // Proves every durable client Saga invariant:
@@ -242,40 +248,49 @@ describe('MutationJournal Saga — XState v6 Model-Based & Property Tests', () =
           step2Calls: 0,
         }
         const tx = TWO_STEP_SPEC.transactions!['twoStep']!
+        const makePlan = () =>
+          buildPersistedRunPlan({
+            runId: 'run-1',
+            spec: TWO_STEP_SPEC,
+            executionEnvelope: buildTransactionExecutionEnvelope({
+              spec: TWO_STEP_SPEC,
+              enterpriseOne: {
+                user: { userId: 'OP1' },
+                client: { invoke: async () => ({}) },
+              },
+              transactionId: 'twoStep',
+              transaction: tx,
+            }),
+            transactionId: 'twoStep',
+            transaction: tx,
+            evalContext: {
+              state: TWO_STEP_SPEC.initialState,
+              user: { userId: 'OP1' },
+            },
+            blobRefs: [],
+            initialStatus: 'running',
+            now: h.env.now(),
+          })
         return {
           events: {
             START_STEP1_OK_STEP2_FAIL: async () => {
-              const initial = buildNewJournalRun({
-                runId: 'run-1',
-                specId: TWO_STEP_SPEC.meta.id,
-                transactionId: 'twoStep',
-                transaction: tx,
-                blobRefs: [],
-                initialStatus: 'running',
-                now: h.env.now(),
-              })
+              const { run: initial } = await createRunPlanAsync(makePlan(), h.env)
               h.run = await executeJournalRun(initial, makeHooks(h, { s1: 'ok', s2: 'fail' }))
             },
             START_STEP1_CRASH: async () => {
-              const initial = buildNewJournalRun({
-                runId: 'run-1',
-                specId: TWO_STEP_SPEC.meta.id,
-                transactionId: 'twoStep',
-                transaction: tx,
-                blobRefs: [],
-                initialStatus: 'running',
-                now: h.env.now(),
+              await createRunPlanAsync(makePlan(), h.env)
+              const store = createStackMutationJournalStore(h.env)
+              await store.claim({
+                scopeKey: transactionStepScopeKey(TWO_STEP_SPEC.meta.id, 'run-1', 's1'),
+                attemptId: 'crash-att-1',
+                nextRevision: 'rev-crash-1',
+                payload: { runId: 'run-1', stepId: 's1' },
+                stepIndex: 0,
+                steps: [],
+                nowMs: h.env.now() - 600_000,
               })
-              const dispatched = updateJournalStep(
-                initial,
-                0,
-                { status: 'pending', attemptId: 'crash-att-1', attempts: 1 },
-                { status: 'running', currentStepIndex: 0 },
-                h.env.now(),
-              )
               h.step1Calls += 1
-              await commitJournalRunAsync(dispatched, h.env)
-              const recovered = await recoverInterruptedRunsAsync(TWO_STEP_SPEC.meta.id, h.env)
+              const recovered = await recoverProjectedRunsAsync(TWO_STEP_SPEC.meta.id, h.env)
               h.run = recovered[0]
             },
             RESUME_STEP2_OK: async () => {
@@ -285,43 +300,69 @@ describe('MutationJournal Saga — XState v6 Model-Based & Property Tests', () =
               )
             },
             CONFIRM_STEP1_THEN_STEP2_OK: async () => {
-              const confirmed = updateJournalStep(
-                h.run!,
-                0,
-                { status: 'confirmed' },
-                {
-                  status: 'running',
-                  currentStepIndex: 1,
-                  stepOutputs: { s1: { headerId: '0088412' } },
-                },
-                h.env.now(),
-              )
+              const store = createStackMutationJournalStore(h.env)
+              const scopeKey = transactionStepScopeKey(TWO_STEP_SPEC.meta.id, 'run-1', 's1')
+              const cur = await store.read(scopeKey)
+              if (cur) {
+                await attestAttempt({
+                  store,
+                  token: { scopeKey, attemptId: cur.attemptId, revision: cur.revision },
+                  verdict: 'confirmed',
+                  evidence: { stepOutput: { headerId: '0088412' } },
+                  terminal: 'retain',
+                  allowBestEffortMutations: true,
+                  clock: h.env.now,
+                })
+              }
+              const { runs } = await projectScopeRunsAsync(TWO_STEP_SPEC.meta.id, h.env, 'live')
+              const confirmed = runs.find((r) => r.runId === 'run-1')!
               h.run = await executeJournalRun(confirmed, makeHooks(h, { s1: 'ok', s2: 'ok' }))
             },
             EXPLICIT_RETRY_STEP1_ALL_OK: async () => {
-              const retryRun = updateJournalStep(
-                h.run!,
-                0,
-                { status: 'pending', attemptId: undefined, revision: undefined },
-                { status: 'running', currentStepIndex: 0 },
-                h.env.now(),
-              )
+              const store = createStackMutationJournalStore(h.env)
+              const scopeKey = transactionStepScopeKey(TWO_STEP_SPEC.meta.id, 'run-1', 's1')
+              const cur = await store.read(scopeKey)
+              if (cur) {
+                await attestAttempt({
+                  store,
+                  token: { scopeKey, attemptId: cur.attemptId, revision: cur.revision },
+                  verdict: 'absent',
+                  terminal: 'retain',
+                  allowBestEffortMutations: true,
+                  clock: h.env.now,
+                })
+              }
+              const { runs } = await projectScopeRunsAsync(TWO_STEP_SPEC.meta.id, h.env, 'live')
+              const retryRun = runs.find((r) => r.runId === 'run-1')!
               h.run = await executeJournalRun(retryRun, makeHooks(h, { s1: 'ok', s2: 'ok' }))
             },
             DISCARD: async () => {
-              const discarded: JournalRunRecord = {
+              const store = createStackMutationJournalStore(h.env)
+              const scopeKey = transactionStepScopeKey(TWO_STEP_SPEC.meta.id, 'run-1', 's1')
+              const cur = await store.read(scopeKey)
+              if (cur && (cur.status === 'pending' || cur.status === 'uncertain')) {
+                await attestAttempt({
+                  store,
+                  token: { scopeKey, attemptId: cur.attemptId, revision: cur.revision },
+                  verdict: 'absent',
+                  terminal: 'retain',
+                  allowBestEffortMutations: true,
+                  clock: h.env.now,
+                })
+              }
+              await discardRunPlanAsync(TWO_STEP_SPEC.meta.id, h.run!.runId, h.env)
+              h.run = {
                 ...h.run!,
                 status: 'discarded',
                 updatedAt: h.env.now(),
               }
-              const committed = await commitJournalRunAsync(discarded, h.env, {
-                expectedRevision: h.run!.revision,
-              })
-              h.run = committed.run
             },
           },
           async read(): Promise<JournalSutView> {
-            const persisted = await readJournalRunsAsync(TWO_STEP_SPEC.meta.id, h.env)
+            const { runs } = await projectScopeRunsAsync(TWO_STEP_SPEC.meta.id, h.env, 'live')
+            const persisted = runs.filter(
+              (r) => r.status !== 'completed' && r.status !== 'discarded',
+            )
             const phase: JournalPhase =
               h.run === undefined ? 'idle' : (h.run.status as JournalPhase)
             return {

@@ -16,10 +16,10 @@ import type { StackRuntimeEnv, StackStorage } from './bulk-recovery.ts'
 import type { LabelPrintRequest } from './label-print.ts'
 import {
   inspectJournalRunsAsync,
-  recoverInterruptedRunsAsync,
   transactionPrintScopeKey,
   transactionStepScopeKey,
 } from './mutation-journal.ts'
+import { recoverProjectedRunsAsync } from './run-store.ts'
 import {
   discardOfflineEntryAsync,
   enqueueOfflineMutationAsync,
@@ -240,15 +240,14 @@ describe('R5.8 — Single Durable Lifecycle, JournalStore.list(prefix), Media/Pr
       ...baseStore,
       data: {
         ...baseStore.data,
-        async putData<T>(key: string, value: T, options?: { readonly ifMatch?: string | null }) {
-          if (
-            failParentConfirmWrite &&
-            key.startsWith('v2|tx-run|') &&
-            JSON.stringify(value).includes('"currentStepIndex":1')
-          ) {
-            throw new Error('Transient SQLite busy error on parent run commit')
+        async listData<T>(prefix: string) {
+          if (failParentConfirmWrite && prefix.startsWith('v2|tx-run|')) {
+            const claims = await baseStore.list('v2|tx-step|')
+            if (claims.some((c) => c.status === 'confirmed')) {
+              throw new Error('Transient SQLite busy error on parent run projection')
+            }
           }
-          return baseStore.data.putData(key, value, options)
+          return baseStore.data.listData<T>(prefix)
         },
       },
     }
@@ -285,7 +284,7 @@ describe('R5.8 — Single Durable Lifecycle, JournalStore.list(prefix), Media/Pr
 
     // Once storage recovers, reload/recovery promotes the confirmed step to completed and releases the receipt with 0 replays!
     failParentConfirmWrite = false
-    const recovered = await recoverInterruptedRunsAsync('r5-8-retain-tx', baseEnv)
+    const recovered = await recoverProjectedRunsAsync('r5-8-retain-tx', baseEnv)
     expect(recovered).toEqual([])
     expect(await baseStore.read(stepScope)).toBeNull()
     expect(invoke).toHaveBeenCalledTimes(1)
