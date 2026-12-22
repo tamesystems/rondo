@@ -1,11 +1,18 @@
 import { canonicalJson, stableHash64 } from '@tamesystems/durable-effects'
 import { assertNever, type EnterpriseOne } from '@tamesystems/rondo-host'
 
+import {
+  extractBindingExprRefs as eRef,
+  extractTemplateRefs as tRef,
+  type TemplateTokenRef,
+} from './binding-refs.ts'
 import { resolveStackScope } from './scope-key.ts'
 import type {
+  BindingExpr,
   OrchestrationBinding,
   OrchestrationMode,
   StackSpec,
+  TagBindingSpec,
   TransactionSpec,
   TransactionStepSpec,
 } from './spec.ts'
@@ -268,17 +275,92 @@ function canonicalTransactionStepContract(
   }
 }
 
+type DerivedMap = Readonly<Record<string, BindingExpr>>
+type TagMap = Readonly<Record<string, TagBindingSpec>>
+type Ref = TemplateTokenRef
+const readOwn = <T>(r: Readonly<Record<string, T>> | undefined, k: string) =>
+  r !== undefined && Object.hasOwn(r, k) ? r[k] : undefined
+const mapRefs = (m?: DerivedMap) => (m ? Object.values(m).flatMap(eRef) : [])
+const rootPaths = (...ps: readonly (string | undefined)[]) =>
+  ps.map(readOptionalTrimmedString).flatMap((p) => (p ? [p.split('.')[0] ?? ''] : []))
+const mkRefs = (refs: readonly Ref[], stateKeys: readonly string[] = [], parentStepId?: string) =>
+  ({ refs, stateKeys, parentStepId }) as const
+
+/** Extracts direct expression refs, state root paths, and parent step ID from a transaction step. */
+export function extractRawTransactionStepRefs(s: TransactionStepSpec) {
+  if (s.kind === 'mediaUpload') {
+    return mkRefs(s.keyInputs.flatMap(eRef))
+  } else if (s.kind === 'printLabel') {
+    return mkRefs([...tRef(s.zplTemplate), ...eRef(s.copies), ...eRef(s.printerEndpoint)])
+  } else if (s.kind === 'freshness') {
+    return mkRefs([...mapRefs(s.inputs), ...eRef(s.message)], rootPaths(s.stagedRowsPath))
+  } else if (s.kind === 'forEach') {
+    const sk = rootPaths(s.rowsPath, s.childRowsPath)
+    const p = readOptionalTrimmedString(s.parentStepId)
+    return mkRefs([...mapRefs(s.inputs), ...mapRefs(s.repeatingInputs)], sk, p)
+  } else if (s.kind === 'orchestration') {
+    const rc = s.reconcile
+    const t = rc?.summaryTemplate ? tRef(rc.summaryTemplate) : []
+    const r = [...mapRefs(s.inputs), ...mapRefs(s.repeatingInputs), ...mapRefs(rc?.inputs), ...t]
+    return mkRefs(r, rootPaths(s.repeatingRowsPath, rc?.baselineRowsPath))
+  }
+  return assertNever(s)
+}
+
+/** Transitively expands `$derived` / `{{derived.*}}` references with cycle protection. */
+export function expandDerivedTokenRefs(
+  refs: readonly Ref[],
+  defs?: DerivedMap,
+  seen: ReadonlySet<string> = new Set(),
+): readonly Ref[] {
+  return !defs
+    ? refs
+    : refs.flatMap((r) => {
+        const d = r.kind === 'derived' && !seen.has(r.name) ? readOwn(defs, r.name) : undefined
+        const next = r.kind === 'derived' ? new Set([...seen, r.name]) : seen
+        return d === undefined ? [r] : [r, ...expandDerivedTokenRefs(eRef(d), defs, next)]
+      })
+}
+
+const pickOwn = <T>(src: Readonly<Record<string, T>> | undefined, ks: ReadonlySet<string>) =>
+  Object.fromEntries(
+    [...ks].flatMap((k) => (readOwn(src, k) !== undefined ? [[k, readOwn(src, k)]] : [])),
+  ) as Readonly<Record<string, T>>
+
+/** Collects transitively referenced `derived` defs and `tagSpecs` across all transaction steps. */
+export function collectTransactionFrozenSpecRefs(
+  steps: readonly TransactionStepSpec[],
+  derived?: DerivedMap,
+  tags?: TagMap,
+) {
+  const exp = steps.flatMap((s) =>
+    expandDerivedTokenRefs(extractRawTransactionStepRefs(s).refs, derived),
+  )
+  const dKeys = new Set(exp.flatMap((r) => (r.kind === 'derived' ? [r.name] : [])))
+  const tKeys = new Set(
+    exp.flatMap((r) => (r.kind === 'tag' || r.kind === 'tagQuality' ? [r.key] : [])),
+  )
+  return { derivedDefs: pickOwn(derived, dKeys), tagSpecs: pickOwn(tags, tKeys) }
+}
+
 /** Computes a deterministic hash of a transaction's ordered step plan and bound orchestrations. */
 export function computeTransactionPlanHash(
   spec: StackSpec,
   transactionId: string,
   transaction: TransactionSpec,
 ): string {
+  const { derivedDefs, tagSpecs } = collectTransactionFrozenSpecRefs(
+    transaction.steps,
+    spec.derived,
+    spec.tags,
+  )
   return stableHash64(
     canonicalJson({
       transactionId,
       offlineQueueable: transaction.offlineQueueable === true,
       steps: transaction.steps.map((step) => canonicalTransactionStepContract(spec, step)),
+      derivedDefs,
+      tagSpecs,
     }),
   )
 }

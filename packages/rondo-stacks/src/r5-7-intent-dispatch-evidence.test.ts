@@ -411,6 +411,7 @@ describe('R5.7: Parse/Type-Enforced Invocation Intent & Unified Fail-Closed Disp
     const haltedRun = await executeJournalRun(initialRun, {
       spec: txSpec,
       transaction: txSpec.transactions!['uploadTx']!,
+      plan,
       e1: e1EmptyUpload,
       env: txEnv,
       blobStore,

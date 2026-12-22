@@ -15,6 +15,7 @@ import { evaluateExpr, evaluateText, type EvalContext } from './eval.ts'
 import {
   buildSessionExecutionEnvelope,
   buildTransactionExecutionEnvelope,
+  computeTransactionPlanHash,
   verifyTransactionExecutionEnvelope,
 } from './execution-envelope.ts'
 import {
@@ -1435,7 +1436,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
           fx.env.now(),
         )
 
-        const result = await executeJournalRun(seededRun, fx.hooks)
+        const result = await executeJournalRun(seededRun, { ...fx.hooks, plan })
         expect(result.status).toBe('paused_unconfirmed')
         expect(result.currentStepIndex).toBe(1)
         expect(result.steps[1]?.status).toBe('uncertain')
@@ -1530,7 +1531,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
         nowMs: fx.env.now(),
       })
 
-      const finished = await executeJournalRun(committed.run, fx.hooks)
+      const finished = await executeJournalRun(committed.run, { ...fx.hooks, plan: idempPlan })
       expect(finished.status).toBe('completed')
       expect(finished.stepOutputs['s1']).toEqual({
         jde__status: 'SUCCESS',
@@ -1605,7 +1606,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
         nowMs: conflictFx.env.now(),
       })
 
-      const halted = await executeJournalRun(cStep1Done, conflictFx.hooks)
+      const halted = await executeJournalRun(cStep1Done, { ...conflictFx.hooks, plan: cPlan })
       expect(halted.status).toBe('paused_unconfirmed')
       expect(halted.steps[1]?.status).toBe('uncertain')
       expect(halted.steps[1]?.attemptId).toBe(blockingRecord.attemptId)
@@ -1801,6 +1802,326 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
 
       const second = await cleanupTerminalRunRecordsAsync(fx.scope, 'run-order', fx.store, fx.env)
       expect(second).toEqual({ deletedPlan: false, deletedSubRecords: 0, releasedClaims: 0 })
+    })
+  })
+
+  describe('A10-6a: immutable run plan freeze (clock, transitive derived, tagSpecs, planHash, plan.steps authority)', () => {
+    function makeFreezeSpec(): { readonly spec: StackSpec; readonly tx: TransactionSpec } {
+      const tx: TransactionSpec = {
+        label: 'Freeze Clock Derived Tag Tx',
+        offlineQueueable: true,
+        steps: [
+          {
+            id: 'postFrozen',
+            label: 'Post Frozen Step',
+            kind: 'orchestration',
+            binding: 'postHeader',
+            inputs: {
+              isoDate: { $today: {} },
+              nextDay: { $today: { offsetDays: 1 } },
+              tmplDate: { $template: 'D:{{today}}' },
+              chainVal: { $derived: 'd1' },
+              strictVal: { $tag: 'strictScale' },
+            },
+          },
+        ],
+      }
+      const spec = {
+        ...makeSpec(tx),
+        tags: {
+          dockScale: { label: 'Dock Scale', mode: 'read', requireGoodQuality: false },
+          strictScale: { label: 'Strict Scale', mode: 'read', requireGoodQuality: true },
+          unusedTag: { label: 'Unused Tag', mode: 'read', requireGoodQuality: false },
+        },
+        derived: {
+          d1: { $template: 'CHAIN-{{derived.d2}}-{{today}}' },
+          d2: { $template: 'W={{tag.dockScale}}' },
+          unusedDerived: { $template: 'UNUSED' },
+        },
+        transactions: { freezeTx: tx },
+      } as unknown as StackSpec
+      return { spec, tx }
+    }
+
+    it('AT1: freezes clock (plan.createdAt), transitive derived chain (d1 -> d2), and referenced tagSpecs against live clock and spec drift', async () => {
+      vi.useFakeTimers()
+      try {
+        const frozenNow = Date.UTC(2026, 12 - 1, 20)
+        vi.setSystemTime(frozenNow)
+
+        const { spec, tx } = makeFreezeSpec()
+        const { store, e1 } = createFixture()
+        const scope: EffectScopeInput = { stackId: spec.meta.id, branchPlant: '00030' }
+        const sessionEnv = buildSessionExecutionEnvelope({
+          spec,
+          enterpriseOne: e1,
+          branchPlant: '00030',
+        })
+        const executionEnvelope = buildTransactionExecutionEnvelope({
+          envelope: sessionEnv,
+          spec,
+          transactionId: 'freezeTx',
+          transaction: tx,
+        })
+        const evalContext: EvalContext = {
+          state: {},
+          user: e1.user,
+          tags: {
+            dockScale: { value: 42.5, quality: 'uncertain', timestamp: frozenNow },
+            strictScale: { value: 99.9, quality: 'bad', timestamp: frozenNow },
+            unusedTag: { value: 7, quality: 'good', timestamp: frozenNow },
+          },
+          tagSpecs: spec.tags,
+          derivedDefs: spec.derived,
+        }
+
+        const plan = buildPersistedRunPlan({
+          runId: 'run-freeze-at1',
+          spec,
+          transactionId: 'freezeTx',
+          transaction: tx,
+          executionEnvelope,
+          evalContext,
+          initialStatus: 'queued',
+          branchPlant: '00030',
+          now: frozenNow,
+        })
+
+        // Persist and reload to verify JSON round-trip preserves frozen derived & tag specs
+        await persistRunPlanOnceAsync(plan, store)
+        const reloaded = await loadSingleProjectedRunAsync(scope, 'run-freeze-at1', store, 'reload')
+        expect(reloaded.status).toBe('ok')
+        if (reloaded.status !== 'ok') {
+          throw new Error('Expected ok reloaded plan')
+        }
+        const loadedPlan = reloaded.plan
+
+        // Advance live wall clock to 2026-12-25 AND mutate live spec derived/tags
+        const driftedNow = Date.UTC(2026, 12 - 1, 25)
+        vi.setSystemTime(driftedNow)
+        const driftedSpec = {
+          ...spec,
+          derived: {
+            d1: { $template: 'DRIFTED-{{derived.d2}}' },
+            d2: { $template: 'MUTATED' },
+          },
+          tags: {
+            dockScale: { label: 'Dock Scale', mode: 'read', requireGoodQuality: true },
+            strictScale: { label: 'Strict Scale', mode: 'read', requireGoodQuality: false },
+          },
+        } as unknown as StackSpec
+
+        // 1. Evaluate with NO meta: strictly uses frozen clock, frozen derived chain, frozen tagSpecs
+        const frozenCtx = buildFrozenEvalContext(loadedPlan, {})
+        expect(evaluateExpr({ $today: {} }, frozenCtx)).toBe('2026-12-20')
+        expect(evaluateExpr({ $today: { offsetDays: 1 } }, frozenCtx)).toBe('2026-12-21')
+        expect(evaluateText({ $template: 'D:{{today}}' }, frozenCtx)).toBe('D:2026-12-20')
+        expect(evaluateExpr({ $derived: 'd1' }, frozenCtx)).toBe('CHAIN-W=42.5-2026-12-20')
+        expect(evaluateExpr({ $tag: 'dockScale' }, frozenCtx)).toBe(42.5)
+        expect(evaluateExpr({ $tag: 'strictScale' }, frozenCtx)).toBeNull()
+        expect(evaluateExpr({ $derived: 'unusedDerived' }, frozenCtx)).toBeUndefined()
+
+        // 2. Evaluate WITH drifted live spec & drifted clock in meta: frozen plan STILL wins!
+        const frozenWithDriftedMeta = buildFrozenEvalContext(
+          loadedPlan,
+          {},
+          {
+            ...driftedSpec,
+            now: new Date(driftedNow),
+          },
+        )
+        expect(evaluateExpr({ $today: {} }, frozenWithDriftedMeta)).toBe('2026-12-20')
+        expect(evaluateText({ $template: 'D:{{today}}' }, frozenWithDriftedMeta)).toBe(
+          'D:2026-12-20',
+        )
+        expect(evaluateExpr({ $derived: 'd1' }, frozenWithDriftedMeta)).toBe(
+          'CHAIN-W=42.5-2026-12-20',
+        )
+        expect(evaluateExpr({ $tag: 'dockScale' }, frozenWithDriftedMeta)).toBe(42.5)
+        expect(evaluateExpr({ $tag: 'strictScale' }, frozenWithDriftedMeta)).toBeNull()
+
+        // 3. Malformed frozenDerivedDefs or frozenTagSpecs in persisted storage fails closed as corrupt
+        const badDerivedKey = runPlanScopeKey(scope, 'run-bad-frozen-derived')
+        await store.data.putData(badDerivedKey, {
+          ...plan,
+          runId: 'run-bad-frozen-derived',
+          frozenDerivedDefs: 'not-a-record',
+        })
+        expect(
+          (await loadSingleProjectedRunAsync(scope, 'run-bad-frozen-derived', store, 'reload'))
+            .status,
+        ).toBe('corrupt')
+        const badTagsKey = runPlanScopeKey(scope, 'run-bad-frozen-tags')
+        await store.data.putData(badTagsKey, {
+          ...plan,
+          runId: 'run-bad-frozen-tags',
+          frozenTagSpecs: { dockScale: 'not-a-tag-spec' },
+        })
+        expect(
+          (await loadSingleProjectedRunAsync(scope, 'run-bad-frozen-tags', store, 'reload')).status,
+        ).toBe('corrupt')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('AT2: invalidates computeTransactionPlanHash when a transitively referenced derived expression or referenced tagSpec changes, while ignoring unreferenced entries', () => {
+      const { spec, tx } = makeFreezeSpec()
+      const baseHash = computeTransactionPlanHash(spec, 'freezeTx', tx)
+
+      // Mutating transitively referenced derived.d2 MUST change planHash
+      const changedTransitiveDerived = {
+        ...spec,
+        derived: {
+          ...spec.derived,
+          d2: { $template: 'W={{tag.dockScale}}-v2' },
+        },
+      } as unknown as StackSpec
+      expect(computeTransactionPlanHash(changedTransitiveDerived, 'freezeTx', tx)).not.toBe(
+        baseHash,
+      )
+
+      // Mutating referenced tagSpec (via transitive d2) MUST change planHash
+      const changedTransitiveTag = {
+        ...spec,
+        tags: {
+          ...spec.tags,
+          dockScale: { label: 'Dock Scale', mode: 'read', requireGoodQuality: true },
+        },
+      } as unknown as StackSpec
+      expect(computeTransactionPlanHash(changedTransitiveTag, 'freezeTx', tx)).not.toBe(baseHash)
+
+      // Mutating directly referenced tagSpec MUST change planHash
+      const changedDirectTag = {
+        ...spec,
+        tags: {
+          ...spec.tags,
+          strictScale: { label: 'Strict Scale', mode: 'read', requireGoodQuality: false },
+        },
+      } as unknown as StackSpec
+      expect(computeTransactionPlanHash(changedDirectTag, 'freezeTx', tx)).not.toBe(baseHash)
+
+      // Mutating unreferenced derived or tag MUST NOT change planHash
+      const changedUnreferenced = {
+        ...spec,
+        derived: { ...spec.derived, unusedDerived: { $template: 'CHANGED-UNUSED' } },
+        tags: {
+          ...spec.tags,
+          unusedTag: { label: 'Changed Unused', mode: 'read', requireGoodQuality: true },
+        },
+      } as unknown as StackSpec
+      expect(computeTransactionPlanHash(changedUnreferenced, 'freezeTx', tx)).toBe(baseHash)
+    })
+
+    it('AT3: executeJournalRun iterates plan.steps as single authority by planStep.stepId and halts cleanly when a planned step is missing', async () => {
+      const stepA: TransactionSpec['steps'][number] = {
+        id: 'stepA',
+        label: 'Step A',
+        kind: 'orchestration',
+        binding: 'postHeader',
+        inputs: { tag: 'A' },
+      }
+      const stepB: TransactionSpec['steps'][number] = {
+        id: 'stepB',
+        label: 'Step B',
+        kind: 'orchestration',
+        binding: 'postPallet',
+        inputs: { tag: 'B' },
+      }
+      // Plan was built with order [stepB, stepA], while live transaction.steps has [stepA, stepB]
+      const planTx: TransactionSpec = { label: 'Plan Order Tx', steps: [stepB, stepA] }
+      const reorderedTx: TransactionSpec = { label: 'Plan Order Tx', steps: [stepA, stepB] }
+
+      const fx = createFixture()
+      const blobStore = createMemoryBlobStore(fx.env.now)
+      const spec = {
+        ...makeSpec(reorderedTx),
+        transactions: { orderTx: reorderedTx },
+      } as unknown as StackSpec
+      const plan = buildPersistedRunPlan({
+        runId: 'run-plan-order',
+        spec,
+        executionEnvelope: buildTransactionExecutionEnvelope({
+          spec,
+          enterpriseOne: fx.e1,
+          transactionId: 'orderTx',
+          transaction: planTx,
+        }),
+        transactionId: 'orderTx',
+        transaction: planTx,
+        evalContext: { state: {}, user: fx.e1.user },
+        initialStatus: 'running',
+        now: fx.env.now(),
+      })
+      const { run: initialRun } = await createRunPlanAsync(plan, fx.env)
+      const dispatchedOrder: string[] = []
+      const invokeMutationStep = vi.fn(async (binding: { readonly name: string }) => {
+        dispatchedOrder.push(binding.name)
+        return {
+          kind: 'replied' as const,
+          mode: 'mutation' as const,
+          reply: { jde__status: 'SUCCESS', ok: true },
+          extracted: { ok: true },
+          outcome: { status: 'success' as const, message: 'OK', rawBody: '{}' },
+        }
+      })
+
+      const finished = await executeJournalRun(initialRun, {
+        spec,
+        transaction: reorderedTx,
+        plan,
+        e1: fx.e1,
+        env: fx.env,
+        blobStore,
+        getEvalContext: (stepOutputs) => buildFrozenEvalContext(plan, stepOutputs),
+        invokeQueryStep: vi.fn(),
+        invokeMutationStep,
+        onApplyTargetState: vi.fn(),
+        onRunUpdated: vi.fn(),
+      })
+
+      expect(finished.status).toBe('completed')
+      // Followed plan.steps ([stepB -> ORCH_POST_PLT, stepA -> ORCH_POST_HDR]), NOT reorderedTx ([stepA, stepB])!
+      expect(dispatchedOrder).toEqual(['ORCH_POST_PLT', 'ORCH_POST_HDR'])
+
+      // Missing step in hooks.transaction.steps halts cleanly with zero remote dispatches
+      const missingTx: TransactionSpec = { label: 'Missing Step Tx', steps: [stepA] }
+      const fx2 = createFixture()
+      const planWithMissing = buildPersistedRunPlan({
+        runId: 'run-missing-step',
+        spec,
+        executionEnvelope: buildTransactionExecutionEnvelope({
+          spec,
+          enterpriseOne: fx2.e1,
+          transactionId: 'orderTx',
+          transaction: planTx,
+        }),
+        transactionId: 'orderTx',
+        transaction: planTx,
+        evalContext: { state: {}, user: fx2.e1.user },
+        initialStatus: 'running',
+        now: fx2.env.now(),
+      })
+      const { run: missingInitial } = await createRunPlanAsync(planWithMissing, fx2.env)
+      const invokeMissing = vi.fn()
+      const halted = await executeJournalRun(missingInitial, {
+        spec,
+        transaction: missingTx,
+        plan: planWithMissing,
+        e1: fx2.e1,
+        env: fx2.env,
+        blobStore: createMemoryBlobStore(fx2.env.now),
+        getEvalContext: (stepOutputs) => buildFrozenEvalContext(planWithMissing, stepOutputs),
+        invokeQueryStep: vi.fn(),
+        invokeMutationStep: invokeMissing,
+        onApplyTargetState: vi.fn(),
+        onRunUpdated: vi.fn(),
+      })
+
+      expect(halted.status).toBe('paused_failed')
+      expect(halted.steps[0]?.status).toBe('rejected')
+      expect(halted.steps[0]?.message).toContain('stepB')
+      expect(invokeMissing).not.toHaveBeenCalled()
     })
   })
 })

@@ -685,6 +685,7 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     const finished = await executeJournalRun(recovered[0]!, {
       spec: orchSpec,
       transaction: orchSpec.transactions!['orderTx']!,
+      plan,
       e1,
       env,
       blobStore: createMemoryBlobStore(env.now),

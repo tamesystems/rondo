@@ -211,6 +211,7 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
     const runPromise = executeJournalRun(initialRun, {
       spec,
       transaction: tx,
+      plan,
       e1,
       env,
       blobStore: createMemoryBlobStore(env.now),
@@ -374,6 +375,7 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
       const finalRun = await executeJournalRun(initialRun, {
         spec,
         transaction: tx,
+        plan,
         e1,
         env,
         blobStore,

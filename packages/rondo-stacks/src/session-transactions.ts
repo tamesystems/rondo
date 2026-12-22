@@ -298,13 +298,14 @@ function buildTransactionHooks(
   return {
     spec,
     transaction,
+    plan,
     e1,
     env: host.env,
     blobStore,
     beforeStepSend: () => ticket.isCurrent(),
     getActiveRuns: () => host.getJournalRuns(),
     getEvalContext: (steps: Readonly<Record<string, unknown>>) =>
-      RP.buildFrozenEvalContext(plan, steps, { ...spec, now: new Date(host.env.now()) }),
+      RP.buildFrozenEvalContext(plan, steps, spec),
     invokeQueryStep: (
       binding: QueryBinding,
       resolvedInputs: Readonly<Record<string, unknown>>,

@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { createMemoryBlobStore } from './blob-store.ts'
 import {
   createMemoryStackRuntimeEnv,
+  createMemoryTagBridge,
   StackSession,
   transactionBlobScopeKey,
   transactionStepScopeKey,
@@ -994,5 +995,159 @@ describe('A10-1c: Dekker onClaimed head fence, full-scope halt projection, stric
     expect(ids).toContain('tx-orphan-99')
     expect(session2.snapshot.notice?.status).toBe('unknown')
     expect(session2.snapshot.notice?.headline).toBe('Unconfirmed transaction step requires review')
+  })
+})
+
+describe('A10-6a: end-to-end frozen clock ($today), transitive derived, tagSpecs, and planHash invalidation in StackSession', () => {
+  it('replays queued transaction against frozen plan clock ($today), transitive derived chain, and tagSpecs after clock advances, and blocks resume when referenced derived or tagSpec changes', async () => {
+    let clock = Date.UTC(2026, 12 - 1, 20)
+    const now = () => clock
+    const store = createMemoryJournalStore()
+    const blobStore = createMemoryBlobStore(now)
+    const base = createMemoryStackRuntimeEnv('a10-6a-freeze-e2e', { effectMode: 'live' })
+    const env: StackRuntimeEnv = {
+      ...base,
+      now,
+      journalStore: store,
+      blobStore: () => blobStore,
+      mutationDurability: 'strict',
+      targetIdentity: 'ais-a10-6a',
+    }
+
+    const baseSpec: StackSpec = {
+      version: 1,
+      meta: { id: 'a10-6a-spec', title: 'A10-6a Freeze Spec' },
+      orchestrations: {
+        postStep: {
+          name: 'ORCH_POST_FREEZE',
+          label: 'Post Freeze',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+          offlineQueueable: true,
+        },
+        postStep2: {
+          name: 'ORCH_POST_FREEZE_2',
+          label: 'Post Freeze 2',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+          offlineQueueable: true,
+        },
+      },
+      tags: {
+        dockScale: { label: 'Dock Scale', mode: 'read', requireGoodQuality: false },
+      },
+      derived: {
+        d1: { $template: '{{derived.d2}}|{{today}}' },
+        d2: { $template: 'W={{tag.dockScale}}' },
+      },
+      transactions: {
+        frozenTx: {
+          label: 'Frozen Clock & Derived Tx',
+          offlineQueueable: true,
+          steps: [
+            {
+              id: 's1',
+              label: 'Step 1',
+              kind: 'orchestration',
+              binding: 'postStep',
+              inputs: {
+                TxDate: { $today: {} },
+                Summary: { $derived: 'd1' },
+                Weight: { $tag: 'dockScale' },
+              },
+            },
+            {
+              id: 's2',
+              label: 'Step 2',
+              kind: 'orchestration',
+              binding: 'postStep2',
+              inputs: {
+                Summary: { $derived: 'd1' },
+              },
+            },
+          ],
+        },
+      },
+      initialState: {},
+      initialCard: 'main',
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+
+    const sentPayloads: Record<string, unknown>[] = []
+    let failStep2 = false
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920' },
+      client: {
+        invoke: async (name, payload) => {
+          sentPayloads.push({ name, ...readPayloadInputsMap(payload) })
+          if (name === 'ORCH_POST_FREEZE_2' && failStep2) {
+            return { jde__status: 'ERROR', message: 'Temporary step 2 failure' }
+          }
+          return { jde__status: 'SUCCESS', ok: true }
+        },
+      },
+    }
+
+    // 1. Queue offline at 2026-12-20 with uncertain-quality tag allowed by requireGoodQuality: false
+    const session = new StackSession(() => {}, env)
+    session.sync(baseSpec, e1)
+    session.setTagBridge(
+      createMemoryTagBridge({
+        dockScale: { value: 42.5, quality: 'uncertain', timestamp: clock },
+      }),
+    )
+    const queued = await session.runTransaction('frozenTx', { forceOfflineQueue: true })
+    expect(queued?.status).toBe('queued')
+
+    // Move live wall clock to 2026-12-25 before syncing -> MUST still dispatch frozen 2026-12-20!
+    clock = Date.UTC(2026, 12 - 1, 25)
+    const synced = await session.syncQueuedTransactions()
+    expect(synced).toHaveLength(1)
+    expect(synced[0]?.status).toBe('completed')
+    expect(sentPayloads).toEqual([
+      {
+        name: 'ORCH_POST_FREEZE',
+        TxDate: '2026-12-20',
+        Summary: 'W=42.5|2026-12-20',
+        Weight: '42.5',
+      },
+      {
+        name: 'ORCH_POST_FREEZE_2',
+        Summary: 'W=42.5|2026-12-20',
+      },
+    ])
+
+    // 2. Start a run that pauses on step 2, then mutate transitive derived.d2 or referenced tagSpec -> resume MUST be blocked by planHash mismatch!
+    failStep2 = true
+    const paused = (await session.runTransaction('frozenTx'))!
+    expect(paused.status).toBe('paused_failed')
+    const countBeforeResume = sentPayloads.length
+
+    const editedDerivedSpec: StackSpec = {
+      ...baseSpec,
+      derived: {
+        ...baseSpec.derived,
+        d2: { $template: 'W={{tag.dockScale}}-EDITED' },
+      },
+    }
+    failStep2 = false
+    session.sync(editedDerivedSpec, e1)
+    const blockedResume = await session.resumeJournalRun(paused.runId)
+    expect(blockedResume).toBeUndefined()
+    expect(sentPayloads.length).toBe(countBeforeResume)
+    expect(session.snapshot.notice?.status).toBe('failure')
+    expect(session.snapshot.notice?.guidance).toMatch(/transaction plan changed/i)
+
+    const editedTagSpec: StackSpec = {
+      ...baseSpec,
+      tags: {
+        dockScale: { label: 'Dock Scale', mode: 'read', requireGoodQuality: true },
+      },
+    }
+    session.sync(editedTagSpec, e1)
+    const blockedTagResume = await session.resumeJournalRun(paused.runId)
+    expect(blockedTagResume).toBeUndefined()
+    expect(sentPayloads.length).toBe(countBeforeResume)
+    expect(session.snapshot.notice?.guidance).toMatch(/transaction plan changed/i)
   })
 })

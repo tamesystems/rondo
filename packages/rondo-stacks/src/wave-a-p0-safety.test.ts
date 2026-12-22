@@ -353,10 +353,28 @@ describe('Wave A P0 safety & integrity invariants', () => {
     }
     const { env: cleanEnv } = createAsyncEnv()
     const invoke2 = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
+    const e1ForDirect = makeE1('USER_A', 'JDV920', invoke2)
+    const directPlan = buildPersistedRunPlan({
+      runId: 'tx-dispatched',
+      spec,
+      executionEnvelope: buildTransactionExecutionEnvelope({
+        spec,
+        enterpriseOne: e1ForDirect,
+        transactionId: 'postTx',
+        transaction: spec.transactions!.postTx!,
+      }),
+      transactionId: 'postTx',
+      transaction: spec.transactions!.postTx!,
+      evalContext: session.context(),
+      blobRefs: [],
+      initialStatus: 'running',
+      now: 200,
+    })
     const halted = await executeJournalRun(forcedDispatched, {
       spec,
       transaction: spec.transactions!.postTx!,
-      e1: makeE1('USER_A', 'JDV920', invoke2),
+      plan: directPlan,
+      e1: e1ForDirect,
       env: cleanEnv,
       blobStore: resolveBlobStore(cleanEnv),
       getEvalContext: () => session.context(),

@@ -1,6 +1,5 @@
 import * as DE from '@tamesystems/durable-effects'
-import { assertNever } from '@tamesystems/rondo-host'
-import * as BR from './binding-refs.ts'
+import type * as BR from './binding-refs.ts'
 import type { StackRuntimeEnv as Env } from './bulk-recovery.ts'
 import type { EvalContext } from './eval.ts'
 import * as EE from './execution-envelope.ts'
@@ -59,6 +58,8 @@ export type FrozenRunInputs = Pick<EvalContext, FK>
 export type PersistedRunPlan = PR.ImmutableRunPlan & {
   readonly schemaVersion: typeof EE.EXECUTION_ENVELOPE_SCHEMA_VERSION
   readonly frozenInputs: FrozenRunInputs
+  readonly frozenDerivedDefs?: Defs | undefined
+  readonly frozenTagSpecs?: RO<Spec.TagBindingSpec> | undefined
 }
 export type FrozenEvalSpecMeta = Partial<Pick<Spec.StackSpec, 'tags' | 'derived'>> &
   Pick<EvalContext, 'tagSpecs' | 'derivedDefs' | 'item' | 'now'>
@@ -90,7 +91,6 @@ const CORRUPT = 'Durable transaction journal contains malformed run plan or sub-
 const { EXECUTION_ENVELOPE_SCHEMA_VERSION: VER, isTransactionExecutionEnvelope: isTxEnv } = EE
 const { freezeCanonicalJson: freeze, isBlockingStatus: isBlk } = DE
 const { effectScopeKey: key, effectScopePrefix: pfx, matchEffectScopeKey: matchKey } = SK
-const { extractBindingExprRefs: eRef, extractTemplateRefs: tRef } = BR
 const { putJournalIndexRecord: putIdx, getJournalIndexRecord: getIdx } = MCJ
 const { listJournalIndexRecords: listIdx, deleteJournalIndexRecord: delIdx } = MCJ
 const relTerm = MCJ.bestEffortReleaseTerminalRecord
@@ -101,8 +101,6 @@ const isIdx = (v: unknown) => Number.isInteger(v) && (v as number) >= 0
 const root = (p: string) => p.trim().split('.')[0] ?? ''
 const own = <T>(r: RO<T> | undefined, k: string) => (r && Object.hasOwn(r, k) ? r[k] : undefined)
 const ok = (r: Rec, ks: string, f: (v: unknown) => unknown) => ks.split(',').every((x) => !!f(r[x]))
-const r1 = (a?: Defs) => (a ? Object.values(a).flatMap(eRef) : [])
-const paths = (...ps: (string | undefined)[]) => ps.map(trim).flatMap((p) => (p ? [root(p)] : []))
 const bad = (message: string) => ({ status: 'corrupt' as const, message })
 function pick<T>(m: RO<T> | undefined, ks: Set<string>) {
   const ent = [...ks].flatMap((x) => (own(m, x) !== undefined ? [[x, own(m, x)]] : []))
@@ -115,45 +113,18 @@ export const runUnitManifestScopeKey = (s: S, r: string, t: string) =>
 export const runLocalStepScopeKey = (s: S, r: string, t: string) => key('tx-run', s, r, 'local', t)
 export const runOutputRepairScopeKey = (s: S, r: string, t: string, u?: string) =>
   u !== undefined ? key('tx-run', s, r, 'repair', t, u) : key('tx-run', s, r, 'repair', t)
-const rr = (r: readonly Ref[], sk: readonly string[] = [], p?: string) => [r, sk, p] as const
-function rawRefs(s: Step) {
-  if (s.kind === 'mediaUpload') {
-    return rr(s.keyInputs.flatMap(eRef))
-  } else if (s.kind === 'printLabel') {
-    return rr([...tRef(s.zplTemplate), ...eRef(s.copies), ...eRef(s.printerEndpoint)])
-  } else if (s.kind === 'freshness') {
-    return rr([...r1(s.inputs), ...eRef(s.message)], paths(s.stagedRowsPath))
-  } else if (s.kind === 'forEach') {
-    const sk = paths(s.rowsPath, s.childRowsPath)
-    return rr([...r1(s.inputs), ...r1(s.repeatingInputs)], sk, trim(s.parentStepId))
-  } else if (s.kind === 'orchestration') {
-    const rc = s.reconcile
-    const t = rc?.summaryTemplate ? tRef(rc.summaryTemplate) : []
-    const r = [...r1(s.inputs), ...r1(s.repeatingInputs), ...r1(rc?.inputs), ...t]
-    return rr(r, paths(s.repeatingRowsPath, rc?.baselineRowsPath))
-  }
-  return assertNever(s)
-}
-function expand(refs: readonly Ref[], defs?: Defs, seen = new Set<string>()): readonly Ref[] {
-  return !defs
-    ? refs
-    : refs.flatMap((r) => {
-        const d = r.kind === 'derived' && !seen.has(r.name) ? own(defs, r.name) : undefined
-        const next = r.kind === 'derived' ? new Set([...seen, r.name]) : seen
-        return d === undefined ? [r] : [r, ...expand(eRef(d), defs, next)]
-      })
-}
 export function extractStepDependencies(step: Step, defs?: Defs): readonly string[] {
-  const [refs, , p] = rawRefs(step)
-  const ids = [p, ...expand(refs, defs).flatMap((x) => (x.kind === 'step' ? [root(x.path)] : []))]
+  const { refs, parentStepId: p } = EE.extractRawTransactionStepRefs(step)
+  const exp = EE.expandDerivedTokenRefs(refs, defs)
+  const ids = [p, ...exp.flatMap((x) => (x.kind === 'step' ? [root(x.path)] : []))]
   return [...new Set(ids.filter((id): id is string => !!id && id !== step.id))]
 }
 const tagKey = (r: Ref) => (r.kind === 'tag' || r.kind === 'tagQuality' ? [r.key] : [])
 function freezeInputs(steps: readonly Step[], ctx: EvalContext, defs?: Defs): FrozenRunInputs {
-  const allR = steps.map(rawRefs)
-  const refs = allR.flatMap(([r]) => expand(r, defs))
+  const allR = steps.map(EE.extractRawTransactionStepRefs)
+  const refs = allR.flatMap((x) => EE.expandDerivedTokenRefs(x.refs, defs))
   const stateRefs = refs.flatMap((r) => (r.kind === 'state' ? [r.rootKey] : []))
-  const sk = new Set([...allR.flatMap((x) => x[1]), ...stateRefs])
+  const sk = new Set([...allR.flatMap((x) => x.stateKeys), ...stateRefs])
   const tags = pick(ctx.tags, new Set(refs.flatMap(tagKey)))
   const lastResponse = refs.some((r) => r.kind === 'response') ? ctx.lastResponse : undefined
   const outTags = Object.keys(tags).length ? tags : undefined
@@ -165,7 +136,9 @@ export function buildPersistedRunPlan(o: BuildPersistedRunPlanOptions): Plan & {
   readonly planHash: string
 } {
   const { executionEnvelope: env, transaction: tx, spec, runId, transactionId, initialStatus } = o
-  const deps = tx.steps.map((s) => extractStepDependencies(s, spec.derived))
+  const defs = spec.derived ?? o.evalContext.derivedDefs
+  const tagSpecMap = spec.tags ?? o.evalContext.tagSpecs
+  const deps = tx.steps.map((s) => extractStepDependencies(s, defs))
   const steps: PR.ImmutableRunPlanStep[] = tx.steps.map((s, i) => {
     const reqOut = s.kind === 'orchestration' && deps.slice(i + 1).some((d) => d.includes(s.id))
     const reqId = s.kind === 'forEach' && !!trim(s.serverIdPath)
@@ -177,12 +150,17 @@ export function buildPersistedRunPlan(o: BuildPersistedRunPlanOptions): Plan & {
   const blobRefs = (o.blobRefs ?? []).map((b) => pick(b as unknown as Rec, BKS) as PlanBlobRef)
   const a = { schemaVersion: VER, runId, specId: spec.meta.id, branchPlant, executionEnvelope: env }
   const b = { planHash: env.planHash, transactionId, label: tx.label, initialStatus }
-  const frozenInputs = freezeInputs(tx.steps, o.evalContext, spec.derived)
-  return freeze({ ...a, ...b, steps, blobRefs, frozenInputs, createdAt: o.now })
+  const { derivedDefs: frozenDerivedDefs, tagSpecs: frozenTagSpecs } =
+    EE.collectTransactionFrozenSpecRefs(tx.steps, defs, tagSpecMap)
+  const frozenInputs = freezeInputs(tx.steps, o.evalContext, defs)
+  const frozen = { frozenInputs, frozenDerivedDefs, frozenTagSpecs }
+  return freeze({ ...a, ...b, steps, blobRefs, ...frozen, createdAt: o.now })
 }
 export function buildFrozenEvalContext(p: Plan, steps: RO<unknown>, m?: FrozenEvalSpecMeta) {
-  const [tagSpecs, derivedDefs] = [m?.tagSpecs ?? m?.tags, m?.derivedDefs ?? m?.derived]
-  return { ...p.frozenInputs, steps, tagSpecs, derivedDefs, item: m?.item, now: m?.now }
+  const tagSpecs = p.frozenTagSpecs ?? m?.tagSpecs ?? m?.tags
+  const derivedDefs = p.frozenDerivedDefs ?? m?.derivedDefs ?? m?.derived
+  const meta = { tagSpecs, derivedDefs, item: m?.item, now: new Date(p.createdAt) }
+  return { ...p.frozenInputs, steps, ...meta }
 }
 const put = (store: St, scopeKey: string, payload: unknown, ifMatch: string | null) =>
   putIdx({ store, scopeKey, payload, ifMatch })
@@ -290,9 +268,14 @@ const okEnv = (r: Rec) => {
     ? r['planHash'] === undefined || isStr(r['planHash'])
     : isTxEnv(env) && r['planHash'] === env.planHash
 }
+const okOptRec = (v: unknown, vals?: (x: unknown) => boolean) =>
+  v === undefined || (isRec(v) && (!vals || Object.values(v).every(vals)))
+const okSpecFreeze = (r: Rec) =>
+  okOptRec(r['frozenDerivedDefs']) && okOptRec(r['frozenTagSpecs'], isRec)
 function parsePlan(raw: unknown, id: string): Plan | undefined {
   const okA = isRec(raw) && isArr(raw['steps'], okStep) && isArr(raw['blobRefs'], okBlob)
-  const okP = okA && okEnv(raw) && okM(raw, id) && okM2(raw) && okFr(raw['frozenInputs'])
+  const okP =
+    okA && okEnv(raw) && okM(raw, id) && okM2(raw) && okFr(raw['frozenInputs']) && okSpecFreeze(raw)
   return okP ? freeze(raw as unknown as Plan) : undefined
 }
 const putRec = <T>(m: Record<string, T>, k: string, v: unknown) => ((m[k] = v as T), true)

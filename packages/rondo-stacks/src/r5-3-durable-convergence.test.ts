@@ -37,7 +37,7 @@ import {
   putLocalStepReceiptAsync,
   runLocalStepScopeKey,
 } from './run-plan.ts'
-import { createRunPlanAsync } from './run-store.ts'
+import { createRunPlanAsync, projectScopeRunsAsync } from './run-store.ts'
 import { runStackScript } from './script-runner.ts'
 
 function makeEnvWithStorage(options?: {
@@ -369,9 +369,11 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     expect(persistedClaim?.status).toBe('uncertain')
 
     // Re-running executeJournalRun directly without reconciling MUST NOT double-dispatch L2!
+    const { plans } = await projectScopeRunsAsync(txSpec.meta.id, env, 'live')
     const directRes = await executeJournalRun(paused!, {
       spec: txSpec,
       transaction: txSpec.transactions!.batchTx!,
+      plan: plans[paused!.runId]!,
       e1,
       env,
       blobStore: resolveBlobStore(env),

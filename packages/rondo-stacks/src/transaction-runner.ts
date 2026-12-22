@@ -45,7 +45,7 @@ import { buildOrchestrationPayload, validateRepeatingPayloadLimits } from './pay
 import { freezeJsonClone } from './prepared-dispatch.ts'
 import { areStepPrerequisitesConfirmed, type ImmutableRunPlan } from './project-run.ts'
 import { runChildEffect, type RunChildEffectResult } from './run-child-effect.ts'
-import { extractStepDependencies } from './run-plan.ts'
+import type { PersistedRunPlan } from './run-plan.ts'
 import * as RS from './run-store.ts'
 import type {
   MutationBinding,
@@ -76,6 +76,7 @@ const runRetainedEffect: typeof runDurableEffect = (opts) =>
 export interface TransactionExecutionHooks {
   readonly spec: StackSpec
   readonly transaction: TransactionSpec
+  readonly plan: PersistedRunPlan
   readonly e1: EnterpriseOne
   readonly env: StackRuntimeEnv
   readonly blobStore: StackBlobStore
@@ -795,31 +796,21 @@ async function dispatchTransactionStep(
  * to auto-dispatch any step or sub-unit whose journal status is still in-flight or uncertain.
  */
 function findMissingDependentStepOutput(
-  step: TransactionStepSpec,
+  planStep: ImmutableRunPlan['steps'][number],
   run: JournalRunRecord,
-  hooks: TransactionExecutionHooks,
+  plan: ImmutableRunPlan,
 ): string | undefined {
-  const dependsOnStepIds = extractStepDependencies(step, hooks.spec.derived)
-  if (dependsOnStepIds.length === 0) {
+  if (planStep.dependsOnStepIds.length === 0) {
     return undefined
   }
-  const planStep = {
-    stepId: step.id,
-    label: step.label,
-    kind: step.kind,
-    requiresStepOutput: false,
-    requiresServerId: false,
-    dependsOnStepIds,
-  }
-  const plan: ImmutableRunPlan = { ...run, initialStatus: 'running', steps: [planStep] }
-  const prereqs = areStepPrerequisitesConfirmed(plan, run, step.id)
+  const prereqs = areStepPrerequisitesConfirmed(plan, run, planStep.stepId)
   if (prereqs.ok) {
     return undefined
   }
   const dep = run.steps.find((entry) => entry.stepId === prereqs.missingStepId)
   return dep?.status !== 'confirmed'
-    ? `Dependent step "${step.label}" requires confirmed prerequisite step "${prereqs.missingStepId}".`
-    : `Dependent step "${step.label}" references output from confirmed step "${prereqs.missingStepId}", which is missing.`
+    ? `Dependent step "${planStep.label}" requires confirmed prerequisite step "${prereqs.missingStepId}".`
+    : `Dependent step "${planStep.label}" references output from confirmed step "${prereqs.missingStepId}", which is missing.`
 }
 
 function hasStepInFlightPriorWork(
@@ -852,24 +843,43 @@ function hasStepInFlightPriorWork(
   )
 }
 
+function validatePlannedStep(
+  planStep: ImmutableRunPlan['steps'][number],
+  step: TransactionStepSpec | undefined,
+  run: JournalRunRecord,
+  hooks: TransactionExecutionHooks,
+) {
+  if (step === undefined || step.kind !== planStep.kind) {
+    const message = `Planned step "${planStep.stepId}" is missing from transaction "${hooks.plan.transactionId}".`
+    return { ok: false as const, isUnknown: false, message }
+  }
+  const missing = findMissingDependentStepOutput(planStep, run, hooks.plan)
+  if (missing !== undefined) {
+    return { ok: false as const, isUnknown: true, message: missing }
+  }
+  return { ok: true as const, step }
+}
+
 export async function executeJournalRun(
   initialRun: JournalRunRecord,
   hooks: TransactionExecutionHooks,
 ): Promise<JournalRunRecord> {
   let run = initialRun
   let activeHeadEpoch: number | undefined
-  for (let i = run.currentStepIndex; i < hooks.transaction.steps.length; i += 1) {
+  const stepsById = new Map(hooks.transaction.steps.map((s) => [s.id, s]))
+  for (let i = run.currentStepIndex; i < hooks.plan.steps.length; i += 1) {
     if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
       return run
     }
-    const step = hooks.transaction.steps[i]
-    if (step === undefined) {
+    const planStep = hooks.plan.steps[i]
+    if (planStep === undefined) {
       continue
     }
-    const missingOutputReason = findMissingDependentStepOutput(step, run, hooks)
-    if (missingOutputReason !== undefined) {
-      return (await haltStepRun(run, i, true, missingOutputReason, hooks)).run
+    const ready = validatePlannedStep(planStep, stepsById.get(planStep.stepId), run, hooks)
+    if (!ready.ok) {
+      return (await haltStepRun(run, i, ready.isUnknown, ready.message, hooks)).run
     }
+    const { step } = ready
     if (hasStepInFlightPriorWork(run, step, run.steps[i])) {
       return (
         await haltStepRun(

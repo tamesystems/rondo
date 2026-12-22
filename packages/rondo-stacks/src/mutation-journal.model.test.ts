@@ -16,7 +16,7 @@ import {
   type StackSpec,
 } from './core.ts'
 import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
-import { buildPersistedRunPlan } from './run-plan.ts'
+import { buildPersistedRunPlan, type PersistedRunPlan } from './run-plan.ts'
 import {
   createRunPlanAsync,
   discardRunPlanAsync,
@@ -169,6 +169,7 @@ const TWO_STEP_SPEC: StackSpec = {
 interface JournalHarness {
   readonly env: StackRuntimeEnv
   run: JournalRunRecord | undefined
+  plan: PersistedRunPlan | undefined
   step1Calls: number
   step2Calls: number
 }
@@ -180,6 +181,7 @@ function makeHooks(
   return {
     spec: TWO_STEP_SPEC,
     transaction: TWO_STEP_SPEC.transactions!['twoStep']!,
+    plan: harness.plan!,
     e1: {
       user: { userId: 'MBT', environment: 'JDV920' },
       client: {
@@ -244,6 +246,7 @@ describe('MutationJournal Saga — XState v6 Model-Based & Property Tests', () =
         const h: JournalHarness = {
           env: makeMemoryEnv(),
           run: undefined,
+          plan: undefined,
           step1Calls: 0,
           step2Calls: 0,
         }
@@ -274,11 +277,15 @@ describe('MutationJournal Saga — XState v6 Model-Based & Property Tests', () =
         return {
           events: {
             START_STEP1_OK_STEP2_FAIL: async () => {
-              const { run: initial } = await createRunPlanAsync(makePlan(), h.env)
+              const plan = makePlan()
+              h.plan = plan
+              const { run: initial } = await createRunPlanAsync(plan, h.env)
               h.run = await executeJournalRun(initial, makeHooks(h, { s1: 'ok', s2: 'fail' }))
             },
             START_STEP1_CRASH: async () => {
-              await createRunPlanAsync(makePlan(), h.env)
+              const plan = makePlan()
+              h.plan = plan
+              await createRunPlanAsync(plan, h.env)
               const store = createStackMutationJournalStore(h.env)
               await store.claim({
                 scopeKey: transactionStepScopeKey(TWO_STEP_SPEC.meta.id, 'run-1', 's1'),

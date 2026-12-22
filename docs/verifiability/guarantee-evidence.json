@@ -774,6 +774,22 @@
           {
             "file": "packages/rondo-ignition-web/src/gateway-cas-conformance.test.ts",
             "name": "A10-4b AT3: surfaces corruptReason on non-string GET value and never silently drops malformed LIST entries"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-plan.test.ts",
+            "name": "AT1: freezes clock (plan.createdAt), transitive derived chain (d1 -> d2), and referenced tagSpecs against live clock and spec drift"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-plan.test.ts",
+            "name": "AT2: invalidates computeTransactionPlanHash when a transitively referenced derived expression or referenced tagSpec changes, while ignoring unreferenced entries"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-plan.test.ts",
+            "name": "AT3: executeJournalRun iterates plan.steps as single authority by planStep.stepId and halts cleanly when a planned step is missing"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "replays queued transaction against frozen plan clock ($today), transitive derived chain, and tagSpecs after clock advances, and blocks resume when referenced derived or tagSpec changes"
           }
         ],
         "steps": [
@@ -812,6 +828,22 @@
           {
             "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
             "name": "AT1.2: evaluates queued and resumed transactions against deeply frozen external inputs with zero drift from mutated live session.state"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "replays queued transaction against frozen plan clock ($today), transitive derived chain, and tagSpecs after clock advances, and blocks resume when referenced derived or tagSpec changes"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-plan.test.ts",
+            "name": "AT1: freezes clock (plan.createdAt), transitive derived chain (d1 -> d2), and referenced tagSpecs against live clock and spec drift"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-plan.test.ts",
+            "name": "AT2: invalidates computeTransactionPlanHash when a transitively referenced derived expression or referenced tagSpec changes, while ignoring unreferenced entries"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-plan.test.ts",
+            "name": "AT3: executeJournalRun iterates plan.steps as single authority by planStep.stepId and halts cleanly when a planned step is missing"
           },
           {
             "file": "apps/studio/app/stacks/studio-auth.test.ts",
