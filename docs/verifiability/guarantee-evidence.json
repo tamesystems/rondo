@@ -681,6 +681,22 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/op1-d4b-compare-tools-ui.test.tsx",
+            "name": "identifies both live connections and reads the selected source for the report"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d4b-compare-tools-ui.test.tsx",
+            "name": "blocks missing endpoints, normalized self-comparisons and offline targets before reading"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d4b-compare-tools-ui.test.tsx",
+            "name": "launches native tools at the safe home origin and opens Scheduler and both ZIP actions"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d4b-compare-tools-ui.test.tsx",
+            "name": "uses the monitor origin when needed and disables unsupported and offline tools with reasons"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/op1-d4a-compare-tools.test.ts",
             "name": "rejects credentials, controls, malformed authorities and unknown JAS targets"
           },

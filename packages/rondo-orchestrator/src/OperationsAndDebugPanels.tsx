@@ -1,6 +1,7 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import {
+  ActionLink,
   Banner,
   Button,
   color,
@@ -27,6 +28,7 @@ import type {
   JdeObjectTouchpoint,
   OrchestrationNarrativeSummary,
 } from './explorer.ts'
+import type { ToolsLauncherItem } from './tools-launcher.ts'
 import type { SchedulerServiceRow, SchedulerViewState } from './scheduler-view-model.ts'
 import type { OrchestrationTestCase, TestCaseRunResult } from './test-suites.ts'
 
@@ -470,9 +472,8 @@ export interface OperationsTabProps {
   readonly failedRuns: readonly FailedRunRecord[]
   readonly isLiveMode: boolean
   readonly readOnlyEnv?: string | undefined
-  readonly monitorUrl?: string | undefined
-  readonly statefulUrl?: string | undefined
-  readonly workflowUrl?: string | undefined
+  readonly tools: readonly ToolsLauncherItem[]
+  readonly onLaunch: (action: 'scheduler' | 'zipImport' | 'zipExport') => void
   readonly onRefresh: () => void
   readonly onTogglePreview: () => void
   readonly onToggleJobPause: (index: number) => void
@@ -712,22 +713,27 @@ function renderSchedulerContent(props: OperationsTabProps) {
   )
 }
 
-function renderJasMonitorLink(label: string, appCode: string, url: string | undefined): RemixNode {
-  if (url) {
+function renderTool(item: ToolsLauncherItem, launch: OperationsTabProps['onLaunch']) {
+  const { id, label, href, unavailableReason } = item
+  if (item.enabled && href) {
+    const appCode = new URL(href).searchParams.get('OID')?.split('_')[0]
     return (
-      <a href={url} target="_blank" rel="noreferrer" mix={monitorLinkCard}>
+      <span key={id} mix={monitorLinkCard}>
         <span mix={monitorLinkTitle}>
-          <strong>{label}</strong>
-          <code mix={monoChip}>{appCode}</code>
+          <ActionLink href={href} label={label} external />
+          {appCode ? <code mix={monoChip}>{appCode}</code> : null}
         </span>
-        <Icon name="external" size={13} color={color.brand} />
-      </a>
+      </span>
     )
   }
+  const action = id === 'scheduler' || id === 'zipImport' || id === 'zipExport' ? id : undefined
+  const onPress = item.enabled && action ? () => launch(action) : undefined
   return (
-    <span mix={monitorChip}>
-      <strong>{label}</strong>
-      <code mix={monoChip}>{appCode}</code>
+    <span key={id} mix={monitorChip}>
+      <Button size="sm" variant="ghost" disabled={!item.enabled} onPress={onPress}>
+        {label}
+      </Button>
+      {unavailableReason ? <span mix={mutedText}>{unavailableReason}</span> : null}
     </span>
   )
 }
@@ -739,18 +745,10 @@ export function renderOperationsTab(props: OperationsTabProps): RemixNode {
       {renderSchedulerHeader(props)}
       {renderSchedulerContent(props)}
       {renderFailedRunsInbox(props.failedRuns, props.onDebugFailedRun)}
-      <div mix={cardBox}>
-        <div mix={cardTitle}>Monitors in EnterpriseOne</div>
-        <div mix={mutedText}>
-          Deep operational health, full exception history, and stateful instance administration live
-          in EnterpriseOne JAS.
-        </div>
-        <div mix={btnRow}>
-          {renderJasMonitorLink('Orchestrator Monitor', 'P980060X', props.monitorUrl)}
-          {renderJasMonitorLink('Stateful Orchestrations', 'P980080', props.statefulUrl)}
-          {renderJasMonitorLink('Workflow Monitor', 'P98860X', props.workflowUrl)}
-        </div>
-      </div>
+      <section aria-label="EnterpriseOne Tools" mix={panelStack}>
+        <div mix={cardTitle}>EnterpriseOne Tools</div>
+        <div mix={btnRow}>{props.tools.map((item) => renderTool(item, props.onLaunch))}</div>
+      </section>
     </div>
   )
 }
@@ -915,7 +913,7 @@ const monitorLinkCard = css({
     borderColor: color.brand,
     background: color.brandTint,
   },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
+  '&:focus-within': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
 const monitorLinkTitle = css({
   display: 'inline-flex',

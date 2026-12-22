@@ -148,12 +148,14 @@ import {
   type StudioChromeSnapshot,
   type StudioTab,
 } from './studio-chrome-fsm.ts'
-import type {
-  StudioReadClient,
-  StudioReadSession,
-  StudioSingleUdoResponse,
+import {
+  buildJasLaunchUrl,
+  type StudioReadClient,
+  type StudioReadSession,
+  type StudioSingleUdoResponse,
 } from './studio-client.ts'
 import { createOfflineStudioWriteClient, type StudioWriteClient } from './studio-write-client.ts'
+import { buildToolsLauncherMenu } from './tools-launcher.ts'
 import {
   buildSanitizedGoldenFixture,
   admitLiveExecution,
@@ -332,8 +334,10 @@ interface ConnectionScope {
   securityType?: UdoCatalogItem['udoType']
   security?: UdoActionSecurity | undefined
   monitorUrl?: string | undefined
-  statefulUrl?: string | undefined
-  workflowUrl?: string | undefined
+  e1LaunchBaseUrl?: string | undefined
+  toolCheckReason?: string | undefined
+  toolCapabilities?: readonly string[] | undefined
+  lifecycleTab?: 'studioZip' | undefined
   items: readonly UdoCatalogItem[]
   selectedOmwId?: string | undefined
   doc?: WorkbenchDoc | undefined
@@ -450,6 +454,9 @@ export function resolveLintIssueJump(
 
 function dispatchChrome(st: StudioWorkbenchState, event: StudioChromeEvent): void {
   st.chrome = transitionStudioChrome(st.chrome, event)
+  if (studioModalOf(st.chrome) !== 'lifecycleModal') {
+    st.lifecycleTab = undefined
+  }
   if (!st.chrome.context.addStepOpen) {
     st.insertAt = undefined
   }
@@ -1081,21 +1088,22 @@ function hydrateStudioMetadataInBackground(
       }
     })
     .catch(() => undefined)
+  if (client.mode !== 'live') {
+    return
+  }
   void st.cache
     .load('meta:launchUrls', async () => ({
+      home: await client.getJasMonitorUrl('e1Home').catch(() => undefined),
       monitor: await client.getJasMonitorUrl('monitor').catch(() => undefined),
-      stateful: await client.getJasMonitorUrl('stateful').catch(() => undefined),
-      workflow: await client.getJasMonitorUrl('workflow').catch(() => undefined),
     }))
     .then((urls) => {
       if (isCurrent()) {
-        st.monitorUrl = urls.monitor
-        st.statefulUrl = urls.stateful
-        st.workflowUrl = urls.workflow
+        const base = buildJasLaunchUrl(urls.home ?? '', 'e1Home') ?? urls.monitor ?? ''
+        st.e1LaunchBaseUrl = buildJasLaunchUrl(base, 'e1Home')
+        st.monitorUrl = buildJasLaunchUrl(base, 'monitor')
         onRender()
       }
     })
-    .catch(() => undefined)
 }
 
 async function loadComponentCatalog(
@@ -2824,9 +2832,25 @@ function renderOpsStudioTab(options: {
     failedRuns: scheduler.isSampleData ? st.failedRuns : [],
     isLiveMode: isLive,
     readOnlyEnv,
-    monitorUrl: st.monitorUrl,
-    statefulUrl: st.statefulUrl,
-    workflowUrl: st.workflowUrl,
+    tools: buildToolsLauncherMenu({
+      mode: client.mode,
+      e1LaunchBaseUrl: st.e1LaunchBaseUrl,
+      capabilities: isLive ? st.toolCapabilities : undefined,
+    }).map((item) => {
+      const gated = ['workflow', 'stateful', 'scheduler'].includes(item.id)
+      return isLive && gated && st.toolCheckReason
+        ? { ...item, unavailableReason: st.toolCheckReason }
+        : item
+    }),
+    onLaunch: (action) => {
+      if (action === 'scheduler') {
+        document.getElementById(segmentedTabId('orch-studio', 'ops'))?.focus()
+        return
+      }
+      st.lifecycleTab = 'studioZip'
+      dispatchChrome(st, { type: 'OPEN_LIFECYCLE_MODAL' })
+      onRender()
+    },
     onRefresh: refresh,
     onTogglePreview: () => {
       st.opsSamplePreview = !st.opsSamplePreview
@@ -3856,6 +3880,17 @@ function renderLifecycleOverlay(options: {
       : []
   return (
     <LifecycleModal
+      initialTab={st.lifecycleTab}
+      onDisconnectError={() => {
+        if (st.isAlive()) {
+          st.notice = {
+            tone: 'warning',
+            headline: 'Could not disconnect the comparison session',
+            detail: 'Sign out of the comparison server in EnterpriseOne.',
+          }
+          onRender()
+        }
+      }}
       key={`${doc.family}:${doc.server.omwObjectName}:${st.docLoadId}`}
       doc={doc}
       catalogItems={st.cache.get<readonly UdoCatalogItem[]>(treeKey(doc.family))}
@@ -4434,7 +4469,7 @@ function bindStudioKeyboardShortcuts(
   })
 }
 
-function loadScriptRuntimeAvailability(
+function loadStudioCapabilities(
   st: StudioWorkbenchState,
   sessionId: number,
   e1: EnterpriseOne | undefined,
@@ -4444,9 +4479,14 @@ function loadScriptRuntimeAvailability(
     st.scriptRuntimeAvailability = { status: 'unavailable' }
     return
   }
+  st.toolCheckReason = 'Checking server support…'
+  st.toolCapabilities = []
   st.scriptRuntimeAvailability = { status: 'loading' }
-  const set = (next: ScriptRuntimeAvailability) => {
+  const set = (next: ScriptRuntimeAvailability, capabilities: readonly string[] = []) => {
     if (st.isAlive() && st.sessionId === sessionId) {
+      st.toolCheckReason =
+        next.status === 'known' ? undefined : 'Studio could not check support for this tool.'
+      st.toolCapabilities = capabilities
       st.scriptRuntimeAvailability = next
       onRender()
     }
@@ -4455,7 +4495,7 @@ function loadScriptRuntimeAvailability(
   void Promise.resolve()
     .then(() => client.capabilities?.())
     .then(
-      (caps) => set(parseScriptRuntimeAvailability(caps)),
+      (caps) => set(parseScriptRuntimeAvailability(caps), caps?.capabilities),
       (err: unknown) =>
         set({ status: 'unavailable', reason: err instanceof Error ? err.message : String(err) }),
     )
@@ -5005,7 +5045,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     handle.queueTask(() => {
       if (next.isAlive() && next.sessionId === sessionId) {
         void loadComponentCatalog(next, client, next.componentId, onRender)
-        loadScriptRuntimeAvailability(next, sessionId, capsSource, onRender)
+        loadStudioCapabilities(next, sessionId, capsSource, onRender)
       }
     })
     return next

@@ -330,7 +330,9 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     expect(container.textContent).toContain('UDO Identity')
     expect(container.textContent).toContain('Publish')
     expect(
-      container.querySelector('a[href="https://client-a.example.invalid/jas/monitor"]'),
+      container.querySelector(
+        'a[href="https://client-a.example.invalid/jde/ShortcutLauncher?OID=P980060X_W980060XB"]',
+      ),
     ).not.toBeNull()
 
     // Verify all 3 JAS launch URLs in Ops tab
@@ -338,13 +340,19 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     await flushMicrotasks()
     root.flush()
     expect(
-      container.querySelector('a[href="https://client-a.example.invalid/jas/monitor"]'),
+      container.querySelector(
+        'a[href="https://client-a.example.invalid/jde/ShortcutLauncher?OID=P980060X_W980060XB"]',
+      ),
     ).not.toBeNull()
     expect(
-      container.querySelector('a[href="https://client-a.example.invalid/jas/stateful"]'),
+      container.querySelector(
+        'a[href="https://client-a.example.invalid/jde/ShortcutLauncher?OID=P980080_W980080A"]',
+      ),
     ).not.toBeNull()
     expect(
-      container.querySelector('a[href="https://client-a.example.invalid/jas/workflow"]'),
+      container.querySelector(
+        'a[href="https://client-a.example.invalid/jde/ShortcutLauncher?OID=P98860X_W98860XA"]',
+      ),
     ).not.toBeNull()
 
     // Switch back to Flow, trigger both an error banner and a notice banner on Client A
