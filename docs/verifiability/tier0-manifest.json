@@ -175,6 +175,14 @@
       "guarantee": "truthful-outcomes"
     },
     {
+      "id": "rondo-stacks:project-run",
+      "file": "packages/rondo-stacks/src/project-run.ts",
+      "owner": "rondo-stacks",
+      "tests": ["packages/rondo-stacks/src/project-run.test.ts"],
+      "tier": 0,
+      "guarantee": "safe-effects"
+    },
+    {
       "id": "jde-orchestrator:scenario-count",
       "file": "packages/jde-orchestrator/src/scenario-count.ts",
       "owner": "jde-orchestrator",

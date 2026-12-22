@@ -228,6 +228,21 @@
       "maxCrashedCeiling": 4
     },
     {
+      "id": "rondo-stacks:project-run",
+      "file": "packages/rondo-stacks/src/project-run.ts",
+      "total": 142,
+      "killed": 142,
+      "crashed": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "killedPct": 100,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 0
+    },
+    {
       "id": "rondo-stacks:scan-match-decision",
       "file": "packages/rondo-stacks/src/scan-match-decision.ts",
       "total": 57,

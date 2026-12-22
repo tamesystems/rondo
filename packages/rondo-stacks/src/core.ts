@@ -162,6 +162,7 @@ export {
   stageTransactionBlobs,
   type TransactionExecutionHooks,
 } from './transaction-runner.ts'
+export * from './project-run.ts'
 export {
   ATTACHMENT_LOAD_FAILURE_HEADLINE,
   buildGroupActionItem,
