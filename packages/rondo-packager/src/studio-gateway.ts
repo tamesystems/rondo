@@ -111,6 +111,7 @@ export interface StudioGatewayResponse {
 }
 
 interface CachedDevSession {
+  readonly environment: string | undefined
   readonly token: string
   readonly username: string
   readonly deviceName: string
@@ -164,6 +165,7 @@ function readNonEmptyString(value: unknown): string | undefined {
 }
 
 function parseStudioLoginToken(body: string): {
+  readonly environment?: string | undefined
   readonly token?: string | undefined
   readonly cookie?: string | undefined
 } {
@@ -179,7 +181,7 @@ function parseStudioLoginToken(body: string): {
         : undefined
     const token = readNonEmptyString(userInfo?.token) ?? readNonEmptyString(rec.token)
     const cookie = readNonEmptyString(rec.aisSessionCookie)
-    return { token, cookie }
+    return { token, cookie, environment: readNonEmptyString(rec.environment) }
   } catch {
     return {}
   }
@@ -238,12 +240,13 @@ async function loginDevStudioSession(
   if (!res.ok) {
     return undefined
   }
-  const { token, cookie } = parseStudioLoginToken(await res.text())
+  const { token, cookie, environment: confirmed } = parseStudioLoginToken(await res.text())
   if (!token) {
     return undefined
   }
   return {
     token,
+    environment: confirmed,
     username: devAuth.username,
     deviceName,
     cookie: extractCookiePair(res.headers.get('set-cookie')) ?? cookie,
@@ -283,7 +286,13 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
   const mountPath = (options.mountPath ?? '/api/studio').replace(/\/+$/, '')
   const fetchFn = options.fetch ?? globalThis.fetch
   const envPattern = options.allowedEnvironmentPattern ?? DEFAULT_DV_ENV_RE
-  const writesAllowed = options.allowWrites === true && envPattern.test(options.environment.trim())
+  const environment = options.environment.trim().toUpperCase()
+  const writesAllowed =
+    options.allowWrites === true &&
+    environment !== '' &&
+    envPattern.test(options.environment.trim()) &&
+    (options.devAuth?.environment?.trim().toUpperCase() || environment) === environment
+  const confirmedTokens = new Map<string, string>()
   const cookieJar = new Map<string, string>()
   let cachedDevSession: CachedDevSession | undefined
 
@@ -302,23 +311,44 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
     return cachedDevSession
   }
 
+  async function rememberLogin(userKey: string, res: Response) {
+    confirmedTokens.delete(userKey)
+    const login = parseStudioLoginToken(await res.clone().text())
+    if (res.ok && login.token && login.environment?.toUpperCase() === environment) {
+      confirmedTokens.set(userKey, login.token)
+    }
+  }
+
   async function forwardRequest(
     req: StudioGatewayRequest,
     upstreamPath: string,
+    write: boolean,
   ): Promise<Response> {
     const method = req.method.toUpperCase()
     const hasCallerAuth = Boolean(headerValue(req.headers, 'jde-ais-auth'))
     let devSession = await resolveDevSession(req)
     const userKey = headerValue(req.headers, 'jde-user-name') ?? devSession?.username ?? 'default'
-    let headers = buildUpstreamHeaders(req, cookieJar.get(userKey), devSession)
-    let res = await fetchFn(
-      `${origin}${upstreamPath}`,
-      buildUpstreamInit(method, headers, req.body),
-    )
-    if (res.status === 444 && !hasCallerAuth && options.devAuth !== undefined) {
+    function send(cookie: string | undefined) {
+      const callerToken = headerValue(req.headers, 'jde-ais-auth')
+      const confirmed = callerToken
+        ? confirmedTokens.get(userKey) === callerToken
+        : devSession?.environment?.toUpperCase() === environment
+      if (write && !confirmed) {
+        return Response.json(
+          { error: 'Sign in to confirm the Studio environment before making changes.' },
+          { status: 403 },
+        )
+      }
+      const headers = buildUpstreamHeaders(req, cookie, devSession)
+      return fetchFn(`${origin}${upstreamPath}`, buildUpstreamInit(method, headers, req.body))
+    }
+    let res = await send(cookieJar.get(userKey))
+    if (res.status === 444 && !write && !hasCallerAuth && options.devAuth !== undefined) {
       devSession = await resolveDevSession(req, true)
-      headers = buildUpstreamHeaders(req, undefined, devSession)
-      res = await fetchFn(`${origin}${upstreamPath}`, buildUpstreamInit(method, headers, req.body))
+      res = await send(undefined)
+    }
+    if (upstreamPath.split('?')[0] === '/jderest/studio/login') {
+      await rememberLogin(userKey, res)
     }
     const cookiePair = extractCookiePair(res.headers.get('set-cookie'))
     if (cookiePair) {
@@ -348,11 +378,14 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
       }
 
       if (kind === 'status') {
+        const canWrite =
+          writesAllowed &&
+          (await resolveDevSession(req))?.environment?.toUpperCase() === environment
         emit(200)
         return jsonGatewayResponse(200, requestId, {
           configured: true,
           environment: options.environment,
-          writesAllowed,
+          writesAllowed: canWrite,
           hasDevAuth: options.devAuth !== undefined,
           username: options.devAuth?.username,
         })
@@ -370,7 +403,7 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
         })
       }
 
-      const upstreamRes = await forwardRequest(req, upstreamPath)
+      const upstreamRes = await forwardRequest(req, upstreamPath, kind === 'write')
       const body = await upstreamRes.text()
       emit(upstreamRes.status)
       return {

@@ -22,10 +22,13 @@ describe('same-origin Studio Gateway middleware', () => {
       upstreamCookies.push(hdrs['Cookie'])
       upstreamEncodings.push(hdrs['Accept-Encoding'])
       if (url.endsWith('/jderest/studio/login')) {
-        return new Response(JSON.stringify({ userAuthorized: true, token: 'SECRET_TOK' }), {
-          status: 200,
-          headers: { 'set-cookie': 'JSESSIONID=SRV_COOKIE_123; Path=/; HttpOnly' },
-        })
+        return new Response(
+          JSON.stringify({ userAuthorized: true, token: 'SECRET_TOK', environment: 'JDV920' }),
+          {
+            status: 200,
+            headers: { 'set-cookie': 'JSESSIONID=SRV_COOKIE_123; Path=/; HttpOnly' },
+          },
+        )
       }
       return new Response(JSON.stringify({ version: '9.2.26.2' }), { status: 200 })
     }
@@ -79,7 +82,7 @@ describe('same-origin Studio Gateway middleware', () => {
     const saveRes = await dvGateway.handle({
       method: 'POST',
       url: '/api/studio/jderest/studio/udo/save/ORCH',
-      headers: { 'jde-user-name': 'JDE', 'jde-ais-auth': 'TOK' },
+      headers: { 'jde-user-name': 'JDE', 'jde-ais-auth': 'SECRET_TOK' },
       body: '{"omwObjectName":"ORCH_1"}',
     })
     expect(saveRes.status).toBe(200)
@@ -115,3 +118,36 @@ describe('same-origin Studio Gateway middleware', () => {
     expect(typeof plugin.configurePreviewServer).toBe('function')
   })
 })
+
+it('never infers a writable environment from the gateway URL or write flag', () => {
+  expect(
+    parseStudioGatewayEnv({ AIS_URL: 'https://ais.example.com', E1_STUDIO_ALLOW_WRITES: 'true' }),
+  ).toMatchObject({ environment: '', allowWrites: false })
+})
+
+it.each([undefined, ' ', 'JPD920', 'JDV920'])(
+  'checks the gateway login environment %j before dispatch',
+  async (environment) => {
+    const paths: string[] = []
+    const gateway = createStudioGatewayHandler({
+      upstreamBaseUrl: 'https://ais.example.com',
+      environment: 'JDV920',
+      allowWrites: true,
+      devAuth: { username: 'BA', password: 'mock' },
+      fetch: async (url) => {
+        paths.push(url instanceof Request ? url.url : url.toString())
+        return Response.json({ token: 'mock', environment })
+      },
+    })
+    const status = await gateway.handle({ method: 'GET', url: '/api/studio/__status', headers: {} })
+    expect(JSON.parse(status.body)).toMatchObject({ writesAllowed: environment === 'JDV920' })
+    const request = { method: 'POST', url: '/api/studio/jderest/studio/udo/save/ORCH', headers: {} }
+    expect((await gateway.handle(request)).status).toBe(environment === 'JDV920' ? 200 : 403)
+    expect(paths.filter((path) => path.includes('/save/'))).toHaveLength(
+      environment === 'JDV920' ? 1 : 0,
+    )
+    expect(
+      (await gateway.handle({ ...request, headers: { 'jde-ais-auth': 'unconfirmed' } })).status,
+    ).toBe(403)
+  },
+)

@@ -85,8 +85,11 @@ export function isWriteAllowedEnvironment(
   environment: string,
   policy: StudioWritePolicy = {},
 ): boolean {
+  if (!environment.trim()) {
+    return false
+  }
   if (policy.allowNonDevEnvironments === true) {
-    return environment.trim() !== ''
+    return true
   }
   const pattern = new RegExp(policy.allowedEnvironmentPattern ?? DEFAULT_DV_ENV_RE)
   return pattern.test(environment.trim())

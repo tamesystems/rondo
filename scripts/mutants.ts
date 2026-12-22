@@ -5,6 +5,12 @@ import type { Mutant } from './mutation-check.ts'
 
 export const MUTANTS: Mutant[] = [
   {
+    name: 'studio: unknown AIS environment grants development writes',
+    file: 'apps/studio/app/stacks/studio-auth.ts',
+    find: "session.user.environment?.trim() ?? ''",
+    replace: "session.user.environment?.trim() ?? 'JDV920'",
+  },
+  {
     name: 'host: throw is plain error',
     file: 'packages/jde-jas/src/host-client.ts',
     find: 'reject(outcomeUnknown(`EnterpriseOne couldn’t send ${orchestration}.`, error))',

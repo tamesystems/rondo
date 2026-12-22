@@ -188,6 +188,8 @@ describe('Gate 3 Orchestrator Studio write adapter & Oracle 9.2.26.2 wire contra
 
   it('enforces environment guard, path allowlist, and optimistic fingerprint conflict', async () => {
     expect(isWriteAllowedEnvironment('JDV920')).toBe(true)
+    expect(isWriteAllowedEnvironment(' ', { allowedEnvironmentPattern: /.*/ })).toBe(false)
+    expect(isWriteAllowedEnvironment('', { allowNonDevEnvironments: true })).toBe(false)
     expect(isWriteAllowedEnvironment('JPD920')).toBe(false)
     expect(isWriteAllowedEnvironment('JPY920')).toBe(false)
     expect(isAllowedStudioWritePath('/jderest/studio/udo/save/ORCH')).toBe(true)

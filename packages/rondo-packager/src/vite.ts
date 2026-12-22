@@ -243,7 +243,7 @@ export function parseStudioGatewayEnv(
   if (upstreamBaseUrl === '') {
     return undefined
   }
-  const environment = readTrimmedEnv(env, 'E1_STUDIO_ENV', readTrimmedEnv(env, 'AIS_ENV', 'JDV920'))
+  const environment = readTrimmedEnv(env, 'E1_STUDIO_ENV', readTrimmedEnv(env, 'AIS_ENV'))
   const username = readTrimmedEnv(env, 'AIS_USERNAME')
   const password = env['AIS_PASSWORD'] ?? ''
   const insecureTls = isEnabledFlag(readTrimmedEnv(env, 'AIS_INSECURE_TLS'))
@@ -251,7 +251,7 @@ export function parseStudioGatewayEnv(
     upstreamBaseUrl,
     environment,
     mountPath: readTrimmedEnv(env, 'E1_STUDIO_MOUNT_PATH', '/api/studio'),
-    allowWrites: isEnabledFlag(readTrimmedEnv(env, 'E1_STUDIO_ALLOW_WRITES')),
+    allowWrites: environment !== '' && isEnabledFlag(readTrimmedEnv(env, 'E1_STUDIO_ALLOW_WRITES')),
     allowInsecureHttp: insecureTls,
     ...(insecureTls && isLocalhostEndpoint(upstreamBaseUrl)
       ? { fetch: createLocalhostDevFetch() }

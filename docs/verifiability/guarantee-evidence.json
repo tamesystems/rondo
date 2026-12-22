@@ -486,6 +486,18 @@
       "evidence": {
         "tests": [
           {
+            "file": "apps/studio/app/stacks/studio-auth.test.ts",
+            "name": "keeps AIS login environment %j bound to Studio write authorization"
+          },
+          {
+            "file": "packages/rondo-packager/src/studio-gateway.test.ts",
+            "name": "checks the gateway login environment %j before dispatch"
+          },
+          {
+            "file": "packages/rondo-packager/src/studio-gateway.test.ts",
+            "name": "never infers a writable environment from the gateway URL or write flag"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
             "name": "consumes one genuine single-run ticket and rejects forged, copied and suite tickets"
           },

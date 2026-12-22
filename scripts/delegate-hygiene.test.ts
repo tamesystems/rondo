@@ -115,6 +115,8 @@ describe('line rules on production source', () => {
     ['test-hook-global', 'globalThis.__RONDO_QUALIFY_OBSERVE__ = hook'],
     ['test-hook-global', 'if (window.__observe) {'],
     ['live-default', "const mode = options.mode ?? 'live'"],
+    ['live-default', "environment: session.user.environment ?? 'JDV920',"],
+    ['live-default', "const env = supplied || 'sandbox'"],
     ['optional-safety-option', '  readonly reviewedRevision?: string'],
     ['optional-safety-option', '  readonly effectMode?: EffectMode'],
     ['optional-safety-option', '  readonly requiredRole?: string'],

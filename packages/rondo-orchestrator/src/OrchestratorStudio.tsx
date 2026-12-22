@@ -3424,7 +3424,14 @@ function renderEnvironmentModePill(
       </span>
     )
   }
-  const env = (client.environment || writeClient.environment || 'JDV920').trim().toUpperCase()
+  const env = client.environment.trim().toUpperCase()
+  if (!env || env !== writeClient.environment.trim().toUpperCase()) {
+    return (
+      <span data-env-mode="read-only" mix={[envModePill, envModeReadOnly]}>
+        Environment unconfirmed · Read-only
+      </span>
+    )
+  }
   const canAuthor = writeClient.canWriteInEnvironment && canMutate
   return (
     <span

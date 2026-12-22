@@ -3784,3 +3784,13 @@ export function canApprove(tokens: { idToken?: string }): boolean {
     expect(packageViolation(file, specifier)).toBe(expected)
   })
 })
+
+it('keeps live Studio client construction inside the reviewed authentication module', () => {
+  const violations = sourceFiles('apps/studio/').filter(
+    (file) =>
+      !isTest(file) &&
+      file !== 'apps/studio/app/stacks/studio-auth.ts' &&
+      /\bcreateStudio(?:Read|Write)Client\b/.test(stripComments(readFileSync(file, 'utf8'))),
+  )
+  expect(violations).toEqual([])
+})

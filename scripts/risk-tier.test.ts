@@ -38,6 +38,7 @@ describe('the risk policy', () => {
     ['apps/studio/app/stacks/quick-publish.ts', 'publishing'],
     ['packages/rondo-stacks/src/approval-decision.ts', 'approvals'],
     ['apps/player-android/src/auth/secure-session.ts', 'login'],
+    ['apps/studio/app/stacks/studio-auth.ts', 'login'],
     ['scripts/delegate-gate.ts', 'approvals, gates'],
     ['docs/GUARANTEES.md', 'approvals, gates'],
     ['.agents/delegation/risk-policy.json', 'approvals, gates'],

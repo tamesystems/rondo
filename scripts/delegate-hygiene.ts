@@ -192,6 +192,13 @@ const LINE_RULES: readonly LineRule[] = [
     applies: isProductionSource,
   },
   {
+    rule: 'live-default',
+    // The Studio write policy grants access to development and sandbox environments.
+    pattern:
+      /(?:\?\?|\|\||readTrimmedEnv\(env,\s*['"](?:AIS|E1_STUDIO)_ENV['"],)\s*['"](?:J?DV|DEV|SANDBOX)[\w-]*['"]/i,
+    applies: isProductionSource,
+  },
+  {
     rule: 'optional-safety-option',
     pattern:
       /\b(?:require[sd]?[A-Z]\w*|verify\w*|enforce\w*|reviewed\w*|expected\w*Revision|\w*(?:Revision|Signature|Approval|Epoch|Fence)|(?:effect|write)?[Mm]ode)\?\s*:/,

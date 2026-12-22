@@ -10,8 +10,6 @@ import {
 import {
   createOfflineStudioClient,
   createOfflineStudioWriteClient,
-  createStudioReadClient,
-  createStudioWriteClient,
   OrchestratorStudio,
   probeStudioGatewayStatus,
   type OrchestrationDocument,
@@ -72,6 +70,7 @@ import {
   zIndex,
 } from '@tamesystems/rondo-ui'
 
+import { buildDirectStudioClients, buildDevGatewayStudioClients } from './studio-auth.ts'
 import { buildVersion, config } from './app-config.ts'
 import { createOfflineEnterpriseOne } from './dev-mock.ts'
 import {
@@ -1530,66 +1529,6 @@ function probeDevStudioGateway(st: WorkbenchState, onRender: () => void): void {
   })
 }
 
-function buildDirectStudioClients(
-  session: NonNullable<DirectAisConnection['tokenSession']>,
-  st: WorkbenchState,
-  onRender: () => void,
-): { readonly readClient: StudioReadClient; readonly writeClient: StudioWriteClient } {
-  const allowInsecureHttp =
-    session.endpoint.startsWith('http://localhost') ||
-    session.endpoint.startsWith('http://127.0.0.1')
-  const onSessionExpired = () => {
-    st.activeOverlay = openWorkbenchOverlay('directAis')
-    st.exportNotice = {
-      tone: 'warning',
-      headline: 'EnterpriseOne Studio session expired',
-      guidance: 'Re-authenticate to JD Edwards AIS to continue inspecting or saving UDOs.',
-    }
-    onRender()
-  }
-  const studioSession = {
-    endpoint: session.endpoint,
-    token: session.token,
-    username: session.user.userId,
-    environment: session.user.environment ?? 'JDV920',
-    role: session.user.role ?? '*ALL',
-    deviceName: session.deviceName,
-  }
-  const readClient = createStudioReadClient({
-    allowInsecureHttp,
-    session: studioSession,
-    onSessionExpired,
-  })
-  const writeClient = createStudioWriteClient({
-    allowInsecureHttp,
-    session: studioSession,
-    readClient,
-    onSessionExpired,
-  })
-  return { readClient, writeClient }
-}
-
-function buildDevGatewayStudioClients(gw: StudioGatewayStatusInfo): {
-  readonly readClient: StudioReadClient
-  readonly writeClient: StudioWriteClient
-} {
-  const studioSession = {
-    endpoint: gw.mountPath,
-    token: '',
-    username: gw.username ?? config.devUserId ?? 'JDE',
-    environment: gw.environment,
-    role: '*ALL',
-    deviceName: 'JDE__Studio',
-  }
-  const readClient = createStudioReadClient({ session: studioSession })
-  const writeClient = createStudioWriteClient({
-    session: studioSession,
-    readClient,
-    policy: gw.writesAllowed ? undefined : { allowedEnvironmentPattern: /^$/ },
-  })
-  return { readClient, writeClient }
-}
-
 function resolveStudioClients(
   st: WorkbenchState,
   isOfflineMock: boolean,
@@ -1602,18 +1541,34 @@ function resolveStudioClients(
   const gw = !isOfflineMock ? st.devStudioGateway : undefined
   let nextKey = 'offline'
   if (session) {
-    nextKey = `direct:${session.endpoint}|${session.token}`
+    nextKey = JSON.stringify([
+      'direct',
+      session.endpoint,
+      session.token,
+      session.user.environment,
+      session.user.userId,
+      session.user.role,
+    ])
   } else if (gw?.hasDevAuth) {
     nextKey = `gateway:${gw.mountPath}|${gw.environment}|${gw.writesAllowed}`
   }
   if (st.studioClientKey !== nextKey) {
     st.studioClientKey = nextKey
     if (session) {
-      const built = buildDirectStudioClients(session, st, onRender)
+      const onSessionExpired = () => {
+        st.activeOverlay = openWorkbenchOverlay('directAis')
+        st.exportNotice = {
+          tone: 'warning',
+          headline: 'EnterpriseOne Studio session expired',
+          guidance: 'Re-authenticate to JD Edwards AIS to continue inspecting or saving UDOs.',
+        }
+        onRender()
+      }
+      const built = buildDirectStudioClients(session, onSessionExpired)
       st.studioClient = built.readClient
       st.studioWriteClient = built.writeClient
     } else if (gw?.hasDevAuth) {
-      const built = buildDevGatewayStudioClients(gw)
+      const built = buildDevGatewayStudioClients(gw, config.devUserId)
       st.studioClient = built.readClient
       st.studioWriteClient = built.writeClient
     } else {
