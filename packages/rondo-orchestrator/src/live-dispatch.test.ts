@@ -1,9 +1,14 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import * as scheduler from './debugger-scheduler.ts'
 import * as suites from './test-suites.ts'
 import {
+  buildLiveTicketValidator,
   createDebugLifecycle,
   handleExportGoldenFixture,
+  dispatchAdmittedLiveRequest,
+  runConfirmedLiveSuite,
+  runLiveOrchestrationCall,
   startLiveDebug,
   type LiveDispatchPort,
 } from './live-dispatch.ts'
@@ -143,4 +148,103 @@ it('tracks debug progress, ignores invalid events and resets on stop or invalida
   expect(send('CONTINUE')).toBe('running')
   expect(send('COMPLETE')).toBe('completed')
   expect(send('FAIL')).toBe('completed')
+})
+
+it('keeps the live call, suite, validator and dispatch helpers out of the Studio component', () => {
+  const studio = readFileSync(new URL('./OrchestratorStudio.tsx', import.meta.url), 'utf8')
+  const imported = /import \{([^}]*)\} from '\.\/live-dispatch\.ts'/.exec(studio)?.[1] ?? ''
+  for (const name of [
+    'runLiveOrchestrationCall',
+    'runConfirmedLiveSuite',
+    'buildLiveTicketValidator',
+    'dispatchAdmittedLiveRequest',
+  ]) {
+    expect(studio).not.toContain(`function ${name}`)
+  }
+  expect(imported).toContain('buildLiveTicketValidator')
+  expect(imported).toContain('dispatchAdmittedLiveRequest')
+})
+
+function livePort(isDocumentCurrent: () => boolean = () => true) {
+  const enterpriseOne = {}
+  return {
+    doc,
+    run: {},
+    enterpriseOne,
+    ticket: { invokeName: 'Orders', environment: 'JDV920' },
+    isDocumentCurrent,
+    isTicketStillValid: () => true,
+    st: { liveConnection: () => enterpriseOne },
+  } as unknown as LiveDispatchPort
+}
+
+it('blocks a refused live call and discards a reply for a stale document', async () => {
+  const execute = vi
+    .spyOn(suites, 'executeLiveOrchestration')
+    .mockResolvedValue({ status: 'blocked', reason: 'Review again.' })
+  const blocked = livePort()
+  await runLiveOrchestrationCall(blocked, {})
+  expect(blocked.st.notice).toMatchObject({ tone: 'danger', detail: 'Review again.' })
+  expect(blocked.st.liveResult).toBeUndefined()
+  expect(blocked.st.lastLiveRun).toBeUndefined()
+
+  execute.mockResolvedValue({
+    status: 'sent',
+    response: { total: 1 },
+    outcome: { status: 'success', message: 'ok', rawBody: '' },
+  } as unknown as suites.LiveExecutionResult)
+  const stale = livePort(() => false)
+  await runLiveOrchestrationCall(stale, {})
+  expect(stale.st.liveResult).toBeUndefined()
+  expect(stale.st.lastLiveRun).toBeUndefined()
+  expect(stale.st.notice).toBeUndefined()
+})
+
+it('warns after an uncertain suite and rejects a stale document or changed connection', async () => {
+  vi.spyOn(suites, 'runOrchestrationTestSuite').mockResolvedValue({
+    results: [],
+    blocked: false,
+    haltedOnUncertainOutcome: true,
+  } as unknown as suites.TestSuiteRunReport)
+  const port = livePort()
+  await runConfirmedLiveSuite(port, [])
+  expect(port.st.notice).toEqual({
+    tone: 'warning',
+    headline: 'EnterpriseOne did not confirm the last run of Orders',
+    detail: 'Check the result in EnterpriseOne before running any remaining cases.',
+  })
+
+  let current = true
+  let connection = port.enterpriseOne
+  const request = { doc } as suites.LiveExecutionRequest
+  const valid = buildLiveTicketValidator({
+    st: { liveConnection: () => connection },
+    isDocumentCurrent: () => current,
+    readCurrentRequest: () => request,
+    request,
+    enterpriseOne: port.enterpriseOne,
+    admission: { status: 'admitted', ticket: port.ticket, matches: () => true },
+  })
+  expect(valid()).toBe(true)
+  current = false
+  expect(valid()).toBe(false)
+  current = true
+  connection = {} as typeof connection
+  expect(valid()).toBe(false)
+})
+
+it('clears the recorded response before dispatching the admitted request', async () => {
+  vi.spyOn(suites, 'executeLiveOrchestration').mockResolvedValue({
+    status: 'blocked',
+    reason: 'no',
+  })
+  const port = livePort()
+  port.st.lastLiveRun = fixture
+  await dispatchAdmittedLiveRequest(
+    port,
+    { doc, payload: {} } as suites.LiveExecutionRequest,
+    'single',
+  )
+  expect(port.st.lastLiveRun).toBeUndefined()
+  expect(port.st.notice).toMatchObject({ detail: 'no' })
 })

@@ -1,5 +1,7 @@
 import { createFSM } from 'xstate/fsm'
-import { errorMessage } from '@tamesystems/rondo-host'
+import { errorMessage, type EnterpriseOne } from '@tamesystems/rondo-host'
+import type { JdeOutcomeStatus } from '@tamesystems/rondo-stacks/core'
+import type { Tone } from '@tamesystems/rondo-ui'
 import { createDurableLiveDebugController } from './debugger-scheduler.ts'
 import type { OrchestrationDocument } from './graph-ir.ts'
 import type {
@@ -9,11 +11,20 @@ import type {
   StudioDispatch,
 } from './OrchestratorStudio.tsx'
 import { foldStepIdentity } from './step-index.ts'
-import { createLiveDebugTicketGuard, type SanitizedGoldenFixture } from './test-suites.ts'
+import {
+  buildSanitizedGoldenFixture,
+  createLiveDebugTicketGuard,
+  executeLiveOrchestration,
+  runOrchestrationTestSuite,
+  type LiveExecutionAdmission,
+  type LiveExecutionRequest,
+  type OrchestrationTestCase,
+  type SanitizedGoldenFixture,
+} from './test-suites.ts'
 
 export interface LiveDispatchPort extends Pick<
   StudioDispatch,
-  'doc' | 'enterpriseOne' | 'ticket' | 'isTicketStillValid'
+  'doc' | 'enterpriseOne' | 'ticket' | 'isTicketStillValid' | 'isDocumentCurrent' | 'run'
 > {
   readonly st: Pick<
     StudioDispatch['st'],
@@ -24,6 +35,9 @@ export interface LiveDispatchPort extends Pick<
     | 'debugCurrent'
     | 'debugController'
     | 'debugSnapshot'
+    | 'liveConnection'
+    | 'liveResult'
+    | 'testSuiteRun'
   >
 }
 
@@ -165,6 +179,127 @@ export function handleExportGoldenFixture(
     }
   }
   onRender()
+}
+
+function outcomeTone(status: JdeOutcomeStatus): Tone {
+  switch (status) {
+    case 'success':
+      return 'success'
+    case 'unknown':
+      return 'warning'
+    case 'failure':
+      return 'danger'
+  }
+}
+
+export async function runLiveOrchestrationCall(
+  dispatch: LiveDispatchPort,
+  payload: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  const { st, isDocumentCurrent, enterpriseOne, ticket, isTicketStillValid } = dispatch
+  const result = await executeLiveOrchestration(enterpriseOne, ticket, payload, {
+    isTicketStillValid,
+  })
+  if (result.status === 'blocked') {
+    blockLiveRun(st, result.reason)
+    return
+  }
+  if (!isDocumentCurrent() || st.liveConnection() !== enterpriseOne) {
+    return
+  }
+  const { outcome } = result
+  if (hasNonEmptyRawResponse(result.response)) {
+    st.lastLiveRun = buildSanitizedGoldenFixture({
+      doc: dispatch.doc,
+      environment: ticket.environment,
+      payload,
+      rawResponse: result.response,
+      riskAssessment: ticket.riskAssessment,
+    })
+  }
+  st.liveResult = {
+    tone: outcomeTone(outcome.status),
+    summary: `AIS returned ${outcome.status.toUpperCase()} for ${ticket.invokeName}`,
+    detail: outcome.message || outcome.rawBody.slice(0, 280),
+  }
+}
+
+export async function runConfirmedLiveSuite(
+  dispatch: LiveDispatchPort,
+  cases: readonly OrchestrationTestCase[],
+): Promise<void> {
+  const { st, doc, isDocumentCurrent, enterpriseOne, ticket, isTicketStillValid } = dispatch
+  const report = await runOrchestrationTestSuite({
+    mode: 'live',
+    doc,
+    cases,
+    enterpriseOne,
+    ticket,
+    isTicketStillValid,
+  })
+  if (!isDocumentCurrent() || st.liveConnection() !== enterpriseOne) {
+    return
+  }
+  st.testSuiteRun = { results: report.results, run: dispatch.run }
+  const recorded = report.results.findLast(
+    (r) => !r.skipped && !r.blocked && hasNonEmptyRawResponse(r.rawResponse),
+  )
+  const matchedCase = cases.find((tc) => tc.id === recorded?.caseId)
+  if (recorded && matchedCase) {
+    st.lastLiveRun = buildSanitizedGoldenFixture({
+      doc,
+      environment: ticket.environment,
+      payload: matchedCase.payload,
+      rawResponse: recorded.rawResponse,
+      riskAssessment: ticket.riskAssessment,
+    })
+  }
+  if (report.blocked) {
+    blockLiveRun(st, report.blockReason)
+  } else if (report.haltedOnUncertainOutcome) {
+    st.notice = {
+      tone: 'warning',
+      headline: `EnterpriseOne did not confirm the last run of ${ticket.invokeName}`,
+      detail: 'Check the result in EnterpriseOne before running any remaining cases.',
+    }
+  }
+}
+
+export function buildLiveTicketValidator(options: {
+  readonly st: Pick<StudioDispatch['st'], 'liveConnection'>
+  readonly isDocumentCurrent: () => boolean
+  readonly readCurrentRequest: () => LiveExecutionRequest | undefined
+  readonly request: LiveExecutionRequest
+  readonly enterpriseOne: EnterpriseOne
+  readonly admission: Exclude<LiveExecutionAdmission, { status: 'blocked' }>
+}): () => boolean {
+  const { st, isDocumentCurrent, readCurrentRequest, request, enterpriseOne, admission } = options
+  return () => {
+    const current = readCurrentRequest()
+    return (
+      isDocumentCurrent() &&
+      current !== undefined &&
+      current.doc.omwObjectName === request.doc.omwObjectName &&
+      current.doc.sourceFingerprint === request.doc.sourceFingerprint &&
+      st.liveConnection() === enterpriseOne &&
+      admission.matches(enterpriseOne, current)
+    )
+  }
+}
+
+export async function dispatchAdmittedLiveRequest(
+  dispatch: LiveDispatchPort,
+  request: LiveExecutionRequest,
+  action: 'single' | 'suite' | 'debug',
+): Promise<void> {
+  dispatch.st.lastLiveRun = undefined
+  if ('cases' in request) {
+    await runConfirmedLiveSuite(dispatch, request.cases)
+  } else if (action === 'debug') {
+    await startLiveDebug(dispatch, request.payload)
+  } else {
+    await runLiveOrchestrationCall(dispatch, request.payload)
+  }
 }
 
 export function createDebugLifecycle() {

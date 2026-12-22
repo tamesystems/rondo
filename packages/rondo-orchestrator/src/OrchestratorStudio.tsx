@@ -8,7 +8,7 @@ import {
   type LatestTracker,
   type ResourceCache,
 } from '@tamesystems/rondo-host'
-import { type JdeOutcomeStatus, type StackSpec } from '@tamesystems/rondo-stacks/core'
+import { type StackSpec } from '@tamesystems/rondo-stacks/core'
 import {
   Banner,
   Button,
@@ -58,10 +58,10 @@ import {
 } from './debugger-scheduler.ts'
 import {
   blockLiveRun,
+  buildLiveTicketValidator,
+  dispatchAdmittedLiveRequest,
   downloadJson,
   handleExportGoldenFixture,
-  hasNonEmptyRawResponse,
-  startLiveDebug,
 } from './live-dispatch.ts'
 import * as runs from './run-record.ts'
 import {
@@ -164,13 +164,10 @@ import {
 import { createOfflineStudioWriteClient, type StudioWriteClient } from './studio-write-client.ts'
 import { buildToolsLauncherMenu } from './tools-launcher.ts'
 import {
-  buildSanitizedGoldenFixture,
   admitLiveExecution,
-  executeLiveOrchestration,
   executionOrigin,
   generateDefaultTestSuite,
   runTestSuiteDryRun,
-  runOrchestrationTestSuite,
   type ExecutionPreflightDecision,
   type ExecutionTargetBinding,
   type LiveExecutionAdmission,
@@ -380,17 +377,6 @@ interface ConnectionScope {
   opsSamplePreview: boolean
   loadedClient?: StudioReadClient | undefined
   appliedFocusOrchestration?: string | undefined
-}
-
-function outcomeTone(status: JdeOutcomeStatus): Tone {
-  switch (status) {
-    case 'success':
-      return 'success'
-    case 'unknown':
-      return 'warning'
-    case 'failure':
-      return 'danger'
-  }
 }
 
 function findStepBySelection(
@@ -1290,123 +1276,12 @@ function currentLiveRequest(
 
 export interface StudioDispatch {
   readonly doc: OrchestrationDocument
-  readonly docTicket: WorkbenchAsyncTicket
+  readonly isDocumentCurrent: () => boolean
   readonly run: runs.RunRecordStamp
   readonly st: StudioWorkbenchState
   readonly enterpriseOne: EnterpriseOne
   readonly ticket: LiveExecutionTicket
   readonly isTicketStillValid: () => boolean
-}
-
-async function runLiveOrchestrationCall(
-  dispatch: StudioDispatch,
-  payload: Readonly<Record<string, unknown>>,
-): Promise<void> {
-  const { st, docTicket, enterpriseOne, ticket, isTicketStillValid } = dispatch
-  const result = await executeLiveOrchestration(enterpriseOne, ticket, payload, {
-    isTicketStillValid,
-  })
-  if (result.status === 'blocked') {
-    blockLiveRun(st, result.reason)
-    return
-  }
-  if (!isDocumentTicketCurrent(st, docTicket) || st.liveConnection() !== enterpriseOne) {
-    return
-  }
-  const { outcome } = result
-  if (hasNonEmptyRawResponse(result.response)) {
-    st.lastLiveRun = buildSanitizedGoldenFixture({
-      doc: dispatch.doc,
-      environment: ticket.environment,
-      payload,
-      rawResponse: result.response,
-      riskAssessment: ticket.riskAssessment,
-    })
-  }
-  st.liveResult = {
-    tone: outcomeTone(outcome.status),
-    summary: `AIS returned ${outcome.status.toUpperCase()} for ${ticket.invokeName}`,
-    detail: outcome.message || outcome.rawBody.slice(0, 280),
-  }
-}
-
-async function runConfirmedLiveSuite(
-  dispatch: StudioDispatch,
-  cases: readonly OrchestrationTestCase[],
-): Promise<void> {
-  const { st, doc, docTicket, enterpriseOne, ticket, isTicketStillValid } = dispatch
-  const report = await runOrchestrationTestSuite({
-    mode: 'live',
-    doc,
-    cases,
-    enterpriseOne,
-    ticket,
-    isTicketStillValid,
-  })
-  if (!isDocumentTicketCurrent(st, docTicket) || st.liveConnection() !== enterpriseOne) {
-    return
-  }
-  st.testSuiteRun = { results: report.results, run: dispatch.run }
-  const recorded = report.results.findLast(
-    (r) => !r.skipped && !r.blocked && hasNonEmptyRawResponse(r.rawResponse),
-  )
-  const matchedCase = cases.find((tc) => tc.id === recorded?.caseId)
-  if (recorded && matchedCase) {
-    st.lastLiveRun = buildSanitizedGoldenFixture({
-      doc,
-      environment: ticket.environment,
-      payload: matchedCase.payload,
-      rawResponse: recorded.rawResponse,
-      riskAssessment: ticket.riskAssessment,
-    })
-  }
-  if (report.blocked) {
-    blockLiveRun(st, report.blockReason)
-  } else if (report.haltedOnUncertainOutcome) {
-    st.notice = {
-      tone: 'warning',
-      headline: `EnterpriseOne did not confirm the last run of ${ticket.invokeName}`,
-      detail: 'Check the result in EnterpriseOne before running any remaining cases.',
-    }
-  }
-}
-
-function buildLiveTicketValidator(options: {
-  readonly st: StudioWorkbenchState
-  readonly action: PendingLiveAction['action']
-  readonly confirmedByOperator: boolean
-  readonly docTicket: WorkbenchAsyncTicket
-  readonly request: LiveExecutionRequest
-  readonly enterpriseOne: EnterpriseOne
-  readonly admission: Exclude<LiveExecutionAdmission, { status: 'blocked' }>
-}): () => boolean {
-  const { st, action, confirmedByOperator, docTicket, request, enterpriseOne, admission } = options
-  return () => {
-    const current = currentLiveRequest(st, action, confirmedByOperator)
-    return (
-      isDocumentTicketCurrent(st, docTicket) &&
-      current !== undefined &&
-      current.doc.omwObjectName === request.doc.omwObjectName &&
-      current.doc.sourceFingerprint === request.doc.sourceFingerprint &&
-      st.liveConnection() === enterpriseOne &&
-      admission.matches(enterpriseOne, current)
-    )
-  }
-}
-
-async function dispatchAdmittedLiveRequest(
-  dispatch: StudioDispatch,
-  request: LiveExecutionRequest,
-  action: PendingLiveAction['action'],
-): Promise<void> {
-  dispatch.st.lastLiveRun = undefined
-  if ('cases' in request) {
-    await runConfirmedLiveSuite(dispatch, request.cases)
-  } else if (action === 'debug') {
-    await startLiveDebug(dispatch, request.payload)
-  } else {
-    await runLiveOrchestrationCall(dispatch, request.payload)
-  }
 }
 
 async function evaluateLiveAdmission(options: {
@@ -1431,11 +1306,11 @@ async function evaluateLiveAdmission(options: {
     blockLiveRun(st, admission.reasons.join(' '))
     return
   }
+  const isDocumentCurrent = () => isDocumentTicketCurrent(st, docTicket)
   const reviewed = buildLiveTicketValidator({
     st,
-    action,
-    confirmedByOperator,
-    docTicket,
+    isDocumentCurrent,
+    readCurrentRequest: () => currentLiveRequest(st, action, confirmedByOperator),
     request,
     enterpriseOne,
     admission,
@@ -1474,7 +1349,7 @@ async function evaluateLiveAdmission(options: {
     {
       st,
       doc: request.doc,
-      docTicket,
+      isDocumentCurrent,
       run,
       enterpriseOne,
       ticket: admission.ticket,
