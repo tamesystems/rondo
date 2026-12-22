@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
+  createExpoSqliteCasKv,
   createExpoSqliteJournalStore,
+  type ExpoSqliteCasKv,
   type ExpoSqlParam,
   type ExpoSqliteDatabaseLike,
   type ExpoSqliteTransactionLike,
 } from './expo-sqlite.ts'
 import { isCheckpointWriteError, isDurabilityPolicyError, runDurableEffect } from './index.ts'
-import { runJournalStoreConformance } from './testing.ts'
+import { runCasKvConformance, runJournalStoreConformance } from './testing.ts'
 
 interface FakeExpoDb {
   readonly db: ExpoSqliteDatabaseLike
@@ -40,9 +42,26 @@ function queryFakeExpoRows(
   return []
 }
 
+function applyFakeExpoSql(
+  target: Map<string, string>,
+  sql: string,
+  params: readonly ExpoSqlParam[],
+): void {
+  if (sql.startsWith('INSERT INTO')) {
+    target.set(String(params[0] ?? ''), String(params[1] ?? ''))
+  } else if (sql.startsWith('UPDATE')) {
+    target.set(String(params[2] ?? ''), String(params[0] ?? ''))
+  } else if (sql.startsWith('DELETE FROM')) {
+    target.delete(String(params[0] ?? ''))
+  }
+}
+
 function createFakeExpoDatabase(options?: {
   readonly journalMode?: string
   readonly synchronous?: number
+  readonly ignoreWrite?: (sql: string) => boolean
+  readonly throwOnRun?: (sql: string) => Error | undefined
+  readonly omitExclusiveTransaction?: boolean
 }): FakeExpoDb {
   const rows = new Map<string, string>()
   const pragmasExecuted: string[] = []
@@ -83,14 +102,14 @@ function createFakeExpoDatabase(options?: {
       if (!isTxnHandle) {
         assertNotOuterInTxn('runAsync')
       }
-      const target = currentMap()
-      if (sql.startsWith('INSERT INTO')) {
-        target.set(String(params[0] ?? ''), String(params[1] ?? ''))
-      } else if (sql.startsWith('UPDATE')) {
-        target.set(String(params[2] ?? ''), String(params[0] ?? ''))
-      } else if (sql.startsWith('DELETE FROM')) {
-        target.delete(String(params[0] ?? ''))
+      const thrown = options?.throwOnRun?.(sql)
+      if (thrown !== undefined) {
+        throw thrown
       }
+      if (options?.ignoreWrite?.(sql) === true) {
+        return {}
+      }
+      applyFakeExpoSql(currentMap(), sql, params)
       return {}
     },
   })
@@ -100,8 +119,8 @@ function createFakeExpoDatabase(options?: {
 
   const db: ExpoSqliteDatabaseLike = {
     execAsync: (sql) => outerExec.execAsync(sql),
-    getAllAsync: (sql, params) => outerExec.getAllAsync(sql, params),
-    runAsync: (sql, params) => outerExec.runAsync(sql, params),
+    getAllAsync: (sql, ...params) => outerExec.getAllAsync(sql, ...params),
+    runAsync: (sql, ...params) => outerExec.runAsync(sql, ...params),
     async withTransactionAsync(run: () => Promise<void>): Promise<void> {
       activeSnapshot = new Map(rows)
       try {
@@ -114,26 +133,40 @@ function createFakeExpoDatabase(options?: {
         activeSnapshot = undefined
       }
     },
-    async withExclusiveTransactionAsync(
-      run: (txn: ExpoSqliteTransactionLike) => Promise<void>,
-    ): Promise<void> {
-      activeSnapshot = new Map(rows)
-      inExclusiveTxn = true
-      try {
-        await run(txnExec)
-        rows.clear()
-        for (const [k, v] of activeSnapshot.entries()) {
-          rows.set(k, v)
-        }
-      } finally {
-        inExclusiveTxn = false
-        activeSnapshot = undefined
-      }
-    },
+    ...(options?.omitExclusiveTransaction === true
+      ? {}
+      : {
+          async withExclusiveTransactionAsync(
+            run: (txn: ExpoSqliteTransactionLike) => Promise<void>,
+          ): Promise<void> {
+            activeSnapshot = new Map(rows)
+            inExclusiveTxn = true
+            try {
+              await run(txnExec)
+              rows.clear()
+              for (const [k, v] of activeSnapshot.entries()) {
+                rows.set(k, v)
+              }
+            } finally {
+              inExclusiveTxn = false
+              activeSnapshot = undefined
+            }
+          },
+        }),
   }
 
   return { db, rows, pragmasExecuted }
 }
+
+runCasKvConformance(
+  'expo-sqlite (WAL+FULL)',
+  () => {
+    const fake = createFakeExpoDatabase()
+    const kv: ExpoSqliteCasKv = createExpoSqliteCasKv(fake.db)
+    return { kv }
+  },
+  { describe, it },
+)
 
 runJournalStoreConformance(
   'expo-sqlite (WAL+FULL, best-effort tier)',
@@ -199,5 +232,64 @@ describe('expo-sqlite durability tier and PRAGMA enforcement', () => {
     const nonFull = createFakeExpoDatabase({ journalMode: 'wal', synchronous: 1 })
     const nonFullStore = createExpoSqliteJournalStore(nonFull.db)
     await expect(nonFullStore.read('k1')).rejects.toSatisfy(isCheckpointWriteError)
+  })
+
+  it('returns ambiguous on post-write verification failure or thrown transaction error and falls back to withTransactionAsync', async () => {
+    const faults: { ignoreSql?: string | undefined; throwErr?: Error | undefined } = {}
+    const fake = createFakeExpoDatabase({
+      ignoreWrite: (sql) => faults.ignoreSql !== undefined && sql.startsWith(faults.ignoreSql),
+      throwOnRun: () => faults.throwErr,
+    })
+    const kv = createExpoSqliteCasKv(fake.db)
+
+    faults.ignoreSql = 'INSERT INTO'
+    const failedInsert = await kv.cas('k:insert', null, 'v1')
+    expect(failedInsert.status).toBe('ambiguous')
+    expect(await kv.get('k:insert')).toBeNull()
+
+    faults.ignoreSql = undefined
+    const created = await kv.cas('k:update', null, 'v1')
+    expect(created.status).toBe('committed')
+    const rev1 = created.status === 'committed' && created.revision !== null ? created.revision : ''
+
+    faults.ignoreSql = 'UPDATE'
+    const failedUpdate = await kv.cas('k:update', rev1, 'v2')
+    expect(failedUpdate.status).toBe('ambiguous')
+    expect((await kv.get('k:update'))?.value).toBe('v1')
+
+    faults.ignoreSql = 'DELETE FROM'
+    const failedDelete = await kv.cas('k:update', rev1, null)
+    expect(failedDelete.status).toBe('ambiguous')
+    expect((await kv.get('k:update'))?.value).toBe('v1')
+
+    faults.ignoreSql = undefined
+    const ioErr = new Error('sqlite disk full')
+    faults.throwErr = ioErr
+    const thrownOutcome = await kv.cas('k:update', rev1, 'v3')
+    expect(thrownOutcome.status).toBe('ambiguous')
+    if (thrownOutcome.status === 'ambiguous') {
+      expect(thrownOutcome.cause).toBe(ioErr)
+    }
+
+    const fallbackFake = createFakeExpoDatabase({ omitExclusiveTransaction: true })
+    const fallbackKv = createExpoSqliteCasKv(fallbackFake.db)
+    const fallbackRes = await fallbackKv.cas('k:fallback', null, 'ok')
+    expect(fallbackRes.status).toBe('committed')
+    expect((await fallbackKv.get('k:fallback'))?.value).toBe('ok')
+  })
+
+  it('delegates createExpoSqliteJournalStore to createJournalStore and exposes typed data store', async () => {
+    const fake = createFakeExpoDatabase()
+    const store = createExpoSqliteJournalStore(fake.db)
+
+    expect(store.data).toBeDefined()
+    const saved = await store.data.putData('draft:scan-1', { qty: 4 }, { ifMatch: null })
+    expect(saved.key).toBe('draft:scan-1')
+    expect(await store.data.getData<{ qty: number }>('draft:scan-1')).toEqual({
+      status: 'ok',
+      key: 'draft:scan-1',
+      value: { qty: 4 },
+      revision: saved.revision,
+    })
   })
 })

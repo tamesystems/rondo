@@ -1,15 +1,16 @@
 import { SerialQueue } from './async-mutex.ts'
-import { CheckpointWriteError, isAttemptConflictError, isCheckpointWriteError } from './errors.ts'
 import {
-  assertCanClearRecord,
-  assertValidScopeKey,
-  computeClaimRecord,
-  computeSettledRecord,
-  serializeCheckedRecord,
-} from './internal-utils.ts'
+  computeOpaqueCasRevision,
+  type CasKv,
+  type CasKvEntry,
+  type CasKvMutationOptions,
+  type CasKvValue,
+  type CasResult,
+} from './cas-kv.ts'
+import { CheckpointWriteError, isAttemptConflictError, isCheckpointWriteError } from './errors.ts'
+import { createJournalStore, type CasJournalStore } from './journal-store.ts'
 import { createInProcessDispatchOwnership } from './ownership.ts'
 import {
-  decodeJournalRecord,
   type ClaimRequest,
   type ClearRecordOptions,
   type DurabilityTier,
@@ -25,6 +26,12 @@ import {
 } from './types.ts'
 
 export type {
+  CasJournalStore,
+  CasKv,
+  CasKvEntry,
+  CasKvMutationOptions,
+  CasKvValue,
+  CasResult,
   ClaimRequest,
   ClearRecordOptions,
   DurabilityTier,
@@ -87,6 +94,16 @@ export interface ExpoSqliteJournalStoreOptions {
 }
 
 /**
+ * Expo SQLite `CasKv` configured with `PRAGMA journal_mode = WAL` and
+ * `PRAGMA synchronous = FULL`.
+ *
+ * @public
+ */
+export interface ExpoSqliteCasKv extends CasKv {
+  readonly tableName: string
+}
+
+/**
  * Expo SQLite `JournalStore` configured with `PRAGMA journal_mode = WAL` and
  * `PRAGMA synchronous = FULL`.
  *
@@ -96,7 +113,7 @@ export interface ExpoSqliteJournalStoreOptions {
  *
  * @public
  */
-export interface ExpoSqliteJournalStore extends JournalStore {
+export interface ExpoSqliteJournalStore extends CasJournalStore {
   readonly durability: 'best-effort'
 }
 
@@ -225,11 +242,11 @@ function getExpoOwnershipCounts(database: ExpoSqliteDatabaseLike): Map<string, n
   return counts
 }
 
-async function listExpoRowsAsync<Payload, Output>(
+async function listExpoRowsAsync(
   database: ExpoSqliteDatabaseLike,
   tableName: string,
   prefix: string,
-): Promise<readonly JournalRecord<Payload, Output>[]> {
+): Promise<readonly CasKvEntry[]> {
   const rows =
     prefix === ''
       ? await database.getAllAsync(
@@ -239,7 +256,7 @@ async function listExpoRowsAsync<Payload, Output>(
           `SELECT scope_key, record_json FROM "${tableName}" WHERE instr(CAST(scope_key AS BLOB), CAST(? AS BLOB)) = 1 ORDER BY scope_key ASC`,
           prefix,
         )
-  const records: JournalRecord<Payload, Output>[] = []
+  const records: CasKvEntry[] = []
   for (const row of rows) {
     const scopeKey = readStringColumn(row, 'scope_key')
     const raw = readStringColumn(row, 'record_json')
@@ -248,9 +265,130 @@ async function listExpoRowsAsync<Payload, Output>(
         'Persisted SQLite journal row is missing scope_key or record_json.',
       )
     }
-    records.push(decodeJournalRecord<Payload, Output>(scopeKey, raw))
+    records.push({ key: scopeKey, value: raw, revision: computeOpaqueCasRevision(raw) })
   }
   return records
+}
+
+async function applyExpoCasMutation(
+  txn: ExpoSqliteTransactionLike,
+  tableName: string,
+  key: string,
+  currentRaw: string | null,
+  value: string | null,
+  nowMs: number,
+): Promise<CasResult> {
+  if (value === null) {
+    await txn.runAsync(`DELETE FROM "${tableName}" WHERE scope_key = ?`, key)
+  } else if (currentRaw === null) {
+    await txn.runAsync(
+      `INSERT INTO "${tableName}" (scope_key, record_json, updated_at_ms) VALUES (?, ?, ?)`,
+      key,
+      value,
+      nowMs,
+    )
+  } else {
+    await txn.runAsync(
+      `UPDATE "${tableName}" SET record_json = ?, updated_at_ms = ? WHERE scope_key = ?`,
+      value,
+      nowMs,
+      key,
+    )
+  }
+  if ((await readRawRowAsync(txn, tableName, key)) !== value) {
+    throw new CheckpointWriteError('Expo SQLite failed to persist the journal record.', {
+      scopeKey: key,
+    })
+  }
+  return { status: 'committed', revision: value === null ? null : computeOpaqueCasRevision(value) }
+}
+
+/**
+ * Creates a `CasKv` backed by an `expo-sqlite` database configured with
+ * `PRAGMA journal_mode = WAL` and `PRAGMA synchronous = FULL`.
+ *
+ * @public
+ */
+export function createExpoSqliteCasKv(
+  database: ExpoSqliteDatabaseLike,
+  options?: ExpoSqliteJournalStoreOptions,
+): ExpoSqliteCasKv {
+  const tableName = validateTableName(options?.tableName ?? DEFAULT_TABLE_NAME)
+  const busyTimeoutMs = validateBusyTimeout(options?.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS)
+
+  const queue = new SerialQueue()
+  let initialized = false
+
+  async function ensureReady(): Promise<void> {
+    if (!initialized) {
+      await initializeExpoDatabase(database, tableName, busyTimeoutMs)
+      initialized = true
+    }
+  }
+
+  return {
+    tableName,
+    get(key: string): Promise<CasKvValue | null> {
+      return queue.run(async () => {
+        try {
+          await ensureReady()
+          const raw = await readRawRowAsync(database, tableName, key)
+          return raw === null ? null : { value: raw, revision: computeOpaqueCasRevision(raw) }
+        } catch (caught: unknown) {
+          wrapExpoError(caught, key)
+        }
+      })
+    },
+    list(prefix: string): Promise<readonly CasKvEntry[]> {
+      return queue.run(async () => {
+        try {
+          await ensureReady()
+          return await listExpoRowsAsync(database, tableName, prefix)
+        } catch (caught: unknown) {
+          wrapExpoError(caught, prefix || undefined)
+        }
+      })
+    },
+    cas(
+      key: string,
+      expectedRevision: string | null,
+      value: string | null,
+      casOptions?: CasKvMutationOptions,
+    ): Promise<CasResult> {
+      return queue.run(async () => {
+        try {
+          await ensureReady()
+        } catch (caught: unknown) {
+          wrapExpoError(caught, key)
+        }
+        try {
+          let outcome: CasResult | undefined
+          await runExclusiveTransaction(database, async (txn) => {
+            const currentRaw = await readRawRowAsync(txn, tableName, key)
+            const currentRev = currentRaw === null ? null : computeOpaqueCasRevision(currentRaw)
+            outcome =
+              expectedRevision !== currentRev
+                ? { status: 'conflict' }
+                : await applyExpoCasMutation(
+                    txn,
+                    tableName,
+                    key,
+                    currentRaw,
+                    value,
+                    casOptions?.nowMs ?? Date.now(),
+                  )
+          })
+          return outcome ?? { status: 'ambiguous', message: 'Expo SQLite CAS did not complete.' }
+        } catch (caught: unknown) {
+          const message =
+            caught instanceof Error && caught.message.trim() !== ''
+              ? caught.message
+              : `Expo SQLite CAS operation failed for key "${key}": ${String(caught)}`
+          return { status: 'ambiguous', message, cause: caught }
+        }
+      })
+    },
+  }
 }
 
 /**
@@ -265,148 +403,11 @@ export function createExpoSqliteJournalStore(
   database: ExpoSqliteDatabaseLike,
   options?: ExpoSqliteJournalStoreOptions,
 ): ExpoSqliteJournalStore {
-  const tableName = validateTableName(options?.tableName ?? DEFAULT_TABLE_NAME)
-  const busyTimeoutMs = validateBusyTimeout(options?.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS)
-
-  const queue = new SerialQueue()
+  const casKv = createExpoSqliteCasKv(database, options)
   const ownership = createInProcessDispatchOwnership(getExpoOwnershipCounts(database))
-  let initialized = false
-
-  async function ensureReady(): Promise<void> {
-    if (!initialized) {
-      await initializeExpoDatabase(database, tableName, busyTimeoutMs)
-      initialized = true
-    }
-  }
-
   return {
+    ...createJournalStore(casKv, ownership, 'best-effort'),
     durability: 'best-effort',
-    ownership,
-    read<Payload = unknown, Output = unknown>(
-      scopeKey: string,
-    ): Promise<JournalRecord<Payload, Output> | null> {
-      return queue.run(async () => {
-        try {
-          assertValidScopeKey(scopeKey)
-          await ensureReady()
-          const raw = await readRawRowAsync(database, tableName, scopeKey)
-          return raw === null ? null : decodeJournalRecord<Payload, Output>(scopeKey, raw)
-        } catch (caught: unknown) {
-          wrapExpoError(caught, scopeKey)
-        }
-      })
-    },
-    list<Payload = unknown, Output = unknown>(
-      prefix = '',
-    ): Promise<readonly JournalRecord<Payload, Output>[]> {
-      return queue.run(async () => {
-        try {
-          await ensureReady()
-          return await listExpoRowsAsync<Payload, Output>(database, tableName, prefix)
-        } catch (caught: unknown) {
-          wrapExpoError(caught, prefix || undefined)
-        }
-      })
-    },
-    claim<Payload = unknown, Output = unknown>(
-      request: ClaimRequest<Payload>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      return queue.run(async () => {
-        try {
-          assertValidScopeKey(request.scopeKey)
-          await ensureReady()
-          let claimed: JournalRecord<Payload, Output> | undefined
-          await runExclusiveTransaction(database, async (txn) => {
-            const raw = await readRawRowAsync(txn, tableName, request.scopeKey)
-            const existing = raw === null ? null : decodeJournalRecord(request.scopeKey, raw)
-            const next = computeClaimRecord<Payload, Output>(existing, request)
-            const encoded = serializeCheckedRecord(request.scopeKey, next)
-            await txn.runAsync(
-              `INSERT INTO "${tableName}" (scope_key, record_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(scope_key) DO UPDATE SET record_json = excluded.record_json, updated_at_ms = excluded.updated_at_ms`,
-              request.scopeKey,
-              encoded,
-              next.updatedAtMs,
-            )
-            if ((await readRawRowAsync(txn, tableName, next.scopeKey)) !== encoded) {
-              throw new CheckpointWriteError('Expo SQLite failed to persist the journal record.', {
-                scopeKey: next.scopeKey,
-              })
-            }
-            claimed = next
-          })
-          if (claimed === undefined) {
-            throw new CheckpointWriteError('Expo SQLite claim transaction did not complete.', {
-              scopeKey: request.scopeKey,
-            })
-          }
-          return claimed
-        } catch (caught: unknown) {
-          wrapExpoError(caught, request.scopeKey)
-        }
-      })
-    },
-    settle<Payload = unknown, Output = unknown>(
-      request: SettleRequest<Output>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      return queue.run(async () => {
-        try {
-          assertValidScopeKey(request.scopeKey)
-          await ensureReady()
-          let settled: JournalRecord<Payload, Output> | undefined
-          await runExclusiveTransaction(database, async (txn) => {
-            const raw = await readRawRowAsync(txn, tableName, request.scopeKey)
-            const existing = raw === null ? null : decodeJournalRecord(request.scopeKey, raw)
-            const next = computeSettledRecord<Payload, Output>(existing, request)
-            const encoded = serializeCheckedRecord(request.scopeKey, next)
-            await txn.runAsync(
-              `UPDATE "${tableName}" SET record_json = ?, updated_at_ms = ? WHERE scope_key = ?`,
-              encoded,
-              next.updatedAtMs,
-              request.scopeKey,
-            )
-            if ((await readRawRowAsync(txn, tableName, next.scopeKey)) !== encoded) {
-              throw new CheckpointWriteError('Expo SQLite failed to persist the journal record.', {
-                scopeKey: next.scopeKey,
-              })
-            }
-            settled = next
-          })
-          if (settled === undefined) {
-            throw new CheckpointWriteError('Expo SQLite settle transaction did not complete.', {
-              scopeKey: request.scopeKey,
-            })
-          }
-          return settled
-        } catch (caught: unknown) {
-          wrapExpoError(caught, request.scopeKey)
-        }
-      })
-    },
-    clear(
-      scopeKey: string,
-      expectedRevision: string,
-      clearOptions?: ClearRecordOptions,
-    ): Promise<void> {
-      return queue.run(async () => {
-        try {
-          assertValidScopeKey(scopeKey)
-          await ensureReady()
-          await runExclusiveTransaction(database, async (txn) => {
-            const raw = await readRawRowAsync(txn, tableName, scopeKey)
-            const existing = raw === null ? null : decodeJournalRecord(scopeKey, raw)
-            assertCanClearRecord(
-              scopeKey,
-              existing,
-              expectedRevision,
-              clearOptions?.allowQuarantined === true,
-            )
-            await txn.runAsync(`DELETE FROM "${tableName}" WHERE scope_key = ?`, scopeKey)
-          })
-        } catch (caught: unknown) {
-          wrapExpoError(caught, scopeKey)
-        }
-      })
-    },
   }
 }
 

@@ -4,6 +4,66 @@
 
 ```ts
 
+// @public
+export interface CasJournalStore extends JournalStore {
+    // Warning: (ae-forgotten-export) The symbol "JournalDataStore" needs to be exported by the entry point expo-sqlite.d.mts
+    //
+    // (undocumented)
+    readonly data: JournalDataStore;
+}
+
+// @public
+export interface CasKv {
+    // (undocumented)
+    cas(key: string, expectedRevision: string | null, value: string | null, options?: CasKvMutationOptions): Promise<CasResult>;
+    // (undocumented)
+    get(key: string): Promise<CasKvValue | null>;
+    // (undocumented)
+    list(prefix: string): Promise<readonly CasKvEntry[]>;
+}
+
+// @public
+export interface CasKvEntry extends CasKvValue {
+    // (undocumented)
+    readonly key: string;
+}
+
+// @public
+export interface CasKvMutationOptions {
+    // (undocumented)
+    readonly attemptId?: string | undefined;
+    // Warning: (ae-forgotten-export) The symbol "DispatchLockFence" needs to be exported by the entry point expo-sqlite.d.mts
+    //
+    // (undocumented)
+    readonly fence?: DispatchLockFence | undefined;
+    // (undocumented)
+    readonly nowMs?: number | undefined;
+    // (undocumented)
+    readonly revision?: string | undefined;
+}
+
+// @public
+export interface CasKvValue {
+    // (undocumented)
+    readonly corruptReason?: string | undefined;
+    // (undocumented)
+    readonly revision: string;
+    // (undocumented)
+    readonly value: string;
+}
+
+// @public
+export type CasResult = {
+    readonly status: "committed";
+    readonly revision: string | null;
+} | {
+    readonly status: "conflict";
+} | {
+    readonly status: "ambiguous";
+    readonly message: string;
+    readonly cause?: unknown;
+};
+
 // Warning: (ae-forgotten-export) The symbol "HandoffOptions" needs to be exported by the entry point expo-sqlite.d.mts
 //
 // @public
@@ -36,6 +96,9 @@ export interface ClearRecordOptions {
 }
 
 // @public
+export function createExpoSqliteCasKv(database: ExpoSqliteDatabaseLike, options?: ExpoSqliteJournalStoreOptions): ExpoSqliteCasKv;
+
+// @public
 export function createExpoSqliteJournalStore(database: ExpoSqliteDatabaseLike, options?: ExpoSqliteJournalStoreOptions): ExpoSqliteJournalStore;
 
 // @public
@@ -43,6 +106,12 @@ export type DurabilityTier = "strict" | "best-effort";
 
 // @public
 export type EffectOutcome = "confirmed" | "rejected" | "uncertain";
+
+// @public
+export interface ExpoSqliteCasKv extends CasKv {
+    // (undocumented)
+    readonly tableName: string;
+}
 
 // @public
 export interface ExpoSqliteDatabaseLike extends ExpoSqliteTransactionLike {
@@ -53,7 +122,7 @@ export interface ExpoSqliteDatabaseLike extends ExpoSqliteTransactionLike {
 }
 
 // @public
-export interface ExpoSqliteJournalStore extends JournalStore {
+export interface ExpoSqliteJournalStore extends CasJournalStore {
     // (undocumented)
     readonly durability: "best-effort";
 }
@@ -82,7 +151,6 @@ export type ExpoSqlParam = string | number;
 // @public
 export interface JournalDispatchOwnership {
     // Warning: (ae-forgotten-export) The symbol "EffectAbortSignal" needs to be exported by the entry point expo-sqlite.d.mts
-    // Warning: (ae-forgotten-export) The symbol "DispatchLockFence" needs to be exported by the entry point expo-sqlite.d.mts
     hold<T>(key: string, work: (signal?: EffectAbortSignal, fence?: DispatchLockFence) => Promise<T>): Promise<T>;
     isHeld(key: string): boolean | Promise<boolean>;
 }
@@ -156,7 +224,6 @@ export type JournalStepStatus = "pending" | "confirmed" | "rejected" | "uncertai
 export interface JournalStore extends JournalReader {
     claim<Payload = unknown, Output = unknown>(request: ClaimRequest<Payload>): Promise<JournalRecord<Payload, Output>>;
     clear(scopeKey: string, expectedRevision: string, options?: ClearRecordOptions): Promise<void>;
-    // Warning: (ae-forgotten-export) The symbol "JournalDataStore" needs to be exported by the entry point expo-sqlite.d.mts
     readonly data?: JournalDataStore | undefined;
     readonly ownership: JournalDispatchOwnership;
     settle<Payload = unknown, Output = unknown>(request: SettleRequest<Output>): Promise<JournalRecord<Payload, Output>>;
