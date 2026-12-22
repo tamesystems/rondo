@@ -3,7 +3,10 @@ import { assert, isOutcomeUnknownError } from '@tamesystems/rondo-host'
 import {
   compileStudioImportCommitIntent,
   compileStudioImportStageIntent,
+  reconcileStudioDurableClaim,
+  resolveStudioDurableJournalStore,
   runStudioDurableIntent,
+  studioScopeKey,
 } from '@tamesystems/rondo-stacks/core'
 import * as ui from '@tamesystems/rondo-ui'
 import type { LifecycleModalProps as Props } from './LifecycleModal.tsx'
@@ -186,29 +189,96 @@ function canUpload(props: Props) {
   )
 }
 
+async function clearZipUnresolvedClaim(props: Props, scopeKey: string): Promise<Notice> {
+  const store = resolveStudioDurableJournalStore(props.journalStore)
+  if (store) {
+    await reconcileStudioDurableClaim({
+      store,
+      scopeKey,
+      verdict: 'absent',
+      message: 'Operator checked JD Edwards and cleared the unconfirmed ZIP import claim.',
+    })
+  }
+  return { tone: 'info', headline: 'Cleared unconfirmed import claim' }
+}
+
+function openZipPicker(onFile: (file: File) => void) {
+  const picker = document.createElement('input')
+  picker.type = 'file'
+  picker.accept = STUDIO_ZIP_TRANSFER_DESCRIPTOR.extension
+  picker.onchange = () => {
+    const file = picker.files?.[0]
+    if (file) {
+      onFile(file)
+    }
+  }
+  picker.click()
+}
+
+async function runZipDurable(
+  props: Props,
+  intent:
+    | ReturnType<typeof compileStudioImportStageIntent>
+    | ReturnType<typeof compileStudioImportCommitIntent>,
+  targetId: string,
+  admit: () => boolean,
+  onUnresolved: (scopeKey: string | undefined) => void,
+  bytes?: Uint8Array,
+  detail?: string,
+) {
+  const { endpoint, environment, username } = props.readClient
+  const scopeKey = studioScopeKey({
+    kind: intent.kind,
+    endpoint,
+    environment,
+    username,
+    targetId,
+    detail,
+  })
+  try {
+    const transports = {
+      studioImport: props.writeClient,
+      ...(bytes && { mediaUploadBytes: bytes }),
+    }
+    const journalStore = resolveStudioDurableJournalStore(props.journalStore)
+    const out = await runStudioDurableIntent({
+      intent,
+      scopeKey,
+      journalStore,
+      releaseOnTerminal: true,
+      admit,
+      transports,
+    })
+    onUnresolved(undefined)
+    return out
+  } catch (error) {
+    if (isOutcomeUnknownError(error)) {
+      onUnresolved(scopeKey)
+    }
+    throw error
+  }
+}
+
 export function NativeZipTransferPanel(handle: Handle<Props>) {
   const exportControls = createExport(handle)
   const { current, render, run, state, status } = createTransfer(handle, resetSelection)
   let staged: (StudioImportStageResult & { writer: Props['writeClient'] }) | undefined
   let selectedFiles: readonly string[] = []
   let confirmedImport = false
-  function guard() {
-    return evaluateNativeZipImportGuard({
+  let unresolvedScope: string | undefined
+  const guard = () =>
+    evaluateNativeZipImportGuard({
       ...access(handle.props),
       stagedFiles: staged?.fileList ?? [],
       selectedFiles,
       confirmedImport,
     })
-  }
   function resetSelection() {
     staged = undefined
     selectedFiles = []
     confirmedImport = false
   }
-  function scope(phase: string) {
-    const { endpoint, environment, username } = handle.props.readClient
-    return JSON.stringify([phase, endpoint, environment, username])
-  }
+  const setUnresolved = (key: string | undefined) => (unresolvedScope = key)
   function upload(file: File) {
     if (!canUpload(handle.props)) {
       return
@@ -217,41 +287,32 @@ export function NativeZipTransferPanel(handle: Handle<Props>) {
       resetSelection()
       const { writeClient } = handle.props
       const bytes = new Uint8Array(await file.arrayBuffer())
-      const fileName = file.name
-      validateStudioZipBytes(bytes, fileName)
+      validateStudioZipBytes(bytes, file.name)
       const admit = () =>
         current() && handle.props.writeClient === writeClient && canUpload(handle.props)
       if (!admit()) {
         return
       }
       const uniqueId = crypto.randomUUID()
-      const intent = compileStudioImportStageIntent({ fileName, uniqueId, bytes })
-      const outcome = await runStudioDurableIntent({
+      const intent = compileStudioImportStageIntent({ fileName: file.name, uniqueId, bytes })
+      const outcome = await runZipDurable(
+        handle.props,
         intent,
-        scopeKey: scope(intent.kind),
+        uniqueId,
         admit,
-        transports: { studioImport: writeClient, mediaUploadBytes: bytes },
-      })
+        setUnresolved,
+        bytes,
+        file.name,
+      )
       assert(outcome.kind === 'studioImportStage', 'Expected an upload receipt.')
       if (!admit()) {
         return
       }
       staged = { ...outcome.receipt, writer: writeClient }
-      return { tone: 'info', headline: 'Uploaded archive', guidance: fileName }
+      return { tone: 'info', headline: 'Uploaded archive', guidance: file.name }
     })
   }
-  function chooseZip() {
-    const picker = document.createElement('input')
-    picker.type = 'file'
-    picker.accept = STUDIO_ZIP_TRANSFER_DESCRIPTOR.extension
-    picker.onchange = () => {
-      const file = picker.files?.[0]
-      if (file) {
-        upload(file)
-      }
-    }
-    picker.click()
-  }
+  const chooseZip = () => openZipPicker(upload)
   function commit() {
     if (!staged || !guard().allowed) {
       return
@@ -260,12 +321,8 @@ export function NativeZipTransferPanel(handle: Handle<Props>) {
     const { writeClient, readClient } = handle.props
     void run('Studio ZIP import', async () => {
       const intent = compileStudioImportCommitIntent({ uniqueId, selectedFiles })
-      const outcome = await runStudioDurableIntent({
-        intent,
-        scopeKey: scope(intent.kind),
-        admit: () => current() && handle.props.writeClient === writeClient && guard().allowed,
-        transports: { studioImport: writeClient },
-      })
+      const admit = () => current() && handle.props.writeClient === writeClient && guard().allowed
+      const outcome = await runZipDurable(handle.props, intent, uniqueId, admit, setUnresolved)
       assert(outcome.kind === 'studioImportCommit', 'Expected an import receipt.')
       resetSelection()
       const offline = readClient.mode === 'offline'
@@ -321,6 +378,24 @@ export function NativeZipTransferPanel(handle: Handle<Props>) {
           Import selected files
         </ui.Button>
         {!decision.allowed ? <div>{decision.reason}</div> : null}
+        {unresolvedScope ? (
+          <ui.Button
+            variant="secondary"
+            disabled={busy}
+            onPress={() => {
+              const key = unresolvedScope
+              if (key) {
+                void run('Claim reconciliation', async () => {
+                  const notice = await clearZipUnresolvedClaim(handle.props, key)
+                  unresolvedScope = undefined
+                  return notice
+                })
+              }
+            }}
+          >
+            Clear checked import claim
+          </ui.Button>
+        ) : null}
         {status()}
       </div>
     )

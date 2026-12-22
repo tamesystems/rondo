@@ -281,6 +281,8 @@ it('shows an unconfirmed import and prevents resending after a mismatched receip
   expect(container.textContent).toContain('Check JD Edwards before retrying.')
   expect(button(commit).disabled).toBe(true)
   expect(requests).toHaveLength(2)
+  await press('Clear checked import claim')
+  expect(container.textContent).toContain('Cleared unconfirmed import claim')
 })
 
 it('does not stage bytes read after the document ticket expires', async () => {

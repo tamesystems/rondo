@@ -10,7 +10,11 @@ import {
 } from '@tamesystems/rondo-host'
 import {
   compileStudioDebugStepIntent,
+  listUnresolvedStudioClaims,
+  resolveStudioDurableJournalStore,
   runStudioDurableIntent,
+  studioScopeKey,
+  type JournalStore,
   type StudioDebugAction,
 } from '@tamesystems/rondo-stacks/core'
 
@@ -187,6 +191,7 @@ export interface LiveDebugProtocolOptions extends ParseAisEndpointOptions {
 
 export interface LiveDebugControllerOptions extends LiveDebugProtocolOptions {
   readonly ticketGuard: LiveDebugTicketGuard
+  readonly journalStore?: JournalStore | undefined
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -423,15 +428,39 @@ async function durableDebugStep(
   omwObjectName: string,
   session: StudioReadSession,
   action: StudioDebugAction,
+  detail: string,
+  journalStore: JournalStore | undefined,
   send: ReturnType<typeof debugTransport>,
   body: Record<string, unknown>,
   authorize: () => void,
 ): Promise<Record<string, unknown>> {
   const { endpoint, environment, username } = session
+  const store = resolveStudioDurableJournalStore(journalStore)
+  const basePrefix = studioScopeKey({
+    kind: 'studioDebugStep',
+    endpoint,
+    environment,
+    username,
+    targetId: omwObjectName,
+  }).slice(0, -1)
+  if (store !== undefined && (await listUnresolvedStudioClaims(store, basePrefix)).length > 0) {
+    throw new OutcomeUnknownError(
+      'An earlier live debug step is still unconfirmed. Check JD Edwards and reconcile before continuing.',
+    )
+  }
   const intent = compileStudioDebugStepIntent({ omwObjectName, environment, action })
   const result = await runStudioDurableIntent({
     intent,
-    scopeKey: JSON.stringify([intent.kind, endpoint, environment, username, omwObjectName]),
+    scopeKey: studioScopeKey({
+      kind: intent.kind,
+      endpoint,
+      environment,
+      username,
+      targetId: omwObjectName,
+      detail,
+    }),
+    journalStore: store,
+    releaseOnTerminal: true,
     transports: {
       studioDebug: {
         dispatchStep(control) {
@@ -457,6 +486,18 @@ async function durableDebugStep(
   return result.reply
 }
 
+function initialLiveDebugSnapshot(): DebugSessionSnapshot {
+  return {
+    mode: 'live',
+    status: 'idle',
+    currentStepIndex: -1,
+    breakpoints: [],
+    watchVariables: {},
+    variableGroups: [],
+    executedSteps: [],
+  }
+}
+
 function liveDebugController(
   view: DebugDocumentView,
   options: LiveDebugControllerOptions,
@@ -474,17 +515,10 @@ function liveDebugController(
   const send = debugTransport(omwObjectName, session, options, mode)
   const breakpoints = new Set<StepKey>()
   let debugId: string | number | undefined
+  let stepSeq = 0
   let started = false
   let lastPayload: Readonly<Record<string, unknown>> = {}
-  let snap: DebugSessionSnapshot = {
-    mode: 'live',
-    status: 'idle',
-    currentStepIndex: -1,
-    breakpoints: [],
-    watchVariables: {},
-    variableGroups: [],
-    executedSteps: [],
-  }
+  let snap: DebugSessionSnapshot = initialLiveDebugSnapshot()
 
   const activeBreakpoints = () => stepIndex.keys.filter((key) => breakpoints.has(key))
 
@@ -514,9 +548,19 @@ function liveDebugController(
         }
       }
       const body = { ...inputs, ...controls, jde__debugId: debugId }
+      const detail = `${debugId ?? 'init'}:${(stepSeq += 1)}:${action}`
       const reply =
         mode === 'durable'
-          ? await durableDebugStep(omwObjectName, session, action, send, body, authorize)
+          ? await durableDebugStep(
+              omwObjectName,
+              session,
+              action,
+              detail,
+              options.journalStore,
+              send,
+              body,
+              authorize,
+            )
           : await send(body, authorize)
       if (mode === 'durable') {
         ticketGuard.assertBeforeStep()

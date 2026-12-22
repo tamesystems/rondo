@@ -274,6 +274,8 @@ function renderOp2ComponentEditor(
           rawSnapshot={doc.rawSnapshot}
           readOnly={readOnly}
           environment={environment}
+          endpoint={studioClient.endpoint}
+          username={studioClient.username}
           omwObjectName={p.omwObjectName}
           lifecycle={p.lifecycle}
           writeClient={p.studioWriteClient}

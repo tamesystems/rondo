@@ -1,11 +1,12 @@
 import { css, type Handle, type RemixNode as RN } from 'remix/component'
-import { assert, assertNever, isOutcomeUnknownError } from '@tamesystems/rondo-host'
-import * as GW from '@tamesystems/rondo-stacks/core'
+import { assertNever } from '@tamesystems/rondo-host'
+import type * as GW from '@tamesystems/rondo-stacks/core'
 import * as UI from '@tamesystems/rondo-ui'
 import * as P from './component-editor-primitives.tsx'
 import { extractKeptAsSavedEntries, readWirePath, type WirePatch } from './graph-ir.ts'
 import * as SW from './studio-write-client.ts'
 import type { UdoLifecycleState as Life } from './udo-catalog.ts'
+import * as DR from './workflow-durable-request.ts'
 import * as M from './workflow-editor-model.ts'
 
 type S = string
@@ -18,12 +19,15 @@ type GMap = Readonly<Record<Act, M.WorkflowLifecycleGuardDecision>>
 type Opt<K extends S, V = S> = Readonly<Partial<Record<K, V | undefined>>>
 export type WorkflowEditorViewMode = 'tasks' | 'tree' | 'graph'
 export interface WorkflowEditorProps
-  extends Opt<'environment' | 'omwObjectName'>, Opt<'readOnly' | 'canReserve', B> {
+  extends
+    Opt<'environment' | 'omwObjectName' | 'endpoint' | 'username'>,
+    Opt<'readOnly' | 'canReserve', B> {
   readonly rawSnapshot: Rec
   readonly onReserve?: (() => void) | undefined
   readonly lifecycle?: Life | undefined
   readonly writePolicy?: SW.StudioWritePolicy | undefined
   readonly writeClient?: SW.StudioWriteClient | undefined
+  readonly journalStore?: GW.JournalStore | undefined
   readonly workflowItems?: readonly M.WorkflowCatalogEntry[] | undefined
   readonly onOpenWorkflow?: ((item: M.WorkflowCatalogEntry) => void) | undefined
   readonly onWorkflowActionConfirmed?: ((r: GW.StudioWorkflowActionReceipt) => void) | undefined
@@ -33,7 +37,8 @@ export interface WorkflowEditorProps
 const mkSt = (view: WorkflowEditorViewMode, rr: () => void) => {
   const a = { view, exp: 0 as N | undefined, open: [true, true] as [B, B], busy: false, seq: 0 }
   const b = { notice: undefined as UI.BannerProps | undefined, session: '', rr }
-  return { ...a, ...b, client: undefined as SW.StudioWriteClient | undefined }
+  const c = { unkScope: undefined as S | undefined }
+  return { ...a, ...b, ...c, client: undefined as SW.StudioWriteClient | undefined }
 }
 type St = ReturnType<typeof mkSt>
 type Ctx = { p: WorkflowEditorProps; v: M.WorkflowEditorView; em: Emit; st: St }
@@ -105,6 +110,20 @@ function guardAct(p: WorkflowEditorProps, v: M.WorkflowEditorView, action: Act) 
   const why = (!envOk(p, env) ? ENV_BLK : undefined) ?? (!p.writeClient ? noC : undefined)
   return d.allowed && why ? { ...d, allowed: false, reason: why } : d
 }
+function claimBtn(p: WorkflowEditorProps, st: St): RN | undefined {
+  if (!st.unkScope) {
+    return undefined
+  }
+  const clr = () =>
+    void DR.clearWorkflowUnresolvedClaim(st.unkScope, p.journalStore).then(() => {
+      Object.assign(st, {
+        unkScope: undefined,
+        notice: { tone: 'info', headline: 'Cleared claim' },
+      })
+      st.rr()
+    })
+  return btnEl('Clear checked claim', clr, st.busy)
+}
 function noticesOf({ p, v, st }: Ctx, g: GMap) {
   const [ro, envBlk] = [p.readOnly === true, !envOk(p, envOf(p))]
   const blkR = g.create.reason ?? ENV_BLK
@@ -112,8 +131,9 @@ function noticesOf({ p, v, st }: Ctx, g: GMap) {
   const trR = !ro && !envBlk ? (g.activate.reason ?? g.deactivate.reason ?? g.create.reason) : ''
   const stL = ST_B[M.normalizeWorkflowStatus(v.status || undefined, p.lifecycle)].label
   const trB = !st.notice && trR ? bn('info', `Workflow status: ${stL}`, trR) : null
+  const top = st.notice ? <Banner {...st.notice} action={claimBtn(p, st)} /> : null
   const r = { editable: !ro, canReserve: p.canReserve, onReserve: p.onReserve }
-  return [st.notice ? <Banner {...st.notice} /> : null, P.renderEditorReadOnlyBanner(r), blk, trB]
+  return [top, P.renderEditorReadOnlyBanner(r), blk, trB]
 }
 function variantEls(raw: Rec, ro: B, em: Emit, t: M.WorkflowTaskView, i: N): RN[] {
   const pr = t.properties
@@ -216,28 +236,13 @@ function renderGraph({ p, v, em }: Ctx): RN {
   const eEl = dv({ 'data-workflow-graph-edges': '', mix: col4Css }, spn(eSum, secCss), ...eItems)
   return box(col12Css, oEl, box(fxCss, btn, note ? spn(note, subCss) : null), nEl, eEl)
 }
-function errNotice(btn: S, error: unknown): UI.BannerProps {
-  const unk = isOutcomeUnknownError(error)
-  const fb = 'Check your workflow settings and connection to JD Edwards.'
-  const fg = error instanceof Error && error.message.trim() ? error.message : fb
-  const guidance = unk ? 'Check JD Edwards before retrying.' : fg
-  const headline = `${btn} ${unk ? 'unconfirmed' : 'failed'}`
-  return { tone: unk ? 'warning' : 'danger', headline, guidance }
-}
-function buildReq(p: WorkflowEditorProps, v: M.WorkflowEditorView, env: S, action: Act) {
-  const omw = p.omwObjectName?.trim() || undefined
-  const req = { action, processName: v.processName, version: v.version, environment: env }
-  const intent = GW.compileStudioWorkflowActionIntent({ ...req, omwObjectName: omw })
-  const key = ['studioWorkflowAction', env, omw ?? intent.processName, intent.version, action]
-  return { intent, scopeKey: JSON.stringify(key) }
-}
 async function runAct(handle: Handle<WorkflowEditorProps>, st: St, action: Act) {
   const [p, env] = [handle.props, envOf(handle.props)]
   const [v, client] = [M.readWorkflowEditorModel(p.rawSnapshot), p.writeClient]
   if (st.busy || !client || !guardAct(p, v, action).allowed) {
     return
   }
-  const [seq, [btn, busyH, okH]] = [++st.seq, ACT_M[action]]
+  const [seq, [label, busyH, okHeadline]] = [++st.seq, ACT_M[action]]
   const live = () => !handle.signal.aborted && seq === st.seq
   const admit = () => {
     const [c, m] = [handle.props, M.readWorkflowEditorModel(handle.props.rawSnapshot)]
@@ -245,23 +250,18 @@ async function runAct(handle: Handle<WorkflowEditorProps>, st: St, action: Act) 
   }
   Object.assign(st, { busy: true, notice: { tone: 'info', headline: busyH } })
   st.rr()
-  try {
-    const opts = { ...buildReq(p, v, env, action), admit, transports: { studioWorkflow: client } }
-    const res = await GW.runStudioDurableIntent(opts)
-    assert(res.kind === 'studioWorkflowAction', 'Expected a workflow action receipt.')
-    if (live()) {
-      const r = res.receipt
-      const g = r.message || `${r.processName} v${r.version}`
-      st.notice = { tone: 'success', headline: okH, guidance: g }
-      handle.props.onWorkflowActionConfirmed?.(r)
+  const { processName, version } = v
+  const { omwObjectName, endpoint, username, journalStore } = p
+  const a = { action, processName, version, environment: env, omwObjectName }
+  const b = { endpoint, username, journalStore, client, admit, label, okHeadline }
+  const out = await DR.dispatchWorkflowDurableAction({ ...a, ...b })
+  if (live()) {
+    Object.assign(st, { busy: false, notice: out.notice })
+    st.unkScope = out.ok ? undefined : (out.unknownScope ?? st.unkScope)
+    if (out.ok) {
+      handle.props.onWorkflowActionConfirmed?.(out.receipt)
     }
-  } catch (error) {
-    st.notice = live() ? errNotice(btn, error) : st.notice
-  } finally {
-    if (live()) {
-      Object.assign(st, { busy: false })
-      st.rr()
-    }
+    st.rr()
   }
 }
 function renderWork(ctx: Ctx): RN {

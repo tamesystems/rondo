@@ -1,6 +1,7 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
 import { assert, OutcomeUnknownError } from '@tamesystems/rondo-host'
+import type { JournalStore } from '@tamesystems/rondo-stacks/core'
 import {
   Banner,
   Button,
@@ -73,6 +74,7 @@ export interface LifecycleModalProps {
   readonly usages: readonly StackOrchestrationUsage[]
   readonly readClient: StudioReadClient
   readonly writeClient: StudioWriteClient
+  readonly journalStore?: JournalStore | undefined
   readonly targetEnvClients?: Readonly<Record<string, StudioReadClient>> | undefined
   readonly captureTicket: () => WorkbenchAsyncTicket
   readonly isDocumentTicketCurrent: (ticket: WorkbenchAsyncTicket) => boolean
