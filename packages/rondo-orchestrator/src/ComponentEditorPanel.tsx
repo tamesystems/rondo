@@ -16,6 +16,7 @@ import { ConnectorEditor } from './connector-editor.tsx'
 import { CustomRequestEditor } from './custom-request-editor.tsx'
 import { DataRequestEditor } from './data-request-editor.tsx'
 import { FormRequestEditor } from './form-request-editor.tsx'
+import { resolveStudioWriteAuthority } from './lifecycle-permissions.ts'
 import { LogicExtensionEditor, type LogicExtensionCommitOutcome } from './LogicExtensionEditor.tsx'
 import { MessageEditor } from './message-editor.tsx'
 import { NotificationEditor } from './notification-editor.tsx'
@@ -262,9 +263,8 @@ function canWriteConnectionInEnvironment(
   env: string,
 ): boolean {
   return (
-    writeClient?.canWriteInEnvironment === true &&
-    env.trim() !== '' &&
-    writeClient.environment.trim().toUpperCase() === env.trim().toUpperCase()
+    writeClient !== undefined &&
+    resolveStudioWriteAuthority({ environment: env, writeClient }).allowed
   )
 }
 

@@ -287,3 +287,85 @@ it('keeps description keys safe when display names overlap object IDs and protot
   expect(index['__proto__']).toBe('Third')
   expect(index['constructor']).toBeUndefined()
 })
+
+it('unifies Studio environment write authority via resolveStudioWriteAuthority and preserves env-compare confirmation provenance', async () => {
+  expect(
+    core.resolveStudioWriteAuthority({
+      environment: 'JDV920',
+      readEnvironment: 'JDV920',
+      writeClient: { environment: 'JDV920', canWriteInEnvironment: true },
+    }),
+  ).toEqual({ allowed: true, environment: 'JDV920' })
+
+  for (const blocked of [
+    { environment: '' },
+    { environment: 'JPD920' },
+    { environment: 'JPY920' },
+    { environment: 'JDV920', canWriteInEnvironment: false },
+    {
+      environment: 'JDV920',
+      readEnvironment: 'JPD920',
+      writeClient: { environment: 'JDV920', canWriteInEnvironment: true },
+    },
+    {
+      environment: 'JDV920',
+      writeClient: { environment: 'JPD920', canWriteInEnvironment: true },
+    },
+    { environment: 'JDV920', targetEnvironment: 'JPD920' },
+  ]) {
+    expect(core.resolveStudioWriteAuthority(blocked).allowed).toBe(false)
+  }
+
+  // Env-compare: pre-issued token keeps requested vs confirmed environment distinct
+  const tokenConn = await core.connectLiveTargetEnvClient({
+    endpoint: 'https://target.example.test',
+    environment: 'JPY920',
+    username: 'JDE',
+    token: 'PRE_ISSUED_TOK',
+    fetch: async () => new Response(JSON.stringify({}), { status: 200 }),
+  })
+  expect(tokenConn.requestedEnvironment).toBe('JPY920')
+  expect(tokenConn.confirmedEnvironment).toBeUndefined()
+  expect(tokenConn.environmentConfirmed).toBe(false)
+
+  // Env-compare: AIS login records server-confirmed environment distinctly from requested
+  const loginConn = await core.connectLiveTargetEnvClient({
+    endpoint: 'https://target.example.test',
+    environment: 'JPY920',
+    username: 'JDE',
+    password: 'secret',
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          username: 'JDE',
+          environment: 'JPY920',
+          role: '*ALL',
+          userInfo: { token: 'AIS_TOK', alphaName: 'JDE' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+  })
+  expect(loginConn.requestedEnvironment).toBe('JPY920')
+  expect(loginConn.confirmedEnvironment).toBe('JPY920')
+  expect(loginConn.environmentConfirmed).toBe(true)
+
+  // Env-compare: AIS login fails closed when server returns a different environment
+  await expect(
+    core.connectLiveTargetEnvClient({
+      endpoint: 'https://target.example.test',
+      environment: 'JPY920',
+      username: 'JDE',
+      password: 'secret',
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            username: 'JDE',
+            environment: 'JPD920',
+            role: '*ALL',
+            userInfo: { token: 'AIS_TOK', alphaName: 'JDE' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    }),
+  ).rejects.toThrow(/did not confirm the requested environment JPY920/i)
+})

@@ -644,4 +644,29 @@ export const MUTANTS: Mutant[] = [
     replace:
       '  const unsupported = findNativePerspectiveUnsupportedReasons(spec)\n  if (false && unsupported.length > 0) {',
   },
+  // --- Wave A9 Audit #9 P0 safety mutants ---
+  {
+    name: 'waveA9: connection secret isolation allows saveScopedDraft to persist secret patches',
+    file: 'packages/rondo-orchestrator/src/draft-workspace.ts',
+    find: "    if (\n      options.scope.componentId === 'connection' &&\n      (!isWirePathEditable('connection', formatWirePath(validated.path)) ||\n        isConnectionSecretWirePath(options.baselineSnapshot, validated.path))\n    ) {",
+    replace: '    if (false) {',
+  },
+  {
+    name: 'waveA9: workflow confirmWorkflowAction accepts bare success reply without explicit target/state or readback',
+    file: 'packages/jde-orchestrator/src/studio-write.ts',
+    find: '  const ok =\n    (valid && hasExplicitWorkflowConfirm(rec, active, expected)) ||\n    (valid && (await verifyWorkflowActionReadback(readClient, expected)))',
+    replace: '  const ok = valid',
+  },
+  {
+    name: 'waveA9: ZIP import commitStagedImport skips per-object-type assertImportAuthority',
+    file: 'packages/jde-orchestrator/src/studio-write.ts',
+    find: '      await assertImportAuthority(options.readClient, selectedFiles, stagedTypesById.get(uniqueId))',
+    replace: '      void selectedFiles',
+  },
+  {
+    name: 'waveA9: effects.ts skips schedule/widget orchestrationName dependency edge',
+    file: 'packages/rondo-orchestrator/src/effects.ts',
+    find: "  if (omwObjectName && words('schedule widget').includes(key)) {",
+    replace: '  if (false) {',
+  },
 ]

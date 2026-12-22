@@ -638,6 +638,18 @@
             "name": "Quick Publish refuses while the live Stack has not been reviewed and sends nothing"
           },
           {
+            "file": "packages/jde-orchestrator/src/studio-write.test.ts",
+            "name": "rejects bare { success: true } workflow replies without target+state confirmation unless readback verifies the saved workflow, and enforces beforeSend + sourceFingerprint"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio-write.test.ts",
+            "name": "enforces per-object-type assertActionAuthority on stageImportFile and commitStagedImport"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
+            "name": "unifies Studio environment write authority via resolveStudioWriteAuthority and preserves env-compare confirmation provenance"
+          },
+          {
             "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
             "name": "Quick Publish refuses a publish when the spec changed after the live Stack was reviewed"
           },
@@ -2320,6 +2332,14 @@
           {
             "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
             "name": "AT3: live readClient opens Live AIS setup without auto-connect or offline fallback, clears password after connect, supports targetEnvClients, shows Live AIS provenance badge and all field diffs"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a3a-connection-model.test.ts",
+            "name": "AT4: emits surgical set patch at exact existing wire path when patchConnectionSecretReplacement runs with explicitReplace: true and a non-masked secret"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a3b-connection-editor-ui.test.tsx",
+            "name": "AT3: supports explicit Replace secret confirmation for masked fields and masked Provider property rows while canceling or submitting masked sentinels emits zero patches"
           }
         ],
         "steps": [

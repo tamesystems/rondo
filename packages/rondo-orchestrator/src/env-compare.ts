@@ -47,6 +47,9 @@ export interface ConnectLiveTargetEnvOptions {
 export interface LiveTargetEnvConnection {
   readonly client: StudioReadClient
   readonly disconnect: () => Promise<void>
+  readonly requestedEnvironment: string
+  readonly confirmedEnvironment: string | undefined
+  readonly environmentConfirmed: boolean
 }
 
 export interface TargetEnvSnapshotBundle {
@@ -178,6 +181,60 @@ function parseBundle(raw: Record<string, unknown>) {
   return { environment, format: 'bundle' as const, records, bare }
 }
 
+async function loginTargetSession(
+  options: ConnectLiveTargetEnvOptions,
+  params: {
+    readonly endpoint: string
+    readonly environment: string
+    readonly username: string
+    readonly role: string | undefined
+    readonly deviceName: string
+    readonly allowInsecureHttp: boolean
+  },
+) {
+  const password = options.password ?? ''
+  req(password !== '', 'Enter the EnterpriseOne password for the target.')
+  const auth = createAisTokenAuthClient({
+    baseUrl: params.endpoint,
+    environment: params.environment,
+    role: params.role,
+    deviceName: params.deviceName,
+    timeoutMs: options.timeoutMs,
+    allowInsecureHttp: params.allowInsecureHttp,
+    fetch: options.fetch,
+  })
+  const logged = await auth.login({
+    username: params.username,
+    password,
+    environment: params.environment,
+    role: params.role,
+  })
+  let loggedOut = false
+  const confirmedEnvironment = logged.user.environment?.trim() || undefined
+  return {
+    session: {
+      endpoint: logged.endpoint,
+      token: logged.token,
+      username: logged.user.userId,
+      environment: confirmedEnvironment ?? params.environment,
+      role: logged.user.role ?? params.role ?? '*ALL',
+      deviceName: logged.deviceName,
+    },
+    disconnect: async () => {
+      if (!loggedOut) {
+        loggedOut = true
+        await auth.logout(logged).catch((e: unknown) => {
+          loggedOut = false
+          throw e
+        })
+      }
+    },
+    requestedEnvironment: params.environment,
+    confirmedEnvironment,
+    environmentConfirmed: confirmedEnvironment !== undefined,
+  }
+}
+
 async function resolveTargetSession(
   options: ConnectLiveTargetEnvOptions,
   allowInsecureHttp: boolean,
@@ -193,40 +250,19 @@ async function resolveTargetSession(
     return {
       session: { endpoint, token, username, environment, role: role ?? '*ALL', deviceName },
       disconnect: async () => {},
+      requestedEnvironment: environment,
+      confirmedEnvironment: undefined,
+      environmentConfirmed: false,
     }
   }
-  const password = options.password ?? ''
-  req(password !== '', 'Enter the EnterpriseOne password for the target.')
-  const auth = createAisTokenAuthClient({
-    baseUrl: endpoint,
+  return loginTargetSession(options, {
+    endpoint,
     environment,
+    username,
     role,
     deviceName,
-    timeoutMs: options.timeoutMs,
     allowInsecureHttp,
-    fetch: options.fetch,
   })
-  const logged = await auth.login({ username, password, environment, role })
-  let loggedOut = false
-  return {
-    session: {
-      endpoint: logged.endpoint,
-      token: logged.token,
-      username: logged.user.userId,
-      environment: logged.user.environment ?? environment,
-      role: logged.user.role ?? role ?? '*ALL',
-      deviceName: logged.deviceName,
-    },
-    disconnect: async () => {
-      if (!loggedOut) {
-        loggedOut = true
-        await auth.logout(logged).catch((e: unknown) => {
-          loggedOut = false
-          throw e
-        })
-      }
-    },
-  }
 }
 
 /** Authenticates read-only against a live AIS target via tokenrequest or a pre-issued token. */
@@ -242,7 +278,8 @@ export async function connectLiveTargetEnvClient(
   const allowInsecureHttp =
     options.allowInsecureHttp ??
     /^http:\/\/(?:localhost|127\.0\.0\.1)\b/i.test(options.endpoint.trim())
-  const { session, disconnect } = await resolveTargetSession(options, allowInsecureHttp)
+  const { session, disconnect, requestedEnvironment, confirmedEnvironment, environmentConfirmed } =
+    await resolveTargetSession(options, allowInsecureHttp)
   const client = createStudioReadClient({
     session,
     timeoutMs: options.timeoutMs,
@@ -250,7 +287,13 @@ export async function connectLiveTargetEnvClient(
     fetch: options.fetch,
     onSessionExpired: options.onSessionExpired,
   })
-  return { client, disconnect }
+  return {
+    client,
+    disconnect,
+    requestedEnvironment,
+    confirmedEnvironment,
+    environmentConfirmed,
+  }
 }
 
 /** Parses a target snapshot bundle or OmwPromotionManifest JSON into an offline EnvCompareSource. */

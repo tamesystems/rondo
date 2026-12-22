@@ -10,13 +10,14 @@ import {
 } from '@tamesystems/rondo-stacks/core'
 import * as ui from '@tamesystems/rondo-ui'
 import type { LifecycleModalProps as Props } from './LifecycleModal.tsx'
+import { resolveStudioWriteAuthority } from './lifecycle-permissions.ts'
 import {
   evaluateNativeZipImportGuard,
   resolveCategoryExportTargets,
   STUDIO_ZIP_TRANSFER_DESCRIPTOR,
   validateStudioZipBytes,
 } from './native-zip-transfer.ts'
-import { isWriteAllowedEnvironment, type StudioImportStageResult } from './studio-write-client.ts'
+import type { StudioImportStageResult } from './studio-write-client.ts'
 
 type Notice = { tone: ui.Tone; headline: string; guidance?: string }
 const group = css({
@@ -170,10 +171,11 @@ function createExport(handle: Handle<Props>) {
 
 function access({ writeClient, readClient, securityState, security, doc }: Props) {
   return {
-    canWriteInEnvironment:
-      writeClient.canWriteInEnvironment &&
-      isWriteAllowedEnvironment(writeClient.environment) &&
-      readClient.environment === writeClient.environment,
+    canWriteInEnvironment: resolveStudioWriteAuthority({
+      environment: writeClient.environment,
+      readEnvironment: readClient.environment,
+      writeClient,
+    }).allowed,
     securityState: securityState ?? 'failed',
     security: security?.udoType === doc.server.udoType ? security : undefined,
   } as const

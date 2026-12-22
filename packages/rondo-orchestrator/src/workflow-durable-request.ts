@@ -1,6 +1,7 @@
 import { assert, isOutcomeUnknownError } from '@tamesystems/rondo-host'
 import * as GW from '@tamesystems/rondo-stacks/core'
 import type { BannerProps } from '@tamesystems/rondo-ui'
+import { resolveStudioWriteAuthority } from './lifecycle-permissions.ts'
 import * as SW from './studio-write-client.ts'
 import type { UdoLifecycleState as Life } from './udo-catalog.ts'
 import * as M from './workflow-editor-model.ts'
@@ -13,15 +14,7 @@ export function isWorkflowEnvAllowed(
   writeClient?: SW.StudioWriteClient,
   policy?: SW.StudioWritePolicy,
 ): boolean {
-  const w = (s: string) => Boolean(s.trim() && SW.isWriteAllowedEnvironment(s, policy))
-  const eq = (a: string, b: string) => a.trim().toUpperCase() === b.trim().toUpperCase()
-  return (
-    w(env) &&
-    (!writeClient ||
-      (writeClient.canWriteInEnvironment &&
-        w(writeClient.environment) &&
-        eq(writeClient.environment, env)))
-  )
+  return resolveStudioWriteAuthority({ environment: env, writeClient, policy }).allowed
 }
 
 export function evaluateWorkflowActionGuard(input: {

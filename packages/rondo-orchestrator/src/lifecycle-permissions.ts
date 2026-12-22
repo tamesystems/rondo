@@ -1,10 +1,86 @@
-import type { StudioNoteContext, StudioUdoNote } from './studio-write-client.ts'
+import {
+  isWriteAllowedEnvironment,
+  type StudioNoteContext,
+  type StudioUdoNote,
+  type StudioWriteClient,
+  type StudioWritePolicy,
+} from './studio-write-client.ts'
 import type {
   StudioUdoType,
   UdoActionSecurity,
   UdoCatalogItem,
   UdoLifecycleState,
 } from './udo-catalog.ts'
+
+export interface StudioWriteAuthorityInput {
+  readonly environment?: string | undefined
+  readonly readEnvironment?: string | undefined
+  readonly writeClient?:
+    | Pick<StudioWriteClient, 'environment' | 'canWriteInEnvironment'>
+    | undefined
+  readonly canWriteInEnvironment?: boolean | undefined
+  readonly targetEnvironment?: string | undefined
+  readonly policy?: StudioWritePolicy | undefined
+}
+
+export interface StudioWriteAuthorityResult {
+  readonly allowed: boolean
+  readonly environment: string
+  readonly reason?: string | undefined
+}
+
+function isWriteClientBlocked(input: StudioWriteAuthorityInput, env: string): boolean {
+  if (input.writeClient === undefined) {
+    return input.canWriteInEnvironment === false
+  }
+  const clientEnv = input.writeClient.environment.trim()
+  return (
+    input.writeClient.canWriteInEnvironment !== true ||
+    !isWriteAllowedEnvironment(clientEnv, input.policy) ||
+    clientEnv.toUpperCase() !== env.toUpperCase()
+  )
+}
+
+function secondaryWriteBlockReason(
+  input: StudioWriteAuthorityInput,
+  env: string,
+): string | undefined {
+  const readEnv = input.readEnvironment?.trim()
+  if (readEnv && readEnv.toUpperCase() !== env.toUpperCase()) {
+    return `Connected read environment (${readEnv}) does not match write environment (${env}).`
+  }
+  if (isWriteClientBlocked(input, env)) {
+    return `This session cannot save changes in ${env}.`
+  }
+  const targetEnv = input.targetEnvironment?.trim()
+  if (targetEnv && !isWriteAllowedEnvironment(targetEnv, input.policy)) {
+    return `Saving a target for ${targetEnv} is blocked. Switch to a development or sandbox target.`
+  }
+  return undefined
+}
+
+/** Single canonical environment write-authority check shared across Studio panels and editors. */
+export function resolveStudioWriteAuthority(
+  input: StudioWriteAuthorityInput,
+): StudioWriteAuthorityResult {
+  const env = (input.environment ?? input.writeClient?.environment ?? '').trim()
+  if (!env) {
+    return {
+      allowed: false,
+      environment: '',
+      reason: 'Confirm the JD Edwards environment before making changes.',
+    }
+  }
+  if (!isWriteAllowedEnvironment(env, input.policy)) {
+    return {
+      allowed: false,
+      environment: env,
+      reason: `Changes are blocked in ${env}. Switch to a development or sandbox environment.`,
+    }
+  }
+  const reason = secondaryWriteBlockReason(input, env)
+  return reason ? { allowed: false, environment: env, reason } : { allowed: true, environment: env }
+}
 
 export interface LifecyclePermissionInput {
   readonly lifecycle: UdoLifecycleState

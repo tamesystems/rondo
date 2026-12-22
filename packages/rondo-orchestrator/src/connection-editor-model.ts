@@ -1,6 +1,7 @@
 import { assertNever } from '@tamesystems/rondo-host'
 
 import * as IR from './graph-ir.ts'
+import { resolveStudioWriteAuthority } from './lifecycle-permissions.ts'
 import { isWriteAllowedEnvironment, type StudioWritePolicy } from './studio-write-client.ts'
 
 export const { isMaskedServerSecret, MASKED_SERVER_SECRET_LABEL } = IR
@@ -376,6 +377,12 @@ export function evaluateConnectionWriteGuard(
 ): ConnectionWriteGuardResult {
   const [env, targetEnv] = [input.environment.trim(), input.connectionEnvironment?.trim() ?? '']
   const allow = (value: S) => isWriteAllowedEnvironment(value, input.policy)
+  const auth = resolveStudioWriteAuthority({
+    environment: env,
+    canWriteInEnvironment: input.canWriteInEnvironment,
+    targetEnvironment: targetEnv || undefined,
+    policy: input.policy,
+  })
   const denied = (
     [
       [
@@ -395,6 +402,7 @@ export function evaluateConnectionWriteGuard(
         Boolean(targetEnv) && !allow(targetEnv),
         `Saving a connection targeting ${targetEnv} is blocked. Switch to a development or sandbox target.`,
       ],
+      [!auth.allowed, auth.reason ?? 'Connection writes are blocked in this environment.'],
     ] as const
   ).find(([failed]) => failed)
   return denied ? { allowed: false, reason: denied[1] } : { allowed: true }
