@@ -1,5 +1,8 @@
-import { runDurableEffect } from '@tamesystems/durable-effects'
-import { runJournalStoreConformance } from '@tamesystems/durable-effects/testing'
+import { runDurableEffect, type CasKv } from '@tamesystems/durable-effects'
+import {
+  runCasKvConformance,
+  runJournalStoreConformance,
+} from '@tamesystems/durable-effects/testing'
 import { createIgnitionGatewayClient } from '@tamesystems/rondo-host'
 import {
   compileOrchestrationWriteIntent,
@@ -8,7 +11,7 @@ import {
 } from '@tamesystems/rondo-stacks/core'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { createIgnitionRuntimeEnv } from './runtime-env.ts'
+import { createIgnitionGatewayCasKv, createIgnitionRuntimeEnv } from './runtime-env.ts'
 
 // Faithful TypeScript mirror of `CheckpointStore.java` + `E1StacksRouteCore.java` enforcing:
 // - Strict server-side revision CAS on PUT/DELETE (no unfenced fallback)
@@ -499,5 +502,223 @@ describe('R6.4d-1: Ignition strict CAS store, zero read-lease overhead & operati
     expect(listed).toHaveLength(1)
     expect(listed[0]?.scopeKey).toBe(scopeKey)
     expect(sim.lockRequests).toBe(locksBeforeList)
+  })
+})
+
+function createFencedGatewayCasKv(
+  sim: ReturnType<typeof createStrictGatewaySimulator>,
+  stationKey: string,
+  csrfToken: string,
+  fetchOverride?: typeof fetch,
+): CasKv {
+  const rawKv = createIgnitionGatewayCasKv({
+    stationKey,
+    csrfToken,
+    fetch: fetchOverride ?? sim.fetch,
+  })
+  let opSeq = 0
+  return {
+    get: (key) => rawKv.get(key),
+    list: (prefix) => rawKv.list(prefix),
+    async cas(key, expectedRevision, value, options) {
+      opSeq += 1
+      const lockName = `cas-conformance-${opSeq}`
+      const lockUrl = `/data/e1-stacks/locks/${encodeURIComponent(stationKey)}/${encodeURIComponent(lockName)}`
+      const acqRes = await sim.fetch(lockUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ clientNonce: `c-${opSeq}`, scopeKey: key }),
+      })
+      const acq = (await acqRes.json()) as {
+        readonly ownerId: string
+        readonly fenceToken: string
+      }
+      const fence = {
+        lockName,
+        ownerId: acq.ownerId,
+        fenceToken: acq.fenceToken,
+        scopeKey: key,
+      }
+      try {
+        return await rawKv.cas(key, expectedRevision, value, {
+          ...options,
+          fence: options?.fence ?? fence,
+        })
+      } finally {
+        await sim.fetch(
+          `${lockUrl}?ownerId=${encodeURIComponent(acq.ownerId)}&fenceToken=${encodeURIComponent(acq.fenceToken)}`,
+          { method: 'DELETE', headers: { 'X-CSRF-Token': csrfToken } },
+        )
+      }
+    },
+  }
+}
+
+runCasKvConformance(
+  'Ignition Gateway CasKv',
+  () => {
+    const sim = createStrictGatewaySimulator()
+    const stationKey = 'line-caskv-conformance'
+    const csrfToken = 'csrf-caskv'
+    return {
+      kv: createFencedGatewayCasKv(sim, stationKey, csrfToken),
+      createLostResponseKv: () =>
+        createFencedGatewayCasKv(sim, stationKey, csrfToken, async (input, init) => {
+          const response = await sim.fetch(input, init)
+          if (init?.method === 'PUT') {
+            throw new Error('Gateway socket closed after commit')
+          }
+          return response
+        }),
+    }
+  },
+  { describe, it },
+)
+
+describe('R6.4d-3: createIgnitionGatewayCasKv explicit conflict vs ambiguous classification', () => {
+  const activeFence = {
+    lockName: 'e1-stacks.ignition.scope-1',
+    ownerId: 'sess-1::nonce-1',
+    fenceToken: 'ft-1',
+    scopeKey: 'scope-1',
+  }
+
+  it('AT2: surfaces HTTP 500, HTTP 503, LOCK_LOST, and network drops as { status: ambiguous, message, cause } on PUT and DELETE', async () => {
+    const networkDrop = new Error('Gateway socket closed before response')
+    const cases: readonly {
+      readonly label: string
+      readonly op: 'put' | 'delete'
+      readonly fetchImpl: typeof fetch
+      readonly matchMessage: RegExp
+      readonly exactCause?: Error | undefined
+    }[] = [
+      {
+        label: 'PUT HTTP 500',
+        op: 'put',
+        fetchImpl: async () => new Response('sqlite busy', { status: 500 }),
+        matchMessage: /500/,
+      },
+      {
+        label: 'DELETE HTTP 500',
+        op: 'delete',
+        fetchImpl: async () => new Response('sqlite busy', { status: 500 }),
+        matchMessage: /500/,
+      },
+      {
+        label: 'PUT HTTP 503',
+        op: 'put',
+        fetchImpl: async () => new Response('gateway unavailable', { status: 503 }),
+        matchMessage: /503/,
+      },
+      {
+        label: 'DELETE HTTP 503',
+        op: 'delete',
+        fetchImpl: async () => new Response('gateway unavailable', { status: 503 }),
+        matchMessage: /503/,
+      },
+      {
+        label: 'PUT 409 LOCK_LOST',
+        op: 'put',
+        fetchImpl: async () => jsonRes({ error: 'LOCK_LOST', message: 'lease expired' }, 409),
+        matchMessage: /LOCK_LOST/,
+      },
+      {
+        label: 'DELETE 409 LOCK_LOST',
+        op: 'delete',
+        fetchImpl: async () => jsonRes({ error: 'LOCK_LOST', message: 'lease expired' }, 409),
+        matchMessage: /LOCK_LOST/,
+      },
+      {
+        label: 'PUT network drop',
+        op: 'put',
+        fetchImpl: async () => {
+          throw networkDrop
+        },
+        matchMessage: /Gateway socket closed before response/,
+        exactCause: networkDrop,
+      },
+      {
+        label: 'DELETE network drop',
+        op: 'delete',
+        fetchImpl: async () => {
+          throw networkDrop
+        },
+        matchMessage: /Gateway socket closed before response/,
+        exactCause: networkDrop,
+      },
+    ]
+
+    for (const testCase of cases) {
+      const kv = createIgnitionGatewayCasKv({
+        stationKey: 'line-ambig',
+        csrfToken: 'csrf-ambig',
+        fetch: testCase.fetchImpl,
+      })
+      const result =
+        testCase.op === 'put'
+          ? await kv.cas('scope-1', null, '{"step":1}', { fence: activeFence })
+          : await kv.cas('scope-1', 'rev-1', null, { fence: activeFence })
+      expect(result.status, testCase.label).toBe('ambiguous')
+      if (result.status !== 'ambiguous') {
+        throw new Error(`Expected ambiguous for ${testCase.label}`)
+      }
+      expect(result.message, testCase.label).toMatch(testCase.matchMessage)
+      expect(result.cause, testCase.label).toBeDefined()
+      if (testCase.exactCause !== undefined) {
+        expect(result.cause, testCase.label).toBe(testCase.exactCause)
+      }
+    }
+
+    // Missing or aborted fence also surfaces ambiguous (never silent conflict) without calling fetch.
+    let fetchCalls = 0
+    const guardedKv = createIgnitionGatewayCasKv({
+      stationKey: 'line-ambig',
+      fetch: async () => {
+        fetchCalls += 1
+        return jsonRes({ ok: true })
+      },
+    })
+    const unfenced = await guardedKv.cas('scope-1', null, '{"step":1}')
+    expect(unfenced.status).toBe('ambiguous')
+    const aborted = await guardedKv.cas('scope-1', null, '{"step":1}', {
+      fence: { ...activeFence, signal: { aborted: true } },
+    })
+    expect(aborted.status).toBe('ambiguous')
+    expect(fetchCalls).toBe(0)
+  })
+
+  it('AT3: returns { status: conflict } on HTTP 409 REVISION_CONFLICT for PUT/DELETE and HTTP 404 on DELETE', async () => {
+    const putConflictKv = createIgnitionGatewayCasKv({
+      stationKey: 'line-conflict',
+      fetch: async () => jsonRes({ error: 'REVISION_CONFLICT' }, 409),
+    })
+    expect(await putConflictKv.cas('scope-1', 'rev-1', '{"v":2}', { fence: activeFence })).toEqual({
+      status: 'conflict',
+    })
+    expect(await putConflictKv.cas('scope-1', 'rev-1', null, { fence: activeFence })).toEqual({
+      status: 'conflict',
+    })
+
+    const notFoundKv = createIgnitionGatewayCasKv({
+      stationKey: 'line-conflict',
+      fetch: async () => jsonRes({ error: 'NOT_FOUND' }, 404),
+    })
+    expect(await notFoundKv.cas('scope-1', 'rev-1', null, { fence: activeFence })).toEqual({
+      status: 'conflict',
+    })
+    const putNotFound = await notFoundKv.cas('scope-1', null, '{"v":1}', { fence: activeFence })
+    expect(putNotFound.status).toBe('ambiguous')
+  })
+
+  it('runs get and list on createIgnitionGatewayCasKv with zero Gateway lock acquisitions', async () => {
+    const sim = createStrictGatewaySimulator()
+    const kv = createIgnitionGatewayCasKv({
+      stationKey: 'line-zero-lock',
+      csrfToken: 'csrf-zl',
+      fetch: sim.fetch,
+    })
+    expect(await kv.get('absent')).toBeNull()
+    expect(await kv.list('')).toEqual([])
+    expect(sim.lockRequests).toBe(0)
   })
 })

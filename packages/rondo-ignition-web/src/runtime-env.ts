@@ -1,8 +1,13 @@
 import {
+  computeOpaqueCasRevision,
   createCasKeyValueJournalStore,
   type CasKeyValueEntry,
-  type CasKeyValueMutationOptions,
   type CasKeyValueStorageLike,
+  type CasKv,
+  type CasKvEntry,
+  type CasKvMutationOptions,
+  type CasKvValue,
+  type CasResult,
 } from '@tamesystems/durable-effects'
 import {
   parseStackTrustManifest,
@@ -417,16 +422,47 @@ function checkOptionalCheckpointLease(
   return fence
 }
 
-async function isRevisionConflictResponse(res: Response): Promise<boolean> {
-  if (res.status !== 409) {
-    return false
+let gatewayCasWriteSeq = 0
+
+export interface IgnitionGatewayCasKvOptions {
+  readonly basePath?: string | undefined
+  readonly stationKey: string
+  readonly csrfToken?: string | (() => string | undefined) | undefined
+  readonly fetch?: typeof fetch | undefined
+}
+
+async function classifyGatewayCasError(
+  res: Response,
+  op: 'write' | 'delete',
+  key: string,
+): Promise<CasResult> {
+  if (op === 'delete' && res.status === 404) {
+    return { status: 'conflict' }
   }
+  let text = ''
   try {
-    const parsed = (await res.clone().json()) as { readonly error?: unknown }
-    return parsed.error === 'REVISION_CONFLICT'
-  } catch {
-    return false
+    text = (await res.clone().text()).trim()
+  } catch (caught: unknown) {
+    text = errorMessage(caught)
   }
+  let detail = text
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text) as { readonly error?: unknown; readonly message?: unknown }
+      const code = nonBlankStr(parsed.error)
+      if (res.status === 409 && code === 'REVISION_CONFLICT') {
+        return { status: 'conflict' }
+      }
+      detail = [code, nonBlankStr(parsed.message)].filter(Boolean).join(': ')
+    } catch (caught: unknown) {
+      detail = `${text} (${errorMessage(caught)})`
+    }
+  }
+  const suffix = detail !== '' ? ` (${detail})` : ''
+  const cause = new Error(
+    `Gateway checkpoint ${op} failed (HTTP ${res.status})${suffix} for "${key}".`,
+  )
+  return { status: 'ambiguous', message: cause.message, cause }
 }
 
 function parseCasEntries(rawEntries: unknown): readonly CasKeyValueEntry[] {
@@ -460,7 +496,7 @@ async function executeGatewayCasDelete(
   key: string,
   expectedRevision: string | null,
   lease: IgnitionLockLease,
-): Promise<boolean> {
+): Promise<CasResult> {
   const expected = expectedRevision ?? ''
   const delUrl = `${endpointUrl}?expectedRevision=${encodeURIComponent(expected)}`
   const res = await options.fetchFn(delUrl, {
@@ -471,13 +507,10 @@ async function executeGatewayCasDelete(
       'X-E1-Scope-Key': key,
     }),
   })
-  if (res.status === 404 || (await isRevisionConflictResponse(res))) {
-    return false
-  }
   if (!res.ok) {
-    throw new Error(`Gateway checkpoint delete failed (HTTP ${res.status}) for "${key}".`)
+    return classifyGatewayCasError(res, 'delete', key)
   }
-  return true
+  return { status: 'committed', revision: null }
 }
 
 async function executeGatewayCasPut(
@@ -491,9 +524,10 @@ async function executeGatewayCasPut(
   expectedRevision: string | null,
   value: string,
   lease: IgnitionLockLease,
-  mutOpts?: CasKeyValueMutationOptions,
-): Promise<boolean> {
-  const nextRevision = mutOpts?.nextRevision ?? extractRevisionFromValueJson(value)
+  mutOpts?: CasKvMutationOptions,
+): Promise<CasResult> {
+  const nextRevision =
+    nonBlankStr(mutOpts?.revision) ?? computeOpaqueCasRevision(value, (gatewayCasWriteSeq += 1))
   const res = await options.fetchFn(endpointUrl, {
     method: 'PUT',
     credentials: 'same-origin',
@@ -513,29 +547,34 @@ async function executeGatewayCasPut(
       lockFenceToken: lease.fenceToken,
     }),
   })
-  if (await isRevisionConflictResponse(res)) {
-    return false
-  }
   if (!res.ok) {
-    throw new Error(`Gateway checkpoint write failed (HTTP ${res.status}) for "${key}".`)
+    return classifyGatewayCasError(res, 'write', key)
   }
-  return true
+  const text = (await res.text()).trim()
+  if (text === '') {
+    return { status: 'committed', revision: nextRevision }
+  }
+  const parsed = JSON.parse(text) as { readonly revision?: unknown }
+  return { status: 'committed', revision: nonBlankStr(parsed.revision) ?? nextRevision }
 }
 
-function createGatewayCasStorage(options: {
-  readonly basePath: string
-  readonly stationKey: string
-  readonly csrfToken: string | (() => string | undefined) | undefined
-  readonly fetchFn: typeof fetch
-}): CasKeyValueStorageLike {
+/**
+ * Creates a `CasKv` adapter over Ignition 8.3 Gateway SQLite `BEGIN IMMEDIATE` checkpoint
+ * endpoints with zero-lock `get`/`list`, operation-bound lease fencing on `cas`, and explicit
+ * `{ status: 'ambiguous' }` reporting for HTTP 5xx, `LOCK_LOST`, and transport failures.
+ */
+export function createIgnitionGatewayCasKv(options: IgnitionGatewayCasKvOptions): CasKv {
+  const basePath = normalizePath(options.basePath)
+  const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis)
+  const reqOpts = { stationKey: options.stationKey, csrfToken: options.csrfToken, fetchFn }
   const endpointFor = (key: string) =>
-    `${options.basePath}/checkpoints/${encodeURIComponent(options.stationKey)}/${encodeURIComponent(key)}`
+    `${basePath}/checkpoints/${encodeURIComponent(options.stationKey)}/${encodeURIComponent(key)}`
   const listEndpointFor = (prefix: string) =>
-    `${options.basePath}/checkpoints/${encodeURIComponent(options.stationKey)}?prefix=${encodeURIComponent(prefix)}`
+    `${basePath}/checkpoints/${encodeURIComponent(options.stationKey)}?prefix=${encodeURIComponent(prefix)}`
 
   return {
-    async get(key: string): Promise<CasKeyValueEntry | null> {
-      const res = await options.fetchFn(endpointFor(key), {
+    async get(key: string): Promise<CasKvValue | null> {
+      const res = await fetchFn(endpointFor(key), {
         method: 'GET',
         credentials: 'same-origin',
         headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
@@ -554,10 +593,10 @@ function createGatewayCasStorage(options: {
         typeof parsed.revision === 'string' && parsed.revision !== ''
           ? parsed.revision
           : extractRevisionFromValueJson(parsed.value)
-      return { key, value: parsed.value, revision }
+      return { value: parsed.value, revision }
     },
-    async list(prefix: string): Promise<readonly CasKeyValueEntry[]> {
-      const res = await options.fetchFn(listEndpointFor(prefix), {
+    async list(prefix: string): Promise<readonly CasKvEntry[]> {
+      const res = await fetchFn(listEndpointFor(prefix), {
         method: 'GET',
         credentials: 'same-origin',
         headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
@@ -570,30 +609,60 @@ function createGatewayCasStorage(options: {
       }
       const parsed = (await res.json()) as { readonly entries?: unknown }
       return parseCasEntries(parsed.entries)
+        .filter((entry) => entry.key.startsWith(prefix))
+        .sort((a, b) => Number(a.key > b.key) - Number(a.key < b.key))
     },
     async cas(
       key: string,
       expectedRevision: string | null,
       value: string | null,
-      mutOpts?: CasKeyValueMutationOptions,
-    ): Promise<boolean> {
-      const lease = requireActiveCheckpointLease(
-        mutOpts?.fence,
-        value === null ? 'delete' : 'write',
-        key,
-      )
-      if (value === null) {
-        return executeGatewayCasDelete(options, endpointFor(key), key, expectedRevision, lease)
+      mutOpts?: CasKvMutationOptions,
+    ): Promise<CasResult> {
+      try {
+        const lease = requireActiveCheckpointLease(
+          mutOpts?.fence,
+          value === null ? 'delete' : 'write',
+          key,
+        )
+        return value === null
+          ? await executeGatewayCasDelete(reqOpts, endpointFor(key), key, expectedRevision, lease)
+          : await executeGatewayCasPut(
+              reqOpts,
+              endpointFor(key),
+              key,
+              expectedRevision,
+              value,
+              lease,
+              mutOpts,
+            )
+      } catch (caught: unknown) {
+        return { status: 'ambiguous', message: errorMessage(caught), cause: caught }
       }
-      return executeGatewayCasPut(
-        options,
-        endpointFor(key),
-        key,
-        expectedRevision,
-        value,
-        lease,
-        mutOpts,
-      )
+    },
+  }
+}
+
+function createGatewayCasStorage(options: IgnitionGatewayCasKvOptions): CasKeyValueStorageLike {
+  const casKv = createIgnitionGatewayCasKv(options)
+  return {
+    get: async (key) => {
+      const entry = await casKv.get(key)
+      return entry === null ? null : { key, value: entry.value, revision: entry.revision }
+    },
+    list: (prefix) => casKv.list(prefix),
+    async cas(key, expectedRevision, value, mutOpts) {
+      const result = await casKv.cas(key, expectedRevision, value, {
+        fence: mutOpts?.fence,
+        attemptId: mutOpts?.attemptId,
+        revision: mutOpts?.nextRevision,
+      })
+      if (result.status === 'committed') {
+        return true
+      }
+      if (result.status === 'conflict') {
+        return false
+      }
+      throw result.cause instanceof Error ? result.cause : new Error(result.message)
     },
   }
 }
@@ -1006,7 +1075,7 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): Ig
     basePath,
     stationKey: options.stationKey,
     csrfToken: options.csrfToken,
-    fetchFn,
+    fetch: fetchFn,
   })
   const locks = createGatewayLockManager({
     basePath,
