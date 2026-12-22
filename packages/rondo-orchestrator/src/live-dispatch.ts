@@ -7,11 +7,14 @@ import type { OrchestrationDocument } from './graph-ir.ts'
 import type {
   GoldenFixtureFile,
   GoldenFixtureResult,
+  LIVE_HOST,
   OrchestratorStudioProps,
   StudioDispatch,
 } from './OrchestratorStudio.tsx'
+import * as runs from './run-record.ts'
 import { foldStepIdentity } from './step-index.ts'
 import {
+  admitLiveExecution,
   buildSanitizedGoldenFixture,
   createLiveDebugTicketGuard,
   executeLiveOrchestration,
@@ -21,6 +24,7 @@ import {
   type OrchestrationTestCase,
   type SanitizedGoldenFixture,
 } from './test-suites.ts'
+import { isWorkbenchEditTicketCurrent, type WorkbenchAsyncTicket } from './workbench-doc.ts'
 
 export interface LiveDispatchPort extends Pick<
   StudioDispatch,
@@ -40,6 +44,9 @@ export interface LiveDispatchPort extends Pick<
     | 'testSuiteRun'
   >
 }
+
+type PendingLiveAction = NonNullable<StudioDispatch['st']['pendingLiveAction']>
+export type LiveActionHost = typeof LIVE_HOST
 
 export function hasNonEmptyRawResponse(raw: unknown): boolean {
   if (typeof raw === 'string') {
@@ -322,4 +329,158 @@ export function createDebugLifecycle() {
       error: { on: restart },
     },
   })
+}
+
+async function evaluateLiveAdmission(options: {
+  readonly host: LiveActionHost
+  readonly st: StudioDispatch['st']
+  readonly action: PendingLiveAction['action']
+  readonly docTicket: WorkbenchAsyncTicket
+  readonly run: runs.RunRecordStamp
+  readonly request: LiveExecutionRequest
+  readonly enterpriseOne: EnterpriseOne
+  readonly pending?: PendingLiveAction | undefined
+}): Promise<void> {
+  const { host, st, action, docTicket, run, request, enterpriseOne, pending } = options
+  const confirmedByOperator = pending !== undefined
+  const session = st.debugSession()
+  const token = session?.token
+  const admission = await admitLiveExecution({ enterpriseOne }, request)
+  if (!host.isDocumentTicketCurrent(st, docTicket)) {
+    return
+  }
+  if (admission.status === 'blocked') {
+    blockLiveRun(st, admission.reasons.join(' '))
+    return
+  }
+  const isDocumentCurrent = () => host.isDocumentTicketCurrent(st, docTicket)
+  const reviewed = buildLiveTicketValidator({
+    st,
+    isDocumentCurrent,
+    readCurrentRequest: () => host.currentLiveRequest(st, action, confirmedByOperator),
+    request,
+    enterpriseOne,
+    admission,
+  })
+  let current = true
+  const isTicketStillValid = () => {
+    current =
+      current &&
+      reviewed() &&
+      (action !== 'debug' ||
+        (st.debugMode === 'live' &&
+          session !== undefined &&
+          session === st.debugSession() &&
+          session.token === token &&
+          Boolean(token?.trim()) &&
+          isWorkbenchEditTicketCurrent(st.doc, docTicket, st)))
+    return current
+  }
+  if (
+    !isTicketStillValid() ||
+    (pending && (!pending.isCurrent() || !pending.review.matches(enterpriseOne, request)))
+  ) {
+    blockLiveRun(st)
+    return
+  }
+  if (admission.status !== 'admitted') {
+    if (confirmedByOperator) {
+      blockLiveRun(st)
+      return
+    }
+    st.pendingLiveAction = { action, review: admission, isCurrent: isTicketStillValid }
+    host.dispatchChrome(st, { type: 'OPEN_LIVE_RUN_CONFIRM' })
+    return
+  }
+  await dispatchAdmittedLiveRequest(
+    {
+      st,
+      doc: request.doc,
+      isDocumentCurrent,
+      run,
+      enterpriseOne,
+      ticket: admission.ticket,
+      isTicketStillValid,
+    },
+    request,
+    action,
+  )
+}
+
+export async function executeConfirmedLiveAction(
+  host: LiveActionHost,
+  st: StudioDispatch['st'],
+  action: PendingLiveAction['action'],
+  onRender: () => void,
+  pending?: PendingLiveAction,
+): Promise<void> {
+  if (st.liveBusy) {
+    return
+  }
+  const enterpriseOne = st.liveConnection()
+  const confirmedByOperator = pending !== undefined
+  const docTicket = host.captureDocumentTicket(st)
+  const doc = st.doc
+  const request = host.currentLiveRequest(st, action, confirmedByOperator)
+  if (!enterpriseOne || !request || doc?.family !== 'orchestration') {
+    blockLiveRun(st)
+    onRender()
+    return
+  }
+  const run = runs.stampRun(doc, docTicket, st.testCases)
+  st.liveBusy = true
+  st.liveResult = undefined
+  st.notice = undefined
+  onRender()
+  try {
+    await evaluateLiveAdmission({
+      host,
+      st,
+      action,
+      docTicket,
+      run,
+      request,
+      enterpriseOne,
+      pending,
+    })
+  } catch (error) {
+    if (host.isDocumentTicketCurrent(st, docTicket)) {
+      if (action === 'debug') {
+        blockLiveRun(st, errorMessage(error))
+        return
+      }
+      st.notice = {
+        tone: 'danger',
+        headline: 'Live run unconfirmed',
+        detail: 'Check the result in EnterpriseOne before trying again.',
+      }
+    }
+  } finally {
+    if (host.isDocumentTicketCurrent(st, docTicket)) {
+      st.liveBusy = false
+    }
+    if (st.isAlive()) {
+      onRender()
+    }
+  }
+}
+
+export function requestLiveExecution(
+  host: LiveActionHost,
+  st: StudioDispatch['st'],
+  action: PendingLiveAction['action'],
+  onRender: () => void,
+): void {
+  if (st.pendingLiveAction) {
+    return
+  }
+  if (action === 'single') {
+    const parsed = host.parseJsonPayloadObject(st.payloadText)
+    st.payloadParseError = parsed.ok ? undefined : parsed.error
+    if (!parsed.ok) {
+      onRender()
+      return
+    }
+  }
+  void executeConfirmedLiveAction(host, st, action, onRender)
 }

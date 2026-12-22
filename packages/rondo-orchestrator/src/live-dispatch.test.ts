@@ -1,15 +1,19 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import * as scheduler from './debugger-scheduler.ts'
+import * as runs from './run-record.ts'
 import * as suites from './test-suites.ts'
 import {
   buildLiveTicketValidator,
   createDebugLifecycle,
   handleExportGoldenFixture,
   dispatchAdmittedLiveRequest,
+  executeConfirmedLiveAction,
+  requestLiveExecution,
   runConfirmedLiveSuite,
   runLiveOrchestrationCall,
   startLiveDebug,
+  type LiveActionHost,
   type LiveDispatchPort,
 } from './live-dispatch.ts'
 
@@ -161,8 +165,10 @@ it('keeps the live call, suite, validator and dispatch helpers out of the Studio
   ]) {
     expect(studio).not.toContain(`function ${name}`)
   }
-  expect(imported).toContain('buildLiveTicketValidator')
-  expect(imported).toContain('dispatchAdmittedLiveRequest')
+  expect(imported).toContain('requestLiveExecution')
+  const caller = readFileSync(new URL('./live-dispatch.ts', import.meta.url), 'utf8')
+  expect(caller).toContain('= buildLiveTicketValidator({')
+  expect(caller).toContain('await dispatchAdmittedLiveRequest(')
 })
 
 function livePort(isDocumentCurrent: () => boolean = () => true) {
@@ -247,4 +253,108 @@ it('clears the recorded response before dispatching the admitted request', async
   )
   expect(port.st.lastLiveRun).toBeUndefined()
   expect(port.st.notice).toMatchObject({ detail: 'no' })
+})
+
+it('keeps live admission and execution out of the Studio component', () => {
+  const studio = readFileSync(new URL('./OrchestratorStudio.tsx', import.meta.url), 'utf8')
+  const imported = /import \{([^}]*)\} from '\.\/live-dispatch\.ts'/.exec(studio)?.[1] ?? ''
+  for (const name of [
+    'evaluateLiveAdmission',
+    'executeConfirmedLiveAction',
+    'requestLiveExecution',
+  ]) {
+    expect(studio).not.toContain(`function ${name}`)
+  }
+  expect(imported).toContain('executeConfirmedLiveAction')
+  expect(imported).toContain('requestLiveExecution')
+})
+
+function liveAction() {
+  const enterpriseOne = {}
+  const ticket = { family: 'orchestration', revision: 0 }
+  let current = true
+  const st = {
+    doc: {
+      family: 'orchestration',
+      server: { omwObjectName: 'ORD' },
+      stepIdentity: { forest: [], namespace: 'orders' },
+      revision: 0,
+    },
+    testCases: [],
+    payloadText: '{}',
+    liveBusy: false,
+    liveConnection: () => enterpriseOne,
+    debugSession: () => undefined,
+    isAlive: () => true,
+  } as unknown as LiveDispatchPort['st'] & Parameters<typeof executeConfirmedLiveAction>[1]
+  const host: LiveActionHost = {
+    captureDocumentTicket: () => ticket as ReturnType<LiveActionHost['captureDocumentTicket']>,
+    isDocumentTicketCurrent: () => current,
+    currentLiveRequest: () => ({ doc, payload: {} }) as suites.LiveExecutionRequest,
+    parseJsonPayloadObject: () => ({ ok: false, error: 'Bad JSON' }),
+    dispatchChrome: vi.fn(),
+  }
+  vi.spyOn(runs, 'stampRun').mockReturnValue({} as runs.RunRecordStamp)
+  return { st, host, goStale: () => (current = false) }
+}
+
+const needsConfirmation = {
+  status: 'needs-confirmation',
+  matches: () => true,
+} as unknown as suites.LiveExecutionAdmission
+
+it('blocks a refused admission and clears the busy flag', async () => {
+  vi.spyOn(suites, 'admitLiveExecution').mockResolvedValue({
+    status: 'blocked',
+    reasons: ['Draft differs.', 'Review again.'],
+  } as unknown as suites.LiveExecutionAdmission)
+  const { st, host } = liveAction()
+  const render = vi.fn()
+  await executeConfirmedLiveAction(host, st, 'single', render)
+  expect(st.notice).toMatchObject({ tone: 'danger', detail: 'Draft differs. Review again.' })
+  expect(st.liveBusy).toBe(false)
+  expect(st.pendingLiveAction).toBeUndefined()
+  expect(render).toHaveBeenCalledTimes(2)
+})
+
+it('opens confirmation when admission needs it and nothing is pending', async () => {
+  vi.spyOn(suites, 'admitLiveExecution').mockResolvedValue(needsConfirmation)
+  const execute = vi.spyOn(suites, 'executeLiveOrchestration')
+  const { st, host } = liveAction()
+  await executeConfirmedLiveAction(host, st, 'single', vi.fn())
+  expect(st.pendingLiveAction).toMatchObject({ action: 'single', review: needsConfirmation })
+  expect(host.dispatchChrome).toHaveBeenCalledWith(st, { type: 'OPEN_LIVE_RUN_CONFIRM' })
+  expect(st.notice).toBeUndefined()
+  expect(st.liveBusy).toBe(false)
+  expect(execute).not.toHaveBeenCalled()
+})
+
+it('leaves the busy flag and result alone when the document ticket goes stale', async () => {
+  for (const reply of ['resolve', 'reject'] as const) {
+    const { st, host, goStale } = liveAction()
+    vi.spyOn(suites, 'admitLiveExecution').mockImplementation(async () => {
+      goStale()
+      st.liveResult = { tone: 'success', summary: 'newer', detail: '' }
+      if (reply === 'reject') {
+        throw new Error('offline')
+      }
+      return needsConfirmation
+    })
+    await executeConfirmedLiveAction(host, st, 'single', vi.fn())
+    expect(st.liveBusy).toBe(true)
+    expect(st.liveResult).toMatchObject({ summary: 'newer' })
+    expect(st.notice).toBeUndefined()
+    expect(st.pendingLiveAction).toBeUndefined()
+  }
+})
+
+it('reports an unparseable payload without starting a run', () => {
+  const admit = vi.spyOn(suites, 'admitLiveExecution')
+  const { st, host } = liveAction()
+  const render = vi.fn()
+  requestLiveExecution(host, st, 'single', render)
+  expect(st.payloadParseError).toBe('Bad JSON')
+  expect(st.liveBusy).toBe(false)
+  expect(render).toHaveBeenCalledOnce()
+  expect(admit).not.toHaveBeenCalled()
 })
