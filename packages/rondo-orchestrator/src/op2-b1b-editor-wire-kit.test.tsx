@@ -2,12 +2,19 @@
 import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { ComponentEditorPanel } from './ComponentEditorPanel.tsx'
+import { AttachmentEditor } from './attachment-editor.tsx'
+import { ComponentEditorPanel, EDITOR_REGISTRY } from './ComponentEditorPanel.tsx'
 import { parseComponentDocument } from './component-codecs.ts'
+import { ConnectionEditor } from './connection-editor.tsx'
 import { NotificationEditor } from './notification-editor.tsx'
+import { ReportEditor } from './report-editor.tsx'
 import { createOfflineStudioClient } from './sample-studio.ts'
 import type { StudioComponentId, UdoCatalogItem } from './udo-catalog.ts'
+import { ScheduleEditor, WatchlistEditor } from './watchlist-schedule-editors.tsx'
+import { WidgetEditor } from './widget-editor.tsx'
 import { isEditableComponentCodecDocument } from './workbench-doc.ts'
+import { WorkflowEditor } from './workflow-editor.tsx'
+import { CrossReferenceEditor, WhiteListEditor } from './xref-whitelist-editors.tsx'
 
 // happy-dom cannot parse `@layer` rules inserted by Remix `css()`.
 CSSStyleSheet.prototype.insertRule = () => 0
@@ -180,5 +187,34 @@ describe('op2-b1b-editor-wire-kit', () => {
       catalog.rule,
       catalog.schedule,
     ])
+  })
+
+  it('AT1: EDITOR_REGISTRY maps every Op1c and Op2 kind straight to its dedicated editor', () => {
+    const editors = {
+      report: ReportEditor,
+      attachment_request: AttachmentEditor,
+      watchlist_request: WatchlistEditor,
+      schedule: ScheduleEditor,
+      cross_reference: CrossReferenceEditor,
+      whitelist: WhiteListEditor,
+      workflow: WorkflowEditor,
+      widget: WidgetEditor,
+      connection: ConnectionEditor,
+    }
+    expect(Object.keys(EDITOR_REGISTRY).sort()).toEqual(Object.keys(editors).sort())
+
+    const onPatchWire = vi.fn<() => void>()
+    for (const [kind, editor] of Object.entries(editors)) {
+      const doc = parseComponentDocument(kind as keyof typeof editors, {}, 'Sample')
+      if (!isEditableComponentCodecDocument(doc)) {
+        throw new Error(`Expected an editable ${kind} document`)
+      }
+      const render = Reflect.get(EDITOR_REGISTRY, doc.kind) as (...args: unknown[]) => unknown
+      const element = render(doc, { studioClient: createOfflineStudioClient() }, onPatchWire)
+      expect(element, kind).toMatchObject({
+        type: editor,
+        props: { rawSnapshot: doc.rawSnapshot, readOnly: false, onPatchWire },
+      })
+    }
   })
 })

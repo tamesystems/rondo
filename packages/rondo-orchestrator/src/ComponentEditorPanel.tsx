@@ -77,166 +77,116 @@ type DirectComponentDoc = Exclude<
   { readonly kind: 'logic_extension' }
 >
 
-type Op1cDirectDoc = Extract<
-  DirectComponentDoc,
-  {
-    readonly kind:
+type EditorDocs = {
+  [
+    K in
       | 'report'
       | 'attachment_request'
       | 'watchlist_request'
       | 'schedule'
       | 'cross_reference'
       | 'whitelist'
-  }
->
-
-function isOp1cDirectDoc(doc: DirectComponentDoc): doc is Op1cDirectDoc {
-  return (
-    doc.kind === 'report' ||
-    doc.kind === 'attachment_request' ||
-    doc.kind === 'watchlist_request' ||
-    doc.kind === 'schedule' ||
-    doc.kind === 'cross_reference' ||
-    doc.kind === 'whitelist'
-  )
+      | 'workflow'
+      | 'widget'
+      | 'connection'
+  ]: Extract<DirectComponentDoc, { readonly kind: K }>
 }
 
-function renderOp1cComponentEditor(
-  doc: Op1cDirectDoc,
+type PatchWire = (patches: readonly WirePatch[]) => void
+
+type EditorRegistry = {
+  readonly [K in keyof EditorDocs]: (
+    doc: EditorDocs[K],
+    p: ComponentEditorPanelProps,
+    onPatchWire: PatchWire,
+  ) => RemixNode
+}
+
+function wire(doc: EditorDocs[keyof EditorDocs], p: ComponentEditorPanelProps, patch: PatchWire) {
+  return { rawSnapshot: doc.rawSnapshot, readOnly: p.readOnly ?? false, onPatchWire: patch }
+}
+
+function isOffline(p: ComponentEditorPanelProps): boolean {
+  return p.studioClient.mode === 'offline'
+}
+
+export const EDITOR_REGISTRY: EditorRegistry = {
+  report: (doc, p, patch) => (
+    <ReportEditor
+      {...wire(doc, p, patch)}
+      environment={p.environment}
+      offline={isOffline(p)}
+      onSearchVersions={(name, query) => searchReportVersions(p.studioClient, name, query)}
+    />
+  ),
+  attachment_request: (doc, p, patch) => (
+    <AttachmentEditor
+      {...wire(doc, p, patch)}
+      studioClient={p.studioClient}
+      environment={p.environment}
+      offline={isOffline(p)}
+    />
+  ),
+  watchlist_request: (doc, p, patch) => (
+    <WatchlistEditor
+      {...wire(doc, p, patch)}
+      environment={p.environment}
+      onSearchComponents={p.onSearchComponents}
+    />
+  ),
+  schedule: (doc, p, patch) => <ScheduleEditor {...wire(doc, p, patch)} />,
+  cross_reference: (doc, p, patch) => <CrossReferenceEditor {...wire(doc, p, patch)} />,
+  whitelist: (doc, p, patch) => <WhiteListEditor {...wire(doc, p, patch)} />,
+  workflow: (doc, p, patch) => (
+    <WorkflowEditor
+      {...wire(doc, p, patch)}
+      serverSnapshot={p.serverSnapshot}
+      sourceFingerprint={p.sourceFingerprint}
+      hasUnsavedChanges={p.hasUnsavedChanges}
+      environment={p.environment}
+      endpoint={p.studioClient.endpoint}
+      username={p.studioClient.username}
+      omwObjectName={p.omwObjectName}
+      lifecycle={p.lifecycle}
+      writeClient={p.studioWriteClient}
+      workflowItems={p.workflowItems}
+      onOpenWorkflow={workflowOpenHandler(p.onOpenComponent)}
+    />
+  ),
+  widget: (doc, p, patch) => (
+    <WidgetEditor
+      {...wire(doc, p, patch)}
+      environment={p.environment}
+      jetCapability={p.jetCapability}
+      offline={isOffline(p)}
+      onSearchComponents={p.onSearchComponents}
+    />
+  ),
+  connection: (doc, p, patch) => {
+    const env = p.environment ?? p.studioWriteClient?.environment ?? ''
+    return (
+      <ConnectionEditor
+        {...wire(doc, p, patch)}
+        environment={env}
+        canWriteInEnvironment={canWriteConnectionInEnvironment(p.studioWriteClient, env)}
+        pendingSecrets={p.pendingConnectionSecrets}
+        onStageSecretReplacement={p.onStageConnectionSecret}
+      />
+    )
+  },
+}
+
+function isRegisteredDoc(doc: DirectComponentDoc): doc is EditorDocs[keyof EditorDocs] {
+  return Object.hasOwn(EDITOR_REGISTRY, doc.kind)
+}
+
+function renderRegisteredEditor<K extends keyof EditorDocs>(
+  kind: K,
+  doc: EditorDocs[K],
   p: ComponentEditorPanelProps,
-  onPatchWire: (patches: readonly WirePatch[]) => void,
+  onPatchWire: PatchWire,
 ): RemixNode {
-  const { studioClient, environment, readOnly = false } = p
-  const offline = studioClient.mode === 'offline'
-  switch (doc.kind) {
-    case 'report':
-      return (
-        <ReportEditor
-          rawSnapshot={doc.rawSnapshot}
-          readOnly={readOnly}
-          environment={environment}
-          offline={offline}
-          onSearchVersions={(reportName, query) =>
-            searchReportVersions(studioClient, reportName, query)
-          }
-          onPatchWire={onPatchWire}
-        />
-      )
-    case 'attachment_request':
-      return (
-        <AttachmentEditor
-          rawSnapshot={doc.rawSnapshot}
-          studioClient={studioClient}
-          readOnly={readOnly}
-          environment={environment}
-          offline={offline}
-          onPatchWire={onPatchWire}
-        />
-      )
-    case 'watchlist_request':
-      return (
-        <WatchlistEditor
-          rawSnapshot={doc.rawSnapshot}
-          readOnly={readOnly}
-          environment={environment}
-          onSearchComponents={p.onSearchComponents}
-          onPatchWire={onPatchWire}
-        />
-      )
-    case 'schedule':
-      return (
-        <ScheduleEditor
-          rawSnapshot={doc.rawSnapshot}
-          readOnly={readOnly}
-          onPatchWire={onPatchWire}
-        />
-      )
-    case 'cross_reference':
-      return (
-        <CrossReferenceEditor
-          rawSnapshot={doc.rawSnapshot}
-          readOnly={readOnly}
-          onPatchWire={onPatchWire}
-        />
-      )
-    case 'whitelist':
-      return (
-        <WhiteListEditor
-          rawSnapshot={doc.rawSnapshot}
-          readOnly={readOnly}
-          onPatchWire={onPatchWire}
-        />
-      )
-    default:
-      return assertNever(doc)
-  }
-}
-
-type Op2DirectDoc = Extract<
-  DirectComponentDoc,
-  { readonly kind: 'workflow' | 'widget' | 'connection' }
->
-
-function isOp2DirectDoc(doc: DirectComponentDoc): doc is Op2DirectDoc {
-  return doc.kind === 'workflow' || doc.kind === 'widget' || doc.kind === 'connection'
-}
-
-function renderOp2ComponentEditor(
-  doc: Op2DirectDoc,
-  p: ComponentEditorPanelProps,
-  onPatchWire: (patches: readonly WirePatch[]) => void,
-): RemixNode {
-  const { studioClient, environment, readOnly = false } = p
-  const offline = studioClient.mode === 'offline'
-  switch (doc.kind) {
-    case 'workflow':
-      return (
-        <WorkflowEditor
-          rawSnapshot={doc.rawSnapshot}
-          serverSnapshot={p.serverSnapshot}
-          sourceFingerprint={p.sourceFingerprint}
-          hasUnsavedChanges={p.hasUnsavedChanges}
-          readOnly={readOnly}
-          environment={environment}
-          endpoint={studioClient.endpoint}
-          username={studioClient.username}
-          omwObjectName={p.omwObjectName}
-          lifecycle={p.lifecycle}
-          writeClient={p.studioWriteClient}
-          workflowItems={p.workflowItems}
-          onOpenWorkflow={workflowOpenHandler(p.onOpenComponent)}
-          onPatchWire={onPatchWire}
-        />
-      )
-    case 'widget':
-      return (
-        <WidgetEditor
-          rawSnapshot={doc.rawSnapshot}
-          readOnly={readOnly}
-          environment={environment}
-          jetCapability={p.jetCapability}
-          offline={offline}
-          onSearchComponents={p.onSearchComponents}
-          onPatchWire={onPatchWire}
-        />
-      )
-    case 'connection': {
-      const connEnv = environment ?? p.studioWriteClient?.environment ?? ''
-      return (
-        <ConnectionEditor
-          rawSnapshot={doc.rawSnapshot}
-          environment={connEnv}
-          canWriteInEnvironment={canWriteConnectionInEnvironment(p.studioWriteClient, connEnv)}
-          readOnly={readOnly}
-          pendingSecrets={p.pendingConnectionSecrets}
-          onStageSecretReplacement={p.onStageConnectionSecret}
-          onPatchWire={onPatchWire}
-        />
-      )
-    }
-    default:
-      return assertNever(doc)
-  }
+  return EDITOR_REGISTRY[kind](doc, p, onPatchWire)
 }
 
 function renderDirectComponentEditor(
@@ -246,11 +196,8 @@ function renderDirectComponentEditor(
   const { studioClient, onChange, environment, readOnly = false } = p
   const offline = studioClient.mode === 'offline'
   const onPatchWire = resolvePatchWire(doc, p)
-  if (isOp1cDirectDoc(doc)) {
-    return renderOp1cComponentEditor(doc, p, onPatchWire)
-  }
-  if (isOp2DirectDoc(doc)) {
-    return renderOp2ComponentEditor(doc, p, onPatchWire)
+  if (isRegisteredDoc(doc)) {
+    return renderRegisteredEditor(doc.kind, doc, p, onPatchWire)
   }
   switch (doc.kind) {
     case 'rule':
