@@ -713,7 +713,7 @@ describe('op1-b4c-b5c-b6c-panel-cutover', () => {
     ).toBe(true)
   })
 
-  it('AT2: ComponentEditorPanel.tsx deletes legacy renderConnectorEditor, renderCustomEditor, and shared renderNotificationEditor and cleanly separates case message from case notification', () => {
+  it('AT2: ComponentEditorPanel.tsx deletes legacy renderConnectorEditor, renderCustomEditor, and shared renderNotificationEditor and cleanly separates the message editor from the notification editor', () => {
     const source = readFileSync(resolve(import.meta.dirname, 'ComponentEditorPanel.tsx'), 'utf8')
     expect(source).not.toContain('renderConnectorEditor')
     expect(source).not.toContain('renderCustomEditor')
@@ -724,10 +724,10 @@ describe('op1-b4c-b5c-b6c-panel-cutover', () => {
     expect(source).not.toContain('sectionBand')
     expect(source).not.toContain('cardTitle')
     expect(source).not.toContain('fieldGrid')
-    expect(source).toMatch(/case\s+'message':[\s\S]*?<MessageEditor\b/)
-    expect(source).toMatch(/case\s+'notification':[\s\S]*?<NotificationEditor\b/)
-    expect(source).not.toMatch(/case\s+'notification':\s*case\s+'message':/)
-    expect(source).not.toMatch(/case\s+'message':\s*case\s+'notification':/)
+    expect(source).toMatch(/\bmessage: \([^)]*\) =>[\s(]*<MessageEditor\b/)
+    expect(source).toMatch(/\bnotification: \([^)]*\) =>[\s(]*<NotificationEditor\b/)
+    expect(source).not.toMatch(/\bnotification:\s*(?:message\b|[A-Za-z_$][\w$]*\s*[,}])/)
+    expect(source).not.toMatch(/\bmessage:\s*(?:notification\b|[A-Za-z_$][\w$]*\s*[,}])/)
   })
 
   it('AT3: OrchestratorStudio switches across Connector, Custom Request, and Notification offline fixtures using dedicated editors with single surfaces', async () => {

@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -6,13 +9,23 @@ import { AttachmentEditor } from './attachment-editor.tsx'
 import { ComponentEditorPanel, EDITOR_REGISTRY } from './ComponentEditorPanel.tsx'
 import { parseComponentDocument } from './component-codecs.ts'
 import { ConnectionEditor } from './connection-editor.tsx'
+import { ConnectorEditor } from './connector-editor.tsx'
+import { CustomRequestEditor } from './custom-request-editor.tsx'
+import { DataRequestEditor } from './data-request-editor.tsx'
+import { FormRequestEditor } from './form-request-editor.tsx'
+import { LogicExtensionEditor } from './LogicExtensionEditor.tsx'
+import { MessageEditor } from './message-editor.tsx'
+import { RuleEditor } from './rule-editor.tsx'
 import { NotificationEditor } from './notification-editor.tsx'
 import { ReportEditor } from './report-editor.tsx'
 import { createOfflineStudioClient } from './sample-studio.ts'
 import type { StudioComponentId, UdoCatalogItem } from './udo-catalog.ts'
 import { ScheduleEditor, WatchlistEditor } from './watchlist-schedule-editors.tsx'
 import { WidgetEditor } from './widget-editor.tsx'
-import { isEditableComponentCodecDocument } from './workbench-doc.ts'
+import {
+  isEditableComponentCodecDocument,
+  type EditableComponentCodecDocument,
+} from './workbench-doc.ts'
 import { WorkflowEditor } from './workflow-editor.tsx'
 import { CrossReferenceEditor, WhiteListEditor } from './xref-whitelist-editors.tsx'
 
@@ -42,6 +55,19 @@ afterEach(() => {
   }
   document.body.replaceChildren()
 })
+
+function findElement(node: unknown, type: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map((child) => findElement(child, type)).find(Boolean)
+  }
+  if (typeof node !== 'object' || node === null) {
+    return undefined
+  }
+  if (Reflect.get(node, 'type') === type) {
+    return node
+  }
+  return findElement(Reflect.get(Reflect.get(node, 'props') ?? {}, 'children'), type)
+}
 
 function button(container: ParentNode, text: string): HTMLButtonElement {
   const found = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
@@ -189,7 +215,7 @@ describe('op2-b1b-editor-wire-kit', () => {
     ])
   })
 
-  it('AT1: EDITOR_REGISTRY maps every Op1c and Op2 kind straight to its dedicated editor', () => {
+  it('AT1: EDITOR_REGISTRY maps every editable kind straight to its dedicated editor', () => {
     const editors = {
       report: ReportEditor,
       attachment_request: AttachmentEditor,
@@ -200,7 +226,15 @@ describe('op2-b1b-editor-wire-kit', () => {
       workflow: WorkflowEditor,
       widget: WidgetEditor,
       connection: ConnectionEditor,
-    }
+      rule: RuleEditor,
+      data_request: DataRequestEditor,
+      form_request: FormRequestEditor,
+      connector: ConnectorEditor,
+      custom_request: CustomRequestEditor,
+      message: MessageEditor,
+      notification: NotificationEditor,
+      logic_extension: LogicExtensionEditor,
+    } satisfies Record<EditableComponentCodecDocument['kind'], unknown>
     expect(Object.keys(EDITOR_REGISTRY).sort()).toEqual(Object.keys(editors).sort())
 
     const onPatchWire = vi.fn<() => void>()
@@ -211,10 +245,23 @@ describe('op2-b1b-editor-wire-kit', () => {
       }
       const render = Reflect.get(EDITOR_REGISTRY, doc.kind) as (...args: unknown[]) => unknown
       const element = render(doc, { studioClient: createOfflineStudioClient() }, onPatchWire)
-      expect(element, kind).toMatchObject({
+      // Logic extensions are wrapped in the shared editor surface and take the whole document.
+      expect(
+        kind === 'logic_extension' ? findElement(element, editor) : element,
+        kind,
+      ).toMatchObject({
         type: editor,
-        props: { rawSnapshot: doc.rawSnapshot, readOnly: false, onPatchWire },
+        props:
+          kind === 'logic_extension'
+            ? { doc, onPatchWire }
+            : { rawSnapshot: doc.rawSnapshot, readOnly: false, onPatchWire },
       })
     }
+  })
+
+  it('AT1: ComponentEditorPanel.tsx dispatches without a switch or a direct renderer', () => {
+    const source = readFileSync(resolve(import.meta.dirname, 'ComponentEditorPanel.tsx'), 'utf8')
+    expect(source).not.toContain('renderDirectComponentEditor')
+    expect(source).not.toMatch(/\bswitch\s*\(/)
   })
 })

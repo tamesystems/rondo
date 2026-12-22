@@ -1,7 +1,5 @@
 import type { Handle, RemixNode } from 'remix/component'
 
-import { assertNever } from '@tamesystems/rondo-host'
-
 import { AttachmentEditor } from './attachment-editor.tsx'
 import { extractKeptAsSavedEntries, type WirePatch } from './component-codecs.ts'
 import * as P from './component-editor-primitives.tsx'
@@ -72,24 +70,11 @@ export interface ComponentEditorPanelProps {
     | undefined
 }
 
-type DirectComponentDoc = Exclude<
-  EditableComponentCodecDocument,
-  { readonly kind: 'logic_extension' }
->
-
 type EditorDocs = {
-  [
-    K in
-      | 'report'
-      | 'attachment_request'
-      | 'watchlist_request'
-      | 'schedule'
-      | 'cross_reference'
-      | 'whitelist'
-      | 'workflow'
-      | 'widget'
-      | 'connection'
-  ]: Extract<DirectComponentDoc, { readonly kind: K }>
+  [K in EditableComponentCodecDocument['kind']]: Extract<
+    EditableComponentCodecDocument,
+    { readonly kind: K }
+  >
 }
 
 type PatchWire = (patches: readonly WirePatch[]) => void
@@ -174,141 +159,84 @@ export const EDITOR_REGISTRY: EditorRegistry = {
       />
     )
   },
-}
-
-function isRegisteredDoc(doc: DirectComponentDoc): doc is EditorDocs[keyof EditorDocs] {
-  return Object.hasOwn(EDITOR_REGISTRY, doc.kind)
-}
-
-function renderRegisteredEditor<K extends keyof EditorDocs>(
-  kind: K,
-  doc: EditorDocs[K],
-  p: ComponentEditorPanelProps,
-  onPatchWire: PatchWire,
-): RemixNode {
-  return EDITOR_REGISTRY[kind](doc, p, onPatchWire)
-}
-
-function renderDirectComponentEditor(
-  doc: DirectComponentDoc,
-  p: ComponentEditorPanelProps,
-): RemixNode {
-  const { studioClient, onChange, environment, readOnly = false } = p
-  const offline = studioClient.mode === 'offline'
-  const onPatchWire = resolvePatchWire(doc, p)
-  if (isRegisteredDoc(doc)) {
-    return renderRegisteredEditor(doc.kind, doc, p, onPatchWire)
-  }
-  switch (doc.kind) {
-    case 'rule':
-      return (
-        <RuleEditor
-          rawSnapshot={doc.rawSnapshot}
-          readOnly={readOnly}
-          scriptRuntimeAvailability={p.scriptRuntimeAvailability}
-          onPatchWire={onPatchWire}
-        />
-      )
-    case 'data_request':
-      return (
-        <DataRequestEditor
-          rawSnapshot={doc.rawSnapshot}
-          studioClient={studioClient}
-          environment={environment}
-          readOnly={readOnly}
-          onPatchWire={onPatchWire}
-        />
-      )
-    case 'form_request':
-      return (
-        <FormRequestEditor
-          rawSnapshot={doc.rawSnapshot}
-          studioClient={studioClient}
-          environment={environment}
-          readOnly={readOnly}
-          onPatchWire={onPatchWire}
-          recorderDoc={doc}
-          onApplyRecorded={onChange}
-        />
-      )
-    case 'connector':
-      return (
-        <ConnectorEditor
-          rawSnapshot={doc.rawSnapshot}
-          readOnly={readOnly}
-          offline={offline}
-          scriptRuntimeAvailability={p.scriptRuntimeAvailability}
-          {...connectorSearchHandlers(p.onSearchComponents)}
-          onPatchWire={onPatchWire}
-        />
-      )
-    case 'custom_request':
-      return (
-        <CustomRequestEditor
-          rawSnapshot={doc.rawSnapshot}
-          readOnly={readOnly}
-          environment={environment}
-          offline={offline}
-          scriptRuntimeAvailability={p.scriptRuntimeAvailability}
-          onPatchWire={onPatchWire}
-        />
-      )
-    case 'message':
-      return (
-        <MessageEditor
-          rawSnapshot={doc.rawSnapshot}
-          readOnly={readOnly}
-          onPatchWire={onPatchWire}
-        />
-      )
-    case 'notification':
-      return (
-        <NotificationEditor
-          rawSnapshot={doc.rawSnapshot}
-          readOnly={readOnly}
-          environment={environment}
-          onSearchComponents={p.onSearchComponents}
-          onOpenComponent={p.onOpenComponent}
-          onPatchWire={onPatchWire}
-        />
-      )
-    default:
-      return assertNever(doc)
-  }
-}
-
-/** Visual codec editor & live read-only Studio schema assistant for non-orchestration UDOs. */
-export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) {
-  return () => {
-    const p = handle.props
-    const {
-      doc,
-      studioClient,
-      onChange,
-      captureEditTicket,
-      isEditTicketCurrent,
-      commitComponentEditWithTicket,
-    } = p
-    if (doc.kind !== 'logic_extension') {
-      return renderDirectComponentEditor(doc, p)
-    }
-    return P.renderComponentEditorSurface({
+  rule: (doc, p, patch) => (
+    <RuleEditor {...wire(doc, p, patch)} scriptRuntimeAvailability={p.scriptRuntimeAvailability} />
+  ),
+  data_request: (doc, p, patch) => (
+    <DataRequestEditor
+      {...wire(doc, p, patch)}
+      studioClient={p.studioClient}
+      environment={p.environment}
+    />
+  ),
+  form_request: (doc, p, patch) => (
+    <FormRequestEditor
+      {...wire(doc, p, patch)}
+      studioClient={p.studioClient}
+      environment={p.environment}
+      recorderDoc={doc}
+      onApplyRecorded={p.onChange}
+    />
+  ),
+  connector: (doc, p, patch) => (
+    <ConnectorEditor
+      {...wire(doc, p, patch)}
+      offline={isOffline(p)}
+      scriptRuntimeAvailability={p.scriptRuntimeAvailability}
+      {...connectorSearchHandlers(p.onSearchComponents)}
+    />
+  ),
+  custom_request: (doc, p, patch) => (
+    <CustomRequestEditor
+      {...wire(doc, p, patch)}
+      environment={p.environment}
+      offline={isOffline(p)}
+      scriptRuntimeAvailability={p.scriptRuntimeAvailability}
+    />
+  ),
+  message: (doc, p, patch) => <MessageEditor {...wire(doc, p, patch)} />,
+  notification: (doc, p, patch) => (
+    <NotificationEditor
+      {...wire(doc, p, patch)}
+      environment={p.environment}
+      onSearchComponents={p.onSearchComponents}
+      onOpenComponent={p.onOpenComponent}
+    />
+  ),
+  logic_extension: (doc, p, patch) =>
+    P.renderComponentEditorSurface({
       notices: [
         p.readOnly ? P.renderEditorReadOnlyBanner({ editable: false, canReserve: false }) : null,
       ],
       work: (
         <LogicExtensionEditor
           doc={doc}
-          studioClient={studioClient}
-          onChange={onChange}
-          onPatchWire={resolvePatchWire(doc, p)}
+          studioClient={p.studioClient}
+          onChange={p.onChange}
+          onPatchWire={patch}
           readOnly={p.readOnly}
-          captureEditTicket={captureEditTicket}
-          isEditTicketCurrent={isEditTicketCurrent}
-          commitEdit={commitComponentEditWithTicket}
+          captureEditTicket={p.captureEditTicket}
+          isEditTicketCurrent={p.isEditTicketCurrent}
+          commitEdit={p.commitComponentEditWithTicket}
         />
       ),
       keptEntries: extractKeptAsSavedEntries(doc.kind, doc.rawSnapshot),
-    })
+    }),
+}
+
+// The generic `K` keeps each document paired with its own editor's parameter type.
+function renderEditor<K extends keyof EditorDocs>(
+  kind: K,
+  doc: EditorDocs[K],
+  p: ComponentEditorPanelProps,
+): RemixNode {
+  return EDITOR_REGISTRY[kind](doc, p, resolvePatchWire(doc, p))
+}
+
+/** Visual codec editor & live read-only Studio schema assistant for non-orchestration UDOs. */
+export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) {
+  return () => {
+    const p = handle.props
+    return renderEditor(p.doc.kind, p.doc, p)
   }
 }
