@@ -33,14 +33,14 @@ const FILE_SW: readonly (readonly [keyof M.EndGridOptions, string])[] = [
   ['removeRowsetFromResponse', 'Leave the rows out of the response'],
 ]
 const { Button: Btn, Checkbox: Cb, color: C, density, FilterBar, font, Icon } = UI
-const { ScrollingTable, SelectField: Sel, StatusBadge, SwitchField: Sw, TextField: Tf } = UI
+const { SelectField: Sel, StatusBadge, SwitchField: Sw, TextField: Tf } = UI
 const { TextInput, typeScale: T } = UI
 type GKey = keyof M.EndGridOptions
 type Ctx = readonly [EndInspectorProps, string, boolean, boolean]
 const tOf = (t: IR.OrchestrationDataType) => TYPES.get(t) ?? t
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 const oHit = (q: string, o?: P.InspectorOption) => Boolean(q && o && P.optionMatches(o, q))
-const pad = (d: number) => (d ? { paddingInlineStart: `${d * 16}px` } : undefined)
+const pad = (d: number) => (d ? { marginInlineStart: `${d * 16}px` } : undefined)
 const gb = (l: string, fn: () => void, exp?: boolean) => (
   <Btn variant="ghost" size="sm" ariaExpanded={exp} onPress={fn}>
     {l}
@@ -246,9 +246,15 @@ export function renderEndInspectorSections(p: EndInspectorProps) {
   const nSw = <Sw id="e-nd" label={nl} hint={nh} checked={nc} disabled={ro} onChange={onN} />
   const empty = <p mix={subCss}>{tree.groups.length === 0 ? EMPTY : 'No outputs selected'}</p>
   const tbl = (
-    <ScrollingTable label="Outputs" summary={`${st.rows} outputs`} rowCount={st.rows}>
-      <div mix={treeCss}>{st.kept.map((g) => renderGroup(c, g))}</div>
-    </ScrollingTable>
+    <div
+      role="region"
+      aria-label={`Outputs, ${st.rows} outputs`}
+      data-outputs-tree="true"
+      tabIndex={0}
+      mix={[treeCss, css({ overflowX: 'auto', overflowY: 'hidden' })]}
+    >
+      {st.kept.map((g) => renderGroup(c, g))}
+    </div>
   )
   const treeEl = st.kept.length ? tbl : empty
   const body = (
@@ -271,7 +277,13 @@ export function renderEndInspectorSections(p: EndInspectorProps) {
 const bd = `1px solid ${C.border}`
 const treeCss = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0 })
 const barCss = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
-const rB = { alignItems: 'center', gap: '8px', minHeight: density.rowHeight, padding: '4px 8px' }
+const rB = {
+  alignItems: 'center',
+  gap: '8px',
+  minHeight: density.rowHeight,
+  paddingInline: '4px',
+  paddingBlock: '0',
+}
 const hdrCss = css({ display: 'flex', ...rB, borderBottom: bd })
 const leafCss = [
   hdrCss,

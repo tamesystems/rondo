@@ -484,8 +484,6 @@ function clearSampleValuesInPayload(payloadText: string): string {
 
 function formatContractInputTypeLabel(type: string): string {
   switch (type) {
-    case 'String':
-      return 'Text'
     case 'Numeric':
       return 'Number'
     case 'Boolean':
@@ -496,7 +494,7 @@ function formatContractInputTypeLabel(type: string): string {
 }
 
 function buildContractInputHint(inp: OrchestrationInputSpec, val: string): string {
-  const parts: string[] = [formatContractInputTypeLabel(inp.type)]
+  const parts: string[] = inp.type === 'String' ? [] : [formatContractInputTypeLabel(inp.type)]
   if (inp.required) {
     parts.push('required')
   }
@@ -906,6 +904,7 @@ export function renderContractTesterTab(props: ContractTesterPanelProps): RemixN
 }
 
 export interface DiffAndSourcePanelProps {
+  readonly keptAsSavedEntries?: readonly KeptAsSavedEntry[] | undefined
   readonly doc?: OrchestrationDocument | undefined
   readonly sourceFingerprint?: string | undefined
   readonly analysis?: OrchestrationGraphAnalysis | undefined
@@ -942,13 +941,16 @@ export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNod
   const { doc, analysis, diffs, graphDiff, lintIssues, sourceFormat, onChangeSourceFormat } = props
   const effectiveFormat: SourceViewFormat = analysis ? sourceFormat : 'metadata'
   const sourceText = sourceContentForFormat(doc, analysis, effectiveFormat, props.metadataOverride)
+  const kept =
+    props.keptAsSavedEntries ??
+    (doc ? extractKeptAsSavedEntries('orchestration', doc.rawSnapshot) : [])
   const fingerprint = props.sourceFingerprint ?? doc?.sourceFingerprint ?? ''
   return (
     <div mix={panelStack}>
       <div mix={splitGrid}>
         <div mix={compactCardBox}>
           <div mix={rowBetween}>
-            <div mix={cardTitle}>Schema-Aware Diff ({diffs.length})</div>
+            <div mix={cardTitle}>Schema-aware diff ({diffs.length})</div>
             <code mix={monoChip} title="Source snapshot fingerprint">
               Snapshot {fingerprint}
             </code>
@@ -977,7 +979,7 @@ export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNod
         </div>
 
         <div mix={compactCardBox}>
-          <div mix={cardTitle}>Static Preflight Lint ({lintIssues.length})</div>
+          <div mix={cardTitle}>Static preflight lint ({lintIssues.length})</div>
           {lintIssues.length === 0 ? (
             <div mix={okSmall}>No lint issues detected.</div>
           ) : (
@@ -1035,12 +1037,24 @@ export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNod
                 void navigator.clipboard?.writeText(sourceText).catch(() => undefined)
               }}
             >
-              Copy Source
+              Copy source
             </Button>
           </div>
         </div>
         <pre mix={codePre}>{sourceText}</pre>
       </div>
+
+      {kept.length ? (
+        <div mix={cardBox}>
+          <div mix={cardTitle}>Kept as saved</div>
+          {kept.map(({ path, value }) => (
+            <div key={path} mix={denseListCol}>
+              <code mix={monoChip}>{path}</code>
+              <pre mix={savedValue}>{JSON.stringify(value, null, 2)}</pre>
+            </div>
+          ))}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -1244,27 +1258,30 @@ function renderUdoIdentityCard(
         <span mix={mutedText}>Sys {identity.productCode}</span>
       </div>
       {security ? (
-        <div mix={secRow}>
-          <StatusBadge
-            tone={security.createAuthority ? 'success' : 'neutral'}
-            icon={security.createAuthority ? 'check' : 'minusCircle'}
-            label="Create"
-          />
-          <StatusBadge
-            tone={security.reserveAuthority ? 'success' : 'neutral'}
-            icon={security.reserveAuthority ? 'check' : 'minusCircle'}
-            label="Reserve"
-          />
-          <StatusBadge
-            tone={security.publishAuthority ? 'success' : 'neutral'}
-            icon={security.publishAuthority ? 'check' : 'minusCircle'}
-            label="Publish"
-          />
-        </div>
+        <>
+          <span mix={mutedTiny}>Your permissions</span>
+          <div mix={secRow}>
+            <StatusBadge
+              tone={security.createAuthority ? 'success' : 'neutral'}
+              icon={security.createAuthority ? 'check' : 'minusCircle'}
+              label="Create"
+            />
+            <StatusBadge
+              tone={security.reserveAuthority ? 'success' : 'neutral'}
+              icon={security.reserveAuthority ? 'check' : 'minusCircle'}
+              label="Reserve"
+            />
+            <StatusBadge
+              tone={security.publishAuthority ? 'success' : 'neutral'}
+              icon={security.publishAuthority ? 'check' : 'minusCircle'}
+              label="Publish"
+            />
+          </div>
+        </>
       ) : null}
       {monitorUrl ? (
         <a href={monitorUrl} target="_blank" rel="noreferrer" mix={linkAnchor}>
-          Open Native Orchestrator Monitor ↗
+          Open native Orchestrator Monitor ↗
         </a>
       ) : null}
     </div>
@@ -1289,8 +1306,8 @@ function renderStepMappingsWithWire(p: InspectorProps, step: OrchestrationStepNo
   ) : null
   const view =
     !p.wireMapperDocked && close ? (
-      <ModalDialog title={`Map inputs for ${step.name}`} size="xl" onCancel={close} footer={btn}>
-        {wire}
+      <ModalDialog title="Map inputs" subtitle={step.name} size="xl" onCancel={close} footer={btn}>
+        <div mix={css({ fontSize: typeScale.xs })}>{wire}</div>
       </ModalDialog>
     ) : (
       wire
@@ -1611,6 +1628,13 @@ const traceRow = css({
 const rowMain = css({ display: 'grid', gap: '3px', flex: 1, minWidth: 0 })
 const rowHeadline = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
 const depName = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
+const savedValue = css({
+  margin: 0,
+  fontFamily: font.mono,
+  fontSize: typeScale.xs,
+  whiteSpace: 'pre-wrap',
+  overflowWrap: 'anywhere',
+})
 const monoChip = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
