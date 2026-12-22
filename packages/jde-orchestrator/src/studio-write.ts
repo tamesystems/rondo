@@ -1054,6 +1054,131 @@ async function dispatchOfflineWorkflowAction(
   }
 }
 
+const ALL_STUDIO_UDO_TYPES: readonly StudioUdoType[] = [
+  'ORCH',
+  'NTF',
+  'SCHEDULE',
+  'SREQ',
+  'CONNECTIONS',
+  'XREF',
+  'RULE',
+  'WORKFLOW',
+  'WIDGET',
+  'LEX',
+  'WLST',
+]
+
+const IMPORT_TYPE_MAP: Readonly<Record<string, StudioUdoType>> = Object.fromEntries(
+  (
+    [
+      ['ORCH', 'orch orchestration orchestrations'],
+      ['NTF', 'ntf notification notifications'],
+      ['SCHEDULE', 'schedule schedules sch'],
+      [
+        'SREQ',
+        'sreq servicerequest servicerequests formrequest formrequests datarequest datarequests connector connectors custom customrequest customrequests report reports message messages attachment attachments watchlist watchlists',
+      ],
+      ['CONNECTIONS', 'connection connections conn'],
+      ['XREF', 'xref crossreference crossreferences'],
+      ['RULE', 'rule rules'],
+      ['WORKFLOW', 'workflow workflows wf'],
+      ['WIDGET', 'widget widgets'],
+      ['LEX', 'lex logicextension logicextensions'],
+      ['WLST', 'wlst whitelist whitelists'],
+    ] as const
+  ).flatMap(([udoType, aliases]) => aliases.split(' ').map((alias) => [alias, udoType])),
+)
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+function decodeBase64Bytes(base64: string): Uint8Array | undefined {
+  const clean = base64.replaceAll(/\s+/g, '')
+  if (!clean || clean.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) {
+    return undefined
+  }
+  const out: number[] = []
+  for (let i = 0; i < clean.length; i += 4) {
+    const [a, b, c, d] = [0, 1, 2, 3].map((k) => {
+      const ch = clean.charAt(i + k)
+      return ch === '=' ? 0 : BASE64_ALPHABET.indexOf(ch)
+    }) as [number, number, number, number]
+    const n = (a << 18) | (b << 12) | (c << 6) | d
+    out.push((n >> 16) & 0xff)
+    if (clean.charAt(i + 2) !== '=') {
+      out.push((n >> 8) & 0xff)
+    }
+    if (clean.charAt(i + 3) !== '=') {
+      out.push(n & 0xff)
+    }
+  }
+  return new Uint8Array(out)
+}
+
+function extractZipEntryNames(base64Content: string): readonly string[] {
+  const bytes = decodeBase64Bytes(base64Content)
+  if (!bytes || bytes.length < 30) {
+    return []
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const Decoder = runtimeGlobals().TextDecoder
+  const decode = (slice: Uint8Array) =>
+    Decoder ? new Decoder().decode(slice) : String.fromCharCode(...slice)
+  const scan = (sig: number, headerMin: number, lenOff: number, nameOff: number) => {
+    const names = new Set<string>()
+    for (let i = 0; i + headerMin <= bytes.length; i += 1) {
+      if (view.getUint32(i, true) !== sig) {
+        continue
+      }
+      const len = view.getUint16(i + lenOff, true)
+      if (len > 0 && i + nameOff + len <= bytes.length) {
+        const name = decode(bytes.subarray(i + nameOff, i + nameOff + len)).trim()
+        if (name !== '' && !name.endsWith('/')) {
+          names.add(name)
+        }
+      }
+    }
+    return [...names]
+  }
+  const central = scan(0x02014b50, 46, 28, 46)
+  return central.length > 0 ? central : scan(0x04034b50, 30, 26, 30)
+}
+
+function inferImportUdoType(entryName: string): StudioUdoType | undefined {
+  for (const seg of entryName.replaceAll('\\', '/').split('/').filter(Boolean)) {
+    const bare = seg.trim().replace(/\.[^.]+$/, '')
+    const hit =
+      IMPORT_TYPE_MAP[bare.toLowerCase().replaceAll(/[\s_-]/g, '')] ??
+      IMPORT_TYPE_MAP[(bare.split(/[_-]/, 1)[0] ?? '').toLowerCase()]
+    if (hit !== undefined) {
+      return hit
+    }
+  }
+  return undefined
+}
+
+async function assertImportAuthority(
+  readClient: Pick<StudioReadClient, 'getActionSecurity'>,
+  entries: readonly string[],
+  knownTypes?: ReadonlyMap<string, StudioUdoType>,
+): Promise<ReadonlyMap<string, StudioUdoType>> {
+  const mapped = new Map<string, StudioUdoType>()
+  const types = new Set<StudioUdoType>()
+  let unknown = entries.length === 0
+  for (const entry of entries) {
+    const udoType = knownTypes?.get(entry) ?? inferImportUdoType(entry)
+    if (udoType === undefined) {
+      unknown = true
+    } else {
+      mapped.set(entry, udoType)
+      types.add(udoType)
+    }
+  }
+  for (const udoType of unknown ? ALL_STUDIO_UDO_TYPES : types) {
+    await assertActionAuthority(readClient, udoType, 'create')
+  }
+  return mapped
+}
+
 function createStudioNotesAndImportOps(
   origin: string,
   env: string,
@@ -1068,6 +1193,7 @@ function createStudioNotesAndImportOps(
   | 'stageImportFile'
   | 'commitStagedImport'
 > {
+  const stagedTypesById = new Map<string, ReadonlyMap<string, StudioUdoType>>()
   return {
     async getNotes(udoType, omwObjectName) {
       const raw = await postWrite(
@@ -1182,18 +1308,27 @@ function createStudioNotesAndImportOps(
 
     async stageImportFile(fileName, uniqueId, base64Content) {
       assertWriteEnvironmentAllowed(env, options.policy)
+      const archiveTypes = await assertImportAuthority(
+        options.readClient,
+        extractZipEntryNames(base64Content),
+      )
       const path = `/jderest/studio/importexport/uploadFile/${encodeSeg(fileName)}/${encodeSeg(uniqueId)}/ZIP/true/1`
       const raw = await postWrite(path, { metaData: base64Content })
-      return { uniqueId, uploadComplete: true, fileList: confirmedImport(raw, uniqueId) }
+      const fileList = confirmedImport(raw, uniqueId)
+      const verifiedTypes = await assertImportAuthority(options.readClient, fileList, archiveTypes)
+      stagedTypesById.set(uniqueId, new Map([...archiveTypes, ...verifiedTypes]))
+      return { uniqueId, uploadComplete: true, fileList }
     },
 
     async commitStagedImport(uniqueId, selectedFiles) {
       assertWriteEnvironmentAllowed(env, options.policy)
+      await assertImportAuthority(options.readClient, selectedFiles, stagedTypesById.get(uniqueId))
       const path = `/jderest/studio/importexport/saveUploadedFile/${encodeSeg(uniqueId)}`
       const raw = await postWrite(path, {
         user: options.session.username,
         metaData: JSON.stringify({ selectedFiles }),
       })
+      stagedTypesById.delete(uniqueId)
       return confirmedImport(raw, uniqueId, selectedFiles)
     },
   }

@@ -1184,4 +1184,62 @@ describe('Workflow lifecycle write routes', () => {
       active: false,
     })
   })
+
+  it('enforces per-object-type assertActionAuthority on stageImportFile and commitStagedImport', async () => {
+    function buildMinimalZipBase64(entryNames: readonly string[]): string {
+      const encoder = new TextEncoder()
+      const chunks: Uint8Array[] = []
+      for (const name of entryNames) {
+        const nameBytes = encoder.encode(name)
+        const header = new Uint8Array(30 + nameBytes.length)
+        const view = new DataView(header.buffer)
+        view.setUint32(0, 0x04034b50, true)
+        view.setUint16(26, nameBytes.length, true)
+        header.set(nameBytes, 30)
+        chunks.push(header)
+      }
+      const total = chunks.reduce((sum, c) => sum + c.length, 0)
+      const joined = new Uint8Array(total)
+      let offset = 0
+      for (const c of chunks) {
+        joined.set(c, offset)
+        offset += c.length
+      }
+      return Buffer.from(joined).toString('base64')
+    }
+
+    const fetchSpy = vi.fn(async () =>
+      Response.json({
+        uploadComplete: true,
+        fileList: ['ORCH/ORCH_1.xml', 'CONNECTIONS/CONN_1.xml'],
+      }),
+    )
+    const checkedTypes: string[] = []
+    const readClient: Pick<StudioReadClient, 'getSingleUdo' | 'getActionSecurity'> = {
+      ...reader,
+      async getActionSecurity(udoType) {
+        checkedTypes.push(udoType)
+        return {
+          udoType,
+          objectTypeEnabled: true,
+          createAuthority: udoType !== 'CONNECTIONS',
+          publishAuthority: true,
+          reserveAuthority: true,
+        }
+      },
+    }
+    const client = writer(fetchSpy, { readClient })
+    const mixedZip = buildMinimalZipBase64(['ORCH/ORCH_1.xml', 'CONNECTIONS/CONN_1.xml'])
+    await expect(client.stageImportFile('mixed.zip', 'uid-mixed', mixedZip)).rejects.toThrow(
+      /CONNECTIONS/,
+    )
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(checkedTypes).toContain('ORCH')
+    expect(checkedTypes).toContain('CONNECTIONS')
+
+    await expect(
+      client.commitStagedImport('uid-mixed', ['ORCH/ORCH_1.xml', 'CONNECTIONS/CONN_1.xml']),
+    ).rejects.toThrow(/CONNECTIONS/)
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
 })
