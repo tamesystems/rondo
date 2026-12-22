@@ -795,6 +795,9 @@ importers:
       '@tamesystems/jde-classic-page':
         specifier: workspace:*
         version: link:../jde-classic-page
+      '@tamesystems/jde-orchestrator':
+        specifier: workspace:*
+        version: link:../jde-orchestrator
       '@tamesystems/rondo-host':
         specifier: workspace:*
         version: link:../rondo-host

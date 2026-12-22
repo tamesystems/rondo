@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@tamesystems/jde-classic-page": "workspace:*",
+    "@tamesystems/jde-orchestrator": "workspace:*",
     "@tamesystems/rondo-host": "workspace:*"
   },
   "devDependencies": {

@@ -1,62 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
+import {
+  STUDIO_EXECUTE_ROUTE_PREFIXES,
+  STUDIO_GATEWAY_READ_ROUTE_PREFIXES,
+  STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES,
+} from '@tamesystems/jde-orchestrator/studio'
 import { parseAisEndpoint, type ParseAisEndpointOptions } from '@tamesystems/rondo-host'
 
 // Same-origin EnterpriseOne Orchestrator Studio Gateway middleware (Phase O-3).
 // Keeps AIS/Studio credentials, JSESSIONID/aisSessionCookie affinity, and connector secrets
-// strictly server-side, enforces route allowlisting + DV environment write gating, and emits
-// request-ID audit records without ever logging wire bodies or tokens.
-
-const GATEWAY_READ_PREFIXES: readonly string[] = [
-  '/jderest/v2/defaultconfig',
-  '/jderest/discover',
-  '/jderest/v3/open-api-catalog3',
-  '/jderest/studio/login',
-  '/jderest/studio/getStudioVersion',
-  '/jderest/studio/getAllSecurity',
-  '/jderest/studio/getProductCodes',
-  '/jderest/studio/getE1LaunchUrl',
-  '/jderest/studio/udo/getActionSecurity/',
-  '/jderest/studio/udo/getcategories/',
-  '/jderest/studio/udo/getList/',
-  '/jderest/studio/udo/getTreeList/',
-  '/jderest/studio/udo/getTreeListForSubType/',
-  '/jderest/studio/udo/getSingle/',
-  '/jderest/studio/udo/readSingle/',
-  '/jderest/studio/udo/dependencies/',
-  '/jderest/studio/udo/getnotes/',
-  '/jderest/studio/orchestrator/getInputs',
-  '/jderest/studio/orchestrator/getStepInputs',
-  '/jderest/studio/orchestrator/getAvailableOutputs',
-  '/jderest/studio/datarequest/getTableOrView/',
-  '/jderest/studio/formrequest/getFormList/',
-  '/jderest/studio/formrequest/getVersionList/',
-  '/jderest/studio/formrequest/getFormSpecs/',
-  '/jderest/studio/studioFormService',
-  '/jderest/studio/connector/getSoftCodingList',
-  '/jderest/studio/scheduler/getSchedulerData',
-  '/jderest/studio/client/orchestrator/',
-  '/jderest/v2/scheduler/discover',
-  '/jderest/v2/scheduler/list',
-  '/jderest/v2/scheduler/listJobs',
-  '/jderest/v2/scheduler/listExecuting',
-  '/jderest/v2/scheduler/view',
-]
-
-const GATEWAY_WRITE_PREFIXES: readonly string[] = [
-  '/jderest/studio/udo/reserve/',
-  '/jderest/studio/udo/unreserve/',
-  '/jderest/studio/udo/save/',
-  '/jderest/studio/udo/saveas/',
-  '/jderest/studio/udo/requestpublish/',
-  '/jderest/studio/udo/updatenote/',
-  '/jderest/studio/udo/deletenote/',
-  '/jderest/studio/clearAllUserCaches',
-  '/jderest/studio/importexport/export/',
-  '/jderest/studio/importexport/uploadFile/',
-  '/jderest/studio/importexport/saveUploadedFile/',
-]
+// strictly server-side, enforces canonical route allowlisting + DV environment write/execute
+// gating, preserves binary ZIP bytes verbatim, and emits request-ID audit records without ever
+// logging wire bodies or tokens.
 
 const DEFAULT_DV_ENV_RE = /^(?:J?DV|DEV|SANDBOX)/i
 const REQUEST_BYTES_MAX = 2 * 1024 * 1024
@@ -101,13 +57,13 @@ export interface StudioGatewayRequest {
   readonly method: string
   readonly url: string
   readonly headers: Readonly<Record<string, string | string[] | undefined>>
-  readonly body?: string | undefined
+  readonly body?: string | Uint8Array | undefined
 }
 
 export interface StudioGatewayResponse {
   readonly status: number
   readonly headers: Readonly<Record<string, string>>
-  readonly body: string
+  readonly body: string | Uint8Array
 }
 
 interface CachedDevSession {
@@ -125,18 +81,53 @@ function matchesPrefix(path: string, prefixes: readonly string[]): boolean {
   return prefixes.some((p) => path === p || (p.endsWith('/') && path.startsWith(p)))
 }
 
-function classifyGatewayPath(upstreamPath: string): 'status' | 'read' | 'write' | 'denied' {
+type StudioGatewayRouteKind = 'status' | 'read' | 'write' | 'execute' | 'denied'
+
+function classifyGatewayPath(upstreamPath: string): StudioGatewayRouteKind {
   const pathOnly = upstreamPath.split('?', 1)[0] ?? ''
   if (pathOnly === '/__status') {
     return 'status'
   }
-  if (matchesPrefix(pathOnly, GATEWAY_READ_PREFIXES)) {
-    return 'read'
+  if (matchesPrefix(pathOnly, STUDIO_EXECUTE_ROUTE_PREFIXES)) {
+    return 'execute'
   }
-  if (matchesPrefix(pathOnly, GATEWAY_WRITE_PREFIXES)) {
+  if (matchesPrefix(pathOnly, STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES)) {
     return 'write'
   }
+  if (matchesPrefix(pathOnly, STUDIO_GATEWAY_READ_ROUTE_PREFIXES)) {
+    return 'read'
+  }
   return 'denied'
+}
+
+function isBinaryContentType(contentType: string | undefined): boolean {
+  const mime = (contentType ?? '').split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  return (
+    mime === 'application/zip' ||
+    mime === 'application/octet-stream' ||
+    mime === 'application/x-zip-compressed' ||
+    mime === 'multipart/form-data'
+  )
+}
+
+function shouldForwardBinaryResponse(
+  upstreamPath: string,
+  upstreamRes: Response,
+  contentType: string,
+): boolean {
+  if (!upstreamRes.ok) {
+    return false
+  }
+  if (isBinaryContentType(contentType)) {
+    return true
+  }
+  const pathOnly = upstreamPath.split('?', 1)[0] ?? ''
+  const mime = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  return (
+    pathOnly.startsWith('/jderest/studio/importexport/export/') &&
+    !mime.includes('json') &&
+    !mime.startsWith('text/')
+  )
 }
 
 function headerValue(
@@ -268,11 +259,33 @@ function jsonGatewayResponse(
 function buildUpstreamInit(
   method: string,
   headers: Record<string, string>,
-  body: string | undefined,
+  body: string | Uint8Array | undefined,
 ): RequestInit {
-  return method === 'GET' || method === 'HEAD'
-    ? { method, headers }
-    : { method, headers, body: body ?? '' }
+  if (method === 'GET' || method === 'HEAD') {
+    return { method, headers }
+  }
+  const payload = body instanceof Uint8Array ? new Uint8Array(body) : (body ?? '')
+  return { method, headers, body: payload }
+}
+
+async function buildGatewayResponse(
+  upstreamPath: string,
+  upstreamRes: Response,
+  requestId: string,
+): Promise<StudioGatewayResponse> {
+  const contentType = upstreamRes.headers.get('content-type') ?? 'application/json'
+  const body = shouldForwardBinaryResponse(upstreamPath, upstreamRes, contentType)
+    ? Buffer.from(await upstreamRes.arrayBuffer())
+    : await upstreamRes.text()
+  const headers: Record<string, string> = {
+    'content-type': contentType,
+    'x-e1-request-id': requestId,
+  }
+  const disposition = upstreamRes.headers.get('content-disposition')
+  if (disposition) {
+    headers['content-disposition'] = disposition
+  }
+  return { status: upstreamRes.status, headers, body }
 }
 
 /**
@@ -365,13 +378,14 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
         ? req.url.slice(mountPath.length) || '/'
         : req.url
       const kind = classifyGatewayPath(upstreamPath)
+      const isMutating = kind === 'write' || kind === 'execute'
       const emit = (status: number) => {
         options.onAudit?.({
           requestId,
           method: req.method.toUpperCase(),
           upstreamPath: upstreamPath.split('?', 1)[0] ?? upstreamPath,
           environment: options.environment,
-          writeOperation: kind === 'write',
+          writeOperation: isMutating,
           status,
           durationMs: Date.now() - start,
         })
@@ -396,29 +410,22 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
           error: 'Route is not allowlisted by Studio Gateway.',
         })
       }
-      if (kind === 'write' && !writesAllowed) {
+      if (isMutating && !writesAllowed) {
         emit(403)
         return jsonGatewayResponse(403, requestId, {
-          error: `Studio write routes are disabled for environment "${options.environment}".`,
+          error: `Studio ${kind} routes are disabled for environment "${options.environment}".`,
         })
       }
 
-      const upstreamRes = await forwardRequest(req, upstreamPath, kind === 'write')
-      const body = await upstreamRes.text()
+      const upstreamRes = await forwardRequest(req, upstreamPath, isMutating)
+      const response = await buildGatewayResponse(upstreamPath, upstreamRes, requestId)
       emit(upstreamRes.status)
-      return {
-        status: upstreamRes.status,
-        headers: {
-          'content-type': upstreamRes.headers.get('content-type') ?? 'application/json',
-          'x-e1-request-id': requestId,
-        },
-        body,
-      }
+      return response
     },
   }
 }
 
-async function readNodeRequestBody(req: IncomingMessage): Promise<string> {
+async function readNodeRequestBody(req: IncomingMessage): Promise<string | Uint8Array> {
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of req) {
@@ -429,7 +436,10 @@ async function readNodeRequestBody(req: IncomingMessage): Promise<string> {
     }
     chunks.push(buf)
   }
-  return Buffer.concat(chunks).toString('utf8')
+  const combined = Buffer.concat(chunks)
+  return isBinaryContentType(headerValue(req.headers, 'content-type'))
+    ? combined
+    : combined.toString('utf8')
 }
 
 /** Connects `createStudioGatewayHandler` to Node `http.Server` / Connect / Vite middleware. */

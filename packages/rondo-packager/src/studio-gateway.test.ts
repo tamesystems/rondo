@@ -140,7 +140,10 @@ it.each([undefined, ' ', 'JPD920', 'JDV920'])(
       },
     })
     const status = await gateway.handle({ method: 'GET', url: '/api/studio/__status', headers: {} })
-    expect(JSON.parse(status.body)).toMatchObject({ writesAllowed: environment === 'JDV920' })
+    expect(typeof status.body).toBe('string')
+    expect(JSON.parse(status.body as string)).toMatchObject({
+      writesAllowed: environment === 'JDV920',
+    })
     const request = { method: 'POST', url: '/api/studio/jderest/studio/udo/save/ORCH', headers: {} }
     expect((await gateway.handle(request)).status).toBe(environment === 'JDV920' ? 200 : 403)
     expect(paths.filter((path) => path.includes('/save/'))).toHaveLength(
@@ -151,3 +154,165 @@ it.each([undefined, ' ', 'JPD920', 'JDV920'])(
     ).toBe(403)
   },
 )
+
+function requestUrlOf(input: string | Request | URL): string {
+  if (typeof input === 'string') {
+    return input
+  }
+  return input instanceof URL ? input.href : input.url
+}
+
+describe('Wave A9-1b Studio Gateway execute class, workflow routes, and binary ZIP preservation', () => {
+  it('treats /jderest/studio/client/orchestrator/ as execute (requires writesAllowed + confirmed env + zero 444 replay)', async () => {
+    const audits: StudioGatewayAuditRecord[] = []
+    let executeCalls = 0
+    const fetch444: typeof globalThis.fetch = async (input) => {
+      if (requestUrlOf(input).endsWith('/jderest/studio/login')) {
+        return Response.json({ token: 'DV_TOK', environment: 'JDV920' })
+      }
+      executeCalls += 1
+      return new Response(JSON.stringify({ message: 'session expired' }), { status: 444 })
+    }
+
+    // Blocked when allowWrites is false (even in JDV920)
+    const readOnlyDv = createStudioGatewayHandler({
+      upstreamBaseUrl: 'https://ais.example.com',
+      environment: 'JDV920',
+      allowWrites: false,
+      devAuth: { username: 'BA', password: 'mock' },
+      fetch: fetch444,
+      onAudit: (r) => audits.push(r),
+    })
+    const blockedReadOnly = await readOnlyDv.handle({
+      method: 'POST',
+      url: '/api/studio/jderest/studio/client/orchestrator/ORCH_1',
+      headers: {},
+    })
+    expect(blockedReadOnly.status).toBe(403)
+    expect(executeCalls).toBe(0)
+
+    // Blocked in PD even when allowWrites is true
+    const pdGateway = createStudioGatewayHandler({
+      upstreamBaseUrl: 'https://ais.example.com',
+      environment: 'JPD920',
+      allowWrites: true,
+      devAuth: { username: 'BA', password: 'mock' },
+      fetch: fetch444,
+      onAudit: (r) => audits.push(r),
+    })
+    expect(
+      (
+        await pdGateway.handle({
+          method: 'POST',
+          url: '/api/studio/jderest/studio/client/orchestrator/ORCH_1',
+          headers: {},
+        })
+      ).status,
+    ).toBe(403)
+    expect(executeCalls).toBe(0)
+
+    // Blocked when caller token is unconfirmed
+    const dvGateway = createStudioGatewayHandler({
+      upstreamBaseUrl: 'https://ais.example.com',
+      environment: 'JDV920',
+      allowWrites: true,
+      devAuth: { username: 'BA', password: 'mock' },
+      fetch: fetch444,
+      onAudit: (r) => audits.push(r),
+    })
+    expect(
+      (
+        await dvGateway.handle({
+          method: 'POST',
+          url: '/api/studio/jderest/studio/client/orchestrator/ORCH_1',
+          headers: { 'jde-ais-auth': 'UNCONFIRMED_TOK' },
+        })
+      ).status,
+    ).toBe(403)
+    expect(executeCalls).toBe(0)
+
+    // Confirmed DV session dispatches ONCE and NEVER auto-replays on HTTP 444
+    const res444 = await dvGateway.handle({
+      method: 'POST',
+      url: '/api/studio/jderest/studio/client/orchestrator/ORCH_1',
+      headers: {},
+      body: '{}',
+    })
+    expect(res444.status).toBe(444)
+    expect(executeCalls).toBe(1)
+    expect(
+      audits.some((a) => a.upstreamPath.includes('/client/orchestrator/') && a.writeOperation),
+    ).toBe(true)
+  })
+
+  it('allowlists workflow create/activate/deactivate in confirmed DV and blocks them in PD', async () => {
+    const dvGateway = createStudioGatewayHandler({
+      upstreamBaseUrl: 'https://ais.example.com',
+      environment: 'JDV920',
+      allowWrites: true,
+      devAuth: { username: 'BA', password: 'mock' },
+      fetch: async (input) => {
+        if (requestUrlOf(input).endsWith('/jderest/studio/login')) {
+          return Response.json({ token: 'DV_TOK', environment: 'JDV920' })
+        }
+        return Response.json({ success: true })
+      },
+    })
+    const pdGateway = createStudioGatewayHandler({
+      upstreamBaseUrl: 'https://ais.example.com',
+      environment: 'JPD920',
+      allowWrites: true,
+      devAuth: { username: 'BA', password: 'mock' },
+      fetch: async () => Response.json({ success: true }),
+    })
+
+    for (const path of [
+      '/api/studio/jderest/studio/workflow/create',
+      '/api/studio/jderest/studio/workflow/activate',
+      '/api/studio/jderest/studio/workflow/deactivate',
+    ]) {
+      expect(
+        (await dvGateway.handle({ method: 'POST', url: path, headers: {}, body: '{}' })).status,
+      ).toBe(200)
+      expect(
+        (await pdGateway.handle({ method: 'POST', url: path, headers: {}, body: '{}' })).status,
+      ).toBe(403)
+    }
+  })
+
+  it('forwards binary ZIP export responses as raw bytes without UTF-8 corruption', async () => {
+    const rawZipBytes = Uint8Array.from([
+      0x50, 0x4b, 0x03, 0x04, 0xff, 0x00, 0x80, 0xfe, 0x14, 0x00,
+    ])
+    const dvGateway = createStudioGatewayHandler({
+      upstreamBaseUrl: 'https://ais.example.com',
+      environment: 'JDV920',
+      allowWrites: true,
+      devAuth: { username: 'BA', password: 'mock' },
+      fetch: async (input) => {
+        if (requestUrlOf(input).endsWith('/jderest/studio/login')) {
+          return Response.json({ token: 'DV_TOK', environment: 'JDV920' })
+        }
+        return new Response(rawZipBytes, {
+          status: 200,
+          headers: {
+            'content-type': 'application/zip',
+            'content-disposition': 'attachment; filename="ORCH_1.zip"',
+          },
+        })
+      },
+    })
+
+    const res = await dvGateway.handle({
+      method: 'POST',
+      url: '/api/studio/jderest/studio/importexport/export/ORCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ objects: ['ORCH_1'] }),
+    })
+    expect(res.status).toBe(200)
+    expect(res.headers['content-type']).toBe('application/zip')
+    expect(res.headers['content-disposition']).toBe('attachment; filename="ORCH_1.zip"')
+    expect(res.body).toBeInstanceOf(Uint8Array)
+    expect(Array.from(res.body as Uint8Array)).toEqual(Array.from(rawZipBytes))
+  })
+})

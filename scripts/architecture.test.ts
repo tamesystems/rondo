@@ -3795,3 +3795,14 @@ it('keeps live Studio client construction inside the reviewed authentication mod
   )
   expect(violations).toEqual([])
 })
+
+it('drives Studio Gateway route allowlists from canonical @tamesystems/jde-orchestrator/studio exports', () => {
+  const gatewaySource = stripComments(
+    readFileSync('packages/rondo-packager/src/studio-gateway.ts', 'utf8'),
+  )
+  expect(gatewaySource).toContain("'@tamesystems/jde-orchestrator/studio'")
+  expect(gatewaySource).toContain('STUDIO_GATEWAY_READ_ROUTE_PREFIXES')
+  expect(gatewaySource).toContain('STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES')
+  expect(gatewaySource).toContain('STUDIO_EXECUTE_ROUTE_PREFIXES')
+  expect(gatewaySource).not.toMatch(/\bconst\s+GATEWAY_(?:READ|WRITE)_PREFIXES\b/)
+})

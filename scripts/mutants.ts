@@ -669,4 +669,11 @@ export const MUTANTS: Mutant[] = [
     find: "  if (omwObjectName && words('schedule widget').includes(key)) {",
     replace: '  if (false) {',
   },
+  {
+    name: 'waveA9: studio-gateway classifies execute routes as read, bypassing write gating and 444 replay block',
+    file: 'packages/rondo-packager/src/studio-gateway.ts',
+    find: "  if (matchesPrefix(pathOnly, STUDIO_EXECUTE_ROUTE_PREFIXES)) {\n    return 'execute'\n  }",
+    replace:
+      "  if (matchesPrefix(pathOnly, STUDIO_EXECUTE_ROUTE_PREFIXES)) {\n    return 'read'\n  }",
+  },
 ]
