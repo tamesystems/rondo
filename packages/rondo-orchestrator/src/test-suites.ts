@@ -8,7 +8,6 @@ import {
 import {
   classifyBindingOutcome,
   compileOrchestrationWriteIntent,
-  createMemoryStackRuntimeEnv,
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
   inspectStudioUnresolvedClaim,
@@ -16,6 +15,7 @@ import {
   type JdeOutcome,
   type JdeOutcomeStatus,
   type JournalStore,
+  type StackRuntimeEnv,
 } from '@tamesystems/rondo-stacks/core'
 
 import {
@@ -845,6 +845,22 @@ export function claimDebugSession(
 
 const UNCONFIRMED_LIVE_RUN =
   'An earlier live run of this orchestration is still unconfirmed. Check JD Edwards and reconcile before running again.'
+const DURABLE_STORAGE_UNAVAILABLE =
+  'Durable browser storage is unavailable for live mutating runs. Enable site storage or provide a persistent journal store. Nothing was sent to JD Edwards.'
+
+function createStudioLiveRuntimeEnv(userId: string, store: JournalStore): StackRuntimeEnv {
+  return {
+    ownerId: `studio:${userId}`,
+    now: () => Date.now(),
+    locks: () => undefined,
+    storage: () => undefined,
+    journalStore: store,
+    mutationDurability: 'strict',
+    effectMode: 'live',
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clearTimeout: (handle) => globalThis.clearTimeout(handle),
+  }
+}
 
 export function studioLiveOrchestrationScopeKey(
   e1: EnterpriseOne,
@@ -910,11 +926,10 @@ async function dispatchLiveOrchestration(
   invokeRaw: () => Promise<unknown>,
 ): Promise<LiveExecutionResult> {
   const { store, e1, ticket, payload, valid, isNotSent } = call
-  const mode = ticket.riskAssessment.requiresConfirmation ? 'mutation' : 'query'
-  if (store === undefined) {
+  if (!ticket.riskAssessment.requiresConfirmation) {
     try {
       const response = await invokeRaw()
-      return { status: 'sent', response, outcome: classifyBindingOutcome(mode, response) }
+      return { status: 'sent', response, outcome: classifyBindingOutcome('query', response) }
     } catch (error) {
       if (isNotSent()) {
         return { status: 'blocked', reason: STALE_RUN }
@@ -922,13 +937,13 @@ async function dispatchLiveOrchestration(
       throw error
     }
   }
+  if (store === undefined) {
+    return { status: 'blocked', reason: DURABLE_STORAGE_UNAVAILABLE }
+  }
   const { invokeName: name, omwObjectName: omw } = ticket
   const scopeKey = studioLiveOrchestrationScopeKey(e1, ticket)
   let outcome: JdeOutcome | undefined
-  const env = createMemoryStackRuntimeEnv(`studio:${e1.user.userId}`, {
-    mutationDurability: 'strict',
-    effectMode: 'live',
-  })
+  const env = createStudioLiveRuntimeEnv(e1.user.userId, store)
   const unit = createPreparedDispatchUnit({
     scopeKey,
     specId: omw,
@@ -943,7 +958,7 @@ async function dispatchLiveOrchestration(
   })
   const res = await dispatchPreparedMutation({
     unit,
-    env: { ...env, journalStore: store },
+    env,
     beforeSend: valid,
     send: invokeRaw,
     classify: (response) => {
@@ -1083,6 +1098,16 @@ function blockedSuite(cases: readonly OrchestrationTestCase[], reason: string): 
   }
 }
 
+function hasRequiredSuiteStorage(
+  authority: LiveAuthority,
+  journalStore: JournalStore | undefined,
+): boolean {
+  return (
+    !authority.decision.riskAssessment.requiresConfirmation ||
+    resolveStudioDurableJournalStore(journalStore) !== undefined
+  )
+}
+
 async function authorizeSuite(
   doc: OrchestrationDocument,
   cases: readonly OrchestrationTestCase[],
@@ -1120,7 +1145,9 @@ async function authorizeSuite(
   ) {
     return STALE_RUN
   }
-  return authority
+  return hasRequiredSuiteStorage(authority, options.journalStore)
+    ? authority
+    : DURABLE_STORAGE_UNAVAILABLE
 }
 
 async function dispatchSuiteCase(

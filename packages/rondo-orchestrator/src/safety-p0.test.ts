@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
+import { resolveStudioDurableJournalStore, type JournalStore } from '@tamesystems/rondo-stacks/core'
 
 import {
   computeSourceFingerprint,
@@ -45,6 +46,34 @@ function createMemoryStore(): KeyValueStore {
     removeItem: (key) => {
       map.delete(key)
     },
+  }
+}
+
+function createStrictStudioJournalStore(): JournalStore {
+  const map = new Map<string, string>()
+  const fakeLs = {
+    get length() {
+      return map.size
+    },
+    key: (i: number) => [...map.keys()][i] ?? null,
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => void map.set(k, v),
+    removeItem: (k: string) => void map.delete(k),
+  }
+  const g = globalThis as Record<string, unknown>
+  const prevLs = g['localStorage']
+  const prevIdb = g['indexedDB']
+  g['indexedDB'] = undefined
+  g['localStorage'] = fakeLs
+  try {
+    const store = resolveStudioDurableJournalStore()
+    if (!store) {
+      throw new Error('Expected strict Studio JournalStore')
+    }
+    return store
+  } finally {
+    g['localStorage'] = prevLs
+    g['indexedDB'] = prevIdb
   }
 }
 
@@ -516,7 +545,10 @@ describe('P0-2 & P0-3: Unified Execution Safety Preflight & Live Test Suite Poli
         doc: { ...mutatingDoc, sourceFingerprint: 'changed' },
       }),
     ).toBe(false)
-    const options = { isTicketStillValid: () => true }
+    const options = {
+      isTicketStillValid: () => true,
+      journalStore: createStrictStudioJournalStore(),
+    }
     expect(
       (await executeLiveOrchestration(enterpriseOne, first.ticket, { order: '002' }, options))
         .status,
@@ -564,7 +596,7 @@ describe('P0-2 & P0-3: Unified Execution Safety Preflight & Live Test Suite Poli
       enterpriseOne,
       admission.ticket,
       request.payload,
-      { isTicketStillValid: () => current },
+      { isTicketStillValid: () => current, journalStore: createStrictStudioJournalStore() },
     )
     expect(result.status).toBe('blocked')
     expect(attempts).toBe(1)
@@ -612,6 +644,7 @@ describe('P0-2 & P0-3: Unified Execution Safety Preflight & Live Test Suite Poli
         enterpriseOne,
         ticket: admission.ticket,
         isTicketStillValid: () => valid,
+        journalStore: createStrictStudioJournalStore(),
       })
       expect(fake.calls).toHaveLength(1)
       expect(report.executedCount).toBe(1)
@@ -693,6 +726,7 @@ describe('P0-2 & P0-3: Unified Execution Safety Preflight & Live Test Suite Poli
       cases,
       enterpriseOne: { client: fake.client, user: { userId: 'JDE', environment: 'JDV920' } },
       liveGuard: confirmedGuard,
+      journalStore: createStrictStudioJournalStore(),
     })
 
     expect(report.blocked).toBe(false)
@@ -779,6 +813,7 @@ describe('P0-2 & P0-3: Unified Execution Safety Preflight & Live Test Suite Poli
       cases,
       enterpriseOne: { client: fakeError.client, user: { userId: 'JDE', environment: 'JDV920' } },
       liveGuard: confirmedGuard,
+      journalStore: createStrictStudioJournalStore(),
     })
 
     expect(calls).toBe(1)
