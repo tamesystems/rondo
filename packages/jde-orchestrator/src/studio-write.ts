@@ -30,7 +30,13 @@ import {
   type StudioUdoType,
   type UdoLifecycleState,
 } from './udo-catalog.ts'
-import { diffWireTrees } from './wire-patch.ts'
+import {
+  diffWireTrees,
+  formatWirePath,
+  isMaskedServerSecret,
+  MASKED_SERVER_SECRET_LABEL,
+  type WirePathSegment,
+} from './wire-patch.ts'
 
 // Guarded online EnterpriseOne Orchestrator Studio write adapter (Gate 3 — verified live against
 // Oracle EnterpriseOne Tools 9.2.26.2 with zero-residue round-trip, conflict, and reconciliation).
@@ -575,7 +581,7 @@ async function assertPreSaveFingerprint(
   readClient: Pick<StudioReadClient, 'getSingleUdo'>,
   udoType: StudioUdoType,
   doc: OrchestrationDocument,
-): Promise<void> {
+): Promise<Readonly<Record<string, unknown>>> {
   const original = saveEnvelope(originalDocument(doc))
   const live = await readClient.getSingleUdo(udoType, doc.omwObjectName)
   const actualFingerprint = computeSourceFingerprint(live.metaData)
@@ -599,6 +605,7 @@ async function assertPreSaveFingerprint(
       serverDoc,
     })
   }
+  return live.metaData
 }
 
 async function refreshSaveFingerprint(
@@ -725,6 +732,172 @@ function assertValidOrchWireSteps(rawSteps: unknown, path: string): void {
     assertValidOrchWireSteps(item['trueActions'], `${path}[${i}].trueActions`)
     assertValidOrchWireSteps(item['falseActions'], `${path}[${i}].falseActions`)
   }
+}
+
+type WPath = readonly WirePathSegment[]
+const UI_MASKED_LABELS: ReadonlySet<string> = new Set([
+  MASKED_SERVER_SECRET_LABEL.toLowerCase(),
+  'masked on server — enter a new value to replace',
+  'masked on server - enter a new value to replace',
+])
+const SECRET_KEY_RE =
+  /(?:password|passwd|secret|token|api[-_]?key|private[-_]?key|signing[-_]?key|access[-_]?key|auth[-_]?key|passphrase|credential)/i
+const MASK_FLAGS = ['masked', 'isMasked', 'encrypted', 'isSecret'] as const
+const isSecretKey = (key: string) =>
+  SECRET_KEY_RE.test(key) && !/(?:url|uri|endpoint|project)$/i.test(key)
+const hasMaskFlag = (v: unknown): v is Record<string, unknown> =>
+  isPlainRecord(v) && MASK_FLAGS.some((k) => v[k] === true)
+const propRowKey = (rec: Record<string, unknown>) => readStr(rec, 'key') || readStr(rec, 'name')
+const dropVal = (r: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(r).filter(([k]) => k !== 'value'))
+
+function findUiMaskedPath(
+  v: unknown,
+  path: WPath = [],
+  seen = new WeakSet<object>(),
+): WPath | undefined {
+  if (typeof v === 'string') {
+    return UI_MASKED_LABELS.has(v.trim().toLowerCase()) ? path : undefined
+  }
+  if (v === null || typeof v !== 'object' || seen.has(v)) {
+    return undefined
+  }
+  seen.add(v)
+  for (const [k, child] of Array.isArray(v) ? v.entries() : Object.entries(v)) {
+    const hit = findUiMaskedPath(child, [...path, k], seen)
+    if (hit !== undefined) {
+      return hit
+    }
+  }
+  return undefined
+}
+
+function isWrappedReplacement(out: unknown, base: unknown): boolean {
+  const v = hasMaskFlag(out) && hasMaskFlag(base) ? out['value'] : undefined
+  return (
+    typeof v === 'string' &&
+    v.trim() !== '' &&
+    !isMaskedServerSecret(v) &&
+    diffWireTrees(dropVal(base as Record<string, unknown>), dropVal(out as Record<string, unknown>))
+      .length === 0
+  )
+}
+
+function matchesBaselineMasked(out: unknown, base: unknown): boolean {
+  if (base === undefined || !isMaskedServerSecret(base)) {
+    return false
+  }
+  return (
+    diffWireTrees(base, out).length === 0 ||
+    isWrappedReplacement(out, base) ||
+    (isPlainRecord(out) &&
+      isPlainRecord(base) &&
+      isWrappedReplacement(out['value'], base['value']) &&
+      diffWireTrees(dropVal(base), dropVal(out)).length === 0)
+  )
+}
+
+const shouldWalkPropEntry = ([k, v]: [string, unknown]) =>
+  k !== 'key' && k !== 'name' && (k !== 'value' || (v !== null && typeof v === 'object'))
+
+/**
+ * Fail-closed outgoing metadata safety guard blocking UI masked-secret display placeholders,
+ * newly injected or mismatched masked sentinels, and masked non-secret property rows.
+ *
+ * @public
+ */
+export function assertOutgoingMetaDataSafe(
+  udoType: StudioUdoType,
+  metaData: Readonly<Record<string, unknown>>,
+  baselineMetaData?: Readonly<Record<string, unknown>>,
+): void {
+  const fail = (detail: string): never => {
+    throw new Error(`Refused to save ${udoType} metadata: ${detail}`)
+  }
+  const uiHit = findUiMaskedPath(metaData)
+  if (uiHit !== undefined) {
+    fail(`field "${formatWirePath(uiHit)}" contains a masked-secret UI placeholder.`)
+  }
+  const seen = new WeakSet<object>()
+  const isConn = udoType === 'CONNECTIONS'
+  const badNonSec = (at: string) =>
+    fail(`non-secret ${at} cannot contain a masked secret placeholder.`)
+  const badBase = (at: string) =>
+    fail(`${at} contains a masked placeholder that does not match the server baseline.`)
+  function checkPropRow(
+    row: Record<string, unknown>,
+    baseList: readonly unknown[],
+    used: Set<number>,
+    rp: WPath,
+  ): void {
+    const key = propRowKey(row)
+    const secret = isSecretKey(key)
+    if (isMaskedServerSecret(row)) {
+      if (!key || (!secret && isMaskedServerSecret(row['value']))) {
+        badNonSec(`property "${key || formatWirePath(rp)}"`)
+      }
+      const match = baseList.findIndex(
+        (b, idx) =>
+          !used.has(idx) &&
+          isPlainRecord(b) &&
+          propRowKey(b) === key &&
+          (secret || hasMaskFlag(b)) &&
+          matchesBaselineMasked(row, b),
+      )
+      if (match === -1) {
+        badBase(`property "${key}"`)
+      }
+      used.add(match)
+      return
+    }
+    Object.entries(row)
+      .filter(shouldWalkPropEntry)
+      .forEach(([k, v]) => walk(v, undefined, [...rp, k]))
+  }
+  function checkProps(rows: readonly unknown[], baseRows: unknown, path: WPath) {
+    const used = new Set<number>()
+    const baseList = Array.isArray(baseRows) ? baseRows : []
+    rows.forEach((row, i) => {
+      const rp: WPath = [...path, i]
+      if (isPlainRecord(row)) {
+        checkPropRow(row, baseList, used, rp)
+      } else {
+        walk(row, undefined, rp)
+      }
+    })
+  }
+  function checkEntry(key: string, child: unknown, baseline: unknown, cp: WPath): void {
+    const base = isPlainRecord(baseline) && Object.hasOwn(baseline, key) ? baseline[key] : undefined
+    if (key === 'properties' && Array.isArray(child)) {
+      checkProps(child, base, cp)
+    } else if (isSecretKey(key) && isMaskedServerSecret(child)) {
+      if (!matchesBaselineMasked(child, base)) {
+        badBase(`secret field "${formatWirePath(cp)}"`)
+      }
+    } else {
+      walk(child, base, cp)
+    }
+  }
+  function walk(value: unknown, baseline: unknown, path: WPath): void {
+    const isNonSecMasked =
+      typeof value === 'string' ? isMaskedServerSecret(value) : hasMaskFlag(value)
+    if (isConn && isNonSecMasked) {
+      badNonSec(`field "${formatWirePath(path)}"`)
+    }
+    if (value === null || typeof value !== 'object' || seen.has(value)) {
+      return
+    }
+    seen.add(value)
+    if (Array.isArray(value)) {
+      const baseArr = Array.isArray(baseline) ? baseline : undefined
+      value.forEach((x, i) => walk(x, baseArr?.[i], [...path, i]))
+      return
+    }
+    for (const [key, child] of Object.entries(value)) {
+      checkEntry(key, child, baseline, [...path, key])
+    }
+  }
+  walk(metaData, baselineMetaData, [])
 }
 
 function wireRecord(source: Readonly<Record<string, unknown>>) {
@@ -1536,9 +1709,12 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
       const doc = { ...draft }
       const envelope = saveEnvelope(doc)
       const serialized = prepareStudioWritePayload(udoType, doc, saveOptions?.metaData, true)
+      const hasExistingId = doc.omwObjectName.trim() !== ''
+      assertOutgoingMetaDataSafe(udoType, serialized, hasExistingId ? doc.rawSnapshot : undefined)
       await assertActionAuthority(options.readClient, udoType, 'create')
-      if (doc.omwObjectName.trim() !== '') {
-        await assertPreSaveFingerprint(options.readClient, udoType, doc)
+      if (hasExistingId) {
+        const serverBaseline = await assertPreSaveFingerprint(options.readClient, udoType, doc)
+        assertOutgoingMetaDataSafe(udoType, serialized, serverBaseline)
       }
       const raw = await postWrite(`/jderest/studio/udo/save/${encodeSeg(udoType)}`, {
         omwObjectName: doc.omwObjectName,
@@ -1576,6 +1752,7 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
         request.metaData,
         true,
       )
+      assertOutgoingMetaDataSafe(request.udoType, serialized)
       const envelope = saveEnvelope(updatedDoc)
       await assertActionAuthority(options.readClient, request.udoType, 'create')
       const raw = await postWrite(
@@ -1766,8 +1943,10 @@ export function createOfflineStudioWriteClient(
     doc: OrchestrationDocument,
     id: string,
     metaData?: Readonly<Record<string, unknown>>,
+    baselineMetaData?: Readonly<Record<string, unknown>>,
   ) {
     const serialized = prepareStudioWritePayload(type, doc, metaData, false)
+    assertOutgoingMetaDataSafe(type, serialized, baselineMetaData)
     const saved = sandboxSnapshot(doc, id, serialized, 'personal')
     records.set(sandboxKey(type, id), saved)
     return saved.sourceFingerprint
@@ -1803,7 +1982,8 @@ export function createOfflineStudioWriteClient(
       assertWriteEnvironmentAllowed(environment, policy)
       const id = doc.omwObjectName.trim() ? doc.omwObjectName : allocateId(udoType, 'SANDBOX')
       assertSandboxBaseline(records.get(sandboxKey(udoType, id)), doc)
-      const nextFp = save(udoType, doc, id, saveOptions?.metaData)
+      const base = doc.omwObjectName.trim() ? doc.rawSnapshot : undefined
+      const nextFp = save(udoType, doc, id, saveOptions?.metaData, base)
       return {
         omwObjectName: id,
         lifecycle: 'personal',

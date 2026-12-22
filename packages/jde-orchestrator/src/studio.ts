@@ -1494,6 +1494,7 @@ export type {
   StudioRouteMethod,
 } from './studio-routes.ts'
 export {
+  assertOutgoingMetaDataSafe,
   createOfflineStudioWriteClient,
   createStudioWriteClient,
   isAllowedStudioExecutePath,

@@ -71,6 +71,9 @@ export interface AmbiguousWriteReconciliation {
 }
 
 // @public
+export function assertOutgoingMetaDataSafe(udoType: StudioUdoType, metaData: Readonly<Record<string, unknown>>, baselineMetaData?: Readonly<Record<string, unknown>>): void;
+
+// @public
 export function buildJasLaunchUrl(baseE1Url: string, target: JasLaunchTarget): string | undefined;
 
 // @public

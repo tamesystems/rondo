@@ -2492,6 +2492,26 @@
           {
             "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
             "name": "throws TypeError before calling casKv.cas when saving connection secret or non-editable wire paths"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio-write.test.ts",
+            "name": "AT1: blocks CONNECTIONS saveUdo with UI masked-secret label or newly injected masked placeholder before fetch"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio-write.test.ts",
+            "name": "AT2: blocks CONNECTIONS saveAsUdo containing any server-masked secret sentinel before fetch"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio-write.test.ts",
+            "name": "AT3: allows valid CONNECTIONS saveUdo with untouched baseline masked secrets and real replaced secrets"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio-write.test.ts",
+            "name": "AT4: blocks CONNECTIONS saveUdo when a non-secret property row carries a masked placeholder sentinel before fetch"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio-write.test.ts",
+            "name": "enforces identity matching, secret-key mismatch, non-CONN recursive secret checks, and offline sandbox parity via assertOutgoingMetaDataSafe"
           }
         ],
         "steps": [

@@ -7,6 +7,7 @@ import {
   serializeOrchestrationMetadata,
 } from './graph-ir.ts'
 import {
+  assertOutgoingMetaDataSafe,
   createOfflineStudioWriteClient,
   createStudioWriteClient,
   type StudioWriteClientOptions,
@@ -17,6 +18,7 @@ import {
   StudioConflictError,
   type StudioReadClient,
 } from './studio.ts'
+import { MASKED_SERVER_SECRET_LABEL } from './wire-patch.ts'
 
 function readMetadata(metaData: Record<string, unknown>): Pick<StudioReadClient, 'getSingleUdo'> {
   return {
@@ -1297,5 +1299,345 @@ describe('Workflow lifecycle write routes', () => {
       client.commitStagedImport('uid-mixed', ['ORCH/ORCH_1.xml', 'CONNECTIONS/CONN_1.xml']),
     ).rejects.toThrow(/CONNECTIONS/)
     expect(fetchSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('Outgoing metadata masked-placeholder safety guard (A10-3b)', () => {
+  function connectionBaseline(): Record<string, unknown> {
+    return {
+      name: 'CONN_Vault',
+      connectionType: 'REST',
+      endpoint: 'https://vault.example.com/v2',
+      environment: 'JDV920',
+      password: '****',
+      apiKey: '••••',
+      oauth: {
+        enabled: true,
+        tokenUrl: 'https://vault.example.com/oauth/token',
+        clientSecret: '[masked]',
+        accessToken: '****',
+      },
+      proxy: {
+        enabled: true,
+        host: 'proxy.corp.example.com',
+        proxyPassword: { value: 'opaque-proxy-ref', isMasked: true, keyVersion: 4 },
+      },
+      provider: {
+        providerType: 'CUSTOM',
+        properties: [
+          { key: 'region', value: 'us-east-1' },
+          { key: 'webhookSecret', value: '****', refId: 'srv-1' },
+          { key: 'plainToken', value: 'old-real-token' },
+        ],
+      },
+    }
+  }
+
+  function makeConnectionClient(
+    baseline: Record<string, unknown>,
+    fetchFn: StudioWriteClientOptions['fetch'],
+    afterSaveMeta?: () => Record<string, unknown>,
+  ) {
+    let saved = false
+    const readClient: StudioWriteClientOptions['readClient'] = {
+      ...reader,
+      async getSingleUdo(udoType, omwObjectName) {
+        return {
+          udoType,
+          omwObjectName,
+          name: 'CONN_Vault',
+          description: '',
+          productCode: '55',
+          lifecycle: 'personal',
+          metaData: saved && afterSaveMeta ? afterSaveMeta() : baseline,
+          rawEnvelope: {},
+        }
+      },
+    }
+    const wrappedFetch: StudioWriteClientOptions['fetch'] = async (input, init) => {
+      saved = true
+      return fetchFn!(input, init)
+    }
+    return writer(wrappedFetch, { readClient })
+  }
+
+  it('AT1: blocks CONNECTIONS saveUdo with UI masked-secret label or newly injected masked placeholder before fetch', async () => {
+    const baseline = connectionBaseline()
+    const doc = parseOrchestrationMetadata(baseline, {
+      omwObjectName: 'CONN_1',
+      name: 'CONN_Vault',
+      productCode: '55',
+      lifecycle: 'personal',
+    })
+    const fetchSpy = vi.fn(async () => Response.json({ success: true, omwObjectName: 'CONN_1' }))
+    const client = makeConnectionClient(baseline, fetchSpy)
+
+    const badPayloads: readonly Record<string, unknown>[] = [
+      { ...baseline, password: MASKED_SERVER_SECRET_LABEL },
+      { ...baseline, apiKey: 'Masked on server — enter a new value to replace' },
+      {
+        ...baseline,
+        oauth: {
+          ...(baseline['oauth'] as Record<string, unknown>),
+          clientSecret: '********',
+        },
+      },
+      {
+        ...baseline,
+        provider: {
+          providerType: 'CUSTOM',
+          properties: [
+            { key: 'region', value: 'us-east-1' },
+            { key: 'webhookSecret', value: '********', refId: 'srv-1' },
+            { key: 'plainToken', value: 'old-real-token' },
+          ],
+        },
+      },
+      {
+        ...baseline,
+        provider: {
+          providerType: 'CUSTOM',
+          properties: [
+            { key: 'region', value: 'us-east-1' },
+            { key: 'webhookSecret', value: '****', refId: 'srv-1' },
+            { key: 'plainToken', value: '********' },
+          ],
+        },
+      },
+      {
+        ...baseline,
+        provider: {
+          providerType: 'CUSTOM',
+          properties: [
+            { key: 'region', value: 'us-east-1' },
+            { key: 'webhookSecret', value: MASKED_SERVER_SECRET_LABEL, refId: 'srv-1' },
+            { key: 'plainToken', value: 'old-real-token' },
+          ],
+        },
+      },
+    ]
+
+    for (const metaData of badPayloads) {
+      await expect(client.saveUdo('CONNECTIONS', doc, 'CONNECTION', { metaData })).rejects.toThrow(
+        /Refused to save CONNECTIONS metadata/,
+      )
+    }
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('AT2: blocks CONNECTIONS saveAsUdo containing any server-masked secret sentinel before fetch', async () => {
+    const baseline = connectionBaseline()
+    const doc = parseOrchestrationMetadata(baseline, {
+      omwObjectName: 'CONN_1',
+      name: 'CONN_Vault',
+      productCode: '55',
+      lifecycle: 'personal',
+    })
+    const fetchSpy = vi.fn(async () =>
+      Response.json({ success: true, omwObjectName: 'CONN_1_COPY' }),
+    )
+    const client = makeConnectionClient(baseline, fetchSpy)
+
+    const maskedCopies: readonly Record<string, unknown>[] = [
+      baseline,
+      { name: 'CONN_Copy', endpoint: 'https://vault.example.com', password: '****' },
+      {
+        name: 'CONN_Copy',
+        endpoint: 'https://vault.example.com',
+        proxy: { proxyPassword: { value: 'opaque-proxy-ref', isMasked: true } },
+      },
+      {
+        name: 'CONN_Copy',
+        endpoint: 'https://vault.example.com',
+        provider: { properties: [{ key: 'webhookSecret', value: '[masked]' }] },
+      },
+    ]
+
+    for (const metaData of maskedCopies) {
+      await expect(
+        client.saveAsUdo({
+          sourceOmwObjectName: 'CONN_1',
+          newName: 'CONN_Vault_Copy',
+          description: 'copy',
+          productCode: '55',
+          udoType: 'CONNECTIONS',
+          subType: 'CONNECTION',
+          metaData,
+          doc,
+        }),
+      ).rejects.toThrow(/Refused to save CONNECTIONS metadata/)
+    }
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('AT3: allows valid CONNECTIONS saveUdo with untouched baseline masked secrets and real replaced secrets', async () => {
+    const baseline = connectionBaseline()
+    const doc = parseOrchestrationMetadata(baseline, {
+      omwObjectName: 'CONN_1',
+      name: 'CONN_Vault',
+      productCode: '55',
+      lifecycle: 'personal',
+    })
+    const validUpdate: Record<string, unknown> = {
+      ...baseline,
+      endpoint: 'https://vault.example.com/v3',
+      oauth: {
+        ...(baseline['oauth'] as Record<string, unknown>),
+        clientSecret: 'rotated-oauth-secret-2026',
+      },
+      proxy: {
+        ...(baseline['proxy'] as Record<string, unknown>),
+        proxyPassword: { value: 'rotated-proxy-secret-2026', isMasked: true, keyVersion: 4 },
+      },
+      provider: {
+        providerType: 'CUSTOM',
+        properties: [
+          { key: 'webhookSecret', value: '****', refId: 'srv-1' },
+          { key: 'plainToken', value: 'rotated-token-value' },
+        ],
+      },
+    }
+    const fetchSpy = vi.fn(async () => Response.json({ success: true, omwObjectName: 'CONN_1' }))
+    const client = makeConnectionClient(baseline, fetchSpy, () => validUpdate)
+
+    const saved = await client.saveUdo('CONNECTIONS', doc, 'CONNECTION', { metaData: validUpdate })
+    expect(saved.omwObjectName).toBe('CONN_1')
+    expect(fetchSpy).toHaveBeenCalledOnce()
+  })
+
+  it('AT4: blocks CONNECTIONS saveUdo when a non-secret property row carries a masked placeholder sentinel before fetch', async () => {
+    const baseline = connectionBaseline()
+    const doc = parseOrchestrationMetadata(baseline, {
+      omwObjectName: 'CONN_1',
+      name: 'CONN_Vault',
+      productCode: '55',
+      lifecycle: 'personal',
+    })
+    const fetchSpy = vi.fn(async () => Response.json({ success: true, omwObjectName: 'CONN_1' }))
+    const client = makeConnectionClient(baseline, fetchSpy)
+
+    for (const badRegionValue of ['********', MASKED_SERVER_SECRET_LABEL, '****', '[masked]']) {
+      const metaData: Record<string, unknown> = {
+        ...baseline,
+        provider: {
+          providerType: 'CUSTOM',
+          properties: [
+            { key: 'region', value: badRegionValue },
+            { key: 'webhookSecret', value: '****', refId: 'srv-1' },
+            { key: 'plainToken', value: 'old-real-token' },
+          ],
+        },
+      }
+      await expect(client.saveUdo('CONNECTIONS', doc, 'CONNECTION', { metaData })).rejects.toThrow(
+        /Refused to save CONNECTIONS metadata/,
+      )
+    }
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('enforces identity matching, secret-key mismatch, non-CONN recursive secret checks, and offline sandbox parity via assertOutgoingMetaDataSafe', async () => {
+    const baseline = connectionBaseline()
+
+    // Secret-key mismatch (renamed masked property row) is rejected
+    expect(() =>
+      assertOutgoingMetaDataSafe(
+        'CONNECTIONS',
+        {
+          ...baseline,
+          provider: {
+            providerType: 'CUSTOM',
+            properties: [{ key: 'renamedWebhookSecret', value: '****', refId: 'srv-1' }],
+          },
+        },
+        baseline,
+      ),
+    ).toThrow(/property "renamedWebhookSecret"/)
+
+    // Duplicating a single baseline masked property row is rejected
+    expect(() =>
+      assertOutgoingMetaDataSafe(
+        'CONNECTIONS',
+        {
+          ...baseline,
+          provider: {
+            providerType: 'CUSTOM',
+            properties: [
+              { key: 'webhookSecret', value: '****', refId: 'srv-1' },
+              { key: 'webhookSecret', value: '****', refId: 'srv-1' },
+            ],
+          },
+        },
+        baseline,
+      ),
+    ).toThrow(/property "webhookSecret"/)
+
+    // Non-secret field carrying a masked sentinel in CONNECTIONS is rejected
+    expect(() =>
+      assertOutgoingMetaDataSafe('CONNECTIONS', { ...baseline, endpoint: '****' }, baseline),
+    ).toThrow(/non-secret field "endpoint"/)
+
+    // Wrapped secret object replaced with a masked sentinel is rejected
+    expect(() =>
+      assertOutgoingMetaDataSafe(
+        'CONNECTIONS',
+        {
+          ...baseline,
+          proxy: {
+            ...(baseline['proxy'] as Record<string, unknown>),
+            proxyPassword: { value: '********', isMasked: true, keyVersion: 4 },
+          },
+        },
+        baseline,
+      ),
+    ).toThrow(/secret field "proxy\.proxyPassword"/)
+
+    // Recursive secret-named field and properties[] check on non-CONNECTIONS UDOs
+    expect(() =>
+      assertOutgoingMetaDataSafe('ORCH', {
+        name: 'ORCH_1',
+        nested: { apiKey: MASKED_SERVER_SECRET_LABEL },
+      }),
+    ).toThrow(/Refused to save ORCH metadata/)
+    expect(() =>
+      assertOutgoingMetaDataSafe('SREQ', {
+        name: 'SREQ_1',
+        config: { proxyPassword: '********' },
+      }),
+    ).toThrow(/Refused to save SREQ metadata/)
+    expect(() =>
+      assertOutgoingMetaDataSafe('SREQ', {
+        name: 'SREQ_1',
+        properties: [{ key: 'region', value: '********' }],
+      }),
+    ).toThrow(/non-secret property "region"/)
+
+    // Circular structures do not crash direct calls
+    const cyclic: Record<string, unknown> = { name: 'CONN_Cycle', endpoint: 'https://example.com' }
+    cyclic['self'] = cyclic
+    expect(() => assertOutgoingMetaDataSafe('CONNECTIONS', cyclic)).not.toThrow()
+
+    // Offline sandbox enforces the same guard on saveUdo and saveAsUdo
+    const offline = createOfflineStudioWriteClient('JDV920')
+    const doc = parseOrchestrationMetadata(baseline, {
+      omwObjectName: 'CONN_1',
+      name: 'CONN_Vault',
+      productCode: '55',
+      lifecycle: 'personal',
+    })
+    await expect(
+      offline.saveUdo('CONNECTIONS', doc, 'CONNECTION', {
+        metaData: { ...baseline, password: MASKED_SERVER_SECRET_LABEL },
+      }),
+    ).rejects.toThrow(/Refused to save CONNECTIONS metadata/)
+    await expect(
+      offline.saveAsUdo({
+        sourceOmwObjectName: 'CONN_1',
+        newName: 'CONN_Vault_Copy',
+        description: 'copy',
+        productCode: '55',
+        udoType: 'CONNECTIONS',
+        doc,
+      }),
+    ).rejects.toThrow(/Refused to save CONNECTIONS metadata/)
   })
 })
