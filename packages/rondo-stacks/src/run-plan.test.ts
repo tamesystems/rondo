@@ -791,7 +791,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
     it('fails closed with { status: "corrupt" } on corrupt JSON at a v2|tx-run|... key', async () => {
       const fx = makePlanFixture()
       const planKey = runPlanScopeKey(fx.scope, 'run-corrupt-json')
-      await fx.casKv.cas(planKey, null, '{not valid json')
+      await fx.casKv.cas(`d/${planKey}`, null, '{not valid json')
 
       const res = await loadScopeProjectedRunsAsync(fx.scope, fx.store, 'reload')
       expect(res.status).toBe('corrupt')

@@ -105,6 +105,7 @@ class SimClock {
  */
 class SimDurableJournalCluster {
   readonly #rawEntries = new Map<string, string>()
+  readonly #rawDataEntries = new Map<string, string>()
   readonly #chains = new Map<string, Promise<unknown>>()
 
   #serialize<T>(scopeKey: string, work: () => Promise<T>): Promise<T> {
@@ -148,11 +149,39 @@ class SimDurableJournalCluster {
         }
         return result
       })
+    const runDataOp = <T>(
+      key: string,
+      fn: (store: ReturnType<typeof createMemoryJournalStore>) => Promise<T>,
+    ): Promise<T> =>
+      this.#serialize(`d/${key}`, async () => {
+        const scratch = createMemoryJournalStore()
+        const before = this.#rawDataEntries.get(key)
+        if (before !== undefined) {
+          scratch.seedRawData(key, before)
+        }
+        const result = await fn(scratch)
+        const after = scratch.snapshotRawData(key)
+        if (after === undefined) {
+          this.#rawDataEntries.delete(key)
+        } else {
+          this.#rawDataEntries.set(key, after)
+        }
+        return result
+      })
     const buildListSnapshot = (prefix: string) => {
       const snapshot = createMemoryJournalStore({ durability: 'strict' })
       for (const [k, raw] of this.#rawEntries.entries()) {
         if (k.startsWith(prefix)) {
           snapshot.seedRawRecord(k, raw)
+        }
+      }
+      return snapshot
+    }
+    const buildDataListSnapshot = (prefix: string) => {
+      const snapshot = createMemoryJournalStore({ durability: 'strict' })
+      for (const [k, raw] of this.#rawDataEntries.entries()) {
+        if (k.startsWith(prefix)) {
+          snapshot.seedRawData(k, raw)
         }
       }
       return snapshot
@@ -164,10 +193,11 @@ class SimDurableJournalCluster {
         lockPrefix: 'sim-own:',
       }),
       data: {
-        getData: (key) => runOp(key, (s) => s.data.getData(key)),
-        listData: async (prefix = '') => buildListSnapshot(prefix).data.listData(prefix),
-        putData: (key, value, options) => runOp(key, (s) => s.data.putData(key, value, options)),
-        deleteData: (key, options) => runOp(key, (s) => s.data.deleteData(key, options)),
+        getData: (key) => runDataOp(key, (s) => s.data.getData(key)),
+        listData: async (prefix = '') => buildDataListSnapshot(prefix).data.listData(prefix),
+        putData: (key, value, options) =>
+          runDataOp(key, (s) => s.data.putData(key, value, options)),
+        deleteData: (key, options) => runDataOp(key, (s) => s.data.deleteData(key, options)),
       },
       read: (scopeKey) => runOp(scopeKey, (s) => s.read(scopeKey)),
       list: async (prefix = '') => buildListSnapshot(prefix).list(prefix),

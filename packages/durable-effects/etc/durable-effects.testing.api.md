@@ -348,8 +348,10 @@ export type JournalTraceOutcome = "ok" | "conflict" | "write-error" | "error";
 
 // @public
 export interface MemoryJournalStore extends CasJournalStore {
+    seedRawData(key: string, rawJson: string): void;
     seedRawRecord(scopeKey: string, rawJson: string): void;
     snapshotRaw(scopeKey: string): string | undefined;
+    snapshotRawData(key: string): string | undefined;
 }
 
 // @public

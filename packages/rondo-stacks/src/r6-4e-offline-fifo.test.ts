@@ -197,7 +197,7 @@ describe('R6.4e-1 — Per-entry offline FIFO records, CasKv ifMatch CAS, and loc
       ),
     ).rejects.toBeInstanceOf(AttemptConflictError)
 
-    const raw = casKv.snapshotRaw(itemKey)?.value
+    const raw = casKv.snapshotRaw(`d/${itemKey}`)?.value
     expect(raw).toBeDefined()
     const stored = JSON.parse(raw!) as OfflineQueueEntry
     expect(stored.resolvedInputs).toEqual({ Order: 'ORIGINAL' })
@@ -471,7 +471,7 @@ describe('R6.4e-1 — Per-entry offline FIFO records, CasKv ifMatch CAS, and loc
 
       const reloaded = await readOfflineQueueAsync(specId, ctx.env)
       expect(reloaded.map((e) => e.id)).toEqual(['oq-next'])
-      expect(ctx.casKv.snapshotRaw(offlineItemScopeKey(specId, 'oq-confirmed'))).toBeNull()
+      expect(ctx.casKv.snapshotRaw(`d/${offlineItemScopeKey(specId, 'oq-confirmed')}`)).toBeNull()
       expect(await ctx.baseStore.read(claimKey)).toBeNull()
 
       const executed: string[] = []

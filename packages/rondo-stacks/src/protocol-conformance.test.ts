@@ -106,25 +106,37 @@ function reopenSharedMemoryStore(backing: MemoryJournalStore): JournalStore {
       backing.seedRawRecord(scopeKey, raw)
     }
   }
+  const syncDataIn = (key: string) => {
+    const raw = backing.snapshotRawData(key)
+    if (raw !== undefined) {
+      fresh.seedRawData(key, raw)
+    }
+  }
+  const syncDataOut = (key: string) => {
+    const raw = fresh.snapshotRawData(key)
+    if (raw !== undefined) {
+      backing.seedRawData(key, raw)
+    }
+  }
   return {
     durability: backing.durability,
     ownership: fresh.ownership,
     data: {
       getData<T = unknown>(key: string) {
-        syncIn(key)
+        syncDataIn(key)
         return fresh.data.getData<T>(key)
       },
       listData<T = unknown>(prefix = '') {
         return backing.data.listData<T>(prefix)
       },
       async putData<T>(key: string, value: T, options?: { readonly ifMatch?: string | null }) {
-        syncIn(key)
+        syncDataIn(key)
         const res = await fresh.data.putData(key, value, options)
-        syncOut(key)
+        syncDataOut(key)
         return res
       },
       async deleteData(key: string, options?: { readonly ifMatch?: string | null }) {
-        syncIn(key)
+        syncDataIn(key)
         await fresh.data.deleteData(key, options)
         await backing.data.deleteData(key, options)
       },

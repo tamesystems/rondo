@@ -101,7 +101,7 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     const env = createMemoryStackRuntimeEnv('owner-1', { effectMode: 'live' })
     const storage = env.storage()!
     const rawCorrupt = '{broken-json'
-    const corruptKey = effectScopeKey('tx-run', 'stack-s01', 'r1')
+    const corruptKey = `d/${effectScopeKey('tx-run', 'stack-s01', 'r1')}`
     await storage.setItem(corruptKey, rawCorrupt)
 
     const inspected = await inspectJournalRunsAsync('stack-s01', env)
@@ -150,7 +150,7 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     const storage = env.storage()!
     const key = effectScopeKey('tx-run', 'stack-s01', 'r1')
     await storage.setItem(
-      key,
+      `d/${key}`,
       JSON.stringify({
         schemaVersion: 1,
         scopeKey: key,

@@ -300,7 +300,7 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
       const fx = createFixture()
       const blobRef = await fx.stageBlobForRun('run-1')
       const plan = fx.buildPlan({ runId: 'run-1', initialStatus: 'queued', blobRefs: [blobRef] })
-      const planKey = runPlanScopeKey(fx.scope, plan.runId)
+      const planKey = `d/${runPlanScopeKey(fx.scope, plan.runId)}`
 
       const created = await createRunPlanAsync(plan, fx.env)
       expect(created.run.status).toBe('queued')
@@ -431,7 +431,7 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
     it('ensureRunPlanPersistedAsync creates a missing plan once and rejects mismatched planHash for an existing runId', async () => {
       const fx = createFixture()
       const plan = fx.buildPlan({ runId: 'run-ensure' })
-      const planKey = runPlanScopeKey(fx.scope, plan.runId)
+      const planKey = `d/${runPlanScopeKey(fx.scope, plan.runId)}`
 
       const first = await ensureRunPlanPersistedAsync(plan, fx.env)
       expect(first.run.runId).toBe('run-ensure')
@@ -448,7 +448,7 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
 
       // Concurrent ensureRunPlanPersistedAsync calls on a new runId settle with one single write
       const racePlan = fx.buildPlan({ runId: 'run-race' })
-      const raceKey = runPlanScopeKey(fx.scope, racePlan.runId)
+      const raceKey = `d/${runPlanScopeKey(fx.scope, racePlan.runId)}`
       const [r1, r2] = await Promise.all([
         ensureRunPlanPersistedAsync(racePlan, fx.env),
         ensureRunPlanPersistedAsync(racePlan, fx.env),
@@ -999,7 +999,7 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
   describe('AT5: fail-closed JournalCorruptionError on corrupt plans and orphaned blocking claims', () => {
     it('throws JournalCorruptionError when a persisted plan is corrupt JSON', async () => {
       const fx = createFixture()
-      await fx.inner.cas(runPlanScopeKey(fx.scope, 'run-corrupt'), null, '{bad-json')
+      await fx.inner.cas(`d/${runPlanScopeKey(fx.scope, 'run-corrupt')}`, null, '{bad-json')
 
       await expect(recoverProjectedRunsAsync(fx.scope, fx.env)).rejects.toBeInstanceOf(
         JournalCorruptionError,

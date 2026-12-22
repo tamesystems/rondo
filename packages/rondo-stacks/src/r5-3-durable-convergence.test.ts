@@ -472,7 +472,7 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     await discardOfflineEntryAsync('off-spec', 'off-a', env)
 
     // Corrupt persisted outbox JSON fails closed as 'quarantined' instead of silently returning [].
-    strictStore.seedRawRecord(offlineItemScopeKey('corrupt-spec', 'bad'), '{not-valid-json')
+    strictStore.seedRawData(offlineItemScopeKey('corrupt-spec', 'bad'), '{not-valid-json')
     const corrupt = await readOfflineQueueAsync('corrupt-spec', env)
     expect(corrupt).toHaveLength(1)
     expect(corrupt[0]?.status).toBe('quarantined')
@@ -501,7 +501,7 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
         status: 'pending',
         attempts: 1,
       }
-      strictStore.seedRawRecord(itemKey, JSON.stringify(pendingEntry))
+      strictStore.seedRawData(itemKey, JSON.stringify(pendingEntry))
     }
     const reloaded = await readOfflineQueueAsync('pending-reload-spec', env)
     expect(reloaded).toHaveLength(1)

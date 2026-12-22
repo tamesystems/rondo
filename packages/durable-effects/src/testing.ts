@@ -14,7 +14,7 @@ import {
   isCheckpointWriteError,
   isDurabilityPolicyError,
 } from './errors.ts'
-import { createJournalStore, type CasJournalStore } from './journal-store.ts'
+import { createJournalStore, JOURNAL_DATA_PREFIX, type CasJournalStore } from './journal-store.ts'
 import { reconcileAttempt, runDurableEffect } from './kernel.ts'
 import { createInProcessDispatchOwnership } from './ownership.ts'
 import {
@@ -88,6 +88,10 @@ export interface MemoryJournalStore extends CasJournalStore {
   seedRawRecord(scopeKey: string, rawJson: string): void
   /** Returns the raw serialized JSON stored under `scopeKey`, if any. */
   snapshotRaw(scopeKey: string): string | undefined
+  /** Seeds an arbitrary raw string (including corrupt JSON) in the `store.data` namespace under `key`. */
+  seedRawData(key: string, rawJson: string): void
+  /** Returns the raw serialized JSON stored in the `store.data` namespace under `key`, if any. */
+  snapshotRawData(key: string): string | undefined
 }
 
 /**
@@ -109,6 +113,12 @@ export function createMemoryJournalStore(options?: MemoryJournalStoreOptions): M
     },
     snapshotRaw(scopeKey: string): string | undefined {
       return casKv.snapshotRaw(scopeKey)?.value
+    },
+    seedRawData(key: string, rawJson: string): void {
+      casKv.seedRaw(`${JOURNAL_DATA_PREFIX}${key}`, rawJson)
+    },
+    snapshotRawData(key: string): string | undefined {
+      return casKv.snapshotRaw(`${JOURNAL_DATA_PREFIX}${key}`)?.value
     },
   }
 }
@@ -1518,6 +1528,47 @@ async function testCasKvLostAmbiguousResponse(fixture: CasKvConformanceFixture):
   await assertPostLossReconciliationState(kv, key, initialRev)
 }
 
+async function testCasKvLateArrivingRacer(fixture: CasKvConformanceFixture): Promise<void> {
+  const { kv } = fixture
+  const key = 'conformance:cas:late-racer'
+  const seeded = await kv.cas(key, null, 'v0')
+  assertCondition(
+    seeded.status === 'committed' && seeded.revision !== null,
+    'initial seed must commit before late-arriving race',
+  )
+  const rev0 = seeded.status === 'committed' && seeded.revision !== null ? seeded.revision : ''
+
+  const staggered: Promise<CasResult>[] = [kv.cas(key, rev0, 'A')]
+  for (let tick = 0; tick < 4; tick += 1) {
+    await Promise.resolve()
+    staggered.push(kv.cas(key, rev0, `B-${tick}`))
+  }
+  const outcomes = await Promise.all(staggered)
+  const committed = outcomes.filter((result) => result.status === 'committed')
+  const conflicts = outcomes.filter((result) => result.status === 'conflict')
+
+  assertCondition(
+    committed.length === 1,
+    `expected exactly 1 committed winner among late-arriving racers, got ${committed.length}`,
+  )
+  assertCondition(
+    conflicts.length === staggered.length - 1,
+    `expected ${staggered.length - 1} conflict losers among late-arriving racers, got ${conflicts.length}`,
+  )
+
+  const winnerIndex = outcomes.findIndex((result) => result.status === 'committed')
+  const winner = committed[0]
+  const expectedValue = winnerIndex === 0 ? 'A' : `B-${winnerIndex - 1}`
+  const stored = await kv.get(key)
+  assertCondition(
+    stored !== null &&
+      winner?.status === 'committed' &&
+      stored.value === expectedValue &&
+      stored.revision === winner.revision,
+    'stored entry must match the single winning late-arriving racer',
+  )
+}
+
 /**
  * Returns the full set of `CasKv` conformance test cases bound to `createKv`.
  *
@@ -1538,6 +1589,10 @@ export function getCasKvConformanceCases(
     {
       name: 'concurrent create race allows exactly one committed winner and rejects all others',
       run: () => withCasKvFixture(createKv, testCasKvConcurrentCreateRace),
+    },
+    {
+      name: 'late-arriving racer after await never bypasses lock or double-commits against the same revision',
+      run: () => withCasKvFixture(createKv, testCasKvLateArrivingRacer),
     },
     {
       name: 'list(prefix) returns code-point sorted matching entries and omits revision-checked deletes',

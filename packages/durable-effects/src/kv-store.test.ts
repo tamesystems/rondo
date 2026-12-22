@@ -95,7 +95,111 @@ runCasKvConformance(
   { describe, it },
 )
 
+runCasKvConformance(
+  'key-value CasKv (async storage)',
+  () => {
+    const { data } = createMapStorage()
+    const asyncStorage: KeyValueStorageLike = {
+      async getItem(key) {
+        await Promise.resolve()
+        return data.get(key) ?? null
+      },
+      async setItem(key, value) {
+        await Promise.resolve()
+        data.set(key, value)
+      },
+      async removeItem(key) {
+        await Promise.resolve()
+        data.delete(key)
+      },
+      async keys() {
+        await Promise.resolve()
+        return Array.from(data.keys())
+      },
+    }
+    return createKeyValueCasKv({ storage: asyncStorage })
+  },
+  { describe, it },
+)
+
 describe('createKeyValueCasKv', () => {
+  it('serializes late-arriving cas callers after await in getItem and setItem without bypassing the mutex', async () => {
+    for (const pauseAt of ['getItem', 'setItem'] as const) {
+      const backing = new Map<string, string>()
+      let holdNext = false
+      let inFlightOps = 0
+      let maxConcurrentOps = 0
+      let entered!: () => void
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      let release!: () => void
+      const releasePromise = new Promise<void>((resolve) => {
+        release = resolve
+      })
+
+      const asyncStorage: KeyValueStorageLike = {
+        async getItem(key) {
+          inFlightOps += 1
+          maxConcurrentOps = Math.max(maxConcurrentOps, inFlightOps)
+          try {
+            if (pauseAt === 'getItem' && holdNext) {
+              holdNext = false
+              entered()
+              await releasePromise
+            }
+            return backing.get(key) ?? null
+          } finally {
+            inFlightOps -= 1
+          }
+        },
+        async setItem(key, value) {
+          inFlightOps += 1
+          maxConcurrentOps = Math.max(maxConcurrentOps, inFlightOps)
+          try {
+            if (pauseAt === 'setItem' && holdNext) {
+              holdNext = false
+              entered()
+              await releasePromise
+            }
+            backing.set(key, value)
+          } finally {
+            inFlightOps -= 1
+          }
+        },
+        async removeItem(key) {
+          backing.delete(key)
+        },
+        keys: () => Array.from(backing.keys()),
+      }
+
+      const kv = createKeyValueCasKv({ storage: asyncStorage })
+      const key = `race:${pauseAt}`
+      const init = await kv.cas(key, null, 'v0')
+      expect(init.status).toBe('committed')
+      if (init.status !== 'committed' || init.revision === null) {
+        throw new Error('Expected initial commit')
+      }
+      const rev0 = init.revision
+
+      holdNext = true
+      const casA = kv.cas(key, rev0, 'A')
+      await enteredPromise
+      // Caller B arrives AFTER caller A has already entered getItem/setItem and holds the lock.
+      const casB = kv.cas(key, rev0, 'B')
+      await Promise.resolve()
+      await Promise.resolve()
+      release()
+
+      const [resA, resB] = await Promise.all([casA, casB])
+      expect(maxConcurrentOps).toBe(1)
+      expect([resA.status, resB.status].sort()).toEqual(['committed', 'conflict'])
+      expect(resA.status).toBe('committed')
+      expect(resB).toEqual({ status: 'conflict' })
+      expect((await kv.get(key))?.value).toBe('A')
+    }
+  })
+
   it('enumerates Web Storage length+key() backends natively without writing a fallback catalog', async () => {
     const { data, minimal } = createMapStorage()
     const webStorage: KeyValueStorageLike = {
@@ -304,7 +408,8 @@ describe('createKeyValueJournalStore', () => {
     expect(a.status).toBe('fulfilled')
     expect(b.status).toBe('rejected')
     expect((b as PromiseRejectedResult).reason).toBeInstanceOf(AttemptConflictError)
-    expect(readCount).toBe(2)
+    // Winner reads once in get() and re-reads directly from storage inside cas(); loser reads once and conflicts.
+    expect(readCount).toBe(3)
     expect(acquiredLocks).toEqual(['test.claim.kv:race', 'test.claim.kv:race'])
   })
 

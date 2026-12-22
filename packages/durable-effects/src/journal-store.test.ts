@@ -538,4 +538,93 @@ describe('createJournalStore acceptance criteria', () => {
     expect(settled.scopeKey).toBe('safe-scope')
     expect(settled.status).toBe('confirmed')
   })
+
+  it('isolates store.data under an internal d/ prefix so store.list excludes data rows and store.data.listData excludes journal claims', async () => {
+    const casKv = createMemoryCasKv()
+    const store = createJournalStore(casKv, createInProcessDispatchOwnership(), 'strict')
+
+    const put = await store.data.putData('my-plan', { step: 1 })
+    expect(put.key).toBe('my-plan')
+    expect(await store.list('')).toEqual([])
+    expect(await store.list('d/')).toEqual([])
+
+    const claimed = await store.claim({
+      scopeKey: 'op:claim-1',
+      attemptId: 'att-iso-1',
+      nextRevision: 'rev-iso-1',
+      payload: { qty: 1 },
+      stepIndex: 0,
+      steps: [],
+      nowMs: 1000,
+    })
+    expect((await store.list('')).map((r) => r.scopeKey)).toEqual([claimed.scopeKey])
+    expect(await store.data.listData('')).toEqual([
+      { status: 'ok', key: 'my-plan', value: { step: 1 }, revision: put.revision },
+    ])
+    expect(await store.data.getData('my-plan')).toEqual({
+      status: 'ok',
+      key: 'my-plan',
+      value: { step: 1 },
+      revision: put.revision,
+    })
+
+    await store.data.deleteData('my-plan', { ifMatch: put.revision })
+    expect(await store.data.getData('my-plan')).toBeNull()
+    expect(await store.read('op:claim-1')).toEqual(claimed)
+  })
+
+  it('rejects lossy JSON values in putData with CheckpointWriteError via survivesEncoding', async () => {
+    const store = createJournalStore(
+      createMemoryCasKv(),
+      createInProcessDispatchOwnership(),
+      'strict',
+    )
+    const lossyValues: readonly unknown[] = [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      new Date('2026-01-01T00:00:00.000Z'),
+      new Map([['a', 1]]),
+      new Set([1, 2]),
+      [1, undefined],
+      { fn: () => 1 },
+      { sym: Symbol('nested') },
+      Symbol('top'),
+      () => 1,
+    ]
+    for (const value of lossyValues) {
+      await expect(store.data.putData('bad', value)).rejects.toThrow(CheckpointWriteError)
+    }
+  })
+
+  it('rejects journal claim, read, settle, and clear for scopeKeys starting with reserved d/ prefix', async () => {
+    const store = createJournalStore(
+      createMemoryCasKv(),
+      createInProcessDispatchOwnership(),
+      'strict',
+    )
+    await expect(store.read('d/my-plan')).rejects.toThrow(CheckpointWriteError)
+    await expect(
+      store.claim({
+        scopeKey: 'd/my-plan',
+        attemptId: 'att-bad',
+        nextRevision: 'rev-bad',
+        payload: {},
+        stepIndex: 0,
+        steps: [],
+        nowMs: 1000,
+      }),
+    ).rejects.toThrow(CheckpointWriteError)
+    await expect(
+      store.settle({
+        scopeKey: 'd/my-plan',
+        attemptId: 'att-bad',
+        expectedRevision: 'rev-bad',
+        nextRevision: 'rev-bad-2',
+        status: 'confirmed',
+        nowMs: 1001,
+      }),
+    ).rejects.toThrow(CheckpointWriteError)
+    await expect(store.clear('d/my-plan', 'rev-bad')).rejects.toThrow(CheckpointWriteError)
+  })
 })

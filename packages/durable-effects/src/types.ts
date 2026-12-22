@@ -541,7 +541,7 @@ export function decodeJournalRecord<Payload = unknown, Output = unknown>(
 }
 
 // JSON omits optional undefined object properties. All other enumerable data must survive.
-function survivesEncoding(value: unknown, wire: unknown): boolean {
+export function survivesEncoding(value: unknown, wire: unknown): boolean {
   if (Object.is(value, wire)) {
     return true
   }

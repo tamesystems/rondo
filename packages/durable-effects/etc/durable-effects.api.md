@@ -287,7 +287,7 @@ export interface CreateJournalStoreHooks {
     // (undocumented)
     readonly validateScopeKey?: ((scopeKey: string) => void) | undefined;
     // (undocumented)
-    readonly withWriteLock?: (<T>(scopeKey: string, work: (fence?: DispatchLockFence) => Promise<T>) => Promise<T>) | undefined;
+    readonly withWriteLock?: (<T>(scopeKey: string, work: (fence?: DispatchLockFence, lockedKv?: CasKv) => Promise<T>) => Promise<T>) | undefined;
 }
 
 // @public

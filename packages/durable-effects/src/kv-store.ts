@@ -1,5 +1,11 @@
 import { KeyedMutex } from './async-mutex.ts'
-import { adaptCasKeyValueStorageToCasKv, computeOpaqueCasRevision, type CasKv } from './cas-kv.ts'
+import {
+  adaptCasKeyValueStorageToCasKv,
+  computeOpaqueCasRevision,
+  type CasKv,
+  type CasKvValue,
+  type CasResult,
+} from './cas-kv.ts'
 import { CheckpointWriteError } from './errors.ts'
 import { createJournalStore } from './journal-store.ts'
 import { createLockManagerDispatchOwnership, extractDispatchLockFence } from './ownership.ts'
@@ -269,7 +275,6 @@ function createKeyValueCasBackend(options: KeyValueJournalStoreOptions) {
     lockPrefix: `${lockPrefix}dispatch.`,
     fallbackCounts: () => getFallbackOwnershipFor(resolveStorage(options.storage), fallbackCounts),
   })
-  const h = new Map<string, { s: KeyValueStorageLike; r?: string }>()
 
   const withLock = <T>(
     storage: KeyValueStorageLike,
@@ -315,25 +320,62 @@ function createKeyValueCasBackend(options: KeyValueJournalStoreOptions) {
       })
     }
     const storage = requireStorage(scopeKey)
-    return withLock(storage, scopeKey, (fence) => {
-      h.set(scopeKey, { s: storage })
-      return Promise.resolve()
-        .then(() => work(storage, fence))
-        .finally(() => h.delete(scopeKey))
-    })
+    return withLock(storage, scopeKey, (fence) => work(storage, fence))
   }
-  const runKey: typeof runSerialized = (k, fn) => {
-    const e = h.get(k)
-    return e ? fn(e.s, undefined) : runSerialized(k, fn)
+  const loadFromStorage = async (
+    storage: KeyValueStorageLike,
+    key: string,
+  ): Promise<CasKvValue | null> => {
+    const raw = await readRawFromStorage(storage, key)
+    return raw === null ? null : { value: raw, revision: computeOpaqueCasRevision(raw) }
   }
-  const load = async (s: KeyValueStorageLike, k: string) => {
-    const raw = await readRawFromStorage(s, k)
-    const r = raw === null ? '' : computeOpaqueCasRevision(raw)
-    Object.assign(h.get(k) ?? {}, { r })
-    return raw === null ? null : { value: raw, revision: r }
+  const syncFallbackIndex = async (
+    storage: KeyValueStorageLike,
+    scopeKey: string,
+    action: 'add' | 'remove',
+  ): Promise<void> => {
+    if (!hasNativeKeyEnumeration(storage)) {
+      await withLock(storage, indexKey, (indexFence) =>
+        updateFallbackKeyIndex(storage, indexKey, scopeKey, action, indexFence),
+      )
+    }
+  }
+  const casOnLockedStorage = async (
+    storage: KeyValueStorageLike,
+    scopeKey: string,
+    expected: string | null,
+    v: string | null,
+    fence: DispatchLockFence | undefined,
+  ): Promise<CasResult> => {
+    const cur = (await loadFromStorage(storage, scopeKey))?.revision ?? null
+    if (expected !== cur) {
+      return { status: 'conflict' }
+    }
+    if (v !== null) {
+      // A stale catalog entry can be skipped. A row missing from the catalog cannot be found.
+      await syncFallbackIndex(storage, scopeKey, 'add')
+    }
+    try {
+      await (v === null
+        ? removeRawFromStorage(storage, scopeKey, fence)
+        : writeRawToStorage(storage, scopeKey, v, fence))
+    } catch (cause: unknown) {
+      const message =
+        cause instanceof Error && cause.message !== ''
+          ? cause.message
+          : `Failed to commit "${scopeKey}".`
+      return { status: 'ambiguous' as const, message, cause }
+    }
+    if (v === null) {
+      await syncFallbackIndex(storage, scopeKey, 'remove')
+    }
+    return {
+      status: 'committed' as const,
+      revision: v === null ? null : computeOpaqueCasRevision(v),
+    }
   }
   const casKv: CasKv = {
-    get: (k) => runKey(k, (s) => load(s, k)),
+    get: (k) => runSerialized(k, (storage) => loadFromStorage(storage, k)),
     async list(prefix = '') {
       const storage = requireStorage(prefix)
       return withLock(storage, indexKey, async () => {
@@ -349,44 +391,27 @@ function createKeyValueCasBackend(options: KeyValueJournalStoreOptions) {
         return records
       })
     },
-    cas(scopeKey, expected, v, opts) {
-      const apply = async (storage: KeyValueStorageLike, fence: DispatchLockFence | undefined) => {
-        if (v !== null && !hasNativeKeyEnumeration(storage)) {
-          // A stale catalog entry can be skipped. A row missing from the catalog cannot be found.
-          await withLock(storage, indexKey, (indexFence) =>
-            updateFallbackKeyIndex(storage, indexKey, scopeKey, 'add', indexFence),
-          )
-        }
-        try {
-          await (v === null
-            ? removeRawFromStorage(storage, scopeKey, fence)
-            : writeRawToStorage(storage, scopeKey, v, fence))
-        } catch (cause: unknown) {
-          const message =
-            cause instanceof Error && cause.message !== ''
-              ? cause.message
-              : `Failed to commit "${scopeKey}".`
-          return { status: 'ambiguous' as const, message, cause }
-        }
-        if (v === null && !hasNativeKeyEnumeration(storage)) {
-          await withLock(storage, indexKey, (indexFence) =>
-            updateFallbackKeyIndex(storage, indexKey, scopeKey, 'remove', indexFence),
-          )
-        }
-        const revision = v === null ? null : computeOpaqueCasRevision(v)
-        return { status: 'committed' as const, revision }
-      }
-      return runKey(scopeKey, async (storage, lockFence) => {
-        const cur = (h.get(scopeKey)?.r ?? (await load(storage, scopeKey))?.revision ?? '') || null
-        return expected !== cur ? { status: 'conflict' } : apply(storage, opts?.fence ?? lockFence)
-      })
-    },
+    cas: (scopeKey, expected, v, opts) =>
+      runSerialized(scopeKey, (storage, lockFence) =>
+        casOnLockedStorage(storage, scopeKey, expected, v, opts?.fence ?? lockFence),
+      ),
   }
-  const base = createJournalStore(casKv, ownership, 'best-effort', {
-    withWriteLock: (k, fn) => runSerialized(k, (_s, f) => fn(f)),
+  const createLockedKv = (
+    lockedKey: string,
+    storage: KeyValueStorageLike,
+    lockFence: DispatchLockFence | undefined,
+  ): CasKv => ({
+    get: (k) => (k === lockedKey ? loadFromStorage(storage, k) : casKv.get(k)),
+    list: (prefix) => casKv.list(prefix),
+    cas: (k, expected, v, opts) =>
+      k === lockedKey
+        ? casOnLockedStorage(storage, k, expected, v, opts?.fence ?? lockFence)
+        : casKv.cas(k, expected, v, opts),
   })
-  const read: JournalStore['read'] = <P, O>(k: string) => runSerialized(k, () => base.read<P, O>(k))
-  return { casKv, store: { ...base, read } }
+  const store = createJournalStore(casKv, ownership, 'best-effort', {
+    withWriteLock: (k, fn) => runSerialized(k, (s, f) => fn(f, createLockedKv(k, s, f))),
+  })
+  return { casKv, store }
 }
 /** Adapts a `KeyValueStorageLike` backend into a `CasKv`. @public */
 export function createKeyValueCasKv(options: KeyValueJournalStoreOptions): CasKv {

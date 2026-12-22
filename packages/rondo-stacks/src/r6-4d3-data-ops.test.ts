@@ -182,7 +182,7 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
 
     const created = await createRunPlanAsync(plan, env)
     const runKey = transactionRunScopeKey(specId, 'run-1')
-    const rawRun = casKv.snapshotRaw(runKey)?.value
+    const rawRun = casKv.snapshotRaw(`d/${runKey}`)?.value
     expect(rawRun).toBeDefined()
     const parsedRun = JSON.parse(rawRun!) as Record<string, unknown>
     expect(parsedRun['runId']).toBe('run-1')
@@ -194,7 +194,7 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
     expect(inspected).toEqual({ status: 'ok', runs: [created.run] })
 
     await discardRunPlanAsync(specId, 'run-1', env)
-    expect(casKv.snapshotRaw(runKey)).toBeNull()
+    expect(casKv.snapshotRaw(`d/${runKey}`)).toBeNull()
 
     await enqueueOfflineMutationAsync(
       {
@@ -211,7 +211,7 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
       env,
     )
     const itemKey = offlineItemScopeKey(specId, 'oq-1')
-    const rawItem = casKv.snapshotRaw(itemKey)?.value
+    const rawItem = casKv.snapshotRaw(`d/${itemKey}`)?.value
     expect(rawItem).toBeDefined()
     const parsedItem = JSON.parse(rawItem!) as Record<string, unknown>
     expect(parsedItem['id']).toBe('oq-1')
@@ -224,7 +224,7 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
 
     const afterDiscard = await discardOfflineEntryAsync(specId, 'oq-1', env)
     expect(afterDiscard).toEqual([])
-    expect(casKv.snapshotRaw(itemKey)).toBeNull()
+    expect(casKv.snapshotRaw(`d/${itemKey}`)).toBeNull()
 
     expect(spies.claim).toHaveBeenCalledTimes(0)
     expect(spies.settle).toHaveBeenCalledTimes(0)
@@ -239,11 +239,11 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
     const txSpec = 'at2-corrupt-tx'
     const oqSpec = 'at2-corrupt-oq'
 
-    casKv.seedRaw(transactionRunScopeKey(txSpec, 'bad-run'), '{not-valid-json')
+    casKv.seedRaw(`d/${transactionRunScopeKey(txSpec, 'bad-run')}`, '{not-valid-json')
     const txInspected = await inspectJournalRunsAsync(txSpec, env)
     expect(txInspected.status).toBe('corrupt')
 
-    casKv.seedRaw(offlineItemScopeKey(oqSpec, 'bad-item'), '{not-valid-json')
+    casKv.seedRaw(`d/${offlineItemScopeKey(oqSpec, 'bad-item')}`, '{not-valid-json')
     const oqRead = await readOfflineQueueAsync(oqSpec, env)
     expect(oqRead).toHaveLength(1)
     expect(oqRead[0]?.status).toBe('quarantined')
@@ -251,13 +251,16 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
 
     // Valid JSON with malformed payload shape also fails closed.
     casKv.seedRaw(
-      transactionRunScopeKey('at2-shape-tx', 'bad-shape'),
+      `d/${transactionRunScopeKey('at2-shape-tx', 'bad-shape')}`,
       JSON.stringify({ nope: true }),
     )
     const shapeTx = await inspectJournalRunsAsync('at2-shape-tx', env)
     expect(shapeTx.status).toBe('corrupt')
 
-    casKv.seedRaw(offlineItemScopeKey('at2-shape-oq', 'bad-shape'), JSON.stringify({ nope: true }))
+    casKv.seedRaw(
+      `d/${offlineItemScopeKey('at2-shape-oq', 'bad-shape')}`,
+      JSON.stringify({ nope: true }),
+    )
     const shapeOq = await readOfflineQueueAsync('at2-shape-oq', env)
     expect(shapeOq).toHaveLength(1)
     expect(shapeOq[0]?.status).toBe('quarantined')
@@ -448,7 +451,7 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
     expect(listed[0]?.status).toBe('ok')
 
     // Corrupt record refuses implicit delete without allowQuarantined: true.
-    casKv.seedRaw(key, '{corrupt')
+    casKv.seedRaw(`d/${key}`, '{corrupt')
     await expect(
       deleteJournalIndexRecord({ store: spiedStore, scopeKey: key }),
     ).rejects.toBeInstanceOf(CheckpointWriteError)
@@ -457,7 +460,7 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
       scopeKey: key,
       allowQuarantined: true,
     })
-    expect(casKv.snapshotRaw(key)).toBeNull()
+    expect(casKv.snapshotRaw(`d/${key}`)).toBeNull()
 
     expect(spies.claim).toHaveBeenCalledTimes(0)
     expect(spies.settle).toHaveBeenCalledTimes(0)
