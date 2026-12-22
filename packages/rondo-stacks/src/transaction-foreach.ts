@@ -63,28 +63,63 @@ export type StepExecResult = { readonly run: JournalRunRecord; readonly ok: bool
 type Run = JournalRunRecord
 type H = TransactionExecutionHooks
 const { recordLocalStepOutcomeAsync: putLoc, stageForEachUnitManifestAsync: stageUnits } = RS
+const lastScopeRuns = new WeakMap<H, readonly Run[]>()
+const isLiveRun = (e: Run) => e.status !== 'completed' && e.status !== 'discarded'
+function mergeRun(existing: readonly Run[], target: Run): readonly Run[] {
+  const kept = existing.filter(isLiveRun)
+  if (!isLiveRun(target)) {
+    return kept.filter((e) => e.runId !== target.runId)
+  }
+  const idx = kept.findIndex((e) => e.runId === target.runId)
+  return idx >= 0 ? kept.map((e, i) => (i === idx ? target : e)) : [...kept, target]
+}
+export function notifyHaltedRunFallback(halted: Run, h: H) {
+  const merged = mergeRun(h.getActiveRuns?.() ?? lastScopeRuns.get(h) ?? [], halted)
+  return (
+    lastScopeRuns.set(h, merged),
+    h.onRunUpdated(halted, merged),
+    { run: halted, ok: false as const }
+  )
+}
 export async function syncProjectedRunUpdate(run: Run, h: H) {
   const { runs } = await RS.projectScopeRunsAsync(journalRunEffectScope(run), h.env, 'live')
+  const live = runs.filter(isLiveRun)
+  lastScopeRuns.set(h, live)
   const next = runs.find((e) => e.runId === run.runId)
   if (!next) {
     throw new Error(`Persisted run plan "${run.runId}" could not be projected.`)
   }
-  const live = runs.filter((e) => e.status !== 'completed' && e.status !== 'discarded')
   return (h.onRunUpdated(next, live), next)
 }
-export async function syncHaltedRun(run: Run, i: number, unk: boolean, tok: boolean, h: H) {
-  const s = !unk ? run.steps[i] : undefined
+export async function assertRunHeadAndSync(run: Run, epoch: number, store: JournalStore, h: H) {
+  const scope = journalRunEffectScope(run)
+  await RS.assertRunHeadRunningAsync(scope, run.runId, epoch, store)
+  const synced = await syncProjectedRunUpdate(run, h)
+  await RS.assertRunHeadRunningAsync(scope, run.runId, epoch, store)
+  return synced
+}
+export async function syncHaltedRun(run: Run, i: number, unk: boolean, _tok: boolean, h: H) {
+  const scope = journalRunEffectScope(run)
+  const head = await RS.readRunHeadAsync(scope, run.runId, createStackMutationJournalStore(h.env))
+  const headRunning = head === null || (head !== 'corrupt' && head.head.state === 'running')
+  const s = !unk && headRunning ? run.steps[i] : undefined
   if (s !== undefined) {
     const rec = {
       status: 'rejected' as const,
       output: run.stepOutputs[s.stepId],
       message: s.message,
     }
-    await putLoc(journalRunEffectScope(run), run.runId, s.stepId, rec, h.env)
+    await putLoc(scope, run.runId, s.stepId, rec, h.env)
   }
-  const next = !unk || tok ? await syncProjectedRunUpdate(run, h) : undefined
-  const out = next?.status === run.status ? next : (h.onRunUpdated(run, [run]), run)
-  return { run: out, ok: false as const }
+  const { runs } = await RS.projectScopeRunsAsync(scope, h.env, 'live')
+  const [live, next] = [runs.filter(isLiveRun), runs.find((e) => e.runId === run.runId)]
+  if (next !== undefined && (next.status === 'discarded' || next.status === run.status)) {
+    return (
+      lastScopeRuns.set(h, live), h.onRunUpdated(next, live), { run: next, ok: false as const }
+    )
+  }
+  const active = !headRunning && next === undefined ? live : mergeRun(live, run)
+  return (lastScopeRuns.set(h, active), h.onRunUpdated(run, active), { run, ok: false as const })
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -359,8 +394,7 @@ async function haltSubUnitRun(options: {
   try {
     return await syncHaltedRun(halted, stepIndex, true, true, hooks)
   } catch {
-    hooks.onRunUpdated(halted, [halted])
-    return { run: halted, ok: false }
+    return notifyHaltedRunFallback(halted, hooks)
   }
 }
 
@@ -586,8 +620,9 @@ async function dispatchSingleForEachUnit(options: {
   readonly binding: OrchestrationBinding
   readonly unitIndex: number
   readonly hooks: TransactionExecutionHooks
+  readonly headEpoch: number
 }): Promise<StepExecResult> {
-  const { run, stepIndex, step, binding, unitIndex, hooks } = options
+  const { run, stepIndex, step, binding, unitIndex, hooks, headEpoch } = options
   const subUnits = run.steps[stepIndex]?.subUnits ?? []
   const unit = subUnits[unitIndex]
   const preCheck = preCheckForEachUnit({ run, stepIndex, step, subUnits, unit, unitIndex, hooks })
@@ -620,7 +655,7 @@ async function dispatchSingleForEachUnit(options: {
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
     clock: hooks.env.now,
     onClaimed: async () => {
-      dispatchedRun = await syncProjectedRunUpdate(run, hooks)
+      dispatchedRun = await assertRunHeadAndSync(run, headEpoch, store, hooks)
     },
     dispatch: async (attempt) => {
       const invoked =
@@ -679,6 +714,7 @@ export async function executeForEachStep(
     message: string,
     hooks: TransactionExecutionHooks,
   ) => Promise<{ readonly run: JournalRunRecord; readonly ok: false }>,
+  headEpoch: number,
 ): Promise<StepExecResult> {
   const binding = hooks.spec.orchestrations[step.binding]
   if (binding === undefined) {
@@ -709,6 +745,7 @@ export async function executeForEachStep(
       binding,
       unitIndex: u,
       hooks,
+      headEpoch,
     })
     currentRun = unitRes.run
     if (!unitRes.ok) {
@@ -764,8 +801,9 @@ async function dispatchPhysicalPrintEffect(options: {
   readonly store: JournalStore
   readonly scopeKey: string
   readonly hooks: TransactionExecutionHooks
+  readonly headEpoch: number
 }) {
-  const { run, step, copies, endpoint, zpl, printer, store, scopeKey, hooks } = options
+  const { run, step, copies, endpoint, zpl, printer, store, scopeKey, hooks, headEpoch } = options
   const printIntent = compileLabelPrintIntent({ label: step.label, zpl, copies, endpoint })
   let dispatchedRun = run
   const effectResult = await runChildEffect<
@@ -795,7 +833,7 @@ async function dispatchPhysicalPrintEffect(options: {
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
     clock: hooks.env.now,
     onClaimed: async () => {
-      dispatchedRun = await syncProjectedRunUpdate(run, hooks)
+      dispatchedRun = await assertRunHeadAndSync(run, headEpoch, store, hooks)
     },
     dispatch: async (attempt) => {
       try {
@@ -844,6 +882,7 @@ export async function executePrintLabelStep(
   step: PrintLabelStep,
   hooks: TransactionExecutionHooks,
   haltStep: HaltStepFn,
+  headEpoch: number,
 ): Promise<StepExecResult> {
   const ctx = hooks.getEvalContext(run.stepOutputs)
   const requested = step.copies !== undefined ? evaluateExpr(step.copies, ctx) : 1
@@ -867,7 +906,7 @@ export async function executePrintLabelStep(
   const store = createStackMutationJournalStore(hooks.env)
   const scopeKey = transactionPrintScopeKey(journalRunEffectScope(run), run.runId, step.id)
 
-  const printArgs = { run, step, copies, endpoint, zpl, printer, store, scopeKey, hooks }
+  const printArgs = { run, step, copies, endpoint, zpl, printer, store, scopeKey, hooks, headEpoch }
   const { effectResult, dispatchedRun } = await dispatchPhysicalPrintEffect(printArgs)
   if (isUnsettled(effectResult)) {
     const isConflict = effectResult.kind === 'conflict'

@@ -1,9 +1,11 @@
 import {
   AttemptConflictError,
   attestAttempt,
+  isAttemptConflictError,
   isBlockingStatus,
   type AttemptConflictErrorOptions,
   type ClaimedAttempt,
+  type JournalRecord,
 } from '@tamesystems/durable-effects'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
@@ -26,8 +28,10 @@ import { compileBindingWriteIntent, invokeMutation, invokeQuery } from './invoke
 import {
   createStackMutationJournalStore,
   createUniqueToken,
+  getJournalIndexRecord,
 } from './mutation-checkpoint-journal.ts'
 import {
+  JournalCorruptionError,
   findOutputRepairSubUnit,
   isJournalStepInFlight,
   journalRunEffectScope,
@@ -60,37 +64,65 @@ import { executeJournalRun, resolveBlobStore, stageTransactionBlobs } from './tr
 
 // Internal durable multi-step transactions (Sagas) & FIFO offline outbox controller.
 
+function validateBlockingClaimToken(
+  k: string,
+  ex: JournalRecord<unknown, unknown> | null,
+  rawId?: string,
+  rawRev?: string,
+) {
+  const [attemptId, revision] = [rawId?.trim() ?? '', rawRev?.trim() ?? '']
+  const meta = {
+    scopeKey: k,
+    expectedRevision: rawRev,
+    ...(ex && {
+      existingAttemptId: ex.attemptId,
+      existingStatus: ex.status,
+      actualRevision: ex.revision,
+    }),
+  }
+  const why = ex === null ? 'missing' : `no longer blocking (${ex.status})`
+  must(
+    ex !== null && isBlockingStatus(ex.status),
+    `Cannot reconcile transaction step "${k}": durable claim is ${why}.`,
+    meta,
+  )
+  const ok = ex.attemptId === attemptId && ex.revision === revision && attemptId !== ''
+  must(
+    ok,
+    'Cannot reconcile transaction step: displayed (scopeKey, attemptId, revision) token does not match the active durable claim.',
+    meta,
+  )
+  return { attemptId, revision, status: ex.status }
+}
+
 async function reconcileStepScopeInJournalStore(options: {
   readonly scopeKey: string
   readonly attemptId?: string | undefined
   readonly revision?: string | undefined
   readonly verdict: 'confirmed' | 'absent'
+  readonly onNonBlocking: 'conflict' | 'skip'
   readonly evidence?: unknown
   readonly message: string
   readonly env: StackRuntimeEnv
-}): Promise<void> {
+}): Promise<boolean> {
   const store = createStackMutationJournalStore(options.env)
   const existing = await store.read(options.scopeKey)
-  if (existing === null || !isBlockingStatus(existing.status)) {
-    return
+  if (
+    (existing === null || !isBlockingStatus(existing.status)) &&
+    options.onNonBlocking === 'skip'
+  ) {
+    return false
   }
-  const attemptId = options.attemptId?.trim() ?? ''
-  const revision = options.revision?.trim() ?? ''
-  if (attemptId === '' || revision === '') {
-    throw new AttemptConflictError(
-      'Cannot reconcile transaction step without an immutable (scopeKey, attemptId, revision) token.',
-      {
-        scopeKey: options.scopeKey,
-        existingAttemptId: existing.attemptId,
-        existingStatus: existing.status,
-        actualRevision: existing.revision,
-      },
-    )
-  }
+  const { attemptId, revision, status } = validateBlockingClaimToken(
+    options.scopeKey,
+    existing,
+    options.attemptId,
+    options.revision,
+  )
   const result = await attestAttempt({
     store,
     token: { scopeKey: options.scopeKey, attemptId, revision },
-    verdict: existing.status === 'quarantined' ? 'discard-quarantined' : options.verdict,
+    verdict: status === 'quarantined' ? 'discard-quarantined' : options.verdict,
     evidence: options.verdict === 'confirmed' ? options.evidence : undefined,
     terminal: 'retain',
     message: options.message,
@@ -101,6 +133,7 @@ async function reconcileStepScopeInJournalStore(options: {
   if (result.verdict === 'retry-after') {
     throw new WriterMayBeLiveError(result.retryAfterMs)
   }
+  return true
 }
 
 function findBlockingMediaBlobRef(
@@ -144,6 +177,7 @@ async function reconcileSingleMediaBlobClaimAsync(
   verdict: 'confirmed' | 'absent',
   message: string,
   env: StackRuntimeEnv,
+  onNonBlocking: 'conflict' | 'skip' = 'skip',
 ): Promise<void> {
   const blobScopeKey =
     ref.scopeKey ??
@@ -160,6 +194,7 @@ async function reconcileSingleMediaBlobClaimAsync(
     attemptId: ref.attemptId ?? (matchingStepToken ? step.attemptId : undefined),
     revision: ref.revision ?? (matchingStepToken ? step.revision : undefined),
     verdict,
+    onNonBlocking,
     evidence: verdict === 'confirmed' ? { uploaded: true } : undefined,
     message,
     env,
@@ -177,19 +212,28 @@ async function reconcileMediaStepClaimsAsync(
   if (singleBlobOnly) {
     const target = findBlockingMediaBlobRef(run, step)
     if (target === undefined) {
-      return undefined
+      throw new AttemptConflictError(
+        `Cannot reconcile Media Object upload step "${step.label}": no blocking upload claim found.`,
+        { scopeKey: step.scopeKey ?? run.runId },
+      )
     }
-    await reconcileSingleMediaBlobClaimAsync(run, step, target, verdict, message, env)
+    await reconcileSingleMediaBlobClaimAsync(run, step, target, verdict, message, env, 'conflict')
     return target
   }
   for (const ref of run.blobRefs) {
     if (ref.stepId !== step.stepId || ref.uploaded) {
       continue
     }
-    await reconcileSingleMediaBlobClaimAsync(run, step, ref, verdict, message, env)
+    await reconcileSingleMediaBlobClaimAsync(run, step, ref, verdict, message, env, 'skip')
   }
   return undefined
 }
+
+const directStepScopeKey = (run: Run, step: Step) =>
+  step.scopeKey ??
+  (step.kind === 'printLabel'
+    ? transactionPrintScopeKey(scopeOf(run), run.runId, step.stepId)
+    : transactionStepScopeKey(scopeOf(run), run.runId, step.stepId))
 
 async function reconcileStepClaimsAsync(
   run: JournalRunRecord,
@@ -201,38 +245,40 @@ async function reconcileStepClaimsAsync(
   ev?: unknown,
 ): Promise<JournalBlobRef | undefined> {
   const runScope = journalRunEffectScope(run)
+  const onNonBlocking = singleMediaBlobOnly ? 'conflict' : 'skip'
   if (step.subUnits !== undefined) {
+    let count = 0
     for (const unit of step.subUnits) {
       if (unit.status !== 'uncertain' && !isJournalStepInFlight(unit)) {
         continue
       }
       const scopeKey =
         unit.scopeKey ?? transactionSubUnitScopeKey(runScope, run.runId, step.stepId, unit.unitKey)
-      await reconcileStepScopeInJournalStore({
+      const ok = await reconcileStepScopeInJournalStore({
         scopeKey,
         attemptId: unit.attemptId,
         revision: unit.revision,
         verdict,
+        onNonBlocking,
         evidence: ev,
         message,
         env,
       })
+      count += Number(ok)
     }
+    const err = `Cannot reconcile step "${step.label}": no blocking sub-unit claim remains.`
+    must(onNonBlocking === 'skip' || count > 0, err, { scopeKey: step.scopeKey ?? run.runId })
     return undefined
   }
   if (step.kind === 'mediaUpload') {
     return reconcileMediaStepClaimsAsync(run, step, verdict, message, env, singleMediaBlobOnly)
   }
-  const scopeKey =
-    step.scopeKey ??
-    (step.kind === 'printLabel'
-      ? transactionPrintScopeKey(runScope, run.runId, step.stepId)
-      : transactionStepScopeKey(runScope, run.runId, step.stepId))
   await reconcileStepScopeInJournalStore({
-    scopeKey,
+    scopeKey: directStepScopeKey(run, step),
     attemptId: step.attemptId,
     revision: step.revision,
     verdict,
+    onNonBlocking,
     evidence: step.kind === 'printLabel' ? { printed: true } : ev,
     message,
     env,
@@ -256,6 +302,7 @@ function buildTransactionHooks(
     env: host.env,
     blobStore,
     beforeStepSend: () => ticket.isCurrent(),
+    getActiveRuns: () => host.getJournalRuns(),
     getEvalContext: (steps: Readonly<Record<string, unknown>>) =>
       RP.buildFrozenEvalContext(plan, steps, { ...spec, now: new Date(host.env.now()) }),
     invokeQueryStep: (
@@ -364,11 +411,54 @@ function attestEv(plan: Plan, step: Step | undefined, v: 'confirmed' | 'absent',
   return step.kind === 'forEach' ? fe : or
 }
 
+type PlanAdoptionState = 'not-attempted' | 'attempted' | 'committed' | 'proven-not-adopted'
+const isPlanSafeToRelease = (s: PlanAdoptionState) =>
+  s === 'not-attempted' || s === 'proven-not-adopted'
+
+async function isPlanAbsentAfterWriteError(plan: Plan, env: StackRuntimeEnv, caught: unknown) {
+  const k = RP.runPlanScopeKey(scopeOf(plan), plan.runId)
+  if (
+    caught instanceof JournalCorruptionError ||
+    (isAttemptConflictError(caught) && caught.scopeKey === k)
+  ) {
+    return true
+  }
+  let absent = false
+  try {
+    absent = (await getJournalIndexRecord(createStackMutationJournalStore(env), k)) === null
+  } catch {
+    absent = false
+  }
+  return absent
+}
+
+async function commitNewPlanAsync(
+  plan: Plan,
+  env: StackRuntimeEnv,
+  adoption: { state: PlanAdoptionState },
+) {
+  adoption.state = 'attempted'
+  try {
+    await RS.persistNewRunPlanAsync(plan, env)
+    adoption.state = 'committed'
+  } catch (caught: unknown) {
+    adoption.state = (await isPlanAbsentAfterWriteError(plan, env, caught))
+      ? 'proven-not-adopted'
+      : 'attempted'
+    throw caught
+  }
+  const loaded = await RS.projectScopeRunsAsync(scopeOf(plan), env, 'live')
+  const run = loaded.runs.find((e) => e.runId === plan.runId)
+  must(run, `Persisted run plan "${plan.runId}" could not be projected.`, { scopeKey: plan.runId })
+  return { run, activeRuns: loaded.runs.filter(isLive) }
+}
+
 async function queueTransactionOffline(
   host: SessionControllerHost,
   transactionId: string,
   runId: string,
   blobRefs: readonly JournalBlobRef[],
+  adoption: { state: PlanAdoptionState },
 ): Promise<JournalRunRecord | undefined> {
   return host.runWork('reconcile', async (ticket) => {
     const { spec, envelope } = ticket
@@ -394,7 +484,7 @@ async function queueTransactionOffline(
       initialStatus: 'queued',
       now: host.env.now(),
     })
-    const committed = await RS.createRunPlanAsync(queued, host.env)
+    const committed = await commitNewPlanAsync(queued, host.env, adoption)
     ticket.commit(() => {
       host.setJournalRuns(committed.activeRuns)
       host.setNotice({
@@ -413,6 +503,7 @@ async function executeTransactionNow(
   transactionId: string,
   runId: string,
   blobRefs: readonly JournalBlobRef[],
+  adoption: { state: PlanAdoptionState },
 ): Promise<JournalRunRecord | undefined> {
   return host.runWork('work', async (ticket) => {
     const { spec, e1, envelope } = ticket
@@ -438,7 +529,8 @@ async function executeTransactionNow(
       initialStatus: 'running',
       now: host.env.now(),
     })
-    const { run } = await RS.createRunPlanAsync(initial, host.env)
+    const { run, activeRuns } = await commitNewPlanAsync(initial, host.env, adoption)
+    ticket.commit(() => host.setJournalRuns(activeRuns))
     const finalRun = await executeJournalRun(
       run,
       buildTransactionHooks(host, ticket, spec, tx, e1, initial),
@@ -492,21 +584,23 @@ async function releaseStagedBlobOwners(
   }
 }
 
-async function queueStagedTransactionOffline(
-  host: SessionControllerHost,
-  transactionId: string,
+async function runWithStagedBlobs(
+  blobStore: ReturnType<typeof resolveBlobStore>,
   runId: string,
   blobRefs: readonly JournalBlobRef[],
-  blobStore: ReturnType<typeof resolveBlobStore>,
+  fn: (adoption: { state: PlanAdoptionState }) => Promise<JournalRunRecord | undefined>,
 ): Promise<JournalRunRecord | undefined> {
+  const adoption: { state: PlanAdoptionState } = { state: 'not-attempted' }
   try {
-    const queued = await queueTransactionOffline(host, transactionId, runId, blobRefs)
-    if (queued === undefined) {
+    const result = await fn(adoption)
+    if (result === undefined && isPlanSafeToRelease(adoption.state)) {
       await releaseStagedBlobOwners(blobStore, runId, blobRefs)
     }
-    return queued
+    return result
   } catch (caught: unknown) {
-    await releaseStagedBlobOwners(blobStore, runId, blobRefs)
+    if (isPlanSafeToRelease(adoption.state)) {
+      await releaseStagedBlobOwners(blobStore, runId, blobRefs)
+    }
     throw caught
   }
 }
@@ -524,7 +618,7 @@ export async function runSessionTransaction(
   if (!prepared) {
     return undefined
   }
-  const runId = `tx_${host.env.now()}_${host.nextTxSeq()}`
+  const runId = createUniqueToken('tx')
   const blobStore = resolveBlobStore(host.env)
   const blobRefs = await stageTransactionBlobs(tx, host.getState(), blobStore, runId)
   if (host.isPreparedEnvelopeFresh?.(prepared) !== true) {
@@ -532,7 +626,9 @@ export async function runSessionTransaction(
     return undefined
   }
   if (isOfflineForTransaction(options?.forceOfflineQueue) && tx.offlineQueueable === true) {
-    return queueStagedTransactionOffline(host, transactionId, runId, blobRefs, blobStore)
+    return runWithStagedBlobs(blobStore, runId, blobRefs, (adoption) =>
+      queueTransactionOffline(host, transactionId, runId, blobRefs, adoption),
+    )
   }
   const startsWithFreshness = tx.steps[0]?.kind === 'freshness'
   const allowed = await awaitHydrationAndPreflightGate(host, {
@@ -546,11 +642,9 @@ export async function runSessionTransaction(
     await releaseStagedBlobOwners(blobStore, runId, blobRefs)
     return undefined
   }
-  const finalRun = await executeTransactionNow(host, transactionId, runId, blobRefs)
-  if (finalRun === undefined) {
-    await releaseStagedBlobOwners(blobStore, runId, blobRefs)
-  }
-  return finalRun
+  return runWithStagedBlobs(blobStore, runId, blobRefs, (adoption) =>
+    executeTransactionNow(host, transactionId, runId, blobRefs, adoption),
+  )
 }
 
 function hasAnyBlockingStep(run: JournalRunRecord): boolean {
@@ -904,11 +998,19 @@ async function runUnconfirmedResolutionWork(options: {
       ticket.commit(() => host.setJournalRuns(out.activeRuns))
       return await continueResolvedJournalRun(host, ticket, out.run, out.plan, spec, tx, e1)
     }
+    must(activeStep, `Cannot reconcile transaction "${run.runId}": no active step.`, {
+      scopeKey: run.runId,
+    })
     const ev = attestEv(live.plan, activeStep, verdict, confirmedOutput)
-    const reconciledMediaBlob =
-      activeStep !== undefined
-        ? await reconcileStepClaimsAsync(run, activeStep, verdict, reason, host.env, true, ev)
-        : undefined
+    const reconciledMediaBlob = await reconcileStepClaimsAsync(
+      run,
+      activeStep,
+      verdict,
+      reason,
+      host.env,
+      true,
+      ev,
+    )
     const committed = await projectSnap(run, host.env)
     // Release staged bytes ONLY AFTER upload confirmation has been durably committed.
     if (resolution === 'confirmed-succeeded' && reconciledMediaBlob !== undefined) {

@@ -8,6 +8,22 @@
         "tests": [
           {
             "file": "scripts/architecture.test.ts",
+            "name": "enforces A10-1c full-scope onRunUpdated halt projection and explicit ifMatch CAS writes in run-plan/run-store"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT3: refuses confirmed-succeeded resolution with a conflict error and ZERO re-dispatch when durable claim is cleared, non-blocking, or mutated to a different revision"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT5: emits moKey in mediaUpload confirmed receipt so stepOutputs[upload].moKey is available live and across reload"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT6: mints unique createUniqueToken(\"tx\") runIds and hydrates per-run quarantined orphans without corrupting sibling runs"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
             "name": "enforces R6.4e single-authority projectRun, runChildEffect, and retired aggregate RMW locks"
           },
           {
@@ -401,6 +417,26 @@
         "tests": [
           {
             "file": "scripts/architecture.test.ts",
+            "name": "enforces A10-1c full-scope onRunUpdated halt projection and explicit ifMatch CAS writes in run-plan/run-store"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT1: blocks JDE transport with ZERO remote calls when Tab B starts discardRunPlanAsync right as Tab A commits a step claim"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT2: preserves sibling active runs when a running transaction halts even if post-halt scope reload fails"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT3: refuses confirmed-succeeded resolution with a conflict error and ZERO re-dispatch when durable claim is cleared, non-blocking, or mutated to a different revision"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT4: preserves staged attachment blobs in blobStore when persistNewRunPlanAsync commits and post-write scope reload throws"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
             "name": "enforces R6.4e single-authority projectRun, runChildEffect, and retired aggregate RMW locks"
           },
           {
@@ -745,6 +781,14 @@
       "title": "Effects land where the screen says",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT1: blocks JDE transport with ZERO remote calls when Tab B starts discardRunPlanAsync right as Tab A commits a step claim"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT5: emits moKey in mediaUpload confirmed receipt so stepOutputs[upload].moKey is available live and across reload"
+          },
           {
             "file": "scripts/architecture.test.ts",
             "name": "enforces R6.4e single-authority projectRun, runChildEffect, and retired aggregate RMW locks"

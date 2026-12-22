@@ -1,3 +1,12 @@
+import {
+  AttemptConflictError,
+  createInProcessDispatchOwnership,
+  createJournalStore,
+  createMemoryCasKv,
+  type ClaimRequest,
+  type JournalRecord,
+  type JournalStore,
+} from '@tamesystems/durable-effects'
 import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
@@ -14,7 +23,8 @@ import {
 } from './core.ts'
 import type { LabelPrinterDriver } from './label-print.ts'
 import { transactionPrintScopeKey } from './mutation-journal.ts'
-import { runOutputRepairScopeKey, runPlanScopeKey } from './run-plan.ts'
+import { runHeadScopeKey, runOutputRepairScopeKey, runPlanScopeKey } from './run-plan.ts'
+import { discardRunPlanAsync, projectScopeRunsAsync, readRunHeadAsync } from './run-store.ts'
 
 function readPayloadInputsMap(payload: unknown): Record<string, unknown> {
   if (typeof payload !== 'object' || payload === null) {
@@ -548,3 +558,441 @@ async function verifyExplicitRetryRetainAsync(spec: StackSpec) {
   const planKeyC = runPlanScopeKey(spec.meta.id, pUnit.runId)
   expect(putDataSpyC.mock.calls.filter(([k]) => k === planKeyC)).toHaveLength(1)
 }
+
+describe('A10-1c: Dekker onClaimed head fence, full-scope halt projection, strict reconcile token, and safe blob ownership', () => {
+  it('AT1: blocks JDE transport with ZERO remote calls when Tab B starts discardRunPlanAsync right as Tab A commits a step claim', async () => {
+    const inner = createMemoryJournalStore()
+    let clock = 1_786_000_000_000
+    const now = () => {
+      clock += 10
+      return clock
+    }
+    const blobStore = createMemoryBlobStore(now)
+    const base = createMemoryStackRuntimeEnv('a10-1c-dekker', { effectMode: 'live' })
+    const spec = makeFullCutoverSpec()
+
+    let tabBDiscardError: unknown
+    let triggered = false
+    const raceStore: JournalStore = {
+      durability: inner.durability,
+      ownership: inner.ownership,
+      data: inner.data,
+      read: (scopeKey) => inner.read(scopeKey),
+      list: (prefix) => inner.list(prefix),
+      settle: (req) => inner.settle(req),
+      clear: (scopeKey, expectedRevision, options) =>
+        inner.clear(scopeKey, expectedRevision, options),
+      async claim<Payload = unknown, Output = unknown>(
+        req: ClaimRequest<Payload>,
+      ): Promise<JournalRecord<Payload, Output>> {
+        const claimed = await inner.claim<Payload, Output>(req)
+        if (!triggered && req.scopeKey.includes('|tx-step|')) {
+          triggered = true
+          // Extract runId from v2|tx-step|<stack>|<branch>|<runId>|<stepId>
+          const parts = req.scopeKey.split('|')
+          const runId = parts[parts.length - 2]!
+          try {
+            // Tab B transitions head -> 'discarding' and hits Tab A's newly committed pending claim
+            await discardRunPlanAsync(spec.meta.id, runId, tabBEnv)
+          } catch (caught: unknown) {
+            tabBDiscardError = caught
+          }
+        }
+        return claimed
+      },
+    }
+
+    const tabAEnv: StackRuntimeEnv = {
+      ...base,
+      now,
+      journalStore: raceStore,
+      blobStore: () => blobStore,
+      mutationDurability: 'strict',
+      targetIdentity: 'ais-dekker-test',
+    }
+    const tabBEnv: StackRuntimeEnv = {
+      ...base,
+      now,
+      journalStore: inner,
+      blobStore: () => blobStore,
+      mutationDurability: 'strict',
+      targetIdentity: 'ais-dekker-test',
+    }
+
+    const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS', docNo: 'DOC-SHOULD-NOT-SEND' }))
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920' },
+      client: { invoke },
+    }
+
+    const sessionA = new StackSession(() => {}, tabAEnv)
+    sessionA.sync(spec, e1)
+
+    const result = await sessionA.runTransaction('twoStepNoDep')
+    expect(triggered).toBe(true)
+    // ZERO JDE transport calls!
+    expect(invoke).not.toHaveBeenCalled()
+    // Tab B's first discard observed Tab A's pending claim and threw AttemptConflictError while leaving head in 'discarding'
+    expect(tabBDiscardError).toBeInstanceOf(AttemptConflictError)
+
+    const runId = result!.runId
+    const step1Key = transactionStepScopeKey(spec.meta.id, runId, 'step1')
+    const step1Claim = await inner.read(step1Key)
+    expect(step1Claim?.status).toBe('rejected')
+
+    // Head remained in 'discarding', blocking any further dispatch
+    const headEntry = await readRunHeadAsync(spec.meta.id, runId, inner)
+    expect(headEntry && headEntry !== 'corrupt' ? headEntry.head.state : '').toBe('discarding')
+
+    // Tab B retrying discardRunPlanAsync now completes cleanly because Tab A settled as rejected (not-sent)
+    const discarded = await discardRunPlanAsync(spec.meta.id, runId, tabBEnv)
+    expect(discarded.run.status).toBe('discarded')
+    expect(await inner.data.getData(runPlanScopeKey(spec.meta.id, runId))).toBeNull()
+    expect(await inner.data.getData(runHeadScopeKey(spec.meta.id, runId))).toBeNull()
+  })
+
+  it('AT2: preserves sibling active runs when a running transaction halts even if post-halt scope reload fails', async () => {
+    const { store, env } = makeEnv()
+    const spec = makeFullCutoverSpec()
+    let failPostHaltReload = false
+    const origListData = store.data.listData.bind(store.data)
+    vi.spyOn(store.data, 'listData').mockImplementation(async (prefix) => {
+      if (failPostHaltReload) {
+        throw new Error('Transient IndexedDB listData failure during post-halt reload')
+      }
+      return origListData(prefix)
+    })
+
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920' },
+      client: {
+        invoke: async () => {
+          failPostHaltReload = true
+          return { jde__status: 'ERROR', message: 'JDE rejected step 1' }
+        },
+      },
+    }
+
+    const session = new StackSession(() => {}, env)
+    session.sync(spec, e1)
+
+    // 1. Queue run-1 offline so it sits in activeRuns
+    const run1 = (await session.runTransaction('twoStepNoDep', { forceOfflineQueue: true }))!
+    expect(run1.status).toBe('queued')
+    expect(session.snapshot.journalRuns.map((r) => r.runId)).toEqual([run1.runId])
+
+    // 2. Start run-2 which halts on step 1 while post-halt scope reload throws
+    const run2 = (await session.runTransaction('twoStepNoDep'))!
+    expect(run2.status).toBe('paused_failed')
+
+    // Sibling run-1 MUST NOT be dropped from activeRuns!
+    const visibleIds = session.snapshot.journalRuns.map((r) => r.runId)
+    expect(visibleIds).toContain(run1.runId)
+    expect(visibleIds).toContain(run2.runId)
+    expect(session.snapshot.journalRuns.find((r) => r.runId === run1.runId)?.status).toBe('queued')
+    expect(session.snapshot.journalRuns.find((r) => r.runId === run2.runId)?.status).toBe(
+      'paused_failed',
+    )
+  })
+
+  it('AT3: refuses confirmed-succeeded resolution with a conflict error and ZERO re-dispatch when durable claim is cleared, non-blocking, or mutated to a different revision', async () => {
+    const spec = makeFullCutoverSpec()
+
+    // Case A: durable claim was already cleared from JournalStore
+    {
+      const casKv = createMemoryCasKv()
+      const store = createJournalStore(casKv, createInProcessDispatchOwnership(), 'strict')
+      let clock = 1_786_100_000_000
+      const now = () => (clock += 10)
+      const base = createMemoryStackRuntimeEnv('a10-1c-reconcile-cleared', { effectMode: 'live' })
+      const env: StackRuntimeEnv = {
+        ...base,
+        now,
+        journalStore: store,
+        blobStore: () => createMemoryBlobStore(now),
+        mutationDurability: 'strict',
+        targetIdentity: 'ais-reconcile-test',
+      }
+      const invoke = vi.fn(async () => {
+        throw new OutcomeUnknownError('Network dropped after send')
+      })
+      const e1: EnterpriseOne = {
+        user: { userId: 'OP1', environment: 'JDV920' },
+        client: { invoke },
+      }
+      const session = new StackSession(() => {}, env)
+      session.sync(spec, e1)
+
+      const paused = (await session.runTransaction('twoStepNoDep'))!
+      expect(paused.status).toBe('paused_unconfirmed')
+      expect(invoke).toHaveBeenCalledTimes(1)
+
+      // Clear the underlying durable claim out-of-band (simulating concurrent resolution/cleanup)
+      const step1Key = transactionStepScopeKey(spec.meta.id, paused.runId, 'step1')
+      const rawEntry = await casKv.get(step1Key)
+      expect(rawEntry).not.toBeNull()
+      await casKv.cas(step1Key, rawEntry!.revision, null)
+      expect(await store.read(step1Key)).toBeNull()
+
+      const res = await session.resolveUnconfirmedJournalStep(
+        paused.runId,
+        'confirmed-succeeded',
+        undefined,
+      )
+      expect(res).toBeUndefined()
+      expect(session.snapshot.notice?.status).toBe('failure')
+      // MUST NEVER fall through and re-dispatch step 1!
+      expect(invoke).toHaveBeenCalledTimes(1)
+    }
+
+    // Case B: durable claim was mutated to a non-blocking status (rejected)
+    {
+      const { store, env } = makeEnv()
+      const invoke = vi.fn(async () => {
+        throw new OutcomeUnknownError('Network dropped after send')
+      })
+      const e1: EnterpriseOne = {
+        user: { userId: 'OP1', environment: 'JDV920' },
+        client: { invoke },
+      }
+      const session = new StackSession(() => {}, env)
+      session.sync(spec, e1)
+
+      const paused = (await session.runTransaction('twoStepNoDep'))!
+      expect(paused.status).toBe('paused_unconfirmed')
+      expect(invoke).toHaveBeenCalledTimes(1)
+
+      const step1Key = transactionStepScopeKey(spec.meta.id, paused.runId, 'step1')
+      const cur = (await store.read(step1Key))!
+      await store.settle({
+        scopeKey: step1Key,
+        attemptId: cur.attemptId,
+        expectedRevision: cur.revision,
+        nextRevision: 'rev-mutated-rejected',
+        status: 'rejected',
+        nowMs: env.now(),
+        message: 'Settled rejected by another tab',
+      })
+
+      const res = await session.resolveUnconfirmedJournalStep(
+        paused.runId,
+        'confirmed-succeeded',
+        undefined,
+      )
+      expect(res).toBeUndefined()
+      expect(session.snapshot.notice?.status).toBe('failure')
+      expect(invoke).toHaveBeenCalledTimes(1)
+    }
+
+    // Case C: durable claim was mutated to a different revision while still uncertain
+    {
+      const { store, env } = makeEnv()
+      const invoke = vi.fn(async () => {
+        throw new OutcomeUnknownError('Network dropped after send')
+      })
+      const e1: EnterpriseOne = {
+        user: { userId: 'OP1', environment: 'JDV920' },
+        client: { invoke },
+      }
+      const session = new StackSession(() => {}, env)
+      session.sync(spec, e1)
+
+      const paused = (await session.runTransaction('twoStepNoDep'))!
+      expect(paused.status).toBe('paused_unconfirmed')
+      expect(invoke).toHaveBeenCalledTimes(1)
+
+      const step1Key = transactionStepScopeKey(spec.meta.id, paused.runId, 'step1')
+      const cur = (await store.read(step1Key))!
+      await store.settle({
+        scopeKey: step1Key,
+        attemptId: cur.attemptId,
+        expectedRevision: cur.revision,
+        nextRevision: 'rev-different-uncertain',
+        status: 'uncertain',
+        nowMs: env.now(),
+        message: 'Mutated revision in another tab',
+      })
+
+      const res = await session.resolveUnconfirmedJournalStep(
+        paused.runId,
+        'confirmed-succeeded',
+        undefined,
+      )
+      expect(res).toBeUndefined()
+      expect(session.snapshot.notice?.status).toBe('failure')
+      expect(invoke).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('AT4: preserves staged attachment blobs in blobStore when persistNewRunPlanAsync commits and post-write scope reload throws', async () => {
+    const { store, blobStore, env } = makeEnv()
+    const spec = makeFullCutoverSpec()
+
+    let planWritten = false
+    const origPutData = store.data.putData.bind(store.data)
+    vi.spyOn(store.data, 'putData').mockImplementation(async (key, value, options) => {
+      const res = await origPutData(key, value, options)
+      if (key.includes('|tx-run|') && !key.endsWith('|head')) {
+        planWritten = true
+      }
+      return res
+    })
+    const origListData = store.data.listData.bind(store.data)
+    vi.spyOn(store.data, 'listData').mockImplementation(async (prefix) => {
+      if (planWritten) {
+        throw new Error('Post-write scope reload failed after plan commit')
+      }
+      return origListData(prefix)
+    })
+
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920' },
+      client: { invoke: async () => ({ jde__status: 'SUCCESS' }) },
+    }
+    const session = new StackSession(() => {}, env)
+    session.sync(spec, e1)
+
+    await expect(session.runTransaction('fullFlow', { forceOfflineQueue: true })).rejects.toThrow(
+      /Post-write scope reload failed/,
+    )
+    expect(planWritten).toBe(true)
+
+    // Restore listData so we can inspect the committed plan & verify staged blobs were NOT released!
+    vi.restoreAllMocks()
+    const loaded = await projectScopeRunsAsync(spec.meta.id, env, 'reload')
+    expect(loaded.runs).toHaveLength(1)
+    const committedBlobId = loaded.runs[0]!.blobRefs[0]!.blobId
+    const storedBlob = await blobStore.get(committedBlobId)
+    expect(storedBlob).toBeDefined()
+    expect(storedBlob!.fileName).toBe('dock.jpg')
+    expect(Array.from(storedBlob!.bytes)).toEqual([1, 2, 3, 4])
+  })
+
+  it('AT5: emits moKey in mediaUpload confirmed receipt so stepOutputs[upload].moKey is available live and across reload', async () => {
+    const { env } = makeEnv()
+    const baseSpec = makeFullCutoverSpec()
+    const spec: StackSpec = {
+      ...baseSpec,
+      transactions: {
+        ...baseSpec.transactions,
+        uploadThenFollowup: {
+          label: 'Upload Then Followup',
+          steps: [
+            {
+              id: 'uploadPhoto',
+              label: 'Upload Photo',
+              kind: 'mediaUpload',
+              structure: 'GT4312',
+              keyInputs: [{ $state: 'orderNo' }, 'DOCK-A'],
+              filesStateKey: 'photos',
+            },
+            {
+              id: 'recordKey',
+              label: 'Record Key',
+              kind: 'orchestration',
+              binding: 'postFollowup',
+              inputs: {
+                MoKey: { $step: 'uploadPhoto.moKey' },
+                UploadedCount: { $step: 'uploadPhoto.uploadedCount' },
+              },
+            },
+          ],
+        },
+      },
+    }
+
+    const followupInputs: Record<string, unknown>[] = []
+    let failFollowupOnce = true
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920' },
+      client: {
+        callAISService: async () => ({ sequence: 7, fileUploaded: true }),
+        invoke: async (_name, payload) => {
+          followupInputs.push(readPayloadInputsMap(payload))
+          if (failFollowupOnce) {
+            failFollowupOnce = false
+            return { jde__status: 'ERROR', message: 'Pause after upload so reload can inspect' }
+          }
+          return { jde__status: 'SUCCESS', ok: true }
+        },
+      },
+    }
+
+    const session = new StackSession(() => {}, env)
+    session.sync(spec, e1)
+
+    // 1. Live run: uploadPhoto succeeds, recordKey reads step.uploadPhoto.moKey and pauses
+    const paused = (await session.runTransaction('uploadThenFollowup'))!
+    expect(paused.status).toBe('paused_failed')
+    expect(paused.stepOutputs['uploadPhoto']).toEqual({
+      uploadedCount: 1,
+      moKey: ['PO-1001', 'DOCK-A'],
+    })
+    expect(followupInputs[0]).toEqual({
+      MoKey: '["PO-1001","DOCK-A"]',
+      UploadedCount: '1',
+    })
+
+    // 2. Across reload: projectScopeRunsAsync restores exact { uploadedCount, moKey } from durable receipt
+    const reloaded = await projectScopeRunsAsync(spec.meta.id, env, 'reload')
+    expect(reloaded.runs).toHaveLength(1)
+    expect(reloaded.runs[0]!.stepOutputs['uploadPhoto']).toEqual({
+      uploadedCount: 1,
+      moKey: ['PO-1001', 'DOCK-A'],
+    })
+
+    // 3. Resume in fresh session after reload delivers the exact moKey to downstream step
+    const session2 = new StackSession(() => {}, env)
+    session2.sync(spec, e1)
+    session2.startCurrentCard()
+    await new Promise((r) => setTimeout(r, 20))
+    const completed = (await session2.resumeJournalRun(paused.runId))!
+    expect(completed.status).toBe('completed')
+    expect(followupInputs[1]).toEqual({
+      MoKey: '["PO-1001","DOCK-A"]',
+      UploadedCount: '1',
+    })
+  })
+
+  it('AT6: mints unique createUniqueToken("tx") runIds and hydrates per-run quarantined orphans without corrupting sibling runs', async () => {
+    const { store, env } = makeEnv()
+    const spec = makeFullCutoverSpec()
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920' },
+      client: { invoke: async () => ({ jde__status: 'SUCCESS' }) },
+    }
+
+    const session1 = new StackSession(() => {}, env)
+    session1.sync(spec, e1)
+    const runA = (await session1.runTransaction('twoStepNoDep', { forceOfflineQueue: true }))!
+    const runB = (await session1.runTransaction('twoStepNoDep', { forceOfflineQueue: true }))!
+    expect(runA.runId).toMatch(/^tx-/)
+    expect(runB.runId).toMatch(/^tx-/)
+    expect(runA.runId).not.toBe(runB.runId)
+
+    // Seed an orphaned blocking claim whose parent run plan does not exist
+    const orphanKey = transactionStepScopeKey(spec.meta.id, 'tx-orphan-99', 'step1')
+    await store.claim({
+      scopeKey: orphanKey,
+      attemptId: 'att-orphan-1',
+      nextRevision: 'rev-orphan-1',
+      payload: { orphan: true },
+      stepIndex: 0,
+      steps: [],
+      nowMs: env.now(),
+    })
+
+    const session2 = new StackSession(() => {}, env)
+    session2.sync(spec, e1)
+    session2.startCurrentCard()
+    await new Promise((r) => setTimeout(r, 20))
+
+    // Healthy runs survive alongside the per-run quarantined orphan, with unconfirmed review notice and NO corruption block
+    const ids = session2.snapshot.journalRuns.map((r) => r.runId)
+    expect(ids).toContain(runA.runId)
+    expect(ids).toContain(runB.runId)
+    expect(ids).toContain('tx-orphan-99')
+    expect(session2.snapshot.notice?.status).toBe('unknown')
+    expect(session2.snapshot.notice?.headline).toBe('Unconfirmed transaction step requires review')
+  })
+})

@@ -4295,3 +4295,196 @@ it('enforces R6.4e single-authority projectRun, runChildEffect, and retired aggr
     ),
   ).toEqual([])
 })
+
+const A10_1C_HALT_FILES = [
+  'packages/rondo-stacks/src/transaction-runner.ts',
+  'packages/rondo-stacks/src/transaction-foreach.ts',
+] as const
+
+const A10_1C_CAS_WRITE_FILES = [
+  'packages/rondo-stacks/src/run-plan.ts',
+  'packages/rondo-stacks/src/run-store.ts',
+] as const
+
+function objectHasExplicitIfMatch(arg: unknown): boolean {
+  if (!isEstreeNode(arg)) {
+    return false
+  }
+  const obj = unwrapExpression(arg)
+  if (obj.type !== 'ObjectExpression' || !Array.isArray(obj.properties)) {
+    return false
+  }
+  return obj.properties.some((prop) => {
+    if (!isEstreeNode(prop) || prop.type !== 'Property') {
+      return false
+    }
+    let keyName: string | undefined
+    if (prop.computed === true) {
+      keyName = isEstreeNode(prop.key) ? staticStringValue(prop.key) : undefined
+    } else {
+      keyName = readIdentifierName(prop.key)
+    }
+    if (keyName !== 'ifMatch') {
+      return false
+    }
+    if (!isEstreeNode(prop.value)) {
+      return false
+    }
+    const val = unwrapExpression(prop.value)
+    return !(val.type === 'Identifier' && val.name === 'undefined')
+  })
+}
+
+function collectPutJournalIndexAliases(program: EstreeNode): Set<string> {
+  const aliases = new Set<string>(['putJournalIndexRecord'])
+  walkAstNodes(program, (node) => {
+    if (
+      node.type === 'ImportSpecifier' &&
+      readIdentifierName(node.imported) === 'putJournalIndexRecord'
+    ) {
+      const local = readIdentifierName(node.local)
+      if (local !== undefined) {
+        aliases.add(local)
+      }
+    }
+    if (node.type === 'Property' && readIdentifierName(node.key) === 'putJournalIndexRecord') {
+      const local = readIdentifierName(node.value)
+      if (local !== undefined) {
+        aliases.add(local)
+      }
+    }
+  })
+  return aliases
+}
+
+function a101cSingleElementOnRunUpdatedViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source to check onRunUpdated single-element array literals`]
+  }
+  const failures: string[] = []
+  walkAstNodes(program, (node) => {
+    if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+      return
+    }
+    if (extractCalledName(node.callee) !== 'onRunUpdated') {
+      return
+    }
+    const args = Array.isArray(node.arguments) ? node.arguments : []
+    const second = args[1]
+    if (!isEstreeNode(second)) {
+      return
+    }
+    const unwrapped = unwrapExpression(second)
+    if (
+      unwrapped.type === 'ArrayExpression' &&
+      Array.isArray(unwrapped.elements) &&
+      unwrapped.elements.length === 1
+    ) {
+      const line = lineOfOffset(sourceText, typeof node.start === 'number' ? node.start : 0)
+      failures.push(
+        `${file}:${line}: onRunUpdated(x, [x]) single-element array literal is forbidden; re-project or merge into full scope activeRuns`,
+      )
+    }
+  })
+  return failures
+}
+
+function a101cBlindCasPutViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source to check CAS ifMatch writes`]
+  }
+  const putIdxAliases = collectPutJournalIndexAliases(program)
+  const failures: string[] = []
+  walkAstNodes(program, (node) => {
+    if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+      return
+    }
+    const called = extractCalledName(node.callee)
+    if (called === undefined) {
+      return
+    }
+    const args = Array.isArray(node.arguments) ? node.arguments : []
+    const line = lineOfOffset(sourceText, typeof node.start === 'number' ? node.start : 0)
+    if (putIdxAliases.has(called) && !objectHasExplicitIfMatch(args[0])) {
+      failures.push(
+        `${file}:${line}: blind ${called}(...) without explicit ifMatch is forbidden in run-plan/run-store`,
+      )
+    }
+    if (called === 'putData' && !objectHasExplicitIfMatch(args[2])) {
+      failures.push(
+        `${file}:${line}: blind putData(...) without explicit { ifMatch } option is forbidden in run-plan/run-store`,
+      )
+    }
+  })
+  return failures
+}
+
+function checkA101cHaltProjectionAndCasWriteGuards(): string[] {
+  const failures: string[] = []
+  for (const file of A10_1C_HALT_FILES) {
+    const { sourceText, program } = parseFileCached(file)
+    failures.push(...a101cSingleElementOnRunUpdatedViolations(file, sourceText, program))
+  }
+  for (const file of A10_1C_CAS_WRITE_FILES) {
+    const { sourceText, program } = parseFileCached(file)
+    failures.push(...a101cBlindCasPutViolations(file, sourceText, program))
+  }
+  return failures
+}
+
+it('enforces A10-1c full-scope onRunUpdated halt projection and explicit ifMatch CAS writes in run-plan/run-store', () => {
+  expect(checkA101cHaltProjectionAndCasWriteGuards()).toEqual([])
+  expect(
+    a101cSingleElementOnRunUpdatedViolations(
+      'packages/rondo-stacks/src/transaction-runner.ts',
+      'export function bad(hooks: { onRunUpdated: (a: unknown, b: unknown[]) => void }, halted: unknown) { hooks.onRunUpdated(halted, [halted]) }',
+    ),
+  ).toEqual([expect.stringMatching(/onRunUpdated\(x, \[x\]\)/)])
+  expect(
+    a101cSingleElementOnRunUpdatedViolations(
+      'packages/rondo-stacks/src/transaction-foreach.ts',
+      'export function ok(hooks: { onRunUpdated: (a: unknown, b: unknown[]) => void }, halted: unknown, active: unknown[]) { hooks.onRunUpdated(halted, active) }',
+    ),
+  ).toEqual([])
+  expect(
+    a101cBlindCasPutViolations(
+      'packages/rondo-stacks/src/run-plan.ts',
+      [
+        'const { putJournalIndexRecord: putIdx } = MCJ',
+        'export async function bad(store: any, k: string, v: unknown) {',
+        '  await putIdx({ store, scopeKey: k, payload: v })',
+        '  await putJournalIndexRecord({ store, scopeKey: k, payload: v, ifMatch: undefined })',
+        '  await store.data.putData(k, v)',
+        '  await store.data.putData(k, v, {})',
+        '}',
+      ].join('\n'),
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/blind putIdx/),
+      expect.stringMatching(/blind putJournalIndexRecord/),
+      expect.stringMatching(/blind putData/),
+    ]),
+  )
+  expect(
+    a101cBlindCasPutViolations(
+      'packages/rondo-stacks/src/run-store.ts',
+      [
+        'export async function ok(store: any, k: string, v: unknown, rev: string | null) {',
+        '  await putJournalIndexRecord({ store, scopeKey: k, payload: v, ifMatch: rev })',
+        '  await store.data.putData(k, v, { ifMatch: null })',
+        '}',
+      ].join('\n'),
+    ),
+  ).toEqual([])
+})

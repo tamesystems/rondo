@@ -56,8 +56,10 @@ import type {
   TransactionStepSpec,
 } from './spec.ts'
 import {
+  assertRunHeadAndSync,
   executeForEachStep,
   executePrintLabelStep,
+  notifyHaltedRunFallback,
   syncHaltedRun,
   syncProjectedRunUpdate,
 } from './transaction-foreach.ts'
@@ -89,6 +91,8 @@ export interface TransactionExecutionHooks {
   ) => Promise<InvokeBindingResult>
   readonly onApplyTargetState: (stateKey: string, value: unknown) => void
   readonly onRunUpdated: (run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => void
+  /** Optional accessor returning the current in-memory scope runs so halt fallbacks preserve siblings. */
+  readonly getActiveRuns?: (() => readonly JournalRunRecord[]) | undefined
   /** Optional ticket-liveness guard bound into each durable attempt permit. */
   readonly beforeStepSend?: (() => boolean) | undefined
 }
@@ -243,9 +247,8 @@ async function haltStepRun(
     return await syncHaltedRun(halted, stepIndex, isUnknown, Boolean(tokenPatch), hooks)
   } catch {
     // Storage still holds the pre-dispatch durable claim (which recovers as `paused_unconfirmed`);
-    // surface the halted record in memory without turning a confirmed/claimed step into `paused_failed`.
-    hooks.onRunUpdated(halted, [halted])
-    return { run: halted, ok: false }
+    // surface the halted record in memory merged with sibling scope runs without dropping them.
+    return notifyHaltedRunFallback(halted, hooks)
   }
 }
 
@@ -397,6 +400,7 @@ async function executeOrchestrationStep(
   stepIndex: number,
   step: Extract<TransactionStepSpec, { kind: 'orchestration' }>,
   hooks: TransactionExecutionHooks,
+  headEpoch: number,
 ): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean }> {
   const binding = hooks.spec.orchestrations[step.binding]
   if (binding === undefined) {
@@ -445,7 +449,7 @@ async function executeOrchestrationStep(
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
     clock: hooks.env.now,
     onClaimed: async () => {
-      dispatchedRun = await syncProjectedRunUpdate(run, hooks)
+      dispatchedRun = await assertRunHeadAndSync(run, headEpoch, store, hooks)
     },
     dispatch: async (attempt) => {
       const invoked =
@@ -571,9 +575,11 @@ async function uploadSingleTransactionBlob(options: {
   readonly store: JournalStore
   readonly uploadedCount: number
   readonly hooks: TransactionExecutionHooks
+  readonly headEpoch: number
   readonly markRemoteAttempted: () => void
 }): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean; readonly uploaded: boolean }> {
-  const { currentRun, stepIndex, step, ref, keyValues, store, uploadedCount, hooks } = options
+  const { currentRun, stepIndex, step, ref, keyValues, store, uploadedCount, hooks, headEpoch } =
+    options
   const stored = await hooks.blobStore.get(ref.blobId)
   if (stored === undefined) {
     const halted = await haltStepRun(
@@ -617,7 +623,7 @@ async function uploadSingleTransactionBlob(options: {
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
     clock: hooks.env.now,
     onClaimed: async () => {
-      dispatchedRun = await syncProjectedRunUpdate(currentRun, hooks)
+      dispatchedRun = await assertRunHeadAndSync(currentRun, headEpoch, store, hooks)
     },
     dispatch: async (attempt) => {
       const executed = await executeIntent(attempt, {
@@ -635,6 +641,7 @@ async function uploadSingleTransactionBlob(options: {
           outcome: 'confirmed',
           output: {
             uploaded: true,
+            moKey: keyValues,
             ...(uploaded.sequence !== undefined ? { sequence: uploaded.sequence } : {}),
           },
           message: uploaded.message,
@@ -675,6 +682,7 @@ async function executeMediaUploadStep(
   stepIndex: number,
   step: Extract<TransactionStepSpec, { kind: 'mediaUpload' }>,
   hooks: TransactionExecutionHooks,
+  headEpoch: number,
 ): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean }> {
   const ctx = hooks.getEvalContext(run.stepOutputs)
   const keyValues = step.keyInputs.map((expr) => evaluateText(expr, ctx))
@@ -708,6 +716,7 @@ async function executeMediaUploadStep(
         store,
         uploadedCount,
         hooks,
+        headEpoch,
         markRemoteAttempted: () => {
           remoteUploadAttempted = true
         },
@@ -762,16 +771,17 @@ async function dispatchTransactionStep(
   stepIndex: number,
   step: TransactionStepSpec,
   hooks: TransactionExecutionHooks,
+  headEpoch: number,
 ): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean }> {
   switch (step.kind) {
     case 'orchestration':
-      return executeOrchestrationStep(run, stepIndex, step, hooks)
+      return executeOrchestrationStep(run, stepIndex, step, hooks, headEpoch)
     case 'mediaUpload':
-      return executeMediaUploadStep(run, stepIndex, step, hooks)
+      return executeMediaUploadStep(run, stepIndex, step, hooks, headEpoch)
     case 'forEach':
-      return executeForEachStep(run, stepIndex, step, hooks, haltStepRun)
+      return executeForEachStep(run, stepIndex, step, hooks, haltStepRun, headEpoch)
     case 'printLabel':
-      return executePrintLabelStep(run, stepIndex, step, hooks, haltStepRun)
+      return executePrintLabelStep(run, stepIndex, step, hooks, haltStepRun, headEpoch)
     case 'freshness':
       return executeFreshnessStep(run, stepIndex, step, hooks, haltStepRun)
     default:
@@ -847,6 +857,7 @@ export async function executeJournalRun(
   hooks: TransactionExecutionHooks,
 ): Promise<JournalRunRecord> {
   let run = initialRun
+  let activeHeadEpoch: number | undefined
   for (let i = run.currentStepIndex; i < hooks.transaction.steps.length; i += 1) {
     if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
       return run
@@ -870,7 +881,18 @@ export async function executeJournalRun(
         )
       ).run
     }
-    const result = await dispatchTransactionStep(run, i, step, hooks)
+    if (activeHeadEpoch === undefined) {
+      try {
+        const st = createStackMutationJournalStore(hooks.env)
+        activeHeadEpoch = (
+          await RS.assertRunHeadRunningAsync(journalRunEffectScope(run), run.runId, undefined, st)
+        ).head.epoch
+      } catch (caught: unknown) {
+        const msg = caught instanceof Error ? caught.message : String(caught)
+        return (await haltStepRun(run, i, false, msg, hooks)).run
+      }
+    }
+    const result = await dispatchTransactionStep(run, i, step, hooks, activeHeadEpoch)
     run = result.run
     if (!result.ok) {
       return run

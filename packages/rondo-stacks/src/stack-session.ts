@@ -2104,11 +2104,13 @@ export class StackSession {
         this.#journalHydration = 'ready'
         this.#journalCorruptMessage = undefined
         if (visible.some((run) => run.status === 'paused_unconfirmed')) {
+          const hasOrphan = visible.some((run) => run.transactionId === '__orphaned__')
           this.#notice = {
             status: 'unknown',
             headline: 'Unconfirmed transaction step requires review',
-            guidance:
-              'A multi-step transaction was interrupted while a step was in flight. Verify in JD Edwards before continuing or retrying.',
+            guidance: hasOrphan
+              ? 'An orphaned transaction claim has no parent run plan and was quarantined per run. Verify in JD Edwards before discarding or continuing other runs.'
+              : 'A multi-step transaction was interrupted while a step was in flight. Verify in JD Edwards before continuing or retrying.',
           }
         }
         this.#onChange()
