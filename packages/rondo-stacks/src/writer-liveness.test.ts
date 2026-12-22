@@ -1,7 +1,6 @@
 import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { expect, it } from 'vite-plus/test'
 import {
-  createMemoryStackRuntimeEnv,
   bulkLedgerScopeKey,
   mutationCheckpointScopeKey,
   enqueueOfflineMutationAsync,
@@ -12,6 +11,7 @@ import {
   resolveBulkLedgerAsync,
   resolveMutationCheckpointAsync,
 } from './core.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 async function fixture(scopeKey: string) {
   const store = createMemoryJournalStore()

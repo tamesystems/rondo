@@ -19,7 +19,6 @@ import {
   classifyJdeOutcome,
   classifyThrown,
   compileBindingWriteIntent,
-  createMemoryStackRuntimeEnv,
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
   enqueueOfflineMutationAsync,
@@ -36,6 +35,7 @@ import {
   type StackSpec,
   type TableBulkActionSpec,
 } from './core.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function flushTicks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 15))

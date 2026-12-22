@@ -15,7 +15,6 @@ import {
   type RecordedProtocolTrace,
 } from '../../../scripts/protocol-conform.ts'
 import {
-  createMemoryStackRuntimeEnv,
   mutationCheckpointTokenOf,
   readBulkLedgerAsync,
   readMutationCheckpointAsync,
@@ -27,6 +26,7 @@ import { bulkLedgerScopeKey, mutationCheckpointScopeKey } from './mutation-check
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import type { StackSpec, TableBulkActionSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 // Model-driven protocol trace-replay conformance suite for `@tamesystems/rondo-stacks`.
 // Exercises live `StackSession` single-mutation, bulk-action, checkpoint reconciliation, and

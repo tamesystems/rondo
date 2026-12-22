@@ -2,13 +2,8 @@ import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import { describe, expect, it } from 'vite-plus/test'
 
-import {
-  createMemoryStackRuntimeEnv,
-  evaluateScanMatch,
-  parseStackSpec,
-  StackSession,
-  type StackSpec,
-} from './core.ts'
+import { evaluateScanMatch, parseStackSpec, StackSession, type StackSpec } from './core.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 describe('Wave 1.3 — scanMatch and conditional action flow (if, assert, confirm, onFailure, feedback, focusField)', () => {
   it('matches barcodes against loaded rows and pack-conversion tables with first/unique pick semantics', () => {

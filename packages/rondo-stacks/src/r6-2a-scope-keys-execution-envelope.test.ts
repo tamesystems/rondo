@@ -3,7 +3,6 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
-  createMemoryStackRuntimeEnv,
   readBulkLedgerAsync,
   readMutationCheckpointAsync,
   type StackRuntimeEnv,
@@ -29,6 +28,7 @@ import { buildPersistedRunPlan, type PersistedRunPlan } from './run-plan.ts'
 import { createRunPlanAsync } from './run-store.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function createStrictEnv(options?: {
   readonly journalStore?: ReturnType<typeof createMemoryJournalStore>

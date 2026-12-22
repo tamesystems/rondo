@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
-import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
 import type { EvalContext } from './eval.ts'
 import { validateNodeAgainstDoc } from './spec-schema-dsl.ts'
 import { STACK_SPEC_SCHEMA_DOC, STACK_SPEC_SCHEMA_DEFS } from './spec-schema-source.ts'
@@ -15,6 +14,7 @@ import { compileStackIR } from './stack-ir.ts'
 import { StackSession } from './stack-session.ts'
 import { renderStackBlock, type BlockCallbacks } from './StackBlocks.tsx'
 import type { SpecSchemaNode } from './spec-schema-dsl.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 afterEach(() => {
   document.body.innerHTML = ''

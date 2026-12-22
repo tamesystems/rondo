@@ -13,7 +13,6 @@ import {
 import {
   buildPromotionPlan,
   buildSessionExecutionEnvelope,
-  createMemoryStackRuntimeEnv,
   createStackHostController,
   createStackMutationJournalStore,
   DEFAULT_ENVIRONMENT_PROFILES,
@@ -32,6 +31,7 @@ import {
   type StackSpec,
   type VerifyStackEnvelopeOptions,
 } from '@tamesystems/rondo-stacks/core'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 import {
   describeCell,

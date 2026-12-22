@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   collectTableValidationErrors,
-  createMemoryStackRuntimeEnv,
   evaluateExpr,
   evaluatePredicate,
   evaluateText,
@@ -15,6 +14,7 @@ import {
   type StackSpec,
   type TableColumnSpec,
 } from './core.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 describe('Wave 1.2 — typed collection expressions, pure derived values, and dynamic bounds', () => {
   const baseCtx: EvalContext = {

@@ -11,7 +11,6 @@ import {
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { createMemoryBlobStore } from './blob-store.ts'
 import type { StackRuntimeEnv, StackStorage } from './bulk-recovery.ts'
 import type { LabelPrintRequest } from './label-print.ts'
 import {
@@ -29,6 +28,7 @@ import {
 } from './offline-queue.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
+import { createMemoryBlobStore } from './testing.ts'
 
 function createSplitDomainEnv(options?: {
   readonly journalStore?: ReturnType<typeof createMemoryJournalStore>

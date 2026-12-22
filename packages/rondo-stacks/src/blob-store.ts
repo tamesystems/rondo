@@ -1,5 +1,6 @@
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { CheckpointWriteError } from '@tamesystems/durable-effects'
 
 import type { StackRuntimeEnv, StackStorage } from './bulk-recovery.ts'
 
@@ -231,66 +232,6 @@ function parseStorageRecord(blobId: string, raw: string): StoredBlobRecord | und
   }
 }
 
-/** Fast in-memory content-addressed blob store (used in tests and ephemeral sessions). */
-export function createMemoryBlobStore(
-  now: () => number = () => Date.now(),
-  options?: BlobStoreOptions,
-): StackBlobStore {
-  const fingerprint = options?.fingerprint ?? defaultFingerprint
-  const map = new Map<string, StoredBlobRecord>()
-
-  const put = async (input: BlobUploadInput, owner?: BlobOwner): Promise<string> => {
-    const blobId = fingerprint(input)
-    const existing = map.get(blobId)
-    if (existing !== undefined) {
-      assertContentMatches(existing, input)
-      if (owner === undefined || containsOwner(existing.owners, owner)) {
-        return blobId
-      }
-      map.set(blobId, { ...existing, owners: withOwner(existing.owners, owner) })
-      return blobId
-    }
-    const copy = new Uint8Array(input.bytes.byteLength)
-    copy.set(input.bytes)
-    map.set(blobId, {
-      blobId,
-      fileName: input.fileName,
-      mimeType: input.mimeType,
-      bytes: copy,
-      sizeBytes: copy.byteLength,
-      createdAt: now(),
-      owners: owner === undefined ? [] : [{ ...owner }],
-    })
-    return blobId
-  }
-
-  return {
-    put,
-    async get(blobId) {
-      const record = map.get(blobId)
-      return record === undefined ? undefined : copyRecord(record)
-    },
-    async release(blobId, owner) {
-      const existing = map.get(blobId)
-      if (existing === undefined || !containsOwner(existing.owners, owner)) {
-        return
-      }
-      const remaining = existing.owners.filter((entry) => !sameOwner(entry, owner))
-      if (remaining.length === 0) {
-        map.delete(blobId)
-        return
-      }
-      map.set(blobId, {
-        ...existing,
-        owners: remaining.map((entry) => ({ ...entry })),
-      })
-    },
-    async remove(blobId) {
-      map.delete(blobId)
-    },
-  }
-}
-
 const storageLocks = new Map<string, Promise<void>>()
 
 function withStorageBlobLock<T>(storageKey: string, work: () => Promise<T>): Promise<T> {
@@ -393,7 +334,33 @@ export function createStorageBlobStore(
   }
 }
 
-/** Resolves a durable `StackBlobStore` for `env` (custom bridge -> storage fallback -> memory). */
+const BLOB_STORAGE_UNAVAILABLE_MESSAGE =
+  'Durable blob storage is unavailable in this host runtime environment.'
+
+function unavailableBlobStore(): StackBlobStore {
+  const fail = (scopeKey?: string): never => {
+    throw new CheckpointWriteError(
+      BLOB_STORAGE_UNAVAILABLE_MESSAGE,
+      scopeKey !== undefined ? { scopeKey } : undefined,
+    )
+  }
+  return {
+    async put() {
+      return fail()
+    },
+    async get(blobId) {
+      return fail(`${BLOB_STORAGE_PREFIX}${blobId}`)
+    },
+    async release(blobId) {
+      return fail(`${BLOB_STORAGE_PREFIX}${blobId}`)
+    },
+    async remove(blobId) {
+      return fail(`${BLOB_STORAGE_PREFIX}${blobId}`)
+    },
+  }
+}
+
+/** Resolves a durable `StackBlobStore` for `env` (custom bridge -> storage fallback -> fail-closed). */
 export function resolveBlobStore(env: StackRuntimeEnv): StackBlobStore {
   const custom = env.blobStore?.()
   if (custom !== undefined) {
@@ -403,7 +370,7 @@ export function resolveBlobStore(env: StackRuntimeEnv): StackBlobStore {
   if (storage !== undefined) {
     return createStorageBlobStore(storage, env.now)
   }
-  return createMemoryBlobStore(env.now)
+  return unavailableBlobStore()
 }
 
 /** Releases an owner reference after a durable commit, retrying one transient storage failure. */

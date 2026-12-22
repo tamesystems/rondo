@@ -14,13 +14,13 @@ import {
 } from '@tamesystems/rondo-host'
 
 import {
-  createMemoryStackRuntimeEnv,
   lintStackSpec,
   parseStackSpec,
   StackRenderer,
   StackSession,
   type StackSpec,
 } from './index.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)

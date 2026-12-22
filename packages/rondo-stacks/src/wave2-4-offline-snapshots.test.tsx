@@ -3,13 +3,14 @@ import { createRoot } from 'remix/component'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { createMemoryStackRuntimeEnv, type StackRuntimeEnv } from './bulk-recovery.ts'
+import { type StackRuntimeEnv } from './bulk-recovery.ts'
 import { lintStackSpec } from './lint.ts'
 import { buildReadSnapshotStorageKey, readOfflineSnapshotAsync } from './read-snapshot-store.ts'
 import { resolveStackScope } from './scope-key.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
 import { StackRenderer } from './StackRenderer.tsx'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 // Happy-DOM's CSS parser rejects CSS `@layer` rules emitted by Remix 3 style mixins.
 const originalInsertRule = Reflect.get(CSSStyleSheet.prototype, 'insertRule') as (

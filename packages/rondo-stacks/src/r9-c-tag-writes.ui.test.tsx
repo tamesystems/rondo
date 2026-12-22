@@ -4,14 +4,9 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createRoot } from 'remix/component'
 import { afterEach, beforeAll, describe, expect, it } from 'vite-plus/test'
 
-import {
-  createMemoryStackRuntimeEnv,
-  StackSession,
-  type StackSpec,
-  type StackTagBridge,
-  type TagWriteResult,
-} from './core.ts'
+import { StackSession, type StackSpec, type StackTagBridge, type TagWriteResult } from './core.ts'
 import { StackRenderer } from './StackRenderer.tsx'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 beforeAll(() => {
   const desc = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'insertRule')

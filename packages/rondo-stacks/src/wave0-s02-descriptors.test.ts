@@ -6,7 +6,6 @@ import {
   actionTreeRequiresFormValidation,
   analyzeStackDataFlow,
   classifyActionEffect,
-  createMemoryStackRuntimeEnv,
   extractBindingExprRefs,
   hasBlockChildSlot,
   insertBlockIntoContainerSlot,
@@ -19,6 +18,7 @@ import {
   type StackBlock,
   type StackSpec,
 } from './core.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function baseSpec(overrides?: Partial<StackSpec>): StackSpec {
   return {

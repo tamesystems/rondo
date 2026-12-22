@@ -3,9 +3,10 @@ import { act } from 'react'
 import { createRoot, type Root } from 'test-renderer'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { createMemoryStackRuntimeEnv, type StackSpec } from '@tamesystems/rondo-stacks/core'
+import { type StackSpec } from '@tamesystems/rondo-stacks/core'
 
 import { NativeStackRenderer, NativeThemeProvider } from './index.ts'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

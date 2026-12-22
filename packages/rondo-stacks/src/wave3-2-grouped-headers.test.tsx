@@ -3,10 +3,10 @@ import { createRoot } from 'remix/component'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
 import { analyzeStackDataFlow } from './data-flow.ts'
 import type { StackSpec } from './spec.ts'
 import { StackRenderer } from './StackRenderer.tsx'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 const originalInsertRule = Reflect.get(CSSStyleSheet.prototype, 'insertRule') as (
   rule: string,

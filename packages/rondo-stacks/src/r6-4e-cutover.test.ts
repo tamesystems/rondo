@@ -10,9 +10,7 @@ import { createMemoryCasKv, createMemoryJournalStore } from '@tamesystems/durabl
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { createMemoryBlobStore } from './blob-store.ts'
 import {
-  createMemoryStackRuntimeEnv,
   createMemoryTagBridge,
   StackSession,
   transactionBlobScopeKey,
@@ -25,6 +23,7 @@ import type { LabelPrinterDriver } from './label-print.ts'
 import { transactionPrintScopeKey } from './mutation-journal.ts'
 import { runHeadScopeKey, runOutputRepairScopeKey, runPlanScopeKey } from './run-plan.ts'
 import { discardRunPlanAsync, projectScopeRunsAsync, readRunHeadAsync } from './run-store.ts'
+import { createMemoryBlobStore, createMemoryStackRuntimeEnv } from './testing.ts'
 
 function readPayloadInputsMap(payload: unknown): Record<string, unknown> {
   if (typeof payload !== 'object' || payload === null) {

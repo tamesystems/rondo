@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 
 import {
-  createMemoryStackRuntimeEnv,
   evaluateExpr,
   evaluatePredicate,
   evaluateText,
@@ -14,6 +13,7 @@ import {
   type StackSpec,
 } from './core.ts'
 import { StackRenderer } from './StackRenderer.tsx'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 const originalInsertRule = Reflect.get(CSSStyleSheet.prototype, 'insertRule') as (
   rule: string,

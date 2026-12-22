@@ -27,7 +27,6 @@ import {
   explainJdeCallFailure,
   extractRolesFromF95921Reply,
   filterRowsByQbe,
-  createMemoryStackRuntimeEnv,
   formatCellValue,
   formatJdeJulianDate,
   formatRelativeDate,
@@ -86,6 +85,7 @@ import {
   selectionForFinding,
 } from './studio/studio-helpers.ts'
 import { STACK_TEMPLATES } from './templates.ts'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>()

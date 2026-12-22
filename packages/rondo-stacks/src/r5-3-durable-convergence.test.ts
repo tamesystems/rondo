@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import {
   buildTransactionExecutionEnvelope,
   bulkLedgerScopeKey,
-  createMemoryStackRuntimeEnv,
   createStackMutationJournalStore,
   discardOfflineEntryAsync,
   enqueueOfflineMutationAsync,
@@ -39,6 +38,7 @@ import {
 } from './run-plan.ts'
 import { createRunPlanAsync, projectScopeRunsAsync } from './run-store.ts'
 import { runStackScript } from './script-runner.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function makeEnvWithStorage(options?: {
   readonly backing?: Map<string, string>

@@ -3,7 +3,6 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
 import { buildSessionExecutionEnvelope } from './execution-envelope.ts'
 import {
   DEFAULT_STACK_CATALOG_CONFIG,
@@ -14,6 +13,7 @@ import {
 } from './jde-catalog.ts'
 import { generateEd25519SigningKeyPair, verifySignedStackEnvelope } from './spec-signing.ts'
 import type { StackSpec } from './spec.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 const SPEC: StackSpec = {
   version: 1,

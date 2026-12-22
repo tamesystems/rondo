@@ -7,7 +7,6 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
 import {
-  createMemoryStackRuntimeEnv,
   createMemoryTagBridge,
   findBadQualityTagsForCall,
   normalizeTagQuality,
@@ -15,6 +14,7 @@ import {
   type StackSpec,
   type TagQuality,
 } from './core.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 // Model-Based Testing (@xstate/test v2 + XState v6) for Ignition Perspective SCADA Safety:
 // Proves OPC-UA tag quality (`bad`, `uncertain`) and Gateway disconnect ALWAYS block JDE

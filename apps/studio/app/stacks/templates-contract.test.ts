@@ -7,7 +7,6 @@ import {
   type OrchestrationStepNode,
 } from '@tamesystems/rondo-orchestrator/core'
 import {
-  createMemoryStackRuntimeEnv,
   hasLintErrors,
   lintStackSpec,
   parseStackSpec,
@@ -16,6 +15,7 @@ import {
 
 import { createOfflineEnterpriseOne } from './dev-mock.ts'
 import { STACK_TEMPLATES } from './templates.ts'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 // Automated contract guard verifying that every shipped Studio template and Orchestrator offline
 // fixture stays lint-clean, loads realistic rows against the offline mock server, and never

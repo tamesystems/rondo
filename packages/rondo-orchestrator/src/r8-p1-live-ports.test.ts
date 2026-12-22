@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import {
-  createMemoryStackRuntimeEnv,
   dispatchPreparedMutation,
   listUnresolvedStudioClaims,
   resolveStudioDurableJournalStore,
   type JournalStore,
 } from '@tamesystems/rondo-stacks/core'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 import {
   admitLiveExecution,
@@ -19,6 +19,7 @@ import {
 } from './core.ts'
 
 vi.mock('@tamesystems/rondo-stacks/core', { spy: true })
+vi.mock('@tamesystems/rondo-stacks/testing', { spy: true })
 
 const hostOrigin = 'https://ais-dv.example.invalid:7077'
 const user = { userId: 'JDE_DEV', environment: 'JDV920' }

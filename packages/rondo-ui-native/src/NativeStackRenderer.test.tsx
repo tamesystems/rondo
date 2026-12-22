@@ -3,12 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root, type TestInstance } from 'test-renderer'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import {
-  createMemoryStackRuntimeEnv,
-  readBulkLedgerAsync,
-  StackSession,
-  type StackSpec,
-} from '@tamesystems/rondo-stacks/core'
+import { readBulkLedgerAsync, StackSession, type StackSpec } from '@tamesystems/rondo-stacks/core'
 
 import {
   buildNativePalette,
@@ -21,6 +16,7 @@ import {
   SignatureField,
   type OperatorFeedbackKind,
 } from './index.ts'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

@@ -1,14 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import {
-  createMemoryStackRuntimeEnv,
-  lintStackSpec,
-  parseStackSpec,
-  StackSession,
-} from '@tamesystems/rondo-stacks'
+import { lintStackSpec, parseStackSpec, StackSession } from '@tamesystems/rondo-stacks'
 
 import { createOfflineEnterpriseOne } from './dev-mock.ts'
 import { STACK_TEMPLATES } from './templates.ts'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 const LIGHTHOUSE_IDS = [
   'ba-customer-onboarding',

@@ -9,9 +9,9 @@ import {
   parseLocationValue,
 } from './geo.ts'
 import { parseGs1Barcode } from './scan.ts'
-import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
 import { parseStackSpec, type FormFieldSpec, type StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function gs1Fixture(accumulateSuffix?: string) {
   const scanField: FormFieldSpec = {

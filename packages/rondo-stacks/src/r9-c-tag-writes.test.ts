@@ -3,7 +3,6 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
-  createMemoryStackRuntimeEnv,
   mutationCheckpointTokenOf,
   StackSession,
   type StackRuntimeEnv,
@@ -11,6 +10,7 @@ import {
   type StackTagBridge,
   type TagWriteResult,
 } from './core.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 // R9 backlog items 9 & 10 (M1, M2): PLC tag writes through Ignition Gateway must report success
 // only after positive Gateway acknowledgement, and must claim durably before dispatch so an

@@ -1,5 +1,4 @@
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
-import { defaultStackRuntimeEnv } from './bulk-recovery.ts'
 
 // Revisioned, scope-isolated durable draft persistence for `meta.draft`.
 // Keyed strictly by canonical `StackScopeKey` (`env|userId|branchPlant|stackId[|docScope]`)
@@ -74,7 +73,7 @@ function parseDraftRecord(raw: string, expectedScopeKey: string): StackDraftReco
 /** Reads and validates a scoped draft record, quarantining unreadable JSON blobs instead of discarding silently. */
 export async function readStackDraftAsync(
   scopeKey: string,
-  env: StackRuntimeEnv = defaultStackRuntimeEnv(undefined, 'read-only'),
+  env: StackRuntimeEnv,
 ): Promise<DraftReadResult> {
   const storage = env.storage()
   if (storage === undefined) {
@@ -110,9 +109,9 @@ export async function writeStackDraftAsync(options: {
   readonly expectedRevision: number
   readonly revisioned?: boolean | undefined
   readonly maxBytes?: number | undefined
-  readonly env?: StackRuntimeEnv | undefined
+  readonly env: StackRuntimeEnv
 }): Promise<DraftWriteResult> {
-  const env = options.env ?? defaultStackRuntimeEnv(undefined, 'read-only')
+  const { env } = options
   const storage = env.storage()
   if (storage === undefined) {
     return {
@@ -155,10 +154,7 @@ export async function writeStackDraftAsync(options: {
 }
 
 /** Clears the persisted draft for `scopeKey`. */
-export async function clearStackDraftAsync(
-  scopeKey: string,
-  env: StackRuntimeEnv = defaultStackRuntimeEnv(undefined, 'read-only'),
-): Promise<void> {
+export async function clearStackDraftAsync(scopeKey: string, env: StackRuntimeEnv): Promise<void> {
   const storage = env.storage()
   if (storage === undefined) {
     return

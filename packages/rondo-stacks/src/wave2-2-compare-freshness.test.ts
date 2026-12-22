@@ -2,7 +2,7 @@ import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host
 import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { createMemoryStackRuntimeEnv, type MutationCheckpoint } from './bulk-recovery.ts'
+import { type MutationCheckpoint } from './bulk-recovery.ts'
 import {
   compareRows,
   evaluateReconcileEvidence,
@@ -12,6 +12,7 @@ import {
 import { lintStackSpec } from './lint.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 describe('Wave 2.2: Unified compare primitive (freshness guard + bounded read-back evidence)', () => {
   it('detects truncated AIS replies (moreRecords / nextPageLink) as inconclusive and preserves leading zeros', () => {

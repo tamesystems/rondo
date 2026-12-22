@@ -301,8 +301,6 @@ export function defaultStackRuntimeEnv(
   }
 }
 
-const DEFAULT_ENV = defaultStackRuntimeEnv('default', 'read-only')
-
 function requestLock<T>(
   lockName: string,
   locks: StackLockManager,
@@ -348,7 +346,7 @@ function bulkLockName(scope: EffectScopeInput): string {
 export async function holdStackBulkLock<T>(
   scope: EffectScopeInput,
   task: () => Promise<T>,
-  env: StackRuntimeEnv = DEFAULT_ENV,
+  env: StackRuntimeEnv,
 ): Promise<BulkLockResult<T>> {
   const granted = async () => ({ kind: 'finished' as const, value: await task() })
   const locks = env.locks()
@@ -363,7 +361,7 @@ export async function holdStackBulkLock<T>(
 export async function readWhileBulkIdle<T>(
   scope: EffectScopeInput,
   read: () => T | Promise<T>,
-  env: StackRuntimeEnv = DEFAULT_ENV,
+  env: StackRuntimeEnv,
 ): Promise<T | undefined> {
   const locks = env.locks()
   if (locks === undefined) {
@@ -417,7 +415,7 @@ export interface ResolveBulkLedgerOptions {
   readonly currentEnvelope?: SessionExecutionEnvelope | undefined
   readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
   readonly message?: string | undefined
-  readonly env?: StackRuntimeEnv | undefined
+  readonly env: StackRuntimeEnv
 }
 
 function assertReconcileEnvelopesMatch(options: {
@@ -542,7 +540,7 @@ type RecoveryResult<Payload> =
 export async function resolveBulkLedgerAsync(
   options: ResolveBulkLedgerOptions,
 ): Promise<RecoveryResult<BulkLedgerPayload>> {
-  const env = options.env ?? DEFAULT_ENV
+  const { env } = options
   const token = bulkLedgerTokenOf(options.ledger)
   if (token === undefined) {
     throw new AttemptConflictError(
@@ -590,7 +588,7 @@ export async function resolveBulkLedgerAsync(
  */
 export function readBulkLedger(
   scope: EffectScopeInput,
-  env: StackRuntimeEnv = DEFAULT_ENV,
+  env: StackRuntimeEnv,
 ): BulkLedgerRecord | undefined {
   const specId = effectScopeSpecId(scope)
   if (specId === '' || env.journalStore !== undefined) {
@@ -620,7 +618,7 @@ export function readBulkLedger(
  */
 export async function readBulkLedgerAsync(
   scope: EffectScopeInput,
-  env: StackRuntimeEnv = DEFAULT_ENV,
+  env: StackRuntimeEnv,
 ): Promise<BulkLedgerRecord | undefined> {
   const specId = effectScopeSpecId(scope)
   if (specId === '') {
@@ -666,7 +664,7 @@ export interface ResolveMutationCheckpointOptions {
   readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
   readonly evidence?: unknown
   readonly message?: string | undefined
-  readonly env?: StackRuntimeEnv | undefined
+  readonly env: StackRuntimeEnv
 }
 
 function resolveCheckpointAttestVerdict(
@@ -714,7 +712,7 @@ function assertValidCheckpointVerdict(
 export async function resolveMutationCheckpointAsync(
   options: ResolveMutationCheckpointOptions,
 ): Promise<RecoveryResult<MutationCheckpointPayload>> {
-  const env = options.env ?? DEFAULT_ENV
+  const { env } = options
   const token = mutationCheckpointTokenOf(options.checkpoint)
   if (token === undefined) {
     throw new AttemptConflictError(
@@ -830,7 +828,7 @@ function inspectTagCheckpointsSync(
  */
 export function inspectMutationCheckpointSync(
   scope: EffectScopeInput,
-  env: StackRuntimeEnv = DEFAULT_ENV,
+  env: StackRuntimeEnv,
   filter?: CheckpointReadFilter,
 ): SyncMutationCheckpointInspection {
   const specId = effectScopeSpecId(scope)
@@ -869,7 +867,7 @@ export function inspectMutationCheckpointSync(
  */
 export function readMutationCheckpoint(
   scope: EffectScopeInput,
-  env: StackRuntimeEnv = DEFAULT_ENV,
+  env: StackRuntimeEnv,
   filter?: CheckpointReadFilter,
 ): MutationCheckpoint | undefined {
   const inspected = inspectMutationCheckpointSync(scope, env, filter)
@@ -883,7 +881,7 @@ export function readMutationCheckpoint(
  */
 export async function readMutationCheckpointAsync(
   scope: EffectScopeInput,
-  env: StackRuntimeEnv = DEFAULT_ENV,
+  env: StackRuntimeEnv,
   filter?: CheckpointReadFilter,
 ): Promise<MutationCheckpoint | undefined> {
   const specId = effectScopeSpecId(scope)

@@ -7,7 +7,6 @@ import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
 import {
   buildStackScopeKey,
-  createMemoryStackRuntimeEnv,
   createStackMutationJournalStore,
   EFFECT_SCOPE_KEY_PREFIX,
   EFFECT_SCOPE_KEY_VERSION,
@@ -32,6 +31,7 @@ import {
 } from './core.ts'
 import type { PersistedRunPlan } from './run-plan.ts'
 import { createRunPlanAsync, projectScopeRunsAsync } from './run-store.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function makePlan(runId: string, specId: string): PersistedRunPlan {
   return {

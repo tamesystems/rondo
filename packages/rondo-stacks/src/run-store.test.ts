@@ -11,7 +11,7 @@ import { createMemoryCasKv } from '@tamesystems/durable-effects/testing'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { createMemoryBlobStore, releaseBlobOwnerBestEffort } from './blob-store.ts'
+import { releaseBlobOwnerBestEffort } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import type { EvalContext } from './eval.ts'
 import {
@@ -54,6 +54,7 @@ import {
 } from './run-store.ts'
 import { effectScopeKey, type EffectScopeInput } from './scope-key.ts'
 import type { StackSpec, TransactionSpec } from './spec.ts'
+import { createMemoryBlobStore } from './testing.ts'
 
 function createTrackingCasKv() {
   const inner = createMemoryCasKv()

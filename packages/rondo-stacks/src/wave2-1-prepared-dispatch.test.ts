@@ -2,11 +2,7 @@ import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it } from 'vite-plus/test'
 
-import {
-  createMemoryStackRuntimeEnv,
-  readMutationCheckpointAsync,
-  type StackRuntimeEnv,
-} from './bulk-recovery.ts'
+import { readMutationCheckpointAsync, type StackRuntimeEnv } from './bulk-recovery.ts'
 import {} from './mutation-checkpoint-journal.ts'
 import {
   createPreparedDispatchUnit,
@@ -15,6 +11,7 @@ import {
 } from './prepared-dispatch.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function createTestSpec(): StackSpec {
   return {

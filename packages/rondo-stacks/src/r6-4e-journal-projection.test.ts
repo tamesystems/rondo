@@ -9,7 +9,6 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   buildForEachProjectedOutput,
   captureProjectedStepOutput,
-  createMemoryStackRuntimeEnv,
   projectRun,
   recoverInterruptedRunsAsync,
   resolveBlobStore,
@@ -43,6 +42,7 @@ import {
   stageForEachUnitManifestAsync,
 } from './run-store.ts'
 import type { StackSpec, TransactionStepSpec } from './spec.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function makeEnv(nowMs = 1_780_000_000_000): {
   readonly env: StackRuntimeEnv

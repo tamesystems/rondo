@@ -6,7 +6,6 @@ import { describe, expect, it } from 'vite-plus/test'
 import { MEDIA_OBJECT_UPLOAD_SERVICE, type EnterpriseOne } from '@tamesystems/rondo-host'
 
 import {
-  createMemoryBlobStore,
   createStackMutationJournalStore,
   lintStackSpec,
   parseStackSpec,
@@ -19,6 +18,7 @@ import {
 import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
 import { buildPersistedRunPlan } from './run-plan.ts'
 import { createRunPlanAsync } from './run-store.ts'
+import { createMemoryBlobStore } from './testing.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)

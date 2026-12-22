@@ -4,7 +4,6 @@ import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
-  createMemoryStackRuntimeEnv,
   mutationCheckpointTokenOf,
   readMutationCheckpointAsync,
   resolveMutationCheckpointAsync,
@@ -19,6 +18,7 @@ import {
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 async function dispatchUncertainCheckpoint(
   env: StackRuntimeEnv,

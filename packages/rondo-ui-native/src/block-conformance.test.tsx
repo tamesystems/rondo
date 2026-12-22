@@ -6,7 +6,6 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
-  createMemoryStackRuntimeEnv,
   StackSession,
   type ApprovalPolicySpec,
   type StackBlock,
@@ -15,6 +14,7 @@ import {
 
 import { renderNativeBlock, type NativeBlockCallbacks } from './NativeStackBlocks.tsx'
 import { NativeThemeProvider } from './theme.tsx'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

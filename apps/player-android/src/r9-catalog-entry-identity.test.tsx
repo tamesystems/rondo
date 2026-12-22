@@ -7,7 +7,6 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { browseResponse, createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import {
   DEFAULT_STACK_CATALOG_CONFIG,
-  createMemoryStackRuntimeEnv,
   generateEd25519SigningKeyPair,
   signStackSpecEd25519,
   type StackSpec,
@@ -16,6 +15,7 @@ import {
 import { AndroidPlayerApp } from './App.tsx'
 import type { SecureKeyValueStore } from './auth/secure-session.ts'
 import { loadAndroidJdeCatalog } from './catalog.ts'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

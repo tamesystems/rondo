@@ -12,13 +12,13 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import {
   compileLabelPrintIntent,
   compileOrchestrationWriteIntent,
-  createMemoryStackRuntimeEnv,
   executeIntent,
   mutationCheckpointTokenOf,
   StackSession,
   type StackRuntimeEnv,
   type StackSpec,
 } from './core.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function printSpec(): StackSpec {
   return {

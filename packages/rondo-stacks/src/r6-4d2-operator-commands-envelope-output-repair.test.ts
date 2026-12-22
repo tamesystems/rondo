@@ -8,7 +8,6 @@ import {
   bulkLedgerTokenOf,
   buildSessionExecutionEnvelope,
   buildTransactionExecutionEnvelope,
-  createMemoryStackRuntimeEnv,
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
   mutationCheckpointTokenOf,
@@ -22,6 +21,7 @@ import {
 } from './core.ts'
 import { buildPersistedRunPlan } from './run-plan.ts'
 import { createRunPlanAsync, recoverProjectedRunsAsync } from './run-store.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function makeEnv(targetIdentity = 'ais-prod-a'): {
   readonly env: StackRuntimeEnv

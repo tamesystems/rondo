@@ -6,7 +6,6 @@ import {
   applyJargonLabelsToColumns,
   bulkLedgerTokenOf,
   classifyJdeOutcome,
-  createMemoryStackRuntimeEnv,
   createStarterStack,
   defaultStackRuntimeEnv,
   deleteSavedQuery,
@@ -38,6 +37,7 @@ import {
   type StackSpec,
   type StackStorage,
 } from './core.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 const ctx: EvalContext = {
   state: {

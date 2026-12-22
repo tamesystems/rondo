@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
-import { createMemoryStackRuntimeEnv, StackRenderer, type StackSpec } from './index.ts'
+import { StackRenderer, type StackSpec } from './index.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)

@@ -10,10 +10,11 @@ import {
   MEDIA_OBJECT_UPLOAD_SERVICE,
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
-import { createMemoryStackRuntimeEnv, type StackSpec } from '@tamesystems/rondo-stacks/core'
+import { type StackSpec } from '@tamesystems/rondo-stacks/core'
 
 import { NativeStackRenderer } from './NativeStackRenderer.tsx'
 import { NativeThemeProvider } from './theme.tsx'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

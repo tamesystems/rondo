@@ -16,10 +16,10 @@ import {
 } from '@tamesystems/rondo-host'
 
 import { createWatchlistAlertMonitor } from './alerts.ts'
-import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
 import { lintStackSpec } from './lint.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function createFormServiceSpec(): StackSpec {
   return {

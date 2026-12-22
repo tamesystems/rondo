@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
   computeRolloutBucket,
-  createMemoryStackRuntimeEnv,
   encodeSignatureRasterPng,
   lintStackSpec,
   type StackSpec,
@@ -35,6 +34,7 @@ import {
   speakExpoText,
   subscribeHardwareKeys,
 } from './hardware/device-bridges.ts'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

@@ -9,7 +9,6 @@ import { createMemoryCasKv } from '@tamesystems/durable-effects/testing'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { createMemoryBlobStore } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import { evaluateExpr, evaluateText, type EvalContext } from './eval.ts'
 import {
@@ -52,6 +51,7 @@ import {
 } from './run-plan.ts'
 import { effectScopeKey, type EffectScopeInput } from './scope-key.ts'
 import type { StackSpec, TransactionSpec } from './spec.ts'
+import { createMemoryBlobStore } from './testing.ts'
 
 function createFixture() {
   const casKv = createMemoryCasKv()

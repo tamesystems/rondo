@@ -5,11 +5,12 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
-import { createMemoryStackRuntimeEnv, type StackSpec } from '@tamesystems/rondo-stacks/core'
+import { type StackSpec } from '@tamesystems/rondo-stacks/core'
 import { NativeStackRenderer, NativeThemeProvider } from '@tamesystems/rondo-ui-native'
 
 import { AndroidPlayerApp } from './App.tsx'
 import { parseOperatorBadge } from './auth/ShiftHandoffSheet.tsx'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

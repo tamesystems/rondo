@@ -3,10 +3,9 @@ import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { computeBlobContentId, createMemoryBlobStore } from './blob-store.ts'
+import { computeBlobContentId } from './blob-store.ts'
 import {
   buildSessionExecutionEnvelope,
-  createMemoryStackRuntimeEnv,
   StackSession,
   type StackLockManager,
   type StackRuntimeEnv,
@@ -17,6 +16,7 @@ import {
   type TagWriteResult,
 } from './core.ts'
 import { bulkLedgerScopeKey } from './mutation-checkpoint-journal.ts'
+import { createMemoryBlobStore, createMemoryStackRuntimeEnv } from './testing.ts'
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void

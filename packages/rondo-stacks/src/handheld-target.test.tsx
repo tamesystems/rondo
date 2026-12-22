@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   classifyScannedBarcode,
-  createMemoryStackRuntimeEnv,
   evaluateScanSubmission,
   lintStackSpec,
   resolveStackTargets,
@@ -13,6 +12,7 @@ import {
   type StackSpec,
 } from './core.ts'
 import { StackRenderer } from './StackRenderer.tsx'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)

@@ -5,13 +5,7 @@ import {
 } from '@tamesystems/durable-effects'
 import { describe, expect, it } from 'vite-plus/test'
 
-import {
-  createMemoryStackRuntimeEnv,
-  type StackLockManager,
-  type StackRuntimeEnv,
-  type StackStorage,
-} from './bulk-recovery.ts'
-import { createMemoryBlobStore } from './blob-store.ts'
+import { type StackLockManager, type StackRuntimeEnv, type StackStorage } from './bulk-recovery.ts'
 import { invokeMutation, invokeQuery } from './invoke-binding.ts'
 import { enqueueOfflineMutationAsync, flushOfflineQueueAsync } from './offline-queue.ts'
 import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
@@ -20,6 +14,7 @@ import { createRunPlanAsync } from './run-store.ts'
 import type { StackSpec, TransactionSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
 import { executeJournalRun } from './transaction-runner.ts'
+import { createMemoryBlobStore, createMemoryStackRuntimeEnv } from './testing.ts'
 
 function createDeferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void

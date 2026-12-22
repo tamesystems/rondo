@@ -2,9 +2,10 @@ import { JdeError } from '@tamesystems/jde-wire'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { createMemoryStackRuntimeEnv, type StackRuntimeEnv } from './bulk-recovery.ts'
+import { type StackRuntimeEnv } from './bulk-recovery.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function createPickPackSpec(): StackSpec {
   return {

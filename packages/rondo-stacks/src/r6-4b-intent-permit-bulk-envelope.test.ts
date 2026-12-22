@@ -25,7 +25,6 @@ import {
   compileMediaObjectUploadIntent,
   compileOrchestrationWriteIntent,
   compileUbeSubmitIntent,
-  createMemoryStackRuntimeEnv,
   executeIntent,
   invokeMutation,
   readBulkLedgerAsync,
@@ -40,6 +39,7 @@ import {
 import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
 import { buildPersistedRunPlan } from './run-plan.ts'
 import { createRunPlanAsync } from './run-store.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function makeStrictEnv(targetIdentity?: string): {
   readonly env: StackRuntimeEnv

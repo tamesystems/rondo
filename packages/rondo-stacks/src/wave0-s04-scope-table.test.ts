@@ -3,7 +3,6 @@ import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
-  createMemoryStackRuntimeEnv,
   decodeTableFilterOption,
   encodeTableFilterOption,
   findActiveHotkeyButton,
@@ -17,6 +16,7 @@ import {
   type StackBlock,
   type StackSpec,
 } from './core.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 describe('Wave 0 S0.4 — active interaction scope, FIFO scan queue, and shared resolveTableView', () => {
   it('skips hidden/disabled scan fields and respects active split/tab slot scope', () => {

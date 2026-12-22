@@ -14,7 +14,6 @@ import {
   buildOrchestrationPayload,
   checkScriptRuntimeSupport,
   computeChartSeries,
-  createMemoryStackRuntimeEnv,
   detectReplyShape,
   evaluatePredicate,
   lintStackSpec,
@@ -28,6 +27,7 @@ import {
   type StackStorage,
 } from './index.ts'
 import { runStackScript } from './script-runner.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)

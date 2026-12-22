@@ -6,11 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { uiStateKey } from './block-viewmodels.ts'
 import { renderTableBlock } from './blocks/TableBlock.tsx'
 import type { BlockCallbacks } from './blocks/block-types.ts'
-import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
 import type { EvalContext } from './eval.ts'
 import type { StackBlock, StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
 import { collectTableValidationErrors } from './table-utils.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 const sheetProto = CSSStyleSheet.prototype as unknown as {
   insertRule: (rule: string, index?: number) => number

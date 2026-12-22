@@ -5,11 +5,11 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   applyCollectionAction,
   buildRowIdentityKey,
-  createMemoryStackRuntimeEnv,
   parseStackSpec,
   StackSession,
   type StackSpec,
 } from './core.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 describe('Wave 1.1 — keyed collection actions and revisioned durable drafts (meta.draft)', () => {
   it('supports append/reject, upsert/decimal-merge, patch, remove, clear, and max caps preserving leading zeros', () => {

@@ -22,7 +22,6 @@ import {
   bindingResultToDispatchResult,
   classifyThrown,
   compileBindingWriteIntent,
-  createMemoryStackRuntimeEnv,
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
   hasNotSentEvidence,
@@ -38,11 +37,11 @@ import {
   type StackRuntimeEnv,
   type StackSpec,
 } from './core.ts'
-import { createMemoryBlobStore } from './blob-store.ts'
 import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
 import { buildPersistedRunPlan } from './run-plan.ts'
 import { createRunPlanAsync } from './run-store.ts'
 import { executeJournalRun } from './transaction-runner.ts'
+import { createMemoryBlobStore, createMemoryStackRuntimeEnv } from './testing.ts'
 
 function makeStrictEnv(): {
   readonly env: StackRuntimeEnv

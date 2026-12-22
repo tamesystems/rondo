@@ -6,11 +6,11 @@ import { browseResponse, createFakeOrchestrationClient } from '@tamesystems/rond
 
 import {
   buildSessionExecutionEnvelope,
-  createMemoryStackRuntimeEnv,
   HELD_ORDERS_STACK,
   StackRenderer,
   type StackSpec,
 } from './index.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)

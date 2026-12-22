@@ -3,13 +3,13 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { StackStorage } from './bulk-recovery.ts'
 import {
   BlobCollisionError,
-  createMemoryBlobStore,
   createStorageBlobStore,
   type BlobContentFingerprint,
   type BlobOwner,
   type BlobUploadInput,
   type StackBlobStore,
 } from './blob-store.ts'
+import { createMemoryBlobStore } from './testing.ts'
 
 // Shared conformance suite for every `StackBlobStore` implementation. Every adapter must register
 // in `BLOB_STORE_ADAPTERS`; `scripts/architecture.test.ts` fails when a new `create*BlobStore`

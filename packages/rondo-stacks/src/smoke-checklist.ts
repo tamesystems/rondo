@@ -1,6 +1,12 @@
+import {
+  CheckpointWriteError,
+  createInProcessDispatchOwnership,
+  createJournalStore,
+  type CasKv,
+} from '@tamesystems/durable-effects'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 
-import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
+import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import { hasLintErrors, lintStackSpec } from './lint.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
@@ -48,14 +54,40 @@ function countInitialCardReadLookups(spec: StackSpec): number {
   return onEnterCount + resourceCount
 }
 
+const READ_ONLY_SMOKE_CAS_KV: CasKv = {
+  get: async () => null,
+  list: async () => [],
+  cas: async (key) => {
+    throw new CheckpointWriteError(
+      'Smoke checklist runs in strict read-only mode and refuses durable writes.',
+      { scopeKey: key },
+    )
+  },
+}
+
+function createSmokeChecklistRuntimeEnv(): StackRuntimeEnv {
+  return {
+    ownerId: 'smoke-checklist',
+    now: () => Date.now(),
+    locks: () => undefined,
+    storage: () => undefined,
+    journalStore: createJournalStore(
+      READ_ONLY_SMOKE_CAS_KV,
+      createInProcessDispatchOwnership(),
+      'strict',
+    ),
+    mutationDurability: 'strict',
+    effectMode: 'read-only',
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clearTimeout: (handle) => globalThis.clearTimeout(handle),
+  }
+}
+
 async function runOnEnterScenario(
   spec: StackSpec,
   e1: EnterpriseOne,
 ): Promise<{ readonly session: StackSession; readonly error?: string | undefined }> {
-  const session = new StackSession(
-    () => {},
-    createMemoryStackRuntimeEnv(undefined, { effectMode: 'read-only' }),
-  )
+  const session = new StackSession(() => {}, createSmokeChecklistRuntimeEnv())
   try {
     session.sync(spec, e1)
     session.startCurrentCard()

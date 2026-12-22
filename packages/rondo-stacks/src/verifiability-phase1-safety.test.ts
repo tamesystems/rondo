@@ -11,7 +11,6 @@ import {
   canonicalKeyScalar,
   classifyJdeMutationOutcome,
   compareRows,
-  createMemoryStackRuntimeEnv,
   createPreparedDispatchUnit,
   createStackMutationJournalStore,
   dispatchPreparedMutation,
@@ -26,6 +25,7 @@ import {
   UNSPECIFIED_BRANCH_PLANT,
   type StackSpec,
 } from './core.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
   it('never confirms reconciliation rows whose identity keys are missing or blank', () => {

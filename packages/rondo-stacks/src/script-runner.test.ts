@@ -3,14 +3,9 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
-import {
-  createMemoryStackRuntimeEnv,
-  HELD_ORDERS_STACK,
-  lintStackSpecDeep,
-  type StackScript,
-  type StackSpec,
-} from './core.ts'
+import { HELD_ORDERS_STACK, lintStackSpecDeep, type StackScript, type StackSpec } from './core.ts'
 import { compileStackScript, runStackScript } from './script-runner.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 describe('confined Psychoscript Level 4 runner', () => {
   it('blocks ambient browser/network/eval access inside guest scripts', async () => {

@@ -53,7 +53,6 @@ export {
 export {
   BlobCollisionError,
   computeBlobContentId,
-  createMemoryBlobStore,
   createStorageBlobStore,
   resolveBlobStore,
   type BlobContentFingerprint,

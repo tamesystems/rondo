@@ -22,7 +22,6 @@ import {
   compileMediaObjectUploadIntent,
   compileOrchestrationWriteIntent,
   compileUbeSubmitIntent,
-  createMemoryStackRuntimeEnv,
   executeIntent,
   invokeMutation,
   invokeQuery,
@@ -34,7 +33,6 @@ import {
   type StackRuntimeEnv,
   type StackSpec,
 } from './core.ts'
-import { createMemoryBlobStore } from './blob-store.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
 import { transactionStepScopeKey, transactionSubUnitScopeKey } from './mutation-journal.ts'
@@ -46,6 +44,7 @@ import {
 } from './run-store.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 import { executeJournalRun } from './transaction-runner.ts'
+import { createMemoryBlobStore, createMemoryStackRuntimeEnv } from './testing.ts'
 
 function makeStrictEnv(): {
   readonly env: StackRuntimeEnv

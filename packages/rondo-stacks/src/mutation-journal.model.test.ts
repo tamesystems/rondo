@@ -6,7 +6,6 @@ import { createMachine, types } from 'xstate'
 
 import {
   classifyBindingOutcome,
-  createMemoryBlobStore,
   createStackMutationJournalStore,
   executeJournalRun,
   transactionStepScopeKey,
@@ -23,6 +22,7 @@ import {
   projectScopeRunsAsync,
   recoverProjectedRunsAsync,
 } from './run-store.ts'
+import { createMemoryBlobStore } from './testing.ts'
 
 // Model-Based Testing (@xstate/test v2 + XState v6) + 30-seed DST for the Wave 2 MutationJournal:
 // Proves every durable client Saga invariant:
