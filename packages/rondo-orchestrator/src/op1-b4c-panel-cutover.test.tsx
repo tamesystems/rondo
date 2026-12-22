@@ -713,7 +713,7 @@ describe('op1-b4c-b5c-b6c-panel-cutover', () => {
     ).toBe(true)
   })
 
-  it('AT2: ComponentEditorPanel.tsx deletes legacy renderConnectorEditor, renderCustomEditor, and shared renderNotificationEditor and cleanly separates the message editor from the notification editor', () => {
+  it('AT2: ComponentEditorPanel.tsx deletes legacy renderConnectorEditor, renderCustomEditor, and shared renderNotificationEditor and cleanly separates case message from case notification', () => {
     const source = readFileSync(resolve(import.meta.dirname, 'ComponentEditorPanel.tsx'), 'utf8')
     expect(source).not.toContain('renderConnectorEditor')
     expect(source).not.toContain('renderCustomEditor')
