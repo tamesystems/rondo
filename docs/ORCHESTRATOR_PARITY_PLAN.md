@@ -152,11 +152,11 @@ Goal: Dedicated editors for the remaining 6 P1 families. Promoted all 6 families
 
 Goal: Operational parity with native Studio Tools menu and safe lifecycle management.
 
-- [ ] **Lifecycle & Permissions Matrix** — Handle empty, denied, inactive, shared, personal, reserved, pending, and conflict states; preserve all 175 IDs in authoring pickers; support OMW project (`tokenProjectName`) & full notes list/sequence; verify per-user action security (`udo/getActionSecurity`).
-- [ ] **Native ZIP Import / Export** — Distinguish native Studio ZIP import/export (`import.js` protocol, Export by Category + Include Dependencies) from Git review bundles.
-- [ ] **Live Scheduler & Service/Job Views** — Wire `scheduler/getSchedulerData` showing live status, service list, and autostart columns; distinguish live server state from offline sample state.
-- [ ] **Live Environment Compare & Capability-Aware Tools Launcher** — Two explicit connection endpoints for Environment Compare; native Tools menu launcher destinations with SSO-safe origin/OID handling.
-- [ ] **Debugger Protocol Alignment** — Align interactive debugger stepping, breakpoints, and variable inspection with native Studio endpoints and execution guard.
+- [x] **Lifecycle & Permissions Matrix** (`144ecbc`, `75e879c`, `ef6e8bc`) — Handle empty, denied, inactive, shared, personal, reserved, pending, and conflict states; preserve all 175 IDs in authoring pickers; support OMW project (`tokenProjectName`) & full notes list/sequence; verify per-user action security (`udo/getActionSecurity`) and confirmed Studio environments.
+- [x] **Native ZIP Import / Export** (`9a7bdca`, `ce63759`, `aa3bfdf`) — Distinguish native Studio ZIP import/export (`import.js` protocol, Export by Category + Include Dependencies) from Git review bundles and route guarded two-phase imports through the durable Studio write gateway.
+- [x] **Live Scheduler & Service/Job Views** (`05ea4d6`, `cbef78b`) — Wire `scheduler/getSchedulerData` showing live status, service list, and autostart columns; distinguish live server state from offline sample state.
+- [x] **Live Environment Compare & Capability-Aware Tools Launcher** (`bdad566`, `50b5f4d`) — Two explicit connection endpoints for Environment Compare; native Tools menu launcher destinations with SSO-safe origin/OID handling.
+- [x] **Debugger Protocol Alignment** (`9a7bdca`, `4bbdd21`, `6869399`) — Align interactive debugger stepping, breakpoints, and variable inspection with native Studio endpoints, single-use reviewed execution tickets, and durable gateway dispatch.
 
 ---
 
