@@ -253,11 +253,45 @@ describe('Studio durable workflow action gateway', () => {
       gateway.runStudioDurableIntent({
         scopeKey: 'workflow-unadmitted',
         intent: baseWorkflow,
+        journalStore: createMemoryJournalStore({ durability: 'strict' }),
         admit: () => false,
         transports,
       }),
     ).rejects.toMatchObject({ dispatch: 'not-sent' })
     expect(transports.studioWorkflow.dispatchWorkflowAction).not.toHaveBeenCalled()
+
+    await expect(
+      gateway.runStudioDurableIntent({
+        scopeKey: gateway.studioScopeKey({
+          kind: 'studioWorkflowAction',
+          endpoint: 'https://ais.example.com/',
+          environment: 'jdv920',
+          username: 'jde',
+          targetId: 'WF_K0801',
+          detail: '1:activate',
+        }),
+        intent: baseWorkflow,
+        transports,
+      }),
+    ).rejects.toThrow(JdeConfigurationError)
+    expect(transports.studioWorkflow.dispatchWorkflowAction).not.toHaveBeenCalled()
+
+    const scopeA = gateway.studioScopeKey({
+      kind: 'studioImportCommit',
+      endpoint: 'https://ais.example.com/',
+      environment: 'jdv920',
+      username: 'jde',
+      targetId: 'uid-1',
+    })
+    const scopeB = gateway.studioScopeKey({
+      kind: 'studioImportCommit',
+      endpoint: 'https://ais.example.com',
+      environment: 'JDV920',
+      username: 'JDE',
+      targetId: 'uid-2',
+    })
+    expect(scopeA).not.toBe(scopeB)
+    expect(scopeA).toContain('uid-1')
 
     const rejectJournal = createMemoryJournalStore()
     const rejection = new JdeError('rejected', { dispatch: 'not-sent', message: 'Denied' })
@@ -286,5 +320,40 @@ describe('Studio durable workflow action gateway', () => {
       AttemptConflictError,
     )
     expect(settleOptions.transports.studioWorkflow.dispatchWorkflowAction).toHaveBeenCalledOnce()
+
+    const reconcileJournal = createMemoryJournalStore({ durability: 'strict' })
+    const recScope = gateway.studioScopeKey({
+      kind: 'studioWorkflowAction',
+      endpoint: 'https://ais.example.com',
+      environment: 'JDV920',
+      username: 'JDE',
+      targetId: 'WF_K0801',
+      detail: '1:activate',
+    })
+    const failingTransports = workflowPorts()
+    failingTransports.studioWorkflow.dispatchWorkflowAction.mockRejectedValueOnce(
+      new OutcomeUnknownError('Timeout'),
+    )
+    await expect(
+      gateway.runStudioDurableIntent({
+        scopeKey: recScope,
+        intent: baseWorkflow,
+        journalStore: reconcileJournal,
+        releaseOnTerminal: true,
+        transports: failingTransports,
+      }),
+    ).rejects.toThrow(OutcomeUnknownError)
+    expect(await gateway.inspectStudioUnresolvedClaim(reconcileJournal, recScope)).toMatchObject({
+      status: 'uncertain',
+    })
+    expect(
+      await gateway.reconcileStudioDurableClaim({
+        store: reconcileJournal,
+        scopeKey: recScope,
+        verdict: 'absent',
+        message: 'Verified absent in JDE.',
+      }),
+    ).toBe(true)
+    expect(await gateway.inspectStudioUnresolvedClaim(reconcileJournal, recScope)).toBeUndefined()
   })
 })

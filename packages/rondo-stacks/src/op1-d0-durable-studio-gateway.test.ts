@@ -217,10 +217,15 @@ describe('Studio durable write gateway', () => {
     expect(result).toEqual({ kind: stage.kind, receipt })
     expect(await journalStore.read(scopeKey)).toMatchObject({ status: 'confirmed' })
     await expect(
-      gateway.runStudioDurableIntent({ intent: commit, scopeKey: 'commit', transports }),
+      gateway.runStudioDurableIntent({
+        intent: commit,
+        scopeKey: 'commit',
+        journalStore,
+        transports,
+      }),
     ).resolves.toEqual({ kind: commit.kind, result: ['A', 'B'] })
     await expect(
-      gateway.runStudioDurableIntent({ intent: step, scopeKey: 'debug', transports }),
+      gateway.runStudioDurableIntent({ intent: step, scopeKey: 'debug', journalStore, transports }),
     ).resolves.toEqual({ kind: step.kind, reply: { status: 'paused' } })
   })
 
@@ -251,17 +256,55 @@ describe('Studio durable write gateway', () => {
   })
 
   it('blocks replay after a dropped Studio reply in both supplied and default journals', async () => {
-    for (const journalStore of [createMemoryJournalStore(), undefined]) {
-      const transports = ports()
-      const error = new OutcomeUnknownError('Lost the debug reply')
-      transports.studioDebug.dispatchStep.mockRejectedValue(error)
-      const options = { intent: step, scopeKey: 'lost-debug', journalStore, transports }
-      await expect(gateway.runStudioDurableIntent(options)).rejects.toBe(error)
-      if (journalStore) {
-        expect(await journalStore.read(options.scopeKey)).toMatchObject({ status: 'uncertain' })
+    const missingStorageTransports = ports()
+    await expect(
+      gateway.runStudioDurableIntent({
+        intent: step,
+        scopeKey: 'lost-debug-no-storage',
+        transports: missingStorageTransports,
+      }),
+    ).rejects.toThrow(JdeConfigurationError)
+    expect(missingStorageTransports.studioDebug.dispatchStep).not.toHaveBeenCalled()
+
+    const backing = new Map<string, string>()
+    const fakeStorage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        backing.set(key, value)
+      },
+      removeItem: (key: string) => {
+        backing.delete(key)
+      },
+      get length() {
+        return backing.size
+      },
+      key: (index: number) => [...backing.keys()][index] ?? null,
+    }
+    const previousStorage = (globalThis as { localStorage?: unknown }).localStorage
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: fakeStorage,
+      configurable: true,
+      writable: true,
+    })
+    try {
+      for (const journalStore of [createMemoryJournalStore(), undefined]) {
+        const transports = ports()
+        const error = new OutcomeUnknownError('Lost the debug reply')
+        transports.studioDebug.dispatchStep.mockRejectedValue(error)
+        const options = { intent: step, scopeKey: 'lost-debug', journalStore, transports }
+        await expect(gateway.runStudioDurableIntent(options)).rejects.toBe(error)
+        if (journalStore) {
+          expect(await journalStore.read(options.scopeKey)).toMatchObject({ status: 'uncertain' })
+        }
+        await expect(gateway.runStudioDurableIntent(options)).rejects.toThrow(AttemptConflictError)
+        expect(transports.studioDebug.dispatchStep).toHaveBeenCalledOnce()
       }
-      await expect(gateway.runStudioDurableIntent(options)).rejects.toThrow(AttemptConflictError)
-      expect(transports.studioDebug.dispatchStep).toHaveBeenCalledOnce()
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: previousStorage,
+        configurable: true,
+        writable: true,
+      })
     }
   })
 
@@ -294,7 +337,11 @@ describe('Studio durable write gateway', () => {
       CheckpointWriteError,
     )
     await expect(
-      gateway.runStudioDurableIntent({ ...options, admit: () => false }),
+      gateway.runStudioDurableIntent({
+        ...options,
+        journalStore: createMemoryJournalStore(),
+        admit: () => false,
+      }),
     ).rejects.toMatchObject({ dispatch: 'not-sent' })
     expect(transports.studioDebug.dispatchStep).not.toHaveBeenCalled()
   })

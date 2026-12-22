@@ -1,11 +1,9 @@
 import {
   checkClaimedAttemptAuthority,
   consumeClaimedAttempt,
-  createCasKeyValueJournalStore,
   parseWireJsonValue,
   runDurableEffect,
   stableBytesDigest,
-  type CasKeyValueEntry,
   type ClaimedAttempt,
   type ClaimedAttemptAuthorityCheck,
   type JournalStore,
@@ -33,6 +31,7 @@ import {
 import { hasNotSentEvidence } from './classify.ts'
 import { isTagWriteResult, type StackTagBridge, type TagWriteResult } from './ignition-tags.ts'
 import type { LabelPrinterDriver, LabelPrintReceipt, LabelPrintRequest } from './label-print.ts'
+import { resolveStudioDurableJournalStore } from './studio-durable-journal.ts'
 
 // Single intent-bound, single-use live-permit write capability for all durable remote writes
 // (Guarantee 2 / R6.4b / R6.4d-0). Every mutating orchestration, mutating Form Service, Media
@@ -1064,50 +1063,33 @@ export async function executeIntent(
   return dispatchPreparedIntent(attempt, prepared, transports.onHandoffCommitted)
 }
 
-// Share unresolved claims between calls. This fallback cannot survive a page reload.
-function createStudioMemoryJournal(): JournalStore {
-  const entries = new Map<string, CasKeyValueEntry>()
-  return createCasKeyValueJournalStore({
-    durability: 'best-effort',
-    storage: {
-      get: async (key) => entries.get(key) ?? null,
-      list: async (prefix) => [...entries.values()].filter((entry) => entry.key.startsWith(prefix)),
-      async cas(key, expected, value, options) {
-        if ((entries.get(key)?.revision ?? null) !== expected) {
-          return false
-        }
-        if (value === null) {
-          entries.delete(key)
-        } else if (options?.nextRevision !== undefined) {
-          entries.set(key, { key, value, revision: options.nextRevision })
-        } else {
-          return false
-        }
-        return true
-      },
-    },
-  })
-}
-
-const studioMemoryJournal = createStudioMemoryJournal()
-
-/** Use a stable scope for each operation. Supply a persistent CAS journal for recovery across reloads. */
+/** Use a canonical `studioScopeKey()` and persistent CAS `journalStore`; never falls back to memory. */
 export async function runStudioDurableIntent(options: {
   readonly scopeKey: string
   readonly intent: StudioWriteIntent
   readonly transports: DurableWriteTransports
   readonly journalStore?: JournalStore | undefined
   readonly admit?: (() => boolean) | undefined
+  readonly releaseOnTerminal?: boolean | undefined
 }): Promise<DurableWriteExecutionResult> {
-  const { scopeKey, transports, journalStore, admit } = options
+  const { scopeKey, transports, admit } = options
   const intent = compileStudioIntent(options.intent)
   if (!isStudioWrite(intent)) {
     throw new JdeConfigurationError('Select a Studio import, debug, or workflow action.')
   }
+  const store = resolveStudioDurableJournalStore(options.journalStore)
+  if (store === undefined) {
+    throw new JdeConfigurationError(
+      'Durable browser storage is unavailable for Studio writes. Enable site storage or provide a persistent journalStore. Nothing was sent to JD Edwards.',
+    )
+  }
   const result = await runDurableEffect({
-    store: journalStore ?? studioMemoryJournal,
-    allowBestEffortMutations: journalStore === undefined,
-    terminal: journalStore === undefined ? 'release' : 'retain',
+    store,
+    allowBestEffortMutations: false,
+    terminal:
+      options.journalStore === undefined || options.releaseOnTerminal === true
+        ? 'release'
+        : 'retain',
     scopeKey,
     payload: { intent },
     admit,

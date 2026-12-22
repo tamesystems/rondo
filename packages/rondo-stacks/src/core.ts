@@ -780,6 +780,16 @@ export {
   type UbeSubmitWriteIntent,
 } from './durable-write-capability.ts'
 export {
+  inspectStudioUnresolvedClaim,
+  listUnresolvedStudioClaims,
+  reconcileStudioDurableClaim,
+  resolveStudioDurableJournalStore,
+  studioScopeKey,
+  type StudioDurableIntentKind,
+  type StudioScopeKeyInput,
+} from './studio-durable-journal.ts'
+export type { JournalStore } from '@tamesystems/durable-effects'
+export {
   toReadOnlyClient,
   type ReadOnlyFormServiceRequest,
   type ReadOnlyOrchestrationClient,
