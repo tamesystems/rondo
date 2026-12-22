@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import {
   AttemptConflictError,
   createInProcessDispatchOwnership,
@@ -580,6 +582,482 @@ describe('R6.4e-1 — Per-entry offline FIFO records, CasKv ifMatch CAS, and loc
         expect(synced.remaining).toEqual([])
       }
       expect(ctx.rmwLocks()).toEqual([])
+    }
+  })
+})
+
+function createDeferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
+function createExclusiveLockManager() {
+  const held = new Set<string>()
+  const requests: { readonly name: string; readonly ifAvailable?: boolean | undefined }[] = []
+  const waiters = new Map<string, Array<() => void>>()
+
+  const release = (name: string) => {
+    held.delete(name)
+    const queue = waiters.get(name)
+    const next = queue?.shift()
+    if (next !== undefined) {
+      next()
+    }
+  }
+
+  const locks: StackLockManager = {
+    async request<T>(
+      name: string,
+      options: { readonly ifAvailable?: boolean | undefined },
+      callback: (lock: object | null) => Promise<T> | T,
+    ): Promise<T> {
+      requests.push({ name, ifAvailable: options.ifAvailable })
+      if (held.has(name)) {
+        if (options.ifAvailable === true) {
+          return await callback(null)
+        }
+        await new Promise<void>((res) => {
+          const queue = waiters.get(name) ?? []
+          queue.push(res)
+          waiters.set(name, queue)
+        })
+      }
+      held.add(name)
+      try {
+        return await callback({ name })
+      } finally {
+        release(name)
+      }
+    },
+  }
+
+  return { locks, requests }
+}
+
+function createSpiedTabEnv(baseStore: JournalStore, ownerId: string, locks?: StackLockManager) {
+  const baseData = baseStore.data!
+  const putData = vi.fn(
+    (key: string, value: unknown, opts?: Parameters<JournalDataStore['putData']>[2]) =>
+      baseData.putData(key, value, opts),
+  )
+  const deleteData = vi.fn((key: string, opts?: Parameters<JournalDataStore['deleteData']>[1]) =>
+    baseData.deleteData(key, opts),
+  )
+  const claim = vi.fn((req: Parameters<JournalStore['claim']>[0]) => baseStore.claim(req))
+  const settle = vi.fn((req: Parameters<JournalStore['settle']>[0]) => baseStore.settle(req))
+  const clear = vi.fn(
+    (scopeKey: string, expectedRevision: string, opts?: Parameters<JournalStore['clear']>[2]) =>
+      baseStore.clear(scopeKey, expectedRevision, opts),
+  )
+
+  const spiedStore: JournalStore = {
+    durability: baseStore.durability,
+    ownership: baseStore.ownership,
+    data: {
+      getData: (key) => baseData.getData(key),
+      listData: (prefix) => baseData.listData(prefix),
+      putData: putData as JournalDataStore['putData'],
+      deleteData: deleteData as JournalDataStore['deleteData'],
+    },
+    read: (scopeKey) => baseStore.read(scopeKey),
+    list: (prefix) => baseStore.list(prefix),
+    claim: claim as JournalStore['claim'],
+    settle: settle as JournalStore['settle'],
+    clear: clear as JournalStore['clear'],
+  }
+
+  let clock = 1_760_000_000_000
+  const env: StackRuntimeEnv = {
+    ownerId,
+    effectMode: 'live',
+    now: () => {
+      clock += 100
+      return clock
+    },
+    locks: () => locks,
+    storage: () => undefined,
+    journalStore: spiedStore,
+    mutationDurability: 'strict',
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clearTimeout: (h) => globalThis.clearTimeout(h),
+  }
+
+  return { env, spiedStore, spies: { putData, deleteData, claim, settle, clear } }
+}
+
+describe('A10-5 — Two-tab flusher race, drain lease, retained-rejected retry, and explicit CAS state', () => {
+  it('AT1 (A10-5): losing concurrent flusher is observation-only — execute runs once, Tab B writes nothing, and queue ends empty with zero claims', async () => {
+    // 1a: Tab B loses claim conflict while Tab A finishes confirming + deleting before Tab B handles the conflict.
+    {
+      const casKv = createMemoryCasKv()
+      const baseStore = createJournalStore(casKv, createInProcessDispatchOwnership(), 'strict')
+      const specId = 'a10-5-race-after-delete'
+      const tabA = createSpiedTabEnv(baseStore, 'tab-a')
+      const tabB = createSpiedTabEnv(baseStore, 'tab-b')
+      await enqueueOfflineMutationAsync(makeEntryInput(specId, 'oq-race-1', 100), tabA.env)
+      tabB.spies.putData.mockClear()
+      tabB.spies.deleteData.mockClear()
+
+      const bothPeeked = createDeferred()
+      const tabAClaimed = createDeferred()
+      const tabAFinished = createDeferred()
+      let claimAttempts = 0
+
+      const racingStoreA: JournalStore = {
+        ...tabA.spiedStore,
+        async claim<P = unknown, O = unknown>(req: Parameters<JournalStore['claim']>[0]) {
+          claimAttempts += 1
+          if (claimAttempts === 2) {
+            bothPeeked.resolve()
+          }
+          await bothPeeked.promise
+          const claimed = await tabA.spiedStore.claim<P, O>(req as never)
+          tabAClaimed.resolve()
+          return claimed
+        },
+      }
+      const racingStoreB: JournalStore = {
+        ...tabB.spiedStore,
+        async claim<P = unknown, O = unknown>(req: Parameters<JournalStore['claim']>[0]) {
+          claimAttempts += 1
+          if (claimAttempts === 2) {
+            bothPeeked.resolve()
+          }
+          await bothPeeked.promise
+          await tabAClaimed.promise
+          try {
+            return await tabB.spiedStore.claim<P, O>(req as never)
+          } catch (err: unknown) {
+            // Wait until Tab A has completely confirmed, deleted the item, and released its claim.
+            await tabAFinished.promise
+            throw err
+          }
+        },
+      }
+
+      const executedBy: string[] = []
+      const flushA = flushOfflineQueueAsync(
+        specId,
+        { ...tabA.env, journalStore: racingStoreA },
+        async () => {
+          executedBy.push('tab-a')
+          return { status: 'success', message: 'Confirmed by A' }
+        },
+      ).then((res) => {
+        tabAFinished.resolve()
+        return res
+      })
+
+      const flushB = flushOfflineQueueAsync(
+        specId,
+        { ...tabB.env, journalStore: racingStoreB },
+        async () => {
+          executedBy.push('tab-b')
+          return { status: 'success', message: 'Should never run in B' }
+        },
+      )
+
+      const [resA, resB] = await Promise.all([flushA, flushB])
+
+      expect(executedBy).toEqual(['tab-a'])
+      expect(resA.synced).toBe(1)
+      expect(resA.conflicts).toBe(0)
+      expect(resA.remaining).toEqual([])
+      expect(resB.synced).toBe(0)
+      expect(resB.conflicts).toBe(0)
+      expect(resB.remaining).toEqual([])
+      expect(tabB.spies.putData).toHaveBeenCalledTimes(0)
+      expect(tabB.spies.deleteData).toHaveBeenCalledTimes(0)
+      expect(await readOfflineQueueAsync(specId, tabA.env)).toEqual([])
+      expect(await baseStore.list(offlineEntryScopeKey(specId, 'oq-race-1'))).toEqual([])
+      expect(casKv.snapshotRaw(offlineItemScopeKey(specId, 'oq-race-1'))).toBeNull()
+    }
+
+    // 1b: Tab B loses claim conflict and finishes WHILE Tab A is still executing (pending) — Tab B must not overwrite the live pending item.
+    {
+      const casKv = createMemoryCasKv()
+      const baseStore = createJournalStore(casKv, createInProcessDispatchOwnership(), 'strict')
+      const specId = 'a10-5-race-mid-flight'
+      const tabA = createSpiedTabEnv(baseStore, 'tab-a')
+      const tabB = createSpiedTabEnv(baseStore, 'tab-b')
+      await enqueueOfflineMutationAsync(makeEntryInput(specId, 'oq-race-2', 100), tabA.env)
+      tabB.spies.putData.mockClear()
+      tabB.spies.deleteData.mockClear()
+
+      const tabAInExecute = createDeferred()
+      const releaseTabA = createDeferred()
+      const bothPeeked = createDeferred()
+      let claimAttempts = 0
+
+      const racingStoreA: JournalStore = {
+        ...tabA.spiedStore,
+        async claim<P = unknown, O = unknown>(req: Parameters<JournalStore['claim']>[0]) {
+          claimAttempts += 1
+          if (claimAttempts === 2) {
+            bothPeeked.resolve()
+          }
+          await bothPeeked.promise
+          return tabA.spiedStore.claim<P, O>(req as never)
+        },
+      }
+      const racingStoreB: JournalStore = {
+        ...tabB.spiedStore,
+        async claim<P = unknown, O = unknown>(req: Parameters<JournalStore['claim']>[0]) {
+          claimAttempts += 1
+          if (claimAttempts === 2) {
+            bothPeeked.resolve()
+          }
+          await bothPeeked.promise
+          await tabAInExecute.promise
+          return tabB.spiedStore.claim<P, O>(req as never)
+        },
+      }
+
+      const executedBy: string[] = []
+      const flushA = flushOfflineQueueAsync(
+        specId,
+        { ...tabA.env, journalStore: racingStoreA },
+        async () => {
+          executedBy.push('tab-a')
+          tabAInExecute.resolve()
+          await releaseTabA.promise
+          return { status: 'success', message: 'Confirmed by A' }
+        },
+      )
+      const flushB = flushOfflineQueueAsync(
+        specId,
+        { ...tabB.env, journalStore: racingStoreB },
+        async () => {
+          executedBy.push('tab-b')
+          return { status: 'success', message: 'Should never run in B' }
+        },
+      )
+
+      const resB = await flushB
+      expect(resB.synced).toBe(0)
+      expect(resB.conflicts).toBe(0)
+      expect(tabB.spies.putData).toHaveBeenCalledTimes(0)
+      expect(tabB.spies.deleteData).toHaveBeenCalledTimes(0)
+
+      releaseTabA.resolve()
+      const resA = await flushA
+      expect(executedBy).toEqual(['tab-a'])
+      expect(resA.synced).toBe(1)
+      expect(resA.conflicts).toBe(0)
+      expect(resA.remaining).toEqual([])
+      expect(await readOfflineQueueAsync(specId, tabA.env)).toEqual([])
+      expect(await baseStore.read(offlineEntryScopeKey(specId, 'oq-race-2'))).toBeNull()
+    }
+  })
+
+  it('AT2 (A10-5): cross-tab ifAvailable drain lease yields immediately in Tab B without touching storage or invoking execute', async () => {
+    const casKv = createMemoryCasKv()
+    const baseStore = createJournalStore(casKv, createInProcessDispatchOwnership(), 'strict')
+    const sharedLocks = createExclusiveLockManager()
+    const specId = 'a10-5-drain-lease'
+    const tabA = createSpiedTabEnv(baseStore, 'tab-a', sharedLocks.locks)
+    const tabB = createSpiedTabEnv(baseStore, 'tab-b', sharedLocks.locks)
+
+    await enqueueOfflineMutationAsync(makeEntryInput(specId, 'oq-lease-1', 100), tabA.env)
+    tabB.spies.putData.mockClear()
+    tabB.spies.deleteData.mockClear()
+    tabB.spies.claim.mockClear()
+    tabB.spies.settle.mockClear()
+    tabB.spies.clear.mockClear()
+    sharedLocks.requests.length = 0
+
+    const tabAStarted = createDeferred()
+    const releaseTabA = createDeferred()
+    const executeA = vi.fn(async () => {
+      tabAStarted.resolve()
+      await releaseTabA.promise
+      return { status: 'success' as const, message: 'Confirmed by A' }
+    })
+    const executeB = vi.fn(async () => ({
+      status: 'success' as const,
+      message: 'Should never run in B',
+    }))
+
+    const flushA = flushOfflineQueueAsync(specId, tabA.env, executeA)
+    await tabAStarted.promise
+
+    const resB = await flushOfflineQueueAsync(specId, tabB.env, executeB)
+
+    expect(executeB).toHaveBeenCalledTimes(0)
+    expect(resB.synced).toBe(0)
+    expect(resB.conflicts).toBe(0)
+    expect(resB.remaining.map((e) => e.id)).toEqual(['oq-lease-1'])
+    expect(tabB.spies.claim).toHaveBeenCalledTimes(0)
+    expect(tabB.spies.settle).toHaveBeenCalledTimes(0)
+    expect(tabB.spies.clear).toHaveBeenCalledTimes(0)
+    expect(tabB.spies.putData).toHaveBeenCalledTimes(0)
+    expect(tabB.spies.deleteData).toHaveBeenCalledTimes(0)
+    expect(
+      sharedLocks.requests.filter((r) => r.ifAvailable === true).length,
+    ).toBeGreaterThanOrEqual(2)
+    expect(sharedLocks.requests.filter((r) => r.name.startsWith(RMW_LOCK_PREFIX))).toEqual([])
+
+    releaseTabA.resolve()
+    const resA = await flushA
+    expect(executeA).toHaveBeenCalledTimes(1)
+    expect(resA.synced).toBe(1)
+    expect(resA.conflicts).toBe(0)
+    expect(resA.remaining).toEqual([])
+    expect(await readOfflineQueueAsync(specId, tabA.env)).toEqual([])
+  })
+
+  it('AT3 (A10-5): retries cleanly over a retained rejected claim via runChildEffect CAS expectedRevision with no livelock', async () => {
+    const ctx = createCasEnvWithLockSpy()
+    const specId = 'a10-5-retained-rejected'
+    const entryInput = makeEntryInput(specId, 'oq-ret-rej-1', 100)
+    await enqueueOfflineMutationAsync(entryInput, ctx.env)
+
+    // Seed a retained 'rejected' claim simulating a crash right after terminal:'retain' rejected settlement.
+    const claimKey = offlineEntryScopeKey(specId, 'oq-ret-rej-1')
+    const claimed = await ctx.baseStore.claim({
+      scopeKey: claimKey,
+      attemptId: 'att-prior-rej-1',
+      nextRevision: 'rev-prior-rej-1',
+      payload: entryInput,
+      stepIndex: 0,
+      steps: [],
+      nowMs: ctx.env.now(),
+    })
+    await ctx.baseStore.settle({
+      scopeKey: claimed.scopeKey,
+      attemptId: claimed.attemptId,
+      expectedRevision: claimed.revision,
+      nextRevision: 'rev-prior-rej-2',
+      status: 'rejected',
+      message: 'Prior attempt rejected before crash',
+      nowMs: ctx.env.now(),
+    })
+    expect((await ctx.baseStore.read(claimKey))?.status).toBe('rejected')
+
+    const execute = vi.fn(async () => ({
+      status: 'success' as const,
+      message: 'Confirmed on retry',
+    }))
+    const res = await flushOfflineQueueAsync(specId, ctx.env, execute)
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(res.synced).toBe(1)
+    expect(res.conflicts).toBe(0)
+    expect(res.remaining).toEqual([])
+    expect(await readOfflineQueueAsync(specId, ctx.env)).toEqual([])
+    expect(await ctx.baseStore.read(claimKey)).toBeNull()
+  })
+
+  it('AT4 (A10-5): uses explicit ProjectedOfflineItem CAS state (no WeakMap) and rejects stale itemRev across discard, requeue, and flush', async () => {
+    // Verify WeakMap CAS state is deleted from offline-queue.ts.
+    const source = readFileSync(new URL('./offline-queue.ts', import.meta.url), 'utf8')
+    expect(source).not.toContain('itemIfMatchByEntry')
+    expect(source).not.toContain('new WeakMap')
+
+    // 4a: Stale itemRev during discardOfflineEntryAsync is rejected by CAS.
+    {
+      const ctx = createCasEnvWithLockSpy()
+      const specId = 'a10-5-cas-discard'
+      await enqueueOfflineMutationAsync(makeEntryInput(specId, 'oq-d1', 100), ctx.env)
+      const itemKey = offlineItemScopeKey(specId, 'oq-d1')
+
+      let bumped = false
+      const racingStore: JournalStore = {
+        ...ctx.spiedStore,
+        data: {
+          ...ctx.spiedStore.data!,
+          async getData<T>(key: string) {
+            const res = await ctx.baseStore.data!.getData<T>(key)
+            if (!bumped && key === itemKey && res?.status === 'ok') {
+              bumped = true
+              await ctx.baseStore.data!.putData(
+                itemKey,
+                { ...(res.value as OfflineQueueEntry), label: 'Updated Concurrently' },
+                { ifMatch: res.revision },
+              )
+            }
+            return res
+          },
+        },
+      }
+      await expect(
+        discardOfflineEntryAsync(specId, 'oq-d1', { ...ctx.env, journalStore: racingStore }),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      const remaining = await readOfflineQueueAsync(specId, ctx.env)
+      expect(remaining).toHaveLength(1)
+      expect(remaining[0]?.label).toBe('Updated Concurrently')
+    }
+
+    // 4b: Stale itemRev during requeueOfflineEntryAsync is rejected by CAS.
+    {
+      const ctx = createCasEnvWithLockSpy()
+      const specId = 'a10-5-cas-requeue'
+      await enqueueOfflineMutationAsync(makeEntryInput(specId, 'oq-r1', 100), ctx.env)
+      await flushOfflineQueueAsync(specId, ctx.env, async () => ({
+        status: 'failure',
+        message: 'JDE rejected',
+      }))
+      const itemKey = offlineItemScopeKey(specId, 'oq-r1')
+
+      let bumped = false
+      const racingStore: JournalStore = {
+        ...ctx.spiedStore,
+        data: {
+          ...ctx.spiedStore.data!,
+          async getData<T>(key: string) {
+            const res = await ctx.baseStore.data!.getData<T>(key)
+            if (!bumped && key === itemKey && res?.status === 'ok') {
+              bumped = true
+              await ctx.baseStore.data!.putData(
+                itemKey,
+                { ...(res.value as OfflineQueueEntry), label: 'Requeue Race Edit' },
+                { ifMatch: res.revision },
+              )
+            }
+            return res
+          },
+        },
+      }
+      await expect(
+        requeueOfflineEntryAsync(specId, 'oq-r1', { ...ctx.env, journalStore: racingStore }),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+
+      const remaining = await readOfflineQueueAsync(specId, ctx.env)
+      expect(remaining).toHaveLength(1)
+      expect(remaining[0]?.label).toBe('Requeue Race Edit')
+    }
+
+    // 4c: Stale itemRev during flushOfflineQueueAsync settleEntrySuccessById is rejected by CAS and retains confirmed receipt.
+    {
+      const ctx = createCasEnvWithLockSpy()
+      const specId = 'a10-5-cas-flush'
+      await enqueueOfflineMutationAsync(makeEntryInput(specId, 'oq-f1', 100), ctx.env)
+      const itemKey = offlineItemScopeKey(specId, 'oq-f1')
+
+      const res = await flushOfflineQueueAsync(specId, ctx.env, async () => {
+        // Bump item revision while execute is running so settleEntrySuccessById's ifMatch is stale.
+        const current = await ctx.baseStore.data!.getData<OfflineQueueEntry>(itemKey)
+        expect(current?.status).toBe('ok')
+        if (current?.status === 'ok') {
+          await ctx.baseStore.data!.putData(
+            itemKey,
+            { ...current.value, label: 'Mutated Mid-Execute' },
+            { ifMatch: current.revision },
+          )
+        }
+        return { status: 'success', message: 'Confirmed' }
+      })
+
+      // Delete failed CAS, so the confirmed receipt was retained rather than blindly deleting with no ifMatch.
+      expect(res.synced).toBe(0)
+      expect(res.conflicts).toBe(1)
+      // And readOfflineQueueAsync cleans up the retained confirmed receipt on next read.
+      expect(await readOfflineQueueAsync(specId, ctx.env)).toEqual([])
+      expect(await ctx.baseStore.read(offlineEntryScopeKey(specId, 'oq-f1'))).toBeNull()
     }
   })
 })
