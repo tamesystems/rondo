@@ -12,6 +12,7 @@ import { join, relative, resolve } from 'node:path'
 import { receiptDir } from './line-state.ts'
 import type { Mutant } from './mutation-check.ts'
 import { compareCodePoints } from './oxc-ast.ts'
+import { createValueDependencyGraph } from './tier0-purity.ts'
 
 export const SAFETY_MUTANT_CACHE_VERSION = 'safety-mutants-v1'
 
@@ -230,6 +231,7 @@ export interface SafetyMutantHasher {
 
 export function createSafetyMutantHasher(rootDir: string): SafetyMutantHasher {
   const graph = buildWorkspaceGraph(rootDir)
+  const depGraph = createValueDependencyGraph(rootDir)
   const fileHashCache = new Map<string, string | null>()
   const pkgProdHashCache = new Map<string, string>()
 
@@ -268,6 +270,25 @@ export function createSafetyMutantHasher(rootDir: string): SafetyMutantHasher {
     return digest
   }
 
+  const resolveClosureFiles = (
+    targetFile: string,
+    killerFile: string,
+  ): readonly string[] | null => {
+    const targetClosure = depGraph.getValueClosure(targetFile)
+    const killerClosure = depGraph.getValueClosure(killerFile)
+    const clean =
+      targetClosure.unresolved.length === 0 &&
+      targetClosure.parseErrors.length === 0 &&
+      targetClosure.missingFiles.length === 0 &&
+      killerClosure.unresolved.length === 0 &&
+      killerClosure.parseErrors.length === 0 &&
+      killerClosure.missingFiles.length === 0
+    if (!clean) {
+      return null
+    }
+    return [...new Set([...targetClosure.files, ...killerClosure.files])].sort(compareCodePoints)
+  }
+
   return {
     computeInputHash(mutant: Mutant, killerFile: string): string | undefined {
       const targetHash = hashFile(mutant.file)
@@ -275,10 +296,6 @@ export function createSafetyMutantHasher(rootDir: string): SafetyMutantHasher {
       if (targetHash === null || killerHash === null) {
         return undefined
       }
-      const pkgs = new Set<string>([
-        ...collectTransitivePackages(workspacePackageOf(mutant.file), graph),
-        ...collectTransitivePackages(workspacePackageOf(killerFile), graph),
-      ])
       const h = createHash('sha256')
       h.update(globalHash)
       h.update(
@@ -293,8 +310,19 @@ export function createSafetyMutantHasher(rootDir: string): SafetyMutantHasher {
       )
       h.update(`\0target:${mutant.file}:${targetHash}`)
       h.update(`\0killer:${killerFile}:${killerHash}`)
-      for (const pkg of [...pkgs].sort(compareCodePoints)) {
-        h.update(`\0pkg:${pkg}:${hashPackageProd(pkg)}`)
+      const closureFiles = resolveClosureFiles(mutant.file, killerFile)
+      if (closureFiles !== null) {
+        for (const file of closureFiles) {
+          h.update(`\0dep:${file}:${hashFile(file) ?? 'MISSING'}`)
+        }
+      } else {
+        const pkgs = new Set<string>([
+          ...collectTransitivePackages(workspacePackageOf(mutant.file), graph),
+          ...collectTransitivePackages(workspacePackageOf(killerFile), graph),
+        ])
+        for (const pkg of [...pkgs].sort(compareCodePoints)) {
+          h.update(`\0pkg:${pkg}:${hashPackageProd(pkg)}`)
+        }
       }
       return h.digest('hex')
     },

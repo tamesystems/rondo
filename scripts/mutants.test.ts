@@ -328,13 +328,16 @@ describe('changed file status parsing and cache hashing', () => {
     ])
   })
 
-  it('invalidates safety-mutant input hash on target, killer, or transitive workspace dep change', () => {
+  it('invalidates safety-mutant input hash on imported dep or killer change, not unrelated same-package files', () => {
     const dir = mkdtempSync(join(tmpdir(), 'safety-cache-test-'))
     try {
       mkdirSync(join(dir, 'packages/core/src'), { recursive: true })
       mkdirSync(join(dir, 'packages/app/src'), { recursive: true })
       mkdirSync(join(dir, 'packages/other/src'), { recursive: true })
-      writeFileSync(join(dir, 'packages/core/package.json'), JSON.stringify({ name: '@tame/core' }))
+      writeFileSync(
+        join(dir, 'packages/core/package.json'),
+        JSON.stringify({ name: '@tame/core', exports: { '.': './src/helper.ts' } }),
+      )
       writeFileSync(
         join(dir, 'packages/app/package.json'),
         JSON.stringify({ name: '@tame/app', dependencies: { '@tame/core': 'workspace:*' } }),
@@ -344,8 +347,15 @@ describe('changed file status parsing and cache hashing', () => {
         JSON.stringify({ name: '@tame/other' }),
       )
       writeFileSync(join(dir, 'packages/core/src/helper.ts'), 'export const x = 1\n')
-      writeFileSync(join(dir, 'packages/app/src/target.ts'), 'export const y = 2\n')
-      writeFileSync(join(dir, 'packages/app/src/target.test.ts'), 'export const t = 1\n')
+      writeFileSync(
+        join(dir, 'packages/app/src/target.ts'),
+        "import { x } from '@tame/core'\nexport const y = x + 2\n",
+      )
+      writeFileSync(
+        join(dir, 'packages/app/src/target.test.ts'),
+        "import { y } from './target.ts'\nexport const t = y\n",
+      )
+      writeFileSync(join(dir, 'packages/app/src/unrelated-sibling.ts'), 'export const s = 1\n')
       writeFileSync(join(dir, 'packages/other/src/unrelated.ts'), 'export const z = 1\n')
 
       const mutant = { name: 'm1', file: 'packages/app/src/target.ts', find: '2', replace: '3' }
@@ -355,17 +365,21 @@ describe('changed file status parsing and cache hashing', () => {
       const baseHash = createSafetyMutantHasher(dir).computeInputHash(mutant, killer)
       expect(baseHash).toBeDefined()
 
-      // Unrelated package edit must NOT invalidate the hash
+      // Unrelated file in the SAME package and in another package must NOT invalidate the hash
+      writeFileSync(join(dir, 'packages/app/src/unrelated-sibling.ts'), 'export const s = 999\n')
       writeFileSync(join(dir, 'packages/other/src/unrelated.ts'), 'export const z = 999\n')
       expect(createSafetyMutantHasher(dir).computeInputHash(mutant, killer)).toBe(baseHash)
 
-      // Transitive workspace dependency edit MUST invalidate the hash
+      // Imported workspace dependency edit MUST invalidate the hash
       writeFileSync(join(dir, 'packages/core/src/helper.ts'), 'export const x = 2\n')
       const afterCore = createSafetyMutantHasher(dir).computeInputHash(mutant, killer)
       expect(afterCore).not.toBe(baseHash)
 
       // Killer test file edit MUST invalidate the hash
-      writeFileSync(join(dir, 'packages/app/src/target.test.ts'), 'export const t = 2\n')
+      writeFileSync(
+        join(dir, 'packages/app/src/target.test.ts'),
+        "import { y } from './target.ts'\nexport const t = y + 1\n",
+      )
       const afterKiller = createSafetyMutantHasher(dir).computeInputHash(mutant, killer)
       expect(afterKiller).not.toBe(afterCore)
     } finally {

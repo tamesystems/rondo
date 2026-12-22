@@ -364,6 +364,30 @@ function recordKilledInCache(
   return true
 }
 
+function directSiblingTest(copy: string, file: string): string | undefined {
+  const stem = file.replace(/\.[cm]?[jt]sx?$/, '')
+  for (const ext of ['.test.ts', '.test.tsx']) {
+    const candidate = `${stem}${ext}`
+    if (existsSync(join(copy, candidate))) {
+      return candidate
+    }
+  }
+  return undefined
+}
+
+function resolvePreferredKiller(
+  copy: string,
+  mutant: Mutant,
+  cache: SafetyMutantCache,
+): string | undefined {
+  const sibling = directSiblingTest(copy, mutant.file)
+  if (sibling !== undefined) {
+    return sibling
+  }
+  const cached = cache.entries[mutant.name]?.killerFile
+  return cached !== undefined && existsSync(join(copy, cached)) ? cached : undefined
+}
+
 function executeUncachedMutants(
   toExecute: readonly Mutant[],
   mode: ParsedMutationArgs['mode'],
@@ -392,11 +416,7 @@ function executeUncachedMutants(
     for (const mutant of toExecute) {
       const path = join(copy, mutant.file)
       const source = readFileSync(path, 'utf8')
-      const rawPreferred = cache.entries[mutant.name]?.killerFile
-      const preferredKiller =
-        rawPreferred !== undefined && existsSync(join(copy, rawPreferred))
-          ? rawPreferred
-          : undefined
+      const preferredKiller = resolvePreferredKiller(copy, mutant, cache)
       const verdict = testMutation(
         mutant.file,
         (target, thorough) => {

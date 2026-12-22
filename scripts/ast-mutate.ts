@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { join, resolve } from 'node:path'
 
 import { gitAt } from '../packages/rondo-packager/src/index.ts'
+import { receiptDir } from './line-state.ts'
 import {
   copyWorkspaceForMutants,
   listChangedFiles,
@@ -797,8 +798,21 @@ export function classifyVerdictStatus(verdict: Verdict): AstMutantStatus {
   }
 }
 
+function astCacheFilePath(rootDir: string): string {
+  if (process.env['CI'] === 'true') {
+    return resolve(rootDir, '.verifiability-cache', `${CACHE_SCHEMA_VERSION}.json`)
+  }
+  try {
+    return join(receiptDir(rootDir), `${CACHE_SCHEMA_VERSION}.json`)
+  } catch {
+    return resolve(rootDir, '.verifiability-cache', `${CACHE_SCHEMA_VERSION}.json`)
+  }
+}
+
 function loadCache(rootDir: string): Record<string, AstMutantOutcome> {
-  const cacheFile = resolve(rootDir, '.verifiability-cache', `${CACHE_SCHEMA_VERSION}.json`)
+  const sharedPath = astCacheFilePath(rootDir)
+  const legacyPath = resolve(rootDir, '.verifiability-cache', `${CACHE_SCHEMA_VERSION}.json`)
+  const cacheFile = existsSync(sharedPath) ? sharedPath : legacyPath
   if (!existsSync(cacheFile)) {
     return {}
   }
@@ -810,12 +824,11 @@ function loadCache(rootDir: string): Record<string, AstMutantOutcome> {
 }
 
 function saveCache(rootDir: string, cache: Record<string, AstMutantOutcome>): void {
-  const cacheDir = resolve(rootDir, '.verifiability-cache')
-  mkdirSync(cacheDir, { recursive: true })
-  writeFileSync(
-    resolve(cacheDir, `${CACHE_SCHEMA_VERSION}.json`),
-    `${JSON.stringify(cache, null, 2)}\n`,
-  )
+  const cacheFile = astCacheFilePath(rootDir)
+  mkdirSync(resolve(cacheFile, '..'), { recursive: true })
+  const tmpFile = `${cacheFile}.tmp.${process.pid}.${Date.now()}`
+  writeFileSync(tmpFile, `${JSON.stringify(cache, null, 2)}\n`)
+  renameSync(tmpFile, cacheFile)
 }
 
 function isUsableCachedOutcome(entry: AstMutantOutcome | undefined): entry is AstMutantOutcome {
