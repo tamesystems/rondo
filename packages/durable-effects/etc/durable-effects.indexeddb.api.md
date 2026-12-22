@@ -4,6 +4,58 @@
 
 ```ts
 
+// @public
+export interface CasKv {
+    // (undocumented)
+    cas(key: string, expectedRevision: string | null, value: string | null, options?: CasKvMutationOptions): Promise<CasResult>;
+    // (undocumented)
+    get(key: string): Promise<CasKvValue | null>;
+    // (undocumented)
+    list(prefix: string): Promise<readonly CasKvEntry[]>;
+}
+
+// @public
+export interface CasKvEntry extends CasKvValue {
+    // (undocumented)
+    readonly key: string;
+}
+
+// @public
+export interface CasKvMutationOptions {
+    // (undocumented)
+    readonly attemptId?: string | undefined;
+    // Warning: (ae-forgotten-export) The symbol "DispatchLockFence" needs to be exported by the entry point indexeddb.d.mts
+    //
+    // (undocumented)
+    readonly fence?: DispatchLockFence | undefined;
+    // (undocumented)
+    readonly nowMs?: number | undefined;
+    // (undocumented)
+    readonly revision?: string | undefined;
+}
+
+// @public
+export interface CasKvValue {
+    // (undocumented)
+    readonly corruptReason?: string | undefined;
+    // (undocumented)
+    readonly revision: string;
+    // (undocumented)
+    readonly value: string;
+}
+
+// @public
+export type CasResult = {
+    readonly status: "committed";
+    readonly revision: string | null;
+} | {
+    readonly status: "conflict";
+} | {
+    readonly status: "ambiguous";
+    readonly message: string;
+    readonly cause?: unknown;
+};
+
 // Warning: (ae-forgotten-export) The symbol "HandoffOptions" needs to be exported by the entry point indexeddb.d.mts
 //
 // @public
@@ -36,6 +88,9 @@ export interface ClearRecordOptions {
 }
 
 // @public
+export function createIndexedDbCasKv(options: IndexedDbJournalStoreOptions): IndexedDbCasKv;
+
+// @public
 export function createIndexedDbJournalStore(options: IndexedDbJournalStoreOptions): IndexedDbJournalStore;
 
 // @public
@@ -43,6 +98,16 @@ export type DurabilityTier = "strict" | "best-effort";
 
 // @public
 export type EffectOutcome = "confirmed" | "rejected" | "uncertain";
+
+// @public
+export interface IndexedDbCasKv extends CasKv {
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    readonly durability: DurabilityTier;
+    // (undocumented)
+    readonly namespace: string;
+}
 
 // @public
 export interface IndexedDbDatabaseLike {
@@ -144,7 +209,6 @@ export interface IndexedDbTransactionOptionsLike {
 // @public
 export interface JournalDispatchOwnership {
     // Warning: (ae-forgotten-export) The symbol "EffectAbortSignal" needs to be exported by the entry point indexeddb.d.mts
-    // Warning: (ae-forgotten-export) The symbol "DispatchLockFence" needs to be exported by the entry point indexeddb.d.mts
     hold<T>(key: string, work: (signal?: EffectAbortSignal, fence?: DispatchLockFence) => Promise<T>): Promise<T>;
     isHeld(key: string): boolean | Promise<boolean>;
 }

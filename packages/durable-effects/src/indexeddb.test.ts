@@ -9,7 +9,9 @@ import {
   runDurableEffect,
 } from './index.ts'
 import {
+  createIndexedDbCasKv,
   createIndexedDbJournalStore,
+  type IndexedDbCasKv,
   type IndexedDbDatabaseLike,
   type IndexedDbFactoryLike,
   type IndexedDbObjectStoreLike,
@@ -19,7 +21,7 @@ import {
   type IndexedDbTransactionOptionsLike,
   type WebLockManagerLike,
 } from './indexeddb.ts'
-import { runJournalStoreConformance } from './testing.ts'
+import { runCasKvConformance, runJournalStoreConformance } from './testing.ts'
 
 interface FakeIdbHarness {
   readonly factory: IndexedDbFactoryLike
@@ -258,6 +260,25 @@ function createFakeIdbHarness(
 
   return harness
 }
+
+runCasKvConformance(
+  'indexeddb (strict + Web Locks)',
+  () => {
+    const harness = createFakeIdbHarness()
+    const kv: IndexedDbCasKv = createIndexedDbCasKv({
+      namespace: 'classic-page-cas-kv',
+      indexedDB: harness.factory,
+      locks: harness.locks,
+    })
+    return {
+      kv,
+      cleanup: async () => {
+        await kv.close()
+      },
+    }
+  },
+  { describe, it },
+)
 
 runJournalStoreConformance(
   'indexeddb (strict + Web Locks)',
@@ -575,4 +596,69 @@ it('refuses a non-string discard token after a malformed string replaces the val
     isAttemptConflictError,
   )
   expect(harness.records.get(key!)).toBe('null')
+})
+
+describe('createIndexedDbCasKv quota/abort and durability handling', () => {
+  it('surfaces quota/abort transaction failure as ambiguous without mutating stored entry', async () => {
+    const harness = createFakeIdbHarness()
+    const kv = createIndexedDbCasKv({
+      namespace: 'app-cas-quota',
+      indexedDB: harness.factory,
+      locks: harness.locks,
+    })
+    try {
+      const created = await kv.cas('row:1', null, 'initial')
+      expect(created.status).toBe('committed')
+      if (created.status !== 'committed' || created.revision === null) {
+        throw new Error('Expected initial CAS create to commit')
+      }
+
+      harness.failNextWriteWithQuota = true
+      const aborted = await kv.cas('row:1', created.revision, 'after-quota')
+      expect(aborted.status).toBe('ambiguous')
+      if (aborted.status !== 'ambiguous') {
+        throw new Error('Expected quota abort to return ambiguous CAS outcome')
+      }
+      expect(aborted.message).toContain('aborted')
+      expect((aborted.cause as Error).name).toBe('QuotaExceededError')
+
+      expect(await kv.get('row:1')).toEqual({
+        value: 'initial',
+        revision: created.revision,
+      })
+    } finally {
+      await kv.close()
+    }
+  })
+
+  it('surfaces unconfirmed strict durability as ambiguous and exposes JournalDataStore via createIndexedDbJournalStore', async () => {
+    const relaxedHarness = createFakeIdbHarness('relaxed')
+    const strictKv = createIndexedDbCasKv({
+      namespace: 'app-cas-relaxed',
+      indexedDB: relaxedHarness.factory,
+      locks: relaxedHarness.locks,
+    })
+    try {
+      const refused = await strictKv.cas('row:strict', null, 'value')
+      expect(refused.status).toBe('ambiguous')
+      expect(await strictKv.get('row:strict')).toBeNull()
+    } finally {
+      await strictKv.close()
+    }
+
+    const harness = createFakeIdbHarness()
+    const store = openJournal(harness, 'app-journal-data')
+    try {
+      expect(store.data).toBeDefined()
+      const saved = await store.data!.putData('draft:1', { qty: 5 }, { ifMatch: null })
+      expect(await store.data!.getData('draft:1')).toEqual({
+        status: 'ok',
+        key: 'draft:1',
+        value: { qty: 5 },
+        revision: saved.revision,
+      })
+    } finally {
+      await store.close()
+    }
+  })
 })

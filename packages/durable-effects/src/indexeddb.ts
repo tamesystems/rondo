@@ -1,31 +1,37 @@
 import { KeyedMutex } from './async-mutex.ts'
+import {
+  computeOpaqueCasRevision,
+  type CasKv,
+  type CasKvEntry,
+  type CasKvMutationOptions,
+  type CasKvValue,
+  type CasResult,
+} from './cas-kv.ts'
 import { CheckpointWriteError, isAttemptConflictError, isCheckpointWriteError } from './errors.ts'
-import {
-  assertCanClearRecord,
-  assertValidScopeKey,
-  computeClaimRecord,
-  computeSettledRecord,
-  serializeCheckedRecord,
-} from './internal-utils.ts'
+import { assertValidScopeKey } from './internal-utils.ts'
+import { createJournalStore } from './journal-store.ts'
 import { createLockManagerDispatchOwnership } from './ownership.ts'
-import {
-  buildQuarantinedRecord,
-  decodeJournalRecord,
-  type ClaimRequest,
-  type ClearRecordOptions,
-  type DurabilityTier,
-  type EffectOutcome,
-  type JournalDispatchOwnership,
-  type JournalRecord,
-  type JournalRecordStatus,
-  type JournalRecordVersion,
-  type JournalStepRecord,
-  type JournalStepStatus,
-  type JournalStore,
-  type SettleRequest,
+import type {
+  ClaimRequest,
+  ClearRecordOptions,
+  DurabilityTier,
+  EffectOutcome,
+  JournalDispatchOwnership,
+  JournalRecord,
+  JournalRecordStatus,
+  JournalRecordVersion,
+  JournalStepRecord,
+  JournalStepStatus,
+  JournalStore,
+  SettleRequest,
 } from './types.ts'
 
 export type {
+  CasKv,
+  CasKvEntry,
+  CasKvMutationOptions,
+  CasKvValue,
+  CasResult,
   ClaimRequest,
   ClearRecordOptions,
   DurabilityTier,
@@ -161,6 +167,17 @@ export interface IndexedDbJournalStoreOptions {
 }
 
 /**
+ * Origin-scoped IndexedDB `CasKv` backed by `durability: 'strict'` transactions and Web Locks.
+ *
+ * @public
+ */
+export interface IndexedDbCasKv extends CasKv {
+  readonly namespace: string
+  readonly durability: DurabilityTier
+  close(): Promise<void>
+}
+
+/**
  * IndexedDB `JournalStore` with origin-scoped key prefixing, `durability: 'strict'`
  * transactions, and Web Locks mutual exclusion.
  *
@@ -258,23 +275,16 @@ interface StoredValue {
   readonly value: unknown
 }
 
-function decodeStoredValue<Payload, Output>(
-  scopeKey: string,
-  { value }: StoredValue,
-): JournalRecord<Payload, Output> {
+function toCasKvValue({ value }: StoredValue): CasKvValue {
   if (typeof value === 'string') {
-    return decodeJournalRecord<Payload, Output>(scopeKey, value)
+    return { value, revision: computeOpaqueCasRevision(value) }
   }
   const type = value === null ? 'null' : typeof value
-  const quarantined = buildQuarantinedRecord(
-    scopeKey,
-    'IndexedDB journal value is not a string.',
-    type,
-  )
-  return { ...quarantined, revision: `indexeddb:non-string:${type}` } as JournalRecord<
-    Payload,
-    Output
-  >
+  return {
+    value: type,
+    revision: `indexeddb:non-string:${type}`,
+    corruptReason: 'IndexedDB journal value is not a string.',
+  }
 }
 
 function lookupEntry(
@@ -442,6 +452,7 @@ function listRawFromIdb(
 type IdbMutationDecision<T> =
   | { readonly action: 'put'; readonly value: string; readonly result: T }
   | { readonly action: 'delete'; readonly result: T }
+  | { readonly action: 'abort'; readonly result: T }
 
 function runAtomicIdbMutation<T>(
   db: IndexedDbDatabaseLike,
@@ -449,7 +460,7 @@ function runAtomicIdbMutation<T>(
   storageKey: string,
   scopeKey: string,
   strictTransactions: boolean,
-  decide: (existing: JournalRecord | null) => IdbMutationDecision<T>,
+  decide: (existing: StoredValue | null) => IdbMutationDecision<T>,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let tx: IndexedDbTransactionLike
@@ -487,7 +498,13 @@ function runAtomicIdbMutation<T>(
       storageKey,
       scopeKey,
       (entry) => {
-        const decision = decide(entry === null ? null : decodeStoredValue(scopeKey, entry))
+        const decision = decide(entry)
+        if (decision.action === 'abort') {
+          hasError = true
+          tx.abort?.()
+          resolve(decision.result)
+          return
+        }
         // The type diagnostic for a structured-clone value is not an exact discard token.
         if (entry && typeof entry.value !== 'string') {
           throw new CheckpointWriteError('IndexedDB journal entry cannot be safely removed.', {
@@ -626,28 +643,43 @@ function acquireIndexedDbScopeLock<T>(
   })
 }
 
+function decideCasMutation(
+  existing: StoredValue | null,
+  expectedRevision: string | null,
+  value: string | null,
+): IdbMutationDecision<CasResult> {
+  const currentRevision = existing === null ? null : toCasKvValue(existing).revision
+  if (currentRevision !== expectedRevision) {
+    return { action: 'abort', result: { status: 'conflict' } }
+  }
+  if (value === null) {
+    return { action: 'delete', result: { status: 'committed', revision: null } }
+  }
+  const revision = computeOpaqueCasRevision(value)
+  return { action: 'put', value, result: { status: 'committed', revision } }
+}
+
+function toAmbiguousCasResult(key: string, caught: unknown): CasResult {
+  const message =
+    caught instanceof Error && caught.message.trim() !== ''
+      ? caught.message
+      : `IndexedDB CAS operation failed for key "${key}".`
+  const cause = caught instanceof Error && caught.cause !== undefined ? caught.cause : caught
+  return { status: 'ambiguous', message, cause }
+}
+
 /**
- * Creates a browser IndexedDB `JournalStore` using origin-scoped key namespacing,
- * `durability: 'strict'` transactions, and Web Locks mutual exclusion.
- *
- * Advertises `durability: 'strict'` ONLY when both IndexedDB strict transactions and
- * `navigator.locks` (or an injected `locks` manager) are available; otherwise advertises
- * `durability: 'best-effort'`.
+ * Creates an origin-scoped IndexedDB `CasKv` backed by `durability: 'strict'` transactions
+ * and Web Locks mutual exclusion.
  *
  * @public
  */
-export function createIndexedDbJournalStore(
-  options: IndexedDbJournalStoreOptions,
-): IndexedDbJournalStore {
+export function createIndexedDbCasKv(options: IndexedDbJournalStoreOptions): IndexedDbCasKv {
   const config = resolveIndexedDbConfig(options)
   const { namespace, databaseName, storeName, factory, locks, strictTransactions, durability } =
     config
 
   const mutex = new KeyedMutex()
-  const ownership = createLockManagerDispatchOwnership({
-    locks: () => locks,
-    lockPrefix: `durable-effects:dispatch:${databaseName}:${namespace}:`,
-  })
   let dbPromise: Promise<IndexedDbDatabaseLike> | undefined
   let closed = false
 
@@ -684,89 +716,55 @@ export function createIndexedDbJournalStore(
     )
   }
 
-  function runScopedMutation<T>(
-    scopeKey: string,
-    decide: (existing: JournalRecord | null) => IdbMutationDecision<T>,
-  ): Promise<T> {
-    return withScopeLock(scopeKey, async () => {
-      try {
-        assertValidScopeKey(scopeKey)
-        const db = await ensureDatabase(scopeKey)
-        return await runAtomicIdbMutation<T>(
-          db,
-          storeName,
-          scopedStorageKey(scopeKey),
-          scopeKey,
-          strictTransactions,
-          decide,
-        )
-      } catch (caught: unknown) {
-        wrapIndexedDbError(caught, scopeKey)
-      }
-    })
-  }
-
   return {
     durability,
     namespace,
-    ownership,
-    read<Payload = unknown, Output = unknown>(
-      scopeKey: string,
-    ): Promise<JournalRecord<Payload, Output> | null> {
-      return withScopeLock(scopeKey, async () => {
+    get(key: string): Promise<CasKvValue | null> {
+      return withScopeLock(key, async () => {
         try {
-          assertValidScopeKey(scopeKey)
-          const db = await ensureDatabase(scopeKey)
-          const raw = await readRawFromIdb(db, storeName, scopedStorageKey(scopeKey), scopeKey)
-          return raw === null ? null : decodeStoredValue<Payload, Output>(scopeKey, raw)
+          assertValidScopeKey(key)
+          const db = await ensureDatabase(key)
+          const raw = await readRawFromIdb(db, storeName, scopedStorageKey(key), key)
+          return raw === null ? null : toCasKvValue(raw)
         } catch (caught: unknown) {
-          wrapIndexedDbError(caught, scopeKey)
+          wrapIndexedDbError(caught, key)
         }
       })
     },
-    async list<Payload = unknown, Output = unknown>(
-      prefix = '',
-    ): Promise<readonly JournalRecord<Payload, Output>[]> {
+    async list(prefix = ''): Promise<readonly CasKvEntry[]> {
       try {
         const db = await ensureDatabase(prefix || namespace)
         const entries = await listRawFromIdb(db, storeName, namespacePrefix, prefix)
-        return entries.map((entry) => decodeStoredValue<Payload, Output>(entry.scopeKey, entry.raw))
+        return entries.map((entry) => ({
+          key: entry.scopeKey,
+          ...toCasKvValue(entry.raw),
+        }))
       } catch (caught: unknown) {
         wrapIndexedDbError(caught, prefix || namespace)
       }
     },
-    claim<Payload = unknown, Output = unknown>(
-      request: ClaimRequest<Payload>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      return runScopedMutation<JournalRecord<Payload, Output>>(request.scopeKey, (existing) => {
-        const next = computeClaimRecord<Payload, Output>(existing, request)
-        const encoded = serializeCheckedRecord(request.scopeKey, next)
-        return { action: 'put', value: encoded, result: next }
-      })
-    },
-    settle<Payload = unknown, Output = unknown>(
-      request: SettleRequest<Output>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      return runScopedMutation<JournalRecord<Payload, Output>>(request.scopeKey, (existing) => {
-        const next = computeSettledRecord<Payload, Output>(existing, request)
-        const encoded = serializeCheckedRecord(request.scopeKey, next)
-        return { action: 'put', value: encoded, result: next }
-      })
-    },
-    clear(
-      scopeKey: string,
-      expectedRevision: string,
-      clearOptions?: ClearRecordOptions,
-    ): Promise<void> {
-      return runScopedMutation<void>(scopeKey, (existing) => {
-        assertCanClearRecord(
-          scopeKey,
-          existing,
-          expectedRevision,
-          clearOptions?.allowQuarantined === true,
-        )
-        return { action: 'delete', result: undefined }
-      })
+    async cas(
+      key: string,
+      expectedRevision: string | null,
+      value: string | null,
+      _options?: CasKvMutationOptions,
+    ): Promise<CasResult> {
+      try {
+        return await withScopeLock(key, async () => {
+          assertValidScopeKey(key)
+          const db = await ensureDatabase(key)
+          return await runAtomicIdbMutation<CasResult>(
+            db,
+            storeName,
+            scopedStorageKey(key),
+            key,
+            strictTransactions,
+            (existing) => decideCasMutation(existing, expectedRevision, value),
+          )
+        })
+      } catch (caught: unknown) {
+        return toAmbiguousCasResult(key, caught)
+      }
     },
     async close(): Promise<void> {
       if (closed) {
@@ -778,5 +776,32 @@ export function createIndexedDbJournalStore(
         db?.close()
       }
     },
+  }
+}
+
+/**
+ * Creates a browser IndexedDB `JournalStore` using origin-scoped key namespacing,
+ * `durability: 'strict'` transactions, and Web Locks mutual exclusion.
+ *
+ * Advertises `durability: 'strict'` ONLY when both IndexedDB strict transactions and
+ * `navigator.locks` (or an injected `locks` manager) are available; otherwise advertises
+ * `durability: 'best-effort'`.
+ *
+ * @public
+ */
+export function createIndexedDbJournalStore(
+  options: IndexedDbJournalStoreOptions,
+): IndexedDbJournalStore {
+  const config = resolveIndexedDbConfig(options)
+  const casKv = createIndexedDbCasKv(options)
+  const ownership = createLockManagerDispatchOwnership({
+    locks: () => config.locks,
+    lockPrefix: `durable-effects:dispatch:${config.databaseName}:${config.namespace}:`,
+  })
+  const store = createJournalStore(casKv, ownership, config.durability)
+  return {
+    ...store,
+    namespace: config.namespace,
+    close: () => casKv.close(),
   }
 }
