@@ -11,6 +11,7 @@ import {
 } from './component-codecs.ts'
 import * as P from './component-editor-primitives.tsx'
 import { ConnectionEditor } from './connection-editor.tsx'
+import type { ConnectionSecretReplacement } from './connection-editor-model.ts'
 import { ConnectorEditor } from './connector-editor.tsx'
 import { CustomRequestEditor } from './custom-request-editor.tsx'
 import { DataRequestEditor } from './data-request-editor.tsx'
@@ -63,6 +64,10 @@ export interface ComponentEditorPanelProps {
   readonly lifecycle?: UdoLifecycleState | undefined
   readonly jetCapability?: JetCapabilityInput | JetCapabilityCheck | undefined
   readonly workflowItems?: readonly WorkflowCatalogEntry[] | undefined
+  readonly pendingConnectionSecrets?: readonly ConnectionSecretReplacement[] | undefined
+  readonly onStageConnectionSecret?:
+    | ((replacement: ConnectionSecretReplacement) => void)
+    | undefined
 }
 
 function resolvePatchWire(
@@ -310,6 +315,8 @@ function renderOp2ComponentEditor(
           environment={connEnv}
           canWriteInEnvironment={canWriteConnectionInEnvironment(p.studioWriteClient, connEnv)}
           readOnly={readOnly}
+          pendingSecrets={p.pendingConnectionSecrets}
+          onStageSecretReplacement={p.onStageConnectionSecret}
           onPatchWire={onPatchWire}
         />
       )

@@ -23,6 +23,10 @@ export interface ConnectionEditorProps {
   readonly canReserve?: B | undefined
   readonly onReserve?: (() => void) | undefined
   readonly compactSelect?: B | undefined
+  readonly pendingSecrets?: readonly M.ConnectionSecretReplacement[] | undefined
+  readonly onStageSecretReplacement?:
+    | ((replacement: M.ConnectionSecretReplacement) => void)
+    | undefined
   readonly onPatchWire: Emit
 }
 
@@ -35,7 +39,15 @@ const mkSt = (rr: () => void) => ({
   upd: (fn: () => void) => (fn(), rr()),
 })
 type State = ReturnType<typeof mkSt>
-type Ctx = { raw: Rec; v: M.ConnectionEditorView; locked: B; emit: Emit; st: State }
+type Ctx = {
+  raw: Rec
+  v: M.ConnectionEditorView
+  locked: B
+  emit: Emit
+  stageSecret: (r: M.ConnectionSecretReplacement) => void
+  stagedKeys: ReadonlySet<S>
+  st: State
+}
 
 const { Banner, Button: Btn, color: C, ModalDialog, plural, requestRender } = UI
 const { segmentedPanelId, segmentedTabId, StatusBadge, SwitchField: Sw, TextField: Tf } = UI
@@ -108,8 +120,10 @@ function secretControl(
 ): RN {
   const onP = () => (c.locked ? undefined : openModal(c.st, target, modalLabel))
   const btn = smBtn('secondary', masked ? 'Replace secret' : 'Set secret', onP, c.locked)
-  const val = masked ? M.MASKED_SERVER_SECRET_LABEL : ''
-  const hint = masked ? MASKED_HINT : EMPTY_SEC_HINT
+  const staged = c.stagedKeys.has(M.connectionSecretKey(target))
+  const val = masked || staged ? M.MASKED_SERVER_SECRET_LABEL : ''
+  const defaultHint = masked ? MASKED_HINT : EMPTY_SEC_HINT
+  const hint = staged ? 'Replacement staged in memory until Save' : defaultHint
   const field = <Tf {...{ id, label, value: val, disabled: true, hint, onChange: noop }} />
   const k = target.kind === 'field' ? 'data-secret-field' : 'data-secret-property'
   const dVal = target.kind === 'field' ? target.field : target.index
@@ -234,12 +248,12 @@ function renderReplaceModal(c: Ctx): RN {
     c.st.upd(() => Object.assign(c.st, { pending: undefined, draft: '', draftErr: undefined }))
   const confirm = () => {
     const req = { target: pending.target, nextValue: draft, explicitReplace: true }
-    const patches = M.patchConnectionSecretReplacement(c.raw, req)
-    if (patches.length === 0) {
+    const replacement = M.createConnectionSecretReplacement(c.raw, req)
+    if (!replacement) {
       c.st.upd(() => (c.st.draftErr = ERR_MASKED))
       return
     }
-    c.emit(patches)
+    c.stageSecret(replacement)
     close()
   }
   const footer = [smBtn('secondary', 'Cancel', close), smBtn('primary', 'Save new secret', confirm)]
@@ -267,7 +281,10 @@ export function ConnectionEditor(handle: Handle<ConnectionEditorProps>) {
     const locked = !guard.allowed || p.readOnly
     st.pending = locked ? undefined : st.pending
     const emit: Emit = (xs) => (!locked && xs.length > 0 ? p.onPatchWire(xs) : undefined)
-    const c: Ctx = { raw, v, locked, emit, st }
+    const stageSecret = (r: M.ConnectionSecretReplacement) =>
+      !locked ? p.onStageSecretReplacement?.(r) : undefined
+    const stagedKeys = new Set((p.pendingSecrets ?? []).map((r) => M.connectionSecretKey(r.target)))
+    const c: Ctx = { raw, v, locked, emit, stageSecret, stagedKeys, st }
     const gBan = envGuard.allowed ? null : (
       <Banner key="g" tone="warning" headline={BLK_HEAD} guidance={envGuard.reason} />
     )

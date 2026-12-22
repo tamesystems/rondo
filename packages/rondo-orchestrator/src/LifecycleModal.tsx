@@ -22,6 +22,11 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import {
+  applyConnectionSecretOverridesForSubmit,
+  assertConnectionExportAllowed,
+  type ConnectionSecretReplacement,
+} from './connection-editor-model.ts'
+import {
   compareEnvironmentClosure,
   connectLiveTargetEnvClient,
   createOfflineTargetEnvClient,
@@ -75,6 +80,7 @@ export interface LifecycleModalProps {
   readonly readClient: StudioReadClient
   readonly writeClient: StudioWriteClient
   readonly journalStore?: JournalStore | undefined
+  readonly pendingConnectionSecrets?: readonly ConnectionSecretReplacement[] | undefined
   readonly targetEnvClients?: Readonly<Record<string, StudioReadClient>> | undefined
   readonly captureTicket: () => WorkbenchAsyncTicket
   readonly isDocumentTicketCurrent: (ticket: WorkbenchAsyncTicket) => boolean
@@ -128,8 +134,37 @@ interface ModalState {
   reconciliation?: AmbiguousWriteReconciliation | undefined
 }
 
-function resolveNonOrchMetaData(doc: WorkbenchDoc): Readonly<Record<string, unknown>> | undefined {
-  return doc.family === 'orchestration' ? undefined : currentWireSnapshot(doc)
+function resolveNonOrchMetaData(
+  doc: WorkbenchDoc,
+  pendingSecrets?: readonly ConnectionSecretReplacement[],
+): Readonly<Record<string, unknown>> | undefined {
+  if (doc.family === 'orchestration') {
+    return undefined
+  }
+  const draftSnapshot = currentWireSnapshot(doc)
+  if (doc.family === 'connection') {
+    return applyConnectionSecretOverridesForSubmit({
+      serverSnapshot: doc.server.snapshot,
+      draftSnapshot,
+      pendingSecrets,
+    })
+  }
+  return draftSnapshot
+}
+
+function connectionSaveAsBlockReason(
+  doc: WorkbenchDoc,
+  pendingSecrets?: readonly ConnectionSecretReplacement[],
+): string | undefined {
+  if (doc.family !== 'connection') {
+    return undefined
+  }
+  try {
+    assertConnectionExportAllowed(currentWireSnapshot(doc), pendingSecrets)
+    return undefined
+  } catch (caught: unknown) {
+    return caught instanceof Error ? caught.message : 'Connection copy is blocked.'
+  }
 }
 
 type Access = Pick<LifecycleModalProps, 'doc' | 'securityState' | 'security' | 'writeClient'>
@@ -259,13 +294,15 @@ function renderPublishAndSaveAsCards(options: {
 }): RemixNode {
   const { st, props, permissions, runAction, onRender } = options
   const { publish, saveAs } = permissions.actions
-  const saveAsHint = st.saveAsName.trim() ? undefined : 'Enter a name for the copy.'
-  const publishHint = st.approverNote.trim() ? undefined : 'Enter a note for the approver.'
   const { doc } = props
+  const saveAsBlocked = connectionSaveAsBlockReason(doc, props.pendingConnectionSecrets)
+  const saveAsHint =
+    saveAsBlocked ?? (st.saveAsName.trim() ? undefined : 'Enter a name for the copy.')
+  const publishHint = st.approverNote.trim() ? undefined : 'Enter a note for the approver.'
   const id = workbenchDocumentIdentity(doc)
   const envelope = toLifecycleEnvelope(doc)
   const project = st.omwProject.trim() || undefined
-  const outgoingMetaData = resolveNonOrchMetaData(doc)
+  const outgoingMetaData = doc.family === 'orchestration' ? undefined : currentWireSnapshot(doc)
   return (
     <>
       <div mix={cardBox}>
@@ -323,8 +360,14 @@ function renderPublishAndSaveAsCards(options: {
               size="md"
               {...actionProps(saveAs, st.busy, saveAsHint)}
               onPress={() =>
-                runAction('saveAs', () =>
-                  props.writeClient.saveAsUdo({
+                runAction('saveAs', () => {
+                  if (doc.family === 'connection') {
+                    assertConnectionExportAllowed(
+                      currentWireSnapshot(doc),
+                      props.pendingConnectionSecrets,
+                    )
+                  }
+                  return props.writeClient.saveAsUdo({
                     sourceOmwObjectName: id.omwObjectName,
                     newName: st.saveAsName.trim(),
                     description: id.description,
@@ -335,8 +378,8 @@ function renderPublishAndSaveAsCards(options: {
                     ...(project !== undefined ? { tokenProjectName: project } : {}),
                     ...(outgoingMetaData !== undefined ? { metaData: outgoingMetaData } : {}),
                     doc: envelope,
-                  }),
-                )
+                  })
+                })
               }
             >
               Save As Copy
@@ -378,9 +421,10 @@ function renderAmbiguousReconcileCards(st: ModalState, onReconcile: () => void):
 function buildSaveUdoOptions(
   st: ModalState,
   doc: WorkbenchDoc,
+  pendingSecrets?: readonly ConnectionSecretReplacement[],
 ): { readonly metaData?: Readonly<Record<string, unknown>>; readonly tokenProjectName?: string } {
   const project = st.omwProject.trim() || undefined
-  const outgoingMetaData = resolveNonOrchMetaData(doc)
+  const outgoingMetaData = resolveNonOrchMetaData(doc, pendingSecrets)
   return {
     ...(outgoingMetaData !== undefined ? { metaData: outgoingMetaData } : {}),
     ...(project !== undefined ? { tokenProjectName: project } : {}),
@@ -423,7 +467,7 @@ function renderLifecycleActionsTab(options: {
   const canWrite = Object.values(permissions.actions).some((action) => action.allowed)
   const reason = reserve.primary ? reserve.reason : save.reason
   const project = st.omwProject.trim() || undefined
-  const saveOpts = buildSaveUdoOptions(st, doc)
+  const saveOpts = () => buildSaveUdoOptions(st, doc, props.pendingConnectionSecrets)
   return (
     <div mix={stackCol}>
       {reason ? <Banner tone="warning" headline={reason} /> : null}
@@ -483,7 +527,7 @@ function renderLifecycleActionsTab(options: {
             {...actionProps(save, st.busy)}
             onPress={() =>
               runAction('save', () =>
-                props.writeClient.saveUdo(id.udoType, envelope, id.udoSubtype, saveOpts),
+                props.writeClient.saveUdo(id.udoType, envelope, id.udoSubtype, saveOpts()),
               )
             }
           >

@@ -1068,6 +1068,8 @@ function collectPaths(
       node.field = field
       if (gateInfo) {
         node.gate = gateInfo
+      } else {
+        delete node.gate
       }
       if (row) {
         node.children.set('[]', row)

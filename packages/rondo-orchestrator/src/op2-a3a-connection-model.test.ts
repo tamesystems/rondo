@@ -1,18 +1,23 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
+  applyConnectionSecretOverridesForSubmit,
+  assertConnectionExportAllowed,
   CONNECTION_TAB_LABELS,
+  createConnectionSecretReplacement,
   evaluateConnectionWriteGuard,
+  hasUnreplacedMaskedSecrets,
   isMaskedServerSecret,
   MASKED_SERVER_SECRET_LABEL,
   patchConnectionDeletePropertyRow,
   patchConnectionField,
   patchConnectionInsertPropertyRow,
   patchConnectionPropertyRow,
-  patchConnectionSecretReplacement,
   readConnectionEditorModel,
 } from './connection-editor-model.ts'
+import { saveScopedDraft } from './draft-workspace.ts'
 import { applyWirePatches, diffWireTrees, getFamilySchema, schemaFieldPath } from './graph-ir.ts'
+import { buildWorkbenchGitBundle, openWorkbenchDoc, pushWorkbenchPatches } from './workbench-doc.ts'
 
 function endpointConnectionFixture(): Record<string, unknown> {
   return {
@@ -406,56 +411,52 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
     ]
     expect(maskedRowPatches).toEqual([])
 
-    // Calling patchConnectionSecretReplacement with explicitReplace: false, blank, or masked sentinel emits []
+    // Calling createConnectionSecretReplacement with explicitReplace: false, blank, or masked sentinel returns undefined
     const rejectedReplacements = [
-      ...patchConnectionSecretReplacement(raw, {
+      createConnectionSecretReplacement(raw, {
         target: { kind: 'field', field: 'clientSecret' },
         nextValue: 'brand-new-secret',
         explicitReplace: false,
       }),
-      ...patchConnectionSecretReplacement(raw, {
+      createConnectionSecretReplacement(raw, {
         target: { kind: 'property', index: 1 },
         nextValue: 'brand-new-prop-secret',
         explicitReplace: false,
       }),
-      ...patchConnectionSecretReplacement(raw, {
+      createConnectionSecretReplacement(raw, {
         target: { kind: 'field', field: 'clientSecret' },
         nextValue: '',
         explicitReplace: true,
       }),
-      ...patchConnectionSecretReplacement(raw, {
+      createConnectionSecretReplacement(raw, {
         target: { kind: 'field', field: 'password' },
         nextValue: '   ',
         explicitReplace: true,
       }),
-      ...patchConnectionSecretReplacement(raw, {
+      createConnectionSecretReplacement(raw, {
         target: { kind: 'field', field: 'apiKey' },
         nextValue: '****',
         explicitReplace: true,
       }),
-      ...patchConnectionSecretReplacement(raw, {
+      createConnectionSecretReplacement(raw, {
         target: { kind: 'field', field: 'accessToken' },
         nextValue: '••••',
         explicitReplace: true,
       }),
-      ...patchConnectionSecretReplacement(raw, {
+      createConnectionSecretReplacement(raw, {
         target: { kind: 'field', field: 'proxyPassword' },
         nextValue: '[masked]',
         explicitReplace: true,
       }),
-      ...patchConnectionSecretReplacement(raw, {
+      createConnectionSecretReplacement(raw, {
         target: { kind: 'property', index: 4 },
         nextValue: MASKED_SERVER_SECRET_LABEL,
         explicitReplace: true,
       }),
-    ]
+    ].filter(Boolean)
     expect(rejectedReplacements).toEqual([])
 
-    const after = applyWirePatches(raw, [
-      ...fieldPatches,
-      ...maskedRowPatches,
-      ...rejectedReplacements,
-    ])
+    const after = applyWirePatches(raw, [...fieldPatches, ...maskedRowPatches])
     expect(diffWireTrees(raw, after)).toEqual([])
     expect(JSON.stringify(after)).toBe(beforeJson)
   })
@@ -463,16 +464,22 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
   it('AT4: emits surgical set patch at exact existing wire path when patchConnectionSecretReplacement runs with explicitReplace: true and a non-masked secret', () => {
     const raw = maskedSecretsConnectionFixture()
 
-    // Replace nested OAuth clientSecret
-    const oauthPatches = patchConnectionSecretReplacement(raw, {
+    // Replace nested OAuth clientSecret via ephemeral in-memory submission channel (zero WirePatches)
+    const oauthRep = createConnectionSecretReplacement(raw, {
       target: { kind: 'field', field: 'clientSecret' },
       nextValue: 'rotated-oauth-secret-2026',
       explicitReplace: true,
     })
-    expect(oauthPatches).toEqual([
-      { op: 'set', path: ['oauth', 'clientSecret'], value: 'rotated-oauth-secret-2026' },
-    ])
-    const afterOauth = applyWirePatches(raw, oauthPatches) as Record<string, unknown>
+    expect(oauthRep).toEqual({
+      target: { kind: 'field', field: 'clientSecret' },
+      wirePath: ['oauth', 'clientSecret'],
+      nextValue: 'rotated-oauth-secret-2026',
+    })
+    const afterOauth = applyConnectionSecretOverridesForSubmit({
+      serverSnapshot: raw,
+      draftSnapshot: raw,
+      pendingSecrets: [oauthRep!],
+    })
     expect(diffWireTrees(raw, afterOauth).map((d) => d.path)).toEqual(['oauth.clientSecret'])
     expect((afterOauth['oauth'] as Record<string, unknown>)['accessToken']).toBe('[masked]')
     expect((afterOauth['oauth'] as Record<string, unknown>)['issuerTag']).toBe('corp-sso')
@@ -480,15 +487,17 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
     expect(afterOauth['apiKey']).toBe('****')
 
     // Replace object-wrapped Proxy proxyPassword preserving sibling metadata
-    const proxyPatches = patchConnectionSecretReplacement(raw, {
+    const proxyRep = createConnectionSecretReplacement(raw, {
       target: { kind: 'field', field: 'proxyPassword' },
       nextValue: 'rotated-proxy-pass-99',
       explicitReplace: true,
     })
-    expect(proxyPatches).toEqual([
-      { op: 'set', path: ['proxy', 'proxyPassword', 'value'], value: 'rotated-proxy-pass-99' },
-    ])
-    const afterProxy = applyWirePatches(raw, proxyPatches) as Record<string, unknown>
+    expect(proxyRep?.wirePath).toEqual(['proxy', 'proxyPassword', 'value'])
+    const afterProxy = applyConnectionSecretOverridesForSubmit({
+      serverSnapshot: raw,
+      draftSnapshot: raw,
+      pendingSecrets: [proxyRep!],
+    })
     expect(diffWireTrees(raw, afterProxy).map((d) => d.path)).toEqual(['proxy.proxyPassword.value'])
     expect((afterProxy['proxy'] as Record<string, unknown>)['proxyPassword']).toEqual({
       value: 'rotated-proxy-pass-99',
@@ -497,15 +506,17 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
     })
 
     // Replace a masked Provider property row preserving sibling metadata and other rows
-    const propPatches = patchConnectionSecretReplacement(raw, {
+    const propRep = createConnectionSecretReplacement(raw, {
       target: { kind: 'property', index: 1 },
       nextValue: 'rotated-webhook-secret',
       explicitReplace: true,
     })
-    expect(propPatches).toEqual([
-      { op: 'set', path: ['provider', 'properties', 1, 'value'], value: 'rotated-webhook-secret' },
-    ])
-    const afterProp = applyWirePatches(raw, propPatches) as Record<string, unknown>
+    expect(propRep?.wirePath).toEqual(['provider', 'properties', 1, 'value'])
+    const afterProp = applyConnectionSecretOverridesForSubmit({
+      serverSnapshot: raw,
+      draftSnapshot: raw,
+      pendingSecrets: [propRep!],
+    })
     expect(diffWireTrees(raw, afterProp).map((d) => d.path)).toEqual([
       'provider.properties[1].value',
     ])
@@ -519,6 +530,55 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
       refId: 'srv-1',
     })
     expect(propsAfter[2]).toEqual({ key: 'signingKey', value: '••••', refId: 'srv-2' })
+
+    // Tampering with an untouched masked secret path fails closed at Save submit
+    expect(() =>
+      applyConnectionSecretOverridesForSubmit({
+        serverSnapshot: raw,
+        draftSnapshot: { ...raw, apiKey: 'tampered' },
+        pendingSecrets: [oauthRep!],
+      }),
+    ).toThrow(/changed unexpectedly/)
+
+    // Unreplaced masked secrets and pending replacements block Git export / Save As
+    expect(hasUnreplacedMaskedSecrets(raw, [oauthRep!])).toBe(true)
+    expect(() => assertConnectionExportAllowed(raw, [])).toThrow(/server-masked secrets/)
+    expect(() => assertConnectionExportAllowed(endpointConnectionFixture(), [oauthRep!])).toThrow(
+      /pending connection secret/,
+    )
+    const connDoc = openWorkbenchDoc({
+      family: 'connection',
+      single: {
+        udoType: 'CONNECTIONS',
+        omwObjectName: 'CONN_1',
+        name: 'CONN_MaskedSecrets',
+        description: '',
+        productCode: '55',
+        lifecycle: 'reserved',
+        metaData: raw,
+        rawEnvelope: {},
+      },
+    })
+    expect(() => buildWorkbenchGitBundle(connDoc)).toThrow(/server-masked secrets/)
+    expect(() =>
+      pushWorkbenchPatches(connDoc, [
+        { op: 'set', path: ['oauth', 'clientSecret'], value: 'leak' },
+      ]),
+    ).toThrow(/Refused non-editable connection/)
+    expect(() =>
+      saveScopedDraft({
+        scope: {
+          serverOrigin: 'https://dv.example',
+          environment: 'JDV920',
+          user: 'JDE',
+          componentId: 'connection',
+          omwObjectName: 'CONN_1',
+        },
+        baseFingerprint: 'fp',
+        baselineSnapshot: raw,
+        patches: [{ op: 'set', path: ['password'], value: 'leak' }],
+      }),
+    ).toThrow(/Refused to persist connection secret/)
 
     // Flat top-level secret path is preserved without creating nested containers
     const flatRaw: Record<string, unknown> = {
@@ -548,31 +608,40 @@ describe('op2-a3a pure FamilySchema-resolved Connections Manager model', () => {
       ...patchConnectionField(flatRaw, 'user', 'FLAT_USER_2'),
       ...patchConnectionField(flatRaw, 'timeoutMs', 7000),
       ...patchConnectionField(flatRaw, 'proxyHost', 'flat-proxy-2.corp'),
-      ...patchConnectionSecretReplacement(flatRaw, {
-        target: { kind: 'field', field: 'clientSecret' },
-        nextValue: 'flat-oauth-secret',
-        explicitReplace: true,
-      }),
-      ...patchConnectionSecretReplacement(flatRaw, {
-        target: { kind: 'field', field: 'proxyPassword' },
-        nextValue: 'flat-proxy-pass',
-        explicitReplace: true,
-      }),
-      ...patchConnectionSecretReplacement(flatRaw, {
-        target: { kind: 'property', index: 0 },
-        nextValue: 'flat-prop-secret',
-        explicitReplace: true,
-      }),
     ]
     expect(flatPatches).toEqual([
       { op: 'set', path: ['username'], value: 'FLAT_USER_2' },
       { op: 'set', path: ['timeout'], value: 7000 },
       { op: 'set', path: ['proxyHost'], value: 'flat-proxy-2.corp' },
-      { op: 'set', path: ['clientSecret'], value: 'flat-oauth-secret' },
-      { op: 'set', path: ['proxyPassword'], value: 'flat-proxy-pass' },
-      { op: 'set', path: ['properties', 0, 'value'], value: 'flat-prop-secret' },
     ])
-    const flatNext = applyWirePatches(flatRaw, flatPatches) as Record<string, unknown>
+    const flatDraft = applyWirePatches(flatRaw, flatPatches)
+    const flatSecrets = [
+      createConnectionSecretReplacement(flatRaw, {
+        target: { kind: 'field', field: 'clientSecret' },
+        nextValue: 'flat-oauth-secret',
+        explicitReplace: true,
+      })!,
+      createConnectionSecretReplacement(flatRaw, {
+        target: { kind: 'field', field: 'proxyPassword' },
+        nextValue: 'flat-proxy-pass',
+        explicitReplace: true,
+      })!,
+      createConnectionSecretReplacement(flatRaw, {
+        target: { kind: 'property', index: 0 },
+        nextValue: 'flat-prop-secret',
+        explicitReplace: true,
+      })!,
+    ]
+    expect(flatSecrets.map((s) => s.wirePath)).toEqual([
+      ['clientSecret'],
+      ['proxyPassword'],
+      ['properties', 0, 'value'],
+    ])
+    const flatNext = applyConnectionSecretOverridesForSubmit({
+      serverSnapshot: flatRaw,
+      draftSnapshot: flatDraft,
+      pendingSecrets: flatSecrets,
+    })
     expect(Object.hasOwn(flatNext, 'oauth')).toBe(false)
     expect(Object.hasOwn(flatNext, 'proxy')).toBe(false)
     expect(Object.hasOwn(flatNext, 'provider')).toBe(false)

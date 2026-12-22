@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { requestRender } from '@tamesystems/rondo-ui'
 
 import { ConnectionEditor, type ConnectionEditorProps } from './connection-editor.tsx'
-import { MASKED_SERVER_SECRET_LABEL } from './connection-editor-model.ts'
+import {
+  applyConnectionSecretOverridesForSubmit,
+  MASKED_SERVER_SECRET_LABEL,
+  type ConnectionSecretReplacement,
+} from './connection-editor-model.ts'
 import { applyWirePatches, diffWireTrees, formatWirePath, type WirePatch } from './graph-ir.ts'
 import type { StudioWritePolicy } from './studio-write-client.ts'
 
@@ -214,10 +218,12 @@ interface HarnessProps {
   readonly onPatches?:
     | ((patches: readonly WirePatch[], nextSnapshot: Record<string, unknown>) => void)
     | undefined
+  readonly onStageSecret?: ((replacement: ConnectionSecretReplacement) => void) | undefined
 }
 
 function ConnectionHarness(handle: Handle<HarnessProps>) {
   let snapshot = handle.props.initial
+  let pendingSecrets: readonly ConnectionSecretReplacement[] = []
   return () => {
     const p = handle.props
     const props: ConnectionEditorProps = {
@@ -228,6 +234,12 @@ function ConnectionHarness(handle: Handle<HarnessProps>) {
       policy: p.policy,
       canReserve: p.canReserve,
       onReserve: p.onReserve,
+      pendingSecrets,
+      onStageSecretReplacement: (replacement) => {
+        pendingSecrets = [...pendingSecrets, replacement]
+        p.onStageSecret?.(replacement)
+        requestRender(handle)
+      },
       onPatchWire: (patches) => {
         snapshot = applyWirePatches(snapshot, patches)
         p.onPatches?.(patches, snapshot)
@@ -506,13 +518,16 @@ describe('op2-a3b-connection-editor-ui', () => {
 
   it('AT3: supports explicit Replace secret confirmation for masked fields and masked Provider property rows while canceling or submitting masked sentinels emits zero patches', async () => {
     const emitted: Array<{ patches: readonly WirePatch[]; next: Record<string, unknown> }> = []
+    const staged: ConnectionSecretReplacement[] = []
+    const initial = maskedSecretsConnectionFixture()
     const { container, settle } = mount(
       <ConnectionHarness
-        initial={maskedSecretsConnectionFixture()}
+        initial={initial}
         environment="JDV920"
         canWriteInEnvironment={true}
         readOnly={false}
         onPatches={(patches, next) => emitted.push({ patches, next })}
+        onStageSecret={(replacement) => staged.push(replacement)}
       />,
     )
 
@@ -526,15 +541,16 @@ describe('op2-a3b-connection-editor-ui', () => {
     findButton(clientSecretSlot, 'Replace secret')!.click()
     await settle()
 
-    // Canceling emits zero patches
+    // Canceling emits zero patches and stages zero secrets
     const dialog1 = container.querySelector<HTMLDialogElement>('dialog')
     expect(dialog1).not.toBeNull()
     findButton(dialog1!, 'Cancel')!.click()
     await settle()
     expect(container.querySelector('dialog')).toBeNull()
     expect(emitted).toHaveLength(0)
+    expect(staged).toHaveLength(0)
 
-    // Reopen and attempt to submit masked sentinel values -> emits zero patches
+    // Reopen and attempt to submit masked sentinel values -> zero patches and zero staged secrets
     findButton(clientSecretSlot, 'Replace secret')!.click()
     await settle()
     const dialog2 = container.querySelector<HTMLDialogElement>('dialog')!
@@ -544,6 +560,7 @@ describe('op2-a3b-connection-editor-ui', () => {
     findButton(dialog2, 'Save new secret')!.click()
     await settle()
     expect(emitted).toHaveLength(0)
+    expect(staged).toHaveLength(0)
     expect(container.querySelector('dialog')).not.toBeNull()
 
     setInputValue(secretInput, '****')
@@ -551,17 +568,22 @@ describe('op2-a3b-connection-editor-ui', () => {
     findButton(dialog2, 'Save new secret')!.click()
     await settle()
     expect(emitted).toHaveLength(0)
+    expect(staged).toHaveLength(0)
 
-    // Submitting a real non-masked value emits a single surgical set patch via patchConnectionSecretReplacement
+    // Submitting a real non-masked value stages into the in-memory channel with ZERO WirePatches emitted
     setInputValue(secretInput, 'rotated-oauth-secret-2026')
     await settle()
     findButton(dialog2, 'Save new secret')!.click()
     await settle()
     expect(container.querySelector('dialog')).toBeNull()
-    expect(emitted).toHaveLength(1)
-    expect(emitted[0]!.patches).toEqual([
-      { op: 'set', path: ['oauth', 'clientSecret'], value: 'rotated-oauth-secret-2026' },
-    ])
+    expect(emitted).toHaveLength(0)
+    expect(staged).toHaveLength(1)
+    expect(staged[0]).toEqual({
+      target: { kind: 'field', field: 'clientSecret' },
+      wirePath: ['oauth', 'clientSecret'],
+      nextValue: 'rotated-oauth-secret-2026',
+    })
+    expect(container.textContent).not.toContain('rotated-oauth-secret-2026')
 
     // Switch to Provider tab, open masked property row webhookSecret, test cancel + masked + valid replace
     findTab(container, 'Provider')!.click()
@@ -575,13 +597,13 @@ describe('op2-a3b-connection-editor-ui', () => {
     findButton(webhookEditor, 'Replace secret')!.click()
     await settle()
 
-    // Cancel emits zero patches
+    // Cancel stages nothing
     const propDialog1 = container.querySelector<HTMLDialogElement>('dialog')!
     findButton(propDialog1, 'Cancel')!.click()
     await settle()
-    expect(emitted).toHaveLength(1)
+    expect(staged).toHaveLength(1)
 
-    // Reopen, reject '****' and 'Hidden by the server', then confirm real replacement
+    // Reopen, reject '****', then confirm real replacement via in-memory channel (still zero WirePatches)
     findButton(webhookEditor, 'Replace secret')!.click()
     await settle()
     const propDialog2 = container.querySelector<HTMLDialogElement>('dialog')!
@@ -590,32 +612,22 @@ describe('op2-a3b-connection-editor-ui', () => {
     await settle()
     findButton(propDialog2, 'Save new secret')!.click()
     await settle()
-    expect(emitted).toHaveLength(1)
+    expect(staged).toHaveLength(1)
 
     setInputValue(propSecretInput, 'rotated-webhook-secret-2026')
     await settle()
     findButton(propDialog2, 'Save new secret')!.click()
     await settle()
     expect(container.querySelector('dialog')).toBeNull()
-    expect(emitted).toHaveLength(2)
-    expect(emitted[1]!.patches).toEqual([
-      {
-        op: 'set',
-        path: ['provider', 'properties', 1, 'value'],
-        value: 'rotated-webhook-secret-2026',
-      },
-    ])
-    const props = (emitted[1]!.next['provider'] as Record<string, unknown>)['properties'] as Record<
-      string,
-      unknown
-    >[]
-    expect(props[1]).toEqual({
-      key: 'webhookSecret',
-      value: 'rotated-webhook-secret-2026',
-      refId: 'srv-1',
+    expect(emitted).toHaveLength(0)
+    expect(staged).toHaveLength(2)
+    expect(staged[1]).toEqual({
+      target: { kind: 'property', index: 1 },
+      wirePath: ['provider', 'properties', 1, 'value'],
+      nextValue: 'rotated-webhook-secret-2026',
     })
 
-    // Switch to Proxy tab and replace object-wrapped proxyPassword preserving sibling metadata
+    // Switch to Proxy tab and stage object-wrapped proxyPassword preserving sibling metadata
     findTab(container, 'Proxy')!.click()
     await settle()
     const proxySlot = container.querySelector<HTMLElement>('[data-secret-field="proxyPassword"]')!
@@ -629,11 +641,28 @@ describe('op2-a3b-connection-editor-ui', () => {
     await settle()
     findButton(proxyDialog, 'Save new secret')!.click()
     await settle()
-    expect(emitted).toHaveLength(3)
-    expect(emitted[2]!.patches).toEqual([
-      { op: 'set', path: ['proxy', 'proxyPassword', 'value'], value: 'rotated-proxy-secret-2026' },
-    ])
-    expect((emitted[2]!.next['proxy'] as Record<string, unknown>)['proxyPassword']).toEqual({
+    expect(emitted).toHaveLength(0)
+    expect(staged).toHaveLength(3)
+    expect(staged[2]).toEqual({
+      target: { kind: 'field', field: 'proxyPassword' },
+      wirePath: ['proxy', 'proxyPassword', 'value'],
+      nextValue: 'rotated-proxy-secret-2026',
+    })
+    const submitted = applyConnectionSecretOverridesForSubmit({
+      serverSnapshot: initial,
+      draftSnapshot: initial,
+      pendingSecrets: staged,
+    })
+    const props = (submitted['provider'] as Record<string, unknown>)['properties'] as Record<
+      string,
+      unknown
+    >[]
+    expect(props[1]).toEqual({
+      key: 'webhookSecret',
+      value: 'rotated-webhook-secret-2026',
+      refId: 'srv-1',
+    })
+    expect((submitted['proxy'] as Record<string, unknown>)['proxyPassword']).toEqual({
       value: 'rotated-proxy-secret-2026',
       isMasked: true,
       keyVersion: 4,

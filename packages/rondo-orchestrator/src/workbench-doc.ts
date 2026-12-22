@@ -32,6 +32,12 @@ import {
   type WorkflowDoc,
 } from './component-codecs.ts'
 import {
+  assertConnectionExportAllowed,
+  isConnectionSecretWirePath,
+  type ConnectionSecretReplacement,
+} from './connection-editor-model.ts'
+import { formatWirePath, isWirePathEditable, isWirePathKnown } from './graph-ir.ts'
+import {
   buildOrchestratorGitBundle,
   buildStepTransferPatch,
   hydrateScopedPatchDraft,
@@ -870,6 +876,26 @@ function appendUndoStops(
     : merged
 }
 
+function assertEditableComponentPatches(
+  doc: ComponentWorkbenchDoc,
+  delta: readonly WirePatch[],
+): void {
+  const snapshot = doc.family === 'connection' ? currentWireSnapshot(doc) : undefined
+  for (const patch of delta) {
+    const dotPath = formatWirePath(patch.path)
+    if (doc.family === 'connection') {
+      if (
+        !isWirePathEditable('connection', dotPath) ||
+        (snapshot !== undefined && isConnectionSecretWirePath(snapshot, patch.path))
+      ) {
+        throw new Error(`Refused non-editable connection wire patch at "${dotPath}".`)
+      }
+    } else if (isWirePathKnown(doc.family, dotPath) && !isWirePathEditable(doc.family, dotPath)) {
+      throw new Error(`Refused non-editable ${doc.family} wire patch at "${dotPath}".`)
+    }
+  }
+}
+
 /** Appends typed wire patches onto an editable `WorkbenchDoc`, truncating any redo tail. */
 export function pushWorkbenchPatches<T extends WorkbenchDoc>(
   doc: T,
@@ -884,6 +910,9 @@ export function pushWorkbenchPatches<T extends WorkbenchDoc>(
       return { ...doc, selection: nextSelection } as T
     }
     return doc
+  }
+  if (doc.family !== 'orchestration') {
+    assertEditableComponentPatches(doc, delta)
   }
   const active = doc.patches.slice(0, doc.cursor)
   const nextPatches = [...active, ...delta]
@@ -1622,6 +1651,9 @@ export function commitWorkbenchSave<T extends WorkbenchDoc>(
 export function buildWorkbenchGitBundle(
   doc: WorkbenchDoc,
   dependencies: readonly UdoDependencyRef[] = [],
+  options?: {
+    readonly pendingConnectionSecrets?: readonly ConnectionSecretReplacement[] | undefined
+  },
 ): OrchestratorGitBundle {
   if (doc.family === 'orchestration') {
     return buildOrchestratorGitBundle(
@@ -1629,6 +1661,10 @@ export function buildWorkbenchGitBundle(
       viewOrchestrationBaseline(doc),
       dependencies,
     )
+  }
+  const wire = currentWireSnapshot(doc)
+  if (doc.family === 'connection') {
+    assertConnectionExportAllowed(wire, options?.pendingConnectionSecrets)
   }
   const id = workbenchDocumentIdentity(doc)
   const diffs = diffWorkbenchDocEntries(doc)
@@ -1638,7 +1674,6 @@ export function buildWorkbenchGitBundle(
       .replaceAll(/[^a-z0-9_-]+/g, '-')
       .replaceAll(/^-+|-+$/g, '') || doc.family
   const prefix = `components/${doc.family}/${slug}`
-  const wire = currentWireSnapshot(doc)
   const manifest = {
     schemaVersion: 1,
     family: doc.family,

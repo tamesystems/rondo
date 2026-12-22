@@ -34,6 +34,7 @@ import {
 
 import { AiArchitectModal } from './AiArchitectModal.tsx'
 import { ComponentEditorPanel } from './ComponentEditorPanel.tsx'
+import { connectionSecretKey, type ConnectionSecretReplacement } from './connection-editor-model.ts'
 import {
   deleteScopedDraft,
   loadScopedDraft,
@@ -290,6 +291,8 @@ interface StudioWorkbenchState extends ConnectionScope {
   failedRuns: readonly FailedRunRecord[]
   showAllTestInputs: boolean
   draftUserId: string
+  connectionSecrets: Map<string, ConnectionSecretReplacement>
+  connectionSecretsDocLoadId: number
   workObserver?: CanvasWorkObserver | undefined
 }
 
@@ -2439,6 +2442,29 @@ function studioJetCapability(st: StudioWorkbenchState): JetCapabilityInput {
   return { capabilityStatus: 'unavailable' }
 }
 
+function activeConnectionSecrets(st: StudioWorkbenchState): readonly ConnectionSecretReplacement[] {
+  if (st.doc?.family !== 'connection' || st.connectionSecretsDocLoadId !== st.docLoadId) {
+    st.connectionSecrets.clear()
+    st.connectionSecretsDocLoadId = st.docLoadId
+    return []
+  }
+  return [...st.connectionSecrets.values()]
+}
+
+function stageConnectionSecret(
+  st: StudioWorkbenchState,
+  replacement: ConnectionSecretReplacement,
+): void {
+  if (st.doc?.family !== 'connection') {
+    return
+  }
+  if (st.connectionSecretsDocLoadId !== st.docLoadId) {
+    st.connectionSecrets.clear()
+    st.connectionSecretsDocLoadId = st.docLoadId
+  }
+  st.connectionSecrets.set(connectionSecretKey(replacement.target), replacement)
+}
+
 function renderEditableComponentEditor(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
@@ -2465,6 +2491,17 @@ function renderEditableComponentEditor(options: {
         lifecycle={doc.server.lifecycle}
         jetCapability={studioJetCapability(st)}
         workflowItems={workflowItems}
+        pendingConnectionSecrets={
+          doc.family === 'connection' ? activeConnectionSecrets(st) : undefined
+        }
+        onStageConnectionSecret={
+          doc.family === 'connection'
+            ? (replacement) => {
+                stageConnectionSecret(st, replacement)
+                onRender()
+              }
+            : undefined
+        }
         onChange={(nextComponent) => {
           commitComponentEdit(st, captureDocumentTicket(st), nextComponent)
           onRender()
@@ -3262,6 +3299,7 @@ function renderDocumentActions(options: {
                 onRender()
                 return
               }
+              st.connectionSecrets.clear()
               st.doc = resetWorkbenchDraft(doc)
               st.notice = undefined
               onRender()
@@ -3287,13 +3325,24 @@ function renderDocumentActions(options: {
         variant="secondary"
         title={GIT_REVIEW_BUNDLE_DESCRIPTOR.description}
         onPress={() => {
-          const bundle = buildWorkbenchGitBundle(doc, st.dependencies)
-          const detail =
-            doc.family === 'orchestration'
-              ? 'Includes lossless metadata, Mermaid flowchart, XState v6 JSON, dependencies, and lint report.'
-              : 'Includes native metadata, manifest, dependencies, and wire diffs.'
-          const label = `${GIT_REVIEW_BUNDLE_DESCRIPTOR.label} (${Object.keys(bundle.files).length} files)`
-          void exportBundle(st, props, bundle, label, detail, onRender)
+          try {
+            const bundle = buildWorkbenchGitBundle(doc, st.dependencies, {
+              pendingConnectionSecrets: activeConnectionSecrets(st),
+            })
+            const detail =
+              doc.family === 'orchestration'
+                ? 'Includes lossless metadata, Mermaid flowchart, XState v6 JSON, dependencies, and lint report.'
+                : 'Includes native metadata, manifest, dependencies, and wire diffs.'
+            const label = `${GIT_REVIEW_BUNDLE_DESCRIPTOR.label} (${Object.keys(bundle.files).length} files)`
+            void exportBundle(st, props, bundle, label, detail, onRender)
+          } catch (caught: unknown) {
+            st.notice = {
+              tone: 'warning',
+              headline: 'Export blocked',
+              detail: caught instanceof Error ? caught.message : String(caught),
+            }
+            onRender()
+          }
         }}
       >
         <Icon name="download" size={14} />
@@ -3928,6 +3977,9 @@ function renderLifecycleOverlay(options: {
       usages={usages}
       readClient={client}
       writeClient={writeClient}
+      pendingConnectionSecrets={
+        doc.family === 'connection' ? activeConnectionSecrets(st) : undefined
+      }
       securityState={st.securityState}
       security={st.security}
       targetEnvClients={props.targetEnvClients}
@@ -3936,6 +3988,9 @@ function renderLifecycleOverlay(options: {
       onAppliedWrite={(result, action, ticket, submittedSnapshot, submittedPatches) => {
         if (!writeClient.canWriteInEnvironment) {
           return
+        }
+        if (action === 'save') {
+          st.connectionSecrets.clear()
         }
         handleLifecycleWriteApplied({
           st,
@@ -4601,6 +4656,8 @@ function preserveUiStateForScope(
       showAllTestInputs: prev.showAllTestInputs,
       failedRuns: prev.failedRuns,
       draftUserId,
+      connectionSecrets: new Map(),
+      connectionSecretsDocLoadId: 0,
       workObserver: props.workObserver,
     }
   }
@@ -4622,6 +4679,8 @@ function preserveUiStateForScope(
     showAllTestInputs: false,
     failedRuns: createOfflineFailedRuns(),
     draftUserId,
+    connectionSecrets: new Map(),
+    connectionSecretsDocLoadId: 0,
     workObserver: props.workObserver,
   }
 }
@@ -4835,6 +4894,7 @@ function renderBaselineConflictBanner(
                 onRender()
                 return
               }
+              st.connectionSecrets.clear()
               st.doc = resetWorkbenchDraft(doc)
               onRender()
             }}

@@ -3,6 +3,8 @@ import {
   applyWirePatches,
   computeSourceFingerprint,
   diffOrchestrationDocuments,
+  formatWirePath,
+  isWirePathEditable,
   lintOrchestrationDocument,
   readWirePath,
   serializeOrchestrationMetadata,
@@ -13,6 +15,7 @@ import {
   type WirePatch,
   type WirePathSegment,
 } from './graph-ir.ts'
+import { isConnectionSecretWirePath } from './connection-editor-model.ts'
 import { analyzeOrchestrationGraph } from './stately-graph.ts'
 import {
   STUDIO_COMPONENTS,
@@ -1153,6 +1156,13 @@ export function saveScopedDraft(
     const validated = parseWirePatch(patch)
     if (!validated) {
       throw new TypeError('Invalid WirePatch supplied to saveScopedDraft')
+    }
+    if (
+      options.scope.componentId === 'connection' &&
+      (!isWirePathEditable('connection', formatWirePath(validated.path)) ||
+        isConnectionSecretWirePath(options.baselineSnapshot, validated.path))
+    ) {
+      throw new TypeError('Refused to persist connection secret patch to local draft storage.')
     }
     return validated
   })
