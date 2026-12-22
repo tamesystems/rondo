@@ -232,7 +232,9 @@ it('edits and deletes the selected note and allocates new sequences without repl
   const update = vi.spyOn(writer, 'updateNote')
   const remove = vi.spyOn(writer, 'deleteNote')
   show('personal')
+  await press('Notes')
   await press('Load Notes')
+  expect(button('Notes (2)').getAttribute('aria-expanded')).toBe('true')
   expect(container.textContent).toContain('#1')
   expect(container.textContent).toContain('#2')
   await press('Edit', 1)
@@ -265,6 +267,7 @@ it('allocates the next live note after the highest sequence', async () => {
     .spyOn(writer, 'updateNote')
     .mockResolvedValue({ ...note, noteId: 'c', noteSequence: 8, text: 'Done' })
   show('reserved')
+  await press('Notes')
   await press('Load Notes')
   await press('New note')
   await type('#lc-udo-note', 'Done')
@@ -334,4 +337,22 @@ it('keeps 175 picker IDs searchable and resolves descriptions by ID despite coll
   expect(
     container.querySelector('aside[aria-label="Step and Orchestration Inspector"]')?.textContent,
   ).toContain('Object number 0 selected')
+})
+it('opens with notes collapsed and gates lifecycle actions as ownership changes', async () => {
+  const { show } = await modal()
+  for (const state of ['shared', 'reserved', 'personal'] as const) {
+    show(state)
+    expect(button('Reserve UDO').disabled).toBe(state !== 'shared')
+    expect(button('Save to Studio').disabled).toBe(state === 'shared')
+    expect(button('Unreserve').disabled).toBe(state !== 'reserved')
+    expect(button(state === 'shared' ? 'Reserve UDO' : 'Save to Studio').className).toBe(
+      button('Reference').className,
+    )
+    expect(container.textContent).not.toContain('Load Notes')
+    expect(button('Notes').getAttribute('aria-expanded')).toBe('false')
+    await press('Notes')
+    expect(button('Notes').getAttribute('aria-expanded')).toBe('true')
+    expect(button('Load Notes').disabled).toBe(false)
+    await press('Notes')
+  }
 })

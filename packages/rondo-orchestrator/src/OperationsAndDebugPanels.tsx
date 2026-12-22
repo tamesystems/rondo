@@ -368,16 +368,16 @@ function renderTestSuiteRiskBanner(risk: ExecutionRiskAssessment | undefined): R
   if (!risk || !risk.requiresConfirmation) {
     return null
   }
-  const badge = riskBadge(risk.riskLevel)
   const unresolvedDetail =
     risk.unresolvedRefs.length > 0
       ? `Unresolved dependencies: ${risk.unresolvedRefs.join(', ')}.`
-      : 'Live suite runs prompt for confirmation before sending.'
+      : ''
   return (
     <div mix={sampleNoticeBar}>
       <div mix={rowLeft}>
-        <StatusBadge tone={badge.tone} icon={badge.icon} label={`${badge.label} · Confirm Live`} />
-        <span mix={mutedText}>{unresolvedDetail}</span>
+        <Icon name="alert" size={13} />
+        <span>Live suite runs prompt for confirmation before sending.</span>
+        {unresolvedDetail ? <span mix={mutedText}>{unresolvedDetail}</span> : null}
       </div>
     </div>
   )
@@ -428,7 +428,7 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
           </Button>
         </div>
       </div>
-      {renderTestSuiteRiskBanner(props.riskAssessment)}
+      {props.canRunLive ? renderTestSuiteRiskBanner(props.riskAssessment) : null}
       {props.resultsOutOfDate === true ? (
         <Banner
           tone="warning"
@@ -480,6 +480,40 @@ export interface OperationsTabProps {
   readonly onDebugFailedRun?: ((run: FailedRunRecord) => void) | undefined
 }
 
+function errorSummary(raw: string) {
+  if (/connection refused/i.test(raw)) {
+    return 'The connection was refused. Check that the service is available.'
+  }
+  if (/timeout|timed out/i.test(raw)) {
+    return 'The request timed out. Check the outcome in JD Edwards.'
+  }
+  if (/HTTP\s+5\d\d/i.test(raw)) {
+    return 'The server reported an error. Check the run in Orchestrator Monitor.'
+  }
+  return 'The service reported an error. Check the run in Orchestrator Monitor.'
+}
+
+function OperationError(handle: Handle<{ raw: string }>) {
+  let expanded = false
+  return () => (
+    <div>
+      <div mix={errText}>{errorSummary(handle.props.raw)}</div>
+      <Button
+        size="sm"
+        variant="ghost"
+        ariaExpanded={expanded}
+        onPress={() => {
+          expanded = !expanded
+          void handle.update()
+        }}
+      >
+        {expanded ? 'Hide raw error' : 'Show raw error'}
+      </Button>
+      {expanded ? <div mix={schedulerDetail}>{handle.props.raw}</div> : null}
+    </div>
+  )
+}
+
 function renderFailedRunsInbox(
   failedRuns: readonly FailedRunRecord[],
   onDebugFailedRun?: (run: FailedRunRecord) => void,
@@ -502,7 +536,7 @@ function renderFailedRunsInbox(
               <div mix={mutedText}>
                 Failed at {run.failedAt} · Step: <strong>{run.failedStepName}</strong>
               </div>
-              <div mix={errText}>{run.errorMessage}</div>
+              <OperationError key={run.errorMessage} raw={run.errorMessage} />
             </div>
             {onDebugFailedRun ? (
               <Button size="sm" variant="secondary" onPress={() => onDebugFailedRun(run)}>
@@ -517,7 +551,7 @@ function renderFailedRunsInbox(
   )
 }
 
-function renderJobSlaBadge(
+function renderJobLatency(
   job: SchedulerServiceRow & Pick<SchedulerJobHealth, 'p95Ms' | 'slaTargetMs'>,
 ): RemixNode {
   if (job.p95Ms === undefined) {
@@ -525,11 +559,14 @@ function renderJobSlaBadge(
   }
   const slaBreached = job.slaTargetMs !== undefined && job.p95Ms > job.slaTargetMs
   return (
-    <StatusBadge
-      tone={slaBreached ? 'warning' : 'success'}
-      icon="clock"
-      label={`P95 ${job.p95Ms}ms${slaBreached ? ' · SLA' : ''}`}
-    />
+    <div data-metric="p95" mix={latency}>
+      P95 {job.p95Ms} ms
+      {slaBreached ? (
+        <span mix={slaWarning}>
+          <Icon name="alert" size={13} /> SLA exceeded ({job.slaTargetMs} ms)
+        </span>
+      ) : null}
+    </div>
   )
 }
 
@@ -548,8 +585,11 @@ function schedulerAction(label: string, onPress: () => void, disabled = false) {
   )
 }
 
+function canToggleJob(job: SchedulerServiceRow, scheduler: SchedulerViewState) {
+  return scheduler.isSampleData && job.canPause && job.status !== 'error'
+}
+
 function renderSchedulerJobRow(job: SchedulerServiceRow, index: number, props: OperationsTabProps) {
-  const canToggle = props.scheduler.isSampleData && job.canPause
   const schedule = job.scheduleName ?? job.intervalLabel ?? '—'
   return (
     <tr key={index}>
@@ -567,8 +607,10 @@ function renderSchedulerJobRow(job: SchedulerServiceRow, index: number, props: O
       </td>
       <td>
         <StatusBadge {...jobStatusBadge(job.status)} />
-        {renderJobSlaBadge(job)}
-        {job.lastException ? <div mix={errText}>{job.lastException}</div> : null}
+        {renderJobLatency(job)}
+        {job.lastException ? (
+          <OperationError key={job.lastException} raw={job.lastException} />
+        ) : null}
       </td>
       <td>{job.lastRun ?? '—'}</td>
       <td>{job.nextRun ?? '—'}</td>
@@ -577,7 +619,7 @@ function renderSchedulerJobRow(job: SchedulerServiceRow, index: number, props: O
         {schedulerAction(
           job.status === 'paused' ? 'Resume' : 'Pause',
           () => props.onToggleJobPause(index),
-          !canToggle,
+          !canToggleJob(job, props.scheduler),
         )}
       </td>
     </tr>
@@ -800,6 +842,12 @@ const cardBox = css({
 const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
 const bodyText = css({ fontSize: typeScale.xs, color: color.text, lineHeight: 1.35 })
 const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
+const latency = css({
+  fontFamily: font.mono,
+  fontSize: typeScale.xs,
+  fontVariantNumeric: 'tabular-nums',
+})
+const slaWarning = css({ display: 'flex', alignItems: 'center', gap: '4px', color: color.warning })
 const errText = css({ fontSize: typeScale.xs, color: color.danger })
 const narrativeList = css({ margin: '2px 0 0', paddingLeft: '18px', display: 'grid', gap: '3px' })
 const narrativeItem = css({ fontSize: typeScale.xs, color: color.text, lineHeight: 1.35 })

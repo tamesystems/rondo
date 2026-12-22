@@ -8,6 +8,7 @@ import {
   color,
   Field,
   font,
+  Icon,
   ModalDialog,
   requestRender,
   SegmentedControl,
@@ -122,6 +123,7 @@ interface ModalState {
   approverNote: string
   saveAsName: string
   notes: readonly StudioUdoNote[]
+  notesExpanded: boolean
   notesLoaded: boolean
   noteDraft: string
   activeNoteSequence?: number | undefined
@@ -219,14 +221,8 @@ function renderNotesCard(options: {
       </div>
     )
   }
-  return (
-    <div mix={cardBox}>
-      <div mix={rowBetween}>
-        <div mix={subTitle}>Notes</div>
-        <Button size="sm" variant="ghost" disabled={!canLoad} onPress={onLoadNotes}>
-          {st.notesLoaded ? 'Refresh Notes' : 'Load Notes'}
-        </Button>
-      </div>
+  const body = () => (
+    <>
       {reason ? <div mix={mutedText}>{reason}</div> : null}
       {st.notes.map((note) => (
         <div key={note.noteId} mix={rowBetween}>
@@ -273,6 +269,30 @@ function renderNotesCard(options: {
           </div>
         </Field>
       ) : null}
+    </>
+  )
+  return (
+    <div mix={cardBox}>
+      <div mix={rowBetween}>
+        <Button
+          size="sm"
+          variant="ghost"
+          ariaExpanded={st.notesExpanded}
+          onPress={() => {
+            st.notesExpanded = !st.notesExpanded
+            onRender()
+          }}
+        >
+          <Icon name={st.notesExpanded ? 'chevronDown' : 'chevronRight'} size={13} />
+          {st.notesLoaded ? `Notes (${st.notes.length})` : 'Notes'}
+        </Button>
+        {st.notesExpanded ? (
+          <Button size="sm" variant="ghost" disabled={!canLoad} onPress={onLoadNotes}>
+            {st.notesLoaded ? 'Refresh Notes' : 'Load Notes'}
+          </Button>
+        ) : null}
+      </div>
+      {st.notesExpanded ? body() : null}
     </div>
   )
 }
@@ -306,10 +326,10 @@ function renderPublishAndSaveAsCards(options: {
   return (
     <>
       <div mix={cardBox}>
-        <div mix={subTitle}>Request OMW Publication</div>
+        <div mix={subTitle}>Request OMW publication</div>
         <Field
           id="lc-approver-note"
-          label="Note to OMW Approver"
+          label="Note to OMW approver"
           hint={`Summarize graph, lint, and Stack impact review for ${id.name}.`}
         >
           <div mix={inlineActionRow}>
@@ -342,8 +362,8 @@ function renderPublishAndSaveAsCards(options: {
       </div>
 
       <div mix={cardBox}>
-        <div mix={subTitle}>Save As New UDO Copy</div>
-        <Field id="lc-saveas-name" label="New UDO Name">
+        <div mix={subTitle}>Save as a new UDO copy</div>
+        <Field id="lc-saveas-name" label="New UDO name">
           <div mix={inlineActionRow}>
             <div mix={growField}>
               <TextInput
@@ -570,7 +590,7 @@ function renderOmwTab(st: ModalState, props: LifecycleModalProps, onRender: () =
         {renderProjectField(st, onRender)}
         <TextField
           id="omw-target-env"
-          label="Target Environment"
+          label="Target environment"
           value={st.targetEnv}
           onChange={(v) => {
             st.targetEnv = v
@@ -579,11 +599,11 @@ function renderOmwTab(st: ModalState, props: LifecycleModalProps, onRender: () =
         />
       </div>
       <div mix={rowBetween}>
-        <strong>OMW Readiness</strong>
+        <strong>OMW readiness</strong>
         <StatusBadge
           tone={checklist.readyForOmwSubmission ? 'success' : 'warning'}
           icon={checklist.readyForOmwSubmission ? 'checkCircle' : 'alert'}
-          label={checklist.readyForOmwSubmission ? 'Ready for OMW Approval' : 'Action Needed'}
+          label={checklist.readyForOmwSubmission ? 'Ready for OMW approval' : 'Action needed'}
         />
       </div>
       <pre mix={codePre}>{checklist.markdownSummary}</pre>
@@ -670,7 +690,7 @@ function renderImportTab(
     <div mix={stackCol}>
       <TextAreaField
         id="lc-import-json"
-        label="Staged UDO Metadata JSON (Dry-Run Diff Preview)"
+        label="Staged UDO metadata JSON (dry-run diff preview)"
         rows={6}
         value={st.importJson}
         onChange={(v) => {
@@ -691,7 +711,7 @@ function renderImportTab(
       {st.importPreview ? (
         <div mix={cardBox}>
           <div mix={rowBetween}>
-            <strong>Dry-Run Preview</strong>
+            <strong>Dry-run preview</strong>
             <StatusBadge
               tone={st.importPreview.hasBlockedItems ? 'danger' : 'info'}
               icon={st.importPreview.hasBlockedItems ? 'xCircle' : 'info'}
@@ -1126,6 +1146,7 @@ function createInitialModalState(props: LifecycleModalProps): ModalState {
     approverNote: '',
     saveAsName: `${id.name}_V2`,
     notes: [],
+    notesExpanded: false,
     notesLoaded: false,
     noteDraft: '',
     importJson: '{}',
@@ -1579,7 +1600,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
     const id = workbenchDocumentIdentity(props.doc)
     return (
       <ModalDialog
-        title={`UDO Lifecycle & OMW — ${id.name}`}
+        title={`UDO lifecycle & OMW — ${id.name}`}
         size="xl"
         onCancel={props.onClose}
         footer={
