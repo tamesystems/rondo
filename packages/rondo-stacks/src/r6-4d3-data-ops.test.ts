@@ -3,11 +3,11 @@ import {
   CheckpointWriteError,
   createInProcessDispatchOwnership,
   createJournalStore,
-  createMemoryCasKv,
   type JournalDataStore,
   type JournalReader,
   type JournalStore,
 } from '@tamesystems/durable-effects'
+import { createMemoryCasKv } from '@tamesystems/durable-effects/testing'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { StackRuntimeEnv, StackStorage } from './bulk-recovery.ts'

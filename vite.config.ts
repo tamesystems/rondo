@@ -138,6 +138,7 @@ export default defineConfig({
         ROOT,
         'packages/rondo-stacks/src/script-runner.ts',
       ),
+      '@tamesystems/rondo-stacks/testing': resolve(ROOT, 'packages/rondo-stacks/src/testing.ts'),
       '@tamesystems/rondo-stacks': resolve(ROOT, 'packages/rondo-stacks/src/index.ts'),
       '@tamesystems/rondo-ui-native/renderer': resolve(
         ROOT,

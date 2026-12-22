@@ -7,7 +7,6 @@ import {
   createInProcessDispatchOwnership,
   createJournalDataStore,
   createJournalStore,
-  createMemoryCasKv,
   isAttemptConflictError,
   isCheckpointWriteError,
   type CasKeyValueEntry,
@@ -25,6 +24,7 @@ import {
 } from './index.ts'
 import {
   createFaultyJournalStore,
+  createMemoryCasKv,
   createMemoryJournalStore,
   createTracingJournalStore,
   runJournalStoreConformance,

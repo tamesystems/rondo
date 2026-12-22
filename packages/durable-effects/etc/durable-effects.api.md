@@ -300,9 +300,6 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
 export function createLockManagerDispatchOwnership(options: LockManagerDispatchOwnershipOptions): JournalDispatchOwnership;
 
 // @public
-export function createMemoryCasKv(): MemoryCasKv;
-
-// @public
 export function decodeJournalRecord<Payload = unknown, Output = unknown>(scopeKey: string, rawJson: string): JournalRecord<Payload, Output>;
 
 // @public
@@ -672,12 +669,6 @@ export interface LockManagerDispatchOwnershipOptions {
     readonly lockPrefix: string;
     // (undocumented)
     readonly locks: () => DispatchLockManagerLike | undefined;
-}
-
-// @public
-export interface MemoryCasKv extends CasKv {
-    seedRaw(key: string, value: string): CasKvValue;
-    snapshotRaw(key: string): CasKvValue | null;
 }
 
 // @public

@@ -105,13 +105,11 @@ export { canSettleTransition, isBlockingStatus } from './internal-utils.ts'
 export {
   adaptCasKeyValueStorageToCasKv,
   computeOpaqueCasRevision,
-  createMemoryCasKv,
   type CasKv,
   type CasKvEntry,
   type CasKvMutationOptions,
   type CasKvValue,
   type CasResult,
-  type MemoryCasKv,
 } from './cas-kv.ts'
 
 export {

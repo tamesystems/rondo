@@ -3,7 +3,7 @@ import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
-import { createMemoryCasKv } from '@tamesystems/rondo-stacks/core'
+import { createMemoryCasKv } from '@tamesystems/rondo-stacks/testing'
 
 import {
   buildScopedDraftStorageKey,

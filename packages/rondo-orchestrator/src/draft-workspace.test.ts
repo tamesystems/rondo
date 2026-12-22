@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { createMemoryCasKv, type CasKv, type CasResult } from '@tamesystems/rondo-stacks/core'
+import type { CasKv, CasResult } from '@tamesystems/rondo-stacks/core'
+import { createMemoryCasKv } from '@tamesystems/rondo-stacks/testing'
 
 import {
   buildScopedDraftStorageKey,

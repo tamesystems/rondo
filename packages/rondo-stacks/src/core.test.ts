@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
+import * as coreBarrel from './core.ts'
+import * as testingBarrel from './testing.ts'
 import {
   applyJargonLabelsToColumns,
   bulkLedgerTokenOf,
@@ -780,5 +782,18 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
       expect.stringMatching(/^release-issues-\d{4}-\d{2}-\d{2}\.csv$/),
     ])
     expect(delivered[2]?.data).toBeInstanceOf(Uint8Array)
+  })
+})
+
+describe('production vs testing barrel isolation', () => {
+  it('keeps createMemoryCasKv out of @tamesystems/rondo-stacks/core and exports it from /testing', async () => {
+    expect(Reflect.get(coreBarrel, 'createMemoryCasKv')).toBeUndefined()
+    expect(typeof testingBarrel.createMemoryCasKv).toBe('function')
+    expect(typeof testingBarrel.createMemoryJournalStore).toBe('function')
+
+    const kv = testingBarrel.createMemoryCasKv()
+    const put = await kv.cas('scope:k', null, 'v1')
+    expect(put.status).toBe('committed')
+    expect((await kv.get('scope:k'))?.value).toBe('v1')
   })
 })

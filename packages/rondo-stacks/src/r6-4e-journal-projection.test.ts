@@ -1,9 +1,9 @@
 import {
   createInProcessDispatchOwnership,
   createJournalStore,
-  createMemoryCasKv,
   runDurableEffect,
 } from '@tamesystems/durable-effects'
+import { createMemoryCasKv } from '@tamesystems/durable-effects/testing'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {

@@ -796,7 +796,6 @@ export {
   createJournalDataStore,
   createJournalStore,
   createKeyValueCasKv,
-  createMemoryCasKv,
   type CasKv,
   type CasKvEntry,
   type CasKvMutationOptions,

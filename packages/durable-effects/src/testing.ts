@@ -6,6 +6,7 @@ import {
   type CasKvMutationOptions,
   type CasKvValue,
   type CasResult,
+  type MemoryCasKv,
 } from './cas-kv.ts'
 import {
   AttemptConflictError,
@@ -41,6 +42,8 @@ import {
   type SettleRequest,
 } from './types.ts'
 
+export { createMemoryCasKv }
+
 export type {
   CasJournalStore,
   CasKv,
@@ -65,6 +68,7 @@ export type {
   JournalStepRecord,
   JournalStepStatus,
   JournalStore,
+  MemoryCasKv,
   SettleRequest,
 }
 

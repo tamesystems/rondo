@@ -3,12 +3,8 @@ import { createRoot } from 'remix/component'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
-import {
-  createMemoryCasKv,
-  SAMPLE_STACKS,
-  type CasKv,
-  type StackSpec,
-} from '@tamesystems/rondo-stacks/core'
+import { SAMPLE_STACKS, type CasKv, type StackSpec } from '@tamesystems/rondo-stacks/core'
+import { createMemoryCasKv } from '@tamesystems/rondo-stacks/testing'
 
 import {
   buildScopedDraftStorageKey,

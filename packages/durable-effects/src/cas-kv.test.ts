@@ -3,12 +3,11 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   adaptCasKeyValueStorageToCasKv,
   computeOpaqueCasRevision,
-  createMemoryCasKv,
   type CasKeyValueEntry,
   type CasKeyValueMutationOptions,
   type CasKeyValueStorageLike,
 } from './index.ts'
-import { getCasKvConformanceCases, runCasKvConformance } from './testing.ts'
+import { createMemoryCasKv, getCasKvConformanceCases, runCasKvConformance } from './testing.ts'
 
 function createInMemoryCasKeyValueStorage(): {
   readonly rows: Map<string, CasKeyValueEntry>

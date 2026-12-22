@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { createMemoryCasKv, type CasKv } from '@tamesystems/rondo-stacks/core'
+import type { CasKv } from '@tamesystems/rondo-stacks/core'
+import { createMemoryCasKv } from '@tamesystems/rondo-stacks/testing'
 
 import {
   activeWorkbenchPatches,

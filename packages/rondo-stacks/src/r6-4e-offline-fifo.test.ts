@@ -4,10 +4,10 @@ import {
   AttemptConflictError,
   createInProcessDispatchOwnership,
   createJournalStore,
-  createMemoryCasKv,
   type JournalDataStore,
   type JournalStore,
 } from '@tamesystems/durable-effects'
+import { createMemoryCasKv } from '@tamesystems/durable-effects/testing'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 

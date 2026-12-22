@@ -2,7 +2,6 @@ import {
   AttemptConflictError,
   createInProcessDispatchOwnership,
   createJournalStore,
-  createMemoryCasKv,
   isAttemptConflictError,
   isDurabilityPolicyError,
   runDurableEffect,
@@ -11,6 +10,7 @@ import {
   type JournalStore,
   type RunDurableEffectOptions,
 } from '@tamesystems/durable-effects'
+import { createMemoryCasKv } from '@tamesystems/durable-effects/testing'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { runChildEffect } from './run-child-effect.ts'

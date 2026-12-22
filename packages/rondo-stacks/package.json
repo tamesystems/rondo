@@ -16,7 +16,8 @@
     ".": "./src/index.ts",
     "./core": "./src/core.ts",
     "./schema/stackspec.schema.json": "./schema/stackspec.schema.json",
-    "./scripts": "./src/script-runner.ts"
+    "./scripts": "./src/script-runner.ts",
+    "./testing": "./src/testing.ts"
   },
   "dependencies": {
     "@noble/ed25519": "catalog:",

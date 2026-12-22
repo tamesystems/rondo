@@ -147,6 +147,9 @@ export interface ConformanceTestRunner {
 export function createFaultyJournalStore(inner: JournalStore, faults: JournalStoreFaults): JournalStore;
 
 // @public
+export function createMemoryCasKv(): MemoryCasKv;
+
+// @public
 export function createMemoryJournalStore(options?: MemoryJournalStoreOptions): MemoryJournalStore;
 
 // @public
@@ -345,6 +348,12 @@ export type JournalTraceOperation = "read" | "claim" | "settle" | "clear" | "own
 
 // @public
 export type JournalTraceOutcome = "ok" | "conflict" | "write-error" | "error";
+
+// @public
+export interface MemoryCasKv extends CasKv {
+    seedRaw(key: string, value: string): CasKvValue;
+    snapshotRaw(key: string): CasKvValue | null;
+}
 
 // @public
 export interface MemoryJournalStore extends CasJournalStore {

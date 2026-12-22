@@ -2,12 +2,11 @@ import {
   AttemptConflictError,
   createInProcessDispatchOwnership,
   createJournalStore,
-  createMemoryCasKv,
   type ClaimRequest,
   type JournalRecord,
   type JournalStore,
 } from '@tamesystems/durable-effects'
-import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
+import { createMemoryCasKv, createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
