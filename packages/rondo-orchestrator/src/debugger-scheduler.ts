@@ -179,6 +179,7 @@ export function createLocalDebugController(
 
 export interface LiveDebugProtocolOptions extends ParseAisEndpointOptions {
   readonly session: StudioReadSession
+  readonly readLiveSession?: (() => StudioReadSession | undefined) | undefined
   readonly policy?: StudioWritePolicy | undefined
   readonly timeoutMs?: number | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
@@ -322,7 +323,10 @@ function parseDebugReply(parsed: unknown): Record<string, unknown> {
 }
 
 function assertStudioSession(session: StudioReadSession, options: LiveDebugProtocolOptions): void {
-  const current = options.session
+  const current = options.readLiveSession ? options.readLiveSession() : options.session
+  if (!current) {
+    throw new Error('The Studio connection changed. Review the run again.')
+  }
   assertDebugEnvironment(current.environment, options.policy)
   if (
     session.endpoint !== current.endpoint ||

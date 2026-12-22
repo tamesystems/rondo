@@ -65,6 +65,39 @@ export const STUDIO_WRITE_ROUTE_PREFIXES: readonly string[] = [
 ] as const
 
 /**
+ * Canonical Studio write routes for the same-origin Studio Gateway (excludes read-only `getnotes`).
+ *
+ * @public
+ */
+export const STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES: readonly string[] =
+  STUDIO_WRITE_ROUTE_PREFIXES.filter((prefix) => prefix !== '/jderest/studio/udo/getnotes/')
+
+/**
+ * Canonical Studio live-execution routes (e.g. interactive debugger stepping). Must always require
+ * write authorization, a confirmed environment, and zero automatic replay.
+ *
+ * @public
+ */
+export const STUDIO_EXECUTE_ROUTE_PREFIXES: readonly string[] = [
+  '/jderest/studio/client/orchestrator/',
+] as const
+
+/**
+ * Returns `true` when `path` matches an allowlisted Orchestrator Studio execute route and contains
+ * no path traversal or header-injection characters.
+ *
+ * @public
+ */
+export function isAllowedStudioExecutePath(path: string): boolean {
+  if (/[\r\n\\]/.test(path) || path.includes('..')) {
+    return false
+  }
+  return STUDIO_EXECUTE_ROUTE_PREFIXES.some(
+    (prefix) => path === prefix || (prefix.endsWith('/') && path.startsWith(prefix)),
+  )
+}
+
+/**
  * Environment safety policy controlling where Orchestrator Studio writes are permitted.
  *
  * @public

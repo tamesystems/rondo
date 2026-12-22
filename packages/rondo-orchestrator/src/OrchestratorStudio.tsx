@@ -1465,7 +1465,10 @@ async function startLiveDebug(
   const ticketGuard = createLiveDebugTicketGuard(enterpriseOne, ticket, { isTicketStillValid })
   // A reviewed draft can differ from the deployed definition, including its step order.
   const stepIndex = foldStepIdentity(st.doc.stepIdentity, []).index
-  const controller = createDurableLiveDebugController({ doc, stepIndex }, { session, ticketGuard })
+  const controller = createDurableLiveDebugController(
+    { doc, stepIndex },
+    { session, readLiveSession: () => st.debugSession(), ticketGuard },
+  )
   for (const key of st.debugController?.getSnapshot().breakpoints ?? []) {
     const next = controller.toggleBreakpoint(key)
     if (next.errorMessage) {

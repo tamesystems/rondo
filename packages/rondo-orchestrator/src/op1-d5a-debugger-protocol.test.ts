@@ -275,4 +275,33 @@ describe('Studio live debug protocol', () => {
       errorMessage: expect.stringContaining('503'),
     })
   })
+
+  it('rejects subsequent steps when the live Studio session changes or disconnects', async () => {
+    const admission = await admit()
+    const initial = { endpoint, environment: 'JDV920', username: 'JDE', role: '*ALL', token: 't1' }
+    let liveSession: typeof initial | undefined = initial
+    const ticketGuard = createLiveDebugTicketGuard(admission.enterpriseOne, admission.ticket, {
+      isTicketStillValid: () => true,
+    })
+    const requests: string[] = []
+    const controller = createLiveStudioDebugController(
+      { doc, stepIndex },
+      {
+        session: initial,
+        readLiveSession: () => liveSession,
+        ticketGuard,
+        fetch: async (url) => {
+          requests.push(typeof url === 'string' ? url : '')
+          return Response.json({ jde__debugNextStep: '0', jde__debugId: 7 })
+        },
+      },
+    )
+    await controller.start(payload)
+    expect(requests).toHaveLength(1)
+    liveSession = { ...initial, token: 't2' }
+    await expect(controller.stepNext()).rejects.toThrow(/Studio connection changed/)
+    liveSession = undefined
+    await expect(controller.stop()).rejects.toThrow(/Studio connection changed/)
+    expect(requests).toHaveLength(1)
+  })
 })

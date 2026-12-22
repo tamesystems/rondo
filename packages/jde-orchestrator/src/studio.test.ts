@@ -8,6 +8,7 @@ import {
   buildJasLaunchUrl,
   createStudioReadClient,
   createStudioWriteClient,
+  isAllowedStudioExecutePath,
   isAllowedStudioReadPath,
   isAllowedStudioWritePath,
   parseOpenApiCatalog3,
@@ -16,6 +17,9 @@ import {
   probeStudioGatewayStatus,
   reconcileAmbiguousStudioWrite,
   STUDIO_AUTH_DEVICE,
+  STUDIO_EXECUTE_ROUTE_PREFIXES,
+  STUDIO_GATEWAY_READ_ROUTE_PREFIXES,
+  STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES,
   StudioConflictError,
   type FetchResponseLike,
 } from './studio.ts'
@@ -40,6 +44,18 @@ describe('studio read-only allowlist guard (Gate 2)', () => {
     ).toBe(true)
     expect(isAllowedStudioReadPath('/jderest/discover')).toBe(true)
     expect(isAllowedStudioReadPath('/jderest/v3/open-api-catalog3')).toBe(true)
+  })
+
+  it('exports disjoint canonical Studio gateway read, write, and execute route lists', () => {
+    expect(STUDIO_EXECUTE_ROUTE_PREFIXES).toEqual(['/jderest/studio/client/orchestrator/'])
+    expect(isAllowedStudioExecutePath('/jderest/studio/client/orchestrator/ORCH_1')).toBe(true)
+    expect(isAllowedStudioExecutePath('/jderest/studio/client/orchestrator/../save')).toBe(false)
+    expect(STUDIO_GATEWAY_READ_ROUTE_PREFIXES).not.toContain('/jderest/studio/client/orchestrator/')
+    expect(STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES).toContain('/jderest/studio/workflow/create')
+    expect(STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES).toContain('/jderest/studio/workflow/activate')
+    expect(STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES).toContain('/jderest/studio/workflow/deactivate')
+    expect(STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES).not.toContain('/jderest/studio/udo/getnotes/')
+    expect(STUDIO_GATEWAY_READ_ROUTE_PREFIXES).toContain('/jderest/studio/udo/getnotes/')
   })
 
   it.each([

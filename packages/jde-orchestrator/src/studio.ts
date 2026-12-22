@@ -132,6 +132,18 @@ export const STUDIO_READ_ROUTE_PREFIXES: readonly string[] = [
 ] as const
 
 /**
+ * Canonical read-only routes for the same-origin Studio Gateway (includes login and defaultconfig
+ * discovery alongside `STUDIO_READ_ROUTE_PREFIXES`; never includes execute or write routes).
+ *
+ * @public
+ */
+export const STUDIO_GATEWAY_READ_ROUTE_PREFIXES: readonly string[] = [
+  '/jderest/v2/defaultconfig',
+  '/jderest/studio/login',
+  ...STUDIO_READ_ROUTE_PREFIXES,
+] as const
+
+/**
  * Table or Business View column descriptor returned by `/datarequest/getTableOrView`.
  *
  * @public
@@ -1507,9 +1519,12 @@ export type {
 export {
   createOfflineStudioWriteClient,
   createStudioWriteClient,
+  isAllowedStudioExecutePath,
   isAllowedStudioWritePath,
   isWriteAllowedEnvironment,
   reconcileAmbiguousStudioWrite,
+  STUDIO_EXECUTE_ROUTE_PREFIXES,
+  STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES,
   STUDIO_WRITE_ROUTE_PREFIXES,
   StudioConflictError,
 } from './studio-write.ts'

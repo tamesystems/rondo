@@ -16,6 +16,7 @@ import {
   type OrchestratorStudioProps,
   type StudioGatewayStatusInfo,
   type StudioReadClient,
+  type StudioReadSession,
   type StudioTab,
   type StudioWriteClient,
 } from '@tamesystems/rondo-orchestrator'
@@ -408,6 +409,7 @@ interface ActiveViewOptions {
   readonly isOfflineMock: boolean
   readonly studioClient: StudioReadClient
   readonly studioWriteClient: StudioWriteClient
+  readonly studioDebugSession: StudioReadSession | undefined
   readonly simulator: SimulatorConfig
   readonly traces: readonly SimulatorCallTrace[]
   readonly liveState: Readonly<Record<string, unknown>> | undefined
@@ -781,6 +783,7 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
         active={isOrch}
         studioClient={options.studioClient}
         studioWriteClient={options.studioWriteClient}
+        studioDebugSession={options.studioDebugSession}
         enterpriseOne={e1}
         stacks={options.orchestratorStacks}
         initialTab={options.initialOrchestratorTab}
@@ -1275,6 +1278,7 @@ interface WorkbenchState {
   offlineSandboxActive: boolean
   studioClient: StudioReadClient
   studioWriteClient: StudioWriteClient
+  studioDebugSession: StudioReadSession | undefined
   studioClientKey: string
   readonly initialOrchestratorTab: StudioTab | undefined
   focusOrchestrationName: string | undefined
@@ -1488,6 +1492,7 @@ function createWorkbenchState(options: {
     offlineSandboxActive: options.defaultOfflineSandbox && findHost() === undefined,
     studioClient: createOfflineStudioClient(),
     studioWriteClient: createOfflineStudioWriteClient(),
+    studioDebugSession: undefined,
     studioClientKey: 'offline',
     initialOrchestratorTab: readInitialOrchestratorTabFromUrl(),
     focusOrchestrationName: undefined,
@@ -1529,6 +1534,38 @@ function probeDevStudioGateway(st: WorkbenchState, onRender: () => void): void {
   })
 }
 
+export function resolveConfirmedStudioDebugSession(
+  session: DirectAisConnection['tokenSession'] | undefined,
+  gw: StudioGatewayStatusInfo | undefined,
+  defaultUser: string | undefined,
+): StudioReadSession | undefined {
+  if (session) {
+    const environment = session.user.environment?.trim() ?? ''
+    if (environment === '') {
+      return undefined
+    }
+    return {
+      endpoint: session.endpoint,
+      token: session.token,
+      username: session.user.userId,
+      environment,
+      role: session.user.role ?? '*ALL',
+      deviceName: session.deviceName,
+    }
+  }
+  if (gw?.hasDevAuth && gw.writesAllowed && gw.environment.trim() !== '') {
+    return {
+      endpoint: gw.mountPath,
+      token: '',
+      username: gw.username ?? defaultUser ?? 'JDE',
+      environment: gw.environment.trim(),
+      role: '*ALL',
+      deviceName: 'JDE__Studio',
+    }
+  }
+  return undefined
+}
+
 function resolveStudioClients(
   st: WorkbenchState,
   isOfflineMock: boolean,
@@ -1536,6 +1573,7 @@ function resolveStudioClients(
 ): {
   readonly readClient: StudioReadClient
   readonly writeClient: StudioWriteClient
+  readonly debugSession: StudioReadSession | undefined
 } {
   const session = st.directConnection?.tokenSession
   const gw = !isOfflineMock ? st.devStudioGateway : undefined
@@ -1575,8 +1613,13 @@ function resolveStudioClients(
       st.studioClient = createOfflineStudioClient()
       st.studioWriteClient = createOfflineStudioWriteClient()
     }
+    st.studioDebugSession = resolveConfirmedStudioDebugSession(session, gw, config.devUserId)
   }
-  return { readClient: st.studioClient, writeClient: st.studioWriteClient }
+  return {
+    readClient: st.studioClient,
+    writeClient: st.studioWriteClient,
+    debugSession: st.studioDebugSession,
+  }
 }
 
 function createStackSpecFromOrchestration(
@@ -2172,6 +2215,7 @@ function buildActiveViewOptions(
   stackActions: StackLifecycleActions,
   onRender: () => void,
 ): ActiveViewOptions {
+  const studio = resolveStudioClients(st, isOfflineMock, onRender)
   return {
     creating: st.creating,
     mode: st.activeMode,
@@ -2182,8 +2226,9 @@ function buildActiveViewOptions(
     activeStack,
     e1,
     isOfflineMock,
-    studioClient: resolveStudioClients(st, isOfflineMock, onRender).readClient,
-    studioWriteClient: resolveStudioClients(st, isOfflineMock, onRender).writeClient,
+    studioClient: studio.readClient,
+    studioWriteClient: studio.writeClient,
+    studioDebugSession: studio.debugSession,
     simulator: resolveWorkbenchSimulator(st, e1),
     ...buildRunDebugOptions(st, onRender),
     pendingDesignSelection: st.pendingDesignSelection,

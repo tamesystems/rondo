@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import { ADDRESS_BOOK_STACK } from '@tamesystems/rondo-stacks'
 
-import { StacksWorkbenchApp } from './App.tsx'
+import { resolveConfirmedStudioDebugSession, StacksWorkbenchApp } from './App.tsx'
 import { createOfflineEnterpriseOne } from './dev-mock.ts'
 import { DRAFT_STORAGE_KEY } from './draft-storage.ts'
 
@@ -637,5 +637,69 @@ describe('StacksWorkbenchApp', () => {
 
     root.dispose()
     window.history.replaceState(null, '', '/')
+  })
+
+  it('exposes studioDebugSession only when AIS or dev gateway environment is confirmed', () => {
+    expect(resolveConfirmedStudioDebugSession(undefined, undefined, 'DEV')).toBeUndefined()
+    expect(
+      resolveConfirmedStudioDebugSession(
+        {
+          endpoint: 'https://ais.example.com',
+          token: 'tok-1',
+          version: 1,
+          deviceName: 'JDE__Studio',
+          user: { userId: 'BA', environment: '  ', role: '*ALL' },
+        },
+        undefined,
+        'DEV',
+      ),
+    ).toBeUndefined()
+    expect(
+      resolveConfirmedStudioDebugSession(
+        {
+          endpoint: 'https://ais.example.com',
+          token: 'tok-1',
+          version: 1,
+          deviceName: 'JDE__Studio',
+          user: { userId: 'BA', environment: 'JDV920', role: '*ALL' },
+        },
+        undefined,
+        'DEV',
+      ),
+    ).toMatchObject({
+      endpoint: 'https://ais.example.com',
+      environment: 'JDV920',
+      username: 'BA',
+    })
+    expect(
+      resolveConfirmedStudioDebugSession(
+        undefined,
+        {
+          mountPath: '/api/studio',
+          environment: 'JDV920',
+          writesAllowed: false,
+          hasDevAuth: true,
+          username: 'DEV',
+        },
+        'DEV',
+      ),
+    ).toBeUndefined()
+    expect(
+      resolveConfirmedStudioDebugSession(
+        undefined,
+        {
+          mountPath: '/api/studio',
+          environment: 'JDV920',
+          writesAllowed: true,
+          hasDevAuth: true,
+          username: 'DEV',
+        },
+        'DEV',
+      ),
+    ).toMatchObject({
+      endpoint: '/api/studio',
+      environment: 'JDV920',
+      username: 'DEV',
+    })
   })
 })

@@ -202,6 +202,9 @@ export interface HeadersLike {
 }
 
 // @public
+export function isAllowedStudioExecutePath(path: string): boolean;
+
+// @public
 export function isAllowedStudioReadPath(path: string): boolean;
 
 // @public
@@ -384,6 +387,15 @@ export interface StepTransformation {
 
 // @public
 export const STUDIO_AUTH_DEVICE: string;
+
+// @public
+export const STUDIO_EXECUTE_ROUTE_PREFIXES: readonly string[];
+
+// @public
+export const STUDIO_GATEWAY_READ_ROUTE_PREFIXES: readonly string[];
+
+// @public
+export const STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES: readonly string[];
 
 // @public
 export const STUDIO_READ_ROUTE_PREFIXES: readonly string[];
