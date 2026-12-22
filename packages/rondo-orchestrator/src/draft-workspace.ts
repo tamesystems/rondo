@@ -1,3 +1,6 @@
+import { assertNever } from '@tamesystems/rondo-host'
+import type { CasKv, CasKvValue, CasResult } from '@tamesystems/rondo-stacks/core'
+
 import {
   applyWirePatch,
   applyWirePatches,
@@ -1147,11 +1150,7 @@ const DRAFT_STORAGE_WRITE_FAILED_MESSAGE =
 const DRAFT_STORAGE_DELETE_FAILED_MESSAGE =
   'Could not remove the local draft from browser storage. Your changes stay in memory; try again or clear site storage.'
 
-/** Persists `{ scope, baseFingerprint, structureDigest, patches }` under its own per-scope key. */
-export function saveScopedDraft(
-  options: SaveScopedPatchDraftOptions,
-  store: KeyValueStore | undefined = defaultStore(),
-): ScopedDraftWriteResult {
+function buildValidatedScopedPatchDraft(options: SaveScopedPatchDraftOptions): StoredPatchDraft {
   const patches = options.patches.map((patch) => {
     const validated = parseWirePatch(patch)
     if (!validated) {
@@ -1167,7 +1166,7 @@ export function saveScopedDraft(
     return validated
   })
   const structure = computeDraftStructureDigest(options.baselineSnapshot, patches)
-  const record: StoredPatchDraft = {
+  return {
     schemaVersion: 3,
     scope: { ...options.scope },
     baseFingerprint: options.baseFingerprint,
@@ -1176,6 +1175,14 @@ export function saveScopedDraft(
     savedAt: options.savedAt ?? new Date().toISOString(),
     ...(options.lifecycle !== undefined ? { lifecycle: options.lifecycle } : {}),
   }
+}
+
+/** Persists `{ scope, baseFingerprint, structureDigest, patches }` under its own per-scope key. */
+export function saveScopedDraft(
+  options: SaveScopedPatchDraftOptions,
+  store: KeyValueStore | undefined = defaultStore(),
+): ScopedDraftWriteResult {
+  const record = buildValidatedScopedPatchDraft(options)
   if (!store) {
     return { ok: false, reason: 'storage-unavailable', message: DRAFT_STORAGE_UNAVAILABLE_MESSAGE }
   }
@@ -1287,6 +1294,18 @@ export function hydrateScopedPatchDraft(
   }
 }
 
+function buildPreservedLifecycleDraft(existing: StoredPatchDraft, update: LifecycleMetadataUpdate) {
+  const hasBaselineConflict =
+    update.serverSourceFingerprint !== undefined &&
+    update.serverSourceFingerprint !== existing.baseFingerprint
+  const draft: StoredPatchDraft = {
+    ...existing,
+    lifecycle: update.lifecycle ?? existing.lifecycle,
+    lastLifecycleSyncAt: update.syncedAt ?? new Date().toISOString(),
+  }
+  return { draft, hasBaselineConflict }
+}
+
 /**
  * Updates lifecycle metadata (e.g. after Reserve, Unreserve, or Publish) on a scoped patch draft
  * WITHOUT erasing unsaved patches and WITHOUT silently advancing `baseFingerprint`.
@@ -1300,14 +1319,7 @@ export function preserveDraftAcrossLifecycle(
   if (!existing) {
     return undefined
   }
-  const hasBaselineConflict =
-    update.serverSourceFingerprint !== undefined &&
-    update.serverSourceFingerprint !== existing.baseFingerprint
-  const updated: StoredPatchDraft = {
-    ...existing,
-    lifecycle: update.lifecycle ?? existing.lifecycle,
-    lastLifecycleSyncAt: update.syncedAt ?? new Date().toISOString(),
-  }
+  const { draft: updated, hasBaselineConflict } = buildPreservedLifecycleDraft(existing, update)
   if (store) {
     try {
       store.setItem(buildScopedDraftStorageKey(scope), JSON.stringify(updated))
@@ -1316,6 +1328,163 @@ export function preserveDraftAcrossLifecycle(
     }
   }
   return { draft: updated, hasBaselineConflict }
+}
+
+export interface ScopedDraftCasEntry {
+  readonly draft: StoredPatchDraft
+  readonly revision: string
+}
+
+type ScopedDraftCasFailure = {
+  readonly ok: false
+  readonly reason: 'conflict' | 'ambiguous'
+  readonly message: string
+}
+type ScopedDraftCasMatch = { readonly ifMatch: string | null }
+type CasMessages = { readonly conflict: string; readonly ambiguous: string }
+
+export type ScopedDraftCasWriteResult =
+  | { readonly ok: true; readonly draft: StoredPatchDraft; readonly revision: string }
+  | ScopedDraftCasFailure
+
+export type ScopedDraftCasDeleteResult = { readonly ok: true } | ScopedDraftCasFailure
+
+export type ScopedDraftCasLifecycleResult = (
+  | { readonly ok: true; readonly revision: string }
+  | ScopedDraftCasFailure
+) & { readonly draft: StoredPatchDraft; readonly hasBaselineConflict: boolean }
+
+export interface ScopedDraftCasStore {
+  load(scope: DraftScope): Promise<ScopedDraftCasEntry | undefined>
+  save(
+    options: SaveScopedPatchDraftOptions,
+    casOptions: ScopedDraftCasMatch,
+  ): Promise<ScopedDraftCasWriteResult>
+  delete(scope: DraftScope, casOptions: ScopedDraftCasMatch): Promise<ScopedDraftCasDeleteResult>
+  list(): Promise<readonly ScopedDraftCasEntry[]>
+  preserveAcrossLifecycle(
+    scope: DraftScope,
+    update: LifecycleMetadataUpdate,
+    casOptions?: { readonly ifMatch?: string | null | undefined },
+  ): Promise<ScopedDraftCasLifecycleResult | undefined>
+}
+
+const DRAFT_CAS_WRITE_MESSAGES: CasMessages = {
+  conflict:
+    'A newer draft revision was saved for this scope. Reload the draft before saving again.',
+  ambiguous:
+    'Could not confirm whether the draft change was saved. Reload the draft to verify its current state.',
+}
+const DRAFT_CAS_DELETE_MESSAGES: CasMessages = {
+  conflict: 'A newer draft revision was saved for this scope. Reload the draft before removing it.',
+  ambiguous:
+    'Could not confirm whether the draft was removed. Reload the draft to verify its current state.',
+}
+
+function decodeCasDraftEntry(
+  expectedKey: string,
+  entry: CasKvValue | null,
+): ScopedDraftCasEntry | undefined {
+  if (entry === null || entry.corruptReason !== undefined) {
+    return undefined
+  }
+  const parsed = parseStoredPatchDraft(entry.value)
+  return parsed && buildScopedDraftStorageKey(parsed.scope) === expectedKey
+    ? { draft: parsed, revision: entry.revision }
+    : undefined
+}
+
+async function runDraftCas(
+  casKv: CasKv,
+  key: string,
+  ifMatch: string | null,
+  value: string | null,
+  messages: CasMessages,
+): Promise<{ readonly ok: true; readonly revision: string | null } | ScopedDraftCasFailure> {
+  let result: CasResult
+  try {
+    result = await casKv.cas(key, ifMatch, value)
+  } catch (caught: unknown) {
+    const msg =
+      caught instanceof Error && caught.message.trim() ? caught.message : messages.ambiguous
+    return { ok: false, reason: 'ambiguous', message: msg }
+  }
+  switch (result.status) {
+    case 'committed':
+      return value !== null && result.revision === null
+        ? { ok: false, reason: 'ambiguous', message: messages.ambiguous }
+        : { ok: true, revision: result.revision }
+    case 'conflict':
+      return { ok: false, reason: 'conflict', message: messages.conflict }
+    case 'ambiguous':
+      return {
+        ok: false,
+        reason: 'ambiguous',
+        message: result.message.trim() || messages.ambiguous,
+      }
+    default:
+      return assertNever(result)
+  }
+}
+
+/** Revision-checked per-scope patch draft store backed by `CasKv`. */
+export function createScopedDraftCasStore(casKv: CasKv): ScopedDraftCasStore {
+  const load = async (scope: DraftScope): Promise<ScopedDraftCasEntry | undefined> => {
+    const key = buildScopedDraftStorageKey(scope)
+    return decodeCasDraftEntry(key, await casKv.get(key))
+  }
+  const writeDraft = async (
+    scope: DraftScope,
+    ifMatch: string | null,
+    draft: StoredPatchDraft,
+  ): Promise<ScopedDraftCasWriteResult> => {
+    const key = buildScopedDraftStorageKey(scope)
+    const out = await runDraftCas(
+      casKv,
+      key,
+      ifMatch,
+      JSON.stringify(draft),
+      DRAFT_CAS_WRITE_MESSAGES,
+    )
+    if (!out.ok) {
+      return out
+    }
+    return out.revision === null
+      ? { ok: false, reason: 'ambiguous', message: DRAFT_CAS_WRITE_MESSAGES.ambiguous }
+      : { ok: true, draft, revision: out.revision }
+  }
+  return {
+    load,
+    async save(options, casOptions) {
+      return writeDraft(options.scope, casOptions.ifMatch, buildValidatedScopedPatchDraft(options))
+    },
+    async delete(scope, casOptions) {
+      const key = buildScopedDraftStorageKey(scope)
+      const out = await runDraftCas(casKv, key, casOptions.ifMatch, null, DRAFT_CAS_DELETE_MESSAGES)
+      return out.ok ? { ok: true } : out
+    },
+    async list() {
+      const entries = await casKv.list(SCOPED_DRAFT_KEY_PREFIX)
+      return entries.flatMap((entry) => {
+        const decoded = entry.key.startsWith(SCOPED_DRAFT_KEY_PREFIX)
+          ? decodeCasDraftEntry(entry.key, entry)
+          : undefined
+        return decoded ? [decoded] : []
+      })
+    },
+    async preserveAcrossLifecycle(scope, update, casOptions) {
+      const existing = await load(scope)
+      if (!existing) {
+        return undefined
+      }
+      const { draft, hasBaselineConflict } = buildPreservedLifecycleDraft(existing.draft, update)
+      const expected = casOptions?.ifMatch !== undefined ? casOptions.ifMatch : existing.revision
+      const write = await writeDraft(scope, expected, draft)
+      return write.ok
+        ? { ok: true, draft: write.draft, revision: write.revision, hasBaselineConflict }
+        : { ok: false, reason: write.reason, message: write.message, draft, hasBaselineConflict }
+    },
+  }
 }
 
 export interface OrchestratorGitBundle {

@@ -788,7 +788,15 @@ export {
   type StudioDurableIntentKind,
   type StudioScopeKeyInput,
 } from './studio-durable-journal.ts'
-export type { JournalStore } from '@tamesystems/durable-effects'
+export {
+  createMemoryCasKv,
+  type CasKv,
+  type CasKvEntry,
+  type CasKvMutationOptions,
+  type CasKvValue,
+  type CasResult,
+  type JournalStore,
+} from '@tamesystems/durable-effects'
 export {
   toReadOnlyClient,
   type ReadOnlyFormServiceRequest,

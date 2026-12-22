@@ -554,6 +554,18 @@
           {
             "file": "packages/rondo-orchestrator/src/op2-a4-panel-cutover.test.tsx",
             "name": "AT2: ComponentEditorPanel renders WorkflowEditor, emits minimal WirePatch[], routes create/activate/deactivate strictly through runStudioDurableIntent in JDV920, and fails closed in PY/PD/blank"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
+            "name": "rejects stale revisions and duplicate ifMatch: null creates with conflict without overwriting newer drafts"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
+            "name": "surfaces ambiguous CAS outcomes on save and delete without treating them as success or conflict"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
+            "name": "lists only valid drafts under SCOPED_DRAFT_KEY_PREFIX without cross-scope bleed and preserves lifecycle via CAS without advancing baseFingerprint"
           }
         ],
         "steps": [
@@ -2368,6 +2380,10 @@
           {
             "file": "packages/rondo-orchestrator/src/op2-a3b-connection-editor-ui.test.tsx",
             "name": "AT3: supports explicit Replace secret confirmation for masked fields and masked Provider property rows while canceling or submitting masked sentinels emits zero patches"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
+            "name": "throws TypeError before calling casKv.cas when saving connection secret or non-editable wire paths"
           }
         ],
         "steps": [
