@@ -74,7 +74,7 @@ export interface ProjectedOutputRepair {
 }
 export interface ProjectRunOptions {
   readonly mode: 'live' | 'reload'
-  readonly lifecycleStatus?: 'running' | 'discarded' | undefined
+  readonly lifecycleStatus?: 'running' | 'discarding' | 'discarded' | 'completed' | 'gc' | undefined
   readonly localSteps?: Readonly<Record<string, LocalStepRecord>> | undefined
   readonly unitManifests?: Readonly<Record<string, readonly UnitIn[]>> | undefined
   readonly outputRepairs?: readonly ProjectedOutputRepair[] | undefined
@@ -88,9 +88,21 @@ const MSG_SRV =
   'JD Edwards confirmed this item, but did not return its document number. Enter the confirmed number from JD Edwards to continue without resending.'
 const MSG_OUT =
   'JD Edwards confirmed this step, but did not return the value needed by the next step. Enter the confirmed value from JD Edwards to continue without resending.'
+const UNCONFIRMED_CLAIMS = new Set<RunClaimStatus>(['uncertain', 'quarantined'])
+const DISCARD_LIFECYCLES = new Set<ProjectRunOptions['lifecycleStatus']>([
+  'discarding',
+  'discarded',
+  'gc',
+])
 const isRec = (v: unknown): v is Out => typeof v === 'object' && v !== null && !Array.isArray(v)
 const field = (v: unknown, k: string) => (isRec(v) ? v[k] : undefined)
 const trimStr = (v: unknown) => (typeof v === 'string' ? String(v).trim() || undefined : undefined)
+const strArr = (k: readonly unknown[]) =>
+  k.every((e): e is string => typeof e === 'string') ? [...k] : undefined
+const moKeyOf = (v: unknown): string[] | undefined => {
+  const k = field(v, 'moKey')
+  return Array.isArray(k) ? strArr(k) : undefined
+}
 const tok = (e: Tok) =>
   e.scopeKey ? { scopeKey: e.scopeKey, attemptId: e.attemptId, revision: e.revision } : {}
 const msg = (m: string | undefined) => (m !== undefined ? { message: m } : {})
@@ -218,13 +230,23 @@ function projectForEach(p: ImmutableRunPlanStep, ctx: Ctx): Rec {
     return step
   }
 }
+function mediaMoKey(
+  p: ImmutableRunPlanStep,
+  claimed: readonly RunClaimInput[],
+  ctx: Ctx,
+): string[] {
+  const claimKey = claimed.map((c) => moKeyOf(c.output)).find((k) => k !== undefined)
+  const loc = own(ctx.opts.localSteps, p.stepId)
+  const locKey = field(loc, 'status') === 'confirmed' ? moKeyOf(field(loc, 'output')) : undefined
+  return claimKey ?? locKey ?? []
+}
 function projectMedia(p: ImmutableRunPlanStep, all: readonly BlobItem[], ctx: Ctx): Rec {
   const items = all.filter((x) => x.b.stepId === p.stepId)
   const claimed = items.flatMap((x) => (x.c ? [x.c] : []))
   if (items.length === 0 || (claimed.length === 0 && own(ctx.opts.localSteps, p.stepId))) {
     const step = localStep(p, ctx)
     if (items.length === 0 && step.status === 'confirmed') {
-      ctx.out[p.stepId] ??= { uploadedCount: 0 }
+      ctx.out[p.stepId] ??= { uploadedCount: 0, moKey: [] }
     }
     return step
   }
@@ -233,7 +255,7 @@ function projectMedia(p: ImmutableRunPlanStep, all: readonly BlobItem[], ctx: Ct
   const blobs = items.map((x) => x.b)
   const step = aggregate(p, blobs, { attempts, updatedAt })
   if (step.status === 'confirmed') {
-    ctx.out[p.stepId] = { uploadedCount: items.length }
+    ctx.out[p.stepId] = { uploadedCount: items.length, moKey: mediaMoKey(p, claimed, ctx) }
   }
   return step
 }
@@ -258,11 +280,32 @@ function projectStep(p: ImmutableRunPlanStep, blobs: readonly BlobItem[], ctx: C
   const k = p.kind === 'printLabel' ? `print\0${p.stepId}` : `step\0${p.stepId}`
   return projectDirect(p, ctx.byKey.get(k), ctx)
 }
-function runStatus(plan: ImmutableRunPlan, s: readonly Rec[], idx: number, act: boolean, ctx: Ctx) {
-  if (ctx.opts.lifecycleStatus === 'discarded') {
-    return 'discarded' as const
-  } else if (s.some((x) => x.status === 'uncertain')) {
+function claimBlocks(
+  claims: readonly RunClaimInput[],
+  isDiscard: boolean,
+  done: boolean,
+  mode: 'live' | 'reload',
+) {
+  const hasPending = claims.some((c) => c.status === 'pending')
+  const pendingBlocks = hasPending && (isDiscard || mode === 'reload' || done)
+  return claims.some((c) => UNCONFIRMED_CLAIMS.has(c.status)) || pendingBlocks
+}
+function runStatus(
+  plan: ImmutableRunPlan,
+  s: readonly Rec[],
+  idx: number,
+  act: boolean,
+  claims: readonly RunClaimInput[],
+  ctx: Ctx,
+) {
+  const isDiscard = DISCARD_LIFECYCLES.has(ctx.opts.lifecycleStatus)
+  if (
+    s.some((x) => x.status === 'uncertain') ||
+    claimBlocks(claims, isDiscard, idx === s.length, ctx.opts.mode)
+  ) {
     return 'paused_unconfirmed' as const
+  } else if (isDiscard) {
+    return 'discarded' as const
   } else if (s.some((x) => x.status === 'rejected')) {
     return 'paused_failed' as const
   } else if (plan.initialStatus === 'queued' && !act) {
@@ -311,7 +354,7 @@ export function projectRun(
   const man = Object.keys(options.unitManifests ?? {}).length > 0
   const active = claims.length > 0 || loc || man || options.lifecycleStatus === 'running'
   const { initialStatus: _initialStatus, ...meta } = plan
-  const status = runStatus(plan, steps, currentStepIndex, active, ctx)
+  const status = runStatus(plan, steps, currentStepIndex, active, claims, ctx)
   const blobRefs = blobItems.map((x) => x.b)
   return { ...meta, status, currentStepIndex, steps, stepOutputs: ctx.out, blobRefs, updatedAt }
 }

@@ -739,7 +739,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
       expect(dRun.status).toBe('paused_failed')
       expect(dRun.currentStepIndex).toBe(1)
       expect(dRun.steps[0]!.status).toBe('confirmed')
-      expect(dRun.stepOutputs['uploadDocs']).toEqual({ uploadedCount: 2 })
+      expect(dRun.stepOutputs['uploadDocs']).toEqual({ uploadedCount: 2, moKey: [] })
       expect(dRun.blobRefs.every((ref) => ref.uploaded && ref.status === 'confirmed')).toBe(true)
       expect((await store.read(kd1))?.status).toBe('confirmed')
     })

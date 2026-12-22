@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -252,7 +253,7 @@ describe('Tier-0 projectRun decision kernel', () => {
           ],
           idMap: { 'TMP-1': 'SRV-101', 'TMP-2': 'SRV-102' },
         },
-        uploadPhotos: { uploadedCount: 2 },
+        uploadPhotos: { uploadedCount: 2, moKey: [] },
         printReceipt: { printed: true, jobId: 'JOB-7' },
       })
       expect(projected.blobRefs.every((ref) => ref.uploaded && ref.status === 'confirmed')).toBe(
@@ -524,7 +525,7 @@ describe('Tier-0 projectRun decision kernel', () => {
     })
 
     it('projects mediaUpload empty-blob defaults, pre-claim local failures, and non-confirmed blob claims', () => {
-      // 0 planned blobs: pending leaves stepOutputs unset; confirmed locally defaults to { uploadedCount: 0 }
+      // 0 planned blobs: pending leaves stepOutputs unset; confirmed locally defaults to { uploadedCount: 0, moKey: [] }
       const noBlobPlan = makeFullPlan({ blobRefs: [] })
       const zeroMediaPending = projectRun(noBlobPlan, [], { mode: 'live' })
       expect(zeroMediaPending.steps[3]?.status).toBe('pending')
@@ -535,7 +536,7 @@ describe('Tier-0 projectRun decision kernel', () => {
         localSteps: { uploadPhotos: { status: 'confirmed' } },
       })
       expect(zeroMediaDefault.steps[3]?.status).toBe('confirmed')
-      expect(zeroMediaDefault.stepOutputs['uploadPhotos']).toEqual({ uploadedCount: 0 })
+      expect(zeroMediaDefault.stepOutputs['uploadPhotos']).toEqual({ uploadedCount: 0, moKey: [] })
 
       const zeroMediaCustom = projectRun(noBlobPlan, [], {
         mode: 'live',
@@ -933,6 +934,421 @@ describe('Tier-0 projectRun decision kernel', () => {
       expect(areStepPrerequisitesConfirmed(plan, confirmedWithOutput, 'createHeader')).toEqual({
         ok: true,
       })
+    })
+  })
+
+  describe('A10-1a: blocking-claim priority, widened lifecycleStatus, and mediaUpload moKey output', () => {
+    it('AT1: blocking claims (pending, uncertain, quarantined) ALWAYS override discarded, discarding, and gc in both live and reload modes', () => {
+      const plan = makeFullPlan()
+      const discardLifecycles = ['discarded', 'discarding', 'gc'] as const
+      const blockingStatuses = ['uncertain', 'quarantined', 'pending'] as const
+      const modes = ['live', 'reload'] as const
+
+      for (const lifecycleStatus of discardLifecycles) {
+        for (const claimStatus of blockingStatuses) {
+          for (const mode of modes) {
+            const claims: readonly RunClaimInput[] = [
+              {
+                target: { kind: 'step', stepId: 'createHeader' },
+                scopeKey: 'v2|tx-step|recv-stack|M30|run-1|createHeader',
+                attemptId: `att-${claimStatus}`,
+                revision: `rev-${claimStatus}`,
+                status: claimStatus,
+                updatedAtMs: 1_200,
+              },
+            ]
+            const projected = projectRun(plan, claims, {
+              mode,
+              lifecycleStatus,
+            })
+            expect(projected.status).toBe('paused_unconfirmed')
+          }
+        }
+      }
+
+      // Unmatched blocking claims also prevent inactive projection and surface paused_unconfirmed
+      const unmatchedUncertain = projectRun(
+        plan,
+        [
+          {
+            target: { kind: 'step', stepId: 'unmatchedStep' },
+            scopeKey: 'v2|tx-step|recv-stack|M30|run-1|unmatchedStep',
+            attemptId: 'att-u-unmatched',
+            revision: 'rev-u-unmatched',
+            status: 'uncertain',
+            updatedAtMs: 1_200,
+          },
+        ],
+        { mode: 'live' },
+      )
+      expect(unmatchedUncertain.status).toBe('paused_unconfirmed')
+
+      const unmatchedQuarantined = projectRun(
+        plan,
+        [
+          {
+            target: { kind: 'step', stepId: 'unmatchedStep' },
+            scopeKey: 'v2|tx-step|recv-stack|M30|run-1|unmatchedStep',
+            attemptId: 'att-q-unmatched',
+            revision: 'rev-q-unmatched',
+            status: 'quarantined',
+            updatedAtMs: 1_200,
+          },
+        ],
+        { mode: 'live' },
+      )
+      expect(unmatchedQuarantined.status).toBe('paused_unconfirmed')
+
+      const unmatchedPendingReload = projectRun(
+        plan,
+        [
+          {
+            target: { kind: 'step', stepId: 'unmatchedStep' },
+            scopeKey: 'v2|tx-step|recv-stack|M30|run-1|unmatchedStep',
+            attemptId: 'att-p-reload',
+            revision: 'rev-p-reload',
+            status: 'pending',
+            updatedAtMs: 1_200,
+          },
+        ],
+        { mode: 'reload' },
+      )
+      expect(unmatchedPendingReload.status).toBe('paused_unconfirmed')
+
+      // Even when every step in the plan is confirmed, an extra pending claim blocks completion
+      const unmatchedPendingAllDone = projectRun(
+        plan,
+        [
+          ...makeConfirmedClaims(),
+          {
+            target: { kind: 'step', stepId: 'unmatchedStep' },
+            scopeKey: 'v2|tx-step|recv-stack|M30|run-1|unmatchedStep',
+            attemptId: 'att-p-done',
+            revision: 'rev-p-done',
+            status: 'pending',
+            updatedAtMs: 1_500,
+          },
+        ],
+        {
+          mode: 'live',
+          localSteps: { checkFresh: { status: 'confirmed', output: { fresh: true } } },
+          unitManifests: { createLines: SAMPLE_UNITS },
+        },
+      )
+      expect(unmatchedPendingAllDone.status).toBe('paused_unconfirmed')
+    })
+
+    it('AT2: fast-check property proves any blocking claim prevents completed or discarded across arbitrary plans, claims, and options', () => {
+      const stepKindArb = fc.constantFrom(
+        'freshness' as const,
+        'orchestration' as const,
+        'forEach' as const,
+        'mediaUpload' as const,
+        'printLabel' as const,
+      )
+      const stepIdArb = fc.constantFrom('s0', 's1', 's2', 's3', 'extra')
+      const planStepArb = fc.record({
+        stepId: fc.constantFrom('s0', 's1', 's2', 's3'),
+        label: fc.constant('Step'),
+        kind: stepKindArb,
+        requiresStepOutput: fc.boolean(),
+        requiresServerId: fc.boolean(),
+        dependsOnStepIds: fc.constant([] as readonly string[]),
+      })
+      const blobRefArb = fc.record({
+        stepId: fc.constantFrom('s0', 's1', 's2', 's3'),
+        attachmentIndex: fc.integer({ min: 0, max: 2 }),
+        blobId: fc.constantFrom('b0', 'b1', 'b2'),
+        fileName: fc.constant('photo.jpg'),
+        mimeType: fc.constant('image/jpeg'),
+      })
+      const planArb: fc.Arbitrary<ImmutableRunPlan> = fc
+        .record({
+          initialStatus: fc.constantFrom('running' as const, 'queued' as const),
+          steps: fc.uniqueArray(planStepArb, {
+            selector: (s) => s.stepId,
+            minLength: 0,
+            maxLength: 4,
+          }),
+          blobRefs: fc.uniqueArray(blobRefArb, {
+            selector: (b) => `${b.stepId}:${b.attachmentIndex}:${b.blobId}`,
+            minLength: 0,
+            maxLength: 3,
+          }),
+        })
+        .map(({ initialStatus, steps, blobRefs }) => ({
+          runId: 'run-pbt',
+          specId: 'pbt-stack',
+          transactionId: 'tx-pbt',
+          label: 'PBT Run',
+          initialStatus,
+          createdAt: 1_000,
+          steps,
+          blobRefs,
+        }))
+
+      const targetArb = fc.oneof(
+        fc.record({ kind: fc.constantFrom('step' as const, 'print' as const), stepId: stepIdArb }),
+        fc.record({
+          kind: fc.constant('unit' as const),
+          stepId: stepIdArb,
+          unitKey: fc.constantFrom('u0', 'u1'),
+        }),
+        fc.record({
+          kind: fc.constant('blob' as const),
+          stepId: stepIdArb,
+          attachmentIndex: fc.integer({ min: 0, max: 2 }),
+          blobId: fc.constantFrom('b0', 'b1', 'b2'),
+        }),
+      )
+
+      const mkClaimArb = (statusArb: fc.Arbitrary<RunClaimInput['status']>) =>
+        fc.record({
+          target: targetArb,
+          scopeKey: fc.constant('v2|tx-step|pbt-stack|M30|run-pbt|s0'),
+          attemptId: fc.constant('att-pbt'),
+          revision: fc.constant('rev-pbt'),
+          status: statusArb,
+          output: fc.constantFrom(
+            undefined,
+            { docNo: 'D1' },
+            { serverId: 'SRV-1' },
+            { uploaded: true, moKey: ['1001', 'OP'] },
+          ),
+          updatedAtMs: fc.integer({ min: 1_000, max: 2_000 }),
+        })
+
+      const blockingClaimArb = mkClaimArb(
+        fc.constantFrom('pending' as const, 'uncertain' as const, 'quarantined' as const),
+      )
+      const anyClaimArb = mkClaimArb(
+        fc.constantFrom(
+          'pending' as const,
+          'confirmed' as const,
+          'rejected' as const,
+          'uncertain' as const,
+          'quarantined' as const,
+        ),
+      )
+      const claimsArb = fc
+        .tuple(
+          fc.array(anyClaimArb, { minLength: 0, maxLength: 3 }),
+          blockingClaimArb,
+          fc.array(anyClaimArb, { minLength: 0, maxLength: 3 }),
+        )
+        .map(([before, blocking, after]) => [...before, blocking, ...after])
+
+      const optionsArb: fc.Arbitrary<ProjectRunOptions> = fc.record({
+        mode: fc.constantFrom('live' as const, 'reload' as const),
+        lifecycleStatus: fc.constantFrom(
+          undefined,
+          'running' as const,
+          'discarding' as const,
+          'discarded' as const,
+          'completed' as const,
+          'gc' as const,
+        ),
+        localSteps: fc.option(
+          fc.dictionary(
+            fc.constantFrom('s0', 's1', 's2', 's3'),
+            fc.record({
+              status: fc.constantFrom('confirmed' as const, 'rejected' as const),
+              output: fc.constant({ ok: true }),
+            }),
+          ),
+          { nil: undefined },
+        ),
+        unitManifests: fc.option(
+          fc.dictionary(
+            fc.constantFrom('s0', 's1', 's2', 's3'),
+            fc.constantFrom(
+              [] as readonly TestUnit[],
+              [{ unitKey: 'u0', resolvedInputs: {}, mappedPayload: {} }] as readonly TestUnit[],
+            ),
+          ),
+          { nil: undefined },
+        ),
+      })
+
+      fc.assert(
+        fc.property(planArb, claimsArb, optionsArb, (plan, claims, options) => {
+          const projected = projectRun(plan, claims, options)
+          expect(projected.status).not.toBe('completed')
+          expect(projected.status).not.toBe('discarded')
+        }),
+        { numRuns: 150, seed: 20261222 },
+      )
+    })
+
+    it('AT3: restores { uploadedCount, moKey } output on mediaUpload steps from blob claims, local steps, or [] default', () => {
+      const plan = makeFullPlan()
+      const inputMoKey = ['1001', 'OP']
+
+      // Confirmed blob claims with moKey emit { uploadedCount, moKey } with defensive copy
+      const claimsWithMoKey: readonly RunClaimInput[] = [
+        {
+          target: { kind: 'blob', stepId: 'uploadPhotos', attachmentIndex: 0, blobId: 'blob-a' },
+          scopeKey: 'v2|tx-blob|recv-stack|M30|run-1|uploadPhotos|0|blob-a',
+          attemptId: 'att-b0',
+          revision: 'rev-b0',
+          status: 'confirmed',
+          output: { uploaded: true, moKey: inputMoKey },
+          updatedAtMs: 1_300,
+        },
+        {
+          target: { kind: 'blob', stepId: 'uploadPhotos', attachmentIndex: 1, blobId: 'blob-b' },
+          scopeKey: 'v2|tx-blob|recv-stack|M30|run-1|uploadPhotos|1|blob-b',
+          attemptId: 'att-b1',
+          revision: 'rev-b1',
+          status: 'confirmed',
+          output: { uploaded: true, moKey: inputMoKey },
+          updatedAtMs: 1_350,
+        },
+      ]
+      const projectedWithKey = projectRun(plan, claimsWithMoKey, { mode: 'live' })
+      expect(projectedWithKey.steps[3]?.status).toBe('confirmed')
+      expect(projectedWithKey.stepOutputs['uploadPhotos']).toEqual({
+        uploadedCount: 2,
+        moKey: ['1001', 'OP'],
+      })
+      expect((projectedWithKey.stepOutputs['uploadPhotos'] as { moKey: string[] }).moKey).not.toBe(
+        inputMoKey,
+      )
+
+      // Skips malformed/non-string moKey on earlier blob claim and extracts valid moKey from sibling claim
+      const claimsSecondValid: readonly RunClaimInput[] = [
+        {
+          target: { kind: 'blob', stepId: 'uploadPhotos', attachmentIndex: 0, blobId: 'blob-a' },
+          scopeKey: 'v2|tx-blob|recv-stack|M30|run-1|uploadPhotos|0|blob-a',
+          attemptId: 'att-b0',
+          revision: 'rev-b0',
+          status: 'confirmed',
+          output: { uploaded: true, moKey: ['1001', 42] },
+          updatedAtMs: 1_300,
+        },
+        {
+          target: { kind: 'blob', stepId: 'uploadPhotos', attachmentIndex: 1, blobId: 'blob-b' },
+          scopeKey: 'v2|tx-blob|recv-stack|M30|run-1|uploadPhotos|1|blob-b',
+          attemptId: 'att-b1',
+          revision: 'rev-b1',
+          status: 'confirmed',
+          output: { uploaded: true, moKey: ['2002', 'SO'] },
+          updatedAtMs: 1_350,
+        },
+      ]
+      expect(
+        projectRun(plan, claimsSecondValid, { mode: 'live' }).stepOutputs['uploadPhotos'],
+      ).toEqual({
+        uploadedCount: 2,
+        moKey: ['2002', 'SO'],
+      })
+
+      // Falls back to confirmed local step output moKey when blob claims omit moKey, and ignores rejected local step
+      const claimsWithoutKey: readonly RunClaimInput[] = [
+        {
+          target: { kind: 'blob', stepId: 'uploadPhotos', attachmentIndex: 0, blobId: 'blob-a' },
+          scopeKey: 'v2|tx-blob|recv-stack|M30|run-1|uploadPhotos|0|blob-a',
+          attemptId: 'att-b0',
+          revision: 'rev-b0',
+          status: 'confirmed',
+          output: { uploaded: true },
+          updatedAtMs: 1_300,
+        },
+        {
+          target: { kind: 'blob', stepId: 'uploadPhotos', attachmentIndex: 1, blobId: 'blob-b' },
+          scopeKey: 'v2|tx-blob|recv-stack|M30|run-1|uploadPhotos|1|blob-b',
+          attemptId: 'att-b1',
+          revision: 'rev-b1',
+          status: 'confirmed',
+          output: { uploaded: true },
+          updatedAtMs: 1_350,
+        },
+      ]
+      const fromLocalConfirmed = projectRun(plan, claimsWithoutKey, {
+        mode: 'live',
+        localSteps: {
+          uploadPhotos: { status: 'confirmed', output: { moKey: ['3003', 'WO'] } },
+        },
+      })
+      expect(fromLocalConfirmed.stepOutputs['uploadPhotos']).toEqual({
+        uploadedCount: 2,
+        moKey: ['3003', 'WO'],
+      })
+
+      const ignoreLocalRejected = projectRun(plan, claimsWithoutKey, {
+        mode: 'live',
+        localSteps: {
+          uploadPhotos: { status: 'rejected', output: { moKey: ['BAD'] } },
+        },
+      })
+      expect(ignoreLocalRejected.stepOutputs['uploadPhotos']).toEqual({
+        uploadedCount: 2,
+        moKey: [],
+      })
+
+      // Zero blobs confirmed via local step preserves explicit output or defaults to { uploadedCount: 0, moKey: [] }
+      const noBlobPlan = makeFullPlan({ blobRefs: [] })
+      const zeroExplicit = projectRun(noBlobPlan, [], {
+        mode: 'live',
+        localSteps: {
+          uploadPhotos: {
+            status: 'confirmed',
+            output: { uploadedCount: 0, moKey: ['4004', 'PO'] },
+          },
+        },
+      })
+      expect(zeroExplicit.stepOutputs['uploadPhotos']).toEqual({
+        uploadedCount: 0,
+        moKey: ['4004', 'PO'],
+      })
+    })
+
+    it('AT4: projects discarding and gc with zero blocking claims as discarded, and completed with all steps confirmed as completed', () => {
+      const plan = makeFullPlan()
+      const nonBlockingClaims: readonly RunClaimInput[] = [
+        {
+          target: { kind: 'step', stepId: 'createHeader' },
+          scopeKey: 'v2|tx-step|recv-stack|M30|run-1|createHeader',
+          attemptId: 'att-hdr',
+          revision: 'rev-hdr',
+          status: 'confirmed',
+          output: { docNo: 'DOC-9' },
+          updatedAtMs: 1_100,
+        },
+        {
+          target: { kind: 'print', stepId: 'printReceipt' },
+          scopeKey: 'v2|tx-print|recv-stack|M30|run-1|printReceipt',
+          attemptId: 'att-prt',
+          revision: 'rev-prt',
+          status: 'rejected',
+          message: 'Printer offline',
+          updatedAtMs: 1_150,
+        },
+      ]
+
+      for (const lifecycleStatus of ['discarding', 'gc', 'discarded'] as const) {
+        for (const mode of ['live', 'reload'] as const) {
+          expect(
+            projectRun(plan, nonBlockingClaims, {
+              mode,
+              lifecycleStatus,
+            }).status,
+          ).toBe('discarded')
+        }
+      }
+
+      const completedOpts: ProjectRunOptions = {
+        mode: 'live',
+        lifecycleStatus: 'completed',
+        localSteps: {
+          checkFresh: { status: 'confirmed', output: { fresh: true }, updatedAtMs: 1_050 },
+        },
+        unitManifests: { createLines: SAMPLE_UNITS },
+      }
+      expect(projectRun(plan, makeConfirmedClaims(), completedOpts).status).toBe('completed')
+      expect(
+        projectRun(plan, makeConfirmedClaims(), { ...completedOpts, mode: 'reload' }).status,
+      ).toBe('completed')
     })
   })
 })
