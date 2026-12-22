@@ -1947,6 +1947,10 @@
           {
             "file": "packages/rondo-orchestrator/src/op2-a4-panel-cutover.test.tsx",
             "name": "AT5: OrchestratorStudio offline opens dedicated 5-band editors for workflow, widget, and connection while keeping jet_development in read-only inspection mode with Save/Reserve disabled"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/live-dispatch.test.ts",
+            "name": "exports the recorded fixture and reports provenance or capture failure"
           }
         ],
         "steps": [
@@ -2081,6 +2085,10 @@
           {
             "file": "packages/rondo-orchestrator/src/orchestrator-session-scope.test.tsx",
             "name": "invalidates cached resolvedDependencyMeta when a linked component UDO is saved with a newly mutating step"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/live-dispatch.test.ts",
+            "name": "blocks debug startup without a session or current ticket"
           }
         ],
         "steps": [
@@ -3321,6 +3329,10 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-revision-history.test.tsx",
             "name": "AT6: copy toast has no Undo button and delete undo toast is revision-bound and cleared on subsequent edits"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/live-dispatch.test.ts",
+            "name": "forwards breakpoints and discards debug replies after ticket invalidation"
           }
         ],
         "steps": [
