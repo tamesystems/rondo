@@ -1,7 +1,9 @@
 import { spawnSync } from 'node:child_process'
-import { resolve } from 'node:path'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 
-import { describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
   createOutboundIntentCounter,
@@ -21,7 +23,9 @@ import {
   parseBrowserCliOptions,
   parseSeed,
   parseSteps,
+  verifyPlayerDist,
 } from './browser-ltl.ts'
+import { FORBIDDEN_PRODUCTION_DIST_SENTINELS } from './check-registry.ts'
 import { always, alwaysImpliesEventually, alwaysNext, evaluateLtlProperties } from './ltl.ts'
 
 interface MockState {
@@ -1045,5 +1049,35 @@ describe('post-accept-mid-write-branch-change scenario pass/fail logic with a fa
     const result = await runPostAcceptMidWriteBranchChangeScenario(page)
     expect(result.ok).toBe(false)
     expect(result.reason).toContain('subsequent write targeted the newly selected branch M40')
+  })
+})
+
+describe('verifyPlayerDist sentinel scan', () => {
+  const tempDirs: string[] = []
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()
+      if (dir !== undefined) {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  it('rejects missing home.html and every forbidden production dist sentinel in synthetic Player dist', () => {
+    const distDir = mkdtempSync(join(tmpdir(), 'e1-pages-browser-ltl-player-'))
+    tempDirs.push(distDir)
+    expect(() => verifyPlayerDist(distDir)).toThrow(/home\.html/)
+
+    mkdirSync(join(distDir, 'assets'), { recursive: true })
+    writeFileSync(join(distDir, 'home.html'), '<!doctype html>')
+    writeFileSync(join(distDir, 'assets', 'player.js'), 'console.log("ok")')
+    expect(() => verifyPlayerDist(distDir)).not.toThrow()
+
+    for (const sentinel of FORBIDDEN_PRODUCTION_DIST_SENTINELS) {
+      writeFileSync(join(distDir, 'assets', 'player.js'), `const leaked = "${sentinel}";`)
+      expect(() => verifyPlayerDist(distDir)).toThrow(
+        new RegExp(`${sentinel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.*assets/player\\.js`),
+      )
+    }
   })
 })

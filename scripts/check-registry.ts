@@ -551,6 +551,7 @@ export function verifyDistDigest(options: {
     )
   }
   assertReceiptFreshness(page, recorded, actual)
+  assertDistFreeOfTestSentinels(options.distDir)
   return actual
 }
 
@@ -565,6 +566,11 @@ function verifiabilityGateSteps(root: string): Readonly<Record<string, CheckStep
       id: 'inventory-gate',
       label: 'Feature inventory coverage gate and pending ratchet',
       args: [join(root, 'scripts', 'inventory-gate.ts')],
+    },
+    'dist-sentinels': {
+      id: 'dist-sentinels',
+      label: 'Built production dist sentinel scan',
+      args: [registryScript(root), '--step=dist-sentinels'],
     },
     'guarantee-evidence': {
       id: 'guarantee-evidence',
@@ -747,6 +753,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'contracts-check',
     'e2e',
     'inventory-gate',
+    'dist-sentinels',
     'guarantee-evidence',
   ],
   package: [
@@ -774,6 +781,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'contracts-check',
     'e2e',
     'inventory-gate',
+    'dist-sentinels',
     'guarantee-evidence',
     'ignition-cas-conformance',
     'mutation-changed',
@@ -791,6 +799,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'contracts-check',
     'e2e',
     'inventory-gate',
+    'dist-sentinels',
     'guarantee-evidence',
     'ignition-cas-conformance',
     'build-studio',
@@ -818,6 +827,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'contracts-check',
     'e2e',
     'inventory-gate',
+    'dist-sentinels',
     'guarantee-evidence',
     'ignition-cas-conformance',
     'build-studio',
@@ -927,16 +937,32 @@ export function runIgnitionGatewayTests(root = resolve('.')): void {
   }
 }
 
-const FORBIDDEN_STUDIO_DIST_TEST_SENTINELS = [
+export const FORBIDDEN_PRODUCTION_DIST_SENTINELS = [
   'e1:operating-context',
   '__RONDO_QUALIFY',
   '__RONDO_INTENT_PROBE',
+  '__RONDO_OUTBOUND_INTENT_PROBE',
+  'createMemoryJournalStore',
+  'createMemoryStackRuntimeEnv',
+  'createMemoryBlobStore',
+  'createMemoryCasKv',
+  '@tamesystems/durable-effects/testing',
+  '@tamesystems/rondo-stacks/testing',
+  '@tamesystems/rondo-host/testing',
 ] as const
 
-/** Rejects shipped builds that contain qualification-only events/globals or intent probes. */
+export interface ProductionDistSentinelScanOptions {
+  readonly requireClassicPages?: boolean | undefined
+  readonly sentinels?: readonly string[] | undefined
+}
+
+const REQUIRED_CLASSIC_PAGE_DISTS = ['apps/studio/dist', 'apps/player/dist'] as const
+const OPTIONAL_PRODUCTION_DISTS = ['packages/rondo-ignition-web/dist', 'apps/web/dist'] as const
+
+/** Rejects shipped builds that contain qualification hooks, memory factories, or testing barrels. */
 export function assertDistFreeOfTestSentinels(
   distDir: string,
-  sentinels: readonly string[] = FORBIDDEN_STUDIO_DIST_TEST_SENTINELS,
+  sentinels: readonly string[] = FORBIDDEN_PRODUCTION_DIST_SENTINELS,
 ): void {
   if (!existsSync(distDir)) {
     return
@@ -951,6 +977,44 @@ export function assertDistFreeOfTestSentinels(
       }
     }
   }
+}
+
+/**
+ * Scans built production dist/ bundles under `root` for forbidden test, memory-factory,
+ * and qualification sentinels. Fails closed when required Classic Page dists are missing or empty.
+ */
+export function assertProductionDistsFreeOfTestSentinels(
+  root = resolve('.'),
+  options: ProductionDistSentinelScanOptions = {},
+): readonly string[] {
+  const requireClassicPages = options.requireClassicPages ?? true
+  const sentinels = options.sentinels ?? FORBIDDEN_PRODUCTION_DIST_SENTINELS
+  const scanned: string[] = []
+
+  for (const relDist of REQUIRED_CLASSIC_PAGE_DISTS) {
+    const absDist = join(root, relDist)
+    if (!existsSync(absDist) || collectDistFiles(absDist).length === 0) {
+      if (requireClassicPages) {
+        throw new Error(
+          `Missing required production build "${relDist}" (${absDist}); build Classic Pages before scanning dist sentinels.`,
+        )
+      }
+      continue
+    }
+    assertDistFreeOfTestSentinels(absDist, sentinels)
+    scanned.push(relDist)
+  }
+
+  for (const relDist of OPTIONAL_PRODUCTION_DISTS) {
+    const absDist = join(root, relDist)
+    if (!existsSync(absDist)) {
+      continue
+    }
+    assertDistFreeOfTestSentinels(absDist, sentinels)
+    scanned.push(relDist)
+  }
+
+  return scanned
 }
 
 /** Builds `apps/studio/dist/` once and writes its immutable SHA-256 build receipt. */
@@ -1186,6 +1250,11 @@ function runCompositeStep(stepName: string, root: string): void {
     case 'build-studio':
       buildStudioWithDigest(root)
       return
+    case 'dist-sentinels': {
+      const scanned = assertProductionDistsFreeOfTestSentinels(root)
+      process.stdout.write(`ok  production dist sentinel scan clean (${scanned.join(', ')})\n`)
+      return
+    }
     case 'ignition-gateway-tests':
       runIgnitionGatewayTests(root)
       return

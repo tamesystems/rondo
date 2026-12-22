@@ -12,7 +12,11 @@ import {
   type ScenarioName,
   type ScenarioResult,
 } from './browser-qualify-client.ts'
-import { resolveBuildReceiptPath, verifyDistDigest } from './check-registry.ts'
+import {
+  assertDistFreeOfTestSentinels,
+  resolveBuildReceiptPath,
+  verifyDistDigest,
+} from './check-registry.ts'
 
 export { injectPageInstrumentation } from './browser-page-instrumentation.ts'
 
@@ -367,15 +371,17 @@ function verifyStudioReceipt(): ReceiptSummary {
     page: 'studio',
     receiptPath,
   })
+  assertDistFreeOfTestSentinels(DIST)
   return { digest: manifest.digest, sourceFingerprint: manifest.sourceFingerprint }
 }
 
-function verifyPlayerDist(): void {
-  if (!existsSync(resolve(PLAYER_DIST, 'home.html'))) {
+export function verifyPlayerDist(distDir = PLAYER_DIST): void {
+  if (!existsSync(resolve(distDir, 'home.html'))) {
     throw new Error(
-      'Missing built Classic Player at apps/player/dist/home.html. Run the build-player step first.',
+      `Missing built Classic Player at ${resolve(distDir, 'home.html')}. Run the build-player step first.`,
     )
   }
+  assertDistFreeOfTestSentinels(distDir)
 }
 
 function makeQualificationRoute(target: ScenarioTarget): (

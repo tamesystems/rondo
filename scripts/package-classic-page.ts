@@ -9,6 +9,7 @@ import {
 import { formatPackageSummary, packageClassicPage } from '../packages/rondo-packager/src/index.ts'
 import {
   applyClassicPageTrustManifest,
+  assertDistFreeOfTestSentinels,
   resolveBuildReceiptPath,
   verifyDistDigest,
   writeDistDigest,
@@ -148,6 +149,7 @@ function packageWithTrust(options: {
       `ok  embedded trust manifest in ${page} dist (sha256:${manifest.digest.slice(0, 12)}, keys:${Object.keys(trust.manifest.publicKeys).join(',')})\n`,
     )
   }
+  assertDistFreeOfTestSentinels(distDir)
   const result = packageClassicPage({
     page,
     distDir,

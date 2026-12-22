@@ -14,8 +14,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test'
 
 import {
   BUILD_RECEIPT_ENV_VAR,
+  FORBIDDEN_PRODUCTION_DIST_SENTINELS,
   StepExecutionError,
   assertDistFreeOfTestSentinels,
+  assertProductionDistsFreeOfTestSentinels,
   buildCheckCatalog,
   computeDistDigest,
   createInvocationReceiptPath,
@@ -68,12 +70,17 @@ describe('unified executable check registry', () => {
     expect(verifyIds).toContain('e2e')
     expect(verifyIds).toContain('inventory-gate')
     expect(verifyIds.indexOf('inventory-gate')).toBe(verifyIds.indexOf('e2e') + 1)
+    expect(verifyIds).toContain('dist-sentinels')
+    expect(verifyIds.indexOf('dist-sentinels')).toBe(verifyIds.indexOf('inventory-gate') + 1)
     expect(verifyIds).toContain('guarantee-evidence')
     const release = getReleaseSteps(root)
     const releaseCheckIds = release.checks.map((s) => s.id)
     for (const id of verifyIds) {
       expect(releaseCheckIds).toContain(id)
     }
+    expect(releaseCheckIds.indexOf('dist-sentinels')).toBe(
+      releaseCheckIds.indexOf('inventory-gate') + 1,
+    )
     expect(releaseCheckIds).toContain('theme-check')
     expect(releaseCheckIds).toContain('jde-drift')
     expect(releaseCheckIds).toContain('statecharts')
@@ -103,6 +110,8 @@ describe('unified executable check registry', () => {
     expect(ciIds).toContain('guarantee-evidence')
     expect(ciIds).toContain('contracts-check')
     expect(ciIds).toContain('e2e')
+    expect(ciIds.indexOf('inventory-gate')).toBe(ciIds.indexOf('e2e') + 1)
+    expect(ciIds.indexOf('dist-sentinels')).toBe(ciIds.indexOf('inventory-gate') + 1)
     expect(ciIds).toContain('ignition-cas-conformance')
     expect(ciIds).toContain('mutation-changed')
     expect(ciIds).toContain('tier0-ast-mutation-changed')
@@ -110,7 +119,15 @@ describe('unified executable check registry', () => {
     const ciWindowsIds = getProfileSteps('ci-windows', root).map((s) => s.id)
     expect(ciWindowsIds).toContain('contracts-check')
     expect(ciWindowsIds).toContain('e2e')
+    expect(ciWindowsIds.indexOf('inventory-gate')).toBe(ciWindowsIds.indexOf('e2e') + 1)
+    expect(ciWindowsIds.indexOf('dist-sentinels')).toBe(ciWindowsIds.indexOf('inventory-gate') + 1)
     expect(ciWindowsIds).toContain('guarantee-evidence')
+    const distSentinelsStep = buildCheckCatalog(root)['dist-sentinels']
+    expect(distSentinelsStep).toEqual({
+      id: 'dist-sentinels',
+      label: 'Built production dist sentinel scan',
+      args: [join(root, 'scripts', 'check-registry.ts'), '--step=dist-sentinels'],
+    })
     expect(ciWindowsIds).toContain('ignition-cas-conformance')
     expect(ciIds.filter((id) => id === 'build-ignition-web')).toHaveLength(1)
     expect(ciIds).toContain('smoke-ignition')
@@ -165,6 +182,20 @@ describe('unified executable check registry', () => {
 })
 
 describe('studio dist test-sentinel scan', () => {
+  const EXPECTED_SENTINELS = [
+    'e1:operating-context',
+    '__RONDO_QUALIFY',
+    '__RONDO_INTENT_PROBE',
+    '__RONDO_OUTBOUND_INTENT_PROBE',
+    'createMemoryJournalStore',
+    'createMemoryStackRuntimeEnv',
+    'createMemoryBlobStore',
+    'createMemoryCasKv',
+    '@tamesystems/durable-effects/testing',
+    '@tamesystems/rondo-stacks/testing',
+    '@tamesystems/rondo-host/testing',
+  ] as const
+
   it('rejects built production assets containing qualification hooks or seam events', () => {
     const root = makeTempDir()
     mkdirSync(join(root, 'assets'), { recursive: true })
@@ -174,6 +205,110 @@ describe('studio dist test-sentinel scan', () => {
     expect(() => assertDistFreeOfTestSentinels(root)).toThrow(/__RONDO_QUALIFY/)
     writeFileSync(join(root, 'assets', 'leaked.js'), 'window.dispatchEvent("e1:operating-context")')
     expect(() => assertDistFreeOfTestSentinels(root)).toThrow(/e1:operating-context/)
+  })
+
+  it('exports FORBIDDEN_PRODUCTION_DIST_SENTINELS and rejects every forbidden test, memory-factory, and qualification sentinel naming both file and sentinel', () => {
+    expect(FORBIDDEN_PRODUCTION_DIST_SENTINELS).toEqual(
+      expect.arrayContaining([...EXPECTED_SENTINELS]),
+    )
+    for (const sentinel of EXPECTED_SENTINELS) {
+      const dist = makeTempDir()
+      mkdirSync(join(dist, 'assets'), { recursive: true })
+      writeFileSync(join(dist, 'assets', 'bundle.js'), `const leaked = "${sentinel}";`)
+      expect(() => assertDistFreeOfTestSentinels(dist)).toThrow(
+        new RegExp(`${sentinel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.*assets/bundle\\.js`),
+      )
+    }
+  })
+
+  it('scans all built production dist bundles, fails on missing required Classic Pages, and rejects leaks in Studio, Player, and Ignition UMD dists', () => {
+    const root = makeTempDir()
+    const studioDist = join(root, 'apps', 'studio', 'dist')
+    const playerDist = join(root, 'apps', 'player', 'dist')
+    const ignitionDist = join(root, 'packages', 'rondo-ignition-web', 'dist')
+    const webDist = join(root, 'apps', 'web', 'dist')
+
+    // Missing required Classic Pages dists fail closed by default
+    expect(() => assertProductionDistsFreeOfTestSentinels(root)).toThrow(/apps\/studio\/dist/)
+
+    mkdirSync(join(studioDist, 'assets'), { recursive: true })
+    writeFileSync(join(studioDist, 'home.html'), '<!doctype html>')
+    writeFileSync(join(studioDist, 'assets', 'studio.js'), 'console.log("studio")')
+    expect(() => assertProductionDistsFreeOfTestSentinels(root)).toThrow(/apps\/player\/dist/)
+
+    // Empty required dist also fails closed
+    mkdirSync(playerDist, { recursive: true })
+    expect(() => assertProductionDistsFreeOfTestSentinels(root)).toThrow(/apps\/player\/dist/)
+
+    mkdirSync(join(playerDist, 'assets'), { recursive: true })
+    writeFileSync(join(playerDist, 'home.html'), '<!doctype html>')
+    writeFileSync(join(playerDist, 'assets', 'player.js'), 'console.log("player")')
+    expect(assertProductionDistsFreeOfTestSentinels(root)).toEqual([
+      'apps/studio/dist',
+      'apps/player/dist',
+    ])
+
+    // Clean optional Ignition UMD and web dists pass
+    mkdirSync(ignitionDist, { recursive: true })
+    writeFileSync(join(ignitionDist, 'e1-stacks-perspective.umd.js'), 'console.log("ignition")')
+    mkdirSync(webDist, { recursive: true })
+    writeFileSync(join(webDist, 'index.html'), '<!doctype html>')
+    expect(assertProductionDistsFreeOfTestSentinels(root)).toEqual([
+      'apps/studio/dist',
+      'apps/player/dist',
+      'packages/rondo-ignition-web/dist',
+      'apps/web/dist',
+    ])
+
+    // Negative controls: every sentinel leaked into Studio, Player, or Ignition UMD fails
+    for (const sentinel of EXPECTED_SENTINELS) {
+      const escaped = sentinel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      writeFileSync(join(studioDist, 'assets', 'studio.js'), `const x = "${sentinel}";`)
+      expect(() => assertProductionDistsFreeOfTestSentinels(root)).toThrow(
+        new RegExp(`${escaped}.*assets/studio\\.js`),
+      )
+      writeFileSync(join(studioDist, 'assets', 'studio.js'), 'console.log("studio")')
+
+      writeFileSync(join(playerDist, 'assets', 'player.js'), `const x = "${sentinel}";`)
+      expect(() => assertProductionDistsFreeOfTestSentinels(root)).toThrow(
+        new RegExp(`${escaped}.*assets/player\\.js`),
+      )
+      writeFileSync(join(playerDist, 'assets', 'player.js'), 'console.log("player")')
+
+      writeFileSync(join(ignitionDist, 'e1-stacks-perspective.umd.js'), `const x = "${sentinel}";`)
+      expect(() => assertProductionDistsFreeOfTestSentinels(root)).toThrow(
+        new RegExp(`${escaped}.*e1-stacks-perspective\\.umd\\.js`),
+      )
+      writeFileSync(join(ignitionDist, 'e1-stacks-perspective.umd.js'), 'console.log("ignition")')
+    }
+
+    // requireClassicPages: false still scans present optional dists
+    const optionalOnlyRoot = makeTempDir()
+    const optIgnition = join(optionalOnlyRoot, 'packages', 'rondo-ignition-web', 'dist')
+    mkdirSync(optIgnition, { recursive: true })
+    writeFileSync(join(optIgnition, 'e1-stacks-perspective.umd.js'), 'console.log("clean")')
+    expect(
+      assertProductionDistsFreeOfTestSentinels(optionalOnlyRoot, { requireClassicPages: false }),
+    ).toEqual(['packages/rondo-ignition-web/dist'])
+    writeFileSync(
+      join(optIgnition, 'e1-stacks-perspective.umd.js'),
+      'const kv = createMemoryCasKv()',
+    )
+    expect(() =>
+      assertProductionDistsFreeOfTestSentinels(optionalOnlyRoot, { requireClassicPages: false }),
+    ).toThrow(/createMemoryCasKv.*e1-stacks-perspective\.umd\.js/)
+  })
+
+  it('rejects a fresh dist digest receipt in verifyDistDigest when a forbidden sentinel is present', () => {
+    const root = makeTempDir()
+    const dist = join(root, 'apps', 'player', 'dist')
+    mkdirSync(join(dist, 'assets'), { recursive: true })
+    writeFileSync(join(dist, 'home.html'), '<!doctype html>')
+    writeFileSync(join(dist, 'assets', 'app.js'), 'const env = createMemoryStackRuntimeEnv()')
+    writeDistDigest(root, dist, 'player')
+    expect(() => verifyDistDigest({ rootDir: root, distDir: dist, page: 'player' })).toThrow(
+      /createMemoryStackRuntimeEnv.*assets\/app\.js/,
+    )
   })
 })
 

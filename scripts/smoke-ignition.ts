@@ -18,6 +18,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { buildIgnitionProjectFiles } from '../packages/rondo-packager/src/ignition-project.ts'
 import { findChrome } from '../packages/rondo-packager/src/e1-shell.ts'
 import type { StackSpec } from '../packages/rondo-stacks/src/spec.ts'
+import { assertDistFreeOfTestSentinels } from './check-registry.ts'
 
 // Real headless Chrome (and optional Ignition 8.3 Docker Gateway) smoke test for the
 // Ignition Perspective target (`@tamesystems/rondo-ignition-web` UMD bundle + `packages/rondo-ignition-module` `.modl`).
@@ -930,6 +931,7 @@ async function main(): Promise<void> {
       `Perspective UMD bundle missing at ${WEB_BUNDLE_PATH}; run \`pnpm run ignition:web:build\` first.`,
     )
   }
+  assertDistFreeOfTestSentinels(resolve('packages', 'rondo-ignition-web', 'dist'))
   let bundleBytes: Buffer = readFileSync(WEB_BUNDLE_PATH)
   const harness = await startHarnessServer(bundleBytes)
   try {

@@ -5,6 +5,7 @@ import {
   checkProductionConfig,
   runInHeadlessE1Shell,
 } from '../packages/rondo-packager/src/index.ts'
+import { assertDistFreeOfTestSentinels } from './check-registry.ts'
 
 // Real headless Chrome smoke test for Mode A `apps/player` behind a stand-in EnterpriseOne shell.
 // Verifies role-scoped JDE catalog loading, Media Object StackSpec fetch & live execution,
@@ -121,6 +122,10 @@ checkProductionConfig({
   },
 })
 process.stdout.write('ok  development settings are absent from apps/player production assets\n')
+assertDistFreeOfTestSentinels(DIST)
+process.stdout.write(
+  'ok  apps/player/dist is free of forbidden test, memory-factory, and qualification sentinels\n',
+)
 
 let failures = ['the player smoke run did not finish']
 

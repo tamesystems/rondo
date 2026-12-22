@@ -3,6 +3,7 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import {
+  assertDistFreeOfTestSentinels,
   buildCheckCatalog,
   buildStudioWithDigest,
   distDigestPath,
@@ -27,6 +28,7 @@ function buildPlayerWithDigest(): void {
     throw new Error('Build player check step is missing from the check registry.')
   }
   executeCheckStep(step, root)
+  assertDistFreeOfTestSentinels(playerDist)
   const manifest = writeDistDigest(root, playerDist, 'player', playerReceipt)
   process.stdout.write(
     `ok  built apps/player/dist (${manifest.fileCount} files, sha256:${manifest.digest.slice(0, 12)}, src:${manifest.sourceFingerprint.slice(0, 12)})\n`,
