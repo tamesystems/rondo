@@ -684,6 +684,22 @@
             "name": "returns absent when missing and ok with draft and revision when valid via inspect()"
           },
           {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "detects CAS draft conflicts across two Studio sessions sharing a CasKv without overwriting the newer draft"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "surfaces corrupt CAS drafts on load and recovers cleanly via Reset Draft or Save Draft using the corrupt revision"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "routes Reserve, Unreserve, Publish, and Save to Studio draft updates through createScopedDraftCasStore with tracked revisions"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/orchestrator-session-scope.test.tsx",
+            "name": "resets tracked draft CAS revision and corrupt-draft state when switching studioClient"
+          },
+          {
             "file": "packages/rondo-stacks/src/r6-4d3-data-ops.test.ts",
             "name": "AT1: persists and deletes tx-run and offline-item records via store.data with zero claim/settle/clear calls and no remote-effect wrapper"
           },

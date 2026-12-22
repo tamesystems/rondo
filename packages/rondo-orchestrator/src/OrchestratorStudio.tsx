@@ -1,6 +1,7 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import {
+  assertNever,
   createLatestTracker,
   createResourceCache,
   errorMessage,
@@ -8,7 +9,7 @@ import {
   type LatestTracker,
   type ResourceCache,
 } from '@tamesystems/rondo-host'
-import { type StackSpec } from '@tamesystems/rondo-stacks/core'
+import { createKeyValueCasKv, type CasKv, type StackSpec } from '@tamesystems/rondo-stacks/core'
 import {
   Banner,
   Button,
@@ -43,12 +44,11 @@ import {
   type ConnectionSecretReplacement,
 } from './connection-editor-model.ts'
 import {
-  deleteScopedDraft,
-  loadScopedDraft,
-  preserveDraftAcrossLifecycle,
-  saveScopedDraft,
+  buildDraftScopeKey,
+  createScopedDraftCasStore,
   type DraftScope,
   type OrchestratorGitBundle,
+  type ScopedDraftCasStore,
   type StoredPatchDraft,
 } from './draft-workspace.ts'
 import type { FlowStepTiming } from './golden-trace.ts'
@@ -250,6 +250,7 @@ export interface OrchestratorStudioProps {
   readonly studioDebugSession?: StudioReadSession | undefined
   readonly studioClient?: StudioReadClient | undefined
   readonly studioWriteClient?: StudioWriteClient | undefined
+  readonly draftCasKv?: CasKv | undefined
   readonly targetEnvClients?: Readonly<Record<string, StudioReadClient>> | undefined
   readonly enterpriseOne?: EnterpriseOne | undefined
   readonly stacks?: readonly StackSpec[] | undefined
@@ -365,6 +366,10 @@ interface ConnectionScope {
   items: readonly UdoCatalogItem[]
   selectedOmwId?: string | undefined
   doc?: WorkbenchDoc | undefined
+  readonly draftStore: ScopedDraftCasStore
+  draftRevision: string | null
+  corruptDraftReason?: string | undefined
+  catalogDraftScopeKeys: Set<string>
   deploymentGraphGeneration: number
   deploymentGraph?: DeploymentGraphSnapshot | undefined
   deploymentGraphFingerprint?: string | undefined
@@ -790,6 +795,60 @@ function prefetchCatalogItem(
   )
 }
 
+const DEFAULT_DRAFT_CAS_KV = createKeyValueCasKv({
+  storage: () => (typeof localStorage !== 'undefined' ? localStorage : undefined),
+  locks: () => (typeof navigator !== 'undefined' ? (navigator.locks ?? undefined) : undefined),
+})
+type DraftCasOp =
+  | 'del'
+  | { readonly doc: WorkbenchDoc; readonly tail?: string }
+  | { readonly lifecycle: UdoCatalogItem['lifecycle']; readonly newFingerprint: string }
+const DRAFT_TONE = { conflict: 'warning', ambiguous: 'danger' } as const
+async function execDraftCas(st: StudioWorkbenchState, scope: DraftScope, op: DraftCasOp) {
+  const cas = { ifMatch: st.draftRevision }
+  const s = st.draftStore
+  try {
+    if (op === 'del') {
+      const r = await s.delete(scope, cas)
+      return r.ok ? { ok: true as const, revision: null } : r
+    }
+    if ('doc' in op) {
+      const { baseFingerprint } = op.doc
+      const { snapshot: baselineSnapshot, lifecycle } = op.doc.server
+      const patches = activeWorkbenchPatches(op.doc)
+      return await s.save({ scope, baselineSnapshot, baseFingerprint, patches, lifecycle }, cas)
+    }
+    const u = { lifecycle: op.lifecycle, serverSourceFingerprint: op.newFingerprint }
+    return await s.preserveAcrossLifecycle(scope, u, cas)
+  } catch (err: unknown) {
+    return { ok: false as const, reason: 'ambiguous' as const, message: errorMessage(err) }
+  }
+}
+async function casDraft(
+  st: StudioWorkbenchState,
+  scope: DraftScope,
+  op: DraftCasOp,
+  onRender: () => void,
+  onOk?: () => void,
+) {
+  const ticket = captureDocumentTicket(st)
+  const out = await execDraftCas(st, scope, op)
+  if (isDocumentTicketCurrent(st, ticket) && out) {
+    if (out.ok) {
+      st.draftRevision = out.revision
+      st.corruptDraftReason = undefined
+      st.catalogDraftScopeKeys[out.revision ? 'add' : 'delete'](buildDraftScopeKey(scope))
+      onOk?.()
+    } else {
+      const base = op === 'del' ? 'Could not reset local draft' : 'Could not store local draft'
+      const tail = typeof op === 'object' && 'doc' in op ? (op.tail ?? '') : ''
+      const headline = out.reason === 'conflict' ? 'Local draft conflict' : base
+      st.notice = { tone: DRAFT_TONE[out.reason], headline, detail: `${out.message}${tail}` }
+    }
+    onRender()
+  }
+}
+
 function buildDraftScopeForUdo(
   st: StudioWorkbenchState,
   client: StudioReadClient,
@@ -904,13 +963,11 @@ function hydrateExecutionRiskInBackground(
 
 function applyLoadedSingleUdo(
   st: StudioWorkbenchState,
-  client: StudioReadClient,
   item: UdoCatalogItem,
   single: StudioSingleUdoResponse,
   deps: readonly UdoDependencyRef[],
+  savedDraft: StoredPatchDraft | undefined,
 ): WorkbenchDoc {
-  const scope = buildDraftScopeForUdo(st, client, item.componentId, single.omwObjectName)
-  const savedDraft = loadScopedDraft(scope)
   const opened = openWorkbenchDoc({
     family: item.componentId,
     single,
@@ -978,21 +1035,43 @@ function hydrateDependenciesInBackground(
     })
 }
 
-function finishLoadedSingleUdo(
+async function finishLoadedSingleUdo(
   st: StudioWorkbenchState,
   client: StudioReadClient,
   item: UdoCatalogItem,
   single: StudioSingleUdoResponse,
   seq: number,
+  isCurrent: () => boolean,
   onRender: () => void,
-): void {
+): Promise<void> {
+  const scope = buildDraftScopeForUdo(st, client, item.componentId, single.omwObjectName)
+  const onErr = (err: unknown) => ({ status: 'err' as const, detail: errorMessage(err) })
+  const res = await st.draftStore.inspect(scope).catch(onErr)
+  if (!isCurrent()) {
+    return
+  }
+  st.catalogDraftScopeKeys[res.status === 'ok' ? 'add' : 'delete'](buildDraftScopeKey(scope))
+  if (res.status === 'ok') {
+    st.draftRevision = res.revision
+  } else if (res.status === 'corrupt') {
+    st.draftRevision = res.revision
+    st.corruptDraftReason = res.reason
+    const detail = `${res.reason} Use Save Draft to overwrite it or Reset Draft to clear it.`
+    st.notice = { tone: 'warning', headline: 'Saved local draft could not be loaded', detail }
+  } else if (res.status === 'err') {
+    st.notice = { tone: 'warning', headline: 'Could not read local draft', detail: res.detail }
+  } else if (res.status !== 'absent') {
+    assertNever(res)
+  }
+  const savedDraft = res.status === 'ok' ? res.draft : undefined
   const cachedDeps =
     st.cache.get<readonly UdoDependencyRef[]>(depsKey(item.udoType, item.omwObjectName)) ?? []
-  const opened = applyLoadedSingleUdo(st, client, item, single, cachedDeps)
+  const opened = applyLoadedSingleUdo(st, item, single, cachedDeps, savedDraft)
   const ticket = captureDocumentTicket(st)
   st.loadingItem = false
   hydrateExecutionRiskInBackground(st, client, opened, ticket, onRender)
   hydrateDependenciesInBackground(st, client, item, seq, ticket, onRender)
+  onRender()
 }
 
 async function loadSelectedUdo(
@@ -1019,6 +1098,8 @@ async function loadSelectedUdo(
   st.expandedEndGridKey = undefined
   st.error = undefined
   st.notice = undefined
+  st.draftRevision = null
+  st.corruptDraftReason = undefined
   st.liveResult = undefined
   st.localRun = undefined
   st.debugRunStamp = undefined
@@ -1036,8 +1117,7 @@ async function loadSelectedUdo(
     udoKey(item.udoType, item.omwObjectName),
   )
   if (cachedSingle !== undefined) {
-    finishLoadedSingleUdo(st, client, item, cachedSingle, seq, onRender)
-    onRender()
+    await finishLoadedSingleUdo(st, client, item, cachedSingle, seq, isLoadCurrent, onRender)
     return
   }
   st.loadingItem = true
@@ -1047,7 +1127,7 @@ async function loadSelectedUdo(
     if (!isLoadCurrent()) {
       return
     }
-    finishLoadedSingleUdo(st, client, item, single, seq, onRender)
+    await finishLoadedSingleUdo(st, client, item, single, seq, isLoadCurrent, onRender)
   } catch (caught: unknown) {
     if (!isLoadCurrent()) {
       return
@@ -1094,6 +1174,21 @@ function hydrateStudioMetadataInBackground(
 ): void {
   const isCurrent = () =>
     st.isAlive() && st.catalogLoad.isCurrent(seq) && st.sessionId === sessionId
+  void st.draftStore.list().then(
+    (rows) => {
+      if (isCurrent()) {
+        st.catalogDraftScopeKeys = new Set(rows.map((r) => buildDraftScopeKey(r.draft.scope)))
+        onRender()
+      }
+    },
+    (err: unknown) => {
+      if (isCurrent()) {
+        const detail = errorMessage(err)
+        st.notice ??= { tone: 'warning', headline: 'Could not read local drafts', detail }
+        onRender()
+      }
+    },
+  )
   void st.cache
     .load('meta:version', () => client.getStudioVersion())
     .then((versionInfo) => {
@@ -1168,6 +1263,8 @@ async function loadComponentCatalog(
       st.docLoadId += 1
       st.selectedOmwId = undefined
       st.doc = undefined
+      st.draftRevision = null
+      st.corruptDraftReason = undefined
       invalidateDeploymentGraph(st)
       st.lastLiveRun = undefined
       st.dependencies = []
@@ -1417,7 +1514,7 @@ function renderCatalogItemsList(
   const draftFlags = new Set<string>()
   for (const item of filteredItems) {
     const scope = buildDraftScopeForUdo(st, client, item.componentId, item.omwObjectName)
-    if (loadScopedDraft(scope) !== undefined) {
+    if (st.catalogDraftScopeKeys.has(buildDraftScopeKey(scope))) {
       draftFlags.add(item.omwObjectName)
     }
   }
@@ -2962,35 +3059,23 @@ function renderDocumentActions(options: {
       >
         Review wire changes
       </Button>
-      {diffs.length > 0 && doc.editable ? (
+      {(diffs.length > 0 || st.corruptDraftReason !== undefined) && doc.editable ? (
         <>
-          <StatusBadge tone="warning" icon="alert" label={plural(diffs.length, 'local change')} />
+          {diffs.length > 0 ? (
+            <StatusBadge tone="warning" icon="alert" label={plural(diffs.length, 'local change')} />
+          ) : null}
           <Button
             size="sm"
             variant="secondary"
             onPress={() => {
-              const result = saveScopedDraft({
-                scope,
-                baselineSnapshot: doc.server.snapshot,
-                baseFingerprint: doc.baseFingerprint,
-                patches: activeWorkbenchPatches(doc),
-                lifecycle: doc.server.lifecycle,
-              })
-              if (result.ok) {
+              void casDraft(st, scope, { doc }, onRender, () => {
                 st.notice = {
                   tone: 'success',
                   headline: `Saved local draft for ${id.name}`,
                   detail:
                     'Stored in scoped browser workspace storage without modifying JD Edwards.',
                 }
-              } else {
-                st.notice = {
-                  tone: 'danger',
-                  headline: 'Could not store local draft',
-                  detail: result.message,
-                }
-              }
-              onRender()
+              })
             }}
           >
             Save Draft
@@ -2999,20 +3084,11 @@ function renderDocumentActions(options: {
             size="sm"
             variant="ghost"
             onPress={() => {
-              const deleted = deleteScopedDraft(scope)
-              if (!deleted.ok) {
-                st.notice = {
-                  tone: 'danger',
-                  headline: 'Could not reset local draft',
-                  detail: deleted.message,
-                }
-                onRender()
-                return
-              }
-              st.connectionSecrets.clear()
-              st.doc = resetWorkbenchDraft(doc)
-              st.notice = undefined
-              onRender()
+              void casDraft(st, scope, 'del', onRender, () => {
+                st.connectionSecrets.clear()
+                st.doc = resetWorkbenchDraft(st.doc ?? doc)
+                st.notice = undefined
+              })
             }}
           >
             Reset Draft
@@ -3511,9 +3587,10 @@ function applySaveReplyToStudio(options: {
     readonly lifecycle: WorkbenchDoc['server']['lifecycle']
     readonly newFingerprint: string
   }
+  readonly onRender: () => void
 }): void {
-  const { st, scope, currentDoc, ticket, submittedSnapshot, submittedPatches, result } = options
-  const hadScopedDraft = loadScopedDraft(scope) !== undefined
+  const { st, scope, currentDoc, ticket, submittedSnapshot, submittedPatches, result, onRender } =
+    options
   const nextDoc = applyWorkbenchSaveReply(currentDoc, {
     snapshot: submittedSnapshot,
     fingerprint: result.newFingerprint,
@@ -3532,42 +3609,19 @@ function applySaveReplyToStudio(options: {
     return
   }
   if (nextDoc.editable && nextDoc.patches.length > 0) {
-    let writeFailure: string | undefined
-    if (hadScopedDraft) {
-      const written = saveScopedDraft({
-        scope,
-        baselineSnapshot: nextDoc.server.snapshot,
-        baseFingerprint: nextDoc.baseFingerprint,
-        patches: activeWorkbenchPatches(nextDoc),
-        lifecycle: nextDoc.server.lifecycle,
-      })
-      if (!written.ok) {
-        writeFailure = written.message
-      }
+    st.notice = {
+      tone: 'warning',
+      headline: 'Additional edits were made while Save to Studio was in flight',
+      detail:
+        'Your newer local edits were kept on top of the saved snapshot; review Diff & Source before saving again.',
     }
-    st.notice =
-      writeFailure === undefined
-        ? {
-            tone: 'warning',
-            headline: 'Additional edits were made while Save to Studio was in flight',
-            detail:
-              'Your newer local edits were kept on top of the saved snapshot; review Diff & Source before saving again.',
-          }
-        : {
-            tone: 'danger',
-            headline: 'Could not store local draft',
-            detail: `${writeFailure} Your newer local edits remain in this open draft.`,
-          }
+    if (st.draftRevision !== null) {
+      const tail = ' Your newer local edits remain in this open draft.'
+      void casDraft(st, scope, { doc: nextDoc, tail }, onRender)
+    }
     return
   }
-  const deleted = deleteScopedDraft(scope)
-  if (!deleted.ok) {
-    st.notice = {
-      tone: 'danger',
-      headline: 'Could not reset local draft',
-      detail: deleted.message,
-    }
-  }
+  void casDraft(st, scope, 'del', onRender)
 }
 
 function invalidateSavedUdoCaches(
@@ -3624,17 +3678,7 @@ function handleLifecycleWriteApplied(options: {
   } else {
     invalidateSavedUdoCaches(st, client, desc.udoType, currentDoc.server)
     if (action === 'reserve' || action === 'unreserve' || action === 'publish') {
-      const preserved = preserveDraftAcrossLifecycle(scope, {
-        lifecycle: result.lifecycle,
-        serverSourceFingerprint: result.newFingerprint,
-      })
-      if (preserved?.writeError !== undefined) {
-        st.notice = {
-          tone: 'danger',
-          headline: 'Could not store local draft',
-          detail: preserved.writeError,
-        }
-      }
+      void casDraft(st, scope, result, onRender)
       st.doc = applyWorkbenchLifecycleUpdate(currentDoc, {
         lifecycle: result.lifecycle,
         serverFingerprint: result.newFingerprint,
@@ -3648,6 +3692,7 @@ function handleLifecycleWriteApplied(options: {
         submittedSnapshot,
         submittedPatches,
         result,
+        onRender,
       })
     }
   }
@@ -4367,6 +4412,7 @@ function createConnectionScope(
   isAlive: () => boolean,
   liveConnection: () => EnterpriseOne | undefined,
   debugSession: ConnectionScope['debugSession'],
+  draftCasKv: CasKv | undefined,
 ): ConnectionScope {
   return {
     loadedClient,
@@ -4375,6 +4421,7 @@ function createConnectionScope(
     isAlive,
     liveConnection,
     debugSession,
+    draftStore: createScopedDraftCasStore(draftCasKv ?? DEFAULT_DRAFT_CAS_KV),
     debugMode: 'local',
     debugBusy: false,
     securityState: 'checking',
@@ -4390,6 +4437,8 @@ function createConnectionScope(
     cache: createResourceCache({ maxEntries: 120, maxPrefetchInFlight: 2 }),
     analysisCache: createOrchestrationAnalysisCache(),
     stepInputsCache: new StepInputsCache(),
+    draftRevision: null,
+    catalogDraftScopeKeys: new Set(),
     deploymentGraphGeneration: 1,
     globalSearchMode: false,
     search: '',
@@ -4634,25 +4683,13 @@ function renderBaselineConflictBanner(
               variant="secondary"
               onPress={() => {
                 const rebased = rebaseWorkbenchConflict(doc)
-                st.doc = rebased
-                if (loadScopedDraft(scope) !== undefined) {
-                  const written = saveScopedDraft({
-                    scope,
-                    baselineSnapshot: rebased.server.snapshot,
-                    baseFingerprint: rebased.baseFingerprint,
-                    patches: activeWorkbenchPatches(rebased),
-                    lifecycle: rebased.server.lifecycle,
+                if (st.draftRevision !== null) {
+                  void casDraft(st, scope, { doc: rebased }, onRender, () => {
+                    st.doc = rebased
                   })
-                  if (!written.ok) {
-                    st.notice = {
-                      tone: 'danger',
-                      headline: 'Could not store local draft',
-                      detail: written.message,
-                    }
-                    onRender()
-                    return
-                  }
+                  return
                 }
+                st.doc = rebased
                 onRender()
               }}
             >
@@ -4663,19 +4700,10 @@ function renderBaselineConflictBanner(
             size="sm"
             variant="ghost"
             onPress={() => {
-              const deleted = deleteScopedDraft(scope)
-              if (!deleted.ok) {
-                st.notice = {
-                  tone: 'danger',
-                  headline: 'Could not reset local draft',
-                  detail: deleted.message,
-                }
-                onRender()
-                return
-              }
-              st.connectionSecrets.clear()
-              st.doc = resetWorkbenchDraft(doc)
-              onRender()
+              void casDraft(st, scope, 'del', onRender, () => {
+                st.connectionSecrets.clear()
+                st.doc = resetWorkbenchDraft(st.doc ?? doc)
+              })
             }}
           >
             Reset draft to server
@@ -4887,6 +4915,7 @@ function renderLiveRunConfirmModal(options: {
 export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
   let defaultClient: StudioReadClient | undefined
   let offlineWriteClient: StudioWriteClient | undefined
+  let activeDraftCasKv: CasKv | undefined
   let activeSessionId = 0
   let activeState: StudioWorkbenchState | undefined
   let studioRootEl: HTMLElement | undefined
@@ -4909,11 +4938,12 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     client: StudioReadClient,
     props: OrchestratorStudioProps,
   ): StudioWorkbenchState => {
-    if (activeState !== undefined && activeState.loadedClient === client) {
+    if (activeState?.loadedClient === client && activeDraftCasKv === props.draftCasKv) {
       activeState.draftUserId = props.enterpriseOne?.user.userId || 'local'
       activeState.workObserver = props.workObserver
       return activeState
     }
+    activeDraftCasKv = props.draftCasKv
     const sessionId = (activeSessionId += 1)
     const next = replaceConnectionScope(
       activeState,
@@ -4925,6 +4955,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
         liveConnection,
         () =>
           client.mode === 'live' && liveConnection() ? handle.props.studioDebugSession : undefined,
+        props.draftCasKv,
       ),
       props,
     )

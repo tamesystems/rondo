@@ -3,14 +3,22 @@ import { createRoot } from 'remix/component'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
-import { SAMPLE_STACKS, type StackSpec } from '@tamesystems/rondo-stacks/core'
+import {
+  createMemoryCasKv,
+  SAMPLE_STACKS,
+  type CasKv,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks/core'
 
 import {
+  buildScopedDraftStorageKey,
   createOfflineStudioClient,
   createOfflineStudioWriteClient,
+  createScopedDraftCasStore,
   createStudioWriteClient,
   OrchestratorStudio,
   saveScopedDraft,
+  type DraftScope,
   type SanitizedGoldenFixture,
   type StudioWriteClient,
   type StudioWriteResult,
@@ -1505,5 +1513,327 @@ describe('Impact map in Orchestrator Studio', () => {
     expect(map.querySelector('[aria-live]')?.textContent).toContain(
       '0 later steps · 0 JD Edwards objects · 3 callers',
     )
+  })
+})
+
+describe('OrchestratorStudio CAS draft persistence', () => {
+  const roots: { dispose(): void }[] = []
+
+  afterEach(() => {
+    for (const root of roots.splice(0)) {
+      root.dispose()
+    }
+    vi.restoreAllMocks()
+    document.body.replaceChildren()
+    globalThis.localStorage?.clear()
+  })
+
+  function offlineFirstScope(omwObjectName: string): DraftScope {
+    return {
+      serverOrigin: 'offline://studio-sandbox',
+      environment: 'SANDBOX',
+      user: 'local',
+      componentId: 'orchestration',
+      omwObjectName,
+    }
+  }
+
+  function spyCasKv(inner: CasKv) {
+    const casCalls: Array<{
+      readonly key: string
+      readonly expectedRevision: string | null
+      readonly value: string | null
+      readonly committedRevision: string | null | undefined
+    }> = []
+    const kv: CasKv = {
+      get: (key) => inner.get(key),
+      list: (prefix) => inner.list(prefix),
+      async cas(key, expectedRevision, value, options) {
+        const result = await inner.cas(key, expectedRevision, value, options)
+        casCalls.push({
+          key,
+          expectedRevision,
+          value,
+          committedRevision: result.status === 'committed' ? result.revision : undefined,
+        })
+        return result
+      },
+    }
+    return { kv, casCalls }
+  }
+
+  it('detects CAS draft conflicts across two Studio sessions sharing a CasKv without overwriting the newer draft', async () => {
+    const sharedCasKv = createMemoryCasKv()
+    const clientA = createOfflineStudioClient()
+    const clientB = createOfflineStudioClient()
+    const first = (await clientA.listComponentTree('orchestration'))[0]!
+    const scope = offlineFirstScope(first.omwObjectName)
+    const storageKey = buildScopedDraftStorageKey(scope)
+
+    const containerA = document.createElement('div')
+    const containerB = document.createElement('div')
+    document.body.append(containerA, containerB)
+    const rootA = createRoot(containerA)
+    const rootB = createRoot(containerB)
+    roots.push(rootA, rootB)
+
+    rootA.render(<OrchestratorStudio studioClient={clientA} draftCasKv={sharedCasKv} />)
+    rootB.render(<OrchestratorStudio studioClient={clientB} draftCasKv={sharedCasKv} />)
+    rootA.flush()
+    rootB.flush()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    rootA.flush()
+    rootB.flush()
+
+    // Tab A edits and saves -> advances revision from null to revA
+    clickButton(containerA, 'Add Step')
+    await flushMicrotasks()
+    clickButton(containerA, '+ Report')
+    await flushMicrotasks()
+    rootA.flush()
+    clickButton(containerA, 'Save Draft')
+    await flushMicrotasks()
+    rootA.flush()
+
+    expect(containerA.textContent).toContain('Saved local draft')
+    const afterA = sharedCasKv.snapshotRaw(storageKey)
+    expect(afterA).not.toBeNull()
+    expect(afterA?.value).toContain('New Report Step')
+
+    // Tab B edits with stale revision (null) and attempts Save Draft -> CAS conflict, Tab A's draft preserved
+    clickButton(containerB, 'Add Step')
+    await flushMicrotasks()
+    clickButton(containerB, '+ Rule')
+    await flushMicrotasks()
+    rootB.flush()
+    clickButton(containerB, 'Save Draft')
+    await flushMicrotasks()
+    rootB.flush()
+
+    expect(containerB.textContent).toContain('Local draft conflict')
+    expect(containerB.textContent).toContain('A newer draft revision was saved for this scope')
+    expect(containerB.textContent).not.toContain('Saved local draft')
+    const afterB = sharedCasKv.snapshotRaw(storageKey)
+    expect(afterB).toEqual(afterA)
+    expect(afterB?.value).toContain('New Report Step')
+    expect(afterB?.value).not.toContain('New Rule Step')
+
+    // Tab A can still save a subsequent edit using its updated tracked revision (Add Step tray is still open)
+    clickButton(containerA, '+ Rule')
+    await flushMicrotasks()
+    rootA.flush()
+    clickButton(containerA, 'Save Draft')
+    await flushMicrotasks()
+    rootA.flush()
+
+    const afterA2 = sharedCasKv.snapshotRaw(storageKey)
+    expect(afterA2).not.toBeNull()
+    expect(afterA2?.revision).not.toBe(afterA?.revision)
+    expect(afterA2?.value).toContain('New Rule Step')
+  })
+
+  it('surfaces corrupt CAS drafts on load and recovers cleanly via Reset Draft or Save Draft using the corrupt revision', async () => {
+    const client = createOfflineStudioClient()
+    const first = (await client.listComponentTree('orchestration'))[0]!
+    const scope = offlineFirstScope(first.omwObjectName)
+    const storageKey = buildScopedDraftStorageKey(scope)
+
+    // Path 1: Clear corrupt draft via Reset Draft using its CAS revision
+    const kvReset = createMemoryCasKv()
+    const seededReset = kvReset.seedRaw(storageKey, '{corrupt-json')
+    const resetSpy = spyCasKv(kvReset)
+    const containerReset = document.createElement('div')
+    document.body.append(containerReset)
+    const rootReset = createRoot(containerReset)
+    roots.push(rootReset)
+
+    rootReset.render(<OrchestratorStudio studioClient={client} draftCasKv={resetSpy.kv} />)
+    rootReset.flush()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    rootReset.flush()
+
+    expect(containerReset.textContent).toContain('Saved local draft could not be loaded')
+    expect(containerReset.textContent).toContain('JSON is malformed')
+
+    clickButton(containerReset, 'Reset Draft')
+    await flushMicrotasks()
+    rootReset.flush()
+
+    expect(resetSpy.casCalls).toEqual([
+      expect.objectContaining({
+        key: storageKey,
+        expectedRevision: seededReset.revision,
+        value: null,
+      }),
+    ])
+    expect(kvReset.snapshotRaw(storageKey)).toBeNull()
+    expect(containerReset.textContent).not.toContain('Saved local draft could not be loaded')
+
+    // Path 2: Overwrite corrupt draft via Save Draft using its CAS revision
+    const kvOverwrite = createMemoryCasKv()
+    const seededOverwrite = kvOverwrite.seedRaw(storageKey, '{also-corrupt')
+    const overwriteSpy = spyCasKv(kvOverwrite)
+    const containerOverwrite = document.createElement('div')
+    document.body.append(containerOverwrite)
+    const rootOverwrite = createRoot(containerOverwrite)
+    roots.push(rootOverwrite)
+
+    rootOverwrite.render(
+      <OrchestratorStudio
+        studioClient={createOfflineStudioClient()}
+        draftCasKv={overwriteSpy.kv}
+      />,
+    )
+    rootOverwrite.flush()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    rootOverwrite.flush()
+
+    expect(containerOverwrite.textContent).toContain('Saved local draft could not be loaded')
+    clickButton(containerOverwrite, 'Add Step')
+    await flushMicrotasks()
+    clickButton(containerOverwrite, '+ Rule')
+    await flushMicrotasks()
+    rootOverwrite.flush()
+    clickButton(containerOverwrite, 'Save Draft')
+    await flushMicrotasks()
+    rootOverwrite.flush()
+
+    expect(overwriteSpy.casCalls).toHaveLength(1)
+    expect(overwriteSpy.casCalls[0]?.expectedRevision).toBe(seededOverwrite.revision)
+    expect(overwriteSpy.casCalls[0]?.value).not.toBeNull()
+    const inspected = await createScopedDraftCasStore(kvOverwrite).inspect(scope)
+    expect(inspected.status).toBe('ok')
+    if (inspected.status === 'ok') {
+      expect(inspected.revision).not.toBe(seededOverwrite.revision)
+      expect(inspected.draft.patches.length).toBeGreaterThan(0)
+    }
+    expect(containerOverwrite.textContent).toContain('Saved local draft')
+  })
+
+  it('routes Reserve, Unreserve, Publish, and Save to Studio draft updates through createScopedDraftCasStore with tracked revisions', async () => {
+    const kv = createMemoryCasKv()
+    const { kv: spyKv, casCalls } = spyCasKv(kv)
+    const baseClient = createOfflineStudioClient()
+    const client = {
+      ...baseClient,
+      getActionSecurity: async (udoType: Parameters<typeof baseClient.getActionSecurity>[0]) => ({
+        ...(await baseClient.getActionSecurity(udoType)),
+        publishAuthority: true,
+      }),
+    }
+    const writeClient = createOfflineStudioWriteClient()
+    const first = (await client.listComponentTree('orchestration'))[0]!
+    const scope = offlineFirstScope(first.omwObjectName)
+    const inspectLifecycle = async (target: DraftScope) => {
+      const inspected = await createScopedDraftCasStore(kv).inspect(target)
+      return inspected.status === 'ok' ? inspected.draft.lifecycle : undefined
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    const settle = async () => {
+      await flushMicrotasks()
+      await flushMicrotasks()
+      root.flush()
+    }
+    const modal = () => {
+      const dialog = container.querySelector<HTMLElement>('dialog')
+      expect(dialog).not.toBeNull()
+      return dialog!
+    }
+
+    root.render(
+      <OrchestratorStudio
+        studioClient={client}
+        studioWriteClient={writeClient}
+        draftCasKv={spyKv}
+      />,
+    )
+    root.flush()
+    await settle()
+
+    // 1. Save Draft (null -> rev1)
+    clickButton(container, 'Add Step')
+    await flushMicrotasks()
+    clickButton(container, '+ Report')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Save Draft')
+    await flushMicrotasks()
+    root.flush()
+    const rev1 = casCalls[0]!.committedRevision
+    expect(casCalls[0]!.expectedRevision).toBeNull()
+    expect(rev1).toEqual(expect.any(String))
+
+    // 2. Reserve -> preserveAcrossLifecycle with ifMatch: rev1 -> rev2
+    clickButton(container, 'Lifecycle and publishing')
+    await flushMicrotasks()
+    root.flush()
+    clickExact(modal(), 'Reserve')
+    await settle()
+    const rev2 = casCalls[1]!.committedRevision
+    expect(casCalls[1]!.expectedRevision).toBe(rev1)
+    expect(rev2).toEqual(expect.any(String))
+    expect(rev2).not.toBe(rev1)
+    expect(await inspectLifecycle(scope)).toBe('reserved')
+
+    // 3. Unreserve -> preserveAcrossLifecycle with ifMatch: rev2 -> rev3 (becomes personal)
+    clickExact(modal(), 'Unreserve')
+    await settle()
+    const rev3 = casCalls[2]!.committedRevision
+    expect(casCalls[2]!.expectedRevision).toBe(rev2)
+    expect(rev3).toEqual(expect.any(String))
+    expect(rev3).not.toBe(rev2)
+    expect(await inspectLifecycle(scope)).toBe('personal')
+
+    // 4. Request Publication -> preserveAcrossLifecycle with ifMatch: rev3 -> rev4
+    const noteInput = modal().querySelector<HTMLInputElement>('#lc-approver-note')!
+    expect(noteInput).not.toBeNull()
+    noteInput.value = 'Ready for review'
+    noteInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushMicrotasks()
+    root.flush()
+    clickButton(modal(), 'Request Publication')
+    await settle()
+    const rev4 = casCalls[3]!.committedRevision
+    expect(casCalls[3]!.expectedRevision).toBe(rev3)
+    expect(rev4).toEqual(expect.any(String))
+    expect(await inspectLifecycle(scope)).toBe('pendingApproval')
+
+    // 5. Switch to a reserved orchestration (ORCH_WorkOrderCompletion), save draft, then Save to Studio -> CAS delete
+    clickButton(modal(), 'Close')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Show Catalog')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'WorkOrderCompletion')
+    await settle()
+    const secondKey = buildScopedDraftStorageKey(offlineFirstScope('ORCH_260101002'))
+    clickButton(container, '+ Rule')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Save Draft')
+    await flushMicrotasks()
+    root.flush()
+    const rev5 = casCalls[4]!.committedRevision
+    expect(casCalls[4]!.key).toBe(secondKey)
+    expect(casCalls[4]!.expectedRevision).toBeNull()
+    expect(rev5).toEqual(expect.any(String))
+
+    clickButton(container, 'Lifecycle and publishing')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(modal(), 'Save to Studio')
+    await settle()
+    expect(casCalls[5]!.key).toBe(secondKey)
+    expect(casCalls[5]!.expectedRevision).toBe(rev5)
+    expect(casCalls[5]!.value).toBeNull()
+    expect(kv.snapshotRaw(secondKey)).toBeNull()
   })
 })

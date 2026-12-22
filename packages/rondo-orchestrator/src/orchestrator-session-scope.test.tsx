@@ -3,8 +3,10 @@ import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
+import { createMemoryCasKv } from '@tamesystems/rondo-stacks/core'
 
 import {
+  buildScopedDraftStorageKey,
   createOfflineStudioClient,
   createOfflineStudioWriteClient,
   loadScopedDraft,
@@ -633,5 +635,77 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     expect(container.textContent).toContain('Run Live Now')
     expect(container.textContent).toContain('Risk: mutates-jde')
     expect(invoke).toHaveBeenCalledTimes(1)
+  })
+
+  it('resets tracked draft CAS revision and corrupt-draft state when switching studioClient', async () => {
+    const sharedCasKv = createMemoryCasKv()
+    const base = createOfflineStudioClient()
+    const itemA = makeCatalogItem('orchestration', 'ORCH', 'ORCH_CasScopeA')
+    const itemB = makeCatalogItem('orchestration', 'ORCH', 'ORCH_CasScopeB')
+    const clientA: StudioReadClient = {
+      ...base,
+      mode: 'live',
+      environment: 'JDV920',
+      endpoint: 'https://cas-a.example.invalid',
+      listComponentTree: async (id) => (id === 'orchestration' ? [itemA] : []),
+      getSingleUdo: async (t, id) => makeSingleUdo(t, id, makeOrchCallingLex(id, 'LEX_ReadOnly')),
+      getDependencies: async () => [],
+    }
+    const clientB: StudioReadClient = {
+      ...base,
+      mode: 'live',
+      environment: 'JPY920',
+      endpoint: 'https://cas-b.example.invalid',
+      listComponentTree: async (id) => (id === 'orchestration' ? [itemB] : []),
+      getSingleUdo: async (t, id) => makeSingleUdo(t, id, makeOrchCallingLex(id, 'LEX_ReadOnly')),
+      getDependencies: async () => [],
+    }
+    const corruptKeyA = buildScopedDraftStorageKey({
+      serverOrigin: clientA.endpoint,
+      environment: clientA.environment,
+      user: 'local',
+      componentId: 'orchestration',
+      omwObjectName: 'ORCH_CasScopeA',
+    })
+    const keyB = buildScopedDraftStorageKey({
+      serverOrigin: clientB.endpoint,
+      environment: clientB.environment,
+      user: 'local',
+      componentId: 'orchestration',
+      omwObjectName: 'ORCH_CasScopeB',
+    })
+    sharedCasKv.seedRaw(corruptKeyA, '{corrupt-client-a')
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(<OrchestratorStudio studioClient={clientA} draftCasKv={sharedCasKv} />)
+    root.flush()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('Saved local draft could not be loaded')
+
+    // Switch to Client B -> corrupt state & revision from Client A MUST clear so Client B saves cleanly with ifMatch: null
+    root.render(<OrchestratorStudio studioClient={clientB} draftCasKv={sharedCasKv} />)
+    root.flush()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).not.toContain('Saved local draft could not be loaded')
+
+    clickButton(container, 'Add Step')
+    await flushMicrotasks()
+    clickButton(container, '+ Rule')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Save Draft')
+    await flushMicrotasks()
+    root.flush()
+
+    expect(container.textContent).toContain('Saved local draft')
+    expect(sharedCasKv.snapshotRaw(keyB)).not.toBeNull()
+    expect(sharedCasKv.snapshotRaw(corruptKeyA)?.value).toBe('{corrupt-client-a')
   })
 })
