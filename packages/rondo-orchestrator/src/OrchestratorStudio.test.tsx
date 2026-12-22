@@ -720,7 +720,7 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).toContain('Reserved')
 
     const omwTabBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('OMW Checklist'),
+      b.textContent?.includes('Promotion checklist'),
     )
     omwTabBtn?.click()
     await flushMicrotasks()

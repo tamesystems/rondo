@@ -285,6 +285,6 @@ describe('OP2-B4b WireMapper', () => {
     ).toBe('secondary')
     const css = rulesFor(container.querySelector('table')!)
     expect(css).toMatch(/max-width:\s*1099px/)
-    expect(css).toMatch(/max-width:\s*440px/)
+    expect(css).toMatch(/max-width:\s*560px/)
   })
 })

@@ -117,24 +117,29 @@ describe('op2-b5c-fable-wire-editors', () => {
   })
 
   it('AT3: states why Pause is disabled on an errored job and words errors consistently', () => {
+    const job = {
+      jobName: 'Sync',
+      serviceName: 'Sync',
+      status: 'error' as const,
+      autoStart: true,
+      lastException: 'ORA-00001',
+    }
     const scheduler = buildSchedulerViewState({
       clientMode: 'offline',
       samplePreview: true,
       capabilityAvailable: true,
       readOnlyEnv: undefined,
       loadState: 'loaded',
+      data: {
+        provenance: 'sample',
+        engineStatus: 'running',
+        autoStartScheduler: true,
+        services: [job],
+      },
     })
-    const job = {
-      jobName: 'Sync',
-      serviceName: 'Sync',
-      status: 'error' as const,
-      autoStart: true,
-      canPause: true,
-      lastException: 'ORA-00001',
-    }
     const c = mount(
       renderOperationsTab({
-        scheduler: { ...scheduler, errorBanner: undefined, jobs: [job] },
+        scheduler,
         checking: false,
         detail: undefined,
         failedRuns: [],

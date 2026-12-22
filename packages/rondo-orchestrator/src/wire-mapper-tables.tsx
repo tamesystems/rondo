@@ -40,8 +40,10 @@ interface TableFrame {
   readonly noun: string
   readonly empty: string
   readonly cols: readonly string[]
-  /** First column index that hides on narrow layouts. */
-  readonly secondaryFrom?: number | undefined
+  /** Column indexes that hide on narrow layouts. */
+  readonly secondaryCols?: readonly number[] | undefined
+  /** Keeps the last column on screen while the table scrolls sideways. */
+  readonly stickyEnd?: boolean | undefined
 }
 
 const { Button: Btn, color: C, density, font, Icon, plural } = UI
@@ -54,13 +56,15 @@ const AV_F: TableFrame = {
   noun: 'value',
   empty: 'No available values',
   cols: ['Value', 'Scope', 'Type', 'Sample', 'Where usable'],
-  secondaryFrom: 2,
+  secondaryCols: [2, 3, 4],
 }
 const IN_F: TableFrame = {
   label: 'Step inputs',
   noun: 'input',
   empty: 'This component takes no inputs',
   cols: ['Input', 'Type', 'From', 'Default', 'Status'],
+  secondaryCols: [1, 3],
+  stickyEnd: true,
 }
 const fl = (v: boolean) => (v ? '' : undefined)
 const scIc = (g?: AvailableValueGroup): UI.IconName =>
@@ -86,15 +90,21 @@ const hoverFocus = <V,>(fn: HlFn<V>, v: V) => [
   on<Tr, 'focusin'>('focusin', () => fn?.(v)),
   on<Tr, 'focusout'>('focusout', (e) => (leftEl(e) ? fn?.(undefined) : undefined)),
 ]
-const priority = (i: number, from = Infinity) => (i >= from ? ('secondary' as const) : undefined)
-const cells = (xs: readonly RemixNode[], from?: number) =>
+const priority = (i: number, cols?: readonly number[]) =>
+  cols?.includes(i) ? ('secondary' as const) : undefined
+const cells = (xs: readonly RemixNode[], cols?: readonly number[]) =>
   xs.map((c, i) => (
-    <td key={i} data-col-priority={priority(i, from)}>
+    <td key={i} data-col-priority={priority(i, cols)}>
       {c}
     </td>
   ))
 const mut = (s: string) => (s ? <span mix={mutCss}>{s}</span> : null)
 const mono = (s: string) => <span mix={monoCss}>{s}</span>
+const valMono = (s: string, extra?: typeof monoCss) => (
+  <span mix={extra ? [monoCss, clipCss, extra] : [monoCss, clipCss]} title={s}>
+    {s}
+  </span>
+)
 const icRow = (name: UI.IconName, text: RemixNode, clr: string = C.textSecondary) => (
   <span mix={inCss}>
     <Icon name={name} size={12} color={clr} />
@@ -102,9 +112,9 @@ const icRow = (name: UI.IconName, text: RemixNode, clr: string = C.textSecondary
   </span>
 )
 function frame(config: TableFrame, n: number, body: RemixNode) {
-  const { label, noun, empty, cols, secondaryFrom } = config
+  const { label, noun, empty, cols, secondaryCols, stickyEnd } = config
   const ths = cols.map((c, i) => (
-    <th key={c} scope="col" data-col-priority={priority(i, secondaryFrom)}>
+    <th key={c} scope="col" data-col-priority={priority(i, secondaryCols)}>
       {c}
     </th>
   ))
@@ -118,28 +128,34 @@ function frame(config: TableFrame, n: number, body: RemixNode) {
     </tbody>
   )
   return (
-    <ScrollingTable
-      label={label}
-      summary={n ? plural(n, noun) : empty}
-      rowCount={n}
-      disableVerticalScroll={true}
-    >
-      <table mix={tableCss}>
-        <thead>
-          <tr>{ths}</tr>
-        </thead>
-        {n ? body : fallback}
-      </table>
-    </ScrollingTable>
+    <div data-wire-table="" mix={laneCss}>
+      <ScrollingTable
+        label={label}
+        summary={n ? plural(n, noun) : empty}
+        rowCount={n}
+        disableVerticalScroll={true}
+      >
+        <table mix={stickyEnd ? [tableCss, stickyCss] : tableCss}>
+          <thead>
+            <tr>{ths}</tr>
+          </thead>
+          {n ? body : fallback}
+        </table>
+      </ScrollingTable>
+    </div>
   )
 }
 function missingRow(src: string, p: AvailableValuesTableProps): RemixNode {
   const a = { 'data-row': '', 'data-wire-source': src, 'data-missing-source': '', tabIndex: -1 }
-  const b = <StatusBadge tone="danger" icon="alert" label="Missing source" />
+  const b = (
+    <span mix={badgeCss}>
+      <StatusBadge tone="danger" icon="alert" label="Missing source" />
+    </span>
+  )
   const [hl, hf] = [fl(p.highlightedSource === src), hoverFocus(p.onHighlightSource, src)]
   return (
     <tr key={`m:${src}`} {...a} data-highlighted={hl} mix={hf}>
-      {cells([mono(src), b, null, null, null], AV_F.secondaryFrom)}
+      {cells([valMono(src), b, null, null, null], AV_F.secondaryCols)}
     </tr>
   )
 }
@@ -165,7 +181,7 @@ function availRow(v: Val, p: AvailableValuesTableProps): RemixNode {
   const valEl = (
     <span mix={valCss}>
       <span mix={nameCss}>{v.name}</span>
-      {v.path !== v.name ? <span mix={[monoCss, pathCss]}>{v.path}</span> : null}
+      {v.path !== v.name ? valMono(v.path, pathCss) : null}
     </span>
   )
   const smpEl = v.sample ? (
@@ -178,7 +194,7 @@ function availRow(v: Val, p: AvailableValuesTableProps): RemixNode {
   const scEl = icRow(scIc(v.group), <span>{v.scopeLabel}</span>)
   return (
     <tr key={v.path} {...a} mix={[onClk, onKey, ...hoverFocus(p.onHighlightSource, v.path)]}>
-      {cells([valEl, scEl, mut(avTy(v)), smpEl, mut(v.whereUsable ?? '')], AV_F.secondaryFrom)}
+      {cells([valEl, scEl, mut(avTy(v)), smpEl, mut(v.whereUsable ?? '')], AV_F.secondaryCols)}
     </tr>
   )
 }
@@ -297,8 +313,18 @@ function inputRowCells(r: Row, isMiss: boolean, p: StepInputsTableProps) {
       {req}
     </span>
   )
-  const from = fromCell(r, p, clr)
-  const def = r.defaultValue !== undefined ? mono(r.defaultValue || '""') : null
+  const defText = r.defaultValue === undefined ? undefined : r.defaultValue || '""'
+  const from = (
+    <>
+      {fromCell(r, p, clr)}
+      {defText !== undefined && !r.source.trim() ? (
+        <span data-narrow-only="" mix={[monoCss, fromEll]} title={defText}>
+          {defText}
+        </span>
+      ) : null}
+    </>
+  )
+  const def = defText === undefined ? null : mono(defText)
   const rm =
     !p.readOnly && r.status === 'no-longer-in-component' ? (
       <Btn variant="ghost" size="sm" onPress={() => p.onRemoveMapping(r)}>
@@ -311,7 +337,7 @@ function inputRowCells(r: Row, isMiss: boolean, p: StepInputsTableProps) {
       {rm}
     </span>
   )
-  return cells([inp, mut(inTy(r.type)), from, def, st])
+  return cells([inp, mut(inTy(r.type)), from, def, st], IN_F.secondaryCols)
 }
 function inputRow(r: Row, i: number, p: StepInputsTableProps): RemixNode {
   const canCon = Boolean(p.armedSource?.trim()) && !p.readOnly
@@ -345,6 +371,10 @@ const fcO = { outline: '2px solid Highlight', outlineOffset: '-2px' }
 const grp = { display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '4px 8px' }
 const th = { padding: '4px 6px', textAlign: 'start', fontWeight: 600, color: sec, whiteSpace: nw }
 const off = { cursor: 'not-allowed', color: sec, background: sub, opacity: 0.72 }
+const narrow = {
+  '& [data-col-priority="secondary"]': hidden,
+  '& [data-narrow-only]': { display: 'inline-block' },
+}
 const tableCss = css({
   width: '100%',
   minWidth: 0,
@@ -366,8 +396,28 @@ const tableCss = css({
   '& tr[data-armed-ready]:hover, & tr[data-highlighted]': { background: C.brandTint },
   '& tr[data-armed]': { background: C.brandTintStrong, '@media (forced-colors: active)': fcO },
   '& tr[data-disabled]': off,
-  '@media (max-width: 1099px)': { '& [data-col-priority="secondary"]': hidden },
-  '@container (max-width: 440px)': { '& [data-col-priority="secondary"]': hidden },
+  '& [data-narrow-only]': hidden,
+  '@media (max-width: 1099px)': narrow,
+  '@container (max-width: 560px)': narrow,
+})
+// Opaque per row state, so cells scrolled underneath never show through.
+const stickyCss = css({
+  '& th:last-child, & td:last-child': { position: 'sticky', right: 0, background: C.surface },
+  '& thead th:last-child, & tr[data-row]:hover td:last-child': { background: sub },
+  '& tr[data-missing-source] td:last-child': { background: C.dangerRow },
+  '& tr[data-armed-ready]:hover td:last-child, & tr[data-highlighted] td:last-child': {
+    background: C.brandTint,
+  },
+  '& tr[data-armed] td:last-child': { background: C.brandTintStrong },
+})
+const laneCss = css({ minWidth: 0, containerType: 'inline-size' })
+const badgeCss = css({ display: 'inline-block', flexShrink: 0, whiteSpace: nw })
+const clipCss = css({
+  display: 'inline-block',
+  maxWidth: '150px',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: nw,
 })
 const pickerCss = css({ minWidth: 0, '& select': { width: '100%', minHeight: '36px' } })
 const [boldCss, mutCss] = [css({ fontWeight: 600 }), css({ color: sec })]

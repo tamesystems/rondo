@@ -208,7 +208,7 @@ it('shares the project with the checklist and sends it with all five lifecycle a
   const publish = vi.spyOn(writer, 'requestPublish')
   show('shared')
   await type('#omw-project', 'PRJ_42')
-  await press('OMW Checklist')
+  await press('Promotion checklist')
   expect(field('#omw-project').value).toBe('PRJ_42')
   await type('#omw-project', ' PRJ_99 ')
   await press('Reserve & Save')

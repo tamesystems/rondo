@@ -167,7 +167,7 @@ it('shows one reserve banner under the filter only when the orchestration is not
   await ui.select('step')
   expect(ui.aside().textContent).toContain(reserve)
   await ui.press(ui.button('Reserve'))
-  expect(ui.container.textContent).toContain('OMW Checklist')
+  expect(ui.container.textContent).toContain('Promotion checklist')
   root.dispose()
 
   const unknown = await mount(

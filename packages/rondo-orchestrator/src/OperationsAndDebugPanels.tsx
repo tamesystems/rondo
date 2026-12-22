@@ -587,7 +587,7 @@ function canToggleJob(job: SchedulerServiceRow, scheduler: SchedulerViewState) {
 }
 
 function pauseBlockedHint(job: SchedulerServiceRow, scheduler: SchedulerViewState) {
-  if (!scheduler.isSampleData || !job.canPause || job.status !== 'error') {
+  if (!scheduler.isSampleData || job.status !== 'error') {
     return null
   }
   return <div mix={mutedText}>Fix the error before pausing</div>

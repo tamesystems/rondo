@@ -326,10 +326,10 @@ function renderPublishAndSaveAsCards(options: {
   return (
     <>
       <div mix={cardBox}>
-        <div mix={subTitle}>Request OMW publication</div>
+        <div mix={subTitle}>Request publication</div>
         <Field
           id="lc-approver-note"
-          label="Note to OMW approver"
+          label="Note to approver"
           hint={`Summarize graph, lint, and Stack impact review for ${id.name}.`}
         >
           <div mix={inlineActionRow}>
@@ -455,7 +455,7 @@ function renderProjectField(st: ModalState, onRender: () => void) {
   return (
     <TextField
       id="omw-project"
-      label="OMW project"
+      label="Project"
       value={st.omwProject}
       onChange={(v) => {
         st.omwProject = v
@@ -521,7 +521,7 @@ function renderLifecycleActionsTab(options: {
         {!envAllowsWrite ? (
           <div mix={readOnlyNote}>
             {props.writeClient.environment} is read-only. Switch to Sandbox or a DV environment to
-            reserve, save, copy, or publish UDOs — use the <strong>OMW Checklist</strong>,{' '}
+            reserve, save, copy, or publish UDOs — use the <strong>Promotion checklist</strong>,{' '}
             <strong>Compare environments</strong>, or <strong>Import Diff</strong> tabs above for
             promotion handoff.
           </div>
@@ -599,11 +599,11 @@ function renderOmwTab(st: ModalState, props: LifecycleModalProps, onRender: () =
         />
       </div>
       <div mix={rowBetween}>
-        <strong>OMW readiness</strong>
+        <strong>Approval readiness</strong>
         <StatusBadge
           tone={checklist.readyForOmwSubmission ? 'success' : 'warning'}
           icon={checklist.readyForOmwSubmission ? 'checkCircle' : 'alert'}
-          label={checklist.readyForOmwSubmission ? 'Ready for OMW approval' : 'Action needed'}
+          label={checklist.readyForOmwSubmission ? 'Ready for approval' : 'Action needed'}
         />
       </div>
       <pre mix={codePre}>{checklist.markdownSummary}</pre>
@@ -864,7 +864,7 @@ function renderCompareTarget(
     return (
       <TextAreaField
         id="lc-compare-snapshot-json"
-        label="Target snapshot or OMW promotion manifest JSON"
+        label="Target snapshot or promotion manifest JSON"
         hint="Paste a { environment, objects } bundle or OMW promotion manifest with rollbackSnapshots."
         rows={5}
         value={st.snapshotJson}
@@ -1616,7 +1616,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
             value={st.tab}
             options={[
               { value: 'lifecycle', label: 'Reserve & Save' },
-              { value: 'omw', label: 'OMW Checklist' },
+              { value: 'omw', label: 'Promotion checklist' },
               { value: 'envCompare', label: 'Compare environments' },
               { value: 'stageImport', label: 'Import Diff' },
               { value: 'studioZip', label: 'Studio ZIP' },
