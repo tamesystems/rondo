@@ -2306,7 +2306,17 @@ function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
   if (!capExports.has('executeIntent')) {
     failures.push(`${capFile}: must expose single exhaustive executeIntent(attempt, transports)`)
   }
+  const studioExports = [
+    'compileStudioImportStageIntent',
+    'compileStudioImportCommitIntent',
+    'compileStudioDebugStepIntent',
+    'runStudioDurableIntent',
+  ]
+  for (const name of studioExports.filter((name) => !capExports.has(name))) {
+    failures.push(`${capFile}: missing Studio gateway export "${name}"`)
+  }
   const allowedCapExports = new Set([
+    ...studioExports,
     'compileOrchestrationWriteIntent',
     'compileFormServiceWriteIntent',
     'compileMediaObjectTextIntent',

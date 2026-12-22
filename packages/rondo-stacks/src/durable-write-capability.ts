@@ -1,15 +1,22 @@
 import {
   checkClaimedAttemptAuthority,
   consumeClaimedAttempt,
+  createCasKeyValueJournalStore,
   parseWireJsonValue,
+  runDurableEffect,
   stableBytesDigest,
+  type CasKeyValueEntry,
   type ClaimedAttempt,
   type ClaimedAttemptAuthorityCheck,
+  type JournalStore,
 } from '@tamesystems/durable-effects'
-import { assertNever, JdeConfigurationError, JdeError } from '@tamesystems/jde-wire'
+import { assertNever, isJdeError, JdeConfigurationError, JdeError } from '@tamesystems/jde-wire'
 import {
   addMediaObjectText,
+  bytesToBase64,
   callAisFormService,
+  isOutcomeUnknownError,
+  OutcomeUnknownError,
   submitUbeReport,
   uploadMediaObjectFile,
   type AisFormServiceRequest,
@@ -23,6 +30,7 @@ import {
   type UbeSubmitResult,
 } from '@tamesystems/rondo-host'
 
+import { hasNotSentEvidence } from './classify.ts'
 import { isTagWriteResult, type StackTagBridge, type TagWriteResult } from './ignition-tags.ts'
 import type { LabelPrinterDriver, LabelPrintReceipt, LabelPrintRequest } from './label-print.ts'
 
@@ -38,7 +46,7 @@ import type { LabelPrinterDriver, LabelPrintReceipt, LabelPrintRequest } from '.
 //    at the actual transport handoff (`beforeSend`), checking live permit membership, active lock
 //    lease `signal`, and claim-bound `admit()` predicate (`ticket.isCurrent()`).
 // 2. `attempt.payload` MUST carry a valid `{ intent: DurableWriteIntent }` record (single shape).
-// 3. `moUpload` intents verify `transports.mediaUploadBytes` against `intent.byteLength` and
+// 3. `moUpload` and `studioImportStage` intents verify `transports.mediaUploadBytes` against `intent.byteLength` and
 //    `intent.bytesDigest` before handoff.
 // 4. `consumeClaimedAttempt(attempt)` atomically consumes the single-use permit immediately before
 //    handing the request to `fetch` / `AISProxy` / `printer.printZpl`, threading explicit
@@ -97,7 +105,57 @@ export interface TagWriteWriteIntent {
   readonly value: unknown
 }
 
+export interface StudioImportStageReceipt {
+  readonly uniqueId: string
+  readonly uploadComplete: boolean
+  readonly fileList: readonly string[]
+}
+
+export interface StudioImportTransport {
+  stageImportFile(
+    fileName: string,
+    uniqueId: string,
+    base64: string,
+  ): Promise<StudioImportStageReceipt>
+  commitStagedImport(uniqueId: string, selectedFiles: readonly string[]): Promise<readonly string[]>
+}
+
+const debugControls = ['start', 'stepNext', 'continueToBreakpoint', 'stop'] as const
+const debugActions: ReadonlySet<unknown> = new Set(debugControls)
+export type StudioDebugAction = (typeof debugControls)[number]
+
+export interface StudioDebugStepTransport {
+  dispatchStep(action: StudioDebugAction): Promise<unknown>
+}
+
+export interface StudioImportStageWriteIntent {
+  readonly kind: 'studioImportStage'
+  readonly fileName: string
+  readonly uniqueId: string
+  readonly byteLength: number
+  readonly bytesDigest: string
+}
+
+export interface StudioImportCommitWriteIntent {
+  readonly kind: 'studioImportCommit'
+  readonly uniqueId: string
+  readonly selectedFiles: readonly string[]
+}
+
+export interface StudioDebugStepWriteIntent {
+  readonly kind: 'studioDebugStep'
+  readonly omwObjectName: string
+  readonly environment: string
+  readonly action: StudioDebugAction
+}
+
+type StudioWriteIntent =
+  | StudioImportStageWriteIntent
+  | StudioImportCommitWriteIntent
+  | StudioDebugStepWriteIntent
+
 export type DurableWriteIntent =
+  | StudioWriteIntent
   | OrchestrationWriteIntent
   | FormServiceWriteIntent
   | MediaObjectTextWriteIntent
@@ -111,7 +169,9 @@ export interface DurableWriteTransports {
   readonly e1?: EnterpriseOne | undefined
   readonly printer?: LabelPrinterDriver | undefined
   readonly tagBridge?: StackTagBridge | undefined
-  /** Binary bytes required strictly for `moUpload` intents, verified against `intent.bytesDigest`. */
+  readonly studioImport?: StudioImportTransport | undefined
+  readonly studioDebug?: StudioDebugStepTransport | undefined
+  /** Binary bytes for Media Object uploads and Studio ZIP staging, verified before handoff. */
   readonly mediaUploadBytes?: Uint8Array | undefined
   /** Optional expected intent kind guard (fails closed before consuming permit on mismatch). */
   readonly expectedKind?: DurableWriteIntent['kind'] | undefined
@@ -122,6 +182,9 @@ export interface DurableWriteTransports {
 }
 
 export type DurableWriteExecutionResult =
+  | { readonly kind: 'studioImportStage'; readonly receipt: StudioImportStageReceipt }
+  | { readonly kind: 'studioImportCommit'; readonly result: readonly string[] }
+  | { readonly kind: 'studioDebugStep'; readonly reply: unknown }
   | {
       readonly kind: 'orchestration'
       readonly reply: unknown
@@ -289,6 +352,74 @@ export function compileTagWriteIntent(options: {
   })
 }
 
+function isStudioIntent(value: Record<string, unknown>): boolean {
+  switch (value['kind']) {
+    case 'studioImportStage':
+      return (
+        isNonEmptyString(value['fileName']) &&
+        isNonEmptyString(value['uniqueId']) &&
+        isPositiveLength(value['byteLength']) &&
+        isNonEmptyString(value['bytesDigest'])
+      )
+    case 'studioImportCommit':
+      return isNonEmptyString(value['uniqueId']) && hasStudioFiles(value['selectedFiles'])
+    case 'studioDebugStep':
+      return (
+        isNonEmptyString(value['omwObjectName']) &&
+        isNonEmptyString(value['environment']) &&
+        debugActions.has(value['action'])
+      )
+    default:
+      return false
+  }
+}
+
+function isPositiveLength(length: unknown): boolean {
+  return typeof length === 'number' && Number.isSafeInteger(length) && length > 0
+}
+
+function hasStudioFiles(files: unknown): boolean {
+  return Array.isArray(files) && files.length > 0 && files.every(isNonEmptyString)
+}
+
+function compileStudioIntent<T extends StudioWriteIntent>(intent: T): T {
+  const frozen = freezeValidatedIntent(intent)
+  if (!isDurableWriteIntent(frozen)) {
+    throw new JdeConfigurationError('Check the Studio target and request details before sending.')
+  }
+  return frozen
+}
+
+export function compileStudioImportStageIntent(options: {
+  readonly fileName: string
+  readonly uniqueId: string
+  readonly bytes: Uint8Array
+}): StudioImportStageWriteIntent {
+  const { fileName, uniqueId, bytes } = options
+  return compileStudioIntent({
+    kind: 'studioImportStage',
+    fileName,
+    uniqueId,
+    byteLength: bytes.byteLength,
+    bytesDigest: stableBytesDigest(bytes),
+  })
+}
+
+export function compileStudioImportCommitIntent({
+  uniqueId,
+  selectedFiles,
+}: Omit<StudioImportCommitWriteIntent, 'kind'>): StudioImportCommitWriteIntent {
+  return compileStudioIntent({ kind: 'studioImportCommit', uniqueId, selectedFiles })
+}
+
+export function compileStudioDebugStepIntent({
+  omwObjectName,
+  environment,
+  action,
+}: Omit<StudioDebugStepWriteIntent, 'kind'>): StudioDebugStepWriteIntent {
+  return compileStudioIntent({ kind: 'studioDebugStep', omwObjectName, environment, action })
+}
+
 function isOrchestrationIntent(raw: Record<string, unknown>): raw is Record<string, unknown> {
   return isNonEmptyString(raw['orchestration']) && isPlainRecord(raw['payload'])
 }
@@ -370,7 +501,7 @@ export function isDurableWriteIntent(value: unknown): value is DurableWriteInten
     case 'tag':
       return isTagIntent(value)
     default:
-      return false
+      return isStudioIntent(value)
   }
 }
 
@@ -396,12 +527,12 @@ function requireClient(
 }
 
 function verifyAndCopyUploadBytes(
-  intent: MediaObjectUploadWriteIntent,
+  intent: MediaObjectUploadWriteIntent | StudioImportStageWriteIntent,
   rawBytes: Uint8Array | undefined,
 ): Uint8Array {
   if (!(rawBytes instanceof Uint8Array)) {
     throw new JdeConfigurationError(
-      `Refusing to execute durable "moUpload" intent for "${intent.fileName}" without binary attachment bytes.`,
+      `Refusing to execute durable "${intent.kind}" intent for "${intent.fileName}" without binary attachment bytes.`,
     )
   }
   const snapshot = new Uint8Array(rawBytes)
@@ -410,13 +541,19 @@ function verifyAndCopyUploadBytes(
     stableBytesDigest(snapshot) !== intent.bytesDigest
   ) {
     throw new JdeConfigurationError(
-      `Refusing to execute durable "moUpload" intent for "${intent.fileName}": attachment bytes do not match claimed digest.`,
+      `Refusing to execute durable "${intent.kind}" intent for "${intent.fileName}": attachment bytes do not match claimed digest.`,
     )
   }
   return snapshot
 }
 
+type PreparedStudioExecution =
+  | (StudioImportStageWriteIntent & { transport: StudioImportTransport; base64: string })
+  | (StudioImportCommitWriteIntent & { transport: StudioImportTransport })
+  | (StudioDebugStepWriteIntent & { transport: StudioDebugStepTransport })
+
 type PreparedIntentExecution =
+  | PreparedStudioExecution
   | {
       readonly kind: 'orchestration'
       readonly intent: OrchestrationWriteIntent
@@ -454,10 +591,43 @@ type PreparedIntentExecution =
       readonly tagBridge: StackTagBridge
     }
 
+function isStudioWrite(intent: DurableWriteIntent): intent is StudioWriteIntent {
+  return (
+    intent.kind === 'studioImportStage' ||
+    intent.kind === 'studioImportCommit' ||
+    intent.kind === 'studioDebugStep'
+  )
+}
+
+function prepareStudioIntent(
+  intent: StudioWriteIntent,
+  transports: DurableWriteTransports,
+): PreparedStudioExecution {
+  if (intent.kind === 'studioDebugStep') {
+    const transport = transports.studioDebug
+    if (!transport) {
+      throw new JdeConfigurationError('Connect to Studio before debugging.')
+    }
+    return { ...intent, transport }
+  }
+  const transport = transports.studioImport
+  if (!transport) {
+    throw new JdeConfigurationError('Connect to Studio before importing files.')
+  }
+  if (intent.kind === 'studioImportCommit') {
+    return { ...intent, transport }
+  }
+  const base64 = bytesToBase64(verifyAndCopyUploadBytes(intent, transports.mediaUploadBytes))
+  return { ...intent, transport, base64 }
+}
+
 function prepareIntentExecution(
   intent: DurableWriteIntent,
   transports: DurableWriteTransports,
 ): PreparedIntentExecution {
+  if (isStudioWrite(intent)) {
+    return prepareStudioIntent(intent, transports)
+  }
   switch (intent.kind) {
     case 'orchestration':
       return { kind: 'orchestration', intent, client: requireClient(transports, intent.kind) }
@@ -566,7 +736,7 @@ function buildHandoffDispatchOptions(
 
 function consumeAttemptForDirectTransport(
   attempt: ClaimedAttempt,
-  kind: 'print' | 'tag',
+  kind: 'print' | 'tag' | StudioWriteIntent['kind'],
   onHandoffCommitted: (() => void) | undefined,
 ): void {
   const authority = checkClaimedAttemptAuthority(attempt)
@@ -593,11 +763,55 @@ function parsePrintReceipt(receipt: unknown): LabelPrintReceipt {
   )
 }
 
+async function dispatchStudioIntent(
+  attempt: ClaimedAttempt,
+  prepared: PreparedStudioExecution,
+  onHandoffCommitted: (() => void) | undefined,
+): Promise<DurableWriteExecutionResult> {
+  consumeAttemptForDirectTransport(attempt, prepared.kind, onHandoffCommitted)
+  switch (prepared.kind) {
+    case 'studioImportStage': {
+      const { fileName, uniqueId } = prepared
+      const receipt = await prepared.transport.stageImportFile(fileName, uniqueId, prepared.base64)
+      if (
+        receipt.uniqueId !== uniqueId ||
+        receipt.uploadComplete !== true ||
+        !hasStudioFiles(receipt.fileList)
+      ) {
+        throw new OutcomeUnknownError(
+          'Studio did not confirm the upload. Check JD Edwards before retrying.',
+        )
+      }
+      return { kind: prepared.kind, receipt }
+    }
+    case 'studioImportCommit': {
+      const { uniqueId, selectedFiles } = prepared
+      const result = await prepared.transport.commitStagedImport(uniqueId, selectedFiles)
+      const selected = new Set(selectedFiles)
+      if (result.length !== selectedFiles.length || result.some((file) => !selected.delete(file))) {
+        throw new OutcomeUnknownError(
+          'Studio did not confirm the import. Check JD Edwards before retrying.',
+        )
+      }
+      return { kind: prepared.kind, result }
+    }
+    case 'studioDebugStep': {
+      const reply = await prepared.transport.dispatchStep(prepared.action)
+      return { kind: prepared.kind, reply }
+    }
+    default:
+      return assertNever(prepared)
+  }
+}
+
 async function dispatchPreparedIntent(
   attempt: ClaimedAttempt,
   prepared: PreparedIntentExecution,
   onHandoffCommitted: (() => void) | undefined,
 ): Promise<DurableWriteExecutionResult> {
+  if ('transport' in prepared) {
+    return dispatchStudioIntent(attempt, prepared, onHandoffCommitted)
+  }
   switch (prepared.kind) {
     case 'orchestration': {
       const dispatchOptions = buildHandoffDispatchOptions(
@@ -725,4 +939,88 @@ export async function executeIntent(
   assertExpectedOrchestration(intent, transports.expectedOrchestration)
   const prepared = prepareIntentExecution(intent, transports)
   return dispatchPreparedIntent(attempt, prepared, transports.onHandoffCommitted)
+}
+
+// Share unresolved claims between calls. This fallback cannot survive a page reload.
+function createStudioMemoryJournal(): JournalStore {
+  const entries = new Map<string, CasKeyValueEntry>()
+  return createCasKeyValueJournalStore({
+    durability: 'best-effort',
+    storage: {
+      get: async (key) => entries.get(key) ?? null,
+      list: async (prefix) => [...entries.values()].filter((entry) => entry.key.startsWith(prefix)),
+      async cas(key, expected, value, options) {
+        if ((entries.get(key)?.revision ?? null) !== expected) {
+          return false
+        }
+        if (value === null) {
+          entries.delete(key)
+        } else if (options?.nextRevision !== undefined) {
+          entries.set(key, { key, value, revision: options.nextRevision })
+        } else {
+          return false
+        }
+        return true
+      },
+    },
+  })
+}
+
+const studioMemoryJournal = createStudioMemoryJournal()
+
+/** Use a stable scope for each operation. Supply a persistent CAS journal for recovery across reloads. */
+export async function runStudioDurableIntent(options: {
+  readonly scopeKey: string
+  readonly intent: StudioWriteIntent
+  readonly transports: DurableWriteTransports
+  readonly journalStore?: JournalStore | undefined
+  readonly admit?: (() => boolean) | undefined
+}): Promise<DurableWriteExecutionResult> {
+  const { scopeKey, transports, journalStore, admit } = options
+  const intent = compileStudioIntent(options.intent)
+  if (!isStudioWrite(intent)) {
+    throw new JdeConfigurationError('Select a Studio import or debug action.')
+  }
+  const result = await runDurableEffect({
+    store: journalStore ?? studioMemoryJournal,
+    allowBestEffortMutations: journalStore === undefined,
+    terminal: journalStore === undefined ? 'release' : 'retain',
+    scopeKey,
+    payload: { intent },
+    admit,
+    async dispatch(attempt) {
+      try {
+        const output = await executeIntent(attempt, transports)
+        return { outcome: 'confirmed', output }
+      } catch (error) {
+        if (hasNotSentEvidence(error) || (isJdeError(error) && error.code === 'rejected')) {
+          return {
+            outcome: 'rejected',
+            dispatch: isJdeError(error) ? error.dispatch : 'not-sent',
+            error,
+          }
+        }
+        return { outcome: 'uncertain', error }
+      }
+    },
+  })
+  switch (result.outcome) {
+    case 'confirmed':
+      return result.output
+    case 'rejected':
+      throw (
+        result.error ??
+        new JdeError('rejected', { dispatch: result.dispatch, message: result.message })
+      )
+    case 'uncertain':
+      if (isOutcomeUnknownError(result.error)) {
+        throw result.error
+      }
+      throw new OutcomeUnknownError(
+        'Studio did not confirm the outcome. Check JD Edwards before retrying.',
+        { cause: result.error },
+      )
+    default:
+      return assertNever(result)
+  }
 }

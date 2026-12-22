@@ -1,0 +1,301 @@
+import {
+  AttemptConflictError,
+  CheckpointWriteError,
+  dispatchOwnershipKey,
+  isClaimedAttempt,
+  runDurableEffect,
+  stableBytesDigest,
+  type ClaimedAttempt,
+} from '@tamesystems/durable-effects'
+import {
+  createFaultyJournalStore,
+  createMemoryJournalStore,
+} from '@tamesystems/durable-effects/testing'
+import { JdeConfigurationError, JdeError } from '@tamesystems/jde-wire'
+import { OutcomeUnknownError } from '@tamesystems/rondo-host'
+import { describe, expect, it, vi } from 'vite-plus/test'
+
+import * as gateway from './core.ts'
+
+const bytes = new Uint8Array([80, 75, 3, 4])
+const upload = { fileName: 'service.zip', uniqueId: 'archive', bytes }
+const stage = {
+  kind: 'studioImportStage',
+  fileName: upload.fileName,
+  uniqueId: upload.uniqueId,
+  byteLength: bytes.length,
+  bytesDigest: stableBytesDigest(bytes),
+} as const
+const commit = {
+  kind: 'studioImportCommit',
+  uniqueId: 'archive',
+  selectedFiles: ['A', 'B'],
+} as const
+const step = {
+  kind: 'studioDebugStep',
+  omwObjectName: 'ORC_TEST',
+  environment: 'JDV920',
+  action: 'stepNext',
+} as const
+const receipt = { uniqueId: 'archive', uploadComplete: true, fileList: ['A', 'B'] }
+
+function ports() {
+  const stageImportFile = vi.fn(async () => receipt)
+  const commitStagedImport = vi.fn(async () => ['A', 'B'])
+  const dispatchStep = vi.fn(async () => ({ status: 'paused' }))
+  return {
+    mediaUploadBytes: bytes,
+    studioImport: { stageImportFile, commitStagedImport },
+    studioDebug: { dispatchStep },
+  }
+}
+
+describe('Studio durable write gateway', () => {
+  it('binds bounded frozen Studio intents to the exact ZIP, selection and debug target', () => {
+    for (const intent of [stage, commit, step]) {
+      expect(gateway.isDurableWriteIntent(intent)).toBe(true)
+    }
+    const files = ['A', 'B']
+    const staged = gateway.compileStudioImportStageIntent(upload)
+    const selected = gateway.compileStudioImportCommitIntent({
+      uniqueId: 'archive',
+      selectedFiles: files,
+    })
+    const debug = gateway.compileStudioDebugStepIntent(step)
+    files.pop()
+    expect([staged, selected, debug]).toEqual([stage, commit, step])
+    for (const intent of [staged, selected, debug]) {
+      expect(gateway.isDurableWriteIntent(intent)).toBe(true)
+      expect(Object.isFrozen(intent)).toBe(true)
+    }
+    expect(Object.isFrozen(selected.selectedFiles)).toBe(true)
+    expect(() =>
+      gateway.compileStudioImportCommitIntent({
+        uniqueId: 'archive',
+        selectedFiles: Array<string>(10_001).fill('A'),
+      }),
+    ).toThrow(JdeConfigurationError)
+    for (const action of ['start', 'stepNext', 'continueToBreakpoint', 'stop'] as const) {
+      expect(gateway.compileStudioDebugStepIntent({ ...step, action })).toEqual({ ...step, action })
+    }
+  })
+
+  it('rejects missing Studio identities, empty uploads, blank selections and unknown controls', () => {
+    for (const invalid of [{ fileName: ' ' }, { uniqueId: '' }, { bytes: new Uint8Array() }]) {
+      expect(() => gateway.compileStudioImportStageIntent({ ...upload, ...invalid })).toThrow(
+        JdeConfigurationError,
+      )
+    }
+    for (const invalid of [
+      { uniqueId: ' ' },
+      { selectedFiles: [] },
+      { selectedFiles: ['A', ' '] },
+    ]) {
+      const input = { ...commit, ...invalid }
+      expect(gateway.isDurableWriteIntent(input)).toBe(false)
+      expect(() => gateway.compileStudioImportCommitIntent(input)).toThrow(JdeConfigurationError)
+    }
+    for (const invalid of [
+      { omwObjectName: '' },
+      { environment: ' ' },
+      { action: 'restart' as gateway.StudioDebugAction },
+    ]) {
+      const input = { ...step, ...invalid }
+      expect(gateway.isDurableWriteIntent(input)).toBe(false)
+      expect(() => gateway.compileStudioDebugStepIntent(input)).toThrow(JdeConfigurationError)
+    }
+    for (const invalid of [
+      { fileName: ' ' },
+      { uniqueId: '' },
+      { byteLength: 0 },
+      { bytesDigest: '' },
+    ]) {
+      expect(gateway.isDurableWriteIntent({ ...stage, ...invalid })).toBe(false)
+    }
+  })
+
+  it('consumes one live permit before each Studio handoff and sends only the claimed arguments', async () => {
+    const transports = ports()
+    for (const intent of [stage, commit, step]) {
+      const result = await runDurableEffect({
+        store: createMemoryJournalStore(),
+        scopeKey: intent.kind,
+        payload: { intent },
+        dispatch: async (attempt) => {
+          const handoff = vi.fn(() => expect(isClaimedAttempt(attempt)).toBe(false))
+          const execution = gateway.executeIntent(attempt, {
+            ...transports,
+            onHandoffCommitted: handoff,
+          })
+          const synchronousCalls = handoff.mock.calls.length
+          const output = await execution
+          expect(synchronousCalls).toBe(1)
+          await expect(gateway.executeIntent(attempt, transports)).rejects.toMatchObject({
+            dispatch: 'not-sent',
+          })
+          return { outcome: 'confirmed', output }
+        },
+      })
+      expect(result).toMatchObject({ outcome: 'confirmed', output: { kind: intent.kind } })
+    }
+    expect(transports.studioImport.stageImportFile.mock.calls).toEqual([
+      ['service.zip', 'archive', 'UEsDBA=='],
+    ])
+    expect(transports.studioImport.commitStagedImport.mock.calls).toEqual([['archive', ['A', 'B']]])
+    expect(transports.studioDebug.dispatchStep.mock.calls).toEqual([['stepNext']])
+  })
+
+  it('blocks substituted bytes and forged, revoked, stale or wrong-kind Studio permits without dispatch', async () => {
+    const transports = ports()
+    for (const intent of [stage, commit, step]) {
+      let revoked: ClaimedAttempt | undefined
+      let current = true
+      const result = await runDurableEffect({
+        store: createMemoryJournalStore(),
+        scopeKey: intent.kind,
+        payload: { intent },
+        admit: () => current,
+        dispatch: async (attempt) => {
+          revoked = attempt
+          await expect(gateway.executeIntent({ ...attempt }, transports)).rejects.toMatchObject({
+            dispatch: 'not-sent',
+          })
+          await expect(
+            gateway.executeIntent(attempt, { ...transports, expectedKind: 'tag' }),
+          ).rejects.toThrow(/bound to/)
+          await expect(gateway.executeIntent(attempt, {})).rejects.toMatchObject({
+            dispatch: 'not-sent',
+          })
+          if (intent.kind === 'studioImportStage') {
+            for (const mediaUploadBytes of [
+              undefined,
+              bytes.slice(1),
+              new Uint8Array(bytes.length),
+            ]) {
+              await expect(
+                gateway.executeIntent(attempt, { ...transports, mediaUploadBytes }),
+              ).rejects.toThrow(/bytes/)
+            }
+          }
+          expect(isClaimedAttempt(attempt)).toBe(true)
+          current = false
+          await expect(gateway.executeIntent(attempt, transports)).rejects.toMatchObject({
+            domainCode: 'SESSION_CHANGED',
+          })
+          return { outcome: 'rejected', dispatch: 'not-sent' }
+        },
+      })
+      expect(result.outcome).toBe('rejected')
+      current = true
+      await expect(gateway.executeIntent(revoked!, transports)).rejects.toMatchObject({
+        dispatch: 'not-sent',
+      })
+    }
+    expect(transports.studioImport.stageImportFile).not.toHaveBeenCalled()
+    expect(transports.studioImport.commitStagedImport).not.toHaveBeenCalled()
+    expect(transports.studioDebug.dispatchStep).not.toHaveBeenCalled()
+  })
+
+  it('holds the pending Studio claim during dispatch and settles only on acknowledgement', async () => {
+    const journalStore = createMemoryJournalStore()
+    const scopeKey = 'studio-stage'
+    const transports = ports()
+    transports.studioImport.stageImportFile.mockImplementation(async () => {
+      const record = await journalStore.read(scopeKey)
+      expect(record).toMatchObject({ status: 'pending', payload: { intent: stage } })
+      expect(
+        await journalStore.ownership.isHeld(dispatchOwnershipKey(scopeKey, record!.attemptId)),
+      ).toBe(true)
+      return receipt
+    })
+    const result = await gateway.runStudioDurableIntent({
+      intent: stage,
+      scopeKey,
+      journalStore,
+      transports,
+    })
+    expect(result).toEqual({ kind: stage.kind, receipt })
+    expect(await journalStore.read(scopeKey)).toMatchObject({ status: 'confirmed' })
+    await expect(
+      gateway.runStudioDurableIntent({ intent: commit, scopeKey: 'commit', transports }),
+    ).resolves.toEqual({ kind: commit.kind, result: ['A', 'B'] })
+    await expect(
+      gateway.runStudioDurableIntent({ intent: step, scopeKey: 'debug', transports }),
+    ).resolves.toEqual({ kind: step.kind, reply: { status: 'paused' } })
+  })
+
+  it('records pre-dispatch failures and explicit Studio rejections as rejected', async () => {
+    const journalStore = createMemoryJournalStore()
+    const transports = ports()
+    await expect(
+      gateway.runStudioDurableIntent({
+        intent: stage,
+        scopeKey: 'mismatch',
+        journalStore,
+        transports: { ...transports, mediaUploadBytes: bytes.slice(1) },
+      }),
+    ).rejects.toThrow(JdeConfigurationError)
+    expect(transports.studioImport.stageImportFile).not.toHaveBeenCalled()
+    expect(await journalStore.read('mismatch')).toMatchObject({ status: 'rejected' })
+    const rejection = new JdeError('rejected')
+    transports.studioImport.commitStagedImport.mockRejectedValue(rejection)
+    await expect(
+      gateway.runStudioDurableIntent({
+        intent: commit,
+        scopeKey: 'deny',
+        journalStore,
+        transports,
+      }),
+    ).rejects.toBe(rejection)
+    expect(await journalStore.read('deny')).toMatchObject({ status: 'rejected' })
+  })
+
+  it('blocks replay after a dropped Studio reply in both supplied and default journals', async () => {
+    for (const journalStore of [createMemoryJournalStore(), undefined]) {
+      const transports = ports()
+      const error = new OutcomeUnknownError('Lost the debug reply')
+      transports.studioDebug.dispatchStep.mockRejectedValue(error)
+      const options = { intent: step, scopeKey: 'lost-debug', journalStore, transports }
+      await expect(gateway.runStudioDurableIntent(options)).rejects.toBe(error)
+      if (journalStore) {
+        expect(await journalStore.read(options.scopeKey)).toMatchObject({ status: 'uncertain' })
+      }
+      await expect(gateway.runStudioDurableIntent(options)).rejects.toThrow(AttemptConflictError)
+      expect(transports.studioDebug.dispatchStep).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('keeps unconfirmed Studio receipts and post-acknowledgement storage failures blocking', async () => {
+    const transports = ports()
+    transports.studioImport.stageImportFile.mockResolvedValue({ ...receipt, uploadComplete: false })
+    transports.studioImport.commitStagedImport.mockResolvedValue(['A', 'C'])
+    transports.studioDebug.dispatchStep.mockRejectedValue(new Error('Disconnected'))
+    for (const intent of [stage, commit, step]) {
+      const journalStore = createMemoryJournalStore()
+      const options = { intent, transports, scopeKey: intent.kind, journalStore }
+      await expect(gateway.runStudioDurableIntent(options)).rejects.toThrow(OutcomeUnknownError)
+      expect(await journalStore.read(intent.kind)).toMatchObject({ status: 'uncertain' })
+      await expect(gateway.runStudioDurableIntent(options)).rejects.toThrow(AttemptConflictError)
+    }
+    const journalStore = createFaultyJournalStore(createMemoryJournalStore(), {
+      killBeforeSettle: true,
+    })
+    const options = { intent: step, scopeKey: 'lost-receipt', journalStore, transports: ports() }
+    await expect(gateway.runStudioDurableIntent(options)).rejects.toThrow(OutcomeUnknownError)
+    await expect(gateway.runStudioDurableIntent(options)).rejects.toThrow(AttemptConflictError)
+    expect(options.transports.studioDebug.dispatchStep).toHaveBeenCalledOnce()
+  })
+
+  it('sends nothing when Studio cannot checkpoint or admission expires', async () => {
+    const transports = ports()
+    const journalStore = createFaultyJournalStore(createMemoryJournalStore(), { failClaim: true })
+    const options = { intent: step, scopeKey: 'not-sent', transports }
+    await expect(gateway.runStudioDurableIntent({ ...options, journalStore })).rejects.toThrow(
+      CheckpointWriteError,
+    )
+    await expect(
+      gateway.runStudioDurableIntent({ ...options, admit: () => false }),
+    ).rejects.toMatchObject({ dispatch: 'not-sent' })
+    expect(transports.studioDebug.dispatchStep).not.toHaveBeenCalled()
+  })
+})

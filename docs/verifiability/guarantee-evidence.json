@@ -7,6 +7,26 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",
+            "name": "binds bounded frozen Studio intents to the exact ZIP, selection and debug target"
+          },
+          {
+            "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",
+            "name": "rejects missing Studio identities, empty uploads, blank selections and unknown controls"
+          },
+          {
+            "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",
+            "name": "holds the pending Studio claim during dispatch and settles only on acknowledgement"
+          },
+          {
+            "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",
+            "name": "records pre-dispatch failures and explicit Studio rejections as rejected"
+          },
+          {
+            "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",
+            "name": "keeps unconfirmed Studio receipts and post-acknowledgement storage failures blocking"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/op1-d5a-debugger-protocol.test.ts",
             "name": "keeps native groups, duplicate names, last output and root trace identity"
           },
@@ -283,6 +303,26 @@
       "title": "No blind repeats, no lost work",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",
+            "name": "consumes one live permit before each Studio handoff and sends only the claimed arguments"
+          },
+          {
+            "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",
+            "name": "blocks substituted bytes and forged, revoked, stale or wrong-kind Studio permits without dispatch"
+          },
+          {
+            "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",
+            "name": "blocks replay after a dropped Studio reply in both supplied and default journals"
+          },
+          {
+            "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",
+            "name": "keeps unconfirmed Studio receipts and post-acknowledgement storage failures blocking"
+          },
+          {
+            "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",
+            "name": "sends nothing when Studio cannot checkpoint or admission expires"
+          },
           {
             "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
             "name": "reuses only matching scoped metadata and isolates same-name async dependencies"

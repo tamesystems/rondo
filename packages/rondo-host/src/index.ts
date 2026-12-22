@@ -92,6 +92,7 @@ export {
   createResourceCache,
   describeError,
   errorMessage,
+  isOutcomeUnknownError,
   isValidE1AppId,
   isValidE1FormId,
   isValidE1Version,
