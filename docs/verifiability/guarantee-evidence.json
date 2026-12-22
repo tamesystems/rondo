@@ -669,6 +669,34 @@
             "name": "requires a matching snapshot bundle and keeps explicit offline samples labeled"
           },
           {
+            "file": "packages/rondo-orchestrator/src/op1-d3b-scheduler-ops-ui.test.tsx",
+            "name": "checks live scheduler rows on opening Ops and replaces the snapshot on refresh"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d3b-scheduler-ops-ui.test.tsx",
+            "name": "discards a late scheduler response after switching Studio connections"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d3b-scheduler-ops-ui.test.tsx",
+            "name": "clears live jobs on failure and exposes scheduler details and retry without samples"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d3b-scheduler-ops-ui.test.tsx",
+            "name": "reports an unavailable scheduler capability without claiming a live match"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d3b-scheduler-ops-ui.test.tsx",
+            "name": "labels both offline and explicit preview jobs as sample data and rechecks on exit"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d3b-scheduler-ops-ui.test.tsx",
+            "name": "disables Pause on error jobs and keeps sample auto-start values beside each job"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-d3b-scheduler-ops-ui.test.tsx",
+            "name": "ignores older scheduler reads after preview and preserves unknown job flags"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/op1-d3a-scheduler-data.test.ts",
             "name": "posts through the Studio read client and keeps failed jobs in a successful scheduler read"
           },

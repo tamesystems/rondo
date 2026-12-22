@@ -3,6 +3,7 @@ import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 import {
   createLatestTracker,
   createResourceCache,
+  errorMessage,
   type EnterpriseOne,
   type LatestTracker,
   type ResourceCache,
@@ -49,13 +50,10 @@ import type { WirePatch } from './graph-ir.ts'
 import {
   createLocalDebugController,
   createOfflineFailedRuns,
-  createOfflineSchedulerJobs,
-  toggleSchedulerJobStatus,
   type DebugDocumentView,
   type DebugSessionSnapshot,
   type FailedRunRecord,
   type OrchestrationDebugController,
-  type SchedulerJobHealth,
 } from './debugger-scheduler.ts'
 import * as runs from './run-record.ts'
 import {
@@ -126,6 +124,7 @@ import {
   type JdeSchemaPeekState,
   type SourceViewFormat,
 } from './OrchestratorPanels.tsx'
+import { buildSchedulerViewState, type SchedulerViewInput } from './scheduler-view-model.ts'
 import { createOfflineStudioClient } from './sample-studio.ts'
 import {
   createOrchestrationAnalysisCache,
@@ -277,7 +276,6 @@ interface StudioWorkbenchState extends ConnectionScope {
   inspectorOpenSections: InspectorOpenSections
   wireMapperOpen: boolean
   inspectorFilter: string
-  schedulerJobs: readonly SchedulerJobHealth[]
   failedRuns: readonly FailedRunRecord[]
   showAllTestInputs: boolean
   draftUserId: string
@@ -311,6 +309,8 @@ interface ConnectionScope {
   navSearchLoad: LatestTracker
   schemaPeekLoad: LatestTracker
   stepLiveSyncLoad: LatestTracker
+  schedulerLoad: LatestTracker
+  schedulerRead?: SchedulerRead | undefined
   debuggerLoad: LatestTracker
   sessionId: number
   docLoadId: number
@@ -2618,6 +2618,46 @@ function loadFailedRunIntoDebugger(
   onRender()
 }
 
+type SchedulerRead = Pick<SchedulerViewInput, 'loadState' | 'data' | 'checkedAt'> & {
+  readonly connection: EnterpriseOne | undefined
+  readonly detail?: string
+}
+
+async function refreshScheduler(st: StudioWorkbenchState, render: () => void) {
+  const seq = st.schedulerLoad.begin()
+  const client = st.opsSamplePreview ? createOfflineStudioClient() : st.loadedClient
+  const connection = st.liveConnection()
+  if (typeof client?.getSchedulerData !== 'function') {
+    const detail = 'This connection does not provide scheduler data.'
+    st.schedulerRead = { loadState: 'failed', connection, detail }
+    return
+  }
+  st.schedulerRead = { loadState: 'checking', connection }
+  let next: SchedulerRead
+  try {
+    const data = await client.getSchedulerData()
+    next = { loadState: 'loaded', data, connection, checkedAt: new Date().toLocaleTimeString() }
+  } catch (error) {
+    const detail = typeof error === 'string' ? error : errorMessage(error)
+    next = { loadState: 'failed', detail, connection }
+  }
+  if (st.isAlive() && st.schedulerLoad.isCurrent(seq) && connection === st.liveConnection()) {
+    st.schedulerRead = next
+    render()
+  }
+}
+
+function syncScheduler(st: StudioWorkbenchState, active: boolean, render: () => void) {
+  if (!active || !st.doc || st.chrome.context.activeTab !== 'ops') {
+    if (st.schedulerRead) {
+      st.schedulerLoad.cancel()
+      st.schedulerRead = undefined
+    }
+  } else if (!st.schedulerRead || st.schedulerRead.connection !== st.liveConnection()) {
+    void refreshScheduler(st, render)
+  }
+}
+
 function renderOpsStudioTab(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
@@ -2627,32 +2667,49 @@ function renderOpsStudioTab(options: {
 }): RemixNode {
   const { st, client, doc, props, onRender } = options
   const isLive = client.mode === 'live'
-  const showingSample = !isLive || st.opsSamplePreview
-  const envName = (client.environment || props.enterpriseOne?.user.environment || 'JDV920')
-    .trim()
-    .toUpperCase()
+  const envName = client.environment || props.enterpriseOne?.user.environment || 'This environment'
   const readOnlyEnv =
     isLive && !props.studioWriteClient?.canWriteInEnvironment ? envName : undefined
+  const read = st.schedulerRead
+  if (!read) {
+    return null
+  }
+  const scheduler = buildSchedulerViewState({
+    ...read,
+    clientMode: client.mode,
+    samplePreview: st.opsSamplePreview,
+    capabilityAvailable: typeof client.getSchedulerData === 'function',
+    readOnlyEnv,
+  })
+  const refresh = () => {
+    void refreshScheduler(st, onRender)
+    onRender()
+  }
   return renderOperationsTab({
-    jobs: showingSample ? st.schedulerJobs : [],
-    failedRuns: showingSample ? st.failedRuns : [],
+    scheduler,
+    checking: read.loadState === 'checking',
+    detail: read.detail,
+    failedRuns: scheduler.isSampleData ? st.failedRuns : [],
     isLiveMode: isLive,
-    isSampleData: showingSample,
-    environmentName: envName,
     readOnlyEnv,
     monitorUrl: st.monitorUrl,
     statefulUrl: st.statefulUrl,
     workflowUrl: st.workflowUrl,
-    onLoadSampleOps: () => {
-      st.opsSamplePreview = true
-      onRender()
+    onRefresh: refresh,
+    onTogglePreview: () => {
+      st.opsSamplePreview = !st.opsSamplePreview
+      refresh()
     },
-    onClearSampleOps: () => {
-      st.opsSamplePreview = false
-      onRender()
-    },
-    onToggleJobPause: (jobName) => {
-      st.schedulerJobs = toggleSchedulerJobStatus(st.schedulerJobs, jobName)
+    onToggleJobPause: (index) => {
+      const data = read.data
+      if (data?.provenance !== 'sample' || !scheduler.jobs[index]?.canPause) {
+        return
+      }
+      const status = data.services[index]?.status === 'paused' ? 'scheduled' : 'paused'
+      const services = data.services.map((job, i) =>
+        i === index ? ({ ...job, status } as const) : job,
+      )
+      st.schedulerRead = { ...read, data: { ...data, services } }
       onRender()
     },
     onDebugFailedRun: (run) => loadFailedRunIntoDebugger(st, doc, run, onRender),
@@ -4286,6 +4343,7 @@ function createConnectionScope(
     navSearchLoad: createLatestTracker(),
     schemaPeekLoad: createLatestTracker(),
     stepLiveSyncLoad: createLatestTracker(),
+    schedulerLoad: createLatestTracker(),
     debuggerLoad: createLatestTracker(),
     cache: createResourceCache({ maxEntries: 120, maxPrefetchInFlight: 2 }),
     analysisCache: createOrchestrationAnalysisCache(),
@@ -4328,7 +4386,6 @@ function preserveUiStateForScope(
       wireMapperOpen: prev.wireMapperOpen,
       inspectorFilter: prev.inspectorFilter,
       showAllTestInputs: prev.showAllTestInputs,
-      schedulerJobs: prev.schedulerJobs,
       failedRuns: prev.failedRuns,
       draftUserId,
       workObserver: props.workObserver,
@@ -4350,7 +4407,6 @@ function preserveUiStateForScope(
     wireMapperOpen: false,
     inspectorFilter: '',
     showAllTestInputs: false,
-    schedulerJobs: createOfflineSchedulerJobs(),
     failedRuns: createOfflineFailedRuns(),
     draftUserId,
     workObserver: props.workObserver,
@@ -4826,6 +4882,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
       onRender,
     )
     const doc = st.doc
+    syncScheduler(st, props.active !== false, onRender)
     const hideInspectorForTab = st.chrome.context.activeTab !== 'flow'
     const inspectorHidden = st.inspectorCollapsed || hideInspectorForTab
     const effectiveInspectorWide =

@@ -1,4 +1,4 @@
-import { css, on, type RemixNode } from 'remix/component'
+import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import {
   Banner,
@@ -6,6 +6,7 @@ import {
   color,
   font,
   Icon,
+  ScrollingTable,
   StatusBadge,
   type IconName,
   type Tone,
@@ -17,7 +18,6 @@ import type {
   DebugSessionSnapshot,
   FailedRunRecord,
   SchedulerJobHealth,
-  SchedulerJobStatus,
 } from './debugger-scheduler.ts'
 import type {
   ExecutionRiskAssessment,
@@ -25,6 +25,7 @@ import type {
   JdeObjectTouchpoint,
   OrchestrationNarrativeSummary,
 } from './explorer.ts'
+import type { SchedulerServiceRow, SchedulerViewState } from './scheduler-view-model.ts'
 import type { OrchestrationTestCase, TestCaseRunResult } from './test-suites.ts'
 
 function riskBadge(level: ExecutionRiskLevel): {
@@ -44,12 +45,14 @@ function riskBadge(level: ExecutionRiskLevel): {
   }
 }
 
-function jobStatusBadge(status: SchedulerJobStatus): {
+function jobStatusBadge(status: SchedulerServiceRow['status']): {
   readonly tone: Tone
   readonly icon: IconName
   readonly label: string
 } {
   switch (status) {
+    case 'unknown':
+      return { tone: 'neutral', icon: 'clock', label: 'Unknown' }
     case 'running':
       return { tone: 'info', icon: 'play', label: 'Running' }
     case 'scheduled':
@@ -402,18 +405,18 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
 }
 
 export interface OperationsTabProps {
-  readonly jobs: readonly SchedulerJobHealth[]
-  readonly failedRuns?: readonly FailedRunRecord[] | undefined
-  readonly isLiveMode?: boolean | undefined
-  readonly isSampleData?: boolean | undefined
-  readonly environmentName?: string | undefined
+  readonly scheduler: SchedulerViewState
+  readonly checking: boolean
+  readonly detail: string | undefined
+  readonly failedRuns: readonly FailedRunRecord[]
+  readonly isLiveMode: boolean
   readonly readOnlyEnv?: string | undefined
   readonly monitorUrl?: string | undefined
   readonly statefulUrl?: string | undefined
   readonly workflowUrl?: string | undefined
-  readonly onLoadSampleOps?: (() => void) | undefined
-  readonly onClearSampleOps?: (() => void) | undefined
-  readonly onToggleJobPause?: ((jobName: string) => void) | undefined
+  readonly onRefresh: () => void
+  readonly onTogglePreview: () => void
+  readonly onToggleJobPause: (index: number) => void
   readonly onDebugFailedRun?: ((run: FailedRunRecord) => void) | undefined
 }
 
@@ -454,7 +457,9 @@ function renderFailedRunsInbox(
   )
 }
 
-function renderJobSlaBadge(job: SchedulerJobHealth): RemixNode {
+function renderJobSlaBadge(
+  job: SchedulerServiceRow & Pick<SchedulerJobHealth, 'p95Ms' | 'slaTargetMs'>,
+): RemixNode {
   if (job.p95Ms === undefined) {
     return null
   }
@@ -468,88 +473,183 @@ function renderJobSlaBadge(job: SchedulerJobHealth): RemixNode {
   )
 }
 
-function renderSchedulerJobRow(
-  job: SchedulerJobHealth,
-  readOnlyEnv: string | undefined,
-  onToggleJobPause?: (jobName: string) => void,
-): RemixNode {
-  const badge = jobStatusBadge(job.status)
-  const pauseDisabled = readOnlyEnv !== undefined
+function autoStartLabel(value: boolean | undefined) {
+  if (value === undefined) {
+    return 'Unknown'
+  }
+  return value ? 'Yes' : 'No'
+}
+
+function schedulerAction(label: string, onPress: () => void, disabled = false) {
   return (
-    <div key={job.jobName} mix={[caseRow, ...(job.status === 'error' ? [caseRowError] : [])]}>
-      <div mix={rowMain}>
-        <div mix={rowLeft}>
-          <strong mix={caseName}>{job.jobName}</strong>
-          <code mix={monoChip}>{job.orchestrationName}</code>
-          <span mix={mutedText}>{job.intervalLabel}</span>
-          {renderJobSlaBadge(job)}
-        </div>
-        <div mix={mutedText}>
-          Last run: {job.lastRun ?? '—'} · Next run: {job.nextRun ?? '—'} · Auto-start:{' '}
-          {job.autoStart ? 'Yes' : 'No'}
-        </div>
-        {job.lastException ? <div mix={errText}>{job.lastException}</div> : null}
-      </div>
-      <div mix={btnRow}>
-        <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
-        {onToggleJobPause ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={pauseDisabled}
-            onPress={() => onToggleJobPause(job.jobName)}
-          >
-            {job.status === 'paused' ? 'Resume' : 'Pause'}
-          </Button>
-        ) : null}
-      </div>
-    </div>
+    <Button size="sm" variant="secondary" disabled={disabled} onPress={onPress}>
+      {label}
+    </Button>
   )
 }
 
-function renderLiveOpsEmptyCard(props: OperationsTabProps): RemixNode {
-  const envLabel = props.environmentName ?? 'EnterpriseOne'
+function renderSchedulerJobRow(job: SchedulerServiceRow, index: number, props: OperationsTabProps) {
+  const canToggle = props.scheduler.isSampleData && job.canPause
+  const schedule = job.scheduleName ?? job.intervalLabel ?? '—'
   return (
-    <div mix={cardBox}>
+    <tr key={index}>
+      <td>
+        <strong>{job.serviceName}</strong>
+        {job.jobName !== schedule && job.jobName !== job.serviceName ? (
+          <div mix={mutedText}>{job.jobName}</div>
+        ) : null}
+      </td>
+      <td>
+        {schedule}
+        {job.intervalLabel && job.intervalLabel !== schedule ? (
+          <div mix={mutedText}>{job.intervalLabel}</div>
+        ) : null}
+      </td>
+      <td>
+        <StatusBadge {...jobStatusBadge(job.status)} />
+        {renderJobSlaBadge(job)}
+        {job.lastException ? <div mix={errText}>{job.lastException}</div> : null}
+      </td>
+      <td>{job.lastRun ?? '—'}</td>
+      <td>{job.nextRun ?? '—'}</td>
+      <td>{autoStartLabel(job.autoStart)}</td>
+      <td>
+        {schedulerAction(
+          job.status === 'paused' ? 'Resume' : 'Pause',
+          () => props.onToggleJobPause(index),
+          !canToggle,
+        )}
+      </td>
+    </tr>
+  )
+}
+
+const schedulerDetail = css({
+  whiteSpace: 'pre-wrap',
+  overflowWrap: 'anywhere',
+  fontFamily: font.mono,
+})
+const schedulerTable = css({
+  width: '100%',
+  borderCollapse: 'collapse',
+  fontSize: typeScale.xs,
+  color: color.text,
+  fontVariantNumeric: 'tabular-nums',
+  '& th, & td': { padding: '8px', textAlign: 'left', borderBottom: `1px solid ${color.border}` },
+  '& th': { whiteSpace: 'nowrap', background: color.surfaceSubtle },
+})
+const statusLine = css({ display: 'flex', alignItems: 'center', gap: '4px', minHeight: '20px' })
+const columns = ['Service', 'Schedule', 'Status', 'Last run', 'Next run', 'Auto-start', 'Action']
+const engineLabels = {
+  Running: 'Scheduler running',
+  Stopped: 'Scheduler stopped',
+  Unknown: 'Scheduler status unknown',
+}
+
+function renderSchedulerHeader(props: OperationsTabProps) {
+  const { engineBadge, sampleBadgeLabel, isSampleData, autoStartScheduler } = props.scheduler
+  const message = props.scheduler.statusLine
+  const preview = isSampleData ? 'Exit sample preview' : 'Preview sample data'
+  return (
+    <div>
       <div mix={rowBetween}>
         <div mix={rowLeft}>
-          <div mix={cardTitle}>Live Scheduler & Failed Runs ({envLabel})</div>
-          <StatusBadge tone="neutral" icon="clock" label="Managed in JAS Monitor" />
+          <div mix={cardTitle}>Scheduled Orchestration Jobs</div>
+          {sampleBadgeLabel ? (
+            <StatusBadge tone="neutral" icon="info" label={sampleBadgeLabel} />
+          ) : null}
+          <StatusBadge {...engineBadge} label={engineLabels[engineBadge.label]} />
+          {autoStartScheduler !== undefined ? (
+            <span
+              mix={mutedText}
+            >{`Scheduler auto-start: ${autoStartLabel(autoStartScheduler)}`}</span>
+          ) : null}
         </div>
-        {props.onLoadSampleOps ? (
-          <Button size="sm" variant="secondary" onPress={props.onLoadSampleOps}>
-            Preview Sample Ops Data
-          </Button>
-        ) : null}
+        <div mix={btnRow}>
+          {props.isLiveMode ? schedulerAction(preview, props.onTogglePreview) : null}
+          {!isSampleData && !props.scheduler.errorBanner
+            ? schedulerAction('Refresh', props.onRefresh, props.checking)
+            : null}
+        </div>
       </div>
-      <div mix={mutedText}>
-        Live scheduler job history, exception logs, and stateful instances for {envLabel} are
-        managed in EnterpriseOne JAS Monitor. Open a monitor below, or load sample data to test
-        1-click debugger replay locally.
+      <div role="status" mix={[statusLine, mutedText]}>
+        {props.checking ? <Icon name="loader" size={14} /> : null}
+        {message !== sampleBadgeLabel ? message : null}
       </div>
     </div>
   )
 }
 
-function renderSampleOpsNoticeBar(props: OperationsTabProps): RemixNode {
-  if (!props.isSampleData) {
+function SchedulerFailure(handle: Handle<{ headline: string; detail: string; retry: () => void }>) {
+  let expanded = false
+  return () => {
+    const { headline, detail, retry } = handle.props
+    const action = schedulerAction('Try again', retry)
+    const toggle = () => {
+      expanded = !expanded
+      void handle.update()
+    }
+    return (
+      <div>
+        <Banner tone="warning" headline={headline} action={action} />
+        <Button size="sm" variant="ghost" ariaExpanded={expanded} onPress={toggle}>
+          {expanded ? 'Hide error details' : 'Show error details'}
+        </Button>
+        {expanded ? <pre mix={schedulerDetail}>{detail}</pre> : null}
+      </div>
+    )
+  }
+}
+
+function renderSchedulerContent(props: OperationsTabProps) {
+  const { jobs, errorBanner, isSampleData } = props.scheduler
+  if (errorBanner) {
+    const detail = props.detail ?? 'The scheduler reply did not match the requested data source.'
+    return <SchedulerFailure headline={errorBanner} detail={detail} retry={props.onRefresh} />
+  }
+  if (props.checking) {
     return null
   }
+  if (!jobs.length) {
+    return <span mix={mutedText}>No scheduled jobs</span>
+  }
+  const errors = jobs.filter((job) => job.status === 'error').length
   return (
-    <div mix={sampleNoticeBar}>
-      <div mix={rowLeft}>
-        <StatusBadge tone="info" icon="info" label="Sample preview data" />
-        <span mix={mutedText}>
-          Simulated scheduler jobs and failed payloads for local replay testing — not live{' '}
-          {props.environmentName ?? 'EnterpriseOne'} telemetry.
-        </span>
-      </div>
-      {props.isLiveMode && props.onClearSampleOps ? (
-        <Button size="sm" variant="ghost" onPress={props.onClearSampleOps}>
-          Exit sample preview
-        </Button>
+    <>
+      {!isSampleData && errors > 0 ? (
+        <Banner
+          tone="danger"
+          headline={`${plural(errors, 'scheduled job')} reported exceptions`}
+          guidance="Check the failed jobs in Orchestrator Monitor."
+        />
       ) : null}
-    </div>
+      {props.readOnlyEnv ? (
+        <span
+          mix={mutedText}
+        >{`${props.readOnlyEnv} is read-only. Pause and resume are unavailable.`}</span>
+      ) : null}
+      {!isSampleData ? (
+        <span mix={mutedText}>Use the JD Edwards scheduler to pause or resume live jobs.</span>
+      ) : null}
+      <ScrollingTable
+        label="Scheduled jobs"
+        summary={plural(jobs.length, 'job')}
+        rowCount={jobs.length}
+      >
+        <table mix={schedulerTable}>
+          <thead>
+            <tr>
+              {columns.map((label) => (
+                <th key={label} scope="col">
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>{jobs.map((job, index) => renderSchedulerJobRow(job, index, props))}</tbody>
+        </table>
+      </ScrollingTable>
+    </>
   )
 }
 
@@ -575,45 +675,11 @@ function renderJasMonitorLink(label: string, appCode: string, url: string | unde
 
 /** Operational AIS Scheduler job health dashboard + Failed Runs 1-click debugger loop. */
 export function renderOperationsTab(props: OperationsTabProps): RemixNode {
-  const errorJobs = props.jobs.filter((j) => j.status === 'error')
-  const failedRuns = props.failedRuns ?? []
-  const showingLiveEmpty = props.isLiveMode && !props.isSampleData && props.jobs.length === 0
   return (
     <div mix={panelStack}>
-      {renderSampleOpsNoticeBar(props)}
-
-      {!props.isSampleData && errorJobs.length > 0 ? (
-        <Banner
-          tone="danger"
-          headline={`${plural(errorJobs.length, 'scheduled job')} reported exceptions`}
-          guidance="Pause failing jobs, inspect failed payloads in the Step Debugger, or open native JAS Monitor."
-        />
-      ) : null}
-
-      {showingLiveEmpty ? (
-        renderLiveOpsEmptyCard(props)
-      ) : (
-        <>
-          {renderFailedRunsInbox(failedRuns, props.onDebugFailedRun)}
-
-          <div mix={cardBox}>
-            <div mix={rowBetween}>
-              <div mix={cardTitle}>Scheduled Orchestration Jobs ({props.jobs.length})</div>
-              {props.readOnlyEnv ? (
-                <span mix={mutedText}>
-                  Pause / Resume disabled while {props.readOnlyEnv} is read-only.
-                </span>
-              ) : null}
-            </div>
-            <div mix={listCol}>
-              {props.jobs.map((job) =>
-                renderSchedulerJobRow(job, props.readOnlyEnv, props.onToggleJobPause),
-              )}
-            </div>
-          </div>
-        </>
-      )}
-
+      {renderSchedulerHeader(props)}
+      {renderSchedulerContent(props)}
+      {renderFailedRunsInbox(props.failedRuns, props.onDebugFailedRun)}
       <div mix={cardBox}>
         <div mix={cardTitle}>Monitors in EnterpriseOne</div>
         <div mix={mutedText}>
