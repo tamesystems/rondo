@@ -9,7 +9,6 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   buildForEachProjectedOutput,
   captureProjectedStepOutput,
-  commitJournalRunAsync,
   createMemoryStackRuntimeEnv,
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
   projectRun,
@@ -18,6 +17,7 @@ import {
   transactionBlobScopeKey,
   transactionStepScopeKey,
   transactionSubUnitScopeKey,
+  writeJournalRunsAsync,
   type ImmutableRunPlan,
   type JournalBlobRef,
   type JournalRunRecord,
@@ -289,7 +289,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
         }),
       ]
       const run = makeForEachRun(specId, runId, subUnits, { secondStep: true, now })
-      await commitJournalRunAsync(run, env)
+      await writeJournalRunsAsync(run.specId, [run], env)
 
       const claims: RunClaimInput[] = [
         {
@@ -443,7 +443,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
         }),
       ]
       const run = makeForEachRun(specId, runId, subUnits, { secondStep: true, now })
-      await commitJournalRunAsync(run, env)
+      await writeJournalRunsAsync(run.specId, [run], env)
 
       const [recovered] = await recoverInterruptedRunsAsync(specId, env)
       expect(recovered?.status).toBe('paused_unconfirmed')
@@ -507,7 +507,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
         },
         now,
       })
-      await commitJournalRunAsync(run, env)
+      await writeJournalRunsAsync(run.specId, [run], env)
 
       const [recovered] = await recoverInterruptedRunsAsync(specId, env)
       const rec = recovered!
@@ -554,7 +554,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
           now,
         },
       )
-      await commitJournalRunAsync(partialRun, env)
+      await writeJournalRunsAsync(partialRun.specId, [partialRun], env)
 
       const [recPartial] = await recoverInterruptedRunsAsync(partialSpec, env)
       const pRun = recPartial!
@@ -605,7 +605,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
         ],
         { secondStep: true, now },
       )
-      await commitJournalRunAsync(doneRun, env)
+      await writeJournalRunsAsync(doneRun.specId, [doneRun], env)
 
       const [recDone] = await recoverInterruptedRunsAsync(doneSpec, env)
       const dRun = recDone!
@@ -682,7 +682,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
         makeBlobRef(2, b2Id, { scopeKey: k2, attemptId: c2.record.attemptId }),
       ]
       const run = makeMediaRun(specId, runId, blobRefs, { secondStep: true, now })
-      await commitJournalRunAsync(run, env)
+      await writeJournalRunsAsync(run.specId, [run], env)
 
       const claims: RunClaimInput[] = [
         {
@@ -754,7 +754,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
         ],
         { secondStep: true, now },
       )
-      await commitJournalRunAsync(doneRun, env)
+      await writeJournalRunsAsync(doneRun.specId, [doneRun], env)
 
       const [recDone] = await recoverInterruptedRunsAsync(doneSpec, env)
       const dRun = recDone!
@@ -793,7 +793,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
           now,
         },
       )
-      await commitJournalRunAsync(partialRun, env)
+      await writeJournalRunsAsync(partialRun.specId, [partialRun], env)
 
       const [recPartial] = await recoverInterruptedRunsAsync(partialSpec, env)
       const pRun = recPartial!
@@ -826,7 +826,7 @@ describe('r6-4e-3c1: mutation-journal forEach & mediaUpload recovery delegates t
           now,
         },
       )
-      await commitJournalRunAsync(rejRun, env)
+      await writeJournalRunsAsync(rejRun.specId, [rejRun], env)
 
       const [recRej] = await recoverInterruptedRunsAsync(rejSpec, env)
       const rRun = recRej!
@@ -952,7 +952,7 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       ],
       { now },
     )
-    await commitJournalRunAsync(okRun, env)
+    await writeJournalRunsAsync(okRun.specId, [okRun], env)
 
     const expectedOk = projectRun(
       planForSingleStep(okRun),
@@ -1038,7 +1038,7 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       ],
       { stepOutputs: { postHdr: { docNumber: 'EXISTING-77' } }, now },
     )
-    await commitJournalRunAsync(existRun, env)
+    await writeJournalRunsAsync(existRun.specId, [existRun], env)
 
     const [recoveredExist] = await recoverInterruptedRunsAsync(specExist, env)
     const recExist = recoveredExist!
@@ -1078,7 +1078,7 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       ],
       { now },
     )
-    await commitJournalRunAsync(missRun, env)
+    await writeJournalRunsAsync(missRun.specId, [missRun], env)
 
     const expectedMiss = projectRun(
       planForSingleStep(missRun),
@@ -1174,7 +1174,7 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       ],
       { now },
     )
-    await commitJournalRunAsync(blkRun, env)
+    await writeJournalRunsAsync(blkRun.specId, [blkRun], env)
 
     const expectedBlk = projectRun(
       planForSingleStep(blkRun),
@@ -1266,7 +1266,7 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       ],
       { now },
     )
-    await commitJournalRunAsync(rejRun, env)
+    await writeJournalRunsAsync(rejRun.specId, [rejRun], env)
 
     const [recoveredRej] = await recoverInterruptedRunsAsync(specRej, env)
     const recRej = recoveredRej!
@@ -1294,7 +1294,7 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       ],
       { now },
     )
-    await commitJournalRunAsync(flyRun, env)
+    await writeJournalRunsAsync(flyRun.specId, [flyRun], env)
     const [recoveredFly] = await recoverInterruptedRunsAsync(specFly, env)
     const recFly = recoveredFly!
     expect(recFly.status).toBe('paused_unconfirmed')
@@ -1346,7 +1346,7 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       ],
       { currentStepIndex: 1, now },
     )
-    await commitJournalRunAsync(doneRun, env)
+    await writeJournalRunsAsync(doneRun.specId, [doneRun], env)
     expect(await recoverInterruptedRunsAsync(specDone, env)).toEqual([])
     expect(await store.read(kPrint)).toBeNull()
 
@@ -1386,7 +1386,7 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       ],
       { now },
     )
-    await commitJournalRunAsync(noOutRun, env)
+    await writeJournalRunsAsync(noOutRun.specId, [noOutRun], env)
     const [recoveredNoOut] = await recoverInterruptedRunsAsync(specNoOut, env)
     const recNoOut = recoveredNoOut!
     expect(recNoOut.status).toBe('paused_failed')
@@ -1441,7 +1441,7 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       ],
       { now },
     )
-    await commitJournalRunAsync(pBlkRun, env)
+    await writeJournalRunsAsync(pBlkRun.specId, [pBlkRun], env)
 
     const expPBlk = projectRun(
       planForSingleStep(pBlkRun),
@@ -1503,7 +1503,7 @@ describe('r6-4e-3c2: mutation-journal direct-step (orchestration & printLabel) r
       ],
       { now },
     )
-    await commitJournalRunAsync(pRejRun, env)
+    await writeJournalRunsAsync(pRejRun.specId, [pRejRun], env)
     const [recoveredPRej] = await recoverInterruptedRunsAsync(specPRej, env)
     const recPRej = recoveredPRej!
     expect(recPRej.status).toBe('paused_failed')

@@ -130,7 +130,6 @@ export {
   type TransactionExecutionEnvelope,
 } from './execution-envelope.ts'
 export {
-  commitJournalRunAsync,
   findOutputRepairSubUnit,
   hasUnconfirmedJournalStep,
   inspectJournalRunsAsync,
@@ -145,8 +144,6 @@ export {
   transactionSubUnitScopeKey,
   updateJournalStep,
   writeJournalRunsAsync,
-  type CommitJournalRunOptions,
-  type CommitJournalRunResult,
   type JournalBlobRef,
   type JournalOutputRepairKind,
   type JournalReadResult,

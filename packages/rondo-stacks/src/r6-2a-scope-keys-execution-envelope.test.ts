@@ -11,11 +11,11 @@ import {
 import { EXECUTION_ENVELOPE_SCHEMA_VERSION } from './execution-envelope.ts'
 import { bulkLedgerScopeKey, mutationCheckpointScopeKey } from './mutation-checkpoint-journal.ts'
 import {
-  commitJournalRunAsync,
   inspectJournalRunsAsync,
   transactionPrintScopeKey,
   transactionStepScopeKey,
   transactionSubUnitScopeKey,
+  writeJournalRunsAsync,
   type JournalRunRecord,
 } from './mutation-journal.ts'
 import {
@@ -150,7 +150,7 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys & Bound Execution Envelop
     const { env, journalStore } = createStrictEnv()
 
     // Seed blocking claims and records on `recv.v2` and on `recv` branch `00030`.
-    await commitJournalRunAsync(makeRun('recv.v2', 'tx.2026.1'), env)
+    await writeJournalRunsAsync('recv.v2', [makeRun('recv.v2', 'tx.2026.1')], env)
     await journalStore.claim({
       scopeKey: transactionStepScopeKey('recv.v2', 'tx.2026.1', 'step1'),
       attemptId: 'att-v2-step',

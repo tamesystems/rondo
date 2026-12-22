@@ -19,7 +19,6 @@ import {
   putJournalIndexRecord,
 } from './mutation-checkpoint-journal.ts'
 import {
-  commitJournalRunAsync,
   inspectJournalRunsAsync,
   transactionBlobScopeKey,
   transactionPrintScopeKey,
@@ -29,6 +28,8 @@ import {
   writeJournalRunsAsync,
   type JournalRunRecord,
 } from './mutation-journal.ts'
+import type { PersistedRunPlan } from './run-plan.ts'
+import { createRunPlanAsync, projectScopeRunsAsync } from './run-store.ts'
 import {
   discardOfflineEntryAsync,
   enqueueOfflineMutationAsync,
@@ -147,6 +148,30 @@ function makeSampleRun(specId: string, runId: string): JournalRunRecord {
     blobRefs: [],
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_000_000,
+  }
+}
+
+function makeSamplePlan(specId: string, runId: string): PersistedRunPlan {
+  return {
+    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
+    runId,
+    specId,
+    transactionId: 'postOrder',
+    label: 'Post Order',
+    initialStatus: 'queued',
+    steps: [
+      {
+        stepId: 's1',
+        label: 'Step 1',
+        kind: 'orchestration',
+        requiresStepOutput: false,
+        requiresServerId: false,
+        dependsOnStepIds: [],
+      },
+    ],
+    blobRefs: [],
+    frozenInputs: { state: {}, user: { userId: 'OP1', environment: 'JDV920' } },
+    createdAt: 1_700_000_000_000,
   }
 }
 
@@ -346,16 +371,14 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
     const specId = 'at5-locks'
 
     const [c1, c2] = await Promise.all([
-      commitJournalRunAsync(makeSampleRun(specId, 'run-a'), env),
-      commitJournalRunAsync(makeSampleRun(specId, 'run-b'), env),
+      createRunPlanAsync(makeSamplePlan(specId, 'run-a'), env),
+      createRunPlanAsync(makeSamplePlan(specId, 'run-b'), env),
     ])
     expect(c1.run.runId).toBe('run-a')
     expect(c2.run.runId).toBe('run-b')
-    const inspected = await inspectJournalRunsAsync(specId, env)
-    expect(inspected.status).toBe('ok')
-    if (inspected.status === 'ok') {
-      expect(inspected.runs.map((r) => r.runId)).toEqual(['run-a', 'run-b'])
-    }
+    const projected = await projectScopeRunsAsync(specId, env, 'live')
+    expect(Object.keys(projected.plans).sort()).toEqual(['run-a', 'run-b'])
+    expect(projected.runs.map((r) => r.runId).sort()).toEqual(['run-a', 'run-b'])
 
     await Promise.all([
       enqueueOfflineMutationAsync(

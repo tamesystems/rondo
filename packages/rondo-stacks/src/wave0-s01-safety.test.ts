@@ -6,7 +6,6 @@ import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
 import {
   buildStackScopeKey,
-  commitJournalRunAsync,
   createMemoryStackRuntimeEnv,
   EFFECT_SCOPE_KEY_PREFIX,
   EFFECT_SCOPE_KEY_VERSION,
@@ -30,6 +29,8 @@ import {
   type JournalRunRecord,
   type StackSpec,
 } from './core.ts'
+import type { PersistedRunPlan } from './run-plan.ts'
+import { createRunPlanAsync, projectScopeRunsAsync } from './run-store.ts'
 
 function makeRun(
   runId: string,
@@ -58,6 +59,30 @@ function makeRun(
     blobRefs: [],
     createdAt: 1000,
     updatedAt: 1000,
+  }
+}
+
+function makePlan(runId: string, specId: string): PersistedRunPlan {
+  return {
+    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
+    runId,
+    specId,
+    transactionId: 'tx1',
+    label: `Run ${runId}`,
+    initialStatus: 'queued',
+    steps: [
+      {
+        stepId: 'step1',
+        label: 'Step 1',
+        kind: 'orchestration',
+        requiresStepOutput: false,
+        requiresServerId: false,
+        dependsOnStepIds: [],
+      },
+    ],
+    blobRefs: [],
+    frozenInputs: { state: {}, user: { userId: 'OP1', environment: 'JDV920' } },
+    createdAt: 1000,
   }
 }
 
@@ -185,12 +210,12 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
 
     const env2 = createMemoryStackRuntimeEnv('owner-4', { effectMode: 'live' })
     await Promise.all([
-      commitJournalRunAsync(makeRun('c1', 'queued', 'stack-c'), env2),
-      commitJournalRunAsync(makeRun('c2', 'queued', 'stack-c'), env2),
-      commitJournalRunAsync(makeRun('c3', 'queued', 'stack-c'), env2),
+      createRunPlanAsync(makePlan('c1', 'stack-c'), env2),
+      createRunPlanAsync(makePlan('c2', 'stack-c'), env2),
+      createRunPlanAsync(makePlan('c3', 'stack-c'), env2),
     ])
-    const concurrentStored = await readJournalRunsAsync('stack-c', env2)
-    expect(concurrentStored.map((r) => r.runId).sort()).toEqual(['c1', 'c2', 'c3'])
+    const concurrentStored = await projectScopeRunsAsync('stack-c', env2, 'live')
+    expect(concurrentStored.runs.map((r) => r.runId).sort()).toEqual(['c1', 'c2', 'c3'])
   })
 
   it('encodes, parses, and exact-matches versioned v2 effectScopeKey tuples across all kinds with zero prefix collisions', () => {

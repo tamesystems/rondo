@@ -4,9 +4,8 @@ import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
+  buildTransactionExecutionEnvelope,
   bulkLedgerScopeKey,
-  buildNewJournalRun,
-  commitJournalRunAsync,
   createMemoryStackRuntimeEnv,
   createStackMutationJournalStore,
   discardOfflineEntryAsync,
@@ -31,6 +30,14 @@ import {
   type StackStorage,
   type TableBulkActionSpec,
 } from './core.ts'
+import { putJournalIndexRecord } from './mutation-checkpoint-journal.ts'
+import {
+  buildPersistedRunPlan,
+  persistRunPlanOnceAsync,
+  putLocalStepReceiptAsync,
+  runLocalStepScopeKey,
+} from './run-plan.ts'
+import { createRunPlanAsync } from './run-store.ts'
 import { runStackScript } from './script-runner.ts'
 
 function makeEnvWithStorage(options?: {
@@ -272,26 +279,59 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
       cards: [{ id: 'main', title: 'Main', blocks: [] }],
     }
 
-    // 1. CAS revision check rejects stale writer on commitJournalRunAsync.
-    const run = buildNewJournalRun({
-      runId: 'cas-run-1',
-      specId: 'r5-3-cas-unit',
+    // 1. Write-once run plan (ifMatch: null) & local step receipt CAS revision check reject stale writers.
+    const casSpec: StackSpec = { ...txSpec, meta: { id: 'r5-3-cas-unit', title: 'R5.3 CAS Unit' } }
+    const casTx = casSpec.transactions!.batchTx!
+    const casEnvelope = buildTransactionExecutionEnvelope({
+      spec: casSpec,
       transactionId: 'batchTx',
-      transaction: txSpec.transactions!.batchTx!,
-      blobRefs: [],
+      transaction: casTx,
+      enterpriseOne: {
+        user: { userId: 'OP1', environment: 'JDV920' },
+        client: { invoke: async () => ({ jde__status: 'SUCCESS' }) },
+      },
+      branchPlant: '00030',
+    })
+    const casPlan = buildPersistedRunPlan({
+      runId: 'cas-run-1',
+      transactionId: 'batchTx',
       initialStatus: 'queued',
+      branchPlant: '00030',
+      executionEnvelope: casEnvelope,
+      spec: casSpec,
+      transaction: casTx,
+      evalContext: {
+        state: { lines: [{ id: 'L1' }, { id: 'L2' }] },
+        user: { userId: 'OP1', environment: 'JDV920' },
+      },
       now: env.now(),
     })
-    const first = await commitJournalRunAsync(run, env)
-    const second = await commitJournalRunAsync(
-      { ...first.run, status: 'running', updatedAt: env.now() },
-      env,
-      { expectedRevision: first.run.revision },
+    const createdPlan = await createRunPlanAsync(casPlan, env)
+    expect(createdPlan.run.runId).toBe('cas-run-1')
+    await expect(persistRunPlanOnceAsync(casPlan, strictStore)).rejects.toBeInstanceOf(
+      AttemptConflictError,
     )
-    expect(second.run.revision).not.toBe(first.run.revision)
+    const casScope = { stackId: 'r5-3-cas-unit', branchPlant: '00030' }
+    const firstReceipt = await putLocalStepReceiptAsync(
+      casScope,
+      'cas-run-1',
+      'items',
+      { status: 'rejected', message: 'Attempt 1', updatedAtMs: env.now() },
+      strictStore,
+    )
+    const secondReceipt = await putJournalIndexRecord({
+      store: strictStore,
+      scopeKey: runLocalStepScopeKey(casScope, 'cas-run-1', 'items'),
+      payload: { status: 'rejected', message: 'Attempt 2', updatedAtMs: env.now() },
+      ifMatch: firstReceipt.revision,
+    })
+    expect(secondReceipt.revision).not.toBe(firstReceipt.revision)
     await expect(
-      commitJournalRunAsync({ ...first.run, status: 'discarded' }, env, {
-        expectedRevision: first.run.revision,
+      putJournalIndexRecord({
+        store: strictStore,
+        scopeKey: runLocalStepScopeKey(casScope, 'cas-run-1', 'items'),
+        payload: { status: 'rejected', message: 'Stale writer', updatedAtMs: env.now() },
+        ifMatch: firstReceipt.revision,
       }),
     ).rejects.toBeInstanceOf(AttemptConflictError)
 
