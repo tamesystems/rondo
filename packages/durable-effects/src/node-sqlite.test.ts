@@ -13,8 +13,8 @@ import {
   reconcileAttempt,
   runDurableEffect,
 } from './index.ts'
-import { createNodeSqliteJournalStore } from './node-sqlite.ts'
-import { runJournalStoreConformance } from './testing.ts'
+import { createNodeSqliteCasKv, createNodeSqliteJournalStore } from './node-sqlite.ts'
+import { runCasKvConformance, runJournalStoreConformance } from './testing.ts'
 
 runJournalStoreConformance(
   'node-sqlite (temp file WAL+FULL)',
@@ -371,4 +371,114 @@ it('releases ownership map entries after closing distinct paths', async () => {
     insert.mockRestore()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+runCasKvConformance(
+  'node-sqlite (temp file WAL+FULL)',
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-effects-caskv-'))
+    const dbPath = join(dir, 'caskv.db')
+    const kv = createNodeSqliteCasKv({ path: dbPath })
+    return {
+      kv,
+      cleanup: async () => {
+        await kv.close()
+        rmSync(dir, { recursive: true, force: true })
+      },
+    }
+  },
+  { describe, it },
+)
+
+describe('createNodeSqliteCasKv SQLite-specific invariants', () => {
+  it('lists exact prefixes containing NUL bytes and advances revisions on identical-value updates', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-effects-caskv-nul-'))
+    const kv = createNodeSqliteCasKv({ path: join(dir, 'caskv.db') })
+    try {
+      for (const key of ['A\u0000B', 'A\u0000B1', 'A\u0000C', 'A']) {
+        const res = await kv.cas(key, null, `val:${key}`)
+        expect(res.status).toBe('committed')
+      }
+      const listed = await kv.list('A\u0000B')
+      expect(listed.map((entry) => entry.key)).toEqual(['A\u0000B', 'A\u0000B1'])
+
+      const first = await kv.get('A\u0000B')
+      expect(first).not.toBeNull()
+      const rewrite = await kv.cas('A\u0000B', first!.revision, first!.value)
+      expect(rewrite.status).toBe('committed')
+      if (rewrite.status !== 'committed' || rewrite.revision === null) {
+        throw new Error('Expected committed rewrite')
+      }
+      expect(rewrite.revision).not.toBe(first!.revision)
+      expect(await kv.cas('A\u0000B', first!.revision, 'stale')).toEqual({ status: 'conflict' })
+    } finally {
+      await kv.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('surfaces BEFORE INSERT and BEFORE UPDATE RAISE(IGNORE) triggers as ambiguous rather than silent conflict', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-effects-caskv-trigger-'))
+    const db = new DatabaseSync(join(dir, 'trigger.db'))
+    const kv = createNodeSqliteCasKv({ database: db })
+    try {
+      await kv.get('init')
+      db.exec(
+        'CREATE TRIGGER ignore_cas_insert BEFORE INSERT ON durable_effects_journal BEGIN SELECT RAISE(IGNORE); END',
+      )
+      const insertResult = await kv.cas('order:1', null, '{"step":1}')
+      expect(insertResult.status).toBe('ambiguous')
+      expect(await kv.get('order:1')).toBeNull()
+
+      db.exec('DROP TRIGGER ignore_cas_insert')
+      const created = await kv.cas('order:1', null, '{"step":1}')
+      expect(created.status).toBe('committed')
+      if (created.status !== 'committed' || created.revision === null) {
+        throw new Error('Expected initial insert commit')
+      }
+
+      db.exec(
+        'CREATE TRIGGER ignore_cas_update BEFORE UPDATE ON durable_effects_journal BEGIN SELECT RAISE(IGNORE); END',
+      )
+      const updateResult = await kv.cas('order:1', created.revision, '{"step":2}')
+      expect(updateResult.status).toBe('ambiguous')
+      expect(await kv.get('order:1')).toEqual({
+        value: '{"step":1}',
+        revision: created.revision,
+      })
+    } finally {
+      await kv.close()
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('exposes store.data via createJournalStore delegation and persists typed JSON across reopen', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-effects-data-reopen-'))
+    const dbPath = join(dir, 'data.db')
+    const storeA = createNodeSqliteJournalStore({ path: dbPath })
+    try {
+      expect(storeA.data).toBeDefined()
+      const saved = await storeA.data!.putData('draft:1', { qty: 42 }, { ifMatch: null })
+      expect(saved.key).toBe('draft:1')
+      expect(saved.revision).toBeTypeOf('string')
+      await storeA.close()
+
+      const storeB = createNodeSqliteJournalStore({ path: dbPath })
+      try {
+        const loaded = await storeB.data!.getData<{ qty: number }>('draft:1')
+        expect(loaded).toEqual({
+          status: 'ok',
+          key: 'draft:1',
+          value: { qty: 42 },
+          revision: saved.revision,
+        })
+      } finally {
+        await storeB.close()
+      }
+    } finally {
+      await storeA.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

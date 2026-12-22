@@ -1,15 +1,16 @@
 import { SerialQueue } from './async-mutex.ts'
-import { CheckpointWriteError, isAttemptConflictError, isCheckpointWriteError } from './errors.ts'
 import {
-  assertCanClearRecord,
-  assertValidScopeKey,
-  computeClaimRecord,
-  computeSettledRecord,
-  serializeCheckedRecord,
-} from './internal-utils.ts'
+  computeOpaqueCasRevision,
+  type CasKv,
+  type CasKvEntry,
+  type CasKvMutationOptions,
+  type CasKvValue,
+  type CasResult,
+} from './cas-kv.ts'
+import { CheckpointWriteError, isCheckpointWriteError } from './errors.ts'
+import { createJournalStore, type CasJournalStore } from './journal-store.ts'
 import { createInProcessDispatchOwnership } from './ownership.ts'
 import {
-  decodeJournalRecord,
   type ClaimRequest,
   type ClearRecordOptions,
   type DurabilityTier,
@@ -25,6 +26,12 @@ import {
 } from './types.ts'
 
 export type {
+  CasJournalStore,
+  CasKv,
+  CasKvEntry,
+  CasKvMutationOptions,
+  CasKvValue,
+  CasResult,
   ClaimRequest,
   ClearRecordOptions,
   DurabilityTier,
@@ -122,13 +129,21 @@ export interface NodeSqliteJournalStoreOptions {
   readonly durability?: DurabilityTier | undefined
 }
 
+/** Options for `createNodeSqliteCasKv`. @public */
+export type NodeSqliteCasKvOptions = Omit<NodeSqliteJournalStoreOptions, 'durability'>
+
+/** Node SQLite `CasKv` backed by `node:sqlite` (`WAL`, `FULL`, `BEGIN IMMEDIATE`). @public */
+export interface NodeSqliteCasKv extends CasKv {
+  close(): Promise<void>
+}
+
 /**
  * Node SQLite `JournalStore` backed by built-in `node:sqlite` (`DatabaseSync`) with
  * `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = FULL`, and `BEGIN IMMEDIATE` atomic writes.
  *
  * @public
  */
-export interface NodeSqliteJournalStore extends JournalStore {
+export interface NodeSqliteJournalStore extends CasJournalStore {
   close(): Promise<void>
 }
 
@@ -215,28 +230,36 @@ function withImmediateTransaction<T>(db: NodeSqliteDatabaseLike, work: () => T):
   }
 }
 
+interface StoredSqliteRow {
+  readonly value: string
+  readonly updatedAtMs: number
+  readonly revision: string
+}
+
 function readRawRow(
   db: NodeSqliteDatabaseLike,
   tableName: string,
   scopeKey: string,
-): string | null {
+): StoredSqliteRow | null {
   const row = db
-    .prepare(`SELECT record_json FROM "${tableName}" WHERE scope_key = ? LIMIT 1`)
+    .prepare(`SELECT record_json, updated_at_ms FROM "${tableName}" WHERE scope_key = ? LIMIT 1`)
     .get(scopeKey)
   if (row === undefined || row === null) {
     return null
   }
-  const json = readStringColumn(row, 'record_json')
-  if (json === undefined) {
-    throw new CheckpointWriteError('Persisted SQLite journal row is missing record_json.', {
-      scopeKey,
-    })
+  const value = readStringColumn(row, 'record_json')
+  const updatedAtMs = readNumberColumn(row, 'updated_at_ms')
+  if (value === undefined || updatedAtMs === undefined) {
+    throw new CheckpointWriteError(
+      'Persisted SQLite journal row is missing record_json or updated_at_ms.',
+      { scopeKey },
+    )
   }
-  return json
+  return { value, updatedAtMs, revision: computeOpaqueCasRevision(value, updatedAtMs) }
 }
 
 function wrapStorageError(caught: unknown, scopeKey?: string): never {
-  if (isAttemptConflictError(caught) || isCheckpointWriteError(caught)) {
+  if (isCheckpointWriteError(caught)) {
     throw caught
   }
   throw new CheckpointWriteError('SQLite journal storage operation failed.', {
@@ -253,33 +276,36 @@ async function openNodeSqliteDatabase(path: string): Promise<NodeSqliteDatabaseL
   return new mod.DatabaseSync(path)
 }
 
-function listNodeRows<Payload, Output>(
+function listNodeRows(
   conn: NodeSqliteDatabaseLike,
   tableName: string,
   prefix: string,
-): readonly JournalRecord<Payload, Output>[] {
+): readonly CasKvEntry[] {
   const stmt =
     prefix === ''
-      ? conn.prepare(`SELECT scope_key, record_json FROM "${tableName}" ORDER BY scope_key ASC`)
+      ? conn.prepare(
+          `SELECT scope_key, record_json, updated_at_ms FROM "${tableName}" ORDER BY scope_key ASC`,
+        )
       : conn.prepare(
-          `SELECT scope_key, record_json FROM "${tableName}" WHERE instr(CAST(scope_key AS BLOB), CAST(? AS BLOB)) = 1 ORDER BY scope_key ASC`,
+          `SELECT scope_key, record_json, updated_at_ms FROM "${tableName}" WHERE instr(CAST(scope_key AS BLOB), CAST(? AS BLOB)) = 1 ORDER BY scope_key ASC`,
         )
   if (typeof stmt.all !== 'function') {
     throw new CheckpointWriteError('SQLite statement does not support all() for list().')
   }
   const rows = prefix === '' ? stmt.all() : stmt.all(prefix)
-  const records: JournalRecord<Payload, Output>[] = []
+  const entries: CasKvEntry[] = []
   for (const row of rows) {
-    const scopeKey = readStringColumn(row, 'scope_key')
-    const raw = readStringColumn(row, 'record_json')
-    if (scopeKey === undefined || raw === undefined) {
+    const key = readStringColumn(row, 'scope_key')
+    const value = readStringColumn(row, 'record_json')
+    const updatedAtMs = readNumberColumn(row, 'updated_at_ms')
+    if (key === undefined || value === undefined || updatedAtMs === undefined) {
       throw new CheckpointWriteError(
-        'Persisted SQLite journal row is missing scope_key or record_json.',
+        'Persisted SQLite journal row is missing scope_key, record_json, or updated_at_ms.',
       )
     }
-    records.push(decodeJournalRecord<Payload, Output>(scopeKey, raw))
+    entries.push({ key, value, revision: computeOpaqueCasRevision(value, updatedAtMs) })
   }
-  return records
+  return entries
 }
 
 function resolveNodeSqliteConfig(options: NodeSqliteJournalStoreOptions) {
@@ -298,32 +324,71 @@ function resolveNodeSqliteConfig(options: NodeSqliteJournalStoreOptions) {
   return { tableName, busyTimeoutMs, isMemoryPath, durability }
 }
 
-function verifyStoredRecord(
+function writeNodeRow(
   conn: NodeSqliteDatabaseLike,
   tableName: string,
-  scopeKey: string,
-  encoded: string,
-): void {
-  if (readRawRow(conn, tableName, scopeKey) !== encoded) {
-    throw new CheckpointWriteError('SQLite failed to persist the journal record.', { scopeKey })
+  key: string,
+  current: StoredSqliteRow | null,
+  value: string,
+  nowMs: number | undefined,
+): CasResult {
+  const baseNow = typeof nowMs === 'number' && Number.isInteger(nowMs) ? nowMs : Date.now()
+  const updatedAtMs =
+    current !== null && baseNow <= current.updatedAtMs ? current.updatedAtMs + 1 : baseNow
+  if (current === null) {
+    conn
+      .prepare(
+        `INSERT INTO "${tableName}" (scope_key, record_json, updated_at_ms) VALUES (?, ?, ?)`,
+      )
+      .run(key, value, updatedAtMs)
+  } else {
+    conn
+      .prepare(`UPDATE "${tableName}" SET record_json = ?, updated_at_ms = ? WHERE scope_key = ?`)
+      .run(value, updatedAtMs, key)
   }
+  const stored = readRawRow(conn, tableName, key)
+  if (stored === null || stored.value !== value || stored.updatedAtMs !== updatedAtMs) {
+    throw new CheckpointWriteError('SQLite failed to persist the journal record.', {
+      scopeKey: key,
+    })
+  }
+  return { status: 'committed', revision: stored.revision }
 }
 
-/**
- * Creates a crash-durable `JournalStore` backed by Node's built-in `node:sqlite` (`DatabaseSync`).
- * Configures `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = FULL`, and uses `BEGIN IMMEDIATE`
- * transactions for atomic claim, settlement, and clear operations.
- *
- * @public
- */
-export function createNodeSqliteJournalStore(
-  options: NodeSqliteJournalStoreOptions,
-): NodeSqliteJournalStore {
-  const { tableName, busyTimeoutMs, isMemoryPath, durability } = resolveNodeSqliteConfig(options)
+function executeNodeSqliteCas(
+  conn: NodeSqliteDatabaseLike,
+  tableName: string,
+  key: string,
+  expectedRevision: string | null,
+  value: string | null,
+  casOptions: CasKvMutationOptions | undefined,
+): CasResult {
+  const current = readRawRow(conn, tableName, key)
+  const matches =
+    expectedRevision === null ? current === null : current?.revision === expectedRevision
+  if (!matches) {
+    return { status: 'conflict' }
+  }
+  if (value !== null) {
+    return writeNodeRow(conn, tableName, key, current, value, casOptions?.nowMs)
+  }
+  if (current !== null) {
+    conn.prepare(`DELETE FROM "${tableName}" WHERE scope_key = ?`).run(key)
+    if (readRawRow(conn, tableName, key) !== null) {
+      throw new CheckpointWriteError('SQLite failed to delete the journal record.', {
+        scopeKey: key,
+      })
+    }
+  }
+  return { status: 'committed', revision: null }
+}
+
+/** Creates a crash-durable `CasKv` backed by Node's built-in `node:sqlite` (`DatabaseSync`). @public */
+export function createNodeSqliteCasKv(options: NodeSqliteCasKvOptions): NodeSqliteCasKv {
+  const { tableName, busyTimeoutMs, isMemoryPath } = resolveNodeSqliteConfig(options)
   const ownsDatabase = options.database === undefined
 
   const queue = new SerialQueue()
-  const ownership = resolveNodeSqliteOwnership(options)
   let db: NodeSqliteDatabaseLike | undefined = options.database
   let initialized = false
   let closed = false
@@ -347,106 +412,50 @@ export function createNodeSqliteJournalStore(
   }
 
   return {
-    durability,
-    ownership,
-    read<Payload = unknown, Output = unknown>(
-      scopeKey: string,
-    ): Promise<JournalRecord<Payload, Output> | null> {
+    get(key: string): Promise<CasKvValue | null> {
       return queue.run(async () => {
         try {
-          assertValidScopeKey(scopeKey)
           const conn = await ensureReady()
-          const raw = readRawRow(conn, tableName, scopeKey)
-          return raw === null ? null : decodeJournalRecord<Payload, Output>(scopeKey, raw)
+          const row = readRawRow(conn, tableName, key)
+          return row === null ? null : { value: row.value, revision: row.revision }
         } catch (caught: unknown) {
-          wrapStorageError(caught, scopeKey)
+          wrapStorageError(caught, key)
         }
       })
     },
-    list<Payload = unknown, Output = unknown>(
-      prefix = '',
-    ): Promise<readonly JournalRecord<Payload, Output>[]> {
+    list(prefix: string): Promise<readonly CasKvEntry[]> {
       return queue.run(async () => {
         try {
           const conn = await ensureReady()
-          return listNodeRows<Payload, Output>(conn, tableName, prefix)
+          return listNodeRows(conn, tableName, prefix)
         } catch (caught: unknown) {
           wrapStorageError(caught, prefix || undefined)
         }
       })
     },
-    claim<Payload = unknown, Output = unknown>(
-      request: ClaimRequest<Payload>,
-    ): Promise<JournalRecord<Payload, Output>> {
+    cas(
+      key: string,
+      expectedRevision: string | null,
+      value: string | null,
+      casOptions?: CasKvMutationOptions,
+    ): Promise<CasResult> {
       return queue.run(async () => {
+        let conn: NodeSqliteDatabaseLike
         try {
-          assertValidScopeKey(request.scopeKey)
-          const conn = await ensureReady()
-          return withImmediateTransaction(conn, () => {
-            const raw = readRawRow(conn, tableName, request.scopeKey)
-            const existing = raw === null ? null : decodeJournalRecord(request.scopeKey, raw)
-            const next = computeClaimRecord<Payload, Output>(existing, request)
-            const encoded = serializeCheckedRecord(request.scopeKey, next)
-            conn
-              .prepare(
-                `INSERT INTO "${tableName}" (scope_key, record_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(scope_key) DO UPDATE SET record_json = excluded.record_json, updated_at_ms = excluded.updated_at_ms`,
-              )
-              .run(request.scopeKey, encoded, next.updatedAtMs)
-            verifyStoredRecord(conn, tableName, next.scopeKey, encoded)
-            return next
-          })
+          conn = await ensureReady()
         } catch (caught: unknown) {
-          wrapStorageError(caught, request.scopeKey)
+          wrapStorageError(caught, key)
         }
-      })
-    },
-    settle<Payload = unknown, Output = unknown>(
-      request: SettleRequest<Output>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      return queue.run(async () => {
         try {
-          assertValidScopeKey(request.scopeKey)
-          const conn = await ensureReady()
-          return withImmediateTransaction(conn, () => {
-            const raw = readRawRow(conn, tableName, request.scopeKey)
-            const existing = raw === null ? null : decodeJournalRecord(request.scopeKey, raw)
-            const next = computeSettledRecord<Payload, Output>(existing, request)
-            const encoded = serializeCheckedRecord(request.scopeKey, next)
-            conn
-              .prepare(
-                `UPDATE "${tableName}" SET record_json = ?, updated_at_ms = ? WHERE scope_key = ?`,
-              )
-              .run(encoded, next.updatedAtMs, request.scopeKey)
-            verifyStoredRecord(conn, tableName, next.scopeKey, encoded)
-            return next
-          })
+          return withImmediateTransaction(conn, () =>
+            executeNodeSqliteCas(conn, tableName, key, expectedRevision, value, casOptions),
+          )
         } catch (caught: unknown) {
-          wrapStorageError(caught, request.scopeKey)
-        }
-      })
-    },
-    clear(
-      scopeKey: string,
-      expectedRevision: string,
-      clearOptions?: ClearRecordOptions,
-    ): Promise<void> {
-      return queue.run(async () => {
-        try {
-          assertValidScopeKey(scopeKey)
-          const conn = await ensureReady()
-          withImmediateTransaction(conn, () => {
-            const raw = readRawRow(conn, tableName, scopeKey)
-            const existing = raw === null ? null : decodeJournalRecord(scopeKey, raw)
-            assertCanClearRecord(
-              scopeKey,
-              existing,
-              expectedRevision,
-              clearOptions?.allowQuarantined === true,
-            )
-            conn.prepare(`DELETE FROM "${tableName}" WHERE scope_key = ?`).run(scopeKey)
-          })
-        } catch (caught: unknown) {
-          wrapStorageError(caught, scopeKey)
+          const message =
+            caught instanceof Error && caught.message.trim() !== ''
+              ? caught.message
+              : `SQLite CAS operation outcome is ambiguous for key "${key}".`
+          return { status: 'ambiguous', message, cause: caught }
         }
       })
     },
@@ -462,4 +471,14 @@ export function createNodeSqliteJournalStore(
       })
     },
   }
+}
+
+/** Creates a crash-durable `JournalStore` backed by Node's built-in `node:sqlite`. @public */
+export function createNodeSqliteJournalStore(
+  options: NodeSqliteJournalStoreOptions,
+): NodeSqliteJournalStore {
+  const { durability } = resolveNodeSqliteConfig(options)
+  const casKv = createNodeSqliteCasKv(options)
+  const store = createJournalStore(casKv, resolveNodeSqliteOwnership(options), durability)
+  return { ...store, close: () => casKv.close() }
 }
