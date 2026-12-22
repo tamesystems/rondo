@@ -120,7 +120,7 @@ it('renders one header with glyph, title and Close inspector instead of the Step
   expect(
     ui.container.querySelector('[data-step-id="step_lookup_lot"] [aria-pressed="true"]'),
   ).toBeNull()
-  expect(ui.aside().textContent).toContain('UDO Identity')
+  expect(ui.aside().textContent).toContain('Identity')
 })
 
 it('auto-expands matching sections, announces the match count and clears an unmatched filter', async () => {
@@ -230,7 +230,7 @@ it('renders disclosure sections with non-zero summaries and remembers open secti
   await ui.select('end')
   expect(ui.section('Outputs')?.getAttribute('aria-expanded')).toBe('true')
   await ui.press(ui.aside().querySelector<HTMLElement>('[aria-label="Close inspector"]'))
-  expect(ui.section('UDO Identity')?.getAttribute('aria-expanded')).toBe('true')
+  expect(ui.section('Identity')?.getAttribute('aria-expanded')).toBe('true')
   await ui.select('start')
   expect(ui.section('System values')?.getAttribute('aria-expanded')).toBe('true')
   expect(ui.section('Inputs')?.getAttribute('aria-expanded')).toBe('false')
@@ -248,7 +248,7 @@ it('opens Step and Mappings for a step and shows identity without a selection', 
   }
   expect(ui.aside().textContent).not.toMatch(/\(0\)/)
   await ui.press(ui.aside().querySelector<HTMLElement>('[aria-label="Close inspector"]'))
-  expect(ui.section('UDO Identity')?.getAttribute('aria-expanded')).toBe('true')
+  expect(ui.section('Identity')?.getAttribute('aria-expanded')).toBe('true')
   expect(ui.aside().textContent).toContain('ORCH_260101001')
 })
 

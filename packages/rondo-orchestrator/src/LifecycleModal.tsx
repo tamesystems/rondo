@@ -362,8 +362,8 @@ function renderPublishAndSaveAsCards(options: {
       </div>
 
       <div mix={cardBox}>
-        <div mix={subTitle}>Save as a new UDO copy</div>
-        <Field id="lc-saveas-name" label="New UDO name">
+        <div mix={subTitle}>Save as a new copy</div>
+        <Field id="lc-saveas-name" label="New name">
           <div mix={inlineActionRow}>
             <div mix={growField}>
               <TextInput
@@ -402,7 +402,7 @@ function renderPublishAndSaveAsCards(options: {
                 })
               }
             >
-              Save As Copy
+              Save as a copy
             </Button>
           </div>
         </Field>
@@ -540,7 +540,7 @@ function renderLifecycleActionsTab(options: {
               )
             }
           >
-            Reserve UDO
+            Reserve
           </Button>
           <Button
             size="sm"
@@ -1600,7 +1600,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
     const id = workbenchDocumentIdentity(props.doc)
     return (
       <ModalDialog
-        title={`UDO lifecycle & OMW — ${id.name}`}
+        title={`Lifecycle and publishing — ${id.name}`}
         size="xl"
         onCancel={props.onClose}
         footer={
@@ -1611,7 +1611,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
       >
         <div mix={stackCol}>
           <SegmentedControl<ModalTab>
-            ariaLabel="Lifecycle & OMW views"
+            ariaLabel="Lifecycle and publishing views"
             fullWidth
             value={st.tab}
             options={[

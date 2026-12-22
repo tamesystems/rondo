@@ -163,6 +163,7 @@ describe('unmapped badges on unselected steps', () => {
       getStepInputs: async () => Promise.reject(new Error('AIS said no')),
     })
     expect(ui.container.textContent).toContain('Unmapped counts are incomplete')
+    await ui.press(ui.button('Show error details'))
     expect(ui.container.textContent).toContain('AIS said no')
   })
 })

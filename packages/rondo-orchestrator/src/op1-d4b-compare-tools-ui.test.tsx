@@ -51,7 +51,7 @@ async function compare(source: StudioReadClient, target?: StudioReadClient) {
   )
   root.flush()
   await settle()
-  await press('Lifecycle & OMW')
+  await press('Lifecycle and publishing')
   await press('Compare environments')
 }
 
@@ -199,7 +199,7 @@ it('launches native tools at the safe home origin and opens Scheduler and both Z
     expect(button('Upload Studio ZIP')).toBeDefined()
     await press('Close')
   }
-  await press('Lifecycle & OMW')
+  await press('Lifecycle and publishing')
   expect(button('Reserve & Save').getAttribute('aria-pressed')).toBe('true')
 })
 

@@ -132,7 +132,7 @@ async function mountStudio(opts: MountOptions = {}) {
       await settle()
     },
     async saveToStudio() {
-      await this.press(button('Lifecycle & OMW', container))
+      await this.press(button('Lifecycle and publishing', container))
       await this.press(button('Save to Studio', container))
       await this.press(button('Close', container))
       return savedSnapshots.at(-1)!

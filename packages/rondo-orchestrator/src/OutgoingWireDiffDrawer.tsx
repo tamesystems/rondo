@@ -2,6 +2,7 @@ import { css, on, type Handle } from 'remix/component'
 
 import {
   button,
+  capitalize,
   color,
   DetailDrawer,
   font,
@@ -20,7 +21,6 @@ import {
 } from './graph-ir.ts'
 import {
   currentWireSnapshot,
-  diffWorkbenchDocEntries,
   outgoingWireDiffs,
   workbenchDocumentIdentity,
   type WorkbenchDoc,
@@ -40,6 +40,25 @@ const KIND_LABEL: Record<WireTreeDiffKind, string> = {
   added: 'Added',
   removed: 'Removed',
   changed: 'Changed',
+}
+
+const PATH_NOUNS: Record<string, string> = {
+  orchestrationSteps: 'step',
+  inputTypes: 'input',
+  shortDesc: 'short description',
+}
+
+/** `orchestrationSteps[0].name` reads as "Step 1 name"; list positions count from one. */
+function wireLabel(segments: WireTreeDiffEntry['segments']): string {
+  const words = segments.map((segment, index) => {
+    if (typeof segment === 'number') {
+      return String(segment + 1)
+    }
+    const spaced = segment.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase()
+    const listed = typeof segments[index + 1] === 'number'
+    return PATH_NOUNS[segment] ?? (listed ? spaced.replace(/s$/, '') : spaced)
+  })
+  return capitalize(words.join(' '))
 }
 
 /** Replaces masked values and anything stored under a secret-looking name, at any depth. */
@@ -103,7 +122,6 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
     const diffs = outgoingWireDiffs(doc)
     const before = redact(doc.server.snapshot, false)
     const after = redact(wire, false)
-    const semantic = diffWorkbenchDocEntries(doc).length
     const kept = extractKeptAsSavedEntries(doc.family, wire).length
     return (
       <DetailDrawer
@@ -123,9 +141,6 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
           </>
         }
       >
-        <p mix={meta}>
-          Base fingerprint <code mix={mono}>{identity.baseFingerprint}</code>
-        </p>
         {diffs.length === 0 ? (
           <p mix={muted}>No outgoing wire changes</p>
         ) : (
@@ -134,13 +149,16 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
               <StatusBadge
                 tone="warning"
                 icon="alert"
-                label={`${plural(diffs.length, 'outgoing wire change')}, ${plural(semantic, { one: 'summary entry', other: 'summary entries' })}`}
+                label={plural(diffs.length, 'outgoing wire change')}
               />
             </div>
             <ul mix={list}>
               {diffs.map((diff) => (
                 <li key={diff.path} data-wire-path={diff.path} mix={row}>
-                  <strong>{KIND_LABEL[diff.kind]}</strong> <code mix={mono}>{diff.path}</code>
+                  <strong>{wireLabel(diff.segments)}</strong>
+                  <div mix={meta}>
+                    {KIND_LABEL[diff.kind]} <code mix={mono}>{diff.path}</code>
+                  </div>
                   <div mix={meta}>Before: {preview(before, diff.segments)}</div>
                   <div mix={meta}>After: {preview(after, diff.segments)}</div>
                 </li>
@@ -148,7 +166,7 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
             </ul>
           </>
         )}
-        <p mix={meta}>Kept as saved: {kept}</p>
+        <p mix={meta}>{plural(kept, 'setting')} kept as saved</p>
         {onOpenDiffAndSource ? (
           <div>
             <button type="button" mix={[button.secondary, on('click', onOpenDiffAndSource)]}>
@@ -156,6 +174,10 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
             </button>
           </div>
         ) : null}
+        <details mix={meta}>
+          <summary>Technical details</summary>
+          Base fingerprint <code mix={mono}>{identity.baseFingerprint}</code>
+        </details>
       </DetailDrawer>
     )
   }

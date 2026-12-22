@@ -35,6 +35,18 @@ function waitPastClickSuppression(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 100))
 }
 
+function findExact(container: HTMLElement, text: string): HTMLButtonElement | undefined {
+  return Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+    (b) => b.textContent?.trim() === text,
+  )
+}
+
+function clickExact(container: HTMLElement, text: string): void {
+  const btn = findExact(container, text)
+  expect(btn, `Expected button "${text}"`).toBeDefined()
+  btn?.click()
+}
+
 function clickButton(container: HTMLElement, text: string, role?: 'tab'): void {
   const selector = role ? `button[role="${role}"]` : 'button'
   const btn = Array.from(container.querySelectorAll<HTMLButtonElement>(selector)).find((b) =>
@@ -174,7 +186,7 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     clickButton(container, '+ Rule')
     await flushMicrotasks()
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
 
     // Switch to Diff & Source tab and toggle Mermaid / XState v6 JSON views
     clickButton(container, 'Diff & Source', 'tab')
@@ -447,7 +459,7 @@ describe('<OrchestratorStudio />', () => {
       container: HTMLElement,
       root: ReturnType<typeof createRoot>,
     ): Promise<void> {
-      clickButton(container, 'Lifecycle & OMW')
+      clickButton(container, 'Lifecycle and publishing')
       await flushMicrotasks()
       root.flush()
       clickButton(container, 'Save to Studio')
@@ -651,21 +663,21 @@ describe('<OrchestratorStudio />', () => {
     )
     addBtn?.click()
     await flushMicrotasks()
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
 
     const undoBtn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Undo',
     )
     undoBtn?.click()
     await flushMicrotasks()
-    expect(container.textContent).not.toContain('1 Local Change(s)')
+    expect(container.textContent).not.toContain('1 local change')
 
     const redoBtn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Redo',
     )
     redoBtn?.click()
     await flushMicrotasks()
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
 
     // Export Git review bundle
     const exportBtn = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -690,17 +702,17 @@ describe('<OrchestratorStudio />', () => {
     expect(container.querySelector('[data-data-request-columns]')).not.toBeNull()
     expect(container.textContent).toContain('PQOH')
 
-    // Open Lifecycle & OMW modal, reserve UDO, and inspect OMW checklist
+    // Open Lifecycle and publishing modal, reserve UDO, and inspect OMW checklist
     const lcBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Lifecycle & OMW'),
+      b.textContent?.includes('Lifecycle and publishing'),
     )
     lcBtn?.click()
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).toContain('Save to EnterpriseOne')
 
-    const reserveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Reserve UDO'),
+    const reserveBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Reserve',
     )
     reserveBtn?.click()
     await flushMicrotasks()
@@ -1102,13 +1114,13 @@ describe('<OrchestratorStudio />', () => {
     clickButton(container, '+ Report')
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
     expect(container.textContent).toContain('New Report Step')
 
-    clickButton(container, 'Lifecycle & OMW')
+    clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Reserve UDO')
+    clickExact(container, 'Reserve')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
@@ -1118,10 +1130,10 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
     // Unsaved draft step and local-change badge MUST still be present after Reserve!
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
     expect(container.textContent).toContain('New Report Step')
 
-    // 2. Switch to Data Requests (non-ORCH), open Lifecycle & OMW, and Save to Studio
+    // 2. Switch to Data Requests (non-ORCH), open Lifecycle and publishing, and Save to Studio
     const select = container.querySelector<HTMLSelectElement>('#orch-component-type')
     expect(select).not.toBeNull()
     if (select) {
@@ -1134,10 +1146,10 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).toContain('Table or view')
     expect(container.textContent).toContain('Save the rows as')
 
-    clickButton(container, 'Lifecycle & OMW')
+    clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Reserve UDO')
+    clickExact(container, 'Reserve')
     await flushMicrotasks()
     root.flush()
     clickButton(container, 'Save to Studio')
@@ -1176,7 +1188,7 @@ describe('<OrchestratorStudio />', () => {
     root.flush()
 
     expect(container.textContent).toContain('read-only inspection mode')
-    clickButton(container, 'Lifecycle & OMW')
+    clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).toContain('Read-only UDO family')
@@ -1185,7 +1197,7 @@ describe('<OrchestratorStudio />', () => {
       b.textContent?.includes('Save to Studio'),
     )
     const reserveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent?.includes('Reserve UDO'),
+      (b) => b.textContent?.trim() === 'Reserve',
     )
     expect(saveBtn?.disabled).toBe(true)
     expect(reserveBtn?.disabled).toBe(true)
@@ -1230,13 +1242,13 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).not.toContain('Baseline Conflict')
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
 
     // Click "Reset Draft" -> edits clear back to server baseline
     clickButton(container, 'Reset Draft')
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).not.toContain('1 Local Change(s)')
+    expect(container.textContent).not.toContain('1 local change')
   })
 
   it('supports Start/End canvas selection, uniform non-ORCH Undo/Redo + wire diff, and ticket-gated async lifecycle replies', async () => {
@@ -1280,10 +1292,10 @@ describe('<OrchestratorStudio />', () => {
     expect(startBtn?.getAttribute('aria-pressed')).toBe('false')
 
     // 2. Start Reserve UDO on orchestration, close modal & switch family BEFORE Reserve resolves -> stale reply must be ignored!
-    clickButton(container, 'Lifecycle & OMW')
+    clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Reserve UDO')
+    clickExact(container, 'Reserve')
     await flushMicrotasks()
     clickButton(container, 'Close')
     await flushMicrotasks()
@@ -1329,7 +1341,7 @@ describe('<OrchestratorStudio />', () => {
     }
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
 
     // Check Diff & Source shows exact wire diff for Data Request
     clickButton(container, 'Diff & Source', 'tab')
@@ -1349,7 +1361,7 @@ describe('<OrchestratorStudio />', () => {
     undoBtn?.click()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).not.toContain('1 Local Change(s)')
+    expect(container.textContent).not.toContain('1 local change')
   })
 })
 

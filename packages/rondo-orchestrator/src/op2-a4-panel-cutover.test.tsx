@@ -713,7 +713,7 @@ describe('op2-a4-panel-cutover', () => {
     expect(wfProcess?.value).toBe('K03BCRED')
     setInputValue(wfProcess!, 'K03BNEW')
     await settle(60)
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
 
     // 2. Widget -> WidgetEditor (JET unavailable offline, Sample data in Preview)
     setSelectValue(familySelect!, 'widget')
@@ -739,7 +739,7 @@ describe('op2-a4-panel-cutover', () => {
     expect(connRole?.disabled).toBe(false)
     setInputValue(connRole!, 'PLANT_OPS')
     await settle(60)
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
 
     // 4. JET Development -> read-only inspection mode with Save/Reserve disabled
     setSelectValue(familySelect!, 'jet_development')
@@ -748,7 +748,7 @@ describe('op2-a4-panel-cutover', () => {
     expect(container.querySelectorAll('[data-component-editor-surface]')).toHaveLength(0)
 
     const lcBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('Lifecycle & OMW'),
+      b.textContent?.includes('Lifecycle and publishing'),
     )
     expect(lcBtn).toBeDefined()
     lcBtn!.click()
@@ -759,7 +759,7 @@ describe('op2-a4-panel-cutover', () => {
       b.textContent?.includes('Save to Studio'),
     )
     const reserveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent?.includes('Reserve UDO'),
+      (b) => b.textContent?.trim() === 'Reserve',
     )
     expect(saveBtn?.disabled).toBe(true)
     expect(reserveBtn?.disabled).toBe(true)

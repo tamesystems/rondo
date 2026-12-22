@@ -477,7 +477,7 @@ describe('live-env-compare acceptance tests', () => {
     await flushMicrotasks()
     studioRoot.flush()
 
-    clickButton(studioContainer, 'Lifecycle & OMW')
+    clickButton(studioContainer, 'Lifecycle and publishing')
     await flushMicrotasks()
     clickButton(studioContainer, 'Compare environments')
     await flushMicrotasks()

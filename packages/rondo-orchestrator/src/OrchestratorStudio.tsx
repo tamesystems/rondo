@@ -18,6 +18,7 @@ import {
   font,
   Icon,
   ModalDialog,
+  plural,
   requestRender,
   SegmentedControl,
   segmentedPanelId,
@@ -342,6 +343,7 @@ interface ConnectionScope {
   cache: ResourceCache
   analysisCache: OrchestrationAnalysisCache
   stepInputsCache: StepInputsCache
+  stepInputsErrorShown?: string | undefined
   error?: string | undefined
   notice?: { readonly tone: Tone; readonly headline: string; readonly detail: string } | undefined
   versionInfo?: StudioVersionInfo | undefined
@@ -2225,7 +2227,7 @@ function renderFlowOrComponentTab(options: {
           guidance="The draft or inputs changed. Start a new run to refresh the trace or debugger."
         />
       ) : null}
-      {renderStepInputsFailure(st, client, draft, doc.stepIndex)}
+      {renderStepInputsFailure(st, client, draft, doc, onRender)}
       {renderAddStepTray(st, onRender)}
       {renderFlowDebuggerPanel(st, doc, dbg, dbgSnap, onRender)}
       <FlowCanvas
@@ -2679,16 +2681,35 @@ function renderStepInputsFailure(
   st: StudioWorkbenchState,
   client: StudioReadClient,
   draft: OrchestrationDocument,
-  stepIndex: OrchestrationWorkbenchDoc['stepIndex'],
+  doc: OrchestrationWorkbenchDoc,
+  onRender: () => void,
 ): RemixNode {
-  for (const [step] of stepNodeKeyMap(draft, stepIndex)) {
-    const error = step.udoName && st.stepInputsCache.errorFor(client, step.udoName)
+  // The inspector reports the selected step's failure itself.
+  const selected = findStepBySelection(doc, draft)?.udoName
+  for (const [step] of stepNodeKeyMap(draft, doc.stepIndex)) {
+    const { udoName } = step
+    const error = udoName !== selected && udoName && st.stepInputsCache.errorFor(client, udoName)
     if (error) {
+      const open = st.stepInputsErrorShown === udoName
       return (
         <Banner
           tone="warning"
           headline="Unmapped counts are incomplete"
-          guidance={`Could not load inputs for ${step.udoName}: ${error}`}
+          guidance={`Couldn't load inputs for ${step.name} from JD Edwards. Unmapped counts may be missing.`}
+          note={open ? error : undefined}
+          action={
+            <Button
+              size="sm"
+              variant="ghost"
+              ariaExpanded={open}
+              onPress={() => {
+                st.stepInputsErrorShown = open ? undefined : udoName
+                onRender()
+              }}
+            >
+              {open ? 'Hide error details' : 'Show error details'}
+            </Button>
+          }
         />
       )
     }
@@ -2805,14 +2826,8 @@ interface TabDescriptor {
   readonly id: StudioTab
   readonly label: string
   readonly count?: string | undefined
+  readonly title?: string | undefined
   readonly alert?: boolean | undefined
-}
-
-function formatImpactCount(depCount: number, usagesCount: number): string | undefined {
-  if (usagesCount > 0) {
-    return `${depCount}·${usagesCount}S`
-  }
-  return depCount > 0 ? String(depCount) : undefined
 }
 
 function formatDiffTabBadge(diffsCount: number, lintCount: number): string | undefined {
@@ -2833,12 +2848,18 @@ function buildTabLabels(
   const usagesCount = orchDraft ? traceOrchestrationImpact(orchDraft, stacks).length : 0
   const diffsCount = diffWorkbenchDocEntries(doc).length
   const lintCount = orchDraft ? lintOrchestrationDocument(orchDraft, effectiveDeps).length : 0
-  const impactCount = formatImpactCount(effectiveDeps.length, usagesCount)
+  const impactTotal = effectiveDeps.length + usagesCount
+  const impactTitle = `${plural(effectiveDeps.length, { one: 'dependency', other: 'dependencies' })}, ${plural(usagesCount, 'Stack usage')}`
   const diffBadge = formatDiffTabBadge(diffsCount, lintCount)
   const isComponentDoc = doc.family !== 'orchestration'
   return [
     { id: 'flow', label: isComponentDoc ? 'Editor' : 'Flow' },
-    { id: 'impact', label: 'Impact', count: impactCount },
+    {
+      id: 'impact',
+      label: 'Impact',
+      count: impactTotal > 0 ? String(impactTotal) : undefined,
+      title: impactTitle,
+    },
     { id: 'test', label: 'Test' },
     {
       id: 'diff',
@@ -2918,7 +2939,7 @@ function renderDocumentActions(options: {
       </Button>
       {diffs.length > 0 && doc.editable ? (
         <>
-          <StatusBadge tone="warning" icon="alert" label={`${diffs.length} Local Change(s)`} />
+          <StatusBadge tone="warning" icon="alert" label={plural(diffs.length, 'local change')} />
           <Button
             size="sm"
             variant="secondary"
@@ -2982,7 +3003,7 @@ function renderDocumentActions(options: {
           onRender()
         }}
       >
-        Lifecycle & OMW
+        Lifecycle and publishing
       </Button>
       <Button
         size="sm"
@@ -3265,6 +3286,7 @@ function renderStudioTabStrip(
         value: tab.id,
         label: tab.label,
         badge: tab.count,
+        title: tab.title,
         badgeAlert: tab.alert,
       }))}
       onChange={(nextTab) => {

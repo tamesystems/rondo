@@ -254,7 +254,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     expect(stepNames(container)).toHaveLength(3)
     const submittedThird = stepNames(container)[2]
 
-    clickButton(container, 'Lifecycle & OMW')
+    clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     clickButton(container, 'Save to Studio')
     await flushMicrotasks()
@@ -278,7 +278,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     expect(afterReply).toEqual(['B', 'A', submittedThird, newStepName])
     expect(afterReply.filter((name) => name === newStepName)).toHaveLength(1)
     expect(container.textContent).not.toContain('Baseline Conflict')
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
   })
 
   it('keeps the newer insert on top of the saved snapshot instead of reverting the save', async () => {
@@ -292,7 +292,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     await flushMicrotasks()
     expect(stepNames(container)).toEqual(['B', 'A'])
 
-    clickButton(container, 'Lifecycle & OMW')
+    clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     clickButton(container, 'Save to Studio')
     await flushMicrotasks()
@@ -322,7 +322,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     await flushMicrotasks()
     expect(stepNames(container)).toEqual(['B', 'A'])
 
-    clickButton(container, 'Lifecycle & OMW')
+    clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     clickButton(container, 'Save to Studio')
     await flushMicrotasks()
@@ -364,7 +364,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     await flushMicrotasks()
     expect(stepNames(container)).toEqual(['B', 'A'])
 
-    clickButton(container, 'Lifecycle & OMW')
+    clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     clickButton(container, 'Save to Studio')
     await flushMicrotasks()
@@ -399,7 +399,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     await flushMicrotasks()
     clickButtonByLabel(container, 'Move A down')
     await flushMicrotasks()
-    clickButton(container, 'Lifecycle & OMW')
+    clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     clickButton(container, 'Save to Studio')
     await flushMicrotasks()

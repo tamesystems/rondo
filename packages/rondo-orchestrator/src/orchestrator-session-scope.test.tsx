@@ -42,6 +42,12 @@ function findButton(
   )
 }
 
+function findExact(container: HTMLElement, text: string): HTMLButtonElement | undefined {
+  return Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+    (b) => b.textContent?.trim() === text,
+  )
+}
+
 function clickButton(container: HTMLElement, text: string, role?: 'tab'): void {
   const btn = findButton(container, text, role)
   expect(btn, `Expected button "${text}"`).toBeDefined()
@@ -210,7 +216,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     clickButton(container, '+ Rule')
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
 
     clickButton(container, 'Save Draft')
     await flushMicrotasks()
@@ -227,8 +233,8 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     expect(savedBefore).toBeDefined()
     expect(savedBefore?.patches.length).toBeGreaterThan(0)
 
-    // Open Lifecycle & OMW and verify every write action is disabled/read-only (never sandbox writer)
-    clickButton(container, 'Lifecycle & OMW')
+    // Open Lifecycle and publishing and verify every write action is disabled/read-only (never sandbox writer)
+    clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     root.flush()
 
@@ -236,11 +242,11 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     expect(container.textContent).not.toContain('Writes Permitted')
     expect(container.textContent).not.toContain('SANDBOX')
 
-    const reserveBtn = findButton(container, 'Reserve UDO')
+    const reserveBtn = findExact(container, 'Reserve')
     const saveBtn = findButton(container, 'Save to Studio')
     const unreserveBtn = findButton(container, 'Unreserve')
     const publishBtn = findButton(container, 'Request Publication')
-    const saveAsBtn = findButton(container, 'Save As Copy')
+    const saveAsBtn = findButton(container, 'Save as a copy')
     expect(reserveBtn?.disabled).toBe(true)
     expect(saveBtn?.disabled).toBe(true)
     expect(unreserveBtn?.disabled).toBe(true)
@@ -257,7 +263,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
 
     expect(container.textContent).not.toContain('Saved ORCH_LiveReadOnly')
     expect(container.textContent).not.toContain('Reserved ORCH_LiveReadOnly')
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
     const savedAfter = loadScopedDraft(scope)
     expect(savedAfter).toEqual(savedBefore)
   })
@@ -323,11 +329,11 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     expect(container.textContent).toContain('9.2.26.1')
     expect(container.textContent).toContain('Read-Only')
 
-    // Verify security & monitorUrl in Inspector no-selection UDO Identity view
+    // Verify security & monitorUrl in Inspector no-selection Identity view
     container.querySelector<HTMLElement>('[aria-label="Close inspector"]')?.click()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('UDO Identity')
+    expect(container.textContent).toContain('Identity')
     expect(container.textContent).toContain('Publish')
     expect(
       container.querySelector(
@@ -441,11 +447,11 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     expect(container.textContent).not.toContain('Client A studio load failed')
     expect(container.textContent).not.toContain('Exported Git review bundle')
 
-    // Inspector no-selection UDO Identity on Client B must NOT show Client A's security badges or monitorUrl
+    // Inspector no-selection Identity on Client B must NOT show Client A's security badges or monitorUrl
     container.querySelector<HTMLElement>('[aria-label="Close inspector"]')?.click()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('UDO Identity')
+    expect(container.textContent).toContain('Identity')
     expect(container.textContent).not.toContain('Publish')
     expect(container.querySelector('a[href*="client-a.example.invalid"]')).toBeNull()
 
@@ -593,9 +599,9 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     clickButton(container, '+ BSFN')
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('1 local change')
 
-    clickButton(container, 'Lifecycle & OMW')
+    clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     root.flush()
     clickButton(container, 'Save to Studio')

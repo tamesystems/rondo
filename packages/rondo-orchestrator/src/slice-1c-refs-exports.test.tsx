@@ -173,7 +173,7 @@ it('filters UDO inputs, outputs and identity separately', async () => {
   await ui.selectStart()
   const inputs = await ui.filter('BranchPlant')
   expect(inputs.textContent).toContain('BranchPlant')
-  expect(inputs.textContent).not.toMatch(/ItemNumber|UDO Identity|DocumentNumber/)
+  expect(inputs.textContent).not.toMatch(/ItemNumber|Identity|DocumentNumber/)
   ui.container.querySelector<HTMLElement>('[data-flow-node="end"] button')!.click()
   const outputs = await ui.filter('DocumentNumber')
   expect(outputs.textContent).toContain('DocumentNumber')

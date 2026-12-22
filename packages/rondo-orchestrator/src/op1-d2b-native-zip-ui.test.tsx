@@ -56,7 +56,7 @@ async function studio(
   await settle()
 }
 async function openZip() {
-  await press('Lifecycle & OMW')
+  await press('Lifecycle and publishing')
   await press('Studio ZIP')
 }
 
@@ -65,7 +65,7 @@ it('distinguishes Git review JSON from Studio ZIP and reports unavailable sandbo
   expect(button('Export Git review bundle').title).toBe(
     'Review changes in Git using a JSON file. Studio cannot import this file.',
   )
-  expect(button('Lifecycle & OMW').title).toContain('Studio ZIP archive')
+  expect(button('Lifecycle and publishing').title).toContain('Studio ZIP archive')
   await openZip()
   expect(container.textContent).toContain(
     'Transfer objects between EnterpriseOne Studio environments using a ZIP archive.',

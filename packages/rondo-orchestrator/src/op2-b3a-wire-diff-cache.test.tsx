@@ -104,7 +104,7 @@ describe('OutgoingWireDiffDrawer', () => {
     expect(view.querySelector('[data-wire-path="shortDesc"]')?.textContent).toMatch(
       /Changed.*shortDesc.*Old text.*New text/,
     )
-    expect(text).toContain('Kept as saved: 1')
+    expect(text).toContain('1 setting kept as saved')
     click(view, 'Inspect in Diff & Source')
     expect(onOpenDiffAndSource).toHaveBeenCalledTimes(1)
     click(view, 'Continue to Lifecycle & Save')

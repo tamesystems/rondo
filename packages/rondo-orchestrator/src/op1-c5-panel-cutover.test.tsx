@@ -1028,7 +1028,7 @@ describe('op1-c5-panel-cutover', () => {
     expect(intervalInput).not.toBeNull()
     setInputValue(intervalInput!, '60')
     await settle(60)
-    expect(container.textContent).toContain('2 Local Change(s)')
+    expect(container.textContent).toContain('2 local changes')
 
     // Select jet_development -> read-only inspection mode with write controls disabled
     setSelectValue(familySelect!, 'jet_development')
@@ -1037,7 +1037,7 @@ describe('op1-c5-panel-cutover', () => {
     expect(container.querySelectorAll('[data-component-editor-surface]')).toHaveLength(0)
 
     const lcBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('Lifecycle & OMW'),
+      b.textContent?.includes('Lifecycle and publishing'),
     )
     expect(lcBtn).toBeDefined()
     lcBtn!.click()
@@ -1048,7 +1048,7 @@ describe('op1-c5-panel-cutover', () => {
       b.textContent?.includes('Save to Studio'),
     )
     const reserveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent?.includes('Reserve UDO'),
+      (b) => b.textContent?.trim() === 'Reserve',
     )
     expect(saveBtn?.disabled).toBe(true)
     expect(reserveBtn?.disabled).toBe(true)

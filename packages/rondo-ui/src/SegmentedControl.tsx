@@ -8,6 +8,8 @@ export interface SegmentedOption<T extends string> {
   readonly disabled?: boolean | undefined
   readonly badge?: number | string | undefined
   readonly badgeAlert?: boolean | undefined
+  /** Tooltip and accessible description, such as the breakdown behind a badge. */
+  readonly title?: string | undefined
   readonly panelId?: string | undefined
 }
 
@@ -153,6 +155,7 @@ export function SegmentedControl<T extends string>(handle: Handle<SegmentedContr
               key={opt.value}
               id={aria.tabId}
               type="button"
+              title={opt.title}
               role={itemRole}
               tabIndex={aria.tabIndex}
               disabled={opt.disabled === true}

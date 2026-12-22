@@ -1240,7 +1240,7 @@ function renderUdoIdentityCard(
   query: string | undefined,
 ): RemixNode {
   const security = verifiedSecurity(access)
-  const label = `UDO Identity ${identity.omwObjectName} Sys ${identity.productCode} ${formatLifecycleLabel(identity.lifecycle)}`
+  const label = `Identity ${identity.omwObjectName} Sys ${identity.productCode} ${formatLifecycleLabel(identity.lifecycle)}`
   if (!queryMatcher(query)(label)) {
     return null
   }
@@ -1408,7 +1408,7 @@ function renderReadOnlySelectedStepBody(props: InspectorProps, step: Orchestrati
 }
 
 function identitySection(body: RemixNode): ShellSection {
-  return { id: 'identity', title: 'UDO Identity', matches: body === null ? 0 : 1, body }
+  return { id: 'identity', title: 'Identity', matches: body === null ? 0 : 1, body }
 }
 
 export interface ComponentInspectorProps extends InspectorShellProps {

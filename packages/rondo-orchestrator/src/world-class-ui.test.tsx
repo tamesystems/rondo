@@ -172,8 +172,8 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     await flushMicrotasks()
     expect(container.textContent).toContain('Applied AI blueprint')
 
-    // W4: Open Lifecycle & OMW → Compare environments → Compare Closure
-    clickButton(container, 'Lifecycle & OMW')
+    // W4: Open Lifecycle and publishing → Compare environments → Compare Closure
+    clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     clickButton(container, 'Compare environments')
     await flushMicrotasks()

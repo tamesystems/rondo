@@ -21,7 +21,7 @@ const security = {
   reserveAuthority: true,
   publishAuthority: true,
 }
-const labels = ['Reserve UDO', 'Save to Studio', 'Unreserve', 'Save As Copy', 'Request Publication']
+const labels = ['Reserve', 'Save to Studio', 'Unreserve', 'Save as a copy', 'Request Publication']
 let root: ReturnType<typeof createRoot>
 let container: HTMLElement
 beforeEach(() => {
@@ -137,7 +137,7 @@ it('blocks Studio writes while checking permissions and after a rejected check',
   const inspector = () =>
     container.querySelector('aside[aria-label="Step and Orchestration Inspector"]')?.textContent
   expect(inspector()).toContain('Checking your permissions in JD Edwards.')
-  await press('Lifecycle & OMW')
+  await press('Lifecycle and publishing')
   expect(enabled()).toEqual([])
   pending.reject(new Error('unavailable'))
   await settle()
@@ -155,18 +155,18 @@ it('shows role denial in Studio and disables every write for a disabled object t
   expect(
     container.querySelector('aside[aria-label="Step and Orchestration Inspector"]')?.textContent,
   ).toContain(reason)
-  await press('Lifecycle & OMW')
+  await press('Lifecycle and publishing')
   expect(enabled()).toEqual([])
   expect(container.querySelector('dialog')?.textContent).toContain(reason)
 })
 it('changes the primary action and gates every write by lifecycle and authority', async () => {
   const { show } = await modal()
   show('shared')
-  expect(enabled()).toEqual(['Reserve UDO', 'Save As Copy'])
-  expect(button('Reserve UDO').className).toBe(button('Reference').className)
+  expect(enabled()).toEqual(['Reserve', 'Save as a copy'])
+  expect(button('Reserve').className).toBe(button('Reference').className)
   expect(button('Save to Studio').title).toContain('Reserve the shared object')
   show('shared', { ...security, reserveAuthority: false })
-  expect(enabled()).toEqual(['Save As Copy'])
+  expect(enabled()).toEqual(['Save as a copy'])
   show('reserved')
   await type('#lc-approver-note', 'Ready for review')
   show('shared')
@@ -181,7 +181,7 @@ it('changes the primary action and gates every write by lifecycle and authority'
   show('reserved', { ...security, createAuthority: false })
   expect(enabled()).toEqual(['Unreserve', 'Request Publication'])
   show('reserved', { ...security, reserveAuthority: false, publishAuthority: false })
-  expect(enabled()).toEqual(['Save to Studio', 'Save As Copy'])
+  expect(enabled()).toEqual(['Save to Studio', 'Save as a copy'])
   show('reserved', null)
   expect(enabled()).toEqual([])
   show('reserved', { ...security, udoType: 'SREQ' })
@@ -190,7 +190,7 @@ it('changes the primary action and gates every write by lifecycle and authority'
   expect(enabled()).toEqual([])
   expect(container.textContent).toContain('Wait for approval before making changes.')
   show('inactive')
-  expect(enabled()).toEqual(['Save As Copy'])
+  expect(enabled()).toEqual(['Save as a copy'])
   expect(container.textContent).toContain('This object is inactive.')
   show('reserved', security, true)
   expect(enabled()).toEqual([])
@@ -212,11 +212,11 @@ it('shares the project with the checklist and sends it with all five lifecycle a
   expect(field('#omw-project').value).toBe('PRJ_42')
   await type('#omw-project', ' PRJ_99 ')
   await press('Reserve & Save')
-  await press('Reserve UDO')
+  await press('Reserve')
   show('reserved')
   await press('Save to Studio')
   await press('Unreserve')
-  await press('Save As Copy')
+  await press('Save as a copy')
   await type('#lc-approver-note', 'Reviewed')
   await press('Request Publication')
   expect(reserve.mock.calls[0]?.[2]).toBe('PRJ_99')
@@ -342,10 +342,10 @@ it('opens with notes collapsed and gates lifecycle actions as ownership changes'
   const { show } = await modal()
   for (const state of ['shared', 'reserved', 'personal'] as const) {
     show(state)
-    expect(button('Reserve UDO').disabled).toBe(state !== 'shared')
+    expect(button('Reserve').disabled).toBe(state !== 'shared')
     expect(button('Save to Studio').disabled).toBe(state === 'shared')
     expect(button('Unreserve').disabled).toBe(state !== 'reserved')
-    expect(button(state === 'shared' ? 'Reserve UDO' : 'Save to Studio').className).toBe(
+    expect(button(state === 'shared' ? 'Reserve' : 'Save to Studio').className).toBe(
       button('Reference').className,
     )
     expect(container.textContent).not.toContain('Load Notes')

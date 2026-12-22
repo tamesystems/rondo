@@ -296,5 +296,5 @@ it('handles layered Escape: clears non-empty filter, returns focus to selected n
   await ui.pressKey(startNode, 'Escape')
   expect(startNode.querySelector('[aria-pressed="true"]')).toBeNull()
   expect(ui.aside()?.querySelector('header h2')).toBeNull()
-  expect(ui.aside()?.textContent).toContain('UDO Identity')
+  expect(ui.aside()?.textContent).toContain('Identity')
 })
