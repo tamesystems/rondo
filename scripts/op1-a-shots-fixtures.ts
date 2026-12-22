@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { buildCanvasFixtures } from './canvas-fixtures.ts'
 
 // Deterministic mock AIS Studio REST handler used exclusively by `scripts/shots.ts` to drive
-// all 13 Wave OP1-A visual sign-off states (§9 of docs/ORCHESTRATOR_UX_SPEC.md) through the
+// the OP1-A and OP2-B visual sign-off states (§9 of docs/ORCHESTRATOR_UX_SPEC.md) through the
 // real `createStudioReadClient` and `/jderest/v2/defaultconfig` code paths.
 
 interface ShotFixtureUdo {
@@ -229,9 +229,35 @@ const OP1A_UDOS: readonly ShotFixtureUdo[] = [
       orchestrationSteps: [],
     },
   },
+  {
+    omwObjectName: 'ORCH_OP2B_RETRY',
+    name: 'ORCH_CheckAvailability',
+    description: 'Check stock before fulfillment.',
+    productCode: '41',
+    category: 'Warehouse',
+    group: 'Reserved',
+    udoType: 'ORCH',
+    metaData: {
+      name: 'ORCH_CheckAvailability',
+      version: 'v3',
+      inputTypes: [{ name: 'BranchPlant', type: 'String', required: true }],
+      orchestrationSteps: [
+        {
+          id: 'step_availability',
+          name: 'Check availability',
+          type: 'ServiceRequest',
+          subType: 'DATA_REQUEST',
+          omwObjectName: 'SREQ_OP2B_FAIL',
+          transformations: [{ input: 'BranchPlant', output: 'BranchPlant' }],
+        },
+      ],
+    },
+  },
 ]
 
 const STEP_INPUTS_BY_UDO: Readonly<Record<string, readonly Record<string, unknown>[]>> = {
+  'NTF_SyntheticStep_s15-lead': [{ name: 'Recipient', type: 'String', required: true }],
+  'RULE_s15-rule-1': [{ name: 'Warehouse', type: 'String', required: true }],
   SREQ_F41021_Availability: [
     { name: 'BranchPlant', type: 'String', required: true },
     { name: 'Company', type: 'String', required: false },
@@ -450,6 +476,17 @@ export function handleMockAisStudioRoute(
   if (!path.startsWith('/jderest/')) {
     return false
   }
-  void readJsonBody(request).then((body) => sendJson(response, resolveMockAisPayload(path, body)))
+  void readJsonBody(request).then((body) => {
+    if (
+      path.startsWith('/jderest/studio/orchestrator/getStepInputs') &&
+      body['omwObjectName'] === 'SREQ_OP2B_FAIL'
+    ) {
+      response
+        .writeHead(500, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ message: 'Availability service unavailable.' }))
+      return
+    }
+    sendJson(response, resolveMockAisPayload(path, body))
+  })
   return true
 }

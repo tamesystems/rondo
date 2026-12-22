@@ -602,6 +602,12 @@ async function run() {
   })
 
   // OP1-A 640px wide CaféOne pane (Light & Dark)
+  async function openMobileInspector(doc) {
+    const drawer = () => doc.querySelector('[role="dialog"][aria-label="Inspector"] aside')
+    if (!drawer()) press(doc, 'Show Inspector')
+    await until(drawer, 'Inspector drawer')
+    await wait(300)
+  }
   const op1a640 = await openOrchMockSession(640, 760, 'light')
   const d640 = op1a640.contentDocument
   await wait(250)
@@ -613,11 +619,7 @@ async function run() {
   })
   selectNode(d640.querySelector('[data-flow-node="start"]'))
   await wait(300)
-  const showInsp640 = Array.from(d640.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Show Inspector'))
-  if (showInsp640) {
-    showInsp640.click()
-    await wait(300)
-  }
+  await openMobileInspector(d640)
   await post('/capture', {
     id: 'op1a-640-inspector-light',
     title: 'OP1-A 640×760 — CaféOne Narrow Inspector Open (Light)',
@@ -628,11 +630,7 @@ async function run() {
   // OP1-A 640px wide CaféOne pane (Dark)
   const op1a640Dark = await openOrchMockSession(640, 760, 'dark')
   const d640d = op1a640Dark.contentDocument
-  const showInsp640d = Array.from(d640d.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Show Inspector'))
-  if (showInsp640d) {
-    showInsp640d.click()
-    await wait(300)
-  }
+  await openMobileInspector(d640d)
   await post('/capture', {
     id: 'op1a-640-inspector-dark',
     title: 'OP1-A 640×760 — CaféOne Narrow Inspector Open (Dark)',
@@ -655,6 +653,105 @@ async function run() {
     action: 'Emulate forced-colors: active at 1000×760 with Start selected and keyboard-focused.',
     check: 'CanvasText borders, Highlight selection/focus outline, pills with 1px CanvasText border.',
   })
+
+  // OP2-B visual review. Wait for the surface itself before allowing layout to settle.
+  async function review(id, title, action, check, ready, reveal) {
+    await until(ready, id)
+    reveal?.().scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    await wait(300)
+    await post('/capture', { id, title, action, check })
+  }
+  function press(doc, label) {
+    clickBtn(doc, b => b.textContent.trim() === label || b.getAttribute('aria-label') === label, label)
+  }
+  async function sandbox() {
+    await post('/emulate', { width: 1000, height: 760, colorScheme: 'light', forcedColors: 'none' })
+    const frame = await openScene(
+      '${STUDIO_PATH}home.html?mode=orchestrator&theme=light',
+      d => d.body?.innerText.includes('ORCH_InventoryTransfer'),
+      'Offline inventory transfer',
+    )
+    return frame.contentDocument
+  }
+  const contrast = (await openOrchMockSession(1000, 760, 'high-contrast')).contentDocument
+  await review('op2b-01-high-contrast-orchestrator-1000', 'High contrast — Order fulfillment',
+    'Open the high-contrast theme.', 'Check node outlines, text and badge contrast.',
+    () => contrast.querySelector('[data-flow-node="step"]')?.textContent.includes('unmapped'))
+
+  const live = (await openOrchMockSession(1000, 760, 'light')).contentDocument
+  await selectOrchByName(live, 'ORCH_CheckAvailability')
+  selectNode(live.querySelector('[data-flow-node="step"]'))
+  await review('op2b-02-step-checking-failed-states-1000', 'Step input lookup failed',
+    'Select Check availability with AIS returning HTTP 500.', 'Check saved inputs, warning and retry action.',
+    () => live.body.innerText.includes("Couldn't load this step's inputs from JD Edwards"),
+    () => Array.from(live.querySelectorAll('button')).find(b => b.textContent.trim() === 'Show error details'))
+
+  const offline = await sandbox()
+  selectNode(offline.querySelector('[data-flow-node="step"]'))
+  await review('op2b-03-offline-sample-data-1000', 'Offline step mappings',
+    'Select Check the lot in Sandbox.', 'Sample data identifies the offline inputs.',
+    () => offline.querySelector('aside[aria-label="Step and Orchestration Inspector"]')?.innerText.includes('Sample data'),
+    () => Array.from(offline.querySelectorAll('aside span')).find(el => el.textContent.trim() === 'Sample data'))
+
+  const flow = (await openOrchMockSession(1000, 760, 'light')).contentDocument
+  await selectOrchByName(flow, 'ORCH_Branched15')
+  press(flow, 'Hide Inspector')
+  await until(() => flow.querySelector('button[aria-label="Show Inspector"]'), 'Full-width graph')
+  press(flow, '85%')
+  setField(flow, 'input[aria-label="Find a step"]', 'Nested Lane Rule')
+  await until(() => flow.querySelector('[data-step-search-count]')?.textContent === '0/1', 'One branch match')
+  press(flow, 'Next match')
+  await review('op2b-04-large-graph-search-unmapped-1000', 'Search a branched flow',
+    'Find Nested Lane Rule in ORCH_Branched15.', 'Check search highlighting and unmapped badges.',
+    () => flow.querySelector('[data-step-search-count]')?.textContent === '1/1' &&
+      Array.from(flow.querySelectorAll('[data-flow-node="step"]')).some(el => el.textContent.includes('Nested Lane Rule') && el.textContent.includes('unmapped')))
+  press(flow, 'Show Inspector')
+  await selectOrchByName(flow, 'ORCH_OrderFulfillment')
+  selectNode(flow.querySelector('[data-flow-node="step"]'))
+  await until(() => flow.querySelector('#insp-step-name-step_check_lot'), 'Editable lot step')
+  setField(flow, '#insp-step-name-step_check_lot', 'Verify the lot')
+  await until(() => flow.body.innerText.includes('Local Change'), 'Local rename')
+  press(flow, 'Review wire changes')
+  await review('op2b-05-outgoing-wire-diff-drawer-1000', 'Outgoing wire changes',
+    'Rename Check the lot and review wire changes.', 'Check the old and new values and drawer actions.',
+    () => flow.querySelector('[role="dialog"]')?.innerText.includes('Verify the lot'))
+  press(flow, 'Continue to Lifecycle & Save')
+  const notes = () => Array.from(flow.querySelectorAll('dialog button[aria-expanded="false"]')).find(b => b.textContent.trim() === 'Notes')
+  await review('op2b-06-lifecycle-collapsed-notes-1000', 'Lifecycle & OMW',
+    'Continue from the wire review.', 'Check lifecycle actions and the collapsed Notes section.',
+    notes, notes)
+
+  const ops = await sandbox()
+  press(ops, 'Ops')
+  await review('op2b-07-ops-tab-p95-errors-1000', 'Operations — scheduler health',
+    'Open Ops in Sandbox.', 'Check P95, SLA, disabled Pause and expandable error details.',
+    () => Array.from(ops.querySelectorAll('tr')).some(row =>
+      row.innerText.includes('P95') && row.innerText.includes('SLA exceeded') &&
+      row.innerText.includes('Show raw error') && row.querySelector('button:disabled')?.textContent.trim() === 'Pause'))
+
+  for (const [id, family, title] of [
+    ['op2b-08-editor-form-request-1000', 'form_request', 'Form Request'],
+    ['op2b-09-editor-logic-extension-1000', 'logic_extension', 'Logic Extension'],
+    ['op2b-10-editor-workflow-1000', 'workflow', 'Workflow'],
+    ['op2b-11-editor-connection-1000', 'connection', 'Connections Manager'],
+  ]) {
+    const editor = await sandbox()
+    if (!editor.querySelector('#orch-component-type')) press(editor, 'Show Catalog')
+    await until(() => editor.querySelector('#orch-component-type'), 'Catalog family')
+    setField(editor, '#orch-component-type', family)
+    await until(() => editor.querySelector('[data-component-editor-surface]'), title)
+    if (editor.querySelector('#orch-component-type')) press(editor, 'Hide Catalog')
+    await review(id, title, 'Open the first Sandbox component in ' + title + '.',
+      family === 'connection' ? 'Check the masked password.' : 'Check editor fields, tabs and spacing.',
+      () => family !== 'connection' || editor.querySelector('#cm-password')?.value === 'Hidden by the server',
+      family === 'connection' ? () => editor.querySelector('#cm-password') : undefined)
+  }
+
+  const mobile = (await openOrchMockSession(640, 760, 'light')).contentDocument
+  press(mobile, 'Show Catalog')
+  await review('op2b-12-mobile-640-catalog-drawer', 'CaféOne — Catalog',
+    'Show Catalog at 640px.', 'Check the scrim, drawer and catalog controls.',
+    () => mobile.querySelector('[role="dialog"][aria-label="Catalog"] #orch-catalog-sidebar'))
 
   await post('/done', {})
 }
@@ -699,7 +796,7 @@ async function main(): Promise<void> {
     title: 'Rondo Page Builder — Visual & Usability Shots',
     description:
       'Reproducible headless Chrome CDP scene matrix across E1 1000px, CaféOne, Dark, Forced-Colors, Failure, and Player states',
-    viewport: 'Multi-viewport (1000×760 & 1440×900)',
+    viewport: 'Multi-viewport (640×760, 1000×760 & 1440×900)',
     capturedOn: new Date().toISOString().slice(0, 10),
     steps,
   })
