@@ -4,6 +4,7 @@ import {
   AttemptConflictError,
   attestAttempt,
   createCasKeyValueJournalStore,
+  createKeyValueCasKv,
   createKeyValueJournalStore,
   isAttemptConflictError,
   isCheckpointWriteError,
@@ -15,7 +16,7 @@ import {
   type KeyValueLockManagerLike,
   type KeyValueStorageLike,
 } from './index.ts'
-import { runJournalStoreConformance } from './testing.ts'
+import { runCasKvConformance, runJournalStoreConformance } from './testing.ts'
 
 function createMapStorage(): {
   readonly data: Map<string, string>
@@ -81,6 +82,38 @@ function createSharedLocks(): KeyValueLockManagerLike {
     },
   }
 }
+
+runCasKvConformance(
+  'key-value CasKv (enumerable storage)',
+  () => createKeyValueCasKv({ storage: createMapStorage().storage }),
+  { describe, it },
+)
+
+runCasKvConformance(
+  'key-value CasKv (non-enumerable minimal storage)',
+  () => createKeyValueCasKv({ storage: createMapStorage().minimal }),
+  { describe, it },
+)
+
+describe('createKeyValueCasKv', () => {
+  it('enumerates Web Storage length+key() backends natively without writing a fallback catalog', async () => {
+    const { data, minimal } = createMapStorage()
+    const webStorage: KeyValueStorageLike = {
+      ...minimal,
+      get length() {
+        return data.size
+      },
+      key: (index) => Array.from(data.keys())[index] ?? null,
+    }
+    const kv = createKeyValueCasKv({ storage: webStorage })
+    const resB = await kv.cas('ws:b', null, 'val-b')
+    const resA = await kv.cas('ws:a', null, 'val-a')
+    expect(resB.status).toBe('committed')
+    expect(resA.status).toBe('committed')
+    expect(data.has(catalogKey)).toBe(false)
+    expect((await kv.list('ws:')).map((entry) => entry.key)).toEqual(['ws:a', 'ws:b'])
+  })
+})
 
 runJournalStoreConformance(
   'key-value journal store (best-effort tier)',
@@ -466,6 +499,22 @@ describe('createKeyValueJournalStore', () => {
     expect(dispatched).toBe(false)
     expect(data.size).toBe(0)
   })
+
+  it('delegates store.data operations through createJournalStore over KeyValueCasKv', async () => {
+    const { minimal } = createMapStorage()
+    const store = createKeyValueJournalStore({ storage: minimal })
+    expect(store.data).toBeDefined()
+    const put = await store.data!.putData('kv:data:1', { count: 7 }, { ifMatch: null })
+    expect(await store.data!.getData('kv:data:1')).toEqual({
+      status: 'ok',
+      key: 'kv:data:1',
+      value: { count: 7 },
+      revision: put.revision,
+    })
+    expect(await store.data!.listData('kv:data:')).toHaveLength(1)
+    await store.data!.deleteData('kv:data:1', { ifMatch: put.revision })
+    expect(await store.data!.getData('kv:data:1')).toBeNull()
+  })
 })
 
 function createInMemoryCasStorage(): {
@@ -572,5 +621,66 @@ describe('createCasKeyValueJournalStore', () => {
         nowMs: 1000,
       }),
     ).rejects.toSatisfy(isAttemptConflictError)
+  })
+
+  it('surfaces lost/thrown CAS responses as CheckpointWriteError and delegates store.data without read locks', async () => {
+    const { storage } = createInMemoryCasStorage()
+    const lockCalls: string[] = []
+    const locks: KeyValueLockManagerLike = {
+      async request(name, _opts, callback) {
+        lockCalls.push(name)
+        return await callback({
+          name,
+          lockName: name,
+          ownerId: 'sess-1::n1',
+          fenceToken: 'ft-cas-2',
+        })
+      },
+    }
+    const store = createCasKeyValueJournalStore({
+      storage,
+      locks,
+      lockPrefix: 'cas.data.',
+      durability: 'strict',
+    })
+    expect(store.data).toBeDefined()
+    expect(await store.data!.getData('d:missing')).toBeNull()
+    expect(await store.data!.listData('d:')).toEqual([])
+    expect(lockCalls).toEqual([])
+
+    const saved = await store.data!.putData('d:1', { qty: 5 }, { ifMatch: null })
+    expect(await store.data!.getData('d:1')).toEqual({
+      status: 'ok',
+      key: 'd:1',
+      value: { qty: 5 },
+      revision: saved.revision,
+    })
+
+    const lostCause = new Error('gateway socket closed mid-cas')
+    const lostStorage: CasKeyValueStorageLike = {
+      get: (key) => storage.get(key),
+      list: (prefix) => storage.list(prefix),
+      async cas() {
+        throw lostCause
+      },
+    }
+    const lostStore = createCasKeyValueJournalStore({ storage: lostStorage, durability: 'strict' })
+    let caughtErr: unknown
+    try {
+      await lostStore.claim({
+        scopeKey: 'cas:lost',
+        attemptId: 'att-lost',
+        nextRevision: 'rev-lost',
+        payload: { x: 2 },
+        stepIndex: 0,
+        steps: [],
+        nowMs: 2000,
+      })
+    } catch (caught: unknown) {
+      caughtErr = caught
+    }
+    expect(isCheckpointWriteError(caughtErr)).toBe(true)
+    expect(isAttemptConflictError(caughtErr)).toBe(false)
+    expect((caughtErr as Error).cause).toBe(lostCause)
   })
 })

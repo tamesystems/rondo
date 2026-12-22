@@ -291,6 +291,9 @@ export interface CreateJournalStoreHooks {
 }
 
 // @public
+export function createKeyValueCasKv(options: KeyValueJournalStoreOptions): CasKv;
+
+// @public
 export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions): JournalStore;
 
 // @public

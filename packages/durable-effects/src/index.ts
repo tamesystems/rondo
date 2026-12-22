@@ -123,6 +123,7 @@ export {
 
 export {
   createCasKeyValueJournalStore,
+  createKeyValueCasKv,
   createKeyValueJournalStore,
   type CasKeyValueEntry,
   type CasKeyValueJournalStoreOptions,

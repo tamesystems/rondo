@@ -1,28 +1,9 @@
 import { KeyedMutex } from './async-mutex.ts'
-import {
-  AttemptConflictError,
-  CheckpointWriteError,
-  isAttemptConflictError,
-  isCheckpointWriteError,
-} from './errors.ts'
-import {
-  assertCanClearRecord,
-  assertValidScopeKey,
-  computeClaimRecord,
-  computeSettledRecord,
-  serializeCheckedRecord,
-} from './internal-utils.ts'
+import { adaptCasKeyValueStorageToCasKv, computeOpaqueCasRevision, type CasKv } from './cas-kv.ts'
+import { CheckpointWriteError } from './errors.ts'
+import { createJournalStore } from './journal-store.ts'
 import { createLockManagerDispatchOwnership, extractDispatchLockFence } from './ownership.ts'
-import {
-  decodeJournalRecord,
-  type ClaimRequest,
-  type ClearRecordOptions,
-  type DispatchLockFence,
-  type DurabilityTier,
-  type JournalRecord,
-  type JournalStore,
-  type SettleRequest,
-} from './types.ts'
+import type { DispatchLockFence, DurabilityTier, JournalStore } from './types.ts'
 
 const DEFAULT_LOCK_PREFIX = 'durable-effects.kv.'
 const KV_KEY_INDEX_SUFFIX = '__durable_effects_kv_keys__'
@@ -178,13 +159,6 @@ async function removeRawFromStorage(
   }
 }
 
-function decodeStoredRecord<Payload, Output>(
-  scopeKey: string,
-  raw: string | null,
-): JournalRecord<Payload, Output> | null {
-  return raw === null ? null : decodeJournalRecord<Payload, Output>(scopeKey, raw)
-}
-
 function hasNativeKeyEnumeration(storage: KeyValueStorageLike): boolean {
   return (
     typeof storage.keys === 'function' ||
@@ -278,16 +252,14 @@ async function updateFallbackKeyIndex(
 }
 
 /**
- * Adapts a key-value `getItem`/`setItem`/`removeItem` backend into a `'best-effort'`
+ * Adapts a key-value `getItem`/`setItem`/`removeItem` backend into a `CasKv` and `'best-effort'`
  * `JournalStore` backed by `@tamesystems/durable-effects`'s proven claim/settle/clear kernel.
  *
  * Always declares `durability: 'best-effort'` because generic key-value storage lacks
  * transactional fsync/multi-tab isolation guarantees; mutations require explicit opt-in via
  * `allowBestEffortMutations: true`.
- *
- * @public
  */
-export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions): JournalStore {
+function createKeyValueCasBackend(options: KeyValueJournalStoreOptions) {
   const fallbackMutex = new KeyedMutex()
   const fallbackCounts = new Map<string, number>()
   const lockPrefix = options.lockPrefix ?? DEFAULT_LOCK_PREFIX
@@ -297,6 +269,7 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
     lockPrefix: `${lockPrefix}dispatch.`,
     fallbackCounts: () => getFallbackOwnershipFor(resolveStorage(options.storage), fallbackCounts),
   })
+  const h = new Map<string, { s: KeyValueStorageLike; r?: string }>()
 
   const withLock = <T>(
     storage: KeyValueStorageLike,
@@ -336,100 +309,92 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
     scopeKey: string,
     work: (storage: KeyValueStorageLike, fence: DispatchLockFence | undefined) => Promise<T>,
   ): Promise<T> => {
-    assertValidScopeKey(scopeKey)
     if (scopeKey === indexKey) {
       throw new CheckpointWriteError('Scope is reserved for the key-value journal catalog.', {
         scopeKey,
       })
     }
     const storage = requireStorage(scopeKey)
-    return withLock(storage, scopeKey, (fence) => work(storage, fence))
+    return withLock(storage, scopeKey, (fence) => {
+      h.set(scopeKey, { s: storage })
+      return Promise.resolve()
+        .then(() => work(storage, fence))
+        .finally(() => h.delete(scopeKey))
+    })
   }
-
-  return {
-    durability: 'best-effort',
-    ownership,
-    read<Payload = unknown, Output = unknown>(
-      scopeKey: string,
-    ): Promise<JournalRecord<Payload, Output> | null> {
-      return runSerialized(scopeKey, async (storage) => {
-        const raw = await readRawFromStorage(storage, scopeKey)
-        return decodeStoredRecord<Payload, Output>(scopeKey, raw)
-      })
-    },
-    async list<Payload = unknown, Output = unknown>(
-      prefix = '',
-    ): Promise<readonly JournalRecord<Payload, Output>[]> {
+  const runKey: typeof runSerialized = (k, fn) => {
+    const e = h.get(k)
+    return e ? fn(e.s, undefined) : runSerialized(k, fn)
+  }
+  const load = async (s: KeyValueStorageLike, k: string) => {
+    const raw = await readRawFromStorage(s, k)
+    const r = raw === null ? '' : computeOpaqueCasRevision(raw)
+    Object.assign(h.get(k) ?? {}, { r })
+    return raw === null ? null : { value: raw, revision: r }
+  }
+  const casKv: CasKv = {
+    get: (k) => runKey(k, (s) => load(s, k)),
+    async list(prefix = '') {
       const storage = requireStorage(prefix)
       return withLock(storage, indexKey, async () => {
         const allKeys = await enumerateStorageKeys(storage, indexKey)
         const matching = allKeys.filter((key) => key.startsWith(prefix)).sort()
-        const records: JournalRecord<Payload, Output>[] = []
+        const records: { key: string; value: string; revision: string }[] = []
         for (const key of matching) {
           const raw = await readRawFromStorage(storage, key)
-          const decoded = decodeStoredRecord<Payload, Output>(key, raw)
-          if (decoded !== null) {
-            records.push(decoded)
+          if (raw !== null) {
+            records.push({ key, value: raw, revision: computeOpaqueCasRevision(raw) })
           }
         }
         return records
       })
     },
-    claim<Payload = unknown, Output = unknown>(
-      input: ClaimRequest<Payload>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      const request = { ...input }
-      return runSerialized(request.scopeKey, async (storage, fence) => {
-        const raw = await readRawFromStorage(storage, request.scopeKey)
-        const existing = decodeStoredRecord(request.scopeKey, raw)
-        const next = computeClaimRecord<Payload, Output>(existing, request)
-        const encoded = serializeCheckedRecord(request.scopeKey, next)
-        if (!hasNativeKeyEnumeration(storage)) {
+    cas(scopeKey, expected, v, opts) {
+      const apply = async (storage: KeyValueStorageLike, fence: DispatchLockFence | undefined) => {
+        if (v !== null && !hasNativeKeyEnumeration(storage)) {
           // A stale catalog entry can be skipped. A row missing from the catalog cannot be found.
           await withLock(storage, indexKey, (indexFence) =>
-            updateFallbackKeyIndex(storage, indexKey, request.scopeKey, 'add', indexFence),
+            updateFallbackKeyIndex(storage, indexKey, scopeKey, 'add', indexFence),
           )
         }
-        await writeRawToStorage(storage, request.scopeKey, encoded, fence)
-        return next
-      })
-    },
-    settle<Payload = unknown, Output = unknown>(
-      input: SettleRequest<Output>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      const request = { ...input }
-      return runSerialized(request.scopeKey, async (storage, fence) => {
-        const raw = await readRawFromStorage(storage, request.scopeKey)
-        const existing = decodeStoredRecord(request.scopeKey, raw)
-        const next = computeSettledRecord<Payload, Output>(existing, request)
-        const encoded = serializeCheckedRecord(request.scopeKey, next)
-        await writeRawToStorage(storage, request.scopeKey, encoded, fence)
-        return next
-      })
-    },
-    clear(
-      scopeKey: string,
-      expectedRevision: string,
-      clearOptions?: ClearRecordOptions,
-    ): Promise<void> {
-      return runSerialized(scopeKey, async (storage, fence) => {
-        const raw = await readRawFromStorage(storage, scopeKey)
-        const existing = decodeStoredRecord(scopeKey, raw)
-        assertCanClearRecord(
-          scopeKey,
-          existing,
-          expectedRevision,
-          clearOptions?.allowQuarantined === true,
-        )
-        await removeRawFromStorage(storage, scopeKey, fence)
-        if (!hasNativeKeyEnumeration(storage)) {
+        try {
+          await (v === null
+            ? removeRawFromStorage(storage, scopeKey, fence)
+            : writeRawToStorage(storage, scopeKey, v, fence))
+        } catch (cause: unknown) {
+          const message =
+            cause instanceof Error && cause.message !== ''
+              ? cause.message
+              : `Failed to commit "${scopeKey}".`
+          return { status: 'ambiguous' as const, message, cause }
+        }
+        if (v === null && !hasNativeKeyEnumeration(storage)) {
           await withLock(storage, indexKey, (indexFence) =>
             updateFallbackKeyIndex(storage, indexKey, scopeKey, 'remove', indexFence),
           )
         }
+        const revision = v === null ? null : computeOpaqueCasRevision(v)
+        return { status: 'committed' as const, revision }
+      }
+      return runKey(scopeKey, async (storage, lockFence) => {
+        const cur = (h.get(scopeKey)?.r ?? (await load(storage, scopeKey))?.revision ?? '') || null
+        return expected !== cur ? { status: 'conflict' } : apply(storage, opts?.fence ?? lockFence)
       })
     },
   }
+  const base = createJournalStore(casKv, ownership, 'best-effort', {
+    withWriteLock: (k, fn) => runSerialized(k, (_s, f) => fn(f)),
+  })
+  const read: JournalStore['read'] = <P, O>(k: string) => runSerialized(k, () => base.read<P, O>(k))
+  return { casKv, store: { ...base, read } }
+}
+/** Adapts a `KeyValueStorageLike` backend into a `CasKv`. @public */
+export function createKeyValueCasKv(options: KeyValueJournalStoreOptions): CasKv {
+  return createKeyValueCasBackend(options).casKv
+}
+/** Adapts a `KeyValueStorageLike` backend into a `'best-effort'` `JournalStore`. @public */
+export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions): JournalStore {
+  return createKeyValueCasBackend(options).store
 }
 
 /**
@@ -488,58 +453,6 @@ export interface CasKeyValueJournalStoreOptions {
   readonly durability?: DurabilityTier | undefined
 }
 
-function wrapCasStorageError(caught: unknown, message: string, scopeKey: string): never {
-  if (isAttemptConflictError(caught) || isCheckpointWriteError(caught)) {
-    throw caught
-  }
-  throw new CheckpointWriteError(message, { scopeKey, cause: caught })
-}
-
-async function readCasEntry(
-  storage: CasKeyValueStorageLike,
-  scopeKey: string,
-): Promise<CasKeyValueEntry | null> {
-  try {
-    return await storage.get(scopeKey)
-  } catch (caught: unknown) {
-    wrapCasStorageError(caught, `Failed to read journal record for scope "${scopeKey}".`, scopeKey)
-  }
-}
-
-async function commitCasMutation(
-  storage: CasKeyValueStorageLike,
-  scopeKey: string,
-  expectedRevision: string | null,
-  value: string | null,
-  options: CasKeyValueMutationOptions,
-  conflictDetail: {
-    readonly existingAttemptId?: string | undefined
-    readonly existingStatus?: JournalRecord['status'] | undefined
-  },
-): Promise<void> {
-  let committed: boolean
-  try {
-    committed = await storage.cas(scopeKey, expectedRevision, value, options)
-  } catch (caught: unknown) {
-    wrapCasStorageError(
-      caught,
-      `Failed to commit CAS journal mutation for scope "${scopeKey}".`,
-      scopeKey,
-    )
-  }
-  if (!committed) {
-    throw new AttemptConflictError(
-      `Server-side CAS revision conflict on scope "${scopeKey}" (expected revision "${expectedRevision ?? 'none'}").`,
-      {
-        scopeKey,
-        existingAttemptId: conflictDetail.existingAttemptId,
-        existingStatus: conflictDetail.existingStatus,
-        expectedRevision: expectedRevision ?? undefined,
-      },
-    )
-  }
-}
-
 /**
  * Creates a `JournalStore` backed by server-side atomic revision CAS and native prefix listing.
  *
@@ -586,110 +499,6 @@ export function createCasKeyValueJournalStore(
     })
   }
 
-  return {
-    durability,
-    ownership,
-    async read<Payload = unknown, Output = unknown>(
-      scopeKey: string,
-    ): Promise<JournalRecord<Payload, Output> | null> {
-      assertValidScopeKey(scopeKey)
-      const entry = await readCasEntry(storage, scopeKey)
-      return decodeStoredRecord<Payload, Output>(scopeKey, entry?.value ?? null)
-    },
-    async list<Payload = unknown, Output = unknown>(
-      prefix = '',
-    ): Promise<readonly JournalRecord<Payload, Output>[]> {
-      let entries: readonly CasKeyValueEntry[]
-      try {
-        entries = await storage.list(prefix)
-      } catch (caught: unknown) {
-        wrapCasStorageError(
-          caught,
-          `Failed to list journal records for prefix "${prefix}".`,
-          prefix || '*',
-        )
-      }
-      const sorted = [...entries].sort((a, b) => {
-        if (a.key < b.key) {
-          return -1
-        }
-        return a.key > b.key ? 1 : 0
-      })
-      const records: JournalRecord<Payload, Output>[] = []
-      for (const entry of sorted) {
-        if (entry.key.startsWith(prefix)) {
-          const decoded = decodeStoredRecord<Payload, Output>(entry.key, entry.value)
-          if (decoded !== null) {
-            records.push(decoded)
-          }
-        }
-      }
-      return records
-    },
-    claim<Payload = unknown, Output = unknown>(
-      request: ClaimRequest<Payload>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      return runFencedWrite(request.scopeKey, async (fence) => {
-        assertValidScopeKey(request.scopeKey)
-        const entry = await readCasEntry(storage, request.scopeKey)
-        const existing = decodeStoredRecord(request.scopeKey, entry?.value ?? null)
-        const next = computeClaimRecord<Payload, Output>(existing, request)
-        const encoded = serializeCheckedRecord(request.scopeKey, next)
-        await commitCasMutation(
-          storage,
-          request.scopeKey,
-          entry?.revision ?? null,
-          encoded,
-          { fence, attemptId: next.attemptId, nextRevision: next.revision },
-          { existingAttemptId: existing?.attemptId, existingStatus: existing?.status },
-        )
-        return next
-      })
-    },
-    settle<Payload = unknown, Output = unknown>(
-      request: SettleRequest<Output>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      return runFencedWrite(request.scopeKey, async (fence) => {
-        assertValidScopeKey(request.scopeKey)
-        const entry = await readCasEntry(storage, request.scopeKey)
-        const existing = decodeStoredRecord(request.scopeKey, entry?.value ?? null)
-        const next = computeSettledRecord<Payload, Output>(existing, request)
-        const encoded = serializeCheckedRecord(request.scopeKey, next)
-        await commitCasMutation(
-          storage,
-          request.scopeKey,
-          entry?.revision ?? null,
-          encoded,
-          { fence, attemptId: next.attemptId, nextRevision: next.revision },
-          { existingAttemptId: existing?.attemptId, existingStatus: existing?.status },
-        )
-        return next
-      })
-    },
-    clear(
-      scopeKey: string,
-      expectedRevision: string,
-      clearOptions?: ClearRecordOptions,
-    ): Promise<void> {
-      return runFencedWrite(scopeKey, async (fence) => {
-        assertValidScopeKey(scopeKey)
-        const entry = await readCasEntry(storage, scopeKey)
-        const existing = decodeStoredRecord(scopeKey, entry?.value ?? null)
-        assertCanClearRecord(
-          scopeKey,
-          existing,
-          expectedRevision,
-          clearOptions?.allowQuarantined === true,
-        )
-        await commitCasMutation(
-          storage,
-          scopeKey,
-          entry?.revision ?? null,
-          null,
-          { fence },
-          { existingAttemptId: existing?.attemptId, existingStatus: existing?.status },
-        )
-      })
-    },
-  }
+  const cas = adaptCasKeyValueStorageToCasKv(storage)
+  return createJournalStore(cas, ownership, durability, { withWriteLock: runFencedWrite })
 }
