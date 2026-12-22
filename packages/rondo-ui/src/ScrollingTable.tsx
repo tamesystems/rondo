@@ -12,6 +12,8 @@ export interface ScrollingTableProps {
   summary: string
   /** Rows in view; used for the "Rows 1–14 of 100" range. */
   rowCount: number
+  /** Grow to full height, for hosts that already scroll (e.g. a modal). */
+  disableVerticalScroll?: boolean | undefined
   children?: RemixNode | undefined
 }
 
@@ -43,7 +45,7 @@ export function ScrollingTable(handle: Handle<ScrollingTableProps>) {
     if (!scroller) {
       return
     }
-    const next = readViewport(scroller)
+    const next = readViewport(scroller, handle.props.disableVerticalScroll === true)
     if (JSON.stringify(next) === JSON.stringify(view)) {
       return
     }
@@ -56,7 +58,7 @@ export function ScrollingTable(handle: Handle<ScrollingTableProps>) {
   }
 
   return () => {
-    const { label, summary, rowCount, children } = handle.props
+    const { label, summary, rowCount, children, disableVerticalScroll } = handle.props
     handle.queueTask(measure)
     return (
       <div mix={frame}>
@@ -84,7 +86,8 @@ export function ScrollingTable(handle: Handle<ScrollingTableProps>) {
             tabIndex={view.overflows ? 0 : undefined}
             data-scrolled={view.moreLeft ? '' : undefined}
             style={{
-              maxHeight: `${view.maxHeightPx}px`,
+              maxHeight: disableVerticalScroll ? undefined : `${view.maxHeightPx}px`,
+              overflowY: disableVerticalScroll ? 'visible' : undefined,
               scrollbarGutter: view.range ? 'stable' : undefined,
               '--table-viewport': `${view.widthPx}px`,
             }}
@@ -144,17 +147,17 @@ function computeTableMaxHeightPx(top: number, viewportHeight: number): number {
   return remaining
 }
 
-function readViewport(node: HTMLElement): Viewport {
+function readViewport(node: HTMLElement, noVerticalScroll: boolean): Viewport {
   const { scrollLeft, scrollTop, scrollWidth, scrollHeight, clientWidth, clientHeight } = node
   const top = node.getBoundingClientRect().top + window.scrollY
   return {
     overflows: scrollWidth > clientWidth + 1,
     moreLeft: scrollLeft > 1,
     moreRight: scrollLeft + clientWidth < scrollWidth - 1,
-    moreBelow: scrollTop + clientHeight < scrollHeight - 1,
+    moreBelow: !noVerticalScroll && scrollTop + clientHeight < scrollHeight - 1,
     widthPx: clientWidth,
     maxHeightPx: computeTableMaxHeightPx(top, window.innerHeight),
-    range: readRowRange(node),
+    range: noVerticalScroll ? undefined : readRowRange(node),
   }
 }
 

@@ -105,9 +105,11 @@ function StepComponentPicker(h: Handle<{ readonly ctx: StepInspectorContext; rea
     const hnt = emptyHint(fam, env, empty)
     const p = { id: `insp-step-udo-${step.id}`, label: l, value: id, options: o, hint: hnt }
     return (
-      <div mix={openBtn ? pCss : colCss}>
-        <Lf {...p} disabled={ro} onChange={ch} onSearch={fn} />
-        {openBtn}
+      <div mix={colCss}>
+        <div title={id || undefined} mix={colCss}>
+          <Lf {...p} disabled={ro} onChange={ch} onSearch={fn} />
+        </div>
+        {openBtn ? <div>{openBtn}</div> : null}
       </div>
     )
   }
@@ -212,7 +214,7 @@ export function renderStepRunBehaviorSection(ctx: StepInspectorContext) {
 const g = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0 } as const
 const g2 = { ...g, gridTemplateColumns: 'minmax(0, 1fr) auto', gap: '8px' } as const
 const [colCss, ctrlCss] = [css({ ...g, gap: '10px' }), css({ ...g, gap: '4px' })]
-const [pCss, sCss] = [css({ ...g2, alignItems: 'end' }), css({ ...g2, alignItems: 'center' })]
+const sCss = css({ ...g2, alignItems: 'center' })
 const lblCss = css({ fontSize: T.xs, fontWeight: 600, color: C.text })
 const subCss = css({ margin: 0, fontSize: T.xs, color: C.textSecondary })
 const wireCss = css({ fontFamily: font.mono, fontSize: T.xxs, color: C.textSecondary })

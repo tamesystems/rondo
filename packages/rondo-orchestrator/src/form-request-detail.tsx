@@ -204,7 +204,7 @@ function actSec(c: Ctx, ctrls: readonly O[]): RN {
   const m = 'fr-act|This form runs no actions|Add action|Remove action'
   return rList(c, m, st.actions, [sum, ed, add, rm, mv])
 }
-function retSec({ raw, ro, v, st, si, em, s }: Ctx, ctrls: readonly O[]): RN {
+function retSec({ raw, ro, cl, v, st, si, em, s }: Ctx, ctrls: readonly O[]): RN {
   const [sel, dis] = [new Set(st.returnControlIds), ro || !v.editableFlags.returnControlIDs]
   const errH = "Couldn't load form controls from JD Edwards"
   const errB = s.sp.err ? <Banner tone="warning" headline={errH} guidance={s.sp.err} /> : null
@@ -214,7 +214,14 @@ function retSec({ raw, ro, v, st, si, em, s }: Ctx, ctrls: readonly O[]): RN {
     const tag = mono(label !== id ? id : '')
     return <div {...{ key: id, mix: retRowCss }}>{[<Checkbox {...p} />, tag]}</div>
   }
-  const empty = <p mix={subCss}>Choose a form to select values to return</p>
+  let why = 'Choose a form to select values to return'
+  if (st.application || st.formName) {
+    why =
+      cl?.mode === 'offline'
+        ? "This form's controls aren't available in sample data"
+        : 'No form controls loaded for this form yet'
+  }
+  const empty = <p mix={subCss}>{why}</p>
   return box(gap8, errB, ...(ctrls.length ? ctrls.map(row) : [empty]))
 }
 function icSec(c: Ctx): RN {

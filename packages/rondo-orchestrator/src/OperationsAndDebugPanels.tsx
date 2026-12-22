@@ -487,10 +487,7 @@ function errorSummary(raw: string) {
   if (/timeout|timed out/i.test(raw)) {
     return 'The request timed out. Check the outcome in JD Edwards.'
   }
-  if (/HTTP\s+5\d\d/i.test(raw)) {
-    return 'The server reported an error. Check the run in Orchestrator Monitor.'
-  }
-  return 'The service reported an error. Check the run in Orchestrator Monitor.'
+  return 'The server reported an error. Check the run in Orchestrator Monitor.'
 }
 
 function OperationError(handle: Handle<{ raw: string }>) {
@@ -589,6 +586,13 @@ function canToggleJob(job: SchedulerServiceRow, scheduler: SchedulerViewState) {
   return scheduler.isSampleData && job.canPause && job.status !== 'error'
 }
 
+function pauseBlockedHint(job: SchedulerServiceRow, scheduler: SchedulerViewState) {
+  if (!scheduler.isSampleData || !job.canPause || job.status !== 'error') {
+    return null
+  }
+  return <div mix={mutedText}>Fix the error before pausing</div>
+}
+
 function renderSchedulerJobRow(job: SchedulerServiceRow, index: number, props: OperationsTabProps) {
   const schedule = job.scheduleName ?? job.intervalLabel ?? '—'
   return (
@@ -621,6 +625,7 @@ function renderSchedulerJobRow(job: SchedulerServiceRow, index: number, props: O
           () => props.onToggleJobPause(index),
           !canToggleJob(job, props.scheduler),
         )}
+        {pauseBlockedHint(job, props.scheduler)}
       </td>
     </tr>
   )

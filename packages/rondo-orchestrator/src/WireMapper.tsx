@@ -599,7 +599,7 @@ const splitGrid = css({
   gap: '8px',
   minWidth: 0,
   '@container (min-width: 720px)': {
-    gridTemplateColumns: 'minmax(0, 1fr) 48px minmax(0, 1.55fr)',
+    gridTemplateColumns: 'minmax(0, 1fr) 36px minmax(0, 1.55fr)',
     alignItems: 'start',
   },
 })
@@ -607,7 +607,7 @@ const wireSpacerCol = css({
   display: 'none',
   '@container (min-width: 720px)': {
     display: 'block',
-    width: '48px',
+    width: '36px',
   },
 })
 const wireOverlaySvg = css({

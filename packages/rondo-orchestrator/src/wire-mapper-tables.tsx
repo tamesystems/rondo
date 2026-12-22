@@ -118,7 +118,12 @@ function frame(config: TableFrame, n: number, body: RemixNode) {
     </tbody>
   )
   return (
-    <ScrollingTable label={label} summary={n ? plural(n, noun) : empty} rowCount={n}>
+    <ScrollingTable
+      label={label}
+      summary={n ? plural(n, noun) : empty}
+      rowCount={n}
+      disableVerticalScroll={true}
+    >
       <table mix={tableCss}>
         <thead>
           <tr>{ths}</tr>
@@ -270,7 +275,13 @@ function fromCell(r: Row, p: StepInputsTableProps, clr: string) {
     return sourcePicker(r, p.picker)
   }
   return r.source.trim()
-    ? icRow(scIc(r.matchedValue?.group), <span mix={[monoCss, fromEll]}>{r.source}</span>, clr)
+    ? icRow(
+        scIc(r.matchedValue?.group),
+        <span mix={[monoCss, fromEll]} title={r.source}>
+          {r.source}
+        </span>,
+        clr,
+      )
     : null
 }
 function inputRowCells(r: Row, isMiss: boolean, p: StepInputsTableProps) {
@@ -280,7 +291,9 @@ function inputRowCells(r: Row, isMiss: boolean, p: StepInputsTableProps) {
     r.required && r.status !== 'required' ? <span mix={[mutCss, boldCss]}>Required</span> : null
   const inp = (
     <span mix={inCss}>
-      <span mix={nameCss}>{r.target}</span>
+      <span mix={[nameCss, fromEll]} title={r.target}>
+        {r.target}
+      </span>
       {req}
     </span>
   )
@@ -293,7 +306,7 @@ function inputRowCells(r: Row, isMiss: boolean, p: StepInputsTableProps) {
       </Btn>
     ) : null
   const st = (
-    <span mix={[inCss, gap8]}>
+    <span mix={[inCss, statusCss]}>
       {badge ? <StatusBadge {...badge} /> : null}
       {rm}
     </span>
@@ -334,6 +347,8 @@ const th = { padding: '4px 6px', textAlign: 'start', fontWeight: 600, color: sec
 const off = { cursor: 'not-allowed', color: sec, background: sub, opacity: 0.72 }
 const tableCss = css({
   width: '100%',
+  minWidth: 0,
+  tableLayout: 'auto',
   borderCollapse: 'collapse',
   fontSize: T.xs,
   '& th': th,
@@ -355,13 +370,22 @@ const tableCss = css({
   '@container (max-width: 440px)': { '& [data-col-priority="secondary"]': hidden },
 })
 const pickerCss = css({ minWidth: 0, '& select': { width: '100%', minHeight: '36px' } })
-const [boldCss, gap8, mutCss] = [css({ fontWeight: 600 }), css({ gap: '8px' }), css({ color: sec })]
+const [boldCss, mutCss] = [css({ fontWeight: 600 }), css({ color: sec })]
+// Sized to its badge so "Uses default" and "Missing source" never truncate.
+const statusCss = css({ gap: '8px', whiteSpace: nw, width: 'max-content' })
 const [nameCss, pathCss] = [
   css({ fontSize: T.sm, fontWeight: 600 }),
   css({ fontSize: T.xxs, color: sec }),
 ]
 const monoCss = css({ fontFamily: font.mono })
-const valCss = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px' })
+const valCss = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'baseline',
+  gap: '4px',
+  minWidth: 0,
+  overflowWrap: 'anywhere',
+})
 const inCss = css({ display: 'inline-flex', alignItems: 'center', gap: '4px', minWidth: 0 })
 const ell = { display: 'inline-block', maxWidth: '104px', overflow: 'hidden' }
 const smpCss = css({ ...ell, textOverflow: 'ellipsis', whiteSpace: nw, color: sec })
