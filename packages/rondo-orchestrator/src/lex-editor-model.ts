@@ -47,25 +47,150 @@ export type LexStatementBodyPatch =
   | { readonly kind: 'if' | 'while'; readonly condition: string }
   | ({ readonly kind: 'tableIO' | 'bsfn' | 'arrayFunction' | 'error' } & Opt<Ro<BP1 | BP2, string>>)
 
-const sp = (s: string, d = '|') => s.split(d)
-const kv = (s: string) => Object.fromEntries(sp(s).map((p) => sp(p, ':'))) as Ro<string, string>
-const DATA =
-  'assign|Assignment|Set one or more variables or outputs|assign assignment set variable|pencil|1|assignment;arrayFunction|Array function|Add, clear, or count items in an array|arrayFunction array append clear|list|1|arrayop,array;if|If else|Run statements only when a condition is met|if else elseif ifElse branch|sliders|1|ifelse;switch|Switch|Choose a branch from matching values|switch case default branch|columns|0|;while|While|Repeat statements while a condition stays true|while loop repeat iterate|rotate|1|whileloop,loop,foreach;tableIO|Table I/O|Read, insert, update, or delete rows in a table|tableIO table fetchSingle select insert|database|1|table;aggregate|Aggregation|Calculate totals, counts, or averages from a table|aggregate aggregation sum count|hash|0|aggregation;bsfn|Business function|Call an EnterpriseOne business function|bsfn businessFunction call|code|1|businessfunction;lex|Logic extension|Call another logic extension|lex logicExtension call reuse|alignLeft|0|logicextension;report|Report|Run a batch report from this logic|report ube batch print|printer|0|ube;workflow|Workflow|Start or act on a workflow process|workflow process approval|flow|0|;formControl|Form control function|Run a form control function|formControl form control|layout|0|formcontrolfunction;error|Error|Stop or log an error or warning message|error warning info diagnostics|alert|1|diagnostics,diagnostic;return|Return|Exit this logic extension immediately|return exit stop end|arrowLeft|0|###=:equals|==:equals|!=:does not equal|<>:does not equal|<:is less than|>:is greater than|<=:is at most|>=:is at least##insert:Insert into|update:Update|updateall:Update|delete:Delete from|deleteall:Delete from##warning:Warn:|info:Log:##clear:Clear|length:Length of###tableName:name,targetName:table|tableOperation:operation|bfnTemplate:templateName:bfnName|bfnName:name:functionName|arrayName:name:arrayName|arrayAction:action|arrayValue:value|errorLevel:level|errorMessage:message###tableIO:tableName=name=table,operation=operation=operation|bsfn:templateName=templateName=bfnName,functionName=name=functionName|arrayFunction:arrayName=name=arrayName,action=action=action,value=value=value|error:level=level=level###{"assign":{"target":{"dict":""},"source":{"value":""}},"arrayFunction":{"name":"","action":"append","value":""},"if":{"condition":{"operation":"="},"if":{"statements":[]},"else":{"statements":[]}},"switch":{"expression":"","cases":[]},"while":{"condition":{"operation":"<"},"statements":[]},"tableIO":{"name":"","operation":"fetchSingle","where":[],"output":[]},"aggregate":{"name":"","aggregations":[]},"bsfn":{"templateName":"","name":"","input":[]},"lex":{"omwObjectName":"","input":[]},"report":{"reportName":"","reportVersion":""},"workflow":{"processName":"","version":""},"formControl":{"functionName":""},"error":{"level":"error"},"return":{}}'
-const [P_RAW = '', M_RAW = '', SF_RAW = '', B_RAW = '', ST_RAW = '{}'] = sp(DATA, '###')
-const ALIAS: Record<string, NT> = {}
-export const LEX_STATEMENT_PALETTE = sp(P_RAW, ';').map((l) => {
-  const [t = 'assign', label = '', description = '', kw = '', ic = 'list', s = '0', al = ''] = sp(l)
-  const ks = [t.toLowerCase(), ...(al ? sp(al, ',') : [])]
-  Object.assign(ALIAS, Object.fromEntries(ks.map((k) => [k, t as NT])))
-  const a = { nativeType: t as NT, label, description, icon: ic as IconName }
-  return { ...a, keywords: sp(kw, ' ') as readonly string[], supported: s === '1' }
-})
+const DESCRIPTIONS: Ro<NT, string> = {
+  assign: 'Set one or more variables or outputs',
+  arrayFunction: 'Add, clear, or count items in an array',
+  if: 'Run statements only when a condition is met',
+  switch: 'Choose a branch from matching values',
+  while: 'Repeat statements while a condition stays true',
+  tableIO: 'Read, insert, update, or delete rows in a table',
+  aggregate: 'Calculate totals, counts, or averages from a table',
+  bsfn: 'Call an EnterpriseOne business function',
+  lex: 'Call another logic extension',
+  report: 'Run a batch report from this logic',
+  workflow: 'Start or act on a workflow process',
+  formControl: 'Run a form control function',
+  error: 'Stop or log an error or warning message',
+  return: 'Exit this logic extension immediately',
+}
+const KEYWORDS: Ro<NT, readonly string[]> = {
+  assign: ['assign', 'assignment', 'set', 'variable'],
+  arrayFunction: ['arrayFunction', 'array', 'append', 'clear'],
+  if: ['if', 'else', 'elseif', 'ifElse', 'branch'],
+  switch: ['switch', 'case', 'default', 'branch'],
+  while: ['while', 'loop', 'repeat', 'iterate'],
+  tableIO: ['tableIO', 'table', 'fetchSingle', 'select', 'insert'],
+  aggregate: ['aggregate', 'aggregation', 'sum', 'count'],
+  bsfn: ['bsfn', 'businessFunction', 'call'],
+  lex: ['lex', 'logicExtension', 'call', 'reuse'],
+  report: ['report', 'ube', 'batch', 'print'],
+  workflow: ['workflow', 'process', 'approval'],
+  formControl: ['formControl', 'form', 'control'],
+  error: ['error', 'warning', 'info', 'diagnostics'],
+  return: ['return', 'exit', 'stop', 'end'],
+}
+type PaletteRow = [nativeType: NT, label: string, icon: IconName, supported: boolean]
+const PALETTE_ROWS: PaletteRow[] = [
+  ['assign', 'Assignment', 'pencil', true],
+  ['arrayFunction', 'Array function', 'list', true],
+  ['if', 'If else', 'sliders', true],
+  ['switch', 'Switch', 'columns', false],
+  ['while', 'While', 'rotate', true],
+  ['tableIO', 'Table I/O', 'database', true],
+  ['aggregate', 'Aggregation', 'hash', false],
+  ['bsfn', 'Business function', 'code', true],
+  ['lex', 'Logic extension', 'alignLeft', false],
+  ['report', 'Report', 'printer', false],
+  ['workflow', 'Workflow', 'flow', false],
+  ['formControl', 'Form control function', 'layout', false],
+  ['error', 'Error', 'alert', true],
+  ['return', 'Return', 'arrowLeft', false],
+]
+export const LEX_STATEMENT_PALETTE = PALETTE_ROWS.map(([nativeType, label, icon, supported]) => ({
+  nativeType,
+  label,
+  description: DESCRIPTIONS[nativeType],
+  icon,
+  keywords: KEYWORDS[nativeType],
+  supported,
+}))
+const ALIAS: Record<string, NT> = {
+  assignment: 'assign',
+  arrayop: 'arrayFunction',
+  array: 'arrayFunction',
+  ifelse: 'if',
+  whileloop: 'while',
+  loop: 'while',
+  foreach: 'while',
+  table: 'tableIO',
+  aggregation: 'aggregate',
+  businessfunction: 'bsfn',
+  logicextension: 'lex',
+  ube: 'report',
+  formcontrolfunction: 'formControl',
+  diagnostics: 'error',
+  diagnostic: 'error',
+}
+for (const { nativeType } of LEX_STATEMENT_PALETTE) {
+  ALIAS[nativeType.toLowerCase()] = nativeType
+}
 const LEX: WirePathSegment = { jsonKey: 'lexDefinition' }
 const PAL = new Map(LEX_STATEMENT_PALETTE.map((e) => [e.nativeType, e]))
 const IO_M: Ro<string, LexIoDirection> = { OUT: 'OUT', BOTH: 'BOTH', IO: 'BOTH' }
-const [OPS = {}, T_V = {}, E_T = {}, A_V = {}] = sp(M_RAW, '##').map(kv)
-const [SF_ROWS, B_MAP] = [sp(SF_RAW).map((s) => sp(s, ':')), kv(B_RAW)]
-const STARTER = JSON.parse(ST_RAW) as Ro<NT, Rec>
+const OPS: Ro<string, string> = {
+  '=': 'equals',
+  '==': 'equals',
+  '!=': 'does not equal',
+  '<>': 'does not equal',
+  '<': 'is less than',
+  '>': 'is greater than',
+  '<=': 'is at most',
+  '>=': 'is at least',
+}
+const T_V: Ro<string, string> = {
+  insert: 'Insert into',
+  update: 'Update',
+  updateall: 'Update',
+  delete: 'Delete from',
+  deleteall: 'Delete from',
+}
+const E_T: Ro<string, string> = { warning: 'Warn', info: 'Log' }
+const A_V: Ro<string, string> = { clear: 'Clear', length: 'Length of' }
+type StatementField = [key: SK1 | SK2, parameters: string[], flatKey: string]
+const SF_ROWS: StatementField[] = [
+  ['tableName', ['name', 'targetName'], 'table'],
+  ['tableOperation', ['operation'], 'operation'],
+  ['bfnTemplate', ['templateName'], 'bfnName'],
+  ['bfnName', ['name'], 'functionName'],
+  ['arrayName', ['name'], 'arrayName'],
+  ['arrayAction', ['action'], 'action'],
+  ['arrayValue', ['value'], 'value'],
+  ['errorLevel', ['level'], 'level'],
+  ['errorMessage', ['message'], 'message'],
+]
+type BodyField = [key: BP1 | BP2, parameter: string, flatKey: string]
+const B_MAP: Ro<Exclude<NB['kind'], 'if' | 'while'>, BodyField[]> = {
+  tableIO: [
+    ['tableName', 'name', 'table'],
+    ['operation', 'operation', 'operation'],
+  ],
+  bsfn: [
+    ['templateName', 'templateName', 'bfnName'],
+    ['functionName', 'name', 'functionName'],
+  ],
+  arrayFunction: [
+    ['arrayName', 'name', 'arrayName'],
+    ['action', 'action', 'action'],
+    ['value', 'value', 'value'],
+  ],
+  error: [['level', 'level', 'level']],
+}
+const STARTER: Ro<NT, Rec> = {
+  assign: { target: { dict: '' }, source: { value: '' } },
+  arrayFunction: { name: '', action: 'append', value: '' },
+  if: { condition: { operation: '=' }, if: { statements: [] }, else: { statements: [] } },
+  switch: { expression: '', cases: [] },
+  while: { condition: { operation: '<' }, statements: [] },
+  tableIO: { name: '', operation: 'fetchSingle', where: [], output: [] },
+  aggregate: { name: '', aggregations: [] },
+  bsfn: { templateName: '', name: '', input: [] },
+  lex: { omwObjectName: '', input: [] },
+  report: { reportName: '', reportVersion: '' },
+  workflow: { processName: '', version: '' },
+  formControl: { functionName: '' },
+  error: { level: 'error' },
+  return: {},
+}
 const isRec = (v: unknown): v is Rec => v !== null && typeof v === 'object' && !Array.isArray(v)
 const st = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
 const str = (r: RRec, ...ks: string[]) => ks.map((k) => st(r[k])).find(Boolean) ?? ''
@@ -173,7 +298,7 @@ const readAssign = (r: Rec, p: Rec): AR => {
   return m.length ? m : fb
 }
 const sfOf = (r: Rec, p: Rec, desc: string) => {
-  const v = ([o = '', pk = '', rk = pk]: string[]) => [o, str(p, ...sp(pk, ',')) || str(r, rk)]
+  const v = ([key, keys, flat]: StatementField) => [key, str(p, ...keys) || str(r, flat)]
   const ent = SF_ROWS.map(v).filter(([, x]) => x)
   const sf = Object.fromEntries(ent) as Opt<Record<SK1 | SK2, string>>
   const condition = fmtCond(p['condition'] ?? r['condition']) || undefined
@@ -213,7 +338,14 @@ export function readLexDefinitionModel(raw: RRec) {
   const variables = readVars(r['variables'], [...prefix, 'variables'])
   return { ...m, ...d, structure, variables, statements, testSuite: readTests(r['testSuite']) }
 }
-const KIDS = sp('structure array children thenStatements elseStatements bodyStatements', ' ')
+const KIDS = [
+  'structure',
+  'array',
+  'children',
+  'thenStatements',
+  'elseStatements',
+  'bodyStatements',
+]
 function maxId(v: unknown, keys: readonly string[]): number {
   return recs(v).reduce((m, [r]) => {
     const p = isRec(r['parameters']) ? r['parameters'] : undefined
@@ -227,13 +359,18 @@ const delAt = (r: RRec, lp: Path, i: number, a = arrAt(r, lp)): WP[] =>
   a && i >= 0 && i < a.length ? [{ op: 'delete', path: lp, index: i }] : []
 const clamp = (i: number | undefined, n: number) => Math.max(0, Math.min(i ?? n, n))
 type Mk = (l: boolean, id: number) => Rec
-function insC(r: RRec, spec: string, mk: Mk, lp?: Path, i?: number): WP[] {
-  const [ctr = '', scan = '', ids = 'id'] = sp(spec, ':')
+function insC(
+  r: RRec,
+  [ctr, scan, ids]: [string, string, string[]],
+  mk: Mk,
+  lp?: Path,
+  i?: number,
+): WP[] {
   const { root, prefix } = decodeBox(r)
   if (!root) {
     return []
   }
-  const id = Math.max(num(root[ctr]) ?? 0, maxId(root[scan], sp(ids, ','))) + 1
+  const id = Math.max(num(root[ctr]) ?? 0, maxId(root[scan], ids)) + 1
   const [target, val] = [lp ?? [...prefix, scan], mk(isLex(r), id)]
   const arr = arrAt(r, target)
   const ins: WP = { op: 'insert', path: target, index: clamp(i, arr?.length ?? 0), value: val }
@@ -247,7 +384,7 @@ export function patchLexInsertStructureItem(raw: RRec, it: SIn, lp?: Path, i?: n
     const a = { ...rest, id: lex ? id : undefined, dict: it.dict || undefined }
     return clean({ ...a, ioType: lex ? it.ioType : it.ioType.toLowerCase(), required })
   }
-  return insC(raw, `maxStructId:${scan}:id`, mk, lp, i)
+  return insC(raw, ['maxStructId', scan, ['id']], mk, lp, i)
 }
 export const patchLexUpdateStructureItem = (raw: RRec, pth: Path, p: Opt<SIn>) => {
   const { isRequired: required, ioType, ...rest } = p
@@ -257,7 +394,7 @@ export const patchLexUpdateStructureItem = (raw: RRec, pth: Path, p: Opt<SIn>) =
 export const patchLexDeleteStructureItem = delAt
 export const patchLexInsertVariable = (raw: RRec, v: VIn, i?: number) => {
   const mk: Mk = (lex, id) => clean({ ...v, id: lex ? id : undefined, dict: v.dict || undefined })
-  return insC(raw, 'maxVarId:variables:id', mk, undefined, i)
+  return insC(raw, ['maxVarId', 'variables', ['id']], mk, undefined, i)
 }
 export const patchLexUpdateVariable = (_raw: RRec, vp: Path, p: Opt<VIn>) => setObj(vp, p)
 export const patchLexDeleteVariable = delAt
@@ -268,7 +405,7 @@ export function patchLexInsertStatement(raw: RRec, type: NT, o?: InsO) {
     const nat = clean({ ...a, parameters: STARTER[type] })
     return lex ? nat : { id: `lex_${id}`, kind: type, label: title }
   }
-  return insC(raw, 'maxControlId:statements:id,lineNumber', mk, o?.listPath, o?.index)
+  return insC(raw, ['maxControlId', 'statements', ['id', 'lineNumber']], mk, o?.listPath, o?.index)
 }
 export const patchLexUpdateStatementMeta = (r: RRec, p: Path, m: MetaP) =>
   setObj(p, { [isLex(r) ? 'title' : 'label']: m.title, description: m.description })
@@ -284,14 +421,15 @@ export function patchLexUpdateAssignmentRows(raw: RRec, spth: Path, rs: AR) {
   return isLex(raw) ? [t, setP([...p, 'source'], encOp(f.source)), multi] : flat
 }
 type NB = Exclude<LexStatementBodyPatch, { kind: 'assign' }>
+const isCondition = (b: NB): b is Extract<NB, { kind: 'if' | 'while' }> =>
+  b.kind === 'if' || b.kind === 'while'
 function bodyEdits(p: Path, lex: boolean, b: NB): WP[] {
   const bs = lex ? [...p, 'parameters'] : p
-  if (b.kind === 'if' || b.kind === 'while') {
+  if (isCondition(b)) {
     return [setP(lex ? [...bs, 'condition', 'expression'] : [...bs, 'condition'], b.condition)]
   }
-  const rec = b as unknown as Rec
-  const toE = (w: string, [s = '', l = '', f = ''] = sp(w, '=')) => [lex ? l : f, rec[s]] as const
-  const out = setObj(bs, Object.fromEntries(sp(B_MAP[b.kind] ?? '', ',').map((w) => toE(w))))
+  const fields = B_MAP[b.kind].map(([key, param, flat]) => [lex ? param : flat, b[key]] as const)
+  const out = setObj(bs, Object.fromEntries(fields))
   const em = b.kind === 'error' ? setObj(p, { [lex ? 'description' : 'message']: b.message }) : []
   return [...out, ...em]
 }
@@ -319,7 +457,12 @@ export function patchLexMoveStatement(r: RRec, fp: Path, fi: number, ti: number,
   const mvP: WP[] = ok ? [{ op: 'move', path: fp, fromIndex: fi, toIndex: ti }] : []
   return sameP(fp, tp) ? mvP : [xf(fp, fi, tp, clamp(ti, arrAt(r, tp)?.length ?? 0))]
 }
-const MARKERS = new Set<unknown>(sp('parameters thenStatements elseStatements bodyStatements', ' '))
+const MARKERS = new Set<unknown>([
+  'parameters',
+  'thenStatements',
+  'elseStatements',
+  'bodyStatements',
+])
 function indentEdits(r: RRec, lp: Path, prev: Rec, idx: number, pt: 'if' | 'while'): WP[] {
   const [pp, p, isIf] = [[...lp, idx - 1], prev['parameters'], pt === 'if']
   const go = (t: Path, prep: WP[] = []) => [...prep, xf(lp, idx, t, arrAt(r, t)?.length ?? 0)]

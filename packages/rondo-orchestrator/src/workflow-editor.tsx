@@ -59,18 +59,24 @@ const ST_B: Readonly<Record<M.WorkflowActivationState, UI.StatusBadgeProps>> = {
   draft: { tone: 'info', icon: 'clock', label: 'Draft' },
   unknown: { tone: 'warning', icon: 'alert', label: 'Status unknown' },
 }
-const rM = (a: S, b: S, l: S) => `recipient~${a}:Recipient|${b}:${l}:n|message:Message:a`
-const V_FIELDS: Readonly<Record<M.KnownWorkflowTaskVariant, S>> = {
-  action: 'application:Application|formName:Form|version:Task version|recipient:Recipient',
-  approval: rM('approver', 'escalationMinutes~dueMinutes', 'Escalation minutes'),
-  escalation: rM('escalateTo', 'timeoutMinutes~durationMinutes', 'Timeout minutes'),
-  information: 'recipient:Recipient|subject:Subject|message:Message:a',
-  orchestration: 'orchestrationName:Orchestration|version:Task version',
-  batch: 'reportName:Report|reportVersion:Report version|jobQueue:Job queue',
-  rule: 'ruleName:Rule|expression~condition:Expression:a',
+type Keys<T> = T extends unknown ? keyof T : never
+type Field = [Keys<M.WorkflowTaskProperties>, S, ('a' | 'n' | 't')?, S?]
+const f = (...row: Field) => row
+const [recipient, msg] = [f('recipient', 'Recipient'), f('message', 'Message', 'a')]
+const [ver, report] = [f('version', 'Task version'), f('reportName', 'Report')]
+const timed = (alt: S, time: Field) => [f('recipient', 'Recipient', 't', alt), time, msg]
+const V_FIELDS: Record<M.KnownWorkflowTaskVariant, Field[]> = {
+  action: [f('application', 'Application'), f('formName', 'Form'), ver, recipient],
+  approval: timed('approver', f('escalationMinutes', 'Escalation minutes', 'n', 'dueMinutes')),
+  escalation: timed('escalateTo', f('timeoutMinutes', 'Timeout minutes', 'n', 'durationMinutes')),
+  information: [recipient, f('subject', 'Subject'), msg],
+  orchestration: [f('orchestrationName', 'Orchestration'), ver],
+  batch: [report, f('reportVersion', 'Report version'), f('jobQueue', 'Job queue')],
+  rule: [f('ruleName', 'Rule'), f('expression', 'Expression', 'a', 'condition')],
 }
-const TARGETS = 'processName:Process name|version:Version|action:Action|status:Status'.split('|')
-const ENV_BLK = DR.WORKFLOW_ENV_BLOCKED
+const tf = (...pair: [M.WorkflowFieldId, S]) => pair
+const proc = tf('processName', 'Process name')
+const TARGETS = [proc, tf('version', 'Version'), tf('action', 'Action'), tf('status', 'Status')]
 const MODES: readonly P.EditorModeOption<WorkflowEditorViewMode>[] = [
   { value: 'tasks', label: 'Tasks', hint: 'Edit workflow task steps and properties' },
   { value: 'tree', label: 'Workflow tree', hint: 'Browse active and inactive workflows' },
@@ -124,7 +130,7 @@ function claimBtn(p: WorkflowEditorProps, st: St): RN | undefined {
 }
 function noticesOf({ p, v, st }: Ctx, g: GMap) {
   const [ro, envBlk] = [p.readOnly === true, !envOk(p, envOf(p))]
-  const blkR = g.create.reason ?? ENV_BLK
+  const blkR = g.create.reason ?? DR.WORKFLOW_ENV_BLOCKED
   const blk = !ro && envBlk ? bn('warning', 'Workflow lifecycle actions are blocked', blkR) : null
   const trR = !ro && !envBlk ? (g.activate.reason ?? g.deactivate.reason ?? g.create.reason) : ''
   const stL = ST_B[M.normalizeWorkflowStatus(v.status || undefined, p.lifecycle)].label
@@ -148,9 +154,7 @@ function variantEls(raw: Rec, ro: B, em: Emit, t: M.WorkflowTaskView, i: N): RN[
     const n = s.trim() ? Number(s.trim()) : undefined
     return n === undefined || (Number.isFinite(n) && n >= 0) ? upd(k, n) : undefined
   }
-  return V_FIELDS[pr.variant].split('|').map((entry) => {
-    const [rawK = '', label = '', kind = 't'] = entry.split(':')
-    const [propK = '', altK] = rawK.split('~')
+  return V_FIELDS[pr.variant].map(([propK, label, kind, altK]) => {
     const [wireK, value] = [kOf(rt, propK, altK), strV(rec[propK])]
     const b = { id: `wf-t-${i}-${propK}`, label, value, disabled: ro }
     const nP = kind === 'n' ? { type: 'number' as const, min: 0, step: 1 } : {}
@@ -294,8 +298,7 @@ export function WorkflowEditor(handle: Handle<WorkflowEditorProps>) {
     }
     const ctx: Ctx = { p, v, em: (xs) => (xs.length > 0 ? p.onPatchWire(xs) : undefined), st }
     const g = Object.fromEntries(ACTS.map((a) => [a, guardAct(p, sv, a)])) as GMap
-    const fields = TARGETS.map((pair) => {
-      const [id, label] = pair.split(':') as [M.WorkflowFieldId, S]
+    const fields = TARGETS.map(([id, label]) => {
       const ed = v.editableFlags[id]
       const cfg = { id: `wf-${id}`, label, value: v[id], disabled: ro || !ed }
       const onCh = (s: S) => ctx.em(M.patchWorkflowField(raw, id, s))

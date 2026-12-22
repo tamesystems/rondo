@@ -31,10 +31,45 @@ export interface ConnectorEditorProps extends BaseP {
 const { Banner, Button: Btn, color: C, font, Icon, LookupField: Lf, plural, requestRender } = UI
 const { ScrollingTable, SegmentedControl: Seg, SwitchField: Sw, TextAreaField, TextField: Tf } = UI
 const T = UI.typeScale
-const dict = (s: S) => Object.fromEntries(s.split(';;').map((x) => x.split('='))) as Record<S, S>
-const D = dict(
-  "a0=Test connection to|Testing connection to|Couldn't connect to|Connection test|test;;a1=Preview results from|Previewing results from|Couldn't preview results from|Live preview|preview results from;;mut=This statement changes data. It runs only when an orchestration calls this connector;;orchS=orchestration:An orchestration|notification:A notification;;ftpS=send:Send a file|receive:Receive a file|list:List a folder;;orchestration=Call an orchestration or notification;;rest=Call an HTTP or REST endpoint;;openApi=Call an operation from an OpenAPI definition;;database=Run a SQL statement on a database connection;;ftp=Send, receive, or list files over FTP or SFTP;;send=Upload a file from this server to the file server;;receive=Download a file from the file server;;list=List files in a folder on the file server;;inputs=conn-in|No inputs to send yet|Add input|Remove input|input;;outputs=conn-out|No values kept yet|Add value|Remove value|value;;parameters=conn-dbp|No parameters yet|Add parameter|Remove parameter|parameter;;resultColumns=conn-dbc|No result columns yet|Add column|Remove column|column",
-)
+const CALL_OPTIONS = [
+  ['orchestration', 'An orchestration'],
+  ['notification', 'A notification'],
+] as const
+const FTP_OPTIONS = [
+  ['send', 'Send a file'],
+  ['receive', 'Receive a file'],
+  ['list', 'List a folder'],
+] as const
+const HINTS: Record<Mode | M.ConnectorFtpActionId, S> = {
+  orchestration: 'Call an orchestration or notification',
+  rest: 'Call an HTTP or REST endpoint',
+  openApi: 'Call an operation from an OpenAPI definition',
+  database: 'Run a SQL statement on a database connection',
+  ftp: 'Send, receive, or list files over FTP or SFTP',
+  send: 'Upload a file from this server to the file server',
+  receive: 'Download a file from the file server',
+  list: 'List files in a folder on the file server',
+}
+const MUTATION_WARNING =
+  'This statement changes data. It runs only when an orchestration calls this connector'
+type ListLabels = [id: S, empty: S, add: S, remove: S, noun: S]
+const LISTS: Record<LK, ListLabels> = {
+  inputs: ['conn-in', 'No inputs to send yet', 'Add input', 'Remove input', 'input'],
+  outputs: ['conn-out', 'No values kept yet', 'Add value', 'Remove value', 'value'],
+  parameters: ['conn-dbp', 'No parameters yet', 'Add parameter', 'Remove parameter', 'parameter'],
+  resultColumns: ['conn-dbc', 'No result columns yet', 'Add column', 'Remove column', 'column'],
+}
+type ActionLabels = [idle: S, loading: S, error: S, title: S, verb: S]
+const ACTIONS: [ActionLabels, ActionLabels] = [
+  ['Test connection to', 'Testing connection to', "Couldn't connect to", 'Connection test', 'test'],
+  [
+    'Preview results from',
+    'Previewing results from',
+    "Couldn't preview results from",
+    'Live preview',
+    'preview results from',
+  ],
+]
 const O0 = ['orchestration', 'Orchestration', 'an orchestration'] as const
 const O1 = ['notification', 'Notification', 'a notification'] as const
 const [P0, P1]: [Rec, Rec] = [
@@ -73,18 +108,17 @@ const fSw = (c: Ctx, k: keyof M.ConnectorEditorView, label: S) => {
   const onChange = (b: B) => setF(c, k, b)
   return <Sw {...{ id: `conn-${k}`, label, checked: c.v[k] === true, disabled: c.ro, onChange }} />
 }
-const segBox = <X extends S>(a: [S, X, S, B, S], onChange: (v: X) => void) => {
+const segBox = <X extends S>(
+  a: [S, X, readonly (readonly [X, S])[], B, S],
+  onChange: (v: X) => void,
+) => {
   const [l, value, spec, disabled, hint] = a
-  const options = spec.split('|').map((x) => {
-    const [v = '', label = ''] = x.split(':')
-    return { value: v as X, label, disabled }
-  })
+  const options = spec.map(([value, label]) => ({ value, label, disabled }))
   const el = <Seg {...{ role: 'group' as const, ariaLabel: l, value, options, onChange }} />
   return box(gap4Css, <span mix={lblCss}>{l}</span>, el, sub(hint))
 }
 function listOf(c: Ctx, k: LK): RN {
-  const parts = (D[k] ?? '').split('|')
-  const [id = '', emptyText = '', addLabel = '', removeLabel = '', noun = ''] = parts
+  const [id, emptyText, addLabel, removeLabel, noun] = LISTS[k]
   const [{ raw, v, ro: readOnly, em, st }, isDb] = [c, k === 'parameters' || k === 'resultColumns']
   const { open } = st
   const setR = (i?: number) => st.upd(() => (i === undefined ? open.delete(k) : open.set(k, i)))
@@ -123,7 +157,7 @@ function listOf(c: Ctx, k: LK): RN {
   const p2 = { readOnly, expandedIndex: open.get(k), onExpandedChange: setR, onAdd, onRemove }
   return P.renderRowList({ ...p1, ...p2 })
 }
-function asyncView(sl: Slot, a: readonly S[], conn: S, off: B, onOk: (d: unknown) => RN): RN {
+function asyncView(sl: Slot, a: ActionLabels, conn: S, off: B, onOk: (d: unknown) => RN): RN {
   if (sl.s === 'idle' || sl.s === 'ready') {
     return sl.s === 'ready' ? onOk(sl.d) : null
   }
@@ -139,7 +173,7 @@ function asyncView(sl: Slot, a: readonly S[], conn: S, off: B, onOk: (d: unknown
 }
 function actBlock(c: Ctx, ix: 0 | 1, onPress: () => void, onOk: (d: unknown, conn: S) => RN): RN {
   const [sl, conn] = [c.st.slot[ix], c.v.connectionName || 'this connection']
-  const a = (D[ix === 0 ? 'a0' : 'a1'] ?? '').split('|')
+  const a = ACTIONS[ix]
   const ld = sl.s === 'loading'
   const lbl = `${ld ? a[1] : a[0]} ${conn}${ld ? '…' : ''}`
   const dis = ld || !c.v.connectionName
@@ -184,7 +218,7 @@ function modeBarOf(c: Ctx): RN {
   const dis = ro || !v.editableFlags.connectionType
   const kept = !v.editableFlags.connectionType ? ' · Kept as saved' : ''
   const L = M.CONNECTOR_MODE_LABELS
-  const mk = (m: Mode) => ({ value: m, label: L[m], disabled: dis, hint: `${D[m] ?? ''}${kept}` })
+  const mk = (m: Mode) => ({ value: m, label: L[m], disabled: dis, hint: `${HINTS[m]}${kept}` })
   const apply = (next: Mode) => {
     const plan = M.planConnectorModeSwitch(raw, next)
     st.upd(() => (st.pend = plan.needsConfirmation ? next : undefined))
@@ -202,7 +236,7 @@ function orchMode(c: Ctx): RN {
   const [cVal, tLbl, cNoun] = isNtf ? O1 : O0
   const opts0 = (isNtf ? p.notificationOptions : p.orchestrationOptions) ?? []
   const callH = `Call ${cNoun}${!v.editableFlags.endpointType ? ' · Kept as saved' : ''}`
-  const callBox = segBox(['Call', cVal, D.orchS ?? '', epDis, callH], () => undefined)
+  const callBox = segBox(['Call', cVal, CALL_OPTIONS, epDis, callH], () => undefined)
   const stg = p.onSearchTargets
   const onSearch = stg ? (q: S) => stg(cVal, q) : undefined
   const t1 = { id: 'conn-orch-target', label: tLbl, value: v.endpointOMWObjectName }
@@ -234,7 +268,7 @@ function dbMode(c: Ctx, runPrev: () => void): RN {
   const { raw, v, ro, st } = c
   const cr = readWirePath(raw, v.basePath).value
   const useSql = isRec(cr) && 'sqlStatement' in cr && !('statement' in cr)
-  const warn = <Banner tone="warning" headline={D.mut ?? ''} />
+  const warn = <Banner tone="warning" headline={MUTATION_WARNING} />
   const isRead = M.classifyDatabaseStatement(v.statement) === 'read'
   const action = isRead ? actBlock(c, 1, runPrev, (r, k) => dbTable(r as readonly Rec[], k)) : warn
   const taP = { id: 'conn-db-sql', label: 'Statement', rows: 5, value: v.statement, disabled: ro }
@@ -253,7 +287,7 @@ function dbMode(c: Ctx, runPrev: () => void): RN {
 function ftpMode(c: Ctx): RN {
   const { raw, v, ro, em } = c
   const onAct = (n: M.ConnectorFtpActionId) => em(M.patchConnectorFtpAction(raw, n))
-  const act = segBox(['Action', v.ftpAction, D.ftpS ?? '', ro, D[v.ftpAction] ?? ''], onAct)
+  const act = segBox(['Action', v.ftpAction, FTP_OPTIONS, ro, HINTS[v.ftpAction]], onAct)
   const fTf = (k: 'sourceFileName' | 'targetFileName', label: S) => {
     const onChange = (s: S) => setF(c, k, s)
     return <Tf {...{ id: `conn-${k}`, label, value: v[k], disabled: ro, onChange }} />
