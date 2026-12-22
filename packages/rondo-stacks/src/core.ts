@@ -159,6 +159,13 @@ export {
   type TransactionExecutionHooks,
 } from './transaction-runner.ts'
 export * from './project-run.ts'
+export { buildPersistedRunPlan, type PersistedRunPlan } from './run-plan.ts'
+export {
+  createRunPlanAsync,
+  projectLiveRunAsync,
+  projectScopeRunsAsync,
+  recoverProjectedRunsAsync,
+} from './run-store.ts'
 export {
   ATTACHMENT_LOAD_FAILURE_HEADLINE,
   buildGroupActionItem,

@@ -441,9 +441,9 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'phase20: crash recovery treats dispatched Saga step as safe paused_failed',
-    file: 'packages/rondo-stacks/src/mutation-journal.ts',
-    find: "  if (hadInFlight) {\n    return 'paused_unconfirmed'",
-    replace: "  if (hadInFlight) {\n    return 'paused_failed'",
+    file: 'packages/rondo-stacks/src/run-store.ts',
+    find: "const [loaded, bs] = [await loadScopeOrThrow(s, st, 'reload'), resolveBlobStore(env)]",
+    replace: "const [loaded, bs] = [await loadScopeOrThrow(s, st, 'live'), resolveBlobStore(env)]",
   },
   {
     name: 'phase20: approval role authority bypassed',

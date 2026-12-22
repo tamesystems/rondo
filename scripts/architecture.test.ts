@@ -3982,39 +3982,140 @@ function checkR64d3RondoStacksNoDirectJournalMutations(): string[] {
   return failures
 }
 
-function aggregateLockViolations(
+const R64E_FORBIDDEN_SYMBOLS = [
+  'writeJournalRunsAsync',
+  'commitJournalRunAsync',
+  'withJournalLock',
+  'withOfflineQueueRmwLock',
+] as const
+
+const R64E_PROJECT_RUN_AUTHORITY_FILE = 'packages/rondo-stacks/src/run-plan.ts'
+const R64E_PROJECT_RUN_KERNEL_FILE = 'packages/rondo-stacks/src/project-run.ts'
+const R64E_RUN_CHILD_EFFECT_FILES = [
+  'packages/rondo-stacks/src/transaction-runner.ts',
+  'packages/rondo-stacks/src/transaction-foreach.ts',
+] as const
+
+function collectAllExportedNamesInProgram(program: EstreeNode): Set<string> {
+  const names = new Set<string>()
+  for (const stmt of programBody(program)) {
+    if (stmt.type !== 'ExportNamedDeclaration') {
+      continue
+    }
+    for (const name of collectDeclaredExportNames(stmt)) {
+      names.add(name)
+    }
+  }
+  return names
+}
+
+function r64eForbiddenSymbolViolations(
   file: string,
-  requiredLockName: string,
   sourceText: string,
   programOverride?: EstreeNode,
 ): string[] {
   const program = programOverride ?? parseModuleAst(file, sourceText).program
   if (program === undefined) {
-    return [`${file}: could not parse source to check ${requiredLockName}`]
+    return [`${file}: could not parse source to check retired R6.4e symbols`]
   }
+  const declared = collectDeclaredNamesInAst(program)
+  const exported = collectAllExportedNamesInProgram(program)
+  const called = collectAllCalledNamesInAst(program)
   const failures: string[] = []
-  if (findNamedFunctionDecl(program, requiredLockName) === undefined) {
-    failures.push(
-      `${file}: "${requiredLockName}" declaration must remain present until R6.4e removes multi-row aggregate RMW locking`,
-    )
-  }
-  if (!collectAllCalledNamesInAst(program).has(requiredLockName)) {
-    failures.push(
-      `${file}: "${requiredLockName}" must remain called until R6.4e removes multi-row aggregate RMW locking`,
-    )
+  for (const name of R64E_FORBIDDEN_SYMBOLS) {
+    if (declared.has(name)) {
+      failures.push(`${file}: retired R6.4e symbol "${name}" must not be declared`)
+    }
+    if (exported.has(name)) {
+      failures.push(`${file}: retired R6.4e symbol "${name}" must not be exported`)
+    }
+    if (called.has(name)) {
+      failures.push(`${file}: retired R6.4e symbol "${name}" must not be called`)
+    }
   }
   return failures
 }
 
-function checkR64d3AggregateLockPresence(): string[] {
-  const requiredLocks: readonly (readonly [string, string])[] = [
-    ['packages/rondo-stacks/src/mutation-journal.ts', 'withJournalLock'],
-    ['packages/rondo-stacks/src/offline-queue.ts', 'withOfflineQueueRmwLock'],
+function r64eProjectRunAuthorityViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source to check projectRun single authority`]
+  }
+  const called = collectAllCalledNamesInAst(program)
+  if (file === R64E_PROJECT_RUN_AUTHORITY_FILE) {
+    return called.has('projectRun')
+      ? []
+      : [`${file}: single-authority run-plan loader must call "projectRun"`]
+  }
+  if (file === R64E_PROJECT_RUN_KERNEL_FILE) {
+    return []
+  }
+  return called.has('projectRun')
+    ? [`${file}: calling "projectRun" is forbidden outside ${R64E_PROJECT_RUN_AUTHORITY_FILE}`]
+    : []
+}
+
+function r64eJournalDelegationViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source to check mutation-journal delegation`]
+  }
+  const requiredDelegations: readonly (readonly [string, string])[] = [
+    ['inspectJournalRunsAsync', 'loadScopeProjectedRunsAsync'],
+    ['recoverInterruptedRunsAsync', 'recoverProjectedRunsAsync'],
   ]
   const failures: string[] = []
-  for (const [file, lockName] of requiredLocks) {
+  for (const [fnName, delegateName] of requiredDelegations) {
+    const decl = findNamedFunctionDecl(program, fnName)
+    if (decl === undefined) {
+      failures.push(`${file}: expected "${fnName}" declaration`)
+      continue
+    }
+    if (!collectAllCalledNamesInAst(decl).has(delegateName)) {
+      failures.push(`${file}: "${fnName}" must delegate directly to "${delegateName}"`)
+    }
+  }
+  return failures
+}
+
+function r64eRunChildEffectViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source to check runChildEffect usage`]
+  }
+  return collectAllCalledNamesInAst(program).has('runChildEffect')
+    ? []
+    : [`${file}: durable child-effect execution must call "runChildEffect"`]
+}
+
+function checkR64eSingleAuthorityAndLockRetirement(): string[] {
+  const failures: string[] = []
+  for (const file of sourceFiles('packages/rondo-stacks/src')) {
+    if (isTest(file)) {
+      continue
+    }
     const { sourceText, program } = parseFileCached(file)
-    failures.push(...aggregateLockViolations(file, lockName, sourceText, program))
+    failures.push(...r64eForbiddenSymbolViolations(file, sourceText, program))
+    failures.push(...r64eProjectRunAuthorityViolations(file, sourceText, program))
+  }
+  const mjFile = 'packages/rondo-stacks/src/mutation-journal.ts'
+  const mjParsed = parseFileCached(mjFile)
+  failures.push(...r64eJournalDelegationViolations(mjFile, mjParsed.sourceText, mjParsed.program))
+  for (const file of R64E_RUN_CHILD_EFFECT_FILES) {
+    const { sourceText, program } = parseFileCached(file)
+    failures.push(...r64eRunChildEffectViolations(file, sourceText, program))
   }
   return failures
 }
@@ -4023,7 +4124,7 @@ function checkR64d3SingleAuthorityAndLockGuards(): string[] {
   return [
     ...checkR64d3JournalTransitionAuthority(),
     ...checkR64d3RondoStacksNoDirectJournalMutations(),
-    ...checkR64d3AggregateLockPresence(),
+    ...checkR64eSingleAuthorityAndLockRetirement(),
   ]
 }
 
@@ -4079,18 +4180,118 @@ it('enforces R6.4d-3 single-authority journal transitions, zero direct rondo-sta
       'export function ok(cache: Map<string, string>) { cache.clear() }',
     ),
   ).toEqual([])
+})
+
+it('enforces R6.4e single-authority projectRun, runChildEffect, and retired aggregate RMW locks', () => {
+  expect(checkR64eSingleAuthorityAndLockRetirement()).toEqual([])
   expect(
-    aggregateLockViolations(
+    r64eForbiddenSymbolViolations(
       'packages/rondo-stacks/src/mutation-journal.ts',
-      'withJournalLock',
-      'export async function commitJournalRunAsync() {}',
+      [
+        'export async function writeJournalRunsAsync() {}',
+        'export async function commitJournalRunAsync() {}',
+        'async function withJournalLock(fn: () => Promise<void>) { return fn() }',
+        'export async function run() { return withJournalLock(async () => {}) }',
+      ].join('\n'),
     ),
-  ).toEqual(expect.arrayContaining([expect.stringMatching(/withJournalLock/)]))
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/writeJournalRunsAsync.*declared/),
+      expect.stringMatching(/writeJournalRunsAsync.*exported/),
+      expect.stringMatching(/commitJournalRunAsync.*declared/),
+      expect.stringMatching(/commitJournalRunAsync.*exported/),
+      expect.stringMatching(/withJournalLock.*declared/),
+      expect.stringMatching(/withJournalLock.*called/),
+    ]),
+  )
   expect(
-    aggregateLockViolations(
+    r64eForbiddenSymbolViolations(
       'packages/rondo-stacks/src/offline-queue.ts',
-      'withOfflineQueueRmwLock',
-      'export async function enqueueOfflineActionAsync() {}',
+      [
+        'async function withOfflineQueueRmwLock(fn: () => Promise<void>) { return fn() }',
+        'export async function enqueue() { return withOfflineQueueRmwLock(async () => {}) }',
+      ].join('\n'),
     ),
-  ).toEqual(expect.arrayContaining([expect.stringMatching(/withOfflineQueueRmwLock/)]))
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/withOfflineQueueRmwLock.*declared/),
+      expect.stringMatching(/withOfflineQueueRmwLock.*called/),
+    ]),
+  )
+  expect(
+    r64eForbiddenSymbolViolations(
+      'packages/rondo-stacks/src/core.ts',
+      "export { writeJournalRunsAsync, withJournalLock } from './mutation-journal.ts'",
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/writeJournalRunsAsync.*exported/),
+      expect.stringMatching(/withJournalLock.*exported/),
+    ]),
+  )
+  expect(
+    r64eForbiddenSymbolViolations(
+      'packages/rondo-stacks/src/clean.ts',
+      'export async function recoverInterruptedRunsAsync() { return [] }',
+    ),
+  ).toEqual([])
+  expect(
+    r64eProjectRunAuthorityViolations(
+      'packages/rondo-stacks/src/run-plan.ts',
+      'export function load() { return [] }',
+    ),
+  ).toEqual([expect.stringMatching(/must call "projectRun"/)])
+  expect(
+    r64eProjectRunAuthorityViolations(
+      'packages/rondo-stacks/src/mutation-journal.ts',
+      'export function bad(p: unknown) { return projectRun(p, [], { mode: "reload" }) }',
+    ),
+  ).toEqual([expect.stringMatching(/calling "projectRun" is forbidden outside/)])
+  expect(
+    r64eProjectRunAuthorityViolations(
+      'packages/rondo-stacks/src/run-plan.ts',
+      'export function load(p: unknown) { return PR.projectRun(p, [], { mode: "live" }) }',
+    ),
+  ).toEqual([])
+  expect(
+    r64eJournalDelegationViolations(
+      'packages/rondo-stacks/src/mutation-journal.ts',
+      [
+        'export async function inspectJournalRunsAsync() { return [] }',
+        'export async function recoverInterruptedRunsAsync() { return [] }',
+      ].join('\n'),
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/inspectJournalRunsAsync.*loadScopeProjectedRunsAsync/),
+      expect.stringMatching(/recoverInterruptedRunsAsync.*recoverProjectedRunsAsync/),
+    ]),
+  )
+  expect(
+    r64eJournalDelegationViolations(
+      'packages/rondo-stacks/src/mutation-journal.ts',
+      [
+        'export async function inspectJournalRunsAsync() { return loadScopeProjectedRunsAsync() }',
+        'export async function recoverInterruptedRunsAsync() { return recoverProjectedRunsAsync() }',
+      ].join('\n'),
+    ),
+  ).toEqual([])
+  expect(
+    r64eRunChildEffectViolations(
+      'packages/rondo-stacks/src/transaction-runner.ts',
+      'export async function executeStep() { return runDurableEffect({}) }',
+    ),
+  ).toEqual([expect.stringMatching(/must call "runChildEffect"/)])
+  expect(
+    r64eRunChildEffectViolations(
+      'packages/rondo-stacks/src/transaction-foreach.ts',
+      'export async function executeUnit() { return runDurableEffect({}) }',
+    ),
+  ).toEqual([expect.stringMatching(/must call "runChildEffect"/)])
+  expect(
+    r64eRunChildEffectViolations(
+      'packages/rondo-stacks/src/transaction-runner.ts',
+      'export async function executeStep() { return runChildEffect({}) }',
+    ),
+  ).toEqual([])
 })

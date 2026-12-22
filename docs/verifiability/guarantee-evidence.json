@@ -7,6 +7,10 @@
       "evidence": {
         "tests": [
           {
+            "file": "scripts/architecture.test.ts",
+            "name": "enforces R6.4e single-authority projectRun, runChildEffect, and retired aggregate RMW locks"
+          },
+          {
             "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
             "name": "AT1.3: attests uncertain steps with terminal retain, projects strictly from projectRun, and records output-repair without releasing confirmed receipts prematurely"
           },
@@ -376,6 +380,10 @@
       "evidence": {
         "tests": [
           {
+            "file": "scripts/architecture.test.ts",
+            "name": "enforces R6.4e single-authority projectRun, runChildEffect, and retired aggregate RMW locks"
+          },
+          {
             "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
             "name": "AT1.1: writes v2|tx-run|<stack>|<branch>|<runId> ONCE with ifMatch: null across orchestration -> forEach -> mediaUpload -> printLabel and cleans up plan, sub-records, and retained claims on completion"
           },
@@ -629,6 +637,10 @@
       "title": "Effects land where the screen says",
       "evidence": {
         "tests": [
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "enforces R6.4e single-authority projectRun, runChildEffect, and retired aggregate RMW locks"
+          },
           {
             "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
             "name": "AT1.2: evaluates queued and resumed transactions against deeply frozen external inputs with zero drift from mutated live session.state"

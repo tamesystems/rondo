@@ -51,7 +51,6 @@ import {
 // no cross-user/env/remapped-binding replay), and retaining terminal receipts until outbox
 // cleanup completes (no post-confirm drop to uncertain).
 
-const OFFLINE_QUEUE_RMW_LOCK_PREFIX = 'e1-stacks.offline-queue-rmw.'
 const MAX_OFFLINE_QUEUE_ITEMS = 200
 const INTERRUPTED_DISPATCH_MESSAGE =
   'Interrupted while sending to JD Edwards — verify in EnterpriseOne before retrying or discarding.'
@@ -60,7 +59,6 @@ const SETTLEMENT_WRITE_ERROR_MESSAGE =
 const CORRUPT_QUEUE_MESSAGE =
   'Offline outbox record could not be parsed. Verify queued transactions in JD Edwards before discarding or syncing.'
 
-const inProcessQueueTails = new Map<string, Promise<unknown>>()
 const itemIfMatchByEntry = new WeakMap<OfflineQueueEntry, string | null>()
 
 function withItemIfMatch(entry: OfflineQueueEntry, ifMatch: string | null): OfflineQueueEntry {
@@ -74,36 +72,6 @@ export function offlineEntryScopeKey(scope: EffectScopeInput, entryId: string): 
 
 export function offlineItemScopeKey(scope: EffectScopeInput, entryId: string): string {
   return effectScopeKey('offline-item', scope, entryId)
-}
-
-async function withOfflineQueueRmwLock<T>(
-  scope: EffectScopeInput,
-  env: StackRuntimeEnv,
-  task: () => Promise<T>,
-): Promise<T> {
-  const resolved = resolveEffectScope(scope)
-  const lockKey =
-    resolved.stackId !== ''
-      ? `${OFFLINE_QUEUE_RMW_LOCK_PREFIX}${effectScopeKey('offline-item', resolved)}`
-      : OFFLINE_QUEUE_RMW_LOCK_PREFIX
-  const runUnderWebLock = async (): Promise<T> => {
-    const locks = env.locks()
-    if (locks === undefined) {
-      return task()
-    }
-    return locks.request(lockKey, { ifAvailable: false }, async () => task())
-  }
-  const prev = inProcessQueueTails.get(lockKey) ?? Promise.resolve()
-  const next = prev.catch(() => undefined).then(runUnderWebLock)
-  const tail = next.catch(() => undefined)
-  inProcessQueueTails.set(lockKey, tail)
-  try {
-    return await next
-  } finally {
-    if (inProcessQueueTails.get(lockKey) === tail) {
-      inProcessQueueTails.delete(lockKey)
-    }
-  }
 }
 
 /**
@@ -491,38 +459,36 @@ async function releaseEntryJournalClaimAsync(
   }
 }
 
-/** Appends a mutation entry to the durable FIFO outbox in `JournalStore` under a serialized lock. */
+/** Appends a mutation entry to the durable FIFO outbox in `JournalStore` via per-entry CAS. */
 export async function enqueueOfflineMutationAsync(
   entry: Omit<OfflineQueueEntry, 'status' | 'attempts' | 'schemaVersion'>,
   env: StackRuntimeEnv,
 ): Promise<readonly OfflineQueueEntry[]> {
   const scope = entryEffectScope(entry)
-  return withOfflineQueueRmwLock(scope, env, async () => {
-    const existing = await readOfflineQueueAsync(scope, env)
-    if (existing.some((item) => item.status === 'quarantined')) {
-      throw new Error(CORRUPT_QUEUE_MESSAGE)
-    }
-    if (existing.length >= MAX_OFFLINE_QUEUE_ITEMS) {
-      throw new Error(
-        `Offline outbox reached the ${MAX_OFFLINE_QUEUE_ITEMS}-item limit. Sync queued items before adding more.`,
-      )
-    }
-    if (existing.some((item) => item.id === entry.id && itemIfMatchByEntry.get(item) === null)) {
-      throw new AttemptConflictError(`Offline entry "${entry.id}" already has an active claim.`, {
-        scopeKey: offlineItemScopeKey(scope, entry.id),
-      })
-    }
-    const store = createStackMutationJournalStore(env)
-    const queued: OfflineQueueEntry = {
-      schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
-      ...entry,
-      status: 'queued',
-      attempts: 0,
-    }
-    itemIfMatchByEntry.set(queued, null)
-    await persistOfflineItemAsync(queued, store, env)
-    return sortOfflineEntries([...existing, queued])
-  })
+  const existing = await readOfflineQueueAsync(scope, env)
+  if (existing.some((item) => item.status === 'quarantined')) {
+    throw new Error(CORRUPT_QUEUE_MESSAGE)
+  }
+  if (existing.length >= MAX_OFFLINE_QUEUE_ITEMS) {
+    throw new Error(
+      `Offline outbox reached the ${MAX_OFFLINE_QUEUE_ITEMS}-item limit. Sync queued items before adding more.`,
+    )
+  }
+  if (existing.some((item) => item.id === entry.id && itemIfMatchByEntry.get(item) === null)) {
+    throw new AttemptConflictError(`Offline entry "${entry.id}" already has an active claim.`, {
+      scopeKey: offlineItemScopeKey(scope, entry.id),
+    })
+  }
+  const store = createStackMutationJournalStore(env)
+  const queued: OfflineQueueEntry = {
+    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
+    ...entry,
+    status: 'queued',
+    attempts: 0,
+  }
+  itemIfMatchByEntry.set(queued, null)
+  await persistOfflineItemAsync(queued, store, env)
+  return sortOfflineEntries([...existing, queued])
 }
 
 export interface OfflineEntryCommandOptions {
