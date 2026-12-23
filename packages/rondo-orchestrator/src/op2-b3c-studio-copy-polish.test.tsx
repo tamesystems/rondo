@@ -69,9 +69,9 @@ describe('system code tooltips', () => {
     )
     const titleOf = (label: string) =>
       facets.find((node) => node.textContent?.trim() === label)?.getAttribute('title')
-    expect(titleOf('Sys 01')).toBe('System 01 — Address Book')
-    expect(titleOf('Sys 31')).toBe('System 31 — Shop Floor Management')
-    expect(titleOf('Sys 41')).toBe('System 41 — Inventory Management')
+    expect(titleOf('01 Address Book')).toBe('System 01 — Address Book')
+    expect(titleOf('31 Shop Floor')).toBe('System 31 — Shop Floor Management')
+    expect(titleOf('41 Inventory')).toBe('System 41 — Inventory Management')
   })
 })
 

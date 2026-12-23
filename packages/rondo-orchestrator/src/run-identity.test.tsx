@@ -106,6 +106,10 @@ async function moveSecondStepBeforeFirst(
   container: HTMLElement,
   root: ReturnType<typeof createRoot>,
 ): Promise<void> {
+  // happy-dom's 1024px window is dense chrome, where Reorder lives under More.
+  clickButton(container, 'More')
+  await flushMicrotasks()
+  root.flush()
   clickButton(container, 'Reorder')
   await flushMicrotasks()
   root.flush()

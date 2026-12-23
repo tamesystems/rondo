@@ -1958,6 +1958,12 @@ function systemCodeTitle(code: string): string {
   return name ? `System ${code} — ${name}` : `System ${code}`
 }
 
+/** "41 Inventory": the code with its short system name, so a chip reads without its tooltip. */
+function systemCodeChipLabel(code: string): string {
+  const name = SYSTEM_CODE_NAMES[code]
+  return name ? `${code} ${name.replace(/ Management$/, '')}` : `Sys ${code}`
+}
+
 function renderProductCodeFilter(
   st: StudioWorkbenchState,
   productCodes: readonly string[],
@@ -2014,7 +2020,7 @@ function renderProductCodeFilter(
             onRender()
           }}
         >
-          Sys {code}
+          {systemCodeChipLabel(code)}
         </ToggleButton>
       ))}
     </div>
@@ -2338,7 +2344,7 @@ function renderCatalogSidebar(options: {
               void loadComponentCatalog(st, client, st.componentId, onRender)
             }}
           >
-            All types
+            {`All ${STUDIO_COMPONENTS.length} component types`}
           </ToggleButton>
         </div>
         <div mix={catalogFilterGroup}>
@@ -3327,7 +3333,7 @@ function formatDiffTabBadge(diffsCount: number, lintCount: number): string | und
   if (diffsCount > 0) {
     return String(diffsCount)
   }
-  return lintCount > 0 ? `${lintCount} lint` : undefined
+  return lintCount > 0 ? plural(lintCount, 'warning') : undefined
 }
 
 function buildTabLabels(
@@ -3342,7 +3348,7 @@ function buildTabLabels(
   const diffsCount = diffWorkbenchDocEntries(doc).length
   const lintCount = orchDraft ? lintOrchestrationDocument(orchDraft, effectiveDeps).length : 0
   const impactTotal = effectiveDeps.length + usagesCount
-  const impactTitle = `${plural(effectiveDeps.length, { one: 'dependency', other: 'dependencies' })}, ${plural(usagesCount, 'Stack usage')}`
+  const impactTitle = `${plural(effectiveDeps.length, { one: 'dependency', other: 'dependencies' })}, ${plural(usagesCount, 'Rondo app usage')}`
   const diffBadge = formatDiffTabBadge(diffsCount, lintCount)
   const isComponentDoc = doc.family !== 'orchestration'
   return [
@@ -3461,16 +3467,18 @@ function renderDocumentActions(options: DocumentActionOptions, more: RemixNode):
   return (
     <div mix={headerActions}>
       {doc.conflict ? <StatusBadge tone="danger" icon="alert" label="Baseline conflict" /> : null}
-      <Button
-        size="sm"
-        variant={diffs.length > 0 ? 'primary' : 'ghost'}
-        onPress={() => {
-          st.wireDiffDrawerOpen = true
-          onRender()
-        }}
-      >
-        Review wire changes
-      </Button>
+      {diffs.length > 0 ? (
+        <Button
+          size="sm"
+          variant="primary"
+          onPress={() => {
+            st.wireDiffDrawerOpen = true
+            onRender()
+          }}
+        >
+          {`Review changes (${diffs.length})`}
+        </Button>
+      ) : null}
       {creating ? (
         <>
           <span style={{ maxWidth: '16em' }}>
@@ -3614,29 +3622,14 @@ function touchpointVerbShort(access: JdeObjectTouchpoint['access']): string {
   return access === 'external' ? 'Calls' : 'Reads'
 }
 
-type SubDividerMode = 'always' | 'wide-only' | 'none'
-
-function resolveSubDividerMode(hasAlwaysVisible: boolean, hasChips: boolean): SubDividerMode {
-  if (hasAlwaysVisible) {
-    return 'always'
-  }
-  return hasChips ? 'wide-only' : 'none'
-}
-
-function renderSubDivider(mode: SubDividerMode): RemixNode {
-  if (mode === 'always') {
-    return <span mix={subDivider} aria-hidden="true" />
-  }
-  if (mode === 'wide-only') {
-    return <span mix={[subDivider, subDividerWideOnly]} aria-hidden="true" />
-  }
-  return null
+function renderSubDivider(show: boolean): RemixNode {
+  return show ? <span mix={subDivider} aria-hidden="true" /> : null
 }
 
 function renderFlowAuthoringTools(
   st: StudioWorkbenchState,
   doc: WorkbenchDoc,
-  leadingDivider: SubDividerMode,
+  leadingDivider: boolean,
   onRender: () => void,
 ): RemixNode {
   if (doc.family !== 'orchestration') {
@@ -3659,7 +3652,7 @@ function renderFlowAuthoringTools(
       >
         {debuggerOpen ? 'Hide Debugger' : 'Debugger'}
       </ToggleButton>
-      {!isCompactChrome(st.viewportWidth) ? renderSecondaryFlowTools(st, onRender) : null}
+      {!isDenseChrome(st.viewportWidth) ? renderSecondaryFlowTools(st, onRender) : null}
       <ToggleButton
         variant="toolbar"
         size="sm"
@@ -3746,7 +3739,7 @@ function renderCompactFlowTools(
     tools: (
       <>
         {isFlow ? (
-          <div mix={subBarTools}>{renderFlowAuthoringTools(st, doc, 'none', onRender)}</div>
+          <div mix={subBarTools}>{renderFlowAuthoringTools(st, doc, false, onRender)}</div>
         ) : null}
         {doc.editable ? (
           <span mix={undoRedoGroup}>{renderUndoRedoButtons(st, doc, onRender)}</span>
@@ -3786,23 +3779,46 @@ function renderFlowContextTools(options: {
       ).plainSteps.length
     : 0
   const walkthrough = renderWalkthroughToggle(st, narrativeSteps, onRender)
+  const compact = renderCompactFlowTools(st, doc, walkthrough, onRender)
   if (isCompactChrome(st.viewportWidth)) {
-    return renderCompactFlowTools(st, doc, walkthrough, onRender)
+    return compact
   }
   const footprint = extractJdeFootprint(
     orchDraft ?? toLifecycleEnvelope(doc),
     effectiveDeps,
     snapshot,
   )
-  const hasChips = footprint.length > 0
-  const authoringDivider = resolveSubDividerMode(narrativeSteps > 0, hasChips)
-  const undoRedoDivider = resolveSubDividerMode(
-    narrativeSteps > 0 || doc.family === 'orchestration',
-    hasChips,
+  return renderWideFlowTools({
+    st,
+    client,
+    doc,
+    footprint,
+    walkthrough,
+    tucked: compact.more,
+    onRender,
+  })
+}
+
+/** Writes lead, and at most three objects show; the rest are one click away on the Impact tab. */
+function renderWideFlowTools(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly doc: WorkbenchDoc
+  readonly footprint: readonly JdeObjectTouchpoint[]
+  readonly walkthrough: RemixNode
+  readonly tucked: RemixNode
+  readonly onRender: () => void
+}): FlowTools {
+  const { st, client, doc, walkthrough, onRender } = options
+  const footprint = options.footprint.toSorted(
+    (a, b) => Number(b.access === 'write') - Number(a.access === 'write'),
   )
+  const hiddenChips = footprint.length - FOOTPRINT_CHIP_LIMIT
+  const dense = isDenseChrome(st.viewportWidth)
+  const authoringDivider = footprint.length > 0 || (walkthrough !== null && !dense)
   const tools = (
     <div mix={subBarTools}>
-      {footprint.slice(0, 4).map((tp) => (
+      {footprint.slice(0, FOOTPRINT_CHIP_LIMIT).map((tp) => (
         <button
           key={`${tp.kind}:${tp.objectId}`}
           type="button"
@@ -3817,17 +3833,32 @@ function renderFlowContextTools(options: {
           <code mix={monoTiny}>{tp.objectId}</code>
         </button>
       ))}
-      {walkthrough}
+      {hiddenChips > 0 ? (
+        <button
+          type="button"
+          title={`Open Impact to see ${plural(hiddenChips, 'more object')}`}
+          mix={[
+            subFootprintChip,
+            on('click', () => {
+              dispatchChrome(st, { type: 'SELECT_TAB', tab: 'impact' })
+              onRender()
+            }),
+          ]}
+        >
+          {`+${hiddenChips}`}
+        </button>
+      ) : null}
+      {dense ? null : walkthrough}
       {renderFlowAuthoringTools(st, doc, authoringDivider, onRender)}
       {doc.editable ? (
         <span mix={undoRedoGroup}>
-          {renderSubDivider(undoRedoDivider)}
+          {renderSubDivider(authoringDivider || doc.family === 'orchestration')}
           {renderUndoRedoButtons(st, doc, onRender)}
         </span>
       ) : null}
     </div>
   )
-  return { tools, more: null }
+  return { tools, more: dense ? options.tucked : null }
 }
 
 function renderStudioTitleMeta(st: StudioWorkbenchState, doc: WorkbenchDoc | undefined): RemixNode {
@@ -3893,6 +3924,7 @@ function renderPaneToggleButton(options: {
   readonly hideLabel: string
   readonly controlsId?: string | undefined
   readonly iconName?: IconName | undefined
+  readonly iconOnly: boolean
   readonly onToggle: () => void
 }): RemixNode {
   const label = options.collapsed ? options.showLabel : options.hideLabel
@@ -3907,9 +3939,19 @@ function renderPaneToggleButton(options: {
       onPress={options.onToggle}
     >
       {options.iconName ? <Icon name={options.iconName} size={13} /> : null}
-      {label}
+      <span hidden={options.iconOnly}>{label}</span>
     </Button>
   )
+}
+
+/** One pill for what the operator can do here: the mode, the environment, and the object's lifecycle. */
+function lifecyclePillLabel(env: string, doc: WorkbenchDoc | undefined, canSave: boolean): string {
+  if (!doc?.server.omwObjectName.trim()) {
+    return `Editing · ${env} · New service`
+  }
+  const { lifecycle } = doc.server
+  const state = lifecycle === 'reserved' ? 'Reserved by you' : formatLifecycleLabel(lifecycle)
+  return `${canSave ? 'Editing' : 'Viewing'} · ${env} · ${state}`
 }
 
 function renderEnvironmentModePill(
@@ -3917,6 +3959,8 @@ function renderEnvironmentModePill(
   writeClient: StudioWriteClient,
   hostEnvironment: string | undefined,
   canMutate: boolean,
+  doc: WorkbenchDoc | undefined,
+  access: ReturnType<typeof documentPermissions> | undefined,
 ): RemixNode {
   if (client.mode === 'offline') {
     const hostEnv = (hostEnvironment ?? '').trim().toUpperCase()
@@ -3951,17 +3995,19 @@ function renderEnvironmentModePill(
     )
   }
   const canAuthor = writeClient.canWriteInEnvironment && canMutate
+  const canSave = access?.actions.save.allowed === true
+  const label = canAuthor ? lifecyclePillLabel(env, doc, canSave) : `Local draft · ${env} read-only`
   return (
     <span
       data-env-mode={canAuthor ? 'authoring' : 'read-only'}
-      mix={[envModePill, canAuthor ? envModeAuthoring : envModeReadOnly]}
+      mix={[envModePill, label.startsWith('Editing') ? envModeAuthoring : envModeReadOnly]}
       title={
         canAuthor
           ? `${env} allows guarded local drafting and DV write operations.`
           : `Changes stay in your browser until you can write to ${env}.`
       }
     >
-      {canAuthor ? `Authoring ${env}` : `Local draft · ${env} read-only`}
+      {label}
     </span>
   )
 }
@@ -3995,14 +4041,18 @@ function renderUnifiedStudioChrome(options: {
             hideLabel: 'Hide Catalog',
             controlsId: 'orch-catalog-sidebar',
             iconName: 'panelLeft',
+            iconOnly: isDenseChrome(st.viewportWidth),
             onToggle: () => {
               st.catalogCollapsed = !st.catalogCollapsed
+              if (!st.catalogCollapsed && st.viewportWidth < CATALOG_BREAKPOINT) {
+                st.inspectorCollapsed = true
+              }
               onRender()
             },
           })}
           {st.navTrail.length > 0 && doc ? renderBreadcrumbTrail(st, client, onRender) : null}
           {renderStudioTitleMeta(st, doc)}
-          {renderEnvironmentModePill(client, writeClient, hostEnv, canMutate)}
+          {renderEnvironmentModePill(client, writeClient, hostEnv, canMutate, doc, access)}
         </div>
         <div mix={studioTopRight}>
           {doc
@@ -4014,6 +4064,7 @@ function renderUnifiedStudioChrome(options: {
                 showLabel: 'Show Inspector',
                 hideLabel: 'Hide Inspector',
                 iconName: 'panelRight',
+                iconOnly: isDenseChrome(st.viewportWidth),
                 onToggle: () => {
                   st.inspectorCollapsed = !st.inspectorCollapsed
                   onRender()
@@ -4455,6 +4506,24 @@ function renderSidePane(
   )
 }
 
+/** Between the drawer and docked breakpoints the catalog floats over the canvas, so a scrim dims the canvas behind it. */
+function renderCatalogPane(catalog: Parameters<typeof renderCatalogSidebar>[0]): RemixNode {
+  const { st, onRender } = catalog
+  if (st.catalogCollapsed) {
+    return null
+  }
+  const close = () => {
+    st.catalogCollapsed = true
+    onRender()
+  }
+  return (
+    <>
+      {isNarrow(st) ? null : <div role="presentation" mix={[catalogScrim, on('click', close)]} />}
+      {renderSidePane(st, 'Catalog', renderCatalogSidebar(catalog), close)}
+    </>
+  )
+}
+
 function hasOpenDrawer(st: StudioWorkbenchState): boolean {
   const inspectorOpen = !st.inspectorCollapsed && st.chrome.context.activeTab === 'flow'
   return st.wireDiffDrawerOpen || (isNarrow(st) && (!st.catalogCollapsed || inspectorOpen))
@@ -4638,6 +4707,12 @@ function isCompactChrome(width: number): boolean {
   return width <= 720
 }
 
+/** At Classic Page widths the header keeps one row: secondary tools move to More and pane toggles drop their text. */
+function isDenseChrome(width: number): boolean {
+  return width <= 1200
+}
+
+const FOOTPRINT_CHIP_LIMIT = 3
 const CATALOG_BREAKPOINT = 1360
 const INSPECTOR_BREAKPOINT = 900
 const CATALOG_RAIL_WIDTH = 248
@@ -4695,7 +4770,9 @@ function bindResponsiveInspector(
       isCatalogWide,
       st.catalogCollapsed,
     )
-    const compactChanged = isCompactChrome(width) !== isCompactChrome(st.viewportWidth)
+    const compactChanged =
+      isCompactChrome(width) !== isCompactChrome(st.viewportWidth) ||
+      isDenseChrome(width) !== isDenseChrome(st.viewportWidth)
     st.viewportWidth = width
     const nextCanWiden = canWidenInspector(width, nextCatalog)
     const changed =
@@ -5585,12 +5662,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
         {renderUnifiedStudioChrome({ st, client, writeClient, doc, props, onRender })}
 
         <div mix={gridStyle}>
-          {!st.catalogCollapsed
-            ? renderSidePane(st, 'Catalog', renderCatalogSidebar(catalog), () => {
-                st.catalogCollapsed = true
-                onRender()
-              })
-            : null}
+          {renderCatalogPane(catalog)}
 
           {renderCenterMainPane({ st, client, writeClient, doc, props, onRender })}
 
@@ -5704,7 +5776,7 @@ const studioTopBar = css({
   padding: '3px 10px',
   borderBottom: `1px solid ${color.border}`,
   minWidth: 0,
-  '@media (max-width: 1200px)': {
+  '@media (max-width: 999px)': {
     flexWrap: 'wrap',
   },
 })
@@ -5716,7 +5788,7 @@ const studioTopLeft = css({
   flex: '1 1 260px',
   minWidth: 0,
   overflow: 'hidden',
-  '@media (max-width: 1200px)': {
+  '@media (max-width: 999px)': {
     flex: '1 1 100%',
   },
   '@media (max-width: 559px)': {
@@ -5731,7 +5803,7 @@ const studioTopRight = css({
   gap: '5px',
   flexShrink: 0,
   minWidth: 0,
-  '@media (max-width: 1200px)': {
+  '@media (max-width: 999px)': {
     flexWrap: 'wrap',
     flexShrink: 1,
     width: '100%',
@@ -5775,7 +5847,7 @@ const studioSubBar = css({
   overflowX: 'auto',
   scrollbarWidth: 'none',
   '&::-webkit-scrollbar': { display: 'none' },
-  '@media (max-width: 1200px)': {
+  '@media (max-width: 999px)': {
     flexWrap: 'wrap',
     overflowX: 'visible',
   },
@@ -5824,9 +5896,6 @@ const subDivider = css({
   background: color.border,
   margin: '0 2px',
 })
-const subDividerWideOnly = css({
-  '@media (max-width: 1220px)': { display: 'none' },
-})
 const subFootprintChip = css({
   appearance: 'none',
   display: 'inline-flex',
@@ -5843,7 +5912,6 @@ const subFootprintChip = css({
   fontFamily: 'inherit',
   '&:hover': { borderColor: color.brand, color: color.brand },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
-  '@media (max-width: 1220px)': { display: 'none' },
 })
 const subFootprintWrite = css({
   borderColor: color.warning,
@@ -5994,6 +6062,16 @@ const sidebar = css({
     boxShadow: 'none',
   },
 })
+const catalogScrim = css({
+  display: 'none',
+  '@media (min-width: 900px) and (max-width: 1359px)': {
+    display: 'block',
+    position: 'absolute',
+    inset: 0,
+    zIndex: zIndex.drawer,
+    background: color.scrim,
+  },
+})
 const sidebarTopControls = css({
   display: 'grid',
   gap: '7px',
@@ -6020,6 +6098,7 @@ const railStatusMeta = css({
 })
 const familyPickerRow = css({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   gap: '5px',
   minWidth: 0,
@@ -6174,7 +6253,7 @@ const headerActions = css({
   flexWrap: 'nowrap',
   alignItems: 'center',
   gap: '5px',
-  '@media (max-width: 1200px)': {
+  '@media (max-width: 999px)': {
     flexWrap: 'wrap',
   },
 })

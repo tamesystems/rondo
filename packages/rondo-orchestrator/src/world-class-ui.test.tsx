@@ -331,7 +331,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
   it('scopes Kept as saved and hides flow tools when opening a component from All types', async () => {
     const { container, root } = await mountStudio()
 
-    await clickAndFlush(container, root, 'All types')
+    await clickAndFlush(container, root, 'All 19 component types')
     await clickAndFlush(container, root, 'SREQ_F41021_Availability')
     if (container.textContent?.includes('Show Inspector')) {
       await clickAndFlush(container, root, 'Show Inspector')

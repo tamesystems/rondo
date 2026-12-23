@@ -84,7 +84,7 @@ async function mountAt(width: number, overrides: Partial<StudioReadClient> = {})
   return { container, settle, button, press, dialog, escape, selectedTab }
 }
 
-describe('Review wire changes', () => {
+describe('Review changes', () => {
   async function editedStudio() {
     const ui = await mountAt(1440)
     await ui.press(ui.container.querySelector<HTMLElement>('[data-step-id="step_lookup_lot"]'))
@@ -93,9 +93,18 @@ describe('Review wire changes', () => {
     name.dispatchEvent(new Event('input', { bubbles: true }))
     name.dispatchEvent(new Event('change', { bubbles: true }))
     await ui.settle()
-    await ui.press(ui.button('Review wire changes'))
+    await ui.press(ui.button('Review changes (1)'))
     return ui
   }
+
+  it('offers no review button until there is a local wire change', async () => {
+    const ui = await mountAt(1440)
+    const reviewButtons = () =>
+      Array.from(ui.container.querySelectorAll('button')).filter((node) =>
+        node.textContent?.includes('Review'),
+      )
+    expect(reviewButtons()).toHaveLength(0)
+  })
 
   it('shows the outgoing wire diff and continues to the Lifecycle modal', async () => {
     const ui = await editedStudio()
@@ -169,7 +178,7 @@ describe('unmapped badges on unselected steps', () => {
 })
 
 describe('640px overlays', () => {
-  it('moves secondary flow actions into More and restores them across the 720px boundary', async () => {
+  it('moves secondary flow actions into More and restores them across the 1200px boundary', async () => {
     const ui = await mountAt(640)
     const header = ui.container.querySelector('h2')!.closest('header')!
     const secondary = () => header.textContent?.match(/Walkthrough|Reorder|AI Architect/g) ?? []
@@ -183,11 +192,11 @@ describe('640px overlays', () => {
     expect(ui.button('More')?.getAttribute('aria-expanded')).toBe('false')
     await ui.press(ui.button('More'))
     await ui.press(ui.button('Done'))
-    for (const width of [721, 720]) {
+    for (const width of [1201, 1200, 721, 720]) {
       setViewportWidth(width)
       window.dispatchEvent(new Event('resize'))
       await ui.settle()
-      expect(secondary()).toEqual(width === 721 ? labels : [])
+      expect(secondary()).toEqual(width === 1201 ? labels : [])
     }
   })
 

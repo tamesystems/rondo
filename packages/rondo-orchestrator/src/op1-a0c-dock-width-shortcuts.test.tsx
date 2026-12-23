@@ -201,7 +201,9 @@ it('starts with catalog collapsed and 400px widenable inspector at 1000px Classi
   expect(ui.narrowBtn()).not.toBeNull()
   expect(rulesFor(ui.grid())).toContain('minmax(0, 1fr) 640px')
 
-  // Opening the catalog rail at 1000px overlays over the canvas at zIndex.drawer without adding a 248px grid column below 1360px.
+  expect(rulesFor(ui.aside())).toContain('max-width: 899px')
+
+  // Opening the catalog rail at 1000px overlays over the canvas at zIndex.drawer without adding a 248px grid column below 1360px, and collapses the inspector so the two never collide.
   await ui.press(showCatalogBtn)
   const sidebar = ui.container.querySelector('#orch-catalog-sidebar')
   expect(sidebar).not.toBeNull()
@@ -210,7 +212,7 @@ it('starts with catalog collapsed and 400px widenable inspector at 1000px Classi
   expect(sidebarCss).toContain('position: absolute')
   expect(sidebarCss).toContain(`z-index: ${zIndex.drawer}`)
   expect(rulesFor(ui.grid())).toContain('max-width: 1359px')
-  expect(rulesFor(ui.aside())).toContain('max-width: 899px')
+  expect(ui.aside()).toBeNull()
 })
 
 it('focuses the inspector filter on slash outside text controls and leaves focus in text inputs', async () => {

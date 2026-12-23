@@ -183,6 +183,8 @@ it('shows the linked LEX table insert in both the Flow header and Impact footpri
   await ui.show(clientFor([lex], () => write))
   expect(ui.badge()).toContain('Changes JD Edwards data')
   expect.soft(ui.button('F4108')?.textContent).toMatch(/Writes\s*F4108/)
+  // happy-dom's 1024px window is dense chrome, where Walkthrough lives under More.
+  await ui.click('More')
   await ui.click('Walkthrough')
   expect(ui.button('F4108', '[aria-label="JDE objects touched"] button')?.textContent).toMatch(
     /Writes\s*F4108/,

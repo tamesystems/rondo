@@ -278,7 +278,8 @@ describe('Orchestrator real ResizeObserver frames and split-pane dock layout in 
 
     // 3. At 1000px Classic Page width: catalog stays collapsed, remembered wide preference
     //    restores 640px dock (leaving 360px >= 320px canvas), and opening Catalog overlays it
-    //    with position: absolute without stealing grid columns.
+    //    with position: absolute without stealing grid columns, collapsing the inspector so
+    //    the two never collide.
     await page.viewport(1000, 800)
     await waitUntil(() => aside()?.querySelector('[aria-label="Narrow inspector"]') !== null)
     await nextFrames(2)
@@ -295,6 +296,20 @@ describe('Orchestrator real ResizeObserver frames and split-pane dock layout in 
     await nextFrames(2)
 
     expect(getComputedStyle(catalog()!).position).toBe('absolute')
+    expect(aside()).toBeNull()
+    expect(main()!.getBoundingClientRect().width).toBeCloseTo(
+      main()!.parentElement!.getBoundingClientRect().width,
+      0,
+    )
+
+    // Closing the catalog and reopening the inspector restores the remembered 640px dock.
+    const paneToggle = (label: string) =>
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+    await userEvent.click(paneToggle('Hide Catalog'))
+    await waitUntil(() => catalog() === null)
+    await userEvent.click(paneToggle('Show Inspector'))
+    await waitUntil(() => aside()?.querySelector('[aria-label="Narrow inspector"]') !== null)
+    await nextFrames(2)
     expect(aside()!.getBoundingClientRect().width).toBeCloseTo(640, 0)
     expect(main()!.getBoundingClientRect().width).toBeGreaterThanOrEqual(320)
 

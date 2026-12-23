@@ -537,7 +537,7 @@ describe('<OrchestratorStudio />', () => {
     root.render(<OrchestratorStudio studioClient={client} />)
     await flushMicrotasks()
     expect(container.textContent).not.toContain('Incomplete coverage')
-    clickButton(container, 'All types')
+    clickButton(container, 'All 19 component types')
     await flushMicrotasks()
     expect(container.textContent).toContain('Incomplete coverage')
     expect(container.textContent).toContain('data_request: Access denied')
@@ -583,7 +583,7 @@ describe('<OrchestratorStudio />', () => {
     }
     root.render(<OrchestratorStudio studioClient={client} />)
     await flushMicrotasks()
-    clickButton(container, 'All types')
+    clickButton(container, 'All 19 component types')
     await flushMicrotasks()
     expect(new Set(families).size).toBe(19)
     expect(families).toHaveLength(19)

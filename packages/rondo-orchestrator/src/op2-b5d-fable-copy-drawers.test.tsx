@@ -151,7 +151,7 @@ describe('studio chrome copy', () => {
     )!
     expect(impact.textContent).toMatch(/^Impact\d+$/)
     const total = Number(impact.textContent!.slice('Impact'.length))
-    const [, deps, stacks] = /(\d+) dependenc\w+, (\d+) Stack usage/.exec(
+    const [, deps, stacks] = /(\d+) dependenc\w+, (\d+) Rondo app usage/.exec(
       impact.getAttribute('title') ?? '',
     )!
     expect(Number(deps) + Number(stacks)).toBe(total)
