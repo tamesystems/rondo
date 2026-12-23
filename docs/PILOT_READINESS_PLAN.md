@@ -47,27 +47,27 @@ Goal: Make the first customer-facing Mode B Classic Page deployment (read-only o
 
 Goal: Make the #1 Sales Safari beachhead—read-only whole-catalog discovery, impact analysis, and DV-vs-PY diffing—genuinely trustworthy across real inherited JDE estates.
 
-- [ ] **PR-2.1 — Expand Whole-Catalog Read-Only Inventory & Reverse Dependency Index to All 19 Families**
+- [x] **PR-2.1 — Expand Whole-Catalog Read-Only Inventory & Reverse Dependency Index to All 19 Families** (`73d489c2`)
   - **Target:** `packages/rondo-orchestrator/src/explorer.ts` (`GLOBAL_SEARCH_FAMILIES`, `searchAcrossStudioCatalog`, `resolveDeploymentGraphAsync`), `packages/rondo-orchestrator/src/OrchestratorStudio.tsx`.
   - **Problem:** `GLOBAL_SEARCH_FAMILIES` covers only 9 of 19 UDO families, silently turns per-family errors into empty arrays, deduplicates by `omwObjectName` alone (risking cross-family/cross-env collisions), and only hydrates graphs around the currently selected document.
   - **Acceptance:** Enumerate all 19 registered UDO families keyed by canonical deployment scope (`(origin, env, udoType, omwObjectName)`), build a read-only reverse dependency index (who calls what across the accessible catalog), and surface per-family coverage metrics rather than swallowing failures.
 
-- [ ] **PR-2.2 — Replace Silent-Empty Studio List/Dependency Parsers with Explicit Coverage Outcomes**
+- [x] **PR-2.2 — Replace Silent-Empty Studio List/Dependency Parsers with Explicit Coverage Outcomes** (`135967a4`)
   - **Target:** `packages/jde-orchestrator/src/studio.ts` (`parseStudioTreeList`, `parseStudioDependencies`), callers in `packages/rondo-orchestrator`.
   - **Problem:** Unrecognized response shapes or malformed entries return empty arrays silently, making a Tools `9.2.7.2` response difference or restricted-role error look like an empty catalog or zero dependencies.
   - **Acceptance:** Return structured coverage diagnostics (`ok | empty | denied | malformed | truncated` + skipped-row count) and render an explicit "incomplete coverage / trail stops here" indicator in the UI whenever any family or dependency call is denied, malformed, or truncated.
 
-- [ ] **PR-2.3 — Add First-Class `B*` Business Function (BSFN) Touchpoint Lineage**
+- [x] **PR-2.3 — Add First-Class `B*` Business Function (BSFN) Touchpoint Lineage** (`e9f578f2`)
   - **Target:** `packages/rondo-orchestrator/src/explorer.ts` (touchpoint types & extractors), `packages/rondo-orchestrator/src/effects.ts`, `packages/rondo-orchestrator/src/impact-map.ts`.
   - **Problem:** Touchpoint categories cover `F` (tables), `P` (apps), `V` (views), and `R` (UBEs), omitting `B*` Business Functions even when Custom Requests or Logic Extensions invoke named BSFNs.
   - **Acceptance:** Extract structured `B*` BSFN identities from Custom Requests, Logic Extensions, and Orchestration steps, surface them in the Impact Map alongside forms/tables/UBEs, and distinguish observed metadata references from inferred text matches.
 
-- [ ] **PR-2.4 — Bidirectional, Family-Aware Environment Comparison (`env-compare`)**
+- [x] **PR-2.4 — Bidirectional, Family-Aware Environment Comparison (`env-compare`)** (`f549d1a4`)
   - **Target:** `packages/jde-orchestrator/src/env-compare.ts`, `packages/rondo-orchestrator/src/env-compare.ts`.
   - **Problem:** `compareEnvironmentClosure` only traverses source-side `uses` edges (capped at 4 levels / 256 objects), missing target-only objects, and parses non-ORCH families through the orchestration parser with a checksum-only fallback.
   - **Acceptance:** Compare both source and target closures (reporting target-only additions and explicit truncation notices when bounds are hit) and route non-ORCH families through their native `FamilySchema` / component diff codecs instead of generic checksum fallbacks.
 
-- [ ] **PR-2.5 — Wire Real Read-Only Studio Connections & Honest Provenance into CLI and MCP**
+- [x] **PR-2.5 — Wire Real Read-Only Studio Connections & Honest Provenance into CLI and MCP** (`f2f0cb05`)
   - **Target:** `scripts/orch-cli.ts`, `scripts/mcp-orchestrator.ts`.
   - **Problem:** Both `orch-cli.ts` and `mcp-orchestrator.ts` currently instantiate offline sample clients, risking users mistaking sample output for live JDE analysis.
   - **Acceptance:** Support authenticated read-only live Studio connections (via env/config, never bundling credentials) alongside explicit `--sample` mode, and stamp every CLI/MCP response with explicit `provenance: 'live' | 'sample'` + connection/environment metadata.
