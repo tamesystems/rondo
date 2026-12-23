@@ -1,12 +1,17 @@
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { CheckpointWriteError } from '@tamesystems/durable-effects'
+import type {
+  IndexedDbDatabaseLike,
+  IndexedDbFactoryLike,
+  IndexedDbObjectStoreLike,
+} from '@tamesystems/durable-effects/indexeddb'
 
-import type { StackRuntimeEnv, StackStorage } from './bulk-recovery.ts'
+import { browserSessionStorage, type StackRuntimeEnv, type StackStorage } from './bulk-recovery.ts'
 
 // Content-addressed binary blob store for offline Media Object photo/PDF uploads (Phase 20 — Wave 2).
 // Keeps large binary payloads out of JSON state & journal records; mobile targets can plug in
-// `expo-file-system` and web targets can use IndexedDB or the built-in StackStorage fallback.
+// `expo-file-system`, browsers use IndexedDB, and other hosts fall back to their `StackStorage`.
 // Blob IDs are opaque SHA-256 digests; stored references are owned by `(runId, stepId, attachmentIndex)`
 // and a blob's bytes are deleted only when its last owner releases them.
 
@@ -249,7 +254,7 @@ function withStorageBlobLock<T>(storageKey: string, work: () => Promise<T>): Pro
   })
 }
 
-/** Durable fallback blob store persisted via any async/sync `StackStorage` (e.g. SQLite / sessionStorage). */
+/** Fallback blob store persisted via any async/sync `StackStorage` (e.g. SQLite or a Gateway). */
 export function createStorageBlobStore(
   storage: StackStorage,
   now: () => number = () => Date.now(),
@@ -334,6 +339,170 @@ export function createStorageBlobStore(
   }
 }
 
+const BLOB_DATABASE_NAME = 'rondo-stacks-blob-store'
+const BLOB_OBJECT_STORE = 'blobs'
+
+function openBlobDatabase(factory: IndexedDbFactoryLike): Promise<IndexedDbDatabaseLike> {
+  return new Promise((resolve, reject) => {
+    const request = factory.open(BLOB_DATABASE_NAME, 1)
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(BLOB_OBJECT_STORE)
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+type BlobWork<T> = (raw: unknown, store: IndexedDbObjectStoreLike) => T
+
+function runBlobTransaction<T>(
+  db: IndexedDbDatabaseLike,
+  blobId: string,
+  mode: 'readonly' | 'readwrite',
+  work: BlobWork<T>,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(BLOB_OBJECT_STORE, mode, { durability: 'strict' })
+    if (mode === 'readwrite' && (!('durability' in tx) || tx.durability !== 'strict')) {
+      tx.abort?.()
+      throw new Error('IndexedDB did not confirm strict transaction durability.')
+    }
+    const store = tx.objectStore(BLOB_OBJECT_STORE)
+    const request = store.get(blobId)
+    let result: T
+    request.onsuccess = () => {
+      try {
+        result = work(request.result, store)
+      } catch (caught: unknown) {
+        reject(caught)
+        tx.abort?.()
+      }
+    }
+    tx.oncomplete = () => resolve(result)
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error)
+  })
+}
+
+/** Reads a record and writes its successor in one transaction, so owner counts cannot race. */
+async function transactBlob<T>(
+  factory: IndexedDbFactoryLike,
+  blobId: string,
+  mode: 'readonly' | 'readwrite',
+  work: BlobWork<T>,
+): Promise<T> {
+  let db: IndexedDbDatabaseLike | undefined
+  try {
+    db = await openBlobDatabase(factory)
+    return await runBlobTransaction(db, blobId, mode, work)
+  } catch (caught: unknown) {
+    if (caught instanceof BlobCollisionError) {
+      throw caught
+    }
+    throw new CheckpointWriteError('IndexedDB blob storage operation failed.', {
+      cause: caught,
+      scopeKey: `${BLOB_STORAGE_PREFIX}${blobId}`,
+    })
+  } finally {
+    db?.close()
+  }
+}
+
+/** Parses a stored IndexedDB value. A malformed record is corruption, never an absent blob. */
+function parseIndexedDbRecord(blobId: string, raw: unknown): StoredBlobRecord | undefined {
+  if (raw === undefined) {
+    return undefined
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const { fileName, mimeType, bytes, createdAt, owners } = raw as Record<string, unknown>
+    if (
+      typeof fileName === 'string' &&
+      typeof mimeType === 'string' &&
+      bytes instanceof Uint8Array &&
+      typeof createdAt === 'number' &&
+      Array.isArray(owners) &&
+      parseOwners(owners).length === owners.length
+    ) {
+      const sizeBytes = bytes.byteLength
+      return {
+        blobId,
+        fileName,
+        mimeType,
+        bytes,
+        sizeBytes,
+        createdAt,
+        owners: parseOwners(owners),
+      }
+    }
+  }
+  throw new Error(`Stored blob record "${blobId}" is corrupt.`)
+}
+
+/** Blob store in IndexedDB, the same durability domain as the browser durable journal. */
+export function createIndexedDbBlobStore(
+  factory: IndexedDbFactoryLike,
+  now: () => number = () => Date.now(),
+  options?: BlobStoreOptions,
+): StackBlobStore {
+  const fingerprint = options?.fingerprint ?? defaultFingerprint
+  return {
+    async put(input, owner) {
+      const blobId = fingerprint(input)
+      // Copied before the first await so a caller reusing its buffer cannot change what is stored.
+      const next: StoredBlobRecord = {
+        blobId,
+        fileName: input.fileName,
+        mimeType: input.mimeType,
+        bytes: new Uint8Array(input.bytes),
+        sizeBytes: input.bytes.byteLength,
+        createdAt: now(),
+        owners: owner === undefined ? [] : [{ ...owner }],
+      }
+      await transactBlob(factory, blobId, 'readwrite', (raw, store) => {
+        const existing = parseIndexedDbRecord(blobId, raw)
+        if (existing === undefined) {
+          store.put(next, blobId)
+          return
+        }
+        assertContentMatches(existing, next)
+        const added = next.owners.filter((entry) => !containsOwner(existing.owners, entry))
+        if (added.length > 0) {
+          store.put({ ...existing, owners: [...existing.owners, ...added] }, blobId)
+        }
+      })
+      return blobId
+    },
+    async get(blobId) {
+      return transactBlob(factory, blobId, 'readonly', (raw) => parseIndexedDbRecord(blobId, raw))
+    },
+    async release(blobId, owner) {
+      await transactBlob(factory, blobId, 'readwrite', (raw, store) => {
+        const existing = parseIndexedDbRecord(blobId, raw)
+        if (existing === undefined || !containsOwner(existing.owners, owner)) {
+          return
+        }
+        const remaining = existing.owners.filter((entry) => !sameOwner(entry, owner))
+        if (remaining.length === 0) {
+          store.delete(blobId)
+        } else {
+          store.put({ ...existing, owners: remaining }, blobId)
+        }
+      })
+    },
+    async remove(blobId) {
+      await transactBlob(factory, blobId, 'readwrite', (_raw, store) => {
+        store.delete(blobId)
+      })
+    },
+  }
+}
+
+/** The IndexedDB blob store, or `undefined` where the runtime has no IndexedDB. */
+export function createBrowserBlobStore(now?: () => number): StackBlobStore | undefined {
+  const factory = (globalThis as { readonly indexedDB?: IndexedDbFactoryLike }).indexedDB
+  return typeof factory?.open === 'function' ? createIndexedDbBlobStore(factory, now) : undefined
+}
+
 const BLOB_STORAGE_UNAVAILABLE_MESSAGE =
   'Durable blob storage is unavailable in this host runtime environment.'
 
@@ -360,13 +529,21 @@ function unavailableBlobStore(): StackBlobStore {
   }
 }
 
-/** Resolves a durable `StackBlobStore` for `env` (custom bridge -> storage fallback -> fail-closed). */
+/** Resolves `env`'s blob store: custom bridge, IndexedDB, host storage, else fail closed. */
 export function resolveBlobStore(env: StackRuntimeEnv): StackBlobStore {
   const custom = env.blobStore?.()
   if (custom !== undefined) {
     return custom
   }
   const storage = env.storage()
+  // The browser default storage drops staged bytes on tab close while the durable journal keeps
+  // their references. A host that brings its own storage (Gateway, SQLite) keeps using it.
+  if (storage === browserSessionStorage()) {
+    const browser = createBrowserBlobStore(env.now)
+    if (browser !== undefined) {
+      return browser
+    }
+  }
   if (storage !== undefined) {
     return createStorageBlobStore(storage, env.now)
   }

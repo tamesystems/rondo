@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { StackStorage } from './bulk-recovery.ts'
+import { createFakeBlobIdb, type FakeBlobIdb } from './blob-idb.test-support.ts'
 import {
   BlobCollisionError,
+  createBrowserBlobStore,
+  createIndexedDbBlobStore,
   createStorageBlobStore,
   type BlobContentFingerprint,
   type BlobOwner,
@@ -137,7 +140,63 @@ function createTestStorage(asynchronous: boolean): {
   return { storage, map, armFault: (mode) => (fault = mode) }
 }
 
+function indexedDbSubject(idb: FakeBlobIdb, make: () => StackBlobStore): BlobStoreTestSubject {
+  let failCleanup = false
+  const base = make()
+  return {
+    store: {
+      put: (input, owner) => base.put(input, owner),
+      get: (blobId) => base.get(blobId),
+      release: async (blobId, owner) => {
+        idb.fault = failCleanup ? 'commit' : null
+        failCleanup = false
+        try {
+          await base.release(blobId, owner)
+        } finally {
+          idb.fault = null
+        }
+      },
+      remove: (blobId) => base.remove(blobId),
+    },
+    reopen: async () => make(),
+    failNextCleanup() {
+      failCleanup = true
+    },
+  }
+}
+
 const BLOB_STORE_ADAPTERS: readonly BlobStoreAdapter[] = [
+  {
+    name: 'indexeddb',
+    create(options) {
+      let clock = 1_700_000_000_000
+      const idb = createFakeBlobIdb()
+      return indexedDbSubject(idb, () =>
+        createIndexedDbBlobStore(idb.factory, () => (clock += 10), options),
+      )
+    },
+  },
+  {
+    // `createBrowserBlobStore` takes no fingerprint, so forced collisions use the factory above.
+    name: 'browser indexeddb',
+    create(options) {
+      const idb = createFakeBlobIdb()
+      if (options?.fingerprint !== undefined) {
+        return indexedDbSubject(idb, () =>
+          createIndexedDbBlobStore(idb.factory, undefined, options),
+        )
+      }
+      return indexedDbSubject(idb, () => {
+        vi.stubGlobal('indexedDB', idb.factory)
+        const store = createBrowserBlobStore()
+        vi.unstubAllGlobals()
+        if (store === undefined) {
+          throw new Error('Expected an IndexedDB-backed browser blob store')
+        }
+        return store
+      })
+    },
+  },
   {
     name: 'memory',
     create(options) {

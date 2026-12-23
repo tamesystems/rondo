@@ -466,6 +466,10 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-stacks/src/pr3-4-indexeddb-blob-store.test.ts",
+            "name": "AT2: recovers the exact blob after tab close and reopen"
+          },
+          {
             "file": "packages/rondo-stacks/src/ube-job-tracking.test.ts",
             "name": "AT1: stays busy from submit through polling and PDF download, and refuses a second submission"
           },

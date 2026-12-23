@@ -215,7 +215,7 @@ function browserLockManager(): StackLockManager | undefined {
   return locks ?? undefined
 }
 
-function browserSessionStorage(): StackStorage | undefined {
+export function browserSessionStorage(): StackStorage | undefined {
   try {
     return typeof sessionStorage !== 'undefined' ? sessionStorage : undefined
   } catch {
