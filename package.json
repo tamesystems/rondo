@@ -22,6 +22,7 @@
     "check:jde-drift": "node scripts/check-jde-drift.ts",
     "check:live-jde": "node scripts/check-live-jde.ts",
     "check:statecharts": "node scripts/check-statecharts.ts",
+    "confidence:report": "node scripts/confidence-report.ts",
     "contracts:check": "node scripts/contracts-check.ts",
     "dev": "pnpm --filter @tamesystems/rondo-studio dev",
     "e1:shell": "node scripts/e1-shell.ts",
