@@ -220,6 +220,7 @@ import {
   type JournalCommandOptions,
 } from './session-transactions.ts'
 import * as ube from './session-ube.ts'
+import { hasNonEmptyScopedInputs, hasScopedReadbackMatch } from './spec.ts'
 import type {
   BindingExpr,
   FormFieldSpec,
@@ -251,25 +252,16 @@ function matchesReadback(
   if (query.resultPath && readPath(reply, query.resultPath) === undefined) {
     return false
   }
-  if (rec.match !== undefined) {
-    const checkpoint = {
-      ...unit,
-      status: 'pending',
-      updatedAt: unit.createdAt,
-      message: '',
-    } as const
-    return (
-      evaluateReconcileEvidence(checkpoint, reply, extracted, rec.match).verdict === 'confirmed'
-    )
+  if (!hasScopedReadbackMatch(rec) || !hasNonEmptyScopedInputs(unit.reconcileInputs)) {
+    return false
   }
-  // Without explicit comparison rules the query must select one nonempty business record.
-  const rows = isPlainRecord(extracted) ? extracted.rows : extracted
-  return (
-    Array.isArray(rows) &&
-    rows.length === 1 &&
-    isPlainRecord(rows[0]) &&
-    Object.keys(rows[0]).length > 0
-  )
+  const checkpoint = {
+    ...unit,
+    status: 'pending',
+    updatedAt: unit.createdAt,
+    message: '',
+  } as const
+  return evaluateReconcileEvidence(checkpoint, reply, extracted, rec.match).verdict === 'confirmed'
 }
 
 function countRenderedRows(rows: unknown): number | undefined {
@@ -4498,14 +4490,19 @@ export class StackSession {
     write: InvokeBindingReplied,
   ): Promise<InvokeBindingReplied> {
     const rec = binding.reconcileBinding
-    if (!rec || !ticket.isCurrent()) {
+    if (
+      !rec ||
+      !hasScopedReadbackMatch(rec) ||
+      !hasNonEmptyScopedInputs(unit.reconcileInputs) ||
+      !ticket.isCurrent()
+    ) {
       return write
     }
     const query = ticket.spec.orchestrations[rec.bindingKey]
     if (query?.mode !== 'query') {
       return write
     }
-    const read = await invokeQuery(ticket.e1, query, unit.reconcileInputs ?? {})
+    const read = await invokeQuery(ticket.e1, query, unit.reconcileInputs)
     // Even a not-sent read error occurs AFTER the write. Never reject or replay the write.
     if (read.kind === 'thrown' || read.outcome.status !== 'success' || !ticket.isCurrent()) {
       return write

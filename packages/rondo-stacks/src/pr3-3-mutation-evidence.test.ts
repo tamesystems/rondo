@@ -49,13 +49,30 @@ function spec(post: MutationBinding): StackSpec {
 }
 
 describe('Stack mutation evidence', () => {
-  it('requires a reconciliation query for mandatory readback at both ingress points', () => {
+  it('requires a scoped reconciliation query with match keys and expect fields at both ingress points', () => {
     const post = { ...write, confirmationEvidence: mandatory }
     expect(validateBindingIntent(post)).toContain('reconcileBinding')
     expect(parseStackSpec(spec(post)).ok).toBe(false)
     expect(parseStackSpec(spec({ ...post, reconcileBinding: { bindingKey: 'post' } })).ok).toBe(
       false,
     )
+    for (const badRec of [
+      { bindingKey: 'check' },
+      { bindingKey: 'check', inputs: { doc: '001' } },
+      { bindingKey: 'check', inputs: { doc: '001' }, match: { keys: ['doc'] } },
+      { bindingKey: 'check', inputs: { doc: '001' }, match: { keys: ['doc'], expect: [] } },
+      { bindingKey: 'check', inputs: {}, match: { keys: ['doc'], expect: [{ field: 'qty' }] } },
+      {
+        bindingKey: 'check',
+        inputs: { doc: ' ' },
+        match: { keys: ['doc'], expect: [{ field: 'qty' }] },
+      },
+      { bindingKey: 'check', match: { keys: ['doc'], expect: [{ field: 'qty' }] } },
+    ]) {
+      const invalid = { ...post, reconcileBinding: badRec }
+      expect(validateBindingIntent(invalid)).toContain('reconcileBinding')
+      expect(parseStackSpec(spec(invalid)).ok).toBe(false)
+    }
   })
   it('preserves all criteria and rejects ineffective criteria', () => {
     const valid = spec({
@@ -179,35 +196,78 @@ describe('Stack mutation evidence', () => {
   })
 
   it.each([
-    [{ rows: [row] }, 'success'],
-    [ok, 'unknown'],
-    [{ rows: [] }, 'unknown'],
-    [{ rows: [{}] }, 'unknown'],
-    [{ rows: [row, row] }, 'unknown'],
+    ['matchless reconcileBinding', { bindingKey: 'check', inputs: { doc: '001' } }],
+    [
+      'reconcileBinding.match without expect field',
+      { bindingKey: 'check', inputs: { doc: '001' }, match: { keys: ['doc'] } },
+    ],
   ] as const)(
-    'requires a single record from a scoped query without match rules for %j',
-    async (reply, status) => {
+    'refuses to dispatch a mandatory-readback mutation with %s before calling AIS',
+    async (_label, rec) => {
       const stack = spec({
         ...write,
         confirmationEvidence: { ...mandatory, ...evidence },
-        reconcileBinding: { bindingKey: 'check', inputs: { doc: '001' } },
+        reconcileBinding: rec,
       })
-      const env = createMemoryStackRuntimeEnv('scoped', { effectMode: 'live' })
-      let pending: string | undefined
+      const env = createMemoryStackRuntimeEnv('refuse-matchless', { effectMode: 'live' })
+      const invoke = vi.fn(async () => ({ rows: [row] }))
+      const session = new StackSession(() => {}, env)
+      session.sync(stack, { user: { userId: 'OP1' }, client: { invoke } })
+      session.startCurrentCard()
+      await expect(
+        session.runActions([{ type: 'callOrchestration', binding: 'post', inputs: row }]),
+      ).rejects.toThrow(/reconcileBinding\.match/)
+      expect(invoke).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    [
+      'reconcileBinding whose scoped input resolves empty at runtime',
+      {
+        bindingKey: 'check',
+        inputs: { doc: { $state: 'doc' } },
+        match: { keys: ['doc'], expect: [{ field: 'qty' }] },
+      },
+      { rows: [row] },
+      { doc: '   ' },
+      ['POST'],
+    ],
+    [
+      'unmatched single row returned from scoped query',
+      reconcileBinding,
+      { rows: [{ doc: '999', qty: 3 }] },
+      {},
+      ['POST', 'CHECK'],
+    ],
+  ] as const)(
+    'keeps mandatory readback unknown on %s instead of confirming any 1-row reply',
+    async (_label, rec, reply, initialState, expectedCalls) => {
+      const stack: StackSpec = {
+        ...spec({
+          ...write,
+          confirmationEvidence: { ...mandatory, ...evidence },
+          reconcileBinding: rec,
+        }),
+        initialState,
+      }
+      const env = createMemoryStackRuntimeEnv('scoped-fail-closed', { effectMode: 'live' })
       const invoke = vi.fn(async (name: string) => {
         if (name === 'POST') {
           return { ...ok, doc: '001', posted: true, rowsUpdated: 1 }
         }
-        pending = (await readMutationCheckpointAsync(stack.meta.id, env))?.status
         return reply
       })
       const session = new StackSession(() => {}, env)
       session.sync(stack, { user: { userId: 'OP1' }, client: { invoke } })
       session.startCurrentCard()
       await session.runActions([{ type: 'callOrchestration', binding: 'post', inputs: row }])
-      expect(pending).toBe('pending')
-      expect(invoke.mock.calls.map(([name]) => name)).toEqual(['POST', 'CHECK'])
-      expect(session.snapshot.activity.find((a) => a.mode === 'mutation')?.status).toBe(status)
+      expect(invoke.mock.calls.map(([name]) => name)).toEqual(expectedCalls)
+      expect(session.snapshot.activity.find((a) => a.mode === 'mutation')?.status).toBe('unknown')
+      expect(session.snapshot.pendingReconcile?.status).toBe('uncertain')
+      expect(await readMutationCheckpointAsync(stack.meta.id, env)).toMatchObject({
+        status: 'uncertain',
+      })
     },
   )
 })

@@ -1295,6 +1295,49 @@ function validateFormServiceIntent(
   return undefined
 }
 
+function isNonEmptyScopedValue(value: unknown): boolean {
+  if (value === undefined || value === null) {
+    return false
+  }
+  if (typeof value === 'string') {
+    return value.trim() !== ''
+  }
+  return typeof value !== 'number' || Number.isFinite(value)
+}
+
+export function hasNonEmptyScopedInputs(
+  inputs: unknown,
+): inputs is Readonly<Record<string, unknown>> {
+  if (!isRecord(inputs)) {
+    return false
+  }
+  const entries = Object.entries(inputs)
+  return (
+    entries.length > 0 && entries.every(([k, v]) => k.trim() !== '' && isNonEmptyScopedValue(v))
+  )
+}
+
+export function hasScopedReadbackMatch(rec: unknown): rec is ReconcileBindingSpec & {
+  readonly inputs: Readonly<Record<string, BindingExpr>>
+  readonly match: ReconcileMatchSpec & { readonly expect: readonly CompareFieldExpectation[] }
+} {
+  if (!isRecord(rec) || typeof rec.bindingKey !== 'string' || rec.bindingKey.trim() === '') {
+    return false
+  }
+  if (!hasNonEmptyScopedInputs(rec.inputs) || !isRecord(rec.match)) {
+    return false
+  }
+  const { keys, expect } = rec.match
+  return (
+    Array.isArray(keys) &&
+    keys.length > 0 &&
+    keys.every((k) => typeof k === 'string' && k.trim() !== '') &&
+    Array.isArray(expect) &&
+    expect.length > 0 &&
+    expect.every((e) => isRecord(e) && typeof e.field === 'string' && e.field.trim() !== '')
+  )
+}
+
 function validateEvidence(
   binding: Record<string, unknown>,
   path: string,
@@ -1316,6 +1359,9 @@ function validateEvidence(
       (bindings !== undefined && (!isRecord(bindings[key]) || bindings[key].mode !== 'query'))
     ) {
       return `${path}.confirmationEvidence.requireReadback requires a reconcileBinding that names a query.`
+    }
+    if (!hasScopedReadbackMatch(rec)) {
+      return `${path}.confirmationEvidence.requireReadback requires reconcileBinding.inputs and reconcileBinding.match with keys and at least one expect field.`
     }
   }
   return undefined
