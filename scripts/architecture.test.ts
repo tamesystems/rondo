@@ -2325,6 +2325,7 @@ function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
     'compileUbeSubmitIntent',
     'compileLabelPrintIntent',
     'compileTagWriteIntent',
+    'compileJasShellIntent',
     'isDurableWriteIntent',
     'extractClaimedWriteIntent',
     'executeIntent',

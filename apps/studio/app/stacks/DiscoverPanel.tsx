@@ -15,6 +15,7 @@ import {
   detectReplyShape,
   generateCardFromOrchestration,
   parseSpreadsheetFile,
+  toReadOnlyClient,
   type OrchestrationMode,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
@@ -617,8 +618,8 @@ function LiveCallMasterDetailSection(handle: Handle<DiscoverPanelProps>) {
         { name: cleanLookup, label: cleanLookup, mode: 'query', inputFormat: 'inputs' },
         Object.fromEntries(parseInputList(lookupInputs).map((inp) => [inp.name, ''])),
       )
-      const reply = await handle.props.client.invoke(cleanLookup, payload)
-      buildFromReplyPayload(reply)
+      const ro = toReadOnlyClient(handle.props.client)
+      buildFromReplyPayload(await ro.invokeReadOrchestration(cleanLookup, payload))
     } catch (caught: unknown) {
       error = caught instanceof Error ? caught.message : String(caught)
     } finally {

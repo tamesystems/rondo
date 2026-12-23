@@ -74,7 +74,11 @@ import {
   type CompareRowDiff,
   type ReconcileEvidenceVerdict,
 } from './compare.ts'
-import { compileTagWriteIntent, executeIntent } from './durable-write-capability.ts'
+import {
+  compileJasShellIntent,
+  compileTagWriteIntent,
+  executeIntent,
+} from './durable-write-capability.ts'
 import {
   evaluateExpr,
   evaluatePredicate,
@@ -5300,50 +5304,31 @@ export class StackSession {
     }
   }
 
-  #runOpenE1Ube(action: Extract<StackAction, { type: 'openE1Ube' }>): boolean {
-    const problem = validateE1UbeLaunch({ ubeId: action.ubeId, version: action.version })
+  #runOpenE1Ube(action: Extract<StackAction, { type: 'openE1Ube' }>): Promise<boolean> {
+    const { ubeId, version, launchAction, promptPO, syncRecent } = action
+    const problem = validateE1UbeLaunch({ ubeId, version })
     if (problem !== undefined) {
-      this.#notice = {
-        status: 'failure',
-        headline: `Cannot run ${action.ubeId}`,
-        guidance: problem,
-      }
+      this.#notice = { status: 'failure', headline: `Cannot run ${ubeId}`, guidance: problem }
       this.#onChange()
-      return false
+      return Promise.resolve(false)
     }
-    const hasHost = this.#e1?.runUbe !== undefined
-    const launched = this.#e1?.runUbe
-      ? this.#e1.runUbe({
-          ubeId: action.ubeId,
-          version: action.version,
-          launchAction: action.launchAction,
-          promptPO: action.promptPO,
-        })
-      : false
-    if (launched && action.syncRecent === true) {
-      this.#e1?.syncRecentReports?.(true)
-    }
-    const target = [action.ubeId, action.version].filter(Boolean).join(' / ')
-    this.#notice = launched
-      ? {
-          status: 'success',
-          headline: `Submitted ${action.ubeId}`,
-          guidance: `Launched ${target} in EnterpriseOne.`,
-        }
-      : {
-          status: 'unknown',
-          headline: `EnterpriseOne UBE preview (${action.ubeId})`,
-          guidance: `${target} requires the EnterpriseOne JAS host (runE1UBE) to launch.`,
-        }
-    if (!launched && hasHost) {
-      this.#notice = {
-        status: 'unknown',
-        headline: `Could not confirm launch of ${action.ubeId}`,
-        guidance: `EnterpriseOne did not confirm launching ${target}. Check Submitted Jobs (WSJ) before launching again.`,
-      }
-    }
-    this.#onChange()
-    return launched
+    const target = [ubeId, version].filter(Boolean).join(' / ')
+    const req = { ubeId, version, launchAction, promptPO }
+    return ube.runSessionJasShell(
+      this.#host,
+      compileJasShellIntent({ action: 'openUbe', request: req }),
+      [
+        `e1ube:${ubeId}`,
+        ubeId,
+        `EnterpriseOne UBE preview (${ubeId})`,
+        `${target} requires the EnterpriseOne JAS host (runE1UBE) to launch.`,
+        `Submitted ${ubeId}`,
+        `Launched ${target} in EnterpriseOne.`,
+        `Could not confirm launch of ${ubeId}`,
+        `EnterpriseOne did not confirm launching ${target}. Check Submitted Jobs (WSJ) before launching again.`,
+      ],
+      syncRecent === true ? () => this.#e1?.syncRecentReports?.(true) : undefined,
+    )
   }
 
   #runOpenFastPath(action: Extract<StackAction, { type: 'openFastPath' }>): boolean {
@@ -5570,70 +5555,52 @@ export class StackSession {
     return launched
   }
 
-  #runSendE1Email(
-    action: Extract<StackAction, { type: 'sendE1Email' }>,
+  #runJasCollaborate(
+    action: Extract<StackAction, { type: 'sendE1Email' | 'sendE1MeetingInvite' }>,
     item?: Record<string, unknown>,
-  ): boolean {
+  ): Promise<boolean> {
     const ctx = this.context(item)
     const formTitle = evaluateText(action.formTitle, ctx)
     const parameterizedURL = evaluateText(action.parameterizedURL, ctx)
     const recipients = action.recipients !== undefined ? evaluateText(action.recipients, ctx) : ''
-    const launched = this.#e1?.sendE1Email
-      ? this.#e1.sendE1Email({
-          formTitle,
-          parameterizedURL,
-          ...(recipients !== '' ? { recipients } : {}),
-          showParameterizedURL: action.showParameterizedURL,
-          mailtoInNewWindow: action.mailtoInNewWindow,
+    const base = { formTitle, parameterizedURL, showParameterizedURL: action.showParameterizedURL }
+    const reqBase = recipients ? { ...base, recipients } : base
+    const s = formTitle || parameterizedURL
+    const email = action.type === 'sendE1Email'
+    const intent = email
+      ? compileJasShellIntent({
+          action: 'sendEmail',
+          request: { ...reqBase, mailtoInNewWindow: action.mailtoInNewWindow },
         })
-      : false
-    this.#notice = launched
-      ? {
-          status: 'success',
-          headline: 'Opened EnterpriseOne email',
-          guidance: `Prepared Collaborate email "${formTitle || parameterizedURL}".`,
-        }
-      : {
-          status: 'unknown',
-          headline: 'Email action preview',
-          guidance:
+      : compileJasShellIntent({
+          action: 'sendMeetingInvite',
+          request: { ...reqBase, useThunderbird: action.useThunderbird },
+        })
+    return ube.runSessionJasShell(
+      this.#host,
+      intent,
+      email
+        ? [
+            'e1email',
+            s || 'EnterpriseOne email',
+            'Email action preview',
             'Sending shell-native emails requires the EnterpriseOne JAS host (sendEmailRequest).',
-        }
-    this.#onChange()
-    return launched
-  }
-
-  #runSendE1MeetingInvite(
-    action: Extract<StackAction, { type: 'sendE1MeetingInvite' }>,
-    item?: Record<string, unknown>,
-  ): boolean {
-    const ctx = this.context(item)
-    const formTitle = evaluateText(action.formTitle, ctx)
-    const parameterizedURL = evaluateText(action.parameterizedURL, ctx)
-    const recipients = action.recipients !== undefined ? evaluateText(action.recipients, ctx) : ''
-    const launched = this.#e1?.sendE1MeetingInvite
-      ? this.#e1.sendE1MeetingInvite({
-          formTitle,
-          parameterizedURL,
-          ...(recipients !== '' ? { recipients } : {}),
-          showParameterizedURL: action.showParameterizedURL,
-          useThunderbird: action.useThunderbird,
-        })
-      : false
-    this.#notice = launched
-      ? {
-          status: 'success',
-          headline: 'Requested meeting invite (.ics)',
-          guidance: `Requested EnterpriseOne iCalendar invite for "${formTitle || parameterizedURL}".`,
-        }
-      : {
-          status: 'unknown',
-          headline: 'Meeting invite preview',
-          guidance:
+            'Opened EnterpriseOne email',
+            `Prepared Collaborate email "${s}".`,
+            'Could not confirm EnterpriseOne email',
+            `EnterpriseOne did not confirm opening Collaborate email "${s}". Check EnterpriseOne before retrying.`,
+          ]
+        : [
+            'e1meeting',
+            s || 'EnterpriseOne meeting invite',
+            'Meeting invite preview',
             'Requesting shell-native meeting invites requires the EnterpriseOne JAS host (sendMeetingInviteRequest).',
-        }
-    this.#onChange()
-    return launched
+            'Requested meeting invite (.ics)',
+            `Requested EnterpriseOne iCalendar invite for "${s}".`,
+            'Could not confirm meeting invite (.ics)',
+            `EnterpriseOne did not confirm requesting iCalendar invite for "${s}". Check EnterpriseOne before retrying.`,
+          ],
+    )
   }
 
   #runOpenE1App(action: OpenAppAction, item?: Record<string, unknown>): boolean {
@@ -5761,7 +5728,7 @@ export class StackSession {
       }
     >,
     item?: Record<string, unknown>,
-  ): boolean {
+  ): boolean | Promise<boolean> {
     switch (action.type) {
       case 'openE1App':
         return this.#runOpenE1App(action, item)
@@ -5772,9 +5739,8 @@ export class StackSession {
       case 'openMessageCenter':
         return this.#runOpenMessageCenter()
       case 'sendE1Email':
-        return this.#runSendE1Email(action, item)
       case 'sendE1MeetingInvite':
-        return this.#runSendE1MeetingInvite(action, item)
+        return this.#runJasCollaborate(action, item)
       default:
         return assertNever(action)
     }

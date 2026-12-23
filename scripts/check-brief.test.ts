@@ -97,12 +97,12 @@ describe('check-brief', () => {
   it('extracts file paths and auto-injects matching mutant anchors and allowlist guards', () => {
     const draft = DRAFT.replace(
       'packages/rondo-stacks/src/approvals.ts',
-      'packages/rondo-stacks/src/table-utils.ts\n- packages/rondo-stacks/src/stack-session.ts',
+      'packages/rondo-stacks/src/table-utils.ts\n- packages/rondo-ignition-web/src/E1StackPlayerBridge.ts',
     )
     const files = briefFilePaths(draft)
     expect(files).toEqual([
       'packages/rondo-stacks/src/table-utils.ts',
-      'packages/rondo-stacks/src/stack-session.ts',
+      'packages/rondo-ignition-web/src/E1StackPlayerBridge.ts',
     ])
     const guards = buildAutoGuardsSection(ROOT, files)
     expect(guards).toContain('FORMULA_PREFIX.test(raw)')

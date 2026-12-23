@@ -10,7 +10,12 @@ import {
 } from '@tamesystems/rondo-host'
 
 import type { JdeOutcomeStatus } from './classify.ts'
-import { compileUbeSubmitIntent, executeIntent } from './durable-write-capability.ts'
+import {
+  compileUbeSubmitIntent,
+  executeIntent,
+  type JasShellAction,
+  type JasShellWriteIntent,
+} from './durable-write-capability.ts'
 import type { SessionExecutionEnvelope } from './execution-envelope.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
@@ -361,4 +366,53 @@ export async function downloadSessionUbePdf(
   } catch (caught: unknown) {
     return { ok: false, error: formatUbeStageError(caught) }
   }
+}
+
+function hasJasShellHost(host: SessionControllerHost, action: JasShellAction['action']): boolean {
+  const e1 = host.getEnterpriseOne()
+  switch (action) {
+    case 'openUbe':
+      return typeof e1?.runUbe === 'function'
+    case 'sendEmail':
+      return typeof e1?.sendE1Email === 'function'
+    case 'sendMeetingInvite':
+      return typeof e1?.sendE1MeetingInvite === 'function'
+    default:
+      return assertNever(action)
+  }
+}
+
+export async function runSessionJasShell(
+  host: SessionControllerHost,
+  intent: JasShellWriteIntent,
+  meta: readonly [string, string, string, string, string, string, string, string],
+  onOk?: () => void,
+): Promise<boolean> {
+  const [orch, label, prevH, prevG, okH, okG, unkH, unkG] = meta
+  if (!hasJasShellHost(host, intent.action)) {
+    host.setNotice({ status: 'unknown', headline: prevH, guidance: prevG })
+    host.notify()
+    return false
+  }
+  const res = await dispatchGuardedJdeWrite<boolean>(host, {
+    bindingKey: orch,
+    orchestration: orch,
+    label,
+    mode: 'mutation',
+    inputsSummary: label,
+    failureHeadline: `${label} blocked before sending`,
+    unconfirmedHeadline: unkH,
+    closeGuard: false,
+    intent,
+    invoke: (attempt, { e1 }) =>
+      executeIntent(attempt, { e1, expectedKind: 'jasShell' }).then(
+        (r) => r.kind === 'jasShell' && r.launched,
+      ),
+    classifyResult: (ok) => ({ status: ok ? 'success' : 'unknown', message: ok ? okG : unkG }),
+    formatSuccessNotice: () => {
+      onOk?.()
+      return { headline: okH, guidance: okG }
+    },
+  })
+  return res.ok
 }

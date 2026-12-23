@@ -19,6 +19,9 @@ import {
   uploadMediaObjectFile,
   type AisFormServiceRequest,
   type AisFormServiceResult,
+  type E1EmailRequest,
+  type E1MeetingInviteRequest,
+  type E1UbeLaunchRequest,
   type EnterpriseOne,
   type MediaObjectUploadResult,
   type OrchestrationClient,
@@ -106,6 +109,13 @@ export interface TagWriteWriteIntent {
   readonly tagPath: string
   readonly value: unknown
 }
+
+export type JasShellAction =
+  | { readonly action: 'openUbe'; readonly request: E1UbeLaunchRequest }
+  | { readonly action: 'sendEmail'; readonly request: E1EmailRequest }
+  | { readonly action: 'sendMeetingInvite'; readonly request: E1MeetingInviteRequest }
+
+export type JasShellWriteIntent = JasShellAction & { readonly kind: 'jasShell' }
 
 export interface StudioImportStageReceipt {
   readonly uniqueId: string
@@ -235,6 +245,7 @@ export type DurableWriteIntent =
   | UbeSubmitWriteIntent
   | LabelPrintWriteIntent
   | TagWriteWriteIntent
+  | JasShellWriteIntent
 
 export interface DurableWriteTransports {
   readonly client?: OrchestrationClient | undefined
@@ -272,6 +283,7 @@ export type DurableWriteExecutionResult =
   | { readonly kind: 'ube'; readonly result: UbeSubmitResult }
   | { readonly kind: 'print'; readonly receipt: LabelPrintReceipt }
   | { readonly kind: 'tag'; readonly result: TagWriteResult }
+  | { readonly kind: 'jasShell'; readonly launched: boolean }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -426,6 +438,30 @@ export function compileTagWriteIntent(options: {
     tagPath,
     value: options.value,
   })
+}
+
+/** Compiles a canonical, frozen JAS shell effect intent before durable claim. */
+export function compileJasShellIntent(input: JasShellAction): JasShellWriteIntent {
+  if (input.action === 'openUbe' && !isNonEmptyString(input.request.ubeId)) {
+    throw new JdeConfigurationError('JAS UBE write intent requires a non-empty ubeId.')
+  }
+  return freezeValidatedIntent<JasShellWriteIntent>({ kind: 'jasShell', ...input })
+}
+
+function hasJasShellTransport(
+  e1: EnterpriseOne | undefined,
+  action: JasShellAction['action'],
+): boolean {
+  switch (action) {
+    case 'openUbe':
+      return typeof e1?.runUbe === 'function'
+    case 'sendEmail':
+      return typeof e1?.sendE1Email === 'function'
+    case 'sendMeetingInvite':
+      return typeof e1?.sendE1MeetingInvite === 'function'
+    default:
+      return assertNever(action)
+  }
 }
 
 function isStudioWorkflowActionIntent(value: Record<string, unknown>): boolean {
@@ -616,6 +652,18 @@ function isTagIntent(raw: Record<string, unknown>): raw is Record<string, unknow
   )
 }
 
+function isJasShellIntent(raw: Record<string, unknown>): boolean {
+  const req = raw['request']
+  return (
+    isPlainRecord(req) &&
+    (raw['action'] === 'openUbe'
+      ? isNonEmptyString(req['ubeId'])
+      : (raw['action'] === 'sendEmail' || raw['action'] === 'sendMeetingInvite') &&
+        typeof req['formTitle'] === 'string' &&
+        typeof req['parameterizedURL'] === 'string')
+  )
+}
+
 /** Validates that `value` is a well-formed discriminated `DurableWriteIntent`. */
 export function isDurableWriteIntent(value: unknown): value is DurableWriteIntent {
   if (!isPlainRecord(value) || typeof value['kind'] !== 'string') {
@@ -636,6 +684,8 @@ export function isDurableWriteIntent(value: unknown): value is DurableWriteInten
       return isPrintIntent(value)
     case 'tag':
       return isTagIntent(value)
+    case 'jasShell':
+      return isJasShellIntent(value)
     default:
       return isStudioIntent(value)
   }
@@ -728,6 +778,11 @@ type PreparedIntentExecution =
       readonly intent: TagWriteWriteIntent
       readonly tagBridge: StackTagBridge
     }
+  | {
+      readonly kind: 'jasShell'
+      readonly intent: JasShellWriteIntent
+      readonly e1: EnterpriseOne
+    }
 
 function isStudioWrite(intent: DurableWriteIntent): intent is StudioWriteIntent {
   return (
@@ -775,6 +830,19 @@ function prepareStudioIntent(
   return { ...intent, transport, base64 }
 }
 
+function prepareJasShellIntent(
+  intent: JasShellWriteIntent,
+  transports: DurableWriteTransports,
+): PreparedIntentExecution {
+  const e1 = transports.e1
+  if (e1 === undefined || !hasJasShellTransport(e1, intent.action)) {
+    throw new JdeConfigurationError(
+      `Missing EnterpriseOne JAS shell transport for "${intent.action}".`,
+    )
+  }
+  return { kind: 'jasShell', intent, e1 }
+}
+
 function prepareIntentExecution(
   intent: DurableWriteIntent,
   transports: DurableWriteTransports,
@@ -814,6 +882,8 @@ function prepareIntentExecution(
       }
       return { kind: 'tag', intent, tagBridge: transports.tagBridge }
     }
+    case 'jasShell':
+      return prepareJasShellIntent(intent, transports)
     default:
       return assertNever(intent)
   }
@@ -890,7 +960,7 @@ function buildHandoffDispatchOptions(
 
 function consumeAttemptForDirectTransport(
   attempt: ClaimedAttempt,
-  kind: 'print' | 'tag' | StudioWriteIntent['kind'],
+  kind: 'print' | 'tag' | 'jasShell' | StudioWriteIntent['kind'],
   onHandoffCommitted: (() => void) | undefined,
 ): void {
   const authority = checkClaimedAttemptAuthority(attempt)
@@ -1103,8 +1173,28 @@ async function dispatchPreparedIntent(
           }
       return { kind: 'tag', result }
     }
+    case 'jasShell': {
+      consumeAttemptForDirectTransport(attempt, 'jasShell', onHandoffCommitted)
+      return { kind: 'jasShell', launched: dispatchJasShellIntent(prepared.intent, prepared.e1) }
+    }
     default:
       return assertNever(prepared)
+  }
+}
+
+const JAS_EMAIL_DEFAULTS = { showParameterizedURL: undefined, mailtoInNewWindow: undefined }
+const JAS_INVITE_DEFAULTS = { showParameterizedURL: undefined, useThunderbird: undefined }
+
+function dispatchJasShellIntent(intent: JasShellWriteIntent, e1: EnterpriseOne): boolean {
+  switch (intent.action) {
+    case 'openUbe':
+      return e1.runUbe?.({ ...intent.request }) === true
+    case 'sendEmail':
+      return e1.sendE1Email?.({ ...JAS_EMAIL_DEFAULTS, ...intent.request }) === true
+    case 'sendMeetingInvite':
+      return e1.sendE1MeetingInvite?.({ ...JAS_INVITE_DEFAULTS, ...intent.request }) === true
+    default:
+      return assertNever(intent)
   }
 }
 

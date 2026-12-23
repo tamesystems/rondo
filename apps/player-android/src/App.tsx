@@ -1644,6 +1644,7 @@ function renderPlayerModalSheets(options: {
         onSave={printer.savePrinter}
         open={options.printerModalOpen}
         printerDriver={printer.effectivePrinter}
+        runtimeEnv={printer.runtimeEnv}
         settings={printer.printerSettings}
       />
       {ctrl.enterpriseOne !== undefined ? (

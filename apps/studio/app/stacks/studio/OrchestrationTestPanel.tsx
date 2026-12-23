@@ -14,6 +14,7 @@ import {
   detectReplyShape,
   humanizeColumnKey,
   toDetectedTableColumns,
+  toReadOnlyClient,
   walkBlockTree,
   type DetectedColumn,
   type DetectedReplyShape,
@@ -585,7 +586,10 @@ async function runLiveTestLookup(
       })
     } else {
       const payload = buildTestLookupPayload(props.binding, suggestedInputs, st.testValues)
-      raw = await props.enterpriseOne.client.invoke(props.binding.name, payload)
+      raw = await toReadOnlyClient(props.enterpriseOne.client).invokeReadOrchestration(
+        props.binding.name,
+        payload,
+      )
     }
     const shape = detectReplyShape(raw)
     let enriched = shape

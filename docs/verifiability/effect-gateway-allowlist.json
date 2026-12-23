@@ -2,32 +2,11 @@
   "version": 1,
   "entries": [
     {
-      "file": "apps/player-android/src/hardware/PrinterSetupModal.tsx",
-      "symbol": "printZpl",
-      "locator": "handlePrintTest",
-      "r9": "new",
-      "reason": "Printer setup test print calls LabelPrinterDriver.printZpl directly without a durable claim, acknowledgement settlement, or repeat guard."
-    },
-    {
-      "file": "apps/studio/app/stacks/DiscoverPanel.tsx",
-      "symbol": "invoke",
-      "locator": "runLiveAndBuild",
-      "r9": "new",
-      "reason": "Discover live lookup invokes a user-entered orchestration directly with client.invoke instead of the read-only port or a durable gateway."
-    },
-    {
       "file": "apps/studio/app/stacks/PromotionWizardModal.tsx",
       "symbol": "openGitPullRequest",
       "locator": "runOpenGitPullRequest",
       "r9": "new",
       "reason": "Promotion wizard creates Git branches, commits, and pull requests directly without a durable claim or uncertain-work gate."
-    },
-    {
-      "file": "apps/studio/app/stacks/studio/OrchestrationTestPanel.tsx",
-      "symbol": "invoke",
-      "locator": "runLiveTestLookup",
-      "r9": "new",
-      "reason": "Live orchestration test panel invokes a query binding through raw client.invoke instead of the read-only port or a durable gateway."
     },
     {
       "file": "packages/jde-ais/src/reconcile.ts",
@@ -56,27 +35,6 @@
       "locator": "executeLiveOrchestration",
       "r9": "new",
       "reason": "Live Orchestrator test execution calls client.invoke directly without the durable claim/settlement gateway."
-    },
-    {
-      "file": "packages/rondo-stacks/src/stack-session.ts",
-      "symbol": "runUbe",
-      "locator": "#runOpenE1Ube",
-      "r9": "new",
-      "reason": "openE1Ube launches a JAS UBE directly through e1.runUbe with no durable claim, acknowledgement settlement, or uncertain-work gate."
-    },
-    {
-      "file": "packages/rondo-stacks/src/stack-session.ts",
-      "symbol": "sendE1Email",
-      "locator": "#runSendE1Email",
-      "r9": "new",
-      "reason": "sendE1Email triggers a JAS shell email effect directly without the durable effect gateway."
-    },
-    {
-      "file": "packages/rondo-stacks/src/stack-session.ts",
-      "symbol": "sendE1MeetingInvite",
-      "locator": "#runSendE1MeetingInvite",
-      "r9": "new",
-      "reason": "sendE1MeetingInvite triggers a JAS shell meeting invite effect directly without the durable effect gateway."
     }
   ]
 }

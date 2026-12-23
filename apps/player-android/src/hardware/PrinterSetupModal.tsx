@@ -2,7 +2,16 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Platform, StyleSheet, View } from 'react-native'
 
-import type { LabelPrinterDriver } from '@tamesystems/rondo-stacks/core'
+import { runDurableEffect } from '@tamesystems/durable-effects'
+import {
+  compileLabelPrintIntent,
+  createStackMutationJournalStore,
+  executeIntent,
+  hasNotSentEvidence,
+  requireStackEffectMode,
+  type LabelPrinterDriver,
+  type StackRuntimeEnv,
+} from '@tamesystems/rondo-stacks/core'
 import {
   FilterBar,
   FullWidthActions,
@@ -30,6 +39,7 @@ export interface PrinterSetupModalProps {
   readonly open: boolean
   readonly settings: LabelPrinterSettings | undefined
   readonly printerDriver: LabelPrinterDriver
+  readonly runtimeEnv?: StackRuntimeEnv | undefined
   readonly nativeModule?: NativeLabelPrinterModule | undefined
   readonly onSave: (next: LabelPrinterSettings) => void
   readonly onClose: () => void
@@ -215,11 +225,52 @@ function usePrinterSetupState(
   }
 }
 
+const UNCONFIRMED_PRINT =
+  'Test label sent to printer (not confirmed). Check the printer before reprinting.'
+
+async function runDurableTestPrint(
+  saved: LabelPrinterSettings,
+  printer: LabelPrinterDriver,
+  env: StackRuntimeEnv | undefined,
+): Promise<{ readonly tone: 'success' | 'danger'; readonly text: string }> {
+  if (env === undefined || requireStackEffectMode(env) !== 'live') {
+    const text =
+      env === undefined
+        ? 'Durable storage is unavailable; test label was not sent.'
+        : 'Test printing is disabled outside live mode; no label was sent.'
+    return { tone: 'danger', text }
+  }
+  const ep =
+    saved.transport === 'tcp'
+      ? `${saved.host ?? ''}:${saved.port ?? DEFAULT_ZPL_TCP_PORT}`
+      : (saved.bluetoothAddress ?? '')
+  const req = { label: 'Printer Test', zpl: TEST_LABEL_ZPL, copies: 1, endpoint: ep || undefined }
+  const res = await runDurableEffect({
+    store: createStackMutationJournalStore(env),
+    scopeKey: `printer-setup-test:${saved.transport}:${ep || 'default'}`,
+    payload: { intent: compileLabelPrintIntent(req) },
+    allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
+    terminal: 'release',
+    clock: env.now,
+    isRejectedError: hasNotSentEvidence,
+    dispatch: (attempt) =>
+      executeIntent(attempt, { printer, expectedKind: 'print' }).then((out) =>
+        out.kind === 'print' && out.receipt.acknowledged
+          ? { outcome: 'confirmed' as const, output: true, message: 'Test label printed.' }
+          : { outcome: 'uncertain' as const, message: UNCONFIRMED_PRINT },
+      ),
+  })
+  return res.outcome === 'confirmed'
+    ? { tone: 'success', text: 'Test label printed.' }
+    : { tone: 'danger', text: res.message ?? UNCONFIRMED_PRINT }
+}
+
 /** Modal sheet allowing warehouse operators to configure a TCP (:9100) or Bluetooth Zebra ZPL printer. */
 export function PrinterSetupModal({
   open,
   settings,
   printerDriver,
+  runtimeEnv,
   nativeModule,
   onSave,
   onClose,
@@ -238,14 +289,14 @@ export function PrinterSetupModal({
   }
 
   const handlePrintTest = async () => {
-    if (commitDraft() === undefined) {
+    const saved = commitDraft()
+    if (saved === undefined) {
       return
     }
     s.setBusy(true)
     s.setStatus(undefined)
     try {
-      await printerDriver.printZpl({ label: 'Printer Test', zpl: TEST_LABEL_ZPL, copies: 1 })
-      s.setStatus({ tone: 'success', text: 'Test label sent to printer.' })
+      s.setStatus(await runDurableTestPrint(saved, printerDriver, runtimeEnv))
     } catch (caught: unknown) {
       s.setStatus({
         tone: 'danger',

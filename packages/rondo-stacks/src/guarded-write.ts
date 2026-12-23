@@ -36,6 +36,8 @@ export interface GuardedWriteOptions<T> extends GuardedWriteMetadata {
   readonly formatSuccessNotice?:
     | ((value: T, message: string) => { readonly headline: string; readonly guidance: string })
     | undefined
+  readonly unconfirmedHeadline?: string | undefined
+  readonly closeGuard?: boolean | undefined
 }
 
 export type GuardedWriteResult<T> =
@@ -134,7 +136,9 @@ export async function dispatchGuardedJdeWrite<T>(
         env: host.env,
         beforeSend: () => ticket.isCurrent(),
         send: (attempt, signal) =>
-          host.withCloseGuard(true, () => options.invoke(attempt, ticket, signal)),
+          options.closeGuard === false
+            ? options.invoke(attempt, ticket, signal)
+            : host.withCloseGuard(true, () => options.invoke(attempt, ticket, signal)),
         classify: options.classifyResult,
       })
 
@@ -159,7 +163,7 @@ export async function dispatchGuardedJdeWrite<T>(
           recordWriteActivity(host, options, 'unknown', startedAt, result.message)
           host.setNotice({
             status: 'unknown',
-            headline: `${options.label} unconfirmed`,
+            headline: options.unconfirmedHeadline ?? `${options.label} unconfirmed`,
             guidance:
               result.error !== undefined
                 ? `${result.message} Verify in JD Edwards before retrying.`

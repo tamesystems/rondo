@@ -184,7 +184,13 @@ test('J9 quota exhaustion: no durable claim means zero AIS send, and recovery su
       role: '*ALL',
       stackId: STACK_ID,
     })
+    const sinceBoot = world.wireLog.length
     await page.goto(playerUrl)
+    await world.waitForEvent(
+      'reply',
+      (event) => event.path === GET_LINES_ORCH && event.status === 200,
+      { sinceSeq: sinceBoot, timeoutMs: 10_000 },
+    )
     await expect(app.getByRole('button', { name: 'Commit order line' })).toBeVisible()
 
     // Exhaust origin storage quota so IndexedDB durable claim cannot commit.
@@ -200,7 +206,7 @@ test('J9 quota exhaustion: no durable claim means zero AIS send, and recovery su
     await confirmDialog.getByRole('button', { name: 'Confirm commit' }).click()
 
     // Negative control: durable claim failure MUST block before any AIS send (0 accepts, 0 rows).
-    await expect(app.getByText(/was not sent|Could not save|quota|blocked/i).first()).toBeVisible()
+    await expect(app.getByText('Add F4211 order line blocked before sending')).toBeVisible()
     expect(addLineAcceptCount(world)).toBe(0)
     expect(world.state.f4211Rows()).toEqual([])
 
@@ -209,12 +215,20 @@ test('J9 quota exhaustion: no durable claim means zero AIS send, and recovery su
       origin: world.origin,
       quotaSize: 100 * 1024 * 1024,
     })
+    const sinceReload = world.wireLog.length
     await page.reload()
+    await world.waitForEvent(
+      'reply',
+      (event) => event.path === GET_LINES_ORCH && event.status === 200,
+      { sinceSeq: sinceReload, timeoutMs: 10_000 },
+    )
     const reloadedApp = page.frameLocator('#e1-classic-page')
-    await expect(reloadedApp.getByRole('button', { name: 'Commit order line' })).toBeVisible()
+    const reloadedCommit = reloadedApp.getByRole('button', { name: 'Commit order line' })
+    await expect(reloadedCommit).toBeVisible()
+    await expect(reloadedCommit).toBeEnabled()
 
     const sinceWrite = world.wireLog.length
-    await reloadedApp.getByRole('button', { name: 'Commit order line' }).click()
+    await reloadedCommit.click()
     const recoveredConfirm = reloadedApp.getByRole('dialog', { name: 'Confirm J9 F4211 commit' })
     await expect(recoveredConfirm).toBeVisible()
     await recoveredConfirm.getByRole('button', { name: 'Confirm commit' }).click()
