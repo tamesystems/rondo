@@ -11,6 +11,9 @@ import {
   type ResourceCache,
 } from '@tamesystems/rondo-host'
 import {
+  extractClaimedWriteIntent,
+  listUnresolvedStudioClaims,
+  resolveStudioDurableJournalStore,
   runStudioDurableIntent,
   studioScopeKey,
   createKeyValueCasKv,
@@ -1145,10 +1148,14 @@ async function loadSelectedUdo(
     st.navTrail = []
     st.loadingItem = false
     st.dependencyCoverage = undefined
-    st.newServiceDraftId = createNewServiceDraftId()
+    st.newServiceDraftId =
+      readPersistedNewServiceDraftId(client, client.environment) ?? createNewServiceDraftId()
+    writePersistedNewServiceDraftId(client, client.environment, st.newServiceDraftId)
     st.catalogCollapsed ||= isNarrow(st)
     dispatchChrome(st, { type: 'RESET_FOR_UDO' })
     applyLoadedSingleUdo(st, item, NEW_SERVICE, [], undefined)
+    const ticket = captureDocumentTicket(st)
+    void syncUnresolvedNewServiceClaim(st, client, client.environment, ticket, onRender)
     onRender()
     return
   }
@@ -2056,6 +2063,11 @@ function canSaveNew({ st, client, writeClient, doc }: DocumentActionOptions) {
 }
 
 let newServiceDraftSeq = 0
+const NEW_SERVICE_DRAFT_PREFIX = 'e1.studio.new-service-draft.v1::'
+const PENDING_BLANK_DETAIL =
+  'An earlier new service creation is still unconfirmed. Reconcile it in Lifecycle and publishing before saving a new service.'
+const PENDING_BLANK_HEADLINE =
+  'Save not confirmed. Check JD Edwards and review Lifecycle and publishing.'
 
 function createNewServiceDraftId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -2065,8 +2077,114 @@ function createNewServiceDraftId(): string {
   return `${Date.now().toString(36)}-${newServiceDraftSeq.toString(36)}`
 }
 
-function newServiceClaimTargetId(st: StudioWorkbenchState): string {
-  st.newServiceDraftId ??= createNewServiceDraftId()
+function blankDraftKey(client: StudioReadClient, environment: string): string {
+  const parts = [
+    client.endpoint.trim().toLowerCase().replace(/\/+$/, ''),
+    environment.trim().toUpperCase(),
+    client.username.trim().toUpperCase(),
+  ]
+  return NEW_SERVICE_DRAFT_PREFIX + JSON.stringify(parts)
+}
+
+function readPersistedNewServiceDraftId(client: StudioReadClient, environment: string) {
+  if (typeof localStorage === 'undefined' || typeof localStorage.getItem !== 'function') {
+    return undefined
+  }
+  return localStorage.getItem(blankDraftKey(client, environment))?.trim() || undefined
+}
+
+function writePersistedNewServiceDraftId(
+  client: StudioReadClient,
+  environment: string,
+  draftId: string | undefined,
+): void {
+  if (typeof localStorage === 'undefined' || typeof localStorage.setItem !== 'function') {
+    return
+  }
+  const key = blankDraftKey(client, environment)
+  if (draftId) {
+    localStorage.setItem(key, draftId)
+  } else {
+    localStorage.removeItem(key)
+  }
+}
+
+async function findUnresolvedNewServiceTargetId(
+  client: StudioReadClient,
+  environment: string,
+): Promise<string | undefined> {
+  const store = resolveStudioDurableJournalStore()
+  if (store === undefined) {
+    return undefined
+  }
+  const sentinel = studioScopeKey({
+    kind: 'studioLifecycleWrite',
+    endpoint: client.endpoint,
+    environment,
+    username: client.username,
+    targetId: 'new:',
+    detail: 'ORCH',
+  })
+  const prefix = sentinel.slice(0, sentinel.indexOf('"new:') + '"new:'.length)
+  const match = (await listUnresolvedStudioClaims(store, prefix)).find((record) => {
+    const intent = extractClaimedWriteIntent(record.payload)
+    return (
+      intent?.kind === 'studioLifecycleWrite' &&
+      intent.udoType === 'ORCH' &&
+      intent.omwObjectName.startsWith('new:')
+    )
+  })
+  const intent = match ? extractClaimedWriteIntent(match.payload) : undefined
+  return intent?.kind === 'studioLifecycleWrite' ? intent.omwObjectName : undefined
+}
+
+function adoptPendingBlankClaim(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  environment: string,
+  targetId: string,
+): void {
+  st.newServiceDraftId = targetId.slice('new:'.length)
+  writePersistedNewServiceDraftId(client, environment, st.newServiceDraftId)
+  st.notice = { tone: 'warning', headline: PENDING_BLANK_HEADLINE, detail: PENDING_BLANK_DETAIL }
+}
+
+async function syncUnresolvedNewServiceClaim(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  environment: string,
+  ticket: WorkbenchAsyncTicket,
+  onRender: () => void,
+): Promise<void> {
+  try {
+    const unresolved = await findUnresolvedNewServiceTargetId(client, environment)
+    if (unresolved !== undefined && isDocumentTicketCurrent(st, ticket)) {
+      adoptPendingBlankClaim(st, client, environment, unresolved)
+      onRender()
+    }
+  } catch (caught: unknown) {
+    if (isDocumentTicketCurrent(st, ticket)) {
+      st.notice = {
+        tone: 'warning',
+        headline: 'Could not check pending new service claims',
+        detail: errorMessage(caught),
+      }
+      onRender()
+    }
+  }
+}
+
+function newServiceClaimTargetId(
+  st: StudioWorkbenchState,
+  client?: StudioReadClient,
+  environment?: string,
+): string {
+  st.newServiceDraftId ??=
+    (client && environment ? readPersistedNewServiceDraftId(client, environment) : undefined) ??
+    createNewServiceDraftId()
+  if (client && environment) {
+    writePersistedNewServiceDraftId(client, environment, st.newServiceDraftId)
+  }
   return `new:${st.newServiceDraftId}`
 }
 
@@ -2082,10 +2200,17 @@ async function saveNewService(options: DocumentActionOptions) {
   const kind = 'studioLifecycleWrite'
   const environment = writer.environment
   const { endpoint, username } = client
-  const targetId = newServiceClaimTargetId(st)
   st.creating = true
   onRender()
   try {
+    const existingUnresolved = await findUnresolvedNewServiceTargetId(client, environment)
+    if (existingUnresolved !== undefined) {
+      if (isDocumentTicketCurrent(st, ticket)) {
+        adoptPendingBlankClaim(st, client, environment, existingUnresolved)
+      }
+      return
+    }
+    const targetId = newServiceClaimTargetId(st, client, environment)
     // Share this blank draft's unique scope with Lifecycle so an uncertain creation can be reconciled there.
     const out = await runStudioDurableIntent({
       scopeKey: studioScopeKey({ kind, environment, endpoint, username, targetId, detail: 'ORCH' }),
@@ -2126,6 +2251,7 @@ async function saveNewService(options: DocumentActionOptions) {
     )
     st.currentCatalogItem = { ...NEW_SERVICE, name, lifecycle, omwObjectName }
     st.newServiceDraftId = undefined
+    writePersistedNewServiceDraftId(client, environment, undefined)
     st.selectedOmwId = omwObjectName
     st.notice = { tone: 'success', headline: 'Service saved to JD Edwards', detail: result.message }
     invalidateDeploymentGraph(st)
@@ -4109,7 +4235,19 @@ function renderLifecycleOverlay(options: {
       }}
       key={`${doc.family}:${doc.server.omwObjectName || st.newServiceDraftId || ''}:${st.docLoadId}`}
       doc={doc}
-      claimTargetId={doc.server.omwObjectName === '' ? newServiceClaimTargetId(st) : undefined}
+      claimTargetId={
+        doc.server.omwObjectName === ''
+          ? newServiceClaimTargetId(st, client, writeClient.environment)
+          : undefined
+      }
+      onClaimResolved={() => {
+        if (st.currentCatalogItem === NEW_SERVICE) {
+          st.newServiceDraftId = createNewServiceDraftId()
+          writePersistedNewServiceDraftId(client, writeClient.environment, st.newServiceDraftId)
+          st.notice = undefined
+          onRender()
+        }
+      }}
       catalogItems={st.cache.get<readonly UdoCatalogItem[]>(treeKey(doc.family))}
       dependencies={st.dependencies}
       usages={usages}

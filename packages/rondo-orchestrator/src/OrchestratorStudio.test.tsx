@@ -187,7 +187,7 @@ describe('<OrchestratorStudio />', () => {
     root.flush()
     await flushMicrotasks()
     root.flush()
-    return { container, saveUdo }
+    return { container, root, saveUdo }
   }
 
   it('opens a blank DV service from the catalog and adopts the assigned ID after one save', async () => {
@@ -269,23 +269,21 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).toContain('I checked JD Edwards: change not applied')
   })
 
-  it('isolates durable creation claims across blank drafts and aligns their draft fingerprint', async () => {
-    const { container, saveUdo } = await mountCatalog()
+  it('persists blank-service draft identity and blocks duplicate creates across navigation and reload until reconciled', async () => {
+    const firstMount = await mountCatalog()
     const journalStore = resolveStudioDurableJournalStore()!
-    saveUdo
-      .mockRejectedValueOnce(new Error('Connection lost A'))
-      .mockRejectedValueOnce(new Error('Connection lost B'))
+    firstMount.saveUdo.mockRejectedValueOnce(new Error('Connection lost A'))
 
-    // First blank draft fails unconfirmed -> leaves claim A.
-    clickExact(container, '+ New')
+    // First blank draft fails unconfirmed -> leaves unresolved new:* claim with aligned fingerprint.
+    clickExact(firstMount.container, '+ New')
     await flushMicrotasks()
-    const nameA = container.querySelector<HTMLInputElement>('#orch-new-name')!
+    const nameA = firstMount.container.querySelector<HTMLInputElement>('#orch-new-name')!
     nameA.value = 'ZZ_DV_DraftA'
     nameA.dispatchEvent(new Event('input', { bubbles: true }))
     await flushMicrotasks()
-    clickExact(container, 'Save to Studio')
+    clickExact(firstMount.container, 'Save to Studio')
     await flushMicrotasks()
-    expect(saveUdo).toHaveBeenCalledTimes(1)
+    expect(firstMount.saveUdo).toHaveBeenCalledTimes(1)
 
     const claimsAfterA = await listUnresolvedStudioClaims(journalStore)
     expect(claimsAfterA).toHaveLength(1)
@@ -312,32 +310,56 @@ describe('<OrchestratorStudio />', () => {
         ?.draftFingerprint,
     ).toBe(lifecycleDraftFingerprint(expectedDocA))
 
-    // Second blank draft gets its own creation scope and is not blocked by Draft A's claim.
-    clickButton(container, 'ORCH_260101001')
+    // Navigating away and back to + New surfaces the pending claim and blocks a duplicate create.
+    clickButton(firstMount.container, 'ORCH_260101001')
     await flushMicrotasks()
-    clickExact(container, '+ New')
+    clickExact(firstMount.container, '+ New')
     await flushMicrotasks()
-    const nameB = container.querySelector<HTMLInputElement>('#orch-new-name')!
+    expect(firstMount.container.textContent).toContain(
+      'An earlier new service creation is still unconfirmed.',
+    )
+    const nameB = firstMount.container.querySelector<HTMLInputElement>('#orch-new-name')!
     nameB.value = 'ZZ_DV_DraftB'
     nameB.dispatchEvent(new Event('input', { bubbles: true }))
     await flushMicrotasks()
-    clickExact(container, 'Save to Studio')
+    clickExact(firstMount.container, 'Save to Studio')
     await flushMicrotasks()
-    expect(saveUdo).toHaveBeenCalledTimes(2)
+    expect(firstMount.saveUdo).toHaveBeenCalledTimes(1)
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(1)
 
-    const claimsAfterB = await listUnresolvedStudioClaims(journalStore)
-    expect(claimsAfterB).toHaveLength(2)
-    expect(new Set(claimsAfterB.map((c) => c.scopeKey)).size).toBe(2)
-
-    // Reconciling Draft B in LifecycleModal resolves only Draft B's claim, never Draft A's.
-    clickExact(container, 'Lifecycle and publishing')
+    // Simulate a full page reload (unmount and remount with fresh memory state).
+    firstMount.root.dispose()
+    firstMount.container.remove()
+    const reloaded = await mountCatalog()
+    clickExact(reloaded.container, '+ New')
     await flushMicrotasks()
-    clickExact(container, 'I checked JD Edwards: change not applied')
+    expect(reloaded.container.textContent).toContain(
+      'An earlier new service creation is still unconfirmed.',
+    )
+    const nameAfterReload = reloaded.container.querySelector<HTMLInputElement>('#orch-new-name')!
+    nameAfterReload.value = 'ZZ_DV_AfterReload'
+    nameAfterReload.dispatchEvent(new Event('input', { bubbles: true }))
     await flushMicrotasks()
+    clickExact(reloaded.container, 'Save to Studio')
+    await flushMicrotasks()
+    expect(reloaded.saveUdo).toHaveBeenCalledTimes(0)
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(1)
 
-    const remaining = await listUnresolvedStudioClaims(journalStore)
-    expect(remaining).toHaveLength(1)
-    expect(remaining[0]!.scopeKey).toBe(claimA.scopeKey)
+    // Reconciling in LifecycleModal after reload clears the persisted new:* claim and unblocks save.
+    clickExact(reloaded.container, 'Lifecycle and publishing')
+    await flushMicrotasks()
+    expect(reloaded.container.textContent).toContain('I checked JD Edwards: change not applied')
+    clickExact(reloaded.container, 'I checked JD Edwards: change not applied')
+    await flushMicrotasks()
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
+
+    // Closing LifecycleModal and saving now dispatches cleanly with a fresh draft ID.
+    clickExact(reloaded.container, 'Close')
+    await flushMicrotasks()
+    clickExact(reloaded.container, 'Save to Studio')
+    await flushMicrotasks()
+    expect(reloaded.saveUdo).toHaveBeenCalledTimes(1)
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
   })
 
   it.each<[string, boolean, boolean, boolean]>([

@@ -82,6 +82,7 @@ export interface LifecycleModalProps {
   readonly security?: lifecycle.LifecyclePermissionInput['security']
   readonly doc: WorkbenchDoc
   readonly claimTargetId?: string | undefined
+  readonly onClaimResolved?: (() => void) | undefined
   readonly dependencies: readonly UdoDependencyRef[]
   readonly usages: readonly StackOrchestrationUsage[]
   readonly readClient: StudioReadClient
@@ -211,16 +212,42 @@ function claimScope({ doc, claimTargetId, readClient, writeClient }: LifecycleMo
   })
 }
 
+function blankClaimPrefix({ doc, readClient, writeClient }: LifecycleModalProps): string {
+  const sentinel = gateway.studioScopeKey({
+    kind: 'studioLifecycleWrite',
+    endpoint: readClient.endpoint,
+    username: readClient.username,
+    environment: writeClient.environment,
+    targetId: 'new:',
+    detail: doc.server.udoType,
+  })
+  return sentinel.slice(0, sentinel.indexOf('"new:') + '"new:'.length)
+}
+
 async function readClaim(props: LifecycleModalProps) {
   const store = gateway.resolveStudioDurableJournalStore(props.journalStore)
+  if (!store) {
+    return undefined
+  }
   const scopeKey = claimScope(props)
-  const record = store && (await gateway.inspectStudioUnresolvedClaim(store, scopeKey))
-  if (!store || !record) {
+  let record = await gateway.inspectStudioUnresolvedClaim(store, scopeKey)
+  if (!record && props.doc.server.omwObjectName === '') {
+    const blankClaims = await gateway.listUnresolvedStudioClaims(store, blankClaimPrefix(props))
+    record = blankClaims.find((entry) => {
+      const candidate = gateway.extractClaimedWriteIntent(entry.payload)
+      return (
+        candidate?.kind === 'studioLifecycleWrite' &&
+        candidate.udoType === props.doc.server.udoType &&
+        candidate.omwObjectName.startsWith('new:')
+      )
+    })
+  }
+  if (!record) {
     return undefined
   }
   const intent = gateway.extractClaimedWriteIntent(record.payload)
   assert(intent?.kind === 'studioLifecycleWrite', 'Expected a recorded Studio lifecycle change.')
-  return { store, scopeKey, attemptId: record.attemptId, intent }
+  return { store, scopeKey: record.scopeKey, attemptId: record.attemptId, intent }
 }
 
 async function refreshClaim(st: ModalState, props: LifecycleModalProps): Promise<void> {
@@ -341,6 +368,7 @@ async function resolveClaim(st: ModalState, props: LifecycleModalProps, attested
   if (!(await gateway.reconcileStudioDurableClaim({ ...target, verdict, message: detail }))) {
     throw new Error('The request may still be running. Wait, then check JD Edwards again.')
   }
+  props.onClaimResolved?.()
 }
 
 function selectNote(st: ModalState, note?: StudioUdoNote) {
