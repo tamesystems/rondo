@@ -48,10 +48,46 @@ export interface JasHostOptions {
   readonly embed?: boolean | undefined
 }
 
-export interface WorldFaultSpec {
-  readonly kind: 'drop-reply-after-commit'
+export type WorldFaultSpec =
+  | {
+      readonly kind: 'drop-reply-after-commit'
+      readonly path: string
+      readonly times?: number | undefined
+      readonly skipCount?: number | undefined
+    }
+  | {
+      readonly kind: 'drop-before-route'
+      readonly path: string
+      readonly times?: number | undefined
+      readonly skipCount?: number | undefined
+    }
+  | {
+      readonly kind: 'http-status'
+      readonly path: string
+      readonly status: number
+      readonly body?: unknown
+      readonly times?: number | undefined
+      readonly skipCount?: number | undefined
+    }
+
+export type WorldBarrierPhase = 'before-route' | 'after-commit' | 'before-reply'
+
+export interface WorldBarrierSpec {
   readonly path: string
+  readonly phase: WorldBarrierPhase
   readonly times?: number | undefined
+  readonly skipCount?: number | undefined
+}
+
+export interface WorldBarrierReleaseOptions {
+  readonly drop?: boolean | undefined
+  readonly status?: number | undefined
+  readonly body?: unknown
+}
+
+export interface WorldBarrierHandle {
+  waitEntered(timeoutMs?: number): Promise<WorldWireEvent>
+  release(options?: WorldBarrierReleaseOptions): void
 }
 
 export type WorldTrustConfig = StackTrustManifest

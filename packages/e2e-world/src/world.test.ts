@@ -349,8 +349,96 @@ describe('strict in-process E2E World', () => {
     expect(ids.has('demo.mutation.f4211-add-line')).toBe(true)
     expect(ids.has('demo.query.f4211-lines')).toBe(true)
     expect(ids.has('fault.drop-reply-after-commit')).toBe(true)
+    expect(ids.has('fault.drop-before-route')).toBe(true)
+    expect(ids.has('fault.http-status')).toBe(true)
+    expect(ids.has('fault.barrier-hold')).toBe(true)
+    expect(ids.has('studio.udo.read')).toBe(true)
+    expect(ids.has('studio.udo.export-zip')).toBe(true)
+    expect(ids.has('demo.query.customer-lookup')).toBe(true)
     expect(ids.has('jas.host-shell')).toBe(true)
     expect(ids.has('ais.media.gettext')).toBe(true)
+  })
+
+  it('supports http-status/drop-before-route faults with skipCount, deterministic barriers, and Studio UDO routes', async () => {
+    const world = await startWorld()
+    world.armFault({
+      kind: 'http-status',
+      path: '/jderest/orchestrator/ORCH_F4211_ADD_LINE',
+      status: 444,
+      body: { message: 'Session expired (444)' },
+      skipCount: 1,
+      times: 1,
+    })
+    const first = await postJson(
+      world,
+      '/jderest/orchestrator/ORCH_F4211_ADD_LINE',
+      inputs({ F4211_DOCO: '280001', F4211_LITM: 'ITEM-1', F4211_UORG: '2' }),
+    )
+    expect(first.status).toBe(200)
+    expect(world.state.f4211Rows()).toHaveLength(1)
+
+    const second = await postJson(
+      world,
+      '/jderest/orchestrator/ORCH_F4211_ADD_LINE',
+      inputs({ F4211_DOCO: '280002', F4211_LITM: 'ITEM-2', F4211_UORG: '3' }),
+    )
+    expect(second.status).toBe(444)
+    expect(world.state.f4211Rows()).toHaveLength(1)
+    expect(world.wireLog.some((e) => e.provenanceId === 'fault.http-status')).toBe(true)
+
+    world.armFault({
+      kind: 'drop-before-route',
+      path: '/jderest/orchestrator/ORCH_F4211_GET_LINES',
+      times: 1,
+    })
+    await expect(
+      postJson(world, '/jderest/orchestrator/ORCH_F4211_GET_LINES', inputs({})),
+    ).rejects.toThrow()
+    expect(world.wireLog.some((e) => e.provenanceId === 'fault.drop-before-route')).toBe(true)
+
+    const barrier = world.armBarrier({
+      path: '/jderest/orchestrator/ORCH_F4211_ADD_LINE',
+      phase: 'after-commit',
+    })
+    const inflight = postJson(
+      world,
+      '/jderest/orchestrator/ORCH_F4211_ADD_LINE',
+      inputs({ F4211_DOCO: '280003', F4211_LITM: 'ITEM-3', F4211_UORG: '4' }),
+    )
+    const entered = await barrier.waitEntered(5_000)
+    expect(entered.kind).toBe('commit')
+    expect(world.state.f4211Rows()).toHaveLength(2)
+    barrier.release()
+    const released = await inflight
+    expect(released.status).toBe(200)
+
+    const tree = await postJson(world, '/jderest/studio/udo/getTreeList/ORCH', {})
+    expect(tree.status).toBe(200)
+    expect(JSON.stringify(await tree.json())).toContain('ORCH_CustomerLookup')
+
+    const single = await postJson(world, '/jderest/studio/udo/getSingle/ORCH/ORCH_260101003', {})
+    expect(single.status).toBe(200)
+    expect((await single.json()) as Record<string, unknown>).toMatchObject({
+      omwObjectName: 'ORCH_260101003',
+      name: 'ORCH_CustomerLookup',
+    })
+
+    const exported = await fetch(world.url('/jderest/studio/importexport/export/true'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'omwObjectName=ORCH_260101003&type=ORCH',
+    })
+    expect(exported.status).toBe(200)
+    const zipBytes = new Uint8Array(await exported.arrayBuffer())
+    expect(String.fromCharCode(...zipBytes.subarray(0, 4))).toBe('PK\x05\x06')
+
+    const customer = await postJson(world, '/jderest/orchestrator/ORCH_CustomerLookup', {})
+    expect(customer.status).toBe(200)
+    expect((await customer.json()) as Record<string, unknown>).toMatchObject({
+      jde__status: 'SUCCESS',
+      AlphaName: 'ACME_CUSTOMER_ORCH_A',
+    })
+    world.assertNoViolations()
   })
 
   it('rolls back F55STACKS and active GT55STACKS bytes to an archived revision', async () => {

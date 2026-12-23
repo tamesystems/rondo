@@ -17,6 +17,10 @@ import {
   WorldStrictnessError,
   type JasHostOptions,
   type RouteReply,
+  type WorldBarrierHandle,
+  type WorldBarrierPhase,
+  type WorldBarrierReleaseOptions,
+  type WorldBarrierSpec,
   type WorldCommitDetails,
   type WorldEventFilterOptions,
   type WorldEventKind,
@@ -28,6 +32,10 @@ import {
 } from './types.ts'
 
 export type {
+  WorldBarrierHandle,
+  WorldBarrierPhase,
+  WorldBarrierReleaseOptions,
+  WorldBarrierSpec,
   WorldCommitDetails,
   WorldFaultSpec,
   WorldPageKind,
@@ -94,6 +102,7 @@ export interface World {
   setTrust(trust: WorldTrustConfig | undefined): void
   setTrustScript(script: string | undefined): void
   armFault(fault: WorldFaultSpec): void
+  armBarrier(spec: WorldBarrierSpec): WorldBarrierHandle
   clearFaults(): void
   waitForEvent(
     kind: WorldEventKind,
@@ -105,9 +114,25 @@ export interface World {
 }
 
 interface ArmedFault {
-  readonly kind: WorldFaultSpec['kind']
-  readonly path: string
+  readonly spec: WorldFaultSpec
+  skipRemaining: number
   remaining: number
+}
+
+interface ArmedBarrier {
+  readonly path: string
+  readonly phase: WorldBarrierPhase
+  skipRemaining: number
+  remaining: number
+  enteredEvent: WorldWireEvent | undefined
+  enteredWaiters: {
+    readonly resolve: (event: WorldWireEvent) => void
+    readonly reject: (error: Error) => void
+    readonly timer: ReturnType<typeof setTimeout>
+  }[]
+  released: boolean
+  releaseOptions: WorldBarrierReleaseOptions | undefined
+  releaseResolvers: ((options: WorldBarrierReleaseOptions | undefined) => void)[]
 }
 
 interface WorldRuntime {
@@ -117,6 +142,8 @@ interface WorldRuntime {
   readonly violations: WorldViolation[]
   readonly waiters: Set<Waiter>
   readonly faults: ArmedFault[]
+  readonly barriers: ArmedBarrier[]
+  readonly activeBarriers: Set<ArmedBarrier>
   readonly dist: {
     readonly studio: string
     readonly player: string
@@ -357,6 +384,259 @@ function shellRoute(url: URL, runtime: WorldRuntime): { readonly reply: RouteRep
   }
 }
 
+const EMPTY_PKZIP_BYTES = new Uint8Array([
+  0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+])
+
+interface WorldStudioOrchFixture {
+  readonly omwObjectName: string
+  readonly name: string
+  readonly description: string
+  readonly productCode: string
+  readonly category: string
+  readonly metaData: Readonly<Record<string, unknown>>
+  readonly liveResponse: Readonly<Record<string, unknown>>
+}
+
+const STUDIO_ORCH_FIXTURES: readonly WorldStudioOrchFixture[] = [
+  {
+    omwObjectName: 'ORCH_260101003',
+    name: 'ORCH_CustomerLookup',
+    description: 'Reads F0101 Address Book customer details.',
+    productCode: '01',
+    category: 'Order Management',
+    metaData: {
+      name: 'ORCH_CustomerLookup',
+      description: 'Reads F0101 Address Book customer details.',
+      productCode: '01',
+      category: 'Order Management',
+      version: 'v3',
+      inputTypes: [{ name: 'AddressNumber', type: 'String', required: true, defaultValue: '4242' }],
+      outputs: [{ name: 'AlphaName', source: 'F0101.ALPH', type: 'String' }],
+      orchestrationSteps: [
+        {
+          id: 'step_ab_read',
+          name: 'Query F0101 Address Book',
+          type: 'ServiceRequest',
+          subType: 'DATA_REQUEST',
+          omwObjectName: 'SREQ_F0101_Lookup',
+          transformations: [{ input: 'AddressNumber', output: 'F0101.AN8' }],
+        },
+      ],
+    },
+    liveResponse: {
+      jde__status: 'SUCCESS',
+      AlphaName: 'ACME_CUSTOMER_ORCH_A',
+      CreditLimit: 50000,
+    },
+  },
+  {
+    omwObjectName: 'ORCH_260101004',
+    name: 'ORCH_ItemAvailability',
+    description: 'Reads F41021 item location availability.',
+    productCode: '41',
+    category: 'Warehouse',
+    metaData: {
+      name: 'ORCH_ItemAvailability',
+      description: 'Reads F41021 item location availability.',
+      productCode: '41',
+      category: 'Warehouse',
+      version: 'v3',
+      inputTypes: [{ name: 'ItemNumber', type: 'String', required: true, defaultValue: '210' }],
+      outputs: [{ name: 'QuantityOnHand', source: 'F41021.PQOH', type: 'Numeric' }],
+      orchestrationSteps: [
+        {
+          id: 'step_f41021_read',
+          name: 'Query F41021 Item Location',
+          type: 'ServiceRequest',
+          subType: 'DATA_REQUEST',
+          omwObjectName: 'SREQ_F41021_Availability',
+          transformations: [{ input: 'ItemNumber', output: 'F41021.LITM' }],
+        },
+      ],
+    },
+    liveResponse: {
+      jde__status: 'SUCCESS',
+      ItemNumber: '210',
+      QuantityOnHand: 42,
+    },
+  },
+]
+
+function studioJson(payload: unknown): RouteReply {
+  return {
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify(payload),
+    provenanceId: 'studio.udo.read',
+  }
+}
+
+const STUDIO_EXACT_ROUTES: Readonly<Record<string, () => RouteReply>> = {
+  '/jderest/studio/getStudioVersion': () =>
+    studioJson({ version: '9.2.26.2', defaultThreads: '10', maxThreads: '50' }),
+  '/jderest/studio/getE1LaunchUrl': () =>
+    studioJson({ genericInput: 'http://127.0.0.1/jde/E1Menu.maf' }),
+  '/jderest/studio/scheduler/getSchedulerData': () =>
+    studioJson({ autoStartScheduler: false, services: [] }),
+  '/jderest/studio/udo/getTreeList/ORCH': () =>
+    studioJson([
+      {
+        text: 'Shared',
+        groupId: '4',
+        id: '4',
+        children: STUDIO_ORCH_FIXTURES.map((fixture) => ({
+          attr: {
+            id: `4:${fixture.omwObjectName}`,
+            omwObjectName: fixture.omwObjectName,
+            name: fixture.name,
+            description: fixture.description,
+            prodCode: fixture.productCode,
+            category: fixture.category,
+            group: '4',
+          },
+        })),
+      },
+    ]),
+}
+
+function findStudioOrchFixture(id: string): WorldStudioOrchFixture | undefined {
+  const upper = id.toUpperCase()
+  return STUDIO_ORCH_FIXTURES.find(
+    (fixture) =>
+      fixture.omwObjectName.toUpperCase() === upper || fixture.name.toUpperCase() === upper,
+  )
+}
+
+function routeStudioUdoPattern(pathname: string): RouteReply | undefined {
+  if (/^\/jderest\/studio\/udo\/getActionSecurity\/[^/]+$/.test(pathname)) {
+    const udoType = decodeURIComponent(pathname.split('/').at(-1) ?? 'ORCH')
+    return studioJson({
+      udoType,
+      objectTypeEnabled: true,
+      createAuthority: true,
+      reserveAuthority: true,
+      publishAuthority: true,
+    })
+  }
+  if (/^\/jderest\/studio\/udo\/getcategories\/[^/]+$/.test(pathname)) {
+    return studioJson({ categories: ['Order Management', 'Warehouse'] })
+  }
+  if (
+    /^\/jderest\/studio\/udo\/getTreeList(?:ForSubType)?\/.+$/.test(pathname) ||
+    /^\/jderest\/studio\/udo\/dependencies\/.+$/.test(pathname)
+  ) {
+    return studioJson([])
+  }
+  if (/^\/jderest\/studio\/udo\/getnotes\/.+$/.test(pathname)) {
+    return studioJson({ notes: [] })
+  }
+  if (/^\/jderest\/studio\/importexport\/export\/(?:true|false)$/.test(pathname)) {
+    return {
+      status: 200,
+      contentType: 'application/zip',
+      body: EMPTY_PKZIP_BYTES,
+      provenanceId: 'studio.udo.export-zip',
+    }
+  }
+  return undefined
+}
+
+function routeStudioSingleOrch(method: string, pathname: string): RouteReply | undefined {
+  const singleMatch = /^\/jderest\/studio\/udo\/(?:getSingle|readSingle)\/([^/]+)\/([^/]+)$/.exec(
+    pathname,
+  )
+  if (singleMatch !== null) {
+    const found = findStudioOrchFixture(decodeURIComponent(singleMatch[2] ?? ''))
+    if (found !== undefined) {
+      return studioJson({
+        omwObjectName: found.omwObjectName,
+        name: found.name,
+        udoType: 'ORCH',
+        description: found.description,
+        productCode: found.productCode,
+        category: found.category,
+        group: '4',
+        metaData: found.metaData,
+      })
+    }
+  }
+  const orchMatch = /^\/jderest\/(?:v3\/)?orchestrator\/([^/]+)$/.exec(pathname)
+  if (orchMatch !== null && method === 'POST') {
+    const found = findStudioOrchFixture(decodeURIComponent(orchMatch[1] ?? ''))
+    if (found !== undefined) {
+      return {
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(found.liveResponse),
+        provenanceId: 'demo.query.customer-lookup',
+      }
+    }
+  }
+  return undefined
+}
+
+function routeStudioOrchExtras(method: string, pathname: string): RouteReply | undefined {
+  if (method === 'GET' && pathname === '/jderest/v3/open-api-catalog3') {
+    return studioJson({ paths: {} })
+  }
+  const exact = STUDIO_EXACT_ROUTES[pathname]
+  if (exact !== undefined) {
+    return exact()
+  }
+  return routeStudioUdoPattern(pathname) ?? routeStudioSingleOrch(method, pathname)
+}
+
+function appendStudioDiscoverEntries(reply: RouteReply): RouteReply {
+  if (typeof reply.body !== 'string') {
+    return reply
+  }
+  try {
+    const parsed = JSON.parse(reply.body) as { orchestrations?: Record<string, unknown>[] }
+    if (!Array.isArray(parsed.orchestrations)) {
+      return reply
+    }
+    const extra = STUDIO_ORCH_FIXTURES.map((fixture) => ({
+      name: fixture.name,
+      description: fixture.description,
+      inputFormat: 'JDE Standard',
+      inputs: [],
+    }))
+    return {
+      ...reply,
+      body: JSON.stringify({ ...parsed, orchestrations: [...parsed.orchestrations, ...extra] }),
+    }
+  } catch {
+    return reply
+  }
+}
+
+function executeGetRoute(
+  runtime: WorldRuntime,
+  url: URL,
+  recordCommit: (details: WorldCommitDetails) => void,
+): RouteReply | undefined {
+  const shell = shellRoute(url, runtime)
+  if (shell !== undefined) {
+    return shell.reply
+  }
+  const asset = staticRoute(url.pathname, runtime)
+  if (asset !== undefined) {
+    return asset.reply
+  }
+  if (url.pathname === '/jderest/discover') {
+    const discovered = routeAis({
+      method: 'POST',
+      pathname: url.pathname,
+      parsedBody: {},
+      state: runtime.state,
+      recordCommit,
+    })
+    return discovered === undefined ? undefined : appendStudioDiscoverEntries(discovered)
+  }
+  return undefined
+}
+
 function executeKnownRoute(input: {
   readonly runtime: WorldRuntime
   readonly method: string
@@ -370,30 +650,36 @@ function executeKnownRoute(input: {
 }): RouteReply | undefined {
   const { runtime, method, url } = input
   if (method === 'GET') {
-    const shell = shellRoute(url, runtime)
-    if (shell !== undefined) {
-      return shell.reply
-    }
-    const asset = staticRoute(url.pathname, runtime)
-    if (asset !== undefined) {
-      return asset.reply
+    const getReply = executeGetRoute(runtime, url, input.recordCommit)
+    if (getReply !== undefined) {
+      return getReply
     }
   }
-  if (url.pathname.startsWith('/jderest/') && method === 'POST') {
-    if (input.hasInvalidJson) {
-      throw new WorldRequestError(
-        `AIS request body is not valid JSON: ${input.parseErrorMessage ?? ''}`,
-      )
-    }
-    return routeAis({
-      method,
-      pathname: url.pathname,
-      parsedBody: input.parsedBody,
-      state: runtime.state,
-      recordCommit: input.recordCommit,
-    })
+  if (!url.pathname.startsWith('/jderest/')) {
+    return undefined
   }
-  return undefined
+  const studioReply = routeStudioOrchExtras(method, url.pathname)
+  if (studioReply !== undefined) {
+    return studioReply
+  }
+  if (method !== 'POST') {
+    return undefined
+  }
+  if (input.hasInvalidJson) {
+    throw new WorldRequestError(
+      `AIS request body is not valid JSON: ${input.parseErrorMessage ?? ''}`,
+    )
+  }
+  const aisReply = routeAis({
+    method,
+    pathname: url.pathname,
+    parsedBody: input.parsedBody,
+    state: runtime.state,
+    recordCommit: input.recordCommit,
+  })
+  return aisReply !== undefined && url.pathname === '/jderest/discover'
+    ? appendStudioDiscoverEntries(aisReply)
+    : aisReply
 }
 
 function violationReply(message: string): RouteReply {
@@ -441,22 +727,223 @@ function consumeArmedFault(
   runtime: WorldRuntime,
   kind: WorldFaultSpec['kind'],
   pathname: string,
-): boolean {
+): WorldFaultSpec | undefined {
   const index = runtime.faults.findIndex(
-    (fault) => fault.kind === kind && fault.path === pathname && fault.remaining > 0,
+    (fault) => fault.spec.kind === kind && fault.spec.path === pathname && fault.remaining > 0,
   )
   if (index < 0) {
-    return false
+    return undefined
   }
   const hit = runtime.faults[index]
   if (hit === undefined) {
-    return false
+    return undefined
+  }
+  if (hit.skipRemaining > 0) {
+    hit.skipRemaining -= 1
+    return undefined
   }
   hit.remaining -= 1
   if (hit.remaining <= 0) {
     runtime.faults.splice(index, 1)
   }
-  return true
+  return hit.spec
+}
+
+function consumeArmedBarrier(
+  runtime: WorldRuntime,
+  phase: WorldBarrierPhase,
+  pathname: string,
+): ArmedBarrier | undefined {
+  const index = runtime.barriers.findIndex(
+    (barrier) => barrier.phase === phase && barrier.path === pathname && barrier.remaining > 0,
+  )
+  if (index < 0) {
+    return undefined
+  }
+  const hit = runtime.barriers[index]
+  if (hit === undefined) {
+    return undefined
+  }
+  if (hit.skipRemaining > 0) {
+    hit.skipRemaining -= 1
+    return undefined
+  }
+  hit.remaining -= 1
+  if (hit.remaining <= 0) {
+    runtime.barriers.splice(index, 1)
+  }
+  return hit
+}
+
+function awaitBarrierRelease(
+  runtime: WorldRuntime,
+  barrier: ArmedBarrier,
+  enteredEvent: WorldWireEvent,
+): Promise<WorldBarrierReleaseOptions | undefined> {
+  barrier.enteredEvent = enteredEvent
+  for (const waiter of barrier.enteredWaiters.splice(0)) {
+    clearTimeout(waiter.timer)
+    waiter.resolve(enteredEvent)
+  }
+  if (barrier.released) {
+    return Promise.resolve(barrier.releaseOptions)
+  }
+  runtime.activeBarriers.add(barrier)
+  return new Promise((resolveRelease) => {
+    barrier.releaseResolvers.push((opts) => {
+      runtime.activeBarriers.delete(barrier)
+      resolveRelease(opts)
+    })
+  })
+}
+
+function sendDropReply(
+  runtime: WorldRuntime,
+  response: ServerResponse,
+  info: {
+    readonly requestId: string
+    readonly method: string
+    readonly path: string
+    readonly provenanceId: RouteReply['provenanceId']
+    readonly bodySummary: string
+    readonly replySummary: string
+  },
+): void {
+  appendEvent(runtime, {
+    kind: 'reply',
+    requestId: info.requestId,
+    method: info.method,
+    path: info.path,
+    provenanceId: info.provenanceId,
+    bodySummary: info.bodySummary,
+    replySummary: info.replySummary,
+  })
+  response.destroy()
+}
+
+function serializeOverrideBody(body: unknown, fallback: string | Uint8Array): string | Uint8Array {
+  if (body === undefined) {
+    return fallback
+  }
+  if (typeof body === 'string' || body instanceof Uint8Array) {
+    return body
+  }
+  return JSON.stringify(body)
+}
+
+function applyBarrierOverride(
+  reply: RouteReply,
+  override: WorldBarrierReleaseOptions | undefined,
+): RouteReply {
+  if (override === undefined || (override.status === undefined && override.body === undefined)) {
+    return reply
+  }
+  return {
+    status: override.status ?? reply.status,
+    contentType: reply.contentType,
+    body: serializeOverrideBody(override.body, reply.body),
+    provenanceId: 'fault.barrier-hold',
+  }
+}
+
+interface RequestMeta {
+  readonly requestId: string
+  readonly method: string
+  readonly path: string
+  readonly bodySummary: string
+}
+
+async function runPreRouteFaults(
+  runtime: WorldRuntime,
+  response: ServerResponse,
+  meta: RequestMeta,
+  acceptEvent: WorldWireEvent,
+): Promise<boolean> {
+  const preBarrier = consumeArmedBarrier(runtime, 'before-route', meta.path)
+  if (preBarrier !== undefined) {
+    const override = await awaitBarrierRelease(runtime, preBarrier, acceptEvent)
+    if (override?.drop === true) {
+      sendDropReply(runtime, response, {
+        ...meta,
+        provenanceId: 'fault.barrier-hold',
+        replySummary: '<dropped at before-route barrier>',
+      })
+      return true
+    }
+  }
+  if (consumeArmedFault(runtime, 'drop-before-route', meta.path) !== undefined) {
+    sendDropReply(runtime, response, {
+      ...meta,
+      provenanceId: 'fault.drop-before-route',
+      replySummary: '<dropped before route>',
+    })
+    return true
+  }
+  const statusFault = consumeArmedFault(runtime, 'http-status', meta.path)
+  if (statusFault !== undefined && statusFault.kind === 'http-status') {
+    const fallback = JSON.stringify({
+      status: statusFault.status,
+      message: `HTTP ${statusFault.status}`,
+    })
+    const faultBody = serializeOverrideBody(statusFault.body, fallback)
+    appendEvent(runtime, {
+      kind: 'reply',
+      requestId: meta.requestId,
+      method: meta.method,
+      path: meta.path,
+      provenanceId: 'fault.http-status',
+      status: statusFault.status,
+      bodySummary: meta.bodySummary,
+      replySummary: summarizeReply(faultBody),
+    })
+    response.writeHead(statusFault.status, {
+      'Content-Type': 'application/json',
+      Connection: 'close',
+    })
+    response.end(faultBody)
+    return true
+  }
+  return false
+}
+
+async function applyPostRouteBarriers(options: {
+  readonly runtime: WorldRuntime
+  readonly response: ServerResponse
+  readonly meta: RequestMeta
+  readonly committed: boolean
+  readonly triggerEvent: WorldWireEvent
+  readonly initialReply: RouteReply
+}): Promise<RouteReply | undefined> {
+  const { runtime, response, meta, committed, triggerEvent } = options
+  let reply = options.initialReply
+  const phases: readonly WorldBarrierPhase[] = committed
+    ? ['after-commit', 'before-reply']
+    : ['before-reply']
+  for (const phase of phases) {
+    const barrier = consumeArmedBarrier(runtime, phase, meta.path)
+    if (barrier === undefined) {
+      continue
+    }
+    const override = await awaitBarrierRelease(runtime, barrier, triggerEvent)
+    if (override?.drop === true) {
+      sendDropReply(runtime, response, {
+        ...meta,
+        provenanceId: 'fault.barrier-hold',
+        replySummary: `<dropped at ${phase} barrier>`,
+      })
+      return undefined
+    }
+    reply = applyBarrierOverride(reply, override)
+  }
+  if (committed && consumeArmedFault(runtime, 'drop-reply-after-commit', meta.path) !== undefined) {
+    sendDropReply(runtime, response, {
+      ...meta,
+      provenanceId: 'fault.drop-reply-after-commit',
+      replySummary: '<dropped after commit>',
+    })
+    return undefined
+  }
+  return reply
 }
 
 async function handleRequest(
@@ -470,8 +957,9 @@ async function handleRequest(
   const url = new URL(request.url ?? '/', 'http://world.local')
   const rawBody = method === 'GET' ? '' : await readRequestBody(request)
   const bodySummary = summarizeBody(rawBody)
+  const meta: RequestMeta = { requestId, method, path: url.pathname, bodySummary }
   const { parsedBody, hasInvalidJson, parseErrorMessage } = parseRequestBody(rawBody)
-  appendEvent(runtime, {
+  const acceptEvent = appendEvent(runtime, {
     kind: 'accept',
     requestId,
     method,
@@ -479,12 +967,16 @@ async function handleRequest(
     bodySummary,
     ...(parsedBody !== undefined ? { body: parsedBody } : {}),
   })
-  let reply: RouteReply
+  if (await runPreRouteFaults(runtime, response, meta, acceptEvent)) {
+    return
+  }
+  let initialReply: RouteReply
   let committed = false
+  let lastCommitEvent: WorldWireEvent | undefined
   try {
     const recordCommit = (details: WorldCommitDetails): void => {
       committed = true
-      appendEvent(runtime, {
+      lastCommitEvent = appendEvent(runtime, {
         kind: 'commit',
         requestId,
         method,
@@ -512,9 +1004,9 @@ async function handleRequest(
         bodySummary,
         `Unexpected request ${method} ${url.pathname}`,
       )
-      reply = violationReply(violation.message)
+      initialReply = violationReply(violation.message)
     } else {
-      reply = known
+      initialReply = known
     }
   } catch (caught: unknown) {
     const detail = caughtDetail(caught)
@@ -526,19 +1018,17 @@ async function handleRequest(
       bodySummary,
       `Unexpected request ${method} ${url.pathname}: ${detail}`,
     )
-    reply = violationReply(violation.message)
+    initialReply = violationReply(violation.message)
   }
-  if (committed && consumeArmedFault(runtime, 'drop-reply-after-commit', url.pathname)) {
-    appendEvent(runtime, {
-      kind: 'reply',
-      requestId,
-      method,
-      path: url.pathname,
-      provenanceId: 'fault.drop-reply-after-commit',
-      bodySummary,
-      replySummary: '<dropped after commit>',
-    })
-    response.destroy()
+  const reply = await applyPostRouteBarriers({
+    runtime,
+    response,
+    meta,
+    committed,
+    triggerEvent: lastCommitEvent ?? acceptEvent,
+    initialReply,
+  })
+  if (reply === undefined) {
     return
   }
   appendEvent(runtime, {
@@ -608,6 +1098,8 @@ export async function createWorld(options: CreateWorldOptions = {}): Promise<Wor
     violations: [],
     waiters: new Set(),
     faults: [],
+    barriers: [],
+    activeBarriers: new Set(),
     dist: {
       studio: options.dist?.studio ?? defaultDist('studio'),
       player: options.dist?.player ?? defaultDist('player'),
@@ -682,10 +1174,75 @@ export async function createWorld(options: CreateWorldOptions = {}): Promise<Wor
     },
     armFault(fault: WorldFaultSpec): void {
       const remaining = Math.max(1, fault.times ?? 1)
-      runtime.faults.push({ kind: fault.kind, path: fault.path, remaining })
+      const skipRemaining = Math.max(0, fault.skipCount ?? 0)
+      runtime.faults.push({ spec: fault, skipRemaining, remaining })
+    },
+    armBarrier(spec: WorldBarrierSpec): WorldBarrierHandle {
+      const barrier: ArmedBarrier = {
+        path: spec.path,
+        phase: spec.phase,
+        skipRemaining: Math.max(0, spec.skipCount ?? 0),
+        remaining: Math.max(1, spec.times ?? 1),
+        enteredEvent: undefined,
+        enteredWaiters: [],
+        released: false,
+        releaseOptions: undefined,
+        releaseResolvers: [],
+      }
+      runtime.barriers.push(barrier)
+      return {
+        waitEntered(timeoutMs = 15_000): Promise<WorldWireEvent> {
+          if (barrier.enteredEvent !== undefined) {
+            return Promise.resolve(barrier.enteredEvent)
+          }
+          if (runtime.closed) {
+            return Promise.reject(
+              new Error(`World is closed; barrier for ${spec.path} never entered.`),
+            )
+          }
+          return new Promise<WorldWireEvent>((resolveEntered, rejectEntered) => {
+            const entry = {
+              resolve: resolveEntered,
+              reject: rejectEntered,
+              timer: setTimeout(() => {
+                const idx = barrier.enteredWaiters.indexOf(entry)
+                if (idx >= 0) {
+                  barrier.enteredWaiters.splice(idx, 1)
+                }
+                rejectEntered(
+                  new Error(
+                    `Timed out after ${timeoutMs}ms waiting for barrier (${spec.phase} ${spec.path}).`,
+                  ),
+                )
+              }, timeoutMs),
+            }
+            barrier.enteredWaiters.push(entry)
+          })
+        },
+        release(releaseOptions?: WorldBarrierReleaseOptions): void {
+          if (barrier.released) {
+            return
+          }
+          barrier.released = true
+          barrier.releaseOptions = releaseOptions
+          for (const resolveRelease of barrier.releaseResolvers.splice(0)) {
+            resolveRelease(releaseOptions)
+          }
+        },
+      }
     },
     clearFaults(): void {
       runtime.faults.length = 0
+      for (const barrier of [...runtime.barriers.splice(0), ...runtime.activeBarriers]) {
+        if (!barrier.released) {
+          barrier.released = true
+          barrier.releaseOptions = { drop: true }
+          for (const resolveRelease of barrier.releaseResolvers.splice(0)) {
+            resolveRelease({ drop: true })
+          }
+        }
+      }
+      runtime.activeBarriers.clear()
     },
     waitForEvent,
     assertNoViolations(): void {
@@ -699,6 +1256,20 @@ export async function createWorld(options: CreateWorldOptions = {}): Promise<Wor
     },
     async close(): Promise<void> {
       runtime.closed = true
+      for (const barrier of [...runtime.barriers.splice(0), ...runtime.activeBarriers]) {
+        for (const waiter of barrier.enteredWaiters.splice(0)) {
+          clearTimeout(waiter.timer)
+          waiter.reject(new Error(`World closed while waiting for barrier ${barrier.path}.`))
+        }
+        if (!barrier.released) {
+          barrier.released = true
+          barrier.releaseOptions = { drop: true }
+          for (const resolveRelease of barrier.releaseResolvers.splice(0)) {
+            resolveRelease({ drop: true })
+          }
+        }
+      }
+      runtime.activeBarriers.clear()
       for (const waiter of Array.from(runtime.waiters)) {
         clearTimeout(waiter.timer)
         runtime.waiters.delete(waiter)

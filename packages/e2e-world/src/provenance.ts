@@ -130,6 +130,42 @@ export const WORLD_BEHAVIORS = {
     description:
       'Fault window that commits the requested state write on the server and then destroys the HTTP socket before any reply bytes reach the client.',
   },
+  'fault.drop-before-route': {
+    id: 'fault.drop-before-route',
+    provenance: 'documented',
+    description:
+      'Fault window that destroys the HTTP socket before routing or committing any server state.',
+  },
+  'fault.http-status': {
+    id: 'fault.http-status',
+    provenance: 'documented',
+    description:
+      'Fault window that short-circuits a request with a declared HTTP status (for example HTTP 444 session expiry) before execution.',
+  },
+  'fault.barrier-hold': {
+    id: 'fault.barrier-hold',
+    provenance: 'documented',
+    description:
+      'Deterministic barrier window that holds an accepted HTTP request in flight until the test releases or drops it.',
+  },
+  'studio.udo.read': {
+    id: 'studio.udo.read',
+    provenance: 'assumed',
+    description:
+      'Orchestrator Studio read endpoints (/jderest/studio/*) serving deterministic UDO catalog, definition, security, and dependency shapes.',
+  },
+  'studio.udo.export-zip': {
+    id: 'studio.udo.export-zip',
+    provenance: 'assumed',
+    description:
+      'Orchestrator Studio POST /jderest/studio/importexport/export/* returning a valid PKZIP archive for the requested UDO.',
+  },
+  'demo.query.customer-lookup': {
+    id: 'demo.query.customer-lookup',
+    provenance: 'assumed',
+    description:
+      'Read-only ORCH_CustomerLookup execution returning deterministic Address Book customer details.',
+  },
   'ais.dataservice.f0005': {
     id: 'ais.dataservice.f0005',
     provenance: 'recorded:fixtures/jde/stacks--ais-databrowse-f0005-live--ordinary--success.json',
