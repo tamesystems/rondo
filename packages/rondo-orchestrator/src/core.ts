@@ -317,6 +317,7 @@ export {
   type EffectTouchpointTarget,
 } from './effects.ts'
 export {
+  buildCatalogReverseDependencyIndex,
   buildDeploymentGraphSnapshot,
   classifyExecutionRisk,
   extractJdeFootprint,
@@ -325,10 +326,13 @@ export {
   resolveDeploymentGraphAsync,
   resolveExecutionRiskAsync,
   searchAcrossStudioCatalog,
+  searchAcrossStudioCatalogWithCoverage,
   summarizeOrchestrationNarrative,
   traceVariableLineage,
+  type CatalogCaller,
   type CatalogFilterCriteria,
   type CatalogLifecycleFilter,
+  type CatalogReverseDependencyIndex,
   type ClassifyExecutionRiskOptions,
   type DeploymentGraphNode,
   type DeploymentGraphScope,
@@ -344,6 +348,7 @@ export {
   type OrchestrationRiskProfile,
   type ResolveExecutionRiskAsyncOptions,
   type ResolvedComponentLookup,
+  type StudioCatalogSearchResult,
   type VariableConsumerRef,
   type VariableLineageEntry,
 } from './explorer.ts'

@@ -1363,6 +1363,18 @@
             "name": "marks incomplete catalog and dependency coverage with the read diagnostic"
           },
           {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "surfaces incomplete coverage from all 19 families in global search"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-catalog-index.test.ts",
+            "name": "reports each denied, malformed or failed family and keeps the readable items"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-catalog-index.test.ts",
+            "name": "records every incomplete family and dependency read beside the callers it found"
+          },
+          {
             "file": "packages/jde-ais/src/servlet-decoding.test.ts",
             "name": "distinguishes empty UDC results from malformed browse replies"
           },

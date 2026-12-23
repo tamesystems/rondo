@@ -18,10 +18,16 @@ import {
 } from './graph-ir.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
 import type { StepKey } from './step-index.ts'
-import type { StudioReadClient } from './studio-client.ts'
+import {
+  readStudioComponentTree,
+  readStudioDependencies,
+  type StudioReadClient,
+  type StudioReadCoverage,
+} from './studio-client.ts'
 import {
   findComponentDescriptor,
   matchComponentByUdo,
+  STUDIO_COMPONENTS,
   type StudioComponentId,
   type StudioUdoType,
   type UdoCatalogItem,
@@ -151,8 +157,10 @@ export interface DeploymentGraphSnapshot {
   readonly resolvedByScopeKey: ResolvedComponentLookup
 }
 
-function deploymentKeyFor(scope: DeploymentGraphScope) {
-  return (ref: DeploymentGraphScope | EffectDependencyEdge) =>
+type UdoRef = Pick<DeploymentGraphScope, 'udoType' | 'omwObjectName'>
+
+function deploymentKeyFor(scope: Pick<DeploymentGraphScope, 'connectionOrigin' | 'environment'>) {
+  return (ref: UdoRef) =>
     deploymentScopeKey(scope.connectionOrigin, scope.environment, ref.udoType, ref.omwObjectName)
 }
 
@@ -745,6 +753,10 @@ function lifecycleBucket(lifecycle: UdoLifecycleState): CatalogLifecycleFilter {
   return 'draft'
 }
 
+function catalogText(item: UdoCatalogItem): string {
+  return `${item.name} ${item.omwObjectName} ${item.description} ${item.category ?? ''} ${item.productCode} ${item.udoType} ${item.udoSubtype ?? ''}`.toLowerCase()
+}
+
 /** Faceted filtering over Studio UDO catalog items (search, lifecycle pill, and JDE product code). */
 export function filterCatalogFaceted(
   items: readonly UdoCatalogItem[],
@@ -766,9 +778,7 @@ export function filterCatalogFaceted(
     if (query === '') {
       return true
     }
-    return `${item.name} ${item.omwObjectName} ${item.description} ${item.category ?? ''} ${item.productCode} ${item.udoType} ${item.udoSubtype ?? ''}`
-      .toLowerCase()
-      .includes(query)
+    return catalogText(item).includes(query)
   })
 
   for (const item of textMatched) {
@@ -794,41 +804,156 @@ export function filterCatalogFaceted(
   }
 }
 
-const GLOBAL_SEARCH_FAMILIES: readonly StudioComponentId[] = [
-  'orchestration',
-  'form_request',
-  'data_request',
-  'rule',
-  'logic_extension',
-  'connector',
-  'custom_request',
-  'notification',
-  'schedule',
-]
+const CATALOG_FAMILIES = STUDIO_COMPONENTS.map((component) => component.id)
 
-/** Searches across all primary JDE Studio component families in parallel. */
+function clientKeyFor(client: StudioReadClient) {
+  return deploymentKeyFor({ connectionOrigin: client.endpoint, environment: client.environment })
+}
+
+function isIncomplete({ status }: StudioReadCoverage): boolean {
+  return status !== 'ok' && status !== 'empty'
+}
+
+function incompleteKeys<K>(reads: ReadonlyMap<K, StudioReadCoverage>): readonly K[] {
+  return [...reads].filter(([, coverage]) => isIncomplete(coverage)).map(([key]) => key)
+}
+
+export interface StudioCatalogSearchResult {
+  readonly items: readonly UdoCatalogItem[]
+  readonly familyCoverage: ReadonlyMap<StudioComponentId, StudioReadCoverage>
+  /** Families whose items may be missing because the read was denied, malformed or truncated. */
+  readonly incompleteFamilies: readonly StudioComponentId[]
+}
+
+/** Searches Studio component families in parallel and reports how completely each was read. */
+export async function searchAcrossStudioCatalogWithCoverage(
+  client: StudioReadClient,
+  rawQuery: string,
+  families: readonly StudioComponentId[] = CATALOG_FAMILIES,
+): Promise<StudioCatalogSearchResult> {
+  const query = rawQuery.trim().toLowerCase()
+  const keyFor = clientKeyFor(client)
+  const reads = await Promise.all(
+    families.map(async (family) => ({
+      family,
+      ...(await readStudioComponentTree(client, family)),
+    })),
+  )
+  const byKey = new Map<string, UdoCatalogItem>()
+  for (const item of reads.flatMap((read) => read.items)) {
+    const key = keyFor(item)
+    if (!byKey.has(key)) {
+      byKey.set(key, item)
+    }
+  }
+  const familyCoverage = new Map(reads.map((read) => [read.family, read.coverage]))
+  return {
+    items: [...byKey.values()].filter((item) => catalogText(item).includes(query)),
+    familyCoverage,
+    incompleteFamilies: incompleteKeys(familyCoverage),
+  }
+}
+
+/** Searches across all Studio component families, for callers that do not report coverage. */
 export async function searchAcrossStudioCatalog(
   client: StudioReadClient,
   rawQuery: string,
 ): Promise<readonly UdoCatalogItem[]> {
-  const query = rawQuery.trim().toLowerCase()
-  const lists = await Promise.all(
-    GLOBAL_SEARCH_FAMILIES.map((family) => client.listComponentTree(family).catch(() => [])),
-  )
-  const seen = new Set<string>()
-  const allItems = lists.flat().filter((item) => {
-    if (seen.has(item.omwObjectName)) {
-      return false
+  return (await searchAcrossStudioCatalogWithCoverage(client, rawQuery)).items
+}
+
+export interface CatalogCaller extends UdoRef {
+  readonly scopeKey: string
+  readonly componentId?: StudioComponentId | undefined
+  readonly name: string
+}
+
+export interface CatalogReverseDependencyIndex {
+  /** Known callers of a UDO. The list may be partial while either `incomplete` list has entries. */
+  readonly getCallersOf: (target: UdoRef) => readonly CatalogCaller[]
+  readonly familyCoverage: StudioCatalogSearchResult['familyCoverage']
+  readonly incompleteFamilies: StudioCatalogSearchResult['incompleteFamilies']
+  /** Dependency reads by the deployment scope key of the UDO that was read. */
+  readonly dependencyCoverage: ReadonlyMap<string, StudioReadCoverage>
+  readonly incompleteDependencies: readonly string[]
+}
+
+const DEPENDENCY_READ_LIMIT = 8
+
+/** Runs one read per item, a few at a time, so a large catalog does not flood the Studio server. */
+async function readEach<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = []
+  const queue = items.entries()
+  async function drain(): Promise<void> {
+    for (const [index, item] of queue) {
+      results[index] = await read(item)
     }
-    seen.add(item.omwObjectName)
-    return true
-  })
-  if (query === '') {
-    return allItems
   }
-  return allItems.filter((item) =>
-    `${item.name} ${item.omwObjectName} ${item.description} ${item.category ?? ''} ${item.productCode} ${item.udoType} ${item.udoSubtype ?? ''}`
-      .toLowerCase()
-      .includes(query),
-  )
+  await Promise.all(Array.from({ length: DEPENDENCY_READ_LIMIT }, drain))
+  return results
+}
+
+function dependencyTarget(dep: UdoDependencyRef): UdoRef | undefined {
+  const type = dep.udoType.trim().toUpperCase()
+  const udoType = STUDIO_COMPONENTS.find((component) => component.udoType === type)?.udoType
+  return udoType && { udoType, omwObjectName: dep.omwObjectName }
+}
+
+function withUnknownTypes(coverage: StudioReadCoverage, count: number): StudioReadCoverage {
+  if (count === 0) {
+    return coverage
+  }
+  const skippedCount = coverage.skippedCount + count
+  if (isIncomplete(coverage)) {
+    return { ...coverage, skippedCount }
+  }
+  const diagnostic = 'Studio listed a dependency with an unknown component type.'
+  return { ...coverage, status: 'malformed', skippedCount, diagnostic }
+}
+
+/** Reads every accessible UDO's dependencies and indexes who calls what across the catalog. */
+export async function buildCatalogReverseDependencyIndex(
+  client: StudioReadClient,
+): Promise<CatalogReverseDependencyIndex> {
+  const catalog = await searchAcrossStudioCatalogWithCoverage(client, '')
+  const { items, familyCoverage, incompleteFamilies } = catalog
+  const keyFor = clientKeyFor(client)
+  const itemsByKey = new Map(items.map((item) => [keyFor(item), item]))
+  const callers = new Map<string, Map<string, CatalogCaller>>()
+  const dependencyCoverage = new Map<string, StudioReadCoverage>()
+  const reads = await readEach(items, async (item) => ({
+    item,
+    read: await readStudioDependencies(client, item.udoType, item.omwObjectName),
+  }))
+  for (const { item, read } of reads) {
+    let unknownTypes = 0
+    for (const dep of read.items) {
+      const other = dependencyTarget(dep)
+      if (other === undefined) {
+        unknownTypes += 1
+        continue
+      }
+      const [caller, callee] = dep.direction === 'uses' ? [item, other] : [other, item]
+      const scopeKey = keyFor(caller)
+      const known = itemsByKey.get(scopeKey)
+      const calleeKey = keyFor(callee)
+      const found = callers.get(calleeKey) ?? new Map<string, CatalogCaller>()
+      callers.set(calleeKey, found)
+      found.set(scopeKey, {
+        scopeKey,
+        udoType: caller.udoType,
+        omwObjectName: caller.omwObjectName,
+        componentId: known?.componentId ?? matchComponentByUdo(dep.udoType, dep.udoSubtype)?.id,
+        name: known?.name ?? dep.name,
+      })
+    }
+    dependencyCoverage.set(keyFor(item), withUnknownTypes(read.coverage, unknownTypes))
+  }
+  return {
+    getCallersOf: (target) => [...(callers.get(keyFor(target))?.values() ?? [])],
+    familyCoverage,
+    incompleteFamilies,
+    dependencyCoverage,
+    incompleteDependencies: incompleteKeys(dependencyCoverage),
+  }
 }

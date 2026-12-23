@@ -1,6 +1,7 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import {
+  assert,
   assertNever,
   createLatestTracker,
   createResourceCache,
@@ -92,13 +93,14 @@ import {
   extractJdeFootprint,
   filterCatalogFaceted,
   resolveDeploymentGraphAsync,
-  searchAcrossStudioCatalog,
+  searchAcrossStudioCatalogWithCoverage,
   summarizeOrchestrationNarrative,
   type CatalogLifecycleFilter,
   type DeploymentGraphSnapshot,
   type ExecutionRiskAssessment,
   type ExecutionRiskLevel,
   type JdeObjectTouchpoint,
+  type ResolvedComponentLookup,
 } from './explorer.ts'
 import type { CanvasWorkObserver } from './canvas-work.ts'
 import { FlowCanvas, readOnlyStepKeys } from './FlowCanvas.tsx'
@@ -1240,7 +1242,13 @@ function catalogReader(st: StudioWorkbenchState, client: StudioReadClient, rende
       return items
     })
   }
-  return { ...client, listComponentTree }
+  async function listComponentTreeWithCoverage(family: StudioComponentId) {
+    const items = await listComponentTree(family)
+    const coverage = st.catalogCoverage.get(family)
+    assert(coverage !== undefined, `Catalog read of ${family} has no coverage`)
+    return { items, coverage }
+  }
+  return { ...client, listComponentTree, listComponentTreeWithCoverage }
 }
 
 async function loadComponentCatalog(
@@ -1275,7 +1283,7 @@ async function loadComponentCatalog(
   try {
     const reader = catalogReader(st, client)
     const items = st.globalSearchMode
-      ? await searchAcrossStudioCatalog(reader, st.search)
+      ? (await searchAcrossStudioCatalogWithCoverage(reader, st.search)).items
       : await reader.listComponentTree(componentId)
     if (!isCurrent()) {
       return
@@ -1526,6 +1534,10 @@ function formatCatalogItemName(name: string): string {
   return `${display.slice(0, 11)}…${display.slice(-11)}`
 }
 
+function isSelectedItem(st: StudioWorkbenchState, item: UdoCatalogItem): boolean {
+  return st.selectedOmwId === item.omwObjectName && st.currentCatalogItem?.udoType === item.udoType
+}
+
 function renderCatalogItemsList(
   st: StudioWorkbenchState,
   client: StudioReadClient,
@@ -1545,22 +1557,24 @@ function renderCatalogItemsList(
   for (const item of filteredItems) {
     const scope = buildDraftScopeForUdo(st, client, item.componentId, item.omwObjectName)
     if (st.catalogDraftScopeKeys.has(buildDraftScopeKey(scope))) {
-      draftFlags.add(item.omwObjectName)
+      draftFlags.add(udoKey(item.udoType, item.omwObjectName))
     }
   }
   const allUniformShared = filteredItems.every(
-    (item) => item.lifecycle === 'shared' && !draftFlags.has(item.omwObjectName),
+    (item) =>
+      item.lifecycle === 'shared' && !draftFlags.has(udoKey(item.udoType, item.omwObjectName)),
   )
   return filteredItems.map((item) => {
-    const hasDraft = draftFlags.has(item.omwObjectName)
+    const key = udoKey(item.udoType, item.omwObjectName)
+    const hasDraft = draftFlags.has(key)
     const showBadge = hasDraft || !allUniformShared || item.lifecycle !== 'shared'
     return (
       <button
-        key={item.omwObjectName}
+        key={key}
         type="button"
         mix={[
           catalogItemBtn,
-          ...(st.selectedOmwId === item.omwObjectName ? [catalogItemActive] : []),
+          ...(isSelectedItem(st, item) ? [catalogItemActive] : []),
           on('pointerenter', () => {
             prefetchCatalogItem(st, client, item)
           }),
@@ -1719,38 +1733,23 @@ function openStepReferencedUdo(
   if (dependency && matchComponentByUdo(dependency.udoType, dependency.udoSubtype)) {
     return open(dependency)
   }
-  // Filter before global search deduplicates by ID and record partial catalog failures.
-  let failed = false
-  const scoped: StudioReadClient = {
-    ...client,
-    async listComponentTree(family) {
-      try {
-        if (!typed(findComponentDescriptor(family))) {
-          return []
-        }
-        const items = await catalogReader(st, client).listComponentTree(family)
-        failed ||= Boolean(st.catalogCoverage.get(family)?.diagnostic)
-        return items.filter(typed)
-      } catch {
-        failed = true
-        return []
-      }
-    },
-  }
+  const families = STUDIO_COMPONENTS.filter(typed).map((component) => component.id)
   function warn(headline: string) {
     st.notice = { tone: 'warning', headline, detail: 'Check the target UDO name and try again.' }
     onRender()
   }
-  void searchAcrossStudioCatalog(scoped, targetName)
-    .catch(() => undefined)
-    .then((found) => {
+  void searchAcrossStudioCatalogWithCoverage(catalogReader(st, client), targetName, families).then(
+    ({ items, incompleteFamilies }) => {
       if (!isDocumentTicketCurrent(st, navTicket) || !st.navSearchLoad.isCurrent(navSeq)) {
         return
       }
-      if (failed || !found) {
+      const found = items.filter(typed)
+      const byId = found.find((item) => item.omwObjectName === targetName)
+      // An object name is unique within one type, so an unreadable family cannot change that match.
+      if (incompleteFamilies.length > 0 && !(expected && byId)) {
         return warn(`Could not look up ${reference}`)
       }
-      const exact = found.find((item) => item.omwObjectName === targetName) ?? dependency
+      const exact = byId ?? dependency
       if (exact) {
         return open(exact)
       }
@@ -1762,7 +1761,14 @@ function openStepReferencedUdo(
       } else {
         warn(unique.size ? `${reference} is ambiguous` : `${reference} not found`)
       }
-    })
+    },
+  )
+}
+
+function describeTouchpoint({ kind, objectId }: JdeObjectTouchpoint): string {
+  return kind === 'bsfn'
+    ? `Business function ${objectId} is`
+    : `${objectId} is a ${kind} touchpoint`
 }
 
 async function inspectJdeTouchpoint(
@@ -1818,7 +1824,7 @@ async function inspectJdeTouchpoint(
         objectId: tp.objectId,
         kind: tp.kind,
         loading: false,
-        error: `${tp.objectId} is a ${tp.kind} touchpoint referenced by: ${tp.sources.join(', ')}.`,
+        error: `${describeTouchpoint(tp)} referenced by: ${tp.sources.join(', ')}.`,
       }
     }
   } catch (caught: unknown) {
@@ -2532,6 +2538,26 @@ function renderImpactStudioTab(options: {
   )
 }
 
+/** Linked component metadata by object name, then by component name. Direct calls win a shared name. */
+function resolvedComponentsByName(snapshot: DeploymentGraphSnapshot): ResolvedComponentLookup {
+  const { connectionOrigin, environment } = snapshot.scope
+  const root = snapshot.nodes.get(snapshot.scopeKey)
+  const direct = (root?.edges ?? []).map((edge) =>
+    deploymentScopeKey(connectionOrigin, environment, edge.udoType, edge.omwObjectName),
+  )
+  const byName = new Map<string, Readonly<Record<string, unknown>>>()
+  for (const field of ['object', 'component'] as const) {
+    for (const key of new Set([...direct, ...snapshot.resolvedByScopeKey.keys()])) {
+      const view = snapshot.resolvedByScopeKey.get(key)
+      const name = field === 'object' ? snapshot.nodes.get(key)?.omwObjectName : view?.['name']
+      if (view && typeof name === 'string' && !byName.has(name)) {
+        byName.set(name, view)
+      }
+    }
+  }
+  return byName
+}
+
 function renderImpactMapCard(options: {
   readonly st: StudioWorkbenchState
   readonly doc: WorkbenchDoc
@@ -2551,6 +2577,7 @@ function renderImpactMapCard(options: {
     usages,
     stepKeyOf: (step) => keyMap.get(step),
     focusKey: selectedStepKeyOf(doc.selection),
+    resolvedComponents: resolvedComponentsByName(currentDeploymentGraph(st, doc)),
   })
   if (map === undefined) {
     return null
@@ -4776,7 +4803,7 @@ function renderCenterStatusBanners(
           <Banner
             tone="warning"
             headline="Incomplete coverage — trail stops here"
-            guidance={`${read.scope}: ${read.diagnostic}`}
+            guidance={`${read.scope}: ${read.diagnostic}${read.skippedCount ? ` Skipped entries: ${read.skippedCount}.` : ''}`}
           />
         ) : null,
       )}

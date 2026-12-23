@@ -18,6 +18,8 @@ import {
   saveScopedDraft,
   type DraftScope,
   type SanitizedGoldenFixture,
+  type StudioReadClient,
+  type StudioReadCoverage,
   type StudioWriteClient,
   type StudioWriteResult,
 } from './index.ts'
@@ -243,6 +245,154 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).toContain('Incomplete coverage')
     expect(container.textContent).toContain('data_request: Access denied')
     expect(container.textContent).toContain('ORCH_InventoryTransfer')
+  })
+
+  it('surfaces incomplete coverage from all 19 families in global search', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    const base = createOfflineStudioClient()
+    const [shared] = await base.listComponentTree('orchestration')
+    const read = (
+      scope: string,
+      status: StudioReadCoverage['status'],
+      diagnostic = '',
+      skippedCount = 0,
+    ) => ({ scope, status, diagnostic, skippedCount, provenance: 'live' }) as const
+    const families: string[] = []
+    const client: StudioReadClient = {
+      ...base,
+      async listComponentTreeWithCoverage(family) {
+        families.push(family)
+        if (family === 'connection') {
+          return { items: [], coverage: read(family, 'denied', 'Access denied.') }
+        }
+        if (family === 'cross_reference') {
+          return { items: [], coverage: read(family, 'malformed', 'Unreadable rows.', 2) }
+        }
+        if (family === 'widget') {
+          throw new Error('HTTP 403')
+        }
+        const items = await base.listComponentTree(family)
+        const twin = {
+          ...shared!,
+          componentId: family,
+          udoType: 'WLST',
+          name: 'Allowed twin',
+        } as const
+        return { items: family === 'whitelist' ? [twin] : items, coverage: read(family, 'ok') }
+      },
+    }
+    root.render(<OrchestratorStudio studioClient={client} />)
+    await flushMicrotasks()
+    clickButton(container, 'All types')
+    await flushMicrotasks()
+    expect(new Set(families).size).toBe(19)
+    expect(families).toHaveLength(19)
+    expect(container.textContent).toContain('connection: Access denied.')
+    expect(container.textContent).toContain('cross_reference: Unreadable rows. Skipped entries: 2.')
+    expect(container.textContent).toContain('widget: Access denied')
+    const rows = [...container.querySelectorAll('button')].filter((button) =>
+      [...button.querySelectorAll('code')].some((id) => id.textContent === shared!.omwObjectName),
+    )
+    expect(rows.map((row) => row.querySelector('[title]')?.getAttribute('title'))).toEqual([
+      shared!.name,
+      'Allowed twin',
+    ])
+    expect(rows[0]!.className).not.toBe(rows[1]!.className)
+  })
+
+  it('shows business functions of linked components on the Impact Map and names them plainly', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    const base = createOfflineStudioClient()
+    const client: StudioReadClient = {
+      ...base,
+      getDependencies: async () => [],
+      async getSingleUdo(udoType, id) {
+        const single = await base.getSingleUdo(udoType, id)
+        if (udoType === 'ORCH') {
+          const step = {
+            name: 'Begin document',
+            type: 'ServiceRequest',
+            subType: 'CUSTOM',
+            omwObjectName: 'SREQ_BEGIN',
+          }
+          return { ...single, metaData: { ...single.metaData, orchestrationSteps: [step] } }
+        }
+        const metaData = { objectName: 'B4200310', functionName: 'F4211FSBeginDoc' }
+        return { ...single, lifecycle: 'shared', metaData, rawEnvelope: { id } }
+      },
+    }
+    root.render(<OrchestratorStudio studioClient={client} />)
+    await flushMicrotasks()
+    clickButton(container, 'Impact', 'tab')
+    await flushMicrotasks()
+    const objects = container.querySelector('ul[aria-label="JD Edwards objects"]')
+    expect(objects?.textContent).toContain('Business functionB4200310')
+
+    const touchpoint = [...container.querySelectorAll('button')].find(
+      (button) =>
+        button.textContent?.includes('B4200310') && button.textContent.includes('Inspect'),
+    )
+    expect(touchpoint).toBeDefined()
+    touchpoint?.click()
+    await flushMicrotasks()
+    const peek = container.querySelector('[aria-label="JDE schema peek for B4200310"]')
+    expect(peek?.textContent).toContain('Business function B4200310 is referenced by:')
+    expect(peek?.textContent).not.toContain('bsfn')
+  })
+
+  it('opens an exact step reference while an unrelated family of the same type is denied', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    const base = createOfflineStudioClient()
+    const families: string[] = []
+    const client: StudioReadClient = {
+      ...base,
+      getDependencies: async () => [],
+      async getSingleUdo(udoType, id) {
+        const single = await base.getSingleUdo(udoType, id)
+        const step = {
+          id: 'step_exact',
+          name: 'Exact reference',
+          type: 'ServiceRequest',
+          subType: 'DATA_REQUEST',
+          omwObjectName: 'SREQ_260101010',
+        }
+        return udoType === 'ORCH'
+          ? { ...single, metaData: { ...single.metaData, orchestrationSteps: [step] } }
+          : single
+      },
+      async listComponentTreeWithCoverage(family) {
+        families.push(family)
+        const items = await base.listComponentTree(family)
+        const coverage = {
+          scope: family,
+          status: family === 'watchlist_request' ? 'denied' : 'ok',
+          diagnostic: family === 'watchlist_request' ? 'Access denied.' : '',
+          skippedCount: 0,
+          provenance: 'live',
+        } as const
+        return { items, coverage }
+      },
+    }
+    root.render(<OrchestratorStudio studioClient={client} />)
+    await flushMicrotasks()
+    container.querySelector<HTMLElement>('[data-step-id="step_exact"]')?.click()
+    await flushMicrotasks()
+    clickButton(container, 'Open component')
+    await flushMicrotasks()
+    expect(container.textContent).toContain('← Back')
+    expect(container.textContent).not.toContain('Could not look up')
+    expect(container.textContent).toContain('watchlist_request: Access denied.')
+    expect(families).not.toContain('widget')
+    expect(families).toHaveLength(new Set(families).size)
   })
 
   it('loads the offline Studio catalog, renders FlowCanvas + XState analysis, edits drafts, and traces Stack impact', async () => {
