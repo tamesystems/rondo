@@ -563,20 +563,18 @@ export function extractNumericWidgetValue(reply: unknown): number {
   if (typeof reply === 'number' && Number.isFinite(reply)) {
     return reply
   }
-  if (typeof reply !== 'object' || reply === null) {
-    return 0
-  }
-  const record = reply as Record<string, unknown>
-  for (const key of ['value', 'count', 'total', 'records']) {
-    const raw = record[key]
-    if (typeof raw === 'number' && Number.isFinite(raw)) {
-      return raw
-    }
-    if (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw))) {
-      return Number(raw)
+  if (isPlainRecord(reply)) {
+    for (const key of ['value', 'count', 'total', 'records']) {
+      const raw = reply[key]
+      if (typeof raw === 'number' && Number.isFinite(raw)) {
+        return raw
+      }
+      if (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw))) {
+        return Number(raw)
+      }
     }
   }
-  return 0
+  throw new Error('JD Edwards did not return a numeric widget value.')
 }
 
 export function validatePdfBytes(bytes: Uint8Array): string | undefined {

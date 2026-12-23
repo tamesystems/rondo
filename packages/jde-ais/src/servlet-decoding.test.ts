@@ -80,8 +80,26 @@ describe('servlet result decoding', () => {
   })
 
   it('ignores a similarly named UDC table', async () => {
-    const client = clientWith({ fs_DATABROWSE_F00050: grid([{ KY: 'X', DL01: 'Other' }]) })
+    const other = { fs_DATABROWSE_F00050: grid([{ KY: 'X', DL01: 'Other' }]) }
+    const client = clientWith({ ...other, fs_DATABROWSE_F0005: grid([]) })
     expect(await fetchUdcOptions(client, '41', 'L')).toEqual([])
+  })
+
+  it('distinguishes empty UDC results from malformed browse replies', async () => {
+    const empty = clientWith({ fs_DATABROWSE_F0005: grid([]) })
+    await expect(fetchUdcOptions(empty, '41', 'L')).resolves.toEqual([])
+    for (const reply of [
+      null,
+      { message: 'Service error' },
+      { fs_DATABROWSE_F00050: grid([{ KY: 'X' }]) },
+      { fs_DATABROWSE_F0005: {} },
+      { fs_DATABROWSE_F0005: { data: {} } },
+      { fs_DATABROWSE_F0005: { data: { gridData: { rowset: {} } } } },
+    ]) {
+      await expect(fetchUdcOptions(clientWith(reply), '41', 'L')).rejects.toThrow(
+        'JD Edwards did not return a valid list of dropdown options.',
+      )
+    }
   })
 
   it('keeps wrapped blank and zero UDC codes', async () => {

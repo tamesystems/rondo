@@ -2379,15 +2379,14 @@ export class StackSession {
     return ube.fetchSessionUbePdf(this.#host, request)
   }
 
-  #trackMetadataHydration<T>(
+  #trackMetadataHydration(
     myRun: number,
-    promise: Promise<T>,
+    promise: Promise<unknown>,
     target: {
       readonly valueKey: string
       readonly errorKey: string
       readonly errorPrefix: string
       readonly headline: string
-      readonly mapValue?: (value: T) => unknown
     },
   ): void {
     void promise.then(
@@ -2397,7 +2396,7 @@ export class StackSession {
         }
         const next: Record<string, unknown> = {
           ...this.#state,
-          [target.valueKey]: target.mapValue ? target.mapValue(value) : value,
+          [target.valueKey]: value,
         }
         delete next[target.errorKey]
         this.#state = next
@@ -2469,12 +2468,12 @@ export class StackSession {
           headline: `Could not load watchlist (${metric.watchlistId})`,
         })
       } else if (metric.widgetId) {
-        this.#trackMetadataHydration(myRun, executeWidget(e1.client, metric.widgetId), {
+        const value = executeWidget(e1.client, metric.widgetId).then(extractNumericWidgetValue)
+        this.#trackMetadataHydration(myRun, value, {
           valueKey: uiStateKey.widget(metric.id),
           errorKey: uiStateKey.widgetError(metric.id),
           errorPrefix: 'Widget unavailable',
           headline: `Could not load widget (${metric.widgetId})`,
-          mapValue: extractNumericWidgetValue,
         })
       }
     }

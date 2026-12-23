@@ -1159,6 +1159,34 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/jde-ais/src/servlet-decoding.test.ts",
+            "name": "distinguishes empty UDC results from malformed browse replies"
+          },
+          {
+            "file": "packages/rondo-stacks/src/metadata-hydration.test.tsx",
+            "name": "renders trimmed text and row currencies consistently with CSV and Excel"
+          },
+          {
+            "file": "packages/rondo-stacks/src/metadata-hydration.test.tsx",
+            "name": "reports a malformed UDC reply and retries without invalidating the cache"
+          },
+          {
+            "file": "packages/rondo-stacks/src/metadata-hydration.test.tsx",
+            "name": "clears stale widget values on malformed replies and accepts a genuine zero"
+          },
+          {
+            "file": "packages/rondo-stacks/src/table-utils.test.ts",
+            "name": "preserves four shifted decimal places in numeric Excel cells"
+          },
+          {
+            "file": "packages/rondo-stacks/src/table-utils.test.ts",
+            "name": "escapes a leading newline before a formula in raw and formatted CSV"
+          },
+          {
+            "file": "packages/rondo-stacks/src/table-utils.test.ts",
+            "name": "trims implicit and explicit text cells while retaining raw export padding"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/op1-d4b-compare-tools-ui.test.tsx",
             "name": "identifies both live connections and reads the selected source for the report"
           },

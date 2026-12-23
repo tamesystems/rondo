@@ -30,10 +30,13 @@ export interface UdcOption {
   readonly description2?: string | undefined
 }
 
-function findFirstFormNode(
-  record: Record<string, unknown>,
-  formKey: string,
-): Record<string, unknown> | undefined {
+function findFirstFormNode(record: unknown, formKey: string): Record<string, unknown> | undefined {
+  if (!isPlainRecord(record)) {
+    return undefined
+  }
+  if (isPlainRecord(record[formKey])) {
+    return record[formKey]
+  }
   for (const val of Object.values(record)) {
     if (isPlainRecord(val) && isPlainRecord(val[formKey])) {
       return val[formKey]
@@ -43,20 +46,14 @@ function findFirstFormNode(
 }
 
 function extractBrowseRowset(reply: unknown, formKey: string): Record<string, unknown>[] {
-  if (!isPlainRecord(reply)) {
-    return []
+  const node = findFirstFormNode(reply, formKey)
+  const data = node?.['data']
+  const grid = isPlainRecord(data) ? data['gridData'] : undefined
+  const rows = isPlainRecord(grid) ? grid['rowset'] : undefined
+  if (!Array.isArray(rows)) {
+    throw new Error('JD Edwards did not return a valid list of dropdown options.')
   }
-  const direct = reply[formKey]
-  const node = isPlainRecord(direct) ? direct : findFirstFormNode(reply, formKey)
-  if (
-    !isPlainRecord(node) ||
-    !isPlainRecord(node['data']) ||
-    !isPlainRecord(node['data']['gridData'])
-  ) {
-    return []
-  }
-  const rows = node['data']['gridData']['rowset']
-  return Array.isArray(rows) ? rows.filter(isPlainRecord) : []
+  return rows.filter(isPlainRecord)
 }
 
 function makeUdcOption(code: string, description: string, description2: string): UdcOption {

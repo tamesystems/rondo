@@ -237,26 +237,65 @@ describe('table-utils', () => {
     expect(sheet['F2']).toMatchObject({ v: '09/21/2026' })
   })
 
+  it('preserves four shifted decimal places in numeric Excel cells', () => {
+    const column = { key: 'qty', label: 'Qty', format: 'number', decimalShift: 4 } as const
+    const row = { qty: 123456 }
+    expect(resolveExportCell(column, row).excelNumber).toBe(12.3456)
+    const cell = buildXlsxCell(column, row)
+    expect(XLSX.SSF.format(cell.z, cell.v)).toBe('12.3456')
+  })
+
+  it('escapes a leading newline before a formula in raw and formatted CSV', () => {
+    const rows = [{ note: '\n=CMD()' }]
+    const columns = [{ key: 'note', label: 'Note' }]
+    expect(formatRowsAsCsv(columns, rows, { valueStyle: 'raw' })).toContain('"\'\n=CMD()"')
+    expect(formatRowsAsCsv(columns, rows)).toContain("'=CMD()")
+  })
+
+  it('trims implicit and explicit text cells while retaining raw export padding', () => {
+    const columns = [
+      { key: 'a', label: 'A' },
+      { key: 'b', label: 'B', format: 'text' },
+    ] as const
+    const row = { a: '  ABC  ', b: '  ABC  ' }
+    for (const column of columns) {
+      expect(resolveExportCell(column, row)).toMatchObject({
+        rawText: '  ABC  ',
+        formattedText: 'ABC',
+      })
+      expect(buildXlsxCell(column, row).v).toBe('ABC')
+      expect(buildXlsxCell(column, row, { valueStyle: 'raw' }).v).toBe('  ABC  ')
+    }
+    expect(formatRowsAsCsv(columns, [row])).toContain('\r\nABC,ABC\r\n')
+    expect(formatRowsAsCsv(columns, [row], { valueStyle: 'raw' })).toContain(
+      '\r\n  ABC  ,  ABC  \r\n',
+    )
+  })
+
   it('protects CSV cells from formula injection across =, +, -, @, tab, and CR while keeping negative numbers and leading-zero IDs intact', () => {
     const columns: readonly TableColumnSpec[] = [
       { key: 'id', label: 'ID', format: 'text' },
       { key: 'note', label: 'Note', format: 'text' },
       { key: 'qty', label: 'Qty', format: 'number', decimalShift: 2 },
     ]
-    const csv = formatRowsAsCsv(columns, [
+    const rows = [
       { id: '000421', note: '=CMD|calc', qty: -250 },
       { id: '000422', note: '+2+3', qty: 100 },
       { id: '000423', note: '-SUM(A1)', qty: -100000 },
       { id: '000424', note: '@SUM(1,2)', qty: 0 },
       { id: '000425', note: '\t=1+1', qty: 50 },
       { id: '000426', note: '\r=1+1', qty: 50 },
-    ])
+    ]
+    const csv = formatRowsAsCsv(columns, rows)
     expect(csv).toContain("000421,'=CMD|calc,-2.5\r\n")
     expect(csv).toContain("000422,'+2+3,1\r\n")
     expect(csv).toContain('000423,\'-SUM(A1),"-1,000"\r\n')
     expect(csv).toContain('000424,"\'@SUM(1,2)",0\r\n')
-    expect(csv).toContain("000425,'\t=1+1,0.5\r\n")
-    expect(csv).toContain('000426,"\'\r=1+1",0.5\r\n')
+    expect(csv).toContain("000425,'=1+1,0.5\r\n")
+    expect(csv).toContain("000426,'=1+1,0.5\r\n")
+    const rawCsv = formatRowsAsCsv(columns, rows, { valueStyle: 'raw' })
+    expect(rawCsv).toContain("000425,'\t=1+1,50\r\n")
+    expect(rawCsv).toContain('000426,"\'\r=1+1",50\r\n')
   })
 
   it('exposes the explicit raw vs formatted export contract via resolveExportCell, CSV, and XLSX', async () => {

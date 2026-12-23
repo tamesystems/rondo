@@ -15,6 +15,7 @@ import type { EvalContext } from './eval.ts'
 import type { JdeLocalePreferences } from './i18n.ts'
 import type { StackBlock, StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
+import { buildTableXlsxBytes, formatRowsAsCsv, resolveExportCell } from './table-utils.ts'
 import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 const sheetProto = CSSStyleSheet.prototype as unknown as {
@@ -72,6 +73,30 @@ function makeAisEnterpriseOne(
   }
 }
 
+function startMetadataSession(
+  block: StackBlock,
+  call: Parameters<typeof makeAisEnterpriseOne>[0],
+  initialState: StackSpec['initialState'] = {},
+): StackSession {
+  const session = new StackSession(
+    () => {},
+    createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+  )
+  session.sync(
+    {
+      version: 1,
+      meta: { id: 'metadata', title: 'Metadata' },
+      orchestrations: {},
+      initialState,
+      initialCard: 'main',
+      cards: [{ id: 'main', title: 'Main', blocks: [block] }],
+    },
+    makeAisEnterpriseOne(call),
+  )
+  session.startCurrentCard()
+  return session
+}
+
 function makeCallbacks(
   state: Record<string, unknown>,
   overrides: Partial<BlockCallbacks> = {},
@@ -89,6 +114,143 @@ function makeCallbacks(
 }
 
 describe('metadata hydration diagnostics & TableBlock localePrefs exports', () => {
+  it('renders trimmed text and row currencies consistently with CSV and Excel', async () => {
+    const columns = [
+      { key: 'name', label: 'Name' },
+      {
+        key: 'amount',
+        label: 'Amount',
+        format: 'currency',
+        currencyKey: 'code',
+        currencyCode: 'EUR',
+      },
+    ] as const
+    const orders = [
+      { name: '  ABC  ', amount: 12, code: ' USD ' },
+      { name: '  DEF  ', amount: 34, code: '   ' },
+    ]
+    const state = { orders }
+    const table = {
+      kind: 'table',
+      id: 'orders',
+      title: 'Orders',
+      rowsPath: 'orders',
+      columns,
+    } as const
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      const ctx = { state, user: { userId: 'OP1', environment: 'JDV920' } }
+      root.render(renderTableBlock(table, ctx, makeCallbacks(state)))
+      root.flush()
+      const displayed = [...container.querySelectorAll('tbody td')].map((td) => td.textContent)
+      expect(displayed).toEqual(['ABC', '$12.00', 'DEF', '€34.00'])
+      expect(
+        orders.flatMap((row) => columns.map((col) => resolveExportCell(col, row).formattedText)),
+      ).toEqual(displayed)
+      expect(formatRowsAsCsv(columns, orders)).toBe(
+        '\uFEFFName,Amount\r\nABC,$12.00\r\nDEF,€34.00\r\n',
+      )
+      const bytes = await buildTableXlsxBytes('Orders', columns, orders)
+      const sheet = XLSX.read(bytes, { type: 'array', cellNF: true }).Sheets['Orders']!
+      expect(sheet['A2']?.w).toBe('ABC')
+      expect(sheet['B2']?.w).toBe('$12.00')
+      expect(sheet['A3']?.w).toBe('DEF')
+      expect(sheet['B3']).toMatchObject({ t: 'n', v: 34, z: '#,##0.00 "EUR"' })
+    } finally {
+      root.dispose()
+    }
+  })
+
+  it('reports a malformed UDC reply and retries without invalidating the cache', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ message: 'Service error' })
+      .mockResolvedValue({
+        fs_DATABROWSE_F0005: { data: { gridData: { rowset: [] } } },
+      })
+    const valueKey = uiStateKey.udc('42', 'HC')
+    const errorKey = uiStateKey.udcError('42', 'HC')
+    const session = startMetadataSession(
+      {
+        kind: 'form',
+        id: 'hold',
+        fields: [
+          { id: 'hc', kind: 'select', label: 'Hold', stateKey: 'hc', udc: { sy: '42', rt: 'HC' } },
+        ],
+        actions: [],
+      },
+      call,
+      { [valueKey]: [{ value: 'old', label: 'Old' }] },
+    )
+    try {
+      await flushAsync()
+      expect(session.snapshot.state[errorKey]).toBe(
+        'Could not load dropdown options (42/HC): JD Edwards did not return a valid list of dropdown options.',
+      )
+      expect(session.snapshot.state[valueKey]).toBeUndefined()
+      expect(session.snapshot.notice?.status).toBe('failure')
+      session.startCurrentCard()
+      await flushAsync()
+      expect(call).toHaveBeenCalledTimes(2)
+      expect(session.snapshot.state[valueKey]).toEqual([])
+      expect(session.snapshot.state[errorKey]).toBeUndefined()
+      session.startCurrentCard()
+      await flushAsync()
+      expect(call).toHaveBeenCalledTimes(2)
+    } finally {
+      session.dispose()
+    }
+  })
+
+  it('clears stale widget values on malformed replies and accepts a genuine zero', async () => {
+    let reply: unknown = { value: 23 }
+    const valueKey = uiStateKey.widget('open')
+    const errorKey = uiStateKey.widgetError('open')
+    const session = startMetadataSession(
+      {
+        kind: 'metrics',
+        id: 'kpis',
+        items: [
+          {
+            id: 'open',
+            label: 'Open',
+            rowsPath: 'orders',
+            aggregate: 'count',
+            widgetId: 'WGT_OPEN',
+          },
+        ],
+      },
+      async () => reply,
+    )
+    try {
+      await flushAsync()
+      expect(session.snapshot.state[valueKey]).toBe(23)
+      for (const malformed of [{ status: 'ok' }, null, { value: 'abc' }]) {
+        reply = malformed
+        session.refreshCurrentCard()
+        await flushAsync()
+        expect(session.snapshot.state[errorKey]).toBe(
+          'Widget unavailable: JD Edwards did not return a numeric widget value.',
+        )
+        expect(session.snapshot.state[valueKey]).toBeUndefined()
+        expect(session.snapshot.notice).toMatchObject({
+          status: 'failure',
+          headline: 'Could not load widget (WGT_OPEN)',
+        })
+        session.dismissNotice()
+      }
+      reply = { value: 0 }
+      session.refreshCurrentCard()
+      await flushAsync()
+      expect(session.snapshot.state[valueKey]).toBe(0)
+      expect(session.snapshot.state[errorKey]).toBeUndefined()
+    } finally {
+      session.dispose()
+    }
+  })
+
   it('AT2: TableBlock passes callbacks.localePrefs to both CSV and XLSX exports', async () => {
     const blobs: Blob[] = []
     vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {

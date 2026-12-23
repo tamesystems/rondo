@@ -143,7 +143,7 @@ export function nextTableSort(
   return undefined
 }
 
-const FORMULA_PREFIX = /^[=+\-@\t\r]/
+const FORMULA_PREFIX = /^[=+\-@\t\r\n]/
 const FORBIDDEN_URL_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
 const JDE_JULIAN_TEXT = /^([012]?)(\d{2})(\d{3})$/
 
@@ -179,12 +179,12 @@ function normalizeCurrencyCode(raw: string | undefined): string {
   return ISO_CURRENCY_RE.test(clean) ? clean : 'USD'
 }
 
+function decimalPlaces(shift: number | undefined): number {
+  return shift !== undefined && Number.isInteger(shift) && shift > 0 ? Math.min(shift, 8) : 0
+}
+
 function applyDecimalShift(num: number, decimalShift: number | undefined): number {
-  if (decimalShift === undefined || !Number.isInteger(decimalShift) || decimalShift <= 0) {
-    return num
-  }
-  const clamped = Math.min(decimalShift, 8)
-  return num / 10 ** clamped
+  return num / 10 ** decimalPlaces(decimalShift)
 }
 
 function formatCurrencyCell(scaled: number, options?: CellFormatOptions): string {
@@ -388,7 +388,7 @@ export function resolveExportCell(
   const currencyCode = resolveRowCurrency(row, column)
   const formattedText =
     column.format === undefined || column.format === 'text'
-      ? rawText
+      ? trimmedText
       : formatCellValue(raw, column.format, {
           decimalShift: column.decimalShift,
           currencyCode,
@@ -574,7 +574,8 @@ function excelNumberFormat(column: TableColumnSpec, currencyCode?: string): stri
   if (column.format === 'percent') {
     return '0.0%'
   }
-  return '#,##0.##'
+  const places = decimalPlaces(column.decimalShift)
+  return places > 0 ? `#,##0.${'0'.repeat(places)}` : '#,##0.##'
 }
 
 function parseExportNumber(raw: unknown): number | undefined {

@@ -49,14 +49,13 @@ import {
 import {
   downloadTableCsv,
   downloadTableXlsx,
-  formatCellValue,
   formatColumnSummaryValue,
   isNumericFormat,
   MIXED_CURRENCIES_LABEL,
   nextTableSort,
   paginateRows,
   parseClipboardGrid,
-  resolveColumnValue,
+  resolveExportCell,
   type PaginatedSlice,
   type TableCellValidationError,
   type TableRowGroup,
@@ -321,8 +320,7 @@ function renderCell(
   sel: ReturnType<typeof buildTableSelectionTools>,
   callbacks: BlockCallbacks,
 ): RemixNode {
-  const raw = resolveColumnValue(row, column)
-  const rawText = formatDisplayValue(raw)
+  const { rawText, formattedText } = resolveExportCell(column, row, callbacks.localePrefs)
   const canInlineEdit =
     isEditableColumn(column) &&
     callbacks.editor === undefined &&
@@ -342,16 +340,7 @@ function renderCell(
   if (badge !== undefined) {
     return <StatusBadge tone={badge.tone} icon={TONE_ICONS[badge.tone]} label={badge.label} />
   }
-  const dynamicCurrency =
-    column.currencyKey !== undefined
-      ? formatDisplayValue(readPath(row, column.currencyKey))
-      : undefined
-  const formatted = formatCellValue(raw, column.format, {
-    decimalShift: column.decimalShift,
-    currencyCode: dynamicCurrency || column.currencyCode,
-    localePrefs: callbacks.localePrefs,
-  })
-  return formatted === '' ? <span mix={muted}>—</span> : formatted
+  return formattedText === '' ? <span mix={muted}>—</span> : formattedText
 }
 
 function ariaSortValue(dir: 'asc' | 'desc' | undefined): 'ascending' | 'descending' | 'none' {
