@@ -109,12 +109,12 @@ Goal: Close the concrete code-vs-promise safety gaps across Orchestrator lifecyc
 
 Goal: Bring Stacks Visual Studio and modal chrome up to the visual quality bar achieved in Orchestrator Studio (Wave OP2-B).
 
-- [ ] **PR-4.1 — Fix `LifecycleModal` Tab-Bar Clipping at `1000px` & `R12-UX` Canvas Polish**
+- [x] **PR-4.1 — Fix `LifecycleModal` Tab-Bar Clipping at `1000px` & `R12-UX` Canvas Polish** (`444c34cf`, `a65efb6d`, `cfd58e74`)
   - Fix the clipped top tab strip behind the sticky title bar in `packages/rondo-orchestrator/src/LifecycleModal.tsx` (observed in `.shots/latest/screenshots/42-op2b-06-lifecycle-collapsed-notes-1000.png`).
   - Complete the `R12-UX` follow-up items (`No steps yet` / `Add the first step` empty flow, elbow branch connectors, Start/End terminal pill parity, 640px toolbar action fix) and explicitly label `jet_development` as inspection-only.
   - *(Optional L2 completeness)* Wire a `+ New` blank-orchestration action in the Orchestrator catalog sidebar to the existing `saveUdo` blank-ID (`omwObjectName: ''`) path on write-permitted DV environments.
 
-- [ ] **PR-4.2 — Stacks Visual Studio Chrome Reduction & Jargon/Placeholder Sweep**
+- [x] **PR-4.2 — Stacks Visual Studio Chrome Reduction & Jargon/Placeholder Sweep** (`acae4e94`, `2dfb7387`, `34d2555d`, `03ea52d9`, `16e6128d`, `57e41b94`; `user`-tier `PromotionWizardModal`/`PublishPlayerModal` polish isolated on gated branch `pr-4-user-tier-modals`)
   - Execute the Design Polish Backlog in [`docs/ROADMAP.md`](./ROADMAP.md):
     - Collapse the 4–5 stacked toolbar/control rows above the `1000px` Design canvas (`StudioTopBar.tsx`, `VisualStudio.tsx`).
     - Sweep remaining `placeholder=` props across `InspectorParts.tsx`, `EnterpriseInspectors.tsx`, and `AddOrchestrationModal.tsx` to `hint` text, and add an architecture placeholder ratchet.
