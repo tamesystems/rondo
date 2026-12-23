@@ -58,7 +58,8 @@ Create `{IGNITION_DATA}/config/modules/com.e1pages.ignition.stacks/profiles.json
       "maxResponseBytes": 10485760,
       "allowInsecureHttp": false,
       "allowedOrchPrefix": "ORCH_MES_",
-      "catalogOrchName": "ORCH_MES_STACK_CATALOG"
+      "catalogOrchName": "ORCH_MES_STACK_CATALOG",
+      "readOnlyOrchestrations": ["ORCH_MES_WO_LOOKUP"]
     },
     {
       "profileId": "kiosk-dv",
@@ -77,6 +78,10 @@ Create `{IGNITION_DATA}/config/modules/com.e1pages.ignition.stacks/profiles.json
 - **`oidc` (Recommended):** Forwards the authenticated Perspective session's OIDC Bearer token to JDE AIS (Tools 9.2.26+). True per-operator JDE UDO authorization & audit trail.
 - **`token` (Shared Kiosk HMI):** Exchanges operator credentials via `POST /data/e1-stacks/ais/reauth` → `/jderest/v2/tokenrequest` and stores the AIS token strictly in Gateway RAM (`AisSessionVault`). On HTTP `444` expiry, the browser displays an inline re-auth modal without unmounting `StackSession`.
 - **`serviceAccount`:** Resolves credentials via Ignition 8.3 `SecretProvider` (`secretProvider` + `secretName`) so zero plaintext passwords exist in JSON or project exports.
+
+### Read-Only Orchestration Allowlist (`readOnlyOrchestrations`)
+- **`readOnlyOrchestrations` (optional string array, defaults to `[]`):** Lists orchestration names that the Gateway permits to run as read-only (`mode: "read"`) without PLC tag quality gates or durable lease fencing.
+- **Fail-closed default:** When `readOnlyOrchestrations` is omitted or empty, every orchestration requires PLC tag quality verification and an active server lease fence even if the caller passes `mode: "read"`. Every listed orchestration must also be permitted by `allowedOrchPrefix` (or `catalogOrchName`).
 
 ### Gateway Trust Pins (`trust.json`)
 

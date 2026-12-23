@@ -1187,4 +1187,124 @@ final class GatewaySafetyIntegrationTest {
       assertEquals(Optional.of("{\"owner\":\"B\"}"), timedStore.getCheckpoint("line-1", "cp-1"));
     }
   }
+
+  @Test
+  void rejectsMalformedServiceVersionBeforeClassificationAndFailsClosedOnMutatingFormServicePayloads() {
+    AtomicInteger tagReads = new AtomicInteger();
+    prepareTagMutation(
+        paths -> {
+          tagReads.incrementAndGet();
+          return Map.of("weight", "Bad_Stale", "speed", "Good");
+        });
+
+    // Malformed API version attempting to smuggle an orchestrator/mutation path via read-only
+    // service classification MUST fail closed with 400 BAD_REQUEST before classification, tag
+    // reads, or any AIS dispatch.
+    for (String badVersion :
+        List.of(
+            "orchestrator/ORCH_WO_COMPLETE#",
+            "orchestrator/ORCH_WO_COMPLETE?",
+            "v2/formservice",
+            "../orchestrator/ORCH_WO_COMPLETE",
+            "v0",
+            "v2#frag")) {
+      JsonObject body = new JsonObject();
+      body.addProperty("kind", "service");
+      body.addProperty("mode", "read");
+      body.addProperty("service", "/dataservice.ais");
+      body.addProperty("version", badVersion);
+      body.add("payload", new JsonObject());
+      E1StacksRouteCore.HttpRes res =
+          routeCore.handleInvoke(authedReq("POST", "csrf-token-123", GSON.toJson(body)));
+      assertEquals(400, res.statusCode(), "Expected 400 for version=" + badVersion + ": " + res.bodyJson());
+      assertTrue(res.bodyJson().contains("BAD_REQUEST"));
+    }
+    assertEquals(0, tagReads.get());
+    assertEquals(0, aisCalls.get());
+
+    // Direct resolver must also reject invalid API version and query/fragment smuggling in servicePath.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            AisProxyClient.resolveServiceRoute(
+                "https://ais.example.com", "/dataservice.ais", "orchestrator/ORCH_SHIP#"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            AisProxyClient.resolveServiceRoute(
+                "https://ais.example.com", "/dataservice.ais?foo=1", "v2"));
+
+    // /formservice with formServiceAction="R" and non-empty formActions (e.g. DoAction pressing
+    // OK/Save) MUST NOT be treated as read-only: it fails closed into PLC tag quality + write admission.
+    String disguisedFormAction =
+        """
+        {
+          "kind": "service",
+          "mode": "read",
+          "stationKey": "line-1",
+          "service": "/formservice.ais",
+          "version": "v2",
+          "payload": {
+            "formName": "P4113_W4113A",
+            "formServiceAction": "R",
+            "formActions": [
+              { "command": "DoAction", "controlID": "12" }
+            ]
+          }
+        }
+        """;
+    E1StacksRouteCore.HttpRes formActionRes =
+        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", disguisedFormAction));
+    assertEquals(409, formActionRes.statusCode(), formActionRes.bodyJson());
+    assertTrue(formActionRes.bodyJson().contains("TAG_QUALITY_BLOCKED"));
+    assertEquals(1, tagReads.get());
+    assertEquals(0, aisCalls.get());
+
+    // /formservice with formServiceAction="R" and unexpected/mutating payload keys (e.g. actionRequest)
+    // MUST also fail closed into PLC tag quality + write admission.
+    String disguisedFormKey =
+        """
+        {
+          "kind": "service",
+          "mode": "read",
+          "stationKey": "line-1",
+          "service": "/formservice.ais",
+          "payload": {
+            "formName": "P4113_W4113A",
+            "formServiceAction": "R",
+            "actionRequest": { "formActions": [{ "command": "DoAction", "controlID": "12" }] }
+          }
+        }
+        """;
+    E1StacksRouteCore.HttpRes formKeyRes =
+        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", disguisedFormKey));
+    assertEquals(409, formKeyRes.statusCode(), formKeyRes.bodyJson());
+    assertTrue(formKeyRes.bodyJson().contains("TAG_QUALITY_BLOCKED"));
+    assertEquals(2, tagReads.get());
+    assertEquals(0, aisCalls.get());
+
+    // Positive control: pure read-only /formservice with formServiceAction="R" and empty formActions
+    // bypasses PLC tag quality + write admission and reaches AIS cleanly.
+    String pureReadForm =
+        """
+        {
+          "kind": "service",
+          "mode": "read",
+          "stationKey": "line-1",
+          "service": "/formservice.ais",
+          "version": "v2",
+          "payload": {
+            "formName": "P4101_W4101E",
+            "formServiceAction": "R",
+            "formActions": [],
+            "returnControlIDs": "1[19,20]"
+          }
+        }
+        """;
+    E1StacksRouteCore.HttpRes pureReadRes =
+        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", pureReadForm));
+    assertEquals(200, pureReadRes.statusCode(), pureReadRes.bodyJson());
+    assertEquals(2, tagReads.get());
+    assertEquals(1, aisCalls.get());
+  }
 }

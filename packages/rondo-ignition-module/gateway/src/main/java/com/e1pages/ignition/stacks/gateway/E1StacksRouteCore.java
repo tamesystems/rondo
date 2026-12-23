@@ -27,24 +27,41 @@ public final class E1StacksRouteCore {
   private static final Gson GSON = new Gson();
   private static final String SESSION_OWNER_SEP = "::";
 
-  private static final Set<String> READ_ONLY_SERVICES =
+  private static final Set<String> READ_ONLY_SERVICE_PATHS =
       Set.of(
-          "/dataservice.ais",
-          "/discover.ais",
-          "/capabilities.ais",
-          "/defaultconfig.ais",
-          "/jargon.ais",
-          "/file/list.ais",
-          "/file/gettext.ais",
-          "/file/download.ais",
-          "/report/status.ais",
-          "/report/download.ais",
-          "/watchlist.ais",
-          "/notifications.ais",
-          "/notification/discover.ais",
-          "/widget/discovery.ais",
-          "/widget/execute.ais",
-          "/udc.ais");
+          "/dataservice",
+          "/discover",
+          "/capabilities",
+          "/defaultconfig",
+          "/jargon",
+          "/file/list",
+          "/file/gettext",
+          "/file/download",
+          "/report/status",
+          "/report/download",
+          "/watchlist",
+          "/notifications",
+          "/notification/discover",
+          "/widget/discovery",
+          "/widget/execute",
+          "/udc");
+
+  private static final Set<String> READ_ONLY_FORMSERVICE_KEYS =
+      Set.of(
+          "formName",
+          "version",
+          "formServiceAction",
+          "formInputs",
+          "returnControlIDs",
+          "maxPageSize",
+          "findOnEntry",
+          "outputType",
+          "formServiceDemo",
+          "deviceName",
+          "aliasNaming",
+          "bypassFormServiceEREvent",
+          "stopOnWarning",
+          "formActions");
 
   public record HttpReq(
       String method,
@@ -240,15 +257,29 @@ public final class E1StacksRouteCore {
     String kind = readString(body, "kind");
     String mode = readString(body, "mode");
     String service = readString(body, "service");
+    String version = readString(body, "version");
     String name = readString(body, "name");
     JsonObject payload =
         body.has("payload") && body.get("payload").isJsonObject()
             ? body.getAsJsonObject("payload")
             : new JsonObject();
 
+    // Validate and resolve the typed upstream route/version BEFORE classifying or admitting it.
+    AisProxyClient.ResolvedUpstreamRoute route;
+    try {
+      if ("service".equalsIgnoreCase(kind)) {
+        route = AisProxyClient.resolveServiceRoute(profile.baseUrl(), service, version);
+      } else if (kind.isEmpty() || "orchestration".equalsIgnoreCase(kind)) {
+        route = AisProxyClient.resolveOrchestrationRoute(profile, name);
+      } else {
+        return HttpRes.error(400, "BAD_REQUEST", "Unsupported invoke kind: " + kind);
+      }
+    } catch (IllegalArgumentException ex) {
+      return HttpRes.error(400, "BAD_REQUEST", ex.getMessage());
+    }
+
     ParsedOperationFence fence = readOperationFence(req, body);
-    boolean readOnlyAllowed =
-        isExplicitReadOnlyInvoke(profile, kind, mode, service, name, payload, fence);
+    boolean readOnlyAllowed = isExplicitReadOnlyInvoke(profile, route, mode, payload, fence);
     if (!readOnlyAllowed) {
       // Check live Gateway readings before consuming the attempt's single dispatch admission.
       Map<String, String> paths = tagPolicy.requiredReadPaths();
@@ -268,27 +299,15 @@ public final class E1StacksRouteCore {
         return HttpRes.error(409, "TAG_QUALITY_BLOCKED", readError + quality.reason());
       }
       HttpRes admissionError =
-          admitDurableInvoke(
-              req,
-              stationKey,
-              fence,
-              "service".equalsIgnoreCase(kind) ? service : name);
+          admitDurableInvoke(req, stationKey, fence, route.operationLabel());
       if (admissionError != null) {
         return admissionError;
       }
     }
 
     try {
-      AisProxyClient.ProxyReply reply;
-      if ("service".equalsIgnoreCase(kind)) {
-        String version = readString(body, "version");
-        reply =
-            aisProxyClient.invokeService(
-                profile, req.caller(), stationKey, service, payload, version);
-      } else {
-        reply =
-            aisProxyClient.invokeOrchestration(profile, req.caller(), stationKey, name, payload);
-      }
+      AisProxyClient.ProxyReply reply =
+          aisProxyClient.invokeResolved(profile, req.caller(), stationKey, route, payload);
       if (!readOnlyAllowed) {
         checkpointStore.recordDispatchOutcome(
             stationKey, fence.scopeKey(), fence.attemptId(), fence.revision(), "completed");
@@ -752,38 +771,57 @@ public final class E1StacksRouteCore {
 
   private static boolean isExplicitReadOnlyInvoke(
       ConnectionProfileConfig profile,
-      String kind,
+      AisProxyClient.ResolvedUpstreamRoute route,
       String mode,
-      String service,
-      String name,
       JsonObject payload,
       ParsedOperationFence fence) {
     if (fence.hasAnyField() || "mutation".equalsIgnoreCase(mode)) {
       return false;
     }
-    if ("service".equalsIgnoreCase(kind)) {
-      return isReadOnlyService(service, payload);
+    if (route instanceof AisProxyClient.ResolvedServiceRoute serviceRoute) {
+      return isReadOnlyService(serviceRoute, payload);
     }
-    return "read".equalsIgnoreCase(mode) && profile.isReadOnlyOrchestration(name);
-  }
-
-  private static boolean isReadOnlyService(String rawService, JsonObject payload) {
-    if (rawService == null || rawService.isBlank()) {
-      return false;
-    }
-    String normalized = rawService.trim().toLowerCase();
-    if (!normalized.startsWith("/")) {
-      normalized = "/" + normalized;
-    }
-    if (READ_ONLY_SERVICES.contains(normalized)) {
-      return true;
-    }
-    if ("/formservice.ais".equals(normalized) || "/formservice".equals(normalized)) {
-      String action = readString(payload, "formServiceAction");
-      String submitCtrl = readString(payload, "submitControlId");
-      return "R".equalsIgnoreCase(action) && submitCtrl.isEmpty();
+    if (route instanceof AisProxyClient.ResolvedOrchestrationRoute orchRoute) {
+      return "read".equalsIgnoreCase(mode)
+          && profile.isReadOnlyOrchestration(orchRoute.orchestrationName());
     }
     return false;
+  }
+
+  private static boolean isReadOnlyService(
+      AisProxyClient.ResolvedServiceRoute route, JsonObject payload) {
+    if (READ_ONLY_SERVICE_PATHS.contains(route.canonicalPath())) {
+      return true;
+    }
+    if ("/formservice".equals(route.canonicalPath())) {
+      return isReadOnlyFormServicePayload(payload);
+    }
+    return false;
+  }
+
+  private static boolean isReadOnlyFormServicePayload(JsonObject payload) {
+    if (payload == null) {
+      return false;
+    }
+    String action = readString(payload, "formServiceAction");
+    if (!"R".equalsIgnoreCase(action)) {
+      return false;
+    }
+    for (Map.Entry<String, JsonElement> entry : payload.entrySet()) {
+      String key = entry.getKey();
+      if (!READ_ONLY_FORMSERVICE_KEYS.contains(key)) {
+        return false;
+      }
+      if ("formActions".equals(key)) {
+        JsonElement val = entry.getValue();
+        if (val != null && !val.isJsonNull()) {
+          if (!val.isJsonArray() || !val.getAsJsonArray().isEmpty()) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
   }
 
   private static ParsedOperationFence readOperationFence(HttpReq req, JsonObject body) {

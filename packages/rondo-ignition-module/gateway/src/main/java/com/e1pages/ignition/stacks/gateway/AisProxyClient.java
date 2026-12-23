@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Gateway-side Java 17 {@link HttpClient} proxy to JD Edwards EnterpriseOne AIS REST endpoints.
@@ -29,6 +30,33 @@ import java.util.Optional;
 public final class AisProxyClient {
 
   private static final Gson GSON = new Gson();
+  private static final Pattern VALID_API_VERSION = Pattern.compile("^v[1-9]\\d*$");
+  private static final Pattern VALID_SERVICE_PATH =
+      Pattern.compile("^/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$");
+
+  public sealed interface ResolvedUpstreamRoute
+      permits ResolvedServiceRoute, ResolvedOrchestrationRoute {
+    String url();
+
+    String operationLabel();
+  }
+
+  public record ResolvedServiceRoute(
+      String normalizedServicePath, String canonicalPath, String apiVersion, String url)
+      implements ResolvedUpstreamRoute {
+    @Override
+    public String operationLabel() {
+      return normalizedServicePath;
+    }
+  }
+
+  public record ResolvedOrchestrationRoute(String orchestrationName, String url)
+      implements ResolvedUpstreamRoute {
+    @Override
+    public String operationLabel() {
+      return orchestrationName;
+    }
+  }
 
   public interface SecretResolver {
     Optional<String> resolveSecret(String providerName, String secretName);
@@ -100,15 +128,8 @@ public final class AisProxyClient {
       String stationKey,
       String orchestrationName,
       JsonObject payload) {
-    if (!profile.isOrchestrationAllowed(orchestrationName)) {
-      throw new IllegalArgumentException(
-          "Orchestration '" + orchestrationName + "' is not permitted by profile '" + profile.profileId() + "'.");
-    }
-    String encodedName = URLEncoder.encode(orchestrationName.trim(), StandardCharsets.UTF_8);
-    String url = profile.baseUrl() + "/jderest/orchestrator/" + encodedName;
-    JsonObject outgoing = payload != null ? payload.deepCopy() : new JsonObject();
-    attachAuthToPayloadIfToken(profile, caller, outgoing);
-    return executeProxyRequest(profile, caller, orchestrationName, url, outgoing);
+    ResolvedOrchestrationRoute route = resolveOrchestrationRoute(profile, orchestrationName);
+    return invokeResolved(profile, caller, stationKey, route, payload);
   }
 
   /** Invokes a JDE AIS v2/v3 service path (matching Phase 18 live-JDE REST URL mappings). */
@@ -119,30 +140,86 @@ public final class AisProxyClient {
       String servicePath,
       JsonObject payload,
       String version) {
-    String url = resolveServiceUrl(profile.baseUrl(), servicePath, version);
+    ResolvedServiceRoute route = resolveServiceRoute(profile.baseUrl(), servicePath, version);
+    return invokeResolved(profile, caller, stationKey, route, payload);
+  }
+
+  /** Invokes an already-validated and resolved upstream AIS route. */
+  public ProxyReply invokeResolved(
+      ConnectionProfileConfig profile,
+      CallerAuth caller,
+      String stationKey,
+      ResolvedUpstreamRoute route,
+      JsonObject payload) {
+    Objects.requireNonNull(route, "route is required");
     JsonObject outgoing = payload != null ? payload.deepCopy() : new JsonObject();
     attachAuthToPayloadIfToken(profile, caller, outgoing);
-    return executeProxyRequest(profile, caller, normalizeServicePath(servicePath), url, outgoing);
+    return executeProxyRequest(profile, caller, route.operationLabel(), route.url(), outgoing);
+  }
+
+  /** Validates and resolves an orchestration invocation against profile allowlists. */
+  public static ResolvedOrchestrationRoute resolveOrchestrationRoute(
+      ConnectionProfileConfig profile, String orchestrationName) {
+    if (orchestrationName == null || orchestrationName.isBlank()) {
+      throw new IllegalArgumentException("Orchestration name is required.");
+    }
+    String clean = orchestrationName.trim();
+    if (clean.contains("..")
+        || clean.indexOf('/') >= 0
+        || clean.indexOf('\\') >= 0
+        || clean.indexOf('?') >= 0
+        || clean.indexOf('#') >= 0
+        || clean.indexOf('%') >= 0
+        || clean.chars().anyMatch(Character::isWhitespace)) {
+      throw new IllegalArgumentException("Invalid orchestration name: " + clean);
+    }
+    if (!profile.isOrchestrationAllowed(clean)) {
+      throw new IllegalArgumentException(
+          "Orchestration '"
+              + clean
+              + "' is not permitted by profile '"
+              + profile.profileId()
+              + "'.");
+    }
+    String encodedName = URLEncoder.encode(clean, StandardCharsets.UTF_8);
+    String url = profile.baseUrl() + "/jderest/orchestrator/" + encodedName;
+    verifyResolvedUriMatchesBase(profile.baseUrl(), url, "/jderest/orchestrator/");
+    return new ResolvedOrchestrationRoute(clean, url);
+  }
+
+  /**
+   * Validates and resolves a JAS `.ais` service path and API version to a typed upstream AIS REST
+   * route BEFORE read-only classification or dispatch admission.
+   */
+  public static ResolvedServiceRoute resolveServiceRoute(
+      String baseUrl, String servicePath, String version) {
+    String normalized = normalizeServicePath(servicePath);
+    String apiVersion = normalizeApiVersion(version);
+    String stripped =
+        normalized.toLowerCase().endsWith(".ais")
+            ? normalized.substring(0, normalized.length() - 4)
+            : normalized;
+    String canonicalPath = stripped.toLowerCase();
+    String url;
+    if ("/discover".equals(canonicalPath)) {
+      url = baseUrl + "/jderest/discover";
+    } else if ("/capabilities".equals(canonicalPath) || "/defaultconfig".equals(canonicalPath)) {
+      url = baseUrl + "/jderest/v2/defaultconfig";
+    } else if ("/notifications".equals(canonicalPath)
+        || "/notification/discover".equals(canonicalPath)) {
+      url = baseUrl + "/jderest/v2/notification/discover";
+    } else if ("/report/status".equals(canonicalPath)) {
+      url = baseUrl + "/jderest/v2/report/status";
+    } else {
+      url = baseUrl + "/jderest/" + apiVersion + stripped;
+    }
+    verifyResolvedUriMatchesBase(baseUrl, url, "/jderest/");
+    return new ResolvedServiceRoute(normalized, canonicalPath, apiVersion, url);
   }
 
   /** Maps JAS `.ais` service paths to verified EnterpriseOne 9.2.26+ AIS REST URLs. */
   public static String resolveServiceUrl(String baseUrl, String servicePath, String version) {
-    String normalized = normalizeServicePath(servicePath);
-    String stripped = normalized.endsWith(".ais") ? normalized.substring(0, normalized.length() - 4) : normalized;
-    if ("/discover".equalsIgnoreCase(stripped)) {
-      return baseUrl + "/jderest/discover";
-    }
-    if ("/capabilities".equalsIgnoreCase(stripped) || "/defaultconfig".equalsIgnoreCase(stripped)) {
-      return baseUrl + "/jderest/v2/defaultconfig";
-    }
-    if ("/notifications".equalsIgnoreCase(stripped) || "/notification/discover".equalsIgnoreCase(stripped)) {
-      return baseUrl + "/jderest/v2/notification/discover";
-    }
-    if ("/report/status".equalsIgnoreCase(stripped)) {
-      return baseUrl + "/jderest/v2/report/status";
-    }
-    String apiVersion = (version != null && !version.isBlank()) ? version.trim() : "v2";
-    return baseUrl + "/jderest/" + apiVersion + stripped;
+    return resolveServiceRoute(baseUrl, servicePath, version).url();
   }
 
   /** Exchanges operator credentials at {@code /jderest/v2/tokenrequest} and caches token in Gateway RAM only. */
@@ -334,15 +411,51 @@ public final class AisProxyClient {
     return out.toByteArray();
   }
 
+  private static String normalizeApiVersion(String raw) {
+    if (raw == null || raw.isBlank()) {
+      return "v2";
+    }
+    String clean = raw.trim();
+    if (!VALID_API_VERSION.matcher(clean).matches()) {
+      throw new IllegalArgumentException("Invalid AIS API version: " + clean);
+    }
+    return clean;
+  }
+
   private static String normalizeServicePath(String raw) {
     if (raw == null || raw.isBlank()) {
       throw new IllegalArgumentException("AIS service path is required.");
     }
     String clean = raw.trim();
-    if (clean.contains("..")) {
+    String withSlash = clean.startsWith("/") ? clean : "/" + clean;
+    if (!VALID_SERVICE_PATH.matcher(withSlash).matches()) {
       throw new IllegalArgumentException("Invalid AIS service path: " + clean);
     }
-    return clean.startsWith("/") ? clean : "/" + clean;
+    for (String segment : withSlash.substring(1).split("/")) {
+      if (".".equals(segment) || "..".equals(segment)) {
+        throw new IllegalArgumentException("Invalid AIS service path: " + clean);
+      }
+    }
+    return withSlash;
+  }
+
+  private static void verifyResolvedUriMatchesBase(
+      String baseUrl, String resolvedUrl, String requiredPathPrefix) {
+    URI baseUri = URI.create(baseUrl);
+    URI resolvedUri = URI.create(resolvedUrl);
+    if (!Objects.equals(baseUri.getScheme(), resolvedUri.getScheme())
+        || !Objects.equals(baseUri.getHost(), resolvedUri.getHost())
+        || baseUri.getPort() != resolvedUri.getPort()
+        || resolvedUri.getRawQuery() != null
+        || resolvedUri.getRawFragment() != null) {
+      throw new IllegalArgumentException("Resolved AIS URI escaped configured base URL.");
+    }
+    String basePath = baseUri.getRawPath() != null ? baseUri.getRawPath() : "";
+    String expectedPrefix = basePath + requiredPathPrefix;
+    String actualPath = resolvedUri.getRawPath() != null ? resolvedUri.getRawPath() : "";
+    if (!actualPath.startsWith(expectedPrefix)) {
+      throw new IllegalArgumentException("Resolved AIS URI path is outside allowed prefix.");
+    }
   }
 
   private static JsonObject parseJsonObject(String text) {
