@@ -490,6 +490,7 @@ export type SessionOperatorCommand =
       readonly runId: string
       readonly displayedToken?: MutationCheckpointToken | undefined
       readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+      readonly verdict?: 'confirmed' | 'absent' | undefined
     }
   | {
       readonly kind: 'reconcile-offline-retry'
@@ -2198,6 +2199,7 @@ export class StackSession {
         runId,
         displayedToken: options?.expectedToken,
         expectedEnvelope: options?.expectedEnvelope,
+        verdict: options?.verdict,
       })) === true
     )
   }
@@ -2940,6 +2942,7 @@ export class StackSession {
         return discardSessionJournalRun(this.#host, command.runId, {
           expectedToken: command.displayedToken,
           expectedEnvelope: command.expectedEnvelope,
+          verdict: command.verdict,
         })
       case 'reconcile-offline-retry':
         return retrySessionOfflineEntry(this.#host, command.entryId, {

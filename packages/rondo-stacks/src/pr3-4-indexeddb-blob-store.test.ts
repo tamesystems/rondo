@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
   BlobCollisionError,
   createIndexedDbBlobStore,
+  createStorageBlobStore,
   resolveBlobStore,
   type BlobOwner,
   type BlobUploadInput,
@@ -167,5 +168,57 @@ describe('browser attachment blobs in IndexedDB', () => {
     await expect(
       resolveBlobStore({ ...env, storage: () => undefined }).put(PHOTO),
     ).rejects.toBeInstanceOf(CheckpointWriteError)
+  })
+
+  it('AT6: reads through pre-upgrade sessionStorage blobs on IndexedDB miss, migrates owners, and cleans up session storage', async () => {
+    const priorStore = createStorageBlobStore(session)
+    const blobId = await priorStore.put(PHOTO, ownerA)
+    await priorStore.put(PHOTO, ownerB)
+    expect(session.length).toBe(1)
+    expect(idb.records.size).toBe(0)
+
+    const recovered = await browserBlobStore().get(blobId)
+    expect(recovered?.bytes).toEqual(PHOTO.bytes)
+    expect(recovered?.fileName).toBe(PHOTO.fileName)
+    expect(recovered?.mimeType).toBe(PHOTO.mimeType)
+    expect(recovered?.owners).toEqual([ownerA, ownerB])
+
+    // Migrated into IndexedDB with all owners and removed from sessionStorage.
+    expect(session.length).toBe(0)
+    expect(idb.records.get(blobId)).toMatchObject({
+      blobId,
+      bytes: PHOTO.bytes,
+      owners: [ownerA, ownerB],
+    })
+
+    // Survives tab close after migration.
+    session.clear()
+    const afterReopen = await browserBlobStore().get(blobId)
+    expect(afterReopen?.bytes).toEqual(PHOTO.bytes)
+    expect(afterReopen?.owners).toEqual([ownerA, ownerB])
+  })
+
+  it('AT6: releases or removes un-migrated pre-upgrade sessionStorage blobs cleanly and preserves bytes on migration failure', async () => {
+    const priorStore = createStorageBlobStore(session)
+    const blobId = await priorStore.put(PHOTO, ownerA)
+    await priorStore.put(PHOTO, ownerB)
+
+    // Relaxed-durability fault fails migration closed and keeps sessionStorage bytes intact.
+    idb.fault = 'durability'
+    await expect(browserBlobStore().get(blobId)).rejects.toBeInstanceOf(CheckpointWriteError)
+    expect(session.length).toBe(1)
+
+    // Once healthy, release cleans up owners in session storage too.
+    idb.fault = null
+    await browserBlobStore().release(blobId, ownerA)
+    expect((await priorStore.get(blobId))?.owners).toEqual([ownerB])
+    await browserBlobStore().release(blobId, ownerB)
+    expect(session.length).toBe(0)
+
+    // Direct remove also clears sessionStorage.
+    const secondId = await priorStore.put(PHOTO, ownerA)
+    expect(session.length).toBe(1)
+    await browserBlobStore().remove(secondId)
+    expect(session.length).toBe(0)
   })
 })

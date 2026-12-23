@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { browseResponse, createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
@@ -10,6 +10,8 @@ import {
   StackRenderer,
   type StackSpec,
 } from './index.ts'
+import { createStackMutationJournalStore } from './mutation-checkpoint-journal.ts'
+import { transactionStepScopeKey } from './mutation-journal.ts'
 import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
@@ -1079,5 +1081,118 @@ describe('StackRenderer', () => {
     expect(container.querySelector('[data-journal-run]')).toBeNull()
 
     root.dispose()
+  })
+
+  it('requires explicit operator verification before attesting an orphaned claim as posted or not posted', async () => {
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'orphan-attest-stack', title: 'Orphan Attest Stack' },
+      orchestrations: {},
+      initialState: {},
+      initialCard: 'main',
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const { client, calls } = createFakeOrchestrationClient(() => ({ jde__status: 'SUCCESS' }))
+
+    for (const choice of [
+      { label: 'It posted — clear claim', verdict: 'confirmed' },
+      { label: 'Not posted — discard', verdict: 'absent' },
+    ] as const) {
+      const env = createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })
+      const store = createStackMutationJournalStore(env)
+      const scopeKey = transactionStepScopeKey(
+        { stackId: spec.meta.id },
+        `run-orphan-${choice.verdict}`,
+        'postStep',
+      )
+      const claimed = await store.claim({
+        scopeKey,
+        attemptId: `att-${choice.verdict}`,
+        nextRevision: 'rev-1',
+        nowMs: 1_000,
+        payload: { label: 'Post order' },
+        stepIndex: 0,
+        steps: [],
+        maxHandoffMs: 30_000,
+        settleGraceMs: 30_000,
+      })
+      await store.settle({
+        scopeKey,
+        attemptId: claimed.attemptId,
+        expectedRevision: claimed.revision,
+        nextRevision: 'rev-2',
+        status: 'uncertain',
+        nowMs: 1_001,
+        message: 'Lost connection before reply.',
+      })
+      const recordedStatuses: string[] = []
+      const origSettle = store.settle.bind(store)
+      vi.spyOn(store, 'settle').mockImplementation(async (req) => {
+        recordedStatuses.push(`${req.status}:${req.message ?? ''}`)
+        return origSettle(req)
+      })
+      const envWithSpy = { ...env, journalStore: store }
+
+      const container = document.createElement('div')
+      document.body.append(container)
+      const root = createRoot(container)
+      root.render(
+        <StackRenderer
+          effectMode="live"
+          spec={spec}
+          runtimeEnv={envWithSpy}
+          enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
+        />,
+      )
+      await new Promise((r) => setTimeout(r, 30))
+      root.flush()
+
+      expect(container.querySelector('[data-journal-run]')).not.toBeNull()
+      expect(container.textContent).toContain(
+        'I verified in JD Edwards whether this update already posted',
+      )
+      const postedBtn = [...container.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'It posted — clear claim',
+      )
+      const discardBtn = [...container.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Not posted — discard',
+      )
+      expect(postedBtn?.disabled).toBe(true)
+      expect(discardBtn?.disabled).toBe(true)
+      expect(
+        [...container.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Discard'),
+      ).toBe(false)
+
+      // Clicking before checking the attestation box leaves the claim intact.
+      postedBtn!.click()
+      discardBtn!.click()
+      await new Promise((r) => setTimeout(r, 20))
+      root.flush()
+      expect(await store.read(scopeKey)).not.toBeNull()
+
+      // Check the attestation box to enable both verdicts, then attest.
+      const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')
+      expect(checkbox).not.toBeNull()
+      checkbox!.click()
+      root.flush()
+      expect(postedBtn?.disabled).toBe(false)
+      expect(discardBtn?.disabled).toBe(false)
+
+      clickButton(container, choice.label)
+      await new Promise((r) => setTimeout(r, 30))
+      root.flush()
+
+      expect(await store.read(scopeKey)).toBeNull()
+      expect(container.querySelector('[data-journal-run]')).toBeNull()
+      expect(recordedStatuses).toEqual([
+        expect.stringContaining(
+          choice.verdict === 'confirmed'
+            ? 'confirmed:Operator confirmed orphaned transaction claim posted in JD Edwards.'
+            : 'rejected:Operator verified orphaned transaction claim did not post in JD Edwards and discarded it.',
+        ),
+      ])
+      expect(calls).toEqual([])
+      root.dispose()
+    }
   })
 })

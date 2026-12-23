@@ -529,6 +529,67 @@ function unavailableBlobStore(): StackBlobStore {
   }
 }
 
+async function migrateSessionBlobToPrimary(
+  primary: StackBlobStore,
+  fallbackStore: StackBlobStore,
+  record: StoredBlobRecord,
+): Promise<void> {
+  const input: BlobUploadInput = {
+    fileName: record.fileName,
+    mimeType: record.mimeType,
+    bytes: record.bytes,
+  }
+  const owners = record.owners.length > 0 ? record.owners : [undefined]
+  let migratedId: string | undefined
+  for (const owner of owners) {
+    migratedId = await primary.put(input, owner)
+  }
+  if (migratedId === record.blobId) {
+    await fallbackStore.remove(record.blobId)
+  }
+}
+
+function createUpgradeReadThroughBlobStore(
+  primary: StackBlobStore,
+  sessionFallback: StackStorage,
+  now: (() => number) | undefined,
+): StackBlobStore {
+  const fallbackStore = createStorageBlobStore(sessionFallback, now)
+  const hasSessionEntry = async (blobId: string): Promise<boolean> => {
+    const raw = await sessionFallback.getItem(`${BLOB_STORAGE_PREFIX}${blobId}`)
+    return raw !== null && raw.trim() !== ''
+  }
+  return {
+    put(input, owner) {
+      return primary.put(input, owner)
+    },
+    async get(blobId) {
+      const stored = await primary.get(blobId)
+      if (stored !== undefined) {
+        return stored
+      }
+      const sessionRecord = await fallbackStore.get(blobId)
+      if (sessionRecord === undefined) {
+        return undefined
+      }
+      await migrateSessionBlobToPrimary(primary, fallbackStore, sessionRecord)
+      return sessionRecord
+    },
+    async release(blobId, owner) {
+      await primary.release(blobId, owner)
+      if (await hasSessionEntry(blobId)) {
+        await fallbackStore.release(blobId, owner)
+      }
+    },
+    async remove(blobId) {
+      await primary.remove(blobId)
+      if (await hasSessionEntry(blobId)) {
+        await fallbackStore.remove(blobId)
+      }
+    },
+  }
+}
+
 /** Resolves `env`'s blob store: custom bridge, IndexedDB, host storage, else fail closed. */
 export function resolveBlobStore(env: StackRuntimeEnv): StackBlobStore {
   const custom = env.blobStore?.()
@@ -538,10 +599,10 @@ export function resolveBlobStore(env: StackRuntimeEnv): StackBlobStore {
   const storage = env.storage()
   // The browser default storage drops staged bytes on tab close while the durable journal keeps
   // their references. A host that brings its own storage (Gateway, SQLite) keeps using it.
-  if (storage === browserSessionStorage()) {
+  if (storage !== undefined && storage === browserSessionStorage()) {
     const browser = createBrowserBlobStore(env.now)
     if (browser !== undefined) {
-      return browser
+      return createUpgradeReadThroughBlobStore(browser, storage, env.now)
     }
   }
   if (storage !== undefined) {

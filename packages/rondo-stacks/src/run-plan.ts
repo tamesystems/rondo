@@ -57,6 +57,7 @@ export type OrphanRunClaim = Pick<
 export type OrphanClaimAttestation = {
   readonly token: DE.AttemptToken
   readonly message: string
+  readonly verdict?: 'confirmed' | 'absent' | undefined
 }
 export type FrozenRunInputs = Pick<EvalContext, FK>
 export type PersistedRunPlan = PR.ImmutableRunPlan & {
@@ -495,7 +496,7 @@ async function requireOrphanClaim(s: S, id: string, token: DE.AttemptToken, stor
 export async function attestOrphanRunClaimAsync(
   s: S,
   id: string,
-  { token, message }: OrphanClaimAttestation,
+  { token, message, verdict }: OrphanClaimAttestation,
   store: St,
   env: Env,
 ): Promise<void> {
@@ -504,10 +505,12 @@ export async function attestOrphanRunClaimAsync(
     throw headErr(`Orphaned claim for run "${id}" needs its full token and a message.`, scopeKey)
   }
   const cur = await requireOrphanClaim(s, id, token, store)
+  const resolvedVerdict =
+    cur.status === 'quarantined' ? 'discard-quarantined' : (verdict ?? 'absent')
   const result = await DE.attestAttempt({
     store,
     token: { scopeKey, attemptId, revision },
-    verdict: cur.status === 'quarantined' ? 'discard-quarantined' : 'absent',
+    verdict: resolvedVerdict,
     terminal: 'release',
     message,
     allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',

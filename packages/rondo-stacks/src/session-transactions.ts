@@ -372,6 +372,7 @@ function isOfflineForTransaction(forceOfflineQueue: boolean | undefined): boolea
 export interface JournalCommandOptions {
   readonly expectedToken?: MutationCheckpointToken | undefined
   readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+  readonly verdict?: 'confirmed' | 'absent' | undefined
 }
 
 type Run = JournalRunRecord
@@ -1090,19 +1091,26 @@ async function discardOrphanedRun(
   host: SessionControllerHost,
   ticket: SessionWorkTicket,
   run: JournalRunRecord,
-  token: MutationCheckpointToken | undefined,
+  options: JournalCommandOptions | undefined,
 ): Promise<boolean> {
+  const token = options?.expectedToken
+  const resolvedVerdict = options?.verdict ?? 'absent'
   try {
     must(
       token !== undefined && ticket.effectScope !== undefined,
       'This claim has no saved run plan. Discard it with the exact claim token shown for it after checking JD Edwards.',
       { scopeKey: run.runId },
     )
+    const message =
+      resolvedVerdict === 'confirmed'
+        ? 'Operator confirmed orphaned transaction claim posted in JD Edwards.'
+        : 'Operator verified orphaned transaction claim did not post in JD Edwards and discarded it.'
     const activeRuns = await RS.attestOrphanRunClaimAsync({
       scope: ticket.effectScope,
       runId: run.runId,
       token,
-      message: 'Operator discarded orphaned transaction claim after verifying JD Edwards.',
+      verdict: resolvedVerdict,
+      message,
       env: host.env,
     })
     ticket.commit(() => {
@@ -1152,7 +1160,7 @@ export async function discardSessionJournalRun(
       }
     }
     if (run.transactionId === RP.ORPHANED_TRANSACTION_ID) {
-      return discardOrphanedRun(host, ticket, run, options?.expectedToken)
+      return discardOrphanedRun(host, ticket, run, options)
     }
     const persistedCheck = verifySessionExecutionEnvelope({
       persisted: run.executionEnvelope,

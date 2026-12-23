@@ -450,11 +450,80 @@ function renderJournalOutputRepairForm(options: {
   )
 }
 
+function orphanTokenKey(
+  token:
+    | { readonly scopeKey: string; readonly attemptId: string; readonly revision: string }
+    | undefined,
+): string | undefined {
+  return token !== undefined
+    ? `${token.scopeKey}\0${token.attemptId}\0${token.revision}`
+    : undefined
+}
+
+function renderOrphanClaimControls(options: {
+  readonly run: JournalRunRecord
+  readonly session: StackSession
+  readonly expectedEnvelope: StackSession['snapshot']['executionEnvelope']
+  readonly orphanToken:
+    | { readonly scopeKey: string; readonly attemptId: string; readonly revision: string }
+    | undefined
+  readonly attestedTokenKey: string | undefined
+  readonly onToggleOrphanAttested: (runId: string, tokenKey: string | undefined) => void
+}): RemixNode {
+  const { run, session, expectedEnvelope, orphanToken, attestedTokenKey, onToggleOrphanAttested } =
+    options
+  const tokenKey = orphanTokenKey(orphanToken)
+  const attested = tokenKey !== undefined && attestedTokenKey === tokenKey
+  const attest = (verdict: 'confirmed' | 'absent') => {
+    if (!attested || orphanToken === undefined) {
+      return
+    }
+    void session
+      .discardJournalRun(run.runId, {
+        expectedEnvelope,
+        expectedToken: orphanToken,
+        verdict,
+      })
+      .then((cleared) => {
+        if (cleared) {
+          onToggleOrphanAttested(run.runId, undefined)
+        }
+      })
+  }
+  return (
+    <div mix={reconcileControls}>
+      <div mix={reconcileAttestRow}>
+        <Checkbox
+          checked={attested}
+          disabled={orphanToken === undefined}
+          label="I verified in JD Edwards whether this update already posted"
+          onChange={(checked) => onToggleOrphanAttested(run.runId, checked ? tokenKey : undefined)}
+        />
+      </div>
+      <div mix={journalActionRow}>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={!attested}
+          onPress={() => attest('confirmed')}
+        >
+          It posted — clear claim
+        </Button>
+        <Button size="sm" variant="danger" disabled={!attested} onPress={() => attest('absent')}>
+          Not posted — discard
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function renderJournalRunActions(options: {
   readonly run: JournalRunRecord
   readonly session: StackSession
   readonly confirmingDiscard: boolean
   readonly onRequestDiscard: (runId: string | undefined) => void
+  readonly orphanAttestedTokenKey: string | undefined
+  readonly onToggleOrphanAttested: (runId: string, tokenKey: string | undefined) => void
   readonly repairValue: string
   readonly repairError: string | undefined
   readonly onRepairValueChange: (runId: string, nextValue: string) => void
@@ -465,6 +534,8 @@ function renderJournalRunActions(options: {
     session,
     confirmingDiscard,
     onRequestDiscard,
+    orphanAttestedTokenKey,
+    onToggleOrphanAttested,
     repairValue,
     repairError,
     onRepairValueChange,
@@ -489,10 +560,7 @@ function renderJournalRunActions(options: {
     onRequestDiscard,
     onConfirmDiscard: () => {
       onRequestDiscard(undefined)
-      void session.discardJournalRun(run.runId, {
-        expectedEnvelope,
-        ...(orphanToken !== undefined ? { expectedToken: orphanToken } : {}),
-      })
+      void session.discardJournalRun(run.runId, { expectedEnvelope })
     },
   })
   if (run.status === 'paused_failed') {
@@ -513,7 +581,14 @@ function renderJournalRunActions(options: {
   }
   if (run.status === 'paused_unconfirmed') {
     if (isOrphaned) {
-      return <div mix={journalActionRow}>{discardControl}</div>
+      return renderOrphanClaimControls({
+        run,
+        session,
+        expectedEnvelope,
+        orphanToken,
+        attestedTokenKey: orphanAttestedTokenKey,
+        onToggleOrphanAttested,
+      })
     }
     if (needsOutputRepair) {
       return renderJournalOutputRepairForm({
@@ -634,6 +709,8 @@ function renderJournalRunsBanner(options: {
   readonly session: StackSession
   readonly confirmDiscardRunId: string | undefined
   readonly onRequestDiscard: (runId: string | undefined) => void
+  readonly orphanAttestedByRunId: Readonly<Record<string, string | undefined>>
+  readonly onToggleOrphanAttested: (runId: string, tokenKey: string | undefined) => void
   readonly repairOutputByRunId: Readonly<Record<string, string>>
   readonly repairErrorByRunId: Readonly<Record<string, string | undefined>>
   readonly onRepairValueChange: (runId: string, nextValue: string) => void
@@ -644,6 +721,8 @@ function renderJournalRunsBanner(options: {
     session,
     confirmDiscardRunId,
     onRequestDiscard,
+    orphanAttestedByRunId,
+    onToggleOrphanAttested,
     repairOutputByRunId,
     repairErrorByRunId,
     onRepairValueChange,
@@ -677,6 +756,8 @@ function renderJournalRunsBanner(options: {
               session,
               confirmingDiscard: confirmDiscardRunId === run.runId,
               onRequestDiscard,
+              orphanAttestedTokenKey: orphanAttestedByRunId[run.runId],
+              onToggleOrphanAttested,
               repairValue: repairOutputByRunId[run.runId] ?? '',
               repairError: repairErrorByRunId[run.runId],
               onRepairValueChange,
@@ -1054,6 +1135,7 @@ function collectActiveFilterState(
 interface BannerSafetyState {
   reconcileAttestedId: string | undefined
   confirmDiscardRunId: string | undefined
+  orphanAttestedByRunId: Record<string, string | undefined>
   repairOutputByRunId: Record<string, string>
   repairErrorByRunId: Record<string, string | undefined>
 }
@@ -1213,6 +1295,11 @@ function renderRuntimeBanners(options: {
         confirmDiscardRunId: safety.confirmDiscardRunId,
         onRequestDiscard: (runId) => {
           safety.confirmDiscardRunId = runId
+          render()
+        },
+        orphanAttestedByRunId: safety.orphanAttestedByRunId,
+        onToggleOrphanAttested: (runId, tokenKey) => {
+          safety.orphanAttestedByRunId[runId] = tokenKey
           render()
         },
         repairOutputByRunId: safety.repairOutputByRunId,
@@ -2664,6 +2751,7 @@ function createRendererLocalState() {
     safety: {
       reconcileAttestedId: undefined,
       confirmDiscardRunId: undefined,
+      orphanAttestedByRunId: {},
       repairOutputByRunId: {},
       repairErrorByRunId: {},
     } as BannerSafetyState,
