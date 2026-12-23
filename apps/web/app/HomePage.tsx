@@ -19,7 +19,7 @@ import {
   renderProofPicture,
   renderScannerPicture,
 } from './HomePictures.tsx'
-import { docHref, isModifiedClick, studioHref } from './router.ts'
+import { docHref, isModifiedClick, STUDIO_IMPACT_HREF } from './router.ts'
 
 export interface HomePageProps {
   readonly onNavigate: (href: string) => void
@@ -32,11 +32,75 @@ interface Fact {
   readonly detail: string
 }
 
+const HERO_VALUE =
+  'Start read-only in minutes across all 19 Orchestrator UDO families. Then turn those Orchestrations into E1 Classic Pages, live exception queues, Zebra and Honeywell scanner apps, and Ignition HMIs, with no extra servers, no custom base code, and no blind retries that double-post.'
+
+const PLATFORM_FIT =
+  'JD Edwards EnterpriseOne 9.2 · Tools 9.2.6+ · AIS and Orchestrator active · MIT open source'
+
+const UNDERSTAND: readonly Fact[] = [
+  {
+    title: 'All 19 UDO families',
+    detail: 'Every Orchestrator component type, in one read-only map',
+  },
+  { title: 'Past the P980011 gaps', detail: 'Follows the steps that cross-reference leaves out' },
+  { title: 'No F9524840 blob parsing', detail: 'Reads each definition without a custom parser' },
+  { title: 'Down to root objects', detail: 'P4113, F4111, R* reports, and B* business functions' },
+]
+
+const COMPARE: readonly Fact[] = [
+  { title: 'Semantic DV-vs-PY diffs', detail: 'Compared by what each step does, not by XML line' },
+  { title: 'Gaps called out', detail: 'A component missing in PD shows before you promote' },
+]
+
+const AUTHOR: readonly Fact[] = [
+  {
+    title: 'Lossless edits',
+    detail: 'All 19 families round-trip in the Tools 9.2.26.2 wire format',
+  },
+  {
+    title: 'Semantic Git diffs',
+    detail: 'Review a changed step as a changed step, in your own Git',
+  },
+  { title: 'Contract test suites', detail: 'Pin the inputs and outputs your callers depend on' },
+  { title: 'PY and PD write guards', detail: 'Writes outside DV start blocked' },
+]
+
+const SILENT: readonly Fact[] = [
+  {
+    title: 'HTTP 200 / jde__status: SUCCESS',
+    detail: 'Not done until JD Edwards shows what posted',
+  },
+  { title: 'No blind retries', detail: 'An unconfirmed write waits for a person to check' },
+]
+
+const DESKTOP: readonly Fact[] = [
+  { title: 'Clean Excel exports', detail: 'Display decimals applied, leading zeros kept' },
+  { title: 'Live UDC labels', detail: 'Dropdowns read codes and descriptions from JD Edwards' },
+  { title: '1-click actions', detail: 'Act on a row without leaving the queue' },
+  { title: 'Inline UBE PDFs', detail: 'Launch a report and read its output in place' },
+]
+
+const SCANNER: readonly Fact[] = [
+  { title: '4-inch scanners, offline SQLite', detail: 'Each scan is saved on the device first' },
+  { title: 'Zebra ZPL over port 9100', detail: 'Labels print only after JD Edwards confirms' },
+  { title: 'F00165 Media Object photos', detail: 'Attached natively, with no shared folder' },
+  { title: 'F4111 stays clean', detail: 'A dropped connection is held for review, never re-sent' },
+]
+
+const HMI: readonly Fact[] = [
+  {
+    title: 'Local Gateway SQLite',
+    detail: 'Stations checkpoint locally, decoupled from JD Edwards',
+  },
+  { title: 'OPC-UA tag-quality gates', detail: 'A tag that is not Good blocks the write' },
+]
+
 const INHERITED: readonly Fact[] = [
   { title: 'Sign-in', detail: 'The users and roles you have' },
-  { title: 'Security', detail: 'F00950 still decides' },
-  { title: 'Promotion', detail: 'OMW, from DV to PY to PD' },
-  { title: 'Hosting', detail: 'Runs inside Classic Pages' },
+  { title: 'Security', detail: 'F00950 and F00950W still decide' },
+  { title: 'Promotion', detail: 'OMW Web (P98220W, P98220U), DV → PY → PD' },
+  { title: 'Hosting', detail: 'Mode B: one immutable Classic Page .zip' },
 ]
 
 const BUILT_IN: readonly Fact[] = [
@@ -45,7 +109,7 @@ const BUILT_IN: readonly Fact[] = [
 ]
 
 const TRADEMARK_NOTICE =
-  'Oracle, JD Edwards, EnterpriseOne, Oracle JET, and Redwood are registered trademarks of Oracle and/or its affiliates. Ignition and Perspective are trademarks of Inductive Automation. Rondo is an independent open-source project and is not affiliated with or endorsed by Oracle or Inductive Automation.'
+  'Oracle, JD Edwards, EnterpriseOne, Oracle JET, and Redwood are registered trademarks of Oracle and/or its affiliates. Ignition and Perspective are trademarks of Inductive Automation. Zebra, Honeywell, and other names are trademarks of their owners. Rondo is an independent open-source project and is not affiliated with or endorsed by any of them.'
 
 function renderInternalAnchor(href: string, labelText: string, onNavigate: Navigate): RemixNode {
   return (
@@ -69,9 +133,7 @@ function renderInternalAnchor(href: string, labelText: string, onNavigate: Navig
 
 function renderSampleButton(onNavigate: Navigate): RemixNode {
   return (
-    <Button
-      onPress={() => onNavigate(studioHref({ mode: 'orchestrator', orchestratorTab: 'impact' }))}
-    >
+    <Button onPress={() => onNavigate(STUDIO_IMPACT_HREF)}>
       Open the sample Orchestration
       <Icon name="arrowRight" size={16} />
     </Button>
@@ -87,13 +149,32 @@ function renderHeading(statement: string, support: string): RemixNode {
   )
 }
 
-function renderDevice(picture: RemixNode, title: string, detail: string): RemixNode {
+function renderProof(facts: readonly Fact[]): RemixNode {
+  return (
+    <ul mix={proofGrid}>
+      {facts.map((fact) => (
+        <li key={fact.title} mix={proofItem}>
+          <strong mix={captionTitle}>{fact.title}</strong>
+          <span mix={proofDetail}>{fact.detail}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function renderDevice(
+  picture: RemixNode,
+  title: string,
+  detail: string,
+  proof: readonly Fact[],
+): RemixNode {
   return (
     <figure mix={device}>
       {picture}
       <figcaption mix={caption}>
         <strong mix={captionTitle}>{title}</strong> {detail}
       </figcaption>
+      {renderProof(proof)}
     </figure>
   )
 }
@@ -125,7 +206,7 @@ function renderFooter(onNavigate: Navigate): RemixNode {
         </span>
         <div mix={footerLinks}>
           {renderInternalAnchor('/docs', 'Docs', onNavigate)}
-          {renderInternalAnchor(studioHref(), 'Studio', onNavigate)}
+          {renderInternalAnchor(STUDIO_IMPACT_HREF, 'Studio', onNavigate)}
           {renderInternalAnchor(docHref('jde-sdk'), 'SDK', onNavigate)}
           <a href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer" mix={textLink}>
             GitHub
@@ -151,20 +232,34 @@ export function HomePage(handle: Handle<HomePageProps>) {
               <span mix={headingLine}>Understand every JD Edwards Orchestration you own.</span>{' '}
               <span mix={headingLine}>Build the apps your teams actually need.</span>
             </h1>
+            <div mix={heroCopy}>
+              <p mix={heroValue}>{HERO_VALUE}</p>
+              <p mix={heroFit}>{PLATFORM_FIT}</p>
+            </div>
             <div mix={heroAction}>
               {renderSampleButton(onNavigate)}
               <span mix={heroNote}>No JD Edwards server needed</span>
             </div>
             <div mix={heroPicture}>{renderMapPicture()}</div>
+            {renderProof(UNDERSTAND)}
           </section>
 
           <section mix={section}>
             {renderHeading('See what’s different in PD.', 'Before you promote.')}
             {renderEnvironmentPicture()}
+            {renderProof(COMPARE)}
+          </section>
+
+          <section mix={section}>
+            {renderHeading('Build and test Orchestrations like software.', 'Not fragile clicks.')}
+            {renderProof(AUTHOR)}
           </section>
 
           <section mix={[section, split]}>
-            {renderHeading('“Success” with nothing posted?', 'Rondo catches it.')}
+            <div mix={proofColumn}>
+              {renderHeading('“Success” with nothing posted?', 'Rondo catches it.')}
+              {renderProof(SILENT)}
+            </div>
             {renderProofPicture()}
           </section>
 
@@ -174,14 +269,21 @@ export function HomePage(handle: Handle<HomePageProps>) {
               {renderDevice(
                 renderDesktopPicture(),
                 'EnterpriseOne.',
-                'No more exporting to Excel.',
+                'Live operational views and exception queues.',
+                DESKTOP,
               )}
               {renderDevice(
                 renderScannerPicture(),
                 'Zebra and Honeywell.',
                 'Keeps working in dead zones.',
+                SCANNER,
               )}
-              {renderDevice(renderHmiPicture(), 'Ignition.', 'Bad readings never post.')}
+              {renderDevice(
+                renderHmiPicture(),
+                'Ignition 8.3 Perspective.',
+                'Bad readings never post.',
+                HMI,
+              )}
             </div>
           </section>
 
@@ -238,6 +340,18 @@ const headingLine = css({ display: 'block' })
 
 const headingSupport = css({ color: color.textSecondary })
 
+const heroCopy = css({ display: 'grid', gap: '12px', maxWidth: '880px' })
+
+const heroValue = css({
+  margin: 0,
+  fontSize: tokens['font.size.body.xl'],
+  lineHeight: 1.45,
+  color: color.textSecondary,
+  [PHONE]: { fontSize: tokens['font.size.body.lg'] },
+})
+
+const heroFit = css({ margin: 0, fontSize: typeScale.sm, fontWeight: 600, color: color.text })
+
 const heroAction = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -252,9 +366,9 @@ const heroPicture = css({ marginTop: '12px' })
 const section = css({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
-  gap: '48px',
-  padding: '144px 0 0',
-  [PHONE]: { gap: '28px', padding: '88px 0 0' },
+  gap: '40px',
+  padding: '96px 0 0',
+  [PHONE]: { gap: '28px', padding: '64px 0 0' },
 })
 
 const split = css({
@@ -267,8 +381,8 @@ const closing = css({
   justifyItems: 'center',
   textAlign: 'center',
   gap: '28px',
-  paddingBottom: '144px',
-  [PHONE]: { paddingBottom: '88px' },
+  paddingBottom: '96px',
+  [PHONE]: { paddingBottom: '64px' },
 })
 
 const sectionTitle = css({
@@ -307,6 +421,27 @@ const captionTitle = css({
   lineHeight: 1.4,
   color: color.text,
 })
+
+const proofColumn = css({ display: 'grid', gap: '28px' })
+
+const proofGrid = css({
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+  gap: '20px 32px',
+})
+
+const proofItem = css({
+  display: 'grid',
+  gap: '2px',
+  alignContent: 'start',
+  paddingTop: '12px',
+  borderTop: `1px solid ${color.border}`,
+})
+
+const proofDetail = css({ fontSize: typeScale.md, lineHeight: 1.45, color: color.textSecondary })
 
 const factGroups = css({ display: 'grid', gap: '28px' })
 

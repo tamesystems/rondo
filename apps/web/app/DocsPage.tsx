@@ -23,7 +23,7 @@ import {
 } from './docs-catalog.ts'
 import { parseMarkdown, type ParsedMarkdown, type TocHeading } from './markdown.ts'
 import { MarkdownView } from './MarkdownView.tsx'
-import { docHref, isModifiedClick, studioHref } from './router.ts'
+import { docHref, isModifiedClick, STUDIO_IMPACT_HREF } from './router.ts'
 
 export interface DocsPageProps {
   readonly slug: string
@@ -31,6 +31,9 @@ export interface DocsPageProps {
 }
 
 const DOC_CACHE = new Map<string, ParsedMarkdown>()
+
+const SANDBOX_COPY =
+  'Map what a sample Orchestration touches and what breaks if you change it. The sandbox is offline, so nothing reaches a JD Edwards server.'
 
 function filterEntries(query: string): readonly DocEntry[] {
   const needle = query.trim().toLowerCase()
@@ -134,13 +137,9 @@ function renderToc(toc: readonly TocHeading[], onNavigate: (href: string) => voi
         ) : null}
         <div mix={[card, tryCard]}>
           <strong mix={tryTitle}>Try it in your browser</strong>
-          <p mix={tryCopy}>
-            Open Rondo Studio with preloaded offline EnterpriseOne Orchestrations, handheld
-            scanning, and Ignition HMI simulation.
-          </p>
-          <Button size="sm" variant="primary" onPress={() => onNavigate(studioHref())}>
-            <Icon name="play" size={13} />
-            Open Live Studio
+          <p mix={tryCopy}>{SANDBOX_COPY}</p>
+          <Button size="sm" variant="primary" onPress={() => onNavigate(STUDIO_IMPACT_HREF)}>
+            Explore Interactive Sandbox
           </Button>
         </div>
       </div>
@@ -308,7 +307,7 @@ const docsLayout = css({
   padding: '24px',
   display: 'grid',
   gap: '24px',
-  gridTemplateColumns: '250px minmax(0, 1fr) 230px',
+  gridTemplateColumns: '250px minmax(0, 1fr) 250px',
   alignItems: 'start',
   '@media (max-width: 1180px)': {
     gridTemplateColumns: '230px minmax(0, 1fr)',

@@ -17,6 +17,8 @@ import {
   type ThemeMode,
 } from '@tamesystems/rondo-ui'
 
+import { darkTealAccent } from './dark-accent.ts'
+
 type StudioComponent = (handle: Handle<StacksWorkbenchAppProps>) => () => RemixNode
 
 export interface StudioPageProps {
@@ -87,7 +89,7 @@ export function StudioPage(handle: Handle<StudioPageProps>) {
         mix={[fallbackShell, theme === 'dark' ? darkThemeScope : undefined]}
       >
         {header}
-        <main mix={fallbackMain}>
+        <main mix={[fallbackMain, theme === 'dark' ? darkTealAccent : undefined]}>
           {loadError !== undefined ? (
             <StateScreen
               icon="alert"
@@ -111,7 +113,7 @@ export function StudioPage(handle: Handle<StudioPageProps>) {
               icon="loader"
               tone="neutral"
               title="Loading Rondo Studio…"
-              message="Preparing the offline JD Edwards EnterpriseOne sandbox, visual builder, and Orchestrator workbench."
+              message="Preparing the Orchestrator workbench, the visual builder, and the offline JD Edwards EnterpriseOne sandbox."
             />
           )}
         </main>

@@ -14,8 +14,9 @@ import {
   zIndex,
 } from '@tamesystems/rondo-ui'
 
+import { darkTealAccent } from './dark-accent.ts'
 import { GITHUB_REPO_URL } from './docs-catalog.ts'
-import { isModifiedClick, studioHref, type WebRoute } from './router.ts'
+import { isModifiedClick, STUDIO_IMPACT_HREF, type WebRoute } from './router.ts'
 
 export interface SiteHeaderProps {
   readonly route: WebRoute
@@ -36,7 +37,7 @@ function buildNavItems(route: WebRoute): readonly NavItem[] {
   return [
     { id: 'home', label: 'Overview', href: '/', active: route.kind === 'home' },
     { id: 'docs', label: 'Docs', href: '/docs', active: route.kind === 'docs' },
-    { id: 'studio', label: 'Studio', href: studioHref(), active: route.kind === 'studio' },
+    { id: 'studio', label: 'Studio', href: STUDIO_IMPACT_HREF, active: route.kind === 'studio' },
   ]
 }
 
@@ -70,7 +71,9 @@ export function SiteHeader(handle: Handle<SiteHeaderProps>) {
     const isDark = theme === 'dark'
     const inStudio = route.kind === 'studio'
     return (
-      <header mix={[headerShell, compact ? undefined : headerSticky]}>
+      <header
+        mix={[headerShell, compact ? undefined : headerSticky, isDark ? darkTealAccent : undefined]}
+      >
         <div mix={[bar, compact ? barCompact : undefined]}>
           <a
             href="/"
@@ -111,20 +114,16 @@ export function SiteHeader(handle: Handle<SiteHeaderProps>) {
             </a>
             <button
               type="button"
-              aria-label={
-                isDark
-                  ? 'Switch to Oracle Redwood Light theme'
-                  : 'Switch to Oracle Redwood Dark theme'
-              }
+              aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
               aria-pressed={isDark}
-              title={isDark ? 'Switch to Light mode' : 'Switch to Redwood Dark mode'}
+              title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
               mix={[themeBtn, on('click', onToggleTheme)]}
             >
               <Icon name={isDark ? 'sun' : 'moon'} size={14} />
             </button>
             {!inStudio ? (
               <span mix={ctaWrap}>
-                <Button size="sm" variant="primary" onPress={() => onNavigate(studioHref())}>
+                <Button size="sm" variant="primary" onPress={() => onNavigate(STUDIO_IMPACT_HREF)}>
                   <Icon name="play" size={13} />
                   Open Studio
                 </Button>

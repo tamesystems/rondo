@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { resolveDocLink } from './docs-catalog.ts'
+import { DOC_ENTRIES, DOC_SECTIONS, findDocEntry, resolveDocLink } from './docs-catalog.ts'
 import { parseMarkdown } from './markdown.ts'
-import { docHref, parseRoute, studioHref } from './router.ts'
+import { docHref, parseRoute, STUDIO_IMPACT_HREF, studioHref } from './router.ts'
 
 describe('markdown parser', () => {
   it('extracts headings, TOC, code fences, tables, lists, and blockquotes', () => {
@@ -60,9 +60,9 @@ describe('router and doc link resolution', () => {
       kind: 'internal',
       href: '/docs/architecture',
     })
-    expect(resolveDocLink('docs/ARCHITECTURE.md', '../WRITING_STYLE.md#rules')).toEqual({
+    expect(resolveDocLink('docs/ARCHITECTURE.md', './TESTING.md#rules')).toEqual({
       kind: 'internal',
-      href: '/docs/writing-style#rules',
+      href: '/docs/testing#rules',
     })
     expect(resolveDocLink('docs/ROADMAP.md', './JDE_CLASSIC_PAGES.md')).toEqual({
       kind: 'internal',
@@ -80,7 +80,45 @@ describe('router and doc link resolution', () => {
     expect(studioHref({ mode: 'orchestrator', orchestratorTab: 'impact' })).toBe(
       '/studio?mode=orchestrator&tab=impact',
     )
+    expect(STUDIO_IMPACT_HREF).toBe('/studio?mode=orchestrator&tab=impact')
     expect(docHref('overview')).toBe('/docs')
     expect(docHref('jde-sdk')).toBe('/docs/jde-sdk')
+  })
+})
+
+describe('public docs navigation', () => {
+  it('groups guides by practitioner job, starting with understanding what you own', () => {
+    expect(DOC_SECTIONS.map((section) => section.title)).toEqual([
+      'Start by understanding',
+      'CNC, security & governance',
+      'Build apps, handhelds & HMIs',
+      'SDK & reference',
+    ])
+    // Section order is pager order, so previous/next never jumps between jobs.
+    expect(DOC_ENTRIES.map((entry) => `${entry.section}/${entry.slug}`)).toEqual([
+      'understand/overview',
+      'understand/tao-of-jde',
+      'governance/classic-pages',
+      'build/ba-workflows',
+      'build/android-handheld',
+      'build/ignition-setup',
+      'reference/jde-sdk',
+      'reference/ecosystem-packages',
+      'reference/architecture',
+      'reference/design',
+      'reference/testing',
+      'reference/roadmap',
+    ])
+  })
+
+  it('negative control: contributor-only guides are not public pages and link out to the repository', () => {
+    for (const slug of ['brand', 'writing-style', 'releasing']) {
+      expect(findDocEntry(slug), slug).toBeUndefined()
+    }
+    expect(resolveDocLink('docs/ARCHITECTURE.md', '../WRITING_STYLE.md#rules')).toEqual({
+      kind: 'external',
+      href: 'https://github.com/tamesystems/rondo/blob/main/WRITING_STYLE.md#rules',
+    })
+    expect(resolveDocLink('README.md', './docs/brand/BRAND.md').kind).toBe('external')
   })
 })

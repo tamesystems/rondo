@@ -79,6 +79,9 @@ export function studioHref(options?: {
   return query === '' ? '/studio' : `/studio?${query}`
 }
 
+/** Every public Studio entry point lands on the read-only impact map, not app-builder Run mode. */
+export const STUDIO_IMPACT_HREF = studioHref({ mode: 'orchestrator', orchestratorTab: 'impact' })
+
 export function docHref(slug: string, hash?: string): string {
   const base = slug === DEFAULT_DOC_SLUG ? '/docs' : `/docs/${encodeURIComponent(slug)}`
   return hash ? `${base}#${encodeURIComponent(hash)}` : base

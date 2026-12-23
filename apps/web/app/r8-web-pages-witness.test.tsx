@@ -46,7 +46,7 @@ describe('R8 web pages witness', () => {
 
     const docs = mountAt('/docs')
     await flushUi()
-    expect(docs.host.textContent).toContain('Start here')
+    expect(docs.host.textContent).toContain('Start by understanding')
     docs.root.dispose()
     document.body.innerHTML = ''
 
@@ -70,7 +70,7 @@ describe('R8 web pages witness', () => {
     const { host, root } = mountAt('/docs/definitely-missing')
     await flushUi()
     expect(host.textContent).toContain('Documentation page not found')
-    expect(host.textContent).not.toContain('Start here')
+    expect(host.textContent).not.toContain('Start by understanding')
     root.dispose()
   })
 })

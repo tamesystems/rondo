@@ -1,4 +1,4 @@
-export type DocSectionId = 'start' | 'jde' | 'targets' | 'sdk' | 'engineering'
+export type DocSectionId = 'understand' | 'governance' | 'build' | 'reference'
 
 export interface DocSection {
   readonly id: DocSectionId
@@ -15,45 +15,28 @@ export interface DocEntry {
 }
 
 export const DOC_SECTIONS: readonly DocSection[] = [
-  { id: 'start', title: 'Start here' },
-  { id: 'jde', title: 'JD Edwards & workflows' },
-  { id: 'targets', title: 'Deployment targets' },
-  { id: 'sdk', title: 'Reusable SDK' },
-  { id: 'engineering', title: 'Design & engineering' },
+  { id: 'understand', title: 'Start by understanding' },
+  { id: 'governance', title: 'CNC, security & governance' },
+  { id: 'build', title: 'Build apps, handhelds & HMIs' },
+  { id: 'reference', title: 'SDK & reference' },
 ]
 
-export const DOC_ENTRIES: readonly DocEntry[] = [
+const ENTRIES: readonly DocEntry[] = [
   {
     slug: 'overview',
     title: 'Overview & Quick Start',
-    summary: 'What Rondo builds, why it exists, and how to run Studio locally in 60 seconds.',
-    section: 'start',
+    summary:
+      'See what each Orchestration touches before you change it, then run Studio locally in 60 seconds.',
+    section: 'understand',
     repoPath: 'README.md',
     load: async () => (await import('../../../README.md?raw')).default,
-  },
-  {
-    slug: 'architecture',
-    title: 'Architecture Map',
-    summary:
-      'Monorepo boundaries, runtime flows, durability invariants, and package dependency order.',
-    section: 'start',
-    repoPath: 'docs/ARCHITECTURE.md',
-    load: async () => (await import('../../../docs/ARCHITECTURE.md?raw')).default,
-  },
-  {
-    slug: 'roadmap',
-    title: 'Roadmap',
-    summary: 'The 5-level gentle slope, upcoming field validation, and open rollout decisions.',
-    section: 'start',
-    repoPath: 'docs/ROADMAP.md',
-    load: async () => (await import('../../../docs/ROADMAP.md?raw')).default,
   },
   {
     slug: 'classic-pages',
     title: 'JDE Classic Pages Rules',
     summary:
       'How EnterpriseOne Upload HTML Content, the EnterpriseOne AIS proxy, CSP, and UDO promotion work.',
-    section: 'jde',
+    section: 'governance',
     repoPath: 'docs/JDE_CLASSIC_PAGES.md',
     load: async () => (await import('../../../docs/JDE_CLASSIC_PAGES.md?raw')).default,
   },
@@ -62,7 +45,7 @@ export const DOC_ENTRIES: readonly DocEntry[] = [
     title: 'Reference BA Workflows',
     summary:
       'Eight real-world manufacturing, warehouse, maintenance, and finance workflows in Gherkin.',
-    section: 'jde',
+    section: 'build',
     repoPath: 'docs/BA_WORKFLOWS.md',
     load: async () => (await import('../../../docs/BA_WORKFLOWS.md?raw')).default,
   },
@@ -70,7 +53,7 @@ export const DOC_ENTRIES: readonly DocEntry[] = [
     slug: 'tao-of-jde',
     title: 'The Tao of JDE',
     summary: 'From first screen to system mastery in Oracle JD Edwards EnterpriseOne.',
-    section: 'jde',
+    section: 'understand',
     repoPath: 'docs/TAO_OF_JDE.md',
     load: async () => (await import('../../../docs/TAO_OF_JDE.md?raw')).default,
   },
@@ -79,7 +62,7 @@ export const DOC_ENTRIES: readonly DocEntry[] = [
     title: 'Android Handheld Guide',
     summary:
       'Building and verifying Zebra and Honeywell rugged scanner apps with SQLite durability.',
-    section: 'targets',
+    section: 'build',
     repoPath: 'docs/ANDROID_BUILD_AND_DEVICE_GUIDE.md',
     load: async () => (await import('../../../docs/ANDROID_BUILD_AND_DEVICE_GUIDE.md?raw')).default,
   },
@@ -87,8 +70,8 @@ export const DOC_ENTRIES: readonly DocEntry[] = [
     slug: 'ignition-setup',
     title: 'Ignition 8.3 HMI Setup',
     summary:
-      'Building, signing, and installing E1Stacks.modl on Ignition 8.3 Perspective with OPC-UA.',
-    section: 'targets',
+      'Building, signing, and installing the Rondo module on Ignition 8.3 Perspective with OPC-UA.',
+    section: 'build',
     repoPath: 'docs/IGNITION_SETUP.md',
     load: async () => (await import('../../../docs/IGNITION_SETUP.md?raw')).default,
   },
@@ -96,7 +79,7 @@ export const DOC_ENTRIES: readonly DocEntry[] = [
     slug: 'jde-sdk',
     title: '@tamesystems/jde SDK',
     summary: 'Install the standalone, framework-free JD Edwards TypeScript SDK across 8 subpaths.',
-    section: 'sdk',
+    section: 'reference',
     repoPath: 'packages/jde/README.md',
     load: async () => (await import('../../../packages/jde/README.md?raw')).default,
   },
@@ -105,54 +88,51 @@ export const DOC_ENTRIES: readonly DocEntry[] = [
     title: 'Ecosystem Packages Spec',
     summary:
       'Layered architecture of @tamesystems/jde-wire, ais, jas, durable-effects, floor-io, and more.',
-    section: 'sdk',
+    section: 'reference',
     repoPath: 'docs/ECOSYSTEM_PACKAGES.md',
     load: async () => (await import('../../../docs/ECOSYSTEM_PACKAGES.md?raw')).default,
+  },
+  {
+    slug: 'architecture',
+    title: 'Architecture Map',
+    summary:
+      'Monorepo boundaries, runtime flows, durability invariants, and package dependency order.',
+    section: 'reference',
+    repoPath: 'docs/ARCHITECTURE.md',
+    load: async () => (await import('../../../docs/ARCHITECTURE.md?raw')).default,
   },
   {
     slug: 'design',
     title: 'Interface Design Brief',
     summary:
       'Oracle JET Redwood tokens compiled via Kento, ERP density rules, and WCAG AA/AAA rubric.',
-    section: 'engineering',
+    section: 'reference',
     repoPath: 'docs/DESIGN.md',
     load: async () => (await import('../../../docs/DESIGN.md?raw')).default,
-  },
-  {
-    slug: 'brand',
-    title: 'Brand Identity',
-    summary:
-      'The Quadrant Shift mark, approved Redwood colors, sub-brand typography, and SVG rules.',
-    section: 'engineering',
-    repoPath: 'docs/brand/BRAND.md',
-    load: async () => (await import('../../../docs/brand/BRAND.md?raw')).default,
-  },
-  {
-    slug: 'writing-style',
-    title: 'Operator Writing Style',
-    summary: 'Plain, sentence-case copy rules for EnterpriseOne operators enforced by lint.',
-    section: 'engineering',
-    repoPath: 'WRITING_STYLE.md',
-    load: async () => (await import('../../../WRITING_STYLE.md?raw')).default,
   },
   {
     slug: 'testing',
     title: 'Testing Strategy',
     summary:
-      'Unit, formal protocol and model-based tests, deterministic simulation, browser LTL fuzzing, and drift checks.',
-    section: 'engineering',
+      'The evidence that Rondo reports true outcomes and never causes a double entry: unit, model-based, simulation, and browser tests.',
+    section: 'reference',
     repoPath: 'docs/TESTING.md',
     load: async () => (await import('../../../docs/TESTING.md?raw')).default,
   },
   {
-    slug: 'releasing',
-    title: 'Releasing Guide',
-    summary: 'Versioning, packaging Classic Page zips, and cutting tagged releases.',
-    section: 'engineering',
-    repoPath: 'docs/RELEASING.md',
-    load: async () => (await import('../../../docs/RELEASING.md?raw')).default,
+    slug: 'roadmap',
+    title: 'Roadmap',
+    summary: 'What ships next, upcoming field validation, and open rollout decisions.',
+    section: 'reference',
+    repoPath: 'docs/ROADMAP.md',
+    load: async () => (await import('../../../docs/ROADMAP.md?raw')).default,
   },
 ]
+
+/** In section order, so the sidebar and the previous/next pager always agree. */
+export const DOC_ENTRIES: readonly DocEntry[] = DOC_SECTIONS.flatMap((section) =>
+  ENTRIES.filter((entry) => entry.section === section.id),
+)
 
 const BY_SLUG = new Map<string, DocEntry>(DOC_ENTRIES.map((entry) => [entry.slug, entry]))
 const BY_REPO_PATH = new Map<string, DocEntry>(

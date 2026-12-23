@@ -15,10 +15,11 @@ import {
   type ThemeMode,
 } from '@tamesystems/rondo-ui'
 
+import { darkTealAccent } from './dark-accent.ts'
 import { findDocEntry } from './docs-catalog.ts'
 import { DocsPage } from './DocsPage.tsx'
 import { HomePage } from './HomePage.tsx'
-import { parseRoute, studioHref, type WebRoute } from './router.ts'
+import { parseRoute, STUDIO_IMPACT_HREF, studioHref, type WebRoute } from './router.ts'
 import { SiteHeader } from './SiteHeader.tsx'
 import { StudioPage } from './StudioPage.tsx'
 
@@ -176,7 +177,7 @@ export function RondoWebApp(handle: Handle<RondoWebAppProps>) {
         mix={[siteShell, theme === 'dark' ? darkThemeScope : undefined]}
       >
         {header}
-        <main mix={siteMain}>
+        <main mix={[siteMain, theme === 'dark' ? darkTealAccent : undefined]}>
           {route.kind === 'home' ? <HomePage onNavigate={navigate} /> : null}
           {route.kind === 'docs' ? <DocsPage slug={route.slug} onNavigate={navigate} /> : null}
           {route.kind === 'not-found' ? (
@@ -185,7 +186,7 @@ export function RondoWebApp(handle: Handle<RondoWebAppProps>) {
                 icon="alert"
                 tone="warning"
                 title="Page not found"
-                message={`No page exists at ${route.path}. Visit the Rondo overview, documentation, or live Studio sandbox.`}
+                message={`No page exists at ${route.path}. Visit the Rondo overview, documentation, or interactive sandbox.`}
                 actions={
                   <>
                     <Button variant="primary" onPress={() => navigate('/')}>
@@ -194,8 +195,8 @@ export function RondoWebApp(handle: Handle<RondoWebAppProps>) {
                     <Button variant="secondary" onPress={() => navigate('/docs')}>
                       Open Docs
                     </Button>
-                    <Button variant="secondary" onPress={() => navigate(studioHref())}>
-                      Open Live Studio
+                    <Button variant="secondary" onPress={() => navigate(STUDIO_IMPACT_HREF)}>
+                      Explore Interactive Sandbox
                     </Button>
                   </>
                 }
