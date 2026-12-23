@@ -76,6 +76,8 @@ describe('unified executable check registry', () => {
     expect(verifyIds.indexOf('package-api-gate')).toBe(verifyIds.indexOf('dist-sentinels') + 1)
     expect(verifyIds.indexOf('guarantee-evidence')).toBe(verifyIds.indexOf('package-api-gate') + 1)
     expect(verifyIds).toContain('guarantee-evidence')
+    expect(verifyIds).toContain('confidence-report')
+    expect(verifyIds.indexOf('confidence-report')).toBe(verifyIds.indexOf('guarantee-evidence') + 1)
     const release = getReleaseSteps(root)
     const releaseCheckIds = release.checks.map((s) => s.id)
     for (const id of verifyIds) {
@@ -89,6 +91,9 @@ describe('unified executable check registry', () => {
     )
     expect(releaseCheckIds.indexOf('guarantee-evidence')).toBe(
       releaseCheckIds.indexOf('package-api-gate') + 1,
+    )
+    expect(releaseCheckIds.indexOf('confidence-report')).toBe(
+      releaseCheckIds.indexOf('guarantee-evidence') + 1,
     )
     expect(releaseCheckIds).toContain('theme-check')
     expect(releaseCheckIds).toContain('jde-drift')
@@ -124,6 +129,7 @@ describe('unified executable check registry', () => {
     expect(ciIds).toContain('package-api-gate')
     expect(ciIds.indexOf('package-api-gate')).toBe(ciIds.indexOf('dist-sentinels') + 1)
     expect(ciIds.indexOf('guarantee-evidence')).toBe(ciIds.indexOf('package-api-gate') + 1)
+    expect(ciIds.indexOf('confidence-report')).toBe(ciIds.indexOf('guarantee-evidence') + 1)
     expect(ciIds).toContain('ignition-cas-conformance')
     expect(ciIds).toContain('mutation-changed')
     expect(ciIds).toContain('tier0-ast-mutation-changed')
@@ -141,6 +147,9 @@ describe('unified executable check registry', () => {
       ciWindowsIds.indexOf('package-api-gate') + 1,
     )
     expect(ciWindowsIds).toContain('guarantee-evidence')
+    expect(ciWindowsIds.indexOf('confidence-report')).toBe(
+      ciWindowsIds.indexOf('guarantee-evidence') + 1,
+    )
     const distSentinelsStep = buildCheckCatalog(root)['dist-sentinels']
     expect(distSentinelsStep).toEqual({
       id: 'dist-sentinels',
@@ -152,6 +161,12 @@ describe('unified executable check registry', () => {
       id: 'package-api-gate',
       label: 'Package API inventory completeness gate (packed tarballs)',
       args: [join(root, 'scripts', 'package-api-gate.ts')],
+    })
+    const confidenceReportStep = buildCheckCatalog(root)['confidence-report']
+    expect(confidenceReportStep).toEqual({
+      id: 'confidence-report',
+      label: 'Per-lane hermetic confidence report',
+      args: [join(root, 'scripts', 'confidence-report.ts'), '--lane=hermetic', '--check'],
     })
     expect(ciWindowsIds).toContain('ignition-cas-conformance')
     expect(ciIds.filter((id) => id === 'build-ignition-web')).toHaveLength(1)

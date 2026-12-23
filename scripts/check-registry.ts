@@ -582,6 +582,11 @@ function verifiabilityGateSteps(root: string): Readonly<Record<string, CheckStep
       label: 'Guarantee evidence map',
       args: [join(root, 'scripts', 'guarantee-evidence.ts')],
     },
+    'confidence-report': {
+      id: 'confidence-report',
+      label: 'Per-lane hermetic confidence report',
+      args: [join(root, 'scripts', 'confidence-report.ts'), '--lane=hermetic', '--check'],
+    },
   }
 }
 
@@ -761,6 +766,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'dist-sentinels',
     'package-api-gate',
     'guarantee-evidence',
+    'confidence-report',
   ],
   package: [
     'vp-check',
@@ -790,6 +796,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'dist-sentinels',
     'package-api-gate',
     'guarantee-evidence',
+    'confidence-report',
     'ignition-cas-conformance',
     'mutation-changed',
     'tier0-ast-mutation-changed',
@@ -809,6 +816,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'dist-sentinels',
     'package-api-gate',
     'guarantee-evidence',
+    'confidence-report',
     'ignition-cas-conformance',
     'build-studio',
     'smoke-stacks',
@@ -838,6 +846,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'dist-sentinels',
     'package-api-gate',
     'guarantee-evidence',
+    'confidence-report',
     'ignition-cas-conformance',
     'build-studio',
     'smoke-stacks',
