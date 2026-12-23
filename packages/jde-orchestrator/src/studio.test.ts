@@ -243,6 +243,29 @@ describe('createStudioReadClient operations and parsers', () => {
     expect(cols).toEqual([
       { alias: 'MCU', title: 'Branch/Plant', dataType: 'String', table: 'F41021' },
     ])
+
+    expect(new Set(calls.map((call) => call.method))).toEqual(new Set(['GET', 'POST']))
+    for (const call of calls) {
+      expect(call.headers, call.url).not.toHaveProperty('X-Rondo-Studio-Request')
+    }
+
+    const gwHeaders: Record<string, string>[] = []
+    const gwClient = createStudioReadClient({
+      session: {
+        endpoint: '/api/studio',
+        token: '',
+        username: '',
+        environment: 'JDV920',
+        role: '*ALL',
+      },
+      fetch: async (_url, init) => {
+        gwHeaders.push({ ...(init?.headers as Record<string, string>) })
+        return Response.json({ version: '9.2.26.2' })
+      },
+    })
+    await gwClient.getStudioVersion()
+    expect(gwHeaders).toHaveLength(1)
+    expect(gwHeaders[0]).toMatchObject({ 'X-Rondo-Studio-Request': '1' })
   })
 
   it('throws AisSessionExpiredError and invokes onSessionExpired on HTTP 444', async () => {

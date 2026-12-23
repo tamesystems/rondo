@@ -858,6 +858,19 @@ function buildSingleUdoResponse(
   }
 }
 
+function buildStudioReadHeaders(
+  session: StudioReadSession,
+  origin: string,
+): Record<string, string> {
+  return {
+    'Accept-Encoding': 'identity',
+    ...(origin === '' || origin.startsWith('/') ? { 'X-Rondo-Studio-Request': '1' } : {}),
+    ...(session.token.trim() ? { 'jde-AIS-Auth': session.token } : {}),
+    'jde-AIS-Auth-Device': session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
+    ...(session.username.trim() ? { 'jde-User-Name': session.username } : {}),
+  }
+}
+
 async function dispatchStudioReadJson(
   origin: string,
   options: StudioReadClientOptions,
@@ -868,7 +881,6 @@ async function dispatchStudioReadJson(
   if (!isAllowedStudioReadPath(path)) {
     throw new Error(`Studio read client refused non-allowlisted path: ${path}`)
   }
-  const { session } = options
   try {
     return await sendAisJsonRequest({
       url: origin === '/' ? path : `${origin}${path}`,
@@ -878,12 +890,7 @@ async function dispatchStudioReadJson(
       timeoutMs: options.timeoutMs,
       maxResponseChars: RESPONSE_CHARS_MAX,
       body: method === 'POST' ? (body ?? {}) : undefined,
-      headers: {
-        'Accept-Encoding': 'identity',
-        ...(session.token.trim() ? { 'jde-AIS-Auth': session.token } : {}),
-        'jde-AIS-Auth-Device': session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
-        ...(session.username.trim() ? { 'jde-User-Name': session.username } : {}),
-      },
+      headers: buildStudioReadHeaders(options.session, origin),
     })
   } catch (error) {
     if (isAisSessionExpiredError(error)) {

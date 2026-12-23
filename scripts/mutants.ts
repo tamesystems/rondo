@@ -691,4 +691,10 @@ export const MUTANTS: Mutant[] = [
     replace:
       '  const rel = await Promise.all(term.map((token) => relTerm({ store, token, env })))\n  const delSubs = await Promise.all(recs.filter((e) => e.key !== headKey).map(del))\n  const delHead = await Promise.all(recs.filter((e) => e.key === headKey).map(del))\n  const deletedPlan = pe !== null && (await del(pe))',
   },
+  {
+    name: 'waveA11: studio-gateway forwards an upstream redirect instead of refusing it',
+    file: 'packages/rondo-packager/src/studio-gateway.ts',
+    find: '  return isUpstreamRedirect(res)\n',
+    replace: '  return false && isUpstreamRedirect(res)\n',
+  },
 ]

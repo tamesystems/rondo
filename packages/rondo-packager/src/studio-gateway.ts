@@ -16,6 +16,7 @@ import { parseAisEndpoint, type ParseAisEndpointOptions } from '@tamesystems/ron
 const DEFAULT_DV_ENV_RE = /^(?:J?DV|DEV|SANDBOX)/i
 const REQUEST_BYTES_MAX = 2 * 1024 * 1024
 const STUDIO_AUTH_DEVICE = 'JDE__Studio'
+const LOOPBACK_ADDRESSES: ReadonlySet<string> = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
 export interface StudioGatewayDevAuth {
   readonly username: string
@@ -57,6 +58,8 @@ export interface StudioGatewayRequest {
   readonly url: string
   readonly headers: Readonly<Record<string, string | string[] | undefined>>
   readonly body?: string | Uint8Array | undefined
+  /** Socket peer address. Non-loopback peers never use `devAuth` to send non-GET requests. */
+  readonly remoteAddress?: string | undefined
 }
 
 export interface StudioGatewayResponse {
@@ -251,6 +254,60 @@ function buildUpstreamHeaders(
   return out
 }
 
+// A custom header forces a CORS preflight, so another site cannot make the browser send it.
+function isLocalStudioRequest(req: StudioGatewayRequest): boolean {
+  const site = headerValue(req.headers, 'sec-fetch-site')
+  return (
+    headerValue(req.headers, 'x-rondo-studio-request')?.trim() === '1' &&
+    (site === undefined || site === 'same-origin' || site === 'none') &&
+    (req.remoteAddress === undefined || LOOPBACK_ADDRESSES.has(req.remoteAddress))
+  )
+}
+
+// The login route sends the caller's own credentials, never `devAuth`.
+function usesDevAuth(req: StudioGatewayRequest, pathname: string): boolean {
+  const method = req.method.toUpperCase()
+  return (
+    method !== 'GET' &&
+    method !== 'HEAD' &&
+    pathname !== '/jderest/studio/login' &&
+    readNonEmptyString(headerValue(req.headers, 'jde-ais-auth')) === undefined
+  )
+}
+
+function routeRefusal(
+  req: StudioGatewayRequest,
+  { route, url }: { readonly route: StudioRouteDescriptor; readonly url: URL },
+  writeBlocked: boolean,
+  options: StudioGatewayOptions,
+): string | undefined {
+  if (writeBlocked) {
+    return `Studio ${route.kind} routes are disabled for environment "${options.environment}".`
+  }
+  if (
+    options.devAuth !== undefined &&
+    usesDevAuth(req, url.pathname) &&
+    !isLocalStudioRequest(req)
+  ) {
+    return 'Studio Gateway uses its development sign-in only for Studio on this computer.'
+  }
+  return undefined
+}
+
+function isUpstreamRedirect(res: Response): boolean {
+  return res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)
+}
+
+// A redirect could send credentials or a body to another origin or route.
+function refuseUpstreamRedirect(res: Response): Response {
+  return isUpstreamRedirect(res)
+    ? Response.json(
+        { error: 'Studio Gateway refused an upstream redirect response.' },
+        { status: 502 },
+      )
+    : res
+}
+
 async function loginDevStudioSession(
   origin: string,
   devAuth: StudioGatewayDevAuth,
@@ -261,6 +318,7 @@ async function loginDevStudioSession(
   const loginUrl = new URL('/jderest/studio/login', origin)
   const res = await fetchFn(loginUrl.href, {
     method: 'POST',
+    redirect: 'manual',
     headers: {
       Accept: 'application/json',
       'Accept-Encoding': 'identity',
@@ -274,6 +332,7 @@ async function loginDevStudioSession(
       role: devAuth.role?.trim() || '*ALL',
     }),
   })
+  // Also refuses redirects: neither a 3xx nor an opaque redirect is `ok`.
   if (!res.ok) {
     return undefined
   }
@@ -308,10 +367,10 @@ function buildUpstreamInit(
   body: string | Uint8Array | undefined,
 ): RequestInit {
   if (method === 'GET' || method === 'HEAD') {
-    return { method, headers }
+    return { method, headers, redirect: 'manual' }
   }
   const payload = body instanceof Uint8Array ? new Uint8Array(body) : (body ?? '')
-  return { method, headers, body: payload }
+  return { method, headers, body: payload, redirect: 'manual' }
 }
 
 async function buildGatewayResponse(
@@ -449,7 +508,7 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
     const callerKey = callerToken !== undefined ? hashSessionToken(callerToken) : undefined
     let boundSession = await resolveBoundSession(req, isLoginRoute, callerKey)
 
-    function send(session: BoundStudioSession | undefined) {
+    async function send(session: BoundStudioSession | undefined): Promise<Response> {
       if (!isLoginRoute && isSessionUserMismatch(req, session)) {
         return Response.json({ error: 'Studio session user mismatch.' }, { status: 403 })
       }
@@ -460,7 +519,9 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
         )
       }
       const headers = buildUpstreamHeaders(req, session)
-      return fetchFn(url.href, buildUpstreamInit(method, headers, req.body))
+      return refuseUpstreamRedirect(
+        await fetchFn(url.href, buildUpstreamInit(method, headers, req.body)),
+      )
     }
 
     let res = await send(boundSession)
@@ -518,11 +579,10 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
           error: 'Route is not allowlisted by Studio Gateway.',
         })
       }
-      if (isMutating && !writesAllowed) {
+      const refusal = routeRefusal(req, resolved, isMutating && !writesAllowed, options)
+      if (refusal !== undefined) {
         emit(403)
-        return jsonGatewayResponse(403, requestId, {
-          error: `Studio ${kind} routes are disabled for environment "${options.environment}".`,
-        })
+        return jsonGatewayResponse(403, requestId, { error: refusal })
       }
 
       const upstreamRes = await forwardRequest(req, resolved.route, resolved.url, isMutating)
@@ -562,6 +622,8 @@ export function createStudioConnectMiddleware(
       next()
       return
     }
+    // Read now: a client that disconnects before the body is read loses its address.
+    const remoteAddress = req.socket?.remoteAddress
     void readNodeRequestBody(req)
       .then((body) =>
         gateway.handle({
@@ -569,6 +631,7 @@ export function createStudioConnectMiddleware(
           url,
           headers: req.headers,
           body,
+          remoteAddress,
         }),
       )
       .then((out) => {

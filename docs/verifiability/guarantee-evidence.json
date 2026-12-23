@@ -2569,6 +2569,14 @@
             "name": "AT4: preserves exact raw ZIP bytes when upstream 200 export returns text/plain or omits content-type"
           },
           {
+            "file": "packages/rondo-packager/src/studio-gateway.test.ts",
+            "name": "AT3: rejects a %s request without the Studio request header"
+          },
+          {
+            "file": "packages/rondo-packager/src/studio-gateway.test.ts",
+            "name": "AT4: rejects %s with zero upstream requests"
+          },
+          {
             "file": "scripts/architecture.test.ts",
             "name": "enforces A10-2b canonical URL parsing and forbids raw-path startsWith classification in Studio Gateway"
           },
@@ -2967,6 +2975,14 @@
           {
             "file": "packages/rondo-packager/src/studio-gateway.test.ts",
             "name": "AT3: isolates caller sessions by token hash so spoofed jde-user-name never steals cookies or confirmed-env write grants"
+          },
+          {
+            "file": "packages/rondo-packager/src/studio-gateway.test.ts",
+            "name": "AT1: sends redirect manual on the dev login and on every proxy class"
+          },
+          {
+            "file": "packages/rondo-packager/src/studio-gateway.test.ts",
+            "name": "AT2: never follows a real upstream %i for the dev login or a proxy route"
           },
           {
             "file": "packages/rondo-orchestrator/src/op2-b3a-wire-diff-cache.test.tsx",

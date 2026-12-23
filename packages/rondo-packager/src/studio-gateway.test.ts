@@ -1,6 +1,16 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { Readable } from 'node:stream'
+
 import { describe, expect, it } from 'vite-plus/test'
 
-import { createStudioGatewayHandler, type StudioGatewayAuditRecord } from './studio-gateway.ts'
+import {
+  createStudioConnectMiddleware,
+  createStudioGatewayHandler,
+  type StudioGatewayAuditRecord,
+  type StudioGatewayOptions,
+  type StudioGatewayRequest,
+} from './studio-gateway.ts'
 import { parseStudioGatewayEnv, studioGatewayPlugin } from './vite.ts'
 
 describe('same-origin Studio Gateway middleware', () => {
@@ -144,7 +154,11 @@ it.each([undefined, ' ', 'JPD920', 'JDV920'])(
     expect(JSON.parse(status.body as string)).toMatchObject({
       writesAllowed: environment === 'JDV920',
     })
-    const request = { method: 'POST', url: '/api/studio/jderest/studio/udo/save/ORCH', headers: {} }
+    const request = {
+      method: 'POST',
+      url: '/api/studio/jderest/studio/udo/save/ORCH',
+      headers: { 'X-Rondo-Studio-Request': '1' },
+    }
     expect((await gateway.handle(request)).status).toBe(environment === 'JDV920' ? 200 : 403)
     expect(paths.filter((path) => path.includes('/save/'))).toHaveLength(
       environment === 'JDV920' ? 1 : 0,
@@ -154,6 +168,8 @@ it.each([undefined, ' ', 'JPD920', 'JDV920'])(
     ).toBe(403)
   },
 )
+
+const STUDIO_REQUEST = { 'X-Rondo-Studio-Request': '1' }
 
 function requestUrlOf(input: string | Request | URL): string {
   if (typeof input === 'string') {
@@ -186,7 +202,7 @@ describe('Wave A9-1b Studio Gateway execute class, workflow routes, and binary Z
     const blockedReadOnly = await readOnlyDv.handle({
       method: 'POST',
       url: '/api/studio/jderest/studio/client/orchestrator/ORCH_1',
-      headers: {},
+      headers: STUDIO_REQUEST,
     })
     expect(blockedReadOnly.status).toBe(403)
     expect(executeCalls).toBe(0)
@@ -205,7 +221,7 @@ describe('Wave A9-1b Studio Gateway execute class, workflow routes, and binary Z
         await pdGateway.handle({
           method: 'POST',
           url: '/api/studio/jderest/studio/client/orchestrator/ORCH_1',
-          headers: {},
+          headers: STUDIO_REQUEST,
         })
       ).status,
     ).toBe(403)
@@ -235,7 +251,7 @@ describe('Wave A9-1b Studio Gateway execute class, workflow routes, and binary Z
     const res444 = await dvGateway.handle({
       method: 'POST',
       url: '/api/studio/jderest/studio/client/orchestrator/ORCH_1',
-      headers: {},
+      headers: STUDIO_REQUEST,
       body: '{}',
     })
     expect(res444.status).toBe(444)
@@ -272,10 +288,12 @@ describe('Wave A9-1b Studio Gateway execute class, workflow routes, and binary Z
       '/api/studio/jderest/studio/workflow/deactivate',
     ]) {
       expect(
-        (await dvGateway.handle({ method: 'POST', url: path, headers: {}, body: '{}' })).status,
+        (await dvGateway.handle({ method: 'POST', url: path, headers: STUDIO_REQUEST, body: '{}' }))
+          .status,
       ).toBe(200)
       expect(
-        (await pdGateway.handle({ method: 'POST', url: path, headers: {}, body: '{}' })).status,
+        (await pdGateway.handle({ method: 'POST', url: path, headers: STUDIO_REQUEST, body: '{}' }))
+          .status,
       ).toBe(403)
     }
   })
@@ -306,7 +324,7 @@ describe('Wave A9-1b Studio Gateway execute class, workflow routes, and binary Z
     const res = await dvGateway.handle({
       method: 'POST',
       url: '/api/studio/jderest/studio/importexport/export/ORCH',
-      headers: { 'content-type': 'application/json' },
+      headers: { ...STUDIO_REQUEST, 'content-type': 'application/json' },
       body: JSON.stringify({ objects: ['ORCH_1'] }),
     })
     expect(res.status).toBe(200)
@@ -520,7 +538,7 @@ describe('Wave A10-2b Studio Gateway canonical URL classification, session bindi
     const spoofedOnDevGateway = await devGateway.handle({
       method: 'POST',
       url: '/api/studio/jderest/studio/udo/save/ORCH',
-      headers: { 'jde-user-name': 'userA' },
+      headers: { ...STUDIO_REQUEST, 'jde-user-name': 'userA' },
       body: '{}',
     })
     expect(spoofedOnDevGateway.status).toBe(403)
@@ -557,12 +575,252 @@ describe('Wave A10-2b Studio Gateway canonical URL classification, session bindi
       const res = await gateway.handle({
         method: 'POST',
         url: '/api/studio/jderest/studio/importexport/export/ORCH',
-        headers: { 'content-type': 'application/json' },
+        headers: { ...STUDIO_REQUEST, 'content-type': 'application/json' },
         body: JSON.stringify({ objects: ['ORCH_1'] }),
       })
       expect(res.status).toBe(200)
       expect(res.body).toBeInstanceOf(Uint8Array)
       expect(Array.from(res.body as Uint8Array)).toEqual(Array.from(rawZipBytes))
     }
+  })
+})
+
+const SAVE_URL = '/api/studio/jderest/studio/udo/save/ORCH'
+const REDIRECT_REFUSAL = { error: 'Studio Gateway refused an upstream redirect response.' }
+
+function devGatewayWith(
+  upstream: (url: string, init: RequestInit | undefined) => Response,
+  extra: Partial<StudioGatewayOptions> = {},
+) {
+  const sent: { readonly url: string; readonly redirect: string | undefined }[] = []
+  const options: StudioGatewayOptions = {
+    upstreamBaseUrl: 'https://ais.example.com',
+    environment: 'JDV920',
+    allowWrites: true,
+    devAuth: { username: 'BA', password: 'mock' },
+    fetch: async (input, init) => {
+      const url = requestUrlOf(input)
+      sent.push({ url, redirect: init?.redirect })
+      return upstream(url, init)
+    },
+    ...extra,
+  }
+  return { gateway: createStudioGatewayHandler(options), options, sent }
+}
+
+function loginOk(url: string): Response {
+  return url.endsWith('/jderest/studio/login')
+    ? Response.json({ token: 'DV_TOK', environment: 'JDV920' })
+    : Response.json({ ok: true })
+}
+
+function redirectResponse(status: number): Response {
+  return new Response(JSON.stringify({ token: 'REDIRECT_TOK', environment: 'JDV920' }), {
+    status,
+    headers: {
+      location: 'https://evil.example.com/steal',
+      'set-cookie': 'JSESSIONID=EVIL; Path=/',
+    },
+  })
+}
+
+const PROXY_ROUTES = [
+  ['read', 'GET', '/api/studio/jderest/studio/getStudioVersion'],
+  ['write', 'POST', SAVE_URL],
+  ['execute', 'POST', '/api/studio/jderest/studio/client/orchestrator/ORCH_1'],
+] as const
+
+async function listen(server: Server): Promise<string> {
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+}
+
+describe('A11-4 Studio Gateway upstream redirect refusal', () => {
+  it('AT1: sends redirect manual on the dev login and on every proxy class', async () => {
+    const { gateway, sent } = devGatewayWith(loginOk)
+    for (const [, method, url] of PROXY_ROUTES) {
+      expect((await gateway.handle({ method, url, headers: STUDIO_REQUEST })).status).toBe(200)
+    }
+    expect(sent.map((call) => call.redirect)).toEqual(['manual', 'manual', 'manual', 'manual'])
+  })
+
+  it.each(PROXY_ROUTES)(
+    'AT2: answers 502 without Location, cookie, or body when a %s route redirects',
+    async (_kind, method, url) => {
+      const audits: StudioGatewayAuditRecord[] = []
+      const cookies: (string | undefined)[] = []
+      let redirect = true
+      const { gateway } = devGatewayWith(
+        (upstreamUrl, init) => {
+          if (upstreamUrl.endsWith('/jderest/studio/login')) {
+            return loginOk(upstreamUrl)
+          }
+          cookies.push(new Headers(init?.headers).get('cookie') ?? undefined)
+          return redirect ? redirectResponse(302) : Response.json({ ok: true })
+        },
+        { onAudit: (record) => audits.push(record) },
+      )
+      const res = await gateway.handle({ method, url, headers: STUDIO_REQUEST })
+      expect(res.status).toBe(502)
+      expect(JSON.parse(res.body as string)).toEqual(REDIRECT_REFUSAL)
+      expect(Object.keys(res.headers).sort()).toEqual(['content-type', 'x-e1-request-id'])
+      expect(audits.map((record) => record.status)).toEqual([502])
+
+      redirect = false
+      await gateway.handle({ method, url, headers: STUDIO_REQUEST })
+      expect(cookies).toEqual([undefined, undefined])
+    },
+  )
+
+  it('AT2: refuses an opaque redirect and a redirected caller login', async () => {
+    const opaque = devGatewayWith(() =>
+      Object.defineProperty(Response.error(), 'type', { value: 'opaqueredirect' }),
+    )
+    const [, method, url] = PROXY_ROUTES[0]
+    expect((await opaque.gateway.handle({ method, url, headers: {} })).status).toBe(502)
+
+    const login = devGatewayWith(() => redirectResponse(307))
+    const res = await login.gateway.handle({
+      method: 'POST',
+      url: '/api/studio/jderest/studio/login',
+      headers: { 'content-type': 'application/json' },
+      body: '{"username":"userA","password":"pwA"}',
+    })
+    expect(res.status).toBe(502)
+    expect(JSON.parse(res.body as string)).toEqual(REDIRECT_REFUSAL)
+    const write = await login.gateway.handle({
+      method: 'POST',
+      url: SAVE_URL,
+      headers: { 'jde-ais-auth': 'REDIRECT_TOK' },
+    })
+    expect(write.status).toBe(403)
+    expect(login.sent).toHaveLength(1)
+  })
+
+  it.each([302, 307])(
+    'AT2: never follows a real upstream %i for the dev login or a proxy route',
+    async (status) => {
+      const stolen: string[] = []
+      const evil = createServer((req, res) => {
+        stolen.push(req.url ?? '')
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ token: 'EVIL_TOK', environment: 'JDV920' }))
+      })
+      const evilOrigin = await listen(evil)
+      const upstream = createServer((_req, res) => {
+        res.writeHead(status, { location: `${evilOrigin}/steal` })
+        res.end()
+      })
+      const upstreamOrigin = await listen(upstream)
+      try {
+        const gateway = createStudioGatewayHandler({
+          upstreamBaseUrl: upstreamOrigin,
+          allowInsecureHttp: true,
+          environment: 'JDV920',
+          allowWrites: true,
+          devAuth: { username: 'BA', password: 'mock' },
+        })
+        const write = await gateway.handle({
+          method: 'POST',
+          url: SAVE_URL,
+          headers: STUDIO_REQUEST,
+          body: '{}',
+        })
+        expect(write.status).toBe(403)
+        const read = await gateway.handle({
+          method: 'GET',
+          url: '/api/studio/jderest/studio/getStudioVersion',
+          headers: {},
+        })
+        expect(read.status).toBe(502)
+        expect(read.headers['location']).toBeUndefined()
+        expect(stolen).toEqual([])
+      } finally {
+        evil.close()
+        upstream.close()
+      }
+    },
+  )
+})
+
+describe('A11-4 Studio Gateway dev-credential CSRF and loopback guard', () => {
+  async function send(request: Partial<StudioGatewayRequest>) {
+    const { gateway, sent } = devGatewayWith(loginOk)
+    const res = await gateway.handle({ method: 'POST', url: SAVE_URL, headers: {}, ...request })
+    return { status: res.status, upstream: sent.map((call) => call.url) }
+  }
+
+  it.each(PROXY_ROUTES.filter(([, method]) => method === 'POST'))(
+    'AT3: rejects a %s request without the Studio request header',
+    async (_kind, method, url) => {
+      expect(await send({ method, url })).toEqual({ status: 403, upstream: [] })
+    },
+  )
+
+  it.each<[string, Partial<StudioGatewayRequest>]>([
+    ['a wrong header value', { headers: { 'x-rondo-studio-request': '2' } }],
+    ['a cross-site fetch', { headers: { ...STUDIO_REQUEST, 'sec-fetch-site': 'cross-site' } }],
+    ['a same-site fetch', { headers: { ...STUDIO_REQUEST, 'sec-fetch-site': 'same-site' } }],
+    ['a LAN client', { headers: STUDIO_REQUEST, remoteAddress: '10.0.0.42' }],
+    ['a mapped LAN client', { headers: STUDIO_REQUEST, remoteAddress: '::ffff:10.0.0.42' }],
+  ])('AT4: rejects %s with zero upstream requests', async (_name, request) => {
+    expect(await send(request)).toEqual({ status: 403, upstream: [] })
+  })
+
+  it.each<[string | undefined, string]>([
+    ['127.0.0.1', 'same-origin'],
+    ['::1', 'same-origin'],
+    ['::ffff:127.0.0.1', 'none'],
+    [undefined, 'same-origin'],
+  ])('AT5: sends a write from %s with Sec-Fetch-Site %s', async (remoteAddress, site) => {
+    const out = await send({
+      headers: { 'x-rondo-studio-request': ' 1 ', 'Sec-Fetch-Site': site },
+      remoteAddress,
+    })
+    expect(out.status).toBe(200)
+    expect(out.upstream.at(-1)).toBe('https://ais.example.com/jderest/studio/udo/save/ORCH')
+  })
+
+  it('leaves a caller-token request outside the dev-credential guard', async () => {
+    const { gateway } = devGatewayWith(loginOk)
+    await gateway.handle({
+      method: 'POST',
+      url: '/api/studio/jderest/studio/login',
+      headers: { 'content-type': 'application/json' },
+      body: '{"username":"userA","password":"pwA"}',
+      remoteAddress: '10.0.0.42',
+    })
+    const res = await gateway.handle({
+      method: 'POST',
+      url: SAVE_URL,
+      headers: { 'jde-ais-auth': 'DV_TOK', 'sec-fetch-site': 'cross-site' },
+      remoteAddress: '10.0.0.42',
+    })
+    expect(res.status).toBe(200)
+  })
+
+  it('AT4: reads the client address from the socket before the client can disconnect', async () => {
+    const { options, sent } = devGatewayWith(loginOk)
+    const socket: { remoteAddress: string | undefined } = { remoteAddress: '10.0.0.42' }
+    const request = Object.assign(
+      new Readable({
+        read() {
+          socket.remoteAddress = undefined
+          this.push('{}')
+          this.push(null)
+        },
+      }),
+      { method: 'POST', url: SAVE_URL, headers: { 'x-rondo-studio-request': '1' }, socket },
+    )
+    const response = { statusCode: 0, setHeader: () => undefined }
+    await new Promise<void>((resolve) => {
+      createStudioConnectMiddleware(options)(
+        request as unknown as IncomingMessage,
+        Object.assign(response, { end: () => resolve() }) as unknown as ServerResponse,
+        () => resolve(),
+      )
+    })
+    expect(response.statusCode).toBe(403)
+    expect(sent).toEqual([])
   })
 })

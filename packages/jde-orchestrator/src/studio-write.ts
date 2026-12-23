@@ -649,11 +649,19 @@ function reportExpiry(
   throw error
 }
 
-function buildStudioWriteHeaders(session: StudioReadSession): Record<string, string> {
+function isSameOriginGateway(origin: string): boolean {
+  return origin === '' || origin.startsWith('/')
+}
+
+function buildStudioWriteHeaders(
+  session: StudioReadSession,
+  origin: string,
+): Record<string, string> {
   return {
     Accept: 'application/json',
     'Accept-Encoding': 'identity',
     'Content-Type': 'application/json',
+    ...(isSameOriginGateway(origin) ? { 'X-Rondo-Studio-Request': '1' } : {}),
     ...(session.token.trim() !== '' ? { 'jde-AIS-Auth': session.token } : {}),
     'jde-AIS-Auth-Device': session.deviceName?.trim() || WRITE_AUTH_DEVICE,
     ...(session.username.trim() !== '' ? { 'jde-User-Name': session.username } : {}),
@@ -676,7 +684,7 @@ async function dispatchStudioWriteJson(
     parsed = await sendAisJsonRequest({
       url: origin + path,
       label: `Studio ${path}`,
-      headers: buildStudioWriteHeaders(options.session),
+      headers: buildStudioWriteHeaders(options.session, origin),
       body,
       fetch: options.fetch,
       timeoutMs: options.timeoutMs,
@@ -1540,6 +1548,7 @@ function createStudioNotesAndImportOps(
         headers: {
           'Accept-Encoding': 'identity',
           'Content-Type': 'application/x-www-form-urlencoded',
+          ...(isSameOriginGateway(origin) ? { 'X-Rondo-Studio-Request': '1' } : {}),
           'jde-AIS-Auth': options.session.token,
           'jde-AIS-Auth-Device': deviceName,
           'jde-User-Name': options.session.username,

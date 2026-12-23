@@ -768,6 +768,39 @@ describe('Live Studio write evidence', () => {
     )
     await expect(client.exportUdoZip(['A'], true)).rejects.toThrow(/ZIP/)
   })
+  it('marks JSON writes and binary exports as Studio requests', async () => {
+    const sent: unknown[] = []
+    const client = writer(async (url, init) => {
+      sent.push(init?.headers)
+      return url.includes('/importexport/export/')
+        ? new Response(new Uint8Array([0x50, 0x4b, 3, 4]))
+        : Response.json({ success: true })
+    })
+    await client.reserveUdo('ORCH', a)
+    await client.exportUdoZip(['A'], true)
+    expect(sent).toHaveLength(2)
+    for (const headers of sent) {
+      expect(headers).toMatchObject({ 'X-Rondo-Studio-Request': '1' })
+    }
+    const directSent: unknown[] = []
+    const directClient = createStudioWriteClient({
+      readClient: reader,
+      session: {
+        endpoint: 'https://ais.example.com/jderest',
+        token: 'tok',
+        username: 'JDE_DEV',
+        environment: 'JDV920',
+        role: '*ALL',
+      },
+      fetch: async (_url, init) => {
+        directSent.push(init?.headers)
+        return Response.json({ success: true })
+      },
+    })
+    await directClient.reserveUdo('ORCH', a)
+    expect(directSent).toHaveLength(1)
+    expect(directSent[0]).not.toHaveProperty('X-Rondo-Studio-Request')
+  })
   it('honors an explicit ban on relative mounts', () => {
     expect(() => writer(undefined, { allowRelative: false })).toThrow()
   })
