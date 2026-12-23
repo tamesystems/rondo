@@ -147,10 +147,15 @@ interface OpenMoveMenu {
 
 interface CanvasInteractionState {
   openInsertKey?: string | undefined
-  dragSession?: { readonly docKey: string; readonly dispose: () => void } | undefined
+  dragSession?:
+    | { readonly docKey: string; readonly treeKey: string; readonly dispose: () => void }
+    | undefined
+  focusDirtyDuringDrag?: boolean | undefined
   stageHostEl?: HTMLElement | undefined
   stageScrollEl?: HTMLElement | undefined
   canvasEl?: HTMLElement | undefined
+  sampleEl?: HTMLDivElement | undefined
+  sampleKey?: string | undefined
   stageWidth?: number | undefined
   cardHeight?: number | undefined
   ownerSignal?: AbortSignal | undefined
@@ -1054,7 +1059,11 @@ function renderTerminalNode(
         on('focus', () => {
           if (!nodeRefEquals(ctx.ui.focusedNode, nodeRef)) {
             ctx.ui.focusedNode = nodeRef
-            ctx.onRender()
+            if (ctx.ui.dragSession === undefined) {
+              ctx.onRender()
+            } else {
+              ctx.ui.focusDirtyDuringDrag = true
+            }
           }
         }),
         // A click lands on the toggle; keep keyboard focus on the node so arrows keep working.
@@ -1148,6 +1157,7 @@ interface FlowSceneEdge {
 }
 interface FlowScene {
   readonly boxes: ReadonlyMap<string, FlowSceneBox>
+  readonly labelTexts: ReadonlyMap<string, string>
   readonly edges: readonly FlowSceneEdge[]
   readonly order: readonly string[]
   readonly size: { readonly width: number; readonly height: number }
@@ -1163,8 +1173,25 @@ interface StageElements {
   readonly elements: ReadonlyMap<string, HTMLElement>
 }
 
-function flowSceneOfLayout(layout: LayoutResult): FlowScene {
+function branchLabelTextsOfTree(tree: FlowTree): ReadonlyMap<string, string> {
+  const texts = new Map<string, string>()
+  const visit = (rows: readonly FlowTreeRow[]): void => {
+    for (const row of rows) {
+      if (row.isRule || row.trueBranch.state === 'list' || row.falseBranch.state === 'list') {
+        texts.set(`lane:${row.key}:true`, `True (${row.trueBranch.rows.length})`)
+        texts.set(`lane:${row.key}:false`, `False (${row.falseBranch.rows.length})`)
+      }
+      visit(row.trueBranch.rows)
+      visit(row.falseBranch.rows)
+    }
+  }
+  visit(tree.rows)
+  return texts
+}
+
+function flowSceneOfLayout(layout: LayoutResult, tree: FlowTree): FlowScene {
   const boxes = new Map<string, FlowSceneBox>()
+  const labelTexts = branchLabelTextsOfTree(tree)
   const bottoms = new Map<string, string>()
   const tops = new Map<string, string>()
   for (const box of layout.boxes) {
@@ -1195,11 +1222,12 @@ function flowSceneOfLayout(layout: LayoutResult): FlowScene {
   const boxesSignature = [...boxes]
     .map(([key, box]) => `${key}:${box.x},${box.y},${box.width},${box.height}`)
     .join(';')
+  const labelsSignature = [...labelTexts].map(([key, text]) => `${key}=${text}`).join(';')
   const edgesSignature = edges
     .map((edge) => `${edge.from}>${edge.to}:${edge.points.map((p) => `${p.x},${p.y}`).join(' ')}`)
     .join(';')
-  const signature = `${boxesSignature}|${edgesSignature}|${order.join(';')}|${size.width},${size.height}`
-  return { boxes, edges, order, size, signature }
+  const signature = `${boxesSignature}|${labelsSignature}|${edgesSignature}|${order.join(';')}|${size.width},${size.height}`
+  return { boxes, labelTexts, edges, order, size, signature }
 }
 
 function interpolateFlowScene(
@@ -1222,7 +1250,14 @@ function interpolateFlowScene(
       height: fromBox.height + (toBox.height - fromBox.height) * progress,
     })
   }
-  return { boxes, edges: to.edges, order: to.order, size: to.size, signature: '' }
+  return {
+    boxes,
+    labelTexts: to.labelTexts,
+    edges: to.edges,
+    order: to.order,
+    size: to.size,
+    signature: '',
+  }
 }
 
 function findStageElements(hostEl: HTMLElement): StageElements {
@@ -1309,6 +1344,21 @@ function syncStagePolylines(stage: StageElements, count: number): void {
   }
 }
 
+function syncBranchLabelTexts(stage: StageElements, labelTexts: ReadonlyMap<string, string>): void {
+  for (const [key, text] of labelTexts) {
+    const pill = stage.elements.get(key)?.querySelector<HTMLElement>('[data-branch-pill="true"]')
+    const textNode = pill?.firstChild
+    if (textNode && textNode.nodeType === 3 && textNode.nodeValue !== text) {
+      textNode.nodeValue = text
+    }
+    if (text.endsWith('(0)')) {
+      pill?.setAttribute('data-lane-empty', 'true')
+    } else {
+      pill?.removeAttribute('data-lane-empty')
+    }
+  }
+}
+
 function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { value: string }): void {
   const nextOrderKey = scene.order.join('\u001f')
   if (orderKey.value !== nextOrderKey) {
@@ -1327,6 +1377,7 @@ function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { valu
     element.style.width = `${box.width}px`
     element.style.height = `${box.height}px`
   }
+  syncBranchLabelTexts(stage, scene.labelTexts)
   stage.world.style.width = `${scene.size.width}px`
   stage.world.style.height = `${scene.size.height}px`
   stage.svg.setAttribute('width', String(scene.size.width))
@@ -1350,14 +1401,23 @@ function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { valu
 
 function createFlowReflow() {
   interface FlowReflowSession {
+    readonly stage: StageElements
     readonly baseScene: FlowScene
     readonly originScene: FlowScene
     readonly tween: RetargetableTween<FlowScene>
     readonly draggingEl: HTMLElement
+    readonly orderKey: { value: string }
+    readonly lastScene: () => FlowScene
+    showing: boolean
   }
   let session: FlowReflowSession | undefined
+  let dirty = false
   const clearDraggingMark = (current: FlowReflowSession | undefined): void => {
     current?.draggingEl.removeAttribute('data-dragging')
+    current?.stage.world.removeAttribute('data-flow-dragging')
+    if (current !== undefined) {
+      current.showing = false
+    }
   }
   return {
     begin(
@@ -1365,30 +1425,58 @@ function createFlowReflow() {
       originLayout: LayoutResult,
       baseLayout: LayoutResult,
       movingKey: string,
+      tree: FlowTree,
     ) {
       session?.tween.cancel()
       clearDraggingMark(session)
+      dirty = true
       const stage = findStageElements(hostEl)
       const draggingEl = stage.elements.get(movingKey)
       assert(draggingEl !== undefined, `Flow stage element must exist for ${movingKey}`)
-      const originScene = flowSceneOfLayout(originLayout)
-      const baseScene = flowSceneOfLayout(baseLayout)
+      const originScene = flowSceneOfLayout(originLayout, tree)
+      const baseScene = flowSceneOfLayout(baseLayout, tree)
       const orderKey = { value: baseScene.order.join('\u001f') }
+      let lastScene = baseScene
       const tween = createRetargetableTween<FlowScene>({
         initial: baseScene,
         same: (left, right) => left.signature === right.signature,
         interpolate: (from, to, progress) => interpolateFlowScene(from, to, progress, movingKey),
-        apply: (scene) => applyFlowScene(stage, scene, orderKey),
+        apply: (scene) => {
+          lastScene = scene
+          applyFlowScene(stage, scene, orderKey)
+        },
       })
       tween.snap(baseScene)
-      session = { baseScene, originScene, tween, draggingEl }
+      session = {
+        stage,
+        baseScene,
+        originScene,
+        tween,
+        draggingEl,
+        orderKey,
+        lastScene: () => lastScene,
+        showing: false,
+      }
     },
-    show(layout: LayoutResult) {
+    show(layout: LayoutResult, tree: FlowTree) {
       if (session === undefined) {
         return
       }
+      session.showing = true
       session.draggingEl.setAttribute('data-dragging', 'true')
-      session.tween.retarget(flowSceneOfLayout(layout))
+      session.stage.world.setAttribute('data-flow-dragging', 'true')
+      session.tween.retarget(flowSceneOfLayout(layout, tree))
+    },
+    reapply() {
+      if (session === undefined) {
+        return
+      }
+      session.orderKey.value = ''
+      applyFlowScene(session.stage, session.lastScene(), session.orderKey)
+      if (session.showing) {
+        session.draggingEl.setAttribute('data-dragging', 'true')
+        session.stage.world.setAttribute('data-flow-dragging', 'true')
+      }
     },
     restoreBase() {
       if (session === undefined) {
@@ -1397,6 +1485,14 @@ function createFlowReflow() {
       clearDraggingMark(session)
       session.tween.retarget(session.originScene)
     },
+    snapOrigin() {
+      if (session === undefined) {
+        return
+      }
+      clearDraggingMark(session)
+      session.tween.snap(session.originScene)
+      session = undefined
+    },
     commitBase() {
       if (session === undefined) {
         return
@@ -1404,6 +1500,12 @@ function createFlowReflow() {
       clearDraggingMark(session)
       session.tween.snap(session.baseScene)
       session = undefined
+    },
+    settle(hostEl: HTMLElement, layout: LayoutResult, tree: FlowTree) {
+      if (dirty && session === undefined && hostEl.isConnected) {
+        dirty = false
+        applyFlowScene(findStageElements(hostEl), flowSceneOfLayout(layout, tree), { value: '' })
+      }
     },
     abort() {
       if (session === undefined) {
@@ -1537,7 +1639,11 @@ function renderStageStepCard(
         on('focus', () => {
           if (!nodeRefEquals(ctx.ui.focusedNode, nodeRef)) {
             ctx.ui.focusedNode = nodeRef
-            ctx.onRender()
+            if (ctx.ui.dragSession === undefined) {
+              ctx.onRender()
+            } else {
+              ctx.ui.focusDirtyDuringDrag = true
+            }
           }
         }),
         on('pointerdown', (ev) => {
@@ -1616,9 +1722,19 @@ function renderStageInsertSlots(
   return beforeKeys.map((before, index) => {
     const key = `root:${index}`
     const box = boxesByRef.get(before ?? 'end')
-    const y = Math.max(0, (box?.y ?? 0) - 14)
+    const prevRow = index > 0 ? tree.rows[index - 1] : undefined
+    const prevHasBranches =
+      prevRow !== undefined &&
+      (prevRow.isRule ||
+        prevRow.trueBranch.state === 'list' ||
+        prevRow.falseBranch.state === 'list')
+    const y = Math.max(0, (box?.y ?? 0) - (prevHasBranches ? 21 : 17))
     return (
-      <div key={key} style={{ position: 'absolute', left: `${centerX - 9}px`, top: `${y}px` }}>
+      <div
+        key={key}
+        data-flow-insert-slot="true"
+        style={{ position: 'absolute', left: `${centerX - 9}px`, top: `${y}px` }}
+      >
         {renderFlowEdge({ kind: 'root' }, index, rootLane, before, true, ctx)}
       </div>
     )
@@ -1683,12 +1799,35 @@ function renderEmptyFlow(
   )
 }
 
-function measureSampleCard(node: HTMLDivElement, ctx: StepRenderContext): void {
-  const height = ctx.ui.cardHeight === undefined ? node.getBoundingClientRect().height : 0
+function measureSampleCard(node: HTMLDivElement, sampleKey: string, ctx: StepRenderContext): void {
+  const height = node.getBoundingClientRect().height
   if (height > 0) {
-    ctx.ui.cardHeight = height
-    ctx.onRender()
+    ctx.ui.sampleKey = sampleKey
+    if (ctx.ui.cardHeight === undefined || Math.abs(height - ctx.ui.cardHeight) > 0.5) {
+      ctx.ui.cardHeight = height
+      ctx.onRender()
+    }
   }
+}
+
+function syncSampleHeight(
+  nodesByKey: ReadonlyMap<StepKey, OrchestrationStepNode>,
+  cardWidth: number,
+  ctx: StepRenderContext,
+  queueTask: (fn: () => void) => void,
+) {
+  const steps = [...nodesByKey.values()]
+  const hasDescription = steps.some((step) => Boolean(step.description))
+  const hasErrorHandler = steps.some((step) => Boolean(step.errorHandler))
+  const sampleKey = `${hasDescription ? 1 : 0}|${hasErrorHandler ? 1 : 0}|${Math.round(cardWidth)}`
+  if (ctx.ui.sampleEl && ctx.ui.sampleKey !== sampleKey && ctx.ui.dragSession === undefined) {
+    queueTask(() => {
+      if (ctx.ui.sampleEl && ctx.ui.dragSession === undefined) {
+        measureSampleCard(ctx.ui.sampleEl, sampleKey, ctx)
+      }
+    })
+  }
+  return { hasDescription, hasErrorHandler, sampleKey }
 }
 
 function renderFlowStage(
@@ -1697,15 +1836,30 @@ function renderFlowStage(
   tree: FlowTree,
   nodesByKey: ReadonlyMap<StepKey, OrchestrationStepNode>,
   ctx: StepRenderContext,
+  queueTask: (fn: () => void) => void,
 ): RemixNode {
   const treeInfo = buildStageTreeInfo(tree)
   const boxesByRef = new Map(layout.boxes.map((box) => [stageRefKey(box.ref), box]))
+  const cardWidth = boxesByRef.get('start')?.width ?? 220
+  const { hasDescription, hasErrorHandler, sampleKey } = syncSampleHeight(
+    nodesByKey,
+    cardWidth,
+    ctx,
+    queueTask,
+  )
   const sample = (
     <div
       data-flow-card-sample="true"
       aria-hidden="true"
-      style={{ position: 'absolute', left: -10000, width: 220, visibility: 'hidden' }}
-      mix={[stageCardLayout, stepCard, ref((node: HTMLDivElement) => measureSampleCard(node, ctx))]}
+      style={{ position: 'absolute', left: -10000, width: cardWidth, visibility: 'hidden' }}
+      mix={[
+        stageCardLayout,
+        stepCard,
+        ref((node: HTMLDivElement) => {
+          ctx.ui.sampleEl = node
+          measureSampleCard(node, sampleKey, ctx)
+        }),
+      ]}
     >
       <div mix={stepTopBar}>
         <div mix={stepBadgeGroup}>
@@ -1719,14 +1873,17 @@ function renderFlowStage(
       <ToggleButton variant="bare" tabIndex={-1} pressed={false} onToggle={() => undefined}>
         <span mix={stepCardBody}>
           <span mix={stepTitle}>Sample step title</span>
-          <span mix={stepDesc}>Sample description</span>
+          {hasDescription ? <span mix={stepDesc}>Sample description</span> : null}
         </span>
       </ToggleButton>
       <div mix={stepMetaRow}>
         <span mix={metaLine}>
-          {renderFoldedPills([{ label: 'Choose a component', tone: 'warning' }], 0)}
+          {renderFoldedPills(
+            [{ label: 'Choose a component', tone: 'warning' }],
+            Math.max(0, cardWidth - 26),
+          )}
         </span>
-        {renderHandlerLine('a handler')}
+        {hasErrorHandler ? renderHandlerLine('a handler') : null}
       </div>
     </div>
   )
@@ -1767,10 +1924,8 @@ function renderFlowStage(
             return null
           }
           const { parent, arm } = labelBox.lane
-          const branch =
-            arm === 'true'
-              ? treeInfo.rowsByKey.get(parent)?.trueBranch
-              : treeInfo.rowsByKey.get(parent)?.falseBranch
+          const row = treeInfo.rowsByKey.get(parent)
+          const count = (arm === 'true' ? row?.trueBranch : row?.falseBranch)?.rows.length ?? 0
           const key = laneLabelKey(labelBox.lane)
           return (
             <span
@@ -1786,8 +1941,12 @@ function renderFlowStage(
               }}
               mix={arm === 'true' ? branchLabelTrue : branchLabelFalse}
             >
-              <span mix={branchPill}>
-                {`${arm === 'true' ? 'True' : 'False'} (${branch?.rows.length ?? 0})`}
+              <span
+                data-branch-pill="true"
+                data-lane-empty={flagAttr(count === 0)}
+                mix={branchPill}
+              >
+                {`${arm === 'true' ? 'True' : 'False'} (${count})`}
               </span>
             </span>
           )
@@ -1960,6 +2119,34 @@ function createActionMenuController(options: {
   return { beginActionMenu, chooseActionMenu }
 }
 
+function resolveDragHostEl(hostEl: HTMLElement): HTMLElement {
+  const worldEl = hostEl.querySelector<HTMLElement>('[data-flow-stage-world="true"]')
+  const rect = worldEl?.getBoundingClientRect()
+  return worldEl && rect && rect.width > 0 && rect.height > 0 ? worldEl : hostEl
+}
+
+function flowTreeStructureKey(tree: FlowTree): string {
+  const enc = (rows: readonly FlowTreeRow[]): string =>
+    rows.map((r) => `${r.key}(${enc(r.trueBranch.rows)}|${enc(r.falseBranch.rows)})`).join(',')
+  return `${tree.rootField}:${enc(tree.rows)}`
+}
+
+function finishInactiveDragSession(
+  ui: CanvasInteractionState,
+  reflow: ReturnType<typeof createFlowReflow>,
+  onRender: () => void,
+): void {
+  if (ui.dragSession === undefined) {
+    return
+  }
+  ui.dragSession = undefined
+  reflow.snapOrigin()
+  if (ui.focusDirtyDuringDrag) {
+    ui.focusDirtyDuringDrag = false
+    onRender()
+  }
+}
+
 function createCanvasStepContext(options: {
   readonly props: FlowCanvasProps
   readonly selection: CanvasSelection
@@ -1989,15 +2176,12 @@ function createCanvasStepContext(options: {
   const onBeginStepDrag: StepRenderContext['onBeginStepDrag'] =
     interactive && props.dispatch !== undefined && props.captureDocumentTicket !== undefined
       ? (stepKey, event, sourceEl) => {
+          const { dispatch, captureDocumentTicket: captureTicket, doc: docAtGrab } = props
           const hostEl = ui.stageHostEl
-          const dispatch = props.dispatch
-          const captureTicket = props.captureDocumentTicket
-          const stepIndex = props.stepIndex
-          const docAtGrab = props.doc
-          if (!hostEl || dispatch === undefined || captureTicket === undefined) {
+          if (!hostEl || !dispatch || !captureTicket) {
             return
           }
-          const tree = buildFlowTree(docAtGrab.rawSnapshot, stepIndex)
+          const tree = buildFlowTree(docAtGrab.rawSnapshot, props.stepIndex)
           const declared = declareMoves(tree, stepKey)
           if (declared.length <= 1) {
             return
@@ -2015,15 +2199,17 @@ function createCanvasStepContext(options: {
             arrangement,
           })
           const layoutInput = { metrics, arrangement, cardWidth }
-          reflow.begin(hostEl, baseLayout, layoutFlow({ tree, ...layoutInput }), stepKey)
+          reflow.begin(hostEl, baseLayout, layoutFlow({ tree, ...layoutInput }), stepKey, tree)
+          const dragHostEl = resolveDragHostEl(hostEl)
+          ui.focusDirtyDuringDrag = false
           const disposeDrag = startDeclarativeDrag({
             event,
             sourceEl,
-            hostEl,
+            hostEl: dragHostEl,
             dragKey: stepKey,
             signal: ui.ownerSignal,
             sampler: createFlowDragSampler({
-              hostEl,
+              hostEl: dragHostEl,
               dragKey: stepKey,
               zoom: () => ui.zoom / 100,
               tree,
@@ -2031,45 +2217,42 @@ function createCanvasStepContext(options: {
               metrics,
               cardWidth,
               arrangement,
-              onPrepare: () => {
-                props.workObserver?.landingPrepared?.()
-              },
+              onPrepare: () => props.workObserver?.landingPrepared?.(),
             }),
             dragSpec: d.closest(declared, { stickiness: 6 }).withFloating().whenOutside('origin'),
             zoom: () => ui.zoom / 100,
-            getScroll:
-              scrollEl === undefined
-                ? undefined
-                : () => ({ x: scrollEl.scrollLeft, y: scrollEl.scrollTop }),
             stageEl: scrollEl ?? hostEl,
             scrollEl,
             flip: false,
             onPreview: (preview) => {
-              const previewLayout = layoutFlow({ tree: preview, ...layoutInput })
               props.workObserver?.layoutComputed?.()
-              reflow.show(previewLayout)
+              reflow.show(layoutFlow({ tree: preview, ...layoutInput }), preview)
             },
             onCommit: (_preview, move) => {
               ui.dragSession = undefined
+              ui.focusDirtyDuringDrag = false
               reflow.commitBase()
               dispatch({ ticket: dragTicket, action: { kind: 'move', key: stepKey, to: move } })
             },
             onCancel: () => {
               ui.dragSession = undefined
+              ui.focusDirtyDuringDrag = false
               reflow.restoreBase()
             },
+            onEnd: () => finishInactiveDragSession(ui, reflow, onRender),
           })
           ui.dragSession = {
             docKey: `${docAtGrab.omwObjectName}\u0000${docAtGrab.sourceFingerprint}`,
+            treeKey: flowTreeStructureKey(tree),
             dispose: disposeDrag,
           }
         }
       : undefined
-  const sameSelection = (next: CanvasSelection): boolean =>
-    next.kind === selection.kind &&
-    (next.kind !== 'step' || (selection.kind === 'step' && next.key === selection.key))
   const select = (next: CanvasSelection): void => {
-    if (sameSelection(next)) {
+    if (
+      next.kind === selection.kind &&
+      (next.kind !== 'step' || (selection.kind === 'step' && next.key === selection.key))
+    ) {
       return
     }
     dispatchAction?.({ kind: 'select', to: next })
@@ -2519,10 +2702,39 @@ function createCanvasInteractionState(signal: AbortSignal): CanvasInteractionSta
   }
 }
 
+function syncDragSessionForRender(
+  ui: CanvasInteractionState,
+  docKey: string,
+  treeKey: string,
+  reflow: ReturnType<typeof createFlowReflow>,
+  queueTask: (fn: () => void) => void,
+): void {
+  if (ui.dragSession === undefined) {
+    return
+  }
+  if (ui.dragSession.docKey !== docKey) {
+    ui.dragSession.dispose()
+    ui.dragSession = undefined
+    ui.focusDirtyDuringDrag = false
+    reflow.abort()
+    return
+  }
+  if (ui.dragSession.treeKey !== treeKey) {
+    reflow.abort()
+    return
+  }
+  queueTask(() => {
+    if (ui.dragSession !== undefined) {
+      reflow.reapply()
+    }
+  })
+}
+
 export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
   const ui = createCanvasInteractionState(handle.signal)
   const onRender = () => requestRender(handle)
   const reflow = createFlowReflow()
+  const queueTask = (fn: () => void) => handle.queueTask(fn)
   handle.signal.addEventListener('abort', () => {
     reflow.abort()
   })
@@ -2530,7 +2742,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
   return () => {
     const props = handle.props
     const {
-      doc: propDoc,
+      doc,
       analysis,
       selection: propSelection,
       activeTraceStepKeys,
@@ -2539,24 +2751,15 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       onClearDryRunTrace,
     } = props
     const selection: CanvasSelection = propSelection ?? CANVAS_SELECTION_NONE
-    const stepIndex = props.stepIndex
-    const doc = propDoc
-    const docKey = `${propDoc.omwObjectName}\u0000${propDoc.sourceFingerprint}`
-    if (ui.dragSession !== undefined) {
-      if (ui.dragSession.docKey !== docKey) {
-        ui.dragSession.dispose()
-        ui.dragSession = undefined
-      }
-      reflow.abort()
-    }
-    const keyMap = stepNodeKeyMap(propDoc, stepIndex)
+    const docKey = `${doc.omwObjectName}\u0000${doc.sourceFingerprint}`
+    const baseTree = buildFlowTree(doc.rawSnapshot, props.stepIndex)
+    syncDragSessionForRender(ui, docKey, flowTreeStructureKey(baseTree), reflow, queueTask)
+    const keyMap = stepNodeKeyMap(doc, props.stepIndex)
     const keyOf = (step: OrchestrationStepNode): StepKey | undefined => keyMap.get(step)
-    const nodesByKey = buildKeyedStepNodes(propDoc, keyOf)
-    const hasDryRunTrace = (activeTraceStepKeys?.size ?? 0) > 0
+    const nodesByKey = buildKeyedStepNodes(doc, keyOf)
     const renderStats = { cards: 0 }
     const stageWidth = ui.stageWidth ?? 0
-    const baseTree = buildFlowTree(propDoc.rawSnapshot, stepIndex)
-    initializeCanvasFocus(ui, propDoc.omwObjectName, selection, baseTree)
+    initializeCanvasFocus(ui, doc.omwObjectName, selection, baseTree)
     const metrics = flowCardMetrics(ui.cardHeight)
     const arrangement = arrangementForWidth(stageWidth)
     const cardWidth = flowCardWidth({ tree: baseTree, metrics, width: stageWidth, arrangement })
@@ -2564,6 +2767,10 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       layoutFlow({ tree: baseTree, metrics, cardWidth, arrangement }),
       baseTree,
     )
+    if (ui.stageHostEl !== undefined && ui.dragSession === undefined) {
+      const hostEl = ui.stageHostEl
+      queueTask(() => reflow.settle(hostEl, layout, baseTree))
+    }
     props.workObserver?.layoutComputed?.()
     const searchMatches = findStepMatches(baseTree, nodesByKey, ui.searchQuery)
     const ctx = createCanvasStepContext({
@@ -2579,7 +2786,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       searchMatches,
       reflow,
     })
-    const renderedStage = renderFlowStage(doc, layout, baseTree, nodesByKey, ctx)
+    const renderedStage = renderFlowStage(doc, layout, baseTree, nodesByKey, ctx, queueTask)
     props.workObserver?.stageRendered?.('stage', renderStats.cards)
     return (
       <div
@@ -2610,7 +2817,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
             },
             analysis,
             highlightedVariable,
-            hasDryRunTrace,
+            hasDryRunTrace: (activeTraceStepKeys?.size ?? 0) > 0,
             zoom: ui.zoom,
             search: renderStepSearch(ui, searchMatches, onRender),
             onChangeZoom: (next) => {
@@ -2912,6 +3119,7 @@ const cardInspectBtn = css({
   fontFamily: 'inherit',
   '&:hover': { borderColor: color.brand, color: color.brand, background: color.brandTint },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '@container (max-width: 300px)': { display: 'none' },
 })
 const cardMiniBtn = css({
   appearance: 'none',
@@ -3000,6 +3208,7 @@ const cardMiniDangerBtn = css({
   '&:hover': { borderColor: color.danger, background: color.dangerRow },
 })
 const stepCard = css({
+  containerType: 'inline-size',
   boxSizing: 'border-box',
   textAlign: 'left',
   width: '100%',
@@ -3008,6 +3217,7 @@ const stepCard = css({
   overflow: 'hidden',
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
+  alignContent: 'start',
   gap: '5px',
   padding: '10px 12px',
   borderRadius: '8px',
@@ -3019,9 +3229,11 @@ const stepCard = css({
   transition: 'border-color 120ms ease, box-shadow 120ms ease, opacity 120ms ease',
   '&:hover': { borderColor: color.brand },
   '&[data-dragging="true"]': {
-    opacity: 0.25,
     borderStyle: 'dashed',
     borderColor: color.brand,
+    background: color.brandTint,
+    boxShadow: 'none',
+    '& > *': { opacity: 0.25 },
   },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
@@ -3096,6 +3308,11 @@ const branchPill = css({
   border: '1px solid currentColor',
   background: color.surface,
   whiteSpace: 'nowrap',
+  '&[data-lane-empty]': {
+    borderStyle: 'dashed',
+    background: 'transparent',
+    opacity: 0.8,
+  },
 })
 const stageContent = css({
   display: 'grid',
@@ -3106,6 +3323,11 @@ const stageContent = css({
 const stageWorld = css({
   position: 'relative',
   margin: '0 auto',
+  '&[data-flow-dragging="true"] [data-flow-insert-slot="true"]': {
+    opacity: 0,
+    visibility: 'hidden',
+    pointerEvents: 'none',
+  },
 })
 const stageCardLayout = css({
   '& div': { flexWrap: 'nowrap', minWidth: 0, overflow: 'hidden' },
@@ -3144,6 +3366,7 @@ const edgeInteractiveWrap = css({
   borderRadius: '6px',
 })
 const edgePlusBtn = css({
+  position: 'relative',
   appearance: 'none',
   width: '18px',
   height: '18px',
@@ -3160,6 +3383,7 @@ const edgePlusBtn = css({
   cursor: 'pointer',
   fontFamily: 'inherit',
   opacity: 0.72,
+  '&::before': { content: '""', position: 'absolute', inset: '-4px' },
   '&:hover': {
     opacity: 1,
     borderColor: color.brand,

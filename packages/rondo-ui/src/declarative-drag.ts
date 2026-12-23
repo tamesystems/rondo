@@ -107,9 +107,24 @@ function createFloatingClone(sourceEl: HTMLElement, rect: DOMRect, zoom: number)
   const clone = sourceEl.cloneNode(true) as HTMLElement
   clone.removeAttribute('id')
   clone.removeAttribute('data-drag-id')
+  clone.removeAttribute('data-dragging')
   for (const child of clone.querySelectorAll('[id]')) {
     child.removeAttribute('id')
   }
+  const unscaledWidth = rect.width / zoom
+  const unscaledHeight = rect.height / zoom
+  Object.assign(clone.style, {
+    position: 'relative',
+    left: '',
+    top: '',
+    right: '',
+    bottom: '',
+    margin: '0',
+    transform: '',
+    boxSizing: 'border-box',
+    width: '100%',
+    height: unscaledHeight > 0 ? '100%' : '',
+  })
   const wrapper = document.createElement('div')
   wrapper.setAttribute('data-drag-floating', 'true')
   wrapper.setAttribute('data-drag-pending', 'true')
@@ -117,16 +132,17 @@ function createFloatingClone(sourceEl: HTMLElement, rect: DOMRect, zoom: number)
     position: 'fixed',
     left: `${rect.left}px`,
     top: `${rect.top}px`,
-    width: `${rect.width / zoom}px`,
+    width: `${unscaledWidth}px`,
+    ...(unscaledHeight > 0 ? { height: `${unscaledHeight}px` } : {}),
     margin: '0',
-    padding: '4px',
+    padding: '0',
     borderRadius: '8px',
     background: color.surface,
     color: color.text,
     fontFamily: font.family,
     fontSize: density.bodyFontSize,
     lineHeight: '1.45',
-    boxShadow: `${elevation.lg}, 0 0 0 2px ${color.brandHover}`,
+    boxShadow: `${elevation.lg}, 0 0 0 1px ${color.brandHover}`,
     pointerEvents: 'none',
     zIndex: String(zIndex.popover),
     transform: `scale(${zoom * 1.015})`,
@@ -335,6 +351,7 @@ export interface DragChoiceOptions<M, S> {
   readonly onPreview: (state: S, activeDragKey: string) => void
   readonly onCommit: (state: S, move: M) => void
   readonly onCancel: () => void
+  readonly onEnd?: (() => void) | undefined
   readonly flip?: boolean | undefined
   readonly signal?: AbortSignal | undefined
 }
@@ -356,6 +373,7 @@ interface InternalDragOptions<M, S> {
   readonly onPreview: (state: S, activeDragKey: string) => void
   readonly onCommit: (state: S, move: M) => void
   readonly onCancel: () => void
+  readonly onEnd: (() => void) | undefined
   readonly flip: boolean
   readonly signal: AbortSignal | undefined
 }
@@ -775,6 +793,7 @@ class DragRuntime<S, M> {
     if (!complete || map === undefined) {
       this.send({ type: 'SAMPLED', ok: false })
       this.cleanup()
+      this.config.onEnd?.()
       return
     }
     this.landings = map
@@ -797,6 +816,7 @@ class DragRuntime<S, M> {
     if (wasStarted && notify) {
       this.config.onCancel()
     }
+    this.config.onEnd?.()
   }
 
   private readonly onMove = (moveEvent: PointerEvent): void => {
@@ -814,6 +834,7 @@ class DragRuntime<S, M> {
       }
       if (readZoom(this.config.zoom) !== this.zoomAtStart) {
         this.cleanup()
+        this.config.onEnd?.()
         return
       }
       const inside = this.insideStage(point)
@@ -891,6 +912,7 @@ class DragRuntime<S, M> {
     const published = this.hasPublishedPreview
     this.cleanup()
     this.completeRelease(wasStarted, inside, published, commit)
+    this.config.onEnd?.()
   }
 
   private readonly onCancelEvent = (): void => {
@@ -929,6 +951,7 @@ export function startDeclarativeDrag<M, S>(opts: DragChoiceOptions<M, S>): () =>
     onPreview: opts.onPreview,
     onCommit: opts.onCommit,
     onCancel: opts.onCancel,
+    onEnd: opts.onEnd,
     flip: opts.flip ?? true,
     signal: opts.signal,
   })

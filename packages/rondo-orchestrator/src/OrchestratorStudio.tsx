@@ -5935,6 +5935,7 @@ const centerPane = css({
   padding: '12px 16px',
   background: color.surfaceSubtle,
   overflowY: 'auto',
+  scrollbarGutter: 'stable',
   minWidth: 0,
   minHeight: 0,
 })

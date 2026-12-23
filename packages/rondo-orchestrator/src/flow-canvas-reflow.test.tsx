@@ -1125,6 +1125,123 @@ describe('R12 slice 11b Flow live reflow', () => {
     }
     flow.dispose()
   })
+
+  it('anchors drag coordinates to stage world when centered and offset by -termTrim', async () => {
+    const opened = crossBranchDoc()
+    const { dragKey, falseTarget } = crossBranchTargets(opened)
+    const draft = viewOrchestrationDraft(opened)
+    const baseTree = buildFlowTree(draft.rawSnapshot, opened.stepIndex)
+    const baseLayout = layoutForTree(baseTree)
+    const stepTBox = layoutBoxes(baseLayout).get(dragKey)
+    expect(stepTBox).toBeDefined()
+    if (stepTBox === undefined) {
+      return
+    }
+    const worldLeft = 220
+    const worldTop = 125
+    const hostLeft = 100
+    const hostTop = 253
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.getAttribute('data-flow-stage-scroll') === 'true') {
+        return makeRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT)
+      }
+      if (this.getAttribute('data-flow-stage-host') === 'true') {
+        return makeRect(hostLeft, hostTop, STAGE_WIDTH, STAGE_HEIGHT)
+      }
+      if (this.getAttribute('data-flow-stage-world') === 'true') {
+        return makeRect(worldLeft, worldTop, baseLayout.size.width, baseLayout.size.height)
+      }
+      if (this.getAttribute('data-drag-id') === dragKey) {
+        return makeRect(
+          worldLeft + stepTBox.x,
+          worldTop + stepTBox.y,
+          stepTBox.width,
+          stepTBox.height,
+        )
+      }
+      return makeRect(0, 0, 0, 0)
+    })
+    const flow = await mountFlow(opened, 'step-t', { stubGeometry: false })
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+    expect(card).not.toBeNull()
+    const grabClientX = worldLeft + stepTBox.x + 40
+    const grabClientY = worldTop + stepTBox.y + 20
+    card?.dispatchEvent(pointerEvent('pointerdown', grabClientX, grabClientY))
+    // Small move (+20, -10) must stay on origin and never jump 128px upward.
+    window.dispatchEvent(pointerEvent('pointermove', grabClientX + 20, grabClientY - 10))
+    flow.flush()
+    expect(card?.getAttribute('data-dragging')).toBe('true')
+    const world = flow.container.querySelector<HTMLElement>('[data-flow-stage-world="true"]')
+    expect(world?.getAttribute('data-flow-dragging')).toBe('true')
+    const afterSmallMove = renderedBoxes(flow.container).get(dragKey)
+    expect(afterSmallMove?.x).toBeCloseTo(stepTBox.x, 2)
+    expect(afterSmallMove?.y).toBeCloseTo(stepTBox.y, 2)
+    // Moving to the False branch coordinates relative to worldLeft/worldTop previews & commits.
+    const falseBox = layoutBoxes(layoutForTree(falseTarget.candidate.state())).get(dragKey)
+    expect(falseBox).toBeDefined()
+    if (falseBox !== undefined) {
+      const targetX = worldLeft + falseBox.x + 40
+      const targetY = worldTop + falseBox.y + 20
+      window.dispatchEvent(pointerEvent('pointermove', targetX, targetY))
+      flow.flush()
+      const truePill = flow.container.querySelector('[data-lane-label="true"] [data-branch-pill]')
+      const falsePill = flow.container.querySelector('[data-lane-label="false"] [data-branch-pill]')
+      expect(truePill?.textContent).toBe('True (0)')
+      expect(falsePill?.textContent).toBe('False (2)')
+      window.dispatchEvent(pointerEvent('pointerup', targetX, targetY))
+      flow.flush()
+      expect(flow.commands).toHaveLength(1)
+      expect(flow.commands[0]?.action).toEqual({
+        kind: 'move',
+        key: dragKey,
+        to: falseTarget.candidate.move,
+      })
+    }
+    expect(world?.getAttribute('data-flow-dragging')).toBeNull()
+    flow.dispose()
+  })
+
+  it('keeps live reflow active when grabbing an unfocused card and browser focus fires after pointerdown', async () => {
+    const opened = crossBranchDoc()
+    const { dragKey, falseTarget } = crossBranchTargets(opened)
+    const flow = await mountFlow(opened, 'step-t')
+    const startEl = flow.container.querySelector<HTMLElement>('[data-flow-node="start"]')
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+    expect(startEl).not.toBeNull()
+    expect(card).not.toBeNull()
+    startEl?.dispatchEvent(new FocusEvent('focus', { bubbles: false }))
+    flow.flush()
+
+    card?.dispatchEvent(pointerEventAtOrigin())
+    // Simulate real browser focusing the grabbed unfocused card right after pointerdown.
+    card?.dispatchEvent(new FocusEvent('focus', { bubbles: false }))
+    flow.flush()
+
+    window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
+    flow.flush()
+    expect(card?.getAttribute('data-dragging')).toBe('true')
+    expect(
+      flow.container
+        .querySelector('[data-flow-stage-world="true"]')
+        ?.getAttribute('data-flow-dragging'),
+    ).toBe('true')
+    const truePill = flow.container.querySelector('[data-lane-label="true"] [data-branch-pill]')
+    const falsePill = flow.container.querySelector('[data-lane-label="false"] [data-branch-pill]')
+    expect(truePill?.textContent).toBe('True (0)')
+    expect(falsePill?.textContent).toBe('False (2)')
+
+    window.dispatchEvent(pointerEvent('pointerup', falseTarget.point.x, falseTarget.point.y))
+    flow.flush()
+    expect(flow.commands).toHaveLength(1)
+    expect(flow.commands[0]?.action).toEqual({
+      kind: 'move',
+      key: dragKey,
+      to: falseTarget.candidate.move,
+    })
+    flow.dispose()
+  })
 })
 
 function originPointFor(opened: OrchestrationWorkbenchDoc): Point {

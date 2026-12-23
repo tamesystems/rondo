@@ -736,4 +736,114 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
       { numRuns: 80, seed: 20261215 },
     )
   })
+
+  it.each([0.85, 1, 1.15] as const)(
+    'resets absolute inline positioning on floating clones and sizes wrapper at zoom %s',
+    async (zoom) => {
+      const host = document.createElement('div')
+      const source = document.createElement('article')
+      source.setAttribute('data-drag-id', 'drag-key')
+      source.setAttribute('data-dragging', 'true')
+      Object.assign(source.style, {
+        position: 'absolute',
+        left: '407px',
+        top: '340px',
+        right: '12px',
+        bottom: '8px',
+        margin: '16px',
+        transform: 'translate3d(10px, 20px, 0)',
+        width: '391px',
+        height: '140px',
+      })
+      source.textContent = 'Post the transfer'
+      host.append(source)
+      document.body.append(host)
+      const sourceRect = makeRect(200, 180, 391 * zoom, 140 * zoom)
+      vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 1000, 800))
+      vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(sourceRect)
+      const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
+        { id: 'origin', label: 'Origin', move: null, state: () => 'origin' },
+        { id: 'moved', label: 'Moved', move: { id: 'moved' }, state: () => 'moved' },
+      ]
+      const onEnd = vi.fn()
+      startDeclarativeDrag({
+        event: pointerEvent('pointerdown', 240, 210),
+        sourceEl: source,
+        hostEl: host,
+        dragKey: 'drag-key',
+        candidates,
+        sampler: {
+          prepare: () =>
+            Promise.resolve(
+              new Map([
+                ['origin', { x: 240, y: 210 }],
+                ['moved', { x: 600, y: 210 }],
+              ]),
+            ),
+        },
+        dragSpec: d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin'),
+        zoom,
+        onPreview: vi.fn(),
+        onCommit: vi.fn(),
+        onCancel: vi.fn(),
+        onEnd,
+      })
+      window.dispatchEvent(pointerEvent('pointermove', 260, 210))
+      const floating = document.querySelector<HTMLElement>('[data-drag-floating="true"]')
+      expect(floating).not.toBeNull()
+      expect(Number.parseFloat(floating!.style.width)).toBeCloseTo(391, 2)
+      expect(Number.parseFloat(floating!.style.height)).toBeCloseTo(140, 2)
+      expect(floating!.style.padding).toBe('0px')
+      const clone = floating!.firstElementChild as HTMLElement
+      expect(clone).not.toBeNull()
+      expect(clone.style.position).toBe('relative')
+      expect(clone.style.left).toBe('')
+      expect(clone.style.top).toBe('')
+      expect(clone.style.right).toBe('')
+      expect(clone.style.bottom).toBe('')
+      expect(clone.style.margin).toBe('0px')
+      expect(clone.style.transform).toBe('')
+      expect(clone.style.width).toBe('100%')
+      expect(clone.style.height).toBe('100%')
+      expect(clone.getAttribute('data-dragging')).toBeNull()
+      expect(clone.getAttribute('data-drag-id')).toBeNull()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushMicrotasks()
+      expect(onEnd).toHaveBeenCalledTimes(1)
+      expectClean(ledger)
+      host.remove()
+    },
+  )
+
+  it('calls onEnd on click below threshold so callers can clear drag session state', () => {
+    const onEnd = vi.fn()
+    const host = document.createElement('div')
+    const source = document.createElement('button')
+    source.setAttribute('data-drag-id', 'drag-key')
+    host.append(source)
+    document.body.append(host)
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 600, 200))
+    vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 200, 60))
+    const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
+      { id: 'origin', label: 'Origin', move: null, state: () => 'origin' },
+      { id: 'moved', label: 'Moved', move: { id: 'moved' }, state: () => 'moved' },
+    ]
+    startDeclarativeDrag({
+      event: pointerEvent('pointerdown', 50, 30),
+      sourceEl: source,
+      hostEl: host,
+      dragKey: 'drag-key',
+      candidates,
+      sampler: { prepare: () => Promise.resolve(new Map()) },
+      dragSpec: d.closest(candidates).withFloating(),
+      onPreview: vi.fn(),
+      onCommit: vi.fn(),
+      onCancel: vi.fn(),
+      onEnd,
+    })
+    window.dispatchEvent(pointerEvent('pointerup', 51, 30))
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    expectClean(ledger)
+    host.remove()
+  })
 })
