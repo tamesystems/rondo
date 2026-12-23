@@ -1,6 +1,6 @@
 import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
-import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
+import { browseResponse, createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { buildSessionExecutionEnvelope } from './execution-envelope.ts'
@@ -40,11 +40,20 @@ interface FakeBackendOptions {
   readonly failPublish?: boolean
   readonly tamperPublishReadback?: boolean
   readonly tamperRollbackReadback?: boolean
+  readonly skipPublishCatalogRow?: boolean
+  readonly skipRollbackCatalogRow?: boolean
+  readonly staleCatalogMoKey?: string
+}
+
+interface FakeCatalogRow {
+  version: string
+  mediaObjectKey: string
 }
 
 function handleFakePublish(
   inputs: Record<string, string>,
   media: Map<string, string>,
+  rows: Map<string, FakeCatalogRow>,
   options: FakeBackendOptions,
 ): unknown {
   if (options.failPublish === true) {
@@ -58,12 +67,19 @@ function handleFakePublish(
   if (options.tamperPublishReadback === true) {
     media.set(`${stackId}_v${version}`, json.replace('Guarantee Stack', 'Tampered Stack'))
   }
+  if (options.skipPublishCatalogRow !== true) {
+    rows.set(stackId, {
+      version,
+      mediaObjectKey: options.staleCatalogMoKey ?? `${stackId}_v${version}`,
+    })
+  }
   return { jde__status: 'SUCCESS' }
 }
 
 function handleFakeRollback(
   inputs: Record<string, string>,
   media: Map<string, string>,
+  rows: Map<string, FakeCatalogRow>,
   options: FakeBackendOptions,
 ): unknown {
   const stackId = inputs['STACK_ID'] ?? ''
@@ -75,27 +91,48 @@ function handleFakeRollback(
   if (options.tamperRollbackReadback === true) {
     media.set(stackId, 'tampered')
   }
+  if (options.skipRollbackCatalogRow !== true) {
+    rows.set(stackId, {
+      version: targetVersion,
+      mediaObjectKey: options.staleCatalogMoKey ?? `${stackId}_v${targetVersion}`,
+    })
+  }
   return { jde__status: 'SUCCESS' }
 }
 
 function createCatalogBackend(options: FakeBackendOptions = {}) {
   const media = new Map<string, string>()
+  const rows = new Map<string, FakeCatalogRow>()
   const calls: { readonly name: string; readonly inputs: Record<string, string> }[] = []
   const fake = createFakeOrchestrationClient((call) => {
     const inputs = readInputs(call)
     calls.push({ name: call.orchestration, inputs })
     if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration) {
-      return handleFakePublish(inputs, media, options)
+      return handleFakePublish(inputs, media, rows, options)
     }
     if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration) {
-      return handleFakeRollback(inputs, media, options)
+      return handleFakeRollback(inputs, media, rows, options)
     }
     if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration) {
       return { text: media.get(inputs['NAME'] ?? '') ?? '' }
     }
+    if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackListOrchestration) {
+      return browseResponse(
+        DEFAULT_STACK_CATALOG_CONFIG.stackListForm,
+        [...rows.entries()].map(([id, row]) => ({
+          F55STACKS_KY: id,
+          F55STACKS_DL01: SPEC.meta.title,
+          F55STACKS_CAT: 'Operations',
+          F55STACKS_OBNM: row.mediaObjectKey,
+          F55STACKS_MODE: 'QUERY',
+          F55STACKS_STAT: 'PUBLISHED',
+          F55STACKS_VER: row.version,
+        })),
+      )
+    }
     return {}
   })
-  return { media, calls, client: fake.client }
+  return { media, rows, calls, client: fake.client }
 }
 
 function publishOptions(
@@ -478,5 +515,73 @@ describe('Studio catalog publish/rollback guarantees (R9-B)', () => {
       const unverifiedRes = await verifySignedStackEnvelope(signedEnvelope, options)
       expect(unverifiedRes.ok).toBe(false)
     }
+  })
+
+  it('settles publish and rollback to unknown and retains blocking claim when F55STACKS catalog row stays stale', async () => {
+    // Publish partial commit: Media Object v2.0.0 is written, but F55STACKS still points to v1.0.0.
+    const pubBackend = createCatalogBackend({ skipPublishCatalogRow: true })
+    const v1Json = JSON.stringify(SPEC)
+    pubBackend.media.set(SPEC.meta.id, v1Json)
+    pubBackend.media.set(`${SPEC.meta.id}_v1.0.0`, v1Json)
+    pubBackend.rows.set(SPEC.meta.id, {
+      version: '1.0.0',
+      mediaObjectKey: `${SPEC.meta.id}_v1.0.0`,
+    })
+    const pubStore = createMemoryJournalStore({ durability: 'strict' })
+
+    const partialPublish = await publishJdeStackSpec(
+      pubBackend.client,
+      { ...SPEC, meta: { ...SPEC.meta, title: 'Guarantee Stack v2' } },
+      publishOptions(pubBackend.client, {
+        version: '2.0.0',
+        journalStore: pubStore,
+        reviewedLiveText: v1Json,
+      }),
+    )
+    expect(partialPublish.status).toBe('unknown')
+    expect(partialPublish.message).toMatch(/F55STACKS.*1\.0\.0.*2\.0\.0/i)
+    expect(partialPublish.token).toBeDefined()
+    expect(await pubStore.read(partialPublish.token!.scopeKey)).toMatchObject({
+      status: 'uncertain',
+    })
+
+    // Rollback partial commit: active Media Object reverts to v1.0.0, but F55STACKS still points to v2.0.0.
+    const rbBackend = createCatalogBackend({ skipRollbackCatalogRow: true })
+    const v2Json = JSON.stringify({ ...SPEC, meta: { ...SPEC.meta, title: 'Guarantee Stack v2' } })
+    rbBackend.media.set(`${SPEC.meta.id}_v1.0.0`, v1Json)
+    rbBackend.media.set(`${SPEC.meta.id}_v2.0.0`, v2Json)
+    rbBackend.media.set(SPEC.meta.id, v2Json)
+    rbBackend.rows.set(SPEC.meta.id, { version: '2.0.0', mediaObjectKey: `${SPEC.meta.id}_v2.0.0` })
+    const rbStore = createMemoryJournalStore({ durability: 'strict' })
+
+    const partialRollback = await rollbackJdeStackVersion(
+      rbBackend.client,
+      rollbackOptions({
+        targetVersion: '1.0.0',
+        journalStore: rbStore,
+        reviewedLiveText: v2Json,
+      }),
+    )
+    expect(partialRollback.status).toBe('unknown')
+    expect(partialRollback.message).toMatch(/F55STACKS.*2\.0\.0.*1\.0\.0/i)
+    expect(partialRollback.token).toBeDefined()
+    expect(await rbStore.read(partialRollback.token!.scopeKey)).toMatchObject({
+      status: 'uncertain',
+    })
+
+    // Stale MO pointer on F55STACKS (version updated to 2.0.0, but MO pointer still points to v1.0.0).
+    const pointerBackend = createCatalogBackend({ staleCatalogMoKey: `${SPEC.meta.id}_v1.0.0` })
+    pointerBackend.media.set(SPEC.meta.id, v1Json)
+    pointerBackend.media.set(`${SPEC.meta.id}_v1.0.0`, v1Json)
+    const pointerResult = await publishJdeStackSpec(
+      pointerBackend.client,
+      { ...SPEC, meta: { ...SPEC.meta, title: 'Guarantee Stack v2' } },
+      publishOptions(pointerBackend.client, {
+        version: '2.0.0',
+        reviewedLiveText: v1Json,
+      }),
+    )
+    expect(pointerResult.status).toBe('unknown')
+    expect(pointerResult.message).toMatch(/F55STACKS.*Media Object/i)
   })
 })

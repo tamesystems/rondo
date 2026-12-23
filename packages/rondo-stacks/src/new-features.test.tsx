@@ -194,6 +194,21 @@ describe('StackSession drawer, inline cell edit, live lookup, email, and lint ru
   it('publishes valid specs to Mode A catalog and blocks specs with lint errors', async () => {
     const media = new Map<string, string>()
     const calls: Array<{ name: string; payload: unknown }> = []
+    const stackList = () => {
+      const id = media.get('__id') ?? ''
+      const ver = media.get('__ver') ?? ''
+      const rowset = id
+        ? [
+            {
+              F55STACKS_KY: id,
+              F55STACKS_OBNM: `${id}_v${ver}`,
+              F55STACKS_VER: ver,
+              F55STACKS_STAT: 'PUBLISHED',
+            },
+          ]
+        : []
+      return { ServiceRequest1: { fs_DATABROWSE_F55STACKS: { data: { gridData: { rowset } } } } }
+    }
     const { client } = createFakeOrchestrationClient((call) => {
       calls.push({ name: call.orchestration, payload: call.payload })
       const inputs = (call.payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
@@ -202,10 +217,15 @@ describe('StackSession drawer, inline cell edit, live lookup, email, and lint ru
         const json = byName.SPEC_JSON ?? ''
         media.set(`${byName.STACK_ID}_v${byName.VERSION}`, json)
         media.set(byName.STACK_ID ?? '', json)
+        media.set('__ver', byName.VERSION ?? '')
+        media.set('__id', byName.STACK_ID ?? '')
         return { jde__status: 'SUCCESS' }
       }
       if (call.orchestration === 'E1STACKS_ORCH_GETSPEC') {
         return { text: media.get(byName.NAME ?? '') ?? '' }
+      }
+      if (call.orchestration === 'E1STACKS_ORCH_STACKLIST') {
+        return stackList()
       }
       return { jde__status: 'SUCCESS', jde__simpleMessage: 'OK' }
     })

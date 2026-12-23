@@ -56,12 +56,14 @@ function readInputValues(call: { readonly payload?: unknown }): Readonly<Record<
 
 function createFakeMediaObjectBackend() {
   const mediaObjects = new Map<string, string>()
+  let publishedVersion = ''
   const fake = createFakeOrchestrationClient((call) => {
     const byName = readInputValues(call)
     if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration) {
       const stackId = byName['STACK_ID'] ?? ''
       const version = byName['VERSION'] ?? ''
       const json = byName['SPEC_JSON'] ?? ''
+      publishedVersion = version
       mediaObjects.set(stackId, json)
       if (version !== '') {
         mediaObjects.set(`${stackId}_v${version}`, json)
@@ -82,6 +84,8 @@ function createFakeMediaObjectBackend() {
           F55STACKS_CAT: 'Operations',
           F55STACKS_OBNM: SPEC.meta.id,
           F55STACKS_MODE: 'QUERY',
+          F55STACKS_STAT: 'PUBLISHED',
+          F55STACKS_VER: publishedVersion,
         },
       ])
     }

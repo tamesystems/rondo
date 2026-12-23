@@ -507,3 +507,70 @@ test('J3 negative control: missing rollback target sends zero rollback dispatch 
     await world.close()
   }
 })
+
+test('J3 negative control: partial-commit publish leaves F55STACKS stale, settles to unknown, and blocks blind retry', async ({
+  browser,
+}) => {
+  const world = await createWorld({
+    dist: { studio: STUDIO_DIST, player: PLAYER_DIST },
+    environment: 'JPY920',
+    userId: 'J3_OPERATOR',
+    role: '*ALL',
+    trust: {
+      version: 1,
+      publicKeys: { 'py-neg-key': NEGATIVE_PUBLIC_KEY_HEX },
+      allowedEnvironments: ['JPY920'],
+    },
+  })
+  const rev1Spec = buildJ3StackSpec(1)
+  const rev1SignedJson = JSON.stringify(signEd25519Envelope(rev1Spec, '1.0.0', 'JPY920'))
+  world.state.seedPublishedStack({
+    stackId: STACK_ID,
+    title: 'J3 Stock Rev 1',
+    role: '*ALL',
+    version: '1.0.0',
+    specBytes: rev1SignedJson,
+  })
+  world.armFault({ kind: 'partial-catalog-commit', path: PUBLISH_ORCH })
+  const rev2Spec = buildJ3StackSpec(2)
+  const studioContext = await browser.newContext()
+  try {
+    const studioPage = await studioContext.newPage()
+    const studioApp = studioPage.frameLocator('#e1-classic-page')
+    await studioPage.goto(
+      world.jasUrl('studio', {
+        environment: 'JPY920',
+        userId: 'J3_PUBLISHER',
+        role: '*ALL',
+      }),
+    )
+    await importStackBuffer(studioApp, rev2Spec, 'J3 Stock Rev 2')
+    const dialog = await openPromoteDialog(studioApp, 'J3 Stock Rev 2')
+    await dialog.locator('#promo-version').fill('2.0.0')
+    await dialog.getByRole('button', { name: 'Evaluate plan' }).click()
+    await expect(dialog.getByText('Ready to promote')).toBeVisible()
+    const sincePartial = world.wireLog.length
+    await dialog.getByRole('button', { name: 'Promote to PY' }).click()
+    await expect(dialog.getByText('Promotion unconfirmed')).toBeVisible()
+    expect(
+      world.wireLog.filter(
+        (event) =>
+          event.seq > sincePartial && event.kind === 'accept' && event.path === PUBLISH_ORCH,
+      ),
+    ).toHaveLength(1)
+
+    // Blind retry while the partial-commit claim is unresolved must be refused with zero extra publish calls.
+    await dialog.getByRole('button', { name: 'Promote to PY' }).click()
+    await expect(dialog.getByText('Promotion failed')).toBeVisible()
+    expect(
+      world.wireLog.filter(
+        (event) =>
+          event.seq > sincePartial && event.kind === 'accept' && event.path === PUBLISH_ORCH,
+      ),
+    ).toHaveLength(1)
+    world.assertNoViolations()
+  } finally {
+    await studioContext.close()
+    await world.close()
+  }
+})

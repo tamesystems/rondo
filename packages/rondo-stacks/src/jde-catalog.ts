@@ -113,6 +113,7 @@ export type PublishStackOptions = PublishStackBaseOptions & CatalogJournalPort
 interface RollbackStackBaseOptions {
   readonly stackId: string
   readonly targetVersion: string
+  readonly role?: string | undefined
   readonly reason?: string | undefined
   readonly environment?: string | undefined
   readonly orchestrationName?: string | undefined
@@ -674,23 +675,90 @@ async function verifyReviewedLiveOrFail(options: {
   return undefined
 }
 
-async function verifyCatalogReadback(options: {
+async function readAndCompareCatalogBytes(options: {
   readonly client: OrchestrationClient
+  readonly key: string
+  readonly expectedText: string
+  readonly scopeTag: 'publish' | 'rollback'
+  readonly config: StackCatalogConfig
+  readonly subject: string
+}): Promise<string | undefined> {
+  let actualText: string | null
+  try {
+    actualText = await readCatalogText(options.client, options.key, options.config)
+  } catch (caught: unknown) {
+    return `EnterpriseOne acknowledged the catalog ${options.scopeTag}, but reading ${options.subject} failed: ${errorDetail(caught)}. Verify in JD Edwards before retrying.`
+  }
+  if (actualText !== options.expectedText) {
+    return `EnterpriseOne acknowledged the catalog ${options.scopeTag}, but ${options.subject} did not match the bytes written. Verify in JD Edwards before retrying.`
+  }
+  return undefined
+}
+
+async function verifyCatalogRowReadback(options: {
+  readonly client: OrchestrationClient
+  readonly stackId: string
   readonly readbackKey: string
+  readonly expectedVersion: string
+  readonly readbackRole: string
   readonly expectedText: string
   readonly scopeTag: 'publish' | 'rollback'
   readonly config: StackCatalogConfig
 }): Promise<string | undefined> {
-  let actualText: string | null
-  try {
-    actualText = await readCatalogText(options.client, options.readbackKey, options.config)
-  } catch (caught: unknown) {
-    return `EnterpriseOne acknowledged the catalog ${options.scopeTag}, but reading the stack back failed: ${errorDetail(caught)}. Verify in JD Edwards before retrying.`
+  const { client, stackId, readbackKey, expectedVersion, readbackRole, expectedText, scopeTag } =
+    options
+  const listed = await loadStacksForRole(toReadOnlyClient(client), readbackRole, options.config)
+  if (!listed.ok) {
+    return `EnterpriseOne acknowledged the catalog ${scopeTag}, but verifying the Player catalog (F55STACKS) failed: ${listed.warning}. Verify in JD Edwards before retrying.`
   }
-  if (actualText === options.expectedText) {
+  const row = listed.entries.find((entry) => entry.id === stackId)
+  if (row === undefined) {
+    return `EnterpriseOne acknowledged the catalog ${scopeTag}, but "${stackId}" is missing from the Player catalog (F55STACKS). Verify in JD Edwards before retrying.`
+  }
+  const rowVersion = row.version?.trim() ?? ''
+  if (rowVersion !== expectedVersion) {
+    return `EnterpriseOne acknowledged the catalog ${scopeTag}, but the Player catalog (F55STACKS) reports version "${rowVersion || 'unknown'}" instead of "${expectedVersion}". Verify in JD Edwards before retrying.`
+  }
+  const expectedVersionKey = `${stackId}_v${expectedVersion}`
+  if (row.mediaObjectKey !== expectedVersionKey && row.mediaObjectKey !== stackId) {
+    return `EnterpriseOne acknowledged the catalog ${scopeTag}, but the Player catalog (F55STACKS) points to Media Object "${row.mediaObjectKey}" instead of "${expectedVersionKey}". Verify in JD Edwards before retrying.`
+  }
+  if (row.mediaObjectKey === readbackKey) {
     return undefined
   }
-  return `EnterpriseOne acknowledged the catalog ${options.scopeTag}, but the stack read back did not match the bytes written. Verify in JD Edwards before retrying.`
+  return readAndCompareCatalogBytes({
+    client,
+    key: row.mediaObjectKey,
+    expectedText,
+    scopeTag,
+    config: options.config,
+    subject: `the Player catalog Media Object "${row.mediaObjectKey}"`,
+  })
+}
+
+async function verifyCatalogReadback(options: {
+  readonly client: OrchestrationClient
+  readonly stackId: string
+  readonly readbackKey: string
+  readonly expectedVersion: string
+  readonly readbackRole: string
+  readonly verifyCatalogRow: boolean
+  readonly expectedText: string
+  readonly scopeTag: 'publish' | 'rollback'
+  readonly config: StackCatalogConfig
+}): Promise<string | undefined> {
+  const bytesError = await readAndCompareCatalogBytes({
+    client: options.client,
+    key: options.readbackKey,
+    expectedText: options.expectedText,
+    scopeTag: options.scopeTag,
+    config: options.config,
+    subject: 'the stack read back',
+  })
+  if (bytesError !== undefined || !options.verifyCatalogRow) {
+    return bytesError
+  }
+  return verifyCatalogRowReadback(options)
 }
 
 function mapCatalogEffectResult(
@@ -726,6 +794,9 @@ interface CatalogOrchestrationOptions {
   readonly orchestration: string
   readonly payload: ReturnType<typeof toInputs>
   readonly readbackKey: string
+  readonly expectedVersion: string
+  readonly readbackRole: string
+  readonly verifyCatalogRow: boolean
   readonly expectedReadbackText?: string | undefined
   readonly prepareReadback?: (() => Promise<CatalogReadback>) | undefined
   readonly environment?: string | undefined
@@ -890,7 +961,11 @@ async function runDurableCatalogOrchestration(
         }
         const readbackFailure = await verifyCatalogReadback({
           client: options.client,
+          stackId: options.stackId,
           readbackKey: options.readbackKey,
+          expectedVersion: options.expectedVersion,
+          readbackRole: options.readbackRole,
+          verifyCatalogRow: options.verifyCatalogRow,
           expectedText: prepared.expectedReadbackText,
           scopeTag: options.scopeTag,
           config: options.config,
@@ -1047,6 +1122,9 @@ export async function publishJdeStackSpec(
     orchestration: resolvePublishOrch(options, config),
     payload: buildPublishInputs(spec, options, version, serialized),
     readbackKey: `${spec.meta.id}_v${version}`,
+    expectedVersion: version,
+    readbackRole: options.role.trim() || '*ALL',
+    verifyCatalogRow: options.status !== 'draft',
     expectedReadbackText: serialized,
     environment: prepared.request.environment,
     env: options.env,
@@ -1083,6 +1161,9 @@ export async function rollbackJdeStackVersion(
       REASON: options.reason?.trim() ?? '',
     }),
     readbackKey: stackId,
+    expectedVersion: targetVersion,
+    readbackRole: options.role?.trim() || '*ALL',
+    verifyCatalogRow: true,
     prepareReadback: async () => {
       const targetKey = `${stackId}_v${targetVersion}`
       let targetText: string | null

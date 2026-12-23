@@ -288,8 +288,27 @@ function createFakeCatalogDestination(
   user = { userId: 'ADMIN_ALPHA', environment: 'JPD920' },
 ): FakeCatalogDestination {
   const objects = new Map<string, string>(Object.entries(initialObjects))
+  const rows = new Map<string, { version: string; mediaObjectKey: string }>()
   const allCalls: RecordedCall[] = []
   const mutationCalls: RecordedCall[] = []
+  const setRow = (id: string, version: string) =>
+    rows.set(id, { version, mediaObjectKey: `${id}_v${version}` })
+  const listReply = () => ({
+    ServiceRequest1: {
+      fs_DATABROWSE_F55STACKS: {
+        data: {
+          gridData: {
+            rowset: [...rows.entries()].map(([id, row]) => ({
+              F55STACKS_KY: id,
+              F55STACKS_OBNM: row.mediaObjectKey,
+              F55STACKS_VER: row.version,
+              F55STACKS_STAT: 'PUBLISHED',
+            })),
+          },
+        },
+      },
+    },
+  })
 
   const e1: EnterpriseOne = {
     user,
@@ -299,8 +318,10 @@ function createFakeCatalogDestination(
         allCalls.push(record)
         const inputs = readPayloadInputsMap(payload)
         if (orchestration === 'E1STACKS_ORCH_GETSPEC') {
-          const name = readInputString(inputs, 'NAME')
-          return { text: objects.get(name) ?? '' }
+          return { text: objects.get(readInputString(inputs, 'NAME')) ?? '' }
+        }
+        if (orchestration === 'E1STACKS_ORCH_STACKLIST') {
+          return listReply()
         }
         if (orchestration === 'E1STACKS_ORCH_PUBLISH') {
           mutationCalls.push(record)
@@ -309,6 +330,7 @@ function createFakeCatalogDestination(
           const specJson = readInputString(inputs, 'SPEC_JSON')
           objects.set(stackId, specJson)
           objects.set(`${stackId}_v${version}`, specJson)
+          setRow(stackId, version)
           return { jde__status: 'SUCCESS', message: `Published ${stackId} v${version}` }
         }
         if (orchestration === 'E1STACKS_ORCH_ROLLBACK') {
@@ -320,6 +342,7 @@ function createFakeCatalogDestination(
             return { jde__status: 'ERROR', message: `Version ${targetVersion} missing` }
           }
           objects.set(stackId, archived)
+          setRow(stackId, targetVersion)
           return {
             jde__status: 'SUCCESS',
             message: `Rolled back ${stackId} to v${targetVersion}`,

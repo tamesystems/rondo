@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 
 import type { WorldState } from './state.ts'
-import type { RouteReply, WorldCommitDetails } from './types.ts'
+import type { RouteReply, WorldCommitDetails, WorldFaultSpec } from './types.ts'
 import { WorldRequestError } from './types.ts'
 
 export interface AisRequestContext {
@@ -10,6 +10,7 @@ export interface AisRequestContext {
   readonly parsedBody: unknown
   readonly state: WorldState
   readonly recordCommit: (details: WorldCommitDetails) => void
+  readonly consumeFault?: ((kind: WorldFaultSpec['kind']) => boolean) | undefined
 }
 
 const FIXTURE_STOCK_LOOKUP = new URL(
@@ -203,6 +204,28 @@ function parsePublishStatus(raw: string): 'DRAFT' | 'PUBLISHED' {
   return raw.trim().toUpperCase() === 'DRAFT' ? 'DRAFT' : 'PUBLISHED'
 }
 
+function writePublishedCatalogRow(
+  state: WorldState,
+  inputs: Readonly<Record<string, string>>,
+  stackId: string,
+  title: string,
+  version: string,
+  mediaObjectKey: string,
+): void {
+  state.writeCatalogRow({
+    stackId,
+    role: trimmedInput(inputs, 'ROLE') || '*ALL',
+    title,
+    subtitle: inputs['STACK_DESC'] ?? '',
+    category: trimmedInput(inputs, 'CATEGORY') || 'General',
+    mediaObjectKey,
+    mode: parsePublishMode(inputs['MODE'] ?? ''),
+    status: parsePublishStatus(inputs['STATUS'] ?? ''),
+    version,
+    notes: inputs['NOTES'] ?? '',
+  })
+}
+
 function handlePublish(context: AisRequestContext): RouteReply {
   const inputs = extractInputs(context.parsedBody)
   const stackId = requiredInput(inputs, 'STACK_ID')
@@ -216,26 +239,20 @@ function handlePublish(context: AisRequestContext): RouteReply {
   const bytes = new TextEncoder().encode(specJson)
   context.state.writeMediaObjectBytes('GT55STACKS', [mediaObjectKey], bytes, 'GT55STACKS')
   context.state.writeMediaObjectBytes('GT55STACKS', [stackId], bytes, 'GT55STACKS')
-  context.state.writeCatalogRow({
-    stackId,
-    role: trimmedInput(inputs, 'ROLE') || '*ALL',
-    title,
-    subtitle: inputs['STACK_DESC'] ?? '',
-    category: trimmedInput(inputs, 'CATEGORY') || 'General',
-    mediaObjectKey,
-    mode: parsePublishMode(inputs['MODE'] ?? ''),
-    status: parsePublishStatus(inputs['STATUS'] ?? ''),
-    version,
-    notes: inputs['NOTES'] ?? '',
-  })
+  const skipCatalogRow = context.consumeFault?.('partial-catalog-commit') === true
+  if (!skipCatalogRow) {
+    writePublishedCatalogRow(context.state, inputs, stackId, title, version, mediaObjectKey)
+  }
+  const faultNote = skipCatalogRow ? ' (F55STACKS row skipped by partial-commit fault)' : ''
   context.recordCommit({
     resource: 'catalog-publish',
-    summary: `stored ${bytes.byteLength} bytes for ${stackId} v${version} (${mediaObjectKey})`,
+    summary: `stored ${bytes.byteLength} bytes for ${stackId} v${version} (${mediaObjectKey})${faultNote}`,
     stackId,
     version,
     mediaObjectKey,
     activeKey: stackId,
     bytes: bytes.byteLength,
+    ...(skipCatalogRow ? { partialCatalogRowSkipped: true } : {}),
   })
   return jsonReply(200, mutationAckPayload(), 'catalog.orch.publish')
 }
@@ -245,6 +262,33 @@ function handleRollback(context: AisRequestContext): RouteReply {
   const stackId = requiredInput(inputs, 'STACK_ID')
   const targetVersion = requiredInput(inputs, 'TARGET_VERSION')
   const reason = trimmedInput(inputs, 'REASON')
+  if (context.consumeFault?.('partial-catalog-commit') === true) {
+    const mediaObjectKey = `${stackId}_v${targetVersion}`
+    const archivedBytes = context.state.readMediaObjectBytes('GT55STACKS', [mediaObjectKey])
+    if (archivedBytes === undefined) {
+      return jsonReply(
+        200,
+        {
+          jde__status: 'ERROR',
+          message: `Archived Media Object "${mediaObjectKey}" was not found.`,
+        },
+        'catalog.orch.rollback',
+      )
+    }
+    context.state.writeMediaObjectBytes('GT55STACKS', [stackId], archivedBytes, 'GT55STACKS')
+    context.recordCommit({
+      resource: 'catalog-rollback',
+      summary: `wrote active MO for ${stackId} to v${targetVersion} (F55STACKS row skipped by partial-commit fault)`,
+      stackId,
+      targetVersion,
+      mediaObjectKey,
+      activeKey: stackId,
+      reason,
+      bytes: archivedBytes.byteLength,
+      partialCatalogRowSkipped: true,
+    })
+    return jsonReply(200, mutationAckPayload(), 'catalog.orch.rollback')
+  }
   const rolled = context.state.rollbackCatalogVersion(stackId, targetVersion)
   if (!rolled.ok) {
     return jsonReply(

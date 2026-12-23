@@ -67,32 +67,64 @@ function readInputs(call: { readonly payload?: unknown }): Record<string, string
   return Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
 }
 
+function fakeStackListReply(
+  rows: ReadonlyMap<string, { readonly version: string; readonly mediaObjectKey: string }>,
+) {
+  return {
+    ServiceRequest1: {
+      [DEFAULT_STACK_CATALOG_CONFIG.stackListForm]: {
+        data: {
+          gridData: {
+            rowset: [...rows.entries()].map(([id, row]) => ({
+              F55STACKS_KY: id,
+              F55STACKS_OBNM: row.mediaObjectKey,
+              F55STACKS_VER: row.version,
+              F55STACKS_STAT: 'PUBLISHED',
+            })),
+          },
+        },
+      },
+    },
+  }
+}
+
 function createBackend() {
   const media = new Map<string, string>()
+  const rows = new Map<string, { version: string; mediaObjectKey: string }>()
+  const recordRow = (stackId: string, version: string) =>
+    rows.set(stackId, { version, mediaObjectKey: `${stackId}_v${version}` })
+  const applyPublish = (inputs: Record<string, string>) => {
+    const stackId = inputs['STACK_ID'] ?? ''
+    const version = inputs['VERSION'] ?? ''
+    const json = inputs['SPEC_JSON'] ?? ''
+    media.set(`${stackId}_v${version}`, json)
+    media.set(stackId, json)
+    recordRow(stackId, version)
+    return { jde__status: 'SUCCESS' }
+  }
   const { client, calls } = createFakeOrchestrationClient((call) => {
     const inputs = readInputs(call)
     if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration) {
-      const stackId = inputs['STACK_ID'] ?? ''
-      const version = inputs['VERSION'] ?? ''
-      const json = inputs['SPEC_JSON'] ?? ''
-      media.set(`${stackId}_v${version}`, json)
-      media.set(stackId, json)
-      return { jde__status: 'SUCCESS' }
+      return applyPublish(inputs)
     }
     if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration) {
       return { text: media.get(inputs['NAME'] ?? '') ?? '' }
     }
     if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration) {
       const stackId = inputs['STACK_ID'] ?? ''
-      const target = media.get(`${stackId}_v${inputs['TARGET_VERSION'] ?? ''}`)
+      const targetVersion = inputs['TARGET_VERSION'] ?? ''
+      const target = media.get(`${stackId}_v${targetVersion}`)
       if (target !== undefined) {
         media.set(stackId, target)
+        recordRow(stackId, targetVersion)
       }
       return { jde__status: 'SUCCESS' }
     }
-    return {}
+    return call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackListOrchestration
+      ? fakeStackListReply(rows)
+      : {}
   })
-  return { media, client, calls }
+  return { media, rows, client, calls }
 }
 
 function clickButton(container: HTMLElement, textIncludes: string): void {

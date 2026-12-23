@@ -55,14 +55,39 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     containers.push(container)
 
     let storedSpecJson = ''
+    let publishedRow: { id: string; version: string } | undefined
+    const stackListReply = () => ({
+      ServiceRequest1: {
+        fs_DATABROWSE_F55STACKS: {
+          data: {
+            gridData: {
+              rowset: publishedRow
+                ? [
+                    {
+                      F55STACKS_KY: publishedRow.id,
+                      F55STACKS_OBNM: `${publishedRow.id}_v${publishedRow.version}`,
+                      F55STACKS_VER: publishedRow.version,
+                      F55STACKS_STAT: 'PUBLISHED',
+                    },
+                  ]
+                : [],
+            },
+          },
+        },
+      },
+    })
     const invoke = vi.fn(async (orchestration: string, payload: unknown) => {
       const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
       const byName = Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
       if (orchestration === 'E1STACKS_ORCH_GETSPEC') {
         return { text: storedSpecJson }
       }
+      if (orchestration === 'E1STACKS_ORCH_STACKLIST') {
+        return stackListReply()
+      }
       if (orchestration === 'E1STACKS_ORCH_PUBLISH') {
         storedSpecJson = byName.SPEC_JSON ?? ''
+        publishedRow = { id: byName.STACK_ID ?? '', version: byName.VERSION ?? '' }
       }
       return { jde__status: 'SUCCESS' }
     })

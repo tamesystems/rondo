@@ -56,6 +56,12 @@ export type WorldFaultSpec =
       readonly skipCount?: number | undefined
     }
   | {
+      readonly kind: 'partial-catalog-commit'
+      readonly path: string
+      readonly times?: number | undefined
+      readonly skipCount?: number | undefined
+    }
+  | {
       readonly kind: 'drop-before-route'
       readonly path: string
       readonly times?: number | undefined

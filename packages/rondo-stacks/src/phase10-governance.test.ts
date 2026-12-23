@@ -34,6 +34,52 @@ function payloadByName(payload: unknown): Record<string, string> {
   return Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
 }
 
+function fakeCatalogRowReply(id: string, ver: string): unknown {
+  const rowset = id
+    ? [
+        {
+          F55STACKS_KY: id,
+          F55STACKS_OBNM: `${id}_v${ver}`,
+          F55STACKS_VER: ver,
+          F55STACKS_STAT: 'PUBLISHED',
+        },
+      ]
+    : []
+  return {
+    ServiceRequest1: {
+      [DEFAULT_STACK_CATALOG_CONFIG.stackListForm]: { data: { gridData: { rowset } } },
+    },
+  }
+}
+
+function applyPhase10Publish(
+  byName: Record<string, string>,
+  media: Map<string, string>,
+  setPublishedVersion: (version: string) => void,
+): unknown {
+  const id = byName.STACK_ID ?? ''
+  const ver = byName.VERSION ?? ''
+  const json = byName.SPEC_JSON ?? ''
+  media.set(`${id}_v${ver}`, json)
+  media.set(id, json)
+  media.set('__row_id', id)
+  media.set('__row_ver', ver)
+  setPublishedVersion(ver)
+  return { jde__status: 'SUCCESS' }
+}
+
+function applyPhase10Rollback(byName: Record<string, string>, media: Map<string, string>): unknown {
+  const id = byName.STACK_ID ?? ''
+  const ver = byName.TARGET_VERSION ?? ''
+  const target = media.get(`${id}_v${ver}`)
+  if (target !== undefined) {
+    media.set(id, target)
+    media.set('__row_id', id)
+    media.set('__row_ver', ver)
+  }
+  return { jde__status: 'SUCCESS', rolledBackTo: byName.TARGET_VERSION }
+}
+
 function handlePhase10CatalogCall(
   call: { readonly orchestration: string; readonly payload: unknown },
   media: Map<string, string>,
@@ -41,22 +87,16 @@ function handlePhase10CatalogCall(
 ): unknown {
   const byName = payloadByName(call.payload)
   if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration) {
-    const json = byName.SPEC_JSON ?? ''
-    media.set(`${byName.STACK_ID}_v${byName.VERSION}`, json)
-    media.set(byName.STACK_ID ?? '', json)
-    setPublishedVersion(byName.VERSION ?? '')
-    return { jde__status: 'SUCCESS' }
+    return applyPhase10Publish(byName, media, setPublishedVersion)
   }
   if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration) {
     return { text: media.get(byName.NAME ?? '') ?? '' }
   }
   if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration) {
-    const stackId = byName.STACK_ID ?? ''
-    const target = media.get(`${stackId}_v${byName.TARGET_VERSION ?? ''}`)
-    if (target !== undefined) {
-      media.set(stackId, target)
-    }
-    return { jde__status: 'SUCCESS', rolledBackTo: byName.TARGET_VERSION }
+    return applyPhase10Rollback(byName, media)
+  }
+  if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackListOrchestration) {
+    return fakeCatalogRowReply(media.get('__row_id') ?? '', media.get('__row_ver') ?? '')
   }
   return {}
 }

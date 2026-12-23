@@ -375,25 +375,53 @@ describe('R6.4d-0: Transport-handoff dispatch authority, explicit lease threadin
       const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
       return Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
     }
+    const stackListReply = () => {
+      const id = media.get('__row_id') ?? ''
+      const ver = media.get('__row_ver') ?? ''
+      const rowset = id
+        ? [
+            {
+              F55STACKS_KY: id,
+              F55STACKS_OBNM: `${id}_v${ver}`,
+              F55STACKS_VER: ver,
+              F55STACKS_STAT: 'PUBLISHED',
+            },
+          ]
+        : []
+      return { ServiceRequest1: { fs_DATABROWSE_F55STACKS: { data: { gridData: { rowset } } } } }
+    }
+    const storePublished = (byName: Record<string, string>) => {
+      const id = byName.STACK_ID ?? ''
+      const ver = byName.VERSION ?? ''
+      const json = byName.SPEC_JSON ?? ''
+      media.set(`${id}_v${ver}`, json)
+      media.set(id, json)
+      media.set('__row_id', id)
+      media.set('__row_ver', ver)
+    }
+    const applyRollback = (byName: Record<string, string>) => {
+      const id = byName.STACK_ID ?? ''
+      const ver = byName.TARGET_VERSION ?? ''
+      media.set(id, media.get(`${id}_v${ver}`) ?? '')
+      media.set('__row_id', id)
+      media.set('__row_ver', ver)
+    }
     const invokeSpy = vi.fn(async (name: string, payload: unknown) => {
       const byName = inputMap(payload)
       if (name === 'E1STACKS_ORCH_PUBLISH') {
         publishEntered.resolve()
         await publishGate.promise
-        const json = byName.SPEC_JSON ?? ''
-        media.set(`${byName.STACK_ID}_v${byName.VERSION}`, json)
-        media.set(byName.STACK_ID ?? '', json)
+        storePublished(byName)
         return { jde__status: 'SUCCESS' }
       }
       if (name === 'E1STACKS_ORCH_GETSPEC') {
         return { text: media.get(byName.NAME ?? '') ?? '' }
       }
       if (name === 'E1STACKS_ORCH_ROLLBACK') {
-        const target = media.get(`${byName.STACK_ID}_v${byName.TARGET_VERSION}`)
-        media.set(byName.STACK_ID ?? '', target ?? '')
+        applyRollback(byName)
         return { jde__status: 'SUCCESS' }
       }
-      return { jde__status: 'SUCCESS' }
+      return name === 'E1STACKS_ORCH_STACKLIST' ? stackListReply() : { jde__status: 'SUCCESS' }
     })
     const client = { invoke: invokeSpy, supportsDispatchBarrier: true as const }
     const env = createMemoryStackRuntimeEnv('r64d0-catalog', { effectMode: 'live' })

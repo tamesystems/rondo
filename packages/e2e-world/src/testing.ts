@@ -723,6 +723,7 @@ function executeKnownRoute(input: {
     parsedBody: input.parsedBody,
     state: runtime.state,
     recordCommit: input.recordCommit,
+    consumeFault: (kind) => consumeArmedFault(runtime, kind, url.pathname) !== undefined,
   })
   return aisReply !== undefined && url.pathname === '/jderest/discover'
     ? appendStudioDiscoverEntries(aisReply)
