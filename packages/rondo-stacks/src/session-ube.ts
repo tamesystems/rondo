@@ -11,6 +11,7 @@ import {
 
 import type { JdeOutcomeStatus } from './classify.ts'
 import { compileUbeSubmitIntent, executeIntent } from './durable-write-capability.ts'
+import type { SessionExecutionEnvelope } from './execution-envelope.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 
@@ -34,9 +35,15 @@ export interface UbeTrackedJobState {
   readonly status: UbeTrackedJobStatus
   readonly statusCode?: string | undefined
   readonly pdfFileName?: string | undefined
-  readonly pdfDataUri?: string | undefined
   readonly pollError?: string | undefined
   readonly pdfError?: string | undefined
+}
+
+/** The one UBE action a session is submitting, polling, or downloading right now. */
+export interface ActiveUbeRun {
+  readonly jobKey: string
+  readonly reportName: string
+  readonly isCurrent: () => boolean
 }
 
 export interface UbePollOptions {
@@ -63,6 +70,39 @@ export function formatUbeStageError(caught: unknown): string {
     : describeError(caught)
 }
 
+/** Identifies repeat runs of one report action within one stack, user, and JDE environment. */
+export function ubeJobKey(
+  envelope: SessionExecutionEnvelope | undefined,
+  request: UbeSubmitRequest,
+  targetKey: string,
+): string {
+  return JSON.stringify([
+    envelope?.specId,
+    envelope?.environment,
+    envelope?.targetIdentity,
+    envelope?.userId,
+    request.reportName.trim().toUpperCase(),
+    request.reportVersion.trim().toUpperCase(),
+    targetKey,
+  ])
+}
+
+export function ubeRunInProgressNotice(
+  label: string,
+  active: ActiveUbeRun,
+  jobNumber: string | undefined,
+) {
+  const progress =
+    jobNumber === undefined
+      ? `${active.reportName} is still being submitted.`
+      : `Job ${jobNumber} for ${active.reportName} is still being checked.`
+  return {
+    status: 'failure' as const,
+    headline: `${label} not submitted — another report is in progress`,
+    guidance: `${progress} Wait for it to finish, then try again.`,
+  }
+}
+
 export function buildUbeTrackedJobState(
   submitted: UbeSubmitResult,
   status: UbeTrackedJobStatus,
@@ -77,6 +117,46 @@ export function buildUbeTrackedJobState(
     reportVersion: submitted.reportVersion,
     status,
     ...(latest?.statusCode ? { statusCode: latest.statusCode } : {}),
+  }
+}
+
+function describeUnfinishedPoll(
+  label: string,
+  job: string,
+  server: string,
+  active: UbeTrackedJobStatus,
+  poll: UbePollOutcome,
+) {
+  if (job === '') {
+    return {
+      headline: `Submitted ${label} — no job number returned`,
+      guidance:
+        'EnterpriseOne accepted the report but returned no job number, so its status cannot be checked here. Check Submitted Jobs (WSJ) before resubmitting.',
+      technicalDetail: poll.error,
+    }
+  }
+  const recheck = `Run this report again to check job ${job}; it will not be submitted twice.`
+  if (poll.kind === 'poll-error') {
+    return {
+      headline: `Submitted ${label} — status check unavailable`,
+      guidance: `Job ${job} was submitted, but EnterpriseOne status polling failed. Check Submitted Jobs (WSJ). ${recheck}`,
+      technicalDetail: poll.error,
+    }
+  }
+  if (active === 'running') {
+    return {
+      headline: `Submitted ${label} — job ${job} still running`,
+      guidance: `Job ${job} is still running on ${server}. Check Submitted Jobs (WSJ). ${recheck}`,
+    }
+  }
+  const code = poll.latest?.statusCode ?? ''
+  return {
+    headline: `Submitted ${label} — job ${job} status not confirmed`,
+    guidance: `Job ${job} was submitted, but its status could not be confirmed in EnterpriseOne. Check Submitted Jobs (WSJ). ${recheck} If the job is not there, close and reopen this page to submit a new one.`,
+    technicalDetail:
+      code === ''
+        ? `No F986110 row was found for job ${job}.`
+        : `F986110 returned the unrecognized status "${code}" for job ${job}.`,
   }
 }
 
@@ -103,14 +183,10 @@ export function resolveUbePollNotice(
     poll.latest?.status === 'waiting' || poll.latest?.status === 'processing'
       ? 'running'
       : 'submitted'
-  const isErr = poll.kind === 'poll-error'
-  const headline = isErr
-    ? `Submitted ${label} — status check unavailable`
-    : `Submitted ${label} — job ${job} still running`
-  const guidance = isErr
-    ? `Job ${job} was submitted, but EnterpriseOne status polling failed. Check Submitted Jobs (WSJ) before resubmitting.`
-    : `Job ${job} is still running on ${server}. Check Submitted Jobs (WSJ) before resubmitting.`
-  const notice = { status: 'unknown' as const, headline, guidance, technicalDetail: poll.error }
+  const notice = {
+    status: 'unknown' as const,
+    ...describeUnfinishedPoll(label, job, server, active, poll),
+  }
   const jobState = buildUbeTrackedJobState(submitted, active, poll.latest, {
     pollError: poll.error,
   })
@@ -278,7 +354,7 @@ export async function downloadSessionUbePdf(
   }
   try {
     const fetched = await fetchSessionUbePdf(host, request)
-    if (fetched === undefined || fetched.bytes.byteLength === 0 || !fetched.dataUri.trim()) {
+    if (fetched === undefined) {
       return { ok: false, error: 'EnterpriseOne PDF output is unavailable.' }
     }
     return { ok: true, fileName: fetched.fileName, dataUri: fetched.dataUri }

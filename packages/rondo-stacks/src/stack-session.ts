@@ -639,6 +639,9 @@ export class StackSession {
   #journalHydrationPromise: Promise<void> | undefined
   #txSeq = 0
   #activePdfPreview: ActivePdfPreview | undefined
+  #activeUbeRun: ube.ActiveUbeRun | undefined
+  /** Confirmed UBE submissions whose job has not been seen to finish, by `ubeJobKey`. */
+  #unfinishedUbeJobs = new Map<string, UbeSubmitResult>()
   #notice: ExecutionNotice | undefined
   #pendingConfirm: PendingConfirmation | undefined
   #activeConfirmToken: string | undefined
@@ -794,7 +797,9 @@ export class StackSession {
 
   get #isBusy(): boolean {
     return (
-      isSessionBusyPhase(sessionPhaseOf(this.#fsm)) || this.#reconcileCheck.phase === 'checking'
+      isSessionBusyPhase(sessionPhaseOf(this.#fsm)) ||
+      this.#reconcileCheck.phase === 'checking' ||
+      this.#activeUbeRun?.isCurrent() === true
     )
   }
 
@@ -5349,7 +5354,7 @@ export class StackSession {
         jobNumber: job,
         reportName: action.reportName,
       }
-      const next = { ...completed, pdfFileName: pdf.fileName, pdfDataUri: pdf.dataUri }
+      const next = { ...completed, pdfFileName: pdf.fileName }
       this.#recordUbeOutcome(targetKey, next, {
         status: 'success',
         headline: `PDF ready: ${pdf.fileName}`,
@@ -5372,13 +5377,50 @@ export class StackSession {
   async #runUbeAction(action: Extract<StackAction, { type: 'runUbe' }>): Promise<boolean> {
     const label = action.label?.trim() || `${action.reportName} (${action.reportVersion})`
     const targetKey = action.targetStateKey?.trim() || '__lastUbeReport'
+    const active = this.#activeUbeRun
+    if (active?.isCurrent() === true) {
+      const jobNumber = this.#unfinishedUbeJobs.get(active.jobKey)?.jobNumber
+      this.#notice = ube.ubeRunInProgressNotice(label, active, jobNumber)
+      this.#onChange()
+      return false
+    }
     const epochTicket = this.#captureEpochTicket()
-    let submitted: UbeSubmitResult | undefined
+    const run: ube.ActiveUbeRun = {
+      jobKey: ube.ubeJobKey(this.#buildActiveEnvelope(), action, targetKey),
+      reportName: action.reportName,
+      isCurrent: () => epochTicket.isCurrent(),
+    }
+    this.#activeUbeRun = run
     try {
-      submitted = await this.runUbeReport({
+      return await this.#trackUbeJob(action, label, targetKey, run.jobKey, epochTicket)
+    } finally {
+      if (this.#activeUbeRun === run) {
+        this.#activeUbeRun = undefined
+        epochTicket.commit(() => this.#onChange())
+      }
+    }
+  }
+
+  /** Returns the job this action already has unfinished in JDE, or submits a new one. */
+  async #submitOrResumeUbeJob(
+    action: Extract<StackAction, { type: 'runUbe' }>,
+    label: string,
+    jobKey: string,
+    epochTicket: SessionEpochTicket,
+  ): Promise<UbeSubmitResult | undefined> {
+    const unfinished = this.#unfinishedUbeJobs.get(jobKey)
+    if (unfinished !== undefined) {
+      return unfinished
+    }
+    try {
+      const submitted = await this.runUbeReport({
         reportName: action.reportName,
         reportVersion: action.reportVersion,
       })
+      if (submitted !== undefined && submitted.jobNumber !== '') {
+        this.#unfinishedUbeJobs.set(jobKey, submitted)
+      }
+      return submitted
     } catch (caught: unknown) {
       if (epochTicket.isCurrent()) {
         this.#notice = {
@@ -5388,8 +5430,18 @@ export class StackSession {
         }
         this.#onChange()
       }
-      return false
+      return undefined
     }
+  }
+
+  async #trackUbeJob(
+    action: Extract<StackAction, { type: 'runUbe' }>,
+    label: string,
+    targetKey: string,
+    jobKey: string,
+    epochTicket: SessionEpochTicket,
+  ): Promise<boolean> {
+    const submitted = await this.#submitOrResumeUbeJob(action, label, jobKey, epochTicket)
     if (submitted === undefined || !epochTicket.isCurrent()) {
       return false
     }
@@ -5410,7 +5462,21 @@ export class StackSession {
       return false
     }
     if (poll.kind === 'completed') {
-      return this.#completeUbeJob(action, label, targetKey, submitted, poll.latest, epochTicket)
+      const settled = await this.#completeUbeJob(
+        action,
+        label,
+        targetKey,
+        submitted,
+        poll.latest,
+        epochTicket,
+      )
+      if (settled) {
+        this.#unfinishedUbeJobs.delete(jobKey)
+      }
+      return settled
+    }
+    if (poll.kind === 'failed') {
+      this.#unfinishedUbeJobs.delete(jobKey)
     }
     const resolved = ube.resolveUbePollNotice(label, submitted, poll)
     this.#recordUbeOutcome(targetKey, resolved.jobState, resolved.notice)

@@ -9,7 +9,7 @@ import {
 } from '@tamesystems/rondo-host'
 
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
-import type { StackSpec } from './spec.ts'
+import type { StackAction, StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
 import { createMemoryJournalStore, createMemoryStackRuntimeEnv } from './testing.ts'
 
@@ -169,11 +169,9 @@ describe('PR-1.3 UBE job tracking and isolated submission / poll / PDF stages', 
       status: 'completed',
       pdfFileName: 'R42565_77001.pdf',
     })
-    expect(
-      (session.snapshot.state['ubeJob'] as { pdfDataUri?: string }).pdfDataUri?.startsWith(
-        'data:application/pdf;base64,',
-      ),
-    ).toBe(true)
+    expect(session.snapshot.state['ubeJob']).not.toHaveProperty('pdfDataUri')
+    expect(JSON.stringify(session.snapshot.state)).not.toContain('base64')
+    expect(session.snapshot.activePdfPreview?.dataUri).toMatch(/^data:application\/pdf;base64,/)
     expect(session.snapshot.notice?.status).toBe('success')
     expect(session.snapshot.notice?.headline).toBe('PDF ready: R42565_77001.pdf')
     expect(session.snapshot.activePdfPreview).toMatchObject({
@@ -727,6 +725,264 @@ describe('PR-1.3 UBE job tracking and isolated submission / poll / PDF stages', 
     expect(outcome).toBe('halted')
     expect(downloadCalls).toBe(0)
     expect(session.snapshot.state['ubeJob']).toBe('UNTOUCHED')
+    session.dispose()
+  })
+})
+
+const RUN_INVOICES: StackAction = {
+  type: 'runUbe',
+  reportName: 'R42565',
+  reportVersion: 'ZJDE0001',
+  label: 'Print Invoices',
+  targetStateKey: 'ubeJob',
+  downloadPdf: true,
+}
+
+const PDF_REPLY = {
+  bytes: new TextEncoder().encode('%PDF-1.4\n%%EOF'),
+  mimeType: 'application/pdf',
+  fileName: 'R42565_42001.pdf',
+}
+
+const NO_JOB_ROW = { fs_DATABROWSE_F986110: { data: { gridData: { rowset: [] } } } }
+
+function deferred() {
+  let resolve!: (value: unknown) => void
+  const promise = new Promise<unknown>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+/** Starts a live session whose AIS replies come from `reply`, recording each service called. */
+function startUbeSession(ownerId: string, reply: (service: string) => unknown) {
+  const calls: string[] = []
+  const busyLog: boolean[] = []
+  const e1: EnterpriseOne = {
+    user: { userId: 'OP01', environment: 'JPD920' },
+    client: {
+      invoke: vi.fn(async () => ({})),
+      callAISService: vi.fn(async (service: string) => {
+        calls.push(service)
+        return reply(service)
+      }),
+    },
+  }
+  const session: StackSession = new StackSession(
+    () => busyLog.push(session.snapshot.busy),
+    createFastStrictEnv(ownerId).env,
+  )
+  session.sync(buildUbeSpec(), e1)
+  const count = (service: string) => calls.filter((called) => called === service).length
+  return { session, e1, busyLog, count }
+}
+
+describe('A11-3a tracked UBE busy phase and PDF/polling hardening', () => {
+  it('AT1: stays busy from submit through polling and PDF download, and refuses a second submission', async () => {
+    const submit = deferred()
+    const poll = deferred()
+    const download = deferred()
+    const { session, busyLog, count } = startUbeSession('a11-at1', (service) => {
+      if (service === REPORT_EXECUTE_SERVICE) {
+        return submit.promise
+      }
+      return service === DATA_SERVICE ? poll.promise : download.promise
+    })
+    const refuseSecondRun = async () => {
+      const before = session.snapshot.state['ubeJob']
+      expect(session.snapshot.busy).toBe(true)
+      expect(await session.runActions([RUN_INVOICES])).toBe('halted')
+      expect(session.snapshot.busy).toBe(true)
+      expect(count(REPORT_EXECUTE_SERVICE)).toBeLessThanOrEqual(1)
+      expect(session.snapshot.state['ubeJob']).toEqual(before)
+      expect(session.snapshot.activePdfPreview).toBeUndefined()
+      expect(session.snapshot.notice?.headline).toBe(
+        'Print Invoices not submitted — another report is in progress',
+      )
+    }
+
+    const first = session.runActions([RUN_INVOICES])
+    await refuseSecondRun()
+    expect(session.snapshot.notice?.guidance).toMatch(/^R42565 is still being submitted\./)
+    await vi.waitFor(() => expect(count(REPORT_EXECUTE_SERVICE)).toBe(1))
+    submit.resolve({ jobNumber: '42001', executionServer: 'ENT01' })
+
+    await vi.waitFor(() => expect(count(DATA_SERVICE)).toBe(1))
+    await refuseSecondRun()
+    expect(session.snapshot.notice?.guidance).toMatch(
+      /^Job 42001 for R42565 is still being checked\./,
+    )
+    poll.resolve(f986110Reply('42001', 'D'))
+
+    await vi.waitFor(() => expect(count(REPORT_DOWNLOAD_SERVICE)).toBe(1))
+    await refuseSecondRun()
+    download.resolve(PDF_REPLY)
+
+    expect(await first).toBe('completed')
+    expect(session.snapshot.busy).toBe(false)
+    expect(busyLog.at(-1)).toBe(false)
+    expect(count(REPORT_EXECUTE_SERVICE)).toBe(1)
+    expect(count(DATA_SERVICE)).toBe(1)
+    expect(count(REPORT_DOWNLOAD_SERVICE)).toBe(1)
+    expect(session.snapshot.activePdfPreview?.jobNumber).toBe('42001')
+    session.dispose()
+  })
+
+  it('AT1b: checks the tracked job again instead of submitting another while it is unfinished, then allows a new run', async () => {
+    let phase = 'P'
+    const { session, count } = startUbeSession('a11-at1b', (service) => {
+      if (service === REPORT_EXECUTE_SERVICE) {
+        return { jobNumber: '42001', executionServer: 'ENT01' }
+      }
+      return service === DATA_SERVICE ? f986110Reply('42001', phase) : PDF_REPLY
+    })
+    await session.runActions([RUN_INVOICES])
+    expect(session.snapshot.busy).toBe(false)
+    expect(session.snapshot.state['ubeJob']).toMatchObject({ status: 'running' })
+
+    // Clearing the visible form does not make the submitted job safe to repeat.
+    await session.runActions([{ type: 'resetState' }])
+    phase = 'D'
+    expect(await session.runActions([RUN_INVOICES])).toBe('completed')
+    expect(count(REPORT_EXECUTE_SERVICE)).toBe(1)
+    expect(session.snapshot.state['ubeJob']).toMatchObject({
+      jobNumber: '42001',
+      status: 'completed',
+      pdfFileName: 'R42565_42001.pdf',
+    })
+    expect(session.snapshot.activePdfPreview?.jobNumber).toBe('42001')
+
+    // The job has finished, so another run is a deliberate new submission.
+    await session.runActions([RUN_INVOICES])
+    expect(count(REPORT_EXECUTE_SERVICE)).toBe(2)
+    session.dispose()
+  })
+
+  it('AT1c: a different report version is not mistaken for the tracked job', async () => {
+    const { session, count } = startUbeSession('a11-at1c', (service) =>
+      service === REPORT_EXECUTE_SERVICE
+        ? { jobNumber: '42001', executionServer: 'ENT01' }
+        : f986110Reply('42001', 'P'),
+    )
+    await session.runActions([RUN_INVOICES])
+    await session.runActions([{ ...RUN_INVOICES, reportVersion: 'ZJDE0002' }])
+    expect(count(REPORT_EXECUTE_SERVICE)).toBe(2)
+    // The first job is still tracked even though the second one replaced it on screen.
+    await session.runActions([RUN_INVOICES])
+    expect(count(REPORT_EXECUTE_SERVICE)).toBe(2)
+    session.dispose()
+  })
+
+  it('AT1d: a branch change mid-poll releases busy but keeps the submitted job tracked', async () => {
+    const poll = deferred()
+    let held = true
+    const { session, count } = startUbeSession('a11-at1d', (service) => {
+      if (service === REPORT_EXECUTE_SERVICE) {
+        return { jobNumber: '42001', executionServer: 'ENT01' }
+      }
+      if (service === REPORT_DOWNLOAD_SERVICE) {
+        return PDF_REPLY
+      }
+      return held ? poll.promise : f986110Reply('42001', 'D')
+    })
+    const first = session.runActions([RUN_INVOICES])
+    await vi.waitFor(() => expect(count(DATA_SERVICE)).toBe(1))
+    session.setBranchPlant('30')
+    expect(session.snapshot.busy).toBe(false)
+    held = false
+    expect(await session.runActions([RUN_INVOICES])).toBe('completed')
+    expect(count(REPORT_EXECUTE_SERVICE)).toBe(1)
+    expect(session.snapshot.state['ubeJob']).toMatchObject({ status: 'completed' })
+    poll.resolve(f986110Reply('42001', 'P'))
+    expect(await first).toBe('halted')
+    expect(session.snapshot.state['ubeJob']).toMatchObject({ status: 'completed' })
+    session.dispose()
+  })
+
+  it('AT1e: releases busy after a rejected submission and tracks no job', async () => {
+    const { session, count } = startUbeSession('a11-at1e', () => ({
+      status: 'ERROR',
+      message: 'Version ZJDE0001 not found',
+    }))
+    expect(await session.runActions([RUN_INVOICES])).toBe('halted')
+    expect(session.snapshot.busy).toBe(false)
+    await session.runActions([RUN_INVOICES])
+    expect(count(REPORT_EXECUTE_SERVICE)).toBe(2)
+    expect(count(DATA_SERVICE)).toBe(0)
+    session.dispose()
+  })
+
+  it('AT3: rejects an HTML error page returned as the PDF and opens no preview', async () => {
+    const { session } = startUbeSession('a11-at3', (service) => {
+      if (service === REPORT_EXECUTE_SERVICE) {
+        return { jobNumber: '42001', executionServer: 'ENT01' }
+      }
+      return service === DATA_SERVICE
+        ? f986110Reply('42001', 'D')
+        : { ...PDF_REPLY, bytes: new TextEncoder().encode('<html>Error</html>') }
+    })
+    await session.runActions([RUN_INVOICES])
+    const pdfError = 'EnterpriseOne returned an HTML or XML page instead of the PDF for job 42001.'
+    expect(session.snapshot.state['ubeJob']).toMatchObject({ status: 'pdf-unavailable', pdfError })
+    expect(session.snapshot.state['ubeJob']).not.toHaveProperty('pdfFileName')
+    expect(session.snapshot.activePdfPreview).toBeUndefined()
+    expect(session.snapshot.notice?.technicalDetail).toBe(pdfError)
+    session.dispose()
+  })
+
+  it('AT4: a blank job number fails closed without an F986110 query', async () => {
+    const { session, count } = startUbeSession('a11-at4', () => NO_JOB_ROW)
+    await expect(session.checkUbeJobStatus('   ')).rejects.toThrow('valid batch job number')
+    expect(count(DATA_SERVICE)).toBe(0)
+    session.dispose()
+  })
+
+  it('AT4b: says so when a confirmed submission carries no job number, and never polls for it', async () => {
+    const { session, count } = startUbeSession('a11-at4b', () => ({ jde__status: 'SUCCESS' }))
+    await session.runActions([RUN_INVOICES])
+    expect(count(DATA_SERVICE)).toBe(0)
+    expect(session.snapshot.busy).toBe(false)
+    expect(session.snapshot.notice).toMatchObject({
+      status: 'unknown',
+      headline: 'Submitted Print Invoices — no job number returned',
+    })
+    expect(session.snapshot.notice?.guidance).toMatch(/before resubmitting/)
+    session.dispose()
+  })
+
+  it('AT5: reports an unconfirmed status, not a running job, when no F986110 row is found', async () => {
+    const { session, count } = startUbeSession('a11-at5', (service) =>
+      service === REPORT_EXECUTE_SERVICE
+        ? { jobNumber: '42001', executionServer: 'ENT01' }
+        : NO_JOB_ROW,
+    )
+    await session.runActions([RUN_INVOICES])
+    expect(count(DATA_SERVICE)).toBe(5)
+    expect(session.snapshot.state['ubeJob']).toMatchObject({
+      jobNumber: '42001',
+      status: 'submitted',
+    })
+    const notice = session.snapshot.notice
+    expect(notice?.status).toBe('unknown')
+    expect(notice?.headline).toBe('Submitted Print Invoices — job 42001 status not confirmed')
+    expect(notice?.guidance).toMatch(/status could not be confirmed in EnterpriseOne/)
+    expect(notice?.guidance).toMatch(/Submitted Jobs \(WSJ\)/)
+    expect(notice?.technicalDetail).toBe('No F986110 row was found for job 42001.')
+    expect(JSON.stringify(notice)).not.toMatch(/running/i)
+    session.dispose()
+  })
+
+  it('AT5b: names a status code it does not recognize instead of claiming the row is missing', async () => {
+    const { session } = startUbeSession('a11-at5b', (service) =>
+      service === REPORT_EXECUTE_SERVICE
+        ? { jobNumber: '42001', executionServer: 'ENT01' }
+        : f986110Reply('42001', 'Z'),
+    )
+    await session.runActions([RUN_INVOICES])
+    expect(session.snapshot.state['ubeJob']).toMatchObject({ status: 'submitted', statusCode: 'Z' })
+    expect(session.snapshot.notice?.technicalDetail).toBe(
+      'F986110 returned the unrecognized status "Z" for job 42001.',
+    )
     session.dispose()
   })
 })

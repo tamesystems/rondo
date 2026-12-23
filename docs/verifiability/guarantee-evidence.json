@@ -7,6 +7,14 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-stacks/src/ube-job-tracking.test.ts",
+            "name": "AT3: rejects an HTML error page returned as the PDF and opens no preview"
+          },
+          {
+            "file": "packages/rondo-stacks/src/ube-job-tracking.test.ts",
+            "name": "AT5: reports an unconfirmed status, not a running job, when no F986110 row is found"
+          },
+          {
             "file": "scripts/architecture.test.ts",
             "name": "enforces A10-1c full-scope onRunUpdated halt projection and explicit ifMatch CAS writes in run-plan/run-store"
           },
@@ -429,6 +437,18 @@
       "title": "No blind repeats, no lost work",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-stacks/src/ube-job-tracking.test.ts",
+            "name": "AT1: stays busy from submit through polling and PDF download, and refuses a second submission"
+          },
+          {
+            "file": "packages/rondo-stacks/src/ube-job-tracking.test.ts",
+            "name": "AT1b: checks the tracked job again instead of submitting another while it is unfinished, then allows a new run"
+          },
+          {
+            "file": "packages/rondo-stacks/src/ube-job-tracking.test.ts",
+            "name": "AT1d: a branch change mid-poll releases busy but keeps the submitted job tracked"
+          },
           {
             "file": "scripts/architecture.test.ts",
             "name": "enforces A10-1c full-scope onRunUpdated halt projection and explicit ifMatch CAS writes in run-plan/run-store"

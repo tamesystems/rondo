@@ -176,7 +176,7 @@ describe('AIS v2/v3 servlet subpaths', () => {
           }
         }
         if (service === REPORT_DOWNLOAD_SERVICE) {
-          return new Uint8Array([0x25, 0x50, 0x44, 0x46])
+          return new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])
         }
         return {}
       },
@@ -199,7 +199,7 @@ describe('AIS v2/v3 servlet subpaths', () => {
       reportName: 'R014021',
     })
     expect(pdf.mimeType).toBe('application/pdf')
-    expect(pdf.dataUri).toBe('data:application/pdf;base64,JVBERg==')
+    expect(pdf.dataUri).toBe('data:application/pdf;base64,JVBERi0=')
   })
 
   it('supports ./media-objects list, text, upload, download, and pure base64', async () => {

@@ -200,6 +200,14 @@ export async function submitUbeReport(
   }
 }
 
+function requireUbeJobNumber(raw: string): string {
+  const jobNumber = parseValidUbeJobNumber(raw)
+  if (jobNumber === undefined) {
+    throw new Error('A valid batch job number is required to check job status.')
+  }
+  return jobNumber
+}
+
 /**
  * Polls JD Edwards Job Control Status Master (`F986110`) via AIS Data Service for UBE job progress.
  *
@@ -209,8 +217,8 @@ export async function pollUbeJobStatus(
   client: OrchestrationClient,
   jobNumber: string,
 ): Promise<UbeJobStatusResult> {
+  const cleanJob = requireUbeJobNumber(jobNumber)
   const callService = requireAisService(client, 'Data Service (F986110)')
-  const cleanJob = jobNumber.trim()
   const reply = await callService(
     DATA_SERVICE,
     {
@@ -257,6 +265,28 @@ export async function pollUbeJobStatus(
   }
 }
 
+const PDF_SIGNATURE = '%PDF-'
+
+function describeNonPdfReply(head: string): string {
+  const text = head.trimStart()
+  if (text.startsWith('<')) {
+    return 'an HTML or XML page'
+  }
+  return text.startsWith('{') || text.startsWith('[') ? 'a JSON reply' : 'content that is not a PDF'
+}
+
+/** Servers answer a failed download with an HTTP 200 error page, so only the bytes prove a PDF. */
+function requirePdfBytes(bytes: Uint8Array, jobNumber: string): void {
+  if (bytes.byteLength === 0) {
+    throw new Error(`EnterpriseOne returned an empty PDF for job ${jobNumber}.`)
+  }
+  const head = String.fromCharCode(...bytes.subarray(0, 64))
+  if (!head.startsWith(PDF_SIGNATURE)) {
+    const received = describeNonPdfReply(head)
+    throw new Error(`EnterpriseOne returned ${received} instead of the PDF for job ${jobNumber}.`)
+  }
+}
+
 /**
  * Downloads a completed UBE PDF output via `/jderest/v2/report/download` with a preview data URI.
  *
@@ -281,6 +311,7 @@ export async function downloadUbeReportPdf(
   )
   const fallbackName = `${request.reportName ?? 'UBE'}_${request.jobNumber.trim()}.pdf`
   const binary = normalizeBinaryReply(reply, fallbackName, 'application/pdf')
+  requirePdfBytes(binary.bytes, request.jobNumber.trim())
   return {
     ...binary,
     jobNumber: request.jobNumber.trim(),
