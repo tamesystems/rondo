@@ -134,6 +134,18 @@ function groupOptions(
   })).filter((group) => group.items.length > 0)
 }
 
+function focusTemplateInput(st: TemplateFieldState, caret?: number): void {
+  queueMicrotask(() => {
+    const el = st.inputEl
+    if (el && el.isConnected) {
+      el.focus()
+      if (caret !== undefined && typeof el.setSelectionRange === 'function') {
+        el.setSelectionRange(caret, caret)
+      }
+    }
+  })
+}
+
 function commitTokenInsertion(
   st: TemplateFieldState,
   props: TemplateFieldProps,
@@ -146,17 +158,7 @@ function commitTokenInsertion(
   st.caret = inserted.caret
   props.onChange(inserted.value)
   rerender()
-  queueMicrotask(() => {
-    const el = st.inputEl
-    if (el) {
-      el.focus()
-      try {
-        el.setSelectionRange(inserted.caret, inserted.caret)
-      } catch {
-        // Ignore selection errors on detached elements
-      }
-    }
-  })
+  focusTemplateInput(st, inserted.caret)
 }
 
 function setVariableMenuMode(
@@ -164,7 +166,9 @@ function setVariableMenuMode(
   mode: 'closed' | 'picker',
   rerender?: () => void,
   props?: TemplateFieldProps,
+  restoreFocus = false,
 ): void {
+  const wasPicker = st.menuMode === 'picker'
   if (mode === 'picker' && props) {
     st.caret = st.inputEl?.selectionStart ?? props.value.length
   }
@@ -172,6 +176,9 @@ function setVariableMenuMode(
   st.pickerFilter = ''
   st.controller.reset()
   rerender?.()
+  if (mode === 'closed' && restoreFocus) {
+    focusTemplateInput(st, wasPicker ? st.caret : undefined)
+  }
 }
 
 function handleFieldKeyDown(
@@ -194,7 +201,7 @@ function handleFieldKeyDown(
     selectOnTab: true,
     allowHomeEnd: st.menuMode === 'picker',
     onSelect: (chosen) => commitTokenInsertion(st, props, chosen.token, rerender),
-    onEscape: () => setVariableMenuMode(st, 'closed', rerender),
+    onEscape: () => setVariableMenuMode(st, 'closed', rerender, undefined, true),
     onRender: rerender,
   })
 }
@@ -223,6 +230,13 @@ function renderSuggestionMenu(options: {
               size="xs"
               leadingIcon="search"
               autoFocus
+              onInputRef={(el) => {
+                queueMicrotask(() => {
+                  if (el.isConnected && st.menuMode === 'picker') {
+                    el.focus()
+                  }
+                })
+              }}
               role={pickerCombo.role}
               ariaAutocomplete={pickerCombo.ariaAutocomplete}
               ariaExpanded={pickerCombo.ariaExpanded}
@@ -249,7 +263,10 @@ function renderSuggestionMenu(options: {
         <button
           type="button"
           aria-label="Close variable suggestions"
-          mix={[popoverCloseBtn, on('click', () => setVariableMenuMode(st, 'closed', rerender))]}
+          mix={[
+            popoverCloseBtn,
+            on('click', () => setVariableMenuMode(st, 'closed', rerender, undefined, true)),
+          ]}
         >
           <Icon name="x" size={12} />
         </button>
@@ -499,6 +516,7 @@ export function TemplateField(handle: Handle<TemplateFieldProps>) {
                   st.menuMode === 'picker' ? 'closed' : 'picker',
                   rerender,
                   props,
+                  st.menuMode === 'picker',
                 ),
               ),
             ]}

@@ -376,4 +376,56 @@ describe('@tamesystems/rondo-ui components', () => {
     expect(el.textContent).not.toContain('Version 0.0.0+dirty')
     expect(el.textContent).not.toContain('Signed in as')
   })
+
+  it('ModalDialog traps Tab and Shift+Tab focus cleanly across its focusable controls', () => {
+    const el = mount(
+      <ModalDialog
+        title="Confirm action"
+        onCancel={() => {}}
+        footer={
+          <>
+            <button id="md-cancel" type="button">
+              Cancel
+            </button>
+            <button id="md-confirm" type="button">
+              Confirm
+            </button>
+          </>
+        }
+      >
+        <p>Proceed?</p>
+      </ModalDialog>,
+    )
+    const dialog = el.querySelector<HTMLDialogElement>('dialog')!
+    const closeBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Close dialog"]')!
+    const confirmBtn = dialog.querySelector<HTMLButtonElement>('#md-confirm')!
+
+    // Tab on last focusable wraps to first focusable.
+    confirmBtn.focus()
+    const fwd = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    dialog.dispatchEvent(fwd)
+    expect(fwd.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(closeBtn)
+
+    // Shift+Tab on first focusable wraps to last focusable.
+    const back = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    dialog.dispatchEvent(back)
+    expect(back.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(confirmBtn)
+
+    // Already-prevented Tab event (e.g. combobox selectOnTab) is not hijacked.
+    const prePrevented = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    })
+    prePrevented.preventDefault()
+    dialog.dispatchEvent(prePrevented)
+    expect(document.activeElement).toBe(confirmBtn)
+  })
 })

@@ -19,6 +19,36 @@ export interface ModalDialogProps {
   children: RemixNode
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+function dialogFocusableElements(dialog: HTMLDialogElement): HTMLElement[] {
+  return Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => !el.hidden && el.closest('[hidden], [inert]') === null,
+  )
+}
+
+function trapDialogTabKey(event: KeyboardEvent, dialog: HTMLDialogElement): void {
+  const items = dialogFocusableElements(dialog)
+  const first = items[0]
+  const last = items[items.length - 1]
+  if (first === undefined || last === undefined) {
+    event.preventDefault()
+    return
+  }
+  const active = document.activeElement
+  if (event.shiftKey && (active === first || active === dialog || !dialog.contains(active))) {
+    event.preventDefault()
+    last.focus()
+  } else if (
+    !event.shiftKey &&
+    (active === last || active === dialog || !dialog.contains(active))
+  ) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
 /**
  * Reusable native `<dialog>` modal with focus containment, Escape handling, and Oracle JET Redwood
  * surface styling.
@@ -70,8 +100,15 @@ export function ModalDialog(handle: Handle<ModalDialogProps>) {
             initialFocus?.()?.focus()
           }),
           on('keydown', (event) => {
-            if (event.key === 'Escape' && isTopOverlayLayer(layerId)) {
+            if (!isTopOverlayLayer(layerId)) {
+              return
+            }
+            if (event.key === 'Escape') {
               event.stopPropagation()
+              return
+            }
+            if (event.key === 'Tab' && !event.defaultPrevented) {
+              trapDialogTabKey(event, event.currentTarget)
             }
           }),
           on('cancel', (event) => {

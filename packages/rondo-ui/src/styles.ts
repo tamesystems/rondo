@@ -367,6 +367,7 @@ export const label = css({
 })
 
 export const input = css({
+  boxSizing: 'border-box',
   font: 'inherit',
   fontSize: density.bodyFontSize,
   height: density.controlHeight,
@@ -395,6 +396,7 @@ export const input = css({
 const selectChevronSvg = `var(--e1-select-chevron, ${selectChevronLight})`
 
 export const select = css({
+  boxSizing: 'border-box',
   font: 'inherit',
   fontSize: density.bodyFontSize,
   height: density.controlHeight,

@@ -522,29 +522,39 @@ describe('TemplateField & typed variable autocomplete', () => {
     root.flush()
     expect(container.querySelector('input[aria-label="Filter variables"]')).toBeNull()
 
-    // Open via Ctrl+Space & close via Escape
+    // Open via Ctrl+Space & close via Escape (focus moves to filter input, then returns to main input on Escape)
+    mainInput.focus()
+    mainInput.setSelectionRange(3, 3)
     mainInput.dispatchEvent(
       new KeyboardEvent('keydown', { key: ' ', ctrlKey: true, bubbles: true }),
     )
     root.flush()
+    await Promise.resolve()
     const filterAfterCtrl = container.querySelector(
       'input[aria-label="Filter variables"]',
     ) as HTMLInputElement
     expect(filterAfterCtrl).not.toBeNull()
+    expect(document.activeElement).toBe(filterAfterCtrl)
     filterAfterCtrl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     root.flush()
+    await Promise.resolve()
     expect(container.querySelector('input[aria-label="Filter variables"]')).toBeNull()
+    expect(document.activeElement).toBe(mainInput)
+    expect(mainInput.selectionStart).toBe(3)
 
-    // Open via Variables button & close via Close button
+    // Open via Variables button & close via Close button -> restores focus to main input
     varsBtn?.click()
     root.flush()
+    await Promise.resolve()
     const closeBtn = container.querySelector(
       'button[aria-label="Close variable suggestions"]',
     ) as HTMLButtonElement
     expect(closeBtn).not.toBeNull()
     closeBtn.click()
     root.flush()
+    await Promise.resolve()
     expect(container.querySelector('input[aria-label="Filter variables"]')).toBeNull()
+    expect(document.activeElement).toBe(mainInput)
 
     // Insert token via picker and verify focus/caret restoration
     value = 'Hello world'
