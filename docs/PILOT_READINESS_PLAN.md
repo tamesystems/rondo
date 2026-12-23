@@ -16,27 +16,27 @@ Wave-ordered engineering plan closing the concrete product, deployment, safety, 
 
 Goal: Make the first customer-facing Mode B Classic Page deployment (read-only operational views, Excel export, UBE launch, and Level 5 Git eject) genuinely work end-to-end with zero silent breakages.
 
-- [ ] **PR-1.1 — Bundle Dynamic Runtime Assets (`xlsx`) in Browser-Exported Mode B Classic Page ZIPs**
+- [x] **PR-1.1 — Bundle Dynamic Runtime Assets (`xlsx`) in Browser-Exported Mode B Classic Page ZIPs** (`dd2604d0`)
   - **Target:** `packages/rondo-packager/src/browser-zip.ts` (`bakeCurrentPageStackZip`), `apps/studio/app/stacks/App.tsx`.
   - **Problem:** Browser-baked Classic Page ZIPs currently collect only the entry bundle, optional script-runner chunk, and favicon—omitting the dynamically imported SheetJS (`xlsx-*.js`) chunk while still reporting the ZIP ready for EnterpriseOne.
   - **Acceptance:** Browser-exported ZIP collects every dynamically imported runtime chunk needed by the baked page (matching the CLI baker's asset graph) and fails closed if a referenced chunk cannot be fetched; add a regression test verifying the baked ZIP contains the Excel chunk and executes Excel export cleanly from the packaged output.
 
-- [ ] **PR-1.2 — Fail Closed on Missing or Invalid Baked Stack Specs**
+- [x] **PR-1.2 — Fail Closed on Missing or Invalid Baked Stack Specs** (`f79e82ba`)
   - **Target:** `apps/studio/app/stacks/App.tsx` (`readBakedStack` and baked-mode render branch).
   - **Problem:** When a Classic Page is deployed in baked mode and `./stack.js` is missing or fails validation, `readBakedStack` returns `undefined` and execution falls through into full Rondo Studio instead of a dedicated blocking error screen.
   - **Acceptance:** Detect baked deployment intent explicitly (e.g., baked page marker or failed `./stack.js` load/validation) and render a fail-closed `StateScreen` explaining the invalid package with zero fallback to Studio authoring surfaces; covered by unit/component tests.
 
-- [ ] **PR-1.3 — Fix UBE Job Tracking & Separate Submission from Polling/PDF Download**
+- [x] **PR-1.3 — Fix UBE Job Tracking & Separate Submission from Polling/PDF Download** (`64bd26ec`)
   - **Target:** `packages/rondo-stacks/src/stack-session.ts` (`#runUbeAction`, `#runOpenE1Ube`), `packages/rondo-stacks/src/session-ube.ts`, `packages/jde-ais/src/ube.ts`.
   - **Problem:** `#runUbeAction` polls only once, suppresses polling errors, and catches PDF-download exceptions in the same catch block as submission failure—making a long-running or still-processing UBE look failed and inviting duplicate submission.
   - **Acceptance:** Record and surface the confirmed UBE `jobNumber` immediately after submission, distinguish `submitted / running`, `completed`, `failed`, and `pdf-unavailable` states cleanly, and never present a post-submission poll/download error as a failed submission. Covered by regression tests (including slow/timeout poll + PDF failure after confirmed submit).
 
-- [ ] **PR-1.4 — Unify CSV/XLSX Decimal & Identifier Semantics and Surface Metadata Failures**
+- [x] **PR-1.4 — Unify CSV/XLSX Decimal & Identifier Semantics and Surface Metadata Failures** (`505c4306`)
   - **Target:** `packages/rondo-stacks/src/table-utils.ts` (CSV vs. XLSX cell export), `packages/rondo-stacks/src/stack-session.ts` (UDC & Watchlist hydration).
   - **Problem:** CSV exports raw unshifted values while XLSX applies decimal shifts (causing scaled JDE numbers to disagree between CSV and Excel), and UDC/Watchlist hydration swallows errors silently so denied/unavailable metadata looks empty.
   - **Acceptance:** Apply consistent display-decimal and leading-zero identifier formatting across display, CSV, and XLSX (with explicit raw/formatted contract tested), and surface UDC/Watchlist hydration errors as visible non-silent diagnostics instead of silent empty lists.
 
-- [ ] **PR-1.5 — Fix Broken Level 5 `stack:eject` Output & Add Compile Gate**
+- [x] **PR-1.5 — Fix Broken Level 5 `stack:eject` Output & Add Compile Gate** (`1aaa6aa8`)
   - **Target:** `scripts/eject-stack.ts`, `scripts/eject-stack.test.ts`.
   - **Problem:** `eject-stack.ts` emits `<StackRenderer spec={STACK_SPEC} enterpriseOne={e1} />` without the required `effectMode` prop (does not typecheck), and `eject-stack.test.ts` never typechecks the generated project.
   - **Acceptance:** Emit valid `<StackRenderer>` props (including explicit `effectMode`), document/validate dependency resolution honestly, and add a real TypeScript compile check over the generated Classic Page entry in `scripts/eject-stack.test.ts`.
