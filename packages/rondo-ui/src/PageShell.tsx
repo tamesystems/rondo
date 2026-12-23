@@ -35,8 +35,6 @@ export interface PageHeaderProps {
   theme?: ThemeMode | undefined
   /** Compact header bar height (hides duplicate user/version). */
   compact?: boolean | undefined
-  /** Reserves right-side safe zone for EnterpriseOne JAS Classic Page chevron controls. */
-  embedded?: boolean | undefined
   onToggleTheme?: (() => void) | undefined
   onPrint?: (() => void) | undefined
 }
@@ -172,13 +170,12 @@ export function PageHeader(handle: Handle<PageHeaderProps>) {
       user,
       theme = 'light',
       compact = false,
-      embedded = false,
       onToggleTheme,
       onPrint,
     } = handle.props
     return (
       <header data-compact={compact ? 'true' : undefined} mix={headerShell}>
-        <div mix={[bar, compact ? barCompact : undefined, embedded ? barEmbedded : undefined]}>
+        <div mix={[bar, compact ? barCompact : undefined]}>
           {renderHeaderBrand({ title, subtitle, version, icon, compact })}
           {links.length > 0 ? (
             <nav
@@ -375,10 +372,6 @@ const barCompact = css({
   padding: '7px 14px',
   gap: '8px 14px',
   flexWrap: 'nowrap',
-})
-
-const barEmbedded = css({
-  paddingRight: '108px',
 })
 
 const brandLogo = css({

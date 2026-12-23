@@ -88,6 +88,7 @@ function makeSpec(cardDescription?: string): StackSpec {
 function mountStudio(
   initialSpec: StackSpec,
   options: {
+    readonly initialViewport?: 'cafeone'
     readonly initialFocusMode?: boolean | undefined
     readonly initialPanel?: 'outline' | 'flowMap' | undefined
     readonly initialSelection?: StackSelection | undefined
@@ -113,6 +114,7 @@ function mountStudio(
         spec={nextSpec}
         enterpriseOne={enterpriseOne}
         initialFocusMode={options.initialFocusMode}
+        initialViewport={options.initialViewport}
         initialPanel={options.initialPanel}
         initialSelection={nextSelection}
         onChange={(updated) => {
@@ -163,6 +165,109 @@ describe('Studio Slice 3B-2: inline description clear, Escape propagation, rail 
       fn()
     }
     document.body.innerHTML = ''
+  })
+
+  it('switches between all six preview scenarios in a narrow canvas', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 600, 400),
+    )
+    const studio = mountStudio(makeSpec())
+    cleanups.push(studio.dispose)
+    await Promise.resolve()
+    studio.root.flush()
+    const choices = studio.container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Canvas preview data scenario"]',
+    )
+    expect(choices).not.toBeNull()
+    expect(Array.from(choices!.options, (option) => option.textContent)).toEqual([
+      'Sample',
+      'Sandbox live',
+      'Empty',
+      '25 rows',
+      'Error',
+      'Unconfirmed',
+    ])
+    for (const value of ['sandbox', 'empty', 'dense', 'error', 'unknown', 'sample']) {
+      choices!.value = value
+      choices!.dispatchEvent(new Event('change', { bubbles: true }))
+      studio.root.flush()
+      expect(choices!.value).toBe(value)
+      expect(studio.container.textContent?.includes('Previewing JDE error reply scenario')).toBe(
+        value === 'error',
+      )
+    }
+  })
+
+  it('warns only below the CaféOne target and clears the warning at full width', async () => {
+    let width = 639
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, width, 400),
+    )
+    const resize = new Set<() => void>()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resize.add(callback)
+        }
+        observe() {}
+        disconnect() {}
+      },
+    )
+    cleanups.push(() => vi.unstubAllGlobals())
+    const studio = mountStudio(makeSpec(), { initialViewport: 'cafeone' })
+    cleanups.push(studio.dispose)
+    const warning = 'CaféOne is narrower than 640px (639px). Use Focus mode or hide a panel.'
+    await Promise.resolve()
+    studio.root.flush()
+    expect(studio.container.textContent).toContain(warning)
+    const viewport = studio.container.querySelector<HTMLSelectElement>(
+      'select[aria-label="EnterpriseOne canvas viewport width"]',
+    )!
+    viewport.value = 'full'
+    viewport.dispatchEvent(new Event('change', { bubbles: true }))
+    studio.root.flush()
+    expect(studio.container.textContent).not.toContain(warning)
+    viewport.value = 'cafeone'
+    viewport.dispatchEvent(new Event('change', { bubbles: true }))
+    studio.root.flush()
+    expect(studio.container.textContent).toContain(warning)
+    width = 640
+    for (const notify of resize) {
+      notify()
+    }
+    await Promise.resolve()
+    studio.root.flush()
+    expect(studio.container.textContent).not.toContain(warning)
+    expect(studio.container.textContent).not.toContain('CaféOne is narrower')
+    expect(studio.container.textContent).toContain('640px CaféOne')
+    width = 1400
+    for (const notify of resize) {
+      notify()
+    }
+    await Promise.resolve()
+    studio.root.flush()
+    const scenarios = studio.container.querySelector('[aria-label="Canvas preview data scenario"]')
+    expect(scenarios?.querySelectorAll('button')).toHaveLength(6)
+  })
+
+  it('exposes each full outline label on hover, including fields and workflow sections', () => {
+    const studio = mountStudio(makeSpec(), { initialPanel: 'outline' })
+    cleanups.push(studio.dispose)
+    const rail = studio.container.querySelector('aside[aria-label="Stack outline and resources"]')!
+    const labels = Array.from(rail.querySelectorAll('button span'))
+    for (const text of [
+      'Card Alpha',
+      'Form (1)',
+      'Item Number',
+      'Search',
+      'Reactive Resources',
+      'Stack settings & targets',
+    ]) {
+      const label = labels.find((node) => node.textContent === text && !node.firstElementChild)
+      expect(label, text).toBeDefined()
+      expect(label?.getAttribute('title'), text).toBe(text)
+    }
   })
 
   it('AT1: clears card description when inline edit is submitted blank or blurred', () => {

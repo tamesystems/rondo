@@ -40,6 +40,14 @@ function isSameSelection(a: StackSelection, b: StackSelection): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
+function renderRailLabel(label: string): RemixNode {
+  return (
+    <span title={label} mix={railLabel}>
+      {label}
+    </span>
+  )
+}
+
 function OutlineItem(options: {
   readonly key: string
   readonly label: string
@@ -70,7 +78,7 @@ function OutlineItem(options: {
             color={options.selected ? color.brand : color.textSecondary}
           />
         ) : null}
-        <span mix={railLabel}>{options.label}</span>
+        {renderRailLabel(options.label)}
       </span>
       {options.meta ? <span mix={railMeta}>{options.meta}</span> : null}
     </button>
@@ -221,32 +229,32 @@ function renderRailToolsFooter(props: StudioOutlineRailProps): RemixNode {
         ]}
       >
         <Icon name="sliders" size={14} color={color.textSecondary} />
-        <span mix={railLabel}>Stack settings &amp; targets</span>
+        {renderRailLabel('Stack settings & targets')}
       </button>
       <button type="button" mix={[railToolBtn, on('click', onOpenPublish)]}>
         <Icon name="cloudUpload" size={14} color={color.brand} />
-        <span mix={railLabel}>Publish to Rondo Player</span>
+        {renderRailLabel('Publish to Rondo Player')}
       </button>
       {onAddDataService ? (
         <button type="button" mix={[railToolBtn, on('click', onAddDataService)]}>
           <Icon name="database" size={14} color={color.textSecondary} />
-          <span mix={railLabel}>Add JDE table / view</span>
+          {renderRailLabel('Add JDE table / view')}
         </button>
       ) : null}
       {onOpenDriftCheck ? (
         <button type="button" mix={[railToolBtn, on('click', onOpenDriftCheck)]}>
           <Icon name="activity" size={14} color={color.textSecondary} />
-          <span mix={railLabel}>Verify bindings live</span>
+          {renderRailLabel('Verify bindings live')}
         </button>
       ) : null}
       <button type="button" mix={[railToolBtn, on('click', onOpenSnapshots)]}>
         <Icon name="history" size={14} color={color.textSecondary} />
-        <span mix={railLabel}>Saved snapshots</span>
+        {renderRailLabel('Saved snapshots')}
       </button>
       {onOpenCopilot ? (
         <button type="button" mix={[railToolBtn, on('click', onOpenCopilot)]}>
           <Icon name="sparkles" size={14} color={color.brand} />
-          <span mix={railLabel}>AI Co-Pilot</span>
+          {renderRailLabel('AI Co-Pilot')}
         </button>
       ) : null}
       <div mix={aiToolRow}>
@@ -317,7 +325,7 @@ export function StudioOutlineRail(handle: Handle<StudioOutlineRailProps>) {
                       on('click', () => onSelect(sel)),
                     ]}
                   >
-                    <span mix={railLabel}>{binding.label}</span>
+                    {renderRailLabel(binding.label)}
                     <StatusBadge
                       tone={binding.mode === 'mutation' ? 'warning' : 'info'}
                       icon={binding.mode === 'mutation' ? 'alert' : 'info'}

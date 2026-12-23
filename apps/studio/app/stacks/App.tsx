@@ -780,7 +780,7 @@ function renderMissingStackState(options: ActiveViewOptions): RemixNode {
       title={`Stack "${options.missingStackId}" was not found`}
       message="This browser does not have a local draft with that Stack ID. Open your default Stack, import a saved .stack.json file, or create a new Stack."
       actions={
-        <div mix={createActions}>
+        <div mix={missingStackActions}>
           <Button variant="primary" onPress={() => options.onDismissMissingStack?.()}>
             Open default Stack
           </Button>
@@ -2793,7 +2793,6 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
         user={e1?.user}
         theme={activeTheme}
         compact
-        embedded={findHost() !== undefined}
         onToggleTheme={activeToggleTheme}
       />
     )
@@ -3108,13 +3107,14 @@ const createHeader = css({
   justifyContent: 'space-between',
   gap: '12px',
 })
-const createActions = css({
+const stackActionRow = {
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
-  justifyContent: 'center',
   gap: '8px',
-})
+} as const
+const createActions = css({ ...stackActionRow, justifyContent: 'center' })
+const missingStackActions = css({ ...stackActionRow, justifyContent: 'flex-start' })
 const tabStrip = css({
   display: 'inline-flex',
   flexWrap: 'nowrap',

@@ -814,6 +814,11 @@ const typeBadge = css({
 })
 
 const body = css({
+  // Group boxes in the inspector grid start with a heading or a nested field.
+  '& > div > div:has(> :is(span, div):first-child)': {
+    border: '1px solid transparent',
+    '@media (forced-colors: active)': { borderColor: 'CanvasText' },
+  },
   padding: '16px',
   overflowY: 'auto',
   minWidth: 0,

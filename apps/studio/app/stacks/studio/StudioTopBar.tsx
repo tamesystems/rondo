@@ -394,7 +394,9 @@ export function renderCardPills(
             ]}
           >
             <span mix={active ? cardNumActive : cardNumInactive}>{index + 1}</span>
-            <span>{card.title}</span>
+            <span title={card.title} mix={cardLabel}>
+              {card.title}
+            </span>
           </button>
         )
       })}
@@ -417,7 +419,7 @@ function renderHistoryControl(props: StudioTopBarProps): RemixNode {
           onPress={props.onToggleHistory}
         >
           <Icon name="history" size={14} />
-          {pastCount > 0 ? `History (${pastCount})` : 'History'}
+          <span mix={utilityLabel}>{pastCount > 0 ? `History (${pastCount})` : 'History'}</span>
         </Button>
       </Tooltip>
       {props.historyOpen
@@ -501,7 +503,7 @@ function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
             onPress={props.onOpenCommandPalette}
           >
             <Icon name="search" size={14} />
-            Search
+            <span mix={utilityLabel}>Search</span>
           </Button>
         </Tooltip>
       ) : null}
@@ -514,7 +516,7 @@ function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
           onPress={props.onUndo}
         >
           <Icon name="undo" size={14} />
-          Undo
+          <span mix={utilityLabel}>Undo</span>
         </Button>
       </Tooltip>
       <Tooltip label="Redo" shortcut={apple ? '⇧⌘Z' : 'Ctrl+Y'}>
@@ -526,7 +528,7 @@ function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
           onPress={props.onRedo}
         >
           <Icon name="redo" size={14} />
-          Redo
+          <span mix={utilityLabel}>Redo</span>
         </Button>
       </Tooltip>
       {renderHistoryControl(props)}
@@ -556,7 +558,7 @@ function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
   )
 }
 
-/** Compact 44px studio utility bar: outline toggle, segmented card pills, undo/redo, and preflight. */
+/** Compact studio utility bar: outline toggle, segmented card pills, undo/redo, and preflight. */
 export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
   let cardHostEl: HTMLElement | undefined
 
@@ -621,24 +623,32 @@ export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
   }
 }
 
+const utilityLabel = css({
+  '@media (max-width: 1200px)': { display: 'none' },
+})
+
 const bar = css({
+  // Shared small buttons set their own type size in a separate Remix cascade layer.
+  '& button:not([role="dialog"] *)': { fontSize: `${typeScale.xs} !important` },
   position: 'relative',
   zIndex: zIndex.floating,
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: '8px 12px',
-  padding: '6px 12px',
+  gap: '4px 8px',
+  padding: '4px 8px',
   background: color.surface,
   borderBottom: `1px solid ${color.border}`,
 })
 
 const leftGroup = css({
+  flex: '1 1 410px',
+  '& > button': { flexShrink: 0 },
   display: 'flex',
-  flexWrap: 'wrap',
+  '@media (max-width: 480px)': { flexWrap: 'wrap' },
   alignItems: 'center',
-  gap: '8px',
+  gap: '4px',
   minWidth: 0,
 })
 
@@ -658,7 +668,7 @@ const draftStatusPill = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.textSecondary,
-  fontSize: typeScale.xxs,
+  fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
 })
@@ -680,9 +690,9 @@ const outlineToggle = css({
   margin: 0,
   display: 'inline-flex',
   alignItems: 'center',
-  gap: '6px',
+  gap: '4px',
   height: '28px',
-  padding: '0 10px',
+  padding: '0 6px',
   borderRadius: '6px',
   border: 'none',
   background: 'transparent',
@@ -701,9 +711,9 @@ const outlineToggleActive = css({
   margin: 0,
   display: 'inline-flex',
   alignItems: 'center',
-  gap: '6px',
+  gap: '4px',
   height: '28px',
-  padding: '0 10px',
+  padding: '0 6px',
   borderRadius: '6px',
   border: 'none',
   background: color.brandTint,
@@ -724,7 +734,12 @@ const outlineToggleActive = css({
 
 const cardGroup = css({
   display: 'inline-flex',
-  flexWrap: 'wrap',
+  flex: '0 1 auto',
+  minWidth: 0,
+  overflowX: 'auto',
+  scrollbarWidth: 'thin',
+  '& > button': { minWidth: '58px', flex: '1 1 auto' },
+  '& > button > span:first-child': { flexShrink: 0 },
   alignItems: 'center',
   gap: '2px',
   padding: '3px',
@@ -732,13 +747,18 @@ const cardGroup = css({
   background: tokens['core.disabled.1'],
 })
 
+const cardLabel = css({
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+})
+
 const cardPillInactive = css({
   appearance: 'none',
   margin: 0,
   display: 'inline-flex',
   alignItems: 'center',
-  gap: '6px',
-  padding: '4px 10px',
+  gap: '4px',
+  padding: '4px 6px',
   borderRadius: '5px',
   border: 'none',
   background: 'transparent',
@@ -761,8 +781,8 @@ const cardPillActive = css({
   margin: 0,
   display: 'inline-flex',
   alignItems: 'center',
-  gap: '6px',
-  padding: '4px 10px',
+  gap: '4px',
+  padding: '4px 6px',
   borderRadius: '5px',
   border: 'none',
   background: color.surface,
@@ -795,7 +815,7 @@ const cardNumInactive = css({
   borderRadius: '999px',
   background: color.border,
   color: color.textSecondary,
-  fontSize: typeScale.xxs,
+  fontSize: typeScale.xs,
   fontWeight: 700,
 })
 
@@ -808,7 +828,7 @@ const cardNumActive = css({
   borderRadius: '999px',
   background: color.brandHover,
   color: color.actionText,
-  fontSize: typeScale.xxs,
+  fontSize: typeScale.xs,
   fontWeight: 700,
   '@media (forced-colors: active)': {
     border: '1px solid Highlight',
@@ -825,7 +845,7 @@ const rightGroup = css({
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
-  gap: '8px',
+  gap: '4px',
 })
 
 const pillTrigger = css({

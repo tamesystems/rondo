@@ -373,8 +373,10 @@ interface CanvasStageOptions {
   readonly onExitGhostPreview?: (() => void) | undefined
   readonly canvasViewport?: CanvasViewportMode | undefined
   readonly measuredFrameWidth?: number | undefined
+  readonly controlWidth: number
+  readonly onControlWidth: (width: number) => void
   readonly onChangeViewport?: ((next: CanvasViewportMode) => void) | undefined
-  readonly onCanvasFrameRef?: ((el: HTMLElement) => void) | undefined
+  readonly onFrameWidth: (width: number) => void
   readonly focusMode?: boolean | undefined
   readonly onToggleFocusMode?: (() => void) | undefined
   readonly inlineEditTarget?: 'stackTitle' | 'cardDesc' | undefined
@@ -671,10 +673,11 @@ function resolveDesignRendererViewport(mode: CanvasViewportMode): 'desktop' | 'h
   return 'desktop'
 }
 
+const CAFEONE_WIDTH = 640
 const VIEWPORT_TARGET_WIDTH: Readonly<
   Partial<Record<CanvasViewportMode, { readonly width: number; readonly label: string }>>
 > = {
-  cafeone: { width: 640, label: 'CaféOne' },
+  cafeone: { width: CAFEONE_WIDTH, label: 'CaféOne' },
   e1: { width: 1000, label: 'E1' },
   handheld: { width: 384, label: 'Handheld' },
 }
@@ -957,17 +960,19 @@ function renderTogglePillButton(options: {
   readonly icon: IconName
   readonly label: string
   readonly ariaLabel: string
+  readonly iconOnly?: boolean
   readonly onPress: () => void
 }): RemixNode {
   return (
     <button
       type="button"
+      title={options.iconOnly ? options.label : undefined}
       aria-pressed={options.active}
       aria-label={options.ariaLabel}
       mix={[options.active ? togglePillActive : togglePill, on('click', options.onPress)]}
     >
       <Icon name={options.icon} size={12} />
-      <span>{options.label}</span>
+      {options.iconOnly ? null : <span>{options.label}</span>}
     </button>
   )
 }
@@ -1007,9 +1012,64 @@ function renderDrawerTogglePill(
   })
 }
 
+function observeWidth(onWidth: (width: number) => void) {
+  return ref((node: HTMLDivElement, signal) => {
+    const measure = () => {
+      const width = Math.floor(node.getBoundingClientRect().width)
+      if (width > 0 && !signal.aborted) {
+        onWidth(width)
+      }
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(node, { box: 'border-box' })
+    signal.addEventListener('abort', () => observer.disconnect(), { once: true })
+    measure()
+  })
+}
+
+function renderCanvasChoice<T extends string>(
+  compact: boolean,
+  ariaLabel: string,
+  value: T,
+  options: readonly { readonly value: T; readonly label: string }[],
+  onChange: ((next: T) => void) | undefined,
+): RemixNode {
+  if (!onChange) {
+    return null
+  }
+  if (!compact) {
+    return (
+      <SegmentedControl<T>
+        ariaLabel={ariaLabel}
+        size="xs"
+        value={value}
+        options={options}
+        onChange={onChange}
+      />
+    )
+  }
+  return (
+    <Select
+      ariaLabel={ariaLabel}
+      size="xs"
+      width="auto"
+      value={value}
+      options={options}
+      onChange={(next) => {
+        const selected = options.find((option) => option.value === next)
+        if (selected) {
+          onChange(selected.value)
+        }
+      }}
+    />
+  )
+}
+
 function renderCanvasControlStrip(options: {
   readonly viewport: CanvasViewportMode
   readonly measuredFrameWidth?: number | undefined
+  readonly controlWidth: number
+  readonly onControlWidth: (width: number) => void
   readonly scenario: CanvasDataScenario
   readonly busy?: boolean | undefined
   readonly focusMode?: boolean | undefined
@@ -1024,22 +1084,25 @@ function renderCanvasControlStrip(options: {
   readonly onMoveSelected?: ((anchor: HTMLElement) => void) | undefined
   readonly moveSelectedDisabled?: boolean | undefined
 }): RemixNode {
-  const { viewport, scenario } = options
-  const frameReadout = formatFrameReadout(viewport, options.measuredFrameWidth)
+  const { viewport, scenario, measuredFrameWidth, controlWidth } = options
+  const narrowCafeOne =
+    viewport === 'cafeone' && measuredFrameWidth !== undefined && measuredFrameWidth < CAFEONE_WIDTH
+  const frameReadout = formatFrameReadout(viewport, measuredFrameWidth)
   let moveAnchorEl: HTMLButtonElement | undefined
   return (
-    <div mix={canvasControlStrip} data-studio-scenario-bar="true">
+    <div
+      mix={[canvasControlStrip, observeWidth(options.onControlWidth)]}
+      data-studio-scenario-bar="true"
+    >
       <div mix={viewportControls}>
-        {options.onChangeViewport ? (
-          <SegmentedControl<CanvasViewportMode>
-            ariaLabel="EnterpriseOne canvas viewport width"
-            size="xs"
-            value={viewport}
-            options={VIEWPORT_OPTIONS}
-            onChange={options.onChangeViewport}
-          />
-        ) : null}
-        {frameReadout ? <span mix={frameReadoutPill}>{frameReadout}</span> : null}
+        {renderCanvasChoice(
+          controlWidth < 900,
+          'EnterpriseOne canvas viewport width',
+          viewport,
+          VIEWPORT_OPTIONS,
+          options.onChangeViewport,
+        )}
+        {frameReadout && !narrowCafeOne ? <span mix={frameReadoutPill}>{frameReadout}</span> : null}
         {renderFocusTogglePill(options.focusMode, options.onToggleFocusMode)}
       </div>
       <div mix={viewportControls}>
@@ -1062,15 +1125,13 @@ function renderCanvasControlStrip(options: {
           </Button>
         ) : null}
         <span mix={scenarioLabel}>{options.busy ? 'Loading…' : 'Data'}</span>
-        {options.onChangeScenario ? (
-          <SegmentedControl<CanvasDataScenario>
-            ariaLabel="Canvas preview data scenario"
-            size="xs"
-            value={scenario}
-            options={SCENARIO_OPTIONS}
-            onChange={options.onChangeScenario}
-          />
-        ) : null}
+        {renderCanvasChoice(
+          controlWidth < 1220,
+          'Canvas preview data scenario',
+          scenario,
+          SCENARIO_OPTIONS,
+          options.onChangeScenario,
+        )}
         {renderDrawerTogglePill(
           options.parentCardTitle,
           options.drawerContextOpen,
@@ -1081,11 +1142,18 @@ function renderCanvasControlStrip(options: {
               active: options.dockedPreviewOpen === true,
               icon: 'play',
               label: 'Live preview',
+              iconOnly: controlWidth < 580,
               ariaLabel: 'Toggle docked live preview pane',
               onPress: options.onToggleDockedPreview,
             })
           : null}
       </div>
+      {narrowCafeOne ? (
+        <span role="status" mix={frameWarning}>
+          <Icon name="alert" size={14} />
+          {`CaféOne is narrower than ${CAFEONE_WIDTH}px (${measuredFrameWidth}px). Use Focus mode or hide a panel.`}
+        </span>
+      ) : null}
     </div>
   )
 }
@@ -1217,9 +1285,7 @@ function resolveCanvasFrameMix(
     frameStyle,
     trueSizeStyle,
     inDrawerCtx ? drawerContextShell : undefined,
-    opts.onCanvasFrameRef
-      ? ref((node: HTMLDivElement) => opts.onCanvasFrameRef?.(node))
-      : undefined,
+    observeWidth(opts.onFrameWidth),
   ]
 }
 
@@ -1307,6 +1373,8 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
       {renderCanvasControlStrip({
         viewport,
         measuredFrameWidth: opts.measuredFrameWidth,
+        controlWidth: opts.controlWidth,
+        onControlWidth: opts.onControlWidth,
         scenario,
         busy: opts.previewScenarioBusy,
         focusMode: opts.focusMode,
@@ -1716,6 +1784,7 @@ interface StudioState {
   flowMapOpen: boolean
   canvasViewport: CanvasViewportMode
   measuredFrameWidth: number | undefined
+  controlWidth: number
   inlineEditTarget: 'stackTitle' | 'cardDesc' | undefined
   canvasInlineRenameKey: string | undefined
   activeOverlay: StudioActiveOverlay
@@ -1843,6 +1912,7 @@ function createInitialStudioState(props?: Partial<VisualStudioProps>): StudioSta
     flowMapOpen: initialPanel === 'flowMap',
     canvasViewport: props?.initialViewport ?? 'full',
     measuredFrameWidth: undefined,
+    controlWidth: Infinity,
     inlineEditTarget: undefined,
     canvasInlineRenameKey: undefined,
     activeOverlay: initialStudioOverlay(initialPanel),
@@ -3476,16 +3546,6 @@ function buildGhostPreviewProps(
   }
 }
 
-function createCanvasFrameMeasurer(st: StudioState, onRender: () => void) {
-  return (el: HTMLElement) => {
-    const measured = Math.round(el.getBoundingClientRect().width)
-    if (measured > 0 && Math.abs((st.measuredFrameWidth ?? 0) - measured) > 2) {
-      st.measuredFrameWidth = measured
-      queueMicrotask(onRender)
-    }
-  }
-}
-
 function buildCanvasStageOptions(
   args: StudioWorkspaceBuilderArgs,
   activeCard: StackCard,
@@ -3525,10 +3585,21 @@ function buildCanvasStageOptions(
     measuredFrameWidth: st.measuredFrameWidth,
     onChangeViewport: (next) => {
       st.canvasViewport = next
-      st.measuredFrameWidth = undefined
       onRender()
     },
-    onCanvasFrameRef: createCanvasFrameMeasurer(st, onRender),
+    onFrameWidth: (width) => {
+      if (st.measuredFrameWidth !== width) {
+        st.measuredFrameWidth = width
+        queueMicrotask(onRender)
+      }
+    },
+    controlWidth: st.controlWidth,
+    onControlWidth: (width) => {
+      if (st.controlWidth !== width) {
+        st.controlWidth = width
+        queueMicrotask(onRender)
+      }
+    },
     onToggleFocusMode: () => toggleStudioFocusMode(st, onRender),
     onCanvasHostRef: (el) => {
       st.canvasHostEl = el
@@ -4055,7 +4126,12 @@ const addBlockBar = css({
 })
 
 const pickerGroups = css({ display: 'grid', gap: '12px' })
-const pickerGroup = css({ display: 'grid', gap: '6px' })
+const pickerGroup = css({
+  display: 'grid',
+  gap: '6px',
+  border: '1px solid transparent',
+  '@media (forced-colors: active)': { borderColor: 'CanvasText' },
+})
 const pickerGroupLabel = css({
   fontSize: typeScale.xxs,
   fontWeight: 600,
@@ -4237,6 +4313,16 @@ const viewportControls = css({
   alignItems: 'center',
   gap: '6px',
 })
+const frameWarning = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '4px',
+  fontSize: typeScale.xs,
+  background: color.warningTint,
+  color: color.warning,
+  padding: '2px 6px',
+  borderRadius: '4px',
+})
 const frameReadoutPill = css({
   fontSize: typeScale.xxs,
   fontWeight: 600,
@@ -4377,7 +4463,7 @@ const canvasFrameE1 = css({
   background: color.page,
 })
 const canvasFrameCafeOne = css({
-  maxWidth: '640px',
+  maxWidth: `${CAFEONE_WIDTH}px`,
   margin: '0 auto',
   padding: '14px',
   borderRadius: '8px',
@@ -4452,7 +4538,7 @@ const undoToastBar = css({
   boxShadow: elevation.lg,
 })
 const canvasFrameTrueE1 = css({ width: '100%', maxWidth: '1000px', boxSizing: 'border-box' })
-const canvasFrameTrueCafeOne = css({ width: '640px', maxWidth: '640px' })
+const canvasFrameTrueCafeOne = css({ width: `${CAFEONE_WIDTH}px`, maxWidth: `${CAFEONE_WIDTH}px` })
 const canvasFrameTrueHandheld = css({ width: '384px', maxWidth: '384px' })
 const canvasFrameTrueHmi = css({ width: '1280px', maxWidth: '1280px' })
 const canvasFrameTruePrint = css({ width: '794px', maxWidth: '794px' })
