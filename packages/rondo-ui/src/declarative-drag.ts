@@ -943,7 +943,7 @@ class DragRuntime<S, M> {
   private readonly onKeyDown = (keyEvent: KeyboardEvent): void => {
     if (keyEvent.key === 'Escape' && this.started) {
       keyEvent.preventDefault()
-      keyEvent.stopPropagation()
+      keyEvent.stopImmediatePropagation()
       this.cancelGesture(true)
     }
   }

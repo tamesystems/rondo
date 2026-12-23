@@ -2135,22 +2135,33 @@ function openStudioMoveMenu(options: {
   options.onRender()
 }
 
+function focusDragItem(dragKey: string): void {
+  queueMicrotask(() => {
+    const items = Array.from(document.querySelectorAll<HTMLElement>('[data-drag-id]'))
+    items.find((el) => el.dataset['dragId'] === dragKey)?.focus()
+  })
+}
+
 function closeStudioMoveMenu(st: StudioState, onRender: () => void): void {
   if (st.moveMenu === undefined) {
     return
   }
+  const returnDragKey = st.moveMenu.plan.dragKey
   st.moveMenu = undefined
   onRender()
+  focusDragItem(returnDragKey)
 }
 
 function commitMoveCandidate(options: {
   readonly st: StudioState
   readonly currentSpec: StackSpec
   readonly ticket: DocumentRevisionToken
+  readonly dragKey: string
   readonly candidate: VisualStudioMoveCandidate
   readonly onChange: (next: StackSpec) => void
   readonly onRender: () => void
 }): void {
+  const hadMenu = options.st.moveMenu !== undefined
   const result = commitVisualStudioMove({
     ticket: options.ticket,
     currentDocumentId: options.st.trackedSpecId,
@@ -2168,6 +2179,7 @@ function commitMoveCandidate(options: {
         undefined,
         describePatchLabel(command, options.currentSpec),
       )
+      focusDragItem(options.dragKey)
     },
   })
   if (result !== 'applied') {
@@ -2177,6 +2189,9 @@ function commitMoveCandidate(options: {
         ? 'This stack changed before the move. Choose the move again.'
         : 'That move would not change the stack.'
     options.onRender()
+    if (hadMenu) {
+      focusDragItem(options.dragKey)
+    }
   }
 }
 
@@ -2268,6 +2283,7 @@ function handleNeighbourMoveKey(options: MoveKeyOptions): boolean {
     st,
     currentSpec: spec,
     ticket: captureDocumentRevision(st.trackedSpecId, st.documentRevision),
+    dragKey: plan.dragKey,
     candidate: choice.candidate,
     onChange,
     onRender,
@@ -2325,6 +2341,7 @@ function chooseMoveMenuKeyCandidate(options: MoveKeyOptions, menu: StudioMoveMen
     st: options.st,
     currentSpec: options.spec,
     ticket: menu.ticket,
+    dragKey: menu.plan.dragKey,
     candidate,
     onChange: options.onChange,
     onRender: options.onRender,
@@ -2392,6 +2409,7 @@ function renderStudioMoveOverlay(options: {
                 st: options.st,
                 currentSpec: options.st.history.present ?? options.spec,
                 ticket: menu.ticket,
+                dragKey: menu.plan.dragKey,
                 candidate,
                 onChange: options.onChange,
                 onRender: options.onRender,

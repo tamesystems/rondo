@@ -179,8 +179,21 @@ describe('M10 E5 declarative drag endings', () => {
   it('leaves the ledger clean after Escape and later Escape does nothing', () => {
     const { begin, onCommit, onCancel } = makeHarness()
     begin()
-    window.dispatchEvent(pointerEvent('pointermove', 340, 30))
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    const siblingEscape = vi.fn()
+    window.addEventListener('keydown', siblingEscape, { capture: true })
+    try {
+      window.dispatchEvent(pointerEvent('pointermove', 340, 30))
+      const escEvent = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+      window.dispatchEvent(escEvent)
+      expect(escEvent.defaultPrevented).toBe(true)
+      expect(siblingEscape).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('keydown', siblingEscape, { capture: true })
+    }
     expect(onCancel).toHaveBeenCalledTimes(1)
     expect(onCommit).not.toHaveBeenCalled()
     expectClean(ledger)

@@ -1014,6 +1014,60 @@ describe('M10 VisualStudio moves', () => {
         cases().find((item) => item.name === 'block')!.commands,
       )
     })
+
+    it('restores focus to the dragged item after Move to... Escape, menu commit, stale rejection, and Alt+Arrow move', async () => {
+      const spec = fixture()
+      const studio = open(spec)
+      const blockKey = 'block:card-a:section-a'
+
+      // 1. Shift+F10 -> Escape returns focus to the triggering block.
+      const menu = openMoveMenu(studio, blockKey)
+      const firstItem = menuItems(menu)[0]!
+      firstItem.focus()
+      expect(document.activeElement).toBe(firstItem)
+      firstItem.dispatchEvent(keyEvent('Escape'))
+      studio.root.flush()
+      await flushMicrotasks()
+      expect(document.activeElement).toBe(
+        studio.container.querySelector<HTMLElement>(`[data-drag-id="${blockKey}"]`),
+      )
+
+      // 2. Shift+F10 -> stale doc update -> Enter rejects move and still restores focus to item.
+      const staleMenu = openMoveMenu(studio, blockKey)
+      const staleItem = menuItems(staleMenu)[0]!
+      staleItem.focus()
+      studio.rerender(withCardTitle(spec, 'Changed before menu commit'))
+      staleItem.dispatchEvent(keyEvent('Enter'))
+      studio.root.flush()
+      await flushMicrotasks()
+      expect(studio.onChange).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(
+        studio.container.querySelector<HTMLElement>(`[data-drag-id="${blockKey}"]`),
+      )
+
+      // 3. Shift+F10 -> Enter commits move and restores focus to the moved item.
+      const liveMenu = openMoveMenu(studio, blockKey)
+      const commitItem = menuItems(liveMenu)[0]!
+      commitItem.focus()
+      commitItem.dispatchEvent(keyEvent('Enter'))
+      studio.root.flush()
+      await flushMicrotasks()
+      expect(studio.onChange).toHaveBeenCalledTimes(1)
+      expect(document.activeElement).toBe(
+        studio.container.querySelector<HTMLElement>(`[data-drag-id="${blockKey}"]`),
+      )
+
+      // 4. Alt+ArrowUp moves item back and keeps focus on it.
+      const movedEl = studio.container.querySelector<HTMLElement>(`[data-drag-id="${blockKey}"]`)!
+      movedEl.focus()
+      movedEl.dispatchEvent(keyEvent('ArrowUp', { altKey: true }))
+      studio.root.flush()
+      await flushMicrotasks()
+      expect(studio.onChange).toHaveBeenCalledTimes(2)
+      expect(document.activeElement).toBe(
+        studio.container.querySelector<HTMLElement>(`[data-drag-id="${blockKey}"]`),
+      )
+    })
   })
 
   describe('E8 editing causes no effect', () => {
