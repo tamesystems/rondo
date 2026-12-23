@@ -612,12 +612,21 @@ function witnessClassicPageTestingSubpath(definePackageWitness) {
 
       /** @type {Record<string, unknown> | undefined} */
       let receivedReport = undefined
+      const isWin32 = process.platform === 'win32'
+      const headlessChrome = isWin32 ? testing.findChrome() : fakeChrome
+      ctx.assert.ok(headlessChrome, 'expected a runnable headless browser binary for win32 witness')
+      const headlessShellHtml = isWin32
+        ? '<!doctype html><html><body><script>' +
+          'Promise.all([fetch("/ping"), fetch("/jde/e1pages/demo/home.html")]).then(([extra, page]) => ' +
+          'fetch("/report", { method: "POST", body: JSON.stringify({ ping: extra.status, pageStatus: page.status }) })' +
+          ');</script></body></html>'
+        : html
       await testing.runInHeadlessE1Shell({
-        chromePath: fakeChrome,
+        chromePath: headlessChrome,
         distDir,
         pagePath: '/jde/e1pages/demo/',
-        shellHtml: html,
-        timeoutMs: 5_000,
+        shellHtml: headlessShellHtml,
+        timeoutMs: isWin32 ? 15_000 : 5_000,
         extraRoute(path, _req, res) {
           if (path === '/ping') {
             res.writeHead(200, { 'content-type': 'text/plain' }).end('pong')
@@ -652,10 +661,10 @@ function witnessClassicPageTestingSubpath(definePackageWitness) {
         await shell.close()
       }
 
-      const crashingChrome = writeExecutableNodeScript(
-        join(distDir, 'crash-chrome.mjs'),
-        'process.exit(17)',
-      )
+      const isWin32 = process.platform === 'win32'
+      const crashingChrome = isWin32
+        ? process.execPath
+        : writeExecutableNodeScript(join(distDir, 'crash-chrome.mjs'), 'process.exit(17)')
       await ctx.assert.rejects(
         () =>
           testing.runInHeadlessE1Shell({
@@ -668,7 +677,7 @@ function witnessClassicPageTestingSubpath(definePackageWitness) {
               throw new Error('should not be called')
             },
           }),
-        /17/,
+        isWin32 ? /exited before reporting \(9\)/ : /17/,
       )
     },
   })
