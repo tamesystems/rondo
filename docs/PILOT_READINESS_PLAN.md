@@ -114,7 +114,7 @@ Goal: Bring Stacks Visual Studio and modal chrome up to the visual quality bar a
   - Complete the `R12-UX` follow-up items (`No steps yet` / `Add the first step` empty flow, elbow branch connectors, Start/End terminal pill parity, 640px toolbar action fix) and explicitly label `jet_development` as inspection-only.
   - *(Optional L2 completeness)* Wire a `+ New` blank-orchestration action in the Orchestrator catalog sidebar to the existing `saveUdo` blank-ID (`omwObjectName: ''`) path on write-permitted DV environments.
 
-- [x] **PR-4.2 — Stacks Visual Studio Chrome Reduction & Jargon/Placeholder Sweep** (`acae4e94`, `2dfb7387`, `34d2555d`, `03ea52d9`, `16e6128d`, `57e41b94`; `user`-tier `PromotionWizardModal`/`PublishPlayerModal` polish isolated on gated branch `pr-4-user-tier-modals`)
+- [x] **PR-4.2 — Stacks Visual Studio Chrome Reduction & Jargon/Placeholder Sweep** (`acae4e94`, `2dfb7387`, `34d2555d`, `03ea52d9`, `16e6128d`, `57e41b94`, `803390ee`)
   - Execute the Design Polish Backlog in [`docs/ROADMAP.md`](./ROADMAP.md):
     - Collapse the 4–5 stacked toolbar/control rows above the `1000px` Design canvas (`StudioTopBar.tsx`, `VisualStudio.tsx`).
     - Sweep remaining `placeholder=` props across `InspectorParts.tsx`, `EnterpriseInspectors.tsx`, and `AddOrchestrationModal.tsx` to `hint` text, and add an architecture placeholder ratchet.
