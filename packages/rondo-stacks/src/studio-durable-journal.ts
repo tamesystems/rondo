@@ -1,6 +1,8 @@
 import {
+  AttemptConflictError,
   CheckpointWriteError,
   createCasKeyValueJournalStore,
+  isBlockingStatus,
   reconcileAttempt,
   type CasKeyValueEntry,
   type JournalReader,
@@ -9,7 +11,7 @@ import {
   type KeyValueLockManagerLike,
 } from '@tamesystems/durable-effects'
 
-import { createBrowserJournalStore } from './mutation-checkpoint-journal.ts'
+import * as mutationJournal from './mutation-checkpoint-journal.ts'
 
 export type StudioDurableIntentKind =
   | 'studioImportStage'
@@ -51,6 +53,7 @@ interface StorageLike {
 
 const STUDIO_STORAGE_PREFIX = 'e1.studio.cas-journal.v1::'
 const localStorageJournalCache = new WeakMap<object, JournalStore>()
+const fallbackJournalByPrimary = new WeakMap<JournalReader, JournalStore>()
 
 function readCasEntry(storage: StorageLike, fullKey: string, key: string): CasKeyValueEntry | null {
   const raw = storage.getItem(fullKey)
@@ -123,6 +126,13 @@ function createLocalStorageCasJournalStore(storage: StorageLike): JournalStore {
   return store
 }
 
+function resolveLocalStorageLike(): StorageLike | undefined {
+  const ls = (globalThis as Readonly<Record<string, unknown>>)['localStorage'] as
+    | StorageLike
+    | undefined
+  return ls && typeof ls.getItem === 'function' && typeof ls.setItem === 'function' ? ls : undefined
+}
+
 /** Resolves a persistent cross-tab CAS `JournalStore` (IndexedDB or Web-Locks-fenced localStorage). Never ephemeral Map or unfenced localStorage. */
 export function resolveStudioDurableJournalStore(
   provided?: JournalStore,
@@ -130,19 +140,45 @@ export function resolveStudioDurableJournalStore(
   if (provided !== undefined) {
     return provided
   }
-  const idb = createBrowserJournalStore('studio-mutations')
+  const ls = resolveLocalStorageLike()
+  const idb = mutationJournal.createBrowserJournalStore('studio-mutations')
   if (idb !== undefined) {
+    if (ls !== undefined) {
+      fallbackJournalByPrimary.set(idb, createLocalStorageCasJournalStore(ls))
+    }
     return idb
   }
   if (resolveWebLocks() === undefined) {
     return undefined
   }
-  const ls = (globalThis as Readonly<Record<string, unknown>>)['localStorage'] as
-    | StorageLike
-    | undefined
-  return ls && typeof ls.getItem === 'function' && typeof ls.setItem === 'function'
-    ? createLocalStorageCasJournalStore(ls)
-    : undefined
+  return ls !== undefined ? createLocalStorageCasJournalStore(ls) : undefined
+}
+
+/** Rejects new writes on `store` when an unresolved claim still resides in localStorage fallback. */
+export async function assertNoTransitionStudioClaim(
+  store: JournalStore,
+  scopeKey: string,
+): Promise<void> {
+  const fallback = fallbackJournalByPrimary.get(store)
+  if (fallback === undefined) {
+    return
+  }
+  const prior = await fallback.read(scopeKey)
+  if (prior !== null && isBlockingStatus(prior.status)) {
+    throw new AttemptConflictError(
+      `Unresolved Studio claim in localStorage blocks "${scopeKey}". Reconcile it before retrying.`,
+      {
+        scopeKey,
+        existingAttemptId: prior.attemptId,
+        existingStatus: prior.status,
+        actualRevision: prior.revision,
+      },
+    )
+  }
+}
+
+function isUnresolvedRecord(record: JournalRecord | null): record is JournalRecord {
+  return record !== null && (record.status === 'pending' || record.status === 'uncertain')
 }
 
 /** Reads an unresolved (`pending` or `uncertain`) Studio claim at `scopeKey`, if any. */
@@ -151,9 +187,15 @@ export async function inspectStudioUnresolvedClaim(
   scopeKey: string,
 ): Promise<JournalRecord | undefined> {
   const record = await store.read(scopeKey)
-  return record !== null && (record.status === 'pending' || record.status === 'uncertain')
-    ? record
-    : undefined
+  if (isUnresolvedRecord(record)) {
+    return record
+  }
+  const fallback = fallbackJournalByPrimary.get(store)
+  if (fallback === undefined) {
+    return undefined
+  }
+  const fallbackRecord = await fallback.read(scopeKey)
+  return isUnresolvedRecord(fallbackRecord) ? fallbackRecord : undefined
 }
 
 /** Lists unresolved (`pending` or `uncertain`) Studio claims matching `scopePrefix`. */
@@ -161,9 +203,16 @@ export async function listUnresolvedStudioClaims(
   store: JournalReader,
   scopePrefix = '["studio-v1",',
 ): Promise<readonly JournalRecord[]> {
-  return (await store.list(scopePrefix)).filter(
-    (record) => record.status === 'pending' || record.status === 'uncertain',
+  const primaryRows = (await store.list(scopePrefix)).filter(isUnresolvedRecord)
+  const fallback = fallbackJournalByPrimary.get(store)
+  if (fallback === undefined) {
+    return primaryRows
+  }
+  const seen = new Set(primaryRows.map((row) => row.scopeKey))
+  const fallbackRows = (await fallback.list(scopePrefix)).filter(
+    (row) => isUnresolvedRecord(row) && !seen.has(row.scopeKey),
   )
+  return [...primaryRows, ...fallbackRows]
 }
 
 /** Explicitly reconciles an unresolved Studio claim after operator verification in JD Edwards. */
@@ -175,12 +224,22 @@ export async function reconcileStudioDurableClaim(options: {
   readonly verdict: 'confirmed' | 'absent'
   readonly message: string
 }): Promise<boolean> {
-  const record = await inspectStudioUnresolvedClaim(options.store, options.scopeKey)
-  if (record === undefined || (options.attemptId ?? record.attemptId) !== record.attemptId) {
+  let targetStore = options.store
+  let record = await options.store.read(options.scopeKey)
+  if (!isUnresolvedRecord(record)) {
+    const fallback = fallbackJournalByPrimary.get(options.store)
+    const fallbackRecord = fallback ? await fallback.read(options.scopeKey) : null
+    if (!fallback || !isUnresolvedRecord(fallbackRecord)) {
+      return false
+    }
+    targetStore = fallback
+    record = fallbackRecord
+  }
+  if ((options.attemptId ?? record.attemptId) !== record.attemptId) {
     return false
   }
   const result = await reconcileAttempt({
-    store: options.store,
+    store: targetStore,
     scopeKey: options.scopeKey,
     attemptId: record.attemptId,
     expectedRevision: record.revision,

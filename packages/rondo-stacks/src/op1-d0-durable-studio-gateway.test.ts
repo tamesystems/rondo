@@ -16,6 +16,7 @@ import { OutcomeUnknownError } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import * as gateway from './core.ts'
+import * as mutationJournal from './mutation-checkpoint-journal.ts'
 
 const bytes = new Uint8Array([80, 75, 3, 4])
 const upload = { fileName: 'service.zip', uniqueId: 'archive', bytes }
@@ -356,6 +357,56 @@ describe('Studio durable write gateway', () => {
         expect(transports.studioDebug.dispatchStep).toHaveBeenCalledOnce()
       }
       expect(lockNames.length).toBeGreaterThan(0)
+
+      // Switching from Web-Locks localStorage to IndexedDB MUST keep unresolved localStorage
+      // claims visible, block duplicate dispatch, and allow explicit reconciliation to clear them.
+      const idbMemory = createMemoryJournalStore({ durability: 'strict' })
+      const browserSpy = vi
+        .spyOn(mutationJournal, 'createBrowserJournalStore')
+        .mockReturnValue(idbMemory)
+      try {
+        const switchedStore = gateway.resolveStudioDurableJournalStore()
+        expect(switchedStore).toBeDefined()
+        expect(switchedStore?.durability).toBe('strict')
+        expect(gateway.resolveStudioDurableJournalStore()).toBe(switchedStore)
+
+        const unresolved = await gateway.inspectStudioUnresolvedClaim(switchedStore!, 'lost-debug')
+        expect(unresolved).toMatchObject({ scopeKey: 'lost-debug', status: 'uncertain' })
+        expect(await gateway.listUnresolvedStudioClaims(switchedStore!, 'lost-')).toHaveLength(1)
+
+        const dupTransports = ports()
+        await expect(
+          gateway.runStudioDurableIntent({
+            intent: step,
+            scopeKey: 'lost-debug',
+            transports: dupTransports,
+          }),
+        ).rejects.toThrow(AttemptConflictError)
+        expect(dupTransports.studioDebug.dispatchStep).not.toHaveBeenCalled()
+
+        // Explicit operator reconciliation clears the transitioned localStorage claim and unblocks fresh writes.
+        expect(
+          await gateway.reconcileStudioDurableClaim({
+            store: switchedStore!,
+            scopeKey: 'lost-debug',
+            attemptId: unresolved!.attemptId,
+            verdict: 'absent',
+            message: 'Verified absent in JD Edwards after storage upgrade.',
+          }),
+        ).toBe(true)
+        expect(await gateway.inspectStudioUnresolvedClaim(switchedStore!, 'lost-debug')).toBe(
+          undefined,
+        )
+        const freshTransports = ports()
+        await gateway.runStudioDurableIntent({
+          intent: step,
+          scopeKey: 'lost-debug',
+          transports: freshTransports,
+        })
+        expect(freshTransports.studioDebug.dispatchStep).toHaveBeenCalledOnce()
+      } finally {
+        browserSpy.mockRestore()
+      }
 
       // If Web Locks disappear after store acquisition, writes fail closed with CheckpointWriteError.
       Object.defineProperty(nav, 'locks', {

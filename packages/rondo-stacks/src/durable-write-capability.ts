@@ -31,7 +31,10 @@ import {
 import { hasNotSentEvidence } from './classify.ts'
 import { isTagWriteResult, type StackTagBridge, type TagWriteResult } from './ignition-tags.ts'
 import type { LabelPrinterDriver, LabelPrintReceipt, LabelPrintRequest } from './label-print.ts'
-import { resolveStudioDurableJournalStore } from './studio-durable-journal.ts'
+import {
+  assertNoTransitionStudioClaim,
+  resolveStudioDurableJournalStore,
+} from './studio-durable-journal.ts'
 
 // Single intent-bound, single-use live-permit write capability for all durable remote writes
 // (Guarantee 2 / R6.4b / R6.4d-0). Every mutating orchestration, mutating Form Service, Media
@@ -1172,6 +1175,7 @@ export async function runStudioDurableIntent(options: {
       'Durable browser storage is unavailable for Studio writes. Enable site storage or provide a persistent journalStore. Nothing was sent to JD Edwards.',
     )
   }
+  await assertNoTransitionStudioClaim(store, scopeKey)
   const result = await runDurableEffect({
     store,
     allowBestEffortMutations: false,
