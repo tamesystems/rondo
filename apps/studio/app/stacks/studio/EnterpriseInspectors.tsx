@@ -580,7 +580,13 @@ function buildFormServiceBindingPatch(
   }
 }
 
-/** Visual inspector for direct AIS `/jderest/v2/formservice` zero-orchestration bindings. */
+export function submitControlError(action: FormServiceActionCode, id: string | undefined) {
+  return action !== 'R' && !id?.trim()
+    ? 'Enter the OK button control ID. Without it the form is never submitted.'
+    : undefined
+}
+
+/** Visual inspector for EnterpriseOne Form Service bindings. */
 export function renderFormServiceBindingEditor(
   binding: OrchestrationBinding,
   update: (patch: Partial<OrchestrationBinding>) => void,
@@ -597,7 +603,7 @@ export function renderFormServiceBindingEditor(
 
   return (
     <div mix={boxStyle}>
-      <span mix={boxTitle}>Direct AIS Form Service (/jderest/v2/formservice)</span>
+      <span mix={boxTitle}>EnterpriseOne Form Service</span>
       <TextField
         id={`${idPrefix}-formname`}
         label="E1 Form Name (App_Form)"
@@ -633,11 +639,7 @@ export function renderFormServiceBindingEditor(
           label="OK button control ID"
           value={fs.submitControlId ?? ''}
           hint="Control ID of the form's OK button, usually 12."
-          error={
-            fs.submitControlId?.trim()
-              ? undefined
-              : 'Enter the OK button control ID. Without it the form is never submitted.'
-          }
+          error={submitControlError(fs.formServiceAction, fs.submitControlId)}
           onChange={(v) => patchFs({ submitControlId: v.trim() || undefined })}
         />
       ) : null}

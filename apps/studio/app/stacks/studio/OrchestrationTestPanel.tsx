@@ -446,7 +446,7 @@ function renderTestPanelHeader(options: {
       <span mix={boxTitle}>Detect reply fields</span>
       <p mix={[muted, hint]}>
         {options.isDataService
-          ? 'Queries this JD Edwards table or view via AIS Data Service and detects columns and formats.'
+          ? 'EnterpriseOne Data Service reads this table or view to detect columns and formats.'
           : 'Runs this lookup and suggests readable column headings and formats (keeping JDE IDs as text).'}
       </p>
       <div mix={headerActions}>
@@ -576,9 +576,7 @@ async function runLiveTestLookup(
     let raw: unknown
     if (props.binding.dataService !== undefined) {
       if (!props.enterpriseOne.client.callAISService) {
-        throw new Error(
-          'This EnterpriseOne host does not expose AIS Data Service (/dataservice.ais).',
-        )
+        throw new Error('EnterpriseOne Data Service is unavailable in this environment.')
       }
       const inputMap = collectTestInputMap(suggestedInputs, st.testValues)
       const dsPayload = buildDataServicePayload(props.binding.dataService, inputMap)

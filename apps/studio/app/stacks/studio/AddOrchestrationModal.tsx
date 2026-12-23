@@ -1,4 +1,4 @@
-import { css, on, type Handle } from 'remix/component'
+import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import type {
   DiscoveredOrchestration,
@@ -23,6 +23,7 @@ import {
   type StackSpec,
   type StudioJdeMetadataFacade,
 } from '@tamesystems/rondo-stacks'
+import { submitControlError } from './EnterpriseInspectors.tsx'
 import { DataServiceCatalogSearch } from './JdeMetadataPanels.tsx'
 import {
   Banner,
@@ -360,6 +361,15 @@ function buildDataServiceBinding(options: {
   }
 }
 
+function Advanced(handle: Handle<{ children: RemixNode }>) {
+  return () => (
+    <details mix={advancedSection}>
+      <summary mix={advancedSummary}>Advanced</summary>
+      <div mix={formGrid}>{handle.props.children}</div>
+    </details>
+  )
+}
+
 function renderDataServiceForm(options: {
   readonly targetName: string
   readonly targetType: 'table' | 'view'
@@ -377,11 +387,9 @@ function renderDataServiceForm(options: {
 }) {
   return (
     <>
-      <Banner
-        tone="info"
-        headline="Direct AIS v2 Data Service (read-only prototyping)"
-        guidance="Query JDE tables or business views directly without building an orchestration first. Strictly read-only."
-      />
+      <p mix={[muted, hintText]}>
+        Read a JD Edwards table or business view without creating an orchestration.
+      </p>
       <DataServiceCatalogSearch
         metadataFacade={options.metadataFacade}
         selectedObjectName={options.targetName}
@@ -419,27 +427,29 @@ function renderDataServiceForm(options: {
         ]}
         onChange={(v) => options.onTargetType(v === 'view' ? 'view' : 'table')}
       />
-      <TextField
-        id="add-ds-label"
-        label="Display label (optional)"
-        value={options.label}
-        hint="For example Browse Sales Order Header."
-        onChange={options.onLabel}
-      />
-      <TextField
-        id="add-ds-cols"
-        label="Columns to return (pipe-separated, optional)"
-        value={options.returnControlIDs}
-        hint="For example F4201.DOCO|F4201.DCTO|F4201.OTOT."
-        onChange={options.onReturnControlIDs}
-      />
-      <TextField
-        id="add-ds-max"
-        label="Max rows per query"
-        value={options.maxPageSize}
-        hint="For example 100."
-        onChange={options.onMaxPageSize}
-      />
+      <Advanced>
+        <TextField
+          id="add-ds-label"
+          label="Display label (optional)"
+          value={options.label}
+          hint="For example Browse Sales Order Header."
+          onChange={options.onLabel}
+        />
+        <TextField
+          id="add-ds-cols"
+          label="Columns to return (pipe-separated, optional)"
+          value={options.returnControlIDs}
+          hint="For example F4201.DOCO|F4201.DCTO|F4201.OTOT."
+          onChange={options.onReturnControlIDs}
+        />
+        <TextField
+          id="add-ds-max"
+          label="Max rows per query"
+          value={options.maxPageSize}
+          hint="For example 100."
+          onChange={options.onMaxPageSize}
+        />
+      </Advanced>
     </>
   )
 }
@@ -493,7 +503,7 @@ function buildFormServiceBinding(options: {
   readonly existingKeys: readonly string[]
 }): { readonly key: string; readonly binding: OrchestrationBinding } | undefined {
   const cleanForm = options.formName.trim().toUpperCase()
-  if (cleanForm === '') {
+  if (cleanForm === '' || submitControlError(options.action, options.submitControlId)) {
     return undefined
   }
   const displayLabel = options.label.trim() || `Form ${cleanForm}`
@@ -526,7 +536,7 @@ function buildFormServiceBinding(options: {
           formService: {
             ...formBase,
             formServiceAction: options.action,
-            submitControlId: options.submitControlId.trim() || '12',
+            submitControlId: options.submitControlId.trim(),
           },
           confirmMessage: `EnterpriseOne will submit ${cleanForm} and update live records immediately.`,
         }
@@ -536,11 +546,9 @@ function buildFormServiceBinding(options: {
 function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => void) {
   return (
     <>
-      <Banner
-        tone="info"
-        headline="Direct AIS v2 Form Service (zero-orchestration)"
-        guidance="Interact directly with any EnterpriseOne form (/jderest/v2/formservice) without authoring an Orchestration Studio UDO."
-      />
+      <p mix={[muted, hintText]}>
+        Read or update a JD Edwards form without creating an orchestration.
+      </p>
       <SelectField
         id="add-fs-preset"
         label="Quick E1 form preset"
@@ -555,7 +563,7 @@ function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => vo
             st.fsFormName = match.formName
             st.fsVersion = match.version
             st.fsAction = match.action
-            st.label = match.label
+            st.fsLabel = match.label
             st.fsReturnCols = match.returnControlIDs
             st.fsSubmitControl = match.submitControlId
             onRender()
@@ -572,16 +580,6 @@ function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => vo
           onRender()
         }}
       />
-      <TextField
-        id="add-fs-version"
-        label="Form version (optional)"
-        value={st.fsVersion}
-        hint="For example ZJDE0001. Leave blank for the default version."
-        onChange={(v) => {
-          st.fsVersion = v
-          onRender()
-        }}
-      />
       <SelectField
         id="add-fs-action"
         label="Form Service action"
@@ -594,17 +592,7 @@ function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => vo
         ]}
         onChange={(v) => {
           st.fsAction = v === 'C' || v === 'U' || v === 'D' ? v : 'R'
-          st.fsSubmitControl = st.fsAction === 'R' ? '' : '12'
-          onRender()
-        }}
-      />
-      <TextField
-        id="add-fs-label"
-        label="Display label (optional)"
-        value={st.label}
-        hint="For example Item Master Inquiry."
-        onChange={(v) => {
-          st.label = v
+          st.fsSubmitControl = st.fsAction === 'R' ? '' : st.fsSubmitControl.trim() || '12'
           onRender()
         }}
       />
@@ -613,23 +601,57 @@ function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => vo
           id="add-fs-submit-ctrl"
           label="OK button control ID"
           value={st.fsSubmitControl}
-          hint="Leave blank to use 12, the standard OK button."
+          hint="Control ID of the form's OK button, usually 12."
+          error={submitControlError(st.fsAction, st.fsSubmitControl)}
           onChange={(v) => {
             st.fsSubmitControl = v
             onRender()
           }}
         />
       ) : null}
-      <TextField
-        id="add-fs-retcols"
-        label="Return Control IDs (optional)"
-        value={st.fsReturnCols}
-        hint="Control IDs separated by |, for example 19|20|50."
-        onChange={(v) => {
-          st.fsReturnCols = v
-          onRender()
-        }}
-      />
+      <Advanced>
+        <TextField
+          id="add-fs-label"
+          label="Display label (optional)"
+          value={st.fsLabel}
+          hint="For example Item Master Inquiry."
+          onChange={(v) => {
+            st.fsLabel = v
+            onRender()
+          }}
+        />
+        <TextField
+          id="add-fs-version"
+          label="Form version (optional)"
+          value={st.fsVersion}
+          hint="For example ZJDE0001. Leave blank for the default version."
+          onChange={(v) => {
+            st.fsVersion = v
+            onRender()
+          }}
+        />
+        <TextField
+          id="add-fs-retcols"
+          label="Return Control IDs (optional)"
+          value={st.fsReturnCols}
+          hint="Control IDs separated by |, for example 19|20|50."
+          onChange={(v) => {
+            st.fsReturnCols = v
+            onRender()
+          }}
+        />
+        <TextField
+          id="add-fs-max"
+          type="number"
+          label="Max grid rows"
+          value={st.fsMaxRows}
+          hint="Up to 500 rows."
+          onChange={(v) => {
+            st.fsMaxRows = v
+            onRender()
+          }}
+        />
+      </Advanced>
     </>
   )
 }
@@ -637,7 +659,9 @@ function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => vo
 interface OrchModalFormState {
   sourceKind: 'orchestration' | 'dataService' | 'formService'
   orchName: string
-  label: string
+  orchLabel: string
+  dsLabel: string
+  fsLabel: string
   mode: OrchestrationMode
   inputFormat: OrchestrationInputFormat
   confirmMessage: string
@@ -651,6 +675,7 @@ interface OrchModalFormState {
   dsReturnCols: string
   dsMaxRows: string
   fsFormName: string
+  fsMaxRows: string
   fsVersion: string
   fsAction: FormServiceActionCode
   fsReturnCols: string
@@ -736,7 +761,7 @@ function renderOrchestrationManualFields(
         onPick: (item) => {
           st.selectedDiscovered = item
           st.orchName = item.name
-          st.label = labelFromName(item.name)
+          st.orchLabel = labelFromName(item.name)
           st.inputFormat = item.inputFormat === 'Generic' ? 'generic' : 'inputs'
           st.declaredInputs = item.inputs.map((inp) => ({ name: inp.name, type: inp.type }))
           onRender()
@@ -749,16 +774,6 @@ function renderOrchestrationManualFields(
         hint="For example ORCH_GET_ITEM_BALANCE."
         onChange={(value) => {
           st.orchName = value
-          onRender()
-        }}
-      />
-      <TextField
-        id="add-orch-label"
-        label="Display label (optional)"
-        value={st.label}
-        hint="For example Get item balance."
-        onChange={(value) => {
-          st.label = value
           onRender()
         }}
       />
@@ -801,7 +816,19 @@ function renderOrchestrationManualFields(
           onRender()
         }}
       />
-      {renderSampleReplySection(st, onRender)}
+      <Advanced>
+        <TextField
+          id="add-orch-label"
+          label="Display label (optional)"
+          value={st.orchLabel}
+          hint="For example Get item balance."
+          onChange={(value) => {
+            st.orchLabel = value
+            onRender()
+          }}
+        />
+        {renderSampleReplySection(st, onRender)}
+      </Advanced>
     </>
   )
 }
@@ -812,7 +839,9 @@ function createInitialOrchModalState(
   return {
     sourceKind: initialSourceKind ?? 'orchestration',
     orchName: '',
-    label: '',
+    orchLabel: '',
+    dsLabel: '',
+    fsLabel: '',
     mode: 'query',
     inputFormat: 'inputs',
     confirmMessage: '',
@@ -826,6 +855,7 @@ function createInitialOrchModalState(
     dsReturnCols: '',
     dsMaxRows: '100',
     fsFormName: '',
+    fsMaxRows: '100',
     fsVersion: 'ZJDE0001',
     fsAction: 'R',
     fsReturnCols: '',
@@ -846,7 +876,7 @@ function buildBindingForModalState(
     return buildDataServiceBinding({
       targetName: st.dsTargetName,
       targetType: st.dsTargetType,
-      label: st.label,
+      label: st.dsLabel,
       returnControlIDs: st.dsReturnCols,
       maxPageSize: st.dsMaxRows,
       existingKeys,
@@ -857,16 +887,16 @@ function buildBindingForModalState(
       formName: st.fsFormName,
       version: st.fsVersion,
       action: st.fsAction,
-      label: st.label,
+      label: st.fsLabel,
       returnControlIDs: st.fsReturnCols,
       submitControlId: st.fsSubmitControl,
-      maxPageSize: st.dsMaxRows,
+      maxPageSize: st.fsMaxRows,
       existingKeys,
     })
   }
   return buildOrchestrationBinding({
     orchName: st.orchName,
-    label: st.label,
+    label: st.orchLabel,
     mode: st.mode,
     inputFormat: st.inputFormat,
     confirmMessage: st.confirmMessage,
@@ -874,6 +904,21 @@ function buildBindingForModalState(
     declaredInputs: st.declaredInputs,
     existingKeys,
   })
+}
+
+function addDisabledReason(st: OrchModalFormState): string | undefined {
+  if (st.sourceKind === 'dataService') {
+    return st.dsTargetName.trim() ? undefined : 'Enter the table or business view name.'
+  }
+  if (st.sourceKind === 'formService') {
+    if (!st.fsFormName.trim()) {
+      return 'Enter the form name.'
+    }
+    return submitControlError(st.fsAction, st.fsSubmitControl)
+      ? 'Enter the OK button control ID.'
+      : undefined
+  }
+  return st.orchName.trim() ? undefined : 'Enter the orchestration name.'
 }
 
 function modalMetaForSourceKind(sourceKind: OrchModalFormState['sourceKind']): {
@@ -900,21 +945,21 @@ function renderModalSourceFields(
     return renderDataServiceForm({
       targetName: st.dsTargetName,
       targetType: st.dsTargetType,
-      label: st.label,
+      label: st.dsLabel,
       returnControlIDs: st.dsReturnCols,
       maxPageSize: st.dsMaxRows,
       metadataFacade,
       onApplyPreset: (preset) => {
         st.dsTargetName = preset.targetName
         st.dsTargetType = preset.targetType
-        st.label = preset.label
+        st.dsLabel = preset.label
         st.dsReturnCols = preset.returnControlIDs
         onRender()
       },
       onPickCatalogObject: (entry) => {
         st.dsTargetName = entry.objectName
         st.dsTargetType = entry.kind === 'view' ? 'view' : 'table'
-        st.label = `${entry.objectName} — ${entry.title}`
+        st.dsLabel = `${entry.objectName} — ${entry.title}`
         st.dsReturnCols = entry.returnControlIDs ?? ''
         onRender()
       },
@@ -927,7 +972,7 @@ function renderModalSourceFields(
         onRender()
       },
       onLabel: (v) => {
-        st.label = v
+        st.dsLabel = v
         onRender()
       },
       onReturnControlIDs: (v) => {
@@ -992,7 +1037,7 @@ export function AddOrchestrationModal(handle: Handle<AddOrchestrationModalProps>
         ? st.selectedDiscovered
         : {
             name: cleanName,
-            description: st.label.trim() || labelFromName(cleanName),
+            description: st.orchLabel.trim() || labelFromName(cleanName),
             inputFormat: st.inputFormat === 'generic' ? 'Generic' : 'JDE Standard',
             inputs: st.declaredInputs.map((inp) => ({
               name: inp.name,
@@ -1012,10 +1057,7 @@ export function AddOrchestrationModal(handle: Handle<AddOrchestrationModalProps>
   return () => {
     const { client, metadataFacade, onClose, onGenerateCard } = handle.props
     const activeFacade = metadataFacade ?? fallbackFacade
-    const canSubmit =
-      (st.sourceKind === 'dataService' && st.dsTargetName.trim() !== '') ||
-      (st.sourceKind === 'formService' && st.fsFormName.trim() !== '') ||
-      (st.sourceKind === 'orchestration' && st.orchName.trim() !== '')
+    const disabledReason = addDisabledReason(st)
     const meta = modalMetaForSourceKind(st.sourceKind)
     return (
       <ModalDialog
@@ -1023,6 +1065,9 @@ export function AddOrchestrationModal(handle: Handle<AddOrchestrationModalProps>
         onCancel={onClose}
         footer={
           <>
+            <span role="status" mix={[muted, hintText, footerReason]}>
+              {disabledReason}
+            </span>
             <Button size="sm" variant="secondary" onPress={onClose}>
               Cancel
             </Button>
@@ -1030,13 +1075,18 @@ export function AddOrchestrationModal(handle: Handle<AddOrchestrationModalProps>
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={!canSubmit}
+                disabled={disabledReason !== undefined}
                 onPress={submitGenerateCard}
               >
                 Generate card
               </Button>
             ) : null}
-            <Button size="sm" variant="primary" disabled={!canSubmit} onPress={submit}>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={disabledReason !== undefined}
+              onPress={submit}
+            >
               {meta.submitLabel}
             </Button>
           </>
@@ -1051,11 +1101,11 @@ export function AddOrchestrationModal(handle: Handle<AddOrchestrationModalProps>
               { value: 'orchestration', label: 'JDE Orchestration (read or update)' },
               {
                 value: 'dataService',
-                label: 'Direct JDE Table / Business View (AIS Data Service · read-only)',
+                label: 'EnterpriseOne Data Service (read-only)',
               },
               {
                 value: 'formService',
-                label: 'Direct JDE Form Service (AIS /formservice · zero-orchestration)',
+                label: 'EnterpriseOne Form Service (read or update)',
               },
             ]}
             onChange={(v) => {
@@ -1076,7 +1126,15 @@ export function AddOrchestrationModal(handle: Handle<AddOrchestrationModalProps>
   }
 }
 
-const formGrid = css({ display: 'grid', gap: '12px' })
+const footerReason = css({ flex: '1 1 120px' })
+const advancedSection = css({ borderTop: `1px solid ${color.border}` })
+const advancedSummary = css({
+  cursor: 'pointer',
+  padding: '12px 0',
+  fontSize: typeScale.sm,
+  fontWeight: 600,
+})
+const formGrid = css({ display: 'grid', gap: '10px' })
 const hintText = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.4 })
 const discoverBox = css({
   display: 'grid',

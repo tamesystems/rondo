@@ -18,6 +18,8 @@ import {
 import { DiscoverPanel } from './DiscoverPanel.tsx'
 import { PromotionWizardModal } from './PromotionWizardModal.tsx'
 import { AddOrchestrationModal } from './studio/AddOrchestrationModal.tsx'
+import { renderFormServiceBindingEditor } from './studio/EnterpriseInspectors.tsx'
+import { OrchestrationTestPanel } from './studio/OrchestrationTestPanel.tsx'
 import { StudioInspector } from './studio/StudioInspector.tsx'
 import { installFakeIndexedDb } from './__tests__/testing.ts'
 
@@ -180,6 +182,165 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
         true,
       )
     }
+  })
+
+  function openSource(kind: 'formService' | 'dataService' | 'orchestration') {
+    const container = mountHost()
+    const root = createRoot(container)
+    const added: OrchestrationBinding[] = []
+    root.render(
+      <AddOrchestrationModal
+        initialSourceKind={kind}
+        client={{ invoke: async () => ({}) }}
+        existingKeys={[]}
+        onAdd={(_, binding) => added.push(binding)}
+        onClose={() => undefined}
+      />,
+    )
+    root.flush()
+    const change = (selector: string, value: string) => {
+      setInput(container, selector, value)
+      root.flush()
+    }
+    const add = () =>
+      [...container.querySelectorAll('button')].find((el) => el.textContent?.startsWith('Add '))!
+    return { container, added, change, add }
+  }
+
+  it.each(['C', 'U', 'D'])(
+    'requires an explicit OK button after clearing the %s default',
+    (action) => {
+      const { container, change, add, added } = openSource('formService')
+      change('#add-fs-form', 'P4113_W4113A')
+      change('#add-fs-action', action)
+      expect(container.querySelector<HTMLInputElement>('#add-fs-submit-ctrl')?.value).toBe('12')
+      change('#add-fs-submit-ctrl', action === 'C' ? '' : '  ')
+      expect(container.querySelector('#add-fs-submit-ctrl-error')?.textContent).toBe(
+        'Enter the OK button control ID. Without it the form is never submitted.',
+      )
+      expect(add().disabled).toBe(true)
+      expect(add().parentElement?.textContent).toContain('Enter the OK button control ID.')
+      add().click()
+      expect(added).toEqual([])
+      change('#add-fs-submit-ctrl', ' 24 ')
+      expect(container.querySelector('#add-fs-submit-ctrl-error')).toBeNull()
+      expect(add().disabled).toBe(false)
+      add().click()
+      expect(added[0]?.formService?.submitControlId).toBe('24')
+      change('#add-fs-submit-ctrl', '')
+      change('#add-fs-action', 'R')
+      add().click()
+      expect(added[1]?.formService).toEqual(expect.objectContaining({ formServiceAction: 'R' }))
+      expect(added[1]?.formService).not.toHaveProperty('submitControlId')
+    },
+  )
+
+  it.each([
+    ['formService', '#add-fs-form', 'Enter the form name.'],
+    ['dataService', '#add-ds-target', 'Enter the table or business view name.'],
+    ['orchestration', '#add-orch-name', 'Enter the orchestration name.'],
+  ] as const)('explains the missing %s field beside Add', (kind, selector, reason) => {
+    const { change, add } = openSource(kind)
+    expect(add().disabled).toBe(true)
+    expect(add().parentElement?.textContent).toContain(reason)
+    change(selector, 'Source')
+    expect(add().disabled).toBe(false)
+    expect(add().parentElement?.textContent).not.toContain(reason)
+    change(selector, ' ')
+    expect(add().disabled).toBe(true)
+    expect(add().parentElement?.textContent).toContain(reason)
+  })
+
+  it.each([
+    ['formService', '#add-fs-form', ['#add-fs-version', '#add-fs-retcols', '#add-fs-max']],
+    ['dataService', '#add-ds-target', ['#add-ds-cols', '#add-ds-max']],
+    ['orchestration', '#add-orch-name', ['#add-orch-sample-json']],
+  ] as const)('keeps optional %s fields under Advanced', (kind, primary, optional) => {
+    const { container, change } = openSource(kind)
+    const advanced = container.querySelector('details')
+    expect(advanced?.querySelector('summary')?.textContent).toBe('Advanced')
+    expect(advanced?.open).toBe(false)
+    expect(container.querySelector(primary)?.closest('details')).toBeNull()
+    for (const selector of optional) {
+      expect(advanced?.querySelector(selector)).toBeTruthy()
+    }
+    advanced!.open = true
+    change(optional[0], '42')
+    expect(container.querySelector('details')?.open).toBe(true)
+    advanced!.open = false
+    expect(container.querySelector<HTMLInputElement>(optional[0])?.value).toBe('42')
+  })
+
+  it('keeps Advanced labels and row limits with their source when switching services', () => {
+    const { container, change, add, added } = openSource('dataService')
+    change('#add-ds-target', 'F4201')
+    container.querySelector('details')!.open = true
+    change('#add-ds-label', 'Orders')
+    change('#add-ds-max', '45')
+    change('#add-orch-source-kind', 'formService')
+    change('#add-fs-form', 'P4101_W4101E')
+    add().click()
+    expect(added[0]?.label).toBe('Form P4101_W4101E')
+    expect(added[0]?.formService?.maxPageSize).toBe(100)
+    container.querySelector('details')!.open = true
+    change('#add-fs-label', 'Items')
+    change('#add-fs-max', '25')
+    add().click()
+    expect(added[1]?.formService?.maxPageSize).toBe(25)
+    change('#add-orch-source-kind', 'dataService')
+    add().click()
+    expect(added[2]?.label).toBe('Orders')
+    expect(added[2]?.dataService?.maxPageSize).toBe(45)
+  })
+
+  const rawEndpoint = /\/(?:jderest\/v2\/)?formservice|\/dataservice\.ais/i
+
+  it('describes both source options and the form without endpoint paths', () => {
+    const { container } = openSource('formService')
+    expect(container.textContent).not.toMatch(rawEndpoint)
+    expect(container.textContent).toContain('EnterpriseOne Form Service')
+    expect(container.textContent).toContain('EnterpriseOne Data Service')
+  })
+
+  it('names the Form Service in the inspector without an endpoint path', () => {
+    const container = mountHost()
+    const root = createRoot(container)
+    root.render(renderFormServiceBindingEditor(BASE_SPEC.orchestrations.browseItems!, vi.fn()))
+    root.flush()
+    expect(container.textContent).not.toMatch(rawEndpoint)
+    expect(container.textContent).toContain('EnterpriseOne Form Service')
+  })
+
+  it('explains an unavailable Data Service without an endpoint path', () => {
+    const container = mountHost()
+    const root = createRoot(container)
+    root.render(
+      <OrchestrationTestPanel
+        bindingKey="orders"
+        binding={{
+          label: 'Orders',
+          name: 'DATASERVICE_F4201',
+          mode: 'query',
+          inputFormat: 'inputs',
+          dataService: { targetName: 'F4201', targetType: 'table' },
+        }}
+        activeCardId="main"
+        spec={BASE_SPEC}
+        enterpriseOne={{
+          user: { userId: 'DEV_BA', environment: 'JDV920' },
+          client: { invoke: async () => ({}) },
+        }}
+        onPatch={vi.fn()}
+      />,
+    )
+    root.flush()
+    clickButton(container, 'Test table query')
+    root.flush()
+    expect(container.textContent).toContain('Inspection failed')
+    expect(container.textContent).not.toMatch(rawEndpoint)
+    expect(container.textContent).toContain(
+      'EnterpriseOne Data Service is unavailable in this environment.',
+    )
   })
 
   it('adds Direct AIS Form Service bindings and triggers 1-click Generate Card inside AddOrchestrationModal', async () => {
