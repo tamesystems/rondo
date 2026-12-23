@@ -260,7 +260,8 @@ function isLocalStudioRequest(req: StudioGatewayRequest): boolean {
   return (
     headerValue(req.headers, 'x-rondo-studio-request')?.trim() === '1' &&
     (site === undefined || site === 'same-origin' || site === 'none') &&
-    (req.remoteAddress === undefined || LOOPBACK_ADDRESSES.has(req.remoteAddress))
+    req.remoteAddress !== undefined &&
+    LOOPBACK_ADDRESSES.has(req.remoteAddress)
   )
 }
 

@@ -158,6 +158,7 @@ it.each([undefined, ' ', 'JPD920', 'JDV920'])(
       method: 'POST',
       url: '/api/studio/jderest/studio/udo/save/ORCH',
       headers: { 'X-Rondo-Studio-Request': '1' },
+      remoteAddress: '127.0.0.1',
     }
     expect((await gateway.handle(request)).status).toBe(environment === 'JDV920' ? 200 : 403)
     expect(paths.filter((path) => path.includes('/save/'))).toHaveLength(
@@ -252,6 +253,7 @@ describe('Wave A9-1b Studio Gateway execute class, workflow routes, and binary Z
       method: 'POST',
       url: '/api/studio/jderest/studio/client/orchestrator/ORCH_1',
       headers: STUDIO_REQUEST,
+      remoteAddress: '127.0.0.1',
       body: '{}',
     })
     expect(res444.status).toBe(444)
@@ -288,12 +290,26 @@ describe('Wave A9-1b Studio Gateway execute class, workflow routes, and binary Z
       '/api/studio/jderest/studio/workflow/deactivate',
     ]) {
       expect(
-        (await dvGateway.handle({ method: 'POST', url: path, headers: STUDIO_REQUEST, body: '{}' }))
-          .status,
+        (
+          await dvGateway.handle({
+            method: 'POST',
+            url: path,
+            headers: STUDIO_REQUEST,
+            remoteAddress: '127.0.0.1',
+            body: '{}',
+          })
+        ).status,
       ).toBe(200)
       expect(
-        (await pdGateway.handle({ method: 'POST', url: path, headers: STUDIO_REQUEST, body: '{}' }))
-          .status,
+        (
+          await pdGateway.handle({
+            method: 'POST',
+            url: path,
+            headers: STUDIO_REQUEST,
+            remoteAddress: '127.0.0.1',
+            body: '{}',
+          })
+        ).status,
       ).toBe(403)
     }
   })
@@ -325,6 +341,7 @@ describe('Wave A9-1b Studio Gateway execute class, workflow routes, and binary Z
       method: 'POST',
       url: '/api/studio/jderest/studio/importexport/export/ORCH',
       headers: { ...STUDIO_REQUEST, 'content-type': 'application/json' },
+      remoteAddress: '127.0.0.1',
       body: JSON.stringify({ objects: ['ORCH_1'] }),
     })
     expect(res.status).toBe(200)
@@ -539,6 +556,7 @@ describe('Wave A10-2b Studio Gateway canonical URL classification, session bindi
       method: 'POST',
       url: '/api/studio/jderest/studio/udo/save/ORCH',
       headers: { ...STUDIO_REQUEST, 'jde-user-name': 'userA' },
+      remoteAddress: '127.0.0.1',
       body: '{}',
     })
     expect(spoofedOnDevGateway.status).toBe(403)
@@ -576,6 +594,7 @@ describe('Wave A10-2b Studio Gateway canonical URL classification, session bindi
         method: 'POST',
         url: '/api/studio/jderest/studio/importexport/export/ORCH',
         headers: { ...STUDIO_REQUEST, 'content-type': 'application/json' },
+        remoteAddress: '127.0.0.1',
         body: JSON.stringify({ objects: ['ORCH_1'] }),
       })
       expect(res.status).toBe(200)
@@ -639,7 +658,10 @@ describe('A11-4 Studio Gateway upstream redirect refusal', () => {
   it('AT1: sends redirect manual on the dev login and on every proxy class', async () => {
     const { gateway, sent } = devGatewayWith(loginOk)
     for (const [, method, url] of PROXY_ROUTES) {
-      expect((await gateway.handle({ method, url, headers: STUDIO_REQUEST })).status).toBe(200)
+      expect(
+        (await gateway.handle({ method, url, headers: STUDIO_REQUEST, remoteAddress: '127.0.0.1' }))
+          .status,
+      ).toBe(200)
     }
     expect(sent.map((call) => call.redirect)).toEqual(['manual', 'manual', 'manual', 'manual'])
   })
@@ -660,14 +682,19 @@ describe('A11-4 Studio Gateway upstream redirect refusal', () => {
         },
         { onAudit: (record) => audits.push(record) },
       )
-      const res = await gateway.handle({ method, url, headers: STUDIO_REQUEST })
+      const res = await gateway.handle({
+        method,
+        url,
+        headers: STUDIO_REQUEST,
+        remoteAddress: '127.0.0.1',
+      })
       expect(res.status).toBe(502)
       expect(JSON.parse(res.body as string)).toEqual(REDIRECT_REFUSAL)
       expect(Object.keys(res.headers).sort()).toEqual(['content-type', 'x-e1-request-id'])
       expect(audits.map((record) => record.status)).toEqual([502])
 
       redirect = false
-      await gateway.handle({ method, url, headers: STUDIO_REQUEST })
+      await gateway.handle({ method, url, headers: STUDIO_REQUEST, remoteAddress: '127.0.0.1' })
       expect(cookies).toEqual([undefined, undefined])
     },
   )
@@ -724,6 +751,7 @@ describe('A11-4 Studio Gateway upstream redirect refusal', () => {
           method: 'POST',
           url: SAVE_URL,
           headers: STUDIO_REQUEST,
+          remoteAddress: '127.0.0.1',
           body: '{}',
         })
         expect(write.status).toBe(403)
@@ -746,7 +774,13 @@ describe('A11-4 Studio Gateway upstream redirect refusal', () => {
 describe('A11-4 Studio Gateway dev-credential CSRF and loopback guard', () => {
   async function send(request: Partial<StudioGatewayRequest>) {
     const { gateway, sent } = devGatewayWith(loginOk)
-    const res = await gateway.handle({ method: 'POST', url: SAVE_URL, headers: {}, ...request })
+    const res = await gateway.handle({
+      method: 'POST',
+      url: SAVE_URL,
+      headers: {},
+      remoteAddress: '127.0.0.1',
+      ...request,
+    })
     return { status: res.status, upstream: sent.map((call) => call.url) }
   }
 
@@ -763,15 +797,15 @@ describe('A11-4 Studio Gateway dev-credential CSRF and loopback guard', () => {
     ['a same-site fetch', { headers: { ...STUDIO_REQUEST, 'sec-fetch-site': 'same-site' } }],
     ['a LAN client', { headers: STUDIO_REQUEST, remoteAddress: '10.0.0.42' }],
     ['a mapped LAN client', { headers: STUDIO_REQUEST, remoteAddress: '::ffff:10.0.0.42' }],
+    ['an unknown peer address', { headers: STUDIO_REQUEST, remoteAddress: undefined }],
   ])('AT4: rejects %s with zero upstream requests', async (_name, request) => {
     expect(await send(request)).toEqual({ status: 403, upstream: [] })
   })
 
-  it.each<[string | undefined, string]>([
+  it.each<[string, string]>([
     ['127.0.0.1', 'same-origin'],
     ['::1', 'same-origin'],
     ['::ffff:127.0.0.1', 'none'],
-    [undefined, 'same-origin'],
   ])('AT5: sends a write from %s with Sec-Fetch-Site %s', async (remoteAddress, site) => {
     const out = await send({
       headers: { 'x-rondo-studio-request': ' 1 ', 'Sec-Fetch-Site': site },
@@ -779,6 +813,34 @@ describe('A11-4 Studio Gateway dev-credential CSRF and loopback guard', () => {
     })
     expect(out.status).toBe(200)
     expect(out.upstream.at(-1)).toBe('https://ais.example.com/jderest/studio/udo/save/ORCH')
+  })
+
+  it('AT4: fails closed when socket.remoteAddress is undefined on middleware entry', async () => {
+    const { options, sent } = devGatewayWith(loginOk)
+    const request = Object.assign(
+      new Readable({
+        read() {
+          this.push('{}')
+          this.push(null)
+        },
+      }),
+      {
+        method: 'POST',
+        url: SAVE_URL,
+        headers: { 'x-rondo-studio-request': '1', 'sec-fetch-site': 'same-origin' },
+        socket: { remoteAddress: undefined },
+      },
+    )
+    const response = { statusCode: 0, setHeader: () => undefined }
+    await new Promise<void>((resolve) => {
+      createStudioConnectMiddleware(options)(
+        request as unknown as IncomingMessage,
+        Object.assign(response, { end: () => resolve() }) as unknown as ServerResponse,
+        () => resolve(),
+      )
+    })
+    expect(response.statusCode).toBe(403)
+    expect(sent).toEqual([])
   })
 
   it('leaves a caller-token request outside the dev-credential guard', async () => {
