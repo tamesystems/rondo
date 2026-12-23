@@ -10,6 +10,7 @@ import {
   gapIn,
   killingFile,
   readRun,
+  recordKilledInCache,
   selectMutants,
   testMutation,
   type Verdict,
@@ -21,6 +22,7 @@ import {
   SAFETY_MUTANT_CACHE_VERSION,
   safetyMutantCachePath,
   workspacePackageOf,
+  type SafetyMutantCache,
 } from './safety-mutant-cache.ts'
 
 describe('the mutant list', () => {
@@ -497,6 +499,90 @@ describe('mutation test scope', () => {
   it('finds the killing test file in a vitest failure name', () => {
     expect(killingFile('|web| apps/web/src/a.test.tsx > b > c')).toBe('apps/web/src/a.test.tsx')
     expect(killingFile('no file here')).toBeUndefined()
+  })
+
+  it('short-circuits a confirmed expected-crash mutant locally without escalating to whole-suite runs', () => {
+    const scopes: (string | undefined)[] = []
+    const expectedCrash = {
+      kind: 'crashed',
+      by: 'app/a/module.test.ts > rejects ambiguous tags',
+      detail: 'Error: more than one release tag',
+    } as const
+    const verdict = testMutation(
+      'app/a/module.ts',
+      (scope) => {
+        scopes.push(scope)
+        return expectedCrash
+      },
+      undefined,
+      'more than one release tag',
+    )
+    expect(verdict).toEqual(expectedCrash)
+    expect(scopes).toEqual(['app/a', 'app/a/module.test.ts'])
+  })
+
+  it('still escalates to the full suite when a local crash does not match expectedCrash', () => {
+    const scopes: (string | undefined)[] = []
+    const verdict = testMutation(
+      'app/a/module.ts',
+      (scope) => {
+        scopes.push(scope)
+        return scope === 'app/a'
+          ? { kind: 'crashed', by: 'app/a/module.test.ts > x', detail: 'TypeError: boom' }
+          : WHOLE
+      },
+      undefined,
+      'more than one release tag',
+    )
+    expect(verdict).toEqual(WHOLE)
+    expect(scopes).toEqual(['app/a', undefined, 'app/w/flow.test.ts'])
+  })
+
+  it('caches matching expected-crash verdicts and refuses to cache unexpected crashes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'safety-crash-cache-'))
+    try {
+      mkdirSync(join(dir, 'packages/demo/src'), { recursive: true })
+      writeFileSync(join(dir, 'packages/demo/package.json'), JSON.stringify({ name: '@tame/demo' }))
+      writeFileSync(join(dir, 'packages/demo/src/v.ts'), 'export const v = 1\n')
+      writeFileSync(
+        join(dir, 'packages/demo/src/v.test.ts'),
+        "import { v } from './v.ts'\nexport const t = v\n",
+      )
+      const hasher = createSafetyMutantHasher(dir)
+      const cache: SafetyMutantCache = { version: SAFETY_MUTANT_CACHE_VERSION, entries: {} }
+      const mutant = {
+        name: 'demo: invariant crash',
+        file: 'packages/demo/src/v.ts',
+        find: '1',
+        replace: '2',
+        crashes: 'more than one release tag',
+      }
+      expect(
+        recordKilledInCache(
+          mutant,
+          { kind: 'crashed', by: 'packages/demo/src/v.test.ts > x', detail: 'TypeError: wrong' },
+          cache,
+          hasher,
+        ),
+      ).toBe(false)
+      expect(cache.entries).toEqual({})
+
+      expect(
+        recordKilledInCache(
+          mutant,
+          {
+            kind: 'crashed',
+            by: 'packages/demo/src/v.test.ts > x',
+            detail: 'Error: more than one release tag',
+          },
+          cache,
+          hasher,
+        ),
+      ).toBe(true)
+      expect(cache.entries['demo: invariant crash']?.killerFile).toBe('packages/demo/src/v.test.ts')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

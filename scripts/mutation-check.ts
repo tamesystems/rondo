@@ -99,26 +99,75 @@ function confirmKill(verdict: Verdict, run: Run): Verdict {
   return { kind: 'inconclusive', reason: `kill by ${verdict.by} did not reproduce` }
 }
 
+function matchesExpectedCrash(
+  verdict: Verdict,
+  expectedCrash: string | undefined,
+): verdict is Extract<Verdict, { readonly kind: 'crashed' }> {
+  return (
+    verdict.kind === 'crashed' &&
+    expectedCrash !== undefined &&
+    verdict.detail.includes(expectedCrash)
+  )
+}
+
+function isAcceptedVerdict(
+  verdict: Verdict,
+  expectedCrash: string | undefined,
+): verdict is Extract<Verdict, { readonly kind: 'killed' | 'crashed' }> {
+  return verdict.kind === 'killed' || matchesExpectedCrash(verdict, expectedCrash)
+}
+
+function confirmExpectedCrash(
+  verdict: Verdict,
+  run: Run,
+  expectedCrash: string | undefined,
+): Verdict {
+  if (!matchesExpectedCrash(verdict, expectedCrash)) {
+    return verdict
+  }
+  const file = killingFile(verdict.by)
+  if (file === undefined) {
+    return verdict
+  }
+  const repeated = run(file, true)
+  if (isAcceptedVerdict(repeated, expectedCrash)) {
+    return repeated
+  }
+  return { kind: 'inconclusive', reason: `expected crash by ${verdict.by} did not reproduce` }
+}
+
+function confirmScoped(raw: Verdict, run: Run, expectedCrash: string | undefined): Verdict {
+  return raw.kind === 'killed'
+    ? confirmKill(raw, run)
+    : confirmExpectedCrash(raw, run, expectedCrash)
+}
+
 /**
- * A confirmed kill by the preferred killer or local directory is enough evidence. Anything else
- * gets the whole suite, and a survivor, crash or unconfirmed kill there gets one more whole-suite
- * run, without --bail, before it can fail the gate: the first failing test can be a crash
- * elsewhere (intermittent or not) that hides an assertion kill. Runs that disagree without a
- * confirmed kill are inconclusive, never quietly passed.
+ * A confirmed kill (or confirmed expected-crash invariant) by the preferred killer or local
+ * directory is enough evidence. Anything else gets the whole suite, and a survivor, unexpected
+ * crash, or unconfirmed kill there gets one more whole-suite run, without --bail, before it can
+ * fail the gate: the first failing test can be a crash elsewhere (intermittent or not) that hides
+ * an assertion kill. Runs that disagree without a confirmed kill are inconclusive, never quietly
+ * passed.
  */
-export function testMutation(file: string, run: Run, preferredKillerFile?: string): Verdict {
+export function testMutation(
+  file: string,
+  run: Run,
+  preferredKillerFile?: string,
+  expectedCrash?: string,
+): Verdict {
   if (preferredKillerFile !== undefined) {
-    const preferred = confirmKill(run(preferredKillerFile, true), run)
-    if (preferred.kind === 'killed') {
+    const preferred = confirmScoped(run(preferredKillerFile, true), run, expectedCrash)
+    if (isAcceptedVerdict(preferred, expectedCrash)) {
       return preferred
     }
   }
-  const local = confirmKill(run(dirname(file)), run)
-  if (local.kind === 'killed') {
+  const local = confirmScoped(run(dirname(file)), run, expectedCrash)
+  if (isAcceptedVerdict(local, expectedCrash)) {
     return local
   }
   const first = confirmKill(run(), run)
-  if (first.kind === 'killed') {
+  if (isAcceptedVerdict(first, expectedCrash)) {
     return first
   }
   const second = confirmKill(run(undefined, true), run)
@@ -344,13 +393,13 @@ function partitionMutantsForExecution(
   return { toExecute, gaps, cachedCount }
 }
 
-function recordKilledInCache(
+export function recordKilledInCache(
   mutant: Mutant,
   verdict: Verdict,
   cache: SafetyMutantCache,
   hasher: ReturnType<typeof createSafetyMutantHasher>,
 ): boolean {
-  if (verdict.kind !== 'killed' || mutant.equivalent !== undefined) {
+  if (mutant.equivalent !== undefined || !isAcceptedVerdict(verdict, mutant.crashes)) {
     return false
   }
   const killer = killingFile(verdict.by)
@@ -433,6 +482,7 @@ function executeUncachedMutants(
           }
         },
         preferredKiller,
+        mutant.crashes,
       )
       const gap = gapIn(mutant, verdict)
       if (gap !== undefined) {

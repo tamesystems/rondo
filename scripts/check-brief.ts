@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { isTestFile } from './delegate-hygiene.ts'
 import { git, readLineState, recordBrief, sha256, writeLineState } from './line-state.ts'
+import { MUTANTS } from './mutants.ts'
 
 // Builds and checks briefs for delegated agents (.agents/delegation/BRIEF_TEMPLATE.md).
 //
@@ -24,23 +25,99 @@ import { git, readLineState, recordBrief, sha256, writeLineState } from './line-
 const START = '<!-- standing-rules:start -->'
 const END = '<!-- standing-rules:end -->'
 const MARKER = '<!-- standing-rules -->'
+const GUARDS_START = '<!-- auto-guards:start -->'
+const GUARDS_END = '<!-- auto-guards:end -->'
 const REQUIRED_SECTIONS = ['Goal', 'Acceptance tests', 'Out of scope', 'Files', 'Report'] as const
+const REPO_FILE_RE = /(?:packages|apps|scripts|e2e|docs)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+/g
+
+interface EffectAllowlistEntry {
+  readonly file: string
+  readonly symbol?: string | undefined
+  readonly reason?: string | undefined
+}
 
 export function briefId(body: string): string {
   return createHash('sha256').update(body).digest('hex').slice(0, 12)
 }
 
-export function fillBrief(draft: string, standingRules: string): string {
+/** Extracts repo-relative file paths referenced inside the brief's `## Files` section. */
+export function briefFilePaths(brief: string): readonly string[] {
+  const filesBody = sectionBody(brief, 'Files') ?? ''
+  return [...new Set([...filesBody.matchAll(REPO_FILE_RE)].map((match) => match[0]))]
+}
+
+/** Builds an auto-injected warning block for mutant anchors and effect-gateway allowlist entries. */
+export function buildAutoGuardsSection(root: string, filePaths: readonly string[]): string {
+  if (filePaths.length === 0) {
+    return ''
+  }
+  const wanted = new Set(filePaths)
+  const matchingMutants = MUTANTS.filter((mutant) => wanted.has(mutant.file))
+  const allowlistPath = join(root, 'docs', 'verifiability', 'effect-gateway-allowlist.json')
+  let matchingAllowlist: readonly EffectAllowlistEntry[] = []
+  if (existsSync(allowlistPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(allowlistPath, 'utf8')) as {
+        readonly entries?: readonly EffectAllowlistEntry[]
+      }
+      matchingAllowlist = (parsed.entries ?? []).filter((entry) => wanted.has(entry.file))
+    } catch {
+      matchingAllowlist = []
+    }
+  }
+  if (matchingMutants.length === 0 && matchingAllowlist.length === 0) {
+    return ''
+  }
+  const lines: string[] = [
+    GUARDS_START,
+    '## Auto-detected guard anchors (preserve verbatim or update with passing gate)',
+  ]
+  if (matchingMutants.length > 0) {
+    lines.push(
+      '',
+      '### `scripts/mutants.ts` anchors in your Files list',
+      'Refactoring these exact strings without updating `scripts/mutants.ts` fails `scripts/mutants.test.ts`:',
+    )
+    for (const mutant of matchingMutants) {
+      const snippet = mutant.find.replaceAll('\n', '\\n')
+      lines.push(`- \`${mutant.file}\` (\`${mutant.name}\`): \`${snippet}\``)
+    }
+  }
+  if (matchingAllowlist.length > 0) {
+    lines.push(
+      '',
+      '### `docs/verifiability/effect-gateway-allowlist.json` entries in your Files list',
+      'Keep these call sites intact unless your Goal explicitly burns them down:',
+    )
+    for (const entry of matchingAllowlist) {
+      const symbol = entry.symbol ? ` (${entry.symbol})` : ''
+      lines.push(`- \`${entry.file}\`${symbol}`)
+    }
+  }
+  lines.push(GUARDS_END)
+  return lines.join('\n')
+}
+
+export function fillBrief(draft: string, standingRules: string, autoGuards = ''): string {
   if (!draft.includes(MARKER)) {
     throw new Error(`The draft has no ${MARKER} line; copy .agents/delegation/BRIEF_TEMPLATE.md.`)
   }
-  const body = `${draft.replace(MARKER, `${START}\n${standingRules.trim()}\n${END}`).trimEnd()}\n`
+  const cleanedDraft = draft.replace(
+    new RegExp(`\n*${GUARDS_START}[\\s\\S]*?${GUARDS_END}\n*`, 'g'),
+    '\n',
+  )
+  const injected = autoGuards.trim()
+  const replacement =
+    injected !== ''
+      ? `${injected}\n\n${START}\n${standingRules.trim()}\n${END}`
+      : `${START}\n${standingRules.trim()}\n${END}`
+  const body = `${cleanedDraft.replace(MARKER, replacement).trimEnd()}\n`
   return `${body}\nEND OF BRIEF ${briefId(body)}\n`
 }
 
 function sectionBody(brief: string, title: string): string | undefined {
   const match = new RegExp(
-    `^## ${title}\\s*$([\\s\\S]*?)(?=^## |${START}|^END OF BRIEF)`,
+    `^## ${title}\\s*$([\\s\\S]*?)(?=^## |${START}|${GUARDS_START}|^END OF BRIEF)`,
     'm',
   ).exec(brief)
   return match?.[1]
@@ -94,7 +171,10 @@ function checkSections(own: string, problems: string[]): void {
 export function checkBrief(brief: string, standingRules: string): readonly string[] {
   const problems: string[] = []
   checkIdLine(brief, problems)
-  const own = checkStandingRules(brief, standingRules, problems)
+  const own = checkStandingRules(brief, standingRules, problems).replace(
+    new RegExp(`${GUARDS_START}[\\s\\S]*?${GUARDS_END}`, 'g'),
+    '',
+  )
   checkSections(own, problems)
   const placeholder = own.replace(/<!--[\s\S]*?-->/g, '').match(/<[A-Z][^<>\n]*>|\.\.\.\s*$/m)
   if (placeholder !== null) {
@@ -160,7 +240,8 @@ function main(): void {
     throw new Error('Usage: node scripts/check-brief.ts [--fill] <brief.md>')
   }
   const text = readFileSync(file, 'utf8')
-  const brief = fill ? fillBrief(text, standingRules) : text
+  const autoGuards = fill ? buildAutoGuardsSection(root, briefFilePaths(text)) : ''
+  const brief = fill ? fillBrief(text, standingRules, autoGuards) : text
   const problems = checkBrief(brief, standingRules)
   if (problems.length > 0) {
     process.stderr.write(

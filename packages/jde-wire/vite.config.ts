@@ -20,6 +20,7 @@ export default defineConfig({
     },
     outputOptions: {
       chunkFileNames: 'chunks/[name].mjs',
+      comments: { legal: true, jsdoc: false, annotation: true },
     },
   },
 })

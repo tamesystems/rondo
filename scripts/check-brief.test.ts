@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { checkBrief, fillBrief } from './check-brief.ts'
+import { briefFilePaths, buildAutoGuardsSection, checkBrief, fillBrief } from './check-brief.ts'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const RULES = readFileSync(join(ROOT, '.agents', 'delegation', 'STANDING_RULES.md'), 'utf8')
@@ -92,5 +92,22 @@ describe('check-brief', () => {
     expect(checkBrief(fillBrief(draft, RULES), RULES).at(-1)).toMatch(
       /^Evidence decisions belong to the orchestrator/,
     )
+  })
+
+  it('extracts file paths and auto-injects matching mutant anchors and allowlist guards', () => {
+    const draft = DRAFT.replace(
+      'packages/rondo-stacks/src/approvals.ts',
+      'packages/rondo-stacks/src/table-utils.ts\n- packages/rondo-stacks/src/stack-session.ts',
+    )
+    const files = briefFilePaths(draft)
+    expect(files).toEqual([
+      'packages/rondo-stacks/src/table-utils.ts',
+      'packages/rondo-stacks/src/stack-session.ts',
+    ])
+    const guards = buildAutoGuardsSection(ROOT, files)
+    expect(guards).toContain('FORMULA_PREFIX.test(raw)')
+    expect(guards).toContain('effect-gateway-allowlist.json')
+    const filled = fillBrief(draft, RULES, guards)
+    expect(checkBrief(filled, RULES)).toEqual([])
   })
 })
