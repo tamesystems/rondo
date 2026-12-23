@@ -459,6 +459,85 @@ describe('service requests and flat component metadata', () => {
   })
 })
 
+describe('business function targets', () => {
+  const bsfn = (objectId: string) => ({ kind: 'bsfn', objectId })
+  const called = { objectName: ' B4200310 ', functionName: 'F4211FSBeginDoc' }
+
+  it('names the business function a service request step calls without changing its risk', () => {
+    for (const row of [called, { ...called, bsfnInputs: [] }]) {
+      const typed = { type: 'customServiceRequest', ...row }
+      for (const effects of [service(row), service(typed), effectsOf(undefined, row)]) {
+        expect(effects).toEqual([
+          { kind: write, label: 'Service', detail: 'formrequest', target: bsfn('B4200310') },
+        ])
+      }
+    }
+    // The family is external, so the call is a second effect and the external risk stays.
+    const custom = effectsOf('custom_request', called)
+    expect(custom).toEqual([
+      { kind: external, label: 'Service', detail: 'customrequest' },
+      { kind: write, label: 'Service', detail: 'B4200310', target: bsfn('B4200310') },
+    ])
+    expect(foldEffects(custom, resolved).riskLevel).toBe('external-io')
+    expect(extractEffectTouchpoints(custom)).toEqual([
+      { ...bsfn('B4200310'), access: 'write', sources: ['Service'] },
+    ])
+    // A form target is kept beside the function.
+    expect(service({ appOID: 'P4210', ...called })).toMatchObject([
+      { kind: write, target: { kind: 'application', objectId: 'P4210' } },
+      { kind: write, target: bsfn('B4200310') },
+    ])
+    // An object name without a function name still leaves the step unverified.
+    const partial = service({ objectName: 'B4200310' })
+    expect(partial).toMatchObject([{ kind: unknown }, { kind: write, target: bsfn('B4200310') }])
+    expect(foldEffects(partial, resolved)).toMatchObject({
+      requiresConfirmation: true,
+      hasUnresolvedDependencies: true,
+    })
+  })
+
+  it('names the business function an orchestration step calls', () => {
+    expect(steps({ type: 'Custom', name: 'Begin', ...called })).toEqual([
+      { kind: external, label: 'Begin', detail: 'custom' },
+      { kind: write, label: 'Begin', detail: 'B4200310', target: bsfn('B4200310') },
+    ])
+  })
+
+  it('reads every Logic Extension name for a business function, object names before function names', () => {
+    for (const kind of ['bsfn', 'business_function', 'businessFunction']) {
+      for (const key of [
+        'bfnName',
+        'objectName',
+        'bfnTemplate',
+        'templateName',
+        'functionName',
+      ] as const) {
+        const named = { [key]: 'B4100120' }
+        for (const statement of [
+          { kind, ...named },
+          { type: kind, parameters: named },
+        ]) {
+          expect(lex(statement)).toMatchObject([{ kind: write, target: bsfn('B4100120') }])
+        }
+      }
+    }
+    expect(
+      lex({ type: 'bsfn', functionName: 'B4100100', parameters: { templateName: 'B4100120' } }),
+    ).toMatchObject([{ target: bsfn('B4100120') }])
+  })
+
+  it('accepts only business function object names, and only on business function statements', () => {
+    for (const objectName of ['B34A1010', 'B90CA000', 'B550012345']) {
+      expect(service({ ...called, objectName })).toMatchObject([{ target: bsfn(objectName) }])
+    }
+    for (const objectName of ['BeginDoc', 'b4200310', 'P4210', 'XB4200310', 'B4200310.c', 'B42']) {
+      expect(service({ ...called, objectName })[0]?.target).toBeUndefined()
+    }
+    expect(lex({ type: 'assign', functionName: 'B4100120' })[0]?.target).toBeUndefined()
+    expect(lex({ type: 'report', objectName: 'B4100120' })[0]?.target).toBeUndefined()
+  })
+})
+
 const sample = (kind: EffectKind, label = 'A'): Effect => ({
   kind,
   label,

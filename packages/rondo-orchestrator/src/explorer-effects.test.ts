@@ -228,6 +228,129 @@ describe('Explorer execution risk and object access', () => {
   })
 })
 
+describe('Business function lineage', () => {
+  const observed = { kind: 'bsfn', access: 'write', evidence: 'observed' }
+  const called = { objectName: 'B4200310', functionName: 'F4211FSBeginDoc' }
+
+  it('observes the business function in Custom Request metadata', () => {
+    for (const row of [called, { ...called, bsfnInputs: [{ name: 'szCo' }] }]) {
+      const body = { serviceRequestSteps: [{ type: 'customServiceRequest', ...row }] }
+      const inline = documentFor({
+        orchestrationSteps: [{ type: 'Custom', name: 'Begin', ...row }],
+      })
+      const linked = documentFor({ orchestrationSteps: [{ type: 'Custom', omwObjectName: 'CRQ' }] })
+      const resolved = new Map([['CRQ', body]])
+      for (const points of [
+        extractJdeFootprint(documentFor(body)),
+        extractJdeFootprint(inline),
+        extractStepFootprint(inline.steps[0]!, []),
+        extractJdeFootprint(linked, [], resolved),
+        extractStepFootprint(linked.steps[0]!, [], resolved),
+      ]) {
+        expect.soft(points).toMatchObject([{ objectId: 'B4200310', ...observed }])
+      }
+    }
+  })
+
+  it('observes the business function in Logic Extension statements', () => {
+    for (const statement of [
+      { kind: 'business_function', bfnName: 'B4100120', functionName: 'Post' },
+      { kind: 'bsfn', objectName: 'B4100120' },
+      { kind: 'bsfn', bfnTemplate: 'B4100120' },
+      { kind: 'business_function', functionName: 'B4100120' },
+      { type: 'bsfn', parameters: { templateName: 'B4100120', name: 'Post' } },
+    ]) {
+      const linked = documentFor({
+        orchestrationSteps: [{ type: 'LogicExtension', omwObjectName: 'LEX' }],
+      })
+      for (const body of [
+        { statements: [statement] },
+        { lexDefinition: JSON.stringify({ statements: [statement] }) },
+      ]) {
+        const resolved = new Map([['LEX', body]])
+        for (const points of [
+          extractJdeFootprint(documentFor(body)),
+          extractJdeFootprint(linked, [], resolved),
+          extractStepFootprint(linked.steps[0]!, [], resolved),
+        ]) {
+          expect
+            .soft(points, JSON.stringify(statement))
+            .toMatchObject([{ objectId: 'B4100120', ...observed }])
+        }
+      }
+    }
+  })
+
+  it('infers a business function named only in a description or script', () => {
+    const script = 'def out = [:]\nB4200310.call(out)'
+    for (const step of [
+      { type: 'Custom', name: 'Begin', description: 'Calls B4200310' },
+      { type: 'Custom', name: 'Begin', groovyScript: script },
+      { type: 'Custom', name: 'Begin', options: [{ body: script }] },
+    ]) {
+      const doc = documentFor({ orchestrationSteps: [step] })
+      for (const points of [extractJdeFootprint(doc), extractStepFootprint(doc.steps[0]!, [])]) {
+        expect
+          .soft(points, JSON.stringify(step))
+          .toMatchObject([{ objectId: 'B4200310', kind: 'bsfn', evidence: 'inferred' }])
+      }
+    }
+  })
+
+  it('infers a business function named only in a linked component script', () => {
+    const doc = documentFor({ orchestrationSteps: [{ type: 'Custom', omwObjectName: 'CRQ' }] })
+    const body = { serviceRequestSteps: [{ groovyMethod: 'callBSFN("B4200310")' }] }
+    const dep = { direction: 'uses', name: 'Begin', udoType: 'SREQ', omwObjectName: 'CRQ' } as const
+    const resolved = new Map([['CRQ', body]])
+    const snapshot = buildDeploymentGraphSnapshot({
+      scope: { connectionOrigin: '', environment: '', udoType: 'ORCH', omwObjectName: 'EXAMPLE' },
+      generation: 1,
+      rootView: doc.rawSnapshot,
+      resolveNode: (_, edge) => resolved.get(edge.omwObjectName),
+    })
+    for (const points of [
+      extractStepFootprint(doc.steps[0]!, [], resolved),
+      extractStepFootprint(doc.steps[0]!, [{ ...dep }], resolved),
+      extractJdeFootprint(documentFor({}), [{ ...dep }], resolved),
+      extractJdeFootprint(doc, [], snapshot),
+    ]) {
+      expect
+        .soft(points)
+        .toMatchObject([
+          { objectId: 'B4200310', kind: 'bsfn', access: 'external', evidence: 'inferred' },
+        ])
+    }
+  })
+
+  it('keeps observed evidence when text names the same business function', () => {
+    const text = { type: 'Notification', name: 'Tell B4200310', description: 'B4200310' }
+    const call = { type: 'Custom', name: 'Begin B4200310', description: 'B4200310', ...called }
+    for (const orchestrationSteps of [
+      [call, text],
+      [text, call],
+    ]) {
+      const doc = documentFor({ orchestrationSteps })
+      expect.soft(extractJdeFootprint(doc)).toMatchObject([{ objectId: 'B4200310', ...observed }])
+    }
+    const doc = documentFor({ orchestrationSteps: [call] })
+    expect
+      .soft(extractStepFootprint(doc.steps[0]!, []))
+      .toMatchObject([{ objectId: 'B4200310', ...observed }])
+  })
+
+  it('separates tables read from metadata and tables named in text', () => {
+    const doc = documentFor({
+      orchestrationSteps: [
+        { type: 'DataRequest', name: 'Read F4101', targetName: 'F41021', description: 'B12 B4101' },
+      ],
+    })
+    expect(extractStepFootprint(doc.steps[0]!, [])).toMatchObject([
+      { objectId: 'F4101', evidence: 'inferred' },
+      { objectId: 'F41021', evidence: 'observed' },
+    ])
+  })
+})
+
 describe('Deployment graph', () => {
   const scope = {
     connectionOrigin: 'https://ais.example',

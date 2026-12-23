@@ -67,6 +67,9 @@ function objectKind(object: ImpactObjectNode): string {
   if (object.kind === 'connector') {
     return 'Connector'
   }
+  if (object.kind === 'bsfn') {
+    return object.evidence === 'observed' ? 'Business function' : 'Business function · inferred'
+  }
   return object.kind === 'table'
     ? `${noun.table} · ${object.access === 'read' ? 'read' : 'write'}`
     : noun[object.kind]

@@ -7,6 +7,7 @@ import {
   foldEffects,
   type Effect,
   type EffectDependencyEdge,
+  type EffectTouchpoint,
   type ExecutionRiskAssessment,
 } from './effects.ts'
 import {
@@ -69,13 +70,16 @@ export interface OrchestrationNarrativeSummary {
   readonly blastRadius: string
 }
 
-export type JdeTouchpointKind = 'table' | 'application' | 'view' | 'report' | 'connector'
+export type JdeTouchpointKind = 'table' | 'application' | 'view' | 'report' | 'connector' | 'bsfn'
 export type JdeTouchpointAccess = 'read' | 'write' | 'external'
+/** `observed` comes from a structured metadata field, `inferred` only from text or a script. */
+export type JdeTouchpointEvidence = 'observed' | 'inferred'
 
 export interface JdeObjectTouchpoint {
   readonly objectId: string
   readonly kind: JdeTouchpointKind
   readonly access: JdeTouchpointAccess
+  readonly evidence: JdeTouchpointEvidence
   readonly sources: readonly string[]
 }
 
@@ -143,7 +147,7 @@ export interface DeploymentGraphSnapshot {
   readonly effects: readonly Effect[]
   readonly edges: readonly EffectDependencyEdge[]
   readonly risk: ExecutionRiskAssessment
-  readonly touchpoints: readonly JdeObjectTouchpoint[]
+  readonly touchpoints: readonly EffectTouchpoint[]
   readonly resolvedByScopeKey: ResolvedComponentLookup
 }
 
@@ -457,11 +461,13 @@ const JDE_TABLE_RE = /\b(F\d{4,6}[A-Z0-9]{0,2})\b/g
 const JDE_APP_RE = /\b(P\d{4,6})(?:_W\d{4,6}[A-Z]?)?\b/g
 const JDE_VIEW_RE = /\b(V\d{4,6}[A-Z]{0,2})\b/g
 const JDE_REPORT_RE = /\b(R\d{4,6}[A-Z0-9]{0,2})\b/g
+const JDE_BSFN_RE = /\b(B\d{2}[A-Z0-9]{1,2}\d{2,4}[A-Z]?)\b/g
 
 interface MutableTouchpoint {
   readonly objectId: string
   readonly kind: JdeTouchpointKind
   access: JdeTouchpointAccess
+  evidence: JdeTouchpointEvidence
   readonly sources: Set<string>
 }
 
@@ -470,12 +476,16 @@ function recordTouchpoint(
   objectId: string,
   kind: JdeTouchpointKind,
   access: JdeTouchpointAccess,
+  evidence: JdeTouchpointEvidence,
   sourceLabel: string,
 ): void {
   const key = `${kind}:${objectId}`
   const existing = map.get(key)
   if (existing !== undefined) {
     existing.sources.add(sourceLabel)
+    if (evidence === 'observed') {
+      existing.evidence = evidence
+    }
     if (access === 'write' || (access === 'external' && existing.access === 'read')) {
       existing.access = access
     }
@@ -485,6 +495,7 @@ function recordTouchpoint(
     objectId,
     kind,
     access,
+    evidence,
     sources: new Set([sourceLabel]),
   })
 }
@@ -500,11 +511,36 @@ function scanTextForJdeObjects(
     ['application', JDE_APP_RE],
     ['view', JDE_VIEW_RE],
     ['report', JDE_REPORT_RE],
+    ['bsfn', JDE_BSFN_RE],
   ] as const) {
     for (const match of text.matchAll(pattern)) {
       if (match[1]) {
-        recordTouchpoint(map, match[1], kind, defaultAccess, sourceLabel)
+        recordTouchpoint(map, match[1], kind, defaultAccess, 'inferred', sourceLabel)
       }
+    }
+  }
+}
+
+/** Joins every string in a JSON value, so escapes such as `\n` cannot hide a name. */
+function textInside(value: unknown): string {
+  if (typeof value === 'string') {
+    return value
+  }
+  return typeof value === 'object' && value !== null
+    ? Object.values(value).map(textInside).join('\n')
+    : ''
+}
+
+/** Infers the business functions named anywhere in a step or component, scripts included. */
+function scanBodyForBusinessFunctions(
+  body: unknown,
+  access: JdeTouchpointAccess,
+  sourceLabel: string,
+  map: Map<string, MutableTouchpoint>,
+): void {
+  for (const [, objectId] of textInside(body).matchAll(JDE_BSFN_RE)) {
+    if (objectId) {
+      recordTouchpoint(map, objectId, 'bsfn', access, 'inferred', sourceLabel)
     }
   }
 }
@@ -514,6 +550,10 @@ function recordEffects(
   map: Map<string, MutableTouchpoint>,
 ): JdeTouchpointAccess {
   mergeTouchpoints(map, extractEffectTouchpoints(effects))
+  return accessOf(effects)
+}
+
+function accessOf(effects: readonly Effect[]): JdeTouchpointAccess {
   if (effects.some((e) => e.kind === 'write-jde')) {
     return 'write'
   }
@@ -524,22 +564,21 @@ function recordEffects(
 
 function mergeTouchpoints(
   map: Map<string, MutableTouchpoint>,
-  points: readonly JdeObjectTouchpoint[],
+  points: readonly EffectTouchpoint[],
 ): void {
   for (const point of points) {
     for (const source of point.sources) {
-      recordTouchpoint(map, point.objectId, point.kind, point.access, source)
+      recordTouchpoint(map, point.objectId, point.kind, point.access, 'observed', source)
     }
   }
 }
 
-function dependencyEffects(
-  dep: UdoDependencyRef,
-  resolved?: ResolvedComponentLookup,
-): readonly Effect[] {
-  const family = matchComponentByUdo(dep.udoType, dep.udoSubtype)?.id
-  const raw = resolved?.get(dep.omwObjectName) ?? resolved?.get(dep.name) ?? {}
-  return effectsOf(family, raw, dep.name)
+function dependencyBody(dep: UdoDependencyRef, resolved?: ResolvedComponentLookup): DeploymentView {
+  return resolved?.get(dep.omwObjectName) ?? resolved?.get(dep.name) ?? {}
+}
+
+function dependencyEffects(dep: UdoDependencyRef, body: DeploymentView): readonly Effect[] {
+  return effectsOf(matchComponentByUdo(dep.udoType, dep.udoSubtype)?.id, body, dep.name)
 }
 
 function recordStepTouchpoints(
@@ -552,6 +591,7 @@ function recordStepTouchpoints(
   const family = getStepKindSpec(step.type)?.componentId
   const raw = { ...step.extra, type: step.type, name: step.name, udoName: ref }
   const effects = [...effectsOf(family, raw, step.name)]
+  const bodies: DeploymentView[] = [step.extra]
   // The step can reference a catalog name while the resolved metadata is keyed by OMW ID.
   const called = dependencies.filter(
     (dep) => dep.direction === 'uses' && (dep.name === ref || dep.omwObjectName === ref),
@@ -560,10 +600,13 @@ function recordStepTouchpoints(
     const component = resolved?.get(ref)
     if (component) {
       effects.push(...effectsOf(family, component, step.name))
+      bodies.push(component)
     }
   }
   for (const dep of called) {
-    effects.push(...dependencyEffects(dep, resolved))
+    const body = dependencyBody(dep, resolved)
+    effects.push(...dependencyEffects(dep, body))
+    bodies.push(body)
   }
   const access = recordEffects(effects, map)
   const stepText = [
@@ -573,6 +616,7 @@ function recordStepTouchpoints(
     ...step.transformations.map((t) => `${t.target} ${t.source}`),
   ].join(' ')
   scanTextForJdeObjects(stepText, access, step.name, map)
+  scanBodyForBusinessFunctions(bodies, access, step.name, map)
   for (const dep of called) {
     scanTextForJdeObjects(`${dep.name} ${dep.description ?? ''}`, access, dep.name, map)
   }
@@ -587,6 +631,7 @@ function sortedTouchpoints(
       objectId: entry.objectId,
       kind: entry.kind,
       access: entry.access,
+      evidence: entry.evidence,
       sources: Array.from(entry.sources),
     }))
     .sort((a, b) => a.kind.localeCompare(b.kind) || a.objectId.localeCompare(b.objectId))
@@ -594,7 +639,8 @@ function sortedTouchpoints(
 
 /**
  * Extracts every JD Edwards Table (`F*`), Interactive Application (`P*`), Business View (`V*`),
- * Batch Report (`R*`), and external Connector touched by an orchestration or UDO component.
+ * Batch Report (`R*`), Business Function (`B*`), and external Connector touched by an orchestration
+ * or UDO component.
  */
 export function extractJdeFootprint(
   doc: OrchestrationDocument,
@@ -605,6 +651,11 @@ export function extractJdeFootprint(
   let resolvedComponents: ResolvedComponentLookup | undefined
   if (deployment && 'touchpoints' in deployment) {
     mergeTouchpoints(map, deployment.touchpoints)
+    for (const [key, body] of deployment.resolvedByScopeKey) {
+      const node = deployment.nodes.get(key)
+      assert(node !== undefined, `Resolved component ${key} is not in its own graph`)
+      scanBodyForBusinessFunctions(body, accessOf(node.effects), node.omwObjectName, map)
+    }
   } else {
     resolvedComponents = deployment
   }
@@ -618,7 +669,9 @@ export function extractJdeFootprint(
     }
   })
   for (const dep of remaining) {
-    const access = recordEffects(dependencyEffects(dep, resolvedComponents), map)
+    const body = dependencyBody(dep, resolvedComponents)
+    const access = recordEffects(dependencyEffects(dep, body), map)
+    scanBodyForBusinessFunctions(body, access, dep.name, map)
     scanTextForJdeObjects(`${dep.name} ${dep.description ?? ''}`, access, dep.name, map)
   }
   return sortedTouchpoints(map)

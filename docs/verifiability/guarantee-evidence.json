@@ -256,6 +256,26 @@
           },
           {
             "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "observes the business function in Custom Request metadata"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "observes the business function in Logic Extension statements"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
+            "name": "keeps observed evidence when text names the same business function"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/effects.test.ts",
+            "name": "names the business function a service request step calls without changing its risk"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/bsfn-lineage-ui.test.tsx",
+            "name": "labels observed and inferred business functions apart on both map layouts"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/explorer-effects.test.ts",
             "name": "uses external access for Message and Notification text and dependencies"
           },
           {

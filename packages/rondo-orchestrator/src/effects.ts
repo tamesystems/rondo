@@ -5,7 +5,13 @@ export type EffectKind = Direct | 'unverified' | 'dependency-edge'
 type Branch = 'rule-true' | 'rule-false' | 'while-loop' | 'step'
 type Call = 'exception-process' | 'nested-orchestration' | 'lex-call'
 export type EffectEdgeReason = Branch | Call
-export type EffectTouchpointKind = 'table' | 'application' | 'view' | 'report' | 'connector'
+export type EffectTouchpointKind =
+  | 'table'
+  | 'application'
+  | 'view'
+  | 'report'
+  | 'connector'
+  | 'bsfn'
 export type EffectTouchpointTarget = Readonly<{ objectId: string; kind: EffectTouchpointKind }>
 export interface EffectDependencyEdge {
   readonly udoType: StudioUdoType
@@ -52,6 +58,16 @@ const target = (kind: EffectTouchpointKind, objectId: string) =>
   objectId ? { kind, objectId } : undefined
 function effect(kind: EffectKind, label: string, detail: string, t?: Target): Effect {
   return { kind, label, detail, target: t }
+}
+const BSFN_ID = /^B\d{2}[A-Z\d]{2,7}$/
+const bsfnNames = words('bfnName objectName bfnTemplate templateName functionName')
+function bsfnTarget(...rows: readonly Row[]) {
+  const ids = bsfnNames.flatMap((k) => rows.map((r) => str(r[k])))
+  return target('bsfn', ids.find((id) => BSFN_ID.test(id)) ?? '')
+}
+function bsfnCall(r: Row, label: string): Effect[] {
+  const t = bsfnTarget(r)
+  return t ? [effect(write, label, t.objectId, t)] : []
 }
 function each(raw: unknown, label: string, visit: (r: Row) => Effect[]): Effect[] {
   const bad = effect(unknown, label, 'Invalid step or statement')
@@ -114,6 +130,7 @@ function step(r: Row, reason: EffectEdgeReason, parent: string): Effect[] {
     out.push(direct(key, r, label, spec[3]))
   }
   return out.concat(
+    bsfnCall(r, label),
     handlers(r, label),
     branches.flatMap(([k, b]) =>
       k in r && typeof r[k] !== 'boolean' ? each(r[k], label, (s) => step(s, b, label)) : [],
@@ -151,7 +168,8 @@ function lexEffect(r: Row, p: Row, label: string) {
     return tableIo(r, p, label)
   }
   const kind = lexKinds.find(([, keys]) => keys.includes(key))?.[0] ?? unknown
-  const out: Effect[] = [effect(kind, label, key || 'Unknown statement')]
+  const t = words('bsfn businessfunction').includes(key) ? bsfnTarget(r, p) : undefined
+  const out: Effect[] = [effect(kind, label, key || 'Unknown statement', t)]
   const id = str(r.omwObjectName ?? p.omwObjectName)
   if (id && ['lex', 'logicextension', 'orchestration'].includes(key)) {
     out.push(...reference(lookup(key), id, 'lex-call', label))
@@ -284,6 +302,14 @@ function service(r: Row, label: string, f?: StudioComponentId): Effect {
   }
   return fallbackService(r, key, kind, label)
 }
+/** A plain write row is the call itself. Any other row keeps its own effect beside the call. */
+function services(r: Row, label: string, f?: StudioComponentId): Effect[] {
+  const own = service(r, label, f)
+  const call = bsfnCall(r, label)
+  return call.length && own.kind === write && !own.target
+    ? [{ ...own, target: call[0]?.target }]
+    : [own, ...call]
+}
 function orchestration(view: Row, label: string) {
   const raw = 'orchestrationSteps' in view ? view.orchestrationSteps : view.steps
   const out = each(raw === undefined ? [] : raw, label, (r) => step(r, 'step', label))
@@ -305,10 +331,10 @@ export function effectsOf(
     out.push(...statements(view.statements, label))
   }
   if ('serviceRequestSteps' in view) {
-    const items = each(view.serviceRequestSteps, label, (r) => [service(r, label)])
+    const items = each(view.serviceRequestSteps, label, (r) => services(r, label))
     return out.concat(items.length ? items : [effect(unknown, label, 'Empty service request')])
   }
-  return out.length ? out : [service(view, label, family)]
+  return out.length ? out : services(view, label, family)
 }
 
 const compare = (a: string, b: string) => Number(a > b) - Number(a < b)

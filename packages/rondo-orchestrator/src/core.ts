@@ -338,6 +338,7 @@ export {
   type FacetedCatalogResult,
   type JdeObjectTouchpoint,
   type JdeTouchpointAccess,
+  type JdeTouchpointEvidence,
   type JdeTouchpointKind,
   type OrchestrationNarrativeSummary,
   type OrchestrationRiskProfile,

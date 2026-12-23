@@ -145,6 +145,13 @@ function touchpointBadge(access: JdeObjectTouchpoint['access']): {
   return { tone: 'info', icon: 'search' }
 }
 
+const NO_FOOTPRINT =
+  'No JDE tables (F*), apps (P*), reports (R*), or business functions (B*) detected in metadata.'
+
+function evidenceLabel(evidence: JdeObjectTouchpoint['evidence']): string {
+  return evidence === 'observed' ? 'Found in metadata' : 'Inferred from text'
+}
+
 function renderSchemaPeekCard(
   peek: JdeSchemaPeekState | undefined,
   onClose?: () => void,
@@ -157,7 +164,11 @@ function renderSchemaPeekCard(
       <div mix={rowBetween}>
         <div mix={rowHeadline}>
           <strong mix={cardTitle}>JDE Object Schema: {peek.objectId}</strong>
-          <StatusBadge tone="info" icon="list" label={peek.kind} />
+          <StatusBadge
+            tone="info"
+            icon="list"
+            label={peek.kind === 'bsfn' ? 'Business function' : peek.kind}
+          />
         </div>
         {onClose ? (
           <Button size="sm" variant="ghost" onPress={onClose}>
@@ -226,7 +237,7 @@ function renderJdeFootprintCard(
         ) : null}
       </div>
       {footprint.length === 0 ? (
-        <div mix={mutedText}>No JDE tables (F*), apps (P*), or UBEs (R*) detected in metadata.</div>
+        <div mix={mutedText}>{NO_FOOTPRINT}</div>
       ) : (
         <div mix={footprintGrid}>
           {footprint.map((tp) => {
@@ -248,6 +259,7 @@ function renderJdeFootprintCard(
                     {isActive ? 'Viewing schema' : 'Inspect →'}
                   </span>
                 </div>
+                <div mix={mutedText}>{evidenceLabel(tp.evidence)}</div>
                 <div mix={mutedText}>{tp.sources.join(' · ')}</div>
               </ToggleButton>
             )

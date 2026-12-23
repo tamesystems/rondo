@@ -1,6 +1,10 @@
 import { assert } from '@tamesystems/rondo-host'
 
-import { extractStepFootprint, type JdeObjectTouchpoint } from './explorer.ts'
+import {
+  extractStepFootprint,
+  type JdeObjectTouchpoint,
+  type ResolvedComponentLookup,
+} from './explorer.ts'
 import type { OrchestrationDocument, OrchestrationStepNode } from './graph-ir.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
 import type { StepKey } from './step-index.ts'
@@ -50,6 +54,8 @@ export interface ImpactMapOptions {
   readonly usages: readonly StackOrchestrationUsage[]
   readonly stepKeyOf: (step: OrchestrationStepNode) => StepKey | undefined
   readonly focusKey?: StepKey | undefined
+  /** Metadata of called components, keyed by object name or component name. */
+  readonly resolvedComponents?: ResolvedComponentLookup | undefined
 }
 
 interface FlatStep {
@@ -72,7 +78,7 @@ function flattenSteps(options: ImpactMapOptions): readonly FlatStep[] {
     for (const step of steps) {
       const key = options.stepKeyOf(step)
       assert(key !== undefined, `Step ${step.id} has no StepKey`)
-      const footprint = extractStepFootprint(step, options.dependencies)
+      const footprint = extractStepFootprint(step, options.dependencies, options.resolvedComponents)
       out.push({ key, step, parent, depth, arm, footprint })
       visit(step.trueActions, key, 'true', depth + 1)
       visit(step.falseActions, key, 'false', depth + 1)
@@ -166,6 +172,16 @@ function resolveStepStates(
   return states
 }
 
+type Merged = Pick<JdeObjectTouchpoint, 'access' | 'evidence'>
+
+/** The strongest claim any step makes: write over external over read, observed over inferred. */
+function mergeClaims(before: Merged | undefined, next: Merged): Merged {
+  const claims = before === undefined ? [next] : [before, next]
+  const access = (['write', 'external'] as const).find((a) => claims.some((c) => c.access === a))
+  const isObserved = claims.some((claim) => claim.evidence === 'observed')
+  return { access: access ?? 'read', evidence: isObserved ? 'observed' : 'inferred' }
+}
+
 function collectObjects(
   all: readonly FlatStep[],
   states: ReadonlyMap<StepKey, ImpactState>,
@@ -181,7 +197,7 @@ function collectObjects(
       assert(state !== 'changed', 'A JD Edwards object is never the changed step')
       byId.set(id, {
         ...touchpoint,
-        access: before !== undefined && writesTo(before) ? before.access : touchpoint.access,
+        ...mergeClaims(before, touchpoint),
         sources: [...new Set([...(before?.sources ?? []), ...touchpoint.sources])],
         stepKeys: [...(before?.stepKeys ?? []), entry.key],
         state,
@@ -197,10 +213,25 @@ function objectName(entry: FlatStep, kind: JdeObjectTouchpoint['kind'], fallback
   return entry.footprint.find((touchpoint) => touchpoint.kind === kind)?.objectId ?? fallback
 }
 
-const codeInside: TrailStopNamer = ({ step }) => `Code inside ${step.udoName ?? step.name}`
+/** Metadata that names a business function moves the unseen code from the step to that function. */
+function observedFunctions({ footprint }: FlatStep): string {
+  return footprint
+    .filter((touchpoint) => touchpoint.kind === 'bsfn' && touchpoint.evidence === 'observed')
+    .map((touchpoint) => touchpoint.objectId)
+    .join(', ')
+}
 
-const nothingNamed: TrailStopNamer = ({ footprint }) =>
-  footprint.length === 0 ? 'No table or form named' : undefined
+const codeInside: TrailStopNamer = (entry) =>
+  `Code inside ${observedFunctions(entry) || (entry.step.udoName ?? entry.step.name)}`
+
+const nothingNamed: TrailStopNamer = (entry) => {
+  if (observedFunctions(entry) !== '') {
+    return codeInside(entry)
+  }
+  return entry.footprint.every((touchpoint) => touchpoint.kind === 'bsfn')
+    ? 'No table or form named'
+    : undefined
+}
 
 /** What each step kind runs that its Orchestration document cannot show. */
 const TRAIL_STOPS: Partial<Record<OrchestrationStepNode['type'], TrailStopNamer>> = {

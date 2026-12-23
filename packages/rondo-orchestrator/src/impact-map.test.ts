@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { SAMPLE_STACKS } from '@tamesystems/rondo-stacks/core'
 
+import type { ResolvedComponentLookup } from './explorer.ts'
 import { parseOrchestrationMetadata, walkOrchestrationSteps } from './graph-ir.ts'
 import { buildImpactMap, type ImpactMap } from './impact-map.ts'
 import { traceOrchestrationImpact } from './impact.ts'
@@ -13,6 +14,7 @@ function mapOf(
   metaData: Record<string, unknown>,
   focusId?: string,
   dependencies: readonly UdoDependencyRef[] = [],
+  resolvedComponents?: ResolvedComponentLookup,
 ): ImpactMap {
   const doc = parseOrchestrationMetadata(metaData, { omwObjectName: 'ORCH_260101001' })
   let focusKey: StepKey | undefined
@@ -27,6 +29,7 @@ function mapOf(
     usages: traceOrchestrationImpact(doc, SAMPLE_STACKS),
     stepKeyOf: (step) => step.id as StepKey,
     focusKey,
+    resolvedComponents,
   })
   expect(map).toBeDefined()
   return map!
@@ -144,6 +147,53 @@ describe('buildImpactMap', () => {
     })
     expect(stepStates(map)).toEqual({ First: 'changed', Known: 'calm', Loose: 'unsure' })
     expect(map.trailStops).toEqual([{ stepKey: 'first', label: 'No table or form named' }])
+  })
+
+  it('maps business functions from inline steps and resolved components', () => {
+    const orchestrationSteps = [
+      { id: 'note', name: 'Note', type: 'Custom', groovyScript: 'callBSFN("B4200310")' },
+      {
+        id: 'inline',
+        name: 'Begin',
+        type: 'Custom',
+        objectName: 'B4200310',
+        functionName: 'F4211FSBeginDoc',
+      },
+      { id: 'text', name: 'Text', type: 'DataRequest', description: 'Same item as B4200310' },
+      { id: 'lex', name: 'Price', type: 'LogicExtension', omwObjectName: 'LEX_1' },
+    ]
+    const resolved = new Map([
+      ['LEX_1', { statements: [{ kind: 'business_function', bfnName: 'B4100120' }] }],
+    ])
+    const map = mapOf({ orchestrationSteps }, 'note', [], resolved)
+    expect(map.objects).toMatchObject([
+      {
+        objectId: 'B4200310',
+        kind: 'bsfn',
+        access: 'write',
+        evidence: 'observed',
+        stepKeys: ['note', 'inline', 'text'],
+      },
+      { objectId: 'B4100120', kind: 'bsfn', evidence: 'observed', stepKeys: ['lex'] },
+    ])
+    expect(map.trailStops.map((stop) => stop.label)).toEqual([
+      'Code inside Note',
+      'Code inside B4200310',
+      'No table or form named',
+      'Code inside B4100120',
+    ])
+    expect(mapOf({ orchestrationSteps }, 'note').objects.map((o) => o.objectId)).toEqual([
+      'B4200310',
+    ])
+  })
+
+  it('stops the trail inside a business function called by a data request step', () => {
+    const map = mapOf({
+      orchestrationSteps: [
+        { name: 'Begin', type: 'DataRequest', objectName: 'B4200310', functionName: 'Begin' },
+      ],
+    })
+    expect(map.trailStops.map((stop) => stop.label)).toEqual(['Code inside B4200310'])
   })
 
   it('has no map without steps', () => {
