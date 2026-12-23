@@ -15,6 +15,14 @@
             "name": "AT5: reports an unconfirmed status, not a running job, when no F986110 row is found"
           },
           {
+            "file": "packages/rondo-stacks/src/offline-queue.test.ts",
+            "name": "persists uncertainty when the dispatch owner throws after sending"
+          },
+          {
+            "file": "packages/rondo-stacks/src/offline-queue.test.ts",
+            "name": "blocks retry after an unclassified journal error with no receipt"
+          },
+          {
             "file": "scripts/architecture.test.ts",
             "name": "enforces A10-1c full-scope onRunUpdated halt projection and explicit ifMatch CAS writes in run-plan/run-store"
           },
@@ -448,6 +456,26 @@
           {
             "file": "packages/rondo-stacks/src/ube-job-tracking.test.ts",
             "name": "AT1d: a branch change mid-poll releases busy but keeps the submitted job tracked"
+          },
+          {
+            "file": "packages/rondo-stacks/src/offline-queue.test.ts",
+            "name": "preserves a concurrent edit after %s"
+          },
+          {
+            "file": "packages/rondo-stacks/src/offline-queue.test.ts",
+            "name": "does not recreate a discarded outbox item on an uncertain reply"
+          },
+          {
+            "file": "packages/rondo-stacks/src/offline-queue.test.ts",
+            "name": "refuses a stale receipt when the claim revision changes without an item edit"
+          },
+          {
+            "file": "packages/rondo-stacks/src/offline-queue.test.ts",
+            "name": "refuses another attempt even if it reuses the receipt revision"
+          },
+          {
+            "file": "packages/rondo-stacks/src/offline-queue.test.ts",
+            "name": "projects confirmed entries without storage mutations and cleans them up on flush"
           },
           {
             "file": "scripts/architecture.test.ts",

@@ -890,6 +890,16 @@ function jdeUmbrellaWitness(definePackageWitness) {
         typeof importedBySubpath.get('@tamesystems/jde/ais')?.['createAisRestClient'],
         'function',
       )
+      const ube = asRecord(importedBySubpath.get('@tamesystems/jde/ais/ube'))
+      const directUbe = await ctx.importPackage('@tamesystems/jde-ais/ube')
+      for (const name of [
+        'submitUbeReport',
+        'pollUbeJobStatus',
+        'downloadUbeReportPdf',
+        'classifyUbeSubmitReply',
+      ]) {
+        ctx.assert.equal(getFn(ube, name), getFn(directUbe, name), `UBE alias mismatch for ${name}`)
+      }
       ctx.assert.equal(
         typeof importedBySubpath.get('@tamesystems/jde/orchestrator')?.[
           'parseOrchestrationMetadata'

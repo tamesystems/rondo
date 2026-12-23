@@ -399,12 +399,11 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
     // Confirmed receipt is RETAINED in JournalStore rather than dropped to 'uncertain'.
     expect(rawStore.get(claimKey)).toContain('"status":"confirmed"')
 
-    // Once storage recovers, reading the queue finalizes cleanup from the retained 'confirmed'
-    // receipt without demoting to 'uncertain' and NEVER re-dispatches the entry.
+    // Inspection hides the confirmed item until the next flush can finish cleanup.
     failRemoval = false
     const reloaded = await readOfflineQueueAsync('spec-replay', env)
     expect(reloaded).toEqual([])
-    expect(rawStore.get(claimKey)).toBeUndefined()
+    expect(rawStore.get(claimKey)).toContain('"status":"confirmed"')
 
     const second = await flushOfflineQueueAsync('spec-replay', env, async () => {
       dispatchCount += 1
@@ -412,5 +411,6 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
     })
     expect(dispatchCount).toBe(1)
     expect(second.synced).toBe(0)
+    expect(rawStore.get(claimKey)).toBeUndefined()
   })
 })

@@ -4,6 +4,7 @@ import {
   checkClaimedAttemptAuthority,
   isBlockingStatus,
   runDurableEffect,
+  type AttemptToken,
   type ClaimedAttempt,
   type DispatchResult,
   type JournalDataEntry,
@@ -56,7 +57,7 @@ const MAX_OFFLINE_QUEUE_ITEMS = 200
 const INTERRUPTED_DISPATCH_MESSAGE =
   'Interrupted while sending to JD Edwards — verify in EnterpriseOne before retrying or discarding.'
 const SETTLEMENT_WRITE_ERROR_MESSAGE =
-  'Confirmed by JD Edwards, but failed to update the local outbox — receipt retained for automatic cleanup on next read.'
+  'Confirmed by JD Edwards, but failed to update the local outbox — receipt retained for automatic cleanup on next sync.'
 const CORRUPT_QUEUE_MESSAGE =
   'Offline outbox record could not be parsed. Verify queued transactions in JD Edwards before discarding or syncing.'
 
@@ -268,19 +269,25 @@ function reconstructEntryFromClaim(
   })
 }
 
-async function finalizeRetainedConfirmedOfflineClaim(options: {
-  readonly scope: EffectScopeInput
-  readonly entryId: string
-  readonly claim: JournalRecord<OfflineQueueEntry, unknown>
-  readonly store: JournalStore
-  readonly env: StackRuntimeEnv
-}): Promise<void> {
-  const { scope, entryId, claim, store, env } = options
+async function finalizeRetainedConfirmedOfflineClaim(
+  options: RetainedConfirmation & {
+    readonly scope: EffectScopeInput
+    readonly store: JournalStore
+    readonly env: StackRuntimeEnv
+  },
+): Promise<void> {
+  const { scope, entryId, claim, item, store, env } = options
   try {
-    await deleteJournalIndexRecord({
-      store,
-      scopeKey: offlineItemScopeKey(scope, entryId),
-    })
+    if (item?.status === 'corrupt') {
+      return
+    }
+    if (item !== null) {
+      await deleteJournalIndexRecord({
+        store,
+        scopeKey: offlineItemScopeKey(scope, entryId),
+        ifMatch: item.revision,
+      })
+    }
     await bestEffortReleaseTerminalRecord({
       store,
       token: {
@@ -375,13 +382,22 @@ function indexByEntryId<T>(
 const listOfflineEntryClaims = (reader: JournalReader, scope: EffectScopeInput) =>
   reader.list<OfflineQueueEntry>(effectScopePrefix('offline-entry', scope))
 
+interface RetainedConfirmation {
+  readonly entryId: string
+  readonly claim: OfflineClaim
+  readonly item: OfflineItemRec | null
+}
+
 async function readOfflineQueueItemsAsync(
   scope: EffectScopeInput,
   env: StackRuntimeEnv,
-): Promise<readonly ProjectedOfflineItem[]> {
+): Promise<{
+  readonly entries: readonly ProjectedOfflineItem[]
+  readonly confirmed: readonly RetainedConfirmation[]
+}> {
   const resolved = resolveEffectScope(scope)
   if (resolved.stackId === '') {
-    return []
+    return { entries: [], confirmed: [] }
   }
   const store = createStackMutationJournalStore(env)
   const [v2ItemEntries, v2ClaimRecords] = await Promise.all([
@@ -393,24 +409,37 @@ async function readOfflineQueueItemsAsync(
   const itemsById = indexByEntryId(v2ItemEntries, (r) => r.key, 'offline-item', scope)
   const claimsById = indexByEntryId(v2ClaimRecords, (c) => c.scopeKey, 'offline-entry', scope)
   const entries: ProjectedOfflineItem[] = []
+  const confirmed: RetainedConfirmation[] = []
   for (const entryId of new Set([...itemsById.keys(), ...claimsById.keys()])) {
     const item = itemsById.get(entryId) ?? null
     const claim = claimsById.get(entryId) ?? null
     const res = projectOfflineEntry(resolved.stackId, entryId, item, claim, now)
     if (res === 'confirmed' && claim !== null) {
-      await finalizeRetainedConfirmedOfflineClaim({ scope, entryId, claim, store, env })
+      confirmed.push({ entryId, claim, item })
     } else if (res !== undefined && res !== 'confirmed') {
       entries.push(res)
     }
   }
-  return sortProjectedOfflineItems(entries)
+  return { entries: sortProjectedOfflineItems(entries), confirmed }
+}
+
+async function prepareOfflineQueueForWrite(
+  scope: EffectScopeInput,
+  env: StackRuntimeEnv,
+): Promise<readonly ProjectedOfflineItem[]> {
+  const { entries, confirmed } = await readOfflineQueueItemsAsync(scope, env)
+  const store = createStackMutationJournalStore(env)
+  for (const receipt of confirmed) {
+    await finalizeRetainedConfirmedOfflineClaim({ scope, ...receipt, store, env })
+  }
+  return entries
 }
 
 export async function readOfflineQueueAsync(
   scope: EffectScopeInput,
   env: StackRuntimeEnv,
 ): Promise<readonly OfflineQueueEntry[]> {
-  return (await readOfflineQueueItemsAsync(scope, env)).map((item) => item.entry)
+  return (await readOfflineQueueItemsAsync(scope, env)).entries.map((item) => item.entry)
 }
 
 async function persistOfflineItemAsync(
@@ -491,7 +520,7 @@ export async function enqueueOfflineMutationAsync(
   env: StackRuntimeEnv,
 ): Promise<readonly OfflineQueueEntry[]> {
   const scope = entryEffectScope(entry)
-  const existing = await readOfflineQueueItemsAsync(scope, env)
+  const existing = await prepareOfflineQueueForWrite(scope, env)
   if (existing.some((item) => item.entry.status === 'quarantined')) {
     throw new Error(CORRUPT_QUEUE_MESSAGE)
   }
@@ -596,7 +625,7 @@ function assertOfflineEntryCommandAllowed(
   }
 }
 
-async function readSingleProjectedItemAsync(
+async function prepareOfflineItemForCommand(
   scope: EffectScopeInput,
   entryId: string,
   store: JournalStore,
@@ -609,7 +638,7 @@ async function readSingleProjectedItemAsync(
   const stackId = resolveEffectScope(scope).stackId
   const res = projectOfflineEntry(stackId, entryId, item, claim, env.now())
   if (res === 'confirmed' && claim !== null) {
-    await finalizeRetainedConfirmedOfflineClaim({ scope, entryId, claim, store, env })
+    await finalizeRetainedConfirmedOfflineClaim({ scope, entryId, claim, item, store, env })
   }
   return res === 'confirmed' ? undefined : res
 }
@@ -622,7 +651,7 @@ export async function discardOfflineEntryAsync(
   options?: OfflineEntryCommandOptions,
 ): Promise<readonly OfflineQueueEntry[]> {
   const store = createStackMutationJournalStore(env)
-  const target = await readSingleProjectedItemAsync(specId, entryId, store, env)
+  const target = await prepareOfflineItemForCommand(specId, entryId, store, env)
   if (target !== undefined) {
     assertOfflineEntryCommandAllowed(specId, target.entry, options, 'discard')
     await releaseEntryJournalClaimAsync(
@@ -652,7 +681,7 @@ export async function requeueOfflineEntryAsync(
   options?: OfflineEntryCommandOptions,
 ): Promise<readonly OfflineQueueEntry[]> {
   const store = createStackMutationJournalStore(env)
-  const target = await readSingleProjectedItemAsync(specId, entryId, store, env)
+  const target = await prepareOfflineItemForCommand(specId, entryId, store, env)
   if (target !== undefined) {
     if (target.entry.status === 'quarantined') {
       throw new Error('Quarantined offline entries cannot be requeued; discard after inspection.')
@@ -684,7 +713,7 @@ async function peekHeadItem(
   | { readonly kind: 'ready'; readonly item: ProjectedOfflineItem }
   | { readonly kind: 'halted'; readonly remaining: readonly OfflineQueueEntry[] }
 > {
-  const projected = await readOfflineQueueItemsAsync(specId, env)
+  const projected = await prepareOfflineQueueForWrite(specId, env)
   const live = projected.map((item) => item.entry)
   if (live.length > 0) {
     const head = live.find(
@@ -716,11 +745,7 @@ async function verifyAndMarkEntryPending(
   specId: EffectScopeInput,
   entryId: string,
   peekedItemRev: string | null,
-  token: {
-    readonly scopeKey: string
-    readonly attemptId: string
-    readonly revision: string
-  },
+  token: AttemptToken,
   store: JournalStore,
   env: StackRuntimeEnv,
   verifyEnvelope?: (entry: OfflineQueueEntry) => ExecutionEnvelopeVerification,
@@ -804,6 +829,28 @@ async function settleEntrySuccessById(
   }
 }
 
+function ownsOfflineSettlement(
+  scopeKey: string,
+  pending: OfflineQueueEntry,
+  claim: JournalRecord<unknown, unknown> | null,
+  token: AttemptToken | null,
+): boolean {
+  if (token === null) {
+    return claim === null && pending.status === 'queued'
+  }
+  // Settlement advances the journal revision. The pending outbox token still
+  // has its original revision, guarded separately by the item CAS.
+  return (
+    claim !== null &&
+    token.scopeKey === scopeKey &&
+    claim.scopeKey === token.scopeKey &&
+    claim.attemptId === token.attemptId &&
+    claim.revision === token.revision &&
+    (pending.status === 'queued' ||
+      (pending.scopeKey === token.scopeKey && pending.attemptId === token.attemptId))
+  )
+}
+
 async function settleEntryOutcomeById(
   specId: EffectScopeInput,
   pendingItem: ProjectedOfflineItem,
@@ -811,34 +858,27 @@ async function settleEntryOutcomeById(
   lastError: string,
   store: JournalStore,
   env: StackRuntimeEnv,
-  token?: {
-    readonly scopeKey: string
-    readonly attemptId: string
-    readonly revision: string
-  },
+  token: AttemptToken | null,
 ): Promise<readonly OfflineQueueEntry[]> {
-  const pending = pendingItem.entry
-  try {
-    const liveItem = await readLiveItemForVerification(specId, pending.id, store)
-    if (liveItem !== undefined || status === 'uncertain') {
-      const base = liveItem?.entry ?? pending
-      const settledEntry: OfflineQueueEntry = {
-        ...base,
-        status,
-        ...(token !== undefined
-          ? { scopeKey: token.scopeKey, attemptId: token.attemptId, revision: token.revision }
-          : {}),
-        lastError,
-      }
+  const { entry: pending, itemRev } = pendingItem
+  const scopeKey = offlineEntryScopeKey(specId, pending.id)
+  const claim = await store.read(scopeKey)
+  if (itemRev !== null && ownsOfflineSettlement(scopeKey, pending, claim, token)) {
+    try {
       const settled: ProjectedOfflineItem = {
-        entry: settledEntry,
-        itemRev: liveItem?.itemRev ?? null,
+        entry: {
+          ...pending,
+          ...(status === 'uncertain' && token !== null ? token : {}),
+          status,
+          lastError,
+        },
+        itemRev,
       }
       await persistOfflineItemAsync(settled, store, env)
-    }
-  } catch (caught: unknown) {
-    if (!(caught instanceof AttemptConflictError)) {
-      throw caught
+    } catch (caught: unknown) {
+      if (!(caught instanceof AttemptConflictError)) {
+        throw caught
+      }
     }
   }
   return readOfflineQueueAsync(specId, env)
@@ -894,11 +934,13 @@ async function dispatchQueuedHeadEntry(options: {
 }): Promise<{
   readonly effectResult: RunChildEffectResult<OfflineQueueEntry, unknown>
   readonly pendingEntry: ProjectedOfflineItem
+  readonly claimedToken: AttemptToken | null
   readonly discardedBeforeSend: boolean | 'conflict'
 }> {
   const { specId, head, scopeKey, store, env, verifyEnvelope, beforeSend, prepareIntent, execute } =
     options
   let pendingEntry: ProjectedOfflineItem = head
+  let claimedToken: AttemptToken | null = null
   let discardedBeforeSend: boolean | 'conflict' = false
   const peekedItemRev = head.itemRev
   const resolvedIntent = head.entry.intent ?? prepareIntent?.(head.entry)
@@ -918,16 +960,17 @@ async function dispatchQueuedHeadEntry(options: {
     createId: () => createUniqueToken('oq-rev'),
     isRejectedError: isThrownNotSentRejection,
     dispatch: async (attempt): Promise<DispatchResult<unknown>> => {
+      claimedToken = {
+        scopeKey: attempt.scopeKey,
+        attemptId: attempt.attemptId,
+        revision: attempt.revision,
+      }
       try {
         const verified = await verifyAndMarkEntryPending(
           specId,
           head.entry.id,
           peekedItemRev,
-          {
-            scopeKey: attempt.scopeKey,
-            attemptId: attempt.attemptId,
-            revision: attempt.revision,
-          },
+          claimedToken,
           store,
           env,
           verifyEnvelope,
@@ -980,7 +1023,7 @@ async function dispatchQueuedHeadEntry(options: {
     },
   })
 
-  return { effectResult, pendingEntry, discardedBeforeSend }
+  return { effectResult, pendingEntry, claimedToken, discardedBeforeSend }
 }
 
 async function settleFlushedEntryResult(options: {
@@ -1007,10 +1050,11 @@ async function settleFlushedEntryResult(options: {
     const remaining = await settleEntryOutcomeById(
       specId,
       pendingEntry,
-      'rejected',
+      'uncertain',
       effectResult.message,
       store,
       env,
+      dispatched.claimedToken,
     )
     return { action: 'break', syncedDelta: 0, conflictDelta: 1, remaining }
   }
@@ -1051,6 +1095,7 @@ async function settleFlushedEntryResult(options: {
       effectResult.message ?? 'EnterpriseOne rejected this offline transaction.',
       store,
       env,
+      receiptToken,
     )
     await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env })
     return { action: 'break', syncedDelta: 0, conflictDelta: 1, remaining }
@@ -1126,6 +1171,7 @@ async function flushOfflineQueueLoopAsync(
         verified.message,
         store,
         env,
+        null,
       )
       conflicts += 1
       break

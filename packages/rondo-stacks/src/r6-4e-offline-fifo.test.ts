@@ -473,8 +473,10 @@ describe('R6.4e-1 — Per-entry offline FIFO records, CasKv ifMatch CAS, and loc
 
       const reloaded = await readOfflineQueueAsync(specId, ctx.env)
       expect(reloaded.map((e) => e.id)).toEqual(['oq-next'])
-      expect(ctx.casKv.snapshotRaw(`d/${offlineItemScopeKey(specId, 'oq-confirmed')}`)).toBeNull()
-      expect(await ctx.baseStore.read(claimKey)).toBeNull()
+      expect(
+        ctx.casKv.snapshotRaw(`d/${offlineItemScopeKey(specId, 'oq-confirmed')}`),
+      ).not.toBeNull()
+      expect((await ctx.baseStore.read(claimKey))?.status).toBe('confirmed')
 
       const executed: string[] = []
       const flushed = await flushOfflineQueueAsync(specId, ctx.env, async (entry) => {
@@ -484,6 +486,9 @@ describe('R6.4e-1 — Per-entry offline FIFO records, CasKv ifMatch CAS, and loc
       expect(executed).toEqual(['oq-next'])
       expect(flushed.synced).toBe(1)
       expect(flushed.remaining).toEqual([])
+      expect(ctx.casKv.snapshotRaw(`d/${offlineItemScopeKey(specId, 'oq-confirmed')}`)).toBeNull()
+      expect(await ctx.baseStore.read(claimKey)).toBeNull()
+
       expect(ctx.rmwLocks()).toEqual([])
     }
 
@@ -1055,8 +1060,14 @@ describe('A10-5 — Two-tab flusher race, drain lease, retained-rejected retry, 
       // Delete failed CAS, so the confirmed receipt was retained rather than blindly deleting with no ifMatch.
       expect(res.synced).toBe(0)
       expect(res.conflicts).toBe(1)
-      // And readOfflineQueueAsync cleans up the retained confirmed receipt on next read.
+      // Inspection hides the confirmed item and the next sync cleans it up without replay.
       expect(await readOfflineQueueAsync(specId, ctx.env)).toEqual([])
+      expect((await ctx.baseStore.read(offlineEntryScopeKey(specId, 'oq-f1')))?.status).toBe(
+        'confirmed',
+      )
+      const execute = vi.fn()
+      await flushOfflineQueueAsync(specId, ctx.env, execute)
+      expect(execute).not.toHaveBeenCalled()
       expect(await ctx.baseStore.read(offlineEntryScopeKey(specId, 'oq-f1'))).toBeNull()
     }
   })
