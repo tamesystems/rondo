@@ -585,7 +585,7 @@ describe('bidirectional promotion coverage', () => {
     }
   })
 
-  it('blocks empty reverse-only live dependency coverage for a top-level orchestration with missing outgoing form request', async () => {
+  it('derives forward dependencies from live fetched UDO definitions when /udo/dependencies is reverse-only and still catches missing targets', async () => {
     const topMeta = {
       name: 'ORCH_TopLevel',
       orchestrationSteps: [{ type: 'FormRequest', omwObjectName: 'SREQ_MISSING_IN_PY' }],
@@ -619,6 +619,7 @@ describe('bidirectional promotion coverage', () => {
               omwObjectName: 'SREQ_MISSING_IN_PY',
               name: 'SREQ_Missing',
               udoType: 'SREQ',
+              subType: 'FORM_REQUEST',
               group: 'Shared',
               metaData: JSON.stringify({ name: 'SREQ_Missing' }),
             })
@@ -626,25 +627,176 @@ describe('bidirectional promotion coverage', () => {
           return new Response(JSON.stringify({ message: 'Not found' }), { status: 404 })
         },
       })
-    const report = await compareEnvironmentClosure({
+    const blockedReport = await compareEnvironmentClosure({
       sourceClient: makeLive('JDV920', true),
       targetClient: makeLive('JPY920', false),
       rootUdoType: 'ORCH',
       rootOmwObjectName: 'ORCH_TOP',
     })
-    expect(report.readyToPromote).toBe(false)
-    expect(report.truncated).toBe(true)
-    expect(report.hazards).toContainEqual({
-      severity: 'error',
-      code: 'ENV_REVERSE_ONLY',
-      udoName: 'ORCH_TOP',
-      message:
-        'JDV920 returned only callers for ORCH:ORCH_TOP. Check which objects it uses before promotion.',
+    expect(blockedReport.readyToPromote).toBe(false)
+    expect(blockedReport.hazards).toContainEqual(
+      expect.objectContaining({
+        severity: 'error',
+        code: 'ENV_READ_FAILED',
+        udoName: 'SREQ_MISSING_IN_PY',
+      }),
+    )
+
+    // When both environments have the derived FormRequest, live reverse-only `/udo/dependencies` reaches readyToPromote: true!
+    const greenReport = await compareEnvironmentClosure({
+      sourceClient: makeLive('JDV920', true),
+      targetClient: makeLive('JPY920', true),
+      rootUdoType: 'ORCH',
+      rootOmwObjectName: 'ORCH_TOP',
     })
+    expect(greenReport.readyToPromote).toBe(true)
+    expect(greenReport.truncated).toBe(false)
+    expect(greenReport.entries.map((e) => [e.udoType, e.omwObjectName, e.status])).toEqual([
+      ['ORCH', 'ORCH_TOP', 'identical'],
+      ['SREQ', 'SREQ_MISSING_IN_PY', 'identical'],
+    ])
   })
 
-  it('blocks bare-array dependency replies missing typeCode, accepts { uses: [], usedBy: [caller] }, and blocks clients without getDependenciesWithCoverage', async () => {
-    const makeLive = (environment: string, depsBody: unknown) =>
+  it('reaches readyToPromote: true on live reverse-only server across orchestration steps, connectors, notifications, and schedules', async () => {
+    const records: Readonly<Record<string, Record<string, unknown>>> = {
+      'ORCH/ORCH_ROOT': {
+        omwObjectName: 'ORCH_ROOT',
+        name: 'ORCH_Root',
+        udoType: 'ORCH',
+        group: 'Shared',
+        metaData: JSON.stringify({
+          name: 'ORCH_Root',
+          orchestrationSteps: [
+            {
+              id: '1',
+              type: 'Rule',
+              omwObjectName: 'RULE_CHECK',
+              trueActions: [
+                {
+                  id: '2',
+                  type: 'ServiceRequest',
+                  subType: 'CONNECTOR',
+                  omwObjectName: 'SREQ_CONN',
+                },
+                { id: '3', type: 'Notification', omwObjectName: 'NTF_DONE' },
+              ],
+              falseActions: [
+                {
+                  id: '4',
+                  type: 'ServiceRequest',
+                  subType: 'DATA_REQUEST',
+                  omwObjectName: 'SREQ_DATA',
+                },
+                { id: '5', type: 'WhiteList', omwObjectName: 'WLST_ALLOW' },
+              ],
+            },
+          ],
+        }),
+      },
+      'RULE/RULE_CHECK': {
+        omwObjectName: 'RULE_CHECK',
+        name: 'RULE_Check',
+        udoType: 'RULE',
+        group: 'Shared',
+        metaData: JSON.stringify({ name: 'RULE_Check', matchType: 'matchAll', conditions: [] }),
+      },
+      'SREQ/SREQ_CONN': {
+        omwObjectName: 'SREQ_CONN',
+        name: 'SREQ_Conn',
+        udoType: 'SREQ',
+        subType: 'CONNECTOR',
+        group: 'Shared',
+        metaData: JSON.stringify({
+          name: 'SREQ_Conn',
+          serviceRequestSteps: [
+            { connectorRequest: { connectionName: 'CONN_EXT', connectorType: 'rest' } },
+          ],
+        }),
+      },
+      'CONNECTIONS/CONN_EXT': {
+        omwObjectName: 'CONN_EXT',
+        name: 'CONN_Ext',
+        udoType: 'CONNECTIONS',
+        subType: 'CONNECTION',
+        group: 'Shared',
+        metaData: JSON.stringify({ name: 'CONN_Ext', endpoint: 'https://api.example.com' }),
+      },
+      'NTF/NTF_DONE': {
+        omwObjectName: 'NTF_DONE',
+        name: 'NTF_Done',
+        udoType: 'NTF',
+        group: 'Shared',
+        metaData: JSON.stringify({ name: 'NTF_Done', scheduleUDOName: 'SCHD_NIGHTLY' }),
+      },
+      'SCHEDULE/SCHD_NIGHTLY': {
+        omwObjectName: 'SCHD_NIGHTLY',
+        name: 'SCHD_Nightly',
+        udoType: 'SCHEDULE',
+        group: 'Shared',
+        metaData: JSON.stringify({ name: 'SCHD_Nightly', orchestrationName: 'ORCH_ROOT' }),
+      },
+      'SREQ/SREQ_DATA': {
+        omwObjectName: 'SREQ_DATA',
+        name: 'SREQ_Data',
+        udoType: 'SREQ',
+        subType: 'DATA_REQUEST',
+        group: 'Shared',
+        metaData: JSON.stringify({ name: 'SREQ_Data', dataRequest: { tableName: 'F0101' } }),
+      },
+      'WLST/WLST_ALLOW': {
+        omwObjectName: 'WLST_ALLOW',
+        name: 'WLST_Allow',
+        udoType: 'WLST',
+        group: 'Shared',
+        metaData: JSON.stringify({ name: 'WLST_Allow', entries: ['ITEM1'] }),
+      },
+    }
+    const makeLive = (environment: string) =>
+      createStudioReadClient({
+        session: {
+          endpoint: 'https://ais.example.test',
+          token: 'tok',
+          username: 'JDE',
+          environment,
+          role: '*ALL',
+        },
+        fetch: async (url) => {
+          const path = String(url)
+          if (path.includes('/udo/dependencies/')) {
+            // Live JDE Studio only returns reverse where-used callers!
+            return Response.json([{ id: 'ORCH_CALLER', typeCode: 'ORCH', group: 4 }])
+          }
+          const match = /\/udo\/getSingle\/([^/]+)\/([^/]+)$/.exec(path)
+          const rec = match ? records[`${match[1]}/${match[2]}`] : undefined
+          return rec ? Response.json(rec) : new Response('Not found', { status: 404 })
+        },
+      })
+    const report = await compareEnvironmentClosure({
+      sourceClient: makeLive('JDV920'),
+      targetClient: makeLive('JPY920'),
+      rootUdoType: 'ORCH',
+      rootOmwObjectName: 'ORCH_ROOT',
+    })
+    expect(report.readyToPromote).toBe(true)
+    expect(report.hazards.filter((h) => h.severity === 'error')).toEqual([])
+    expect(report.entries.map((e) => `${e.udoType}:${e.omwObjectName}`).sort()).toEqual([
+      'CONNECTIONS:CONN_EXT',
+      'NTF:NTF_DONE',
+      'ORCH:ORCH_ROOT',
+      'RULE:RULE_CHECK',
+      'SCHEDULE:SCHD_NIGHTLY',
+      'SREQ:SREQ_CONN',
+      'SREQ:SREQ_DATA',
+      'WLST:WLST_ALLOW',
+    ])
+  })
+
+  it('still emits ENV_REVERSE_ONLY for opaque UDOs on bare-array or ambiguous { dependencies: [] } replies, accepts { uses: [], usedBy: [caller] }, and blocks clients without getDependenciesWithCoverage', async () => {
+    const makeLive = (
+      environment: string,
+      depsBody: unknown,
+      udo: { readonly udoType: string; readonly omwObjectName: string; readonly metaData: object },
+    ) =>
       createStudioReadClient({
         session: {
           endpoint: 'https://ais.example.test',
@@ -658,45 +810,59 @@ describe('bidirectional promotion coverage', () => {
           if (path.includes('/udo/dependencies/')) {
             return Response.json(depsBody)
           }
-          if (path.endsWith('/ORCH/ORCH_LEAF')) {
+          if (path.endsWith(`/${udo.udoType}/${udo.omwObjectName}`)) {
             return Response.json({
-              omwObjectName: 'ORCH_LEAF',
-              name: 'ORCH_Leaf',
-              udoType: 'ORCH',
+              omwObjectName: udo.omwObjectName,
+              name: udo.omwObjectName,
+              udoType: udo.udoType,
               group: 'Shared',
-              metaData: JSON.stringify({ name: 'ORCH_Leaf', orchestrationSteps: [] }),
+              metaData: JSON.stringify(udo.metaData),
             })
           }
           return new Response(JSON.stringify({ message: 'Not found' }), { status: 404 })
         },
       })
 
-    // (a) Bare array whose items omit typeCode must still classify as reverse-only and block promotion.
-    const bareNoTypeReport = await compareEnvironmentClosure({
-      sourceClient: makeLive('JDV920', [{ id: 'ORCH_CALLER', name: 'Caller' }]),
-      targetClient: makeLive('JPY920', { uses: [], usedBy: [] }),
-      rootUdoType: 'ORCH',
-      rootOmwObjectName: 'ORCH_LEAF',
-    })
-    expect(bareNoTypeReport.readyToPromote).toBe(false)
-    expect(bareNoTypeReport.hazards).toContainEqual(
-      expect.objectContaining({
-        severity: 'error',
-        code: 'ENV_REVERSE_ONLY',
-        udoName: 'ORCH_LEAF',
-      }),
-    )
+    const opaqueWorkflow = {
+      udoType: 'WORKFLOW',
+      omwObjectName: 'WF_APPROVAL',
+      metaData: { processName: 'K0401' },
+    }
+    // (a) Opaque UDO with bare-array (no typeCode) or ambiguous { dependencies: [] } still blocks with ENV_REVERSE_ONLY.
+    for (const ambiguousDeps of [[{ id: 'ORCH_CALLER', name: 'Caller' }], { dependencies: [] }]) {
+      const opaqueReport = await compareEnvironmentClosure({
+        sourceClient: makeLive('JDV920', ambiguousDeps, opaqueWorkflow),
+        targetClient: makeLive('JPY920', { uses: [], usedBy: [] }, opaqueWorkflow),
+        rootUdoType: 'WORKFLOW',
+        rootOmwObjectName: 'WF_APPROVAL',
+      })
+      expect(opaqueReport.readyToPromote).toBe(false)
+      expect(opaqueReport.hazards).toContainEqual(
+        expect.objectContaining({
+          severity: 'error',
+          code: 'ENV_REVERSE_ONLY',
+          udoName: 'WF_APPROVAL',
+        }),
+      )
+    }
 
     // (b) Object reply with empty forward key and non-empty callers has direction 'both' and is ready to promote.
+    const leafOrch = {
+      udoType: 'ORCH',
+      omwObjectName: 'ORCH_LEAF',
+      metaData: { name: 'ORCH_Leaf', orchestrationSteps: [] },
+    }
     const leafWithCallerReport = await compareEnvironmentClosure({
-      sourceClient: makeLive('JDV920', {
-        uses: [],
-        usedBy: [{ id: 'ORCH_CALLER', typeCode: 'ORCH' }],
-      }),
-      targetClient: makeLive('JPY920', {
-        uses: [],
-        usedBy: [{ id: 'ORCH_CALLER', typeCode: 'ORCH' }],
-      }),
+      sourceClient: makeLive(
+        'JDV920',
+        { uses: [], usedBy: [{ id: 'ORCH_CALLER', typeCode: 'ORCH' }] },
+        leafOrch,
+      ),
+      targetClient: makeLive(
+        'JPY920',
+        { uses: [], usedBy: [{ id: 'ORCH_CALLER', typeCode: 'ORCH' }] },
+        leafOrch,
+      ),
       rootUdoType: 'ORCH',
       rootOmwObjectName: 'ORCH_LEAF',
     })

@@ -25,12 +25,14 @@ import type {
 
 export const EXECUTION_ENVELOPE_SCHEMA_VERSION = 2 as const
 export const DEFAULT_TARGET_IDENTITY = 'default'
+const DEFAULT_ROLE = '*ALL'
 
 /** Canonical session execution context built once on `SessionWorkTicket` before the first `await`. */
 export interface SessionExecutionEnvelope {
   readonly schemaVersion: typeof EXECUTION_ENVELOPE_SCHEMA_VERSION
   readonly environment: string
   readonly userId: string
+  readonly role?: string | undefined
   readonly branchPlant: string
   readonly targetIdentity: string
   readonly specId: string
@@ -42,6 +44,7 @@ export interface OfflineExecutionEnvelope {
   readonly schemaVersion: typeof EXECUTION_ENVELOPE_SCHEMA_VERSION
   readonly environment: string
   readonly userId: string
+  readonly role?: string | undefined
   readonly branchPlant: string
   readonly targetIdentity?: string | undefined
   readonly specId: string
@@ -57,6 +60,7 @@ export interface TransactionExecutionEnvelope {
   readonly schemaVersion: typeof EXECUTION_ENVELOPE_SCHEMA_VERSION
   readonly environment: string
   readonly userId: string
+  readonly role?: string | undefined
   readonly branchPlant: string
   readonly targetIdentity?: string | undefined
   readonly specId: string
@@ -123,6 +127,7 @@ export function buildSessionExecutionEnvelope(options: {
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
   readonly environment?: string | undefined
+  readonly role?: string | undefined
   readonly branchPlant?: string | undefined
   readonly targetIdentity?: string | undefined
 }): SessionExecutionEnvelope {
@@ -132,10 +137,15 @@ export function buildSessionExecutionEnvelope(options: {
     branchPlant: options.branchPlant,
     stackId: options.spec.meta.id,
   })
+  const role =
+    readOptionalTrimmedString(options.role) ??
+    readOptionalTrimmedString(options.enterpriseOne.user.role) ??
+    readOptionalTrimmedString(options.enterpriseOne.user.roles?.[0])
   return Object.freeze({
     schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
     environment: scope.environment,
     userId: scope.userId,
+    ...(role !== undefined ? { role } : {}),
     branchPlant: scope.branchPlant,
     targetIdentity: resolveTargetIdentity({
       enterpriseOne: options.enterpriseOne,
@@ -146,11 +156,12 @@ export function buildSessionExecutionEnvelope(options: {
   })
 }
 
-/** Produces a canonical identity string for session context-change detection (user/env/branch/target). */
+/** Produces a canonical identity string for session context-change detection (user/role/env/branch/target). */
 export function sessionEnvelopeIdentityKey(envelope: SessionExecutionEnvelope): string {
   return canonicalJson({
     environment: envelope.environment,
     userId: envelope.userId,
+    role: readOptionalTrimmedString(envelope.role) ?? DEFAULT_ROLE,
     branchPlant: envelope.branchPlant,
     targetIdentity: envelope.targetIdentity,
   })
@@ -396,6 +407,7 @@ export function buildOfflineExecutionEnvelope(
     schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
     environment: base.environment,
     userId: base.userId,
+    ...(base.role !== undefined ? { role: base.role } : {}),
     branchPlant: base.branchPlant,
     targetIdentity: base.targetIdentity,
     specId: base.specId,
@@ -421,6 +433,7 @@ export function buildTransactionExecutionEnvelope(
     schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
     environment: base.environment,
     userId: base.userId,
+    ...(base.role !== undefined ? { role: base.role } : {}),
     branchPlant: base.branchPlant,
     targetIdentity: base.targetIdentity,
     specId: base.specId,
@@ -434,11 +447,8 @@ function hasNonEmptyStringFields(raw: Record<string, unknown>, keys: readonly st
   return keys.every((key) => typeof raw[key] === 'string' && raw[key].trim() !== '')
 }
 
-function hasValidOptionalTargetIdentity(raw: Record<string, unknown>): boolean {
-  return (
-    raw['targetIdentity'] === undefined ||
-    (typeof raw['targetIdentity'] === 'string' && raw['targetIdentity'].trim() !== '')
-  )
+function hasValidOptionalString(raw: Record<string, unknown>, key: string): boolean {
+  return raw[key] === undefined || (typeof raw[key] === 'string' && raw[key].trim() !== '')
 }
 
 const SESSION_ENVELOPE_STRING_FIELDS: readonly string[] = [
@@ -478,7 +488,8 @@ export function isSessionExecutionEnvelope(raw: unknown): raw is SessionExecutio
   }
   return (
     raw['schemaVersion'] === EXECUTION_ENVELOPE_SCHEMA_VERSION &&
-    hasNonEmptyStringFields(raw, SESSION_ENVELOPE_STRING_FIELDS)
+    hasNonEmptyStringFields(raw, SESSION_ENVELOPE_STRING_FIELDS) &&
+    hasValidOptionalString(raw, 'role')
   )
 }
 
@@ -491,7 +502,8 @@ export function isOfflineExecutionEnvelope(raw: unknown): raw is OfflineExecutio
     raw['kind'] === 'offline-command' &&
     raw['schemaVersion'] === EXECUTION_ENVELOPE_SCHEMA_VERSION &&
     hasNonEmptyStringFields(raw, OFFLINE_ENVELOPE_STRING_FIELDS) &&
-    hasValidOptionalTargetIdentity(raw) &&
+    hasValidOptionalString(raw, 'targetIdentity') &&
+    hasValidOptionalString(raw, 'role') &&
     (raw['mode'] === 'mutation' || raw['mode'] === 'query')
   )
 }
@@ -505,14 +517,15 @@ export function isTransactionExecutionEnvelope(raw: unknown): raw is Transaction
     raw['kind'] === 'transaction' &&
     raw['schemaVersion'] === EXECUTION_ENVELOPE_SCHEMA_VERSION &&
     hasNonEmptyStringFields(raw, TX_ENVELOPE_STRING_FIELDS) &&
-    hasValidOptionalTargetIdentity(raw)
+    hasValidOptionalString(raw, 'targetIdentity') &&
+    hasValidOptionalString(raw, 'role')
   )
 }
 
 export type SessionContextEnvelopeLike = Pick<
   SessionExecutionEnvelope,
   'environment' | 'userId' | 'branchPlant' | 'specId' | 'specVersion'
-> & { readonly targetIdentity?: string | undefined }
+> & { readonly targetIdentity?: string | undefined; readonly role?: string | undefined }
 
 function collectSharedContextMismatches(
   persisted: SessionContextEnvelopeLike,
@@ -524,6 +537,11 @@ function collectSharedContextMismatches(
   }
   if (persisted.userId !== expected.userId) {
     reasons.push(`user (${persisted.userId} != ${expected.userId})`)
+  }
+  const persistedRole = readOptionalTrimmedString(persisted.role) ?? DEFAULT_ROLE
+  const expectedRole = readOptionalTrimmedString(expected.role) ?? DEFAULT_ROLE
+  if (persistedRole !== expectedRole) {
+    reasons.push(`role (${persistedRole} != ${expectedRole})`)
   }
   if (persisted.branchPlant !== expected.branchPlant) {
     reasons.push(`branch (${persisted.branchPlant} != ${expected.branchPlant})`)

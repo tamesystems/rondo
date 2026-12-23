@@ -1358,6 +1358,8 @@ function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { valu
 
 function createFlowReflow() {
   interface FlowReflowSession {
+    readonly docKey: string
+    readonly treeKey: string
     readonly stage: StageElements
     readonly baseScene: FlowScene
     readonly originScene: FlowScene
@@ -1387,12 +1389,15 @@ function createFlowReflow() {
   }
   return {
     isActive: () => session !== undefined,
+    matchesIdentity: (docKey: string, treeKey: string) =>
+      session !== undefined && session.docKey === docKey && session.treeKey === treeKey,
     begin(
       hostEl: HTMLElement,
       originLayout: LayoutResult,
       baseLayout: LayoutResult,
       movingKey: string,
       tree: FlowTree,
+      docKey: string,
     ) {
       session?.tween.cancel()
       clearDraggingMark(session)
@@ -1419,6 +1424,8 @@ function createFlowReflow() {
       })
       tween.snap(baseScene)
       session = {
+        docKey,
+        treeKey: flowTreeStructureKey(tree),
         stage,
         baseScene,
         originScene,
@@ -2173,7 +2180,9 @@ function createCanvasStepContext(options: {
             arrangement,
           })
           const layoutInput = { metrics, arrangement, cardWidth }
-          reflow.begin(hostEl, baseLayout, layoutFlow({ tree, ...layoutInput }), stepKey, tree)
+          const docKey = `${docAtGrab.omwObjectName}\u0000${docAtGrab.sourceFingerprint}`
+          const dragBase = layoutFlow({ tree, ...layoutInput })
+          reflow.begin(hostEl, baseLayout, dragBase, stepKey, tree, docKey)
           const dragHostEl = resolveDragHostEl(hostEl)
           ui.focusDirtyDuringDrag = false
           let previewed = false
@@ -2214,7 +2223,7 @@ function createCanvasStepContext(options: {
             onEnd: () => endStepDrag(ui, reflow, onRender, 'end'),
           })
           ui.dragSession = {
-            docKey: `${docAtGrab.omwObjectName}\u0000${docAtGrab.sourceFingerprint}`,
+            docKey,
             treeKey: flowTreeStructureKey(tree),
             dispose: disposeDrag,
             reportStale: () => reportStaleMove(previewed, dispatch, dragTicket, stepKey),
@@ -2694,6 +2703,10 @@ function syncDragSessionForRender(
     if (session.docKey === docKey) {
       queueTask(session.reportStale)
     }
+    return
+  }
+  if (reflow.isActive() && !reflow.matchesIdentity(docKey, treeKey)) {
+    reflow.abort()
     return
   }
   if (ui.dragSession !== undefined || reflow.isActive()) {

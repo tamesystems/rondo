@@ -782,6 +782,13 @@ function readGroupOrStatusValue(
   return preferred === 'status' ? status || group : group || status
 }
 
+const ITEM_DIRECTION_MAP: Readonly<Record<string, 'uses' | 'usedBy'>> = {
+  uses: 'uses',
+  forward: 'uses',
+  usedby: 'usedBy',
+  reverse: 'usedBy',
+}
+
 function parseSingleDependency(
   item: Record<string, unknown>,
   direction?: 'uses' | 'usedBy',
@@ -792,11 +799,12 @@ function parseSingleDependency(
     return undefined
   }
   const subType = readFirstString(item, ['udoSubType', 'subTypeLongValue', 'subType'])
+  const itemDirection = ITEM_DIRECTION_MAP[readString(item, 'direction').toLowerCase()]
   // Live 9.2.26.2 `/udo/dependencies/{type}/{omwObjectName}` returns reverse references (`usedBy`)
   // carrying `typeCode` (e.g. `ORCH`) and numeric `group` (`0`=Personal, `4`=Shared).
   const hasLiveTypeCode = readString(item, 'typeCode') !== ''
   return {
-    direction: direction ?? (hasLiveTypeCode ? 'usedBy' : 'uses'),
+    direction: direction ?? itemDirection ?? (hasLiveTypeCode ? 'usedBy' : 'uses'),
     omwObjectName: omwObjectName || name,
     name: name || omwObjectName,
     udoType: readFirstString(item, ['typeCode', 'udoType', 'type']) || 'ORCH',
@@ -852,6 +860,30 @@ function resolveDependencyDirection(
   return hasReverseKey ? 'reverse' : undefined
 }
 
+const FORWARD_DEP_KEYS = ['uses', 'children', 'dependenciesUsed'] as const
+const REVERSE_DEP_KEYS = ['dependents', 'usedBy', 'parents'] as const
+const PAYLOAD_DIRECTION_MAP: Readonly<Record<string, StudioReadCoverage['direction']>> = {
+  forward: 'forward',
+  uses: 'forward',
+  reverse: 'reverse',
+  usedby: 'reverse',
+  both: 'both',
+}
+
+function explicitKeyDirection(
+  isForward: boolean,
+  isReverse: boolean,
+  payloadDir: StudioReadCoverage['direction'],
+): 'uses' | 'usedBy' | undefined {
+  if (isForward || (!isReverse && payloadDir === 'forward')) {
+    return 'uses'
+  }
+  if (isReverse || payloadDir === 'reverse') {
+    return 'usedBy'
+  }
+  return undefined
+}
+
 /** @public */
 export function parseStudioDependenciesWithCoverage(
   payload: unknown,
@@ -866,38 +898,23 @@ export function parseStudioDependenciesWithCoverage(
     const direction = Array.isArray(payload) ? 'reverse' : undefined
     return audit.finish(items, scope, direction)
   }
-  const keys = ['uses', 'dependencies', 'children', 'dependents', 'usedBy', 'parents'].filter(
+  const keys = [...FORWARD_DEP_KEYS, 'dependencies', ...REVERSE_DEP_KEYS].filter(
     (key) => key in payload,
   )
   audit.malformed ||= !keys.length || classifyReply(payload).status !== 'ok'
-  let hasForwardCoverage = false
-  let hasReverseCoverage = false
+  const payloadDir = PAYLOAD_DIRECTION_MAP[readString(payload, 'direction').toLowerCase()]
+  let hasForward = payloadDir === 'forward' || payloadDir === 'both'
+  let hasReverse = payloadDir === 'reverse' || payloadDir === 'both'
   const items = keys.flatMap((key) => {
-    const isReverseKey = ['dependents', 'usedBy', 'parents'].includes(key)
-    let explicitDirection: 'uses' | 'usedBy' | undefined
-    if (key === 'uses' || key === 'children') {
-      explicitDirection = 'uses'
-    } else if (isReverseKey) {
-      explicitDirection = 'usedBy'
-    }
-    const parsed = collectDependencyList(audit, payload[key], explicitDirection)
-    if (isReverseKey) {
-      hasReverseCoverage = true
-    } else if (
-      key === 'uses' ||
-      key === 'children' ||
-      parsed.length === 0 ||
-      parsed.some((item) => item.direction === 'uses')
-    ) {
-      hasForwardCoverage = true
-    } else {
-      hasReverseCoverage = true
-    }
+    const isForward = (FORWARD_DEP_KEYS as readonly string[]).includes(key)
+    const isReverse = (REVERSE_DEP_KEYS as readonly string[]).includes(key)
+    const explicitDir = explicitKeyDirection(isForward, isReverse, payloadDir)
+    const parsed = collectDependencyList(audit, payload[key], explicitDir)
+    hasForward ||= isForward || (!isReverse && parsed.some((item) => item.direction === 'uses'))
+    hasReverse ||= isReverse || (!isForward && parsed.some((item) => item.direction === 'usedBy'))
     return parsed
   })
-  const direction = keys.length
-    ? resolveDependencyDirection(hasForwardCoverage, hasReverseCoverage)
-    : undefined
+  const direction = keys.length ? resolveDependencyDirection(hasForward, hasReverse) : undefined
   return audit.finish(items, scope, direction)
 }
 

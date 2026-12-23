@@ -4,6 +4,7 @@ import {
   type DispatchResult,
   type JournalStore,
 } from '@tamesystems/durable-effects'
+import { isAisSessionExpiredError } from '@tamesystems/rondo-host'
 
 import {
   holdStackBulkLock,
@@ -64,6 +65,7 @@ type BulkRowDispatchOutcome =
       readonly kind: 'rejected'
       readonly message: string
       readonly notSent: boolean
+      readonly authExpired?: boolean | undefined
       readonly staleView: boolean
     }
   | {
@@ -173,10 +175,12 @@ function projectDurableBulkEffectResult(options: {
     }
   }
   if (effectResult.outcome === 'rejected') {
+    const notSent = effectResult.dispatch === 'not-sent'
     return {
       kind: 'rejected',
       message: effectResult.message ?? 'EnterpriseOne rejected this row.',
-      notSent: effectResult.dispatch === 'not-sent',
+      notSent,
+      authExpired: notSent && isAisSessionExpiredError(effectResult.error),
       staleView,
     }
   }
@@ -470,8 +474,11 @@ function finishBulkPausedNotSent(
   failed: number,
   message: string,
   outcomes: readonly BulkRowOutcome[],
+  authExpired: boolean,
 ): void {
   const rowWord = failed === 1 ? 'row' : 'rows'
+  const unsentClause =
+    failed === 1 ? '1 unsent row was not sent' : `${failed} unsent rows were not sent`
   host.setBulkProgress(undefined)
   host.setBulkSummary({
     bulk,
@@ -485,7 +492,9 @@ function finishBulkPausedNotSent(
   host.setNotice({
     status: 'failure',
     headline: `${bulk.label} paused before row ${atRow} of ${total}`,
-    guidance: `${message} ${succeeded} completed; ${failed} unsent ${rowWord} can be resumed after signing in.`,
+    guidance: authExpired
+      ? `${message} ${succeeded} completed; ${failed} unsent ${rowWord} can be resumed after signing in.`
+      : `${message} ${succeeded} completed; ${unsentClause} to JD Edwards. Resolve the issue before retrying.`,
   })
   host.notify()
 }
@@ -573,6 +582,7 @@ function handleBulkRowOutcome(options: {
         state.failed,
         res.message,
         state.outcomes,
+        res.authExpired === true,
       )
     })
     return 'stop'

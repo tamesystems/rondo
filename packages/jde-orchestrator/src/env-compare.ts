@@ -3,11 +3,15 @@ import { getFamilySchema, type FamilyFieldSpec } from './family-schema.ts'
 import {
   computeSourceFingerprint,
   diffOrchestrationDocuments,
+  getStepKindSpec,
   parseOrchestrationMetadata,
+  walkOrchestrationSteps,
   type OrchestrationDiffEntry,
 } from './graph-ir.ts'
 import {
+  findComponentDescriptor,
   matchComponentByUdo,
+  type StudioComponentId,
   type StudioReadCoverage,
   type StudioReadProvenance,
   type StudioUdoType,
@@ -443,9 +447,149 @@ function hasReverseOnlyItems(
   return direction !== 'both' && items.length > 0 && items.every((d) => d.direction !== 'uses')
 }
 
-async function readDependencies(
+type ClosureNode = Identity & { readonly udoSubtype?: string | undefined }
+
+const LEAF_FAMILIES: ReadonlySet<StudioComponentId> = new Set([
+  'form_request',
+  'data_request',
+  'rule',
+  'logic_extension',
+  'report',
+  'message',
+  'connection',
+  'cross_reference',
+  'whitelist',
+  'watchlist_request',
+  'attachment_request',
+])
+
+function addForwardEdge(
+  edges: UdoDependencyRef[],
+  seen: Set<string>,
+  omwObjectName: string | undefined,
+  udoType: StudioUdoType,
+  udoSubtype?: string,
+  name?: string,
+): void {
+  const id = omwObjectName?.trim() ?? ''
+  const key = `${udoType}:${id}`
+  if (id === '' || seen.has(key)) {
+    return
+  }
+  seen.add(key)
+  edges.push({
+    direction: 'uses',
+    omwObjectName: id,
+    name: name?.trim() || id,
+    udoType,
+    ...(udoSubtype ? { udoSubtype } : {}),
+  })
+}
+
+function deriveOrchestrationForwardDeps(
+  record: UdoSnapshotRecord,
+): readonly UdoDependencyRef[] | undefined {
+  if (
+    !Array.isArray(record.metaData['orchestrationSteps']) &&
+    !Array.isArray(record.metaData['steps'])
+  ) {
+    return undefined
+  }
+  const doc = parseOrchestrationMetadata(record.metaData, record)
+  const edges: UdoDependencyRef[] = []
+  const seen = new Set<string>()
+  let opaque = false
+  walkOrchestrationSteps(doc.steps, (step) => {
+    if (opaque || step.type === 'Pause') {
+      return
+    }
+    const spec = getStepKindSpec(step.type)
+    if (!spec?.componentId) {
+      opaque = true
+      return
+    }
+    const desc = findComponentDescriptor(spec.componentId)
+    addForwardEdge(edges, seen, step.udoName, desc.udoType, desc.udoSubtype, step.name)
+  })
+  return opaque ? undefined : edges
+}
+
+function deriveForwardDependenciesFromUdo(
+  record: UdoSnapshotRecord,
+  hintSubtype?: string,
+): readonly UdoDependencyRef[] | undefined {
+  const family = matchComponentByUdo(record.udoType, record.udoSubtype ?? hintSubtype)?.id
+  if (family === undefined) {
+    return undefined
+  }
+  if (family === 'orchestration') {
+    return deriveOrchestrationForwardDeps(record)
+  }
+  if (LEAF_FAMILIES.has(family)) {
+    return []
+  }
+  const edges: UdoDependencyRef[] = []
+  const seen = new Set<string>()
+  const doc = parseComponentDocument(family, record.metaData, record.name)
+  if (doc.kind === 'connector') {
+    addForwardEdge(edges, seen, doc.connectionName, 'CONNECTIONS', 'CONNECTION')
+    if (doc.connectorType === 'orchestration') {
+      addForwardEdge(edges, seen, doc.endpointOMWObjectName, 'ORCH')
+    }
+    return edges
+  }
+  if (doc.kind === 'notification') {
+    addForwardEdge(edges, seen, doc.scheduleUDOName, 'SCHEDULE')
+    return edges
+  }
+  if (doc.kind === 'schedule') {
+    addForwardEdge(edges, seen, doc.orchestrationName, 'ORCH')
+    return edges
+  }
+  return undefined
+}
+
+async function readUdoCached(
   client: EnvCompareSource,
   node: Identity,
+  cache: Map<string, ReadResult>,
+): Promise<ReadResult> {
+  const key = objectKey(node)
+  const cached = cache.get(key)
+  if (cached !== undefined) {
+    return cached
+  }
+  const result = await readUdo(client, node)
+  cache.set(key, result)
+  return result
+}
+
+async function resolveReverseDependencyFallback(
+  client: EnvCompareSource,
+  node: ClosureNode,
+  items: readonly UdoDependencyRef[],
+  cache: Map<string, ReadResult>,
+  incomplete: (hazard: EnvDriftHazard) => void,
+): Promise<readonly UdoDependencyRef[]> {
+  const read = await readUdoCached(client, node, cache)
+  if (read.status === 'absent') {
+    return items
+  }
+  const derived =
+    read.status === 'found'
+      ? deriveForwardDependenciesFromUdo(read.record, node.udoSubtype)
+      : undefined
+  if (derived !== undefined) {
+    return derived.length > 0 ? [...items, ...derived] : items
+  }
+  incomplete(reverseOnlyHazard(client.environment, node))
+  return items
+}
+
+async function readDependencies(
+  client: EnvCompareSource,
+  node: ClosureNode,
+  cache: Map<string, ReadResult>,
   incomplete: (hazard: EnvDriftHazard) => void,
 ): Promise<readonly UdoDependencyRef[]> {
   const type = node.udoType as StudioUdoType
@@ -479,7 +623,7 @@ async function readDependencies(
       (coverage.direction !== 'forward' && coverage.direction !== 'both') ||
       hasReverseOnlyItems(items, coverage.direction)
     ) {
-      incomplete(reverseOnlyHazard(client.environment, node))
+      return await resolveReverseDependencyFallback(client, node, items, cache, incomplete)
     }
     return items
   } catch {
@@ -496,12 +640,13 @@ async function readDependencies(
 
 async function collectClosureNodes(
   client: EnvCompareSource,
-  root: Identity,
+  root: ClosureNode,
+  cache: Map<string, ReadResult>,
   traversal: Traversal,
 ): Promise<ReadonlySet<string>> {
   const { nodes, maxDepth } = traversal
   const visited = new Set([objectKey(root)])
-  const queue = [{ ...root, depth: 0 }]
+  const queue: (ClosureNode & { readonly depth: number })[] = [{ ...root, depth: 0 }]
   function incomplete(hazard: EnvDriftHazard): void {
     traversal.hazards.push(hazard)
     traversal.notices.push(
@@ -511,7 +656,7 @@ async function collectClosureNodes(
     )
   }
   for (const node of queue) {
-    const deps = await readDependencies(client, node, incomplete)
+    const deps = await readDependencies(client, node, cache, incomplete)
     for (const dep of deps) {
       if (++traversal.edges > MAX_EDGES) {
         incomplete(limitReached(node, 'dependency'))
@@ -531,7 +676,12 @@ async function collectClosureNodes(
       }
       visited.add(key)
       nodes.set(key, dep)
-      queue.push({ udoType: dep.udoType, omwObjectName: dep.omwObjectName, depth: node.depth + 1 })
+      queue.push({
+        udoType: dep.udoType,
+        omwObjectName: dep.omwObjectName,
+        ...(dep.udoSubtype ? { udoSubtype: dep.udoSubtype } : {}),
+        depth: node.depth + 1,
+      })
     }
   }
   return visited
@@ -606,15 +756,20 @@ export async function compareEnvironmentClosure(
     hazards,
     notices: truncationNotices,
   }
-  const required = await collectClosureNodes(sourceClient, root, traversal)
+  const sourceCache = new Map<string, ReadResult>()
+  const targetCache = sourceClient === targetClient ? sourceCache : new Map<string, ReadResult>()
+  const required = await collectClosureNodes(sourceClient, root, sourceCache, traversal)
   if (sourceClient !== targetClient && traversal.edges <= MAX_EDGES) {
-    await collectClosureNodes(targetClient, root, traversal)
+    await collectClosureNodes(targetClient, root, targetCache, traversal)
   }
   const entries: EnvClosureDiffEntry[] = []
   let rootName = rootOmwObjectName
 
   for (const node of traversal.nodes.values()) {
-    const [src, tgt] = await Promise.all([readUdo(sourceClient, node), readUdo(targetClient, node)])
+    const [src, tgt] = await Promise.all([
+      readUdoCached(sourceClient, node, sourceCache),
+      readUdoCached(targetClient, node, targetCache),
+    ])
     checkReads(node, src, tgt, required.has(objectKey(node)), options, hazards)
     if (src.status === 'absent' && tgt.status === 'found') {
       entries.push(targetOnlyEntry(tgt.record, targetClient.environment))

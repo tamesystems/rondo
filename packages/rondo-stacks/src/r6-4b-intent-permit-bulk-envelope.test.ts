@@ -6,6 +6,7 @@ import {
 import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import {
+  AisSessionExpiredError,
   createIgnitionGatewayClient,
   FORM_SERVICE,
   MEDIA_OBJECT_ADDTEXT_SERVICE,
@@ -36,7 +37,11 @@ import {
   type StackSpec,
   type TableBulkActionSpec,
 } from './core.ts'
-import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
+import {
+  buildSessionExecutionEnvelope,
+  buildTransactionExecutionEnvelope,
+  sessionEnvelopeIdentityKey,
+} from './execution-envelope.ts'
 import { buildPersistedRunPlan } from './run-plan.ts'
 import { createRunPlanAsync } from './run-store.ts'
 import { createMemoryStackRuntimeEnv } from './testing.ts'
@@ -459,5 +464,88 @@ describe('R6.4b: Intent-Bound Write Permit, Bulk Row Freeze & Unified ticket.env
 
     // Confirm store is healthy and no stray sends occurred.
     expect(store).toBeDefined()
+  })
+
+  it('reserves sign-in pause copy for auth expiry and clears paused bulk summary on role change reauth', async () => {
+    const { env } = makeStrictEnv()
+    const { spec, bulk } = makeBulkSpec(['DOCO', 'DCTO'])
+
+    // 1. Non-auth not-sent halt (JdeConfigurationError) must NOT say "after signing in".
+    const nonAuthInvoke = vi.fn(async (_name: string, payload: unknown) => {
+      if (JSON.stringify(payload).includes('1002')) {
+        throw new JdeConfigurationError('Orchestration mapping refused before send.')
+      }
+      return { jde__status: 'SUCCESS' }
+    })
+    const clerkE1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920', role: 'CLERK' },
+      client: { invoke: nonAuthInvoke },
+    }
+    const session = new StackSession(() => {}, env)
+    session.sync(spec, clerkE1)
+    session.runBulkAction(bulk, [
+      { DOCO: '1001', DCTO: 'OP' },
+      { DOCO: '1002', DCTO: 'OP' },
+      { DOCO: '1003', DCTO: 'OP' },
+    ])
+    await vi.waitFor(() => expect(session.snapshot.bulkSummary).toBeDefined())
+    expect(session.snapshot.notice?.headline).toBe('Release Orders paused before row 2 of 3')
+    expect(session.snapshot.notice?.guidance).not.toMatch(/signing in/i)
+    expect(session.snapshot.notice?.guidance).toContain(
+      '1 completed; 2 unsent rows were not sent to JD Edwards. Resolve the issue before retrying.',
+    )
+
+    // 2. Auth-expiry not-sent halt (HTTP 444 AisSessionExpiredError) DOES show sign-in resume copy.
+    const authInvoke = vi.fn(async (_name: string, payload: unknown) => {
+      if (JSON.stringify(payload).includes('2002')) {
+        throw new AisSessionExpiredError('Session expired (444).', 444)
+      }
+      return { jde__status: 'SUCCESS' }
+    })
+    const clerkAuthE1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920', role: 'CLERK' },
+      client: { invoke: authInvoke },
+    }
+    expect(session.sync(spec, clerkAuthE1)).toBe(false)
+    session.runBulkAction(bulk, [
+      { DOCO: '2001', DCTO: 'OP' },
+      { DOCO: '2002', DCTO: 'OP' },
+    ])
+    await vi.waitFor(() =>
+      expect(session.snapshot.notice?.guidance).toContain('can be resumed after signing in.'),
+    )
+    expect(session.snapshot.bulkSummary?.failed).toBe(1)
+
+    // 3. Same-role reauth keeps the paused bulk summary; different-role reauth resets and clears it!
+    expect(session.sync(spec, { ...clerkAuthE1 })).toBe(false)
+    expect(session.snapshot.bulkSummary?.failed).toBe(1)
+
+    const approverE1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920', role: 'APPROVER' },
+      client: { invoke: authInvoke },
+    }
+    expect(session.sync(spec, approverE1)).toBe(true)
+    expect(session.snapshot.bulkSummary).toBeUndefined()
+
+    // 4. Effective role identity treats omitted role and '*ALL' identically, distinct from named roles.
+    const defaultEnv = buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: {
+        user: { userId: 'OP1', environment: 'JDV920' },
+        client: { invoke: authInvoke },
+      },
+    })
+    const starAllEnv = buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: {
+        user: { userId: 'OP1', environment: 'JDV920', role: '*ALL' },
+        client: { invoke: authInvoke },
+      },
+    })
+    const clerkEnv = buildSessionExecutionEnvelope({ spec, enterpriseOne: clerkAuthE1 })
+    const approverEnv = buildSessionExecutionEnvelope({ spec, enterpriseOne: approverE1 })
+    expect(sessionEnvelopeIdentityKey(defaultEnv)).toBe(sessionEnvelopeIdentityKey(starAllEnv))
+    expect(sessionEnvelopeIdentityKey(clerkEnv)).not.toBe(sessionEnvelopeIdentityKey(approverEnv))
+    expect(sessionEnvelopeIdentityKey(defaultEnv)).not.toBe(sessionEnvelopeIdentityKey(clerkEnv))
   })
 })

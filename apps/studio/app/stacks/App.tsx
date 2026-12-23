@@ -1713,7 +1713,11 @@ function resolveStudioClients(
   if (st.studioClientKey !== nextKey) {
     st.studioClientKey = nextKey
     if (session) {
+      const clientKey = nextKey
       const onSessionExpired = () => {
+        if (st.studioClientKey !== clientKey) {
+          return
+        }
         st.activeOverlay = openWorkbenchOverlay('directAis')
         st.exportNotice = {
           tone: 'warning',
@@ -2005,7 +2009,16 @@ function selectWorkbenchStack(st: WorkbenchState, value: string, onRender: () =>
   onRender()
 }
 
-function isSameDirectConnectionScope(
+function effectiveDirectConnectionRole(conn: DirectAisConnection): string {
+  return (
+    conn.enterpriseOne.user.role?.trim() ||
+    conn.tokenSession?.user.role?.trim() ||
+    conn.enterpriseOne.user.roles?.[0]?.trim() ||
+    '*ALL'
+  )
+}
+
+export function isSameDirectConnectionScope(
   prev: DirectAisConnection | undefined,
   next: DirectAisConnection,
 ): boolean {
@@ -2015,8 +2028,19 @@ function isSameDirectConnectionScope(
   return (
     prev.endpoint === next.endpoint &&
     prev.enterpriseOne.user.userId === next.enterpriseOne.user.userId &&
-    (prev.enterpriseOne.user.environment ?? '') === (next.enterpriseOne.user.environment ?? '')
+    (prev.enterpriseOne.user.environment ?? '') === (next.enterpriseOne.user.environment ?? '') &&
+    effectiveDirectConnectionRole(prev) === effectiveDirectConnectionRole(next)
   )
+}
+
+export function shouldHandleDirectConnectionExpiry(
+  active: DirectAisConnection | undefined,
+  expired?: DirectAisConnection,
+): boolean {
+  if (active === undefined) {
+    return false
+  }
+  return expired === undefined || active === expired
 }
 
 function renderWorkbenchDirectAisModal(
@@ -2027,7 +2051,10 @@ function renderWorkbenchDirectAisModal(
   if (!isWorkbenchOverlay(st.activeOverlay, 'directAis')) {
     return null
   }
-  const onSessionExpired = () => {
+  const onSessionExpired = (expired?: DirectAisConnection) => {
+    if (!shouldHandleDirectConnectionExpiry(st.directConnection, expired)) {
+      return
+    }
     st.activeOverlay = openWorkbenchOverlay('directAis')
     st.exportNotice = {
       tone: 'warning',

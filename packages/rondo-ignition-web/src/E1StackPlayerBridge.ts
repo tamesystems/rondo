@@ -362,7 +362,7 @@ export class E1StackPlayerBridge extends React.Component<
       this.props.props.onWriteTag === undefined
         ? {
             ...this.props.props,
-            onWriteTag: (tagKey, value) => this.writeTag(tagKey, value),
+            onWriteTag: (tagKey, value) => this.#requestGatewayTagWrite(tagKey, value),
           }
         : this.props.props
     root.render(

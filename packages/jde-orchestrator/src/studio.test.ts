@@ -1069,7 +1069,7 @@ describe('Studio read coverage', () => {
       coverage: { status: 'ok', skippedCount: 0, direction: 'reverse' },
     })
     // Explicit forward keys cover forward even when empty alongside non-empty callers.
-    for (const forwardKey of ['uses', 'dependencies', 'children'] as const) {
+    for (const forwardKey of ['uses', 'dependenciesUsed', 'children'] as const) {
       expect(
         deps({ [forwardKey]: [], usedBy: [{ id: 'CALLER', typeCode: 'ORCH' }] }),
       ).toMatchObject({
@@ -1077,6 +1077,20 @@ describe('Studio read coverage', () => {
         coverage: { status: 'ok', skippedCount: 0, direction: 'both' },
       })
     }
+    // Ambiguous `dependencies: []` wrapper does NOT prove forward coverage without explicit direction.
+    expect(deps({ dependencies: [] })).toMatchObject({
+      items: [],
+      coverage: { status: 'empty', skippedCount: 0 },
+    })
+    expect(deps({ dependencies: [] }).coverage.direction).toBeUndefined()
+    expect(deps({ dependencies: [], usedBy: [{ id: 'CALLER', typeCode: 'ORCH' }] })).toMatchObject({
+      items: [{ omwObjectName: 'CALLER', direction: 'usedBy' }],
+      coverage: { status: 'ok', skippedCount: 0, direction: 'reverse' },
+    })
+    expect(deps({ dependencies: [], direction: 'forward' })).toMatchObject({
+      items: [],
+      coverage: { status: 'empty', skippedCount: 0, direction: 'forward' },
+    })
     expect(deps({ uses: [{}, null, { name: 'A' }], usedBy: [1, { id: 'B' }] })).toMatchObject({
       items: [
         { name: 'A', direction: 'uses' },

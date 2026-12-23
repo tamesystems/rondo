@@ -33,7 +33,7 @@ export interface DirectAisConnectModalProps {
   readonly activeConnection?: DirectAisConnection | undefined
   readonly devProxyActive?: boolean | undefined
   readonly devProxyEnv?: string | undefined
-  readonly onSessionExpired?: (() => void) | undefined
+  readonly onSessionExpired?: ((connection?: DirectAisConnection) => void) | undefined
   readonly onConnected: (connection: DirectAisConnection) => void
   readonly onDisconnect?: (() => void) | undefined
   readonly onClose: () => void
@@ -271,10 +271,14 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
     st.error = undefined
     rerender()
     try {
+      const created: { current?: DirectAisConnection } = {}
       const connection = await connectStandaloneAis({
         ...st,
-        onSessionExpired: handle.props.onSessionExpired,
+        onSessionExpired: handle.props.onSessionExpired
+          ? () => handle.props.onSessionExpired?.(created.current)
+          : undefined,
       })
+      created.current = connection
       st.password = ''
       st.bearerToken = ''
       st.busy = false

@@ -1353,6 +1353,68 @@ describe('R12 slice 11b Flow live reflow', () => {
     expect(flow.commands).toEqual([])
     flow.dispose()
   })
+
+  it('cancels an active restore tween cleanly when a render arrives for a different document or tree structure', async () => {
+    stubReducedMotion(false)
+    for (const replacement of ['different-doc', 'mutated-tree'] as const) {
+      const opened = crossBranchDoc('ORCH_RestoreGuard')
+      const { falseTarget } = crossBranchTargets(opened)
+      const clock = installFakeClock()
+      activeClock = clock
+      const ledger = installDragResourceLedger()
+      activeLedger = ledger
+      const flow = await mountFlow(opened, 'step-t')
+      const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+      expect(card).not.toBeNull()
+
+      const t0 = clock.now()
+      card?.dispatchEvent(pointerEventAtOrigin())
+      window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
+      clock.set(t0 + 180)
+      clock.flushFrame()
+
+      // Cancel drag to enter the `restoring` tween state (`ui.dragSession` is cleared while reflow restores).
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      clock.advance(40)
+      clock.flushFrame()
+      expect(
+        ledger.pendingFrames,
+        `${replacement} restore tween active before doc/tree swap`,
+      ).toBeGreaterThan(0)
+
+      // Mid-restore, render arrives for a different document OR a mutated tree structure on the same doc.
+      const nextOpened =
+        replacement === 'different-doc'
+          ? openDoc('ORCH_OtherDoc', [
+              { id: 'step-a', name: 'Step A', type: 'Notification' },
+              { id: 'step-b', name: 'Step B', type: 'Notification' },
+            ])
+          : openDoc('ORCH_RestoreGuard', [
+              { id: 'step-only', name: 'Step Only', type: 'Notification' },
+            ])
+      flow.replaceOpened(nextOpened)
+      await flushMicrotasks()
+      flow.flush()
+
+      expect(
+        ledger.pendingFrames,
+        `${replacement} restore tween cancelled on identity change`,
+      ).toBe(0)
+      const nextDraft = viewOrchestrationDraft(nextOpened)
+      const nextTree = buildFlowTree(nextDraft.rawSnapshot, nextOpened.stepIndex)
+      const expectedLayout = layoutForTree(nextTree)
+      expectBoxesEqual(
+        renderedBoxes(flow.container),
+        layoutBoxes(expectedLayout),
+        `${replacement} rendered boxes`,
+      )
+      expectEdgesEqual(flow.container, expectedLayout, `${replacement} rendered edges`)
+      expectConnectorsTouchBoxes(flow.container, `${replacement} connectors`)
+      flow.dispose()
+      ledger.restore()
+      clock.restore()
+    }
+  })
 })
 
 function originPointFor(opened: OrchestrationWorkbenchDoc): Point {
