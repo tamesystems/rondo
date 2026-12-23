@@ -2,7 +2,11 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Platform, StyleSheet, View } from 'react-native'
 
-import { runDurableEffect } from '@tamesystems/durable-effects'
+import {
+  reconcileAttempt,
+  releaseTerminalRecord,
+  runDurableEffect,
+} from '@tamesystems/durable-effects'
 import {
   compileLabelPrintIntent,
   createStackMutationJournalStore,
@@ -155,9 +159,79 @@ function renderBluetoothPrinterFields(options: {
   )
 }
 
+type StatusMsg = { readonly tone: 'success' | 'danger'; readonly text: string }
+type PendingClaim = {
+  readonly scopeKey: string
+  readonly attemptId: string
+  readonly revision: string
+}
+
+function testPrintScopeKey(settings: LabelPrinterSettings): string {
+  const ep =
+    settings.transport === 'tcp'
+      ? `${settings.host ?? ''}:${settings.port ?? DEFAULT_ZPL_TCP_PORT}`
+      : (settings.bluetoothAddress ?? '')
+  return `printer-setup-test:${settings.transport}:${ep || 'default'}`
+}
+
+async function readPendingClaim(
+  env: StackRuntimeEnv | undefined,
+  scopeKey: string,
+): Promise<PendingClaim | undefined> {
+  if (env === undefined) {
+    return undefined
+  }
+  const rec = await createStackMutationJournalStore(env)
+    .read(scopeKey)
+    .catch(() => null)
+  return rec !== null && (rec.status === 'pending' || rec.status === 'uncertain')
+    ? { scopeKey: rec.scopeKey, attemptId: rec.attemptId, revision: rec.revision }
+    : undefined
+}
+
+function renderPendingClaimBanner(
+  claim: PendingClaim,
+  busy: boolean,
+  onReconcile: (verdict: 'confirmed' | 'absent') => void,
+): ReactNode {
+  return (
+    <Surface testID="printer-reconcile-banner">
+      <Notice
+        message="Check the physical printer to confirm whether the test label printed before clearing this attempt."
+        testID="printer-reconcile-notice"
+        title="Confirm previous test print"
+        tone="danger"
+      />
+      <NativeText
+        testID="printer-reconcile-token"
+        variant="meta"
+      >{`Attempt token: ${claim.attemptId}`}</NativeText>
+      <FullWidthActions>
+        <NativeButton
+          disabled={busy}
+          fullWidth
+          label="Label printed"
+          onPress={() => onReconcile('confirmed')}
+          testID="printer-reconcile-confirm"
+          variant="filled"
+        />
+        <NativeButton
+          disabled={busy}
+          fullWidth
+          label="Did not print — reset"
+          onPress={() => onReconcile('absent')}
+          testID="printer-reconcile-reset"
+          variant="tonal"
+        />
+      </FullWidthActions>
+    </Surface>
+  )
+}
+
 function usePrinterSetupState(
   open: boolean,
   settings: LabelPrinterSettings | undefined,
+  runtimeEnv: StackRuntimeEnv | undefined,
   nativeModule: NativeLabelPrinterModule | undefined,
 ) {
   const [transport, setTransport] = useState<LabelPrinterTransport>(settings?.transport ?? 'tcp')
@@ -167,9 +241,8 @@ function usePrinterSetupState(
   const [btName, setBtName] = useState(settings?.printerName ?? '')
   const [paired, setPaired] = useState<readonly PairedBluetoothPrinter[]>([])
   const [busy, setBusy] = useState(false)
-  const [status, setStatus] = useState<
-    { readonly tone: 'success' | 'danger'; readonly text: string } | undefined
-  >(undefined)
+  const [pendingClaim, setPendingClaim] = useState<PendingClaim | undefined>(undefined)
+  const [status, setStatus] = useState<StatusMsg | undefined>(undefined)
 
   useEffect(() => {
     if (!open) {
@@ -182,6 +255,25 @@ function usePrinterSetupState(
     setBtName(settings?.printerName ?? '')
     setStatus(undefined)
   }, [open, settings])
+
+  const activeScopeKey = testPrintScopeKey(
+    buildDraftSettings(transport, host, portText, btAddress, btName),
+  )
+  useEffect(() => {
+    if (!open || runtimeEnv === undefined) {
+      setPendingClaim(undefined)
+      return
+    }
+    let cancelled = false
+    void readPendingClaim(runtimeEnv, activeScopeKey).then((claim) => {
+      if (!cancelled) {
+        setPendingClaim(claim)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [open, runtimeEnv, activeScopeKey])
 
   const loadPaired = async () => {
     setBusy(true)
@@ -219,6 +311,8 @@ function usePrinterSetupState(
     paired,
     busy,
     setBusy,
+    pendingClaim,
+    setPendingClaim,
     status,
     setStatus,
     loadPaired,
@@ -232,13 +326,13 @@ async function runDurableTestPrint(
   saved: LabelPrinterSettings,
   printer: LabelPrinterDriver,
   env: StackRuntimeEnv | undefined,
-): Promise<{ readonly tone: 'success' | 'danger'; readonly text: string }> {
+): Promise<{ readonly status: StatusMsg; readonly pendingClaim?: PendingClaim | undefined }> {
   if (env === undefined || requireStackEffectMode(env) !== 'live') {
     const text =
       env === undefined
         ? 'Durable storage is unavailable; test label was not sent.'
         : 'Test printing is disabled outside live mode; no label was sent.'
-    return { tone: 'danger', text }
+    return { status: { tone: 'danger', text } }
   }
   const ep =
     saved.transport === 'tcp'
@@ -247,7 +341,7 @@ async function runDurableTestPrint(
   const req = { label: 'Printer Test', zpl: TEST_LABEL_ZPL, copies: 1, endpoint: ep || undefined }
   const res = await runDurableEffect({
     store: createStackMutationJournalStore(env),
-    scopeKey: `printer-setup-test:${saved.transport}:${ep || 'default'}`,
+    scopeKey: testPrintScopeKey(saved),
     payload: { intent: compileLabelPrintIntent(req) },
     allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
     terminal: 'release',
@@ -260,9 +354,82 @@ async function runDurableTestPrint(
           : { outcome: 'uncertain' as const, message: UNCONFIRMED_PRINT },
       ),
   })
-  return res.outcome === 'confirmed'
-    ? { tone: 'success', text: 'Test label printed.' }
-    : { tone: 'danger', text: res.message ?? UNCONFIRMED_PRINT }
+  if (res.outcome === 'confirmed') {
+    return { status: { tone: 'success', text: 'Test label printed.' } }
+  }
+  const pendingClaim =
+    res.outcome === 'uncertain'
+      ? {
+          scopeKey: res.record.scopeKey,
+          attemptId: res.record.attemptId,
+          revision: res.record.revision,
+        }
+      : undefined
+  return { status: { tone: 'danger', text: res.message ?? UNCONFIRMED_PRINT }, pendingClaim }
+}
+
+async function reconcileTestPrintClaim(
+  env: StackRuntimeEnv,
+  claim: PendingClaim,
+  verdict: 'confirmed' | 'absent',
+): Promise<{ readonly cleared: boolean; readonly status: StatusMsg }> {
+  const store = createStackMutationJournalStore(env)
+  const allowBestEffortMutations = env.mutationDurability === 'accept-best-effort'
+  const result = await reconcileAttempt({
+    store,
+    scopeKey: claim.scopeKey,
+    attemptId: claim.attemptId,
+    expectedRevision: claim.revision,
+    allowBestEffortMutations,
+    releaseMode: 'clear',
+    clock: env.now,
+    reconciler: async () => ({
+      verdict,
+      message:
+        verdict === 'confirmed'
+          ? 'Operator confirmed test label printed.'
+          : 'Operator confirmed test label did not print.',
+    }),
+  })
+  if (result.verdict === 'retry-after') {
+    return {
+      cleared: false,
+      status: {
+        tone: 'danger',
+        text: 'The previous test print is still finishing. Wait a moment, check the printer, then try again.',
+      },
+    }
+  }
+  if (result.released && result.record !== null) {
+    await releaseTerminalRecord({
+      store,
+      token: {
+        scopeKey: claim.scopeKey,
+        attemptId: result.record.attemptId,
+        revision: result.record.revision,
+      },
+      allowBestEffortMutations,
+    })
+  }
+  if (!result.released) {
+    return {
+      cleared: false,
+      status: {
+        tone: 'danger',
+        text: result.message ?? 'Could not clear the unconfirmed test print.',
+      },
+    }
+  }
+  return {
+    cleared: true,
+    status: {
+      tone: 'success',
+      text:
+        verdict === 'confirmed'
+          ? 'Test label confirmed. Printer is ready.'
+          : 'Unconfirmed test print reset. Check the printer before printing again.',
+    },
+  }
 }
 
 /** Modal sheet allowing warehouse operators to configure a TCP (:9100) or Bluetooth Zebra ZPL printer. */
@@ -275,7 +442,7 @@ export function PrinterSetupModal({
   onSave,
   onClose,
 }: PrinterSetupModalProps) {
-  const s = usePrinterSetupState(open, settings, nativeModule)
+  const s = usePrinterSetupState(open, settings, runtimeEnv, nativeModule)
 
   const commitDraft = (): LabelPrinterSettings | undefined => {
     const next = buildDraftSettings(s.transport, s.host, s.portText, s.btAddress, s.btName)
@@ -296,12 +463,41 @@ export function PrinterSetupModal({
     s.setBusy(true)
     s.setStatus(undefined)
     try {
-      s.setStatus(await runDurableTestPrint(saved, printerDriver, runtimeEnv))
+      const outcome = await runDurableTestPrint(saved, printerDriver, runtimeEnv)
+      s.setStatus(outcome.status)
+      s.setPendingClaim(outcome.pendingClaim)
     } catch (caught: unknown) {
       s.setStatus({
         tone: 'danger',
         text: caught instanceof Error ? caught.message : 'Failed to send test label.',
       })
+      s.setPendingClaim(
+        (await readPendingClaim(runtimeEnv, testPrintScopeKey(saved))) ?? s.pendingClaim,
+      )
+    } finally {
+      s.setBusy(false)
+    }
+  }
+
+  const handleReconcile = async (verdict: 'confirmed' | 'absent') => {
+    const claim = s.pendingClaim
+    if (s.busy || claim === undefined || runtimeEnv === undefined) {
+      return
+    }
+    s.setBusy(true)
+    s.setStatus(undefined)
+    try {
+      const outcome = await reconcileTestPrintClaim(runtimeEnv, claim, verdict)
+      if (outcome.cleared) {
+        s.setPendingClaim(undefined)
+      }
+      s.setStatus(outcome.status)
+    } catch (caught: unknown) {
+      s.setStatus({
+        tone: 'danger',
+        text: caught instanceof Error ? caught.message : 'Failed to update unconfirmed test print.',
+      })
+      s.setPendingClaim(await readPendingClaim(runtimeEnv, claim.scopeKey))
     } finally {
       s.setBusy(false)
     }
@@ -315,6 +511,9 @@ export function PrinterSetupModal({
       testID="printer-setup-sheet"
       title="Label Printer Setup"
     >
+      {s.pendingClaim
+        ? renderPendingClaimBanner(s.pendingClaim, s.busy, (v) => void handleReconcile(v))
+        : null}
       {s.status ? (
         <Notice
           message={s.status.text}

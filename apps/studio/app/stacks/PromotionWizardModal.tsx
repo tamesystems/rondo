@@ -899,6 +899,7 @@ async function runPromoteRollback(
     const rollbackResult = await rollbackJdeStackVersion(activeE1.client, {
       stackId: spec.meta.id,
       targetVersion,
+      role: roleOrDefault(activeE1.user.role),
       environment: profile.jdeEnvironment,
       reviewedLiveText: review.reviewedLiveText,
       reason: st.releaseNotes.trim() || 'Studio rollback',

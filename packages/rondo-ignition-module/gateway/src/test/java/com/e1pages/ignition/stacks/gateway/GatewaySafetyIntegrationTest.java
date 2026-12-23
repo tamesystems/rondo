@@ -1306,5 +1306,100 @@ final class GatewaySafetyIntegrationTest {
     assertEquals(200, pureReadRes.statusCode(), pureReadRes.bodyJson());
     assertEquals(2, tagReads.get());
     assertEquals(1, aisCalls.get());
+
+    // A14-1: Read-only /formservice with strict value-setting formActions (SetControlValue / SetQBEValue)
+    // succeeds without PLC tag quality checks or mutation admission.
+    String valueSettingReadForm =
+        """
+        {
+          "kind": "service",
+          "mode": "read",
+          "stationKey": "line-1",
+          "service": "/formservice.ais",
+          "version": "v2",
+          "payload": {
+            "formName": "P4101_W4101E",
+            "formServiceAction": "R",
+            "formActions": [
+              { "command": "SetControlValue", "controlID": "19", "value": "M30" },
+              { "command": "SetQBEValue", "controlID": "1[20]", "value": "210" }
+            ],
+            "returnControlIDs": "1[19,20]"
+          }
+        }
+        """;
+    E1StacksRouteCore.HttpRes valueReadRes =
+        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", valueSettingReadForm));
+    assertEquals(200, valueReadRes.statusCode(), valueReadRes.bodyJson());
+    assertEquals(2, tagReads.get());
+    assertEquals(2, aisCalls.get());
+
+    // A14-1 negative cases: SelectRow, unknown commands, missing/non-string command, non-object
+    // entries, or nested unknown fields MUST still fail closed into tag quality + write admission.
+    for (String unsafeFormActions :
+        List.of(
+            "[{ \"command\": \"SelectRow\", \"controlID\": \"1\" }]",
+            "[{ \"command\": \"SetControlValue\", \"controlID\": \"19\", \"value\": \"M30\" }, { \"command\": \"DoAction\", \"controlID\": \"12\" }]",
+            "[{ \"command\": \"UnknownCommand\", \"controlID\": \"12\" }]",
+            "[{ \"controlID\": \"12\" }]",
+            "[{ \"command\": 123, \"controlID\": \"12\" }]",
+            "[\"SetControlValue\"]",
+            "[{ \"command\": \"SetControlValue\", \"controlID\": \"19\", \"gridAction\": { \"command\": \"DoAction\" } }]")) {
+      String payloadJson =
+          """
+          {
+            "kind": "service",
+            "mode": "read",
+            "stationKey": "line-1",
+            "service": "/formservice.ais",
+            "version": "v2",
+            "payload": {
+              "formName": "P4101_W4101E",
+              "formServiceAction": "R",
+              "formActions": %s
+            }
+          }
+          """
+              .formatted(unsafeFormActions);
+      E1StacksRouteCore.HttpRes blocked =
+          routeCore.handleInvoke(authedReq("POST", "csrf-token-123", payloadJson));
+      assertEquals(409, blocked.statusCode(), "Expected 409 for " + unsafeFormActions + ": " + blocked.bodyJson());
+      assertTrue(blocked.bodyJson().contains("TAG_QUALITY_BLOCKED"));
+    }
+    assertEquals(2, aisCalls.get());
+  }
+
+  @Test
+  void rejectsDisallowedServicePathsAttemptingOrchestratorOrTokenBypass() {
+    AtomicInteger tagReads = new AtomicInteger();
+    prepareTagMutation(
+        paths -> {
+          tagReads.incrementAndGet();
+          return Map.of("weight", "Good", "speed", "Good");
+        });
+
+    for (String[] pair :
+        List.of(
+            new String[] {"/orchestrator/ORCH_X", "v3"},
+            new String[] {"/orchestrator/ORCH_X", "v2"},
+            new String[] {"/tokenrequest/logout", "v2"},
+            new String[] {"/tokenrequest", "v2"})) {
+      JsonObject body = new JsonObject();
+      body.addProperty("kind", "service");
+      body.addProperty("mode", "read");
+      body.addProperty("service", pair[0]);
+      body.addProperty("version", pair[1]);
+      body.add("payload", new JsonObject());
+      E1StacksRouteCore.HttpRes res =
+          routeCore.handleInvoke(authedReq("POST", "csrf-token-123", GSON.toJson(body)));
+      assertEquals(400, res.statusCode(), "Expected 400 for " + pair[0] + ": " + res.bodyJson());
+      assertTrue(res.bodyJson().contains("BAD_REQUEST"));
+
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> AisProxyClient.resolveServiceRoute("https://ais.example.com", pair[0], pair[1]));
+    }
+    assertEquals(0, tagReads.get());
+    assertEquals(0, aisCalls.get());
   }
 }

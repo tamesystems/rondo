@@ -457,6 +457,7 @@ describe('R6.4d-0: Transport-handoff dispatch authority, explicit lease threadin
     const rollbackResult = await rollbackJdeStackVersion(client, {
       stackId: SAMPLE_SPEC.meta.id,
       targetVersion: '1.0.0',
+      role: '*ALL',
       environment: 'JDV920',
       reason: 'Revert',
       env,

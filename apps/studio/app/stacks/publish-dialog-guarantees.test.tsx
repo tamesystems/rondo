@@ -754,6 +754,71 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.dispose()
   })
 
+  it('Promotion Wizard passes active user role on role-scoped pointer-only rollback (A14-3)', async () => {
+    const v1Json = JSON.stringify(SPEC)
+    const v2Json = JSON.stringify({ ...SPEC, meta: { ...SPEC.meta, title: 'Dialog Stack v2' } })
+    const media = new Map<string, string>([
+      [`${SPEC.meta.id}_v1.0.0`, v1Json],
+      [`${SPEC.meta.id}_v2.0.0`, v2Json],
+      [SPEC.meta.id, v2Json],
+    ])
+    const rows = new Map<string, { version: string; mediaObjectKey: string }>([
+      [SPEC.meta.id, { version: '2.0.0', mediaObjectKey: `${SPEC.meta.id}_v2.0.0` }],
+    ])
+    const { client, calls } = createFakeOrchestrationClient((call) => {
+      const inputs = readInputs(call)
+      if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration) {
+        return { text: media.get(inputs['NAME'] ?? '') ?? '' }
+      }
+      if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration) {
+        const stackId = inputs['STACK_ID'] ?? ''
+        const targetVersion = inputs['TARGET_VERSION'] ?? ''
+        // Pointer-only rollback: updates F55STACKS.OBNM without touching unversioned media[stackId].
+        rows.set(stackId, {
+          version: targetVersion,
+          mediaObjectKey: `${stackId}_v${targetVersion}`,
+        })
+        return { jde__status: 'SUCCESS' }
+      }
+      if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackListOrchestration) {
+        return inputs['ROLE'] === 'WH_OP' ? fakeStackListReply(rows) : fakeStackListReply(new Map())
+      }
+      return {}
+    })
+    const e1: EnterpriseOne = {
+      user: { userId: 'PY_BA', environment: 'JPY920', role: 'WH_OP' },
+      client,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
+    root.flush()
+
+    clickButton(container, 'Evaluate plan')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Ready to promote')
+    })
+    clickButton(container, 'Signing key & rollback options')
+    root.flush()
+    clickButton(container, 'Roll back PY')
+    root.flush()
+    clickButton(container, 'Confirm rollback')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Rolled back Dialog Stack')
+    })
+    expect(
+      calls.some(
+        (call) =>
+          call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackListOrchestration &&
+          readInputs(call)['ROLE'] === 'WH_OP',
+      ),
+    ).toBe(true)
+    root.dispose()
+  })
+
   it('Promotion Wizard preserves redacted failure details and distinguishes pre-send refusals from post-send unknown outcomes', async () => {
     const signingKey = generateEd25519SigningKeyPair().privateKeyHex
     const backend = createBackend()

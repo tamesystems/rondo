@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -33,6 +34,27 @@ public final class AisProxyClient {
   private static final Pattern VALID_API_VERSION = Pattern.compile("^v[1-9]\\d*$");
   private static final Pattern VALID_SERVICE_PATH =
       Pattern.compile("^/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$");
+  private static final Set<String> ALLOWED_VERSIONED_SERVICE_PATHS =
+      Set.of(
+          "/dataservice",
+          "/dataservice/next",
+          "/jargon",
+          "/jargonservice",
+          "/file/list",
+          "/file/gettext",
+          "/file/download",
+          "/file/addtext",
+          "/file/upload",
+          "/report/execute",
+          "/report/download",
+          "/watchlist",
+          "/widget",
+          "/widget/discover",
+          "/widget/discovery",
+          "/widget/execute",
+          "/udc",
+          "/formservice",
+          "/appstack");
 
   public sealed interface ResolvedUpstreamRoute
       permits ResolvedServiceRoute, ResolvedOrchestrationRoute {
@@ -210,8 +232,10 @@ public final class AisProxyClient {
       url = baseUrl + "/jderest/v2/notification/discover";
     } else if ("/report/status".equals(canonicalPath)) {
       url = baseUrl + "/jderest/v2/report/status";
+    } else if (ALLOWED_VERSIONED_SERVICE_PATHS.contains(canonicalPath)) {
+      url = baseUrl + "/jderest/" + apiVersion + canonicalPath;
     } else {
-      url = baseUrl + "/jderest/" + apiVersion + stripped;
+      throw new IllegalArgumentException("AIS service path '" + normalized + "' is not permitted.");
     }
     verifyResolvedUriMatchesBase(baseUrl, url, "/jderest/");
     return new ResolvedServiceRoute(normalized, canonicalPath, apiVersion, url);

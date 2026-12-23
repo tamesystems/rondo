@@ -3027,6 +3027,7 @@ export class StackSession {
         ticket.e1.client,
         {
           ...options,
+          role: options.role.trim() || ticket.e1.user.role?.trim() || '*ALL',
           env: options.env ?? this.#env,
           admit: () => ticket.isCurrent() && (options.admit?.() ?? true),
           expectedEnvelope: expectedEnvelope ?? options.expectedEnvelope,
@@ -5555,18 +5556,57 @@ export class StackSession {
     return launched
   }
 
-  #runJasCollaborate(
+  #evalJasCollaborateInputs(
+    action: Extract<StackAction, { type: 'sendE1Email' | 'sendE1MeetingInvite' }>,
+    item?: Record<string, unknown>,
+  ): { formTitle: string; parameterizedURL: string; recipients: string } | undefined {
+    const ctx = this.context(item)
+    const formTitle = evaluateText(action.formTitle, ctx).trim()
+    const parameterizedURL = evaluateText(action.parameterizedURL, ctx).trim()
+    if (formTitle === '' && parameterizedURL === '') {
+      this.#notice = {
+        status: 'failure',
+        headline:
+          action.type === 'sendE1Email'
+            ? 'Cannot open EnterpriseOne email'
+            : 'Cannot request meeting invite',
+        guidance: 'Provide a form title or parameterized URL before sending.',
+      }
+      this.#onChange()
+      return undefined
+    }
+    return {
+      formTitle,
+      parameterizedURL,
+      recipients:
+        action.recipients !== undefined ? evaluateText(action.recipients, ctx).trim() : '',
+    }
+  }
+
+  async #runJasCollaborate(
     action: Extract<StackAction, { type: 'sendE1Email' | 'sendE1MeetingInvite' }>,
     item?: Record<string, unknown>,
   ): Promise<boolean> {
-    const ctx = this.context(item)
-    const formTitle = evaluateText(action.formTitle, ctx)
-    const parameterizedURL = evaluateText(action.parameterizedURL, ctx)
-    const recipients = action.recipients !== undefined ? evaluateText(action.recipients, ctx) : ''
+    const email = action.type === 'sendE1Email'
+    const epochTicket = this.#captureEpochTicket()
+    const captured = this.#capturePreparedEnvelope(email ? 'e1email' : 'e1meeting', null)
+    if (this.#evalJasCollaborateInputs(action, item) === undefined) {
+      return false
+    }
+    await this.#awaitRecoveryBarrier()
+    const stale =
+      !epochTicket.isCurrent() || (captured !== undefined && !this.#isPreparedFresh(captured))
+    if (stale) {
+      return false
+    }
+    const evaluated = this.#evalJasCollaborateInputs(action, item)
+    if (evaluated === undefined) {
+      return false
+    }
+    const { formTitle, parameterizedURL, recipients } = evaluated
     const base = { formTitle, parameterizedURL, showParameterizedURL: action.showParameterizedURL }
     const reqBase = recipients ? { ...base, recipients } : base
     const s = formTitle || parameterizedURL
-    const email = action.type === 'sendE1Email'
     const intent = email
       ? compileJasShellIntent({
           action: 'sendEmail',
@@ -5582,7 +5622,7 @@ export class StackSession {
       email
         ? [
             'e1email',
-            s || 'EnterpriseOne email',
+            s,
             'Email action preview',
             'Sending shell-native emails requires the EnterpriseOne JAS host (sendEmailRequest).',
             'Opened EnterpriseOne email',
@@ -5592,7 +5632,7 @@ export class StackSession {
           ]
         : [
             'e1meeting',
-            s || 'EnterpriseOne meeting invite',
+            s,
             'Meeting invite preview',
             'Requesting shell-native meeting invites requires the EnterpriseOne JAS host (sendMeetingInviteRequest).',
             'Requested meeting invite (.ics)',

@@ -198,6 +198,7 @@ describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & 
     const rb = await rollbackJdeStackVersion(fake.client, {
       stackId: SAMPLE_SPEC.meta.id,
       targetVersion: '2.0.0',
+      role: '*ALL',
       environment: 'JPD920',
       reason: 'Revert layout change',
       journalStore,

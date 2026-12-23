@@ -113,7 +113,7 @@ export type PublishStackOptions = PublishStackBaseOptions & CatalogJournalPort
 interface RollbackStackBaseOptions {
   readonly stackId: string
   readonly targetVersion: string
-  readonly role?: string | undefined
+  readonly role: string
   readonly reason?: string | undefined
   readonly environment?: string | undefined
   readonly orchestrationName?: string | undefined
@@ -723,16 +723,28 @@ async function verifyCatalogRowReadback(options: {
   if (row.mediaObjectKey !== expectedVersionKey && row.mediaObjectKey !== stackId) {
     return `EnterpriseOne acknowledged the catalog ${scopeTag}, but the Player catalog (F55STACKS) points to Media Object "${row.mediaObjectKey}" instead of "${expectedVersionKey}". Verify in JD Edwards before retrying.`
   }
-  if (row.mediaObjectKey === readbackKey) {
-    return undefined
-  }
-  return readAndCompareCatalogBytes({
+  const rowBytesError = await readAndCompareCatalogBytes({
     client,
     key: row.mediaObjectKey,
     expectedText,
     scopeTag,
     config: options.config,
     subject: `the Player catalog Media Object "${row.mediaObjectKey}"`,
+  })
+  if (
+    rowBytesError !== undefined ||
+    scopeTag === 'rollback' ||
+    row.mediaObjectKey === readbackKey
+  ) {
+    return rowBytesError
+  }
+  return readAndCompareCatalogBytes({
+    client,
+    key: readbackKey,
+    expectedText,
+    scopeTag,
+    config: options.config,
+    subject: 'the stack read back',
   })
 }
 
@@ -747,7 +759,10 @@ async function verifyCatalogReadback(options: {
   readonly scopeTag: 'publish' | 'rollback'
   readonly config: StackCatalogConfig
 }): Promise<string | undefined> {
-  const bytesError = await readAndCompareCatalogBytes({
+  if (options.verifyCatalogRow) {
+    return verifyCatalogRowReadback(options)
+  }
+  return readAndCompareCatalogBytes({
     client: options.client,
     key: options.readbackKey,
     expectedText: options.expectedText,
@@ -755,10 +770,6 @@ async function verifyCatalogReadback(options: {
     config: options.config,
     subject: 'the stack read back',
   })
-  if (bytesError !== undefined || !options.verifyCatalogRow) {
-    return bytesError
-  }
-  return verifyCatalogRowReadback(options)
 }
 
 function mapCatalogEffectResult(
@@ -1162,7 +1173,7 @@ export async function rollbackJdeStackVersion(
     }),
     readbackKey: stackId,
     expectedVersion: targetVersion,
-    readbackRole: options.role?.trim() || '*ALL',
+    readbackRole: options.role.trim() || '*ALL',
     verifyCatalogRow: true,
     prepareReadback: async () => {
       const targetKey = `${stackId}_v${targetVersion}`

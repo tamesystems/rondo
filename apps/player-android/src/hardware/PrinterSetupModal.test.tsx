@@ -133,6 +133,79 @@ describe('PrinterSetupModal durable print gateway (R10.1)', () => {
       await flushMicrotasks()
     })
     expect(printZpl).toHaveBeenCalledTimes(1)
+
+    // Confirmation banner displays the attempt token and survives closing & re-opening the modal.
+    expect(textOf(findByTestId(root, 'printer-reconcile-token'))).toContain(retained!.attemptId)
+    const runtimeEnv = createRuntimeEnv(store)
+    await act(async () => {
+      root.render(
+        <NativeThemeProvider>
+          <PrinterSetupModal
+            open={false}
+            settings={{ transport: 'tcp', host: '192.168.10.42', port: 9100 }}
+            printerDriver={{ printZpl }}
+            runtimeEnv={runtimeEnv}
+            onSave={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </NativeThemeProvider>,
+      )
+      await flushMicrotasks()
+    })
+    await act(async () => {
+      root.render(
+        <NativeThemeProvider>
+          <PrinterSetupModal
+            open
+            settings={{ transport: 'tcp', host: '192.168.10.42', port: 9100 }}
+            printerDriver={{ printZpl }}
+            runtimeEnv={runtimeEnv}
+            onSave={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </NativeThemeProvider>,
+      )
+      await flushMicrotasks()
+    })
+    expect(textOf(findByTestId(root, 'printer-reconcile-token'))).toContain(retained!.attemptId)
+
+    // Operator chooses "Did not print — reset" -> clears claim and unlocks Print Test Label.
+    await act(async () => {
+      findByTestId(root, 'printer-reconcile-reset').props['onPress']()
+      await flushMicrotasks()
+    })
+    expect(await store.read('printer-setup-test:tcp:192.168.10.42:9100')).toBeNull()
+    expect(
+      root.container.queryAll((node) => node.props['testID'] === 'printer-reconcile-banner'),
+    ).toHaveLength(0)
+
+    // Second test print now runs cleanly, settles uncertain again, and operator confirms "Label printed".
+    await act(async () => {
+      findByTestId(root, 'printer-test-btn').props['onPress']()
+      await flushMicrotasks()
+    })
+    expect(printZpl).toHaveBeenCalledTimes(2)
+    const secondClaim = await store.read('printer-setup-test:tcp:192.168.10.42:9100')
+    expect(secondClaim?.status).toBe('uncertain')
+    expect(textOf(findByTestId(root, 'printer-reconcile-token'))).toContain(secondClaim!.attemptId)
+
+    await act(async () => {
+      findByTestId(root, 'printer-reconcile-confirm').props['onPress']()
+      await flushMicrotasks()
+    })
+    expect(await store.read('printer-setup-test:tcp:192.168.10.42:9100')).toBeNull()
+    expect(textOf(findByTestId(root, 'printer-setup-status'))).toContain(
+      'Test label confirmed. Printer is ready.',
+    )
+
+    // Subsequent test print after "Label printed" confirmation is not permanently locked out.
+    printZpl.mockResolvedValueOnce({ acknowledged: true })
+    await act(async () => {
+      findByTestId(root, 'printer-test-btn').props['onPress']()
+      await flushMicrotasks()
+    })
+    expect(printZpl).toHaveBeenCalledTimes(3)
+    expect(textOf(findByTestId(root, 'printer-setup-status'))).toContain('Test label printed.')
     act(() => root.unmount())
   })
 

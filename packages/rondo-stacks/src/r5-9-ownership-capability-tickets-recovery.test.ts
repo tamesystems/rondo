@@ -574,8 +574,9 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     await new Promise((r) => setTimeout(r, 15))
     releaseGuarded({ ok: true })
     const guardedResult = await guardedPromise
-    expect(guardedResult.ok).toBe(true)
-    expect(guardedResult.status).toBe('success')
+    expect(guardedResult.ok).toBe(false)
+    expect(guardedResult.status).toBe('blocked')
+    expect(guardedResult.message).toBe('Session changed before action completed.')
     // Only the initial clear-notice before send ran; stale success notice was NOT written to new branch!
     expect(setNoticeSpy).toHaveBeenCalledTimes(1)
     expect(setNoticeSpy).toHaveBeenCalledWith(undefined)

@@ -30,10 +30,12 @@ public final class E1StacksRouteCore {
   private static final Set<String> READ_ONLY_SERVICE_PATHS =
       Set.of(
           "/dataservice",
+          "/dataservice/next",
           "/discover",
           "/capabilities",
           "/defaultconfig",
           "/jargon",
+          "/jargonservice",
           "/file/list",
           "/file/gettext",
           "/file/download",
@@ -42,9 +44,21 @@ public final class E1StacksRouteCore {
           "/watchlist",
           "/notifications",
           "/notification/discover",
+          "/widget/discover",
           "/widget/discovery",
           "/widget/execute",
           "/udc");
+
+  private static final Set<String> READ_ONLY_FORM_ACTION_COMMANDS =
+      Set.of(
+          "SetControlValue",
+          "SetQBEValue",
+          "SetCheckboxValue",
+          "SetComboValue",
+          "SetRadioButton");
+
+  private static final Set<String> READ_ONLY_FORM_ACTION_KEYS =
+      Set.of("command", "controlID", "value");
 
   private static final Set<String> READ_ONLY_FORMSERVICE_KEYS =
       Set.of(
@@ -815,10 +829,39 @@ public final class E1StacksRouteCore {
       if ("formActions".equals(key)) {
         JsonElement val = entry.getValue();
         if (val != null && !val.isJsonNull()) {
-          if (!val.isJsonArray() || !val.getAsJsonArray().isEmpty()) {
+          if (!val.isJsonArray()) {
             return false;
           }
+          for (JsonElement item : val.getAsJsonArray()) {
+            if (!isReadOnlyFormAction(item)) {
+              return false;
+            }
+          }
         }
+      }
+    }
+    return true;
+  }
+
+  private static boolean isReadOnlyFormAction(JsonElement item) {
+    if (item == null || !item.isJsonObject()) {
+      return false;
+    }
+    JsonObject obj = item.getAsJsonObject();
+    JsonElement cmdElem = obj.get("command");
+    if (cmdElem == null || !cmdElem.isJsonPrimitive() || !cmdElem.getAsJsonPrimitive().isString()) {
+      return false;
+    }
+    if (!READ_ONLY_FORM_ACTION_COMMANDS.contains(cmdElem.getAsString())) {
+      return false;
+    }
+    for (Map.Entry<String, JsonElement> field : obj.entrySet()) {
+      if (!READ_ONLY_FORM_ACTION_KEYS.contains(field.getKey())) {
+        return false;
+      }
+      JsonElement val = field.getValue();
+      if (val != null && !val.isJsonNull() && !val.isJsonPrimitive()) {
+        return false;
       }
     }
     return true;

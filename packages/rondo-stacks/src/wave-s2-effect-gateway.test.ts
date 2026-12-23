@@ -248,4 +248,112 @@ describe('Wave S2 R10.1 durable JAS shell gateway', () => {
     expect(sendE1Email).toHaveBeenCalledTimes(1)
     session.dispose()
   })
+
+  it('rejects blank JAS email and invite inputs before claiming or calling host (A14-8)', async () => {
+    const { store, claimSpy } = createStrictStore()
+    const sendE1Email = vi.fn(() => true)
+    const sendE1MeetingInvite = vi.fn(() => true)
+    const { client } = createFakeOrchestrationClient(() => ({}))
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JPD920' },
+      client,
+      sendE1Email,
+      sendE1MeetingInvite,
+    }
+    const session = new StackSession(() => {}, createEnvWithStore(store))
+    session.sync(TEST_SPEC, e1)
+
+    expect(
+      await session.runActions([
+        { type: 'sendE1Email', formTitle: '   ', parameterizedURL: '' },
+        { type: 'setState', key: 'afterBlank', value: 'ran' },
+      ]),
+    ).toBe('halted')
+    expect(session.snapshot.notice?.status).toBe('failure')
+    expect(session.snapshot.pendingReconcile).toBeUndefined()
+    expect(session.snapshot.state['afterBlank']).toBeUndefined()
+
+    expect(
+      await session.runActions([
+        { type: 'sendE1MeetingInvite', formTitle: '', parameterizedURL: '   ' },
+      ]),
+    ).toBe('halted')
+    expect(session.snapshot.notice?.status).toBe('failure')
+    expect(session.snapshot.pendingReconcile).toBeUndefined()
+    expect(claimSpy).toHaveBeenCalledTimes(0)
+    expect(sendE1Email).toHaveBeenCalledTimes(0)
+    expect(sendE1MeetingInvite).toHaveBeenCalledTimes(0)
+    session.dispose()
+  })
+
+  it('aborts JAS collaborate when host scope switches during hydration and halts follow-up actions when session switches during settlement (A14-8)', async () => {
+    const hydrationGate = Promise.withResolvers<void>()
+    const { store, claimSpy } = createStrictStore()
+    const baseList = store.list.bind(store)
+    let firstList = true
+    vi.spyOn(store, 'list').mockImplementation(async (...args) => {
+      if (firstList) {
+        firstList = false
+        await hydrationGate.promise
+      }
+      return baseList(...args)
+    })
+
+    const sendE1Email = vi.fn(() => true)
+    const { client } = createFakeOrchestrationClient(() => ({}))
+    const e1A: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JPD920' },
+      client,
+      sendE1Email,
+    }
+    const specB: StackSpec = {
+      ...TEST_SPEC,
+      meta: { id: 'wave-s2-other-spec', title: 'Other Spec', targets: ['e1'] },
+      initialState: { orderNumber: '999999' },
+    }
+    const session = new StackSession(() => {}, createEnvWithStore(store))
+    session.sync(TEST_SPEC, e1A)
+
+    const duringHydration = session.runActions([
+      {
+        type: 'sendE1Email',
+        formTitle: { $template: 'Order {{orderNumber}}' },
+        parameterizedURL: 'https://jde.example/a',
+      },
+      { type: 'setState', key: 'staleFollowUp', value: 'bad' },
+    ])
+    // Host switches spec before hydration completes: old inputs must not dispatch on new ticket.
+    session.sync(specB, e1A)
+    hydrationGate.resolve()
+    expect(await duringHydration).toBe('halted')
+    expect(claimSpy).toHaveBeenCalledTimes(0)
+    expect(sendE1Email).toHaveBeenCalledTimes(0)
+    expect(session.snapshot.state['staleFollowUp']).toBeUndefined()
+    session.dispose()
+
+    // Part 2: Session switches mid-settlement of a guarded write -> ticket.commit() does not apply
+    // and dispatchGuardedJdeWrite returns ok: false so runActions halts instead of running follow-up actions.
+    const { store: store2 } = createStrictStore()
+    const session2 = new StackSession(() => {}, createEnvWithStore(store2))
+    const e1Switch: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JPD920' },
+      client,
+      sendE1Email: () => {
+        session2.sync(specB, e1A)
+        return true
+      },
+    }
+    session2.sync(TEST_SPEC, e1Switch)
+    const outcome = await session2.runActions([
+      {
+        type: 'sendE1Email',
+        formTitle: 'Order 240118',
+        parameterizedURL: 'https://jde.example/e1',
+      },
+      { type: 'setState', key: 'shouldNotRun', value: 'leaked' },
+    ])
+    expect(outcome).toBe('halted')
+    expect(session2.snapshot.state['shouldNotRun']).toBeUndefined()
+    session2.dispose()
+  })
 })

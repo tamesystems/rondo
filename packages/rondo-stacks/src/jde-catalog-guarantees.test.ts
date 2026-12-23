@@ -43,6 +43,9 @@ interface FakeBackendOptions {
   readonly skipPublishCatalogRow?: boolean
   readonly skipRollbackCatalogRow?: boolean
   readonly staleCatalogMoKey?: string
+  readonly pointerOnlyRollback?: boolean
+  readonly unversionedCatalogRow?: boolean
+  readonly requiredCatalogRole?: string
 }
 
 interface FakeCatalogRow {
@@ -85,16 +88,20 @@ function handleFakeRollback(
   const stackId = inputs['STACK_ID'] ?? ''
   const targetVersion = inputs['TARGET_VERSION'] ?? ''
   const target = media.get(`${stackId}_v${targetVersion}`)
-  if (target !== undefined) {
+  if (target !== undefined && options.pointerOnlyRollback !== true) {
     media.set(stackId, target)
   }
+  const moKey =
+    options.staleCatalogMoKey ??
+    (options.unversionedCatalogRow === true ? stackId : `${stackId}_v${targetVersion}`)
   if (options.tamperRollbackReadback === true) {
+    media.set(moKey, 'tampered')
     media.set(stackId, 'tampered')
   }
   if (options.skipRollbackCatalogRow !== true) {
     rows.set(stackId, {
       version: targetVersion,
-      mediaObjectKey: options.staleCatalogMoKey ?? `${stackId}_v${targetVersion}`,
+      mediaObjectKey: moKey,
     })
   }
   return { jde__status: 'SUCCESS' }
@@ -117,6 +124,12 @@ function createCatalogBackend(options: FakeBackendOptions = {}) {
       return { text: media.get(inputs['NAME'] ?? '') ?? '' }
     }
     if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackListOrchestration) {
+      if (
+        options.requiredCatalogRole !== undefined &&
+        inputs['ROLE'] !== options.requiredCatalogRole
+      ) {
+        return browseResponse(DEFAULT_STACK_CATALOG_CONFIG.stackListForm, [])
+      }
       return browseResponse(
         DEFAULT_STACK_CATALOG_CONFIG.stackListForm,
         [...rows.entries()].map(([id, row]) => ({
@@ -156,6 +169,7 @@ function rollbackOptions(
   return {
     stackId: SPEC.meta.id,
     targetVersion: '2.0.0',
+    role: '*ALL',
     environment: 'JDV920',
     journalStore: createMemoryJournalStore({ durability: 'strict' }),
     reviewedLiveText: null,
@@ -463,6 +477,7 @@ describe('Studio catalog publish/rollback guarantees (R9-B)', () => {
       {
         stackId: SPEC.meta.id,
         targetVersion: '1.0.0',
+        role: '*ALL',
         environment: 'JDV920',
         reviewedLiveText: null,
       },
@@ -476,6 +491,7 @@ describe('Studio catalog publish/rollback guarantees (R9-B)', () => {
       {
         stackId: SPEC.meta.id,
         targetVersion: '1.0.0',
+        role: '*ALL',
         environment: 'JDV920',
         env: undefined,
         journalStore: undefined,
@@ -583,5 +599,60 @@ describe('Studio catalog publish/rollback guarantees (R9-B)', () => {
     )
     expect(pointerResult.status).toBe('unknown')
     expect(pointerResult.message).toMatch(/F55STACKS.*Media Object/i)
+  })
+
+  it('verifies role-scoped and pointer-only rollbacks via F55STACKS while still checking unversioned targets (A14-3)', async () => {
+    const v1Json = JSON.stringify(SPEC)
+    const v2Json = JSON.stringify({ ...SPEC, meta: { ...SPEC.meta, title: 'Guarantee Stack v2' } })
+
+    // 1. Role-scoped pointer-only rollback: F55STACKS only returns rows for WH_OP, and
+    // E1STACKS_ORCH_ROLLBACK re-points OBNM to _v1.0.0 without overwriting unversioned stackId.
+    const roleBackend = createCatalogBackend({
+      pointerOnlyRollback: true,
+      requiredCatalogRole: 'WH_OP',
+    })
+    roleBackend.media.set(`${SPEC.meta.id}_v1.0.0`, v1Json)
+    roleBackend.media.set(`${SPEC.meta.id}_v2.0.0`, v2Json)
+    roleBackend.media.set(SPEC.meta.id, v2Json)
+    roleBackend.rows.set(SPEC.meta.id, {
+      version: '2.0.0',
+      mediaObjectKey: `${SPEC.meta.id}_v2.0.0`,
+    })
+
+    const roleRollback = await rollbackJdeStackVersion(
+      roleBackend.client,
+      rollbackOptions({
+        targetVersion: '1.0.0',
+        role: 'WH_OP',
+        reviewedLiveText: v2Json,
+      }),
+    )
+    expect(roleRollback.status).toBe('success')
+    expect(roleBackend.media.get(SPEC.meta.id)).toBe(v2Json)
+    expect(
+      roleBackend.calls.some(
+        (c) =>
+          c.name === DEFAULT_STACK_CATALOG_CONFIG.stackListOrchestration &&
+          c.inputs['ROLE'] === 'WH_OP',
+      ),
+    ).toBe(true)
+
+    // 2. Unversioned-object rollback still catches tampered bytes at stackId.
+    const unversionedBackend = createCatalogBackend({
+      unversionedCatalogRow: true,
+      tamperRollbackReadback: true,
+    })
+    unversionedBackend.media.set(`${SPEC.meta.id}_v1.0.0`, v1Json)
+    unversionedBackend.media.set(SPEC.meta.id, v2Json)
+    const tamperedUnversioned = await rollbackJdeStackVersion(
+      unversionedBackend.client,
+      rollbackOptions({
+        targetVersion: '1.0.0',
+        role: '*ALL',
+        reviewedLiveText: v2Json,
+      }),
+    )
+    expect(tamperedUnversioned.status).toBe('unknown')
+    expect(tamperedUnversioned.message).toMatch(/Media Object.*did not match/i)
   })
 })

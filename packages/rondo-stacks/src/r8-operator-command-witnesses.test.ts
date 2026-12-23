@@ -1217,6 +1217,7 @@ describe('R8 P2 SessionOperatorCommand black-box witnesses', () => {
       options: {
         stackId: spec.meta.id,
         targetVersion: '1.0.0',
+        role: '*ALL',
         reason: 'Revert bad release',
         env,
         reviewedLiveText: signedV2,
@@ -1285,6 +1286,7 @@ describe('R8 P2 SessionOperatorCommand black-box witnesses', () => {
         options: {
           stackId: spec.meta.id,
           targetVersion: '1.0.0',
+          role: '*ALL',
           reason: 'Revert bad release',
           env,
           reviewedLiveText: signedV2,

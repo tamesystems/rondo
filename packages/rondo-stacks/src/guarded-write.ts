@@ -187,14 +187,22 @@ export async function dispatchGuardedJdeWrite<T>(
         return { ok: false, status: 'failure', message: result.message }
       }
 
-      ticket.commit(() => {
+      const committed = ticket.commit(() => {
         recordWriteActivity(host, options, 'success', startedAt, result.message)
         if (options.formatSuccessNotice !== undefined) {
           const notice = options.formatSuccessNotice(result.value, result.message)
           host.setNotice({ status: 'success', ...notice })
         }
         host.notify()
+        return true
       })
+      if (committed !== true) {
+        return {
+          ok: false,
+          status: 'blocked',
+          message: 'Session changed before action completed.',
+        }
+      }
       return { ok: true, status: 'success', value: result.value, message: result.message }
     },
     {
