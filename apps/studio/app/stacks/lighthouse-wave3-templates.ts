@@ -137,7 +137,7 @@ function buildLotQaQueueCard(): StackCard {
     id: 'lot-queue',
     title: 'Expiring Lots & CoA',
     description:
-      'Review expiring F4108 lots, inspect Certificate of Analysis PDFs inline, and quarantine or release with QA sign-off.',
+      'Review expiring lots and certificates of analysis, then quarantine or release lots with QA approval.',
     blocks: [
       {
         kind: 'split',
@@ -147,7 +147,7 @@ function buildLotQaQueueCard(): StackCard {
           {
             kind: 'metrics',
             id: 'lot-qa-metrics',
-            title: 'Lot Master Summary (F4108)',
+            title: 'Lot summary',
             items: [
               {
                 id: 'm-lot-count',
@@ -190,7 +190,7 @@ function buildLotQaQueueCard(): StackCard {
             actions: [
               {
                 id: 'btn-refresh-lots',
-                label: 'Refresh F4108 Lots',
+                label: 'Refresh lots',
                 variant: 'secondary',
                 actions: [
                   {
@@ -208,13 +208,13 @@ function buildLotQaQueueCard(): StackCard {
           {
             kind: 'chart',
             id: 'lot-branch-chart',
-            title: 'Lots by Branch / Plant (F4108)',
+            title: 'Lots by branch/plant',
             chartType: 'horizontalBar',
             rowsPath: 'lots',
             labelKey: 'F4108_MCU',
             aggregate: 'count',
             maxBars: 6,
-            emptyMessage: 'Load F4108 lots to view branch distribution.',
+            emptyMessage: 'Load lots to see how many are in each branch/plant.',
           },
         ],
       },
@@ -226,7 +226,7 @@ function buildLotQaQueueCard(): StackCard {
           {
             kind: 'table',
             id: 'lot-table',
-            title: 'Lot Master Expirations (F4108)',
+            title: 'Lot expiration dates',
             rowsPath: 'lots',
             selectStateKey: 'selectedLot',
             searchable: true,
@@ -275,14 +275,14 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
       title: 'Lot Expiration & QA Hold Workbench (P4108)',
       subtitle: 'Review expiring lots, inspect supplier CoAs, and sign off on QA holds',
       description:
-        'Review expiring F4108 lots, inspect Certificate of Analysis PDFs inline, and quarantine or release with QA sign-off.',
+        'Review expiring lots and certificates of analysis, then quarantine or release lots with QA approval.',
       targets: ['e1'],
       printable: true,
     },
     orchestrations: {
       loadExpiringLots: {
         name: 'ORCH_GET_EXPIRING_LOTS',
-        label: 'Load Expiring Lots (F4108)',
+        label: 'Load expiring lots',
         mode: 'query',
         inputFormat: 'inputs',
         dataService: {
@@ -312,7 +312,7 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
         reconcileBinding: {
           bindingKey: 'loadExpiringLots',
           inputs: { BranchPlant: { $state: 'branchPlant' } },
-          summaryTemplate: 'Re-check F4108 lot status in branch {{state.branchPlant}}.',
+          summaryTemplate: 'Check lot status again in branch {{state.branchPlant}}.',
           targetStateKey: 'lots',
         },
       },

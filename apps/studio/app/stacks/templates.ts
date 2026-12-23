@@ -1310,7 +1310,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     category: 'Real-World BA',
     icon: 'checkCircle',
     description:
-      'Reactive F4108 expiring lot queue with inline split CoA PDF viewer, 2-step QA disposition flow, and role-tiered release approval.',
+      'Review expiring lots and supplier certificates, then place lots on hold or request approval to release them.',
     build: buildLotQaDispositionStack,
   },
   {

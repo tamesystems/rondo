@@ -15,6 +15,28 @@ const LIGHTHOUSE_IDS = [
 ] as const
 
 describe('Real-world Business Analyst Lighthouse templates', () => {
+  it('describes lot work in plain language while querying the lot master table', () => {
+    const entry = STACK_TEMPLATES.find((t) => t.id === 'ba-lot-qa-disposition')!
+    const spec = entry.build(new Set())
+    const binding = spec.orchestrations['loadExpiringLots']!
+    expect(binding.dataService?.targetName).toBe('F4108')
+    expect(binding.resultPath).toBe('fs_DATABROWSE_F4108.data.gridData.rowset')
+    expect(binding.dataService?.returnControlIDs).toContain('F4108.LOTN')
+    const copy = [entry.title, entry.description]
+    JSON.stringify(spec, (key, value: unknown) => {
+      if (
+        ['title', 'subtitle', 'description', 'label', 'emptyMessage', 'summaryTemplate'].includes(
+          key,
+        ) &&
+        typeof value === 'string'
+      ) {
+        copy.push(value)
+      }
+      return value
+    })
+    expect(copy.filter((text) => text.includes('F4108'))).toEqual([])
+  })
+
   it('registers all 5 real-world BA templates with zero parse or safety preflight findings', () => {
     for (const id of LIGHTHOUSE_IDS) {
       const entry = STACK_TEMPLATES.find((t) => t.id === id)

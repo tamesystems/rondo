@@ -302,6 +302,10 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
     expect(creditCalls).toBe(1)
     expect(host.textContent).toContain('Resume from Step 2')
 
+    const summary = host.querySelector('[data-journal-run]')?.textContent
+    expect(summary).toContain('Step 1 (Create Address Book): Completed')
+    expect(summary).toContain('Step 2 (Setup Credit): Failed')
+
     // Fix policy error and click "Resume from Step 2"
     shouldFailCredit = false
     const resumeBtn = Array.from(host.querySelectorAll('button')).find((b) =>
@@ -405,6 +409,18 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
     expect(invoked).toEqual([])
     expect(session.snapshot.journalRuns[0]?.status).toBe('paused_unconfirmed')
     expect(session.snapshot.journalRuns[0]?.steps[0]?.status).toBe('uncertain')
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    root.render(<StackRenderer effectMode="live" spec={spec} enterpriseOne={e1} runtimeEnv={env} />)
+    await flushUi()
+    const summary = host.querySelector('[data-journal-run]')?.textContent
+    expect(summary).toContain('Step 1 (Step 1): Unconfirmed')
+    expect(summary).toContain('Step 2 (Step 2): Waiting')
+    expect(invoked).toEqual([])
+    root.dispose()
+    host.remove()
 
     // Operator checks JDE, confirms Step 1 posted, and advances cleanly to Step 2 only
     await session.resolveUnconfirmedJournalStep('run-crashed', 'confirmed-succeeded')

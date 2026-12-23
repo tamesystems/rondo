@@ -15,6 +15,7 @@ import {
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
 
+import { RunSimulatorBar, defaultSimulatorConfig } from './RunSimulatorBar.tsx'
 import { DiscoverPanel } from './DiscoverPanel.tsx'
 import { PromotionWizardModal } from './PromotionWizardModal.tsx'
 import { AddOrchestrationModal } from './studio/AddOrchestrationModal.tsx'
@@ -132,6 +133,36 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
     containers.push(container)
     return container
   }
+
+  it('leads with field labels when editing live values and preserves the underlying state key', () => {
+    const container = mountHost()
+    const root = createRoot(container)
+    const base: EnterpriseOne = { user: { userId: 'BA' }, client: { invoke: vi.fn() } }
+    const override = vi.fn()
+    root.render(
+      <RunSimulatorBar
+        base={base}
+        config={defaultSimulatorConfig(base)}
+        spec={BASE_SPEC}
+        liveState={{ scanCode: '0012', gpsLoc: { latitude: 1 } }}
+        onChange={vi.fn()}
+        onReset={vi.fn()}
+        onOverrideStateKey={override}
+      />,
+    )
+    root.flush()
+    clickButton(container, 'Dev tools')
+    root.flush()
+    clickButton(container, 'Live state')
+    root.flush()
+    const state = container.querySelector('[aria-label="Live Stack state"]')
+    expect(state?.textContent).toContain('edit values to test rules live')
+    expect(state?.textContent).toContain('Scan Pallet (scanCode)')
+    expect(state?.querySelector('summary')?.textContent).toMatch(/^Yard GPS \(gpsLoc\)/)
+    setInput(container, '[aria-label="Override live value for Scan Pallet (scanCode)"]', '0013')
+    expect(override).toHaveBeenCalledWith('scanCode', '0013')
+    root.dispose()
+  })
 
   it('generates a lint-clean handheld Stack in 1 click from DiscoverPanel with live Jargon labels', async () => {
     const container = mountHost()

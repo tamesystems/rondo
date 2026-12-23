@@ -12,6 +12,7 @@ import {
   explainJdeCallFailure,
   loadJdeUserRoles,
   runStackSmokeChecklist,
+  walkBlockTree,
   type SmokeCheckStatus,
   type StackSelection,
   type StackSmokeChecklistReport,
@@ -831,6 +832,18 @@ function renderLiveStatePanel(options: {
   readonly onOverrideStateKey?: ((key: string, value: string) => void) | undefined
 }) {
   const { liveState, activeCardTitle, spec, onJumpSelection, onOverrideStateKey } = options
+  const labels = new Map<string, string>()
+  for (const card of spec?.cards ?? []) {
+    walkBlockTree(card.blocks, (block) => {
+      if (block.kind === 'form') {
+        for (const field of block.fields) {
+          if (!labels.has(field.stateKey) || card.id === options.activeCardId) {
+            labels.set(field.stateKey, field.label)
+          }
+        }
+      }
+    })
+  }
   const entries = Object.entries(liveState ?? {}).filter(([k]) => !k.startsWith('__'))
   return (
     <div mix={traceWrap} aria-label="Live Stack state">
@@ -838,14 +851,16 @@ function renderLiveStatePanel(options: {
         <div mix={predicateCausalBox}>
           <span mix={traceHeading}>
             {activeCardTitle
-              ? `Live values & lineage on "${activeCardTitle}" — edit scalar values to test rules live`
-              : 'Live Stack values & lineage — edit scalar values to test rules live'}
+              ? `Live values on "${activeCardTitle}" — edit values to test rules live`
+              : 'Live Stack values — edit values to test rules live'}
           </span>
           {entries.length === 0 ? (
             <p mix={traceEmpty}>No live values yet. Interact with fields or run a lookup below.</p>
           ) : (
             <div mix={stateList}>
               {entries.map(([key, val]) => {
+                const label = labels.get(key)
+                const name = label && label !== key ? `${label} (${key})` : key
                 const info = summarizeStateValue(val)
                 const isScalar =
                   val === null ||
@@ -857,7 +872,7 @@ function renderLiveStatePanel(options: {
                   return (
                     <details key={key} mix={traceCard}>
                       <summary mix={stateSummaryRow}>
-                        <code mix={traceOrch}>{key}</code>
+                        <span mix={traceOrch}>{name}</span>
                         <span mix={stateBadge}>{info.summary}</span>
                       </summary>
                       {renderStateLineageChips(key, spec, onJumpSelection)}
@@ -870,12 +885,12 @@ function renderLiveStatePanel(options: {
                 return (
                   <div key={key} mix={stateFlatCard}>
                     <div mix={stateFlatRow}>
-                      <code mix={traceOrch}>{key}</code>
+                      <span mix={traceOrch}>{name}</span>
                       {isScalar && onOverrideStateKey ? (
                         <div mix={stateOverrideWrap}>
                           <TextInput
                             size="xs"
-                            ariaLabel={`Override live value for ${key}`}
+                            ariaLabel={`Override live value for ${name}`}
                             value={val === null || val === undefined ? '' : String(val)}
                             onChange={(nextVal) => onOverrideStateKey(key, nextVal)}
                           />
@@ -1107,12 +1122,12 @@ function renderSimulatorTopRow(options: {
         )}
       </div>
       <div mix={simBtns}>
-        {active ? (
-          <Button size="sm" variant="ghost" onPress={options.onReset}>
-            Reset
-          </Button>
-        ) : null}
         {expanded ? renderExpandedSimTools(options) : null}
+        {active ? (
+          <button type="button" mix={[simToolBtn, on('click', options.onReset)]}>
+            Reset
+          </button>
+        ) : null}
         <Button size="sm" variant="ghost" onPress={options.onToggleTools}>
           <Icon name="sliders" size={13} />
           {devToggleLabel}
@@ -1130,10 +1145,7 @@ function formatSimulatorSummary(config: SimulatorConfig): string {
   return `${NETWORK_LABELS[config.network]} · ${config.environment} · ${config.userId}${rolesPart}${urlPart}`
 }
 
-function resolveSimWrapStyles(active: boolean, panel: SimulatorPanel, isLive: boolean) {
-  if (active) {
-    return [simWrap, simWrapActive]
-  }
+function resolveSimWrapStyles(panel: SimulatorPanel, isLive: boolean) {
   return [simWrap, panel === 'none' ? simWrapCompact : undefined, isLive ? simWrapLive : undefined]
 }
 
@@ -1318,10 +1330,7 @@ export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
     }
 
     return (
-      <section
-        aria-label="Run-mode simulator"
-        mix={resolveSimWrapStyles(active, panel, isLiveConnection)}
-      >
+      <section aria-label="Run-mode simulator" mix={resolveSimWrapStyles(panel, isLiveConnection)}>
         {renderSimulatorTopRow({
           active,
           isLiveConnection,
@@ -1384,10 +1393,6 @@ const simWrapCompact = css({
 const simWrapLive = css({
   borderColor: color.borderStrong,
   background: color.surfaceSubtle,
-})
-const simWrapActive = css({
-  borderColor: color.warning,
-  background: color.warningTint,
 })
 const envDot = css({
   width: '7px',

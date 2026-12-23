@@ -145,17 +145,17 @@ describe('Phase 9 Standalone Studio direct AIS connect & In-Studio AI Co-Pilot',
 
     expect(sentMessages[0]?.role).toBe('system')
     expect(sentMessages[0]?.content).toContain(spec.meta.id)
-    expect(host.textContent).toContain('Proposed Stack Patch')
-    expect(host.textContent).toContain('0 lint errors')
+    expect(host.textContent).toContain('Suggested changes')
+    expect(host.textContent).toContain('0 errors')
 
     const inspectBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
-      b.textContent?.includes('Inspect diff'),
+      b.textContent?.includes('Review changes'),
     )!
     inspectBtn.click()
     expect(inspectedJson).toContain('Co-Pilot Renamed App')
 
     const applyBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
-      b.textContent?.includes('Apply to Stack'),
+      b.textContent?.includes('Apply changes'),
     )!
     applyBtn.click()
     root.flush()

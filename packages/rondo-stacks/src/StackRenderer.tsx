@@ -586,6 +586,21 @@ function journalRunTone(status: JournalRunRecord['status']): Tone {
   return 'info'
 }
 
+function journalStepLabel(status: JournalStepRecord['status']): string {
+  switch (status) {
+    case 'pending':
+      return 'Waiting'
+    case 'confirmed':
+      return 'Completed'
+    case 'rejected':
+      return 'Failed'
+    case 'uncertain':
+      return 'Unconfirmed'
+    default:
+      return assertNever(status)
+  }
+}
+
 function formatJournalRunStatus(status: JournalRunRecord['status']): string {
   if (status === 'paused_failed') {
     return 'Paused — step failed'
@@ -647,7 +662,7 @@ function renderJournalRunsBanner(options: {
       {visible.map((run) => {
         const activeStep = run.steps[run.currentStepIndex]
         const summary = run.steps
-          .map((step, idx) => `Step ${idx + 1} (${step.label}): ${step.status}`)
+          .map((step, idx) => `Step ${idx + 1} (${step.label}): ${journalStepLabel(step.status)}`)
           .join(' · ')
         return (
           <div key={run.runId} data-journal-run={run.runId} mix={[card, journalRunCard]}>

@@ -287,6 +287,13 @@ interface LauncherState {
   readonly onOpen: (entry: CatalogStackEntry) => void
 }
 
+function catalogFilters(state: LauncherState, entries: readonly CatalogStackEntry[]) {
+  const showFilters = entries.length >= 4
+  const categoryOptions = showFilters ? collectCategoryOptions(entries) : []
+  const filters = showFilters ? state : { modeFilter: '', categoryFilter: '' }
+  return { showFilters, categoryOptions, filters }
+}
+
 function renderLauncherContent(state: LauncherState): RemixNode {
   if (state.catalogError) {
     const missingCatalog = /endpoint not defined|E1STACKS_ORCH_/i.test(state.catalogError)
@@ -331,7 +338,8 @@ function renderLauncherContent(state: LauncherState): RemixNode {
     : state.entries.filter((entry) => entry.status !== 'draft')
   const pinnedSet = new Set(state.pinnedIds)
   const pinnedCount = visiblePool.filter((entry) => pinnedSet.has(entry.id)).length
-  const categoryOptions = collectCategoryOptions(visiblePool)
+  const actions = visiblePool.filter((entry) => entry.mutating).length
+  const { showFilters, categoryOptions, filters } = catalogFilters(state, visiblePool)
   return (
     <>
       <div mix={[card, filterPanel]}>
@@ -345,27 +353,21 @@ function renderLauncherContent(state: LauncherState): RemixNode {
             />
           </div>
           <div mix={filterControls}>
-            <FilterBar
-              label="Filter by type"
-              value={state.modeFilter}
-              options={[
-                { value: '', label: 'All', count: visiblePool.length },
-                ...(pinnedCount > 0
-                  ? [{ value: 'pinned', label: 'Pinned', count: pinnedCount }]
-                  : []),
-                {
-                  value: 'query',
-                  label: 'Inquiry',
-                  count: visiblePool.filter((entry) => !entry.mutating).length,
-                },
-                {
-                  value: 'mutation',
-                  label: 'Action',
-                  count: visiblePool.filter((entry) => entry.mutating).length,
-                },
-              ]}
-              onChange={state.onModeFilter}
-            />
+            {showFilters ? (
+              <FilterBar
+                label="Filter by type"
+                value={state.modeFilter}
+                options={[
+                  { value: '', label: 'All', count: visiblePool.length },
+                  ...(pinnedCount > 0
+                    ? [{ value: 'pinned', label: 'Pinned', count: pinnedCount }]
+                    : []),
+                  { value: 'query', label: 'Inquiry', count: visiblePool.length - actions },
+                  { value: 'mutation', label: 'Action', count: actions },
+                ]}
+                onChange={state.onModeFilter}
+              />
+            ) : null}
             {draftCount > 0 ? (
               <Button
                 size="sm"
@@ -396,8 +398,8 @@ function renderLauncherContent(state: LauncherState): RemixNode {
         entries: filterEntries(
           state.entries,
           state.search,
-          state.modeFilter,
-          state.categoryFilter,
+          filters.modeFilter,
+          filters.categoryFilter,
           state.pinnedIds,
           state.recentIds,
           state.showDrafts,
@@ -807,9 +809,9 @@ function resolvePlayerHeaderSubtitle(
   }
   const auth = e1?.user.udoAuthority
   if (auth?.canCreate || auth?.canPublish) {
-    return 'Published EnterpriseOne apps · Author authority detected'
+    return 'Published EnterpriseOne Stacks · Author access'
   }
-  return 'Published EnterpriseOne apps for your roles'
+  return 'Published EnterpriseOne Stacks for your roles'
 }
 
 function createPlayerCatalogLoader(options: {

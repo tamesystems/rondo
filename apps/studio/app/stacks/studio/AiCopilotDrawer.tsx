@@ -277,7 +277,7 @@ function formatProposalApplyLabel(proposal: ReturnType<typeof buildSelectiveProp
   if (proposal.selectiveSupported && acceptedCount < proposal.items.length) {
     return `Apply selected (${acceptedCount}/${proposal.items.length})`
   }
-  return 'Apply to Stack'
+  return 'Apply changes'
 }
 
 function renderProposalCard(options: {
@@ -301,7 +301,7 @@ function renderProposalCard(options: {
     return (
       <div mix={proposalCard}>
         <div mix={proposalHead}>
-          <strong mix={proposalTitle}>Proposed Stack Patch</strong>
+          <strong mix={proposalTitle}>Suggested changes</strong>
           <StatusBadge tone="success" icon="check" label="Applied" />
         </div>
         <div mix={proposalActions}>
@@ -310,7 +310,7 @@ function renderProposalCard(options: {
             Applied
           </Button>
           <Button size="sm" variant="secondary" onPress={() => options.onInspect(rawJson)}>
-            Inspect diff
+            Review changes
           </Button>
         </div>
       </div>
@@ -319,14 +319,14 @@ function renderProposalCard(options: {
   const proposal = buildSelectiveProposalSpec(options.spec, rawJson, options.rejectedIndices)
   const cleanPass = proposal.ok && proposal.afterErrors === 0
   const badgeLabel = proposal.ok
-    ? `${proposal.afterErrors} lint ${proposal.afterErrors === 1 ? 'error' : 'errors'}`
-    : 'Invalid patch'
+    ? `${proposal.afterErrors} ${proposal.afterErrors === 1 ? 'error' : 'errors'}`
+    : 'Cannot apply changes'
   const nextSpec = proposal.nextSpec
   const applyLabel = formatProposalApplyLabel(proposal)
   return (
     <div mix={proposalCard}>
       <div mix={proposalHead}>
-        <strong mix={proposalTitle}>Proposed Stack Patch</strong>
+        <strong mix={proposalTitle}>Suggested changes</strong>
         <StatusBadge
           tone={cleanPass ? 'success' : 'warning'}
           icon={cleanPass ? 'check' : 'alert'}
@@ -363,7 +363,7 @@ function renderProposalCard(options: {
           </Button>
         ) : null}
         <Button size="sm" variant="ghost" onPress={() => options.onInspect(rawJson)}>
-          Inspect diff
+          Review changes
         </Button>
       </div>
     </div>
@@ -504,14 +504,13 @@ function renderCopilotBody(options: {
     return (
       <div mix={emptyBox}>
         <p mix={[muted, emptyCopy]}>
-          Ask Co-Pilot to add cards, barcode scan rules, DataBrowse lookups, or fix preflight lint
-          warnings. Every proposed patch is lint-checked before applying.
+          Ask Co-Pilot to add cards, scan rules or lookups. Studio checks each suggestion.
         </p>
         {options.copiedQuickPrompt ? (
           <Banner
             tone="success"
             headline="Prompt copied to clipboard"
-            guidance={`Paste into your LLM for "${options.copiedQuickPrompt}", then click Apply JSON patch below.`}
+            guidance={`Paste the prompt into your AI tool for "${options.copiedQuickPrompt}", then select Paste changes below.`}
           />
         ) : null}
         <div mix={chipList}>
@@ -572,10 +571,9 @@ function renderKeylessHandoffCard(options: {
   return (
     <div mix={keylessCard}>
       <div mix={keylessText}>
-        <strong mix={proposalTitle}>No API key? Use any external LLM</strong>
+        <strong mix={proposalTitle}>No API key? Use another AI tool</strong>
         <span mix={[muted, composerHint]}>
-          Copy this Stack&apos;s schema prompt, paste into ChatGPT / Claude / Gemini, then paste the
-          JSON patch back here.
+          Copy the prompt into your AI tool, then paste the suggested changes here as JSON.
         </span>
       </div>
       <div mix={proposalActions}>
@@ -585,7 +583,7 @@ function renderKeylessHandoffCard(options: {
         </Button>
         <Button size="sm" variant="secondary" onPress={options.onOpenApplyPatch}>
           <Icon name="code" size={13} />
-          Apply JSON patch
+          Paste changes
         </Button>
       </div>
     </div>
@@ -830,7 +828,7 @@ function renderCopilotDrawerContent(options: {
           st.turns = st.turns.map((t) => (t.id === turnId ? { ...t, applied: true } : t))
           st.previewTurnId = undefined
           props.onClearGhostDiff?.()
-          props.onApplySpec(nextSpec, 'Apply AI Co-Pilot patch')
+          props.onApplySpec(nextSpec, 'Apply suggested changes')
           rerender()
         },
         onInspect: props.onInspectInPatchModal,
@@ -912,7 +910,7 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
   return () => (
     <DetailDrawer
       title="AI Co-Pilot"
-      subtitle="Generate & validate Stack patches with your own LLM"
+      subtitle="Suggest and check Stack changes with your AI tool"
       onClose={handle.props.onClose}
     >
       {renderCopilotDrawerContent({

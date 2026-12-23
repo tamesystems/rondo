@@ -2,7 +2,8 @@
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
-import { TRUST_MANIFEST_GLOBAL } from '@tamesystems/rondo-host'
+import { TRUST_MANIFEST_GLOBAL, type OrchestrationPayload } from '@tamesystems/rondo-host'
+import { DEFAULT_STACK_CATALOG_CONFIG } from '@tamesystems/rondo-stacks/core'
 
 import { StackPlayerApp } from './App.tsx'
 import { createOfflinePlayerHost } from './dev-mock.ts'
@@ -42,6 +43,8 @@ describe('StackPlayerApp (Mode A)', () => {
     expect(container.textContent).toContain('Sales Order Hold Release')
     expect(container.textContent).toContain('Address Book Name Update')
 
+    expect(container.querySelectorAll('[aria-label^="Filter by"]').length).toBe(0)
+    expect(container.textContent).toContain('Published EnterpriseOne Stacks for your roles')
     const openButtons = [...container.querySelectorAll<HTMLButtonElement>('button')].filter(
       (b) => b.textContent?.trim() === 'Open Stack',
     )
@@ -53,6 +56,50 @@ describe('StackPlayerApp (Mode A)', () => {
 
     expect(container.textContent).toContain('240118')
     expect(container.textContent).toContain('All Stacks')
+    root.dispose()
+  })
+
+  it('shows filters at four visible Stacks and ignores hidden filters when drafts close', async () => {
+    const base = createOfflinePlayerHost()
+    const { stackListForm, stackListOrchestration } = DEFAULT_STACK_CATALOG_CONFIG
+    const rowset = [
+      { id: 'one', category: 'Orders' },
+      { id: 'two', category: 'Orders' },
+      { id: 'three', category: 'Items' },
+      { id: 'four', category: 'Items', status: 'DRAFT', mode: 'MUTATION' },
+    ]
+    const enterpriseOne = {
+      ...base,
+      client: {
+        async invoke(name: string, payload: OrchestrationPayload) {
+          if (name === stackListOrchestration) {
+            return { ServiceRequest1: { [stackListForm]: { data: { gridData: { rowset } } } } }
+          }
+          return base.client.invoke(name, payload)
+        },
+      },
+    }
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(<StackPlayerApp enterpriseOne={enterpriseOne} />)
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+    const click = (label: string) => {
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent?.startsWith(label))!
+        .click()
+      root.flush()
+    }
+    expect(container.querySelectorAll('[aria-label^="Filter by"]')).toHaveLength(0)
+    click('Show drafts')
+    expect(container.querySelectorAll('[aria-label^="Filter by"]')).toHaveLength(2)
+    click('Action')
+    expect(container.textContent).not.toContain('three')
+    click('Hide drafts')
+    expect(container.querySelectorAll('[aria-label^="Filter by"]')).toHaveLength(0)
+    expect(container.textContent).toContain('three')
     root.dispose()
   })
 
