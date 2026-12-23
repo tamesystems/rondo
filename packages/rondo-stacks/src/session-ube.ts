@@ -1,5 +1,6 @@
 import {
   assertNever,
+  describeError,
   downloadUbeReportPdf,
   pollUbeJobStatus,
   type UbeJobStatusResult,
@@ -13,7 +14,108 @@ import { compileUbeSubmitIntent, executeIntent } from './durable-write-capabilit
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 
-// Internal UBE (Batch Application) submission, status polling, and PDF download controller.
+// Internal UBE (Batch Application) submission, bounded status polling, and isolated PDF download controller.
+
+export const DEFAULT_UBE_POLL_MAX_ATTEMPTS = 5
+export const DEFAULT_UBE_POLL_INTERVAL_MS = 1_500
+
+export type UbeTrackedJobStatus =
+  | 'submitted'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'pdf-unavailable'
+
+export interface UbeTrackedJobState {
+  readonly jobNumber: string
+  readonly executionServer: string
+  readonly reportName: string
+  readonly reportVersion: string
+  readonly status: UbeTrackedJobStatus
+  readonly statusCode?: string | undefined
+  readonly pdfFileName?: string | undefined
+  readonly pdfDataUri?: string | undefined
+  readonly pollError?: string | undefined
+  readonly pdfError?: string | undefined
+}
+
+export interface UbePollOptions {
+  readonly maxAttempts?: number | undefined
+  readonly intervalMs?: number | undefined
+  readonly isCurrent?: (() => boolean) | undefined
+  readonly onPoll?: ((polled: UbeJobStatusResult, attempt: number) => void) | undefined
+}
+
+export interface UbePollOutcome {
+  readonly kind: 'completed' | 'failed' | 'running' | 'aborted' | 'poll-error'
+  readonly latest: UbeJobStatusResult | undefined
+  readonly attempts: number
+  readonly error?: string | undefined
+}
+
+export type UbePdfFetchOutcome =
+  | { readonly ok: true; readonly fileName: string; readonly dataUri: string }
+  | { readonly ok: false; readonly error: string }
+
+export function formatUbeStageError(caught: unknown): string {
+  return caught instanceof Error && caught.message.trim() !== ''
+    ? caught.message
+    : describeError(caught)
+}
+
+export function buildUbeTrackedJobState(
+  submitted: UbeSubmitResult,
+  status: UbeTrackedJobStatus,
+  latest?: UbeJobStatusResult,
+  extra?: Partial<UbeTrackedJobState>,
+): UbeTrackedJobState {
+  return {
+    ...extra,
+    jobNumber: submitted.jobNumber,
+    executionServer: latest?.executionServer || submitted.executionServer,
+    reportName: submitted.reportName,
+    reportVersion: submitted.reportVersion,
+    status,
+    ...(latest?.statusCode ? { statusCode: latest.statusCode } : {}),
+  }
+}
+
+export function resolveUbePollNotice(
+  label: string,
+  submitted: UbeSubmitResult,
+  poll: UbePollOutcome,
+) {
+  const server = poll.latest?.executionServer || submitted.executionServer || 'EnterpriseOne'
+  const job = submitted.jobNumber
+  if (poll.kind === 'failed') {
+    const notice = {
+      status: 'failure' as const,
+      headline: `Submitted job ${job} failed in EnterpriseOne`,
+      guidance: `${label} was submitted as job ${job}, then ended in error during EnterpriseOne execution. Check Submitted Jobs (WSJ) before resubmitting.`,
+    }
+    return {
+      jobState: buildUbeTrackedJobState(submitted, 'failed', poll.latest),
+      notice,
+      ok: false,
+    }
+  }
+  const active: UbeTrackedJobStatus =
+    poll.latest?.status === 'waiting' || poll.latest?.status === 'processing'
+      ? 'running'
+      : 'submitted'
+  const isErr = poll.kind === 'poll-error'
+  const headline = isErr
+    ? `Submitted ${label} — status check unavailable`
+    : `Submitted ${label} — job ${job} still running`
+  const guidance = isErr
+    ? `Job ${job} was submitted, but EnterpriseOne status polling failed. Check Submitted Jobs (WSJ) before resubmitting.`
+    : `Job ${job} is still running on ${server}. Check Submitted Jobs (WSJ) before resubmitting.`
+  const notice = { status: 'unknown' as const, headline, guidance, technicalDetail: poll.error }
+  const jobState = buildUbeTrackedJobState(submitted, active, poll.latest, {
+    pollError: poll.error,
+  })
+  return { jobState, notice, ok: true }
+}
 
 function mapUbeSubmitOutcome(submitted: UbeSubmitResult): {
   readonly status: JdeOutcomeStatus
@@ -93,6 +195,63 @@ export async function checkSessionUbeJobStatus(
   return pollUbeJobStatus(e1.client, jobNumber)
 }
 
+async function runPollStep(
+  host: SessionControllerHost,
+  jobNumber: string,
+  latest: UbeJobStatusResult | undefined,
+  attempt: number,
+  isCurrent: () => boolean,
+): Promise<
+  | { readonly done: UbePollOutcome }
+  | { readonly done?: undefined; readonly latest: UbeJobStatusResult }
+> {
+  if (!isCurrent()) {
+    return { done: { kind: 'aborted', latest, attempts: attempt - 1 } }
+  }
+  let result: UbeJobStatusResult | undefined
+  try {
+    result = await checkSessionUbeJobStatus(host, jobNumber)
+  } catch (caught: unknown) {
+    const kind = isCurrent() ? 'poll-error' : 'aborted'
+    return { done: { kind, latest, attempts: attempt, error: formatUbeStageError(caught) } }
+  }
+  if (!isCurrent()) {
+    return { done: { kind: 'aborted', latest, attempts: attempt } }
+  }
+  if (result === undefined) {
+    const error = 'EnterpriseOne connection became unavailable while checking batch job status.'
+    return { done: { kind: 'poll-error', latest, attempts: attempt, error } }
+  }
+  if (result.status === 'done' || result.status === 'error') {
+    const kind = result.status === 'done' ? 'completed' : 'failed'
+    return { done: { kind, latest: result, attempts: attempt } }
+  }
+  return { latest: result }
+}
+
+export async function pollSessionUbeJob(
+  host: SessionControllerHost,
+  jobNumber: string,
+  options?: UbePollOptions,
+): Promise<UbePollOutcome> {
+  const max = Math.max(1, Math.trunc(options?.maxAttempts ?? DEFAULT_UBE_POLL_MAX_ATTEMPTS))
+  const ms = Math.max(0, options?.intervalMs ?? DEFAULT_UBE_POLL_INTERVAL_MS)
+  const isCurrent = options?.isCurrent ?? (() => !host.isDisposed())
+  let latest: UbeJobStatusResult | undefined
+  for (let attempt = 1; attempt <= max; attempt += 1) {
+    const step = await runPollStep(host, jobNumber, latest, attempt, isCurrent)
+    if (step.done !== undefined) {
+      return step.done
+    }
+    latest = step.latest
+    options?.onPoll?.(latest, attempt)
+    if (attempt < max) {
+      await new Promise<void>((resolve) => host.env.setTimeout(resolve, ms))
+    }
+  }
+  return { kind: 'running', latest, attempts: max }
+}
+
 export async function fetchSessionUbePdf(
   host: SessionControllerHost,
   request: {
@@ -107,4 +266,23 @@ export async function fetchSessionUbePdf(
     return undefined
   }
   return downloadUbeReportPdf(e1.client, request)
+}
+
+export async function downloadSessionUbePdf(
+  host: SessionControllerHost,
+  request: Parameters<typeof fetchSessionUbePdf>[1],
+): Promise<UbePdfFetchOutcome> {
+  if (!request.jobNumber.trim() || !request.executionServer.trim()) {
+    const error = 'EnterpriseOne did not return a job number and execution server for PDF download.'
+    return { ok: false, error }
+  }
+  try {
+    const fetched = await fetchSessionUbePdf(host, request)
+    if (fetched === undefined || fetched.bytes.byteLength === 0 || !fetched.dataUri.trim()) {
+      return { ok: false, error: 'EnterpriseOne PDF output is unavailable.' }
+    }
+    return { ok: true, fileName: fetched.fileName, dataUri: fetched.dataUri }
+  } catch (caught: unknown) {
+    return { ok: false, error: formatUbeStageError(caught) }
+  }
 }

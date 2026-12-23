@@ -217,7 +217,7 @@ import {
   syncSessionQueuedTransactions,
   type JournalCommandOptions,
 } from './session-transactions.ts'
-import { checkSessionUbeJobStatus, fetchSessionUbePdf, runSessionUbeReport } from './session-ube.ts'
+import * as ube from './session-ube.ts'
 import type {
   BindingExpr,
   FormFieldSpec,
@@ -2361,12 +2361,12 @@ export class StackSession {
 
   /** Submits a JD Edwards Batch Application (UBE) via AIS `/report/execute.ais`. */
   async runUbeReport(request: UbeSubmitRequest): Promise<UbeSubmitResult | undefined> {
-    return runSessionUbeReport(this.#host, request)
+    return ube.runSessionUbeReport(this.#host, request)
   }
 
   /** Polls `F986110` for the latest status of a submitted UBE job. */
   async checkUbeJobStatus(jobNumber: string): Promise<UbeJobStatusResult | undefined> {
-    return checkSessionUbeJobStatus(this.#host, jobNumber)
+    return ube.checkSessionUbeJobStatus(this.#host, jobNumber)
   }
 
   /** Downloads a completed UBE PDF output with a previewable data URI. */
@@ -2376,7 +2376,7 @@ export class StackSession {
     readonly reportName?: string | undefined
     readonly reportVersion?: string | undefined
   }): Promise<UbePdfDownloadResult | undefined> {
-    return fetchSessionUbePdf(this.#host, request)
+    return ube.fetchSessionUbePdf(this.#host, request)
   }
 
   #trackMetadataHydration<T>(
@@ -5237,6 +5237,7 @@ export class StackSession {
       this.#onChange()
       return false
     }
+    const hasHost = this.#e1?.runUbe !== undefined
     const launched = this.#e1?.runUbe
       ? this.#e1.runUbe({
           ubeId: action.ubeId,
@@ -5260,6 +5261,13 @@ export class StackSession {
           headline: `EnterpriseOne UBE preview (${action.ubeId})`,
           guidance: `${target} requires the EnterpriseOne JAS host (runE1UBE) to launch.`,
         }
+    if (!launched && hasHost) {
+      this.#notice = {
+        status: 'unknown',
+        headline: `Could not confirm launch of ${action.ubeId}`,
+        guidance: `EnterpriseOne did not confirm launching ${target}. Check Submitted Jobs (WSJ) before launching again.`,
+      }
+    }
     this.#onChange()
     return launched
   }
@@ -5296,88 +5304,118 @@ export class StackSession {
     this.#onChange()
   }
 
-  async #maybeFetchUbePdf(
-    action: Extract<StackAction, { type: 'runUbe' }>,
-    jobNumber: string,
-    executionServer: string,
-  ): Promise<{ readonly fileName: string; readonly dataUri: string } | undefined> {
-    if (action.downloadPdf !== true || jobNumber === '' || executionServer === '') {
-      return undefined
-    }
-    const fetched = await this.fetchUbePdf({
-      jobNumber,
-      executionServer,
-      reportName: action.reportName,
-      reportVersion: action.reportVersion,
-    })
-    if (fetched === undefined) {
-      return undefined
-    }
-    this.#activePdfPreview = {
-      fileName: fetched.fileName,
-      dataUri: fetched.dataUri,
-      jobNumber,
-      reportName: action.reportName,
-    }
-    return { fileName: fetched.fileName, dataUri: fetched.dataUri }
-  }
-
-  #recordUbeOutcome(
-    action: Extract<StackAction, { type: 'runUbe' }>,
-    label: string,
-    submitted: UbeSubmitResult,
-    polled: UbeJobStatusResult | undefined,
-    pdf: { readonly fileName: string; readonly dataUri: string } | undefined,
-  ): void {
-    const executionServer = polled?.executionServer || submitted.executionServer
-    const targetKey = action.targetStateKey?.trim() || '__lastUbeReport'
-    this.#state = {
-      ...this.#state,
-      [targetKey]: {
-        jobNumber: submitted.jobNumber,
-        executionServer,
-        reportName: submitted.reportName,
-        reportVersion: submitted.reportVersion,
-        status: polled?.status ?? 'waiting',
-        ...(pdf ? { pdfFileName: pdf.fileName, pdfDataUri: pdf.dataUri } : {}),
-      },
-    }
-    this.#notice = {
-      status: 'success',
-      headline: pdf ? `PDF ready: ${pdf.fileName}` : `Submitted ${label}`,
-      guidance: submitted.jobNumber
-        ? `Job ${submitted.jobNumber} (${polled?.status ?? 'submitted'}).`
-        : `Report ${action.reportName} submitted to JD Edwards.`,
+  #recordUbeOutcome(key: string, jobState: ube.UbeTrackedJobState, notice?: ExecutionNotice): void {
+    this.#state = { ...this.#state, [key]: jobState }
+    if (notice !== undefined) {
+      this.#notice = notice
     }
     this.#onChange()
   }
 
+  async #completeUbeJob(
+    action: Extract<StackAction, { type: 'runUbe' }>,
+    label: string,
+    targetKey: string,
+    submitted: UbeSubmitResult,
+    latest: UbeJobStatusResult | undefined,
+    epochTicket: SessionEpochTicket,
+  ): Promise<boolean> {
+    const executionServer = latest?.executionServer || submitted.executionServer
+    const server = executionServer || 'EnterpriseOne'
+    const job = submitted.jobNumber
+    const completed = ube.buildUbeTrackedJobState(submitted, 'completed', latest)
+    const guidance = `Job ${job} completed on ${server}.`
+    if (action.downloadPdf !== true) {
+      this.#recordUbeOutcome(targetKey, completed, {
+        status: 'success',
+        headline: `Completed ${label}`,
+        guidance,
+      })
+      return true
+    }
+    this.#recordUbeOutcome(targetKey, completed)
+    const pdf = await ube.downloadSessionUbePdf(this.#host, {
+      jobNumber: job,
+      executionServer,
+      reportName: action.reportName,
+      reportVersion: action.reportVersion,
+    })
+    if (!epochTicket.isCurrent()) {
+      return false
+    }
+    if (pdf.ok) {
+      this.#activePdfPreview = {
+        fileName: pdf.fileName,
+        dataUri: pdf.dataUri,
+        jobNumber: job,
+        reportName: action.reportName,
+      }
+      const next = { ...completed, pdfFileName: pdf.fileName, pdfDataUri: pdf.dataUri }
+      this.#recordUbeOutcome(targetKey, next, {
+        status: 'success',
+        headline: `PDF ready: ${pdf.fileName}`,
+        guidance,
+      })
+    } else {
+      const next = { ...completed, status: 'pdf-unavailable' as const, pdfError: pdf.error }
+      const unavailable = `Job ${job} completed on ${server}, but its PDF could not be downloaded. Check Submitted Jobs (WSJ) to retrieve the output.`
+      const notice: ExecutionNotice = {
+        status: 'unknown',
+        headline: `Completed ${label} — PDF unavailable`,
+        guidance: unavailable,
+        technicalDetail: pdf.error,
+      }
+      this.#recordUbeOutcome(targetKey, next, notice)
+    }
+    return true
+  }
+
   async #runUbeAction(action: Extract<StackAction, { type: 'runUbe' }>): Promise<boolean> {
     const label = action.label?.trim() || `${action.reportName} (${action.reportVersion})`
+    const targetKey = action.targetStateKey?.trim() || '__lastUbeReport'
+    const epochTicket = this.#captureEpochTicket()
+    let submitted: UbeSubmitResult | undefined
     try {
-      const submitted = await this.runUbeReport({
+      submitted = await this.runUbeReport({
         reportName: action.reportName,
         reportVersion: action.reportVersion,
       })
-      if (submitted === undefined) {
-        return false
-      }
-      const polled = submitted.jobNumber
-        ? await this.checkUbeJobStatus(submitted.jobNumber).catch(() => undefined)
-        : undefined
-      const executionServer = polled?.executionServer || submitted.executionServer
-      const pdf = await this.#maybeFetchUbePdf(action, submitted.jobNumber, executionServer)
-      this.#recordUbeOutcome(action, label, submitted, polled, pdf)
-      return true
     } catch (caught: unknown) {
-      this.#notice = {
-        status: 'failure',
-        headline: `Could not run ${label}`,
-        guidance: caught instanceof Error ? caught.message : String(caught),
+      if (epochTicket.isCurrent()) {
+        this.#notice = {
+          status: 'failure',
+          headline: `Could not submit ${label}`,
+          guidance: ube.formatUbeStageError(caught),
+        }
+        this.#onChange()
       }
-      this.#onChange()
       return false
     }
+    if (submitted === undefined || !epochTicket.isCurrent()) {
+      return false
+    }
+    this.#recordUbeOutcome(targetKey, ube.buildUbeTrackedJobState(submitted, 'submitted'))
+    const poll = await ube.pollSessionUbeJob(this.#host, submitted.jobNumber, {
+      isCurrent: () => epochTicket.isCurrent(),
+      onPoll: (polled) => {
+        const active = polled.status === 'waiting' || polled.status === 'processing'
+        if (epochTicket.isCurrent() && active) {
+          this.#recordUbeOutcome(
+            targetKey,
+            ube.buildUbeTrackedJobState(submitted, 'running', polled),
+          )
+        }
+      },
+    })
+    if (!epochTicket.isCurrent() || poll.kind === 'aborted') {
+      return false
+    }
+    if (poll.kind === 'completed') {
+      return this.#completeUbeJob(action, label, targetKey, submitted, poll.latest, epochTicket)
+    }
+    const resolved = ube.resolveUbePollNotice(label, submitted, poll)
+    this.#recordUbeOutcome(targetKey, resolved.jobState, resolved.notice)
+    return resolved.ok
   }
 
   #runOpenMessageCenter(): boolean {
