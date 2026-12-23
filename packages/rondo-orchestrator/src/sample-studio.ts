@@ -1102,7 +1102,7 @@ const OFFLINE_METADATA_METHODS: Pick<
     return sample(await this.listComponentTree(family), family)
   },
   async getDependenciesWithCoverage(this: StudioReadClient, type, id) {
-    return sample(await this.getDependencies(type, id), `${type}/${id}`)
+    return sample(await this.getDependencies(type, id), `${type}/${id}`, 'both')
   },
 
   getInputs: async (omw, t) => deriveOfflineInputs(findSample(omw, t)),
@@ -1111,11 +1111,22 @@ const OFFLINE_METADATA_METHODS: Pick<
   getAvailableOutputs: async (m) => deriveOfflineOutputs(m),
 }
 
-function sample<T>(items: readonly T[], scope: string): StudioReadCoverageResult<T> {
+function sample<T>(
+  items: readonly T[],
+  scope: string,
+  direction?: StudioReadCoverageResult<T>['coverage']['direction'],
+): StudioReadCoverageResult<T> {
   const status = items.length ? 'ok' : 'empty'
   return {
     items,
-    coverage: { status, scope, skippedCount: 0, diagnostic: '', provenance: 'sample' },
+    coverage: {
+      status,
+      scope,
+      skippedCount: 0,
+      diagnostic: '',
+      provenance: 'sample',
+      ...(direction !== undefined ? { direction } : {}),
+    },
   }
 }
 

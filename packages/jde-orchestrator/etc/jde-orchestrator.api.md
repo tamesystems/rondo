@@ -1321,6 +1321,8 @@ export interface StudioReadCoverage {
     // (undocumented)
     readonly diagnostic: string;
     // (undocumented)
+    readonly direction?: "forward" | "reverse" | "both" | undefined;
+    // (undocumented)
     readonly provenance: StudioReadProvenance;
     // (undocumented)
     readonly scope: string;

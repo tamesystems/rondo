@@ -1038,12 +1038,26 @@ describe('Studio read coverage', () => {
         coverage: { status: 'malformed', diagnostic: expect.stringMatching(/\S/) },
       })
     }
-    for (const body of [[], { uses: [], usedBy: [] }]) {
-      expect(deps(body)).toMatchObject({
-        items: [],
-        coverage: { status: 'empty', skippedCount: 0 },
-      })
-    }
+    expect(deps([])).toMatchObject({
+      items: [],
+      coverage: { status: 'empty', skippedCount: 0, direction: 'reverse' },
+    })
+    expect(deps({ uses: [], usedBy: [] })).toMatchObject({
+      items: [],
+      coverage: { status: 'empty', skippedCount: 0, direction: 'both' },
+    })
+    expect(deps({ uses: [] })).toMatchObject({
+      items: [],
+      coverage: { status: 'empty', skippedCount: 0, direction: 'forward' },
+    })
+    expect(deps({ usedBy: [] })).toMatchObject({
+      items: [],
+      coverage: { status: 'empty', skippedCount: 0, direction: 'reverse' },
+    })
+    expect(deps([{ id: 'CALLER', typeCode: 'ORCH' }])).toMatchObject({
+      items: [{ omwObjectName: 'CALLER', direction: 'usedBy' }],
+      coverage: { status: 'ok', skippedCount: 0, direction: 'reverse' },
+    })
     expect(deps({ uses: [{}, null, { name: 'A' }], usedBy: [1, { id: 'B' }] })).toMatchObject({
       items: [
         { name: 'A', direction: 'uses' },
@@ -1069,7 +1083,7 @@ describe('Studio read coverage', () => {
     })
     expect(await readStudioDependencies(client, 'ORCH', 'A')).toEqual({
       items: await client.getDependencies('ORCH', 'A'),
-      coverage: { ...coverage, scope: 'ORCH/A', diagnostic: '' },
+      coverage: { ...coverage, scope: 'ORCH/A', diagnostic: '', direction: 'forward' },
     })
   })
 

@@ -607,7 +607,11 @@ class ReadAudit {
       this.malformed ||= Boolean(row['errorMessage'] || row['error'] || row['success'] === false)
     }
   }
-  finish<T>(items: readonly T[], scope: string): StudioReadCoverageResult<T> {
+  finish<T>(
+    items: readonly T[],
+    scope: string,
+    direction?: StudioReadCoverage['direction'],
+  ): StudioReadCoverageResult<T> {
     let status: StudioReadCoverageStatus = items.length ? 'ok' : 'empty'
     if (this.skipped || this.malformed) {
       status = 'malformed'
@@ -616,7 +620,17 @@ class ReadAudit {
     status = this.restricted ? 'denied' : status
     const diagnostic = diagnostics[status]
     const skippedCount = this.skipped
-    return { items, coverage: { scope, status, skippedCount, provenance: 'live', diagnostic } }
+    return {
+      items,
+      coverage: {
+        scope,
+        status,
+        skippedCount,
+        provenance: 'live',
+        diagnostic,
+        ...(direction !== undefined ? { direction } : {}),
+      },
+    }
   }
 }
 
@@ -756,6 +770,24 @@ export function parseStudioDependencies(payload: unknown): readonly UdoDependenc
   return parseStudioDependenciesWithCoverage(payload).items
 }
 
+function resolveDependencyDirection(
+  items: readonly UdoDependencyRef[],
+  hasForwardKey: boolean,
+  hasReverseKey: boolean,
+): StudioReadCoverage['direction'] {
+  const hasUses = items.some((item) => item.direction === 'uses')
+  const hasUsedBy = items.some((item) => item.direction === 'usedBy')
+  const coversForward = hasUses || (hasForwardKey && !hasUsedBy)
+  const coversReverse = hasReverseKey || hasUsedBy
+  if (coversForward && coversReverse) {
+    return 'both'
+  }
+  if (coversForward) {
+    return 'forward'
+  }
+  return coversReverse ? 'reverse' : undefined
+}
+
 /** @public */
 export function parseStudioDependenciesWithCoverage(
   payload: unknown,
@@ -764,7 +796,13 @@ export function parseStudioDependenciesWithCoverage(
   const audit = new ReadAudit()
   audit.inspect(payload)
   if (!isPlainRecord(payload)) {
-    return audit.finish(collectDependencyList(audit, payload), scope)
+    const items = collectDependencyList(audit, payload)
+    // Live Studio `/udo/dependencies` returns a bare array of reverse references (where-used),
+    // so an empty `[]` confirms zero callers rather than zero outgoing dependencies.
+    const direction = Array.isArray(payload)
+      ? resolveDependencyDirection(items, false, items.length === 0)
+      : undefined
+    return audit.finish(items, scope, direction)
   }
   const keys = ['uses', 'dependencies', 'children', 'dependents', 'usedBy', 'parents'].filter(
     (key) => key in payload,
@@ -775,7 +813,12 @@ export function parseStudioDependenciesWithCoverage(
     const direction = reverse ? 'usedBy' : undefined
     return collectDependencyList(audit, payload[key], key === 'uses' ? 'uses' : direction)
   })
-  return audit.finish(items, scope)
+  const hasForwardKey = keys.some((key) => ['uses', 'dependencies', 'children'].includes(key))
+  const hasReverseKey = keys.some((key) => ['dependents', 'usedBy', 'parents'].includes(key))
+  const direction = keys.length
+    ? resolveDependencyDirection(items, hasForwardKey, hasReverseKey)
+    : undefined
+  return audit.finish(items, scope, direction)
 }
 
 async function readCovered<T>(

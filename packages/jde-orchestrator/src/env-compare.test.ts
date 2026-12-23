@@ -7,6 +7,7 @@ import {
   type UdoDependencyRef,
   type UdoSnapshotRecord,
 } from './index.ts'
+import { createStudioReadClient } from './studio.ts'
 
 function createMemoryEnvSource(
   environment: string,
@@ -569,6 +570,64 @@ describe('bidirectional promotion coverage', () => {
     }
   })
 
+  it('blocks empty reverse-only live dependency coverage for a top-level orchestration with missing outgoing form request', async () => {
+    const topMeta = {
+      name: 'ORCH_TopLevel',
+      orchestrationSteps: [{ type: 'FormRequest', omwObjectName: 'SREQ_MISSING_IN_PY' }],
+    }
+    const makeLive = (environment: string, includeForm: boolean) =>
+      createStudioReadClient({
+        session: {
+          endpoint: 'https://ais.example.test',
+          token: 'tok',
+          username: 'JDE',
+          environment,
+          role: '*ALL',
+        },
+        fetch: async (url) => {
+          const path = String(url)
+          if (path.includes('/udo/dependencies/')) {
+            // Live 9.2.26.2 returns bare [] when a top-level orchestration has zero callers.
+            return new Response('[]', { status: 200 })
+          }
+          if (path.endsWith('/ORCH/ORCH_TOP')) {
+            return Response.json({
+              omwObjectName: 'ORCH_TOP',
+              name: 'ORCH_TopLevel',
+              udoType: 'ORCH',
+              group: 'Shared',
+              metaData: JSON.stringify(topMeta),
+            })
+          }
+          if (includeForm && path.endsWith('/SREQ/SREQ_MISSING_IN_PY')) {
+            return Response.json({
+              omwObjectName: 'SREQ_MISSING_IN_PY',
+              name: 'SREQ_Missing',
+              udoType: 'SREQ',
+              group: 'Shared',
+              metaData: JSON.stringify({ name: 'SREQ_Missing' }),
+            })
+          }
+          return new Response(JSON.stringify({ message: 'Not found' }), { status: 404 })
+        },
+      })
+    const report = await compareEnvironmentClosure({
+      sourceClient: makeLive('JDV920', true),
+      targetClient: makeLive('JPY920', false),
+      rootUdoType: 'ORCH',
+      rootOmwObjectName: 'ORCH_TOP',
+    })
+    expect(report.readyToPromote).toBe(false)
+    expect(report.truncated).toBe(true)
+    expect(report.hazards).toContainEqual({
+      severity: 'error',
+      code: 'ENV_REVERSE_ONLY',
+      udoName: 'ORCH_TOP',
+      message:
+        'JDV920 returned only callers for ORCH:ORCH_TOP. Check which objects it uses before promotion.',
+    })
+  })
+
   it('blocks incomplete covered reads on either side while retaining reported dependencies', async () => {
     for (const side of ['sourceClient', 'targetClient']) {
       for (const status of ['truncated', 'denied', 'malformed'] as const) {
@@ -583,6 +642,7 @@ describe('bidirectional promotion coverage', () => {
                 provenance: 'live',
                 skippedCount: 0,
                 diagnostic: '',
+                direction: 'forward',
               },
             }
           },

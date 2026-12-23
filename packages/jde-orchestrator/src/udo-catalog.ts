@@ -455,6 +455,7 @@ export interface StudioReadCoverage {
   readonly diagnostic: string
   readonly scope: string
   readonly provenance: StudioReadProvenance
+  readonly direction?: 'forward' | 'reverse' | 'both' | undefined
 }
 /** @public */
 export interface StudioReadCoverageResult<T> {

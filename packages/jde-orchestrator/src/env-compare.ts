@@ -428,6 +428,21 @@ interface Traversal {
   edges: number
 }
 
+function reverseOnlyHazard(environment: string, node: Identity): EnvDriftHazard {
+  return failure(
+    node,
+    'ENV_REVERSE_ONLY',
+    `${environment} returned only callers for ${objectKey(node)}. Check which objects it uses before promotion.`,
+  )
+}
+
+function hasReverseOnlyItems(
+  items: readonly UdoDependencyRef[],
+  direction: StudioReadCoverage['direction'],
+): boolean {
+  return direction !== 'both' && items.length > 0 && items.every((d) => d.direction !== 'uses')
+}
+
 async function readDependencies(
   client: EnvCompareSource,
   node: Identity,
@@ -436,7 +451,11 @@ async function readDependencies(
   const type = node.udoType as StudioUdoType
   try {
     if (!client.getDependenciesWithCoverage) {
-      return await client.getDependencies(type, node.omwObjectName)
+      const items = await client.getDependencies(type, node.omwObjectName)
+      if (hasReverseOnlyItems(items, undefined)) {
+        incomplete(reverseOnlyHazard(client.environment, node))
+      }
+      return items
     }
     const { items, coverage } = await client.getDependenciesWithCoverage(type, node.omwObjectName)
     if (coverage.status !== 'ok' && coverage.status !== 'empty') {
@@ -448,6 +467,13 @@ async function readDependencies(
           `Dependency coverage for ${objectKey(node)} in ${client.environment}${origin} is ${coverage.status}. Check the remaining dependencies before promotion.`,
         ),
       )
+      return items
+    }
+    if (
+      (coverage.direction !== 'forward' && coverage.direction !== 'both') ||
+      hasReverseOnlyItems(items, coverage.direction)
+    ) {
+      incomplete(reverseOnlyHazard(client.environment, node))
     }
     return items
   } catch {
@@ -480,7 +506,6 @@ async function collectClosureNodes(
   }
   for (const node of queue) {
     const deps = await readDependencies(client, node, incomplete)
-    let hasForward = false
     for (const dep of deps) {
       if (++traversal.edges > MAX_EDGES) {
         incomplete(limitReached(node, 'dependency'))
@@ -489,7 +514,6 @@ async function collectClosureNodes(
       if (dep.direction !== 'uses') {
         continue
       }
-      hasForward = true
       const key = objectKey(dep)
       if (visited.has(key)) {
         continue
@@ -502,15 +526,6 @@ async function collectClosureNodes(
       visited.add(key)
       nodes.set(key, dep)
       queue.push({ udoType: dep.udoType, omwObjectName: dep.omwObjectName, depth: node.depth + 1 })
-    }
-    if (deps.length && !hasForward) {
-      incomplete(
-        failure(
-          node,
-          'ENV_REVERSE_ONLY',
-          `${client.environment} returned only callers for ${objectKey(node)}. Check which objects it uses before promotion.`,
-        ),
-      )
     }
   }
   return visited
