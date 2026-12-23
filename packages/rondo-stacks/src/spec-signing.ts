@@ -324,8 +324,14 @@ function verifyV2Ed25519Envelope(
  */
 export async function verifySignedStackEnvelope(
   raw: unknown,
-  options: VerifyStackEnvelopeOptions = {},
+  options: VerifyStackEnvelopeOptions,
 ): Promise<VerifyStackEnvelopeResult> {
+  if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+    return {
+      ok: false,
+      error: 'Stack signature verification requires explicit verification options.',
+    }
+  }
   const allowedError = allowedEnvironmentError(options)
   if (allowedError !== undefined) {
     return { ok: false, error: allowedError }

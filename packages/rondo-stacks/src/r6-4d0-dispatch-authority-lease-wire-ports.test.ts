@@ -15,7 +15,6 @@ import {
 } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
 import {
   compileOrchestrationWriteIntent,
   executeIntent,
@@ -25,6 +24,7 @@ import { compileBindingWriteIntent, invokeMutation } from './invoke-binding.ts'
 import { publishJdeStackSpec, rollbackJdeStackVersion } from './jde-catalog.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import type { MutationBinding, StackSpec } from './spec.ts'
+import { createMemoryStackRuntimeEnv } from './testing.ts'
 import { toReadOnlyClient } from './transport-ports.ts'
 
 function createDeferred<T = void>() {

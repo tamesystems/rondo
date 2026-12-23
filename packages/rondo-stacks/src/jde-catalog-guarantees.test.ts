@@ -11,7 +11,11 @@ import {
   type PublishStackOptions,
   type RollbackStackOptions,
 } from './jde-catalog.ts'
-import { generateEd25519SigningKeyPair, verifySignedStackEnvelope } from './spec-signing.ts'
+import {
+  generateEd25519SigningKeyPair,
+  signStackSpecEd25519,
+  verifySignedStackEnvelope,
+} from './spec-signing.ts'
 import type { StackSpec } from './spec.ts'
 import { createMemoryStackRuntimeEnv } from './testing.ts'
 
@@ -379,5 +383,100 @@ describe('Studio catalog publish/rollback guarantees (R9-B)', () => {
     expect(
       backend.calls.some((call) => call.name === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration),
     ).toBe(false)
+  })
+
+  it('requires CatalogJournalPort on PublishStackOptions and RollbackStackOptions at compile time while failing closed at runtime', async () => {
+    const backend = createCatalogBackend()
+
+    const publishMissingBoth = await publishJdeStackSpec(
+      backend.client,
+      SPEC,
+      // @ts-expect-error CatalogJournalPort requires env or journalStore on PublishStackOptions
+      {
+        category: 'Operations',
+        role: '*ALL',
+        version: '1.0.0',
+        environment: 'JDV920',
+        reviewedLiveText: null,
+      },
+    )
+    expect(publishMissingBoth.status).toBe('failure')
+    expect(publishMissingBoth.message).toMatch(/durable/i)
+
+    const publishUndefinedBoth = await publishJdeStackSpec(
+      backend.client,
+      SPEC,
+      // @ts-expect-error CatalogJournalPort rejects omitting both ports as undefined
+      {
+        category: 'Operations',
+        role: '*ALL',
+        version: '1.0.0',
+        environment: 'JDV920',
+        env: undefined,
+        journalStore: undefined,
+        reviewedLiveText: null,
+      },
+    )
+    expect(publishUndefinedBoth.status).toBe('failure')
+    expect(publishUndefinedBoth.message).toMatch(/durable/i)
+
+    const rollbackMissingBoth = await rollbackJdeStackVersion(
+      backend.client,
+      // @ts-expect-error CatalogJournalPort requires env or journalStore on RollbackStackOptions
+      {
+        stackId: SPEC.meta.id,
+        targetVersion: '1.0.0',
+        environment: 'JDV920',
+        reviewedLiveText: null,
+      },
+    )
+    expect(rollbackMissingBoth.status).toBe('failure')
+    expect(rollbackMissingBoth.message).toMatch(/durable/i)
+
+    const rollbackUndefinedBoth = await rollbackJdeStackVersion(
+      backend.client,
+      // @ts-expect-error CatalogJournalPort rejects omitting both ports as undefined
+      {
+        stackId: SPEC.meta.id,
+        targetVersion: '1.0.0',
+        environment: 'JDV920',
+        env: undefined,
+        journalStore: undefined,
+        reviewedLiveText: null,
+      },
+    )
+    expect(rollbackUndefinedBoth.status).toBe('failure')
+    expect(rollbackUndefinedBoth.message).toMatch(/durable/i)
+    expect(backend.calls).toHaveLength(0)
+  })
+
+  it('requires VerifyStackEnvelopeOptions on verifySignedStackEnvelope at compile time while failing closed at runtime', async () => {
+    const keys = generateEd25519SigningKeyPair()
+    const signedEnvelope = signStackSpecEd25519(SPEC, {
+      privateKeyHex: keys.privateKeyHex,
+      keyId: 'studio-key',
+      version: '1.0.0',
+      environment: 'JPD920',
+    })
+
+    // @ts-expect-error verifySignedStackEnvelope requires explicit options argument
+    const omittedUnsigned = await verifySignedStackEnvelope(SPEC)
+    expect(omittedUnsigned.ok).toBe(false)
+
+    // @ts-expect-error verifySignedStackEnvelope requires explicit options argument
+    const omittedSigned = await verifySignedStackEnvelope(signedEnvelope)
+    expect(omittedSigned.ok).toBe(false)
+
+    for (const options of [
+      {},
+      { environment: '' },
+      { environment: 'CUSTOM920' },
+      { environment: 'JPD920' },
+    ]) {
+      const unsignedRes = await verifySignedStackEnvelope(SPEC, options)
+      expect(unsignedRes.ok).toBe(false)
+      const unverifiedRes = await verifySignedStackEnvelope(signedEnvelope, options)
+      expect(unverifiedRes.ok).toBe(false)
+    }
   })
 })

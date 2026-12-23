@@ -74,7 +74,22 @@ export const DEFAULT_STACK_CATALOG_CONFIG: StackCatalogConfig = {
   rollbackOrchestration: 'E1STACKS_ORCH_ROLLBACK',
 }
 
-export interface PublishStackOptions {
+/** Durable journal port required for catalog publish and rollback single-flight claims. */
+export type CatalogJournalPort =
+  | {
+      /** Runtime environment whose durable journal store records the catalog claim. */
+      readonly env: StackRuntimeEnv
+      /** Optional explicit durable `JournalStore` override for catalog claim/single-flight control. */
+      readonly journalStore?: JournalStore | undefined
+    }
+  | {
+      /** Optional runtime environment providing target identity, clock, and durability policy. */
+      readonly env?: StackRuntimeEnv | undefined
+      /** Explicit durable `JournalStore` for catalog claim/single-flight control. */
+      readonly journalStore: JournalStore
+    }
+
+interface PublishStackBaseOptions {
   readonly category: string
   readonly role: string
   readonly version?: string | undefined
@@ -83,10 +98,6 @@ export interface PublishStackOptions {
   readonly notes?: string | undefined
   readonly signing?: StackSigningConfig | undefined
   readonly orchestrationName?: string | undefined
-  /** Optional runtime environment whose durable journal store records the publish claim. */
-  readonly env?: StackRuntimeEnv | undefined
-  /** Optional explicit durable `JournalStore` override for publish claim/single-flight control. */
-  readonly journalStore?: JournalStore | undefined
   /** Optional synchronous admission predicate checked right before transport handoff. */
   readonly admit?: (() => boolean) | undefined
   /** Optional displayed execution envelope expected by the operator command. */
@@ -97,16 +108,14 @@ export interface PublishStackOptions {
   readonly reviewedLiveText: string | null
 }
 
-export interface RollbackStackOptions {
+export type PublishStackOptions = PublishStackBaseOptions & CatalogJournalPort
+
+interface RollbackStackBaseOptions {
   readonly stackId: string
   readonly targetVersion: string
   readonly reason?: string | undefined
   readonly environment?: string | undefined
   readonly orchestrationName?: string | undefined
-  /** Optional runtime environment whose durable journal store records the rollback claim. */
-  readonly env?: StackRuntimeEnv | undefined
-  /** Optional explicit durable `JournalStore` override for rollback claim/single-flight control. */
-  readonly journalStore?: JournalStore | undefined
   /** Optional synchronous admission predicate checked right before transport handoff. */
   readonly admit?: (() => boolean) | undefined
   /** Optional displayed execution envelope expected by the operator command. */
@@ -116,6 +125,8 @@ export interface RollbackStackOptions {
   /** Exact raw live Stack text reviewed by the operator, or null when reviewed as absent. */
   readonly reviewedLiveText: string | null
 }
+
+export type RollbackStackOptions = RollbackStackBaseOptions & CatalogJournalPort
 
 export interface LoadedJdeStackRevision {
   readonly present: boolean
@@ -371,7 +382,7 @@ async function verifyCatalogRevision(
   mediaObjectKey: string,
   verifyOptions?: VerifyStackEnvelopeOptions,
 ): Promise<LoadedJdeStackSpec> {
-  const verified = await verifySignedStackEnvelope(raw, verifyOptions)
+  const verified = await verifySignedStackEnvelope(raw, verifyOptions ?? { requireSignature: true })
   if (!verified.ok) {
     throw new Error(`Stack definition "${mediaObjectKey}" failed verification: ${verified.error}`)
   }

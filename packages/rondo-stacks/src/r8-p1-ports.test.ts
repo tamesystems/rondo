@@ -7,6 +7,7 @@ import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { resolveBlobStore, type StackBlobStore } from './blob-store.ts'
+import * as bulkRecoveryModule from './bulk-recovery.ts'
 import {
   holdStackBulkLock,
   inspectMutationCheckpointSync,
@@ -79,6 +80,9 @@ describe('R8 P1 / R10.3: rondo-stacks testing barrel and fail-closed ports', () 
     expect(Reflect.get(indexBarrel, 'createMemoryBlobStore')).toBeUndefined()
     expect(Reflect.get(coreBarrel, 'createMemoryCasKv')).toBeUndefined()
     expect(Reflect.get(indexBarrel, 'createMemoryCasKv')).toBeUndefined()
+    expect(Reflect.get(coreBarrel, 'createMemoryStackRuntimeEnv')).toBeUndefined()
+    expect(Reflect.get(indexBarrel, 'createMemoryStackRuntimeEnv')).toBeUndefined()
+    expect(Reflect.get(bulkRecoveryModule, 'createMemoryStackRuntimeEnv')).toBeUndefined()
 
     const createMemoryBlobStoreFn = Reflect.get(testingBarrel, 'createMemoryBlobStore') as
       | (() => StackBlobStore)

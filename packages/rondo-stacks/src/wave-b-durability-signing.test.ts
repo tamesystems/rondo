@@ -323,7 +323,7 @@ describe('Wave B: unified fail-closed writes, host JournalStore fallback & Ed255
     expect(unknownKeyRes.ok).toBe(false)
 
     // Without pinned keys and an empty/unknown environment, verification fails closed.
-    const unverifiedRes = await verifySignedStackEnvelope(envelopeV2)
+    const unverifiedRes = await verifySignedStackEnvelope(envelopeV2, {})
     expect(unverifiedRes.ok).toBe(false)
 
     // Only an explicitly named DV/PY environment may unwrap a v2 envelope as signed: false.

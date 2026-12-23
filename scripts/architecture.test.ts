@@ -5457,3 +5457,88 @@ it('enforces R8-P1 static reachability gate keeping /testing and memory port hel
     await rm(fixtureRoot, { recursive: true, force: true })
   }
 })
+
+function collectForbiddenMemoryEnvReexports(
+  file: string,
+  sourceText: string,
+  stmt: EstreeNode,
+): string[] {
+  const specs = Array.isArray(stmt.specifiers) ? stmt.specifiers : []
+  const violations: string[] = []
+  for (const spec of specs) {
+    if (!isEstreeNode(spec)) {
+      continue
+    }
+    if (
+      readIdentifierName(spec.local) === 'createMemoryStackRuntimeEnv' ||
+      readIdentifierName(spec.exported) === 'createMemoryStackRuntimeEnv'
+    ) {
+      violations.push(
+        `${file}:${nodeLine(sourceText, stmt)}: re-exports forbidden memory helper "createMemoryStackRuntimeEnv"`,
+      )
+    }
+  }
+  return violations
+}
+
+function collectMemoryStackRuntimeEnvBarrelViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source for createMemoryStackRuntimeEnv barrel check`]
+  }
+  const violations: string[] = []
+  if (collectDeclaredNamesInAst(program).has('createMemoryStackRuntimeEnv')) {
+    violations.push(`${file}: declares forbidden memory helper "createMemoryStackRuntimeEnv"`)
+  }
+  for (const stmt of programBody(program)) {
+    if (stmt.type !== 'ExportNamedDeclaration') {
+      continue
+    }
+    if (isEstreeNode(stmt.source)) {
+      violations.push(...collectForbiddenMemoryEnvReexports(file, sourceText, stmt))
+    } else if (collectDeclaredExportNames(stmt).includes('createMemoryStackRuntimeEnv')) {
+      violations.push(
+        `${file}:${nodeLine(sourceText, stmt)}: exports forbidden memory helper "createMemoryStackRuntimeEnv"`,
+      )
+    }
+  }
+  return violations
+}
+
+it('bans createMemoryStackRuntimeEnv declarations and exports in rondo-stacks production barrels', () => {
+  const barrelFiles = [
+    'packages/rondo-stacks/src/bulk-recovery.ts',
+    'packages/rondo-stacks/src/core.ts',
+    'packages/rondo-stacks/src/index.ts',
+  ] as const
+  const violations = barrelFiles.flatMap((file) => {
+    const { sourceText, program } = parseFileCached(file)
+    return collectMemoryStackRuntimeEnvBarrelViolations(file, sourceText, program)
+  })
+  expect(violations).toEqual([])
+
+  // Negative controls: declaration and re-export are caught
+  expect(
+    collectMemoryStackRuntimeEnvBarrelViolations(
+      'packages/rondo-stacks/src/bulk-recovery.ts',
+      'export function createMemoryStackRuntimeEnv() { return {} }\n',
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/declares forbidden memory helper "createMemoryStackRuntimeEnv"/),
+      expect.stringMatching(/exports forbidden memory helper "createMemoryStackRuntimeEnv"/),
+    ]),
+  )
+  expect(
+    collectMemoryStackRuntimeEnvBarrelViolations(
+      'packages/rondo-stacks/src/core.ts',
+      "export { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'\n",
+    ),
+  ).toEqual([
+    expect.stringMatching(/re-exports forbidden memory helper "createMemoryStackRuntimeEnv"/),
+  ])
+})

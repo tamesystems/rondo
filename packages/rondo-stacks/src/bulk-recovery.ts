@@ -250,38 +250,6 @@ export function requireStackEffectMode(env: StackRuntimeEnv): StackEffectMode {
   return mode
 }
 
-/** Creates an in-memory `StackRuntimeEnv` with durable-compatible key/value storage for tests or headless runs. */
-export function createMemoryStackRuntimeEnv(
-  ownerId: string | undefined,
-  options: {
-    readonly mutationDurability?: StackMutationDurabilityPolicy | undefined
-    readonly effectMode: StackEffectMode
-  },
-): StackRuntimeEnv {
-  nextOwnerSeq += 1
-  const data = new Map<string, string>()
-  const storage: StackStorage = {
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value)
-    },
-    removeItem: (key) => {
-      data.delete(key)
-    },
-    keys: () => Array.from(data.keys()),
-  }
-  return {
-    ownerId: ownerId ?? `mem-${nextOwnerSeq}`,
-    now: () => Date.now(),
-    locks: () => undefined,
-    storage: () => storage,
-    mutationDurability: options.mutationDurability ?? 'accept-best-effort',
-    effectMode: options.effectMode,
-    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
-    clearTimeout: (handle) => globalThis.clearTimeout(handle),
-  }
-}
-
 /** Creates a browser-backed runtime environment with a distinct frame owner ID and explicit effect mode. */
 export function defaultStackRuntimeEnv(
   ownerId: string | undefined,

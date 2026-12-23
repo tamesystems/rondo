@@ -4,10 +4,10 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import {
   buildSessionExecutionEnvelope,
-  createMemoryStackRuntimeEnv,
   createStackMutationJournalStore,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
+import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 import { buildStudioQuickPublishOptions, type StudioQuickPublishForm } from './quick-publish.ts'
 
