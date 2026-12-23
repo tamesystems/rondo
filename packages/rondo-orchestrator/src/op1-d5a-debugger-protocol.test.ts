@@ -51,6 +51,7 @@ async function admit(environment = 'JDV920', suite = false) {
     { enterpriseOne, discoveredOrchestrations },
     {
       doc,
+      policy: { allowNonDevEnvironments: environment === 'JPD920' },
       target: {
         omwObjectName: doc.omwObjectName,
         orchestrationName: doc.name,

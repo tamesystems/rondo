@@ -448,7 +448,14 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
                 {res?.skipReason ? <div mix={mutedText}>{res.skipReason}</div> : null}
                 {res && !res.skipReason ? (
                   <div mix={mutedText}>
-                    {res.assertions.map((a) => `${a.passed ? '✓' : '✗'} ${a.message}`).join(' · ')}
+                    {res.assertions
+                      .map((a) => {
+                        if (a.skipped) {
+                          return `– ${a.message}`
+                        }
+                        return `${a.passed ? '✓' : '✗'} ${a.message}`
+                      })
+                      .join(' · ')}
                   </div>
                 ) : null}
               </div>

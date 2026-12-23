@@ -128,6 +128,7 @@ export function blockLiveRun(
 export async function startLiveDebug(
   dispatch: LiveDispatchPort,
   payload: Readonly<Record<string, unknown>>,
+  policy?: LiveExecutionRequest['policy'],
 ) {
   const { st, doc, enterpriseOne, ticket, isTicketStillValid } = dispatch
   const session = st.debugSession()
@@ -135,12 +136,15 @@ export async function startLiveDebug(
     blockLiveRun(st)
     return
   }
-  const ticketGuard = createLiveDebugTicketGuard(enterpriseOne, ticket, { isTicketStillValid })
+  const ticketGuard = createLiveDebugTicketGuard(enterpriseOne, ticket, {
+    isTicketStillValid,
+    policy,
+  })
   // A reviewed draft can differ from the deployed definition, including its step order.
   const stepIndex = foldStepIdentity(st.doc.stepIdentity, []).index
   const controller = createDurableLiveDebugController(
     { doc, stepIndex },
-    { session, readLiveSession: () => st.debugSession(), ticketGuard },
+    { session, readLiveSession: () => st.debugSession(), ticketGuard, policy },
   )
   for (const key of st.debugController?.getSnapshot().breakpoints ?? []) {
     const next = controller.toggleBreakpoint(key)
@@ -384,7 +388,7 @@ export async function dispatchAdmittedLiveRequest(
   if ('cases' in request) {
     await runConfirmedLiveSuite(dispatch, request.cases)
   } else if (action === 'debug') {
-    await startLiveDebug(dispatch, request.payload)
+    await startLiveDebug(dispatch, request.payload, request.policy)
   } else {
     await runLiveOrchestrationCall(dispatch, request.payload)
   }

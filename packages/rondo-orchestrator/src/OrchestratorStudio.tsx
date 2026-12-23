@@ -185,11 +185,16 @@ import {
   type StudioReadSession,
   type StudioSingleUdoResponse,
 } from './studio-client.ts'
-import { createOfflineStudioWriteClient, type StudioWriteClient } from './studio-write-client.ts'
+import {
+  createOfflineStudioWriteClient,
+  type StudioWriteClient,
+  type StudioWritePolicy,
+} from './studio-write-client.ts'
 import { buildToolsLauncherMenu } from './tools-launcher.ts'
 import {
   executionOrigin,
   generateDefaultTestSuite,
+  liveEnvironmentBlock,
   runTestSuiteDryRun,
   type ExecutionPreflightDecision,
   type ExecutionTargetBinding,
@@ -253,6 +258,7 @@ import {
 } from './workbench-doc.ts'
 
 export interface OrchestratorStudioProps {
+  readonly writePolicy?: StudioWritePolicy | undefined
   /** Whether the Orchestrator view is currently visible (when mounted in a keep-alive container). */
   readonly active?: boolean | undefined
   readonly studioDebugSession?: StudioReadSession | undefined
@@ -387,6 +393,7 @@ interface ConnectionScope {
   riskLoading: boolean
   pendingLiveAction?: PendingLiveAction | undefined
   readonly liveConnection: () => EnterpriseOne | undefined
+  readonly writePolicy: () => StudioWritePolicy | undefined
   lastLiveRun?: SanitizedGoldenFixture | undefined
   dependencies: readonly UdoDependencyRef[]
   payloadText: string
@@ -1416,6 +1423,7 @@ function currentLiveRequest(
   const common = {
     doc,
     target,
+    policy: st.writePolicy(),
     resolvedComponents: snapshot.resolvedByScopeKey,
     deploymentScope: snapshot.scope,
   }
@@ -2788,11 +2796,16 @@ function renderTestStudioTab(options: {
   const hasRecordedLiveRun =
     st.lastLiveRun?.omwObjectName === original.omwObjectName &&
     st.lastLiveRun.orchestration === original.name
-  const canRunLive = props.enterpriseOne !== undefined && client.mode === 'live'
+  const connected = props.enterpriseOne !== undefined && client.mode === 'live'
+  const block = connected
+    ? liveEnvironmentBlock(riskAssessment, client.environment, props.writePolicy)
+    : undefined
+  const canRunLive = connected && !block
   const keyMap = stepNodeKeyMap(draft, doc.stepIndex)
   const testRun = testRunPresentation(st, doc)
   return (
     <div mix={centerStack}>
+      {block ? <Banner tone="warning" headline="Live execution blocked" guidance={block} /> : null}
       {renderContractTesterTab({
         doc: draft,
         analysis,
@@ -4474,6 +4487,7 @@ function createConnectionScope(
   docLoadId: number,
   isAlive: () => boolean,
   liveConnection: () => EnterpriseOne | undefined,
+  writePolicy: ConnectionScope['writePolicy'],
   debugSession: ConnectionScope['debugSession'],
   draftCasKv: CasKv | undefined,
 ): ConnectionScope {
@@ -4483,6 +4497,7 @@ function createConnectionScope(
     docLoadId,
     isAlive,
     liveConnection,
+    writePolicy,
     debugSession,
     draftStore: createScopedDraftCasStore(draftCasKv ?? DEFAULT_DRAFT_CAS_KV),
     debugMode: 'local',
@@ -5051,6 +5066,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
         (activeState?.docLoadId ?? 0) + 1,
         () => !handle.signal.aborted && activeSessionId === sessionId,
         liveConnection,
+        () => handle.props.writePolicy,
         () =>
           client.mode === 'live' && liveConnection() ? handle.props.studioDebugSession : undefined,
         props.draftCasKv,

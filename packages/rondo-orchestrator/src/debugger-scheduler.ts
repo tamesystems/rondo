@@ -23,7 +23,7 @@ import type { OrchestrationDocument } from './graph-ir.ts'
 import { validateAndSimulateContract, type DryRunTraceStep } from './impact.ts'
 import type { StepIndex, StepKey } from './step-index.ts'
 import { STUDIO_AUTH_DEVICE, type StudioReadSession } from './studio-client.ts'
-import type { StudioWritePolicy } from './studio-write-client.ts'
+import { isWriteAllowedEnvironment, type StudioWritePolicy } from './studio-write-client.ts'
 import {
   assertDebugEnvironment,
   claimDebugSession,
@@ -900,12 +900,84 @@ export function toggleSchedulerJobStatus(
   })
 }
 
+const SCHEDULER_UNCONFIRMED =
+  'JD Edwards did not confirm the schedule change. Check the job status before trying again.'
+
+function assertNoSchedulerFailure(reply: Record<string, unknown>, statuses: readonly string[]) {
+  const errors = reply.errors
+  if (
+    reply.error ||
+    reply.errorMessage ||
+    reply.jde__error ||
+    (Array.isArray(errors) ? errors.length > 0 : errors) ||
+    reply.success === false ||
+    statuses.some((value) => ['ERROR', 'FAILURE', 'FAILED'].includes(value))
+  ) {
+    throw new Error('JD Edwards reported an error for the schedule change. Check the job status.')
+  }
+}
+
+const schedulerAcks = {
+  pause: { flag: 'stopped', opposite: 'started', states: ['STOPPED', 'PAUSED'] },
+  resume: { flag: 'started', opposite: 'stopped', states: ['STARTED', 'SCHEDULED'] },
+}
+
+function checkSchedulerAck(
+  reply: Record<string, unknown>,
+  jobName: string,
+  action: 'pause' | 'resume',
+): boolean {
+  const statuses = ['status', 'jde__status']
+    .filter((key) => Object.hasOwn(reply, key))
+    .map((key) => firstStr(reply, [key]).toUpperCase())
+  assertNoSchedulerFailure(reply, statuses)
+  const { flag, opposite, states } = schedulerAcks[action]
+  if (
+    (reply.jobName !== undefined && reply.jobName !== jobName) ||
+    reply[flag] === false ||
+    reply[opposite] === true ||
+    statuses.some((value) => !['SUCCESS', 'OK', ...states].includes(value))
+  ) {
+    throw new OutcomeUnknownError(SCHEDULER_UNCONFIRMED)
+  }
+  return statuses.length > 0 || reply.success === true || reply[flag] === true
+}
+
+async function verifySchedulerReply(res: Response, jobName: string, action: 'pause' | 'resume') {
+  let reply: unknown
+  try {
+    reply = await res.json()
+  } catch (cause) {
+    throw new OutcomeUnknownError(SCHEDULER_UNCONFIRMED, { cause })
+  }
+  if (!isPlainRecord(reply)) {
+    throw new OutcomeUnknownError(SCHEDULER_UNCONFIRMED)
+  }
+  const acknowledged = checkSchedulerAck(reply, jobName, action)
+  if (reply.job !== undefined) {
+    if (
+      isPlainRecord(reply.job) &&
+      reply.job.jobName === jobName &&
+      checkSchedulerAck(reply.job, jobName, action)
+    ) {
+      return
+    }
+  } else if (acknowledged) {
+    return
+  }
+  throw new OutcomeUnknownError(SCHEDULER_UNCONFIRMED)
+}
+
 /** Sends a live pause (`stopJob`) or resume (`startJob`) command to AIS Scheduler v2. */
 export async function postSchedulerJobAction(
   options: LiveDebugProtocolOptions,
   jobName: string,
   action: 'pause' | 'resume',
 ): Promise<void> {
+  const { environment } = options.session
+  if (!isWriteAllowedEnvironment(environment, options.policy)) {
+    throw new Error(`Schedule changes are blocked in protected environment ${environment}.`)
+  }
   const origin = parseAisEndpoint(options.session.endpoint, options).replace(/\/jderest$/i, '')
   const fetchFn = options.fetch ?? globalThis.fetch
   const endpoint = action === 'pause' ? 'stopJob' : 'startJob'
@@ -921,6 +993,7 @@ export async function postSchedulerJobAction(
   if (!res.ok) {
     throw new Error(`Scheduler ${endpoint} failed with HTTP ${res.status}.`)
   }
+  await verifySchedulerReply(res, jobName, action)
 }
 
 /** Reads public AIS Scheduler job health (`/jderest/v2/scheduler/list`, verified on 9.2.26.2). */

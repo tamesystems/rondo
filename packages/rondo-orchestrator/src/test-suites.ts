@@ -55,6 +55,7 @@ export interface OrchestrationTestCase {
 }
 
 export interface AssertionOutcome {
+  readonly skipped?: boolean
   readonly assertion: OrchestrationAssertion
   readonly passed: boolean
   readonly message: string
@@ -113,6 +114,7 @@ export interface LiveExecutionPorts {
 type Payload = Readonly<Record<string, unknown>>
 
 export type LiveExecutionRequest = {
+  readonly policy?: StudioWritePolicy | undefined
   readonly deploymentScope?: DeploymentGraphScope | undefined
   readonly doc: OrchestrationDocument
   readonly target: ExecutionTargetBinding
@@ -159,6 +161,7 @@ export interface ExecutionPreflightDecision {
 }
 
 export interface RunTestSuiteLiveOptions {
+  readonly policy?: StudioWritePolicy | undefined
   readonly ticket?: LiveExecutionTicket | undefined
   readonly isTicketStillValid?: (() => boolean) | undefined
   readonly liveGuard?: ExecutionTargetBinding | undefined
@@ -251,6 +254,17 @@ function collectIdentityBlockReasons(
   return blocks
 }
 
+export function liveEnvironmentBlock(
+  risk: ExecutionRiskAssessment,
+  environment: string,
+  policy?: StudioWritePolicy,
+): string | undefined {
+  if (risk.requiresConfirmation && !isWriteAllowedEnvironment(environment, policy)) {
+    return `Live runs that may change data are blocked in protected environment ${environment}. Run a local test or switch to a development environment.`
+  }
+  return undefined
+}
+
 /**
  * Unified preflight safety policy for single-run and test-suite live EnterpriseOne execution.
  * Enforces verified deployed identity, host/environment parity, draft-vs-deployed clarity,
@@ -261,9 +275,14 @@ export function evaluateExecutionPreflight(
   target: ExecutionTargetBinding,
   resolvedComponents?: ResolvedComponentLookup,
   deploymentScope?: DeploymentGraphScope,
+  policy?: StudioWritePolicy,
 ): ExecutionPreflightDecision {
   const riskAssessment = classifyExecutionRisk(doc, { resolvedComponents, deploymentScope })
   const blockReasons = collectIdentityBlockReasons(doc, target)
+  const environmentBlock = liveEnvironmentBlock(riskAssessment, target.environment, policy)
+  if (environmentBlock) {
+    blockReasons.push(environmentBlock)
+  }
   const confirmReasons: string[] = []
   const warnings: string[] = []
 
@@ -338,7 +357,10 @@ export function generateDefaultTestSuite(
   for (const r of rules) {
     allTrueOverrides[r.key] = true
   }
-  const happyAssertions: OrchestrationAssertion[] = [{ kind: 'contractValid', expected: true }]
+  const happyAssertions: OrchestrationAssertion[] = [
+    { kind: 'contractValid', expected: true },
+    { kind: 'outcomeStatus', expected: 'success' },
+  ]
   if (rules[0]?.firstTrue) {
     happyAssertions.push({ kind: 'traceIncludesStep', stepId: rules[0].firstTrue })
   }
@@ -353,7 +375,10 @@ export function generateDefaultTestSuite(
 
   if (rules[0] !== undefined) {
     const firstRule = rules[0]
-    const falseAssertions: OrchestrationAssertion[] = [{ kind: 'contractValid', expected: true }]
+    const falseAssertions: OrchestrationAssertion[] = [
+      { kind: 'contractValid', expected: true },
+      { kind: 'outcomeStatus', expected: 'success' },
+    ]
     if (firstRule.firstFalse) {
       falseAssertions.push({ kind: 'traceIncludesStep', stepId: firstRule.firstFalse })
     }
@@ -379,7 +404,10 @@ export function generateDefaultTestSuite(
       description: 'Ensures contract validator flags omitted required inputs before AIS dispatch.',
       payload: missingPayload,
       ruleOverrides: allTrueOverrides,
-      assertions: [{ kind: 'contractValid', expected: false }],
+      assertions: [
+        { kind: 'contractValid', expected: false },
+        { kind: 'outcomeStatus', expected: 'failure' },
+      ],
     })
   }
   return cases
@@ -425,9 +453,18 @@ function evaluateDryRunAssertion(
     case 'outputFieldPresent':
       return {
         assertion,
-        passed: true,
+        passed: false,
+        skipped: true,
         message: 'Live-only assertion skipped in local dry-run mode.',
       }
+  }
+}
+
+function scoreAssertions(assertions: readonly AssertionOutcome[]) {
+  const evaluated = assertions.filter((result) => !result.skipped)
+  return {
+    skipped: assertions.length > 0 && evaluated.length === 0,
+    passed: evaluated.length > 0 && evaluated.every((result) => result.passed),
   }
 }
 
@@ -456,7 +493,7 @@ export function runTestSuiteDryRun(
       caseId: testCase.id,
       caseName: testCase.name,
       mode: 'dry-run',
-      passed: assertions.every((a) => a.passed),
+      ...scoreAssertions(assertions),
       durationMs: Date.now() - start,
       assertions,
       tracedStepKeys,
@@ -495,7 +532,8 @@ function evaluateLiveAssertion(
   }
   return {
     assertion,
-    passed: true,
+    passed: false,
+    skipped: true,
     message: 'Dry-run assertion skipped in live mode.',
   }
 }
@@ -660,7 +698,10 @@ function captureReview(
       resolvedComponents: next.resolvedComponents,
       deploymentScope: next.deploymentScope,
     })
-    return key === reviewKey(next, currentRisk)
+    return (
+      !liveEnvironmentBlock(currentRisk, next.target.environment, next.policy) &&
+      key === reviewKey(next, currentRisk)
+    )
   }
 }
 
@@ -723,6 +764,7 @@ export async function admitLiveExecution(
     },
     request.resolvedComponents,
     request.deploymentScope,
+    request.policy,
   )
   if (decision.status === 'blocked') {
     return { status: 'blocked', reasons: decision.reasons }
@@ -787,7 +829,7 @@ export interface LiveDebugTicketGuard {
 const debugGrants = new WeakMap<LiveDebugTicketGuard, LiveAuthority>()
 
 export function assertDebugEnvironment(environment: string, policy?: StudioWritePolicy): void {
-  if (!isWriteAllowedEnvironment(environment) || !isWriteAllowedEnvironment(environment, policy)) {
+  if (!isWriteAllowedEnvironment(environment, policy)) {
     throw new Error(
       `Live debugging is blocked in "${environment}" because execution can mutate JDE records. Switch to a DV/Sandbox environment.`,
     )
@@ -1037,30 +1079,21 @@ async function executeSingleLiveCase(
       return { ...buildSkippedLiveCase(testCase, dispatch.reason), blocked: true }
     }
     const { response, outcome } = dispatch
-    const explicitLive = testCase.assertions.filter(
-      (a) => a.kind === 'outcomeStatus' || a.kind === 'outputFieldPresent',
-    )
     const assertions = testCase.assertions.map((a) =>
       evaluateLiveAssertion(a, outcome.status, response),
     )
-    if (explicitLive.length === 0) {
-      const expectedStatus: JdeOutcomeStatus = testCase.id.includes('missing')
-        ? 'failure'
-        : 'success'
-      assertions.push({
-        assertion: { kind: 'outcomeStatus', expected: expectedStatus },
-        passed: outcome.status === expectedStatus,
-        message:
-          outcome.status === expectedStatus
-            ? `Live AIS outcome "${outcome.status}" matched expected.`
-            : `Live AIS returned "${outcome.status}" (expected "${expectedStatus}"): ${outcome.message}`,
-      })
-    }
+    const score = scoreAssertions(assertions)
+    const expectedFailure = testCase.assertions.some(
+      (a) => a.kind === 'outcomeStatus' && a.expected === 'failure',
+    )
     return {
       caseId: testCase.id,
       caseName: testCase.name,
       mode: 'live',
-      passed: outcome.status !== 'unknown' && assertions.every((a) => a.passed),
+      skipped: score.skipped,
+      passed:
+        score.passed &&
+        (outcome.status === 'success' || (outcome.status === 'failure' && expectedFailure)),
       durationMs: Date.now() - start,
       assertions,
       liveOutcomeStatus: outcome.status,
@@ -1125,6 +1158,7 @@ async function authorizeSuite(
         doc,
         cases,
         target: options.liveGuard,
+        policy: options.policy,
         resolvedComponents: options.resolvedComponents,
       },
     )
@@ -1245,13 +1279,14 @@ export async function runOrchestrationTestSuite(
 ): Promise<TestSuiteRunReport> {
   if (options.mode === 'dry-run') {
     const results = runTestSuiteDryRun(options.doc, options.cases, options.stepKeyOf)
+    const skippedCount = results.filter((result) => result.skipped).length
     return {
       mode: 'dry-run',
       blocked: false,
       haltedOnUncertainOutcome: false,
-      executedCount: results.length,
-      skippedCount: 0,
-      passed: results.every((r) => r.passed),
+      executedCount: results.length - skippedCount,
+      skippedCount,
+      passed: results.length > 0 && results.every((r) => r.passed),
       results,
     }
   }

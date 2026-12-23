@@ -75,7 +75,7 @@ function studio() {
     await new Promise((resolve) => setTimeout(resolve, 30))
     root.flush()
   }
-  async function show(client: StudioReadClient) {
+  async function show(client: StudioReadClient, allowNonDevEnvironments = false) {
     const enterpriseOne: EnterpriseOne = {
       user: { userId: 'DEV', environment: client.environment },
       targetIdentity: 'ais:' + client.endpoint + '/jderest',
@@ -93,7 +93,13 @@ function studio() {
         ],
       },
     }
-    root.render(<OrchestratorStudio studioClient={client} enterpriseOne={enterpriseOne} />)
+    root.render(
+      <OrchestratorStudio
+        studioClient={client}
+        enterpriseOne={enterpriseOne}
+        writePolicy={{ allowNonDevEnvironments }}
+      />,
+    )
     await flush()
   }
   function button(text: string, selector = 'button') {
@@ -125,6 +131,7 @@ it('isolates same-ID LEX and SREQ effects across a connection switch with a late
       (type) => (type === 'LEX' ? write : { type: 'DataRequest' }),
       'JPS920',
     ),
+    true,
   )
   old.resolve({ statements: [{ kind: 'assignment' }] })
   await ui.flush()

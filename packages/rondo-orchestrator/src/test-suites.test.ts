@@ -30,6 +30,9 @@ function createStrictStudioJournalStore() {
 import {
   admitLiveExecution,
   executeLiveOrchestration,
+  evaluateExecutionPreflight,
+  generateDefaultTestSuite,
+  runTestSuiteDryRun,
   parseOrchestrationMetadata,
   runOrchestrationTestSuite,
   type ExecutionTargetBinding,
@@ -277,4 +280,169 @@ describe('Durable claims for mutation-capable Studio live orchestration calls', 
     expect(result.status).toBe('sent')
     expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
   })
+})
+
+describe.each(['JPY920', 'JPD920'])('protected environment %s', (environment) => {
+  const fake = createFakeOrchestrationClient(async () => ({ jde__status: 'SUCCESS' }))
+  const enterpriseOne = {
+    client: fake.client,
+    user: { ...user, environment },
+    targetIdentity: hostOrigin,
+  }
+  const policy = { allowNonDevEnvironments: true }
+  const target = { ...targetFor(mutatingDoc), environment, catalogEnvironment: environment }
+  const request = { doc: mutatingDoc, target, payload: {} }
+
+  it('blocks confirmed writes and unresolved risk before admission', async () => {
+    for (const doc of [mutatingDoc, readOnlyDoc]) {
+      const binding = { ...targetFor(doc), environment, catalogEnvironment: environment }
+      const decision = evaluateExecutionPreflight(doc, binding)
+      expect(decision.status).toBe('blocked')
+      expect(decision.reasons.join(' ')).toContain('protected environment ' + environment)
+      expect(
+        await admitLiveExecution({ enterpriseOne }, { doc, target: binding, payload: {} }),
+      ).toMatchObject({
+        status: 'blocked',
+        reasons: decision.reasons,
+      })
+    }
+  })
+
+  it('refuses a confirmed suite without invoking AIS', async () => {
+    const report = await runOrchestrationTestSuite({
+      mode: 'live',
+      doc: mutatingDoc,
+      enterpriseOne,
+      liveGuard: target,
+      cases: [{ id: 'write', name: 'Write', payload: {}, ruleOverrides: {}, assertions: [] }],
+      journalStore: createStrictStudioJournalStore(),
+    })
+    expect(fake.calls).toHaveLength(0)
+    expect(report.blockReason).toContain('protected environment ' + environment)
+  })
+
+  it('retains confirmation and invalidates the review on policy revocation', async () => {
+    const review = await admitLiveExecution(
+      { enterpriseOne },
+      {
+        ...request,
+        policy,
+        target: { ...target, confirmedByOperator: false },
+      },
+    )
+    expect(review.status).toBe('needs-confirmation')
+    const admission = await admitLiveExecution({ enterpriseOne }, { ...request, policy })
+    expect(admission.status).toBe('admitted')
+    if (admission.status === 'admitted') {
+      expect(admission.matches(enterpriseOne, request)).toBe(false)
+    }
+  })
+
+  it('admits verified reads without an override but still checks parity', async () => {
+    const binding = {
+      ...targetFor(readOnlyDoc),
+      environment,
+      catalogEnvironment: environment,
+      confirmedByOperator: false,
+    }
+    const read = {
+      doc: readOnlyDoc,
+      target: binding,
+      payload: {},
+      resolvedComponents: readOnlyResolved,
+    }
+    expect((await admitLiveExecution({ enterpriseOne }, read)).status).toBe('admitted')
+    expect(
+      (
+        await admitLiveExecution(
+          { enterpriseOne },
+          { ...read, target: { ...binding, catalogOrigin: 'https://other.test' } },
+        )
+      ).status,
+    ).toBe('blocked')
+  })
+})
+
+const sampleCase: OrchestrationTestCase = {
+  id: 'case_missing_foo',
+  name: 'Lookup',
+  payload: {},
+  ruleOverrides: {},
+  assertions: [],
+}
+const localChecks = [
+  { kind: 'contractValid', expected: true },
+  { kind: 'traceIncludesStep', stepId: 'a' },
+  { kind: 'traceExcludesStep', stepId: 'b' },
+] as const
+const liveChecks = [
+  { kind: 'outcomeStatus', expected: 'success' },
+  { kind: 'outputFieldPresent', field: 'DocumentNumber' },
+] as const
+
+async function runChecks(assertions: OrchestrationTestCase['assertions'], status = 'SUCCESS') {
+  const fake = createFakeOrchestrationClient(async () => ({
+    jde__status: status,
+    DocumentNumber: '1',
+  }))
+  const report = await runOrchestrationTestSuite({
+    mode: 'live',
+    doc: readOnlyDoc,
+    cases: [{ ...sampleCase, assertions }],
+    enterpriseOne: { client: fake.client, user, targetIdentity: hostOrigin },
+    liveGuard: targetFor(readOnlyDoc),
+    resolvedComponents: readOnlyResolved,
+  })
+  expect(report.executedCount).toBe(1)
+  return report.results[0]!
+}
+
+it('marks live checks skipped locally and requires at least one applicable passing assertion', () => {
+  const [skipped, mixed, failed] = runTestSuiteDryRun(
+    readOnlyDoc,
+    [
+      { ...sampleCase, assertions: liveChecks },
+      { ...sampleCase, assertions: [...liveChecks, localChecks[0]] },
+      { ...sampleCase, assertions: [...liveChecks, localChecks[1]] },
+    ],
+    () => undefined,
+  )
+  expect(skipped).toMatchObject({ passed: false, skipped: true })
+  expect(skipped?.assertions).toMatchObject(
+    liveChecks.map(() => ({ passed: false, skipped: true })),
+  )
+  expect(mixed?.passed).toBe(true)
+  expect(failed?.passed).toBe(false)
+})
+
+it('marks local checks skipped live and scores only applicable checks', async () => {
+  const mixed = await runChecks([...localChecks, ...liveChecks])
+  expect(mixed.assertions.slice(0, 3)).toMatchObject(
+    localChecks.map(() => ({ passed: false, skipped: true })),
+  )
+  expect(mixed.passed).toBe(true)
+  expect((await runChecks(localChecks)).passed).toBe(false)
+  expect(
+    (await runChecks([...localChecks, { kind: 'outputFieldPresent', field: 'Absent' }])).passed,
+  ).toBe(false)
+})
+
+it('never infers expected failure from the case ID', async () => {
+  const result = await runChecks([], 'ERROR')
+  expect(result.liveOutcomeStatus).toBe('failure')
+  expect((await runChecks([liveChecks[1]], 'ERROR')).passed).toBe(false)
+  expect(result.passed).toBe(false)
+})
+
+it('declares the expected failure in the generated missing-input case', async () => {
+  const doc = {
+    ...readOnlyDoc,
+    inputs: [{ name: 'ItemNumber', type: 'String' as const, required: true, extra: {} }],
+  }
+  const missing = generateDefaultTestSuite(doc, () => {
+    throw new Error('Unexpected rule')
+  }).find((c) => c.id === 'case_missing_required')
+  expect(missing?.assertions).toContainEqual({ kind: 'outcomeStatus', expected: 'failure' })
+  expect((await runChecks(missing!.assertions, 'ERROR')).passed).toBe(true)
+  expect((await runChecks(missing!.assertions)).passed).toBe(false)
 })
