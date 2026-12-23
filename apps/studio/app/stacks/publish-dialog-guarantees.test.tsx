@@ -837,4 +837,105 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     expect(logout).toHaveBeenCalledOnce()
     root.dispose()
   })
+
+  it('Promotion Wizard locks stage switching while busy, defers logout of an active write session, and cleanly clears busy', async () => {
+    const backend = createBackend()
+    backend.media.set(SPEC.meta.id, JSON.stringify(SPEC))
+    const sourceE1: EnterpriseOne = {
+      user: { userId: 'DEV_BA', environment: 'JDV920' },
+      client: backend.client,
+    }
+    const pendingPublish = Promise.withResolvers<rondoStacks.PublishStackResult>()
+    const publishSpy = vi
+      .spyOn(rondoStacks, 'publishJdeStackSpec')
+      .mockImplementationOnce(() => pendingPublish.promise)
+    const logout = vi.fn(async () => undefined)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(
+      <PromotionWizardModal
+        enterpriseOne={sourceE1}
+        spec={SPEC}
+        targetClientFactory={async () => ({
+          stage: 'PY',
+          aisBaseUrl: 'https://ais.py.example.com',
+          enterpriseOne: {
+            user: { userId: 'PY_ADMIN', environment: 'JPY920' },
+            client: backend.client,
+          },
+          logout,
+        })}
+        onClose={() => undefined}
+      />,
+    )
+    root.flush()
+
+    setInput(container, '#promo-ais-url', 'https://ais.py.example.com')
+    root.flush()
+    setInput(container, '#promo-target-user', 'PY_ADMIN')
+    setInput(container, '#promo-target-pass', 'SuperSecretPw!')
+    root.flush()
+    clickButton(container, 'Connect')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Ready to promote')
+    })
+
+    // Start publish and wait until publishJdeStackSpec is actively in flight.
+    clickButton(container, 'Promote to PY')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(publishSpy).toHaveBeenCalledOnce()
+    })
+
+    // Stage buttons and Close must be disabled while busy; attempting stage click must not switch or logout.
+    const stageButtons = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '[aria-label="Target JD Edwards environment"] button',
+      ),
+    ]
+    expect(stageButtons.length).toBeGreaterThanOrEqual(3)
+    expect(stageButtons.every((b) => b.disabled)).toBe(true)
+    const pdBtn = stageButtons.find((b) => b.textContent?.includes('PD'))!
+    pdBtn.click()
+    root.flush()
+    expect(logout).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Working…')
+
+    // Settling the publish releases busy, re-enables stage buttons & Close, and displays the outcome.
+    pendingPublish.resolve({ status: 'success', message: 'Published cleanly.' })
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Promoted Dialog Stack v1.0.0')
+    })
+    const stageButtonsAfter = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '[aria-label="Target JD Edwards environment"] button',
+      ),
+    ]
+    expect(stageButtonsAfter.every((b) => !b.disabled)).toBe(true)
+    const closeBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent?.trim() === 'Close',
+    )!
+    expect(closeBtn.disabled).toBe(false)
+
+    // Verify closing mid-write does NOT log out the active write session until the write finishes.
+    const pendingSecondPublish = Promise.withResolvers<rondoStacks.PublishStackResult>()
+    const secondPublishSpy = vi
+      .spyOn(rondoStacks, 'publishJdeStackSpec')
+      .mockImplementationOnce(() => pendingSecondPublish.promise)
+    clickButton(container, 'Promote to PY')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(secondPublishSpy).toHaveBeenCalledTimes(2)
+    })
+    container.querySelector('dialog')?.dispatchEvent(new Event('cancel'))
+    await settle()
+    expect(logout).not.toHaveBeenCalled()
+    pendingSecondPublish.resolve({ status: 'success', message: 'Finished after close.' })
+    await settle()
+    expect(logout).toHaveBeenCalledOnce()
+    root.dispose()
+  })
 })

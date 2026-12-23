@@ -103,12 +103,15 @@ interface WizardState {
   targetPassword: string
   targetRole: string
   targetConnection: TargetAisConnection | undefined
+  deferredDisconnectConn: TargetAisConnection | undefined
   previousSpec: StackSpec | undefined
   previousSpecNote: string | undefined
   reviewedLiveText: string | null | undefined
   reviewedEnvelope: SessionExecutionEnvelope | undefined
   reviewedTargetStage: EnvironmentStage | undefined
   busy: boolean
+  activeOps: number
+  activeWriteOps: number
   closed: boolean
   connectGen: number
   opGen: number
@@ -305,6 +308,33 @@ async function ensureReviewedLive(options: {
   }
 }
 
+function beginWizardOp(st: WizardState, render: () => void, write = false): () => void {
+  st.activeOps += 1
+  if (write) {
+    st.activeWriteOps += 1
+  }
+  st.busy = true
+  render()
+  let finished = false
+  return () => {
+    if (finished) {
+      return
+    }
+    finished = true
+    st.activeOps = Math.max(0, st.activeOps - 1)
+    if (write) {
+      st.activeWriteOps = Math.max(0, st.activeWriteOps - 1)
+    }
+    st.busy = st.activeOps > 0
+    if (st.activeWriteOps === 0 && st.deferredDisconnectConn !== undefined) {
+      const deferred = st.deferredDisconnectConn
+      st.deferredDisconnectConn = undefined
+      void deferred.logout?.().catch(() => undefined)
+    }
+    render()
+  }
+}
+
 async function disconnectTargetConnection(st: WizardState): Promise<void> {
   const conn = st.targetConnection
   st.targetConnection = undefined
@@ -314,6 +344,10 @@ async function disconnectTargetConnection(st: WizardState): Promise<void> {
   st.reviewedEnvelope = undefined
   st.reviewedTargetStage = undefined
   if (conn?.logout !== undefined) {
+    if (st.activeWriteOps > 0) {
+      st.deferredDisconnectConn = conn
+      return
+    }
     await conn.logout().catch(() => undefined)
   }
 }
@@ -360,9 +394,8 @@ async function runConnectAndFetchDiff(options: {
   const password = st.targetPassword
   const isCurrent = () =>
     !st.closed && st.connectGen === connectGen && st.targetStage === targetStage
-  st.busy = true
   st.status = undefined
-  render()
+  const endOp = beginWizardOp(st, render)
   try {
     await disconnectTargetConnection(st)
     if (!isCurrent()) {
@@ -394,10 +427,7 @@ async function runConnectAndFetchDiff(options: {
       details: redactWizardFailure(caught, wizardSecrets(st, password)),
     }
   } finally {
-    if (isCurrent()) {
-      st.busy = false
-      render()
-    }
+    endOp()
   }
 }
 
@@ -533,9 +563,8 @@ async function runEvaluatePlan(
     return
   }
   const activeE1 = destination.target.enterpriseOne
-  st.busy = true
   st.status = undefined
-  render()
+  const endOp = beginWizardOp(st, render)
   try {
     const review = await ensureReviewedLive({
       st,
@@ -579,10 +608,7 @@ async function runEvaluatePlan(
       ]),
     }
   } finally {
-    if (!st.closed) {
-      st.busy = false
-      render()
-    }
+    endOp()
   }
 }
 
@@ -762,6 +788,20 @@ async function runPromotePublish(
     render()
     return
   }
+  const endOp = beginWizardOp(st, render, true)
+  try {
+    await executePromotePublish(st, spec, enterpriseOne, render)
+  } finally {
+    endOp()
+  }
+}
+
+async function executePromotePublish(
+  st: WizardState,
+  spec: StackSpec,
+  enterpriseOne: EnterpriseOne,
+  render: () => void,
+): Promise<void> {
   await runEvaluatePlan(st, spec, enterpriseOne, render)
   const plan = st.plan
   if (!plan?.ready) {
@@ -786,8 +826,6 @@ async function runPromotePublish(
   const signingSecret = st.signingPrivateKeyHex
   const expectedEnvelope = reviewedEnvelope
   const currentEnvelope = buildCurrentEnvelope(spec, operation.target)
-  st.busy = true
-  render()
   try {
     const publishResult = await publishJdeStackSpec(activeE1.client, spec, {
       category: 'Operations',
@@ -811,11 +849,7 @@ async function runPromotePublish(
       st.status = statusFromThrownJdeWrite('Promotion', caught, wizardSecrets(st, signingSecret))
     }
   } finally {
-    if (isCurrentOp(st, opGen)) {
-      clearSigningPrivateKey(st)
-      st.busy = false
-      render()
-    }
+    clearSigningPrivateKey(st)
   }
 }
 
@@ -843,9 +877,8 @@ async function runPromoteRollback(
   const targetVersion = st.version.trim() || '1.0.0'
   const activeE1 = operation.target.enterpriseOne
   const opGen = ++st.opGen
-  st.busy = true
   st.status = undefined
-  render()
+  const endOp = beginWizardOp(st, render, true)
   try {
     const review = await ensureReviewedLive({
       st,
@@ -891,10 +924,7 @@ async function runPromoteRollback(
       st.status = statusFromThrownJdeWrite('Rollback', caught, wizardSecrets(st))
     }
   } finally {
-    if (isCurrentOp(st, opGen)) {
-      st.busy = false
-      render()
-    }
+    endOp()
   }
 }
 
@@ -947,9 +977,8 @@ async function runOpenGitPullRequest(options: {
   const safeVer = version.replace(/[^a-zA-Z0-9._-]/g, '-')
   const headBranch = `rondo/${slug}-v${safeVer}-${profile.id.toLowerCase()}`
   const gitToken = st.gitToken
-  st.busy = true
   st.status = undefined
-  render()
+  const endOp = beginWizardOp(st, render)
   try {
     const run = opener ?? openGitPullRequest
     const result = await run({
@@ -986,10 +1015,7 @@ async function runOpenGitPullRequest(options: {
         'Check the repository, branch and token permissions. Look for an existing pull request before trying again.',
     }
   } finally {
-    if (!st.closed) {
-      st.busy = false
-      render()
-    }
+    endOp()
   }
 }
 
@@ -1593,12 +1619,15 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     targetPassword: '',
     targetRole: '*ALL',
     targetConnection: undefined,
+    deferredDisconnectConn: undefined,
     previousSpec: undefined,
     previousSpecNote: undefined,
     reviewedLiveText: undefined,
     reviewedEnvelope: undefined,
     reviewedTargetStage: undefined,
     busy: false,
+    activeOps: 0,
+    activeWriteOps: 0,
     closed: false,
     connectGen: 0,
     opGen: 0,
@@ -1659,8 +1688,12 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
             options={st.profiles.map((p) => ({
               value: p.id,
               label: `${p.id} (${p.jdeEnvironment})`,
+              disabled: st.busy,
             }))}
             onChange={(next) => {
+              if (st.busy || next === st.targetStage) {
+                return
+              }
               st.connectGen += 1
               st.opGen += 1
               st.targetStage = next
