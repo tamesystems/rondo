@@ -750,6 +750,38 @@
             "name": "returns absent when missing and ok with draft and revision when valid via inspect()"
           },
           {
+            "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
+            "name": "moves a matching unescaped draft to the canonical key on %s()"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
+            "name": "keeps one draft under the canonical key: %s"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
+            "name": "never takes a draft whose scope differs from the requested scope"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
+            "name": "adopts a newer draft written to the unescaped key while the older one is being removed"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
+            "name": "rejects the read and keeps the unescaped draft when the migration write fails"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
+            "name": "refuses to delete over a newer unescaped draft the caller has not seen"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/draft-workspace.test.ts",
+            "name": "lists unescaped drafts as valid and returns corrupt entries with key, revision, and reason"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "warns about unreadable saved drafts and still badges services with valid drafts"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
             "name": "detects CAS draft conflicts across two Studio sessions sharing a CasKv without overwriting the newer draft"
           },

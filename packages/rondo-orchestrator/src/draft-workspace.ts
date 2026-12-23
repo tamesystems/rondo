@@ -827,17 +827,26 @@ function normalizeScopeOrigin(origin: string): string {
  * so drafts never bleed across EnterpriseOne servers, environments, users, or UDO families.
  */
 export function buildDraftScopeKey(scope: DraftScope): string {
+  return draftScopeSegments(scope).map(encodeURIComponent).join('::')
+}
+
+function draftScopeSegments(scope: DraftScope): readonly string[] {
   const origin = normalizeScopeOrigin(scope.serverOrigin)
   const env = scope.environment.trim().toUpperCase() || 'UNKNOWN_ENV'
   const user = scope.user.trim().toUpperCase() || 'UNKNOWN_USER'
   const family = scope.componentId.trim().toLowerCase()
   const omw = scope.omwObjectName.trim()
-  return [origin, env, user, family, omw].map(encodeURIComponent).join('::')
+  return [origin, env, user, family, omw]
 }
 
 /** Builds the dedicated per-scope KV storage key (`one key per scope`). */
 export function buildScopedDraftStorageKey(scope: DraftScope): string {
   return `${SCOPED_DRAFT_KEY_PREFIX}${buildDraftScopeKey(scope)}`
+}
+
+/** The unencoded key form of a scope. Distinct scopes can share it, so reads must check the scope. */
+function buildUnescapedDraftStorageKey(scope: DraftScope): string {
+  return `${SCOPED_DRAFT_KEY_PREFIX}${draftScopeSegments(scope).join('::')}`
 }
 
 function parseWirePathSegment(raw: unknown): WirePathSegment | undefined {
@@ -1340,6 +1349,17 @@ export type ScopedDraftCasInspectResult =
   | { readonly status: 'ok'; readonly draft: StoredPatchDraft; readonly revision: string }
   | { readonly status: 'corrupt'; readonly revision: string; readonly reason: string }
 
+export interface ScopedDraftCasCorruptEntry {
+  readonly key: string
+  readonly revision: string
+  readonly reason: string
+}
+
+export interface ScopedDraftCasListing {
+  readonly drafts: readonly ScopedDraftCasEntry[]
+  readonly corrupt: readonly ScopedDraftCasCorruptEntry[]
+}
+
 type ScopedDraftCasFailure = {
   readonly ok: false
   readonly reason: 'conflict' | 'ambiguous'
@@ -1367,7 +1387,7 @@ export interface ScopedDraftCasStore {
     casOptions: ScopedDraftCasMatch,
   ): Promise<ScopedDraftCasWriteResult>
   delete(scope: DraftScope, casOptions: ScopedDraftCasMatch): Promise<ScopedDraftCasDeleteResult>
-  list(): Promise<readonly ScopedDraftCasEntry[]>
+  list(): Promise<ScopedDraftCasListing>
   preserveAcrossLifecycle(
     scope: DraftScope,
     update: LifecycleMetadataUpdate,
@@ -1394,8 +1414,8 @@ const DRAFT_CAS_CORRUPT_SCOPE_MESSAGE =
   'The saved local draft belongs to a different scope and could not be loaded.'
 
 function inspectCasDraftEntry(
-  expectedKey: string,
   entry: CasKvValue | null,
+  belongs: (scope: DraftScope) => boolean,
 ): ScopedDraftCasInspectResult {
   if (entry === null) {
     return { status: 'absent' }
@@ -1426,7 +1446,7 @@ function inspectCasDraftEntry(
       reason: DRAFT_CAS_CORRUPT_SCHEMA_MESSAGE,
     }
   }
-  if (buildScopedDraftStorageKey(parsed.scope) !== expectedKey) {
+  if (!belongs(parsed.scope)) {
     return {
       status: 'corrupt',
       revision: entry.revision,
@@ -1469,12 +1489,95 @@ async function runDraftCas(
   }
 }
 
+const DRAFT_MIGRATION_ATTEMPTS = 3
+
+/** Writes `prior` to the canonical key when it is the newer draft. `'raced'` means read again. */
+async function adoptNewerDraft(
+  casKv: CasKv,
+  key: string,
+  current: Exclude<ScopedDraftCasInspectResult, { readonly status: 'corrupt' }>,
+  prior: { readonly draft: StoredPatchDraft; readonly value: string },
+): Promise<ScopedDraftCasInspectResult | 'raced'> {
+  const stored = current.status === 'ok' ? current : undefined
+  if (stored && !(Date.parse(prior.draft.savedAt) > Date.parse(stored.draft.savedAt))) {
+    return stored
+  }
+  const expected = stored?.revision ?? null
+  const write = await runDraftCas(casKv, key, expected, prior.value, DRAFT_CAS_WRITE_MESSAGES)
+  if (write.ok && write.revision !== null) {
+    return { status: 'ok', draft: prior.draft, revision: write.revision }
+  }
+  if (!write.ok && write.reason === 'conflict') {
+    return 'raced'
+  }
+  throw new Error(write.ok ? DRAFT_CAS_WRITE_MESSAGES.ambiguous : write.message)
+}
+
+async function tryMigrateUnescapedDraft(
+  casKv: CasKv,
+  scope: DraftScope,
+): Promise<ScopedDraftCasInspectResult | 'raced'> {
+  const key = buildScopedDraftStorageKey(scope)
+  const priorKey = buildUnescapedDraftStorageKey(scope)
+  const belongs = (stored: DraftScope) => buildScopedDraftStorageKey(stored) === key
+  // Read the unescaped key first: a tab that removes it in between has already written `key`.
+  const priorEntry = priorKey === key ? null : await casKv.get(priorKey)
+  const current = inspectCasDraftEntry(await casKv.get(key), belongs)
+  const prior = inspectCasDraftEntry(priorEntry, belongs)
+  if (priorEntry === null || prior.status !== 'ok' || current.status === 'corrupt') {
+    return current
+  }
+  const source = { draft: prior.draft, value: priorEntry.value }
+  const kept = await adoptNewerDraft(casKv, key, current, source)
+  if (kept === 'raced') {
+    return kept
+  }
+  const { revision } = priorEntry
+  const removed = await runDraftCas(casKv, priorKey, revision, null, DRAFT_CAS_DELETE_MESSAGES)
+  // An unconfirmed removal leaves a copy no newer than `kept`; the next read removes it.
+  return !removed.ok && removed.reason === 'conflict' ? 'raced' : kept
+}
+
+/**
+ * Moves this scope's draft from the unescaped key to the canonical key, keeping the newer `savedAt`,
+ * and returns the canonical entry. A draft of another scope is never read as this one or removed.
+ * Throws when the move does not commit, so a saved draft is never reported as absent.
+ */
+async function migrateUnescapedDraft(
+  casKv: CasKv,
+  scope: DraftScope,
+): Promise<ScopedDraftCasInspectResult> {
+  for (let attempt = 0; attempt < DRAFT_MIGRATION_ATTEMPTS; attempt += 1) {
+    const result = await tryMigrateUnescapedDraft(casKv, scope)
+    if (result !== 'raced') {
+      return result
+    }
+  }
+  throw new Error(DRAFT_CAS_WRITE_MESSAGES.conflict)
+}
+
+/** Removes this scope's unescaped entry, which survives a move while the canonical one is corrupt. */
+async function deleteUnescapedDraft(
+  casKv: CasKv,
+  scope: DraftScope,
+): Promise<ScopedDraftCasDeleteResult> {
+  const key = buildScopedDraftStorageKey(scope)
+  const priorKey = buildUnescapedDraftStorageKey(scope)
+  const entry = priorKey === key ? null : await casKv.get(priorKey)
+  const inspected = inspectCasDraftEntry(
+    entry,
+    (stored) => buildScopedDraftStorageKey(stored) === key,
+  )
+  if (entry === null || inspected.status !== 'ok') {
+    return { ok: true }
+  }
+  const out = await runDraftCas(casKv, priorKey, entry.revision, null, DRAFT_CAS_DELETE_MESSAGES)
+  return out.ok ? { ok: true } : out
+}
+
 /** Revision-checked per-scope patch draft store backed by `CasKv`. */
 export function createScopedDraftCasStore(casKv: CasKv): ScopedDraftCasStore {
-  const inspect = async (scope: DraftScope): Promise<ScopedDraftCasInspectResult> => {
-    const key = buildScopedDraftStorageKey(scope)
-    return inspectCasDraftEntry(key, await casKv.get(key))
-  }
+  const inspect = (scope: DraftScope) => migrateUnescapedDraft(casKv, scope)
   const load = async (scope: DraftScope): Promise<ScopedDraftCasEntry | undefined> => {
     const inspected = await inspect(scope)
     return inspected.status === 'ok'
@@ -1508,21 +1611,33 @@ export function createScopedDraftCasStore(casKv: CasKv): ScopedDraftCasStore {
       return writeDraft(options.scope, casOptions.ifMatch, buildValidatedScopedPatchDraft(options))
     },
     async delete(scope, casOptions) {
+      // Move first, so a newer draft the caller has not seen turns this delete into a conflict.
+      await inspect(scope)
       const key = buildScopedDraftStorageKey(scope)
       const out = await runDraftCas(casKv, key, casOptions.ifMatch, null, DRAFT_CAS_DELETE_MESSAGES)
-      return out.ok ? { ok: true } : out
+      return out.ok ? deleteUnescapedDraft(casKv, scope) : out
     },
     async list() {
-      const entries = await casKv.list(SCOPED_DRAFT_KEY_PREFIX)
-      return entries.flatMap((entry) => {
-        if (!entry.key.startsWith(SCOPED_DRAFT_KEY_PREFIX)) {
-          return []
+      const drafts: ScopedDraftCasEntry[] = []
+      const corrupt: ScopedDraftCasCorruptEntry[] = []
+      for (const entry of await casKv.list(SCOPED_DRAFT_KEY_PREFIX)) {
+        const { key } = entry
+        if (!key.startsWith(SCOPED_DRAFT_KEY_PREFIX)) {
+          continue
         }
-        const inspected = inspectCasDraftEntry(entry.key, entry)
-        return inspected.status === 'ok'
-          ? [{ draft: inspected.draft, revision: inspected.revision }]
-          : []
-      })
+        const inspected = inspectCasDraftEntry(
+          entry,
+          (scope) =>
+            buildScopedDraftStorageKey(scope) === key ||
+            buildUnescapedDraftStorageKey(scope) === key,
+        )
+        if (inspected.status === 'ok') {
+          drafts.push({ draft: inspected.draft, revision: inspected.revision })
+        } else if (inspected.status === 'corrupt') {
+          corrupt.push({ key, revision: inspected.revision, reason: inspected.reason })
+        }
+      }
+      return { drafts, corrupt }
     },
     async preserveAcrossLifecycle(scope, update, casOptions) {
       const existing = await load(scope)

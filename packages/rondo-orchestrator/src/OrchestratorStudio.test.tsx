@@ -1709,6 +1709,48 @@ describe('OrchestratorStudio CAS draft persistence', () => {
     expect(containerOverwrite.textContent).toContain('Saved local draft')
   })
 
+  it('warns about unreadable saved drafts and still badges services with valid drafts', async () => {
+    const client = createOfflineStudioClient()
+    const [, second] = await client.listComponentTree('orchestration')
+    const scope = offlineFirstScope(second!.omwObjectName)
+    const kv = createMemoryCasKv()
+    const saved = await createScopedDraftCasStore(kv).save(
+      { scope, baselineSnapshot: {}, baseFingerprint: 'fp', patches: [] },
+      { ifMatch: null },
+    )
+    expect(saved.ok).toBe(true)
+    const brokenKey = buildScopedDraftStorageKey(offlineFirstScope('ORCH_BROKEN'))
+    const broken = kv.seedRaw(brokenKey, '{corrupt-json')
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+
+    root.render(<OrchestratorStudio studioClient={client} draftCasKv={kv} />)
+    root.flush()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+
+    expect(container.textContent).toContain('Some saved local drafts could not be read')
+    expect(container.textContent).toContain(
+      'ORCH_BROKEN: The saved local draft could not be read because its JSON is malformed.',
+    )
+    clickButton(container, 'Show Catalog')
+    await flushMicrotasks()
+    root.flush()
+    const badged = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes(second!.name),
+    )
+    expect(badged?.textContent).toContain('Draft')
+    expect(kv.snapshotRaw(brokenKey)).toEqual(broken)
+
+    clickExact(container, 'Dismiss')
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).not.toContain('Some saved local drafts could not be read')
+  })
+
   it('routes Reserve, Unreserve, Publish, and Save to Studio draft updates through createScopedDraftCasStore with tracked revisions', async () => {
     const kv = createMemoryCasKv()
     const { kv: spyKv, casCalls } = spyCasKv(kv)

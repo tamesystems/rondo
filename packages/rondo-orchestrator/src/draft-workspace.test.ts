@@ -426,8 +426,15 @@ describe('createScopedDraftCasStore', () => {
     )
 
     const listed = await store.list()
-    expect(listed).toHaveLength(3)
-    expect(listed.map((entry) => entry.draft.scope)).toEqual(
+    expect(listed.drafts).toHaveLength(3)
+    expect(listed.corrupt.map((entry) => entry.key)).toEqual(
+      expect.arrayContaining([
+        `${SCOPED_DRAFT_KEY_PREFIX}corrupt-entry`,
+        buildScopedDraftStorageKey({ ...scopeA, user: 'CHARLIE' }),
+      ]),
+    )
+    expect(listed.corrupt).toHaveLength(2)
+    expect(listed.drafts.map((entry) => entry.draft.scope)).toEqual(
       expect.arrayContaining([scopeA, scopeB, scopeC]),
     )
     expect(await store.load({ ...scopeA, user: 'CHARLIE' })).toBeUndefined()
@@ -526,7 +533,10 @@ describe('createScopedDraftCasStore', () => {
       cas: async () => ({ status: 'committed', revision: null }),
     })
     expect(await faultyReadStore.load(SCOPE)).toBeUndefined()
-    expect(await faultyReadStore.list()).toEqual([])
+    expect(await faultyReadStore.list()).toEqual({
+      drafts: [],
+      corrupt: [{ key, revision: raw.revision, reason: 'CRC mismatch' }],
+    })
     const nullRevSave = await faultyReadStore.save(
       {
         scope: SCOPE,
@@ -564,5 +574,225 @@ describe('createScopedDraftCasStore', () => {
       expect(thrownDelete.reason).toBe('ambiguous')
       expect(thrownDelete.message.trim().length).toBeGreaterThan(0)
     }
+  })
+})
+
+describe('createScopedDraftCasStore unescaped key migration', () => {
+  const scope: DraftScope = {
+    serverOrigin: 'https://ais.example.com',
+    environment: 'JDV920',
+    user: 'JDE',
+    componentId: 'orchestration',
+    omwObjectName: 'ORCH_1',
+  }
+  const unescapedKey = `${SCOPED_DRAFT_KEY_PREFIX}https://ais.example.com::JDV920::JDE::orchestration::ORCH_1`
+  const canonicalKey = buildScopedDraftStorageKey(scope)
+
+  function draftJson(savedAt: string, note: string, draftScope: DraftScope = scope): string {
+    return JSON.stringify({
+      schemaVersion: 3,
+      scope: draftScope,
+      baseFingerprint: 'fp-base',
+      patches: [{ op: 'set', path: ['description'], value: note }],
+      savedAt,
+    })
+  }
+
+  const noteOf = (raw: string | undefined) => (raw === undefined ? undefined : JSON.parse(raw))
+
+  it.each(['inspect', 'load'] as const)(
+    'moves a matching unescaped draft to the canonical key on %s()',
+    async (read) => {
+      const kv = createMemoryCasKv()
+      const raw = draftJson('2026-12-20T00:00:00.000Z', 'from unescaped')
+      kv.seedRaw(unescapedKey, raw)
+      expect(canonicalKey).not.toBe(unescapedKey)
+
+      const result = await createScopedDraftCasStore(kv)[read](scope)
+
+      expect(result).toEqual({
+        ...(read === 'inspect' ? { status: 'ok' } : {}),
+        draft: JSON.parse(raw),
+        revision: kv.snapshotRaw(canonicalKey)?.revision,
+      })
+      expect(kv.snapshotRaw(canonicalKey)?.value).toBe(raw)
+      expect(kv.snapshotRaw(unescapedKey)).toBeNull()
+    },
+  )
+
+  it.each([
+    ['newer unescaped', '2026-12-21T00:00:00.000Z', 'unescaped'],
+    ['older unescaped', '2026-12-19T00:00:00.000Z', 'canonical'],
+    ['equal timestamps', '2026-12-20T00:00:00.000Z', 'canonical'],
+  ])('keeps one draft under the canonical key: %s', async (_case, unescapedSavedAt, winner) => {
+    const kv = createMemoryCasKv()
+    kv.seedRaw(canonicalKey, draftJson('2026-12-20T00:00:00.000Z', 'canonical'))
+    kv.seedRaw(unescapedKey, draftJson(unescapedSavedAt, 'unescaped'))
+
+    const inspected = await createScopedDraftCasStore(kv).inspect(scope)
+
+    expect(inspected).toMatchObject({
+      status: 'ok',
+      draft: { patches: [{ value: winner }] },
+      revision: kv.snapshotRaw(canonicalKey)?.revision,
+    })
+    expect(noteOf(kv.snapshotRaw(canonicalKey)?.value).patches[0].value).toBe(winner)
+    expect(kv.snapshotRaw(unescapedKey)).toBeNull()
+  })
+
+  it('never takes a draft whose scope differs from the requested scope', async () => {
+    const kv = createMemoryCasKv()
+    const store = createScopedDraftCasStore(kv)
+    const foreign = draftJson('2026-12-20T00:00:00.000Z', 'theirs', { ...scope, user: 'OTHER' })
+    const seeded = kv.seedRaw(unescapedKey, foreign)
+
+    expect(await store.inspect(scope)).toEqual({ status: 'absent' })
+    expect(await store.load(scope)).toBeUndefined()
+    expect(await store.delete(scope, { ifMatch: null })).toEqual({ ok: true })
+
+    expect(kv.snapshotRaw(canonicalKey)).toBeNull()
+    expect(kv.snapshotRaw(unescapedKey)).toEqual(seeded)
+  })
+
+  it('leaves a draft in place when the scope needs no escaping', async () => {
+    const plain: DraftScope = { ...scope, serverOrigin: 'local' }
+    const kv = createMemoryCasKv()
+    const raw = draftJson('2026-12-20T00:00:00.000Z', 'plain', plain)
+    const seeded = kv.seedRaw(buildScopedDraftStorageKey(plain), raw)
+
+    expect(await createScopedDraftCasStore(kv).inspect(plain)).toMatchObject({ status: 'ok' })
+    expect(kv.snapshotRaw(buildScopedDraftStorageKey(plain))).toEqual(seeded)
+  })
+
+  it('settles on the migrated draft when another tab migrates first', async () => {
+    const inner = createMemoryCasKv()
+    inner.seedRaw(unescapedKey, draftJson('2026-12-20T00:00:00.000Z', 'shared'))
+    let raced = false
+    const kv: CasKv = {
+      get: (key) => inner.get(key),
+      list: (prefix) => inner.list(prefix),
+      async cas(key, expected, value, options) {
+        if (!raced) {
+          raced = true
+          await createScopedDraftCasStore(inner).inspect(scope)
+        }
+        return inner.cas(key, expected, value, options)
+      },
+    }
+
+    const inspected = await createScopedDraftCasStore(kv).inspect(scope)
+
+    expect(inspected).toMatchObject({
+      status: 'ok',
+      revision: inner.snapshotRaw(canonicalKey)?.revision,
+    })
+    expect(inner.snapshotRaw(unescapedKey)).toBeNull()
+  })
+
+  it('rejects the read and keeps the unescaped draft when the migration write fails', async () => {
+    const inner = createMemoryCasKv()
+    const seeded = inner.seedRaw(unescapedKey, draftJson('2026-12-20T00:00:00.000Z', 'keep me'))
+    const kv: CasKv = {
+      get: (key) => inner.get(key),
+      list: (prefix) => inner.list(prefix),
+      cas: async () => ({ status: 'ambiguous', message: 'Browser storage is full.' }),
+    }
+
+    await expect(createScopedDraftCasStore(kv).inspect(scope)).rejects.toThrow(
+      'Browser storage is full.',
+    )
+    expect(inner.snapshotRaw(unescapedKey)).toEqual(seeded)
+  })
+
+  it('adopts a newer draft written to the unescaped key while the older one is being removed', async () => {
+    const inner = createMemoryCasKv()
+    inner.seedRaw(unescapedKey, draftJson('2026-12-20T00:00:00.000Z', 'first'))
+    let rewritten = false
+    const kv: CasKv = {
+      get: (key) => inner.get(key),
+      list: (prefix) => inner.list(prefix),
+      async cas(key, expected, value, options) {
+        if (value === null && !rewritten) {
+          rewritten = true
+          inner.seedRaw(unescapedKey, draftJson('2026-12-21T00:00:00.000Z', 'second'))
+        }
+        return inner.cas(key, expected, value, options)
+      },
+    }
+
+    const inspected = await createScopedDraftCasStore(kv).inspect(scope)
+
+    expect(inspected).toMatchObject({ status: 'ok', draft: { patches: [{ value: 'second' }] } })
+    expect(inner.snapshotRaw(unescapedKey)).toBeNull()
+  })
+
+  it('returns the moved draft when removal is unconfirmed and removes the copy on the next read', async () => {
+    const inner = createMemoryCasKv()
+    inner.seedRaw(unescapedKey, draftJson('2026-12-20T00:00:00.000Z', 'moved'))
+    let failRemoval = true
+    const kv: CasKv = {
+      get: (key) => inner.get(key),
+      list: (prefix) => inner.list(prefix),
+      cas: async (key, expected, value, options) =>
+        value === null && failRemoval
+          ? { status: 'ambiguous', message: 'unconfirmed' }
+          : inner.cas(key, expected, value, options),
+    }
+    const store = createScopedDraftCasStore(kv)
+
+    expect(await store.inspect(scope)).toMatchObject({ status: 'ok' })
+    expect(inner.snapshotRaw(unescapedKey)).not.toBeNull()
+
+    failRemoval = false
+    expect(await store.inspect(scope)).toMatchObject({ status: 'ok' })
+    expect(inner.snapshotRaw(unescapedKey)).toBeNull()
+  })
+
+  it('removes a matching unescaped draft on delete, including under a corrupt canonical entry', async () => {
+    const kv = createMemoryCasKv()
+    const corrupt = kv.seedRaw(canonicalKey, '{corrupt')
+    kv.seedRaw(unescapedKey, draftJson('2026-12-20T00:00:00.000Z', 'stale'))
+    const store = createScopedDraftCasStore(kv)
+
+    expect(await store.delete(scope, { ifMatch: corrupt.revision })).toEqual({ ok: true })
+
+    expect(kv.snapshotRaw(canonicalKey)).toBeNull()
+    expect(kv.snapshotRaw(unescapedKey)).toBeNull()
+    expect(await store.inspect(scope)).toEqual({ status: 'absent' })
+  })
+
+  it('refuses to delete over a newer unescaped draft the caller has not seen', async () => {
+    const kv = createMemoryCasKv()
+    const seen = kv.seedRaw(canonicalKey, draftJson('2026-12-20T00:00:00.000Z', 'seen'))
+    kv.seedRaw(unescapedKey, draftJson('2026-12-21T00:00:00.000Z', 'unseen'))
+
+    const out = await createScopedDraftCasStore(kv).delete(scope, { ifMatch: seen.revision })
+
+    expect(out).toMatchObject({ ok: false, reason: 'conflict' })
+    expect(noteOf(kv.snapshotRaw(canonicalKey)?.value).patches[0].value).toBe('unseen')
+  })
+
+  it('lists unescaped drafts as valid and returns corrupt entries with key, revision, and reason', async () => {
+    const kv = createMemoryCasKv()
+    const raw = draftJson('2026-12-20T00:00:00.000Z', 'listed')
+    const valid = kv.seedRaw(unescapedKey, raw)
+    const badJson = kv.seedRaw(`${SCOPED_DRAFT_KEY_PREFIX}bad-json`, '{not-json')
+    const badShape = kv.seedRaw(`${SCOPED_DRAFT_KEY_PREFIX}bad-shape`, '{"schemaVersion":3}')
+
+    const listed = await createScopedDraftCasStore(kv).list()
+
+    expect(listed.drafts).toEqual([{ draft: JSON.parse(raw), revision: valid.revision }])
+    expect(listed.corrupt).toEqual([
+      {
+        key: `${SCOPED_DRAFT_KEY_PREFIX}bad-json`,
+        revision: badJson.revision,
+        reason: 'The saved local draft could not be read because its JSON is malformed.',
+      },
+      {
+        key: `${SCOPED_DRAFT_KEY_PREFIX}bad-shape`,
+        revision: badShape.revision,
+        reason: 'The saved local draft is invalid and could not be loaded.',
+      },
+    ])
   })
 })

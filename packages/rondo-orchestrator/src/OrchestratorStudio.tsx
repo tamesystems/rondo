@@ -45,9 +45,11 @@ import {
 } from './connection-editor-model.ts'
 import {
   buildDraftScopeKey,
+  buildScopedDraftStorageKey,
   createScopedDraftCasStore,
   type DraftScope,
   type OrchestratorGitBundle,
+  type ScopedDraftCasCorruptEntry,
   type ScopedDraftCasStore,
   type StoredPatchDraft,
 } from './draft-workspace.ts'
@@ -370,6 +372,7 @@ interface ConnectionScope {
   draftRevision: string | null
   corruptDraftReason?: string | undefined
   catalogDraftScopeKeys: Set<string>
+  unreadableDrafts: readonly ScopedDraftCasCorruptEntry[]
   deploymentGraphGeneration: number
   deploymentGraph?: DeploymentGraphSnapshot | undefined
   deploymentGraphFingerprint?: string | undefined
@@ -838,6 +841,8 @@ async function casDraft(
       st.draftRevision = out.revision
       st.corruptDraftReason = undefined
       st.catalogDraftScopeKeys[out.revision ? 'add' : 'delete'](buildDraftScopeKey(scope))
+      const storageKey = buildScopedDraftStorageKey(scope)
+      st.unreadableDrafts = st.unreadableDrafts.filter((entry) => entry.key !== storageKey)
       onOk?.()
     } else {
       const base = op === 'del' ? 'Could not reset local draft' : 'Could not store local draft'
@@ -1175,9 +1180,10 @@ function hydrateStudioMetadataInBackground(
   const isCurrent = () =>
     st.isAlive() && st.catalogLoad.isCurrent(seq) && st.sessionId === sessionId
   void st.draftStore.list().then(
-    (rows) => {
+    ({ drafts, corrupt }) => {
       if (isCurrent()) {
-        st.catalogDraftScopeKeys = new Set(rows.map((r) => buildDraftScopeKey(r.draft.scope)))
+        st.catalogDraftScopeKeys = new Set(drafts.map((r) => buildDraftScopeKey(r.draft.scope)))
+        st.unreadableDrafts = corrupt
         onRender()
       }
     },
@@ -4439,6 +4445,7 @@ function createConnectionScope(
     stepInputsCache: new StepInputsCache(),
     draftRevision: null,
     catalogDraftScopeKeys: new Set(),
+    unreadableDrafts: [],
     deploymentGraphGeneration: 1,
     globalSearchMode: false,
     search: '',
@@ -4714,6 +4721,11 @@ function renderBaselineConflictBanner(
   )
 }
 
+function describeUnreadableDrafts(entries: readonly ScopedDraftCasCorruptEntry[]): string {
+  const lines = entries.map((entry) => `${entry.key.split('::').at(-1)}: ${entry.reason}`)
+  return `These drafts were not loaded and remain in browser storage. ${lines.join(' ')}`
+}
+
 function renderCenterStatusBanners(
   st: StudioWorkbenchState,
   client: StudioReadClient,
@@ -4749,6 +4761,25 @@ function renderCenterStatusBanners(
           }
         />
       ))}
+      {st.unreadableDrafts.length > 0 ? (
+        <Banner
+          tone="warning"
+          headline="Some saved local drafts could not be read"
+          guidance={describeUnreadableDrafts(st.unreadableDrafts)}
+          action={
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                st.unreadableDrafts = []
+                onRender()
+              }}
+            >
+              Dismiss
+            </Button>
+          }
+        />
+      ) : null}
       {st.notice ? (
         <Banner
           tone={st.notice.tone}
