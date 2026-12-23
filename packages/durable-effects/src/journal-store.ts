@@ -1,4 +1,9 @@
-import type { CasKv, CasKvMutationOptions, CasKvValue } from './cas-kv.ts'
+import {
+  nextCasWriteRevision,
+  type CasKv,
+  type CasKvMutationOptions,
+  type CasKvValue,
+} from './cas-kv.ts'
 import {
   AttemptConflictError,
   CheckpointWriteError,
@@ -218,7 +223,18 @@ export function createJournalDataStore(
       if (value === null && ifMatch === undefined && expected === null) {
         return null
       }
-      return ops.commit(key, expected, value, fence ? { fence } : undefined, undefined, kv)
+      let options: CasKvMutationOptions | undefined = fence ? { fence } : undefined
+      if (value !== null) {
+        try {
+          options = { ...options, revision: nextCasWriteRevision(value) }
+        } catch (cause: unknown) {
+          throw new CheckpointWriteError(`Cannot generate a CAS revision for "${key}".`, {
+            scopeKey: key,
+            cause,
+          })
+        }
+      }
+      return ops.commit(key, expected, value, options, undefined, kv)
     })
 
   return {

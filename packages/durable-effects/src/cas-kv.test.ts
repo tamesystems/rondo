@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
+  CheckpointWriteError,
   adaptCasKeyValueStorageToCasKv,
+  createJournalDataStore,
   computeOpaqueCasRevision,
   type CasKeyValueEntry,
   type CasKeyValueMutationOptions,
@@ -231,6 +233,93 @@ describe('CasKv acceptance criteria', () => {
     const seeded = kv.seedRaw('corrupt:k', '{broken')
     expect(kv.snapshotRaw('corrupt:k')).toEqual(seeded)
     expect(await kv.get('corrupt:k')).toEqual(seeded)
+  })
+
+  it('rejects stale CAS after identical bytes are recreated by a fresh storage adapter realm', async () => {
+    const { storage } = createInMemoryCasKeyValueStorage()
+    const open = async () => {
+      vi.resetModules()
+      const realm = await import('./cas-kv.ts')
+      return realm.adaptCasKeyValueStorageToCasKv(storage)
+    }
+    const first = await open()
+    const created = await first.cas('draft', null, 'same')
+    if (created.status !== 'committed' || created.revision === null) {
+      throw new Error('Expected initial commit')
+    }
+    expect(await first.cas('draft', created.revision, null)).toEqual({
+      status: 'committed',
+      revision: null,
+    })
+    const second = await open()
+    const recreated = await second.cas('draft', null, 'same')
+    expect(recreated).toEqual({ status: 'committed', revision: expect.any(String) })
+    if (recreated.status !== 'committed') {
+      throw new Error('Expected recreated row')
+    }
+    expect(recreated.revision).not.toBe(created.revision)
+    expect(await first.cas('draft', created.revision, 'stale')).toEqual({ status: 'conflict' })
+    expect(await second.get('draft')).toEqual({ value: 'same', revision: recreated.revision })
+  })
+
+  it('rejects stale ifMatch after identical JSON is recreated by a fresh JournalDataStore realm', async () => {
+    const { storage } = createInMemoryCasKeyValueStorage()
+    const open = async () => {
+      vi.resetModules()
+      const realm = await import('./index.ts')
+      const kv = realm.adaptCasKeyValueStorageToCasKv(storage)
+      return { data: realm.createJournalDataStore(kv), conflict: realm.AttemptConflictError }
+    }
+    const first = await open()
+    const created = await first.data.putData('draft', { step: 1 }, { ifMatch: null })
+    await first.data.deleteData('draft', { ifMatch: created.revision })
+    const second = await open()
+    const recreated = await second.data.putData('draft', { step: 1 }, { ifMatch: null })
+    expect(recreated.revision).not.toBe(created.revision)
+    await expect(
+      first.data.deleteData('draft', { ifMatch: created.revision }),
+    ).rejects.toBeInstanceOf(first.conflict)
+    expect(await second.data.getData('draft')).toMatchObject({ ...recreated, value: { step: 1 } })
+  })
+
+  it('advances the CAS sequence even when getRandomValues repeats the same bytes', async () => {
+    const { storage } = createInMemoryCasKeyValueStorage()
+    const kv = adaptCasKeyValueStorageToCasKv(storage)
+    vi.stubGlobal('crypto', { getRandomValues: (bytes: Uint8Array) => bytes.fill(7) })
+    try {
+      const first = await kv.cas('draft', null, 'same')
+      if (first.status !== 'committed' || first.revision === null) {
+        throw new Error('Expected initial commit')
+      }
+      const next = await kv.cas('draft', first.revision, 'same')
+      expect(next).toEqual({ status: 'committed', revision: expect.any(String) })
+      expect(next).not.toEqual(first)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('refuses to generate a CAS revision without Web Crypto before calling storage', async () => {
+    const { storage, rows } = createInMemoryCasKeyValueStorage()
+    vi.stubGlobal('crypto', undefined)
+    try {
+      const kv = adaptCasKeyValueStorageToCasKv(storage)
+      const result = await kv.cas('draft', null, 'same')
+      expect(result).toMatchObject({
+        status: 'ambiguous',
+        message: expect.stringContaining('Web Crypto'),
+      })
+      await expect(
+        createJournalDataStore(kv).putData('draft', 'same', { ifMatch: null }),
+      ).rejects.toBeInstanceOf(CheckpointWriteError)
+      expect(rows.size).toBe(0)
+      expect(await kv.cas('draft', null, 'same', { revision: 'provided' })).toEqual({
+        status: 'committed',
+        revision: 'provided',
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('adaptCasKeyValueStorageToCasKv forwards fence and attemptId options and sorts list output', async () => {

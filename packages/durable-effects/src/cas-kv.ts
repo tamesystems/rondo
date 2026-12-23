@@ -3,7 +3,25 @@ import { stableHash64 } from './canonical-json.ts'
 import type { CasKeyValueMutationOptions, CasKeyValueStorageLike } from './kv-store.ts'
 import type { DispatchLockFence } from './types.ts'
 
-let adaptedWriteSeq = 0
+let writeSequence = 0
+
+// Keep the kernel independent of DOM and Node type libraries.
+interface RevisionCrypto {
+  randomUUID?(): string
+  getRandomValues?(bytes: Uint8Array): Uint8Array
+}
+
+/** @internal */
+export function nextCasWriteRevision(value: string): string {
+  const crypto = (globalThis as { readonly crypto?: RevisionCrypto }).crypto
+  const nonce = crypto?.randomUUID?.() ?? crypto?.getRandomValues?.(new Uint8Array(16)).join('.')
+  if (nonce === undefined) {
+    throw new Error('Cannot generate a CAS revision without Web Crypto.')
+  }
+  // The sequence advances within a realm. The nonce distinguishes restarts and other clients.
+  writeSequence += 1
+  return computeOpaqueCasRevision(value, `${writeSequence}:${nonce}`)
+}
 
 /**
  * Stored string payload and opaque revision returned by `CasKv.get`.
@@ -201,14 +219,11 @@ export function adaptCasKeyValueStorageToCasKv(storage: CasKeyValueStorageLike):
       value: string | null,
       options?: CasKvMutationOptions,
     ): Promise<CasResult> {
-      const revision =
-        value === null
-          ? null
-          : (options?.revision ?? computeOpaqueCasRevision(value, (adaptedWriteSeq += 1)))
-      const mutOpts = buildCasStorageMutationOptions(options, revision)
-      let committed: boolean
       try {
-        committed = await storage.cas(key, expectedRevision, value, mutOpts)
+        const revision = value === null ? null : (options?.revision ?? nextCasWriteRevision(value))
+        const mutOpts = buildCasStorageMutationOptions(options, revision)
+        const committed = await storage.cas(key, expectedRevision, value, mutOpts)
+        return committed ? { status: 'committed', revision } : { status: 'conflict' }
       } catch (caught: unknown) {
         return {
           status: 'ambiguous',
@@ -216,7 +231,6 @@ export function adaptCasKeyValueStorageToCasKv(storage: CasKeyValueStorageLike):
           cause: caught,
         }
       }
-      return committed ? { status: 'committed', revision } : { status: 'conflict' }
     },
     async list(prefix: string): Promise<readonly CasKvEntry[]> {
       const entries = await storage.list(prefix)

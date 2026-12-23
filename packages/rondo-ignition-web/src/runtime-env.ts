@@ -143,7 +143,7 @@ export async function loadIgnitionTrustConfig(
 
 let fallbackNonceSeq = 0
 
-function createClientNonce(): string {
+function secureClientNonce(): string | undefined {
   const cryptoObj = globalThis.crypto
   if (cryptoObj !== undefined && typeof cryptoObj.randomUUID === 'function') {
     return cryptoObj.randomUUID()
@@ -156,6 +156,14 @@ function createClientNonce(): string {
       hex += b.toString(16).padStart(2, '0')
     }
     return hex
+  }
+  return undefined
+}
+
+function createClientNonce(): string {
+  const nonce = secureClientNonce()
+  if (nonce !== undefined) {
+    return nonce
   }
   fallbackNonceSeq += 1
   return `${Date.now().toString(36)}-${fallbackNonceSeq.toString(36)}`
@@ -465,14 +473,19 @@ async function classifyGatewayCasError(
 }
 
 function toGatewayMalformedValue(rawPayload: unknown, key: string): CasKvValue {
-  const raw =
+  const record =
     typeof rawPayload === 'object' && rawPayload !== null && !Array.isArray(rawPayload)
-      ? (rawPayload as Record<string, unknown>)['value']
-      : rawPayload
+      ? (rawPayload as Record<string, unknown>)
+      : undefined
+  const raw = record === undefined ? rawPayload : record['value']
+  const revision = record?.['revision']
   const valueType = raw === null ? 'null' : typeof raw
   return {
     value: valueType,
-    revision: `gateway:non-string:${valueType}`,
+    revision:
+      typeof revision === 'string' && revision !== ''
+        ? revision
+        : `gateway:non-string:${valueType}`,
     corruptReason: `Gateway checkpoint value for "${key}" is not a string (got ${valueType}).`,
   }
 }
@@ -550,9 +563,15 @@ async function executeGatewayCasPut(
   lease: IgnitionLockLease,
   mutOpts?: CasKvMutationOptions,
 ): Promise<CasResult> {
-  const nextRevision =
-    nonBlankStr(mutOpts?.revision) ??
-    computeOpaqueCasRevision(value, `${(gatewayCasWriteSeq += 1)}:${createClientNonce()}`)
+  let nextRevision = nonBlankStr(mutOpts?.revision)
+  if (nextRevision === undefined) {
+    const nonce = secureClientNonce()
+    if (nonce === undefined) {
+      throw new Error('Cannot generate a Gateway CAS revision without Web Crypto.')
+    }
+    gatewayCasWriteSeq += 1
+    nextRevision = computeOpaqueCasRevision(value, `${gatewayCasWriteSeq}:${nonce}`)
+  }
   const res = await options.fetchFn(endpointUrl, {
     method: 'PUT',
     credentials: 'same-origin',

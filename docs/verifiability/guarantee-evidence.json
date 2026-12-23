@@ -598,6 +598,38 @@
             "name": "AT5: adaptCasKeyValueStorageToCasKv returns { status: ambiguous, message, cause } when cas rejects or throws"
           },
           {
+            "file": "packages/durable-effects/src/cas-kv.test.ts",
+            "name": "rejects stale CAS after identical bytes are recreated by a fresh storage adapter realm"
+          },
+          {
+            "file": "packages/durable-effects/src/cas-kv.test.ts",
+            "name": "rejects stale ifMatch after identical JSON is recreated by a fresh JournalDataStore realm"
+          },
+          {
+            "file": "packages/durable-effects/src/cas-kv.test.ts",
+            "name": "advances the CAS sequence even when getRandomValues repeats the same bytes"
+          },
+          {
+            "file": "packages/durable-effects/src/cas-kv.test.ts",
+            "name": "refuses to generate a CAS revision without Web Crypto before calling storage"
+          },
+          {
+            "file": "packages/rondo-ignition-web/src/runtime-env.test.ts",
+            "name": "uses the server revision to delete malformed rows returned by GET and LIST"
+          },
+          {
+            "file": "packages/rondo-ignition-web/src/runtime-env.test.ts",
+            "name": "marks malformed rows with a type revision only when a server revision is unavailable"
+          },
+          {
+            "file": "packages/rondo-ignition-web/src/runtime-env.test.ts",
+            "name": "generates distinct direct Gateway revisions across fresh clients and requires secure randomness"
+          },
+          {
+            "file": "packages/rondo-ignition-web/src/runtime-env.test.ts",
+            "name": "preserves journal revisions and rejects stale ifMatch across fresh Gateway client realms"
+          },
+          {
             "file": "packages/durable-effects/src/journal-store.test.ts",
             "name": "AT2: maps CasKv conflict to AttemptConflictError and ambiguous or thrown errors to CheckpointWriteError across claim, settle, and clear"
           },
@@ -4407,6 +4439,22 @@
           {
             "file": "packages/durable-effects/src/cas-kv.test.ts",
             "name": "AT5: adaptCasKeyValueStorageToCasKv returns { status: ambiguous, message, cause } when cas rejects or throws"
+          },
+          {
+            "file": "packages/durable-effects/src/cas-kv.test.ts",
+            "name": "rejects stale CAS after identical bytes are recreated by a fresh storage adapter realm"
+          },
+          {
+            "file": "packages/durable-effects/src/cas-kv.test.ts",
+            "name": "rejects stale ifMatch after identical JSON is recreated by a fresh JournalDataStore realm"
+          },
+          {
+            "file": "packages/durable-effects/src/cas-kv.test.ts",
+            "name": "advances the CAS sequence even when getRandomValues repeats the same bytes"
+          },
+          {
+            "file": "packages/durable-effects/src/cas-kv.test.ts",
+            "name": "refuses to generate a CAS revision without Web Crypto before calling storage"
           },
           {
             "file": "packages/durable-effects/src/journal-store.test.ts",
