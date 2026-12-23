@@ -1125,7 +1125,17 @@ export function renderFormBlock(
       ) : null}
       <div mix={actionRow}>
         {block.actions.map((button) =>
-          renderActionButton(block.id, button, ctx, callbacks, block.fields, block.validations),
+          renderActionButton(
+            block.id,
+            button,
+            ctx,
+            // A write the session would refuse renders disabled instead of failing after the click.
+            callbacks.isWriteLocked?.(button.actions) === true
+              ? { ...callbacks, busy: true }
+              : callbacks,
+            block.fields,
+            block.validations,
+          ),
         )}
         {savedQueries.inlineSaveTrigger}
         {editor?.onQuickAddButton ? (

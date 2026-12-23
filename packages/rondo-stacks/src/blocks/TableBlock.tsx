@@ -821,7 +821,7 @@ function renderTableRightTools(rc: TableRenderContext): RemixNode {
             }
           >
             <Icon name="download" size={14} />
-            Excel
+            {`Excel (${visibleRows.length})`}
           </Button>
           <Button
             size="sm"
@@ -835,7 +835,7 @@ function renderTableRightTools(rc: TableRenderContext): RemixNode {
             }
           >
             <Icon name="download" size={14} />
-            CSV
+            {`CSV (${visibleRows.length})`}
           </Button>
         </>
       ) : null}

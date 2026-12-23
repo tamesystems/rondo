@@ -466,7 +466,7 @@ export function resolveTableStatusViewModel(options: {
     return {
       status: 'error',
       refreshing: false,
-      emptyMessage: 'Couldn’t load data — check the error banner above.',
+      emptyMessage: 'Not loaded',
     }
   }
   if (refreshing) {

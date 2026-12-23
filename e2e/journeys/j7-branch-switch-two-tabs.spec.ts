@@ -276,7 +276,9 @@ test('J7: branch/scope switch before send and after accept across two tabs yield
     )
     const tab2Reconcile = app2.getByRole('region', { name: 'Reconcile unconfirmed update' })
     await expect(tab2Reconcile).toBeVisible()
-    await app2.getByRole('button', { name: 'Commit Branch 00030' }).click()
+    const tab2Commit = app2.getByRole('button', { name: 'Commit Branch 00030' })
+    await expect(tab2Commit).toBeDisabled()
+    await tab2Commit.click({ force: true })
     await expect(app2.getByRole('dialog', { name: 'Confirm Branch 00030 commit' })).toHaveCount(0)
     expect(addLineAcceptCount(world)).toBe(1)
 
@@ -393,7 +395,9 @@ test('J7 negative control: dropped reply after scope switch keeps Branch 00030 f
     await expect(
       reconcile.getByRole('button', { name: 'Confirmed in JD Edwards — continue' }),
     ).toBeDisabled()
-    await app2.getByRole('button', { name: 'Commit Branch 00030' }).click()
+    const tab2Commit = app2.getByRole('button', { name: 'Commit Branch 00030' })
+    await expect(tab2Commit).toBeDisabled()
+    await tab2Commit.click({ force: true })
     await expect(app2.getByRole('dialog', { name: 'Confirm Branch 00030 commit' })).toHaveCount(0)
     expect(addLineAcceptCount(world)).toBe(1)
 

@@ -325,7 +325,7 @@ export const trStyle = css({
   '&:hover': { background: color.surfaceSubtle },
 })
 export const tdStyle = css({
-  padding: '8px 10px',
+  padding: '2px 10px',
   minHeight: density.rowHeight,
   borderBottom: `1px solid ${color.border}`,
   color: color.text,
@@ -436,7 +436,7 @@ export const pagerPage = css({
 export const metricsSection = css({ display: 'grid', gap: '6px', minWidth: 0 })
 export const metricsGrid = css({
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 240px))',
   gap: '8px',
 })
 export const metricCard = css({
@@ -877,7 +877,7 @@ export const attachUploadBtn = css({
 export const attachUploadDisabled = css({ opacity: 0.55, pointerEvents: 'none' })
 export const attachUploadHint = css({ fontSize: typeScale.xs })
 export const fullSpanField = css({ gridColumn: '1 / -1' })
-export const tdCompact = css({ padding: '4px 10px', fontSize: typeScale.sm })
+export const tdCompact = css({ fontSize: typeScale.sm })
 export const tfootRow = css({
   background: color.surfaceSubtle,
   borderTop: `2px solid ${color.borderStrong}`,

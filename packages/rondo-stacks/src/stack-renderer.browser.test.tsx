@@ -4,8 +4,9 @@ import { page, userEvent } from 'vite-plus/test/browser'
 
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
+import { Button } from '@tamesystems/rondo-ui'
 
-import { StackRenderer, type StackRuntimeEnv, type StackSpec } from './index.ts'
+import { StackRenderer, type StackBlock, type StackRuntimeEnv, type StackSpec } from './index.ts'
 import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function nextFrames(count = 2): Promise<void> {
@@ -543,5 +544,334 @@ describe('StackRenderer layout, tabs, confirmation dialog, and reconcile banner 
     expect(
       mounted.host.querySelector('section[aria-label="Reconcile unconfirmed update"]'),
     ).toBeNull()
+  })
+})
+
+const RELEASE_INPUTS = {
+  Branch_Plant: { $state: 'branch' },
+  Order_Number: { $state: 'orderNo' },
+} as const
+
+/** Wave UI-3b fixture: the workbench plus a read button, a drawer card with its own write form, and a metric strip. */
+function makeUi3bStackSpec(): StackSpec {
+  const base = makeBrowserStackSpec()
+  const [workbench, notes] = base.cards
+  const releaseForm = workbench!.blocks[0] as Extract<StackBlock, { kind: 'form' }>
+  const metrics: StackBlock = {
+    kind: 'metrics',
+    id: 'order-metrics',
+    items: [
+      { id: 'm-open', label: 'Open orders', rowsPath: 'orders', aggregate: 'count' },
+      { id: 'm-staged', label: 'Staged orders', rowsPath: 'stagedOrders', aggregate: 'count' },
+    ],
+  }
+  return {
+    ...base,
+    cards: [
+      {
+        ...workbench!,
+        blocks: [
+          {
+            ...releaseForm,
+            actions: [
+              {
+                id: 'btn-release',
+                label: 'Release Order',
+                variant: 'primary',
+                actions: [
+                  {
+                    type: 'callOrchestration',
+                    binding: 'releaseOrder',
+                    confirm: true,
+                    inputs: { ...RELEASE_INPUTS, Reason_Code: { $state: 'branch' } },
+                  },
+                ],
+              },
+              {
+                id: 'btn-reload',
+                label: 'Reload Orders',
+                actions: [{ type: 'callOrchestration', binding: 'loadOrders', inputs: {} }],
+              },
+              {
+                id: 'btn-detail',
+                label: 'Open detail',
+                actions: [{ type: 'navigate', cardId: 'order-detail', presentation: 'drawer' }],
+              },
+            ],
+          },
+          metrics,
+          {
+            kind: 'table',
+            id: 'tbl-order-actions',
+            title: 'Order Actions',
+            rowsPath: 'orders',
+            columns: [
+              { key: 'DOCO', label: 'Order #' },
+              { key: 'STATUS', label: 'Status' },
+            ],
+            rowActionLabel: 'Inspect',
+            rowActions: [{ type: 'navigate', cardId: 'order-detail', presentation: 'drawer' }],
+          },
+          ...workbench!.blocks.slice(1),
+        ],
+      },
+      notes!,
+      {
+        id: 'order-detail',
+        title: 'Order Detail',
+        blocks: [
+          {
+            kind: 'form',
+            id: 'detail-form',
+            fields: [
+              { id: 'fld-detail-order', kind: 'text', label: 'Order Number', stateKey: 'orderNo' },
+            ],
+            actions: [
+              {
+                id: 'btn-detail-release',
+                label: 'Release from detail',
+                variant: 'primary',
+                actions: [
+                  {
+                    type: 'callOrchestration',
+                    binding: 'releaseOrder',
+                    confirm: true,
+                    inputs: {
+                      ...RELEASE_INPUTS,
+                      Reason_Code: { $state: 'orderNo' },
+                      Source: 'DETAIL',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+}
+
+const RECONCILE_SECTION = 'section[aria-label="Reconcile unconfirmed update"]'
+
+function reconcileSection(host: HTMLElement): HTMLElement | null {
+  return host.querySelector<HTMLElement>(RECONCILE_SECTION)
+}
+
+/** Computed paint of a reference rondo-ui `Button` per variant, so tests compare real CSS rather than class names. */
+function mountVariantReferences(): Record<'primary' | 'secondary' | 'danger', string> {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  root.render(
+    <>
+      <Button size="sm" variant="primary">
+        ref-primary
+      </Button>
+      <Button size="sm" variant="secondary">
+        ref-secondary
+      </Button>
+      <Button size="sm" variant="danger">
+        ref-danger
+      </Button>
+    </>,
+  )
+  root.flush()
+  cleanups.push(() => {
+    root.dispose()
+    host.remove()
+  })
+  return {
+    primary: paintOf(findButton(host, 'ref-primary')),
+    secondary: paintOf(findButton(host, 'ref-secondary')),
+    danger: paintOf(findButton(host, 'ref-danger')),
+  }
+}
+
+function paintOf(el: HTMLElement): string {
+  const style = getComputedStyle(el)
+  return `${style.backgroundColor} | ${style.color}`
+}
+
+async function releaseUntilReconcile(
+  host: HTMLElement,
+  triggerLabel: string,
+): Promise<HTMLElement> {
+  await userEvent.click(findButton(host, triggerLabel))
+  await nextFrames(2)
+  await userEvent.click(findButton(host.querySelector('dialog')!, 'Release now'))
+  await waitUntil(() => reconcileSection(host) !== null)
+  await nextFrames(2)
+  const section = reconcileSection(host)
+  if (section === null) {
+    throw new Error('Reconcile banner did not appear')
+  }
+  return section
+}
+
+describe('Wave UI-3b: reconcile visibility, confirm facts, and density in real Chromium', () => {
+  it('hides an open detail drawer and visibly locks write-form submit buttons while a reconcile is pending', async () => {
+    await page.viewport(1280, 800)
+    const invoke = vi.fn(async (name: string) => {
+      if (name === 'ORCH_RELEASE_ORDER') {
+        throw new OutcomeUnknownError('504 Gateway Timeout')
+      }
+      return { jde__status: 'SUCCESS' }
+    })
+    const mounted = mountStack({
+      spec: makeUi3bStackSpec(),
+      viewport: 'desktop',
+      enterpriseOne: { user: { userId: 'OP_DRAWER', environment: 'JDV920' }, client: { invoke } },
+    })
+    await nextFrames(2)
+    const drawer = () =>
+      mounted.host.querySelector<HTMLElement>('[role="dialog"][aria-label="Order Detail"]')
+
+    await userEvent.click(findButton(mounted.host, 'Open detail'))
+    await nextFrames(2)
+    expect(drawer()).not.toBeNull()
+
+    const banner = await releaseUntilReconcile(mounted.host, 'Release from detail')
+
+    expect(banner.textContent).toContain(
+      'Order Number: WO-1042, Reason_Code: WO-1042, Source: DETAIL',
+    )
+
+    // The drawer is suppressed, so the point at the centre of the banner hits the banner itself.
+    expect(drawer()).toBeNull()
+    const rect = banner.getBoundingClientRect()
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+    expect(banner.contains(hit)).toBe(true)
+
+    // The write form's submit is disabled and painted disabled; the read-only action stays usable.
+    const releaseBtn = findButton(mounted.host, 'Release Order')
+    expect(releaseBtn.disabled).toBe(true)
+    expect(Number(getComputedStyle(releaseBtn).opacity)).toBeLessThan(1)
+    expect(findButton(mounted.host, 'Reload Orders').disabled).toBe(false)
+
+    // Resolving the reconcile unlocks the form and brings the drawer back.
+    await userEvent.click(banner.querySelector<HTMLInputElement>('input[type="checkbox"]')!)
+    await nextFrames(2)
+    await userEvent.click(findButton(banner, 'Verified absent in JD Edwards — unlock form'))
+    await waitUntil(() => reconcileSection(mounted.host) === null)
+    await nextFrames(2)
+    expect(reconcileSection(mounted.host)).toBeNull()
+    expect(drawer()).not.toBeNull()
+    expect(findButton(mounted.host, 'Release Order').disabled).toBe(false)
+  })
+
+  it('reconcile banner says "Check EnterpriseOne" once, shows field labels, and keeps one primary button', async () => {
+    await page.viewport(1280, 800)
+    const invoke = vi.fn(async (name: string) =>
+      name === 'ORCH_RELEASE_ORDER' ? {} : { status: 'Inconclusive' },
+    )
+    const mounted = mountStack({
+      spec: makeUi3bStackSpec(),
+      viewport: 'desktop',
+      enterpriseOne: { user: { userId: 'OP_COPY', environment: 'JDV920' }, client: { invoke } },
+    })
+    await nextFrames(2)
+    const banner = await releaseUntilReconcile(mounted.host, 'Release Order')
+    const text = banner.textContent ?? ''
+
+    expect(text.split('Check EnterpriseOne')).toHaveLength(2)
+    expect(text).toContain('Branch / Plant: M30')
+    expect(text).toContain('Order Number: WO-1042')
+    expect(text).not.toContain('Branch_Plant')
+    expect(text).not.toContain('Order_Number')
+    // An input with no single form field behind it (bound to two different fields here) keeps its key.
+    expect(text).toContain('Reason_Code: M30')
+
+    // Unticked attestation: verdict buttons are locked and the hint says how to unlock them.
+    const checkbox = banner.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    const checkBtn = findButton(banner, 'Check JD Edwards')
+    const confirmedBtn = findButton(banner, 'Confirmed in JD Edwards — continue')
+    const absentBtn = findButton(banner, 'Verified absent in JD Edwards — unlock form')
+    expect(absentBtn.disabled).toBe(true)
+    expect(text).toContain('Tick the box above to enable')
+
+    await userEvent.click(checkbox)
+    await nextFrames(2)
+    expect(banner.textContent).not.toContain('Tick the box above to enable')
+    expect(absentBtn.disabled).toBe(false)
+
+    const paint = mountVariantReferences()
+    await userEvent.hover(checkbox)
+    expect(new Set(Object.values(paint)).size).toBe(3)
+    expect(paintOf(checkBtn)).toBe(paint.primary)
+    expect(paintOf(confirmedBtn)).toBe(paint.secondary)
+    expect(paintOf(absentBtn)).toBe(paint.danger)
+
+    // An inconclusive live check leaves "Check JD Edwards" as the only primary button.
+    await userEvent.click(checkBtn)
+    await waitUntil(() => !findButton(banner, 'Check JD Edwards').disabled)
+    await userEvent.hover(checkbox)
+    await nextFrames(2)
+    expect(paintOf(findButton(banner, 'Check JD Edwards'))).toBe(paint.primary)
+    expect(paintOf(findButton(banner, 'Confirmed in JD Edwards — continue'))).toBe(paint.secondary)
+  })
+
+  it('confirmation dialog shows environment, user and role above the message and a write icon on confirm', async () => {
+    await page.viewport(1280, 800)
+    const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
+    const mounted = mountStack({
+      viewport: 'desktop',
+      enterpriseOne: {
+        user: { userId: 'OP_CONFIRM', environment: 'JPD920', role: 'WHSE_LEAD' },
+        client: { invoke },
+      },
+    })
+    await nextFrames(2)
+    await userEvent.click(findButton(mounted.host, 'Release Order'))
+    await nextFrames(2)
+
+    const dialog = mounted.host.querySelector<HTMLDialogElement>('dialog')!
+    const facts = dialog.querySelector<HTMLElement>(
+      '[role="group"][aria-label="Target environment and user"]',
+    )
+    expect(facts).not.toBeNull()
+    expect(facts!.textContent).toBe('EnvironmentJPD920UserOP_CONFIRMRoleWHSE_LEAD')
+
+    const message = Array.from(dialog.querySelectorAll('p')).find((p) =>
+      p.textContent?.includes('Release order WO-1042 in branch M30?'),
+    )!
+    expect(message).not.toBeUndefined()
+    expect(facts!.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(facts!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      message.getBoundingClientRect().top,
+    )
+    expectInsideViewport(facts!.getBoundingClientRect(), 'confirm facts')
+
+    expect(findButton(dialog, 'Release now').querySelector('svg')).not.toBeNull()
+    expect(findButton(dialog, 'Cancel').querySelector('svg')).toBeNull()
+  })
+
+  it('caps metric tiles at 240px in an inline strip and keeps desktop table rows near 36px', async () => {
+    await page.viewport(1280, 800)
+    const mounted = mountStack({ spec: makeUi3bStackSpec(), viewport: 'desktop' })
+    await nextFrames(3)
+
+    const tiles = ['Open orders', 'Staged orders'].map((label) => {
+      const labelEl = Array.from(mounted.host.querySelectorAll('span')).find(
+        (el) => el.textContent === label,
+      )!
+      return labelEl.parentElement!.parentElement!.getBoundingClientRect()
+    })
+    for (const tile of tiles) {
+      expect(tile.width).toBeGreaterThanOrEqual(120)
+      expect(tile.width).toBeLessThanOrEqual(240)
+    }
+    expect(tiles[1]!.top).toBe(tiles[0]!.top)
+    expect(tiles[1]!.left).toBeGreaterThanOrEqual(tiles[0]!.right)
+
+    // Plain rows and rows carrying an "Inspect" row button share the same ~36px rhythm.
+    const rows = Array.from(mounted.host.querySelectorAll<HTMLElement>('table tbody tr'))
+    expect(rows).toHaveLength(6)
+    expect(rows.filter((row) => row.querySelector('button') !== null)).toHaveLength(3)
+    for (const row of rows) {
+      const height = row.getBoundingClientRect().height
+      expect(height).toBeGreaterThanOrEqual(35)
+      expect(height).toBeLessThanOrEqual(37)
+    }
   })
 })

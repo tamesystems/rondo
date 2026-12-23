@@ -81,6 +81,8 @@ export interface StackCanvasEditor {
 export interface BlockCallbacks {
   readonly busy: boolean
   readonly hasLoadError?: boolean | undefined
+  /** True when these actions would send a write the session refuses until a pending reconcile resolves. */
+  readonly isWriteLocked?: ((actions: readonly StackAction[]) => boolean) | undefined
   readonly cardId: string
   readonly specId?: string | undefined
   readonly approvals?: Readonly<Record<string, ApprovalPolicySpec>> | undefined

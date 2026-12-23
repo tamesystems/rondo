@@ -1060,6 +1060,10 @@
           {
             "file": "scripts/browser-ltl.test.ts",
             "name": "rejects missing home.html and every forbidden production dist sentinel in synthetic Player dist"
+          },
+          {
+            "file": "packages/rondo-stacks/src/stack-renderer.browser.test.tsx",
+            "name": "hides an open detail drawer and visibly locks write-form submit buttons while a reconcile is pending"
           }
         ],
         "steps": [
@@ -2657,6 +2661,10 @@
           {
             "file": "packages/rondo-orchestrator/src/live-dispatch.test.ts",
             "name": "exports the recorded fixture and reports provenance or capture failure"
+          },
+          {
+            "file": "packages/rondo-stacks/src/wave-ui3b-blocks.test.tsx",
+            "name": "shows \"Not loaded\" in each data block under the single failure banner"
           }
         ],
         "steps": [

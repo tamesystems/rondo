@@ -237,8 +237,9 @@ test('J4: dropped HTTP reply after F4211 commit settles to unknown, survives ful
     await expect(
       reconcileRegion.getByRole('button', { name: 'Confirmed in JD Edwards — continue' }),
     ).toBeDisabled()
-    // Attempting to submit while blocked must not open confirmation or resend the write.
-    await commitButton.click()
+    // Attempting to submit while blocked must be visibly disabled and never open confirmation or resend.
+    await expect(commitButton).toBeDisabled()
+    await commitButton.click({ force: true })
     await expect(app.getByRole('dialog', { name: 'Confirm F4211 line commit' })).toHaveCount(0)
     expect(world.state.f4211Rows()).toHaveLength(1)
     expect(addLineAcceptCount(world)).toBe(1)
@@ -254,7 +255,9 @@ test('J4: dropped HTTP reply after F4211 commit settles to unknown, survives ful
     await expect(
       reloadedReconcile.getByRole('button', { name: 'Confirmed in JD Edwards — continue' }),
     ).toBeDisabled()
-    await reloadedApp.getByRole('button', { name: 'Commit order line' }).click()
+    const reloadedCommit = reloadedApp.getByRole('button', { name: 'Commit order line' })
+    await expect(reloadedCommit).toBeDisabled()
+    await reloadedCommit.click({ force: true })
     await expect(
       reloadedApp.getByRole('dialog', { name: 'Confirm F4211 line commit' }),
     ).toHaveCount(0)
@@ -332,7 +335,9 @@ test('J4 negative control: unconfirmed reconciliation gate stays closed without 
     // and clicking the form submit button is refused with zero duplicate dispatch.
     await expect(confirmedBtn).toBeDisabled()
     await expect(absentBtn).toBeDisabled()
-    await app.getByRole('button', { name: 'Commit order line' }).click()
+    const negCommit = app.getByRole('button', { name: 'Commit order line' })
+    await expect(negCommit).toBeDisabled()
+    await negCommit.click({ force: true })
     await expect(app.getByRole('dialog', { name: 'Confirm F4211 line commit' })).toHaveCount(0)
     expect(addLineAcceptCount(world)).toBe(1)
     expect(world.state.f4211Rows()).toHaveLength(1)

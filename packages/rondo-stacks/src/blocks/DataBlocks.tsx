@@ -510,7 +510,7 @@ export function renderChartBlock(
   })
   if (series.length === 0) {
     const emptyText = callbacks.hasLoadError
-      ? 'Couldn’t load data — check the error banner above.'
+      ? 'Not loaded'
       : (block.emptyMessage ?? 'No chart data to display.')
     return (
       <section key={block.id} mix={[card, chartCard]}>

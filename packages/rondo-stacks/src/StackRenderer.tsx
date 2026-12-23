@@ -32,6 +32,7 @@ import {
   makePreviewRows,
   type CanvasDataScenario,
 } from './blocks/block-types.ts'
+import { classifyActionEffect } from './action-descriptors.ts'
 import { collectBlocksInTree } from './block-descriptors.ts'
 import { isAttachmentLoadErrorNotice, toRowRecords } from './block-viewmodels.ts'
 import {
@@ -68,8 +69,8 @@ import {
 import { collectSpecReferencedRoles, loadJdeUserRoles } from './jde-roles.ts'
 import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
 import { formatSnapshotAsOf, type ActiveReadSnapshot } from './read-snapshot-store.ts'
-import type { FormFieldSpec, StackBlock, StackCard, StackSpec } from './spec.ts'
-import { findFirstScanFieldInCard } from './stack-ir.ts'
+import type { FormFieldSpec, StackAction, StackBlock, StackCard, StackSpec } from './spec.ts'
+import { findFirstScanFieldInCard, walkStackSpec } from './stack-ir.ts'
 import type { StackSelection } from './stack-patch.ts'
 import {
   StackSession,
@@ -309,6 +310,7 @@ function renderConfirmModal(
   if (pending === undefined) {
     return null
   }
+  const { environment, userId, role } = ctx.user
   return (
     <ModalDialog
       title={pending.title}
@@ -319,11 +321,17 @@ function renderConfirmModal(
             Cancel
           </Button>
           <Button variant="primary" onPress={pending.onConfirm}>
+            <Icon name="pencil" size={14} />
             {pending.actionLabel}
           </Button>
         </>
       }
     >
+      <div role="group" aria-label="Target environment and user" mix={operatingContextMeta}>
+        {renderContextMetaItem('Environment', environment?.trim() ?? '')}
+        {renderContextMetaItem('User', userId.trim())}
+        {renderContextMetaItem('Role', role?.trim() ?? '')}
+      </div>
       <p mix={confirmCopy}>{evaluateText({ $template: pending.message }, ctx)}</p>
     </ModalDialog>
   )
@@ -935,6 +943,7 @@ function renderBulkSummaryPanel(
 function formatReconcileDetailGuidance(
   reconcileCheck: ReconcileCheckState,
   isTagWrite: boolean,
+  message: string,
 ): string {
   if (reconcileCheck.phase === 'checked' && reconcileCheck.summary) {
     return reconcileCheck.summary
@@ -942,9 +951,47 @@ function formatReconcileDetailGuidance(
   if (reconcileCheck.error) {
     return `${isTagWrite ? 'Check PLC tag' : 'Check JD Edwards'} failed: ${reconcileCheck.error}`
   }
-  return isTagWrite
-    ? 'Verify the PLC tag value in Ignition or at the PLC before sending another write.'
+  if (isTagWrite) {
+    return 'Verify the PLC tag value in Ignition or at the PLC before sending another write.'
+  }
+  return message.includes('Check EnterpriseOne')
+    ? ''
     : 'Check EnterpriseOne to confirm whether this write completed before sending another update.'
+}
+
+/**
+ * Rewrites the checkpoint's `wireKey=value` summary with the label of the form field bound to each
+ * input. An input bound to different fields at different call sites keeps its wire key.
+ */
+function formatReconcileInputs(spec: StackSpec, checkpoint: MutationCheckpoint): string {
+  const labelByStateKey = new Map<string, string>()
+  const stateKeyByInput = new Map<string, string>()
+  walkStackSpec(spec, {
+    onField: (field) => labelByStateKey.set(field.stateKey, field.label),
+    onAction: (action) => {
+      if (action.type !== 'callOrchestration' || action.binding !== checkpoint.bindingKey) {
+        return
+      }
+      for (const [inputKey, expr] of Object.entries(action.inputs)) {
+        if (typeof expr === 'object' && expr !== null && '$state' in expr) {
+          const prior = stateKeyByInput.get(inputKey) ?? expr.$state
+          stateKeyByInput.set(inputKey, prior === expr.$state ? prior : '')
+        }
+      }
+    },
+  })
+  return checkpoint.inputsSummary
+    .split(', ')
+    .map((pair) => {
+      const eq = pair.indexOf('=')
+      if (eq <= 0) {
+        return pair
+      }
+      const inputKey = pair.slice(0, eq)
+      const label = labelByStateKey.get(stateKeyByInput.get(inputKey) ?? '') ?? inputKey
+      return `${label}: ${pair.slice(eq + 1)}`
+    })
+    .join(', ')
 }
 
 function formatReconcileCopy(
@@ -973,23 +1020,21 @@ function formatReconcileCopy(
       ? `Previous "${bindingLabel}" was interrupted before EnterpriseOne replied`
       : `Confirm "${bindingLabel}" in JD Edwards before continuing`
   }
+  const message = checkpoint.message.replace(/\.$/, '')
   const baseGuidance =
     checkpoint.inputsSummary !== ''
-      ? `${checkpoint.message} (${checkpoint.inputsSummary}).`
-      : `${checkpoint.message}.`
-  return {
-    headline,
-    guidance: `${baseGuidance} ${formatReconcileDetailGuidance(reconcileCheck, isTagWrite)}`,
-  }
+      ? `${message} (${formatReconcileInputs(spec, checkpoint)}).`
+      : `${message}.`
+  const detail = formatReconcileDetailGuidance(reconcileCheck, isTagWrite, checkpoint.message)
+  return { headline, guidance: detail !== '' ? `${baseGuidance} ${detail}` : baseGuidance }
 }
 
 function renderPendingReconcileVerdictButtons(options: {
   readonly checkpoint: MutationCheckpoint
-  readonly reconcileCheck: ReconcileCheckState
   readonly canContinue: boolean
   readonly onAcknowledge: (verdict: MutationReconcileVerdict) => void
 }): RemixNode {
-  const { checkpoint, reconcileCheck, canContinue, onAcknowledge } = options
+  const { checkpoint, canContinue, onAcknowledge } = options
   const isQuarantined = checkpoint.status === 'quarantined' || checkpoint.quarantined === true
   const target = checkpoint.orchestration.startsWith('tag:') ? 'Ignition' : 'JD Edwards'
   if (isQuarantined) {
@@ -1008,7 +1053,7 @@ function renderPendingReconcileVerdictButtons(options: {
     <>
       <Button
         size="sm"
-        variant={reconcileCheck.verdict === 'confirmed' ? 'primary' : 'secondary'}
+        variant="secondary"
         disabled={!canContinue}
         onPress={() => onAcknowledge('confirmed')}
       >
@@ -1016,7 +1061,7 @@ function renderPendingReconcileVerdictButtons(options: {
       </Button>
       <Button
         size="sm"
-        variant={reconcileCheck.verdict === 'absent' ? 'primary' : 'secondary'}
+        variant="danger"
         disabled={!canContinue}
         onPress={() => onAcknowledge('absent')}
       >
@@ -1033,7 +1078,6 @@ function computeReconcileBannerFlags(
 ): {
   readonly checking: boolean
   readonly isQuarantined: boolean
-  readonly hasConclusiveCheck: boolean
   readonly requiresAttestation: boolean
   readonly canContinue: boolean
 } {
@@ -1047,7 +1091,6 @@ function computeReconcileBannerFlags(
   return {
     checking,
     isQuarantined,
-    hasConclusiveCheck,
     requiresAttestation,
     canContinue,
   }
@@ -1105,21 +1148,18 @@ function renderPendingReconcileBanner(options: {
       ) : null}
       <div mix={summaryActions}>
         {!flags.isQuarantined ? (
-          <Button
-            size="sm"
-            variant={flags.hasConclusiveCheck ? 'secondary' : 'primary'}
-            disabled={flags.checking}
-            onPress={onCheck}
-          >
+          <Button size="sm" variant="primary" disabled={flags.checking} onPress={onCheck}>
             {flags.checking ? `Checking ${target}…` : `Check ${target}`}
           </Button>
         ) : null}
         {renderPendingReconcileVerdictButtons({
           checkpoint,
-          reconcileCheck,
           canContinue: flags.canContinue,
           onAcknowledge,
         })}
+        {flags.requiresAttestation && !attested ? (
+          <span mix={[muted, attestHint]}>Tick the box above to enable</span>
+        ) : null}
         {renderCopySupportBundle(options.onCopySupportBundle)}
       </div>
     </div>
@@ -1132,6 +1172,7 @@ function renderPendingReconcileBanner(options: {
 }
 
 const reconcileControls = css({ flexBasis: '100%', display: 'grid', gap: '8px', minWidth: 0 })
+const attestHint = css({ fontSize: typeScale.xs })
 
 const reconcileAttestRow = css({
   display: 'inline-flex',
@@ -1723,7 +1764,7 @@ function blockHasLoadError(session: StackSession, editor: StackCanvasEditor | un
 
 function createBlockCallbacks(
   session: StackSession,
-  specId: string,
+  spec: StackSpec,
   cardId: string,
   editor: StackCanvasEditor | undefined,
   busy: boolean,
@@ -1733,10 +1774,14 @@ function createBlockCallbacks(
   localePrefs?: JdeLocalePreferences,
   t?: StackTranslator,
 ) {
+  const reconcilePending = editor === undefined && session.snapshot.pendingReconcile !== undefined
   return {
     busy: editor === undefined && busy,
     hasLoadError: blockHasLoadError(session, editor),
-    specId,
+    isWriteLocked: (actions: readonly StackAction[]) =>
+      reconcilePending &&
+      actions.some((action) => classifyActionEffect(spec, action) === 'mutation'),
+    specId: spec.meta.id,
     cardId,
     approvals: session.activeApprovals,
     viewport,
@@ -1879,8 +1924,11 @@ function renderRuntimeOverlays(options: {
 }): RemixNode {
   const { spec, session, ctx, viewport, email, activityOpen, onCloseActivity, render } = options
   const snap = session.snapshot
+  // A pending reconcile banner must never sit behind a drawer, so the drawer hides until it resolves.
   const drawerCard =
-    snap.drawerCardId !== undefined ? spec.cards.find((c) => c.id === snap.drawerCardId) : undefined
+    snap.drawerCardId !== undefined && snap.pendingReconcile === undefined
+      ? spec.cards.find((c) => c.id === snap.drawerCardId)
+      : undefined
   return (
     <>
       {drawerCard !== undefined ? (
@@ -1905,7 +1953,7 @@ function renderRuntimeOverlays(options: {
               ctx,
               createBlockCallbacks(
                 session,
-                spec.meta.id,
+                spec,
                 drawerCard.id,
                 undefined,
                 snap.busy,
@@ -2898,7 +2946,7 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
     const ctx = resolveEvalContext(handle.props, session, activeCard)
     const callbacks = createBlockCallbacks(
       session,
-      spec.meta.id,
+      spec,
       activeCard.id,
       editor,
       snap.busy,

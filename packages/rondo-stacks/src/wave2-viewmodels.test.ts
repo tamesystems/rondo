@@ -42,7 +42,7 @@ describe('Wave 2 shared Web↔Native table and attachment status view models', (
       hasLoadError: true,
     })
     expect(loadError.status).toBe('error')
-    expect(loadError.emptyMessage).toContain('Couldn’t load data')
+    expect(loadError.emptyMessage).toBe('Not loaded')
 
     const filteredEmpty = resolveTableStatusViewModel({
       block: TABLE_BLOCK,
