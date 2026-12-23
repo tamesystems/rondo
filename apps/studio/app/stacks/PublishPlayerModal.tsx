@@ -490,27 +490,31 @@ function renderPublishFooter(options: {
   } = options
   return (
     <>
-      <Button size="sm" variant="ghost" onPress={onCopyRunbook}>
-        <Icon name={copiedRunbook ? 'check' : 'copy'} size={14} />
-        {copiedRunbook ? 'Copied CNC review sheet' : 'Copy CNC review sheet'}
-      </Button>
-      <Button size="sm" variant="ghost" onPress={onCopyEmbed}>
-        <Icon name="link" size={14} />
-        {copiedEmbed ? 'Copied CaféOne URL' : 'Copy CaféOne embed URL'}
-      </Button>
-      <Button size="sm" variant="secondary" onPress={onClose}>
-        Close
-      </Button>
-      <Button
-        size="sm"
-        variant="primary"
-        disabled={disableSubmit}
-        loading={st.publishing}
-        onPress={onSubmit}
-      >
-        <Icon name="cloudUpload" size={14} />
-        {st.publishing ? `Saving to ${st.targetEnv}…` : submitLabel}
-      </Button>
+      <div mix={copyActions}>
+        <Button size="sm" variant="ghost" onPress={onCopyRunbook}>
+          <Icon name={copiedRunbook ? 'check' : 'copy'} size={14} />
+          <span>{copiedRunbook ? 'Copied CNC review sheet' : 'Copy CNC review sheet'}</span>
+        </Button>
+        <Button size="sm" variant="ghost" onPress={onCopyEmbed}>
+          <Icon name="link" size={14} />
+          <span>{copiedEmbed ? 'Copied CaféOne URL' : 'Copy CaféOne embed URL'}</span>
+        </Button>
+      </div>
+      <div mix={submitActions}>
+        <Button size="sm" variant="secondary" onPress={onClose}>
+          Close
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={disableSubmit}
+          loading={st.publishing}
+          onPress={onSubmit}
+        >
+          <Icon name="cloudUpload" size={14} />
+          {st.publishing ? `Saving to ${st.targetEnv}…` : submitLabel}
+        </Button>
+      </div>
     </>
   )
 }
@@ -713,6 +717,7 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
     return (
       <ModalDialog
         title="Promote & Publish to Rondo Player"
+        size="lg"
         onCancel={onClose}
         footer={renderPublishFooter({
           spec,
@@ -762,10 +767,22 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
   }
 }
 
+const copyActions = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  marginRight: 'auto',
+  gap: '4px',
+  '& span': { fontSize: typeScale.xs },
+})
+const submitActions = css({ display: 'flex', flexWrap: 'wrap', gap: '8px' })
 const bodyGrid = css({ display: 'grid', gap: '10px', minWidth: 0 })
 const twoColGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+  alignItems: 'end',
+  // Share label, control and hint tracks so uneven hints don't move the inputs.
+  '& > div': { gridRow: 'span 3', gridTemplateRows: 'subgrid' },
+  '& label': { alignSelf: 'end' },
   gap: '10px',
 })
 const copy = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.45 })

@@ -84,6 +84,7 @@ interface WizardStatus {
   readonly tone: 'success' | 'warning' | 'danger' | 'info'
   readonly headline: string
   readonly guidance: string
+  readonly details?: string
 }
 
 interface WizardState {
@@ -290,13 +291,13 @@ async function ensureReviewedLive(options: {
     st.reviewedTargetStage = st.targetStage
     st.reviewedEnvelope = reviewedEnvelope
     st.previousSpecNote = revision.present
-      ? `Comparing against live "${spec.meta.id}" currently deployed in ${profile.jdeEnvironment}.`
-      : `"${spec.meta.id}" is not yet deployed in ${profile.jdeEnvironment} (initial promotion).`
+      ? `Comparing with the published version of "${spec.meta.title}" in ${profile.jdeEnvironment}.`
+      : `"${spec.meta.title}" has not been published to ${profile.jdeEnvironment} yet.`
     return { ok: true, reviewedLiveText: revision.rawText, reviewedEnvelope }
-  } catch (caught: unknown) {
+  } catch {
     return {
       ok: false,
-      message: `Could not read the live Stack before promoting: ${caught instanceof Error ? caught.message : String(caught)}`,
+      message: `Check your connection and access to the Player catalog in ${profile.jdeEnvironment}, then evaluate the plan again.`,
     }
   }
 }
@@ -338,7 +339,7 @@ async function runConnectAndFetchDiff(options: {
     st.status = {
       tone: 'danger',
       headline: 'Target credentials required',
-      guidance: `Enter your ${profile.jdeEnvironment} username and password to fetch live diff and publish.`,
+      guidance: `Enter your ${profile.jdeEnvironment} username and password to compare versions and publish.`,
     }
     render()
     return
@@ -383,11 +384,11 @@ async function runConnectAndFetchDiff(options: {
         guidance: st.previousSpecNote ?? '',
       }
     }
-  } catch (caught: unknown) {
+  } catch {
     st.status = {
       tone: 'danger',
-      headline: 'Could not connect to target AIS',
-      guidance: caught instanceof Error ? caught.message : String(caught),
+      headline: 'Could not connect to the target environment',
+      guidance: 'Check the server address, username, password and role, then connect again.',
     }
   } finally {
     st.busy = false
@@ -526,11 +527,12 @@ async function runEvaluatePlan(
         allowedEnvironments: [profile.jdeEnvironment],
       },
     })
-  } catch (caught: unknown) {
+  } catch {
+    st.plan = undefined
     st.status = {
       tone: 'danger',
-      headline: 'Plan evaluation failed',
-      guidance: caught instanceof Error ? caught.message : String(caught),
+      headline: 'Could not evaluate the plan',
+      guidance: 'Check the release version and signing key, then evaluate the plan again.',
     }
   } finally {
     st.busy = false
@@ -546,8 +548,10 @@ function statusFromJdeWrite(
     tone: result.status === 'unknown' ? 'warning' : 'danger',
     headline: result.status === 'unknown' ? `${action} unconfirmed` : `${action} failed`,
     guidance:
-      result.message ||
-      `EnterpriseOne did not confirm this ${action.toLowerCase()}. Verify Mode A status before retrying.`,
+      result.status === 'unknown'
+        ? 'Check the published version in the EnterpriseOne Player catalog before trying again.'
+        : 'Review the details and check the live Stack before trying again.',
+    details: result.message,
   }
 }
 
@@ -563,7 +567,7 @@ function buildPromotionSuccessStatus(
   return {
     tone: 'success',
     headline: `Promoted ${spec.meta.title} v${plan.version}`,
-    guidance: `Published to Mode A catalog (${targetNote}, rollout: ${plan.rolloutPolicy.ring}).`,
+    guidance: `Published to the EnterpriseOne Player catalog (${targetNote}). Rollout: ${plan.rolloutPolicy.percentage}%.`,
   }
 }
 
@@ -572,10 +576,6 @@ function buildPublishSignOption(st: WizardState): {
 } {
   const signing = resolveSigningConfig(st)
   return signing !== undefined ? { signing } : {}
-}
-
-function errorMessageOf(caught: unknown): string {
-  return caught instanceof Error ? caught.message : String(caught)
 }
 
 function roleOrDefault(role: string | undefined): string {
@@ -695,15 +695,11 @@ async function runPromotePublish(
       return
     }
     applyPromotionResult(st, spec, plan, publishResult)
-  } catch (caught: unknown) {
+  } catch {
     if (st.opGen !== opGen) {
       return
     }
-    st.status = {
-      tone: 'danger',
-      headline: 'Promotion failed',
-      guidance: errorMessageOf(caught),
-    }
+    st.status = statusFromJdeWrite('Promotion', { status: 'unknown', message: '' })
   } finally {
     if (st.opGen === opGen) {
       clearSigningPrivateKey(st)
@@ -777,18 +773,14 @@ async function runPromoteRollback(
     }
     st.status = {
       tone: 'info',
-      headline: `Rolled back ${spec.meta.id}`,
-      guidance: `Requested Mode A rollback to version ${targetVersion}.`,
+      headline: `Rolled back ${spec.meta.title}`,
+      guidance: `Restored version ${targetVersion} in the EnterpriseOne Player catalog.`,
     }
-  } catch (caught: unknown) {
+  } catch {
     if (st.opGen !== opGen) {
       return
     }
-    st.status = {
-      tone: 'danger',
-      headline: 'Rollback failed',
-      guidance: errorMessageOf(caught),
-    }
+    st.status = statusFromJdeWrite('Rollback', { status: 'unknown', message: '' })
   } finally {
     if (st.opGen === opGen) {
       st.busy = false
@@ -867,14 +859,15 @@ async function runOpenGitPullRequest(options: {
     st.gitToken = ''
     st.status = {
       tone: 'success',
-      headline: `Opened Pull Request #${result.number}`,
+      headline: `Opened pull request #${result.number}`,
       guidance: `Committed ${result.filesCommitted} files to ${result.branch}: ${result.url}`,
     }
-  } catch (caught: unknown) {
+  } catch {
     st.status = {
       tone: 'danger',
-      headline: 'Could not open Pull Request',
-      guidance: caught instanceof Error ? caught.message : String(caught),
+      headline: 'Could not confirm the pull request',
+      guidance:
+        'Check the repository, branch and token permissions. Look for an existing pull request before trying again.',
     }
   } finally {
     st.busy = false
@@ -899,13 +892,13 @@ function renderGitPrBox(options: {
   return (
     <div mix={[card, targetConnBox]}>
       <div mix={planHeader}>
-        <strong>Open Git Pull Request</strong>
-        <StatusBadge tone="info" icon="info" label="PAT memory-only" />
+        <strong>Open Git pull request</strong>
+        <StatusBadge tone="info" icon="info" label="Token stays in memory only" />
       </div>
       <div mix={credGrid}>
         <SelectField
           id="promo-git-provider"
-          label="Git Provider"
+          label="Git provider"
           value={st.gitProvider}
           options={[
             { value: 'github', label: GIT_PROVIDER_PRESETS.github.label },
@@ -934,7 +927,7 @@ function renderGitPrBox(options: {
       <div mix={credGrid}>
         <TextField
           id="promo-git-api"
-          label="API Base URL (HTTPS)"
+          label="API base URL (HTTPS)"
           hint={`Default: ${preset.defaultApiBaseUrl}`}
           value={st.gitApiBaseUrl}
           onChange={(val) => {
@@ -944,7 +937,7 @@ function renderGitPrBox(options: {
         />
         <TextField
           id="promo-git-base"
-          label="Base Branch"
+          label="Base branch"
           hint="Usually main or develop."
           value={st.gitBaseBranch}
           onChange={(val) => {
@@ -957,8 +950,8 @@ function renderGitPrBox(options: {
         <TextField
           id="promo-git-token"
           type="password"
-          label="Personal Access Token (never saved)"
-          hint="GitHub (ghp_…), GitLab (glpat-…), or Azure DevOps PAT."
+          label="Personal access token"
+          hint="Use a token from GitHub, GitLab or Azure DevOps. Studio never saves it."
           value={st.gitToken}
           onChange={(val) => {
             st.gitToken = val
@@ -973,7 +966,7 @@ function renderGitPrBox(options: {
             void runOpenGitPullRequest({ st, spec, enterpriseOne, opener, render: onRender })
           }
         >
-          Push & Open PR
+          Push and open pull request
         </Button>
       </div>
     </div>
@@ -1004,7 +997,7 @@ function renderPlanSummary(plan: PromotionPlan, previousNote: string | undefined
   return (
     <div mix={[card, planBox]}>
       <div mix={planHeader}>
-        <strong>{`Promotion Plan → ${plan.targetProfile.label} (${plan.targetProfile.jdeEnvironment})`}</strong>
+        <strong>{`Promotion plan for ${plan.targetProfile.label} (${plan.targetProfile.jdeEnvironment})`}</strong>
         <StatusBadge
           icon={plan.ready ? 'check' : 'alert'}
           label={plan.ready ? 'Ready to promote' : 'Blocked'}
@@ -1015,12 +1008,16 @@ function renderPlanSummary(plan: PromotionPlan, previousNote: string | undefined
       {plan.blockers.length > 0 ? (
         <ul mix={blockerList}>
           {plan.blockers.map((item) => (
-            <li key={item}>{item}</li>
+            <li key={item}>
+              {item
+                .replace('an Ed25519 signing private key', 'a private signing key')
+                .replace('Ed25519 signing', 'Signing')}
+            </li>
           ))}
         </ul>
       ) : null}
       <div mix={[muted, metaLine]}>
-        {`Risk: ${plan.diff.highestRisk.toUpperCase()} · Changes: ${plan.diff.entries.length} · Mutations: ${plan.manifest.writeOrchestrations.length} · Rollout: ${plan.rolloutPolicy.ring} (${plan.rolloutPolicy.percentage}%) · Signed: ${plan.signedEnvelope ? `Yes (Ed25519, key ${plan.signedEnvelope.keyId})` : 'No'}`}
+        {`Risk: ${plan.diff.highestRisk} · Changes: ${plan.diff.entries.length} · Services that write data: ${plan.manifest.writeOrchestrations.length} · Rollout: ${plan.rolloutPolicy.percentage}% · ${plan.signedEnvelope ? `Signed with key ${plan.signedEnvelope.keyId}` : 'Unsigned'}`}
       </div>
       {plan.diff.entries.length > 0 ? (
         <ul mix={diffList}>
@@ -1029,7 +1026,7 @@ function renderPlanSummary(plan: PromotionPlan, previousNote: string | undefined
               <StatusBadge
                 tone={diffEntryTone(entry.risk)}
                 icon={entry.risk === 'high' ? 'alert' : 'info'}
-                label={entry.kind.toUpperCase()}
+                label={{ added: 'Added', removed: 'Removed', changed: 'Changed' }[entry.kind]}
               />
               <span>{`${entry.label}: ${entry.detail}`}</span>
             </li>
@@ -1059,7 +1056,7 @@ function renderTargetConnectionBox(options: {
   return (
     <div mix={[card, targetConnBox]}>
       <div mix={planHeader}>
-        <strong>{`Direct ${profile.id} AIS Target Session`}</strong>
+        <strong>{`Connection to ${profile.label}`}</strong>
         <StatusBadge
           icon={connected ? 'check' : 'info'}
           label={
@@ -1073,7 +1070,7 @@ function renderTargetConnectionBox(options: {
       {connected ? (
         <div mix={targetConnRow}>
           <span mix={[muted, metaLine]}>
-            {`Live diff & publish target: ${st.targetConnection?.aisBaseUrl}`}
+            {`Compare and publish to: ${st.targetConnection?.aisBaseUrl}`}
           </span>
           <Button
             size="sm"
@@ -1094,7 +1091,7 @@ function renderTargetConnectionBox(options: {
           <div mix={credGrid}>
             <TextField
               id="promo-target-user"
-              label={`${profile.jdeEnvironment} Username`}
+              label={`${profile.jdeEnvironment} username`}
               hint="Your EnterpriseOne user ID (for example, JDE)."
               value={st.targetUsername}
               onChange={(v) => {
@@ -1139,7 +1136,7 @@ function renderTargetConnectionBox(options: {
                 })
               }
             >
-              Connect &amp; Fetch Live Diff
+              Connect and compare versions
             </Button>
           </div>
         </>
@@ -1164,7 +1161,7 @@ function renderSigningKeyPanel(st: WizardState, onRender: () => void): RemixNode
           />
           <TextField
             id="promo-generated-private-key"
-            label="Ed25519 private key (copy or download now)"
+            label="Private signing key (copy or download now)"
             value={st.signingPrivateKeyHex}
             readOnly
             hint="This private key is hidden when you close the dialog or publish, and is never stored by Studio."
@@ -1218,8 +1215,8 @@ function renderSigningFields(
     <div mix={fieldGrid}>
       <TextField
         id="promo-signing-key-id"
-        label={required ? 'Signing Key ID (Required for production)' : 'Signing Key ID (Optional)'}
-        hint="Key ID configured on players for this Ed25519 public key."
+        label={required ? 'Signing key ID (required for production)' : 'Signing key ID (optional)'}
+        hint="Key ID configured on Player for this signing key."
         value={st.signingKeyId}
         onChange={(value) => {
           st.signingKeyId = value
@@ -1232,12 +1229,8 @@ function renderSigningFields(
       <TextField
         id="promo-signing-private-key"
         type="password"
-        label={
-          required
-            ? 'Ed25519 Signing Private Key (Required for production)'
-            : 'Ed25519 Signing Private Key (Optional)'
-        }
-        hint="64-character hex seed. Kept in memory only and cleared after publishing."
+        label={required ? 'Signing key (required for production)' : 'Signing key (optional)'}
+        hint="Enter the 64-character hexadecimal private key. Studio clears it after publishing."
         value={st.signingPrivateKeyHex}
         onChange={(value) => {
           st.signingPrivateKeyHex = value
@@ -1274,7 +1267,7 @@ function renderPromotionFields(
       <div mix={credGrid}>
         <TextField
           id="promo-version"
-          label="Release Version"
+          label="Release version"
           hint="Semantic version such as 1.0.0."
           value={st.version}
           onChange={(value) => {
@@ -1284,7 +1277,7 @@ function renderPromotionFields(
         />
         <TextField
           id="promo-ais-url"
-          label={`${profile.label} AIS Server URL (Optional HTTPS)`}
+          label={`${profile.label} AIS server URL (optional)`}
           hint="HTTPS AIS server URL, for example https://ais.example.com."
           value={profile.aisBaseUrl}
           onChange={(value) => {
@@ -1295,7 +1288,7 @@ function renderPromotionFields(
       </div>
       <TextField
         id="promo-notes"
-        label="Release Notes"
+        label="Release notes"
         hint="Summary of changes for CNC and operations."
         value={st.releaseNotes}
         onChange={(value) => {
@@ -1306,12 +1299,12 @@ function renderPromotionFields(
       {hasHandheld ? (
         <SelectField
           id="promo-ring"
-          label="Handheld Fleet Rollout Ring"
+          label="Handheld rollout"
           value={st.rolloutRing}
           options={[
-            { value: 'canary', label: 'Canary (10% of handheld fleet)' },
-            { value: 'pilot', label: 'Pilot (25% of handheld fleet)' },
-            { value: 'all', label: 'Full Fleet (100%)' },
+            { value: 'canary', label: 'Small trial (10% of handhelds)' },
+            { value: 'pilot', label: 'Pilot (25% of handhelds)' },
+            { value: 'all', label: 'All handhelds (100%)' },
           ]}
           onChange={(val) => {
             st.rolloutRing = val === 'canary' || val === 'pilot' ? val : 'all'
@@ -1339,7 +1332,7 @@ function renderPromotionFields(
               {renderSigningFields(st, profile, onRender)}
               <div mix={rollbackRow}>
                 <span mix={[muted, metaLine]}>
-                  Need to revert {profile.jdeEnvironment} to the previous published version?
+                  Restore a published version in {profile.jdeEnvironment}?
                 </span>
                 <Button
                   size="sm"
@@ -1350,7 +1343,7 @@ function renderPromotionFields(
                     onRender()
                   }}
                 >
-                  Rollback {profile.id}
+                  Roll back {profile.id}
                 </Button>
               </div>
             </div>
@@ -1376,7 +1369,7 @@ function renderRollbackConfirmCard(options: {
     <div mix={[card, rollbackConfirmBox]}>
       <span mix={metaLine}>
         Confirm rollback of <strong>{spec.meta.title}</strong> in{' '}
-        <strong>{profile.jdeEnvironment}</strong> to the previous published revision?
+        <strong>{profile.jdeEnvironment}</strong> to version {st.version.trim() || '1.0.0'}?
       </span>
       <div mix={footerGroup}>
         <Button
@@ -1398,7 +1391,7 @@ function renderRollbackConfirmCard(options: {
             void runPromoteRollback(st, spec, enterpriseOne, onRender)
           }}
         >
-          Confirm Rollback
+          Confirm rollback
         </Button>
       </div>
     </div>
@@ -1437,7 +1430,7 @@ function renderWizardFooter(options: {
           }}
         >
           <Icon name="external" size={13} />
-          {st.gitPrOpen ? 'Hide Git PR' : 'Open Pull Request'}
+          {st.gitPrOpen ? 'Hide pull request options' : 'Open pull request'}
         </Button>
       </div>
       <div mix={footerGroup}>
@@ -1450,7 +1443,7 @@ function renderWizardFooter(options: {
           disabled={st.busy}
           onPress={() => void runEvaluatePlan(st, spec, enterpriseOne, onRender)}
         >
-          Evaluate Plan
+          Evaluate plan
         </Button>
         <Button
           size="sm"
@@ -1466,7 +1459,6 @@ function renderWizardFooter(options: {
   )
 }
 
-/** Visual DV → PY → PD Environment Promotion, Git PR Bundle & Mode A Rollback Wizard. */
 export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) {
   const st: WizardState = {
     profiles: loadEnvironmentProfiles(),
@@ -1516,7 +1508,7 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     return (
       <ModalDialog
         title={`Promote "${spec.meta.title}"`}
-        subtitle="Verify safety checks with Evaluate Plan before publishing to DV, PY, or PD."
+        subtitle="Evaluate the plan to check for issues before publishing to DV, PY, or PD."
         size="lg"
         onCancel={handleClose}
         footer={renderWizardFooter({
@@ -1574,6 +1566,14 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
               tone={st.status.tone}
               headline={st.status.headline}
               guidance={st.status.guidance}
+              action={
+                st.status.details ? (
+                  <details>
+                    <summary>View details</summary>
+                    {st.status.details}
+                  </details>
+                ) : null
+              }
             />
           ) : null}
         </div>

@@ -167,7 +167,7 @@ async function promoteToPd(app: ReturnType<Page['frameLocator']>, world: World):
   await dialog.locator('#promo-signing-key-id').fill(KEY_ID)
   await dialog.getByRole('button', { name: 'Generate signing key pair' }).click()
   const privateKey = await dialog
-    .getByLabel('Ed25519 private key (copy or download now)')
+    .getByLabel('Private signing key (copy or download now)')
     .inputValue()
   expect(privateKey).toMatch(/^[0-9a-f]{64}$/)
   const publicKeyText = (await dialog.locator('#promo-signing-public-key').textContent()) ?? ''
@@ -175,9 +175,9 @@ async function promoteToPd(app: ReturnType<Page['frameLocator']>, world: World):
   if (publicKeyHex === undefined) {
     throw new Error(`Signing key UI did not expose a 64-char public key: ${publicKeyText}`)
   }
-  await dialog.getByRole('button', { name: 'Evaluate Plan' }).click()
+  await dialog.getByRole('button', { name: 'Evaluate plan' }).click()
   await expect(dialog.getByText('Ready to promote')).toBeVisible()
-  await expect(dialog.getByText(/Signed: Yes \(Ed25519, key pd-key-2026\)/)).toBeVisible()
+  await expect(dialog.getByText(/Signed with key pd-key-2026/)).toBeVisible()
   const promoteButton = dialog.getByRole('button', { name: 'Promote to PD' })
   await expect(promoteButton).toBeEnabled()
   const publishCommit = world.waitForEvent(
@@ -189,7 +189,7 @@ async function promoteToPd(app: ReturnType<Page['frameLocator']>, world: World):
   await publishCommit
   await expect(dialog.getByText(/Promoted J1 Stock Lookup v1\.0\.0/)).toBeVisible()
   await expect(dialog.locator('#promo-signing-private-key')).toHaveValue('')
-  await expect(dialog.getByLabel('Ed25519 private key (copy or download now)')).toHaveCount(0)
+  await expect(dialog.getByLabel('Private signing key (copy or download now)')).toHaveCount(0)
   return publicKeyHex
 }
 

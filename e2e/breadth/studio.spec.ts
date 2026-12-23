@@ -262,7 +262,7 @@ test('Studio workbench modals open with primary actions and refusal paths', asyn
     const promoDialog = app.getByRole('dialog', { name: /Promote "/ })
     await expect(promoDialog).toBeVisible()
     await promoDialog.getByRole('button', { name: /PD \(JPD920\)/ }).click()
-    await promoDialog.getByRole('button', { name: 'Evaluate Plan' }).click()
+    await promoDialog.getByRole('button', { name: 'Evaluate plan' }).click()
     await expect(
       promoDialog.getByText(/Nothing was sent to JD Edwards|not connected/i).first(),
     ).toBeVisible()

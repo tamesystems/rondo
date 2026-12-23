@@ -628,12 +628,12 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
     setInput(container, '#promo-target-pass', 'secret')
     root.flush()
 
-    clickButton(container, 'Connect & Fetch Live Diff')
+    clickButton(container, 'Connect and compare versions')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toContain('Connected (PY_ADMIN)')
       expect(container.textContent).toContain('Post Transfer')
-      expect(container.textContent).toContain('Risk: HIGH')
+      expect(container.textContent).toContain('Risk: high')
     })
     expect(factory).toHaveBeenCalledTimes(1)
 

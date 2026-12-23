@@ -88,12 +88,13 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     clickButton(container, 'PD (JPD920)')
     root.flush()
 
+    expect(container.textContent).toContain('Signing key (required for production)')
     // Evaluate without signing key -> blocked
-    clickButton(container, 'Evaluate Plan')
+    clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toContain('Blocked')
-      expect(container.textContent).toContain('Ed25519 signing private key')
+      expect(container.textContent).toContain('requires a private signing key and key ID')
     })
 
     // Generate a signing key pair, set its key ID, and Promote to PD
@@ -117,6 +118,8 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
       root.flush()
       expect(container.textContent).toContain('Ready to promote')
       expect(container.textContent).toContain('Promoted Warehouse Transfer v1.0.0')
+      expect(container.textContent).toContain('Published to the EnterpriseOne Player catalog')
+      expect(container.textContent).not.toMatch(/Ed25519|Mode A/)
     })
     expect(invoke).toHaveBeenCalled()
     const publishCall = invoke.mock.calls.find(([name]) => name === 'E1STACKS_ORCH_PUBLISH')
@@ -171,9 +174,11 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     )
     root.flush()
 
-    clickButton(container, 'Open Pull Request')
+    clickButton(container, 'Open pull request')
     root.flush()
 
+    expect(container.textContent).toContain('Token stays in memory only')
+    expect(container.textContent).toContain('Personal access token')
     const repoInput = container.querySelector('#promo-git-repo') as HTMLInputElement
     repoInput.value = 'acme/e1-stacks'
     repoInput.dispatchEvent(new Event('input', { bubbles: true }))
@@ -183,12 +188,19 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     tokenInput.dispatchEvent(new Event('input', { bubbles: true }))
     root.flush()
 
-    clickButton(container, 'Push & Open PR')
+    clickButton(container, 'Push and open pull request')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('Opened Pull Request #99')
+      expect(container.textContent).toContain('Opened pull request #99')
     })
     expect(openPr).toHaveBeenCalledTimes(1)
+    openPr.mockRejectedValueOnce(new Error('HTTP 403: private details'))
+    clickButton(container, 'Push and open pull request')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Check the repository, branch and token permissions')
+      expect(container.textContent).not.toContain('HTTP 403')
+    })
     expect((container.querySelector('#promo-git-token') as HTMLInputElement).value).toBe('')
   })
 })

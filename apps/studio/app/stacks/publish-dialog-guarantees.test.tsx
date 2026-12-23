@@ -15,10 +15,19 @@ import { PromotionWizardModal } from './PromotionWizardModal.tsx'
 import { PublishPlayerModal } from './PublishPlayerModal.tsx'
 import { installFakeIndexedDb } from './__tests__/testing.ts'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
+// Keep the rules applied to rendered elements since happy-dom can't parse Remix's @layer.
+const rules = new Map<string, string>()
+function stylesFor(element: Element): string {
+  return [...element.classList].map((name) => rules.get(name)).join('\n')
+}
+
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
 const insertRule = CSSStyleSheet.prototype.insertRule
 CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
+  const name = rule.match(/\{\s*\.([\w-]+)\s*\{/)?.[1]
+  if (name) {
+    rules.set(name, rule)
+  }
   try {
     return insertRule.call(this, rule, index)
   } catch {
@@ -110,6 +119,37 @@ async function settle(): Promise<void> {
 }
 
 describe('Studio publish dialog guarantees (R9-B)', () => {
+  it('Quick Publish aligns the fields in a wide dialog and separates Copy from Close and Promote', () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const e1 = { user: { userId: 'DEV_BA', environment: 'JDV920' }, client: createBackend().client }
+    root.render(<PublishPlayerModal spec={SPEC} enterpriseOne={e1} onClose={() => undefined} />)
+    root.flush()
+    const dialog = container.querySelector('dialog')!
+    expect.soft(stylesFor(dialog)).toContain('width: min(760px,')
+    for (const id of ['publish-env', 'publish-status', 'publish-signing-key-id']) {
+      const grid = dialog.querySelector(`label[for="${id}"]`)!.parentElement!.parentElement!
+      expect.soft(stylesFor(grid)).toContain('align-items: end')
+      expect.soft(stylesFor(grid)).toContain('grid-template-rows: subgrid')
+    }
+    const buttons = [...dialog.querySelectorAll('button')].slice(-4)
+    expect(buttons.map((button) => button.textContent.trim())).toEqual([
+      'Copy CNC review sheet',
+      'Copy CaféOne embed URL',
+      'Close',
+      'Promote to JDV920',
+    ])
+    const copies = buttons[0]!.parentElement!
+    const actions = buttons[2]!.parentElement!
+    expect(stylesFor(copies)).toContain('margin-right: auto')
+    expect([...copies.querySelectorAll('button')]).toEqual(buttons.slice(0, 2))
+    expect([...actions.querySelectorAll('button')]).toEqual(buttons.slice(2))
+    expect(actions.parentElement).toBe(copies.parentElement)
+    expect(stylesFor(actions.parentElement!)).toContain('display: flex')
+    root.dispose()
+  })
+
   it('Quick Publish refuses to name a selected environment that differs from the connected destination', async () => {
     const backend = createBackend()
     const e1: EnterpriseOne = {
@@ -211,7 +251,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     )
     root.flush()
 
-    clickButton(container, 'Evaluate Plan')
+    clickButton(container, 'Evaluate plan')
     await settle()
     root.flush()
     expect(container.textContent).toMatch(
@@ -226,9 +266,9 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     // Rollback path refuses the same mismatched fallback session.
     clickButton(container, 'Signing key & rollback options')
     root.flush()
-    clickButton(container, 'Rollback PY')
+    clickButton(container, 'Roll back PY')
     root.flush()
-    clickButton(container, 'Confirm Rollback')
+    clickButton(container, 'Confirm rollback')
     await settle()
     root.flush()
     expect(
@@ -482,7 +522,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
     root.flush()
 
-    clickButton(container, 'Evaluate Plan')
+    clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toContain('Ready to promote')
@@ -557,9 +597,9 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
 
     clickButton(container, 'Signing key & rollback options')
     root.flush()
-    clickButton(container, 'Rollback PY')
+    clickButton(container, 'Roll back PY')
     root.flush()
-    clickButton(container, 'Confirm Rollback')
+    clickButton(container, 'Confirm rollback')
     await settle()
     root.flush()
     await settle()
@@ -586,7 +626,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
     root.flush()
 
-    clickButton(container, 'Evaluate Plan')
+    clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toContain('Ready to promote')
@@ -626,7 +666,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
     root.flush()
 
-    clickButton(container, 'Evaluate Plan')
+    clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toContain('Ready to promote')
@@ -658,19 +698,19 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
     root.flush()
 
-    clickButton(container, 'Evaluate Plan')
+    clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toContain('Ready to promote')
     })
     clickButton(container, 'Signing key & rollback options')
     root.flush()
-    clickButton(container, 'Rollback PY')
+    clickButton(container, 'Roll back PY')
     root.flush()
-    clickButton(container, 'Confirm Rollback')
+    clickButton(container, 'Confirm rollback')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('Rolled back dialog-stack')
+      expect(container.textContent).toContain('Rolled back Dialog Stack')
     })
     expect(
       backend.calls.some(

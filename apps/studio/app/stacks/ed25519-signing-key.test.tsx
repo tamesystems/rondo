@@ -133,7 +133,7 @@ describe('PromotionWizardModal Ed25519 key handling', () => {
     setInput(container, '#promo-ais-url', '')
     root.flush()
 
-    clickButton(container, 'Evaluate Plan')
+    clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toContain('Ready to promote')
