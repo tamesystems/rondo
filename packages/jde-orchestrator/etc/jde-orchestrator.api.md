@@ -386,6 +386,8 @@ export interface EnvCompareSource {
     // (undocumented)
     getDependencies(udoType: StudioUdoType, omwObjectName: string): Promise<readonly UdoDependencyRef[]>;
     // (undocumented)
+    getDependenciesWithCoverage?(udoType: StudioUdoType, omwObjectName: string): Promise<EnvDependencyRead>;
+    // (undocumented)
     getSingleUdo(udoType: StudioUdoType, omwObjectName: string): Promise<UdoSnapshotRecord>;
 }
 
@@ -405,6 +407,20 @@ export interface EnvComparisonReport {
     readonly sourceEnv: string;
     // (undocumented)
     readonly targetEnv: string;
+    // (undocumented)
+    readonly truncated: boolean;
+    // (undocumented)
+    readonly truncationNotices: readonly string[];
+}
+
+// @public
+export interface EnvDependencyRead {
+    // (undocumented)
+    readonly coverage: Omit<StudioReadCoverage, "provenance"> & {
+        readonly provenance: StudioReadProvenance | "snapshot";
+    };
+    // (undocumented)
+    readonly items: readonly UdoDependencyRef[];
 }
 
 // @public
@@ -1422,6 +1438,8 @@ export interface UdoSnapshotRecord {
     readonly name: string;
     // (undocumented)
     readonly omwObjectName: string;
+    // (undocumented)
+    readonly udoSubtype?: string | undefined;
     // (undocumented)
     readonly udoType: string;
 }

@@ -480,3 +480,202 @@ describe('promotion evidence', () => {
     }
   })
 })
+
+describe('bidirectional promotion coverage', () => {
+  it('reports detached target-only dependencies and still blocks broken source references', async () => {
+    const id = 'SREQ_TARGET_ONLY'
+    const child = { ...snapshot(id, 'SREQ'), metaData: { pageSize: 42 } }
+    const target = createMemoryEnvSource(
+      'JPY920',
+      { A: snapshot('A'), B: snapshot('B'), [id]: child },
+      { A: [uses('B')], B: [uses(id, 'SREQ')], [id]: [uses('A')] },
+    )
+    const report = await compareEnvironmentClosure({
+      ...root,
+      sourceClient: env,
+      targetClient: target,
+    })
+    expect(report.entries.map((e) => e.omwObjectName)).toEqual(['A', 'B', id])
+    child.metaData.pageSize = 7
+    expect(report.entries[2]).toMatchObject({
+      status: 'missing_in_source',
+      targetFingerprint: expect.any(String),
+      targetLifecycle: 'shared',
+      targetRollbackSnapshot: { pageSize: 42 },
+      fieldDiffs: [{ kind: 'removed', path: id, summary: 'UDO exists only in JPY920' }],
+    })
+    expect(report.manifest.rollbackSnapshots['SREQ:' + id]).toEqual({ pageSize: 42 })
+    expect(report.manifest.objectsToPromote[2]?.action).toBe('skip')
+    expect(report.readyToPromote).toBe(true)
+    const broken = await compareEnvironmentClosure({
+      ...root,
+      sourceClient: createMemoryEnvSource(
+        'JDV920',
+        { A: snapshot('A') },
+        { A: [uses(id, 'SREQ')] },
+      ),
+      targetClient: target,
+    })
+    expect(broken.hazards.map((h) => h.code)).toEqual(['ENV_MISSING_IN_SOURCE'])
+    expect(broken.readyToPromote).toBe(false)
+  })
+
+  it('blocks a dangling target reference absent in both environments', async () => {
+    const report = await compareEnvironmentClosure({
+      ...root,
+      sourceClient: env,
+      targetClient: createMemoryEnvSource('JPY920', { A: snapshot('A') }, { A: [uses('B')] }),
+    })
+    expect(report.readyToPromote).toBe(false)
+    expect(report.hazards).toContainEqual({
+      severity: 'error',
+      code: 'ENV_MISSING_IN_TARGET',
+      udoName: 'B',
+      message: 'ORCH:B is missing in JPY920. Check the target dependencies.',
+    })
+    expect(report.entries.map((e) => e.omwObjectName)).toEqual(['A'])
+  })
+
+  it('identifies the environment and object for every traversal bound', async () => {
+    for (const side of ['targetClient', 'sourceClient']) {
+      for (const limit of ['depth', 'object', 'dependency']) {
+        const edges = Array.from({ length: limit === 'depth' ? 1 : 4097 }, (_, i) =>
+          uses(limit === 'dependency' ? 'A' : String(i)),
+        )
+        const client = {
+          ...env,
+          environment: 'BOUNDED',
+          async getDependencies() {
+            return edges
+          },
+          async getSingleUdo(_type: string, id: string) {
+            return snapshot(id)
+          },
+        }
+        const report = await compareEnvironmentClosure({
+          ...root,
+          sourceClient: env,
+          targetClient,
+          [side]: client,
+          maxDepth: limit === 'depth' ? 0 : 1,
+        })
+        expect(report.truncated).toBe(true)
+        expect(report.truncationNotices).toEqual([
+          expect.stringMatching(new RegExp('BOUNDED.*' + limit + ' limit at ORCH:A')),
+        ])
+        expect(report.readyToPromote).toBe(false)
+        expect(report.entries).toHaveLength(limit === 'object' ? 256 : 1)
+      }
+    }
+  })
+
+  it('blocks incomplete covered reads on either side while retaining reported dependencies', async () => {
+    for (const side of ['sourceClient', 'targetClient']) {
+      for (const status of ['truncated', 'denied', 'malformed'] as const) {
+        const client: EnvCompareSource = {
+          ...createMemoryEnvSource('PARTIAL', { A: snapshot('A'), B: snapshot('B') }),
+          async getDependenciesWithCoverage(_type, id) {
+            return {
+              items: id === 'A' ? [uses('B')] : [],
+              coverage: {
+                status: id === 'A' ? status : 'empty',
+                scope: id,
+                provenance: 'live',
+                skippedCount: 0,
+                diagnostic: '',
+              },
+            }
+          },
+        }
+        const report = await compareEnvironmentClosure({
+          ...root,
+          sourceClient: env,
+          targetClient,
+          [side]: client,
+        })
+        expect(report.truncated).toBe(true)
+        expect(report.readyToPromote).toBe(false)
+        expect(report.entries.map((e) => e.omwObjectName)).toEqual(['A', 'B'])
+        expect(report.truncationNotices).toEqual([expect.stringContaining('PARTIAL')])
+        expect(report.hazards).toContainEqual(
+          expect.objectContaining({
+            severity: 'error',
+            udoName: 'A',
+            message: expect.stringContaining(status),
+          }),
+        )
+      }
+    }
+  })
+
+  it('flags a failed target dependency read without disclosing the exception', async () => {
+    const report = await compareEnvironmentClosure({
+      ...root,
+      sourceClient: env,
+      targetClient: { ...targetClient, getDependencies: timeout },
+    })
+    expect(report.truncated).toBe(true)
+    expect(report.truncationNotices).toEqual([
+      'Could not read dependencies for ORCH:A in JPY920. Check access and try again.',
+    ])
+    expect(report.readyToPromote).toBe(false)
+  })
+})
+
+it('labels component wire changes with their native schema fields', () => {
+  const cases = [
+    [
+      'SREQ',
+      'DATA_REQUEST',
+      { tableName: 'F0101', pageSize: 5 },
+      { tableName: 'F4101', pageSize: 10 },
+      [
+        ['tableName', 'Target Name'],
+        ['pageSize', 'Page Size'],
+      ],
+    ],
+    [
+      'SREQ',
+      'FORM_REQUEST',
+      { formName: 'W1', serviceRequestSteps: [{ appOID: 'P1' }] },
+      { formName: 'W2', serviceRequestSteps: [{ appOID: 'P2' }] },
+      [
+        ['formName', 'Form Name'],
+        ['serviceRequestSteps[0].appOID', 'Forms.App OID'],
+      ],
+    ],
+    [
+      'LEX',
+      undefined,
+      { statements: [{ id: 's', name: 'A' }] },
+      { statements: [{ id: 's', name: 'B' }] },
+      [['statements[0].name', 'Statements']],
+    ],
+    [
+      'RULE',
+      undefined,
+      { conditions: [{ value1: { value: 'X' } }] },
+      { conditions: [{ value1: { value: 'Y' } }] },
+      [['conditions[0].value1.value', 'Conditions.Left']],
+    ],
+    ['SREQ', undefined, { unknown: 'X' }, { unknown: 'Y' }, [['unknown', 'unknown']]],
+  ] as const
+  for (const [type, udoSubtype, before, after, fields] of cases) {
+    const common = { ...snapshot('A', type), udoSubtype }
+    const { entry } = compareUdoSnapshotPair(
+      { ...common, metaData: after },
+      { ...common, metaData: before },
+      'JPY920',
+    )
+    expect(entry.status).toBe('modified')
+    expect(entry.fieldDiffs.map((d) => d.path)).toEqual(fields.map(([path]) => path))
+    for (const [path, label] of fields) {
+      expect(entry.fieldDiffs).toContainEqual(
+        expect.objectContaining({ kind: 'changed', path, summary: label + ' changed' }),
+      )
+    }
+    if (udoSubtype === 'DATA_REQUEST') {
+      expect(entry.fieldDiffs[1]).toMatchObject({ before: '5', after: '10' })
+    }
+  }
+})

@@ -3,9 +3,9 @@
   "summary": {
     "packages": 10,
     "entryPoints": 39,
-    "total": 1433,
+    "total": 1434,
     "runtime": 464,
-    "type": 969
+    "type": 970
   },
   "packages": [
     "@tamesystems/durable-effects",
@@ -370,7 +370,7 @@
       "defaultPath": "./dist/index.mjs",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md",
       "runtimeCount": 59,
-      "typeCount": 92
+      "typeCount": 93
     },
     {
       "packageName": "@tamesystems/jde-orchestrator",
@@ -10853,6 +10853,17 @@
       "subpath": ".",
       "specifier": "@tamesystems/jde-orchestrator",
       "name": "EnvComparisonReport",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#EnvDependencyRead",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "EnvDependencyRead",
       "kind": "interface",
       "surface": "type",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"

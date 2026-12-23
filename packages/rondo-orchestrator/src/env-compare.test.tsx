@@ -6,6 +6,7 @@ import {
   compareEnvironmentClosure,
   connectLiveTargetEnvClient,
   createOfflineStudioClient,
+  createOfflineTargetEnvClient,
   createOfflineStudioWriteClient,
   createSnapshotTargetEnvClient,
   createStudioReadClient,
@@ -743,4 +744,30 @@ describe('live-env-compare acceptance tests', () => {
 
     expect(containerB.textContent).not.toContain('Download Promotion Manifest + Rollback')
   })
+})
+
+it('distinguishes sample dependency coverage from snapshots without a dependency list', async () => {
+  const sourceClient = createOfflineStudioClient()
+  const id = 'ORCH_260101001'
+  const offline = createOfflineTargetEnvClient()
+  expect(await offline.getDependenciesWithCoverage?.('ORCH', id)).toMatchObject({
+    items: await offline.getDependencies('ORCH', id),
+    coverage: { provenance: 'sample', status: 'ok' },
+  })
+  const targetClient = createSnapshotTargetEnvClient({
+    environment: 'JPY920',
+    objects: [await sourceClient.getSingleUdo('ORCH', id)],
+  })
+  expect(await targetClient.getDependenciesWithCoverage?.('ORCH', id)).toMatchObject({
+    coverage: { provenance: 'snapshot', status: 'truncated' },
+  })
+  const report = await compareEnvironmentClosure({
+    sourceClient,
+    targetClient,
+    rootUdoType: 'ORCH',
+    rootOmwObjectName: id,
+  })
+  expect(report.truncated).toBe(true)
+  expect(report.readyToPromote).toBe(false)
+  expect(report.truncationNotices).toContainEqual(expect.stringContaining('snapshot'))
 })

@@ -1623,6 +1623,34 @@
             "name": "enforces confirmed and absent safety across all 216 reconcile evidence combinations"
           },
           {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "reports detached target-only dependencies and still blocks broken source references"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "blocks a dangling target reference absent in both environments"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "identifies the environment and object for every traversal bound"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "blocks incomplete covered reads on either side while retaining reported dependencies"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "flags a failed target dependency read without disclosing the exception"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "labels component wire changes with their native schema fields"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
+            "name": "distinguishes sample dependency coverage from snapshots without a dependency list"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
             "name": "AT2: compares offline against target snapshot bundle JSON and OmwPromotionManifest rollbackSnapshots, and rejects malformed JSON"
           },

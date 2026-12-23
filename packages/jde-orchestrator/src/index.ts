@@ -61,6 +61,7 @@ export type {
   EnvClosureDiffEntry,
   EnvCompareSource,
   EnvComparisonReport,
+  EnvDependencyRead,
   EnvDriftHazard,
   EnvUdoDiffStatus,
   OmwPromotionManifest,

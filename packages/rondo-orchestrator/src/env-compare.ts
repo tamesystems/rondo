@@ -21,6 +21,7 @@ export {
   type EnvClosureDiffEntry,
   type EnvCompareSource,
   type EnvComparisonReport,
+  type EnvDependencyRead,
   type EnvDriftHazard,
   type EnvUdoDiffStatus,
   type OmwPromotionManifest,
@@ -334,6 +335,19 @@ export function createSnapshotTargetEnvClient(
     },
     async getDependencies() {
       return []
+    },
+    async getDependenciesWithCoverage(type, id) {
+      return {
+        items: [],
+        coverage: {
+          provenance: 'snapshot',
+          status: 'truncated',
+          scope: `${type}/${id}`,
+          skippedCount: 0,
+          diagnostic:
+            'The snapshot does not include a dependency list. Check dependencies in Studio before promotion.',
+        },
+      }
     },
   }
 }

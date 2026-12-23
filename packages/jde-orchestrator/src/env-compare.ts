@@ -1,11 +1,20 @@
+import { diffComponentDocuments, parseComponentDocument } from './component-codecs.ts'
+import { getFamilySchema, type FamilyFieldSpec } from './family-schema.ts'
 import {
   computeSourceFingerprint,
   diffOrchestrationDocuments,
   parseOrchestrationMetadata,
   type OrchestrationDiffEntry,
 } from './graph-ir.ts'
-import type { StudioUdoType, UdoDependencyRef, UdoLifecycleState } from './udo-catalog.ts'
-import { applyWirePatches } from './wire-patch.ts'
+import {
+  matchComponentByUdo,
+  type StudioReadCoverage,
+  type StudioReadProvenance,
+  type StudioUdoType,
+  type UdoDependencyRef,
+  type UdoLifecycleState,
+} from './udo-catalog.ts'
+import { applyWirePatches, diffWireTrees } from './wire-patch.ts'
 
 // Multi-environment recursive UDO dependency-closure comparator & OMW Promotion Manifest builder
 // (DV920 ↔ PY920 ↔ PD920). Pure offline structural port — accepts any StudioReadClient or
@@ -21,8 +30,20 @@ export interface UdoSnapshotRecord {
   readonly omwObjectName: string
   readonly name: string
   readonly udoType: string
+  readonly udoSubtype?: string | undefined
   readonly lifecycle: UdoLifecycleState
   readonly metaData: Readonly<Record<string, unknown>>
+}
+
+/**
+ * Dependency evidence from Studio or an imported environment snapshot.
+ * @public
+ */
+export interface EnvDependencyRead {
+  readonly items: readonly UdoDependencyRef[]
+  readonly coverage: Omit<StudioReadCoverage, 'provenance'> & {
+    readonly provenance: StudioReadProvenance | 'snapshot'
+  }
 }
 
 /**
@@ -36,6 +57,10 @@ export interface UdoSnapshotRecord {
 export interface EnvCompareSource {
   readonly environment: string
   getSingleUdo(udoType: StudioUdoType, omwObjectName: string): Promise<UdoSnapshotRecord>
+  getDependenciesWithCoverage?(
+    udoType: StudioUdoType,
+    omwObjectName: string,
+  ): Promise<EnvDependencyRead>
   getDependencies(
     udoType: StudioUdoType,
     omwObjectName: string,
@@ -118,6 +143,8 @@ export interface EnvComparisonReport {
   readonly rootOmwObjectName: string
   readonly entries: readonly EnvClosureDiffEntry[]
   readonly hazards: readonly EnvDriftHazard[]
+  readonly truncated: boolean
+  readonly truncationNotices: readonly string[]
   readonly readyToPromote: boolean
   readonly manifest: OmwPromotionManifest
 }
@@ -194,6 +221,62 @@ function envelopeDiffs(source: Envelope, target: Envelope): OrchestrationDiffEnt
     }))
 }
 
+function fieldLabel(
+  fields: readonly FamilyFieldSpec[],
+  segments: readonly (string | number)[],
+): string | undefined {
+  for (const field of fields) {
+    const path = field.paths.find((candidate) => candidate.every((key, i) => key === segments[i]))
+    if (path) {
+      const label = field.editorHint?.label ?? field.id
+      const nested =
+        field.items && typeof segments[path.length] === 'number'
+          ? fieldLabel(field.items, segments.slice(path.length + 1))
+          : undefined
+      return nested ? `${label}.${nested}` : label
+    }
+  }
+  return undefined
+}
+
+function displayValue(value: unknown): string | undefined {
+  const text = typeof value === 'string' ? value : JSON.stringify(value)
+  return text?.length > 100 ? text.slice(0, 97) + '...' : text
+}
+
+function metadataDiffs(
+  source: UdoSnapshotRecord,
+  target: UdoSnapshotRecord,
+): readonly OrchestrationDiffEntry[] {
+  const family = matchComponentByUdo(source.udoType, source.udoSubtype)?.id
+  if (family === 'orchestration') {
+    return diffOrchestrationDocuments(
+      parseOrchestrationMetadata(target.metaData, target),
+      parseOrchestrationMetadata(source.metaData, source),
+    )
+  }
+
+  const previous = matchComponentByUdo(target.udoType, target.udoSubtype)?.id
+  const fields = family ? getFamilySchema(family).fields : []
+  const componentDiffs =
+    previous && family
+      ? diffComponentDocuments(
+          parseComponentDocument(previous, target.metaData, target.name),
+          parseComponentDocument(family, source.metaData, source.name),
+        )
+      : []
+  const diffs = componentDiffs.length
+    ? componentDiffs
+    : diffWireTrees(target.metaData, source.metaData)
+  return diffs.map(({ kind, path, segments, before, after }) => ({
+    kind,
+    path,
+    summary: `${fieldLabel(fields, segments) ?? path} ${kind}`,
+    before: displayValue(before),
+    after: displayValue(after),
+  }))
+}
+
 /**
  * Synchronously compares a single source UDO snapshot against an optional target snapshot,
  * returning both the structural diff entry and any promotion hazards detected.
@@ -243,9 +326,7 @@ export function compareUdoSnapshotPair(
   const targetFp = computeSourceFingerprint(target.metaData)
   let fieldDiffs = envelopeDiffs(source, target)
   if (sourceFp !== targetFp) {
-    const srcDoc = parseOrchestrationMetadata(source.metaData, source)
-    const tgtDoc = parseOrchestrationMetadata(target.metaData, target)
-    const rawDiffs = diffOrchestrationDocuments(tgtDoc, srcDoc)
+    const rawDiffs = metadataDiffs(source, target)
     if (rawDiffs.length > 0) {
       fieldDiffs = fieldDiffs.concat(rawDiffs)
     } else {
@@ -339,34 +420,71 @@ function limitReached(node: Identity, limit: 'dependency' | 'depth' | 'object'):
   )
 }
 
-async function collectClosureNodes(
-  sourceClient: EnvCompareSource,
-  root: Identity,
-  hazards: EnvDriftHazard[],
-  maxDepth: number,
-): Promise<readonly Identity[]> {
-  const visited = new Set([objectKey(root)])
-  const queue = [{ ...root, depth: 0 }]
-  let edges = 0
-  for (const node of queue) {
-    let deps: readonly UdoDependencyRef[]
-    try {
-      deps = await sourceClient.getDependencies(node.udoType as StudioUdoType, node.omwObjectName)
-    } catch {
-      hazards.push(
+interface Traversal {
+  readonly maxDepth: number
+  readonly nodes: Map<string, Identity>
+  readonly hazards: EnvDriftHazard[]
+  readonly notices: string[]
+  edges: number
+}
+
+async function readDependencies(
+  client: EnvCompareSource,
+  node: Identity,
+  incomplete: (hazard: EnvDriftHazard) => void,
+): Promise<readonly UdoDependencyRef[]> {
+  const type = node.udoType as StudioUdoType
+  try {
+    if (!client.getDependenciesWithCoverage) {
+      return await client.getDependencies(type, node.omwObjectName)
+    }
+    const { items, coverage } = await client.getDependenciesWithCoverage(type, node.omwObjectName)
+    if (coverage.status !== 'ok' && coverage.status !== 'empty') {
+      const origin = coverage.provenance === 'snapshot' ? ' snapshot' : ''
+      incomplete(
         failure(
           node,
-          'ENV_DEPENDENCIES_FAILED',
-          `Could not read dependencies for ${objectKey(node)} in ${sourceClient.environment}. Check access and try again.`,
+          'ENV_DEPENDENCIES_INCOMPLETE',
+          `Dependency coverage for ${objectKey(node)} in ${client.environment}${origin} is ${coverage.status}. Check the remaining dependencies before promotion.`,
         ),
       )
-      continue
     }
+    return items
+  } catch {
+    incomplete(
+      failure(
+        node,
+        'ENV_DEPENDENCIES_FAILED',
+        `Could not read dependencies for ${objectKey(node)} in ${client.environment}. Check access and try again.`,
+      ),
+    )
+    return []
+  }
+}
+
+async function collectClosureNodes(
+  client: EnvCompareSource,
+  root: Identity,
+  traversal: Traversal,
+): Promise<ReadonlySet<string>> {
+  const { nodes, maxDepth } = traversal
+  const visited = new Set([objectKey(root)])
+  const queue = [{ ...root, depth: 0 }]
+  function incomplete(hazard: EnvDriftHazard): void {
+    traversal.hazards.push(hazard)
+    traversal.notices.push(
+      hazard.code === 'ENV_CLOSURE_LIMIT'
+        ? `${client.environment} — ${hazard.message}`
+        : hazard.message,
+    )
+  }
+  for (const node of queue) {
+    const deps = await readDependencies(client, node, incomplete)
     let hasForward = false
     for (const dep of deps) {
-      if (++edges > MAX_EDGES) {
-        hazards.push(limitReached(node, 'dependency'))
-        return queue
+      if (++traversal.edges > MAX_EDGES) {
+        incomplete(limitReached(node, 'dependency'))
+        return visited
       }
       if (dep.direction !== 'uses') {
         continue
@@ -376,25 +494,73 @@ async function collectClosureNodes(
       if (visited.has(key)) {
         continue
       }
-      if (node.depth >= maxDepth || queue.length >= MAX_NODES) {
+      if (node.depth >= maxDepth || (!nodes.has(key) && nodes.size >= MAX_NODES)) {
         const limit = node.depth >= maxDepth ? 'depth' : 'object'
-        hazards.push(limitReached(node, limit))
-        return queue
+        incomplete(limitReached(node, limit))
+        return visited
       }
       visited.add(key)
+      nodes.set(key, dep)
       queue.push({ udoType: dep.udoType, omwObjectName: dep.omwObjectName, depth: node.depth + 1 })
     }
     if (deps.length && !hasForward) {
-      hazards.push(
+      incomplete(
         failure(
           node,
           'ENV_REVERSE_ONLY',
-          `${sourceClient.environment} returned only callers for ${objectKey(node)}. Check which objects it uses before promotion.`,
+          `${client.environment} returned only callers for ${objectKey(node)}. Check which objects it uses before promotion.`,
         ),
       )
     }
   }
-  return queue
+  return visited
+}
+
+function targetOnlyEntry(target: UdoSnapshotRecord, environment: string): EnvClosureDiffEntry {
+  return {
+    omwObjectName: target.omwObjectName,
+    name: target.name,
+    udoType: target.udoType,
+    status: 'missing_in_source',
+    targetFingerprint: computeSourceFingerprint(target.metaData),
+    targetLifecycle: target.lifecycle,
+    targetRollbackSnapshot: applyWirePatches(target.metaData, []),
+    fieldDiffs: [
+      { kind: 'removed', path: target.omwObjectName, summary: `UDO exists only in ${environment}` },
+    ],
+  }
+}
+
+function checkReads(
+  node: Identity,
+  src: ReadResult,
+  tgt: ReadResult,
+  required: boolean,
+  options: CompareEnvironmentClosureOptions,
+  hazards: EnvDriftHazard[],
+): void {
+  if (src.status === 'failed') {
+    hazards.push(src.hazard)
+  } else if (src.status === 'absent' && required) {
+    hazards.push(
+      failure(
+        node,
+        'ENV_MISSING_IN_SOURCE',
+        `${objectKey(node)} is missing in ${options.sourceClient.environment}. Check the source dependencies.`,
+      ),
+    )
+  } else if (src.status === 'absent' && tgt.status === 'absent') {
+    hazards.push(
+      failure(
+        node,
+        'ENV_MISSING_IN_TARGET',
+        `${objectKey(node)} is missing in ${options.targetClient.environment}. Check the target dependencies.`,
+      ),
+    )
+  }
+  if (tgt.status === 'failed') {
+    hazards.push(tgt.hazard)
+  }
 }
 
 /**
@@ -411,30 +577,26 @@ export async function compareEnvironmentClosure(
   const { sourceClient, targetClient, rootUdoType, rootOmwObjectName } = options
   const root = { udoType: rootUdoType, omwObjectName: rootOmwObjectName }
   const hazards: EnvDriftHazard[] = []
-  const closure = await collectClosureNodes(
-    sourceClient,
-    root,
+  const truncationNotices: string[] = []
+  const traversal: Traversal = {
+    maxDepth: comparisonDepth(options.maxDepth),
+    nodes: new Map([[objectKey(root), root]]),
+    edges: 0,
     hazards,
-    comparisonDepth(options.maxDepth),
-  )
+    notices: truncationNotices,
+  }
+  const required = await collectClosureNodes(sourceClient, root, traversal)
+  if (sourceClient !== targetClient && traversal.edges <= MAX_EDGES) {
+    await collectClosureNodes(targetClient, root, traversal)
+  }
   const entries: EnvClosureDiffEntry[] = []
   let rootName = rootOmwObjectName
 
-  for (const node of closure) {
+  for (const node of traversal.nodes.values()) {
     const [src, tgt] = await Promise.all([readUdo(sourceClient, node), readUdo(targetClient, node)])
-    if (src.status === 'failed') {
-      hazards.push(src.hazard)
-    } else if (src.status === 'absent') {
-      hazards.push(
-        failure(
-          node,
-          'ENV_MISSING_IN_SOURCE',
-          `${objectKey(node)} is missing in ${sourceClient.environment}. Check the source dependencies.`,
-        ),
-      )
-    }
-    if (tgt.status === 'failed') {
-      hazards.push(tgt.hazard)
+    checkReads(node, src, tgt, required.has(objectKey(node)), options, hazards)
+    if (src.status === 'absent' && tgt.status === 'found') {
+      entries.push(targetOnlyEntry(tgt.record, targetClient.environment))
     }
     if (src.status !== 'found') {
       continue
@@ -480,6 +642,8 @@ export async function compareEnvironmentClosure(
     rootOmwObjectName,
     entries,
     hazards,
+    truncated: truncationNotices.length > 0,
+    truncationNotices,
     readyToPromote: hazards.every((h) => h.severity !== 'error'),
     manifest: {
       generatedAt: options.generatedAt ?? new Date().toISOString(),

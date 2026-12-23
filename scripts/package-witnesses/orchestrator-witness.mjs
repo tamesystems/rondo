@@ -978,6 +978,8 @@ function envCompareWitness(definePackageWitness) {
           generatedAt: '2026-12-23T00:00:00.000Z',
         }),
       )
+      ctx.assert.equal(report['truncated'], false)
+      ctx.assert.deepEqual(report['truncationNotices'], [])
       ctx.assert.equal(report['readyToPromote'], true)
       ctx.assert.equal(asArray(report['entries']).length, 2)
       const manifest = asRecord(report['manifest'])
