@@ -94,15 +94,15 @@ test('Classic Player screens: launcher, rendered Stack, personalize panel and em
   const session = await startPlayer(browser)
   try {
     const { app, page, world } = session
-    await expect(app.getByRole('button', { name: /Open Stack/ })).toBeVisible()
+    await expect(app.getByRole('button', { name: 'Open', exact: true })).toBeVisible()
     await expect(app.getByRole('button', { name: 'Pin' })).toBeVisible()
     await expect(app.getByRole('button', { name: 'Copy link' })).toBeVisible()
-    await expect(app.getByLabel('Find a Stack by name or category')).toBeVisible()
+    await expect(app.getByLabel('Find an app by name or category')).toBeVisible()
 
-    await app.getByLabel('Find a Stack by name or category').fill('zzz-no-match')
-    await expect(app.getByText('No matching Stacks')).toBeVisible()
-    await app.getByLabel('Find a Stack by name or category').fill('R8 Player')
-    await app.getByRole('button', { name: /Open Stack/ }).click()
+    await app.getByLabel('Find an app by name or category').fill('zzz-no-match')
+    await expect(app.getByText('No matching apps')).toBeVisible()
+    await app.getByLabel('Find an app by name or category').fill('R8 Player')
+    await app.getByRole('button', { name: 'Open', exact: true }).click()
 
     await expect(app.getByText('R8 Player banner')).toBeVisible()
     const factsRegion = app.getByText('Counter').first()
@@ -133,7 +133,7 @@ test('Classic Player screens: launcher, rendered Stack, personalize panel and em
     const embedded = embeddedPage.frameLocator('#e1-classic-page')
     await expect(embedded.locator('[data-embed-mode="cafeone"]')).toBeVisible()
     await expect(embedded.getByText('R8 Player banner')).toBeVisible()
-    await expect(embedded.getByRole('button', { name: 'All Stacks' })).toHaveCount(0)
+    await expect(embedded.getByRole('button', { name: 'All apps' })).toHaveCount(0)
     await embeddedPage.close()
     world.assertNoViolations()
   } finally {
@@ -170,7 +170,7 @@ test('Classic Player negative control: an invalid trust manifest refuses boot wi
     await expect(
       app.getByText(/Re-package the Classic Page with a valid trust manifest/),
     ).toBeVisible()
-    await expect(app.getByRole('button', { name: /Open Stack/ })).toHaveCount(0)
+    await expect(app.getByRole('button', { name: 'Open', exact: true })).toHaveCount(0)
   } finally {
     await context.close()
     await world.close()

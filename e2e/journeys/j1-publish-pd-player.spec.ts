@@ -279,7 +279,7 @@ test('J1: Studio promotes fixture to JPD920, exact bytes persist, and fresh PD C
         }),
       )
       await expect(playerApp.getByText('J1 Stock Lookup', { exact: true })).toBeVisible()
-      const openButton = playerApp.getByRole('button', { name: /Open Stack/ })
+      const openButton = playerApp.getByRole('button', { name: 'Open', exact: true })
       await expect(openButton).toBeVisible()
       const sinceOpen = world.wireLog.length
       await openButton.click()
@@ -291,7 +291,7 @@ test('J1: Studio promotes fixture to JPD920, exact bytes persist, and fresh PD C
 
       const action = playerApp.getByRole('button', { name: 'Load J1 stock' })
       const openError = playerApp
-        .getByText(/Could not open Stack|failed verification|Legacy HMAC-SHA256/i)
+        .getByText(/Could not open app|failed verification|Legacy HMAC-SHA256/i)
         .first()
       await expect(action.or(openError)).toBeVisible()
       const errorVisible = await openError.isVisible()
@@ -410,13 +410,13 @@ test('J1 negative control: HMAC v1, unsigned and unverified v2 payloads are refu
         )
         await expect(app.getByText('J1 Stock Lookup', { exact: true })).toBeVisible()
         const sinceOpen = world.wireLog.length
-        await app.getByRole('button', { name: /Open Stack/ }).click()
+        await app.getByRole('button', { name: 'Open', exact: true }).click()
         await world.waitForEvent(
           'reply',
           (event) => event.path === GETSPEC_ORCH && event.status === 200,
           { sinceSeq: sinceOpen, timeoutMs: 10_000 },
         )
-        await expect(app.getByText('Could not open Stack')).toBeVisible()
+        await expect(app.getByText('Could not open app')).toBeVisible()
         await expect(app.getByText(witness.expectedError)).toBeVisible()
         await expect(app.getByRole('button', { name: 'Load J1 stock' })).toHaveCount(0)
         expect(

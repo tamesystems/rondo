@@ -1,8 +1,12 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { TRUST_MANIFEST_GLOBAL, type OrchestrationPayload } from '@tamesystems/rondo-host'
+import {
+  TRUST_MANIFEST_GLOBAL,
+  type EnterpriseOne,
+  type OrchestrationPayload,
+} from '@tamesystems/rondo-host'
 import { DEFAULT_STACK_CATALOG_CONFIG } from '@tamesystems/rondo-stacks/core'
 
 import { StackPlayerApp } from './App.tsx'
@@ -22,7 +26,43 @@ CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string
 
 afterEach(() => {
   document.body.innerHTML = ''
+  vi.unstubAllGlobals()
 })
+
+/** Offline host whose named catalog orchestration fails the way a JDE call would. */
+function hostFailing(orchestration: string, message: string): EnterpriseOne {
+  const base = createOfflinePlayerHost('JDOE')
+  return {
+    ...base,
+    client: {
+      ...base.client,
+      async invoke(name: string, payload: OrchestrationPayload) {
+        if (name === orchestration) {
+          throw new Error(message)
+        }
+        return base.client.invoke(name, payload)
+      },
+    },
+  }
+}
+
+async function mountPlayer(enterpriseOne: EnterpriseOne) {
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  root.render(<StackPlayerApp enterpriseOne={enterpriseOne} />)
+  const settle = async () => {
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+  }
+  await settle()
+  const button = (label: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>('button')].filter(
+      (b) => b.textContent?.trim() === label,
+    )
+  return { container, root, settle, button }
+}
 
 async function flushMicrotasks(): Promise<void> {
   await Promise.resolve()
@@ -44,9 +84,9 @@ describe('StackPlayerApp (Mode A)', () => {
     expect(container.textContent).toContain('Address Book Name Update')
 
     expect(container.querySelectorAll('[aria-label^="Filter by"]').length).toBe(0)
-    expect(container.textContent).toContain('Published EnterpriseOne Stacks for your roles')
+    expect(container.textContent).toContain('Published EnterpriseOne apps for your roles')
     const openButtons = [...container.querySelectorAll<HTMLButtonElement>('button')].filter(
-      (b) => b.textContent?.trim() === 'Open Stack',
+      (b) => b.textContent?.trim() === 'Open',
     )
     openButtons[1]!.click()
     await flushMicrotasks()
@@ -55,18 +95,23 @@ describe('StackPlayerApp (Mode A)', () => {
     root.flush()
 
     expect(container.textContent).toContain('240118')
-    expect(container.textContent).toContain('All Stacks')
+    expect(container.textContent).toContain('← All apps')
+    expect(container.textContent).not.toContain('All Stacks')
     root.dispose()
   })
 
-  it('shows filters at four visible Stacks and ignores hidden filters when drafts close', async () => {
+  it('shows filters at eight visible apps and ignores hidden filters when drafts close', async () => {
     const base = createOfflinePlayerHost()
     const { stackListForm, stackListOrchestration } = DEFAULT_STACK_CATALOG_CONFIG
     const rowset = [
       { id: 'one', category: 'Orders' },
       { id: 'two', category: 'Orders' },
       { id: 'three', category: 'Items' },
-      { id: 'four', category: 'Items', status: 'DRAFT', mode: 'MUTATION' },
+      { id: 'four', category: 'Items' },
+      { id: 'five', category: 'Orders' },
+      { id: 'six', category: 'Orders' },
+      { id: 'seven', category: 'Items' },
+      { id: 'eight', category: 'Items', status: 'DRAFT', mode: 'MUTATION' },
     ]
     const enterpriseOne = {
       ...base,
@@ -95,11 +140,116 @@ describe('StackPlayerApp (Mode A)', () => {
     expect(container.querySelectorAll('[aria-label^="Filter by"]')).toHaveLength(0)
     click('Show drafts')
     expect(container.querySelectorAll('[aria-label^="Filter by"]')).toHaveLength(2)
-    click('Action')
+    click('Updates JDE')
     expect(container.textContent).not.toContain('three')
     click('Hide drafts')
     expect(container.querySelectorAll('[aria-label^="Filter by"]')).toHaveLength(0)
     expect(container.textContent).toContain('three')
+    root.dispose()
+  })
+
+  it('keeps the setup command and raw error out of the catalog error message, inside copyable technical details', async () => {
+    const writeText = vi.fn(async (_text: string) => undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const raw = 'Orchestration endpoint not defined: E1STACKS_ORCH_LIST'
+    const { container, root, button } = await mountPlayer(
+      hostFailing(DEFAULT_STACK_CATALOG_CONFIG.stackListOrchestration, raw),
+    )
+
+    const screen = container.querySelector<HTMLElement>('[role="alert"]')!
+    const details = screen.querySelector('details')!
+    const operatorCopy = [...screen.querySelectorAll('h2, p')]
+      .filter((node) => !details.contains(node))
+      .map((node) => node.textContent)
+      .join(' ')
+    expect(operatorCopy).toContain(
+      'Your apps could not be loaded. Ask your JDE administrator to check the Rondo catalog setup.',
+    )
+    expect(operatorCopy).not.toContain('jde:setup-kit')
+    expect(operatorCopy).not.toContain('E1STACKS_ORCH_LIST')
+    expect(operatorCopy).not.toContain('Stack')
+    expect(details.textContent).toContain(raw)
+    expect(details.textContent).toContain('pnpm run jde:setup-kit')
+
+    button('Copy details')[0]!.click()
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText.mock.calls[0]![0]).toContain(raw)
+    expect(writeText.mock.calls[0]![0]).toContain('pnpm run jde:setup-kit')
+    expect(button('Try loading again')).toHaveLength(1)
+    root.dispose()
+  })
+
+  it('badges write-capable apps as Updates JDE and read-only apps as Read-only in app wording', async () => {
+    const base = createOfflinePlayerHost('JDOE')
+    const { stackListForm, stackListOrchestration } = DEFAULT_STACK_CATALOG_CONFIG
+    const rowset = [
+      { id: 'writer', title: 'Hold Release', mode: 'MUTATION' },
+      { id: 'reader', title: 'Order Inquiry', mode: 'QUERY' },
+    ]
+    const { container, root, settle } = await mountPlayer({
+      ...base,
+      client: {
+        ...base.client,
+        async invoke(name: string, payload: OrchestrationPayload) {
+          if (name === stackListOrchestration) {
+            return { ServiceRequest1: { [stackListForm]: { data: { gridData: { rowset } } } } }
+          }
+          return base.client.invoke(name, payload)
+        },
+      },
+    })
+
+    const cards = [...container.querySelectorAll('article')]
+    const badgesOf = (title: string) =>
+      [...cards.find((card) => card.textContent?.includes(title))!.querySelectorAll('[title]')].map(
+        (badge) => badge.getAttribute('title'),
+      )
+    expect(badgesOf('Hold Release')).toEqual(['Updates JDE'])
+    expect(badgesOf('Order Inquiry')).toEqual(['Read-only'])
+
+    const search = container.querySelector<HTMLInputElement>('#player-search')!
+    expect(container.querySelector('label[for="player-search"]')?.textContent).toContain(
+      'Find an app by name or category',
+    )
+    search.value = 'zzz-no-match'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    expect(container.textContent).toContain('No matching apps')
+    expect(container.textContent).toContain('No published apps match your search')
+    expect(container.textContent).not.toContain('Stack')
+    root.dispose()
+  })
+
+  it('reports a failed open as Could not open app', async () => {
+    const { container, root, settle, button } = await mountPlayer(
+      hostFailing(
+        DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration,
+        'Media Object fetch refused',
+      ),
+    )
+
+    button('Open')[0]!.click()
+    await settle()
+    await settle()
+    expect(container.textContent).toContain('Could not open app')
+    expect(container.textContent).toContain('Media Object fetch refused')
+    expect(container.textContent).not.toContain('Could not open Stack')
+    root.dispose()
+  })
+
+  it('toggles the Personalize panel from a shared Button that reports its expanded state', async () => {
+    const { container, root, settle, button } = await mountPlayer(createOfflinePlayerHost('JDOE'))
+    button('Open')[0]!.click()
+    await settle()
+    await settle()
+
+    const toggle = () => button('Personalize')[0]!
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('[data-player-personalize]')).toBeNull()
+    toggle().click()
+    await settle()
+    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelector('[data-player-personalize]')).not.toBeNull()
     root.dispose()
   })
 

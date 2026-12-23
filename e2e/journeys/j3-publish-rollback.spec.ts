@@ -295,7 +295,7 @@ async function verifyFreshPlayerRunsRevision1(playerPage: Page, world: World): P
   await expect(playerApp.getByText('J3 Stock Rev 2', { exact: true })).toHaveCount(0)
 
   const sinceOpen = world.wireLog.length
-  await playerApp.getByRole('button', { name: /Open Stack/ }).click()
+  await playerApp.getByRole('button', { name: 'Open', exact: true }).click()
   await world.waitForEvent(
     'reply',
     (event) => event.path === GETSPEC_ORCH && event.status === 200,
@@ -484,13 +484,13 @@ test('J3 negative control: missing rollback target sends zero rollback dispatch 
     )
     await expect(playerApp.getByText('J3 Stock Split Brain', { exact: true })).toBeVisible()
     const sinceOpen = world.wireLog.length
-    await playerApp.getByRole('button', { name: /Open Stack/ }).click()
+    await playerApp.getByRole('button', { name: 'Open', exact: true }).click()
     await world.waitForEvent(
       'reply',
       (event) => event.path === GETSPEC_ORCH && event.status === 200,
       { sinceSeq: sinceOpen, timeoutMs: 10_000 },
     )
-    await expect(playerApp.getByText('Could not open Stack')).toBeVisible()
+    await expect(playerApp.getByText('Could not open app')).toBeVisible()
     await expect(
       playerApp.getByText(/version "2\.0\.0" does not match loaded Stack version "1\.0\.0"/i),
     ).toBeVisible()

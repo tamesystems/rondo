@@ -1,4 +1,4 @@
-import { css, on, type Handle, type RemixNode } from 'remix/component'
+import { css, ref, type Handle, type RemixNode } from 'remix/component'
 
 import {
   connectHost,
@@ -24,9 +24,11 @@ import {
   density,
   elevation,
   FilterBar,
+  hmiDensityScope,
   Icon,
   muted,
   nextThemeMode,
+  observeResize,
   PageHeader,
   PageShell,
   readSavedTheme,
@@ -61,6 +63,33 @@ export interface StackPlayerAppProps {
   readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
   readonly trustConfigurationError?: string | undefined
   readonly operatingContext?: HostOperatingContext | undefined
+}
+
+/** Container widths under this many pixels get the handheld layout and touch-sized chrome. */
+const HANDHELD_MAX_WIDTH = 600
+
+type PlayerViewport = 'desktop' | 'handheld'
+
+/** Derives the viewport from the measured width of the Player body, not the window. */
+function trackPlayerViewport(onChange: () => void) {
+  let viewport: PlayerViewport = 'desktop'
+  const measure = ref((node: Element, signal) => {
+    const update = () => {
+      const width = node.getBoundingClientRect().width
+      const next = width > 0 && width < HANDHELD_MAX_WIDTH ? 'handheld' : 'desktop'
+      if (next !== viewport && !signal.aborted) {
+        viewport = next
+        onChange()
+      }
+    }
+    observeResize(node, signal, update)
+    update()
+  })
+  return { current: () => viewport, measure }
+}
+
+function touchScopeFor(viewport: PlayerViewport): typeof hmiDensityScope | undefined {
+  return viewport === 'handheld' ? hmiDensityScope : undefined
 }
 
 interface ResolvedConnection {
@@ -200,8 +229,8 @@ function renderLauncherGrid(options: {
       <StateScreen
         icon="info"
         tone="neutral"
-        title="No matching Stacks"
-        message="No published Stacks match your search or role permissions."
+        title="No matching apps"
+        message="No published apps match your search or role permissions."
       />
     )
   }
@@ -219,9 +248,9 @@ function renderLauncherGrid(options: {
             <div mix={cardMetaRow}>
               <div mix={cardMetaLeft}>
                 <StatusBadge
-                  tone={entry.mutating ? 'neutral' : 'info'}
-                  icon={entry.mutating ? 'send' : 'info'}
-                  label={entry.mutating ? 'Action' : 'Inquiry'}
+                  tone={entry.mutating ? 'warning' : 'info'}
+                  icon={entry.mutating ? 'pencil' : 'info'}
+                  label={entry.mutating ? 'Updates JDE' : 'Read-only'}
                 />
                 {entry.status === 'draft' ? (
                   <StatusBadge tone="neutral" icon="info" label="Draft" />
@@ -250,7 +279,7 @@ function renderLauncherGrid(options: {
                 loading={opening}
                 onPress={() => options.onOpen(entry)}
               >
-                {opening ? 'Opening…' : 'Open Stack'}
+                {opening ? 'Opening…' : 'Open'}
                 <Icon name="arrowRight" size={13} />
               </Button>
             </div>
@@ -288,7 +317,7 @@ interface LauncherState {
 }
 
 function catalogFilters(state: LauncherState, entries: readonly CatalogStackEntry[]) {
-  const showFilters = entries.length >= 4
+  const showFilters = entries.length >= 8
   const categoryOptions = showFilters ? collectCategoryOptions(entries) : []
   const filters = showFilters ? state : { modeFilter: '', categoryFilter: '' }
   return { showFilters, categoryOptions, filters }
@@ -297,15 +326,16 @@ function catalogFilters(state: LauncherState, entries: readonly CatalogStackEntr
 function renderLauncherContent(state: LauncherState): RemixNode {
   if (state.catalogError) {
     const missingCatalog = /endpoint not defined|E1STACKS_ORCH_/i.test(state.catalogError)
-    const guidance = missingCatalog
-      ? `${state.catalogError} Install the Mode A catalog kit (\`pnpm run jde:setup-kit\`, docs/jde-setup-kit/) or switch to the offline demo catalog.`
+    const details = missingCatalog
+      ? `${state.catalogError} Install the Mode A catalog kit (\`pnpm run jde:setup-kit\`, docs/jde-setup-kit/).`
       : state.catalogError
     return (
       <StateScreen
         icon="alert"
         tone="danger"
-        title="Could not load Stack catalog"
-        message={guidance}
+        title="Could not load your apps"
+        message="Your apps could not be loaded. Ask your JDE administrator to check the Rondo catalog setup."
+        technicalDetails={details}
         actions={
           <div
             mix={css({ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'center' })}
@@ -318,6 +348,10 @@ function renderLauncherContent(state: LauncherState): RemixNode {
                 Use offline demo catalog
               </Button>
             ) : null}
+            <Button variant="ghost" onPress={() => void navigator.clipboard?.writeText(details)}>
+              <Icon name="copy" size={14} />
+              Copy details
+            </Button>
           </div>
         }
       />
@@ -327,8 +361,8 @@ function renderLauncherContent(state: LauncherState): RemixNode {
     return (
       <Banner
         tone="info"
-        headline="Loading your Stacks…"
-        guidance="Checking EnterpriseOne roles and published Stack definitions."
+        headline="Loading your apps…"
+        guidance="Checking your EnterpriseOne roles and published apps."
       />
     )
   }
@@ -347,7 +381,7 @@ function renderLauncherContent(state: LauncherState): RemixNode {
           <div mix={searchWrap}>
             <TextField
               id="player-search"
-              label="Find a Stack by name or category"
+              label="Find an app by name or category"
               value={state.search}
               onChange={state.onSearch}
             />
@@ -362,8 +396,8 @@ function renderLauncherContent(state: LauncherState): RemixNode {
                   ...(pinnedCount > 0
                     ? [{ value: 'pinned', label: 'Pinned', count: pinnedCount }]
                     : []),
-                  { value: 'query', label: 'Inquiry', count: visiblePool.length - actions },
-                  { value: 'mutation', label: 'Action', count: actions },
+                  { value: 'query', label: 'Read-only', count: visiblePool.length - actions },
+                  { value: 'mutation', label: 'Updates JDE', count: actions },
                 ]}
                 onChange={state.onModeFilter}
               />
@@ -457,11 +491,12 @@ function renderPlayerPersonalizePanel(options: {
   readonly overlay: StackPersonalizeOverlay
   readonly onChange: (next: StackPersonalizeOverlay) => void
   readonly onReset: () => void
+  readonly touchScope: typeof hmiDensityScope | undefined
 }): RemixNode {
   const cols = collectStackTableColumns(options.spec)
   const hiddenSet = new Set(options.overlay.hiddenColumns)
   return (
-    <div mix={[card, personalizeBox]} data-player-personalize="true">
+    <div mix={[card, personalizeBox, options.touchScope]} data-player-personalize="true">
       <div mix={personalizeHead}>
         <strong mix={cardTitle}>Personalize this view (your browser only)</strong>
         <Button size="sm" variant="ghost" onPress={options.onReset}>
@@ -513,6 +548,8 @@ function renderPlayerBody(options: {
   readonly conn: ResolvedConnection
   readonly activeSpec: StackSpec | undefined
   readonly operatingContext: HostOperatingContext | undefined
+  readonly viewport: PlayerViewport
+  readonly measureViewport: ReturnType<typeof ref>
   readonly onSwitchBranchPlant: (branchPlant: string) => void
   readonly remixedId: string | undefined
   readonly personalizeOpen: boolean
@@ -525,6 +562,7 @@ function renderPlayerBody(options: {
   readonly onRemix: (e1: EnterpriseOne, spec: StackSpec) => void
 }): RemixNode {
   const e1 = options.conn.enterpriseOne
+  const touchScope = touchScopeFor(options.viewport)
   if (options.conn.error || e1 === undefined) {
     return (
       <StateScreen
@@ -549,10 +587,10 @@ function renderPlayerBody(options: {
     const remixed = options.remixedId === activeSpec.meta.id
     const showRemix = canAuthorStacks(e1)
     return (
-      <div mix={stackGap}>
-        <div mix={backRow}>
+      <div mix={[stackGap, options.measureViewport]}>
+        <div mix={[backRow, touchScope]}>
           <Button size="sm" variant="secondary" onPress={options.onBack}>
-            All Stacks
+            <span aria-hidden="true">←</span> All apps
           </Button>
           <Button
             size="sm"
@@ -562,17 +600,15 @@ function renderPlayerBody(options: {
             <Icon name="link" size={14} />
             {copied ? 'Link copied' : 'Copy direct link'}
           </Button>
-          <button
-            type="button"
-            aria-pressed={options.personalizeOpen}
-            mix={[
-              options.personalizeOpen ? personalizeToggleActive : personalizeToggle,
-              on('click', options.onTogglePersonalize),
-            ]}
+          <Button
+            size="sm"
+            variant={options.personalizeOpen ? 'secondary' : 'ghost'}
+            ariaExpanded={options.personalizeOpen}
+            onPress={options.onTogglePersonalize}
           >
             <Icon name="sliders" size={14} />
-            <span>Personalize</span>
-          </button>
+            Personalize
+          </Button>
           {showRemix ? (
             <Button size="sm" variant="secondary" onPress={() => options.onRemix(e1, activeSpec)}>
               <Icon name="sparkles" size={14} />
@@ -586,12 +622,14 @@ function renderPlayerBody(options: {
               overlay: options.personalizeOverlay,
               onChange: options.onChangePersonalize,
               onReset: options.onResetPersonalize,
+              touchScope,
             })
           : null}
         <StackRenderer
           spec={applyPersonalizeOverlay(activeSpec, options.personalizeOverlay)}
           enterpriseOne={e1}
           effectMode="live"
+          viewport={options.viewport}
           operatingContext={options.operatingContext}
           onSwitchBranchPlant={options.onSwitchBranchPlant}
         />
@@ -599,23 +637,19 @@ function renderPlayerBody(options: {
     )
   }
   return (
-    <div mix={stackGap}>
+    <div mix={[stackGap, touchScope, options.measureViewport]}>
       {options.launcher.isOfflineMock ? (
         <Banner
           tone="info"
-          headline="Offline Stack Player preview"
-          guidance="Loaded simulated role-scoped Stacks from the local JDE catalog mock."
+          headline="Offline Rondo Player preview"
+          guidance="Loaded simulated role-scoped apps from the local JDE catalog mock."
         />
       ) : null}
       {options.launcher.catalogWarnings.map((warning) => (
         <Banner key={warning} tone="warning" headline="Partial catalog loaded" guidance={warning} />
       ))}
       {options.launcher.openError ? (
-        <Banner
-          tone="danger"
-          headline="Could not open Stack"
-          guidance={options.launcher.openError}
-        />
+        <Banner tone="danger" headline="Could not open app" guidance={options.launcher.openError} />
       ) : null}
       {renderLauncherContent(options.launcher)}
     </div>
@@ -781,18 +815,21 @@ function renderEmbeddedPlayer(
   theme: ThemeMode,
   operatingContext: HostOperatingContext | undefined,
   onSwitchBranchPlant: (branchPlant: string) => void,
+  viewport: PlayerViewport,
+  measureViewport: ReturnType<typeof ref>,
 ): RemixNode {
   return (
     <main
       dir={shellDir(e1)}
       data-embed-mode="cafeone"
       class={theme === 'dark' ? 'oj-color-invert' : undefined}
-      mix={embedMain}
+      mix={[embedMain, measureViewport]}
     >
       <StackRenderer
         spec={spec}
         enterpriseOne={e1}
         effectMode="live"
+        viewport={viewport}
         operatingContext={operatingContext}
         onSwitchBranchPlant={onSwitchBranchPlant}
       />
@@ -809,9 +846,9 @@ function resolvePlayerHeaderSubtitle(
   }
   const auth = e1?.user.udoAuthority
   if (auth?.canCreate || auth?.canPublish) {
-    return 'Published EnterpriseOne Stacks · Author access'
+    return 'Published EnterpriseOne apps · Author access'
   }
-  return 'Published EnterpriseOne Stacks for your roles'
+  return 'Published EnterpriseOne apps for your roles'
 }
 
 function createPlayerCatalogLoader(options: {
@@ -909,6 +946,7 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
       : readSavedTheme()
   let personalizeOpen = false
   let personalizeOverlay: StackPersonalizeOverlay = { hiddenColumns: [] }
+  const viewportTracker = trackPlayerViewport(onRender)
   const toggleTheme = () => {
     theme = nextThemeMode(theme)
     saveTheme(theme)
@@ -962,6 +1000,8 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
         theme,
         activeOperatingContext,
         switchBranchPlant,
+        viewportTracker.current(),
+        viewportTracker.measure,
       )
     }
     const embeddedInJas = findHost() !== undefined
@@ -990,6 +1030,8 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
           conn,
           activeSpec: st.activeSpec,
           operatingContext: activeOperatingContext,
+          viewport: viewportTracker.current(),
+          measureViewport: viewportTracker.measure,
           onSwitchBranchPlant: switchBranchPlant,
           remixedId: st.remixedId,
           personalizeOpen,
@@ -1048,7 +1090,7 @@ const embedMain = css({
   minHeight: '100vh',
   boxSizing: 'border-box',
 })
-const backRow = css({ display: 'flex', alignItems: 'center', gap: '8px' })
+const backRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
 const filterPanel = css({
   padding: '12px 16px',
   display: 'grid',
@@ -1074,7 +1116,7 @@ const filterControls = css({
 })
 const launcherGrid = css({
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))',
+  gridTemplateColumns: 'repeat(auto-fill, minmax(min(340px, 100%), 1fr))',
   gap: '14px',
 })
 const stackCard = css({
@@ -1167,48 +1209,6 @@ const personalizeFieldLabel = css({
   fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.text,
-})
-const personalizeToggle = css({
-  appearance: 'none',
-  margin: 0,
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '6px',
-  height: '30px',
-  padding: '0 10px',
-  borderRadius: '6px',
-  border: '1px solid transparent',
-  background: 'transparent',
-  color: color.textSecondary,
-  fontFamily: 'inherit',
-  fontSize: typeScale.sm,
-  fontWeight: 600,
-  cursor: 'pointer',
-  '&:hover': { background: color.surfaceSubtle, color: color.text },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
-})
-const personalizeToggleActive = css({
-  appearance: 'none',
-  margin: 0,
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '6px',
-  height: '30px',
-  padding: '0 10px',
-  borderRadius: '6px',
-  border: `1px solid ${color.brand}`,
-  background: color.brandTint,
-  color: color.brandHover,
-  fontFamily: 'inherit',
-  fontSize: typeScale.sm,
-  fontWeight: 600,
-  cursor: 'pointer',
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
-  '@media (forced-colors: active)': {
-    outline: '2px solid Highlight',
-    outlineOffset: '-1px',
-    color: 'Highlight',
-  },
 })
 const personalizeColRow = css({
   display: 'flex',

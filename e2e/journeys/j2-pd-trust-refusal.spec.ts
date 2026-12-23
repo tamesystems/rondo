@@ -178,13 +178,13 @@ async function assertRefusedWithZeroDispatch(
     )
     await expect(app.getByText('J2 Stock Lookup', { exact: true })).toBeVisible()
     const sinceOpen = world.wireLog.length
-    await app.getByRole('button', { name: /Open Stack/ }).click()
+    await app.getByRole('button', { name: 'Open', exact: true }).click()
     await world.waitForEvent(
       'reply',
       (event) => event.path === GETSPEC_ORCH && event.status === 200,
       { sinceSeq: sinceOpen, timeoutMs: 10_000 },
     )
-    await expect(app.getByText('Could not open Stack')).toBeVisible()
+    await expect(app.getByText('Could not open app')).toBeVisible()
     await expect(app.getByText(options.expectedError)).toBeVisible()
     await expect(app.getByRole('button', { name: 'Load J1 stock' })).toHaveCount(0)
 
@@ -228,7 +228,7 @@ async function assertValidPinnedV2Runs(
     )
     await expect(app.getByText('J2 Stock Lookup', { exact: true })).toBeVisible()
     const sinceOpen = world.wireLog.length
-    await app.getByRole('button', { name: /Open Stack/ }).click()
+    await app.getByRole('button', { name: 'Open', exact: true }).click()
     await world.waitForEvent(
       'reply',
       (event) => event.path === GETSPEC_ORCH && event.status === 200,

@@ -212,7 +212,7 @@ function addLineAcceptCount(world: World): number {
 async function openStackFromLauncher(app: FrameLocator, title: string): Promise<void> {
   const card = app.locator('article').filter({ hasText: title })
   await expect(card).toBeVisible()
-  await card.getByRole('button', { name: 'Open Stack' }).click()
+  await card.getByRole('button', { name: 'Open', exact: true }).click()
 }
 
 test('J7: branch/scope switch before send and after accept across two tabs yields zero stale or cross-scope completion', async ({
@@ -237,14 +237,14 @@ test('J7: branch/scope switch before send and after accept across two tabs yield
     await app1.getByRole('button', { name: 'Commit Branch 00030' }).click()
     await expect(app1.getByRole('dialog', { name: 'Confirm Branch 00030 commit' })).toBeVisible()
     await app1.getByRole('button', { name: 'Cancel' }).click()
-    await app1.getByRole('button', { name: 'All Stacks' }).click()
+    await app1.getByRole('button', { name: 'All apps' }).click()
     await openStackFromLauncher(app1, 'Branch 00040 Orders')
     await expect(app1.getByRole('button', { name: 'Commit Branch 00040' })).toBeVisible()
     expect(addLineAcceptCount(world)).toBe(0)
     expect(world.state.f4211Rows()).toEqual([])
 
     // 2. Scope switch AFTER accept across two tabs sharing origin/IndexedDB/Web Locks.
-    await app1.getByRole('button', { name: 'All Stacks' }).click()
+    await app1.getByRole('button', { name: 'All apps' }).click()
     await openStackFromLauncher(app1, 'Branch 00030 Orders')
 
     const barrierM30 = world.armBarrier({ path: ADD_LINE_ORCH, phase: 'after-commit' })
@@ -258,7 +258,7 @@ test('J7: branch/scope switch before send and after accept across two tabs yield
     expect(world.state.f4211Rows().map((row) => `${row.doco}@${row.mcu}`)).toEqual(['270701@00030'])
 
     // Tab 1 switches to Branch 00040 while Branch 00030's HTTP reply is still held in flight.
-    await app1.getByRole('button', { name: 'All Stacks' }).click()
+    await app1.getByRole('button', { name: 'All apps' }).click()
     await openStackFromLauncher(app1, 'Branch 00040 Orders')
     await expect(app1.getByRole('button', { name: 'Commit Branch 00040' })).toBeVisible()
 
@@ -283,7 +283,7 @@ test('J7: branch/scope switch before send and after accept across two tabs yield
     expect(addLineAcceptCount(world)).toBe(1)
 
     // Tab 2 switches to Branch 00040 and commits Branch 00040 cleanly — isolated scope!
-    await app2.getByRole('button', { name: 'All Stacks' }).click()
+    await app2.getByRole('button', { name: 'All apps' }).click()
     await openStackFromLauncher(app2, 'Branch 00040 Orders')
     const sinceM40 = world.wireLog.length
     await app2.getByRole('button', { name: 'Commit Branch 00040' }).click()
@@ -320,7 +320,7 @@ test('J7: branch/scope switch before send and after accept across two tabs yield
     // Because Branch 00030's reply arrived as a confirmed HTTP 200, its durable claim settled
     // cleanly without false reconciliation: returning Tab 2 to Branch 00030 sees it unlocked
     // with zero duplicate writes.
-    await app2.getByRole('button', { name: 'All Stacks' }).click()
+    await app2.getByRole('button', { name: 'All apps' }).click()
     await openStackFromLauncher(app2, 'Branch 00030 Orders')
     await expect(app2.getByRole('button', { name: 'Commit Branch 00030' })).toBeEnabled()
     await expect(app2.getByRole('region', { name: 'Reconcile unconfirmed update' })).toHaveCount(0)
@@ -362,7 +362,7 @@ test('J7 negative control: dropped reply after scope switch keeps Branch 00030 f
     await barrierM30.waitEntered(10_000)
 
     // Tab 1 switches to Branch 00040 while Branch 00030's reply is held, then reply drops.
-    await app1.getByRole('button', { name: 'All Stacks' }).click()
+    await app1.getByRole('button', { name: 'All apps' }).click()
     await openStackFromLauncher(app1, 'Branch 00040 Orders')
     await expect(app1.getByRole('button', { name: 'Commit Branch 00040' })).toBeVisible()
 
