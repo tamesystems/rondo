@@ -33,6 +33,7 @@ export interface DirectAisConnectModalProps {
   readonly activeConnection?: DirectAisConnection | undefined
   readonly devProxyActive?: boolean | undefined
   readonly devProxyEnv?: string | undefined
+  readonly onSessionExpired?: (() => void) | undefined
   readonly onConnected: (connection: DirectAisConnection) => void
   readonly onDisconnect?: (() => void) | undefined
   readonly onClose: () => void
@@ -48,6 +49,7 @@ function connectOidcStandalone(params: {
   readonly environment?: string | undefined
   readonly role?: string | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
+  readonly onSessionExpired?: (() => void) | undefined
 }): DirectAisConnection {
   const token = params.bearerToken?.trim() ?? ''
   if (token === '') {
@@ -59,6 +61,7 @@ function connectOidcStandalone(params: {
     baseUrl: params.endpoint,
     fetch: params.fetch,
     allowInsecureHttp: params.allowHttp,
+    onSessionExpired: params.onSessionExpired,
     auth: {
       mode: 'bearer',
       getAccessToken: () => token,
@@ -85,6 +88,7 @@ export async function connectStandaloneAis(params: {
   readonly environment?: string | undefined
   readonly role?: string | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
+  readonly onSessionExpired?: (() => void) | undefined
 }): Promise<DirectAisConnection> {
   const allowHttp =
     params.baseUrl.startsWith('http://localhost') || params.baseUrl.startsWith('http://127.0.0.1')
@@ -117,6 +121,7 @@ export async function connectStandaloneAis(params: {
       baseUrl: session.endpoint,
       fetch: params.fetch,
       allowInsecureHttp: allowHttp,
+      onSessionExpired: params.onSessionExpired,
       auth: { mode: 'token', session },
     }),
   }
@@ -266,7 +271,10 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
     st.error = undefined
     rerender()
     try {
-      const connection = await connectStandaloneAis(st)
+      const connection = await connectStandaloneAis({
+        ...st,
+        onSessionExpired: handle.props.onSessionExpired,
+      })
       st.password = ''
       st.bearerToken = ''
       st.busy = false

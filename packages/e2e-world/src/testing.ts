@@ -479,6 +479,7 @@ const STUDIO_EXACT_ROUTES: Readonly<Record<string, () => RouteReply>> = {
     studioJson({ genericInput: 'http://127.0.0.1/jde/E1Menu.maf' }),
   '/jderest/studio/scheduler/getSchedulerData': () =>
     studioJson({ autoStartScheduler: false, services: [] }),
+  '/jderest/studio/orchestrator/getStepInputs': () => studioJson({ inputs: [] }),
   '/jderest/studio/udo/getTreeList/ORCH': () =>
     studioJson([
       {
@@ -542,12 +543,48 @@ function routeStudioUdoPattern(pathname: string): RouteReply | undefined {
   return undefined
 }
 
+const STUDIO_SREQ_FIXTURES: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+  SREQ_F0101_Lookup: {
+    omwObjectName: 'SREQ_F0101_Lookup',
+    name: 'SREQ_F0101_Lookup',
+    udoType: 'SREQ',
+    subType: 'DATA_REQUEST',
+    description: 'Reads F0101 Address Book.',
+    productCode: '01',
+    group: '4',
+    metaData: {
+      name: 'SREQ_F0101_Lookup',
+      type: 'DataRequest',
+      dataRequest: { targetName: 'F0101', targetType: 'table', dataServiceType: 'BROWSE' },
+    },
+  },
+  SREQ_F41021_Availability: {
+    omwObjectName: 'SREQ_F41021_Availability',
+    name: 'SREQ_F41021_Availability',
+    udoType: 'SREQ',
+    subType: 'DATA_REQUEST',
+    description: 'Reads F41021 Item Location.',
+    productCode: '41',
+    group: '4',
+    metaData: {
+      name: 'SREQ_F41021_Availability',
+      type: 'DataRequest',
+      dataRequest: { targetName: 'F41021', targetType: 'table', dataServiceType: 'BROWSE' },
+    },
+  },
+}
+
 function routeStudioSingleOrch(method: string, pathname: string): RouteReply | undefined {
   const singleMatch = /^\/jderest\/studio\/udo\/(?:getSingle|readSingle)\/([^/]+)\/([^/]+)$/.exec(
     pathname,
   )
   if (singleMatch !== null) {
-    const found = findStudioOrchFixture(decodeURIComponent(singleMatch[2] ?? ''))
+    const omwId = decodeURIComponent(singleMatch[2] ?? '')
+    const foundSreq = STUDIO_SREQ_FIXTURES[omwId]
+    if (foundSreq !== undefined) {
+      return studioJson(foundSreq)
+    }
+    const found = findStudioOrchFixture(omwId)
     if (found !== undefined) {
       return studioJson({
         omwObjectName: found.omwObjectName,
@@ -598,6 +635,7 @@ function appendStudioDiscoverEntries(reply: RouteReply): RouteReply {
     }
     const extra = STUDIO_ORCH_FIXTURES.map((fixture) => ({
       name: fixture.name,
+      omwObjectName: fixture.omwObjectName,
       description: fixture.description,
       inputFormat: 'JDE Standard',
       inputs: [],
@@ -633,6 +671,15 @@ function executeGetRoute(
       recordCommit,
     })
     return discovered === undefined ? undefined : appendStudioDiscoverEntries(discovered)
+  }
+  if (url.pathname === '/jderest/v2/defaultconfig') {
+    return routeAis({
+      method: 'POST',
+      pathname: url.pathname,
+      parsedBody: {},
+      state: runtime.state,
+      recordCommit,
+    })
   }
   return undefined
 }

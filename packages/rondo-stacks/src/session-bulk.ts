@@ -461,6 +461,35 @@ function finishBulkBlocked(
   host.notify()
 }
 
+function finishBulkPausedNotSent(
+  host: SessionControllerHost,
+  bulk: TableBulkActionSpec,
+  atRow: number,
+  total: number,
+  succeeded: number,
+  failed: number,
+  message: string,
+  outcomes: readonly BulkRowOutcome[],
+): void {
+  const rowWord = failed === 1 ? 'row' : 'rows'
+  host.setBulkProgress(undefined)
+  host.setBulkSummary({
+    bulk,
+    label: bulk.label,
+    total,
+    succeeded,
+    failed,
+    unconfirmed: 0,
+    outcomes,
+  })
+  host.setNotice({
+    status: 'failure',
+    headline: `${bulk.label} paused before row ${atRow} of ${total}`,
+    guidance: `${message} ${succeeded} completed; ${failed} unsent ${rowWord} can be resumed after signing in.`,
+  })
+  host.notify()
+}
+
 interface BulkRunLoopState {
   succeeded: number
   failed: number
@@ -470,6 +499,7 @@ interface BulkRunLoopState {
 function handleBulkRowOutcome(options: {
   readonly host: SessionControllerHost
   readonly bulk: TableBulkActionSpec
+  readonly rows: readonly PreparedBulkRow[]
   readonly row: Readonly<Record<string, unknown>>
   readonly rowIndex: number
   readonly total: number
@@ -477,7 +507,7 @@ function handleBulkRowOutcome(options: {
   readonly res: BulkRowDispatchOutcome
   readonly state: BulkRunLoopState
 }): 'continue' | 'stop' {
-  const { host, bulk, row, rowIndex, total, ticket, res, state } = options
+  const { host, bulk, rows, row, rowIndex, total, ticket, res, state } = options
   if (res.kind === 'blocked') {
     ticket.commit(() => {
       finishBulkBlocked(
@@ -516,7 +546,35 @@ function handleBulkRowOutcome(options: {
     state.outcomes.push({ rowIndex, row, status: 'success', message: res.message })
     return res.staleView ? 'stop' : 'continue'
   }
-  if (res.notSent || res.staleView) {
+  if (res.staleView) {
+    return 'stop'
+  }
+  if (res.notSent) {
+    for (let k = rowIndex; k < rows.length; k += 1) {
+      const unsent = rows[k]
+      if (unsent === undefined) {
+        continue
+      }
+      state.failed += 1
+      state.outcomes.push({
+        rowIndex: k,
+        row: unsent.row,
+        status: 'failure',
+        message: res.message,
+      })
+    }
+    ticket.commit(() => {
+      finishBulkPausedNotSent(
+        host,
+        bulk,
+        rowIndex + 1,
+        total,
+        state.succeeded,
+        state.failed,
+        res.message,
+        state.outcomes,
+      )
+    })
     return 'stop'
   }
   state.failed += 1
@@ -586,6 +644,7 @@ async function runLockedBulk(
     const next = handleBulkRowOutcome({
       host,
       bulk,
+      rows,
       row: row.row,
       rowIndex: i,
       total: rows.length,

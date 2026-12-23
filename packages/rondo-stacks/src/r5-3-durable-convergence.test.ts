@@ -1,6 +1,10 @@
 import { AttemptConflictError } from '@tamesystems/durable-effects'
 import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
-import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
+import {
+  AisSessionExpiredError,
+  OutcomeUnknownError,
+  type EnterpriseOne,
+} from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
@@ -241,6 +245,48 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     expect(sentRows).toEqual(['R1'])
     expect(await readBulkLedgerAsync(BULK_SPEC.meta.id, env)).toBeUndefined()
     expect(await strictStore.read(bulkLedgerScopeKey(BULK_SPEC.meta.id))).toBeNull()
+    session.dispose()
+  })
+
+  it('pauses mid-bulk on pre-execution HTTP 444 not-sent error and resumes only known-unsent rows', async () => {
+    const strictStore = createMemoryJournalStore({ durability: 'strict' })
+    const { env } = makeEnvWithStorage({ journalStore: strictStore })
+    const sentRows: string[] = []
+    let expireNext = true
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920' },
+      client: {
+        invoke: async (_orch, payload) => {
+          const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+          const id = inputs.find((i) => i.name === 'ID')?.value ?? ''
+          sentRows.push(id)
+          if (id === 'R2' && expireNext) {
+            expireNext = false
+            throw new AisSessionExpiredError('HTTP 444 expired', 444)
+          }
+          return { jde__status: 'SUCCESS' }
+        },
+      },
+    }
+    const session = new StackSession(() => undefined, env)
+    session.sync(BULK_SPEC, e1)
+    await flushTicks()
+    session.runBulkAction(BULK_ACTION, [{ ID: 'R1' }, { ID: 'R2' }, { ID: 'R3' }])
+    await flushTicks()
+
+    expect(sentRows).toEqual(['R1', 'R2'])
+    expect(session.snapshot.bulkProgress).toBeUndefined()
+    expect(session.snapshot.recoveredBulk).toBeUndefined()
+    expect(session.snapshot.notice?.headline).toBe('Approve rows paused before row 2 of 3')
+    expect(session.snapshot.bulkSummary?.succeeded).toBe(1)
+    expect(session.snapshot.bulkSummary?.failed).toBe(2)
+    expect(session.snapshot.bulkSummary?.unconfirmed).toBe(0)
+
+    session.retryFailedBulkRows()
+    await flushTicks()
+    expect(sentRows).toEqual(['R1', 'R2', 'R2', 'R3'])
+    expect(session.snapshot.notice?.status).toBe('success')
+    expect(session.snapshot.bulkSummary).toBeUndefined()
     session.dispose()
   })
 

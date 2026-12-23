@@ -2005,6 +2005,20 @@ function selectWorkbenchStack(st: WorkbenchState, value: string, onRender: () =>
   onRender()
 }
 
+function isSameDirectConnectionScope(
+  prev: DirectAisConnection | undefined,
+  next: DirectAisConnection,
+): boolean {
+  if (prev === undefined) {
+    return false
+  }
+  return (
+    prev.endpoint === next.endpoint &&
+    prev.enterpriseOne.user.userId === next.enterpriseOne.user.userId &&
+    (prev.enterpriseOne.user.environment ?? '') === (next.enterpriseOne.user.environment ?? '')
+  )
+}
+
 function renderWorkbenchDirectAisModal(
   st: WorkbenchState,
   conn: ResolvedConnection,
@@ -2013,23 +2027,36 @@ function renderWorkbenchDirectAisModal(
   if (!isWorkbenchOverlay(st.activeOverlay, 'directAis')) {
     return null
   }
+  const onSessionExpired = () => {
+    st.activeOverlay = openWorkbenchOverlay('directAis')
+    st.exportNotice = {
+      tone: 'warning',
+      headline: 'EnterpriseOne session expired (HTTP 444)',
+      guidance: 'Re-authenticate to JD Edwards AIS to resume any unsent work.',
+    }
+    onRender()
+  }
   return (
     <DirectAisConnectModal
       activeConnection={st.directConnection}
       devProxyActive={conn.isDevProxy === true}
       devProxyEnv={st.devStudioGateway?.environment ?? conn.enterpriseOne?.user.environment}
+      onSessionExpired={onSessionExpired}
       onConnected={(connection) => {
+        const sameScopeReauth = isSameDirectConnectionScope(st.directConnection, connection)
         st.directConnection = connection
         st.activeOverlay = WORKBENCH_OVERLAY_NONE
         st.offlineSandboxActive = false
         st.simulator = undefined
-        const safe = ensureLiveFriendlyDefault(st.catalog, st.selectedId)
-        st.catalog = safe.catalog
-        st.selectedId = safe.selectedId
-        resetRuntimeStateForStack(
-          st,
-          st.catalog.find((s) => s.meta.id === st.selectedId),
-        )
+        if (!sameScopeReauth) {
+          const safe = ensureLiveFriendlyDefault(st.catalog, st.selectedId)
+          st.catalog = safe.catalog
+          st.selectedId = safe.selectedId
+          resetRuntimeStateForStack(
+            st,
+            st.catalog.find((s) => s.meta.id === st.selectedId),
+          )
+        }
         st.exportNotice = {
           tone: 'success',
           headline: `Connected to JD Edwards AIS (${connection.endpoint})`,
