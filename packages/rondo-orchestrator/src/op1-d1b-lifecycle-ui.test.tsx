@@ -356,3 +356,23 @@ it('opens with notes collapsed and gates lifecycle actions as ownership changes'
     await press('Notes')
   }
 })
+
+it('keeps all lifecycle views outside the body that scrolls to Notes', async () => {
+  Object.defineProperty(window, 'innerWidth', { value: 1000, configurable: true })
+  Object.defineProperty(window, 'innerHeight', { value: 760, configurable: true })
+  const { show } = await modal()
+  show('shared')
+  const regions = [...container.querySelectorAll<HTMLElement>('dialog > div > div')]
+  const body = regions.find((region) => region.contains(button('Notes')))!
+  const tabs = container.querySelector('[aria-label="Lifecycle and publishing views"]')!
+  body.scrollTop = 400
+  expect(body.contains(tabs)).toBe(false)
+  expect(body.previousElementSibling?.contains(tabs)).toBe(true)
+  expect([...tabs.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+    'Reserve & Save',
+    'Promotion checklist',
+    'Compare environments',
+    'Import Diff',
+    'Studio ZIP',
+  ])
+})

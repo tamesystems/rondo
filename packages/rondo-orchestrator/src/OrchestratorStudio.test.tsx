@@ -341,7 +341,7 @@ describe('<OrchestratorStudio />', () => {
     expect(touchpoint).toBeDefined()
     touchpoint?.click()
     await flushMicrotasks()
-    const peek = container.querySelector('[aria-label="JDE schema peek for B4200310"]')
+    const peek = container.querySelector('[aria-label="JD Edwards schema for B4200310"]')
     expect(peek?.textContent).toContain('Business function B4200310 is referenced by:')
     expect(peek?.textContent).not.toContain('bsfn')
   })
@@ -467,18 +467,20 @@ describe('<OrchestratorStudio />', () => {
     // Switch to Test tab and run dry-run + test suite
     clickButton(container, 'Test', 'tab')
     await flushMicrotasks()
-    clickButton(container, 'Run Local Dry-Run')
+    clickButton(container, 'Start dry run')
     await flushMicrotasks()
-    expect(container.textContent).toContain('Contract Valid')
+    expect(container.querySelector('[title="Validation passed"]')?.textContent).toBe(
+      'Validation passed',
+    )
 
-    clickButton(container, 'Run All Dry-Run Tests')
+    clickButton(container, 'Run all tests locally')
     await flushMicrotasks()
-    expect(container.textContent).toContain('Passed')
+    expect(container.textContent).toMatch(/\d+\/\d+ passed/)
 
     // Switch to Ops tab
     clickButton(container, 'Ops', 'tab')
     await flushMicrotasks()
-    expect(container.textContent).toContain('Scheduled Orchestration Jobs')
+    expect(container.textContent).toContain('Scheduled jobs')
 
     // Click Create Stack App handoff
     clickButton(container, 'Create Stack App')
@@ -1016,7 +1018,7 @@ describe('<OrchestratorStudio />', () => {
     f41021Chip?.click()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('JDE Object Schema: F41021')
+    expect(container.textContent).toContain('JD Edwards schema for F41021')
     expect(container.textContent).toContain('PQOH')
 
     // 3. Return to Flow tab, click "Open component" on first step -> drills into Data Request with Back breadcrumb
@@ -1121,7 +1123,7 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
   })
 
-  it('guards Run Live Suite behind confirmation, blocks env mismatches, and exports real recorded golden fixtures only after a live run', async () => {
+  it('guards Run live tests behind confirmation, blocks env mismatches, and exports real recorded golden fixtures only after a live run', async () => {
     const invoke = vi.fn<EnterpriseOne['client']['invoke']>(async (_name, _payload, options) => {
       options?.beforeSend?.()
       return { jde__status: 'SUCCESS', DocumentNumber: 'DOC-99812', token: 'secret-live-token' }
@@ -1164,8 +1166,8 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
 
-    // 1. Export Golden Fixture BEFORE any live run refuses to report success
-    clickButton(container, 'Export Golden Fixture')
+    // 1. Export reference response BEFORE any live run refuses to report success
+    clickButton(container, 'Export reference response')
     await flushMicrotasks()
     root.flush()
     expect(capturedFixtures.length).toBe(0)
@@ -1173,13 +1175,13 @@ describe('<OrchestratorStudio />', () => {
       'Run a live test first to record real response evidence',
     )
 
-    // 2. Run Live Suite opens confirmation modal instead of firing AIS directly!
-    clickButton(container, 'Run Live Suite')
+    // 2. Run live tests opens confirmation modal instead of firing AIS directly!
+    clickButton(container, 'Run live tests')
     await flushMicrotasks()
     root.flush()
     expect(invoke).not.toHaveBeenCalled()
     expect(container.querySelector('dialog')).not.toBeNull()
-    expect(container.textContent).toContain('Run Live Suite Now')
+    expect(container.textContent).toContain('Run live tests now')
     expect(container.textContent).toContain('ORCH_260101001')
 
     // Cancel modal and verify AIS still wasn't invoked
@@ -1189,13 +1191,13 @@ describe('<OrchestratorStudio />', () => {
     expect(invoke).not.toHaveBeenCalled()
 
     // 3. Single Run Live opens confirmation modal, confirms, invokes AIS with deployed name, and records real response
-    clickButton(container, 'Run Live on SANDBOX')
+    clickButton(container, 'Run live on SANDBOX')
     await flushMicrotasks()
     root.flush()
     expect(invoke).not.toHaveBeenCalled()
-    expect(container.textContent).toContain('Run Live Now')
+    expect(container.textContent).toContain('Run live now')
 
-    clickButton(container, 'Run Live Now')
+    clickButton(container, 'Run live now')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
@@ -1203,7 +1205,7 @@ describe('<OrchestratorStudio />', () => {
     expect(invoke).toHaveBeenCalledWith('ORCH_InventoryTransfer', expect.any(Object), {
       beforeSend: expect.any(Function),
     })
-    clickButton(container, 'Export Golden Fixture')
+    clickButton(container, 'Export reference response')
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).toContain('Could not export golden fixture')
@@ -1211,8 +1213,8 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).not.toContain('Exported sanitized golden fixture')
     exportAllowed = true
 
-    // 4. Now Export Golden Fixture succeeds with the REAL recorded response (and redacts secrets!)
-    clickButton(container, 'Export Golden Fixture')
+    // 4. Now Export reference response succeeds with the REAL recorded response (and redacts secrets!)
+    clickButton(container, 'Export reference response')
     await flushMicrotasks()
     root.flush()
     expect(capturedFixtures.length).toBe(1)
@@ -1254,10 +1256,10 @@ describe('<OrchestratorStudio />', () => {
       clickButton(container, 'Raw JSON')
       await flushMicrotasks()
       root.flush()
-      clickButton(container, 'Run Live on SANDBOX')
+      clickButton(container, 'Run live on SANDBOX')
       await flushMicrotasks()
       root.flush()
-      expect(container.textContent).toContain('Run Live Now')
+      expect(container.textContent).toContain('Run live now')
       expect(invoke).not.toHaveBeenCalled()
       if (drift === 'environment') {
         enterpriseOne.user.environment = 'JPY920'
@@ -1271,7 +1273,7 @@ describe('<OrchestratorStudio />', () => {
           omwObjectName: 'OTHER',
         })
       }
-      clickButton(container, 'Run Live Now')
+      clickButton(container, 'Run live now')
       await flushMicrotasks()
       root.flush()
       expect(invoke).not.toHaveBeenCalled()
@@ -1309,7 +1311,7 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
 
-    clickButton(container, 'Run Live Suite')
+    clickButton(container, 'Run live tests')
     await flushMicrotasks()
     root.flush()
     expect(invoke).not.toHaveBeenCalled()
@@ -1356,10 +1358,10 @@ describe('<OrchestratorStudio />', () => {
     clickButton(container, 'Test', 'tab')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Run Live on SANDBOX')
+    clickButton(container, 'Run live on SANDBOX')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Run Live Now')
+    clickButton(container, 'Run live now')
     await flushMicrotasks()
     root.flush()
     expect(invoke).toHaveBeenCalledTimes(1)
@@ -1387,7 +1389,7 @@ describe('<OrchestratorStudio />', () => {
     clickButton(container, 'Test', 'tab')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Run Live on SANDBOX')
+    clickButton(container, 'Run live on SANDBOX')
     await flushMicrotasks()
     root.flush()
     expect(invoke).toHaveBeenCalledTimes(1)
@@ -1398,10 +1400,10 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Run Live on SANDBOX')
+    clickButton(container, 'Run live on SANDBOX')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Run Live Now')
+    clickButton(container, 'Run live now')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
@@ -1528,6 +1530,9 @@ describe('<OrchestratorStudio />', () => {
     const select = container.querySelector<HTMLSelectElement>('#orch-component-type')
     expect(select).not.toBeNull()
     if (select) {
+      expect(select.querySelector('option[value="jet_development"]')?.textContent).toBe(
+        'JET Development (inspection only)',
+      )
       select.value = 'jet_development'
       select.dispatchEvent(new Event('change', { bubbles: true }))
     }
@@ -1535,11 +1540,14 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
 
-    expect(container.textContent).toContain('read-only inspection mode')
+    expect(container.textContent).toContain('JET Development is for inspection only')
+    expect(container.querySelector('[title="Inspection only"]')?.textContent).toBe(
+      'Inspection only',
+    )
     clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('Read-only UDO family')
+    expect(container.textContent).toContain('This component is for inspection only')
 
     const saveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
       b.textContent?.includes('Save to Studio'),
@@ -1582,14 +1590,14 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).toContain(
       'Local draft was saved against an older EnterpriseOne snapshot',
     )
-    expect(container.textContent).toContain('Baseline Conflict')
+    expect(container.textContent).toContain('Baseline conflict')
     expect(container.textContent).toContain('stale-fp-v1')
 
     // Click "Keep edits on latest baseline" -> conflict clears while local edit remains
     clickButton(container, 'Keep edits on latest baseline')
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).not.toContain('Baseline Conflict')
+    expect(container.textContent).not.toContain('Baseline conflict')
     expect(container.textContent).toContain('1 local change')
 
     // Click "Reset Draft" -> edits clear back to server baseline

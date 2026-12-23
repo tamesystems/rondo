@@ -211,7 +211,7 @@ describe('Orchestrator Studio analysis cache and bounded Test tab', () => {
           JSON.stringify(call.options) === JSON.stringify(TEST_TAB_SCENARIO_OPTIONS),
       ),
     ).toBe(true)
-    expect(container.textContent).toContain('Lossless Export & Graph Source')
+    expect(container.textContent).toContain('Export and source')
     clickButton(container, 'Mermaid Flowchart')
     await flushMicrotasks()
     root.flush()

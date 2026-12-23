@@ -159,7 +159,7 @@ async function ops(client: StudioReadClient, capabilities: string[] | Promise<st
   root.flush()
   await settle()
   await press('Ops')
-  const tools = container.querySelector<HTMLElement>('[aria-label="EnterpriseOne Tools"]')
+  const tools = container.querySelector<HTMLElement>('[aria-label="EnterpriseOne tools"]')
   expect(tools).not.toBeNull()
   return tools!
 }

@@ -307,9 +307,7 @@ export function ConnectorEditor(handle: Handle<ConnectorEditorProps>) {
     const isN = () => el.clientWidth > 0 && el.clientWidth < 520
     const sync = () => (isN() !== st.narrow ? st.upd(() => (st.narrow = !st.narrow)) : 0)
     sync()
-    const obs = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : undefined
-    obs?.observe(el)
-    signal.addEventListener('abort', () => obs?.disconnect(), { once: true })
+    UI.observeResize(el, signal, sync)
   })
   return () => {
     const p = handle.props

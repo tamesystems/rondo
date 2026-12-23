@@ -124,7 +124,7 @@ it('isolates same-ID LEX and SREQ effects across a connection switch with a late
   const lookup = vi.fn(() => old.promise)
   await ui.show(clientFor([lex], lookup))
   expect(lookup).toHaveBeenCalledWith('LEX', 'X')
-  expect(ui.badge()).toContain('Unverified Risk')
+  expect(ui.badge()).toContain('Unverified risk')
   await ui.show(
     clientFor(
       [lex, { ...read, udoName: 'X' }],
@@ -135,10 +135,12 @@ it('isolates same-ID LEX and SREQ effects across a connection switch with a late
   )
   old.resolve({ statements: [{ kind: 'assignment' }] })
   await ui.flush()
-  expect(ui.badge()).toContain('Mutates JDE')
+  expect(ui.badge()).toContain('Changes JD Edwards data')
   await ui.tab('Test')
-  await ui.click('Run Live on JPS920')
-  expect(ui.container.querySelector('dialog')?.textContent).toContain('Risk: mutates-jde')
+  await ui.click('Run live on JPS920')
+  expect(ui.container.querySelector('dialog')?.textContent).toContain(
+    'Risk: Changes JD Edwards data',
+  )
   expect(ui.invoke).not.toHaveBeenCalled()
 })
 
@@ -158,21 +160,23 @@ it('lists an omitted exception orchestration and confirms its write before live 
       ]
     },
   })
-  expect(ui.badge()).toContain('Mutates JDE')
+  expect(ui.badge()).toContain('Changes JD Edwards data')
   await ui.tab('Impact')
   expect(ui.container.textContent).toContain('Reported read')
   expect.soft(ui.container.textContent?.includes(exceptionProcess)).toBe(true)
-  expect.soft(ui.container.textContent?.includes('Upstream / Uses (2)')).toBe(true)
+  expect.soft(ui.container.textContent?.includes('Uses (2)')).toBe(true)
   await ui.tab('Test')
-  await ui.click('Run Live on JDV920')
-  expect(ui.container.querySelector('dialog')?.textContent).toContain('Risk: mutates-jde')
+  await ui.click('Run live on JDV920')
+  expect(ui.container.querySelector('dialog')?.textContent).toContain(
+    'Risk: Changes JD Edwards data',
+  )
   expect(ui.invoke).not.toHaveBeenCalled()
 })
 
 it('shows the linked LEX table insert in both the Flow header and Impact footprint', async () => {
   const ui = studio()
   await ui.show(clientFor([lex], () => write))
-  expect(ui.badge()).toContain('Mutates JDE')
+  expect(ui.badge()).toContain('Changes JD Edwards data')
   expect.soft(ui.button('F4108')?.textContent).toMatch(/Writes\s*F4108/)
   await ui.click('Walkthrough')
   expect(ui.button('F4108', '[aria-label="JDE objects touched"] button')?.textContent).toMatch(
@@ -187,13 +191,13 @@ it('keeps a linked read unverified during hydration and at preflight after looku
   const pending = Promise.withResolvers<Metadata>()
   const resolve = vi.fn(() => pending.promise)
   await ui.show(clientFor([{ ...read, udoName: 'SREQ_Unavailable' }], resolve))
-  expect.soft(ui.badge()).toContain('Unverified Risk')
+  expect.soft(ui.badge()).toContain('Unverified risk')
   expect(resolve).toHaveBeenCalledWith('SREQ', 'SREQ_Unavailable')
   pending.reject(new Error('Studio unavailable'))
   await ui.flush()
-  expect(ui.badge()).toContain('Unverified Risk')
+  expect(ui.badge()).toContain('Unverified risk')
   await ui.tab('Test')
-  await ui.click('Run Live on JDV920')
-  expect(ui.container.querySelector('dialog')?.textContent).toContain('Risk: unknown-unverified')
+  await ui.click('Run live on JDV920')
+  expect(ui.container.querySelector('dialog')?.textContent).toContain('Risk: Unverified risk')
   expect(ui.invoke).not.toHaveBeenCalled()
 })

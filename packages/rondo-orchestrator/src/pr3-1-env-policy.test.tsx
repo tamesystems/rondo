@@ -37,16 +37,16 @@ it.each(['JPY920', 'JPD920'])(
       expect(tab).toBeDefined()
       tab!.click()
       await flush()
-      expect(container.textContent).toContain('Run Local Dry-Run')
+      expect(container.textContent).toContain('Start dry run')
       const buttons = Array.from(container.querySelectorAll('button')).filter((button) =>
-        button.textContent?.includes('Run Live'),
+        button.textContent?.includes('Run live'),
       )
       expect(
         buttons.filter((button) => !button.disabled).map((button) => button.textContent),
       ).toEqual([])
       expect(container.textContent).toContain('protected environment ' + environment)
       const dry = Array.from(container.querySelectorAll('button')).find((button) =>
-        button.textContent?.includes('Run All Dry-Run Tests'),
+        button.textContent?.includes('Run all tests locally'),
       )
       dry!.click()
       await flush()

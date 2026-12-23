@@ -164,7 +164,7 @@ describe('R12 slice 3 draft safety', () => {
     await flushMicrotasks()
     root.flush()
 
-    expect(container.textContent).toContain('Baseline Conflict')
+    expect(container.textContent).toContain('Baseline conflict')
     expect(container.textContent).not.toContain('Keep edits on latest baseline')
     expect(container.textContent).toContain('Export saved draft')
     expect(container.textContent).toContain('Reset draft to server')
@@ -196,13 +196,13 @@ describe('R12 slice 3 draft safety', () => {
     await flushMicrotasks()
     root.flush()
 
-    expect(container.textContent).toContain('Baseline Conflict')
+    expect(container.textContent).toContain('Baseline conflict')
     expect(container.textContent).toContain('Keep edits on latest baseline')
     expect(container.textContent).toContain('Edited first request')
     clickButton(container, 'Keep edits on latest baseline')
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).not.toContain('Baseline Conflict')
+    expect(container.textContent).not.toContain('Baseline conflict')
     expect(container.textContent).toContain('1 local change')
     const saved = loadScopedDraft(scopeForOffline())
     expect(saved?.baseFingerprint).toBe(computeSourceFingerprint(server))
@@ -307,7 +307,7 @@ describe('R12 slice 3 draft safety', () => {
     await flushMicrotasks()
     root.flush()
 
-    expect(container.textContent).toContain('Baseline Conflict')
+    expect(container.textContent).toContain('Baseline conflict')
     expect(container.textContent).not.toContain('Keep edits on latest baseline')
     expect(container.textContent).toContain('Export saved draft')
     expect(container.textContent).toContain('Reset draft to server')
@@ -323,7 +323,7 @@ describe('R12 slice 3 draft safety', () => {
     await flushMicrotasks()
     root.flush()
     expect(loadScopedDraft(scope)).toBeUndefined()
-    expect(container.textContent).not.toContain('Baseline Conflict')
+    expect(container.textContent).not.toContain('Baseline conflict')
   })
 
   it('reports storage failures honestly and keeps the previous stored draft', () => {

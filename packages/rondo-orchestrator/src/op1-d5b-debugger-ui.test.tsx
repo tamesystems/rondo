@@ -155,7 +155,7 @@ async function mount(environment = 'SANDBOX', route = true, connected = true) {
     await click('Live Studio')
     await click('Start live debug')
     expect(fetch).not.toHaveBeenCalled()
-    await click('Run Live Now')
+    await click('Run live now')
     expect(fetch).toHaveBeenCalledTimes(1)
   }
   return { host, button, click, start, render, fetch, invoke, session, flush }
@@ -169,7 +169,7 @@ it('confirms live debugging and sends all four controls through the durable Stud
   await start()
   expect(host.textContent).toContain('Live Studio · paused')
   expect(host.textContent).toContain('Revised')
-  await click('Step Next')
+  await click('Next step')
   await click('Continue')
   await click('Stop')
   expect(host.textContent).toContain('Live Studio · stopped')
@@ -189,7 +189,7 @@ it('confirms live debugging and sends all four controls through the durable Stud
   ])
   expect(invoke).not.toHaveBeenCalled()
   await click('Local simulation')
-  await click('Start Local Debug')
+  await click('Start local debug')
   expect(host.textContent).toContain('Local simulation · paused')
   expect(fetch).toHaveBeenCalledTimes(4)
 })
@@ -197,7 +197,7 @@ it('confirms live debugging and sends all four controls through the durable Stud
 it('keeps debugging local without a Studio session', async () => {
   const { host, button, click, fetch } = await mount('SANDBOX', true, false)
   expect(button('Live Studio')).toBeUndefined()
-  await click('Start Local Debug')
+  await click('Start local debug')
   expect(host.textContent).toContain('Local simulation · paused')
   expect(fetch).not.toHaveBeenCalled()
 })
@@ -207,8 +207,8 @@ it.each(['JPY920', 'JPD920', 'unverified'])('blocks live debugging for %s', asyn
   const { click, button, fetch, host } = await mount(route ? target : 'SANDBOX', route)
   await click('Live Studio')
   await click('Start live debug')
-  if (button('Run Live Now')) {
-    await click('Run Live Now')
+  if (button('Run live now')) {
+    await click('Run live now')
   }
   expect(host.textContent).toMatch(/blocked|could not verify/i)
   expect(fetch).not.toHaveBeenCalled()
@@ -224,7 +224,7 @@ it('refuses a changed draft and disconnected session before the next send', asyn
     } else {
       await render(false)
     }
-    await click('Step Next')
+    await click('Next step')
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('connection changed')
     expect(host.textContent).not.toContain('Revised')
@@ -253,7 +253,7 @@ it('blocks a changed Studio identity before starting and cancels an unconfirmed 
   expect(fetch).not.toHaveBeenCalled()
   await click('Start live debug')
   session.username = 'ANOTHER_USER'
-  await click('Run Live Now')
+  await click('Run live now')
   expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/changed|expired/)
   expect(fetch).not.toHaveBeenCalled()
 })
@@ -266,7 +266,7 @@ it('rechecks the session at gateway handoff and never sends a step with a rotate
     session.token = 'changed'
     return run(options)
   })
-  await click('Step Next')
+  await click('Next step')
   expect(dispatch).toHaveBeenCalledOnce()
   expect(fetch).toHaveBeenCalledTimes(1)
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('connection changed')
@@ -276,7 +276,7 @@ it('surfaces Studio debug errors without replaying the request', async () => {
   const { host, start, click, fetch } = await mount()
   await start()
   fetch.mockResolvedValueOnce(Response.json({ jde__debugError: 'Quantity rejected' }))
-  await click('Step Next')
+  await click('Next step')
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('Quantity rejected')
   expect(fetch).toHaveBeenCalledTimes(2)
 })

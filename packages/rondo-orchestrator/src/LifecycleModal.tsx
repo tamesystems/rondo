@@ -671,8 +671,8 @@ function renderLifecycleActionsTab(options: {
       {isReadOnlyFamily ? (
         <Banner
           tone="warning"
-          headline="Read-only UDO family — Studio writes disabled"
-          guidance="This component family is currently open for read-only inspection. Reserve, Save, Save As, and Publish are disabled until a dedicated family editor is active."
+          headline="This component is for inspection only"
+          guidance="You can view this component, but you can’t reserve, save, copy or publish it."
         />
       ) : null}
       {doc.conflict ? (
@@ -690,8 +690,8 @@ function renderLifecycleActionsTab(options: {
             icon={canWrite ? 'checkCircle' : 'lock'}
             label={
               canWrite
-                ? `Writes Permitted (${props.writeClient.environment})`
-                : `Read-Only (${props.writeClient.environment})`
+                ? `Writes allowed (${props.writeClient.environment})`
+                : `Read-only (${props.writeClient.environment})`
             }
           />
         </div>
@@ -1792,8 +1792,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
             Close
           </Button>
         }
-      >
-        <div mix={stackCol}>
+        subheader={
           <SegmentedControl<ModalTab>
             ariaLabel="Lifecycle and publishing views"
             fullWidth
@@ -1811,7 +1810,9 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
               onRender()
             }}
           />
-
+        }
+      >
+        <div mix={stackCol}>
           {st.statusBanner ? (
             <Banner
               tone={st.statusBanner.tone}

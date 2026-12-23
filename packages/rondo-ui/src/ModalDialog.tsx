@@ -14,6 +14,7 @@ export interface ModalDialogProps {
   onCancel?: (() => void) | undefined
   /** Returns the element that should receive initial focus when the dialog opens. */
   initialFocus?: (() => HTMLElement | undefined) | undefined
+  subheader?: RemixNode | undefined
   footer?: RemixNode | undefined
   children: RemixNode
 }
@@ -50,6 +51,7 @@ export function ModalDialog(handle: Handle<ModalDialogProps>) {
       size = 'md',
       onCancel,
       initialFocus,
+      subheader,
       footer,
       children,
     } = handle.props
@@ -99,6 +101,7 @@ export function ModalDialog(handle: Handle<ModalDialogProps>) {
               </button>
             ) : null}
           </div>
+          {subheader ? <div mix={dialogSubheader}>{subheader}</div> : null}
           <div mix={dialogBody}>{children}</div>
           {footer ? <div mix={dialogFooter}>{footer}</div> : null}
         </div>
@@ -180,6 +183,12 @@ const dialogCloseBtn = css({
   cursor: 'pointer',
   '&:hover': { background: color.surfaceSubtle, color: color.text },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+
+const dialogSubheader = css({
+  flexShrink: 0,
+  minWidth: 0,
+  padding: '4px 24px 10px',
 })
 
 const dialogBody = css({

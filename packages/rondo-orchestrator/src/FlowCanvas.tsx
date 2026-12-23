@@ -10,6 +10,7 @@ import {
   elevation,
   font,
   Icon,
+  observeResize,
   requestRender,
   SegmentedControl,
   startDeclarativeDrag,
@@ -124,8 +125,8 @@ export function stepKindBadge(step: OrchestrationStepNode): {
   const rawName = spec?.irType ?? step.type
   const label =
     rawName === 'Orchestration'
-      ? 'Sub-Orchestration'
-      : rawName.replaceAll(/([a-z])([A-Z])/g, '$1 $2')
+      ? 'Nested service'
+      : rawName.replaceAll(/(?<=[a-z])[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)
   if (rawName === 'Rule') {
     return { tone: 'neutral', icon: 'sliders', label }
   }
@@ -593,7 +594,7 @@ function renderStepBadges(
     <div mix={stepBadgeGroup}>
       <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
       {isWhile ? <StatusBadge tone="info" icon="rotate" label="While" /> : null}
-      {isPaused ? <StatusBadge tone="info" icon="play" label="Paused Here" /> : null}
+      {isPaused ? <StatusBadge tone="info" icon="play" label="Paused here" /> : null}
       {(step.retryCount ?? 0) > 0 ? (
         <StatusBadge tone="warning" icon="rotate" label={`Retry ×${step.retryCount}`} />
       ) : null}
@@ -750,7 +751,7 @@ function renderAnalysisStrip(options: {
     <div mix={analysisStrip}>
       <div mix={analysisLeft}>
         {!analysis.isAcyclic ? (
-          <StatusBadge tone="danger" icon="xCircle" label={`${analysis.cycleCount} Cycle(s)`} />
+          <StatusBadge tone="danger" icon="xCircle" label={plural(analysis.cycleCount, 'cycle')} />
         ) : null}
         <span
           mix={statChip}
@@ -771,7 +772,7 @@ function renderAnalysisStrip(options: {
           <StatusBadge
             tone="warning"
             icon="alert"
-            label={`${analysis.unreachableStepIds.length} Unreachable Step(s)`}
+            label={plural(analysis.unreachableStepIds.length, 'unreachable step')}
           />
         ) : null}
         {inputCount > 0 ? (
@@ -1418,9 +1419,10 @@ function createFlowReflow() {
 const flagAttr = (on: boolean): 'true' | undefined => (on ? 'true' : undefined)
 
 function renderHandlerLine(handler: string): RemixNode {
+  const label = `Runs ${handler} on failure`
   return (
-    <span mix={handlerLine}>
-      <StatusBadge tone="warning" icon="alert" label={`Runs ${handler} on failure`} />
+    <span mix={handlerLine} title={label}>
+      <StatusBadge tone="warning" icon="alert" label={label} />
     </span>
   )
 }
@@ -1707,7 +1709,7 @@ function renderFlowStage(
     >
       <div mix={stepTopBar}>
         <div mix={stepBadgeGroup}>
-          <StatusBadge tone="neutral" icon="list" label="Business Function" />
+          <StatusBadge tone="neutral" icon="list" label="Business function" />
         </div>
         <div mix={cardInlineActions}>
           <span mix={cardMiniBtn}>Actions</span>
@@ -2641,11 +2643,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
                 }
               }
               measure()
-              if (typeof ResizeObserver === 'function') {
-                const observer = new ResizeObserver(measure)
-                observer.observe(node)
-                signal.addEventListener('abort', () => observer.disconnect())
-              }
+              observeResize(node, signal, measure)
             }),
           ]}
         >
@@ -2888,7 +2886,7 @@ const stepTopBar = css({
 })
 const stepBadgeGroup = css({
   display: 'flex',
-  flexWrap: 'wrap',
+  flexWrap: 'nowrap',
   alignItems: 'center',
   gap: '5px',
   minWidth: 0,
@@ -3050,6 +3048,7 @@ const stepCardDimmed = css({
   opacity: 0.42,
 })
 const stepTitle = css({
+  whiteSpace: 'nowrap',
   ...truncate,
   fontSize: typeScale.sm,
   fontWeight: 600,

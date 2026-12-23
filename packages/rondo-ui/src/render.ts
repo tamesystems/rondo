@@ -36,3 +36,30 @@ export function requestRender(handle: { update(): Promise<unknown> }): void {
     showRenderFailure()
   })
 }
+
+/** Measure the latest size once per frame, outside ResizeObserver's layout delivery loop. */
+export function observeResize(node: Element, signal: AbortSignal, measure: () => void): void {
+  if (typeof ResizeObserver !== 'function' || signal.aborted) {
+    return
+  }
+  let frame: number | undefined
+  const observer = new ResizeObserver(() => {
+    if (frame === undefined && !signal.aborted) {
+      frame = requestAnimationFrame(() => {
+        frame = undefined
+        measure()
+      })
+    }
+  })
+  observer.observe(node)
+  signal.addEventListener(
+    'abort',
+    () => {
+      observer.disconnect()
+      if (frame !== undefined) {
+        cancelAnimationFrame(frame)
+      }
+    },
+    { once: true },
+  )
+}

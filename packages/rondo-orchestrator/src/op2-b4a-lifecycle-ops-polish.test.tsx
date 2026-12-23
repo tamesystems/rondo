@@ -119,6 +119,7 @@ it('reserves confirmation guidance for live suites without repeating the risk ba
     )
     root.flush()
     expect(container.textContent).not.toContain('Mutates JDE')
+    expect(container.textContent).not.toContain('Changes JD Edwards data')
     expect(container.textContent).not.toContain('Confirm Live')
     expect(container.textContent?.includes('Live suite runs prompt for confirmation')).toBe(
       canRunLive,

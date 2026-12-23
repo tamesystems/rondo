@@ -89,9 +89,9 @@ it('shows where each touchpoint was found', () => {
   expect(card('B4200310')).not.toContain('Inferred')
   expect(card('B4100120')).toContain('Inferred from text')
   expect(card('B4100120')).not.toContain('Found in metadata')
-  expect(host.querySelector('[aria-label="JDE schema peek for B4200310"]')?.textContent).toContain(
-    'Business function',
-  )
+  expect(
+    host.querySelector('[aria-label="JD Edwards schema for B4200310"]')?.textContent,
+  ).toContain('Business function')
   expect(host.textContent).not.toMatch(JARGON)
 })
 

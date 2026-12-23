@@ -4,6 +4,7 @@ import {
   Banner,
   Button,
   color,
+  observeResize,
   requestRender,
   StatusBadge,
   ToggleButton,
@@ -504,12 +505,10 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
             onUp,
             ref((node: HTMLDivElement, signal) => {
               gridEl = node
-              const observer = new ResizeObserver(syncWireGeometry)
-              observer.observe(node)
+              observeResize(node, signal, syncWireGeometry)
               window.addEventListener('resize', syncWireGeometry, { signal })
               handle.queueTask(() => syncWireGeometry())
               signal.addEventListener('abort', () => {
-                observer.disconnect()
                 if (gridEl === node) {
                   gridEl = undefined
                 }

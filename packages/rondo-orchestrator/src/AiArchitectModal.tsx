@@ -6,6 +6,7 @@ import {
   color,
   font,
   ModalDialog,
+  plural,
   requestRender,
   StatusBadge,
   TextAreaField,
@@ -25,6 +26,16 @@ export interface AiArchitectModalProps {
   readonly onClose: () => void
 }
 
+function checkBadge(passed: boolean, label: string): RemixNode {
+  return (
+    <StatusBadge
+      tone={passed ? 'success' : 'danger'}
+      icon={passed ? 'check' : 'alert'}
+      label={label}
+    />
+  )
+}
+
 function renderBlueprintPreview(result: ArchitectBlueprintResult): RemixNode {
   const v = result.verification
   return (
@@ -34,21 +45,16 @@ function renderBlueprintPreview(result: ArchitectBlueprintResult): RemixNode {
         <StatusBadge
           tone={v.allPassed ? 'success' : 'warning'}
           icon={v.allPassed ? 'checkCircle' : 'alert'}
-          label={v.allPassed ? 'All Preflight Checks Passed' : 'Review Warnings'}
+          label={v.allPassed ? 'All checks passed' : 'Review warnings'}
         />
       </div>
       <div mix={mutedText}>{result.summary}</div>
       <div mix={chipRow}>
-        <StatusBadge
-          tone={v.graphAcyclic ? 'success' : 'danger'}
-          icon="check"
-          label={`XState Paths: ${v.xstatePaths}`}
-        />
-        <StatusBadge
-          tone={v.lintErrors === 0 ? 'success' : 'danger'}
-          icon="check"
-          label={`Lint Errors: ${v.lintErrors}`}
-        />
+        {checkBadge(
+          v.graphAcyclic,
+          v.graphAcyclic ? plural(v.xstatePaths, 'path') : 'Cycle detected',
+        )}
+        {checkBadge(v.lintErrors === 0, plural(v.lintErrors, 'validation error'))}
         {result.groovyScript ? (
           <StatusBadge
             tone={v.groovyValid ? 'success' : 'danger'}
@@ -60,21 +66,21 @@ function renderBlueprintPreview(result: ArchitectBlueprintResult): RemixNode {
           <StatusBadge
             tone={v.lexSimOk ? 'success' : 'danger'}
             icon="code"
-            label={`Logic Ext: ${result.logicExtension.name}`}
+            label={`Logic extension: ${result.logicExtension.name}`}
           />
         ) : null}
       </div>
       {result.groundedTables.length > 0 ? (
         <div mix={chipRow}>
-          <span mix={mutedTiny}>Grounded JDE schemas:</span>
+          <span mix={mutedTiny}>JD Edwards tables and forms</span>
           {result.groundedTables.map((t) => (
             <code key={t.table} mix={monoChip}>
-              {t.table} ({t.columns.length} cols)
+              {t.table} ({plural(t.columns.length, 'column')})
             </code>
           ))}
           {result.groundedForms.map((f) => (
             <code key={f.formName} mix={monoChip}>
-              {f.formName} ({f.controlCount} ctrls)
+              {f.formName} ({plural(f.controlCount, 'control')})
             </code>
           ))}
         </div>
@@ -113,7 +119,7 @@ export function AiArchitectModal(handle: Handle<AiArchitectModalProps>) {
 
     return (
       <ModalDialog
-        title="AI Orchestration Architect (Schema-Grounded)"
+        title="Design a workflow with AI"
         onCancel={onClose}
         footer={
           <div mix={chipRow}>
@@ -130,7 +136,7 @@ export function AiArchitectModal(handle: Handle<AiArchitectModalProps>) {
                   }
                 }}
               >
-                Apply to Studio Draft
+                Apply to Studio draft
               </Button>
             ) : null}
           </div>
@@ -138,9 +144,8 @@ export function AiArchitectModal(handle: Handle<AiArchitectModalProps>) {
       >
         <div mix={stackCol}>
           <div mix={mutedText}>
-            Describe a JD Edwards business process. Architect queries live Table/Form schemas via{' '}
-            <code mix={monoChip}>{studioClient.environment}</code> and verifies the generated
-            Orchestration, Logic Extension, and Groovy script with XState v6 + local simulation.
+            {'Describe a JD Edwards process. The designer reads table and form definitions from '}
+            <code mix={monoChip}>{studioClient.environment}</code> and checks the workflow locally.
           </div>
 
           <div mix={chipRow}>
@@ -163,7 +168,7 @@ export function AiArchitectModal(handle: Handle<AiArchitectModalProps>) {
 
           <TextAreaField
             id="ai-architect-prompt"
-            label="Workflow Description"
+            label="Workflow description"
             rows={4}
             value={promptText}
             onChange={(val) => {
@@ -174,8 +179,7 @@ export function AiArchitectModal(handle: Handle<AiArchitectModalProps>) {
 
           <div mix={rowBetween}>
             <span mix={mutedTiny}>
-              Supports tables (F*), interactive apps (P*), Logic Extensions, Groovy scripts, and
-              notifications.
+              Supports tables (F*), apps (P*), logic extensions, Groovy scripts and notifications.
             </span>
             <Button
               size="sm"
@@ -183,11 +187,13 @@ export function AiArchitectModal(handle: Handle<AiArchitectModalProps>) {
               disabled={busy}
               onPress={runSynthesis}
             >
-              {busy ? 'Grounding Schemas…' : 'Synthesize & Verify'}
+              {busy ? 'Checking workflow…' : 'Create and check workflow'}
             </Button>
           </div>
 
-          {error ? <Banner tone="danger" headline="Synthesis failed" guidance={error} /> : null}
+          {error ? (
+            <Banner tone="danger" headline="Could not create the workflow" guidance={error} />
+          ) : null}
           {blueprint ? renderBlueprintPreview(blueprint) : null}
         </div>
       </ModalDialog>

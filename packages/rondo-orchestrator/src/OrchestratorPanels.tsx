@@ -8,6 +8,7 @@ import {
   font,
   Icon,
   ModalDialog,
+  plural,
   SegmentedControl,
   StatusBadge,
   SwitchField,
@@ -160,10 +161,10 @@ function renderSchemaPeekCard(
     return null
   }
   return (
-    <div mix={cardBox} aria-label={`JDE schema peek for ${peek.objectId}`}>
+    <div mix={cardBox} aria-label={`JD Edwards schema for ${peek.objectId}`}>
       <div mix={rowBetween}>
         <div mix={rowHeadline}>
-          <strong mix={cardTitle}>JDE Object Schema: {peek.objectId}</strong>
+          <strong mix={cardTitle}>JD Edwards schema for {peek.objectId}</strong>
           <StatusBadge
             tone="info"
             icon="list"
@@ -225,13 +226,17 @@ function renderJdeFootprintCard(
   return (
     <div mix={cardBox}>
       <div mix={rowBetween}>
-        <div mix={cardTitle}>JDE Footprint & Full-Stack Lineage ({footprint.length} objects)</div>
+        <div mix={cardTitle}>JD Edwards objects used ({footprint.length})</div>
         {fullStackReports.length > 0 ? (
           <div mix={btnRow}>
-            <StatusBadge tone="info" icon="layout" label={`${totalNodes} Full-Stack Nodes`} />
-            <StatusBadge tone="success" icon="arrowRight" label={`${totalEdges} Edges`} />
+            <StatusBadge tone="info" icon="layout" label={plural(totalNodes, 'node')} />
+            <StatusBadge
+              tone="success"
+              icon="arrowRight"
+              label={plural(totalEdges, 'connection')}
+            />
             {totalTags > 0 ? (
-              <StatusBadge tone="warning" icon="alert" label={`${totalTags} PLC Tag(s)`} />
+              <StatusBadge tone="warning" icon="alert" label={plural(totalTags, 'PLC tag')} />
             ) : null}
           </div>
         ) : null}
@@ -316,7 +321,7 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
 
       <div mix={cardBox}>
         <div mix={rowBetween}>
-          <div mix={cardTitle}>Consuming E1 Stacks &amp; Contract Drift ({usages.length})</div>
+          <div mix={cardTitle}>Apps that use this service ({usages.length})</div>
           {usages.length === 0 && onCreateStack ? (
             <Button size="sm" variant="primary" onPress={onCreateStack}>
               <Icon name="plus" size={14} />
@@ -368,7 +373,7 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
 
       <div mix={usedBy.length === 0 ? splitGridWideLeft : splitGrid}>
         <div mix={cardBox}>
-          <div mix={cardTitle}>Upstream / Uses ({uses.length})</div>
+          <div mix={cardTitle}>Uses ({uses.length})</div>
           {uses.length === 0 ? (
             <div mix={mutedText}>No upstream UDO dependencies reported.</div>
           ) : (
@@ -397,7 +402,7 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
           )}
         </div>
         <div mix={cardBox}>
-          <div mix={cardTitle}>Downstream / Used By ({usedBy.length})</div>
+          <div mix={cardTitle}>Used by ({usedBy.length})</div>
           {usedBy.length === 0 ? (
             <div mix={mutedText}>No parent orchestrations reference this UDO.</div>
           ) : (
@@ -594,7 +599,7 @@ function renderContractActionButtons(
       </Button>
       <Button size="sm" variant="primary" onPress={props.onRunDryRun}>
         <Icon name="play" size={14} />
-        Run Local Dry-Run
+        Start dry run
       </Button>
       {props.canRunLive ? (
         <Button
@@ -604,7 +609,7 @@ function renderContractActionButtons(
           onPress={props.onRunLive}
         >
           {props.isMutating ? <Icon name="alert" size={13} /> : null}
-          {props.liveBusy ? `Running on ${envName}…` : `Run Live on ${envName}`}
+          {props.liveBusy ? `Running on ${envName}…` : `Run live on ${envName}`}
         </Button>
       ) : null}
     </div>
@@ -654,13 +659,13 @@ function renderContractInputCard(
     <div mix={cardBox}>
       <div mix={rowBetween}>
         <div mix={rowHeadline}>
-          <div mix={cardTitle}>Contract Inputs ({props.doc.inputs.length})</div>
+          <div mix={cardTitle}>Service inputs ({props.doc.inputs.length})</div>
           {props.doc.inputs.length > 0 && props.onChangeInputMode ? (
             <SegmentedControl<ContractInputMode>
-              ariaLabel="Contract input mode"
+              ariaLabel="Input format"
               value={effectiveMode}
               options={[
-                { value: 'form', label: 'Guided Form' },
+                { value: 'form', label: 'Guided form' },
                 { value: 'json', label: 'Raw JSON' },
               ]}
               onChange={(mode) => props.onChangeInputMode?.(mode)}
@@ -722,7 +727,7 @@ function collectRuleSteps(
   return rules
 }
 
-function riskPreflightCopy(level: ExecutionRiskAssessment['riskLevel']): {
+export function riskPreflightCopy(level: ExecutionRiskAssessment['riskLevel']): {
   readonly tone: Tone
   readonly icon: IconName
   readonly badgeLabel: string
@@ -733,14 +738,14 @@ function riskPreflightCopy(level: ExecutionRiskAssessment['riskLevel']): {
       return {
         tone: 'warning',
         icon: 'alert',
-        badgeLabel: 'Mutates JDE',
+        badgeLabel: 'Changes JD Edwards data',
         headline: 'Live runs change JD Edwards data and ask for confirmation first',
       }
     case 'external-io':
       return {
         tone: 'danger',
         icon: 'external',
-        badgeLabel: 'External I/O',
+        badgeLabel: 'Calls external systems',
         headline: 'Live runs call external systems and ask for confirmation first',
       }
     case 'unknown-unverified':
@@ -878,11 +883,11 @@ export function renderContractTesterTab(props: ContractTesterPanelProps): RemixN
       {props.dryRun ? (
         <div mix={cardBox}>
           <div mix={rowBetween}>
-            <div mix={cardTitle}>Dry-Run Validation & Step Trace</div>
+            <div mix={cardTitle}>Dry run results by step</div>
             <StatusBadge
               tone={props.dryRun.valid ? 'success' : 'danger'}
               icon={props.dryRun.valid ? 'checkCircle' : 'xCircle'}
-              label={props.dryRun.valid ? 'Contract Valid' : 'Contract Errors'}
+              label={props.dryRun.valid ? 'Validation passed' : 'Validation failed'}
             />
           </div>
           {props.dryRunOutOfDate ? (
@@ -1029,7 +1034,7 @@ export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNod
 
       <div mix={cardBox}>
         <div mix={rowBetween}>
-          <div mix={cardTitle}>Lossless Export & Graph Source</div>
+          <div mix={cardTitle}>Export and source</div>
           <div mix={btnRow}>
             {analysis ? (
               <SegmentedControl<SourceViewFormat>

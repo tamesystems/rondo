@@ -1,7 +1,7 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import { Icon } from './icons.tsx'
-import { requestRender } from './render.ts'
+import { observeResize, requestRender } from './render.ts'
 import { button, color, typeScale, zIndex } from './styles.ts'
 import { tokens } from './tokens.ts'
 
@@ -95,9 +95,7 @@ export function ScrollingTable(handle: Handle<ScrollingTableProps>) {
               scrollArea,
               ref((node: HTMLDivElement, signal) => {
                 scroller = node
-                const observer = new ResizeObserver(measure)
-                observer.observe(node)
-                signal.addEventListener('abort', () => observer.disconnect())
+                observeResize(node, signal, measure)
               }),
               on('scroll', measure),
             ]}

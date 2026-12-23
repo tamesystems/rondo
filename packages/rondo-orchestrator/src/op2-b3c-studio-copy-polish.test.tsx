@@ -57,7 +57,7 @@ describe('operator copy', () => {
     await ui.press('#orch-catalog-sidebar button', 'SREQ_F41021_Availability')
     const header = ui.container.querySelector('h2')!.parentElement!
     expect(header.textContent).toContain('Reads data')
-    expect(header.textContent).not.toContain('Read-Only')
+    expect(header.textContent).not.toContain('Read-only')
   })
 })
 

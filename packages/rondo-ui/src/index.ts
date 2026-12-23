@@ -92,6 +92,7 @@ export {
 } from './PageShell.tsx'
 export {
   configureRenderFailure,
+  observeResize,
   requestRender,
   showRenderFailure,
   type RenderFailureConfig,

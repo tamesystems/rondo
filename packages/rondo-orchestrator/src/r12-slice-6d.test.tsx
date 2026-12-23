@@ -239,7 +239,7 @@ describe('R12 slice 6d: Flow canvas identifies dragged and paused cards by StepK
     clickButton(mounted.container, 'Debugger')
     await flushMicrotasks()
     mounted.root.flush()
-    clickButton(mounted.container, 'Start Local Debug')
+    clickButton(mounted.container, 'Start local debug')
     await flushMicrotasks()
     await flushMicrotasks()
     mounted.root.flush()
@@ -248,9 +248,9 @@ describe('R12 slice 6d: Flow canvas identifies dragged and paused cards by StepK
       mounted.container.querySelectorAll<HTMLElement>('[data-step-id="dup"]'),
     )
     expect(cards).toHaveLength(2)
-    const paused = cards.find((card) => card.textContent?.includes('Paused Here'))
-    const other = cards.find((card) => !card.textContent?.includes('Paused Here'))
-    expect(paused, 'one duplicate card shows Paused Here').toBeDefined()
+    const paused = cards.find((card) => card.textContent?.includes('Paused here'))
+    const other = cards.find((card) => !card.textContent?.includes('Paused here'))
+    expect(paused, 'one duplicate card shows Paused here').toBeDefined()
     expect(other, 'the other duplicate card has no paused state').toBeDefined()
     if (paused === undefined || other === undefined) {
       return

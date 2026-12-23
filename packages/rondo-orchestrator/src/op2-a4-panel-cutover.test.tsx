@@ -708,7 +708,7 @@ describe('op2-a4-panel-cutover', () => {
     setSelectValue(familySelect!, 'workflow')
     await settle(80)
     expect(container.querySelectorAll('[data-component-editor-surface]')).toHaveLength(1)
-    expect(container.textContent).not.toContain('read-only inspection mode')
+    expect(container.textContent).not.toContain('is for inspection only')
     const wfProcess = container.querySelector<HTMLInputElement>('#wf-processName')
     expect(wfProcess?.value).toBe('K03BCRED')
     setInputValue(wfProcess!, 'K03BNEW')
@@ -719,7 +719,7 @@ describe('op2-a4-panel-cutover', () => {
     setSelectValue(familySelect!, 'widget')
     await settle(80)
     expect(container.querySelectorAll('[data-component-editor-surface]')).toHaveLength(1)
-    expect(container.textContent).not.toContain('read-only inspection mode')
+    expect(container.textContent).not.toContain('is for inspection only')
     const widgetType = container.querySelector<HTMLSelectElement>('#widget-type')
     expect(widgetType).not.toBeNull()
     expect(Array.from(widgetType!.options).map((o) => o.value)).not.toContain('jet')
@@ -731,7 +731,7 @@ describe('op2-a4-panel-cutover', () => {
     setSelectValue(familySelect!, 'connection')
     await settle(80)
     expect(container.querySelectorAll('[data-component-editor-surface]')).toHaveLength(1)
-    expect(container.textContent).not.toContain('read-only inspection mode')
+    expect(container.textContent).not.toContain('is for inspection only')
     expect(container.querySelector<HTMLInputElement>('#cm-password')?.value).toBe(
       MASKED_SERVER_SECRET_LABEL,
     )
@@ -744,7 +744,7 @@ describe('op2-a4-panel-cutover', () => {
     // 4. JET Development -> read-only inspection mode with Save/Reserve disabled
     setSelectValue(familySelect!, 'jet_development')
     await settle(80)
-    expect(container.textContent).toContain('read-only inspection mode')
+    expect(container.textContent).toContain('is for inspection only')
     expect(container.querySelectorAll('[data-component-editor-surface]')).toHaveLength(0)
 
     const lcBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
@@ -753,7 +753,7 @@ describe('op2-a4-panel-cutover', () => {
     expect(lcBtn).toBeDefined()
     lcBtn!.click()
     await settle(60)
-    expect(container.textContent).toContain('Read-only UDO family')
+    expect(container.textContent).toContain('This component is for inspection only')
 
     const saveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
       b.textContent?.includes('Save to Studio'),

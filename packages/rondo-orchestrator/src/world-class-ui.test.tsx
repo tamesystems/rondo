@@ -157,18 +157,22 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('Step Debugger')
+    expect(container.textContent).toContain('Step debugger')
     expect(container.textContent).toContain('ms')
 
-    // W8: Open AI Architect modal → Synthesize & Verify → Apply
+    // W8: Open AI Architect modal → Create and check workflow → Apply
     clickButton(container, 'AI Architect')
     await flushMicrotasks()
-    clickButton(container, 'Synthesize & Verify')
+    expect(container.querySelector('#ai-architect-prompt')).toBeInstanceOf(HTMLTextAreaElement)
+    expect(container.querySelector('label[for="ai-architect-prompt"]')?.textContent).toContain(
+      'Workflow description',
+    )
+    clickButton(container, 'Create and check workflow')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('All Preflight Checks Passed')
-    clickButton(container, 'Apply to Studio Draft')
+    expect(container.textContent).toContain('All checks passed')
+    clickButton(container, 'Apply to Studio draft')
     await flushMicrotasks()
     expect(container.textContent).toContain('Applied AI blueprint')
 
@@ -299,7 +303,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     const { container, root } = await mountStudio()
 
     // Flow canvas renders humanised step kind labels ("Data Request", not "DataRequest")
-    expect(container.textContent).toContain('Data Request')
+    expect(container.textContent).toContain('Data request')
     expect(container.textContent).not.toContain('DataRequest')
 
     if (container.textContent?.includes('Show Inspector')) {

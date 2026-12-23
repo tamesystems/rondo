@@ -277,7 +277,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     const afterReply = stepNames(container)
     expect(afterReply).toEqual(['B', 'A', submittedThird, newStepName])
     expect(afterReply.filter((name) => name === newStepName)).toHaveLength(1)
-    expect(container.textContent).not.toContain('Baseline Conflict')
+    expect(container.textContent).not.toContain('Baseline conflict')
     expect(container.textContent).toContain('1 local change')
   })
 
@@ -308,7 +308,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     root.flush()
 
     expect(stepNames(container)).toEqual(['B', 'A', insertedName])
-    expect(container.textContent).not.toContain('Baseline Conflict')
+    expect(container.textContent).not.toContain('Baseline conflict')
   })
 
   it('freezes the replay base and shows a conflict when the user undid past the submitted prefix', async () => {
@@ -339,7 +339,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     root.flush()
 
     // Local history is preserved against the original replay base, and the conflict is explicit.
-    expect(container.textContent).toContain('Baseline Conflict')
+    expect(container.textContent).toContain('Baseline conflict')
     expect(stepNames(container)).toEqual(['A', 'B'])
     const saveButton = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
       (b) => b.textContent?.includes('Save to Studio'),
@@ -385,7 +385,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     await flushMicrotasks()
     root.flush()
 
-    expect(container.textContent).toContain('Baseline Conflict')
+    expect(container.textContent).toContain('Baseline conflict')
     expect(stepNames(container)).toEqual(['B', 'A'])
   })
 
@@ -424,7 +424,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
 
     expect(container.textContent).toContain('ORCH_B')
     expect(stepNames(container)).toEqual(['X', 'Y'])
-    expect(container.textContent).not.toContain('Baseline Conflict')
+    expect(container.textContent).not.toContain('Baseline conflict')
     expect(container.textContent).not.toContain(
       'Additional edits were made while Save to Studio was in flight',
     )

@@ -98,7 +98,6 @@ import {
   type CatalogLifecycleFilter,
   type DeploymentGraphSnapshot,
   type ExecutionRiskAssessment,
-  type ExecutionRiskLevel,
   type JdeObjectTouchpoint,
   type ResolvedComponentLookup,
 } from './explorer.ts'
@@ -142,6 +141,7 @@ import {
   DEFAULT_INSPECTOR_OPEN_SECTIONS,
   renderComponentInspector,
   renderContractTesterTab,
+  riskPreflightCopy,
   renderDependenciesAndImpactTab,
   renderDiffAndSourceTab,
   renderExecutionPathsCard,
@@ -1553,7 +1553,7 @@ function renderCatalogItemsList(
   onRender: () => void,
 ): RemixNode {
   if (st.loadingCatalog) {
-    return <div mix={mutedSmall}>Loading Studio UDO catalog…</div>
+    return <div mix={mutedSmall}>Loading the catalog…</div>
   }
   if (filteredItems.length === 0) {
     if ([...st.catalogCoverage.values()].some((read) => read.diagnostic)) {
@@ -2015,10 +2015,13 @@ function renderCatalogSidebar(options: {
         <div mix={familyPickerRow}>
           <Select
             id="orch-component-type"
-            ariaLabel="UDO Component Family (19)"
+            ariaLabel="Component family"
             size="sm"
             value={st.componentId}
-            options={STUDIO_COMPONENTS.map((c) => ({ value: c.id, label: c.label }))}
+            options={STUDIO_COMPONENTS.map((c) => ({
+              value: c.id,
+              label: c.id === 'jet_development' ? `${c.label} (inspection only)` : c.label,
+            }))}
             onChange={(nextVal) => {
               st.globalSearchMode = false
               st.lifecycleFilter = 'all'
@@ -2207,8 +2210,8 @@ function renderReadOnlyNonOrchInspection(doc: WorkbenchDoc): RemixNode {
     <div mix={centerStack}>
       <Banner
         tone="info"
-        headline={`${desc.label} is open in read-only inspection mode`}
-        guidance="Visual editing, local draft saves, and Studio writes are disabled for this UDO family to preserve its native EnterpriseOne metadata."
+        headline={`${desc.label} is for inspection only`}
+        guidance="You can view the saved definition here. Editing and saving are unavailable for this component."
       />
       <pre mix={readOnlyJsonPre}>{JSON.stringify(doc.server.snapshot, null, 2)}</pre>
     </div>
@@ -2643,7 +2646,7 @@ function loadFailedRunIntoDebugger(
     st.debugSnapshot = snap
     st.notice = {
       tone: 'warning',
-      headline: `Loaded failed run ${run.runId} into Step Debugger`,
+      headline: `Loaded failed run ${run.runId} into the step debugger`,
       detail: `${run.failedStepName}: ${run.errorMessage}`,
     }
     onRender()
@@ -3124,7 +3127,7 @@ function renderDocumentActions(options: {
   const scope = buildDraftScopeForUdo(st, client, doc.family, id.omwObjectName)
   return (
     <div mix={headerActions}>
-      {doc.conflict ? <StatusBadge tone="danger" icon="alert" label="Baseline Conflict" /> : null}
+      {doc.conflict ? <StatusBadge tone="danger" icon="alert" label="Baseline conflict" /> : null}
       <Button
         size="sm"
         variant={diffs.length > 0 ? 'primary' : 'ghost'}
@@ -3235,19 +3238,6 @@ function touchpointVerbShort(access: JdeObjectTouchpoint['access']): string {
     return 'Writes'
   }
   return access === 'external' ? 'Calls' : 'Reads'
-}
-
-function riskChipSpec(level: ExecutionRiskLevel) {
-  if (level === 'mutates-jde') {
-    return { tone: 'warning' as const, icon: 'alert' as const, label: 'Mutates JDE' }
-  }
-  if (level === 'external-io') {
-    return { tone: 'danger' as const, icon: 'external' as const, label: 'External I/O' }
-  }
-  if (level === 'unknown-unverified') {
-    return { tone: 'warning' as const, icon: 'alert' as const, label: 'Unverified Risk' }
-  }
-  return { tone: 'success' as const, icon: 'checkCircle' as const, label: 'Read-Only' }
 }
 
 type SubDividerMode = 'always' | 'wide-only' | 'none'
@@ -3422,11 +3412,14 @@ function renderFlowContextTools(options: {
 
 function renderStudioTitleMeta(st: StudioWorkbenchState, doc: WorkbenchDoc | undefined): RemixNode {
   if (!doc) {
-    return <span mix={mutedSmall}>Select a UDO from the catalog</span>
+    return <span mix={mutedSmall}>Select a component from the catalog</span>
   }
   const id = workbenchDocumentIdentity(doc)
   const assessment = resolveEffectiveRiskAssessment(st, doc)
-  const risk = riskChipSpec(assessment.riskLevel)
+  const risk =
+    doc.family === 'jet_development'
+      ? { tone: 'info' as const, icon: 'lock' as const, badgeLabel: 'Inspection only' }
+      : riskPreflightCopy(assessment.riskLevel)
   // An editable component whose effect is read-only must not look like a read-only editor.
   const readsData =
     doc.family !== 'orchestration' && doc.editable && assessment.riskLevel === 'read-only'
@@ -3440,7 +3433,7 @@ function renderStudioTitleMeta(st: StudioWorkbenchState, doc: WorkbenchDoc | und
         <StatusBadge
           tone={risk.tone}
           icon={risk.icon}
-          label={readsData ? 'Reads data' : risk.label}
+          label={readsData ? 'Reads data' : risk.badgeLabel}
         />
       </span>
     </div>
@@ -4950,7 +4943,7 @@ function renderLiveRunConfirmBody(
       ) : (
         <p mix={mutedTiny}>
           Verify your input values before executing against <strong>{envLabel}</strong>. Use{' '}
-          <strong>Run Local Dry-Run</strong> to validate inputs without modifying EnterpriseOne.
+          <strong>Start dry run</strong> to validate inputs without modifying EnterpriseOne.
         </p>
       )}
     </div>
@@ -4984,7 +4977,7 @@ function renderLiveRunConfirmModal(options: {
   const preflight = pending.review.decision
   const verb = pending.action === 'debug' ? 'Debug' : 'Run'
   const title = isSuite
-    ? `Run Live Suite (${st.testCases.length} cases) for "${original.name}" on ${envLabel}?`
+    ? `Run live tests (${st.testCases.length} cases) for "${original.name}" on ${envLabel}?`
     : `${verb} "${original.name}" live on ${envLabel}?`
   const closeModal = () => {
     st.pendingLiveAction = undefined
@@ -4994,7 +4987,7 @@ function renderLiveRunConfirmModal(options: {
   return (
     <ModalDialog
       title={title}
-      subtitle={`Deployed OMW ID: ${original.omwObjectName} · Risk: ${preflight.riskAssessment.riskLevel}`}
+      subtitle={`Deployed OMW ID: ${original.omwObjectName} · Risk: ${riskPreflightCopy(preflight.riskAssessment.riskLevel).badgeLabel}`}
       onCancel={closeModal}
       footer={
         <>
@@ -5014,7 +5007,7 @@ function renderLiveRunConfirmModal(options: {
               void executeConfirmedLiveAction(LIVE_HOST, st, pending.action, onRender, pending)
             }}
           >
-            {isSuite ? 'Run Live Suite Now' : 'Run Live Now'}
+            {isSuite ? 'Run live tests now' : 'Run live now'}
           </Button>
         </>
       }

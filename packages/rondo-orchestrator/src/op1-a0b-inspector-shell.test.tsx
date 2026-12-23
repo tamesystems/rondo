@@ -114,7 +114,7 @@ it('renders one header with glyph, title and Close inspector instead of the Step
   await ui.select('step')
   expect(ui.aside().querySelector('[role="tablist"]')).toBeNull()
   expect(ui.aside().querySelector('header h2')?.textContent).toBe('Check the lot')
-  expect(ui.aside().querySelector('header')?.textContent).toContain('Data Request')
+  expect(ui.aside().querySelector('header')?.textContent).toContain('Data request')
   await ui.press(ui.aside().querySelector<HTMLElement>('header [aria-label="Close inspector"]'))
   expect(ui.aside().querySelector('header h2')).toBeNull()
   expect(

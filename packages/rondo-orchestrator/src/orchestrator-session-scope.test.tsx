@@ -240,8 +240,8 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     await flushMicrotasks()
     root.flush()
 
-    expect(container.textContent).toContain('Read-Only (JDV920)')
-    expect(container.textContent).not.toContain('Writes Permitted')
+    expect(container.textContent).toContain('Read-only (JDV920)')
+    expect(container.textContent).not.toContain('Writes allowed')
     expect(container.textContent).not.toContain('SANDBOX')
 
     const reserveBtn = findExact(container, 'Reserve')
@@ -329,7 +329,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
 
     // Verify all Client A connection-scoped data is populated in the UI
     expect(container.textContent).toContain('9.2.26.1')
-    expect(container.textContent).toContain('Read-Only')
+    expect(container.textContent).toContain('Read-only')
 
     // Verify security & monitorUrl in Inspector no-selection Identity view
     container.querySelector<HTMLElement>('[aria-label="Close inspector"]')?.click()
@@ -443,8 +443,8 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
 
     expect(container.textContent).toContain('ORCH_ClientB')
     // Client A's cached read-only LEX_SharedComp MUST NOT leak into Client B!
-    expect(container.textContent).toContain('Unverified Risk')
-    expect(container.textContent).not.toContain('Read-Only')
+    expect(container.textContent).toContain('Unverified risk')
+    expect(container.textContent).not.toContain('Read-only')
     expect(container.textContent).not.toContain('9.2.26.1')
     expect(container.textContent).not.toContain('Client A studio load failed')
     expect(container.textContent).not.toContain('Exported Git review bundle')
@@ -463,14 +463,14 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     root.flush()
     expect(container.querySelector('a[href*="client-a.example.invalid"]')).toBeNull()
 
-    // Resolve Client B's mutating LEX_SharedComp -> Client B classifies ORCH_ClientB as Mutates JDE
+    // Resolve Client B's mutating LEX_SharedComp -> Client B classifies ORCH_ClientB as Changes JD Edwards data
     resolveClientBLex?.(
       makeSingleUdo('LEX', 'LEX_SharedComp', makeMutatingLexMeta('LEX_SharedComp')),
     )
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('Mutates JDE')
+    expect(container.textContent).toContain('Changes JD Edwards data')
   })
 
   it('invalidates cached resolvedDependencyMeta when a linked component UDO is saved with a newly mutating step', async () => {
@@ -571,11 +571,11 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     root.flush()
 
     // 1. Initially, ORCH_ParentRisk resolves LEX_LinkedCalc as read-only and admits live run directly
-    expect(container.textContent).toContain('Read-Only')
+    expect(container.textContent).toContain('Read-only')
     clickButton(container, 'Test', 'tab')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Run Live on JDV920')
+    clickButton(container, 'Run live on JDV920')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
@@ -621,19 +621,19 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     root.flush()
 
     expect(container.textContent).toContain('ORCH_ParentRisk')
-    expect(container.textContent).toContain('Mutates JDE')
+    expect(container.textContent).toContain('Changes JD Edwards data')
 
     clickButton(container, 'Test', 'tab')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Run Live on JDV920')
+    clickButton(container, 'Run live on JDV920')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
 
     expect(container.querySelector('dialog')).not.toBeNull()
-    expect(container.textContent).toContain('Run Live Now')
-    expect(container.textContent).toContain('Risk: mutates-jde')
+    expect(container.textContent).toContain('Run live now')
+    expect(container.textContent).toContain('Risk: Changes JD Edwards data')
     expect(invoke).toHaveBeenCalledTimes(1)
   })
 

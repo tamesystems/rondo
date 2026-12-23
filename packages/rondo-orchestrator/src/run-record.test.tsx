@@ -62,13 +62,24 @@ async function mount(editable = false) {
   return { container, click, select, payload, edit, flush }
 }
 
+it('reports validation errors for a nonnumeric quantity', async () => {
+  const { container, click, edit } = await mount()
+  await click('Test')
+  await click('Raw JSON')
+  await edit('{"Quantity": "many"}')
+  await click('Start dry run')
+  expect(container.querySelector('[title="Validation failed"]')?.textContent).toBe(
+    'Validation failed',
+  )
+})
+
 it('marks a dry run stale on payload and rule edits and restores matching inputs', async () => {
   const { container, click, select, payload, edit } = await mount()
   await click('Test')
   await click('Raw JSON')
   const original = payload().value
-  await click('Run Local Dry-Run')
-  expect(container.textContent).toContain('Contract Valid')
+  await click('Start dry run')
+  expect(container.textContent).toContain('Validation passed')
   await edit('{"Quantity": 777}')
   const stale = () => container.textContent?.includes('Dry run is out of date')
   expect(stale()).toBe(true)
@@ -85,9 +96,9 @@ it('marks a dry run stale on payload and rule edits and restores matching inputs
 it('stales dry runs and suite results on a mapping edit and restores them on undo', async () => {
   const { container, click, select, flush } = await mount(true)
   await click('Test')
-  await click('Run Local Dry-Run')
-  await click('Run All Dry-Run Tests')
-  expect(container.textContent).toContain('Passed')
+  await click('Start dry run')
+  await click('Run all tests locally')
+  expect(container.textContent).toMatch(/\d+\/\d+ passed/)
   await click('Flow')
   if (container.textContent?.includes('Show Inspector')) {
     await click('Show Inspector')
@@ -118,7 +129,7 @@ it('simulates only once per dry run and once per replay including debugger start
   await click('Test')
   const simulate = vi.spyOn(impact, 'validateAndSimulateContract')
   const resimulate = vi.spyOn(golden, 'captureGoldenTrace')
-  await click('Run Local Dry-Run')
+  await click('Start dry run')
   expect.soft(simulate.mock.calls.length + resimulate.mock.calls.length).toBe(1)
   expect(simulate).toHaveBeenCalledTimes(1)
   await click('Ops')
@@ -132,21 +143,21 @@ it('simulates only once per dry run and once per replay including debugger start
 it('refuses a different service replay without disturbing Ops, payload, trace or debugger', async () => {
   const { container, click, payload } = await mount()
   await click('Debugger')
-  await click('Start Local Debug')
+  await click('Start local debug')
   await click('Test')
   await click('Raw JSON')
   const original = payload().value
-  await click('Run Local Dry-Run')
+  await click('Start dry run')
   await click('Ops')
   await click('Replay in debugger', 1)
   expect(container.textContent?.includes('Open ORCH_CustomerLookup to replay this run.')).toBe(true)
   expect(container.textContent).toContain('Failed runs (')
   await click('Test')
   expect(payload().value).toBe(original)
-  expect(container.textContent).toContain('Contract Valid')
+  expect(container.textContent).toContain('Validation passed')
   await click('Flow')
   expect(container.querySelector('[data-step-id="step_lookup_lot"]')?.textContent).toContain(
-    'Paused Here',
+    'Paused here',
   )
 })
 
@@ -154,14 +165,14 @@ it('replays the failed payload on the default branch in both Flow and the debugg
   const { container, click, select, payload, edit } = await mount()
   await click('Test')
   await select('[id^="rule-sim-"][role="switch"]')
-  await click('Run Local Dry-Run')
+  await click('Start dry run')
   expect(container.textContent).toContain('Rule evaluated to FALSE')
   await click('Ops')
   await click('Replay in debugger')
   const transfer = () =>
     container.querySelector('[data-step-id="step_p4113_transfer"]')?.textContent
   expect(transfer()).toMatch(/\d+ms/)
-  expect(transfer()).toContain('Paused Here')
+  expect(transfer()).toContain('Paused here')
   expect(container.querySelector('[data-step-id="step_notify_hold"]')?.textContent).not.toMatch(
     /\d+ms/,
   )
@@ -170,15 +181,15 @@ it('replays the failed payload on the default branch in both Flow and the debugg
   const original = payload().value
   expect(JSON.parse(original).Quantity).toBe(9999)
   expect(container.textContent).toContain('Rule evaluated to TRUE')
-  await edit('{}')
+  await edit('{"Quantity": "many"}')
   await click('Flow')
-  expect(container.textContent).not.toContain('Paused Here')
+  expect(container.textContent).not.toContain('Paused here')
   expect(container.textContent).not.toContain('Paused at')
   expect(transfer()).not.toMatch(/\d+ms/)
   await click('Test')
   await edit(original)
   await click('Flow')
-  expect(transfer()).toContain('Paused Here')
+  expect(transfer()).toContain('Paused here')
 })
 
 function fixture(required = true, omwObjectName = 'ORCH_260101001') {

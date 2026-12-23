@@ -24,30 +24,13 @@ import type {
 } from './debugger-scheduler.ts'
 import type {
   ExecutionRiskAssessment,
-  ExecutionRiskLevel,
   JdeObjectTouchpoint,
   OrchestrationNarrativeSummary,
 } from './explorer.ts'
+import { riskPreflightCopy } from './OrchestratorPanels.tsx'
 import type { ToolsLauncherItem } from './tools-launcher.ts'
 import type { SchedulerServiceRow, SchedulerViewState } from './scheduler-view-model.ts'
 import type { OrchestrationTestCase, TestCaseRunResult } from './test-suites.ts'
-
-function riskBadge(level: ExecutionRiskLevel): {
-  readonly tone: Tone
-  readonly icon: IconName
-  readonly label: string
-} {
-  switch (level) {
-    case 'read-only':
-      return { tone: 'success', icon: 'checkCircle', label: 'Read-Only Safe' }
-    case 'mutates-jde':
-      return { tone: 'warning', icon: 'alert', label: 'Mutates JDE Records' }
-    case 'external-io':
-      return { tone: 'danger', icon: 'external', label: 'External I/O / Script' }
-    case 'unknown-unverified':
-      return { tone: 'warning', icon: 'alert', label: 'Unverified Risk' }
-  }
-}
 
 function jobStatusBadge(status: SchedulerServiceRow['status']): {
   readonly tone: Tone
@@ -157,14 +140,14 @@ export function renderExecutiveNarrativeCard(
   summary: OrchestrationNarrativeSummary,
   options?: ExecutiveSummaryOptions,
 ): RemixNode {
-  const badge = riskBadge(summary.riskLevel)
+  const badge = riskPreflightCopy(summary.riskLevel)
   const expanded = options?.expanded ?? false
   return (
     <div mix={narrativeCard}>
       <div mix={rowBetween}>
         <div mix={rowLeft}>
           {options?.hideRiskBadge ? null : (
-            <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
+            <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.badgeLabel} />
           )}
           <span mix={bodyText}>{summary.headline}</span>
         </div>
@@ -276,12 +259,12 @@ export function renderDebuggerControlsBar(props: DebuggerControlsProps): RemixNo
   const live = snapshot.mode === 'live'
   const isPaused = snapshot.status === 'paused'
   const disabled = !isPaused || props.busy
-  const localStart = isPaused ? 'Restart' : 'Start Local Debug'
+  const localStart = isPaused ? 'Restart' : 'Start local debug'
   return (
     <div mix={debuggerBarBox}>
       <div mix={rowBetween}>
         <div mix={rowLeft}>
-          <strong mix={cardTitle}>Step Debugger</strong>
+          <strong mix={cardTitle}>Step debugger</strong>
           {renderDebugMode(props)}
           <StatusBadge
             tone={debugStatusTone(snapshot.status)}
@@ -314,7 +297,7 @@ export function renderDebuggerControlsBar(props: DebuggerControlsProps): RemixNo
             disabled={disabled}
             onPress={onStepNext}
           >
-            Step Next
+            Next step
           </Button>
           <Button size="sm" variant="secondary" disabled={disabled} onPress={onContinue}>
             Continue
@@ -392,21 +375,21 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
     <div mix={cardBox}>
       <div mix={rowBetween}>
         <div mix={rowLeft}>
-          <div mix={cardTitle}>Contract Test Suite ({props.cases.length} cases)</div>
+          <div mix={cardTitle}>Service tests ({plural(props.cases.length, 'case')})</div>
           {props.results.length > 0 ? (
             <StatusBadge
               tone={suiteSummaryTone}
               icon={suiteSummaryTone === 'success' ? 'checkCircle' : 'xCircle'}
-              label={`${passCount}/${props.results.length} Passed`}
+              label={`${passCount}/${props.results.length} passed`}
             />
           ) : null}
           {props.hasRecordedLiveRun ? (
-            <StatusBadge tone="success" icon="checkCircle" label="Live Response Recorded" />
+            <StatusBadge tone="success" icon="checkCircle" label="Live response recorded" />
           ) : null}
         </div>
         <div mix={btnRow}>
           <Button size="sm" variant="secondary" onPress={props.onRunDrySuite}>
-            Run All Dry-Run Tests
+            Run all tests locally
           </Button>
           {props.canRunLive ? (
             <Button
@@ -415,7 +398,7 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
               disabled={props.liveBusy}
               onPress={props.onRunLiveSuite}
             >
-              Run Live Suite
+              Run live tests
             </Button>
           ) : null}
           <Button
@@ -424,7 +407,7 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
             disabled={props.liveBusy}
             onPress={props.onCaptureGolden}
           >
-            Export Golden Fixture
+            Export reference response
           </Button>
         </div>
       </div>
@@ -668,7 +651,7 @@ function renderSchedulerHeader(props: OperationsTabProps) {
     <div>
       <div mix={rowBetween}>
         <div mix={rowLeft}>
-          <div mix={cardTitle}>Scheduled Orchestration Jobs</div>
+          <div mix={cardTitle}>Scheduled jobs</div>
           {sampleBadgeLabel ? (
             <StatusBadge tone="neutral" icon="info" label={sampleBadgeLabel} />
           ) : null}
@@ -799,8 +782,8 @@ export function renderOperationsTab(props: OperationsTabProps): RemixNode {
       {renderSchedulerHeader(props)}
       {renderSchedulerContent(props)}
       {renderFailedRunsInbox(props.failedRuns, props.onDebugFailedRun)}
-      <section aria-label="EnterpriseOne Tools" mix={panelStack}>
-        <div mix={cardTitle}>EnterpriseOne Tools</div>
+      <section aria-label="EnterpriseOne tools" mix={panelStack}>
+        <div mix={cardTitle}>EnterpriseOne tools</div>
         <div mix={btnRow}>{props.tools.map((item) => renderTool(item, props.onLaunch))}</div>
       </section>
     </div>

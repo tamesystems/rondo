@@ -7,8 +7,12 @@ import { analyzeOrchestrationGraph, viewOrchestrationDraft, type StepKey } from 
 import { renderLexOutlineMaster } from './lex-outline-detail.tsx'
 import { openTestOrchestration, stepKeyForStepId } from './testing.ts'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
-CSSStyleSheet.prototype.insertRule = () => 0
+// happy-dom cannot parse Remix's layered styles.
+const rules: string[] = []
+CSSStyleSheet.prototype.insertRule = (rule) => {
+  rules.push(rule)
+  return 0
+}
 
 const roots: { dispose(): void }[] = []
 
@@ -46,7 +50,10 @@ function mountCanvas(): HTMLElement {
       {
         id: 'handled',
         name: 'Handled',
-        type: 'Notification',
+        type: 'ServiceRequest',
+        subType: 'FORM_REQUEST',
+        omwObjectName: 'SREQ_Transfer',
+        retryCount: 10000,
         errorHandler: 'NTF_TransferFailureAlert',
       },
     ],
@@ -82,6 +89,20 @@ describe('op2-b5b flow canvas and logic extension layout', () => {
     const handled = container.querySelector('[data-step-id="handled"]')!
     expect(handled.textContent).toContain('Runs NTF_TransferFailureAlert on failure')
     expect(handled.textContent).not.toContain('On Error')
+    expect(
+      handled.querySelector('[title="Runs NTF_TransferFailureAlert on failure"]')?.textContent,
+    ).toBe('Runs NTF_TransferFailureAlert on failure')
+    const kind = handled.querySelector('[title="Form request"]')!
+    expect(kind.textContent).toBe('Form request')
+    const group = kind.parentElement!
+    expect(group.textContent).toContain('Retry ×10000')
+    expect(
+      rules.some(
+        (rule) =>
+          [...group.classList].some((name) => rule.includes(`.${name}`)) &&
+          /flex-wrap:\s*nowrap/.test(rule),
+      ),
+    ).toBe(true)
   })
 
   it('measures a sample card holding the inline actions and both meta lines', () => {
