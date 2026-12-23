@@ -57,7 +57,7 @@ export type OrphanRunClaim = Pick<
 export type OrphanClaimAttestation = {
   readonly token: DE.AttemptToken
   readonly message: string
-  readonly verdict?: 'confirmed' | 'absent' | undefined
+  readonly verdict: 'confirmed' | 'absent' | 'discard-quarantined'
 }
 export type FrozenRunInputs = Pick<EvalContext, FK>
 export type PersistedRunPlan = PR.ImmutableRunPlan & {
@@ -346,7 +346,12 @@ function buildOrphanRun(s: S, runId: string, list: readonly OrphanRunClaim[]): P
     const kind = OKIND[SK.parseEffectScopeKey(o.scopeKey)?.kind ?? ''] ?? 'orchestration'
     const tok = { scopeKey: o.scopeKey, attemptId: o.attemptId, revision: o.revision }
     const m = { stepId: `orphan-${i + 1}`, label: 'Orphaned transaction claim', kind, attempts: 1 }
-    const end = { status: 'uncertain' as const, message: o.message, updatedAt: o.updatedAtMs }
+    const end = {
+      status: 'uncertain' as const,
+      ...(o.status === 'quarantined' ? { quarantined: true as const } : {}),
+      message: o.message,
+      updatedAt: o.updatedAtMs,
+    }
     return { ...m, ...tok, ...end }
   })
   const at: Pair = [Math.min(...times), Math.max(...times)]
@@ -505,8 +510,24 @@ export async function attestOrphanRunClaimAsync(
     throw headErr(`Orphaned claim for run "${id}" needs its full token and a message.`, scopeKey)
   }
   const cur = await requireOrphanClaim(s, id, token, store)
-  const resolvedVerdict =
-    cur.status === 'quarantined' ? 'discard-quarantined' : (verdict ?? 'absent')
+  let resolvedVerdict: 'confirmed' | 'absent' | 'discard-quarantined'
+  if (cur.status === 'quarantined') {
+    if (verdict !== 'discard-quarantined') {
+      throw headErr(
+        `Quarantined claim "${scopeKey}" requires verdict "discard-quarantined".`,
+        scopeKey,
+      )
+    }
+    resolvedVerdict = 'discard-quarantined'
+  } else {
+    if (verdict !== 'confirmed' && verdict !== 'absent') {
+      throw headErr(
+        `Orphaned claim "${scopeKey}" requires an explicit verdict ("confirmed" or "absent").`,
+        scopeKey,
+      )
+    }
+    resolvedVerdict = verdict
+  }
   const result = await DE.attestAttempt({
     store,
     token: { scopeKey, attemptId, revision },

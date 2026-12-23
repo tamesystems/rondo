@@ -474,7 +474,8 @@ function renderOrphanClaimControls(options: {
     options
   const tokenKey = orphanTokenKey(orphanToken)
   const attested = tokenKey !== undefined && attestedTokenKey === tokenKey
-  const attest = (verdict: 'confirmed' | 'absent') => {
+  const isQuarantined = run.steps[run.currentStepIndex]?.quarantined === true
+  const attest = (verdict: 'confirmed' | 'absent' | 'discard-quarantined') => {
     if (!attested || orphanToken === undefined) {
       return
     }
@@ -496,22 +497,44 @@ function renderOrphanClaimControls(options: {
         <Checkbox
           checked={attested}
           disabled={orphanToken === undefined}
-          label="I verified in JD Edwards whether this update already posted"
+          label={
+            isQuarantined
+              ? 'I checked JD Edwards and confirmed this quarantined record can be cleared'
+              : 'I verified in JD Edwards whether this update already posted'
+          }
           onChange={(checked) => onToggleOrphanAttested(run.runId, checked ? tokenKey : undefined)}
         />
       </div>
       <div mix={journalActionRow}>
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={!attested}
-          onPress={() => attest('confirmed')}
-        >
-          It posted — clear claim
-        </Button>
-        <Button size="sm" variant="danger" disabled={!attested} onPress={() => attest('absent')}>
-          Not posted — discard
-        </Button>
+        {isQuarantined ? (
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={!attested}
+            onPress={() => attest('discard-quarantined')}
+          >
+            Clear quarantined claim
+          </Button>
+        ) : (
+          <>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={!attested}
+              onPress={() => attest('confirmed')}
+            >
+              It posted — clear claim
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={!attested}
+              onPress={() => attest('absent')}
+            >
+              Not posted — discard
+            </Button>
+          </>
+        )}
       </div>
     </div>
   )

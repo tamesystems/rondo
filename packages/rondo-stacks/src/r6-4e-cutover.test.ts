@@ -1298,6 +1298,7 @@ describe('A11-1b: token-bound recovery of an orphaned transaction claim through 
         await session.discardJournalRun(RUN_ID, {
           expectedToken: shown,
           expectedEnvelope: session.snapshot.executionEnvelope,
+          verdict: status === 'quarantined' ? 'discard-quarantined' : 'absent',
         }),
       ).toBe(true)
 
@@ -1322,7 +1323,9 @@ describe('A11-1b: token-bound recovery of an orphaned transaction claim through 
         attemptId: step.attemptId!,
         revision: step.revision!,
       }
-      expect(await session.discardJournalRun(RUN_ID, { expectedToken })).toBe(true)
+      expect(await session.discardJournalRun(RUN_ID, { expectedToken, verdict: 'absent' })).toBe(
+        true,
+      )
       expect(session.snapshot.journalRuns.flatMap((r) => r.steps)).toHaveLength(remaining)
       await write()
       expect(sent).toHaveLength(remaining === 0 ? 1 : 0)

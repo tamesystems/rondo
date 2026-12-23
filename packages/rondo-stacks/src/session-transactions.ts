@@ -372,7 +372,7 @@ function isOfflineForTransaction(forceOfflineQueue: boolean | undefined): boolea
 export interface JournalCommandOptions {
   readonly expectedToken?: MutationCheckpointToken | undefined
   readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
-  readonly verdict?: 'confirmed' | 'absent' | undefined
+  readonly verdict?: 'confirmed' | 'absent' | 'discard-quarantined' | undefined
 }
 
 type Run = JournalRunRecord
@@ -1086,6 +1086,37 @@ export async function resolveSessionUnconfirmedJournalStep(
   })
 }
 
+const ORPHAN_ATTEST_MESSAGES: Readonly<
+  Record<'confirmed' | 'absent' | 'discard-quarantined', string>
+> = {
+  confirmed: 'Operator confirmed orphaned transaction claim posted in JD Edwards.',
+  absent:
+    'Operator verified orphaned transaction claim did not post in JD Edwards and discarded it.',
+  'discard-quarantined':
+    'Operator checked JD Edwards and cleared a quarantined orphaned transaction claim.',
+}
+
+function resolveOrphanVerdict(
+  isQuarantined: boolean,
+  verdict: JournalCommandOptions['verdict'],
+  scopeKey: string,
+): 'confirmed' | 'absent' | 'discard-quarantined' {
+  if (isQuarantined) {
+    must(
+      verdict === 'discard-quarantined',
+      'Confirm clearing this quarantined claim with verdict "discard-quarantined" after checking JD Edwards.',
+      { scopeKey },
+    )
+    return 'discard-quarantined'
+  }
+  must(
+    verdict === 'confirmed' || verdict === 'absent',
+    'Select an explicit verification verdict ("confirmed" or "absent") before clearing this orphaned claim.',
+    { scopeKey },
+  )
+  return verdict
+}
+
 /** An orphaned claim has no plan or envelope to check, so only its exact displayed token releases it. */
 async function discardOrphanedRun(
   host: SessionControllerHost,
@@ -1094,23 +1125,20 @@ async function discardOrphanedRun(
   options: JournalCommandOptions | undefined,
 ): Promise<boolean> {
   const token = options?.expectedToken
-  const resolvedVerdict = options?.verdict ?? 'absent'
+  const isQuarantined = run.steps[run.currentStepIndex]?.quarantined === true
   try {
     must(
       token !== undefined && ticket.effectScope !== undefined,
       'This claim has no saved run plan. Discard it with the exact claim token shown for it after checking JD Edwards.',
       { scopeKey: run.runId },
     )
-    const message =
-      resolvedVerdict === 'confirmed'
-        ? 'Operator confirmed orphaned transaction claim posted in JD Edwards.'
-        : 'Operator verified orphaned transaction claim did not post in JD Edwards and discarded it.'
+    const resolvedVerdict = resolveOrphanVerdict(isQuarantined, options?.verdict, token.scopeKey)
     const activeRuns = await RS.attestOrphanRunClaimAsync({
       scope: ticket.effectScope,
       runId: run.runId,
       token,
       verdict: resolvedVerdict,
-      message,
+      message: ORPHAN_ATTEST_MESSAGES[resolvedVerdict],
       env: host.env,
     })
     ticket.commit(() => {

@@ -2262,9 +2262,56 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
           : seedClaim({ store: fx.store, scopeKey, attemptId: 'att-1', status, nowMs: 2_000 }))
         const token = (await fx.store.read(scopeKey))!
         expect(token.status).toBe(status)
-        await attestOrphanRunClaimAsync(fx.scope, runId, { token, message }, fx.store, fx.env)
+        const verdict = status === 'quarantined' ? 'discard-quarantined' : 'absent'
+        await attestOrphanRunClaimAsync(
+          fx.scope,
+          runId,
+          { token, message, verdict },
+          fx.store,
+          fx.env,
+        )
         expect(await fx.store.read(scopeKey)).toBeNull()
       }
+    })
+
+    it('rejects omitted or mismatched verdict for uncertain and quarantined claims', async () => {
+      const fx = makePlanFixture()
+      const uncertainKey = transactionStepScopeKey(fx.scope, runId, 'uncertainStep')
+      const uncertain = await seedClaim({
+        store: fx.store,
+        scopeKey: uncertainKey,
+        attemptId: 'att-u',
+        status: 'uncertain',
+        nowMs: 2_000,
+      })
+      for (const badVerdict of [undefined, 'discard-quarantined'] as const) {
+        await expect(
+          attestOrphanRunClaimAsync(
+            fx.scope,
+            runId,
+            { token: uncertain, message, verdict: badVerdict as 'absent' },
+            fx.store,
+            fx.env,
+          ),
+        ).rejects.toBeInstanceOf(AttemptConflictError)
+      }
+      expect(await fx.store.read(uncertainKey)).toEqual(uncertain)
+
+      const quarantinedKey = transactionStepScopeKey(fx.scope, runId, 'quarantinedStep')
+      await fx.casKv.cas(quarantinedKey, null, '<<<corrupt claim>>>')
+      const quarantined = (await fx.store.read(quarantinedKey))!
+      for (const badVerdict of [undefined, 'confirmed', 'absent'] as const) {
+        await expect(
+          attestOrphanRunClaimAsync(
+            fx.scope,
+            runId,
+            { token: quarantined, message, verdict: badVerdict as 'discard-quarantined' },
+            fx.store,
+            fx.env,
+          ),
+        ).rejects.toBeInstanceOf(AttemptConflictError)
+      }
+      expect(await fx.store.read(quarantinedKey)).toEqual(quarantined)
     })
 
     it('AT2: refuses blank attestations, foreign or malformed keys, stale tokens, and missing or settled claims', async () => {
@@ -2280,19 +2327,21 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       const seeded = [live, otherRun, otherScope, otherKind, extraSegment, settled]
 
       const refusals = [
-        { token: live, message: '  ' },
-        { token: { ...live, attemptId: ' ' }, message },
-        { token: { ...live, revision: ' ' }, message },
-        { token: { ...live, attemptId: 'att-stale' }, message },
-        { token: { ...live, revision: 'rev-stale' }, message },
-        { token: { ...live, scopeKey: '' }, message },
+        { token: live, message: '  ', verdict: 'absent' as const },
+        { token: { ...live, attemptId: ' ' }, message, verdict: 'absent' as const },
+        { token: { ...live, revision: ' ' }, message, verdict: 'absent' as const },
+        { token: { ...live, attemptId: 'att-stale' }, message, verdict: 'absent' as const },
+        { token: { ...live, revision: 'rev-stale' }, message, verdict: 'absent' as const },
+        { token: { ...live, scopeKey: '' }, message, verdict: 'absent' as const },
         {
           token: { ...live, scopeKey: transactionStepScopeKey(fx.scope, runId, 'gone') },
           message,
+          verdict: 'absent' as const,
         },
         ...[otherRun, otherScope, otherKind, extraSegment, settled].map((token) => ({
           token,
           message,
+          verdict: 'absent' as const,
         })),
       ]
       for (const attestation of refusals) {
@@ -2303,7 +2352,13 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       for (const stale of [{ attemptId: 'att-stale' }, { revision: 'rev-stale' }]) {
         const token = { ...live, ...stale }
         await expect(
-          attestOrphanRunClaimAsync(fx.scope, runId, { token, message }, fx.store, fx.env),
+          attestOrphanRunClaimAsync(
+            fx.scope,
+            runId,
+            { token, message, verdict: 'absent' },
+            fx.store,
+            fx.env,
+          ),
         ).rejects.toThrow('changed or was already released')
       }
       for (const record of seeded) {

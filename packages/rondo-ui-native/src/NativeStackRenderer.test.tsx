@@ -3,7 +3,13 @@ import { act } from 'react'
 import { createRoot, type Root, type TestInstance } from 'test-renderer'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { readBulkLedgerAsync, StackSession, type StackSpec } from '@tamesystems/rondo-stacks/core'
+import {
+  createStackMutationJournalStore,
+  readBulkLedgerAsync,
+  StackSession,
+  transactionStepScopeKey,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks/core'
 
 import {
   buildNativePalette,
@@ -804,6 +810,115 @@ describe('NativeStackRenderer', () => {
     )
     act(() => {
       root.unmount()
+    })
+  })
+
+  it('requires explicit attestation and verdict on orphaned claims in NativeStackRenderer and separates quarantined claims', async () => {
+    const spec = makeAndroidWarehouseSpec()
+    for (const choice of [
+      { testIdPrefix: 'native-orphan-confirmed', verdict: 'confirmed' },
+      { testIdPrefix: 'native-orphan-absent', verdict: 'absent' },
+    ] as const) {
+      const env = createMemoryStackRuntimeEnv(`native-orphan-${choice.verdict}`, {
+        effectMode: 'live',
+      })
+      const store = createStackMutationJournalStore(env)
+      const runId = `run-orphan-${choice.verdict}`
+      const scopeKey = transactionStepScopeKey({ stackId: spec.meta.id }, runId, 'postStep')
+      const claimed = await store.claim({
+        scopeKey,
+        attemptId: `att-${choice.verdict}`,
+        nextRevision: 'rev-1',
+        nowMs: 1_000,
+        payload: { label: 'Post transfer' },
+        stepIndex: 0,
+        steps: [],
+        maxHandoffMs: 30_000,
+        settleGraceMs: 30_000,
+      })
+      await store.settle({
+        scopeKey,
+        attemptId: claimed.attemptId,
+        expectedRevision: claimed.revision,
+        nextRevision: 'rev-2',
+        status: 'uncertain',
+        nowMs: 1_001,
+        message: 'Lost connection before reply.',
+      })
+
+      const root = makeRoot()
+      await act(async () => {
+        root.render(
+          <NativeThemeProvider>
+            <NativeStackRenderer
+              enterpriseOne={{ user: { userId: 'WHOP1' }, client: { invoke: async () => ({}) } }}
+              runtimeEnv={env}
+              spec={spec}
+            />
+          </NativeThemeProvider>,
+        )
+        await new Promise((r) => setTimeout(r, 30))
+      })
+
+      // One-tap Discard must NOT appear; verdict buttons are disabled until attested.
+      expect(
+        root.container.queryAll((n) => n.props.testID === `native-journal-discard-${runId}`),
+      ).toHaveLength(0)
+      const actionBtn = findByTestId(root, `${choice.testIdPrefix}-${runId}`)
+      expect(actionBtn.props.disabled).toBe(true)
+
+      await act(async () => {
+        findByTestId(root, `native-orphan-attest-${runId}`).props.onPress()
+        await Promise.resolve()
+      })
+      expect(findByTestId(root, `${choice.testIdPrefix}-${runId}`).props.disabled).toBe(false)
+
+      await act(async () => {
+        findByTestId(root, `${choice.testIdPrefix}-${runId}`).props.onPress()
+        await new Promise((r) => setTimeout(r, 30))
+      })
+      expect(await store.read(scopeKey)).toBeNull()
+      act(() => {
+        root.unmount()
+      })
+    }
+
+    // Quarantined orphaned claim gets dedicated copy and single Clear quarantined claim button (no "It posted").
+    const qEnv = createMemoryStackRuntimeEnv('native-orphan-quarantined', { effectMode: 'live' })
+    const qStore = createStackMutationJournalStore(qEnv)
+    const qRunId = 'run-orphan-q'
+    const qScopeKey = transactionStepScopeKey({ stackId: spec.meta.id }, qRunId, 'corruptStep')
+    await qEnv.storage()!.setItem(qScopeKey, '<<<corrupt>>>')
+    expect((await qStore.read(qScopeKey))?.status).toBe('quarantined')
+
+    const qRoot = makeRoot()
+    await act(async () => {
+      qRoot.render(
+        <NativeThemeProvider>
+          <NativeStackRenderer
+            enterpriseOne={{ user: { userId: 'WHOP1' }, client: { invoke: async () => ({}) } }}
+            runtimeEnv={qEnv}
+            spec={spec}
+          />
+        </NativeThemeProvider>,
+      )
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    expect(collectText(qRoot)).not.toContain('It posted')
+    expect(findByTestId(qRoot, `native-orphan-discard-quarantined-${qRunId}`).props.disabled).toBe(
+      true,
+    )
+    await act(async () => {
+      findByTestId(qRoot, `native-orphan-attest-${qRunId}`).props.onPress()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      findByTestId(qRoot, `native-orphan-discard-quarantined-${qRunId}`).props.onPress()
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    expect(await qStore.read(qScopeKey)).toBeNull()
+    act(() => {
+      qRoot.unmount()
     })
   })
 })

@@ -84,6 +84,7 @@ export interface JournalSubUnitRecord {
   readonly scopeKey?: string | undefined
   readonly attemptId?: string | undefined
   readonly revision?: string | undefined
+  readonly quarantined?: true | undefined
   readonly outputRepairKind?: JournalOutputRepairKind | undefined
   readonly resolvedInputs: Readonly<Record<string, unknown>>
   readonly mappedPayload: unknown
@@ -101,6 +102,7 @@ export interface JournalStepRecord {
   readonly scopeKey?: string | undefined
   readonly attemptId?: string | undefined
   readonly revision?: string | undefined
+  readonly quarantined?: true | undefined
   readonly outputRepairKind?: JournalOutputRepairKind | undefined
   readonly message?: string | undefined
   readonly inputsSummary?: string | undefined

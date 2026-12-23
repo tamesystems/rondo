@@ -382,6 +382,80 @@ function renderNativeJournalDiscardControl(options: {
   )
 }
 
+function NativeOrphanClaimControls(options: {
+  readonly run: JournalRunRecord
+  readonly busy: boolean
+  readonly session: StackSession
+  readonly expectedEnvelope: StackSession['snapshot']['executionEnvelope']
+  readonly orphanToken:
+    | { readonly scopeKey: string; readonly attemptId: string; readonly revision: string }
+    | undefined
+  readonly isQuarantined: boolean
+}): ReactNode {
+  const { run, busy, session, expectedEnvelope, orphanToken, isQuarantined } = options
+  const [attestedKey, setAttestedKey] = useState<string | undefined>(undefined)
+  const tokenKey = orphanToken
+    ? `${orphanToken.scopeKey}\0${orphanToken.attemptId}\0${orphanToken.revision}`
+    : undefined
+  const attested = tokenKey !== undefined && attestedKey === tokenKey
+  const attest = (verdict: 'confirmed' | 'absent' | 'discard-quarantined') => {
+    if (!attested || orphanToken === undefined) {
+      return
+    }
+    void session
+      .discardJournalRun(run.runId, { expectedEnvelope, expectedToken: orphanToken, verdict })
+      .then((cleared) => {
+        if (cleared) {
+          setAttestedKey(undefined)
+        }
+      })
+  }
+  const attestLabel = isQuarantined
+    ? 'I checked JD Edwards and confirmed this quarantined record can be cleared'
+    : 'I verified in JD Edwards whether this update already posted'
+  return (
+    <View style={styles.journalActionsGap}>
+      <NativeButton
+        disabled={busy || orphanToken === undefined}
+        fullWidth
+        label={`${attested ? '[x]' : '[ ]'} ${attestLabel}`}
+        onPress={() => setAttestedKey(attested ? undefined : tokenKey)}
+        testID={`native-orphan-attest-${run.runId}`}
+        variant="tonal"
+      />
+      {isQuarantined ? (
+        <NativeButton
+          disabled={busy || !attested}
+          fullWidth
+          label="Clear quarantined claim"
+          onPress={() => attest('discard-quarantined')}
+          testID={`native-orphan-discard-quarantined-${run.runId}`}
+          variant="danger"
+        />
+      ) : (
+        <>
+          <NativeButton
+            disabled={busy || !attested}
+            fullWidth
+            label="It posted — clear claim"
+            onPress={() => attest('confirmed')}
+            testID={`native-orphan-confirmed-${run.runId}`}
+            variant="filled"
+          />
+          <NativeButton
+            disabled={busy || !attested}
+            fullWidth
+            label="Not posted — discard"
+            onPress={() => attest('absent')}
+            testID={`native-orphan-absent-${run.runId}`}
+            variant="danger"
+          />
+        </>
+      )}
+    </View>
+  )
+}
+
 function renderNativeJournalActions(options: {
   readonly run: JournalRunRecord
   readonly busy: boolean
@@ -410,10 +484,7 @@ function renderNativeJournalActions(options: {
     onRequestDiscard,
     onConfirmDiscard: () => {
       onRequestDiscard(undefined)
-      void session.discardJournalRun(run.runId, {
-        expectedEnvelope,
-        ...(orphanToken !== undefined ? { expectedToken: orphanToken } : {}),
-      })
+      void session.discardJournalRun(run.runId, { expectedEnvelope })
     },
   })
   if (run.status === 'paused_failed') {
@@ -435,7 +506,16 @@ function renderNativeJournalActions(options: {
   }
   if (run.status === 'paused_unconfirmed') {
     if (isOrphaned) {
-      return <View style={styles.journalActionsGap}>{discard}</View>
+      return (
+        <NativeOrphanClaimControls
+          busy={busy}
+          expectedEnvelope={expectedEnvelope}
+          isQuarantined={activeStep?.quarantined === true}
+          orphanToken={orphanToken}
+          run={run}
+          session={session}
+        />
+      )
     }
     if (needsOutputRepair) {
       return (

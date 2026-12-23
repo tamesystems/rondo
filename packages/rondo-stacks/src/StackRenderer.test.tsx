@@ -8,6 +8,7 @@ import {
   buildSessionExecutionEnvelope,
   HELD_ORDERS_STACK,
   StackRenderer,
+  StackSession,
   type StackSpec,
 } from './index.ts'
 import { createStackMutationJournalStore } from './mutation-checkpoint-journal.ts'
@@ -1194,5 +1195,77 @@ describe('StackRenderer', () => {
       expect(calls).toEqual([])
       root.dispose()
     }
+  })
+
+  it('gives quarantined orphaned claims dedicated copy and a single discard-quarantined action, and refuses omitted verdict in StackSession', async () => {
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'orphan-quarantine-stack', title: 'Orphan Quarantine Stack' },
+      orchestrations: {},
+      initialState: {},
+      initialCard: 'main',
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const { client, calls } = createFakeOrchestrationClient(() => ({ jde__status: 'SUCCESS' }))
+    const env = createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })
+    const store = createStackMutationJournalStore(env)
+    const scopeKey = transactionStepScopeKey({ stackId: spec.meta.id }, 'run-quarantined', 'step1')
+    // Seed a corrupt claim entry so the durable store surfaces it as quarantined.
+    await env.storage()!.setItem(scopeKey, '<<<corrupt>>>')
+    const quarantined = await store.read(scopeKey)
+    expect(quarantined?.status).toBe('quarantined')
+
+    // Session discard without verdict must fail closed and leave the quarantined claim intact.
+    const probeSession = new StackSession(() => {}, env)
+    probeSession.sync(spec, { client, user: { userId: 'BAUSER', environment: 'JDV920' } })
+    await new Promise((r) => setTimeout(r, 25))
+    expect(
+      await probeSession.discardJournalRun('run-quarantined', {
+        expectedEnvelope: probeSession.snapshot.executionEnvelope,
+        expectedToken: {
+          scopeKey,
+          attemptId: quarantined!.attemptId,
+          revision: quarantined!.revision,
+        },
+      }),
+    ).toBe(false)
+    expect((await store.read(scopeKey))?.status).toBe('quarantined')
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        effectMode="live"
+        spec={spec}
+        runtimeEnv={env}
+        enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
+      />,
+    )
+    await new Promise((r) => setTimeout(r, 30))
+    root.flush()
+
+    expect(container.textContent).toContain(
+      'I checked JD Edwards and confirmed this quarantined record can be cleared',
+    )
+    expect(container.textContent).not.toContain('It posted')
+    const clearBtn = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Clear quarantined claim',
+    )
+    expect(clearBtn?.disabled).toBe(true)
+
+    const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    checkbox.click()
+    root.flush()
+    expect(clearBtn?.disabled).toBe(false)
+
+    clickButton(container, 'Clear quarantined claim')
+    await new Promise((r) => setTimeout(r, 30))
+    root.flush()
+
+    expect(await store.read(scopeKey)).toBeNull()
+    expect(container.querySelector('[data-journal-run]')).toBeNull()
+    expect(calls).toEqual([])
+    root.dispose()
   })
 })

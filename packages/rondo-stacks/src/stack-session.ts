@@ -490,7 +490,7 @@ export type SessionOperatorCommand =
       readonly runId: string
       readonly displayedToken?: MutationCheckpointToken | undefined
       readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
-      readonly verdict?: 'confirmed' | 'absent' | undefined
+      readonly verdict?: 'confirmed' | 'absent' | 'discard-quarantined' | undefined
     }
   | {
       readonly kind: 'reconcile-offline-retry'

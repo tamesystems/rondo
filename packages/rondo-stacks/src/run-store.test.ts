@@ -1297,6 +1297,7 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
         scope: fx.scope,
         runId: 'run-orphan',
         token,
+        verdict: 'absent',
         message,
         env: fx.env,
       })
@@ -1320,6 +1321,7 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
           scope: fx.scope,
           runId: 'run-orphan',
           token,
+          verdict: 'absent',
           message,
           env: { ...fx.env, now: () => nowMs },
         })
@@ -1350,6 +1352,7 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
           scope: fx.scope,
           runId: plan.runId,
           token,
+          verdict: 'absent',
           message,
           env: fx.env,
         })
