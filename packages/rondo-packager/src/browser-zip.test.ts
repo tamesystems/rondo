@@ -1,14 +1,33 @@
+// @vitest-environment happy-dom
+
+import { execFileSync } from 'node:child_process'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 
-import { describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
+import * as XLSX from 'xlsx'
 
 import { readZipEntries } from '@tamesystems/jde-classic-page'
 import { parseStackTrustManifestScript, TRUST_MANIFEST_FILE } from '@tamesystems/rondo-host'
 
 import { buildAndroidProjectFiles } from './android-project.ts'
 import {
+  bakeCurrentPageStackZip,
   bakeStackClassicPageZip,
   createBrowserZip,
+  extractRelativeJsChunkRefs,
   injectTrustManifestScriptTag,
   renderBakedStackScript,
 } from './browser-zip.ts'
@@ -147,4 +166,316 @@ it.each([
   expect(injected).toContain(prefix)
   expect(injected.replace(prefix, '').replaceAll(/>\s+</g, '><').trim()).toBe(tag + app)
   expect(injectTrustManifestScriptTag(injected)).toBe(injected)
+})
+
+const BASE_PAGE_URL = 'https://jde.example.com/e1/classic/home.html'
+const BASE_PAGE_DIR = 'https://jde.example.com/e1/classic/'
+const originalFetch = globalThis.fetch
+
+function mountBuiltClassicPage(entrySrc: string): void {
+  ;(window as unknown as { happyDOM?: { setURL: (url: string) => void } }).happyDOM?.setURL(
+    BASE_PAGE_URL,
+  )
+  document.head.innerHTML = ''
+  document.body.innerHTML = ''
+  const script = document.createElement('script')
+  script.type = 'text/plain'
+  script.setAttribute('src', entrySrc)
+  document.head.appendChild(script)
+  script.type = 'module'
+}
+
+function readFetchUrl(input: string | URL | Request): string {
+  if (typeof input === 'string') {
+    return input
+  }
+  return input instanceof URL ? input.href : input.url
+}
+
+function stubAssetFetch(
+  routes: ReadonlyMap<string, Uint8Array | Response | Error>,
+): readonly string[] {
+  const requested: string[] = []
+  globalThis.fetch = (async (input: string | URL | Request): Promise<Response> => {
+    const url = readFetchUrl(input)
+    requested.push(url)
+    const entry = routes.get(url)
+    if (entry instanceof Error) {
+      throw entry
+    }
+    if (entry instanceof Response) {
+      return entry
+    }
+    if (entry instanceof Uint8Array) {
+      const copy = new Uint8Array(entry.byteLength)
+      copy.set(entry)
+      return new Response(copy, { status: 200 })
+    }
+    return new Response('Not Found', { status: 404, statusText: 'Not Found' })
+  }) as typeof fetch
+  return requested
+}
+
+function resolveInstalledXlsxEsmBytes(): Uint8Array {
+  const requireFromHere = createRequire(import.meta.url)
+  const cjsPath = requireFromHere.resolve('xlsx')
+  const esmPath = cjsPath.replace(/xlsx\.js$/, 'xlsx.mjs')
+  return new Uint8Array(readFileSync(esmPath))
+}
+
+describe('bakeCurrentPageStackZip runtime chunk bundling', () => {
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    document.head.innerHTML = ''
+    document.body.innerHTML = ''
+  })
+
+  it('AT1: collects backtick, single-quote, double-quote, and transitive chunks once without cycles or root scripts', async () => {
+    const encoder = new TextEncoder()
+    mountBuiltClassicPage('./assets/index-main.js')
+    const entrySource = [
+      'const loadXlsx = () => import(`./xlsx-cZ7Uy3Ap.js`);',
+      'const loadXlsxDup = () => import(`./xlsx-cZ7Uy3Ap.js`);',
+      'const loadScript = () => import("./script-runner-7EZpqJ4Z.js");',
+      "const loadExtra = () => import('./extra-util-9ab.js');",
+      'const html = `<script src="./stack.js"></script><script src="./trust-manifest.js"></script>`;',
+      "const ignoreStack = () => import('./stack.js');",
+      'const ignoreTrust = () => import("./trust-manifest.js");',
+      'export { loadXlsx, loadXlsxDup, loadScript, loadExtra, html, ignoreStack, ignoreTrust };',
+    ].join('\n')
+    const routes = new Map<string, Uint8Array>([
+      [`${BASE_PAGE_DIR}assets/index-main.js`, encoder.encode(entrySource)],
+      [`${BASE_PAGE_DIR}assets/xlsx-cZ7Uy3Ap.js`, encoder.encode('export const xlsx = 1;')],
+      [
+        `${BASE_PAGE_DIR}assets/script-runner-7EZpqJ4Z.js`,
+        encoder.encode('import { loadXlsx } from"./index-main.js"; import \'./helper-123.js\';'),
+      ],
+      [`${BASE_PAGE_DIR}assets/extra-util-9ab.js`, encoder.encode('export const extra = 2;')],
+      [
+        `${BASE_PAGE_DIR}assets/helper-123.js`,
+        encoder.encode(
+          'import { loadScript } from "./index-main.js"; export * from "./deep-456.js";',
+        ),
+      ],
+      [
+        `${BASE_PAGE_DIR}assets/deep-456.js`,
+        encoder.encode("import { extra } from './helper-123.js'; export const deep = 3;"),
+      ],
+      [`${BASE_PAGE_DIR}favicon.svg`, encoder.encode('<svg/>')],
+    ])
+    const requested = stubAssetFetch(routes)
+
+    const baked = await bakeCurrentPageStackZip({
+      spec: { version: 1, meta: { id: 'orders', title: 'Orders' } },
+      title: 'Orders',
+      version: '0.4.0',
+    })
+
+    expect(baked).toBeDefined()
+    const files = baked?.files ?? []
+    expect(new Set(files).size).toBe(files.length)
+    expect(files).toContain('assets/index-main.js')
+    expect(files).toContain('assets/xlsx-cZ7Uy3Ap.js')
+    expect(files).toContain('assets/script-runner-7EZpqJ4Z.js')
+    expect(files).toContain('assets/extra-util-9ab.js')
+    expect(files).toContain('assets/helper-123.js')
+    expect(files).toContain('assets/deep-456.js')
+    expect(files).not.toContain('assets/stack.js')
+    expect(files).not.toContain('assets/trust-manifest.js')
+
+    const chunkRequests = requested.filter((url) => url.includes('/assets/'))
+    expect(new Set(chunkRequests).size).toBe(chunkRequests.length)
+    expect(requested.some((url) => url.endsWith('/stack.js'))).toBe(false)
+    expect(requested.some((url) => url.endsWith('/trust-manifest.js'))).toBe(false)
+
+    const zipEntries = readZipEntries(baked?.bytes ?? new Uint8Array())
+    const helperEntry = zipEntries.find((entry) => entry.path === 'assets/helper-123.js')
+    expect(new TextDecoder().decode(helperEntry?.data)).toContain('./deep-456.js')
+  })
+
+  it('AT2: fails closed with chunk path and failure reason on HTTP 404 or network error', async () => {
+    const encoder = new TextEncoder()
+    mountBuiltClassicPage('./assets/index-main.js')
+
+    // Direct chunk HTTP 404
+    stubAssetFetch(
+      new Map<string, Uint8Array | Response>([
+        [
+          `${BASE_PAGE_DIR}assets/index-main.js`,
+          encoder.encode('export const go = () => import(`./xlsx-cZ7Uy3Ap.js`);'),
+        ],
+        [
+          `${BASE_PAGE_DIR}assets/xlsx-cZ7Uy3Ap.js`,
+          new Response('missing', { status: 404, statusText: 'Not Found' }),
+        ],
+      ]),
+    )
+    await expect(
+      bakeCurrentPageStackZip({
+        spec: { version: 1, meta: { id: 'orders', title: 'Orders' } },
+        title: 'Orders',
+        version: '0.4.0',
+      }),
+    ).rejects.toThrow(/assets\/xlsx-cZ7Uy3Ap\.js.*404|404.*assets\/xlsx-cZ7Uy3Ap\.js/i)
+
+    // Transitive chunk network rejection
+    stubAssetFetch(
+      new Map<string, Uint8Array | Error>([
+        [
+          `${BASE_PAGE_DIR}assets/index-main.js`,
+          encoder.encode('export const go = () => import(`./xlsx-cZ7Uy3Ap.js`);'),
+        ],
+        [
+          `${BASE_PAGE_DIR}assets/xlsx-cZ7Uy3Ap.js`,
+          encoder.encode("import './helper-123.js'; export const ok = true;"),
+        ],
+        [`${BASE_PAGE_DIR}assets/helper-123.js`, new TypeError('Failed to fetch')],
+      ]),
+    )
+    await expect(
+      bakeCurrentPageStackZip({
+        spec: { version: 1, meta: { id: 'orders', title: 'Orders' } },
+        title: 'Orders',
+        version: '0.4.0',
+      }),
+    ).rejects.toThrow(/assets\/helper-123\.js.*Failed to fetch/i)
+  })
+
+  it('AT3: extracts a browser-baked Classic Page ZIP and executes Excel export cleanly from its packaged xlsx chunk', async () => {
+    const encoder = new TextEncoder()
+    const xlsxChunkBytes = resolveInstalledXlsxEsmBytes()
+    mountBuiltClassicPage('./assets/index-main.js')
+
+    const entryBundleSource = `
+export async function exportOrdersXlsx(rows) {
+  const sheetJs = await import(\`./xlsx-cZ7Uy3Ap.js\`);
+  const aoa = [
+    [{ t: 's', v: 'Order', z: '@' }, { t: 's', v: 'Customer', z: '@' }],
+    ...rows.map((row) => [
+      { t: 's', v: String(row.order), z: '@' },
+      { t: 's', v: String(row.customer), z: '@' },
+    ]),
+  ];
+  const sheet = sheetJs.utils.aoa_to_sheet(aoa);
+  const workbook = sheetJs.utils.book_new();
+  sheetJs.utils.book_append_sheet(workbook, sheet, 'Orders');
+  return new Uint8Array(sheetJs.write(workbook, { type: 'array', bookType: 'xlsx' }));
+}
+`
+    stubAssetFetch(
+      new Map<string, Uint8Array>([
+        [`${BASE_PAGE_DIR}assets/index-main.js`, encoder.encode(entryBundleSource)],
+        [`${BASE_PAGE_DIR}assets/xlsx-cZ7Uy3Ap.js`, xlsxChunkBytes],
+        [`${BASE_PAGE_DIR}favicon.svg`, encoder.encode('<svg/>')],
+      ]),
+    )
+
+    const baked = await bakeCurrentPageStackZip({
+      spec: { version: 1, meta: { id: 'orders', title: 'Orders' } },
+      title: 'Orders',
+      version: '0.4.0',
+    })
+    expect(baked).toBeDefined()
+    expect(baked?.files).toContain('assets/xlsx-cZ7Uy3Ap.js')
+
+    const extractedDir = mkdtempSync(join(tmpdir(), 'browser-zip-xlsx-'))
+    try {
+      const entries = readZipEntries(baked?.bytes ?? new Uint8Array())
+      for (const entry of entries) {
+        const dest = join(extractedDir, entry.path)
+        mkdirSync(dirname(dest), { recursive: true })
+        writeFileSync(dest, entry.data)
+      }
+      writeFileSync(join(extractedDir, 'package.json'), JSON.stringify({ type: 'module' }))
+
+      const entryModuleUrl = pathToFileURL(join(extractedDir, 'assets/index-main.js')).href
+      const outXlsxPath = join(extractedDir, 'exported.xlsx')
+      const runnerScript = [
+        "import { writeFileSync } from 'node:fs';",
+        `const mod = await import(${JSON.stringify(entryModuleUrl)});`,
+        `const bytes = await mod.exportOrdersXlsx([{ order: '000421', customer: 'Acme Industrial' }]);`,
+        `writeFileSync(${JSON.stringify(outXlsxPath)}, bytes);`,
+      ].join('\n')
+      execFileSync(process.execPath, ['--input-type=module', '-e', runnerScript], {
+        cwd: extractedDir,
+      })
+
+      const workbookBytes = new Uint8Array(readFileSync(outXlsxPath))
+      expect(workbookBytes[0]).toBe(0x50)
+      expect(workbookBytes[1]).toBe(0x4b)
+
+      const parsedWorkbook = XLSX.read(workbookBytes, { type: 'array' })
+      expect(parsedWorkbook.SheetNames).toEqual(['Orders'])
+      const ordersSheet = parsedWorkbook.Sheets['Orders']
+      expect(ordersSheet).toBeDefined()
+      expect(XLSX.utils.sheet_to_json(ordersSheet!, { header: 1 })).toEqual([
+        ['Order', 'Customer'],
+        ['000421', 'Acme Industrial'],
+      ])
+    } finally {
+      rmSync(extractedDir, { recursive: true, force: true })
+    }
+  })
+
+  it('AT4: discovers both xlsx and script-runner chunks in built Studio bundle without matching own regex or root stack.js', async () => {
+    const encoder = new TextEncoder()
+    const repoRoot = resolve(import.meta.dirname, '../../..')
+    const studioAssetsDir = join(repoRoot, 'apps/studio/dist/assets')
+    const studioFiles = existsSync(studioAssetsDir) ? readdirSync(studioAssetsDir) : []
+    const realIndexName = studioFiles.find((name) => /^index-[^/]+\.js$/.test(name))
+    const realXlsxName = studioFiles.find((name) => /^xlsx-[^/]+\.js$/.test(name))
+    const realScriptRunnerName = studioFiles.find((name) => /^script-runner-[^/]+\.js$/.test(name))
+
+    const entryName = realIndexName ?? 'index-D9DO6h_A.js'
+    const xlsxName = realXlsxName ?? 'xlsx-cZ7Uy3Ap.js'
+    const scriptRunnerName = realScriptRunnerName ?? 'script-runner-7EZpqJ4Z.js'
+    const ownSource = readFileSync(join(import.meta.dirname, 'browser-zip.ts'), 'utf8')
+    expect(extractRelativeJsChunkRefs(ownSource)).toEqual([])
+
+    const entrySource =
+      realIndexName !== undefined
+        ? readFileSync(join(studioAssetsDir, realIndexName), 'utf8')
+        : [
+            ownSource,
+            `async function rEe(){let r=await t4(()=>import(\`./${xlsxName}\`),[],import.meta.url);return r}`,
+            `async function sEe(){let{runStackScript:e}=await import(\`./${scriptRunnerName}\`);return e}`,
+            '<script src="./stack.js"></script>',
+          ].join('\n')
+
+    const extractedRefs = extractRelativeJsChunkRefs(entrySource)
+    expect(extractedRefs).toContain(`./${xlsxName}`)
+    expect(extractedRefs).toContain(`./${scriptRunnerName}`)
+    expect(extractedRefs).not.toContain('./stack.js')
+    expect(extractedRefs).not.toContain('./trust-manifest.js')
+    expect([...extractedRefs].sort()).toEqual([`./${scriptRunnerName}`, `./${xlsxName}`].sort())
+
+    mountBuiltClassicPage(`./assets/${entryName}`)
+    const routes = new Map<string, Uint8Array>([
+      [`${BASE_PAGE_DIR}assets/${entryName}`, encoder.encode(entrySource)],
+      [`${BASE_PAGE_DIR}assets/${xlsxName}`, encoder.encode('export const xlsx = true;')],
+      [
+        `${BASE_PAGE_DIR}assets/${scriptRunnerName}`,
+        encoder.encode(`import { a } from"./${entryName}"; export const run = () => a;`),
+      ],
+      [`${BASE_PAGE_DIR}favicon.svg`, encoder.encode('<svg/>')],
+    ])
+    const requested = stubAssetFetch(routes)
+
+    const baked = await bakeCurrentPageStackZip({
+      spec: { version: 1, meta: { id: 'studio-check', title: 'Studio Check' } },
+      title: 'Studio Check',
+      version: '0.4.0',
+    })
+    expect(baked).toBeDefined()
+    expect(baked?.files).toContain(`assets/${xlsxName}`)
+    expect(baked?.files).toContain(`assets/${scriptRunnerName}`)
+    expect(baked?.files).not.toContain('assets/stack.js')
+    expect(requested.filter((url) => url.includes('/assets/')).sort()).toEqual(
+      [
+        `${BASE_PAGE_DIR}assets/${entryName}`,
+        `${BASE_PAGE_DIR}assets/${scriptRunnerName}`,
+        `${BASE_PAGE_DIR}assets/${xlsxName}`,
+      ].sort(),
+    )
+  })
 })

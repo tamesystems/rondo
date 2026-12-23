@@ -246,40 +246,118 @@ export async function bakeStackClassicPageZip(
   return { bytes, files }
 }
 
-function specHasScripts(spec: unknown): boolean {
-  if (typeof spec !== 'object' || spec === null || !('scripts' in spec)) {
-    return false
+const ROOT_GENERATED_SCRIPTS: ReadonlySet<string> = new Set(['stack.js', CLASSIC_PAGE_TRUST_FILE])
+
+const RELATIVE_JS_CHUNK_IMPORT_RE =
+  /(?<![.$\w])(?:import\s*\(\s*|import\s*|from\s*)(["'`])(\.\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.js)\1/g
+
+/**
+ * Extracts deduplicated relative JS chunk specifiers referenced by static or dynamic ESM
+ * imports and re-exports in a built bundle, excluding root-generated Classic Page scripts.
+ */
+export function extractRelativeJsChunkRefs(source: string): string[] {
+  const refs: string[] = []
+  const seen = new Set<string>()
+  for (const match of source.matchAll(RELATIVE_JS_CHUNK_IMPORT_RE)) {
+    const specifier = match[2]
+    if (specifier === undefined || seen.has(specifier)) {
+      continue
+    }
+    const fileName = specifier.slice(specifier.lastIndexOf('/') + 1)
+    if (ROOT_GENERATED_SCRIPTS.has(fileName)) {
+      continue
+    }
+    seen.add(specifier)
+    refs.push(specifier)
   }
-  const scripts = (spec as { scripts?: unknown }).scripts
-  return (
-    typeof scripts === 'object' &&
-    scripts !== null &&
-    Object.keys(scripts as Record<string, unknown>).length > 0
-  )
+  return refs
 }
 
-async function fetchOptionalScriptChunk(
-  bundleBytes: Uint8Array,
-  spec: unknown,
-): Promise<BrowserZipEntry | undefined> {
-  if (!specHasScripts(spec)) {
-    return undefined
+function resolveRelativeAssetPath(fromAssetPath: string, relativeSpecifier: string): string {
+  const dirEnd = fromAssetPath.lastIndexOf('/')
+  const dirPrefix = dirEnd >= 0 ? fromAssetPath.slice(0, dirEnd + 1) : ''
+  return `${dirPrefix}${relativeSpecifier.slice(2)}`
+}
+
+async function fetchRuntimeChunk(chunkPath: string, chunkUrl: string): Promise<BrowserZipEntry> {
+  let response: Response
+  try {
+    response = await fetch(chunkUrl)
+  } catch (cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause)
+    throw new Error(`Could not fetch runtime chunk "${chunkPath}": ${reason}.`, { cause })
   }
-  const bundleText = new TextDecoder().decode(bundleBytes)
-  const chunkMatch = /"\.\/(script-runner-[A-Za-z0-9_-]+\.js)"/.exec(bundleText)
-  if (chunkMatch?.[1] === undefined) {
-    return undefined
+  if (!response.ok) {
+    const detail = response.statusText
+      ? `HTTP ${response.status} ${response.statusText}`
+      : `HTTP ${response.status}`
+    throw new Error(`Could not fetch runtime chunk "${chunkPath}" (${detail}).`)
   }
-  const chunkPath = `assets/${chunkMatch[1]}`
-  const chunkRes = await fetch(new URL(`./${chunkPath}`, document.baseURI).href)
-  return chunkRes.ok
-    ? { path: chunkPath, data: new Uint8Array(await chunkRes.arrayBuffer()) }
-    : undefined
+  try {
+    return { path: chunkPath, data: new Uint8Array(await response.arrayBuffer()) }
+  } catch (cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause)
+    throw new Error(`Could not read runtime chunk "${chunkPath}": ${reason}.`, { cause })
+  }
+}
+
+interface RuntimeChunkTarget {
+  readonly path: string
+  readonly url: string
+}
+
+function collectNewChunkTargets(
+  chunkPath: string,
+  chunkUrl: string,
+  source: string,
+  visited: Set<string>,
+): RuntimeChunkTarget[] {
+  const targets: RuntimeChunkTarget[] = []
+  for (const ref of extractRelativeJsChunkRefs(source)) {
+    const nextPath = resolveRelativeAssetPath(chunkPath, ref)
+    if (!visited.has(nextPath)) {
+      visited.add(nextPath)
+      targets.push({ path: nextPath, url: new URL(ref, chunkUrl).href })
+    }
+  }
+  return targets
+}
+
+async function collectTransitiveRuntimeChunks(
+  entryPath: string,
+  entryUrl: string,
+  entryBytes: Uint8Array,
+): Promise<BrowserZipEntry[]> {
+  const decoder = new TextDecoder()
+  const entries: BrowserZipEntry[] = [{ path: entryPath, data: entryBytes }]
+  const visited = new Set<string>([entryPath])
+  let frontier: { readonly path: string; readonly url: string; readonly bytes: Uint8Array }[] = [
+    { path: entryPath, url: entryUrl, bytes: entryBytes },
+  ]
+  while (frontier.length > 0) {
+    const pending = frontier.flatMap((chunk) =>
+      collectNewChunkTargets(chunk.path, chunk.url, decoder.decode(chunk.bytes), visited),
+    )
+    if (pending.length === 0) {
+      break
+    }
+    const fetched = await Promise.all(
+      pending.map(async (item) => ({
+        entry: await fetchRuntimeChunk(item.path, item.url),
+        url: item.url,
+      })),
+    )
+    frontier = fetched.map(({ entry, url }) => {
+      entries.push(entry)
+      return { path: entry.path, url, bytes: entry.data }
+    })
+  }
+  return entries
 }
 
 /**
- * Inspects the currently running built Classic Page to collect its `./assets/*.js` runtime and
- * `./favicon.svg`, then bakes a standalone `.zip` for the given Stack directly in the browser.
+ * Inspects the currently running built Classic Page to collect its `./assets/*.js` runtime graph
+ * and `./favicon.svg`, then bakes a standalone `.zip` for the given Stack directly in the browser.
  * Returns `undefined` in unbundled `vp dev` mode where no built `./assets/` script exists.
  */
 export async function bakeCurrentPageStackZip(options: {
@@ -295,20 +373,18 @@ export async function bakeCurrentPageStackZip(options: {
   if (builtScript === undefined) {
     return undefined
   }
-  const entryScriptPath = (builtScript.getAttribute('src') ?? '').replace(/^\.\//, '')
-  const [bundleRes, iconRes] = await Promise.all([
-    fetch(builtScript.src),
+  const rawSrc = builtScript.getAttribute('src') ?? ''
+  const entryScriptPath = rawSrc.replace(/^\.?\//, '')
+  const entryScriptUrl = new URL(builtScript.src || rawSrc, document.baseURI).href
+  const [entryChunk, iconRes] = await Promise.all([
+    fetchRuntimeChunk(entryScriptPath, entryScriptUrl),
     fetch(new URL('./favicon.svg', document.baseURI).href).catch(() => undefined),
   ])
-  if (!bundleRes.ok) {
-    throw new Error(`Could not read runtime bundle (${bundleRes.status}).`)
-  }
-  const bundleBytes = new Uint8Array(await bundleRes.arrayBuffer())
-  const extraAssets: BrowserZipEntry[] = [{ path: entryScriptPath, data: bundleBytes }]
-  const scriptChunk = await fetchOptionalScriptChunk(bundleBytes, options.spec)
-  if (scriptChunk !== undefined) {
-    extraAssets.push(scriptChunk)
-  }
+  const extraAssets = await collectTransitiveRuntimeChunks(
+    entryScriptPath,
+    entryScriptUrl,
+    entryChunk.data,
+  )
   if (iconRes?.ok) {
     extraAssets.push({ path: 'favicon.svg', data: new Uint8Array(await iconRes.arrayBuffer()) })
   }
