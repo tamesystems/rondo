@@ -374,7 +374,7 @@ describe('R12 slice 3 draft safety', () => {
     vi.spyOn(globalThis.localStorage, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError')
     })
-    clickButton(container, 'Save Draft')
+    clickButton(container, 'Save draft')
     await flushMicrotasks()
     root.flush()
 

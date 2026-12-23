@@ -520,10 +520,6 @@ class FakeOrchestratorPage extends FakePageBase {
   }
 
   override async waitForText(text: string, _label: string): Promise<void> {
-    if (text === 'Export Git review bundle') {
-      this.texts.push(text)
-      return
-    }
     if (text === 'Started download of Git review bundle') {
       if (this.#options.missingNotice !== true) {
         this.texts.push(text)
@@ -536,6 +532,10 @@ class FakeOrchestratorPage extends FakePageBase {
   }
 
   override async clickButton(label: string): Promise<void> {
+    if (label === 'More') {
+      this.texts.push('Export Git review bundle')
+      return
+    }
     if (label !== 'Export Git review bundle') {
       throw new Error(`Unexpected click "${label}"`)
     }

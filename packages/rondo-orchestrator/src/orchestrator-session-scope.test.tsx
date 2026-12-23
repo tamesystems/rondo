@@ -220,7 +220,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     root.flush()
     expect(container.textContent).toContain('1 local change')
 
-    clickButton(container, 'Save Draft')
+    clickButton(container, 'Save draft')
     await flushMicrotasks()
     root.flush()
 
@@ -372,6 +372,8 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     root.flush()
     expect(container.textContent).toContain('Client A studio load failed')
 
+    clickButton(container, 'More')
+    await flushMicrotasks()
     clickButton(container, 'Export Git review bundle')
     await flushMicrotasks()
     root.flush()
@@ -700,7 +702,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     clickButton(container, '+ Rule')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Save Draft')
+    clickButton(container, 'Save draft')
     await flushMicrotasks()
     root.flush()
 

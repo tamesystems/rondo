@@ -222,6 +222,9 @@ it.each(['Export Git review bundle', 'Export saved draft'])(
     vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
       throw new Error('blocked')
     })
+    if (label === 'Export Git review bundle') {
+      await ui.click('More')
+    }
     await ui.click(label)
     expect(ui.notices()).toContain('Could not export')
     expect(ui.notices()).not.toMatch(/Exported|Started/)
@@ -233,6 +236,7 @@ it('removes the link and reports a failed download click', async () => {
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {
     throw new Error('blocked')
   })
+  await ui.click('More')
   await ui.click('Export Git review bundle')
   expect(ui.notices()).toContain('Could not export')
   expect(document.querySelector('a[download]')).toBeNull()
@@ -248,22 +252,26 @@ it('reports export callback failures for both actions', async () => {
       throw new Error('blocked')
     })
   const ui = await mount({ onExportGitBundle: save })
+  await ui.click('More')
   await ui.click('Export Git review bundle')
   expect(ui.notices()).toContain('Could not export Git review bundle')
   await ui.click('Export saved draft')
   expect(ui.notices()).toContain('Could not export saved draft')
   expect(ui.notices()).toContain('Storage full')
+  await ui.click('More')
   await ui.click('Export Git review bundle')
   expect(ui.notices()).toContain('Could not export Git review bundle')
 })
 
 it('describes the actual files for orchestration and component exports', async () => {
   const ui = await mount({ onExportGitBundle: () => true })
+  await ui.click('More')
   await ui.click('Export Git review bundle')
   expect(ui.notices()).toContain(
     'metadata, Mermaid flowchart, XState v6 JSON, dependencies, and lint report',
   )
   await ui.click('Open component')
+  await ui.click('More')
   await ui.click('Export Git review bundle')
   expect(ui.notices()).toContain('native metadata, manifest, dependencies, and wire diffs')
   expect(ui.notices()).not.toMatch(/Mermaid|XState|lint report/)
@@ -299,6 +307,7 @@ it('reports a rejected component export', async () => {
     },
   })
   await ui.click('Open component')
+  await ui.click('More')
   await ui.click('Export Git review bundle')
   expect(ui.notices()).toContain('Could not export Git review bundle')
   expect(ui.notices()).not.toContain('Exported')
@@ -307,6 +316,7 @@ it('reports a rejected component export', async () => {
 it('reports browser download startup and removes the temporary anchor', async () => {
   const ui = await mount()
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  await ui.click('More')
   await ui.click('Export Git review bundle')
   expect(click).toHaveBeenCalledOnce()
   expect(ui.notices()).toContain('Started download of Git review bundle')

@@ -148,6 +148,147 @@ describe('<OrchestratorStudio />', () => {
     globalThis.localStorage?.clear()
   })
 
+  async function mountCatalog(environment = 'JDV920', canWrite = true, live = true, create = true) {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    const base = createOfflineStudioClient()
+    const client: StudioReadClient = {
+      ...base,
+      environment,
+      mode: live ? 'live' : 'offline',
+      async getActionSecurity(type) {
+        return { ...(await base.getActionSecurity(type)), createAuthority: create }
+      },
+    }
+    const writer = createOfflineStudioWriteClient(environment)
+    const saveUdo = vi.spyOn(writer, 'saveUdo')
+    root.render(
+      <OrchestratorStudio
+        studioClient={client}
+        studioWriteClient={{ ...writer, canWriteInEnvironment: canWrite }}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+    return { container, saveUdo }
+  }
+
+  it('opens a blank DV service from the catalog and adopts the assigned ID after one save', async () => {
+    const { container, saveUdo } = await mountCatalog()
+    clickButton(container, 'Impact', 'tab')
+    await flushMicrotasks()
+    clickExact(container.querySelector<HTMLElement>('#orch-catalog-sidebar')!, '+ New')
+    await flushMicrotasks()
+    expect(container.textContent).toContain('No steps yet')
+    expect(findExact(container, 'Add the first step')).toBeDefined()
+    expect(container.querySelectorAll('[data-step-id]')).toHaveLength(0)
+    expect(saveUdo).not.toHaveBeenCalled()
+    const name = container.querySelector<HTMLInputElement>('#orch-new-name')!
+    name.value = 'ZZ_DV_Transfer'
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushMicrotasks()
+    expect(name.value).toBe('ZZ_DV_Transfer')
+    const save = findExact(container, 'Save to Studio')!
+    save.click()
+    save.click()
+    await flushMicrotasks()
+    expect(saveUdo).toHaveBeenCalledTimes(1)
+    expect(saveUdo.mock.calls[0]?.slice(0, 2)).toMatchObject([
+      'ORCH',
+      { omwObjectName: '', name: name.value, steps: [], rawSnapshot: { name: name.value } },
+    ])
+    const saved = await saveUdo.mock.results[0]!.value
+    expect(saved.omwObjectName).not.toBe('')
+    expect(container.textContent).toContain(saved.omwObjectName)
+    expect(findExact(container, 'Save to Studio')).toBeUndefined()
+  })
+
+  it('keeps the selected catalog document when a creation reply arrives late', async () => {
+    const { container, saveUdo } = await mountCatalog()
+    const pending = Promise.withResolvers<StudioWriteResult>()
+    saveUdo.mockReturnValueOnce(pending.promise)
+    clickExact(container, '+ New')
+    await flushMicrotasks()
+    expect(findExact(container, 'Save to Studio')?.disabled).toBe(true)
+    const name = container.querySelector<HTMLInputElement>('#orch-new-name')!
+    name.value = 'ZZ_DV_Late'
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushMicrotasks()
+    clickExact(container, 'Save to Studio')
+    await flushMicrotasks()
+    expect(saveUdo).toHaveBeenCalledTimes(1)
+    clickButton(container, 'ORCH_260101001')
+    await flushMicrotasks()
+    pending.resolve({
+      omwObjectName: 'ORCH_LATE',
+      newFingerprint: 'late',
+      lifecycle: 'personal',
+      message: 'Saved ORCH_LATE',
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('header h2')?.textContent).toBe('ORCH_InventoryTransfer')
+    expect(container.textContent).not.toContain('ORCH_LATE')
+  })
+
+  it('keeps an unconfirmed creation behind operator reconciliation', async () => {
+    const { container, saveUdo } = await mountCatalog()
+    saveUdo.mockRejectedValueOnce(new Error('Connection lost'))
+    clickExact(container, '+ New')
+    await flushMicrotasks()
+    const name = container.querySelector<HTMLInputElement>('#orch-new-name')!
+    name.value = 'ZZ_DV_Pending'
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushMicrotasks()
+    clickExact(container, 'Save to Studio')
+    await flushMicrotasks()
+    expect(container.textContent).toContain(
+      'Save not confirmed. Check JD Edwards and review Lifecycle and publishing.',
+    )
+    clickExact(container, 'Save to Studio')
+    await flushMicrotasks()
+    expect(saveUdo).toHaveBeenCalledTimes(1)
+    clickExact(container, 'Lifecycle and publishing')
+    await flushMicrotasks()
+    expect(container.textContent).toContain('I checked JD Edwards: change not applied')
+  })
+
+  it.each<[string, boolean, boolean, boolean]>([
+    ['JDV920', false, true, true],
+    ['JDV920', true, false, true],
+    ['JPY920', false, true, true],
+    ['JPD920', false, true, true],
+    ['JPD920', true, true, true],
+    ['JDV920', true, true, false],
+  ])('blocks new services in %s (write %s, live %s, create %s)', async (...args) => {
+    const { container, saveUdo } = await mountCatalog(...args)
+    const sidebar = container.querySelector<HTMLElement>('#orch-catalog-sidebar')!
+    expect(sidebar.textContent).toContain('Catalog')
+    expect(findExact(sidebar, '+ New')).toBeUndefined()
+    expect(saveUdo).not.toHaveBeenCalled()
+  })
+
+  it('keeps secondary actions behind More and restores keyboard focus on Escape at 640px', async () => {
+    window.innerWidth = 640
+    const { container } = await mountCatalog()
+    await addRuleStep(container)
+    expect(findExact(container, 'Export Git review bundle')).toBeUndefined()
+    expect(findExact(container, 'Reset draft')).toBeUndefined()
+    clickExact(container, 'More')
+    await flushMicrotasks()
+    expect(findExact(container, 'More')?.getAttribute('aria-expanded')).toBe('true')
+    expect(findExact(container, 'Export Git review bundle')).toBeDefined()
+    const reset = findExact(container, 'Reset draft')!
+    reset.focus()
+    reset.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushMicrotasks()
+    expect(document.activeElement).toBe(findExact(container, 'More'))
+    expect(findExact(container, 'Reset draft')).toBeUndefined()
+    expect(undoButton(container).disabled).toBe(false)
+  })
+
   it('labels sandbox catalog and dependency reads as sample data', async () => {
     const client = createOfflineStudioClient()
     const tree = await readStudioComponentTree(client, 'orchestration')
@@ -482,8 +623,10 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     expect(container.textContent).toContain('Scheduled jobs')
 
-    // Click Create Stack App handoff
-    clickButton(container, 'Create Stack App')
+    // Click Create stack app handoff
+    clickButton(container, 'More')
+    await flushMicrotasks()
+    clickButton(container, 'Create stack app')
     expect(onCreateStack).toHaveBeenCalledTimes(1)
   })
 
@@ -939,6 +1082,8 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).toContain('1 local change')
 
     // Export Git review bundle
+    clickExact(container, 'More')
+    await flushMicrotasks()
     const exportBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Export Git review bundle'),
     )
@@ -1600,8 +1745,10 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).not.toContain('Baseline conflict')
     expect(container.textContent).toContain('1 local change')
 
-    // Click "Reset Draft" -> edits clear back to server baseline
-    clickButton(container, 'Reset Draft')
+    // Click "Reset draft" -> edits clear back to server baseline
+    clickButton(container, 'More')
+    await flushMicrotasks()
+    clickButton(container, 'Reset draft')
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).not.toContain('1 local change')
@@ -1849,7 +1996,7 @@ describe('OrchestratorStudio CAS draft persistence', () => {
     clickButton(containerA, '+ Report')
     await flushMicrotasks()
     rootA.flush()
-    clickButton(containerA, 'Save Draft')
+    clickButton(containerA, 'Save draft')
     await flushMicrotasks()
     rootA.flush()
 
@@ -1858,13 +2005,13 @@ describe('OrchestratorStudio CAS draft persistence', () => {
     expect(afterA).not.toBeNull()
     expect(afterA?.value).toContain('New Report Step')
 
-    // Tab B edits with stale revision (null) and attempts Save Draft -> CAS conflict, Tab A's draft preserved
+    // Tab B edits with stale revision (null) and attempts Save draft -> CAS conflict, Tab A's draft preserved
     clickButton(containerB, 'Add Step')
     await flushMicrotasks()
     clickButton(containerB, '+ Rule')
     await flushMicrotasks()
     rootB.flush()
-    clickButton(containerB, 'Save Draft')
+    clickButton(containerB, 'Save draft')
     await flushMicrotasks()
     rootB.flush()
 
@@ -1880,7 +2027,7 @@ describe('OrchestratorStudio CAS draft persistence', () => {
     clickButton(containerA, '+ Rule')
     await flushMicrotasks()
     rootA.flush()
-    clickButton(containerA, 'Save Draft')
+    clickButton(containerA, 'Save draft')
     await flushMicrotasks()
     rootA.flush()
 
@@ -1896,7 +2043,7 @@ describe('OrchestratorStudio CAS draft persistence', () => {
     const scope = offlineFirstScope(first.omwObjectName)
     const storageKey = buildScopedDraftStorageKey(scope)
 
-    // Path 1: Clear corrupt draft via Reset Draft using its CAS revision
+    // Path 1: Clear corrupt draft via Reset draft using its CAS revision
     const kvReset = createMemoryCasKv()
     const seededReset = kvReset.seedRaw(storageKey, '{corrupt-json')
     const resetSpy = spyCasKv(kvReset)
@@ -1914,7 +2061,9 @@ describe('OrchestratorStudio CAS draft persistence', () => {
     expect(containerReset.textContent).toContain('Saved local draft could not be loaded')
     expect(containerReset.textContent).toContain('JSON is malformed')
 
-    clickButton(containerReset, 'Reset Draft')
+    clickButton(containerReset, 'More')
+    await flushMicrotasks()
+    clickButton(containerReset, 'Reset draft')
     await flushMicrotasks()
     rootReset.flush()
 
@@ -1928,7 +2077,7 @@ describe('OrchestratorStudio CAS draft persistence', () => {
     expect(kvReset.snapshotRaw(storageKey)).toBeNull()
     expect(containerReset.textContent).not.toContain('Saved local draft could not be loaded')
 
-    // Path 2: Overwrite corrupt draft via Save Draft using its CAS revision
+    // Path 2: Overwrite corrupt draft via Save draft using its CAS revision
     const kvOverwrite = createMemoryCasKv()
     const seededOverwrite = kvOverwrite.seedRaw(storageKey, '{also-corrupt')
     const overwriteSpy = spyCasKv(kvOverwrite)
@@ -1954,7 +2103,7 @@ describe('OrchestratorStudio CAS draft persistence', () => {
     clickButton(containerOverwrite, '+ Rule')
     await flushMicrotasks()
     rootOverwrite.flush()
-    clickButton(containerOverwrite, 'Save Draft')
+    clickButton(containerOverwrite, 'Save draft')
     await flushMicrotasks()
     rootOverwrite.flush()
 
@@ -2056,13 +2205,13 @@ describe('OrchestratorStudio CAS draft persistence', () => {
     root.flush()
     await settle()
 
-    // 1. Save Draft (null -> rev1)
+    // 1. Save draft (null -> rev1)
     clickButton(container, 'Add Step')
     await flushMicrotasks()
     clickButton(container, '+ Report')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Save Draft')
+    clickButton(container, 'Save draft')
     await flushMicrotasks()
     root.flush()
     const rev1 = casCalls[0]!.committedRevision
@@ -2117,7 +2266,7 @@ describe('OrchestratorStudio CAS draft persistence', () => {
     clickButton(container, '+ Rule')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Save Draft')
+    clickButton(container, 'Save draft')
     await flushMicrotasks()
     root.flush()
     const rev5 = casCalls[4]!.committedRevision

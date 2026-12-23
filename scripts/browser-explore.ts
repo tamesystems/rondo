@@ -220,7 +220,7 @@ function performRandomAction(doc, win) {
     if (txt === '' || SKIP_LABELS.some((skip) => txt.includes(skip))) return false
     if (START_MODE === 'orchestrator') {
       if (el.getAttribute('role') === 'tab' && /^(Run|Design|JSON)$/i.test(txt)) return false
-      if (txt.includes('Create Stack App') || txt.includes('Connect AIS')) return false
+      if (/Create stack app/i.test(txt) || txt.includes('Connect AIS')) return false
     }
     return true
   })
@@ -276,7 +276,7 @@ async function run() {
     if (sandboxBtn) {
       sandboxBtn.click()
       await until(
-        () => frame.contentDocument?.body?.innerText?.includes('Export Git review bundle'),
+        () => frame.contentDocument?.body?.innerText?.includes('Lifecycle and publishing'),
         'orchestrator sandbox mount',
       )
     }

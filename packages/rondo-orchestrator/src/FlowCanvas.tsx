@@ -1792,7 +1792,6 @@ function renderFlowStage(
             </span>
           )
         })}
-        {renderEmptyFlow(tree, boxesByRef, ctx)}
         <div style={{ position: 'absolute', inset: '0' }}>
           <div
             data-flow-stage-list="true"
@@ -1815,6 +1814,7 @@ function renderFlowStage(
             })}
           </div>
         </div>
+        {renderEmptyFlow(tree, boxesByRef, ctx)}
         {renderStageInsertSlots(tree, boxesByRef, ctx)}
       </div>
     </>

@@ -10,7 +10,13 @@ import {
   type LatestTracker,
   type ResourceCache,
 } from '@tamesystems/rondo-host'
-import { createKeyValueCasKv, type CasKv, type StackSpec } from '@tamesystems/rondo-stacks/core'
+import {
+  runStudioDurableIntent,
+  studioScopeKey,
+  createKeyValueCasKv,
+  type CasKv,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks/core'
 import {
   Banner,
   Button,
@@ -106,6 +112,7 @@ import { FlowCanvas, readOnlyStepKeys } from './FlowCanvas.tsx'
 import { buildFlowTree, flowTreeLane, type Slot } from './flow-tree.ts'
 import { analyzeFullStackGraph } from './fullstack-graph.ts'
 import {
+  computeSourceFingerprint,
   STEP_KIND_TABLE,
   getStepKindSpec,
   lintOrchestrationDocument,
@@ -187,6 +194,9 @@ import {
 } from './studio-client.ts'
 import {
   createOfflineStudioWriteClient,
+  isWriteAllowedEnvironment,
+  StudioConflictError,
+  type StudioWriteResult,
   type StudioWriteClient,
   type StudioWritePolicy,
 } from './studio-write-client.ts'
@@ -349,6 +359,7 @@ interface ConnectionScope {
   currentCatalogItem?: UdoCatalogItem | undefined
   catalogCoverage: Map<StudioComponentId, StudioReadCoverage>
   dependencyCoverage?: StudioReadCoverage | undefined
+  creating?: boolean
   loadingCatalog: boolean
   loadingItem: boolean
   udoLoad: LatestTracker
@@ -1077,7 +1088,7 @@ async function finishLoadedSingleUdo(
   } else if (res.status === 'corrupt') {
     st.draftRevision = res.revision
     st.corruptDraftReason = res.reason
-    const detail = `${res.reason} Use Save Draft to overwrite it or Reset Draft to clear it.`
+    const detail = `${res.reason} Use Save draft to overwrite it or Reset draft to clear it.`
     st.notice = { tone: 'warning', headline: 'Saved local draft could not be loaded', detail }
   } else if (res.status === 'err') {
     st.notice = { tone: 'warning', headline: 'Could not read local draft', detail: res.detail }
@@ -1129,6 +1140,16 @@ async function loadSelectedUdo(
   st.schemaPeek = undefined
   st.stepLiveSync = undefined
   st.stepLiveSyncLoad.cancel()
+  if (item === NEW_SERVICE) {
+    st.navTrail = []
+    st.loadingItem = false
+    st.dependencyCoverage = undefined
+    st.catalogCollapsed ||= isNarrow(st)
+    dispatchChrome(st, { type: 'RESET_FOR_UDO' })
+    applyLoadedSingleUdo(st, item, NEW_SERVICE, [], undefined)
+    onRender()
+    return
+  }
   const isLoadCurrent = () =>
     st.isAlive() &&
     st.udoLoad.isCurrent(seq) &&
@@ -1990,7 +2011,125 @@ function renderProductCodeFilter(
   )
 }
 
+const NEW_SERVICE: UdoCatalogItem & StudioSingleUdoResponse = {
+  metaData: { name: '', orchestrationSteps: [] },
+  rawEnvelope: {},
+  componentId: 'orchestration',
+  udoType: 'ORCH',
+  omwObjectName: '',
+  lifecycle: 'personal',
+  name: '',
+  description: '',
+  productCode: '55',
+  group: '',
+}
+
+function canCreateService(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  writer: StudioWriteClient,
+) {
+  return (
+    client.mode === 'live' &&
+    writer.canWriteInEnvironment &&
+    isWriteAllowedEnvironment(client.environment) &&
+    client.environment.trim().toUpperCase() === writer.environment.trim().toUpperCase() &&
+    st.securityState === 'ready' &&
+    st.security?.udoType === 'ORCH' &&
+    st.security.objectTypeEnabled &&
+    st.security.createAuthority
+  )
+}
+
+function canSaveNew({ st, client, writeClient, doc }: DocumentActionOptions) {
+  return (
+    !st.creating &&
+    st.currentCatalogItem === NEW_SERVICE &&
+    st.doc === doc &&
+    doc.server.omwObjectName === '' &&
+    workbenchDocumentIdentity(doc).name.trim() !== '' &&
+    canCreateService(st, client, writeClient)
+  )
+}
+
+async function saveNewService(options: DocumentActionOptions) {
+  const { st, client, writeClient: writer, onRender, doc } = options
+  if (doc.family !== 'orchestration' || !canSaveNew(options)) {
+    return
+  }
+  const name = workbenchDocumentIdentity(doc).name.trim()
+  const ticket = captureDocumentTicket(st)
+  const snapshot = { ...currentWireSnapshot(doc), name }
+  const draft = { ...viewOrchestrationDraft(doc), name, rawSnapshot: snapshot }
+  const kind = 'studioLifecycleWrite'
+  const environment = writer.environment
+  const { endpoint, username } = client
+  const targetId = doc.server.omwObjectName
+  st.creating = true
+  onRender()
+  try {
+    // Share the blank object's scope with Lifecycle so an uncertain creation can be reconciled there.
+    const out = await runStudioDurableIntent({
+      scopeKey: studioScopeKey({ kind, environment, endpoint, username, targetId, detail: 'ORCH' }),
+      releaseOnTerminal: true,
+      admit: () => isDocumentTicketCurrent(st, ticket) && canCreateService(st, client, writer),
+      intent: {
+        kind,
+        action: 'save',
+        environment,
+        udoType: 'ORCH',
+        omwObjectName: `new:${name}`,
+        draftFingerprint: computeSourceFingerprint(snapshot),
+      },
+      transports: {
+        studioLifecycle: {
+          client: writer,
+          args: ['ORCH', draft],
+          isNotSent: (e) => e instanceof StudioConflictError,
+        },
+      },
+    })
+    if (!isDocumentTicketCurrent(st, ticket) || st.doc?.family !== 'orchestration') {
+      return
+    }
+    assert(out.kind === kind, 'Expected a lifecycle save result')
+    const result = out.result as StudioWriteResult
+    const { omwObjectName, lifecycle } = result
+    assert(omwObjectName.trim() !== '', 'JD Edwards did not return an object ID.')
+    st.doc = applyWorkbenchSaveReply(
+      { ...st.doc, server: { ...st.doc.server, omwObjectName } },
+      {
+        snapshot,
+        lifecycle,
+        fingerprint: result.newFingerprint,
+        baseFingerprint: doc.baseFingerprint,
+        submittedPatches: activeWorkbenchPatches(doc),
+      },
+    )
+    st.currentCatalogItem = { ...NEW_SERVICE, name, lifecycle, omwObjectName }
+    st.selectedOmwId = omwObjectName
+    st.notice = { tone: 'success', headline: 'Service saved to JD Edwards', detail: result.message }
+    invalidateDeploymentGraph(st)
+    st.cache.invalidate(treeKey(doc.family))
+    syncCatalogFamilyAfterNavigation(st, client, doc.family, onRender)
+  } catch (error) {
+    if (isDocumentTicketCurrent(st, ticket)) {
+      st.notice = {
+        tone: 'warning',
+        headline: 'Save not confirmed. Check JD Edwards and review Lifecycle and publishing.',
+        detail: errorMessage(error),
+      }
+    }
+  } finally {
+    st.creating = false
+    if (st.isAlive()) {
+      onRender()
+    }
+  }
+}
+
 function renderCatalogSidebar(options: {
+  readonly writeClient: StudioWriteClient
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
   readonly onRender: () => void
@@ -2007,6 +2146,16 @@ function renderCatalogSidebar(options: {
       <div mix={sidebarTopControls}>
         <div mix={sidebarHeader}>
           <span mix={railSectionTitle}>Catalog</span>
+          {st.componentId === 'orchestration' &&
+          canCreateService(st, client, options.writeClient) ? (
+            <Button
+              size="sm"
+              disabled={st.loadingCatalog || st.creating || st.currentCatalogItem === NEW_SERVICE}
+              onPress={() => void loadSelectedUdo(st, client, NEW_SERVICE, onRender)}
+            >
+              + New
+            </Button>
+          ) : null}
           <span mix={railStatusMeta}>
             {client.mode === 'live' ? `Live · ${client.environment}` : 'Sandbox'}
             {shortTools ? ` · ${shortTools}` : ''}
@@ -3114,16 +3263,55 @@ function renderUndoRedoButtons(
   )
 }
 
-function renderDocumentActions(options: {
+function MoreActions(handle: Handle<{ children: RemixNode }>) {
+  let open = false
+  function setOpen(next: boolean) {
+    open = next
+    void handle.update()
+  }
+  return () => (
+    <div
+      mix={[
+        on('focusout', (event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            setOpen(false)
+          }
+        }),
+        on('keydown', (event) => {
+          if (open && event.key === 'Escape') {
+            event.stopPropagation()
+            event.currentTarget.querySelector('button')?.focus()
+            setOpen(false)
+          }
+        }),
+      ]}
+    >
+      <Button variant="secondary" size="sm" ariaExpanded={open} onPress={() => setOpen(!open)}>
+        More <Icon name="chevronDown" size={12} />
+      </Button>
+      {open ? (
+        <div mix={[actionMenu, on('click', () => setOpen(false))]}>{handle.props.children}</div>
+      ) : null}
+    </div>
+  )
+}
+
+interface DocumentActionOptions {
+  readonly writeClient: StudioWriteClient
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
   readonly doc: WorkbenchDoc
   readonly props: OrchestratorStudioProps
   readonly onRender: () => void
-}): RemixNode {
-  const { st, client, doc, props, onRender } = options
+}
+
+function renderDocumentActions(options: DocumentActionOptions): RemixNode {
+  const { st, client, doc, onRender } = options
   const id = workbenchDocumentIdentity(doc)
   const diffs = diffWorkbenchDocEntries(doc)
+  const creating = id.omwObjectName === '' && doc.family === 'orchestration'
+  const canStore =
+    !creating && (diffs.length > 0 || st.corruptDraftReason !== undefined) && doc.editable
   const scope = buildDraftScopeForUdo(st, client, doc.family, id.omwObjectName)
   return (
     <div mix={headerActions}>
@@ -3138,7 +3326,34 @@ function renderDocumentActions(options: {
       >
         Review wire changes
       </Button>
-      {(diffs.length > 0 || st.corruptDraftReason !== undefined) && doc.editable ? (
+      {creating ? (
+        <>
+          <span style={{ maxWidth: '16em' }}>
+            <TextInput
+              id="orch-new-name"
+              ariaLabel="Service name"
+              placeholder="Service name"
+              size="sm"
+              value={id.name}
+              onChange={(value) => {
+                commitOrchestrationWirePatches(st, captureDocumentTicket(st), [
+                  { op: 'set', path: ['name'], value },
+                ])
+                onRender()
+              }}
+            />
+          </span>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={!canSaveNew(options)}
+            onPress={() => void saveNewService(options)}
+          >
+            Save to Studio
+          </Button>
+        </>
+      ) : null}
+      {canStore ? (
         <>
           {diffs.length > 0 ? (
             <StatusBadge tone="warning" icon="alert" label={plural(diffs.length, 'local change')} />
@@ -3157,20 +3372,7 @@ function renderDocumentActions(options: {
               })
             }}
           >
-            Save Draft
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onPress={() => {
-              void casDraft(st, scope, 'del', onRender, () => {
-                st.connectionSecrets.clear()
-                st.doc = resetWorkbenchDraft(st.doc ?? doc)
-                st.notice = undefined
-              })
-            }}
-          >
-            Reset Draft
+            Save draft
           </Button>
         </>
       ) : null}
@@ -3185,6 +3387,32 @@ function renderDocumentActions(options: {
       >
         Lifecycle and publishing
       </Button>
+      <MoreActions key={st.docLoadId}>
+        {renderStackAndExportActions(options)}
+        {canStore ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => {
+              void casDraft(st, scope, 'del', onRender, () => {
+                st.connectionSecrets.clear()
+                st.doc = resetWorkbenchDraft(st.doc ?? doc)
+                st.notice = undefined
+              })
+            }}
+          >
+            Reset draft
+          </Button>
+        ) : null}
+      </MoreActions>
+    </div>
+  )
+}
+
+function renderStackAndExportActions(options: DocumentActionOptions): RemixNode {
+  const { st, doc, props, onRender } = options
+  return (
+    <>
       <Button
         size="sm"
         variant="secondary"
@@ -3226,10 +3454,10 @@ function renderDocumentActions(options: {
           onPress={() => props.onCreateStackFromOrchestration?.(viewOrchestrationDraft(doc))}
         >
           <Icon name="plus" size={14} />
-          Create Stack App
+          Create stack app
         </Button>
       ) : null}
-    </div>
+    </>
   )
 }
 
@@ -3426,7 +3654,7 @@ function renderStudioTitleMeta(st: StudioWorkbenchState, doc: WorkbenchDoc | und
   return (
     <div mix={docTitleGroup}>
       <h2 mix={docTitle} title={id.description || id.name}>
-        {id.name}
+        {st.currentCatalogItem === NEW_SERVICE && !id.name ? 'New service' : id.name}
       </h2>
       <code mix={monoHeaderId}>{id.omwObjectName}</code>
       <span mix={badgeNoShrink}>
@@ -3487,7 +3715,7 @@ function renderPaneToggleButton(options: {
       onPress={options.onToggle}
     >
       {options.iconName ? <Icon name={options.iconName} size={13} /> : null}
-      <span mix={paneToggleLabel}>{label}</span>
+      {label}
     </Button>
   )
 }
@@ -3559,7 +3787,10 @@ function renderUnifiedStudioChrome(options: {
   const { securityState, security } = st
   const access = doc && documentPermissions({ doc, writeClient, securityState, security })
   const hostEnv = props.enterpriseOne?.user.environment
-  const canMutate = !!access && Object.values(access.actions).some((action) => action.allowed)
+  const canMutate =
+    st.currentCatalogItem === NEW_SERVICE
+      ? canCreateService(st, client, writeClient)
+      : !!access && Object.values(access.actions).some((action) => action.allowed)
   const tabs = doc ? buildTabLabels(st, doc, stacks) : []
   return (
     <header mix={studioChromeHeader}>
@@ -3581,7 +3812,7 @@ function renderUnifiedStudioChrome(options: {
           {renderEnvironmentModePill(client, writeClient, hostEnv, canMutate)}
         </div>
         <div mix={studioTopRight}>
-          {doc ? renderDocumentActions({ st, client, doc, props, onRender }) : null}
+          {doc ? renderDocumentActions({ st, client, writeClient, doc, props, onRender }) : null}
           {st.chrome.context.activeTab === 'flow'
             ? renderPaneToggleButton({
                 collapsed: st.inspectorCollapsed,
@@ -5104,6 +5335,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
       st.viewportWidth >= CATALOG_BREAKPOINT &&
       doc?.family === 'orchestration' &&
       selectedStepKeyOf(doc.selection) !== undefined
+    const catalog = { st, client, writeClient, onRender }
     const gridStyle = resolveWorkbenchGridStyle(
       st.catalogCollapsed,
       inspectorHidden,
@@ -5125,7 +5357,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
 
         <div mix={gridStyle}>
           {!st.catalogCollapsed
-            ? renderSidePane(st, 'Catalog', renderCatalogSidebar({ st, client, onRender }), () => {
+            ? renderSidePane(st, 'Catalog', renderCatalogSidebar(catalog), () => {
                 st.catalogCollapsed = true
                 onRender()
               })
@@ -5292,9 +5524,6 @@ const badgeNoShrink = css({
   display: 'inline-flex',
   flexShrink: 0,
 })
-const paneToggleLabel = css({
-  '@media (max-width: 900px)': { display: 'none' },
-})
 const monoHeaderId = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
@@ -5347,7 +5576,7 @@ const subBarTools = css({
   gap: '4px',
   padding: '1px 0',
   minWidth: 0,
-  '@media (max-width: 640px)': narrowScrollCue,
+  maxWidth: '100%',
 })
 const undoRedoGroup = css({
   display: 'inline-flex',
@@ -5691,12 +5920,27 @@ const docTitle = css({
     maxWidth: '100%',
   },
 })
+const actionMenu = css({
+  position: 'absolute',
+  top: '100%',
+  right: 0,
+  zIndex: zIndex.dropdown,
+  display: 'grid',
+  gap: '4px',
+  padding: '6px',
+  borderRadius: density.radiusCard,
+  background: color.surface,
+  boxShadow: elevation.lg,
+})
 const headerActions = css({
+  position: 'relative',
+  minWidth: 0,
+  maxWidth: '100%',
   display: 'flex',
   flexWrap: 'nowrap',
   alignItems: 'center',
   gap: '5px',
-  '@media (max-width: 900px)': {
+  '@media (max-width: 1200px)': {
     flexWrap: 'wrap',
   },
 })

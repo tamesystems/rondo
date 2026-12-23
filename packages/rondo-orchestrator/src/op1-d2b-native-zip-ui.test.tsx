@@ -62,6 +62,7 @@ async function openZip() {
 
 it('distinguishes Git review JSON from Studio ZIP and reports unavailable sandbox export', async () => {
   await studio()
+  await press('More')
   expect(button('Export Git review bundle').title).toBe(
     'Review changes in Git using a JSON file. Studio cannot import this file.',
   )
