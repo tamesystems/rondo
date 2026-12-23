@@ -790,12 +790,81 @@
           {
             "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
             "name": "replays queued transaction against frozen plan clock ($today), transitive derived chain, and tagSpecs after clock advances, and blocks resume when referenced derived or tagSpec changes"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "enforces R8-P1 no-defaulted-port Oxc AST gate across safety-critical write, trust, and journal modules"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "enforces R8-P1 static reachability gate keeping /testing and memory port helpers out of shipped production entrypoints"
+          },
+          {
+            "file": "packages/durable-effects/src/documentation.test.ts",
+            "name": "keeps createMemoryCasKv out of the production root barrel"
+          },
+          {
+            "file": "packages/durable-effects/src/documentation.test.ts",
+            "name": "exports createMemoryCasKv from /testing"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r8-p1-live-ports.test.ts",
+            "name": "AT1: builds an explicit strict StackRuntimeEnv backed by journalStore without createMemoryStackRuntimeEnv, claims before sending, and settles on reply"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r8-p1-live-ports.test.ts",
+            "name": "AT2a: executeLiveOrchestration fails closed with zero transport calls when durable storage is unavailable"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r8-p1-live-ports.test.ts",
+            "name": "AT2b: runOrchestrationTestSuite (live mode) fails closed with zero transport calls when durable storage is unavailable"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r8-p1-live-ports.test.ts",
+            "name": "AT2 (strict durability): blocks a best-effort journalStore with zero transport calls"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r8-p1-ports.test.ts",
+            "name": "AT1: excludes createMemoryBlobStore and createMemoryCasKv from production barrels and exports memory helpers from /testing"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r8-p1-ports.test.ts",
+            "name": "AT2: resolveBlobStore fails closed with CheckpointWriteError when neither blobStore nor storage exists, while zero-blob recovery/finalization succeeds"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r8-p1-ports.test.ts",
+            "name": "AT3: bulk-recovery and draft-store functions require explicit StackRuntimeEnv with no DEFAULT_ENV or defaultStackRuntimeEnv fallback"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r8-p1-ports.test.ts",
+            "name": "AT4: runStackSmokeChecklist runs cleanly with a strict read-only env and zero production runtime files import or call createMemoryStackRuntimeEnv"
+          },
+          {
+            "file": "packages/rondo-packager/src/e1-shell.test.ts",
+            "name": "keeps /testing files and specifiers unreachable from packages/rondo-packager/src/index.ts"
+          },
+          {
+            "file": "scripts/check-registry.test.ts",
+            "name": "exports FORBIDDEN_PRODUCTION_DIST_SENTINELS and rejects every forbidden test, memory-factory, and qualification sentinel naming both file and sentinel"
+          },
+          {
+            "file": "scripts/check-registry.test.ts",
+            "name": "scans all built production dist bundles, fails on missing required Classic Pages, and rejects leaks in Studio, Player, and Ignition UMD dists"
+          },
+          {
+            "file": "scripts/check-registry.test.ts",
+            "name": "rejects a fresh dist digest receipt in verifyDistDigest when a forbidden sentinel is present"
+          },
+          {
+            "file": "scripts/browser-ltl.test.ts",
+            "name": "rejects missing home.html and every forbidden production dist sentinel in synthetic Player dist"
           }
         ],
         "steps": [
           "effect-gateway",
           "statecharts",
-          "sim"
+          "sim",
+          "dist-sentinels"
         ],
         "tier0Kernels": [
           "durable-effects:internal-utils",
@@ -2530,11 +2599,28 @@
           {
             "file": "packages/rondo-packager/src/portal-gateway.test.ts",
             "name": "tampers the signature to a different value and refuses it with 401 for every token"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "enforces R8-P1 no-defaulted-port Oxc AST gate across safety-critical write, trust, and journal modules"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "enforces R8-P1 static reachability gate keeping /testing and memory port helpers out of shipped production entrypoints"
+          },
+          {
+            "file": "scripts/check-registry.test.ts",
+            "name": "scans all built production dist bundles, fails on missing required Classic Pages, and rejects leaks in Studio, Player, and Ignition UMD dists"
+          },
+          {
+            "file": "scripts/browser-ltl.test.ts",
+            "name": "rejects missing home.html and every forbidden production dist sentinel in synthetic Player dist"
           }
         ],
         "steps": [
           "contracts-check",
-          "e2e"
+          "e2e",
+          "dist-sentinels"
         ],
         "matrixCells": [
           "PD/JPD920/classic-page/default/pinned-ed25519/en-US",
