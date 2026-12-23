@@ -148,6 +148,9 @@ function escapeHtml(text: string): string {
     .replaceAll('"', '&quot;')
 }
 
+/** HTML `<meta>` name stamped on baked Classic Pages so boot fails closed if `./stack.js` is missing or invalid. */
+export const BAKED_PAGE_META_NAME = 'rondo-baked'
+
 /** Formats a Stack JSON payload as a standalone `.js` file (Oracle rejects `.json` by default). */
 export function renderBakedStackScript(spec: unknown): string {
   const safeJson = JSON.stringify(spec, null, 2).replaceAll('<', '\\u003c')
@@ -183,6 +186,7 @@ export function renderBakedHomeHtml(options: {
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="stacks-version" content="${version}" />
+    <meta name="${BAKED_PAGE_META_NAME}" content="1" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <title>JDE ${title}</title>
     <script src="./stack.js"></script>

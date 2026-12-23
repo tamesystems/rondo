@@ -1,6 +1,7 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import {
+  assertNever,
   connectHost,
   createHttpOrchestrationClient,
   findHost,
@@ -20,7 +21,7 @@ import {
   type StudioTab,
   type StudioWriteClient,
 } from '@tamesystems/rondo-orchestrator'
-import { bakeCurrentPageStackZip } from '@tamesystems/rondo-packager/browser'
+import { BAKED_PAGE_META_NAME, bakeCurrentPageStackZip } from '@tamesystems/rondo-packager/browser'
 import {
   applyGeneratedCardToSpec,
   collectBlocksInTree,
@@ -152,13 +153,60 @@ interface ExportNotice {
   readonly guidance: string
 }
 
-function readBakedStack(): StackSpec | undefined {
+type BakedStackBoot =
+  | { readonly kind: 'unbaked' }
+  | { readonly kind: 'ready'; readonly spec: StackSpec }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'invalid'; readonly detail: string }
+
+const EXECUTABLE_SCRIPT_TYPES: ReadonlySet<string> = new Set([
+  '',
+  'text/javascript',
+  'application/javascript',
+  'module',
+])
+
+function isBakedStackScriptElement(script: HTMLScriptElement): boolean {
+  const type = script.getAttribute('type')?.trim().toLowerCase() ?? ''
+  if (!EXECUTABLE_SCRIPT_TYPES.has(type)) {
+    return false
+  }
+  const src = script.getAttribute('src')?.trim() ?? ''
+  return /^(?:\.\/)?stack\.js(?:[?#].*)?$/.test(src)
+}
+
+function hasBakedDeploymentIntent(): boolean {
+  if (typeof document === 'undefined') {
+    return false
+  }
+  const metas = [
+    ...document.querySelectorAll<HTMLMetaElement>(`meta[name="${BAKED_PAGE_META_NAME}"]`),
+  ]
+  if (metas.some((meta) => meta.getAttribute('content')?.trim() === '1')) {
+    return true
+  }
+  const scripts = [...document.querySelectorAll<HTMLScriptElement>('script[src]')]
+  return scripts.some(isBakedStackScriptElement)
+}
+
+function readBakedStack(): BakedStackBoot {
   const raw = globalThis.__E1_BAKED_STACK__
   if (raw === undefined) {
-    return undefined
+    return hasBakedDeploymentIntent() ? { kind: 'missing' } : { kind: 'unbaked' }
   }
   const parsed = parseStackSpec(raw)
-  return parsed.ok ? parsed.spec : undefined
+  if (parsed.ok) {
+    return { kind: 'ready', spec: parsed.spec }
+  }
+  const detail = parsed.errors
+    .map((err) => err.trim())
+    .filter((err) => err !== '')
+    .join('; ')
+    .replaceAll(/\s+/g, ' ')
+  return {
+    kind: 'invalid',
+    detail: detail !== '' ? detail : 'The embedded stack specification did not pass validation.',
+  }
 }
 
 function connectEnterpriseOne(): {
@@ -1198,6 +1246,51 @@ async function exportStackArchive(
   }
 }
 
+function renderBakedFailurePage(
+  failure: Extract<BakedStackBoot, { readonly kind: 'missing' | 'invalid' }>,
+  theme: ThemeMode,
+  onToggleTheme: () => void,
+): RemixNode {
+  const embeddedInJas = findHost() !== undefined
+  const isMissing = failure.kind === 'missing'
+  const title = isMissing
+    ? 'Classic Page stack package is missing'
+    : 'Classic Page stack configuration is invalid'
+  const message = isMissing
+    ? 'This Classic Page package is missing its stack definition (./stack.js). Re-export the Classic Page package and upload it again in EnterpriseOne.'
+    : 'This Classic Page package contains an invalid stack configuration and cannot open. Re-export the Classic Page package and upload it again in EnterpriseOne.'
+  return (
+    <PageShell
+      theme={theme}
+      compact={embeddedInJas}
+      header={
+        <PageHeader
+          title="Classic Page unavailable"
+          subtitle="Package configuration error"
+          version={buildVersion}
+          theme={theme}
+          compact={embeddedInJas}
+          onToggleTheme={onToggleTheme}
+        />
+      }
+    >
+      <StateScreen
+        icon="alert"
+        tone="danger"
+        title={title}
+        message={message}
+        technicalDetails={failure.kind === 'invalid' ? failure.detail : undefined}
+        actions={
+          <Button variant="primary" onPress={() => window.location.reload()}>
+            <Icon name="rotate" />
+            Reload
+          </Button>
+        }
+      />
+    </PageShell>
+  )
+}
+
 function renderBakedPage(
   bakedSpec: StackSpec,
   conn: ResolvedConnection,
@@ -1237,6 +1330,29 @@ function renderBakedPage(
       )}
     </PageShell>
   )
+}
+
+function resolveBakedStackBoot(bakedSpec: StackSpec | undefined): BakedStackBoot {
+  return bakedSpec !== undefined ? { kind: 'ready', spec: bakedSpec } : readBakedStack()
+}
+
+function renderBakedBoot(
+  bakedBoot: BakedStackBoot,
+  resolveConnection: () => ResolvedConnection,
+  theme: ThemeMode,
+  onToggleTheme: () => void,
+): RemixNode | undefined {
+  switch (bakedBoot.kind) {
+    case 'ready':
+      return renderBakedPage(bakedBoot.spec, resolveConnection(), theme, onToggleTheme)
+    case 'missing':
+    case 'invalid':
+      return renderBakedFailurePage(bakedBoot, theme, onToggleTheme)
+    case 'unbaked':
+      return undefined
+    default:
+      return assertNever(bakedBoot)
+  }
 }
 
 interface WorkbenchState {
@@ -2620,7 +2736,9 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
     stackId: handle.props.initialStackId,
   }
   const onRender = () => requestRender(handle)
-  probeDevStudioGateway(st, onRender)
+  if (handle.props.bakedSpec === undefined && readBakedStack().kind === 'unbaked') {
+    probeDevStudioGateway(st, onRender)
+  }
   const unsubIgnitionTags = st.ignitionTagBridge.subscribe(onRender)
   handle.signal.addEventListener('abort', unsubIgnitionTags, { once: true })
   const toggleLocalTheme = () => {
@@ -2650,13 +2768,18 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
 
   return () => {
     syncControlledRouteProps(st, handle.props, routeTracker)
-    const conn = resolveConnection()
     const activeTheme = handle.props.theme ?? localTheme
     const activeToggleTheme = handle.props.onToggleTheme ?? toggleLocalTheme
-    const bakedSpec = handle.props.bakedSpec ?? readBakedStack()
-    if (bakedSpec !== undefined) {
-      return renderBakedPage(bakedSpec, conn, activeTheme, activeToggleTheme)
+    const bakedNode = renderBakedBoot(
+      resolveBakedStackBoot(handle.props.bakedSpec),
+      resolveConnection,
+      activeTheme,
+      activeToggleTheme,
+    )
+    if (bakedNode !== undefined) {
+      return bakedNode
     }
+    const conn = resolveConnection()
     const e1 = conn.enterpriseOne
     const activeStack = st.catalog.find((item) => item.meta.id === st.selectedId) ?? st.catalog[0]
     const canExport = activeStack !== undefined && !hasLintErrors(lintStackSpec(activeStack))

@@ -29,6 +29,7 @@ import {
   createBrowserZip,
   extractRelativeJsChunkRefs,
   injectTrustManifestScriptTag,
+  renderBakedHomeHtml,
   renderBakedStackScript,
 } from './browser-zip.ts'
 import { createZip } from './zip.ts'
@@ -71,6 +72,26 @@ describe('isomorphic browser zip writer & Classic Page stack baker', () => {
     })
     expect(result.files).toEqual(['home.html', 'stack.js', 'assets/index-abc123.js', 'favicon.svg'])
     expect(result.bytes.byteLength).toBeGreaterThan(100)
+    const entries = readZipEntries(result.bytes)
+    const homeHtml = new TextDecoder().decode(
+      entries.find((entry) => entry.path === 'home.html')?.data ?? new Uint8Array(),
+    )
+    const headMatch = /<head>([\s\S]*?)<\/head>/i.exec(homeHtml)
+    expect(headMatch).not.toBeNull()
+    expect(headMatch?.[1]).toContain('<meta name="rondo-baked" content="1" />')
+    expect(headMatch?.[1]).toContain('<script src="./stack.js"></script>')
+  })
+
+  it('stamps explicit baked deployment intent meta tag alongside stack.js in renderBakedHomeHtml', () => {
+    const html = renderBakedHomeHtml({
+      title: 'Held Orders',
+      version: '0.2.0',
+      entryScriptPath: 'assets/index-abc123.js',
+    })
+    const headMatch = /<head>([\s\S]*?)<\/head>/i.exec(html)
+    expect(headMatch).not.toBeNull()
+    expect(headMatch?.[1]).toContain('<meta name="rondo-baked" content="1" />')
+    expect(headMatch?.[1]).toContain('<script src="./stack.js"></script>')
   })
 
   it('escapes closing script sequences in baked stack.js', () => {
