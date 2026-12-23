@@ -44,15 +44,16 @@ export function appliesTo(mutant: Mutant, source: string): boolean {
 
 function runTests(copy: string, target?: string, thorough = false): Verdict {
   const targets = target === undefined ? [] : [target]
+  const wholeSuite = target === undefined
   const verdict = runVitestTargetsSync(copy, targets, {
-    timeoutMs: thorough ? 600_000 : 180_000,
+    timeoutMs: thorough || wholeSuite ? 600_000 : 180_000,
     singleWorker: false,
     bail: !thorough,
   })
   if (verdict.kind === 'inconclusive' && verdict.reason === 'exit 1 with no failing test named') {
     // Multi-worker `--bail 1` can drop the failing test report; retry serially for a named verdict.
     return runVitestTargetsSync(copy, targets, {
-      timeoutMs: 180_000,
+      timeoutMs: wholeSuite ? 600_000 : 180_000,
       singleWorker: true,
     })
   }
