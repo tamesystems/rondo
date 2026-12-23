@@ -136,7 +136,8 @@ final class GatewaySafetyIntegrationTest {
             4_096,
             true,
             "ORCH_,E1STACKS_",
-            "");
+            "",
+            List.of("ORCH_LOOKUP", "ORCH_WO_QUERY"));
     registry = new ProfileRegistry(Map.of("default", profile));
     proxy = new AisProxyClient(sessionVault, checkpointStore, null);
     routeCore = new E1StacksRouteCore(registry, proxy, checkpointStore, "8.3.11");
@@ -336,6 +337,78 @@ final class GatewaySafetyIntegrationTest {
             """);
     assertEquals(200, routeCore.handleInvoke(read).statusCode());
     assertEquals(1, reads.get());
+    assertEquals(1, aisCalls.get());
+  }
+
+  @Test
+  void untrustedCallerReadModeCannotBypassTagQualityOrDurableAdmissionForMutatingOrchestrations()
+      throws IOException {
+    AtomicInteger tagReads = new AtomicInteger();
+    AtomicReference<String> weightQuality = new AtomicReference<>("Bad_Stale");
+    prepareTagMutation(
+        paths -> {
+          tagReads.incrementAndGet();
+          return Map.of("weight", weightQuality.get(), "speed", "Good");
+        });
+    E1StacksRouteCore.HttpReq disguisedMutation =
+        authedReq(
+            "POST",
+            "csrf-token-123",
+            """
+            {"kind":"orchestration","name":"ORCH_WO_COMPLETE","mode":"read","payload":{"WorkOrder":"480102"}}
+            """);
+    E1StacksRouteCore.HttpRes tagBlocked = routeCore.handleInvoke(disguisedMutation);
+    assertEquals(409, tagBlocked.statusCode(), tagBlocked.bodyJson());
+    assertTrue(tagBlocked.bodyJson().contains("TAG_QUALITY_BLOCKED"));
+    assertEquals(1, tagReads.get());
+    assertEquals(0, aisCalls.get());
+
+    // Even with good PLC tags, an orchestration not classified read-only in Gateway config requires
+    // durable dispatch admission and cannot bypass fencing with mode="read".
+    weightQuality.set("Good");
+    E1StacksRouteCore.HttpRes admissionBlocked = routeCore.handleInvoke(disguisedMutation);
+    assertEquals(409, admissionBlocked.statusCode(), admissionBlocked.bodyJson());
+    assertTrue(admissionBlocked.bodyJson().contains("LOCK_LOST"));
+    assertEquals(2, tagReads.get());
+    assertEquals(0, aisCalls.get());
+
+    // Profiles loaded from Gateway profiles.json fail closed when readOnlyOrchestrations is omitted
+    // and only allow read-only bypass for orchestrations explicitly listed in trusted config.
+    String baseUrl = "http://127.0.0.1:" + mockAis.getAddress().getPort();
+    Path config = tempDir.resolve("trusted-profiles.json");
+    Files.writeString(
+        config,
+        """
+        {"profiles":[
+          {"profileId":"default","baseUrl":"%s","authMode":"token","allowInsecureHttp":true,"allowedOrchPrefix":"ORCH_"},
+          {"profileId":"classified","baseUrl":"%s","authMode":"token","allowInsecureHttp":true,"allowedOrchPrefix":"ORCH_","readOnlyOrchestrations":["ORCH_LOOKUP"]}
+        ]}
+        """
+            .formatted(baseUrl, baseUrl));
+    E1StacksRouteCore fileBackedCore =
+        new E1StacksRouteCore(new ProfileRegistry(config), proxy, checkpointStore, "8.3.11");
+    assertEquals(
+        409,
+        fileBackedCore
+            .handleInvoke(
+                authedReq(
+                    "POST",
+                    "csrf-token-123",
+                    """
+                    {"kind":"orchestration","connectionProfile":"default","name":"ORCH_LOOKUP","mode":"read"}
+                    """))
+            .statusCode());
+    assertEquals(
+        200,
+        fileBackedCore
+            .handleInvoke(
+                authedReq(
+                    "POST",
+                    "csrf-token-123",
+                    """
+                    {"kind":"orchestration","connectionProfile":"classified","name":"ORCH_LOOKUP","mode":"read"}
+                    """))
+            .statusCode());
     assertEquals(1, aisCalls.get());
   }
 

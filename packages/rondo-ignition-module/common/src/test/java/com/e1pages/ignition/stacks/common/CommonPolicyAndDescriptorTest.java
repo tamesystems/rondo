@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -52,13 +53,41 @@ final class CommonPolicyAndDescriptorTest {
             4_000_000,
             false,
             "ORCH_MES_",
-            "ORCH_MES_CATALOG");
+            "ORCH_MES_CATALOG",
+            List.of("ORCH_MES_LOOKUP"));
     assertEquals("https://ais.company.com:9201", valid.baseUrl());
     assertTrue(valid.isOrchestrationAllowed("ORCH_MES_WO_COMPLETE"));
     assertFalse(valid.isOrchestrationAllowed("ORCH_HR_PAYROLL"));
+    assertTrue(valid.isReadOnlyOrchestration("ORCH_MES_LOOKUP"));
+    assertFalse(valid.isReadOnlyOrchestration("ORCH_MES_WO_COMPLETE"));
+    assertFalse(valid.isReadOnlyOrchestration("ORCH_HR_LOOKUP"));
 
     ConnectionProfileConfig roundTrip = ConnectionProfileConfig.fromJson(valid.toJson());
     assertEquals(valid, roundTrip);
+
+    ConnectionProfileConfig defaultReadOnly =
+        ConnectionProfileConfig.fromJson(
+            """
+            {"profileId":"prod","baseUrl":"https://ais.company.com:9201","allowedOrchPrefix":"ORCH_"}
+            """);
+    assertTrue(defaultReadOnly.readOnlyOrchestrations().isEmpty());
+    assertFalse(defaultReadOnly.isReadOnlyOrchestration("ORCH_LOOKUP"));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new ConnectionProfileConfig(
+                "prod",
+                "https://ais.company.com:9201",
+                ConnectionProfileConfig.AuthMode.OIDC,
+                "",
+                "",
+                25_000,
+                4_000_000,
+                false,
+                "ORCH_",
+                "",
+                List.of(" ")));
   }
 
   @Test

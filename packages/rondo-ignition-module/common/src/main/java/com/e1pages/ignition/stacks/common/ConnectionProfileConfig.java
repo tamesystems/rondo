@@ -3,7 +3,10 @@ package com.e1pages.ignition.stacks.common;
 import com.inductiveautomation.ignition.common.gson.Gson;
 import com.inductiveautomation.ignition.common.gson.GsonBuilder;
 import java.net.URI;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Named JD Edwards EnterpriseOne AIS connection profile stored in Ignition 8.3 Gateway JSON config.
@@ -20,7 +23,33 @@ public record ConnectionProfileConfig(
     int maxResponseBytes,
     boolean allowInsecureHttp,
     String allowedOrchPrefix,
-    String catalogOrchName) {
+    String catalogOrchName,
+    List<String> readOnlyOrchestrations) {
+
+  public ConnectionProfileConfig(
+      String profileId,
+      String baseUrl,
+      AuthMode authMode,
+      String secretProvider,
+      String secretName,
+      int timeoutMs,
+      int maxResponseBytes,
+      boolean allowInsecureHttp,
+      String allowedOrchPrefix,
+      String catalogOrchName) {
+    this(
+        profileId,
+        baseUrl,
+        authMode,
+        secretProvider,
+        secretName,
+        timeoutMs,
+        maxResponseBytes,
+        allowInsecureHttp,
+        allowedOrchPrefix,
+        catalogOrchName,
+        List.of());
+  }
 
   public static final int DEFAULT_TIMEOUT_MS = 30_000;
   public static final int DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
@@ -75,7 +104,16 @@ public record ConnectionProfileConfig(
     }
     allowedOrchPrefix = blankToEmpty(allowedOrchPrefix);
     catalogOrchName = blankToEmpty(catalogOrchName);
+    readOnlyOrchestrations = normalizeReadOnlyOrchestrations(readOnlyOrchestrations);
     validateEndpointScheme(baseUrl, allowInsecureHttp);
+  }
+
+  public boolean isReadOnlyOrchestration(String orchestrationName) {
+    if (orchestrationName == null || orchestrationName.isBlank()) {
+      return false;
+    }
+    String clean = orchestrationName.trim();
+    return isOrchestrationAllowed(clean) && readOnlyOrchestrations.contains(clean);
   }
 
   public boolean isOrchestrationAllowed(String orchestrationName) {
@@ -117,7 +155,19 @@ public record ConnectionProfileConfig(
         parsed.maxResponseBytes,
         parsed.allowInsecureHttp,
         parsed.allowedOrchPrefix,
-        parsed.catalogOrchName);
+        parsed.catalogOrchName,
+        parsed.readOnlyOrchestrations);
+  }
+
+  private static List<String> normalizeReadOnlyOrchestrations(List<String> raw) {
+    if (raw == null || raw.isEmpty()) {
+      return List.of();
+    }
+    Set<String> cleaned = new LinkedHashSet<>();
+    for (String entry : raw) {
+      cleaned.add(requireNonBlank(entry, "readOnlyOrchestrations entry"));
+    }
+    return List.copyOf(cleaned);
   }
 
   private static String requireNonBlank(String value, String fieldName) {

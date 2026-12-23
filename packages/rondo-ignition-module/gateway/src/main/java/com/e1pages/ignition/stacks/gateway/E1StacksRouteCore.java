@@ -247,7 +247,8 @@ public final class E1StacksRouteCore {
             : new JsonObject();
 
     ParsedOperationFence fence = readOperationFence(req, body);
-    boolean readOnlyAllowed = isExplicitReadOnlyInvoke(kind, mode, service, payload, fence);
+    boolean readOnlyAllowed =
+        isExplicitReadOnlyInvoke(profile, kind, mode, service, name, payload, fence);
     if (!readOnlyAllowed) {
       // Check live Gateway readings before consuming the attempt's single dispatch admission.
       Map<String, String> paths = tagPolicy.requiredReadPaths();
@@ -750,9 +751,11 @@ public final class E1StacksRouteCore {
   }
 
   private static boolean isExplicitReadOnlyInvoke(
+      ConnectionProfileConfig profile,
       String kind,
       String mode,
       String service,
+      String name,
       JsonObject payload,
       ParsedOperationFence fence) {
     if (fence.hasAnyField() || "mutation".equalsIgnoreCase(mode)) {
@@ -761,7 +764,7 @@ public final class E1StacksRouteCore {
     if ("service".equalsIgnoreCase(kind)) {
       return isReadOnlyService(service, payload);
     }
-    return "read".equalsIgnoreCase(mode);
+    return "read".equalsIgnoreCase(mode) && profile.isReadOnlyOrchestration(name);
   }
 
   private static boolean isReadOnlyService(String rawService, JsonObject payload) {
