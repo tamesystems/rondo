@@ -63,6 +63,7 @@ interface SyntheticFixtureOptions {
   readonly omitWitnessSymbol?: string | undefined
   readonly failNegativeControl?: boolean | undefined
   readonly staleManifest?: boolean | undefined
+  readonly includeGenericTypes?: boolean | undefined
 }
 
 function createSyntheticFixture(options: SyntheticFixtureOptions = {}): string {
@@ -115,6 +116,15 @@ function createSyntheticFixture(options: SyntheticFixtureOptions = {}): string {
     ].join('\n'),
     'utf8',
   )
+  const genericDtsLines =
+    options.includeGenericTypes === true
+      ? [
+          'export interface MiniBox<T> {',
+          '  readonly value: T;',
+          '}',
+          'export type MiniPair<A, B> = readonly [A, B];',
+        ]
+      : []
   writeFileSync(
     join(pkgDir, 'dist', 'index.d.mts'),
     [
@@ -122,6 +132,7 @@ function createSyntheticFixture(options: SyntheticFixtureOptions = {}): string {
       '  readonly prefix: string;',
       '}',
       'export type MiniGreeting = `hello:${string}`;',
+      ...genericDtsLines,
       'export declare const MINI_VERSION: string;',
       'export declare function greet(name: string): MiniGreeting;',
       '',
@@ -152,6 +163,19 @@ function createSyntheticFixture(options: SyntheticFixtureOptions = {}): string {
     'utf8',
   )
 
+  const genericApiLines =
+    options.includeGenericTypes === true
+      ? [
+          '// @public',
+          'export interface MiniBox<T> {',
+          '    readonly value: T;',
+          '}',
+          '',
+          '// @public',
+          'export type MiniPair<A, B> = readonly [A, B];',
+          '',
+        ]
+      : []
   writeFileSync(
     join(pkgDir, 'etc', 'jde-mini.api.md'),
     [
@@ -165,6 +189,7 @@ function createSyntheticFixture(options: SyntheticFixtureOptions = {}): string {
       '// @public',
       'export const MINI_VERSION: string;',
       '',
+      ...genericApiLines,
       '// @public',
       'export type MiniGreeting = `hello:${string}`;',
       '',
@@ -796,6 +821,29 @@ describe('packed-tarball isolated consumer & end-to-end gate (synthetic fixture)
       expect(broken.passed).toBe(false)
       expect(broken.checkedSymbols).toEqual([])
       expect(broken.positiveError ?? '').toContain('NonExistentType')
+    } finally {
+      env.cleanup()
+    }
+  })
+
+  it('runTscTypeWitnesses witnesses generic interfaces and type aliases with required type arguments', () => {
+    const fixtureRoot = createSyntheticFixture({ includeGenericTypes: true })
+    const inventory = derivePackageApiInventory(fixtureRoot)
+    const env = prepareIsolatedConsumerEnv({
+      root: fixtureRoot,
+      hostNodeModulesRoot: REPO_ROOT,
+      externalPeers: [],
+    })
+    try {
+      const ok = runTscTypeWitnesses({
+        consumerDir: env.consumerDir,
+        inventory,
+        hostNodeModulesRoot: REPO_ROOT,
+      })
+      expect(ok.passed).toBe(true)
+      expect(ok.negativeControlPassed).toBe(true)
+      expect(ok.checkedSymbols).toContain('@tamesystems/jde-mini#MiniBox')
+      expect(ok.checkedSymbols).toContain('@tamesystems/jde-mini#MiniPair')
     } finally {
       env.cleanup()
     }

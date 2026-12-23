@@ -572,6 +572,11 @@ function verifiabilityGateSteps(root: string): Readonly<Record<string, CheckStep
       label: 'Built production dist sentinel scan',
       args: [registryScript(root), '--step=dist-sentinels'],
     },
+    'package-api-gate': {
+      id: 'package-api-gate',
+      label: 'Package API inventory completeness gate (packed tarballs)',
+      args: [join(root, 'scripts', 'package-api-gate.ts')],
+    },
     'guarantee-evidence': {
       id: 'guarantee-evidence',
       label: 'Guarantee evidence map',
@@ -754,6 +759,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'e2e',
     'inventory-gate',
     'dist-sentinels',
+    'package-api-gate',
     'guarantee-evidence',
   ],
   package: [
@@ -782,6 +788,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'e2e',
     'inventory-gate',
     'dist-sentinels',
+    'package-api-gate',
     'guarantee-evidence',
     'ignition-cas-conformance',
     'mutation-changed',
@@ -800,6 +807,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'e2e',
     'inventory-gate',
     'dist-sentinels',
+    'package-api-gate',
     'guarantee-evidence',
     'ignition-cas-conformance',
     'build-studio',
@@ -828,6 +836,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'e2e',
     'inventory-gate',
     'dist-sentinels',
+    'package-api-gate',
     'guarantee-evidence',
     'ignition-cas-conformance',
     'build-studio',

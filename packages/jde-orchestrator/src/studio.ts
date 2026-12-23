@@ -4,7 +4,6 @@ import {
   type AisSessionExpiredError,
   type AbortControllerLike,
   type AbortSignalLike,
-  type AisAuthError,
   type AisAuthErrorCode,
   type AisAuthErrorDetails,
   type AisDispatchState,
@@ -47,14 +46,14 @@ import {
   type UdoLifecycleState,
 } from './udo-catalog.ts'
 
+export { AisAuthError, AisSessionExpiredError } from '@tamesystems/jde-ais'
+
 export type {
   AbortControllerLike,
   AbortSignalLike,
-  AisAuthError,
   AisAuthErrorCode,
   AisAuthErrorDetails,
   AisDispatchState,
-  AisSessionExpiredError,
   DiscoveredInput,
   DiscoveredInputFormat,
   DiscoveredOrchestration,

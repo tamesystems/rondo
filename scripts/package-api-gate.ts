@@ -986,9 +986,9 @@ function buildPositiveTypeWitnessSource(typeSymbols: readonly PackageApiSymbol[]
     lines.push(`import type { ${bindings.join(', ')} } from '${specifier}'`)
   }
   if (aliases.length > 0) {
-    lines.push(`export type __WitnessedPackageTypes = [${aliases.join(', ')}]`)
+    lines.push(`export type { ${aliases.join(', ')} }`)
   } else {
-    lines.push('export type __WitnessedPackageTypes = []')
+    lines.push('export {}')
   }
   return `${lines.join('\n')}\n`
 }

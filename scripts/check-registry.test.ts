@@ -72,6 +72,9 @@ describe('unified executable check registry', () => {
     expect(verifyIds.indexOf('inventory-gate')).toBe(verifyIds.indexOf('e2e') + 1)
     expect(verifyIds).toContain('dist-sentinels')
     expect(verifyIds.indexOf('dist-sentinels')).toBe(verifyIds.indexOf('inventory-gate') + 1)
+    expect(verifyIds).toContain('package-api-gate')
+    expect(verifyIds.indexOf('package-api-gate')).toBe(verifyIds.indexOf('dist-sentinels') + 1)
+    expect(verifyIds.indexOf('guarantee-evidence')).toBe(verifyIds.indexOf('package-api-gate') + 1)
     expect(verifyIds).toContain('guarantee-evidence')
     const release = getReleaseSteps(root)
     const releaseCheckIds = release.checks.map((s) => s.id)
@@ -80,6 +83,12 @@ describe('unified executable check registry', () => {
     }
     expect(releaseCheckIds.indexOf('dist-sentinels')).toBe(
       releaseCheckIds.indexOf('inventory-gate') + 1,
+    )
+    expect(releaseCheckIds.indexOf('package-api-gate')).toBe(
+      releaseCheckIds.indexOf('dist-sentinels') + 1,
+    )
+    expect(releaseCheckIds.indexOf('guarantee-evidence')).toBe(
+      releaseCheckIds.indexOf('package-api-gate') + 1,
     )
     expect(releaseCheckIds).toContain('theme-check')
     expect(releaseCheckIds).toContain('jde-drift')
@@ -112,6 +121,9 @@ describe('unified executable check registry', () => {
     expect(ciIds).toContain('e2e')
     expect(ciIds.indexOf('inventory-gate')).toBe(ciIds.indexOf('e2e') + 1)
     expect(ciIds.indexOf('dist-sentinels')).toBe(ciIds.indexOf('inventory-gate') + 1)
+    expect(ciIds).toContain('package-api-gate')
+    expect(ciIds.indexOf('package-api-gate')).toBe(ciIds.indexOf('dist-sentinels') + 1)
+    expect(ciIds.indexOf('guarantee-evidence')).toBe(ciIds.indexOf('package-api-gate') + 1)
     expect(ciIds).toContain('ignition-cas-conformance')
     expect(ciIds).toContain('mutation-changed')
     expect(ciIds).toContain('tier0-ast-mutation-changed')
@@ -121,12 +133,25 @@ describe('unified executable check registry', () => {
     expect(ciWindowsIds).toContain('e2e')
     expect(ciWindowsIds.indexOf('inventory-gate')).toBe(ciWindowsIds.indexOf('e2e') + 1)
     expect(ciWindowsIds.indexOf('dist-sentinels')).toBe(ciWindowsIds.indexOf('inventory-gate') + 1)
+    expect(ciWindowsIds).toContain('package-api-gate')
+    expect(ciWindowsIds.indexOf('package-api-gate')).toBe(
+      ciWindowsIds.indexOf('dist-sentinels') + 1,
+    )
+    expect(ciWindowsIds.indexOf('guarantee-evidence')).toBe(
+      ciWindowsIds.indexOf('package-api-gate') + 1,
+    )
     expect(ciWindowsIds).toContain('guarantee-evidence')
     const distSentinelsStep = buildCheckCatalog(root)['dist-sentinels']
     expect(distSentinelsStep).toEqual({
       id: 'dist-sentinels',
       label: 'Built production dist sentinel scan',
       args: [join(root, 'scripts', 'check-registry.ts'), '--step=dist-sentinels'],
+    })
+    const packageApiGateStep = buildCheckCatalog(root)['package-api-gate']
+    expect(packageApiGateStep).toEqual({
+      id: 'package-api-gate',
+      label: 'Package API inventory completeness gate (packed tarballs)',
+      args: [join(root, 'scripts', 'package-api-gate.ts')],
     })
     expect(ciWindowsIds).toContain('ignition-cas-conformance')
     expect(ciIds.filter((id) => id === 'build-ignition-web')).toHaveLength(1)

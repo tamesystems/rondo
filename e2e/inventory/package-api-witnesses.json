@@ -1,3 +1,11 @@
 {
-  "suites": []
+  "suites": [
+    "scripts/package-witnesses/ais-witness.mjs",
+    "scripts/package-witnesses/effects-witness.mjs",
+    "scripts/package-witnesses/floor-witness.mjs",
+    "scripts/package-witnesses/jas-classic-witness.mjs",
+    "scripts/package-witnesses/orchestrator-witness.mjs",
+    "scripts/package-witnesses/testing-jde-witness.mjs",
+    "scripts/package-witnesses/wire-witness.mjs"
+  ]
 }
