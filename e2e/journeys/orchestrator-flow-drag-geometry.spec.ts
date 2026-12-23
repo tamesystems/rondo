@@ -142,8 +142,36 @@ function assertNodesDisjoint(nodeBoxes: readonly Box[], label: string): void {
   }
 }
 
+type EdgePair = readonly [string, string]
+
+const REST_EDGES: readonly EdgePair[] = [
+  ['start', 'step_lookup_lot'],
+  ['step_lookup_lot', 'step_rule_lot_ok'],
+  ['step_rule_lot_ok', 'step_p4113_transfer'],
+  ['step_rule_lot_ok', 'step_notify_hold'],
+  ['step_p4113_transfer', 'end'],
+  ['step_notify_hold', 'end'],
+]
+
+const FALSE_BRANCH_EDGES: readonly EdgePair[] = [
+  ['start', 'step_lookup_lot'],
+  ['step_lookup_lot', 'step_rule_lot_ok'],
+  ['step_rule_lot_ok', 'step_p4113_transfer'],
+  ['step_p4113_transfer', 'step_notify_hold'],
+  ['step_notify_hold', 'end'],
+]
+
+interface CanvasNodeInfo {
+  readonly key: string
+  readonly id: string
+  readonly box: Box
+  readonly idx: number
+}
+
 function assertPolylineValid(
   screenPts: readonly Point[],
+  fromNode: CanvasNodeInfo,
+  toNode: CanvasNodeInfo,
   nodeBoxes: readonly Box[],
   label: string,
   index: number,
@@ -156,20 +184,19 @@ function assertPolylineValid(
   if (startPt === undefined || endPt === undefined) {
     return
   }
-  const fromIdx = nodeBoxes.findIndex(
-    (b) => Math.hypot(startPt.x - (b.x + b.width / 2), startPt.y - (b.y + b.height)) <= 2.5,
+  const fromDist = Math.hypot(
+    startPt.x - (fromNode.box.x + fromNode.box.width / 2),
+    startPt.y - (fromNode.box.y + fromNode.box.height),
   )
-  const toIdx = nodeBoxes.findIndex(
-    (b) => Math.hypot(endPt.x - (b.x + b.width / 2), endPt.y - b.y) <= 2.5,
-  )
+  const toDist = Math.hypot(endPt.x - (toNode.box.x + toNode.box.width / 2), endPt.y - toNode.box.y)
   expect(
-    fromIdx,
-    `${label} polyline ${index} start (${startPt.x.toFixed(1)},${startPt.y.toFixed(1)}) must touch a node bottom-center`,
-  ).toBeGreaterThanOrEqual(0)
+    fromDist,
+    `${label} polyline ${index} (${fromNode.id}->${toNode.id}) start (${startPt.x.toFixed(1)},${startPt.y.toFixed(1)}) must touch ${fromNode.id} bottom-center`,
+  ).toBeLessThanOrEqual(2.5)
   expect(
-    toIdx,
-    `${label} polyline ${index} end (${endPt.x.toFixed(1)},${endPt.y.toFixed(1)}) must touch a node top-center`,
-  ).toBeGreaterThanOrEqual(0)
+    toDist,
+    `${label} polyline ${index} (${fromNode.id}->${toNode.id}) end (${endPt.x.toFixed(1)},${endPt.y.toFixed(1)}) must touch ${toNode.id} top-center`,
+  ).toBeLessThanOrEqual(2.5)
   for (let s = 0; s < screenPts.length - 1; s += 1) {
     const p1 = screenPts[s]
     const p2 = screenPts[s + 1]
@@ -177,7 +204,7 @@ function assertPolylineValid(
       continue
     }
     for (const [nodeIdx, nodeBox] of nodeBoxes.entries()) {
-      if (nodeIdx === fromIdx || nodeIdx === toIdx) {
+      if (nodeIdx === fromNode.idx || nodeIdx === toNode.idx) {
         continue
       }
       expect(
@@ -188,22 +215,53 @@ function assertPolylineValid(
   }
 }
 
-async function assertCanvasGeometry(app: FrameLocator, label: string, zoom = 1): Promise<void> {
-  const world = app.locator('[data-flow-stage-world="true"]')
-  const worldBox = await requireBox(world, `${label} world`)
-  const nodeLocators = [
-    world.locator('[data-flow-node="start"]'),
-    world.locator('[data-flow-node="end"]'),
+async function collectCanvasNodes(
+  world: ReturnType<FrameLocator['locator']>,
+  label: string,
+): Promise<readonly CanvasNodeInfo[]> {
+  const nodes: CanvasNodeInfo[] = [
+    {
+      key: 'start',
+      id: 'start',
+      box: await requireBox(world.locator('[data-flow-node="start"]'), `${label} start`),
+      idx: 0,
+    },
+    {
+      key: 'end',
+      id: 'end',
+      box: await requireBox(world.locator('[data-flow-node="end"]'), `${label} end`),
+      idx: 1,
+    },
   ]
   const stepLocator = world.locator('[data-step-key]')
   const stepCount = await stepLocator.count()
   for (let i = 0; i < stepCount; i += 1) {
-    nodeLocators.push(stepLocator.nth(i))
+    const stepEl = stepLocator.nth(i)
+    const key = (await stepEl.getAttribute('data-step-key')) ?? ''
+    const id = (await stepEl.getAttribute('data-step-id')) ?? ''
+    expect(key, `${label} step ${i} data-step-key`).not.toBe('')
+    expect(id, `${label} step ${i} data-step-id`).not.toBe('')
+    nodes.push({
+      key,
+      id,
+      box: await requireBox(stepEl, `${label} step ${id}`),
+      idx: nodes.length,
+    })
   }
-  const nodeBoxes: Box[] = []
-  for (const [idx, loc] of nodeLocators.entries()) {
-    nodeBoxes.push(await requireBox(loc, `${label} node ${idx}`))
-  }
+  return nodes
+}
+
+async function assertCanvasGeometry(
+  app: FrameLocator,
+  label: string,
+  expectedEdges: readonly EdgePair[],
+  zoom = 1,
+): Promise<void> {
+  const world = app.locator('[data-flow-stage-world="true"]')
+  const worldBox = await requireBox(world, `${label} world`)
+  const nodes = await collectCanvasNodes(world, label)
+  const nodeBoxes = nodes.map((node) => node.box)
+  const nodeByKey = new Map(nodes.map((node) => [node.key, node]))
   assertNodesDisjoint(nodeBoxes, label)
   const labelLocator = app.locator('[data-lane-label]')
   const labelCount = await labelLocator.count()
@@ -218,15 +276,30 @@ async function assertCanvasGeometry(app: FrameLocator, label: string, zoom = 1):
   }
   const polyLocator = app.locator('[data-flow-connectors="true"] polyline')
   const polyCount = await polyLocator.count()
-  expect(polyCount, `${label}: expected connectors`).toBeGreaterThan(0)
+  expect(polyCount, `${label}: expected exact connector count`).toBe(expectedEdges.length)
+  const actualEdges: string[] = []
   for (let i = 0; i < polyCount; i += 1) {
-    const rawPoints = (await polyLocator.nth(i).getAttribute('points')) ?? ''
+    const poly = polyLocator.nth(i)
+    const fromKey = (await poly.getAttribute('data-edge-from')) ?? ''
+    const toKey = (await poly.getAttribute('data-edge-to')) ?? ''
+    const fromNode = nodeByKey.get(fromKey)
+    const toNode = nodeByKey.get(toKey)
+    expect(fromNode, `${label} polyline ${i} data-edge-from "${fromKey}"`).toBeDefined()
+    expect(toNode, `${label} polyline ${i} data-edge-to "${toKey}"`).toBeDefined()
+    if (fromNode === undefined || toNode === undefined) {
+      continue
+    }
+    actualEdges.push(`${fromNode.id}->${toNode.id}`)
+    const rawPoints = (await poly.getAttribute('points')) ?? ''
     const screenPts = parsePolylinePoints(rawPoints).map((pt) => ({
       x: worldBox.x + pt.x * zoom,
       y: worldBox.y + pt.y * zoom,
     }))
-    assertPolylineValid(screenPts, nodeBoxes, label, i)
+    assertPolylineValid(screenPts, fromNode, toNode, nodeBoxes, label, i)
   }
+  expect(actualEdges.sort(), `${label}: exact edge identities`).toEqual(
+    expectedEdges.map(([from, to]) => `${from}->${to}`).sort(),
+  )
 }
 
 async function assertFloatingCloneMatches(
@@ -236,6 +309,11 @@ async function assertFloatingCloneMatches(
 ): Promise<void> {
   const floating = app.locator('[data-drag-floating="true"]')
   await expect(floating, `${label}: floating card visible`).toBeVisible()
+  await expect(floating, `${label}: floating clone hidden from AT`).toHaveAttribute(
+    'aria-hidden',
+    'true',
+  )
+  await expect(floating, `${label}: floating clone inert`).toHaveAttribute('inert', '')
   const wrapperBox = await requireBox(floating, `${label} floating wrapper`)
   const childBox = await requireBox(floating.locator('> *').first(), `${label} floating clone`)
   const heightRatio = Math.abs(wrapperBox.height - sourceBox.height) / sourceBox.height
@@ -261,6 +339,56 @@ async function assertFloatingCloneMatches(
   ).toBeLessThanOrEqual(12)
 }
 
+async function verifyZoomCrossBranchDrop(options: {
+  readonly page: Page
+  readonly app: FrameLocator
+  readonly postCard: ReturnType<FrameLocator['locator']>
+  readonly postBoxRestWidth: number
+  readonly label: '85%' | '115%'
+  readonly zoom: number
+  readonly beforeEdges: readonly EdgePair[]
+  readonly afterEdges: readonly EdgePair[]
+  readonly targetPoint: (postBox: Box) => Promise<Point>
+  readonly expectedCounts: readonly [string, string]
+}): Promise<void> {
+  const { page, app, postCard, postBoxRestWidth, label, zoom, beforeEdges, afterEdges } = options
+  const trueLabel = app.locator('[data-lane-label="true"] [data-branch-pill]')
+  const falseLabel = app.locator('[data-lane-label="false"] [data-branch-pill]')
+  await app.getByRole('button', { name: label, exact: true }).click()
+  await expect
+    .poll(async () => {
+      const b = await requireBox(postCard, `postCard at ${label}`)
+      return Math.abs(b.width / postBoxRestWidth - zoom)
+    })
+    .toBeLessThanOrEqual(0.03)
+  await assertCanvasGeometry(app, `zoom ${label} rest`, beforeEdges, zoom)
+  const zoomedBox = await requireBox(postCard, `postCard zoomed ${label}`)
+  const zx = zoomedBox.x + zoomedBox.width / 2
+  const zy = zoomedBox.y + zoomedBox.height / 2
+  await page.mouse.move(zx, zy)
+  await page.mouse.down()
+  await page.mouse.move(zx + 16, zy - 8, { steps: 5 })
+  await expect(postCard).toHaveAttribute('data-dragging', 'true')
+  await assertFloatingCloneMatches(app, zoomedBox, `zoom ${label} small move`)
+  const smallMove = await requireBox(postCard, `postCard small move ${label}`)
+  expect(Math.abs(smallMove.y - zoomedBox.y)).toBeLessThanOrEqual(5)
+  await page.keyboard.press('Escape')
+  await expect(app.locator('[data-drag-floating="true"]')).toHaveCount(0)
+  await assertCanvasGeometry(app, `zoom ${label} after escape`, beforeEdges, zoom)
+
+  const target = await options.targetPoint(zoomedBox)
+  await page.mouse.move(zx, zy)
+  await page.mouse.down()
+  await page.mouse.move(target.x, target.y, { steps: 10 })
+  await expect(trueLabel).toHaveText(options.expectedCounts[0])
+  await expect(falseLabel).toHaveText(options.expectedCounts[1])
+  await page.mouse.up()
+  await expect(app.locator('[data-drag-floating="true"]')).toHaveCount(0)
+  await expect(trueLabel).toHaveText(options.expectedCounts[0])
+  await expect(falseLabel).toHaveText(options.expectedCounts[1])
+  await assertCanvasGeometry(app, `zoom ${label} after cross-branch drop`, afterEdges, zoom)
+}
+
 test('Orchestrator FlowCanvas: drag clone geometry, world origin, unfocused reflow, cross-branch drops and zooms', async ({
   browser,
 }) => {
@@ -273,8 +401,8 @@ test('Orchestrator FlowCanvas: drag clone geometry, world origin, unfocused refl
     const trueLabel = world.locator('[data-lane-label="true"] [data-branch-pill]')
     const falseLabel = world.locator('[data-lane-label="false"] [data-branch-pill]')
 
-    // 1. Rest geometry: zero overlaps, every connector touches bottom/top center within 2.5px.
-    await assertCanvasGeometry(app, 'initial rest')
+    // 1. Rest geometry: zero overlaps, exact edge identities, every connector touches its endpoint center.
+    await assertCanvasGeometry(app, 'initial rest', REST_EDGES)
     await expect(trueLabel).toHaveText('True (1)')
     await expect(falseLabel).toHaveText('False (1)')
 
@@ -338,7 +466,7 @@ test('Orchestrator FlowCanvas: drag clone geometry, world origin, unfocused refl
         Math.abs((await requireBox(alertCard, 'restored alert')).y - alertBoxRest.y),
       )
       .toBeLessThanOrEqual(2)
-    await assertCanvasGeometry(app, 'after escape cancel')
+    await assertCanvasGeometry(app, 'after escape cancel', REST_EDGES)
 
     // 4. Commit a cross-branch drop (Post the transfer -> False branch) and verify empty True
     // branch leaves zero stray connectors and zero misaligned cards.
@@ -354,7 +482,7 @@ test('Orchestrator FlowCanvas: drag clone geometry, world origin, unfocused refl
     await expect(falseLabel).toHaveText('False (2)')
     await expect(falseLabel).not.toHaveAttribute('data-lane-empty', 'true')
     await expect(app.locator('[data-flow-insert-slot="true"]').first()).toBeVisible()
-    await assertCanvasGeometry(app, 'after drop into False branch')
+    await assertCanvasGeometry(app, 'after drop into False branch', FALSE_BRANCH_EDGES)
 
     // 5. Repeated drag commit: drag Post the transfer back into the True branch.
     const postBoxInFalse = await requireBox(postCard, 'postCard in False')
@@ -375,35 +503,45 @@ test('Orchestrator FlowCanvas: drag clone geometry, world origin, unfocused refl
     await expect(app.locator('[data-drag-floating="true"]')).toHaveCount(0)
     await expect(trueLabel).toHaveText('True (1)')
     await expect(falseLabel).toHaveText('False (1)')
-    await assertCanvasGeometry(app, 'after moving back to True branch')
+    await assertCanvasGeometry(app, 'after moving back to True branch', REST_EDGES)
 
-    // 6. Verify 85% and 115% zoom: floating clone geometry, origin stability, and connector alignment.
-    for (const [label, zoom] of [
-      ['85%', 0.85],
-      ['115%', 1.15],
-    ] as const) {
-      await app.getByRole('button', { name: label, exact: true }).click()
-      await expect
-        .poll(async () => {
-          const b = await requireBox(postCard, `postCard at ${label}`)
-          return Math.abs(b.width / postBoxRest.width - zoom)
-        })
-        .toBeLessThanOrEqual(0.03)
-      await assertCanvasGeometry(app, `zoom ${label} rest`, zoom)
-      const zoomedBox = await requireBox(postCard, `postCard zoomed ${label}`)
-      const zx = zoomedBox.x + zoomedBox.width / 2
-      const zy = zoomedBox.y + zoomedBox.height / 2
-      await page.mouse.move(zx, zy)
-      await page.mouse.down()
-      await page.mouse.move(zx + 16, zy - 8, { steps: 5 })
-      await expect(postCard).toHaveAttribute('data-dragging', 'true')
-      await assertFloatingCloneMatches(app, zoomedBox, `zoom ${label} small move`)
-      const zoomedAfterSmall = await requireBox(postCard, `postCard small move ${label}`)
-      expect(Math.abs(zoomedAfterSmall.y - zoomedBox.y)).toBeLessThanOrEqual(5)
-      await page.keyboard.press('Escape')
-      await expect(app.locator('[data-drag-floating="true"]')).toHaveCount(0)
-      await assertCanvasGeometry(app, `zoom ${label} after escape`, zoom)
-    }
+    // 6. Verify 85% and 115% zoom: clone geometry, origin stability, connector alignment, and real cross-branch drops.
+    await verifyZoomCrossBranchDrop({
+      page,
+      app,
+      postCard,
+      postBoxRestWidth: postBoxRest.width,
+      label: '85%',
+      zoom: 0.85,
+      beforeEdges: REST_EDGES,
+      afterEdges: FALSE_BRANCH_EDGES,
+      expectedCounts: ['True (0)', 'False (2)'],
+      targetPoint: async () => {
+        const alertBox = await requireBox(alertCard, 'alertCard zoomed 85%')
+        return { x: alertBox.x + alertBox.width / 2, y: alertBox.y + alertBox.height / 2 }
+      },
+    })
+    await verifyZoomCrossBranchDrop({
+      page,
+      app,
+      postCard,
+      postBoxRestWidth: postBoxRest.width,
+      label: '115%',
+      zoom: 1.15,
+      beforeEdges: FALSE_BRANCH_EDGES,
+      afterEdges: REST_EDGES,
+      expectedCounts: ['True (1)', 'False (1)'],
+      targetPoint: async (zoomedPostBox) => {
+        const trueLane = await requireBox(
+          app.locator('[data-lane-label="true"]'),
+          'true lane label 115%',
+        )
+        return {
+          x: trueLane.x + trueLane.width / 2,
+          y: trueLane.y + trueLane.height + zoomedPostBox.height / 2,
+        }
+      },
+    })
 
     session.world.assertNoViolations()
   } finally {
