@@ -215,7 +215,7 @@ function renderDiscoverySection(options: {
             id="add-orch-filter"
             label="Filter orchestrations"
             value={options.filterQuery}
-            placeholder="Search by name or description…"
+            hint="Search by name or description."
             onChange={options.onFilterChange}
           />
           {filtered.length > 0 ? (
@@ -406,7 +406,7 @@ function renderDataServiceForm(options: {
         id="add-ds-target"
         label="JD Edwards table or business view"
         value={options.targetName}
-        placeholder="F4201 or V4211A"
+        hint="For example F4201 or V4211A."
         onChange={options.onTargetName}
       />
       <SelectField
@@ -423,21 +423,21 @@ function renderDataServiceForm(options: {
         id="add-ds-label"
         label="Display label (optional)"
         value={options.label}
-        placeholder="Browse Sales Order Header"
+        hint="For example Browse Sales Order Header."
         onChange={options.onLabel}
       />
       <TextField
         id="add-ds-cols"
         label="Columns to return (pipe-separated, optional)"
         value={options.returnControlIDs}
-        placeholder="F4201.DOCO|F4201.DCTO|F4201.OTOT"
+        hint="For example F4201.DOCO|F4201.DCTO|F4201.OTOT."
         onChange={options.onReturnControlIDs}
       />
       <TextField
         id="add-ds-max"
         label="Max rows per query"
         value={options.maxPageSize}
-        placeholder="100"
+        hint="For example 100."
         onChange={options.onMaxPageSize}
       />
     </>
@@ -677,7 +677,7 @@ function renderSampleReplySection(st: OrchModalFormState, onRender: () => void) 
         label="Paste sample AIS reply JSON (optional)"
         rows={3}
         value={st.sampleJson}
-        placeholder="Paste an Orchestrator Studio JSON output to auto-detect resultPath and columns…"
+        hint="Paste JSON output from Orchestrator Studio to detect the result path and columns."
         onChange={(value) => {
           st.sampleJson = value
           onRender()
@@ -746,7 +746,7 @@ function renderOrchestrationManualFields(
         id="add-orch-name"
         label="JD Edwards orchestration name"
         value={st.orchName}
-        placeholder="ORCH_GET_ITEM_BALANCE"
+        hint="For example ORCH_GET_ITEM_BALANCE."
         onChange={(value) => {
           st.orchName = value
           onRender()
@@ -756,7 +756,7 @@ function renderOrchestrationManualFields(
         id="add-orch-label"
         label="Display label (optional)"
         value={st.label}
-        placeholder="Get item balance"
+        hint="For example Get item balance."
         onChange={(value) => {
           st.label = value
           onRender()
@@ -780,7 +780,7 @@ function renderOrchestrationManualFields(
           id="add-orch-confirm"
           label="Confirmation prompt"
           value={st.confirmMessage}
-          placeholder="EnterpriseOne will update this record immediately."
+          hint="For example, “EnterpriseOne will update this record immediately.”"
           onChange={(value) => {
             st.confirmMessage = value
             onRender()

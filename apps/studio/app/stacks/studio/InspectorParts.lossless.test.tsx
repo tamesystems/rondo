@@ -267,6 +267,10 @@ describe('InspectorParts lossless spec patching & controls (Slice 3C-1)', () => 
     const targetInput = editHost.querySelector('#insp-card-onload-target-0') as HTMLInputElement
     expect(targetInput).not.toBeNull()
     setInputValue(targetInput, 'ordersList')
+    expect(editHost.querySelector('#insp-card-onload-target-0-hint')?.textContent).toBe(
+      'For example queryOrchResult.',
+    )
+    expect(targetInput.hasAttribute('placeholder')).toBe(false)
     expect(editPatches).toHaveLength(1)
     const editedSpec = applyChecked(spec, editPatches[0]!)
     expect(editedSpec.cards[0]!.onEnter).toEqual([
@@ -644,6 +648,58 @@ describe('InspectorParts lossless spec patching & controls (Slice 3C-1)', () => 
 
     const btnIdsAfterScript = collectButtonIds(spec.cards[0]!)
     expect(new Set(btnIdsAfterScript).size).toBe(btnIdsAfterScript.length)
+  })
+
+  it('keeps examples alongside populated row bindings and editable dropdown choices', () => {
+    const spec = makeBaseSpec()
+    const table = spec.cards[0]!.blocks[1]!
+    if (table.kind !== 'table') {
+      throw new Error('Expected an orders table')
+    }
+    const patches: StackPatch[] = []
+    const env = makeEnv(spec, patches)
+    const { host } = mount(() =>
+      renderBlockInspector('main', { ...table, selectStateKey: 'currentOrder' }, env),
+    )
+    expect(
+      host.querySelector('[data-bind-data-picker="insp-tbl-select-key"]')?.textContent,
+    ).toContain('selectedOrder')
+    const { host: column } = mount(() =>
+      renderColumnInspector(
+        'main',
+        table.id,
+        {
+          key: 'DCTO',
+          label: 'Type',
+          editable: true,
+          editType: 'select',
+          editOptions: [{ value: 'SO', label: 'Sales order' }],
+        },
+        env,
+      ),
+    )
+    const choices = column.querySelector<HTMLTextAreaElement>('#insp-col-editoptions')!
+    expect(choices.value).toBe('SO=Sales order')
+    expect(choices.getAttribute('aria-describedby')).toBe('insp-col-editoptions-hint')
+    choices.value = 'APPR=Approved\nHOLD=Keep on hold'
+    choices.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(patches).toEqual([
+      {
+        op: 'updateTableColumn',
+        cardId: 'main',
+        tableId: table.id,
+        columnKey: 'DCTO',
+        patch: {
+          editOptions: [
+            { value: 'APPR', label: 'Approved' },
+            { value: 'HOLD', label: 'Keep on hold' },
+          ],
+        },
+      },
+    ])
+    expect(column.querySelector('#insp-col-editoptions-hint')?.textContent).toContain(
+      'APPR=Approved',
+    )
   })
 
   it('AT6: omits dead inline-edit validation controls on template columns and dead file input fallback in renderStackMetaInspector', () => {

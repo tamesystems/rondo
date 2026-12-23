@@ -5530,3 +5530,84 @@ it('bans createMemoryStackRuntimeEnv declarations and exports in rondo-stacks pr
     expect.stringMatching(/re-exports forbidden memory helper "createMemoryStackRuntimeEnv"/),
   ])
 })
+
+// Only JSX props count. Stack specs can still describe placeholders on player fields.
+// Lower these ceilings as guidance moves to hints. New and swept files start at zero.
+const studioPlaceholderCeilings = new Map<string, number>([
+  ['App.tsx', 3],
+  ['DirectAisConnectModal.tsx', 6],
+  ['DiscoverPanel.tsx', 12],
+  ['ExportHandoffModal.tsx', 8],
+  ['RunSimulatorBar.tsx', 4],
+  ['SpecEditorPanel.tsx', 1],
+  ['studio/ActionStepEditor.tsx', 23],
+  ['studio/AdvancedRulesEditors.tsx', 6],
+  ['studio/AiCopilotDrawer.tsx', 4],
+  ['studio/BindDataPicker.tsx', 2],
+  ['studio/CommandPaletteModal.tsx', 1],
+  ['studio/HandheldInspectors.tsx', 7],
+  ['studio/InlineListEditors.tsx', 15],
+  ['studio/InspectorControls.tsx', 2],
+  ['studio/JdeMetadataPanels.tsx', 2],
+  ['studio/OrchestrationTestPanel.tsx', 2],
+  ['studio/PatchPreviewModal.tsx', 1],
+  ['studio/Phase20Inspectors.tsx', 12],
+  ['studio/SnapshotsModal.tsx', 1],
+  ['studio/TemplateField.tsx', 3],
+  ['studio/Wave3InspectorEditors.tsx', 11],
+  ['studio/WaveFlowStepEditors.tsx', 19],
+  ['studio/leaf-field-descriptors.tsx', 1],
+])
+
+function studioPlaceholderViolations(file: string, program: EstreeNode): string[] {
+  let count = 0
+  walkAstNodes(program, (node) => {
+    if (
+      node.type === 'JSXAttribute' &&
+      isEstreeNode(node.name) &&
+      node.name.name === 'placeholder'
+    ) {
+      count++
+    }
+  })
+  const limit = studioPlaceholderCeilings.get(file) ?? 0
+  return count > limit
+    ? [`${file}: ${count} placeholder props exceed ${limit}. Use hint instead.`]
+    : []
+}
+
+describe('Studio placeholder ratchet', () => {
+  it('limits placeholder props per file under Studio stacks', () => {
+    const root = 'apps/studio/app/stacks/'
+    const violations = sourceFiles(root)
+      .filter((file) => file.endsWith('.tsx') && !isTest(file))
+      .flatMap((file) =>
+        studioPlaceholderViolations(file.slice(root.length), parseFileCached(file).program),
+      )
+    expect(violations).toEqual([])
+  })
+
+  it('rejects a new placeholder in each swept file, a new file, and a file at its ceiling', () => {
+    const field = '<TextField placeholder = {example} />'
+    const violations = (file: string, source: string) => {
+      const parsed = parseModuleAst(file, source)
+      expect(parsed.errors).toEqual([])
+      return studioPlaceholderViolations(file, parsed.program!)
+    }
+    for (const file of [
+      'studio/InspectorParts.tsx',
+      'studio/EnterpriseInspectors.tsx',
+      'studio/AddOrchestrationModal.tsx',
+      'PromotionWizardModal.tsx',
+      'PublishPlayerModal.tsx',
+      'studio/NewInspector.tsx',
+    ]) {
+      expect(violations(file, field)).toHaveLength(1)
+    }
+    for (const [file, limit] of studioPlaceholderCeilings) {
+      const existing = field.repeat(limit)
+      expect(violations(file, `<>${existing}</>`)).toEqual([])
+      expect(violations(file, `<>${existing}${field}</>`)).toHaveLength(1)
+    }
+  })
+})

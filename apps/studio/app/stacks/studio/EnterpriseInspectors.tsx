@@ -140,7 +140,7 @@ export function Gs1MapConfigPanel(handle: Handle<Gs1MapConfigPanelProps>) {
               id={`insp-gs1-ai-${field.id}-${idx}`}
               label="GS1 AI"
               value={ai}
-              placeholder="01, 10, 17"
+              hint="Enter one identifier, such as 01, 10, or 17."
               onChange={(nextAi) =>
                 saveEntries(entries.map((pair, i) => (i === idx ? [nextAi, pair[1]] : pair)))
               }
@@ -171,7 +171,7 @@ export function Gs1MapConfigPanel(handle: Handle<Gs1MapConfigPanelProps>) {
             id={`insp-gs1-tester-${field.id}`}
             label="Test GS1-128 barcode"
             value={sampleGs1}
-            placeholder="(01)00614141123452(10)LOT26A(17)261231"
+            hint="For example (01)00614141123452(10)LOT26A(17)261231."
             onChange={(val) => {
               sampleGs1 = val
               onRender()
@@ -237,7 +237,7 @@ export function renderLocationFieldConfig(
             id={`insp-loc-geo-label-${field.id}`}
             label="Site / Yard label (optional)"
             value={geo.label ?? ''}
-            placeholder="Receiving Dock A"
+            hint="For example Receiving Dock A."
             onChange={(label) => patchGeo({ label: label.trim() || undefined })}
           />
           <div mix={twoUp}>
@@ -296,7 +296,7 @@ export function renderRfidBatchFieldConfig(
       <TextField
         id={`insp-rfid-prefix-${field.id}`}
         label="EPC Prefix Filter (optional)"
-        placeholder="3034"
+        hint="For example 3034."
         value={rfid.epcPrefix ?? ''}
         onChange={(v) => patchRfid({ epcPrefix: v.trim() || undefined })}
       />
@@ -312,7 +312,7 @@ export function renderRfidBatchFieldConfig(
           id={`insp-rfid-rssi-${field.id}`}
           type="number"
           label="Min RSSI (dBm, optional)"
-          placeholder="-65"
+          hint="For example -65."
           value={rfid.minRssiDbm !== undefined ? String(rfid.minRssiDbm) : ''}
           onChange={(v) => {
             const trimmed = v.trim()
@@ -452,7 +452,7 @@ export function renderIgnitionTagsEditor(
             <TextField
               id={`insp-tag-path-${key}`}
               label="Default Ignition tag path"
-              placeholder="[default]Line1/Scale/NetWeight"
+              hint="For example [default]Line1/Scale/NetWeight."
               value={tag.defaultPath ?? ''}
               onChange={(defaultPath) =>
                 onPatch({

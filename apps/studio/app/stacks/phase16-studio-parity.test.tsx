@@ -209,8 +209,19 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
       root.flush()
       expect(container.textContent).toContain('ORCH_PO_RECEIVE')
     })
+    setInput(container, '#add-orch-filter', 'receive')
+    root.flush()
+    expect(container.querySelector('#add-orch-filter-hint')?.textContent).toBe(
+      'Search by name or description.',
+    )
     clickButton(container, 'ORCH_PO_RECEIVE')
     root.flush()
+    expect(container.querySelector('#add-orch-name-hint')?.textContent).toBe(
+      'For example ORCH_GET_ITEM_BALANCE.',
+    )
+    expect(container.querySelector('#add-orch-sample-json-hint')?.textContent).toContain(
+      'detect the result path and columns',
+    )
     clickButton(container, 'Generate card')
     expect(generatedCalls).toHaveLength(1)
     expect(generatedCalls[0]?.name).toBe('ORCH_PO_RECEIVE')
@@ -266,6 +277,10 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
     root.flush()
     expect(container.textContent).toContain('(01)')
     expect(container.textContent).toContain('LOT99')
+    expect(container.textContent).toContain('(10): LOT99')
+    expect(container.querySelector('#insp-gs1-tester-fld-scan-hint')?.textContent).toBe(
+      'For example (01)00614141123452(10)LOT26A(17)261231.',
+    )
     const scanForm = spec.cards[0]?.blocks[0]
     expect(scanForm?.kind === 'form' && scanForm.fields[0]?.gs1Map?.['01']).toBeTruthy()
 
@@ -324,6 +339,9 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
     rerender()
     setInput(container, '#insp-card-speak', 'Scan next pallet')
     expect(spec.cards[0]?.speakOnEnter).toBe('Scan next pallet')
+    expect(container.textContent).toContain(
+      'Scan bin {{selectedLot.F4108_MCU}} for {{user.userId}}',
+    )
 
     selection = { kind: 'orchestration', key: 'browseItems' }
     rerender()

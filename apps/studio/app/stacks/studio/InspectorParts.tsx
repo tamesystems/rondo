@@ -372,16 +372,14 @@ export function renderStackMetaInspector(env: InspectorEnv) {
           id="insp-meta-docurl"
           label="Help documentation URL"
           value={meta.docUrl ?? ''}
-          placeholder="https://docs.example/process"
-          hint="Must start with https:// or http://."
+          hint="Start with https:// or http://, for example https://docs.example/process."
           onChange={(value) => env.onPatch({ op: 'setMeta', docUrl: value })}
         />
         <TextField
           id="insp-meta-urlparams"
           label="URL deep-link parameters (optional)"
           value={(env.spec.urlParams ?? []).join(', ')}
-          placeholder="branchPlant, holdCode"
-          hint="Comma-separated saved field names that can be pre-filled from a link (e.g. ?branchPlant=30)."
+          hint="List saved fields a link can fill in, separated by commas, for example branchPlant, holdCode. Use ?branchPlant=30 to set a value."
           onChange={(value) =>
             env.onPatch({
               op: 'setUrlParams',
@@ -399,8 +397,7 @@ export function renderStackMetaInspector(env: InspectorEnv) {
           value={Object.entries(env.spec.cafeOneParams ?? {})
             .map(([stateKey, id]) => `${stateKey}=${id}`)
             .join(', ')}
-          placeholder="orderFilter=1, customerAn8=2"
-          hint="Map state keys to CafeOne interconnect IDs or descriptions (stateKey=interconnectId)."
+          hint="Map state keys to CafeOne interconnect IDs or descriptions, for example orderFilter=1, customerAn8=2."
           onChange={(value) => {
             const params: Record<string, string> = {}
             for (const entry of value.split(',')) {
@@ -542,7 +539,7 @@ function renderAutoLoadStepCard(options: {
         id={`insp-card-onload-target-${index}`}
         label="Save loaded data as"
         value={step.targetStateKey ?? ''}
-        placeholder={`${step.binding}Result`}
+        hint={`For example ${step.binding}Result.`}
         onChange={(value) => onChange({ ...step, targetStateKey: value.trim() || undefined })}
       />
       {renderOrchestrationInputsEditor({
@@ -680,8 +677,7 @@ export function renderCardInspector(card: StackCard, env: InspectorEnv) {
           spec={env.spec}
           previewState={env.previewState}
           value={card.speakOnEnter ?? ''}
-          placeholder="Scan bin {{selectedLot.F4108_MCU}} for {{user.userId}}"
-          hint="Spoken aloud on rugged handhelds when this card opens. Type {{ to insert live variables."
+          hint="Handhelds read this when the card opens. Type {{ to insert values, for example Scan bin {{selectedLot.F4108_MCU}} for {{user.userId}}."
           onChange={(value) =>
             env.onPatch({
               op: 'updateCard',
@@ -865,7 +861,7 @@ function renderLeafField(
       spec={env.spec}
       previewState={env.previewState}
       value={formatLeafFieldValue(raw)}
-      placeholder={control.placeholder}
+      hint={control.placeholder}
       multiline={control.multiline}
       rows={control.rows}
       onChange={(value) => {
@@ -1019,8 +1015,7 @@ function renderTableRowActionFields(
             label="Save clicked row as"
             spec={env.spec}
             value={block.selectStateKey ?? ''}
-            placeholder="selectedOrder"
-            hint="Use this name on the next card or drawer to show details for the clicked row."
+            hint="Use a name such as selectedOrder to show the clicked row on the next card or drawer."
             onChange={(value) => update({ selectStateKey: value.trim() || undefined })}
           />
           {modeValue === 'custom'
@@ -1121,7 +1116,7 @@ function renderTableRowRulesEditor(
                 id={`insp-rowrule-label-${rule.id}`}
                 label="Hover tooltip reason"
                 value={rule.label ?? ''}
-                placeholder="Credit hold — review"
+                hint="For example, “Credit hold — review.”"
                 onChange={(val) =>
                   save(
                     rules.map((item, i) =>
@@ -1587,7 +1582,6 @@ const SECTION_SCALAR_DESCRIPTORS: readonly LeafScalarFieldDescriptor<SectionBloc
     key: 'step',
     id: 'insp-sec-step',
     label: 'Step badge number (optional)',
-    placeholder: 'None',
     hint: 'Enter 1, 2, 3… to show a numbered step badge, or leave blank to hide it.',
   },
 ]
@@ -1653,8 +1647,7 @@ const FILE_UPLOAD_ADVANCED_DESCRIPTORS: readonly LeafScalarFieldDescriptor<FileU
       key: 'targetStateKey',
       id: 'insp-upload-target',
       label: 'Save uploaded rows as',
-      placeholder: 'uploadedRows',
-      hint: 'Point a Data Table or Summary Metrics block at this name to display uploaded rows.',
+      hint: 'Use this name, for example uploadedRows, in a Data Table or Summary Metrics block to show uploaded rows.',
       trim: true,
     },
   ]
@@ -1672,15 +1665,14 @@ const FILE_UPLOAD_BASIC_DESCRIPTORS: readonly LeafScalarFieldDescriptor<FileUplo
     key: 'requiredColumns',
     id: 'insp-upload-cols',
     label: 'Required column names (optional)',
-    placeholder: 'Order, Type, Reason',
-    hint: 'Comma-separated header names that must exist in the uploaded CSV or Excel file.',
+    hint: 'List required CSV or Excel column headings separated by commas, for example Order, Type, Reason.',
   },
   {
     kind: 'positiveInt',
     key: 'maxRows',
     id: 'insp-upload-max',
     label: 'Maximum rows',
-    placeholder: '500',
+    hint: 'For example 500.',
     inputType: 'number',
     clearOnInvalid: true,
   },
@@ -1737,7 +1729,7 @@ function renderColumnOrTextControl(options: {
   readonly selectLabel: string
   readonly textLabel: string
   readonly value: string
-  readonly placeholder: string
+  readonly hint: string
   readonly columns: readonly TableColumnSpec[]
   readonly emptyLabel?: string | undefined
   readonly onChange: (value: string) => void
@@ -1758,7 +1750,7 @@ function renderColumnOrTextControl(options: {
       id={options.id}
       label={options.textLabel}
       value={options.value}
-      placeholder={options.placeholder}
+      hint={options.hint}
       onChange={options.onChange}
     />
   )
@@ -1833,7 +1825,7 @@ function renderChartBlockFields(
           id="insp-chart-rows"
           label="Data rows source"
           value={block.rowsPath}
-          placeholder="orders"
+          hint="For example orders."
           onChange={(value) => update({ rowsPath: value.trim() })}
         />
       )}
@@ -1842,7 +1834,7 @@ function renderChartBlockFields(
         selectLabel: 'Group by column',
         textLabel: 'Group by field',
         value: block.labelKey,
-        placeholder: 'F4201_HOLD',
+        hint: 'For example F4201_HOLD.',
         columns: matchingCols,
         onChange: (value) => update({ labelKey: value.trim() }),
       })}
@@ -1866,7 +1858,7 @@ function renderChartBlockFields(
             selectLabel: 'Numeric value column',
             textLabel: 'Numeric value field',
             value: block.valueKey ?? '',
-            placeholder: 'F4201_OTOT',
+            hint: 'For example F4201_OTOT.',
             columns: matchingCols,
             emptyLabel: 'Choose column…',
             onChange: (value) => update({ valueKey: value.trim() || undefined }),
@@ -2169,7 +2161,7 @@ function renderDefaultFieldControl(field: FormFieldSpec, env: InspectorEnv) {
       id="insp-field-default"
       label="Default value"
       value={strVal}
-      placeholder={field.kind === 'date' ? 'MM/DD/YYYY' : 'Blank by default'}
+      hint={field.kind === 'date' ? 'Use MM/DD/YYYY.' : 'Leave blank to start with an empty field.'}
       onChange={(value) => setDefault(value === '' ? undefined : value)}
     />
   )
@@ -2196,7 +2188,7 @@ function renderFieldConstraintControls(
           type="number"
           label="Max characters"
           value={field.maxLength === undefined ? '' : String(field.maxLength)}
-          placeholder="No limit"
+          hint="Leave blank for no limit."
           onChange={(val) => {
             const parsed = parseOptionalNumber(val)
             update({
@@ -2231,7 +2223,7 @@ function renderFieldConstraintControls(
           type="number"
           label="Minimum"
           value={field.min === undefined ? '' : String(field.min)}
-          placeholder="Any"
+          hint="Leave blank for no minimum."
           onChange={(val) => update({ min: parseOptionalNumber(val) })}
         />
         <TextField
@@ -2239,7 +2231,7 @@ function renderFieldConstraintControls(
           type="number"
           label="Maximum"
           value={field.max === undefined ? '' : String(field.max)}
-          placeholder="Any"
+          hint="Leave blank for no maximum."
           onChange={(val) => update({ max: parseOptionalNumber(val) })}
         />
       </div>
@@ -2304,14 +2296,14 @@ function renderLookupFieldConfig(
             id="insp-field-lookup-valkey"
             label="Value column"
             value={field.lookupValueKey ?? ''}
-            placeholder="F0101_AN8"
+            hint="For example F0101_AN8."
             onChange={(v) => update({ lookupValueKey: v.trim() || undefined })}
           />
           <TextField
             id="insp-field-lookup-lblkey"
             label="Display label column"
             value={field.lookupLabelKey ?? ''}
-            placeholder="F0101_ALPH"
+            hint="For example F0101_ALPH."
             onChange={(v) => update({ lookupLabelKey: v.trim() || undefined })}
           />
         </>
@@ -2683,21 +2675,15 @@ function renderInlineEditControls(
           />
           {column.editType === 'select' ? (
             <div mix={stepsBox}>
-              <span mix={areaLabel}>Dropdown choices (one per line: value=Label)</span>
-              <textarea
+              <TextAreaField
+                label="Dropdown choices"
                 id="insp-col-editoptions"
                 rows={3}
                 value={(column.editOptions ?? [])
                   .map((opt) => (opt.label === opt.value ? opt.value : `${opt.value}=${opt.label}`))
                   .join('\n')}
-                placeholder={'APPR=Approved\nHOLD=Keep on hold'}
-                mix={[
-                  input,
-                  proseArea,
-                  on('input', (event) =>
-                    update({ editOptions: parseInlineChoiceLines(event.currentTarget.value) }),
-                  ),
-                ]}
+                hint="Enter one value=Label pair per line, for example APPR=Approved or HOLD=Keep on hold."
+                onChange={(value) => update({ editOptions: parseInlineChoiceLines(value) })}
               />
             </div>
           ) : null}
@@ -2803,8 +2789,7 @@ function renderColumnValueSource(
           itemColumns={tableColumns}
           bareRowColumns
           value={column.template ?? ''}
-          placeholder="{{F4201_DOCO}}-{{F4201_DCTO}}"
-          hint="Type {{ to combine any columns on the same row."
+          hint="Type {{ to combine columns from the same row, for example {{F4201_DOCO}}-{{F4201_DCTO}}."
           onChange={(value) => update({ template: value })}
         />
       ) : null}
@@ -2815,7 +2800,7 @@ function renderColumnValueSource(
             selectLabel: 'First column',
             textLabel: 'First column',
             value: column.formula.leftKey,
-            placeholder: 'F4211_UORG',
+            hint: 'For example F4211_UORG.',
             columns: pickerCols,
             onChange: (leftKey) =>
               column.formula && update({ formula: { ...column.formula, leftKey: leftKey.trim() } }),
@@ -2840,7 +2825,7 @@ function renderColumnValueSource(
             selectLabel: 'Second column',
             textLabel: 'Second column',
             value: column.formula.rightKey,
-            placeholder: 'F4211_UPRC',
+            hint: 'For example F4211_UPRC.',
             columns: pickerCols,
             onChange: (rightKey) =>
               column.formula &&
@@ -2964,8 +2949,7 @@ export function renderColumnInspector(
           id="insp-col-currency"
           label="Currency code or row column (CRCD)"
           value={column.currencyKey || column.currencyCode || ''}
-          placeholder="USD, EUR, or F4201_CRCD"
-          hint="Enter a 3-letter ISO code (EUR, CAD, JPY) or a row column name like F4201_CRCD."
+          hint="Enter a 3-letter ISO code such as USD, EUR, CAD, or JPY, or a column name such as F4201_CRCD."
           onChange={(value) => {
             const clean = value.trim()
             if (clean === '') {
@@ -3064,14 +3048,14 @@ export function renderActionInspector(
         id="insp-btn-desc"
         label="Tile subtitle (optional, for Springboard tiles)"
         value={button.description ?? ''}
-        placeholder="Open Sales Order Entry in EnterpriseOne"
+        hint="For example, “Open Sales Order Entry in EnterpriseOne.”"
         onChange={(value) => update({ description: value.trim() || undefined })}
       />
       <TextField
         id="insp-btn-badge"
         label="JDE App ID badge (optional)"
         value={button.badge ?? ''}
-        placeholder="P4210 (auto-filled for openE1App actions)"
+        hint="Actions that open a JD Edwards application fill in its ID, for example P4210."
         onChange={(value) => update({ badge: value.trim() || undefined })}
       />
       <SelectField
@@ -3119,7 +3103,7 @@ function renderOrchestrationConfirmFields(
         label="Confirmation dialog title"
         spec={spec}
         value={binding.confirmTitle ?? ''}
-        placeholder={`Confirm ${binding.label}?`}
+        hint={`For example, “Confirm ${binding.label}?”`}
         onChange={(value) => update({ confirmTitle: value.trim() || undefined })}
       />
       <TemplateField
@@ -3129,14 +3113,14 @@ function renderOrchestrationConfirmFields(
         multiline
         rows={3}
         value={currentConfirm}
-        placeholder="EnterpriseOne will update this record immediately. Type {{ for live record details."
+        hint="Type {{ to insert record details. For example, “EnterpriseOne will update this record immediately.”"
         onChange={(raw) => update({ confirmMessage: raw.trim() === '' ? undefined : raw })}
       />
       <TextField
         id="insp-orch-confirm-btn"
         label="Confirm button label"
         value={binding.confirmActionLabel ?? ''}
-        placeholder={binding.label}
+        hint={`For example, “${binding.label}”`}
         onChange={(value) => update({ confirmActionLabel: value.trim() || undefined })}
       />
     </>
@@ -3168,7 +3152,7 @@ function renderOrchestrationAdvancedFields(
           id="insp-orch-detailname"
           label="Repeating grid name"
           value={binding.detailName ?? 'GridData'}
-          placeholder="GridData"
+          hint="The default is GridData."
           onChange={(value) => update({ detailName: value.trim() || undefined })}
         />
       ) : null}
@@ -3176,7 +3160,7 @@ function renderOrchestrationAdvancedFields(
         id="insp-orch-resultpath"
         label="Where rows live in the reply (optional)"
         value={binding.resultPath ?? ''}
-        placeholder="ServiceRequest1.fs_DATABROWSE_F4201.data.gridData.rowset"
+        hint="For example ServiceRequest1.fs_DATABROWSE_F4201.data.gridData.rowset."
         onChange={(value) => update({ resultPath: value.trim() || undefined })}
       />
     </>
@@ -3298,7 +3282,7 @@ function renderDataServiceConditionRow(options: {
         id={`insp-ds-cond-field-${index}`}
         label="JDE column"
         value={cond.field}
-        placeholder="MCU or F4201.MCU"
+        hint="For example MCU or F4201.MCU."
         onChange={(field) => onChange({ ...cond, field })}
       />
       <SelectField
@@ -3312,15 +3296,14 @@ function renderDataServiceConditionRow(options: {
         id={`insp-ds-cond-input-${index}`}
         label="Input parameter name"
         value={cond.valueInput}
-        placeholder="Branch_Plant"
-        hint="Bind a form field to this input when calling the query."
+        hint="Bind a form field to this input, for example Branch_Plant, when you run the query."
         onChange={(valueInput) => onChange({ ...cond, valueInput })}
       />
       <TextField
         id={`insp-ds-cond-def-${index}`}
         label="Default value (optional)"
         value={cond.defaultValue ?? ''}
-        placeholder="00030"
+        hint="For example 00030."
         onChange={(value) =>
           onChange({ ...cond, defaultValue: value.trim() === '' ? undefined : value })
         }
@@ -3343,7 +3326,7 @@ function renderDataServiceSortSection(
           id="insp-ds-orderby-field"
           label="Sort column"
           value={ds.orderBy?.[0]?.field ?? ''}
-          placeholder="TRDJ or OTOT"
+          hint="For example TRDJ or OTOT."
           onChange={(value) => {
             const clean = value.trim().toUpperCase()
             const next = clean
@@ -3504,7 +3487,7 @@ function renderDataServiceEditor(
         id="insp-ds-target"
         label="JDE table or business view"
         value={ds.targetName}
-        placeholder="F4201"
+        hint="For example F4201."
         onChange={(targetName) => updateDs({ targetName: targetName.trim().toUpperCase() })}
       />
       <SelectField
@@ -3521,7 +3504,7 @@ function renderDataServiceEditor(
         id="insp-ds-cols"
         label="Columns to return (pipe-separated, optional)"
         value={ds.returnControlIDs ?? ''}
-        placeholder="F4201.DOCO|F4201.DCTO|F4201.AN8|F4201.OTOT"
+        hint="For example F4201.DOCO|F4201.DCTO|F4201.AN8|F4201.OTOT."
         onChange={(value) =>
           updateDs({ returnControlIDs: value.trim() === '' ? undefined : value })
         }
@@ -3870,15 +3853,6 @@ const areaLabelRow = css({
   gap: '8px',
 })
 const areaLabel = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
-const proseArea = css({
-  width: '100%',
-  height: 'auto',
-  minHeight: '72px',
-  padding: '8px 12px',
-  fontSize: typeScale.sm,
-  lineHeight: 1.45,
-  resize: 'vertical',
-})
 const codeArea = css({
   width: '100%',
   height: 'auto',
