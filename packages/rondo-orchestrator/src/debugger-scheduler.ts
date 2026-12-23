@@ -881,6 +881,21 @@ export function createOfflineFailedRuns(): readonly FailedRunRecord[] {
         AddressNumber: '4242',
       },
     },
+    {
+      runId: 'RUN-20261211-0342',
+      orchestrationName: 'ORCH_WorkOrderCompletion',
+      omwObjectName: 'ORCH_260101002',
+      failedAt: '2026-12-11 16:31:52',
+      failedStepId: 'step_complete_wo',
+      failedStepName: 'Complete the work order',
+      errorMessage: 'AIS HTTP 200 with no confirmation: P31114 returned an empty form reply.',
+      durationMs: 2310,
+      payload: {
+        WorkOrderNumber: '100452',
+        BranchPlant: 'M30',
+        QuantityCompleted: 24,
+      },
+    },
   ]
 }
 

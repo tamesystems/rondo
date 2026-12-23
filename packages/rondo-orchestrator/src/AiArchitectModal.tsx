@@ -89,7 +89,9 @@ function renderBlueprintPreview(result: ArchitectBlueprintResult): RemixNode {
   )
 }
 
-/** Schema-grounded AI Orchestration Architect modal for synthesizing verified JDE workflows. */
+const STARTER_LABELS = ['Transfer available stock', 'Check customer credit', 'Receive by barcode']
+
+/** Schema-grounded Orchestration Architect modal: drafts a verified orchestration from templates. */
 export function AiArchitectModal(handle: Handle<AiArchitectModalProps>) {
   let promptText = ARCHITECT_STARTER_PROMPTS[0] ?? ''
   let busy = false
@@ -119,12 +121,20 @@ export function AiArchitectModal(handle: Handle<AiArchitectModalProps>) {
 
     return (
       <ModalDialog
-        title="Design a workflow with AI"
+        title="Draft an orchestration"
         onCancel={onClose}
         footer={
           <div mix={chipRow}>
             <Button size="sm" variant="secondary" onPress={onClose}>
               Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant={blueprint ? 'secondary' : 'primary'}
+              disabled={busy}
+              onPress={runSynthesis}
+            >
+              {busy ? 'Checking orchestration…' : 'Create and check orchestration'}
             </Button>
             {blueprint ? (
               <Button
@@ -145,7 +155,13 @@ export function AiArchitectModal(handle: Handle<AiArchitectModalProps>) {
         <div mix={stackCol}>
           <div mix={mutedText}>
             {'Describe a JD Edwards process. The designer reads table and form definitions from '}
-            <code mix={monoChip}>{studioClient.environment}</code> and checks the workflow locally.
+            <code mix={monoChip}>{studioClient.environment}</code> and checks the draft locally.
+          </div>
+          <div mix={mutedText}>
+            Replaces the steps in your local draft. Nothing is saved to JD Edwards until you save.
+          </div>
+          <div mix={mutedText}>
+            The draft is built from templates in your browser. No AI service is called.
           </div>
 
           <div mix={chipRow}>
@@ -161,14 +177,14 @@ export function AiArchitectModal(handle: Handle<AiArchitectModalProps>) {
                   }),
                 ]}
               >
-                Example {idx + 1}
+                {STARTER_LABELS[idx] ?? starter}
               </button>
             ))}
           </div>
 
           <TextAreaField
             id="ai-architect-prompt"
-            label="Workflow description"
+            label="Orchestration description"
             rows={4}
             value={promptText}
             onChange={(val) => {
@@ -177,22 +193,12 @@ export function AiArchitectModal(handle: Handle<AiArchitectModalProps>) {
             }}
           />
 
-          <div mix={rowBetween}>
-            <span mix={mutedTiny}>
-              Supports tables (F*), apps (P*), logic extensions, Groovy scripts and notifications.
-            </span>
-            <Button
-              size="sm"
-              variant={blueprint ? 'secondary' : 'primary'}
-              disabled={busy}
-              onPress={runSynthesis}
-            >
-              {busy ? 'Checking workflow…' : 'Create and check workflow'}
-            </Button>
-          </div>
+          <span mix={mutedTiny}>
+            Supports tables (F*), apps (P*), logic extensions, Groovy scripts and notifications.
+          </span>
 
           {error ? (
-            <Banner tone="danger" headline="Could not create the workflow" guidance={error} />
+            <Banner tone="danger" headline="Could not create the orchestration" guidance={error} />
           ) : null}
           {blueprint ? renderBlueprintPreview(blueprint) : null}
         </div>

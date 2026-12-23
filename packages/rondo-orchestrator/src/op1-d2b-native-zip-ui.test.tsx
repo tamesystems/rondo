@@ -210,8 +210,11 @@ async function choose(file = new File([bytes], 'orders.zip')) {
   })
   await press(upload)
 }
-function blocked(reason: string) {
-  expect(button(commit).disabled).toBe(true)
+const submit = () =>
+  Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === commit)
+/** Import stays blocked: no submit button before a ZIP is staged, a disabled one after. */
+function blocked(reason: string, staged = true) {
+  expect(submit()?.disabled).toBe(staged ? true : undefined)
   expect(container.querySelector('dialog')?.textContent).toContain(reason)
 }
 async function check(label: string) {
@@ -228,24 +231,24 @@ it('blocks upload and commit on read-only environments and unverified or denied 
   const { show, security } = await modal(createOfflineStudioWriteClient('JDV920'))
   for (const environment of ['JPY920', 'JPD920']) {
     show({ writeClient: createOfflineStudioWriteClient(environment) })
-    blocked('This environment is read-only.')
+    blocked('This environment is read-only.', false)
     expect(button(upload).disabled).toBe(true)
   }
   show({ securityState: 'checking' })
-  blocked('Checking your permissions in JD Edwards.')
+  blocked('Checking your permissions in JD Edwards.', false)
   expect(button(upload).disabled).toBe(true)
   show({ securityState: 'failed' })
-  blocked('Could not verify your permissions in JD Edwards.')
+  blocked('Could not verify your permissions in JD Edwards.', false)
   expect(button(upload).disabled).toBe(true)
   show({ security: { ...security, createAuthority: false } })
-  blocked('Your role does not allow you to import objects of this type.')
+  blocked('Your role does not allow you to import objects of this type.', false)
   expect(button(upload).disabled).toBe(true)
 })
 
 it('validates ZIP bytes and commits only the confirmed selection from the same upload', async () => {
   const { writer, requests } = transport()
   const { show, security } = await modal(writer)
-  blocked('Upload a Studio ZIP archive first.')
+  blocked('Upload a Studio ZIP archive first.', false)
   await choose(new File(['invalid'], 'orders.zip'))
   expect(container.textContent).toContain('Choose a valid Studio ZIP archive.')
   expect(requests).toEqual([])
@@ -273,7 +276,7 @@ it('validates ZIP bytes and commits only the confirmed selection from the same u
   expect(container.textContent).toContain('Imported files')
   expect(container.querySelector('dialog')?.textContent).toContain('B.xml')
   expect(container.querySelector('dialog')?.textContent).not.toContain('A.xml')
-  expect(button(commit).disabled).toBe(true)
+  expect(submit()).toBeUndefined()
 })
 
 it('shows an unconfirmed import and prevents resending after a mismatched receipt', async () => {
@@ -285,7 +288,7 @@ it('shows an unconfirmed import and prevents resending after a mismatched receip
   await press(commit)
   expect(container.textContent).toContain('Studio ZIP import unconfirmed')
   expect(container.textContent).toContain('Check JD Edwards before retrying.')
-  expect(button(commit).disabled).toBe(true)
+  expect(submit()).toBeUndefined()
   expect(requests).toHaveLength(2)
   await press('Clear checked import claim')
   expect(container.textContent).toContain('Cleared unconfirmed import claim')

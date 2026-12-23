@@ -11,6 +11,12 @@ export const STUDIO_ZIP_TRANSFER_DESCRIPTOR = {
   description: 'Transfer objects between EnterpriseOne Studio environments using a ZIP archive.',
 } as const
 
+/** Card titles name the environment each side touches and whether it writes there. */
+export const studioZipExportTitle = (environment: string) =>
+  `Export from ${environment} (read-only)`
+export const studioZipImportTitle = (environment: string) =>
+  `Import into ${environment} (writes UDOs)`
+
 export const GIT_REVIEW_BUNDLE_DESCRIPTOR = {
   kind: 'git-review-bundle',
   extension: '.json',

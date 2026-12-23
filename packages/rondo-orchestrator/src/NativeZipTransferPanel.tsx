@@ -15,15 +15,28 @@ import {
   evaluateNativeZipImportGuard,
   resolveCategoryExportTargets,
   STUDIO_ZIP_TRANSFER_DESCRIPTOR,
+  studioZipExportTitle,
+  studioZipImportTitle,
   validateStudioZipBytes,
 } from './native-zip-transfer.ts'
 import type { StudioImportStageResult } from './studio-write-client.ts'
 
 type Notice = { tone: ui.Tone; headline: string; guidance?: string }
+const cards = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
+  gap: '12px',
+  alignItems: 'start',
+})
+const cardsIntro = css({ gridColumn: '1 / -1' })
+const cardTitle = css({ margin: 0, fontSize: ui.typeScale.sm, fontWeight: 700 })
 const group = css({
   display: 'grid',
   gap: '12px',
   justifyItems: 'start',
+  alignContent: 'start',
+  minWidth: 0,
+  padding: '12px',
   overflowWrap: 'anywhere',
   '@media (forced-colors: active)': {
     '& label svg': { fill: 'currentColor' },
@@ -126,8 +139,10 @@ function createExport(handle: Handle<Props>) {
   }
   return () => {
     const { busy } = state
+    const uses = handle.props.dependencies.filter((dep) => dep.direction === 'uses').length
     return (
-      <>
+      <section mix={[ui.card, group]}>
+        <h3 mix={cardTitle}>{studioZipExportTitle(handle.props.writeClient.environment)}</h3>
         <ui.SegmentedControl<'current' | 'category'>
           ariaLabel="Objects to export"
           value={byCategory ? 'category' : 'current'}
@@ -152,7 +167,7 @@ function createExport(handle: Handle<Props>) {
           />
         ) : null}
         <ui.SwitchField
-          label="Include dependencies"
+          label={byCategory ? 'Include dependencies' : `Include dependencies (${uses})`}
           checked={includeDependencies}
           disabled={busy}
           onChange={(value) => {
@@ -164,7 +179,7 @@ function createExport(handle: Handle<Props>) {
           Export Studio ZIP
         </ui.Button>
         {status()}
-      </>
+      </section>
     )
   }
 }
@@ -339,10 +354,9 @@ export function NativeZipTransferPanel(handle: Handle<Props>) {
     }
     const { busy } = state
     const decision = guard()
-    return (
-      <div mix={group}>
-        <div>{STUDIO_ZIP_TRANSFER_DESCRIPTOR.description}</div>
-        {exportControls()}
+    const importCard = (
+      <section mix={[ui.card, group]}>
+        <h3 mix={cardTitle}>{studioZipImportTitle(handle.props.writeClient.environment)}</h3>
         <ui.Button
           variant="secondary"
           disabled={busy || !canUpload(handle.props)}
@@ -376,9 +390,11 @@ export function NativeZipTransferPanel(handle: Handle<Props>) {
             }}
           />
         ) : null}
-        <ui.Button disabled={busy || !decision.allowed} onPress={commit}>
-          Import selected files
-        </ui.Button>
+        {staged ? (
+          <ui.Button disabled={busy || !decision.allowed} onPress={commit}>
+            Import selected files
+          </ui.Button>
+        ) : null}
         {!decision.allowed ? <div>{decision.reason}</div> : null}
         {unresolvedScope ? (
           <ui.Button
@@ -399,6 +415,13 @@ export function NativeZipTransferPanel(handle: Handle<Props>) {
           </ui.Button>
         ) : null}
         {status()}
+      </section>
+    )
+    return (
+      <div mix={cards}>
+        <div mix={cardsIntro}>{STUDIO_ZIP_TRANSFER_DESCRIPTOR.description}</div>
+        {exportControls()}
+        {importCard}
       </div>
     )
   }

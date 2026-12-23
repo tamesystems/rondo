@@ -471,6 +471,16 @@ export interface OperationsTabProps {
 }
 
 function errorSummary(raw: string) {
+  const formError = /form error\s+(\d\w*)/i.exec(raw)
+  if (formError) {
+    return `JD Edwards rejected the form (${formError[1]})`
+  }
+  if (/record locked/i.test(raw)) {
+    return 'Record locked in JD Edwards'
+  }
+  if (/no confirmation|not confirm|unconfirmed/i.test(raw)) {
+    return 'Outcome unconfirmed — check JD Edwards before retrying'
+  }
   if (/connection refused/i.test(raw)) {
     return 'The connection was refused. Check that the service is available.'
   }
@@ -480,11 +490,36 @@ function errorSummary(raw: string) {
   return 'The server reported an error. Check the run in Orchestrator Monitor.'
 }
 
+/** The first raw line, cut to 120 characters, so the cause is visible without expanding. */
+function rawPreview(raw: string) {
+  const line = raw.split('\n', 1)[0] ?? ''
+  return line.length > 120 ? `${line.slice(0, 120)}…` : line
+}
+
 function OperationError(handle: Handle<{ raw: string }>) {
   let expanded = false
+  let copyLabel = 'Copy error'
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(handle.props.raw)
+      copyLabel = 'Copied error'
+    } catch {
+      copyLabel = 'Copy failed'
+      expanded = true
+    }
+    if (!handle.signal.aborted) {
+      void handle.update()
+    }
+  }
   return () => (
     <div>
       <div mix={errText}>{errorSummary(handle.props.raw)}</div>
+      <div mix={rowLeft}>
+        <code mix={monoChip}>{rawPreview(handle.props.raw)}</code>
+        <Button size="sm" variant="ghost" onPress={() => void copy()}>
+          {copyLabel}
+        </Button>
+      </div>
       <Button
         size="sm"
         variant="ghost"
@@ -518,7 +553,7 @@ function renderFailedRunsInbox(
               <div mix={rowLeft}>
                 <strong mix={caseName}>{run.orchestrationName}</strong>
                 <code mix={monoChip}>{run.runId}</code>
-                <StatusBadge tone="danger" icon="clock" label={`${run.durationMs}ms`} />
+                <StatusBadge tone="neutral" icon="clock" label={`${run.durationMs}ms`} />
               </div>
               <div mix={mutedText}>
                 Failed at {run.failedAt} · Step: <strong>{run.failedStepName}</strong>
@@ -528,7 +563,7 @@ function renderFailedRunsInbox(
             {onDebugFailedRun ? (
               <Button size="sm" variant="secondary" onPress={() => onDebugFailedRun(run)}>
                 <Icon name="play" size={13} />
-                Replay in debugger
+                Replay recorded payload (no JDE call)
               </Button>
             ) : null}
           </div>

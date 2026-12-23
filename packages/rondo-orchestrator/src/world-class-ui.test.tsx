@@ -146,28 +146,28 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     expect(container.textContent).toContain('Available values')
     expect(container.textContent).toContain('Step inputs')
 
-    // W5 + W6: Ops tab → Pause job + 1-click Replay in debugger → jumps to Flow with latency badges
+    // W5 + W6: Ops tab → Pause job + 1-click replay of the recorded payload → jumps to Flow with latency badges
     clickButton(container, 'Ops')
     await flushMicrotasks()
     expect(container.textContent).toContain('Failed runs (')
     clickButton(container, 'Pause')
     await flushMicrotasks()
     expect(container.textContent).toContain('Resume')
-    clickButton(container, 'Replay in debugger')
+    clickButton(container, 'Replay recorded payload (no JDE call)')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).toContain('Step debugger')
     expect(container.textContent).toContain('ms')
 
-    // W8: Open AI Architect modal → Create and check workflow → Apply
+    // W8: Open AI Architect modal → Create and check orchestration → Apply
     clickButton(container, 'AI Architect')
     await flushMicrotasks()
     expect(container.querySelector('#ai-architect-prompt')).toBeInstanceOf(HTMLTextAreaElement)
     expect(container.querySelector('label[for="ai-architect-prompt"]')?.textContent).toContain(
-      'Workflow description',
+      'Orchestration description',
     )
-    clickButton(container, 'Create and check workflow')
+    clickButton(container, 'Create and check orchestration')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()

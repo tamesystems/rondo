@@ -83,8 +83,12 @@ it('shows P95 with an icon and label for an SLA breach', () => {
 })
 it.each(['job', 'run'] as const)('summarizes the %s error until disclosed', async (source) => {
   ops(source)
-  expect(container.textContent).not.toMatch(/HTTP 500|java\.lang/)
-  expect(container.textContent).toContain('The connection was refused.')
+  const headline = Array.from(container.querySelectorAll('div')).find(
+    (el) => el.children.length === 0 && el.textContent.startsWith('The connection was refused.'),
+  )
+  expect(headline?.textContent).not.toMatch(/HTTP 500|java\.lang/)
+  expect(container.textContent).toContain(raw.split('\n')[0])
+  expect(container.textContent).not.toContain('at example.run()')
   button('Show raw error').click()
   await Promise.resolve()
   root.flush()
