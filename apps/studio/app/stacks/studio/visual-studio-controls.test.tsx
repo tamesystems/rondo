@@ -198,6 +198,82 @@ describe('Studio Slice 3B-2: inline description clear, Escape propagation, rail 
     }
   })
 
+  it('preserves keyboard focus when the scenario control swaps across the 1220px threshold', async () => {
+    let width = 1320
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, width, 400),
+    )
+    const resize = new Set<() => void>()
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      queueMicrotask(() => callback(0))
+      return 1
+    })
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resize.add(callback)
+        }
+        observe() {}
+        disconnect() {}
+      },
+    )
+    cleanups.push(() => vi.unstubAllGlobals())
+    const studio = mountStudio(makeSpec())
+    cleanups.push(studio.dispose)
+    await Promise.resolve()
+    studio.root.flush()
+
+    // Wide layout: focus a scenario SegmentedControl button.
+    const group = studio.container.querySelector<HTMLElement>(
+      '[aria-label="Canvas preview data scenario"]',
+    )
+    expect(group?.tagName).toBe('DIV')
+    const sampleBtn = group!.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')!
+    sampleBtn.focus()
+    expect(document.activeElement).toBe(sampleBtn)
+
+    // Narrow below 1220px: SegmentedControl swaps to <select> and keeps focus on the <select>.
+    width = 1000
+    for (const cb of resize) {
+      cb()
+    }
+    await Promise.resolve()
+    studio.root.flush()
+    const select = studio.container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Canvas preview data scenario"]',
+    )
+    expect(select).not.toBeNull()
+    expect(document.activeElement).toBe(select)
+
+    // Widen back above 1220px: <select> swaps back to SegmentedControl and focuses the active button.
+    width = 1320
+    for (const cb of resize) {
+      cb()
+    }
+    await Promise.resolve()
+    studio.root.flush()
+    const restoredGroup = studio.container.querySelector<HTMLElement>(
+      '[aria-label="Canvas preview data scenario"]',
+    )
+    const restoredBtn = restoredGroup!.querySelector<HTMLButtonElement>(
+      'button[aria-pressed="true"]',
+    )
+    expect(document.activeElement).toBe(restoredBtn)
+
+    // Unfocused swap does not steal focus from another element.
+    const otherButton = document.createElement('button')
+    document.body.append(otherButton)
+    otherButton.focus()
+    width = 1000
+    for (const cb of resize) {
+      cb()
+    }
+    await Promise.resolve()
+    studio.root.flush()
+    expect(document.activeElement).toBe(otherButton)
+  })
+
   it('warns only below the CaféOne target and clears the warning at full width', async () => {
     let width = 639
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(

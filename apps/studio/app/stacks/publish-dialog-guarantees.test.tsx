@@ -4,14 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
+import * as rondoStacks from '@tamesystems/rondo-stacks'
 import {
   DEFAULT_STACK_CATALOG_CONFIG,
   generateEd25519SigningKeyPair,
   verifySignedStackEnvelope,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
+import { OutcomeUnknownError } from '@tamesystems/rondo-host'
 
-import { PromotionWizardModal } from './PromotionWizardModal.tsx'
+import { PromotionWizardModal, type TargetAisConnection } from './PromotionWizardModal.tsx'
 import { PublishPlayerModal } from './PublishPlayerModal.tsx'
 import { installFakeIndexedDb } from './__tests__/testing.ts'
 
@@ -717,6 +719,122 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
         (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration,
       ),
     ).toBe(true)
+    root.dispose()
+  })
+
+  it('Promotion Wizard preserves redacted failure details and distinguishes pre-send refusals from post-send unknown outcomes', async () => {
+    const signingKey = generateEd25519SigningKeyPair().privateKeyHex
+    const backend = createBackend()
+    backend.media.set(SPEC.meta.id, JSON.stringify(SPEC))
+    backend.media.set(`${SPEC.meta.id}_v1.0.0`, JSON.stringify(SPEC))
+    const e1: EnterpriseOne = {
+      user: { userId: 'PY_BA', environment: 'JPY920' },
+      client: backend.client,
+    }
+    vi.spyOn(rondoStacks, 'publishJdeStackSpec').mockRejectedValueOnce(
+      Object.assign(new Error(`Active durable claim blocked publish with ${signingKey}`), {
+        name: 'AttemptConflictError',
+        dispatch: 'not-sent',
+      }),
+    )
+    vi.spyOn(rondoStacks, 'rollbackJdeStackVersion').mockRejectedValueOnce(
+      new OutcomeUnknownError('Lost reply after Bearer secret-tok-999'),
+    )
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
+    root.flush()
+
+    clickButton(container, 'Evaluate plan')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Ready to promote')
+    })
+
+    // Enter a signing private key so we verify it is redacted from error details.
+    clickButton(container, 'Signing key & rollback options')
+    root.flush()
+    setInput(container, '#promo-signing-key-id', 'py-key-1')
+    setInput(container, '#promo-signing-private-key', signingKey)
+    root.flush()
+
+    // Pre-send refusal reports "Promotion failed" (not unconfirmed) with redacted details.
+    clickButton(container, 'Promote to PY')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Promotion failed')
+      expect(container.textContent).toContain('View details')
+    })
+    const publishDetails = container.querySelector('details')?.textContent ?? ''
+    expect(publishDetails).toContain('Active durable claim blocked publish')
+    expect(publishDetails).toContain('[redacted]')
+    expect(publishDetails).not.toContain(signingKey)
+    expect(container.textContent).not.toContain('Promotion unconfirmed')
+
+    // Post-send OutcomeUnknownError on rollback reports "Rollback unconfirmed" with redacted cause.
+    clickButton(container, 'Roll back PY')
+    root.flush()
+    clickButton(container, 'Confirm rollback')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Rollback unconfirmed')
+      expect(container.textContent).toContain('View details')
+    })
+    const rollbackDetails = container.querySelector('details')?.textContent ?? ''
+    expect(rollbackDetails).toContain('Lost reply after Bearer [redacted]')
+    expect(rollbackDetails).not.toContain('secret-tok-999')
+    root.dispose()
+  })
+
+  it('Promotion Wizard logs out a late target login that resolves after the wizard closes', async () => {
+    const backend = createBackend()
+    const sourceE1: EnterpriseOne = {
+      user: { userId: 'DEV_BA', environment: 'JDV920' },
+      client: backend.client,
+    }
+    const pendingLogin = Promise.withResolvers<TargetAisConnection>()
+    const logout = vi.fn(async () => undefined)
+    const onClose = vi.fn()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const factory = vi.fn(() => pendingLogin.promise)
+    root.render(
+      <PromotionWizardModal
+        enterpriseOne={sourceE1}
+        spec={SPEC}
+        targetClientFactory={factory}
+        onClose={onClose}
+      />,
+    )
+    root.flush()
+
+    setInput(container, '#promo-ais-url', 'https://ais.py.example.com')
+    root.flush()
+    setInput(container, '#promo-target-user', 'PY_ADMIN')
+    setInput(container, '#promo-target-pass', 'SuperSecretPw!')
+    root.flush()
+
+    clickButton(container, 'Connect')
+    await Promise.resolve()
+    root.flush()
+    expect(factory).toHaveBeenCalledOnce()
+    // Close via ModalDialog cancel (Escape / header close) while login is still in flight.
+    container.querySelector('dialog')?.dispatchEvent(new Event('cancel'))
+    expect(onClose).toHaveBeenCalledOnce()
+
+    pendingLogin.resolve({
+      stage: 'PY',
+      aisBaseUrl: 'https://ais.py.example.com',
+      enterpriseOne: {
+        user: { userId: 'PY_ADMIN', environment: 'JPY920' },
+        client: backend.client,
+      },
+      logout,
+    })
+    await settle()
+    expect(logout).toHaveBeenCalledOnce()
     root.dispose()
   })
 })

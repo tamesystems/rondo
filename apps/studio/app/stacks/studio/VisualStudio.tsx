@@ -1026,18 +1026,38 @@ function observeWidth(onWidth: (width: number) => void) {
   })
 }
 
-function renderCanvasChoice<T extends string>(
-  compact: boolean,
-  ariaLabel: string,
-  value: T,
-  options: readonly { readonly value: T; readonly label: string }[],
-  onChange: ((next: T) => void) | undefined,
-): RemixNode {
-  if (!onChange) {
-    return null
+function focusChoiceControl(root: HTMLElement | undefined): void {
+  const select = root?.querySelector<HTMLSelectElement>('select')
+  if (select) {
+    select.focus()
+    return
   }
-  if (!compact) {
-    return (
+  const buttons = root ? Array.from(root.querySelectorAll<HTMLButtonElement>('button')) : []
+  const active = buttons.find((button) => button.getAttribute('aria-pressed') === 'true')
+  ;(active ?? buttons[0])?.focus()
+}
+
+function ResponsiveCanvasChoice<T extends string>(
+  handle: Handle<{
+    readonly compact: boolean
+    readonly ariaLabel: string
+    readonly value: T
+    readonly options: readonly { readonly value: T; readonly label: string }[]
+    readonly onChange: (next: T) => void
+  }>,
+) {
+  let host: HTMLSpanElement | undefined
+  let lastCompact: boolean | undefined
+  return () => {
+    const { compact, ariaLabel, value, options, onChange } = handle.props
+    if (lastCompact !== undefined && lastCompact !== compact) {
+      const active = typeof document !== 'undefined' ? document.activeElement : null
+      if (host !== undefined && active !== null && host.contains(active)) {
+        handle.queueTask(() => focusChoiceControl(host))
+      }
+    }
+    lastCompact = compact
+    const control = !compact ? (
       <SegmentedControl<T>
         ariaLabel={ariaLabel}
         size="xs"
@@ -1045,23 +1065,50 @@ function renderCanvasChoice<T extends string>(
         options={options}
         onChange={onChange}
       />
+    ) : (
+      <Select
+        ariaLabel={ariaLabel}
+        size="xs"
+        width="auto"
+        value={value}
+        options={options}
+        onChange={(next) => {
+          const selected = options.find((option) => option.value === next)
+          if (selected) {
+            onChange(selected.value)
+          }
+        }}
+      />
+    )
+    return (
+      <span
+        style={{ display: 'inline-flex', alignItems: 'center' }}
+        mix={ref((node: HTMLSpanElement) => {
+          host = node
+        })}
+      >
+        {control}
+      </span>
     )
   }
-  return (
-    <Select
+}
+
+function renderCanvasChoice<T extends string>(
+  compact: boolean,
+  ariaLabel: string,
+  value: T,
+  options: readonly { readonly value: T; readonly label: string }[],
+  onChange: ((next: T) => void) | undefined,
+): RemixNode {
+  return onChange ? (
+    <ResponsiveCanvasChoice<T>
+      compact={compact}
       ariaLabel={ariaLabel}
-      size="xs"
-      width="auto"
       value={value}
       options={options}
-      onChange={(next) => {
-        const selected = options.find((option) => option.value === next)
-        if (selected) {
-          onChange(selected.value)
-        }
-      }}
+      onChange={onChange}
     />
-  )
+  ) : null
 }
 
 function renderCanvasControlStrip(options: {

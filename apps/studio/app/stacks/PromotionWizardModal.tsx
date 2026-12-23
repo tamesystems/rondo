@@ -4,6 +4,7 @@ import {
   connectAisRest,
   createAisTokenAuthClient,
   GIT_PROVIDER_PRESETS,
+  isOutcomeUnknownError,
   openGitPullRequest,
   type EnterpriseOne,
   type GitProviderKind,
@@ -108,6 +109,8 @@ interface WizardState {
   reviewedEnvelope: SessionExecutionEnvelope | undefined
   reviewedTargetStage: EnvironmentStage | undefined
   busy: boolean
+  closed: boolean
+  connectGen: number
   opGen: number
   plan: PromotionPlan | undefined
   status: WizardStatus | undefined
@@ -315,6 +318,14 @@ async function disconnectTargetConnection(st: WizardState): Promise<void> {
   }
 }
 
+function wizardSecrets(st: WizardState, extra?: string): readonly (string | undefined)[] {
+  return [extra, st.signingPrivateKeyHex, st.targetPassword, st.gitToken]
+}
+
+function isCurrentOp(st: WizardState, opGen: number): boolean {
+  return !st.closed && st.opGen === opGen
+}
+
 async function runConnectAndFetchDiff(options: {
   readonly st: WizardState
   readonly spec: StackSpec
@@ -344,55 +355,83 @@ async function runConnectAndFetchDiff(options: {
     render()
     return
   }
+  const connectGen = ++st.connectGen
+  const targetStage = st.targetStage
+  const password = st.targetPassword
+  const isCurrent = () =>
+    !st.closed && st.connectGen === connectGen && st.targetStage === targetStage
   st.busy = true
   st.status = undefined
   render()
   try {
     await disconnectTargetConnection(st)
+    if (!isCurrent()) {
+      return
+    }
     const req: TargetAisConnectRequest = {
       aisBaseUrl: profile.aisBaseUrl.trim(),
       username: st.targetUsername.trim(),
-      password: st.targetPassword,
+      password,
       environment: profile.jdeEnvironment,
       role: st.targetRole.trim() || '*ALL',
     }
-    const conn = factory ? await factory(req) : await defaultConnectTargetAis(st.targetStage, req)
+    const conn = factory ? await factory(req) : await defaultConnectTargetAis(targetStage, req)
+    if (!isCurrent()) {
+      await conn.logout?.().catch(() => undefined)
+      return
+    }
     st.targetConnection = conn
     st.targetPassword = ''
-    const destination = resolveTargetDestination(st, profile, fallbackE1)
-    if (destination.ok) {
-      const review = await ensureReviewedLive({
-        st,
-        spec,
-        profile,
-        target: destination.target,
-      })
-      if (!review.ok) {
-        st.status = {
-          tone: 'danger',
-          headline: 'Could not read live Stack',
-          guidance: review.message,
-        }
-        return
-      }
+    await finishConnectedTarget({ st, spec, profile, fallbackE1, isCurrent, render })
+  } catch (caught: unknown) {
+    if (!isCurrent()) {
+      return
     }
-    await runEvaluatePlan(st, spec, fallbackE1, render)
-    if (st.status === undefined) {
-      st.status = {
-        tone: 'info',
-        headline: `Connected to ${profile.label} (${profile.jdeEnvironment})`,
-        guidance: st.previousSpecNote ?? '',
-      }
-    }
-  } catch {
     st.status = {
       tone: 'danger',
       headline: 'Could not connect to the target environment',
       guidance: 'Check the server address, username, password and role, then connect again.',
+      details: redactWizardFailure(caught, wizardSecrets(st, password)),
     }
   } finally {
-    st.busy = false
-    render()
+    if (isCurrent()) {
+      st.busy = false
+      render()
+    }
+  }
+}
+
+async function finishConnectedTarget(options: {
+  readonly st: WizardState
+  readonly spec: StackSpec
+  readonly profile: EnvironmentProfile
+  readonly fallbackE1: EnterpriseOne
+  readonly isCurrent: () => boolean
+  readonly render: () => void
+}): Promise<void> {
+  const { st, spec, profile, fallbackE1, isCurrent, render } = options
+  const destination = resolveTargetDestination(st, profile, fallbackE1)
+  if (destination.ok) {
+    const review = await ensureReviewedLive({ st, spec, profile, target: destination.target })
+    if (!isCurrent()) {
+      return
+    }
+    if (!review.ok) {
+      st.status = {
+        tone: 'danger',
+        headline: 'Could not read live Stack',
+        guidance: review.message,
+      }
+      return
+    }
+  }
+  await runEvaluatePlan(st, spec, fallbackE1, render)
+  if (isCurrent() && st.status === undefined) {
+    st.status = {
+      tone: 'info',
+      headline: `Connected to ${profile.label} (${profile.jdeEnvironment})`,
+      guidance: st.previousSpecNote ?? '',
+    }
   }
 }
 
@@ -527,23 +566,94 @@ async function runEvaluatePlan(
         allowedEnvironments: [profile.jdeEnvironment],
       },
     })
-  } catch {
+  } catch (caught: unknown) {
     st.plan = undefined
     st.status = {
       tone: 'danger',
       headline: 'Could not evaluate the plan',
       guidance: 'Check the release version and signing key, then evaluate the plan again.',
+      details: redactWizardFailure(caught, [
+        st.signingPrivateKeyHex,
+        st.targetPassword,
+        st.gitToken,
+      ]),
     }
   } finally {
-    st.busy = false
-    render()
+    if (!st.closed) {
+      st.busy = false
+      render()
+    }
   }
+}
+
+const PRE_SEND_ERROR_NAMES = new Set([
+  'AttemptConflictError',
+  'CheckpointWriteError',
+  'DurabilityPolicyError',
+  'JdeConfigurationError',
+])
+
+const PRE_SEND_REFUSAL_RE =
+  /\b(?:nothing was sent to jd edwards|fix preflight errors|exceeds the enterpriseone media object size limit|rollback requires both|execution envelope|signing key|ed25519|durable claim|active claim|unresolved claim|attempt conflict)\b/i
+
+function redactWizardFailure(caught: unknown, secrets: readonly (string | undefined)[]): string {
+  const raw = caught instanceof Error ? caught.message : String(caught)
+  let text = raw.replaceAll(/[\r\n\u0085\u2028\u2029]+/g, ' ').trim()
+  for (const secret of secrets) {
+    if (secret) {
+      text = text
+        .replaceAll(secret, '[redacted]')
+        .replaceAll(JSON.stringify(secret).slice(1, -1), '[redacted]')
+    }
+  }
+  text = text
+    .replaceAll(/\b(Bearer\s+)\S+/gi, '$1[redacted]')
+    .replaceAll(/\b(jde-AIS-Auth\s*[:=]\s*)\S+/gi, '$1[redacted]')
+    .replaceAll(/\b((?:password|token|privateKeyHex)\s*[:=]\s*)\S+/gi, '$1[redacted]')
+  return text.slice(0, 500)
+}
+
+function isPreSendRefusal(caught: unknown): boolean {
+  if (isOutcomeUnknownError(caught)) {
+    return false
+  }
+  if (typeof caught === 'object' && caught !== null) {
+    const ext = caught as { readonly dispatch?: unknown; readonly name?: unknown }
+    if (ext.dispatch === 'not-sent') {
+      return true
+    }
+    if (typeof ext.name === 'string' && PRE_SEND_ERROR_NAMES.has(ext.name)) {
+      return true
+    }
+  }
+  const message = caught instanceof Error ? caught.message : String(caught)
+  return PRE_SEND_REFUSAL_RE.test(message)
+}
+
+function statusFromThrownJdeWrite(
+  action: 'Promotion' | 'Rollback',
+  caught: unknown,
+  secrets: readonly (string | undefined)[],
+): WizardStatus {
+  const details = redactWizardFailure(caught, secrets)
+  if (isPreSendRefusal(caught)) {
+    return {
+      tone: 'danger',
+      headline: `${action} failed`,
+      guidance:
+        'Nothing was sent to JD Edwards. Review the details and fix the issue before trying again.',
+      details,
+    }
+  }
+  return statusFromJdeWrite(action, { status: 'unknown', message: details })
 }
 
 function statusFromJdeWrite(
   action: 'Promotion' | 'Rollback',
   result: { readonly status: 'success' | 'failure' | 'unknown'; readonly message: string },
+  secrets: readonly (string | undefined)[] = [],
 ): WizardStatus {
+  const details = result.message !== '' ? redactWizardFailure(result.message, secrets) : ''
   return {
     tone: result.status === 'unknown' ? 'warning' : 'danger',
     headline: result.status === 'unknown' ? `${action} unconfirmed` : `${action} failed`,
@@ -551,7 +661,7 @@ function statusFromJdeWrite(
       result.status === 'unknown'
         ? 'Check the published version in the EnterpriseOne Player catalog before trying again.'
         : 'Review the details and check the live Stack before trying again.',
-    details: result.message,
+    details,
   }
 }
 
@@ -593,11 +703,12 @@ function applyPromotionResult(
   spec: StackSpec,
   plan: PromotionPlan,
   result: PublishStackResult,
+  secrets: readonly (string | undefined)[],
 ): void {
   st.status =
     result.status === 'success'
       ? buildPromotionSuccessStatus(spec, st, plan)
-      : statusFromJdeWrite('Promotion', result)
+      : statusFromJdeWrite('Promotion', result, secrets)
 }
 
 type ResolvedStudioCatalogJournal = Extract<
@@ -672,6 +783,7 @@ async function runPromotePublish(
   }
   const activeE1 = operation.target.enterpriseOne
   const opGen = ++st.opGen
+  const signingSecret = st.signingPrivateKeyHex
   const expectedEnvelope = reviewedEnvelope
   const currentEnvelope = buildCurrentEnvelope(spec, operation.target)
   st.busy = true
@@ -688,20 +800,18 @@ async function runPromotePublish(
       expectedEnvelope,
       currentEnvelope,
       journalStore: operation.journal.store,
-      admit: () => st.opGen === opGen,
+      admit: () => isCurrentOp(st, opGen),
       ...buildPublishSignOption(st),
     })
-    if (st.opGen !== opGen) {
-      return
+    if (isCurrentOp(st, opGen)) {
+      applyPromotionResult(st, spec, plan, publishResult, wizardSecrets(st, signingSecret))
     }
-    applyPromotionResult(st, spec, plan, publishResult)
-  } catch {
-    if (st.opGen !== opGen) {
-      return
+  } catch (caught: unknown) {
+    if (isCurrentOp(st, opGen)) {
+      st.status = statusFromThrownJdeWrite('Promotion', caught, wizardSecrets(st, signingSecret))
     }
-    st.status = statusFromJdeWrite('Promotion', { status: 'unknown', message: '' })
   } finally {
-    if (st.opGen === opGen) {
+    if (isCurrentOp(st, opGen)) {
       clearSigningPrivateKey(st)
       st.busy = false
       render()
@@ -762,13 +872,13 @@ async function runPromoteRollback(
       expectedEnvelope,
       currentEnvelope,
       journalStore: operation.journal.store,
-      admit: () => st.opGen === opGen,
+      admit: () => isCurrentOp(st, opGen),
     })
-    if (st.opGen !== opGen) {
+    if (!isCurrentOp(st, opGen)) {
       return
     }
     if (rollbackResult.status !== 'success') {
-      st.status = statusFromJdeWrite('Rollback', rollbackResult)
+      st.status = statusFromJdeWrite('Rollback', rollbackResult, wizardSecrets(st))
       return
     }
     st.status = {
@@ -776,13 +886,12 @@ async function runPromoteRollback(
       headline: `Rolled back ${spec.meta.title}`,
       guidance: `Restored version ${targetVersion} in the EnterpriseOne Player catalog.`,
     }
-  } catch {
-    if (st.opGen !== opGen) {
-      return
+  } catch (caught: unknown) {
+    if (isCurrentOp(st, opGen)) {
+      st.status = statusFromThrownJdeWrite('Rollback', caught, wizardSecrets(st))
     }
-    st.status = statusFromJdeWrite('Rollback', { status: 'unknown', message: '' })
   } finally {
-    if (st.opGen === opGen) {
+    if (isCurrentOp(st, opGen)) {
       st.busy = false
       render()
     }
@@ -837,6 +946,7 @@ async function runOpenGitPullRequest(options: {
   const slug = spec.meta.id.replace(/[^a-zA-Z0-9_-]/g, '-')
   const safeVer = version.replace(/[^a-zA-Z0-9._-]/g, '-')
   const headBranch = `rondo/${slug}-v${safeVer}-${profile.id.toLowerCase()}`
+  const gitToken = st.gitToken
   st.busy = true
   st.status = undefined
   render()
@@ -853,9 +963,12 @@ async function runOpenGitPullRequest(options: {
       description:
         st.releaseNotes.trim() ||
         `Canonical Rondo Stack bundle for ${spec.meta.id} v${version} targeting ${profile.jdeEnvironment}.`,
-      token: st.gitToken,
+      token: gitToken,
       files: bundle.files,
     })
+    if (st.closed) {
+      return
+    }
     st.gitToken = ''
     st.status = {
       tone: 'success',
@@ -863,6 +976,9 @@ async function runOpenGitPullRequest(options: {
       guidance: `Committed ${result.filesCommitted} files to ${result.branch}: ${result.url}`,
     }
   } catch {
+    if (st.closed) {
+      return
+    }
     st.status = {
       tone: 'danger',
       headline: 'Could not confirm the pull request',
@@ -870,8 +986,10 @@ async function runOpenGitPullRequest(options: {
         'Check the repository, branch and token permissions. Look for an existing pull request before trying again.',
     }
   } finally {
-    st.busy = false
-    render()
+    if (!st.closed) {
+      st.busy = false
+      render()
+    }
   }
 }
 
@@ -1481,6 +1599,8 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     reviewedEnvelope: undefined,
     reviewedTargetStage: undefined,
     busy: false,
+    closed: false,
+    connectGen: 0,
     opGen: 0,
     plan: undefined,
     status: undefined,
@@ -1493,12 +1613,23 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     gitBaseBranch: 'main',
     gitToken: '',
   }
-  const render = () => requestRender(handle)
-  const handleClose = () => {
+  const render = () => {
+    if (!st.closed) {
+      requestRender(handle)
+    }
+  }
+  const teardown = () => {
+    st.closed = true
+    st.opGen += 1
+    st.connectGen += 1
     st.gitToken = ''
     st.targetPassword = ''
     resetSigningKeyMaterial(st)
     void disconnectTargetConnection(st)
+  }
+  handle.signal.addEventListener('abort', teardown, { once: true })
+  const handleClose = () => {
+    teardown()
     handle.props.onClose()
   }
 
@@ -1530,15 +1661,13 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
               label: `${p.id} (${p.jdeEnvironment})`,
             }))}
             onChange={(next) => {
+              st.connectGen += 1
+              st.opGen += 1
               st.targetStage = next
               st.rolloutRing = next === 'PD' ? 'canary' : 'all'
               st.plan = undefined
-              st.previousSpec = undefined
-              st.previousSpecNote = undefined
-              st.reviewedLiveText = undefined
-              st.reviewedEnvelope = undefined
-              st.reviewedTargetStage = undefined
               st.rollbackConfirmOpen = false
+              void disconnectTargetConnection(st)
               render()
             }}
           />
