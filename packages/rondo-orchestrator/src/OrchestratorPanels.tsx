@@ -146,6 +146,8 @@ function touchpointBadge(access: JdeObjectTouchpoint['access']): {
   return { tone: 'info', icon: 'search' }
 }
 
+const ACCESS_VERB = { write: 'Writes', external: 'Calls', read: 'Reads' } as const
+
 const NO_FOOTPRINT =
   'No JDE tables (F*), apps (P*), reports (R*), or business functions (B*) detected in metadata.'
 
@@ -229,12 +231,8 @@ function renderJdeFootprintCard(
         <div mix={cardTitle}>JD Edwards objects used ({footprint.length})</div>
         {fullStackReports.length > 0 ? (
           <div mix={btnRow}>
-            <StatusBadge tone="info" icon="layout" label={plural(totalNodes, 'node')} />
-            <StatusBadge
-              tone="success"
-              icon="arrowRight"
-              label={plural(totalEdges, 'connection')}
-            />
+            <StatusBadge tone="info" icon="layout" label={plural(totalNodes, 'object')} />
+            <StatusBadge tone="success" icon="arrowRight" label={plural(totalEdges, 'link')} />
             {totalTags > 0 ? (
               <StatusBadge tone="warning" icon="alert" label={plural(totalTags, 'PLC tag')} />
             ) : null}
@@ -258,7 +256,11 @@ function renderJdeFootprintCard(
                 <div mix={rowBetween}>
                   <div mix={rowHeadline}>
                     <code mix={monoChip}>{tp.objectId}</code>
-                    <StatusBadge tone={badge.tone} icon={badge.icon} label={tp.access} />
+                    <StatusBadge
+                      tone={badge.tone}
+                      icon={badge.icon}
+                      label={ACCESS_VERB[tp.access]}
+                    />
                   </div>
                   <span mix={isActive ? schemaActiveCue : schemaPeekCue}>
                     {isActive ? 'Viewing schema' : 'Inspect →'}
@@ -325,14 +327,12 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
           {usages.length === 0 && onCreateStack ? (
             <Button size="sm" variant="primary" onPress={onCreateStack}>
               <Icon name="plus" size={14} />
-              Create Stack App
+              Create Rondo app
             </Button>
           ) : null}
         </div>
         {usages.length === 0 ? (
-          <div mix={mutedText}>
-            No workspace Stacks currently bind to this orchestration name or OMW object ID.
-          </div>
+          <div mix={mutedText}>No Rondo app uses this orchestration name or OMW object ID.</div>
         ) : (
           <div mix={listCol}>
             {usages.map((usage) => (
@@ -362,7 +362,7 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
                 </div>
                 {onOpenStack ? (
                   <Button size="sm" variant="secondary" onPress={() => onOpenStack(usage.stackId)}>
-                    Open Stack
+                    Open Rondo app
                   </Button>
                 ) : null}
               </div>
@@ -757,9 +757,9 @@ export function riskPreflightCopy(level: ExecutionRiskAssessment['riskLevel']): 
       }
     case 'read-only':
       return {
-        tone: 'success',
-        icon: 'checkCircle',
-        badgeLabel: 'Read-only',
+        tone: 'neutral',
+        icon: 'search',
+        badgeLabel: 'Reads JDE data only',
         headline: 'Read-only service',
       }
   }

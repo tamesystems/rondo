@@ -41,7 +41,9 @@ export interface ImpactCaller {
 }
 
 export interface ImpactMap {
-  readonly focus: ImpactStepNode
+  readonly name: string
+  /** `null` maps everything the orchestration touches, with no change traced. */
+  readonly focus: ImpactStepNode | null
   readonly steps: readonly ImpactStepNode[]
   readonly objects: readonly ImpactObjectNode[]
   readonly trailStops: readonly ImpactTrailStop[]
@@ -141,12 +143,13 @@ function stateOfLaterStep(entry: FlatStep, reach: StepReach): ImpactState {
 
 function resolveStepStates(
   all: readonly FlatStep[],
-  focus: FlatStep,
+  focus: FlatStep | undefined,
   inputNames: ReadonlySet<string>,
 ): ReadonlyMap<StepKey, ImpactState> {
   const states = new Map<StepKey, ImpactState>()
   const changedTables = new Map<string, 'affected' | 'unsure'>()
-  const focusIndex = all.indexOf(focus)
+  // With no step chosen nothing changes, so no step comes after the change.
+  const focusIndex = focus === undefined ? all.length : all.indexOf(focus)
   for (const [index, entry] of all.entries()) {
     let state: ImpactState = 'calm'
     if (index === focusIndex) {
@@ -292,16 +295,13 @@ function collectCallers(options: ImpactMapOptions): readonly ImpactCaller[] {
   return [...callers.values()]
 }
 
-/** Maps what a change to one step reaches. Returns `undefined` when there are no steps. */
+/** Maps what a change to the step at `focusKey` reaches. Returns `undefined` when there are no steps. */
 export function buildImpactMap(options: ImpactMapOptions): ImpactMap | undefined {
   const all = flattenSteps(options)
-  const focus =
-    all.find((entry) => entry.key === options.focusKey) ??
-    all.find((entry) => entry.step.type === 'Rule') ??
-    all[0]
-  if (focus === undefined) {
+  if (all.length === 0) {
     return undefined
   }
+  const focus = all.find((entry) => entry.key === options.focusKey)
   const inputNames = new Set(options.doc.inputs.map((input) => input.name))
   const states = resolveStepStates(all, focus, inputNames)
   const steps = all.map(({ key, step, depth, arm }): ImpactStepNode => {
@@ -309,10 +309,9 @@ export function buildImpactMap(options: ImpactMapOptions): ImpactMap | undefined
     assert(state !== undefined, `Step ${step.id} has no impact state`)
     return { key, step, depth, arm, state }
   })
-  const focusNode = steps.find((node) => node.key === focus.key)
-  assert(focusNode !== undefined, 'The focused step is always on its own map')
   return {
-    focus: focusNode,
+    name: options.doc.name,
+    focus: steps.find((node) => node.key === focus?.key) ?? null,
     steps,
     objects: collectObjects(all, states),
     trailStops: collectTrailStops(all),

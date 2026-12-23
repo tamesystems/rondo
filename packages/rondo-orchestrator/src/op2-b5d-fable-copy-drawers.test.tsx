@@ -127,9 +127,9 @@ describe('outgoing wire diff copy', () => {
     details?.remove()
     const text = container.textContent ?? ''
     expect(text).not.toContain('Base fingerprint')
-    expect(text).toContain('1 outgoing wire change')
+    expect(text).toContain('1 unsaved change')
     expect(text).not.toContain('summary entr')
-    expect(text).toMatch(/\d+ settings? kept as saved/)
+    expect(text).toMatch(/\d+ other settings? unchanged/)
   })
 })
 

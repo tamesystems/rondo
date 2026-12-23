@@ -1,13 +1,14 @@
-import { css, type RemixNode } from 'remix/component'
+import { css, type Handle, type RemixNode } from 'remix/component'
 
 import {
+  button,
+  Button,
   color,
   elevation,
   Icon,
   ToggleButton,
   tokens,
   typeScale,
-  visuallyHidden,
 } from '@tamesystems/rondo-ui'
 
 import { stepKindBadge } from './FlowCanvas.tsx'
@@ -22,6 +23,9 @@ import type { StepKey } from './step-index.ts'
 
 // "What breaks if I change this?": callers on the left, steps in the middle, JD Edwards objects on
 // the right. Wide panes draw a wired map; narrow panes list only what the change reaches.
+
+const WHOLE_QUESTION = 'What this orchestration touches'
+const STEP_QUESTION = 'What breaks if I change this?'
 
 export interface ImpactMapViewProps {
   readonly map: ImpactMap
@@ -70,9 +74,12 @@ function objectKind(object: ImpactObjectNode): string {
   if (object.kind === 'bsfn') {
     return object.evidence === 'observed' ? 'Business function' : 'Business function · inferred'
   }
-  return object.kind === 'table'
-    ? `${noun.table} · ${object.access === 'read' ? 'read' : 'write'}`
-    : noun[object.kind]
+  return `${noun[object.kind]} · ${object.access === 'read' ? 'reads' : 'writes'}`
+}
+
+/** Callers are reached by any change to a step; with no step chosen they are only listed. */
+function callerState(map: ImpactMap): ImpactState {
+  return map.focus === null ? 'calm' : 'affected'
 }
 
 function layoutMap(map: ImpactMap): MapLayout {
@@ -86,7 +93,7 @@ function layoutMap(map: ImpactMap): MapLayout {
   let nextY = STAGE_PAD
   for (const placed of steps) {
     const key = placed.node.key
-    if (key === map.focus.key) {
+    if (key === map.focus?.key) {
       focusY = placed.y
     }
     const own = [
@@ -202,7 +209,7 @@ function callerEdges(map: ImpactMap, layout: MapLayout): readonly Edge[] {
       to,
       layout.focusY + NODE_HEIGHT / 2,
     ),
-    tone: 'hot',
+    tone: edgeTone(callerState(map)),
   }))
 }
 
@@ -252,9 +259,9 @@ function renderNodeBody(kind: string, name: string, state: ImpactState | 'unknow
         {name}
       </strong>
       {state === 'affected' ? (
-        <span mix={nodeFlag}>
-          <Icon name="alert" size={14} color={color.warning} />
-          <span mix={visuallyHidden}>Affected</span>
+        <span mix={[iconLabel, nodeFlag]}>
+          <Icon name="alert" size={12} color={color.warning} />
+          <span>Affected</span>
         </span>
       ) : null}
     </span>
@@ -290,8 +297,8 @@ const boxStyle = (column: keyof typeof COLUMN, y: number, left: number = COLUMN[
   width: `${COLUMN[column].left + COLUMN[column].width - left}%`,
 })
 
-function renderCallerNode(caller: ImpactCaller): RemixNode {
-  return renderNodeBody(caller.kind, caller.name, 'affected')
+function renderCallerNode(caller: ImpactCaller, state: ImpactState): RemixNode {
+  return renderNodeBody(caller.kind, caller.name, state)
 }
 
 function renderOutsideCallers(): RemixNode {
@@ -318,10 +325,10 @@ function renderWideMap(props: ImpactMapViewProps): RemixNode {
         {map.callers.map((caller, index) => (
           <li
             key={caller.id}
-            mix={[nodeBox, mapNode, nodeAffected]}
+            mix={[nodeBox, mapNode, stateStyle(callerState(map))]}
             style={boxStyle('callers', STAGE_PAD + index * OBJECT_PITCH)}
           >
-            {renderCallerNode(caller)}
+            {renderCallerNode(caller, callerState(map))}
           </li>
         ))}
         <li
@@ -359,9 +366,10 @@ function renderWideMap(props: ImpactMapViewProps): RemixNode {
 }
 
 function renderNarrowMap({ map, onSelectStep }: ImpactMapViewProps): RemixNode {
-  const reached = map.objects.filter((object) => object.state !== 'calm')
+  const whole = map.focus === null
+  const reached = map.objects.filter((object) => whole || object.state !== 'calm')
   const stops = map.trailStops.filter((stop) =>
-    map.steps.some((node) => node.key === stop.stepKey && node.state !== 'calm'),
+    map.steps.some((node) => node.key === stop.stepKey && (whole || node.state !== 'calm')),
   )
   return (
     <div mix={narrowMap}>
@@ -376,10 +384,10 @@ function renderNarrowMap({ map, onSelectStep }: ImpactMapViewProps): RemixNode {
           </li>
         ))}
       </ul>
-      <ul aria-label="Also affected" mix={narrowList}>
+      <ul aria-label={whole ? 'Touched objects and callers' : 'Also affected'} mix={narrowList}>
         {map.callers.map((caller) => (
-          <li key={caller.id} mix={[nodeBox, narrowNode, nodeAffected]}>
-            {renderCallerNode(caller)}
+          <li key={caller.id} mix={[nodeBox, narrowNode, stateStyle(callerState(map))]}>
+            {renderCallerNode(caller, callerState(map))}
           </li>
         ))}
         {reached.map((object) => (
@@ -405,28 +413,118 @@ function countLabel(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`
 }
 
+/** Every object is counted, so the total matches the nodes drawn; a change reaches some of them. */
 function summaryOf(map: ImpactMap): string {
+  const objects = countLabel(map.objects.length, 'JD Edwards object')
+  const callers = countLabel(map.callers.length, 'caller')
+  if (map.focus === null) {
+    const reads = map.objects.filter((object) => object.access === 'read').length
+    const access = `Writes ${map.objects.length - reads} · Reads ${reads}`
+    return [countLabel(map.steps.length, 'step'), objects, access, callers].join(' · ')
+  }
   const steps = map.steps.filter((node) => node.state === 'affected').length
-  const objects = map.objects.filter((node) => node.state === 'affected').length
-  return [
-    countLabel(steps, 'later step'),
-    countLabel(objects, 'JD Edwards object'),
-    countLabel(map.callers.length, 'caller'),
-  ].join(' · ')
+  const reached = map.objects.filter((node) => node.state === 'affected').length
+  return [countLabel(steps, 'later step'), `${reached} of ${objects}`, callers].join(' · ')
 }
 
-/** Shows what a change to the selected step reaches. Selecting another step asks again. */
+const IMPACT_LABEL: Readonly<Record<ImpactState | 'unknown', string>> = {
+  changed: 'Changed',
+  affected: 'Affected',
+  unknown: 'Can’t trace',
+  unsure: 'Can’t tell',
+  calm: 'Not affected',
+}
+
+/** Nothing is changed or affected until a step is chosen, so only the dashed marking is explained. */
+function renderLegend(map: ImpactMap): RemixNode {
+  const states =
+    map.focus === null ? (['unknown'] as const) : (['changed', 'affected', 'unknown'] as const)
+  return (
+    <ul aria-label="Legend" mix={headRow}>
+      {states.map((state) => (
+        <li key={state} mix={iconLabel}>
+          <span mix={[nodeBox, legendSwatch, stateStyle(state)]} />
+          {IMPACT_LABEL[state]}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** The map as audit rows, in the words the map shows. Cells that open a formula are made inert. */
+function auditCsv(map: ImpactMap): string {
+  const impact = (state: ImpactState | 'unknown') =>
+    map.focus === null && state === 'calm' ? '' : IMPACT_LABEL[state]
+  const stepsOf = (keys: readonly StepKey[]) =>
+    map.steps.filter((node) => keys.includes(node.key)).map((node) => node.step.name)
+  const object = (
+    kind: string,
+    name: string,
+    state: ImpactState | 'unknown',
+    keys: readonly StepKey[],
+  ) => ['JD Edwards object', kind, name, impact(state), stepsOf(keys).join('; ')]
+  const rows = [
+    [map.focus === null ? WHOLE_QUESTION : STEP_QUESTION, map.focus?.step.name ?? map.name],
+    ['Section', 'Kind', 'Name', 'Impact', 'Steps'],
+    ...map.callers.map((caller) => ['Used by', caller.kind, caller.name, impact(callerState(map))]),
+    ['Used by', 'Trail stops here', 'Callers outside Rondo', impact('unknown')],
+    ...map.steps.map((node) => ['Step', stepKind(node), node.step.name, impact(node.state)]),
+    ...map.objects.map((o) => object(objectKind(o), o.objectId, o.state, o.stepKeys)),
+    ...map.trailStops.map((s) => object('Trail stops here', s.label, 'unknown', [s.stepKey])),
+  ]
+  const cell = (text = '') =>
+    `"${(/^[=+\-@]/.test(text) ? `'${text}` : text).replaceAll('"', '""')}"`
+  return rows
+    .map((row) => Array.from({ length: 5 }, (_, column) => cell(row[column])).join(','))
+    .join('\r\n')
+}
+
+function ImpactExport(handle: Handle<{ readonly csv: string; readonly fileName: string }>) {
+  let status = ''
+  const copy = async () => {
+    // Pages served without HTTPS have no clipboard.
+    const clipboard: Clipboard | undefined = navigator.clipboard
+    const copied = clipboard?.writeText(handle.props.csv).then(
+      () => true,
+      () => false,
+    )
+    status = (await copied) ? 'Copied' : 'The browser blocked copying. Download the CSV instead.'
+    if (!handle.signal.aborted) {
+      void handle.update()
+    }
+  }
+  return () => (
+    <div mix={[headRow, pushedRight]}>
+      <span role="status">{status}</span>
+      <Button size="sm" variant="secondary" onPress={() => void copy()}>
+        Copy impact list
+      </Button>
+      <a
+        mix={[button.secondary, button.small]}
+        download={handle.props.fileName}
+        href={`data:text/csv;charset=utf-8,${encodeURIComponent(handle.props.csv)}`}
+      >
+        Download CSV
+      </a>
+    </div>
+  )
+}
+
+/** Shows what the orchestration touches or, once a step is selected, what a change to it reaches. */
 export function renderImpactMap(props: ImpactMapViewProps): RemixNode {
+  const { map } = props
   return (
     <section aria-labelledby="impact-map-question" mix={mapCard}>
       <div mix={mapHead}>
         <h2 id="impact-map-question" mix={question}>
-          What breaks if I change this?
+          {map.focus === null ? WHOLE_QUESTION : STEP_QUESTION}
         </h2>
         <p aria-live="polite" mix={summary}>
-          <strong mix={summaryName}>{props.map.focus.step.name}</strong>
-          <span>{summaryOf(props.map)}</span>
+          <strong mix={summaryName}>{map.focus?.step.name ?? map.name}</strong>
+          <span>{summaryOf(map)}</span>
         </p>
+        {renderLegend(map)}
+        <ImpactExport csv={auditCsv(map)} fileName={`${map.name}-impact.csv`} />
       </div>
       {renderWideMap(props)}
       {renderNarrowMap(props)}
@@ -457,14 +555,26 @@ const mapHead = css({
 
 const question = css({
   margin: 0,
-  padding: '10px 16px',
-  borderRadius: '10px',
-  background: color.action,
-  color: color.actionText,
+  color: color.text,
   fontSize: tokens['font.size.body.lg'],
   fontWeight: 600,
   lineHeight: 1.25,
 })
+
+const headRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px 12px',
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
+})
+const pushedRight = css({ marginLeft: 'auto', justifyContent: 'flex-end' })
+const iconLabel = css({ display: 'flex', alignItems: 'center', gap: '4px' })
+const legendSwatch = css({ width: '14px', height: '14px', borderRadius: '4px' })
 
 const summary = css({
   display: 'grid',
@@ -537,11 +647,11 @@ const nodeChanged = css({
 const nodeUnknown = css({ borderStyle: 'dashed', background: color.page })
 
 const nodeBody = css({
-  position: 'relative',
   boxSizing: 'border-box',
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) auto',
   alignContent: 'center',
-  gap: '2px',
+  gap: '2px 8px',
   height: '100%',
   minHeight: '54px',
   padding: '0 14px',
@@ -556,6 +666,8 @@ const nodeKind = css({
 })
 
 const nodeName = css({
+  gridColumn: '1 / -1',
+  gridRow: 2,
   fontSize: typeScale.md,
   fontWeight: 600,
   lineHeight: 1.3,
@@ -565,4 +677,4 @@ const nodeName = css({
   whiteSpace: 'nowrap',
 })
 
-const nodeFlag = css({ position: 'absolute', top: '8px', right: '10px', display: 'flex' })
+const nodeFlag = css({ gridColumn: 2, gridRow: 1, fontSize: typeScale.xs, fontWeight: 600 })

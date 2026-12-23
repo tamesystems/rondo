@@ -337,7 +337,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
 
     // Verify all Client A connection-scoped data is populated in the UI
     expect(container.textContent).toContain('9.2.26.1')
-    expect(container.textContent).toContain('Read-only')
+    expect(container.textContent).toContain('Reads JDE data only')
 
     // Verify security & monitorUrl in Inspector no-selection Identity view
     container.querySelector<HTMLElement>('[aria-label="Close inspector"]')?.click()
@@ -455,6 +455,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     // Client A's cached read-only LEX_SharedComp MUST NOT leak into Client B!
     expect(container.textContent).toContain('Unverified risk')
     expect(container.textContent).not.toContain('Read-only')
+    expect(container.textContent).not.toContain('Reads JDE data only')
     expect(container.textContent).not.toContain('9.2.26.1')
     expect(container.textContent).not.toContain('Client A studio load failed')
     expect(container.textContent).not.toContain('Exported Git review bundle')
@@ -581,7 +582,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     root.flush()
 
     // 1. Initially, ORCH_ParentRisk resolves LEX_LinkedCalc as read-only and admits live run directly
-    expect(container.textContent).toContain('Read-only')
+    expect(container.textContent).toContain('Reads JDE data only')
     clickButton(container, 'Test', 'tab')
     await flushMicrotasks()
     root.flush()

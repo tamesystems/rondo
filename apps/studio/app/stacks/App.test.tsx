@@ -629,7 +629,7 @@ describe('StacksWorkbenchApp', () => {
     })
 
     const openLotTransfer = Array.from(container.querySelectorAll('button')).filter(
-      (button) => button.textContent?.trim() === 'Open Stack',
+      (button) => button.textContent?.trim() === 'Open Rondo app',
     )[0]
     openLotTransfer?.click()
     root.flush()

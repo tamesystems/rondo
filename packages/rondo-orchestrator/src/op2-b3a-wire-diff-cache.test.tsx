@@ -100,11 +100,11 @@ describe('OutgoingWireDiffDrawer', () => {
     expect(text).toContain('Order intake')
     expect(text).toContain('ORC_ID')
     expect(text).toContain(doc.baseFingerprint)
-    expect(text).toContain('1 outgoing wire change')
+    expect(text).toContain('1 unsaved change')
     expect(view.querySelector('[data-wire-path="shortDesc"]')?.textContent).toMatch(
       /Changed.*shortDesc.*Old text.*New text/,
     )
-    expect(text).toContain('1 setting kept as saved')
+    expect(text).toContain('1 other setting unchanged')
     click(view, 'Inspect in Diff & Source')
     expect(onOpenDiffAndSource).toHaveBeenCalledTimes(1)
     click(view, 'Continue to Lifecycle & Save')
@@ -136,7 +136,7 @@ describe('OutgoingWireDiffDrawer', () => {
   it('shows the zero-drift state, and renders nothing when closed', () => {
     const doc = open({ shortDesc: 'Same', steps: [] })
     const view = mount(<OutgoingWireDiffDrawer doc={doc} open onClose={() => {}} />)
-    expect(view.textContent).toContain('No outgoing wire changes')
+    expect(view.textContent).toContain('No unsaved changes')
     const closed = mount(<OutgoingWireDiffDrawer doc={doc} open={false} onClose={() => {}} />)
     expect(closed.childElementCount).toBe(0)
   })

@@ -127,13 +127,17 @@ describe('public site layout', () => {
     must<HTMLButtonElement>(hero, 'button').click()
     try {
       await vi.waitFor(
-        () => expect(must(host, '#impact-map-question').textContent).toBe(QUESTION),
+        () =>
+          expect(must(host, '#impact-map-question').textContent).toBe(
+            'What this orchestration touches',
+          ),
         { timeout: 20_000 },
       )
-      // The same Orchestration, rule and counts as the homepage picture.
+      // Whole-orchestration Impact scope lands on the same Orchestration with full object counts.
       const studio = host.textContent
       expect(studio).toContain('ORCH_InventoryTransfer')
-      expect(studio).toContain('Enough quantity?2 later steps · 2 JD Edwards objects · 3 callers')
+      expect(studio).toContain('4 steps · 3 JD Edwards objects · Writes 2 · Reads 1 · 3 callers')
+      expect(studio).toContain('Enough quantity?')
     } finally {
       root.dispose()
       history.replaceState(null, '', here)

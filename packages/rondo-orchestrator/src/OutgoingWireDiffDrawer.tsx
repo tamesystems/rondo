@@ -1,7 +1,7 @@
-import { css, on, type Handle } from 'remix/component'
+import { css, type Handle } from 'remix/component'
 
 import {
-  button,
+  Button,
   capitalize,
   color,
   DetailDrawer,
@@ -111,7 +111,12 @@ function preview(redactedRoot: unknown, segments: WireTreeDiffEntry['segments'])
 
 export function OutgoingWireDiffDrawer(handle: Handle<OutgoingWireDiffDrawerProps>) {
   // Mounted only while open, so closing restores focus and releases the overlay layer.
-  return () => (handle.props.open ? <WireDiffPanel {...handle.props} /> : null)
+  return () =>
+    handle.props.open ? (
+      <div mix={narrowDrawer}>
+        <WireDiffPanel {...handle.props} />
+      </div>
+    ) : null
 }
 
 function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
@@ -130,26 +135,26 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
         onClose={onClose}
         footer={
           <>
-            <button type="button" mix={[button.secondary, on('click', onClose)]}>
+            <Button size="sm" variant="secondary" onPress={onClose}>
               Close
-            </button>
+            </Button>
             {onProceedToSave ? (
-              <button type="button" mix={[button.primary, on('click', onProceedToSave)]}>
+              <Button size="sm" variant="primary" onPress={onProceedToSave}>
                 Continue to Lifecycle & Save
-              </button>
+              </Button>
             ) : null}
           </>
         }
       >
         {diffs.length === 0 ? (
-          <p mix={muted}>No outgoing wire changes</p>
+          <p mix={muted}>No unsaved changes</p>
         ) : (
           <>
             <div>
               <StatusBadge
-                tone="warning"
-                icon="alert"
-                label={plural(diffs.length, 'outgoing wire change')}
+                tone="neutral"
+                icon="info"
+                label={plural(diffs.length, 'unsaved change')}
               />
             </div>
             <ul mix={list}>
@@ -159,19 +164,27 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
                   <div mix={meta}>
                     {KIND_LABEL[diff.kind]} <code mix={mono}>{diff.path}</code>
                   </div>
-                  <div mix={meta}>Before: {preview(before, diff.segments)}</div>
-                  <div mix={meta}>After: {preview(after, diff.segments)}</div>
+                  <dl mix={sides}>
+                    <div mix={[meta, side, sideBefore]}>
+                      <dt>Before</dt>
+                      <dd mix={sideValue}>{preview(before, diff.segments)}</dd>
+                    </div>
+                    <div mix={[meta, side, sideAfter]}>
+                      <dt>After</dt>
+                      <dd mix={sideValue}>{preview(after, diff.segments)}</dd>
+                    </div>
+                  </dl>
                 </li>
               ))}
             </ul>
           </>
         )}
-        <p mix={meta}>{plural(kept, 'setting')} kept as saved</p>
+        <p mix={meta}>{plural(kept, 'other setting')} unchanged</p>
         {onOpenDiffAndSource ? (
           <div>
-            <button type="button" mix={[button.secondary, on('click', onOpenDiffAndSource)]}>
+            <Button size="sm" variant="secondary" onPress={onOpenDiffAndSource}>
               Inspect in Diff & Source
-            </button>
+            </Button>
           </div>
         ) : null}
         <details mix={meta}>
@@ -183,6 +196,10 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
   }
 }
 
+// The shared drawer sets 520px in its own, later cascade layer, so only `!important` narrows it.
+const narrowDrawer = css({
+  '& [role="dialog"]': { boxSizing: 'border-box', width: 'min(480px, 92vw) !important' },
+})
 const meta = css({
   margin: 0,
   fontSize: typeScale.xs,
@@ -197,3 +214,13 @@ const row = css({
   padding: '8px 10px',
   fontSize: typeScale.sm,
 })
+const sides = css({ display: 'grid', gap: '2px', margin: '4px 0 0' })
+const side = css({
+  display: 'grid',
+  gridTemplateColumns: '48px 1fr',
+  gap: '8px',
+  padding: '4px 8px',
+})
+const sideBefore = css({ background: color.dangerTint, borderRadius: '4px' })
+const sideAfter = css({ background: color.successTint, borderRadius: '4px' })
+const sideValue = css({ margin: 0, color: color.text })

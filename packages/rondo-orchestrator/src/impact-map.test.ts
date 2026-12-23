@@ -46,10 +46,48 @@ async function sampleMap(focusId?: string): Promise<ImpactMap> {
 }
 
 describe('buildImpactMap', () => {
-  it('answers the homepage question for the sample inventory transfer', async () => {
+  it('maps everything the orchestration touches when no step is selected', async () => {
     const map = await sampleMap()
 
-    expect(map.focus.step.name).toBe('Enough quantity?')
+    expect(map.focus).toBeNull()
+    expect(map.name).toBe('ORCH_InventoryTransfer')
+    expect(stepStates(map)).toEqual({
+      'Check the lot': 'calm',
+      'Enough quantity?': 'calm',
+      'Post the transfer': 'calm',
+      'Alert the lead': 'calm',
+    })
+    expect(map.objects.map((o) => [o.objectId, o.access, o.state])).toEqual([
+      ['F41021', 'read', 'calm'],
+      ['P4113', 'write', 'calm'],
+      ['F4111', 'write', 'calm'],
+    ])
+    expect(map.callers.map((caller) => caller.name)).toEqual([
+      'Lot transfer',
+      'Line 3 staging',
+      'Nightly restock',
+    ])
+  })
+
+  it('keeps the whole-orchestration scope calm even when a step reads an unnamed value', () => {
+    const map = mapOf({
+      orchestrationSteps: [
+        {
+          id: 'loose',
+          name: 'Loose',
+          type: 'Notification',
+          transformations: [{ input: 'Nowhere', output: 'Qty' }],
+        },
+      ],
+    })
+    expect(map.focus).toBeNull()
+    expect(stepStates(map)).toEqual({ Loose: 'calm' })
+  })
+
+  it('answers the homepage question for the sample inventory transfer', async () => {
+    const map = await sampleMap('step_rule_lot_ok')
+
+    expect(map.focus?.step.name).toBe('Enough quantity?')
     expect(stepStates(map)).toEqual({
       'Check the lot': 'calm',
       'Enough quantity?': 'changed',
@@ -90,32 +128,35 @@ describe('buildImpactMap', () => {
   })
 
   it('reaches a later step through a table the changed step writes', () => {
-    const map = mapOf({
-      name: 'ORCH_Receipt',
-      orchestrationSteps: [
-        {
-          id: 'post',
-          name: 'Post receipt',
-          type: 'ServiceRequest',
-          subType: 'FORM_REQUEST',
-          description: 'Writes F43121.',
-        },
-        {
-          id: 'read',
-          name: 'Read receipt',
-          type: 'ServiceRequest',
-          subType: 'DATA_REQUEST',
-          description: 'Reads F43121.',
-        },
-        {
-          id: 'other',
-          name: 'Read item',
-          type: 'ServiceRequest',
-          subType: 'DATA_REQUEST',
-          description: 'Reads F4101.',
-        },
-      ],
-    })
+    const map = mapOf(
+      {
+        name: 'ORCH_Receipt',
+        orchestrationSteps: [
+          {
+            id: 'post',
+            name: 'Post receipt',
+            type: 'ServiceRequest',
+            subType: 'FORM_REQUEST',
+            description: 'Writes F43121.',
+          },
+          {
+            id: 'read',
+            name: 'Read receipt',
+            type: 'ServiceRequest',
+            subType: 'DATA_REQUEST',
+            description: 'Reads F43121.',
+          },
+          {
+            id: 'other',
+            name: 'Read item',
+            type: 'ServiceRequest',
+            subType: 'DATA_REQUEST',
+            description: 'Reads F4101.',
+          },
+        ],
+      },
+      'post',
+    )
     expect(stepStates(map)).toEqual({
       'Post receipt': 'changed',
       'Read receipt': 'affected',
@@ -126,25 +167,28 @@ describe('buildImpactMap', () => {
   })
 
   it('never calls a step safe when the value it reads has no named source', () => {
-    const map = mapOf({
-      name: 'ORCH_Loose',
-      inputTypes: [{ name: 'Item', type: 'String' }],
-      orchestrationSteps: [
-        { id: 'first', name: 'First', type: 'ServiceRequest', subType: 'DATA_REQUEST' },
-        {
-          id: 'known',
-          name: 'Known',
-          type: 'Notification',
-          transformations: [{ input: 'Item', output: 'Item' }],
-        },
-        {
-          id: 'loose',
-          name: 'Loose',
-          type: 'Notification',
-          transformations: [{ input: 'Available', output: 'Qty' }],
-        },
-      ],
-    })
+    const map = mapOf(
+      {
+        name: 'ORCH_Loose',
+        inputTypes: [{ name: 'Item', type: 'String' }],
+        orchestrationSteps: [
+          { id: 'first', name: 'First', type: 'ServiceRequest', subType: 'DATA_REQUEST' },
+          {
+            id: 'known',
+            name: 'Known',
+            type: 'Notification',
+            transformations: [{ input: 'Item', output: 'Item' }],
+          },
+          {
+            id: 'loose',
+            name: 'Loose',
+            type: 'Notification',
+            transformations: [{ input: 'Available', output: 'Qty' }],
+          },
+        ],
+      },
+      'first',
+    )
     expect(stepStates(map)).toEqual({ First: 'changed', Known: 'calm', Loose: 'unsure' })
     expect(map.trailStops).toEqual([{ stepKey: 'first', label: 'No table or form named' }])
   })

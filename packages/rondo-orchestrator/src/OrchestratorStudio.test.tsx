@@ -758,7 +758,7 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     expect(container.textContent).toContain('Warehouse Transfer App')
 
-    clickButton(container, 'Open Stack')
+    clickButton(container, 'Open Rondo app')
     expect(onOpenStack).toHaveBeenCalledWith('wh-transfer')
 
     // Switch to Test tab and run dry-run + test suite
@@ -2049,12 +2049,23 @@ describe('Impact map in Orchestrator Studio', () => {
     return map!
   }
 
-  it('opens the sample on its rule and lists what a change reaches', async () => {
+  it('opens the sample on everything it touches, then lists what a change to its rule reaches', async () => {
     const map = await openMap()
+    expect(map.querySelector('h2')?.textContent).toBe('What this orchestration touches')
+    expect(map.querySelector('[aria-pressed="true"]')).toBeNull()
+    expect(map.querySelector('[aria-live]')?.textContent).toContain(
+      '4 steps · 3 JD Edwards objects · Writes 2 · Reads 1 · 3 callers',
+    )
+    // The map and the card below it count the same objects.
+    expect(map.parentElement?.textContent).toContain('JD Edwards objects used (3)')
+    Array.from(map.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('Enough quantity?'))
+      ?.click()
+    await flushMicrotasks()
     expect(map.querySelector('h2')?.textContent).toBe('What breaks if I change this?')
     expect(map.querySelector('[aria-pressed="true"]')?.textContent).toContain('Enough quantity?')
     expect(map.querySelector('[aria-live]')?.textContent).toContain(
-      '2 later steps · 2 JD Edwards objects · 3 callers',
+      '2 later steps · 2 of 3 JD Edwards objects · 3 callers',
     )
     const callers = map.querySelector('ul[aria-label="Used by"]')?.textContent
     for (const name of ['Lot transfer', 'Line 3 staging', 'Nightly restock', 'Trail stops here']) {
@@ -2071,7 +2082,7 @@ describe('Impact map in Orchestrator Studio', () => {
     await flushMicrotasks()
     expect(map.querySelector('[aria-pressed="true"]')?.textContent).toContain('Alert the lead')
     expect(map.querySelector('[aria-live]')?.textContent).toContain(
-      '0 later steps · 0 JD Edwards objects · 3 callers',
+      '0 later steps · 0 of 3 JD Edwards objects · 3 callers',
     )
   })
 })
