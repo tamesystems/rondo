@@ -13,6 +13,11 @@ import {
   isAllowedStudioReadPath,
   isAllowedStudioWritePath,
   parseOpenApiCatalog3,
+  parseStudioDependenciesWithCoverage,
+  parseStudioTreeListWithCoverage,
+  readStudioComponentTree,
+  readStudioDependencies,
+  classifyStudioReadError,
   parseStudioDependencies,
   parseStudioTreeList,
   probeStudioGatewayStatus,
@@ -963,5 +968,129 @@ describe('canonical Studio route descriptor table (A10-2a)', () => {
     expect(STUDIO_EXECUTE_ROUTE_PREFIXES).toEqual(
       STUDIO_CANONICAL_ROUTES.filter((r) => r.kind === 'execute').map((r) => r.path),
     )
+  })
+})
+
+describe('Studio read coverage', () => {
+  function live(body: unknown, status = 200) {
+    return createStudioReadClient({
+      session: {
+        endpoint: 'https://ais.example.com',
+        token: 'test',
+        username: 'DEV',
+        environment: 'JDV920',
+        role: '*ALL',
+      },
+      fetch: async () => jsonResponse(body, status),
+    })
+  }
+
+  it('distinguishes malformed catalog rows from empty folders and retains readable items', () => {
+    const tree = (body: unknown) => parseStudioTreeListWithCoverage(body, 'orchestration')
+    for (const body of [null, { errorMessage: 'Unknown format' }, { unexpected: [] }]) {
+      expect(tree(body)).toMatchObject({
+        coverage: { status: 'malformed', diagnostic: expect.stringMatching(/\S/), skippedCount: 0 },
+      })
+    }
+    expect(
+      tree([null, {}, { children: [42, { attr: {} }, { id: '4:A' }] }, { id: '4', groupId: '4' }]),
+    ).toMatchObject({
+      items: [{ omwObjectName: 'A' }],
+      coverage: { status: 'malformed', skippedCount: 4, diagnostic: expect.stringMatching(/\S/) },
+    })
+    expect(tree([{ id: '4', groupId: '4', children: [] }])).toMatchObject({
+      coverage: { status: 'empty', skippedCount: 0 },
+    })
+    expect(tree([{ id: 'A', moreRecords: true }])).toMatchObject({
+      coverage: { status: 'truncated' },
+    })
+  })
+
+  it('reports restricted Studio replies and rejected reads as denied', async () => {
+    const denied = { coverage: { status: 'denied', diagnostic: expect.stringMatching(/denied/i) } }
+    for (const body of [
+      { status: 403, message: 'Access denied' },
+      { error: 'Not authorized' },
+      { objectTypeEnabled: false },
+    ]) {
+      expect(parseStudioTreeListWithCoverage(body, 'orchestration')).toMatchObject(denied)
+      expect(parseStudioDependenciesWithCoverage(body)).toMatchObject(denied)
+    }
+    for (const status of [401, 403]) {
+      const client = live({ message: 'Restricted' }, status)
+      await expect(readStudioComponentTree(client, 'orchestration')).resolves.toMatchObject(denied)
+      await expect(readStudioDependencies(client, 'ORCH', 'A')).resolves.toMatchObject(denied)
+    }
+  })
+
+  it('rejects unknown dependency shapes and counts skipped edges without losing valid references', () => {
+    const deps = parseStudioDependenciesWithCoverage
+    for (const body of [
+      null,
+      {},
+      { unknownField: [1] },
+      { uses: [], errorMessage: 'Failed' },
+      { uses: [], errors: [{ message: 'Rejected' }] },
+      { uses: [], status: 500 },
+      { usedBy: null },
+    ]) {
+      expect(deps(body)).toMatchObject({
+        coverage: { status: 'malformed', diagnostic: expect.stringMatching(/\S/) },
+      })
+    }
+    for (const body of [[], { uses: [], usedBy: [] }]) {
+      expect(deps(body)).toMatchObject({
+        items: [],
+        coverage: { status: 'empty', skippedCount: 0 },
+      })
+    }
+    expect(deps({ uses: [{}, null, { name: 'A' }], usedBy: [1, { id: 'B' }] })).toMatchObject({
+      items: [
+        { name: 'A', direction: 'uses' },
+        { name: 'B', direction: 'usedBy' },
+      ],
+      coverage: { status: 'malformed', skippedCount: 3 },
+    })
+    for (const key of ['truncated', 'moreRecords', 'hasMore']) {
+      for (const body of [{ uses: [], [key]: true }, [{ id: 'A', [key]: true }]]) {
+        expect(deps(body)).toMatchObject({
+          coverage: { status: 'truncated', diagnostic: expect.stringMatching(/\S/) },
+        })
+      }
+    }
+  })
+
+  it('identifies live catalog and dependency scope and preserves the array reads', async () => {
+    const client = live([{ id: 'A' }])
+    const coverage = { status: 'ok', provenance: 'live', skippedCount: 0 }
+    expect(await readStudioComponentTree(client, 'orchestration')).toEqual({
+      items: await client.listComponentTree('orchestration'),
+      coverage: { ...coverage, scope: 'orchestration', diagnostic: '' },
+    })
+    expect(await readStudioDependencies(client, 'ORCH', 'A')).toEqual({
+      items: await client.getDependencies('ORCH', 'A'),
+      coverage: { ...coverage, scope: 'ORCH/A', diagnostic: '' },
+    })
+  })
+
+  it('reports rejected client reads without including sensitive error text', async () => {
+    const client = {
+      ...live([]),
+      async listComponentTreeWithCoverage() {
+        throw { status: 403 }
+      },
+      async getDependenciesWithCoverage() {
+        throw new Error('HTTP 401')
+      },
+    }
+    expect((await readStudioComponentTree(client, 'orchestration')).coverage.status).toBe('denied')
+    expect((await readStudioDependencies(client, 'ORCH', 'A')).coverage.status).toBe('denied')
+    const failure = classifyStudioReadError(new Error('private'), 'A', 'sample')
+    expect(failure.status).toBe('malformed')
+    expect(failure.diagnostic).not.toContain('private')
+    await expect(live({}).getDependencies('ORCH', 'A')).rejects.toThrow(/unreadable/i)
+    await expect(
+      live([{ id: 'A', hasMore: true }]).listComponentTree('orchestration'),
+    ).rejects.toThrow(/part of the list/i)
   })
 })

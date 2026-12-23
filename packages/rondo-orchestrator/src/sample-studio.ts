@@ -6,6 +6,7 @@ import type {
   StudioFormControlInfo,
   StudioFormSummary,
   StudioReadClient,
+  StudioReadCoverageResult,
   StudioSchedulerData,
   StudioSingleUdoResponse,
   StudioStepInputInfo,
@@ -1095,11 +1096,27 @@ function deriveOfflineOutputs(input: Rec): readonly StudioAvailableOutputInfo[] 
 const OFFLINE_METADATA_METHODS: Pick<
   StudioReadClient,
   'getInputs' | 'getStepInputs' | 'getAvailableOutputs'
-> = {
+> &
+  Pick<StudioReadClient, 'listComponentTreeWithCoverage' | 'getDependenciesWithCoverage'> = {
+  async listComponentTreeWithCoverage(this: StudioReadClient, family) {
+    return sample(await this.listComponentTree(family), family)
+  },
+  async getDependenciesWithCoverage(this: StudioReadClient, type, id) {
+    return sample(await this.getDependencies(type, id), `${type}/${id}`)
+  },
+
   getInputs: async (omw, t) => deriveOfflineInputs(findSample(omw, t)),
   getStepInputs: async (r) =>
     deriveOfflineInputs(findSample(r.omwObjectName, r.udoType), r.metaData),
   getAvailableOutputs: async (m) => deriveOfflineOutputs(m),
+}
+
+function sample<T>(items: readonly T[], scope: string): StudioReadCoverageResult<T> {
+  const status = items.length ? 'ok' : 'empty'
+  return {
+    items,
+    coverage: { status, scope, skippedCount: 0, diagnostic: '', provenance: 'sample' },
+  }
 }
 
 /** Creates a rich offline read-only Studio client for local exploration, authoring, and testing. */

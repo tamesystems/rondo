@@ -3,9 +3,9 @@
   "summary": {
     "packages": 10,
     "entryPoints": 39,
-    "total": 1420,
-    "runtime": 459,
-    "type": 961
+    "total": 1433,
+    "runtime": 464,
+    "type": 969
   },
   "packages": [
     "@tamesystems/durable-effects",
@@ -370,7 +370,7 @@
       "defaultPath": "./dist/index.mjs",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md",
       "runtimeCount": 59,
-      "typeCount": 88
+      "typeCount": 92
     },
     {
       "packageName": "@tamesystems/jde-orchestrator",
@@ -391,8 +391,8 @@
       "typesPath": "./dist/studio.d.mts",
       "defaultPath": "./dist/studio.mjs",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md",
-      "runtimeCount": 26,
-      "typeCount": 68
+      "runtimeCount": 31,
+      "typeCount": 72
     },
     {
       "packageName": "@tamesystems/jde-testing",
@@ -11507,6 +11507,50 @@
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
     },
     {
+      "id": "@tamesystems/jde-orchestrator#StudioReadCoverage",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "StudioReadCoverage",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#StudioReadCoverageResult",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "StudioReadCoverageResult",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#StudioReadCoverageStatus",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "StudioReadCoverageStatus",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#StudioReadProvenance",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "StudioReadProvenance",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
       "id": "@tamesystems/jde-orchestrator#StudioUdoSubtype",
       "packageName": "@tamesystems/jde-orchestrator",
       "packageDir": "packages/jde-orchestrator",
@@ -13168,6 +13212,50 @@
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
     },
     {
+      "id": "@tamesystems/jde-orchestrator/studio#StudioReadCoverage",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./studio",
+      "specifier": "@tamesystems/jde-orchestrator/studio",
+      "name": "StudioReadCoverage",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/studio#StudioReadCoverageResult",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./studio",
+      "specifier": "@tamesystems/jde-orchestrator/studio",
+      "name": "StudioReadCoverageResult",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/studio#StudioReadCoverageStatus",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./studio",
+      "specifier": "@tamesystems/jde-orchestrator/studio",
+      "name": "StudioReadCoverageStatus",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/studio#StudioReadProvenance",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./studio",
+      "specifier": "@tamesystems/jde-orchestrator/studio",
+      "name": "StudioReadProvenance",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
+    },
+    {
       "id": "@tamesystems/jde-orchestrator/studio#StudioReadSession",
       "packageName": "@tamesystems/jde-orchestrator",
       "packageDir": "packages/jde-orchestrator",
@@ -13520,6 +13608,17 @@
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
     },
     {
+      "id": "@tamesystems/jde-orchestrator/studio#classifyStudioReadError",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./studio",
+      "specifier": "@tamesystems/jde-orchestrator/studio",
+      "name": "classifyStudioReadError",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
+    },
+    {
       "id": "@tamesystems/jde-orchestrator/studio#classifyStudioRoute",
       "packageName": "@tamesystems/jde-orchestrator",
       "packageDir": "packages/jde-orchestrator",
@@ -13630,6 +13729,17 @@
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
     },
     {
+      "id": "@tamesystems/jde-orchestrator/studio#parseStudioDependenciesWithCoverage",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./studio",
+      "specifier": "@tamesystems/jde-orchestrator/studio",
+      "name": "parseStudioDependenciesWithCoverage",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
+    },
+    {
       "id": "@tamesystems/jde-orchestrator/studio#parseStudioSchedulerData",
       "packageName": "@tamesystems/jde-orchestrator",
       "packageDir": "packages/jde-orchestrator",
@@ -13652,12 +13762,45 @@
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
     },
     {
+      "id": "@tamesystems/jde-orchestrator/studio#parseStudioTreeListWithCoverage",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./studio",
+      "specifier": "@tamesystems/jde-orchestrator/studio",
+      "name": "parseStudioTreeListWithCoverage",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
+    },
+    {
       "id": "@tamesystems/jde-orchestrator/studio#probeStudioGatewayStatus",
       "packageName": "@tamesystems/jde-orchestrator",
       "packageDir": "packages/jde-orchestrator",
       "subpath": "./studio",
       "specifier": "@tamesystems/jde-orchestrator/studio",
       "name": "probeStudioGatewayStatus",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/studio#readStudioComponentTree",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./studio",
+      "specifier": "@tamesystems/jde-orchestrator/studio",
+      "name": "readStudioComponentTree",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/studio#readStudioDependencies",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./studio",
+      "specifier": "@tamesystems/jde-orchestrator/studio",
+      "name": "readStudioDependencies",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"

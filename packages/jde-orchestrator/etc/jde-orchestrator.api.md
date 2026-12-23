@@ -1300,6 +1300,34 @@ export interface StudioComponentDescriptor {
 // @public
 export type StudioComponentId = "orchestration" | "notification" | "schedule" | "form_request" | "data_request" | "connector" | "custom_request" | "report" | "message" | "connection" | "cross_reference" | "rule" | "workflow" | "widget" | "logic_extension" | "whitelist" | "watchlist_request" | "attachment_request" | "jet_development";
 
+// @public (undocumented)
+export interface StudioReadCoverage {
+    // (undocumented)
+    readonly diagnostic: string;
+    // (undocumented)
+    readonly provenance: StudioReadProvenance;
+    // (undocumented)
+    readonly scope: string;
+    // (undocumented)
+    readonly skippedCount: number;
+    // (undocumented)
+    readonly status: StudioReadCoverageStatus;
+}
+
+// @public (undocumented)
+export interface StudioReadCoverageResult<T> {
+    // (undocumented)
+    readonly coverage: StudioReadCoverage;
+    // (undocumented)
+    readonly items: readonly T[];
+}
+
+// @public (undocumented)
+export type StudioReadCoverageStatus = "ok" | "empty" | "denied" | "malformed" | "truncated";
+
+// @public (undocumented)
+export type StudioReadProvenance = "live" | "sample";
+
 // @public
 export type StudioUdoSubtype = "FORM_REQUEST" | "DATA_REQUEST" | "CONNECTOR" | "CUSTOM" | "REPORT" | "MESSAGE" | "CONNECTION" | "RULE" | "WORKFLOW" | "WATCHLISTS" | "ATTACHMENTS";
 

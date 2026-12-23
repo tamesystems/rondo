@@ -135,6 +135,10 @@ export {
 } from './udo-catalog.ts'
 /** @public */
 export type {
+  StudioReadCoverage,
+  StudioReadCoverageResult,
+  StudioReadCoverageStatus,
+  StudioReadProvenance,
   OpenApiOperationSummary,
   StudioComponentDescriptor,
   StudioComponentId,

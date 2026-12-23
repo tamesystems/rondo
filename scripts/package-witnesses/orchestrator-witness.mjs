@@ -1,5 +1,5 @@
 // Packed-tarball consumer witnesses for @tamesystems/jde-orchestrator
-// (59 root + 26 /studio + 11 /analyze = 96 runtime symbols).
+// (59 root + 31 /studio + 11 /analyze = 101 runtime symbols).
 
 /**
  * @typedef {{
@@ -1202,6 +1202,9 @@ function studioParsersWitness(definePackageWitness) {
     id: 'jde-orchestrator-studio-parsers',
     symbols: [
       '@tamesystems/jde-orchestrator/studio#parseOpenApiCatalog3',
+      '@tamesystems/jde-orchestrator/studio#classifyStudioReadError',
+      '@tamesystems/jde-orchestrator/studio#parseStudioTreeListWithCoverage',
+      '@tamesystems/jde-orchestrator/studio#parseStudioDependenciesWithCoverage',
       '@tamesystems/jde-orchestrator/studio#parseStudioDependencies',
       '@tamesystems/jde-orchestrator/studio#parseStudioSchedulerData',
       '@tamesystems/jde-orchestrator/studio#parseStudioTreeList',
@@ -1274,6 +1277,19 @@ function studioParsersWitness(definePackageWitness) {
       )
       ctx.assert.equal(tree.length, 1)
       ctx.assert.equal(asRecord(tree[0])['lifecycle'], 'shared')
+      const catalog = asRecord(
+        getFn(studio, 'parseStudioTreeListWithCoverage')([{ id: '4:A' }], 'orchestration'),
+      )
+      ctx.assert.equal(asRecord(catalog['coverage'])['status'], 'ok')
+      ctx.assert.equal(asRecord(asArray(catalog['items'])[0])['omwObjectName'], 'A')
+      const edges = asRecord(
+        getFn(studio, 'parseStudioDependenciesWithCoverage')({ uses: [], usedBy: [] }),
+      )
+      ctx.assert.equal(asRecord(edges['coverage'])['status'], 'empty')
+      const denied = asRecord(
+        getFn(studio, 'classifyStudioReadError')({ status: 403 }, 'ORCH/A', 'live'),
+      )
+      ctx.assert.equal(denied['status'], 'denied')
     },
     async negativeControl(ctx) {
       const studio = await ctx.importPackage('@tamesystems/jde-orchestrator/studio')
@@ -1284,6 +1300,19 @@ function studioParsersWitness(definePackageWitness) {
       ctx.assert.throws(() => getFn(studio, 'parseStudioSchedulerData')({}))
       ctx.assert.deepEqual(getFn(studio, 'parseOpenApiCatalog3')(null), [])
       ctx.assert.deepEqual(getFn(studio, 'parseStudioDependencies')('invalid'), [])
+      const catalog = asRecord(
+        getFn(studio, 'parseStudioTreeListWithCoverage')([null, { id: 'A' }], 'orchestration'),
+      )
+      ctx.assert.equal(asRecord(catalog['coverage'])['status'], 'malformed')
+      ctx.assert.equal(asRecord(catalog['coverage'])['skippedCount'], 1)
+      ctx.assert.equal(asArray(catalog['items']).length, 1)
+      const edges = asRecord(getFn(studio, 'parseStudioDependenciesWithCoverage')({ unknown: [] }))
+      ctx.assert.equal(asRecord(edges['coverage'])['status'], 'malformed')
+      const other = asRecord(
+        getFn(studio, 'classifyStudioReadError')(new Error('private'), 'ORCH/A', 'sample'),
+      )
+      ctx.assert.equal(other['status'], 'malformed')
+      ctx.assert.ok(!asString(other['diagnostic']).includes('private'))
       ctx.assert.deepEqual(
         getFn(studio, 'parseStudioTreeList')({ not: 'an-array' }, 'orchestration'),
         [],
@@ -1361,6 +1390,17 @@ async function exerciseStudioOnlineFlow(ctx, studio, root) {
     asRecord(await getAsyncFn(readClient, 'getActionSecurity')('ORCH'))['createAuthority'],
     true,
   )
+  const catalog = asRecord(
+    await getAsyncFn(studio, 'readStudioComponentTree')(readClient, 'orchestration'),
+  )
+  const edges = asRecord(
+    await getAsyncFn(studio, 'readStudioDependencies')(readClient, 'ORCH', 'ORCH_WITNESS'),
+  )
+  for (const read of [catalog, edges]) {
+    ctx.assert.equal(asRecord(read['coverage'])['status'], 'ok')
+    ctx.assert.equal(asRecord(read['coverage'])['provenance'], 'live')
+    ctx.assert.equal(asArray(read['items']).length, 1)
+  }
   const single = asRecord(await getAsyncFn(readClient, 'getSingleUdo')('ORCH', 'ORCH_WITNESS'))
   ctx.assert.equal(
     asArray(await getAsyncFn(readClient, 'getDependencies')('ORCH', 'ORCH_WITNESS')).length,
@@ -1413,6 +1453,32 @@ async function exerciseStudioOnlineFlow(ctx, studio, root) {
 }
 
 /**
+ * @param {WitnessCtx} ctx
+ * @param {Record<string,unknown>} studio
+ */
+async function checkDeniedReads(ctx, studio) {
+  const restricted = {
+    mode: 'live',
+    async listComponentTree() {
+      throw new Error('HTTP 403')
+    },
+    async getDependencies() {
+      throw new Error('HTTP 401')
+    },
+  }
+  const catalog = asRecord(
+    await getAsyncFn(studio, 'readStudioComponentTree')(restricted, 'orchestration'),
+  )
+  const edges = asRecord(
+    await getAsyncFn(studio, 'readStudioDependencies')(restricted, 'ORCH', 'A'),
+  )
+  for (const read of [catalog, edges]) {
+    ctx.assert.equal(asRecord(read['coverage'])['status'], 'denied')
+    ctx.assert.deepEqual(read['items'], [])
+  }
+}
+
+/**
  * @param {DefineWitness} definePackageWitness
  * @returns {WitnessDef}
  */
@@ -1422,6 +1488,8 @@ function studioClientsAndReconcileWitness(definePackageWitness) {
     symbols: [
       '@tamesystems/jde-orchestrator/studio#probeStudioGatewayStatus',
       '@tamesystems/jde-orchestrator/studio#createStudioReadClient',
+      '@tamesystems/jde-orchestrator/studio#readStudioComponentTree',
+      '@tamesystems/jde-orchestrator/studio#readStudioDependencies',
       '@tamesystems/jde-orchestrator/studio#createStudioWriteClient',
       '@tamesystems/jde-orchestrator/studio#createOfflineStudioWriteClient',
       '@tamesystems/jde-orchestrator/studio#reconcileAmbiguousStudioWrite',
@@ -1458,6 +1526,7 @@ function studioClientsAndReconcileWitness(definePackageWitness) {
     async negativeControl(ctx) {
       const studio = await ctx.importPackage('@tamesystems/jde-orchestrator/studio')
       const root = await ctx.importPackage('@tamesystems/jde-orchestrator')
+      await checkDeniedReads(ctx, studio)
       ctx.server.route('GET', '/api/unconfigured/__status', () => ({
         status: 200,
         body: { configured: false },

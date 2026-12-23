@@ -1335,6 +1335,34 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "keeps successful families visible when a global catalog read is denied"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio.test.ts",
+            "name": "distinguishes malformed catalog rows from empty folders and retains readable items"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio.test.ts",
+            "name": "reports restricted Studio replies and rejected reads as denied"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio.test.ts",
+            "name": "rejects unknown dependency shapes and counts skipped edges without losing valid references"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio.test.ts",
+            "name": "identifies live catalog and dependency scope and preserves the array reads"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "labels sandbox catalog and dependency reads as sample data"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "marks incomplete catalog and dependency coverage with the read diagnostic"
+          },
+          {
             "file": "packages/jde-ais/src/servlet-decoding.test.ts",
             "name": "distinguishes empty UDC results from malformed browse replies"
           },
@@ -2992,6 +3020,10 @@
       "title": "Secrets stay where they belong",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/jde-orchestrator/src/studio.test.ts",
+            "name": "reports rejected client reads without including sensitive error text"
+          },
           {
             "file": "packages/rondo-packager/src/studio-gateway.test.ts",
             "name": "AT3: isolates caller sessions by token hash so spoofed jde-user-name never steals cookies or confirmed-env write grants"

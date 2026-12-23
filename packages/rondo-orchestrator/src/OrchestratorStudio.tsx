@@ -175,6 +175,10 @@ import {
 } from './studio-chrome-fsm.ts'
 import {
   buildJasLaunchUrl,
+  readStudioComponentTree,
+  readStudioDependencies,
+  type StudioReadCoverage,
+  type StudioReadCoverageResult,
   type StudioReadClient,
   type StudioReadSession,
   type StudioSingleUdoResponse,
@@ -335,6 +339,8 @@ interface ConnectionScope {
   stepLiveSync?: SM.StepLiveSyncState | undefined
   navTrail: UdoCatalogItem[]
   currentCatalogItem?: UdoCatalogItem | undefined
+  catalogCoverage: Map<StudioComponentId, StudioReadCoverage>
+  dependencyCoverage?: StudioReadCoverage | undefined
   loadingCatalog: boolean
   loadingItem: boolean
   udoLoad: LatestTracker
@@ -774,14 +780,15 @@ function fetchSingleUdoCached(
   )
 }
 
+type DependencyRead = StudioReadCoverageResult<UdoDependencyRef>
 function fetchDependenciesCached(
   st: StudioWorkbenchState,
   client: StudioReadClient,
   udoType: UdoCatalogItem['udoType'],
   omwObjectName: string,
-): Promise<readonly UdoDependencyRef[]> {
+): Promise<DependencyRead> {
   return st.cache.load(depsKey(udoType, omwObjectName), () =>
-    client.getDependencies(udoType, omwObjectName),
+    readStudioDependencies(client, udoType, omwObjectName),
   )
 }
 
@@ -1017,11 +1024,10 @@ function hydrateDependenciesInBackground(
   ticket: WorkbenchAsyncTicket,
   onRender: () => void,
 ): void {
-  const cachedDeps = st.cache.get<readonly UdoDependencyRef[]>(
-    depsKey(item.udoType, item.omwObjectName),
-  )
+  const cachedDeps = st.cache.get<DependencyRead>(depsKey(item.udoType, item.omwObjectName))
+  st.dependencyCoverage = cachedDeps?.coverage
   if (cachedDeps !== undefined) {
-    st.dependencies = cachedDeps
+    st.dependencies = cachedDeps.items
     return
   }
   void fetchDependenciesCached(st, client, item.udoType, item.omwObjectName)
@@ -1029,7 +1035,8 @@ function hydrateDependenciesInBackground(
       if (!st.udoLoad.isCurrent(seq) || !isDocumentTicketCurrent(st, ticket)) {
         return
       }
-      st.dependencies = deps
+      st.dependencies = deps.items
+      st.dependencyCoverage = deps.coverage
       onRender()
     })
     .catch(() => {
@@ -1070,7 +1077,7 @@ async function finishLoadedSingleUdo(
   }
   const savedDraft = res.status === 'ok' ? res.draft : undefined
   const cachedDeps =
-    st.cache.get<readonly UdoDependencyRef[]>(depsKey(item.udoType, item.omwObjectName)) ?? []
+    st.cache.get<DependencyRead>(depsKey(item.udoType, item.omwObjectName))?.items ?? []
   const opened = applyLoadedSingleUdo(st, item, single, cachedDeps, savedDraft)
   const ticket = captureDocumentTicket(st)
   st.loadingItem = false
@@ -1222,6 +1229,20 @@ function hydrateStudioMetadataInBackground(
     })
 }
 
+function catalogReader(st: StudioWorkbenchState, client: StudioReadClient, render?: () => void) {
+  function listComponentTree(family: StudioComponentId) {
+    return st.cache.load(treeKey(family), async () => {
+      const { items, coverage } = await readStudioComponentTree(client, family)
+      if (st.isAlive()) {
+        st.catalogCoverage.set(family, coverage)
+        render?.()
+      }
+      return items
+    })
+  }
+  return { ...client, listComponentTree }
+}
+
 async function loadComponentCatalog(
   st: StudioWorkbenchState,
   client: StudioReadClient,
@@ -1241,22 +1262,21 @@ async function loadComponentCatalog(
   const cachedItems = st.globalSearchMode
     ? undefined
     : st.cache.get<readonly UdoCatalogItem[]>(treeKey(componentId))
-  if (cachedItems !== undefined) {
+  if (cachedItems?.[0]) {
     st.items = cachedItems
     st.loadingCatalog = false
     onRender()
-    if (cachedItems[0] !== undefined) {
-      await loadSelectedUdo(st, client, cachedItems[0], onRender)
-    }
+    await loadSelectedUdo(st, client, cachedItems[0], onRender)
     return
   }
 
   st.loadingCatalog = true
   onRender()
   try {
+    const reader = catalogReader(st, client)
     const items = st.globalSearchMode
-      ? await searchAcrossStudioCatalog(client, st.search)
-      : await st.cache.load(treeKey(componentId), () => client.listComponentTree(componentId))
+      ? await searchAcrossStudioCatalog(reader, st.search)
+      : await reader.listComponentTree(componentId)
     if (!isCurrent()) {
       return
     }
@@ -1274,6 +1294,7 @@ async function loadComponentCatalog(
       invalidateDeploymentGraph(st)
       st.lastLiveRun = undefined
       st.dependencies = []
+      st.dependencyCoverage = undefined
     }
   } catch (caught: unknown) {
     if (isCurrent()) {
@@ -1515,6 +1536,9 @@ function renderCatalogItemsList(
     return <div mix={mutedSmall}>Loading Studio UDO catalog…</div>
   }
   if (filteredItems.length === 0) {
+    if ([...st.catalogCoverage.values()].some((read) => read.diagnostic)) {
+      return <div mix={mutedSmall}>Incomplete coverage</div>
+    }
     return <div mix={mutedSmall}>No matching UDO definitions found.</div>
   }
   const draftFlags = new Set<string>()
@@ -1587,7 +1611,7 @@ function syncCatalogFamilyAfterNavigation(
   }
   const seq = st.familySyncLoad.begin()
   const ticket = captureDocumentTicket(st)
-  void client
+  void catalogReader(st, client)
     .listComponentTree(targetComponentId)
     .then((items) => {
       if (
@@ -1599,8 +1623,11 @@ function syncCatalogFamilyAfterNavigation(
         onRender()
       }
     })
-    .catch(() => {
-      // Keep existing catalog items if family refresh fails
+    .catch((error: unknown) => {
+      if (isSessionTicketCurrent(st, ticket)) {
+        st.error = errorMessage(error)
+        onRender()
+      }
     })
 }
 
@@ -1698,9 +1725,12 @@ function openStepReferencedUdo(
     ...client,
     async listComponentTree(family) {
       try {
-        return typed(findComponentDescriptor(family))
-          ? (await client.listComponentTree(family)).filter(typed)
-          : []
+        if (!typed(findComponentDescriptor(family))) {
+          return []
+        }
+        const items = await catalogReader(st, client).listComponentTree(family)
+        failed ||= Boolean(st.catalogCoverage.get(family)?.diagnostic)
+        return items.filter(typed)
       } catch {
         failed = true
         return []
@@ -2270,7 +2300,7 @@ function renderEditableComponentEditor(options: {
         }}
         environment={client.environment}
         scriptRuntimeAvailability={st.scriptRuntimeAvailability}
-        onSearchComponents={makeComponentSearch(st, client)}
+        onSearchComponents={makeComponentSearch(catalogReader(st, client, onRender))}
         onOpenComponent={(item) => drillIntoUdoItem(st, client, item, onRender)}
         captureEditTicket={() => captureDocumentTicket(st)}
         isEditTicketCurrent={(ticket) =>
@@ -3804,9 +3834,9 @@ function renderInspectorFilterField(st: StudioWorkbenchState, onRender: () => vo
   )
 }
 
-function makeComponentSearch(st: StudioWorkbenchState, client: StudioReadClient) {
+function makeComponentSearch(client: StudioReadClient) {
   return async (family: StudioComponentId, q: string) => {
-    const all = await st.cache.load(treeKey(family), () => client.listComponentTree(family))
+    const all = await client.listComponentTree(family)
     return lifecycle.filterAuthoringPickerItems(all, q)
   }
 }
@@ -3819,7 +3849,7 @@ function startWireBindings(
   readOnly = false,
 ) {
   syncStepLiveMetadata(st, client, render)
-  const searchComponents = makeComponentSearch(st, client)
+  const searchComponents = makeComponentSearch(catalogReader(st, client, render))
   const fam = selectedStep ? getStepKindSpec(selectedStep.type)?.componentId : undefined
   const cached = fam ? (st.cache.get<readonly UdoCatalogItem[]>(treeKey(fam)) ?? []) : []
   const descriptions = lifecycle.buildComponentDescriptionIndex([...st.dependencies, ...cached])
@@ -4433,6 +4463,7 @@ function createConnectionScope(
     securityState: 'checking',
     udoLoad: createLatestTracker(),
     catalogLoad: createLatestTracker(),
+    catalogCoverage: new Map(),
     riskLoad: createLatestTracker(),
     familySyncLoad: createLatestTracker(),
     navSearchLoad: createLatestTracker(),
@@ -4740,6 +4771,15 @@ function renderCenterStatusBanners(
           Loading {st.currentCatalogItem?.name ?? 'orchestration'}…
         </div>
       ) : null}
+      {[...st.catalogCoverage.values(), st.dependencyCoverage].map((read) =>
+        read?.diagnostic ? (
+          <Banner
+            tone="warning"
+            headline="Incomplete coverage — trail stops here"
+            guidance={`${read.scope}: ${read.diagnostic}`}
+          />
+        ) : null,
+      )}
       {st.error ? (
         <Banner tone="danger" headline="Studio request failed" guidance={st.error} />
       ) : null}

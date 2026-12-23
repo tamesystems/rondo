@@ -9,6 +9,8 @@ import { createMemoryCasKv } from '@tamesystems/rondo-stacks/testing'
 import {
   buildScopedDraftStorageKey,
   createOfflineStudioClient,
+  readStudioComponentTree,
+  readStudioDependencies,
   createOfflineStudioWriteClient,
   createScopedDraftCasStore,
   createStudioWriteClient,
@@ -142,6 +144,105 @@ describe('<OrchestratorStudio />', () => {
     })
     document.body.innerHTML = ''
     globalThis.localStorage?.clear()
+  })
+
+  it('labels sandbox catalog and dependency reads as sample data', async () => {
+    const client = createOfflineStudioClient()
+    const tree = await readStudioComponentTree(client, 'orchestration')
+    expect(tree.coverage).toMatchObject({
+      scope: 'orchestration',
+      provenance: 'sample',
+      status: 'ok',
+      skippedCount: 0,
+    })
+    expect(tree.items).toEqual(await client.listComponentTree('orchestration'))
+    const deps = await readStudioDependencies(client, 'ORCH', 'missing')
+    expect(deps.coverage).toMatchObject({
+      scope: 'ORCH/missing',
+      provenance: 'sample',
+      status: 'empty',
+      skippedCount: 0,
+    })
+    expect(deps.items).toEqual(await client.getDependencies('ORCH', 'missing'))
+  })
+
+  it('marks incomplete catalog and dependency coverage with the read diagnostic', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    const base = createOfflineStudioClient()
+    const items = await base.listComponentTree('orchestration')
+    const client = {
+      ...base,
+      async listComponentTreeWithCoverage() {
+        return {
+          items,
+          coverage: {
+            status: 'malformed',
+            scope: 'orchestration',
+            provenance: 'sample',
+            diagnostic: 'Skipped an unreadable catalog entry.',
+            skippedCount: 1,
+          } as const,
+        }
+      },
+      async getDependenciesWithCoverage() {
+        return {
+          items: [],
+          coverage: {
+            status: 'truncated',
+            scope: 'ORCH/A',
+            provenance: 'sample',
+            diagnostic: 'More dependencies exist.',
+            skippedCount: 0,
+          } as const,
+        }
+      },
+    }
+    root.render(<OrchestratorStudio studioClient={client} />)
+    await flushMicrotasks()
+    expect(container.textContent?.includes('Incomplete coverage')).toBe(true)
+    expect(container.textContent).toContain('Skipped an unreadable catalog entry.')
+    expect(container.textContent).toContain('trail stops here')
+    expect(container.textContent).toContain('More dependencies exist.')
+    const denied = {
+      ...base,
+      async listComponentTree() {
+        throw new Error('HTTP 403')
+      },
+    }
+    root.render(<OrchestratorStudio studioClient={denied} />)
+    await flushMicrotasks()
+    expect(container.textContent).toContain('Incomplete coverage')
+    expect(container.textContent).toContain('Access denied')
+    expect(container.textContent).not.toContain('More dependencies exist.')
+    expect(container.textContent).not.toContain('No matching UDO definitions found.')
+  })
+
+  it('keeps successful families visible when a global catalog read is denied', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    const base = createOfflineStudioClient()
+    const client = {
+      ...base,
+      async listComponentTree(family: Parameters<typeof base.listComponentTree>[0]) {
+        if (family === 'data_request') {
+          throw new Error('HTTP 403')
+        }
+        return base.listComponentTree(family)
+      },
+    }
+    root.render(<OrchestratorStudio studioClient={client} />)
+    await flushMicrotasks()
+    expect(container.textContent).not.toContain('Incomplete coverage')
+    clickButton(container, 'All types')
+    await flushMicrotasks()
+    expect(container.textContent).toContain('Incomplete coverage')
+    expect(container.textContent).toContain('data_request: Access denied')
+    expect(container.textContent).toContain('ORCH_InventoryTransfer')
   })
 
   it('loads the offline Studio catalog, renders FlowCanvas + XState analysis, edits drafts, and traces Stack impact', async () => {

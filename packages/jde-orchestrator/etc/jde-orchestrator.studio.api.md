@@ -76,6 +76,9 @@ export function assertOutgoingMetaDataSafe(udoType: StudioUdoType, metaData: Rea
 // @public
 export function buildJasLaunchUrl(baseE1Url: string, target: JasLaunchTarget): string | undefined;
 
+// @public (undocumented)
+export function classifyStudioReadError(error: unknown, scope: string, provenance: StudioReadProvenance): StudioReadCoverage;
+
 // @public
 export function classifyStudioRoute(pathname: string, method: string): StudioRouteDescriptor | undefined;
 
@@ -346,11 +349,17 @@ export function parseOpenApiCatalog3(payload: unknown): readonly OpenApiOperatio
 // @public
 export function parseStudioDependencies(payload: unknown): readonly UdoDependencyRef[];
 
+// @public (undocumented)
+export function parseStudioDependenciesWithCoverage(payload: unknown, scope?: string): StudioReadCoverageResult<UdoDependencyRef>;
+
 // @public
 export function parseStudioSchedulerData(payload: unknown): StudioSchedulerData;
 
 // @public
 export function parseStudioTreeList(payload: unknown, componentId: StudioComponentId): readonly UdoCatalogItem[];
+
+// @public (undocumented)
+export function parseStudioTreeListWithCoverage(payload: unknown, componentId: StudioComponentId): StudioReadCoverageResult<UdoCatalogItem>;
 
 // @public
 export function probeStudioGatewayStatus(mountPath?: string, fetchFn?: FetchLike): Promise<StudioGatewayStatusInfo | undefined>;
@@ -375,6 +384,12 @@ export interface ReadableStreamReaderLike {
     // (undocumented)
     releaseLock?(): void;
 }
+
+// @public (undocumented)
+export function readStudioComponentTree(client: StudioReadClient, family: StudioComponentId): Promise<StudioReadCoverageResult<UdoCatalogItem>>;
+
+// @public (undocumented)
+export function readStudioDependencies(client: StudioReadClient, type: StudioUdoType, id: string): Promise<StudioReadCoverageResult<UdoDependencyRef>>;
 
 // @public
 export function reconcileAmbiguousStudioWrite(readClient: Pick<StudioReadClient, "getSingleUdo">, udoType: StudioUdoType, omwObjectName: string, expectedDoc: OrchestrationDocument, intendedMetaData?: Readonly<Record<string, unknown>>): Promise<AmbiguousWriteReconciliation>;
@@ -530,6 +545,8 @@ export interface StudioReadClient {
     // (undocumented)
     getDependencies(udoType: StudioUdoType, omwObjectName: string): Promise<readonly UdoDependencyRef[]>;
     // (undocumented)
+    getDependenciesWithCoverage?(type: StudioUdoType, id: string): Promise<StudioReadCoverageResult<UdoDependencyRef>>;
+    // (undocumented)
     getFormSpecs(formName: string, version?: string, formMode?: string): Promise<readonly StudioFormControlInfo[]>;
     // (undocumented)
     getInputs(omwObjectName: string, udoType?: StudioUdoType): Promise<readonly StudioStepInputInfo[]>;
@@ -550,6 +567,8 @@ export interface StudioReadClient {
     // (undocumented)
     listComponentTree(componentId: StudioComponentId): Promise<readonly UdoCatalogItem[]>;
     // (undocumented)
+    listComponentTreeWithCoverage?(family: StudioComponentId): Promise<StudioReadCoverageResult<UdoCatalogItem>>;
+    // (undocumented)
     readonly mode: "live" | "offline";
     // (undocumented)
     requestReadJson(method: "GET" | "POST", path: string, body?: unknown): Promise<unknown>;
@@ -568,6 +587,34 @@ export interface StudioReadClientOptions extends ParseAisEndpointOptions {
     // (undocumented)
     readonly timeoutMs?: number | undefined;
 }
+
+// @public (undocumented)
+export interface StudioReadCoverage {
+    // (undocumented)
+    readonly diagnostic: string;
+    // (undocumented)
+    readonly provenance: StudioReadProvenance;
+    // (undocumented)
+    readonly scope: string;
+    // (undocumented)
+    readonly skippedCount: number;
+    // (undocumented)
+    readonly status: StudioReadCoverageStatus;
+}
+
+// @public (undocumented)
+export interface StudioReadCoverageResult<T> {
+    // (undocumented)
+    readonly coverage: StudioReadCoverage;
+    // (undocumented)
+    readonly items: readonly T[];
+}
+
+// @public (undocumented)
+export type StudioReadCoverageStatus = "ok" | "empty" | "denied" | "malformed" | "truncated";
+
+// @public (undocumented)
+export type StudioReadProvenance = "live" | "sample";
 
 // @public
 export interface StudioReadSession {

@@ -37,6 +37,10 @@ import {
   normalizeLifecycleState,
   type OpenApiOperationSummary,
   type StudioComponentId,
+  type StudioReadCoverage,
+  type StudioReadCoverageResult,
+  type StudioReadCoverageStatus,
+  type StudioReadProvenance,
   type StudioUdoSubtype,
   type StudioUdoType,
   type StudioVersionInfo,
@@ -70,6 +74,10 @@ export type {
   ReadableStreamLike,
   ReadableStreamReaderLike,
   StudioComponentId,
+  StudioReadCoverage,
+  StudioReadCoverageResult,
+  StudioReadCoverageStatus,
+  StudioReadProvenance,
   StudioUdoSubtype,
   StudioUdoType,
   StudioVersionInfo,
@@ -283,6 +291,13 @@ export interface StudioReadClient {
   getStudioVersion(): Promise<StudioVersionInfo>
   getActionSecurity(udoType: StudioUdoType): Promise<UdoActionSecurity>
   getCategories(udoType?: StudioUdoType): Promise<readonly string[]>
+  listComponentTreeWithCoverage?(
+    family: StudioComponentId,
+  ): Promise<StudioReadCoverageResult<UdoCatalogItem>>
+  getDependenciesWithCoverage?(
+    type: StudioUdoType,
+    id: string,
+  ): Promise<StudioReadCoverageResult<UdoDependencyRef>>
   listComponentTree(componentId: StudioComponentId): Promise<readonly UdoCatalogItem[]>
   getSingleUdo(udoType: StudioUdoType, omwObjectName: string): Promise<StudioSingleUdoResponse>
   getDependencies(
@@ -551,11 +566,67 @@ function isTreeFolder(attr: Record<string, unknown>): boolean {
   )
 }
 
+const diagnostics = {
+  denied: 'Access denied. Check your Studio permissions.',
+  malformed: 'Studio returned unreadable data. Check the response format.',
+  truncated: 'Studio returned only part of the list.',
+  ok: '',
+  empty: '',
+}
+
+function denied(value: unknown): boolean {
+  const row: Record<string, unknown> = isPlainRecord(value) ? value : { message: value }
+  const fields = ['status', 'statusCode', 'message', 'error', 'errorMessage']
+  const reason = fields.map((k) => readScalarId(row[k])).join(' ')
+  return (
+    isAisSessionExpiredError(value) ||
+    row['objectTypeEnabled'] === false ||
+    /\b(?:401|403|forbidden|access denied|not authorized|unauthorized)\b/i.test(reason)
+  )
+}
+
+/** @public */
+export function classifyStudioReadError(
+  error: unknown,
+  scope: string,
+  provenance: StudioReadProvenance,
+): StudioReadCoverage {
+  const status = denied(error) ? 'denied' : 'malformed'
+  return { scope, provenance, status, skippedCount: 0, diagnostic: diagnostics[status] }
+}
+
+class ReadAudit {
+  skipped = 0
+  malformed = false
+  restricted = false
+  partial = false
+  inspect(row: unknown) {
+    this.restricted ||= denied(row)
+    if (isPlainRecord(row)) {
+      this.partial ||= ['moreRecords', 'hasMore', 'truncated'].some((k) => readBool(row, k))
+      this.malformed ||= Boolean(row['errorMessage'] || row['error'] || row['success'] === false)
+    }
+  }
+  finish<T>(items: readonly T[], scope: string): StudioReadCoverageResult<T> {
+    let status: StudioReadCoverageStatus = items.length ? 'ok' : 'empty'
+    if (this.skipped || this.malformed) {
+      status = 'malformed'
+    }
+    status = this.partial ? 'truncated' : status
+    status = this.restricted ? 'denied' : status
+    const diagnostic = diagnostics[status]
+    const skippedCount = this.skipped
+    return { items, coverage: { scope, status, skippedCount, provenance: 'live', diagnostic } }
+  }
+}
+
 function collectEntryItems(
+  audit: ReadAudit,
   entry: Record<string, unknown>,
   componentId: StudioComponentId,
 ): readonly UdoCatalogItem[] {
   const groupAttr = isPlainRecord(entry['attr']) ? entry['attr'] : entry
+  audit.inspect(groupAttr)
   const groupName = readGroupOrStatusValue(groupAttr) || readGroupOrStatusValue(entry)
   const children = Array.isArray(entry['children']) ? entry['children'] : []
   if (children.length === 0) {
@@ -563,6 +634,7 @@ function collectEntryItems(
       return []
     }
     const direct = parseTreeAttrNode(groupAttr, componentId, groupName)
+    audit.skipped += Number(!direct)
     return direct ? [direct] : []
   }
   const items: UdoCatalogItem[] = []
@@ -571,11 +643,14 @@ function collectEntryItems(
       continue
     }
     const childAttr = isPlainRecord(child['attr']) ? child['attr'] : child
+    audit.inspect(child)
+    audit.inspect(childAttr)
     const parsed = parseTreeAttrNode(childAttr, componentId, groupName)
     if (parsed !== undefined) {
       items.push(parsed)
     }
   }
+  audit.skipped += children.length - items.length
   return items
 }
 
@@ -588,16 +663,31 @@ export function parseStudioTreeList(
   payload: unknown,
   componentId: StudioComponentId,
 ): readonly UdoCatalogItem[] {
+  return parseStudioTreeListWithCoverage(payload, componentId).items
+}
+
+/** @public */
+export function parseStudioTreeListWithCoverage(
+  payload: unknown,
+  componentId: StudioComponentId,
+): StudioReadCoverageResult<UdoCatalogItem> {
+  const audit = new ReadAudit()
   if (!Array.isArray(payload)) {
-    return []
+    audit.inspect(payload)
+    audit.malformed = true
+    return audit.finish([], componentId)
   }
   const items: UdoCatalogItem[] = []
   for (const entry of payload) {
     if (isPlainRecord(entry)) {
-      items.push(...collectEntryItems(entry, componentId))
+      audit.malformed ||= 'children' in entry && !Array.isArray(entry['children'])
+      audit.inspect(entry)
+      items.push(...collectEntryItems(audit, entry, componentId))
+    } else {
+      audit.skipped++
     }
   }
-  return items
+  return audit.finish(items, componentId)
 }
 
 function readGroupOrStatusValue(
@@ -634,10 +724,12 @@ function parseSingleDependency(
 }
 
 function collectDependencyList(
+  audit: ReadAudit,
   raw: unknown,
   direction?: 'uses' | 'usedBy',
 ): readonly UdoDependencyRef[] {
   if (!Array.isArray(raw)) {
+    audit.malformed = true
     return []
   }
   const out: UdoDependencyRef[] = []
@@ -645,11 +737,13 @@ function collectDependencyList(
     if (!isPlainRecord(item)) {
       continue
     }
+    audit.inspect(item)
     const parsed = parseSingleDependency(item, direction)
     if (parsed !== undefined) {
       out.push(parsed)
     }
   }
+  audit.skipped += raw.length - out.length
   return out
 }
 
@@ -659,20 +753,76 @@ function collectDependencyList(
  * @public
  */
 export function parseStudioDependencies(payload: unknown): readonly UdoDependencyRef[] {
-  if (Array.isArray(payload)) {
-    return collectDependencyList(payload)
-  }
+  return parseStudioDependenciesWithCoverage(payload).items
+}
+
+/** @public */
+export function parseStudioDependenciesWithCoverage(
+  payload: unknown,
+  scope = 'dependencies',
+): StudioReadCoverageResult<UdoDependencyRef> {
+  const audit = new ReadAudit()
+  audit.inspect(payload)
   if (!isPlainRecord(payload)) {
-    return []
+    return audit.finish(collectDependencyList(audit, payload), scope)
   }
-  return [
-    ...collectDependencyList(payload['uses'], 'uses'),
-    ...collectDependencyList(payload['dependencies'] ?? payload['children']),
-    ...collectDependencyList(
-      payload['dependents'] ?? payload['usedBy'] ?? payload['parents'],
-      'usedBy',
-    ),
-  ]
+  const keys = ['uses', 'dependencies', 'children', 'dependents', 'usedBy', 'parents'].filter(
+    (key) => key in payload,
+  )
+  audit.malformed ||= !keys.length || classifyReply(payload).status !== 'ok'
+  const items = keys.flatMap((key) => {
+    const reverse = ['dependents', 'usedBy', 'parents'].includes(key)
+    const direction = reverse ? 'usedBy' : undefined
+    return collectDependencyList(audit, payload[key], key === 'uses' ? 'uses' : direction)
+  })
+  return audit.finish(items, scope)
+}
+
+async function readCovered<T>(
+  client: StudioReadClient,
+  scope: string,
+  read: () => Promise<StudioReadCoverageResult<T>> | Promise<readonly T[]>,
+): Promise<StudioReadCoverageResult<T>> {
+  const provenance = client.mode === 'offline' ? 'sample' : 'live'
+  try {
+    const items = await read()
+    if ('coverage' in items) {
+      return items
+    }
+    const status = items.length ? 'ok' : 'empty'
+    return { items, coverage: { scope, status, provenance, diagnostic: '', skippedCount: 0 } }
+  } catch (error) {
+    const coverage = classifyStudioReadError(error, scope, provenance)
+    return { items: [], coverage }
+  }
+}
+
+/** @public */
+export function readStudioComponentTree(
+  client: StudioReadClient,
+  family: StudioComponentId,
+): Promise<StudioReadCoverageResult<UdoCatalogItem>> {
+  const read = () =>
+    client.listComponentTreeWithCoverage?.(family) ?? client.listComponentTree(family)
+  return readCovered(client, family, read)
+}
+
+/** @public */
+export function readStudioDependencies(
+  client: StudioReadClient,
+  type: StudioUdoType,
+  id: string,
+): Promise<StudioReadCoverageResult<UdoDependencyRef>> {
+  const read = () =>
+    client.getDependenciesWithCoverage?.(type, id) ?? client.getDependencies(type, id)
+  return readCovered(client, `${type}/${id}`, read)
+}
+
+function completeItems<T>({ items, coverage }: StudioReadCoverageResult<T>): readonly T[] {
+  if (coverage.diagnostic) {
+    throw new Error(coverage.diagnostic)
+  }
+  return items
 }
 
 function extractSchemaPropertyNames(schemaContainer: unknown): readonly string[] {
@@ -1342,9 +1492,22 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
     path: string,
     body?: unknown,
   ): Promise<unknown> => dispatchStudioReadJson(origin, options, method, path, body)
+  // AIS can replace an HTTP 403 with the server message, losing its status.
+  const transport = options.fetch ?? (globalThis as { fetch?: FetchLike }).fetch
+  const fetch: FetchLike | undefined =
+    transport &&
+    (async (url, init) => {
+      const response = await transport.call(globalThis, url, init)
+      if (response.status === 403) {
+        throw new Error('HTTP 403')
+      }
+      return response
+    })
+  const requestList = (path: string) =>
+    dispatchStudioReadJson(origin, { ...options, fetch }, 'POST', path, {})
   let e1LaunchBasePromise: Promise<string | undefined> | undefined
 
-  return {
+  const client: Required<StudioReadClient> = {
     mode: 'live',
     environment: options.session.environment,
     username: options.session.username,
@@ -1394,12 +1557,14 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
       return raw['categories'].filter((entry): entry is string => typeof entry === 'string')
     },
 
-    async listComponentTree(componentId: StudioComponentId): Promise<readonly UdoCatalogItem[]> {
+    listComponentTree: async (family) =>
+      completeItems(await client.listComponentTreeWithCoverage(family)),
+    async listComponentTreeWithCoverage(componentId: StudioComponentId) {
       const desc = findComponentDescriptor(componentId)
       const path = desc.udoSubtype
         ? `/jderest/studio/udo/getTreeListForSubType/${encodeSegment(desc.udoType)}/${encodeSegment(desc.udoSubtype)}`
         : `/jderest/studio/udo/getTreeList/${encodeSegment(desc.udoType)}`
-      return parseStudioTreeList(await requestReadJson('POST', path, {}), componentId)
+      return parseStudioTreeListWithCoverage(await requestList(path), componentId)
     },
 
     async getSingleUdo(
@@ -1410,12 +1575,15 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
       return buildSingleUdoResponse(await requestReadJson('POST', path, {}), udoType, omwObjectName)
     },
 
-    async getDependencies(
+    getDependencies: async (type, id) =>
+      completeItems(await client.getDependenciesWithCoverage(type, id)),
+    async getDependenciesWithCoverage(
       udoType: StudioUdoType,
       omwObjectName: string,
-    ): Promise<readonly UdoDependencyRef[]> {
+    ): Promise<StudioReadCoverageResult<UdoDependencyRef>> {
       const path = `/jderest/studio/udo/dependencies/${encodeSegment(udoType)}/${encodeSegment(omwObjectName)}`
-      return parseStudioDependencies(await requestReadJson('POST', path, {}))
+      const scope = `${udoType}/${omwObjectName}`
+      return parseStudioDependenciesWithCoverage(await requestList(path), scope)
     },
 
     async discoverOrchestrations(): Promise<readonly DiscoveredOrchestration[]> {
@@ -1481,6 +1649,7 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
 
     ...createStudioLiveMetadataMethods(requestReadJson),
   }
+  return client
 }
 
 export type {

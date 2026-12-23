@@ -443,3 +443,21 @@ export function formatLifecycleLabel(state: UdoLifecycleState): string {
       return 'Unknown'
   }
 }
+
+/** @public */
+export type StudioReadCoverageStatus = 'ok' | 'empty' | 'denied' | 'malformed' | 'truncated'
+/** @public */
+export type StudioReadProvenance = 'live' | 'sample'
+/** @public */
+export interface StudioReadCoverage {
+  readonly status: StudioReadCoverageStatus
+  readonly skippedCount: number
+  readonly diagnostic: string
+  readonly scope: string
+  readonly provenance: StudioReadProvenance
+}
+/** @public */
+export interface StudioReadCoverageResult<T> {
+  readonly items: readonly T[]
+  readonly coverage: StudioReadCoverage
+}
