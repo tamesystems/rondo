@@ -16,6 +16,7 @@ import {
 // words inside illustrate a screen instead of adding to the page's reading order.
 
 const STACK = '@media (max-width: 1040px)'
+const MAP_STACK = '@media (max-width: 900px)'
 const PHONE = '@media (max-width: 720px)'
 
 interface MapNode {
@@ -25,6 +26,7 @@ interface MapNode {
   readonly kind: string
   readonly name: string
   readonly state: 'calm' | 'changed' | 'affected' | 'unknown'
+  readonly mutates?: boolean | undefined
 }
 
 const NODE_WIDTH = { usedBy: 200, step: 260, object: 236 } as const
@@ -44,17 +46,39 @@ const STEPS: readonly MapNode[] = [
     id: 'post',
     x: 318,
     y: 268,
-    kind: 'Form request',
+    kind: 'Form request · if yes',
     name: 'Post the transfer',
     state: 'affected',
+    mutates: true,
   },
-  { id: 'alert', x: 318, y: 378, kind: 'Notification', name: 'Alert the lead', state: 'affected' },
+  {
+    id: 'alert',
+    x: 318,
+    y: 378,
+    kind: 'Notification · if no',
+    name: 'Alert the lead',
+    state: 'affected',
+  },
 ]
 
 const OBJECTS: readonly MapNode[] = [
   { id: 'f41021', x: 720, y: 48, kind: 'Table · read', name: 'F41021', state: 'calm' },
-  { id: 'p4113', x: 720, y: 268, kind: 'Form', name: 'P4113', state: 'affected' },
-  { id: 'f4111', x: 720, y: 352, kind: 'Table · write', name: 'F4111', state: 'affected' },
+  {
+    id: 'p4113',
+    x: 720,
+    y: 268,
+    kind: 'Form · Found in metadata',
+    name: 'P4113',
+    state: 'affected',
+  },
+  {
+    id: 'f4111',
+    x: 720,
+    y: 352,
+    kind: 'Table · Inferred from text',
+    name: 'F4111',
+    state: 'affected',
+  },
   {
     id: 'c',
     x: 720,
@@ -94,18 +118,31 @@ function nodeStyle(state: MapNode['state']) {
   return state === 'unknown' ? nodeUnknown : undefined
 }
 
-function renderNode(node: MapNode, width: number): RemixNode {
+const PHONE_GROUPS: readonly (readonly [string, readonly MapNode[]])[] = [
+  ['Later steps', STEPS.slice(2)],
+  ['JD Edwards objects', OBJECTS.slice(1)],
+  ['Callers', USED_BY],
+]
+
+/** With a `width` the node sits on the wide canvas; without one it stacks in the phone map. */
+function renderNode(node: MapNode, width?: number): RemixNode {
+  const wide = width !== undefined
   return (
     <div
       key={node.id}
-      mix={[nodeBox, mapNode, nodeStyle(node.state)]}
-      style={{ left: `${node.x}px`, top: `${node.y}px`, width: `${width}px` }}
+      mix={[nodeBox, wide ? mapNode : phoneNode, nodeStyle(node.state)]}
+      style={wide ? { left: `${node.x}px`, top: `${node.y}px`, width: `${width}px` } : {}}
     >
       <span mix={nodeKind}>{node.kind}</span>
       <strong mix={nodeName}>{node.name}</strong>
       {node.state === 'affected' ? (
         <span mix={nodeFlag}>
           <Icon name="alert" size={14} color={color.warning} />
+        </span>
+      ) : null}
+      {node.mutates === true ? (
+        <span mix={nodeBadge}>
+          <StatusBadge tone="warning" icon="alert" label="Changes JD Edwards data" />
         </span>
       ) : null}
     </div>
@@ -125,7 +162,6 @@ function renderWindowBar(title: string, badge: RemixNode): RemixNode {
 }
 
 function renderPhoneMap(): RemixNode {
-  const affected = [STEPS[2], STEPS[3], ...USED_BY].filter((node) => node !== undefined)
   return (
     <div mix={phoneMap}>
       <div mix={[nodeBox, phoneNode, nodeChanged]}>
@@ -133,13 +169,10 @@ function renderPhoneMap(): RemixNode {
         <strong mix={nodeName}>Enough quantity?</strong>
       </div>
       <div mix={[question, questionInline]}>What breaks if I change this?</div>
-      {affected.map((node) => (
-        <div key={node.id} mix={[nodeBox, phoneNode, nodeAffected]}>
-          <span mix={nodeKind}>{node.kind}</span>
-          <strong mix={nodeName}>{node.name}</strong>
-          <span mix={nodeFlag}>
-            <Icon name="alert" size={14} color={color.warning} />
-          </span>
+      {PHONE_GROUPS.map(([label, nodes]) => (
+        <div key={label} mix={phoneGroup}>
+          <span mix={nodeKind}>{label}</span>
+          {nodes.map((node) => renderNode(node))}
         </div>
       ))}
     </div>
@@ -155,8 +188,15 @@ export function renderMapPicture(): RemixNode {
     >
       {renderWindowBar(
         'ORCH_InventoryTransfer',
-        <StatusBadge tone="neutral" icon="lock" label="Read-only" />,
+        <span mix={windowTitle}>
+          <span mix={nodeKind}>Sandbox · 9.2.26.2</span>
+          <StatusBadge tone="neutral" icon="lock" label="Read-only" />
+        </span>,
       )}
+      <div mix={windowBar}>
+        <strong mix={nodeName}>Enough quantity?</strong>
+        <span mix={nodeKind}>2 later steps · 2 JD Edwards objects · 3 callers</span>
+      </div>
       <div mix={mapBody}>
         <div mix={catalog}>
           {CATALOG.map((name) => (
@@ -195,17 +235,40 @@ export function renderMapPicture(): RemixNode {
   )
 }
 
+export function renderSoftwarePicture(): RemixNode {
+  return (
+    <div
+      role="img"
+      aria-label="A one-step diff beside a contract test run. The quantity rule drops from at least 60 on hand to at least 1, all six caller contracts pass, and the write to PY is blocked."
+      mix={pair}
+    >
+      <div mix={[windowFrame, softwareCard]}>
+        <span mix={nodeKind}>Rule · Enough quantity?</span>
+        <strong mix={verdictTitle}>
+          on hand <del>≥ 60</del> → ≥ 1
+        </strong>
+        <span mix={nodeKind}>1 step changed, 3 the same</span>
+      </div>
+      <div mix={[windowFrame, softwareCard]}>
+        <span mix={nodeKind}>Contract run in PY</span>
+        <strong mix={verdictTitle}>6 of 6 caller contracts pass · PY write blocked</strong>
+        <span mix={nodeKind}>Lot transfer · Line 3 staging · Nightly restock</span>
+      </div>
+    </div>
+  )
+}
+
 interface EnvironmentCell {
   readonly step: string
-  readonly version: string
+  readonly changed: string
   readonly state: 'same' | 'older' | 'missing'
 }
 
 const CURRENT: readonly EnvironmentCell[] = [
-  { step: 'Lot check', version: 'v4', state: 'same' },
-  { step: 'Rule', version: 'v7', state: 'same' },
-  { step: 'Transfer', version: 'v5', state: 'same' },
-  { step: 'Alert', version: 'v2', state: 'same' },
+  { step: 'Lot check', changed: '4 Sep · KLEE', state: 'same' },
+  { step: 'Rule', changed: '12 Nov · KLEE', state: 'same' },
+  { step: 'Transfer', changed: '4 Sep · KLEE', state: 'same' },
+  { step: 'Alert', changed: '12 Nov · KLEE', state: 'same' },
 ]
 
 const ENVIRONMENTS: readonly {
@@ -217,10 +280,10 @@ const ENVIRONMENTS: readonly {
   {
     name: 'PD',
     cells: [
-      { step: 'Lot check', version: 'v4', state: 'same' },
-      { step: 'Rule', version: 'v3, old', state: 'older' },
-      { step: 'Transfer', version: 'v5', state: 'same' },
-      { step: 'Alert', version: 'Missing', state: 'missing' },
+      { step: 'Lot check', changed: '4 Sep · KLEE', state: 'same' },
+      { step: 'Rule', changed: '3 Mar · JDOE', state: 'older' },
+      { step: 'Transfer', changed: '4 Sep · KLEE', state: 'same' },
+      { step: 'Alert', changed: 'Missing', state: 'missing' },
     ],
   },
 ]
@@ -247,26 +310,34 @@ export function renderEnvironmentPicture(): RemixNode {
   return (
     <div
       role="img"
-      aria-label="The same Orchestration in three environments. DV and PY match. PD has an older quantity rule, and its short-lot alert is missing."
+      aria-label="The same Orchestration in three environments, step by step. DV and PY match. PD has an older quantity rule, and its short-lot alert is missing."
       mix={environmentGrid}
     >
+      <div mix={environmentColumn}>
+        <span mix={[environmentName, cellStep]}>Step</span>
+        {CURRENT.map((cell) => (
+          <strong key={cell.step} mix={[environmentCell, cellStep]}>
+            {cell.step}
+          </strong>
+        ))}
+      </div>
       {ENVIRONMENTS.map((environment) => (
-        <div
-          key={environment.name}
-          mix={[environmentColumn, environment.name === 'PD' ? environmentColumnOn : undefined]}
-        >
+        <div key={environment.name} mix={environmentColumn}>
           <strong mix={environmentName}>{environment.name}</strong>
           {environment.cells.map((cell) => (
             <div key={cell.step} mix={[environmentCell, cellStyle(cell.state)]}>
-              <span mix={cellStep}>{cell.step}</span>
               <span mix={cellVersion}>
                 {cellIcon(cell.state)}
-                {cell.version}
+                {cell.changed}
               </span>
             </div>
           ))}
         </div>
       ))}
+      <span mix={cellVersion} style={{ gridColumn: '1 / -1' }}>
+        <Icon name="history" size={16} color={color.warning} />
+        PD still requires ≥ 60 on hand, and has no short-lot alert
+      </span>
     </div>
   )
 }
@@ -279,6 +350,7 @@ export function renderProofPicture(): RemixNode {
       mix={proofStage}
     >
       <div mix={replyCard}>
+        <span mix={replyLine}>HTTP/1.1 200 OK</span>
         <span mix={replyLine}>{'"jde__status": "SUCCESS",'}</span>
         <span mix={replyLine}>{'"document": "",'}</span>
         <span mix={replyLine}>{'"rowsWritten": 0'}</span>
@@ -287,6 +359,10 @@ export function renderProofPicture(): RemixNode {
         <StatusBadge tone="warning" icon="alert" label="Unconfirmed" />
         <strong mix={verdictTitle}>No document number</strong>
         <span mix={verdictMeta}>Lot 0048213 · 240 EA · held for you</span>
+        <span mix={windowTitle} style={{ flexWrap: 'wrap' }}>
+          <span mix={chip}>Check P4113 in JD Edwards</span>
+          <span mix={chip}>Mark as posted</span>
+        </span>
       </div>
     </div>
   )
@@ -313,8 +389,15 @@ export function renderDesktopPicture(): RemixNode {
       mix={tile}
     >
       <div mix={[windowFrame, desktopWindow]}>
-        <div mix={windowBar}>
+        <div mix={windowBar} style={{ justifyContent: 'start' }}>
           <strong mix={nodeName}>Lots that need a decision</strong>
+          <span mix={chip}>Excel (5)</span>
+        </div>
+        <div mix={[queueRow, queueHead]}>
+          <span>Lot</span>
+          <span>Why held</span>
+          <span>Next step</span>
+          <span>Quantity</span>
         </div>
         {QUEUE.map((row) => (
           <div key={row.lot} mix={queueRow}>
@@ -322,6 +405,7 @@ export function renderDesktopPicture(): RemixNode {
             <span>
               <StatusBadge tone="warning" icon={row.icon} label={row.reason} />
             </span>
+            <span mix={chip}>Review lot</span>
             <span mix={queueQuantity}>{row.quantity}</span>
           </div>
         ))}
@@ -332,8 +416,9 @@ export function renderDesktopPicture(): RemixNode {
 
 export function renderScannerPicture(): RemixNode {
   return (
-    <div role="img" aria-label="The same lot transfer on a handheld scanner" mix={tile}>
+    <div role="img" aria-label="Lot transfer on a rugged handheld scanner, offline" mix={tile}>
       <div mix={scannerBody}>
+        <span mix={scanKey} />
         <div mix={scannerScreen}>
           <strong mix={nodeName}>Lot transfer</strong>
           <span mix={scannerField}>
@@ -344,6 +429,7 @@ export function renderScannerPicture(): RemixNode {
             <span mix={nodeKind}>Quantity</span>
             <strong mix={scannerQuantity}>180</strong>
           </span>
+          <span mix={nodeKind}>Offline · 3 scans saved on device</span>
           <span mix={bigAction}>Post transfer</span>
         </div>
       </div>
@@ -353,12 +439,12 @@ export function renderScannerPicture(): RemixNode {
 
 export function renderHmiPicture(): RemixNode {
   return (
-    <div role="img" aria-label="The same lot transfer on an Ignition HMI" mix={tile}>
+    <div role="img" aria-label="Ignition HMI blocking a transfer on a bad scale reading" mix={tile}>
       <div mix={hmiBody}>
         <div mix={hmiScreen}>
           <div mix={hmiTop}>
             <strong mix={nodeName}>Lot transfer</strong>
-            <StatusBadge tone="success" icon="checkCircle" label="Scale good" />
+            <StatusBadge tone="danger" icon="xCircle" label="Scale: bad quality, post blocked" />
           </div>
           <div mix={hmiReadings}>
             <span mix={hmiReading}>
@@ -370,7 +456,7 @@ export function renderHmiPicture(): RemixNode {
               <strong mix={hmiValue}>180</strong>
             </span>
           </div>
-          <span mix={bigAction}>Post transfer</span>
+          <span mix={[bigAction, blocked]}>Post transfer</span>
         </div>
       </div>
     </div>
@@ -389,9 +475,10 @@ const windowBar = css({
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: '12px',
+  flexWrap: 'wrap',
+  gap: '4px 12px',
   minHeight: '52px',
-  padding: '0 16px',
+  padding: '8px 16px',
   borderBottom: `1px solid ${color.border}`,
 })
 
@@ -436,13 +523,15 @@ const mapCanvas = css({
   display: 'grid',
   justifyContent: 'center',
   background: `radial-gradient(${color.border} 1px, transparent 1px) 0 0 / 20px 20px ${color.page}`,
-  [STACK]: { display: 'none' },
+  [MAP_STACK]: { display: 'none' },
 })
 
 const mapStage = css({
   position: 'relative',
   width: `${MAP_WIDTH}px`,
   height: `${MAP_HEIGHT + 16}px`,
+  // Between the stacked map and the full width, the fixed stage shrinks to fit the frame.
+  [STACK]: { zoom: 0.86 },
 })
 
 const edgeLayer = css({ position: 'absolute', inset: 0 })
@@ -504,6 +593,8 @@ const nodeName = css({
 
 const nodeFlag = css({ position: 'absolute', top: '8px', right: '10px', display: 'flex' })
 
+const nodeBadge = css({ position: 'absolute', right: '12px', bottom: '-14px', display: 'flex' })
+
 const question = css({
   boxSizing: 'border-box',
   padding: '14px 20px',
@@ -536,9 +627,11 @@ const questionPinned = css({
 
 const questionInline = css({ justifySelf: 'start', margin: '2px 0' })
 
+const phoneGroup = css({ display: 'grid', gap: '14px', '& > span': { marginTop: '8px' } })
+
 const phoneMap = css({
   display: 'none',
-  [STACK]: {
+  [MAP_STACK]: {
     flex: 1,
     display: 'grid',
     gap: '10px',
@@ -547,16 +640,14 @@ const phoneMap = css({
   },
 })
 
+const pair = css({ display: 'flex', flexWrap: 'wrap', gap: '24px', '& > *': { flex: '1 1 280px' } })
+
+const softwareCard = css({ display: 'grid', justifyItems: 'start', gap: '8px', padding: '24px' })
+
 const environmentGrid = css({
   display: 'grid',
-  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-  gap: '24px',
-  [PHONE]: { gap: '8px' },
-})
-
-const environmentColumn = css({
-  display: 'grid',
-  gap: '12px',
+  gridTemplateColumns: 'auto repeat(3, minmax(0, 1fr))',
+  gap: '12px 16px',
   padding: '24px',
   borderRadius: '12px',
   background: color.surface,
@@ -564,7 +655,7 @@ const environmentColumn = css({
   [PHONE]: { padding: '12px 8px', gap: '8px' },
 })
 
-const environmentColumnOn = css({ borderColor: color.borderStrong, boxShadow: elevation.lg })
+const environmentColumn = css({ display: 'grid', gap: '12px', [PHONE]: { gap: '8px' } })
 
 const environmentName = css({
   fontSize: tokens['font.size.heading.md'],
@@ -627,12 +718,12 @@ const replyCard = css({
   gridRow: 1,
   display: 'grid',
   gap: '12px',
-  padding: '32px 32px 96px',
+  padding: '32px 32px 56px',
   borderRadius: '12px',
   background: color.headerBg,
   color: color.headerText,
   border: `1px solid ${color.headerBorder}`,
-  [PHONE]: { gridColumn: '1 / 13', padding: '24px 20px 88px' },
+  [PHONE]: { gridColumn: '1 / 13', padding: '24px 20px 48px' },
 })
 
 const replyLine = css({
@@ -645,7 +736,7 @@ const replyLine = css({
 const verdictCard = css({
   gridColumn: '4 / 13',
   gridRow: 1,
-  marginTop: '136px',
+  marginTop: '184px',
   display: 'grid',
   justifyItems: 'start',
   gap: '8px',
@@ -654,7 +745,7 @@ const verdictCard = css({
   background: color.surface,
   border: `2px solid ${color.warning}`,
   boxShadow: elevation.lg,
-  [PHONE]: { gridColumn: '2 / 13', marginTop: '124px', padding: '16px' },
+  [PHONE]: { gridColumn: '2 / 13', marginTop: '152px', padding: '16px' },
 })
 
 const verdictTitle = css({
@@ -666,6 +757,16 @@ const verdictTitle = css({
 })
 
 const verdictMeta = css({ fontSize: typeScale.md, color: color.textSecondary })
+
+const chip = css({
+  padding: '5px 10px',
+  borderRadius: density.radiusControl,
+  border: `1px solid ${color.borderStrong}`,
+  fontSize: typeScale.sm,
+  fontWeight: 600,
+  color: color.text,
+  whiteSpace: 'nowrap',
+})
 
 const tile = css({
   position: 'relative',
@@ -687,13 +788,15 @@ const desktopWindow = css({
 
 const queueRow = css({
   display: 'grid',
-  gridTemplateColumns: 'minmax(88px, 0.6fr) minmax(132px, 1fr) 1fr',
+  gridTemplateColumns: '72px 124px 92px 1fr',
   alignItems: 'center',
   gap: '12px',
   minHeight: '72px',
   padding: '0 16px',
   borderBottom: `1px solid ${color.border}`,
 })
+
+const queueHead = css({ minHeight: '36px', fontSize: typeScale.xs, color: color.textSecondary })
 
 const queueQuantity = css({
   fontSize: typeScale.md,
@@ -711,14 +814,25 @@ const scannerBody = css({
   padding: '28px 12px 120px',
   borderRadius: '28px',
   background: color.headerBg,
-  border: `1px solid ${color.headerBorder}`,
+  border: `5px solid ${color.borderStrong}`,
   boxShadow: elevation.lg,
   [PHONE]: { top: '28px' },
 })
 
+// The side scan trigger of a rugged handheld.
+const scanKey = css({
+  position: 'absolute',
+  right: '-11px',
+  top: '72px',
+  width: '6px',
+  height: '56px',
+  borderRadius: '0 3px 3px 0',
+  background: color.warning,
+})
+
 const scannerScreen = css({
   display: 'grid',
-  gap: '14px',
+  gap: '10px',
   padding: '16px 12px',
   borderRadius: '8px',
   background: color.surface,
@@ -741,7 +855,6 @@ const scannerReading = css({
   display: 'grid',
   justifyItems: 'center',
   gap: '4px',
-  padding: '12px 0',
 })
 
 const scannerQuantity = css({
@@ -762,6 +875,8 @@ const bigAction = css({
   fontSize: typeScale.md,
   fontWeight: 700,
 })
+
+const blocked = css({ background: color.neutralTint, color: color.textSecondary })
 
 const hmiBody = css({
   position: 'absolute',

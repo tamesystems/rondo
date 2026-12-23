@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { DOC_ENTRIES, DOC_SECTIONS, findDocEntry, resolveDocLink } from './docs-catalog.ts'
+import {
+  DOC_ENTRIES,
+  DOC_SECTIONS,
+  findDocEntry,
+  resolveDocImage,
+  resolveDocLink,
+} from './docs-catalog.ts'
 import { parseMarkdown } from './markdown.ts'
 import { docHref, parseRoute, STUDIO_IMPACT_HREF, studioHref } from './router.ts'
 
@@ -38,6 +44,33 @@ describe('markdown parser', () => {
       'table',
       'blockquote',
     ])
+  })
+})
+
+describe('documentation images', () => {
+  it('keeps an HTML image as a block and drops the picture wrapper around it', () => {
+    const parsed = parseMarkdown(
+      [
+        '<p align="left">',
+        '  <picture>',
+        '    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/impact-map-dark.png" />',
+        '    <img alt="Rondo’s map" src="./docs/images/impact-map.png" width="820" />',
+        '  </picture>',
+        '</p>',
+        '',
+        'After the picture.',
+      ].join('\n'),
+    )
+    expect(parsed.blocks).toEqual([
+      { kind: 'image', src: './docs/images/impact-map.png', alt: 'Rondo’s map' },
+      { kind: 'paragraph', children: [{ kind: 'text', text: 'After the picture.' }] },
+    ])
+  })
+
+  it('serves a bundled picture and, as a negative control, no picture it does not bundle', () => {
+    expect(resolveDocImage('README.md', './docs/images/impact-map.png')).toContain('impact-map')
+    expect(resolveDocImage('docs/TESTING.md', './images/impact-map.png')).toContain('impact-map')
+    expect(resolveDocImage('README.md', './docs/brand/rondo-lockup.svg')).toBeUndefined()
   })
 })
 
@@ -98,7 +131,10 @@ describe('public docs navigation', () => {
     expect(DOC_ENTRIES.map((entry) => `${entry.section}/${entry.slug}`)).toEqual([
       'understand/overview',
       'understand/tao-of-jde',
+      'understand/orchestrator-sdk',
       'governance/classic-pages',
+      'governance/setup-kit',
+      'governance/security',
       'build/ba-workflows',
       'build/android-handheld',
       'build/ignition-setup',

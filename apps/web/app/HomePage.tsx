@@ -18,6 +18,7 @@ import {
   renderMapPicture,
   renderProofPicture,
   renderScannerPicture,
+  renderSoftwarePicture,
 } from './HomePictures.tsx'
 import { docHref, isModifiedClick, STUDIO_IMPACT_HREF } from './router.ts'
 
@@ -33,7 +34,7 @@ interface Fact {
 }
 
 const HERO_VALUE =
-  'Start read-only in minutes across all 19 Orchestrator UDO families. Then turn those Orchestrations into E1 Classic Pages, live exception queues, Zebra and Honeywell scanner apps, and Ignition HMIs, with no extra servers, no custom base code, and no blind retries that double-post.'
+  'Start read-only in minutes across all 19 Orchestrator UDO families, with no extra servers and no custom base code.'
 
 const PLATFORM_FIT =
   'JD Edwards EnterpriseOne 9.2 · Tools 9.2.6+ · AIS and Orchestrator active · MIT open source'
@@ -140,12 +141,15 @@ function renderSampleButton(onNavigate: Navigate): RemixNode {
   )
 }
 
-function renderHeading(statement: string, support: string): RemixNode {
+function renderHeading(job: string, statement: string, support: string): RemixNode {
   return (
-    <h2 mix={sectionTitle}>
-      <span mix={headingLine}>{statement}</span>{' '}
-      <span mix={[headingLine, headingSupport]}>{support}</span>
-    </h2>
+    <div>
+      <p mix={label}>{job}</p>
+      <h2 mix={sectionTitle}>
+        <span mix={headingLine}>{statement}</span>{' '}
+        <span mix={[headingLine, headingSupport]}>{support}</span>
+      </h2>
+    </div>
   )
 }
 
@@ -232,39 +236,42 @@ export function HomePage(handle: Handle<HomePageProps>) {
               <span mix={headingLine}>Understand every JD Edwards Orchestration you own.</span>{' '}
               <span mix={headingLine}>Build the apps your teams actually need.</span>
             </h1>
-            <div mix={heroCopy}>
-              <p mix={heroValue}>{HERO_VALUE}</p>
-              <p mix={heroFit}>{PLATFORM_FIT}</p>
-            </div>
+            <p mix={heroValue}>{HERO_VALUE}</p>
             <div mix={heroAction}>
               {renderSampleButton(onNavigate)}
               <span mix={heroNote}>No JD Edwards server needed</span>
             </div>
+            <p mix={heroFit}>{PLATFORM_FIT}</p>
             <div mix={heroPicture}>{renderMapPicture()}</div>
             {renderProof(UNDERSTAND)}
           </section>
 
           <section mix={section}>
-            {renderHeading('See what’s different in PD.', 'Before you promote.')}
+            {renderHeading('Compare', 'See what’s different in PD.', 'Before you promote.')}
             {renderEnvironmentPicture()}
             {renderProof(COMPARE)}
           </section>
 
           <section mix={section}>
-            {renderHeading('Build and test Orchestrations like software.', 'Not fragile clicks.')}
+            {renderHeading(
+              'Author and test',
+              'Build and test Orchestrations like software.',
+              'Not fragile clicks.',
+            )}
+            {renderSoftwarePicture()}
             {renderProof(AUTHOR)}
           </section>
 
           <section mix={[section, split]}>
             <div mix={proofColumn}>
-              {renderHeading('“Success” with nothing posted?', 'Rondo catches it.')}
+              {renderHeading('Verify', '“Success” with nothing posted?', 'Rondo catches it.')}
               {renderProof(SILENT)}
             </div>
             {renderProofPicture()}
           </section>
 
           <section mix={section}>
-            {renderHeading('One build. Every screen.', 'No custom base code.')}
+            {renderHeading('Build apps', 'One build. Every screen.', 'No custom base code.')}
             <div mix={devices}>
               {renderDevice(
                 renderDesktopPicture(),
@@ -289,6 +296,7 @@ export function HomePage(handle: Handle<HomePageProps>) {
 
           <section mix={[section, split]}>
             {renderHeading(
+              'Stay inside EnterpriseOne',
               'Nothing new for your CNC to run.',
               'No extra server. No second sign-in.',
             )}
@@ -299,7 +307,7 @@ export function HomePage(handle: Handle<HomePageProps>) {
           </section>
 
           <section mix={[section, closing]}>
-            {renderHeading('Start with the Orchestration', 'nobody wants to touch.')}
+            {renderHeading('Get started', 'Start with the Orchestration', 'nobody wants to touch.')}
             <div>{renderSampleButton(onNavigate)}</div>
           </section>
         </div>
@@ -314,7 +322,10 @@ const STACK = '@media (max-width: 1040px)'
 
 const page = css({ background: color.surface })
 
-const content = css({ ...pageBounds, padding: '0 24px', [PHONE]: { padding: '0 16px' } })
+// Marketing copy reads best in a narrower column than the app shell's bounds.
+const bounds = { ...pageBounds, maxWidth: '1280px', boxSizing: 'border-box' } as const
+
+const content = css({ ...bounds, padding: '0 24px', [PHONE]: { padding: '0 16px' } })
 
 const hero = css({
   display: 'grid',
@@ -340,8 +351,6 @@ const headingLine = css({ display: 'block' })
 
 const headingSupport = css({ color: color.textSecondary })
 
-const heroCopy = css({ display: 'grid', gap: '12px', maxWidth: '880px' })
-
 const heroValue = css({
   margin: 0,
   fontSize: tokens['font.size.body.xl'],
@@ -357,6 +366,7 @@ const heroAction = css({
   flexWrap: 'wrap',
   alignItems: 'center',
   gap: '10px 20px',
+  [PHONE]: { '& > button': { width: '100%', minHeight: '48px' } },
 })
 
 const heroNote = css({ fontSize: typeScale.md, color: color.textSecondary })
@@ -383,6 +393,13 @@ const closing = css({
   gap: '28px',
   paddingBottom: '96px',
   [PHONE]: { paddingBottom: '64px' },
+})
+
+const label = css({
+  margin: '0 0 8px',
+  fontSize: typeScale.sm,
+  fontWeight: 700,
+  color: color.brand,
 })
 
 const sectionTitle = css({
@@ -481,9 +498,8 @@ const footerShell = css({
 })
 
 const footerInner = css({
-  ...pageBounds,
+  ...bounds,
   width: '100%',
-  boxSizing: 'border-box',
   padding: '0 24px',
   display: 'flex',
   flexWrap: 'wrap',

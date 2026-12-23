@@ -125,7 +125,7 @@ export function SiteHeader(handle: Handle<SiteHeaderProps>) {
               <span mix={ctaWrap}>
                 <Button size="sm" variant="primary" onPress={() => onNavigate(STUDIO_IMPACT_HREF)}>
                   <Icon name="play" size={13} />
-                  Open Studio
+                  Open the sample Orchestration
                 </Button>
               </span>
             ) : null}
@@ -290,7 +290,7 @@ const themeBtn = css({
 })
 
 const ctaWrap = css({
-  '@media (max-width: 640px)': { display: 'none' },
+  '@media (max-width: 900px)': { display: 'none' },
 })
 
 const hideOnNarrow = css({

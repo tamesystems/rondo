@@ -46,6 +46,13 @@ function wordCount(text: string | null): number {
   return (text ?? '').trim().split(/\s+/).length
 }
 
+/** The text inside the homepage picture whose text alternative starts with `label`. */
+function pictureIn(host: HTMLElement, label: string): string {
+  const picture = host.querySelector(`[role="img"][aria-label^="${label}"]`)
+  expect(picture, label).not.toBeNull()
+  return picture?.textContent ?? ''
+}
+
 function selectedTab(host: HTMLElement, label: string): Element | undefined {
   return [...host.querySelectorAll('button[role="tab"]')].find(
     (el) => el.textContent?.trim() === label && el.getAttribute('aria-selected') === 'true',
@@ -141,17 +148,141 @@ describe('RondoWebApp', () => {
 
   it('lets a buyer self-qualify from the hero', () => {
     const { host, root } = mount(<RondoWebApp initialHref="/" />)
-    const hero = host.querySelector('section')?.textContent ?? ''
-    expect(hero).toContain('Start read-only in minutes across all 19 Orchestrator UDO families.')
-    expect(hero).toContain(
-      'E1 Classic Pages, live exception queues, Zebra and Honeywell scanner apps, and Ignition HMIs',
+    const hero = host.querySelector('section')!
+    const [value, fit] = [...hero.querySelectorAll('p')].map((el) => el.textContent)
+    // One concise line, so the impact picture stays above the fold.
+    expect(value).toBe(
+      'Start read-only in minutes across all 19 Orchestrator UDO families, with no extra servers and no custom base code.',
     )
-    expect(hero).toContain(
-      'no extra servers, no custom base code, and no blind retries that double-post',
-    )
-    expect(hero).toContain(
+    expect(wordCount(value!)).toBeLessThanOrEqual(24)
+    expect(fit).toBe(
       'JD Edwards EnterpriseOne 9.2 · Tools 9.2.6+ · AIS and Orchestrator active · MIT open source',
     )
+    // The platform fit line sits below the call to action, not between the value and the button.
+    const cta = hero.querySelector('button')!
+    expect(cta.textContent.trim()).toBe('Open the sample Orchestration')
+    expect(
+      cta.compareDocumentPosition(hero.querySelectorAll('p')[1]!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    // What left the hero line is still said once further down the page.
+    const page = host.textContent ?? ''
+    for (const claim of ['Live operational views and exception queues.', 'No blind retries']) {
+      expect(page).toContain(claim)
+    }
+    root.dispose()
+  })
+
+  it('labels every section below the hero with the job it does', () => {
+    const { host, root } = mount(<HomePage onNavigate={() => {}} />)
+    const labels = [...host.querySelectorAll('section h2')].map((heading) => {
+      const label = heading.previousElementSibling
+      expect(label?.tagName, heading.textContent).toBe('P')
+      return label?.textContent ?? ''
+    })
+    expect(labels).toEqual([
+      'Compare',
+      'Author and test',
+      'Verify',
+      'Build apps',
+      'Stay inside EnterpriseOne',
+      'Get started',
+    ])
+    root.dispose()
+  })
+
+  it('draws the hero impact map like the real one, and keeps the object IDs on a phone', () => {
+    const { host, root } = mount(<HomePage onNavigate={() => {}} />)
+    const map = pictureIn(host, 'Rondo map')
+    for (const cue of [
+      '2 later steps · 2 JD Edwards objects · 3 callers',
+      'Changes JD Edwards data',
+      'Sandbox · 9.2.26.2',
+      'Form request · if yes',
+      'Notification · if no',
+      'Found in metadata',
+      'Inferred from text',
+    ]) {
+      expect(map, cue).toContain(cue)
+    }
+    // The wide canvas and the stacked phone map each name the objects and where the trail stops.
+    for (const id of ['P4113', 'F4111', 'Trail stops here', 'Scanner app']) {
+      expect(map.split(id), id).toHaveLength(3)
+    }
+    for (const group of ['Later steps', 'JD Edwards objects', 'Callers']) {
+      expect(map, group).toContain(group)
+    }
+    root.dispose()
+  })
+
+  it('proves the software claim with a one-step diff beside a contract run', () => {
+    const { host, root } = mount(<HomePage onNavigate={() => {}} />)
+    const section = [...host.querySelectorAll('section')].find((el) =>
+      el.textContent.includes('Build and test Orchestrations like software.'),
+    )
+    const proof = section?.querySelector('[role="img"]')
+    expect(proof?.getAttribute('aria-label')).toContain('contract')
+    expect(proof?.textContent).toContain('on hand ≥ 60 → ≥ 1')
+    expect(proof?.textContent).toContain('6 of 6 caller contracts pass · PY write blocked')
+    root.dispose()
+  })
+
+  it('compares DV, PY and PD in one step-level table without invented version numbers', () => {
+    const { host, root } = mount(<HomePage onNavigate={() => {}} />)
+    const table = pictureIn(host, 'The same Orchestration in three environments')
+    for (const once of ['DV', 'PY', 'Lot check', 'Rule', 'Transfer', 'Alert']) {
+      expect(table.split(once), once).toHaveLength(2)
+    }
+    expect(table).toContain('12 Nov · KLEE')
+    expect(table).toContain('Missing')
+    expect(table).toContain('PD still requires ≥ 60')
+    expect(table).not.toMatch(/\bv\d/)
+    expect(host.textContent).not.toContain('v7')
+    root.dispose()
+  })
+
+  it('shows the silent success as a 200 reply with a way to recover', () => {
+    const { host, root } = mount(<HomePage onNavigate={() => {}} />)
+    const proof = pictureIn(host, 'JD Edwards replied')
+    expect(proof.startsWith('HTTP/1.1 200 OK')).toBe(true)
+    expect(proof).toContain('"jde__status": "SUCCESS"')
+    expect(proof).toContain('Check P4113 in JD Edwards')
+    expect(proof).toContain('Mark as posted')
+    root.dispose()
+  })
+
+  it('makes each device tile show the claim under it', () => {
+    const { host, root } = mount(<HomePage onNavigate={() => {}} />)
+    const desktop = pictureIn(host, 'Lot transfers waiting')
+    for (const part of ['Why held', 'Next step', 'Quantity', 'Excel (5)', 'Review lot']) {
+      expect(desktop, part).toContain(part)
+    }
+    const scanner = pictureIn(host, 'Lot transfer on a rugged handheld scanner')
+    expect(scanner).toContain('Offline · 3 scans saved on device')
+    const hmi = pictureIn(host, 'Ignition HMI blocking a transfer')
+    expect(hmi).toContain('Scale: bad quality, post blocked')
+    expect(hmi).not.toContain('Scale good')
+    root.dispose()
+  })
+
+  it('renders the README picture, one rule per heading and the shared call to action in docs', async () => {
+    const { host, root } = mount(<DocsPage slug="overview" onNavigate={() => {}} />)
+    await vi.waitFor(() => expect(host.querySelector('article h1')).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    const images = [...host.querySelectorAll('article img')]
+    expect(images).toHaveLength(1)
+    expect(images[0]?.getAttribute('src')).toContain('impact-map')
+    expect(images[0]?.getAttribute('alt')).toContain('What breaks if I change this?')
+    // An h2 draws its own top rule, so a Markdown rule right before it would double the line.
+    expect(host.querySelectorAll('article h2').length).toBeGreaterThan(3)
+    expect(host.querySelectorAll('article hr + h2')).toHaveLength(0)
+    const nav = host.querySelector('[aria-label="Documentation navigation"]')?.textContent ?? ''
+    for (const guide of ['Read, diff & lint Orchestrations', 'CNC Setup Kit', 'Security Policy']) {
+      expect(nav, guide).toContain(guide)
+    }
+    const rail = host.querySelector('[aria-label="On this page"]')
+    expect(rail?.querySelector('button')?.textContent.trim()).toBe('Open the sample Orchestration')
     root.dispose()
   })
 
@@ -210,11 +341,11 @@ describe('RondoWebApp', () => {
     )
     expect(entryPoints.map((el) => el.textContent.trim())).toEqual([
       'Studio',
-      'Open Studio',
+      'Open the sample Orchestration',
       'Open the sample Orchestration',
       'Open the sample Orchestration',
       'Studio',
-      'Explore Interactive Sandbox',
+      'Open the sample Orchestration',
     ])
     for (const entryPoint of entryPoints) {
       onNavigate.mockClear()
@@ -250,7 +381,7 @@ describe('RondoWebApp', () => {
     const pictures = [...host.querySelectorAll('[role="img"][aria-label]')].filter(
       (el) => el.tagName !== 'svg',
     )
-    expect(pictures).toHaveLength(6)
+    expect(pictures).toHaveLength(7)
     for (const picture of pictures) {
       expect(picture.getAttribute('aria-label')).not.toBe('')
       expect(picture.querySelector('a, button, input')).toBeNull()

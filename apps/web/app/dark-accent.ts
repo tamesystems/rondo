@@ -20,5 +20,7 @@ export const darkTealAccent = css({
     '--e1-brandTintStrong': tokens['palette.brand.150'],
     '--e1-focus': tokens['palette.brand.70'],
     '--e1-accent': tokens['palette.brand.80'],
+    '--e1-headerLink': tokens['palette.brand.80'],
+    '--e1-headerAccent': tokens['palette.brand.80'],
   },
 })

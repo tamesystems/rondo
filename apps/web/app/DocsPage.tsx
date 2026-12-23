@@ -139,7 +139,7 @@ function renderToc(toc: readonly TocHeading[], onNavigate: (href: string) => voi
           <strong mix={tryTitle}>Try it in your browser</strong>
           <p mix={tryCopy}>{SANDBOX_COPY}</p>
           <Button size="sm" variant="primary" onPress={() => onNavigate(STUDIO_IMPACT_HREF)}>
-            Explore Interactive Sandbox
+            Open the sample Orchestration
           </Button>
         </div>
       </div>

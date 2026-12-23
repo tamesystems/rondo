@@ -1,5 +1,5 @@
 import { createRoot } from 'remix/component'
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { darkColor, lightColor, tokens } from '@tamesystems/rondo-ui'
 
@@ -51,7 +51,9 @@ describe('dark teal accent', () => {
     const button = (label: string): HTMLButtonElement | undefined =>
       [...host.querySelectorAll('button')].find((el) => el.textContent.trim() === label)
     const cta = button('Open the sample Orchestration')
-    const headerCta = button('Open Studio')
+    const headerCta = [...host.querySelectorAll('header button')].find(
+      (el) => el.textContent.trim() === 'Open the sample Orchestration',
+    )
     if (themed === null || shell === null || cta === undefined || headerCta === undefined) {
       throw new Error('the homepage shell, header and sample buttons must render')
     }
@@ -95,6 +97,39 @@ describe('dark teal accent', () => {
     )
     expect(
       contrast(resolved(shell, 'var(--e1-brandHover)'), resolved(shell, 'var(--e1-brandTint)')),
+    ).toBeGreaterThanOrEqual(4.5)
+    root.dispose()
+  })
+
+  it('paints the dark header tabs and focus ring teal instead of gold', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    root.render(<RondoWebApp initialHref="/" />)
+    root.flush()
+    host.querySelector<HTMLButtonElement>('button[aria-pressed]')?.click()
+    root.flush()
+    const header = host.querySelector('header')
+    const tab = header?.querySelector('a[aria-current="page"]')
+    if (header === null || tab === null || tab === undefined) {
+      throw new Error('the header must render its current tab')
+    }
+    // Negative control: Redwood's stock dark header link is gold.
+    expect(isTeal(resolved(header, darkColor.headerLink))).toBe(false)
+    for (const name of ['action', 'accent', 'headerLink', 'headerAccent']) {
+      expect(isTeal(resolved(header, `var(--e1-${name})`)), name).toBe(true)
+    }
+    // The tab eases between colours, so wait for it to settle on the new one.
+    await vi.waitFor(() =>
+      expect(resolved(header, getComputedStyle(tab).color)).toEqual(
+        resolved(header, 'var(--e1-headerLink)'),
+      ),
+    )
+    expect(
+      contrast(
+        resolved(header, getComputedStyle(tab).color),
+        resolved(header, getComputedStyle(header).backgroundColor),
+      ),
     ).toBeGreaterThanOrEqual(4.5)
     root.dispose()
   })

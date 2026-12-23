@@ -11,7 +11,7 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
-import { resolveDocLink } from './docs-catalog.ts'
+import { resolveDocImage, resolveDocLink } from './docs-catalog.ts'
 import type { BlockNode, InlineNode, ListItemNode } from './markdown.ts'
 import { MermaidDiagram } from './MermaidDiagram.tsx'
 import { isModifiedClick } from './router.ts'
@@ -276,6 +276,10 @@ function renderBlock(
       )
     case 'hr':
       return <hr key={key} mix={hrStyle} />
+    case 'image': {
+      const src = resolveDocImage(repoPath, block.src)
+      return src === undefined ? null : <img key={key} src={src} alt={block.alt} mix={imageStyle} />
+    }
   }
 }
 
@@ -284,7 +288,13 @@ export function MarkdownView(handle: Handle<MarkdownViewProps>) {
     const { blocks, repoPath, onNavigate } = handle.props
     return (
       <div mix={proseRoot}>
-        {blocks.map((block, idx) => renderBlock(block, repoPath, onNavigate, `b-${idx}`))}
+        {blocks.map((block, idx) => {
+          const next = blocks[idx + 1]
+          // An h2 draws its own top rule, so a rule right before one would double the line.
+          return block.kind === 'hr' && next?.kind === 'heading' && next.level === 2
+            ? null
+            : renderBlock(block, repoPath, onNavigate, `b-${idx}`)
+        })}
       </div>
     )
   }
@@ -297,6 +307,7 @@ const proseRoot = css({
   color: color.text,
   fontSize: typeScale.md,
   lineHeight: 1.65,
+  '& > :where(p, ul, ol, blockquote)': { maxWidth: '72ch' },
 })
 
 const h1Style = css({
@@ -478,6 +489,8 @@ const tdStyle = css({
   verticalAlign: 'top',
   color: color.text,
 })
+
+const imageStyle = css({ maxWidth: '100%', height: 'auto', borderRadius: density.radiusCard })
 
 const hrStyle = css({
   border: 0,

@@ -31,6 +31,7 @@ export type BlockNode =
       readonly rows: readonly (readonly (readonly InlineNode[])[])[]
     }
   | { readonly kind: 'hr' }
+  | { readonly kind: 'image'; readonly src: string; readonly alt: string }
 
 export interface TocHeading {
   readonly id: string
@@ -182,6 +183,15 @@ function isSkippableHtmlBlock(line: string): boolean {
       trimmed,
     ) || trimmed.startsWith('<!--')
   )
+}
+
+/** READMEs embed pictures as HTML `<img>` lines; the `<picture>` wrapper around one is skipped. */
+function parseImage(line: string): BlockNode | undefined {
+  const src = /^\s*<img\s[^>]*\bsrc="([^"]+)"/i.exec(line)?.[1]
+  if (src === undefined) {
+    return undefined
+  }
+  return { kind: 'image', src, alt: /\balt="([^"]*)"/i.exec(line)?.[1] ?? '' }
 }
 
 function isTableDivider(line: string): boolean {
@@ -380,6 +390,10 @@ export function parseMarkdown(source: string): ParsedMarkdown {
   let i = 0
   while (i < lines.length) {
     const raw = lines[i] ?? ''
+    const image = parseImage(raw)
+    if (image !== undefined) {
+      blocks.push(image)
+    }
     if (raw.trim() === '' || isSkippableHtmlBlock(raw)) {
       i += 1
       continue

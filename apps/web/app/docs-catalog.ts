@@ -1,3 +1,5 @@
+import impactMapUrl from '../../../docs/images/impact-map.png?url'
+
 export type DocSectionId = 'understand' | 'governance' | 'build' | 'reference'
 
 export interface DocSection {
@@ -56,6 +58,30 @@ const ENTRIES: readonly DocEntry[] = [
     section: 'understand',
     repoPath: 'docs/TAO_OF_JDE.md',
     load: async () => (await import('../../../docs/TAO_OF_JDE.md?raw')).default,
+  },
+  {
+    slug: 'orchestrator-sdk',
+    title: 'Read, diff & lint Orchestrations',
+    summary: 'Parse all 19 component families, diff two environments, and lint a definition.',
+    section: 'understand',
+    repoPath: 'packages/jde-orchestrator/README.md',
+    load: async () => (await import('../../../packages/jde-orchestrator/README.md?raw')).default,
+  },
+  {
+    slug: 'setup-kit',
+    title: 'CNC Setup Kit',
+    summary: 'The CNC installation checklist, DV to PY to PD promotion, and signing key pins.',
+    section: 'governance',
+    repoPath: 'docs/jde-setup-kit/README.md',
+    load: async () => (await import('../../../docs/jde-setup-kit/README.md?raw')).default,
+  },
+  {
+    slug: 'security',
+    title: 'Security Policy',
+    summary: 'How to report a vulnerability privately, plus the security design notes.',
+    section: 'governance',
+    repoPath: 'SECURITY.md',
+    load: async () => (await import('../../../SECURITY.md?raw')).default,
   },
   {
     slug: 'android-handheld',
@@ -160,6 +186,13 @@ function normalizeRelativeRepoPath(fromRepoPath: string, relativeTarget: string)
     }
   }
   return combined.join('/')
+}
+
+const IMAGES: Readonly<Record<string, string>> = { 'docs/images/impact-map.png': impactMapUrl }
+
+/** The bundled URL of a picture a doc embeds, or nothing when the site does not ship that file. */
+export function resolveDocImage(currentRepoPath: string, src: string): string | undefined {
+  return IMAGES[normalizeRelativeRepoPath(currentRepoPath, src)]
 }
 
 /** Resolves a Markdown link found inside a doc into either an internal `/docs/:slug` or a GitHub URL. */
