@@ -387,6 +387,7 @@ interface ReleaseCommit<S, M> {
 
 class DragRuntime<S, M> {
   private readonly config: InternalDragOptions<M, S>
+  private readonly activePointerId: number
   private readonly candidates: readonly Candidate<M, S>[]
   private readonly originCandidate: Candidate<M, S> | undefined
   private readonly originId: string | undefined
@@ -419,6 +420,7 @@ class DragRuntime<S, M> {
 
   constructor(config: InternalDragOptions<M, S>) {
     this.config = config
+    this.activePointerId = config.event.pointerId
     this.candidates = config.candidates
     this.originCandidate = config.candidates.find((candidate) => candidate.move === null)
     this.originId = this.originCandidate?.id
@@ -449,11 +451,11 @@ class DragRuntime<S, M> {
     const signal = this.controller.signal
     window.addEventListener('pointermove', this.onMove, { signal })
     window.addEventListener('pointerup', this.onUp, { signal })
-    window.addEventListener('pointercancel', this.onCancelEvent, { signal })
+    window.addEventListener('pointercancel', this.onPointerCancel, { signal })
     window.addEventListener('keydown', this.onKeyDown, { capture: true, signal })
     window.addEventListener('blur', this.onCancelEvent, { signal })
     window.addEventListener('resize', this.onCancelEvent, { signal })
-    this.captureTarget.addEventListener('lostpointercapture', this.onCancelEvent, { signal })
+    this.captureTarget.addEventListener('lostpointercapture', this.onPointerCancel, { signal })
     if (this.config.scrollEl !== undefined) {
       this.config.scrollEl.addEventListener('scroll', this.onScroll, { signal })
     }
@@ -832,7 +834,7 @@ class DragRuntime<S, M> {
   }
 
   private readonly onMove = (moveEvent: PointerEvent): void => {
-    if (this.disposed) {
+    if (this.disposed || moveEvent.pointerId !== this.activePointerId) {
       return
     }
     const point = { x: moveEvent.clientX, y: moveEvent.clientY }
@@ -914,7 +916,7 @@ class DragRuntime<S, M> {
   }
 
   private readonly onUp = (upEvent: PointerEvent): void => {
-    if (this.disposed) {
+    if (this.disposed || upEvent.pointerId !== this.activePointerId) {
       return
     }
     this.currentPointer = { x: upEvent.clientX, y: upEvent.clientY }
@@ -925,6 +927,13 @@ class DragRuntime<S, M> {
     this.cleanup()
     this.completeRelease(wasStarted, inside, published, commit)
     this.config.onEnd?.()
+  }
+
+  private readonly onPointerCancel = (cancelEvent: PointerEvent): void => {
+    if (cancelEvent.pointerId !== this.activePointerId) {
+      return
+    }
+    this.cancelGesture(true)
   }
 
   private readonly onCancelEvent = (): void => {

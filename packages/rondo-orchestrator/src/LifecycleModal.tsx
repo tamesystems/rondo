@@ -82,7 +82,7 @@ export interface LifecycleModalProps {
   readonly security?: lifecycle.LifecyclePermissionInput['security']
   readonly doc: WorkbenchDoc
   readonly claimTargetId?: string | undefined
-  readonly onClaimResolved?: (() => void) | undefined
+  readonly onClaimResolved?: ((verdict: 'confirmed' | 'absent') => void) | undefined
   readonly dependencies: readonly UdoDependencyRef[]
   readonly usages: readonly StackOrchestrationUsage[]
   readonly readClient: StudioReadClient
@@ -145,6 +145,43 @@ interface ModalState {
   reconciliation?: AmbiguousWriteReconciliation | undefined
 }
 
+const stagedSecrets = (pending?: readonly ConnectionSecretReplacement[]) =>
+  (pending ?? []).map((item) => item.nextValue).filter(Boolean)
+
+function redactError(cause: unknown, secrets: readonly string[]): unknown {
+  const ordered = [...new Set(secrets)].sort((a, b) => b.length - a.length)
+  const scrub = (s: string) =>
+    ordered.reduce(
+      (acc, v) => acc.replaceAll(v, '[REDACTED]'),
+      s.replace(/(authorization\s*:\s*(?:basic|bearer)\s+)\S+/gi, '$1[REDACTED]'),
+    )
+  if (!(cause instanceof Error)) {
+    return typeof cause === 'string' ? scrub(cause) : cause
+  }
+  const msg = scrub(cause.message)
+  if (msg === cause.message) {
+    return cause
+  }
+  if (cause instanceof OutcomeUnknownError || Object.isFrozen(cause)) {
+    return cause instanceof OutcomeUnknownError ? new OutcomeUnknownError(msg) : new Error(msg)
+  }
+  return Object.defineProperty(cause, 'message', { value: msg, configurable: true, writable: true })
+}
+
+function redactLifecycleClient(client: StudioWriteClient, secrets: readonly string[]) {
+  return new Proxy(client, {
+    get(target, prop, receiver) {
+      const value: unknown = Reflect.get(target, prop, receiver)
+      return typeof value !== 'function'
+        ? value
+        : (...args: readonly unknown[]) =>
+            Promise.resolve(Reflect.apply(value, target, args)).catch((e: unknown) => {
+              throw redactError(e, secrets)
+            })
+    },
+  })
+}
+
 function resolveNonOrchMetaData(
   doc: WorkbenchDoc,
   pendingSecrets?: readonly ConnectionSecretReplacement[],
@@ -201,27 +238,15 @@ function modalPermissions(st: ModalState, props: Access) {
     : documentPermissions(props)
 }
 
-function claimScope({ doc, claimTargetId, readClient, writeClient }: LifecycleModalProps): string {
+function claimScope({ doc, readClient, writeClient }: LifecycleModalProps): string {
   return gateway.studioScopeKey({
     kind: 'studioLifecycleWrite',
     endpoint: readClient.endpoint,
     username: readClient.username,
     environment: writeClient.environment,
-    targetId: claimTargetId ?? doc.server.omwObjectName,
+    targetId: doc.server.omwObjectName.trim() || 'new:',
     detail: doc.server.udoType,
   })
-}
-
-function blankClaimPrefix({ doc, readClient, writeClient }: LifecycleModalProps): string {
-  const sentinel = gateway.studioScopeKey({
-    kind: 'studioLifecycleWrite',
-    endpoint: readClient.endpoint,
-    username: readClient.username,
-    environment: writeClient.environment,
-    targetId: 'new:',
-    detail: doc.server.udoType,
-  })
-  return sentinel.slice(0, sentinel.indexOf('"new:') + '"new:'.length)
 }
 
 async function readClaim(props: LifecycleModalProps) {
@@ -229,21 +254,21 @@ async function readClaim(props: LifecycleModalProps) {
   if (!store) {
     return undefined
   }
-  const scopeKey = claimScope(props)
-  let record = await gateway.inspectStudioUnresolvedClaim(store, scopeKey)
-  if (!record && props.doc.server.omwObjectName === '') {
-    const blankClaims = await gateway.listUnresolvedStudioClaims(store, blankClaimPrefix(props))
-    record = blankClaims.find((entry) => {
-      const candidate = gateway.extractClaimedWriteIntent(entry.payload)
-      return (
-        candidate?.kind === 'studioLifecycleWrite' &&
-        candidate.udoType === props.doc.server.udoType &&
-        candidate.omwObjectName.startsWith('new:')
-      )
-    })
-  }
+  const { doc, readClient, writeClient } = props
+  const record =
+    doc.server.omwObjectName.trim() === ''
+      ? await gateway.inspectStudioBlankCreationClaim(store, {
+          endpoint: readClient.endpoint,
+          environment: writeClient.environment,
+          username: readClient.username,
+          udoType: doc.server.udoType,
+        })
+      : await gateway.inspectStudioUnresolvedClaim(store, claimScope(props))
   if (!record) {
     return undefined
+  }
+  if (record.status === 'quarantined') {
+    return { store, scopeKey: record.scopeKey, attemptId: record.attemptId, intent: undefined }
   }
   const intent = gateway.extractClaimedWriteIntent(record.payload)
   assert(intent?.kind === 'studioLifecycleWrite', 'Expected a recorded Studio lifecycle change.')
@@ -254,7 +279,7 @@ async function refreshClaim(st: ModalState, props: LifecycleModalProps): Promise
   try {
     const claim = await readClaim(props)
     st.ambiguousWritePending = claim !== undefined
-    st.claimedAction = claim?.intent.action
+    st.claimedAction = claim?.intent?.action
   } catch (caught: unknown) {
     st.ambiguousWritePending = true
     st.statusBanner ??= {
@@ -284,7 +309,12 @@ function durableWrite<A extends gateway.StudioLifecycleAction>(
   props: LifecycleModalProps,
   action: A,
 ) {
-  const { doc, writeClient: client } = props
+  const { doc } = props
+  const secrets = stagedSecrets(props.pendingConnectionSecrets)
+  const client =
+    doc.family === 'connection' || secrets.length > 0
+      ? redactLifecycleClient(props.writeClient, secrets)
+      : props.writeClient
   const ticket = props.captureTicket()
   const send = async (...args: readonly unknown[]) => {
     if (await readClaim(props)) {
@@ -352,14 +382,20 @@ async function reconcileClaim(
 
 type Attestation = 'committed' | 'not_committed'
 
+const UNREADABLE_CLAIM: AmbiguousWriteReconciliation = {
+  status: 'diverged',
+  detail: 'The local change record is unreadable. Check JD Edwards, then record what you found.',
+}
+
 async function resolveClaim(st: ModalState, props: LifecycleModalProps, attested?: Attestation) {
   const claim = await readClaim(props)
   if (!claim) {
     return
   }
+  const auto = () => (claim.intent ? reconcileClaim(claim.intent, props) : UNREADABLE_CLAIM)
   const { status, detail } = (st.reconciliation = attested
     ? { status: attested, detail: 'You checked JD Edwards. Reload the object before changing it.' }
-    : await reconcileClaim(claim.intent, props))
+    : await auto())
   if (status === 'diverged' || status === 'unreachable') {
     return
   }
@@ -368,7 +404,7 @@ async function resolveClaim(st: ModalState, props: LifecycleModalProps, attested
   if (!(await gateway.reconcileStudioDurableClaim({ ...target, verdict, message: detail }))) {
     throw new Error('The request may still be running. Wait, then check JD Edwards again.')
   }
-  props.onClaimResolved?.()
+  props.onClaimResolved?.(verdict)
 }
 
 function selectNote(st: ModalState, note?: StudioUdoNote) {
@@ -1675,10 +1711,11 @@ function createLifecycleActionHandlers(
           }
           getProps().onAppliedWrite(res, action, ticket, submittedSnapshot, submittedPatches)
         })
-        .catch((caught: unknown) => {
+        .catch((raw: unknown) => {
           if (!isCurrent(ticket)) {
             return
           }
+          const caught = redactError(raw, stagedSecrets(props.pendingConnectionSecrets))
           if (caught instanceof OutcomeUnknownError) {
             st.ambiguousWritePending = true
             st.statusBanner = {

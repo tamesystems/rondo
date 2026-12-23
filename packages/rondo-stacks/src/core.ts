@@ -797,11 +797,14 @@ export {
   type UbeSubmitWriteIntent,
 } from './durable-write-capability.ts'
 export {
+  inspectStudioBlankCreationClaim,
   inspectStudioUnresolvedClaim,
   listUnresolvedStudioClaims,
   reconcileStudioDurableClaim,
   resolveStudioDurableJournalStore,
+  studioBlankCreationScopeKey,
   studioScopeKey,
+  type StudioBlankCreationScopeInput,
   type StudioDurableIntentKind,
   type StudioScopeKeyInput,
 } from './studio-durable-journal.ts'

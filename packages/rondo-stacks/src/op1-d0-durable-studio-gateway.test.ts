@@ -473,4 +473,174 @@ describe('Studio durable write gateway', () => {
     ).rejects.toMatchObject({ dispatch: 'not-sent' })
     expect(transports.studioDebug.dispatchStep).not.toHaveBeenCalled()
   })
+
+  it('A14-5: defers studioLifecycleWrite permit consumption until beforeSend after baseline reads', async () => {
+    const baselineGate = Promise.withResolvers<void>()
+    let ticketCurrent = true
+    const postSpy = vi.fn()
+    const onHandoffCommitted = vi.fn()
+    const lifecycleClient = {
+      supportsDispatchBarrier: true as const,
+      reserveUdo: vi.fn(),
+      unreserveUdo: vi.fn(),
+      saveUdo: vi.fn(
+        async (
+          _udoType: string,
+          _doc: unknown,
+          _subType?: string,
+          options?: { readonly beforeSend?: (() => void) | undefined },
+        ) => {
+          expect(onHandoffCommitted).not.toHaveBeenCalled()
+          await baselineGate.promise
+          options?.beforeSend?.()
+          postSpy()
+          return {
+            omwObjectName: 'ORCH_1',
+            lifecycle: 'personal',
+            newFingerprint: 'fp2',
+            message: 'ok',
+          }
+        },
+      ),
+      saveAsUdo: vi.fn(),
+      requestPublish: vi.fn(),
+      updateNote: vi.fn(),
+      deleteNote: vi.fn(),
+    }
+    const journalStore = createMemoryJournalStore()
+    const scopeKey = gateway.studioScopeKey({
+      kind: 'studioLifecycleWrite',
+      endpoint: 'https://ais.example.com',
+      environment: 'JDV920',
+      username: 'JDE',
+      targetId: 'ORCH_1',
+      detail: 'ORCH',
+    })
+    const pendingSave = gateway.runStudioDurableIntent({
+      scopeKey,
+      journalStore,
+      releaseOnTerminal: true,
+      admit: () => ticketCurrent,
+      intent: {
+        kind: 'studioLifecycleWrite',
+        action: 'save',
+        udoType: 'ORCH',
+        omwObjectName: 'ORCH_1',
+        environment: 'JDV920',
+        draftFingerprint: 'fp1',
+      },
+      transports: {
+        studioLifecycle: {
+          client: lifecycleClient,
+          args: ['ORCH', { omwObjectName: 'ORCH_1' }],
+          isNotSent: () => false,
+        },
+        onHandoffCommitted,
+      },
+    })
+    await vi.waitFor(() => expect(lifecycleClient.saveUdo).toHaveBeenCalledOnce())
+    expect(onHandoffCommitted).not.toHaveBeenCalled()
+    ticketCurrent = false
+    baselineGate.resolve()
+    await expect(pendingSave).rejects.toMatchObject({ dispatch: 'not-sent' })
+    expect(onHandoffCommitted).not.toHaveBeenCalled()
+    expect(postSpy).not.toHaveBeenCalled()
+    expect(await gateway.inspectStudioUnresolvedClaim(journalStore, scopeKey)).toBeUndefined()
+  })
+
+  it('A14-6: surfaces and reconciles quarantined localStorage fallback records after IDB upgrade', async () => {
+    const lsMap = new Map<string, string>()
+    const fakeStorage = {
+      get length() {
+        return lsMap.size
+      },
+      key: (index: number) => [...lsMap.keys()][index] ?? null,
+      getItem: (key: string) => lsMap.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        lsMap.set(key, value)
+      },
+      removeItem: (key: string) => {
+        lsMap.delete(key)
+      },
+    }
+    const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    const nav = globalThis.navigator as unknown as Record<string, unknown>
+    const previousLocks = Object.getOwnPropertyDescriptor(nav, 'locks')
+    Object.defineProperty(globalThis, 'localStorage', { value: fakeStorage, configurable: true })
+    Object.defineProperty(nav, 'locks', {
+      value: {
+        request: async (
+          _n: string,
+          optOrCb: unknown,
+          maybeCb?: (lock: unknown) => Promise<unknown>,
+        ) => {
+          const cb =
+            typeof optOrCb === 'function'
+              ? (optOrCb as (lock: unknown) => Promise<unknown>)
+              : maybeCb!
+          return cb({})
+        },
+      },
+      configurable: true,
+      writable: true,
+    })
+    const blankInput = {
+      endpoint: 'https://ais.example.com',
+      environment: 'JDV920',
+      username: 'JDE',
+      udoType: 'ORCH',
+    }
+    const scopeKey = gateway.studioBlankCreationScopeKey(blankInput)
+    lsMap.set(
+      `e1.studio.cas-journal.v1::${scopeKey}`,
+      JSON.stringify({ value: '{"schemaVersion":0,"corrupt":true}', revision: 'rev-q1' }),
+    )
+    const idbMemory = createMemoryJournalStore({ durability: 'strict' })
+    const browserSpy = vi
+      .spyOn(mutationJournal, 'createBrowserJournalStore')
+      .mockReturnValue(idbMemory)
+    try {
+      const store = gateway.resolveStudioDurableJournalStore()!
+      const inspected = await gateway.inspectStudioUnresolvedClaim(store, scopeKey)
+      expect(inspected).toMatchObject({ scopeKey, status: 'quarantined' })
+      expect(await gateway.inspectStudioBlankCreationClaim(store, blankInput)).toMatchObject({
+        scopeKey,
+        status: 'quarantined',
+      })
+      expect(await gateway.listUnresolvedStudioClaims(store)).toEqual([
+        expect.objectContaining({ scopeKey, status: 'quarantined' }),
+      ])
+
+      const blockedTransports = ports()
+      await expect(
+        gateway.runStudioDurableIntent({ intent: step, scopeKey, transports: blockedTransports }),
+      ).rejects.toThrow(AttemptConflictError)
+      expect(blockedTransports.studioDebug.dispatchStep).not.toHaveBeenCalled()
+
+      expect(
+        await gateway.reconcileStudioDurableClaim({
+          store,
+          scopeKey,
+          attemptId: inspected!.attemptId,
+          verdict: 'absent',
+          message: 'Checked JD Edwards and cleared quarantined fallback record.',
+        }),
+      ).toBe(true)
+      expect(await gateway.inspectStudioUnresolvedClaim(store, scopeKey)).toBeUndefined()
+
+      const freshTransports = ports()
+      await gateway.runStudioDurableIntent({ intent: step, scopeKey, transports: freshTransports })
+      expect(freshTransports.studioDebug.dispatchStep).toHaveBeenCalledOnce()
+    } finally {
+      browserSpy.mockRestore()
+      if (previousStorage) {
+        Object.defineProperty(globalThis, 'localStorage', previousStorage)
+      }
+      if (previousLocks) {
+        Object.defineProperty(nav, 'locks', previousLocks)
+      } else {
+        delete nav['locks']
+      }
+    }
+  })
 })

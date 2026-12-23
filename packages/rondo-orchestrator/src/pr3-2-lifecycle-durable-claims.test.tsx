@@ -441,4 +441,33 @@ describe('pr-3-2 durable lifecycle claims', () => {
     expect(JSON.stringify(w.spies.saveUdo.mock.calls)).toContain('hunter2-plaintext')
     expect(JSON.stringify(await w.journalStore.list(''))).not.toContain('hunter2-plaintext')
   })
+
+  it('A14-7: redacts echoed staged connection secrets and auth tokens from journal records and statusBanner', async () => {
+    const w = await workspace()
+    const single = await createOfflineStudioClient().getSingleUdo('CONNECTIONS', 'CONN_260101060')
+    const doc = openWorkbenchDoc({
+      family: 'connection',
+      single: { ...single, lifecycle: 'personal' },
+    })
+    w.spies.saveUdo.mockRejectedValue(
+      new OutcomeUnknownError(
+        'HTTP 500 timeout echoing hunter2-plaintext and Authorization: Bearer secret-jwt-token',
+      ),
+    )
+    await w.open({
+      doc,
+      security: { ...security, udoType: doc.server.udoType },
+      pendingConnectionSecrets: [
+        { target: { kind: 'field', field: 'password' }, nextValue: 'hunter2-plaintext' },
+      ],
+    })
+    await press('Save to Studio')
+    expect(await w.unresolved()).toHaveLength(1)
+    const journalDump = JSON.stringify(await w.journalStore.list(''))
+    expect(journalDump).not.toContain('hunter2-plaintext')
+    expect(journalDump).not.toContain('secret-jwt-token')
+    expect(container.textContent).not.toContain('hunter2-plaintext')
+    expect(container.textContent).not.toContain('secret-jwt-token')
+    expect(container.textContent).toContain('[REDACTED]')
+  })
 })

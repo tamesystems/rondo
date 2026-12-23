@@ -12,10 +12,10 @@ import {
 } from '@tamesystems/rondo-host'
 import {
   extractClaimedWriteIntent,
-  listUnresolvedStudioClaims,
+  inspectStudioBlankCreationClaim,
   resolveStudioDurableJournalStore,
   runStudioDurableIntent,
-  studioScopeKey,
+  studioBlankCreationScopeKey,
   createKeyValueCasKv,
   type CasKv,
   type StackSpec,
@@ -2117,24 +2117,19 @@ async function findUnresolvedNewServiceTargetId(
   if (store === undefined) {
     return undefined
   }
-  const sentinel = studioScopeKey({
-    kind: 'studioLifecycleWrite',
+  const match = await inspectStudioBlankCreationClaim(store, {
     endpoint: client.endpoint,
     environment,
     username: client.username,
-    targetId: 'new:',
-    detail: 'ORCH',
+    udoType: 'ORCH',
   })
-  const prefix = sentinel.slice(0, sentinel.indexOf('"new:') + '"new:'.length)
-  const match = (await listUnresolvedStudioClaims(store, prefix)).find((record) => {
-    const intent = extractClaimedWriteIntent(record.payload)
-    return (
-      intent?.kind === 'studioLifecycleWrite' &&
-      intent.udoType === 'ORCH' &&
-      intent.omwObjectName.startsWith('new:')
-    )
-  })
-  const intent = match ? extractClaimedWriteIntent(match.payload) : undefined
+  if (!match) {
+    return undefined
+  }
+  if (match.status === 'quarantined') {
+    return 'new:'
+  }
+  const intent = extractClaimedWriteIntent(match.payload)
   return intent?.kind === 'studioLifecycleWrite' ? intent.omwObjectName : undefined
 }
 
@@ -2144,8 +2139,11 @@ function adoptPendingBlankClaim(
   environment: string,
   targetId: string,
 ): void {
-  st.newServiceDraftId = targetId.slice('new:'.length)
-  writePersistedNewServiceDraftId(client, environment, st.newServiceDraftId)
+  const draftId = targetId.slice('new:'.length)
+  if (draftId !== '') {
+    st.newServiceDraftId = draftId
+    writePersistedNewServiceDraftId(client, environment, st.newServiceDraftId)
+  }
   st.notice = { tone: 'warning', headline: PENDING_BLANK_HEADLINE, detail: PENDING_BLANK_DETAIL }
 }
 
@@ -2211,9 +2209,9 @@ async function saveNewService(options: DocumentActionOptions) {
       return
     }
     const targetId = newServiceClaimTargetId(st, client, environment)
-    // Share this blank draft's unique scope with Lifecycle so an uncertain creation can be reconciled there.
+    // One stable blank-creation scope per connection/family; draft identity stays in the intent payload.
     const out = await runStudioDurableIntent({
-      scopeKey: studioScopeKey({ kind, environment, endpoint, username, targetId, detail: 'ORCH' }),
+      scopeKey: studioBlankCreationScopeKey({ endpoint, environment, username, udoType: 'ORCH' }),
       releaseOnTerminal: true,
       admit: () => isDocumentTicketCurrent(st, ticket) && canCreateService(st, client, writer),
       intent: {
@@ -4240,11 +4238,26 @@ function renderLifecycleOverlay(options: {
           ? newServiceClaimTargetId(st, client, writeClient.environment)
           : undefined
       }
-      onClaimResolved={() => {
+      onClaimResolved={(verdict) => {
         if (st.currentCatalogItem === NEW_SERVICE) {
-          st.newServiceDraftId = createNewServiceDraftId()
-          writePersistedNewServiceDraftId(client, writeClient.environment, st.newServiceDraftId)
-          st.notice = undefined
+          const nextDraftId = verdict === 'confirmed' ? undefined : createNewServiceDraftId()
+          st.newServiceDraftId = nextDraftId
+          writePersistedNewServiceDraftId(client, writeClient.environment, nextDraftId)
+          if (verdict === 'confirmed') {
+            st.docLoadId += 1
+            st.currentCatalogItem = st.selectedOmwId = st.doc = undefined
+            dispatchChrome(st, { type: 'CLOSE_MODAL' })
+            st.notice = {
+              tone: 'info',
+              headline: 'New service confirmed in JD Edwards',
+              detail: 'Select the saved service from the catalog to continue editing.',
+            }
+            invalidateDeploymentGraph(st)
+            st.cache.invalidate(treeKey('orchestration'))
+            syncCatalogFamilyAfterNavigation(st, client, 'orchestration', onRender)
+          } else {
+            st.notice = undefined
+          }
           onRender()
         }
       }}

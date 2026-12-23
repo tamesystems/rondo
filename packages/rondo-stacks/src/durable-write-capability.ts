@@ -177,7 +177,9 @@ export type StudioLifecycleAction = keyof StudioLifecycleMethods
 type LifecycleMethod = StudioLifecycleMethods[StudioLifecycleAction]
 
 export interface StudioLifecycleTransport {
-  readonly client: Readonly<Record<LifecycleMethod, (...args: never) => Promise<unknown>>>
+  readonly client: Readonly<Record<LifecycleMethod, (...args: never) => Promise<unknown>>> & {
+    readonly supportsDispatchBarrier?: true | undefined
+  }
   /** Built from the same draft as the intent; never persisted. */
   readonly args: readonly unknown[]
   /** True only for errors that prove Studio never received the write. */
@@ -1012,6 +1014,39 @@ function confirmStudioWorkflowReceipt(
   return receipt
 }
 
+const LIFECYCLE_OPTS_IDX = new Map<StudioLifecycleAction, number>([
+  ['saveAs', 0],
+  ['deleteNote', 2],
+  ['publish', 4],
+])
+
+async function dispatchStudioLifecycle(
+  attempt: ClaimedAttempt,
+  prepared: Extract<PreparedStudioExecution, { readonly kind: 'studioLifecycleWrite' }>,
+  onHandoffCommitted: (() => void) | undefined,
+): Promise<DurableWriteExecutionResult> {
+  const { client, args } = prepared.transport
+  const commit = () =>
+    consumeAttemptForDirectTransport(attempt, 'studioLifecycleWrite', onHandoffCommitted)
+  let dispatchArgs = args
+  if (client.supportsDispatchBarrier === true) {
+    const idx = LIFECYCLE_OPTS_IDX.get(prepared.action) ?? 3
+    const next = Array.from({ length: Math.max(args.length, idx + 1) }, (_, i) => args[i])
+    next[idx] = isPlainRecord(next[idx])
+      ? { ...next[idx], beforeSend: commit }
+      : { beforeSend: commit }
+    dispatchArgs = next
+  } else {
+    commit()
+  }
+  const result: unknown = await Reflect.apply(
+    client[lifecycleMethods[prepared.action]],
+    client,
+    dispatchArgs,
+  )
+  return { kind: prepared.kind, result }
+}
+
 async function dispatchStudioIntent(
   attempt: ClaimedAttempt,
   prepared: PreparedStudioExecution,
@@ -1030,6 +1065,9 @@ async function dispatchStudioIntent(
       request,
     )
     return { kind: prepared.kind, receipt }
+  }
+  if (prepared.kind === 'studioLifecycleWrite') {
+    return dispatchStudioLifecycle(attempt, prepared, onHandoffCommitted)
   }
   consumeAttemptForDirectTransport(attempt, prepared.kind, onHandoffCommitted)
   switch (prepared.kind) {
@@ -1061,12 +1099,6 @@ async function dispatchStudioIntent(
     case 'studioDebugStep': {
       const reply = await prepared.transport.dispatchStep(prepared.action)
       return { kind: prepared.kind, reply }
-    }
-    case 'studioLifecycleWrite': {
-      const { client, args } = prepared.transport
-      const method = client[lifecycleMethods[prepared.action]]
-      const result: unknown = await Reflect.apply(method, client, args)
-      return { kind: prepared.kind, result }
     }
     default:
       return assertNever(prepared)

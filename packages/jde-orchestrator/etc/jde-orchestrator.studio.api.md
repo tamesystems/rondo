@@ -516,6 +516,8 @@ export interface StudioImportStageResult {
 // @public
 export interface StudioNoteContext {
     // (undocumented)
+    readonly beforeSend?: (() => void) | undefined;
+    // (undocumented)
     readonly description?: string | undefined;
     // (undocumented)
     readonly name?: string | undefined;
@@ -660,6 +662,8 @@ export type StudioRouteMethod = "GET" | "POST";
 // @public
 export interface StudioSaveAsRequest {
     // (undocumented)
+    readonly beforeSend?: (() => void) | undefined;
+    // (undocumented)
     readonly category?: string | undefined;
     // (undocumented)
     readonly description: string;
@@ -683,6 +687,8 @@ export interface StudioSaveAsRequest {
 
 // @public
 export interface StudioSaveUdoOptions {
+    // (undocumented)
+    readonly beforeSend?: (() => void) | undefined;
     // (undocumented)
     readonly metaData?: Readonly<Record<string, unknown>> | undefined;
     // (undocumented)
@@ -889,9 +895,13 @@ export interface StudioWriteClient {
     // (undocumented)
     getNotes(udoType: StudioUdoType, omwObjectName: string): Promise<readonly StudioUdoNote[]>;
     // (undocumented)
-    requestPublish(udoType: StudioUdoType, doc: OrchestrationDocument, noteToApprover: string, project?: string): Promise<StudioWriteResult>;
+    requestPublish(udoType: StudioUdoType, doc: OrchestrationDocument, noteToApprover: string, project?: string, dispatchOptions?: {
+        readonly beforeSend?: (() => void) | undefined;
+    }): Promise<StudioWriteResult>;
     // (undocumented)
-    reserveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, project?: string): Promise<StudioWriteResult>;
+    reserveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, project?: string, dispatchOptions?: {
+        readonly beforeSend?: (() => void) | undefined;
+    }): Promise<StudioWriteResult>;
     // (undocumented)
     saveAsUdo(request: StudioSaveAsRequest): Promise<StudioWriteResult>;
     // (undocumented)
@@ -900,7 +910,9 @@ export interface StudioWriteClient {
     stageImportFile(fileName: string, uniqueId: string, base64Content: string): Promise<StudioImportStageResult>;
     readonly supportsDispatchBarrier?: true | undefined;
     // (undocumented)
-    unreserveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, project?: string): Promise<StudioWriteResult>;
+    unreserveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, project?: string, dispatchOptions?: {
+        readonly beforeSend?: (() => void) | undefined;
+    }): Promise<StudioWriteResult>;
     // (undocumented)
     updateNote(udoType: StudioUdoType, omwObjectName: string, text: string, context?: StudioNoteContext): Promise<StudioUdoNote>;
 }

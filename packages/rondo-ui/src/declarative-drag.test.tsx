@@ -906,4 +906,81 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
       host.remove()
     },
   )
+
+  it('ignores pointermove, pointerup, and pointercancel from a secondary touch pointerId', async () => {
+    const host = document.createElement('div')
+    const source = document.createElement('button')
+    source.setAttribute('data-drag-id', 'drag-key')
+    host.append(source)
+    document.body.append(host)
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 600, 200))
+    vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 200, 60))
+    const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
+      { id: 'origin', label: 'Origin', move: null, state: () => 'origin' },
+      { id: 'moved', label: 'Moved', move: { id: 'moved' }, state: () => 'moved' },
+    ]
+    const onPreview = vi.fn()
+    const onCommit = vi.fn()
+    const onCancel = vi.fn()
+    const onEnd = vi.fn()
+    const touchEvent = (type: string, x: number, y: number, pointerId: number) =>
+      new PointerEvent(type, {
+        clientX: x,
+        clientY: y,
+        button: 0,
+        pointerId,
+        bubbles: true,
+        cancelable: true,
+      })
+
+    startDeclarativeDrag({
+      event: touchEvent('pointerdown', 50, 30, 1),
+      sourceEl: source,
+      hostEl: host,
+      dragKey: 'drag-key',
+      candidates,
+      sampler: {
+        prepare: () =>
+          Promise.resolve(
+            new Map([
+              ['origin', { x: 50, y: 30 }],
+              ['moved', { x: 350, y: 30 }],
+            ]),
+          ),
+      },
+      dragSpec: d.closest(candidates).withFloating(),
+      onPreview,
+      onCommit,
+      onCancel,
+      onEnd,
+    })
+
+    // Secondary touch (pointerId=2) cannot start, move, cancel, or release the active drag.
+    window.dispatchEvent(touchEvent('pointermove', 350, 30, 2))
+    window.dispatchEvent(touchEvent('pointercancel', 350, 30, 2))
+    window.dispatchEvent(touchEvent('pointerup', 350, 30, 2))
+    expect(onPreview).not.toHaveBeenCalled()
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(onEnd).not.toHaveBeenCalled()
+
+    // Primary touch (pointerId=1) starts drag; secondary touch still ignored mid-drag.
+    window.dispatchEvent(touchEvent('pointermove', 350, 30, 1))
+    await Promise.resolve()
+    window.dispatchEvent(touchEvent('pointermove', 50, 30, 2))
+    window.dispatchEvent(touchEvent('pointercancel', 50, 30, 2))
+    window.dispatchEvent(touchEvent('pointerup', 50, 30, 2))
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(onCancel).not.toHaveBeenCalled()
+
+    // Primary touch (pointerId=1) releases and commits cleanly.
+    window.dispatchEvent(touchEvent('pointerup', 350, 30, 1))
+    expect(onCommit).toHaveBeenCalledTimes(1)
+    expect(onCommit).toHaveBeenCalledWith('moved', { id: 'moved' })
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(80)
+    expectClean(ledger)
+    host.remove()
+  })
 })

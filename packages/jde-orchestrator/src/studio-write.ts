@@ -243,6 +243,7 @@ export interface StudioNoteContext {
   readonly productCode?: string | undefined
   readonly description?: string | undefined
   readonly name?: string | undefined
+  readonly beforeSend?: (() => void) | undefined
 }
 
 /**
@@ -253,6 +254,7 @@ export interface StudioNoteContext {
 export interface StudioSaveUdoOptions {
   readonly tokenProjectName?: string | undefined
   readonly metaData?: Readonly<Record<string, unknown>> | undefined
+  readonly beforeSend?: (() => void) | undefined
 }
 
 /**
@@ -271,6 +273,7 @@ export interface StudioSaveAsRequest {
   readonly tokenProjectName?: string | undefined
   readonly metaData?: Readonly<Record<string, unknown>> | undefined
   readonly doc: OrchestrationDocument
+  readonly beforeSend?: (() => void) | undefined
 }
 
 /**
@@ -332,17 +335,19 @@ export interface StudioWorkflowActionResult {
 export interface StudioWriteClient {
   readonly environment: string
   readonly canWriteInEnvironment: boolean
-  /** True when live workflow dispatch runs `request.beforeSend` synchronously right before `fetch`. */
+  /** True when live workflow and lifecycle writes run `beforeSend` synchronously right before `fetch`. */
   readonly supportsDispatchBarrier?: true | undefined
   reserveUdo(
     udoType: StudioUdoType,
     doc: OrchestrationDocument,
     project?: string,
+    dispatchOptions?: { readonly beforeSend?: (() => void) | undefined },
   ): Promise<StudioWriteResult>
   unreserveUdo(
     udoType: StudioUdoType,
     doc: OrchestrationDocument,
     project?: string,
+    dispatchOptions?: { readonly beforeSend?: (() => void) | undefined },
   ): Promise<StudioWriteResult>
   saveUdo(
     udoType: StudioUdoType,
@@ -356,6 +361,7 @@ export interface StudioWriteClient {
     doc: OrchestrationDocument,
     noteToApprover: string,
     project?: string,
+    dispatchOptions?: { readonly beforeSend?: (() => void) | undefined },
   ): Promise<StudioWriteResult>
   getNotes(udoType: StudioUdoType, omwObjectName: string): Promise<readonly StudioUdoNote[]>
   updateNote(
@@ -702,12 +708,63 @@ function buildStudioWriteHeaders(
   }
 }
 
+function redactStudioSecretText(text: string, secrets?: readonly string[]): string {
+  const ordered = [...new Set((secrets ?? []).filter(Boolean))].sort((a, b) => b.length - a.length)
+  return ordered.reduce(
+    (acc, s) =>
+      acc.replaceAll(s, '[REDACTED]').replaceAll(JSON.stringify(s).slice(1, -1), '[REDACTED]'),
+    text.replace(/(authorization\s*:\s*(?:basic|bearer)\s+)\S+/gi, '$1[REDACTED]'),
+  )
+}
+
+function redactStudioError(cause: unknown, secrets?: readonly string[]): unknown {
+  if (!(cause instanceof Error)) {
+    return cause
+  }
+  const msg = redactStudioSecretText(cause.message, secrets)
+  if (msg === cause.message) {
+    return cause
+  }
+  if (cause instanceof OutcomeUnknownError) {
+    return new OutcomeUnknownError(msg)
+  }
+  return Object.isFrozen(cause)
+    ? new Error(msg)
+    : Object.defineProperty(cause, 'message', { value: msg, configurable: true, writable: true })
+}
+
+function collectOutgoingSecretValues(v: unknown, seen = new WeakSet<object>()): string[] {
+  if (v === null || typeof v !== 'object' || seen.has(v)) {
+    return []
+  }
+  seen.add(v)
+  if (Array.isArray(v)) {
+    return v.flatMap((item) => collectOutgoingSecretValues(item, seen))
+  }
+  const rec = v as Record<string, unknown>
+  const rowSecret = hasMaskFlag(rec) || isSecretKey(propRowKey(rec))
+  const keep = (val: unknown) =>
+    typeof val === 'string' && val.length > 0 && !isMaskedServerSecret(val) ? [val] : []
+  return Object.entries(rec).flatMap(([k, child]) => [
+    ...(isSecretKey(k) || (rowSecret && k === 'value') ? keep(child) : []),
+    ...collectOutgoingSecretValues(child, seen),
+  ])
+}
+
+type StudioPostWrite = (
+  path: string,
+  body: unknown,
+  beforeSend?: () => void,
+  secrets?: readonly string[],
+) => Promise<unknown>
+
 async function dispatchStudioWriteJson(
   origin: string,
   options: StudioWriteClientOptions,
   path: string,
   body: unknown,
   beforeSend?: () => void,
+  redactSecrets?: readonly string[],
 ): Promise<unknown> {
   if (!isAllowedStudioWritePath(path)) {
     throw new Error(`Studio write client refused non-allowlisted path: ${path}`)
@@ -728,10 +785,11 @@ async function dispatchStudioWriteJson(
     if (cause instanceof AisSessionExpiredError) {
       reportExpiry(options, cause, !readingNotes)
     }
-    throw cause
+    throw redactStudioError(cause, redactSecrets)
   }
   if (isPlainRecord(parsed) && readStr(parsed, 'error')) {
-    const message = `Studio reported an error: ${extractAisErrorMessage(parsed) ?? readStr(parsed, 'error')}`
+    const rawDetail = extractAisErrorMessage(parsed) ?? readStr(parsed, 'error')
+    const message = `Studio reported an error: ${redactStudioSecretText(rawDetail, redactSecrets)}`
     throw readingNotes ? new Error(message) : new OutcomeUnknownError(message)
   }
   return parsed
@@ -1498,7 +1556,7 @@ function createStudioNotesAndImportOps(
   origin: string,
   env: string,
   options: StudioWriteClientOptions,
-  postWrite: (path: string, body: unknown) => Promise<unknown>,
+  postWrite: StudioPostWrite,
 ): Pick<
   StudioWriteClient,
   | 'getNotes'
@@ -1511,11 +1569,8 @@ function createStudioNotesAndImportOps(
   const stagedTypesById = new Map<string, ReadonlyMap<string, StudioUdoType>>()
   return {
     async getNotes(udoType, omwObjectName) {
-      const raw = await postWrite(
-        `/jderest/studio/udo/getnotes/${encodeSeg(udoType)}/${encodeSeg(omwObjectName)}`,
-        {},
-      )
-      return parseNotesPayload(raw)
+      const path = `/jderest/studio/udo/getnotes/${encodeSeg(udoType)}/${encodeSeg(omwObjectName)}`
+      return parseNotesPayload(await postWrite(path, {}))
     },
 
     async updateNote(udoType, omwObjectName, text, context = {}) {
@@ -1533,6 +1588,7 @@ function createStudioNotesAndImportOps(
           user: options.session.username,
           tokenProjectName: context.tokenProjectName ?? '',
         },
+        context.beforeSend,
       )
       const rec = confirmAction(reply, omwObjectName, noteSequence)
       const note = parseSingleNoteItem(rec, 0)
@@ -1557,6 +1613,7 @@ function createStudioNotesAndImportOps(
           user: options.session.username,
           tokenProjectName: context?.tokenProjectName ?? '',
         },
+        context?.beforeSend,
       )
       confirmAction(reply, omwObjectName, noteSequence)
     },
@@ -1653,10 +1710,10 @@ function createStudioNotesAndImportOps(
 function createStudioReserveOps(
   env: string,
   options: StudioWriteClientOptions,
-  postWrite: (path: string, body: unknown) => Promise<unknown>,
+  postWrite: StudioPostWrite,
 ): Pick<StudioWriteClient, 'reserveUdo' | 'unreserveUdo' | 'requestPublish'> {
   return {
-    async reserveUdo(udoType, doc, project) {
+    async reserveUdo(udoType, doc, project, dispatchOptions) {
       assertWriteEnvironmentAllowed(env, options.policy)
       await assertActionAuthority(options.readClient, udoType, 'reserve')
       const reply = await postWrite(
@@ -1668,6 +1725,7 @@ function createStudioReserveOps(
           user: options.session.username,
           ...(project ? { tokenProjectName: project } : {}),
         },
+        dispatchOptions?.beforeSend,
       )
       confirmAction(reply, doc.omwObjectName, 'reserved')
       return {
@@ -1678,7 +1736,7 @@ function createStudioReserveOps(
       }
     },
 
-    async unreserveUdo(udoType, doc, project) {
+    async unreserveUdo(udoType, doc, project, dispatchOptions) {
       assertWriteEnvironmentAllowed(env, options.policy)
       await assertActionAuthority(options.readClient, udoType, 'reserve')
       const reply = await postWrite(
@@ -1690,6 +1748,7 @@ function createStudioReserveOps(
           user: options.session.username,
           ...(project ? { tokenProjectName: project } : {}),
         },
+        dispatchOptions?.beforeSend,
       )
       confirmAction(reply, doc.omwObjectName, 'personal')
       return {
@@ -1700,7 +1759,7 @@ function createStudioReserveOps(
       }
     },
 
-    async requestPublish(udoType, doc, noteToApprover, project) {
+    async requestPublish(udoType, doc, noteToApprover, project, dispatchOptions) {
       assertWriteEnvironmentAllowed(env, options.policy)
       await assertActionAuthority(options.readClient, udoType, 'publish')
       await assertPreSaveFingerprint(options.readClient, udoType, doc)
@@ -1714,6 +1773,7 @@ function createStudioReserveOps(
           noteToApprover,
           ...(project ? { tokenProjectName: project } : {}),
         },
+        dispatchOptions?.beforeSend,
       )
       confirmAction(reply, doc.omwObjectName, 'pendingApproval')
       return {
@@ -1738,8 +1798,8 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
   }).replace(/\/(?:jderest)?$/i, '')
   const env = options.session.environment
   const canWrite = isWriteAllowedEnvironment(env, options.policy)
-  const postWrite = (path: string, body: unknown, beforeSend?: () => void) =>
-    dispatchStudioWriteJson(origin, options, path, body, beforeSend)
+  const postWrite: StudioPostWrite = (path, body, beforeSend, secrets) =>
+    dispatchStudioWriteJson(origin, options, path, body, beforeSend, secrets)
 
   return {
     environment: env,
@@ -1759,14 +1819,21 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
         const serverBaseline = await assertPreSaveFingerprint(options.readClient, udoType, doc)
         assertOutgoingMetaDataSafe(udoType, serialized, serverBaseline)
       }
-      const raw = await postWrite(`/jderest/studio/udo/save/${encodeSeg(udoType)}`, {
-        omwObjectName: doc.omwObjectName,
-        ...envelope,
-        subType: subType ?? '',
-        user: options.session.username,
-        tokenProjectName: saveOptions?.tokenProjectName ?? '',
-        metaData: JSON.stringify(serialized),
-      })
+      const redactSecrets =
+        udoType === 'CONNECTIONS' ? collectOutgoingSecretValues(serialized) : undefined
+      const raw = await postWrite(
+        `/jderest/studio/udo/save/${encodeSeg(udoType)}`,
+        {
+          omwObjectName: doc.omwObjectName,
+          ...envelope,
+          subType: subType ?? '',
+          user: options.session.username,
+          tokenProjectName: saveOptions?.tokenProjectName ?? '',
+          metaData: JSON.stringify(serialized),
+        },
+        saveOptions?.beforeSend,
+        redactSecrets,
+      )
       const savedId = confirmedSaveId(raw, udoType, doc)
       return {
         omwObjectName: savedId,
@@ -1808,6 +1875,7 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
           tokenProjectName: request.tokenProjectName ?? '',
           metaData: JSON.stringify(serialized),
         },
+        request.beforeSend,
       )
       const newId = confirmedSaveId(raw, request.udoType, updatedDoc, request.sourceOmwObjectName)
       return {

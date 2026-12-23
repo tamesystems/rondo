@@ -1694,4 +1694,101 @@ describe('Outgoing metadata masked-placeholder safety guard (A10-3b)', () => {
       }),
     ).rejects.toThrow(/Refused to save CONNECTIONS metadata/)
   })
+
+  it('A14-5: runs saveUdo beforeSend after authority and baseline reads and blocks the POST when revoked', async () => {
+    const baseline = { name: 'ORCH_SaveBarrier', orchestrationSteps: [] }
+    const doc = parseOrchestrationMetadata(baseline, {
+      omwObjectName: 'ORCH_BARRIER_1',
+      name: 'ORCH_SaveBarrier',
+      productCode: '55',
+      lifecycle: 'personal',
+    })
+    const events: string[] = []
+    const fetchSpy = vi.fn(async () => {
+      events.push('post')
+      return Response.json({ success: true, omwObjectName: 'ORCH_BARRIER_1' })
+    })
+    const readClient = {
+      ...reader,
+      getActionSecurity: vi.fn(async () => {
+        events.push('authority')
+        return reader.getActionSecurity('ORCH')
+      }),
+      getSingleUdo: vi.fn(async () => {
+        events.push('baseline')
+        return {
+          udoType: 'ORCH' as const,
+          omwObjectName: 'ORCH_BARRIER_1',
+          name: 'ORCH_SaveBarrier',
+          description: '',
+          productCode: '55',
+          lifecycle: 'personal' as const,
+          metaData: baseline,
+          rawEnvelope: {},
+        }
+      }),
+    }
+    const client = writer(fetchSpy, { readClient })
+    await expect(
+      client.saveUdo('ORCH', doc, undefined, {
+        beforeSend: () => {
+          events.push('beforeSend')
+          throw new Error('Ticket switched during baseline read')
+        },
+      }),
+    ).rejects.toThrow('Ticket switched during baseline read')
+    expect(events).toEqual(['authority', 'baseline', 'beforeSend'])
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('A14-7: redacts echoed connection secrets and Authorization headers from Studio write errors', async () => {
+    const serverMeta = {
+      name: 'CONN_Echo',
+      endpoint: 'https://api.example.com',
+      password: { value: '********', isMasked: true },
+    }
+    const outgoingMeta = {
+      name: 'CONN_Echo',
+      endpoint: 'https://api.example.com',
+      password: 'top-secret-password-99',
+    }
+    const doc = parseOrchestrationMetadata(serverMeta, {
+      omwObjectName: 'CONN_ECHO_1',
+      name: 'CONN_Echo',
+      productCode: '55',
+      lifecycle: 'personal',
+    })
+    const readClient = {
+      ...reader,
+      getSingleUdo: vi.fn(async () => ({
+        udoType: 'CONNECTIONS' as const,
+        omwObjectName: 'CONN_ECHO_1',
+        name: 'CONN_Echo',
+        description: '',
+        productCode: '55',
+        lifecycle: 'personal' as const,
+        metaData: serverMeta,
+        rawEnvelope: {},
+      })),
+    }
+    const client = writer(
+      async () =>
+        Response.json({
+          error:
+            'Rejected payload password=top-secret-password-99 Authorization: Basic dXNlcjp0b3Atc2VjcmV0',
+        }),
+      { readClient },
+    )
+    let caught: unknown
+    try {
+      await client.saveUdo('CONNECTIONS', doc, 'CONNECTION', { metaData: outgoingMeta })
+    } catch (err: unknown) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(OutcomeUnknownError)
+    const message = (caught as Error).message
+    expect(message).not.toContain('top-secret-password-99')
+    expect(message).not.toContain('dXNlcjp0b3Atc2VjcmV0')
+    expect(message).toContain('[REDACTED]')
+  })
 })

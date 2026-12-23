@@ -1,5 +1,6 @@
 import {
   AttemptConflictError,
+  attestAttempt,
   CheckpointWriteError,
   createCasKeyValueJournalStore,
   isBlockingStatus,
@@ -177,11 +178,26 @@ export async function assertNoTransitionStudioClaim(
   }
 }
 
-function isUnresolvedRecord(record: JournalRecord | null): record is JournalRecord {
-  return record !== null && (record.status === 'pending' || record.status === 'uncertain')
+export type StudioBlankCreationScopeInput = Omit<
+  StudioScopeKeyInput,
+  'kind' | 'targetId' | 'detail'
+> & { readonly udoType: string }
+
+/** Single stable durable scope key for blank UDO creation per connection and family. */
+export function studioBlankCreationScopeKey(input: StudioBlankCreationScopeInput): string {
+  return studioScopeKey({
+    ...input,
+    kind: 'studioLifecycleWrite',
+    targetId: 'new:',
+    detail: input.udoType,
+  })
 }
 
-/** Reads an unresolved (`pending` or `uncertain`) Studio claim at `scopeKey`, if any. */
+function isUnresolvedRecord(record: JournalRecord | null): record is JournalRecord {
+  return record !== null && isBlockingStatus(record.status)
+}
+
+/** Reads an unresolved (`pending`, `uncertain`, or `quarantined`) Studio claim at `scopeKey`. */
 export async function inspectStudioUnresolvedClaim(
   store: JournalReader,
   scopeKey: string,
@@ -198,7 +214,7 @@ export async function inspectStudioUnresolvedClaim(
   return isUnresolvedRecord(fallbackRecord) ? fallbackRecord : undefined
 }
 
-/** Lists unresolved (`pending` or `uncertain`) Studio claims matching `scopePrefix`. */
+/** Lists unresolved (`pending`, `uncertain`, or `quarantined`) Studio claims matching `scopePrefix`. */
 export async function listUnresolvedStudioClaims(
   store: JournalReader,
   scopePrefix = '["studio-v1",',
@@ -215,7 +231,22 @@ export async function listUnresolvedStudioClaims(
   return [...primaryRows, ...fallbackRows]
 }
 
-/** Explicitly reconciles an unresolved Studio claim after operator verification in JD Edwards. */
+/** Finds any blocking blank-creation claim for the connection and UDO family. */
+export async function inspectStudioBlankCreationClaim(
+  store: JournalReader,
+  input: StudioBlankCreationScopeInput,
+): Promise<JournalRecord | undefined> {
+  const scopeKey = studioBlankCreationScopeKey(input)
+  const direct = await inspectStudioUnresolvedClaim(store, scopeKey)
+  if (direct !== undefined) {
+    return direct
+  }
+  const prefix = scopeKey.slice(0, scopeKey.indexOf('"new:') + '"new:'.length)
+  const suffix = `,${JSON.stringify(input.udoType.trim())}]`
+  return (await listUnresolvedStudioClaims(store, prefix)).find((r) => r.scopeKey.endsWith(suffix))
+}
+
+/** Explicitly reconciles an unresolved or quarantined Studio claim after operator verification in JD Edwards. */
 export async function reconcileStudioDurableClaim(options: {
   readonly store: JournalStore
   readonly scopeKey: string
@@ -237,6 +268,20 @@ export async function reconcileStudioDurableClaim(options: {
   }
   if ((options.attemptId ?? record.attemptId) !== record.attemptId) {
     return false
+  }
+  if (record.status === 'quarantined') {
+    return (
+      await attestAttempt({
+        store: targetStore,
+        token: {
+          scopeKey: options.scopeKey,
+          attemptId: record.attemptId,
+          revision: record.revision,
+        },
+        verdict: 'discard-quarantined',
+        message: options.message,
+      })
+    ).released
   }
   const result = await reconcileAttempt({
     store: targetStore,

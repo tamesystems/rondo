@@ -362,6 +362,55 @@ describe('<OrchestratorStudio />', () => {
     expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
   })
 
+  it('A14-6: two blank tabs contend on one stable creation scope and confirming "It posted" does not re-arm Save', async () => {
+    const tabA = await mountCatalog()
+    const tabB = await mountCatalog()
+    const journalStore = resolveStudioDurableJournalStore()!
+    const inFlightA = Promise.withResolvers<unknown>()
+    tabA.saveUdo.mockReturnValueOnce(inFlightA.promise as never)
+
+    // Both tabs open + New and prepare different names.
+    clickExact(tabA.container, '+ New')
+    clickExact(tabB.container, '+ New')
+    await flushMicrotasks()
+    const nameA = tabA.container.querySelector<HTMLInputElement>('#orch-new-name')!
+    nameA.value = 'ZZ_DV_TabA'
+    nameA.dispatchEvent(new Event('input', { bubbles: true }))
+    const nameB = tabB.container.querySelector<HTMLInputElement>('#orch-new-name')!
+    nameB.value = 'ZZ_DV_TabB'
+    nameB.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushMicrotasks()
+
+    // Tab A starts saving -> holds the single stable blank-creation scope.
+    clickExact(tabA.container, 'Save to Studio')
+    await flushMicrotasks()
+    expect(tabA.saveUdo).toHaveBeenCalledTimes(1)
+
+    // Tab B tries to save concurrently -> blocked on the same scope with 0 dispatches.
+    clickExact(tabB.container, 'Save to Studio')
+    await flushMicrotasks()
+    expect(tabB.saveUdo).toHaveBeenCalledTimes(0)
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(1)
+
+    // Tab A's save fails unconfirmed -> operator confirms "change applied" in LifecycleModal.
+    inFlightA.reject(new Error('Gateway timeout'))
+    await flushMicrotasks()
+    clickExact(tabA.container, 'Lifecycle and publishing')
+    await flushMicrotasks()
+    clickExact(tabA.container, 'I checked JD Edwards: change applied')
+    await flushMicrotasks()
+
+    // Claim is cleared, blank draft is closed cleanly, and Save to Studio is NOT re-armed.
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
+    expect(tabA.container.textContent).toContain('New service confirmed in JD Edwards')
+    expect(findExact(tabA.container, 'Save to Studio')).toBeUndefined()
+    expect(tabA.saveUdo).toHaveBeenCalledTimes(1)
+    tabA.root.dispose()
+    tabA.container.remove()
+    tabB.root.dispose()
+    tabB.container.remove()
+  })
+
   it.each<[string, boolean, boolean, boolean]>([
     ['JDV920', false, true, true],
     ['JDV920', true, false, true],
