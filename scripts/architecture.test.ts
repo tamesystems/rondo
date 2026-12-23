@@ -4692,32 +4692,6 @@ function isTestingModuleSpecifier(specifier: string): boolean {
   )
 }
 
-function walkAstSkippingExcluded(
-  node: unknown,
-  shouldSkip: (entry: EstreeNode) => boolean,
-  visit: (entry: EstreeNode) => void,
-): void {
-  if (Array.isArray(node)) {
-    for (let i = 0; i < node.length; i += 1) {
-      walkAstSkippingExcluded(node[i], shouldSkip, visit)
-    }
-    return
-  }
-  if (!isEstreeNode(node) || shouldSkip(node)) {
-    return
-  }
-  visit(node)
-  for (const key in node) {
-    if (key === 'type' || key === 'start' || key === 'end') {
-      continue
-    }
-    const value = node[key]
-    if (typeof value === 'object' && value !== null) {
-      walkAstSkippingExcluded(value, shouldSkip, visit)
-    }
-  }
-}
-
 function isBooleanLiteral(node: EstreeNode, expected: boolean): boolean {
   const expr = unwrapExpression(node)
   return expr.type === 'Literal' && expr.value === expected
@@ -5049,13 +5023,7 @@ function noDefaultedPortViolations(
   }
   const failures: string[] = []
   collectNoDefaultedPortImportViolations(file, sourceText, program, failures)
-  // Temporarily skip ONLY `function createMemoryStackRuntimeEnv` in `bulk-recovery.ts`
-  // until the isolated user-tier commit `r8-p1-u1` deletes it from `bulk-recovery.ts`.
-  const shouldSkip = (node: EstreeNode): boolean =>
-    file === 'packages/rondo-stacks/src/bulk-recovery.ts' &&
-    node.type === 'FunctionDeclaration' &&
-    readIdentifierName(node.id) === 'createMemoryStackRuntimeEnv'
-  walkAstSkippingExcluded(program, shouldSkip, (node) => {
+  walkAstNodes(program, (node) => {
     checkNoDefaultedPortNode(file, sourceText, node, failures)
   })
   checkResolveCatalogJournalFallback(file, sourceText, program, failures)
@@ -5087,10 +5055,6 @@ function collectReachableImportViolations(
   }
 }
 
-function isAllowedTemporaryCoreReexport(modFile: string, name: string): boolean {
-  return modFile === 'packages/rondo-stacks/src/core.ts' && name === 'createMemoryStackRuntimeEnv'
-}
-
 function collectReachableReexportViolations(
   modFile: string,
   sourceText: string,
@@ -5106,11 +5070,7 @@ function collectReachableReexportViolations(
       continue
     }
     const name = readIdentifierName(spec.local) ?? readIdentifierName(spec.exported)
-    if (
-      name !== undefined &&
-      R8_P1_FORBIDDEN_MEMORY_CONSTRUCTORS.has(name) &&
-      !isAllowedTemporaryCoreReexport(modFile, name)
-    ) {
+    if (name !== undefined && R8_P1_FORBIDDEN_MEMORY_CONSTRUCTORS.has(name)) {
       findings.push(
         `${modFile}:${nodeLine(sourceText, stmt)}: re-exports forbidden memory helper "${name}"`,
       )
@@ -5302,6 +5262,34 @@ it('enforces R8-P1 no-defaulted-port Oxc AST gate across safety-critical write, 
       expect.stringMatching(/forbids defaulting "allowBestEffortMutations" to true/),
     ]),
   )
+
+  // Negative control 4: retired createMemoryStackRuntimeEnv exemptions in bulk-recovery.ts and core.ts are now caught
+  expect(
+    noDefaultedPortViolations(
+      'packages/rondo-stacks/src/bulk-recovery.ts',
+      'export function createMemoryStackRuntimeEnv() { return createMemoryJournalStore() }',
+    ),
+  ).toEqual([
+    expect.stringMatching(
+      /forbids declaring memory port constructor "createMemoryStackRuntimeEnv"/,
+    ),
+    expect.stringMatching(/forbids calling memory port constructor "createMemoryJournalStore"/),
+  ])
+  const syntheticCoreSource = "export { createMemoryStackRuntimeEnv } from './testing.ts'"
+  const syntheticCoreProgram = parseModuleAst(
+    'packages/rondo-stacks/src/core.ts',
+    syntheticCoreSource,
+  ).program
+  expect(syntheticCoreProgram).toBeDefined()
+  expect(
+    collectReachableModuleAstFindings(
+      'packages/rondo-stacks/src/core.ts',
+      syntheticCoreSource,
+      syntheticCoreProgram!,
+    ),
+  ).toEqual([
+    expect.stringMatching(/re-exports forbidden memory helper "createMemoryStackRuntimeEnv"/),
+  ])
 
   // Positive control: fail-closed explicit port wiring passes cleanly
   expect(
