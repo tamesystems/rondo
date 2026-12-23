@@ -5,8 +5,6 @@ import {
   analyzeJdeGroovyScript,
   analyzeOrchestrationGraph,
   compareEnvironmentClosure,
-  createOfflineStudioClient,
-  createOfflineTargetEnvClient,
   parseComponentDocument,
   parseOrchestrationMetadata,
   simulateLogicExtension,
@@ -15,17 +13,33 @@ import {
   verifyOrchestratorWorkspace,
   type GitUdoRecord,
   type LogicExtensionDoc,
-  type StudioComponentId,
+  type StudioReadClient,
 } from '../packages/rondo-orchestrator/src/core.ts'
+import {
+  createRedactor,
+  localStamp,
+  openStudio,
+  readCatalog,
+  type Redactor,
+  type StudioConnection,
+  type StudioRuntime,
+} from './studio-connection.ts'
 
 // Zero-dependency local MCP server (JSON-RPC 2.0 over stdio) for JD Edwards Orchestrator Studio.
 // Run with `pnpm run mcp:orchestrator` or point any coding agent at `node scripts/mcp-orchestrator.ts`.
+// Studio tools read live AIS (E1_STUDIO_* or AIS_* settings) unless sample data is asked for with
+// `sample: true`, `--sample` or `RONDO_ORCH_SAMPLE=1`. Every tool reply carries its provenance.
 
 export interface OrchestratorMcpRequest {
   readonly jsonrpc?: string | undefined
   readonly id?: string | number | null | undefined
   readonly method: string
   readonly params?: Record<string, unknown> | undefined
+}
+
+export interface OrchestratorMcpOptions extends StudioRuntime {
+  /** Server-wide sample mode (`--sample`); a call's `sample` argument takes precedence. */
+  readonly sample?: boolean | undefined
 }
 
 export interface OrchestratorMcpResponse {
@@ -35,10 +49,15 @@ export interface OrchestratorMcpResponse {
   readonly error?: { readonly code: number; readonly message: string } | undefined
 }
 
+const SAMPLE_PROPERTY = {
+  type: 'boolean',
+  description: 'Use built-in sample data instead of the live Studio connection.',
+} as const
+
 const TOOLS = [
   {
     name: 'orch_list_catalog',
-    description: 'Lists JD Edwards UDOs in the connected or offline Orchestrator Studio catalog.',
+    description: 'Lists JD Edwards UDOs in the live or sample Orchestrator Studio catalog.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -46,6 +65,7 @@ const TOOLS = [
           type: 'string',
           description: 'Optional UDO family (e.g. orchestration, logic_extension, custom_request).',
         },
+        sample: SAMPLE_PROPERTY,
       },
     },
   },
@@ -91,13 +111,14 @@ const TOOLS = [
   {
     name: 'orch_compare_envs',
     description:
-      'Compares a UDO and its recursive dependency closure between JDV920 and JPY920/JPD920.',
+      'Compares a UDO and its recursive dependency closure between the connected environment and JPY920/JPD920.',
     inputSchema: {
       type: 'object',
       required: ['rootOmwObjectName'],
       properties: {
         rootOmwObjectName: { type: 'string' },
         targetEnv: { type: 'string', enum: ['JPY920', 'JPD920'] },
+        sample: SAMPLE_PROPERTY,
       },
     },
   },
@@ -108,14 +129,14 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       required: ['prompt'],
-      properties: { prompt: { type: 'string' } },
+      properties: { prompt: { type: 'string' }, sample: SAMPLE_PROPERTY },
     },
   },
   {
     name: 'orch_verify_workspace',
     description:
       'Runs the 4-stage PR Quality Gate (XState graph, Groovy safety, LEX simulation, Stack drift) over all loaded UDOs.',
-    inputSchema: { type: 'object', properties: {} },
+    inputSchema: { type: 'object', properties: { sample: SAMPLE_PROPERTY } },
   },
 ] as const
 
@@ -131,87 +152,205 @@ function okText(payload: unknown, isError = false) {
   }
 }
 
-type McpToolHandler = (args: Record<string, unknown>) => Promise<unknown>
+type ToolPayload = object
 
-const TOOL_HANDLERS: Readonly<Record<string, McpToolHandler>> = {
-  async orch_list_catalog(args) {
-    const client = createOfflineStudioClient()
-    const compId = (
-      typeof args['componentId'] === 'string' ? args['componentId'] : 'orchestration'
-    ) as StudioComponentId
-    return okText(await client.listComponentTree(compId))
-  },
-  async orch_analyze_graph(args) {
+/** Tools that only analyze their arguments: no connection, no credentials. */
+const LOCAL_TOOLS: Readonly<Record<string, (args: Record<string, unknown>) => ToolPayload>> = {
+  orch_analyze_graph(args) {
     const meta = (args['metaData'] ?? {}) as Record<string, unknown>
     const omw = typeof args['omwObjectName'] === 'string' ? args['omwObjectName'] : 'ORCH_MCP'
     const doc = parseOrchestrationMetadata(meta, { omwObjectName: omw })
     const analysis = analyzeOrchestrationGraph(doc)
-    return okText({
+    return {
       name: doc.name,
       isAcyclic: analysis.isAcyclic,
       cycleCount: analysis.cycleCount,
       unreachableStepIds: analysis.unreachableStepIds,
       executionPaths: analysis.executionScenarios.length,
       mermaidFlowchart: analysis.mermaidFlowchart,
-    })
+    }
   },
-  async orch_lint_groovy(args) {
+  orch_lint_groovy(args) {
     const script = typeof args['script'] === 'string' ? args['script'] : ''
     const mode = args['mode'] === 'rule' ? 'rule' : 'custom_request'
-    return okText(analyzeJdeGroovyScript(script, mode))
+    return analyzeJdeGroovyScript(script, mode)
   },
-  async orch_simulate_lex(args) {
+  orch_simulate_lex(args) {
     const meta = (args['metaData'] ?? {}) as Record<string, unknown>
     const parsed = parseComponentDocument('logic_extension', meta, 'LEX_MCP')
     if (!parsed || parsed.kind !== 'logic_extension') {
-      return okText('Invalid Logic Extension metadata.', true)
+      throw new Error('Invalid Logic Extension metadata.')
     }
     const inputs = (args['inputs'] ?? {}) as Record<string, unknown>
-    return okText(simulateLogicExtension(parsed as LogicExtensionDoc, inputs))
-  },
-  async orch_compare_envs(args) {
-    const client = createOfflineStudioClient()
-    const omw =
-      typeof args['rootOmwObjectName'] === 'string' ? args['rootOmwObjectName'] : 'ORCH_260101001'
-    const targetEnv = args['targetEnv'] === 'JPD920' ? 'JPD920' : 'JPY920'
-    return okText(
-      await compareEnvironmentClosure({
-        sourceClient: client,
-        targetClient: createOfflineTargetEnvClient(targetEnv),
-        rootUdoType: 'ORCH',
-        rootOmwObjectName: omw,
-      }),
-    )
-  },
-  async orch_synthesize_blueprint(args) {
-    const client = createOfflineStudioClient()
-    const prompt = typeof args['prompt'] === 'string' ? args['prompt'] : ''
-    return okText(await synthesizeOrchestrationBlueprint(prompt, client))
-  },
-  async orch_verify_workspace() {
-    const client = createOfflineStudioClient()
-    const records: GitUdoRecord[] = []
-    for (const desc of STUDIO_COMPONENTS) {
-      const items = await client.listComponentTree(desc.id)
-      for (const item of items) {
-        const single = await client.getSingleUdo(item.udoType, item.omwObjectName)
-        records.push({ componentId: desc.id, udo: single })
-      }
-    }
-    return okText(verifyOrchestratorWorkspace({ records }))
+    return simulateLogicExtension(parsed as LogicExtensionDoc, inputs)
   },
 }
 
-async function runToolCall(name: string, args: Record<string, unknown>): Promise<unknown> {
-  const handler = TOOL_HANDLERS[name]
-  if (!handler) {
-    return okText(`Unknown tool "${name}".`, true)
+interface StudioCall {
+  readonly args: Record<string, unknown>
+  readonly studio: StudioConnection
+  readonly runtime: StudioRuntime
+  readonly redactor: Redactor
+}
+
+interface StudioReply {
+  readonly payload: ToolPayload
+  readonly isError?: boolean
+}
+
+/** Makes the reads the blueprint synthesizer tolerates visible to the caller. */
+function recordReadFailures(client: StudioReadClient, failures: unknown[]): StudioReadClient {
+  const record = <T>(read: Promise<T>): Promise<T> =>
+    read.catch((caught: unknown) => {
+      failures.push(caught)
+      throw caught
+    })
+  return {
+    ...client,
+    getTableOrViewSchema: (table) => record(client.getTableOrViewSchema(table)),
+    getApplicationForms: (app) => record(client.getApplicationForms(app)),
+    getFormSpecs: (form, version, mode) => record(client.getFormSpecs(form, version, mode)),
   }
-  return handler(args)
+}
+
+function parseCompareArgs(args: Record<string, unknown>) {
+  const root = args['rootOmwObjectName']
+  if (typeof root !== 'string' || root.trim() === '') {
+    throw new Error('rootOmwObjectName is required.')
+  }
+  const targetEnv = args['targetEnv'] ?? 'JPY920'
+  if (targetEnv !== 'JPY920' && targetEnv !== 'JPD920') {
+    throw new Error('targetEnv must be JPY920 or JPD920.')
+  }
+  return { root, targetEnv: targetEnv as 'JPY920' | 'JPD920' }
+}
+
+const STUDIO_TOOLS: Readonly<Record<string, (call: StudioCall) => Promise<StudioReply>>> = {
+  async orch_list_catalog({ args, studio }) {
+    const wanted = args['componentId'] ?? 'orchestration'
+    const family = STUDIO_COMPONENTS.find((desc) => desc.id === wanted)
+    if (!family) {
+      throw new Error(`Unknown componentId ${JSON.stringify(wanted)}.`)
+    }
+    const { trees, coverage, complete } = await readCatalog(studio.client, [family.id])
+    const items = trees.flatMap((tree) => tree.items)
+    return { payload: { items, coverage }, isError: !complete }
+  },
+  async orch_compare_envs({ args, studio, runtime, redactor }) {
+    const { root, targetEnv } = parseCompareArgs(args)
+    const sample = studio.provenance === 'sample'
+    const target = await openStudio({ sample, runtime, redactor, targetEnvironment: targetEnv })
+    try {
+      const comparison = await compareEnvironmentClosure({
+        sourceClient: studio.client,
+        targetClient: target.client,
+        rootUdoType: 'ORCH',
+        rootOmwObjectName: root,
+      })
+      return { payload: { ...comparison, targetConnection: target.connection } }
+    } finally {
+      await target.disconnect()
+    }
+  },
+  async orch_synthesize_blueprint({ args, studio }) {
+    const prompt = typeof args['prompt'] === 'string' ? args['prompt'] : ''
+    const failures: unknown[] = []
+    const client = recordReadFailures(studio.client, failures)
+    const blueprint = await synthesizeOrchestrationBlueprint(prompt, client)
+    if (failures.length > 0) {
+      throw failures[0]
+    }
+    return { payload: blueprint }
+  },
+  async orch_verify_workspace({ studio }) {
+    const families = STUDIO_COMPONENTS.map((desc) => desc.id)
+    const { trees, coverage, complete } = await readCatalog(studio.client, families)
+    const records: GitUdoRecord[] = []
+    for (const { componentId, items } of trees) {
+      for (const item of items) {
+        const udo = await studio.client.getSingleUdo(item.udoType, item.omwObjectName)
+        records.push({ componentId, udo })
+      }
+    }
+    const report = verifyOrchestratorWorkspace({ records })
+    return { payload: { ...report, ok: report.ok && complete, coverage }, isError: !complete }
+  },
+}
+
+function resolveSample(args: Record<string, unknown>, options: OrchestratorMcpOptions): boolean {
+  const asked = args['sample']
+  if (asked === undefined) {
+    return options.sample === true || options.env['RONDO_ORCH_SAMPLE'] === '1'
+  }
+  if (typeof asked !== 'boolean') {
+    throw new Error('sample must be true or false.')
+  }
+  return asked
+}
+
+async function runStudioTool(
+  handler: (call: StudioCall) => Promise<StudioReply>,
+  args: Record<string, unknown>,
+  options: OrchestratorMcpOptions,
+): Promise<unknown> {
+  const redactor = createRedactor()
+  let sample = false
+  let studio: StudioConnection
+  try {
+    sample = resolveSample(args, options)
+    studio = await openStudio({ sample, runtime: options, redactor })
+  } catch (caught: unknown) {
+    const provenance = sample ? 'sample' : 'live'
+    return okText({ error: redactor.message(caught), provenance }, true)
+  }
+  const reply = await handler({ args, studio, runtime: options, redactor }).catch(
+    (caught: unknown): StudioReply => ({
+      payload: { error: redactor.message(caught) },
+      isError: true,
+    }),
+  )
+  const disconnectError = await studio.disconnect().then(
+    () => undefined,
+    (caught: unknown) => redactor.message(caught),
+  )
+  const { provenance, connection } = studio
+  return okText(
+    { ...reply.payload, provenance, connection, disconnectError },
+    reply.isError === true || disconnectError !== undefined,
+  )
+}
+
+function runLocalTool(
+  handler: (args: Record<string, unknown>) => ToolPayload,
+  args: Record<string, unknown>,
+): unknown {
+  const stamp = localStamp('local-input')
+  try {
+    return okText({ ...handler(args), ...stamp })
+  } catch (caught: unknown) {
+    return okText({ error: createRedactor().message(caught), ...stamp }, true)
+  }
+}
+
+async function runToolCall(
+  name: string,
+  args: Record<string, unknown>,
+  options: OrchestratorMcpOptions,
+): Promise<unknown> {
+  const local = LOCAL_TOOLS[name]
+  if (local) {
+    return runLocalTool(local, args)
+  }
+  const studio = STUDIO_TOOLS[name]
+  if (studio) {
+    return runStudioTool(studio, args, options)
+  }
+  return okText({ error: `Unknown tool "${name}".`, ...localStamp('local-input') }, true)
 }
 
 export async function handleOrchestratorMcpRequest(
   req: OrchestratorMcpRequest,
+  options: OrchestratorMcpOptions = { env: process.env },
 ): Promise<OrchestratorMcpResponse> {
   const id = req.id ?? null
   try {
@@ -236,7 +375,7 @@ export async function handleOrchestratorMcpRequest(
         params['arguments'] && typeof params['arguments'] === 'object'
           ? (params['arguments'] as Record<string, unknown>)
           : {}
-      return { jsonrpc: '2.0', id, result: await runToolCall(name, args) }
+      return { jsonrpc: '2.0', id, result: await runToolCall(name, args, options) }
     }
     return {
       jsonrpc: '2.0',
@@ -253,6 +392,7 @@ export async function handleOrchestratorMcpRequest(
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const options = { env: process.env, sample: process.argv.includes('--sample') }
   const rl = createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY })
   rl.on('line', (line) => {
     const trimmed = line.trim()
@@ -262,7 +402,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     void (async () => {
       try {
         const req = JSON.parse(trimmed) as OrchestratorMcpRequest
-        const res = await handleOrchestratorMcpRequest(req)
+        const res = await handleOrchestratorMcpRequest(req, options)
         process.stdout.write(`${JSON.stringify(res)}\n`)
       } catch (caught: unknown) {
         const errRes: OrchestratorMcpResponse = {

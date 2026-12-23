@@ -1335,6 +1335,22 @@
       "evidence": {
         "tests": [
           {
+            "file": "scripts/orch-cli.test.ts",
+            "name": "stamps pull and diff with sample provenance and per-family coverage"
+          },
+          {
+            "file": "scripts/orch-cli.test.ts",
+            "name": "reports a failed read as unknown, never as a new local UDO"
+          },
+          {
+            "file": "scripts/mcp-orchestrator.test.ts",
+            "name": "never passes verification over a family it could not read"
+          },
+          {
+            "file": "scripts/mcp-orchestrator.test.ts",
+            "name": "compares against a live target environment, not sample data"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
             "name": "keeps successful families visible when a global catalog read is denied"
           },
@@ -3060,6 +3076,18 @@
       "title": "Secrets stay where they belong",
       "evidence": {
         "tests": [
+          {
+            "file": "scripts/orch-cli.test.ts",
+            "name": "redacts the password from a sign-in failure"
+          },
+          {
+            "file": "scripts/orch-cli.test.ts",
+            "name": "redacts the session token from a failed pull and still signs out"
+          },
+          {
+            "file": "scripts/mcp-orchestrator.test.ts",
+            "name": "redacts the password from a sign-in failure"
+          },
           {
             "file": "packages/jde-orchestrator/src/studio.test.ts",
             "name": "reports rejected client reads without including sensitive error text"

@@ -87,7 +87,7 @@ describe('World-Class Orchestrator Studio — Env Compare, AI Architect & MCP Se
     const verify = await handleOrchestratorMcpRequest({
       id: 4,
       method: 'tools/call',
-      params: { name: 'orch_verify_workspace', arguments: {} },
+      params: { name: 'orch_verify_workspace', arguments: { sample: true } },
     })
     const verifyText =
       (verify.result as { content: readonly { text: string }[] }).content[0]?.text ?? ''

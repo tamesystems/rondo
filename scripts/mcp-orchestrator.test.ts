@@ -1,0 +1,283 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import { handleOrchestratorMcpRequest } from './mcp-orchestrator.ts'
+
+const PASSWORD = 'pw-"quoted"-S3cret'
+const SESSION_TOKEN = 'session-token-9f8e7d6c'
+
+const LIVE_ENV = {
+  E1_STUDIO_URL: 'https://ais.example.test',
+  E1_STUDIO_ENV: 'JDV920',
+  E1_STUDIO_USERNAME: 'TESTUSER',
+  E1_STUDIO_PASSWORD: PASSWORD,
+}
+const LIVE_CONNECTION = { origin: 'https://ais.example.test', environment: 'JDV920' }
+
+const ORCH = {
+  omwObjectName: 'ORCH_LIVE_1',
+  name: 'LiveOrch',
+  udoType: 'ORCH',
+  metaData: { name: 'LiveOrch', orchestrationSteps: [] },
+}
+
+interface Override {
+  readonly status: number
+  readonly body: unknown
+}
+
+// Minimal AIS: token sign-in, sign-out and the Studio read routes the MCP tools use.
+function mockAis(override: (path: string) => Override | undefined = () => undefined) {
+  const paths: string[] = []
+  const signedInto: string[] = []
+  const fetch = async (url: string, init?: { readonly body?: unknown }): Promise<Response> => {
+    const path = new URL(url).pathname
+    paths.push(path)
+    const forced = override(path)
+    if (forced) {
+      return Response.json(forced.body, { status: forced.status })
+    }
+    if (path === '/jderest/v2/tokenrequest') {
+      const sent = JSON.parse(String(init?.body)) as { username: string; environment: string }
+      signedInto.push(sent.environment)
+      return Response.json({
+        username: sent.username,
+        environment: sent.environment,
+        userInfo: { token: SESSION_TOKEN },
+      })
+    }
+    if (path === '/jderest/v2/tokenrequest/logout') {
+      return Response.json({})
+    }
+    if (path === '/jderest/studio/udo/getTreeList/ORCH') {
+      return Response.json([{ attr: ORCH }])
+    }
+    if (path.includes('/udo/getTreeList')) {
+      return Response.json([])
+    }
+    if (path === '/jderest/studio/udo/getSingle/ORCH/ORCH_LIVE_1') {
+      return Response.json(ORCH)
+    }
+    if (path.includes('/udo/dependencies/')) {
+      return Response.json({ uses: [] })
+    }
+    if (path.includes('/studio/datarequest/') || path.includes('/studio/formrequest/')) {
+      return Response.json([])
+    }
+    return Response.json({ message: 'no such route' }, { status: 404 })
+  }
+  const logouts = () => paths.filter((path) => path.endsWith('/logout')).length
+  return { fetch, paths, signedInto, logouts }
+}
+
+async function call(
+  name: string,
+  args: Record<string, unknown> = {},
+  env: Record<string, string> = {},
+  ais = mockAis(),
+  sample?: boolean,
+) {
+  const response = await handleOrchestratorMcpRequest(
+    { id: 1, method: 'tools/call', params: { name, arguments: args } },
+    { env, fetch: ais.fetch, sample },
+  )
+  const result = response.result as {
+    readonly content: readonly { readonly text: string }[]
+    readonly isError?: boolean
+  }
+  const text = result.content[0]?.text ?? ''
+  expect(JSON.stringify(response)).not.toContain(SESSION_TOKEN)
+  expect(text).not.toContain(JSON.stringify(PASSWORD).slice(1, -1))
+  return { body: JSON.parse(text) as Record<string, unknown>, isError: result.isError === true }
+}
+
+const STUDIO_TOOLS = [
+  ['orch_list_catalog', {}],
+  ['orch_compare_envs', { rootOmwObjectName: 'ORCH_LIVE_1' }],
+  ['orch_synthesize_blueprint', { prompt: 'Check F41021 stock' }],
+  ['orch_verify_workspace', {}],
+] as const
+
+describe('orchestrator MCP without live configuration', () => {
+  it.each(STUDIO_TOOLS)('%s fails closed as live', async (name, args) => {
+    const ais = mockAis()
+    const { body, isError } = await call(name, args, {}, ais)
+    expect(isError).toBe(true)
+    expect(body['provenance']).toBe('live')
+    expect(body['error']).toContain('E1_STUDIO_URL')
+    expect(Object.keys(body).sort()).toEqual(['error', 'provenance'])
+    expect(ais.paths).toEqual([])
+  })
+
+  it('lets sample: false override a sample-mode server', async () => {
+    const { body, isError } = await call(
+      'orch_list_catalog',
+      { sample: false },
+      {},
+      mockAis(),
+      true,
+    )
+    expect(isError).toBe(true)
+    expect(body['provenance']).toBe('live')
+  })
+
+  it('refuses a sample argument that is not a boolean', async () => {
+    const { body, isError } = await call('orch_list_catalog', { sample: 'yes' }, LIVE_ENV)
+    expect(isError).toBe(true)
+    expect(body['error']).toContain('sample')
+  })
+})
+
+describe('orchestrator MCP sample mode', () => {
+  it.each(STUDIO_TOOLS)('%s stamps sample provenance', async (name, args) => {
+    const ais = mockAis()
+    const { body, isError } = await call(name, { ...args, sample: true }, LIVE_ENV, ais)
+    expect(isError).toBe(false)
+    expect(body['provenance']).toBe('sample')
+    expect(body['connection']).toMatchObject({
+      origin: 'offline://studio-sandbox',
+      environment: 'SANDBOX',
+    })
+    expect(ais.paths).toEqual([])
+  })
+
+  it('honours RONDO_ORCH_SAMPLE=1 and the server --sample option, with coverage', async () => {
+    for (const reply of [
+      await call('orch_list_catalog', {}, { RONDO_ORCH_SAMPLE: '1' }),
+      await call('orch_verify_workspace', {}, {}, mockAis(), true),
+    ]) {
+      expect(reply.body['provenance']).toBe('sample')
+      expect(reply.body['coverage']).toContainEqual(
+        expect.objectContaining({ scope: 'orchestration', status: 'ok' }),
+      )
+    }
+  })
+
+  it('advertises sample on the Studio tools only', async () => {
+    const response = await handleOrchestratorMcpRequest({ id: 1, method: 'tools/list' })
+    const { tools } = response.result as {
+      tools: readonly { name: string; inputSchema: { properties: Record<string, unknown> } }[]
+    }
+    const withSample = tools.filter((t) => 'sample' in t.inputSchema.properties).map((t) => t.name)
+    expect(withSample).toEqual(STUDIO_TOOLS.map(([name]) => name))
+  })
+})
+
+describe('orchestrator MCP live mode', () => {
+  it.each(STUDIO_TOOLS)('%s stamps live provenance and signs out', async (name, args) => {
+    const ais = mockAis()
+    const { body, isError } = await call(name, args, LIVE_ENV, ais)
+    expect(isError).toBe(false)
+    expect(body['provenance']).toBe('live')
+    expect(body['connection']).toMatchObject(LIVE_CONNECTION)
+    expect(ais.signedInto.length).toBeGreaterThan(0)
+    expect(ais.logouts()).toBe(ais.signedInto.length)
+  })
+
+  it('lists the live catalog with its coverage', async () => {
+    const { body } = await call('orch_list_catalog', {}, LIVE_ENV)
+    expect(body['items']).toEqual([expect.objectContaining({ omwObjectName: 'ORCH_LIVE_1' })])
+    expect(body['coverage']).toEqual([
+      expect.objectContaining({ scope: 'orchestration', status: 'ok', provenance: 'live' }),
+    ])
+  })
+
+  it('refuses an unknown component family', async () => {
+    const { body, isError } = await call('orch_list_catalog', { componentId: 'nope' }, LIVE_ENV)
+    expect(isError).toBe(true)
+    expect(body['error']).toContain('nope')
+  })
+
+  it('never passes verification over a family it could not read', async () => {
+    const ais = mockAis((path) =>
+      path === '/jderest/studio/udo/getTreeList/ORCH' ? { status: 403, body: {} } : undefined,
+    )
+    const { body, isError } = await call('orch_verify_workspace', {}, LIVE_ENV, ais)
+    expect(isError).toBe(true)
+    expect(body['ok']).toBe(false)
+    expect(body['coverage']).toContainEqual(
+      expect.objectContaining({ scope: 'orchestration', status: 'denied' }),
+    )
+    expect(ais.logouts()).toBe(1)
+  })
+
+  it('compares against a live target environment, not sample data', async () => {
+    const ais = mockAis()
+    const args = { rootOmwObjectName: 'ORCH_LIVE_1', targetEnv: 'JPD920' }
+    const { body } = await call('orch_compare_envs', args, LIVE_ENV, ais)
+    expect(ais.signedInto).toEqual(['JDV920', 'JPD920'])
+    expect(ais.logouts()).toBe(2)
+    expect(body['targetEnv']).toBe('JPD920')
+    expect(body['targetConnection']).toMatchObject({
+      origin: LIVE_CONNECTION.origin,
+      environment: 'JPD920',
+    })
+    expect(body['entries']).toEqual([expect.objectContaining({ status: 'identical' })])
+  })
+
+  it('cannot compare with a pre-issued token, which is bound to one environment', async () => {
+    const env = { ...LIVE_ENV, E1_STUDIO_PASSWORD: '', E1_STUDIO_TOKEN: SESSION_TOKEN }
+    const ais = mockAis()
+    const args = { rootOmwObjectName: 'ORCH_LIVE_1' }
+    const { body, isError } = await call('orch_compare_envs', args, env, ais)
+    expect(isError).toBe(true)
+    expect(body['error']).toContain('E1_STUDIO_PASSWORD')
+    expect(body['entries']).toBeUndefined()
+  })
+
+  it.each([
+    [{ targetEnv: 'JPY920' }, 'rootOmwObjectName'],
+    [{ rootOmwObjectName: 'ORCH_LIVE_1', targetEnv: 'JPS920' }, 'targetEnv'],
+  ])('refuses compare arguments %o', async (args, named) => {
+    const { body, isError } = await call('orch_compare_envs', args, LIVE_ENV)
+    expect(isError).toBe(true)
+    expect(body['error']).toContain(named)
+  })
+
+  it('fails a blueprint whose JD Edwards metadata could not be read', async () => {
+    const ais = mockAis((path) =>
+      path.includes('/datarequest/')
+        ? { status: 400, body: { message: `no access for ${SESSION_TOKEN}` } }
+        : undefined,
+    )
+    const args = { prompt: 'Check F41021 stock' }
+    const { body, isError } = await call('orch_synthesize_blueprint', args, LIVE_ENV, ais)
+    expect(isError).toBe(true)
+    expect(body['error']).toContain('no access for [redacted]')
+    expect(body['orchestration']).toBeUndefined()
+    expect(ais.logouts()).toBe(1)
+  })
+
+  it('redacts the password from a sign-in failure', async () => {
+    const ais = mockAis((path) =>
+      path === '/jderest/v2/tokenrequest'
+        ? { status: 401, body: { message: `rejected ${PASSWORD}` } }
+        : undefined,
+    )
+    const { body, isError } = await call('orch_list_catalog', {}, LIVE_ENV, ais)
+    expect(isError).toBe(true)
+    expect(body).toEqual({ error: 'rejected [redacted]', provenance: 'live' })
+  })
+
+  it('reports a failed sign-out', async () => {
+    const ais = mockAis((path) =>
+      path.endsWith('/logout') ? { status: 500, body: {} } : undefined,
+    )
+    const { body, isError } = await call('orch_list_catalog', {}, LIVE_ENV, ais)
+    expect(isError).toBe(true)
+    expect(body['disconnectError']).toContain('sign-out')
+  })
+})
+
+describe('orchestrator MCP local analysis tools', () => {
+  it.each([
+    ['orch_analyze_graph', { metaData: { orchestrationSteps: [] } }],
+    ['orch_lint_groovy', { script: 'return [:]' }],
+    ['orch_simulate_lex', { metaData: { lexDefinition: '{"structure":[],"statements":[]}' } }],
+  ])('%s runs offline and never claims live provenance', async (name, args) => {
+    const ais = mockAis()
+    const { body } = await call(name, args, LIVE_ENV, ais)
+    expect(body['provenance']).toBe('sample')
+    expect(body['connection']).toEqual({ origin: 'local-input', environment: 'none' })
+    expect(ais.paths).toEqual([])
+  })
+})
