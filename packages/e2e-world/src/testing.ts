@@ -551,7 +551,10 @@ async function handleRequest(
     bodySummary,
     replySummary: summarizeReply(reply.body),
   })
-  response.writeHead(reply.status, { 'Content-Type': reply.contentType })
+  response.writeHead(reply.status, {
+    'Content-Type': reply.contentType,
+    Connection: 'close',
+  })
   response.end(reply.body)
 }
 
