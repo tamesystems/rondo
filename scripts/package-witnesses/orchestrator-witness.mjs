@@ -269,6 +269,24 @@ function createFakeEnvSource(environment, records, depsByKey) {
     async getDependencies(udoType, omwObjectName) {
       return depsByKey.get(`${udoType}:${omwObjectName}`) ?? []
     },
+    /**
+     * @param {string} udoType
+     * @param {string} omwObjectName
+     */
+    async getDependenciesWithCoverage(udoType, omwObjectName) {
+      const items = depsByKey.get(`${udoType}:${omwObjectName}`) ?? []
+      return {
+        items,
+        coverage: {
+          scope: `${udoType}/${omwObjectName}`,
+          status: items.length > 0 ? 'ok' : 'empty',
+          provenance: 'live',
+          skippedCount: 0,
+          diagnostic: '',
+          direction: 'forward',
+        },
+      }
+    },
   }
 }
 

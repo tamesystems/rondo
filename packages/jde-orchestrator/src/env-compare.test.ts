@@ -30,6 +30,21 @@ function createMemoryEnvSource(
     async getDependencies(_udoType, omwObjectName) {
       return deps[omwObjectName] ?? []
     },
+    async getDependenciesWithCoverage(udoType, omwObjectName) {
+      const items = await this.getDependencies(udoType, omwObjectName)
+      const reverseOnly = items.length > 0 && items.every((item) => item.direction === 'usedBy')
+      return {
+        items,
+        coverage: {
+          scope: `${udoType}/${omwObjectName}`,
+          status: items.length > 0 ? 'ok' : 'empty',
+          provenance: 'live',
+          skippedCount: 0,
+          diagnostic: '',
+          direction: reverseOnly ? 'reverse' : 'forward',
+        },
+      }
+    },
   }
 }
 
@@ -626,6 +641,93 @@ describe('bidirectional promotion coverage', () => {
       message:
         'JDV920 returned only callers for ORCH:ORCH_TOP. Check which objects it uses before promotion.',
     })
+  })
+
+  it('blocks bare-array dependency replies missing typeCode, accepts { uses: [], usedBy: [caller] }, and blocks clients without getDependenciesWithCoverage', async () => {
+    const makeLive = (environment: string, depsBody: unknown) =>
+      createStudioReadClient({
+        session: {
+          endpoint: 'https://ais.example.test',
+          token: 'tok',
+          username: 'JDE',
+          environment,
+          role: '*ALL',
+        },
+        fetch: async (url) => {
+          const path = String(url)
+          if (path.includes('/udo/dependencies/')) {
+            return Response.json(depsBody)
+          }
+          if (path.endsWith('/ORCH/ORCH_LEAF')) {
+            return Response.json({
+              omwObjectName: 'ORCH_LEAF',
+              name: 'ORCH_Leaf',
+              udoType: 'ORCH',
+              group: 'Shared',
+              metaData: JSON.stringify({ name: 'ORCH_Leaf', orchestrationSteps: [] }),
+            })
+          }
+          return new Response(JSON.stringify({ message: 'Not found' }), { status: 404 })
+        },
+      })
+
+    // (a) Bare array whose items omit typeCode must still classify as reverse-only and block promotion.
+    const bareNoTypeReport = await compareEnvironmentClosure({
+      sourceClient: makeLive('JDV920', [{ id: 'ORCH_CALLER', name: 'Caller' }]),
+      targetClient: makeLive('JPY920', { uses: [], usedBy: [] }),
+      rootUdoType: 'ORCH',
+      rootOmwObjectName: 'ORCH_LEAF',
+    })
+    expect(bareNoTypeReport.readyToPromote).toBe(false)
+    expect(bareNoTypeReport.hazards).toContainEqual(
+      expect.objectContaining({
+        severity: 'error',
+        code: 'ENV_REVERSE_ONLY',
+        udoName: 'ORCH_LEAF',
+      }),
+    )
+
+    // (b) Object reply with empty forward key and non-empty callers has direction 'both' and is ready to promote.
+    const leafWithCallerReport = await compareEnvironmentClosure({
+      sourceClient: makeLive('JDV920', {
+        uses: [],
+        usedBy: [{ id: 'ORCH_CALLER', typeCode: 'ORCH' }],
+      }),
+      targetClient: makeLive('JPY920', {
+        uses: [],
+        usedBy: [{ id: 'ORCH_CALLER', typeCode: 'ORCH' }],
+      }),
+      rootUdoType: 'ORCH',
+      rootOmwObjectName: 'ORCH_LEAF',
+    })
+    expect(leafWithCallerReport.readyToPromote).toBe(true)
+    expect(leafWithCallerReport.hazards.filter((h) => h.severity === 'error')).toEqual([])
+
+    // (c) Client implementing only getDependencies (without getDependenciesWithCoverage) cannot make readyToPromote true.
+    const bareGetDepsClient = (environment: string): EnvCompareSource => ({
+      environment,
+      async getSingleUdo(_type, id) {
+        return snapshot(id)
+      },
+      async getDependencies() {
+        return []
+      },
+    })
+    const uncoveredReport = await compareEnvironmentClosure({
+      sourceClient: bareGetDepsClient('JDV920'),
+      targetClient: bareGetDepsClient('JPY920'),
+      rootUdoType: 'ORCH',
+      rootOmwObjectName: 'A',
+    })
+    expect(uncoveredReport.readyToPromote).toBe(false)
+    expect(uncoveredReport.truncated).toBe(true)
+    expect(uncoveredReport.hazards).toContainEqual(
+      expect.objectContaining({
+        severity: 'error',
+        code: 'ENV_DEPENDENCIES_INCOMPLETE',
+        udoName: 'A',
+      }),
+    )
   })
 
   it('blocks incomplete covered reads on either side while retaining reported dependencies', async () => {

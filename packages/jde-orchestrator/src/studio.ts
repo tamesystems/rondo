@@ -840,21 +840,16 @@ export function parseStudioDependencies(payload: unknown): readonly UdoDependenc
 }
 
 function resolveDependencyDirection(
-  items: readonly UdoDependencyRef[],
   hasForwardKey: boolean,
   hasReverseKey: boolean,
 ): StudioReadCoverage['direction'] {
-  const hasUses = items.some((item) => item.direction === 'uses')
-  const hasUsedBy = items.some((item) => item.direction === 'usedBy')
-  const coversForward = hasUses || (hasForwardKey && !hasUsedBy)
-  const coversReverse = hasReverseKey || hasUsedBy
-  if (coversForward && coversReverse) {
+  if (hasForwardKey && hasReverseKey) {
     return 'both'
   }
-  if (coversForward) {
+  if (hasForwardKey) {
     return 'forward'
   }
-  return coversReverse ? 'reverse' : undefined
+  return hasReverseKey ? 'reverse' : undefined
 }
 
 /** @public */
@@ -865,27 +860,43 @@ export function parseStudioDependenciesWithCoverage(
   const audit = new ReadAudit()
   audit.inspect(payload)
   if (!isPlainRecord(payload)) {
-    const items = collectDependencyList(audit, payload)
     // Live Studio `/udo/dependencies` returns a bare array of reverse references (where-used),
-    // so an empty `[]` confirms zero callers rather than zero outgoing dependencies.
-    const direction = Array.isArray(payload)
-      ? resolveDependencyDirection(items, false, items.length === 0)
-      : undefined
+    // so bare arrays always parse as reverse-only regardless of item fields like `typeCode`.
+    const items = collectDependencyList(audit, payload, 'usedBy')
+    const direction = Array.isArray(payload) ? 'reverse' : undefined
     return audit.finish(items, scope, direction)
   }
   const keys = ['uses', 'dependencies', 'children', 'dependents', 'usedBy', 'parents'].filter(
     (key) => key in payload,
   )
   audit.malformed ||= !keys.length || classifyReply(payload).status !== 'ok'
+  let hasForwardCoverage = false
+  let hasReverseCoverage = false
   const items = keys.flatMap((key) => {
-    const reverse = ['dependents', 'usedBy', 'parents'].includes(key)
-    const direction = reverse ? 'usedBy' : undefined
-    return collectDependencyList(audit, payload[key], key === 'uses' ? 'uses' : direction)
+    const isReverseKey = ['dependents', 'usedBy', 'parents'].includes(key)
+    let explicitDirection: 'uses' | 'usedBy' | undefined
+    if (key === 'uses' || key === 'children') {
+      explicitDirection = 'uses'
+    } else if (isReverseKey) {
+      explicitDirection = 'usedBy'
+    }
+    const parsed = collectDependencyList(audit, payload[key], explicitDirection)
+    if (isReverseKey) {
+      hasReverseCoverage = true
+    } else if (
+      key === 'uses' ||
+      key === 'children' ||
+      parsed.length === 0 ||
+      parsed.some((item) => item.direction === 'uses')
+    ) {
+      hasForwardCoverage = true
+    } else {
+      hasReverseCoverage = true
+    }
+    return parsed
   })
-  const hasForwardKey = keys.some((key) => ['uses', 'dependencies', 'children'].includes(key))
-  const hasReverseKey = keys.some((key) => ['dependents', 'usedBy', 'parents'].includes(key))
   const direction = keys.length
-    ? resolveDependencyDirection(items, hasForwardKey, hasReverseKey)
+    ? resolveDependencyDirection(hasForwardCoverage, hasReverseCoverage)
     : undefined
   return audit.finish(items, scope, direction)
 }

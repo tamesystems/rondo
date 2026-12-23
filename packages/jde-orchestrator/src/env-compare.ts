@@ -452,9 +452,15 @@ async function readDependencies(
   try {
     if (!client.getDependenciesWithCoverage) {
       const items = await client.getDependencies(type, node.omwObjectName)
-      if (hasReverseOnlyItems(items, undefined)) {
-        incomplete(reverseOnlyHazard(client.environment, node))
-      }
+      incomplete(
+        hasReverseOnlyItems(items, undefined)
+          ? reverseOnlyHazard(client.environment, node)
+          : failure(
+              node,
+              'ENV_DEPENDENCIES_INCOMPLETE',
+              `${client.environment} did not report forward dependency coverage for ${objectKey(node)}. Check which objects it uses before promotion.`,
+            ),
+      )
       return items
     }
     const { items, coverage } = await client.getDependenciesWithCoverage(type, node.omwObjectName)

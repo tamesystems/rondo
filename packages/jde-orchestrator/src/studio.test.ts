@@ -1063,6 +1063,20 @@ describe('Studio read coverage', () => {
       items: [{ omwObjectName: 'CALLER', direction: 'usedBy' }],
       coverage: { status: 'ok', skippedCount: 0, direction: 'reverse' },
     })
+    // Bare array items without typeCode are still reverse-only (live where-used array shape).
+    expect(deps([{ id: 'CALLER_NO_TYPE' }])).toMatchObject({
+      items: [{ omwObjectName: 'CALLER_NO_TYPE', direction: 'usedBy' }],
+      coverage: { status: 'ok', skippedCount: 0, direction: 'reverse' },
+    })
+    // Explicit forward keys cover forward even when empty alongside non-empty callers.
+    for (const forwardKey of ['uses', 'dependencies', 'children'] as const) {
+      expect(
+        deps({ [forwardKey]: [], usedBy: [{ id: 'CALLER', typeCode: 'ORCH' }] }),
+      ).toMatchObject({
+        items: [{ omwObjectName: 'CALLER', direction: 'usedBy' }],
+        coverage: { status: 'ok', skippedCount: 0, direction: 'both' },
+      })
+    }
     expect(deps({ uses: [{}, null, { name: 'A' }], usedBy: [1, { id: 'B' }] })).toMatchObject({
       items: [
         { name: 'A', direction: 'uses' },
@@ -1088,7 +1102,7 @@ describe('Studio read coverage', () => {
     })
     expect(await readStudioDependencies(client, 'ORCH', 'A')).toEqual({
       items: await client.getDependencies('ORCH', 'A'),
-      coverage: { ...coverage, scope: 'ORCH/A', diagnostic: '', direction: 'forward' },
+      coverage: { ...coverage, scope: 'ORCH/A', diagnostic: '', direction: 'reverse' },
     })
   })
 
