@@ -14,6 +14,7 @@ import {
   SegmentedControl,
   SelectField,
   StatusBadge,
+  SwitchField,
   TextAreaField,
   TextField,
   TextInput,
@@ -76,7 +77,7 @@ export type LifecycleWriteAction = 'reserve' | 'unreserve' | 'save' | 'saveAs' |
 
 export interface LifecycleModalProps {
   readonly onDisconnectError?: () => void
-  readonly initialTab?: 'studioZip' | undefined
+  readonly initialTab?: 'compare' | 'studioZip' | undefined
   readonly catalogItems?: readonly UdoCatalogItem[] | undefined
   readonly securityState?: lifecycle.LifecyclePermissionInput['securityState'] | undefined
   readonly security?: lifecycle.LifecyclePermissionInput['security']
@@ -102,7 +103,7 @@ export interface LifecycleModalProps {
   readonly onClose: () => void
 }
 
-type ModalTab = 'lifecycle' | 'omw' | 'envCompare' | 'stageImport' | 'studioZip'
+type ModalTab = 'lifecycle' | 'omw' | 'compare' | 'stageImport' | 'studioZip'
 
 type LiveForm = Omit<ModalState['liveForm'], 'injected'>
 
@@ -127,6 +128,7 @@ interface ModalState {
   envCompareReport?: EnvComparisonReport | undefined
   compared?: Extract<LiveCompareValidationResult, { ok: true }>
   comparisonRevision: number
+  changedOnly: boolean
   approverNote: string
   saveAsName: string
   notes: readonly StudioUdoNote[]
@@ -448,6 +450,11 @@ function renderNotesCard(options: {
   const body = () => (
     <>
       {reason ? <div mix={mutedText}>{reason}</div> : null}
+      {st.notesLoaded && st.notes.length > 0 ? null : (
+        <div mix={mutedText}>
+          {st.notesLoaded ? 'No notes on this object' : 'Notes are not loaded yet'}
+        </div>
+      )}
       {st.notes.map((note) => (
         <div key={note.noteId} mix={rowBetween}>
           <div mix={mutedText}>
@@ -554,7 +561,7 @@ function renderPublishAndSaveAsCards(options: {
         <Field
           id="lc-approver-note"
           label="Note to approver"
-          hint={`Summarize graph, lint, and Stack impact review for ${id.name}.`}
+          hint="Tell the approver what changed and what you tested"
         >
           <div mix={inlineActionRow}>
             <div mix={growField}>
@@ -978,18 +985,40 @@ function renderImportTab(
   )
 }
 
-function envStatusBadge(status: EnvUdoDiffStatus): { readonly tone: Tone; readonly label: string } {
+type Badge = readonly [Tone, IconName, string]
+
+function envStatusBadge(status: EnvUdoDiffStatus, targetEnv: string): Badge {
   switch (status) {
     case 'identical':
-      return { tone: 'success', label: 'Identical' }
+      return ['success', 'check', 'Identical']
     case 'modified':
-      return { tone: 'warning', label: 'Modified' }
+      return ['warning', 'pencil', 'Modified']
     case 'missing_in_target':
-      return { tone: 'info', label: 'New in Source' }
+      return ['info', 'plus', `Not in ${targetEnv} yet`]
     case 'missing_in_source':
-      return { tone: 'danger', label: 'Missing in Source' }
+      return ['danger', 'minusCircle', `Only in ${targetEnv}`]
   }
 }
+
+function readinessStatus(report: EnvComparisonReport, sample: boolean): RemixNode {
+  if (sample) {
+    const label = 'Sample comparison — not promotion evidence'
+    return <StatusBadge tone="neutral" icon="info" label={label} />
+  }
+  return report.readyToPromote ? (
+    <StatusBadge
+      tone="success"
+      icon="checkCircle"
+      label={`Ready to promote (${report.entries.length} UDOs)`}
+    />
+  ) : (
+    <StatusBadge tone="danger" icon="xCircle" label="Promotion blocked by hazards" />
+  )
+}
+
+/** A sample client has no server address; the badge beside this label names the sample. */
+const connectionLabel = (client: StudioReadClient, lead: string) =>
+  client.mode === 'offline' ? lead : `${lead} · ${client.endpoint}`
 
 function downloadManifestJson(report: EnvComparisonReport): void {
   try {
@@ -1007,7 +1036,7 @@ function downloadManifestJson(report: EnvComparisonReport): void {
   }
 }
 
-const PROVENANCE_BADGE: Record<EnvCompareProvenance, readonly [Tone, IconName, string]> = {
+const PROVENANCE_BADGE: Record<EnvCompareProvenance, Badge> = {
   'live-ais': ['success', 'lock', 'Live AIS'],
   snapshot: ['info', 'file', 'Snapshot'],
   'offline-sample': ['warning', 'alert', 'Offline sample'],
@@ -1179,9 +1208,7 @@ function renderCompareTarget(
               icon={icon}
               label={`${sample ? 'Offline sample' : 'Connected read-only'}: ${active.environment}`}
             />
-            <span mix={mutedText}>
-              {active.username} · {active.endpoint}
-            </span>
+            <span mix={mutedText}>{connectionLabel(active, active.username)}</span>
           </div>
           {!injected ? (
             <Button size="sm" variant="ghost" disabled={st.busy} onPress={onDisconnect}>
@@ -1230,13 +1257,73 @@ function renderCompareSource(
         {source?.mode === 'offline' ? (
           <StatusBadge tone="warning" icon="alert" label="Offline sample" />
         ) : null}
-        {source ? <span>{`${source.environment} · ${source.endpoint}`}</span> : null}
+        {source ? <span>{connectionLabel(source, source.environment)}</span> : null}
         <Button size="sm" variant="secondary" disabled={st.busy} onPress={toggle}>
           {form?.connection ? 'Disconnect source' : label}
         </Button>
       </div>
       {form && !source ? renderLiveLogin(st, form, () => live.connect(form), render) : null}
     </div>
+  )
+}
+
+function renderCompareEntries(st: ModalState, report: EnvComparisonReport, onRender: () => void) {
+  const { entries, sourceEnv, targetEnv } = report
+  const count = (status: EnvUdoDiffStatus) => entries.filter((e) => e.status === status).length
+  const identical = count('identical')
+  const onlyTarget = count('missing_in_source')
+  const changed = entries.length - identical - onlyTarget
+  return (
+    <>
+      <div mix={rowBetween}>
+        <strong>{`${sourceEnv} → ${targetEnv} · ${changed} changed · ${identical} identical · ${onlyTarget} only in ${targetEnv}`}</strong>
+        <SwitchField
+          label="Show changed only"
+          checked={st.changedOnly}
+          onChange={(checked) => {
+            st.changedOnly = checked
+            onRender()
+          }}
+        />
+      </div>
+      <ul aria-label="Compared objects" mix={entryList}>
+        {entries
+          .filter((entry) => !st.changedOnly || entry.status !== 'identical')
+          .map((entry) => {
+            const [tone, icon, label] = envStatusBadge(entry.status, targetEnv)
+            return (
+              <li key={entry.omwObjectName} mix={rowBetween}>
+                <div>
+                  <strong>{entry.name}</strong> <code mix={monoChip}>{entry.omwObjectName}</code>
+                  {entry.fieldDiffs.length > 0 ? (
+                    <table mix={diffTable}>
+                      <thead>
+                        <tr>
+                          {['Change', sourceEnv, targetEnv].map((heading, column) => (
+                            <th key={column} scope="col">
+                              {heading}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {entry.fieldDiffs.map((diff, idx) => (
+                          <tr key={`${diff.path}-${idx}`}>
+                            <td title={diff.path}>{diff.summary}</td>
+                            <td>{diff.after ?? '—'}</td>
+                            <td>{diff.before ?? '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : null}
+                </div>
+                <StatusBadge tone={tone} icon={icon} label={label} />
+              </li>
+            )
+          })}
+      </ul>
+    </>
   )
 }
 
@@ -1296,15 +1383,7 @@ function renderEnvCompareTab(options: {
           </header>
           <div mix={rowBetween}>
             <div mix={btnRow}>
-              <StatusBadge
-                tone={report.readyToPromote ? 'success' : 'danger'}
-                icon={report.readyToPromote ? 'checkCircle' : 'xCircle'}
-                label={
-                  report.readyToPromote
-                    ? `Ready to promote (${report.entries.length} UDOs)`
-                    : 'Promotion blocked by hazards'
-                }
-              />
+              {readinessStatus(report, pair.provenance === 'offline-sample')}
               {prov ? <StatusBadge tone={prov[0]} icon={prov[1]} label={prov[2]} /> : null}
             </div>
             <Button size="sm" variant="secondary" onPress={() => downloadManifestJson(report)}>
@@ -1321,26 +1400,7 @@ function renderEnvCompareTab(options: {
             />
           ))}
 
-          {report.entries.map((entry) => {
-            const badge = envStatusBadge(entry.status)
-            return (
-              <div key={entry.omwObjectName} mix={rowBetween}>
-                <div>
-                  <strong>{entry.name}</strong> <code mix={monoChip}>{entry.omwObjectName}</code>
-                  {entry.fieldDiffs.length > 0 ? (
-                    <ul mix={diffList}>
-                      {entry.fieldDiffs.map((diff, idx) => (
-                        <li key={`${diff.path}-${idx}`} mix={mutedText}>
-                          <code mix={monoChip}>{diff.path}</code> {diff.summary}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </div>
-                <StatusBadge tone={badge.tone} icon="code" label={badge.label} />
-              </div>
-            )
-          })}
+          {renderCompareEntries(st, report, options.onRender)}
         </div>
       ) : null}
     </div>
@@ -1364,7 +1424,7 @@ function renderModalTabContent(options: {
       return renderLifecycleActionsTab(options)
     case 'omw':
       return renderOmwTab(options.st, options.props, options.onRender)
-    case 'envCompare':
+    case 'compare':
       return renderEnvCompareTab(options)
     case 'studioZip':
       return <NativeZipTransferPanel {...options.props} />
@@ -1383,6 +1443,7 @@ function createInitialModalState(props: LifecycleModalProps): ModalState {
     compareSource: props.readClient.mode === 'live' ? 'live-ais' : 'offline-sample',
     compareTargetEnv: 'JPY920',
     comparisonRevision: 0,
+    changedOnly: false,
     liveForm: {
       auth: 'credentials',
       endpoint: '',
@@ -1873,7 +1934,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
             options={[
               { value: 'lifecycle', label: 'Reserve & Save' },
               { value: 'omw', label: 'Promotion checklist' },
-              { value: 'envCompare', label: 'Compare environments' },
+              { value: 'compare', label: 'Compare environments' },
               { value: 'stageImport', label: 'Import Diff' },
               { value: 'studioZip', label: 'Studio ZIP' },
             ]}
@@ -1952,7 +2013,15 @@ const fieldGrid = css({
 })
 const subTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
 const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
-const diffList = css({ margin: '4px 0 0', paddingLeft: '16px', display: 'grid', gap: '2px' })
+const entryList = css({ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '8px' })
+const diffTable = css({
+  marginTop: '4px',
+  borderCollapse: 'collapse',
+  fontSize: typeScale.xs,
+  overflowWrap: 'anywhere',
+  '& th, & td': { padding: '2px 12px 2px 0', textAlign: 'left', verticalAlign: 'top' },
+  '& th': { color: color.textSecondary, fontWeight: 600 },
+})
 const monoChip = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,

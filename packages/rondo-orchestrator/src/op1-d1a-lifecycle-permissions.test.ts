@@ -67,7 +67,7 @@ it('blocks all writes while security is unresolved, missing, mismatched or denie
     [
       { security: { ...security, objectTypeEnabled: false } },
       'denied',
-      'JD Edwards has disabled this object type for your role.',
+      'UDO security has turned off this object type for your role. Ask a security administrator to turn it on.',
     ],
   ] as const) {
     const matrix = core.evaluateLifecyclePermissionMatrix({ ...input, ...override })
@@ -202,12 +202,18 @@ it('distinguishes lifecycle restrictions from read-only settings and missing rol
       publishAuthority: false,
     },
   })
-  expect(denied.save.reason).toBe('Your role does not allow you to save objects of this type.')
-  expect(denied.unreserve.reason).toBe(
-    'Your role does not allow you to reserve or release this object.',
+  expect(denied.save.reason).toBe(
+    'Your role lacks UDO create authority for this object type. Ask a security administrator to grant it.',
   )
-  expect(denied.publish.reason).toBe('Your role does not allow you to request publication.')
-  expect(denied.editNotes.reason).toBe('Your role does not allow you to change notes.')
+  expect(denied.unreserve.reason).toBe(
+    'Your role lacks UDO reserve authority for this object type. Ask a security administrator to grant it.',
+  )
+  expect(denied.publish.reason).toBe(
+    'Your role lacks UDO publish authority for this object type. Ask a security administrator to grant it.',
+  )
+  expect(denied.editNotes.reason).toBe(
+    'Changing notes needs UDO create authority for this object type. Ask a security administrator to grant it.',
+  )
 })
 
 const notes = [5, 1, 3].map((noteSequence) => ({

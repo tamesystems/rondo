@@ -156,7 +156,8 @@ it('shows role denial in Studio and disables every write for a disabled object t
     ...createOfflineStudioClient(),
     getActionSecurity: async () => ({ ...security, objectTypeEnabled: false }),
   })
-  const reason = 'JD Edwards has disabled this object type for your role.'
+  const reason =
+    'UDO security has turned off this object type for your role. Ask a security administrator to turn it on.'
   expect(
     container.querySelector('aside[aria-label="Step and Orchestration Inspector"]')?.textContent,
   ).toContain(reason)

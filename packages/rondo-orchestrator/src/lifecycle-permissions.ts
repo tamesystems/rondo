@@ -149,7 +149,10 @@ export function evaluateLifecyclePermissionMatrix(
     )
   }
   if (!security.objectTypeEnabled) {
-    return readOnly('denied', 'JD Edwards has disabled this object type for your role.')
+    return readOnly(
+      'denied',
+      'UDO security has turned off this object type for your role. Ask a security administrator to turn it on.',
+    )
   }
   if (input.hasConflict) {
     return readOnly('conflict', 'Resolve the conflict before making changes.')
@@ -178,8 +181,10 @@ function evaluateActions(
     }
     return authority ? { allowed: true, primary } : blocked(reason, primary)
   }
-  const createReason = 'Your role does not allow you to save objects of this type.'
-  const reserveReason = 'Your role does not allow you to reserve or release this object.'
+  const createReason =
+    'Your role lacks UDO create authority for this object type. Ask a security administrator to grant it.'
+  const reserveReason =
+    'Your role lacks UDO reserve authority for this object type. Ask a security administrator to grant it.'
   const saveAs = permission(security.createAuthority, createReason)
   if (lifecycle === 'inactive') {
     return readOnly(lifecycle, 'This object is inactive. You can inspect it.', saveAs)
@@ -208,11 +213,14 @@ function evaluateActions(
         ? reserveFirst
         : permission(
             security.publishAuthority,
-            'Your role does not allow you to request publication.',
+            'Your role lacks UDO publish authority for this object type. Ask a security administrator to grant it.',
           ),
       editNotes: shared
         ? reserveFirst
-        : permission(security.createAuthority, 'Your role does not allow you to change notes.'),
+        : permission(
+            security.createAuthority,
+            'Changing notes needs UDO create authority for this object type. Ask a security administrator to grant it.',
+          ),
     },
   }
 }
