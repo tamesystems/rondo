@@ -66,6 +66,8 @@ describe('unified executable check registry', () => {
   it('ensures release checks include every verify step plus both handcrafted and Tier-0 AST mutation ratchets', () => {
     const root = '/repo'
     const verifyIds = getProfileSteps('verify', root).map((s) => s.id)
+    expect(verifyIds).toContain('browser-tests')
+    expect(verifyIds.indexOf('browser-tests')).toBe(verifyIds.indexOf('unit-tests') + 1)
     expect(verifyIds).toContain('contracts-check')
     expect(verifyIds).toContain('e2e')
     expect(verifyIds).toContain('inventory-gate')
@@ -121,6 +123,8 @@ describe('unified executable check registry', () => {
     const ciIds = ciLinux.map((s) => s.id)
     expect(ciIds.filter((id) => id === 'build-studio')).toHaveLength(1)
     expect(ciIds).toContain('effect-gateway')
+    expect(ciIds).toContain('browser-tests')
+    expect(ciIds.indexOf('browser-tests')).toBe(ciIds.indexOf('unit-tests') + 1)
     expect(ciIds).toContain('guarantee-evidence')
     expect(ciIds).toContain('contracts-check')
     expect(ciIds).toContain('e2e')
@@ -135,6 +139,8 @@ describe('unified executable check registry', () => {
     expect(ciIds).toContain('tier0-ast-mutation-changed')
     expect(ciIds).toContain('ecosystem-verify-tarballs')
     const ciWindowsIds = getProfileSteps('ci-windows', root).map((s) => s.id)
+    expect(ciWindowsIds).toContain('browser-tests')
+    expect(ciWindowsIds.indexOf('browser-tests')).toBe(ciWindowsIds.indexOf('unit-tests') + 1)
     expect(ciWindowsIds).toContain('contracts-check')
     expect(ciWindowsIds).toContain('e2e')
     expect(ciWindowsIds.indexOf('inventory-gate')).toBe(ciWindowsIds.indexOf('e2e') + 1)
@@ -167,6 +173,18 @@ describe('unified executable check registry', () => {
       id: 'confidence-report',
       label: 'Per-lane hermetic confidence report',
       args: [join(root, 'scripts', 'confidence-report.ts'), '--lane=hermetic', '--check'],
+    })
+    const browserTestsStep = buildCheckCatalog(root)['browser-tests']
+    expect(browserTestsStep).toEqual({
+      id: 'browser-tests',
+      label: 'Browser component tests',
+      args: [
+        join(root, 'node_modules', 'vite-plus', 'bin', 'vp'),
+        'test',
+        'run',
+        '--project',
+        'browser',
+      ],
     })
     expect(ciWindowsIds).toContain('ignition-cas-conformance')
     expect(ciIds.filter((id) => id === 'build-ignition-web')).toHaveLength(1)
@@ -202,6 +220,7 @@ describe('unified executable check registry', () => {
       readonly scripts: Record<string, string>
     }
     expect(pkgJson.scripts['verify']).toContain('scripts/check-registry.ts --profile=verify')
+    expect(pkgJson.scripts['test:browser']).toBe('vp test run --project browser')
     expect(pkgJson.scripts['package']).toContain('scripts/check-registry.ts --profile=package')
     expect(pkgJson.scripts['fuzz:browser']).toContain('--explore')
     expect(pkgJson.scripts['fuzz:orchestrator']).toContain('--explore')

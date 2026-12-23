@@ -8,6 +8,7 @@ Static single-page apps that run inside JD Edwards EnterpriseOne as Classic Page
 - Run `pnpm run verify` once, before committing, not after each fix.
 - Lint and `scripts/architecture.test.ts` enforce import boundaries, design tokens and single-authority files. When one fails, fix the cause; never disable the rule.
 - Tests import from `vite-plus/test`. Component tests need `// @vitest-environment happy-dom`.
+- Component tests that rely on real CSS layout, `@layer`/`@container`, `getBoundingClientRect`, drag/pointer geometry, focus order, or `ResizeObserver` go in `*.browser.test.tsx` (run via `pnpm run test:browser`), never `happy-dom` with mocked rects.
 
 ## Running locally
 

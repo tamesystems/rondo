@@ -1,8 +1,19 @@
 import { resolve } from 'node:path'
 
 import { defineConfig } from 'vite-plus'
+import { playwright } from 'vite-plus/test/browser-playwright'
+import { configDefaults } from 'vite-plus/test/config'
 
+import { findChrome } from './packages/jde-classic-page/src/e1-shell.ts'
 import { UNKNOWN_VERSION } from './packages/rondo-packager/src/index.ts'
+
+const BROWSER_EXECUTABLE = findChrome()
+const BROWSER_PROJECT_REQUESTED = process.argv.some(
+  (arg, index) =>
+    arg === '--project=browser' ||
+    (arg === '--project' && process.argv[index + 1] === 'browser') ||
+    arg.includes('.browser.test.'),
+)
 
 const ROOT = import.meta.dirname
 
@@ -355,5 +366,54 @@ export default defineConfig({
     setupFiles: ['scripts/test-locale.ts'],
     // No test asserts on elapsed time, so this only catches a hang, on however slow a machine.
     testTimeout: 30_000,
+    ...(BROWSER_PROJECT_REQUESTED ? {} : { project: ['unit'] }),
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          exclude: [...configDefaults.exclude, '**/*.browser.test.{ts,tsx}'],
+        },
+      },
+      {
+        extends: true,
+        plugins: [
+          {
+            name: 'rondo-browser-project-include',
+            config(userConfig) {
+              if (userConfig.test !== undefined) {
+                userConfig.test.include = [
+                  'apps/**/*.browser.test.{ts,tsx}',
+                  'packages/**/*.browser.test.{ts,tsx}',
+                ]
+              }
+            },
+          },
+        ],
+        optimizeDeps: {
+          entries: ['apps/**/*.browser.test.{ts,tsx}', 'packages/**/*.browser.test.{ts,tsx}'],
+          holdUntilCrawlEnd: true,
+          include: ['remix/component', 'xlsx', 'xstate', 'xstate/fsm', 'xstate/graph'],
+        },
+        test: {
+          name: 'browser',
+          include: ['apps/**/*.browser.test.{ts,tsx}', 'packages/**/*.browser.test.{ts,tsx}'],
+          exclude: [...configDefaults.exclude],
+          browser: {
+            enabled: true,
+            headless: true,
+            screenshotFailures: false,
+            viewport: { width: 1280, height: 800 },
+            provider: playwright({
+              launchOptions: {
+                ...(BROWSER_EXECUTABLE === undefined ? {} : { executablePath: BROWSER_EXECUTABLE }),
+                args: ['--no-sandbox', '--disable-dev-shm-usage'],
+              },
+            }),
+            instances: [{ browser: 'chromium' }],
+          },
+        },
+      },
+    ],
   },
 })

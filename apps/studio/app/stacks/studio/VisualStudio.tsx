@@ -4090,9 +4090,11 @@ const canvasStage = css({
 const canvasFrame = css({
   display: 'grid',
   gap: '12px',
+  width: '100%',
   maxWidth: '920px',
   margin: '0 auto',
   minWidth: 0,
+  boxSizing: 'border-box',
 })
 
 const headerTargetBtn = css({
