@@ -16,7 +16,12 @@ import {
 } from './mutation-check.ts'
 import { parseChangedFileStatuses } from './mutation-runner.ts'
 import { MUTANTS } from './mutants.ts'
-import { createSafetyMutantHasher, workspacePackageOf } from './safety-mutant-cache.ts'
+import {
+  createSafetyMutantHasher,
+  SAFETY_MUTANT_CACHE_VERSION,
+  safetyMutantCachePath,
+  workspacePackageOf,
+} from './safety-mutant-cache.ts'
 
 describe('the mutant list', () => {
   it('still matches the code, so a refactor can’t quietly retire a check', () => {
@@ -579,5 +584,23 @@ describe('kill confirmation across several killing tests', () => {
       by: 'app/a.test.ts > first',
       others: ['app/b.test.ts > second'],
     })
+  })
+})
+
+describe('safetyMutantCachePath', () => {
+  it('writes under .verifiability-cache when CI=true so actions/cache persists it', () => {
+    const prevCi = process.env['CI']
+    try {
+      process.env['CI'] = 'true'
+      expect(safetyMutantCachePath(process.cwd())).toBe(
+        join(process.cwd(), '.verifiability-cache', `${SAFETY_MUTANT_CACHE_VERSION}.json`),
+      )
+    } finally {
+      if (prevCi === undefined) {
+        delete process.env['CI']
+      } else {
+        process.env['CI'] = prevCi
+      }
+    }
   })
 })

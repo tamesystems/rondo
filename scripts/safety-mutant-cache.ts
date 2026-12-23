@@ -60,6 +60,9 @@ export function workspacePackageOf(file: string): string {
 }
 
 export function safetyMutantCachePath(rootDir: string): string {
+  if (process.env['CI'] === 'true') {
+    return resolve(rootDir, '.verifiability-cache', `${SAFETY_MUTANT_CACHE_VERSION}.json`)
+  }
   try {
     return join(receiptDir(rootDir), `${SAFETY_MUTANT_CACHE_VERSION}.json`)
   } catch {
