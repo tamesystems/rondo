@@ -1,7 +1,7 @@
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { darkColor, lightColor, tokens } from '@tamesystems/rondo-ui'
+import { darkColor, lightColor } from '@tamesystems/rondo-ui'
 
 import { RondoWebApp } from './App.tsx'
 
@@ -70,13 +70,13 @@ describe('dark teal accent', () => {
     const action = resolved(shell, 'var(--e1-action)')
     const brand = resolved(shell, 'var(--e1-brand)')
     const warning = resolved(shell, 'var(--e1-warning)')
-    expect(action).toEqual(resolved(shell, tokens['palette.brand.80']))
+    expect(action).toEqual(resolved(shell, darkColor.action))
     expect(resolved(shell, getComputedStyle(cta).backgroundColor)).toEqual(action)
     expect(resolved(shell, getComputedStyle(headerCta).backgroundColor)).toEqual(action)
     expect(warning).toEqual(resolved(shell, darkColor.warning))
 
-    // Negative control: Redwood's stock dark action is the warm gold this accent replaces.
-    expect(isTeal(resolved(shell, darkColor.action))).toBe(false)
+    // Stock dark action is now BRAND.md Bright Teal (#38A3C7), distinct from amber warnings.
+    expect(isTeal(resolved(shell, darkColor.action))).toBe(true)
     expect(isTeal(warning)).toBe(false)
     for (const name of ['action', 'actionHover', 'brand', 'brandHover', 'focus', 'accent']) {
       expect(isTeal(resolved(shell, `var(--e1-${name})`)), name).toBe(true)

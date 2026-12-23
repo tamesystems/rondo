@@ -100,6 +100,34 @@ min_ratio = 4.5
 contexts = ["theme=dark"]
 
 [[tests.contrast]]
+name = "Rondo Bright Teal dark CTA label meets WCAG AA"
+foreground = "core.brand.contrast"
+background = "core.brand.1"
+min_ratio = 4.5
+contexts = ["theme=dark"]
+
+[[tests.contrast]]
+name = "Rondo Bright Teal dark CTA hover label meets WCAG AA"
+foreground = "core.brand.contrast"
+background = "core.brand.2"
+min_ratio = 4.5
+contexts = ["theme=dark"]
+
+[[tests.contrast]]
+name = "Rondo Bright Teal dark link meets WCAG AA on subtle dark surface"
+foreground = "core.text.brand"
+background = "palette.neutral.160"
+min_ratio = 4.5
+contexts = ["theme=dark"]
+
+[[tests.contrast]]
+name = "Rondo Bright Teal dark link meets WCAG AA on dark selection tint"
+foreground = "core.text.brand"
+background = "core.bg.selected"
+min_ratio = 4.5
+contexts = ["theme=dark"]
+
+[[tests.contrast]]
 name = "High-contrast primary ink meets WCAG AAA on white surface"
 foreground = "core.text.primary"
 background = "core.bg.content"

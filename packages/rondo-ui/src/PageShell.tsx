@@ -23,6 +23,7 @@ export interface PageHeaderLink {
 export interface PageHeaderUser {
   readonly userId: string
   readonly environment?: string | undefined
+  readonly role?: string | undefined
 }
 
 export interface PageHeaderProps {
@@ -33,7 +34,7 @@ export interface PageHeaderProps {
   links?: readonly PageHeaderLink[] | undefined
   user?: PageHeaderUser | undefined
   theme?: ThemeMode | undefined
-  /** Compact header bar height (hides duplicate user/version). */
+  /** Compact header bar height (hides the version and shortens the user chip to environment, user and role). */
   compact?: boolean | undefined
   onToggleTheme?: (() => void) | undefined
   onPrint?: (() => void) | undefined
@@ -55,7 +56,7 @@ function themeToggleCopy(theme: ThemeMode): {
     return {
       ariaLabel: 'Switch to Oracle Redwood Light theme',
       title: 'High Contrast active — click for Light mode',
-      icon: 'sun',
+      icon: 'sliders',
     }
   }
   return {
@@ -145,9 +146,25 @@ function renderHeaderBrand(options: {
   )
 }
 
+/** JD Edwards production environments are named `PD…` or `JPD…` (e.g. `JPD920`). */
+function isProductionEnvironment(environment: string | undefined): boolean {
+  return environment !== undefined && /^J?PD/i.test(environment)
+}
+
 function renderHeaderUserChip(user: PageHeaderUser | undefined, compact: boolean): RemixNode {
-  if (!user || compact) {
+  if (!user) {
     return null
+  }
+  if (compact) {
+    const production = isProductionEnvironment(user.environment)
+    return (
+      <span
+        title={production ? 'Production environment' : undefined}
+        mix={production ? productionIdentityChip : identityChip}
+      >
+        {[user.environment, user.userId, user.role].filter(Boolean).join(' · ')}
+      </span>
+    )
   }
   return (
     <span mix={userChip}>
@@ -439,4 +456,31 @@ const userChip = css({
   border: `1px solid ${darkTokens['core.neutral.secondary1']}`,
   fontSize: typeScale.xs,
   color: color.headerMuted,
+})
+
+/** Compact `ENV · USER · ROLE` chip: one line that shortens with an ellipsis before the title bar overflows. */
+const identityChipBase = {
+  flex: '0 1 auto',
+  minWidth: '48px',
+  height: '28px',
+  padding: '0 11px',
+  borderRadius: '999px',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  lineHeight: '26px',
+  color: color.headerText,
+  whiteSpace: 'nowrap',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  fontVariantNumeric: 'tabular-nums',
+} as const
+const identityChip = css({
+  ...identityChipBase,
+  background: darkTokens['core.bg.hover'],
+  border: `1px solid ${darkTokens['core.neutral.secondary1']}`,
+})
+const productionIdentityChip = css({
+  ...identityChipBase,
+  background: darkTokens['core.danger.secondary1'],
+  border: `1px solid ${darkTokens['core.danger.1']}`,
 })

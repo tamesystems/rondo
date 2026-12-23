@@ -2,7 +2,8 @@ import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import { Icon } from './icons.tsx'
 import { isTopOverlayLayer, registerOverlayLayer } from './overlay-stack.ts'
-import { color, density, elevation, typeScale, zIndex } from './styles.ts'
+import { requestRender } from './render.ts'
+import { color, elevation, typeScale, zIndex } from './styles.ts'
 
 export interface DetailDrawerProps {
   title: string
@@ -41,7 +42,16 @@ function trapTabKey(event: KeyboardEvent, container: HTMLElement): void {
   }
 }
 
-/** Right-hand slide-over detail panel that keeps underlying table filters and scroll position intact. */
+/** Bottom edge of the page's global header in the viewport; 0 without one or once it scrolls away. */
+function readPageHeaderBottomPx(node: HTMLElement): number {
+  const header = node.closest('[data-theme]')?.querySelector(':scope > header')
+  return header ? Math.max(0, Math.round(header.getBoundingClientRect().bottom)) : 0
+}
+
+/**
+ * Right-hand slide-over detail panel that keeps underlying table filters and scroll position intact.
+ * It opens below the page's global header, so the brand and theme toggle stay in reach.
+ */
 export function DetailDrawer(handle: Handle<DetailDrawerProps>) {
   const previouslyFocused =
     typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
@@ -51,8 +61,19 @@ export function DetailDrawer(handle: Handle<DetailDrawerProps>) {
   const unregisterLayer = registerOverlayLayer(layerId)
   let panelEl: HTMLElement | undefined
   let didInitialFocus = false
+  let topPx = 0
+
+  function alignBelowPageHeader() {
+    const next = panelEl === undefined ? topPx : readPageHeaderBottomPx(panelEl)
+    if (next !== topPx) {
+      topPx = next
+      requestRender(handle)
+    }
+  }
 
   if (typeof window !== 'undefined') {
+    window.addEventListener('resize', alignBelowPageHeader, { signal: handle.signal })
+    window.addEventListener('scroll', alignBelowPageHeader, { signal: handle.signal })
     window.addEventListener(
       'keydown',
       (event: KeyboardEvent) => {
@@ -85,9 +106,11 @@ export function DetailDrawer(handle: Handle<DetailDrawerProps>) {
 
   return () => {
     const { title, subtitle, onClose, children, footer } = handle.props
+    handle.queueTask(alignBelowPageHeader)
     return (
       <div
         role="presentation"
+        style={{ top: `${topPx}px` }}
         mix={[
           backdrop,
           on('click', (event) => {
@@ -152,6 +175,7 @@ const drawerPanel = css({
   boxShadow: elevation.xl,
   display: 'grid',
   gridTemplateRows: 'auto minmax(0, 1fr) auto',
+  '@media (max-width: 640px)': { width: '100%', borderLeft: 'none' },
 })
 const drawerHeader = css({
   display: 'flex',
@@ -164,7 +188,7 @@ const drawerHeader = css({
 const headerCopy = css({ display: 'grid', gap: '3px', minWidth: 0 })
 const drawerTitle = css({
   margin: 0,
-  fontSize: density.bodyFontSize,
+  fontSize: typeScale.md,
   fontWeight: 600,
   color: color.text,
   lineHeight: 1.3,

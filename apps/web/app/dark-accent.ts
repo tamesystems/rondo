@@ -1,10 +1,10 @@
 import { css } from 'remix/component'
 
-import { tokens } from '@tamesystems/rondo-ui'
+import { darkColor } from '@tamesystems/rondo-ui'
 
 /**
- * Redwood's dark theme paints actions warm gold, which sits beside amber warnings and reads as one.
- * BRAND.md gives dark surfaces a teal accent instead, drawn here from Kento's teal brand scale.
+ * Keeps the public site header tabs and focus rings on BRAND.md Bright Teal (`#38A3C7`)
+ * in dark mode instead of the shared shell's warm-gold header link.
  *
  * Put this on an element inside the one that carries `darkThemeScope`, never on the same element:
  * every `css()` class is its own cascade layer, so there layer order would pick the winner, while
@@ -12,15 +12,15 @@ import { tokens } from '@tamesystems/rondo-ui'
  */
 export const darkTealAccent = css({
   '@media screen': {
-    '--e1-action': tokens['palette.brand.80'],
-    '--e1-actionHover': tokens['palette.brand.90'],
-    '--e1-brand': tokens['palette.brand.70'],
-    '--e1-brandHover': tokens['palette.brand.60'],
-    '--e1-brandTint': tokens['palette.brand.170'],
-    '--e1-brandTintStrong': tokens['palette.brand.150'],
-    '--e1-focus': tokens['palette.brand.70'],
-    '--e1-accent': tokens['palette.brand.80'],
-    '--e1-headerLink': tokens['palette.brand.80'],
-    '--e1-headerAccent': tokens['palette.brand.80'],
+    '--e1-action': darkColor.action,
+    '--e1-actionHover': darkColor.actionHover,
+    '--e1-brand': darkColor.brand,
+    '--e1-brandHover': darkColor.brandHover,
+    '--e1-brandTint': darkColor.brandTint,
+    '--e1-brandTintStrong': darkColor.brandTintStrong,
+    '--e1-focus': darkColor.focus,
+    '--e1-accent': darkColor.accent,
+    '--e1-headerLink': darkColor.action,
+    '--e1-headerAccent': darkColor.action,
   },
 })

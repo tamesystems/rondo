@@ -4,7 +4,8 @@ import { darkTokens, highContrastTokens, resolveTokens, tokens } from './tokens.
 
 // Oracle JET Redwood semantic tokens (compiled via Kento DTCG 2025.10) adapted for desktop
 // EnterpriseOne Classic Pages: warm stone surfaces, Redwood Bark primary CTAs, Redwood Teal
-// interactive accents & focus rings, Redwood Warm Gold dark-header accents, and compact ERP density.
+// interactive accents & focus rings (Rondo Bright Teal in dark mode), Redwood Warm Gold kept to
+// dark-header links and accents, and compact ERP density.
 
 export type ThemeMode = 'light' | 'dark' | 'high-contrast'
 
@@ -73,8 +74,8 @@ export const darkColor: Record<keyof typeof lightColor, string> = {
   action: darkTokens['core.brand.1'],
   actionHover: darkTokens['core.brand.2'],
   actionText: darkTokens['core.brand.contrast'],
-  brand: darkTokens['core.brand.1'],
-  brandHover: darkTokens['core.brand.2'],
+  brand: darkTokens['core.text.brand'],
+  brandHover: darkTokens['core.brand.3'],
   brandTint: darkTokens['core.bg.selected'],
   brandTintStrong: darkTokens['core.dragDrop.color2'],
   success: darkTokens['palette.success.60'],
@@ -161,7 +162,7 @@ export const darkThemeScope = css({
   },
 })
 
-/** Resolved Oracle JET Redwood WCAG AAA high-contrast desktop palette compiled by Kento. */
+/** Resolved Oracle JET Redwood WCAG AAA (7:1) high-contrast desktop palette compiled by Kento. */
 export const highContrastColor: Record<keyof typeof lightColor, string> = {
   page: highContrastTokens['palette.neutral.20'],
   surface: highContrastTokens['palette.neutral.0'],
@@ -176,28 +177,28 @@ export const highContrastColor: Record<keyof typeof lightColor, string> = {
   textSecondary: highContrastTokens['palette.neutral.170'],
   border: highContrastTokens['palette.neutral.140'],
   borderStrong: highContrastTokens['palette.neutral.190'],
-  action: highContrastTokens['palette.brand.120'],
-  actionHover: highContrastTokens['palette.brand.140'],
-  actionText: highContrastTokens['palette.neutral.0'],
-  brand: highContrastTokens['palette.brand.120'],
-  brandHover: highContrastTokens['palette.brand.140'],
-  brandTint: highContrastTokens['palette.brand.20'],
+  action: highContrastTokens['core.brand.1'],
+  actionHover: highContrastTokens['core.brand.3'],
+  actionText: highContrastTokens['core.brand.contrast'],
+  brand: highContrastTokens['core.brand.1'],
+  brandHover: highContrastTokens['core.brand.3'],
+  brandTint: highContrastTokens['core.bg.selected'],
   brandTintStrong: highContrastTokens['palette.brand.30'],
-  success: highContrastTokens['palette.success.120'],
-  successTint: highContrastTokens['palette.success.20'],
-  successText: highContrastTokens['palette.success.120'],
-  danger: highContrastTokens['palette.danger.120'],
+  success: highContrastTokens['core.text.success'],
+  successTint: highContrastTokens['core.success.secondary2'],
+  successText: highContrastTokens['core.text.success'],
+  danger: highContrastTokens['core.danger.1'],
   dangerHover: highContrastTokens['palette.danger.150'],
-  dangerTint: highContrastTokens['palette.danger.20'],
+  dangerTint: highContrastTokens['core.danger.secondary2'],
   dangerRow: highContrastTokens['palette.danger.10'],
-  dangerText: highContrastTokens['palette.danger.120'],
-  dangerButtonText: highContrastTokens['palette.neutral.0'],
-  warning: highContrastTokens['palette.warning.120'],
-  warningTint: highContrastTokens['palette.warning.20'],
+  dangerText: highContrastTokens['core.text.danger'],
+  dangerButtonText: highContrastTokens['core.danger.contrast'],
+  warning: highContrastTokens['core.text.warning'],
+  warningTint: highContrastTokens['core.warning.secondary2'],
   neutral: highContrastTokens['palette.neutral.170'],
   neutralTint: highContrastTokens['palette.neutral.30'],
-  focus: highContrastTokens['palette.brand.120'],
-  accent: highContrastTokens['palette.brand.120'],
+  focus: highContrastTokens['core.border.focus'],
+  accent: highContrastTokens['core.brand.1'],
   scrim: highContrastTokens['core.bg.scrim'],
 }
 

@@ -9,7 +9,7 @@ export interface BannerProps {
   guidance?: string | undefined
   /** Secondary detail on the headline's line. */
   note?: string | undefined
-  /** Shown at the right of the banner. */
+  /** One or more buttons, shown at the right of the banner or wrapped below the message as a group. */
   action?: RemixNode | undefined
 }
 
@@ -53,7 +53,7 @@ export function Banner(handle: Handle<BannerProps>) {
             <div mix={css({ color: color.text, overflowWrap: 'anywhere' })}>{guidance}</div>
           ) : null}
         </div>
-        {action}
+        {action ? <div mix={bannerActions}>{action}</div> : null}
       </div>
     )
   }
@@ -82,6 +82,23 @@ const bannerHeadline = css({
   flexWrap: 'wrap',
   justifyContent: 'space-between',
   gap: '0 16px',
+})
+
+const bannerActions = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+  maxWidth: '100%',
+  // A label wider than a handheld banner wraps inside its button instead of overflowing the page.
+  // Each css() class has its own cascade layer, so only `!important` overrides what the button sets.
+  '& > button, & > a': {
+    maxWidth: '100%',
+    minHeight: density.controlHeightSmall,
+    height: 'auto !important',
+    paddingBlock: '4px !important',
+    whiteSpace: 'normal !important',
+  },
 })
 
 const bannerNote = css({

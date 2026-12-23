@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { darkColor, lightColor, type Tone } from './styles.ts'
-import { axes, cssVar, resolveTokens, tokens } from './tokens.ts'
+import { darkColor, highContrastColor, lightColor, type Tone } from './styles.ts'
+import { axes, cssVar, darkTokens, resolveTokens, tokens } from './tokens.ts'
 
 type Rgb = readonly [number, number, number]
 
@@ -59,6 +59,20 @@ function contrast(first: Rgb, second: Rgb): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
 }
 
+/** HSL hue in degrees; Bright Teal `#38a3c7` is 195, Warm Gold `#f0cc71` is 43, Ochre warning is 32. */
+function hue(hex: string): number {
+  const [r, g, b] = parseHex(hex)
+  const max = Math.max(r, g, b)
+  const delta = max - Math.min(r, g, b)
+  if (delta === 0) {
+    return 0
+  }
+  if (max === r) {
+    return (60 * ((g - b) / delta) + 360) % 360
+  }
+  return max === g ? 60 * ((b - r) / delta + 2) : 60 * ((r - g) / delta + 4)
+}
+
 function buildToneEntries(
   palette: Readonly<Record<keyof typeof lightColor, string>>,
 ): Record<Tone, { fg: string; bg: string; icon: string }> {
@@ -74,6 +88,7 @@ function buildToneEntries(
 describe.each([
   ['light', lightColor],
   ['dark (.oj-color-invert)', darkColor],
+  ['high-contrast', highContrastColor],
 ] as const)('design token WCAG contrast (%s)', (_themeName, palette) => {
   it('meets WCAG AA (4.5:1) for primary, secondary, and brand text across page surfaces', () => {
     for (const surface of [palette.page, palette.surface, palette.surfaceSubtle]) {
@@ -144,6 +159,127 @@ describe.each([
       expect(inputContrast, `borderStrong on ${surface}`).toBeGreaterThanOrEqual(3)
       expect(inputContrast).toBeGreaterThan(dividerContrast)
     }
+  })
+})
+
+describe('dark theme Bright Teal action tokens', () => {
+  const BRIGHT_TEAL = '#38a3c7'
+  const expectTeal = (name: string, value: string) => {
+    expect(hue(value), `${name} (${value}) hue`).toBeGreaterThanOrEqual(185)
+    expect(hue(value), `${name} (${value}) hue`).toBeLessThanOrEqual(205)
+  }
+
+  it('compiles BRAND.md Bright Teal for dark action, focus and accent with dark ink on the action', () => {
+    expect(darkTokens['core.brand.1']).toBe(BRIGHT_TEAL)
+    expect(darkColor.action).toBe(BRIGHT_TEAL)
+    expect(darkColor.focus).toBe(BRIGHT_TEAL)
+    expect(darkColor.accent).toBe(BRIGHT_TEAL)
+    expect(darkColor.actionText).toBe(darkTokens['palette.neutral.190'])
+    expect(
+      contrast(parseHex(darkColor.actionText), parseHex(darkColor.action)),
+    ).toBeGreaterThanOrEqual(6)
+  })
+
+  it('keeps every dark action, link and selection color teal, never the gold that sits beside amber warnings', () => {
+    for (const key of [
+      'action',
+      'actionHover',
+      'brand',
+      'brandHover',
+      'brandTint',
+      'brandTintStrong',
+      'focus',
+      'accent',
+    ] as const) {
+      expectTeal(`darkColor.${key}`, darkColor[key])
+      expect(Math.abs(hue(darkColor[key]) - hue(darkColor.warning))).toBeGreaterThan(120)
+    }
+    for (const name of [
+      'core.brand.1',
+      'core.brand.2',
+      'core.brand.3',
+      'core.text.brand',
+      'core.bg.selected',
+      'core.border.selected',
+      'core.link.text',
+      'core.link.active',
+      'core.link.visited',
+      'core.dragDrop.color1',
+      'core.dragDrop.color2',
+      'core.dragDrop.lineColor',
+    ] as const) {
+      expectTeal(name, darkTokens[name])
+    }
+  })
+
+  it('keeps brand text readable (4.5:1) on the dark selection tint it is drawn on', () => {
+    const tint = parseHex(darkColor.brandTint)
+    expect(contrast(parseHex(darkColor.brand), tint)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(parseHex(darkColor.brandHover), tint)).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('keeps Warm Gold only for links and accents on the dark header', () => {
+    expect(darkColor.headerLink).toBe('#f7e0a1')
+    expect(lightColor.headerLink).toBe('#f7e0a1')
+    expect(hue(darkColor.headerAccent)).toBeLessThan(60)
+  })
+})
+
+describe('high-contrast theme WCAG AAA contrast', () => {
+  const palette = highContrastColor
+  const surfaces = [palette.page, palette.surface, palette.surfaceSubtle]
+
+  it('uses the AAA navy primary for actions, links and focus rings', () => {
+    expect(palette.action).toBe('#003b8e')
+    expect(palette.brand).toBe('#003b8e')
+    expect(palette.focus).toBe('#003b8e')
+  })
+
+  it('meets WCAG AAA (7:1) for primary and danger action labels', () => {
+    for (const bg of [palette.action, palette.actionHover]) {
+      expect(
+        contrast(parseHex(palette.actionText), parseHex(bg)),
+        `actionText on ${bg}`,
+      ).toBeGreaterThanOrEqual(7)
+    }
+    for (const bg of [palette.danger, palette.dangerHover]) {
+      expect(
+        contrast(parseHex(palette.dangerButtonText), parseHex(bg)),
+        `dangerButtonText on ${bg}`,
+      ).toBeGreaterThanOrEqual(7)
+    }
+  })
+
+  it('meets WCAG AAA (7:1) for text, links and focus rings on every page surface', () => {
+    for (const surface of surfaces) {
+      for (const key of ['text', 'textSecondary', 'brand', 'brandHover', 'focus'] as const) {
+        expect(
+          contrast(parseHex(palette[key]), parseHex(surface)),
+          `${key} on ${surface}`,
+        ).toBeGreaterThanOrEqual(7)
+      }
+    }
+  })
+
+  const tones = buildToneEntries(palette)
+  it.each(Object.keys(tones) as Tone[])(
+    'meets WCAG AAA (7:1) for %s status text on its tinted surface',
+    (name) => {
+      const entry = tones[name]
+      const bg = parseHex(entry.bg)
+      expect(contrast(parseHex(entry.fg), bg), `${name}.fg on ${name}.bg`).toBeGreaterThanOrEqual(7)
+      expect(contrast(parseHex(palette.text), bg), `text on ${name}.bg`).toBeGreaterThanOrEqual(7)
+      expect(
+        contrast(parseHex(entry.icon), bg),
+        `${name}.icon on ${name}.bg`,
+      ).toBeGreaterThanOrEqual(3)
+    },
+  )
+
+  it('meets WCAG AAA (7:1) for danger text on the danger row tint', () => {
+    expect(
+      contrast(parseHex(palette.dangerText), parseHex(palette.dangerRow)),
+    ).toBeGreaterThanOrEqual(7)
   })
 })
 

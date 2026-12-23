@@ -48,6 +48,13 @@ function mount(node: RemixNode): HTMLDivElement {
   return container
 }
 
+/** The header chip that names the signed-in user: the only header `span` holding their user id. */
+function identityChip(el: HTMLElement): HTMLSpanElement | undefined {
+  return [...el.querySelectorAll<HTMLSpanElement>('header span')].find((span) =>
+    /\bJ(?:SMITH|DOE)\b/.test(span.textContent),
+  )
+}
+
 afterEach(() => {
   for (const { root, container } of roots.splice(0)) {
     root.render(null)
@@ -361,7 +368,7 @@ describe('@tamesystems/rondo-ui components', () => {
     trigger.remove()
   })
 
-  it('PageHeader compact mode omits version and duplicate user chip for embedded JAS pages', () => {
+  it('PageHeader compact mode omits version and the long signed-in wording for embedded JAS pages', () => {
     const el = mount(
       <PageHeader
         title="Lot Expiration QA"
@@ -375,6 +382,67 @@ describe('@tamesystems/rondo-ui components', () => {
     expect(el.textContent).toContain('Lot Expiration QA')
     expect(el.textContent).not.toContain('Version 0.0.0+dirty')
     expect(el.textContent).not.toContain('Signed in as')
+    expect(el.textContent).toContain('JPS920 · JDE')
+  })
+
+  it('PageHeader compact mode keeps a compact environment, user and role identity chip inside JAS', () => {
+    const el = mount(
+      <PageShell
+        compact
+        header={
+          <PageHeader
+            title="Purchase Order Workbench"
+            user={{ userId: 'JSMITH', environment: 'JPD920', role: 'BUYER' }}
+            compact
+          />
+        }
+      >
+        <p>Main content</p>
+      </PageShell>,
+    )
+    const chip = identityChip(el)
+    expect(chip?.textContent).toBe('JPD920 · JSMITH · BUYER')
+    expect(chip?.getAttribute('title')).toBe('Production environment')
+    expect(el.textContent).not.toContain('Signed in as')
+  })
+
+  it('PageHeader identity chip omits missing parts and marks only PD environments as production', () => {
+    const chipFor = (user: { userId: string; environment?: string; role?: string }) =>
+      identityChip(mount(<PageHeader title="Workbench" user={user} compact />))
+    const dev = chipFor({ userId: 'JDOE', environment: 'JDV920' })
+    expect(dev?.textContent).toBe('JDV920 · JDOE')
+    expect(dev?.hasAttribute('title')).toBe(false)
+    expect(chipFor({ userId: 'JDOE' })?.textContent).toBe('JDOE')
+    expect(chipFor({ userId: 'JDOE', role: 'BUYER' })?.textContent).toBe('JDOE · BUYER')
+    for (const environment of ['PD920', 'jpd920']) {
+      expect(chipFor({ userId: 'JDOE', environment })?.getAttribute('title')).toBe(
+        'Production environment',
+      )
+    }
+    for (const environment of ['JPY920', 'JPS920', 'NONPD920']) {
+      expect(chipFor({ userId: 'JDOE', environment })?.hasAttribute('title')).toBe(false)
+    }
+  })
+
+  it('PageHeader theme toggle shows a different icon in light, dark and high-contrast modes', () => {
+    const iconFor = (theme: 'light' | 'dark' | 'high-contrast') =>
+      [
+        ...mount(
+          <PageHeader title="Workbench" theme={theme} onToggleTheme={() => {}} />,
+        ).querySelectorAll('button[aria-pressed] svg path'),
+      ]
+        .map((path) => path.getAttribute('d'))
+        .join(' ')
+    const [light, dark, highContrast] = [
+      iconFor('light'),
+      iconFor('dark'),
+      iconFor('high-contrast'),
+    ]
+    expect(dark).not.toBe('')
+    expect(highContrast).not.toBe('')
+    expect(highContrast).not.toBe(dark)
+    expect(highContrast).not.toBe(light)
+    expect(dark).not.toBe(light)
   })
 
   it('ModalDialog traps Tab and Shift+Tab focus cleanly across its focusable controls', () => {

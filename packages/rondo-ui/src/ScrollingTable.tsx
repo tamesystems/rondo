@@ -8,7 +8,7 @@ import { tokens } from './tokens.ts'
 export interface ScrollingTableProps {
   /** Accessible name of the scrolling region. */
   label: string
-  /** Text before the scroll instructions, e.g. "4 rows · 11 file columns". */
+  /** Text beside the pager buttons when the table scrolls sideways, e.g. "4 rows · 11 file columns". */
   summary: string
   /** Rows in view; used for the "Rows 1–14 of 100" range. */
   rowCount: number
@@ -29,7 +29,7 @@ interface Viewport {
   range?: { first: number; last: number } | undefined
 }
 
-/** Scroll frame for wide, long tables: hint, pager buttons, edge fades, and row range. */
+/** Scroll frame for wide, long tables: summary, pager buttons, edge fades, and row range. */
 export function ScrollingTable(handle: Handle<ScrollingTableProps>) {
   let scroller: HTMLDivElement | undefined
   let view: Viewport = {
@@ -64,7 +64,7 @@ export function ScrollingTable(handle: Handle<ScrollingTableProps>) {
       <div mix={frame}>
         {view.overflows ? (
           <div mix={hint}>
-            <span mix={css({ flex: 1 })}>{summary} · Scroll to see more</span>
+            <span mix={css({ flex: 1 })}>{summary}</span>
             <PageButton
               label="Scroll table left"
               icon="chevronLeft"
