@@ -39,6 +39,7 @@ import {
   type StackDraftRecord,
 } from './draft-store.ts'
 import { evaluateScanMatch } from './scan-match.ts'
+import { ORPHANED_TRANSACTION_ID } from './run-plan.ts'
 import {
   buildStackScopeKey,
   resolveStackScope,
@@ -2111,7 +2112,7 @@ export class StackSession {
         this.#journalHydration = 'ready'
         this.#journalCorruptMessage = undefined
         if (visible.some((run) => run.status === 'paused_unconfirmed')) {
-          const hasOrphan = visible.some((run) => run.transactionId === '__orphaned__')
+          const hasOrphan = visible.some((run) => run.transactionId === ORPHANED_TRANSACTION_ID)
           this.#notice = {
             status: 'unknown',
             headline: 'Unconfirmed transaction step requires review',

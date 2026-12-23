@@ -14,6 +14,7 @@ import {
   isAttachmentLoadErrorNotice,
   lintStackSpec,
   mutationCheckpointTokenOf,
+  ORPHANED_TRANSACTION_ID,
   resolveJdeLocalePreferences,
   StackSession,
   stepRequiresOutputRepair,
@@ -391,7 +392,17 @@ function renderNativeJournalActions(options: {
   const { run, busy, session, confirmingDiscard, onRequestDiscard } = options
   const expectedEnvelope = session.snapshot.executionEnvelope
   const stepNum = run.currentStepIndex + 1
-  const needsOutputRepair = stepRequiresOutputRepair(run.steps[run.currentStepIndex])
+  const activeStep = run.steps[run.currentStepIndex]
+  const isOrphaned = run.transactionId === ORPHANED_TRANSACTION_ID
+  const orphanToken =
+    isOrphaned && activeStep?.scopeKey && activeStep.attemptId && activeStep.revision
+      ? {
+          scopeKey: activeStep.scopeKey,
+          attemptId: activeStep.attemptId,
+          revision: activeStep.revision,
+        }
+      : undefined
+  const needsOutputRepair = stepRequiresOutputRepair(activeStep)
   const discard = renderNativeJournalDiscardControl({
     runId: run.runId,
     busy,
@@ -399,7 +410,10 @@ function renderNativeJournalActions(options: {
     onRequestDiscard,
     onConfirmDiscard: () => {
       onRequestDiscard(undefined)
-      void session.discardJournalRun(run.runId, { expectedEnvelope })
+      void session.discardJournalRun(run.runId, {
+        expectedEnvelope,
+        ...(orphanToken !== undefined ? { expectedToken: orphanToken } : {}),
+      })
     },
   })
   if (run.status === 'paused_failed') {
@@ -420,6 +434,9 @@ function renderNativeJournalActions(options: {
     )
   }
   if (run.status === 'paused_unconfirmed') {
+    if (isOrphaned) {
+      return <View style={styles.journalActionsGap}>{discard}</View>
+    }
     if (needsOutputRepair) {
       return (
         <NativeJournalRepairForm

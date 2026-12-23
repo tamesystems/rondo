@@ -12,7 +12,7 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { releaseBlobOwnerBestEffort } from './blob-store.ts'
-import type { StackRuntimeEnv } from './bulk-recovery.ts'
+import { WriterMayBeLiveError, type StackRuntimeEnv } from './bulk-recovery.ts'
 import type { EvalContext } from './eval.ts'
 import {
   buildSessionExecutionEnvelope,
@@ -38,6 +38,7 @@ import {
 } from './run-plan.ts'
 import {
   assertRunHeadRunningAsync,
+  attestOrphanRunClaimAsync,
   createRunPlanAsync,
   discardRunPlanAsync,
   finalizeCompletedRunAsync,
@@ -1267,6 +1268,95 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
       const discarded = await discardRunPlanAsync(fx.scope, plan.runId, fx.env)
       expect(discarded.run.status).toBe('discarded')
       expect(discarded.activeRuns).toEqual([])
+    })
+  })
+
+  describe('A11-1b: attestOrphanRunClaimAsync releases one orphaned claim by its exact token', () => {
+    const message = 'Verified in JD Edwards.'
+
+    it('AT3: returns the refreshed active runs and keeps an interrupted sibling run blocking', async () => {
+      const fx = createFixture()
+      const token = await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, 'run-orphan', 'createHeader'),
+        attemptId: 'att-orphan',
+        status: 'uncertain',
+        nowMs: 1_000,
+      })
+      const sibling = fx.buildPlan({ runId: 'run-sibling' })
+      await createRunPlanAsync(sibling, fx.env)
+      await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, sibling.runId, 'createHeader'),
+        attemptId: 'att-sibling',
+        status: 'pending',
+        nowMs: 1_000,
+      })
+
+      const activeRuns = await attestOrphanRunClaimAsync({
+        scope: fx.scope,
+        runId: 'run-orphan',
+        token,
+        message,
+        env: fx.env,
+      })
+      expect(activeRuns.map((r) => [r.runId, r.status])).toEqual([
+        ['run-sibling', 'paused_unconfirmed'],
+      ])
+      expect(await fx.store.read(token.scopeKey)).toBeNull()
+    })
+
+    it('AT3: refuses a pending claim whose writer may still be live, then releases it after the window', async () => {
+      const fx = createFixture()
+      const token = await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, 'run-orphan', 'createHeader'),
+        attemptId: 'att-orphan',
+        status: 'pending',
+        nowMs: 1_000,
+      })
+      const attest = (nowMs: number) =>
+        attestOrphanRunClaimAsync({
+          scope: fx.scope,
+          runId: 'run-orphan',
+          token,
+          message,
+          env: { ...fx.env, now: () => nowMs },
+        })
+
+      await expect(attest(60_999)).rejects.toBeInstanceOf(WriterMayBeLiveError)
+      expect(await fx.store.read(token.scopeKey)).toEqual(token)
+      expect(await attest(61_000)).toEqual([])
+      expect(await fx.store.read(token.scopeKey)).toBeNull()
+    })
+
+    it('AT4: refuses a run that has a readable or corrupt plan and leaves its claim untouched', async () => {
+      for (const corrupt of [false, true]) {
+        const fx = createFixture()
+        const plan = fx.buildPlan({ runId: 'run-planned' })
+        const planKey = runPlanScopeKey(fx.scope, plan.runId)
+        await (corrupt
+          ? fx.inner.cas(`d/${planKey}`, null, '{bad-json')
+          : createRunPlanAsync(plan, fx.env))
+        const token = await seedClaim({
+          store: fx.store,
+          scopeKey: transactionStepScopeKey(fx.scope, plan.runId, 'createHeader'),
+          attemptId: 'att-planned',
+          status: 'uncertain',
+          nowMs: 1_000,
+        })
+
+        const refused = attestOrphanRunClaimAsync({
+          scope: fx.scope,
+          runId: plan.runId,
+          token,
+          message,
+          env: fx.env,
+        })
+        await expect(refused).rejects.toBeInstanceOf(AttemptConflictError)
+        await expect(refused).rejects.toMatchObject({ scopeKey: planKey })
+        expect(await fx.store.read(token.scopeKey)).toEqual(token)
+      }
     })
   })
 })

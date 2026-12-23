@@ -58,6 +58,7 @@ import {
   type JournalRunRecord,
   type JournalStepRecord,
 } from './mutation-journal.ts'
+import { ORPHANED_TRANSACTION_ID } from './run-plan.ts'
 import {
   createStackTranslator,
   resolveJdeLocalePreferences,
@@ -471,6 +472,15 @@ function renderJournalRunActions(options: {
   const expectedEnvelope = session.snapshot.executionEnvelope
   const stepNum = run.currentStepIndex + 1
   const activeStep = run.steps[run.currentStepIndex]
+  const isOrphaned = run.transactionId === ORPHANED_TRANSACTION_ID
+  const orphanToken =
+    isOrphaned && activeStep?.scopeKey && activeStep.attemptId && activeStep.revision
+      ? {
+          scopeKey: activeStep.scopeKey,
+          attemptId: activeStep.attemptId,
+          revision: activeStep.revision,
+        }
+      : undefined
   const needsOutputRepair = stepRequiresOutputRepair(activeStep)
   const discardControl = renderDiscardControl({
     runId: run.runId,
@@ -478,7 +488,10 @@ function renderJournalRunActions(options: {
     onRequestDiscard,
     onConfirmDiscard: () => {
       onRequestDiscard(undefined)
-      void session.discardJournalRun(run.runId, { expectedEnvelope })
+      void session.discardJournalRun(run.runId, {
+        expectedEnvelope,
+        ...(orphanToken !== undefined ? { expectedToken: orphanToken } : {}),
+      })
     },
   })
   if (run.status === 'paused_failed') {
@@ -498,6 +511,9 @@ function renderJournalRunActions(options: {
     )
   }
   if (run.status === 'paused_unconfirmed') {
+    if (isOrphaned) {
+      return <div mix={journalActionRow}>{discardControl}</div>
+    }
     if (needsOutputRepair) {
       return renderJournalOutputRepairForm({
         run,

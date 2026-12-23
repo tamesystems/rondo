@@ -51,6 +51,11 @@ export interface RecordOutputRepairOptions {
   readonly repairedOutput?: unknown
   readonly env: Env
 }
+export interface AttestOrphanRunClaimOptions extends RP.OrphanClaimAttestation {
+  readonly scope: S
+  readonly runId: string
+  readonly env: Env
+}
 const ARITY: Record<CK, number> = { 'tx-step': 2, 'tx-unit': 3, 'tx-blob': 4, 'tx-print': 2 }
 const AR = Object.entries(ARITY) as [CK, number][]
 const trim = (v?: string) => (v ?? '').trim()
@@ -308,4 +313,10 @@ export async function discardRunPlanAsync(s: S, id: string, env: Env): Promise<T
   }
   await toGc(s, id, 'discarded', st, env.now())
   return finishTerminal(s, id, env, st, snap)
+}
+export async function attestOrphanRunClaimAsync(o: AttestOrphanRunClaimOptions): Promise<Runs> {
+  const st = storeOf(o.env)
+  await RP.attestOrphanRunClaimAsync(o.scope, o.runId, o, st, o.env)
+  // 'reload' as in hydration: 'live' would show interrupted sibling runs as running and unblock writes.
+  return activeOf((await loadScopeOrThrow(o.scope, st, 'reload')).runs)
 }

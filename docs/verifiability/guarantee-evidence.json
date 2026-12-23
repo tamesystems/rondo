@@ -882,6 +882,30 @@
             "name": "A11-1a: a completed head projects completed without step receipts, unless a claim still blocks"
           },
           {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT1/AT2: an orphaned claim blocks writes, and discard without its exact live token fails closed and keeps the claim"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
+            "name": "AT3: writes stay blocked until every orphaned claim of the run is released by its own token"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-store.test.ts",
+            "name": "AT3: returns the refreshed active runs and keeps an interrupted sibling run blocking"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-store.test.ts",
+            "name": "AT3: refuses a pending claim whose writer may still be live, then releases it after the window"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-store.test.ts",
+            "name": "AT4: refuses a run that has a readable or corrupt plan and leaves its claim untouched"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-plan.test.ts",
+            "name": "AT2: refuses blank attestations, foreign or malformed keys, stale tokens, and missing or settled claims"
+          },
+          {
             "file": "packages/rondo-stacks/src/run-store.test.ts",
             "name": "AT1: discardRunPlanAsync CAS-transitions head to discarding BEFORE scanning claims, keeps head fenced in discarding, and refuses transition back to running"
           },

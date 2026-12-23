@@ -1149,3 +1149,183 @@ describe('A10-6a: end-to-end frozen clock ($today), transitive derived, tagSpecs
     expect(session.snapshot.notice?.guidance).toMatch(/transaction plan changed/i)
   })
 })
+
+describe('A11-1b: token-bound recovery of an orphaned transaction claim through StackSession', () => {
+  const RUN_ID = 'tx-orphan-1'
+
+  async function seedOrphan(
+    store: JournalStore,
+    env: StackRuntimeEnv,
+    scopeKey: string,
+    status: 'pending' | 'uncertain' = 'uncertain',
+  ) {
+    const claimed = await store.claim({
+      scopeKey,
+      attemptId: `att-${status}`,
+      nextRevision: `rev-${status}`,
+      payload: { orphan: true },
+      stepIndex: 0,
+      steps: [],
+      nowMs: env.now(),
+      maxHandoffMs: 10,
+      settleGraceMs: 10,
+    })
+    if (status === 'pending') {
+      return claimed
+    }
+    return store.settle({
+      scopeKey,
+      attemptId: claimed.attemptId,
+      expectedRevision: claimed.revision,
+      nextRevision: 'rev-uncertain-settled',
+      status: 'uncertain',
+      steps: [],
+      nowMs: env.now(),
+    })
+  }
+
+  async function openSession(env: StackRuntimeEnv) {
+    const spec = makeFullCutoverSpec()
+    const sent: string[] = []
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920' },
+      client: {
+        invoke: async (name) => {
+          sent.push(name)
+          return { jde__status: 'SUCCESS' }
+        },
+      },
+    }
+    const session = new StackSession(() => {}, env)
+    session.sync(spec, e1)
+    session.startCurrentCard()
+    await vi.waitFor(() => expect(session.snapshot.journalRuns.length).toBeGreaterThan(0))
+    const write = () =>
+      session.runActions([{ type: 'callOrchestration', binding: 'postHeader', inputs: {} }])
+    return { session, sent, write }
+  }
+
+  const stackId = makeFullCutoverSpec().meta.id
+  const stepKey = transactionStepScopeKey(stackId, RUN_ID, 'step1')
+  const tokenOf = (r: { scopeKey: string; attemptId: string; revision: string }) => ({
+    scopeKey: r.scopeKey,
+    attemptId: r.attemptId,
+    revision: r.revision,
+  })
+
+  it('AT1/AT2: an orphaned claim blocks writes, and discard without its exact live token fails closed and keeps the claim', async () => {
+    const { store, env } = makeEnv()
+    const token = tokenOf(await seedOrphan(store, env, stepKey))
+    const otherRun = await seedOrphan(
+      store,
+      env,
+      transactionStepScopeKey(stackId, 'tx-orphan-2', 'step1'),
+    )
+    const otherScope = await seedOrphan(
+      store,
+      env,
+      transactionStepScopeKey({ stackId, branchPlant: '00030' }, RUN_ID, 'step1'),
+    )
+    const { session, sent, write } = await openSession(env)
+
+    const orphan = session.snapshot.journalRuns.find((r) => r.runId === RUN_ID)
+    expect(orphan?.transactionId).toBe('__orphaned__')
+    expect(orphan?.status).toBe('paused_unconfirmed')
+    await write()
+    expect(sent).toEqual([])
+    expect(session.snapshot.notice?.headline).toContain('Review unconfirmed transaction')
+
+    const before = store.snapshotRaw(stepKey)
+    expect(await session.discardJournalRun(RUN_ID)).toBe(false)
+    expect(session.snapshot.notice?.status).toBe('failure')
+    expect(session.snapshot.notice?.guidance).toBe(
+      'This claim has no saved run plan. Discard it with the exact claim token shown for it after checking JD Edwards.',
+    )
+    const wrongTokens = [
+      { ...token, attemptId: 'att-other' },
+      { ...token, revision: 'rev-other' },
+      { ...token, revision: '' },
+      { ...token, scopeKey: transactionStepScopeKey(stackId, RUN_ID, 'step2') },
+      tokenOf(otherRun),
+      tokenOf(otherScope),
+    ]
+    for (const expectedToken of wrongTokens) {
+      session.dismissNotice()
+      expect(await session.discardJournalRun(RUN_ID, { expectedToken })).toBe(false)
+      expect(session.snapshot.notice?.status).toBe('failure')
+      expect(session.snapshot.notice?.headline).toBe(`Could not discard Orphaned run (${RUN_ID})`)
+    }
+
+    const envelope = session.snapshot.executionEnvelope!
+    expect(
+      await session.discardJournalRun(RUN_ID, {
+        expectedToken: token,
+        expectedEnvelope: { ...envelope, userId: 'SOMEONE_ELSE' },
+      }),
+    ).toBe(false)
+
+    expect(store.snapshotRaw(stepKey)).toBe(before)
+    expect(await store.read(otherRun.scopeKey)).toEqual(otherRun)
+    expect(await store.read(otherScope.scopeKey)).toEqual(otherScope)
+    expect(session.snapshot.journalRuns.map((r) => r.runId)).toContain(RUN_ID)
+    await write()
+    expect(sent).toEqual([])
+  })
+
+  it.each(['uncertain', 'pending', 'quarantined'] as const)(
+    'AT3: discard with the exact token of a %s orphaned claim releases it and unblocks writes',
+    async (status) => {
+      const { store, env } = makeEnv()
+      if (status === 'quarantined') {
+        store.seedRawRecord(stepKey, '<<<corrupt claim>>>')
+      } else {
+        await seedOrphan(store, env, stepKey, status)
+      }
+      const live = (await store.read(stepKey))!
+      expect(live.status).toBe(status)
+      const { session, sent, write } = await openSession(env)
+      await write()
+      expect(sent).toEqual([])
+
+      const step = session.snapshot.journalRuns[0]!.steps[0]!
+      const shown = {
+        scopeKey: step.scopeKey!,
+        attemptId: step.attemptId!,
+        revision: step.revision!,
+      }
+      expect(shown).toEqual(tokenOf(live))
+      expect(
+        await session.discardJournalRun(RUN_ID, {
+          expectedToken: shown,
+          expectedEnvelope: session.snapshot.executionEnvelope,
+        }),
+      ).toBe(true)
+
+      expect(await store.read(stepKey)).toBeNull()
+      expect(session.snapshot.journalRuns).toEqual([])
+      await write()
+      expect(sent).toEqual(['ORCH_POST_HEADER'])
+      expect(session.snapshot.notice?.status).toBe('success')
+    },
+  )
+
+  it('AT3: writes stay blocked until every orphaned claim of the run is released by its own token', async () => {
+    const { store, env } = makeEnv()
+    await seedOrphan(store, env, stepKey)
+    await seedOrphan(store, env, transactionSubUnitScopeKey(stackId, RUN_ID, 'pallets', 'T1'))
+    const { session, sent, write } = await openSession(env)
+
+    for (const remaining of [1, 0]) {
+      const step = session.snapshot.journalRuns[0]!.steps[0]!
+      const expectedToken = {
+        scopeKey: step.scopeKey!,
+        attemptId: step.attemptId!,
+        revision: step.revision!,
+      }
+      expect(await session.discardJournalRun(RUN_ID, { expectedToken })).toBe(true)
+      expect(session.snapshot.journalRuns.flatMap((r) => r.steps)).toHaveLength(remaining)
+      await write()
+      expect(sent).toHaveLength(remaining === 0 ? 1 : 0)
+    }
+  })
+})

@@ -1085,6 +1085,44 @@ export async function resolveSessionUnconfirmedJournalStep(
   })
 }
 
+/** An orphaned claim has no plan or envelope to check, so only its exact displayed token releases it. */
+async function discardOrphanedRun(
+  host: SessionControllerHost,
+  ticket: SessionWorkTicket,
+  run: JournalRunRecord,
+  token: MutationCheckpointToken | undefined,
+): Promise<boolean> {
+  try {
+    must(
+      token !== undefined && ticket.effectScope !== undefined,
+      'This claim has no saved run plan. Discard it with the exact claim token shown for it after checking JD Edwards.',
+      { scopeKey: run.runId },
+    )
+    const activeRuns = await RS.attestOrphanRunClaimAsync({
+      scope: ticket.effectScope,
+      runId: run.runId,
+      token,
+      message: 'Operator discarded orphaned transaction claim after verifying JD Edwards.',
+      env: host.env,
+    })
+    ticket.commit(() => {
+      host.setJournalRuns(activeRuns)
+      host.notify()
+    })
+    return true
+  } catch (caught: unknown) {
+    ticket.commit(() => {
+      host.setNotice({
+        status: 'failure',
+        headline: `Could not discard ${run.label}`,
+        guidance: caught instanceof Error ? caught.message : String(caught),
+      })
+      host.notify()
+    })
+    return false
+  }
+}
+
 export async function discardSessionJournalRun(
   host: SessionControllerHost,
   runId: string,
@@ -1112,6 +1150,9 @@ export async function discardSessionJournalRun(
         })
         return false
       }
+    }
+    if (run.transactionId === RP.ORPHANED_TRANSACTION_ID) {
+      return discardOrphanedRun(host, ticket, run, options?.expectedToken)
     }
     const persistedCheck = verifySessionExecutionEnvelope({
       persisted: run.executionEnvelope,

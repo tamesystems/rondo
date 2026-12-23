@@ -158,7 +158,11 @@ export {
   type TransactionExecutionHooks,
 } from './transaction-runner.ts'
 export * from './project-run.ts'
-export { buildPersistedRunPlan, type PersistedRunPlan } from './run-plan.ts'
+export {
+  buildPersistedRunPlan,
+  ORPHANED_TRANSACTION_ID,
+  type PersistedRunPlan,
+} from './run-plan.ts'
 export {
   createRunPlanAsync,
   projectLiveRunAsync,

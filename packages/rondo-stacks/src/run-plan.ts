@@ -1,6 +1,6 @@
 import * as DE from '@tamesystems/durable-effects'
 import type * as BR from './binding-refs.ts'
-import type { StackRuntimeEnv as Env } from './bulk-recovery.ts'
+import { WriterMayBeLiveError, type StackRuntimeEnv as Env } from './bulk-recovery.ts'
 import type { EvalContext } from './eval.ts'
 import * as EE from './execution-envelope.ts'
 import * as MCJ from './mutation-checkpoint-journal.ts'
@@ -54,6 +54,10 @@ export type OrphanRunClaim = Pick<
   DE.JournalRecord,
   'scopeKey' | 'attemptId' | 'revision' | 'status' | 'updatedAtMs'
 > & { readonly runId: string; readonly message: string }
+export type OrphanClaimAttestation = {
+  readonly token: DE.AttemptToken
+  readonly message: string
+}
 export type FrozenRunInputs = Pick<EvalContext, FK>
 export type PersistedRunPlan = PR.ImmutableRunPlan & {
   readonly schemaVersion: typeof EE.EXECUTION_ENVELOPE_SCHEMA_VERSION
@@ -93,6 +97,8 @@ const { freezeCanonicalJson: freeze, isBlockingStatus: isBlk } = DE
 const { effectScopeKey: key, effectScopePrefix: pfx, matchEffectScopeKey: matchKey } = SK
 const { putJournalIndexRecord: putIdx, getJournalIndexRecord: getIdx } = MCJ
 const { listJournalIndexRecords: listIdx, deleteJournalIndexRecord: delIdx } = MCJ
+/** Marks the synthetic run projected for blocking claims whose run plan is gone. */
+export const ORPHANED_TRANSACTION_ID = '__orphaned__'
 const relTerm = MCJ.bestEffortReleaseTerminalRecord
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isStr = (v: unknown): v is string => typeof v === 'string'
@@ -327,7 +333,7 @@ type Pair = [number, number]
 export function makeSyntheticRun(s: S, id: string, st: SynSt, steps: SynSteps, at: Pair) {
   const { stackId, branchPlant: raw } = SK.resolveEffectScope(s)
   const bp = raw !== SK.UNSPECIFIED_BRANCH_PLANT ? { branchPlant: raw } : {}
-  const txId = st === 'paused_unconfirmed' ? '__orphaned__' : ''
+  const txId = st === 'paused_unconfirmed' ? ORPHANED_TRANSACTION_ID : ''
   const base = { schemaVersion: VER, runId: id, specId: stackId, ...bp, transactionId: txId }
   const label = txId ? `Orphaned run (${id})` : id
   const meta = { label, status: st, currentStepIndex: 0, steps, stepOutputs: {}, blobRefs: [] }
@@ -458,5 +464,57 @@ export async function cleanupTerminalRunRecordsAsync(s: S, id: string, store: St
     deletedPlan,
     deletedSubRecords: [...delSubs, ...delHead].filter(Boolean).length,
     releasedClaims: rel.filter(Boolean).length,
+  }
+}
+async function requireOrphanClaim(s: S, id: string, token: DE.AttemptToken, store: St) {
+  const { scopeKey, attemptId, revision } = token
+  if (!AR.some(([k, arity]) => matchKey(scopeKey, k, s, arity)?.[0] === id)) {
+    throw headErr(`Claim "${scopeKey}" does not belong to run "${id}" in this scope.`, scopeKey)
+  }
+  const planKey = runPlanScopeKey(s, id)
+  if ((await getIdx(store, planKey)) !== null) {
+    throw headErr(`Run "${id}" has a saved plan. Reconcile or discard the run instead.`, planKey)
+  }
+  const cur = await store.read(scopeKey)
+  const live = cur !== null && isBlk(cur.status)
+  if (!live || cur.attemptId !== attemptId || cur.revision !== revision) {
+    throw new DE.AttemptConflictError(
+      `Claim "${scopeKey}" changed or was already released. Reload and check JD Edwards again.`,
+      {
+        scopeKey,
+        existingAttemptId: cur?.attemptId,
+        existingStatus: cur?.status,
+        expectedRevision: revision,
+        actualRevision: cur?.revision,
+      },
+    )
+  }
+  return cur
+}
+/** Releases one blocking claim that has no run plan, bound to the exact token the operator checked. */
+export async function attestOrphanRunClaimAsync(
+  s: S,
+  id: string,
+  { token, message }: OrphanClaimAttestation,
+  store: St,
+  env: Env,
+): Promise<void> {
+  const { scopeKey, attemptId, revision } = token
+  if (![scopeKey, attemptId, revision, message].every(trim)) {
+    throw headErr(`Orphaned claim for run "${id}" needs its full token and a message.`, scopeKey)
+  }
+  const cur = await requireOrphanClaim(s, id, token, store)
+  const result = await DE.attestAttempt({
+    store,
+    token: { scopeKey, attemptId, revision },
+    verdict: cur.status === 'quarantined' ? 'discard-quarantined' : 'absent',
+    terminal: 'release',
+    message,
+    allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
+    clock: env.now,
+    createId: () => MCJ.createUniqueToken('txr-rev'),
+  })
+  if (result.verdict === 'retry-after') {
+    throw new WriterMayBeLiveError(result.retryAfterMs)
   }
 }

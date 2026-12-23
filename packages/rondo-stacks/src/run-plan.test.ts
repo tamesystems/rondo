@@ -28,6 +28,7 @@ import {
 import { createRunPlanAsync } from './run-store.ts'
 import { executeJournalRun } from './transaction-runner.ts'
 import {
+  attestOrphanRunClaimAsync,
   assertRunHeadRunningAsync,
   buildFrozenEvalContext,
   buildPersistedRunPlan,
@@ -2240,6 +2241,74 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       expect(halted.steps[0]?.status).toBe('rejected')
       expect(halted.steps[0]?.message).toContain('stepB')
       expect(invokeMissing).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('A11-1b: attestOrphanRunClaimAsync binds the release to scope, run and live token', () => {
+    const message = 'Verified in JD Edwards.'
+    const runId = 'run-orphan'
+
+    it.each([
+      ['tx-step', (s: EffectScopeInput) => transactionStepScopeKey(s, runId, 'createHeader')],
+      ['tx-unit', (s: EffectScopeInput) => transactionSubUnitScopeKey(s, runId, 'pallets', 'u1')],
+      ['tx-blob', (s: EffectScopeInput) => transactionBlobScopeKey(s, runId, 'photos', 0, 'b1')],
+      ['tx-print', (s: EffectScopeInput) => transactionPrintScopeKey(s, runId, 'label')],
+    ] as const)('releases an uncertain and a quarantined %s claim', async (_kind, keyOf) => {
+      const fx = makePlanFixture()
+      const scopeKey = keyOf(fx.scope)
+      for (const status of ['uncertain', 'quarantined'] as const) {
+        await (status === 'quarantined'
+          ? fx.casKv.cas(scopeKey, null, '<<<corrupt claim>>>')
+          : seedClaim({ store: fx.store, scopeKey, attemptId: 'att-1', status, nowMs: 2_000 }))
+        const token = (await fx.store.read(scopeKey))!
+        expect(token.status).toBe(status)
+        await attestOrphanRunClaimAsync(fx.scope, runId, { token, message }, fx.store, fx.env)
+        expect(await fx.store.read(scopeKey)).toBeNull()
+      }
+    })
+
+    it('AT2: refuses blank attestations, foreign or malformed keys, stale tokens, and missing or settled claims', async () => {
+      const fx = makePlanFixture()
+      const seed = (scopeKey: string, status: 'uncertain' | 'confirmed' = 'uncertain') =>
+        seedClaim({ store: fx.store, scopeKey, attemptId: 'att-1', status, nowMs: 2_000 })
+      const live = await seed(transactionStepScopeKey(fx.scope, runId, 'createHeader'))
+      const otherRun = await seed(transactionStepScopeKey(fx.scope, 'run-other', 'createHeader'))
+      const otherScope = await seed(transactionStepScopeKey('other-stack', runId, 'createHeader'))
+      const otherKind = await seed(effectScopeKey('script-call', fx.scope, runId, 'createHeader'))
+      const extraSegment = await seed(effectScopeKey('tx-step', fx.scope, runId, 'a', 'b'))
+      const settled = await seed(transactionStepScopeKey(fx.scope, runId, 'done'), 'confirmed')
+      const seeded = [live, otherRun, otherScope, otherKind, extraSegment, settled]
+
+      const refusals = [
+        { token: live, message: '  ' },
+        { token: { ...live, attemptId: ' ' }, message },
+        { token: { ...live, revision: ' ' }, message },
+        { token: { ...live, attemptId: 'att-stale' }, message },
+        { token: { ...live, revision: 'rev-stale' }, message },
+        { token: { ...live, scopeKey: '' }, message },
+        {
+          token: { ...live, scopeKey: transactionStepScopeKey(fx.scope, runId, 'gone') },
+          message,
+        },
+        ...[otherRun, otherScope, otherKind, extraSegment, settled].map((token) => ({
+          token,
+          message,
+        })),
+      ]
+      for (const attestation of refusals) {
+        await expect(
+          attestOrphanRunClaimAsync(fx.scope, runId, attestation, fx.store, fx.env),
+        ).rejects.toBeInstanceOf(AttemptConflictError)
+      }
+      for (const stale of [{ attemptId: 'att-stale' }, { revision: 'rev-stale' }]) {
+        const token = { ...live, ...stale }
+        await expect(
+          attestOrphanRunClaimAsync(fx.scope, runId, { token, message }, fx.store, fx.env),
+        ).rejects.toThrow('changed or was already released')
+      }
+      for (const record of seeded) {
+        expect(await fx.store.read(record.scopeKey)).toEqual(record)
+      }
     })
   })
 })
