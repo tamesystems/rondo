@@ -803,6 +803,124 @@ async function run() {
     'Show Catalog at 640px.', 'Check the scrim, drawer and catalog controls.',
     () => mobile.querySelector('[role="dialog"][aria-label="Catalog"] #orch-catalog-sidebar'))
 
+  // ---------------------------------------------------------------------------
+  // Wave F12 Orchestrator FlowCanvas Visual & Drag Hill-Climb Matrix
+  // ---------------------------------------------------------------------------
+  async function openSandboxFlow(width, height, theme) {
+    await post('/emulate', { width, height, colorScheme: theme === 'dark' ? 'dark' : 'light', forcedColors: 'none' })
+    const frame = await openScene(
+      '${STUDIO_PATH}home.html?mode=orchestrator&theme=' + theme,
+      (d) => {
+        const card = d.querySelector('[data-flow-stage-world="true"] [data-step-id="step_p4113_transfer"]')
+        return Boolean(card && card.getBoundingClientRect().height > 70)
+      },
+      'F12 FlowCanvas ' + width + ' ' + theme,
+    )
+    await wait(250)
+    return frame
+  }
+  async function reserveSandboxOrch(doc) {
+    const aside = doc.querySelector('aside[aria-label="Step and Orchestration Inspector"]')
+    const reserveBtn = aside && Array.from(aside.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Reserve')
+    if (!reserveBtn) return
+    reserveBtn.click()
+    await until(() => Boolean(doc.querySelector('dialog[open]')), 'Reserve dialog')
+    const dialog = doc.querySelector('dialog[open]')
+    const confirmBtn = Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Reserve')
+    if (confirmBtn) confirmBtn.click()
+    await until(() => {
+      const a = doc.querySelector('aside[aria-label="Step and Orchestration Inspector"]')
+      return !a || !Array.from(a.querySelectorAll('button')).some((b) => b.textContent.trim() === 'Reserve')
+    }, 'Reserved orchestration')
+    const closeBtn = doc.querySelector('dialog[open] button') && Array.from(doc.querySelectorAll('dialog[open] button')).find((b) => b.textContent.trim() === 'Close')
+    if (closeBtn) closeBtn.click()
+    await until(() => !doc.querySelector('dialog[open]'), 'Reserve dialog closed')
+    await wait(200)
+  }
+
+  // F12 #1: 1440x900 Light — Branched FlowCanvas at rest
+  const f12Light1440 = await openSandboxFlow(1440, 900, 'light')
+  await post('/capture', {
+    id: 'f12-01-flow-1440-light',
+    title: 'F12 §1 — Orchestrator FlowCanvas 1440×900 Light (Rest)',
+    action: 'Open branched ORCH_InventoryTransfer in Orchestrator Studio at 1440×900 Light.',
+    check: 'Cards, True (1)/False (1) lane pills, + insert slots, and connectors align cleanly.',
+  })
+
+  // F12 #2: 1000x760 E1 Light — Branched FlowCanvas at rest
+  await openSandboxFlow(1000, 760, 'light')
+  await post('/capture', {
+    id: 'f12-02-flow-1000-e1-light',
+    title: 'F12 §2 — Orchestrator FlowCanvas 1000×760 E1 Light (Rest)',
+    action: 'Open branched ORCH_InventoryTransfer at 1000×760 EnterpriseOne Classic Page width.',
+    check: 'Branched lanes, cards, badges, and connectors fit cleanly with zero horizontal clipping.',
+  })
+
+  // F12 #3: 1440x900 Dark — Branched FlowCanvas at rest
+  await openSandboxFlow(1440, 900, 'dark')
+  await post('/capture', {
+    id: 'f12-03-flow-1440-dark',
+    title: 'F12 §3 — Orchestrator FlowCanvas 1440×900 Dark (Rest)',
+    action: 'Open branched ORCH_InventoryTransfer in Dark theme at 1440×900.',
+    check: 'Dark Redwood surfaces, connector stroke contrast, lane pills, and step cards remain legible.',
+  })
+
+  // F12 #4 & #5: 1440x900 Light — Mid-Drag Cross-Branch Preview & Post-Branch-Move Committed
+  const f12DragFrame = await openSandboxFlow(1440, 900, 'light')
+  const f12Doc = f12DragFrame.contentDocument
+  const f12Win = f12DragFrame.contentWindow
+  await reserveSandboxOrch(f12Doc)
+  selectNode(f12Doc.querySelector('[data-flow-node="start"]'))
+  await wait(150)
+  const postCard = f12Doc.querySelector('[data-flow-stage-world="true"] [data-step-id="step_p4113_transfer"]')
+  const alertCard = f12Doc.querySelector('[data-flow-stage-world="true"] [data-step-id="step_notify_hold"]')
+  if (!postCard || !alertCard) throw new Error('Missing F12 drag cards')
+  const postRect = postCard.getBoundingClientRect()
+  const alertRect = alertCard.getBoundingClientRect()
+  const startX = postRect.left + postRect.width / 2
+  const startY = postRect.top + postRect.height / 2
+  const targetX = alertRect.left + alertRect.width / 2
+  const targetY = alertRect.top + alertRect.height / 2
+  const mkPtr = (type, x, y) => new f12Win.PointerEvent(type, {
+    clientX: x,
+    clientY: y,
+    button: 0,
+    pointerId: 1,
+    bubbles: true,
+    cancelable: true,
+  })
+  postCard.dispatchEvent(mkPtr('pointerdown', startX, startY))
+  postCard.focus()
+  f12Win.dispatchEvent(mkPtr('pointermove', startX + 20, startY - 10))
+  f12Win.dispatchEvent(mkPtr('pointermove', targetX - 30, targetY - 12))
+  await until(() => {
+    const floating = f12Doc.querySelector('[data-drag-floating="true"]')
+    const trueText = f12Doc.querySelector('[data-lane-label="true"] [data-branch-pill]')?.textContent
+    return Boolean(floating && floating.getBoundingClientRect().height > 70 && trueText === 'True (0)')
+  }, 'F12 mid-drag reflow preview')
+  await wait(280)
+  await post('/capture', {
+    id: 'f12-04-flow-1440-mid-drag',
+    title: 'F12 §4 — Orchestrator FlowCanvas 1440×900 Light (Mid-Drag Preview)',
+    action: 'Grab unfocused "Post the transfer" and drag into the False branch.',
+    check: 'Full-height lifted floating card follows pointer, dimmed slot sits in False branch, True (0)/False (2) update live, + buttons hide.',
+  })
+
+  f12Win.dispatchEvent(mkPtr('pointerup', targetX - 30, targetY - 12))
+  await until(() => {
+    const floating = f12Doc.querySelector('[data-drag-floating="true"]')
+    const trueText = f12Doc.querySelector('[data-lane-label="true"] [data-branch-pill]')?.textContent
+    const falseText = f12Doc.querySelector('[data-lane-label="false"] [data-branch-pill]')?.textContent
+    return !floating && trueText === 'True (0)' && falseText === 'False (2)'
+  }, 'F12 post-branch-move commit')
+  await wait(250)
+  await post('/capture', {
+    id: 'f12-05-flow-1440-post-branch-move',
+    title: 'F12 §5 — Orchestrator FlowCanvas 1440×900 Light (Post-Branch-Move)',
+    action: 'Drop "Post the transfer" into the False branch.',
+    check: 'Empty True (0) branch has zero stray connectors, False (2) stacks cleanly, End merge bus and + slots align.',
+  })
+
   await post('/done', {})
 }
 
