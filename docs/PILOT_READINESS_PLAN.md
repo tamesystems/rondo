@@ -78,27 +78,27 @@ Goal: Make the #1 Sales Safari beachhead—read-only whole-catalog discovery, im
 
 Goal: Close the concrete code-vs-promise safety gaps across Orchestrator lifecycle/testing, mutation acknowledgement, browser blob durability, and Ignition OPC-UA quality enforcement.
 
-- [ ] **PR-3.1 — Unify Protected-Environment (`PY`/`PD`) Policy Across Authoring, Live Testing, Debugging & Scheduler**
+- [x] **PR-3.1 — Unify Protected-Environment (`PY`/`PD`) Policy Across Authoring, Live Testing, Debugging & Scheduler** (`70210982`)
   - **Target:** `packages/rondo-orchestrator/src/test-suites.ts` (`evaluateExecutionPreflight`, `admitLiveExecution`), `packages/rondo-orchestrator/src/OrchestratorStudio.tsx` (Test tab), `packages/rondo-orchestrator/src/debugger-scheduler.ts`.
   - **Problem:** Protected environments (`PY`/`PD`) block authoring and live debugging by default, yet the Test tab can still admit live execution of a deployed mutating orchestration after confirmation; `debugger-scheduler.ts` live scheduler actions accept bare HTTP 200 without verifying application acknowledgement; skipped dry-run assertions return `passed: true` and default expectations infer from `"missing"` in the case ID.
   - **Acceptance:** Apply one canonical protected-environment guard across authoring, live test execution, debugging, and scheduler actions (requiring explicit policy opt-in for non-read-only live calls on `PY`/`PD`), require explicit application-level acknowledgement on scheduler mutations, and never mark skipped assertions as `passed: true` or infer pass/fail from case ID substrings.
 
-- [ ] **PR-3.2 — Durable Orchestrator Lifecycle Write Claims & Strict Reconciliation Gate**
+- [x] **PR-3.2 — Durable Orchestrator Lifecycle Write Claims & Strict Reconciliation Gate** (`f9c9195a`)
   - **Target:** `packages/rondo-orchestrator/src/LifecycleModal.tsx` (`runAction`, reconciliation handler), `packages/jde-orchestrator/src/studio-write.ts`.
   - **Problem:** `LifecycleModal` tracks `ambiguousWritePending` only in transient modal state, does not block subsequent lifecycle actions while unresolved, and clears the flag even when reconciliation returns `diverged` or `unreachable`.
   - **Acceptance:** Persist lifecycle write claims (`save`, `saveAs`, `reserve`, `unreserve`, `requestPublish`, `updateNote`, `deleteNote`) via `@tamesystems/durable-effects` (burning down the 7 `LifecycleModal.tsx` entries in `docs/verifiability/effect-gateway-allowlist.json`), refuse new lifecycle actions while an ambiguous claim exists across modal close/reload, and clear only on verified confirmation or explicit operator attestation.
 
-- [ ] **PR-3.3 — Business-Evidence / Readback Mode for Critical Mutations (No Blind Bare-`SUCCESS` Confirmation)**
+- [x] **PR-3.3 — Business-Evidence / Readback Mode for Critical Mutations (No Blind Bare-`SUCCESS` Confirmation)** (`539b946d`)
   - **Target:** `packages/jde-wire/src/grid.ts` (`hasMutationAckStructure`), `packages/jde-wire/src/reply.ts`, `packages/rondo-stacks/src/spec.ts`, `packages/rondo-stacks/src/invoke-binding.ts`.
   - **Problem:** Generic `{ jde__status: 'SUCCESS' }` currently settles as `confirmed`, which does not prove a business record changed when an orchestration has a misspelled error code or a Form Request silently updates zero rows.
   - **Acceptance:** Support declarative mutation confirmation evidence (e.g., required acknowledgement keys, minimum affected-row/output predicate, or mandatory post-write readback verification) on `MutationBinding` / `defineOperation`, settle missing business evidence to `unknown` (`Unconfirmed`) behind reconciliation, and cover with silent-success / zero-row regression tests.
 
-- [ ] **PR-3.4 — Move Browser `StackBlobStore` to Durable IndexedDB Storage**
+- [x] **PR-3.4 — Move Browser `StackBlobStore` to Durable IndexedDB Storage** (`b7be0ba2`)
   - **Target:** `packages/rondo-stacks/src/blob-store.ts` (`resolveBlobStore`), `packages/rondo-stacks/src/bulk-recovery.ts` (default browser runtime env).
   - **Problem:** Browser journal claims live in IndexedDB, while `StackBlobStore` falls back to `sessionStorage`, causing staged attachment bytes to vanish on tab close while journal references remain.
   - **Acceptance:** Store browser-staged attachment blobs in IndexedDB (matching the journal's durability domain) with explicit persistence/recovery tests across simulated tab close and reopen.
 
-- [ ] **PR-3.5 — Fail-Closed Ignition OPC-UA Tag Quality in Both Web Runtime and Java Gateway**
+- [x] **PR-3.5 — Fail-Closed Ignition OPC-UA Tag Quality in Both Web Runtime and Java Gateway** (`d5cdbace`)
   - **Target:** `packages/rondo-ignition-web/src/runtime-env.ts` (`toTagValueEntry`), `packages/rondo-ignition-module/gateway/src/main/java/com/e1pages/ignition/stacks/gateway/E1StacksRouteCore.java`, `TagAllowlistPolicy.java`.
   - **Problem:** `toTagValueEntry` defaults missing quality metadata to `'good'`, and `TagAllowlistPolicy.verifyMutationInputQualities` is currently called only in JUnit tests rather than in production `E1StacksRouteCore` mutation admission.
   - **Acceptance:** Treat missing/unknown OPC-UA tag quality as non-`good` (blocking mutations) in `rondo-ignition-web`, wire `TagAllowlistPolicy.verifyMutationInputQualities` into `E1StacksRouteCore` mutation admission, and add both TypeScript and JUnit 5 integration tests proving missing/stale/bad quality is rejected end-to-end.
