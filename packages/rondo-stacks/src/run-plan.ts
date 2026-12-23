@@ -202,8 +202,8 @@ function checkHead(id: string, k: string, cur: HCur, next: Head, exp: number | n
   if (exp !== undefined && exp !== null && cur?.head.epoch !== exp) {
     throw headErr(`Run "${id}" head epoch mismatch (expected ${exp}).`, k, cur?.revision)
   }
-  const okT =
-    cur === null ? okSt(next, 'running', 'discarding') : HNEXT.has(`${cur.head.state}>${next}`)
+  // A missing head may only be discarded: resuming it could replay writes JD Edwards confirmed.
+  const okT = cur === null ? next === 'discarding' : HNEXT.has(`${cur.head.state}>${next}`)
   if (!okT) {
     const from = cur ? cur.head.state : 'initial'
     throw headErr(`Illegal run "${id}" head transition "${from}" -> "${next}".`, k, cur?.revision)
@@ -447,13 +447,16 @@ export async function cleanupTerminalRunRecordsAsync(s: S, id: string, store: St
       throw caught
     }
   }
-  const rel = await Promise.all(term.map((token) => relTerm({ store, token, env })))
-  const subs = se.filter((e) => matchKey(e.key, 'tx-run', s)?.[0] === id)
-  const delSubs = await Promise.all(subs.map(del))
+  const recs = se.filter((e) => matchKey(e.key, 'tx-run', s)?.[0] === id)
+  const headKey = runHeadScopeKey(s, id)
+  // Plan first, head last: a crash in between must never leave a plan without its receipts or head.
   const deletedPlan = pe !== null && (await del(pe))
+  const rel = await Promise.all(term.map((token) => relTerm({ store, token, env })))
+  const delSubs = await Promise.all(recs.filter((e) => e.key !== headKey).map(del))
+  const delHead = await Promise.all(recs.filter((e) => e.key === headKey).map(del))
   return {
     deletedPlan,
-    deletedSubRecords: delSubs.filter(Boolean).length,
+    deletedSubRecords: [...delSubs, ...delHead].filter(Boolean).length,
     releasedClaims: rel.filter(Boolean).length,
   }
 }

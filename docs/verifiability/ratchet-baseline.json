@@ -230,8 +230,8 @@
     {
       "id": "rondo-stacks:project-run",
       "file": "packages/rondo-stacks/src/project-run.ts",
-      "total": 159,
-      "killed": 159,
+      "total": 161,
+      "killed": 161,
       "crashed": 0,
       "compileError": 0,
       "survived": 0,

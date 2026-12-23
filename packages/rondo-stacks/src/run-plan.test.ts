@@ -33,6 +33,7 @@ import {
   buildPersistedRunPlan,
   cleanupTerminalRunRecordsAsync,
   extractStepDependencies,
+  initRunHeadOnceAsync,
   loadScopeProjectedRunsAsync,
   loadSingleProjectedRunAsync,
   persistOutputRepairOnceAsync,
@@ -511,7 +512,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
     async function seedAndRepairFullRun() {
       const fx = makePlanFixture({ initialStatus: 'queued' })
       await persistRunPlanOnceAsync(fx.plan, fx.store)
-      await transitionRunHeadAsync(fx.scope, fx.plan.runId, 'running', fx.store, 1_020)
+      await initRunHeadOnceAsync(fx.scope, fx.plan.runId, 1, 1_020, fx.store)
       await putLocalStepReceiptAsync(
         fx.scope,
         fx.plan.runId,
@@ -1022,7 +1023,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       })
 
       // Sibling run ('run-10') sub-records and claims must survive untouched
-      await transitionRunHeadAsync(fx.scope, 'run-10', 'running', fx.store, 2_050)
+      await initRunHeadOnceAsync(fx.scope, 'run-10', 1, 2_050, fx.store)
       await putLocalStepReceiptAsync(
         fx.scope,
         'run-10',
@@ -1620,7 +1621,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
     })
   })
 
-  describe('A10-1b: per-run orphan quarantine and plan-last cleanup order', () => {
+  describe('A10-1b: per-run orphan quarantine and cleanup order', () => {
     it('AT2: quarantines orphaned blocking claim per-run without failing healthy sibling run in the same scope', async () => {
       const fx = makePlanFixture({ runId: 'run-good', createdAt: 1_000 })
       await persistRunPlanOnceAsync(fx.plan, fx.store)
@@ -1667,8 +1668,14 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
         transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'gc', fx.store, 1_000),
       ).rejects.toBeInstanceOf(AttemptConflictError)
 
-      // Legal initial -> running (epoch 1) -> running (epoch 2)
-      const t1 = await transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'running', fx.store, 1_010)
+      // A missing head is never resurrected as running, and the refusal writes nothing
+      await expect(
+        transitionRunHeadAsync(fx.scope, 'run-head-fsm', 'running', fx.store, 1_000),
+      ).rejects.toBeInstanceOf(AttemptConflictError)
+      expect(await readRunHeadAsync(fx.scope, 'run-head-fsm', fx.store)).toBeNull()
+
+      // initRunHeadOnceAsync (epoch 1) -> running (epoch 2)
+      const t1 = await initRunHeadOnceAsync(fx.scope, 'run-head-fsm', 1, 1_010, fx.store)
       expect(t1.head).toEqual({ epoch: 1, state: 'running', updatedAtMs: 1_010 })
       const ok1 = await assertRunHeadRunningAsync(fx.scope, 'run-head-fsm', 1, fx.store)
       expect(ok1.head.epoch).toBe(1)
@@ -1735,7 +1742,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       ).rejects.toBeInstanceOf(AttemptConflictError)
 
       // completed -> gc is legal, completed -> running is forbidden
-      await transitionRunHeadAsync(fx.scope, 'run-head-done', 'running', fx.store, 2_000)
+      await initRunHeadOnceAsync(fx.scope, 'run-head-done', 1, 2_000, fx.store)
       const tc = await transitionRunHeadAsync(
         fx.scope,
         'run-head-done',
@@ -1758,6 +1765,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       ).rejects.toBeInstanceOf(AttemptConflictError)
     })
 
+    // The guarantee evidence map pins this title. A11-1a reversed the order: the plan goes FIRST.
     it('AT3: cleanupTerminalRunRecordsAsync releases terminal claims FIRST, deletes sub-records SECOND, and deletes plan LAST', async () => {
       const fx = makePlanFixture({ runId: 'run-order', createdAt: 1_000 })
       await persistRunPlanOnceAsync(fx.plan, fx.store)
@@ -1793,15 +1801,125 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
       const first = await cleanupTerminalRunRecordsAsync(fx.scope, 'run-order', fx.store, fx.env)
       expect(first.deletedPlan).toBe(true)
       expect(first.releasedClaims).toBe(1)
-      expect(events[0]).toMatch(/^clear:/)
-      expect(events.at(-1)).toBe(`delete-plan:${planKey}`)
-      const lastSubIdx = events.findLastIndex((e) => e.startsWith('delete-sub:'))
-      const planIdx = events.indexOf(`delete-plan:${planKey}`)
-      expect(lastSubIdx).toBeGreaterThan(0)
-      expect(lastSubIdx).toBeLessThan(planIdx)
+      expect(events[0]).toBe(`delete-plan:${planKey}`)
+      expect(events[1]).toMatch(/^clear:/)
+      const firstSubIdx = events.findIndex((e) => e.startsWith('delete-sub:'))
+      const lastClearIdx = events.findLastIndex((e) => e.startsWith('clear:'))
+      expect(lastClearIdx).toBeGreaterThan(0)
+      expect(firstSubIdx).toBeGreaterThan(lastClearIdx)
 
       const second = await cleanupTerminalRunRecordsAsync(fx.scope, 'run-order', fx.store, fx.env)
       expect(second).toEqual({ deletedPlan: false, deletedSubRecords: 0, releasedClaims: 0 })
+    })
+  })
+
+  describe('A11-1a: plan-first, head-last terminal cleanup', () => {
+    const RUN = 'run-term'
+
+    /** A completed run at the point cleanup starts: plan, claim, sub-records and a `gc` head. */
+    async function seedTerminalRun() {
+      const fx = makePlanFixture({ runId: RUN, createdAt: 1_000 })
+      await persistRunPlanOnceAsync(fx.plan, fx.store)
+      await initRunHeadOnceAsync(fx.scope, RUN, 1, 1_010, fx.store)
+      await putLocalStepReceiptAsync(
+        fx.scope,
+        RUN,
+        'checkFresh',
+        { status: 'confirmed', output: { fresh: true }, updatedAtMs: 1_050 },
+        fx.store,
+      )
+      await persistUnitManifestOnceAsync(
+        fx.scope,
+        RUN,
+        'createPallets',
+        [{ unitKey: 'u1', resolvedInputs: {}, mappedPayload: {} }],
+        fx.store,
+      )
+      const claimKey = transactionStepScopeKey(fx.scope, RUN, 'createHeader')
+      await seedClaim({
+        store: fx.store,
+        scopeKey: claimKey,
+        attemptId: 'att-term',
+        status: 'confirmed',
+        output: { docNo: 'DOC-T' },
+        nowMs: 1_100,
+      })
+      await transitionRunHeadAsync(fx.scope, RUN, 'completed', fx.store, 1_200)
+      await transitionRunHeadAsync(fx.scope, RUN, 'gc', fx.store, 1_210)
+      const keys = {
+        plan: runPlanScopeKey(fx.scope, RUN),
+        claim: claimKey,
+        local: runLocalStepScopeKey(fx.scope, RUN, 'checkFresh'),
+        units: runUnitManifestScopeKey(fx.scope, RUN, 'createPallets'),
+        head: runHeadScopeKey(fx.scope, RUN),
+      }
+      return { ...fx, keys }
+    }
+
+    /** Records each committed removal; every removal attempted after the first `crashAfter` throws. */
+    function spyRemovals(
+      store: ReturnType<typeof createFixture>['store'],
+      crashAfter = Number.POSITIVE_INFINITY,
+    ) {
+      const removed: string[] = []
+      const origClear = store.clear.bind(store)
+      const origDelete = store.data.deleteData.bind(store.data)
+      let attempts = 0
+      const guard = () => {
+        attempts += 1
+        if (attempts > crashAfter) {
+          throw new Error('tab closed mid-cleanup')
+        }
+      }
+      vi.spyOn(store, 'clear').mockImplementation(async (scopeKey, revision, opts) => {
+        guard()
+        await origClear(scopeKey, revision, opts)
+        removed.push(scopeKey)
+      })
+      vi.spyOn(store.data, 'deleteData').mockImplementation(async (key, opts) => {
+        guard()
+        await origDelete(key, opts)
+        removed.push(key)
+      })
+      return removed
+    }
+
+    it('AT1: deletes the plan FIRST, then claims and non-head sub-records, and the terminal head LAST', async () => {
+      const fx = await seedTerminalRun()
+      const removed = spyRemovals(fx.store)
+
+      const first = await cleanupTerminalRunRecordsAsync(fx.scope, RUN, fx.store, fx.env)
+      expect(first).toEqual({ deletedPlan: true, deletedSubRecords: 3, releasedClaims: 1 })
+      expect(removed[0]).toBe(fx.keys.plan)
+      expect(removed.at(-1)).toBe(fx.keys.head)
+      expect([...removed].sort()).toEqual(Object.values(fx.keys).sort())
+
+      const second = await cleanupTerminalRunRecordsAsync(fx.scope, RUN, fx.store, fx.env)
+      expect(second).toEqual({ deletedPlan: false, deletedSubRecords: 0, releasedClaims: 0 })
+    })
+
+    it('AT2: a crash after any number of removals never reloads as resumable and never loses the head early', async () => {
+      for (let crashAfter = 0; crashAfter < 5; crashAfter += 1) {
+        const fx = await seedTerminalRun()
+        const removed = spyRemovals(fx.store, crashAfter)
+        await expect(
+          cleanupTerminalRunRecordsAsync(fx.scope, RUN, fx.store, fx.env),
+        ).rejects.toThrow('tab closed mid-cleanup')
+        // Sub-records go in parallel, so one may still be committing when another rejects
+        await vi.waitFor(() => expect(removed).toHaveLength(crashAfter))
+        vi.restoreAllMocks()
+
+        const head = await readRunHeadAsync(fx.scope, RUN, fx.store)
+        expect(head && head !== 'corrupt' ? head.head.state : 'missing').toBe('gc')
+        const reloaded = await loadScopeProjectedRunsAsync(fx.scope, fx.store, 'reload')
+        const statuses = reloaded.status === 'ok' ? reloaded.runs.map((r) => r.status) : ['corrupt']
+        expect(statuses).toEqual(crashAfter === 0 ? ['discarded'] : [])
+
+        // The next cleanup finishes whatever the crash left behind
+        await cleanupTerminalRunRecordsAsync(fx.scope, RUN, fx.store, fx.env)
+        expect(await fx.store.data.listData(fx.keys.plan)).toEqual([])
+        expect(await fx.store.read(fx.keys.claim)).toBeNull()
+      }
     })
   })
 

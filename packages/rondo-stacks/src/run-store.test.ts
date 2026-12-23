@@ -1199,4 +1199,74 @@ describe('run-store: single-authority plan/claim transaction store facade', () =
       )
     })
   })
+
+  describe('A11-1a: interrupted cleanup and missing heads never re-open a run', () => {
+    async function createConfirmedRun(fx: ReturnType<typeof createFixture>, runId: string) {
+      const plan = fx.buildPlan({ runId })
+      await createRunPlanAsync(plan, fx.env)
+      const claim = await seedClaim({
+        store: fx.store,
+        scopeKey: transactionStepScopeKey(fx.scope, runId, 'createHeader'),
+        attemptId: `att-${runId}`,
+        status: 'confirmed',
+        output: { docNo: 'DOC-1' },
+        nowMs: 1_100,
+      })
+      return { plan, claim }
+    }
+
+    it('AT2: recovery after a discard crashed mid-cleanup offers no run to Resume, whichever removal failed', async () => {
+      for (let crashAfter = 1; crashAfter < 3; crashAfter += 1) {
+        const fx = createFixture()
+        const { plan } = await createConfirmedRun(fx, 'run-crash')
+        let removals = 0
+        const guard = () => {
+          removals += 1
+          if (removals > crashAfter) {
+            throw new Error('tab closed mid-cleanup')
+          }
+        }
+        const origClear = fx.store.clear.bind(fx.store)
+        const origDelete = fx.store.data.deleteData.bind(fx.store.data)
+        vi.spyOn(fx.store, 'clear').mockImplementation(async (...args) => {
+          guard()
+          return origClear(...args)
+        })
+        vi.spyOn(fx.store.data, 'deleteData').mockImplementation(async (...args) => {
+          guard()
+          return origDelete(...args)
+        })
+        await expect(discardRunPlanAsync(fx.scope, plan.runId, fx.env)).rejects.toThrow(
+          'tab closed mid-cleanup',
+        )
+        vi.restoreAllMocks()
+
+        const reloaded = await projectScopeRunsAsync(fx.scope, fx.env, 'reload')
+        expect(reloaded.runs).toEqual([])
+        expect(await recoverProjectedRunsAsync(fx.scope, fx.env)).toEqual([])
+        await expect(resumeRunHeadAsync(fx.scope, plan.runId, fx.env)).rejects.toBeInstanceOf(
+          AttemptConflictError,
+        )
+      }
+    })
+
+    it('AT3: resumeRunHeadAsync refuses a run whose head is missing and writes no head', async () => {
+      const fx = createFixture()
+      const { plan } = await createConfirmedRun(fx, 'run-headless')
+      const headKey = runHeadScopeKey(fx.scope, plan.runId)
+      const head = await readRunHeadAsync(fx.scope, plan.runId, fx.store)
+      const revision = head && head !== 'corrupt' ? head.revision : ''
+      await fx.store.data.deleteData(headKey, { ifMatch: revision })
+
+      await expect(resumeRunHeadAsync(fx.scope, plan.runId, fx.env)).rejects.toBeInstanceOf(
+        AttemptConflictError,
+      )
+      expect(await readRunHeadAsync(fx.scope, plan.runId, fx.store)).toBeNull()
+
+      // Discard remains the way out for a run whose head was lost
+      const discarded = await discardRunPlanAsync(fx.scope, plan.runId, fx.env)
+      expect(discarded.run.status).toBe('discarded')
+      expect(discarded.activeRuns).toEqual([])
+    })
+  })
 })

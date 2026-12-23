@@ -683,4 +683,12 @@ export const MUTANTS: Mutant[] = [
     replace:
       "  if (false && isUnsafeRawUpstreamPath(upstreamPath, rawPath)) {\n    return { kind: 'denied', auditPath: rawPath }\n  }",
   },
+  // --- Wave A11 Audit #11 P0 safety mutants ---
+  {
+    name: 'waveA11: terminal run cleanup releases claims and deletes the head before the plan',
+    file: 'packages/rondo-stacks/src/run-plan.ts',
+    find: '  const deletedPlan = pe !== null && (await del(pe))\n  const rel = await Promise.all(term.map((token) => relTerm({ store, token, env })))\n  const delSubs = await Promise.all(recs.filter((e) => e.key !== headKey).map(del))\n  const delHead = await Promise.all(recs.filter((e) => e.key === headKey).map(del))',
+    replace:
+      '  const rel = await Promise.all(term.map((token) => relTerm({ store, token, env })))\n  const delSubs = await Promise.all(recs.filter((e) => e.key !== headKey).map(del))\n  const delHead = await Promise.all(recs.filter((e) => e.key === headKey).map(del))\n  const deletedPlan = pe !== null && (await del(pe))',
+  },
 ]

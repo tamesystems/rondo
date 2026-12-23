@@ -750,6 +750,26 @@
             "name": "AT3: cleanupTerminalRunRecordsAsync releases terminal claims FIRST, deletes sub-records SECOND, and deletes plan LAST"
           },
           {
+            "file": "packages/rondo-stacks/src/run-plan.test.ts",
+            "name": "AT1: deletes the plan FIRST, then claims and non-head sub-records, and the terminal head LAST"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-plan.test.ts",
+            "name": "AT2: a crash after any number of removals never reloads as resumable and never loses the head early"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-store.test.ts",
+            "name": "AT2: recovery after a discard crashed mid-cleanup offers no run to Resume, whichever removal failed"
+          },
+          {
+            "file": "packages/rondo-stacks/src/run-store.test.ts",
+            "name": "AT3: resumeRunHeadAsync refuses a run whose head is missing and writes no head"
+          },
+          {
+            "file": "packages/rondo-stacks/src/project-run.test.ts",
+            "name": "A11-1a: a completed head projects completed without step receipts, unless a claim still blocks"
+          },
+          {
             "file": "packages/rondo-stacks/src/run-store.test.ts",
             "name": "AT1: discardRunPlanAsync CAS-transitions head to discarding BEFORE scanning claims, keeps head fenced in discarding, and refuses transition back to running"
           },

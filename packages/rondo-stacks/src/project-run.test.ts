@@ -1350,5 +1350,28 @@ describe('Tier-0 projectRun decision kernel', () => {
         projectRun(plan, makeConfirmedClaims(), { ...completedOpts, mode: 'reload' }).status,
       ).toBe('completed')
     })
+
+    it('A11-1a: a completed head projects completed without step receipts, unless a claim still blocks', () => {
+      const claim = (status: RunClaimInput['status']): RunClaimInput => ({
+        target: { kind: 'step', stepId: 'createHeader' },
+        scopeKey: 'v2|tx-step|recv-stack|M30|run-1|createHeader',
+        attemptId: `att-${status}`,
+        revision: `rev-${status}`,
+        status,
+        output: { docNo: 'DOC-9' },
+        updatedAtMs: 1_100,
+      })
+      for (const initialStatus of ['running', 'queued'] as const) {
+        const plan = makeFullPlan({ initialStatus })
+        for (const mode of ['reload', 'live'] as const) {
+          const opts: ProjectRunOptions = { mode, lifecycleStatus: 'completed' }
+          expect(projectRun(plan, [], opts).status).toBe('completed')
+          expect(projectRun(plan, [claim('confirmed')], opts).status).toBe('completed')
+          for (const blocking of ['pending', 'uncertain', 'quarantined'] as const) {
+            expect(projectRun(plan, [claim(blocking)], opts).status).toBe('paused_unconfirmed')
+          }
+        }
+      }
+    })
   })
 })

@@ -282,12 +282,12 @@ function projectStep(p: ImmutableRunPlanStep, blobs: readonly BlobItem[], ctx: C
 }
 function claimBlocks(
   claims: readonly RunClaimInput[],
-  isDiscard: boolean,
+  ended: boolean,
   done: boolean,
   mode: 'live' | 'reload',
 ) {
   const hasPending = claims.some((c) => c.status === 'pending')
-  const pendingBlocks = hasPending && (isDiscard || mode === 'reload' || done)
+  const pendingBlocks = hasPending && (ended || mode === 'reload' || done)
   return claims.some((c) => UNCONFIRMED_CLAIMS.has(c.status)) || pendingBlocks
 }
 function runStatus(
@@ -299,13 +299,16 @@ function runStatus(
   ctx: Ctx,
 ) {
   const isDiscard = DISCARD_LIFECYCLES.has(ctx.opts.lifecycleStatus)
+  const isCompleted = ctx.opts.lifecycleStatus === 'completed'
   if (
     s.some((x) => x.status === 'uncertain') ||
-    claimBlocks(claims, isDiscard, idx === s.length, ctx.opts.mode)
+    claimBlocks(claims, isDiscard || isCompleted, idx === s.length, ctx.opts.mode)
   ) {
     return 'paused_unconfirmed' as const
   } else if (isDiscard) {
     return 'discarded' as const
+  } else if (isCompleted) {
+    return 'completed' as const
   } else if (s.some((x) => x.status === 'rejected')) {
     return 'paused_failed' as const
   } else if (plan.initialStatus === 'queued' && !act) {
