@@ -264,6 +264,370 @@
         "file": "apps/web/app/r8-web-pages-witness.test.tsx",
         "title": "negative control: an unknown documentation slug shows the missing-page state instead of an article"
       }
+    },
+    {
+      "id": "action-state-collection",
+      "items": ["action:collection", "action:resetState", "action:setState"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-ui-witnesses.test.tsx",
+        "title": "action state & collection: setState, collection (append/upsert/patch/remove/clear), and resetState update visible DOM and session state"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-ui-witnesses.test.tsx",
+        "title": "action state & collection negative control: duplicate collection rejection and Design/read-only mode block downstream mutations with zero E1 calls"
+      }
+    },
+    {
+      "id": "action-flow",
+      "items": ["action:assert", "action:confirm", "action:if"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-ui-witnesses.test.tsx",
+        "title": "action flow: if branches, assert (pass and warn confirm), and confirm dialog execute continuations on visible DOM"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-ui-witnesses.test.tsx",
+        "title": "action flow negative control: failed blocking assert, declined confirm, and false if predicate halt downstream mutations with zero E1 calls"
+      }
+    },
+    {
+      "id": "action-scan-feedback-focus",
+      "items": ["action:feedback", "action:focusField", "action:scanMatch"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-ui-witnesses.test.tsx",
+        "title": "action scan, feedback & focus: scanMatch matches direct and pack barcodes, feedback records spoken/visual events, and focusField activates hidden tab fields"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-ui-witnesses.test.tsx",
+        "title": "action scan, feedback & focus negative control: unmatched or ambiguous scanMatch skips onMatch mutations with zero E1 calls and records explicit error feedback"
+      }
+    },
+    {
+      "id": "action-navigation",
+      "items": ["action:closeDrawer", "action:navigate"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-ui-witnesses.test.tsx",
+        "title": "action navigation: navigate switches cards and opens drawers, and closeDrawer dismisses the open drawer"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-ui-witnesses.test.tsx",
+        "title": "action navigation negative control: guarded navigate refusal, Design mode click, and idle closeDrawer block downstream mutations with zero E1 calls"
+      }
+    },
+    {
+      "id": "action-e1-host-navigation",
+      "items": ["action:openE1App", "action:openFastPath", "action:openMessageCenter"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-ui-witnesses.test.tsx",
+        "title": "action E1 host navigation: openE1App, openFastPath, and openMessageCenter invoke EnterpriseOne host callbacks with resolved parameters and show success notices"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-ui-witnesses.test.tsx",
+        "title": "action E1 host navigation negative control: missing/refused host capability, invalid launch inputs, and Design/read-only mode block launch and downstream mutations with zero E1 calls"
+      }
+    },
+    {
+      "id": "action-call-orchestration",
+      "items": ["action:callOrchestration"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "callOrchestration witness: invokes the JDE orchestration in live Run mode, records durable activity, and updates visible state"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "callOrchestration negative control: refuses execution in Design mode and read-only entitlement-blocked mode with zero E1 calls"
+      }
+    },
+    {
+      "id": "action-freshness-check",
+      "items": ["action:freshnessCheck"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "freshnessCheck witness: verifies live JDE rows match staged state and allows the chained mutation to execute"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "freshnessCheck negative control: halts on drifted or truncated live rows as not-sent with zero downstream mutations"
+      }
+    },
+    {
+      "id": "action-open-e1-ube",
+      "items": ["action:openE1Ube"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "openE1Ube witness: launches the declared EnterpriseOne UBE via the JAS host and syncs recent reports"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "openE1Ube negative control: produces zero host launches in Design mode, on invalid UBE IDs, and without a JAS host"
+      }
+    },
+    {
+      "id": "action-print-label",
+      "items": ["action:printLabel"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "printLabel witness: prints sanitized ZPL through the durable gateway to the Zebra printer and updates session state"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "printLabel negative control: refuses Design/read-only modes, over-cap ZPL quantities, and missing printers with zero physical prints"
+      }
+    },
+    {
+      "id": "action-run-script",
+      "items": ["action:runScript"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "runScript witness: runs a confined mutating script, invokes the declared JDE orchestration durably, and updates visible state"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "runScript negative control: blocks execution in Design mode, read-only scripts calling mutations, and read-only blocked writes with zero E1 calls"
+      }
+    },
+    {
+      "id": "action-run-transaction",
+      "items": ["action:runTransaction"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "runTransaction witness: executes multi-step durable transaction with chained $step output across JDE and ZPL printer ports"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "runTransaction negative control: refuses execution in Design mode, read-only blocked mode, and on drifted transaction freshness with zero destination writes"
+      }
+    },
+    {
+      "id": "action-run-ube",
+      "items": ["action:runUbe"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "runUbe witness: submits the batch report through AIS, polls completion, downloads the PDF preview, and updates visible state"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "runUbe negative control: refuses submission in Design mode and read-only blocked mode with zero AIS report execute calls"
+      }
+    },
+    {
+      "id": "action-send-e1-email",
+      "items": ["action:sendE1Email"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "sendE1Email witness: evaluates templated email fields and invokes the EnterpriseOne JAS email host"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "sendE1Email negative control: produces zero email launches in Design mode and refuses cleanly without a JAS email host"
+      }
+    },
+    {
+      "id": "action-send-e1-meeting-invite",
+      "items": ["action:sendE1MeetingInvite"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "sendE1MeetingInvite witness: evaluates templated meeting fields and invokes the EnterpriseOne JAS iCalendar invite host"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "sendE1MeetingInvite negative control: produces zero meeting invites in Design mode and refuses cleanly without a JAS invite host"
+      }
+    },
+    {
+      "id": "action-write-tag",
+      "items": ["action:writeTag"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "writeTag witness: writes the evaluated PLC tag value through the durable gateway and updates the live tag bridge"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-action-effect-witnesses.test.tsx",
+        "title": "writeTag negative control: refuses writes in Design mode, to read-only tags, and in read-only disconnected/unentitled mode with zero PLC writes"
+      }
+    },
+    {
+      "id": "command-discard-offline-entry",
+      "items": ["command:discard-offline-entry"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:discard-offline-entry removes a blocked offline entry and releases its durable journal claim"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:discard-offline-entry negative control refuses stale token or mismatched envelope with zero storage writes and zero E1 calls"
+      }
+    },
+    {
+      "id": "command-discard-transaction",
+      "items": ["command:discard-transaction"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:discard-transaction releases blocking step claims and discards the durable transaction run"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:discard-transaction negative control refuses stale token or mismatched envelope with zero storage writes and zero E1 calls"
+      }
+    },
+    {
+      "id": "command-dismiss",
+      "items": ["command:dismiss"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:dismiss clears ephemeral notice and bulk summary while preserving durable journal records intact"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:dismiss negative control cannot clear blocking durable recovery locks or bypass reconciliation phase"
+      }
+    },
+    {
+      "id": "command-enqueue-offline",
+      "items": ["command:enqueue-offline"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:enqueue-offline persists an offlineQueueable mutation with its execution envelope into durable storage"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:enqueue-offline negative control refuses mismatched envelope or non-offlineQueueable binding with zero storage writes and zero E1 calls"
+      }
+    },
+    {
+      "id": "command-publish",
+      "items": ["command:publish"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:publish durably publishes a signed Stack revision to the E1 catalog and verifies readback"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:publish negative control refuses mismatched expectedEnvelope with zero storage writes and zero E1 calls"
+      }
+    },
+    {
+      "id": "command-reconcile-bulk",
+      "items": ["command:reconcile-bulk"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:reconcile-bulk resolves a recovered durable bulk ledger and releases its storage claim"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:reconcile-bulk negative control refuses stale token or mismatched envelope with zero storage writes and zero E1 calls"
+      }
+    },
+    {
+      "id": "command-reconcile-check",
+      "items": ["command:reconcile-check"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:reconcile-check queries the read-only reconcileBinding for evidence without mutating durable storage or replaying the write"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:reconcile-check negative control refuses stale token or mismatched envelope before calling E1 with zero storage writes"
+      }
+    },
+    {
+      "id": "command-reconcile-checkpoint",
+      "items": ["command:reconcile-checkpoint"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:reconcile-checkpoint attests an unconfirmed mutation checkpoint and releases the durable claim"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:reconcile-checkpoint negative control refuses stale token or mismatched envelope with zero storage writes and zero E1 calls"
+      }
+    },
+    {
+      "id": "command-reconcile-offline-retry",
+      "items": ["command:reconcile-offline-retry"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:reconcile-offline-retry releases the blocking durable claim and returns the offline entry to queued status"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:reconcile-offline-retry negative control refuses stale token or mismatched envelope with zero storage writes and zero E1 calls"
+      }
+    },
+    {
+      "id": "command-reconcile-transaction",
+      "items": ["command:reconcile-transaction"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:reconcile-transaction confirms an unconfirmed saga step and continues remaining steps without replaying step 1"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:reconcile-transaction negative control refuses stale token or mismatched envelope with zero storage writes and zero E1 calls"
+      }
+    },
+    {
+      "id": "command-rollback",
+      "items": ["command:rollback"],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:rollback durably restores an archived Stack version in the E1 catalog and verifies readback"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/r8-operator-command-witnesses.test.ts",
+        "title": "command:rollback negative control refuses mismatched expectedEnvelope with zero storage writes and zero E1 calls"
+      }
     }
   ]
 }

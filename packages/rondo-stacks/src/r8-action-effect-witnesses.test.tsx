@@ -1237,7 +1237,17 @@ describe('R8 P2 action effect witnesses', () => {
     })
 
     findButton(container, 'Run Scrap Script').click()
-    await flushUi(15)
+    await vi.waitFor(
+      () => {
+        root.flush()
+        expect(
+          calls.length > 0 &&
+            (container.textContent?.includes('SCRAP-309') ?? false) &&
+            (container.textContent?.includes('Scrap logged as SCRAP-309') ?? false),
+        ).toBe(true)
+      },
+      { timeout: 5000, interval: 10 },
+    )
     root.flush()
 
     expect(calls).toEqual([
