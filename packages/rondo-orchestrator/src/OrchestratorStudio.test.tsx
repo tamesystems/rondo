@@ -754,6 +754,8 @@ describe('<OrchestratorStudio />', () => {
     expect(JSON.stringify(postedRule['falseActions'])).toBe(JSON.stringify([existingFalse]))
     expect(JSON.stringify(postedSteps[1])).toBe(JSON.stringify(rootSibling))
 
+    // The read-back never shows the first save, so its claim on ORCH_W1 stays unconfirmed.
+    globalThis.localStorage?.clear()
     const unknown = await mountW1([targetRule, unknownRow, rootSibling])
     await dragIntoTrueBranch(unknown.container, unknown.root, 'step_unknown')
     await saveToStudio(unknown.container, unknown.root)

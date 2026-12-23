@@ -149,6 +149,38 @@ export interface StudioWorkflowActionTransport {
   ): Promise<StudioWorkflowActionReceipt>
 }
 
+const lifecycleMethods = {
+  reserve: 'reserveUdo',
+  unreserve: 'unreserveUdo',
+  save: 'saveUdo',
+  saveAs: 'saveAsUdo',
+  publish: 'requestPublish',
+  updateNote: 'updateNote',
+  deleteNote: 'deleteNote',
+} as const
+const lifecycleActions: ReadonlySet<unknown> = new Set(Object.keys(lifecycleMethods))
+export type StudioLifecycleMethods = typeof lifecycleMethods
+export type StudioLifecycleAction = keyof StudioLifecycleMethods
+type LifecycleMethod = StudioLifecycleMethods[StudioLifecycleAction]
+
+export interface StudioLifecycleTransport {
+  readonly client: Readonly<Record<LifecycleMethod, (...args: never) => Promise<unknown>>>
+  /** Built from the same draft as the intent; never persisted. */
+  readonly args: readonly unknown[]
+  /** True only for errors that prove Studio never received the write. */
+  readonly isNotSent: (error: unknown) => boolean
+}
+
+/** Omits the request body: a UDO can exceed the payload bounds and a connection carries secrets. */
+export interface StudioLifecycleWriteIntent {
+  readonly kind: 'studioLifecycleWrite'
+  readonly action: StudioLifecycleAction
+  readonly udoType: string
+  readonly omwObjectName: string
+  readonly environment: string
+  readonly draftFingerprint: string
+}
+
 export interface StudioImportStageWriteIntent {
   readonly kind: 'studioImportStage'
   readonly fileName: string
@@ -189,6 +221,7 @@ type StudioWriteIntent =
   | StudioImportCommitWriteIntent
   | StudioDebugStepWriteIntent
   | StudioWorkflowActionWriteIntent
+  | StudioLifecycleWriteIntent
 
 export type DurableWriteIntent =
   | StudioWriteIntent
@@ -208,6 +241,7 @@ export interface DurableWriteTransports {
   readonly studioImport?: StudioImportTransport | undefined
   readonly studioDebug?: StudioDebugStepTransport | undefined
   readonly studioWorkflow?: StudioWorkflowActionTransport | undefined
+  readonly studioLifecycle?: StudioLifecycleTransport | undefined
   /** Binary bytes for Media Object uploads and Studio ZIP staging, verified before handoff. */
   readonly mediaUploadBytes?: Uint8Array | undefined
   /** Optional expected intent kind guard (fails closed before consuming permit on mismatch). */
@@ -223,6 +257,7 @@ export type DurableWriteExecutionResult =
   | { readonly kind: 'studioImportCommit'; readonly result: readonly string[] }
   | { readonly kind: 'studioDebugStep'; readonly reply: unknown }
   | { readonly kind: 'studioWorkflowAction'; readonly receipt: StudioWorkflowActionReceipt }
+  | { readonly kind: 'studioLifecycleWrite'; readonly result: unknown }
   | {
       readonly kind: 'orchestration'
       readonly reply: unknown
@@ -404,6 +439,13 @@ function isStudioWorkflowActionIntent(value: Record<string, unknown>): boolean {
   )
 }
 
+function isStudioLifecycleIntent(value: Record<string, unknown>): boolean {
+  const fields = ['udoType', 'omwObjectName', 'environment', 'draftFingerprint']
+  return (
+    lifecycleActions.has(value['action']) && fields.every((key) => isNonEmptyString(value[key]))
+  )
+}
+
 function isStudioIntent(value: Record<string, unknown>): boolean {
   switch (value['kind']) {
     case 'studioImportStage':
@@ -423,6 +465,8 @@ function isStudioIntent(value: Record<string, unknown>): boolean {
       )
     case 'studioWorkflowAction':
       return isStudioWorkflowActionIntent(value)
+    case 'studioLifecycleWrite':
+      return isStudioLifecycleIntent(value)
     default:
       return false
   }
@@ -641,6 +685,7 @@ type PreparedStudioExecution =
   | (StudioImportCommitWriteIntent & { transport: StudioImportTransport })
   | (StudioDebugStepWriteIntent & { transport: StudioDebugStepTransport })
   | (StudioWorkflowActionWriteIntent & { transport: StudioWorkflowActionTransport })
+  | (StudioLifecycleWriteIntent & { transport: StudioLifecycleTransport })
 
 type PreparedIntentExecution =
   | PreparedStudioExecution
@@ -686,6 +731,7 @@ function isStudioWrite(intent: DurableWriteIntent): intent is StudioWriteIntent 
     intent.kind === 'studioImportStage' ||
     intent.kind === 'studioImportCommit' ||
     intent.kind === 'studioDebugStep' ||
+    intent.kind === 'studioLifecycleWrite' ||
     intent.kind === 'studioWorkflowAction'
   )
 }
@@ -705,6 +751,13 @@ function prepareStudioIntent(
     const transport = transports.studioWorkflow
     if (!transport) {
       throw new JdeConfigurationError('Connect to Studio before updating a workflow.')
+    }
+    return { ...intent, transport }
+  }
+  if (intent.kind === 'studioLifecycleWrite') {
+    const transport = transports.studioLifecycle
+    if (!transport) {
+      throw new JdeConfigurationError('Connect to Studio before changing this object.')
     }
     return { ...intent, transport }
   }
@@ -936,6 +989,12 @@ async function dispatchStudioIntent(
       const reply = await prepared.transport.dispatchStep(prepared.action)
       return { kind: prepared.kind, reply }
     }
+    case 'studioLifecycleWrite': {
+      const { client, args } = prepared.transport
+      const method = client[lifecycleMethods[prepared.action]]
+      const result: unknown = await Reflect.apply(method, client, args)
+      return { kind: prepared.kind, result }
+    }
     default:
       return assertNever(prepared)
   }
@@ -1078,6 +1137,21 @@ export async function executeIntent(
   return dispatchPreparedIntent(attempt, prepared, transports.onHandoffCommitted)
 }
 
+function unconfirmedStudioError(cause: unknown): OutcomeUnknownError {
+  const reason = cause instanceof Error ? ` ${cause.message}` : ''
+  return new OutcomeUnknownError(
+    `Studio did not confirm the outcome. Check JD Edwards before retrying.${reason}`,
+    { cause },
+  )
+}
+
+/** A settled receipt that was never cleared must not lock a scope the caller reuses. */
+async function settledRevision(store: JournalStore, scopeKey: string): Promise<string | undefined> {
+  const record = await store.read(scopeKey)
+  const settled = record?.status === 'confirmed' || record?.status === 'rejected'
+  return settled ? record.revision : undefined
+}
+
 /** Use a canonical `studioScopeKey()` and persistent CAS `journalStore`; never falls back to memory. */
 export async function runStudioDurableIntent(options: {
   readonly scopeKey: string
@@ -1090,7 +1164,7 @@ export async function runStudioDurableIntent(options: {
   const { scopeKey, transports, admit } = options
   const intent = compileStudioIntent(options.intent)
   if (!isStudioWrite(intent)) {
-    throw new JdeConfigurationError('Select a Studio import, debug, or workflow action.')
+    throw new JdeConfigurationError('Select a Studio import, debug, workflow, or lifecycle action.')
   }
   const store = resolveStudioDurableJournalStore(options.journalStore)
   if (store === undefined) {
@@ -1106,6 +1180,9 @@ export async function runStudioDurableIntent(options: {
         ? 'release'
         : 'retain',
     scopeKey,
+    expectedRevision: options.releaseOnTerminal
+      ? await settledRevision(store, scopeKey)
+      : undefined,
     payload: { intent },
     admit,
     async dispatch(attempt) {
@@ -1113,7 +1190,11 @@ export async function runStudioDurableIntent(options: {
         const output = await executeIntent(attempt, transports)
         return { outcome: 'confirmed', output }
       } catch (error) {
-        if (hasNotSentEvidence(error) || (isJdeError(error) && error.code === 'rejected')) {
+        if (
+          hasNotSentEvidence(error) ||
+          transports.studioLifecycle?.isNotSent(error) === true ||
+          (isJdeError(error) && error.code === 'rejected')
+        ) {
           return {
             outcome: 'rejected',
             dispatch: isJdeError(error) ? error.dispatch : 'not-sent',
@@ -1133,13 +1214,9 @@ export async function runStudioDurableIntent(options: {
         new JdeError('rejected', { dispatch: result.dispatch, message: result.message })
       )
     case 'uncertain':
-      if (isOutcomeUnknownError(result.error)) {
-        throw result.error
-      }
-      throw new OutcomeUnknownError(
-        'Studio did not confirm the outcome. Check JD Edwards before retrying.',
-        { cause: result.error },
-      )
+      throw isOutcomeUnknownError(result.error)
+        ? result.error
+        : unconfirmedStudioError(result.error)
     default:
       return assertNever(result)
   }

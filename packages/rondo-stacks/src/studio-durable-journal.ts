@@ -15,6 +15,7 @@ export type StudioDurableIntentKind =
   | 'studioImportCommit'
   | 'studioDebugStep'
   | 'studioWorkflowAction'
+  | 'studioLifecycleWrite'
 
 export interface StudioScopeKeyInput {
   readonly kind: StudioDurableIntentKind
@@ -156,11 +157,13 @@ export async function listUnresolvedStudioClaims(
 export async function reconcileStudioDurableClaim(options: {
   readonly store: JournalStore
   readonly scopeKey: string
+  /** Refuses to settle any attempt other than the one the evidence is about. */
+  readonly attemptId?: string | undefined
   readonly verdict: 'confirmed' | 'absent'
   readonly message: string
 }): Promise<boolean> {
   const record = await inspectStudioUnresolvedClaim(options.store, options.scopeKey)
-  if (record === undefined) {
+  if (record === undefined || (options.attemptId ?? record.attemptId) !== record.attemptId) {
     return false
   }
   const result = await reconcileAttempt({

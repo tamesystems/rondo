@@ -51,55 +51,6 @@
       "reason": "Perspective bridge adapter wires its Gateway-acknowledged writeTag method into the player callback; writes now claim and settle only through durable-write-capability executeIntent (R9 #9/#10), so this is transport plumbing rather than an effect dispatch bypass."
     },
     {
-      "file": "packages/rondo-orchestrator/src/LifecycleModal.tsx",
-      "symbol": "deleteNote",
-      "locator": "onDeleteNote",
-      "r9": "new",
-      "reason": "Orchestrator Studio note deletion writes JDE UDO data directly through StudioWriteClient without the durable effect gateway."
-    },
-    {
-      "file": "packages/rondo-orchestrator/src/LifecycleModal.tsx",
-      "symbol": "requestPublish",
-      "locator": "renderPublishAndSaveAsCards",
-      "r9": "new",
-      "reason": "Orchestrator Studio OMW publication request writes JDE UDO lifecycle state directly without the durable effect gateway."
-    },
-    {
-      "file": "packages/rondo-orchestrator/src/LifecycleModal.tsx",
-      "symbol": "reserveUdo",
-      "locator": "renderLifecycleActionsTab",
-      "r9": "new",
-      "reason": "Orchestrator Studio UDO reservation writes JDE UDO lock state directly without the durable effect gateway."
-    },
-    {
-      "file": "packages/rondo-orchestrator/src/LifecycleModal.tsx",
-      "symbol": "saveAsUdo",
-      "locator": "renderPublishAndSaveAsCards",
-      "r9": "new",
-      "reason": "Orchestrator Studio Save As writes a new JDE UDO directly without the durable effect gateway."
-    },
-    {
-      "file": "packages/rondo-orchestrator/src/LifecycleModal.tsx",
-      "symbol": "saveUdo",
-      "locator": "renderLifecycleActionsTab",
-      "r9": "new",
-      "reason": "Orchestrator Studio Save writes a JDE UDO directly without the durable effect gateway."
-    },
-    {
-      "file": "packages/rondo-orchestrator/src/LifecycleModal.tsx",
-      "symbol": "unreserveUdo",
-      "locator": "renderLifecycleActionsTab",
-      "r9": "new",
-      "reason": "Orchestrator Studio UDO unreserve writes JDE UDO lock state directly without the durable effect gateway."
-    },
-    {
-      "file": "packages/rondo-orchestrator/src/LifecycleModal.tsx",
-      "symbol": "updateNote",
-      "locator": "onSaveNote",
-      "r9": "new",
-      "reason": "Orchestrator Studio note update writes JDE UDO data directly through StudioWriteClient without the durable effect gateway."
-    },
-    {
       "file": "packages/rondo-orchestrator/src/test-suites.ts",
       "symbol": "invoke",
       "locator": "executeLiveOrchestration",

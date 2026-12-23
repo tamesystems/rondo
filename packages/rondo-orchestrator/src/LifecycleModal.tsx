@@ -1,7 +1,7 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
 import { assert, OutcomeUnknownError } from '@tamesystems/rondo-host'
-import type { JournalStore } from '@tamesystems/rondo-stacks/core'
+import * as gateway from '@tamesystems/rondo-stacks/core'
 import {
   Banner,
   Button,
@@ -37,7 +37,12 @@ import {
   type EnvUdoDiffStatus,
   type LiveTargetEnvConnection,
 } from './env-compare.ts'
-import { diffWireTrees, parseOrchestrationMetadata, type WirePatch } from './graph-ir.ts'
+import {
+  computeSourceFingerprint,
+  diffWireTrees,
+  parseOrchestrationMetadata,
+  type WirePatch,
+} from './graph-ir.ts'
 import * as lifecycle from './lifecycle-permissions.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
 import {
@@ -80,7 +85,7 @@ export interface LifecycleModalProps {
   readonly usages: readonly StackOrchestrationUsage[]
   readonly readClient: StudioReadClient
   readonly writeClient: StudioWriteClient
-  readonly journalStore?: JournalStore | undefined
+  readonly journalStore?: gateway.JournalStore | undefined
   readonly pendingConnectionSecrets?: readonly ConnectionSecretReplacement[] | undefined
   readonly targetEnvClients?: Readonly<Record<string, StudioReadClient>> | undefined
   readonly captureTicket: () => WorkbenchAsyncTicket
@@ -132,7 +137,9 @@ interface ModalState {
   statusBanner?:
     | { readonly tone: Tone; readonly headline: string; readonly detail: string }
     | undefined
+  /** True while the journal holds an unresolved claim for this object, or cannot be read. */
   ambiguousWritePending: boolean
+  claimedAction?: gateway.StudioLifecycleAction | undefined
   reconciliation?: AmbiguousWriteReconciliation | undefined
 }
 
@@ -181,6 +188,151 @@ export function documentPermissions({ doc, securityState, security, writeClient 
     securityState: securityState ?? 'failed',
     security,
   })
+}
+
+const CLAIM_BLOCKED =
+  'An earlier change to this object is unconfirmed. Resolve it before making other changes.'
+
+function modalPermissions(st: ModalState, props: Access) {
+  return st.ambiguousWritePending
+    ? lifecycle.readOnly('conflict', CLAIM_BLOCKED)
+    : documentPermissions(props)
+}
+
+function claimScope({ doc, readClient, writeClient }: LifecycleModalProps): string {
+  return gateway.studioScopeKey({
+    kind: 'studioLifecycleWrite',
+    endpoint: readClient.endpoint,
+    username: readClient.username,
+    environment: writeClient.environment,
+    targetId: doc.server.omwObjectName,
+    detail: doc.server.udoType,
+  })
+}
+
+async function readClaim(props: LifecycleModalProps) {
+  const store = gateway.resolveStudioDurableJournalStore(props.journalStore)
+  const scopeKey = claimScope(props)
+  const record = store && (await gateway.inspectStudioUnresolvedClaim(store, scopeKey))
+  if (!store || !record) {
+    return undefined
+  }
+  const intent = gateway.extractClaimedWriteIntent(record.payload)
+  assert(intent?.kind === 'studioLifecycleWrite', 'Expected a recorded Studio lifecycle change.')
+  return { store, scopeKey, attemptId: record.attemptId, intent }
+}
+
+async function refreshClaim(st: ModalState, props: LifecycleModalProps): Promise<void> {
+  try {
+    const claim = await readClaim(props)
+    st.ambiguousWritePending = claim !== undefined
+    st.claimedAction = claim?.intent.action
+  } catch (caught: unknown) {
+    st.ambiguousWritePending = true
+    st.statusBanner ??= {
+      tone: 'danger',
+      headline: 'Could not check for unconfirmed changes',
+      detail: caught instanceof Error ? caught.message : String(caught),
+    }
+  }
+}
+
+const draftFingerprint = (doc: WorkbenchDoc) =>
+  computeSourceFingerprint({
+    base: doc.baseFingerprint,
+    lifecycle: doc.server.lifecycle,
+    wire: currentWireSnapshot(doc),
+  })
+
+/** Returns the write client's method for `action`, sent through one durable claim per object. */
+function durableWrite<A extends gateway.StudioLifecycleAction>(
+  props: LifecycleModalProps,
+  action: A,
+) {
+  const { doc, writeClient: client } = props
+  const ticket = props.captureTicket()
+  const send = async (...args: readonly unknown[]) => {
+    if (await readClaim(props)) {
+      throw new Error(CLAIM_BLOCKED)
+    }
+    const out = await gateway.runStudioDurableIntent({
+      scopeKey: claimScope(props),
+      journalStore: props.journalStore,
+      releaseOnTerminal: true,
+      admit: () => props.isDocumentTicketCurrent(ticket),
+      intent: {
+        kind: 'studioLifecycleWrite',
+        action,
+        udoType: doc.server.udoType,
+        omwObjectName: doc.server.omwObjectName,
+        environment: client.environment,
+        draftFingerprint: draftFingerprint(doc),
+      },
+      transports: {
+        studioLifecycle: { client, args, isNotSent: (e) => e instanceof StudioConflictError },
+      },
+    })
+    assert(out.kind === 'studioLifecycleWrite', 'Expected a lifecycle result.')
+    return out.result
+  }
+  return send as unknown as StudioWriteClient[gateway.StudioLifecycleMethods[A]]
+}
+
+const LIFECYCLE_AFTER: Partial<Record<gateway.StudioLifecycleAction, string>> = {
+  reserve: 'reserved',
+  unreserve: 'personal',
+  publish: 'pendingApproval',
+}
+
+/** Compares with the server, trusting the result only as evidence about the claimed action. */
+async function reconcileClaim(
+  { action, draftFingerprint: sentDraft }: gateway.StudioLifecycleWriteIntent,
+  { doc, readClient }: LifecycleModalProps,
+): Promise<AmbiguousWriteReconciliation> {
+  const { omwObjectName, udoType, snapshot, lifecycle: before } = doc.server
+  const rec = await reconcileAmbiguousStudioWrite(
+    readClient,
+    udoType,
+    omwObjectName,
+    { ...toLifecycleEnvelope(doc), rawSnapshot: snapshot },
+    currentWireSnapshot(doc),
+  )
+  const sameDraft = sentDraft === draftFingerprint(doc)
+  if (
+    rec.status === 'diverged' ||
+    rec.status === 'unreachable' ||
+    (sameDraft && action === 'save')
+  ) {
+    return rec
+  }
+  const after = LIFECYCLE_AFTER[action]
+  if (sameDraft && after && [after, before].includes(rec.serverLifecycle ?? '')) {
+    const status = rec.serverLifecycle === after ? 'committed' : 'not_committed'
+    return { ...rec, status, detail: 'Compared the object status in JD Edwards.' }
+  }
+  const detail =
+    'The saved object cannot show whether this action was applied. Check JD Edwards, then record what you found.'
+  return { ...rec, status: 'diverged', detail }
+}
+
+type Attestation = 'committed' | 'not_committed'
+
+async function resolveClaim(st: ModalState, props: LifecycleModalProps, attested?: Attestation) {
+  const claim = await readClaim(props)
+  if (!claim) {
+    return
+  }
+  const { status, detail } = (st.reconciliation = attested
+    ? { status: attested, detail: 'You checked JD Edwards. Reload the object before changing it.' }
+    : await reconcileClaim(claim.intent, props))
+  if (status === 'diverged' || status === 'unreachable') {
+    return
+  }
+  const verdict = status === 'committed' ? 'confirmed' : 'absent'
+  const { intent: _intent, ...target } = claim
+  if (!(await gateway.reconcileStudioDurableClaim({ ...target, verdict, message: detail }))) {
+    throw new Error('The request may still be running. Wait, then check JD Edwards again.')
+  }
 }
 
 function selectNote(st: ModalState, note?: StudioUdoNote) {
@@ -233,7 +385,7 @@ function renderNotesCard(options: {
           {controls(note)}
         </div>
       ))}
-      {allowed && st.notesLoaded ? (
+      {(allowed || st.ambiguousWritePending) && st.notesLoaded ? (
         <Field
           id="lc-udo-note"
           label={
@@ -261,7 +413,7 @@ function renderNotesCard(options: {
               size="md"
               variant="secondary"
               title={st.noteDraft.trim() ? undefined : 'Enter a note to save it.'}
-              disabled={st.busy || st.noteDraft.trim() === ''}
+              disabled={!allowed || st.busy || st.noteDraft.trim() === ''}
               onPress={onSaveNote}
             >
               Save Note
@@ -350,7 +502,7 @@ function renderPublishAndSaveAsCards(options: {
               {...actionProps(publish, st.busy, publishHint)}
               onPress={() =>
                 runAction('publish', () =>
-                  props.writeClient.requestPublish(id.udoType, envelope, st.approverNote, project),
+                  durableWrite(props, 'publish')(id.udoType, envelope, st.approverNote, project),
                 )
               }
             >
@@ -387,7 +539,10 @@ function renderPublishAndSaveAsCards(options: {
                       props.pendingConnectionSecrets,
                     )
                   }
-                  return props.writeClient.saveAsUdo({
+                  return durableWrite(
+                    props,
+                    'saveAs',
+                  )({
                     sourceOmwObjectName: id.omwObjectName,
                     newName: st.saveAsName.trim(),
                     description: id.description,
@@ -412,7 +567,21 @@ function renderPublishAndSaveAsCards(options: {
   )
 }
 
-function renderAmbiguousReconcileCards(st: ModalState, onReconcile: () => void): RemixNode {
+const ACTION_LABELS: Record<gateway.StudioLifecycleAction, string> = {
+  reserve: 'Reserve',
+  unreserve: 'Unreserve',
+  save: 'Save to Studio',
+  saveAs: 'Save as a copy',
+  publish: 'Request Publication',
+  updateNote: 'Save Note',
+  deleteNote: 'Delete note',
+}
+
+function renderAmbiguousReconcileCards(
+  st: ModalState,
+  onReconcile: (attested?: Attestation) => void,
+): RemixNode {
+  const action = st.claimedAction ? ACTION_LABELS[st.claimedAction] : 'Unknown'
   return (
     <>
       {st.ambiguousWritePending ? (
@@ -420,11 +589,19 @@ function renderAmbiguousReconcileCards(st: ModalState, onReconcile: () => void):
           <Banner
             tone="warning"
             headline="Ambiguous write outcome — do not auto-retry"
-            guidance="The Studio server timed out or returned HTTP 5xx. Reconcile against the server snapshot before retrying."
+            guidance={`Unconfirmed action: ${action}. Reconcile with the server or check JD Edwards before making other changes.`}
           />
-          <Button size="sm" variant="primary" disabled={st.busy} onPress={onReconcile}>
-            Reconcile with Server
-          </Button>
+          <div mix={btnRow}>
+            <Button size="sm" variant="primary" disabled={st.busy} onPress={() => onReconcile()}>
+              Reconcile with Server
+            </Button>
+            <Button size="sm" disabled={st.busy} onPress={() => onReconcile('committed')}>
+              I checked JD Edwards: change applied
+            </Button>
+            <Button size="sm" disabled={st.busy} onPress={() => onReconcile('not_committed')}>
+              I checked JD Edwards: change not applied
+            </Button>
+          </div>
         </div>
       ) : null}
       {st.reconciliation ? (
@@ -469,7 +646,7 @@ function renderLifecycleActionsTab(options: {
   readonly st: ModalState
   readonly props: LifecycleModalProps
   readonly runAction: (action: LifecycleWriteAction, task: () => Promise<StudioWriteResult>) => void
-  readonly onReconcile: () => void
+  readonly onReconcile: (attested?: Attestation) => void
   readonly onLoadNotes: () => void
   readonly onSaveNote: () => void
   readonly onDeleteNote: (note: StudioUdoNote) => void
@@ -482,7 +659,7 @@ function renderLifecycleActionsTab(options: {
   const envelope = toLifecycleEnvelope(doc)
   const isReadOnlyFamily = !doc.editable
   const envAllowsWrite = props.writeClient.canWriteInEnvironment
-  const permissions = documentPermissions(props)
+  const permissions = modalPermissions(st, props)
   const { reserve, save, unreserve } = permissions.actions
   const canWrite = Object.values(permissions.actions).some((action) => action.allowed)
   const reason = reserve.primary ? reserve.reason : save.reason
@@ -536,7 +713,7 @@ function renderLifecycleActionsTab(options: {
             {...actionProps(reserve, st.busy)}
             onPress={() =>
               runAction('reserve', () =>
-                props.writeClient.reserveUdo(id.udoType, envelope, project),
+                durableWrite(props, 'reserve')(id.udoType, envelope, project),
               )
             }
           >
@@ -547,7 +724,7 @@ function renderLifecycleActionsTab(options: {
             {...actionProps(save, st.busy)}
             onPress={() =>
               runAction('save', () =>
-                props.writeClient.saveUdo(id.udoType, envelope, id.udoSubtype, saveOpts()),
+                durableWrite(props, 'save')(id.udoType, envelope, id.udoSubtype, saveOpts()),
               )
             }
           >
@@ -558,7 +735,7 @@ function renderLifecycleActionsTab(options: {
             {...actionProps(unreserve, st.busy)}
             onPress={() =>
               runAction('unreserve', () =>
-                props.writeClient.unreserveUdo(id.udoType, envelope, project),
+                durableWrite(props, 'unreserve')(id.udoType, envelope, project),
               )
             }
           >
@@ -1102,7 +1279,7 @@ function renderModalTabContent(options: {
   readonly st: ModalState
   readonly props: LifecycleModalProps
   readonly runAction: (action: LifecycleWriteAction, task: () => Promise<StudioWriteResult>) => void
-  readonly onReconcile: () => void
+  readonly onReconcile: (attested?: Attestation) => void
   readonly onLoadNotes: () => void
   readonly onSaveNote: () => void
   readonly onDeleteNote: (note: StudioUdoNote) => void
@@ -1161,7 +1338,7 @@ function noteContext(
   seq?: number,
   deleting = false,
 ) {
-  if (st.busy || !st.notesLoaded || !documentPermissions(props).actions.editNotes.allowed) {
+  if (st.busy || !st.notesLoaded || !modalPermissions(st, props).actions.editNotes.allowed) {
     return undefined
   }
   try {
@@ -1243,8 +1420,7 @@ function createLifecycleNoteHandlers(
       const id = workbenchDocumentIdentity(props.doc)
       st.busy = true
       onRender()
-      void props.writeClient
-        .updateNote(id.udoType, id.omwObjectName, text, ctx)
+      void durableWrite(props, 'updateNote')(id.udoType, id.omwObjectName, text, ctx)
         .then((saved) => {
           if (!isCurrent(ticket)) {
             return
@@ -1268,6 +1444,7 @@ function createLifecycleNoteHandlers(
             detail: caught instanceof Error ? caught.message : String(caught),
           }
         })
+        .then(() => refreshClaim(st, props))
         .finally(() => {
           if (isCurrent(ticket)) {
             st.busy = false
@@ -1288,8 +1465,7 @@ function createLifecycleNoteHandlers(
       const id = workbenchDocumentIdentity(props.doc)
       st.busy = true
       onRender()
-      void props.writeClient
-        .deleteNote(id.udoType, id.omwObjectName, ctx)
+      void durableWrite(props, 'deleteNote')(id.udoType, id.omwObjectName, ctx)
         .then(() => {
           if (!isCurrent(ticket)) {
             return
@@ -1312,6 +1488,7 @@ function createLifecycleNoteHandlers(
             detail: caught instanceof Error ? caught.message : String(caught),
           }
         })
+        .then(() => refreshClaim(st, props))
         .finally(() => {
           if (isCurrent(ticket)) {
             st.busy = false
@@ -1439,7 +1616,7 @@ function createLifecycleActionHandlers(
   return {
     runAction: (action: LifecycleWriteAction, task: () => Promise<StudioWriteResult>) => {
       const props = getProps()
-      if (st.busy || !documentPermissions(props).actions[action].allowed) {
+      if (st.busy || !modalPermissions(st, props).actions[action].allowed) {
         return
       }
       const ticket = props.captureTicket()
@@ -1487,6 +1664,7 @@ function createLifecycleActionHandlers(
             }
           }
         })
+        .then(() => refreshClaim(st, props))
         .finally(() => {
           if (isCurrent(ticket)) {
             st.busy = false
@@ -1494,21 +1672,22 @@ function createLifecycleActionHandlers(
           }
         })
     },
-    onReconcile: () => {
+    onReconcile: (attested?: Attestation) => {
       const props = getProps()
       const ticket = props.captureTicket()
-      const id = workbenchDocumentIdentity(props.doc)
-      const envelope = toLifecycleEnvelope(props.doc)
       st.busy = true
+      st.statusBanner = undefined
       onRender()
-      void reconcileAmbiguousStudioWrite(props.readClient, id.udoType, id.omwObjectName, envelope)
-        .then((rec) => {
-          if (!isCurrent(ticket)) {
-            return
+      void resolveClaim(st, props, attested)
+        .catch((caught: unknown) => {
+          st.reconciliation = undefined
+          st.statusBanner = {
+            tone: 'danger',
+            headline: 'Could not resolve the unconfirmed change',
+            detail: caught instanceof Error ? caught.message : String(caught),
           }
-          st.reconciliation = rec
-          st.ambiguousWritePending = false
         })
+        .then(() => refreshClaim(st, props))
         .finally(() => {
           if (isCurrent(ticket)) {
             st.busy = false
@@ -1574,6 +1753,11 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
   const onRender = () => requestRender(handle)
   const isCurrent = (ticket: WorkbenchAsyncTicket) =>
     !handle.signal.aborted && handle.props.isDocumentTicketCurrent(ticket)
+  void refreshClaim(st, handle.props).then(() => {
+    if (!handle.signal.aborted) {
+      onRender()
+    }
+  })
   const { onLoadNotes, onSaveNote, onDeleteNote } = createLifecycleNoteHandlers(
     st,
     () => handle.props,

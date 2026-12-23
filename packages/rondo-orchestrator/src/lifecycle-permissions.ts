@@ -111,7 +111,7 @@ function blocked(reason: string, primary = false): LifecyclePermission {
   return { allowed: false, primary, reason }
 }
 
-function readOnly(
+export function readOnly(
   status: LifecyclePermissionMatrix['status'],
   reason: string,
   copy?: LifecyclePermission,
