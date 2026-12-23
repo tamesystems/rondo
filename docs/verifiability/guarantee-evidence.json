@@ -397,7 +397,21 @@
         ],
         "steps": [
           "effect-gateway",
-          "statecharts"
+          "statecharts",
+          "inventory-gate"
+        ],
+        "inventoryWitnesses": [
+          "action-call-orchestration",
+          "action-freshness-check",
+          "action-print-label",
+          "action-run-script",
+          "action-run-transaction",
+          "action-run-ube",
+          "action-write-tag",
+          "command-reconcile-bulk",
+          "command-reconcile-check",
+          "command-reconcile-checkpoint",
+          "command-reconcile-transaction"
         ],
         "tier0Kernels": [
           "jde-wire:reply",
@@ -864,7 +878,24 @@
           "effect-gateway",
           "statecharts",
           "sim",
-          "dist-sentinels"
+          "dist-sentinels",
+          "inventory-gate"
+        ],
+        "inventoryWitnesses": [
+          "action-call-orchestration",
+          "action-print-label",
+          "action-run-script",
+          "action-run-transaction",
+          "action-write-tag",
+          "command-discard-offline-entry",
+          "command-discard-transaction",
+          "command-dismiss",
+          "command-enqueue-offline",
+          "command-reconcile-bulk",
+          "command-reconcile-check",
+          "command-reconcile-checkpoint",
+          "command-reconcile-offline-retry",
+          "command-reconcile-transaction"
         ],
         "tier0Kernels": [
           "durable-effects:internal-utils",
@@ -1093,7 +1124,8 @@
         ],
         "steps": [
           "contracts-check",
-          "e2e"
+          "e2e",
+          "inventory-gate"
         ],
         "matrixCells": [
           "PD/JPD920/classic-page/default/pinned-ed25519/en-US",
@@ -1101,6 +1133,23 @@
         ],
         "journeys": [
           "J1"
+        ],
+        "inventoryWitnesses": [
+          "action-e1-host-navigation",
+          "action-freshness-check",
+          "action-open-e1-ube",
+          "action-send-e1-email",
+          "action-send-e1-meeting-invite",
+          "command-discard-offline-entry",
+          "command-discard-transaction",
+          "command-enqueue-offline",
+          "command-publish",
+          "command-reconcile-bulk",
+          "command-reconcile-check",
+          "command-reconcile-checkpoint",
+          "command-reconcile-offline-retry",
+          "command-reconcile-transaction",
+          "command-rollback"
         ]
       }
     },
@@ -2482,7 +2531,22 @@
         ],
         "inventoryWitnesses": [
           "templates",
-          "studio-previews"
+          "studio-previews",
+          "action-call-orchestration",
+          "action-freshness-check",
+          "action-open-e1-ube",
+          "action-print-label",
+          "action-run-script",
+          "action-run-transaction",
+          "action-run-ube",
+          "action-send-e1-email",
+          "action-send-e1-meeting-invite",
+          "action-write-tag",
+          "action-state-collection",
+          "action-flow",
+          "action-scan-feedback-focus",
+          "action-navigation",
+          "action-e1-host-navigation"
         ]
       },
       "gaps": [
@@ -2694,10 +2758,15 @@
         ],
         "steps": [
           "contracts-check",
-          "e2e"
+          "e2e",
+          "inventory-gate"
         ],
         "journeys": [
           "J1"
+        ],
+        "inventoryWitnesses": [
+          "command-publish",
+          "command-rollback"
         ]
       },
       "gaps": [
@@ -4236,7 +4305,8 @@
         "steps": [
           "unit-tests",
           "ecosystem-api",
-          "ecosystem-verify-tarballs"
+          "ecosystem-verify-tarballs",
+          "package-api-gate"
         ],
         "tier0Kernels": [
           "jde-wire:reply",
@@ -4330,7 +4400,8 @@
         "steps": [
           "statecharts",
           "ecosystem-api",
-          "ecosystem-verify-tarballs"
+          "ecosystem-verify-tarballs",
+          "package-api-gate"
         ],
         "tier0Kernels": [
           "durable-effects:internal-utils"
@@ -4391,7 +4462,8 @@
         "steps": [
           "unit-tests",
           "ecosystem-api",
-          "ecosystem-verify-tarballs"
+          "ecosystem-verify-tarballs",
+          "package-api-gate"
         ]
       },
       "gaps": [
@@ -4437,7 +4509,8 @@
         "steps": [
           "unit-tests",
           "ecosystem-api",
-          "ecosystem-verify-tarballs"
+          "ecosystem-verify-tarballs",
+          "package-api-gate"
         ]
       }
     },
@@ -4478,7 +4551,8 @@
         "steps": [
           "unit-tests",
           "ecosystem-api",
-          "ecosystem-verify-tarballs"
+          "ecosystem-verify-tarballs",
+          "package-api-gate"
         ]
       },
       "gaps": [
@@ -4521,7 +4595,8 @@
           "unit-tests",
           "ecosystem-api",
           "ecosystem-verify-tarballs",
-          "package-studio"
+          "package-studio",
+          "package-api-gate"
         ]
       }
     },
@@ -4554,7 +4629,8 @@
         "steps": [
           "jde-drift",
           "ecosystem-api",
-          "ecosystem-verify-tarballs"
+          "ecosystem-verify-tarballs",
+          "package-api-gate"
         ]
       },
       "gaps": [
@@ -4587,7 +4663,8 @@
         ],
         "steps": [
           "ecosystem-api",
-          "ecosystem-verify-tarballs"
+          "ecosystem-verify-tarballs",
+          "package-api-gate"
         ]
       },
       "gaps": [
@@ -4616,11 +4693,28 @@
           {
             "file": "scripts/check-changeset-bumps.test.ts",
             "name": "requires minor for removed or changed exports below 1.0 and major at 1.0+"
+          },
+          {
+            "file": "scripts/package-api-gate.test.ts",
+            "name": "derives all 10 ecosystem packages and 39 .api.md reports and matches e2e/inventory/package-api.json byte-for-byte"
+          },
+          {
+            "file": "scripts/package-api-gate.test.ts",
+            "name": "fails naming the exact symbol when a runtime or type export is unwitnessed"
+          },
+          {
+            "file": "scripts/package-api-gate.test.ts",
+            "name": "fails naming the exact witness and export when a witness or tsc check references a removed export (orphan)"
+          },
+          {
+            "file": "scripts/package-api-gate.test.ts",
+            "name": "runPackageApiGate passes end-to-end on a fully witnessed synthetic fixture and writes .verifiability-cache/package-api-gate.json"
           }
         ],
         "steps": [
           "ecosystem-api",
-          "ecosystem-verify-tarballs"
+          "ecosystem-verify-tarballs",
+          "package-api-gate"
         ]
       },
       "gaps": [
