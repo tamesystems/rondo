@@ -4599,3 +4599,861 @@ it('enforces A10-2b canonical URL parsing and forbids raw-path startsWith classi
     ),
   ).toEqual([])
 })
+
+const R8_P1_NO_DEFAULTED_PORT_FILES = [
+  'packages/rondo-stacks/src/jde-catalog.ts',
+  'packages/rondo-stacks/src/bulk-recovery.ts',
+  'packages/rondo-stacks/src/blob-store.ts',
+  'packages/rondo-stacks/src/draft-store.ts',
+  'packages/rondo-stacks/src/prepared-dispatch.ts',
+  'packages/rondo-stacks/src/transaction-runner.ts',
+  'packages/rondo-stacks/src/transaction-foreach.ts',
+  'packages/rondo-stacks/src/offline-queue.ts',
+  'packages/rondo-stacks/src/run-store.ts',
+  'packages/rondo-stacks/src/session-transactions.ts',
+  'packages/rondo-stacks/src/session-bulk.ts',
+  'packages/rondo-stacks/src/session-print.ts',
+  'packages/rondo-stacks/src/durable-write-capability.ts',
+  'packages/rondo-stacks/src/spec-signing.ts',
+  'packages/rondo-stacks/src/host-controller.ts',
+  'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
+  'packages/rondo-orchestrator/src/test-suites.ts',
+  'packages/rondo-orchestrator/src/live-dispatch.ts',
+  'packages/rondo-orchestrator/src/debugger-scheduler.ts',
+  'packages/rondo-orchestrator/src/workflow-durable-request.ts',
+  'packages/durable-effects/src/kernel.ts',
+  'packages/durable-effects/src/journal-store.ts',
+] as const
+
+const R8_P1_SHIPPED_ENTRYPOINTS = [
+  'apps/studio/app/main.tsx',
+  'apps/player/app/main.tsx',
+  'apps/player-android/index.ts',
+  'apps/web/app/main.tsx',
+  'packages/rondo-ignition-web/src/index.ts',
+  'packages/rondo-ignition-web/src/runtime-env.ts',
+  'packages/rondo-packager/src/index.ts',
+  'packages/rondo-packager/src/android-project.ts',
+  'packages/rondo-packager/src/browser-zip.ts',
+  'packages/rondo-packager/src/target-compiler.ts',
+  'packages/rondo-packager/src/ignition-project.ts',
+  'packages/rondo-packager/src/vite.ts',
+] as const
+
+const R8_P1_FORBIDDEN_MEMORY_CONSTRUCTORS: ReadonlySet<string> = new Set([
+  'createMemoryJournalStore',
+  'createMemoryStackRuntimeEnv',
+  'createMemoryBlobStore',
+  'createMemoryCasKv',
+])
+
+const R8_P1_SAFETY_PORT_NAMES: ReadonlySet<string> = new Set([
+  'env',
+  'runtimeEnv',
+  'journalStore',
+  'journal',
+  'blobStore',
+  'casKv',
+  'storage',
+  'store',
+])
+
+const R8_P1_BEST_EFFORT_VALUES: ReadonlySet<string> = new Set(['accept-best-effort', 'best-effort'])
+
+const R8_P1_DEFAULT_PORT_IDENT_RE =
+  /^(?:DEFAULT_(?:STACK_RUNTIME_|RUNTIME_|JOURNAL_|BLOB_|CAS_|STORAGE_)?(?:ENV|STORE|JOURNAL)|(?:fallback|memory)(?:Journal|Blob|Cas|Storage|Runtime)(?:Store|Env|Cache)?)$/i
+
+const R8_P1_FORBIDDEN_FALLBACK_CALLEES: ReadonlySet<string> = new Set([
+  'defaultStackRuntimeEnv',
+  'createMemoryJournalStore',
+  'createMemoryStackRuntimeEnv',
+  'createMemoryBlobStore',
+  'createMemoryCasKv',
+])
+
+const R8_P1_CATALOG_FORBIDDEN_CALLEES: ReadonlySet<string> = new Set([
+  'createMemoryJournalStore',
+  'createMemoryStackRuntimeEnv',
+  'createKeyValueJournalStore',
+  'createJournalStore',
+  'defaultStackRuntimeEnv',
+])
+
+function isTestingModulePath(file: string): boolean {
+  return /(?:^|\/)testing\.tsx?$/.test(file) || /\/testing\//.test(file)
+}
+
+function isTestingModuleSpecifier(specifier: string): boolean {
+  return (
+    specifier === '@tamesystems/jde-testing' ||
+    specifier.startsWith('@tamesystems/jde-testing/') ||
+    /(?:^|\/)testing(?:\.[cm]?[jt]sx?)?$/.test(specifier) ||
+    /\/testing\//.test(specifier)
+  )
+}
+
+function walkAstSkippingExcluded(
+  node: unknown,
+  shouldSkip: (entry: EstreeNode) => boolean,
+  visit: (entry: EstreeNode) => void,
+): void {
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      walkAstSkippingExcluded(node[i], shouldSkip, visit)
+    }
+    return
+  }
+  if (!isEstreeNode(node) || shouldSkip(node)) {
+    return
+  }
+  visit(node)
+  for (const key in node) {
+    if (key === 'type' || key === 'start' || key === 'end') {
+      continue
+    }
+    const value = node[key]
+    if (typeof value === 'object' && value !== null) {
+      walkAstSkippingExcluded(value, shouldSkip, visit)
+    }
+  }
+}
+
+function isBooleanLiteral(node: EstreeNode, expected: boolean): boolean {
+  const expr = unwrapExpression(node)
+  return expr.type === 'Literal' && expr.value === expected
+}
+
+function readLogicalTargetName(node: EstreeNode): string | undefined {
+  const expr = unwrapExpression(node)
+  const direct = readIdentifierName(expr)
+  if (direct !== undefined) {
+    return direct
+  }
+  return expr.type === 'MemberExpression' ? readMemberPropertyName(expr) : undefined
+}
+
+function isForbiddenFallbackCalleeName(calleeName: string | undefined): boolean {
+  if (calleeName === undefined) {
+    return false
+  }
+  return (
+    R8_P1_FORBIDDEN_FALLBACK_CALLEES.has(calleeName) ||
+    calleeName.startsWith('createMemory') ||
+    /^(?:get|create)Fallback.*(?:Journal|Store|Env)/i.test(calleeName)
+  )
+}
+
+function isForbiddenPortFallbackExpr(node: EstreeNode): boolean {
+  const expr = unwrapExpression(node)
+  const ident = readIdentifierName(expr)
+  if (ident !== undefined && R8_P1_DEFAULT_PORT_IDENT_RE.test(ident)) {
+    return true
+  }
+  if (expr.type === 'CallExpression' && isEstreeNode(expr.callee)) {
+    return isForbiddenFallbackCalleeName(extractCalledName(expr.callee))
+  }
+  if (expr.type === 'NewExpression' && isEstreeNode(expr.callee)) {
+    const ctor = readIdentifierName(unwrapExpression(expr.callee))
+    return ctor === 'Map' || ctor === 'WeakMap'
+  }
+  return false
+}
+
+function readPropertyKeyName(prop: EstreeNode): string | undefined {
+  if (prop.computed === true) {
+    return isEstreeNode(prop.key) ? staticStringValue(prop.key) : undefined
+  }
+  return readIdentifierName(prop.key)
+}
+
+function nodeLine(sourceText: string, node: EstreeNode): number {
+  return lineOfOffset(sourceText, typeof node.start === 'number' ? node.start : 0)
+}
+
+function isDurabilityPolicyName(name: string | undefined): boolean {
+  return name === 'mutationDurability' || name === 'durability'
+}
+
+function isBestEffortFlagName(name: string | undefined): boolean {
+  return name === 'allowBestEffortMutations' || name === 'allowBestEffort'
+}
+
+function readBestEffortValue(node: EstreeNode): string | undefined {
+  const strVal = staticStringValue(node)
+  return strVal !== undefined && R8_P1_BEST_EFFORT_VALUES.has(strVal) ? strVal : undefined
+}
+
+function collectForbiddenImportedMemoryNames(stmt: EstreeNode): string[] {
+  const found: string[] = []
+  const specs = Array.isArray(stmt.specifiers) ? stmt.specifiers : []
+  for (const spec of specs) {
+    if (!isEstreeNode(spec) || spec.importKind === 'type' || spec.type !== 'ImportSpecifier') {
+      continue
+    }
+    const imported = readIdentifierName(spec.imported)
+    if (imported !== undefined && R8_P1_FORBIDDEN_MEMORY_CONSTRUCTORS.has(imported)) {
+      found.push(imported)
+    }
+  }
+  return found
+}
+
+function collectNoDefaultedPortImportViolations(
+  file: string,
+  sourceText: string,
+  program: EstreeNode,
+  failures: string[],
+): void {
+  for (const stmt of programBody(program)) {
+    if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type') {
+      continue
+    }
+    const line = nodeLine(sourceText, stmt)
+    const source =
+      isEstreeNode(stmt.source) && typeof stmt.source.value === 'string' ? stmt.source.value : ''
+    if (isTestingModuleSpecifier(source)) {
+      failures.push(
+        `${file}:${line}: no-defaulted-port forbids importing /testing specifier "${source}"`,
+      )
+    }
+    for (const imported of collectForbiddenImportedMemoryNames(stmt)) {
+      failures.push(
+        `${file}:${line}: no-defaulted-port forbids importing memory port constructor "${imported}"`,
+      )
+    }
+  }
+}
+
+function isDefaultStackRuntimeEnvCall(expr: unknown): boolean {
+  if (!isEstreeNode(expr)) {
+    return false
+  }
+  const unwrapped = unwrapExpression(expr)
+  return (
+    unwrapped.type === 'CallExpression' &&
+    isEstreeNode(unwrapped.callee) &&
+    extractCalledName(unwrapped.callee) === 'defaultStackRuntimeEnv'
+  )
+}
+
+function checkNoDefaultedPortVarDecl(
+  file: string,
+  sourceText: string,
+  node: EstreeNode,
+  failures: string[],
+): void {
+  const idName = readIdentifierName(node.id)
+  if (idName !== undefined && R8_P1_FORBIDDEN_MEMORY_CONSTRUCTORS.has(idName)) {
+    failures.push(
+      `${file}:${nodeLine(sourceText, node)}: no-defaulted-port forbids declaring memory port constructor "${idName}"`,
+    )
+  }
+  if (idName !== undefined && R8_P1_DEFAULT_PORT_IDENT_RE.test(idName)) {
+    failures.push(
+      `${file}:${nodeLine(sourceText, node)}: no-defaulted-port forbids silent default port binding "${idName}"`,
+    )
+  }
+  if (isDefaultStackRuntimeEnvCall(node.init)) {
+    failures.push(
+      `${file}:${nodeLine(sourceText, node)}: no-defaulted-port forbids initializing "${idName ?? '(binding)'}" with defaultStackRuntimeEnv(...)`,
+    )
+  }
+}
+
+function checkNoDefaultedPortAssignment(
+  file: string,
+  sourceText: string,
+  node: EstreeNode,
+  failures: string[],
+): void {
+  if (!isEstreeNode(node.left) || !isEstreeNode(node.right)) {
+    return
+  }
+  const leftName = readIdentifierName(node.left)
+  const right = unwrapExpression(node.right)
+  if (leftName !== undefined && R8_P1_SAFETY_PORT_NAMES.has(leftName)) {
+    failures.push(
+      `${file}:${nodeLine(sourceText, node)}: no-defaulted-port forbids defaulted safety-critical port parameter/property "${leftName}"`,
+    )
+    return
+  }
+  if (isForbiddenPortFallbackExpr(right)) {
+    failures.push(
+      `${file}:${nodeLine(sourceText, node)}: no-defaulted-port forbids defaulting "${leftName ?? '(pattern)'}" to a default/memory port`,
+    )
+    return
+  }
+  const bestEffort = readBestEffortValue(right)
+  if (isDurabilityPolicyName(leftName) && bestEffort !== undefined) {
+    failures.push(
+      `${file}:${nodeLine(sourceText, node)}: no-defaulted-port forbids defaulting "${leftName}" to "${bestEffort}"`,
+    )
+  } else if (isBestEffortFlagName(leftName) && isBooleanLiteral(right, true)) {
+    failures.push(
+      `${file}:${nodeLine(sourceText, node)}: no-defaulted-port forbids defaulting "${leftName}" to true`,
+    )
+  }
+}
+
+function checkNoDefaultedPortLogical(
+  file: string,
+  sourceText: string,
+  node: EstreeNode,
+  failures: string[],
+): void {
+  if (
+    (node.operator !== '??' && node.operator !== '||') ||
+    !isEstreeNode(node.left) ||
+    !isEstreeNode(node.right)
+  ) {
+    return
+  }
+  const leftName = readLogicalTargetName(node.left)
+  const right = unwrapExpression(node.right)
+  if (
+    leftName !== undefined &&
+    R8_P1_SAFETY_PORT_NAMES.has(leftName) &&
+    isForbiddenPortFallbackExpr(right)
+  ) {
+    failures.push(
+      `${file}:${nodeLine(sourceText, node)}: no-defaulted-port forbids silent fallback for "${leftName}" via "${node.operator}"`,
+    )
+    return
+  }
+  const bestEffort = readBestEffortValue(right)
+  if (isDurabilityPolicyName(leftName) && bestEffort !== undefined) {
+    failures.push(
+      `${file}:${nodeLine(sourceText, node)}: no-defaulted-port forbids best-effort fallback "${leftName} ${node.operator} '${bestEffort}'"`,
+    )
+  } else if (isBestEffortFlagName(leftName) && isBooleanLiteral(right, true)) {
+    failures.push(
+      `${file}:${nodeLine(sourceText, node)}: no-defaulted-port forbids best-effort fallback "${leftName} ${node.operator} true"`,
+    )
+  }
+}
+
+function checkNoDefaultedPortObjectProp(
+  file: string,
+  sourceText: string,
+  node: EstreeNode,
+  failures: string[],
+): void {
+  const props = Array.isArray(node.properties) ? node.properties : []
+  for (const prop of props) {
+    if (!isEstreeNode(prop) || prop.type !== 'Property' || !isEstreeNode(prop.value)) {
+      continue
+    }
+    const keyName = readPropertyKeyName(prop)
+    if (isBestEffortFlagName(keyName) && isBooleanLiteral(prop.value, true)) {
+      failures.push(
+        `${file}:${nodeLine(sourceText, prop)}: no-defaulted-port forbids literal "${keyName}: true" in production module`,
+      )
+    }
+    const bestEffort = readBestEffortValue(prop.value)
+    if (keyName === 'mutationDurability' && bestEffort !== undefined) {
+      failures.push(
+        `${file}:${nodeLine(sourceText, prop)}: no-defaulted-port forbids literal "mutationDurability: '${bestEffort}'" in production module`,
+      )
+    }
+  }
+}
+
+function checkResolveCatalogJournalFallback(
+  file: string,
+  sourceText: string,
+  program: EstreeNode,
+  failures: string[],
+): void {
+  if (file !== 'packages/rondo-stacks/src/jde-catalog.ts') {
+    return
+  }
+  const fnNode = findNamedFunctionDecl(program, 'resolveCatalogJournal')
+  if (fnNode === undefined) {
+    return
+  }
+  walkAstNodes(fnNode, (node) => {
+    if (node.type === 'CallExpression' && isEstreeNode(node.callee)) {
+      const called = extractCalledName(node.callee)
+      if (called !== undefined && R8_P1_CATALOG_FORBIDDEN_CALLEES.has(called)) {
+        failures.push(
+          `${file}:${nodeLine(sourceText, node)}: resolveCatalogJournal must fail closed; calling "${called}" as a fallback is forbidden`,
+        )
+      }
+    }
+    if (node.type === 'NewExpression' && isEstreeNode(node.callee)) {
+      const ctor = readIdentifierName(unwrapExpression(node.callee))
+      if (ctor === 'Map' || ctor === 'WeakMap') {
+        failures.push(
+          `${file}:${nodeLine(sourceText, node)}: resolveCatalogJournal must not construct an in-memory "${ctor}" journal fallback`,
+        )
+      }
+    }
+  })
+}
+
+function checkNoDefaultedPortDeclOrCall(
+  file: string,
+  sourceText: string,
+  node: EstreeNode,
+  failures: string[],
+): boolean {
+  if (node.type === 'FunctionDeclaration') {
+    const fnName = readIdentifierName(node.id)
+    if (fnName !== undefined && R8_P1_FORBIDDEN_MEMORY_CONSTRUCTORS.has(fnName)) {
+      failures.push(
+        `${file}:${nodeLine(sourceText, node)}: no-defaulted-port forbids declaring memory port constructor "${fnName}"`,
+      )
+    }
+    return true
+  }
+  if (node.type === 'CallExpression' && isEstreeNode(node.callee)) {
+    const called = extractCalledName(node.callee)
+    if (called !== undefined && R8_P1_FORBIDDEN_MEMORY_CONSTRUCTORS.has(called)) {
+      failures.push(
+        `${file}:${nodeLine(sourceText, node)}: no-defaulted-port forbids calling memory port constructor "${called}"`,
+      )
+    }
+    return true
+  }
+  return false
+}
+
+function checkNoDefaultedPortNode(
+  file: string,
+  sourceText: string,
+  node: EstreeNode,
+  failures: string[],
+): void {
+  if (checkNoDefaultedPortDeclOrCall(file, sourceText, node, failures)) {
+    return
+  }
+  if (node.type === 'VariableDeclarator') {
+    checkNoDefaultedPortVarDecl(file, sourceText, node, failures)
+  } else if (node.type === 'AssignmentPattern') {
+    checkNoDefaultedPortAssignment(file, sourceText, node, failures)
+  } else if (node.type === 'LogicalExpression') {
+    checkNoDefaultedPortLogical(file, sourceText, node, failures)
+  } else if (node.type === 'ObjectExpression') {
+    checkNoDefaultedPortObjectProp(file, sourceText, node, failures)
+  }
+}
+
+function noDefaultedPortViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program = programOverride ?? parseModuleAst(file, sourceText).program
+  if (program === undefined) {
+    return [`${file}: could not parse source for no-defaulted-port AST check`]
+  }
+  const failures: string[] = []
+  collectNoDefaultedPortImportViolations(file, sourceText, program, failures)
+  // Temporarily skip ONLY `function createMemoryStackRuntimeEnv` in `bulk-recovery.ts`
+  // until the isolated user-tier commit `r8-p1-u1` deletes it from `bulk-recovery.ts`.
+  const shouldSkip = (node: EstreeNode): boolean =>
+    file === 'packages/rondo-stacks/src/bulk-recovery.ts' &&
+    node.type === 'FunctionDeclaration' &&
+    readIdentifierName(node.id) === 'createMemoryStackRuntimeEnv'
+  walkAstSkippingExcluded(program, shouldSkip, (node) => {
+    checkNoDefaultedPortNode(file, sourceText, node, failures)
+  })
+  checkResolveCatalogJournalFallback(file, sourceText, program, failures)
+  return failures
+}
+
+function checkR8P1NoDefaultedPortGate(): string[] {
+  const failures: string[] = []
+  for (const file of R8_P1_NO_DEFAULTED_PORT_FILES) {
+    const { sourceText, program } = parseFileCached(file)
+    failures.push(...noDefaultedPortViolations(file, sourceText, program))
+  }
+  return failures
+}
+
+function collectReachableImportViolations(
+  modFile: string,
+  sourceText: string,
+  stmt: EstreeNode,
+  findings: string[],
+): void {
+  if (stmt.importKind === 'type') {
+    return
+  }
+  for (const imported of collectForbiddenImportedMemoryNames(stmt)) {
+    findings.push(
+      `${modFile}:${nodeLine(sourceText, stmt)}: imports forbidden memory helper "${imported}"`,
+    )
+  }
+}
+
+function isAllowedTemporaryCoreReexport(modFile: string, name: string): boolean {
+  return modFile === 'packages/rondo-stacks/src/core.ts' && name === 'createMemoryStackRuntimeEnv'
+}
+
+function collectReachableReexportViolations(
+  modFile: string,
+  sourceText: string,
+  stmt: EstreeNode,
+  findings: string[],
+): void {
+  if (stmt.exportKind === 'type' || !isEstreeNode(stmt.source)) {
+    return
+  }
+  const specs = Array.isArray(stmt.specifiers) ? stmt.specifiers : []
+  for (const spec of specs) {
+    if (!isEstreeNode(spec) || spec.exportKind === 'type') {
+      continue
+    }
+    const name = readIdentifierName(spec.local) ?? readIdentifierName(spec.exported)
+    if (
+      name !== undefined &&
+      R8_P1_FORBIDDEN_MEMORY_CONSTRUCTORS.has(name) &&
+      !isAllowedTemporaryCoreReexport(modFile, name)
+    ) {
+      findings.push(
+        `${modFile}:${nodeLine(sourceText, stmt)}: re-exports forbidden memory helper "${name}"`,
+      )
+    }
+  }
+}
+
+function collectReachableModuleAstFindings(
+  modFile: string,
+  sourceText: string,
+  program: EstreeNode,
+): readonly string[] {
+  const findings: string[] = []
+  for (const stmt of programBody(program)) {
+    if (stmt.type === 'ImportDeclaration') {
+      collectReachableImportViolations(modFile, sourceText, stmt, findings)
+    } else if (stmt.type === 'ExportNamedDeclaration') {
+      collectReachableReexportViolations(modFile, sourceText, stmt, findings)
+    }
+  }
+  walkAstNodes(program, (node) => {
+    if (node.type === 'CallExpression' && isEstreeNode(node.callee)) {
+      const called = extractCalledName(node.callee)
+      if (called !== undefined && R8_P1_FORBIDDEN_MEMORY_CONSTRUCTORS.has(called)) {
+        const line = lineOfOffset(sourceText, typeof node.start === 'number' ? node.start : 0)
+        findings.push(`${modFile}:${line}: calls forbidden memory helper "${called}"`)
+      }
+    } else if (node.type === 'ImportExpression' && isEstreeNode(node.source)) {
+      const spec = staticStringValue(node.source)
+      if (spec !== undefined && isTestingModuleSpecifier(spec)) {
+        const line = lineOfOffset(sourceText, typeof node.start === 'number' ? node.start : 0)
+        findings.push(
+          `${modFile}:${line}: dynamically imports forbidden /testing specifier "${spec}"`,
+        )
+      }
+    }
+  })
+  return findings
+}
+
+async function checkProductionEntrypointReachability(
+  rootDir: string,
+  entrypoints: readonly string[],
+): Promise<string[]> {
+  const { createValueDependencyGraph } = await import('./tier0-purity.ts')
+  const graph = createValueDependencyGraph(rootDir)
+  const moduleFindingsCache = new Map<string, readonly string[]>()
+  const inspectModule = (modFile: string): readonly string[] => {
+    const cached = moduleFindingsCache.get(modFile)
+    if (cached !== undefined) {
+      return cached
+    }
+    const findings: string[] = []
+    if (isTestingModulePath(modFile)) {
+      findings.push(`${modFile}: shipped entrypoint reaches /testing module`)
+    }
+    const mod = graph.getModule(modFile)
+    if (mod !== undefined) {
+      for (const edge of mod.valueImports) {
+        if (isTestingModuleSpecifier(edge.specifier)) {
+          findings.push(
+            `${modFile}:${edge.line}: imports forbidden /testing specifier "${edge.specifier}"`,
+          )
+        }
+      }
+      if (mod.program !== undefined) {
+        findings.push(...collectReachableModuleAstFindings(modFile, mod.sourceText, mod.program))
+      }
+    }
+    moduleFindingsCache.set(modFile, findings)
+    return findings
+  }
+  const failures: string[] = []
+  for (const entryFile of entrypoints) {
+    const closure = graph.getValueClosure(entryFile)
+    for (const missing of closure.missingFiles) {
+      failures.push(`${entryFile}: missing file in value closure "${missing}"`)
+    }
+    for (const err of closure.parseErrors) {
+      failures.push(`${entryFile} -> ${err.file}: parse error: ${err.message}`)
+    }
+    for (const edge of closure.unresolved) {
+      if (isTestingModuleSpecifier(edge.specifier)) {
+        failures.push(
+          `${entryFile} -> ${edge.fromFile}:${edge.line}: imports forbidden /testing specifier "${edge.specifier}"`,
+        )
+      }
+    }
+    for (const modFile of closure.files) {
+      for (const finding of inspectModule(modFile)) {
+        failures.push(`${entryFile} -> ${finding}`)
+      }
+    }
+  }
+  return failures
+}
+
+async function writeSyntheticWorkspaceFiles(
+  rootDir: string,
+  files: Readonly<Record<string, string>>,
+): Promise<void> {
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  for (const [relPath, content] of Object.entries(files)) {
+    const absPath = resolve(rootDir, relPath)
+    await mkdir(dirname(absPath), { recursive: true })
+    await writeFile(absPath, content, 'utf8')
+  }
+}
+
+it('enforces R8-P1 no-defaulted-port Oxc AST gate across safety-critical write, trust, and journal modules', () => {
+  expect(checkR8P1NoDefaultedPortGate()).toEqual([])
+
+  // Negative control 1: re-adding a memory-journal fallback in jde-catalog.ts
+  expect(
+    noDefaultedPortViolations(
+      'packages/rondo-stacks/src/jde-catalog.ts',
+      [
+        "import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'",
+        'function resolveCatalogJournal(env?: { journalStore?: unknown }) {',
+        '  return { ok: true, store: env?.journalStore ?? createMemoryJournalStore() }',
+        '}',
+      ].join('\n'),
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/forbids importing \/testing specifier/),
+      expect.stringMatching(/forbids importing memory port constructor "createMemoryJournalStore"/),
+      expect.stringMatching(/forbids calling memory port constructor "createMemoryJournalStore"/),
+      expect.stringMatching(/forbids silent fallback for "journalStore"/),
+      expect.stringMatching(/resolveCatalogJournal must fail closed/),
+    ]),
+  )
+  expect(
+    noDefaultedPortViolations(
+      'packages/rondo-stacks/src/jde-catalog.ts',
+      [
+        'const fallbackJournalCache = new WeakMap<object, unknown>()',
+        'function resolveCatalogJournal(client: object) {',
+        '  const mem = new Map<string, string>()',
+        '  const store = createKeyValueJournalStore({ storage: () => mem })',
+        '  fallbackJournalCache.set(client, store)',
+        '  return { ok: true, store }',
+        '}',
+      ].join('\n'),
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/forbids silent default port binding "fallbackJournalCache"/),
+      expect.stringMatching(/resolveCatalogJournal must not construct an in-memory "Map"/),
+      expect.stringMatching(/resolveCatalogJournal must fail closed.*createKeyValueJournalStore/),
+    ]),
+  )
+
+  // Negative control 2: calling forbidden memory port constructors in audited write/journal modules
+  for (const [file, ctor] of [
+    ['packages/rondo-stacks/src/prepared-dispatch.ts', 'createMemoryStackRuntimeEnv'],
+    ['packages/rondo-stacks/src/blob-store.ts', 'createMemoryBlobStore'],
+    ['packages/durable-effects/src/journal-store.ts', 'createMemoryCasKv'],
+    ['packages/rondo-orchestrator/src/live-dispatch.ts', 'createMemoryJournalStore'],
+  ] as const) {
+    expect(noDefaultedPortViolations(file, `export function bad() { return ${ctor}() }`)).toEqual([
+      expect.stringMatching(new RegExp(`forbids calling memory port constructor "${ctor}"`)),
+    ])
+  }
+
+  // Negative control 3: defaulting safety-critical port parameters, properties, or durability policy
+  expect(
+    noDefaultedPortViolations(
+      'packages/rondo-stacks/src/bulk-recovery.ts',
+      [
+        'const DEFAULT_ENV = defaultStackRuntimeEnv("default", "read-only")',
+        'export function bad1(env = DEFAULT_ENV) { return env }',
+        'export function bad2(opts: { env?: unknown }) { return opts.env ?? DEFAULT_ENV }',
+        'export function bad3(env = defaultStackRuntimeEnv("x", "live")) { return env }',
+        'export function bad4(journalStore?: unknown) { return journalStore ?? createMemoryJournalStore() }',
+        'export function bad5(opts: { mutationDurability?: string }) { return opts.mutationDurability ?? "accept-best-effort" }',
+        'export function bad6({ allowBestEffortMutations = true }: { allowBestEffortMutations?: boolean }) { return allowBestEffortMutations }',
+      ].join('\n'),
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/forbids silent default port binding "DEFAULT_ENV"/),
+      expect.stringMatching(/forbids defaulted safety-critical port parameter\/property "env"/),
+      expect.stringMatching(/forbids silent fallback for "env"/),
+      expect.stringMatching(/forbids silent fallback for "journalStore"/),
+      expect.stringMatching(
+        /forbids best-effort fallback "mutationDurability \?\? 'accept-best-effort'"/,
+      ),
+      expect.stringMatching(/forbids defaulting "allowBestEffortMutations" to true/),
+    ]),
+  )
+
+  // Positive control: fail-closed explicit port wiring passes cleanly
+  expect(
+    noDefaultedPortViolations(
+      'packages/rondo-stacks/src/jde-catalog.ts',
+      [
+        'function resolveCatalogJournal(env?: { journalStore?: unknown; mutationDurability?: string }) {',
+        '  if (env?.journalStore !== undefined) {',
+        '    return { ok: true, store: env.journalStore, allowBestEffort: env.mutationDurability === "accept-best-effort" }',
+        '  }',
+        '  return { ok: false, message: "Durable journal storage is required." }',
+        '}',
+      ].join('\n'),
+    ),
+  ).toEqual([])
+})
+
+it('enforces R8-P1 static reachability gate keeping /testing and memory port helpers out of shipped production entrypoints', async () => {
+  expect(
+    await checkProductionEntrypointReachability(resolve('.'), R8_P1_SHIPPED_ENTRYPOINTS),
+  ).toEqual([])
+
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const fixtureRoot = await mkdtemp(resolve(tmpdir(), 'r8-p1-reachability-'))
+  try {
+    await writeSyntheticWorkspaceFiles(fixtureRoot, {
+      'packages/rondo-stacks/package.json': JSON.stringify({
+        name: '@tamesystems/rondo-stacks',
+        exports: {
+          '.': './src/index.ts',
+          './testing': './src/testing.ts',
+        },
+      }),
+      'packages/rondo-stacks/src/index.ts': 'export const cleanStackApi = () => "ok"\n',
+      'packages/rondo-stacks/src/bulk-recovery.ts':
+        'export function createMemoryStackRuntimeEnv() { return {} }\n',
+      'packages/rondo-stacks/src/testing.ts':
+        'export { createMemoryStackRuntimeEnv } from "./bulk-recovery.ts"\n',
+      'packages/durable-effects/package.json': JSON.stringify({
+        name: '@tamesystems/durable-effects',
+        exports: {
+          '.': './src/index.ts',
+          './testing': './src/testing.ts',
+        },
+      }),
+      'packages/durable-effects/src/index.ts': 'export const runDurableEffect = () => "ok"\n',
+      'packages/durable-effects/src/testing.ts':
+        'export function createMemoryJournalStore() { return {} }\n',
+      'apps/demo-app/package.json': JSON.stringify({ name: '@tamesystems/demo-app' }),
+      'apps/demo-app/app/mid-clean.ts': [
+        "import { cleanStackApi } from '@tamesystems/rondo-stacks'",
+        "import { runDurableEffect } from '@tamesystems/durable-effects'",
+        'export const runClean = () => [cleanStackApi(), runDurableEffect()]',
+      ].join('\n'),
+      'apps/demo-app/app/clean.tsx': [
+        "import { runClean } from './mid-clean.ts'",
+        'export const main = () => runClean()',
+      ].join('\n'),
+      'apps/demo-app/app/hop-stacks-testing.ts': [
+        "import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'",
+        'export const leak = () => createMemoryStackRuntimeEnv()',
+      ].join('\n'),
+      'apps/demo-app/app/bad-stacks-testing.tsx': [
+        "import { leak } from './hop-stacks-testing.ts'",
+        'export const main = () => leak()',
+      ].join('\n'),
+      'apps/demo-app/app/hop-durable-testing.ts': [
+        "import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'",
+        'export const leak = () => createMemoryJournalStore()',
+      ].join('\n'),
+      'apps/demo-app/app/bad-durable-testing.tsx': [
+        "import { leak } from './hop-durable-testing.ts'",
+        'export const main = () => leak()',
+      ].join('\n'),
+      'apps/demo-app/app/local-mem-journal.ts':
+        'export function createMemoryJournalStore() { return {} }\n',
+      'apps/demo-app/app/hop-mem-journal.ts': [
+        "import { createMemoryJournalStore } from './local-mem-journal.ts'",
+        'export const leak = () => createMemoryJournalStore()',
+      ].join('\n'),
+      'apps/demo-app/app/bad-mem-journal.tsx': [
+        "import { leak } from './hop-mem-journal.ts'",
+        'export const main = () => leak()',
+      ].join('\n'),
+      'apps/demo-app/app/hop-mem-env.ts': [
+        "import { createMemoryStackRuntimeEnv } from '../../../packages/rondo-stacks/src/bulk-recovery.ts'",
+        'export const leak = () => createMemoryStackRuntimeEnv()',
+      ].join('\n'),
+      'apps/demo-app/app/bad-mem-env.tsx': [
+        "import { leak } from './hop-mem-env.ts'",
+        'export const main = () => leak()',
+      ].join('\n'),
+    })
+
+    // Positive control: clean 2-hop workspace graph passes
+    expect(
+      await checkProductionEntrypointReachability(fixtureRoot, ['apps/demo-app/app/clean.tsx']),
+    ).toEqual([])
+
+    // Negative control 1: 2-hop transitive import of @tamesystems/rondo-stacks/testing
+    expect(
+      await checkProductionEntrypointReachability(fixtureRoot, [
+        'apps/demo-app/app/bad-stacks-testing.tsx',
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/reaches \/testing module/),
+        expect.stringMatching(/@tamesystems\/rondo-stacks\/testing/),
+        expect.stringMatching(/imports forbidden memory helper "createMemoryStackRuntimeEnv"/),
+        expect.stringMatching(/calls forbidden memory helper "createMemoryStackRuntimeEnv"/),
+      ]),
+    )
+
+    // Negative control 2: 2-hop transitive import of @tamesystems/durable-effects/testing
+    expect(
+      await checkProductionEntrypointReachability(fixtureRoot, [
+        'apps/demo-app/app/bad-durable-testing.tsx',
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/reaches \/testing module/),
+        expect.stringMatching(/@tamesystems\/durable-effects\/testing/),
+        expect.stringMatching(/imports forbidden memory helper "createMemoryJournalStore"/),
+        expect.stringMatching(/calls forbidden memory helper "createMemoryJournalStore"/),
+      ]),
+    )
+
+    // Negative control 3: 2-hop transitive import/call of createMemoryJournalStore (non-/testing path)
+    expect(
+      await checkProductionEntrypointReachability(fixtureRoot, [
+        'apps/demo-app/app/bad-mem-journal.tsx',
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/imports forbidden memory helper "createMemoryJournalStore"/),
+        expect.stringMatching(/calls forbidden memory helper "createMemoryJournalStore"/),
+      ]),
+    )
+
+    // Negative control 4: 2-hop transitive import/call of createMemoryStackRuntimeEnv (non-/testing path)
+    expect(
+      await checkProductionEntrypointReachability(fixtureRoot, [
+        'apps/demo-app/app/bad-mem-env.tsx',
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/imports forbidden memory helper "createMemoryStackRuntimeEnv"/),
+        expect.stringMatching(/calls forbidden memory helper "createMemoryStackRuntimeEnv"/),
+      ]),
+    )
+  } finally {
+    await rm(fixtureRoot, { recursive: true, force: true })
+  }
+})
