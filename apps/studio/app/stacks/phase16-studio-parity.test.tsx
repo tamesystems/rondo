@@ -187,7 +187,7 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
     root.render(<DiscoverPanel client={client} onCreateStack={(spec) => created.push(spec)} />)
     root.flush()
 
-    clickButton(container, 'From JDE Data / Orchestration')
+    clickButton(container, 'From JDE data')
     root.flush()
     clickButton(container, 'Browse EnterpriseOne Orchestrations')
     await vi.waitFor(() => {

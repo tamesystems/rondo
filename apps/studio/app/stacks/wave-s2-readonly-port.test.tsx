@@ -99,7 +99,7 @@ describe('Wave S2 R10.1 Studio read-only port routing', () => {
     root.flush()
 
     // Switch to the JD Edwards tab where the live Master-Detail builder lives.
-    clickButton(host, 'From JDE Data / Orchestration')
+    clickButton(host, 'From JDE data')
     root.flush()
     clickButton(host, 'Test live call & build 2-card app')
     await flushUi()

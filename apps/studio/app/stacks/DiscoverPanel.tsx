@@ -44,6 +44,8 @@ import { STACK_TEMPLATES } from './templates.ts'
 export interface DiscoverPanelProps {
   readonly client: OrchestrationClient
   readonly existingIds?: readonly string[] | undefined
+  /** True on a live AIS connection (not the offline sandbox): the launcher opens on JDE data. */
+  readonly liveAis?: boolean | undefined
   readonly onCreateStack: (spec: StackSpec) => void
 }
 
@@ -236,11 +238,8 @@ function ManualBuilderSection(
   }
 
   return () => (
-    <Section
-      state="current"
-      title="Connect an orchestration by name"
-      description="Already know the orchestration name? Enter it below with its inputs to create a working app."
-    >
+    <details mix={[card, manualDisclosure]}>
+      <summary mix={manualSummary}>Connect an orchestration by name</summary>
       <div mix={cappedFormBox}>
         <div mix={twoColumns}>
           <TextField
@@ -298,7 +297,7 @@ function ManualBuilderSection(
           ) : null}
         </div>
       </div>
-    </Section>
+    </details>
   )
 }
 
@@ -1195,14 +1194,14 @@ const CREATE_TABS: readonly (readonly [
   string,
   'layout' | 'database' | 'upload',
 ])[] = [
+  ['jde', 'From JDE data', 'database'],
   ['templates', `Templates (${STACK_TEMPLATES.length})`, 'layout'],
-  ['jde', 'From JDE Data / Orchestration', 'database'],
-  ['file', 'From Excel / CSV File', 'upload'],
+  ['file', 'From Excel / CSV', 'upload'],
 ]
 
 /** Task-first 3-tab starter Stack launcher: Templates gallery, JDE Data / Orchestration discovery, and Excel/CSV upload. */
 export function DiscoverPanel(handle: Handle<DiscoverPanelProps>) {
-  let activeTab: CreateLauncherTab = 'templates'
+  let activeTab: CreateLauncherTab = handle.props.liveAis === true ? 'jde' : 'templates'
 
   return () => (
     <div mix={panelGrid}>
@@ -1257,6 +1256,11 @@ export function DiscoverPanel(handle: Handle<DiscoverPanelProps>) {
   )
 }
 
+const manualDisclosure = css({
+  padding: '12px 20px',
+  '&[open] > summary': { marginBottom: '12px' },
+})
+const manualSummary = css({ fontSize: typeScale.sm, fontWeight: 600, cursor: 'pointer' })
 const createTabStrip = css({
   display: 'inline-flex',
   flexWrap: 'wrap',

@@ -190,7 +190,7 @@ describe('StacksWorkbenchApp', () => {
 
     clickButton(container, '+ New')
     root.flush()
-    clickButton(container, 'From JDE Data / Orchestration')
+    clickButton(container, 'From JDE data')
     root.flush()
     expect(container.textContent).toContain('AIS discovery is not exposed in this environment')
 
@@ -223,7 +223,7 @@ describe('StacksWorkbenchApp', () => {
 
     clickButton(container, '+ New')
     root.flush()
-    clickButton(container, 'From JDE Data / Orchestration')
+    clickButton(container, 'From JDE data')
     root.flush()
     clickButton(container, 'Browse EnterpriseOne Orchestrations')
     await flushMicrotasks()

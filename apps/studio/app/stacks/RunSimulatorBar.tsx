@@ -219,9 +219,7 @@ async function runSimulatedInterceptorCall(
     }
   }
   if (sim.network === 'unknown') {
-    throw new OutcomeUnknownError(
-      `Simulated network timeout from ${label} — verify EnterpriseOne before retrying.`,
-    )
+    throw new OutcomeUnknownError(`Simulated network timeout from ${label}.`)
   }
   if (sim.network === 'empty' && mode === 'read') {
     return {
@@ -821,6 +819,17 @@ function renderPredicateCausalSection(options: {
   )
 }
 
+function renderStateName(label: string | undefined, key: string) {
+  return label && label !== key ? (
+    <span mix={stateLabel}>
+      {`${label} `}
+      <code mix={stateAlias}>{`(${key})`}</code>
+    </span>
+  ) : (
+    <code mix={stateAlias}>{key}</code>
+  )
+}
+
 function renderLiveStatePanel(options: {
   readonly liveState: Readonly<Record<string, unknown>> | undefined
   readonly activeCardTitle: string | undefined
@@ -872,7 +881,7 @@ function renderLiveStatePanel(options: {
                   return (
                     <details key={key} mix={traceCard}>
                       <summary mix={stateSummaryRow}>
-                        <span mix={traceOrch}>{name}</span>
+                        {renderStateName(label, key)}
                         <span mix={stateBadge}>{info.summary}</span>
                       </summary>
                       {renderStateLineageChips(key, spec, onJumpSelection)}
@@ -885,7 +894,7 @@ function renderLiveStatePanel(options: {
                 return (
                   <div key={key} mix={stateFlatCard}>
                     <div mix={stateFlatRow}>
-                      <span mix={traceOrch}>{name}</span>
+                      {renderStateName(label, key)}
                       {isScalar && onOverrideStateKey ? (
                         <div mix={stateOverrideWrap}>
                           <TextInput
@@ -1091,6 +1100,7 @@ function renderSimulatorTopRow(options: {
   readonly toolsOpen: boolean
   readonly panel: SimulatorPanel
   readonly summaryText: string
+  readonly network: SimulatedNetworkMode
   readonly traceCount: number
   readonly stateCount: number
   readonly inspectMode: boolean
@@ -1112,14 +1122,20 @@ function renderSimulatorTopRow(options: {
     <div mix={simTopRow}>
       <div mix={simSummary}>
         <span aria-hidden="true" mix={[envDot, isLiveConnection ? envDotLive : envDotSandbox]} />
-        <span mix={[simTitle, isLiveConnection ? simTitleLive : undefined]}>
-          {active ? 'Simulator' : connectionLabel}
-        </span>
-        {active ? (
-          <StatusBadge tone="warning" icon="alert" label={summaryText} />
+        {options.network === 'normal' ? (
+          <span mix={[simTitle, isLiveConnection ? simTitleLive : undefined]}>
+            {active ? 'Simulator' : connectionLabel}
+          </span>
         ) : (
-          <span mix={simMeta}>{summaryText}</span>
+          <StatusBadge
+            tone="warning"
+            icon="alert"
+            label={`Simulating: ${NETWORK_LABELS[options.network]}`}
+          />
         )}
+        <span mix={simMeta} title={summaryText}>
+          {summaryText}
+        </span>
       </div>
       <div mix={simBtns}>
         {expanded ? renderExpandedSimTools(options) : null}
@@ -1138,11 +1154,9 @@ function renderSimulatorTopRow(options: {
 }
 
 function formatSimulatorSummary(config: SimulatorConfig): string {
-  const rolesPart = isCustomRoleFilter(config.roles)
-    ? ` · Roles: ${(config.roles ?? []).join(', ')}`
-    : ''
+  const roles = isCustomRoleFilter(config.roles) ? (config.roles ?? []).join(', ') : '*ALL'
   const urlPart = config.urlSearch?.trim() ? ` · ${config.urlSearch.trim()}` : ''
-  return `${NETWORK_LABELS[config.network]} · ${config.environment} · ${config.userId}${rolesPart}${urlPart}`
+  return `${config.environment} · ${config.userId} · role ${roles}${urlPart}`
 }
 
 function resolveSimWrapStyles(panel: SimulatorPanel, isLive: boolean) {
@@ -1338,6 +1352,7 @@ export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
           toolsOpen,
           panel,
           summaryText,
+          network: config.network,
           traceCount: traces.length,
           stateCount: Object.keys(liveState ?? {}).length,
           inspectMode,
@@ -1430,21 +1445,35 @@ const smokeItemTitle = css({ fontSize: typeScale.xs, fontWeight: 600, color: col
 const smokeItemDetail = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const simTopRow = css({
   display: 'flex',
-  flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '8px',
+  minWidth: 0,
+  '@media (max-width: 899px)': { flexWrap: 'wrap' },
 })
 const simSummary = css({
   display: 'flex',
-  flexWrap: 'wrap',
   alignItems: 'center',
   gap: '6px',
   minWidth: 0,
+  whiteSpace: 'nowrap',
 })
 const simTitle = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
-const simMeta = css({ fontSize: typeScale.xs, color: color.textSecondary })
-const simBtns = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
+const simMeta = css({
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+})
+const simBtns = css({
+  display: 'flex',
+  flexShrink: 0,
+  alignItems: 'center',
+  gap: '6px',
+  '@media (max-width: 1099px)': { '& svg': { display: 'none' } },
+  '@media (max-width: 899px)': { flexWrap: 'wrap', flexShrink: 1 },
+})
 const simToolBtn = css({
   appearance: 'none',
   margin: 0,
@@ -1599,9 +1628,9 @@ const stateList = css({
   display: 'flex',
   flexDirection: 'column',
   gap: '6px',
-  maxHeight: '220px',
-  overflowY: 'auto',
 })
+const stateLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
+const stateAlias = css({ fontFamily: font.mono, fontWeight: 400, color: color.textSecondary })
 const stateSummaryRow = css({
   listStyle: 'none',
   cursor: 'pointer',
@@ -1801,6 +1830,8 @@ const debuggerSplitGrid = css({
   gridTemplateColumns: 'minmax(0, 1.15fr) minmax(0, 1fr)',
   gap: '10px',
   alignItems: 'start',
+  maxHeight: '320px',
+  overflowY: 'auto',
   '@media (max-width: 960px)': {
     gridTemplateColumns: 'minmax(0, 1fr)',
   },
@@ -1810,12 +1841,7 @@ const predicateCausalBox = css({
   gap: '6px',
   minWidth: 0,
 })
-const predicateList = css({
-  display: 'grid',
-  gap: '6px',
-  maxHeight: '220px',
-  overflowY: 'auto',
-})
+const predicateList = css({ display: 'grid', gap: '6px' })
 const predicateRow = css({
   display: 'flex',
   flexWrap: 'wrap',

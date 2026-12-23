@@ -785,8 +785,8 @@
       "id": "template:triage-dashboard",
       "category": "template",
       "name": "triage-dashboard",
-      "label": "Operations Triage Dashboard",
-      "stackTitle": "Operations Triage Dashboard",
+      "label": "Operations Triage Workbench",
+      "stackTitle": "Operations Triage Workbench",
       "source": "apps/studio/app/stacks/templates.ts"
     },
     {

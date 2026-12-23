@@ -10,20 +10,22 @@ import { DEFAULT_STACK_CATALOG_CONFIG, type StackCatalogConfig } from './jde-cat
 // Read-only JD Edwards EnterpriseOne connection & setup health check verifying AIS
 // capabilities, /discover.ais, Mode A catalog UDO presence, F0005 DataBrowse, and F00165.
 
-export type JdeHealthCheckStatus = 'pass' | 'warn' | 'fail'
+export type JdeHealthCheckStatus = 'pass' | 'warn' | 'fail' | 'unavailable'
 
 export interface JdeHealthCheckItem {
   readonly id: 'capabilities' | 'discover' | 'catalog' | 'databrowse' | 'mediaObjects'
   readonly label: string
   readonly status: JdeHealthCheckStatus
   readonly detail: string
+  /** What to do about a check that did not pass. */
+  readonly fix?: string | undefined
 }
 
 export interface JdeHealthReport {
   readonly checkedAt: string
   readonly userId: string
   readonly environment?: string | undefined
-  readonly overall: 'ready' | 'partial' | 'blocked'
+  readonly overall: 'ready' | 'partial' | 'blocked' | 'disconnected'
   readonly checks: readonly JdeHealthCheckItem[]
   readonly missingCatalogObjects: readonly string[]
 }
@@ -32,13 +34,18 @@ function errorText(caught: unknown): string {
   return caught instanceof Error ? caught.message : String(caught)
 }
 
+const CONNECT_FIX = 'Connect to JDE with your AIS server address, then re-run the checks.'
+const CNC_FIX =
+  'Ask your CNC administrator to check the AIS server address, TLS certificate and CORS.'
+
 async function probeCapabilities(e1: EnterpriseOne): Promise<JdeHealthCheckItem> {
   if (e1.client.capabilities === undefined) {
     return {
       id: 'capabilities',
       label: 'AIS Capabilities (/capabilities.ais)',
-      status: 'warn',
-      detail: 'Current transport does not expose /capabilities.ais.',
+      status: 'unavailable',
+      detail: 'This connection cannot read /capabilities.ais.',
+      fix: CONNECT_FIX,
     }
   }
   try {
@@ -56,6 +63,7 @@ async function probeCapabilities(e1: EnterpriseOne): Promise<JdeHealthCheckItem>
       label: 'AIS Capabilities (/capabilities.ais)',
       status: 'fail',
       detail: `AIS capabilities probe failed: ${errorText(caught)}`,
+      fix: CNC_FIX,
     }
   }
 }
@@ -69,9 +77,9 @@ async function probeDiscovery(e1: EnterpriseOne): Promise<{
       item: {
         id: 'discover',
         label: 'Orchestration Discovery (/discover.ais)',
-        status: 'warn',
-        detail:
-          'Discovery is unavailable on this transport; orchestrations must be entered manually.',
+        status: 'unavailable',
+        detail: 'This connection cannot list orchestrations; enter orchestration names by hand.',
+        fix: CONNECT_FIX,
       },
     }
   }
@@ -93,6 +101,7 @@ async function probeDiscovery(e1: EnterpriseOne): Promise<{
         label: 'Orchestration Discovery (/discover.ais)',
         status: 'fail',
         detail: `Discovery failed: ${errorText(caught)}`,
+        fix: 'Ask your CNC administrator to grant this user access to orchestration discovery.',
       },
     }
   }
@@ -113,9 +122,10 @@ function evaluateModeACatalog(
       missing: required,
       item: {
         id: 'catalog',
-        label: 'Mode A Player Catalog UDOs',
-        status: 'warn',
-        detail: 'Could not verify Mode A catalog orchestrations without /discover.ais.',
+        label: 'Rondo Player catalog orchestrations',
+        status: 'unavailable',
+        detail: 'The catalog check reads the orchestration discovery list, which did not load.',
+        fix: 'Get orchestration discovery passing first, then re-run the checks.',
       },
     }
   }
@@ -126,9 +136,9 @@ function evaluateModeACatalog(
       missing: [],
       item: {
         id: 'catalog',
-        label: 'Mode A Player Catalog UDOs',
+        label: 'Rondo Player catalog orchestrations',
         status: 'pass',
-        detail: 'All 4 Mode A catalog orchestrations are installed and authorized.',
+        detail: 'All 4 catalog orchestrations are installed and authorized.',
       },
     }
   }
@@ -136,9 +146,10 @@ function evaluateModeACatalog(
     missing,
     item: {
       id: 'catalog',
-      label: 'Mode A Player Catalog UDOs',
+      label: 'Rondo Player catalog orchestrations',
       status: 'warn',
-      detail: `Missing ${missing.length} Mode A object(s): ${missing.join(', ')}. See docs/jde-setup-kit/.`,
+      detail: `Missing ${missing.length} catalog orchestration(s): ${missing.join(', ')}.`,
+      fix: 'Import the missing orchestrations from docs/jde-setup-kit/ and grant this user access.',
     },
   }
 }
@@ -147,25 +158,27 @@ async function probeDataBrowse(e1: EnterpriseOne): Promise<JdeHealthCheckItem> {
   if (e1.client.callAISService === undefined) {
     return {
       id: 'databrowse',
-      label: 'Zero-Orch DataBrowse & UDCs (F0005)',
-      status: 'warn',
-      detail: 'Direct AIS Data Service transport is unavailable on this connection.',
+      label: 'Table reads and UDCs (F0005)',
+      status: 'unavailable',
+      detail: 'This connection cannot call the AIS data service.',
+      fix: CONNECT_FIX,
     }
   }
   try {
     const rows = await fetchUdcOptions(e1.client, '00', 'SS')
     return {
       id: 'databrowse',
-      label: 'Zero-Orch DataBrowse & UDCs (F0005)',
+      label: 'Table reads and UDCs (F0005)',
       status: 'pass',
-      detail: `Read-only DataBrowse active (${rows.length} UDC 00/SS entries returned).`,
+      detail: `Read-only table reads work (${rows.length} UDC 00/SS entries returned).`,
     }
   } catch (caught: unknown) {
     return {
       id: 'databrowse',
-      label: 'Zero-Orch DataBrowse & UDCs (F0005)',
+      label: 'Table reads and UDCs (F0005)',
       status: 'fail',
-      detail: `DataBrowse / UDC probe failed: ${errorText(caught)}`,
+      detail: `Table read of F0005 failed: ${errorText(caught)}`,
+      fix: 'Ask your CNC administrator to grant this user read access to F0005 through AIS.',
     }
   }
 }
@@ -175,8 +188,9 @@ async function probeMediaObjects(e1: EnterpriseOne): Promise<JdeHealthCheckItem>
     return {
       id: 'mediaObjects',
       label: 'Native Media Objects (F00165)',
-      status: 'warn',
-      detail: 'Direct AIS Media Object transport is unavailable on this connection.',
+      status: 'unavailable',
+      detail: 'This connection cannot call the AIS media object service.',
+      fix: CONNECT_FIX,
     }
   }
   try {
@@ -192,19 +206,20 @@ async function probeMediaObjects(e1: EnterpriseOne): Promise<JdeHealthCheckItem>
       id: 'mediaObjects',
       label: 'Native Media Objects (F00165)',
       status: 'warn',
-      detail: `Media Object probe returned an error (verify F00165 permissions): ${errorText(caught)}`,
+      detail: `Media Object probe returned an error: ${errorText(caught)}`,
+      fix: 'Ask your CNC administrator to check F00165 media object security for this user.',
     }
   }
 }
 
 function summarizeOverallStatus(checks: readonly JdeHealthCheckItem[]): JdeHealthReport['overall'] {
+  if (checks.every((c) => c.status === 'unavailable')) {
+    return 'disconnected'
+  }
   if (checks.some((c) => c.status === 'fail')) {
     return 'blocked'
   }
-  if (checks.some((c) => c.status === 'warn')) {
-    return 'partial'
-  }
-  return 'ready'
+  return checks.every((c) => c.status === 'pass') ? 'ready' : 'partial'
 }
 
 /** Runs non-destructive read-only diagnostics verifying AIS readiness for E1 Stacks & Android Player. */

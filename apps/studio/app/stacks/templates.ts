@@ -862,12 +862,12 @@ function triageSplitBlock(): StackSpec['cards'][number]['blocks'][number] {
   }
 }
 
-function buildTriageDashboardStack(existingIds: ReadonlySet<string>): StackSpec {
+function buildTriageWorkbenchStack(existingIds: ReadonlySet<string>): StackSpec {
   return {
     version: 1,
     meta: {
       id: nextId('triage-dashboard', existingIds),
-      title: 'Operations Triage Dashboard',
+      title: 'Operations Triage Workbench',
       description:
         'Review open exceptions side by side, read order notes, and jump straight to JD Edwards P4210.',
     },
@@ -1175,17 +1175,17 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     category: 'Multi-line',
     icon: 'rows',
     description:
-      'Enter order header with Customer Visual Assist, edit repeating line items with live subtotals, and post atomically.',
+      'Enter order header with Customer Visual Assist, edit repeating line items with live subtotals, and submit together with operator confirmation.',
     build: buildMultiLineEntryStack,
   },
   {
     id: 'triage-dashboard',
-    title: 'Operations Triage Dashboard',
-    category: 'Dashboard',
+    title: 'Operations Triage Workbench',
+    category: 'Exception queue',
     icon: 'panelRight',
     description:
       'Side-by-side exception queue, summary chart, order notes, and one-click links to JD Edwards.',
-    build: buildTriageDashboardStack,
+    build: buildTriageWorkbenchStack,
   },
   {
     id: 'ux-one-workspace',

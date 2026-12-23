@@ -85,11 +85,14 @@ function buildContextualQuickPrompts(
   return [
     `Add a status filter and summary KPI card to "${scopeLabel}"`,
     `Review "${spec.meta.title}" for missing JDE validation rules or empty-state messages`,
-    'Add a zero-orchestration DataBrowse lookup for F41021 item availability',
+    'Add a read-only F41021 lookup for item availability',
   ]
 }
 
 const SETTINGS_KEY = 'e1-stacks.copilot.prefs.v1'
+// Mirrors buildCopilotMessages: keep the two in step when the payload changes.
+const PRIVACY_LINE =
+  "Sends your request, recent chat, and this Stack's title, card and selection IDs, service names and field names to your AI provider. Values from failed JD Edwards calls are redacted first."
 
 function pickNonEmptyString(candidate: unknown, fallback: string): string {
   return typeof candidate === 'string' && candidate !== '' ? candidate : fallback
@@ -852,6 +855,7 @@ function renderCopilotDrawerContent(options: {
         },
         onSend: () => sendPrompt(st.draft),
       })}
+      <p mix={[muted, composerHint]}>{PRIVACY_LINE}</p>
       {needsKey
         ? renderKeylessHandoffCard({
             copiedBasePrompt: st.copiedBasePrompt,

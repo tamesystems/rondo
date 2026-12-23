@@ -655,6 +655,7 @@ function shouldShowCardTtsField(card: StackCard, env: InspectorEnv): boolean {
 
 export function renderCardInspector(card: StackCard, env: InspectorEnv) {
   const showTtsField = shouldShowCardTtsField(card, env)
+  const handheld = resolveStackTargets(env.spec).some((t) => t === 'android' || t === 'ios')
   return (
     <div mix={formGrid}>
       <TextField
@@ -673,7 +674,7 @@ export function renderCardInspector(card: StackCard, env: InspectorEnv) {
       {showTtsField ? (
         <TemplateField
           id="insp-card-speak"
-          label="Voice prompt on card open (TTS, optional)"
+          label={handheld ? 'Voice prompt (handheld)' : 'Voice prompt (needs a handheld target)'}
           spec={env.spec}
           previewState={env.previewState}
           value={card.speakOnEnter ?? ''}

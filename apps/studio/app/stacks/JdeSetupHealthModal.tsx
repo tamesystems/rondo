@@ -23,6 +23,8 @@ import {
 export interface JdeSetupHealthModalProps {
   readonly enterpriseOne: EnterpriseOne
   readonly onClose: () => void
+  /** Opens the JDE connection dialog; without it the disconnected state offers no button. */
+  readonly onConnect?: (() => void) | undefined
 }
 
 function checkBadge(status: JdeHealthCheckItem['status']): {
@@ -35,6 +37,9 @@ function checkBadge(status: JdeHealthCheckItem['status']): {
   }
   if (status === 'warn') {
     return { tone: 'warning', icon: 'alert', label: 'Attention' }
+  }
+  if (status === 'unavailable') {
+    return { tone: 'neutral', icon: 'info', label: 'Not available on this connection' }
   }
   return { tone: 'danger', icon: 'x', label: 'Failed' }
 }
@@ -50,6 +55,13 @@ function overallBanner(report: JdeHealthReport): {
       headline: 'EnterpriseOne AIS & Mode A Catalog Ready',
       guidance:
         'All AIS capabilities, discovery, DataBrowse, F00165 Media Objects, and Mode A catalog objects passed.',
+    }
+  }
+  if (report.overall === 'disconnected') {
+    return {
+      tone: 'neutral',
+      headline: `Not connected to AIS: ${report.checks.length} checks skipped`,
+      guidance: 'These checks read from an AIS server. Connect to JDE, then re-run the checks.',
     }
   }
   if (report.overall === 'partial') {
@@ -99,7 +111,7 @@ export function JdeSetupHealthModal(handle: Handle<JdeSetupHealthModalProps>) {
     const summary = report ? overallBanner(report) : undefined
     return (
       <ModalDialog
-        title="JD Edwards Connection & Setup Health Check"
+        title="JDE connection check"
         onCancel={props.onClose}
         footer={
           <div mix={footerRow}>
@@ -127,7 +139,18 @@ export function JdeSetupHealthModal(handle: Handle<JdeSetupHealthModalProps>) {
           </p>
           {error ? <Banner tone="danger" headline="Health check error" guidance={error} /> : null}
           {summary ? (
-            <Banner tone={summary.tone} headline={summary.headline} guidance={summary.guidance} />
+            <Banner
+              tone={summary.tone}
+              headline={summary.headline}
+              guidance={summary.guidance}
+              action={
+                report?.overall === 'disconnected' && props.onConnect ? (
+                  <Button size="sm" variant="primary" onPress={props.onConnect}>
+                    Connect to JDE
+                  </Button>
+                ) : undefined
+              }
+            />
           ) : null}
           {loading && report === undefined ? (
             <p mix={[muted, introText]}>Running read-only AIS diagnostics…</p>
@@ -143,6 +166,7 @@ export function JdeSetupHealthModal(handle: Handle<JdeSetupHealthModalProps>) {
                       <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
                     </div>
                     <p mix={[muted, checkDetail]}>{item.detail}</p>
+                    {item.fix ? <p mix={checkDetail}>{`Fix: ${item.fix}`}</p> : null}
                   </div>
                 )
               })}

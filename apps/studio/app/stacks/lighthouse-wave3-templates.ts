@@ -83,7 +83,8 @@ function buildLotCustomDispositionCard(): StackCard {
   return {
     id: 'lot-custom-disposition',
     title: 'Custom Lot Status & Audit Note',
-    description: 'Set a custom 41/L lot status and attach a QA audit note in one transaction.',
+    description:
+      'Set a custom 41/L lot status and attach a QA audit note, then submit together with operator confirmation.',
     blocks: [
       {
         kind: 'facts',
@@ -231,7 +232,7 @@ function buildLotQaQueueCard(): StackCard {
             selectStateKey: 'selectedLot',
             searchable: true,
             sortable: true,
-            emptyMessage: 'No lots matching this branch plant.',
+            emptyMessage: 'No lots match this branch/plant.',
             bulkAction: {
               label: 'Quarantine selected',
               binding: 'updateLotStatus',

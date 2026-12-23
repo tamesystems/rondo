@@ -12,6 +12,7 @@ import {
   font,
   Select,
   StatusBadge,
+  SwitchField,
   TextInput,
   typeScale,
 } from '@tamesystems/rondo-ui'
@@ -34,20 +35,7 @@ export interface IgnitionSimBarProps {
 
 const QUALITIES: readonly TagQuality[] = ['good', 'uncertain', 'bad', 'unknown']
 
-function qualityTone(quality: TagQuality): 'success' | 'warning' | 'danger' | 'neutral' {
-  if (quality === 'good') {
-    return 'success'
-  }
-  if (quality === 'uncertain') {
-    return 'warning'
-  }
-  return quality === 'bad' ? 'danger' : 'neutral'
-}
-
 function parseTagInputValue(raw: string, dataType?: 'string' | 'number' | 'boolean'): unknown {
-  if (dataType === 'boolean') {
-    return raw.trim().toLowerCase() === 'true' || raw.trim() === '1'
-  }
   if (dataType === 'number') {
     const num = Number(raw)
     return raw.trim() !== '' && Number.isFinite(num) ? num : raw
@@ -145,35 +133,45 @@ export function renderIgnitionSimBar(options: IgnitionSimBarProps): RemixNode {
       {renderIgnitionSimBarTop(options, declared.length > 0)}
 
       {declared.length === 0 ? null : (
-        <div mix={tagGrid}>
+        <details mix={tagGrid}>
+          <summary mix={tagSummary}>{`PLC tags (${declared.length})`}</summary>
           {declared.map(([key, tagSpec]) => {
             const entry = snapshot[key]
             const currentVal = entry?.value ?? ''
             const quality = entry?.quality ?? 'unknown'
+            const setValue = (nextVal: unknown) =>
+              options.bridge.setTag(key, {
+                value: nextVal,
+                quality,
+                timestamp: Date.now(),
+                sourcePath: tagSpec.defaultPath,
+              })
             return (
               <div key={key} mix={tagRow}>
                 <div mix={tagMeta}>
-                  <span mix={tagLabel}>{tagSpec.label}</span>
+                  {tagSpec.dataType === 'boolean' ? (
+                    <SwitchField
+                      label={tagSpec.label}
+                      checked={currentVal === true}
+                      onChange={setValue}
+                    />
+                  ) : (
+                    <span mix={tagLabel}>{tagSpec.label}</span>
+                  )}
                   <span mix={tagPath}>
                     {`${key} · ${tagSpec.mode.toUpperCase()}${tagSpec.defaultPath ? ` · ${tagSpec.defaultPath}` : ''}`}
                   </span>
                 </div>
-                <TextInput
-                  type="text"
-                  size="xs"
-                  monospace
-                  ariaLabel={`PLC tag value for ${tagSpec.label}`}
-                  value={formatDisplayValue(currentVal)}
-                  onChange={(rawVal) => {
-                    const nextVal = parseTagInputValue(rawVal, tagSpec.dataType)
-                    options.bridge.setTag(key, {
-                      value: nextVal,
-                      quality,
-                      timestamp: Date.now(),
-                      sourcePath: tagSpec.defaultPath,
-                    })
-                  }}
-                />
+                {tagSpec.dataType === 'boolean' ? null : (
+                  <TextInput
+                    type="text"
+                    size="xs"
+                    monospace
+                    ariaLabel={`PLC tag value for ${tagSpec.label}`}
+                    value={formatDisplayValue(currentVal)}
+                    onChange={(rawVal) => setValue(parseTagInputValue(rawVal, tagSpec.dataType))}
+                  />
+                )}
                 <Select
                   ariaLabel={`OPC-UA quality for ${tagSpec.label}`}
                   size="xs"
@@ -190,15 +188,10 @@ export function renderIgnitionSimBar(options: IgnitionSimBarProps): RemixNode {
                     })
                   }}
                 />
-                <StatusBadge
-                  icon={quality === 'good' ? 'check' : 'alert'}
-                  tone={qualityTone(quality)}
-                  label={quality.toUpperCase()}
-                />
               </div>
             )
           })}
-        </div>
+        </details>
       )}
 
       {writes.length > 0 ? (
@@ -234,17 +227,18 @@ const titleRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', 
 const simTitle = css({ fontSize: typeScale.sm, color: color.text })
 const simActions = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
 const tagGrid = css({ display: 'grid', gap: '6px' })
+const tagSummary = css({ fontSize: typeScale.xs, fontWeight: 600, cursor: 'pointer' })
 const tagRow = css({
   display: 'flex',
-  flexWrap: 'wrap',
   alignItems: 'center',
   gap: '8px',
-  padding: '6px 8px',
+  whiteSpace: 'nowrap',
+  padding: '3px 8px',
   borderRadius: '6px',
   border: `1px solid ${color.border}`,
   background: color.surface,
 })
-const tagMeta = css({ display: 'grid', gap: '1px', flex: '1 1 200px', minWidth: '180px' })
+const tagMeta = css({ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 })
 const tagLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
 const tagPath = css({ fontSize: typeScale.xxs, fontFamily: font.mono, color: color.textSecondary })
 const writeLogBox = css({

@@ -305,7 +305,7 @@ export function StudioOutlineRail(handle: Handle<StudioOutlineRailProps>) {
 
           <div mix={railSection}>
             <div mix={railHeadingRow}>
-              <span mix={railHeading}>Data &amp; orchestrations ({orchEntries.length})</span>
+              <span mix={railHeading}>Data ({orchEntries.length})</span>
               <Button size="sm" variant="ghost" onPress={onAddOrchestration}>
                 + Add
               </Button>

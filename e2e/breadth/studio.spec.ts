@@ -93,11 +93,11 @@ test('Studio screens: Run, Design, Orchestrations, JSON and create tabs are reac
     await expect(sourceTabs.getByRole('tab', { name: /Templates \(23\)/ })).toBeVisible()
     await expect(app.getByRole('button', { name: /Blank Stack/ })).toBeVisible()
 
-    await sourceTabs.getByRole('tab', { name: 'From JDE Data / Orchestration' }).click()
+    await sourceTabs.getByRole('tab', { name: 'From JDE data' }).click()
     await expect(app.getByText('Start from a live JD Edwards table')).toBeVisible()
     await expect(app.getByText('Connect an orchestration by name')).toBeVisible()
 
-    await sourceTabs.getByRole('tab', { name: 'From Excel / CSV File' }).click()
+    await sourceTabs.getByRole('tab', { name: 'From Excel / CSV' }).click()
     await expect(app.getByText('Build a bulk upload app from any CSV or Excel file')).toBeVisible()
     await app.getByRole('button', { name: '← Back to Stack' }).click()
     await expect(app.getByRole('tab', { name: 'Run' })).toHaveAttribute('aria-selected', 'true')
@@ -250,7 +250,7 @@ test('Studio workbench modals open with primary actions and refusal paths', asyn
     // Health modal: runs read-only diagnostics against the World.
     await openMoreTool(app, /AIS Health Check/)
     const healthDialog = app.getByRole('dialog', {
-      name: 'JD Edwards Connection & Setup Health Check',
+      name: 'JDE connection check',
     })
     await expect(healthDialog).toBeVisible()
     await expect(healthDialog.getByText('AIS Capabilities (/capabilities.ais)')).toBeVisible()
