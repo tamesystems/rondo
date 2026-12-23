@@ -169,6 +169,49 @@ describe('unmapped badges on unselected steps', () => {
 })
 
 describe('640px overlays', () => {
+  it('moves secondary flow actions into More and restores them across the 720px boundary', async () => {
+    const ui = await mountAt(640)
+    const header = ui.container.querySelector('h2')!.closest('header')!
+    const secondary = () => header.textContent?.match(/Walkthrough|Reorder|AI Architect/g) ?? []
+    const labels = ['Walkthrough', 'Reorder', 'AI Architect']
+    expect(secondary()).toEqual([])
+    expect(ui.button('Debugger')).toBeDefined()
+    expect(ui.button('Add Step')).toBeDefined()
+    await ui.press(ui.button('More'))
+    expect(secondary()).toEqual(labels)
+    await ui.press(ui.button('Reorder'))
+    expect(ui.button('More')?.getAttribute('aria-expanded')).toBe('false')
+    await ui.press(ui.button('More'))
+    await ui.press(ui.button('Done'))
+    for (const width of [721, 720]) {
+      setViewportWidth(width)
+      window.dispatchEvent(new Event('resize'))
+      await ui.settle()
+      expect(secondary()).toEqual(width === 721 ? labels : [])
+    }
+  })
+
+  it('keeps named icon-only history buttons beside the tabs without stray dividers', async () => {
+    const ui = await mountAt(640)
+    const bar = ui.container.querySelector('h2')!.closest('header')!.lastElementChild!
+    expect(bar.querySelectorAll('span[aria-hidden="true"]:empty')).toHaveLength(0)
+    for (const label of ['Undo', 'Redo']) {
+      const button = ui.button(label)!
+      expect(button.getAttribute('aria-label')).toBe(label)
+      expect(button.querySelector('svg')).not.toBeNull()
+      expect(button.querySelector('[hidden]')?.textContent).toBe(label)
+      expect(bar.contains(button)).toBe(true)
+    }
+  })
+
+  it('uses the drawer heading as the only Catalog title and retains the status', async () => {
+    const ui = await mountAt(640)
+    await ui.press(ui.button('Show Catalog'))
+    const drawer = ui.dialog()!
+    expect(drawer.textContent?.match(/Catalog/g)).toHaveLength(1)
+    expect(drawer.querySelector('#orch-catalog-sidebar')?.textContent).toContain('Sandbox')
+  })
+
   it.each([
     ['Show Inspector', 'Inspector', 'aside[aria-label="Step and Orchestration Inspector"]'],
     ['Show Catalog', 'Catalog', '#orch-catalog-sidebar'],

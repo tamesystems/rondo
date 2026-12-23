@@ -54,7 +54,16 @@ const D =
   'P01012:Address Book:|P4113:Inventory Transfers:|P31114:Work Order Completions:|P4210:Sales Order Entry:|P4310:Purchase Orders:||appStack:Keep forms open between steps:Keep forms open|bypassER:Skip event rules:Skip event rules|returnFromAllForms:Return values from every form:Return values from every form||bypassFormServiceEREvent:Skip the form service event:Skip form service event|enableAsyncEvents:Run events asynchronously:Async events|turboMode:Turbo mode:Turbo mode|stopOnWarning:Stop on warnings:Stop on warnings|forceUpdate:Force update:Force update|excludeSummaryRow:Leave out the summary row:No summary row|repeatingForm:Repeat this form for each row of an array:Repeating form||id:ID:|name:Name:1|input:Input:1|value:Value:|defaultValue:Default value:1'
 const [APP_F = [], REQ_F = [], STEP_F = [], IC_F = []] = D.split('||').map(sp3)
 const APPS = APP_F.map(([v, l]) => opt(v, l))
-const sKey = ({ application: a, formName: f }: M.FormStepView) => (a && f ? `${a}_${f}` : f)
+export function formKey({ application, formName }: M.FormStepView): string {
+  if (
+    !application ||
+    !formName ||
+    formName.toUpperCase().startsWith(`${application.toUpperCase()}_`)
+  ) {
+    return formName
+  }
+  return `${application}_${formName}`
+}
 const sfrm = (fn: S, a: S) =>
   a && fn.toUpperCase().startsWith(`${a.toUpperCase()}_`)
     ? fn.slice(a.length + 1)
@@ -167,7 +176,7 @@ function valBox(a: M.FormActionView, i: N, kind: VK, vD: B, onK: (n: VK) => void
 function actSec(c: Ctx, ctrls: readonly O[]): RN {
   const { raw, ro, cl, v, st, si, em, s } = c
   const [cD, vD] = [ro || !v.editableFlags.actionControlId, ro || !v.editableFlags.actionValue]
-  const fk = sKey(st)
+  const fk = formKey(st)
   const sum = (a: M.FormActionView) => rowS(spn(M.formatFormActionSentence(a)), mono(a.controlId))
   const ed = (a: M.FormActionView, i: N) => {
     const rk = `${si}:${a.rawIndex}`
@@ -246,7 +255,7 @@ function FormRequestDetail(h: Handle<FormRequestDetailProps>) {
   const s = mkSt(() => requestRender(h))
   const sec = mkSec(s.closed, true, 'fr-', () => requestRender(h))
   const sync = (cl: Cl | undefined, st: M.FormStepView, hasProp: B) => {
-    const [sp, key] = [s.sp, sKey(st)]
+    const [sp, key] = [s.sp, formKey(st)]
     if (hasProp || !cl || !key) {
       const rst = { key: '', cl, rows: [], err: undefined, seq: sp.seq + 1 }
       when(sp.key || sp.err, () => Object.assign(sp, rst))
@@ -274,7 +283,7 @@ function FormRequestDetail(h: Handle<FormRequestDetailProps>) {
     src.forEach((x) => s.cm.set(x.controlId, x))
     const [ctrls, em] = [mergeCtrls(st, src), mkEm(onPatchWire)]
     const ctx: Ctx = { raw, ro, cl, v, st, si, em, s }
-    const tSum = [st.application, st.formName, st.version].filter(Boolean).join('_')
+    const tSum = [formKey(st) || st.application, st.version].filter(Boolean).join('_')
     const cnt = (xs: readonly unknown[], noun: S) => [{ count: xs.length, noun }]
     const secs = [
       sec('form-sec', 'Form', tSum ? [tSum] : [], targetSec(ctx)),

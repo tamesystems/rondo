@@ -224,6 +224,33 @@ function EditorHarness(handle: Handle<HarnessProps>) {
 }
 
 describe('op1-b1b-2-form-editor-shell', () => {
+  it.each([
+    ['P4113_W4113A', 'P4113_W4113A'],
+    ['p4113_W4113A', 'p4113_W4113A'],
+    ['W4113A', 'P4113_W4113A'],
+  ])(
+    'uses one application prefix for %s in the row, detail and control lookup',
+    async (formName, id) => {
+      const getFormSpecs = vi.fn(async () => FORM1_CONTROLS)
+      const { container, settle } = mount(
+        <EditorHarness
+          initial={{ ...flatFormRequestFixture(), formName }}
+          studioClient={makeClient({ getFormSpecs })}
+        />,
+      )
+      await settle()
+      const row = container.querySelector('[data-form-step-index] code')
+      const header = container.querySelector(
+        '[data-form-request-detail] button[aria-controls$="form-sec-body"]',
+      )
+      expect([row?.textContent, header?.textContent, getFormSpecs.mock.calls]).toEqual([
+        id,
+        `Form${id}_ZJDE0001`,
+        [[id, 'ZJDE0001']],
+      ])
+    },
+  )
+
   it('AT1: renders Sample 12 ordered Forms master list with non-zero action counts, selects Form 2 showing its 6 actions, plus readOnly banner, More options, and Kept as saved', async () => {
     const getFormSpecs = vi.fn(async (formName: string) =>
       formName === 'P01012_W01012A' ? FORM2_CONTROLS : FORM1_CONTROLS,

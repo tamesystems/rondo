@@ -2145,7 +2145,7 @@ function renderCatalogSidebar(options: {
     <aside id="orch-catalog-sidebar" mix={sidebar} aria-label="JDE UDO Catalog">
       <div mix={sidebarTopControls}>
         <div mix={sidebarHeader}>
-          <span mix={railSectionTitle}>Catalog</span>
+          {isNarrow(st) ? null : <span mix={railSectionTitle}>Catalog</span>}
           {st.componentId === 'orchestration' &&
           canCreateService(st, client, options.writeClient) ? (
             <Button
@@ -3231,6 +3231,7 @@ function renderUndoRedoButtons(
     <>
       <button
         type="button"
+        aria-label="Undo"
         disabled={!canUndo}
         title={canUndo ? 'Undo last local draft change' : 'Nothing to undo'}
         mix={[
@@ -3242,10 +3243,11 @@ function renderUndoRedoButtons(
         ]}
       >
         <Icon name="undo" size={12} />
-        Undo
+        <span hidden={isCompactChrome(st.viewportWidth)}>Undo</span>
       </button>
       <button
         type="button"
+        aria-label="Redo"
         disabled={!canRedo}
         title={canRedo ? 'Redo local draft change' : 'Nothing to redo'}
         mix={[
@@ -3257,7 +3259,7 @@ function renderUndoRedoButtons(
         ]}
       >
         <Icon name="redo" size={12} />
-        Redo
+        <span hidden={isCompactChrome(st.viewportWidth)}>Redo</span>
       </button>
     </>
   )
@@ -3305,7 +3307,7 @@ interface DocumentActionOptions {
   readonly onRender: () => void
 }
 
-function renderDocumentActions(options: DocumentActionOptions): RemixNode {
+function renderDocumentActions(options: DocumentActionOptions, more: RemixNode): RemixNode {
   const { st, client, doc, onRender } = options
   const id = workbenchDocumentIdentity(doc)
   const diffs = diffWorkbenchDocEntries(doc)
@@ -3388,6 +3390,7 @@ function renderDocumentActions(options: DocumentActionOptions): RemixNode {
         Lifecycle and publishing
       </Button>
       <MoreActions key={st.docLoadId}>
+        {more}
         {renderStackAndExportActions(options)}
         {canStore ? (
           <Button
@@ -3496,8 +3499,7 @@ function renderFlowAuthoringTools(
   if (doc.family !== 'orchestration') {
     return null
   }
-  const { debuggerOpen, editStepsOpen, addStepOpen } = st.chrome.context
-  const aiOpen = studioModalOf(st.chrome) === 'aiArchitectModal'
+  const { debuggerOpen, addStepOpen } = st.chrome.context
   const dbgActive = debuggerOpen || st.debugSnapshot?.status === 'paused'
   return (
     <>
@@ -3514,6 +3516,28 @@ function renderFlowAuthoringTools(
       >
         {debuggerOpen ? 'Hide Debugger' : 'Debugger'}
       </ToggleButton>
+      {!isCompactChrome(st.viewportWidth) ? renderSecondaryFlowTools(st, onRender) : null}
+      <ToggleButton
+        variant="toolbar"
+        size="sm"
+        icon="plus"
+        pressed={addStepOpen}
+        onToggle={() => {
+          dispatchChrome(st, { type: 'TOGGLE_ADD_STEP' })
+          onRender()
+        }}
+      >
+        Add Step
+      </ToggleButton>
+    </>
+  )
+}
+
+function renderSecondaryFlowTools(st: StudioWorkbenchState, onRender: () => void): RemixNode {
+  const { editStepsOpen } = st.chrome.context
+  const aiOpen = studioModalOf(st.chrome) === 'aiArchitectModal'
+  return (
+    <>
       <ToggleButton
         variant="toolbar"
         size="sm"
@@ -3535,18 +3559,6 @@ function renderFlowAuthoringTools(
         }}
       >
         AI Architect
-      </ToggleButton>
-      <ToggleButton
-        variant="toolbar"
-        size="sm"
-        icon="plus"
-        pressed={addStepOpen}
-        onToggle={() => {
-          dispatchChrome(st, { type: 'TOGGLE_ADD_STEP' })
-          onRender()
-        }}
-      >
-        Add Step
       </ToggleButton>
     </>
   )
@@ -3575,25 +3587,52 @@ function renderWalkthroughToggle(
   )
 }
 
+interface FlowTools {
+  readonly tools: RemixNode
+  readonly more: RemixNode
+}
+
+function renderCompactFlowTools(
+  st: StudioWorkbenchState,
+  doc: WorkbenchDoc,
+  walkthrough: RemixNode,
+  onRender: () => void,
+): FlowTools {
+  const isFlow = doc.family === 'orchestration'
+  return {
+    tools: (
+      <>
+        {isFlow ? (
+          <div mix={subBarTools}>{renderFlowAuthoringTools(st, doc, 'none', onRender)}</div>
+        ) : null}
+        {doc.editable ? (
+          <span mix={undoRedoGroup}>{renderUndoRedoButtons(st, doc, onRender)}</span>
+        ) : null}
+      </>
+    ),
+    more: isFlow ? (
+      <>
+        {walkthrough}
+        {renderSecondaryFlowTools(st, onRender)}
+      </>
+    ) : null,
+  }
+}
+
 function renderFlowContextTools(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
-  readonly doc: WorkbenchDoc
+  readonly doc: WorkbenchDoc | undefined
   readonly props: OrchestratorStudioProps
   readonly onRender: () => void
-}): RemixNode {
+}): FlowTools {
   const { st, client, doc, props, onRender } = options
-  if (st.chrome.context.activeTab !== 'flow') {
-    return null
+  if (!doc || st.chrome.context.activeTab !== 'flow') {
+    return { tools: null, more: null }
   }
   const orchDraft = doc.family === 'orchestration' ? viewOrchestrationDraft(doc) : undefined
   const snapshot = currentDeploymentGraph(st, doc)
   const effectiveDeps = deriveGraphUsesDependencies(snapshot, st.dependencies)
-  const footprint = extractJdeFootprint(
-    orchDraft ?? toLifecycleEnvelope(doc),
-    effectiveDeps,
-    snapshot,
-  )
   const narrativeSteps = orchDraft
     ? summarizeOrchestrationNarrative(
         orchDraft,
@@ -3603,13 +3642,22 @@ function renderFlowContextTools(options: {
         snapshot,
       ).plainSteps.length
     : 0
+  const walkthrough = renderWalkthroughToggle(st, narrativeSteps, onRender)
+  if (isCompactChrome(st.viewportWidth)) {
+    return renderCompactFlowTools(st, doc, walkthrough, onRender)
+  }
+  const footprint = extractJdeFootprint(
+    orchDraft ?? toLifecycleEnvelope(doc),
+    effectiveDeps,
+    snapshot,
+  )
   const hasChips = footprint.length > 0
   const authoringDivider = resolveSubDividerMode(narrativeSteps > 0, hasChips)
   const undoRedoDivider = resolveSubDividerMode(
     narrativeSteps > 0 || doc.family === 'orchestration',
     hasChips,
   )
-  return (
+  const tools = (
     <div mix={subBarTools}>
       {footprint.slice(0, 4).map((tp) => (
         <button
@@ -3626,7 +3674,7 @@ function renderFlowContextTools(options: {
           <code mix={monoTiny}>{tp.objectId}</code>
         </button>
       ))}
-      {renderWalkthroughToggle(st, narrativeSteps, onRender)}
+      {walkthrough}
       {renderFlowAuthoringTools(st, doc, authoringDivider, onRender)}
       {doc.editable ? (
         <span mix={undoRedoGroup}>
@@ -3636,6 +3684,7 @@ function renderFlowContextTools(options: {
       ) : null}
     </div>
   )
+  return { tools, more: null }
 }
 
 function renderStudioTitleMeta(st: StudioWorkbenchState, doc: WorkbenchDoc | undefined): RemixNode {
@@ -3791,6 +3840,7 @@ function renderUnifiedStudioChrome(options: {
     st.currentCatalogItem === NEW_SERVICE
       ? canCreateService(st, client, writeClient)
       : !!access && Object.values(access.actions).some((action) => action.allowed)
+  const { tools, more } = renderFlowContextTools(options)
   const tabs = doc ? buildTabLabels(st, doc, stacks) : []
   return (
     <header mix={studioChromeHeader}>
@@ -3812,7 +3862,9 @@ function renderUnifiedStudioChrome(options: {
           {renderEnvironmentModePill(client, writeClient, hostEnv, canMutate)}
         </div>
         <div mix={studioTopRight}>
-          {doc ? renderDocumentActions({ st, client, writeClient, doc, props, onRender }) : null}
+          {doc
+            ? renderDocumentActions({ st, client, writeClient, doc, props, onRender }, more)
+            : null}
           {st.chrome.context.activeTab === 'flow'
             ? renderPaneToggleButton({
                 collapsed: st.inspectorCollapsed,
@@ -3831,7 +3883,7 @@ function renderUnifiedStudioChrome(options: {
       {doc ? (
         <div mix={studioSubBar}>
           <div mix={subBarTabsWrap}>{renderStudioTabStrip(st, tabs, onRender)}</div>
-          {renderFlowContextTools({ st, client, doc, props, onRender })}
+          {tools}
         </div>
       ) : null}
     </header>
@@ -4411,6 +4463,10 @@ function renderInspectorAside(
   )
 }
 
+function isCompactChrome(width: number): boolean {
+  return width <= 720
+}
+
 const CATALOG_BREAKPOINT = 1360
 const INSPECTOR_BREAKPOINT = 900
 const CATALOG_RAIL_WIDTH = 248
@@ -4468,9 +4524,11 @@ function bindResponsiveInspector(
       isCatalogWide,
       st.catalogCollapsed,
     )
+    const compactChanged = isCompactChrome(width) !== isCompactChrome(st.viewportWidth)
     st.viewportWidth = width
     const nextCanWiden = canWidenInspector(width, nextCatalog)
     const changed =
+      compactChanged ||
       nextInspector !== st.inspectorCollapsed ||
       nextCatalog !== st.catalogCollapsed ||
       nextCanWiden !== prevCanWiden ||
@@ -5490,7 +5548,7 @@ const studioTopLeft = css({
   '@media (max-width: 1200px)': {
     flex: '1 1 100%',
   },
-  '@media (max-width: 640px)': {
+  '@media (max-width: 559px)': {
     flexWrap: 'wrap',
     overflow: 'visible',
   },
@@ -5515,7 +5573,7 @@ const docTitleGroup = css({
   gap: '7px',
   minWidth: 0,
   overflow: 'hidden',
-  '@media (max-width: 640px)': {
+  '@media (max-width: 559px)': {
     flexWrap: 'wrap',
     overflow: 'visible',
   },
@@ -5550,6 +5608,7 @@ const studioSubBar = css({
     flexWrap: 'wrap',
     overflowX: 'visible',
   },
+  '@media (max-width: 720px)': { gap: '4px' },
 })
 // Phones scroll these rows sideways; the right-edge fade shows there is more, and the padding lets the last control scroll clear of it.
 const narrowScrollCue = {
@@ -5567,9 +5626,12 @@ const subBarTabsWrap = css({
   overflowX: 'auto',
   scrollbarWidth: 'none',
   '&::-webkit-scrollbar': { display: 'none' },
-  '@media (max-width: 640px)': narrowScrollCue,
+  '@media (max-width: 720px)': { flex: '1 1 0' },
+  '@media (max-width: 639px)': narrowScrollCue,
 })
 const subBarTools = css({
+  '@media (max-width: 720px)': { flexWrap: 'nowrap', flexShrink: 0 },
+  '@media (max-width: 599px)': { order: 1, flexBasis: '100%' },
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
@@ -5579,6 +5641,7 @@ const subBarTools = css({
   maxWidth: '100%',
 })
 const undoRedoGroup = css({
+  '@media (max-width: 720px)': { marginLeft: 'auto', gap: '3px' },
   display: 'inline-flex',
   alignItems: 'center',
   gap: '5px',
@@ -5621,6 +5684,7 @@ const monoTiny = css({
   color: color.text,
 })
 const subToolBtn = css({
+  '@media (max-width: 720px)': { padding: '5px' },
   appearance: 'none',
   display: 'inline-flex',
   alignItems: 'center',
@@ -5778,6 +5842,7 @@ const railSectionTitle = css({
   color: color.textSecondary,
 })
 const railStatusMeta = css({
+  '@media (max-width: 899px)': { order: -1 },
   fontSize: typeScale.xxs,
   color: color.textSecondary,
   whiteSpace: 'nowrap',
@@ -5915,10 +5980,7 @@ const docTitle = css({
   minWidth: '12ch',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
-  '@media (max-width: 640px)': {
-    minWidth: 0,
-    maxWidth: '100%',
-  },
+  '@media (max-width: 720px)': { minWidth: 0 },
 })
 const actionMenu = css({
   position: 'absolute',

@@ -55,10 +55,7 @@ const EMPTY_FORMS = 'No forms yet. Add the first form this request opens'
 const FIND = 'Find a control'
 const SRCH_P = { type: 'search', size: 'sm', leadingIcon: 'search' } as const
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
-const formKey = (st: M.FormStepView) =>
-  st.application && st.formName ? `${st.application}_${st.formName}` : st.formName
-const formIdOf = (st: M.FormStepView) =>
-  [st.application, st.formName].filter(Boolean).join('_') || st.appOID
+const formIdOf = (st: M.FormStepView) => D.formKey(st) || st.application || st.appOID
 const badge = () => <StatusBadge tone="neutral" icon="info" label="Sample data" />
 const spn = (t: S, m?: ReturnType<typeof css>) => <span mix={m}>{t}</span>
 const box = (m: ReturnType<typeof css>, ...xs: RN[]) => <div mix={m}>{xs}</div>
@@ -262,7 +259,7 @@ export function FormRequestEditor(handle: Handle<FormRequestEditorProps>) {
     const sel = v.forms.length ? Math.min(Math.max(0, s.sel), v.forms.length - 1) : 0
     s.sel = sel
     const st = v.forms[sel]
-    const [fk, ver] = [st ? formKey(st) : '', st?.version || 'ZJDE0001']
+    const [fk, ver] = [st ? D.formKey(st) : '', st?.version || 'ZJDE0001']
     const env = p.environment?.trim() || client.environment || 'JD Edwards'
     const emit: Emit = (xs) => (xs.length > 0 ? p.onPatchWire(xs) : undefined)
     syncSpecs(client, fk, ver)
