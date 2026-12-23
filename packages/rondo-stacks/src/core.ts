@@ -753,7 +753,6 @@ export {
 } from './spec-schema.ts'
 export {
   compileFormServiceWriteIntent,
-  compileJasShellIntent,
   compileLabelPrintIntent,
   compileMediaObjectTextIntent,
   compileMediaObjectUploadIntent,
@@ -773,8 +772,6 @@ export {
   type DurableWriteIntentEnvelope,
   type DurableWriteTransports,
   type FormServiceWriteIntent,
-  type JasShellAction,
-  type JasShellWriteIntent,
   type LabelPrintWriteIntent,
   type MediaObjectTextWriteIntent,
   type MediaObjectUploadWriteIntent,

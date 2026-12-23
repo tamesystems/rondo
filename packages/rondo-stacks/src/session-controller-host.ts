@@ -24,7 +24,7 @@ import type {
 export interface MutationGateOptions {
   readonly label: string
   readonly orchestration: string
-  readonly mode: 'query' | 'mutation' | 'script'
+  readonly mode: ActivityLogEntry['mode']
   readonly inputsSummary?: string | undefined
   readonly tagFaults?: readonly TagQualityFault[] | undefined
   /** True when the transaction starts with a live `freshness` step that verifies snapshot state before posting. */

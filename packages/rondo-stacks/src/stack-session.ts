@@ -74,11 +74,8 @@ import {
   type CompareRowDiff,
   type ReconcileEvidenceVerdict,
 } from './compare.ts'
-import {
-  compileJasShellIntent,
-  compileTagWriteIntent,
-  executeIntent,
-} from './durable-write-capability.ts'
+import { compileTagWriteIntent, executeIntent } from './durable-write-capability.ts'
+import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import {
   evaluateExpr,
   evaluatePredicate,
@@ -132,7 +129,6 @@ import { buildOrchestrationPayload, validateRepeatingPayloadLimits } from './pay
 import {
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
-  type DispatchPreparedMutationResult,
   type PreparedDispatchUnit,
 } from './prepared-dispatch.ts'
 import {
@@ -4987,23 +4983,6 @@ export class StackSession {
     return false
   }
 
-  #canExecuteScript(script: StackScript, inputsSummary: string): boolean {
-    if (this.#spec === undefined || this.#e1 === undefined) {
-      return false
-    }
-    if (!this.#ensureScriptSupported(script, inputsSummary)) {
-      return false
-    }
-    if (script.mutates !== true) {
-      return true
-    }
-    return this.#preflightMutationGate({
-      label: script.label,
-      orchestration: `script:${script.label}`,
-      mode: 'script',
-    })
-  }
-
   async #invokeConfinedScript(
     script: StackScript,
     specRef: StackSpec,
@@ -5024,123 +5003,67 @@ export class StackSession {
     if (!ticket.isCurrent()) {
       throw new JdeConfigurationError('Session changed before running script.')
     }
-    return this.#withCloseGuard(script.mutates === true, () =>
-      runStackScript({
-        spec: specRef,
-        script,
-        enterpriseOne: e1Ref,
-        env: this.#env,
-        scopeId: scope?.stackId,
-        branchPlant: scope?.branchPlant,
-        executionEnvelope: ticket.envelope,
-        item,
-        beforeSend: () => ticket.isCurrent() && signal?.aborted !== true,
-        getState: (path) => (path === undefined ? this.#state : readPath(this.#state, path)),
-        setState: (key, value) => {
-          ticket.commit(() => {
-            this.#state = { ...this.#state, [key]: value }
-          })
-        },
-        navigate: (cardId) => {
-          ticket.commit(() => {
-            if (this.#spec !== undefined) {
-              this.#currentCardId = cardId
-              this.#triggerOnEnter(this.#spec, cardId)
-            }
-          })
-        },
-        openE1App: e1Ref.openApp,
-      }),
-    )
-  }
-
-  async #executeMutatingScript(
-    script: StackScript,
-    specRef: StackSpec,
-    e1Ref: EnterpriseOne,
-    inputsSummary: string,
-    dispatchedScope: EffectScope,
-    ticket: SessionWorkTicket,
-    startedAt: number,
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
-    const unit = createPreparedDispatchUnit({
-      specId: dispatchedScope.stackId,
-      branchPlant: dispatchedScope.branchPlant,
-      bindingKey: script.label,
-      orchestration: `script:${script.label}`,
-      label: script.label,
-      inputsSummary,
-      resolvedInputs: {},
-      mappedPayload: null,
-      executionEnvelope: ticket.envelope,
-      now: startedAt,
-    })
-    const dispatched = await dispatchPreparedMutation<{
-      readonly status: JdeOutcomeStatus
-      readonly message: string
-    }>({
-      unit,
+    return runStackScript({
+      spec: specRef,
+      script,
+      enterpriseOne: e1Ref,
       env: this.#env,
-      beforeSend: () => ticket.isCurrent(),
-      send: (_attempt, signal) =>
-        this.#invokeConfinedScript(script, specRef, e1Ref, ticket, dispatchedScope, item, signal),
-      classify: (result) => result,
+      scopeId: scope?.stackId,
+      branchPlant: scope?.branchPlant,
+      executionEnvelope: ticket.envelope,
+      item,
+      beforeSend: () => ticket.isCurrent() && signal?.aborted !== true,
+      getState: (path) => (path === undefined ? this.#state : readPath(this.#state, path)),
+      setState: (key, value) => {
+        ticket.commit(() => {
+          this.#state = { ...this.#state, [key]: value }
+        })
+      },
+      navigate: (cardId) => {
+        ticket.commit(() => {
+          if (this.#spec !== undefined) {
+            this.#currentCardId = cardId
+            this.#triggerOnEnter(this.#spec, cardId)
+          }
+        })
+      },
+      openE1App: e1Ref.openApp,
     })
-    if (!ticket.isCurrent()) {
-      return false
-    }
-    if (dispatched.outcome === 'blocked') {
-      ticket.commit(() => {
-        this.#notice = {
-          status: 'failure',
-          headline: `${script.label} blocked before sending`,
-          guidance: dispatched.message,
-        }
-        this.#onChange()
-      })
-      return false
-    }
-    let status: JdeOutcomeStatus
-    if (dispatched.outcome === 'confirmed') {
-      status = 'success'
-    } else if (dispatched.outcome === 'uncertain') {
-      status = 'unknown'
-      ticket.requireReconcile()
-    } else {
-      status = 'failure'
-    }
-    ticket.commit(() => {
-      if (dispatched.outcome === 'uncertain') {
-        this.#pendingReconcile = dispatched.checkpoint
-        this.#reconcileCheck = INITIAL_RECONCILE_CHECK
-      }
-      this.#recordActivity({
-        orchestration: `script:${script.label}`,
-        label: script.label,
-        mode: 'script',
-        status,
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: dispatched.message,
-        inputsSummary,
-      })
-      this.#notice = {
-        status,
-        headline: outcomeHeadline({ label: script.label } as OrchestrationBinding, status),
-        guidance: dispatched.message,
-      }
-      this.#onChange()
-    })
-    return status === 'success'
   }
 
   async #executeScript(script: StackScript, item?: Record<string, unknown>): Promise<boolean> {
     const inputsSummary = item ? '(selected row)' : '(card state)'
-    if (script.mutates === true) {
-      await this.#awaitRecoveryBarrier()
-    }
-    if (!this.#canExecuteScript(script, inputsSummary) || !this.#spec || !this.#e1) {
+    if (this.#spec === undefined || this.#e1 === undefined) {
       return false
+    }
+    if (!this.#ensureScriptSupported(script, inputsSummary)) {
+      return false
+    }
+    if (script.mutates === true) {
+      const res = await dispatchGuardedJdeWrite(this.#host, {
+        bindingKey: script.label,
+        orchestration: `script:${script.label}`,
+        label: script.label,
+        mode: 'script',
+        inputsSummary,
+        failureHeadline: `${script.label} failed`,
+        invoke: (_attempt, ticket, signal) =>
+          this.#invokeConfinedScript(
+            script,
+            ticket.spec,
+            ticket.e1,
+            ticket,
+            ticket.effectScope,
+            item,
+            signal,
+          ),
+        classifyResult: (result) => result,
+        formatSuccessNotice: (_result, message) => ({
+          headline: `${script.label} succeeded`,
+          guidance: message,
+        }),
+      })
+      return res.ok
     }
     const startedAt = this.#env.now()
     const specRef = this.#spec
@@ -5153,29 +5076,6 @@ export class StackSession {
           this.#notice = undefined
           this.#onChange()
         })
-        if (script.mutates === true) {
-          if (dispatchedScope === undefined) {
-            ticket.commit(() => {
-              this.#notice = {
-                status: 'failure',
-                headline: `${script.label} blocked before sending`,
-                guidance: 'Active Stack scope is required before running a mutating Stack script.',
-              }
-              this.#onChange()
-            })
-            return false
-          }
-          return this.#executeMutatingScript(
-            script,
-            specRef,
-            e1Ref,
-            inputsSummary,
-            dispatchedScope,
-            ticket,
-            startedAt,
-            item,
-          )
-        }
         const result = await this.#invokeConfinedScript(
           script,
           specRef,
@@ -5305,54 +5205,57 @@ export class StackSession {
     }
   }
 
-  #runOpenE1Ube(action: Extract<StackAction, { type: 'openE1Ube' }>): Promise<boolean> {
+  #finishShellLaunch(
+    launched: boolean,
+    ok: readonly [string, string],
+    fallback: readonly [string, string],
+  ): boolean {
+    const [headline, guidance] = launched ? ok : fallback
+    this.#notice = { status: launched ? 'success' : 'unknown', headline, guidance }
+    this.#onChange()
+    return launched
+  }
+
+  #runOpenE1Ube(action: Extract<StackAction, { type: 'openE1Ube' }>): boolean {
     const { ubeId, version, launchAction, promptPO, syncRecent } = action
     const problem = validateE1UbeLaunch({ ubeId, version })
     if (problem !== undefined) {
-      this.#notice = { status: 'failure', headline: `Cannot run ${ubeId}`, guidance: problem }
-      this.#onChange()
-      return Promise.resolve(false)
+      return this.#failNotice(`Cannot run ${ubeId}`, problem)
     }
     const target = [ubeId, version].filter(Boolean).join(' / ')
-    const req = { ubeId, version, launchAction, promptPO }
-    return ube.runSessionJasShell(
-      this.#host,
-      compileJasShellIntent({ action: 'openUbe', request: req }),
-      [
-        `e1ube:${ubeId}`,
-        ubeId,
-        `EnterpriseOne UBE preview (${ubeId})`,
-        `${target} requires the EnterpriseOne JAS host (runE1UBE) to launch.`,
-        `Submitted ${ubeId}`,
-        `Launched ${target} in EnterpriseOne.`,
-        `Could not confirm launch of ${ubeId}`,
-        `EnterpriseOne did not confirm launching ${target}. Check Submitted Jobs (WSJ) before launching again.`,
-      ],
-      syncRecent === true ? () => this.#e1?.syncRecentReports?.(true) : undefined,
+    const runUbe = this.#e1?.runUbe
+    const launched = runUbe?.({ ubeId, version, launchAction, promptPO }) === true
+    if (launched && syncRecent === true) {
+      this.#e1?.syncRecentReports?.(true)
+    }
+    return this.#finishShellLaunch(
+      launched,
+      [`Requested ${ubeId}`, `Requested ${target} in EnterpriseOne.`],
+      runUbe === undefined
+        ? [
+            `EnterpriseOne UBE preview (${ubeId})`,
+            `${target} requires the EnterpriseOne JAS host (runE1UBE) to launch.`,
+          ]
+        : [
+            `Could not confirm launch of ${ubeId}`,
+            `EnterpriseOne did not confirm launching ${target}. Check Submitted Jobs (WSJ) before launching again.`,
+          ],
     )
   }
 
   #runOpenFastPath(action: Extract<StackAction, { type: 'openFastPath' }>): boolean {
     const problem = validateFastPathCommand(action.command)
     if (problem !== undefined) {
-      this.#notice = { status: 'failure', headline: 'Invalid Fast Path', guidance: problem }
-      this.#onChange()
-      return false
+      return this.#failNotice('Invalid Fast Path', problem)
     }
-    const launched = this.#e1?.openFastPath ? this.#e1.openFastPath(action.command) : false
-    this.#notice = launched
-      ? {
-          status: 'success',
-          headline: `Opened ${action.command}`,
-          guidance: `Sent Fast Path ${action.command} to EnterpriseOne.`,
-        }
-      : {
-          status: 'unknown',
-          headline: `Fast Path preview (${action.command})`,
-          guidance: 'Fast Path navigation requires the EnterpriseOne JAS host (doFastPath).',
-        }
-    this.#onChange()
-    return launched
+    return this.#finishShellLaunch(
+      this.#e1?.openFastPath?.(action.command) === true,
+      [`Opened ${action.command}`, `Sent Fast Path ${action.command} to EnterpriseOne.`],
+      [
+        `Fast Path preview (${action.command})`,
+        'Fast Path navigation requires the EnterpriseOne JAS host (doFastPath).',
+      ],
+    )
   }
 
   /** Closes the active UBE PDF preview modal/sheet. */
@@ -5540,107 +5443,98 @@ export class StackSession {
   }
 
   #runOpenMessageCenter(): boolean {
-    const launched = this.#e1?.openMessageCenter ? this.#e1.openMessageCenter() : false
-    this.#notice = launched
-      ? {
-          status: 'success',
-          headline: 'Opened Work Center',
-          guidance: 'Opened the EnterpriseOne Work Center.',
-        }
-      : {
-          status: 'unknown',
-          headline: 'Work Center preview',
-          guidance: 'Opening Work Center requires the EnterpriseOne JAS host (openMessageCenter).',
-        }
-    this.#onChange()
-    return launched
+    return this.#finishShellLaunch(
+      this.#e1?.openMessageCenter?.() === true,
+      ['Opened Work Center', 'Opened the EnterpriseOne Work Center.'],
+      [
+        'Work Center preview',
+        'Opening Work Center requires the EnterpriseOne JAS host (openMessageCenter).',
+      ],
+    )
   }
 
-  #evalJasCollaborateInputs(
+  #jasCollaborateNotices(email: boolean, subject: string) {
+    if (email) {
+      return {
+        blank: 'Cannot open EnterpriseOne email',
+        ok: ['Opened EnterpriseOne email', `Prepared Collaborate email "${subject}".`] as const,
+        refused: [
+          'Could not open EnterpriseOne email',
+          `EnterpriseOne did not open Collaborate email "${subject}". Check EnterpriseOne and try again.`,
+        ] as const,
+        preview: [
+          'Email action preview',
+          'Sending shell-native emails requires the EnterpriseOne JAS host (sendEmailRequest).',
+        ] as const,
+      }
+    }
+    return {
+      blank: 'Cannot request meeting invite',
+      ok: [
+        'Requested meeting invite (.ics)',
+        `Requested EnterpriseOne iCalendar invite for "${subject}".`,
+      ] as const,
+      refused: [
+        'Could not request meeting invite (.ics)',
+        `EnterpriseOne did not open the iCalendar invite for "${subject}". Check EnterpriseOne and try again.`,
+      ] as const,
+      preview: [
+        'Meeting invite preview',
+        'Requesting shell-native meeting invites requires the EnterpriseOne JAS host (sendMeetingInviteRequest).',
+      ] as const,
+    }
+  }
+
+  #dispatchJasCollaborate(
+    action: Extract<StackAction, { type: 'sendE1Email' | 'sendE1MeetingInvite' }>,
+    base: {
+      readonly formTitle: string
+      readonly parameterizedURL: string
+      readonly recipients?: string
+      readonly showParameterizedURL: boolean | undefined
+    },
+  ): { readonly hasHost: boolean; readonly launched: boolean } {
+    if (action.type === 'sendE1Email') {
+      const fn = this.#e1?.sendE1Email
+      return {
+        hasHost: fn !== undefined,
+        launched: fn?.({ ...base, mailtoInNewWindow: action.mailtoInNewWindow }) === true,
+      }
+    }
+    const fn = this.#e1?.sendE1MeetingInvite
+    return {
+      hasHost: fn !== undefined,
+      launched: fn?.({ ...base, useThunderbird: action.useThunderbird }) === true,
+    }
+  }
+
+  #runJasCollaborate(
     action: Extract<StackAction, { type: 'sendE1Email' | 'sendE1MeetingInvite' }>,
     item?: Record<string, unknown>,
-  ): { formTitle: string; parameterizedURL: string; recipients: string } | undefined {
+  ): boolean {
     const ctx = this.context(item)
     const formTitle = evaluateText(action.formTitle, ctx).trim()
     const parameterizedURL = evaluateText(action.parameterizedURL, ctx).trim()
+    const copy = this.#jasCollaborateNotices(
+      action.type === 'sendE1Email',
+      formTitle || parameterizedURL,
+    )
     if (formTitle === '' && parameterizedURL === '') {
-      this.#notice = {
-        status: 'failure',
-        headline:
-          action.type === 'sendE1Email'
-            ? 'Cannot open EnterpriseOne email'
-            : 'Cannot request meeting invite',
-        guidance: 'Provide a form title or parameterized URL before sending.',
-      }
-      this.#onChange()
-      return undefined
+      return this.#failNotice(
+        copy.blank,
+        'Provide a form title or parameterized URL before sending.',
+      )
     }
-    return {
+    const recipients =
+      action.recipients !== undefined ? evaluateText(action.recipients, ctx).trim() : ''
+    const base = {
       formTitle,
       parameterizedURL,
-      recipients:
-        action.recipients !== undefined ? evaluateText(action.recipients, ctx).trim() : '',
+      ...(recipients ? { recipients } : {}),
+      showParameterizedURL: action.showParameterizedURL,
     }
-  }
-
-  async #runJasCollaborate(
-    action: Extract<StackAction, { type: 'sendE1Email' | 'sendE1MeetingInvite' }>,
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
-    const email = action.type === 'sendE1Email'
-    const epochTicket = this.#captureEpochTicket()
-    const captured = this.#capturePreparedEnvelope(email ? 'e1email' : 'e1meeting', null)
-    if (this.#evalJasCollaborateInputs(action, item) === undefined) {
-      return false
-    }
-    await this.#awaitRecoveryBarrier()
-    const stale =
-      !epochTicket.isCurrent() || (captured !== undefined && !this.#isPreparedFresh(captured))
-    if (stale) {
-      return false
-    }
-    const evaluated = this.#evalJasCollaborateInputs(action, item)
-    if (evaluated === undefined) {
-      return false
-    }
-    const { formTitle, parameterizedURL, recipients } = evaluated
-    const base = { formTitle, parameterizedURL, showParameterizedURL: action.showParameterizedURL }
-    const reqBase = recipients ? { ...base, recipients } : base
-    const s = formTitle || parameterizedURL
-    const intent = email
-      ? compileJasShellIntent({
-          action: 'sendEmail',
-          request: { ...reqBase, mailtoInNewWindow: action.mailtoInNewWindow },
-        })
-      : compileJasShellIntent({
-          action: 'sendMeetingInvite',
-          request: { ...reqBase, useThunderbird: action.useThunderbird },
-        })
-    return ube.runSessionJasShell(
-      this.#host,
-      intent,
-      email
-        ? [
-            'e1email',
-            s,
-            'Email action preview',
-            'Sending shell-native emails requires the EnterpriseOne JAS host (sendEmailRequest).',
-            'Opened EnterpriseOne email',
-            `Prepared Collaborate email "${s}".`,
-            'Could not confirm EnterpriseOne email',
-            `EnterpriseOne did not confirm opening Collaborate email "${s}". Check EnterpriseOne before retrying.`,
-          ]
-        : [
-            'e1meeting',
-            s,
-            'Meeting invite preview',
-            'Requesting shell-native meeting invites requires the EnterpriseOne JAS host (sendMeetingInviteRequest).',
-            'Requested meeting invite (.ics)',
-            `Requested EnterpriseOne iCalendar invite for "${s}".`,
-            'Could not confirm meeting invite (.ics)',
-            `EnterpriseOne did not confirm requesting iCalendar invite for "${s}". Check EnterpriseOne before retrying.`,
-          ],
-    )
+    const { hasHost, launched } = this.#dispatchJasCollaborate(action, base)
+    return this.#finishShellLaunch(launched, copy.ok, hasHost ? copy.refused : copy.preview)
   }
 
   #runOpenE1App(action: OpenAppAction, item?: Record<string, unknown>): boolean {
@@ -5652,16 +5546,10 @@ export class StackSession {
     const request = this.#buildAppLaunchRequest(action, params)
     const problem = validateE1AppLaunch(request)
     if (problem !== undefined) {
-      this.#notice = {
-        status: 'failure',
-        headline: `Cannot open ${action.appId}`,
-        guidance: problem,
-      }
-      this.#onChange()
-      return false
+      return this.#failNotice(`Cannot open ${action.appId}`, problem)
     }
     const target = [request.appId, request.formId, request.version].filter(Boolean).join(' / ')
-    const launched = this.#e1?.openApp ? this.#e1.openApp(request) : false
+    const launched = this.#e1?.openApp?.(request) === true
     this.#recordActivity({
       orchestration: `e1app:${target}`,
       label: `Open ${request.appId}`,
@@ -5673,19 +5561,14 @@ export class StackSession {
         : `Preview mode: ${target} opens automatically when embedded inside EnterpriseOne.`,
       inputsSummary: summarizeInputs(params),
     })
-    this.#notice = launched
-      ? {
-          status: 'success',
-          headline: `Opened ${request.appId}`,
-          guidance: `Launched ${target} in EnterpriseOne.`,
-        }
-      : {
-          status: 'unknown',
-          headline: `EnterpriseOne app preview (${request.appId})`,
-          guidance: `${target} requires the EnterpriseOne JAS host (runE1App) to open.`,
-        }
-    this.#onChange()
-    return launched
+    return this.#finishShellLaunch(
+      launched,
+      [`Opened ${request.appId}`, `Launched ${target} in EnterpriseOne.`],
+      [
+        `EnterpriseOne app preview (${request.appId})`,
+        `${target} requires the EnterpriseOne JAS host (runE1App) to open.`,
+      ],
+    )
   }
 
   #runNavigate(spec: StackSpec, action: Extract<StackAction, { type: 'navigate' }>): boolean {
@@ -5768,7 +5651,7 @@ export class StackSession {
       }
     >,
     item?: Record<string, unknown>,
-  ): boolean | Promise<boolean> {
+  ): boolean {
     switch (action.type) {
       case 'openE1App':
         return this.#runOpenE1App(action, item)
@@ -5784,101 +5667,6 @@ export class StackSession {
       default:
         return assertNever(action)
     }
-  }
-
-  async #awaitHydrationAndPreflight(options: {
-    readonly label: string
-    readonly orchestration: string
-    readonly mode: 'query' | 'mutation' | 'script' | 'app'
-    readonly prepared?: gate.PreparedActionEnvelope<unknown> | undefined
-  }): Promise<boolean> {
-    await this.#awaitRecoveryBarrier()
-    if (this.#disposed || (options.prepared && !this.#isPreparedFresh(options.prepared))) {
-      return false
-    }
-    return this.#preflightMutationGate(options)
-  }
-
-  #applyTagWriteOutcome(options: {
-    readonly ticket: SessionWorkTicket
-    readonly dispatched: DispatchPreparedMutationResult<TagWriteResult>
-    readonly tagKey: string
-    readonly label: string
-    readonly activityLabel: string
-    readonly inputsSummary: string
-    readonly startedAt: number
-  }): boolean {
-    const { ticket, dispatched, tagKey, label, activityLabel, inputsSummary, startedAt } = options
-    if (!ticket.isCurrent()) {
-      return false
-    }
-    if (dispatched.outcome === 'blocked') {
-      ticket.commit(() => {
-        this.#notice = {
-          status: 'failure',
-          headline: `Could not write tag "${label}"`,
-          guidance: dispatched.message,
-        }
-        this.#onChange()
-      })
-      return false
-    }
-    if (dispatched.outcome === 'uncertain') {
-      ticket.requireReconcile()
-      ticket.commit(() => {
-        this.#pendingReconcile = dispatched.checkpoint
-        this.#reconcileCheck = INITIAL_RECONCILE_CHECK
-        this.#recordActivity({
-          orchestration: `tag:${tagKey}`,
-          label: activityLabel,
-          mode: 'app',
-          status: 'unknown',
-          durationMs: Math.max(0, this.#env.now() - startedAt),
-          message: dispatched.message,
-          inputsSummary,
-        })
-        this.#notice = {
-          status: 'unknown',
-          headline: `Tag write unconfirmed for "${label}"`,
-          guidance: `${dispatched.message} Verify the PLC tag value in Ignition before acknowledging reconciliation; repeats and conflicting writes to this tag are blocked.`,
-        }
-        this.#onChange()
-      })
-      return false
-    }
-    if (dispatched.outcome === 'rejected') {
-      ticket.commit(() => {
-        this.#recordActivity({
-          orchestration: `tag:${tagKey}`,
-          label: activityLabel,
-          mode: 'app',
-          status: 'failure',
-          durationMs: Math.max(0, this.#env.now() - startedAt),
-          message: dispatched.message,
-          inputsSummary,
-        })
-        this.#notice = {
-          status: 'failure',
-          headline: `Could not write tag "${label}"`,
-          guidance: dispatched.message,
-        }
-        this.#onChange()
-      })
-      return false
-    }
-    ticket.commit(() => {
-      this.#recordActivity({
-        orchestration: `tag:${tagKey}`,
-        label: activityLabel,
-        mode: 'app',
-        status: 'success',
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: dispatched.message,
-        inputsSummary,
-      })
-      this.#onChange()
-    })
-    return true
   }
 
   #prepareWriteTag(
@@ -5904,109 +5692,60 @@ export class StackSession {
   ): Promise<boolean> {
     const tagSpec = spec.tags?.[action.tag]
     const label = tagSpec?.label ?? action.tag
-    const activityLabel = `Write PLC Tag (${label})`
     const prepared = preparedArg ?? this.#prepareWriteTag(spec, action, item)
     if (prepared === undefined) {
       return false
     }
-    if (
-      !(await this.#awaitHydrationAndPreflight({
-        label: activityLabel,
-        orchestration: `tag:${action.tag}`,
-        mode: 'app',
-        prepared,
-      }))
-    ) {
-      return false
-    }
     if (tagSpec === undefined || tagSpec.mode !== 'write') {
-      const guidance =
+      return this.#failNotice(
+        'Tag write blocked',
         tagSpec === undefined
           ? `PLC tag "${action.tag}" is not declared in spec.tags.`
-          : `PLC tag "${label}" is read-only and cannot be written by writeTag.`
-      this.#notice = { status: 'failure', headline: 'Tag write blocked', guidance }
-      this.#onChange()
-      return false
+          : `PLC tag "${label}" is read-only and cannot be written by writeTag.`,
+      )
     }
     const bridge = this.#tagBridge
     if (bridge === undefined) {
-      this.#notice = {
-        status: 'failure',
-        headline: 'PLC tag bridge unavailable',
-        guidance: `Tag "${label}" can only be written inside Ignition Perspective or Studio HMI Preview.`,
-      }
-      this.#onChange()
-      return false
+      return this.#failNotice(
+        'PLC tag bridge unavailable',
+        `Tag "${label}" can only be written inside Ignition Perspective or Studio HMI Preview.`,
+      )
     }
     const { tagPath, value, inputsSummary } = prepared.evaluatedPayload
-    const startedAt = this.#env.now()
-    const ok = await this.#runWork<boolean>(
-      'work',
-      async (ticket) => {
-        const dispatchedScopeId = ticket.scopeId
-        if (dispatchedScopeId === '') {
-          ticket.commit(() => {
-            this.#notice = {
-              status: 'failure',
-              headline: `Could not write tag "${label}"`,
-              guidance: 'Active Stack scope is required before claiming a PLC tag write.',
-            }
-            this.#onChange()
-          })
-          return false
+    const res = await dispatchGuardedJdeWrite<TagWriteResult>(this.#host, {
+      bindingKey: `tag:${action.tag}`,
+      orchestration: `tag:${action.tag}`,
+      label: `Write PLC Tag (${label})`,
+      mode: 'app',
+      inputsSummary,
+      failureHeadline: `Could not write tag "${label}"`,
+      resolvedInputs: { tagKey: action.tag, tagPath, value },
+      mappedPayload: { tagKey: action.tag, tagPath, value },
+      intent: compileTagWriteIntent({ tagKey: action.tag, tagPath, value }),
+      scopeKey: (ticket) =>
+        tagWriteScopeKey(
+          { stackId: ticket.scopeId, branchPlant: ticket.branchPlant },
+          ticket.envelope.environment,
+          ticket.envelope.targetIdentity,
+          tagPath,
+        ),
+      isFresh: () => this.#isPreparedFresh(prepared),
+      invoke: async (attempt) => {
+        const executed = await executeIntent(attempt, { tagBridge: bridge, expectedKind: 'tag' })
+        if (executed.kind !== 'tag') {
+          throw new JdeConfigurationError(
+            'Durable tag write intent returned a non-tag execution result.',
+          )
         }
-        const envelope = ticket.envelope
-        const intent = compileTagWriteIntent({ tagKey: action.tag, tagPath, value })
-        const unit = createPreparedDispatchUnit({
-          scopeKey: tagWriteScopeKey(
-            { stackId: dispatchedScopeId, branchPlant: ticket.branchPlant },
-            envelope.environment,
-            envelope.targetIdentity,
-            tagPath,
-          ),
-          specId: dispatchedScopeId,
-          branchPlant: ticket.branchPlant,
-          bindingKey: `tag:${action.tag}`,
-          orchestration: `tag:${action.tag}`,
-          label: activityLabel,
-          inputsSummary,
-          resolvedInputs: { tagKey: action.tag, tagPath, value },
-          mappedPayload: { tagKey: action.tag, tagPath, value },
-          intent,
-          executionEnvelope: envelope,
-          now: startedAt,
-        })
-        const dispatched = await dispatchPreparedMutation<TagWriteResult>({
-          unit,
-          env: this.#env,
-          beforeSend: () => ticket.isCurrent(),
-          send: async (attempt) => {
-            const executed = await executeIntent(attempt, {
-              tagBridge: bridge,
-              expectedKind: 'tag',
-            })
-            if (executed.kind !== 'tag') {
-              throw new JdeConfigurationError(
-                'Durable tag write intent returned a non-tag execution result.',
-              )
-            }
-            return executed.result
-          },
-          classify: (result) => classifyTagWriteResult(result, value, tagPath),
-        })
-        return this.#applyTagWriteOutcome({
-          ticket,
-          dispatched,
-          tagKey: action.tag,
-          label,
-          activityLabel,
-          inputsSummary,
-          startedAt,
-        })
+        return executed.result
       },
-      { onRejected: () => false },
-    )
-    return ok === true
+      classifyResult: (result) => classifyTagWriteResult(result, value, tagPath),
+      formatUncertainNotice: (message) => ({
+        headline: `Tag write unconfirmed for "${label}"`,
+        guidance: `${message} Verify the PLC tag value in Ignition before acknowledging reconciliation; repeats and conflicting writes to this tag are blocked.`,
+      }),
+    })
+    return res.ok
   }
 
   #runWriteTagAction(
@@ -6312,7 +6051,7 @@ export class StackSession {
     }
   }
 
-  #failFreshnessNotice(headline: string, guidance: string): false {
+  #failNotice(headline: string, guidance: string): false {
     this.#notice = { status: 'failure', headline, guidance }
     this.#onChange()
     return false
@@ -6341,7 +6080,7 @@ export class StackSession {
           message: invoked.thrown.message,
           inputsSummary,
         })
-        this.#failFreshnessNotice(
+        this.#failNotice(
           'Live freshness check failed — update not sent',
           `${invoked.thrown.message} Refresh live JD Edwards data before retrying.`,
         )
@@ -6361,7 +6100,7 @@ export class StackSession {
     })
     if (invoked.outcome.status !== 'success') {
       ticket.commit(() => {
-        this.#failFreshnessNotice(
+        this.#failNotice(
           'Live freshness check failed — update not sent',
           `${invoked.outcome.message} Nothing was posted to JD Edwards.`,
         )
@@ -6386,7 +6125,7 @@ export class StackSession {
     })
     if (compared.status !== 'fresh') {
       const custom = action.message !== undefined ? evaluateText(action.message, ctx).trim() : ''
-      return this.#failFreshnessNotice(
+      return this.#failNotice(
         compared.truncated
           ? 'Freshness check incomplete — update not sent'
           : 'Live data changed — update not sent',
@@ -6410,7 +6149,7 @@ export class StackSession {
     const binding = spec.orchestrations[action.binding]
     const e1 = this.#e1
     if (this.#disposed || binding === undefined || binding.mode !== 'query' || e1 === undefined) {
-      return this.#failFreshnessNotice(
+      return this.#failNotice(
         'Freshness check unavailable — update not sent',
         'Live JD Edwards verification query is unavailable. Nothing was posted.',
       )

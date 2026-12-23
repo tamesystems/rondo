@@ -1015,8 +1015,8 @@ describe('R8 P2 action effect witnesses', () => {
       { ubeId: 'R42565', version: 'ZJDE0001', launchAction: 'S', promptPO: '0' },
     ])
     expect(recentSyncs).toEqual([true])
-    expect(container.textContent).toContain('Submitted R42565')
-    expect(container.textContent).toContain('Launched R42565 / ZJDE0001 in EnterpriseOne.')
+    expect(container.textContent).toContain('Requested R42565')
+    expect(container.textContent).toContain('Requested R42565 / ZJDE0001 in EnterpriseOne.')
   })
 
   it('openE1Ube negative control: produces zero host launches in Design mode, on invalid UBE IDs, and without a JAS host', async () => {

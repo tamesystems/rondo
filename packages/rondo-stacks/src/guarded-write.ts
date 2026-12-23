@@ -14,7 +14,7 @@ export interface GuardedWriteMetadata {
   readonly bindingKey: string
   readonly orchestration: string
   readonly label: string
-  readonly mode: 'mutation' | 'query' | 'script'
+  readonly mode: 'mutation' | 'query' | 'script' | 'app'
   readonly inputsSummary: string
   readonly failureHeadline: string
   readonly resolvedInputs?: Readonly<Record<string, unknown>> | undefined
@@ -24,6 +24,8 @@ export interface GuardedWriteMetadata {
 }
 
 export interface GuardedWriteOptions<T> extends GuardedWriteMetadata {
+  readonly scopeKey?: string | ((ticket: SessionWorkTicket) => string | undefined) | undefined
+  readonly isFresh?: (() => boolean) | undefined
   readonly invoke: (
     attempt: ClaimedAttempt<MutationCheckpointPayload>,
     ticket: SessionWorkTicket,
@@ -36,8 +38,12 @@ export interface GuardedWriteOptions<T> extends GuardedWriteMetadata {
   readonly formatSuccessNotice?:
     | ((value: T, message: string) => { readonly headline: string; readonly guidance: string })
     | undefined
-  readonly unconfirmedHeadline?: string | undefined
-  readonly closeGuard?: boolean | undefined
+  readonly formatUncertainNotice?:
+    | ((
+        message: string,
+        error: unknown,
+      ) => { readonly headline: string; readonly guidance: string })
+    | undefined
 }
 
 export type GuardedWriteResult<T> =
@@ -77,8 +83,12 @@ export async function dispatchGuardedJdeWrite<T>(
     return { ok: false, status: 'blocked', message: 'Session disposed.' }
   }
   await host.awaitHydration()
-  if (host.isDisposed()) {
-    return { ok: false, status: 'blocked', message: 'Session disposed.' }
+  if (host.isDisposed() || options.isFresh?.() === false) {
+    return {
+      ok: false,
+      status: 'blocked',
+      message: host.isDisposed() ? 'Session disposed.' : 'Session changed before action completed.',
+    }
   }
   if (
     !host.preflightMutationGate({
@@ -100,7 +110,7 @@ export async function dispatchGuardedJdeWrite<T>(
         host.notify()
       })
 
-      const specId = ticket.scopeId
+      const specId = ticket.scopeId.trim()
       const envelope = ticket.envelope
       if (specId === '' || envelope === undefined) {
         const message =
@@ -116,7 +126,10 @@ export async function dispatchGuardedJdeWrite<T>(
         return { ok: false, status: 'blocked', message }
       }
 
+      const scopeKey =
+        typeof options.scopeKey === 'function' ? options.scopeKey(ticket) : options.scopeKey
       const unit = createPreparedDispatchUnit({
+        ...(scopeKey !== undefined ? { scopeKey } : {}),
         specId,
         branchPlant: ticket.branchPlant,
         bindingKey: options.bindingKey,
@@ -136,9 +149,7 @@ export async function dispatchGuardedJdeWrite<T>(
         env: host.env,
         beforeSend: () => ticket.isCurrent(),
         send: (attempt, signal) =>
-          options.closeGuard === false
-            ? options.invoke(attempt, ticket, signal)
-            : host.withCloseGuard(true, () => options.invoke(attempt, ticket, signal)),
+          host.withCloseGuard(true, () => options.invoke(attempt, ticket, signal)),
         classify: options.classifyResult,
       })
 
@@ -161,14 +172,14 @@ export async function dispatchGuardedJdeWrite<T>(
         ticket.commit(() => {
           host.setPendingReconcile(result.checkpoint)
           recordWriteActivity(host, options, 'unknown', startedAt, result.message)
-          host.setNotice({
-            status: 'unknown',
-            headline: options.unconfirmedHeadline ?? `${options.label} unconfirmed`,
+          const notice = options.formatUncertainNotice?.(result.message, result.error) ?? {
+            headline: `${options.label} unconfirmed`,
             guidance:
               result.error !== undefined
                 ? `${result.message} Verify in JD Edwards before retrying.`
                 : result.message,
-          })
+          }
+          host.setNotice({ status: 'unknown', ...notice })
           host.notify()
         })
         return { ok: false, status: 'unknown', message: result.message }

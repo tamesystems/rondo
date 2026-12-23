@@ -37,15 +37,15 @@ export const EFFECT_TRANSPORT_IDENTIFIER_SYMBOLS: readonly string[] = [
   'pushIgnitionProjectToGateway',
 ]
 
+// Note: JAS shell UI navigation helpers (`openApp`, `openFastPath`, `openMessageCenter`,
+// `runUbe`, `sendE1Email`, `sendE1MeetingInvite`) open EnterpriseOne dialogs rather than
+// performing remote ledger mutations, so they are intentionally excluded here.
 export const EFFECT_TRANSPORT_MEMBER_SYMBOLS: readonly string[] = [
   'invoke',
   'invokeWithFiles',
   'callAISService',
   'writeTag',
   'printZpl',
-  'runUbe',
-  'sendE1Email',
-  'sendE1MeetingInvite',
   'reserveUdo',
   'unreserveUdo',
   'saveUdo',
