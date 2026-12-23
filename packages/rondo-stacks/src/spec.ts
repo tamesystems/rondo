@@ -2,6 +2,10 @@
 // Stacks never depend on runtime discovery (`/discover.ais`); every orchestration binding is
 // explicit in the spec so stacks stay portable, inspectable, and preflight-checkable.
 
+import {
+  isMutationConfirmationEvidence,
+  type JdeMutationConfirmationEvidence,
+} from '@tamesystems/jde-wire'
 import type { RfidBatchFieldSpec, ScaleWeightFieldSpec } from './peripherals.ts'
 import {
   checkRequiredString,
@@ -180,6 +184,8 @@ export interface QueryBinding extends OrchestrationBindingBase {
 /** State-changing orchestration or Form Service (`'R' | 'C' | 'U' | 'D'`) binding. */
 export interface MutationBinding extends OrchestrationBindingBase {
   readonly mode: 'mutation'
+  /** Raw acknowledgement criteria and optional mandatory verification before checkpoint release. */
+  readonly confirmationEvidence?: JdeMutationConfirmationEvidence | undefined
   /** Optional direct AIS Form Service binding (zero-orchestration JDE form execution). */
   readonly formService?: FormServiceBindingSpec | undefined
   /** Optional read-only verification query used to reconcile uncertain (`OutcomeUnknownError`) mutations. */
@@ -1289,6 +1295,32 @@ function validateFormServiceIntent(
   return undefined
 }
 
+function validateEvidence(
+  binding: Record<string, unknown>,
+  path: string,
+  bindings?: Record<string, unknown>,
+): string | undefined {
+  const evidence = binding.confirmationEvidence
+  if (evidence === undefined) {
+    return undefined
+  }
+  if (binding.mode !== 'mutation' || !isMutationConfirmationEvidence(evidence)) {
+    return `${path}.confirmationEvidence must specify valid mutation confirmation criteria.`
+  }
+  if (evidence.requireReadback) {
+    const rec = binding.reconcileBinding
+    const key = isRecord(rec) ? rec.bindingKey : undefined
+    if (
+      typeof key !== 'string' ||
+      key.trim() === '' ||
+      (bindings !== undefined && (!isRecord(bindings[key]) || bindings[key].mode !== 'query'))
+    ) {
+      return `${path}.confirmationEvidence.requireReadback requires a reconcileBinding that names a query.`
+    }
+  }
+  return undefined
+}
+
 /**
  * Validates that an orchestration binding's declared `mode` and optional `formService` action are
  * mutually consistent (rejecting contradictory `mode: 'query'` + mutating `'C' | 'U' | 'A' | 'D'`
@@ -1302,7 +1334,9 @@ export function validateBindingIntent(binding: unknown, path = 'binding'): strin
   if (mode !== 'query' && mode !== 'mutation') {
     return `${path}.mode must be "query" or "mutation".`
   }
-  return validateFormServiceIntent(mode, binding['formService'], path)
+  return (
+    validateEvidence(binding, path) ?? validateFormServiceIntent(mode, binding['formService'], path)
+  )
 }
 
 /** Runtime type guard narrowing a validated `OrchestrationBinding` to `QueryBinding`. */
@@ -1907,6 +1941,12 @@ function checkOrchestrations(orchestrations: unknown, errors: string[]): void {
   }
   for (const [key, entry] of Object.entries(orchestrations)) {
     checkBinding(key, entry, errors)
+    if (isRecord(entry)) {
+      const error = validateEvidence(entry, `orchestrations.${key}`, orchestrations)
+      if (error !== undefined) {
+        errors.push(error)
+      }
+    }
   }
 }
 

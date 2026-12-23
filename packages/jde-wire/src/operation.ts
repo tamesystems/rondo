@@ -1,6 +1,11 @@
 import { assertNever } from './assert.ts'
 import { isJdeConfigurationError, JdeConfigurationError, JdeError } from './errors.ts'
-import { hasCompleteSuccessStructure, hasMutationAckStructure } from './grid.ts'
+import {
+  hasCompleteSuccessStructure,
+  hasMutationAckStructure,
+  isMutationConfirmationEvidence,
+  meetsMutationEvidence,
+} from './grid.ts'
 import type { JdeBrowseGrid } from './grid.ts'
 import { settleReplyError, RESPONSE_BYTES_MAX } from './reply.ts'
 import type { JdeOperationEffect, JdeReplyClassification, JdeReplyPolicy } from './reply.ts'
@@ -31,6 +36,18 @@ export interface JdeOperation<Input = unknown, Output = unknown> {
   readonly responseBytesMax: number
   /** True when the caller requires the transport to enforce this limit. */
   readonly responseBytesMaxExplicit?: boolean | undefined
+  /** Additional raw reply criteria. Paths use dot-separated own fields. */
+  readonly confirmationEvidence?:
+    | Partial<{
+        readonly requiredKeys: readonly string[]
+        /** Positive integer count, read from affectedRows unless overridden. */
+        readonly minAffectedRows: number
+        readonly affectedRowsPath: string
+        readonly expectFields: Readonly<Record<string, string | number | boolean | null>>
+        /** A reply alone cannot confirm a mutation that requires a separate read. */
+        readonly requireReadback: true
+      }>
+    | undefined
   confirmsMutation?(value: Output): boolean
   readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined
   readonly domainExceptions?: readonly string[] | undefined
@@ -38,6 +55,13 @@ export interface JdeOperation<Input = unknown, Output = unknown> {
   /** A mutation that can commit part of its input before JDE rejects the rest. */
   readonly partialCommit?: boolean | ((input: Input) => boolean) | undefined
 }
+
+/**
+ * Additional required business evidence on a mutation acknowledgement.
+ *
+ * @public
+ */
+export type JdeMutationConfirmationEvidence = NonNullable<JdeOperation['confirmationEvidence']>
 
 /**
  * Definition options accepted by {@link defineOperation}.
@@ -51,6 +75,7 @@ export interface DefineOperationOptions<Input = unknown, Output = unknown> {
   readonly effect?: JdeOperationEffect | undefined
   readonly encoding?: JdeWireEncoding | undefined
   readonly responseBytesMax?: number | undefined
+  readonly confirmationEvidence?: JdeMutationConfirmationEvidence | undefined
   /** Positive write evidence in the validated response of a complete mutation reply. */
   readonly confirmsMutation?: ((value: NoInfer<Output>) => boolean) | undefined
   readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined
@@ -171,6 +196,19 @@ function assertValidOperationConfig<Input, Output>(
   }
 }
 
+function freezeEvidence(
+  evidence: JdeMutationConfirmationEvidence,
+): JdeMutationConfirmationEvidence {
+  if (!isMutationConfirmationEvidence(evidence)) {
+    throw new JdeConfigurationError('Invalid JDE mutation confirmation evidence.')
+  }
+  return Object.freeze({
+    ...evidence,
+    ...(evidence.requiredKeys && { requiredKeys: Object.freeze([...evidence.requiredKeys]) }),
+    ...(evidence.expectFields && { expectFields: Object.freeze({ ...evidence.expectFields }) }),
+  })
+}
+
 /**
  * Validates and freezes a JD Edwards orchestration operation contract.
  * Throws {@link JdeConfigurationError} if path, schemas, or byte bounds are invalid.
@@ -190,6 +228,9 @@ export function defineOperation<Input, Output>(
     encoding: options.encoding ?? 'tuples',
     responseBytesMax,
     responseBytesMaxExplicit: options.responseBytesMax !== undefined,
+    ...(options.confirmationEvidence !== undefined
+      ? { confirmationEvidence: freezeEvidence(options.confirmationEvidence) }
+      : {}),
     ...(options.confirmsMutation !== undefined
       ? { confirmsMutation: options.confirmsMutation }
       : {}),
@@ -331,7 +372,8 @@ function decodeSchemaResponse<Input, Output>(
 ): DecodeOperationResult<Output> {
   if (
     operation.effect === 'mutation' &&
-    !hasRequiredMutationStructure(raw, operation.confirmsMutation !== undefined)
+    (!hasRequiredMutationStructure(raw, operation.confirmsMutation !== undefined) ||
+      !meetsMutationEvidence(raw, operation.confirmationEvidence))
   ) {
     return {
       outcome: 'uncertain',

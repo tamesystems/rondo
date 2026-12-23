@@ -1,3 +1,4 @@
+import type { JdeMutationConfirmationEvidence } from './operation.ts'
 import { ownEnumerableKeys, reserve } from './inspection-budget.ts'
 import {
   isJdeSuccess,
@@ -391,17 +392,119 @@ function hasFormAck(value: unknown, entryPredicate: (entry: unknown) => boolean)
   return rootForms !== undefined && hasExplicitSuccessStatus(value)
 }
 
+function validPath(path: unknown): path is string {
+  if (typeof path !== 'string') {
+    return false
+  }
+  const parts = path.split('.')
+  return parts.length <= GRID_PATH_MAX && parts.every((part) => part.trim() !== '')
+}
+
+function validCriterion(key: string, value: unknown): boolean {
+  switch (key) {
+    case 'requiredKeys':
+      return Array.isArray(value) && value.length > 0 && Array.from(value).every(validPath)
+    case 'minAffectedRows':
+      return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+    case 'affectedRowsPath':
+      return validPath(value)
+    case 'expectFields':
+      return (
+        isPlainRecord(value) &&
+        Object.keys(value).length > 0 &&
+        Object.entries(value).every(
+          ([path, expected]) =>
+            validPath(path) &&
+            (expected === null ||
+              typeof expected === 'string' ||
+              typeof expected === 'boolean' ||
+              Number.isFinite(expected)),
+        )
+      )
+    case 'requireReadback':
+      return value === true
+    default:
+      return false
+  }
+}
+
+/**
+ * Checks that an untrusted mutation evidence declaration contains effective, well-formed criteria.
+ *
+ * @public
+ */
+export function isMutationConfirmationEvidence(
+  value: unknown,
+): value is JdeMutationConfirmationEvidence {
+  if (!isPlainRecord(value)) {
+    return false
+  }
+  const entries = Object.entries(value).filter(([, entry]) => entry !== undefined)
+  return (
+    entries.every(([key, entry]) => validCriterion(key, entry)) &&
+    (value.affectedRowsPath === undefined || value.minAffectedRows !== undefined) &&
+    entries.length > 0
+  )
+}
+
+function evidenceField(raw: unknown, path: string): unknown {
+  return path.split('.').reduce<unknown>(ownField, raw)
+}
+
+function populated(value: unknown): boolean {
+  return typeof value === 'string'
+    ? value.trim() !== ''
+    : typeof value === 'boolean' || Number.isFinite(value)
+}
+
+export function meetsMutationEvidence(
+  raw: unknown,
+  evidence?: JdeMutationConfirmationEvidence,
+): boolean {
+  if (evidence === undefined) {
+    return true
+  }
+  if (!isMutationConfirmationEvidence(evidence) || evidence.requireReadback) {
+    return false
+  }
+  if (evidence.minAffectedRows !== undefined) {
+    const count = evidenceField(raw, evidence.affectedRowsPath ?? 'affectedRows')
+    if (
+      typeof count !== 'number' ||
+      !Number.isSafeInteger(count) ||
+      count < evidence.minAffectedRows
+    ) {
+      return false
+    }
+  }
+  return (
+    (evidence.requiredKeys ?? []).every((path) => populated(evidenceField(raw, path))) &&
+    Object.entries(evidence.expectFields ?? {}).every(
+      ([path, expected]) => evidenceField(raw, path) === expected,
+    )
+  )
+}
+
 /**
  * Positive-evidence predicate for a confirmed JD Edwards mutation acknowledgement.
  * Rejects `{}` and ambiguous envelopes lacking explicit `SUCCESS` status or acknowledged `forms`.
  *
  * @public
  */
-export function isMutationAck(value: unknown): boolean {
-  return isJdeSuccess(value) && hasMutationAckStructure(value)
+export function isMutationAck(
+  value: unknown,
+  confirmationEvidence?: JdeMutationConfirmationEvidence,
+): boolean {
+  return isJdeSuccess(value) && hasMutationAckStructure(value, confirmationEvidence)
 }
 
-export function hasMutationAckStructure(value: unknown): boolean {
+export function hasMutationAckStructure(
+  value: unknown,
+  confirmationEvidence?: JdeMutationConfirmationEvidence,
+): boolean {
+  if (!meetsMutationEvidence(value, confirmationEvidence)) {
+    return false
+  }
   if (hasExplicitSuccessStatus(value) && hasCompleteStructure(value, undefined)) {
     return true
   }

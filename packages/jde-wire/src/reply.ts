@@ -1,3 +1,4 @@
+import type { JdeOperation } from './operation.ts'
 import { assertNever } from './assert.ts'
 import { hasCompleteRejectionStructure, hasMutationAckStructure } from './grid.ts'
 import {
@@ -70,7 +71,7 @@ function hasReadPayload(record: Readonly<Record<string, unknown>>): boolean {
 export function classifyOutcome(
   value: unknown,
   effect: JdeOperationEffect,
-  policy: JdeReplyPolicy = {},
+  policy: JdeReplyPolicy & Pick<JdeOperation, 'confirmationEvidence'> = {},
   partialCommit?: boolean,
 ): JdeMutationOutcome {
   const { reply, ambiguousError } = inspectReply(value, policy)
@@ -84,7 +85,7 @@ export function classifyOutcome(
     case 'ok': {
       const confirmed =
         effect === 'mutation'
-          ? hasMutationAckStructure(value)
+          ? hasMutationAckStructure(value, policy.confirmationEvidence)
           : hasReadPayload(value as Readonly<Record<string, unknown>>)
       return { outcome: confirmed ? 'confirmed' : 'uncertain', ...shared }
     }
@@ -126,7 +127,7 @@ export function classifyReadOutcome(
  */
 export function classifyMutationOutcome(
   value: unknown,
-  policy: JdeReplyPolicy = {},
+  policy: JdeReplyPolicy & Pick<JdeOperation, 'confirmationEvidence'> = {},
   partialCommit?: boolean,
 ): JdeMutationOutcome {
   return classifyOutcome(value, 'mutation', policy, partialCommit)

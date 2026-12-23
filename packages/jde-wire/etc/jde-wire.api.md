@@ -26,10 +26,10 @@ export function classifyMediaObjectTextReply(reply: unknown): MediaObjectWriteOu
 export function classifyMediaObjectUploadReply(reply: unknown): MediaObjectWriteOutcome;
 
 // @public
-export function classifyMutationOutcome(value: unknown, policy?: JdeReplyPolicy, partialCommit?: boolean): JdeMutationOutcome;
+export function classifyMutationOutcome(value: unknown, policy?: JdeReplyPolicy & Pick<JdeOperation, "confirmationEvidence">, partialCommit?: boolean): JdeMutationOutcome;
 
 // @public
-export function classifyOutcome(value: unknown, effect: JdeOperationEffect, policy?: JdeReplyPolicy, partialCommit?: boolean): JdeMutationOutcome;
+export function classifyOutcome(value: unknown, effect: JdeOperationEffect, policy?: JdeReplyPolicy & Pick<JdeOperation, "confirmationEvidence">, partialCommit?: boolean): JdeMutationOutcome;
 
 // @public
 export function classifyReadOutcome(value: unknown, policy?: JdeReplyPolicy): JdeMutationOutcome;
@@ -78,6 +78,8 @@ export function defineOperation<Input, Output>(options: DefineOperationOptions<I
 export interface DefineOperationOptions<Input = unknown, Output = unknown> {
     // (undocumented)
     readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined;
+    // (undocumented)
+    readonly confirmationEvidence?: JdeMutationConfirmationEvidence | undefined;
     readonly confirmsMutation?: ((value: NoInfer<Output>) => boolean) | undefined;
     // (undocumented)
     readonly domainExceptions?: readonly string[] | undefined;
@@ -133,6 +135,8 @@ export function formatJdeTime(date: Date, format: JdeTimeFormat): string;
 // @public
 export interface FormServiceEvidenceHints {
     // (undocumented)
+    readonly confirmationEvidence?: JdeMutationConfirmationEvidence | undefined;
+    // (undocumented)
     readonly errors?: readonly string[] | undefined;
     // (undocumented)
     readonly warnings?: readonly string[] | undefined;
@@ -178,7 +182,10 @@ export function isJdeSuccess(value: unknown, policy?: JdeReplyPolicy): boolean;
 export function isJdeUnsetDate(raw: unknown): boolean;
 
 // @public
-export function isMutationAck(value: unknown): boolean;
+export function isMutationAck(value: unknown, confirmationEvidence?: JdeMutationConfirmationEvidence): boolean;
+
+// @public
+export function isMutationConfirmationEvidence(value: unknown): value is JdeMutationConfirmationEvidence;
 
 // @public
 export function isNamedFormAck(value: unknown, formKey: `fs_${string}`, predicate?: (body: unknown) => boolean): boolean;
@@ -263,6 +270,9 @@ export interface JdeErrorOptions {
 }
 
 // @public
+export type JdeMutationConfirmationEvidence = NonNullable<JdeOperation["confirmationEvidence"]>;
+
+// @public
 export interface JdeMutationOutcome {
     // (undocumented)
     readonly domainCode?: string | undefined;
@@ -286,6 +296,13 @@ export function jdeNormalizedLot(value: string | null | undefined): string;
 export interface JdeOperation<Input = unknown, Output = unknown> {
     // (undocumented)
     readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined;
+    readonly confirmationEvidence?: Partial<{
+        readonly requiredKeys: readonly string[];
+        readonly minAffectedRows: number;
+        readonly affectedRowsPath: string;
+        readonly expectFields: Readonly<Record<string, string | number | boolean | null>>;
+        readonly requireReadback: true;
+    }> | undefined;
     // (undocumented)
     confirmsMutation?(value: Output): boolean;
     // (undocumented)

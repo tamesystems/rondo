@@ -66,6 +66,7 @@ export interface InvokeBindingReplied<
   readonly reply: unknown
   readonly extracted: unknown
   readonly error?: JdeError
+  readonly readbackPending?: true
   readonly outcome: JdeOutcome
 }
 
@@ -166,6 +167,7 @@ export function compileBindingWriteIntent(
 function classifyFormServiceRawReply(
   mode: OrchestrationBinding['mode'],
   parsed: AisFormServiceResult,
+  confirmationEvidence?: MutationBinding['confirmationEvidence'],
 ): JdeOutcome {
   const wireOutcome = classifyBindingOutcome(mode, parsed.raw)
   const allErrors = [...parsed.errors, ...parsed.sysErrors]
@@ -173,6 +175,7 @@ function classifyFormServiceRawReply(
     parsed.raw,
     mode === 'mutation' ? 'mutation' : 'read',
     {
+      confirmationEvidence,
       errors: allErrors.map((e) => e.description || e.title),
       warnings: parsed.warnings.map((w) => w.description || w.title),
     },
@@ -315,7 +318,11 @@ async function executeValidatedMutation(
       expectedOrchestration: binding.name,
     })
     if (executed.kind === 'formService') {
-      const outcome = classifyFormServiceRawReply('mutation', executed.result)
+      const outcome = classifyFormServiceRawReply(
+        'mutation',
+        executed.result,
+        binding.confirmationEvidence,
+      )
       const projected = projectFormServiceReply(executed.result)
       return {
         kind: 'replied',
@@ -330,7 +337,11 @@ async function executeValidatedMutation(
         binding.inputFormat === 'repeating' || 'detailInputs' in executed.payload
           ? evaluatePartialCommit(repeatingWriteMayPartiallyCommit, executed.payload)
           : undefined
-      const outcome = classifyJdeMutationOutcome(executed.reply, partialCommit?.partial)
+      const outcome = classifyJdeMutationOutcome(
+        executed.reply,
+        partialCommit?.partial,
+        binding.confirmationEvidence,
+      )
 
       return {
         kind: 'replied',
@@ -424,7 +435,34 @@ export async function invokeMutation(
       `Refusing to invoke mutation "${binding.name}" without a verified ClaimedAttempt from runDurableEffect.`,
     )
   }
-  return executeValidatedMutation(e1, binding, attempt)
+  if (!binding.confirmationEvidence?.requireReadback) {
+    return executeValidatedMutation(e1, binding, attempt)
+  }
+  // Only a clean write satisfying all reply criteria can advance to the separate read.
+  const { requireReadback, ...criteria } = binding.confirmationEvidence
+  const result = await executeValidatedMutation(
+    e1,
+    {
+      ...binding,
+      confirmationEvidence: Object.values(criteria).some((value) => value !== undefined)
+        ? criteria
+        : undefined,
+    },
+    attempt,
+  )
+  if (result.kind === 'thrown' || result.outcome.status !== 'success') {
+    return result
+  }
+  return {
+    ...result,
+    readbackPending: requireReadback,
+    outcome: {
+      ...result.outcome,
+      status: 'unknown',
+      message:
+        'The required readback has not confirmed this update. Check EnterpriseOne before trying again.',
+    },
+  }
 }
 
 /** Converts an `InvokeBindingResult` into a `@tamesystems/durable-effects` `DispatchResult`. */

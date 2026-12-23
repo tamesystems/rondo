@@ -24,6 +24,7 @@ export {
   isCompleteEnvelope,
   isFormlessEnvelope,
   isMutationAck,
+  isMutationConfirmationEvidence,
   isNamedFormAck,
   jdeBrowseGrid,
 } from './grid.ts'
@@ -44,6 +45,7 @@ export type {
   DecodeOperationResult,
   DefineOperationOptions,
   InputsPayload,
+  JdeMutationConfirmationEvidence,
   JdeOperation,
   JdeOperationEffect,
   JdeWireEncoding,

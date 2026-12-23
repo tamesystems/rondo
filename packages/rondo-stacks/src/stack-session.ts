@@ -1,5 +1,5 @@
 import { AttemptConflictError } from '@tamesystems/durable-effects'
-import { isJdeError, JdeConfigurationError } from '@tamesystems/jde-wire'
+import { isCompleteEnvelope, isJdeError, JdeConfigurationError } from '@tamesystems/jde-wire'
 import {
   assertNever,
   createResourceCache,
@@ -129,6 +129,7 @@ import {
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
   type DispatchPreparedMutationResult,
+  type PreparedDispatchUnit,
 } from './prepared-dispatch.ts'
 import {
   buildReadSnapshotStorageKey,
@@ -237,6 +238,39 @@ import { pasteTargetRow } from './table-row-model.ts'
 import { collectTableValidationErrors, readAllowedUrlParams } from './table-utils.ts'
 
 // Pure session controller for executing a StackSpec (zero UI runtime dependency).
+
+function matchesReadback(
+  unit: PreparedDispatchUnit,
+  rec: NonNullable<MutationBinding['reconcileBinding']>,
+  query: QueryBinding,
+  { reply, extracted }: InvokeBindingReplied,
+): boolean {
+  if (!isCompleteEnvelope(reply) || isTruncatedJdeReply(reply)) {
+    return false
+  }
+  if (query.resultPath && readPath(reply, query.resultPath) === undefined) {
+    return false
+  }
+  if (rec.match !== undefined) {
+    const checkpoint = {
+      ...unit,
+      status: 'pending',
+      updatedAt: unit.createdAt,
+      message: '',
+    } as const
+    return (
+      evaluateReconcileEvidence(checkpoint, reply, extracted, rec.match).verdict === 'confirmed'
+    )
+  }
+  // Without explicit comparison rules the query must select one nonempty business record.
+  const rows = isPlainRecord(extracted) ? extracted.rows : extracted
+  return (
+    Array.isArray(rows) &&
+    rows.length === 1 &&
+    isPlainRecord(rows[0]) &&
+    Object.keys(rows[0]).length > 0
+  )
+}
 
 function countRenderedRows(rows: unknown): number | undefined {
   if (!Array.isArray(rows)) {
@@ -4457,6 +4491,39 @@ export class StackSession {
     return raw.filter(isPlainRecord)
   }
 
+  async #verifyMutationReadback(
+    ticket: SessionWorkTicket,
+    unit: PreparedDispatchUnit,
+    binding: MutationBinding,
+    write: InvokeBindingReplied,
+  ): Promise<InvokeBindingReplied> {
+    const rec = binding.reconcileBinding
+    if (!rec || !ticket.isCurrent()) {
+      return write
+    }
+    const query = ticket.spec.orchestrations[rec.bindingKey]
+    if (query?.mode !== 'query') {
+      return write
+    }
+    const read = await invokeQuery(ticket.e1, query, unit.reconcileInputs ?? {})
+    // Even a not-sent read error occurs AFTER the write. Never reject or replay the write.
+    if (read.kind === 'thrown' || read.outcome.status !== 'success' || !ticket.isCurrent()) {
+      return write
+    }
+    if (!matchesReadback(unit, rec, query, read)) {
+      return write
+    }
+    const { readbackPending: _pending, ...confirmed } = write
+    return {
+      ...confirmed,
+      outcome: {
+        ...write.outcome,
+        status: 'success',
+        message: 'JD Edwards confirmed the update on readback.',
+      },
+    }
+  }
+
   async #executeMutationCall(
     e1: EnterpriseOne,
     action: CallAction,
@@ -4508,7 +4575,9 @@ export class StackSession {
           if (invoked.kind === 'thrown') {
             throw invoked.error
           }
-          return invoked
+          return invoked.readbackPending
+            ? this.#verifyMutationReadback(ticket, unit, binding, invoked)
+            : invoked
         }),
       classify: (invoked) => invoked.outcome,
     })

@@ -3,9 +3,9 @@
   "summary": {
     "packages": 10,
     "entryPoints": 39,
-    "total": 1434,
-    "runtime": 464,
-    "type": 970
+    "total": 1436,
+    "runtime": 465,
+    "type": 971
   },
   "packages": [
     "@tamesystems/durable-effects",
@@ -435,8 +435,8 @@
       "typesPath": "./dist/index.d.mts",
       "defaultPath": "./dist/index.mjs",
       "report": "packages/jde-wire/etc/jde-wire.api.md",
-      "runtimeCount": 55,
-      "typeCount": 39
+      "runtimeCount": 56,
+      "typeCount": 40
     },
     {
       "packageName": "@tamesystems/jde-wire",
@@ -15203,6 +15203,17 @@
       "report": "packages/jde-wire/etc/jde-wire.api.md"
     },
     {
+      "id": "@tamesystems/jde-wire#JdeMutationConfirmationEvidence",
+      "packageName": "@tamesystems/jde-wire",
+      "packageDir": "packages/jde-wire",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-wire",
+      "name": "JdeMutationConfirmationEvidence",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-wire/etc/jde-wire.api.md"
+    },
+    {
       "id": "@tamesystems/jde-wire#JdeMutationOutcome",
       "packageName": "@tamesystems/jde-wire",
       "packageDir": "packages/jde-wire",
@@ -15869,6 +15880,17 @@
       "subpath": ".",
       "specifier": "@tamesystems/jde-wire",
       "name": "isMutationAck",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-wire/etc/jde-wire.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-wire#isMutationConfirmationEvidence",
+      "packageName": "@tamesystems/jde-wire",
+      "packageDir": "packages/jde-wire",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-wire",
+      "name": "isMutationConfirmationEvidence",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde-wire/etc/jde-wire.api.md"

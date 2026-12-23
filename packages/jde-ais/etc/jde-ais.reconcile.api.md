@@ -155,6 +155,13 @@ export interface JdeBrowseGrid {
 export interface JdeOperation<Input = unknown, Output = unknown> {
     // (undocumented)
     readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined;
+    readonly confirmationEvidence?: Partial<{
+        readonly requiredKeys: readonly string[];
+        readonly minAffectedRows: number;
+        readonly affectedRowsPath: string;
+        readonly expectFields: Readonly<Record<string, string | number | boolean | null>>;
+        readonly requireReadback: true;
+    }> | undefined;
     // (undocumented)
     confirmsMutation?(value: Output): boolean;
     // (undocumented)

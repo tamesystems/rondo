@@ -160,6 +160,11 @@ const JDE_WIRE_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePa
   'jde-wire:grid': {
     hasCompleteSuccessStructure: [[{ status: 'SUCCESS' }], [{ moreRecords: true }]],
     hasMutationAckStructure: [[{ status: 'SUCCESS' }], [{ errorCode: 'INFO' }]],
+    isMutationConfirmationEvidence: [[{ requiredKeys: ['doc'] }], [{ minAffectedRows: 0 }]],
+    meetsMutationEvidence: [
+      [{ doc: '001' }, { requiredKeys: ['doc'] }],
+      [{ affectedRows: 0 }, { minAffectedRows: 1 }],
+    ],
     hasCompleteRejectionStructure: [
       [{ errors: ['Bad item'] }],
       [{ errors: ['Bad item'], moreRecords: true }],

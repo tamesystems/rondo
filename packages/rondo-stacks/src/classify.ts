@@ -3,6 +3,7 @@ import {
   classifyMutationOutcome,
   classifyReadOutcome,
   isJdeError,
+  type JdeMutationConfirmationEvidence,
   type JdeMutationOutcome,
   type JdeOperationEffect,
 } from '@tamesystems/jde-wire'
@@ -109,12 +110,16 @@ function classifyWithEffect(
   response: unknown,
   effect: JdeOperationEffect,
   partialCommit = false,
+  confirmationEvidence?: JdeMutationConfirmationEvidence,
 ): JdeOutcome {
   const wire =
     effect === 'mutation'
-      ? classifyMutationOutcome(response, undefined, partialCommit)
+      ? classifyMutationOutcome(response, { confirmationEvidence }, partialCommit)
       : classifyReadOutcome(response)
   const rawBody = serializeDiagnostics(response, wire.rawSummary)
+  if (confirmationEvidence && wire.outcome === 'uncertain' && wire.replyStatus === 'ok') {
+    return { status: 'unknown', message: MISSING_ACK_MESSAGE, rawBody }
+  }
   return mapWireOutcome(wire, effect, rawBody)
 }
 
@@ -128,8 +133,12 @@ export function classifyJdeOutcome(response: unknown): JdeOutcome {
  * `classifyMutationOutcome`: positive confirmation evidence (`isMutationAck`) is required for
  * `success`; empty, truncated, warning, expired, or unrecognized replies settle to `unknown`.
  */
-export function classifyJdeMutationOutcome(response: unknown, partialCommit = false): JdeOutcome {
-  return classifyWithEffect(response, 'mutation', partialCommit)
+export function classifyJdeMutationOutcome(
+  response: unknown,
+  partialCommit = false,
+  confirmationEvidence?: JdeMutationConfirmationEvidence,
+): JdeOutcome {
+  return classifyWithEffect(response, 'mutation', partialCommit, confirmationEvidence)
 }
 
 /** Classifies a JD Edwards reply by switching exhaustively on binding mode (`query` | `mutation`). */

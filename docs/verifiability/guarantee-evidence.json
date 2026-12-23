@@ -7,6 +7,14 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-stacks/src/pr3-3-mutation-evidence.test.ts",
+            "name": "never uses readback to override missing reply evidence"
+          },
+          {
+            "file": "packages/jde-wire/src/pr3-3-mutation-evidence.test.ts",
+            "name": "requires an affected count even for a clean Form Service confirmation"
+          },
+          {
             "file": "packages/rondo-stacks/src/ube-job-tracking.test.ts",
             "name": "AT3: rejects an HTML error page returned as the PDF and opens no preview"
           },
@@ -1093,6 +1101,10 @@
       "title": "Effects land where the screen says",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-stacks/src/pr3-3-mutation-evidence.test.ts",
+            "name": "checks the posted record before releasing the checkpoint for %j"
+          },
           {
             "file": "packages/rondo-stacks/src/r6-4e-cutover.test.ts",
             "name": "AT1: blocks JDE transport with ZERO remote calls when Tab B starts discardRunPlanAsync right as Tab A commits a step claim"
@@ -4593,6 +4605,10 @@
       "title": "Never reports confirmed without positive evidence; decodes values unchanged",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/jde-wire/src/pr3-3-mutation-evidence.test.ts",
+            "name": "uses frozen raw reply requirements even when a validator supplies defaults and a callback approves"
+          },
           {
             "file": "packages/jde-wire/src/reply.test.ts",
             "name": "requires positive confirmation evidence and never treats {} as confirmed"

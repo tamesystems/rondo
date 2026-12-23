@@ -1,4 +1,5 @@
-import { isCompleteEnvelope } from './grid.ts'
+import type { JdeMutationConfirmationEvidence } from './operation.ts'
+import { isCompleteEnvelope, meetsMutationEvidence } from './grid.ts'
 import { ownEnumerableKeys } from './inspection-budget.ts'
 import { isPlainRecord, ownField, REPLY_NODES_MAX } from './reply-scan.ts'
 import {
@@ -86,6 +87,7 @@ export interface ServletEvidenceMessages {
  * @public
  */
 export interface FormServiceEvidenceHints {
+  readonly confirmationEvidence?: JdeMutationConfirmationEvidence | undefined
   readonly errors?: readonly string[] | undefined
   readonly warnings?: readonly string[] | undefined
 }
@@ -727,13 +729,14 @@ export function classifyFormServiceReply(
 ): ServletWriteOutcome {
   const wire = classifyOutcome(raw, effect)
   const form = inspectFormNodes(raw, effect, hints)
+  const hasEvidence = effect === 'read' || meetsMutationEvidence(raw, hints?.confirmationEvidence)
   const hasWireMutationAckWithFormNodes =
     effect === 'mutation' && form.hasFormNodes && wire.outcome === 'confirmed'
   return combineServletEvidence({
     effect,
-    wire,
+    wire: !hasEvidence && wire.replyStatus === 'ok' ? { ...wire, message: undefined } : wire,
     endpoint: {
-      positive: form.positive || hasWireMutationAckWithFormNodes,
+      positive: hasEvidence && (form.positive || hasWireMutationAckWithFormNodes),
       negative: form.negative,
       possibleWrite: form.possibleWrite,
       ambiguous: form.ambiguous || hasIncompleteEnvelope(raw, wire),

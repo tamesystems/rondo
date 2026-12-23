@@ -8,6 +8,7 @@ import {
   isCompleteEnvelope,
   isFormlessEnvelope,
   isMutationAck,
+  isMutationConfirmationEvidence,
   isNamedFormAck,
   jdeBrowseGrid,
 } from './grid.ts'
@@ -703,5 +704,70 @@ describe('exhaustive grid envelope matrix & boundary properties', () => {
       deepArray = [deepArray]
     }
     expect(isCompleteEnvelope({ jde__status: 'SUCCESS', gridData: deepArray })).toBe(false)
+  })
+})
+
+describe('mutation acknowledgement criteria', () => {
+  it('validates declarations at the path, type and cardinality boundaries', () => {
+    const longest = Array.from({ length: GRID_PATH_MAX }, () => 'key').join('.')
+    for (const invalid of [
+      null,
+      {},
+      { typo: true },
+      { requiredKeys: [] },
+      { requiredKeys: 'doc' },
+      { requiredKeys: [123] },
+      { requiredKeys: ['doc', '  '] },
+      { requiredKeys: [longest + '.key'] },
+      { minAffectedRows: 0 },
+      { minAffectedRows: 1.5 },
+      { minAffectedRows: '1' },
+      { affectedRowsPath: 'rows' },
+      { minAffectedRows: 1, affectedRowsPath: '' },
+      { expectFields: {} },
+      { expectFields: null },
+      { expectFields: { doc: {} } },
+      { expectFields: { '': true } },
+      { requireReadback: false },
+    ]) {
+      expect(() => isMutationConfirmationEvidence(invalid)).not.toThrow()
+      expect(isMutationConfirmationEvidence(invalid)).toBe(false)
+    }
+    for (const valid of [
+      { requiredKeys: [longest] },
+      { minAffectedRows: 1 },
+      { requireReadback: true },
+      { minAffectedRows: 2, affectedRowsPath: 'rows' },
+      { expectFields: { code: 'AP', ok: false, n: 0, absent: null } },
+    ]) {
+      expect(isMutationConfirmationEvidence(valid)).toBe(true)
+    }
+  })
+
+  it('requires every criterion before accepting an otherwise clean acknowledgement', () => {
+    const ok = { jde__status: 'SUCCESS' }
+    const requiredKeys = ['doc']
+    const criteria = {
+      requiredKeys,
+      minAffectedRows: 2,
+      affectedRowsPath: 'result.rows',
+      expectFields: { posted: true },
+    }
+    const complete = { ...ok, doc: '001', result: { rows: 2 }, posted: true }
+    expect(isMutationAck(complete, criteria)).toBe(true)
+    expect(isMutationAck(ok, {})).toBe(false)
+    expect(isMutationAck(complete, { requireReadback: true })).toBe(false)
+    expect(isMutationAck({ ...complete, posted: false }, criteria)).toBe(false)
+    expect(isMutationAck({ ...complete, doc: ' ' }, criteria)).toBe(false)
+    for (const doc of [false, 0, '001']) {
+      expect(isMutationAck({ ...complete, doc }, criteria)).toBe(true)
+    }
+    for (const doc of [null, {}, [], undefined]) {
+      expect(isMutationAck({ ...complete, doc }, criteria)).toBe(false)
+    }
+    for (const rows of [0, 1, 2.5, '2', undefined]) {
+      expect(isMutationAck({ ...complete, result: { rows } }, criteria)).toBe(false)
+    }
+    expect(isMutationAck({ ...ok, affectedRows: 1 }, { minAffectedRows: 1 })).toBe(true)
   })
 })

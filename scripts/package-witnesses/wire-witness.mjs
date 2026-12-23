@@ -1,5 +1,5 @@
 // Packed-tarball consumer witness suite for @tamesystems/jde-wire and @tamesystems/jde-wire/zod.
-// Covers all 67 runtime exports (55 root + 12 /zod) strictly via ctx.importPackage().
+// Covers the root and /zod runtime exports strictly via ctx.importPackage().
 
 /**
  * @typedef {{
@@ -75,7 +75,8 @@
  *   readonly extractJdeGridRows: (payload: unknown, path: readonly string[], opts?: Record<string, unknown>) => readonly unknown[]
  *   readonly isCompleteEnvelope: (v: unknown) => boolean
  *   readonly isFormlessEnvelope: (v: unknown) => boolean
- *   readonly isMutationAck: (v: unknown) => boolean
+ *   readonly isMutationAck: (v: unknown, evidence?: Record<string, unknown>) => boolean
+ *   readonly isMutationConfirmationEvidence: (v: unknown) => boolean
  *   readonly isNamedFormAck: (v: unknown, key: string, pred?: (body: unknown) => boolean) => boolean
  *   readonly isStandardSchema: (v: unknown) => boolean
  *   readonly validateSync: (schema: SyncSchema, value: unknown, ctx?: string) => SchemaResult
@@ -359,6 +360,7 @@ function makeGridsAndEnvelopesWitness(definePackageWitness) {
       '@tamesystems/jde-wire#isCompleteEnvelope',
       '@tamesystems/jde-wire#isFormlessEnvelope',
       '@tamesystems/jde-wire#isMutationAck',
+      '@tamesystems/jde-wire#isMutationConfirmationEvidence',
       '@tamesystems/jde-wire#isNamedFormAck',
     ],
     async positive(ctx) {
@@ -388,6 +390,12 @@ function makeGridsAndEnvelopesWitness(definePackageWitness) {
       ctx.assert.equal(wire.isCompleteEnvelope(gridPayload), true)
       ctx.assert.equal(wire.isFormlessEnvelope(gridPayload), true)
       ctx.assert.equal(wire.isMutationAck(gridPayload), true)
+      const evidence = { requiredKeys: ['receipt'], minAffectedRows: 1 }
+      ctx.assert.equal(wire.isMutationConfirmationEvidence(evidence), true)
+      ctx.assert.equal(
+        wire.isMutationAck({ jde__status: 'SUCCESS', receipt: 'R-1', affectedRows: 1 }, evidence),
+        true,
+      )
 
       const formAck = {
         ServiceRequest1: {
@@ -428,6 +436,11 @@ function makeGridsAndEnvelopesWitness(definePackageWitness) {
       )
       ctx.assert.equal(wire.isCompleteEnvelope(truncated), false)
       ctx.assert.equal(wire.isMutationAck({}), false)
+      ctx.assert.equal(wire.isMutationConfirmationEvidence({ minAffectedRows: 0 }), false)
+      ctx.assert.equal(
+        wire.isMutationAck({ jde__status: 'SUCCESS' }, { requiredKeys: ['receipt'] }),
+        false,
+      )
 
       const withForms = {
         ServiceRequest1: {

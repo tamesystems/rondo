@@ -50,8 +50,8 @@
     {
       "id": "jde-wire:grid",
       "file": "packages/jde-wire/src/grid.ts",
-      "total": 198,
-      "killed": 198,
+      "total": 262,
+      "killed": 262,
       "crashed": 0,
       "compileError": 0,
       "survived": 0,

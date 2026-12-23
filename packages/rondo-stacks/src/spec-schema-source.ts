@@ -221,11 +221,28 @@ const queryBinding = obj(
   ['name', 'label', 'mode', 'inputFormat'],
 )
 
+const evidenceFields = {
+  requiredKeys: nonEmptyStringArray,
+  expectFields: rec(literalValue),
+  requireReadback: lit(true),
+}
+
 const mutationBinding = obj(
   {
     ...orchestrationBaseProperties,
     mode: lit('mutation'),
     formService: formServiceBindingSpec,
+    confirmationEvidence: union([
+      obj(
+        {
+          ...evidenceFields,
+          minAffectedRows: { kind: 'number', integer: true, minimum: 1 },
+          affectedRowsPath: nstr,
+        },
+        ['minAffectedRows'],
+      ),
+      ...Object.keys(evidenceFields).map((key) => obj(evidenceFields, [key])),
+    ]),
     reconcileBinding: reconcileBindingSpec,
     offlineQueueable: bool,
   },
