@@ -106,6 +106,30 @@ export const WORLD_BEHAVIORS = {
     description:
       'E1STACKS_ORCH_PUBLISH stores SPEC_JSON under versioned and active GT55STACKS keys, upserts the F55STACKS row, and commits accept/commit/reply events.',
   },
+  'catalog.orch.rollback': {
+    id: 'catalog.orch.rollback',
+    provenance: 'documented',
+    description:
+      'E1STACKS_ORCH_ROLLBACK verifies the archived GT55STACKS version exists, restores the active GT55STACKS key and F55STACKS pointer, and commits accept/commit/reply events.',
+  },
+  'demo.mutation.f4211-add-line': {
+    id: 'demo.mutation.f4211-add-line',
+    provenance: 'assumed',
+    description:
+      'ORCH_F4211_ADD_LINE appends a sales order detail row to in-memory F4211 World state and returns the recorded { jde__status: "SUCCESS" } mutation acknowledgement.',
+  },
+  'demo.query.f4211-lines': {
+    id: 'demo.query.f4211-lines',
+    provenance: 'assumed',
+    description:
+      'ORCH_F4211_GET_LINES returns matching rows from in-memory F4211 World state in standard fs_DATABROWSE_F4211 shape.',
+  },
+  'fault.drop-reply-after-commit': {
+    id: 'fault.drop-reply-after-commit',
+    provenance: 'documented',
+    description:
+      'Fault window that commits the requested state write on the server and then destroys the HTTP socket before any reply bytes reach the client.',
+  },
   'ais.dataservice.f0005': {
     id: 'ais.dataservice.f0005',
     provenance: 'recorded:fixtures/jde/stacks--ais-databrowse-f0005-live--ordinary--success.json',

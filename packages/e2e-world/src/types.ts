@@ -37,13 +37,21 @@ export interface WorldEventFilterOptions {
   readonly timeoutMs?: number | undefined
 }
 
+export type WorldPageKind = 'studio' | 'player' | 'baked'
+
 export interface JasHostOptions {
-  readonly page: 'studio' | 'player'
+  readonly page: WorldPageKind
   readonly environment?: string | undefined
   readonly userId?: string | undefined
   readonly role?: string | undefined
   readonly stackId?: string | undefined
   readonly embed?: boolean | undefined
+}
+
+export interface WorldFaultSpec {
+  readonly kind: 'drop-reply-after-commit'
+  readonly path: string
+  readonly times?: number | undefined
 }
 
 export type WorldTrustConfig = StackTrustManifest

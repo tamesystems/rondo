@@ -20,13 +20,28 @@ import {
   type WorldCommitDetails,
   type WorldEventFilterOptions,
   type WorldEventKind,
+  type WorldFaultSpec,
+  type WorldPageKind,
   type WorldTrustConfig,
   type WorldViolation,
   type WorldWireEvent,
 } from './types.ts'
 
-export type { WorldCommitDetails, WorldWireEvent, WorldViolation } from './types.ts'
-export type { CatalogRow, MediaObjectRecord, SeedPublishedStackInput } from './state.ts'
+export type {
+  WorldCommitDetails,
+  WorldFaultSpec,
+  WorldPageKind,
+  WorldWireEvent,
+  WorldViolation,
+} from './types.ts'
+export type {
+  CatalogRow,
+  F4211Row,
+  InsertF4211RowInput,
+  MediaObjectRecord,
+  RollbackCatalogResult,
+  SeedPublishedStackInput,
+} from './state.ts'
 export {
   createWorldCatalogClient,
   type WorldCatalogClient,
@@ -60,7 +75,7 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
 const BODY_SUMMARY_MAX = 240
 
 export interface CreateWorldOptions {
-  readonly dist?: Partial<Readonly<Record<'studio' | 'player', string>>> | undefined
+  readonly dist?: Partial<Readonly<Record<WorldPageKind, string>>> | undefined
   readonly environment?: string | undefined
   readonly userId?: string | undefined
   readonly role?: string | undefined
@@ -75,9 +90,11 @@ export interface World {
   readonly violations: readonly WorldViolation[]
   readonly provenance: readonly WorldBehaviorProvenance[]
   url(path?: string): string
-  jasUrl(page: 'studio' | 'player', options?: Omit<JasHostOptions, 'page'>): string
+  jasUrl(page: WorldPageKind, options?: Omit<JasHostOptions, 'page'>): string
   setTrust(trust: WorldTrustConfig | undefined): void
   setTrustScript(script: string | undefined): void
+  armFault(fault: WorldFaultSpec): void
+  clearFaults(): void
   waitForEvent(
     kind: WorldEventKind,
     predicate?: (event: WorldWireEvent) => boolean,
@@ -87,13 +104,24 @@ export interface World {
   close(): Promise<void>
 }
 
+interface ArmedFault {
+  readonly kind: WorldFaultSpec['kind']
+  readonly path: string
+  remaining: number
+}
+
 interface WorldRuntime {
   readonly options: CreateWorldOptions
   readonly state: WorldState
   readonly log: WorldWireEvent[]
   readonly violations: WorldViolation[]
   readonly waiters: Set<Waiter>
-  readonly dist: { readonly studio: string; readonly player: string }
+  readonly faults: ArmedFault[]
+  readonly dist: {
+    readonly studio: string
+    readonly player: string
+    readonly baked?: string | undefined
+  }
   trust: WorldTrustConfig | undefined
   trustScript: string | undefined
   seq: number
@@ -218,7 +246,7 @@ function readJasOptions(
   url: URL,
   runtime: WorldRuntime,
 ): {
-  readonly page: 'studio' | 'player'
+  readonly page: WorldPageKind
   readonly environment: string
   readonly userId: string
   readonly role: string
@@ -226,7 +254,12 @@ function readJasOptions(
   readonly embed?: boolean | undefined
 } {
   validateJasQueryKeys(url)
-  const page = url.pathname === '/jas/studio' ? 'studio' : 'player'
+  let page: WorldPageKind = 'player'
+  if (url.pathname === '/jas/studio') {
+    page = 'studio'
+  } else if (url.pathname === '/jas/baked') {
+    page = 'baked'
+  }
   const stackId = url.searchParams.get('stack')?.trim()
   return {
     page,
@@ -241,11 +274,15 @@ function staticRoute(
   pathname: string,
   runtime: WorldRuntime,
 ): { readonly reply: RouteReply } | undefined {
-  const match = /^\/jde\/e1pages\/(studio|player)\/(.+)$/.exec(pathname)
+  const match = /^\/jde\/e1pages\/(studio|player|baked)\/(.+)$/.exec(pathname)
   if (match === null) {
     return undefined
   }
-  const page = match[1] === 'studio' ? 'studio' : 'player'
+  const page = match[1] as WorldPageKind
+  const distDir = runtime.dist[page]
+  if (distDir === undefined) {
+    return undefined
+  }
   const relativePath = match[2] ?? ''
   if (relativePath === TRUST_MANIFEST_FILE) {
     if (runtime.trustScript !== undefined) {
@@ -258,19 +295,18 @@ function staticRoute(
         },
       }
     }
-    if (runtime.trust === undefined) {
-      return undefined
-    }
-    return {
-      reply: {
-        status: 200,
-        contentType: 'text/javascript; charset=utf-8',
-        body: renderClassicPageTrustManifestScript(runtime.trust),
-        provenanceId: 'jas.trust-config',
-      },
+    if (runtime.trust !== undefined) {
+      return {
+        reply: {
+          status: 200,
+          contentType: 'text/javascript; charset=utf-8',
+          body: renderClassicPageTrustManifestScript(runtime.trust),
+          provenanceId: 'jas.trust-config',
+        },
+      }
     }
   }
-  const file = resolveStaticFile(runtime.dist[page], relativePath)
+  const file = resolveStaticFile(distDir, relativePath)
   if (file === undefined) {
     return undefined
   }
@@ -300,7 +336,10 @@ function staticRoute(
 }
 
 function shellRoute(url: URL, runtime: WorldRuntime): { readonly reply: RouteReply } | undefined {
-  if (!/^\/jas\/(?:studio|player)$/.test(url.pathname)) {
+  if (!/^\/jas\/(?:studio|player|baked)$/.test(url.pathname)) {
+    return undefined
+  }
+  if (url.pathname === '/jas/baked' && runtime.dist.baked === undefined) {
     return undefined
   }
   const options = readJasOptions(url, runtime)
@@ -398,6 +437,28 @@ function caughtDetail(caught: unknown): string {
   return caught instanceof Error ? caught.message : String(caught)
 }
 
+function consumeArmedFault(
+  runtime: WorldRuntime,
+  kind: WorldFaultSpec['kind'],
+  pathname: string,
+): boolean {
+  const index = runtime.faults.findIndex(
+    (fault) => fault.kind === kind && fault.path === pathname && fault.remaining > 0,
+  )
+  if (index < 0) {
+    return false
+  }
+  const hit = runtime.faults[index]
+  if (hit === undefined) {
+    return false
+  }
+  hit.remaining -= 1
+  if (hit.remaining <= 0) {
+    runtime.faults.splice(index, 1)
+  }
+  return true
+}
+
 async function handleRequest(
   runtime: WorldRuntime,
   request: IncomingMessage,
@@ -419,10 +480,10 @@ async function handleRequest(
     ...(parsedBody !== undefined ? { body: parsedBody } : {}),
   })
   let reply: RouteReply
+  let committed = false
   try {
-    const commitEvents: WorldCommitDetails[] = []
     const recordCommit = (details: WorldCommitDetails): void => {
-      commitEvents.push(details)
+      committed = true
       appendEvent(runtime, {
         kind: 'commit',
         requestId,
@@ -466,6 +527,19 @@ async function handleRequest(
       `Unexpected request ${method} ${url.pathname}: ${detail}`,
     )
     reply = violationReply(violation.message)
+  }
+  if (committed && consumeArmedFault(runtime, 'drop-reply-after-commit', url.pathname)) {
+    appendEvent(runtime, {
+      kind: 'reply',
+      requestId,
+      method,
+      path: url.pathname,
+      provenanceId: 'fault.drop-reply-after-commit',
+      bodySummary,
+      replySummary: '<dropped after commit>',
+    })
+    response.destroy()
+    return
   }
   appendEvent(runtime, {
     kind: 'reply',
@@ -530,9 +604,11 @@ export async function createWorld(options: CreateWorldOptions = {}): Promise<Wor
     log: [],
     violations: [],
     waiters: new Set(),
+    faults: [],
     dist: {
       studio: options.dist?.studio ?? defaultDist('studio'),
       player: options.dist?.player ?? defaultDist('player'),
+      ...(options.dist?.baked !== undefined ? { baked: options.dist.baked } : {}),
     },
     trust: options.trust,
     trustScript: options.trustScript,
@@ -600,6 +676,13 @@ export async function createWorld(options: CreateWorldOptions = {}): Promise<Wor
     setTrustScript(script: string | undefined): void {
       runtime.trustScript = script
       runtime.trust = undefined
+    },
+    armFault(fault: WorldFaultSpec): void {
+      const remaining = Math.max(1, fault.times ?? 1)
+      runtime.faults.push({ kind: fault.kind, path: fault.path, remaining })
+    },
+    clearFaults(): void {
+      runtime.faults.length = 0
     },
     waitForEvent,
     assertNoViolations(): void {

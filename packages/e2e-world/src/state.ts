@@ -27,6 +27,33 @@ export interface CatalogRow {
   readonly notes: string
 }
 
+export interface F4211Row {
+  readonly doco: string
+  readonly dcto: string
+  readonly lnid: string
+  readonly litm: string
+  readonly mcu: string
+  readonly uorg: string
+}
+
+export interface InsertF4211RowInput {
+  readonly doco: string
+  readonly dcto?: string | undefined
+  readonly lnid?: string | undefined
+  readonly litm: string
+  readonly mcu?: string | undefined
+  readonly uorg: string
+}
+
+export type RollbackCatalogResult =
+  | {
+      readonly ok: true
+      readonly mediaObjectKey: string
+      readonly bytes: Uint8Array
+      readonly updatedRows: number
+    }
+  | { readonly ok: false; readonly message: string }
+
 export interface SeedPublishedStackInput {
   readonly stackId: string
   readonly title: string
@@ -57,6 +84,10 @@ function catalogLookupKey(stackId: string, role: string): string {
   return `${stackId}\u0000${role}`
 }
 
+function catalogArchiveKey(stackId: string, role: string, version: string): string {
+  return `${stackId}\u0000${role}\u0000${version}`
+}
+
 function trimmedOr(raw: string | undefined, fallback: string): string {
   const trimmed = raw?.trim()
   return trimmed === undefined || trimmed === '' ? fallback : trimmed
@@ -72,6 +103,8 @@ function toBytes(value: Uint8Array | string): Uint8Array {
 export class WorldState {
   readonly #media = new Map<string, MediaObjectRecord>()
   readonly #catalog = new Map<string, CatalogRow>()
+  readonly #catalogArchive = new Map<string, CatalogRow>()
+  readonly #f4211: F4211Row[] = []
 
   readMediaObjectBytes(structure: string, key: readonly string[]): Uint8Array | undefined {
     const record = this.#media.get(mediaLookupKey(structure, key))
@@ -138,7 +171,58 @@ export class WorldState {
   }
 
   writeCatalogRow(row: CatalogRow): void {
-    this.#catalog.set(catalogLookupKey(row.stackId, row.role), { ...row })
+    const copy = { ...row }
+    this.#catalog.set(catalogLookupKey(row.stackId, row.role), copy)
+    this.#catalogArchive.set(catalogArchiveKey(row.stackId, row.role, row.version), copy)
+  }
+
+  rollbackCatalogVersion(stackId: string, targetVersion: string): RollbackCatalogResult {
+    const cleanStackId = stackId.trim()
+    const cleanVersion = targetVersion.trim()
+    const mediaObjectKey = `${cleanStackId}_v${cleanVersion}`
+    const archivedBytes = this.readMediaObjectBytes('GT55STACKS', [mediaObjectKey])
+    if (archivedBytes === undefined) {
+      return {
+        ok: false,
+        message: `Archived Media Object "${mediaObjectKey}" was not found in GT55STACKS.`,
+      }
+    }
+    this.writeMediaObjectBytes('GT55STACKS', [cleanStackId], archivedBytes, 'GT55STACKS')
+    let updatedRows = 0
+    for (const [key, row] of this.#catalog.entries()) {
+      if (row.stackId !== cleanStackId) {
+        continue
+      }
+      const archivedRow = this.#catalogArchive.get(
+        catalogArchiveKey(cleanStackId, row.role, cleanVersion),
+      )
+      this.#catalog.set(
+        key,
+        archivedRow !== undefined
+          ? { ...archivedRow, version: cleanVersion, mediaObjectKey }
+          : { ...row, version: cleanVersion, mediaObjectKey },
+      )
+      updatedRows += 1
+    }
+    return { ok: true, mediaObjectKey, bytes: archivedBytes, updatedRows }
+  }
+
+  f4211Rows(): readonly F4211Row[] {
+    return this.#f4211.map((row) => ({ ...row }))
+  }
+
+  insertF4211Row(input: InsertF4211RowInput): F4211Row {
+    const lnid = trimmedOr(input.lnid, String((this.#f4211.length + 1) * 1000))
+    const row: F4211Row = {
+      doco: input.doco.trim(),
+      dcto: trimmedOr(input.dcto, 'SO'),
+      lnid,
+      litm: input.litm.trim(),
+      mcu: trimmedOr(input.mcu, '00030'),
+      uorg: input.uorg.trim(),
+    }
+    this.#f4211.push(row)
+    return { ...row }
   }
 
   publishedCatalogRowsForRole(role: string): readonly CatalogRow[] {

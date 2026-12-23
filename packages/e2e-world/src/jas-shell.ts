@@ -1,6 +1,6 @@
 import { TRUST_MANIFEST_FILE, renderStackTrustManifestScript } from '@tamesystems/rondo-host'
 
-import type { WorldTrustConfig } from './types.ts'
+import type { WorldPageKind, WorldTrustConfig } from './types.ts'
 
 // Renders the stand-in EnterpriseOne JAS shell: a same-origin iframe around the built Classic
 // Page plus the top.AISProxy / callAISService bridge that forwards AIS REST calls to the World.
@@ -18,7 +18,7 @@ function escapeHtml(text: string): string {
 }
 
 export interface RenderJasShellOptions {
-  readonly page: 'studio' | 'player'
+  readonly page: WorldPageKind
   readonly pagePath: string
   readonly environment: string
   readonly userId: string
@@ -113,8 +113,8 @@ function aisFetch(url, method, input, reply) {
       const text = await response.text();
       reply(text);
     })
-    .catch((error) => {
-      reply(JSON.stringify({ status: 'ERROR', message: String(error) }));
+    .catch(() => {
+      reply('');
     });
 }
 

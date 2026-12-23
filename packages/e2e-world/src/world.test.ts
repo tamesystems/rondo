@@ -345,7 +345,121 @@ describe('strict in-process E2E World', () => {
       }
     }
     expect(ids.has('catalog.orch.publish')).toBe(true)
+    expect(ids.has('catalog.orch.rollback')).toBe(true)
+    expect(ids.has('demo.mutation.f4211-add-line')).toBe(true)
+    expect(ids.has('demo.query.f4211-lines')).toBe(true)
+    expect(ids.has('fault.drop-reply-after-commit')).toBe(true)
     expect(ids.has('jas.host-shell')).toBe(true)
     expect(ids.has('ais.media.gettext')).toBe(true)
+  })
+
+  it('rolls back F55STACKS and active GT55STACKS bytes to an archived revision', async () => {
+    const world = await startWorld()
+    const rev1 = '{"rev":1}'
+    const rev2 = '{"rev":2}'
+    await postJson(
+      world,
+      '/jderest/orchestrator/E1STACKS_ORCH_PUBLISH',
+      inputs({
+        STACK_ID: 'j3-stack',
+        STACK_TITLE: 'J3 Rev 1',
+        ROLE: '*ALL',
+        VERSION: '1.0.0',
+        STATUS: 'PUBLISHED',
+        SPEC_JSON: rev1,
+      }),
+    )
+    await postJson(
+      world,
+      '/jderest/orchestrator/E1STACKS_ORCH_PUBLISH',
+      inputs({
+        STACK_ID: 'j3-stack',
+        STACK_TITLE: 'J3 Rev 2',
+        ROLE: '*ALL',
+        VERSION: '2.0.0',
+        STATUS: 'PUBLISHED',
+        SPEC_JSON: rev2,
+      }),
+    )
+    expect(world.state.catalogEntries()[0]).toMatchObject({
+      title: 'J3 Rev 2',
+      version: '2.0.0',
+      mediaObjectKey: 'j3-stack_v2.0.0',
+    })
+
+    const rollback = await postJson(
+      world,
+      '/jderest/orchestrator/E1STACKS_ORCH_ROLLBACK',
+      inputs({ STACK_ID: 'j3-stack', TARGET_VERSION: '1.0.0', REASON: 'restore rev 1' }),
+    )
+    expect(rollback.status).toBe(200)
+    expect(await rollback.json()).toEqual({ jde__status: 'SUCCESS' })
+    expect(world.state.catalogEntries()[0]).toMatchObject({
+      title: 'J3 Rev 1',
+      version: '1.0.0',
+      mediaObjectKey: 'j3-stack_v1.0.0',
+    })
+    expect(world.state.readMediaObjectText('GT55STACKS', ['j3-stack'])).toBe(rev1)
+    expect(world.state.readMediaObjectText('GT55STACKS', ['j3-stack_v1.0.0'])).toBe(rev1)
+
+    const missing = await postJson(
+      world,
+      '/jderest/orchestrator/E1STACKS_ORCH_ROLLBACK',
+      inputs({ STACK_ID: 'j3-stack', TARGET_VERSION: '9.9.9', REASON: 'missing' }),
+    )
+    expect(missing.status).toBe(200)
+    expect(await missing.json()).toMatchObject({ jde__status: 'ERROR' })
+    world.assertNoViolations()
+  })
+
+  it('commits F4211 rows and supports drop-reply-after-commit fault windows and baked pages', async () => {
+    const dist = makeDist()
+    const baked = join(dist.studio, '..', 'baked')
+    mkdirSync(baked, { recursive: true })
+    writeFileSync(join(baked, 'home.html'), '<!doctype html><title>Baked</title>')
+    const world = await startWorld({ dist: { ...dist, baked } })
+
+    world.armFault({
+      kind: 'drop-reply-after-commit',
+      path: '/jderest/orchestrator/ORCH_F4211_ADD_LINE',
+      times: 1,
+    })
+    await expect(
+      postJson(
+        world,
+        '/jderest/orchestrator/ORCH_F4211_ADD_LINE',
+        inputs({ F4211_DOCO: '240901', F4211_LITM: 'ITEM-1001', F4211_UORG: '5' }),
+      ),
+    ).rejects.toThrow()
+
+    expect(world.state.f4211Rows()).toHaveLength(1)
+    expect(world.state.f4211Rows()[0]).toMatchObject({
+      doco: '240901',
+      litm: 'ITEM-1001',
+      uorg: '5',
+    })
+    expect(
+      world.wireLog.some((event) => event.provenanceId === 'fault.drop-reply-after-commit'),
+    ).toBe(true)
+
+    const lines = await postJson(
+      world,
+      '/jderest/orchestrator/ORCH_F4211_GET_LINES',
+      inputs({ F4211_DOCO: '240901' }),
+    )
+    const linesBody = (await lines.json()) as {
+      ServiceRequest1: {
+        fs_DATABROWSE_F4211: { data: { gridData: { rowset: Record<string, string>[] } } }
+      }
+    }
+    expect(linesBody.ServiceRequest1.fs_DATABROWSE_F4211.data.gridData.rowset).toHaveLength(1)
+
+    const bakedShell = await fetch(world.jasUrl('baked', { environment: 'JDV920' }))
+    expect(bakedShell.status).toBe(200)
+    expect(await bakedShell.text()).toContain('/jde/e1pages/baked/home.html')
+    const bakedHome = await fetch(world.url('/jde/e1pages/baked/home.html'))
+    expect(bakedHome.status).toBe(200)
+    expect(await bakedHome.text()).toBe('<!doctype html><title>Baked</title>')
+    world.assertNoViolations()
   })
 })

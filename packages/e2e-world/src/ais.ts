@@ -240,6 +240,92 @@ function handlePublish(context: AisRequestContext): RouteReply {
   return jsonReply(200, mutationAckPayload(), 'catalog.orch.publish')
 }
 
+function handleRollback(context: AisRequestContext): RouteReply {
+  const inputs = extractInputs(context.parsedBody)
+  const stackId = requiredInput(inputs, 'STACK_ID')
+  const targetVersion = requiredInput(inputs, 'TARGET_VERSION')
+  const reason = trimmedInput(inputs, 'REASON')
+  const rolled = context.state.rollbackCatalogVersion(stackId, targetVersion)
+  if (!rolled.ok) {
+    return jsonReply(
+      200,
+      { jde__status: 'ERROR', message: rolled.message },
+      'catalog.orch.rollback',
+    )
+  }
+  context.recordCommit({
+    resource: 'catalog-rollback',
+    summary: `rolled back ${stackId} to v${targetVersion} (${rolled.mediaObjectKey})`,
+    stackId,
+    targetVersion,
+    mediaObjectKey: rolled.mediaObjectKey,
+    activeKey: stackId,
+    reason,
+    bytes: rolled.bytes.byteLength,
+  })
+  return jsonReply(200, mutationAckPayload(), 'catalog.orch.rollback')
+}
+
+function f4211GridRows(context: AisRequestContext, filterDoco = ''): Record<string, string>[] {
+  const cleanDoco = filterDoco.trim()
+  return context.state
+    .f4211Rows()
+    .filter((row) => cleanDoco === '' || row.doco === cleanDoco)
+    .map((row) => ({
+      F4211_DOCO: row.doco,
+      F4211_DCTO: row.dcto,
+      F4211_LNID: row.lnid,
+      F4211_LITM: row.litm,
+      F4211_MCU: row.mcu,
+      F4211_UORG: row.uorg,
+    }))
+}
+
+function handleF4211AddLine(context: AisRequestContext): RouteReply {
+  const inputs = extractInputs(context.parsedBody)
+  const doco = trimmedInput(inputs, 'F4211_DOCO') || trimmedInput(inputs, 'DOCO')
+  const litm = trimmedInput(inputs, 'F4211_LITM') || trimmedInput(inputs, 'LITM')
+  const uorg = trimmedInput(inputs, 'F4211_UORG') || trimmedInput(inputs, 'UORG') || '1'
+  const dcto = trimmedInput(inputs, 'F4211_DCTO') || trimmedInput(inputs, 'DCTO') || 'SO'
+  const mcu = trimmedInput(inputs, 'F4211_MCU') || trimmedInput(inputs, 'MCU') || '00030'
+  if (doco === '' || litm === '') {
+    throw new WorldRequestError('ORCH_F4211_ADD_LINE requires non-empty DOCO and LITM inputs.')
+  }
+  const inserted = context.state.insertF4211Row({ doco, dcto, litm, mcu, uorg })
+  context.recordCommit({
+    resource: 'f4211-write',
+    summary: `inserted F4211 row ${inserted.doco}/${inserted.lnid} (${inserted.litm} x ${inserted.uorg})`,
+    doco: inserted.doco,
+    dcto: inserted.dcto,
+    lnid: inserted.lnid,
+    litm: inserted.litm,
+    mcu: inserted.mcu,
+    uorg: inserted.uorg,
+  })
+  return jsonReply(
+    200,
+    {
+      ...mutationAckPayload(),
+      F4211_DOCO: inserted.doco,
+      F4211_DCTO: inserted.dcto,
+      F4211_LNID: inserted.lnid,
+      F4211_LITM: inserted.litm,
+      F4211_UORG: inserted.uorg,
+    },
+    'demo.mutation.f4211-add-line',
+  )
+}
+
+function handleF4211GetLines(context: AisRequestContext): RouteReply {
+  const inputs = extractInputs(context.parsedBody)
+  const filterDoco = trimmedInput(inputs, 'F4211_DOCO') || trimmedInput(inputs, 'DOCO')
+  return browseRowsReply(
+    'fs_DATABROWSE_F4211',
+    f4211GridRows(context, filterDoco),
+    'demo.query.f4211-lines',
+  )
+}
+
 function readRecordedStockLookupResponse(): unknown {
   const raw = JSON.parse(readFileSync(FIXTURE_STOCK_LOOKUP, 'utf8')) as unknown
   if (!isRecord(raw) || !isRecord(raw['response'])) {
@@ -273,14 +359,39 @@ function handleDataService(context: AisRequestContext): RouteReply {
     const entry = DATASERVICE_FIXTURES['F4108']
     return jsonReply(200, readRecordedFixtureResponse(entry.fixture), entry.provenanceId)
   }
-  if (target === 'F3711' || target === 'F4211') {
+  if (target === 'F3711') {
     return jsonReply(
       200,
-      { [`fs_DATABROWSE_${target}`]: { data: { gridData: { rowset: [] } } } },
+      { fs_DATABROWSE_F3711: { data: { gridData: { rowset: [] } } } },
       'ais.dataservice.template-empty',
     )
   }
+  if (target === 'F4211') {
+    const rows = f4211GridRows(context)
+    return jsonReply(
+      200,
+      { fs_DATABROWSE_F4211: { data: { gridData: { rowset: rows } } } },
+      rows.length > 0 ? 'demo.query.f4211-lines' : 'ais.dataservice.template-empty',
+    )
+  }
   throw new WorldRequestError(`Unexpected AIS Data Service target "${target || '<empty>'}".`)
+}
+
+const ORCHESTRATION_ROUTES: Readonly<Record<string, (context: AisRequestContext) => RouteReply>> = {
+  E1STACKS_ORCH_USERROLES: (context) => handleUserRoles(context.parsedBody),
+  E1STACKS_ORCH_STACKLIST: handleStackList,
+  E1STACKS_ORCH_GETSPEC: handleGetSpec,
+  E1STACKS_ORCH_PUBLISH: handlePublish,
+  E1STACKS_ORCH_ROLLBACK: handleRollback,
+  ORCH_F4211_ADD_LINE: handleF4211AddLine,
+  ORCH_F4211_GET_LINES: handleF4211GetLines,
+  ORCH_STOCK_LOOKUP: () => handleStockLookup(),
+  DEMO_ORCH_HELD_ORDERS_GET: () =>
+    browseRowsReply('fs_DATABROWSE_F4201', [], 'demo.query.template-read'),
+  ORCH_GET_AP_EXCEPTIONS: () =>
+    browseRowsReply('fs_DATABROWSE_F0411', [], 'demo.query.template-read'),
+  ORCH_GET_CYCLE_COUNT_VARIANCES: () =>
+    browseRowsReply('fs_DATABROWSE_F4141', [], 'demo.query.template-read'),
 }
 
 function handleOrchestration(context: AisRequestContext): RouteReply {
@@ -289,29 +400,9 @@ function handleOrchestration(context: AisRequestContext): RouteReply {
     throw new WorldRequestError(`Unknown orchestration path ${context.pathname}.`)
   }
   const name = decodeURIComponent(match[1] ?? '').toUpperCase()
-  if (name === 'E1STACKS_ORCH_USERROLES') {
-    return handleUserRoles(context.parsedBody)
-  }
-  if (name === 'E1STACKS_ORCH_STACKLIST') {
-    return handleStackList(context)
-  }
-  if (name === 'E1STACKS_ORCH_GETSPEC') {
-    return handleGetSpec(context)
-  }
-  if (name === 'E1STACKS_ORCH_PUBLISH') {
-    return handlePublish(context)
-  }
-  if (name === 'ORCH_STOCK_LOOKUP') {
-    return handleStockLookup()
-  }
-  if (name === 'DEMO_ORCH_HELD_ORDERS_GET') {
-    return browseRowsReply('fs_DATABROWSE_F4201', [], 'demo.query.template-read')
-  }
-  if (name === 'ORCH_GET_AP_EXCEPTIONS') {
-    return browseRowsReply('fs_DATABROWSE_F0411', [], 'demo.query.template-read')
-  }
-  if (name === 'ORCH_GET_CYCLE_COUNT_VARIANCES') {
-    return browseRowsReply('fs_DATABROWSE_F4141', [], 'demo.query.template-read')
+  const handler = ORCHESTRATION_ROUTES[name]
+  if (handler !== undefined) {
+    return handler(context)
   }
   throw new WorldRequestError(`Unexpected orchestration "${name}".`)
 }
@@ -411,7 +502,10 @@ function handleDiscover(): RouteReply {
     'E1STACKS_ORCH_STACKLIST',
     'E1STACKS_ORCH_GETSPEC',
     'E1STACKS_ORCH_PUBLISH',
+    'E1STACKS_ORCH_ROLLBACK',
     'ORCH_STOCK_LOOKUP',
+    'ORCH_F4211_ADD_LINE',
+    'ORCH_F4211_GET_LINES',
   ]
   return jsonReply(
     200,
