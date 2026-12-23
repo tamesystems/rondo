@@ -1,5 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+
+import { parse as parseYaml } from 'yaml'
 
 import {
   ADDRESS_BOOK_STACK,
@@ -20,7 +22,7 @@ import {
 import { ejectIgnitionStack } from './ignition-generators.ts'
 
 // Level 5 Graduate / Freeze: ejects any validated StackSpec into either:
-//   - a standalone Remix 3 EnterpriseOne Classic Page app under `apps/<slug>/` (`--target=e1`, default), or
+//   - a workspace-linked Remix 3 EnterpriseOne Classic Page app under `apps/<slug>/` (`--target=e1`, default), or
 //   - an idiomatic standalone Expo/React Native Android handheld app under `apps/<slug>/` (`--target=android`).
 // Usage: pnpm stack:eject <held-orders|address-book|handheld-transfer|path/to/stack.json> <slug>
 //                         [--target=e1|android] [--package=org.example.app] [--ais-url=https://...] [--scanner=keyboard-wedge]
@@ -138,8 +140,41 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"
 </svg>
 `
 
+function readmeFile(slug: string, title: string): string {
+  return `# ${title}
+
+Ejected JD Edwards EnterpriseOne Classic Page app (\`apps/${slug}/\`, package \`@tamesystems/rondo-${slug}\`).
+
+## Workspace prerequisite
+
+This project is generated to live inside the Rondo pnpm monorepo workspace. Its \`package.json\` uses:
+
+- \`workspace:*\` dependencies (\`@tamesystems/rondo-host\`, \`@tamesystems/rondo-stacks\`, \`@tamesystems/rondo-ui\`, \`@tamesystems/rondo-packager\`) resolved from \`../../packages/*\`, and
+- \`catalog:\` dependencies (\`remix\`, \`vite-plus\`) resolved from the monorepo root \`pnpm-workspace.yaml\`.
+
+\`vite.config.ts\` also aliases workspace packages directly from \`../../packages/*\`. These dependencies resolve **only inside this monorepo workspace** and will not install standalone outside the workspace unless those workspace packages are published and every \`workspace:*\` and \`catalog:\` entry is replaced with pinned registry versions.
+
+## Working in this monorepo
+
+Run these commands from the monorepo root (where \`pnpm-workspace.yaml\` lives):
+
+\`\`\`bash
+pnpm install
+pnpm --filter @tamesystems/rondo-${slug} dev
+pnpm --filter @tamesystems/rondo-${slug} build
+node scripts/package-classic-page.ts ${slug}
+pnpm check
+\`\`\`
+
+## Runtime mode
+
+\`app/${slug}/App.tsx\` renders \`<StackRenderer spec={STACK_SPEC} enterpriseOne={e1} effectMode="live" />\` so the Classic Page executes directly against EnterpriseOne (or the local AIS dev proxy during development).
+`
+}
+
 function configFiles(slug: string, title: string, versionDefine: string): Record<string, string> {
   return {
+    'README.md': readmeFile(slug, title),
     'package.json': `${JSON.stringify(
       {
         name: `@tamesystems/rondo-${slug}`,
@@ -186,6 +221,10 @@ export default defineConfig(({ mode, command }) => {
         '@tamesystems/rondo-host/testing': resolve(REPO_ROOT, 'packages/rondo-host/src/testing.ts'),
         '@tamesystems/rondo-host': resolve(REPO_ROOT, 'packages/rondo-host/src/index.ts'),
         '@tamesystems/rondo-stacks/core': resolve(REPO_ROOT, 'packages/rondo-stacks/src/core.ts'),
+        '@tamesystems/rondo-stacks/scripts': resolve(
+          REPO_ROOT,
+          'packages/rondo-stacks/src/script-runner.ts',
+        ),
         '@tamesystems/rondo-stacks': resolve(REPO_ROOT, 'packages/rondo-stacks/src/index.ts'),
         '@tamesystems/rondo-ui/format': resolve(REPO_ROOT, 'packages/rondo-ui/src/format.ts'),
         '@tamesystems/rondo-ui/links': resolve(REPO_ROOT, 'packages/rondo-ui/src/links.ts'),
@@ -374,7 +413,7 @@ export function PageApp(_handle: Handle) {
           }
         />
       ) : (
-        <StackRenderer spec={STACK_SPEC} enterpriseOne={e1} />
+        <StackRenderer spec={STACK_SPEC} enterpriseOne={e1} effectMode="live" />
       )}
     </PageShell>
   )
@@ -405,7 +444,7 @@ describe(${JSON.stringify(title)}, () => {
   }
 }
 
-/** Ejects a validated StackSpec into a standalone Classic Page, Expo Android/iOS app, or Ignition 8.3 project. */
+/** Ejects a validated StackSpec into a workspace-linked Classic Page, Expo Android/iOS app, or Ignition 8.3 project. */
 export function ejectStack({
   root,
   slug,
@@ -469,6 +508,143 @@ export function ejectStack({
   return written
 }
 
+export interface WorkspaceDependencyValidationResult {
+  readonly ok: boolean
+  readonly workspaceFile: string
+  readonly missingWorkspacePackages: readonly string[]
+  readonly missingCatalogEntries: readonly string[]
+  readonly errors: readonly string[]
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readDeclaredDependencies(manifestPath: string): {
+  readonly workspaceDeps: readonly string[]
+  readonly catalogDeps: readonly string[]
+} {
+  const parsed: unknown = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  if (!isRecord(parsed)) {
+    return { workspaceDeps: [], catalogDeps: [] }
+  }
+  const workspaceDeps: string[] = []
+  const catalogDeps: string[] = []
+  for (const sectionName of ['dependencies', 'devDependencies'] as const) {
+    const section = parsed[sectionName]
+    if (!isRecord(section)) {
+      continue
+    }
+    for (const [dep, range] of Object.entries(section)) {
+      if (typeof range !== 'string') {
+        continue
+      }
+      if (range.startsWith('workspace:')) {
+        workspaceDeps.push(dep)
+      } else if (range.startsWith('catalog:')) {
+        catalogDeps.push(dep)
+      }
+    }
+  }
+  return { workspaceDeps, catalogDeps }
+}
+
+function collectWorkspacePackageNames(root: string): Set<string> {
+  const names = new Set<string>()
+  const packagesDir = join(root, 'packages')
+  if (!existsSync(packagesDir)) {
+    return names
+  }
+  for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) {
+      continue
+    }
+    const pkgJson = join(packagesDir, entry.name, 'package.json')
+    if (!existsSync(pkgJson)) {
+      continue
+    }
+    const parsed: unknown = JSON.parse(readFileSync(pkgJson, 'utf8'))
+    if (isRecord(parsed) && typeof parsed['name'] === 'string') {
+      names.add(parsed['name'])
+    }
+  }
+  return names
+}
+
+function readWorkspaceYaml(workspaceFile: string): {
+  readonly hasAppsGlob: boolean
+  readonly catalog: Readonly<Record<string, unknown>>
+} {
+  const parsed: unknown = parseYaml(readFileSync(workspaceFile, 'utf8'))
+  if (!isRecord(parsed)) {
+    return { hasAppsGlob: false, catalog: {} }
+  }
+  const packages = Array.isArray(parsed['packages']) ? parsed['packages'] : []
+  const hasAppsGlob = packages.some((entry) => entry === 'apps/*' || entry === 'apps/**')
+  const catalog = isRecord(parsed['catalog']) ? parsed['catalog'] : {}
+  return { hasAppsGlob, catalog }
+}
+
+/**
+ * Validates that an ejected Classic Page app's `workspace:*` and `catalog:` dependencies
+ * resolve inside the enclosing pnpm monorepo workspace at `root`.
+ */
+export function validateClassicPageWorkspaceDependencies(
+  root: string,
+  slug: string,
+): WorkspaceDependencyValidationResult {
+  const workspaceFile = join(root, 'pnpm-workspace.yaml')
+  const manifestPath = join(root, 'apps', slug, 'package.json')
+  if (!existsSync(manifestPath)) {
+    return {
+      ok: false,
+      workspaceFile,
+      missingWorkspacePackages: [],
+      missingCatalogEntries: [],
+      errors: [`Ejected manifest not found at ${manifestPath}.`],
+    }
+  }
+  const { workspaceDeps, catalogDeps } = readDeclaredDependencies(manifestPath)
+  if (!existsSync(workspaceFile)) {
+    return {
+      ok: false,
+      workspaceFile,
+      missingWorkspacePackages: workspaceDeps,
+      missingCatalogEntries: catalogDeps,
+      errors: [
+        `pnpm-workspace.yaml was not found at ${root}. Ejected Classic Page workspace:* (${workspaceDeps.join(', ')}) and catalog: (${catalogDeps.join(', ')}) dependencies resolve only inside the Rondo monorepo workspace unless replaced with published package versions.`,
+      ],
+    }
+  }
+  const errors: string[] = []
+  const { hasAppsGlob, catalog } = readWorkspaceYaml(workspaceFile)
+  if (!hasAppsGlob) {
+    errors.push(`pnpm-workspace.yaml at ${root} does not include "apps/*" in packages.`)
+  }
+  const availablePackages = collectWorkspacePackageNames(root)
+  const missingWorkspacePackages = workspaceDeps.filter((dep) => !availablePackages.has(dep))
+  if (missingWorkspacePackages.length > 0) {
+    errors.push(
+      `Missing workspace:* packages under ${join(root, 'packages')}: ${missingWorkspacePackages.join(', ')}.`,
+    )
+  }
+  const missingCatalogEntries = catalogDeps.filter(
+    (dep) => typeof catalog[dep] !== 'string' || catalog[dep].trim() === '',
+  )
+  if (missingCatalogEntries.length > 0) {
+    errors.push(
+      `Missing catalog: entries in pnpm-workspace.yaml: ${missingCatalogEntries.join(', ')}.`,
+    )
+  }
+  return {
+    ok: errors.length === 0,
+    workspaceFile,
+    missingWorkspacePackages,
+    missingCatalogEntries,
+    errors,
+  }
+}
+
 function loadSpec(source: string): StackSpec {
   const builtin = BUILTIN_SAMPLES[source]
   if (builtin !== undefined) {
@@ -490,8 +666,9 @@ function main(): void {
   }
   const spec = loadSpec(parsed.source)
   const target = parsed.target ?? 'e1'
+  const root = resolve('.')
   const written = ejectStack({
-    root: resolve('.'),
+    root,
     slug: parsed.slug,
     spec,
     target,
@@ -521,8 +698,18 @@ function main(): void {
     )
     return
   }
+  const validation = validateClassicPageWorkspaceDependencies(root, parsed.slug)
+  if (!validation.ok) {
+    process.stderr.write(
+      `Workspace dependency validation failed:\n${validation.errors.join('\n')}\n`,
+    )
+    process.exit(1)
+  }
   process.stdout.write(
-    `Next: pnpm install && pnpm --filter @tamesystems/rondo-${parsed.slug} build && node scripts/package-classic-page.ts ${parsed.slug}\n`,
+    `Note: apps/${parsed.slug}/package.json uses workspace:* and catalog: dependencies that resolve inside this monorepo workspace (see apps/${parsed.slug}/README.md).\n`,
+  )
+  process.stdout.write(
+    `Next (from monorepo root): pnpm install && pnpm --filter @tamesystems/rondo-${parsed.slug} build && node scripts/package-classic-page.ts ${parsed.slug}\n`,
   )
 }
 

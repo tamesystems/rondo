@@ -1,13 +1,137 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { HELD_ORDERS_STACK, type StackSpec } from '../packages/rondo-stacks/src/core.ts'
 import { bakeAndroidStackProject, HANDHELD_TRANSFER_SAMPLE } from './android-generators.ts'
 import { parseBakeArgs } from './bake-stack.ts'
-import { ejectStack, parseEjectArgs } from './eject-stack.ts'
+import {
+  ejectStack,
+  parseEjectArgs,
+  validateClassicPageWorkspaceDependencies,
+} from './eject-stack.ts'
+
+const REPO_ROOT = resolve(import.meta.dirname, '..')
+
+const EJECTED_CLASSIC_PAGE_TS_FILES = (slug: string): readonly string[] => [
+  'app/main.tsx',
+  `app/${slug}/App.tsx`,
+  `app/${slug}/App.test.tsx`,
+  `app/${slug}/spec.ts`,
+  `app/${slug}/config.ts`,
+  `app/${slug}/app-config.ts`,
+  'app/env.d.ts',
+  'vite.config.ts',
+]
+
+function findWorkspacePackageDirs(repoRoot: string): Map<string, string> {
+  const packagesDir = join(repoRoot, 'packages')
+  const map = new Map<string, string>()
+  for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) {
+      continue
+    }
+    const pkgDir = join(packagesDir, entry.name)
+    const pkgJsonPath = join(pkgDir, 'package.json')
+    if (!existsSync(pkgJsonPath)) {
+      continue
+    }
+    const manifest = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { name?: string }
+    if (typeof manifest.name === 'string') {
+      map.set(manifest.name, pkgDir)
+    }
+  }
+  return map
+}
+
+function linkDeclaredDependencies(appDir: string, repoRoot: string): void {
+  const manifest = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf8')) as {
+    dependencies?: Record<string, string>
+    devDependencies?: Record<string, string>
+  }
+  const declared: Record<string, string> = {
+    ...manifest.dependencies,
+    ...manifest.devDependencies,
+  }
+  const workspacePackages = findWorkspacePackageDirs(repoRoot)
+  const appNodeModules = join(appDir, 'node_modules')
+  mkdirSync(appNodeModules, { recursive: true })
+
+  for (const [depName, spec] of Object.entries(declared)) {
+    const linkPath = join(appNodeModules, depName)
+    mkdirSync(dirname(linkPath), { recursive: true })
+    if (spec.startsWith('workspace:')) {
+      const target = workspacePackages.get(depName)
+      if (target === undefined) {
+        throw new Error(
+          `Workspace package "${depName}" not found under ${join(repoRoot, 'packages')}`,
+        )
+      }
+      symlinkSync(target, linkPath, 'dir')
+    } else {
+      const target = join(repoRoot, 'node_modules', depName)
+      if (!existsSync(target)) {
+        throw new Error(
+          `Catalog/registry dependency "${depName}" not found under ${join(repoRoot, 'node_modules')}`,
+        )
+      }
+      symlinkSync(target, linkPath, 'dir')
+    }
+  }
+
+  // Provide @types/node from the workspace virtual store for vite.config.ts (node:path, import.meta.dirname).
+  const typesNodeTarget = join(repoRoot, 'node_modules', '.pnpm', 'node_modules', '@types', 'node')
+  if (existsSync(typesNodeTarget)) {
+    const typesDir = join(appNodeModules, '@types')
+    mkdirSync(typesDir, { recursive: true })
+    symlinkSync(typesNodeTarget, join(typesDir, 'node'), 'dir')
+  }
+}
+
+function runTscOnEjectedApp(
+  appDir: string,
+  files: readonly string[],
+): { readonly status: number | null; readonly output: string } {
+  const rootTsconfig = JSON.parse(readFileSync(join(REPO_ROOT, 'tsconfig.json'), 'utf8')) as {
+    compilerOptions: Record<string, unknown>
+  }
+  const tsconfigPath = join(appDir, 'tsconfig.typecheck.json')
+  writeFileSync(
+    tsconfigPath,
+    `${JSON.stringify(
+      {
+        compilerOptions: {
+          ...rootTsconfig.compilerOptions,
+          noEmit: true,
+        },
+        files,
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  )
+  const tscScript = resolve(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc')
+  const run = spawnSync(process.execPath, [tscScript, '--noEmit', '-p', tsconfigPath], {
+    cwd: appDir,
+    encoding: 'utf8',
+    env: { ...process.env, NO_COLOR: '1' },
+  })
+  const output = `${run.stdout ?? ''}\n${run.stderr ?? ''}`.trim()
+  return { status: run.status, output }
+}
 
 describe('Level 5 stack:eject & Mode B stack:bake generators (E1 + Android)', () => {
   const dirs: string[] = []
@@ -77,6 +201,89 @@ describe('Level 5 stack:eject & Mode B stack:bake generators (E1 + Android)', ()
     expect(() => ejectStack({ root, slug: 'order-holds', spec: HELD_ORDERS_STACK })).toThrow(
       /already exists/,
     )
+  })
+
+  it('typechecks all generated Classic Page TypeScript files with strict tsc against real workspace packages and catches missing effectMode', () => {
+    const root = mkdtempSync(join(tmpdir(), 'e1-eject-tsc-'))
+    dirs.push(root)
+    ejectStack({ root, slug: 'order-holds', spec: HELD_ORDERS_STACK })
+    const appDir = join(root, 'apps', 'order-holds')
+    linkDeclaredDependencies(appDir, REPO_ROOT)
+
+    const files = EJECTED_CLASSIC_PAGE_TS_FILES('order-holds')
+    const positive = runTscOnEjectedApp(appDir, files)
+    expect(positive.output).toBe('')
+    expect(positive.status).toBe(0)
+
+    // Negative self-check: stripping effectMode from StackRenderer must fail tsc with a concrete diagnostic
+    const appTsxPath = join(appDir, 'app', 'order-holds', 'App.tsx')
+    const appSource = readFileSync(appTsxPath, 'utf8')
+    const stripped = appSource.replace(/\s+effectMode="live"/, '')
+    expect(stripped).not.toBe(appSource)
+    writeFileSync(appTsxPath, stripped, 'utf8')
+
+    const negative = runTscOnEjectedApp(appDir, files)
+    expect(negative.status).not.toBe(0)
+    expect(negative.output).toContain('effectMode')
+  })
+
+  it('emits explicit effectMode="live" on StackRenderer without fallback defaults and documents monorepo workspace dependencies honestly', () => {
+    const root = mkdtempSync(join(tmpdir(), 'e1-eject-docs-'))
+    dirs.push(root)
+    const written = ejectStack({ root, slug: 'order-holds', spec: HELD_ORDERS_STACK })
+    const appDir = join(root, 'apps', 'order-holds')
+
+    const appSource = readFileSync(join(appDir, 'app', 'order-holds', 'App.tsx'), 'utf8')
+    expect(appSource).toMatch(/<StackRenderer[^>]*\beffectMode="live"/)
+    expect(appSource).not.toMatch(/\?\?\s*['"]live['"]/)
+    expect(appSource).not.toMatch(/\|\|\s*['"]live['"]/)
+
+    expect(written).toContain('apps/order-holds/README.md')
+    const readme = readFileSync(join(appDir, 'README.md'), 'utf8')
+    expect(readme).toContain('workspace:*')
+    expect(readme).toContain('catalog:')
+    expect(readme).toMatch(/monorepo/i)
+    expect(readme).toContain('pnpm-workspace.yaml')
+
+    // Outside the monorepo workspace, validation reports missing workspace:* and catalog: resolution.
+    const isolated = validateClassicPageWorkspaceDependencies(root, 'order-holds')
+    expect(isolated.ok).toBe(false)
+    expect(isolated.missingWorkspacePackages).toEqual(
+      expect.arrayContaining([
+        '@tamesystems/rondo-host',
+        '@tamesystems/rondo-stacks',
+        '@tamesystems/rondo-ui',
+        '@tamesystems/rondo-packager',
+      ]),
+    )
+    expect(isolated.missingCatalogEntries).toEqual(expect.arrayContaining(['remix', 'vite-plus']))
+    expect(isolated.errors.join(' ')).toMatch(/pnpm-workspace\.yaml/i)
+
+    // Inside a workspace backed by the real repo's pnpm-workspace.yaml and packages/, validation passes.
+    symlinkSync(join(REPO_ROOT, 'pnpm-workspace.yaml'), join(root, 'pnpm-workspace.yaml'), 'file')
+    symlinkSync(join(REPO_ROOT, 'packages'), join(root, 'packages'), 'dir')
+    const inWorkspace = validateClassicPageWorkspaceDependencies(root, 'order-holds')
+    expect(inWorkspace.ok).toBe(true)
+    expect(inWorkspace.missingWorkspacePackages).toEqual([])
+    expect(inWorkspace.missingCatalogEntries).toEqual([])
+    expect(inWorkspace.errors).toEqual([])
+  })
+
+  it('reports specific missing workspace packages and catalog entries when pnpm-workspace.yaml is incomplete', () => {
+    const root = mkdtempSync(join(tmpdir(), 'e1-eject-ws-'))
+    dirs.push(root)
+    ejectStack({ root, slug: 'order-holds', spec: HELD_ORDERS_STACK })
+    writeFileSync(
+      join(root, 'pnpm-workspace.yaml'),
+      'packages:\n  - packages/*\ncatalog:\n  remix: 3.4.0\n',
+      'utf8',
+    )
+    const result = validateClassicPageWorkspaceDependencies(root, 'order-holds')
+    expect(result.ok).toBe(false)
+    expect(result.missingCatalogEntries).toEqual(['vite-plus'])
+    expect(result.missingWorkspacePackages).toContain('@tamesystems/rondo-stacks')
+    expect(result.errors.join('\n')).toContain('apps/*')
+    expect(result.errors.join('\n')).toContain('vite-plus')
   })
 
   it('refuses to eject a Stack that fails safety preflight checks', () => {
