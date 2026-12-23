@@ -3,7 +3,7 @@
 Forward-looking plan for **Rondo (`e1-pages`)** — the standalone, HyperCard-style **JD Edwards EnterpriseOne App Builder & Orchestrator Workbench** targeting Classic Pages (`e1`), Rugged Handhelds (`android` / `ios`), and Ignition 8.3 Perspective HMIs (`ignition`).
 
 > Completed work lives in git history. For current architecture, invariants, design rubric, and workflows, see:
-> [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`ECOSYSTEM_PACKAGES.md`](./ECOSYSTEM_PACKAGES.md) · [`DESIGN.md`](./DESIGN.md) · [`TESTING.md`](./TESTING.md) · [`BA_WORKFLOWS.md`](./BA_WORKFLOWS.md) · [`IGNITION_SETUP.md`](./IGNITION_SETUP.md)
+> [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`PILOT_READINESS_PLAN.md`](./PILOT_READINESS_PLAN.md) · [`ECOSYSTEM_PACKAGES.md`](./ECOSYSTEM_PACKAGES.md) · [`DESIGN.md`](./DESIGN.md) · [`TESTING.md`](./TESTING.md) · [`BA_WORKFLOWS.md`](./BA_WORKFLOWS.md) · [`IGNITION_SETUP.md`](./IGNITION_SETUP.md)
 
 ## North Star: The 5-Level Gentle Slope
 
@@ -17,6 +17,7 @@ Forward-looking plan for **Rondo (`e1-pages`)** — the standalone, HyperCard-st
 
 ## Up Next
 
+- [ ] **Pilot Readiness & Core-Wedge Closure ([`PILOT_READINESS_PLAN.md`](./PILOT_READINESS_PLAN.md) — Top Engineering Priority):** Close the P0/P1 product, deployment, L1 whole-catalog, L2/L4 safety, and Studio UI gaps identified by the Dec 2026 code & UI audit (`PR-1` Mode B ZIP/UBE/eject fixes → `PR-2` L1 all-19-family inventory, honest parsers, BSFN lineage, bidirectional env-compare, live CLI/MCP → `PR-3` unified PY/PD policy, durable lifecycle writes, business-level mutation confirmation, IndexedDB blobs, Ignition tag-quality enforcement → `PR-4` Studio & modal Fable 5.2 polish).
 - [ ] **Lighthouse BA Field Validation:** Run the 8 Gherkin workflows in [`docs/BA_WORKFLOWS.md`](./BA_WORKFLOWS.md) (`apps/studio/app/stacks/lighthouse-templates.ts`) with customer BAs against their target orchestrations and capture real-world ergonomics/usability feedback (in-card `tabs` with `countExpr`, multi-mode `searchModes`, grouped `groupHeader` totals/actions, and host `operatingContext` / `$user.branchPlant` shipped in `v0.4.0`).
 - [ ] **Least-Privilege BA Fixtures (`check:jde-drift`):** Capture live non-`SYSADMIN` BA role fixtures on `JDV920` (`F0005` UDC, `F9210`/`F9200` DD alias, and `F9860`/UDO View Security behavior) under `fixtures/jde/` to lock real restricted-role shapes against the shipped Studio live JDE metadata façade (`createStudioJdeMetadataFacade`).
 - [ ] **Physical Handheld Hardware Sign-Off:** Run `expo prebuild` and release APK/IPA smoke checks on physical Zebra TC52 / Honeywell CT45 scanners and iPad hardware (DataWedge/Honeywell intent wedge, camera reticle + torch, ZPL TCP/BT printing, audio chimes, and high-contrast sunlight legibility).
