@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test'
+import { installTestWebLocks } from './test/web-locks.ts'
 
 import {
   createOfflineStudioClient,
@@ -191,11 +192,16 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
   const roots: { dispose(): void }[] = []
   const originalInnerWidth = window.innerWidth
 
+  let restoreLocks: (() => void) | undefined
+
   beforeEach(() => {
+    restoreLocks = installTestWebLocks()
     Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true, writable: true })
   })
 
   afterEach(() => {
+    restoreLocks?.()
+    restoreLocks = undefined
     for (const r of roots.splice(0)) {
       r.dispose()
     }

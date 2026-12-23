@@ -819,4 +819,42 @@ describe('createCasKeyValueJournalStore', () => {
     expect(isAttemptConflictError(caughtErr)).toBe(false)
     expect((caughtErr as Error).cause).toBe(lostCause)
   })
+
+  it('fails closed with CheckpointWriteError when a strict CAS store lock resolver loses its lock manager', async () => {
+    const { storage } = createInMemoryCasStorage()
+    let available = false
+    const locks: KeyValueLockManagerLike = {
+      request: async (name, _opts, callback) => await callback({ name }),
+    }
+    const store = createCasKeyValueJournalStore({
+      storage,
+      locks: () => (available ? locks : undefined),
+      lockPrefix: 'cas.strict-locks.',
+      durability: 'strict',
+    })
+    await expect(
+      store.claim({
+        scopeKey: 'cas:no-locks',
+        attemptId: 'att-1',
+        nextRevision: 'rev-1',
+        payload: { x: 1 },
+        stepIndex: 0,
+        steps: [],
+        nowMs: 1000,
+      }),
+    ).rejects.toSatisfy(isCheckpointWriteError)
+    expect(await storage.get('cas:no-locks')).toBeNull()
+
+    available = true
+    const claimed = await store.claim({
+      scopeKey: 'cas:no-locks',
+      attemptId: 'att-1',
+      nextRevision: 'rev-1',
+      payload: { x: 1 },
+      stepIndex: 0,
+      steps: [],
+      nowMs: 1000,
+    })
+    expect(claimed.status).toBe('pending')
+  })
 })

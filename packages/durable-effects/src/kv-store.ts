@@ -571,6 +571,12 @@ export function createCasKeyValueJournalStore(
           return work(extractDispatchLockFence(lock, lockName))
         })
       }
+      if (options.locks !== undefined && durability === 'strict') {
+        throw new CheckpointWriteError(
+          `Cross-tab lock manager is unavailable for strict CAS scope "${scopeKey}".`,
+          { scopeKey },
+        )
+      }
       return work(undefined)
     })
   }

@@ -5,8 +5,8 @@ import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import {
   listUnresolvedStudioClaims,
   reconcileStudioDurableClaim,
-  resolveStudioDurableJournalStore,
 } from '@tamesystems/rondo-stacks/core'
+import { createMemoryJournalStore } from '@tamesystems/rondo-stacks/testing'
 
 import {
   admitLiveExecution,
@@ -323,82 +323,50 @@ describe('Studio live debug protocol', () => {
   })
 
   it('persists uncertain live debug claims in the CAS journal and blocks retries until reconciled', async () => {
-    const map = new Map<string, string>()
-    const fakeLs = {
-      get length() {
-        return map.size
-      },
-      key: (i: number) => [...map.keys()][i] ?? null,
-      getItem: (k: string) => map.get(k) ?? null,
-      setItem: (k: string, v: string) => void map.set(k, v),
-      removeItem: (k: string) => void map.delete(k),
+    const admission = await admit()
+    const session = {
+      endpoint,
+      environment: 'JDV920',
+      username: 'JDE',
+      role: '*ALL',
+      token: 't1',
     }
-    const prev = (globalThis as Record<string, unknown>)['localStorage']
-    ;(globalThis as Record<string, unknown>)['localStorage'] = fakeLs
-    try {
-      const admission = await admit()
-      const session = {
-        endpoint,
-        environment: 'JDV920',
-        username: 'JDE',
-        role: '*ALL',
-        token: 't1',
-      }
-      const ticketGuard = createLiveDebugTicketGuard(admission.enterpriseOne, admission.ticket, {
-        isTicketStillValid: () => true,
-      })
-      const journalStore = resolveStudioDurableJournalStore()!
-      let calls = 0
-      const controller = createDurableLiveDebugController(
-        { doc, stepIndex },
-        {
-          session,
-          ticketGuard,
-          journalStore,
-          fetch: async () => {
-            calls += 1
-            return Response.json({ jde__debugError: 'Ambiguous failure' })
-          },
+    const ticketGuard = createLiveDebugTicketGuard(admission.enterpriseOne, admission.ticket, {
+      isTicketStillValid: () => true,
+    })
+    const journalStore = createMemoryJournalStore({ durability: 'strict' })
+    let calls = 0
+    const controller = createDurableLiveDebugController(
+      { doc, stepIndex },
+      {
+        session,
+        ticketGuard,
+        journalStore,
+        fetch: async () => {
+          calls += 1
+          return Response.json({ jde__debugError: 'Ambiguous failure' })
         },
-      )
-      await expect(controller.start(payload)).rejects.toThrow(/Check JD Edwards before retrying/)
-      expect(calls).toBe(1)
-      const unresolved = await listUnresolvedStudioClaims(journalStore)
-      expect(unresolved).toHaveLength(1)
-      await expect(controller.start(payload)).rejects.toThrow(/still unconfirmed/)
-      expect(calls).toBe(1)
-      expect(
-        await reconcileStudioDurableClaim({
-          store: journalStore,
-          scopeKey: unresolved[0]!.scopeKey,
-          verdict: 'absent',
-          message: 'Verified absent',
-        }),
-      ).toBe(true)
-      expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
-    } finally {
-      ;(globalThis as Record<string, unknown>)['localStorage'] = prev
-    }
+      },
+    )
+    await expect(controller.start(payload)).rejects.toThrow(/Check JD Edwards before retrying/)
+    expect(calls).toBe(1)
+    const unresolved = await listUnresolvedStudioClaims(journalStore)
+    expect(unresolved).toHaveLength(1)
+    await expect(controller.start(payload)).rejects.toThrow(/still unconfirmed/)
+    expect(calls).toBe(1)
+    expect(
+      await reconcileStudioDurableClaim({
+        store: journalStore,
+        scopeKey: unresolved[0]!.scopeKey,
+        verdict: 'absent',
+        message: 'Verified absent',
+      }),
+    ).toBe(true)
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
   })
 
   function createStrictStudioJournalStore() {
-    const map = new Map<string, string>()
-    const fakeLs = {
-      get length() {
-        return map.size
-      },
-      key: (i: number) => [...map.keys()][i] ?? null,
-      getItem: (k: string) => map.get(k) ?? null,
-      setItem: (k: string, v: string) => void map.set(k, v),
-      removeItem: (k: string) => void map.delete(k),
-    }
-    const prev = (globalThis as Record<string, unknown>)['localStorage']
-    ;(globalThis as Record<string, unknown>)['localStorage'] = fakeLs
-    try {
-      return resolveStudioDurableJournalStore()!
-    } finally {
-      ;(globalThis as Record<string, unknown>)['localStorage'] = prev
-    }
+    return createMemoryJournalStore({ durability: 'strict' })
   }
 
   it.each(['start', 'stepNext', 'continueToBreakpoint', 'stop'] as const)(

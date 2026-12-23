@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { createRoot, type Handle } from 'remix/component'
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+import { installTestWebLocks } from './test/web-locks.ts'
 
 import { FlowCanvas } from './FlowCanvas.tsx'
 import {
@@ -174,7 +175,13 @@ function setViewportWidth(width: number): void {
   })
 }
 
+let restoreLocks: (() => void) | undefined
+beforeEach(() => {
+  restoreLocks = installTestWebLocks()
+})
 afterEach(() => {
+  restoreLocks?.()
+  restoreLocks = undefined
   for (const root of roots.splice(0)) {
     root.dispose()
   }

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test'
+import { installTestWebLocks } from './test/web-locks.ts'
 
 import {
   createOfflineStudioClient,
@@ -26,7 +27,13 @@ function rulesFor(el: Element): string {
 }
 
 let root: ReturnType<typeof createRoot> | undefined
+let restoreLocks: (() => void) | undefined
+beforeEach(() => {
+  restoreLocks = installTestWebLocks()
+})
 afterEach(() => {
+  restoreLocks?.()
+  restoreLocks = undefined
   root?.dispose()
   root = undefined
   document.body.replaceChildren()

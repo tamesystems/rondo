@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+import { installTestWebLocks } from './test/web-locks.ts'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createMemoryCasKv } from '@tamesystems/rondo-stacks/testing'
@@ -165,8 +166,15 @@ function makeSingleUdo(
 describe('OrchestratorStudio ConnectionScope and live read-only writer safety', () => {
   const roots: { dispose(): void }[] = []
   const originalInnerWidth = window.innerWidth
+  let restoreLocks: (() => void) | undefined
+
+  beforeEach(() => {
+    restoreLocks = installTestWebLocks()
+  })
 
   afterEach(() => {
+    restoreLocks?.()
+    restoreLocks = undefined
     for (const r of roots.splice(0)) {
       r.dispose()
     }

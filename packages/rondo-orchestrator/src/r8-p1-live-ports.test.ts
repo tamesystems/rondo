@@ -4,10 +4,12 @@ import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import {
   dispatchPreparedMutation,
   listUnresolvedStudioClaims,
-  resolveStudioDurableJournalStore,
   type JournalStore,
 } from '@tamesystems/rondo-stacks/core'
-import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
+import {
+  createMemoryJournalStore,
+  createMemoryStackRuntimeEnv,
+} from '@tamesystems/rondo-stacks/testing'
 
 import {
   admitLiveExecution,
@@ -71,31 +73,7 @@ const readOnlyResolved = new Map<string, Readonly<Record<string, unknown>>>([
 ])
 
 function createStrictStudioJournalStore(): JournalStore {
-  const map = new Map<string, string>()
-  const fakeLs = {
-    get length() {
-      return map.size
-    },
-    key: (i: number) => [...map.keys()][i] ?? null,
-    getItem: (k: string) => map.get(k) ?? null,
-    setItem: (k: string, v: string) => void map.set(k, v),
-    removeItem: (k: string) => void map.delete(k),
-  }
-  const g = globalThis as Record<string, unknown>
-  const prevLs = g['localStorage']
-  const prevIdb = g['indexedDB']
-  g['indexedDB'] = undefined
-  g['localStorage'] = fakeLs
-  try {
-    const store = resolveStudioDurableJournalStore()
-    if (!store) {
-      throw new Error('Expected strict Studio JournalStore from in-memory localStorage adapter')
-    }
-    return store
-  } finally {
-    g['localStorage'] = prevLs
-    g['indexedDB'] = prevIdb
-  }
+  return createMemoryJournalStore({ durability: 'strict' })
 }
 
 async function withoutDurableBrowserStorage<T>(fn: () => Promise<T>): Promise<T> {

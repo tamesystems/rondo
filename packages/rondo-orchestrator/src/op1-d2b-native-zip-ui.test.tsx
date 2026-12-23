@@ -13,6 +13,7 @@ import {
   type StudioWriteClient,
 } from './index.ts'
 import { openWorkbenchDoc } from './workbench-doc.ts'
+import { installTestWebLocks } from './test/web-locks.ts'
 
 CSSStyleSheet.prototype.insertRule = () => 0
 const bytes = new Uint8Array([80, 75, 3, 4])
@@ -21,12 +22,16 @@ const upload = 'Upload Studio ZIP'
 const commit = 'Import selected files'
 let root: ReturnType<typeof createRoot>
 let container: HTMLElement
+let restoreLocks: (() => void) | undefined
 beforeEach(() => {
+  restoreLocks = installTestWebLocks()
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
 })
 afterEach(() => {
+  restoreLocks?.()
+  restoreLocks = undefined
   root.dispose()
   container.remove()
   vi.restoreAllMocks()

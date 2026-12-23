@@ -30,6 +30,7 @@ import {
   type ComponentWorkbenchDoc,
 } from './workbench-doc.ts'
 import type { WorkflowCatalogEntry } from './workflow-editor-model.ts'
+import { installTestWebLocks } from './test/web-locks.ts'
 
 // happy-dom cannot parse `@layer` rules inserted by Remix `css()`.
 CSSStyleSheet.prototype.insertRule = () => 0
@@ -267,11 +268,16 @@ function PanelHarness(handle: Handle<PanelHarnessProps>) {
 describe('op2-a4-panel-cutover', () => {
   const originalInnerWidth = window.innerWidth
 
+  let restoreLocks: (() => void) | undefined
+
   beforeEach(() => {
+    restoreLocks = installTestWebLocks()
     Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true, writable: true })
   })
 
   afterEach(() => {
+    restoreLocks?.()
+    restoreLocks = undefined
     for (const { root, container } of mounted.splice(0)) {
       root.dispose()
       container.remove()

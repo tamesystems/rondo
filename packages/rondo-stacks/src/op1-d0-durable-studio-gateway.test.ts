@@ -281,12 +281,68 @@ describe('Studio durable write gateway', () => {
       key: (index: number) => [...backing.keys()][index] ?? null,
     }
     const previousStorage = (globalThis as { localStorage?: unknown }).localStorage
+    const nav = globalThis.navigator as unknown as Record<string, unknown>
+    const previousLocks = Object.getOwnPropertyDescriptor(nav, 'locks')
     Object.defineProperty(globalThis, 'localStorage', {
       value: fakeStorage,
       configurable: true,
       writable: true,
     })
     try {
+      // Without IndexedDB and without Web Locks, plain localStorage must fail closed (never strict).
+      Object.defineProperty(nav, 'locks', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      })
+      expect(gateway.resolveStudioDurableJournalStore()).toBeUndefined()
+      const unfencedTransports = ports()
+      await expect(
+        gateway.runStudioDurableIntent({
+          intent: step,
+          scopeKey: 'lost-debug-unfenced',
+          transports: unfencedTransports,
+        }),
+      ).rejects.toThrow(JdeConfigurationError)
+      expect(unfencedTransports.studioDebug.dispatchStep).not.toHaveBeenCalled()
+
+      // With Web Locks present, localStorage CAS serializes cross-tab access and blocks replay.
+      const lockNames: string[] = []
+      const activeLocks = new Set<string>()
+      const chains = new Map<string, Promise<void>>()
+      Object.defineProperty(nav, 'locks', {
+        value: {
+          async request<T>(
+            name: string,
+            options: { readonly ifAvailable?: boolean | undefined },
+            callback: (lock: unknown) => T | Promise<T>,
+          ): Promise<T> {
+            lockNames.push(name)
+            if (options.ifAvailable === true && activeLocks.has(name)) {
+              return await callback(null)
+            }
+            const prev = chains.get(name) ?? Promise.resolve()
+            const next = prev.then(async () => {
+              activeLocks.add(name)
+              try {
+                return await callback({ name })
+              } finally {
+                activeLocks.delete(name)
+              }
+            })
+            const settled = next.then(
+              () => undefined,
+              () => undefined,
+            )
+            chains.set(name, settled)
+            return await next
+          },
+        },
+        configurable: true,
+        writable: true,
+      })
+      const resolvedStore = gateway.resolveStudioDurableJournalStore()
+      expect(resolvedStore?.durability).toBe('strict')
       for (const journalStore of [createMemoryJournalStore(), undefined]) {
         const transports = ports()
         const error = new OutcomeUnknownError('Lost the debug reply')
@@ -299,12 +355,33 @@ describe('Studio durable write gateway', () => {
         await expect(gateway.runStudioDurableIntent(options)).rejects.toThrow(AttemptConflictError)
         expect(transports.studioDebug.dispatchStep).toHaveBeenCalledOnce()
       }
+      expect(lockNames.length).toBeGreaterThan(0)
+
+      // If Web Locks disappear after store acquisition, writes fail closed with CheckpointWriteError.
+      Object.defineProperty(nav, 'locks', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      })
+      await expect(
+        gateway.runStudioDurableIntent({
+          intent: step,
+          scopeKey: 'lost-debug-locks-gone',
+          journalStore: resolvedStore,
+          transports: ports(),
+        }),
+      ).rejects.toThrow(CheckpointWriteError)
     } finally {
       Object.defineProperty(globalThis, 'localStorage', {
         value: previousStorage,
         configurable: true,
         writable: true,
       })
+      if (previousLocks) {
+        Object.defineProperty(nav, 'locks', previousLocks)
+      } else {
+        delete nav['locks']
+      }
     }
   })
 

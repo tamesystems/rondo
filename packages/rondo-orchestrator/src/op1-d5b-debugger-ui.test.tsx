@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, expect, it, vi } from 'vite-plus/test'
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 
 import * as gateway from '@tamesystems/rondo-stacks/core'
+import { installTestWebLocks } from './test/web-locks.ts'
 
 import {
   createOfflineStudioClient,
@@ -13,7 +14,13 @@ import { renderDebuggerControlsBar } from './OperationsAndDebugPanels.tsx'
 
 CSSStyleSheet.prototype.insertRule = () => 0
 const roots: { dispose(): void }[] = []
+let restoreLocks: (() => void) | undefined
+beforeEach(() => {
+  restoreLocks = installTestWebLocks()
+})
 afterEach(() => {
+  restoreLocks?.()
+  restoreLocks = undefined
   for (const root of roots.splice(0)) {
     root.dispose()
   }

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { SAMPLE_STACKS, type CasKv, type StackSpec } from '@tamesystems/rondo-stacks/core'
 import { createMemoryCasKv } from '@tamesystems/rondo-stacks/testing'
+import { installTestWebLocks } from './test/web-locks.ts'
 
 import {
   buildScopedDraftStorageKey,
@@ -130,11 +131,16 @@ describe('<OrchestratorStudio />', () => {
   const roots: { dispose(): void }[] = []
   const originalInnerWidth = window.innerWidth
 
+  let restoreLocks: (() => void) | undefined
+
   beforeEach(() => {
+    restoreLocks = installTestWebLocks()
     Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true, writable: true })
   })
 
   afterEach(() => {
+    restoreLocks?.()
+    restoreLocks = undefined
     for (const r of roots.splice(0)) {
       r.dispose()
     }
@@ -1922,8 +1928,15 @@ describe('Impact map in Orchestrator Studio', () => {
 
 describe('OrchestratorStudio CAS draft persistence', () => {
   const roots: { dispose(): void }[] = []
+  let restoreLocks: (() => void) | undefined
+
+  beforeEach(() => {
+    restoreLocks = installTestWebLocks()
+  })
 
   afterEach(() => {
+    restoreLocks?.()
+    restoreLocks = undefined
     for (const root of roots.splice(0)) {
       root.dispose()
     }

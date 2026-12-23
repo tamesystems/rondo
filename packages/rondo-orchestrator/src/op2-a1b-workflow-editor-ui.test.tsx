@@ -3,11 +3,12 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { createRoot, type Handle, type RemixNode } from 'remix/component'
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { OutcomeUnknownError } from '@tamesystems/rondo-host'
 import * as gateway from '@tamesystems/rondo-stacks/core'
 import { requestRender } from '@tamesystems/rondo-ui'
+import { installTestWebLocks } from './test/web-locks.ts'
 
 import { applyWirePatches, readWirePath, type WirePatch } from './graph-ir.ts'
 import {
@@ -193,12 +194,19 @@ function mount(node: RemixNode): {
   }
 }
 
+let restoreLocks: (() => void) | undefined
+beforeEach(() => {
+  restoreLocks = installTestWebLocks()
+})
 afterEach(() => {
+  restoreLocks?.()
+  restoreLocks = undefined
   for (const { root, container } of mounted.splice(0)) {
     root.dispose()
     container.remove()
   }
   document.body.replaceChildren()
+  localStorage.clear()
   vi.restoreAllMocks()
 })
 

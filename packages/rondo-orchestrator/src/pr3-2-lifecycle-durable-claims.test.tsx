@@ -22,6 +22,7 @@ import {
   pushWorkbenchPatches,
   toLifecycleEnvelope,
 } from './workbench-doc.ts'
+import { installTestWebLocks } from './test/web-locks.ts'
 
 CSSStyleSheet.prototype.insertRule = () => 0
 
@@ -57,12 +58,16 @@ const save = cases[2]
 
 let root: ReturnType<typeof createRoot>
 let container: HTMLElement
+let restoreLocks: (() => void) | undefined
 beforeEach(() => {
+  restoreLocks = installTestWebLocks()
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
 })
 afterEach(() => {
+  restoreLocks?.()
+  restoreLocks = undefined
   root.dispose()
   container.remove()
   localStorage.clear()

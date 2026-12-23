@@ -4,27 +4,11 @@ import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import {
   listUnresolvedStudioClaims,
   reconcileStudioDurableClaim,
-  resolveStudioDurableJournalStore,
 } from '@tamesystems/rondo-stacks/core'
+import { createMemoryJournalStore } from '@tamesystems/rondo-stacks/testing'
 
 function createStrictStudioJournalStore() {
-  const map = new Map<string, string>()
-  const fakeLs = {
-    get length() {
-      return map.size
-    },
-    key: (i: number) => [...map.keys()][i] ?? null,
-    getItem: (k: string) => map.get(k) ?? null,
-    setItem: (k: string, v: string) => void map.set(k, v),
-    removeItem: (k: string) => void map.delete(k),
-  }
-  const prev = (globalThis as Record<string, unknown>)['localStorage']
-  ;(globalThis as Record<string, unknown>)['localStorage'] = fakeLs
-  try {
-    return resolveStudioDurableJournalStore()!
-  } finally {
-    ;(globalThis as Record<string, unknown>)['localStorage'] = prev
-  }
+  return createMemoryJournalStore({ durability: 'strict' })
 }
 
 import {

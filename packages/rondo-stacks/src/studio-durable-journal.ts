@@ -6,6 +6,7 @@ import {
   type JournalReader,
   type JournalRecord,
   type JournalStore,
+  type KeyValueLockManagerLike,
 } from '@tamesystems/durable-effects'
 
 import { createBrowserJournalStore } from './mutation-checkpoint-journal.ts'
@@ -69,6 +70,13 @@ function readCasEntry(storage: StorageLike, fullKey: string, key: string): CasKe
   return { key, value: p.value, revision: p.revision }
 }
 
+function resolveWebLocks(): KeyValueLockManagerLike | undefined {
+  const nav = (globalThis as Readonly<Record<string, unknown>>)['navigator'] as
+    | { readonly locks?: KeyValueLockManagerLike | undefined }
+    | undefined
+  return typeof nav?.locks?.request === 'function' ? nav.locks : undefined
+}
+
 function createLocalStorageCasJournalStore(storage: StorageLike): JournalStore {
   const cached = localStorageJournalCache.get(storage)
   if (cached !== undefined) {
@@ -76,6 +84,8 @@ function createLocalStorageCasJournalStore(storage: StorageLike): JournalStore {
   }
   const store = createCasKeyValueJournalStore({
     durability: 'strict',
+    locks: () => resolveWebLocks(),
+    lockPrefix: 'e1.studio.cas-journal.v1.',
     storage: {
       get: async (key) => readCasEntry(storage, STUDIO_STORAGE_PREFIX + key, key),
       async list(prefix) {
@@ -113,7 +123,7 @@ function createLocalStorageCasJournalStore(storage: StorageLike): JournalStore {
   return store
 }
 
-/** Resolves a persistent CAS `JournalStore` (IndexedDB or localStorage CAS). Never ephemeral Map. */
+/** Resolves a persistent cross-tab CAS `JournalStore` (IndexedDB or Web-Locks-fenced localStorage). Never ephemeral Map or unfenced localStorage. */
 export function resolveStudioDurableJournalStore(
   provided?: JournalStore,
 ): JournalStore | undefined {
@@ -123,6 +133,9 @@ export function resolveStudioDurableJournalStore(
   const idb = createBrowserJournalStore('studio-mutations')
   if (idb !== undefined) {
     return idb
+  }
+  if (resolveWebLocks() === undefined) {
+    return undefined
   }
   const ls = (globalThis as Readonly<Record<string, unknown>>)['localStorage'] as
     | StorageLike

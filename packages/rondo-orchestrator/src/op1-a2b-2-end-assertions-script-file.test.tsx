@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+import { installTestWebLocks } from './test/web-locks.ts'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
@@ -19,7 +20,13 @@ import { OrchestratorStudio } from './OrchestratorStudio.tsx'
 CSSStyleSheet.prototype.insertRule = () => 0
 
 let root: ReturnType<typeof createRoot> | undefined
+let restoreLocks: (() => void) | undefined
+beforeEach(() => {
+  restoreLocks = installTestWebLocks()
+})
 afterEach(() => {
+  restoreLocks?.()
+  restoreLocks = undefined
   root?.dispose()
   root = undefined
   document.body.replaceChildren()

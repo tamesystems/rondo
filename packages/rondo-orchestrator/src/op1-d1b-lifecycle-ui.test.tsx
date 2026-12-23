@@ -11,6 +11,7 @@ import {
 import type { StudioReadClient } from './studio-client.ts'
 import type { UdoActionSecurity, UdoLifecycleState } from './udo-catalog.ts'
 import { openWorkbenchDoc } from './workbench-doc.ts'
+import { installTestWebLocks } from './test/web-locks.ts'
 
 CSSStyleSheet.prototype.insertRule = () => 0
 const id = 'ORCH_260101001'
@@ -24,13 +25,17 @@ const security = {
 const labels = ['Reserve', 'Save to Studio', 'Unreserve', 'Save as a copy', 'Request Publication']
 let root: ReturnType<typeof createRoot>
 let container: HTMLElement
+let restoreLocks: (() => void) | undefined
 beforeEach(() => {
+  restoreLocks = installTestWebLocks()
   Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true })
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
 })
 afterEach(() => {
+  restoreLocks?.()
+  restoreLocks = undefined
   root.dispose()
   container.remove()
   localStorage.clear()
