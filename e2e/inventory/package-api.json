@@ -3,8 +3,8 @@
   "summary": {
     "packages": 10,
     "entryPoints": 39,
-    "total": 1436,
-    "runtime": 465,
+    "total": 1437,
+    "runtime": 466,
     "type": 971
   },
   "packages": [
@@ -391,7 +391,7 @@
       "typesPath": "./dist/studio.d.mts",
       "defaultPath": "./dist/studio.mjs",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md",
-      "runtimeCount": 31,
+      "runtimeCount": 32,
       "typeCount": 72
     },
     {
@@ -13702,6 +13702,17 @@
       "subpath": "./studio",
       "specifier": "@tamesystems/jde-orchestrator/studio",
       "name": "isAllowedStudioWritePath",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/studio#isLiveExecutionAllowedEnvironment",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./studio",
+      "specifier": "@tamesystems/jde-orchestrator/studio",
+      "name": "isLiveExecutionAllowedEnvironment",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"

@@ -1674,6 +1674,7 @@ export {
   createStudioWriteClient,
   isAllowedStudioExecutePath,
   isAllowedStudioWritePath,
+  isLiveExecutionAllowedEnvironment,
   isWriteAllowedEnvironment,
   reconcileAmbiguousStudioWrite,
   STUDIO_EXECUTE_ROUTE_PREFIXES,

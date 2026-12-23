@@ -101,8 +101,10 @@ export function isAllowedStudioExecutePath(path: string): boolean {
 export interface StudioWritePolicy {
   /** Regex matching environments where authoring writes are permitted. Defaults to DV/DEV/SANDBOX. */
   readonly allowedEnvironmentPattern?: RegExp | undefined
-  /** Explicit admin override permitting writes to non-DV environments (default: false). */
+  /** Explicit admin override permitting authoring writes to non-DV environments (default: false). Never unlocks live execution, debugging, or scheduler mutations. */
   readonly allowNonDevEnvironments?: boolean | undefined
+  /** Explicit allowlist of non-DV environments (case-insensitive exact match) permitted for live execution, step debugging, and scheduler mutations. */
+  readonly allowLiveExecutionEnvironments?: readonly string[] | undefined
 }
 
 const DEFAULT_DV_ENV_RE = /^(?:J?DV|DEV|SANDBOX)/i
@@ -125,6 +127,38 @@ export function isWriteAllowedEnvironment(
   }
   const pattern = new RegExp(policy.allowedEnvironmentPattern ?? DEFAULT_DV_ENV_RE)
   return pattern.test(environment.trim())
+}
+
+/**
+ * Returns `true` when live execution, step debugging, or scheduler mutations are permitted for
+ * `environment` under `policy`. Authoring overrides (`allowNonDevEnvironments`) never unlock live
+ * execution; non-DV environments require an explicit match in `allowLiveExecutionEnvironments`.
+ *
+ * @public
+ */
+export function isLiveExecutionAllowedEnvironment(
+  environment: string,
+  policy: StudioWritePolicy = {},
+): boolean {
+  const trimmed = environment.trim()
+  if (!trimmed) {
+    return false
+  }
+  const allowed = policy.allowLiveExecutionEnvironments
+  if (Array.isArray(allowed) && allowed.length > 0) {
+    const upper = trimmed.toUpperCase()
+    if (
+      allowed.some((entry) => typeof entry === 'string' && entry.trim().toUpperCase() === upper)
+    ) {
+      return true
+    }
+  }
+  if (!DEFAULT_DV_ENV_RE.test(trimmed)) {
+    return false
+  }
+  return policy.allowedEnvironmentPattern === undefined
+    ? true
+    : new RegExp(policy.allowedEnvironmentPattern).test(trimmed)
 }
 
 /**

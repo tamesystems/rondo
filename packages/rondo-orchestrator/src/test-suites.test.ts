@@ -289,16 +289,37 @@ describe.each(['JPY920', 'JPD920'])('protected environment %s', (environment) =>
     user: { ...user, environment },
     targetIdentity: hostOrigin,
   }
-  const policy = { allowNonDevEnvironments: true }
+  const policy = { allowLiveExecutionEnvironments: [environment] }
   const target = { ...targetFor(mutatingDoc), environment, catalogEnvironment: environment }
   const request = { doc: mutatingDoc, target, payload: {} }
 
-  it('blocks confirmed writes and unresolved risk before admission', async () => {
+  it('blocks confirmed writes and unresolved risk before admission even when authoring allowNonDevEnvironments is enabled', async () => {
     for (const doc of [mutatingDoc, readOnlyDoc]) {
       const binding = { ...targetFor(doc), environment, catalogEnvironment: environment }
       const decision = evaluateExecutionPreflight(doc, binding)
       expect(decision.status).toBe('blocked')
       expect(decision.reasons.join(' ')).toContain('protected environment ' + environment)
+      expect(
+        evaluateExecutionPreflight(doc, binding, undefined, undefined, {
+          allowNonDevEnvironments: true,
+        }).status,
+      ).toBe('blocked')
+      expect(
+        await admitLiveExecution(
+          { enterpriseOne },
+          { doc, target: binding, payload: {}, policy: { allowNonDevEnvironments: true } },
+        ),
+      ).toMatchObject({
+        status: 'blocked',
+        reasons: decision.reasons,
+      })
+      if (environment === 'JPD920') {
+        expect(
+          evaluateExecutionPreflight(doc, binding, undefined, undefined, {
+            allowLiveExecutionEnvironments: ['JPY920'],
+          }).status,
+        ).toBe('blocked')
+      }
       expect(
         await admitLiveExecution({ enterpriseOne }, { doc, target: binding, payload: {} }),
       ).toMatchObject({
@@ -308,17 +329,20 @@ describe.each(['JPY920', 'JPD920'])('protected environment %s', (environment) =>
     }
   })
 
-  it('refuses a confirmed suite without invoking AIS', async () => {
-    const report = await runOrchestrationTestSuite({
-      mode: 'live',
-      doc: mutatingDoc,
-      enterpriseOne,
-      liveGuard: target,
-      cases: [{ id: 'write', name: 'Write', payload: {}, ruleOverrides: {}, assertions: [] }],
-      journalStore: createStrictStudioJournalStore(),
-    })
-    expect(fake.calls).toHaveLength(0)
-    expect(report.blockReason).toContain('protected environment ' + environment)
+  it('refuses a confirmed suite without invoking AIS even with authoring allowNonDevEnvironments', async () => {
+    for (const suitePolicy of [undefined, { allowNonDevEnvironments: true }]) {
+      const report = await runOrchestrationTestSuite({
+        mode: 'live',
+        doc: mutatingDoc,
+        enterpriseOne,
+        liveGuard: target,
+        policy: suitePolicy,
+        cases: [{ id: 'write', name: 'Write', payload: {}, ruleOverrides: {}, assertions: [] }],
+        journalStore: createStrictStudioJournalStore(),
+      })
+      expect(fake.calls).toHaveLength(0)
+      expect(report.blockReason).toContain('protected environment ' + environment)
+    }
   })
 
   it('retains confirmation and invalidates the review on policy revocation', async () => {

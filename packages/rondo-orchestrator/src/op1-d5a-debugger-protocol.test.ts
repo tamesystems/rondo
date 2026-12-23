@@ -51,7 +51,9 @@ async function admit(environment = 'JDV920', suite = false) {
     { enterpriseOne, discoveredOrchestrations },
     {
       doc,
-      policy: { allowNonDevEnvironments: environment === 'JPD920' },
+      policy: {
+        allowLiveExecutionEnvironments: environment === 'JPD920' ? ['JPD920'] : undefined,
+      },
       target: {
         omwObjectName: doc.omwObjectName,
         orchestrationName: doc.name,
@@ -118,7 +120,14 @@ describe('Studio live debug protocol', () => {
   it('blocks production tickets and rechecks environment policy before dispatch', async () => {
     const { enterpriseOne, ticket } = await admit('JPD920')
     expect(() =>
-      createLiveDebugTicketGuard(enterpriseOne, ticket, { isTicketStillValid: () => true }),
+      createLiveDebugTicketGuard(enterpriseOne, ticket, {
+        isTicketStillValid: () => true,
+        policy: { allowNonDevEnvironments: true },
+      }),
+    ).toThrow(/blocked in "JPD920"/)
+    const pd2 = await admit('JPD920')
+    expect(() =>
+      createLiveDebugTicketGuard(pd2.enterpriseOne, pd2.ticket, { isTicketStillValid: () => true }),
     ).toThrow(/blocked in "JPD920"/)
     const dv = await admit()
     const policy = { allowedEnvironmentPattern: /DV/ }

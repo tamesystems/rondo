@@ -220,6 +220,9 @@ export function isAllowedStudioReadPath(path: string): boolean;
 export function isAllowedStudioWritePath(path: string): boolean;
 
 // @public
+export function isLiveExecutionAllowedEnvironment(environment: string, policy?: StudioWritePolicy): boolean;
+
+// @public
 export function isWriteAllowedEnvironment(environment: string, policy?: StudioWritePolicy): boolean;
 
 // @public
@@ -919,6 +922,7 @@ export interface StudioWriteClientOptions extends ParseAisEndpointOptions {
 // @public
 export interface StudioWritePolicy {
     readonly allowedEnvironmentPattern?: RegExp | undefined;
+    readonly allowLiveExecutionEnvironments?: readonly string[] | undefined;
     readonly allowNonDevEnvironments?: boolean | undefined;
 }
 

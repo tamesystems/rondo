@@ -33,7 +33,7 @@ import {
 import { buildSampleContractPayload, validateAndSimulateContract } from './impact.ts'
 import type { StepKey } from './step-index.ts'
 import type { StudioReadSession } from './studio-client.ts'
-import { isWriteAllowedEnvironment, type StudioWritePolicy } from './studio-write-client.ts'
+import { isLiveExecutionAllowedEnvironment, type StudioWritePolicy } from './studio-write-client.ts'
 
 // Declarative Orchestration Contract Test Suites, Unified Execution Safety Preflight,
 // Assertion Runner & Sanitized Golden Fixture Capture.
@@ -259,7 +259,7 @@ export function liveEnvironmentBlock(
   environment: string,
   policy?: StudioWritePolicy,
 ): string | undefined {
-  if (risk.requiresConfirmation && !isWriteAllowedEnvironment(environment, policy)) {
+  if (risk.requiresConfirmation && !isLiveExecutionAllowedEnvironment(environment, policy)) {
     return `Live runs that may change data are blocked in protected environment ${environment}. Run a local test or switch to a development environment.`
   }
   return undefined
@@ -829,7 +829,7 @@ export interface LiveDebugTicketGuard {
 const debugGrants = new WeakMap<LiveDebugTicketGuard, LiveAuthority>()
 
 export function assertDebugEnvironment(environment: string, policy?: StudioWritePolicy): void {
-  if (!isWriteAllowedEnvironment(environment, policy)) {
+  if (!isLiveExecutionAllowedEnvironment(environment, policy)) {
     throw new Error(
       `Live debugging is blocked in "${environment}" because execution can mutate JDE records. Switch to a DV/Sandbox environment.`,
     )

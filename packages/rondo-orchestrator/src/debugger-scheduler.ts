@@ -23,7 +23,7 @@ import type { OrchestrationDocument } from './graph-ir.ts'
 import { validateAndSimulateContract, type DryRunTraceStep } from './impact.ts'
 import type { StepIndex, StepKey } from './step-index.ts'
 import { STUDIO_AUTH_DEVICE, type StudioReadSession } from './studio-client.ts'
-import { isWriteAllowedEnvironment, type StudioWritePolicy } from './studio-write-client.ts'
+import { isLiveExecutionAllowedEnvironment, type StudioWritePolicy } from './studio-write-client.ts'
 import {
   assertDebugEnvironment,
   claimDebugSession,
@@ -975,7 +975,7 @@ export async function postSchedulerJobAction(
   action: 'pause' | 'resume',
 ): Promise<void> {
   const { environment } = options.session
-  if (!isWriteAllowedEnvironment(environment, options.policy)) {
+  if (!isLiveExecutionAllowedEnvironment(environment, options.policy)) {
     throw new Error(`Schedule changes are blocked in protected environment ${environment}.`)
   }
   const origin = parseAisEndpoint(options.session.endpoint, options).replace(/\/jderest$/i, '')

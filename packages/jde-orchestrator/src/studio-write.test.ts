@@ -13,6 +13,7 @@ import {
   type StudioWriteClientOptions,
   type StudioWriteClient,
   isAllowedStudioWritePath,
+  isLiveExecutionAllowedEnvironment,
   isWriteAllowedEnvironment,
   reconcileAmbiguousStudioWrite,
   StudioConflictError,
@@ -194,6 +195,26 @@ describe('Gate 3 Orchestrator Studio write adapter & Oracle 9.2.26.2 wire contra
     expect(isWriteAllowedEnvironment('', { allowNonDevEnvironments: true })).toBe(false)
     expect(isWriteAllowedEnvironment('JPD920')).toBe(false)
     expect(isWriteAllowedEnvironment('JPY920')).toBe(false)
+    expect(isLiveExecutionAllowedEnvironment('JDV920')).toBe(true)
+    expect(isLiveExecutionAllowedEnvironment('')).toBe(false)
+    expect(isLiveExecutionAllowedEnvironment('JPD920', { allowNonDevEnvironments: true })).toBe(
+      false,
+    )
+    expect(isLiveExecutionAllowedEnvironment('JPY920', { allowNonDevEnvironments: true })).toBe(
+      false,
+    )
+    expect(isLiveExecutionAllowedEnvironment('JPD920', { allowedEnvironmentPattern: /.*/ })).toBe(
+      false,
+    )
+    expect(
+      isLiveExecutionAllowedEnvironment('JPD920', { allowLiveExecutionEnvironments: ['JPY920'] }),
+    ).toBe(false)
+    expect(
+      isLiveExecutionAllowedEnvironment('JPY920', { allowLiveExecutionEnvironments: ['jpy920'] }),
+    ).toBe(true)
+    expect(
+      isLiveExecutionAllowedEnvironment('JPD920', { allowLiveExecutionEnvironments: ['JPD920'] }),
+    ).toBe(true)
     expect(isAllowedStudioWritePath('/jderest/studio/udo/save/ORCH')).toBe(true)
     expect(isAllowedStudioWritePath('/jderest/studio/udo/save/../delete/ORCH')).toBe(false)
 

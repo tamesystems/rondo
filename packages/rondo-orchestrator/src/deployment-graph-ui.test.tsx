@@ -97,7 +97,12 @@ function studio() {
       <OrchestratorStudio
         studioClient={client}
         enterpriseOne={enterpriseOne}
-        writePolicy={{ allowNonDevEnvironments }}
+        writePolicy={{
+          allowNonDevEnvironments,
+          ...(allowNonDevEnvironments
+            ? { allowLiveExecutionEnvironments: [client.environment] }
+            : {}),
+        }}
       />,
     )
     await flush()

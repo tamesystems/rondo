@@ -17,24 +17,37 @@ function scheduler(environment: string, body: unknown) {
   return { fetch, session }
 }
 
-const policy = { allowNonDevEnvironments: true }
-
-it.each(['JPY920', 'JPD920'])('requires explicit opt-in for debugging in %s', (environment) => {
-  expect(() => assertDebugEnvironment(environment)).toThrow(/blocked/)
-  expect(() => assertDebugEnvironment(environment, policy)).not.toThrow()
-})
+const authoringOnly = { allowNonDevEnvironments: true }
+const livePolicy = (environment: string) => ({ allowLiveExecutionEnvironments: [environment] })
 
 it.each(['JPY920', 'JPD920'])(
-  'blocks both scheduler actions before sending in %s',
+  'requires explicit live-execution opt-in for debugging in %s',
+  (environment) => {
+    expect(() => assertDebugEnvironment(environment)).toThrow(/blocked/)
+    expect(() => assertDebugEnvironment(environment, authoringOnly)).toThrow(/blocked/)
+    expect(() =>
+      assertDebugEnvironment(environment, {
+        allowLiveExecutionEnvironments: [environment === 'JPD920' ? 'JPY920' : 'JPD920'],
+      }),
+    ).toThrow(/blocked/)
+    expect(() => assertDebugEnvironment(environment, livePolicy(environment))).not.toThrow()
+  },
+)
+
+it.each(['JPY920', 'JPD920'])(
+  'blocks both scheduler actions before sending in %s unless explicitly allowed for live execution',
   async (environment) => {
     const options = scheduler(environment, { success: true })
     for (const action of ['pause', 'resume'] as const) {
       await expect(postSchedulerJobAction(options, 'Job', action)).rejects.toThrow(
         /protected environment/,
       )
+      await expect(
+        postSchedulerJobAction({ ...options, policy: authoringOnly }, 'Job', action),
+      ).rejects.toThrow(/protected environment/)
     }
     expect(options.fetch).not.toHaveBeenCalled()
-    await postSchedulerJobAction({ ...options, policy }, 'Job', 'pause')
+    await postSchedulerJobAction({ ...options, policy: livePolicy(environment) }, 'Job', 'pause')
     expect(options.fetch).toHaveBeenCalledTimes(1)
   },
 )

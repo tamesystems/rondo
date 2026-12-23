@@ -1071,6 +1071,7 @@ function studioRoutesAndGuardsWitness(definePackageWitness) {
       '@tamesystems/jde-orchestrator/studio#isAllowedStudioReadPath',
       '@tamesystems/jde-orchestrator/studio#isAllowedStudioWritePath',
       '@tamesystems/jde-orchestrator/studio#isAllowedStudioExecutePath',
+      '@tamesystems/jde-orchestrator/studio#isLiveExecutionAllowedEnvironment',
       '@tamesystems/jde-orchestrator/studio#isWriteAllowedEnvironment',
       '@tamesystems/jde-orchestrator/studio#buildJasLaunchUrl',
       '@tamesystems/jde-orchestrator/studio#assertOutgoingMetaDataSafe',
@@ -1127,6 +1128,10 @@ function studioRoutesAndGuardsWitness(definePackageWitness) {
         getFn(studio, 'isWriteAllowedEnvironment')('JPD920', { allowNonDevEnvironments: true }),
         true,
       )
+      const canLive = getFn(studio, 'isLiveExecutionAllowedEnvironment')
+      ctx.assert.equal(canLive('JDV920'), true)
+      ctx.assert.equal(canLive('JPD920', { allowNonDevEnvironments: true }), false)
+      ctx.assert.equal(canLive('JPD920', { allowLiveExecutionEnvironments: ['JPD920'] }), true)
       ctx.assert.equal(
         getFn(studio, 'buildJasLaunchUrl')('https://e1.example.com/jde', 'monitor'),
         'https://e1.example.com/jde/ShortcutLauncher?OID=P980060X_W980060XB',
