@@ -2,23 +2,36 @@ package com.e1pages.ignition.stacks.gateway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.e1pages.ignition.stacks.common.ConnectionProfileConfig;
+import com.e1pages.ignition.stacks.common.TagAllowlistPolicy;
+import com.e1pages.ignition.stacks.common.TagAllowlistPolicy.DeclaredTag;
+import com.e1pages.ignition.stacks.common.TagAllowlistPolicy.TagMode;
 import com.inductiveautomation.ignition.common.gson.Gson;
 import com.inductiveautomation.ignition.common.gson.JsonArray;
 import com.inductiveautomation.ignition.common.gson.JsonObject;
 import com.inductiveautomation.ignition.common.gson.JsonParser;
+import com.inductiveautomation.ignition.common.model.values.BasicQualifiedValue;
+import com.inductiveautomation.ignition.common.model.values.QualifiedValue;
+import com.inductiveautomation.ignition.common.model.values.QualityCode;
+import com.inductiveautomation.ignition.common.tags.model.TagManager;
+import com.inductiveautomation.ignition.common.tags.paths.parser.TagPathParser;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -26,6 +39,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 final class GatewaySafetyIntegrationTest {
 
@@ -37,6 +53,8 @@ final class GatewaySafetyIntegrationTest {
   private CheckpointStore checkpointStore;
   private AisSessionVault sessionVault;
   private E1StacksRouteCore routeCore;
+  private ProfileRegistry registry;
+  private AisProxyClient proxy;
   private final AtomicInteger aisCalls = new AtomicInteger(0);
   private final AtomicReference<String> observedCheckpointMidFlight = new AtomicReference<>("");
   private volatile int nextStatus = 200;
@@ -119,8 +137,8 @@ final class GatewaySafetyIntegrationTest {
             true,
             "ORCH_,E1STACKS_",
             "");
-    ProfileRegistry registry = new ProfileRegistry(Map.of("default", profile));
-    AisProxyClient proxy = new AisProxyClient(sessionVault, checkpointStore, null);
+    registry = new ProfileRegistry(Map.of("default", profile));
+    proxy = new AisProxyClient(sessionVault, checkpointStore, null);
     routeCore = new E1StacksRouteCore(registry, proxy, checkpointStore, "8.3.11");
   }
 
@@ -243,6 +261,151 @@ final class GatewaySafetyIntegrationTest {
     body.addProperty("name", orchName);
     body.add("payload", new JsonObject());
     return GSON.toJson(body);
+  }
+
+  private E1StacksRouteCore.HttpReq prepareTagMutation(E1StacksRouteCore.TagQualityReader reader) {
+    TagAllowlistPolicy policy =
+        new TagAllowlistPolicy(
+            Map.of(
+                "weight", new DeclaredTag("weight", "[default]Weight", TagMode.READ, true),
+                "speed", new DeclaredTag("speed", "[default]Speed", TagMode.READ, true),
+                "display", new DeclaredTag("display", "[default]Display", TagMode.READ, false),
+                "ack", new DeclaredTag("ack", "[default]Ack", TagMode.WRITE, true)));
+    routeCore =
+        new E1StacksRouteCore(registry, proxy, checkpointStore, "8.3.11", null, policy, reader);
+    TestLease lease = acquireSessionLease("sess-1", "tag-lock", "scope", "attempt", "");
+    assertEquals(
+        200, claimPendingCheckpoint("sess-1", lease, "scope", "attempt", null, "rev").statusCode());
+    JsonObject body =
+        JsonParser.parseString(buildDurableInvokeBody(lease, "scope", "attempt", "rev", "ORCH_POST"))
+            .getAsJsonObject();
+    // Client-supplied quality must never override the Gateway measurement.
+    body.add("tagQualities", GSON.toJsonTree(Map.of("weight", "Good", "speed", "Good")));
+    return authedReq("POST", "csrf-token-123", GSON.toJson(body));
+  }
+
+  private String assertQualityBlocked(E1StacksRouteCore.HttpReq mutation) {
+    E1StacksRouteCore.HttpRes denied = routeCore.handleInvoke(mutation);
+    assertEquals(409, denied.statusCode(), denied.bodyJson());
+    JsonObject error = JsonParser.parseString(denied.bodyJson()).getAsJsonObject();
+    assertEquals("TAG_QUALITY_BLOCKED", error.get("error").getAsString());
+    assertTrue(error.get("message").getAsString().contains("PLC tag"));
+    assertEquals(0, aisCalls.get());
+    assertTrue(checkpointStore.getDispatch("line-1", "scope", "attempt").isEmpty());
+    return error.get("message").getAsString();
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(strings = {"Bad_Stale", "Uncertain", "Bad", "unknown", "", "Goodness"})
+  void blocksMutationBeforeAdmissionAndAllowsFreshGoodReading(String quality) {
+    AtomicReference<Object> weight = new AtomicReference<>(quality);
+    E1StacksRouteCore.HttpReq mutation =
+        prepareTagMutation(
+            paths -> {
+              assertEquals(Map.of("weight", "[default]Weight", "speed", "[default]Speed"), paths);
+              return weight.get() == null
+                  ? Map.of("speed", "Good")
+                  : Map.of("weight", weight.get(), "speed", "Good");
+            });
+    assertQualityBlocked(mutation);
+    weight.set(192);
+    assertEquals(200, routeCore.handleInvoke(mutation).statusCode());
+    assertEquals(1, aisCalls.get());
+    assertEquals(
+        "completed", checkpointStore.getDispatch("line-1", "scope", "attempt").orElseThrow().status());
+  }
+
+  @Test
+  void readerFailureBlocksMutationsButReadOnlyInvokesSkipTagReads() {
+    AtomicInteger reads = new AtomicInteger();
+    E1StacksRouteCore.HttpReq mutation =
+        prepareTagMutation(
+            paths -> {
+              reads.incrementAndGet();
+              throw new IOException("PLC offline");
+            });
+    assertTrue(assertQualityBlocked(mutation).contains("could not read PLC tag quality"));
+    assertEquals(1, reads.get());
+    var read =
+        authedReq(
+            "POST",
+            "csrf-token-123",
+            """
+            {"kind":"orchestration","name":"ORCH_LOOKUP","mode":"read"}
+            """);
+    assertEquals(200, routeCore.handleInvoke(read).statusCode());
+    assertEquals(1, reads.get());
+    assertEquals(1, aisCalls.get());
+  }
+
+  @Test
+  void readsBothRequiredTagsBeforeDispatch() {
+    AtomicInteger reads = new AtomicInteger();
+    E1StacksRouteCore.HttpReq mutation =
+        prepareTagMutation(
+            paths -> {
+              reads.incrementAndGet();
+              return Map.of("weight", "Good", "speed", 192);
+            });
+    assertEquals(200, routeCore.handleInvoke(mutation).statusCode());
+    assertEquals(1, reads.get());
+    assertEquals(1, aisCalls.get());
+  }
+
+  @Test
+  void rejectsUnrecognizedNumbersOnTheSecondRequiredTag() {
+    assertQualityBlocked(prepareTagMutation(paths -> Map.of("weight", 192, "speed", 64)));
+  }
+
+  @Test
+  void gatewayUsesDeclaredPathsAndRejectsPartialOrStaleBatches() throws Exception {
+    Path config = tempDir.resolve("profiles.json");
+    Files.writeString(config, """
+        {"profiles":[], "tags":{
+          "weight":{"mode":"read","defaultPath":"[default]Weight","requireGoodQuality":true},
+          "speed":{"defaultPath":"[default]Speed"},
+          "ack":{"mode":"write"},
+          "display":{"mode":"read","requireGoodQuality":false}
+        }}
+        """);
+    TagAllowlistPolicy policy = E1StacksGatewayHook.loadTagPolicy(config);
+    var paths = policy.requiredReadPaths();
+    assertEquals(Map.of("weight", "[default]Weight", "speed", "[default]Speed"), paths);
+    var expected =
+        List.of(TagPathParser.parse("[default]Weight"), TagPathParser.parse("[default]Speed"));
+    var good = new BasicQualifiedValue(125.5, QualityCode.Good);
+    var stale = new BasicQualifiedValue(10, QualityCode.Bad_Stale);
+    var batch = new AtomicReference<List<QualifiedValue>>(List.of(good, stale));
+    TagManager manager =
+        (TagManager)
+            Proxy.newProxyInstance(
+                TagManager.class.getClassLoader(),
+                new Class<?>[] {TagManager.class},
+                (target, method, args) -> {
+                  assertEquals("readAsync", method.getName());
+                  assertEquals(expected, args[0]);
+                  return CompletableFuture.completedFuture(batch.get());
+                });
+    var denied =
+        policy.verifyMutationInputQualities(E1StacksGatewayHook.readTagQualities(manager, paths));
+    assertFalse(denied.allowed());
+    assertTrue(denied.reason().contains("speed"));
+    batch.set(List.of(good));
+    assertThrows(IOException.class, () -> E1StacksGatewayHook.readTagQualities(manager, paths));
+    batch.set(List.of(good, good));
+    assertTrue(
+        policy.verifyMutationInputQualities(E1StacksGatewayHook.readTagQualities(manager, paths))
+            .allowed());
+  }
+
+  @Test
+  void malformedGatewayRequirementCannotSilentlyDisableQualityChecks() throws IOException {
+    Path config = tempDir.resolve("profiles.json");
+    Files.writeString(config, """
+        {"tags":{"weight":{"mode":"read","requireGoodQuality":"broken"}}}
+        """);
+    assertThrows(IllegalArgumentException.class, () -> E1StacksGatewayHook.loadTagPolicy(config));
   }
 
   @Test

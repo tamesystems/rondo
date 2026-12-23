@@ -1,6 +1,7 @@
 package com.e1pages.ignition.stacks.gateway;
 
 import com.e1pages.ignition.stacks.common.ConnectionProfileConfig;
+import com.e1pages.ignition.stacks.common.TagAllowlistPolicy;
 import com.inductiveautomation.ignition.common.gson.Gson;
 import com.inductiveautomation.ignition.common.gson.JsonArray;
 import com.inductiveautomation.ignition.common.gson.JsonElement;
@@ -11,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -158,6 +160,13 @@ public final class E1StacksRouteCore {
   private final CheckpointStore checkpointStore;
   private final String gatewayVersion;
   private final Path trustConfigFile;
+  private final TagAllowlistPolicy tagPolicy;
+  private final TagQualityReader tagQualityReader;
+
+  @FunctionalInterface
+  public interface TagQualityReader {
+    Map<String, Object> read(Map<String, String> pathsByKey) throws Exception;
+  }
 
   public E1StacksRouteCore(
       ProfileRegistry profileRegistry,
@@ -173,6 +182,21 @@ public final class E1StacksRouteCore {
       CheckpointStore checkpointStore,
       String gatewayVersion,
       Path trustConfigFile) {
+    this(
+        profileRegistry, aisProxyClient, checkpointStore, gatewayVersion, trustConfigFile,
+        new TagAllowlistPolicy(Map.of()), paths -> Map.of());
+  }
+
+  public E1StacksRouteCore(
+      ProfileRegistry profileRegistry,
+      AisProxyClient aisProxyClient,
+      CheckpointStore checkpointStore,
+      String gatewayVersion,
+      Path trustConfigFile,
+      TagAllowlistPolicy tagPolicy,
+      TagQualityReader tagQualityReader) {
+    this.tagPolicy = Objects.requireNonNull(tagPolicy);
+    this.tagQualityReader = Objects.requireNonNull(tagQualityReader);
     this.profileRegistry = Objects.requireNonNull(profileRegistry, "profileRegistry is required");
     this.aisProxyClient = Objects.requireNonNull(aisProxyClient, "aisProxyClient is required");
     this.checkpointStore = Objects.requireNonNull(checkpointStore, "checkpointStore is required");
@@ -225,6 +249,23 @@ public final class E1StacksRouteCore {
     ParsedOperationFence fence = readOperationFence(req, body);
     boolean readOnlyAllowed = isExplicitReadOnlyInvoke(kind, mode, service, payload, fence);
     if (!readOnlyAllowed) {
+      // Check live Gateway readings before consuming the attempt's single dispatch admission.
+      Map<String, String> paths = tagPolicy.requiredReadPaths();
+      Map<String, Object> qualities;
+      String readError = "";
+      try {
+        qualities = paths.isEmpty() ? Map.of() : tagQualityReader.read(paths);
+      } catch (Exception ex) {
+        if (ex instanceof InterruptedException) {
+          Thread.currentThread().interrupt();
+        }
+        readError = "The Gateway could not read PLC tag quality. ";
+        qualities = Map.of();
+      }
+      TagAllowlistPolicy.Decision quality = tagPolicy.verifyMutationInputQualities(qualities);
+      if (!quality.allowed()) {
+        return HttpRes.error(409, "TAG_QUALITY_BLOCKED", readError + quality.reason());
+      }
       HttpRes admissionError =
           admitDurableInvoke(
               req,

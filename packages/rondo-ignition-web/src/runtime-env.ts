@@ -174,14 +174,14 @@ function toTagValueEntry(raw: unknown): TagValueEntry {
     const obj = raw as PerspectiveTagInputObject
     return {
       value: obj.value,
-      quality: obj.quality === undefined ? 'good' : normalizeTagQuality(obj.quality),
+      quality: obj.quality === 192 ? 'good' : normalizeTagQuality(obj.quality),
       timestamp: typeof obj.timestamp === 'number' ? obj.timestamp : undefined,
       sourcePath: typeof obj.sourcePath === 'string' ? obj.sourcePath : undefined,
     }
   }
   return {
     value: raw ?? null,
-    quality: raw === undefined ? 'unknown' : 'good',
+    quality: 'unknown',
   }
 }
 

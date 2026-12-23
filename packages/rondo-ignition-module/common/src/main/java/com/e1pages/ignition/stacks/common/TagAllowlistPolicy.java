@@ -46,6 +46,7 @@ public final class TagAllowlistPolicy {
   }
 
   private final Map<String, DeclaredTag> declaredTags;
+  private final Map<String, String> requiredReadPaths;
 
   public TagAllowlistPolicy(Map<String, DeclaredTag> declaredTags) {
     Map<String, DeclaredTag> copy = new LinkedHashMap<>();
@@ -53,6 +54,17 @@ public final class TagAllowlistPolicy {
       copy.putAll(declaredTags);
     }
     this.declaredTags = Collections.unmodifiableMap(copy);
+    Map<String, String> paths = new LinkedHashMap<>();
+    for (DeclaredTag tag : copy.values()) {
+      if (tag.mode() == TagMode.READ && tag.requireGoodQuality()) {
+        paths.put(tag.key(), tag.tagPath());
+      }
+    }
+    this.requiredReadPaths = Collections.unmodifiableMap(paths);
+  }
+
+  public Map<String, String> requiredReadPaths() {
+    return requiredReadPaths;
   }
 
   /** Normalizes Ignition / OPC-UA quality labels or numeric status codes into 4 canonical buckets. */
@@ -61,20 +73,17 @@ public final class TagAllowlistPolicy {
       return NormalizedQuality.UNKNOWN;
     }
     if (rawQuality instanceof Number num) {
-      int code = num.intValue();
-      if (code == 192 || (code >= 0 && code < 0x40000000 && code != 0)) {
-        return NormalizedQuality.GOOD;
-      }
-      if (code >= 0x40000000 && code < 0x80000000) {
-        return NormalizedQuality.UNCERTAIN;
-      }
-      return NormalizedQuality.BAD;
+      // Arbitrary positive numbers (including uncertain quality 64) are not proof of Good.
+      return num.doubleValue() == 192 ? NormalizedQuality.GOOD : NormalizedQuality.UNKNOWN;
     }
-    String text = rawQuality.toString().trim().toLowerCase(Locale.ROOT);
+    if (!(rawQuality instanceof String label)) {
+      return NormalizedQuality.UNKNOWN;
+    }
+    String text = label.trim().toLowerCase(Locale.ROOT);
     if (text.isEmpty() || text.equals("unknown")) {
       return NormalizedQuality.UNKNOWN;
     }
-    if (text.startsWith("good")) {
+    if (text.equals("good") || text.startsWith("good_") || text.startsWith("good ")) {
       return NormalizedQuality.GOOD;
     }
     if (text.startsWith("uncertain")) {
@@ -111,16 +120,13 @@ public final class TagAllowlistPolicy {
    * {@code GOOD} OPC-UA quality before a JDE mutation is dispatched.
    */
   public Decision verifyMutationInputQualities(Map<String, Object> tagQualities) {
-    for (DeclaredTag spec : declaredTags.values()) {
-      if (spec.mode() != TagMode.READ || !spec.requireGoodQuality()) {
-        continue;
-      }
-      Object raw = tagQualities != null ? tagQualities.get(spec.key()) : null;
+    for (String key : requiredReadPaths.keySet()) {
+      Object raw = tagQualities != null ? tagQualities.get(key) : null;
       NormalizedQuality quality = normalizeQuality(raw);
       if (quality != NormalizedQuality.GOOD) {
         return Decision.deny(
             "PLC tag '"
-                + spec.key()
+                + key
                 + "' has quality "
                 + quality.name()
                 + "; JDE mutation blocked until tag quality returns to Good.");

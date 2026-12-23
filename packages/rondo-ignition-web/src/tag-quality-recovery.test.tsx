@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, beforeAll, describe, expect, it } from 'vite-plus/test'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { StackSpec } from '@tamesystems/rondo-stacks'
 
@@ -174,3 +174,66 @@ describe('Perspective tag quality recovery', () => {
     container.remove()
   })
 })
+
+it.each([{ value: 125.5 }, 125.5])(
+  'blocks confirmed mutations for %j until Perspective supplies Good quality',
+  async (scaleWeight) => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    let invokes = 0
+    const props: E1StackPlayerProps = {
+      mode: 'baked',
+      bakedSpec: buildTagRecoverySpec(),
+      viewport: 'hmi',
+      stationKey: 'line-01',
+      user: { userId: 'HMI_OP', environment: 'JPD920' },
+      gatewayConnected: true,
+      tagInputs: { scaleWeight },
+      fetch: async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input)
+        if (url.endsWith('/ais/invoke')) {
+          invokes++
+          return Response.json({ jde__status: 'SUCCESS' })
+        }
+        if (url.includes('/checkpoints/') && init?.method === 'PUT') {
+          return Response.json({ ok: true })
+        }
+        return gatewayFetch(input, init)
+      },
+    }
+    const click = async (label: string) => {
+      const button = await vi.waitFor(() => {
+        root.flush()
+        const match = Array.from(container.querySelectorAll('button')).find(
+          (item) => item.textContent?.trim() === label,
+        )
+        expect(match, container.textContent ?? '').toBeDefined()
+        return match
+      })
+      button?.click()
+    }
+    try {
+      root.render(<IgnitionStackHost playerProps={props} />)
+      root.flush()
+      await click('Post Completion')
+      await click('Complete Work Order')
+      await vi.waitFor(() => {
+        root.flush()
+        expect(container.textContent).toContain('PLC tag quality fault — write blocked')
+      })
+      expect(invokes).toBe(0)
+      root.render(
+        <IgnitionStackHost
+          playerProps={{ ...props, tagInputs: { scaleWeight: { value: 125.5, quality: 'Good' } } }}
+        />,
+      )
+      root.flush()
+      await click('Post Completion')
+      await click('Complete Work Order')
+      await vi.waitFor(() => expect(invokes).toBe(1))
+    } finally {
+      root.dispose()
+    }
+  },
+)

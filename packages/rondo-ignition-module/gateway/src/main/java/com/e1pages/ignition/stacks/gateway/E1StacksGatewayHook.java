@@ -2,7 +2,17 @@ package com.e1pages.ignition.stacks.gateway;
 
 import com.e1pages.ignition.stacks.common.E1StackPlayerDescriptor;
 import com.e1pages.ignition.stacks.common.E1StacksModule;
+import com.e1pages.ignition.stacks.common.TagAllowlistPolicy;
+import com.e1pages.ignition.stacks.common.TagAllowlistPolicy.DeclaredTag;
+import com.e1pages.ignition.stacks.common.TagAllowlistPolicy.TagMode;
+import com.inductiveautomation.ignition.common.gson.JsonElement;
+import com.inductiveautomation.ignition.common.gson.JsonObject;
+import com.inductiveautomation.ignition.common.gson.JsonParser;
 import com.inductiveautomation.ignition.common.licensing.LicenseState;
+import com.inductiveautomation.ignition.common.model.values.QualifiedValue;
+import com.inductiveautomation.ignition.common.tags.model.TagManager;
+import com.inductiveautomation.ignition.common.tags.model.TagPath;
+import com.inductiveautomation.ignition.common.tags.paths.parser.TagPathParser;
 import com.inductiveautomation.ignition.common.util.LoggerEx;
 import com.inductiveautomation.ignition.gateway.dataroutes.AccessControlStrategy;
 import com.inductiveautomation.ignition.gateway.dataroutes.HttpMethod;
@@ -21,8 +31,14 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Ignition 8.3 Gateway module hook for E1 Stacks Perspective. Mounts {@code /data/e1-stacks/*}
@@ -47,14 +63,88 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     Path moduleConfigDir = context.getSystemManager().getModuleConfigDir(E1StacksModule.MODULE_ID);
     Path profilesFile = moduleConfigDir.resolve("profiles.json");
     Path trustFile = moduleConfigDir.resolve("trust.json");
+    TagAllowlistPolicy tagPolicy = loadTagPolicy(profilesFile);
     this.checkpointStore = new CheckpointStore(dataDir.resolve("checkpoints.db"));
     this.sessionVault = new AisSessionVault();
     this.profileRegistry = new ProfileRegistry(profilesFile);
     AisProxyClient.SecretResolver secretResolver = buildIgnitionSecretResolver(context);
     AisProxyClient proxyClient = new AisProxyClient(sessionVault, checkpointStore, secretResolver);
     this.routeCore =
-        new E1StacksRouteCore(profileRegistry, proxyClient, checkpointStore, "8.3", trustFile);
+        new E1StacksRouteCore(
+            profileRegistry, proxyClient, checkpointStore, "8.3", trustFile, tagPolicy,
+            paths -> readTagQualities(context.getTagManager(), paths));
     LOG.info("Initialized E1 Stacks Gateway services (SQLite WAL+FULL + SecretProvider ready).");
+  }
+
+  /**
+   * Gateway-wide mutation requirements come from the top-level StackSpec-style "tags" object
+   * alongside "profiles" in profiles.json. Neither paths nor quality come from the HTTP caller.
+   */
+  static TagAllowlistPolicy loadTagPolicy(Path profilesFile) {
+    if (Files.notExists(profilesFile)) {
+      return new TagAllowlistPolicy(Map.of());
+    }
+    JsonObject config;
+    try {
+      config = JsonParser.parseString(Files.readString(profilesFile)).getAsJsonObject();
+    } catch (IOException ex) {
+      throw new IllegalStateException("Cannot load Gateway tag policy from " + profilesFile, ex);
+    }
+    Map<String, DeclaredTag> tags = new LinkedHashMap<>();
+    if (config.has("tags")) {
+      for (var entry : config.getAsJsonObject("tags").entrySet()) {
+        String key = entry.getKey();
+        tags.put(key, parseTag(key, entry.getValue().getAsJsonObject()));
+      }
+    }
+    return new TagAllowlistPolicy(tags);
+  }
+
+  private static DeclaredTag parseTag(String key, JsonObject spec) {
+    TagMode mode =
+        switch (spec.has("mode") ? spec.get("mode").getAsString() : "read") {
+          case "read" -> TagMode.READ;
+          case "write" -> TagMode.WRITE;
+          default -> throw new IllegalArgumentException("Invalid tag mode for " + key);
+        };
+    JsonElement required = spec.get("requireGoodQuality");
+    if (required != null
+        && (!required.isJsonPrimitive() || !required.getAsJsonPrimitive().isBoolean())) {
+      throw new IllegalArgumentException("Invalid requireGoodQuality for " + key);
+    }
+    JsonElement path = spec.get("defaultPath");
+    if (path != null && (!path.isJsonPrimitive() || !path.getAsJsonPrimitive().isString())) {
+      throw new IllegalArgumentException("Invalid defaultPath for " + key);
+    }
+    return new DeclaredTag(
+        key, path == null ? "" : path.getAsString(), mode, required == null || required.getAsBoolean());
+  }
+
+  static Map<String, Object> readTagQualities(TagManager manager, Map<String, String> pathsByKey)
+      throws Exception {
+    List<String> keys = List.copyOf(pathsByKey.keySet());
+    List<TagPath> paths = new ArrayList<>();
+    for (String key : keys) {
+      String path = pathsByKey.get(key);
+      if (path.isBlank()) {
+        throw new IllegalArgumentException("Missing Gateway tag path for " + key);
+      }
+      paths.add(TagPathParser.parse(path));
+    }
+    List<QualifiedValue> values = manager.readAsync(paths).get(5, TimeUnit.SECONDS);
+    if (values.size() != keys.size()) {
+      throw new IOException("Incomplete Gateway PLC tag read.");
+    }
+    Map<String, Object> qualities = new LinkedHashMap<>();
+    for (int i = 0; i < keys.size(); i++) {
+      QualifiedValue value = values.get(i);
+      var quality = value == null ? null : value.getQuality();
+      if (quality != null) {
+        String label = quality.isGood() ? "Good" : quality.isUncertain() ? "Uncertain" : "Bad";
+        qualities.put(keys.get(i), label);
+      }
+    }
+    return qualities;
   }
 
   private static AisProxyClient.SecretResolver buildIgnitionSecretResolver(GatewayContext context) {
