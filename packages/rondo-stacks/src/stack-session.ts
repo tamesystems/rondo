@@ -27,6 +27,7 @@ import {
   ATTACHMENT_LOAD_FAILURE_HEADLINE,
   findActiveScanField,
   toRowRecords,
+  uiStateKey,
   type ActiveInteractionScope,
 } from './block-viewmodels.ts'
 import { getBlockChildLists } from './block-descriptors.ts'
@@ -1561,6 +1562,7 @@ export class StackSession {
       this.#resourceSignatures.clear()
       this.#resourceCache.invalidate('res:')
       this.#resourceCache.invalidate('mo:')
+      this.#resourceCache.invalidate('udc:')
     } else {
       for (const id of resourceIds) {
         this.#resourceSignatures.delete(id)
@@ -2377,6 +2379,50 @@ export class StackSession {
     return fetchSessionUbePdf(this.#host, request)
   }
 
+  #trackMetadataHydration<T>(
+    myRun: number,
+    promise: Promise<T>,
+    target: {
+      readonly valueKey: string
+      readonly errorKey: string
+      readonly errorPrefix: string
+      readonly headline: string
+      readonly mapValue?: (value: T) => unknown
+    },
+  ): void {
+    void promise.then(
+      (value) => {
+        if (this.#disposed || myRun !== this.#runSeq) {
+          return
+        }
+        const next: Record<string, unknown> = {
+          ...this.#state,
+          [target.valueKey]: target.mapValue ? target.mapValue(value) : value,
+        }
+        delete next[target.errorKey]
+        this.#state = next
+        this.#onChange()
+      },
+      (caught: unknown) => {
+        if (this.#disposed || myRun !== this.#runSeq) {
+          return
+        }
+        const raw = caught instanceof Error ? caught.message.trim() : String(caught).trim()
+        const detail = raw !== '' ? raw : 'Check JD Edwards access or refresh to try again.'
+        const next: Record<string, unknown> = {
+          ...this.#state,
+          [target.errorKey]: `${target.errorPrefix}: ${detail}`,
+        }
+        delete next[target.valueKey]
+        this.#state = next
+        if (this.#notice === undefined || this.#notice.status === 'success') {
+          this.#notice = { status: 'failure', headline: target.headline, guidance: detail }
+        }
+        this.#onChange()
+      },
+    )
+  }
+
   #hydrateCardServices(spec: StackSpec, cardId: string): void {
     const e1 = this.#e1
     if (e1 === undefined || e1.client.callAISService === undefined) {
@@ -2388,57 +2434,48 @@ export class StackSession {
     }
     const myRun = this.#runSeq
     for (const udc of collectCardUdcs(card.blocks)) {
-      const stateKey = `__udc_${udc.sy}_${udc.rt}`
+      const valueKey = uiStateKey.udc(udc.sy, udc.rt)
+      const errorKey = uiStateKey.udcError(udc.sy, udc.rt)
       const udcCacheKey = `udc:${udc.sy}:${udc.rt}`
       const cached =
         this.#resourceCache.get<readonly { readonly value: string; readonly label: string }[]>(
           udcCacheKey,
         )
       if (cached !== undefined) {
-        this.#state = { ...this.#state, [stateKey]: cached }
+        const next: Record<string, unknown> = { ...this.#state, [valueKey]: cached }
+        delete next[errorKey]
+        this.#state = next
         continue
       }
-      void this.#resourceCache
-        .load(udcCacheKey, async () => {
+      const udcLabel = `Could not load dropdown options (${udc.sy}/${udc.rt})`
+      this.#trackMetadataHydration(
+        myRun,
+        this.#resourceCache.load(udcCacheKey, async () => {
           const opts = await fetchUdcOptions(e1.client, udc.sy, udc.rt)
           return opts.map((opt) => ({
             value: opt.code,
             label: opt.description === opt.code ? opt.code : `${opt.code} — ${opt.description}`,
           }))
-        })
-        .then((mapped) => {
-          if (this.#disposed || myRun !== this.#runSeq) {
-            return
-          }
-          this.#state = { ...this.#state, [stateKey]: mapped }
-          this.#onChange()
-        })
-        .catch(() => {})
+        }),
+        { valueKey, errorKey, errorPrefix: udcLabel, headline: udcLabel },
+      )
     }
     for (const metric of collectCardLiveMetrics(card.blocks)) {
       if (metric.watchlistId) {
-        void fetchWatchlistCount(e1.client, metric.watchlistId)
-          .then((res) => {
-            if (this.#disposed || myRun !== this.#runSeq) {
-              return
-            }
-            this.#state = { ...this.#state, [`__wl_${metric.id}`]: res }
-            this.#onChange()
-          })
-          .catch(() => {})
+        this.#trackMetadataHydration(myRun, fetchWatchlistCount(e1.client, metric.watchlistId), {
+          valueKey: uiStateKey.watchlist(metric.id),
+          errorKey: uiStateKey.watchlistError(metric.id),
+          errorPrefix: 'Watchlist unavailable',
+          headline: `Could not load watchlist (${metric.watchlistId})`,
+        })
       } else if (metric.widgetId) {
-        void executeWidget(e1.client, metric.widgetId)
-          .then((reply) => {
-            if (this.#disposed || myRun !== this.#runSeq) {
-              return
-            }
-            this.#state = {
-              ...this.#state,
-              [`__wgt_${metric.id}`]: extractNumericWidgetValue(reply),
-            }
-            this.#onChange()
-          })
-          .catch(() => {})
+        this.#trackMetadataHydration(myRun, executeWidget(e1.client, metric.widgetId), {
+          valueKey: uiStateKey.widget(metric.id),
+          errorKey: uiStateKey.widgetError(metric.id),
+          errorPrefix: 'Widget unavailable',
+          headline: `Could not load widget (${metric.widgetId})`,
+          mapValue: extractNumericWidgetValue,
+        })
       }
     }
   }
@@ -2464,16 +2501,14 @@ export class StackSession {
     }
     this.invalidateResources()
     const card = spec.cards.find((candidate) => candidate.id === this.#currentCardId)
-    if (!card?.onEnter || card.onEnter.length === 0) {
-      this.#lastRefreshedAt = this.#env.now()
-      this.#onChange()
-      return
-    }
-    const safeActions = filterReadOnlyActions(spec, card.onEnter)
+    const safeActions = card?.onEnter ? filterReadOnlyActions(spec, card.onEnter) : []
+    this.#lastRefreshedAt = this.#env.now()
     if (safeActions.length > 0) {
-      this.#lastRefreshedAt = this.#env.now()
       void this.runActions(safeActions)
+    } else {
+      this.#onChange()
     }
+    this.#hydrateCardServices(spec, this.#currentCardId)
   }
 
   #buildReconcileCheckOutcome(

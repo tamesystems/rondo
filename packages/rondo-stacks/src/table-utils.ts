@@ -361,22 +361,95 @@ export function readAllowedUrlParams(
   return overrides
 }
 
-function escapeCsvCell(raw: string): string {
-  const safe = FORMULA_PREFIX.test(raw) ? `'${raw}` : raw
-  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
-    return `"${safe.replaceAll('"', '""')}"`
-  }
-  return safe
+export type ExportValueStyle = 'formatted' | 'raw'
+
+export interface TableExportOptions {
+  readonly localePrefs?: JdeLocalePreferences | undefined
+  readonly valueStyle?: ExportValueStyle | undefined
 }
 
-/** Formats visible table rows as Excel-friendly UTF-8 BOM CSV with formula-injection protection. */
+export interface ExportedTableCell {
+  readonly rawText: string
+  readonly formattedText: string
+  readonly isNumeric: boolean
+  readonly excelNumber: number | undefined
+  readonly excelFormat: string
+}
+
+/** Shared export cell contract unifying display, CSV, and XLSX decimal shift, currency, date, and leading-zero semantics. */
+export function resolveExportCell(
+  column: TableColumnSpec,
+  row: Readonly<Record<string, unknown>>,
+  localePrefs?: JdeLocalePreferences,
+): ExportedTableCell {
+  const raw = resolveColumnValue(row, column)
+  const rawText = formatDisplayValue(raw)
+  const trimmedText = rawText.trim()
+  const currencyCode = resolveRowCurrency(row, column)
+  const formattedText =
+    column.format === undefined || column.format === 'text'
+      ? rawText
+      : formatCellValue(raw, column.format, {
+          decimalShift: column.decimalShift,
+          currencyCode,
+          localePrefs,
+        })
+  if (isNumericFormat(column.format)) {
+    const parsed = parseExportNumber(raw)
+    if (parsed !== undefined) {
+      const scaled = applyDecimalShift(parsed, column.decimalShift)
+      const excelNumber =
+        column.format === 'percent' && !isFractionalPercent(trimmedText, scaled)
+          ? scaled / 100
+          : scaled
+      return {
+        rawText,
+        formattedText,
+        isNumeric: true,
+        excelNumber,
+        excelFormat: excelNumberFormat(column, currencyCode),
+      }
+    }
+  }
+  return {
+    rawText,
+    formattedText,
+    isNumeric: false,
+    excelNumber: undefined,
+    excelFormat: '@',
+  }
+}
+
+function quoteCsvIfNeeded(value: string): string {
+  if (value.includes(',') || value.includes('"') || value.includes('\n') || value.includes('\r')) {
+    return `"${value.replaceAll('"', '""')}"`
+  }
+  return value
+}
+
+function escapeCsvCell(raw: string, isNumericValue = false): string {
+  if (isNumericValue && raw.startsWith('-')) {
+    return quoteCsvIfNeeded(raw)
+  }
+  const safe = FORMULA_PREFIX.test(raw) ? `'${raw}` : raw
+  return quoteCsvIfNeeded(safe)
+}
+
+/** Formats visible table rows as Excel-friendly UTF-8 BOM CSV using the shared display/export formatting contract. */
 export function formatRowsAsCsv(
   columns: readonly TableColumnSpec[],
   rows: readonly Readonly<Record<string, unknown>>[],
+  options?: TableExportOptions,
 ): string {
   const header = columns.map((col) => escapeCsvCell(col.label)).join(',')
+  const useRaw = options?.valueStyle === 'raw'
   const lines = rows.map((row) =>
-    columns.map((col) => escapeCsvCell(formatDisplayValue(resolveColumnValue(row, col)))).join(','),
+    columns
+      .map((col) => {
+        const cell = resolveExportCell(col, row, options?.localePrefs)
+        return escapeCsvCell(useRaw ? cell.rawText : cell.formattedText, cell.isNumeric)
+      })
+      .join(','),
   )
   return `\uFEFF${[header, ...lines].join('\r\n')}\r\n`
 }
@@ -394,7 +467,7 @@ export function csvFilenameForTable(title: string, now = new Date()): string {
 /** Formats a blank Excel-friendly UTF-8 BOM CSV template containing only the required column headers. */
 export function formatTemplateCsv(columns: readonly string[]): string {
   const clean = columns.map((col) => col.trim()).filter((col) => col !== '')
-  return `\uFEFF${clean.map(escapeCsvCell).join(',')}\r\n`
+  return `\uFEFF${clean.map((col) => escapeCsvCell(col)).join(',')}\r\n`
 }
 
 export interface ExportFilePayload {
@@ -508,27 +581,19 @@ function parseExportNumber(raw: unknown): number | undefined {
   return parseDecimalNumber(raw, { allowCurrencyAndCommas: true })
 }
 
-function buildXlsxCell(
+export function buildXlsxCell(
   column: TableColumnSpec,
   row: Readonly<Record<string, unknown>>,
+  options?: TableExportOptions,
 ): { readonly t: 's' | 'n'; readonly v: string | number; readonly z: string } {
-  const raw = resolveColumnValue(row, column)
-  const rawText = formatDisplayValue(raw).trim()
-  const rowCurrency = resolveRowCurrency(row, column)
-  if (isNumericFormat(column.format)) {
-    const parsed = parseExportNumber(raw)
-    if (parsed !== undefined) {
-      const scaled = applyDecimalShift(parsed, column.decimalShift)
-      const value =
-        column.format === 'percent' && !isFractionalPercent(rawText, scaled) ? scaled / 100 : scaled
-      return { t: 'n', v: value, z: excelNumberFormat(column, rowCurrency) }
-    }
+  const cell = resolveExportCell(column, row, options?.localePrefs)
+  if (options?.valueStyle === 'raw') {
+    return { t: 's', v: cell.rawText, z: '@' }
   }
-  const formatted = formatCellValue(raw, column.format, {
-    decimalShift: column.decimalShift,
-    currencyCode: rowCurrency,
-  })
-  return { t: 's', v: formatted, z: '@' }
+  if (cell.excelNumber !== undefined) {
+    return { t: 'n', v: cell.excelNumber, z: cell.excelFormat }
+  }
+  return { t: 's', v: cell.formattedText, z: '@' }
 }
 
 /** Builds a native `.xlsx` workbook buffer via lazy SheetJS preserving JDE leading zeros as explicit text cells. */
@@ -536,11 +601,12 @@ export async function buildTableXlsxBytes(
   title: string,
   columns: readonly TableColumnSpec[],
   rows: readonly Readonly<Record<string, unknown>>[],
+  options?: TableExportOptions,
 ): Promise<Uint8Array> {
   const XLSX = await import('xlsx')
   const aoa: { readonly t: 's' | 'n'; readonly v: string | number; readonly z: string }[][] = [
     columns.map((col) => ({ t: 's', v: col.label, z: '@' })),
-    ...rows.map((row) => columns.map((col) => buildXlsxCell(col, row))),
+    ...rows.map((row) => columns.map((col) => buildXlsxCell(col, row, options))),
   ]
   const sheet = XLSX.utils.aoa_to_sheet(aoa)
   sheet['!cols'] = columns.map((col, colIdx) => {
@@ -566,8 +632,9 @@ export async function downloadTableXlsx(
   columns: readonly TableColumnSpec[],
   rows: readonly Readonly<Record<string, unknown>>[],
   onExport?: FileExportHandler,
+  options?: TableExportOptions,
 ): Promise<void> {
-  const bytes = await buildTableXlsxBytes(title, columns, rows)
+  const bytes = await buildTableXlsxBytes(title, columns, rows, options)
   await deliverExportFile(
     {
       filename: csvFilenameForTable(title).replace(/\.csv$/, '.xlsx'),
@@ -805,12 +872,13 @@ export function downloadTableCsv(
   columns: readonly TableColumnSpec[],
   rows: readonly Readonly<Record<string, unknown>>[],
   onExport?: FileExportHandler,
+  options?: TableExportOptions,
 ): void {
   void deliverExportFile(
     {
       filename: csvFilenameForTable(title),
       mimeType: 'text/csv;charset=utf-8',
-      data: formatRowsAsCsv(columns, rows),
+      data: formatRowsAsCsv(columns, rows, options),
     },
     onExport,
   )

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test'
+import * as XLSX from 'xlsx'
 
+import type { JdeLocalePreferences } from './i18n.ts'
+import type { TableColumnSpec } from './spec.ts'
 import {
+  buildTableXlsxBytes,
+  buildXlsxCell,
   computeMetricValue,
   csvFilenameForTable,
   formatCellValue,
@@ -8,6 +13,7 @@ import {
   nextTableSort,
   paginateRows,
   readAllowedUrlParams,
+  resolveExportCell,
   searchTableRows,
   sortTableRows,
 } from './table-utils.ts'
@@ -136,5 +142,185 @@ describe('table-utils', () => {
     ).toBe('2011-12-30')
     expect(formatCellValue('00240118', 'date')).toBe('00240118')
     expect(formatCellValue(null, 'date')).toBe('')
+  })
+
+  it('aligns decimalShift, currencyKey, dates, and leading-zero IDs across display, CSV, and XLSX', async () => {
+    const columns: readonly TableColumnSpec[] = [
+      { key: 'LITM', label: 'Item', format: 'text' },
+      { key: 'DOCO', label: 'Order' },
+      { key: 'UORG', label: 'Quantity', format: 'number', decimalShift: 2 },
+      {
+        key: 'AEXP',
+        label: 'Amount',
+        format: 'currency',
+        decimalShift: 2,
+        currencyKey: 'CRCD',
+      },
+      { key: 'TRDJ', label: 'Order Date', format: 'jdeJulian' },
+      { key: 'DRQJ', label: 'Requested', format: 'date' },
+    ]
+    const rows = [
+      {
+        LITM: '000421',
+        DOCO: '00123',
+        UORG: 12550,
+        AEXP: 12500,
+        CRCD: 'EUR',
+        TRDJ: '126101',
+        DRQJ: '20260921',
+      },
+      {
+        LITM: '009870',
+        DOCO: '00456',
+        UORG: -350,
+        AEXP: -4250,
+        CRCD: 'USD',
+        TRDJ: '126101',
+        DRQJ: '2026-12-10',
+      },
+    ] as const
+    const dmyPrefs: JdeLocalePreferences = {
+      locale: 'en-US',
+      dateFormat: 'DMY',
+      decimalSeparator: '.',
+      thousandsSeparator: ',',
+    }
+
+    // Display formatting via formatCellValue
+    expect(formatCellValue(rows[0].LITM, columns[0]!.format, { localePrefs: dmyPrefs })).toBe(
+      '000421',
+    )
+    expect(formatCellValue(rows[0].DOCO, columns[1]!.format, { localePrefs: dmyPrefs })).toBe(
+      '00123',
+    )
+    expect(
+      formatCellValue(rows[0].UORG, columns[2]!.format, {
+        decimalShift: 2,
+        localePrefs: dmyPrefs,
+      }),
+    ).toBe('125.5')
+    expect(
+      formatCellValue(rows[0].AEXP, columns[3]!.format, {
+        decimalShift: 2,
+        currencyCode: rows[0].CRCD,
+        localePrefs: dmyPrefs,
+      }),
+    ).toBe('€125.00')
+    expect(formatCellValue(rows[0].TRDJ, columns[4]!.format, { localePrefs: dmyPrefs })).toBe(
+      '11/04/2026',
+    )
+    expect(formatCellValue(rows[0].DRQJ, columns[5]!.format, { localePrefs: dmyPrefs })).toBe(
+      '21/09/2026',
+    )
+
+    // CSV formatting matches display contract and does not corrupt negative formatted numbers
+    const csv = formatRowsAsCsv(columns, rows)
+    const lines = csv
+      .replace(/^\uFEFF/, '')
+      .trim()
+      .split('\r\n')
+    expect(lines[1]).toBe('000421,00123,125.5,€125.00,04/11/2026,09/21/2026')
+    expect(lines[2]).toBe('009870,00456,-3.5,-$42.50,04/11/2026,12/10/2026')
+
+    // XLSX exports scaled numeric values + text leading-zero IDs
+    const xlsxBytes = await buildTableXlsxBytes('Orders', columns, rows)
+    const wb = XLSX.read(xlsxBytes, { type: 'array', cellNF: true })
+    const sheet = wb.Sheets[wb.SheetNames[0]!]!
+    expect(sheet['A2']).toMatchObject({ t: 's', v: '000421', z: '@' })
+    expect(sheet['B2']).toMatchObject({ t: 's', v: '00123', z: '@' })
+    expect(sheet['C2']).toMatchObject({ t: 'n', v: 125.5 })
+    expect(sheet['D2']).toMatchObject({ t: 'n', v: 125 })
+    expect(String(sheet['D2']!.z)).toContain('EUR')
+    expect(sheet['C3']).toMatchObject({ v: -3.5 })
+    expect(sheet['D3']).toMatchObject({ v: -42.5 })
+    expect(sheet['E2']).toMatchObject({ v: '04/11/2026' })
+    expect(sheet['F2']).toMatchObject({ v: '09/21/2026' })
+  })
+
+  it('protects CSV cells from formula injection across =, +, -, @, tab, and CR while keeping negative numbers and leading-zero IDs intact', () => {
+    const columns: readonly TableColumnSpec[] = [
+      { key: 'id', label: 'ID', format: 'text' },
+      { key: 'note', label: 'Note', format: 'text' },
+      { key: 'qty', label: 'Qty', format: 'number', decimalShift: 2 },
+    ]
+    const csv = formatRowsAsCsv(columns, [
+      { id: '000421', note: '=CMD|calc', qty: -250 },
+      { id: '000422', note: '+2+3', qty: 100 },
+      { id: '000423', note: '-SUM(A1)', qty: -100000 },
+      { id: '000424', note: '@SUM(1,2)', qty: 0 },
+      { id: '000425', note: '\t=1+1', qty: 50 },
+      { id: '000426', note: '\r=1+1', qty: 50 },
+    ])
+    expect(csv).toContain("000421,'=CMD|calc,-2.5\r\n")
+    expect(csv).toContain("000422,'+2+3,1\r\n")
+    expect(csv).toContain('000423,\'-SUM(A1),"-1,000"\r\n')
+    expect(csv).toContain('000424,"\'@SUM(1,2)",0\r\n')
+    expect(csv).toContain("000425,'\t=1+1,0.5\r\n")
+    expect(csv).toContain('000426,"\'\r=1+1",0.5\r\n')
+  })
+
+  it('exposes the explicit raw vs formatted export contract via resolveExportCell, CSV, and XLSX', async () => {
+    const columns: readonly TableColumnSpec[] = [
+      { key: 'LITM', label: 'Item', format: 'text' },
+      { key: 'AEXP', label: 'Amount', format: 'currency', decimalShift: 2, currencyKey: 'CRCD' },
+      { key: 'TRDJ', label: 'Order Date', format: 'jdeJulian' },
+    ]
+    const row = { LITM: '000421', AEXP: 12500, CRCD: 'EUR', TRDJ: '126101' }
+    const dmyPrefs: JdeLocalePreferences = {
+      locale: 'en-US',
+      dateFormat: 'DMY',
+      decimalSeparator: '.',
+      thousandsSeparator: ',',
+    }
+
+    expect(resolveExportCell(columns[0]!, row, dmyPrefs)).toEqual({
+      rawText: '000421',
+      formattedText: '000421',
+      isNumeric: false,
+      excelNumber: undefined,
+      excelFormat: '@',
+    })
+    expect(resolveExportCell(columns[1]!, row, dmyPrefs)).toEqual({
+      rawText: '12500',
+      formattedText: '€125.00',
+      isNumeric: true,
+      excelNumber: 125,
+      excelFormat: '#,##0.00 "EUR"',
+    })
+    expect(resolveExportCell(columns[2]!, row, dmyPrefs)).toEqual({
+      rawText: '126101',
+      formattedText: '11/04/2026',
+      isNumeric: false,
+      excelNumber: undefined,
+      excelFormat: '@',
+    })
+
+    // Formatted vs raw CSV contract
+    const formattedCsv = formatRowsAsCsv(columns, [row], { localePrefs: dmyPrefs })
+    expect(formattedCsv).toContain('000421,€125.00,11/04/2026\r\n')
+    const rawCsv = formatRowsAsCsv(columns, [row], { localePrefs: dmyPrefs, valueStyle: 'raw' })
+    expect(rawCsv).toContain('000421,12500,126101\r\n')
+
+    // Formatted vs raw XLSX contract
+    expect(buildXlsxCell(columns[1]!, row, { localePrefs: dmyPrefs })).toEqual({
+      t: 'n',
+      v: 125,
+      z: '#,##0.00 "EUR"',
+    })
+    expect(buildXlsxCell(columns[1]!, row, { localePrefs: dmyPrefs, valueStyle: 'raw' })).toEqual({
+      t: 's',
+      v: '12500',
+      z: '@',
+    })
+    const rawXlsxBytes = await buildTableXlsxBytes('Raw Orders', columns, [row], {
+      localePrefs: dmyPrefs,
+      valueStyle: 'raw',
+    })
+    const rawWb = XLSX.read(rawXlsxBytes, { type: 'array', cellNF: true })
+    const rawSheet = rawWb.Sheets[rawWb.SheetNames[0]!]!
+    expect(rawSheet['A2']?.v).toBe('000421')
+    expect(rawSheet['B2']?.t).toBe('s')
+    expect(rawSheet['B2']?.v).toBe('12500')
+    expect(rawSheet['C2']?.v).toBe('126101')
   })
 })

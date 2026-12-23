@@ -24,6 +24,7 @@ import {
   mapRowsToLookupOptions,
   resolveQuantityUnit,
   resolveSelectOptions,
+  resolveUdcError,
   uiStateKey,
 } from '../block-viewmodels.ts'
 import { dragTargetKey, type StackDragTarget } from '../drag-candidates.ts'
@@ -919,7 +920,10 @@ function renderField(
   const disabled =
     editor === undefined &&
     (callbacks.busy || (field.disabled !== undefined && evaluatePredicate(field.disabled, ctx)))
-  const error = editor === undefined ? callbacks.fieldErrors?.[field.stateKey] : undefined
+  const error =
+    editor === undefined
+      ? (callbacks.fieldErrors?.[field.stateKey] ?? resolveUdcError(field, ctx))
+      : undefined
   const control = renderControlForField(field, ctx, disabled, error, callbacks, (next) =>
     handleRuntimeFieldChange(field, next, callbacks),
   )

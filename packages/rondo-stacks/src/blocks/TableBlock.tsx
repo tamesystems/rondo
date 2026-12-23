@@ -825,7 +825,11 @@ function renderTableRightTools(rc: TableRenderContext): RemixNode {
             variant="secondary"
             disabled={visibleRows.length === 0}
             ariaLabel={`Export ${block.title} to Excel`}
-            onPress={() => void downloadTableXlsx(block.title, visibleColumns, visibleRows)}
+            onPress={() =>
+              void downloadTableXlsx(block.title, visibleColumns, visibleRows, undefined, {
+                localePrefs: callbacks.localePrefs,
+              })
+            }
           >
             <Icon name="download" size={14} />
             Excel
@@ -835,7 +839,11 @@ function renderTableRightTools(rc: TableRenderContext): RemixNode {
             variant="secondary"
             disabled={visibleRows.length === 0}
             ariaLabel={`Export ${block.title} to CSV`}
-            onPress={() => downloadTableCsv(block.title, visibleColumns, visibleRows)}
+            onPress={() =>
+              downloadTableCsv(block.title, visibleColumns, visibleRows, undefined, {
+                localePrefs: callbacks.localePrefs,
+              })
+            }
           >
             <Icon name="download" size={14} />
             CSV

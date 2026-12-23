@@ -456,6 +456,11 @@ export const metricValue = css({
   color: color.text,
   fontVariantNumeric: 'tabular-nums',
 })
+export const metricErrorText = css({
+  fontSize: typeScale.xs,
+  color: color.dangerText,
+  lineHeight: 1.35,
+})
 
 export const rawCard = css({ padding: '12px 16px' })
 export const uploadCard = css({ padding: '14px 16px', display: 'grid', gap: '8px' })

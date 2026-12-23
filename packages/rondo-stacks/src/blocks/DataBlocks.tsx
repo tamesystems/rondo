@@ -5,6 +5,7 @@ import { Banner, card, color, dvt, Icon, muted, StatusBadge } from '@tamesystems
 import {
   computeMetricDisplayValue,
   evaluateWatchlistStatus,
+  readLiveMetricError,
   readLiveMetricOverride,
   resolveRawResponseViewModel,
   toRowRecords,
@@ -63,6 +64,7 @@ import {
   metricCardBtn,
   metricCardCritical,
   metricCardWarning,
+  metricErrorText,
   metricHeaderRow,
   metricLabel,
   metricValue,
@@ -120,13 +122,23 @@ function shouldUseEditorSampleFallback(editor: BlockCallbacks['editor']): boolea
   return editor.previewScenario !== 'empty' && editor.previewScenario !== 'error'
 }
 
-function renderSingleMetricCard(
+function resolveMetricCardPresentation(
   item: MetricItemSpec,
   ctx: EvalContext,
   callbacks: BlockCallbacks,
-): RemixNode {
+) {
   const isEditor = callbacks.editor !== undefined
   const liveOverride = readLiveMetricOverride(item, ctx)
+  const liveError = isEditor ? undefined : readLiveMetricError(item, ctx)
+  if (liveError !== undefined) {
+    return {
+      isEditor,
+      display: '—',
+      liveError,
+      badge: <StatusBadge tone="danger" icon="alert" label="Unavailable" />,
+      cardToneMix: metricCardCritical,
+    }
+  }
   const rawVal = liveOverride
     ? liveOverride.value
     : computeMetricDisplayValue(item, ctx, shouldUseEditorSampleFallback(callbacks.editor))
@@ -140,14 +152,34 @@ function renderSingleMetricCard(
         localePrefs: callbacks.localePrefs,
       })
   const status = liveOverride?.status ?? evaluateWatchlistStatus(item, rawVal)
-  const inter = resolveMetricInteraction(item, ctx, isEditor)
+  return {
+    isEditor,
+    display,
+    liveError: undefined,
+    badge: renderWatchlistBadge(status),
+    cardToneMix: watchlistCardMix(status),
+  }
+}
+
+function renderSingleMetricCard(
+  item: MetricItemSpec,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const view = resolveMetricCardPresentation(item, ctx, callbacks)
+  const inter = resolveMetricInteraction(item, ctx, view.isEditor)
   const content = (
     <>
       <div mix={metricHeaderRow}>
         <span mix={metricLabel}>{item.label}</span>
-        {renderWatchlistBadge(status)}
+        {view.badge}
       </div>
-      <strong mix={metricValue}>{display}</strong>
+      <strong mix={metricValue}>{view.display}</strong>
+      {view.liveError !== undefined ? (
+        <span role="alert" mix={metricErrorText}>
+          {view.liveError}
+        </span>
+      ) : null}
     </>
   )
   if (inter.clickable) {
@@ -160,7 +192,7 @@ function renderSingleMetricCard(
           card,
           metricCard,
           metricCardBtn,
-          watchlistCardMix(status),
+          view.cardToneMix,
           inter.isFilterActive ? metricCardActive : undefined,
           on('click', () => {
             if (item.filterStateKey) {
@@ -177,7 +209,7 @@ function renderSingleMetricCard(
     )
   }
   return (
-    <div key={item.id} mix={[card, metricCard, watchlistCardMix(status)]}>
+    <div key={item.id} mix={[card, metricCard, view.cardToneMix]}>
       {content}
     </div>
   )

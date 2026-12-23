@@ -50,9 +50,13 @@ import { aggregate, parseDecimalNumber } from './values.ts'
 export const uiStateKey = {
   udc: (sy: string, rt: string): string =>
     `__udc_${sy.trim().toUpperCase()}_${rt.trim().toUpperCase()}`,
+  udcError: (sy: string, rt: string): string =>
+    `__udc_err_${sy.trim().toUpperCase()}_${rt.trim().toUpperCase()}`,
   scanClass: (fieldId: string): string => `__scan_class_${fieldId}`,
   watchlist: (metricId: string): string => `__wl_${metricId}`,
+  watchlistError: (metricId: string): string => `__wl_err_${metricId}`,
   widget: (metricId: string): string => `__wgt_${metricId}`,
+  widgetError: (metricId: string): string => `__wgt_err_${metricId}`,
   tableSearch: (blockId: string): string => `__search_${blockId}`,
   tableFilter: (blockId: string): string => `__filter_${blockId}`,
   tableQbe: (blockId: string): string => `__qbe_${blockId}`,
@@ -179,6 +183,15 @@ export function resolveUdcSelectOptions(
   return raw as readonly SelectOptionSpec[]
 }
 
+/** Reads a UDC hydration diagnostic error recorded for a UDC-backed field, if any. */
+export function resolveUdcError(field: FormFieldSpec, ctx: EvalContext): string | undefined {
+  if (!field.udc || field.udc.sy.trim() === '' || field.udc.rt.trim() === '') {
+    return undefined
+  }
+  const raw = readPath(ctx.state, uiStateKey.udcError(field.udc.sy, field.udc.rt))
+  return typeof raw === 'string' && raw.trim() !== '' ? raw : undefined
+}
+
 /** Resolves dynamic dropdown options from a state array specified by `field.optionsSource`. */
 export function resolveDynamicSelectOptions(
   source: NonNullable<FormFieldSpec['optionsSource']>,
@@ -291,6 +304,23 @@ export function readLiveMetricOverride(
     const wgt = readPath(ctx.state, uiStateKey.widget(item.id))
     if (typeof wgt === 'number') {
       return { value: wgt }
+    }
+  }
+  return undefined
+}
+
+/** Reads a Watchlist or Widget hydration diagnostic error recorded for a live metric, if any. */
+export function readLiveMetricError(item: MetricItemSpec, ctx: EvalContext): string | undefined {
+  if (item.watchlistId) {
+    const raw = readPath(ctx.state, uiStateKey.watchlistError(item.id))
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      return raw
+    }
+  }
+  if (item.widgetId) {
+    const raw = readPath(ctx.state, uiStateKey.widgetError(item.id))
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      return raw
     }
   }
   return undefined
