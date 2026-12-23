@@ -67,9 +67,37 @@ describe('Stack mutation evidence', () => {
         inputs: { doc: ' ' },
         match: { keys: ['doc'], expect: [{ field: 'qty' }] },
       },
+      {
+        bindingKey: 'check',
+        inputs: { doc: [] },
+        match: { keys: ['doc'], expect: [{ field: 'qty' }] },
+      },
+      {
+        bindingKey: 'check',
+        inputs: { doc: {} },
+        match: { keys: ['doc'], expect: [{ field: 'qty' }] },
+      },
+      {
+        bindingKey: 'check',
+        inputs: { doc: false },
+        match: { keys: ['doc'], expect: [{ field: 'qty' }] },
+      },
+      {
+        bindingKey: 'check',
+        inputs: { doc: '001' },
+        match: { keys: ['doc'], expect: [{ field: 'doc' }] },
+      },
+      {
+        bindingKey: 'check',
+        inputs: { doc: '001', line: '1' },
+        match: { keys: ['doc', 'line'], expect: [{ field: 'doc' }, { field: 'line' }] },
+      },
       { bindingKey: 'check', match: { keys: ['doc'], expect: [{ field: 'qty' }] } },
     ]) {
-      const invalid = { ...post, reconcileBinding: badRec }
+      const invalid = {
+        ...post,
+        reconcileBinding: badRec as unknown as MutationBinding['reconcileBinding'],
+      }
       expect(validateBindingIntent(invalid)).toContain('reconcileBinding')
       expect(parseStackSpec(spec(invalid)).ok).toBe(false)
     }
@@ -201,6 +229,14 @@ describe('Stack mutation evidence', () => {
       'reconcileBinding.match without expect field',
       { bindingKey: 'check', inputs: { doc: '001' }, match: { keys: ['doc'] } },
     ],
+    [
+      'reconcileBinding.match whose expect fields are a subset of keys',
+      {
+        bindingKey: 'check',
+        inputs: { doc: '001' },
+        match: { keys: ['doc'], expect: [{ field: 'doc' }] },
+      },
+    ],
   ] as const)(
     'refuses to dispatch a mandatory-readback mutation with %s before calling AIS',
     async (_label, rec) => {
@@ -231,6 +267,39 @@ describe('Stack mutation evidence', () => {
       },
       { rows: [row] },
       { doc: '   ' },
+      ['POST'],
+    ],
+    [
+      'reconcileBinding whose scoped input resolves to empty array at runtime',
+      {
+        bindingKey: 'check',
+        inputs: { doc: { $state: 'doc' } },
+        match: { keys: ['doc'], expect: [{ field: 'qty' }] },
+      },
+      { rows: [row] },
+      { doc: [] },
+      ['POST'],
+    ],
+    [
+      'reconcileBinding whose scoped input resolves to empty object at runtime',
+      {
+        bindingKey: 'check',
+        inputs: { doc: { $state: 'doc' } },
+        match: { keys: ['doc'], expect: [{ field: 'qty' }] },
+      },
+      { rows: [row] },
+      { doc: {} },
+      ['POST'],
+    ],
+    [
+      'reconcileBinding whose scoped input resolves to boolean false at runtime',
+      {
+        bindingKey: 'check',
+        inputs: { doc: { $state: 'doc' } },
+        match: { keys: ['doc'], expect: [{ field: 'qty' }] },
+      },
+      { rows: [row] },
+      { doc: false },
       ['POST'],
     ],
     [

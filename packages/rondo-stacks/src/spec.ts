@@ -1296,13 +1296,22 @@ function validateFormServiceIntent(
 }
 
 function isNonEmptyScopedValue(value: unknown): boolean {
-  if (value === undefined || value === null) {
-    return false
-  }
   if (typeof value === 'string') {
     return value.trim() !== ''
   }
-  return typeof value !== 'number' || Number.isFinite(value)
+  if (typeof value === 'number') {
+    return Number.isFinite(value)
+  }
+  if (Array.isArray(value)) {
+    return value.length > 0 && value.every(isNonEmptyScopedValue)
+  }
+  if (isRecord(value)) {
+    const entries = Object.entries(value)
+    return (
+      entries.length > 0 && entries.every(([k, v]) => k.trim() !== '' && isNonEmptyScopedValue(v))
+    )
+  }
+  return false
 }
 
 export function hasNonEmptyScopedInputs(
@@ -1317,6 +1326,36 @@ export function hasNonEmptyScopedInputs(
   )
 }
 
+function collectNonEmptyStrings(items: unknown): ReadonlySet<string> | undefined {
+  if (!Array.isArray(items) || items.length === 0) {
+    return undefined
+  }
+  const out = new Set<string>()
+  for (const item of items) {
+    if (typeof item !== 'string' || item.trim() === '') {
+      return undefined
+    }
+    out.add(item.trim())
+  }
+  return out
+}
+
+function hasValidNonKeyExpectation(expect: unknown, keyFields: ReadonlySet<string>): boolean {
+  if (!Array.isArray(expect) || expect.length === 0) {
+    return false
+  }
+  let hasNonKey = false
+  for (const entry of expect) {
+    if (!isRecord(entry) || typeof entry.field !== 'string' || entry.field.trim() === '') {
+      return false
+    }
+    if (!keyFields.has(entry.field.trim())) {
+      hasNonKey = true
+    }
+  }
+  return hasNonKey
+}
+
 export function hasScopedReadbackMatch(rec: unknown): rec is ReconcileBindingSpec & {
   readonly inputs: Readonly<Record<string, BindingExpr>>
   readonly match: ReconcileMatchSpec & { readonly expect: readonly CompareFieldExpectation[] }
@@ -1327,15 +1366,8 @@ export function hasScopedReadbackMatch(rec: unknown): rec is ReconcileBindingSpe
   if (!hasNonEmptyScopedInputs(rec.inputs) || !isRecord(rec.match)) {
     return false
   }
-  const { keys, expect } = rec.match
-  return (
-    Array.isArray(keys) &&
-    keys.length > 0 &&
-    keys.every((k) => typeof k === 'string' && k.trim() !== '') &&
-    Array.isArray(expect) &&
-    expect.length > 0 &&
-    expect.every((e) => isRecord(e) && typeof e.field === 'string' && e.field.trim() !== '')
-  )
+  const keyFields = collectNonEmptyStrings(rec.match.keys)
+  return keyFields !== undefined && hasValidNonKeyExpectation(rec.match.expect, keyFields)
 }
 
 function validateEvidence(
