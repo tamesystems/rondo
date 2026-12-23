@@ -1242,6 +1242,117 @@ describe('R12 slice 11b Flow live reflow', () => {
     })
     flow.dispose()
   })
+
+  it('cancels and disposes the active drag gesture when tree structure changes mid-drag on the same document', async () => {
+    const opened = crossBranchDoc()
+    const { secondKey, falseTarget } = crossBranchTargets(opened)
+    const ledger = installDragResourceLedger()
+    activeLedger = ledger
+    const flow = await mountFlow(opened, 'step-t')
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+    expect(card).not.toBeNull()
+    card?.dispatchEvent(pointerEventAtOrigin())
+    window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
+    flow.flush()
+    expect(document.querySelector('[data-drag-floating="true"]')).not.toBeNull()
+    expect(card?.getAttribute('data-dragging')).toBe('true')
+
+    // Apply a structural edit on the same document (same omwObjectName and sourceFingerprint,
+    // different flowTreeStructureKey) mid-drag, e.g. an undo or delete.
+    const edited = applyCanvasCommand(
+      opened,
+      { ticket: testTicket(opened), action: { kind: 'delete', key: secondKey } },
+      TEST_EDIT_CONTEXT,
+    )
+    expect(edited.kind).toBe('applied')
+    if (edited.kind !== 'applied') {
+      return
+    }
+    flow.replaceOpened(edited.doc)
+    await flushMicrotasks()
+    flow.flush()
+
+    expect(document.querySelector('[data-drag-floating="true"]')).toBeNull()
+    expect(card?.getAttribute('data-dragging')).toBeNull()
+    expect(
+      flow.container
+        .querySelector('[data-flow-stage-world="true"]')
+        ?.getAttribute('data-flow-dragging'),
+    ).toBeNull()
+    expect(ledger.listeners).toEqual([])
+    expect(flow.commands).toHaveLength(1)
+    expect(applyCanvasCommand(edited.doc, flow.commands[0]!, TEST_EDIT_CONTEXT)).toMatchObject({
+      kind: 'rejected',
+      reason: 'stale',
+    })
+    window.dispatchEvent(pointerEvent('pointerup', falseTarget.point.x, falseTarget.point.y))
+    flow.flush()
+    expect(flow.commands).toHaveLength(1)
+    flow.dispose()
+  })
+
+  it('flushes deferred roving tabindex on Escape cancel and emits deterministic edge identities', async () => {
+    const opened = crossBranchDoc()
+    const { dragKey, secondKey, falseTarget } = crossBranchTargets(opened)
+    const ruleKey = stepKeyForStepId(opened, 'rule-1')
+    expect(ruleKey).toBeDefined()
+    if (ruleKey === undefined) {
+      return
+    }
+    const clock = installFakeClock()
+    activeClock = clock
+    const ledger = installDragResourceLedger()
+    activeLedger = ledger
+    const flow = await mountFlow(opened, 'step-t')
+    const readEdgeIds = (): readonly string[] =>
+      connectorPolylines(flow.container)
+        .map(
+          (poly) =>
+            `${poly.getAttribute('data-edge-from') ?? ''}->${poly.getAttribute('data-edge-to') ?? ''}`,
+        )
+        .sort()
+    const restEdges = [
+      `start->${ruleKey}`,
+      `${ruleKey}->${dragKey}`,
+      `${ruleKey}->${secondKey}`,
+      `${dragKey}->end`,
+      `${secondKey}->end`,
+    ].sort()
+    expect(readEdgeIds()).toEqual(restEdges)
+
+    const startEl = flow.container.querySelector<HTMLElement>('[data-flow-node="start"]')
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+    expect(startEl?.tabIndex).toBe(0)
+    expect(card?.tabIndex).toBe(-1)
+
+    const t0 = clock.now()
+    card?.dispatchEvent(pointerEventAtOrigin())
+    card?.dispatchEvent(new FocusEvent('focus', { bubbles: false }))
+    flow.flush()
+    window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
+    flow.flush()
+    clock.set(t0 + 180)
+    clock.flushFrame()
+
+    const movedEdges = [
+      `start->${ruleKey}`,
+      `${ruleKey}->${dragKey}`,
+      `${dragKey}->${secondKey}`,
+      `${secondKey}->end`,
+    ].sort()
+    expect(readEdgeIds()).toEqual(movedEdges)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushMicrotasks()
+    flow.flush()
+    finishFrames(clock, ledger)
+
+    expect(startEl?.tabIndex).toBe(-1)
+    expect(card?.tabIndex).toBe(0)
+    expect(readEdgeIds()).toEqual(restEdges)
+    expect(flow.commands).toEqual([])
+    flow.dispose()
+  })
 })
 
 function originPointFor(opened: OrchestrationWorkbenchDoc): Point {

@@ -791,6 +791,8 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
       window.dispatchEvent(pointerEvent('pointermove', 260, 210))
       const floating = document.querySelector<HTMLElement>('[data-drag-floating="true"]')
       expect(floating).not.toBeNull()
+      expect(floating!.getAttribute('aria-hidden')).toBe('true')
+      expect(floating!.hasAttribute('inert')).toBe(true)
       expect(Number.parseFloat(floating!.style.width)).toBeCloseTo(391, 2)
       expect(Number.parseFloat(floating!.style.height)).toBeCloseTo(140, 2)
       expect(floating!.style.padding).toBe('0px')
@@ -846,4 +848,62 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
     expectClean(ledger)
     host.remove()
   })
+
+  it.each(['dispose', 'owner-abort'] as const)(
+    'calls onEnd symmetrically once on %s termination and removes the floating clone',
+    (mode) => {
+      const onEnd = vi.fn()
+      const onCommit = vi.fn()
+      const onCancel = vi.fn()
+      const owner = new AbortController()
+      const host = document.createElement('div')
+      const source = document.createElement('button')
+      source.setAttribute('data-drag-id', 'drag-key')
+      host.append(source)
+      document.body.append(host)
+      vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 600, 200))
+      vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 200, 60))
+      const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
+        { id: 'origin', label: 'Origin', move: null, state: () => 'origin' },
+        { id: 'moved', label: 'Moved', move: { id: 'moved' }, state: () => 'moved' },
+      ]
+      const dispose = startDeclarativeDrag({
+        event: pointerEvent('pointerdown', 50, 30),
+        sourceEl: source,
+        hostEl: host,
+        dragKey: 'drag-key',
+        candidates,
+        sampler: {
+          prepare: () =>
+            Promise.resolve(
+              new Map([
+                ['origin', { x: 50, y: 30 }],
+                ['moved', { x: 350, y: 30 }],
+              ]),
+            ),
+        },
+        dragSpec: d.closest(candidates).withFloating(),
+        signal: owner.signal,
+        onPreview: vi.fn(),
+        onCommit,
+        onCancel,
+        onEnd,
+      })
+      window.dispatchEvent(pointerEvent('pointermove', 350, 30))
+      expect(document.querySelector('[data-drag-floating="true"]')).not.toBeNull()
+      if (mode === 'dispose') {
+        dispose()
+        dispose()
+      } else {
+        owner.abort()
+        dispose()
+      }
+      expect(onEnd).toHaveBeenCalledTimes(1)
+      expect(onCommit).not.toHaveBeenCalled()
+      expect(onCancel).not.toHaveBeenCalled()
+      expect(document.querySelector('[data-drag-floating="true"]')).toBeNull()
+      expectClean(ledger)
+      host.remove()
+    },
+  )
 })

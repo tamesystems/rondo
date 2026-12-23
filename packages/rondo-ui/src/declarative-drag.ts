@@ -128,6 +128,8 @@ function createFloatingClone(sourceEl: HTMLElement, rect: DOMRect, zoom: number)
   const wrapper = document.createElement('div')
   wrapper.setAttribute('data-drag-floating', 'true')
   wrapper.setAttribute('data-drag-pending', 'true')
+  wrapper.setAttribute('aria-hidden', 'true')
+  wrapper.setAttribute('inert', '')
   Object.assign(wrapper.style, {
     position: 'fixed',
     left: `${rect.left}px`,
@@ -465,10 +467,10 @@ class DragRuntime<S, M> {
       { signal },
     )
     if (this.config.signal !== undefined) {
-      this.ownerAbortHandler = () => this.cleanup()
+      this.ownerAbortHandler = () => this.terminate()
       this.config.signal.addEventListener('abort', this.ownerAbortHandler, { once: true })
     }
-    return () => this.cleanup()
+    return () => this.terminate()
   }
 
   private send(gestureEvent: GestureEvent): GestureState {
@@ -566,9 +568,9 @@ class DragRuntime<S, M> {
     }
   }
 
-  private cleanup(): void {
+  private cleanup(): boolean {
     if (this.disposed) {
-      return
+      return false
     }
     this.disposed = true
     this.sampleRequestId += 1
@@ -584,6 +586,16 @@ class DragRuntime<S, M> {
     if (this.config.signal !== undefined && this.ownerAbortHandler !== undefined) {
       this.config.signal.removeEventListener('abort', this.ownerAbortHandler)
       this.ownerAbortHandler = undefined
+    }
+    return true
+  }
+
+  private terminate(): void {
+    if (!this.disposed && this.started) {
+      this.send({ type: 'TERMINATE' })
+    }
+    if (this.cleanup()) {
+      this.config.onEnd?.()
     }
   }
 

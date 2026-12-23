@@ -148,7 +148,12 @@ interface OpenMoveMenu {
 interface CanvasInteractionState {
   openInsertKey?: string | undefined
   dragSession?:
-    | { readonly docKey: string; readonly treeKey: string; readonly dispose: () => void }
+    | {
+        readonly docKey: string
+        readonly treeKey: string
+        readonly dispose: () => void
+        readonly reportStale: () => void
+      }
     | undefined
   focusDirtyDuringDrag?: boolean | undefined
   stageHostEl?: HTMLElement | undefined
@@ -299,7 +304,8 @@ function renderFlowEdge(
             aria-expanded={open}
             title="Add a step here"
             mix={[
-              open ? edgePlusActive : edgePlusBtn,
+              edgePlusBtn,
+              ...(open ? [edgePlusActive] : []),
               on('click', (ev) => {
                 ev.stopPropagation()
                 ctx.ui.openInsertKey = open ? undefined : key
@@ -324,19 +330,6 @@ function renderFlowEdge(
   )
 }
 
-function downMoveBefore(
-  keys: readonly (StepKey | undefined)[],
-  index: number,
-): StepKey | null | undefined {
-  if (index + 1 >= keys.length) {
-    return undefined
-  }
-  if (index + 2 >= keys.length) {
-    return null
-  }
-  return keys[index + 2]
-}
-
 function renderStepEditButtons(
   step: OrchestrationStepNode,
   index: number,
@@ -349,9 +342,10 @@ function renderStepEditButtons(
   if (!ctx.showEditControls || readOnly) {
     return null
   }
-  const total = keys.length
-  const upBefore = index > 0 ? keys[index - 1] : undefined
-  const downBefore = downMoveBefore(keys, index)
+  const moveTargets: readonly (readonly [string, string, StepKey | null | undefined])[] = [
+    ['up', '↑', index > 0 ? keys[index - 1] : undefined],
+    ['down', '↓', index + 1 >= keys.length ? undefined : (keys[index + 2] ?? null)],
+  ]
   const canMove = ctx.dispatchAction !== undefined && lane !== undefined && key !== undefined
   return (
     <>
@@ -360,58 +354,35 @@ function renderStepEditButtons(
           ⋮⋮ Drag
         </span>
       ) : null}
-      {canMove ? (
-        <>
-          <button
-            type="button"
-            tabIndex={-1}
-            disabled={index === 0 || upBefore === undefined}
-            aria-label={`Move ${step.name} up`}
-            mix={[
-              cardMiniBtn,
-              on('click', (ev) => {
-                ev.stopPropagation()
-                if (key !== undefined && lane !== undefined && upBefore !== undefined) {
-                  ctx.dispatchAction?.({
-                    kind: 'move',
-                    key,
-                    to: { lane, before: upBefore },
-                  })
-                }
-              }),
-            ]}
-          >
-            ↑
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            disabled={index >= total - 1 || downBefore === undefined}
-            aria-label={`Move ${step.name} down`}
-            mix={[
-              cardMiniBtn,
-              on('click', (ev) => {
-                ev.stopPropagation()
-                if (key !== undefined && lane !== undefined && downBefore !== undefined) {
-                  ctx.dispatchAction?.({
-                    kind: 'move',
-                    key,
-                    to: { lane, before: downBefore },
-                  })
-                }
-              }),
-            ]}
-          >
-            ↓
-          </button>
-        </>
-      ) : null}
+      {canMove
+        ? moveTargets.map(([dir, glyph, before]) => (
+            <button
+              key={dir}
+              type="button"
+              tabIndex={-1}
+              disabled={before === undefined}
+              aria-label={`Move ${step.name} ${dir}`}
+              mix={[
+                cardMiniBtn,
+                on('click', (ev) => {
+                  ev.stopPropagation()
+                  if (before !== undefined) {
+                    ctx.dispatchAction?.({ kind: 'move', key, to: { lane, before } })
+                  }
+                }),
+              ]}
+            >
+              {glyph}
+            </button>
+          ))
+        : null}
       {ctx.dispatchAction !== undefined && key !== undefined ? (
         <button
           type="button"
           tabIndex={-1}
           aria-label={`Delete ${step.name}`}
           mix={[
+            cardMiniBtn,
             cardMiniDangerBtn,
             on('click', (ev) => {
               ev.stopPropagation()
@@ -565,23 +536,21 @@ function renderStepInlineControls(
   )
 }
 
-function timingToneFor(timing: FlowStepTiming): Tone {
-  if (timing.status === 'error') {
-    return 'danger'
-  }
-  return timing.bottleneck ? 'warning' : 'success'
-}
-
 function renderTimingBadge(timing: FlowStepTiming | undefined): RemixNode {
   if (!timing) {
     return null
   }
-  const label = timing.bottleneck ? `${timing.durationMs}ms · Slow` : `${timing.durationMs}ms`
+  let tone: Tone = 'success'
+  if (timing.status === 'error') {
+    tone = 'danger'
+  } else if (timing.bottleneck) {
+    tone = 'warning'
+  }
   return (
     <StatusBadge
-      tone={timingToneFor(timing)}
+      tone={tone}
       icon={timing.status === 'error' ? 'xCircle' : 'clock'}
-      label={label}
+      label={timing.bottleneck ? `${timing.durationMs}ms · Slow` : `${timing.durationMs}ms`}
     />
   )
 }
@@ -648,19 +617,6 @@ function isDragBlockingChild(target: EventTarget | null): boolean {
   }
   const control = target.closest('button, input, select, textarea, a')
   return control !== null && !control.hasAttribute('data-drag-body')
-}
-
-function cardRunState(
-  ctx: StepRenderContext,
-  key: StepKey | undefined,
-): { readonly isTraced: boolean; readonly timing: FlowStepTiming | undefined } {
-  if (key === undefined) {
-    return { isTraced: false, timing: undefined }
-  }
-  return {
-    isTraced: ctx.activeTraceStepKeys?.has(key) === true,
-    timing: ctx.stepTimings?.get(key),
-  }
 }
 
 function buildLineageLookup(
@@ -754,7 +710,7 @@ function renderAnalysisStrip(options: {
   const traceExpanded = traceRibbonOpen || highlightedVariable !== undefined
   return (
     <div mix={analysisStrip}>
-      <div mix={analysisLeft}>
+      <div mix={analysisRow}>
         {!analysis.isAcyclic ? (
           <StatusBadge tone="danger" icon="xCircle" label={plural(analysis.cycleCount, 'cycle')} />
         ) : null}
@@ -796,7 +752,7 @@ function renderAnalysisStrip(options: {
         ) : null}
         {options.search}
       </div>
-      <div mix={analysisRight}>
+      <div mix={analysisRow}>
         {hasDryRunTrace && onClearDryRunTrace ? (
           <button type="button" mix={[varChipClear, on('click', onClearDryRunTrace)]}>
             Dry-Run Traced · Clear ×
@@ -1359,6 +1315,10 @@ function syncBranchLabelTexts(stage: StageElements, labelTexts: ReadonlyMap<stri
   }
 }
 
+function formatPoints(points: readonly Point[]): string {
+  return points.map((point) => `${point.x},${point.y}`).join(' ')
+}
+
 function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { value: string }): void {
   const nextOrderKey = scene.order.join('\u001f')
   if (orderKey.value !== nextOrderKey) {
@@ -1390,12 +1350,9 @@ function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { valu
     const polyline = stage.polylines[index]
     assert(fromBox !== undefined && toBox !== undefined, 'Flow edge endpoint box must exist')
     assert(polyline !== undefined, `Flow connector polyline ${index} must exist`)
-    polyline.setAttribute(
-      'points',
-      sceneEdgePoints(edge, fromBox, toBox)
-        .map((point) => `${point.x},${point.y}`)
-        .join(' '),
-    )
+    polyline.setAttribute('data-edge-from', edge.from)
+    polyline.setAttribute('data-edge-to', edge.to)
+    polyline.setAttribute('points', formatPoints(sceneEdgePoints(edge, fromBox, toBox)))
   }
 }
 
@@ -1409,6 +1366,7 @@ function createFlowReflow() {
     readonly orderKey: { value: string }
     readonly lastScene: () => FlowScene
     showing: boolean
+    restoring: boolean
   }
   let session: FlowReflowSession | undefined
   let dirty = false
@@ -1419,7 +1377,16 @@ function createFlowReflow() {
       current.showing = false
     }
   }
+  const finishWith = (pick: (current: FlowReflowSession) => FlowScene): void => {
+    if (session === undefined) {
+      return
+    }
+    clearDraggingMark(session)
+    session.tween.snap(pick(session))
+    session = undefined
+  }
   return {
+    isActive: () => session !== undefined,
     begin(
       hostEl: HTMLElement,
       originLayout: LayoutResult,
@@ -1441,9 +1408,13 @@ function createFlowReflow() {
         initial: baseScene,
         same: (left, right) => left.signature === right.signature,
         interpolate: (from, to, progress) => interpolateFlowScene(from, to, progress, movingKey),
-        apply: (scene) => {
+        apply: (scene, done) => {
           lastScene = scene
           applyFlowScene(stage, scene, orderKey)
+          if (done && session?.restoring === true) {
+            session = undefined
+            dirty = false
+          }
         },
       })
       tween.snap(baseScene)
@@ -1456,12 +1427,14 @@ function createFlowReflow() {
         orderKey,
         lastScene: () => lastScene,
         showing: false,
+        restoring: false,
       }
     },
     show(layout: LayoutResult, tree: FlowTree) {
       if (session === undefined) {
         return
       }
+      session.restoring = false
       session.showing = true
       session.draggingEl.setAttribute('data-dragging', 'true')
       session.stage.world.setAttribute('data-flow-dragging', 'true')
@@ -1483,24 +1456,11 @@ function createFlowReflow() {
         return
       }
       clearDraggingMark(session)
+      session.restoring = true
       session.tween.retarget(session.originScene)
     },
-    snapOrigin() {
-      if (session === undefined) {
-        return
-      }
-      clearDraggingMark(session)
-      session.tween.snap(session.originScene)
-      session = undefined
-    },
-    commitBase() {
-      if (session === undefined) {
-        return
-      }
-      clearDraggingMark(session)
-      session.tween.snap(session.baseScene)
-      session = undefined
-    },
+    snapOrigin: () => finishWith((current) => current.originScene),
+    commitBase: () => finishWith((current) => current.baseScene),
     settle(hostEl: HTMLElement, layout: LayoutResult, tree: FlowTree) {
       if (dirty && session === undefined && hostEl.isConnected) {
         dirty = false
@@ -1589,6 +1549,11 @@ function renderStepCardText(step: OrchestrationStepNode): RemixNode {
     </span>
   )
 }
+
+const cardRunState = (ctx: StepRenderContext, key: StepKey) => ({
+  isTraced: ctx.activeTraceStepKeys?.has(key) === true,
+  timing: ctx.stepTimings?.get(key),
+})
 
 function renderStageStepCard(
   step: OrchestrationStepNode,
@@ -1839,6 +1804,7 @@ function renderFlowStage(
   queueTask: (fn: () => void) => void,
 ): RemixNode {
   const treeInfo = buildStageTreeInfo(tree)
+  const scene = flowSceneOfLayout(layout, tree)
   const boxesByRef = new Map(layout.boxes.map((box) => [stageRefKey(box.ref), box]))
   const cardWidth = boxesByRef.get('start')?.width ?? 220
   const { hasDescription, hasErrorHandler, sampleKey } = syncSampleHeight(
@@ -1908,10 +1874,12 @@ function renderFlowStage(
           viewBox={`0 0 ${layout.size.width} ${layout.size.height}`}
           style={{ position: 'absolute', inset: '0', overflow: 'visible', pointerEvents: 'none' }}
         >
-          {layout.edges.map((edge, index) => (
+          {scene.edges.map((edge, index) => (
             <polyline
-              key={index}
-              points={edge.points.map((point) => `${point.x},${point.y}`).join(' ')}
+              key={`${edge.from}->${edge.to}:${index}`}
+              data-edge-from={edge.from}
+              data-edge-to={edge.to}
+              points={formatPoints(edge.points)}
               fill="none"
               stroke={color.borderStrong}
               stroke-width="1.5"
@@ -1923,10 +1891,9 @@ function renderFlowStage(
           if (labelBox.lane.kind !== 'branch') {
             return null
           }
-          const { parent, arm } = labelBox.lane
-          const row = treeInfo.rowsByKey.get(parent)
-          const count = (arm === 'true' ? row?.trueBranch : row?.falseBranch)?.rows.length ?? 0
+          const { arm } = labelBox.lane
           const key = laneLabelKey(labelBox.lane)
+          const labelText = scene.labelTexts.get(key) ?? `${arm === 'true' ? 'True' : 'False'} (0)`
           return (
             <span
               key={key}
@@ -1934,19 +1901,16 @@ function renderFlowStage(
               data-lane-key={key}
               style={{
                 ...stageBoxStyle(labelBox),
-                display: 'flex',
-                alignItems: 'center',
-                paddingLeft: '6px',
-                boxSizing: 'border-box',
+                color: arm === 'true' ? color.success : color.warning,
               }}
-              mix={arm === 'true' ? branchLabelTrue : branchLabelFalse}
+              mix={branchLabel}
             >
               <span
                 data-branch-pill="true"
-                data-lane-empty={flagAttr(count === 0)}
+                data-lane-empty={flagAttr(labelText.endsWith('(0)'))}
                 mix={branchPill}
               >
-                {`${arm === 'true' ? 'True' : 'False'} (${count})`}
+                {labelText}
               </span>
             </span>
           )
@@ -1978,13 +1942,6 @@ function renderFlowStage(
       </div>
     </>
   )
-}
-
-function zoomStyleFor(zoom: 85 | 100 | 115) {
-  if (zoom === 85) {
-    return stageZoom85
-  }
-  return zoom === 115 ? stageZoom115 : stageZoom100
 }
 
 function buildKeyedStepNodes(
@@ -2131,16 +2088,33 @@ function flowTreeStructureKey(tree: FlowTree): string {
   return `${tree.rootField}:${enc(tree.rows)}`
 }
 
-function finishInactiveDragSession(
+const reportStaleMove = (
+  previewed: boolean,
+  dispatch: (command: CanvasCommand) => void,
+  ticket: WorkbenchAsyncTicket,
+  key: StepKey,
+): void => {
+  if (previewed) {
+    dispatch({
+      ticket,
+      action: { kind: 'move', key, to: { lane: { kind: 'root' }, before: null } },
+    })
+  }
+}
+
+function endStepDrag(
   ui: CanvasInteractionState,
   reflow: ReturnType<typeof createFlowReflow>,
   onRender: () => void,
+  mode: 'cancel' | 'end',
 ): void {
-  if (ui.dragSession === undefined) {
-    return
+  if (mode === 'cancel') {
+    ui.dragSession = undefined
+    reflow.restoreBase()
+  } else if (ui.dragSession !== undefined) {
+    ui.dragSession = undefined
+    reflow.snapOrigin()
   }
-  ui.dragSession = undefined
-  reflow.snapOrigin()
   if (ui.focusDirtyDuringDrag) {
     ui.focusDirtyDuringDrag = false
     onRender()
@@ -2178,7 +2152,7 @@ function createCanvasStepContext(options: {
       ? (stepKey, event, sourceEl) => {
           const { dispatch, captureDocumentTicket: captureTicket, doc: docAtGrab } = props
           const hostEl = ui.stageHostEl
-          if (!hostEl || !dispatch || !captureTicket) {
+          if (event.button !== 0 || !hostEl || !dispatch || !captureTicket) {
             return
           }
           const tree = buildFlowTree(docAtGrab.rawSnapshot, props.stepIndex)
@@ -2202,6 +2176,7 @@ function createCanvasStepContext(options: {
           reflow.begin(hostEl, baseLayout, layoutFlow({ tree, ...layoutInput }), stepKey, tree)
           const dragHostEl = resolveDragHostEl(hostEl)
           ui.focusDirtyDuringDrag = false
+          let previewed = false
           const disposeDrag = startDeclarativeDrag({
             event,
             sourceEl,
@@ -2225,6 +2200,7 @@ function createCanvasStepContext(options: {
             scrollEl,
             flip: false,
             onPreview: (preview) => {
+              previewed = true
               props.workObserver?.layoutComputed?.()
               reflow.show(layoutFlow({ tree: preview, ...layoutInput }), preview)
             },
@@ -2234,17 +2210,14 @@ function createCanvasStepContext(options: {
               reflow.commitBase()
               dispatch({ ticket: dragTicket, action: { kind: 'move', key: stepKey, to: move } })
             },
-            onCancel: () => {
-              ui.dragSession = undefined
-              ui.focusDirtyDuringDrag = false
-              reflow.restoreBase()
-            },
-            onEnd: () => finishInactiveDragSession(ui, reflow, onRender),
+            onCancel: () => endStepDrag(ui, reflow, onRender, 'cancel'),
+            onEnd: () => endStepDrag(ui, reflow, onRender, 'end'),
           })
           ui.dragSession = {
             docKey: `${docAtGrab.omwObjectName}\u0000${docAtGrab.sourceFingerprint}`,
             treeKey: flowTreeStructureKey(tree),
             dispose: disposeDrag,
+            reportStale: () => reportStaleMove(previewed, dispatch, dragTicket, stepKey),
           }
         }
       : undefined
@@ -2709,26 +2682,27 @@ function syncDragSessionForRender(
   reflow: ReturnType<typeof createFlowReflow>,
   queueTask: (fn: () => void) => void,
 ): void {
-  if (ui.dragSession === undefined) {
-    return
-  }
-  if (ui.dragSession.docKey !== docKey) {
-    ui.dragSession.dispose()
+  if (
+    ui.dragSession !== undefined &&
+    (ui.dragSession.docKey !== docKey || ui.dragSession.treeKey !== treeKey)
+  ) {
+    const session = ui.dragSession
     ui.dragSession = undefined
     ui.focusDirtyDuringDrag = false
     reflow.abort()
-    return
-  }
-  if (ui.dragSession.treeKey !== treeKey) {
-    reflow.abort()
-    return
-  }
-  queueTask(() => {
-    if (ui.dragSession !== undefined) {
-      reflow.reapply()
+    session.dispose()
+    if (session.docKey === docKey) {
+      queueTask(session.reportStale)
     }
-  })
+    return
+  }
+  if (ui.dragSession !== undefined || reflow.isActive()) {
+    queueTask(() => reflow.reapply())
+  }
 }
+
+const stageZoomStyle = (zoom: 85 | 100 | 115) =>
+  zoom === 100 ? undefined : { transform: `scale(${zoom / 100})` }
 
 export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
   const ui = createCanvasInteractionState(handle.signal)
@@ -2736,6 +2710,8 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
   const reflow = createFlowReflow()
   const queueTask = (fn: () => void) => handle.queueTask(fn)
   handle.signal.addEventListener('abort', () => {
+    ui.dragSession = undefined
+    ui.focusDirtyDuringDrag = false
     reflow.abort()
   })
 
@@ -2856,9 +2832,9 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
         >
           <div
             data-flow-stage-host="true"
+            style={stageZoomStyle(ui.zoom)}
             mix={[
               stageContent,
-              zoomStyleFor(ui.zoom),
               ref((node: HTMLDivElement) => {
                 ui.stageHostEl = node
               }),
@@ -2892,18 +2868,7 @@ const analysisStrip = css({
   padding: '5px 10px',
   background: color.surfaceSubtle,
 })
-const analysisLeft = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  gap: '8px',
-})
-const analysisRight = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  gap: '6px',
-})
+const analysisRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
 const lineageRibbon = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -3195,16 +3160,7 @@ const stepCardDraggable = css({
   '&:active': { cursor: 'grabbing' },
 })
 const cardMiniDangerBtn = css({
-  appearance: 'none',
-  padding: '2px 6px',
-  borderRadius: '4px',
-  border: `1px solid ${color.border}`,
-  background: color.surfaceSubtle,
   color: color.danger,
-  fontSize: typeScale.xxs,
-  fontWeight: 600,
-  cursor: 'pointer',
-  fontFamily: 'inherit',
   '&:hover': { borderColor: color.danger, background: color.dangerRow },
 })
 const stepCard = css({
@@ -3237,28 +3193,15 @@ const stepCard = css({
   },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
-const stepCardSelected = css({
-  borderColor: color.brand,
-})
-const stepCardSearchMatch = css({
-  borderColor: color.brand,
-  borderStyle: 'dashed',
-})
-const stepCardTraced = css({
-  borderColor: color.success,
-  boxShadow: `0 0 0 1px ${color.success}`,
-})
+const stepCardSelected = css({ borderColor: color.brand })
+const stepCardSearchMatch = css({ borderColor: color.brand, borderStyle: 'dashed' })
+const stepCardTraced = css({ borderColor: color.success, boxShadow: `0 0 0 1px ${color.success}` })
 const stepCardPaused = css({
   borderColor: color.brand,
   boxShadow: `0 0 0 2px color-mix(in srgb, ${color.brand} 25%, transparent)`,
 })
-const stepCardLineageHit = css({
-  borderColor: color.brand,
-  background: color.brandTint,
-})
-const stepCardDimmed = css({
-  opacity: 0.42,
-})
+const stepCardLineageHit = css({ borderColor: color.brand, background: color.brandTint })
+const stepCardDimmed = css({ opacity: 0.42 })
 const stepTitle = css({
   whiteSpace: 'nowrap',
   ...truncate,
@@ -3291,15 +3234,13 @@ const readOnlyMark = css({
   fontWeight: 600,
   color: color.textSecondary,
 })
-const branchLabelTrue = css({
+const branchLabel = css({
+  display: 'flex',
+  alignItems: 'center',
+  paddingLeft: '6px',
+  boxSizing: 'border-box',
   fontSize: typeScale.xxs,
   fontWeight: 600,
-  color: color.success,
-})
-const branchLabelFalse = css({
-  fontSize: typeScale.xxs,
-  fontWeight: 600,
-  color: color.warning,
 })
 const branchPill = css({
   padding: '0 7px',
@@ -3353,9 +3294,6 @@ const stageTerminalEnd = css({
   alignItems: 'flex-start',
   justifyContent: 'center',
 })
-const stageZoom85 = css({ transform: 'scale(0.85)', transformOrigin: 'top center' })
-const stageZoom100 = css({ transform: 'none', transformOrigin: 'top center' })
-const stageZoom115 = css({ transform: 'scale(1.15)', transformOrigin: 'top center' })
 const edgeInteractiveWrap = css({
   position: 'relative',
   display: 'grid',
@@ -3393,19 +3331,9 @@ const edgePlusBtn = css({
   '&:focus-visible': { opacity: 1, outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const edgePlusActive = css({
-  appearance: 'none',
-  width: '18px',
-  height: '18px',
-  borderRadius: '999px',
-  border: `1px solid ${color.brand}`,
+  opacity: 1,
+  borderColor: color.brand,
   background: color.brand,
   color: color.surface,
-  fontSize: typeScale.xs,
-  lineHeight: 1,
-  fontWeight: 700,
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
+  '&:hover': { borderColor: color.brand, background: color.brand, color: color.surface },
 })
