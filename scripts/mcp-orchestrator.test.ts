@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { handleOrchestratorMcpRequest } from './mcp-orchestrator.ts'
+import { createRedactor, openStudio, trackTokens } from './studio-connection.ts'
 
 const PASSWORD = 'pw-"quoted"-S3cret'
 const SESSION_TOKEN = 'session-token-9f8e7d6c'
@@ -222,6 +223,68 @@ describe('orchestrator MCP live mode', () => {
     expect(isError).toBe(true)
     expect(body['error']).toContain('E1_STUDIO_PASSWORD')
     expect(body['entries']).toBeUndefined()
+  })
+
+  it('refuses a live self-comparison when source and target resolve to the same environment', async () => {
+    const env = { ...LIVE_ENV, E1_STUDIO_ENV: 'JPY920' }
+    const ais = mockAis()
+    const args = { rootOmwObjectName: 'ORCH_LIVE_1', targetEnv: 'JPY920' }
+    const { body, isError } = await call('orch_compare_envs', args, env, ais)
+    expect(isError).toBe(true)
+    expect(body['error']).toContain('JPY920')
+    expect(body['readyToPromote']).toBeUndefined()
+    expect(ais.signedInto).toEqual(['JPY920'])
+    expect(ais.logouts()).toBe(1)
+  })
+
+  it('redacts tokens sent via Headers instances and tokens returned on failed login responses', async () => {
+    const redactor = createRedactor()
+    const headerToken = 'hdr-token-abc123'
+    const loginToken = 'login-token-xyz789'
+    const fetch = async (
+      url: string,
+      init?: { readonly headers?: unknown; readonly body?: unknown },
+    ): Promise<Response> => {
+      const path = new URL(url).pathname
+      if (path === '/jderest/v2/tokenrequest') {
+        return Response.json({
+          username: 'WRONGUSER',
+          environment: 'JDV920',
+          userInfo: { token: loginToken },
+        })
+      }
+      expect(init?.headers).toBeDefined()
+      return Response.json({})
+    }
+    await expect(
+      openStudio({
+        sample: false,
+        runtime: { env: LIVE_ENV, fetch },
+        redactor,
+      }),
+    ).rejects.toThrow()
+    expect(redactor.message(`leaked ${loginToken}`)).toBe('leaked [redacted]')
+
+    const customRedactor = createRedactor()
+    const tracked = trackTokens(
+      {
+        env: LIVE_ENV,
+        fetch: async () => Response.json({}),
+      },
+      customRedactor,
+    )
+    await tracked('https://ais.example.test/jderest/studio/udo/getTreeList/ORCH', {
+      headers: new Headers({ 'jde-AIS-Auth': headerToken }),
+    })
+    await tracked('https://ais.example.test/jderest/studio/udo/getTreeList/ORCH', {
+      headers: [['jde-ais-auth', 'tuple-token-456']] as unknown as Readonly<Record<string, string>>,
+    })
+    await tracked('https://ais.example.test/jderest/studio/udo/getTreeList/ORCH', {
+      headers: { 'JDE-AIS-AUTH': 'upper-token-789' },
+    })
+    expect(customRedactor.message(`auth=${headerToken}`)).toBe('auth=[redacted]')
+    expect(customRedactor.message('tuple=tuple-token-456')).toBe('tuple=[redacted]')
+    expect(customRedactor.message('upper=upper-token-789')).toBe('upper=[redacted]')
   })
 
   it.each([

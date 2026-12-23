@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs'
 
-import { AisSessionExpiredError, OrchestrationTimeoutError } from '@tamesystems/jde-ais'
+import {
+  AisAuthError,
+  AisSessionExpiredError,
+  OrchestrationTimeoutError,
+  OutcomeUnknownError,
+} from '@tamesystems/jde-ais'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { matchComponentByUdo, normalizeLifecycleState } from './index.ts'
@@ -1102,6 +1107,24 @@ describe('Studio read coverage', () => {
     const failure = classifyStudioReadError(new Error('private'), 'A', 'sample')
     expect(failure.status).toBe('malformed')
     expect(failure.diagnostic).not.toContain('private')
+    for (const transportError of [
+      new TypeError('Failed to fetch'),
+      new OrchestrationTimeoutError('Studio read', 15000),
+      new AisAuthError('network', 'Secret token host unreachable', { dispatch: 'sent' }),
+      new OutcomeUnknownError('Server returned HTTP 503 for Studio read.'),
+      Object.assign(new Error('connect ECONNREFUSED 10.0.0.1:443'), { code: 'ECONNREFUSED' }),
+      { status: 504 },
+    ]) {
+      const read = classifyStudioReadError(transportError, 'A', 'live')
+      expect(read.status).toBe('unreachable')
+      expect(read.diagnostic).toContain('Could not reach Studio')
+      expect(read.diagnostic).not.toContain('Secret')
+      expect(read.diagnostic).not.toContain('10.0.0.1')
+    }
+    const invalidJson = new OutcomeUnknownError('Returned invalid JSON for Studio read.', {
+      cause: new SyntaxError('Unexpected token'),
+    })
+    expect(classifyStudioReadError(invalidJson, 'A', 'live').status).toBe('malformed')
     await expect(live({}).getDependencies('ORCH', 'A')).rejects.toThrow(/unreadable/i)
     await expect(
       live([{ id: 'A', hasMore: true }]).listComponentTree('orchestration'),

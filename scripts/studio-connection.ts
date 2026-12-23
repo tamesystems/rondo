@@ -126,13 +126,70 @@ function liveOptions(request: OpenStudioRequest): ConnectLiveTargetEnvOptions {
   }
 }
 
+function headerEntries(headers: object): readonly [string, unknown][] {
+  if (Array.isArray(headers)) {
+    return headers.filter(
+      (entry): entry is [string, unknown] => Array.isArray(entry) && typeof entry[0] === 'string',
+    )
+  }
+  return Object.entries(headers as Record<string, unknown>)
+}
+
+function readHeaderCaseInsensitive(headers: unknown, name: string): string | undefined {
+  if (!headers || typeof headers !== 'object') {
+    return undefined
+  }
+  if ('get' in headers && typeof headers.get === 'function') {
+    const value: unknown = (headers as { get(key: string): unknown }).get(name)
+    return typeof value === 'string' && value !== '' ? value : undefined
+  }
+  const wanted = name.toLowerCase()
+  const match = headerEntries(headers).find(
+    ([key, value]) => key.toLowerCase() === wanted && typeof value === 'string' && value !== '',
+  )
+  return match ? (match[1] as string) : undefined
+}
+
+function recordTokenFromBody(body: unknown, redactor: Redactor): void {
+  if (!body || typeof body !== 'object') {
+    return
+  }
+  const record = body as Record<string, unknown>
+  if (typeof record['token'] === 'string') {
+    redactor.add(record['token'])
+  }
+  const userInfo = record['userInfo']
+  if (userInfo && typeof userInfo === 'object') {
+    const token = (userInfo as Record<string, unknown>)['token']
+    if (typeof token === 'string') {
+      redactor.add(token)
+    }
+  }
+}
+
+interface CloneableResponse {
+  clone(): { json(): Promise<unknown> }
+}
+
 /** Records the session token AIS issues, so later diagnostics can redact it. */
-function trackTokens(runtime: StudioRuntime, redactor: Redactor) {
+export function trackTokens(runtime: StudioRuntime, redactor: Redactor) {
   const send = runtime.fetch ?? (globalThis.fetch as NonNullable<StudioRuntime['fetch']>)
-  const tracked: NonNullable<StudioRuntime['fetch']> = (url, init) => {
-    const headers = init?.headers as Readonly<Record<string, string>> | undefined
-    redactor.add(headers?.['jde-AIS-Auth'])
-    return send.call(globalThis, url, init)
+  const tracked: NonNullable<StudioRuntime['fetch']> = async (url, init) => {
+    redactor.add(readHeaderCaseInsensitive(init?.headers, 'jde-AIS-Auth'))
+    const response = await send.call(globalThis, url, init)
+    if (
+      typeof url === 'string' &&
+      /\/tokenrequest(?:\?|$)/i.test(url) &&
+      typeof (response as unknown as { clone?: unknown }).clone === 'function'
+    ) {
+      try {
+        const cloned = (response as unknown as CloneableResponse).clone()
+        recordTokenFromBody(await cloned.json(), redactor)
+      } catch {
+        // Non-JSON or unreadable login bodies are handled by the caller.
+      }
+    }
+    return response
   }
   return tracked
 }

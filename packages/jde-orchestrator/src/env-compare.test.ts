@@ -630,7 +630,7 @@ describe('bidirectional promotion coverage', () => {
 
   it('blocks incomplete covered reads on either side while retaining reported dependencies', async () => {
     for (const side of ['sourceClient', 'targetClient']) {
-      for (const status of ['truncated', 'denied', 'malformed'] as const) {
+      for (const status of ['truncated', 'denied', 'malformed', 'unreachable'] as const) {
         const client: EnvCompareSource = {
           ...createMemoryEnvSource('PARTIAL', { A: snapshot('A'), B: snapshot('B') }),
           async getDependenciesWithCoverage(_type, id) {

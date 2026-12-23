@@ -1,5 +1,8 @@
 import {
+  isAisAuthError,
   isAisSessionExpiredError,
+  isOrchestrationTimeoutError,
+  isOutcomeUnknownError,
   sendAisJsonRequest,
   type AisSessionExpiredError,
   type AbortControllerLike,
@@ -566,8 +569,9 @@ function isTreeFolder(attr: Record<string, unknown>): boolean {
   )
 }
 
-const diagnostics = {
+const diagnostics: Readonly<Record<StudioReadCoverageStatus, string>> = {
   denied: 'Access denied. Check your Studio permissions.',
+  unreachable: 'Could not reach Studio. Check the server connection and try again.',
   malformed: 'Studio returned unreadable data. Check the response format.',
   truncated: 'Studio returned only part of the list.',
   ok: '',
@@ -585,13 +589,78 @@ function denied(value: unknown): boolean {
   )
 }
 
+const UNREACHABLE_CODE_RE =
+  /^(?:network|cancelled|econnrefused|econnreset|etimedout|enotfound|ehostunreach|enetunreach|eai_again|epipe|err_network|aborterror|timeouterror)$/i
+
+const UNREACHABLE_MESSAGE_RE =
+  /\b(?:network|offline|timed?\s*out|timeout|aborted|econnrefused|econnreset|etimedout|enotfound|ehostunreach|enetunreach|eai_again|socket hang up|connection refused|connection reset|connection lost|failed to fetch|fetch failed|unreachable|service unavailable|bad gateway|gateway timeout|http\s*(?:408|5\d\d))\b/i
+
+function errorFields(value: unknown): Record<string, unknown> {
+  if (isPlainRecord(value)) {
+    return value
+  }
+  if (value instanceof Error) {
+    const ext = value as {
+      readonly code?: unknown
+      readonly status?: unknown
+      readonly statusCode?: unknown
+    }
+    return {
+      name: value.name,
+      message: value.message,
+      code: ext.code,
+      status: ext.status,
+      statusCode: ext.statusCode,
+    }
+  }
+  return { message: value }
+}
+
+function isTransportOutcomeUnknown(value: unknown): boolean {
+  if (!isOutcomeUnknownError(value)) {
+    return false
+  }
+  const cause = (value as { readonly cause?: unknown }).cause
+  return (
+    !(cause instanceof SyntaxError) &&
+    !/\b(?:invalid json|exceeded \d+ characters)\b/i.test(value.message)
+  )
+}
+
+function unreachable(value: unknown): boolean {
+  if (isOrchestrationTimeoutError(value) || isTransportOutcomeUnknown(value)) {
+    return true
+  }
+  if (isAisAuthError(value)) {
+    return value.code === 'network' || value.code === 'cancelled'
+  }
+  const row = errorFields(value)
+  const status = Number(row['status'] ?? row['statusCode'])
+  if (status === 408 || (status >= 500 && status < 600)) {
+    return true
+  }
+  const code = readScalarId(row['code']) || readScalarId(row['name'])
+  if (code !== '' && UNREACHABLE_CODE_RE.test(code)) {
+    return true
+  }
+  const reason = ['message', 'error', 'errorMessage'].map((k) => readScalarId(row[k])).join(' ')
+  return UNREACHABLE_MESSAGE_RE.test(reason)
+}
+
+function readErrorStatus(error: unknown): StudioReadCoverageStatus {
+  if (denied(error)) {
+    return 'denied'
+  }
+  return unreachable(error) ? 'unreachable' : 'malformed'
+}
+
 /** @public */
 export function classifyStudioReadError(
   error: unknown,
   scope: string,
   provenance: StudioReadProvenance,
 ): StudioReadCoverage {
-  const status = denied(error) ? 'denied' : 'malformed'
+  const status = readErrorStatus(error)
   return { scope, provenance, status, skippedCount: 0, diagnostic: diagnostics[status] }
 }
 

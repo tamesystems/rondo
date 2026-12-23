@@ -112,7 +112,6 @@ import { FlowCanvas, readOnlyStepKeys } from './FlowCanvas.tsx'
 import { buildFlowTree, flowTreeLane, type Slot } from './flow-tree.ts'
 import { analyzeFullStackGraph } from './fullstack-graph.ts'
 import {
-  computeSourceFingerprint,
   STEP_KIND_TABLE,
   getStepKindSpec,
   lintOrchestrationDocument,
@@ -131,6 +130,7 @@ import { renderImpactMap } from './ImpactMapView.tsx'
 import * as lifecycle from './lifecycle-permissions.ts'
 import {
   documentPermissions,
+  lifecycleDraftFingerprint,
   LifecycleModal,
   type LifecycleWriteAction,
 } from './LifecycleModal.tsx'
@@ -357,6 +357,7 @@ interface ConnectionScope {
   stepLiveSync?: SM.StepLiveSyncState | undefined
   navTrail: UdoCatalogItem[]
   currentCatalogItem?: UdoCatalogItem | undefined
+  newServiceDraftId?: string | undefined
   catalogCoverage: Map<StudioComponentId, StudioReadCoverage>
   dependencyCoverage?: StudioReadCoverage | undefined
   creating?: boolean
@@ -1144,12 +1145,14 @@ async function loadSelectedUdo(
     st.navTrail = []
     st.loadingItem = false
     st.dependencyCoverage = undefined
+    st.newServiceDraftId = createNewServiceDraftId()
     st.catalogCollapsed ||= isNarrow(st)
     dispatchChrome(st, { type: 'RESET_FOR_UDO' })
     applyLoadedSingleUdo(st, item, NEW_SERVICE, [], undefined)
     onRender()
     return
   }
+  st.newServiceDraftId = undefined
   const isLoadCurrent = () =>
     st.isAlive() &&
     st.udoLoad.isCurrent(seq) &&
@@ -2052,6 +2055,21 @@ function canSaveNew({ st, client, writeClient, doc }: DocumentActionOptions) {
   )
 }
 
+let newServiceDraftSeq = 0
+
+function createNewServiceDraftId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  newServiceDraftSeq += 1
+  return `${Date.now().toString(36)}-${newServiceDraftSeq.toString(36)}`
+}
+
+function newServiceClaimTargetId(st: StudioWorkbenchState): string {
+  st.newServiceDraftId ??= createNewServiceDraftId()
+  return `new:${st.newServiceDraftId}`
+}
+
 async function saveNewService(options: DocumentActionOptions) {
   const { st, client, writeClient: writer, onRender, doc } = options
   if (doc.family !== 'orchestration' || !canSaveNew(options)) {
@@ -2064,11 +2082,11 @@ async function saveNewService(options: DocumentActionOptions) {
   const kind = 'studioLifecycleWrite'
   const environment = writer.environment
   const { endpoint, username } = client
-  const targetId = doc.server.omwObjectName
+  const targetId = newServiceClaimTargetId(st)
   st.creating = true
   onRender()
   try {
-    // Share the blank object's scope with Lifecycle so an uncertain creation can be reconciled there.
+    // Share this blank draft's unique scope with Lifecycle so an uncertain creation can be reconciled there.
     const out = await runStudioDurableIntent({
       scopeKey: studioScopeKey({ kind, environment, endpoint, username, targetId, detail: 'ORCH' }),
       releaseOnTerminal: true,
@@ -2078,8 +2096,8 @@ async function saveNewService(options: DocumentActionOptions) {
         action: 'save',
         environment,
         udoType: 'ORCH',
-        omwObjectName: `new:${name}`,
-        draftFingerprint: computeSourceFingerprint(snapshot),
+        omwObjectName: targetId,
+        draftFingerprint: lifecycleDraftFingerprint(doc),
       },
       transports: {
         studioLifecycle: {
@@ -2107,6 +2125,7 @@ async function saveNewService(options: DocumentActionOptions) {
       },
     )
     st.currentCatalogItem = { ...NEW_SERVICE, name, lifecycle, omwObjectName }
+    st.newServiceDraftId = undefined
     st.selectedOmwId = omwObjectName
     st.notice = { tone: 'success', headline: 'Service saved to JD Edwards', detail: result.message }
     invalidateDeploymentGraph(st)
@@ -4088,8 +4107,9 @@ function renderLifecycleOverlay(options: {
           onRender()
         }
       }}
-      key={`${doc.family}:${doc.server.omwObjectName}:${st.docLoadId}`}
+      key={`${doc.family}:${doc.server.omwObjectName || st.newServiceDraftId || ''}:${st.docLoadId}`}
       doc={doc}
+      claimTargetId={doc.server.omwObjectName === '' ? newServiceClaimTargetId(st) : undefined}
       catalogItems={st.cache.get<readonly UdoCatalogItem[]>(treeKey(doc.family))}
       dependencies={st.dependencies}
       usages={usages}

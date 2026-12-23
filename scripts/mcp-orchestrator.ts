@@ -239,8 +239,34 @@ const STUDIO_TOOLS: Readonly<Record<string, (call: StudioCall) => Promise<Studio
   async orch_compare_envs({ args, studio, runtime, redactor }) {
     const { root, targetEnv } = parseCompareArgs(args)
     const sample = studio.provenance === 'sample'
+    const sourceEnv = studio.connection.environment.trim().toUpperCase()
+    if (!sample) {
+      if (studio.connection.environmentConfirmed !== true) {
+        throw new Error(
+          'Cannot compare environments until JD Edwards confirms the source environment. Set E1_STUDIO_PASSWORD instead of a pre-issued token.',
+        )
+      }
+      if (sourceEnv === targetEnv.trim().toUpperCase()) {
+        throw new Error(
+          `Source and target both resolve to ${sourceEnv}. Choose a different targetEnv to compare environments.`,
+        )
+      }
+    }
     const target = await openStudio({ sample, runtime, redactor, targetEnvironment: targetEnv })
     try {
+      if (!sample) {
+        const resolvedTargetEnv = target.connection.environment.trim().toUpperCase()
+        if (target.connection.environmentConfirmed !== true) {
+          throw new Error(
+            `Cannot compare environments until JD Edwards confirms target environment ${targetEnv}.`,
+          )
+        }
+        if (sourceEnv === resolvedTargetEnv) {
+          throw new Error(
+            `Source and target both resolve to ${sourceEnv}. Choose a different targetEnv to compare environments.`,
+          )
+        }
+      }
       const comparison = await compareEnvironmentClosure({
         sourceClient: studio.client,
         targetClient: target.client,

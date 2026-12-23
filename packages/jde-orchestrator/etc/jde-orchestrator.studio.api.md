@@ -616,7 +616,7 @@ export interface StudioReadCoverageResult<T> {
 }
 
 // @public (undocumented)
-export type StudioReadCoverageStatus = "ok" | "empty" | "denied" | "malformed" | "truncated";
+export type StudioReadCoverageStatus = "ok" | "empty" | "denied" | "unreachable" | "malformed" | "truncated";
 
 // @public (undocumented)
 export type StudioReadProvenance = "live" | "sample";

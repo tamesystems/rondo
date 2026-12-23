@@ -445,7 +445,13 @@ export function formatLifecycleLabel(state: UdoLifecycleState): string {
 }
 
 /** @public */
-export type StudioReadCoverageStatus = 'ok' | 'empty' | 'denied' | 'malformed' | 'truncated'
+export type StudioReadCoverageStatus =
+  | 'ok'
+  | 'empty'
+  | 'denied'
+  | 'unreachable'
+  | 'malformed'
+  | 'truncated'
 /** @public */
 export type StudioReadProvenance = 'live' | 'sample'
 /** @public */

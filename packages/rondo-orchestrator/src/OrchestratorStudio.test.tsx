@@ -3,9 +3,17 @@ import { createRoot } from 'remix/component'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
-import { SAMPLE_STACKS, type CasKv, type StackSpec } from '@tamesystems/rondo-stacks/core'
+import {
+  listUnresolvedStudioClaims,
+  resolveStudioDurableJournalStore,
+  SAMPLE_STACKS,
+  type CasKv,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks/core'
 import { createMemoryCasKv } from '@tamesystems/rondo-stacks/testing'
 import { installTestWebLocks } from './test/web-locks.ts'
+import { lifecycleDraftFingerprint } from './LifecycleModal.tsx'
+import { openWorkbenchDoc, pushWorkbenchPatches } from './workbench-doc.ts'
 
 import {
   buildScopedDraftStorageKey,
@@ -259,6 +267,77 @@ describe('<OrchestratorStudio />', () => {
     clickExact(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     expect(container.textContent).toContain('I checked JD Edwards: change not applied')
+  })
+
+  it('isolates durable creation claims across blank drafts and aligns their draft fingerprint', async () => {
+    const { container, saveUdo } = await mountCatalog()
+    const journalStore = resolveStudioDurableJournalStore()!
+    saveUdo
+      .mockRejectedValueOnce(new Error('Connection lost A'))
+      .mockRejectedValueOnce(new Error('Connection lost B'))
+
+    // First blank draft fails unconfirmed -> leaves claim A.
+    clickExact(container, '+ New')
+    await flushMicrotasks()
+    const nameA = container.querySelector<HTMLInputElement>('#orch-new-name')!
+    nameA.value = 'ZZ_DV_DraftA'
+    nameA.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushMicrotasks()
+    clickExact(container, 'Save to Studio')
+    await flushMicrotasks()
+    expect(saveUdo).toHaveBeenCalledTimes(1)
+
+    const claimsAfterA = await listUnresolvedStudioClaims(journalStore)
+    expect(claimsAfterA).toHaveLength(1)
+    const claimA = claimsAfterA[0]!
+    expect(claimA.scopeKey).toContain('new:')
+    const expectedDocA = pushWorkbenchPatches(
+      openWorkbenchDoc({
+        family: 'orchestration',
+        single: {
+          metaData: { name: '', orchestrationSteps: [] },
+          rawEnvelope: {},
+          udoType: 'ORCH',
+          omwObjectName: '',
+          lifecycle: 'personal',
+          name: '',
+          description: '',
+          productCode: '55',
+        },
+      }),
+      [{ op: 'set', path: ['name'], value: 'ZZ_DV_DraftA' }],
+    )
+    expect(
+      (claimA.payload as { readonly intent?: { readonly draftFingerprint?: string } }).intent
+        ?.draftFingerprint,
+    ).toBe(lifecycleDraftFingerprint(expectedDocA))
+
+    // Second blank draft gets its own creation scope and is not blocked by Draft A's claim.
+    clickButton(container, 'ORCH_260101001')
+    await flushMicrotasks()
+    clickExact(container, '+ New')
+    await flushMicrotasks()
+    const nameB = container.querySelector<HTMLInputElement>('#orch-new-name')!
+    nameB.value = 'ZZ_DV_DraftB'
+    nameB.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushMicrotasks()
+    clickExact(container, 'Save to Studio')
+    await flushMicrotasks()
+    expect(saveUdo).toHaveBeenCalledTimes(2)
+
+    const claimsAfterB = await listUnresolvedStudioClaims(journalStore)
+    expect(claimsAfterB).toHaveLength(2)
+    expect(new Set(claimsAfterB.map((c) => c.scopeKey)).size).toBe(2)
+
+    // Reconciling Draft B in LifecycleModal resolves only Draft B's claim, never Draft A's.
+    clickExact(container, 'Lifecycle and publishing')
+    await flushMicrotasks()
+    clickExact(container, 'I checked JD Edwards: change not applied')
+    await flushMicrotasks()
+
+    const remaining = await listUnresolvedStudioClaims(journalStore)
+    expect(remaining).toHaveLength(1)
+    expect(remaining[0]!.scopeKey).toBe(claimA.scopeKey)
   })
 
   it.each<[string, boolean, boolean, boolean]>([

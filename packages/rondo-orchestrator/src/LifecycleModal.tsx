@@ -81,6 +81,7 @@ export interface LifecycleModalProps {
   readonly securityState?: lifecycle.LifecyclePermissionInput['securityState'] | undefined
   readonly security?: lifecycle.LifecyclePermissionInput['security']
   readonly doc: WorkbenchDoc
+  readonly claimTargetId?: string | undefined
   readonly dependencies: readonly UdoDependencyRef[]
   readonly usages: readonly StackOrchestrationUsage[]
   readonly readClient: StudioReadClient
@@ -199,13 +200,13 @@ function modalPermissions(st: ModalState, props: Access) {
     : documentPermissions(props)
 }
 
-function claimScope({ doc, readClient, writeClient }: LifecycleModalProps): string {
+function claimScope({ doc, claimTargetId, readClient, writeClient }: LifecycleModalProps): string {
   return gateway.studioScopeKey({
     kind: 'studioLifecycleWrite',
     endpoint: readClient.endpoint,
     username: readClient.username,
     environment: writeClient.environment,
-    targetId: doc.server.omwObjectName,
+    targetId: claimTargetId ?? doc.server.omwObjectName,
     detail: doc.server.udoType,
   })
 }
@@ -237,12 +238,19 @@ async function refreshClaim(st: ModalState, props: LifecycleModalProps): Promise
   }
 }
 
-const draftFingerprint = (doc: WorkbenchDoc) =>
-  computeSourceFingerprint({
+export function lifecycleDraftFingerprint(doc: WorkbenchDoc): string {
+  const wire = currentWireSnapshot(doc)
+  return computeSourceFingerprint({
     base: doc.baseFingerprint,
     lifecycle: doc.server.lifecycle,
-    wire: currentWireSnapshot(doc),
+    wire:
+      doc.server.omwObjectName === '' && typeof wire['name'] === 'string'
+        ? { ...wire, name: wire['name'].trim() }
+        : wire,
   })
+}
+
+const draftFingerprint = lifecycleDraftFingerprint
 
 /** Returns the write client's method for `action`, sent through one durable claim per object. */
 function durableWrite<A extends gateway.StudioLifecycleAction>(
@@ -264,7 +272,7 @@ function durableWrite<A extends gateway.StudioLifecycleAction>(
         kind: 'studioLifecycleWrite',
         action,
         udoType: doc.server.udoType,
-        omwObjectName: doc.server.omwObjectName,
+        omwObjectName: props.claimTargetId ?? doc.server.omwObjectName,
         environment: client.environment,
         draftFingerprint: draftFingerprint(doc),
       },
