@@ -24,10 +24,12 @@ import {
   toJdeDateValue,
 } from './index.ts'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
+// Capture the rendered styles because happy-dom can't parse Remix's `@layer` rules.
+const insertedRules: string[] = []
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
 const insertRule = CSSStyleSheet.prototype.insertRule
 CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
+  insertedRules.push(rule)
   try {
     return insertRule.call(this, rule, index)
   } catch {
@@ -147,6 +149,17 @@ describe('@tamesystems/rondo-ui components', () => {
     dialog.dispatchEvent(cancel)
     expect(cancel.defaultPrevented).toBe(true)
     expect(onCancel).toHaveBeenCalledOnce()
+  })
+
+  it('separates the pinned dialog tabs from the scrolling body', () => {
+    const el = mount(
+      <ModalDialog title="Lifecycle" subheader={<nav>Versions</nav>}>
+        <p>Version history</p>
+      </ModalDialog>,
+    )
+    const subheader = el.querySelector('nav')!.parentElement!
+    const styles = insertedRules.filter((rule) => rule.includes(`.${subheader.className}`))
+    expect(styles.join('')).toMatch(/border-bottom:\s*1px solid var\(--e1-border/)
   })
 
   it('StateScreen picks alert vs status role and renders collapsible technical details', () => {

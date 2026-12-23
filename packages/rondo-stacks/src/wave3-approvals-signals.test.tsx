@@ -521,6 +521,20 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
     releaseBtn?.click()
     await flushUi(30)
 
+    const banner = host.querySelector(
+      'section[aria-label="Reconcile unconfirmed update"] [role="status"]',
+    )
+    expect.soft(host.textContent?.match(/504 Gateway Timeout/g)).toHaveLength(1)
+    expect.soft(banner?.querySelector('input[type="checkbox"]')).not.toBeNull()
+    expect
+      .soft([...banner!.querySelectorAll('button')].map((button) => button.textContent?.trim()))
+      .toEqual([
+        'Check JD Edwards',
+        'Confirmed in JD Edwards — continue',
+        'Verified absent in JD Edwards — unlock form',
+        'Copy support bundle',
+      ])
+
     // Explicit verdict buttons must start DISABLED until checkbox checked or conclusive Check JDE completes
     const findConfirmedBtn = () =>
       [...host.querySelectorAll('button')].find(
@@ -543,6 +557,14 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
     await flushUi()
     expect(findConfirmedBtn()?.disabled).toBe(false)
     expect(findAbsentBtn()?.disabled).toBe(false)
+
+    // A new attempt produces a distinct warning while the same checkpoint is active.
+    releaseBtn?.click()
+    await flushUi()
+    expect(host.textContent).toContain(
+      'Review unconfirmed Release Order before running Release Order',
+    )
+    expect(host.textContent?.match(/Copy support bundle/g)).toHaveLength(1)
 
     root.dispose()
     host.remove()

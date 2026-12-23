@@ -630,6 +630,13 @@ const utilityLabel = css({
 const bar = css({
   // Shared small buttons set their own type size in a separate Remix cascade layer.
   '& button:not([role="dialog"] *)': { fontSize: `${typeScale.xs} !important` },
+  '@media (forced-colors: active)': {
+    '& button:disabled:not([role="dialog"] *)': {
+      color: 'GrayText',
+      borderColor: 'GrayText',
+      opacity: 1,
+    },
+  },
   position: 'relative',
   zIndex: zIndex.floating,
   display: 'flex',

@@ -620,7 +620,7 @@ export function renderFormServiceBindingEditor(
       />
       <SelectField
         id={`${idPrefix}-action`}
-        label="Form Service Action"
+        label="Form Service action"
         value={fs.formServiceAction}
         options={FORM_SERVICE_ACTION_OPTIONS}
         onChange={(v) => {

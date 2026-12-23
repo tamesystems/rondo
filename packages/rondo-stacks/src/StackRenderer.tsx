@@ -75,6 +75,7 @@ import {
   StackSession,
   type ActivityLogEntry,
   type BulkRunSummary,
+  type ExecutionNotice,
   type PendingConfirmation,
   type ReconcileCheckState,
 } from './stack-session.ts'
@@ -948,7 +949,17 @@ function computeReconcileBannerFlags(
   }
 }
 
+function renderCopySupportBundle(onCopy: () => void): RemixNode {
+  return (
+    <Button size="sm" variant="ghost" onPress={onCopy}>
+      <Icon name="copy" size={13} />
+      Copy support bundle
+    </Button>
+  )
+}
+
 function renderPendingReconcileBanner(options: {
+  readonly onCopySupportBundle: () => void
   readonly spec: StackSpec
   readonly checkpoint: MutationCheckpoint | undefined
   readonly reconcileCheck: ReconcileCheckState
@@ -976,9 +987,8 @@ function renderPendingReconcileBanner(options: {
       ? 'I verified in Ignition or at the PLC whether this tag write already landed'
       : 'I verified in JD Edwards whether this update already posted'
   }
-  return (
-    <section aria-label="Reconcile unconfirmed update" mix={recoveryBox}>
-      <Banner tone="warning" headline={headline} guidance={guidance} />
+  const controls = (
+    <div mix={reconcileControls}>
       {flags.requiresAttestation ? (
         <div mix={reconcileAttestRow}>
           <Checkbox
@@ -1006,10 +1016,18 @@ function renderPendingReconcileBanner(options: {
           canContinue: flags.canContinue,
           onAcknowledge,
         })}
+        {renderCopySupportBundle(options.onCopySupportBundle)}
       </div>
+    </div>
+  )
+  return (
+    <section aria-label="Reconcile unconfirmed update">
+      <Banner tone="warning" headline={headline} guidance={guidance} action={controls} />
     </section>
   )
 }
+
+const reconcileControls = css({ flexBasis: '100%', display: 'grid', gap: '8px', minWidth: 0 })
 
 const reconcileAttestRow = css({
   display: 'inline-flex',
@@ -1104,18 +1122,34 @@ function renderSystemHealthBanners(snap: StackSession['snapshot']): RemixNode {
   )
 }
 
+function visibleRuntimeNotice(
+  notice: ExecutionNotice | undefined,
+  pending: MutationCheckpoint | undefined,
+): ExecutionNotice | undefined {
+  if (
+    pending !== undefined &&
+    notice?.status === 'unknown' &&
+    notice.headline === `${pending.label} unconfirmed` &&
+    notice.guidance === pending.message
+  ) {
+    return undefined
+  }
+  return notice
+}
+
 function renderRuntimeBanners(options: {
   readonly spec: StackSpec
   readonly session: StackSession
   readonly safety: BannerSafetyState
   readonly render: () => void
-  readonly onCopySupportBundle?: (() => void) | undefined
+  readonly onCopySupportBundle: () => void
   readonly onConnectAis?: (() => void) | undefined
 }): RemixNode {
   const { spec, session, safety, render, onCopySupportBundle, onConnectAis } = options
   const snap = session.snapshot
   const progress = snap.bulkProgress
   const pending = snap.pendingReconcile
+  const notice = visibleRuntimeNotice(snap.notice, pending)
   const pendingId = pending !== undefined ? mutationCheckpointTokenKey(pending) : undefined
   const attested = pendingId !== undefined && safety.reconcileAttestedId === pendingId
   return (
@@ -1126,6 +1160,7 @@ function renderRuntimeBanners(options: {
       )}
       {renderPendingReconcileBanner({
         spec,
+        onCopySupportBundle,
         checkpoint: snap.pendingReconcile,
         reconcileCheck: snap.reconcileCheck,
         attested,
@@ -1209,25 +1244,22 @@ function renderRuntimeBanners(options: {
           guidance="Waiting for JD Edwards EnterpriseOne to respond."
         />
       ) : null}
-      {snap.notice ? (
+      {notice ? (
         <div mix={noticeStack}>
           <Banner
-            tone={outcomeTone(snap.notice.status)}
-            headline={snap.notice.headline}
-            guidance={snap.notice.guidance}
+            tone={outcomeTone(notice.status)}
+            headline={notice.headline}
+            guidance={notice.guidance}
             action={
               <div mix={supportRow}>
-                {snap.notice.actionHint === 'connect-ais' && onConnectAis ? (
+                {notice.actionHint === 'connect-ais' && onConnectAis ? (
                   <Button size="sm" variant="secondary" onPress={onConnectAis}>
                     Connect AIS
                   </Button>
                 ) : null}
-                {snap.notice.status !== 'success' && onCopySupportBundle ? (
-                  <Button size="sm" variant="ghost" onPress={onCopySupportBundle}>
-                    <Icon name="copy" size={13} />
-                    Copy support bundle
-                  </Button>
-                ) : null}
+                {notice.status !== 'success' && !pending
+                  ? renderCopySupportBundle(onCopySupportBundle)
+                  : null}
                 <Button size="sm" variant="ghost" onPress={() => session.dismissNotice()}>
                   Dismiss
                 </Button>

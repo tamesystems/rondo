@@ -338,6 +338,9 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
     const root = createRoot(container)
     root.render(renderFormServiceBindingEditor(BASE_SPEC.orchestrations.browseItems!, vi.fn()))
     root.flush()
+    expect(container.querySelector('label[for="insp-fs-action"]')?.textContent).toBe(
+      'Form Service action',
+    )
     expect(container.textContent).not.toMatch(rawEndpoint)
     expect(container.textContent).toContain('EnterpriseOne Form Service')
   })

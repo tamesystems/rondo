@@ -188,7 +188,8 @@ const dialogCloseBtn = css({
 const dialogSubheader = css({
   flexShrink: 0,
   minWidth: 0,
-  padding: '4px 24px 10px',
+  padding: '4px 24px 12px',
+  borderBottom: `1px solid ${color.border}`,
 })
 
 const dialogBody = css({

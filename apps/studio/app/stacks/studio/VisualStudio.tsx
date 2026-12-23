@@ -3951,6 +3951,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
 const studioShell = css({
   display: 'flex',
   flexDirection: 'column',
+  flex: '1 1 auto',
   background: color.surface,
   border: `1px solid ${color.border}`,
   borderRadius: '8px',
@@ -3968,12 +3969,9 @@ const workspaceGrid = css({
   position: 'relative',
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr) 304px',
-  height: 'calc(100dvh - 172px)',
+  flex: '1 1 0px',
   minHeight: '360px',
   minWidth: 0,
-  '@media (max-width: 1180px)': {
-    height: 'calc(100dvh - 208px)',
-  },
   '@media (min-width: 1240px)': {
     gridTemplateColumns: 'minmax(0, 1fr) 340px',
   },
