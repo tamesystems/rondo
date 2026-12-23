@@ -567,19 +567,155 @@ describe('mutation test scope', () => {
       ).toBe(false)
       expect(cache.entries).toEqual({})
 
-      expect(
-        recordKilledInCache(
-          mutant,
-          {
-            kind: 'crashed',
-            by: 'packages/demo/src/v.test.ts > x',
-            detail: 'Error: more than one release tag',
-          },
-          cache,
-          hasher,
-        ),
-      ).toBe(true)
+      // An unconfirmed expected-crash verdict constructed directly must never be cached.
+      const unconfirmedCrash = {
+        kind: 'crashed',
+        by: 'packages/demo/src/v.test.ts > x',
+        detail: 'Error: more than one release tag',
+      } as const
+      expect(recordKilledInCache(mutant, unconfirmedCrash, cache, hasher)).toBe(false)
+      expect(cache.entries).toEqual({})
+
+      // Once confirmed by reproducing the exact named witness test, caching succeeds.
+      const confirmed = testMutation(mutant.file, () => unconfirmedCrash, undefined, mutant.crashes)
+      expect(confirmed).toEqual(unconfirmedCrash)
+      expect(recordKilledInCache(mutant, confirmed, cache, hasher)).toBe(true)
       expect(cache.entries['demo: invariant crash']?.killerFile).toBe('packages/demo/src/v.test.ts')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects an expected crash whose scoped rerun fails in a different test of the same file', () => {
+    const calls: [string | undefined, boolean | undefined][] = []
+    const verdict = testMutation(
+      'app/a/module.ts',
+      (scope, thorough) => {
+        calls.push([scope, thorough])
+        if (scope === 'app/a') {
+          return {
+            kind: 'crashed',
+            by: 'app/a/module.test.ts > witness A',
+            detail: 'Error: more than one release tag',
+          }
+        }
+        if (scope === 'app/a/module.test.ts') {
+          return {
+            kind: 'crashed',
+            by: 'app/a/module.test.ts > unrelated test B',
+            detail: 'Error: more than one release tag',
+          }
+        }
+        return { kind: 'survived' }
+      },
+      undefined,
+      'more than one release tag',
+    )
+    expect(verdict).toEqual({ kind: 'survived' })
+    expect(calls).toEqual([
+      ['app/a', undefined],
+      ['app/a/module.test.ts', true],
+      [undefined, undefined],
+      [undefined, true],
+    ])
+  })
+
+  it('rejects an expected crash that does not name a witness test file', () => {
+    const noFileCrash = {
+      kind: 'crashed',
+      by: 'no file here',
+      detail: 'Error: more than one release tag',
+    } as const
+    const verdict = testMutation(
+      'app/a/module.ts',
+      () => noFileCrash,
+      undefined,
+      'more than one release tag',
+    )
+    expect(verdict).toEqual({
+      kind: 'inconclusive',
+      reason: 'expected crash "no file here" did not name a witness test file',
+    })
+  })
+
+  it('reproduces a whole-suite expected crash against its named witness test before returning or caching', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'safety-whole-crash-cache-'))
+    try {
+      mkdirSync(join(dir, 'packages/demo/src'), { recursive: true })
+      writeFileSync(join(dir, 'packages/demo/package.json'), JSON.stringify({ name: '@tame/demo' }))
+      writeFileSync(join(dir, 'packages/demo/src/v.ts'), 'export const v = 1\n')
+      writeFileSync(
+        join(dir, 'packages/demo/src/flow.test.ts'),
+        "import { v } from './v.ts'\nexport const t = v\n",
+      )
+      const hasher = createSafetyMutantHasher(dir)
+      const cache: SafetyMutantCache = { version: SAFETY_MUTANT_CACHE_VERSION, entries: {} }
+      const mutant = {
+        name: 'demo: whole-suite invariant crash',
+        file: 'packages/demo/src/v.ts',
+        find: '1',
+        replace: '2',
+        crashes: 'more than one release tag',
+      }
+      const witnessCrash = {
+        kind: 'crashed',
+        by: 'packages/demo/src/flow.test.ts > refuses ambiguous tags',
+        detail: 'Error: more than one release tag',
+      } as const
+
+      // When the named witness does NOT reproduce on scoped rerun, whole-suite hit stays inconclusive and uncached.
+      const unconfirmedCalls: [string | undefined, boolean | undefined][] = []
+      const unconfirmedVerdict = testMutation(
+        mutant.file,
+        (scope, thorough) => {
+          unconfirmedCalls.push([scope, thorough])
+          if (scope === undefined && thorough === undefined) {
+            return witnessCrash
+          }
+          if (scope === 'packages/demo/src/flow.test.ts') {
+            return {
+              kind: 'crashed',
+              by: 'packages/demo/src/flow.test.ts > different test',
+              detail: 'Error: more than one release tag',
+            }
+          }
+          return { kind: 'survived' }
+        },
+        undefined,
+        mutant.crashes,
+      )
+      expect(unconfirmedVerdict.kind).toBe('inconclusive')
+      expect(unconfirmedCalls).toEqual([
+        ['packages/demo/src', undefined],
+        [undefined, undefined],
+        ['packages/demo/src/flow.test.ts', true],
+        [undefined, true],
+      ])
+      expect(recordKilledInCache(mutant, unconfirmedVerdict, cache, hasher)).toBe(false)
+      expect(cache.entries).toEqual({})
+
+      // When the named witness DOES reproduce on scoped rerun, verdict is confirmed and cached.
+      const confirmedCalls: [string | undefined, boolean | undefined][] = []
+      const confirmedVerdict = testMutation(
+        mutant.file,
+        (scope, thorough) => {
+          confirmedCalls.push([scope, thorough])
+          if (scope === undefined || scope === 'packages/demo/src/flow.test.ts') {
+            return witnessCrash
+          }
+          return { kind: 'survived' }
+        },
+        undefined,
+        mutant.crashes,
+      )
+      expect(confirmedVerdict).toEqual(witnessCrash)
+      expect(confirmedCalls).toEqual([
+        ['packages/demo/src', undefined],
+        [undefined, undefined],
+        ['packages/demo/src/flow.test.ts', true],
+      ])
+      expect(recordKilledInCache(mutant, confirmedVerdict, cache, hasher)).toBe(true)
+      expect(cache.entries[mutant.name]?.killerFile).toBe('packages/demo/src/flow.test.ts')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

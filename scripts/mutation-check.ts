@@ -99,6 +99,8 @@ function confirmKill(verdict: Verdict, run: Run): Verdict {
   return { kind: 'inconclusive', reason: `kill by ${verdict.by} did not reproduce` }
 }
 
+const confirmedCrashVerdicts = new WeakSet<Verdict>()
+
 function matchesExpectedCrash(
   verdict: Verdict,
   expectedCrash: string | undefined,
@@ -106,15 +108,19 @@ function matchesExpectedCrash(
   return (
     verdict.kind === 'crashed' &&
     expectedCrash !== undefined &&
+    expectedCrash.trim().length > 0 &&
     verdict.detail.includes(expectedCrash)
   )
 }
 
-function isAcceptedVerdict(
+function isConfirmedVerdict(
   verdict: Verdict,
   expectedCrash: string | undefined,
 ): verdict is Extract<Verdict, { readonly kind: 'killed' | 'crashed' }> {
-  return verdict.kind === 'killed' || matchesExpectedCrash(verdict, expectedCrash)
+  return (
+    verdict.kind === 'killed' ||
+    (matchesExpectedCrash(verdict, expectedCrash) && confirmedCrashVerdicts.has(verdict))
+  )
 }
 
 function confirmExpectedCrash(
@@ -127,11 +133,23 @@ function confirmExpectedCrash(
   }
   const file = killingFile(verdict.by)
   if (file === undefined) {
-    return verdict
+    return {
+      kind: 'inconclusive',
+      reason: `expected crash "${verdict.by}" did not name a witness test file`,
+    }
   }
   const repeated = run(file, true)
-  if (isAcceptedVerdict(repeated, expectedCrash)) {
-    return repeated
+  if (repeated.kind === 'killed' && killingFile(repeated.by) === file) {
+    return { kind: 'killed', by: repeated.by }
+  }
+  if (
+    matchesExpectedCrash(repeated, expectedCrash) &&
+    repeated.by === verdict.by &&
+    killingFile(repeated.by) === file
+  ) {
+    const confirmed: Verdict = { ...repeated }
+    confirmedCrashVerdicts.add(confirmed)
+    return confirmed
   }
   return { kind: 'inconclusive', reason: `expected crash by ${verdict.by} did not reproduce` }
 }
@@ -158,20 +176,20 @@ export function testMutation(
 ): Verdict {
   if (preferredKillerFile !== undefined) {
     const preferred = confirmScoped(run(preferredKillerFile, true), run, expectedCrash)
-    if (isAcceptedVerdict(preferred, expectedCrash)) {
+    if (isConfirmedVerdict(preferred, expectedCrash)) {
       return preferred
     }
   }
   const local = confirmScoped(run(dirname(file)), run, expectedCrash)
-  if (isAcceptedVerdict(local, expectedCrash)) {
+  if (isConfirmedVerdict(local, expectedCrash)) {
     return local
   }
-  const first = confirmKill(run(), run)
-  if (isAcceptedVerdict(first, expectedCrash)) {
+  const first = confirmScoped(run(), run, expectedCrash)
+  if (isConfirmedVerdict(first, expectedCrash)) {
     return first
   }
-  const second = confirmKill(run(undefined, true), run)
-  if (second.kind === 'killed') {
+  const second = confirmScoped(run(undefined, true), run, expectedCrash)
+  if (isConfirmedVerdict(second, expectedCrash)) {
     return second
   }
   // The same kind twice agrees, even when a different test crashes first: keep the first run's
@@ -399,7 +417,7 @@ export function recordKilledInCache(
   cache: SafetyMutantCache,
   hasher: ReturnType<typeof createSafetyMutantHasher>,
 ): boolean {
-  if (mutant.equivalent !== undefined || !isAcceptedVerdict(verdict, mutant.crashes)) {
+  if (mutant.equivalent !== undefined || !isConfirmedVerdict(verdict, mutant.crashes)) {
     return false
   }
   const killer = killingFile(verdict.by)
