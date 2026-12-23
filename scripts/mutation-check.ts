@@ -214,10 +214,12 @@ export function gapIn(mutant: Mutant, verdict: Verdict): string | undefined {
       return mutant.equivalent === undefined ? `survived: ${mutant.name}` : undefined
     case 'inconclusive':
       return `inconclusive (${verdict.reason}): ${mutant.name}`
-    case 'crashed':
-      return mutant.crashes !== undefined && verdict.detail.includes(mutant.crashes)
+    case 'crashed': {
+      const { by, detail } = verdict
+      return isConfirmedVerdict(verdict, mutant.crashes)
         ? undefined
-        : `crashed (${verdict.by}, ${verdict.detail}): ${mutant.name}`
+        : `crashed (${by}, ${detail}): ${mutant.name}`
+    }
   }
 }
 

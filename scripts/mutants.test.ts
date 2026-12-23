@@ -34,10 +34,30 @@ describe('the mutant list', () => {
 
 describe('a break triaged as stopped by a production invariant', () => {
   const mutant = { name: 'm', file: 'f', find: 'a', replace: 'b', crashes: 'is a numeric field' }
-  const crash = (detail: string) => ({ kind: 'crashed', by: 'a > b', detail }) as const
+  const crash = (detail: string) => ({ kind: 'crashed', by: 'app/a.test.ts > b', detail }) as const
 
-  it('passes only when that invariant is what stopped it', () => {
-    expect(gapIn(mutant, crash('Error: Price is a numeric field'))).toBeUndefined()
+  it('passes only when that invariant is confirmed by reproducing the witness file', () => {
+    const confirmed = testMutation(
+      'app/price.ts',
+      () => crash('Error: Price is a numeric field'),
+      undefined,
+      mutant.crashes,
+    )
+    expect(gapIn(mutant, confirmed)).toBeUndefined()
+    // An unconfirmed raw crash object that did not reproduce via testMutation must not pass.
+    expect(gapIn(mutant, crash('Error: Price is a numeric field'))).toBeDefined()
+    // A blank or whitespace crashes triage must never pass even if detail is non-empty.
+    for (const blankCrashes of ['', '   ']) {
+      const blankMutant = { ...mutant, crashes: blankCrashes }
+      const blankVerdict = testMutation(
+        'app/price.ts',
+        () => crash('Error: Price is a numeric field'),
+        undefined,
+        blankCrashes,
+      )
+      expect(gapIn(blankMutant, blankVerdict)).toBeDefined()
+      expect(gapIn(blankMutant, crash('Error: anything'))).toBeDefined()
+    }
   })
 
   it.each([
