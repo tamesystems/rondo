@@ -61,6 +61,7 @@ import {
   Icon,
   ModalDialog,
   muted,
+  observeResize,
   requestRender,
   SegmentedControl,
   Select,
@@ -1020,9 +1021,7 @@ function observeWidth(onWidth: (width: number) => void) {
         onWidth(width)
       }
     }
-    const observer = new ResizeObserver(measure)
-    observer.observe(node, { box: 'border-box' })
-    signal.addEventListener('abort', () => observer.disconnect(), { once: true })
+    observeResize(node, signal, measure)
     measure()
   })
 }
@@ -3590,14 +3589,14 @@ function buildCanvasStageOptions(
     onFrameWidth: (width) => {
       if (st.measuredFrameWidth !== width) {
         st.measuredFrameWidth = width
-        queueMicrotask(onRender)
+        onRender()
       }
     },
     controlWidth: st.controlWidth,
     onControlWidth: (width) => {
       if (st.controlWidth !== width) {
         st.controlWidth = width
-        queueMicrotask(onRender)
+        onRender()
       }
     },
     onToggleFocusMode: () => toggleStudioFocusMode(st, onRender),

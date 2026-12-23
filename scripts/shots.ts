@@ -51,7 +51,7 @@ window.AISProxy = {
         {
           F55STACKS_KY: 'lot-qa-workbench',
           F55STACKS_DL01: 'Lot Expiration & QA Disposition',
-          F55STACKS_DESC: 'Monitor F4108 expiring lots and place quality holds.',
+          F55STACKS_DESC: 'Monitor expiring lots and place quality holds.',
           F55STACKS_CAT: 'Quality Assurance',
           F55STACKS_OBNM: 'STACK|LOT_QA',
           F55STACKS_MODE: 'QUERY',
@@ -191,11 +191,14 @@ async function run() {
 
   // 8c. 1440x900 Design — Empty Data Scenario (Wave 1 real empty state)
   const emptyFrame = await openScene('${STUDIO_PATH}home.html?mode=design&theme=light', (d) => d.querySelector('[aria-label="Visual Studio"]'), 'Design Empty Scenario')
-  const emptyBtn = Array.from(emptyFrame.contentDocument.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === 'Empty')
-  if (emptyBtn) {
-    emptyBtn.click()
-    await wait(350)
+  const scenarios = emptyFrame.contentDocument.querySelector('[aria-label="Canvas preview data scenario"]')
+  if (scenarios.matches('select')) {
+    setField(emptyFrame.contentDocument, 'select[aria-label="Canvas preview data scenario"]', 'empty')
+  } else {
+    press(scenarios, 'Empty')
   }
+  await until(() => scenarios.value === 'empty' || scenarios.querySelector('[aria-pressed="true"]')?.textContent.trim() === 'Empty', 'Empty scenario selected')
+  await wait(350)
   await post('/capture', {
     id: 'design-1440-empty-scenario',
     title: 'Design 1440×900 — Empty Data Scenario',
@@ -222,40 +225,87 @@ async function run() {
     check: 'Reader/writer chips, inline state overrides, predicate traces, and Copy redacted fixture button are visible.',
   })
 
-  // 8e. 1000x760 Add Data Source Modal — Form Service (Read & Create)
+  // 8e. Open both publishing entry points without submitting either form.
   await post('/emulate', { width: 1000, height: 760, colorScheme: 'light', forcedColors: 'none' })
-  const fsFrame = await openScene('${STUDIO_PATH}home.html?mode=design&theme=light', (d) => Array.from(d.querySelectorAll('button')).some((b) => (b.textContent || '').includes('JDE data')), 'Add Data Source modal')
-  const addDataBtn = Array.from(fsFrame.contentDocument.querySelectorAll('button')).find((b) => (b.textContent || '').includes('JDE data'))
-  if (addDataBtn) {
-    addDataBtn.click()
-    await wait(250)
-    const fsSourceSelect = fsFrame.contentDocument.querySelector('#add-orch-source-kind')
-    if (fsSourceSelect) {
-      fsSourceSelect.value = 'formService'
-      fsSourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
-      await wait(250)
-    }
-    const fsActionSelect = fsFrame.contentDocument.querySelector('#add-fs-action')
-    if (fsActionSelect) {
-      fsActionSelect.value = 'C'
-      fsActionSelect.dispatchEvent(new Event('change', { bubbles: true }))
-      await wait(250)
-      const submitCtrl = fsFrame.contentDocument.querySelector('#add-fs-submit-ctrl')
-      if (submitCtrl) {
-        submitCtrl.scrollIntoView({ block: 'center' })
-        await wait(150)
-      }
+  async function design(panel = '') {
+    return (await openScene('${STUDIO_PATH}home.html?mode=design&theme=light' + panel,
+      d => d.querySelector('[aria-label="Visual Studio"]'), 'Studio Design')).contentDocument
+  }
+  const promotion = await design()
+  const tools = promotion.querySelector('summary[aria-label="More Stack tools"]')
+  tools.click()
+  press(tools.closest('details'), 'Promote')
+  await review('e1-1000-promotion-modal', 'E1 1000×760 — Promotion',
+    'Choose Promote from More Stack tools.', 'Check the target environment, version and plan actions.',
+    () => promotion.querySelector('dialog[open] #promo-version'))
+
+  const publish = await design('&panel=outline')
+  press(publish, 'Publish to Rondo Player')
+  await review('e1-1000-publish-modal', 'E1 1000×760 — Publish to Player',
+    'Open Publish to Rondo Player from the Outline.', 'Check the environment, version and review actions.',
+    () => publish.querySelector('dialog[open] #publish-env'))
+
+  // 8f. Read and Create presets, then the newly selected binding in the Inspector.
+  const fs = await design()
+  press(fs, '+ JDE data')
+  await until(() => fs.querySelector('#add-orch-source-kind'), 'Add data source')
+  setField(fs, '#add-orch-source-kind', 'formService')
+  await until(() => fs.querySelector('#add-fs-preset'), 'Form Service presets')
+  setField(fs, '#add-fs-preset', 'P4101_W4101E')
+  await review('e1-1000-form-service-read-modal', 'E1 1000×760 — Form Service Read',
+    'Choose the Item Master read preset.', 'Read hides the OK button control ID and keeps Advanced collapsed.',
+    () => fs.querySelector('#add-fs-form')?.value === 'P4101_W4101E' &&
+      fs.querySelector('#add-fs-action')?.value === 'R' && !fs.querySelector('#add-fs-submit-ctrl'))
+
+  setField(fs, '#add-fs-preset', 'P4113_W4113A')
+  await review('e1-1000-form-service-modal', 'E1 1000×760 — Form Service Create',
+    'Choose the Inventory Transfers create preset.', 'Check the OK button control ID, hint and Advanced disclosure.',
+    () => fs.querySelector('#add-fs-action')?.value === 'C' && fs.querySelector('#add-fs-submit-ctrl')?.value === '12',
+    () => fs.querySelector('#add-fs-label').closest('details').querySelector('summary'))
+  press(fs, 'Add form service')
+  await review('e1-1000-form-service-inspector', 'E1 1000×760 — Form Service Inspector',
+    'Add the Inventory Transfers binding.', 'Check the selected form, action, OK button control ID and control mappings.',
+    () => fs.querySelector('#insp-fs-formname')?.value === 'P4113_W4113A',
+    () => fs.querySelector('#insp-fs-submitctrl'))
+
+  // 8g. Use the same Guided Update Form for phone layout and timeout recovery.
+  await post('/emulate', { width: 390, height: 844, colorScheme: 'light', forcedColors: 'none' })
+  const phone = (await openScene('${STUDIO_PATH}home.html?mode=run&theme=light',
+    d => d.querySelector('[aria-label="Run-mode simulator"]'), 'Run at 390px')).contentDocument
+  press(phone, '+ New')
+  await until(() => phone.body.innerText.includes('Guided Update Form'), 'Guided Update Form template')
+  clickBtn(phone, b => b.textContent.includes('Guided Update Form'), 'Guided Update Form')
+  await until(() => phone.querySelector('#f-record'), 'Record number')
+  await wait(350)
+  for (const el of phone.querySelectorAll('*')) {
+    if (el.scrollWidth > el.clientWidth && (el === phone.scrollingElement ||
+        ['auto', 'scroll'].includes(getComputedStyle(el).overflowX))) {
+      throw new Error('Mobile Run overflow at ' + el.tagName + ' (' + el.scrollWidth + 'px > ' + el.clientWidth + 'px)')
     }
   }
   await post('/capture', {
-    id: 'e1-1000-form-service-modal',
-    title: 'E1 1000×760 — Add Data Source (Form Service Create)',
-    action: 'Open + JDE data modal, select Form Service, and switch action to Create.',
-    check: 'OK button control ID appears only for mutations, with hints replacing placeholders.',
+    id: 'mobile-390-run',
+    title: 'Mobile 390×844 — Run',
+    action: 'Open the Guided Update Form in Run mode at phone width.',
+    check: 'Check toolbar wrapping and confirm the form fits without horizontal scrolling.',
   })
 
-  // 9. 1000x760 Mode A Player (Light & Dark)
+  // 8h. Reopen the saved draft with a simulated network timeout.
   await post('/emulate', { width: 1000, height: 760, colorScheme: 'light', forcedColors: 'none' })
+  const recovery = (await openScene('${STUDIO_PATH}home.html?mode=run&sim=unknown&theme=light',
+    d => d.querySelector('#f-record'), 'Guided Update Form with unconfirmed simulator')).contentDocument
+  setField(recovery, '#f-record', '240118')
+  setField(recovery, '#f-value', 'Approved')
+  await until(() => Array.from(recovery.querySelectorAll('button:enabled')).some(b => b.textContent.trim() === 'Update record'), 'Update ready')
+  press(recovery, 'Update record')
+  await until(() => recovery.querySelector('dialog[open]'), 'Confirm update')
+  press(recovery.querySelector('dialog[open]'), 'Update record')
+  const banner = () => recovery.querySelector('[aria-label="Reconcile unconfirmed update"]')
+  await review('e1-1000-recovery-banner', 'E1 1000×760 — Unconfirmed update',
+    'Confirm an update with a simulated timeout.', 'Check the recovery warning, verification and reconciliation actions.',
+    banner, banner)
+
+  // 9. 1000x760 Mode A Player (Light & Dark)
   await openScene('${PLAYER_PATH}home.html?theme=light', (d) => (d.body?.innerText || '').includes('Sales Order Hold Release'), 'Player 1000px light')
   await post('/capture', {
     id: 'player-1000-light',
@@ -796,7 +846,7 @@ async function main(): Promise<void> {
     title: 'Rondo Page Builder — Visual & Usability Shots',
     description:
       'Reproducible headless Chrome CDP scene matrix across E1 1000px, CaféOne, Dark, Forced-Colors, Failure, and Player states',
-    viewport: 'Multi-viewport (640×760, 1000×760 & 1440×900)',
+    viewport: 'Multi-viewport (390×844, 640×760, 1000×760 & 1440×900)',
     capturedOn: new Date().toISOString().slice(0, 10),
     steps,
   })

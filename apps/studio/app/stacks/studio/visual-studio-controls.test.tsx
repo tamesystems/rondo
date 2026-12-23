@@ -232,11 +232,15 @@ describe('Studio Slice 3B-2: inline description clear, Escape propagation, rail 
     viewport.dispatchEvent(new Event('change', { bubbles: true }))
     studio.root.flush()
     expect(studio.container.textContent).toContain(warning)
+    // Resize delivery must finish before a render can change the observed layout.
     width = 640
     for (const notify of resize) {
       notify()
     }
     await Promise.resolve()
+    studio.root.flush()
+    expect(studio.container.textContent).toContain(warning)
+    await new Promise(requestAnimationFrame)
     studio.root.flush()
     expect(studio.container.textContent).not.toContain(warning)
     expect(studio.container.textContent).not.toContain('CaféOne is narrower')
@@ -245,7 +249,7 @@ describe('Studio Slice 3B-2: inline description clear, Escape propagation, rail 
     for (const notify of resize) {
       notify()
     }
-    await Promise.resolve()
+    await new Promise(requestAnimationFrame)
     studio.root.flush()
     const scenarios = studio.container.querySelector('[aria-label="Canvas preview data scenario"]')
     expect(scenarios?.querySelectorAll('button')).toHaveLength(6)
