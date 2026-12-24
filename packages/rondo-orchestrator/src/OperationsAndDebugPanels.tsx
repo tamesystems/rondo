@@ -515,7 +515,9 @@ function OperationError(handle: Handle<{ raw: string }>) {
   }
   return () => (
     <div>
-      <div mix={errText}>{errorSummary(handle.props.raw)}</div>
+      <div mix={isUnconfirmedOutcome(handle.props.raw) ? warnText : errText}>
+        {errorSummary(handle.props.raw)}
+      </div>
       <div mix={rowLeft}>
         <code mix={monoChip}>{rawPreview(handle.props.raw)}</code>
       </div>
@@ -540,6 +542,10 @@ function OperationError(handle: Handle<{ raw: string }>) {
   )
 }
 
+/** An unconfirmed run may have taken effect, so it must not look like one JD Edwards rejected. */
+const failedRunTone = (run: FailedRunRecord) =>
+  isUnconfirmedOutcome(run.errorMessage) ? caseRowWarning : caseRowError
+
 function renderFailedRunsInbox(
   failedRuns: readonly FailedRunRecord[],
   onDebugFailedRun?: (run: FailedRunRecord) => void,
@@ -552,12 +558,15 @@ function renderFailedRunsInbox(
       <div mix={cardTitle}>Failed runs ({failedRuns.length})</div>
       <div mix={listCol}>
         {failedRunsByUrgency(failedRuns).map((run) => (
-          <div key={run.runId} mix={[caseRow, caseRowError]}>
+          <div key={run.runId} mix={[caseRow, failedRunTone(run)]}>
             <div mix={rowMain}>
               <div mix={rowLeft}>
                 <strong mix={caseName}>{run.orchestrationName}</strong>
                 <code mix={monoChip}>{run.runId}</code>
                 <StatusBadge tone="neutral" icon="clock" label={`${run.durationMs}ms`} />
+                {isUnconfirmedOutcome(run.errorMessage) ? (
+                  <StatusBadge tone="warning" icon="alert" label="Unconfirmed" />
+                ) : null}
               </div>
               <div mix={mutedText}>
                 Failed at {run.failedAt} · Step: <strong>{run.failedStepName}</strong>
@@ -898,6 +907,7 @@ const slaWarning = css({
 })
 const errActions = css({ display: 'flex', alignItems: 'center', gap: '8px' })
 const errText = css({ fontSize: typeScale.xs, color: color.danger })
+const warnText = css({ fontSize: typeScale.xs, color: color.warning })
 const narrativeList = css({ margin: '2px 0 0', paddingLeft: '18px', display: 'grid', gap: '3px' })
 const narrativeItem = css({ fontSize: typeScale.xs, color: color.text, lineHeight: 1.35 })
 const narrativeBranchLabel = css({
@@ -956,6 +966,7 @@ const caseRowError = css({
   borderColor: color.danger,
   background: color.dangerRow,
 })
+const caseRowWarning = css({ borderColor: color.warning, background: color.warningTint })
 const monitorChip = css({
   display: 'inline-flex',
   alignItems: 'center',

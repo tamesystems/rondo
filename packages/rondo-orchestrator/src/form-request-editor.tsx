@@ -272,7 +272,9 @@ export function FormRequestEditor(handle: Handle<FormRequestEditorProps>) {
     const retry = () =>
       fk ? (loadSpecs(client, fk, ver, `${fk}|${ver}`), requestRender(handle)) : undefined
     const ctx: Ctx = { p, v, s, sel, env, emit, set }
-    const baseP = { rawSnapshot: raw, view: v, stepIndex: sel, readOnly: ro, onPatchWire: emit }
+    const forms = v.forms.map((f, i) => (i === sel ? M.nameFormPressActions(f, s.ctrls) : f))
+    const view = { ...v, forms }
+    const baseP = { rawSnapshot: raw, view, stepIndex: sel, readOnly: ro, onPatchWire: emit }
     const detail = D.renderFormRequestDetail({
       ...baseP,
       studioClient: client,
@@ -320,6 +322,7 @@ const stepBodyCss = css({ ...fx, alignItems: 'baseline', minWidth: 0 })
 const metaCss = css({ ...fx, flexWrap: 'wrap', gap: '4px' })
 const nameCss = css({ ...tr, fontSize: T.sm, color: C.text })
 const monoCss = css({ ...tr, fontFamily: font.mono, fontSize: T.xxs, color: C.textSecondary })
-const actsCss = css({ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 })
+const acts = { display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 } as const
+const actsCss = css({ ...acts, '& button': { minWidth: '28px', minHeight: '28px' } })
 const errB = { margin: 0, padding: '8px', background: C.surfaceSubtle, fontFamily: font.mono }
 const errCss = css({ ...errB, fontSize: T.xs, color: C.text, whiteSpace: 'pre-wrap' })

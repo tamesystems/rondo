@@ -786,7 +786,7 @@ function renderLifecycleActionsTab(options: {
           <div mix={readOnlyNote}>
             {props.writeClient.environment} is read-only. Switch to Sandbox or a DV environment to
             reserve, save, copy, or publish UDOs — use the <strong>Promotion checklist</strong>,{' '}
-            <strong>Compare environments</strong>, or <strong>Import Diff</strong> tabs above for
+            <strong>Compare environments</strong>, or <strong>Import diff</strong> tabs above for
             promotion handoff.
           </div>
         ) : null}
@@ -970,7 +970,7 @@ function renderImportTab(
           onRender()
         }}
       >
-        Preview Import Diff
+        Preview import diff
       </Button>
       {st.importPreview ? (
         <div mix={cardBox}>
@@ -1959,10 +1959,10 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
             fullWidth
             value={st.tab}
             options={[
-              { value: 'lifecycle', label: 'Reserve & Save' },
+              { value: 'lifecycle', label: 'Reserve and save' },
               { value: 'omw', label: 'Promotion checklist' },
               { value: 'compare', label: 'Compare environments' },
-              { value: 'stageImport', label: 'Import Diff' },
+              { value: 'stageImport', label: 'Import diff' },
               { value: 'studioZip', label: 'Studio ZIP' },
             ]}
             onChange={(nextTab) => {

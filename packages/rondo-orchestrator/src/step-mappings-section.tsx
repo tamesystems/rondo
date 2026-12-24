@@ -34,6 +34,7 @@ const { Banner, Button: Btn, color: C, density, Field, font, Icon } = UI
 const { Select: Sel, StatusBadge, SwitchField: Sw, TextField: Tf, typeScale: T } = UI
 const G = SM.AVAILABLE_VALUE_GROUPS
 const TYPES = new Map<string, string>(IR.ORCHESTRATION_INPUT_TYPES.map((o) => [o.value, o.label]))
+const ATTENTION = { one: 'needs attention', other: 'need attention' }
 const MAPPING_OPT = STEP_OPTIONS.find((o) => o.id === 'step-mappings')
 const SAVED_TX_RE = /^(?:trim|upper|lower|date_jde)\(.+\)$/
 const SC_IC: readonly UI.IconName[] = ['arrowRight', 'sliders', 'flow', 'rows', 'clock']
@@ -309,7 +310,7 @@ export function renderStepMappingsSection(p: StepMappingsSectionProps) {
   const summary: readonly P.InspectorFact[] = [
     mapped ? `${mapped} mapped` : '',
     defaults ? `${defaults} default` : '',
-    attention ? `${attention} need attention` : '',
+    attention ? UI.plural(attention, ATTENTION) : '',
   ]
   const rowsEl = rows.length ? (
     <div mix={listCss}>{vis.map(({ r, i }) => renderRow(p, r, i, av, q))}</div>

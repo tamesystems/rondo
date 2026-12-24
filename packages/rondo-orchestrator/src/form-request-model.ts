@@ -214,6 +214,18 @@ const SPECIAL: Readonly<Record<S, (a: FormActionView, t: S, l: S) => S>> = {
   SelectAllRows: () => 'Select all rows',
   UnSelectAllRows: () => 'Unselect all rows',
 }
+/** Names an untitled press action after its form control, so "Press 12" reads "Press OK". */
+export const nameFormPressActions = (
+  st: FormStepView,
+  ctrls: readonly Readonly<{ controlId: S; label: S }>[],
+): FormStepView => ({
+  ...st,
+  actions: st.actions.map((a) => {
+    const named = a.action === 'DoAction' && !a.title
+    const title = named ? ctrls.find((c) => c.controlId === a.controlId)?.label : undefined
+    return title ? { ...a, title } : a
+  }),
+})
 /** Formats a form action as a plain one-line sentence summary. */
 export function formatFormActionSentence(a: FormActionView): S {
   const [target, lit] = [a.title || a.controlId || 'control', a.value || a.defaultValue]

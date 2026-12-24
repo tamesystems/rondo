@@ -141,7 +141,9 @@ function renderTargetBand(c: Ctx): RN {
   const ef = v.editableFlags
   const children = [
     tf(c, 'connectionType', 'Connection type', v.connectionType, ef.connectionType),
-    tf(c, 'endpoint', 'Endpoint', v.endpoint, ef.endpoint),
+    <div key="endpoint" mix={wideCss}>
+      {tf(c, 'endpoint', 'Endpoint', v.endpoint, ef.endpoint)}
+    </div>,
     tf(c, 'environment', 'Environment', v.environment, ef.environment),
     tf(c, 'role', 'Role', v.role),
     tf(c, 'owner', 'Owner', v.ownership.owner),
@@ -335,6 +337,8 @@ const g1 = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0
 const cols = 'repeat(auto-fit, minmax(180px, 1fr))'
 const [col4Css, col12Css] = [css({ ...g1, gap: '4px' }), css({ ...g1, gap: '12px' })]
 const gridCss = css({ ...g1, gridTemplateColumns: cols, alignItems: 'start', gap: '8px' })
+// A URL needs two columns to show whole; a one-column editor has no second column to span.
+const wideCss = css({ minWidth: 0, '@container (min-width: 400px)': { gridColumn: 'span 2' } })
 const rowCss = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
 const secCss = css({ fontSize: T.sm, fontWeight: 600, color: C.text })
 const subCss = css({ fontSize: T.xs, color: C.textSecondary })

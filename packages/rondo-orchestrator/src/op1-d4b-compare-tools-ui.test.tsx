@@ -200,7 +200,7 @@ it('launches native tools at the safe home origin and opens Scheduler and both Z
     await press('Close')
   }
   await press('Lifecycle and publishing')
-  expect(button('Reserve & Save').getAttribute('aria-pressed')).toBe('true')
+  expect(button('Reserve and save').getAttribute('aria-pressed')).toBe('true')
 })
 
 it('uses the monitor origin when needed and disables unsupported and offline tools with reasons', async () => {

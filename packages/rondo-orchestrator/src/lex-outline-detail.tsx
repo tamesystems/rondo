@@ -174,7 +174,7 @@ function renderOutlineNode(s: Stmt, count: N, ctx: RowCtx): RN {
   const rA = { 'data-lex-stmt-row': '', 'data-lex-stmt-line': String(s.lineNumber) }
   const rB = { 'data-lex-stmt-type': s.nativeType, 'data-lex-depth': String(s.depth) }
   const onK = on<HTMLDivElement, 'keydown'>('keydown', (e) => handleRowKey(e, raw, s, ro, emit))
-  const mix = [rowCss, ...(isSel ? [tintCss] : []), onK]
+  const mix = [isSel ? selRowCss : rowCss, onK]
   const tb = <Tb {...tP}>{<span mix={fxCss}>{[lnS, icS, spn(s.summary, sumCss), cnt]}</span>}</Tb>
   const slot = (
     <span data-lex-chevron-slot="true" mix={chevCss}>
@@ -336,7 +336,14 @@ const sumCss = css({ ...tr, fontSize: T.sm, color: C.text })
 const [trCss, tabCss] = [css(tr), css(tab)]
 const lineCss = css({ ...tab, minWidth: '20px', textAlign: 'end', flexShrink: 0 })
 const monoCss = css({ fontFamily: font.mono, fontSize: T.xxs, color: C.textSecondary })
-const rowCss = css({ ...fx, minHeight: D.rowHeight, minWidth: 0, padding: '4px', borderBottom: bd })
+// Row actions show on hover, focus or selection, so a resting row gives its name the full width.
+// One class owns their display: each class is its own cascade layer, so a later one would win.
+const reveal = '&:hover [data-lex-row-actions], &:focus-within [data-lex-row-actions]'
+const [hide, show] = [{ display: 'none' }, { display: 'inline-flex' }]
+const rowB = { ...fx, minHeight: D.rowHeight, minWidth: 0, padding: '4px', borderBottom: bd }
+const rowCss = css({ ...rowB, '& [data-lex-row-actions]': hide, [reveal]: show })
+const selRow = { ...rowB, background: C.brandTint, '& [data-lex-row-actions]': show }
+const selRowCss = css(selRow)
 const [tintCss, mainCss] = [css({ background: C.brandTint }), css({ minWidth: 0, flex: 1 })]
 const chevCss = css({
   width: '24px',
@@ -344,7 +351,7 @@ const chevCss = css({
   '& button': { width: '24px', minWidth: 0, padding: 0 },
 })
 const stmtIcCss = css({ display: 'inline-flex', width: '14px', flexShrink: 0 })
-const actsCss = css({ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 })
+const actsCss = css({ alignItems: 'center', gap: '4px', flexShrink: 0 })
 const brLblCss = css({ ...tab, fontWeight: 600, padding: '4px 0', borderBottom: bd })
 const addWrapCss = css({ position: 'relative', display: 'grid', gap: '8px', justifyItems: 'start' })
 const p1 = { boxSizing: 'border-box' as const, display: 'grid', gap: '4px', width: '100%' }

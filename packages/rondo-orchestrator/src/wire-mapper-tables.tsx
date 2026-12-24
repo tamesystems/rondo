@@ -391,6 +391,11 @@ const tableCss = css({
   '& [data-narrow-only]': hidden,
   '@media (max-width: 1099px)': narrow,
   '@container (max-width: 560px)': narrow,
+  // A lane this narrow cannot fit a missing value beside its pill, so the pill goes underneath.
+  '@container (max-width: 320px)': {
+    '& tr[data-wire-source][data-missing-source] td:not([data-col-priority])': { display: 'block' },
+    '& tr[data-wire-source][data-missing-source] td + td': { paddingTop: 0 },
+  },
 })
 // Opaque per row state, so cells scrolled underneath never show through.
 const stickyCss = css({
@@ -401,6 +406,8 @@ const stickyCss = css({
     background: C.brandTint,
   },
   '& tr[data-armed] td:last-child': { background: C.brandTintStrong },
+  // From takes the width the other columns leave, so a long source shrinks to an ellipsis.
+  '& td:nth-child(3)': { width: '100%', maxWidth: 0 },
 })
 const laneCss = css({ minWidth: 0, containerType: 'inline-size' })
 const badgeCss = css({ display: 'inline-block', flexShrink: 0, whiteSpace: nw })
@@ -432,5 +439,5 @@ const valCss = css({
   minWidth: 0,
   overflowWrap: 'anywhere',
 })
-const inCss = css({ display: 'inline-flex', alignItems: 'center', gap: '4px', minWidth: 0 })
+const inCss = css({ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 })
 const smpCss = css({ overflowWrap: 'anywhere', color: sec })

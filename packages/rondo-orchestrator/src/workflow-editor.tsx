@@ -83,6 +83,7 @@ const MODES: readonly P.EditorModeOption<WorkflowEditorViewMode>[] = [
   { value: 'tree', label: 'Workflow tree', hint: 'Browse active and inactive workflows' },
   { value: 'graph', label: 'Diagram layout', hint: 'Review transitions and align coordinates' },
 ]
+const EMPTY_TASKS = 'Tasks are the approvals, notices and updates this workflow runs, in order'
 const envOf = (p: WorkflowEditorProps): S => p.environment ?? p.writeClient?.environment ?? ''
 const spn = (t: S, m?: ReturnType<typeof css>) => <span mix={m}>{t}</span>
 const box = (m: ReturnType<typeof css>, ...xs: RN[]) => <div mix={m}>{xs}</div>
@@ -116,16 +117,13 @@ const guardAct = (p: WorkflowEditorProps, saved: M.WorkflowEditorView, action: A
     writeClient: p.writeClient,
   })
 function claimBtn(p: WorkflowEditorProps, st: St): RN | undefined {
-  if (!st.unkScope) {
-    return undefined
-  }
   const clr = () =>
     void DR.clearWorkflowUnresolvedClaim(st.unkScope, p.journalStore).then(() => {
       const notice = { tone: 'info', headline: 'Cleared claim' }
       Object.assign(st, { unkScope: undefined, notice })
       st.rr()
     })
-  return btnEl('Clear checked claim', clr, st.busy)
+  return st.unkScope ? btnEl('Clear checked claim', clr, st.busy) : undefined
 }
 function noticesOf({ p, st }: Ctx, g: GMap) {
   const [ro, envBlk] = [p.readOnly === true, !envOk(p, envOf(p))]
@@ -193,7 +191,9 @@ function renderTasks({ p, v, em, st }: Ctx): RN {
   const p1 = { id: 'workflow-tasks', rows: v.tasks, renderSummary: sum, renderEditor: ed }
   const p2 = { expandedIndex: st.exp, onExpandedChange: setE, readOnly: ro, onAdd, onRemove }
   const p3 = { addLabel: 'Add task', removeLabel: 'Remove task', emptyText: 'No tasks yet' }
-  return P.renderRowList({ ...p1, ...p2, ...p3, onMove: mv })
+  const eP = { tone: 'neutral' as const, headline: p3.emptyText, guidance: EMPTY_TASKS }
+  const empty = <Banner {...eP} action={ro ? undefined : btnEl(p3.addLabel, onAdd, false)} />
+  return v.tasks.length ? P.renderRowList({ ...p1, ...p2, ...p3, onMove: mv }) : empty
 }
 function renderBranch(c: Ctx, br: 'active' | 'inactive', xs: readonly M.WorkflowTreeItem[]) {
   const [{ p, st }, idx] = [c, (br === 'active' ? 0 : 1) as 0 | 1]

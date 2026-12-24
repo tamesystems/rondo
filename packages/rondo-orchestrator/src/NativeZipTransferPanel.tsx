@@ -27,10 +27,11 @@ const cards = css({
   gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
   '@media (max-width: 640px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
   gap: '12px',
-  alignItems: 'start',
 })
 const cardsIntro = css({ gridColumn: '1 / -1' })
 const cardTitle = css({ margin: 0, fontSize: ui.typeScale.sm, fontWeight: 700 })
+const warnTitle = css({ display: 'flex', alignItems: 'center', gap: '6px' })
+const idleHelper = css({ fontSize: ui.typeScale.xs, color: ui.color.textSecondary })
 const group = css({
   display: 'grid',
   gap: '12px',
@@ -277,6 +278,18 @@ async function runZipDurable(
   }
 }
 
+/** Importing writes to JD Edwards, so its heading carries a warning icon the Export card lacks. */
+const importHeading = (environment: string) => (
+  <h3 mix={[cardTitle, warnTitle]}>
+    <ui.Icon name="alert" size={14} color={ui.color.warning} />
+    {studioZipImportTitle(environment)}
+  </h3>
+)
+/** Before an upload the reason is a next step, not a problem, so it reads as helper text. */
+const guardNote = (reason: string, idle: boolean) => (
+  <div mix={idle ? idleHelper : []}>{reason}</div>
+)
+
 export function NativeZipTransferPanel(handle: Handle<Props>) {
   const exportControls = createExport(handle)
   const { current, render, run, state, status } = createTransfer(handle, resetSelection)
@@ -357,7 +370,7 @@ export function NativeZipTransferPanel(handle: Handle<Props>) {
     const decision = guard()
     const importCard = (
       <section mix={[ui.card, group]}>
-        <h3 mix={cardTitle}>{studioZipImportTitle(handle.props.writeClient.environment)}</h3>
+        {importHeading(handle.props.writeClient.environment)}
         <ui.Button
           variant="secondary"
           disabled={busy || !canUpload(handle.props)}
@@ -396,7 +409,7 @@ export function NativeZipTransferPanel(handle: Handle<Props>) {
             Import selected files
           </ui.Button>
         ) : null}
-        {!decision.allowed ? <div>{decision.reason}</div> : null}
+        {!decision.allowed ? guardNote(decision.reason, !staged) : null}
         {unresolvedScope ? (
           <ui.Button
             variant="secondary"

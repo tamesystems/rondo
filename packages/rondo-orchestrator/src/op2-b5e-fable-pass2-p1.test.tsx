@@ -195,7 +195,7 @@ describe('op2-b5e-fable-pass2-p1', () => {
       await tab('Promotion checklist')
       expect(c.textContent).toContain('Approval readiness')
       expect(c.textContent).toMatch(/Ready for approval|Action needed/)
-      for (const name of ['Compare environments', 'Import Diff', 'Studio ZIP']) {
+      for (const name of ['Compare environments', 'Import diff', 'Studio ZIP']) {
         await tab(name)
       }
       for (const text of ['Project', 'Request publication', 'Note to approver']) {

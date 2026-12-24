@@ -217,7 +217,7 @@ it('shares the project with the checklist and sends it with all five lifecycle a
   await press('Promotion checklist')
   expect(field('#omw-project').value).toBe('PRJ_42')
   await type('#omw-project', ' PRJ_99 ')
-  await press('Reserve & Save')
+  await press('Reserve and save')
   await press('Reserve')
   show('reserved')
   await press('Save to SANDBOX')
@@ -375,10 +375,10 @@ it('keeps all lifecycle views outside the body that scrolls to Notes', async () 
   expect(body.contains(tabs)).toBe(false)
   expect(body.previousElementSibling?.contains(tabs)).toBe(true)
   expect([...tabs.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
-    'Reserve & Save',
+    'Reserve and save',
     'Promotion checklist',
     'Compare environments',
-    'Import Diff',
+    'Import diff',
     'Studio ZIP',
   ])
 })
