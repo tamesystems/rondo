@@ -274,6 +274,16 @@ describe('VisualStudio responsive @container and toolbar focus in real Chromium'
     await page.viewport(860, 800)
     const studio = mountRealStudio({ initialFocusMode: false, initialViewport: 'cafeone' })
 
+    // At or below 1000px the inspector starts closed, so the frame only gets too narrow once it opens.
+    const inspectorToggle = studio.container.querySelector<HTMLButtonElement>(
+      '[data-studio-inspector-toggle="true"]',
+    )!
+    expect(inspectorToggle.getAttribute('aria-pressed')).toBe('false')
+    await nextFrames(3)
+    expect(studio.container.textContent).not.toContain('CaféOne is narrower than 640px')
+    inspectorToggle.click()
+    studio.root.flush()
+
     await waitUntil(() =>
       (studio.container.textContent ?? '').includes('CaféOne is narrower than 640px'),
     )

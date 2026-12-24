@@ -306,7 +306,7 @@ test('Studio visual overlays open with primary actions and refusal paths', async
 
     // Snapshots: save a restore point and see it listed.
     await app.getByRole('button', { name: 'Saved snapshots' }).click()
-    const snapshots = app.getByRole('dialog', { name: 'Version snapshots' })
+    const snapshots = app.getByRole('dialog', { name: 'Saved snapshots' })
     await expect(snapshots).toBeVisible()
     await snapshots.getByLabel('Save current state as').fill('R8 baseline')
     await snapshots.getByRole('button', { name: 'Save snapshot' }).click()
@@ -337,7 +337,7 @@ test('Studio visual overlays open with primary actions and refusal paths', async
 
     // Command palette: search filters and a selection closes it.
     await app.getByRole('button', { name: 'Search this Stack' }).click()
-    const palette = app.getByRole('dialog', { name: 'Command palette (⌘K)' })
+    const palette = app.getByRole('dialog', { name: /^Search and commands/ })
     await expect(palette).toBeVisible()
     const paletteSearch = palette.getByLabel(
       'Search actions, cards, blocks, fields, and orchestrations',
@@ -351,7 +351,10 @@ test('Studio visual overlays open with primary actions and refusal paths', async
     await expect(palette).toHaveCount(0)
 
     // Add orchestration modal: submit refused without a name, allowed once named.
-    await app.getByRole('button', { name: '+ Add', exact: true }).click()
+    await app
+      .getByLabel('Stack outline and resources')
+      .getByRole('button', { name: '+ Add', exact: true })
+      .click()
     const addOrch = app.getByRole('dialog', { name: 'Add JDE Orchestration' })
     await expect(addOrch).toBeVisible()
     await expect(addOrch.getByRole('button', { name: 'Add orchestration' })).toBeDisabled()
@@ -391,7 +394,7 @@ test('Studio drift check opens on a Stack with no read-only bindings and reports
     await switchToDesign(session)
     await ensureOutlineOpen(app)
     await app.getByRole('button', { name: 'Verify bindings live' }).click()
-    const drift = app.getByRole('dialog', { name: 'Verify JD Edwards Bindings Live' })
+    const drift = app.getByRole('dialog', { name: /^Check read-only calls against/ })
     await expect(drift).toBeVisible()
     await expect(drift.getByText('No read-only bindings to verify')).toBeVisible()
     await drift.getByRole('button', { name: 'Done' }).click()

@@ -36,6 +36,7 @@ function formatStamp(iso: string): string {
 /** Named version history dialog: create restore points and roll back any Stack undoably. */
 export function SnapshotsModal(handle: Handle<SnapshotsModalProps>) {
   let label = ''
+  let confirmingId: string | undefined
 
   return () => {
     const { spec, onRestore, onClose } = handle.props
@@ -47,9 +48,17 @@ export function SnapshotsModal(handle: Handle<SnapshotsModalProps>) {
       requestRender(handle)
     }
 
+    const settleDelete = (id: string | undefined) => {
+      if (id !== undefined) {
+        deleteSnapshot(spec.meta.id, id)
+      }
+      confirmingId = undefined
+      requestRender(handle)
+    }
+
     return (
       <ModalDialog
-        title="Version snapshots"
+        title="Saved snapshots"
         onCancel={onClose}
         footer={
           <Button size="sm" variant="secondary" onPress={onClose}>
@@ -69,11 +78,12 @@ export function SnapshotsModal(handle: Handle<SnapshotsModalProps>) {
                 requestRender(handle)
               }}
             />
-            <Button size="sm" variant="primary" onPress={handleSave}>
+            <Button size="sm" variant="primary" disabled={label.trim() === ''} onPress={handleSave}>
               <Icon name="history" size={14} />
               Save snapshot
             </Button>
           </div>
+          <p mix={[muted, emptyCopy]}>Kept in this browser only (max 25); not stored in JDE</p>
           {snapshots.length === 0 ? (
             <p mix={[muted, emptyCopy]}>
               No saved snapshots for this Stack yet. Save a restore point before major edits.
@@ -105,7 +115,7 @@ export function SnapshotsModal(handle: Handle<SnapshotsModalProps>) {
                       mix={[
                         deleteSnapBtn,
                         on('click', () => {
-                          deleteSnapshot(spec.meta.id, snap.id)
+                          confirmingId = snap.id
                           requestRender(handle)
                         }),
                       ]}
@@ -113,6 +123,17 @@ export function SnapshotsModal(handle: Handle<SnapshotsModalProps>) {
                       <Icon name="trash" size={14} />
                     </button>
                   </div>
+                  {confirmingId === snap.id ? (
+                    <span role="alert" mix={[snapActions, snapMeta]}>
+                      Delete this snapshot?
+                      <Button size="sm" variant="danger" onPress={() => settleDelete(snap.id)}>
+                        Delete snapshot
+                      </Button>
+                      <Button size="sm" variant="secondary" onPress={() => settleDelete(undefined)}>
+                        Keep snapshot
+                      </Button>
+                    </span>
+                  ) : null}
                 </li>
               ))}
             </ul>

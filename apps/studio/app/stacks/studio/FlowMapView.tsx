@@ -27,7 +27,19 @@ export interface FlowEdge {
   readonly triggerLabel: string
   readonly targetLabel: string
   readonly targetCardId?: string | undefined
+  readonly writes?: string | undefined
   readonly selection: StackSelection
+}
+
+/** JD Edwards program and read-back table a write binding is known to touch. */
+function writeObjects(spec: StackSpec, key: string): string {
+  const binding = spec.orchestrations[key]
+  if (binding?.mode !== 'mutation') {
+    return ''
+  }
+  const readBack = spec.orchestrations[binding.reconcileBinding?.bindingKey ?? '']
+  const objects = [binding.formService?.formName.split('_')[0], readBack?.dataService?.targetName]
+  return objects.filter((name) => name !== undefined).join(' · ')
 }
 
 export interface FlowCardNode {
@@ -65,6 +77,7 @@ function pushSingleStepEdge(
       kind: binding?.mode === 'mutation' ? 'mutation' : 'query',
       triggerLabel,
       targetLabel: binding?.label ?? step.binding,
+      writes: writeObjects(spec, step.binding),
       selection,
     })
     collectEdgesFromActions({
@@ -124,6 +137,7 @@ function collectTableEdges(
       kind: bulkBinding?.mode === 'mutation' ? 'mutation' : 'query',
       triggerLabel: `${block.bulkAction.label} (bulk)`,
       targetLabel: bulkBinding?.label ?? block.bulkAction.binding,
+      writes: writeObjects(spec, block.bulkAction.binding),
       selection: tableSel,
     })
   }
@@ -311,6 +325,7 @@ function renderCardNode(node: FlowCardNode, selected: boolean, props: FlowMapVie
                     <Icon name="arrowRight" size={12} color={color.textSecondary} />
                     <span mix={edgeTarget}>{edge.targetLabel}</span>
                     <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
+                    {edge.writes ? <span mix={blockChip}>{`Writes ${edge.writes}`}</span> : null}
                   </span>
                 </button>
               )
@@ -366,7 +381,7 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
   const padX = 24
   const topY = 54
   const svgW = Math.max(480, padX * 2 + nodes.length * colW - (colW - nodeW))
-  const svgH = 132
+  const svgH = 160
   const indexById = new Map(nodes.map((n, i) => [n.card.id, i]))
   const transitions: {
     readonly from: number
@@ -542,14 +557,14 @@ const connectChip = css({
   margin: 0,
   padding: '2px 8px',
   borderRadius: '999px',
-  border: `1px dashed ${color.brand}`,
-  background: color.brandTint,
+  border: '1px solid transparent',
+  background: 'transparent',
   color: color.brandHover,
   fontFamily: 'inherit',
   fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
-  '&:hover': { background: color.surface },
+  '&:hover': { background: color.brandTint },
 })
 const flowHeader = css({
   display: 'flex',

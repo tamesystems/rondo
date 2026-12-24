@@ -294,7 +294,7 @@ function renderSuggestionMenu(options: {
                 </span>
                 {entry.valuePreview !== undefined ? (
                   <span mix={optionPreview} title={entry.valuePreview}>
-                    {entry.valuePreview}
+                    {`Sample: ${entry.valuePreview}`}
                   </span>
                 ) : null}
               </span>
@@ -685,7 +685,7 @@ const popoverCloseBtn = css({
 const popoverList = css({
   gap: '6px',
   padding: '6px',
-  maxHeight: '240px',
+  maxHeight: 'min(420px, 50vh)',
 })
 
 const optionBtn = css({

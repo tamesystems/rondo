@@ -125,20 +125,25 @@ export function DriftCheckModal(handle: Handle<DriftCheckModalProps>) {
   handle.queueTask(() => runCheck())
 
   return () => {
-    const { onApplyPatch, onClose } = handle.props
+    const { spec, enterpriseOne, onApplyPatch, onClose } = handle.props
+    const bindings = Object.entries(spec.orchestrations)
+    const skipped = bindings.filter(([, binding]) => binding.mode === 'mutation')
+    const environment = enterpriseOne.user.environment ?? 'JD Edwards'
     const driftCount = reports.filter((r) => r.status === 'drift').length
     const errorCount = reports.filter((r) => r.status === 'error').length
 
     return (
       <ModalDialog
-        title="Verify JD Edwards Bindings Live"
+        title={`Check read-only calls against ${environment}`}
         onCancel={onClose}
         footer={
           <>
-            <Button size="sm" variant="secondary" disabled={checking} onPress={runCheck}>
-              <Icon name="rotate" size={14} />
-              {checking ? 'Checking…' : 'Re-run live check'}
-            </Button>
+            {skipped.length < bindings.length ? (
+              <Button size="sm" variant="secondary" disabled={checking} onPress={runCheck}>
+                <Icon name="rotate" size={14} />
+                {checking ? 'Checking…' : 'Re-run live check'}
+              </Button>
+            ) : null}
             <Button size="sm" variant="primary" onPress={onClose}>
               Done
             </Button>
@@ -147,10 +152,11 @@ export function DriftCheckModal(handle: Handle<DriftCheckModalProps>) {
       >
         <div mix={bodyGrid}>
           <p mix={[muted, copy]}>
-            Runs every read-only orchestration and AIS Data Service table query against your
-            connected JD Edwards environment to detect renamed columns or broken contracts before
-            promotion. Write orchestrations are never executed.
+            {`Runs every read-only orchestration and table query against ${environment} as ${enterpriseOne.user.userId} to detect renamed columns or broken contracts before promotion.`}
           </p>
+          {skipped.map(([key, binding]) => (
+            <p key={key} mix={[muted, copy]}>{`Not run: ${binding.label} (writes JDE)`}</p>
+          ))}
           {ran && reports.length === 0 ? (
             <Banner
               tone="info"

@@ -330,7 +330,7 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
     const { container } = openSource('formService')
     expect(container.textContent).not.toMatch(rawEndpoint)
     expect(container.textContent).toContain('EnterpriseOne Form Service')
-    expect(container.textContent).toContain('EnterpriseOne Data Service')
+    expect(container.textContent).toContain('Table or business view (read-only)')
   })
 
   it('names the Form Service in the inspector without an endpoint path', () => {
@@ -421,12 +421,12 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
     expect(generatedCalls).toHaveLength(1)
     expect(generatedCalls[0]?.name).toBe('ORCH_PO_RECEIVE')
 
-    // 2. Switch to Form Service -> pick preset -> Add form service
+    // 2. Switch to Form Service -> pick preset -> Add form (writes to JDE)
     setInput(container, '#add-orch-source-kind', 'formService')
     root.flush()
     setInput(container, '#add-fs-preset', 'P4113_W4113A')
     root.flush()
-    clickButton(container, 'Add form service')
+    clickButton(container, 'Add form (writes to JDE)')
     expect(added).toHaveLength(1)
     expect(added[0]?.binding.formService?.formName).toBe('P4113_W4113A')
     expect(added[0]?.binding.formService?.formServiceAction).toBe('C')

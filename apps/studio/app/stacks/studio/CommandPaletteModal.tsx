@@ -23,6 +23,7 @@ import {
 import { plural } from '@tamesystems/rondo-ui/format'
 
 import { BLOCK_CATALOG, blockCatalogLabel, blockLabel } from './block-catalog.ts'
+import { isApplePlatform } from './StudioTopBar.tsx'
 
 // Fuzzy quick-jump command palette (`⌘K` / `Ctrl+K`) across cards, blocks, fields,
 // orchestrations, scripts, and Studio tools.
@@ -47,6 +48,7 @@ export interface PaletteCommand {
     | 'driftCheck'
     | 'viewportCafeOne'
     | 'viewportPrint'
+    | 'impact'
     | undefined
 }
 
@@ -180,6 +182,14 @@ const STUDIO_QUICK_ACTIONS: readonly PaletteCommand[] = [
     icon: 'file',
     actionId: 'viewportPrint',
   },
+  {
+    id: 'act:impact',
+    category: 'Action',
+    label: 'Show what this app reads and writes',
+    detail: 'Open the Flow Map with every JD Edwards read and write',
+    icon: 'flow',
+    actionId: 'impact',
+  },
 ]
 
 /** Indexes all cards, blocks, fields, orchestrations, scripts, and Studio commands for `⌘K`. */
@@ -279,7 +289,10 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
     }
 
     return (
-      <ModalDialog title="Command palette (⌘K)" onCancel={onClose}>
+      <ModalDialog
+        title={`Search and commands (${isApplePlatform() ? '⌘K' : 'Ctrl+K'})`}
+        onCancel={onClose}
+      >
         <div mix={wrap}>
           <div mix={searchRow}>
             <TextInput
@@ -333,7 +346,7 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
                       <span mix={rowDetail}>{item.detail}</span>
                     </span>
                   </span>
-                  <span mix={catPill}>{item.category}</span>
+                  {item.category === 'Action' ? null : <span mix={catPill}>{item.category}</span>}
                 </>
               ),
               onSelect: activate,

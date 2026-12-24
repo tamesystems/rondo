@@ -361,6 +361,47 @@ function buildDataServiceBinding(options: {
   }
 }
 
+/** Lists the first five return columns with their Data Dictionary title and where it came from. */
+async function previewColumns(
+  st: OrchModalFormState,
+  facade: StudioJdeMetadataFacade,
+  onRender: () => void,
+): Promise<void> {
+  const cols = st.dsReturnCols
+  onRender()
+  const aliases = cols.split('|').flatMap((id) => id.split('.').pop()?.trim() || [])
+  const rows = await Promise.all(
+    [...new Set(aliases)].slice(0, 5).map(async (alias) => {
+      const dd = await facade.lookupDataDictionaryAlias(alias)
+      if (dd.status === 'ok') {
+        return `${alias} · ${dd.data.label} · Live`
+      }
+      const sample = dd.status === 'empty' ? undefined : dd.fallback
+      return sample ? `${alias} · ${sample.label} · Sample` : alias
+    }),
+  )
+  if (st.dsReturnCols === cols) {
+    st.dsPreview = rows
+    onRender()
+  }
+}
+
+async function searchForms(
+  st: OrchModalFormState,
+  facade: StudioJdeMetadataFacade,
+  query: string,
+  onRender: () => void,
+): Promise<void> {
+  st.fsSearch = query
+  onRender()
+  const found = await facade.searchCatalogObjects(query, { objectKind: 'form', maxPageSize: 8 })
+  if (st.fsSearch === query) {
+    st.fsFound = 'data' in found ? found.data : (found.fallback ?? [])
+    st.fsNote = 'message' in found ? found.message : undefined
+    onRender()
+  }
+}
+
 function Advanced(handle: Handle<{ children: RemixNode }>) {
   return () => (
     <details mix={advancedSection}>
@@ -376,6 +417,7 @@ function renderDataServiceForm(options: {
   readonly label: string
   readonly returnControlIDs: string
   readonly maxPageSize: string
+  readonly preview: readonly string[]
   readonly metadataFacade: StudioJdeMetadataFacade
   readonly onApplyPreset: (preset: (typeof DATA_SERVICE_PRESETS)[number]) => void
   readonly onPickCatalogObject: (entry: JdeObjectCatalogEntry) => void
@@ -385,16 +427,8 @@ function renderDataServiceForm(options: {
   readonly onReturnControlIDs: (v: string) => void
   readonly onMaxPageSize: (v: string) => void
 }) {
-  return (
+  const tableOptions = (
     <>
-      <p mix={[muted, hintText]}>
-        Read a JD Edwards table or business view without creating an orchestration.
-      </p>
-      <DataServiceCatalogSearch
-        metadataFacade={options.metadataFacade}
-        selectedObjectName={options.targetName}
-        onPickObject={options.onPickCatalogObject}
-      />
       <SelectField
         id="add-ds-preset"
         label="Quick JDE table preset"
@@ -410,13 +444,6 @@ function renderDataServiceForm(options: {
           }
         }}
       />
-      <TextField
-        id="add-ds-target"
-        label="JD Edwards table or business view"
-        value={options.targetName}
-        hint="For example F4201 or V4211A."
-        onChange={options.onTargetName}
-      />
       <SelectField
         id="add-ds-type"
         label="Object type"
@@ -427,7 +454,32 @@ function renderDataServiceForm(options: {
         ]}
         onChange={(v) => options.onTargetType(v === 'view' ? 'view' : 'table')}
       />
+    </>
+  )
+  return (
+    <>
+      <p mix={[muted, hintText]}>
+        Read a JD Edwards table or business view without creating an orchestration.
+      </p>
+      <DataServiceCatalogSearch
+        metadataFacade={options.metadataFacade}
+        selectedObjectName={options.targetName}
+        onPickObject={options.onPickCatalogObject}
+      />
+      <TextField
+        id="add-ds-target"
+        label="JD Edwards table or business view"
+        value={options.targetName}
+        hint="For example F4201 or V4211A."
+        onChange={options.onTargetName}
+      />
+      <ul aria-label="Column preview" hidden={options.preview.length === 0} mix={[muted, hintText]}>
+        {options.preview.map((row) => (
+          <li key={row}>{row}</li>
+        ))}
+      </ul>
       <Advanced>
+        {tableOptions}
         <TextField
           id="add-ds-label"
           label="Display label (optional)"
@@ -543,12 +595,44 @@ function buildFormServiceBinding(options: {
   return { key, binding }
 }
 
-function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => void) {
+function renderFormServiceModalFields(
+  st: OrchModalFormState,
+  facade: StudioJdeMetadataFacade,
+  onRender: () => void,
+) {
+  const pickForm = (entry: JdeObjectCatalogEntry) => {
+    st.fsFormName = entry.objectName
+    onRender()
+  }
   return (
     <>
       <p mix={[muted, hintText]}>
         Read or update a JD Edwards form without creating an orchestration.
       </p>
+      {st.fsAction !== 'R' ? (
+        <Banner tone="warning" headline="Writes to JD Edwards: operators confirm every submit" />
+      ) : null}
+      <TextField
+        id="add-fs-search"
+        label="Search JD Edwards forms"
+        value={st.fsSearch}
+        hint={st.fsNote ?? 'Search by program or title, then pick a form.'}
+        onChange={(v) => void searchForms(st, facade, v, onRender)}
+      />
+      {st.fsFound.length > 0 ? (
+        <div role="group" aria-label="Matching forms" mix={discoverList}>
+          {st.fsFound.map((entry) => (
+            <Button
+              key={entry.objectName}
+              size="sm"
+              variant="ghost"
+              onPress={() => pickForm(entry)}
+            >
+              {`${entry.objectName} — ${entry.title}`}
+            </Button>
+          ))}
+        </div>
+      ) : null}
       <SelectField
         id="add-fs-preset"
         label="Quick E1 form preset"
@@ -585,10 +669,10 @@ function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => vo
         label="Form Service action"
         value={st.fsAction}
         options={[
-          { value: 'R', label: 'R — Read / Browse' },
-          { value: 'C', label: 'C — Create / Add' },
-          { value: 'U', label: 'U — Update / Edit' },
-          { value: 'D', label: 'D — Delete' },
+          { value: 'R', label: 'Read (no changes)' },
+          { value: 'C', label: 'Create: writes to JDE' },
+          { value: 'U', label: 'Update: writes to JDE' },
+          { value: 'D', label: 'Delete: writes to JDE' },
         ]}
         onChange={(v) => {
           st.fsAction = v === 'C' || v === 'U' || v === 'D' ? v : 'R'
@@ -596,20 +680,20 @@ function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => vo
           onRender()
         }}
       />
-      {st.fsAction !== 'R' ? (
-        <TextField
-          id="add-fs-submit-ctrl"
-          label="OK button control ID"
-          value={st.fsSubmitControl}
-          hint="Control ID of the form's OK button, usually 12."
-          error={submitControlError(st.fsAction, st.fsSubmitControl)}
-          onChange={(v) => {
-            st.fsSubmitControl = v
-            onRender()
-          }}
-        />
-      ) : null}
       <Advanced>
+        {st.fsAction !== 'R' ? (
+          <TextField
+            id="add-fs-submit-ctrl"
+            label="OK button control ID"
+            value={st.fsSubmitControl}
+            hint="Control ID of the form's OK button, usually 12."
+            error={submitControlError(st.fsAction, st.fsSubmitControl)}
+            onChange={(v) => {
+              st.fsSubmitControl = v
+              onRender()
+            }}
+          />
+        ) : null}
         <TextField
           id="add-fs-label"
           label="Display label (optional)"
@@ -680,6 +764,10 @@ interface OrchModalFormState {
   fsAction: FormServiceActionCode
   fsReturnCols: string
   fsSubmitControl: string
+  fsSearch: string
+  fsFound: readonly JdeObjectCatalogEntry[]
+  fsNote: string | undefined
+  dsPreview: readonly string[]
   discovering: boolean
   discoverError: string | undefined
   discovered: readonly DiscoveredOrchestration[]
@@ -860,6 +948,10 @@ function createInitialOrchModalState(
     fsAction: 'R',
     fsReturnCols: '',
     fsSubmitControl: '',
+    fsSearch: '',
+    fsFound: [],
+    fsNote: undefined,
+    dsPreview: [],
     discovering: false,
     discoverError: undefined,
     discovered: [],
@@ -921,15 +1013,16 @@ function addDisabledReason(st: OrchModalFormState): string | undefined {
   return st.orchName.trim() ? undefined : 'Enter the orchestration name.'
 }
 
-function modalMetaForSourceKind(sourceKind: OrchModalFormState['sourceKind']): {
+function modalMetaForSourceKind(st: OrchModalFormState): {
   readonly title: string
   readonly submitLabel: string
 } {
-  if (sourceKind === 'dataService') {
-    return { title: 'Add Direct JDE Table / View', submitLabel: 'Add table query' }
+  if (st.sourceKind === 'dataService') {
+    return { title: 'Add Direct JDE Table / View', submitLabel: 'Add table' }
   }
-  if (sourceKind === 'formService') {
-    return { title: 'Add Direct JDE Form Service', submitLabel: 'Add form service' }
+  if (st.sourceKind === 'formService') {
+    const submitLabel = st.fsAction === 'R' ? 'Add form' : 'Add form (writes to JDE)'
+    return { title: 'Add Direct JDE Form Service', submitLabel }
   }
   return { title: 'Add JDE Orchestration', submitLabel: 'Add orchestration' }
 }
@@ -942,7 +1035,9 @@ function renderModalSourceFields(
   onRender: () => void,
 ) {
   if (st.sourceKind === 'dataService') {
+    const preview = () => void previewColumns(st, metadataFacade, onRender)
     return renderDataServiceForm({
+      preview: st.dsPreview,
       targetName: st.dsTargetName,
       targetType: st.dsTargetType,
       label: st.dsLabel,
@@ -954,14 +1049,14 @@ function renderModalSourceFields(
         st.dsTargetType = preset.targetType
         st.dsLabel = preset.label
         st.dsReturnCols = preset.returnControlIDs
-        onRender()
+        preview()
       },
       onPickCatalogObject: (entry) => {
         st.dsTargetName = entry.objectName
         st.dsTargetType = entry.kind === 'view' ? 'view' : 'table'
         st.dsLabel = `${entry.objectName} — ${entry.title}`
         st.dsReturnCols = entry.returnControlIDs ?? ''
-        onRender()
+        preview()
       },
       onTargetName: (v) => {
         st.dsTargetName = v
@@ -977,7 +1072,7 @@ function renderModalSourceFields(
       },
       onReturnControlIDs: (v) => {
         st.dsReturnCols = v
-        onRender()
+        preview()
       },
       onMaxPageSize: (v) => {
         st.dsMaxRows = v
@@ -986,7 +1081,7 @@ function renderModalSourceFields(
     })
   }
   if (st.sourceKind === 'formService') {
-    return renderFormServiceModalFields(st, onRender)
+    return renderFormServiceModalFields(st, metadataFacade, onRender)
   }
   return renderOrchestrationManualFields(st, canDiscover, onDiscover, onRender)
 }
@@ -1058,7 +1153,7 @@ export function AddOrchestrationModal(handle: Handle<AddOrchestrationModalProps>
     const { client, metadataFacade, onClose, onGenerateCard } = handle.props
     const activeFacade = metadataFacade ?? fallbackFacade
     const disabledReason = addDisabledReason(st)
-    const meta = modalMetaForSourceKind(st.sourceKind)
+    const meta = modalMetaForSourceKind(st)
     return (
       <ModalDialog
         title={meta.title}
@@ -1101,7 +1196,7 @@ export function AddOrchestrationModal(handle: Handle<AddOrchestrationModalProps>
               { value: 'orchestration', label: 'JDE Orchestration (read or update)' },
               {
                 value: 'dataService',
-                label: 'EnterpriseOne Data Service (read-only)',
+                label: 'Table or business view (read-only)',
               },
               {
                 value: 'formService',

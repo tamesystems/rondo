@@ -701,6 +701,20 @@ function formatFrameReadout(
   return `${target.width}px ${target.label}`
 }
 
+function renderFrameReadout(viewport: CanvasViewportMode, measuredWidth?: number): RemixNode {
+  const readout = formatFrameReadout(viewport, measuredWidth)
+  const target = VIEWPORT_TARGET_WIDTH[viewport]
+  const offTarget = readout?.includes(' / ')
+    ? `Frame is not at the ${target?.width}px ${target?.label} target`
+    : undefined
+  return readout ? (
+    <span mix={[frameReadoutPill, offTarget ? frameReadoutOff : undefined]} title={offTarget}>
+      {offTarget ? <Icon name="alert" size={12} /> : null}
+      {readout}
+    </span>
+  ) : null
+}
+
 const SCENARIO_OPTIONS: readonly { readonly value: CanvasDataScenario; readonly label: string }[] =
   [
     { value: 'sample', label: 'Sample' },
@@ -1133,7 +1147,6 @@ function renderCanvasControlStrip(options: {
   const { viewport, scenario, measuredFrameWidth, controlWidth } = options
   const narrowCafeOne =
     viewport === 'cafeone' && measuredFrameWidth !== undefined && measuredFrameWidth < CAFEONE_WIDTH
-  const frameReadout = formatFrameReadout(viewport, measuredFrameWidth)
   let moveAnchorEl: HTMLButtonElement | undefined
   return (
     <div
@@ -1148,7 +1161,7 @@ function renderCanvasControlStrip(options: {
           VIEWPORT_OPTIONS,
           options.onChangeViewport,
         )}
-        {frameReadout && !narrowCafeOne ? <span mix={frameReadoutPill}>{frameReadout}</span> : null}
+        {narrowCafeOne ? null : renderFrameReadout(viewport, measuredFrameWidth)}
         {renderFocusTogglePill(options.focusMode, options.onToggleFocusMode)}
       </div>
       <div mix={viewportControls}>
@@ -1198,6 +1211,11 @@ function renderCanvasControlStrip(options: {
         <span role="status" mix={frameWarning}>
           <Icon name="alert" size={14} />
           {`CaféOne is narrower than ${CAFEONE_WIDTH}px (${measuredFrameWidth}px). Use Focus mode or hide a panel.`}
+          {options.focusMode !== true && options.onToggleFocusMode ? (
+            <Button size="sm" variant="ghost" onPress={options.onToggleFocusMode}>
+              Fit
+            </Button>
+          ) : null}
         </span>
       ) : null}
     </div>
@@ -1952,7 +1970,7 @@ function createInitialStudioState(props?: Partial<VisualStudioProps>): StudioSta
     moveMenu: undefined,
     moveAnnouncement: undefined,
     outlineOpen: defaultOutline,
-    inspectorOpen: !focusMode,
+    inspectorOpen: !focusMode && (typeof window === 'undefined' || window.innerWidth > 1000),
     focusMode,
     savedRailsBeforeFocus: undefined,
     flowMapOpen: initialPanel === 'flowMap',
@@ -2567,6 +2585,9 @@ const PALETTE_STATE_MUTATORS: Record<
     st.flowMapOpen = false
     st.canvasViewport = 'print'
   },
+  impact: (st) => {
+    st.flowMapOpen = true
+  },
 }
 
 function runPaletteAction(options: {
@@ -3140,6 +3161,7 @@ function renderStudioTopBar(options: {
   }) => void
   readonly onOpenSnapshots: () => void
   readonly onAddJdeData: () => void
+  readonly connection: EnterpriseOne['user'] | undefined
   readonly onRender: () => void
 }): RemixNode {
   const {
@@ -3160,7 +3182,7 @@ function renderStudioTopBar(options: {
   const editCount = st.history.past.length
   const draftStatusLabel =
     editCount === 0
-      ? 'Draft · Browser'
+      ? 'Draft · saved in this browser'
       : `Draft · ${editCount} ${editCount === 1 ? 'edit' : 'edits'}`
   const draftStatusTooltip =
     editCount === 0
@@ -3177,6 +3199,7 @@ function renderStudioTopBar(options: {
       flowMapOpen={st.flowMapOpen}
       draftStatusLabel={draftStatusLabel}
       draftStatusTooltip={draftStatusTooltip}
+      connection={options.connection}
       canUndo={canUndo(st.history)}
       canRedo={canRedo(st.history)}
       historyPastLabels={st.history.pastLabels}
@@ -3943,6 +3966,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
       if ('cardId' in next) {
         st.activeCardId = next.cardId
       }
+      st.inspectorOpen = st.inspectorOpen || next.kind === 'stack'
       st.selection = next
       onRender()
     }
@@ -3975,6 +3999,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           onJumpHistory,
           onOpenSnapshots: () => openOverlay({ kind: 'snapshots' }),
           onAddJdeData: () => openOverlay(openAddOrchOverlay('dataService')),
+          connection: offline === false ? enterpriseOne.user : undefined,
           onRender,
         })}
         {renderStudioOverlays({
@@ -4396,6 +4421,7 @@ const frameReadoutPill = css({
   padding: '2px 7px',
   whiteSpace: 'nowrap',
 })
+const frameReadoutOff = css({ color: color.warning, background: color.warningTint })
 const togglePill = css({
   appearance: 'none',
   margin: 0,

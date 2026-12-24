@@ -267,7 +267,7 @@ describe('Studio live JDE metadata UI panels', () => {
     root.flush()
 
     const submitBtn = Array.from(host.querySelectorAll('button')).find((btn) =>
-      btn.textContent?.includes('Add table query'),
+      btn.textContent?.includes('Add table'),
     )
     expect(submitBtn).toBeDefined()
     submitBtn?.click()

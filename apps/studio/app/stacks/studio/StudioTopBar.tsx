@@ -1,5 +1,6 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
+import type { EnterpriseUser } from '@tamesystems/rondo-host'
 import {
   dragTargetKey,
   type LintFinding,
@@ -21,7 +22,7 @@ import {
 
 import { buildQuickFixForFinding, humanizeFindingLocation } from './studio-helpers.ts'
 
-function isApplePlatform(): boolean {
+export function isApplePlatform(): boolean {
   if (typeof navigator === 'undefined') {
     return false
   }
@@ -38,6 +39,7 @@ export interface StudioTopBarProps {
   readonly flowMapOpen?: boolean | undefined
   readonly draftStatusLabel?: string | undefined
   readonly draftStatusTooltip?: string | undefined
+  readonly connection?: EnterpriseUser | undefined
   readonly canUndo: boolean
   readonly canRedo: boolean
   readonly historyPastLabels?: readonly string[] | undefined
@@ -95,7 +97,7 @@ function renderPreflightPopover(
       : 0
   const heading =
     findings.length === 0
-      ? 'Ready to export'
+      ? 'Preflight: 0 issues'
       : `${findings.length} ${findings.length === 1 ? 'check' : 'checks'} to review`
 
   return (
@@ -329,11 +331,12 @@ function renderHistoryPopover(options: {
   )
 }
 
-function preflightSummary(findings: readonly LintFinding[]): {
-  readonly tone: 'success' | 'warning' | 'danger'
-  readonly icon: 'check' | 'alert' | 'x'
+function preflightSummary(props: StudioTopBarProps): {
+  readonly tone: 'neutral' | 'warning' | 'danger'
+  readonly icon: 'info' | 'alert' | 'x'
   readonly label: string
 } {
+  const { findings, spec } = props
   const errors = findings.filter((f) => f.severity === 'error').length
   if (errors > 0) {
     return {
@@ -349,7 +352,9 @@ function preflightSummary(findings: readonly LintFinding[]): {
       label: `${findings.length} ${findings.length === 1 ? 'warning' : 'warnings'}`,
     }
   }
-  return { tone: 'success', icon: 'check', label: 'Ready to export' }
+  const writes = Object.values(spec?.orchestrations ?? {}).some((b) => b.mode === 'mutation')
+  const label = `Preflight: 0 issues${writes ? ' · Draft · writes JDE' : ''}`
+  return { tone: 'neutral', icon: 'info', label }
 }
 
 export function renderCardPills(
@@ -486,10 +491,15 @@ function renderInspectorToggle(props: StudioTopBarProps, apple: boolean): RemixN
 }
 
 function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
-  const summary = preflightSummary(props.findings)
+  const summary = preflightSummary(props)
   const apple = isApplePlatform()
+  const user = props.connection
+  const connection = user
+    ? ['Live', user.environment, user.userId, user.role].filter(Boolean).join(' · ')
+    : 'Sample data · not connected'
   return (
     <div mix={rightGroup}>
+      <StatusBadge tone={user ? 'info' : 'neutral'} icon="database" label={connection} />
       {renderDraftStatusPill(props)}
       {props.onOpenCommandPalette ? (
         <Tooltip
@@ -616,6 +626,26 @@ export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
               <Icon name="database" size={13} />+ JDE data
             </Button>
           ) : null}
+          <details
+            mix={[
+              addMenu,
+              on('click', (event) => {
+                event.currentTarget.open &&= !(event.target instanceof HTMLButtonElement)
+              }),
+            ]}
+          >
+            <summary>+ Add</summary>
+            <div role="group" aria-label="Add to this Stack" mix={addMenuList}>
+              <Button size="sm" variant="ghost" onPress={props.onAddCard}>
+                Card
+              </Button>
+              {props.onAddJdeData ? (
+                <Button size="sm" variant="ghost" onPress={props.onAddJdeData}>
+                  JDE data
+                </Button>
+              ) : null}
+            </div>
+          </details>
         </div>
         {renderTopBarRightGroup(props)}
       </div>
@@ -650,13 +680,30 @@ const bar = css({
 })
 
 const leftGroup = css({
-  flex: '1 1 410px',
+  flex: '1 1 auto',
   '& > button': { flexShrink: 0 },
   display: 'flex',
   '@media (max-width: 480px)': { flexWrap: 'wrap' },
+  '@media (max-width: 1180px)': { '& > div ~ button': { display: 'none !important' } },
   alignItems: 'center',
   gap: '4px',
   minWidth: 0,
+})
+
+const addMenu = css({
+  position: 'relative',
+  fontSize: typeScale.xs,
+  color: color.brand,
+  cursor: 'pointer',
+  '@media (min-width: 1181px)': { display: 'none' },
+})
+const addMenuList = css({
+  position: 'absolute',
+  zIndex: zIndex.dropdown,
+  display: 'grid',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+  boxShadow: elevation.lg,
 })
 
 const barDivider = css({
@@ -745,7 +792,7 @@ const cardGroup = css({
   minWidth: 0,
   overflowX: 'auto',
   scrollbarWidth: 'thin',
-  '& > button': { minWidth: '58px', flex: '1 1 auto' },
+  '& > button': { minWidth: '120px', flex: '1 1 auto' },
   '& > button > span:first-child': { flexShrink: 0 },
   alignItems: 'center',
   gap: '2px',
