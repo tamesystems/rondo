@@ -174,10 +174,17 @@ const queryFormServiceBindingSpec = obj(
   ['formName', 'formServiceAction'],
 )
 
+const bindingTouchesSpec = obj({
+  program: nstr,
+  reads: arr(nstr),
+  writes: arr(nstr),
+})
+
 const orchestrationBaseProperties: Readonly<Record<string, SpecSchemaNode>> = {
   name: nstr,
   label: nstr,
   inputFormat: en('inputs', 'generic', 'repeating'),
+  touches: bindingTouchesSpec,
   declaredInputs: arr(
     obj(
       {

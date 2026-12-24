@@ -1268,4 +1268,69 @@ describe('StackRenderer', () => {
     expect(calls).toEqual([])
     root.dispose()
   })
+
+  it('shows binding touches and resolved record facts in confirmation and names touches.program in recovery', async () => {
+    const { client } = createFakeOrchestrationClient((call) => {
+      if (call.orchestration === 'DEMO_ORCH_HELD_ORDERS_GET') {
+        return browseResponse('fs_DATABROWSE_F4201', [
+          {
+            F4201_DOCO: '240118',
+            F4201_DCTO: 'SO',
+            F4201_AN8: '4242',
+            F4201_MCU: '00030',
+            F4201_HOLD: 'C1',
+            F4201_OTOT: '14850.00',
+          },
+        ])
+      }
+      if (call.orchestration === 'DEMO_ORCH_RELEASE_HOLD') {
+        return { message: 'Timeout from AIS' }
+      }
+      return {}
+    })
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        effectMode="live"
+        spec={HELD_ORDERS_STACK}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
+        enterpriseOne={{ client, user: { userId: 'JDOE', environment: 'JDV920', role: 'BUYER' } }}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    clickButton(container, 'Review')
+    root.flush()
+    const select = container.querySelector<HTMLSelectElement>('#release-reason')!
+    select.value = 'CREDIT_APPROVED'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    root.flush()
+
+    clickButton(container, 'Release order hold')
+    root.flush()
+
+    expect(
+      container.querySelector('[role="group"][aria-label="JD Edwards objects"]')?.textContent,
+    ).toBe('JDE objectsP4210 · Reads F4201 · Writes F4201, F4211')
+    const facts = container.querySelector('dl[aria-label="Record details"]')?.textContent
+    expect(facts).toContain('Order number240118')
+    expect(facts).toContain('Order typeSO')
+    expect(facts).toContain('Release reasonCredit override approved')
+
+    // Confirm and trigger an ambiguous reply -> recovery headline names P4210.
+    clickButton(container, 'Release hold')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+
+    expect(container.textContent).toContain(
+      'Confirm "Release order hold" in P4210 before continuing',
+    )
+    root.dispose()
+  })
 })

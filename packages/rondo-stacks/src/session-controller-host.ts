@@ -8,13 +8,20 @@ import type { JournalRunRecord } from './mutation-journal.ts'
 import type { OfflineQueueEntry } from './offline-queue.ts'
 import type { EffectScope } from './scope-key.ts'
 import type { PreparedActionEnvelope } from './session-dispatch-gate.ts'
-import type { OrchestrationBinding, StackAction, StackSpec, TableBulkActionSpec } from './spec.ts'
+import type {
+  BindingTouchesSpec,
+  OrchestrationBinding,
+  StackAction,
+  StackSpec,
+  TableBulkActionSpec,
+} from './spec.ts'
 import type {
   ActionRunOutcome,
   ActivityLogEntry,
   BulkRunProgress,
   BulkRunSummary,
   ExecutionNotice,
+  PendingConfirmationFact,
 } from './stack-session.ts'
 
 // Narrow internal host port shared by StackSession's domain controllers (`session-ube`,
@@ -35,6 +42,9 @@ export interface ConfirmPromptRequest {
   readonly title: string
   readonly message: string
   readonly actionLabel: string
+  readonly bindingKey?: string | undefined
+  readonly touches?: BindingTouchesSpec | undefined
+  readonly facts?: readonly PendingConfirmationFact[] | undefined
   readonly run: () => Promise<boolean | void>
   readonly remaining?: readonly StackAction[] | undefined
   readonly item?: Record<string, unknown> | undefined

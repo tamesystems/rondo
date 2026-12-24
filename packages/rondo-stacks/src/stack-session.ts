@@ -223,6 +223,7 @@ import * as ube from './session-ube.ts'
 import { hasNonEmptyScopedInputs, hasScopedReadbackMatch } from './spec.ts'
 import type {
   BindingExpr,
+  BindingTouchesSpec,
   FormFieldSpec,
   FormValidationRule,
   LiteralValue,
@@ -310,10 +311,18 @@ function extractThrownNoticeMeta(caught: unknown): {
   }
 }
 
+export interface PendingConfirmationFact {
+  readonly key: string
+  readonly value: string
+}
+
 export interface PendingConfirmation {
   readonly title: string
   readonly message: string
   readonly actionLabel: string
+  readonly bindingKey?: string | undefined
+  readonly touches?: BindingTouchesSpec | undefined
+  readonly facts?: readonly PendingConfirmationFact[] | undefined
   readonly onConfirm: () => void
 }
 
@@ -1044,6 +1053,9 @@ export class StackSession {
     readonly title: string
     readonly message: string
     readonly actionLabel: string
+    readonly bindingKey?: string | undefined
+    readonly touches?: BindingTouchesSpec | undefined
+    readonly facts?: readonly PendingConfirmationFact[] | undefined
     readonly run: () => Promise<boolean | void>
     readonly remaining?: readonly StackAction[] | undefined
     readonly item?: Record<string, unknown> | undefined
@@ -1059,6 +1071,9 @@ export class StackSession {
       title: options.title,
       message: options.message,
       actionLabel: options.actionLabel,
+      ...(options.bindingKey !== undefined ? { bindingKey: options.bindingKey } : {}),
+      ...(options.touches !== undefined ? { touches: options.touches } : {}),
+      ...(options.facts !== undefined && options.facts.length > 0 ? { facts: options.facts } : {}),
       onConfirm: () => {
         if (!gate.isConfirmTokenActive(this.#activeConfirmToken, token)) {
           return
@@ -4933,6 +4948,26 @@ export class StackSession {
     return this.#afterCallFinished(outcome.ok, outcome.outcomeStatus, binding, action, item)
   }
 
+  #collectConfirmationFacts(
+    resolvedInputs: Readonly<Record<string, unknown>>,
+  ): readonly PendingConfirmationFact[] {
+    const facts: PendingConfirmationFact[] = []
+    for (const [key, value] of Object.entries(resolvedInputs)) {
+      if (facts.length >= 6) {
+        break
+      }
+      if (typeof value === 'string') {
+        const trimmed = value.trim()
+        if (trimmed !== '') {
+          facts.push({ key, value: trimmed })
+        }
+      } else if (typeof value === 'number' || typeof value === 'boolean') {
+        facts.push({ key, value: String(value) })
+      }
+    }
+    return facts
+  }
+
   #requestConfirmation(
     action: CallAction,
     binding: OrchestrationBinding,
@@ -4949,6 +4984,9 @@ export class StackSession {
         binding.confirmMessage ??
         `Run ${binding.name} in JD Edwards EnterpriseOne as ${this.#e1?.user.userId ?? ''}?`,
       actionLabel: binding.confirmActionLabel ?? binding.label,
+      bindingKey: action.binding,
+      touches: binding.touches,
+      facts: this.#collectConfirmationFacts(prepared.evaluatedPayload.resolvedInputs),
       confirmToken: prepared.confirmToken,
       run: () => this.#executeCall(action, binding, item, prepared),
       remaining,

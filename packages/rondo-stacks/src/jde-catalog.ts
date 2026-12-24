@@ -149,6 +149,7 @@ export interface CatalogStackEntry {
   readonly category: string
   readonly mediaObjectKey: string
   readonly mutating: boolean
+  readonly touches?: string | undefined
   readonly version?: string | undefined
   readonly status?: 'draft' | 'published' | undefined
 }
@@ -217,6 +218,7 @@ function parseCatalogRow(row: Record<string, unknown>): CatalogStackEntry | unde
     readText(row, ['F55STACKS_STAT', 'status', 'STATUS']).toUpperCase(),
   )
   const version = readText(row, ['F55STACKS_VER', 'version', 'VERSION'])
+  const touches = readText(row, ['F55STACKS_OBJ', 'touches', 'OBJECTS'])
   return {
     id,
     title,
@@ -224,6 +226,7 @@ function parseCatalogRow(row: Record<string, unknown>): CatalogStackEntry | unde
     category,
     mediaObjectKey,
     mutating,
+    ...(touches !== '' ? { touches } : {}),
     ...(version !== '' ? { version } : {}),
     ...(status ? { status } : {}),
   }

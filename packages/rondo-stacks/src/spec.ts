@@ -140,11 +140,23 @@ export interface OfflineCacheSpec {
   readonly maxBytes?: number | undefined
 }
 
+/** Optional EnterpriseOne program and tables touched by an orchestration binding. */
+export interface BindingTouchesSpec {
+  /** Primary EnterpriseOne program or UBE ID (e.g. `P4210`, `P01012`). */
+  readonly program?: string | undefined
+  /** EnterpriseOne tables or views read by this binding (e.g. `['F4201']`). */
+  readonly reads?: readonly string[] | undefined
+  /** EnterpriseOne tables written by this binding (e.g. `['F4211']`). */
+  readonly writes?: readonly string[] | undefined
+}
+
 /** Shared fields across `QueryBinding` and `MutationBinding`. */
 export interface OrchestrationBindingBase {
   readonly name: string
   readonly label: string
   readonly inputFormat: OrchestrationInputFormat
+  /** Optional EnterpriseOne program and table lineage shown in confirmation and recovery copy. */
+  readonly touches?: BindingTouchesSpec | undefined
   /** Optional input schema captured from `/discover.ais` or declared for auto-mapping. */
   readonly declaredInputs?: readonly DeclaredOrchestrationInput[] | undefined
   /** Optional output schema captured from `/discover.ais`. */

@@ -865,6 +865,8 @@ export function runSessionBulkAction(
       title: prompt.title,
       message: prompt.message,
       actionLabel: prompt.actionLabel,
+      bindingKey: bulk.binding,
+      touches: binding.touches,
       confirmToken: prepared.confirmToken,
       run: () => executeSessionBulk(host, bulk, binding, rows, onSuccessClear, prepared),
     })

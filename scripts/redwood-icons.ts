@@ -93,6 +93,7 @@ export const REDWOOD_ICON_SOURCES = {
   database: 'Hardware/database',
   sun: 'Weather/weather-sun',
   moon: 'Weather/weather-moon',
+  contrast: 'Markers/circle-half',
   lock: 'Actions/lock',
   maximize: 'AV/maximize',
   minimize: 'AV/minimize',

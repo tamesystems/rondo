@@ -25,6 +25,7 @@ import {
   density,
   elevation,
   FilterBar,
+  font,
   hmiDensityScope,
   Icon,
   muted,
@@ -215,6 +216,16 @@ function collectCategoryOptions(
   ]
 }
 
+function catalogCardBody(entry: CatalogStackEntry): RemixNode {
+  return (
+    <div mix={cardBody}>
+      <h2 mix={cardTitle}>{entry.title}</h2>
+      {entry.subtitle ? <p mix={[muted, cardCopy]}>{entry.subtitle}</p> : null}
+      {entry.touches ? <p mix={cardTouches}>{entry.touches}</p> : null}
+    </div>
+  )
+}
+
 function renderLauncherGrid(options: {
   readonly entries: readonly CatalogStackEntry[]
   readonly pinnedIds: readonly string[]
@@ -264,10 +275,7 @@ function renderLauncherGrid(options: {
                 {isPinned ? 'Pinned' : 'Pin'}
               </Button>
             </div>
-            <div mix={cardBody}>
-              <h2 mix={cardTitle}>{entry.title}</h2>
-              {entry.subtitle ? <p mix={[muted, cardCopy]}>{entry.subtitle}</p> : null}
-            </div>
+            {catalogCardBody(entry)}
             <div mix={cardFooter}>
               <Button size="sm" variant="ghost" onPress={() => options.onCopyLink(entry.id)}>
                 <Icon name="link" size={13} />
@@ -1211,6 +1219,13 @@ const cardTitle = css({
   lineHeight: 1.3,
 })
 const cardCopy = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 })
+const cardTouches = css({
+  margin: '2px 0 0',
+  fontFamily: font.mono,
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
+  lineHeight: 1.4,
+})
 const cardFooter = css({
   display: 'flex',
   flexWrap: 'wrap',

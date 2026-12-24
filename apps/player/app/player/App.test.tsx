@@ -249,11 +249,19 @@ describe('StackPlayerApp (Mode A)', () => {
       two.container.querySelector('[role="group"][aria-label="Target environment and user"]')
         ?.textContent,
     ).toBe('EnvironmentJDV920UserJDOERoleBUYER +1')
+    expect(
+      two.container.querySelector('[role="group"][aria-label="JD Edwards objects"]')?.textContent,
+    ).toBe('JDE objectsP01012 · Writes F0101')
+    expect(two.container.querySelector('dl[aria-label="Record details"]')?.textContent).toBe(
+      'Address Number4242Alpha NameAcme Manufacturing',
+    )
     two.root.dispose()
 
     const one = await mountPlayer(hostWithRoles(['BUYER']))
     expect(headerChip(one.container)).toContain('JDV920 · JDOE · BUYER')
     expect(headerChip(one.container)).not.toContain('BUYER +')
+    expect(one.container.textContent).toContain('P4210 · Reads F4201 · Writes F4211')
+    expect(one.container.textContent).toContain('P01012 · Writes F0101')
     one.root.dispose()
 
     // A role from the sign-in itself always wins over the loaded list.

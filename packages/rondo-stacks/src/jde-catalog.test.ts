@@ -31,6 +31,7 @@ describe('JDE Media Object Stack catalog loader (Mode A)', () => {
             F55STACKS_CAT: 'Order Management',
             F55STACKS_OBNM: 'STACK|HELD_ORDERS',
             F55STACKS_MODE: 'MUTATION',
+            F55STACKS_OBJ: 'P4210 · Reads F4201 · Writes F4211',
           },
           {
             F55STACKS_KY: 'ab-inquiry',
@@ -47,7 +48,9 @@ describe('JDE Media Object Stack catalog loader (Mode A)', () => {
     const result = await loadJdeStackCatalog(client, 'JDOE')
     expect(result.stacks.map((s) => s.id)).toEqual(['ab-inquiry', 'held-orders'])
     expect(result.stacks[0]?.mutating).toBe(false)
+    expect(result.stacks[0]?.touches).toBeUndefined()
     expect(result.stacks[1]?.mutating).toBe(true)
+    expect(result.stacks[1]?.touches).toBe('P4210 · Reads F4201 · Writes F4211')
     expect(result.warnings).toHaveLength(1)
     expect(result.warnings[0]).toContain('BROKEN_ROLE')
   })

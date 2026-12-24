@@ -937,6 +937,30 @@
         },
         "resultPath": {
           "type": "string"
+        },
+        "touches": {
+          "type": "object",
+          "properties": {
+            "program": {
+              "type": "string",
+              "minLength": 1
+            },
+            "reads": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "writes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "oneOf": [
@@ -954,6 +978,30 @@
             },
             "inputFormat": {
               "enum": ["inputs", "generic", "repeating"]
+            },
+            "touches": {
+              "type": "object",
+              "properties": {
+                "program": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reads": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "writes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "additionalProperties": false
             },
             "declaredInputs": {
               "type": "array",
@@ -1159,6 +1207,30 @@
             },
             "inputFormat": {
               "enum": ["inputs", "generic", "repeating"]
+            },
+            "touches": {
+              "type": "object",
+              "properties": {
+                "program": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reads": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "writes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "additionalProperties": false
             },
             "declaredInputs": {
               "type": "array",

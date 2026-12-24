@@ -56,7 +56,7 @@ function themeToggleCopy(theme: ThemeMode): {
     return {
       ariaLabel: 'Switch to Oracle Redwood Light theme',
       title: 'High Contrast active — click for Light mode',
-      icon: 'sliders',
+      icon: 'contrast',
     }
   }
   return {

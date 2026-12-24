@@ -17,6 +17,7 @@ export const HELD_ORDERS_STACK: StackSpec = {
       label: 'Find held orders',
       mode: 'query',
       inputFormat: 'inputs',
+      touches: { program: 'P4210', reads: ['F4201'] },
       resultPath: 'ServiceRequest1.fs_DATABROWSE_F4201.data.gridData.rowset',
     },
     releaseHold: {
@@ -24,6 +25,7 @@ export const HELD_ORDERS_STACK: StackSpec = {
       label: 'Release order hold',
       mode: 'mutation',
       inputFormat: 'inputs',
+      touches: { program: 'P4210', reads: ['F4201'], writes: ['F4201', 'F4211'] },
       confirmTitle: 'Release sales order hold?',
       confirmMessage:
         'EnterpriseOne will release the hold immediately under your user ID. This action cannot be undone automatically.',
@@ -279,6 +281,7 @@ export const ADDRESS_BOOK_STACK: StackSpec = {
       label: 'Update address book name',
       mode: 'mutation',
       inputFormat: 'inputs',
+      touches: { program: 'P01012', writes: ['F0101'] },
       confirmTitle: 'Update Address Book record?',
       confirmMessage: 'This updates the alpha name in EnterpriseOne immediately.',
       confirmActionLabel: 'Update record',

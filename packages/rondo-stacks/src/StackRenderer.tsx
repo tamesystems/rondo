@@ -71,7 +71,14 @@ import {
 import { collectSpecReferencedRoles, loadJdeUserRoles } from './jde-roles.ts'
 import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
 import { formatSnapshotAsOf, type ActiveReadSnapshot } from './read-snapshot-store.ts'
-import type { FormFieldSpec, StackAction, StackBlock, StackCard, StackSpec } from './spec.ts'
+import type {
+  BindingTouchesSpec,
+  FormFieldSpec,
+  StackAction,
+  StackBlock,
+  StackCard,
+  StackSpec,
+} from './spec.ts'
 import { findFirstScanFieldInCard, walkStackSpec } from './stack-ir.ts'
 import type { StackSelection } from './stack-patch.ts'
 import {
@@ -318,7 +325,92 @@ function renderStepperFooter(
   )
 }
 
+function formatBindingTouches(touches: BindingTouchesSpec | undefined): string {
+  if (touches === undefined) {
+    return ''
+  }
+  const parts: string[] = []
+  const program = touches.program?.trim()
+  if (program) {
+    parts.push(program)
+  }
+  const reads = touches.reads?.map((name) => name.trim()).filter((name) => name !== '') ?? []
+  if (reads.length > 0) {
+    parts.push(`Reads ${reads.join(', ')}`)
+  }
+  const writes = touches.writes?.map((name) => name.trim()).filter((name) => name !== '') ?? []
+  if (writes.length > 0) {
+    parts.push(`Writes ${writes.join(', ')}`)
+  }
+  return parts.join(' · ')
+}
+
+function buildInputFieldLookup(
+  spec: StackSpec,
+  bindingKey: string | undefined,
+): {
+  readonly fieldByStateKey: ReadonlyMap<string, FormFieldSpec>
+  readonly stateKeyByInput: ReadonlyMap<string, string>
+} {
+  const fieldByStateKey = new Map<string, FormFieldSpec>()
+  const stateKeyByInput = new Map<string, string>()
+  if (!bindingKey) {
+    return { fieldByStateKey, stateKeyByInput }
+  }
+  walkStackSpec(spec, {
+    onField: (field) => fieldByStateKey.set(field.stateKey, field),
+    onAction: (action) => {
+      if (action.type !== 'callOrchestration' || action.binding !== bindingKey) {
+        return
+      }
+      for (const [inputKey, expr] of Object.entries(action.inputs)) {
+        if (typeof expr === 'object' && expr !== null && '$state' in expr) {
+          const prior = stateKeyByInput.get(inputKey) ?? expr.$state
+          stateKeyByInput.set(inputKey, prior === expr.$state ? prior : '')
+        }
+      }
+    },
+  })
+  return { fieldByStateKey, stateKeyByInput }
+}
+
+function formatInputFact(
+  lookup: ReturnType<typeof buildInputFieldLookup>,
+  inputKey: string,
+  value: string,
+): { readonly label: string; readonly value: string } {
+  const field = lookup.fieldByStateKey.get(lookup.stateKeyByInput.get(inputKey) ?? '')
+  // A wire key with no single field reads as words: `Order_Number` becomes `Order number`.
+  const words = inputKey.replaceAll('_', ' ').trim()
+  const readable =
+    words.charAt(0) + words.slice(1).replaceAll(/\b[A-Z][a-z]/g, (m) => m.toLowerCase())
+  const option = field?.options?.find((candidate) => candidate.value === value)
+  return {
+    label: field?.label ?? readable,
+    value: option?.label ?? value,
+  }
+}
+
+function renderConfirmFacts(spec: StackSpec, pending: PendingConfirmation): RemixNode {
+  if (!pending.facts || pending.facts.length === 0) {
+    return null
+  }
+  const lookup = buildInputFieldLookup(spec, pending.bindingKey)
+  const resolvedFacts = pending.facts.map((fact) => formatInputFact(lookup, fact.key, fact.value))
+  return (
+    <dl aria-label="Record details" mix={confirmFactsGrid}>
+      {resolvedFacts.map((fact) => (
+        <div key={fact.label} mix={confirmFactRow}>
+          <dt mix={confirmFactLabel}>{fact.label}</dt>
+          <dd mix={confirmFactValue}>{fact.value}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
 function renderConfirmModal(
+  spec: StackSpec,
   pending: PendingConfirmation | undefined,
   ctx: EvalContext,
   onDismiss: () => void,
@@ -330,6 +422,7 @@ function renderConfirmModal(
   // A sign-in with no role names the first effective role, and how many more the user holds.
   const [firstRole, ...moreRoles] = ctx.roles ?? []
   const loadedRole = moreRoles.length > 0 ? `${firstRole} +${moreRoles.length}` : firstRole
+  const touchesSummary = formatBindingTouches(pending.touches)
   return (
     <ModalDialog
       title={pending.title}
@@ -351,6 +444,12 @@ function renderConfirmModal(
         {renderContextMetaItem('User', userId.trim())}
         {renderContextMetaItem('Role', role?.trim() || (loadedRole ?? ''))}
       </div>
+      {touchesSummary !== '' ? (
+        <div role="group" aria-label="JD Edwards objects" mix={confirmTouchesRow}>
+          {renderContextMetaItem('JDE objects', touchesSummary)}
+        </div>
+      ) : null}
+      {renderConfirmFacts(spec, pending)}
       <p mix={confirmCopy}>{evaluateText({ $template: pending.message }, ctx)}</p>
     </ModalDialog>
   )
@@ -984,22 +1083,7 @@ function formatReconcileDetailGuidance(
  * different call sites keeps its wire key, spelled as words.
  */
 function formatReconcileInputs(spec: StackSpec, checkpoint: MutationCheckpoint): string {
-  const fieldByStateKey = new Map<string, FormFieldSpec>()
-  const stateKeyByInput = new Map<string, string>()
-  walkStackSpec(spec, {
-    onField: (field) => fieldByStateKey.set(field.stateKey, field),
-    onAction: (action) => {
-      if (action.type !== 'callOrchestration' || action.binding !== checkpoint.bindingKey) {
-        return
-      }
-      for (const [inputKey, expr] of Object.entries(action.inputs)) {
-        if (typeof expr === 'object' && expr !== null && '$state' in expr) {
-          const prior = stateKeyByInput.get(inputKey) ?? expr.$state
-          stateKeyByInput.set(inputKey, prior === expr.$state ? prior : '')
-        }
-      }
-    },
-  })
+  const lookup = buildInputFieldLookup(spec, checkpoint.bindingKey)
   return checkpoint.inputsSummary
     .split(', ')
     .map((pair) => {
@@ -1007,17 +1091,29 @@ function formatReconcileInputs(spec: StackSpec, checkpoint: MutationCheckpoint):
       if (eq <= 0) {
         return pair
       }
-      const inputKey = pair.slice(0, eq)
-      const value = pair.slice(eq + 1)
-      const field = fieldByStateKey.get(stateKeyByInput.get(inputKey) ?? '')
-      // A wire key with no single field reads as words: `Order_Number` becomes `Order number`.
-      const words = inputKey.replaceAll('_', ' ').trim()
-      const readable =
-        words.charAt(0) + words.slice(1).replaceAll(/\b[A-Z][a-z]/g, (m) => m.toLowerCase())
-      const option = field?.options?.find((candidate) => candidate.value === value)
-      return `${field?.label ?? readable}: ${option?.label ?? value}`
+      const resolved = formatInputFact(lookup, pair.slice(0, eq), pair.slice(eq + 1))
+      return `${resolved.label}: ${resolved.value}`
     })
     .join(', ')
+}
+
+function formatReconcileHeadline(
+  bindingLabel: string,
+  program: string | undefined,
+  isTagWrite: boolean,
+  interrupted: boolean,
+): string {
+  if (isTagWrite) {
+    return interrupted
+      ? `Previous tag write "${bindingLabel}" was interrupted before Ignition Gateway replied`
+      : `Confirm "${bindingLabel}" in Ignition before continuing`
+  }
+  if (interrupted) {
+    return program
+      ? `Previous "${bindingLabel}" in ${program} was interrupted before EnterpriseOne replied`
+      : `Previous "${bindingLabel}" was interrupted before EnterpriseOne replied`
+  }
+  return `Confirm "${bindingLabel}" in ${program || 'JD Edwards'} before continuing`
 }
 
 function formatReconcileCopy(
@@ -1025,7 +1121,9 @@ function formatReconcileCopy(
   checkpoint: MutationCheckpoint,
   reconcileCheck: ReconcileCheckState,
 ): { readonly headline: string; readonly guidance: string } {
-  const bindingLabel = spec.orchestrations[checkpoint.bindingKey]?.label ?? checkpoint.label
+  const binding = spec.orchestrations[checkpoint.bindingKey]
+  const bindingLabel = binding?.label ?? checkpoint.label
+  const program = binding?.touches?.program?.trim()
   const isTagWrite = checkpoint.orchestration.startsWith('tag:')
   if (checkpoint.status === 'quarantined' || checkpoint.quarantined === true) {
     return {
@@ -1035,17 +1133,12 @@ function formatReconcileCopy(
         : 'Check JD Edwards to confirm whether any recent update posted before clearing this notice.',
     }
   }
-  const interrupted = checkpoint.status === 'pending'
-  let headline: string
-  if (isTagWrite) {
-    headline = interrupted
-      ? `Previous tag write "${bindingLabel}" was interrupted before Ignition Gateway replied`
-      : `Confirm "${bindingLabel}" in Ignition before continuing`
-  } else {
-    headline = interrupted
-      ? `Previous "${bindingLabel}" was interrupted before EnterpriseOne replied`
-      : `Confirm "${bindingLabel}" in JD Edwards before continuing`
-  }
+  const headline = formatReconcileHeadline(
+    bindingLabel,
+    program,
+    isTagWrite,
+    checkpoint.status === 'pending',
+  )
   const message = checkpoint.message.replace(/\.$/, '')
   const baseGuidance =
     checkpoint.inputsSummary !== ''
@@ -2036,7 +2129,7 @@ function renderRuntimeOverlays(options: {
         onClear: () => session.clearActivity(),
         onClose: onCloseActivity,
       })}
-      {renderConfirmModal(snap.pendingConfirm, ctx, () => session.dismissConfirm())}
+      {renderConfirmModal(spec, snap.pendingConfirm, ctx, () => session.dismissConfirm())}
       {snap.activePdfPreview !== undefined ? (
         <ModalDialog
           title={`UBE Report PDF: ${snap.activePdfPreview.fileName}`}
@@ -3206,6 +3299,40 @@ const cardTabActive = css({
 })
 const cardDesc = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 })
 const blockList = css({ display: 'grid', gap: '12px', minWidth: 0 })
+const confirmTouchesRow = css({
+  marginTop: '6px',
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px 12px',
+})
+const confirmFactsGrid = css({
+  margin: '10px 0',
+  padding: '8px 12px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+  gap: '6px 16px',
+})
+const confirmFactRow = css({
+  display: 'grid',
+  gap: '2px',
+  minWidth: 0,
+})
+const confirmFactLabel = css({
+  fontSize: typeScale.xxs,
+  color: color.textSecondary,
+  fontWeight: 500,
+})
+const confirmFactValue = css({
+  margin: 0,
+  fontSize: typeScale.sm,
+  fontWeight: 600,
+  color: color.text,
+  overflowWrap: 'anywhere',
+})
 const confirmCopy = css({
   margin: 0,
   fontSize: density.bodyFontSize,

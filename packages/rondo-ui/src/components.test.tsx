@@ -23,6 +23,7 @@ import {
   toIsoDateValue,
   toJdeDateValue,
 } from './index.ts'
+import { redwoodIcons } from './redwood-icons.ts'
 
 // Capture the rendered styles because happy-dom can't parse Remix's `@layer` rules.
 const insertedRules: string[] = []
@@ -495,5 +496,20 @@ describe('@tamesystems/rondo-ui components', () => {
     prePrevented.preventDefault()
     dialog.dispatchEvent(prePrevented)
     expect(document.activeElement).toBe(confirmBtn)
+  })
+
+  it('PageHeader uses the half-circle contrast icon in high-contrast mode instead of sliders', () => {
+    const el = mount(
+      <PageHeader title="Rondo Player" theme="high-contrast" onToggleTheme={() => {}} />,
+    )
+    const toggleBtn = el.querySelector<HTMLButtonElement>(
+      'button[aria-label="Switch to Oracle Redwood Light theme"]',
+    )!
+    expect(toggleBtn).not.toBeNull()
+    const renderedPaths = [...toggleBtn.querySelectorAll('svg path')].map((p) =>
+      p.getAttribute('d'),
+    )
+    expect(renderedPaths).toEqual(redwoodIcons.contrast.paths.map((p) => p.d))
+    expect(renderedPaths).not.toEqual(redwoodIcons.sliders.paths.map((p) => p.d))
   })
 })
