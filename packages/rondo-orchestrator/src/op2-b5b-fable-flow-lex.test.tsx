@@ -79,19 +79,20 @@ describe('op2-b5b flow canvas and logic extension layout', () => {
     const shown = [...busy.querySelectorAll('[data-pill-no-clip="true"]')].map(
       (el) => el.textContent,
     )
-    expect(shown).toContain('1 unmapped')
+    expect(shown).toContain('1 need attention')
     const more = busy.querySelector('[data-pill-more]')!
     const folded = more.getAttribute('title')!
     expect(more.textContent).toBe(`+${folded.split(', ').length} more`)
-    for (const label of ['1 unmapped', '2 mappings', 'Continues on error']) {
+    for (const label of ['1 need attention', '2 mappings', 'Continues on error']) {
       expect(shown.includes(label) || folded.includes(label), label).toBe(true)
     }
     const handled = container.querySelector('[data-step-id="handled"]')!
-    expect(handled.textContent).toContain('Runs NTF_TransferFailureAlert on failure')
+    expect(handled.textContent).toContain('Has failure handler')
+    expect(handled.textContent).not.toContain('Runs NTF_TransferFailureAlert on failure')
     expect(handled.textContent).not.toContain('On Error')
     expect(
       handled.querySelector('[title="Runs NTF_TransferFailureAlert on failure"]')?.textContent,
-    ).toBe('Runs NTF_TransferFailureAlert on failure')
+    ).toBe('Has failure handler')
     const kind = handled.querySelector('[title="Form request"]')!
     expect(kind.textContent).toBe('Form request')
     const group = kind.parentElement!
@@ -108,7 +109,7 @@ describe('op2-b5b flow canvas and logic extension layout', () => {
   it('measures a sample card holding the inline actions and both meta lines', () => {
     const sample = mountCanvas().querySelector('[data-flow-card-sample]')!
     expect(sample.textContent).toContain('Open component')
-    expect(sample.textContent).toMatch(/Runs .+ on failure/u)
+    expect(sample.textContent).toContain('Has failure handler')
     expect(sample.textContent).toContain('Choose a component')
   })
 

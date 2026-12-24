@@ -3,6 +3,7 @@ import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { SAMPLE_STACKS } from '@tamesystems/rondo-stacks/core'
+import { tone } from '@tamesystems/rondo-ui'
 
 import { parseOrchestrationMetadata } from './graph-ir.ts'
 import { buildImpactMap, type ImpactMap } from './impact-map.ts'
@@ -229,7 +230,7 @@ describe('dependencies and impact panel copy', () => {
     })
   })
 
-  it('counts objects and links, and labels each object Writes, Reads or Calls', () => {
+  it('counts graph items and links, and labels each object Writes, Reads or Calls', () => {
     const report = {
       nodes: [{}, {}, {}],
       edges: [{}, {}],
@@ -242,13 +243,28 @@ describe('dependencies and impact panel copy', () => {
       footprint: [point('F4111', 'write'), point('F41021', 'read'), point('REST_A', 'external')],
     })
     const text = host.textContent ?? ''
-    expect(text).toContain('3 objects')
+    expect(text).toContain('3 graph items')
+    expect(text).not.toContain('3 objects')
     expect(text).toContain('2 links')
     expect(text).not.toMatch(/\d nodes?|\d connections?/)
     const cards = [...host.querySelectorAll('button')].map((card) => card.textContent ?? '')
     expect(cards.find((card) => card.includes('F4111'))).toContain('F4111Writes')
     expect(cards.find((card) => card.includes('F41021'))).toContain('F41021Reads')
     expect(cards.find((card) => card.includes('REST_A'))).toContain('REST_ACalls')
+  })
+
+  it('counts 13 graph items plainly and keeps a PLC tag count neutral', () => {
+    const report = {
+      nodes: Array.from({ length: 13 }, () => ({})),
+      edges: [{}],
+      touchedPlcTags: ['N7:0'],
+    } as unknown as NonNullable<DependenciesPanelProps['fullStackReports']>[number]
+    const host = panel({ fullStackReports: [report], footprint: [] })
+    expect(host.querySelector('[title="13 graph items"]')?.textContent).toBe('13 graph items')
+    const tag = host.querySelector<HTMLElement>('[title="1 PLC tag"]')!
+    expect(tag.textContent).toBe('1 PLC tag')
+    expect(tag.getAttribute('style')).toContain(tone.neutral.bg)
+    expect(tag.getAttribute('style')).not.toContain(tone.warning.bg)
   })
 
   it('calls a Stack a Rondo app', () => {

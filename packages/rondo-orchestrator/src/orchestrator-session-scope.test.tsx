@@ -226,7 +226,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     clickButton(container, '+ Rule')
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
 
     clickButton(container, 'Save draft')
     await flushMicrotasks()
@@ -273,7 +273,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
 
     expect(container.textContent).not.toContain('Saved ORCH_LiveReadOnly')
     expect(container.textContent).not.toContain('Reserved ORCH_LiveReadOnly')
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
     const savedAfter = loadScopedDraft(scope)
     expect(savedAfter).toEqual(savedBefore)
   })
@@ -612,7 +612,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     clickButton(container, '+ BSFN')
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
 
     clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()

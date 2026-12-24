@@ -1030,7 +1030,7 @@ describe('op1-c5-panel-cutover', () => {
     expect(intervalInput).not.toBeNull()
     setInputValue(intervalInput!, '60')
     await settle(60)
-    expect(container.textContent).toContain('2 local changes')
+    expect(container.textContent).toContain('Review changes (2)')
 
     // Select jet_development -> read-only inspection mode with write controls disabled
     setSelectValue(familySelect!, 'jet_development')

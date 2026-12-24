@@ -146,11 +146,14 @@ it('auto-expands matching sections, announces the match count and clears an unma
 
   await ui.select('step')
   await ui.press(ui.button('Open component'))
-  await ui.filter('zilch')
-  expect(ui.liveStatus()?.textContent).toContain('No options match “zilch”')
-  await ui.press(ui.button('Clear filter'))
-  expect(ui.filterValue()).toBe('')
-  expect(ui.aside().textContent).toContain('SREQ_260101010')
+  // A component has no inspector to filter: its identity sits in a strip above the editor.
+  expect(ui.container.querySelector('#orch-inspector-filter')).toBeNull()
+  expect(
+    ui.container.querySelector('aside[aria-label="Step and Orchestration Inspector"]'),
+  ).toBeNull()
+  expect(
+    ui.container.querySelector('[role="group"][aria-label="Identity"]')?.textContent,
+  ).toContain('SREQ_260101010')
 })
 
 it('shows one reserve banner under the filter only when the orchestration is not editable', async () => {

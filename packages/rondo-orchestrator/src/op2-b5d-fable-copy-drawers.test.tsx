@@ -143,7 +143,7 @@ describe('studio chrome copy', () => {
     name.dispatchEvent(new Event('change', { bubbles: true }))
     await ui.settle()
     const text = () => ui.container.textContent ?? ''
-    expect(text()).toContain('1 local change')
+    expect(text()).toContain('Review changes (1)')
     expect(text()).not.toContain('Local Change')
 
     const impact = Array.from(ui.container.querySelectorAll('[role="tab"]')).find((tab) =>
@@ -151,10 +151,12 @@ describe('studio chrome copy', () => {
     )!
     expect(impact.textContent).toMatch(/^Impact\d+$/)
     const total = Number(impact.textContent!.slice('Impact'.length))
-    const [, deps, stacks] = /(\d+) dependenc\w+, (\d+) Rondo app usage/.exec(
-      impact.getAttribute('title') ?? '',
-    )!
-    expect(Number(deps) + Number(stacks)).toBe(total)
+    const [, objects, deps, stacks] =
+      /^(\d+) JD Edwards objects? used, (\d+) dependenc\w+, (\d+) Rondo app usage/.exec(
+        impact.getAttribute('title') ?? '',
+      )!
+    expect(Number(objects)).toBe(total)
+    expect(Number(deps)).toBeGreaterThan(0)
     expect(Number(stacks)).toBeGreaterThan(0)
 
     await ui.press(ui.button('Lifecycle and publishing'))

@@ -205,7 +205,7 @@ describe('<OrchestratorStudio />', () => {
     name.dispatchEvent(new Event('input', { bubbles: true }))
     await flushMicrotasks()
     expect(name.value).toBe('ZZ_DV_Transfer')
-    const save = findExact(container, 'Save to Studio')!
+    const save = findExact(container, 'Save to JDV920')!
     save.click()
     save.click()
     await flushMicrotasks()
@@ -217,7 +217,7 @@ describe('<OrchestratorStudio />', () => {
     const saved = await saveUdo.mock.results[0]!.value
     expect(saved.omwObjectName).not.toBe('')
     expect(container.textContent).toContain(saved.omwObjectName)
-    expect(findExact(container, 'Save to Studio')).toBeUndefined()
+    expect(findExact(container, 'Save to JDV920')).toBeUndefined()
   })
 
   it('keeps the selected catalog document when a creation reply arrives late', async () => {
@@ -226,12 +226,12 @@ describe('<OrchestratorStudio />', () => {
     saveUdo.mockReturnValueOnce(pending.promise)
     clickExact(container, '+ New')
     await flushMicrotasks()
-    expect(findExact(container, 'Save to Studio')?.disabled).toBe(true)
+    expect(findExact(container, 'Save to JDV920')?.disabled).toBe(true)
     const name = container.querySelector<HTMLInputElement>('#orch-new-name')!
     name.value = 'ZZ_DV_Late'
     name.dispatchEvent(new Event('input', { bubbles: true }))
     await flushMicrotasks()
-    clickExact(container, 'Save to Studio')
+    clickExact(container, 'Save to JDV920')
     await flushMicrotasks()
     expect(saveUdo).toHaveBeenCalledTimes(1)
     clickButton(container, 'ORCH_260101001')
@@ -256,12 +256,12 @@ describe('<OrchestratorStudio />', () => {
     name.value = 'ZZ_DV_Pending'
     name.dispatchEvent(new Event('input', { bubbles: true }))
     await flushMicrotasks()
-    clickExact(container, 'Save to Studio')
+    clickExact(container, 'Save to JDV920')
     await flushMicrotasks()
     expect(container.textContent).toContain(
       'Save not confirmed. Check JD Edwards and review Lifecycle and publishing.',
     )
-    clickExact(container, 'Save to Studio')
+    clickExact(container, 'Save to JDV920')
     await flushMicrotasks()
     expect(saveUdo).toHaveBeenCalledTimes(1)
     clickExact(container, 'Lifecycle and publishing')
@@ -281,7 +281,7 @@ describe('<OrchestratorStudio />', () => {
     nameA.value = 'ZZ_DV_DraftA'
     nameA.dispatchEvent(new Event('input', { bubbles: true }))
     await flushMicrotasks()
-    clickExact(firstMount.container, 'Save to Studio')
+    clickExact(firstMount.container, 'Save to JDV920')
     await flushMicrotasks()
     expect(firstMount.saveUdo).toHaveBeenCalledTimes(1)
 
@@ -322,7 +322,7 @@ describe('<OrchestratorStudio />', () => {
     nameB.value = 'ZZ_DV_DraftB'
     nameB.dispatchEvent(new Event('input', { bubbles: true }))
     await flushMicrotasks()
-    clickExact(firstMount.container, 'Save to Studio')
+    clickExact(firstMount.container, 'Save to JDV920')
     await flushMicrotasks()
     expect(firstMount.saveUdo).toHaveBeenCalledTimes(1)
     expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(1)
@@ -340,7 +340,7 @@ describe('<OrchestratorStudio />', () => {
     nameAfterReload.value = 'ZZ_DV_AfterReload'
     nameAfterReload.dispatchEvent(new Event('input', { bubbles: true }))
     await flushMicrotasks()
-    clickExact(reloaded.container, 'Save to Studio')
+    clickExact(reloaded.container, 'Save to JDV920')
     await flushMicrotasks()
     expect(reloaded.saveUdo).toHaveBeenCalledTimes(0)
     expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(1)
@@ -356,7 +356,7 @@ describe('<OrchestratorStudio />', () => {
     // Closing LifecycleModal and saving now dispatches cleanly with a fresh draft ID.
     clickExact(reloaded.container, 'Close')
     await flushMicrotasks()
-    clickExact(reloaded.container, 'Save to Studio')
+    clickExact(reloaded.container, 'Save to JDV920')
     await flushMicrotasks()
     expect(reloaded.saveUdo).toHaveBeenCalledTimes(1)
     expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
@@ -382,12 +382,12 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
 
     // Tab A starts saving -> holds the single stable blank-creation scope.
-    clickExact(tabA.container, 'Save to Studio')
+    clickExact(tabA.container, 'Save to JDV920')
     await flushMicrotasks()
     expect(tabA.saveUdo).toHaveBeenCalledTimes(1)
 
     // Tab B tries to save concurrently -> blocked on the same scope with 0 dispatches.
-    clickExact(tabB.container, 'Save to Studio')
+    clickExact(tabB.container, 'Save to JDV920')
     await flushMicrotasks()
     expect(tabB.saveUdo).toHaveBeenCalledTimes(0)
     expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(1)
@@ -400,10 +400,10 @@ describe('<OrchestratorStudio />', () => {
     clickExact(tabA.container, 'I checked JD Edwards: change applied')
     await flushMicrotasks()
 
-    // Claim is cleared, blank draft is closed cleanly, and Save to Studio is NOT re-armed.
+    // Claim is cleared, blank draft is closed cleanly, and Save to JDV920 is NOT re-armed.
     expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
     expect(tabA.container.textContent).toContain('New service confirmed in JD Edwards')
-    expect(findExact(tabA.container, 'Save to Studio')).toBeUndefined()
+    expect(findExact(tabA.container, 'Save to JDV920')).toBeUndefined()
     expect(tabA.saveUdo).toHaveBeenCalledTimes(1)
     tabA.root.dispose()
     tabA.container.remove()
@@ -733,12 +733,12 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).toContain('3 paths')
     expect(container.textContent).toContain('Check the lot')
 
-    // Open Add Step palette, add a local draft step, and verify local change badge appears
+    // Open Add Step palette, add a local draft step, and verify the Review changes count appears
     clickButton(container, 'Add Step')
     await flushMicrotasks()
     clickButton(container, '+ Rule')
     await flushMicrotasks()
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
 
     // Switch to Diff & Source tab and toggle Mermaid / XState v6 JSON views
     clickButton(container, 'Diff & Source', 'tab')
@@ -1221,21 +1221,21 @@ describe('<OrchestratorStudio />', () => {
     )
     addBtn?.click()
     await flushMicrotasks()
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
 
     const undoBtn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Undo',
     )
     undoBtn?.click()
     await flushMicrotasks()
-    expect(container.textContent).not.toContain('1 local change')
+    expect(container.textContent).not.toContain('Review changes (1)')
 
     const redoBtn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Redo',
     )
     redoBtn?.click()
     await flushMicrotasks()
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
 
     // Export Git review bundle
     clickExact(container, 'More')
@@ -1765,7 +1765,7 @@ describe('<OrchestratorStudio />', () => {
     clickButton(container, '+ Report')
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
     expect(container.textContent).toContain('New Report Step')
 
     clickButton(container, 'Lifecycle and publishing')
@@ -1781,7 +1781,7 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
     // Unsaved draft step and local-change badge MUST still be present after Reserve!
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
     expect(container.textContent).toContain('New Report Step')
 
     // 2. Switch to Data Requests (non-ORCH), open Lifecycle and publishing, and Save to Studio
@@ -1899,7 +1899,7 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).not.toContain('Baseline conflict')
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
 
     // Click "Reset draft" -> edits clear back to server baseline
     clickButton(container, 'More')
@@ -1907,7 +1907,7 @@ describe('<OrchestratorStudio />', () => {
     clickButton(container, 'Reset draft')
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).not.toContain('1 local change')
+    expect(container.textContent).not.toContain('Review changes (1)')
   })
 
   it('supports Start/End canvas selection, uniform non-ORCH Undo/Redo + wire diff, and ticket-gated async lifecycle replies', async () => {
@@ -1983,7 +1983,7 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).toContain('Table or view')
     expect(container.textContent).not.toContain('Reserved stale orchestration')
 
-    // 3. Edit a Data Request field, verify local change badge + Undo + Redo work uniformly
+    // 3. Edit a Data Request field, verify the Review changes count + Undo + Redo work uniformly
     const targetInput = container.querySelector<HTMLInputElement>('#dr-target-name')
     expect(targetInput).not.toBeNull()
     if (targetInput) {
@@ -2000,7 +2000,7 @@ describe('<OrchestratorStudio />', () => {
     }
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
 
     // Check Diff & Source shows exact wire diff for Data Request
     clickButton(container, 'Diff & Source', 'tab')
@@ -2020,7 +2020,7 @@ describe('<OrchestratorStudio />', () => {
     undoBtn?.click()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).not.toContain('1 local change')
+    expect(container.textContent).not.toContain('Review changes (1)')
   })
 })
 

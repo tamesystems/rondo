@@ -284,7 +284,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     expect(afterReply).toEqual(['B', 'A', submittedThird, newStepName])
     expect(afterReply.filter((name) => name === newStepName)).toHaveLength(1)
     expect(container.textContent).not.toContain('Baseline conflict')
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
   })
 
   it('keeps the newer insert on top of the saved snapshot instead of reverting the save', async () => {

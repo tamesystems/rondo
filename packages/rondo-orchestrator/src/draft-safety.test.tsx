@@ -168,7 +168,7 @@ describe('R12 slice 3 draft safety', () => {
     expect(container.textContent).not.toContain('Keep edits on latest baseline')
     expect(container.textContent).toContain('Export saved draft')
     expect(container.textContent).toContain('Reset draft to server')
-    expect(container.textContent).not.toContain('1 local change')
+    expect(container.textContent).not.toContain('Review changes (1)')
   })
 
   it('allows Keep edits after replay when the addressed structure is unchanged', async () => {
@@ -203,7 +203,7 @@ describe('R12 slice 3 draft safety', () => {
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).not.toContain('Baseline conflict')
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
     const saved = loadScopedDraft(scopeForOffline())
     expect(saved?.baseFingerprint).toBe(computeSourceFingerprint(server))
     expect(saved?.structureDigest).toEqual(expect.any(String))
@@ -369,7 +369,7 @@ describe('R12 slice 3 draft safety', () => {
     await flushMicrotasks()
     clickButton(container, '+ Rule')
     await flushMicrotasks()
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
 
     vi.spyOn(globalThis.localStorage, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError')
@@ -380,6 +380,6 @@ describe('R12 slice 3 draft safety', () => {
 
     expect(container.textContent).not.toContain('Saved local draft')
     expect(container.textContent).toContain('Could not store local draft')
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
   })
 })

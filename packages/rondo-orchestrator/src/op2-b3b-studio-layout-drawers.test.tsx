@@ -157,14 +157,38 @@ describe('Review changes', () => {
   })
 })
 
-describe('unmapped badges on unselected steps', () => {
+describe('need attention badges on unselected steps', () => {
   it('badges an unselected step from the step inputs cache', async () => {
     const ui = await mountAt(1440, {
       getStepInputs: async () => [{ name: 'szNeverMapped', type: 'String', required: true }],
     })
     const card = ui.container.querySelector('[data-step-id="step_lookup_lot"]')
     expect(card?.getAttribute('aria-pressed')).not.toBe('true')
-    expect(card?.closest('[data-flow-node="step"]')?.textContent).toContain('1 unmapped')
+    expect(card?.closest('[data-flow-node="step"]')?.textContent).toContain('1 need attention')
+  })
+
+  it('counts a mapping whose source is missing beside a required unmapped input', async () => {
+    const base = createOfflineStudioClient()
+    const ui = await mountAt(1440, {
+      getStepInputs: async () => [
+        { name: 'szNeverMapped', type: 'String', required: true },
+        { name: 'F41021.GONE', type: 'String', required: false },
+      ],
+      async getSingleUdo(udoType, id) {
+        const single = await base.getSingleUdo(udoType, id)
+        const steps = single.metaData['orchestrationSteps'] as readonly Record<string, unknown>[]
+        const orchestrationSteps = steps.map((step) =>
+          step['id'] === 'step_lookup_lot'
+            ? { ...step, transformations: [{ input: 'NoSuchValue', output: 'F41021.GONE' }] }
+            : step,
+        )
+        return { ...single, metaData: { ...single.metaData, orchestrationSteps } }
+      },
+    })
+    const card = ui.container.querySelector('[data-step-id="step_lookup_lot"]')
+    const text = card?.closest('[data-flow-node="step"]')?.textContent
+    expect(text).toContain('2 need attention')
+    expect(text).not.toContain('unmapped')
   })
 
   it('reports a failed step inputs request instead of silently omitting badges', async () => {
@@ -181,8 +205,9 @@ describe('640px overlays', () => {
   it('moves secondary flow actions into More and restores them across the 1200px boundary', async () => {
     const ui = await mountAt(640)
     const header = ui.container.querySelector('h2')!.closest('header')!
-    const secondary = () => header.textContent?.match(/Walkthrough|Reorder|AI Architect/g) ?? []
-    const labels = ['Walkthrough', 'Reorder', 'AI Architect']
+    const secondary = () =>
+      header.textContent?.match(/Walkthrough|Reorder|Draft from description/g) ?? []
+    const labels = ['Walkthrough', 'Reorder', 'Draft from description']
     expect(secondary()).toEqual([])
     expect(ui.button('Debugger')).toBeDefined()
     expect(ui.button('Add Step')).toBeDefined()
@@ -222,7 +247,7 @@ describe('640px overlays', () => {
   })
 
   it.each([
-    ['Show Inspector', 'Inspector', 'aside[aria-label="Step and Orchestration Inspector"]'],
+    ['Show Inspector', 'Start', 'aside[aria-label="Step and Orchestration Inspector"]'],
     ['Show Catalog', 'Catalog', '#orch-catalog-sidebar'],
   ])('%s opens a modal drawer that Escape and the scrim dismiss', async (show, title, content) => {
     const ui = await mountAt(640)

@@ -161,7 +161,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     expect(container.textContent).toContain('ms')
 
     // W8: Open AI Architect modal → Create and check orchestration → Apply
-    clickButton(container, 'AI Architect')
+    clickButton(container, 'Draft from description')
     await flushMicrotasks()
     expect(container.querySelector('#ai-architect-prompt')).toBeInstanceOf(HTMLTextAreaElement)
     expect(container.querySelector('label[for="ai-architect-prompt"]')?.textContent).toContain(
@@ -337,22 +337,22 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
 
     await clickAndFlush(container, root, 'All 19 component types')
     await clickAndFlush(container, root, 'SREQ_F41021_Availability')
-    if (container.textContent?.includes('Show Inspector')) {
-      await clickAndFlush(container, root, 'Show Inspector')
-    }
+    // A component has no inspector rail to show.
+    expect(container.textContent).not.toMatch(/Show Inspector|Hide Inspector/)
 
     const tabs = [...container.querySelectorAll('[role="tab"]')].map((el) => el.textContent?.trim())
     expect(tabs).toContain('Editor')
     expect(tabs).not.toContain('Flow')
-    expect(container.textContent).not.toContain('AI Architect')
+    expect(container.textContent).not.toContain('Draft from description')
     expect(container.textContent).toContain('4 filters')
     expect(container.textContent).toContain('6 columns')
     expect(container.textContent).toContain('Return all columns')
 
-    const inspector = container.querySelector('[aria-label="Step and Orchestration Inspector"]')
-    expect(inspector).not.toBeNull()
+    expect(container.querySelector('[aria-label="Step and Orchestration Inspector"]')).toBeNull()
+    const identity = container.querySelector('[role="group"][aria-label="Identity"]')
+    expect(identity?.textContent).toContain('SREQ_')
     expect(
-      inspector!.querySelector(
+      identity!.querySelector(
         '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
       ),
     ).toBeNull()

@@ -6,12 +6,13 @@ import { renderEndInspectorSections } from './end-inspector.tsx'
 import { parseOrchestrationMetadata } from './graph-ir.ts'
 import { evaluateLifecyclePermissionMatrix } from './lifecycle-permissions.ts'
 import {
-  DEFAULT_INSPECTOR_OPEN_SECTIONS,
-  renderComponentInspector,
+  renderComponentIdentity,
   renderContractTesterTab,
   renderDiffAndSourceTab,
 } from './OrchestratorPanels.tsx'
 import { analyzeOrchestrationGraph } from './stately-graph.ts'
+import { createOfflineStudioClient } from './sample-studio.ts'
+import { openWorkbenchDoc, workbenchDocumentIdentity } from './workbench-doc.ts'
 
 const rules: string[] = []
 CSSStyleSheet.prototype.insertRule = (rule) => rules.push(rule) - 1
@@ -45,18 +46,12 @@ const doc = parseOrchestrationMetadata(
   { omwObjectName: 'ORCH_Test' },
 )
 
-it('labels the verified authority badges with Your permissions', () => {
-  const identity = {
+it('labels the verified authority badges with Your permissions', async () => {
+  const single = await createOfflineStudioClient().getSingleUdo('ORCH', 'ORCH_260101001')
+  const opened = openWorkbenchDoc({
     family: 'orchestration',
-    udoType: 'ORCH',
-    lifecycle: 'reserved',
-    omwObjectName: 'ORCH_Test',
-    name: 'Test',
-    description: '',
-    productCode: '41',
-    baseFingerprint: '',
-    serverFingerprint: '',
-  } as const
+    single: { ...single, lifecycle: 'reserved' },
+  })
   const access = {
     securityState: 'ready',
     security: {
@@ -68,23 +63,21 @@ it('labels the verified authority badges with Your permissions', () => {
     },
   } as const
   const host = mount(
-    renderComponentInspector({
-      ...access,
-      identity,
-      rawSnapshot: {},
-      filterField: null,
-      openSections: DEFAULT_INSPECTOR_OPEN_SECTIONS,
-      onToggleSection: vi.fn(),
-      onClearFilter: vi.fn(),
-      permissions: evaluateLifecyclePermissionMatrix({
+    renderComponentIdentity(
+      opened,
+      {
         ...access,
-        ...identity,
-        isEmptyDocument: false,
-        hasConflict: false,
-        environmentAllowsWrite: true,
-        editable: true,
-      }),
-    }),
+        permissions: evaluateLifecyclePermissionMatrix({
+          ...access,
+          ...workbenchDocumentIdentity(opened),
+          isEmptyDocument: false,
+          hasConflict: false,
+          environmentAllowsWrite: true,
+          editable: true,
+        }),
+      },
+      undefined,
+    ),
   )
   expect(host.textContent).toContain('Create')
   const caption = Array.from(host.querySelectorAll('*')).find(

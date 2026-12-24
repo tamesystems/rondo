@@ -73,7 +73,12 @@ import {
   type UdoDependencyRef,
 } from './udo-catalog.ts'
 import { WireMapper } from './WireMapper.tsx'
-import type { CanvasSelection, WorkbenchDocumentIdentity } from './workbench-doc.ts'
+import {
+  currentWireSnapshot,
+  workbenchDocumentIdentity,
+  type CanvasSelection,
+  type WorkbenchDoc,
+} from './workbench-doc.ts'
 
 export type SourceViewFormat = 'metadata' | 'mermaid' | 'xstate'
 
@@ -231,10 +236,10 @@ function renderJdeFootprintCard(
         <div mix={cardTitle}>JD Edwards objects used ({footprint.length})</div>
         {fullStackReports.length > 0 ? (
           <div mix={btnRow}>
-            <StatusBadge tone="info" icon="layout" label={plural(totalNodes, 'object')} />
+            <StatusBadge tone="info" icon="layout" label={plural(totalNodes, 'graph item')} />
             <StatusBadge tone="success" icon="arrowRight" label={plural(totalEdges, 'link')} />
             {totalTags > 0 ? (
-              <StatusBadge tone="warning" icon="alert" label={plural(totalTags, 'PLC tag')} />
+              <StatusBadge tone="neutral" icon="alert" label={plural(totalTags, 'PLC tag')} />
             ) : null}
           </div>
         ) : null}
@@ -1113,6 +1118,8 @@ interface InspectorShellProps {
   readonly inspectorWide?: boolean | undefined
   readonly canWidenInspector?: boolean | undefined
   readonly onToggleInspectorWidth?: (() => void) | undefined
+  /** A drawer has its own title and close button. */
+  readonly inDrawer?: boolean | undefined
 }
 
 interface ShellParts {
@@ -1164,6 +1171,7 @@ interface InspectorHeaderActions {
   readonly inspectorWide?: boolean | undefined
   readonly canWidenInspector?: boolean | undefined
   readonly onToggleInspectorWidth?: (() => void) | undefined
+  readonly inDrawer?: boolean | undefined
 }
 
 function renderInspectorHeader(
@@ -1194,11 +1202,13 @@ function renderInspectorHeader(
           </Button>
         </Tooltip>
       ) : null}
-      <Tooltip label="Close inspector" align="end">
-        <Button variant="ghost" size="sm" ariaLabel="Close inspector" onPress={actions.onClose}>
-          <Icon name="x" size={14} />
-        </Button>
-      </Tooltip>
+      {actions.inDrawer ? null : (
+        <Tooltip label="Close inspector" align="end">
+          <Button variant="ghost" size="sm" ariaLabel="Close inspector" onPress={actions.onClose}>
+            <Icon name="x" size={14} />
+          </Button>
+        </Tooltip>
+      )}
     </header>
   )
 }
@@ -1244,7 +1254,9 @@ export interface InspectorProps
   readonly onAddUnmappedInputs?: SMS.StepMappingsSectionProps['onAddUnmappedInputs']
 }
 
-function verifiedSecurity({ securityState, security, permissions }: InspectorShellProps) {
+type IdentityAccess = Pick<InspectorShellProps, 'securityState' | 'security' | 'permissions'>
+
+function verifiedSecurity({ securityState, security, permissions }: IdentityAccess) {
   return securityState === 'ready' && security?.objectTypeEnabled && permissions.status !== 'failed'
     ? security
     : undefined
@@ -1252,7 +1264,7 @@ function verifiedSecurity({ securityState, security, permissions }: InspectorShe
 
 function renderUdoIdentityCard(
   identity: Pick<OrchestrationDocument, 'omwObjectName' | 'productCode' | 'lifecycle'>,
-  access: InspectorShellProps,
+  access: IdentityAccess,
   monitorUrl: string | undefined,
   query: string | undefined,
 ): RemixNode {
@@ -1428,27 +1440,23 @@ function identitySection(body: RemixNode): ShellSection {
   return { id: 'identity', title: 'Identity', matches: body === null ? 0 : 1, body }
 }
 
-export interface ComponentInspectorProps extends InspectorShellProps {
-  readonly identity: WorkbenchDocumentIdentity
-  readonly rawSnapshot: Readonly<Record<string, unknown>>
-  readonly includeKeptAsSaved?: boolean | undefined
-  readonly monitorUrl?: string | undefined
-}
-
-/** Family-native inspector for non-orchestration UDOs (zero OrchestrationDocument projection). */
-export function renderComponentInspector(props: ComponentInspectorProps): RemixNode {
-  const { filterQuery, monitorUrl } = props
-  const keptEntries =
-    props.includeKeptAsSaved === true
-      ? filteredSettings(props.identity.family, props.rawSnapshot, filterQuery)
-      : []
-  const identity = renderUdoIdentityCard(props.identity, props, monitorUrl, filterQuery)
-  return renderShell(props, 'component', {
-    header: null,
-    banner: permissionNotice(props.permissions),
-    sections: [identitySection(identity)],
-    kept: keptEntries,
-  })
+/** Family-native Identity for a non-orchestration UDO, as one 32px strip above its editor (zero OrchestrationDocument projection). */
+export function renderComponentIdentity(
+  doc: WorkbenchDoc,
+  access: IdentityAccess,
+  monitorUrl: string | undefined,
+): RemixNode {
+  const identity = workbenchDocumentIdentity(doc)
+  const kept = doc.editable ? [] : filteredSettings(identity.family, currentWireSnapshot(doc))
+  return (
+    <>
+      <div role="group" aria-label="Identity" mix={identityStrip}>
+        {renderUdoIdentityCard(identity, access, monitorUrl, undefined)}
+      </div>
+      {permissionNotice(access.permissions)}
+      <KeptAsSavedSection entries={kept} variant="inspector" />
+    </>
+  )
 }
 
 function inspectorSections(props: InspectorProps, kind: InspectorKind) {
@@ -1483,9 +1491,9 @@ function inspectorHeaderFor(props: InspectorProps, kind: InspectorKind): RemixNo
   return step ? renderInspectorHeader(stepKindBadge(step), step.name, props) : null
 }
 
-function permissionNotice(
+export function permissionNotice(
   { actions, status }: lifecycle.LifecyclePermissionMatrix,
-  inspector?: InspectorProps,
+  inspector?: Pick<InspectorProps, 'doc' | 'onReserve'>,
 ) {
   if (status === 'shared' && inspector) {
     const canReserve = actions.reserve.allowed
@@ -1527,6 +1535,31 @@ const panelStack = css({
   gap: '10px',
   minWidth: 0,
   alignContent: 'start',
+})
+const identityStrip = css({
+  boxSizing: 'border-box',
+  height: '32px',
+  padding: '0 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  overflow: 'hidden',
+  display: 'flex',
+  alignItems: 'center',
+  '& > div': {
+    display: 'flex !important',
+    flexWrap: 'nowrap !important',
+    alignItems: 'center !important',
+    gap: '8px !important',
+    width: '100%',
+  },
+  '& > div > div': {
+    display: 'inline-flex !important',
+    flexWrap: 'nowrap !important',
+    alignItems: 'center !important',
+    gap: '6px !important',
+    paddingTop: '0 !important',
+  },
 })
 const inspectorShell = css({
   display: 'grid',

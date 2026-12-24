@@ -20,6 +20,7 @@ import {
   Button,
   density,
   plural,
+  tone as tones,
   type IconName,
   type RetargetableTween,
   type Sampler,
@@ -574,7 +575,6 @@ function renderStepBadges(
       {(step.retryCount ?? 0) > 0 ? (
         <StatusBadge tone="warning" icon="rotate" label={`Retry ×${step.retryCount}`} />
       ) : null}
-      {step.errorHandler ? renderHandlerBadge(step.errorHandler) : null}
       {renderTimingBadge(timing)}
       {isTraced && !timing ? <StatusBadge tone="success" icon="check" label="Traced" /> : null}
       {lineageRefs.length > 0 ? (
@@ -756,7 +756,7 @@ function renderAnalysisStrip(options: {
         ) : null}
         {options.search}
       </div>
-      <div mix={analysisRow}>
+      <div mix={[analysisRow, noShrink]}>
         {hasDryRunTrace && onClearDryRunTrace ? (
           <button type="button" mix={[varChipClear, on('click', onClearDryRunTrace)]}>
             Dry-Run Traced · Clear ×
@@ -832,6 +832,7 @@ function renderStepSearch(
     card?.focus({ preventScroll: true })
     card?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
+  const nav = ui.searchQuery.trim() === '' ? [] : (['Previous match', 'Next match'] as const)
   return (
     <span mix={searchGroup}>
       <span mix={searchField}>
@@ -860,7 +861,7 @@ function renderStepSearch(
           {`${position + 1}/${matches.length}`}
         </span>
       )}
-      {(['Previous match', 'Next match'] as const).map((label) => (
+      {nav.map((label) => (
         <button
           key={label}
           type="button"
@@ -903,48 +904,54 @@ function endPills(doc: OrchestrationDocument): readonly string[] {
 
 interface CardPill {
   readonly label: string
-  readonly tone?: Tone
+  readonly tone?: Tone | undefined
+  /** Says more than the label; defaults to the label. */
+  readonly title?: string
 }
 
-/** A fold pill names the one pill it hides, or counts several. */
-const foldLabel = (hidden: readonly string[]): string =>
-  hidden.length === 1 ? `+${hidden[0]}` : `+${hidden.length} more`
+/** A fold pill counts what it hides, so it stays short enough to never clip. */
+const foldLabel = (hidden: readonly unknown[]): string => `+${hidden.length} more`
 
-/** Shown pills never truncate: those past the estimated line fold into one pill that names them. */
+/** A toned pill is tinted and carries the alert icon, so its status never rests on colour alone. */
+function renderPill(pill: CardPill, fold: boolean): RemixNode {
+  const tint = pill.tone && { background: tones[pill.tone].bg, color: tones[pill.tone].fg }
+  return (
+    <span
+      key={pill.label}
+      {...(fold ? { 'data-pill-more': 'true' } : { 'data-pill-no-clip': 'true' })}
+      title={pill.title ?? pill.label}
+      aria-label={fold ? pill.title : undefined}
+      style={tint}
+      mix={[summaryPill, pillKeep]}
+    >
+      {pill.tone ? <Icon name="alert" size={12} color={tones[pill.tone].icon} /> : null}
+      {pill.label}
+    </span>
+  )
+}
+
+/** Shown pills never truncate: those past the estimated line fold into one pill that counts them. */
 function renderFoldedPills(pills: readonly CardPill[], width: number, lead = 0): RemixNode {
   let used = lead
   let shown = 0
   for (const [index, pill] of pills.entries()) {
     const size = pill.label.length * 6.5 + (pill.tone ? 44 : 24)
-    const reserve = index + 1 < pills.length ? 70 : 0
+    const reserve = index + 1 < pills.length ? 80 : 0
     if (shown > 0 && used + size + reserve > width) {
       break
     }
-    used += size
+    // Pills that do not fit beside the component name wrap onto their own line.
+    used = shown === 0 && used + size + reserve > width ? size : used + size
     shown += 1
   }
-  const folded = pills.slice(shown).map((pill) => pill.label)
+  const folded = pills.slice(shown)
+  // The fold pill takes the strongest tone it hides.
+  const tone = (['danger', 'warning'] as const).find((t) => folded.some((p) => p.tone === t))
+  const title = folded.map((pill) => pill.label).join(', ')
   return (
     <>
-      {pills.slice(0, shown).map((pill) => (
-        <span key={pill.label} data-pill-no-clip="true" mix={pillKeep}>
-          {pill.tone ? (
-            <StatusBadge tone={pill.tone} icon="alert" label={pill.label} />
-          ) : (
-            <span mix={summaryPill}>{pill.label}</span>
-          )}
-        </span>
-      ))}
-      {folded.length > 0 ? (
-        <span
-          data-pill-more="true"
-          title={folded.join(', ')}
-          aria-label={folded.join(', ')}
-          mix={[summaryPill, foldPill]}
-        >
-          {foldLabel(folded)}
-        </span>
-      ) : null}
+      {pills.slice(0, shown).map((pill) => renderPill(pill, false))}
+      {folded.length > 0 ? renderPill({ label: foldLabel(folded), tone, title }, true) : null}
     </>
   )
 }
@@ -1496,24 +1503,17 @@ function createFlowReflow() {
 
 const flagAttr = (on: boolean): 'true' | undefined => (on ? 'true' : undefined)
 
-/** The failure handler rides the badge row and takes the room the other badges leave. */
-function renderHandlerBadge(handler: string): RemixNode {
-  return (
-    <span mix={shrinkBadge}>
-      <StatusBadge tone="warning" icon="alert" label={`Runs ${handler} on failure`} />
-    </span>
-  )
-}
-
 function stepCardPills(step: OrchestrationStepNode, unmapped: number): readonly CardPill[] {
   const mappings = step.transformations.length
   const needsComponent = !step.udoName && getStepKindSpec(step.type)?.componentId !== undefined
+  const handler = `Runs ${step.errorHandler} on failure`
   const all: readonly (CardPill | false)[] = [
     needsComponent && { label: 'Choose a component', tone: 'warning' },
-    unmapped > 0 && { label: `${unmapped} unmapped`, tone: 'danger' },
+    unmapped > 0 && { label: `${unmapped} need attention`, tone: 'danger' },
     mappings > 0 && { label: plural(mappings, 'mapping') },
     Boolean(step.iterateOver) && { label: 'Repeats per row' },
     step.continueOnError === true && { label: 'Continues on error', tone: 'warning' },
+    Boolean(step.errorHandler) && { label: 'Has failure handler', tone: 'warning', title: handler },
     step.extra['fireAndForget'] === true && { label: "Doesn't wait" },
   ]
   return all.filter((pill) => pill !== false)
@@ -1621,6 +1621,11 @@ function renderStageStepCard(
             } else {
               ctx.ui.focusDirtyDuringDrag = true
             }
+          }
+        }),
+        on('dragstart', (ev) => {
+          if (dragEnabled) {
+            ev.preventDefault()
           }
         }),
         on('pointerdown', (ev) => {
@@ -1798,8 +1803,17 @@ function syncSampleHeight(
   const descriptions = [...new Set(steps.flatMap((step) => step.description || []))]
     .toSorted((left, right) => right.length - left.length)
     .slice(0, 3)
-  const hasErrorHandler = steps.some((step) => Boolean(step.errorHandler))
-  const sampleKey = `${descriptions.join('\n')}|${hasErrorHandler ? 1 : 0}|${Math.round(cardWidth)}`
+  // The widest component names and pills decide whether the sample's meta line, and so every card's, wraps.
+  const metaRows = [...nodesByKey]
+    .map(([key, step]) => {
+      const unmapped = ctx.stepUnmappedCounts?.get(key) ?? 0
+      const pills = stepCardPills(step, unmapped).map((pill) => pill.label)
+      return { step, unmapped, text: `${step.udoName ?? ''}${pills.join()}` }
+    })
+    .toSorted((left, right) => right.text.length - left.text.length)
+    .slice(0, 3)
+  const metaKey = metaRows.map((row) => row.text).join()
+  const sampleKey = `${descriptions.join('\n')}|${metaKey}|${Math.round(cardWidth)}`
   if (ctx.ui.sampleEl && ctx.ui.sampleKey !== sampleKey && ctx.ui.dragSession === undefined) {
     queueTask(() => {
       if (ctx.ui.sampleEl && ctx.ui.dragSession === undefined) {
@@ -1807,7 +1821,12 @@ function syncSampleHeight(
       }
     })
   }
-  return { descriptions, hasErrorHandler, sampleKey }
+  const metaSample = metaRows.map(({ step, unmapped }) => (
+    <span key={step.id} mix={sampleMetaCell}>
+      {renderStageStepMetaRow(step, false, '', unmapped, cardWidth)}
+    </span>
+  ))
+  return { descriptions, metaSample, sampleKey }
 }
 
 const renderSampleDescription = (text: string): RemixNode => (
@@ -1835,7 +1854,7 @@ function renderFlowStage(
   const scene = flowSceneOfLayout(layout, tree)
   const boxesByRef = new Map(layout.boxes.map((box) => [stageRefKey(box.ref), box]))
   const cardWidth = boxesByRef.get('start')?.width ?? 220
-  const { descriptions, hasErrorHandler, sampleKey } = syncSampleHeight(
+  const { descriptions, metaSample, sampleKey } = syncSampleHeight(
     nodesByKey,
     cardWidth,
     ctx,
@@ -1858,7 +1877,6 @@ function renderFlowStage(
       <div mix={stepTopBar}>
         <div mix={stepBadgeGroup}>
           <StatusBadge tone="neutral" icon="list" label="Business function" />
-          {hasErrorHandler ? renderHandlerBadge('a handler') : null}
         </div>
         <div mix={cardInlineActions}>
           <span mix={cardActionBtn}>⋯</span>
@@ -1872,7 +1890,8 @@ function renderFlowStage(
         </span>
       </ToggleButton>
       <div mix={stepMetaRow}>
-        <span mix={metaLine}>
+        {metaSample}
+        <span mix={[metaLine, sampleMetaCell]}>
           {renderFoldedPills(
             [{ label: 'Choose a component', tone: 'warning' }],
             Math.max(0, cardWidth - 26),
@@ -2921,7 +2940,8 @@ const canvasHeaderBox = css({
 })
 const analysisStrip = css({
   display: 'flex',
-  flexWrap: 'wrap',
+  flexWrap: 'nowrap',
+  '@media (max-width: 559px)': { flexWrap: 'wrap' },
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '2px 8px',
@@ -2929,7 +2949,7 @@ const analysisStrip = css({
   padding: '0 10px',
   background: color.surfaceSubtle,
 })
-const analysisRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
+const analysisRow = css({ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 })
 const lineageRibbon = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -2986,8 +3006,8 @@ const varChipCount = css({
   background: color.surface,
   color: color.textSecondary,
 })
-const searchGroup = css({ display: 'inline-flex', alignItems: 'center', gap: '4px' })
-const searchField = css({ display: 'inline-flex', width: '150px' })
+const searchGroup = css({ display: 'flex', alignItems: 'center', gap: '4px', flex: '1 1 96px' })
+const searchField = css({ display: 'flex', flex: '1 1 96px', maxWidth: '150px', minWidth: 0 })
 const statChip = css({
   fontSize: typeScale.xxs,
   color: color.textSecondary,
@@ -3007,7 +3027,13 @@ const canvasStage = css({
 })
 const truncate = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } as const
 const pillKeep = css({ display: 'inline-flex', flex: '0 0 auto' })
-const metaLine = css({ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 })
+const metaLine = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '4px 8px',
+  minWidth: 0,
+})
 // Takes only the room its neighbours leave, so they keep their full labels.
 const shrinkBadge = css({
   flex: '1 1 0',
@@ -3020,14 +3046,6 @@ const shrinkBadge = css({
   '& svg': { flexShrink: 0 },
 })
 const noShrink = css({ flex: '0 0 auto' })
-// Applied after summaryPill: a fold pill gives way with an ellipsis instead of pushing off the card.
-const foldPill = css({
-  display: 'block',
-  flex: '0 1 auto',
-  ...truncate,
-  minWidth: '3.6em',
-  lineHeight: '20px',
-})
 const pillHideNarrow = css({ '@container (max-width: 480px)': { display: 'none' } })
 const pillHideTight = css({ '@container (max-width: 300px)': { display: 'none' } })
 const pillMoreNarrow = css({
@@ -3097,6 +3115,7 @@ const terminalTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: colo
 const summaryPill = css({
   display: 'inline-flex',
   alignItems: 'center',
+  gap: '4px',
   height: '20px',
   padding: '0 8px',
   borderRadius: density.radiusPill,
@@ -3241,6 +3260,7 @@ const dragGripPill = css({
 })
 const stepCardDraggable = css({
   cursor: 'grab',
+  userSelect: 'none',
   '&:active': { cursor: 'grabbing' },
 })
 const cardMiniDangerBtn = css({
@@ -3309,6 +3329,7 @@ const stepDesc = css({
   lineHeight: 1.35,
 })
 const sampleDescCell = css({ gridArea: '2 / 1' })
+const sampleMetaCell = css({ gridArea: '1 / 1', minWidth: 0 })
 const stepMetaRow = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '4px' })
 const codeChip = css({
   ...truncate,

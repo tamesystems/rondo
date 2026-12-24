@@ -360,7 +360,9 @@ describe('op1-a1b-2 Start Run options and Schedule sections', () => {
     await ui.press(body().querySelector<HTMLElement>('[role="option"]'))
     await ui.press(ui.button('Open schedule', body()), 50)
     expect(ui.container.textContent).toContain('SCH_260101040')
-    expect(ui.aside().textContent).toContain('SCH_260101040')
+    expect(
+      ui.container.querySelector('[role="group"][aria-label="Identity"]')?.textContent,
+    ).toContain('SCH_260101040')
 
     // Read-only (shared) mode hides Remove schedule and disables edit controls.
     root?.dispose()

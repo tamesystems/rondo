@@ -37,6 +37,7 @@ async function mount(props: OrchestratorStudioProps = {}) {
     container,
     notices: () =>
       Array.from(container.querySelectorAll('[role="status"]'), (n) => n.textContent).join(' '),
+    identity: () => container.querySelector('[role="group"][aria-label="Identity"]')?.textContent,
     async selectStart() {
       container.querySelector<HTMLElement>('[data-flow-node="start"] button')!.click()
       await settle()
@@ -125,7 +126,7 @@ it('prefers an exact catalog ID over a dependency display name', async () => {
     },
   })
   await ui.click('Open component')
-  expect((await ui.filter('Identity')).textContent).toContain('SREQ_260101010')
+  expect(ui.identity()).toContain('SREQ_260101010')
 })
 
 it('keeps the orchestration open if a matching catalog fails to load', async () => {
@@ -187,11 +188,11 @@ it('filters UDO inputs, outputs and identity separately', async () => {
   expect((await ui.filter('zilch')).textContent).toContain('No options match “zilch”')
 })
 
-it('filters the component inspector after opening a unique display name', async () => {
+it('shows the identity strip and no inspector filter after opening a unique display name', async () => {
   const ui = await mount()
   await ui.click('Open component')
-  expect((await ui.filter('Identity')).textContent).toContain('SREQ_260101010')
-  expect((await ui.filter('zilch')).textContent).toContain('No options match “zilch”')
+  expect(ui.identity()).toContain('SREQ_260101010')
+  expect(ui.container.querySelector('#orch-inspector-filter')).toBeNull()
 })
 
 function preserveDraft() {

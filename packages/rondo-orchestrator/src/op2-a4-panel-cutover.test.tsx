@@ -719,7 +719,7 @@ describe('op2-a4-panel-cutover', () => {
     expect(wfProcess?.value).toBe('K03BCRED')
     setInputValue(wfProcess!, 'K03BNEW')
     await settle(60)
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
 
     // 2. Widget -> WidgetEditor (JET unavailable offline, Sample data in Preview)
     setSelectValue(familySelect!, 'widget')
@@ -745,7 +745,7 @@ describe('op2-a4-panel-cutover', () => {
     expect(connRole?.disabled).toBe(false)
     setInputValue(connRole!, 'PLANT_OPS')
     await settle(60)
-    expect(container.textContent).toContain('1 local change')
+    expect(container.textContent).toContain('Review changes (1)')
 
     // 4. JET Development -> read-only inspection mode with Save/Reserve disabled
     setSelectValue(familySelect!, 'jet_development')

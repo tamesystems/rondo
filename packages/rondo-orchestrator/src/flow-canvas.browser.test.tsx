@@ -2,7 +2,7 @@ import { createRoot, type Handle } from 'remix/component'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { userEvent } from 'vite-plus/test/browser'
 
-import { color } from '@tamesystems/rondo-ui'
+import { color, tone } from '@tamesystems/rondo-ui'
 
 import { FlowCanvas } from './FlowCanvas.tsx'
 import {
@@ -158,6 +158,7 @@ async function mountRealFlow(
     readonly applyCommands?: boolean
     readonly width?: number
     readonly openable?: boolean
+    readonly attention?: Readonly<Record<string, number>>
   },
 ): Promise<MountedFlow> {
   let current = initialDoc
@@ -177,6 +178,14 @@ async function mountRealFlow(
           analysis={analyzeOrchestrationGraph(draft)}
           selection={selection}
           stepIndex={current.stepIndex}
+          stepUnmappedCounts={
+            new Map(
+              Object.entries(options?.attention ?? {}).map(([id, count]) => [
+                stepKeyForStepId(current, id)!,
+                count,
+              ]),
+            )
+          }
           captureDocumentTicket={() => testTicket(current)}
           onOpenStepUdo={options?.openable === true ? () => undefined : undefined}
           dispatch={(command) => {
@@ -700,11 +709,188 @@ describe('FlowCanvas in real Chromium', () => {
       }),
       { width: 560 },
     )
-    // One folded pill is named; several are counted.
-    expect(shownTerminalPills(one, 'start')).toEqual(['2 inputs', '+1 required'])
+    // A fold pill always counts what it hides, even one pill, so it never clips.
+    expect(shownTerminalPills(one, 'start')).toEqual(['2 inputs', '+1 more'])
     expect(shownTerminalPills(one, 'end')).toEqual(['1 output missing'])
     expect(one.container.querySelector('[data-flow-node="end"]')?.getAttribute('aria-label')).toBe(
       'End, 1 output missing, 1 output',
     )
+  })
+
+  const stripOf = (flow: MountedFlow): HTMLElement =>
+    flow.container.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')!
+      .previousElementSibling as HTMLElement
+
+  /** A Rule whose two lanes hold a pill-heavy step and a one-pill step, so cards are narrow at 560px. */
+  function pillDoc(extra: Readonly<Record<string, unknown>> = {}): OrchestrationWorkbenchDoc {
+    return openDoc('ORCH_RealPills', [
+      {
+        id: 'rule',
+        name: 'Route',
+        type: 'Rule',
+        trueActions: [
+          {
+            id: 'busy',
+            name: 'Post the transfer',
+            type: 'ServiceRequest',
+            subType: 'FORM_REQUEST',
+            omwObjectName: 'SREQ_P4113_InventoryTransfer',
+            continueOnError: true,
+            errorHandler: 'NTF_TransferFailureAlert',
+            iterateOver: 'Lines',
+            transformations: [
+              { input: 'a', output: 'b' },
+              { input: 'c', output: 'd' },
+            ],
+          },
+        ],
+        falseActions: [
+          {
+            id: 'one',
+            name: 'Alert the lead',
+            type: 'Notification',
+            omwObjectName: 'NTF_Short',
+            continueOnError: true,
+            transformations: [{ input: 'a', output: 'b' }],
+            ...extra,
+          },
+        ],
+      },
+    ])
+  }
+
+  it.each([1000, 1440])(
+    'names the failure handler in a whole pill instead of a clipped top-bar badge at %ipx',
+    async (width) => {
+      const flow = await mountRealFlow(await inventoryTransferDoc(), { width, openable: true })
+      const transfer = cardOf(flow, 'step_p4113_transfer')
+      const topBar = transfer.firstElementChild as HTMLElement
+      expect(topBar.textContent).not.toMatch(/failure|⚠/u)
+      // The badge row keeps only whole badges.
+      for (const badge of topBar.querySelectorAll<HTMLElement>('[title] > span')) {
+        expect(badge.scrollWidth, badge.textContent ?? '').toBeLessThanOrEqual(badge.clientWidth)
+      }
+
+      const meta = transfer.lastElementChild as HTMLElement
+      const pill = meta.querySelector<HTMLElement>(
+        '[data-pill-no-clip][title="Runs NTF_TransferFailureAlert on failure"]',
+      )!
+      expect(pill).not.toBeNull()
+      expect(pill.textContent).toBe('Has failure handler')
+      expect(pill.querySelector('[title]')).toBeNull()
+      expect(getComputedStyle(pill).backgroundColor).toBe(paintedColor(tone.warning.bg))
+      expect(pill.querySelector('svg')).not.toBeNull()
+      expect(pill.scrollWidth).toBeLessThanOrEqual(pill.clientWidth)
+      const box = pill.getBoundingClientRect()
+      const card = transfer.getBoundingClientRect()
+      expect(box.right).toBeLessThanOrEqual(card.right)
+      expect(box.bottom).toBeLessThanOrEqual(card.bottom)
+      expectRealSvgConnectorsTouchCardCenters(flow.container, 6)
+    },
+  )
+
+  it('folds hidden pills into a whole "+N more" that takes their strongest tone', async () => {
+    const flow = await mountRealFlow(pillDoc(), { width: 560, attention: { busy: 2 } })
+    const busy = cardOf(flow, 'busy')
+    expect(busy.getBoundingClientRect().width).toBeLessThan(300)
+    const more = busy.querySelector<HTMLElement>('[data-pill-more]')!
+    expect(more).not.toBeNull()
+    const hidden = more.getAttribute('title')!.split(', ')
+    expect(hidden.length).toBeGreaterThan(1)
+    expect(more.textContent).toBe(`+${hidden.length} more`)
+    expect(more.scrollWidth).toBeLessThanOrEqual(more.clientWidth)
+    expect(more.getBoundingClientRect().right).toBeLessThanOrEqual(
+      busy.getBoundingClientRect().right,
+    )
+    expect(hidden).toContain('Has failure handler')
+    expect(getComputedStyle(more).backgroundColor).toBe(paintedColor(tone.warning.bg))
+    expect(more.querySelector('svg')).not.toBeNull()
+
+    // One hidden pill is still counted, never named, so the fold pill cannot outgrow the card.
+    const single = await mountRealFlow(pillDoc(), { width: 560, attention: { one: 3 } })
+    const one = cardOf(single, 'one')
+    const fold = [...one.querySelectorAll<HTMLElement>('[data-pill-more]')].map(
+      (pill) => pill.textContent,
+    )
+    expect(fold.every((label) => /^\+\d+ more$/u.test(label ?? ''))).toBe(true)
+    expect(one.textContent).not.toMatch(/\+Contin|\+\d+ (?!more)/u)
+    expect(one.textContent).toContain('3 need attention')
+    // A folded danger pill outranks a folded warning.
+    const danger = await mountRealFlow(pillDoc(), { width: 560, attention: { busy: 1 } })
+    const firstShown = cardOf(danger, 'busy').querySelector<HTMLElement>('[data-pill-no-clip]')!
+    expect(firstShown.textContent).toBe('1 need attention')
+    expect(getComputedStyle(firstShown).backgroundColor).toBe(paintedColor(tone.danger.bg))
+  })
+
+  it.each([1000, 1440, 600])(
+    'keeps the canvas strip on one row with a flexing search and no match buttons until a query at %ipx',
+    async (width) => {
+      const flow = await mountRealFlow(await inventoryTransferDoc(), { width, openable: true })
+      const strip = stripOf(flow)
+      expect(getComputedStyle(strip).flexWrap).toBe('nowrap')
+      expect(strip.getBoundingClientRect().height).toBeLessThanOrEqual(28)
+      const input = strip.querySelector<HTMLInputElement>('input[aria-label="Find a step"]')!
+      // The field is the search group's first child; the group sits directly in the strip's row.
+      let field: HTMLElement = input
+      while (field.parentElement!.parentElement!.tagName !== 'DIV') {
+        field = field.parentElement!
+      }
+      const painted = getComputedStyle(field)
+      expect([painted.flexGrow, painted.flexShrink, painted.flexBasis]).toEqual(['1', '1', '96px'])
+      expect(painted.maxWidth).toBe('150px')
+      expect(field.getBoundingClientRect().width).toBeLessThanOrEqual(150)
+      expect(field.getBoundingClientRect().width).toBeGreaterThanOrEqual(width >= 1000 ? 150 : 80)
+      const matchButtons = () =>
+        [...strip.querySelectorAll<HTMLButtonElement>('button')].filter((button) =>
+          (button.getAttribute('aria-label') ?? '').endsWith('match'),
+        )
+      expect(matchButtons()).toHaveLength(0)
+      expect(strip.textContent).not.toMatch(/[↑↓]/u)
+      const fit = buttonNamed(strip, 'Fit')
+      expect(fit.getBoundingClientRect().right).toBeLessThanOrEqual(
+        strip.getBoundingClientRect().right,
+      )
+
+      await userEvent.fill(input, 'lot')
+      flow.flush()
+      await nextFrames(3)
+      expect(matchButtons().map((button) => button.getAttribute('aria-label'))).toEqual([
+        'Previous match',
+        'Next match',
+      ])
+      expect(strip.getBoundingClientRect().height).toBeLessThanOrEqual(28)
+      expect(buttonNamed(strip, 'Fit').getBoundingClientRect().right).toBeLessThanOrEqual(
+        strip.getBoundingClientRect().right,
+      )
+      for (const item of strip.querySelectorAll<HTMLElement>('button, [data-step-search-count]')) {
+        expect(item.getBoundingClientRect().height, item.textContent ?? '').toBeLessThanOrEqual(26)
+      }
+    },
+  )
+
+  it('wraps pills under a long component name instead of truncating the name', async () => {
+    const flow = await mountRealFlow(pillDoc(), { width: 560, attention: { busy: 2 } })
+    const busy = cardOf(flow, 'busy')
+    expect(busy.getBoundingClientRect().width).toBeLessThan(300)
+    const meta = busy.lastElementChild!.firstElementChild as HTMLElement
+    expect(getComputedStyle(meta).flexWrap).toBe('wrap')
+    expect(getComputedStyle(meta).rowGap).toBe('4px')
+    const chip = meta.querySelector<HTMLElement>('code')!
+    expect(chip.textContent).toBe('SREQ_P4113_InventoryTransfer')
+    expect(chip.scrollWidth).toBeLessThanOrEqual(chip.clientWidth)
+    const pills = [...meta.querySelectorAll<HTMLElement>('[data-pill-no-clip], [data-pill-more]')]
+    expect(pills.length).toBeGreaterThan(0)
+    const card = busy.getBoundingClientRect()
+    for (const pill of pills) {
+      const box = pill.getBoundingClientRect()
+      expect(box.top, pill.textContent ?? '').toBeGreaterThanOrEqual(
+        chip.getBoundingClientRect().bottom,
+      )
+      expect(box.right, pill.textContent ?? '').toBeLessThanOrEqual(card.right)
+      expect(box.bottom, pill.textContent ?? '').toBeLessThanOrEqual(card.bottom)
+      expect(pill.scrollWidth, pill.textContent ?? '').toBeLessThanOrEqual(pill.clientWidth)
+    }
+    // Every card is still as tall as its layout box, so connectors meet card edges.
+    expectRealSvgConnectorsTouchCardCenters(flow.container, 5)
   })
 })

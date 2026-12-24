@@ -149,7 +149,8 @@ import {
 } from './OperationsAndDebugPanels.tsx'
 import {
   DEFAULT_INSPECTOR_OPEN_SECTIONS,
-  renderComponentInspector,
+  permissionNotice,
+  renderComponentIdentity,
   renderContractTesterTab,
   riskPreflightCopy,
   renderDependenciesAndImpactTab,
@@ -1566,11 +1567,7 @@ function deriveGraphUsesDependencies(
 }
 
 function formatCatalogItemName(name: string): string {
-  const display = name.startsWith('JDE_ORCH_') ? name.slice('JDE_ORCH_'.length) : name
-  if (display.length <= 24) {
-    return display
-  }
-  return `${display.slice(0, 11)}…${display.slice(-11)}`
+  return name.startsWith('JDE_ORCH_') ? name.slice('JDE_ORCH_'.length) : name
 }
 
 function isSelectedItem(st: StudioWorkbenchState, item: UdoCatalogItem): boolean {
@@ -2652,13 +2649,25 @@ function renderFlowOrComponentTab(options: {
   readonly onRender: () => void
 }): RemixNode {
   const { st, client, writeClient, doc, props, onRender } = options
+  const { securityState, security } = st
+  const permissions = documentPermissions({ doc, writeClient, securityState, security })
   if (doc.family !== 'orchestration') {
-    if (doc.editable) {
-      return renderEditableComponentEditor({ st, client, writeClient, doc, onRender })
-    }
-    return <div mix={centerStack}>{renderReadOnlyNonOrchInspection(doc)}</div>
+    const access = { permissions, securityState, security }
+    return (
+      <>
+        {renderComponentIdentity(doc, access, st.monitorUrl)}
+        {doc.editable
+          ? renderEditableComponentEditor({ st, client, writeClient, doc, onRender })
+          : renderReadOnlyNonOrchInspection(doc)}
+      </>
+    )
   }
   const draft = viewOrchestrationDraft(doc)
+  // With the inspector closed its Reserve notice moves above the canvas.
+  const onReserve = () => (dispatchChrome(st, { type: 'OPEN_LIFECYCLE_MODAL' }), onRender())
+  const notice = st.inspectorCollapsed
+    ? permissionNotice(permissions, { doc: draft, onReserve })
+    : null
   const snapshot = currentDeploymentGraph(st, doc)
   const effectiveDeps = deriveGraphUsesDependencies(snapshot, st.dependencies)
   const narrative = summarizeOrchestrationNarrative(
@@ -2692,6 +2701,7 @@ function renderFlowOrComponentTab(options: {
   prefetchOrchestrationStepInputs(client, draft, st.stepInputsCache, st.isAlive, onRender)
   return (
     <div mix={centerStack}>
+      {notice ? <div mix={reserveStrip}>{notice}</div> : null}
       {summaryDrawer}
       {runPresentation.traceOutOfDate ? (
         <Banner
@@ -2709,9 +2719,7 @@ function renderFlowOrComponentTab(options: {
         workObserver={props.workObserver}
         selection={doc.selection}
         stepIndex={doc.stepIndex}
-        stepUnmappedCounts={computeStepUnmappedCounts(draft, doc.stepIndex, (udo) =>
-          st.stepInputsCache.inputsFor(client, udo),
-        )}
+        stepUnmappedCounts={computeStepAttentionCounts(st, client, doc)}
         activeTraceStepKeys={runPresentation.activeTraceStepKeys}
         stepTimings={runPresentation.stepTimings}
         highlightedVariable={st.highlightedVariable}
@@ -2773,6 +2781,26 @@ function renderFlowOrComponentTab(options: {
       />
     </div>
   )
+}
+
+/** A card counts what its inspector counts: unmapped required inputs plus mappings whose source is gone. */
+function computeStepAttentionCounts(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  doc: OrchestrationWorkbenchDoc,
+) {
+  const draft = viewOrchestrationDraft(doc)
+  const inputsOf = (udo: string) => st.stepInputsCache.inputsFor(client, udo)
+  const counts = new Map(computeStepUnmappedCounts(draft, doc.stepIndex, inputsOf))
+  const sync = st.stepLiveSync?.key.documentRevision === doc.revision ? st.stepLiveSync : undefined
+  for (const [step, key] of stepNodeKeyMap(draft, doc.stepIndex)) {
+    const values = SM.collectStepAvailableValues(draft, step, sync?.availableOutputs)
+    const live = step.udoName ? inputsOf(step.udoName) : undefined
+    const rows = SM.mergeStepMappingRows(step.transformations, live, values)
+    const missing = rows.filter((row) => row.status === 'missing-source').length
+    counts.set(key, (counts.get(key) ?? 0) + missing)
+  }
+  return counts
 }
 
 function renderImpactStudioTab(options: {
@@ -3347,8 +3375,12 @@ function buildTabLabels(
   const usagesCount = orchDraft ? traceOrchestrationImpact(orchDraft, stacks).length : 0
   const diffsCount = diffWorkbenchDocEntries(doc).length
   const lintCount = orchDraft ? lintOrchestrationDocument(orchDraft, effectiveDeps).length : 0
-  const impactTotal = effectiveDeps.length + usagesCount
-  const impactTitle = `${plural(effectiveDeps.length, { one: 'dependency', other: 'dependencies' })}, ${plural(usagesCount, 'Rondo app usage')}`
+  const impactTotal = extractJdeFootprint(
+    orchDraft ?? toLifecycleEnvelope(doc),
+    effectiveDeps,
+    snapshot,
+  ).length
+  const impactTitle = `${plural(impactTotal, 'JD Edwards object')} used, ${plural(effectiveDeps.length, { one: 'dependency', other: 'dependencies' })}, ${plural(usagesCount, 'Rondo app usage')}`
   const diffBadge = formatDiffTabBadge(diffsCount, lintCount)
   const isComponentDoc = doc.family !== 'orchestration'
   return [
@@ -3502,15 +3534,12 @@ function renderDocumentActions(options: DocumentActionOptions, more: RemixNode):
             disabled={!canSaveNew(options)}
             onPress={() => void saveNewService(options)}
           >
-            Save to Studio
+            {`Save to ${options.writeClient.environment}`}
           </Button>
         </>
       ) : null}
       {canStore ? (
         <>
-          {diffs.length > 0 ? (
-            <StatusBadge tone="warning" icon="alert" label={plural(diffs.length, 'local change')} />
-          ) : null}
           <Button
             size="sm"
             variant="secondary"
@@ -3658,6 +3687,9 @@ function renderFlowAuthoringTools(
         size="sm"
         icon="plus"
         pressed={addStepOpen}
+        title={
+          doc.server.lifecycle === 'shared' ? 'Adds to a local draft — Reserve to save' : undefined
+        }
         onToggle={() => {
           dispatchChrome(st, { type: 'TOGGLE_ADD_STEP' })
           onRender()
@@ -3694,7 +3726,7 @@ function renderSecondaryFlowTools(st: StudioWorkbenchState, onRender: () => void
           onRender()
         }}
       >
-        AI Architect
+        Draft from description
       </ToggleButton>
     </>
   )
@@ -3813,12 +3845,13 @@ function renderWideFlowTools(options: {
   const footprint = options.footprint.toSorted(
     (a, b) => Number(b.access === 'write') - Number(a.access === 'write'),
   )
-  const hiddenChips = footprint.length - FOOTPRINT_CHIP_LIMIT
   const dense = isDenseChrome(st.viewportWidth)
+  const chipLimit = dense ? 2 : FOOTPRINT_CHIP_LIMIT
+  const hiddenChips = footprint.length - chipLimit
   const authoringDivider = footprint.length > 0 || (walkthrough !== null && !dense)
   const tools = (
     <div mix={subBarTools}>
-      {footprint.slice(0, FOOTPRINT_CHIP_LIMIT).map((tp) => (
+      {footprint.slice(0, chipLimit).map((tp) => (
         <button
           key={`${tp.kind}:${tp.objectId}`}
           type="button"
@@ -3930,7 +3963,7 @@ function renderPaneToggleButton(options: {
   const label = options.collapsed ? options.showLabel : options.hideLabel
   return (
     <Button
-      variant={options.collapsed ? 'ghost' : 'secondary'}
+      variant="secondary"
       size="sm"
       title={label}
       ariaLabel={label}
@@ -4058,7 +4091,7 @@ function renderUnifiedStudioChrome(options: {
           {doc
             ? renderDocumentActions({ st, client, writeClient, doc, props, onRender }, more)
             : null}
-          {st.chrome.context.activeTab === 'flow'
+          {hasInspector(st)
             ? renderPaneToggleButton({
                 collapsed: st.inspectorCollapsed,
                 showLabel: 'Show Inspector',
@@ -4506,6 +4539,15 @@ function renderSidePane(
   )
 }
 
+/** The inspector drawer is titled with the selected node. */
+function inspectorTitle(doc: WorkbenchDoc | undefined): string {
+  if (doc?.family !== 'orchestration' || doc.selection.kind === 'none') {
+    return 'Inspector'
+  }
+  const step = findStepBySelection(doc, viewOrchestrationDraft(doc))
+  return step?.name ?? (doc.selection.kind === 'start' ? 'Start' : 'End')
+}
+
 /** Between the drawer and docked breakpoints the catalog floats over the canvas, so a scrim dims the canvas behind it. */
 function renderCatalogPane(catalog: Parameters<typeof renderCatalogSidebar>[0]): RemixNode {
   const { st, onRender } = catalog
@@ -4524,8 +4566,16 @@ function renderCatalogPane(catalog: Parameters<typeof renderCatalogSidebar>[0]):
   )
 }
 
+/** Only the Flow tab of an orchestration has an inspector; a component editor shows Identity in a strip. */
+function hasInspector(st: StudioWorkbenchState): boolean {
+  return (
+    st.chrome.context.activeTab === 'flow' &&
+    (st.doc?.family ?? 'orchestration') === 'orchestration'
+  )
+}
+
 function hasOpenDrawer(st: StudioWorkbenchState): boolean {
-  const inspectorOpen = !st.inspectorCollapsed && st.chrome.context.activeTab === 'flow'
+  const inspectorOpen = !st.inspectorCollapsed && hasInspector(st)
   return st.wireDiffDrawerOpen || (isNarrow(st) && (!st.catalogCollapsed || inspectorOpen))
 }
 
@@ -4570,6 +4620,7 @@ function renderInspectorAside(
     filterField: renderInspectorFilterField(st, onRender),
     openSections: st.inspectorOpenSections,
     inspectorWide: st.inspectorWide && canWiden,
+    inDrawer: isNarrow(st),
     canWidenInspector: canWiden,
     onToggleInspectorWidth: () => {
       st.inspectorWide = !st.inspectorWide
@@ -4680,15 +4731,6 @@ function renderInspectorAside(
           }
           onRender()
         },
-      })
-    } else {
-      content = renderComponentInspector({
-        ...shell,
-        identity: workbenchDocumentIdentity(doc),
-        rawSnapshot: currentWireSnapshot(doc),
-        includeKeptAsSaved: !doc.editable,
-        permissions,
-        monitorUrl: st.monitorUrl,
       })
     }
   }
@@ -5632,7 +5674,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     )
     const doc = st.doc
     syncScheduler(st, props.active !== false, onRender)
-    const hideInspectorForTab = st.chrome.context.activeTab !== 'flow'
+    const hideInspectorForTab = !hasInspector(st)
     const inspectorHidden = st.inspectorCollapsed || hideInspectorForTab
     const effectiveInspectorWide =
       st.inspectorWide && canWidenInspector(st.viewportWidth, st.catalogCollapsed)
@@ -5669,7 +5711,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
           {!hideInspectorForTab && !st.inspectorCollapsed
             ? renderSidePane(
                 st,
-                'Inspector',
+                inspectorTitle(doc),
                 renderInspectorAside(st, client, doc, writeClient, onRender),
                 () => {
                   st.inspectorCollapsed = true
@@ -5864,6 +5906,7 @@ const narrowScrollCue = {
   '& > *': { flexShrink: 0 },
 } as const
 const subBarTabsWrap = css({
+  flexShrink: 0,
   minWidth: 0,
   maxWidth: '100%',
   overflowX: 'auto',
@@ -5876,7 +5919,7 @@ const subBarTools = css({
   '@media (max-width: 720px)': { flexWrap: 'nowrap', flexShrink: 0 },
   '@media (max-width: 599px)': { order: 1, flexBasis: '100%' },
   display: 'flex',
-  flexWrap: 'wrap',
+  flexWrap: 'nowrap',
   alignItems: 'center',
   gap: '4px',
   padding: '1px 0',
@@ -5921,6 +5964,18 @@ const monoTiny = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
   color: color.text,
+  maxWidth: '16ch',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+// The Reserve notice above the canvas is one 40px line.
+const reserveStrip = css({
+  '& > div': {
+    alignItems: 'center !important',
+    padding: '3px 10px !important',
+    minHeight: '0 !important',
+  },
 })
 const subToolBtn = css({
   '@media (max-width: 720px)': { padding: '5px' },
@@ -6155,11 +6210,14 @@ const catalogItemFooter = css({
 const catalogItemName = css({
   fontSize: typeScale.xs,
   fontWeight: 600,
+  lineHeight: '15px',
   color: color.text,
   minWidth: 0,
   overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
+  display: '-webkit-box',
+  WebkitBoxOrient: 'vertical',
+  WebkitLineClamp: 2,
+  overflowWrap: 'anywhere',
 })
 const catalogBadgeWrap = css({ flexShrink: 0, marginLeft: 'auto' })
 const catalogItemId = css({
@@ -6227,11 +6285,11 @@ const docTitle = css({
   fontWeight: 700,
   color: color.text,
   whiteSpace: 'nowrap',
-  flexShrink: 1,
-  minWidth: '12ch',
+  flexShrink: 0,
+  maxWidth: '32ch',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
-  '@media (max-width: 720px)': { minWidth: 0 },
+  '@media (max-width: 720px)': { flexShrink: 1 },
 })
 const actionMenu = css({
   position: 'absolute',

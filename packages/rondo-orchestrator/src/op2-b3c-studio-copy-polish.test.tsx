@@ -103,6 +103,10 @@ describe('large branched sample', () => {
     await ui.settle()
     const cards = ui.container.querySelectorAll('[data-flow-node="step"]')
     expect(cards.length).toBe(all.length)
-    expect(ui.container.textContent).toContain('1 unmapped')
+    // Each card counts its required unmapped inputs and its mappings whose source is missing.
+    const attention = ui.container.textContent?.match(/\d+ need attention/g) ?? []
+    expect(attention.map((label) => Number.parseInt(label, 10))).toEqual([
+      2, 2, 2, 2, 3, 2, 2, 2, 3, 2, 3, 2,
+    ])
   })
 })

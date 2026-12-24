@@ -106,7 +106,7 @@ async function mountStudio(width: number, height: number, options: MountOptions 
       <OrchestratorStudio studioClient={options.client ?? createOfflineStudioClient()} />
     ) : (
       <OrchestratorStudio
-        studioClient={liveClient(lifecycle)}
+        studioClient={options.client ?? liveClient(lifecycle)}
         studioWriteClient={createOfflineStudioWriteClient('JDV920')}
       />
     ),
@@ -193,25 +193,28 @@ describe('Orchestrator Studio chrome at the 1000×760 Classic Page size in Chrom
     const ui = await mountStudio(1000, 760)
 
     const chips = ui.chips()
-    expect(chips).toHaveLength(3)
+    expect(chips).toHaveLength(2)
     for (const chip of chips) {
       expect(isShown(chip)).toBe(true)
     }
-    expect(chips.map(chipLabel)).toEqual(['Writes P4113', 'Writes F4111', 'Reads F41021'])
-    expect(ui.all('section > header button').some((node) => /^\+\d+$/.test(text(node)))).toBe(false)
+    expect(chips.map(chipLabel)).toEqual(['Writes P4113', 'Writes F4111'])
+    const overflow = ui
+      .all<HTMLButtonElement>('section > header button')
+      .find((node) => /^\+\d+$/.test(text(node)))!
+    expect(text(overflow)).toBe('+1')
     expectHeaderOnSingleRows(ui)
   })
 
-  it('caps the chips at 3 and links the +N overflow to the Impact tab', async () => {
+  it('caps the chips at 2 at 1000px and links the +N overflow to the Impact tab', async () => {
     const ui = await mountStudio(1000, 760, { client: widerFootprintClient() })
 
-    expect(ui.chips().map(chipLabel)).toEqual(['Writes P4113', 'Writes F4111', 'Reads F4101'])
+    expect(ui.chips().map(chipLabel)).toEqual(['Writes P4113', 'Writes F4111'])
     const overflow = ui
       .all<HTMLButtonElement>('section > header button')
       .find((node) => /^\+\d+$/.test(text(node)))!
     expect(overflow).toBeDefined()
     expect(isShown(overflow)).toBe(true)
-    expect(text(overflow)).toBe('+2')
+    expect(text(overflow)).toBe('+3')
     expectHeaderOnSingleRows(ui)
 
     expect(ui.tab('Impact').getAttribute('aria-selected')).toBe('false')
@@ -220,12 +223,12 @@ describe('Orchestrator Studio chrome at the 1000×760 Classic Page size in Chrom
     expect(ui.tab('Impact').getAttribute('aria-selected')).toBe('true')
   })
 
-  it('tucks Walkthrough, Reorder and AI Architect into More and drops pane-toggle text at 1000px', async () => {
+  it('tucks Walkthrough, Reorder and Draft from description into More and drops pane-toggle text at 1000px', async () => {
     const ui = await mountStudio(1000, 760)
     const secondary = () =>
       ui
         .all<HTMLButtonElement>('section > header button')
-        .filter((node) => /Walkthrough|Reorder|AI Architect/.test(node.textContent ?? ''))
+        .filter((node) => /Walkthrough|Reorder|Draft from description/.test(node.textContent ?? ''))
     expect(secondary()).toHaveLength(0)
     for (const label of ['Show Catalog', 'Hide Inspector']) {
       const toggle = ui.button(label)!
@@ -237,7 +240,7 @@ describe('Orchestrator Studio chrome at the 1000×760 Classic Page size in Chrom
     expect(secondary().map((node) => node.textContent?.replace(/ \(\d+\)$/, ''))).toEqual([
       'Walkthrough',
       'Reorder',
-      'AI Architect',
+      'Draft from description',
     ])
   })
 
@@ -310,7 +313,7 @@ describe('Orchestrator Studio chrome at the 1000×760 Classic Page size in Chrom
     // Wide chrome keeps the labelled toggles and inline secondary tools.
     expect(ui.button('Hide Catalog')!.getBoundingClientRect().width).toBeGreaterThan(60)
     expect(ui.button('Reorder')).toBeDefined()
-    expect(ui.button('AI Architect')).toBeDefined()
+    expect(ui.button('Draft from description')).toBeDefined()
   })
 })
 
@@ -353,9 +356,310 @@ describe('Orchestrator Studio lifecycle pill and catalog labels in Chromium', ()
     expect(facets.some((node) => /^Sys \d/.test(node.textContent?.trim() ?? ''))).toBe(false)
 
     expect(ui.tab('Impact').getAttribute('title')).toMatch(
-      /^\d+ dependenc(y|ies), \d+ Rondo app usages?$/,
+      /^\d+ JD Edwards objects? used, \d+ dependenc(y|ies), \d+ Rondo app usages?$/,
     )
     expect(ui.tab('Diff & Source').textContent).toMatch(/^Diff & Source\d+ warnings?$/)
     expect(ui.container.textContent).not.toMatch(/\d+ lint/)
+  })
+})
+
+function px(value: string): number {
+  return Number.parseFloat(value)
+}
+
+/** The pixel width the browser resolves a `ch` length to in an element's own font. */
+function chWidth(el: HTMLElement, count: number): number {
+  const probe = document.createElement('span')
+  Object.assign(probe.style, { display: 'inline-block', width: `${count}ch`, font: 'inherit' })
+  el.append(probe)
+  const width = probe.getBoundingClientRect().width
+  probe.remove()
+  return width
+}
+
+async function openFamily(ui: Awaited<ReturnType<typeof mountStudio>>, family: string) {
+  await userEvent.selectOptions(ui.container.querySelector('#orch-component-type')!, family)
+  await waitUntil(() => ui.container.querySelector('[data-component-editor-surface]') !== null)
+  await nextFrames(3)
+}
+
+describe('Orchestrator Studio component editors without an inspector rail in Chromium', () => {
+  it.each([
+    'form_request',
+    'data_request',
+    'custom_request',
+    'logic_extension',
+    'connector',
+    'connection',
+    'notification',
+    'workflow',
+  ])('gives the %s editor the rail and shows Identity in a 32px strip', async (family) => {
+    const ui = await mountStudio(1440, 900)
+    await openFamily(ui, family)
+
+    const editor = ui.container.querySelector<HTMLElement>('[data-component-editor-surface]')!
+    const main = ui.container.querySelector<HTMLElement>('main')!
+    const grid = main.parentElement!
+    const tracks = getComputedStyle(grid).gridTemplateColumns.split(' ').map(px)
+    expect(tracks).toHaveLength(2)
+    expect(tracks[0]).toBe(248)
+    expect(tracks[1]).toBeCloseTo(grid.clientWidth - 248, 0)
+    expect(ui.inspector()).toBeNull()
+    expect(main.getBoundingClientRect().right).toBeCloseTo(grid.getBoundingClientRect().right, 0)
+    expect(ui.button('Hide Inspector')).toBeUndefined()
+    expect(ui.button('Show Inspector')).toBeUndefined()
+
+    const strip = main.querySelector<HTMLElement>('[role="group"][aria-label="Identity"]')!
+    expect(strip).not.toBeNull()
+    const box = strip.getBoundingClientRect()
+    expect(box.height).toBeLessThanOrEqual(32)
+    expect(box.height).toBeGreaterThan(20)
+    expect(box.bottom).toBeLessThanOrEqual(editor.getBoundingClientRect().top)
+    expect(strip.scrollWidth).toBeLessThanOrEqual(strip.clientWidth)
+    const selected = ui.catalog()!.querySelector('button[class] code')!
+    expect(text(strip)).toContain(text(selected))
+    expect(text(strip)).toMatch(/Shared|Reserved|Draft|Personal/)
+    expect(text(strip)).toMatch(/Sys \w+/)
+    for (const label of ['Create', 'Reserve', 'Publish']) {
+      const badge = strip.querySelector<HTMLElement>(`[title="${label}"]`)!
+      expect(badge, label).not.toBeNull()
+      expect(badge.getBoundingClientRect().right).toBeLessThanOrEqual(box.right)
+    }
+  })
+
+  it('keeps the inspector toggle and rail for an orchestration', async () => {
+    const ui = await mountStudio(1440, 900)
+    expect(ui.inspector()).not.toBeNull()
+    expect(ui.button('Hide Inspector')).toBeDefined()
+    expect(ui.container.querySelector('[role="group"][aria-label="Identity"]')).toBeNull()
+  })
+})
+
+describe('Orchestrator Studio Reserve strip with the inspector collapsed in Chromium', () => {
+  const reserveStrip = (ui: Awaited<ReturnType<typeof mountStudio>>) =>
+    ui
+      .all('main [role="status"]')
+      .find((node) => node.textContent?.includes('Reserve this orchestration to make changes'))
+
+  it('shows a 40px Reserve strip above the canvas and hints that Add Step drafts locally at 1000×760', async () => {
+    const ui = await mountStudio(1000, 760, { lifecycle: 'shared' })
+    await waitUntil(() => ui.container.querySelector('[data-env-mode="authoring"]') !== null)
+    // While the inspector is open it carries the banner, so the canvas does not repeat it.
+    expect(ui.inspector()!.textContent).toContain('Reserve this orchestration to make changes')
+    expect(reserveStrip(ui)).toBeUndefined()
+
+    await userEvent.click(ui.button('Hide Inspector')!)
+    await waitUntil(() => ui.inspector() === null)
+    await nextFrames(3)
+    const strip = reserveStrip(ui)!
+    expect(strip).toBeDefined()
+    expect(isShown(strip)).toBe(true)
+    const box = strip.getBoundingClientRect()
+    expect(box.height).toBeLessThanOrEqual(40)
+    const canvas = ui.container.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')!
+    expect(box.bottom).toBeLessThanOrEqual(canvas.getBoundingClientRect().top)
+    expect(box.right).toBeLessThanOrEqual(window.innerWidth)
+
+    expect(ui.button('Add Step')!.title).toBe('Adds to a local draft — Reserve to save')
+
+    const reserve = Array.from(strip.querySelectorAll('button')).find(
+      (node) => text(node) === 'Reserve',
+    )!
+    expect(reserve).toBeDefined()
+    await userEvent.click(reserve)
+    await waitUntil(() => ui.container.querySelector('dialog, [role="dialog"]') !== null)
+    expect(ui.container.querySelector('dialog, [role="dialog"]')?.textContent).toContain('Reserve')
+  })
+
+  it('shows no Reserve strip or draft hint on an orchestration you have reserved', async () => {
+    const ui = await mountStudio(1000, 760, { lifecycle: 'reserved' })
+    await waitUntil(() => ui.container.querySelector('[data-env-mode="authoring"]') !== null)
+    await userEvent.click(ui.button('Hide Inspector')!)
+    await waitUntil(() => ui.inspector() === null)
+    expect(reserveStrip(ui)).toBeUndefined()
+    expect(ui.button('Add Step')!.title).toBe('')
+  })
+})
+
+/** A live session whose first orchestration carries a 32-character name and a five-object footprint. */
+function crowdedClient(lifecycle: Lifecycle): StudioReadClient {
+  const base = liveClient(lifecycle)
+  return {
+    ...base,
+    async getSingleUdo(udoType, id) {
+      const single = await base.getSingleUdo(udoType, id)
+      return {
+        ...single,
+        name: 'ORCH_OrderFulfillment_Batch1',
+        metaData: {
+          ...single.metaData,
+          name: 'ORCH_OrderFulfillment_Batch1',
+          description: 'Also checks F4101 and F4102.',
+        },
+      }
+    },
+  }
+}
+
+describe.each([
+  [1000, 760],
+  [1440, 900],
+])(
+  'Orchestrator Studio toolbar with a long name and local changes at %i×%i in Chromium',
+  (width, height) => {
+    async function mountCrowded() {
+      const ui = await mountStudio(width, height, {
+        lifecycle: 'reserved',
+        client: crowdedClient('reserved'),
+      })
+      await renameLookupStep(ui)
+      await waitUntil(() => ui.button('Review changes (1)') !== undefined)
+      await userEvent.click(ui.button('Debugger')!)
+      await waitUntil(() => ui.button('Hide Debugger') !== undefined)
+      await nextFrames(3)
+      return ui
+    }
+
+    it('keeps the Ops tab whole, the tools on one row and the full title', async () => {
+      const ui = await mountCrowded()
+      const [topBar, subBar] = ui.bars()
+      const ops = ui.tab('Ops')
+      const tabsWrap = subBar!.firstElementChild as HTMLElement
+      const tools = tabsWrap.nextElementSibling as HTMLElement
+
+      expect(getComputedStyle(tabsWrap).flexShrink).toBe('0')
+      expect(tabsWrap.scrollWidth).toBeLessThanOrEqual(tabsWrap.clientWidth)
+      const opsBox = ops.getBoundingClientRect()
+      expect(opsBox.right).toBeLessThanOrEqual(tabsWrap.getBoundingClientRect().right + 0.5)
+      expect(opsBox.right).toBeLessThanOrEqual(tools.getBoundingClientRect().left + 0.5)
+      expect(document.elementFromPoint(opsBox.right - 3, opsBox.top + opsBox.height / 2)).toBe(
+        ops.contains(document.elementFromPoint(opsBox.right - 3, opsBox.top + opsBox.height / 2))
+          ? document.elementFromPoint(opsBox.right - 3, opsBox.top + opsBox.height / 2)
+          : ops,
+      )
+
+      expect(getComputedStyle(tools).flexWrap).toBe('nowrap')
+      const toolTops = Array.from(tools.querySelectorAll<HTMLElement>('button'))
+        .filter(isShown)
+        .map((node) => node.getBoundingClientRect())
+      expect(Math.max(...toolTops.map((rect) => rect.top))).toBeLessThan(
+        Math.min(...toolTops.map((rect) => rect.bottom)),
+      )
+      expect(subBar!.getBoundingClientRect().height).toBeLessThanOrEqual(36)
+
+      const title = topBar!.querySelector<HTMLElement>('h2')!
+      expect(text(title)).toBe('ORCH_OrderFulfillment_Batch1')
+      expect(getComputedStyle(title).flexShrink).toBe('0')
+      expect(px(getComputedStyle(title).maxWidth)).toBeCloseTo(chWidth(title, 32), 0)
+      expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth)
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth)
+    })
+
+    it('caps footprint chips for the width, clamps their object names and says "Review changes" once', async () => {
+      const ui = await mountCrowded()
+      const dense = width <= 1200
+      expect(ui.chips().map(chipLabel)).toEqual(
+        dense ? ['Writes P4113', 'Writes F4111'] : ['Writes P4113', 'Writes F4111', 'Reads F4101'],
+      )
+      const overflow = ui
+        .all<HTMLButtonElement>('section > header button')
+        .find((node) => /^\+\d+$/.test(text(node)))!
+      expect(text(overflow)).toBe(dense ? '+3' : '+2')
+      for (const chip of ui.chips()) {
+        const code = chip.querySelector<HTMLElement>('code')!
+        expect(px(getComputedStyle(code).maxWidth)).toBeCloseTo(chWidth(code, 16), 0)
+        expect(getComputedStyle(code).textOverflow).toBe('ellipsis')
+        expect(getComputedStyle(code).overflowX).toBe('hidden')
+      }
+
+      expect(ui.header().textContent).toContain('Review changes (1)')
+      expect(ui.header().textContent).not.toContain('local change')
+      expect(ui.button('Save draft')).toBeDefined()
+    })
+  },
+)
+
+describe('Orchestrator Studio shell copy, toggles and counts in Chromium', () => {
+  it('wraps a long catalog name onto two lines instead of cutting its middle out', async () => {
+    const ui = await mountStudio(1440, 900)
+    const names = ui.all('#orch-catalog-sidebar button[class] > div:first-child')
+    const long = names.find((node) => node.getAttribute('title') === 'ORCH_50_ComplexFulfillment')!
+    expect(long).toBeDefined()
+    expect(text(long)).toBe('ORCH_50_ComplexFulfillment')
+    expect(long.scrollWidth).toBeLessThanOrEqual(long.clientWidth)
+    expect(long.scrollHeight).toBeLessThanOrEqual(long.clientHeight)
+    expect(getComputedStyle(long).webkitLineClamp).toBe('2')
+    expect(getComputedStyle(long).whiteSpace).toBe('normal')
+    expect(ui.catalog()!.textContent).not.toContain('…')
+  })
+
+  it('wraps a name wider than the rail onto exactly two lines', async () => {
+    const base = createOfflineStudioClient()
+    const name = 'ORCH_WarehouseTransferWithLotHoldAndSupervisorApproval'
+    const ui = await mountStudio(1440, 900, {
+      client: {
+        ...base,
+        async listComponentTree(...args) {
+          const items = await base.listComponentTree(...args)
+          return items.map((item, index) => (index === 0 ? { ...item, name } : item))
+        },
+      },
+    })
+    const row = ui
+      .all('#orch-catalog-sidebar button[class] > div:first-child')
+      .find((node) => node.getAttribute('title') === name)!
+    expect(text(row)).toBe(name)
+    const lineHeight = px(getComputedStyle(row).lineHeight)
+    expect(row.getBoundingClientRect().height).toBeCloseTo(lineHeight * 2, 0)
+    expect(row.getBoundingClientRect().right).toBeLessThanOrEqual(
+      ui.catalog()!.getBoundingClientRect().right,
+    )
+  })
+
+  it('names the description drafter plainly and keeps both inspector toggle states the same button', async () => {
+    const ui = await mountStudio(1440, 900)
+    expect(ui.button('Draft from description')).toBeDefined()
+    expect(ui.container.textContent).not.toContain('AI Architect')
+
+    const hide = ui.button('Hide Inspector')!
+    const hideClass = hide.className
+    const hideFill = getComputedStyle(hide).backgroundColor
+    await userEvent.click(hide)
+    await waitUntil(() => ui.inspector() === null)
+    await userEvent.unhover(ui.button('Show Inspector')!)
+    await nextFrames(8)
+    const show = ui.button('Show Inspector')!
+    expect(show.className).toBe(hideClass)
+    expect(getComputedStyle(show).borderTopWidth).toBe('1px')
+    expect(getComputedStyle(show).backgroundColor).toBe(hideFill)
+  })
+
+  it('titles the 640px inspector drawer with the selected node and gives it one close button', async () => {
+    const ui = await mountStudio(640, 760)
+    ui.container.querySelector<HTMLElement>('[data-step-id="step_lookup_lot"]')!.click()
+    await nextFrames(3)
+    await userEvent.click(ui.button('Show Inspector')!)
+    await waitUntil(() => ui.inspector() !== null)
+
+    const drawer = ui.inspector()!.closest<HTMLElement>('[role="dialog"]')!
+    expect(drawer).not.toBeNull()
+    expect(drawer.getAttribute('aria-label')).toBe('Check the lot')
+    expect(text(drawer.querySelector('h3')!)).toBe('Check the lot')
+    expect(drawer.querySelector('[aria-label="Close inspector"]')).toBeNull()
+    const closers = Array.from(drawer.querySelectorAll<HTMLElement>('button')).filter((node) =>
+      (node.getAttribute('aria-label') ?? '').startsWith('Close'),
+    )
+    expect(closers.map((node) => node.getAttribute('aria-label'))).toEqual(['Close Check the lot'])
+    await userEvent.click(closers[0]!)
+    await waitUntil(() => ui.inspector() === null)
+    expect(ui.inspector()).toBeNull()
+  })
+
+  it('counts JD Edwards objects on the Impact tab badge, matching the card it opens', async () => {
+    const ui = await mountStudio(1440, 900)
+    expect(text(ui.tab('Impact'))).toBe('Impact3')
+    await userEvent.click(ui.tab('Impact'))
+    await waitUntil(() => ui.container.textContent?.includes('JD Edwards objects used') === true)
+    expect(ui.container.querySelector('main')!.textContent).toContain('JD Edwards objects used (3)')
   })
 })

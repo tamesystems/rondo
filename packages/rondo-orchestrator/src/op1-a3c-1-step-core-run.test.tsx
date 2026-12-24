@@ -308,7 +308,9 @@ describe('OP1-A3c-1: Step inspector core & Run behavior (§5.2 & §5.5)', () => 
     const openBtn = ro.button('Open component', roStepBody)
     expect(openBtn?.disabled).toBe(false)
     await ro.press(openBtn, 50)
-    expect(ro.aside().textContent).toContain('SREQ_260101010')
+    expect(
+      ro.container.querySelector('[role="group"][aria-label="Identity"]')?.textContent,
+    ).toContain('SREQ_260101010')
   })
 
   it('AT2: omits component picker for Pause with working Turn on Stateful banner, and labels While loop picker Repeat while this rule is true', async () => {

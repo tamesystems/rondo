@@ -135,11 +135,11 @@ describe('OP2-B2a FlowCanvas large graphs', () => {
     expect(ui.container.querySelector('[data-search-match]')).toBeNull()
   })
 
-  it('AT2: shows an unmapped badge only above zero, and a no-wait pill', () => {
+  it('AT2: shows a need attention badge only above zero, and a no-wait pill', () => {
     const ui = mount({ unmapped: { 'hit-1': 2, 'hit-2': 0 } })
-    expect(ui.card('hit-1').textContent).toContain('2 unmapped')
-    expect(ui.card('hit-2').textContent).not.toContain('unmapped')
-    expect(ui.card('other').textContent).not.toContain('unmapped')
+    expect(ui.card('hit-1').textContent).toContain('2 need attention')
+    expect(ui.card('hit-2').textContent).not.toContain('need attention')
+    expect(ui.card('other').textContent).not.toContain('need attention')
     expect(ui.card('other').textContent).not.toContain("Doesn't wait")
   })
 
@@ -160,7 +160,9 @@ describe('OP2-B2a FlowCanvas large graphs', () => {
       />,
     )
     root.flush()
-    expect(container.querySelector('[data-step-id="ff"]')?.textContent).toContain("Doesn't wait")
+    const more = container.querySelector('[data-step-id="ff"] [data-pill-more]')
+    expect(more?.textContent).toBe('+1 more')
+    expect(more?.getAttribute('aria-label')).toBe("Doesn't wait")
   })
 
   it('AT3: reveals Open component by state and keeps full titles', () => {
