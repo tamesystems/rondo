@@ -429,6 +429,49 @@ describe('StackPlayerApp (Mode A)', () => {
     root.dispose()
   })
 
+  it('shows a one-sentence catalog card subtitle without its closing period, and leaves longer copy and an ellipsis as published', async () => {
+    const published = [
+      ['lot', 'Moves a scanned lot between warehouse locations.'],
+      ['held', 'Query held orders and release approved holds'],
+      ['two', 'Review held orders. Release the approved ones.'],
+      ['busy', 'Loads the open orders for your branch…'],
+      ['trail', 'Orders, holds and more...'],
+    ] as const
+    const { container, root, settle } = await mountPlayer(
+      hostListing(
+        published.map(([id, description]) => ({
+          F55STACKS_KY: id,
+          F55STACKS_DL01: `App ${id}`,
+          F55STACKS_DESC: description,
+          F55STACKS_OBNM: `STACK|${id}`,
+          F55STACKS_MODE: 'QUERY',
+        })),
+      ),
+    )
+    const subtitles = () =>
+      Object.fromEntries(
+        [...container.querySelectorAll('article')].map((card) => [
+          card.querySelector('h2')?.textContent,
+          card.querySelector('h2 + p')?.textContent,
+        ]),
+      )
+    expect(subtitles()).toEqual({
+      'App lot': 'Moves a scanned lot between warehouse locations',
+      'App held': 'Query held orders and release approved holds',
+      'App two': 'Review held orders. Release the approved ones.',
+      'App busy': 'Loads the open orders for your branch…',
+      'App trail': 'Orders, holds and more...',
+    })
+
+    // Search still matches the subtitle as it was published.
+    const search = container.querySelector<HTMLInputElement>('#player-search')!
+    search.value = 'warehouse locations.'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    expect(Object.keys(subtitles())).toEqual(['App lot'])
+    root.dispose()
+  })
+
   it('adds the JDE objects an app touches to the running app header subtitle, and nothing when the catalog lists none', async () => {
     const openApp = async (player: Awaited<ReturnType<typeof mountPlayer>>) => {
       const card = [...player.container.querySelectorAll('article')].find((article) =>

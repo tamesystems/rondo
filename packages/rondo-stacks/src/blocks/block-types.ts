@@ -85,6 +85,8 @@ export interface BlockCallbacks {
   readonly isWrite?: ((actions: readonly StackAction[]) => boolean) | undefined
   /** True when these actions would send a write the session refuses until a pending reconcile resolves. */
   readonly isWriteLocked?: ((actions: readonly StackAction[]) => boolean) | undefined
+  /** The line shown with a form's buttons when one of them sends a confirmed write, e.g. `Writes F4111 · you confirm`. */
+  readonly writeCue?: ((actions: readonly StackAction[]) => string | undefined) | undefined
   readonly cardId: string
   /** The form whose buttons a drawer pins in its footer; that form renders without its button row. */
   readonly footerFormId?: string | undefined

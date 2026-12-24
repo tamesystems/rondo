@@ -4,9 +4,18 @@ import { page } from 'vite-plus/test/browser'
 
 import { Banner } from './Banner.tsx'
 import { Button, type ButtonVariant } from './Button.tsx'
+import { DetailDrawer } from './DetailDrawer.tsx'
+import { ModalDialog } from './ModalDialog.tsx'
 import { PageHeader, PageShell, type PageHeaderUser } from './PageShell.tsx'
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl.tsx'
-import { darkColor, highContrastColor, lightColor, typeScale, type ThemeMode } from './styles.ts'
+import {
+  darkColor,
+  highContrastColor,
+  hmiDensityScope,
+  lightColor,
+  typeScale,
+  type ThemeMode,
+} from './styles.ts'
 
 type Rgb = readonly [number, number, number]
 
@@ -517,4 +526,172 @@ describe('rondo-ui Banner message and actions in real Chromium', () => {
     expect(banner.scrollWidth).toBeLessThanOrEqual(banner.clientWidth)
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth)
   })
+})
+
+describe('rondo-ui compact PageHeader title and subtitle in real Chromium', () => {
+  const identity = { userId: 'ATLAS_BA', environment: 'JDV920', role: 'BUYER +1' }
+  const header = (subtitle: string): RemixNode => (
+    <PageHeader
+      compact
+      title="Operational Exception Queue"
+      subtitle={subtitle}
+      user={identity}
+      onToggleTheme={noop}
+      onPrint={noop}
+    />
+  )
+
+  it.each([
+    ['the JDE objects subtitle', 'P4210 · Reads F4201 · Writes F4201, F4211'],
+    [
+      'a subtitle wider than the bar',
+      'Query held orders and release approved holds · P4210 · Reads F4201 · Writes F4201, F4211',
+    ],
+  ])(
+    'compact PageHeader at 1000x760 never clips its title beside %s: the subtitle shortens first',
+    async (_name, subtitle) => {
+      await page.viewport(1000, 760)
+      const host = await mount(header(subtitle))
+      const bar = host.querySelector<HTMLElement>('header')!
+      const title = bar.querySelector('h1')!
+      const sub = bar.querySelector('p')!
+      const chip = [...bar.querySelectorAll<HTMLElement>('span')].find((span) =>
+        span.textContent.includes('ATLAS_BA'),
+      )!
+      const whole = () => {
+        expect(title.textContent).toBe('Operational Exception Queue')
+        expect(title.scrollWidth, `title at ${window.innerWidth}px`).toBeLessThanOrEqual(
+          title.clientWidth,
+        )
+        expect(chip.scrollWidth, `chip at ${window.innerWidth}px`).toBeLessThanOrEqual(
+          chip.clientWidth,
+        )
+        expect(bar.scrollWidth).toBeLessThanOrEqual(bar.clientWidth)
+      }
+      whole()
+      expect(getComputedStyle(sub).display).not.toBe('none')
+      // The subtitle stays on the title's row and ends in an ellipsis when it runs out of room.
+      expect(sub.getBoundingClientRect().left).toBeGreaterThan(title.getBoundingClientRect().right)
+      expect(sub.getBoundingClientRect().right).toBeLessThanOrEqual(
+        chip.getBoundingClientRect().left,
+      )
+      // Just above the width where the compact subtitle hides, the title is still whole.
+      await page.viewport(901, 760)
+      await nextFrames(2)
+      whole()
+    },
+  )
+})
+
+describe('rondo-ui touch action buttons in real Chromium', () => {
+  const TOUCH_PX = 44
+  const confirmFooter = (
+    <>
+      <Button variant="secondary" onPress={noop}>
+        Cancel
+      </Button>
+      <Button variant="primary" onPress={noop}>
+        Release hold
+      </Button>
+    </>
+  )
+  const bannerActions = ['Check JD Edwards', 'It posted', 'It did not post'].map((label, index) => (
+    <Button key={label} size="sm" variant={index === 0 ? 'primary' : 'secondary'} onPress={noop}>
+      {label}
+    </Button>
+  ))
+  const cases = {
+    'ModalDialog footer': {
+      node: (
+        <ModalDialog title="Release this hold?" onCancel={noop} footer={confirmFooter}>
+          <p>Release the hold on order 240118?</p>
+        </ModalDialog>
+      ),
+      labels: ['Cancel', 'Release hold'],
+    },
+    'DetailDrawer footer': {
+      node: (
+        <DetailDrawer title="Order 240118" onClose={noop} footer={confirmFooter}>
+          <p>Detail body</p>
+        </DetailDrawer>
+      ),
+      labels: ['Cancel', 'Release hold'],
+    },
+    'Banner actions': {
+      node: (
+        <Banner
+          tone="warning"
+          headline="Release order hold unconfirmed"
+          guidance="JD Edwards did not confirm this update."
+          action={bannerActions}
+        />
+      ),
+      labels: ['Check JD Edwards', 'It posted', 'It did not post'],
+    },
+  } as const
+  type CaseName = keyof typeof cases
+  const names = Object.keys(cases) as CaseName[]
+
+  function actionRects(host: HTMLElement, labels: readonly string[]) {
+    const buttons = labels.map((label) =>
+      [...host.querySelectorAll('button')].find((b) => b.textContent === label)!,
+    )
+    const container = buttons[0]!.parentElement!
+    const style = getComputedStyle(container)
+    const contentWidth =
+      container.clientWidth -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight)
+    return { rects: buttons.map((button) => button.getBoundingClientRect()), contentWidth }
+  }
+
+  function expectStackedFullWidth(host: HTMLElement, name: CaseName) {
+    const { labels } = cases[name]
+    const { rects, contentWidth } = actionRects(host, labels)
+    expect(contentWidth).toBeGreaterThan(200)
+    rects.forEach((rect, index) => {
+      const label = `${name} ${labels[index]}`
+      expect(rect.width, `${label} width`).toBeGreaterThanOrEqual(contentWidth * 0.9)
+      expect(rect.height, `${label} height`).toBeGreaterThanOrEqual(TOUCH_PX)
+      // One button a row, in reading order: the last one sits nearest the thumb.
+      if (index > 0) {
+        expect(rect.top, `${label} row`).toBeGreaterThanOrEqual(rects[index - 1]!.bottom)
+      }
+    })
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth)
+  }
+
+  it.each(names)(
+    '%s buttons each span the row at 44px or taller on a 390px phone',
+    async (name) => {
+      await page.viewport(390, 844)
+      expectStackedFullWidth(await mount(cases[name].node), name)
+      await page.viewport(599, 844)
+      await nextFrames(2)
+      expectStackedFullWidth(document.body, name)
+    },
+  )
+
+  it.each(names)(
+    '%s buttons each span the row inside the touch density scope at 1280px',
+    async (name) => {
+      await page.viewport(1280, 800)
+      const host = await mount(<div mix={hmiDensityScope}>{cases[name].node}</div>)
+      expectStackedFullWidth(host, name)
+    },
+  )
+
+  it.each(names)(
+    '%s buttons keep their own width on one row at 600px and wider outside the touch density scope',
+    async (name) => {
+      await page.viewport(600, 844)
+      const host = await mount(cases[name].node)
+      const { labels } = cases[name]
+      const { rects, contentWidth } = actionRects(host, labels)
+      expect(new Set(rects.map((rect) => rect.top)).size, 'one row').toBe(1)
+      for (const rect of rects) {
+        expect(rect.width).toBeLessThan(contentWidth / 2)
+      }
+    },
+  )
 })

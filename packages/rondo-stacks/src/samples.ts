@@ -532,6 +532,11 @@ export const LINE_STAGING_STACK: StackSpec = {
     lotNumber: '',
     quantity: '',
     lastReply: undefined,
+    recentTransfers: [
+      { lot: 'LOT-2291', item: '220-BIKE-FRAME', from: 'A-01-04', quantity: 24, posted: '06:42' },
+      { lot: 'LOT-2288', item: '230-BRAKE-KIT', from: 'B-02-11', quantity: 18, posted: '06:15' },
+      { lot: 'LOT-2284', item: '240-WHEELSET', from: 'C-04-02', quantity: 12, posted: '05:58' },
+    ],
   },
   initialCard: 'staging',
   cards: [
@@ -539,6 +544,15 @@ export const LINE_STAGING_STACK: StackSpec = {
       id: 'staging',
       title: 'Line 3 staging',
       blocks: [
+        {
+          kind: 'facts',
+          id: 'staging-context',
+          items: [
+            { label: 'Branch / Plant', value: { $state: 'branchPlant' } },
+            { label: 'Destination', value: { $state: 'toLocation' } },
+            { label: 'Writes JD Edwards', value: 'P4113 · F4111' },
+          ],
+        },
         {
           kind: 'form',
           id: 'staging-form',
@@ -605,6 +619,21 @@ export const LINE_STAGING_STACK: StackSpec = {
                 },
               ],
             },
+          ],
+        },
+        {
+          kind: 'table',
+          id: 'recent-transfers',
+          title: 'Recent transfers to Line 3',
+          rowsPath: 'recentTransfers',
+          searchable: false,
+          exportable: false,
+          columns: [
+            { key: 'lot', label: 'Lot' },
+            { key: 'item', label: 'Item' },
+            { key: 'from', label: 'From' },
+            { key: 'quantity', label: 'Quantity', format: 'number' },
+            { key: 'posted', label: 'Posted' },
           ],
         },
       ],

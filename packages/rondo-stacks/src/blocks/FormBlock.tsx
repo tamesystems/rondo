@@ -1153,6 +1153,10 @@ export function renderFormActionRow(
   inlineSaveTrigger?: RemixNode,
 ): RemixNode {
   const editor = callbacks.editor
+  const writeCue = block.actions
+    .filter((button) => button.visible === undefined || evaluatePredicate(button.visible, ctx))
+    .map((button) => callbacks.writeCue?.(button.actions))
+    .find((cue) => cue !== undefined)
   return (
     <div mix={[actionRow, formActionRow]}>
       {block.actions.map((button) =>
@@ -1168,6 +1172,7 @@ export function renderFormActionRow(
           block.validations,
         ),
       )}
+      {writeCue !== undefined ? <p mix={[muted, requiredHint]}>{writeCue}</p> : null}
       {inlineSaveTrigger}
       {editor?.onQuickAddButton ? (
         <span mix={on('click', (event) => event.stopPropagation())}>

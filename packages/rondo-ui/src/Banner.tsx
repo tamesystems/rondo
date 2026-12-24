@@ -95,8 +95,8 @@ const bannerHeadline = css({
 
 const bannerActions = css({
   display: 'flex',
-  // On a row of their own the actions span the banner.
-  flex: '1 1 auto',
+  // On a row of their own the actions span the banner. Touch always gives them that row.
+  flex: `1 1 ${density.actionBasis}`,
   flexWrap: 'wrap',
   alignItems: 'center',
   gap: '8px',
@@ -104,11 +104,17 @@ const bannerActions = css({
   // A label wider than a handheld banner wraps inside its button instead of overflowing the page.
   // Each css() class has its own cascade layer, so only `!important` overrides what the button sets.
   '& > button, & > a': {
+    flexBasis: density.actionBasis,
     maxWidth: '100%',
     minHeight: density.controlHeightSmall,
     height: 'auto !important',
     paddingBlock: '4px !important',
     whiteSpace: 'normal !important',
+  },
+  // Touch: one button a row, each 44px or taller.
+  '@media (max-width: 599px)': {
+    flexBasis: '100%',
+    '& > button, & > a': { flexBasis: '100%', minHeight: '44px' },
   },
 })
 

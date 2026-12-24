@@ -299,6 +299,8 @@ export const density = {
   rowHeight: `var(--e1-row-height, ${tokens['density.rowHeight']})`,
   bodyFontSize: `var(--e1-font-body, ${tokens['density.bodyFontSize']})`,
   checkboxSize: `var(--e1-checkbox-size, ${tokens['density.checkboxSize']})`,
+  /** Flex basis of a footer or banner action: its own width, or a whole row in the touch density scope. */
+  actionBasis: 'var(--e1-action-basis, auto)',
   radiusControl: tokens['radius.md'],
   radiusCard: tokens['radius.xl'],
   radiusBadge: tokens['radius.badge'],
@@ -312,6 +314,7 @@ export const hmiDensityScope = css({
   '--e1-row-height': hmiTokens['density.rowHeight'],
   '--e1-font-body': hmiTokens['density.bodyFontSize'],
   '--e1-checkbox-size': hmiTokens['density.checkboxSize'],
+  '--e1-action-basis': '100%',
   fontSize: `var(--e1-font-body, ${hmiTokens['density.bodyFontSize']})`,
 })
 

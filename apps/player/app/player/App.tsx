@@ -216,11 +216,17 @@ function collectCategoryOptions(
   ]
 }
 
+/** A one-sentence card subtitle reads as a label, without its closing period; longer copy keeps its punctuation. */
+function cardSubtitleCopy(subtitle: string): string {
+  const text = subtitle.trim()
+  return /[.!?…]\s/.test(text) ? text : text.replace(/(?<!\.)\.$/, '')
+}
+
 function catalogCardBody(entry: CatalogStackEntry): RemixNode {
   return (
     <div mix={cardBody}>
       <h2 mix={cardTitle}>{entry.title}</h2>
-      {entry.subtitle ? <p mix={[muted, cardCopy]}>{entry.subtitle}</p> : null}
+      {entry.subtitle ? <p mix={[muted, cardCopy]}>{cardSubtitleCopy(entry.subtitle)}</p> : null}
       {entry.touches ? <p mix={cardTouches}>{entry.touches}</p> : null}
     </div>
   )

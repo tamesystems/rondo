@@ -3,7 +3,7 @@ import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 import { Icon } from './icons.tsx'
 import { isTopOverlayLayer, registerOverlayLayer } from './overlay-stack.ts'
 import { requestRender } from './render.ts'
-import { color, elevation, typeScale, zIndex } from './styles.ts'
+import { color, density, elevation, typeScale, zIndex } from './styles.ts'
 
 export interface DetailDrawerProps {
   title: string
@@ -226,6 +226,10 @@ const drawerFooter = css({
   padding: '12px 16px',
   borderTop: `1px solid ${color.border}`,
   display: 'flex',
+  flexWrap: 'wrap',
   justifyContent: 'flex-end',
   gap: '8px',
+  // Touch: one button a row, in reading order, each 44px or taller.
+  '& > *': { flexBasis: density.actionBasis },
+  '@media (max-width: 599px)': { '& > *': { flexBasis: '100%', minHeight: '44px' } },
 })

@@ -21,7 +21,8 @@ export const actionRow = css({
   gap: '8px',
   alignItems: 'center',
 })
-const TOUCH_VIEWPORT = ':is([data-e1-viewport="handheld"], [data-e1-viewport="hmi"])'
+/** Matches inside a handheld or HMI `StackRenderer`. */
+export const TOUCH_VIEWPORT = ':is([data-e1-viewport="handheld"], [data-e1-viewport="hmi"])'
 /** A form's button row. On a touch viewport every button takes a full row and the hint reads at body size. */
 export const formActionRow = css({
   [`${TOUCH_VIEWPORT} & > button`]: { flex: '1 1 100%' },
@@ -1530,6 +1531,9 @@ export const scanActionGroup = css({
   alignItems: 'center',
   gap: '6px',
   paddingBottom: '2px',
+  // An empty field disables Scan; its border stays 3:1 against the page so the button is still found.
+  // Each css() class has its own cascade layer, so only `!important` overrides what the button sets.
+  '& button:disabled': { borderColor: `${color.borderStrong} !important` },
 })
 export const handheldCardList = css({
   display: 'grid',

@@ -5,7 +5,7 @@ import { page, userEvent } from 'vite-plus/test/browser'
 import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { browseResponse, createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
-import { Button, color } from '@tamesystems/rondo-ui'
+import { Button, PageShell, color, type ThemeMode } from '@tamesystems/rondo-ui'
 
 import {
   HELD_ORDERS_STACK,
@@ -1121,7 +1121,7 @@ describe('Wave R2-3a: 390px handheld layout, recovery clarity and drawer footer 
     )
   })
 
-  it('reconcile banner reads plainly: one sentence, readable inputs, the hint under its checkbox and an outlined retry', async () => {
+  it('reconcile banner reads plainly: one sentence, readable inputs, the hint under its checkbox and a retry outlined only once unlocked', async () => {
     await page.viewport(1280, 800)
     const invoke = vi.fn(async (name: string) =>
       name === 'ORCH_RELEASE_ORDER' ? {} : { status: 'Inconclusive' },
@@ -1167,12 +1167,18 @@ describe('Wave R2-3a: 390px handheld layout, recovery clarity and drawer footer 
       expect(findButton(banner, label).getBoundingClientRect().height, label).toBe(smallHeight)
     }
 
-    // Locked, the retry button fades, so its wrapper keeps a danger outline around it.
+    // Locked, the retry button fades and carries no danger outline: nothing loud around a button that cannot be pressed.
     expect(retryBtn.disabled).toBe(true)
+    expect(getComputedStyle(retryBtn.parentElement!).outlineStyle).toBe('none')
+    // Ticking the verification box unlocks it, and the danger outline arrives with it.
+    await userEvent.click(checkbox)
+    await nextFrames(2)
+    const unlocked = findButton(banner, 'Not posted in JD Edwards — allow retry')
+    expect(unlocked.disabled).toBe(false)
     const probe = document.createElement('span')
     probe.style.color = color.dangerText
     mounted.host.append(probe)
-    const outline = getComputedStyle(retryBtn.parentElement!)
+    const outline = getComputedStyle(unlocked.parentElement!)
     expect(outline.outlineStyle).toBe('solid')
     expect(outline.outlineWidth).toBe('1px')
     expect(outline.outlineColor).toBe(getComputedStyle(probe).color)
@@ -1424,4 +1430,279 @@ describe('Wave R3-2b: drawer tab footer, touch form targets, inline filters and 
       })
     }
   })
+})
+
+/** How many lines the given text takes inside `root`, measured on the text itself. */
+function lineCountOf(root: HTMLElement, text: string): number {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const start = node.textContent?.indexOf(text) ?? -1
+    if (start >= 0) {
+      const range = document.createRange()
+      range.setStart(node, start)
+      range.setEnd(node, start + text.length)
+      return new Set(Array.from(range.getClientRects(), (rect) => Math.round(rect.top))).size
+    }
+  }
+  throw new Error(`Text "${text}" not found in one text node`)
+}
+
+type Rgb = readonly [number, number, number]
+
+function parseRgb(value: string): Rgb {
+  const parts = /^rgba?\(([^)]+)\)$/.exec(value)![1]!.split(',').map(Number)
+  return [parts[0]!, parts[1]!, parts[2]!]
+}
+
+function luminance(rgb: Rgb): number {
+  const [r, g, b] = rgb.map((channel) => {
+    const value = channel / 255
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+}
+
+function contrast(first: Rgb, second: Rgb): number {
+  const [lighter, darker] = [luminance(first), luminance(second)].sort((a, b) => b - a)
+  return (lighter! + 0.05) / (darker! + 0.05)
+}
+
+const HELD_ORDER_ROW = {
+  F4201_DOCO: '240118',
+  F4201_DCTO: 'SO',
+  F4201_HOLD: 'C1',
+  F4201_OTOT: '14850.00',
+}
+
+describe('Wave R4-6: confirm objects, quiet locked retry, tight Activity row, HMI staging panel and scan border in real Chromium', () => {
+  it.each([390, 360])(
+    'keeps each JDE objects entry of the confirmation dialog on one line at %ipx, with the value under its label',
+    async (width) => {
+      await page.viewport(width, 800)
+      const base = makeR2StackSpec()
+      const spec: StackSpec = {
+        ...base,
+        orchestrations: {
+          ...base.orchestrations,
+          releaseOrder: {
+            ...base.orchestrations!['releaseOrder']!,
+            touches: { program: 'P4210', reads: ['F4201'], writes: ['F4201', 'F4211'] },
+          },
+        },
+      }
+      const mounted = mountStack({ spec, viewport: 'handheld' })
+      await nextFrames(2)
+      await userEvent.click(findButton(mounted.host, 'Release Order'))
+      await nextFrames(2)
+
+      const dialog = mounted.host.querySelector<HTMLDialogElement>('dialog')!
+      const objects = dialog.querySelector<HTMLElement>(
+        '[role="group"][aria-label="JD Edwards objects"]',
+      )!
+      expect(objects.textContent).toBe('JDE objectsP4210 · Reads F4201 · Writes F4201, F4211')
+      for (const entry of ['P4210', 'Reads F4201', 'Writes F4201, F4211']) {
+        expect(lineCountOf(objects, entry), `"${entry}" lines at ${width}px`).toBe(1)
+      }
+      // The value does not fit beside its label on a phone, so it starts on the line below it.
+      const label = Array.from(objects.querySelectorAll('span')).find(
+        (el) => el.textContent === 'JDE objects',
+      )!
+      const value = objects.querySelector('strong')!
+      expect(value.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        label.getBoundingClientRect().bottom,
+      )
+      expect(value.getBoundingClientRect().left).toBe(label.getBoundingClientRect().left)
+      expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth)
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth)
+    },
+  )
+
+  it('stacks the handheld reconcile banner buttons one a row at full width, each 44px or taller', async () => {
+    await page.viewport(390, 844)
+    const invoke = vi.fn(async (name: string) =>
+      name === 'ORCH_RELEASE_ORDER' ? {} : { status: 'Inconclusive' },
+    )
+    const mounted = mountStack({
+      spec: makeR2StackSpec(),
+      viewport: 'handheld',
+      enterpriseOne: { user: { userId: 'OP_STACKED', environment: 'JDV920' }, client: { invoke } },
+    })
+    await nextFrames(2)
+    const banner = await releaseUntilReconcile(mounted.host, 'Release Order')
+    const labels = [
+      'Check JD Edwards',
+      'Confirmed in JD Edwards — continue',
+      'Not posted in JD Edwards — allow retry',
+      'Copy details for support',
+    ]
+    const rects = labels.map((label) => findButton(banner, label).getBoundingClientRect())
+    const row = findButton(banner, 'Check JD Edwards').parentElement!
+    expect(row.clientWidth).toBeGreaterThan(280)
+    rects.forEach((rect, index) => {
+      expect(rect.width, `${labels[index]} width`).toBeGreaterThanOrEqual(row.clientWidth * 0.9)
+      expect(rect.height, `${labels[index]} height`).toBeGreaterThanOrEqual(TOUCH_TARGET_PX)
+      if (index > 0) {
+        expect(rect.top, `${labels[index]} row`).toBeGreaterThanOrEqual(rects[index - 1]!.bottom)
+      }
+    })
+    expectNoHorizontalOverflow(banner, 'handheld reconcile buttons')
+  })
+
+  it.each([
+    ['under a tab strip it cannot fit beside', HELD_ORDERS_STACK],
+    [
+      'alone above a single card with no description',
+      {
+        ...LOT_TRANSFER_STACK,
+        orchestrations: {
+          ...LOT_TRANSFER_STACK.orchestrations,
+          listLots: {
+            name: 'ORCH_LIST_LOTS',
+            label: 'List lots',
+            mode: 'query',
+            inputFormat: 'inputs',
+          },
+        },
+        cards: [
+          {
+            ...LOT_TRANSFER_STACK.cards[0]!,
+            onEnter: [{ type: 'callOrchestration', binding: 'listLots', inputs: {} }],
+          },
+        ],
+      },
+    ],
+  ] as const satisfies readonly (readonly [string, StackSpec])[])(
+    'gives the handheld Activity button %s no more than its own 44px of height',
+    async (_name, spec) => {
+      await page.viewport(390, 844)
+      const { client } = createFakeOrchestrationClient(() =>
+        browseResponse('fs_DATABROWSE_F4201', [HELD_ORDER_ROW]),
+      )
+      const mounted = mountStack({
+        spec,
+        viewport: 'handheld',
+        enterpriseOne: { user: { userId: 'OP_ACTIVITY', environment: 'JDV920' }, client },
+      })
+      await waitUntil(() => mounted.host.textContent?.includes('Activity (1)') === true)
+      await nextFrames(2)
+
+      const root = mounted.host.querySelector<HTMLElement>('[data-e1-viewport="handheld"]')!
+      const activity = findButton(root, 'Activity (1)')
+      // The card's blocks follow the row of tabs and utilities.
+      const firstBlock = activity.closest('[data-e1-viewport] > *')!.nextElementSibling!
+      const tabs = root.querySelector<HTMLElement>('[role="tablist"][aria-label="App sections"]')
+      // What sits above the Activity row: the tab strip, or the top of the app.
+      const above = tabs ? tabs.getBoundingClientRect().bottom : root.getBoundingClientRect().top
+      expect(activity.getBoundingClientRect().height).toBeGreaterThanOrEqual(TOUCH_TARGET_PX)
+      expect(firstBlock.getBoundingClientRect().top - above).toBeLessThanOrEqual(TOUCH_TARGET_PX)
+      // The button still clears the block below it.
+      expect(activity.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        firstBlock.getBoundingClientRect().top,
+      )
+      expectNoHorizontalOverflow(root, 'handheld activity row')
+    },
+  )
+
+  it('fills at least 65% of a 1280x800 HMI panel with the Line 3 staging context strip, form, write cue and recent transfers', async () => {
+    await page.viewport(1280, 800)
+    const mounted = mountStack({ spec: LINE_STAGING_STACK, viewport: 'hmi' })
+    await nextFrames(3)
+    const root = mounted.host.querySelector<HTMLElement>('[data-e1-viewport="hmi"]')!
+
+    // The context strip says where the lot goes and what the screen writes.
+    const facts = Array.from(root.querySelectorAll('dt'), (dt) => [
+      dt.textContent,
+      dt.nextElementSibling?.textContent,
+    ])
+    expect(facts).toEqual([
+      ['Branch / Plant', 'M30'],
+      ['Destination', 'LINE-3'],
+      ['Writes JD Edwards', 'P4113 · F4111'],
+    ])
+
+    // The write cue sits with the button it describes, at the panel's body size.
+    const post = findButton(root, 'Post transfer')
+    const cue = Array.from(post.parentElement!.querySelectorAll('p')).find(
+      (el) => el.textContent === 'Writes F4111 · you confirm',
+    )!
+    expect(cue).not.toBeUndefined()
+    expect(fontPx(cue)).toBeGreaterThanOrEqual(16)
+    expect(cue.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      post.getBoundingClientRect().bottom,
+    )
+    expect(post.getBoundingClientRect().width).toBeCloseTo(post.parentElement!.clientWidth, 0)
+
+    // Three staged lots are on screen before the operator does anything.
+    const table = root.querySelector<HTMLElement>('table')!
+    expect(root.textContent).toContain('Recent transfers to Line 3')
+    const rows = Array.from(table.querySelectorAll('tbody tr'))
+    expect(rows).toHaveLength(3)
+    for (const row of rows) {
+      expect(row.textContent).toMatch(/LOT-\d{4}/)
+      expectInsideViewport(row.getBoundingClientRect(), row.textContent ?? 'row')
+    }
+
+    // Content covers 65% or more of the panel and still fits it without scrolling.
+    const used = root.getBoundingClientRect().bottom
+    expect(used / window.innerHeight).toBeGreaterThanOrEqual(0.65)
+    expect(used).toBeLessThanOrEqual(window.innerHeight)
+    expectNoHorizontalOverflow(root, 'hmi staging panel')
+  })
+
+  it.each([
+    [360, 'light'],
+    [390, 'light'],
+    [390, 'dark'],
+    [390, 'high-contrast'],
+  ] as const satisfies readonly (readonly [number, ThemeMode])[])(
+    'draws the handheld Scan button border at 3:1 or better against the page at %ipx, empty or filled (%s theme)',
+    async (width, theme) => {
+      await page.viewport(width, 800)
+      document.body.style.margin = '0'
+      const host = document.createElement('div')
+      document.body.append(host)
+      const { client } = createFakeOrchestrationClient(() => ({ jde__status: 'SUCCESS' }))
+      const root = createRoot(host)
+      cleanups.push(() => {
+        root.dispose()
+        host.remove()
+      })
+      root.render(
+        <PageShell compact theme={theme} header={null}>
+          <StackRenderer
+            effectMode="live"
+            spec={LOT_TRANSFER_STACK}
+            viewport="handheld"
+            runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
+            enterpriseOne={{ user: { userId: 'OP_SCAN', environment: 'JDV920' }, client }}
+          />
+        </PageShell>,
+      )
+      root.flush()
+      await nextFrames(3)
+
+      const pageRgb = parseRgb(getComputedStyle(host.firstElementChild!).backgroundColor)
+      const input = host.querySelector<HTMLInputElement>('#lot')!
+      const scan = findButton(input.closest('div[class]')!.parentElement!.parentElement!, 'Scan')
+      const borderContrast = () => {
+        const style = getComputedStyle(scan)
+        expect(style.borderTopStyle).toBe('solid')
+        expect(Number.parseFloat(style.borderTopWidth)).toBeGreaterThanOrEqual(1)
+        const opacity = Number(style.opacity)
+        const border = parseRgb(style.borderTopColor)
+        // As painted: the border is faded by the button's opacity over the page behind it.
+        const painted = border.map(
+          (channel, index) => channel * opacity + pageRgb[index]! * (1 - opacity),
+        ) as unknown as Rgb
+        return contrast(painted, pageRgb)
+      }
+      expect(scan.disabled).toBe(true)
+      expect(borderContrast(), 'empty field').toBeGreaterThanOrEqual(3)
+      await userEvent.fill(input, 'LOT-2291')
+      await nextFrames(2)
+      expect(scan.disabled).toBe(false)
+      expect(borderContrast(), 'filled field').toBeGreaterThanOrEqual(3)
+      expect(scan.getBoundingClientRect().height).toBeGreaterThanOrEqual(TOUCH_TARGET_PX)
+    },
+  )
 })

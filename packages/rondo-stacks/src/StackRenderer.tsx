@@ -27,6 +27,7 @@ import {
   density,
 } from '@tamesystems/rondo-ui'
 
+import { TOUCH_VIEWPORT } from './blocks/block-styles.ts'
 import {
   isVisible,
   makeDensePreviewRows,
@@ -329,9 +330,10 @@ function renderStepperFooter(
   )
 }
 
-function formatBindingTouches(touches: BindingTouchesSpec | undefined): string {
+/** The program, tables read and tables written, one entry each: `P4210`, `Reads F4201`, `Writes F4201, F4211`. */
+function listBindingTouches(touches: BindingTouchesSpec | undefined): readonly string[] {
   if (touches === undefined) {
-    return ''
+    return []
   }
   const parts: string[] = []
   const program = touches.program?.trim()
@@ -346,7 +348,7 @@ function formatBindingTouches(touches: BindingTouchesSpec | undefined): string {
   if (writes.length > 0) {
     parts.push(`Writes ${writes.join(', ')}`)
   }
-  return parts.join(' · ')
+  return parts
 }
 
 function buildInputFieldLookup(
@@ -426,7 +428,7 @@ function renderConfirmModal(
   // A sign-in with no role names the first effective role, and how many more the user holds.
   const [firstRole, ...moreRoles] = ctx.roles ?? []
   const loadedRole = moreRoles.length > 0 ? `${firstRole} +${moreRoles.length}` : firstRole
-  const touchesSummary = formatBindingTouches(pending.touches)
+  const touches = listBindingTouches(pending.touches)
   return (
     <ModalDialog
       title={pending.title}
@@ -448,9 +450,18 @@ function renderConfirmModal(
         {renderContextMetaItem('User', userId.trim())}
         {renderContextMetaItem('Role', role?.trim() || (loadedRole ?? ''))}
       </div>
-      {touchesSummary !== '' ? (
+      {touches.length > 0 ? (
         <div role="group" aria-label="JD Edwards objects" mix={confirmTouchesRow}>
-          {renderContextMetaItem('JDE objects', touchesSummary)}
+          <span mix={operatingContextLabel}>JDE objects</span>
+          <strong mix={operatingContextValue}>
+            {touches.map((entry, index) =>
+              index < touches.length - 1 ? (
+                [<span mix={confirmTouchesEntry}>{`${entry} ·`}</span>, ' ']
+              ) : (
+                <span mix={confirmTouchesEntry}>{entry}</span>
+              ),
+            )}
+          </strong>
         </div>
       ) : null}
       {renderConfirmFacts(spec, pending)}
@@ -1182,7 +1193,7 @@ function renderPendingReconcileVerdictButtons(options: {
       >
         {`Confirmed in ${target} — continue`}
       </Button>
-      <span mix={retryOutline}>
+      <span mix={[retryWrap, canContinue ? retryOutline : undefined]}>
         <Button
           size="sm"
           variant="danger"
@@ -1274,7 +1285,7 @@ function renderPendingReconcileBanner(options: {
           )}
         </div>
       ) : null}
-      <div mix={summaryActions}>
+      <div mix={[summaryActions, reconcileActions]}>
         {!flags.isQuarantined ? (
           <Button size="sm" variant="primary" disabled={flags.checking} onPress={onCheck}>
             {flags.checking ? `Checking ${target}…` : `Check ${target}`}
@@ -1310,13 +1321,16 @@ const reconcileControls = css({
   },
 })
 const attestHint = css({ fontSize: typeScale.xs })
-/** Keeps the danger cue around the retry button while it is disabled and faded. */
-const retryOutline = css({
+/** In the touch density scope each reconcile button takes a row of its own. */
+const reconcileActions = css({ '& > *': { flexBasis: density.actionBasis } })
+const retryWrap = css({
   display: 'inline-flex',
   maxWidth: '100%',
   borderRadius: density.radiusControl,
-  outline: `1px solid ${color.dangerText}`,
+  '& > button': { flex: '1 1 auto' },
 })
+/** The danger cue around the retry button once it can be pressed; a locked one stays quiet. */
+const retryOutline = css({ outline: `1px solid ${color.dangerText}` })
 
 const reconcileAttestRow = css({
   display: 'grid',
@@ -1905,6 +1919,20 @@ function blockHasLoadError(session: StackSession, editor: StackCanvasEditor | un
   return notice?.status === 'failure' || isAttachmentLoadErrorNotice(notice)
 }
 
+/** What a confirmed write tells an HMI operator beside its button: `Writes F4111 · you confirm`. */
+function formatWriteCue(spec: StackSpec, actions: readonly StackAction[]): string | undefined {
+  for (const action of actions) {
+    const writes =
+      action.type === 'callOrchestration' && action.confirm === true
+        ? (spec.orchestrations?.[action.binding]?.touches?.writes ?? [])
+        : []
+    if (writes.length > 0) {
+      return `Writes ${writes.join(', ')} · you confirm`
+    }
+  }
+  return undefined
+}
+
 function createBlockCallbacks(
   session: StackSession,
   spec: StackSpec,
@@ -1925,6 +1953,8 @@ function createBlockCallbacks(
     hasLoadError: blockHasLoadError(session, editor),
     isWrite,
     isWriteLocked: (actions: readonly StackAction[]) => reconcilePending && isWrite(actions),
+    writeCue: (actions: readonly StackAction[]) =>
+      viewport === 'hmi' ? formatWriteCue(spec, actions) : undefined,
     specId: spec.meta.id,
     cardId,
     approvals: session.activeApprovals,
@@ -3232,6 +3262,7 @@ const chromeTopRow = css({
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '8px',
+  [`${TOUCH_VIEWPORT} &`]: { rowGap: 0 },
   '@media print': { display: 'none' },
 })
 const utilityBar = css({
@@ -3240,6 +3271,8 @@ const utilityBar = css({
   alignItems: 'center',
   gap: '6px',
   marginLeft: 'auto',
+  // A 44px touch button on a row of its own lends its inner padding to the gaps around it.
+  [`${TOUCH_VIEWPORT} &`]: { marginBlock: '-6px' },
 })
 const refreshPill = css({
   display: 'inline-flex',
@@ -3319,13 +3352,17 @@ const cardTabActive = css({
 })
 const cardDesc = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 })
 const blockList = css({ display: 'grid', gap: '12px', minWidth: 0 })
+/** The objects value moves under its label when it does not fit beside it, and breaks only between entries. */
 const confirmTouchesRow = css({
   marginTop: '6px',
   display: 'flex',
   flexWrap: 'wrap',
-  alignItems: 'center',
-  gap: '6px 12px',
+  alignItems: 'baseline',
+  gap: '2px 6px',
+  fontSize: typeScale.xs,
+  color: color.text,
 })
+const confirmTouchesEntry = css({ whiteSpace: 'nowrap' })
 const confirmFactsGrid = css({
   margin: '10px 0',
   padding: '8px 12px',

@@ -251,4 +251,7 @@ const dialogFooter = css({
   padding: '12px 24px 18px',
   borderTop: `1px solid ${color.border}`,
   background: color.surface,
+  // Touch: one button a row, in reading order, each 44px or taller.
+  '& > *': { flexBasis: density.actionBasis },
+  '@media (max-width: 599px)': { '& > *': { flexBasis: '100%', minHeight: '44px' } },
 })

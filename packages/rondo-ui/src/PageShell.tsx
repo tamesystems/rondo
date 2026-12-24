@@ -310,7 +310,10 @@ const headerSub = css({
   color: color.headerMuted,
 })
 
+/** Beside a compact title the subtitle takes all the shrinking, so the title is cut only once it is gone. */
 const headerSubCompact = css({
+  flex: '0 999999 auto',
+  minWidth: 0,
   fontSize: typeScale.xs,
   whiteSpace: 'nowrap',
   overflow: 'hidden',

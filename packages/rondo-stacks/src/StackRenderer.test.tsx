@@ -11,6 +11,8 @@ import {
   LOT_TRANSFER_STACK,
   StackRenderer,
   StackSession,
+  type BindingTouchesSpec,
+  type PredicateExpr,
   type StackSpec,
 } from './index.ts'
 import { createStackMutationJournalStore } from './mutation-checkpoint-journal.ts'
@@ -1384,6 +1386,78 @@ describe('StackRenderer recovery copy and sample apps (Wave R3-2b)', () => {
     )
     expect(container.textContent).not.toContain('support bundle')
     root.dispose()
+  })
+
+  it('names the tables a confirmed write touches beside its button, on an HMI panel only', () => {
+    const cueOf = (spec: StackSpec, viewport: 'hmi' | 'handheld' | 'desktop') => {
+      const container = document.createElement('div')
+      document.body.append(container)
+      const { client } = createFakeOrchestrationClient(() => ({}))
+      const root = createRoot(container)
+      root.render(
+        <StackRenderer
+          effectMode="live"
+          spec={spec}
+          viewport={viewport}
+          runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
+          enterpriseOne={{ client, user: { userId: 'JDOE', environment: 'JDV920' } }}
+        />,
+      )
+      root.flush()
+      const cue = [...container.querySelectorAll('p')].find((p) =>
+        p.textContent?.startsWith('Writes '),
+      )?.textContent
+      root.dispose()
+      container.remove()
+      return cue
+    }
+    const binding = LINE_STAGING_STACK.orchestrations['postTransfer']!
+    const card = LINE_STAGING_STACK.cards[0]!
+    /** The sample with its `Post transfer` button or its `postTransfer` service changed. */
+    const variant = (change: {
+      readonly touches?: BindingTouchesSpec
+      readonly confirm?: boolean
+      readonly visible?: PredicateExpr
+    }): StackSpec => ({
+      ...LINE_STAGING_STACK,
+      orchestrations: {
+        postTransfer: { ...binding, touches: change.touches ?? binding.touches },
+      },
+      cards: [
+        {
+          ...card,
+          blocks: card.blocks.map((block) =>
+            block.kind === 'form'
+              ? {
+                  ...block,
+                  actions: block.actions.map((button) => ({
+                    ...button,
+                    visible: change.visible,
+                    actions: button.actions.map((action) =>
+                      action.type === 'callOrchestration'
+                        ? { ...action, confirm: change.confirm ?? action.confirm }
+                        : action,
+                    ),
+                  })),
+                }
+              : block,
+          ),
+        },
+      ],
+    })
+
+    expect(cueOf(LINE_STAGING_STACK, 'hmi')).toBe('Writes F4111 · you confirm')
+    expect(cueOf(LINE_STAGING_STACK, 'handheld')).toBeUndefined()
+    expect(cueOf(LINE_STAGING_STACK, 'desktop')).toBeUndefined()
+    expect(
+      cueOf(variant({ touches: { program: 'P4113', writes: ['F4111', 'F41021'] } }), 'hmi'),
+    ).toBe('Writes F4111, F41021 · you confirm')
+    // No cue without a confirmation step, without declared tables, or for a button that is not shown.
+    expect(cueOf(variant({ confirm: false }), 'hmi')).toBeUndefined()
+    expect(cueOf(variant({ touches: { program: 'P4113' } }), 'hmi')).toBeUndefined()
+    expect(
+      cueOf(variant({ visible: { op: 'nonEmpty', value: { $state: 'lotNumber' } } }), 'hmi'),
+    ).toBeUndefined()
   })
 
   it('shows the line status once on the HMI sample and declares what both transfer samples write', () => {
