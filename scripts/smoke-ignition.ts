@@ -431,7 +431,7 @@ async function runScenario() {
   await until(
     () =>
       document.body.innerText.includes('Confirm "Complete Work Order" in JD Edwards before continuing') &&
-      document.body.innerText.includes('Verified absent in JD Edwards'),
+      document.body.innerText.includes('Not posted in JD Edwards — allow retry'),
     'unconfirmed reconcile notice',
   );
   report.failureReconcileShown = true;
@@ -442,13 +442,13 @@ async function runScenario() {
   await until(
     () =>
       document.body.innerText.includes('Confirm "Complete Work Order" in JD Edwards before continuing') &&
-      document.body.innerText.includes('Verified absent in JD Edwards'),
+      document.body.innerText.includes('Not posted in JD Edwards — allow retry'),
     'rehydrated checkpoint notice after reload',
   );
   report.survivedReloadReconcile = true;
 
   // 5. Acknowledge reconcile (requires attestation checkbox first), switch AIS to 200 -> verify success + onMutationSuccess + writeTag
-  const ackBtn = await until(() => findBtn('Verified absent in JD Edwards'), 'acknowledge reconcile button');
+  const ackBtn = await until(() => findBtn('Not posted in JD Edwards — allow retry'), 'acknowledge reconcile button');
   if (!ackBtn.disabled) {
     throw new Error('Expected reconcile continue button to stay disabled until operator attests.');
   }
@@ -458,12 +458,12 @@ async function runScenario() {
   );
   attestBox.click();
   await until(() => {
-    const b = findBtn('Verified absent in JD Edwards');
+    const b = findBtn('Not posted in JD Edwards — allow retry');
     return b && !b.disabled ? b : null;
   }, 'enabled acknowledge reconcile button after attestation');
-  findBtn('Verified absent in JD Edwards').click();
+  findBtn('Not posted in JD Edwards — allow retry').click();
   await until(
-    () => !document.body.innerText.includes('Verified absent in JD Edwards'),
+    () => !document.body.innerText.includes('Not posted in JD Edwards — allow retry'),
     'reconcile notice dismissed',
   );
   await fetch('/control/mode', { method: 'POST', body: JSON.stringify({ mode: 'success' }) });
