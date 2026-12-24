@@ -301,7 +301,7 @@ describe('op2-a1b-workflow-editor-ui', () => {
     )
     const target = container.querySelector<HTMLElement>('[data-editor-band="target"]')!
     expect(findControlByLabel<HTMLInputElement>(target, 'Status')?.value).toBe('Active')
-    expect(target.textContent).toContain('Read-only here · saved back unchanged')
+    expect(target.textContent).toContain("Can't be changed in Rondo. Saved to JD Edwards as it is.")
   })
 
   it.each(['Active', 'Inactive'])('hides Create workflow for an %s workflow', (status) => {
@@ -311,20 +311,23 @@ describe('op2-a1b-workflow-editor-ui', () => {
     expect(findButton(container, 'Create workflow')).toBeUndefined()
   })
 
-  it('uses the destructive button style for Deactivate workflow', () => {
+  it('uses the calm secondary button style for Deactivate workflow', () => {
     const { container } = mount(
       <>
         <WorkflowHarness
           initial={{ processName: 'K0801', version: '1', status: 'Active', tasks: [] }}
         />
+        <Button variant="secondary" size="sm" disabled>
+          Secondary reference
+        </Button>
         <Button variant="danger" size="sm" disabled>
           Danger reference
         </Button>
       </>,
     )
-    expect(findButton(container, 'Deactivate workflow')?.className).toBe(
-      findButton(container, 'Danger reference')!.className,
-    )
+    const deactivate = findButton(container, 'Deactivate workflow')
+    expect(deactivate?.className).toBe(findButton(container, 'Secondary reference')!.className)
+    expect(deactivate?.className).not.toBe(findButton(container, 'Danger reference')!.className)
   })
 
   it('AT1: emits minimal WirePatches for native & aliased fields and all 7 task variants, keeps unknown task variant read-only, and lists unknown keys in KeptAsSavedSection', async () => {
@@ -444,7 +447,9 @@ describe('op2-a1b-workflow-editor-ui', () => {
     const unknownEditor = workBand.querySelector<HTMLElement>('[data-unknown-task-notice]')
     expect(unknownEditor).not.toBeNull()
     expect(workBand.textContent).toContain('customSignalGate')
-    expect(workBand.textContent).toContain('Read-only here · saved back unchanged')
+    expect(workBand.textContent).toContain(
+      "Can't be changed in Rondo. Saved to JD Edwards as it is.",
+    )
     expect(unknownEditor!.querySelectorAll('input, textarea, select')).toHaveLength(0)
     expect(emitted).toHaveLength(patchCountBeforeUnknown)
     expect(readWirePath(emitted.at(-1)!.next, ['tasks', 7]).value).toEqual({
@@ -458,7 +463,7 @@ describe('op2-a1b-workflow-editor-ui', () => {
 
     // Extra unknown root wire keys appear read-only in KeptAsSavedSection and stay untouched
     const kept = container.querySelector<HTMLElement>(
-      '[aria-label="Read-only here · saved back unchanged"]',
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
     )
     expect(kept).not.toBeNull()
     kept!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
@@ -547,7 +552,7 @@ describe('op2-a1b-workflow-editor-ui', () => {
     expect(opened).toEqual([items[1]])
   })
 
-  it('AT3: renders aligned coordinates, transition edges, orphan warning in Graph alignment mode, and emits patchWorkflowGraphAlignment on Align graph layout', async () => {
+  it('AT3: renders aligned coordinates, transition edges, orphan warning in Diagram layout mode, and emits patchWorkflowGraphAlignment on Align graph layout', async () => {
     const initial = unalignedGraphSnapshot()
     const expectedPatches = patchWorkflowGraphAlignment(initial)
     expect(expectedPatches.length).toBeGreaterThan(0)
@@ -561,7 +566,7 @@ describe('op2-a1b-workflow-editor-ui', () => {
       />,
     )
 
-    const graphBtn = findButton(container, 'Graph alignment')
+    const graphBtn = findButton(container, 'Diagram layout')
     expect(graphBtn).toBeDefined()
     graphBtn!.click()
     await settle()

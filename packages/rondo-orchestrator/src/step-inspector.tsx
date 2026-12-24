@@ -28,7 +28,7 @@ export const STEP_OPTIONS: readonly P.InspectorOption[] = [
   'name|Step|Step name|name|step name',
   'component|Step|Component|omwObjectName|UDO;udoName;object ID;Open component;Repeat while this rule is true',
   'about|Step|About this component|description|component description',
-  'mappings|Mappings|Mappings|transformations|input mappings;From;To;wire view',
+  'mappings|Mappings|Mappings|transformations|input mappings;From;To;visual map',
   "iterate-over|Run behavior|Repeat for each row in|iterateOver|iterate over;repeat;array;dataset;loop;Repeats per row|Runs this step once per row. The row's fields appear under Current row in Mappings",
   "fire-and-forget|Run behavior|Don't wait for this step to finish|fireAndForget|fire and forget;async;Doesn't wait|The orchestration moves on immediately. Later steps and End can't use this step's values",
   "include-raw-output|Run behavior|Return the raw response|includeRawOutput|raw output;Raw response|Adds this step's full, unshaped response to the outputs",

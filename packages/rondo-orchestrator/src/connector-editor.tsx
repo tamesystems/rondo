@@ -1,6 +1,6 @@
 import { css, ref, type Handle, type RemixNode as RN } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
-import { READ_ONLY_SAVED_NOTICE } from './KeptAsSavedSection.tsx'
+import { renderLockedNotice } from './KeptAsSavedSection.tsx'
 import * as P from './component-editor-primitives.tsx'
 import * as M from './connector-editor-model.ts'
 import * as R from './connector-rest-sections.tsx'
@@ -112,11 +112,12 @@ const fSw = (c: Ctx, k: keyof M.ConnectorEditorView, label: S) => {
 const segBox = <X extends S>(
   a: [S, X, readonly (readonly [X, S])[], B, S],
   onChange: (v: X) => void,
+  locked?: RN,
 ) => {
   const [l, value, spec, disabled, hint] = a
   const options = spec.map(([value, label]) => ({ value, label, disabled }))
   const el = <Seg {...{ role: 'group' as const, ariaLabel: l, value, options, onChange }} />
-  return box(gap4Css, <span mix={lblCss}>{l}</span>, el, sub(hint))
+  return box(gap4Css, <span mix={lblCss}>{l}</span>, el, sub(hint), locked)
 }
 function listOf(c: Ctx, k: LK): RN {
   const [id, emptyText, addLabel, removeLabel, noun] = LISTS[k]
@@ -213,19 +214,19 @@ function targetBand(c: Ctx, runTest: () => void): RN {
   const onChange = (x: S) => em(M.patchConnectorConnection(raw, x))
   const lfP = { id: 'conn-target-connection', label: 'Connection', value: v.connectionName }
   const lf = <Lf key="c" {...lfP} {...{ options, disabled, onSearch, onChange }} />
-  const sec = box(swPadCss, fSw(c, 'useConnectionSecurity', 'Use connection sign-in'))
+  const row = box(actRowCss, fSw(c, 'useConnectionSecurity', 'Use connection sign-in'), btn)
   const status = feedback ? box(targetFeedbackCss, feedback) : null
   return P.renderEditorTargetBand({
     ariaLabel: 'Connector target',
-    children: [lf, sec, box(swPadCss, btn), status],
+    children: [lf, row, status],
   })
 }
 function modeBarOf(c: Ctx): RN {
   const { p, raw, v, ro, em, st } = c
-  const dis = ro || !v.editableFlags.connectionType
-  const kept = !v.editableFlags.connectionType ? ` · ${READ_ONLY_SAVED_NOTICE}` : ''
-  const L = M.CONNECTOR_MODE_LABELS
-  const mk = (m: Mode) => ({ value: m, label: L[m], disabled: dis, hint: `${HINTS[m]}${kept}` })
+  const locked = !v.editableFlags.connectionType
+  const [dis, L] = [ro || locked, M.CONNECTOR_MODE_LABELS]
+  const mk = (m: Mode) => ({ value: m, label: L[m], disabled: dis, hint: HINTS[m] })
+  const trailing = locked ? renderLockedNotice('Connection type') : undefined
   const apply = (next: Mode) => {
     const plan = M.planConnectorModeSwitch(raw, next)
     st.upd(() => (st.pend = plan.needsConfirmation ? next : undefined))
@@ -233,7 +234,8 @@ function modeBarOf(c: Ctx): RN {
   }
   const onChange = (next: Mode) => (dis || next === v.mode ? undefined : apply(next))
   const compactSelect = p.compactSelect ?? st.narrow
-  const p1 = { id: 'conn-mode', ariaLabel: 'This connector calls', fullWidth: true, compactSelect }
+  const p0 = { id: 'conn-mode', ariaLabel: 'This connector calls', fullWidth: true }
+  const p1 = { ...p0, compactSelect, trailing }
   const p2 = { activeValue: v.mode, options: (Object.keys(L) as Mode[]).map(mk), onChange }
   return P.renderEditorModeBar<Mode>({ ...p1, ...p2 })
 }
@@ -242,8 +244,12 @@ function orchMode(c: Ctx): RN {
   const [epDis, isNtf] = [ro || !v.editableFlags.endpointType, v.isNotification]
   const [cVal, tLbl, cNoun] = isNtf ? O1 : O0
   const opts0 = (isNtf ? p.notificationOptions : p.orchestrationOptions) ?? []
-  const callH = `Call ${cNoun}${!v.editableFlags.endpointType ? ` · ${READ_ONLY_SAVED_NOTICE}` : ''}`
-  const callBox = segBox(['Call', cVal, CALL_OPTIONS, epDis, callH], () => undefined)
+  const callLock = v.editableFlags.endpointType ? null : renderLockedNotice('Call type')
+  const callBox = segBox(
+    ['Call', cVal, CALL_OPTIONS, epDis, `Call ${cNoun}`],
+    () => undefined,
+    callLock,
+  )
   const stg = p.onSearchTargets
   const onSearch = stg ? (q: S) => stg(cVal, q) : undefined
   const t1 = { id: 'conn-orch-target', label: tLbl, value: v.endpointOMWObjectName }
@@ -370,7 +376,9 @@ const [q720, b1] = ['@container (max-width: 720px)', `1px solid ${C.border}`] as
 const col = (gap: S) => css({ ...g1, gap })
 const gd = (t: S, gap: S) => ({ ...g1, gridTemplateColumns: t, alignItems: 'start', gap })
 const [min0Css, col12Css, col8Css] = [css({ minWidth: 0 }), col('12px'), col('8px')]
-const [gap4Css, swPadCss] = [col('4px'), css({ paddingTop: '20px' })]
+const gap4Css = col('4px')
+const actRow = { display: 'flex', flexWrap: 'wrap', alignItems: 'end', alignSelf: 'end' } as const
+const actRowCss = css({ ...actRow, gap: '8px 16px', minWidth: 0 })
 const targetFeedbackCss = css({ gridColumn: '1 / -1', minWidth: 0 })
 const gridCss = css(gd('repeat(auto-fit, minmax(180px, 1fr))', '8px'))
 const split2Css = css({ ...gd('repeat(2, minmax(0, 1fr))', '16px'), [q720]: g1 })

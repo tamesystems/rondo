@@ -297,7 +297,7 @@ describe('op1-b6b-1-message-editor', () => {
 
     // Band 5 renders KeptAsSavedSection with unverified/extra keys
     const keptBand = container.querySelector<HTMLElement>(
-      '[aria-label="Read-only here · saved back unchanged"]',
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
     )
     expect(keptBand).not.toBeNull()
 

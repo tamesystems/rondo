@@ -577,7 +577,9 @@ describe('op1-c1b-report-editor', () => {
       { op: 'set', path: ['serviceRequestSteps', 0, 'overwriteFile'], value: true },
     ])
     expect(
-      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+      container.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
     ).not.toBeNull()
 
     // Mode switch from Run (fireAndForget: true) -> Download opens confirmation ModalDialog
@@ -749,7 +751,9 @@ describe('op1-c1b-report-editor', () => {
     const visibleBefore = container.textContent ?? ''
     expect(visibleBefore).not.toMatch(/\b0 (?:values?|copies|copy|languages?)\b|\(0\)/i)
     expect(
-      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+      container.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
     ).toBeNull()
 
     // Mode buttons disabled

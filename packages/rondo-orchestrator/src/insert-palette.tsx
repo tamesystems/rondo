@@ -17,11 +17,17 @@ export interface InsertPaletteProps {
   readonly onClose: () => void
 }
 
-const EFFECTS: Partial<Record<IR.OrchestrationStepType, 'Writes' | 'Reads'>> = {
+type Effect = 'Writes' | 'May write' | 'Reads' | 'Runs a UBE' | 'Calls out'
+const EFFECTS: Partial<Record<IR.OrchestrationStepType, Effect>> = {
   FormRequest: 'Writes',
   DataRequest: 'Reads',
+  Report: 'Runs a UBE',
   Attachment: 'Writes',
   Watchlist: 'Reads',
+  Connector: 'Calls out',
+  Orchestration: 'May write',
+  Custom: 'May write',
+  LogicExtension: 'May write',
   CrossReference: 'Reads',
   WhiteList: 'Reads',
   Message: 'Writes',
@@ -69,6 +75,13 @@ export const INSERT_PALETTE_ENTRIES = SPECS.map((row) => {
 export type InsertPaletteEntry = (typeof INSERT_PALETTE_ENTRIES)[number]
 
 const { color: C, density: D, elevation: E, Icon, TextInput, typeScale: T, zIndex: Z } = UI
+/** A step that changes data, or may, carries a warning badge. A read stays a quiet pill. */
+function renderEffect(effect: Effect | undefined) {
+  if (effect === 'Writes' || effect === 'May write') {
+    return <UI.StatusBadge tone="warning" icon="alert" label={effect} />
+  }
+  return effect ? <span mix={effectCss}>{effect}</span> : null
+}
 const renderOption = (e: InsertPaletteEntry) => (
   <span mix={rowCss}>
     <span mix={[ic1, ic2]}>
@@ -77,7 +90,7 @@ const renderOption = (e: InsertPaletteEntry) => (
     <span mix={txtCss}>
       <span mix={labelRowCss}>
         <span mix={lblCss}>{e.label}</span>
-        {EFFECTS[e.stepKind] ? <span mix={effectCss}>{EFFECTS[e.stepKind]}</span> : null}
+        {renderEffect(EFFECTS[e.stepKind])}
       </span>
       <span mix={[descCss, twoLinesCss]}>{e.description}</span>
     </span>
@@ -239,7 +252,7 @@ const ic2 = css({ height: '24px', borderRadius: D.radiusPill, background: C.bran
 const txtCss = css({ display: 'grid', gap: '1px', minWidth: 0 })
 const lblCss = css({ fontSize: T.sm, fontWeight: 600, color: C.text })
 const descCss = css({ fontSize: T.xs, color: C.textSecondary })
-const labelRowCss = css({ display: 'flex', alignItems: 'baseline', gap: '8px' })
+const labelRowCss = css({ display: 'flex', alignItems: 'center', gap: '8px' })
 const effectCss = css({
   paddingInline: '6px',
   borderRadius: D.radiusPill,

@@ -382,7 +382,9 @@ describe('op1-c3b-watchlist-schedule-editors', () => {
 
     // KeptAsSavedSection surfaces unmodeled keys; sibling vendorTag preserved with zero shadow writes
     expect(
-      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+      container.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
     ).not.toBeNull()
     const finalDoc = emitted.at(-1)!.next
     expect(readWirePath(finalDoc, [...WL_BASE, 'vendorTag']).value).toBe('keep-me')
@@ -523,7 +525,7 @@ describe('op1-c3b-watchlist-schedule-editors', () => {
 
     // KeptAsSavedSection surfaces unverified intervalType and unmodeled keys
     const kept = container.querySelector<HTMLElement>(
-      '[aria-label="Read-only here · saved back unchanged"]',
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
     )
     expect(kept).not.toBeNull()
     kept!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
@@ -679,7 +681,11 @@ describe('op1-c3b-watchlist-schedule-editors', () => {
       roWl.querySelector<HTMLInputElement>('input[aria-label="Variable name for Count"]')!.disabled,
     ).toBe(true)
     expect(roWl.textContent).not.toMatch(/\b0 values?\b|\(0\)/i)
-    expect(roWl.querySelector('[aria-label="Read-only here · saved back unchanged"]')).toBeNull()
+    expect(
+      roWl.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
+    ).toBeNull()
     expect(onWlPatches).not.toHaveBeenCalled()
 
     // 2. Empty readOnly ScheduleEditor shows Band 1 read-only banner AND §3.7 info Banner
@@ -699,7 +705,11 @@ describe('op1-c3b-watchlist-schedule-editors', () => {
     )
     expect(modeBtns).toHaveLength(2)
     expect(modeBtns.every((b) => b.disabled)).toBe(true)
-    expect(roSch.querySelector('[aria-label="Read-only here · saved back unchanged"]')).toBeNull()
+    expect(
+      roSch.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
+    ).toBeNull()
 
     // 3. Flat Watchlist snapshot patches in place without fabricating serviceRequestSteps
     const flatEmitted: Array<{ patches: readonly WirePatch[]; next: Record<string, unknown> }> = []

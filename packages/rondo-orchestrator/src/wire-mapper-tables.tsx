@@ -221,7 +221,7 @@ function renderGroup(g: AvailableValueGroup, items: readonly Val[], p: Available
   ]
 }
 
-/** Left wire-view table (§5.4): Available values grouped by §1.6 scope with pinned missing sources. */
+/** Left visual-map table (§5.4): Available values grouped by §1.6 scope with pinned missing sources. */
 export function renderAvailableValuesTable(props: AvailableValuesTableProps): RemixNode {
   const miss = [...new Set((props.missingSources ?? []).map((s) => s.trim()).filter(Boolean))]
   const groups = G.map((g) => ({ g, items: props.items.filter((i) => i.group === g) })).filter(
@@ -290,24 +290,16 @@ function fromCell(r: Row, p: StepInputsTableProps, clr: string) {
   if (p.picker && !p.readOnly) {
     return sourcePicker(r, p.picker)
   }
-  return r.source.trim()
-    ? icRow(
-        scIc(r.matchedValue?.group),
-        <span mix={[monoCss, wrapValue]} title={r.source}>
-          {r.source}
-        </span>,
-        clr,
-      )
-    : null
+  return r.source.trim() ? icRow(scIc(r.matchedValue?.group), valMono(r.source), clr) : null
 }
 function inputRowCells(r: Row, isMiss: boolean, p: StepInputsTableProps) {
   const badge = mappingStatusBadge(r.status)
   const clr = isMiss ? C.dangerText : sec
   const req =
-    r.required && r.status !== 'required' ? <span mix={[mutCss, boldCss]}>Required</span> : null
+    r.required && r.status !== 'required' ? <span mix={[mutCss, reqCss]}>Required</span> : null
   const inp = (
-    <span mix={inCss}>
-      <span mix={[nameCss, wrapValue]} title={r.target}>
+    <span mix={inColCss}>
+      <span mix={[nameCss, inNameCss]} title={r.target}>
         {r.target}
       </span>
       {req}
@@ -359,7 +351,7 @@ function inputRow(r: Row, i: number, p: StepInputsTableProps): RemixNode {
   )
 }
 
-/** Right wire-view table (§5.4): Step inputs with §5.3 StatusBadges and keyboard connect/remove. */
+/** Right visual-map table (§5.4): Step inputs with §5.3 StatusBadges and keyboard connect/remove. */
 export function renderStepInputsTable(props: StepInputsTableProps): RemixNode {
   const body = <tbody>{props.rows.map((r, i) => inputRow(r, i, props))}</tbody>
   return frame(IN_F, props.rows.length, body)
@@ -421,7 +413,10 @@ const clipCss = css({
 })
 const wrapValue = css({ overflowWrap: 'anywhere' })
 const pickerCss = css({ minWidth: 0, '& select': { width: '100%', minHeight: '36px' } })
-const [boldCss, mutCss] = [css({ fontWeight: 600 }), css({ color: sec })]
+const [reqCss, mutCss] = [css({ fontSize: T.xxs, fontWeight: 600 }), css({ color: sec })]
+// A step input name stays on one line: breaking it mid-word reads as two names.
+const inNameCss = css({ minWidth: '15ch', whiteSpace: nw })
+const inColCss = css({ display: 'inline-flex', flexDirection: 'column', gap: '2px', minWidth: 0 })
 // Sized to its badge so "Uses default" and "Missing source" never truncate.
 const statusCss = css({ gap: '8px', whiteSpace: nw, width: 'max-content' })
 const [nameCss, pathCss] = [

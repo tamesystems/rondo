@@ -298,7 +298,7 @@ describe('op1-b1b-1-form-editor-detail', () => {
     const actionHintId = actionInput.getAttribute('aria-describedby')!
     expect(actionHintId).toBeTruthy()
     expect(container.querySelector(`#${CSS.escape(actionHintId)}`)!.textContent).toContain(
-      'Read-only here · saved back unchanged',
+      "Can't be changed in Rondo. Saved to JD Edwards as it is.",
     )
     const actionsPanel = sectionPanel(container, 'Actions, in run order')
     const monoCodes = Array.from(actionsPanel.querySelectorAll('code')).map((c) => c.textContent)

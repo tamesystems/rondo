@@ -550,7 +550,7 @@ describe('op1-b4b-1-connector-rest-sections', () => {
     ).toBe(true)
 
     // Edit groovyScript via GroovyCodeEditor
-    findButton(container, 'Edit Code')!.click()
+    findButton(container, 'Edit')!.click()
     await settle()
     const codeArea = container.querySelector<HTMLTextAreaElement>(
       'textarea#conn-rest-groovy-script',

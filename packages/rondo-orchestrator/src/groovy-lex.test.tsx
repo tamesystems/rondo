@@ -305,8 +305,12 @@ describe('<OrchestratorStudio /> Groovy & Logic Extension UI integration', () =>
     expect(container.textContent).toContain('inputMap reads:')
     expect(container.textContent).toContain('normalizedLot')
 
-    // Switch to Edit Code mode
-    clickButton(container, 'Edit Code')
+    // Switch to Edit mode
+    const editTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+      (tab) => tab.textContent?.trim() === 'Edit',
+    )
+    expect(editTab, 'Expected the Groovy editor Edit tab').toBeDefined()
+    editTab?.click()
     await flushMicrotasks()
     const textarea = container.querySelector<HTMLTextAreaElement>('#custom-groovy-method')
     expect(textarea).not.toBeNull()

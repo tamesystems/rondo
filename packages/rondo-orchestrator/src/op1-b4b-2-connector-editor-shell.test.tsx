@@ -315,7 +315,7 @@ describe('op1-b4b-2-connector-editor-shell', () => {
       expect(btn!.disabled).toBe(true)
     }
     expect(findButton(modeBand!, 'Orchestration')!.getAttribute('aria-pressed')).toBe('true')
-    expect(modeBand!.textContent).toContain('Read-only here · saved back unchanged')
+    expect(modeBand!.textContent).toContain("Connection type can't be changed in Rondo")
 
     // The connection field identifies LOCAL and the test button uses the selected connection.
     const targetBand = container.querySelector<HTMLElement>('[data-editor-band="target"]')
@@ -457,7 +457,9 @@ describe('op1-b4b-2-connector-editor-shell', () => {
     expect(readConnectorEditorModel(emitted.at(-1)!.next).outputs).toHaveLength(2)
 
     // KeptAsSavedSection renders preserved unverified & unknown keys
-    const kept = container.querySelector('[aria-label="Read-only here · saved back unchanged"]')
+    const kept = container.querySelector(
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+    )
     expect(kept).not.toBeNull()
 
     // Responsive compactSelect renders a SelectField with all 5 modes

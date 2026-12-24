@@ -461,7 +461,7 @@ describe('op1-a2b-2 End Node Inspector Assertions, Output script, and File outpu
       'Output script',
       'Response messages',
       'File output',
-      'Read-only here · saved back unchanged',
+      "Can't be changed in Rondo. Saved to JD Edwards as it is.",
     ])
 
     const cases: readonly (readonly [string, string])[] = [

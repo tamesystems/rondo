@@ -467,6 +467,7 @@ const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
         { name: 'ItemNumber', type: 'String', required: true },
         { name: 'Quantity', type: 'Numeric', required: true },
       ],
+      formActions: [{ controlID: '12', command: 'DoAction' }],
       orchestrationSteps: [],
     },
     dependencies: [
@@ -668,6 +669,7 @@ const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
       body: 'Transfer request blocked for Item ${Item}, Lot ${Lot} in Branch/Plant ${BranchPlant}. Verify F41021 on-hand quantity and lot hold code before retrying.',
       shortcutApp: 'P4113',
       shortcutForm: 'W4113A',
+      inputTypes: ['Item', 'Lot', 'BranchPlant'].map((name) => ({ name, type: 'String' })),
       orchestrationSteps: [],
     },
     dependencies: [],

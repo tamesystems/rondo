@@ -284,7 +284,7 @@ function renderToolbar(p: StepMappingsSectionProps, rows: readonly Row[], av: re
   const up = p.onUpsertTransformation
   const onMap = () => mList.forEach((m) => up(m.transformationIndex, m.transformation))
   const addL = `Add ${unAdd.inputs.length} unmapped as orchestration inputs`
-  const wire = icRow('flow', 14, p.wireMapperOpen ? 'Close wire view' : 'Map visually')
+  const wire = icRow('flow', 14, p.wireMapperOpen ? 'Close visual map' : 'Map visually')
   return (
     <div mix={[fxCss, wrap]}>
       {!ro && mList.length ? btn('secondary', `Map ${mList.length} matching names`, onMap) : null}

@@ -225,7 +225,7 @@ describe('op1-b0-editor-grammar', () => {
     expect(moreBand.textContent).not.toContain('Extra flags body')
 
     const keptEl = moreBand.querySelector<HTMLElement>(
-      '[aria-label="Read-only here · saved back unchanged"]',
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
     )
     expect(keptEl).not.toBeNull()
     const keptCss = rulesFor(keptEl)
@@ -369,7 +369,7 @@ describe('op1-b0-editor-grammar', () => {
 
     // Kept as saved renders with inspector divider variant (no bordered card box).
     const keptEl = container.querySelector<HTMLElement>(
-      '[aria-label="Read-only here · saved back unchanged"]',
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
     )
     expect(keptEl).not.toBeNull()
     const keptCss = rulesFor(keptEl)

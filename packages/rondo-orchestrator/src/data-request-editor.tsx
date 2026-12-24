@@ -1,6 +1,6 @@
 import { css, type Handle, type RemixNode as RN } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
-import { READ_ONLY_SAVED_NOTICE } from './KeptAsSavedSection.tsx'
+import { renderLockedNotice } from './KeptAsSavedSection.tsx'
 import * as P from './component-editor-primitives.tsx'
 import * as D from './data-request-detail.tsx'
 import * as M from './data-request-model.ts'
@@ -132,20 +132,16 @@ function emptyCols(target: S, q: S, st: SStatus, total: number, onClear: () => v
 }
 
 function modeBarOf(v: M.DataRequestView, ro: B): RN {
-  const disabled = ro || !v.editableFlags.dataServiceType
-  const kept = !v.editableFlags.dataServiceType ? ` · ${READ_ONLY_SAVED_NOTICE}` : ''
-  const mk = (value: M.DataRequestMode, label: S, h: S) => ({
-    value,
-    label,
-    disabled,
-    hint: `${h}${kept}`,
-  })
+  const locked = !v.editableFlags.dataServiceType
+  const disabled = ro || locked
+  const mk = (value: M.DataRequestMode, label: S, hint: S) => ({ value, label, disabled, hint })
+  const trailing = locked ? renderLockedNotice('Request type') : undefined
   const options = [
     mk('return_rows', 'Return rows', 'Returns matching rows'),
     mk('summarize', 'Summarize', 'Returns totals, counts and groups in place of rows'),
   ]
   const cfg = { id: 'dr-mode', ariaLabel: 'Data request query type', activeValue: v.mode, options }
-  return P.renderEditorModeBar<M.DataRequestMode>({ ...cfg, onChange: () => undefined })
+  return P.renderEditorModeBar<M.DataRequestMode>({ ...cfg, trailing, onChange: () => undefined })
 }
 
 function renderNotices(ctx: Ctx, target: S, retry: () => void) {

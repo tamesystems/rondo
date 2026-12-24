@@ -48,7 +48,9 @@ function renderLoopStrip(
     <div mix={loopBox}>
       <div mix={loopHeader}>
         <span mix={sectionLabel}>
-          {step.iterateOver ? 'Repeat for each row of:' : 'Runs once. Repeat for each row of:'}
+          {step.iterateOver
+            ? 'Repeat for each row of:'
+            : 'Runs once. To repeat per row, pick a list:'}
         </span>
         {step.iterateOver ? (
           <StatusBadge tone="info" icon="rotate" label={`Loop: ${step.iterateOver}`} />
@@ -592,7 +594,7 @@ const splitGrid = css({
   gap: '8px',
   minWidth: 0,
   '@container (min-width: 720px)': {
-    gridTemplateColumns: `minmax(0, 1fr) ${WIRE_GUTTER} minmax(0, 1.55fr)`,
+    gridTemplateColumns: `minmax(280px, 1fr) ${WIRE_GUTTER} minmax(0, 1.4fr)`,
     alignItems: 'start',
   },
 })

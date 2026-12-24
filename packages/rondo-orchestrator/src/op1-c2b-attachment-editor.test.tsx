@@ -637,7 +637,9 @@ describe('op1-c2b-attachment-editor', () => {
 
     // KeptAsSavedSection renders in Band 5 for unverified/unmodeled fields
     expect(
-      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+      container.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
     ).not.toBeNull()
 
     // Verified switches emit surgical WirePatches
@@ -688,18 +690,21 @@ describe('op1-c2b-attachment-editor', () => {
 
     // KeptAsSavedSection surfaces unverified gtStructureName / moKeys / action
     const keptBtn = gtC
-      .querySelector('[aria-label="Read-only here · saved back unchanged"]')!
+      .querySelector('[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]')!
       .querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!
     keptBtn.click()
     await gtSettle()
     expect(
-      gtC.querySelector('[aria-label="Read-only here · saved back unchanged"]')!.textContent,
+      gtC.querySelector('[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]')!
+        .textContent,
     ).toContain('Media object structure')
     expect(
-      gtC.querySelector('[aria-label="Read-only here · saved back unchanged"]')!.textContent,
+      gtC.querySelector('[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]')!
+        .textContent,
     ).toContain('Media object keys')
     expect(
-      gtC.querySelector('[aria-label="Read-only here · saved back unchanged"]')!.textContent,
+      gtC.querySelector('[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]')!
+        .textContent,
     ).toContain('Action command')
   })
 

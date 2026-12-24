@@ -335,7 +335,9 @@ describe('op1-b1b-2-form-editor-shell', () => {
     // Collapsed More options and Kept as saved section render in Band 5
     expect(container.querySelector('[data-form-request-more]')).not.toBeNull()
     expect(
-      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+      container.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
     ).not.toBeNull()
   })
 

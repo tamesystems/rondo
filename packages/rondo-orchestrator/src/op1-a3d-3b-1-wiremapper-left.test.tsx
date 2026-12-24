@@ -162,7 +162,7 @@ describe('OP1-A3d-3b-1 WireMapper left Available values, Banner, container query
         onUpdateIterateOver={vi.fn()}
       />,
     )
-    expect(container.textContent).toContain('Runs once. Repeat for each row of:')
+    expect(container.textContent).toContain('Runs once. To repeat per row, pick a list:')
   })
 
   it('AT1: renders Available values ScrollingTable with collapsible §1.6 groups, disabled Where usable rows, and pinned Missing source row', () => {

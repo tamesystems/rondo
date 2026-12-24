@@ -1,13 +1,21 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
-import { color, requestRender, typeScale } from '@tamesystems/rondo-ui'
+import { color, Icon, requestRender, typeScale } from '@tamesystems/rondo-ui'
 
 import type { KeptAsSavedEntry } from './graph-ir.ts'
 import { renderInspectorSection } from './inspector-primitives.tsx'
 
-export const READ_ONLY_SAVED_NOTICE = 'Read-only here · saved back unchanged'
+export const READ_ONLY_SAVED_NOTICE = "Can't be changed in Rondo. Saved to JD Edwards as it is."
 export const EDIT_IN_ORACLE_NOTICE =
   "Edit this in Oracle's Orchestrator Studio. Rondo saves it back unchanged."
+
+/** Names one control that shows a saved value Rondo can't change. Goes beside or under it. */
+export const renderLockedNotice = (control: string): RemixNode => (
+  <span mix={lockedNote}>
+    <Icon name="lock" size={12} />
+    <span>{`${control} can't be changed in Rondo`}</span>
+  </span>
+)
 
 export interface KeptAsSavedSectionProps {
   readonly entries: readonly KeptAsSavedEntry[]
@@ -185,6 +193,14 @@ const bodyCol = css({
   gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '6px',
   minWidth: 0,
+})
+const lockedNote = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  minWidth: 0,
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
 })
 const helperText = css({
   fontSize: typeScale.xs,

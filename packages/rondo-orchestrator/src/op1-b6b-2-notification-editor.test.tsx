@@ -301,7 +301,9 @@ describe('op1-b6b-2-notification-editor', () => {
     // Monitoring section keeps unverified monitoringLevel read-only
     const monBody = container.querySelector<HTMLElement>('#ntf-sec-monitoring-body')!
     expect(monBody.textContent).toContain('ORCH_DETAIL')
-    expect(monBody.textContent).toContain('Read-only here · saved back unchanged')
+    expect(monBody.textContent).toContain(
+      "Can't be changed in Rondo. Saved to JD Edwards as it is.",
+    )
 
     // Message section preserves More actions read-only
     const msgBody = container.querySelector<HTMLElement>('#ntf-sec-message-body')!
@@ -309,7 +311,9 @@ describe('op1-b6b-2-notification-editor', () => {
 
     // KeptAsSavedSection renders in Band 5 for extra/unverified keys
     expect(
-      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+      container.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
     ).not.toBeNull()
 
     // Section disclosures collapse and re-expand cleanly

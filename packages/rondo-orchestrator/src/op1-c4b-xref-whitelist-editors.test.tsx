@@ -392,7 +392,9 @@ describe('op1-c4b-xref-whitelist-editors', () => {
 
     // KeptAsSavedSection in Band 5 surfaces unmodeled vendorCustomFlag
     expect(
-      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+      container.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
     ).not.toBeNull()
 
     // Zero shadow writes; sibling keys preserved
@@ -461,7 +463,9 @@ describe('op1-c4b-xref-whitelist-editors', () => {
     expect(container.textContent).toContain('No returned keys yet')
     expect(container.textContent).not.toMatch(/\b0 keys?\b|\(0\)/i)
     expect(
-      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+      container.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
     ).toBeNull()
 
     // Edit controls are disabled and Add/Remove/Move buttons are omitted
@@ -578,7 +582,9 @@ describe('op1-c4b-xref-whitelist-editors', () => {
     expect(wlLink).toBeDefined()
     expect(wlLink!.getAttribute('target')).toBe('_blank')
     expect(wlLink!.getAttribute('rel')).toBe('noreferrer')
-    expect(nC.querySelector('[aria-label="Read-only here · saved back unchanged"]')).not.toBeNull()
+    expect(
+      nC.querySelector('[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]'),
+    ).not.toBeNull()
 
     // 2. Aliased White List snapshot (entries[])
     const aliasEmitted: Array<{ patches: readonly WirePatch[]; next: Record<string, unknown> }> = []

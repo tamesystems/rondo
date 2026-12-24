@@ -313,9 +313,13 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     await flushMicrotasks()
     root.flush()
 
-    const orchKept = container.querySelector('[aria-label="Read-only here · saved back unchanged"]')
+    const orchKept = container.querySelector(
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+    )
     expect(orchKept).not.toBeNull()
-    expect(orchKept!.textContent).toContain('Read-only here · saved back unchanged7 settings')
+    expect(orchKept!.textContent).toContain(
+      "Can't be changed in Rondo. Saved to JD Edwards as it is.7 settings",
+    )
     expect(orchKept!.textContent).not.toContain('server fixture')
     expect(orchKept!.textContent).not.toContain('inputTypes[0].type')
 
@@ -348,10 +352,14 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     const inspector = container.querySelector('[aria-label="Step and Orchestration Inspector"]')
     expect(inspector).not.toBeNull()
     expect(
-      inspector!.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+      inspector!.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
     ).toBeNull()
     expect(
-      container.querySelectorAll('[aria-label="Read-only here · saved back unchanged"]').length,
+      container.querySelectorAll(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ).length,
     ).toBe(1)
 
     const modeBar = container.querySelector<HTMLElement>('[data-editor-mode-bar]')
@@ -359,6 +367,6 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     const modeButtons = Array.from(modeBar!.querySelectorAll<HTMLButtonElement>('button'))
     expect(modeButtons).toHaveLength(2)
     expect(modeButtons.every((btn) => btn.disabled)).toBe(true)
-    expect(modeBar!.textContent).toContain('Read-only here · saved back unchanged')
+    expect(modeBar!.textContent).toContain("Request type can't be changed in Rondo")
   })
 })

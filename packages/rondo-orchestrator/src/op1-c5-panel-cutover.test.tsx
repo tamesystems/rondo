@@ -222,7 +222,7 @@ async function expandKeptAsSaved(
   settle: (ms?: number) => Promise<void>,
 ): Promise<{ readonly section: HTMLElement; readonly rawPaths: string }> {
   const section = container.querySelector<HTMLElement>(
-    '[aria-label="Read-only here · saved back unchanged"]',
+    '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
   )
   expect(section).not.toBeNull()
   const showBtn = section!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')

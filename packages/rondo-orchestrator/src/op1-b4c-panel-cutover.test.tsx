@@ -483,7 +483,7 @@ describe('op1-b4c-b5c-b6c-panel-cutover', () => {
     await flatCustom.settle()
     expect(flatCustom.container.querySelectorAll('[data-component-editor-surface]')).toHaveLength(1)
     expect(flatCustom.container.querySelector('[data-custom-script]')).not.toBeNull()
-    findButton(flatCustom.container, 'Edit Code')!.click()
+    findButton(flatCustom.container, 'Edit')!.click()
     await flatCustom.settle()
     const codeArea =
       flatCustom.container.querySelector<HTMLTextAreaElement>('#custom-groovy-method')

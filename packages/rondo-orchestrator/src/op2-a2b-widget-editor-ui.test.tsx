@@ -302,7 +302,7 @@ describe('op2-a2b-widget-editor-ui', () => {
 
     // Extra unknown keys appear read-only in KeptAsSavedSection; edited fields do not
     const kept = container.querySelector<HTMLElement>(
-      '[aria-label="Read-only here · saved back unchanged"]',
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
     )
     expect(kept).not.toBeNull()
     kept!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
@@ -335,7 +335,9 @@ describe('op2-a2b-widget-editor-ui', () => {
       { op: 'set', path: ['dataSourceName'], value: 'WL_Overdue' },
     ])
     expect(Object.hasOwn(wlEmitted.at(-1)!.next, 'orchestrationName')).toBe(false)
-    expect(wlC.querySelector('[aria-label="Read-only here · saved back unchanged"]')).toBeNull()
+    expect(
+      wlC.querySelector('[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]'),
+    ).toBeNull()
 
     // Nested dataSource preserves extra nested key in KeptAsSavedSection and patches in place
     const nestedEmitted: Array<{ patches: readonly WirePatch[]; next: Record<string, unknown> }> =
@@ -356,7 +358,7 @@ describe('op2-a2b-widget-editor-ui', () => {
       { op: 'set', path: ['dataSource', 'name'], value: 'WL_Urgent' },
     ])
     const nestedKept = nestedC.querySelector<HTMLElement>(
-      '[aria-label="Read-only here · saved back unchanged"]',
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
     )!
     expect(nestedKept).not.toBeNull()
     nestedKept.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()

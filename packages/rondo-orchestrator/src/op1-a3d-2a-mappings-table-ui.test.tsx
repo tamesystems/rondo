@@ -256,11 +256,11 @@ describe('OP1-A3d-2a: Step Mappings From/To table UI & §1.7 live sync status', 
       { source: 'WarehouseZone', target: 'WarehouseZone' },
     ])
 
-    // Clicking Map visually calls onToggleWireMapper; when open, label becomes Close wire view.
+    // Clicking Map visually calls onToggleWireMapper; when open, label becomes Close visual map.
     wireBtn!.click()
     expect(onToggleWireMapper).toHaveBeenCalledTimes(1)
     ui.rerender({ ...baseProps, wireMapperOpen: true })
-    expect(ui.buttonByText('Close wire view')).toBeDefined()
+    expect(ui.buttonByText('Close visual map')).toBeDefined()
     expect(ui.buttonByText('Map visually')).toBeUndefined()
 
     // When all inputs are mapped (0 matches, 0 unmapped), both action buttons are omitted.

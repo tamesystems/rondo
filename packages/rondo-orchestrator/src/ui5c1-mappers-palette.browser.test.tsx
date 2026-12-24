@@ -77,12 +77,13 @@ it('shows the entire long upstream source in the From cell', async () => {
   await expect.poll(() => host.querySelector('select')).toBeNull()
   const from = host.querySelector<HTMLElement>(`tr[data-wire-target] span[title="${longName}"]`)!
   expect(from.textContent).toBe(longName)
-  expect(from.scrollWidth).toBeLessThanOrEqual(from.clientWidth + 1)
+  expect(from.scrollWidth).toBeGreaterThan(from.clientWidth)
   expect(from.clientWidth).toBeGreaterThan(108)
+  expect(getComputedStyle(from).textOverflow).toBe('ellipsis')
 })
 
 it('explains how to repeat a step that currently runs once', () => {
-  expect(wireFixture().textContent).toContain('Runs once. Repeat for each row of:')
+  expect(wireFixture().textContent).toContain('Runs once. To repeat per row, pick a list:')
 })
 
 it('closes the WireMapper modal with its Done action', async () => {

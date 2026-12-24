@@ -311,7 +311,7 @@ describe('op2-a3b-connection-editor-ui', () => {
     expect(latest['extraWireFlag']).toBe(42)
     expect(latest['unknownVendorBlock']).toEqual({ preserved: true, nested: [1, 2, 3] })
     const keptRegion = container.querySelector<HTMLElement>(
-      '[aria-label="Read-only here · saved back unchanged"]',
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
     )
     expect(keptRegion).not.toBeNull()
     keptRegion!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
@@ -343,7 +343,7 @@ describe('op2-a3b-connection-editor-ui', () => {
     ])
     expect(Object.hasOwn(emittedCanonical.at(-1)!.next, 'uri')).toBe(false)
     const kept2 = canonical.container.querySelector<HTMLElement>(
-      '[aria-label="Read-only here · saved back unchanged"]',
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
     )!
     kept2.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
     await canonical.settle()
@@ -495,7 +495,7 @@ describe('op2-a3b-connection-editor-ui', () => {
 
     // Expand KeptAsSavedSection and ensure no secret ever leaked into it
     const keptRegion = container.querySelector<HTMLElement>(
-      '[aria-label="Read-only here · saved back unchanged"]',
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
     )!
     keptRegion.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
     await settle()

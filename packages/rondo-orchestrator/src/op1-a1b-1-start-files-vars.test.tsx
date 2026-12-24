@@ -379,7 +379,7 @@ describe('op1-a1b-1 Start Files and Variables sections', () => {
       'Values from steps',
       'Run options',
       'Schedule',
-      'Read-only here · saved back unchanged',
+      "Can't be changed in Rondo. Saved to JD Edwards as it is.",
     ])
 
     for (const [query, expectedSection, expectedMark] of [

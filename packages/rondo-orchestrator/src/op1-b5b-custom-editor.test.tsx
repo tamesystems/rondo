@@ -234,7 +234,7 @@ describe('op1-b5b-custom-editor', () => {
     expect(findButton(modeBand!, 'Business function')?.getAttribute('aria-pressed')).toBe('false')
 
     // GroovyCodeEditor edits emit serviceRequestSteps[0].groovyMethod (never root scriptBody)
-    findButton(container, 'Edit Code')!.click()
+    findButton(container, 'Edit')!.click()
     await settle()
     const codeArea = container.querySelector<HTMLTextAreaElement>('textarea')
     expect(codeArea).not.toBeNull()
@@ -359,7 +359,9 @@ describe('op1-b5b-custom-editor', () => {
 
     // Kept as saved surfaces unmodeled vendor key
     expect(
-      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+      container.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
     ).not.toBeNull()
   })
 

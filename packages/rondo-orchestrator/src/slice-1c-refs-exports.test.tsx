@@ -293,10 +293,12 @@ it('filters individual settings kept as saved by their visible words', async () 
   })
   await ui.selectStart()
   const panel = await ui.filter('custom option')
-  expect(panel.textContent).toContain('Read-only here · saved back unchanged1 setting')
+  expect(panel.textContent).toContain(
+    "Can't be changed in Rondo. Saved to JD Edwards as it is.1 setting",
+  )
   panel
     .querySelector<HTMLButtonElement>(
-      '[aria-label="Read-only here · saved back unchanged"] button',
+      '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."] button',
     )!
     .click()
   root.flush()

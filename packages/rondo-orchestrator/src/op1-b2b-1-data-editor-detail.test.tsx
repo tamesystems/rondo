@@ -245,7 +245,7 @@ describe('op1-b2b-1-data-editor-detail', () => {
     const opHintId = opInput.getAttribute('aria-describedby')!
     expect(opHintId).toBeTruthy()
     expect(container.querySelector(`#${CSS.escape(opHintId)}`)!.textContent).toContain(
-      'Read-only here · saved back unchanged',
+      "Can't be changed in Rondo. Saved to JD Edwards as it is.",
     )
 
     // Totals shows F41021.PQOH with read-only SUM (Kept as saved) and Save the count as (RowCount)
@@ -262,7 +262,7 @@ describe('op1-b2b-1-data-editor-detail', () => {
     const fnHintId = fnInput.getAttribute('aria-describedby')!
     expect(fnHintId).toBeTruthy()
     expect(container.querySelector(`#${CSS.escape(fnHintId)}`)!.textContent).toContain(
-      'Read-only here · saved back unchanged',
+      "Can't be changed in Rondo. Saved to JD Edwards as it is.",
     )
 
     const countVarInput = findInputByLabel(container, 'Save the count as')!

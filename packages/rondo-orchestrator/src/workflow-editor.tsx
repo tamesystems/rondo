@@ -49,10 +49,10 @@ const { SelectField, StatusBadge, TextAreaField: Ta, TextField: Tf, ToggleButton
 const cap = (s: S) => s.slice(0, 1).toUpperCase() + s.slice(1)
 const V_OPTS = M.WORKFLOW_TASK_VARIANTS.map((value) => ({ value, label: cap(value) }))
 const ACTS: readonly Act[] = ['create', 'activate', 'deactivate']
-const ACT_M: Readonly<Record<Act, readonly [S, S, S, UI.ButtonVariant]>> = {
-  create: ['Create workflow', 'Creating workflow…', 'Workflow created', 'secondary'],
+const ACT_M: Readonly<Record<Act, readonly [S, S, S, UI.ButtonVariant?]>> = {
+  create: ['Create workflow', 'Creating workflow…', 'Workflow created'],
   activate: ['Activate workflow', 'Activating workflow…', 'Workflow activated', 'primary'],
-  deactivate: ['Deactivate workflow', 'Deactivating workflow…', 'Workflow deactivated', 'danger'],
+  deactivate: ['Deactivate workflow', 'Deactivating workflow…', 'Workflow deactivated'],
 }
 const ST_B: Readonly<Record<M.WorkflowActivationState, UI.StatusBadgeProps>> = {
   active: { tone: 'success', icon: 'checkCircle', label: 'Active' },
@@ -81,7 +81,7 @@ const TARGETS = [proc, tf('version', 'Version'), tf('action', 'Action'), tf('sta
 const MODES: readonly P.EditorModeOption<WorkflowEditorViewMode>[] = [
   { value: 'tasks', label: 'Tasks', hint: 'Edit workflow task steps and properties' },
   { value: 'tree', label: 'Workflow tree', hint: 'Browse active and inactive workflows' },
-  { value: 'graph', label: 'Graph alignment', hint: 'Review transitions and align coordinates' },
+  { value: 'graph', label: 'Diagram layout', hint: 'Review transitions and align coordinates' },
 ]
 const envOf = (p: WorkflowEditorProps): S => p.environment ?? p.writeClient?.environment ?? ''
 const spn = (t: S, m?: ReturnType<typeof css>) => <span mix={m}>{t}</span>
@@ -90,7 +90,7 @@ const dv = (a: Rec, ...xs: RN[]) => <div {...a}>{xs}</div>
 const cd = (t: S, id?: S) => <code {...{ 'data-workflow-id': id, mix: monoCss }}>{t}</code>
 const noteP = (t: S) => <p mix={subCss}>{t}</p>
 const bn = (t: UI.Tone, h: S, g?: S) => <Banner tone={t} headline={h} guidance={g} />
-const btnEl = (l: S, onPress: () => void, dis: B, v: UI.ButtonVariant = 'secondary', key?: S) => (
+const btnEl = (l: RN, onPress: () => void, dis: B, v: UI.ButtonVariant = 'secondary', key?: S) => (
   <Button {...{ key, size: 'sm', variant: v, disabled: dis, onPress }}>{l}</Button>
 )
 const rawT = (raw: Rec, t: M.WorkflowTaskView): Rec => {
@@ -121,10 +121,8 @@ function claimBtn(p: WorkflowEditorProps, st: St): RN | undefined {
   }
   const clr = () =>
     void DR.clearWorkflowUnresolvedClaim(st.unkScope, p.journalStore).then(() => {
-      Object.assign(st, {
-        unkScope: undefined,
-        notice: { tone: 'info', headline: 'Cleared claim' },
-      })
+      const notice = { tone: 'info', headline: 'Cleared claim' }
+      Object.assign(st, { unkScope: undefined, notice })
       st.rr()
     })
   return btnEl('Clear checked claim', clr, st.busy)
@@ -307,13 +305,14 @@ export function WorkflowEditor(handle: Handle<WorkflowEditorProps>) {
       return <Tf key={id} {...cfg} hint={ed ? undefined : READ_ONLY_SAVED_NOTICE} onChange={onCh} />
     })
     const target = P.renderEditorTargetBand({ ariaLabel: 'Workflow target', children: fields })
+    const actL = (a: Act) => (a === 'deactivate' ? spn(ACT_M[a][0], dangerCss) : ACT_M[a][0])
     const actBtn = (a: Act) =>
-      btnEl(ACT_M[a][0], () => void runAct(handle, st, a), st.busy || !g[a].allowed, ACT_M[a][3], a)
+      btnEl(actL(a), () => void runAct(handle, st, a), st.busy || !g[a].allowed, ACT_M[a][3], a)
     const showCreate = status === 'draft' || (status === 'unknown' && !p.omwObjectName)
     const actions = ACTS.filter((a) => a !== 'create' || showCreate).map(actBtn)
     const m1 = { id: 'workflow-view-mode', ariaLabel: 'Workflow view', activeValue: st.view }
     const onV = (n: WorkflowEditorViewMode) => ((st.view = n), st.rr())
-    const m2 = { options: MODES, trailing: box(fxCss, ...actions), onChange: onV }
+    const m2 = { options: MODES, trailing: dv({ mix: [fxCss, mlCss] }, ...actions), onChange: onV }
     const keep = (e: { path: S }) => e.path !== v.tasksKey || !Array.isArray(raw[v.tasksKey])
     const keptEntries = extractKeptAsSavedEntries('workflow', raw).filter(keep)
     const modeBar = P.renderEditorModeBar({ ...m1, ...m2 })
@@ -330,6 +329,7 @@ const sub = { margin: 0, fontSize: T.xs, color: C.textSecondary } as const
 const rowB = { ...fx, minHeight: D.rowHeight, padding: '4px 0' } as const
 const mono = { fontFamily: font.mono, fontSize: T.xxs, color: C.textSecondary } as const
 const [subCss, fxCss, rowDivCss] = [css(sub), css(fx), css({ borderBottom: b1 })]
+const dangerCss = css({ color: C.dangerText, ':disabled > &': { color: 'inherit' } })
 const [mlCss, monoCss, treeBtnCss] = [css({ marginInlineStart: 'auto' }), css(mono), css(rowB)]
 const gRowCss = css({ ...rowB, borderBottom: b1 })
 const spanCss = css({ ...g1, gridColumn: '1/-1', gap: '8px' })

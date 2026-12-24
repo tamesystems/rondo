@@ -222,8 +222,8 @@ export function GroovyCodeEditor(handle: Handle<GroovyCodeEditorProps>) {
             size="sm"
             value={viewMode}
             options={[
-              { value: 'highlight', label: 'Syntax View' },
-              { value: 'edit', label: 'Edit Code' },
+              { value: 'highlight', label: 'Highlighted' },
+              { value: 'edit', label: 'Edit' },
             ]}
             onChange={(next) => {
               viewMode = next

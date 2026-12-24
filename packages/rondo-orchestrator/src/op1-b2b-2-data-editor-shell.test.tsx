@@ -281,7 +281,7 @@ describe('op1-b2b-2-data-editor-shell', () => {
     expect(returnRowsBtn.disabled).toBe(true)
     expect(summarizeBtn.disabled).toBe(true)
     expect(summarizeBtn.getAttribute('aria-pressed')).toBe('true')
-    expect(modeBand.textContent).toContain('Read-only here · saved back unchanged')
+    expect(modeBand.textContent).toContain("Request type can't be changed in Rondo")
 
     // Detail + More options panes render Filters, Totals, RowCount, and active More options summaries
     expect(findButtonContaining(container, 'F41021.MCU equals M30')).toBeDefined()
@@ -294,7 +294,9 @@ describe('op1-b2b-2-data-editor-shell', () => {
 
     // Kept as saved section renders for unmodeled vendor key
     expect(
-      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+      container.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
     ).not.toBeNull()
   })
 

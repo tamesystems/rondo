@@ -220,8 +220,12 @@ describe('op1-b3b-rule-editor', () => {
     expect(operator!.disabled).toBe(true)
     expect(compareAs!.value).toBe('Numeric')
     expect(operator!.value).toBe('>')
-    expect(fieldHintFor(container, compareAs!)).toContain('Read-only here · saved back unchanged')
-    expect(fieldHintFor(container, operator!)).toContain('Read-only here · saved back unchanged')
+    expect(fieldHintFor(container, compareAs!)).toContain(
+      "Can't be changed in Rondo. Saved to JD Edwards as it is.",
+    )
+    expect(fieldHintFor(container, operator!)).toContain(
+      "Can't be changed in Rondo. Saved to JD Edwards as it is.",
+    )
 
     // Edit First value -> surgical conditions[0].value1.value patch
     const firstValue = findControlByLabel<HTMLInputElement>(container, 'First value')
@@ -359,8 +363,8 @@ describe('op1-b3b-rule-editor', () => {
     expect(container.textContent).not.toContain('Groovy is not installed on this server')
     assertNoShadowKeys(emitted.at(-1)!.next)
 
-    // GroovyCodeEditor switches to Edit Code and patches groovyMethod (never scriptBody)
-    findButton(container, 'Edit Code')!.click()
+    // GroovyCodeEditor switches to Edit and patches groovyMethod (never scriptBody)
+    findButton(container, 'Edit')!.click()
     await settle()
     const codeArea = container.querySelector<HTMLTextAreaElement>('textarea')
     expect(codeArea).not.toBeNull()
@@ -519,7 +523,9 @@ describe('op1-b3b-rule-editor', () => {
 
     // Band 5 Kept as saved surfaces unmodeled vendor key
     expect(
-      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+      container.querySelector(
+        '[aria-label="Can\'t be changed in Rondo. Saved to JD Edwards as it is."]',
+      ),
     ).not.toBeNull()
 
     // Row 1 (String): TextField

@@ -52,6 +52,7 @@ const [O_ASSERT, O_LANG, O_BODY, O_FILE] = [
 ] as const
 
 const UNAVAIL_HEAD = "Couldn't check which script languages this server supports"
+const UNAVAIL_GUIDE = 'Connect AIS to check. Groovy is assumed.'
 const CHECKING_LINE = 'Checking which script languages this server supports…'
 
 const { Banner, color: C, font, typeScale: T } = UI
@@ -101,7 +102,7 @@ export function renderScriptRuntimeNotice(
   const state: ScriptRuntimeAvailability = availability ?? { status: 'unavailable' }
   switch (state.status) {
     case 'unavailable':
-      return <Banner tone="info" headline={UNAVAIL_HEAD} />
+      return <Banner tone="info" headline={UNAVAIL_HEAD} guidance={UNAVAIL_GUIDE} />
     case 'loading':
       return <p mix={subCss}>{CHECKING_LINE}</p>
     case 'known': {
