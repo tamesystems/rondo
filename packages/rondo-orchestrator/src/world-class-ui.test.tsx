@@ -141,7 +141,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
       clickButton(container, 'Show Inspector')
       await flushMicrotasks()
     }
-    clickButton(container, 'Open wire view')
+    clickButton(container, 'Map visually')
     await flushMicrotasks()
     expect(container.textContent).toContain('Available values')
     expect(container.textContent).toContain('Step inputs')
@@ -266,7 +266,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     firstCard?.click()
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Open wire view')
+    clickButton(container, 'Map visually')
     await flushMicrotasks()
     root.flush()
     const dialog = container.querySelector('dialog')

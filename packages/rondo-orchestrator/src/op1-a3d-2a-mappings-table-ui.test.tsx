@@ -161,6 +161,34 @@ function mountSection(props: StepMappingsSectionProps) {
 }
 
 describe('OP1-A3d-2a: Step Mappings From/To table UI & §1.7 live sync status', () => {
+  it('counts mappings, defaults and rows needing attention separately', () => {
+    const doc = buildDoc([
+      { source: 'BranchPlant', target: 'MappedField', extra: {} },
+      { source: '', target: 'DefaultField', defaultValue: 'Z1', extra: {} },
+      { source: 'DeletedValue', target: 'MissingField', extra: {} },
+    ])
+    const ui = mountSection({
+      doc,
+      step: getTargetStep(doc),
+      readOnly: false,
+      stepLiveSync: makeSync('current', [
+        { name: 'MappedField', type: 'String', required: true },
+        { name: 'DefaultField', type: 'String', required: true },
+        { name: 'MissingField', type: 'String', required: false },
+        { name: 'RequiredField', type: 'String', required: true },
+      ]),
+      onToggleWireMapper: vi.fn(),
+      onUpsertTransformation: vi.fn(),
+      onRemoveTransformation: vi.fn(),
+    })
+
+    expect.soft(ui.container.textContent).toContain('1 mapped · 1 default · 2 need attention')
+    expect
+      .soft(ui.container.querySelector('[data-mapping-target="RequiredField"]')?.textContent)
+      .toContain('Required · not mapped')
+    expect.soft(ui.buttonByText('Map visually')).toBeDefined()
+  })
+
   it('AT1: renders Map matching names, Add unmapped as orchestration inputs, and Open/Close wire view ghost button (never Table/Visual Wire)', () => {
     const doc = buildDoc([{ source: 'BranchPlant', target: 'BranchPlant', extra: {} }])
     const step = getTargetStep(doc)
@@ -192,12 +220,12 @@ describe('OP1-A3d-2a: Step Mappings From/To table UI & §1.7 live sync status', 
     expect(ui.container.textContent).not.toContain('Visual Wire')
     expect(ui.buttonByText('Table')).toBeUndefined()
 
-    // Shows Map <n> matching names (>0), Add <n> unmapped as orchestration inputs (>0), and Open wire view with flow icon.
+    // Shows Map <n> matching names (>0), Add <n> unmapped as orchestration inputs (>0), and Map visually with flow icon.
     const mapBtn = ui.buttonByText('Map 1 matching names')
     expect(mapBtn).toBeDefined()
     const addBtn = ui.buttonByText('Add 2 unmapped as orchestration inputs')
     expect(addBtn).toBeDefined()
-    const wireBtn = ui.buttonByText('Open wire view')
+    const wireBtn = ui.buttonByText('Map visually')
     expect(wireBtn).toBeDefined()
     expect(wireBtn!.querySelector('svg')).not.toBeNull()
 
@@ -228,12 +256,12 @@ describe('OP1-A3d-2a: Step Mappings From/To table UI & §1.7 live sync status', 
       { source: 'WarehouseZone', target: 'WarehouseZone' },
     ])
 
-    // Clicking Open wire view calls onToggleWireMapper; when open, label becomes Close wire view.
+    // Clicking Map visually calls onToggleWireMapper; when open, label becomes Close wire view.
     wireBtn!.click()
     expect(onToggleWireMapper).toHaveBeenCalledTimes(1)
     ui.rerender({ ...baseProps, wireMapperOpen: true })
     expect(ui.buttonByText('Close wire view')).toBeDefined()
-    expect(ui.buttonByText('Open wire view')).toBeUndefined()
+    expect(ui.buttonByText('Map visually')).toBeUndefined()
 
     // When all inputs are mapped (0 matches, 0 unmapped), both action buttons are omitted.
     const allMappedDoc = buildDoc([
@@ -245,11 +273,11 @@ describe('OP1-A3d-2a: Step Mappings From/To table UI & §1.7 live sync status', 
     expect(ui.container.textContent).not.toContain('matching names')
     expect(ui.container.textContent).not.toContain('unmapped as orchestration inputs')
 
-    // In read-only mode, mutating toolbar actions are hidden while Open wire view stays available.
+    // In read-only mode, mutating toolbar actions are hidden while Map visually stays available.
     ui.rerender({ ...baseProps, readOnly: true })
     expect(ui.buttonByText('Map 1 matching names')).toBeUndefined()
     expect(ui.buttonByText('Add 2 unmapped as orchestration inputs')).toBeUndefined()
-    expect(ui.buttonByText('Open wire view')).toBeDefined()
+    expect(ui.buttonByText('Map visually')).toBeDefined()
   })
 
   it('AT2: renders all §1.7 live sync states (checking, current, sample, failed with Try again and expandable raw error)', () => {
@@ -346,7 +374,7 @@ describe('OP1-A3d-2a: Step Mappings From/To table UI & §1.7 live sync status', 
     expect(mappingStatusBadge('required')).toEqual({
       tone: 'danger',
       icon: 'alert',
-      label: 'Required',
+      label: 'Required · not mapped',
     })
     expect(mappingStatusBadge('missing-source')).toEqual({
       tone: 'danger',
@@ -408,9 +436,9 @@ describe('OP1-A3d-2a: Step Mappings From/To table UI & §1.7 live sync status', 
 
     const ui = mountSection(baseProps)
 
-    // Header summary: 3 mapped (MappedField + DefaultField + TypeDiffField) · 1 unmapped (RequiredField).
+    // Header summary: 2 mapped (MappedField + TypeDiffField) · 1 default (DefaultField) · 2 need attention (MissingField + RequiredField).
     const headerBtn = ui.container.querySelector<HTMLButtonElement>('button[aria-controls]')
-    expect(headerBtn!.textContent).toContain('3 mapped · 1 unmapped')
+    expect(headerBtn!.textContent).toContain('2 mapped · 1 default · 2 need attention')
 
     // Every §5.3 StatusBadge rendered on its row; optional row has NO badge.
     const rowOf = (target: string) =>
@@ -418,7 +446,7 @@ describe('OP1-A3d-2a: Step Mappings From/To table UI & §1.7 live sync status', 
     expect(rowOf('MappedField')?.querySelector('[title="Mapped"]')).not.toBeNull()
     expect(rowOf('DefaultField')?.querySelector('[title="Uses default"]')).not.toBeNull()
     expect(rowOf('OptionalField')?.querySelector('[title]')).toBeNull()
-    expect(rowOf('RequiredField')?.querySelector('[title="Required"]')).not.toBeNull()
+    expect(rowOf('RequiredField')?.querySelector('[title="Required · not mapped"]')).not.toBeNull()
     expect(rowOf('MissingField')?.querySelector('[title="Missing source"]')).not.toBeNull()
     expect(rowOf('TypeDiffField')?.querySelector('[title="Type differs"]')).not.toBeNull()
     expect(rowOf('NewField')?.querySelector('[title="New in component"]')).not.toBeNull()
@@ -442,7 +470,7 @@ describe('OP1-A3d-2a: Step Mappings From/To table UI & §1.7 live sync status', 
     const marks = Array.from(ui.container.querySelectorAll('mark')).map((m) => m.textContent)
     expect(marks).toContain('TypeDiff')
 
-    // Zero rows -> empty line and non-zero-only header summary (no 0 mapped / 0 unmapped).
+    // Zero rows -> empty line and non-zero-only header summary (no 0 mapped / 0 need attention).
     const emptyDoc = buildDoc([])
     const emptySec = ui.rerender({
       ...baseProps,

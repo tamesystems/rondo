@@ -293,7 +293,7 @@ function fromCell(r: Row, p: StepInputsTableProps, clr: string) {
   return r.source.trim()
     ? icRow(
         scIc(r.matchedValue?.group),
-        <span mix={[monoCss, fromEll]} title={r.source}>
+        <span mix={[monoCss, wrapValue]} title={r.source}>
           {r.source}
         </span>,
         clr,
@@ -307,7 +307,7 @@ function inputRowCells(r: Row, isMiss: boolean, p: StepInputsTableProps) {
     r.required && r.status !== 'required' ? <span mix={[mutCss, boldCss]}>Required</span> : null
   const inp = (
     <span mix={inCss}>
-      <span mix={[nameCss, fromEll]} title={r.target}>
+      <span mix={[nameCss, wrapValue]} title={r.target}>
         {r.target}
       </span>
       {req}
@@ -318,7 +318,7 @@ function inputRowCells(r: Row, isMiss: boolean, p: StepInputsTableProps) {
     <>
       {fromCell(r, p, clr)}
       {defText !== undefined && !r.source.trim() ? (
-        <span data-narrow-only="" mix={[monoCss, fromEll]} title={defText}>
+        <span data-narrow-only="" mix={[monoCss, wrapValue]} title={defText}>
           {defText}
         </span>
       ) : null}
@@ -419,6 +419,7 @@ const clipCss = css({
   textOverflow: 'ellipsis',
   whiteSpace: nw,
 })
+const wrapValue = css({ overflowWrap: 'anywhere' })
 const pickerCss = css({ minWidth: 0, '& select': { width: '100%', minHeight: '36px' } })
 const [boldCss, mutCss] = [css({ fontWeight: 600 }), css({ color: sec })]
 // Sized to its badge so "Uses default" and "Missing source" never truncate.
@@ -437,12 +438,4 @@ const valCss = css({
   overflowWrap: 'anywhere',
 })
 const inCss = css({ display: 'inline-flex', alignItems: 'center', gap: '4px', minWidth: 0 })
-const ell = { display: 'inline-block', maxWidth: '104px', overflow: 'hidden' }
-const smpCss = css({ ...ell, textOverflow: 'ellipsis', whiteSpace: nw, color: sec })
-const fromEll = css({
-  display: 'inline-block',
-  maxWidth: '108px',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: nw,
-})
+const smpCss = css({ overflowWrap: 'anywhere', color: sec })

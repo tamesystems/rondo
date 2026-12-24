@@ -204,7 +204,7 @@ describe('OP1-A3d-2b: Wire Step Mappings UI into Inspector & docked/XL-modal Wir
     expect(aside!.querySelector('[aria-label="Mapping editor view"]')).toBeNull()
     expect(ui.asideButton('Visual Wire')).toBeUndefined()
     expect(ui.asideButton('+ Add mapping')).toBeUndefined()
-    expect(ui.asideButton('Open wire view')).toBeDefined()
+    expect(ui.asideButton('Map visually')).toBeDefined()
     expect(ui.syncStatus()).toBe('sample')
     expect(ui.syncText()).toContain('Sample data')
 
@@ -246,8 +246,8 @@ describe('OP1-A3d-2b: Wire Step Mappings UI into Inspector & docked/XL-modal Wir
     expect(rulesFor(ui.grid())).toContain('248px minmax(0, 1fr) 400px')
     expect(ui.main()).not.toBeNull()
 
-    // Open wire view docks WireMapper inside inspector with widened grid and NO ModalDialog
-    await ui.press(ui.asideButton('Open wire view'), 'Open wire view')
+    // Map visually docks WireMapper inside inspector with widened grid and NO ModalDialog
+    await ui.press(ui.asideButton('Map visually'), 'Map visually')
     expect(ui.dialog()).toBeNull()
     expect(ui.aside()?.querySelector('[aria-label="Visual Wire Mapper"]')).not.toBeNull()
     expect(ui.main()).not.toBeNull()
@@ -262,7 +262,7 @@ describe('OP1-A3d-2b: Wire Step Mappings UI into Inspector & docked/XL-modal Wir
     // Widen dock to 640px, open wire view, then close -> restores 640px wide dock
     await ui.press(ui.widenBtn(), 'Widen inspector')
     expect(rulesFor(ui.grid())).toContain('248px minmax(0, 1fr) 640px')
-    await ui.press(ui.asideButton('Open wire view'), 'Open wire view (from wide)')
+    await ui.press(ui.asideButton('Map visually'), 'Map visually (from wide)')
     expect(ui.dialog()).toBeNull()
     expect(rulesFor(ui.grid())).toContain('min(820px,')
     await ui.press(ui.asideButton('Close wire view'), 'Close wire view (restore wide)')
@@ -271,7 +271,7 @@ describe('OP1-A3d-2b: Wire Step Mappings UI into Inspector & docked/XL-modal Wir
     // Collapse catalog at 1440px, open wire view -> uses min(820px, calc(100% - 320px))
     await ui.press(ui.button('Hide Catalog'), 'Collapse catalog')
     expect(rulesFor(ui.grid())).toContain('minmax(0, 1fr) 640px')
-    await ui.press(ui.asideButton('Open wire view'), 'Open wire view (no catalog)')
+    await ui.press(ui.asideButton('Map visually'), 'Map visually (no catalog)')
     expect(ui.dialog()).toBeNull()
     expect(rulesFor(ui.grid())).toContain('minmax(0, 1fr) min(820px, calc(100% - 320px))')
     await ui.press(ui.asideButton('Close wire view'), 'Close wire view (no catalog)')
@@ -283,7 +283,7 @@ describe('OP1-A3d-2b: Wire Step Mappings UI into Inspector & docked/XL-modal Wir
     await ui.select('step')
 
     expect(rulesFor(ui.grid())).toContain('minmax(0, 1fr) 400px')
-    await ui.press(ui.asideButton('Open wire view'), 'Open wire view at 1000px')
+    await ui.press(ui.asideButton('Map visually'), 'Map visually at 1000px')
 
     const dialog = ui.dialog()
     expect(dialog).not.toBeNull()
@@ -297,13 +297,13 @@ describe('OP1-A3d-2b: Wire Step Mappings UI into Inspector & docked/XL-modal Wir
 
     const footerClose = Array.from(
       dialog?.querySelectorAll<HTMLButtonElement>('button') ?? [],
-    ).find((b) => b.textContent?.trim() === 'Close wire view')
+    ).find((b) => b.textContent?.trim() === 'Done')
     expect(footerClose).toBeDefined()
-    await ui.press(footerClose, 'Close wire view footer button')
+    await ui.press(footerClose, 'Done footer button')
     expect(ui.dialog()).toBeNull()
 
     // Re-open and close via Escape (dialog cancel event)
-    await ui.press(ui.asideButton('Open wire view'), 'Re-open wire view at 1000px')
+    await ui.press(ui.asideButton('Map visually'), 'Re-open wire view at 1000px')
     const reopened = ui.dialog()
     expect(reopened).not.toBeNull()
     reopened!.dispatchEvent(new Event('cancel', { cancelable: true }))

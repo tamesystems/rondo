@@ -1318,7 +1318,7 @@ function renderStepMappingsWithWire(p: InspectorProps, step: OrchestrationStepNo
   const close = p.onToggleWireMapper
   const btn = close ? (
     <Button size="sm" variant="primary" onPress={close}>
-      Close wire view
+      Done
     </Button>
   ) : null
   const view =

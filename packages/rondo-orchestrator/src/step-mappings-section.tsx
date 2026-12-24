@@ -43,7 +43,7 @@ const BADGES: Readonly<Record<SM.StepMappingRowStatus, ReturnType<typeof mkB> | 
   mapped: mkB('success', 'check', 'Mapped'),
   'uses-default': mkB('neutral', 'minusCircle', 'Uses default'),
   optional: undefined,
-  required: mkB('danger', 'alert', 'Required'),
+  required: mkB('danger', 'alert', 'Required · not mapped'),
   'missing-source': mkB('danger', 'alert', 'Missing source'),
   'type-differs': mkB('warning', 'alert', 'Type differs'),
   'new-in-component': mkB('info', 'info', 'New in component'),
@@ -210,9 +210,19 @@ function rowFromEl(r: Row, hl: (s: string) => RemixNode): RemixNode {
   const d = r.defaultValue
   return d !== undefined ? <span mix={subCss}>{`Default: ${d || '""'}`}</span> : null
 }
+function renderRowBadges(r: Row) {
+  const badge = rowBadge(r)
+  const newBadge = r.status === 'new-in-component' && r.required ? BADGES[r.status] : undefined
+  return (
+    <span mix={badgeCss}>
+      {badge ? <StatusBadge {...badge} /> : null}
+      {newBadge ? <StatusBadge {...newBadge} /> : null}
+    </span>
+  )
+}
 function renderRow(p: StepMappingsSectionProps, r: Row, i: number, av: readonly Val[], q: string) {
   const [open, hl] = [p.expandedMappingIndex === i, (s: string) => P.highlightMatch(s, q)]
-  const [bg, edId] = [BADGES[r.status], `step-map-${p.step.id}-${i}-editor`]
+  const edId = `step-map-${p.step.id}-${i}-editor`
   const { readOnly: ro, onRemoveTransformation: rm, onToggleMappingRow: onTog } = p
   const rmI = !ro && r.status === 'no-longer-in-component' ? r.transformationIndex : undefined
   const tog = on<HTMLButtonElement, 'click'>('click', () => onTog?.(open ? undefined : i))
@@ -225,12 +235,12 @@ function renderRow(p: StepMappingsSectionProps, r: Row, i: number, av: readonly 
           <span mix={[fxCss, base]}>
             <span mix={[srcCss, bold, smTxt]}>{hl(r.target)}</span>
             {r.type !== 'Unknown' ? <span mix={subCss}>{hl(typeOf(r.type))}</span> : null}
-            {r.required && r.status !== 'required' ? (
+            {r.required && !isRequiredUnmapped(r) ? (
               <span mix={[subCss, bold]}>Required</span>
             ) : null}
           </span>
           <span mix={fromCss}>{rowFromEl(r, hl)}</span>
-          <span mix={badgeCss}>{bg ? <StatusBadge {...bg} /> : null}</span>
+          {renderRowBadges(r)}
         </button>
         {rmB}
       </div>
@@ -240,16 +250,25 @@ function renderRow(p: StepMappingsSectionProps, r: Row, i: number, av: readonly 
     </div>
   )
 }
-const isM = (r: Row) => ['mapped', 'uses-default', 'type-differs'].includes(r.status)
-const isU = (r: Row) => r.status === 'required' || (r.status === 'new-in-component' && r.required)
+const isMapped = (r: Row) => r.status === 'mapped' || r.status === 'type-differs'
+const isRequiredUnmapped = (r: Row) =>
+  r.status === 'required' || (r.status === 'new-in-component' && r.required)
+const rowBadge = (r: Row) => (isRequiredUnmapped(r) ? BADGES.required : BADGES[r.status])
 function filterRows(rows: readonly Row[], q: string) {
   const idx = rows.map((r, i) => ({ r, i }))
   if (!q) {
     return { vis: idx, matches: 1 }
   }
   const hit = idx.filter(({ r }) => {
-    const b = BADGES[r.status]?.label ?? ''
-    const fs = [r.target, r.source, r.type, typeOf(r.type), r.defaultValue ?? '', b]
+    const fs = [
+      r.target,
+      r.source,
+      r.type,
+      typeOf(r.type),
+      r.defaultValue ?? '',
+      rowBadge(r)?.label ?? '',
+      BADGES[r.status]?.label ?? '',
+    ]
     return fs.some((f) => f !== '' && P.matchesQuery(f, q))
   })
   if (hit.length) {
@@ -265,12 +284,12 @@ function renderToolbar(p: StepMappingsSectionProps, rows: readonly Row[], av: re
   const up = p.onUpsertTransformation
   const onMap = () => mList.forEach((m) => up(m.transformationIndex, m.transformation))
   const addL = `Add ${unAdd.inputs.length} unmapped as orchestration inputs`
-  const wire = icRow('flow', 14, p.wireMapperOpen ? 'Close wire view' : 'Open wire view')
+  const wire = icRow('flow', 14, p.wireMapperOpen ? 'Close wire view' : 'Map visually')
   return (
     <div mix={[fxCss, wrap]}>
       {!ro && mList.length ? btn('secondary', `Map ${mList.length} matching names`, onMap) : null}
       {!ro && onAdd && unAdd.inputs.length ? btn('secondary', addL, () => onAdd(unAdd)) : null}
-      {onWire ? btn('ghost', wire, onWire) : null}
+      {onWire ? btn('ghost', wire, onWire, p.wireMapperOpen) : null}
     </div>
   )
 }
@@ -282,8 +301,16 @@ export function renderStepMappingsSection(p: StepMappingsSectionProps) {
   const av = SM.collectStepAvailableValues(doc, step, sync?.availableOutputs, smp)
   const rows = SM.mergeStepMappingRows(step.transformations, live, av, { savedInputNames: sn })
   const { vis, matches } = filterRows(rows, q)
-  const [mN, uN] = [rows.filter(isM).length, rows.filter(isU).length]
-  const summary: readonly P.InspectorFact[] = [mN ? `${mN} mapped` : '', uN ? `${uN} unmapped` : '']
+  const mapped = rows.filter(isMapped).length
+  const defaults = rows.filter((r) => r.status === 'uses-default').length
+  const attention = rows.filter(
+    (r) => r.status === 'missing-source' || isRequiredUnmapped(r),
+  ).length
+  const summary: readonly P.InspectorFact[] = [
+    mapped ? `${mapped} mapped` : '',
+    defaults ? `${defaults} default` : '',
+    attention ? `${attention} need attention` : '',
+  ]
   const rowsEl = rows.length ? (
     <div mix={listCss}>{vis.map(({ r, i }) => renderRow(p, r, i, av, q))}</div>
   ) : (
@@ -316,7 +343,15 @@ const subCss = css({ margin: 0, fontSize: T.xs, color: C.textSecondary })
 const headCss = css({ ...g2, gap: '8px', minHeight: density.rowHeight })
 const btnCss = css({ ...g2, gap: '4px 8px', padding: '4px', ...w3 })
 const fromCss = [fxCss, css({ gap: '4px', gridRow: 2, gridColumn: '1 / -1', ...rw })]
-const badgeCss = css({ gridRow: 1, gridColumn: 2, justifySelf: 'end', ...rw })
+const badgeCss = css({
+  gridRow: 1,
+  gridColumn: 2,
+  display: 'flex',
+  flexWrap: 'wrap',
+  justifyContent: 'flex-end',
+  gap: '4px',
+  ...rw,
+})
 const edM = css({ gap: '12px', padding: '12px', ...w2 })
 const srcCss = css({ overflow: 'hidden', textOverflow: 'ellipsis', fontSize: T.xs, color: C.text })
 const errM = css({ margin: 0, padding: '8px 12px', fontSize: T.xxs, overflowX: 'auto' })

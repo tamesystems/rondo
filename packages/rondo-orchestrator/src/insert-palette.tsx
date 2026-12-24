@@ -17,6 +17,16 @@ export interface InsertPaletteProps {
   readonly onClose: () => void
 }
 
+const EFFECTS: Partial<Record<IR.OrchestrationStepType, 'Writes' | 'Reads'>> = {
+  FormRequest: 'Writes',
+  DataRequest: 'Reads',
+  Attachment: 'Writes',
+  Watchlist: 'Reads',
+  CrossReference: 'Reads',
+  WhiteList: 'Reads',
+  Message: 'Writes',
+  Notification: 'Writes',
+}
 const SPECS = [
   '0|Form request|Open an application form and read or enter values|FormRequest|layout|SREQ FORM_REQUEST',
   '0|Data request|Read rows from a table or business view|DataRequest|database|SREQ DATA_REQUEST',
@@ -65,17 +75,80 @@ const renderOption = (e: InsertPaletteEntry) => (
       <Icon name={e.icon} size={15} color={C.brand} />
     </span>
     <span mix={txtCss}>
-      <span mix={lblCss}>{e.label}</span>
-      <span mix={[descCss, ellCss]}>{e.description}</span>
+      <span mix={labelRowCss}>
+        <span mix={lblCss}>{e.label}</span>
+        {EFFECTS[e.stepKind] ? <span mix={effectCss}>{EFFECTS[e.stepKind]}</span> : null}
+      </span>
+      <span mix={[descCss, twoLinesCss]}>{e.description}</span>
     </span>
   </span>
 )
 
+const PALETTE_MAX_HEIGHT = 360
+const ANCHOR_GAP = 4
+
+function clippingAncestors(anchor: HTMLElement): HTMLElement[] {
+  const clips: HTMLElement[] = []
+  for (let parent = anchor.parentElement; parent; parent = parent.parentElement) {
+    if (['auto', 'scroll', 'hidden', 'clip'].includes(getComputedStyle(parent).overflowY)) {
+      clips.push(parent)
+    }
+  }
+  return clips
+}
+
+function measurePalette(anchor: HTMLElement, clips: readonly HTMLElement[]) {
+  const rect = anchor.getBoundingClientRect()
+  let top = 0
+  let bottom = document.documentElement.clientHeight || window.innerHeight
+  for (const parent of clips) {
+    const clipTop = parent.getBoundingClientRect().top + parent.clientTop
+    top = Math.max(top, clipTop)
+    bottom = Math.min(bottom, clipTop + parent.clientHeight)
+  }
+  const below = Math.floor(bottom - rect.bottom - ANCHOR_GAP)
+  const above = Math.floor(rect.top - top - ANCHOR_GAP)
+  return {
+    flipAbove: below < PALETTE_MAX_HEIGHT && above > below,
+    maxHeight: Math.max(0, Math.min(PALETTE_MAX_HEIGHT, Math.max(above, below))),
+  }
+}
+
 /** Grouped, searchable 16-entry step insert palette (§5.1). */
 export function InsertPalette(handle: Handle<InsertPaletteProps>) {
   const ctrl = UI.createListboxController(`insert-palette-${handle.props.id}`)
-  let [query, focused, flipAbove] = ['', false, false]
+  let query = ''
+  let focused = false
+  let placement = { flipAbove: false, maxHeight: PALETTE_MAX_HEIGHT }
   const onRender = () => UI.requestRender(handle)
+  const attach = ref((palette: HTMLElement, signal) => {
+    const anchor = palette.parentElement
+    if (!anchor) {
+      return
+    }
+    const clips = clippingAncestors(anchor)
+    const measure = () => {
+      const next = measurePalette(anchor, clips)
+      if (next.flipAbove !== placement.flipAbove || next.maxHeight !== placement.maxHeight) {
+        placement = next
+        onRender()
+      }
+    }
+    for (const el of [anchor, ...clips]) {
+      UI.observeResize(el, signal, measure)
+    }
+    window.addEventListener('resize', measure, { signal })
+    window.addEventListener(
+      'scroll',
+      (event) => {
+        if (event.target instanceof Node && event.target.contains(anchor)) {
+          measure()
+        }
+      },
+      { capture: true, signal },
+    )
+    measure()
+  })
   return () => {
     const { inline = false, onSelect, onClose } = handle.props
     const q = query.trim().toLowerCase()
@@ -91,14 +164,7 @@ export function InsertPalette(handle: Handle<InsertPaletteProps>) {
       const n = IR.toNativeStepDiscriminator(e.stepKind)
       onSelect(IR.fromNativeStepDiscriminator(n.type, n.subType), e.whileLoop)
     }
-    const pos = inline ? [inl] : [ctr, flipAbove ? above : below]
-    const onBox = (el: HTMLElement) => {
-      const b = el.parentElement?.getBoundingClientRect().bottom ?? 0
-      if (b > 0 && window.innerHeight > 0 && window.innerHeight - b < 360 !== flipAbove) {
-        flipAbove = !flipAbove
-        onRender()
-      }
-    }
+    const pos = inline ? [inl] : [ctr, placement.flipAbove ? above : below]
     const stop = on<HTMLDivElement, 'click'>('click', (e) => e.stopPropagation())
     const lb = UI.renderAccessibleListbox({
       controller: ctrl,
@@ -114,7 +180,11 @@ export function InsertPalette(handle: Handle<InsertPaletteProps>) {
       renderOption,
     })
     return (
-      <div data-insert-palette="true" mix={[sh1, sh2, sh3, ...pos, ref(onBox), stop]}>
+      <div
+        data-insert-palette="true"
+        style={{ maxHeight: `${inline ? PALETTE_MAX_HEIGHT : placement.maxHeight}px` }}
+        mix={[sh1, sh2, sh3, ...pos, inline ? undefined : attach, stop]}
+      >
         <TextInput
           type="search"
           size="sm"
@@ -122,9 +192,8 @@ export function InsertPalette(handle: Handle<InsertPaletteProps>) {
           ariaLabel="Find a step type"
           placeholder="Find a step type"
           value={query}
-          autoFocus
           {...ctrl.comboboxProps(true, items.length)}
-          onInputRef={(el) => !focused && ((focused = true), el.focus())}
+          onInputRef={(el) => !focused && ((focused = true), el.focus({ preventScroll: !inline }))}
           onChange={(next) => ((query = next), ctrl.reset(), onRender())}
           onKeyDown={(ev) =>
             ctrl.handleKeyDown(ev, {
@@ -142,12 +211,19 @@ export function InsertPalette(handle: Handle<InsertPaletteProps>) {
   }
 }
 
-const sh1 = css({ boxSizing: 'border-box', display: 'grid', gap: '4px', padding: '8px' })
-const sh2 = css({ maxHeight: '360px', borderRadius: D.radiusCard, zIndex: Z.popover })
+const sh1 = css({
+  boxSizing: 'border-box',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '4px',
+  padding: '8px',
+  '& > :first-child': { flexShrink: 0 },
+})
+const sh2 = css({ borderRadius: D.radiusCard, zIndex: Z.popover })
 const sh3 = css({ border: `1px solid ${C.borderStrong}`, background: C.surface, boxShadow: E.md })
 const ctr = css({ position: 'absolute', left: '50%', transform: 'translateX(-50%)' })
-const below = css({ top: '100%', width: '320px', marginTop: '4px' })
-const above = css({ bottom: '100%', width: '320px', marginBottom: '4px' })
+const below = css({ top: '100%', width: '320px', marginTop: `${ANCHOR_GAP}px` })
+const above = css({ bottom: '100%', width: '320px', marginBottom: `${ANCHOR_GAP}px` })
 const inl = css({ position: 'relative', width: '100%' })
 const grpHeadCss = css({
   fontSize: T.xs,
@@ -163,4 +239,18 @@ const ic2 = css({ height: '24px', borderRadius: D.radiusPill, background: C.bran
 const txtCss = css({ display: 'grid', gap: '1px', minWidth: 0 })
 const lblCss = css({ fontSize: T.sm, fontWeight: 600, color: C.text })
 const descCss = css({ fontSize: T.xs, color: C.textSecondary })
-const ellCss = css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' })
+const labelRowCss = css({ display: 'flex', alignItems: 'baseline', gap: '8px' })
+const effectCss = css({
+  paddingInline: '6px',
+  borderRadius: D.radiusPill,
+  background: C.surfaceSubtle,
+  color: C.textSecondary,
+  fontSize: T.xxs,
+})
+const twoLinesCss = css({
+  display: '-webkit-box',
+  WebkitBoxOrient: 'vertical',
+  WebkitLineClamp: 2,
+  overflow: 'hidden',
+  overflowWrap: 'anywhere',
+})

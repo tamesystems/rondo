@@ -151,6 +151,20 @@ function buildFixture(transformations: readonly StepTransformation[]) {
 }
 
 describe('OP1-A3d-3b-1 WireMapper left Available values, Banner, container query, and dashed missing-source overlay', () => {
+  it('labels the repeat choices with the current single-run behavior', () => {
+    const { doc, step } = buildFixture([])
+    const { container } = mountNode(
+      <WireMapper
+        doc={doc}
+        step={{ ...step, iterateOver: undefined }}
+        onUpsertTransformation={vi.fn()}
+        onRemoveTransformation={vi.fn()}
+        onUpdateIterateOver={vi.fn()}
+      />,
+    )
+    expect(container.textContent).toContain('Runs once. Repeat for each row of:')
+  })
+
   it('AT1: renders Available values ScrollingTable with collapsible §1.6 groups, disabled Where usable rows, and pinned Missing source row', () => {
     const { doc, step, stepLiveSync, samplePayload } = buildFixture([
       { source: 'OrderNumber', target: 'OrderNo', extra: {} },

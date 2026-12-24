@@ -227,6 +227,29 @@ async function mountEnd(options: MountOptions = {}) {
 }
 
 describe('op1-a2a-2 End Node Inspector Outputs UI', () => {
+  it('puts missing outputs first, jumps to them, and collapses unchecked System values', async () => {
+    const ui = await mountEnd()
+    const body = ui.outputsBody()
+    const first = body.querySelector('[data-outputs-tree]')?.firstElementChild
+    const jump = ui.button('Jump to 1 missing', body)
+    const system = ui.button('System values', body)
+
+    expect.soft(first?.textContent).toContain('GhostTotal')
+    expect.soft(jump).toBeDefined()
+    expect.soft(system?.getAttribute('aria-expanded')).toBe('false')
+    const systemRow = () => body.querySelector('[aria-label="Return User ID"]')
+    expect.soft(systemRow()).toBeNull()
+    if (jump) {
+      await ui.press(jump)
+      expect(document.activeElement?.textContent).toContain('GhostTotal')
+    }
+    if (system) {
+      await ui.press(system)
+      expect(system.getAttribute('aria-expanded')).toBe('true')
+      expect(systemRow()).not.toBeNull()
+    }
+  })
+
   it('AT1: filters All vs Returned via FilterBar with non-zero counts, previews and copies example response, and patches nullDateAsString', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {

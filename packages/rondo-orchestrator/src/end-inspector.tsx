@@ -1,4 +1,4 @@
-import { css, on, type RemixNode } from 'remix/component'
+import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
 
 import { renderEndExtraSections, type ScriptRuntimeAvailability } from './end-extra-sections.tsx'
@@ -186,13 +186,43 @@ function renderGrid(c: Ctx, g: M.EndOutputGrid, d: number) {
     </div>
   )
 }
-function renderGroup(c: Ctx, g: M.EndOutputGroup) {
+function SystemOutputGroup(
+  handle: Handle<{ readonly ctx: Ctx; readonly group: M.EndOutputGroup }>,
+) {
+  let expanded: boolean | undefined
+  return () => {
+    const { ctx, group } = handle.props
+    const [p, q] = ctx
+    const open = expanded ?? (q !== '' || group.checkState !== 'unchecked')
+    const toggle = on<HTMLButtonElement, 'click'>('click', () => {
+      expanded = !open
+      UI.requestRender(handle)
+    })
+    return (
+      <div mix={treeCss}>
+        <div mix={hdrCss}>
+          {grpCb(p, group.title, group)}
+          <button type="button" aria-expanded={open} mix={[P.disclosure, gBtnCss, toggle]}>
+            <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} />
+            <span mix={titleCss}>{P.highlightMatch(group.title, q)}</span>
+          </button>
+        </div>
+        {open ? group.rows.map((row) => renderLeaf(ctx, row, 1)) : null}
+      </div>
+    )
+  }
+}
+function renderGroup(c: Ctx, g: M.EndOutputGroup, onMissingGroup?: (el: HTMLDivElement) => void) {
   const [p, q] = c
   const hl = (s: string) => P.highlightMatch(s, q)
   const gCb = g.fireAndForget || g.kind === 'missing' ? null : grpCb(p, g.title, g)
   const sub = g.stepTypeLabel ? <span mix={subCss}>{hl(g.stepTypeLabel)}</span> : null
   return (
-    <div key={`${g.kind}:${g.stepId ?? g.title}`} mix={treeCss}>
+    <div
+      key={`${g.kind}:${g.stepId ?? g.title}`}
+      tabIndex={onMissingGroup ? -1 : undefined}
+      mix={[treeCss, onMissingGroup ? ref(onMissingGroup) : undefined]}
+    >
       <div mix={hdrCss}>
         {gCb}
         <span mix={titleCss}>{hl(g.title)}</span>
@@ -234,6 +264,41 @@ function renderToolbar(p: EndInspectorProps, mode: EndOutputFilter, total: numbe
     </>
   )
 }
+function renderOutputTree(c: Ctx, groups: readonly M.EndOutputGroup[], rows: number) {
+  const missing = groups.find((g) => g.kind === 'missing')
+  let missingGroup: HTMLDivElement | undefined
+  const registerMissingGroup = (el: HTMLDivElement) => {
+    missingGroup = el
+  }
+  const jumpToMissing = () => {
+    missingGroup?.focus({ preventScroll: true })
+    missingGroup?.scrollIntoView({ block: 'nearest' })
+  }
+  return (
+    <>
+      {missing ? <div>{gb(`Jump to ${missing.rows.length} missing`, jumpToMissing)}</div> : null}
+      <div
+        role="region"
+        aria-label={`Outputs, ${rows} outputs`}
+        data-outputs-tree="true"
+        tabIndex={0}
+        mix={[treeCss, css({ overflowX: 'auto', overflowY: 'hidden' })]}
+      >
+        {missing ? renderGroup(c, missing, registerMissingGroup) : null}
+        {groups
+          .filter((g) => g.kind !== 'missing')
+          .map((g) =>
+            g.kind === 'system' ? (
+              <SystemOutputGroup key={`system:${c[1]}`} ctx={c} group={g} />
+            ) : (
+              renderGroup(c, g)
+            ),
+          )}
+      </div>
+    </>
+  )
+}
+
 /** End node inspector sections: Outputs tree, FilterBar, example response, and grid options. */
 export function renderEndInspectorSections(p: EndInspectorProps) {
   const [q, mode] = [(p.filterQuery ?? '').trim(), p.endOutputFilter ?? 'all']
@@ -245,18 +310,7 @@ export function renderEndInspectorSections(p: EndInspectorProps) {
   const onN = (v: boolean) => p.onPatchWire(M.patchNullDateAsString(p.doc, v))
   const nSw = <Sw id="e-nd" label={nl} hint={nh} checked={nc} disabled={ro} onChange={onN} />
   const empty = <p mix={subCss}>{tree.groups.length === 0 ? EMPTY : 'No outputs selected'}</p>
-  const tbl = (
-    <div
-      role="region"
-      aria-label={`Outputs, ${st.rows} outputs`}
-      data-outputs-tree="true"
-      tabIndex={0}
-      mix={[treeCss, css({ overflowX: 'auto', overflowY: 'hidden' })]}
-    >
-      {st.kept.map((g) => renderGroup(c, g))}
-    </div>
-  )
-  const treeEl = st.kept.length ? tbl : empty
+  const treeEl = st.kept.length ? renderOutputTree(c, st.kept, st.rows) : empty
   const body = (
     <div mix={[treeCss, css({ gap: '8px' })]}>
       {show(false) ? renderToolbar(p, mode, st.total, tree.returnedCount) : null}

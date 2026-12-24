@@ -47,12 +47,12 @@ function renderLoopStrip(
   return (
     <div mix={loopBox}>
       <div mix={loopHeader}>
-        <span mix={sectionLabel}>Repeat for each row</span>
+        <span mix={sectionLabel}>
+          {step.iterateOver ? 'Repeat for each row of:' : 'Runs once. Repeat for each row of:'}
+        </span>
         {step.iterateOver ? (
           <StatusBadge tone="info" icon="rotate" label={`Loop: ${step.iterateOver}`} />
-        ) : (
-          <span mix={mutedTiny}>Runs once</span>
-        )}
+        ) : null}
       </div>
       <div mix={chipRow}>
         {iterables.map((item) => {
@@ -583,14 +583,8 @@ const loopHeader = css({
   minWidth: 0,
 })
 const sectionLabel = css({ fontSize: typeScale.xxs, fontWeight: 700, color: color.text })
-const mutedTiny = css({
-  fontSize: typeScale.xxs,
-  color: color.textSecondary,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-})
 const chipRow = css({ display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: 0 })
+const WIRE_GUTTER = '56px'
 const splitGrid = css({
   position: 'relative',
   isolation: 'isolate',
@@ -598,7 +592,7 @@ const splitGrid = css({
   gap: '8px',
   minWidth: 0,
   '@container (min-width: 720px)': {
-    gridTemplateColumns: 'minmax(0, 1fr) 36px minmax(0, 1.55fr)',
+    gridTemplateColumns: `minmax(0, 1fr) ${WIRE_GUTTER} minmax(0, 1.55fr)`,
     alignItems: 'start',
   },
 })
@@ -606,7 +600,7 @@ const wireSpacerCol = css({
   display: 'none',
   '@container (min-width: 720px)': {
     display: 'block',
-    width: '36px',
+    width: WIRE_GUTTER,
   },
 })
 const wireOverlaySvg = css({
