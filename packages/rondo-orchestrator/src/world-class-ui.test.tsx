@@ -313,9 +313,9 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     await flushMicrotasks()
     root.flush()
 
-    const orchKept = container.querySelector('[aria-label="Kept as saved"]')
+    const orchKept = container.querySelector('[aria-label="Read-only here · saved back unchanged"]')
     expect(orchKept).not.toBeNull()
-    expect(orchKept!.textContent).toContain('Kept as saved7 settings')
+    expect(orchKept!.textContent).toContain('Read-only here · saved back unchanged7 settings')
     expect(orchKept!.textContent).not.toContain('server fixture')
     expect(orchKept!.textContent).not.toContain('inputTypes[0].type')
 
@@ -347,14 +347,18 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
 
     const inspector = container.querySelector('[aria-label="Step and Orchestration Inspector"]')
     expect(inspector).not.toBeNull()
-    expect(inspector!.querySelector('[aria-label="Kept as saved"]')).toBeNull()
-    expect(container.querySelectorAll('[aria-label="Kept as saved"]').length).toBe(1)
+    expect(
+      inspector!.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+    ).toBeNull()
+    expect(
+      container.querySelectorAll('[aria-label="Read-only here · saved back unchanged"]').length,
+    ).toBe(1)
 
     const modeBar = container.querySelector<HTMLElement>('[data-editor-mode-bar]')
     expect(modeBar).not.toBeNull()
     const modeButtons = Array.from(modeBar!.querySelectorAll<HTMLButtonElement>('button'))
     expect(modeButtons).toHaveLength(2)
     expect(modeButtons.every((btn) => btn.disabled)).toBe(true)
-    expect(modeBar!.textContent).toContain('Kept as saved')
+    expect(modeBar!.textContent).toContain('Read-only here · saved back unchanged')
   })
 })

@@ -5,6 +5,10 @@ import { color, requestRender, typeScale } from '@tamesystems/rondo-ui'
 import type { KeptAsSavedEntry } from './graph-ir.ts'
 import { renderInspectorSection } from './inspector-primitives.tsx'
 
+export const READ_ONLY_SAVED_NOTICE = 'Read-only here · saved back unchanged'
+export const EDIT_IN_ORACLE_NOTICE =
+  "Edit this in Oracle's Orchestrator Studio. Rondo saves it back unchanged."
+
 export interface KeptAsSavedSectionProps {
   readonly entries: readonly KeptAsSavedEntry[]
   readonly variant?: 'card' | 'inspector' | undefined
@@ -146,10 +150,13 @@ export function KeptAsSavedSection(handle: Handle<KeptAsSavedSectionProps>) {
       </div>
     )
     return (
-      <div mix={variant === 'inspector' ? inspectorWrap : cardWrap} aria-label="Kept as saved">
+      <div
+        mix={variant === 'inspector' ? inspectorWrap : cardWrap}
+        aria-label={READ_ONLY_SAVED_NOTICE}
+      >
         {renderInspectorSection({
           id: `kept-${handle.id}`,
-          title: 'Kept as saved',
+          title: READ_ONLY_SAVED_NOTICE,
           summary: [{ count: entries.length, noun: 'setting' }],
           expanded,
           onToggle: toggle,

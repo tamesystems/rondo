@@ -2,6 +2,7 @@ import { css, type RemixNode } from 'remix/component'
 import { assert, assertNever, type AisCapabilities } from '@tamesystems/rondo-host'
 import * as UI from '@tamesystems/rondo-ui'
 
+import { EDIT_IN_ORACLE_NOTICE } from './KeptAsSavedSection.tsx'
 import * as M from './end-inspector-model.ts'
 import type * as IR from './graph-ir.ts'
 import * as P from './inspector-primitives.tsx'
@@ -50,10 +51,6 @@ const [O_ASSERT, O_LANG, O_BODY, O_FILE] = [
   reqOpt('end-file-response-type'),
 ] as const
 
-const ASSERT_NOTE = 'Assertions are kept as saved. Editing them here arrives in a later release'
-const SCRIPT_NOTE = 'Output script is kept as saved. Editing it here arrives in a later release'
-const FILE_NOTE =
-  'File output settings are kept as saved. Editing them here arrives in a later release'
 const UNAVAIL_HEAD = "Couldn't check which script languages this server supports"
 const CHECKING_LINE = 'Checking which script languages this server supports…'
 
@@ -153,7 +150,7 @@ function renderAssertionsSection(doc: IR.OrchestrationDocument, q: string) {
   const raw = doc.rawSnapshot['assertions']
   const rows = (Array.isArray(raw) ? raw : []).map(formatAssertion)
   const hit = q ? rows.filter((r) => P.matchesQuery(r.text, q)) : rows
-  const optHit = hitOpt(O_ASSERT, q, [ASSERT_NOTE])
+  const optHit = hitOpt(O_ASSERT, q, [EDIT_IN_ORACLE_NOTICE])
   const vis = q && hit.length > 0 ? hit : rows
   const list = rows.length ? (
     vis.map((r, i) => rowEl(`${r.text}-${i}`, hl(r.text), r.disabled ? 'Disabled' : undefined))
@@ -163,7 +160,7 @@ function renderAssertionsSection(doc: IR.OrchestrationDocument, q: string) {
   const body = (
     <div mix={colCss}>
       <p mix={subCss}>{hl(O_ASSERT.hint ?? '')}</p>
-      <p mix={subCss}>{hl(ASSERT_NOTE)}</p>
+      <p mix={subCss}>{hl(EDIT_IN_ORACLE_NOTICE)}</p>
       {cue(O_ASSERT, optHit ? q : '')}
       {list}
     </div>
@@ -190,13 +187,13 @@ function renderOutputScriptSection(p: EndExtraSectionsProps, q: string) {
   const [hasScript, label] = [script.trim() !== '', langLabel(rawLang)]
   const [langHit, bodyHit] = [hitOpt(O_LANG, q, [label]), hitOpt(O_BODY, q, [script])]
   const matches = q
-    ? Number(langHit) + Number(bodyHit) || Number(P.matchesQuery(SCRIPT_NOTE, q))
+    ? Number(langHit) + Number(bodyHit) || Number(P.matchesQuery(EDIT_IN_ORACLE_NOTICE, q))
     : 1
   const body = (
     <div mix={colCss}>
       <p mix={subCss}>{hl(O_LANG.hint ?? '')}</p>
       {scriptNotice(hasScript, rawLang, p.scriptRuntimeAvailability)}
-      <p mix={subCss}>{hl(SCRIPT_NOTE)}</p>
+      <p mix={subCss}>{hl(EDIT_IN_ORACLE_NOTICE)}</p>
       {kv(hl(O_LANG.label), hl(label))}
       {cue(O_LANG, langHit ? q : '', [label])}
       {cue(O_BODY, bodyHit ? q : '')}
@@ -232,13 +229,13 @@ function renderFileOutputSection(doc: IR.OrchestrationDocument, q: string) {
   const fileHits = q
     ? files.filter((f) => [f.variable, f.arrayName].some((x) => P.matchesQuery(x, q)))
     : files
-  const optHit = hitOpt(O_FILE, q, [modeLabel, hint, FILE_NOTE])
+  const optHit = hitOpt(O_FILE, q, [modeLabel, hint, EDIT_IN_ORACLE_NOTICE])
   const visFiles = q && fileHits.length > 0 ? fileHits : files
   const body = (
     <div mix={colCss}>
       {kv(hl(O_FILE.label), hl(modeLabel))}
       <p mix={subCss}>{hl(hint)}</p>
-      <p mix={subCss}>{hl(FILE_NOTE)}</p>
+      <p mix={subCss}>{hl(EDIT_IN_ORACLE_NOTICE)}</p>
       {cue(O_FILE, optHit ? q : '', [modeLabel, hint])}
       {visFiles.map((f, i) => {
         const arr = f.arrayName ? `Array: ${f.arrayName}` : 'Array of files'

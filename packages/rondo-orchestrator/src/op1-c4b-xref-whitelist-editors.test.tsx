@@ -391,7 +391,9 @@ describe('op1-c4b-xref-whitelist-editors', () => {
     expect(extLink!.getAttribute('href')).toBeTruthy()
 
     // KeptAsSavedSection in Band 5 surfaces unmodeled vendorCustomFlag
-    expect(container.querySelector('[aria-label="Kept as saved"]')).not.toBeNull()
+    expect(
+      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+    ).not.toBeNull()
 
     // Zero shadow writes; sibling keys preserved
     const finalDoc = emitted.at(-1)!.next
@@ -458,7 +460,9 @@ describe('op1-c4b-xref-whitelist-editors', () => {
     expect(container.textContent).toContain('No lookup keys yet')
     expect(container.textContent).toContain('No returned keys yet')
     expect(container.textContent).not.toMatch(/\b0 keys?\b|\(0\)/i)
-    expect(container.querySelector('[aria-label="Kept as saved"]')).toBeNull()
+    expect(
+      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+    ).toBeNull()
 
     // Edit controls are disabled and Add/Remove/Move buttons are omitted
     expect(findControlByLabel<HTMLInputElement>(container, 'Object type')!.disabled).toBe(true)
@@ -574,7 +578,7 @@ describe('op1-c4b-xref-whitelist-editors', () => {
     expect(wlLink).toBeDefined()
     expect(wlLink!.getAttribute('target')).toBe('_blank')
     expect(wlLink!.getAttribute('rel')).toBe('noreferrer')
-    expect(nC.querySelector('[aria-label="Kept as saved"]')).not.toBeNull()
+    expect(nC.querySelector('[aria-label="Read-only here · saved back unchanged"]')).not.toBeNull()
 
     // 2. Aliased White List snapshot (entries[])
     const aliasEmitted: Array<{ patches: readonly WirePatch[]; next: Record<string, unknown> }> = []

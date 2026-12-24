@@ -1,5 +1,6 @@
 import { css, type Handle, type RemixNode as RN } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
+import { READ_ONLY_SAVED_NOTICE } from './KeptAsSavedSection.tsx'
 import * as P from './component-editor-primitives.tsx'
 import * as M from './data-request-model.ts'
 import type { WirePatch } from './graph-ir.ts'
@@ -40,9 +41,9 @@ type Ops<R> = readonly [(r: R) => RN, (r: R, i: N) => RN, () => void, (i: N) => 
 
 const { Banner, Button: Btn, color: C, font, Icon, plural, typeScale: T } = UI
 const { ScrollingTable, SegmentedControl: Seg, StatusBadge, SwitchField: Sw, TextField: Tf } = UI
-const [KEPT, UNARY] = ['Kept as saved', new Set(['BLANK', 'NOT_BLANK'])] as const
+const UNARY = new Set(['BLANK', 'NOT_BLANK'])
 const [CH, OH] = ['Seconds to keep cached results', 'Leave blank for the server default'] as const
-const RO = { disabled: true, readOnly: true, hint: KEPT } as const
+const RO = { disabled: true, readOnly: true, hint: READ_ONLY_SAVED_NOTICE } as const
 const META: Record<RK, S> = {
   filters: 'dr-flt|No filters yet|Add filter|Remove filter',
   'sort-order': 'dr-srt|No sort order set|Add sort|Remove sort',
@@ -152,7 +153,7 @@ function fltSec(c: Ctx) {
   const mv = v.filterMatchType === 'MATCH_ANY' ? ('MATCH_ANY' as const) : ('MATCH_ALL' as const)
   const keep = !v.editableFlags.filterOperator
   const sum = (f: M.DataFilterConditionView) =>
-    sumRow(M.formatDataFilterSentence(f), keep && f.operator ? KEPT : undefined)
+    sumRow(M.formatDataFilterSentence(f), keep && f.operator ? READ_ONLY_SAVED_NOTICE : undefined)
   const ed = (f: M.DataFilterConditionView, i: N) => {
     const op = f.operator.trim().toUpperCase()
     const btw = op === 'BETWEEN' || f.secondValue !== undefined
@@ -198,7 +199,7 @@ function totSec(c: Ctx) {
   const { raw, v, ro, em, nc } = c
   const keep = !v.editableFlags.aggregationFunction
   const sum = (a: M.DataAggregationView) => {
-    const sub = keep && a.aggregation ? KEPT : undefined
+    const sub = keep && a.aggregation ? READ_ONLY_SAVED_NOTICE : undefined
     return sumRow(a.column || 'Untitled total', sub, a.aggregation || undefined)
   }
   const ed = (a: M.DataAggregationView, i: N) => {

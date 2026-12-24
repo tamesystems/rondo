@@ -135,7 +135,7 @@ describe('OP2-B4b KeptAsSavedSection disclosure', () => {
     expect(buttons).toHaveLength(1)
     const toggle = buttons[0]!
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(toggle.textContent).toBe('Kept as saved2 settings')
+    expect(toggle.textContent).toBe('Read-only here · saved back unchanged2 settings')
     toggle.click()
     root!.flush()
     expect(toggle.getAttribute('aria-expanded')).toBe('true')

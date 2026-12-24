@@ -576,7 +576,9 @@ describe('op1-c1b-report-editor', () => {
     expect(emitted.at(-1)!.patches).toEqual([
       { op: 'set', path: ['serviceRequestSteps', 0, 'overwriteFile'], value: true },
     ])
-    expect(container.querySelector('[aria-label="Kept as saved"]')).not.toBeNull()
+    expect(
+      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+    ).not.toBeNull()
 
     // Mode switch from Run (fireAndForget: true) -> Download opens confirmation ModalDialog
     const patchCountBeforeSwitch = emitted.length
@@ -746,7 +748,9 @@ describe('op1-c1b-report-editor', () => {
     // Zero-count noise is hidden on collapsed sections and empty snapshot
     const visibleBefore = container.textContent ?? ''
     expect(visibleBefore).not.toMatch(/\b0 (?:values?|copies|copy|languages?)\b|\(0\)/i)
-    expect(container.querySelector('[aria-label="Kept as saved"]')).toBeNull()
+    expect(
+      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+    ).toBeNull()
 
     // Mode buttons disabled
     const modeBand = container.querySelector<HTMLElement>('[data-editor-band="mode"]')!

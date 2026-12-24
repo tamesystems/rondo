@@ -301,7 +301,9 @@ describe('op2-a2b-widget-editor-ui', () => {
     expect(finalDoc['outputFields']).toContain('opaque-entry')
 
     // Extra unknown keys appear read-only in KeptAsSavedSection; edited fields do not
-    const kept = container.querySelector<HTMLElement>('[aria-label="Kept as saved"]')
+    const kept = container.querySelector<HTMLElement>(
+      '[aria-label="Read-only here · saved back unchanged"]',
+    )
     expect(kept).not.toBeNull()
     kept!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
     await settle()
@@ -333,7 +335,7 @@ describe('op2-a2b-widget-editor-ui', () => {
       { op: 'set', path: ['dataSourceName'], value: 'WL_Overdue' },
     ])
     expect(Object.hasOwn(wlEmitted.at(-1)!.next, 'orchestrationName')).toBe(false)
-    expect(wlC.querySelector('[aria-label="Kept as saved"]')).toBeNull()
+    expect(wlC.querySelector('[aria-label="Read-only here · saved back unchanged"]')).toBeNull()
 
     // Nested dataSource preserves extra nested key in KeptAsSavedSection and patches in place
     const nestedEmitted: Array<{ patches: readonly WirePatch[]; next: Record<string, unknown> }> =
@@ -353,7 +355,9 @@ describe('op2-a2b-widget-editor-ui', () => {
     expect(nestedEmitted.at(-1)!.patches).toEqual([
       { op: 'set', path: ['dataSource', 'name'], value: 'WL_Urgent' },
     ])
-    const nestedKept = nestedC.querySelector<HTMLElement>('[aria-label="Kept as saved"]')!
+    const nestedKept = nestedC.querySelector<HTMLElement>(
+      '[aria-label="Read-only here · saved back unchanged"]',
+    )!
     expect(nestedKept).not.toBeNull()
     nestedKept.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
     await nestedS()

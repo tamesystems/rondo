@@ -235,7 +235,7 @@ describe('op1-a2b-2 End Node Inspector Assertions, Output script, and File outpu
       'Checks the response when this orchestration is tested. A failed assertion marks the test as failed',
     )
     expect(text).toContain(
-      'Assertions are kept as saved. Editing them here arrives in a later release',
+      "Edit this in Oracle's Orchestrator Studio. Rondo saves it back unchanged.",
     )
     expect(text).toContain('OrderNumber is greater than 0')
     expect(text).toContain('Status equals OK')
@@ -254,7 +254,7 @@ describe('op1-a2b-2 End Node Inspector Assertions, Output script, and File outpu
     await empty.press(emptyHeader)
     const emptyBody = empty.sectionBody('Assertions')!
     expect(emptyBody.textContent).toContain(
-      'Assertions are kept as saved. Editing them here arrives in a later release',
+      "Edit this in Oracle's Orchestrator Studio. Rondo saves it back unchanged.",
     )
     expect(emptyBody.querySelectorAll('button')).toHaveLength(0)
 
@@ -288,6 +288,10 @@ describe('op1-a2b-2 End Node Inspector Assertions, Output script, and File outpu
     expect(banner).not.toBeNull()
     expect(banner!.textContent).toContain('Groovy is not installed on this server')
     expect(banner!.textContent).toContain('JRuby')
+    expect(body.textContent).toContain(
+      "Edit this in Oracle's Orchestrator Studio. Rondo saves it back unchanged.",
+    )
+    expect(body.textContent).not.toMatch(/arrives in a later release/i)
     expect(body.textContent).toContain('returnMap.put("OrderNumber", inputMap.get("OrderNumber"))')
     expect(body.querySelectorAll('textarea, select, input, button')).toHaveLength(0)
 
@@ -391,7 +395,10 @@ describe('op1-a2b-2 End Node Inspector Assertions, Output script, and File outpu
     expect(zipBody.textContent).toContain('Attachments')
     expect(zipBody.textContent).toContain('OrderDocs')
     expect(zipBody.textContent).toContain('Add the JSON outputs to the ZIP')
-    expect(zipBody.textContent).toContain('kept as saved')
+    expect(zipBody.textContent).toContain(
+      "Edit this in Oracle's Orchestrator Studio. Rondo saves it back unchanged.",
+    )
+    expect(zipBody.textContent).not.toMatch(/arrives in a later release/i)
     expect(
       zipBody.querySelectorAll('button, input, select, textarea, [role="switch"]'),
     ).toHaveLength(0)
@@ -413,7 +420,9 @@ describe('op1-a2b-2 End Node Inspector Assertions, Output script, and File outpu
     const singleBody = singleUi.sectionBody('File output')!
     expect(singleBody.textContent).toContain('Single file')
     expect(singleBody.textContent).toContain('ReportPdf')
-    expect(singleBody.textContent).toContain('kept as saved')
+    expect(singleBody.textContent).toContain(
+      "Edit this in Oracle's Orchestrator Studio. Rondo saves it back unchanged.",
+    )
     expect(
       singleBody.querySelectorAll('button, input, select, textarea, [role="switch"]'),
     ).toHaveLength(0)
@@ -452,7 +461,7 @@ describe('op1-a2b-2 End Node Inspector Assertions, Output script, and File outpu
       'Output script',
       'Response messages',
       'File output',
-      'Kept as saved',
+      'Read-only here · saved back unchanged',
     ])
 
     const cases: readonly (readonly [string, string])[] = [

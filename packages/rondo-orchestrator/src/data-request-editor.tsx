@@ -1,5 +1,6 @@
 import { css, type Handle, type RemixNode as RN } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
+import { READ_ONLY_SAVED_NOTICE } from './KeptAsSavedSection.tsx'
 import * as P from './component-editor-primitives.tsx'
 import * as D from './data-request-detail.tsx'
 import * as M from './data-request-model.ts'
@@ -46,7 +47,7 @@ type Ctx = {
 }
 
 const { Banner, Button: Btn, Checkbox, color: C, density, font, Icon, LookupField: Lf } = UI
-const { plural, requestRender, StatusBadge, TextField: Tf, TextInput, Tooltip, typeScale: T } = UI
+const { plural, requestRender, TextField: Tf, TextInput, Tooltip, typeScale: T } = UI
 const FAIL_G = "Showing the saved data request settings. Columns added on the server won't appear"
 const FORM_H = 'Search by application code to pick a form view'
 const FIND = 'Find a column'
@@ -61,7 +62,6 @@ const SRCH_P = { type: 'search', size: 'sm', leadingIcon: 'search' } as const
 const EMPTY_OPTS: readonly Opt[] = []
 const colId = (c: StudioTableColumnInfo) => (c.table ? `${c.table}.${c.alias}` : c.alias)
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
-const badge = () => <StatusBadge tone="neutral" icon="info" label="Sample data" />
 const spn = (t: S, m?: ReturnType<typeof css>) => <span mix={m}>{t}</span>
 const box = (m: ReturnType<typeof css>, ...xs: RN[]) => <div mix={m}>{xs}</div>
 const btn = (v: UI.ButtonVariant, l: S, onPress: () => void, ariaExpanded?: B, disabled?: B) => (
@@ -133,7 +133,7 @@ function emptyCols(target: S, q: S, st: SStatus, total: number, onClear: () => v
 
 function modeBarOf(v: M.DataRequestView, ro: B): RN {
   const disabled = ro || !v.editableFlags.dataServiceType
-  const kept = !v.editableFlags.dataServiceType ? ' · Kept as saved' : ''
+  const kept = !v.editableFlags.dataServiceType ? ` · ${READ_ONLY_SAVED_NOTICE}` : ''
   const mk = (value: M.DataRequestMode, label: S, h: S) => ({
     value,
     label,
@@ -149,15 +149,14 @@ function modeBarOf(v: M.DataRequestView, ro: B): RN {
 }
 
 function renderNotices(ctx: Ctx, target: S, retry: () => void) {
-  const [{ readOnly, canReserve, onReserve, studioClient }, s] = [ctx.p, ctx.s]
+  const [{ readOnly, canReserve, onReserve }, s] = [ctx.p, ctx.s]
   const headline = `Couldn't load columns for ${target} from JD Edwards`
   const action = btn('secondary', 'Try again', retry)
   const failB =
     s.status === 'error' ? (
       <Banner tone="warning" {...{ headline, guidance: FAIL_G, action }} />
     ) : null
-  const offB = studioClient.mode === 'offline' ? box(fxCss, badge()) : null
-  return [failB, P.renderEditorReadOnlyBanner({ editable: !readOnly, canReserve, onReserve }), offB]
+  return [failB, P.renderEditorReadOnlyBanner({ editable: !readOnly, canReserve, onReserve })]
 }
 
 function renderTarget(ctx: Ctx): RN {
@@ -232,7 +231,7 @@ function renderMaster(ctx: Ctx, target: S): RN {
       {statusLine(s.status, off, target, env)}
     </div>
   )
-  const hdr = box(fxCss, spn('Columns', titleCss), cnt, off ? badge() : null)
+  const hdr = box(fxCss, spn('Columns', titleCss), cnt)
   const selAll = renderSelectAll(ctx, sel, visCols.map(colId))
   const kids = [hdr, stEl, errBox, <TextInput {...sP} onChange={onQ} />, selAll, colsBody]
   return <div {...{ 'data-data-request-columns': '', mix: col8Css }}>{kids}</div>

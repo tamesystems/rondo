@@ -636,7 +636,9 @@ describe('op1-c2b-attachment-editor', () => {
     )
 
     // KeptAsSavedSection renders in Band 5 for unverified/unmodeled fields
-    expect(container.querySelector('[aria-label="Kept as saved"]')).not.toBeNull()
+    expect(
+      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+    ).not.toBeNull()
 
     // Verified switches emit surgical WirePatches
     const switchSpecs = [
@@ -686,19 +688,19 @@ describe('op1-c2b-attachment-editor', () => {
 
     // KeptAsSavedSection surfaces unverified gtStructureName / moKeys / action
     const keptBtn = gtC
-      .querySelector('[aria-label="Kept as saved"]')!
+      .querySelector('[aria-label="Read-only here · saved back unchanged"]')!
       .querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!
     keptBtn.click()
     await gtSettle()
-    expect(gtC.querySelector('[aria-label="Kept as saved"]')!.textContent).toContain(
-      'Media object structure',
-    )
-    expect(gtC.querySelector('[aria-label="Kept as saved"]')!.textContent).toContain(
-      'Media object keys',
-    )
-    expect(gtC.querySelector('[aria-label="Kept as saved"]')!.textContent).toContain(
-      'Action command',
-    )
+    expect(
+      gtC.querySelector('[aria-label="Read-only here · saved back unchanged"]')!.textContent,
+    ).toContain('Media object structure')
+    expect(
+      gtC.querySelector('[aria-label="Read-only here · saved back unchanged"]')!.textContent,
+    ).toContain('Media object keys')
+    expect(
+      gtC.querySelector('[aria-label="Read-only here · saved back unchanged"]')!.textContent,
+    ).toContain('Action command')
   })
 
   it('AT3: opens renderModeSwitchConfirmModal with plain-English discardSummary when switching populated modes, emits nothing on cancel, and emits planned WirePatches on confirm', async () => {

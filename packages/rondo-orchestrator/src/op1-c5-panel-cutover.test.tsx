@@ -221,7 +221,9 @@ async function expandKeptAsSaved(
   container: ParentNode,
   settle: (ms?: number) => Promise<void>,
 ): Promise<{ readonly section: HTMLElement; readonly rawPaths: string }> {
-  const section = container.querySelector<HTMLElement>('[aria-label="Kept as saved"]')
+  const section = container.querySelector<HTMLElement>(
+    '[aria-label="Read-only here · saved back unchanged"]',
+  )
   expect(section).not.toBeNull()
   const showBtn = section!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')
   expect(showBtn).not.toBeNull()

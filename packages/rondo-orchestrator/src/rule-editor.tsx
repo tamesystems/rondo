@@ -1,5 +1,6 @@
 import { css, type Handle, type RemixNode as RN } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
+import { READ_ONLY_SAVED_NOTICE } from './KeptAsSavedSection.tsx'
 import * as P from './component-editor-primitives.tsx'
 import { GroovyCodeEditor } from './GroovyCodeEditor.tsx'
 import { extractKeptAsSavedEntries, type WirePatch } from './graph-ir.ts'
@@ -85,7 +86,10 @@ const langOpts = (saved: S, avail?: P.ScriptRuntimeAvailability): readonly Opt[]
 }
 const roSel = (k: S, id: S, label: S, value: S, opts: readonly Opt[], ro: B, ed: B) => {
   const p1 = { id, label, value, options: opts, disabled: ro || !ed, onChange: noop }
-  const p2 = { placeholder: value ? undefined : 'Not set', hint: ed ? undefined : 'Kept as saved' }
+  const p2 = {
+    placeholder: value ? undefined : 'Not set',
+    hint: ed ? undefined : READ_ONLY_SAVED_NOTICE,
+  }
   return <SelectField key={k} {...p1} {...p2} />
 }
 

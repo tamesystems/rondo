@@ -581,6 +581,10 @@ describe('op1-b7b-1-lex-tabs-views: Logic Extension 4-tab bar, Inputs/Outputs, V
     const { container } = mount(renderLexTestsTab({ view, idPrefix: 'sample23' }))
 
     expect(container.querySelector('#sample23-panel-tests')).not.toBeNull()
+    expect(container.textContent).toContain(
+      "Edit this in Oracle's Orchestrator Studio. Rondo saves it back unchanged.",
+    )
+    expect(container.textContent).not.toMatch(/arrives in a later release/i)
     expect(container.textContent).toContain('Valid Credit Limit')
     expect(container.textContent).toContain('Checks standard customer approval')
     expect(container.textContent).toContain('InputAmt')

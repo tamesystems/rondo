@@ -665,7 +665,7 @@ describe('op1-b4c-b5c-b6c-panel-cutover', () => {
     })
 
     // Forwarded onSearchComponents searches Rule catalog via LookupField
-    const ruleCombo = findControlByLabel<HTMLInputElement>(nativeNtf.container, 'Rule')
+    const ruleCombo = findControlByLabel<HTMLInputElement>(nativeNtf.container, 'Rule name')
     expect(ruleCombo).toBeDefined()
     ruleCombo!.dispatchEvent(new FocusEvent('focus', { bubbles: true }))
     setInputValue(ruleCombo!, 'Priority')

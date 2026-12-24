@@ -2,6 +2,7 @@ import { css, type Handle, type RemixNode as RN } from 'remix/component'
 import { assertNever } from '@tamesystems/rondo-host'
 import type * as GW from '@tamesystems/rondo-stacks/core'
 import * as UI from '@tamesystems/rondo-ui'
+import { READ_ONLY_SAVED_NOTICE } from './KeptAsSavedSection.tsx'
 import * as P from './component-editor-primitives.tsx'
 import { extractKeptAsSavedEntries, readWirePath, type WirePatch } from './graph-ir.ts'
 import * as SW from './studio-write-client.ts'
@@ -48,10 +49,10 @@ const { SelectField, StatusBadge, TextAreaField: Ta, TextField: Tf, ToggleButton
 const cap = (s: S) => s.slice(0, 1).toUpperCase() + s.slice(1)
 const V_OPTS = M.WORKFLOW_TASK_VARIANTS.map((value) => ({ value, label: cap(value) }))
 const ACTS: readonly Act[] = ['create', 'activate', 'deactivate']
-const ACT_M: Readonly<Record<Act, readonly [S, S, S]>> = {
-  create: ['Create workflow', 'Creating workflow…', 'Workflow created'],
-  activate: ['Activate workflow', 'Activating workflow…', 'Workflow activated'],
-  deactivate: ['Deactivate workflow', 'Deactivating workflow…', 'Workflow deactivated'],
+const ACT_M: Readonly<Record<Act, readonly [S, S, S, UI.ButtonVariant]>> = {
+  create: ['Create workflow', 'Creating workflow…', 'Workflow created', 'secondary'],
+  activate: ['Activate workflow', 'Activating workflow…', 'Workflow activated', 'primary'],
+  deactivate: ['Deactivate workflow', 'Deactivating workflow…', 'Workflow deactivated', 'danger'],
 }
 const ST_B: Readonly<Record<M.WorkflowActivationState, UI.StatusBadgeProps>> = {
   active: { tone: 'success', icon: 'checkCircle', label: 'Active' },
@@ -128,12 +129,12 @@ function claimBtn(p: WorkflowEditorProps, st: St): RN | undefined {
     })
   return btnEl('Clear checked claim', clr, st.busy)
 }
-function noticesOf({ p, v, st }: Ctx, g: GMap) {
+function noticesOf({ p, st }: Ctx, g: GMap) {
   const [ro, envBlk] = [p.readOnly === true, !envOk(p, envOf(p))]
   const blkR = g.create.reason ?? DR.WORKFLOW_ENV_BLOCKED
   const blk = !ro && envBlk ? bn('warning', 'Workflow lifecycle actions are blocked', blkR) : null
   const trR = !ro && !envBlk ? (g.activate.reason ?? g.deactivate.reason ?? g.create.reason) : ''
-  const stL = ST_B[M.normalizeWorkflowStatus(v.status || undefined, p.lifecycle)].label
+  const stL = ST_B[g.activate.normalizedStatus].label
   const trB = !st.notice && trR ? bn('info', `Workflow status: ${stL}`, trR) : null
   const top = st.notice ? <Banner {...st.notice} action={claimBtn(p, st)} /> : null
   const r = { editable: !ro, canReserve: p.canReserve, onReserve: p.onReserve }
@@ -142,10 +143,9 @@ function noticesOf({ p, v, st }: Ctx, g: GMap) {
 function variantEls(raw: Rec, ro: B, em: Emit, t: M.WorkflowTaskView, i: N): RN[] {
   const pr = t.properties
   if (pr.variant === 'unknown') {
-    const g = `Studio does not edit ${pr.rawType || 'this task type'} yet. Its saved properties stay unchanged when you save.`
     const pre = <pre mix={preCss}>{JSON.stringify(pr.raw, null, 2)}</pre>
     const a = { key: 'unk', 'data-unknown-task-notice': '', mix: spanCss }
-    return [dv(a, bn('info', 'Task type kept as saved', g), pre)]
+    return [dv(a, bn('info', READ_ONLY_SAVED_NOTICE), pre)]
   }
   const [rt, rec] = [rawT(raw, t), pr as Rec]
   const upd = (k: S, val: unknown) =>
@@ -298,21 +298,22 @@ export function WorkflowEditor(handle: Handle<WorkflowEditorProps>) {
     }
     const ctx: Ctx = { p, v, em: (xs) => (xs.length > 0 ? p.onPatchWire(xs) : undefined), st }
     const g = Object.fromEntries(ACTS.map((a) => [a, guardAct(p, sv, a)])) as GMap
+    const status = g.activate.normalizedStatus
     const fields = TARGETS.map(([id, label]) => {
       const ed = v.editableFlags[id]
-      const cfg = { id: `wf-${id}`, label, value: v[id], disabled: ro || !ed }
+      const value = id === 'status' ? ST_B[status].label : v[id]
+      const cfg = { id: `wf-${id}`, label, value, disabled: ro || !ed }
       const onCh = (s: S) => ctx.em(M.patchWorkflowField(raw, id, s))
-      return <Tf key={id} {...cfg} hint={ed ? undefined : 'Kept as saved'} onChange={onCh} />
+      return <Tf key={id} {...cfg} hint={ed ? undefined : READ_ONLY_SAVED_NOTICE} onChange={onCh} />
     })
     const target = P.renderEditorTargetBand({ ariaLabel: 'Workflow target', children: fields })
-    const actBtn = (a: Act) => {
-      const vr: UI.ButtonVariant = a === 'activate' ? 'primary' : 'secondary'
-      return btnEl(ACT_M[a][0], () => void runAct(handle, st, a), st.busy || !g[a].allowed, vr, a)
-    }
-    const stBdg = bdg(M.normalizeWorkflowStatus(sv.status || undefined, p.lifecycle))
+    const actBtn = (a: Act) =>
+      btnEl(ACT_M[a][0], () => void runAct(handle, st, a), st.busy || !g[a].allowed, ACT_M[a][3], a)
+    const showCreate = status === 'draft' || (status === 'unknown' && !p.omwObjectName)
+    const actions = ACTS.filter((a) => a !== 'create' || showCreate).map(actBtn)
     const m1 = { id: 'workflow-view-mode', ariaLabel: 'Workflow view', activeValue: st.view }
     const onV = (n: WorkflowEditorViewMode) => ((st.view = n), st.rr())
-    const m2 = { options: MODES, trailing: box(fxCss, stBdg, ...ACTS.map(actBtn)), onChange: onV }
+    const m2 = { options: MODES, trailing: box(fxCss, ...actions), onChange: onV }
     const keep = (e: { path: S }) => e.path !== v.tasksKey || !Array.isArray(raw[v.tasksKey])
     const keptEntries = extractKeptAsSavedEntries('workflow', raw).filter(keep)
     const modeBar = P.renderEditorModeBar({ ...m1, ...m2 })

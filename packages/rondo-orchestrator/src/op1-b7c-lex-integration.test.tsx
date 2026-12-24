@@ -369,7 +369,7 @@ describe('op1-b7c-lex-integration: §6.8 4-tab outline & lexDefinition patching 
     findButtonContaining(master, 'Workflow: Start WF')!.click()
     flush()
     expect(detail.textContent).toContain(
-      'This statement is kept as saved. Editing it here arrives in a later release',
+      "Edit this in Oracle's Orchestrator Studio. Rondo saves it back unchanged.",
     )
     expect(detail.querySelectorAll('button, input, select, textarea')).toHaveLength(0)
 
@@ -506,7 +506,7 @@ describe('op1-b7c-lex-integration: §6.8 4-tab outline & lexDefinition patching 
     findTab(container, 'Tests')!.click()
     flush()
     expect(container.textContent).toContain(
-      'Saved tests are kept as saved. Editing them here arrives in a later release',
+      "Edit this in Oracle's Orchestrator Studio. Rondo saves it back unchanged.",
     )
     findTab(container, 'Logic')!.click()
     flush()

@@ -398,8 +398,9 @@ describe('op1-b7b-2-lex-outline-detail: Logic Extension 14-type statement palett
     findButtonContaining(master, 'Workflow: Start WF')!.click()
     flush()
     expect(detail.textContent).toContain(
-      'This statement is kept as saved. Editing it here arrives in a later release',
+      "Edit this in Oracle's Orchestrator Studio. Rondo saves it back unchanged.",
     )
+    expect(detail.textContent).not.toMatch(/arrives in a later release/i)
     expect(detail.querySelectorAll('button, input, select, textarea')).toHaveLength(0)
     assertNoCodecCountersVisible(container)
   })

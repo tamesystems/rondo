@@ -251,6 +251,23 @@ describe('op1-b1b-2-form-editor-shell', () => {
     },
   )
 
+  it('shows the application and form when the form title is missing', () => {
+    const { container } = mount(
+      <EditorHarness initial={flatFormRequestFixture()} studioClient={makeClient()} />,
+    )
+    const row = container.querySelector('[data-form-step-index]')
+    expect(row?.textContent).toContain('P4113 · W4113A')
+  })
+
+  it('hides the selected form title row before a title is available', () => {
+    const { container } = mount(
+      <EditorHarness initial={flatFormRequestFixture()} studioClient={makeClient()} />,
+    )
+    const target = container.querySelector('[aria-label="Selected form target"]')
+    expect(target?.textContent).toContain('Application')
+    expect(target?.textContent).not.toContain('Form title')
+  })
+
   it('AT1: renders Sample 12 ordered Forms master list with non-zero action counts, selects Form 2 showing its 6 actions, plus readOnly banner, More options, and Kept as saved', async () => {
     const getFormSpecs = vi.fn(async (formName: string) =>
       formName === 'P01012_W01012A' ? FORM2_CONTROLS : FORM1_CONTROLS,
@@ -317,7 +334,9 @@ describe('op1-b1b-2-form-editor-shell', () => {
 
     // Collapsed More options and Kept as saved section render in Band 5
     expect(container.querySelector('[data-form-request-more]')).not.toBeNull()
-    expect(container.querySelector('[aria-label="Kept as saved"]')).not.toBeNull()
+    expect(
+      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+    ).not.toBeNull()
   })
 
   it('AT2: renders searchable 3rd pane Form controls emitting patchInsertFormAction/patchToggleReturnControl, discards stale replies, shows warning Banner with Try again on failure, and displays Sample data when offline', async () => {
@@ -647,7 +666,7 @@ describe('op1-b1b-2-form-editor-shell', () => {
       roMount.container.querySelector('[aria-label="Interactive E1 Form Recorder"]'),
     ).toBeNull()
 
-    // 3. Selection tracking when moving/deleting another row, Untitled form fallback, and boundary no-ops
+    // 3. Selection tracking when moving/deleting another row, Choose a form fallback, and boundary no-ops
     let snap = sample12Fixture()
     const patchesLog: Array<readonly WirePatch[]> = []
     const client = makeClient({ getFormSpecs: vi.fn(async () => FORM1_CONTROLS) })
@@ -687,10 +706,10 @@ describe('op1-b1b-2-form-editor-shell', () => {
     await m.settle()
     expect(stepRow(0).querySelector('button[aria-pressed="true"]')).not.toBeNull()
 
-    // Adding a blank form displays Untitled form and switches controls pane to Choose a form guidance
+    // Adding a blank form displays Choose a form and switches controls pane to Choose a form guidance
     findButton(master(), 'Add form')!.click()
     await m.settle()
-    expect(stepRow(1).textContent).toContain('Untitled form')
+    expect(stepRow(1).textContent).toContain('Choose a form')
     expect(m.container.textContent).toContain('Choose a form to see its controls')
 
     // 4. Error details Show / Hide toggle

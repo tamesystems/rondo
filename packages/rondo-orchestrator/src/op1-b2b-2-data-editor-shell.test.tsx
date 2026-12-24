@@ -281,7 +281,7 @@ describe('op1-b2b-2-data-editor-shell', () => {
     expect(returnRowsBtn.disabled).toBe(true)
     expect(summarizeBtn.disabled).toBe(true)
     expect(summarizeBtn.getAttribute('aria-pressed')).toBe('true')
-    expect(modeBand.textContent).toContain('Kept as saved')
+    expect(modeBand.textContent).toContain('Read-only here · saved back unchanged')
 
     // Detail + More options panes render Filters, Totals, RowCount, and active More options summaries
     expect(findButtonContaining(container, 'F41021.MCU equals M30')).toBeDefined()
@@ -293,7 +293,9 @@ describe('op1-b2b-2-data-editor-shell', () => {
     expect(moreBtn.textContent).toContain('Clear before finding')
 
     // Kept as saved section renders for unmodeled vendor key
-    expect(container.querySelector('[aria-label="Kept as saved"]')).not.toBeNull()
+    expect(
+      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+    ).not.toBeNull()
   })
 
   it('AT2: emits exact data-request-model WirePatch[] for return-column toggle, indeterminate select-all, column search, filter/sort/total/group buttons, and flat tableName alias with zero shadow keys', async () => {
@@ -553,7 +555,7 @@ describe('op1-b2b-2-data-editor-shell', () => {
     const offlineClient = createOfflineStudioClient()
     const off = mount(<EditorHarness initial={sample13Snapshot()} studioClient={offlineClient} />)
     await off.settle()
-    expect(off.container.textContent).toContain('Sample data')
+    expect(off.container.textContent?.match(/Sample data/g)).toHaveLength(1)
   })
 
   it('AT4: clicking Use the view behind a form searches forms via studioClient.getApplicationForms and patches target via patchDataTargetName', async () => {

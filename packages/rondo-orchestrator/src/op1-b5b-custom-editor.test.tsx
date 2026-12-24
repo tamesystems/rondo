@@ -358,7 +358,9 @@ describe('op1-b5b-custom-editor', () => {
     assertNoRootScriptShadowKeys(emitted.at(-1)!.next)
 
     // Kept as saved surfaces unmodeled vendor key
-    expect(container.querySelector('[aria-label="Kept as saved"]')).not.toBeNull()
+    expect(
+      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+    ).not.toBeNull()
   })
 
   it('AT2: renders Business Function mode with read-only Data structure (D4200310A), Parameters, and Values to keep emitting surgical bsfnInputs[] and bsfnReturnControls[] patches', async () => {

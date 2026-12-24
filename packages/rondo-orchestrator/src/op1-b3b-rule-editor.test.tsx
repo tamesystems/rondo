@@ -220,8 +220,8 @@ describe('op1-b3b-rule-editor', () => {
     expect(operator!.disabled).toBe(true)
     expect(compareAs!.value).toBe('Numeric')
     expect(operator!.value).toBe('>')
-    expect(fieldHintFor(container, compareAs!)).toContain('Kept as saved')
-    expect(fieldHintFor(container, operator!)).toContain('Kept as saved')
+    expect(fieldHintFor(container, compareAs!)).toContain('Read-only here · saved back unchanged')
+    expect(fieldHintFor(container, operator!)).toContain('Read-only here · saved back unchanged')
 
     // Edit First value -> surgical conditions[0].value1.value patch
     const firstValue = findControlByLabel<HTMLInputElement>(container, 'First value')
@@ -518,7 +518,9 @@ describe('op1-b3b-rule-editor', () => {
     )
 
     // Band 5 Kept as saved surfaces unmodeled vendor key
-    expect(container.querySelector('[aria-label="Kept as saved"]')).not.toBeNull()
+    expect(
+      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+    ).not.toBeNull()
 
     // Row 1 (String): TextField
     findButtonContaining(container, 'Status == OPEN')!.click()

@@ -296,7 +296,9 @@ describe('op1-b6b-1-message-editor', () => {
     expect(attBody?.textContent).toContain('PackingSlip.pdf')
 
     // Band 5 renders KeptAsSavedSection with unverified/extra keys
-    const keptBand = container.querySelector<HTMLElement>('[aria-label="Kept as saved"]')
+    const keptBand = container.querySelector<HTMLElement>(
+      '[aria-label="Read-only here · saved back unchanged"]',
+    )
     expect(keptBand).not.toBeNull()
 
     // Section disclosures toggle cleanly

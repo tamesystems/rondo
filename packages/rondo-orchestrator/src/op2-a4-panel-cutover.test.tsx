@@ -504,7 +504,7 @@ describe('op2-a4-panel-cutover', () => {
       const blocked = mount(
         <PanelHarness
           family="workflow"
-          initial={workflowSnapshot('Active')}
+          initial={workflowSnapshot('Draft')}
           studioClient={readClient}
           studioWriteClient={blockedWrite}
           omwObjectName="WF_260101050"

@@ -1,5 +1,6 @@
 import { css, type Handle, type RemixNode as RN } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
+import { READ_ONLY_SAVED_NOTICE } from './KeptAsSavedSection.tsx'
 import * as P from './component-editor-primitives.tsx'
 import * as M from './form-request-model.ts'
 import { isWirePathEditable, type WirePatch } from './graph-ir.ts'
@@ -46,7 +47,7 @@ type Ctx = {
 }
 const { Banner, Checkbox, color: CL, density, font, LookupField: Lf, requestRender } = UI
 const { SegmentedControl: Seg, SwitchField: Sw, TextField: Tf, typeScale: T } = UI
-const RO_A = { disabled: true, readOnly: true, hint: 'Kept as saved' } as const
+const RO_A = { disabled: true, readOnly: true, hint: READ_ONLY_SAVED_NOTICE } as const
 const sp3 = (s: S) => s.split('|').map((x) => x.split(':') as [S, S, S])
 const opt = (value: S, label?: S): O => ({ value, label: label || value })
 const when = (on: unknown, fn: () => unknown) => (on ? fn() : undefined)
@@ -156,7 +157,7 @@ function targetSec({ raw, ro, cl, v, st, si, em, s }: Ctx): RN {
     lf(['fr-app', 'Application', st.application, ro || !ed('application'), srchA, onA]),
     lf(['fr-form', 'Form', st.formName, ro || !ed('formName'), srchF, onF]),
     lf(['fr-ver', 'Version', st.version, ro || !v.editableFlags.version, srchV, onV]),
-    box(gap4, spn('Form title', lblCss), spn(st.formTitle || '—', valCss)),
+    st.formTitle.trim() ? box(gap4, spn('Form title', lblCss), spn(st.formTitle, valCss)) : null,
   ]
   return P.renderEditorTargetBand({ ariaLabel: 'Selected form target', children })
 }

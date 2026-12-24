@@ -293,8 +293,12 @@ it('filters individual settings kept as saved by their visible words', async () 
   })
   await ui.selectStart()
   const panel = await ui.filter('custom option')
-  expect(panel.textContent).toContain('Kept as saved1 setting')
-  panel.querySelector<HTMLButtonElement>('[aria-label="Kept as saved"] button')!.click()
+  expect(panel.textContent).toContain('Read-only here · saved back unchanged1 setting')
+  panel
+    .querySelector<HTMLButtonElement>(
+      '[aria-label="Read-only here · saved back unchanged"] button',
+    )!
+    .click()
   root.flush()
   expect(panel.textContent).toContain('keep me')
   expect(panel.textContent).not.toContain('hide me')

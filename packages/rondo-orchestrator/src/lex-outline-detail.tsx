@@ -1,5 +1,6 @@
 import { css, on, type Handle, type RemixNode as RN } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
+import { EDIT_IN_ORACLE_NOTICE } from './KeptAsSavedSection.tsx'
 import * as P from './component-editor-primitives.tsx'
 import type { WirePatch } from './graph-ir.ts'
 import * as M from './lex-editor-model.ts'
@@ -40,7 +41,6 @@ const { Banner, Button: Btn, color: C, density: D, elevation: E, Field, font, Ic
 const { plural, requestRender, Select, SelectField: Sel, TextField: Tf, TextInput } = UI
 const { ToggleButton: Tb, Tooltip, typeScale: T, zIndex: Z } = UI
 const PAL = new Map(M.LEX_STATEMENT_PALETTE.map((e) => [e.nativeType, e]))
-const UNSUP = 'This statement is kept as saved. Editing it here arrives in a later release'
 const PARSE_H = "Couldn't read this logic extension definition"
 const PARSE_G = 'Check the saved definition before making changes'
 const sp = (s: S, d = '|') => s.split(d)
@@ -302,7 +302,11 @@ export function renderLexStatementDetail(props: LexStatementDetailProps): RN {
   if (!s.editable) {
     const cd = s.nativeType !== s.label ? <code mix={monoCss}>{s.nativeType}</code> : null
     const info = box(fxWrapCss, cd, s.title ? spn(s.title, sumCss) : null)
-    return dBox({ ...detA, 'data-lex-unsupported': '', mix: col8Css }, [hdr, info, pTxt(UNSUP)])
+    return dBox({ ...detA, 'data-lex-unsupported': '', mix: col8Css }, [
+      hdr,
+      info,
+      pTxt(EDIT_IN_ORACLE_NOTICE),
+    ])
   }
   const [raw, ro, ln] = [props.rawSnapshot, props.readOnly === true, s.lineNumber]
   const emit: Emit = (xs) => (xs.length > 0 ? props.onPatchWire(xs) : undefined)

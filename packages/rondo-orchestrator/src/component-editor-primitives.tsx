@@ -95,7 +95,7 @@ export function renderComponentEditorSurface(p: ComponentEditorSurfaceProps): Re
   )
 }
 
-/** Band 2 target grid (`repeat(auto-fit, minmax(180px, 1fr))`, 8px gap, no card box). */
+/** Band 2 target grid (`repeat(auto-fit, minmax(min(100%, 180px), 1fr))`, 8px gap, no card box). */
 export const renderEditorTargetBand = (p: EditorTargetBandProps): RemixNode => (
   <div data-editor-target-band="" aria-label={p.ariaLabel} mix={targetCss}>
     {p.children}
@@ -187,7 +187,8 @@ const stack4Css = css({ ...col, gap: '4px' })
 const bandCss = css({ minWidth: 0 })
 const targetCss = css({
   ...col,
-  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+  overflowWrap: 'anywhere',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))',
   alignItems: 'start',
   gap: '8px',
 })

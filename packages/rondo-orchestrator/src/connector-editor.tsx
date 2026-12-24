@@ -1,5 +1,6 @@
 import { css, ref, type Handle, type RemixNode as RN } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
+import { READ_ONLY_SAVED_NOTICE } from './KeptAsSavedSection.tsx'
 import * as P from './component-editor-primitives.tsx'
 import * as M from './connector-editor-model.ts'
 import * as R from './connector-rest-sections.tsx'
@@ -61,7 +62,7 @@ const LISTS: Record<LK, ListLabels> = {
 }
 type ActionLabels = [idle: S, loading: S, error: S, title: S, verb: S]
 const ACTIONS: [ActionLabels, ActionLabels] = [
-  ['Test connection to', 'Testing connection to', "Couldn't connect to", 'Connection test', 'test'],
+  ['Test connection', 'Testing connection to', "Couldn't connect to", 'Connection test', 'test'],
   [
     'Preview results from',
     'Previewing results from',
@@ -171,17 +172,17 @@ function asyncView(sl: Slot, a: ActionLabels, conn: S, off: B, onOk: (d: unknown
   const guidance = sl.m ?? `Connect to JD Edwards to ${a[4]} ${conn}`
   return <Banner {...{ tone, headline: err ? `${a[2]} ${conn}` : offH, guidance }} />
 }
-function actBlock(c: Ctx, ix: 0 | 1, onPress: () => void, onOk: (d: unknown, conn: S) => RN): RN {
+function renderAction(c: Ctx, ix: 0 | 1, onPress: () => void, onOk: (d: unknown, conn: S) => RN) {
   const [sl, conn] = [c.st.slot[ix], c.v.connectionName || 'this connection']
   const a = ACTIONS[ix]
   const ld = sl.s === 'loading'
-  const lbl = `${ld ? a[1] : a[0]} ${conn}${ld ? '…' : ''}`
+  const testLabel = ld ? 'Testing connection…' : a[0]
+  const lbl = ix === 0 ? testLabel : `${ld ? a[1] : a[0]} ${conn}${ld ? '…' : ''}`
   const dis = ld || !c.v.connectionName
   const bP = { variant: 'secondary' as const, size: 'sm' as const, disabled: dis, onPress }
   const btn = <Btn {...bP}>{lbl}</Btn>
-  const head = ix === 0 ? box(swPadCss, btn) : <div>{btn}</div>
-  const view = asyncView(sl, a, conn, c.p.offline === true, (d) => onOk(d, conn))
-  return box(col8Css, head, view)
+  const feedback = asyncView(sl, a, conn, c.p.offline === true, (d) => onOk(d, conn))
+  return { btn, feedback }
 }
 function dbTable(rows: readonly Rec[], conn: S): RN {
   const cols = [...new Set(rows.flatMap(Object.keys))]
@@ -206,17 +207,23 @@ function targetBand(c: Ctx, runTest: () => void): RN {
     sc && ((q: S) => sc(q).then((r) => (okL(q.trim().toLowerCase()) ? addO(r, 'LOCAL', true) : r)))
   const base = allowL ? addO(p.connectionOptions ?? [], 'LOCAL', true) : (p.connectionOptions ?? [])
   const [options, disabled] = [addO(base, v.connectionName), ro || !v.editableFlags.connectionName]
-  const tWrap = actBlock(c, 0, runTest, (x, k) => <Banner tone="success" headline={okH(x, k)} />)
+  const { btn, feedback } = renderAction(c, 0, runTest, (x, k) => (
+    <Banner tone="success" headline={okH(x, k)} />
+  ))
   const onChange = (x: S) => em(M.patchConnectorConnection(raw, x))
   const lfP = { id: 'conn-target-connection', label: 'Connection', value: v.connectionName }
   const lf = <Lf key="c" {...lfP} {...{ options, disabled, onSearch, onChange }} />
-  const sec = box(swPadCss, fSw(c, 'useConnectionSecurity', "Use the connection's sign-in"))
-  return P.renderEditorTargetBand({ ariaLabel: 'Connector target', children: [lf, sec, tWrap] })
+  const sec = box(swPadCss, fSw(c, 'useConnectionSecurity', 'Use connection sign-in'))
+  const status = feedback ? box(targetFeedbackCss, feedback) : null
+  return P.renderEditorTargetBand({
+    ariaLabel: 'Connector target',
+    children: [lf, sec, box(swPadCss, btn), status],
+  })
 }
 function modeBarOf(c: Ctx): RN {
   const { p, raw, v, ro, em, st } = c
   const dis = ro || !v.editableFlags.connectionType
-  const kept = !v.editableFlags.connectionType ? ' · Kept as saved' : ''
+  const kept = !v.editableFlags.connectionType ? ` · ${READ_ONLY_SAVED_NOTICE}` : ''
   const L = M.CONNECTOR_MODE_LABELS
   const mk = (m: Mode) => ({ value: m, label: L[m], disabled: dis, hint: `${HINTS[m]}${kept}` })
   const apply = (next: Mode) => {
@@ -235,7 +242,7 @@ function orchMode(c: Ctx): RN {
   const [epDis, isNtf] = [ro || !v.editableFlags.endpointType, v.isNotification]
   const [cVal, tLbl, cNoun] = isNtf ? O1 : O0
   const opts0 = (isNtf ? p.notificationOptions : p.orchestrationOptions) ?? []
-  const callH = `Call ${cNoun}${!v.editableFlags.endpointType ? ' · Kept as saved' : ''}`
+  const callH = `Call ${cNoun}${!v.editableFlags.endpointType ? ` · ${READ_ONLY_SAVED_NOTICE}` : ''}`
   const callBox = segBox(['Call', cVal, CALL_OPTIONS, epDis, callH], () => undefined)
   const stg = p.onSearchTargets
   const onSearch = stg ? (q: S) => stg(cVal, q) : undefined
@@ -270,7 +277,10 @@ function dbMode(c: Ctx, runPrev: () => void): RN {
   const useSql = isRec(cr) && 'sqlStatement' in cr && !('statement' in cr)
   const warn = <Banner tone="warning" headline={MUTATION_WARNING} />
   const isRead = M.classifyDatabaseStatement(v.statement) === 'read'
-  const action = isRead ? actBlock(c, 1, runPrev, (r, k) => dbTable(r as readonly Rec[], k)) : warn
+  const preview = isRead
+    ? renderAction(c, 1, runPrev, (r, k) => dbTable(r as readonly Rec[], k))
+    : null
+  const action = preview ? box(col8Css, <div>{preview.btn}</div>, preview.feedback) : warn
   const taP = { id: 'conn-db-sql', label: 'Statement', rows: 5, value: v.statement, disabled: ro }
   const onSql = (s: S) => setF(c, useSql ? 'sqlStatement' : 'statement', s)
   const sqlBody = box(col12Css, box(monoTaCss, <TextAreaField {...taP} onChange={onSql} />), action)
@@ -361,6 +371,7 @@ const col = (gap: S) => css({ ...g1, gap })
 const gd = (t: S, gap: S) => ({ ...g1, gridTemplateColumns: t, alignItems: 'start', gap })
 const [min0Css, col12Css, col8Css] = [css({ minWidth: 0 }), col('12px'), col('8px')]
 const [gap4Css, swPadCss] = [col('4px'), css({ paddingTop: '20px' })]
+const targetFeedbackCss = css({ gridColumn: '1 / -1', minWidth: 0 })
 const gridCss = css(gd('repeat(auto-fit, minmax(180px, 1fr))', '8px'))
 const split2Css = css({ ...gd('repeat(2, minmax(0, 1fr))', '16px'), [q720]: g1 })
 const st0 = { borderInlineStart: 'none', borderTop: b1, paddingInlineStart: 0, paddingTop: '16px' }

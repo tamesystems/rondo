@@ -126,7 +126,13 @@ function renderMaster(ctx: Ctx): RN {
     const rmBtn = icBtn('trash', 'Remove form', () => delStep(i))
     const acts = canEdit ? box(actsCss, mvUp, mvDn, rmBtn) : null
     const meta = box(metaCss, fid ? <code mix={monoCss}>{fid}</code> : null, actCnt)
-    const info = box(col0Css, spn(st.formTitle || 'Untitled form', nameCss), meta)
+    const prefix = `${st.application}_`
+    const formName = st.formName.toUpperCase().startsWith(prefix.toUpperCase())
+      ? st.formName.slice(prefix.length)
+      : st.formName
+    const formLabel = [st.application, formName].filter(Boolean).join(' · ')
+    const title = st.formTitle.trim() || formLabel || st.appOID || 'Choose a form'
+    const info = box(col0Css, spn(title, nameCss), meta)
     const body = box(stepBodyCss, spn(String(i + 1), posCss), info)
     const togP = { variant: 'bare' as const, fullWidth: true, pressed: selected }
     const tog = (

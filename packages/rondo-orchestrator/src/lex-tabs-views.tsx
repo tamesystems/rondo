@@ -1,5 +1,6 @@
 import { css, type Handle, type RemixNode as RN } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
+import { EDIT_IN_ORACLE_NOTICE } from './KeptAsSavedSection.tsx'
 import * as P from './component-editor-primitives.tsx'
 import type { WirePatch, WirePathSegment } from './graph-ir.ts'
 import * as M from './lex-editor-model.ts'
@@ -53,7 +54,6 @@ const IO: readonly (readonly [M.LexIoDirection, S])[] = [
   ['BOTH', 'Both'],
 ]
 const IO_LBL = Object.fromEntries(IO) as Readonly<Record<M.LexIoDirection, S>>
-const TESTS_NOTE = 'Saved tests are kept as saved. Editing them here arrives in a later release'
 const PARSE_HEAD = "Couldn't read this logic extension definition"
 const PARSE_GUIDE = 'Check the saved definition before making changes'
 const COPY: Readonly<Record<ListKind, S>> = {
@@ -291,7 +291,7 @@ export function renderLexTestsTab(props: LexTestsTabProps): RN {
     )
   })
   const rows = cases.length === 0 ? <p mix={subCss}>No saved tests yet</p> : box(testListCss, cases)
-  const kids: RN = [parseBanner(view), <p mix={subCss}>{TESTS_NOTE}</p>, rows]
+  const kids: RN = [parseBanner(view), <p mix={subCss}>{EDIT_IN_ORACLE_NOTICE}</p>, rows]
   return tabPanel(props.idPrefix ?? PREFIX, 'tests', kids)
 }
 

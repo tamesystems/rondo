@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { OutcomeUnknownError } from '@tamesystems/rondo-host'
 import * as gateway from '@tamesystems/rondo-stacks/core'
-import { requestRender } from '@tamesystems/rondo-ui'
+import { Button, requestRender } from '@tamesystems/rondo-ui'
 import { installTestWebLocks } from './test/web-locks.ts'
 
 import { applyWirePatches, readWirePath, type WirePatch } from './graph-ir.ts'
@@ -291,6 +291,42 @@ function WorkflowHarness(handle: Handle<HarnessProps>) {
 }
 
 describe('op2-a1b-workflow-editor-ui', () => {
+  it('shows the saved activation status when the workflow has no status field', () => {
+    const { container } = mount(
+      <WorkflowEditor
+        rawSnapshot={{ processName: 'K0801', version: '1', tasks: [] }}
+        lifecycle="shared"
+        onPatchWire={vi.fn()}
+      />,
+    )
+    const target = container.querySelector<HTMLElement>('[data-editor-band="target"]')!
+    expect(findControlByLabel<HTMLInputElement>(target, 'Status')?.value).toBe('Active')
+    expect(target.textContent).toContain('Read-only here · saved back unchanged')
+  })
+
+  it.each(['Active', 'Inactive'])('hides Create workflow for an %s workflow', (status) => {
+    const { container } = mount(
+      <WorkflowHarness initial={{ processName: 'K0801', version: '1', status, tasks: [] }} />,
+    )
+    expect(findButton(container, 'Create workflow')).toBeUndefined()
+  })
+
+  it('uses the destructive button style for Deactivate workflow', () => {
+    const { container } = mount(
+      <>
+        <WorkflowHarness
+          initial={{ processName: 'K0801', version: '1', status: 'Active', tasks: [] }}
+        />
+        <Button variant="danger" size="sm" disabled>
+          Danger reference
+        </Button>
+      </>,
+    )
+    expect(findButton(container, 'Deactivate workflow')?.className).toBe(
+      findButton(container, 'Danger reference')!.className,
+    )
+  })
+
   it('AT1: emits minimal WirePatches for native & aliased fields and all 7 task variants, keeps unknown task variant read-only, and lists unknown keys in KeptAsSavedSection', async () => {
     const emitted: Array<{ patches: readonly WirePatch[]; next: Record<string, unknown> }> = []
     const { container, settle } = mount(
@@ -408,7 +444,7 @@ describe('op2-a1b-workflow-editor-ui', () => {
     const unknownEditor = workBand.querySelector<HTMLElement>('[data-unknown-task-notice]')
     expect(unknownEditor).not.toBeNull()
     expect(workBand.textContent).toContain('customSignalGate')
-    expect(workBand.textContent).toContain('kept as saved')
+    expect(workBand.textContent).toContain('Read-only here · saved back unchanged')
     expect(unknownEditor!.querySelectorAll('input, textarea, select')).toHaveLength(0)
     expect(emitted).toHaveLength(patchCountBeforeUnknown)
     expect(readWirePath(emitted.at(-1)!.next, ['tasks', 7]).value).toEqual({
@@ -421,7 +457,9 @@ describe('op2-a1b-workflow-editor-ui', () => {
     })
 
     // Extra unknown root wire keys appear read-only in KeptAsSavedSection and stay untouched
-    const kept = container.querySelector<HTMLElement>('[aria-label="Kept as saved"]')
+    const kept = container.querySelector<HTMLElement>(
+      '[aria-label="Read-only here · saved back unchanged"]',
+    )
     expect(kept).not.toBeNull()
     kept!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
     await settle()
@@ -565,10 +603,10 @@ describe('op2-a1b-workflow-editor-ui', () => {
     const transportSpy = vi.spyOn(writeClient, 'dispatchWorkflowAction')
     const confirmedReceipts: gateway.StudioWorkflowActionReceipt[] = []
 
-    // 1. Create workflow + Activate workflow on an Inactive workflow
+    // 1. Create a draft workflow and activate it
     const { container, settle } = mount(
       <WorkflowHarness
-        initial={{ processName: 'K0801', version: '1', status: 'Inactive', tasks: [] }}
+        initial={{ processName: 'K0801', version: '1', status: 'Draft', tasks: [] }}
         environment="JDV920"
         omwObjectName="WF_K0801"
         writeClient={writeClient}
@@ -694,7 +732,7 @@ describe('op2-a1b-workflow-editor-ui', () => {
     for (const c of blockedAllCases) {
       const { container, settle } = mount(
         <WorkflowHarness
-          initial={{ processName: 'K0801', version: '1', status: 'Inactive', tasks: [] }}
+          initial={{ processName: 'K0801', version: '1', status: 'Draft', tasks: [] }}
           environment={c.env}
           readOnly={c.readOnly}
           writeClient={c.client}

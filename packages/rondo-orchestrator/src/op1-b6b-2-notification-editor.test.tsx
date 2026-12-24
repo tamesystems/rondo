@@ -223,6 +223,13 @@ function NotificationHarness(handle: Handle<HarnessProps>) {
 }
 
 describe('op1-b6b-2-notification-editor', () => {
+  it.each(['Watchlist', 'Rule'])('uses a distinct field label inside the %s section', (label) => {
+    const { container } = mount(<NotificationHarness initial={nativeNotificationFixture()} />)
+    const body = container.querySelector(`#ntf-sec-${label.toLowerCase()}-body`)!
+    const labels = Array.from(body.querySelectorAll('label'), (el) => el.textContent)
+    expect(labels).toEqual([`${label} name`])
+  })
+
   it('AT1: renders native Notification Target band (oncePerSubscriber, allowSubscriberOverrides, Send a test to me) and all 6 sections in Oracle order with accurate non-zero header summaries and KeptAsSavedSection', async () => {
     const onOpenComponent = vi.fn<(item: UdoCatalogItem) => void>()
     const onSendTest = vi.fn<() => Promise<string>>().mockResolvedValue('Test notification sent')
@@ -294,14 +301,16 @@ describe('op1-b6b-2-notification-editor', () => {
     // Monitoring section keeps unverified monitoringLevel read-only
     const monBody = container.querySelector<HTMLElement>('#ntf-sec-monitoring-body')!
     expect(monBody.textContent).toContain('ORCH_DETAIL')
-    expect(monBody.textContent).toContain('Kept as saved')
+    expect(monBody.textContent).toContain('Read-only here · saved back unchanged')
 
     // Message section preserves More actions read-only
     const msgBody = container.querySelector<HTMLElement>('#ntf-sec-message-body')!
     expect(msgBody.textContent).toContain('ORCH_FollowUp')
 
     // KeptAsSavedSection renders in Band 5 for extra/unverified keys
-    expect(container.querySelector('[aria-label="Kept as saved"]')).not.toBeNull()
+    expect(
+      container.querySelector('[aria-label="Read-only here · saved back unchanged"]'),
+    ).not.toBeNull()
 
     // Section disclosures collapse and re-expand cleanly
     expect(sectionButtons[0]!.getAttribute('aria-expanded')).toBe('true')
@@ -401,7 +410,7 @@ describe('op1-b6b-2-notification-editor', () => {
     expect(emitted.at(-1)!.patches).toEqual([{ op: 'delete', path: ['inputTypes'], index: 1 }])
 
     // 3. Watchlist LookupField
-    const wlCombo = findControlByLabel<HTMLInputElement>(container, 'Watchlist')!
+    const wlCombo = findControlByLabel<HTMLInputElement>(container, 'Watchlist name')!
     wlCombo.dispatchEvent(new FocusEvent('focus', { bubbles: true }))
     await settle()
     const wlOpt = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
@@ -416,7 +425,7 @@ describe('op1-b6b-2-notification-editor', () => {
     ])
 
     // 4. Rule LookupField
-    const ruleCombo = findControlByLabel<HTMLInputElement>(container, 'Rule')!
+    const ruleCombo = findControlByLabel<HTMLInputElement>(container, 'Rule name')!
     ruleCombo.dispatchEvent(new FocusEvent('focus', { bubbles: true }))
     await settle()
     const ruleOpt = Array.from(

@@ -315,9 +315,9 @@ describe('op1-b4b-2-connector-editor-shell', () => {
       expect(btn!.disabled).toBe(true)
     }
     expect(findButton(modeBand!, 'Orchestration')!.getAttribute('aria-pressed')).toBe('true')
-    expect(modeBand!.textContent).toContain('Kept as saved')
+    expect(modeBand!.textContent).toContain('Read-only here · saved back unchanged')
 
-    // Target band shows Connection (LOCAL / This server), Use the connection's sign-in, and Test connection to LOCAL
+    // The connection field identifies LOCAL and the test button uses the selected connection.
     const targetBand = container.querySelector<HTMLElement>('[data-editor-band="target"]')
     expect(targetBand).not.toBeNull()
     const connInput = findControlByLabel<HTMLInputElement>(targetBand!, 'Connection')
@@ -331,14 +331,11 @@ describe('op1-b4b-2-connector-editor-shell', () => {
     connInput!.blur()
     await settle()
 
-    const secSwitch = findControlByLabel<HTMLButtonElement>(
-      targetBand!,
-      "Use the connection's sign-in",
-    )
+    const secSwitch = findControlByLabel<HTMLButtonElement>(targetBand!, 'Use connection sign-in')
     expect(secSwitch).toBeDefined()
     expect(secSwitch!.getAttribute('aria-checked')).toBe('true')
 
-    const testBtn = findButton(targetBand!, 'Test connection to LOCAL')
+    const testBtn = findButton(targetBand!, 'Test connection')
     expect(testBtn).toBeDefined()
     testBtn!.click()
     await settle()
@@ -460,7 +457,7 @@ describe('op1-b4b-2-connector-editor-shell', () => {
     expect(readConnectorEditorModel(emitted.at(-1)!.next).outputs).toHaveLength(2)
 
     // KeptAsSavedSection renders preserved unverified & unknown keys
-    const kept = container.querySelector('[aria-label="Kept as saved"]')
+    const kept = container.querySelector('[aria-label="Read-only here · saved back unchanged"]')
     expect(kept).not.toBeNull()
 
     // Responsive compactSelect renders a SelectField with all 5 modes
@@ -489,7 +486,7 @@ describe('op1-b4b-2-connector-editor-shell', () => {
 
     expect(restC.querySelector('[data-connector-rest-sections]')).not.toBeNull()
     expect(restC.textContent).toContain(MASKED_SERVER_SECRET_LABEL)
-    expect(findButton(restC, 'Test connection to CONN_EXT')).toBeDefined()
+    expect(findButton(restC, 'Test connection')).toBeDefined()
 
     // Switch Connection in Target band -> patches connectionKey
     const restConnInput = findControlByLabel<HTMLInputElement>(restC, 'Connection')!
@@ -548,7 +545,7 @@ describe('op1-b4b-2-connector-editor-shell', () => {
       />,
     )
     expect(flatC.querySelector('[data-connector-rest-sections]')).not.toBeNull()
-    expect(findButton(flatC, 'Test connection to CONN_PlantPrintGateway')).toBeDefined()
+    expect(findButton(flatC, 'Test connection')).toBeDefined()
 
     const flatConnInput = findControlByLabel<HTMLInputElement>(flatC, 'Connection')!
     flatConnInput.focus()
@@ -797,7 +794,7 @@ describe('op1-b4b-2-connector-editor-shell', () => {
     expect(findButton(roC, 'Add value')).toBeUndefined()
 
     // Offline Test connection surfaces honest info banner rather than fake success
-    findButton(roC, 'Test connection to LOCAL')!.click()
+    findButton(roC, 'Test connection')!.click()
     await roSettle()
     expect(roC.textContent).toContain('Connection test is unavailable offline')
 

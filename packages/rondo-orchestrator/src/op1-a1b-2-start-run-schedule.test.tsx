@@ -435,7 +435,7 @@ describe('op1-a1b-2 Start Run options and Schedule sections', () => {
       'Values from steps',
       'Run options',
       'Schedule',
-      'Kept as saved',
+      'Read-only here · saved back unchanged',
     ])
 
     for (const [query, expectedSection, expectedMark] of [

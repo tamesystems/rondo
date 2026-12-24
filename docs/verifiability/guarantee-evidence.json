@@ -2304,6 +2304,18 @@
           },
           {
             "file": "packages/rondo-orchestrator/src/op1-b1b-2-form-editor-shell.test.tsx",
+            "name": "shows the application and form when the form title is missing"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b1b-2-form-editor-shell.test.tsx",
+            "name": "hides the selected form title row before a title is available"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op2-a1b-workflow-editor-ui.test.tsx",
+            "name": "shows the saved activation status when the workflow has no status field"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/op1-b1b-2-form-editor-shell.test.tsx",
             "name": "AT1: renders Sample 12 ordered Forms master list with non-zero action counts, selects Form 2 showing its 6 actions, plus readOnly banner, More options, and Kept as saved"
           },
           {

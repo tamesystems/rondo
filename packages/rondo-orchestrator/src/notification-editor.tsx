@@ -1,5 +1,6 @@
 import { css, type Handle, type RemixNode as RN } from 'remix/component'
 import * as UI from '@tamesystems/rondo-ui'
+import { READ_ONLY_SAVED_NOTICE } from './KeptAsSavedSection.tsx'
 import * as P from './component-editor-primitives.tsx'
 import * as IR from './graph-ir.ts'
 import * as M from './message-notification-model.ts'
@@ -49,11 +50,8 @@ type Ctx = { p: Props; raw: Rec; v: M.NotificationEditorView; ro: B; em: Emit; s
 const { Banner, Button: Btn, Checkbox, color: C, font, Icon, LookupField: Lf, requestRender } = UI
 const { Select, SelectField: Sel, SwitchField: Sw, TextAreaField: Ta, TextField: Tf } = UI
 const { typeScale: T } = UI
-const KEPT = "Kept as saved from Oracle's Studio"
-const UNK_T = "Type kept as saved in Oracle's Studio"
 const MON_H =
   'Records each run in Orchestrator Monitor. Input and output monitoring stores the data that was sent'
-const MON_L = "Kept as saved from Oracle's Studio. Monitoring levels are read-only here"
 const SCH_H = 'Attaching a schedule does not start a job'
 const SCH_G = 'Start and stop scheduled jobs in Scheduler'
 const opt = (value: S, label: S): Opt => ({ value, label })
@@ -112,7 +110,13 @@ function insertTok(id: S, cur: S, v: S): S {
 
 function renderTargetBand({ p, raw, v, ro, em, st }: Ctx): RN {
   const [tVal, ts, ld] = [v.notificationType, st.test, st.test.s === 'loading']
-  const tP = { id: 'ntf-type', label: 'Type', value: tVal, disabled: true, hint: KEPT }
+  const tP = {
+    id: 'ntf-type',
+    label: 'Type',
+    value: tVal,
+    disabled: true,
+    hint: READ_ONLY_SAVED_NOTICE,
+  }
   const typeSel = <Sel {...tP} options={[opt(tVal, tVal || 'Not set')]} />
   const fl = (k: M.NotificationFlagKey) => (b: B) => em(M.patchNotificationFlag(raw, k, b))
   const [o1, o2] = ['Run once for each subscriber', 'Let subscribers change the inputs']
@@ -168,7 +172,11 @@ function renderInputs({ raw, v, ro, em, st }: Ctx, sum: S): RN {
       em(M.patchNotificationInputField(raw, i, k, b))
     const tO = known ? T_OPTS : [opt(r.type, r.type)]
     const tP = { id: `ntf-in-type-${i}`, label: 'Type', value: known ? r.type || 'String' : r.type }
-    const tP2 = { options: tO, disabled: ro || !known, hint: known ? undefined : UNK_T }
+    const tP2 = {
+      options: tO,
+      disabled: ro || !known,
+      hint: known ? undefined : READ_ONLY_SAVED_NOTICE,
+    }
     const [bL, bOn] = ['Use blank as the default', r.useBlankDefault === true]
     return [
       tf(`ntf-in-name-${i}`, 'Name', r.name, ro, f('name'), 'n'),
@@ -213,7 +221,8 @@ function renderUdo(c: Ctx, k: UdoK, sum: S): RN {
   const onSrch = udoSearch(st, d.fam, srch, p.onSearchComponents)
   const findN = (x: S) => opts?.find((o) => o.value === x)?.label ?? st.names.get(`${d.fam}:${x}`)
   const onCh = (x: S) => em(d.p(raw, x || undefined, x ? findN(x) : undefined))
-  const field = fOrL([`ntf-${k}`, d.t, id, dis], onCh, [opts, onSrch, nm])
+  const label = k === 'schedule' ? d.t : `${d.t} name`
+  const field = fOrL([`ntf-${k}`, label, id, dis], onCh, [opts, onSrch, nm])
   const openFn = p.onOpenComponent
   const doOpen = () => {
     if (openFn && 'u' in d) {
@@ -262,7 +271,9 @@ function renderMessage({ p, raw, v, ro, em, st }: Ctx, sum: S): RN {
     const ty = typeof a['type'] === 'string' ? a['type'] : ''
     return rowEl(`ma-${i}`, spn(nm ?? `Action ${i + 1}`, valCss), mono(ty))
   })
-  const moreB = more.length ? box(col4Css, spn('More actions', lblCss), pSub(KEPT), more) : null
+  const moreB = more.length
+    ? box(col4Css, spn('More actions', lblCss), pSub(READ_ONLY_SAVED_NOTICE), more)
+    : null
   const subjB = box(col4Css, box(insRowCss, <Select {...s1} {...s2} {...s3} />), subj)
   const scB = box(col4Css, spn('Link to an application', lblCss), box(fgCss, f1, f2, f3))
   return sec(st, 'message', 'Message', sum, box(col12Css, subjB, body, tpl, scB, binSw, moreB))
@@ -297,7 +308,7 @@ function renderMonitoring({ p, raw, v, ro, em, st }: Ctx, sum: S): RN {
   }
   const [allE, allU] = [v.monitorAllEnvironments !== false, v.monitorAllUsers !== false]
   const lvls = v.monitoringLevel.map((l) => mono(l, l))
-  const lvlH = [spn('Monitoring level', lblCss), pSub(MON_L), box(fxCss, lvls)]
+  const lvlH = [spn('Monitoring level', lblCss), pSub(READ_ONLY_SAVED_NOTICE), box(fxCss, lvls)]
   const lvlEl = lvls.length ? box(col4Css, ...lvlH) : null
   const mF = (k: 'monitorOnStart' | 'monitorAllEnvironments' | 'monitorAllUsers') => (b: B) =>
     em(M.patchNotificationMonitoringFlag(raw, k, b))

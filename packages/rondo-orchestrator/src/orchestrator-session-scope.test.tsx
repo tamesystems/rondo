@@ -454,7 +454,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     expect(container.textContent).toContain('ORCH_ClientB')
     // Client A's cached read-only LEX_SharedComp MUST NOT leak into Client B!
     expect(container.textContent).toContain('Unverified risk')
-    expect(container.textContent).not.toContain('Read-only')
+    expect(container.textContent).not.toContain('Read-only service')
     expect(container.textContent).not.toContain('Reads JDE data only')
     expect(container.textContent).not.toContain('9.2.26.1')
     expect(container.textContent).not.toContain('Client A studio load failed')

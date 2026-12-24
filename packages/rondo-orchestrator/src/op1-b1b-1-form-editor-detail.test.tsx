@@ -298,7 +298,7 @@ describe('op1-b1b-1-form-editor-detail', () => {
     const actionHintId = actionInput.getAttribute('aria-describedby')!
     expect(actionHintId).toBeTruthy()
     expect(container.querySelector(`#${CSS.escape(actionHintId)}`)!.textContent).toContain(
-      'Kept as saved',
+      'Read-only here · saved back unchanged',
     )
     const actionsPanel = sectionPanel(container, 'Actions, in run order')
     const monoCodes = Array.from(actionsPanel.querySelectorAll('code')).map((c) => c.textContent)

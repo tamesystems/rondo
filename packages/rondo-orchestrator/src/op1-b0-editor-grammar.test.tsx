@@ -180,10 +180,10 @@ describe('op1-b0-editor-grammar', () => {
     expect(noticesBand.textContent).toContain('Reserve this component to make changes')
     expect(noticesBand.textContent).not.toContain('Third notice must be capped out')
 
-    // Target band grid uses repeat(auto-fit, minmax(180px, 1fr)) and gap: 8px with no card box.
+    // Target band grid fits narrow panes and uses an 8px gap with no card box.
     const targetBand = container.querySelector<HTMLElement>('[data-editor-target-band]')
     const targetCss = rulesFor(targetBand)
-    expect(targetCss).toContain('repeat(auto-fit, minmax(180px, 1fr))')
+    expect(targetCss).toContain('repeat(auto-fit, minmax(min(100%, 180px), 1fr))')
     expect(targetCss).toContain('gap: 8px')
     expect(targetCss).not.toMatch(/border(?:-radius)?:|box-shadow/)
 
@@ -224,7 +224,9 @@ describe('op1-b0-editor-grammar', () => {
     expect(moreBand.textContent).toContain('Turbo mode · Stop on warnings')
     expect(moreBand.textContent).not.toContain('Extra flags body')
 
-    const keptEl = moreBand.querySelector<HTMLElement>('[aria-label="Kept as saved"]')
+    const keptEl = moreBand.querySelector<HTMLElement>(
+      '[aria-label="Read-only here · saved back unchanged"]',
+    )
     expect(keptEl).not.toBeNull()
     const keptCss = rulesFor(keptEl)
     expect(keptCss).toMatch(/border-top:\s*1px solid/)
@@ -366,7 +368,9 @@ describe('op1-b0-editor-grammar', () => {
     expect(container.textContent).toContain('PQOH')
 
     // Kept as saved renders with inspector divider variant (no bordered card box).
-    const keptEl = container.querySelector<HTMLElement>('[aria-label="Kept as saved"]')
+    const keptEl = container.querySelector<HTMLElement>(
+      '[aria-label="Read-only here · saved back unchanged"]',
+    )
     expect(keptEl).not.toBeNull()
     const keptCss = rulesFor(keptEl)
     expect(keptCss).toMatch(/border-top:\s*1px solid/)
