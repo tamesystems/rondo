@@ -733,7 +733,7 @@ function renderStateLineageChips(
             }),
           ]}
         >
-          {`${ref.role === 'writer' ? 'Write:' : 'Read:'} ${ref.label}`}
+          {`${ref.role === 'writer' ? 'Set by:' : 'Used by:'} ${ref.label}`}
         </button>
       ))}
     </div>
@@ -1002,6 +1002,8 @@ function renderSimToolToggle(options: {
       type="button"
       disabled={options.disabled}
       aria-pressed={options.active}
+      aria-label={options.label}
+      title={options.label}
       mix={[options.active ? simToolBtnActive : simToolBtn, on('click', options.onPress)]}
     >
       <Icon name={options.icon} size={13} />
@@ -1093,6 +1095,17 @@ function renderExpandedSimTools(options: {
   )
 }
 
+function renderSimulatingBadge(network: SimulatedNetworkMode) {
+  const rejected = network === 'error'
+  return (
+    <StatusBadge
+      tone={rejected ? 'danger' : 'warning'}
+      icon={rejected ? 'xCircle' : 'alert'}
+      label={`Simulating: ${NETWORK_LABELS[network]}`}
+    />
+  )
+}
+
 function renderSimulatorTopRow(options: {
   readonly active: boolean
   readonly isLiveConnection: boolean
@@ -1127,11 +1140,7 @@ function renderSimulatorTopRow(options: {
             {active ? 'Simulator' : connectionLabel}
           </span>
         ) : (
-          <StatusBadge
-            tone="warning"
-            icon="alert"
-            label={`Simulating: ${NETWORK_LABELS[options.network]}`}
-          />
+          renderSimulatingBadge(options.network)
         )}
         <span mix={simMeta} title={summaryText}>
           {summaryText}
@@ -1457,6 +1466,7 @@ const simSummary = css({
   gap: '6px',
   minWidth: 0,
   whiteSpace: 'nowrap',
+  '& > :not(:last-child)': { flexShrink: 0 },
 })
 const simTitle = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
 const simMeta = css({
@@ -1471,7 +1481,7 @@ const simBtns = css({
   flexShrink: 0,
   alignItems: 'center',
   gap: '6px',
-  '@media (max-width: 1099px)': { '& svg': { display: 'none' } },
+  '@media (max-width: 1099px)': { '& button[aria-pressed] > span': { display: 'none' } },
   '@media (max-width: 899px)': { flexWrap: 'wrap', flexShrink: 1 },
 })
 const simToolBtn = css({

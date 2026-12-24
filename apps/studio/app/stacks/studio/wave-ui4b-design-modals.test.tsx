@@ -645,10 +645,11 @@ describe('AT5: DriftCheckModal and SnapshotsModal say exactly what they did and 
     )
   }
 
-  const notRun = (container: HTMLElement) =>
-    [...container.querySelectorAll('p')]
-      .map((el) => el.textContent ?? '')
-      .filter((text) => text.startsWith('Not run:'))
+  const skippedBadges = (container: HTMLElement) => [
+    ...container.querySelectorAll<HTMLElement>('span[title="Skipped — writes JDE"]'),
+  ]
+  const skippedWrites = (container: HTMLElement) =>
+    skippedBadges(container).map((el) => el.parentElement?.textContent ?? '')
 
   it('names the environment, the user and every write it did not run', async () => {
     const spec = makeSpec({ lotLookup: LOT_QUERY, lotWrite: LOT_WRITE, hold: PLAIN_WRITE })
@@ -656,10 +657,16 @@ describe('AT5: DriftCheckModal and SnapshotsModal say exactly what they did and 
     await flushUi(root)
     expect(container.querySelector('h2')?.textContent).toBe('Check read-only calls against JDV920')
     expect(container.textContent).toContain('against JDV920 as BA_STUDIO')
-    expect(notRun(container)).toEqual([
-      'Not run: Update lot status (writes JDE)',
-      'Not run: Hold order (writes JDE)',
+    expect(skippedWrites(container)).toEqual([
+      'Update lot statusSkipped — writes JDE',
+      'Hold orderSkipped — writes JDE',
     ])
+    for (const badge of skippedBadges(container)) {
+      expect(badge.getAttribute('style')).toContain(tone.neutral.bg)
+    }
+    expect(container.textContent).not.toContain('Not run:')
+    expect(container.textContent).toContain('renamed columns or changed replies before promotion')
+    expect(container.textContent).not.toMatch(/bindings?|broken contracts/i)
     expect(container.textContent).not.toContain('Verify JD Edwards Bindings Live')
     expect(buttonByText(container, 'Re-run live check')).toBeDefined()
   })
@@ -667,7 +674,9 @@ describe('AT5: DriftCheckModal and SnapshotsModal say exactly what they did and 
   it('hides Re-run when the app has no read-only call to check', async () => {
     const { container, root } = drift(makeSpec({ hold: PLAIN_WRITE }))
     await flushUi(root)
-    expect(container.textContent).toContain('Not run: Hold order (writes JDE)')
+    expect(skippedWrites(container)).toEqual(['Hold orderSkipped — writes JDE'])
+    expect(container.textContent).toContain('No read-only calls to check')
+    expect(container.textContent).not.toMatch(/bindings?/i)
     expect([...container.querySelectorAll('button')].map((el) => el.textContent)).not.toContain(
       'Re-run live check',
     )
@@ -677,8 +686,12 @@ describe('AT5: DriftCheckModal and SnapshotsModal say exactly what they did and 
   it('lists no skipped writes for a read-only app', async () => {
     const { container, root } = drift(makeSpec({ lotLookup: LOT_QUERY }))
     await flushUi(root)
-    expect(notRun(container)).toEqual([])
+    expect(skippedWrites(container)).toEqual([])
+    expect(container.textContent).toContain(
+      'Every read-only call matched its live JD Edwards reply (1 checked)',
+    )
     expect(container.textContent).not.toContain('writes JDE')
+    expect(container.textContent).not.toMatch(/bindings?/i)
     expect(buttonByText(container, 'Re-run live check')).toBeDefined()
   })
 
@@ -704,13 +717,18 @@ describe('AT5: DriftCheckModal and SnapshotsModal say exactly what they did and 
     )
   }
 
-  it('says where snapshots are kept and needs a name before saving', () => {
+  it('says where snapshots are kept, offers a timestamp name and needs a name before saving', () => {
     const spec = makeSpec({})
     const { container, root } = snapshots(spec)
     expect(container.querySelector('h2')?.textContent).toBe('Saved snapshots')
     expect(container.textContent).toContain('Kept in this browser only (max 25); not stored in JDE')
+    expect(container.textContent).toContain('No saved snapshots for this app yet.')
+    expect(container.textContent).not.toContain('this Stack')
     const save = () => buttonByText(container, 'Save snapshot')
-    expect(save()?.disabled).toBe(true)
+    const name = () => container.querySelector<HTMLInputElement>('#snapshot-name-input')?.value
+    const stampName = /^Snapshot [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}\s[AP]M$/
+    expect(name()).toMatch(stampName)
+    expect(save()?.disabled).toBe(false)
     setValue(container, '#snapshot-name-input', '   ')
     root.flush()
     expect(save()?.disabled).toBe(true)
@@ -720,7 +738,14 @@ describe('AT5: DriftCheckModal and SnapshotsModal say exactly what they did and 
     save()?.click()
     root.flush()
     expect(listSnapshots(spec.meta.id).map((snap) => snap.name)).toEqual(['Before bulk approval'])
-    expect(save()?.disabled).toBe(true)
+    expect(name()).toMatch(stampName)
+    expect(save()?.disabled).toBe(false)
+    save()?.click()
+    root.flush()
+    const names = listSnapshots(spec.meta.id).map((snap) => snap.name)
+    expect(names).toHaveLength(2)
+    expect(names).toContain('Before bulk approval')
+    expect(names.filter((entry) => stampName.test(entry))).toHaveLength(1)
   })
 
   it('asks before deleting a snapshot', () => {

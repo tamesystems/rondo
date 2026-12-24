@@ -152,22 +152,25 @@ export function DriftCheckModal(handle: Handle<DriftCheckModalProps>) {
       >
         <div mix={bodyGrid}>
           <p mix={[muted, copy]}>
-            {`Runs every read-only orchestration and table query against ${environment} as ${enterpriseOne.user.userId} to detect renamed columns or broken contracts before promotion.`}
+            {`Runs every read-only orchestration and table query against ${environment} as ${enterpriseOne.user.userId} to detect renamed columns or changed replies before promotion.`}
           </p>
           {skipped.map(([key, binding]) => (
-            <p key={key} mix={[muted, copy]}>{`Not run: ${binding.label} (writes JDE)`}</p>
+            <div key={key} mix={reportTop}>
+              <span mix={copy}>{binding.label}</span>
+              <StatusBadge tone="neutral" icon="minusCircle" label="Skipped — writes JDE" />
+            </div>
           ))}
           {ran && reports.length === 0 ? (
             <Banner
               tone="info"
-              headline="No read-only bindings to verify"
+              headline="No read-only calls to check"
               guidance="Add a read-only orchestration or AIS Data Service table query to check live schema drift."
             />
           ) : null}
           {ran && reports.length > 0 && driftCount === 0 && errorCount === 0 ? (
             <Banner
               tone="success"
-              headline={`All ${reports.length} read-only binding(s) matched live JD Edwards replies`}
+              headline={`Every read-only call matched its live JD Edwards reply (${reports.length} checked)`}
               guidance="No missing table columns or orchestration errors were detected."
             />
           ) : null}

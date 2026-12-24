@@ -33,9 +33,13 @@ function formatStamp(iso: string): string {
   })
 }
 
+function defaultSnapshotName(): string {
+  return `Snapshot ${formatStamp(new Date().toISOString())}`
+}
+
 /** Named version history dialog: create restore points and roll back any Stack undoably. */
 export function SnapshotsModal(handle: Handle<SnapshotsModalProps>) {
-  let label = ''
+  let label = defaultSnapshotName()
   let confirmingId: string | undefined
 
   return () => {
@@ -44,7 +48,7 @@ export function SnapshotsModal(handle: Handle<SnapshotsModalProps>) {
 
     const handleSave = () => {
       saveSnapshot(spec, label)
-      label = ''
+      label = defaultSnapshotName()
       requestRender(handle)
     }
 
@@ -78,7 +82,7 @@ export function SnapshotsModal(handle: Handle<SnapshotsModalProps>) {
                 requestRender(handle)
               }}
             />
-            <Button size="sm" variant="primary" disabled={label.trim() === ''} onPress={handleSave}>
+            <Button variant="primary" disabled={label.trim() === ''} onPress={handleSave}>
               <Icon name="history" size={14} />
               Save snapshot
             </Button>
@@ -86,7 +90,7 @@ export function SnapshotsModal(handle: Handle<SnapshotsModalProps>) {
           <p mix={[muted, emptyCopy]}>Kept in this browser only (max 25); not stored in JDE</p>
           {snapshots.length === 0 ? (
             <p mix={[muted, emptyCopy]}>
-              No saved snapshots for this Stack yet. Save a restore point before major edits.
+              No saved snapshots for this app yet. Save a restore point before major edits.
             </p>
           ) : (
             <ul mix={snapList}>

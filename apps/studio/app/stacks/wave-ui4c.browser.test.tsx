@@ -5,6 +5,7 @@ import { page } from 'vite-plus/test/browser'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createMemoryTagBridge, type StackSpec } from '@tamesystems/rondo-stacks'
 
+import { ExportHandoffModal } from './ExportHandoffModal.tsx'
 import { renderIgnitionSimBar } from './IgnitionSimBar.tsx'
 import {
   defaultSimulatorConfig,
@@ -106,12 +107,15 @@ function leafWithText(scope: ParentNode, text: string): HTMLElement {
   return found
 }
 
-function mountSimulator(liveState: Readonly<Record<string, unknown>>) {
+function mountSimulator(
+  liveState: Readonly<Record<string, unknown>>,
+  roles: readonly string[] = ['*ALL'],
+) {
   return mount(
     <RunSimulatorBar
       base={BASE}
       spec={SPEC}
-      config={{ ...defaultSimulatorConfig(BASE), network: 'error' }}
+      config={{ ...defaultSimulatorConfig(BASE), network: 'error', roles }}
       connectionLabel="Live AIS"
       traces={TRACES}
       liveState={liveState}
@@ -157,6 +161,85 @@ describe('Wave UI-4c AT5 in real Chromium: RunSimulatorBar at 1000px', () => {
     expect(identity.width).toBeGreaterThan(100)
     expect(chip.right).toBeLessThanOrEqual(buttons[0]!.getBoundingClientRect().left)
     expect(barRect.height).toBeLessThanOrEqual(48)
+  })
+
+  it('collapses the tool toggles to named icons below 1100px so the identity stays whole', async () => {
+    await page.viewport(1000, 800)
+    const { host } = mountSimulator({ scanCode: '0012', qty: 4, lot: 'L1' })
+    const bar = host.querySelector<HTMLElement>('section[aria-label="Run-mode simulator"]')!
+    const identity = leafWithText(bar, 'JDV920 · ATLAS_BA · role *ALL')
+    expect(identity.scrollWidth).toBeLessThanOrEqual(identity.clientWidth)
+    const tools = [...bar.querySelectorAll<HTMLElement>('button[aria-pressed]')]
+    expect(tools).toHaveLength(5)
+    for (const tool of tools) {
+      expect(getComputedStyle(tool.querySelector('span')!).display, tool.textContent ?? '').toBe(
+        'none',
+      )
+      expect(tool.querySelector('svg')!.getBoundingClientRect().width).toBeGreaterThan(0)
+      expect(tool.getAttribute('aria-label')).toBe(tool.textContent)
+      expect(tool.title).toBe(tool.textContent)
+    }
+
+    await page.viewport(1280, 800)
+    for (const tool of tools) {
+      expect(tool.querySelector('span')!.getBoundingClientRect().width).toBeGreaterThan(0)
+      expect(tool.querySelector('svg')!.getBoundingClientRect().width).toBeGreaterThan(0)
+    }
+  })
+
+  it('never squeezes the error Simulating chip when a long role list crowds the row', async () => {
+    await page.viewport(1000, 800)
+    const roles = ['AP_MANAGER', 'WAREHOUSE_SUPERVISOR', 'INVENTORY_CONTROL', 'QA_RELEASE', 'BUYER']
+    const { host } = mountSimulator({ scanCode: '0012' }, [...roles, ...roles.map((r) => `${r}_2`)])
+    const bar = host.querySelector<HTMLElement>('section[aria-label="Run-mode simulator"]')!
+    const identity = [...bar.querySelectorAll<HTMLElement>('span')].find(
+      (el) => el.children.length === 0 && el.textContent?.startsWith('JDV920 · ATLAS_BA · role '),
+    )!
+    expect(identity.scrollWidth).toBeGreaterThan(identity.clientWidth)
+    const chip = leafWithText(bar, 'Simulating: Error reply')
+    expect(chip.scrollWidth).toBeLessThanOrEqual(chip.clientWidth)
+    const chipItem = [...identity.parentElement!.children].find((el) => el.contains(chip))!
+    expect(getComputedStyle(chipItem).flexShrink).toBe('0')
+    expect(chip.getBoundingClientRect().right).toBeLessThanOrEqual(
+      identity.getBoundingClientRect().left,
+    )
+    const barRect = bar.getBoundingClientRect()
+    for (const button of bar.querySelectorAll('button')) {
+      expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(barRect.right)
+    }
+  })
+
+  it('keeps "Set by:" and "Used by:" chips whole inside the one scroll region', async () => {
+    await page.viewport(1000, 800)
+    const liveState = Object.fromEntries(
+      [...Array.from({ length: 30 }, (_, index) => `key${index}`), 'scanCode'].map((key) => [
+        key,
+        key === 'key3' ? [{ lot: 'L1' }, { lot: 'L2' }] : 'value',
+      ]),
+    )
+    const { host, flush } = mountSimulator(liveState)
+    buttonWithText(host, 'Live state').click()
+    flush()
+    const panel = host.querySelector<HTMLElement>('[aria-label="Live Stack state"]')!
+    panel.querySelector('details')!.open = true
+    const scrollers = [panel, ...panel.querySelectorAll<HTMLElement>('*')].filter(
+      (el) =>
+        ['auto', 'scroll'].includes(getComputedStyle(el).overflowY) &&
+        el.scrollHeight > el.clientHeight,
+    )
+    expect(scrollers).toHaveLength(1)
+    const chips = [...panel.querySelectorAll<HTMLElement>('button')].filter((el) =>
+      /^(?:Set|Used) by: /.test(el.textContent ?? ''),
+    )
+    expect(chips.length).toBeGreaterThan(1)
+    const last = chips.at(-1)!
+    expect(scrollers[0]!.contains(last)).toBe(true)
+    scrollers[0]!.scrollTop = scrollers[0]!.scrollHeight
+    const region = scrollers[0]!.getBoundingClientRect()
+    const rect = last.getBoundingClientRect()
+    expect(rect.height).toBeGreaterThan(0)
+    expect(rect.top).toBeGreaterThanOrEqual(region.top)
+    expect(rect.bottom).toBeLessThanOrEqual(region.bottom)
   })
 
   it('sets live-value labels in the UI font, aliases in mono, inside one scroll region', async () => {
@@ -242,5 +325,34 @@ describe('Wave UI-4c AT2 in real Chromium: IgnitionSimBar', () => {
       })
       expect(Math.max(...centres) - Math.min(...centres)).toBeLessThanOrEqual(6)
     }
+  })
+})
+
+describe('Wave R2-5b in real Chromium: ExportHandoffModal', () => {
+  it('sets every heading and label in sentence case with no uppercase transform', async () => {
+    await page.viewport(1000, 800)
+    const { host } = mount(
+      <ExportHandoffModal
+        spec={SPEC}
+        result={{
+          kind: 'zip',
+          filename: 'ui4c-browser.zip',
+          byteLength: 2048,
+          files: ['home.html'],
+          warnings: [],
+        }}
+        onRedownloadZip={() => {}}
+        onDownloadJson={() => {}}
+        onClose={() => {}}
+      />,
+    )
+    const dialog = host.querySelector<HTMLElement>('dialog')!
+    const heading = leafWithText(dialog, 'Classic Page trusted signing key (Ed25519)')
+    expect(getComputedStyle(heading).textTransform).toBe('none')
+    expect(getComputedStyle(heading).letterSpacing).toBe('normal')
+    const transformed = [...dialog.querySelectorAll<HTMLElement>('*')].filter(
+      (el) => getComputedStyle(el).textTransform !== 'none',
+    )
+    expect(transformed.map((el) => el.textContent)).toEqual([])
   })
 })

@@ -8,6 +8,7 @@ import { parseStackSpec, type StackSpec } from '@tamesystems/rondo-stacks'
 import { color } from '@tamesystems/rondo-ui'
 
 import { renderFlowMapView } from './FlowMapView.tsx'
+import { SnapshotsModal } from './SnapshotsModal.tsx'
 import { StudioTopBar } from './StudioTopBar.tsx'
 import { TemplateField } from './TemplateField.tsx'
 import { VisualStudio } from './VisualStudio.tsx'
@@ -335,5 +336,22 @@ describe('Wave UI-4b Studio design in real Chromium', () => {
         .querySelector('[data-studio-inspector-toggle="true"]')
         ?.getAttribute('aria-pressed'),
     ).toBe('false')
+  })
+})
+
+describe('Wave R2-5b in real Chromium: SnapshotsModal', () => {
+  it('sets Save snapshot at the 36px height of the name input, on the same line', async () => {
+    await page.viewport(1000, 800)
+    const { container } = mount(
+      <SnapshotsModal spec={makeSpec()} onRestore={() => undefined} onClose={() => undefined} />,
+    )
+    const input = container
+      .querySelector<HTMLElement>('#snapshot-name-input')!
+      .getBoundingClientRect()
+    const save = buttonByText(container, 'Save snapshot').getBoundingClientRect()
+    expect(input.height).toBe(36)
+    expect(save.height).toBe(36)
+    expect(save.top).toBe(input.top)
+    expect(save.bottom).toBe(input.bottom)
   })
 })

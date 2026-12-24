@@ -239,7 +239,7 @@ describe('PromotionWizardModal Ed25519 key handling', () => {
     const environments = container.querySelector('#export-trust-environments') as HTMLInputElement
     expect(keyId.value).toBe('pd-key-2026')
     expect(publicKey.value).toBe(publicKeyHex)
-    expect(environments.value).toContain('JPD920')
+    expect(environments.value).toBe('JDV920')
 
     clickButton(container, 'Download Classic Page')
     expect(onRedownloadZip).toHaveBeenCalledTimes(1)

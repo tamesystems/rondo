@@ -660,10 +660,13 @@ describe('Wave UI-4a acceptance 6: Export is honest about what has been verified
     )
   }
 
-  it('reports preflight and release progress instead of green "All safety checks passed"', () => {
+  it('reports checks and release progress instead of green "All safety checks passed"', () => {
     const { container } = mountExport()
-    const status = badge(container, 'Preflight passed · 0/4 release steps verified')
+    const status = badge(container, 'Checks passed')
     expect(status?.getAttribute('style')).toContain(tone.neutral.bg)
+    expect(badge(container, '0/4 steps verified')?.getAttribute('style')).toContain(tone.neutral.bg)
+    expect(container.textContent?.split('0/4')).toHaveLength(2)
+    expect(container.textContent).not.toContain('Preflight passed')
     expect(container.textContent).not.toContain('All safety checks passed')
   })
 
@@ -676,6 +679,7 @@ describe('Wave UI-4a acceptance 6: Export is honest about what has been verified
     } as const
     const { container } = mountExport(undefined, [warning])
     expect(badge(container, '1 warning')?.getAttribute('style')).toContain(tone.warning.bg)
+    expect(container.textContent).not.toContain('Checks passed')
     expect(container.textContent).not.toContain('Preflight passed')
   })
 
@@ -685,12 +689,64 @@ describe('Wave UI-4a acceptance 6: Export is honest about what has been verified
       input(container, `#${id}`).click()
       root.flush()
     }
-    const partial = badge(container, 'Preflight passed · 3/4 release steps verified')
+    const partial = badge(container, '3/4 steps verified')
     expect(partial?.getAttribute('style')).toContain(tone.info.bg)
     input(container, '#rel-smoke').click()
     root.flush()
-    const done = badge(container, 'Preflight passed · 4/4 release steps verified')
+    const done = badge(container, '4/4 steps verified')
     expect(done?.getAttribute('style')).toContain(tone.success.bg)
+    expect(container.textContent?.split('4/4')).toHaveLength(2)
+    expect(badge(container, 'Checks passed')?.getAttribute('style')).toContain(tone.neutral.bg)
+  })
+
+  it('calls the pinned key a trusted signing key and writes headings and labels in sentence case', () => {
+    const { container } = mountExport()
+    expect(container.textContent).toContain('Classic Page trusted signing key (Ed25519)')
+    expect(container.textContent).not.toMatch(/trust pins?/i)
+    const labels = [...container.querySelectorAll('label')].map((el) => el.textContent)
+    expect(labels).toEqual(
+      expect.arrayContaining([
+        'Trusted signing key ID',
+        'Trusted Ed25519 public key',
+        'Allowed JDE environments',
+        'Classic Page UDO name',
+        'Target E1 environment',
+      ]),
+    )
+    expect(container.textContent).toContain('Classic Page release and UDO verification record')
+    expect(container.textContent).toContain('CNC / UDO security review sheet')
+  })
+
+  it('names the trusted signing key when the key fields are incomplete', () => {
+    const { container, root } = mountExport()
+    setInput(container, '#export-trust-key-id', 'pd-key-2026')
+    root.flush()
+    findButton(container, 'Download Classic Page').click()
+    root.flush()
+    expect(container.textContent).toContain('Trusted signing key needs attention')
+    expect(container.textContent).not.toMatch(/trust pins?/i)
+  })
+
+  it('seeds Allowed JDE environments from the release record target environment', () => {
+    const first = mountExport()
+    expect(input(first.container, '#export-trust-environments').value).toBe('JDV920')
+    localStorage.setItem(
+      `rondo.modeBRelease.${SPEC.meta.id}`,
+      JSON.stringify({ udoName: 'E1P_GOV', targetEnv: 'JPY920' }),
+    )
+    const second = mountExport()
+    expect(input(second.container, '#export-trust-environments').value).toBe('JPY920')
+  })
+
+  it('labels the download by what the last export really produced', () => {
+    const zip = mountExport(ZIP)
+    expect(findButton(zip.container, 'Download Classic Page').textContent).toBe(
+      'Download Classic Page (.zip) again',
+    )
+    const json = mountExport({ ...ZIP, kind: 'json', filename: 'gov-stack.stack.json', files: [] })
+    const labels = [...json.container.querySelectorAll('button')].map((el) => el.textContent)
+    expect(labels).toContain('Download app JSON again (bake with CLI)')
+    expect(labels.join('|')).not.toMatch(/\.zip|Stack package/)
   })
 
   it('names OMW Web and View Security consistently and makes OMW Manifest a secondary button', () => {

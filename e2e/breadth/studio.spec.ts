@@ -396,7 +396,7 @@ test('Studio drift check opens on a Stack with no read-only bindings and reports
     await app.getByRole('button', { name: 'Verify bindings live' }).click()
     const drift = app.getByRole('dialog', { name: /^Check read-only calls against/ })
     await expect(drift).toBeVisible()
-    await expect(drift.getByText('No read-only bindings to verify')).toBeVisible()
+    await expect(drift.getByText('No read-only calls to check')).toBeVisible()
     await drift.getByRole('button', { name: 'Done' }).click()
     await expect(drift).toHaveCount(0)
     session.world.assertNoViolations()

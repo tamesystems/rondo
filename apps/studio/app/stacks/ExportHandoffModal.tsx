@@ -108,10 +108,10 @@ const SCANNER_OPTIONS: readonly {
   readonly value: StudioAndroidScannerPreset
   readonly label: string
 }[] = [
-  { value: 'keyboard-wedge', label: 'Hardware Keyboard Wedge (Zebra / Honeywell default)' },
-  { value: 'zebra-datawedge', label: 'Zebra DataWedge Intent' },
-  { value: 'honeywell-intent', label: 'Honeywell Scan-to-Intent' },
-  { value: 'camera', label: 'Camera Barcode Fallback' },
+  { value: 'keyboard-wedge', label: 'Hardware keyboard wedge (Zebra / Honeywell default)' },
+  { value: 'zebra-datawedge', label: 'Zebra DataWedge intent' },
+  { value: 'honeywell-intent', label: 'Honeywell scan-to-intent' },
+  { value: 'camera', label: 'Camera barcode fallback' },
 ]
 
 function isScannerPreset(value: string): value is StudioAndroidScannerPreset {
@@ -162,16 +162,14 @@ function formatFriendlyTargets(spec: StackSpec): string {
     .join(', ')
 }
 
-function renderSummaryStrip(spec: StackSpec, warnings: readonly LintFinding[], done: number) {
+function renderSummaryStrip(spec: StackSpec, warnings: readonly LintFinding[]) {
   const orchCount = Object.keys(spec.orchestrations).length
   const hasWrites = Object.values(spec.orchestrations).some((b) => b.mode === 'mutation')
   const cardNoun = spec.cards.length === 1 ? 'card' : 'cards'
   const orchNoun = orchCount === 1 ? 'orchestration' : 'orchestrations'
   const warnCount = warnings.length
   const badgeLabel =
-    warnCount > 0
-      ? `${warnCount} ${warnCount === 1 ? 'warning' : 'warnings'}`
-      : `Preflight passed · ${done}/4 release steps verified`
+    warnCount > 0 ? `${warnCount} ${warnCount === 1 ? 'warning' : 'warnings'}` : 'Checks passed'
 
   return (
     <div mix={summaryStrip}>
@@ -182,7 +180,7 @@ function renderSummaryStrip(spec: StackSpec, warnings: readonly LintFinding[], d
         </span>
       </div>
       <StatusBadge
-        tone={warnCount > 0 ? 'warning' : resolveReleaseTone(done)}
+        tone={warnCount > 0 ? 'warning' : 'neutral'}
         icon={warnCount > 0 ? 'alert' : 'info'}
         label={badgeLabel}
       />
@@ -199,7 +197,7 @@ function resolveClassicExportLabel(busy: boolean, result: ExportHandoffResult | 
   }
   return result.kind === 'zip'
     ? 'Download Classic Page (.zip) again'
-    : 'Download Stack package again'
+    : 'Download app JSON again (bake with CLI)'
 }
 
 function renderClassicPostExportDetails(
@@ -210,7 +208,7 @@ function renderClassicPostExportDetails(
     <>
       {warnings.length > 0 ? (
         <div mix={warnBox}>
-          <span mix={sectionHeading}>Preflight warnings to keep in mind</span>
+          <span mix={sectionHeading}>Warnings to keep in mind</span>
           <ul mix={warnList}>
             {warnings.slice(0, 4).map((w, idx) => (
               <li key={`${w.code}-${idx}`} mix={warnItem}>
@@ -348,7 +346,7 @@ function renderModeBReleaseRecord(options: {
   return (
     <div mix={runbookBox}>
       <div mix={runbookTop}>
-        <span mix={sectionHeading}>Classic Page Release &amp; UDO Verification Record</span>
+        <span mix={sectionHeading}>Classic Page release and UDO verification record</span>
         <StatusBadge
           tone={tone}
           icon={done === 4 ? 'check' : 'info'}
@@ -358,14 +356,14 @@ function renderModeBReleaseRecord(options: {
       <div mix={releaseMetaRow}>
         <TextField
           id="export-udo-name"
-          label="Classic Page UDO Name"
+          label="Classic Page UDO name"
           value={record.udoName}
           placeholder="E1P_LOT_EXPIRATIONS"
           onChange={(udoName) => onChange({ udoName })}
         />
         <SelectField
           id="export-target-env"
-          label="Target E1 Environment"
+          label="Target E1 environment"
           value={record.targetEnv}
           options={TARGET_ENV_OPTIONS}
           onChange={(targetEnv) => onChange({ targetEnv })}
@@ -450,12 +448,12 @@ function renderClassicPageTab(options: {
   return (
     <>
       {renderExportBanner(result)}
-      {renderSummaryStrip(spec, warnings, countVerifiedReleaseChecks(releaseRecord))}
+      {renderSummaryStrip(spec, warnings)}
       {trustFields}
       {trustNotice ? (
         <Banner
           tone="danger"
-          headline="Trust pin configuration needs attention"
+          headline="Trusted signing key needs attention"
           guidance={trustNotice}
         />
       ) : null}
@@ -473,7 +471,7 @@ function renderClassicPageTab(options: {
 
       {showDevHandoff ? (
         <div mix={runbookBox}>
-          <span mix={sectionHeading}>Developer CLI Bake Command</span>
+          <span mix={sectionHeading}>Developer CLI bake command</span>
           <div mix={cmdRow}>
             <code mix={cmdCode}>{bakeCmd}</code>
             <Button size="sm" variant="secondary" onPress={() => onCopyCommand('bake', bakeCmd)}>
@@ -491,7 +489,7 @@ function renderClassicPageTab(options: {
 
       <div mix={runbookBox}>
         <div mix={runbookTop}>
-          <span mix={sectionHeading}>CNC / UDO Security Review Sheet</span>
+          <span mix={sectionHeading}>CNC / UDO security review sheet</span>
           <div mix={runbookBtns}>
             <Button size="sm" variant="secondary" onPress={onCopyRunbook}>
               <Icon name={copiedRunbook ? 'check' : 'copy'} size={13} />
@@ -518,7 +516,7 @@ function renderCliCommandsBox(options: {
   const { commands, copiedCmd, onCopyCommand } = options
   return (
     <div mix={runbookBox}>
-      <span mix={sectionHeading}>CLI Bake &amp; Standalone Eject Commands</span>
+      <span mix={sectionHeading}>CLI bake and standalone eject commands</span>
       <div mix={cmdRow}>
         <code mix={cmdCode}>{commands.bakeCommand}</code>
         <Button
@@ -579,7 +577,7 @@ function renderAndroidExportTab(options: {
     <div mix={androidGrid}>
       <div mix={summaryStrip}>
         <div mix={summaryMain}>
-          <strong mix={summaryTitle}>Android Rugged Handheld Export</strong>
+          <strong mix={summaryTitle}>Android rugged handheld export</strong>
           <span mix={[muted, summaryMeta]}>
             Generates a standalone Zebra/Honeywell project with stack.json, HTTPS-only AIS guard,
             and SQLite offline durability.
@@ -612,21 +610,21 @@ function renderAndroidExportTab(options: {
       <div mix={androidFields}>
         <TextField
           id="export-android-pkg"
-          label="Android Package ID (Reverse-DNS)"
+          label="Android package ID (reverse-DNS)"
           value={config.androidPackage}
           placeholder="org.example.warehouse"
           onChange={(androidPackage) => onChangeConfig({ androidPackage })}
         />
         <TextField
           id="export-android-ais"
-          label="Default AIS Server URL (Optional, HTTPS only)"
+          label="Default AIS server URL (optional, HTTPS only)"
           value={config.defaultAisUrl}
           placeholder="https://ais.example.com"
           onChange={(defaultAisUrl) => onChangeConfig({ defaultAisUrl })}
         />
         <SelectField
           id="export-android-scanner"
-          label="Hardware Scanner Preset"
+          label="Hardware scanner preset"
           value={config.scannerPreset}
           options={SCANNER_OPTIONS}
           onChange={(val) => {
@@ -711,25 +709,25 @@ function renderIgnitionExportTab(options: {
       {notice ? <Banner tone="success" headline={notice} /> : null}
       <Banner
         tone="info"
-        headline="Ignition 8.3 Perspective Project (.zip)"
+        headline="Ignition 8.3 Perspective project (.zip)"
         guidance={`Generates project.json, Perspective view.json (${tagCount} PLC tag binding${tagCount === 1 ? '' : 's'}), page-config, and gateway hooks.`}
       />
       <TextField
         id="export-ign-project"
-        label="Ignition Project Name"
+        label="Ignition project name"
         value={config.projectName}
         onChange={(projectName) => onChangeConfig({ projectName })}
       />
       <TextField
         id="export-ign-profile"
-        label="Gateway AIS Connection Profile"
+        label="Gateway AIS connection profile"
         value={config.connectionProfile}
         placeholder="default"
         onChange={(connectionProfile) => onChangeConfig({ connectionProfile })}
       />
       <TextField
         id="export-ign-route"
-        label="Perspective Page Route"
+        label="Perspective page route"
         value={config.pageRoute}
         placeholder={`/e1/${spec.meta.id}`}
         onChange={(pageRoute) => onChangeConfig({ pageRoute })}
@@ -752,7 +750,7 @@ function renderIgnitionExportTab(options: {
       </div>
       {showDevHandoff ? (
         <div mix={runbookBox}>
-          <span mix={sectionHeading}>CLI Bake &amp; Standalone Eject Commands</span>
+          <span mix={sectionHeading}>CLI bake and standalone eject commands</span>
           <div mix={cmdRow}>
             <code mix={cmdCode}>{commands.bakeCommand}</code>
             <Button
@@ -808,7 +806,7 @@ function renderTrustPinFields(
 ): RemixNode {
   return (
     <div mix={runbookBox}>
-      <span mix={sectionHeading}>Classic Page Ed25519 Trust Pins</span>
+      <span mix={sectionHeading}>Classic Page trusted signing key (Ed25519)</span>
       <span mix={[muted, summaryMeta]}>
         Embed only the public key and key ID generated by the Promotion wizard so the deployed
         Player verifies signed JDE Stacks. Private keys are never stored or packaged.
@@ -816,21 +814,21 @@ function renderTrustPinFields(
       <div mix={releaseMetaRow}>
         <TextField
           id="export-trust-key-id"
-          label="Trusted Signing Key ID"
+          label="Trusted signing key ID"
           value={fields.keyId}
           placeholder="pd-key-2026"
           onChange={(keyId) => onChange({ keyId })}
         />
         <TextField
           id="export-trust-public-key"
-          label="Trusted Ed25519 Public Key"
+          label="Trusted Ed25519 public key"
           value={fields.publicKeyHex}
           placeholder="64-character hex public key"
           onChange={(publicKeyHex) => onChange({ publicKeyHex })}
         />
         <TextField
           id="export-trust-environments"
-          label="Allowed JDE Environments"
+          label="Allowed JDE environments"
           value={fields.environmentsText}
           placeholder="JPD920"
           onChange={(environmentsText) => onChange({ environmentsText })}
@@ -1028,6 +1026,7 @@ function syncModalSpecState(
     st.lastSpecId = spec.meta.id
     st.releaseRecord = loadReleaseRecord(spec)
     st.lastTrackedArtifact = st.releaseRecord.lastArtifact
+    st.trustEnvironments = st.releaseRecord.targetEnv
     st.androidConfig = {
       androidPackage: defaultAndroidPackageForStack(spec),
       defaultAisUrl: '',
@@ -1080,7 +1079,7 @@ function createInitialExportModalState(): ExportModalState {
     ignitionConfig: { projectName: '', connectionProfile: 'default', pageRoute: '/e1/stack' },
     trustKeyId: storedPublicKey?.keyId ?? '',
     trustPublicKeyHex: storedPublicKey?.publicKeyHex ?? '',
-    trustEnvironments: 'JPD920',
+    trustEnvironments: '',
     trustNotice: undefined,
   }
 }
@@ -1114,7 +1113,7 @@ async function downloadAndroidZip(
     environmentsText: st.trustEnvironments,
   })
   if (trust.error !== undefined) {
-    st.androidNotice = `Trust pin configuration: ${trust.error}`
+    st.androidNotice = `Trusted signing key: ${trust.error}`
     onRender()
     return
   }
@@ -1314,8 +1313,6 @@ const disabledTargetRow = css({
 const sectionHeading = css({
   fontSize: typeScale.xs,
   fontWeight: 700,
-  letterSpacing: '0.03em',
-  textTransform: 'uppercase',
   color: color.textSecondary,
 })
 const warnBox = css({

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne, OrchestrationClient } from '@tamesystems/rondo-host'
 import { createMemoryTagBridge, type StackSpec } from '@tamesystems/rondo-stacks'
+import { Icon, tone, type IconName } from '@tamesystems/rondo-ui'
 
 import { DiscoverPanel } from './DiscoverPanel.tsx'
 import { renderIgnitionSimBar } from './IgnitionSimBar.tsx'
@@ -303,6 +304,104 @@ describe('Wave UI-4c AT5: RunSimulatorBar', () => {
     expect(leafWithText(host, 'JDV920 · ATLAS_BA · role *ALL')).toBeDefined()
     expect(leafWithText(host, 'Simulating: Error reply')).toBeDefined()
     expect(host.textContent).not.toContain('Error reply · JDV920')
+  })
+
+  function iconPaths(scope: ParentNode | null | undefined): (string | null)[] {
+    return [...(scope?.querySelectorAll('svg path') ?? [])].map((el) => el.getAttribute('d'))
+  }
+
+  function simulatingChip(network: 'error' | 'unknown' | 'dryRun'): HTMLElement | null {
+    const { host } = mount(
+      <RunSimulatorBar
+        base={base}
+        config={{ ...defaultSimulatorConfig(base), network }}
+        onChange={() => {}}
+        onReset={() => {}}
+      />,
+    )
+    return host.querySelector<HTMLElement>('span[title^="Simulating:"]')
+  }
+
+  it.each([
+    { network: 'error', bg: tone.danger.bg, icon: 'xCircle' },
+    { network: 'unknown', bg: tone.warning.bg, icon: 'alert' },
+    { network: 'dryRun', bg: tone.warning.bg, icon: 'alert' },
+  ] as const)('paints the Simulating chip for $network with the $icon icon', (row) => {
+    const chip = simulatingChip(row.network)
+    expect(chip?.getAttribute('style')).toContain(row.bg)
+    const expected: IconName = row.icon
+    expect(iconPaths(chip)).toEqual(iconPaths(mount(<Icon name={expected} />).host))
+    expect(iconPaths(chip).length).toBeGreaterThan(0)
+  })
+
+  it('labels state lineage "Set by:" and "Used by:" and names every tool toggle', () => {
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'r2-5b-lineage', title: 'Receiving Desk' },
+      initialCard: 'main',
+      initialState: {},
+      orchestrations: {},
+      cards: [
+        {
+          id: 'main',
+          title: 'Receiving',
+          blocks: [
+            {
+              kind: 'form',
+              id: 'frm-1',
+              fields: [
+                { id: 'fld-scan', label: 'Scan Pallet', kind: 'text', stateKey: 'scanCode' },
+              ],
+              actions: [
+                {
+                  id: 'btn-go',
+                  label: 'Submit',
+                  variant: 'primary',
+                  disabled: { op: 'empty', value: { $state: 'scanCode' } },
+                  actions: [{ type: 'setState', key: 'scanCode', value: '' }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const { host, root } = mount(
+      <RunSimulatorBar
+        base={base}
+        spec={spec}
+        config={defaultSimulatorConfig(base)}
+        liveState={{ scanCode: '0012' }}
+        activeCardId="main"
+        onChange={() => {}}
+        onReset={() => {}}
+        onToggleInspectMode={() => {}}
+      />,
+    )
+    buttonWithText(host, 'Dev tools').click()
+    root.flush()
+    buttonWithText(host, 'Live state').click()
+    root.flush()
+    const panel = host.querySelector('[aria-label="Live Stack state"]')
+    const chips = [...(panel?.querySelectorAll('button') ?? [])]
+      .map((el) => el.textContent ?? '')
+      .filter((text) => /^[A-Z][a-z]+(?: by)?: /.test(text))
+    expect(chips.length).toBeGreaterThan(1)
+    expect(chips.filter((text) => text.startsWith('Set by: ')).length).toBeGreaterThan(0)
+    expect(chips.filter((text) => text.startsWith('Used by: ')).length).toBeGreaterThan(0)
+    expect(chips.filter((text) => !/^(?:Set|Used) by: /.test(text))).toEqual([])
+
+    const tools = [...host.querySelectorAll('button[aria-pressed]')]
+    expect(tools.map((el) => el.textContent)).toEqual([
+      'Inspect element',
+      'Edge-case check',
+      'Live state (1)',
+      'Call log',
+      'Simulate edge states',
+    ])
+    expect(tools.map((el) => el.getAttribute('aria-label'))).toEqual(
+      tools.map((el) => el.textContent),
+    )
   })
 
   it('shows the identity and no chip on a normal network', () => {
