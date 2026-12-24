@@ -82,6 +82,7 @@ function renderHeaderTools(
           type="button"
           aria-label="Print or save as PDF"
           title="Print or save as PDF"
+          data-tool="print"
           mix={[headerToolBtn, on('click', onPrint)]}
         >
           <Icon name="printer" size={14} />
@@ -359,6 +360,7 @@ const content = css({
 const contentCompact = css({
   padding: '14px 20px 20px 24px',
   gap: '12px',
+  '@media (max-width: 600px)': { padding: '14px 16px 20px' },
 })
 
 const contentFullHeight = css({
@@ -444,6 +446,9 @@ const headerToolBtn = css({
     borderColor: color.headerAccent,
   },
   '&:focus-visible': { outline: `2px solid ${color.headerAccent}`, outlineOffset: '2px' },
+  // Handheld widths: 44px touch targets, and printing gives way to the identity chip.
+  '@media (max-width: 600px)': { width: '44px', height: '44px' },
+  '@media (max-width: 479px)': { '&[data-tool="print"]': { display: 'none' } },
 })
 const userChip = css({
   display: 'inline-flex',
@@ -458,10 +463,10 @@ const userChip = css({
   color: color.headerMuted,
 })
 
-/** Compact `ENV · USER · ROLE` chip: one line that shortens with an ellipsis before the title bar overflows. */
+/** Compact `ENV · USER · ROLE` chip: one line the title shortens for, up to 60% of the bar; past that it ends in an ellipsis. */
 const identityChipBase = {
-  flex: '0 1 auto',
-  minWidth: '48px',
+  flex: '0 0 auto',
+  maxWidth: '60%',
   height: '28px',
   padding: '0 11px',
   borderRadius: '999px',

@@ -563,8 +563,13 @@ export const select = css({
   },
 })
 
+const buttonDisabled = '&:disabled, &[aria-disabled="true"]'
+
 const buttonBase = {
   font: 'inherit',
+  // Size styles set this property instead of `fontSize`. Each `css` style is its own cascade layer,
+  // so a `fontSize` of theirs would lose to the `font` shorthand whenever this style is inserted later.
+  fontSize: 'var(--e1-button-font-size, inherit)',
   fontWeight: 600,
   borderRadius: '4px',
   border: '1px solid transparent',
@@ -576,10 +581,20 @@ const buttonBase = {
   whiteSpace: 'nowrap',
   textDecoration: 'none',
   '& svg': { flex: 'none' },
-  '&:disabled, &[aria-disabled="true"]': {
-    cursor: 'not-allowed',
-  },
   ...focusVisible,
+} as const
+
+/** Disabled buttons fade only slightly: at 0.9 their secondary text keeps 4.5:1 or better in every theme. */
+const buttonDisabledFade = {
+  color: color.textSecondary,
+  opacity: 0.9,
+  cursor: 'not-allowed',
+} as const
+
+const filledButtonDisabled = {
+  background: color.surface,
+  borderColor: color.border,
+  ...buttonDisabledFade,
 } as const
 
 export const button = {
@@ -588,12 +603,7 @@ export const button = {
     background: color.action,
     color: color.actionText,
     '&:hover:not(:disabled)': { background: color.actionHover },
-    '&:disabled, &[aria-disabled="true"]': {
-      background: color.surface,
-      borderColor: color.border,
-      color: color.textSecondary,
-      opacity: 0.65,
-    },
+    [buttonDisabled]: filledButtonDisabled,
   }),
   secondary: css({
     ...buttonBase,
@@ -601,23 +611,17 @@ export const button = {
     color: color.text,
     borderColor: color.borderStrong,
     '&:hover:not(:disabled)': { background: color.surfaceSubtle },
-    '&:disabled, &[aria-disabled="true"]': {
-      background: color.surface,
-      borderColor: color.border,
-      color: color.textSecondary,
-      opacity: 0.65,
-    },
+    [buttonDisabled]: filledButtonDisabled,
   }),
   ghost: css({
     ...buttonBase,
     background: 'transparent',
     color: color.brand,
     '&:hover:not(:disabled)': { background: color.brandTint },
-    '&:disabled, &[aria-disabled="true"]': {
+    [buttonDisabled]: {
       background: 'transparent',
       borderColor: 'transparent',
-      color: color.textSecondary,
-      opacity: 0.52,
+      ...buttonDisabledFade,
     },
   }),
   danger: css({
@@ -625,21 +629,28 @@ export const button = {
     background: color.danger,
     color: color.dangerButtonText,
     '&:hover:not(:disabled)': { background: color.dangerHover },
-    '&:disabled, &[aria-disabled="true"]': {
-      background: color.surface,
-      borderColor: color.border,
-      color: color.textSecondary,
-      opacity: 0.65,
-    },
+    [buttonDisabled]: filledButtonDisabled,
   }),
-  medium: css({ height: density.controlHeight, fontSize: density.bodyFontSize, padding: '0 16px' }),
+  medium: css({
+    height: density.controlHeight,
+    '--e1-button-font-size': density.bodyFontSize,
+    padding: '0 16px',
+  }),
   mediumGhost: css({
     height: density.controlHeight,
-    fontSize: density.bodyFontSize,
+    '--e1-button-font-size': density.bodyFontSize,
     padding: '0 8px',
   }),
-  small: css({ height: density.controlHeightSmall, fontSize: typeScale.sm, padding: '0 10px' }),
-  smallGhost: css({ height: density.controlHeightSmall, fontSize: typeScale.sm, padding: '0 8px' }),
+  small: css({
+    height: density.controlHeightSmall,
+    '--e1-button-font-size': typeScale.sm,
+    padding: '0 10px',
+  }),
+  smallGhost: css({
+    height: density.controlHeightSmall,
+    '--e1-button-font-size': typeScale.sm,
+    padding: '0 8px',
+  }),
 }
 
 export const link = css({

@@ -1,0 +1,371 @@
+import { createRoot, type RemixNode } from 'remix/component'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { page } from 'vite-plus/test/browser'
+
+import { Button, type ButtonVariant } from './Button.tsx'
+import { PageHeader, PageShell, type PageHeaderUser } from './PageShell.tsx'
+import { SegmentedControl, type SegmentedOption } from './SegmentedControl.tsx'
+import { darkColor, highContrastColor, lightColor, typeScale, type ThemeMode } from './styles.ts'
+
+type Rgb = readonly [number, number, number]
+
+function nextFrames(count = 2): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
+const cleanups: (() => void)[] = []
+
+afterEach(async () => {
+  for (const fn of cleanups.splice(0)) {
+    fn()
+  }
+  document.body.innerHTML = ''
+  document.body.style.margin = ''
+  await page.viewport(1280, 800)
+})
+
+async function mount(node: RemixNode): Promise<HTMLElement> {
+  document.body.style.margin = '0'
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(() => root.dispose())
+  root.render(node)
+  root.flush()
+  await nextFrames(2)
+  return host
+}
+
+function hexToRgbText(hex: string): string {
+  const channel = (start: number) => Number.parseInt(hex.slice(start, start + 2), 16)
+  return `rgb(${channel(1)}, ${channel(3)}, ${channel(5)})`
+}
+
+/** Parses a computed `rgb(…)` or `rgba(…)` colour into its channels and alpha. */
+function parseComputedColor(value: string): readonly [Rgb, number] {
+  const parts = /^rgba?\(([^)]+)\)$/.exec(value)![1]!.split(',').map(Number)
+  return [[parts[0]!, parts[1]!, parts[2]!], parts[3] ?? 1]
+}
+
+function luminance(rgb: Rgb): number {
+  const [r, g, b] = rgb.map((channel) => {
+    const value = channel / 255
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+}
+
+function contrast(first: Rgb, second: Rgb): number {
+  const [lighter, darker] = [luminance(first), luminance(second)].sort((a, b) => b - a)
+  return (lighter! + 0.05) / (darker! + 0.05)
+}
+
+/** Contrast as painted: the element's text and fill are both faded by its opacity over the backdrop. */
+function paintedContrast(el: HTMLElement, backdrop: Rgb): number {
+  const style = getComputedStyle(el)
+  const opacity = Number(style.opacity)
+  const fade = (colour: Rgb): Rgb => [
+    colour[0] * opacity + backdrop[0] * (1 - opacity),
+    colour[1] * opacity + backdrop[1] * (1 - opacity),
+    colour[2] * opacity + backdrop[2] * (1 - opacity),
+  ]
+  const [fill, fillAlpha] = parseComputedColor(style.backgroundColor)
+  const [text] = parseComputedColor(style.color)
+  return contrast(fade(text), fillAlpha === 0 ? backdrop : fade(fill))
+}
+
+const noop = () => {}
+const VARIANTS = ['secondary', 'primary', 'danger', 'ghost'] as const satisfies ButtonVariant[]
+const PALETTES = { light: lightColor, dark: darkColor, 'high-contrast': highContrastColor }
+
+// Keep this block first: its first test must be the first render of any Button in this page, so
+// the secondary and small styles enter the cascade before the primary and danger ones.
+describe('rondo-ui Button in real Chromium', () => {
+  it('Button size="sm" keeps its smaller font size whichever variant style the page inserted first', async () => {
+    const host = await mount(
+      <div style={{ fontSize: '20px' }}>
+        {VARIANTS.map((variant) => (
+          <Button key={`sm-${variant}`} variant={variant} size="sm" onPress={noop}>
+            {`sm ${variant}`}
+          </Button>
+        ))}
+        {VARIANTS.map((variant) => (
+          <Button key={`md-${variant}`} variant={variant} onPress={noop}>
+            {`md ${variant}`}
+          </Button>
+        ))}
+        <span data-probe style={{ fontSize: typeScale.sm }} />
+      </div>,
+    )
+    const small = getComputedStyle(host.querySelector<HTMLElement>('[data-probe]')!).fontSize
+    expect(Number.parseFloat(small)).toBeLessThan(14)
+    for (const button of host.querySelectorAll('button')) {
+      const expected = button.textContent.startsWith('sm ') ? small : '14px'
+      expect(getComputedStyle(button).fontSize, button.textContent).toBe(expected)
+    }
+  })
+
+  it.each(['light', 'dark', 'high-contrast'] as const satisfies ThemeMode[])(
+    'disabled Button keeps a not-allowed cursor and readable secondary text in every variant (%s theme)',
+    async (theme) => {
+      const host = await mount(
+        <PageShell theme={theme} header={null}>
+          {VARIANTS.map((variant) => (
+            <Button key={variant} variant={variant} disabled onPress={noop}>
+              {variant}
+            </Button>
+          ))}
+        </PageShell>,
+      )
+      const palette = PALETTES[theme]
+      const buttons = [...host.querySelectorAll('button')]
+      expect(buttons).toHaveLength(VARIANTS.length)
+      for (const button of buttons) {
+        const style = getComputedStyle(button)
+        expect(style.cursor, `${button.textContent} cursor`).toBe('not-allowed')
+        expect(style.color, `${button.textContent} colour`).toBe(
+          hexToRgbText(palette.textSecondary),
+        )
+        // A disabled button can sit on the page, a card or a subtle toolbar.
+        for (const backdrop of [palette.page, palette.surface, palette.surfaceSubtle]) {
+          expect(
+            paintedContrast(button, parseComputedColor(hexToRgbText(backdrop))[0]),
+            `${button.textContent} painted contrast on ${backdrop}`,
+          ).toBeGreaterThanOrEqual(4.5)
+        }
+        // Still painted as disabled, not only recoloured.
+        expect(Number(style.opacity), `${button.textContent} fade`).toBeLessThan(1)
+      }
+    },
+  )
+})
+
+const LONG_OPTIONS: readonly SegmentedOption<string>[] = [
+  'Orchestrations',
+  'Service requests',
+  'Connections',
+  'Notifications',
+  'Schedules',
+  'Run history',
+].map((label) => ({ value: label, label }))
+
+describe('rondo-ui SegmentedControl in real Chromium', () => {
+  it.each([
+    ['inline', false],
+    ['full-width', true],
+  ] as const)(
+    '%s SegmentedControl with more options than fit scrolls inside a 390px screen instead of widening the page',
+    async (_name, fullWidth) => {
+      await page.viewport(390, 844)
+      const host = await mount(
+        <SegmentedControl
+          role="tablist"
+          ariaLabel="Workspace"
+          value="Orchestrations"
+          options={LONG_OPTIONS}
+          fullWidth={fullWidth}
+          onChange={noop}
+        />,
+      )
+      const wrap = host.querySelector<HTMLElement>('[role="tablist"]')!
+      const tabs = [...wrap.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+      expect(host.clientWidth).toBe(390)
+      expect(wrap.getBoundingClientRect().right).toBeLessThanOrEqual(390)
+      expect(host.scrollWidth, 'container scrollWidth').toBeLessThanOrEqual(host.clientWidth)
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth)
+      // Every label still fits on one line; the strip scrolls sideways to reach the rest.
+      expect(wrap.scrollWidth).toBeGreaterThan(wrap.clientWidth)
+      for (const tab of tabs) {
+        expect(tab.scrollWidth, `${tab.textContent} label`).toBeLessThanOrEqual(tab.clientWidth)
+      }
+      const last = tabs.at(-1)!
+      expect(last.getBoundingClientRect().left).toBeGreaterThan(390)
+      last.focus()
+      await nextFrames(2)
+      const wrapRect = wrap.getBoundingClientRect()
+      expect(last.getBoundingClientRect().right).toBeLessThanOrEqual(wrapRect.right)
+      expect(last.getBoundingClientRect().left).toBeGreaterThanOrEqual(wrapRect.left)
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth)
+      // The scrolling strip clips at its padding edge, so the whole focus ring has to fit inside it.
+      expect(last.matches(':focus-visible')).toBe(true)
+      const ring = getComputedStyle(last)
+      expect(ring.outlineStyle).toBe('solid')
+      expect(
+        Number.parseFloat(ring.outlineWidth) + Number.parseFloat(ring.outlineOffset),
+      ).toBeLessThanOrEqual(Number.parseFloat(getComputedStyle(wrap).paddingTop))
+    },
+  )
+
+  it('SegmentedControl whose options fit keeps its content width and does not scroll', async () => {
+    await page.viewport(390, 844)
+    const host = await mount(
+      <SegmentedControl
+        ariaLabel="View"
+        value="list"
+        options={[
+          { value: 'list', label: 'List' },
+          { value: 'grid', label: 'Grid' },
+        ]}
+        onChange={noop}
+      />,
+    )
+    const wrap = host.querySelector<HTMLElement>('[role="group"]')!
+    expect(wrap.getBoundingClientRect().width).toBeLessThan(200)
+    expect(wrap.scrollWidth).toBe(wrap.clientWidth)
+    expect(wrap.scrollHeight).toBe(wrap.clientHeight)
+  })
+
+  it('active small SegmentedControl button uses the primary text colour in dark mode and the brand colour in light mode', async () => {
+    const activeIn = async (theme: ThemeMode) => {
+      const host = await mount(
+        <PageShell theme={theme} header={null}>
+          <SegmentedControl
+            ariaLabel="View"
+            value="list"
+            options={[
+              { value: 'list', label: 'List' },
+              { value: 'grid', label: 'Grid' },
+            ]}
+            onChange={noop}
+          />
+        </PageShell>,
+      )
+      return host.querySelector<HTMLElement>('button[aria-pressed="true"]')!
+    }
+    const dark = await activeIn('dark')
+    expect(getComputedStyle(dark).color).toBe(hexToRgbText(darkColor.text))
+    expect(getComputedStyle(dark).backgroundColor).toBe(hexToRgbText(darkColor.brandTint))
+    expect(paintedContrast(dark, [0, 0, 0])).toBeGreaterThanOrEqual(7)
+    const light = await activeIn('light')
+    expect(getComputedStyle(light).color).toBe(hexToRgbText(lightColor.brand))
+  })
+})
+
+describe('rondo-ui PageShell on a 390px phone in real Chromium', () => {
+  function shell(user: PageHeaderUser): RemixNode {
+    return (
+      <PageShell
+        compact
+        header={
+          <PageHeader
+            title="Purchase Order Workbench"
+            subtitle="Open orders"
+            user={user}
+            compact
+            onToggleTheme={noop}
+            onPrint={noop}
+          />
+        }
+      >
+        <p>Main content</p>
+      </PageShell>
+    )
+  }
+  const chipOf = (host: HTMLElement) =>
+    [...host.querySelectorAll<HTMLElement>('header span')].find((span) =>
+      span.textContent.includes('JSMITH'),
+    )!
+  const toolButton = (host: HTMLElement, label: RegExp) =>
+    [...host.querySelectorAll<HTMLButtonElement>('header button')].find((button) =>
+      label.test(button.getAttribute('aria-label') ?? ''),
+    )!
+  const sizeOf = (el: HTMLElement) => {
+    const rect = el.getBoundingClientRect()
+    return [rect.width, rect.height]
+  }
+
+  it('PageHeader tool buttons are 44×44 touch targets at 600px and below, and 28×28 above', async () => {
+    await page.viewport(390, 844)
+    const host = await mount(shell({ userId: 'JSMITH', environment: 'JPD920', role: 'BUYER' }))
+    const toggle = toolButton(host, /^Switch to /)
+    expect(sizeOf(toggle)).toEqual([44, 44])
+    await page.viewport(600, 844)
+    await nextFrames(2)
+    expect(sizeOf(toggle)).toEqual([44, 44])
+    expect(sizeOf(toolButton(host, /^Print/))).toEqual([44, 44])
+    await page.viewport(601, 844)
+    await nextFrames(2)
+    expect(sizeOf(toggle)).toEqual([28, 28])
+    expect(sizeOf(toolButton(host, /^Print/))).toEqual([28, 28])
+  })
+
+  it('PageHeader hides the print button below 480px and keeps the theme toggle', async () => {
+    await page.viewport(479, 844)
+    const host = await mount(shell({ userId: 'JSMITH', environment: 'JPD920', role: 'BUYER' }))
+    const print = toolButton(host, /^Print/)
+    expect(getComputedStyle(print).display).toBe('none')
+    expect(sizeOf(toolButton(host, /^Switch to /))).toEqual([44, 44])
+    await page.viewport(480, 844)
+    await nextFrames(2)
+    expect(getComputedStyle(print).display).not.toBe('none')
+    expect(sizeOf(print)).toEqual([44, 44])
+  })
+
+  it('PageHeader identity chip shows the whole environment, user and role at 390px while the title shortens', async () => {
+    await page.viewport(390, 844)
+    const host = await mount(shell({ userId: 'JSMITH', environment: 'JPD920', role: 'BUYER' }))
+    const header = host.querySelector<HTMLElement>('header')!
+    const chip = chipOf(host)
+    const title = header.querySelector('h1')!
+    expect(chip.textContent).toBe('JPD920 · JSMITH · BUYER')
+    expect(chip.scrollWidth, 'identity chip is not cut off').toBeLessThanOrEqual(chip.clientWidth)
+    expect(title.scrollWidth, 'title gives way first').toBeGreaterThan(title.clientWidth)
+    expect(title.clientWidth).toBeGreaterThan(40)
+    expect(chip.getBoundingClientRect().right).toBeLessThanOrEqual(390)
+    expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth)
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth)
+  })
+
+  it('PageHeader identity chip stops at 60% of the bar and shortens with an ellipsis only past that', async () => {
+    await page.viewport(390, 844)
+    const host = await mount(
+      shell({ userId: 'JSMITH', environment: 'JPD920', role: 'PURCHASING-SUPERVISOR-EMEA-NORTH' }),
+    )
+    const header = host.querySelector<HTMLElement>('header')!
+    const chip = chipOf(host)
+    const bar = chip.parentElement!
+    const barStyle = getComputedStyle(bar)
+    const barContentWidth =
+      bar.clientWidth -
+      Number.parseFloat(barStyle.paddingLeft) -
+      Number.parseFloat(barStyle.paddingRight)
+    expect(chip.scrollWidth).toBeGreaterThan(chip.clientWidth)
+    expect(
+      Math.abs(chip.getBoundingClientRect().width - barContentWidth * 0.6),
+    ).toBeLessThanOrEqual(1)
+    expect(sizeOf(toolButton(host, /^Switch to /))).toEqual([44, 44])
+    expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth)
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth)
+  })
+
+  it('compact PageShell main content has equal 16px side gutters at 600px and below', async () => {
+    await page.viewport(390, 844)
+    const host = await mount(shell({ userId: 'JSMITH', environment: 'JPD920' }))
+    const main = host.querySelector<HTMLElement>('main')!
+    const padding = () => {
+      const style = getComputedStyle(main)
+      return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft]
+    }
+    expect(padding()).toEqual(['14px', '16px', '20px', '16px'])
+    const rect = main.getBoundingClientRect()
+    const content = main.querySelector('p')!.getBoundingClientRect()
+    expect(content.left - rect.left).toBe(rect.right - content.right)
+    await page.viewport(600, 844)
+    await nextFrames(2)
+    expect(padding()).toEqual(['14px', '16px', '20px', '16px'])
+    await page.viewport(601, 844)
+    await nextFrames(2)
+    expect(padding()).toEqual(['14px', '20px', '20px', '24px'])
+  })
+})

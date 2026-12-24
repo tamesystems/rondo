@@ -193,6 +193,11 @@ const wrapBase = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '2px',
+  boxSizing: 'border-box',
+  // Options that do not fit scroll sideways inside the strip, so a narrow screen never widens.
+  maxWidth: '100%',
+  overflowX: 'auto',
+  scrollbarWidth: 'none',
   padding: '2px',
   borderRadius: '6px',
   border: `1px solid ${color.border}`,
@@ -203,7 +208,6 @@ const wrapFull = css({
   gridAutoFlow: 'column',
   gridAutoColumns: '1fr',
   width: '100%',
-  boxSizing: 'border-box',
 })
 const monoText = css({ fontFamily: font.mono })
 const badgeNormal = css({
@@ -232,6 +236,7 @@ const badgeAlert = css({
   fontWeight: 700,
   lineHeight: 1.35,
 })
+// Focus rings sit on the button edge (-1px): the strip clips at its 2px padding now that it scrolls.
 const btnSm = css({
   appearance: 'none',
   display: 'inline-flex',
@@ -250,7 +255,7 @@ const btnSm = css({
   fontFamily: 'inherit',
   '&:disabled': { opacity: 0.45, cursor: 'default' },
   '&:hover:not(:disabled)': { color: color.text },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
 })
 const btnSmActive = css({
   appearance: 'none',
@@ -269,7 +274,9 @@ const btnSmActive = css({
   whiteSpace: 'nowrap',
   cursor: 'pointer',
   fontFamily: 'inherit',
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  // Bright Teal on the dark selected wash is only 4.6:1, so dark mode uses the primary text colour.
+  '.oj-color-invert &': { color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
   '@media (forced-colors: active)': {
     outline: '2px solid Highlight',
     outlineOffset: '-2px',
@@ -293,7 +300,7 @@ const btnXs = css({
   fontFamily: 'inherit',
   '&:disabled': { opacity: 0.45, cursor: 'default' },
   '&:hover:not(:disabled)': { color: color.text },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
 })
 const btnXsActive = css({
   appearance: 'none',
@@ -312,7 +319,7 @@ const btnXsActive = css({
   whiteSpace: 'nowrap',
   cursor: 'pointer',
   fontFamily: 'inherit',
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
   '@media (forced-colors: active)': {
     outline: '2px solid Highlight',
     outlineOffset: '-2px',
