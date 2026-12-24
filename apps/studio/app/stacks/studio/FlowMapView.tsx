@@ -723,6 +723,7 @@ const blockChip = css({
   border: `1px solid ${color.border}`,
   borderRadius: '4px',
   padding: '1px 6px',
+  whiteSpace: 'nowrap',
 })
 const edgeSection = css({
   display: 'grid',

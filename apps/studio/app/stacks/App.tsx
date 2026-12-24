@@ -443,7 +443,7 @@ function renderHandheldSimBar(options: {
         <div mix={handheldFaultCol}>
           <Button
             size="sm"
-            variant={options.offlineQueue ? 'danger' : 'secondary'}
+            variant={options.offlineQueue ? 'primary' : 'secondary'}
             onPress={options.onToggleOfflineQueue}
           >
             {options.offlineQueue ? 'Offline Queue Active' : 'Simulate Offline Queue'}
@@ -729,14 +729,14 @@ function renderDeviceStageBezel(options: {
       data-ignition-dark={isIgnitionDark ? 'true' : undefined}
       mix={[...resolveDeviceScreenMix(view), isIgnitionDark ? darkThemeScope : undefined]}
     >
-      {showDeviceTitle ? <div mix={deviceStackTitle}>{activeStack.meta.title}</div> : null}
-      {previewMode === 'handheld' && view.handheldOfflineQueue ? (
-        <div mix={offlineQueuePreviewBanner} data-handheld-offline-sim="true">
-          <Banner
-            tone="warning"
-            headline="Offline mode — queuing writes locally"
-            guidance="Eligible handheld transactions are saved to the device FIFO outbox and sync in order when Wi-Fi returns."
-          />
+      {showDeviceTitle ? (
+        <div mix={deviceStackTitle}>
+          {activeStack.meta.title}
+          {previewMode === 'handheld' && view.handheldOfflineQueue ? (
+            <span role="status" mix={offlineQueueNotice} data-handheld-offline-sim="true">
+              <StatusBadge tone="warning" icon="alert" label="Offline · 0 queued" />
+            </span>
+          ) : null}
         </div>
       ) : null}
       <StackRenderer
@@ -767,11 +767,15 @@ function renderDeviceStageBezel(options: {
   )
 }
 
-function resolveRunConnectionLabel(options: ActiveViewOptions): string {
-  if (options.isOfflineMock) {
-    return 'Offline Sandbox'
+/** Names the Run session like Design does: "Live" needs a non-mock session and Studio's own AIS connection. */
+export function resolveRunConnectionLabel(
+  isOfflineMock: boolean,
+  directAisConnected: boolean,
+): string {
+  if (isOfflineMock) {
+    return 'Offline Sandbox · sample data'
   }
-  return options.e1.client.callAISService !== undefined ? 'Live AIS' : 'EnterpriseOne session'
+  return directAisConnected ? 'Live AIS' : 'E1 session · sample data'
 }
 
 function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec): RemixNode {
@@ -792,7 +796,10 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
   const { previewMode } = options
   const isHandheld = previewMode === 'handheld'
   const previewBar = renderStagePreviewBars(options, activeStack, normalizedUrlSearch)
-  const connectionLabel = resolveRunConnectionLabel(options)
+  const connectionLabel = resolveRunConnectionLabel(
+    options.isOfflineMock,
+    options.directAisConnected,
+  )
   return (
     <section mix={stageWrap}>
       <RunSimulatorBar
@@ -3439,11 +3446,15 @@ const handheldFaultCol = css({
   borderTop: `1px solid ${color.border}`,
 })
 const deviceStackTitle = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
   fontSize: typeScale.sm,
   fontWeight: 700,
   color: color.text,
-  paddingBottom: '6px',
-  marginBottom: '6px',
+  paddingBottom: '4px',
+  marginBottom: '4px',
   borderBottom: `1px solid ${color.border}`,
 })
 const handheldStageOuter = css({
@@ -3527,8 +3538,11 @@ const ignitionDeviceScreen = css({
   padding: '12px',
   boxSizing: 'border-box',
 })
-const offlineQueuePreviewBanner = css({
-  marginBottom: '10px',
+// Sits on the title row and overhangs it by 2px each way, so the notice adds no height to the 640px screen.
+const offlineQueueNotice = css({
+  display: 'inline-flex',
+  flexShrink: 0,
+  margin: '-2px 0',
 })
 const simReauthForm = css({
   display: 'grid',

@@ -460,7 +460,9 @@ function renderConnectionChip(props: StudioTopBarProps): RemixNode {
   const session = [live ? 'Live' : 'E1 session', user?.environment, user?.userId, user?.role]
   const label = [...session, live ? undefined : 'sample data'].filter(Boolean).join(' · ')
   return props.focusMode ? null : (
-    <StatusBadge tone={live ? 'info' : 'neutral'} icon="database" label={label} />
+    <span data-studio-session="true" mix={sessionChip}>
+      <StatusBadge tone={live ? 'info' : 'neutral'} icon="database" label={label} />
+    </span>
   )
 }
 
@@ -468,6 +470,10 @@ function renderDraftStatusPill(props: StudioTopBarProps): RemixNode {
   if (!props.draftStatusLabel || props.focusMode) {
     return null
   }
+  // `Draft · saved in this browser` keeps `Draft` at every width; the rest hides on a narrow bar.
+  const cut = props.draftStatusLabel.indexOf(' · ')
+  const head = cut < 0 ? props.draftStatusLabel : props.draftStatusLabel.slice(0, cut)
+  const detail = props.draftStatusLabel.slice(head.length)
   return (
     <Tooltip
       label={
@@ -477,7 +483,8 @@ function renderDraftStatusPill(props: StudioTopBarProps): RemixNode {
     >
       <span mix={draftStatusPill} data-studio-draft-status="true">
         <span aria-hidden="true" mix={draftStatusDot} />
-        {props.draftStatusLabel}
+        {head}
+        {detail === '' ? null : <span mix={draftStatusDetail}>{detail}</span>}
       </span>
     </Tooltip>
   )
@@ -701,7 +708,9 @@ const bar = css({
 
 const barFocus = css({
   flexWrap: 'nowrap',
-  '& > div': { flexWrap: 'nowrap !important', flexShrink: 0 },
+  // The card tabs give way first, so every control on the right stays whole on the strip.
+  '& > div': { flexWrap: 'nowrap !important' },
+  '& > div:last-child': { flexShrink: 0 },
 })
 
 const leftGroup = css({
@@ -759,6 +768,10 @@ const draftStatusPill = css({
   fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
+})
+
+const draftStatusDetail = css({
+  '@media (max-width: 1100px)': { display: 'none' },
 })
 
 const draftStatusDot = css({
@@ -936,7 +949,16 @@ const rightGroup = css({
   flexWrap: 'wrap',
   alignItems: 'center',
   gap: '4px',
+  // From 960px the controls share one row: only the session chip gives way, and its title keeps the whole text.
+  '@media (min-width: 960px)': {
+    flexWrap: 'nowrap',
+    minWidth: 0,
+    '& > *': { flexShrink: 0 },
+    '& > [data-studio-session]': { flexShrink: 1 },
+  },
 })
+
+const sessionChip = css({ display: 'inline-flex', minWidth: 0 })
 
 const pillTrigger = css({
   appearance: 'none',

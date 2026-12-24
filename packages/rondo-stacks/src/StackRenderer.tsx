@@ -1919,7 +1919,7 @@ function blockHasLoadError(session: StackSession, editor: StackCanvasEditor | un
   return notice?.status === 'failure' || isAttachmentLoadErrorNotice(notice)
 }
 
-/** What a confirmed write tells an HMI operator beside its button: `Writes F4111 · you confirm`. */
+/** What a confirmed write tells an HMI or handheld operator beside its button: `Writes F4111 · you confirm`. */
 function formatWriteCue(spec: StackSpec, actions: readonly StackAction[]): string | undefined {
   for (const action of actions) {
     const writes =
@@ -1954,7 +1954,7 @@ function createBlockCallbacks(
     isWrite,
     isWriteLocked: (actions: readonly StackAction[]) => reconcilePending && isWrite(actions),
     writeCue: (actions: readonly StackAction[]) =>
-      viewport === 'hmi' ? formatWriteCue(spec, actions) : undefined,
+      viewport === 'hmi' || viewport === 'handheld' ? formatWriteCue(spec, actions) : undefined,
     specId: spec.meta.id,
     cardId,
     approvals: session.activeApprovals,

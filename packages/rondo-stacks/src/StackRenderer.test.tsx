@@ -1388,7 +1388,7 @@ describe('StackRenderer recovery copy and sample apps (Wave R3-2b)', () => {
     root.dispose()
   })
 
-  it('names the tables a confirmed write touches beside its button, on an HMI panel only', () => {
+  it('names the tables a confirmed write touches beside its button on HMI and handheld, not desktop', () => {
     const cueOf = (spec: StackSpec, viewport: 'hmi' | 'handheld' | 'desktop') => {
       const container = document.createElement('div')
       document.body.append(container)
@@ -1447,7 +1447,8 @@ describe('StackRenderer recovery copy and sample apps (Wave R3-2b)', () => {
     })
 
     expect(cueOf(LINE_STAGING_STACK, 'hmi')).toBe('Writes F4111 · you confirm')
-    expect(cueOf(LINE_STAGING_STACK, 'handheld')).toBeUndefined()
+    expect(cueOf(LINE_STAGING_STACK, 'handheld')).toBe('Writes F4111 · you confirm')
+    expect(cueOf(LOT_TRANSFER_STACK, 'handheld')).toBe('Writes F4111 · you confirm')
     expect(cueOf(LINE_STAGING_STACK, 'desktop')).toBeUndefined()
     expect(
       cueOf(variant({ touches: { program: 'P4113', writes: ['F4111', 'F41021'] } }), 'hmi'),

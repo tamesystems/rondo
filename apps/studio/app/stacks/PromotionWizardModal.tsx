@@ -1641,7 +1641,10 @@ function renderPromotionFields(
 }
 
 function renderRollbackSection(st: WizardState, profile: EnvironmentProfile, onRender: () => void) {
-  const live = st.liveVersion ? `v${st.liveVersion}` : 'no published version'
+  // The catalog can list a live app without a version; the plan found it, so it is published.
+  const unversioned =
+    st.previousSpec === undefined ? 'no published version' : 'published (unversioned)'
+  const live = st.liveVersion ? `v${st.liveVersion}` : unversioned
   const target = st.rollbackVersion.trim()
   return (
     <div mix={[card, targetConnBox]}>

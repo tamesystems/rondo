@@ -4153,7 +4153,8 @@ const canvasStage = css({
   '@media (min-width: 1240px)': {
     padding: '18px 24px',
   },
-  '&[data-studio-focus-mode="true"]': { padding: 0 },
+  // Focus mode hides the stage scrollbar: its gutter would take 15px from a true-size 1000px frame.
+  '&[data-studio-focus-mode="true"]': { padding: 0, scrollbarWidth: 'none' },
 })
 
 const canvasFrame = css({

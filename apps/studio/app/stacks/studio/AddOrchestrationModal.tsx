@@ -176,6 +176,41 @@ function filterDiscoveredOrchestrations(
   )
 }
 
+function sampleOrchestration(name: string, description: string): DiscoveredOrchestration {
+  return { name, description, inputFormat: 'JDE Standard', inputs: [] }
+}
+
+/** Read-only orchestrations the sample apps call, offered when the session cannot list its own. */
+const SAMPLE_ORCHESTRATIONS: readonly DiscoveredOrchestration[] = [
+  sampleOrchestration('ORCH_GET_ITEM_AVAILABILITY', 'Sample · on-hand stock for an item'),
+  sampleOrchestration('ORCH_GET_OPEN_PO_LINES', 'Sample · open purchase order lines'),
+  sampleOrchestration('ORCH_GET_CYCLE_COUNT_LINES', 'Sample · cycle count lines to count'),
+]
+
+function renderOrchestrationChoices(
+  label: string,
+  items: readonly DiscoveredOrchestration[],
+  onPick: (item: DiscoveredOrchestration) => void,
+) {
+  return (
+    <div role="group" aria-label={label} mix={discoverList}>
+      {items.map((item) => (
+        <button key={item.name} type="button" mix={[discoverItem, on('click', () => onPick(item))]}>
+          <div mix={discoverItemTop}>
+            <strong mix={discoverName}>{item.name}</strong>
+            {item.inputs.length > 0 ? (
+              <span mix={discoverInputBadge}>
+                {`${item.inputs.length} ${item.inputs.length === 1 ? 'input' : 'inputs'}`}
+              </span>
+            ) : null}
+          </div>
+          {item.description ? <span mix={[muted, hintText]}>{item.description}</span> : null}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function renderDiscoverySection(options: {
   readonly supported: boolean
   readonly loading: boolean
@@ -188,10 +223,12 @@ function renderDiscoverySection(options: {
 }) {
   if (!options.supported) {
     return (
-      <p mix={[muted, hintText]}>
-        Enter any JD Edwards Orchestration name directly below (automatic discovery is not exposed
-        in this environment).
-      </p>
+      <div mix={discoverBox}>
+        <p mix={[muted, hintText]}>
+          {"This session can't list orchestrations. Pick a sample, or type a name below."}
+        </p>
+        {renderOrchestrationChoices('Sample orchestrations', SAMPLE_ORCHESTRATIONS, options.onPick)}
+      </div>
     )
   }
   const filtered = filterDiscoveredOrchestrations(options.discovered, options.filterQuery)
@@ -221,27 +258,7 @@ function renderDiscoverySection(options: {
             onChange={options.onFilterChange}
           />
           {filtered.length > 0 ? (
-            <div mix={discoverList}>
-              {filtered.map((item) => (
-                <button
-                  key={item.name}
-                  type="button"
-                  mix={[discoverItem, on('click', () => options.onPick(item))]}
-                >
-                  <div mix={discoverItemTop}>
-                    <strong mix={discoverName}>{item.name}</strong>
-                    {item.inputs.length > 0 ? (
-                      <span mix={discoverInputBadge}>
-                        {`${item.inputs.length} ${item.inputs.length === 1 ? 'input' : 'inputs'}`}
-                      </span>
-                    ) : null}
-                  </div>
-                  {item.description ? (
-                    <span mix={[muted, hintText]}>{item.description}</span>
-                  ) : null}
-                </button>
-              ))}
-            </div>
+            renderOrchestrationChoices('EnterpriseOne orchestrations', filtered, options.onPick)
           ) : (
             <p mix={[muted, hintText]}>
               {`No orchestrations match "${options.filterQuery.trim()}".`}
