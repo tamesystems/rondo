@@ -365,7 +365,7 @@ test('Studio visual overlays open with primary actions and refusal paths', async
 
     // Publish dialog opens and shows the governance refusal state until acknowledged.
     await app.getByRole('button', { name: 'Publish to Rondo Player' }).click()
-    const publish = app.getByRole('dialog', { name: 'Promote & Publish to Rondo Player' })
+    const publish = app.getByRole('dialog', { name: 'Publish to Rondo Player', exact: true })
     await expect(publish).toBeVisible()
     await expect(publish.getByLabel('Target EnterpriseOne environment')).toBeVisible()
     await publish.getByRole('button', { name: 'Close', exact: true }).click()

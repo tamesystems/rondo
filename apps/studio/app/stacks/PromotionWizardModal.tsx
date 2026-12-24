@@ -41,6 +41,7 @@ import {
   card,
   Checkbox,
   color,
+  Field,
   Icon,
   ModalDialog,
   muted,
@@ -49,6 +50,7 @@ import {
   SelectField,
   StatusBadge,
   TextField,
+  TextInput,
   typeScale,
 } from '@tamesystems/rondo-ui'
 
@@ -99,6 +101,7 @@ interface WizardState {
   rollbackVersion: string
   rollbackReason: string
   liveVersion: string | undefined
+  knownVersions: readonly string[]
   custodianKey: 'closed' | 'masked' | 'revealed'
   signingKeyId: string
   signingPrivateKeyHex: string
@@ -126,6 +129,7 @@ interface WizardState {
   status: WizardStatus | undefined
   advancedOpen: boolean
   rollbackConfirmOpen: boolean
+  gitOpen: boolean
   gitPrOpen: boolean
   gitProvider: GitProviderKind
   gitApiBaseUrl: string
@@ -161,12 +165,21 @@ function rollbackReady(st: WizardState): boolean {
 
 function promotionNeeds(st: WizardState, profile: EnvironmentProfile): string {
   const governed = profile.id !== 'DV'
+  const blank = (value: string, need: string): string => (value.trim() === '' ? need : '')
   const needs = [
     governed && st.releaseNotes.trim() === '' ? 'change notes' : '',
     governed && !st.cncReviewed ? 'CNC review' : '',
+    profile.requireSignature ? blank(st.signingKeyId, 'signing key ID') : '',
+    profile.requireSignature ? blank(st.signingPrivateKeyHex, 'signing key') : '',
+    st.plan === undefined ? 'plan evaluation' : '',
     st.plan?.replacesLiveApp && !st.replaceLiveAcknowledged ? 'live app acknowledgement' : '',
   ].filter((need) => need !== '')
   return needs.length > 0 ? `Needs: ${needs.join(', ')}` : ''
+}
+
+function noteLiveVersion(st: WizardState, version: string | undefined): void {
+  st.liveVersion = version
+  st.knownVersions = [...new Set([...st.knownVersions, ...(version ? [version] : [])])]
 }
 
 function updateProfileUrl(st: WizardState, nextUrl: string): void {
@@ -292,7 +305,7 @@ function reviewRequiredStatus(): WizardStatus {
     tone: 'danger',
     headline: 'Review the live Stack first',
     guidance:
-      'Review the live Stack before promoting or rolling back. Nothing was sent to JD Edwards; evaluate the plan to review the live Stack, then try again.',
+      'Review the live app before promoting or rolling back. Nothing was sent to JD Edwards; evaluate the plan to review the live app, then try again.',
   }
 }
 
@@ -322,7 +335,7 @@ async function ensureReviewedLive(options: {
     const { client, user } = target.enterpriseOne
     const role = roleOrDefault(user.role)
     const catalog = await loadJdeStackCatalog(client, user.userId, undefined, role)
-    st.liveVersion = catalog.stacks.find((entry) => entry.id === spec.meta.id)?.version ?? ''
+    noteLiveVersion(st, catalog.stacks.find((entry) => entry.id === spec.meta.id)?.version ?? '')
     const reviewedEnvelope = buildReviewedEnvelope(spec, profile, target)
     st.previousSpec = revision.spec
     st.reviewedLiveText = revision.rawText
@@ -373,6 +386,7 @@ async function disconnectTargetConnection(st: WizardState): Promise<void> {
   st.previousSpec = undefined
   st.previousSpecNote = undefined
   st.liveVersion = undefined
+  st.knownVersions = []
   st.reviewedLiveText = undefined
   st.reviewedEnvelope = undefined
   st.reviewedTargetStage = undefined
@@ -482,7 +496,7 @@ async function finishConnectedTarget(options: {
     if (!review.ok) {
       st.status = {
         tone: 'danger',
-        headline: 'Could not read live Stack',
+        headline: 'Could not read the live app',
         guidance: review.message,
       }
       return
@@ -611,7 +625,7 @@ async function runEvaluatePlan(
       st.plan = undefined
       st.status = {
         tone: 'danger',
-        headline: 'Could not read live Stack',
+        headline: 'Could not read the live app',
         guidance: review.message,
       }
       return
@@ -723,7 +737,7 @@ function statusFromJdeWrite(
     guidance:
       result.status === 'unknown'
         ? 'Check the published version in the EnterpriseOne Player catalog before trying again.'
-        : 'Review the details and check the live Stack before trying again.',
+        : 'Review the details and check the live app before trying again.',
     details,
   }
 }
@@ -768,7 +782,7 @@ function applyPromotionResult(
   result: PublishStackResult,
   secrets: readonly (string | undefined)[],
 ): void {
-  st.liveVersion = result.status === 'success' ? plan.version : st.liveVersion
+  noteLiveVersion(st, result.status === 'success' ? plan.version : st.liveVersion)
   st.status =
     result.status === 'success'
       ? buildPromotionSuccessStatus(spec, st, plan)
@@ -927,7 +941,7 @@ async function runPromoteRollback(
     if (!review.ok) {
       st.status = {
         tone: 'danger',
-        headline: 'Could not read live Stack',
+        headline: 'Could not read the live app',
         guidance: review.message,
       }
       return
@@ -953,7 +967,7 @@ async function runPromoteRollback(
       st.status = statusFromJdeWrite('Rollback', rollbackResult, wizardSecrets(st))
       return
     }
-    st.liveVersion = targetVersion
+    noteLiveVersion(st, targetVersion)
     st.status = {
       tone: 'info',
       headline: `Rolled back ${spec.meta.title}`,
@@ -1059,6 +1073,67 @@ async function runOpenGitPullRequest(options: {
   }
 }
 
+/** Names the JDE objects a catalog publish touches. Shared by Promote and Quick Publish. */
+export function renderJdeImpactBanner(orchestration: string, environment: string): RemixNode {
+  return (
+    <Banner
+      tone="info"
+      headline="What this changes in JDE"
+      guidance={`Publishing calls ${orchestration} in ${environment}, which updates the Player catalog table F55STACKS. It does not change JDE security (F00950 / F00950W): operators still need access to each service the app calls. Mode B Classic Page .zip files are not sent from this dialog: build one in Export / Deploy, then upload it in OMW Web (P98220W / P98220U).`}
+    />
+  )
+}
+
+/** Ghost button with a chevron that opens a section, in place of a native disclosure triangle. */
+export function renderDisclosure(options: {
+  readonly open: boolean
+  readonly label: string
+  readonly onToggle: () => void
+  readonly children: RemixNode
+}): RemixNode {
+  return (
+    <div mix={advancedRow}>
+      <Button size="sm" variant="ghost" ariaExpanded={options.open} onPress={options.onToggle}>
+        <Icon name={options.open ? 'chevronDown' : 'chevronRight'} size={13} />
+        {options.label}
+      </Button>
+      {options.open ? <div mix={advancedBox}>{options.children}</div> : null}
+    </div>
+  )
+}
+
+export interface SuggestFieldProps {
+  readonly id: string
+  readonly label: string
+  readonly hint?: string | undefined
+  readonly value: string
+  readonly options: readonly string[]
+  readonly onChange: (value: string) => void
+}
+
+/** Text field whose native suggestions never stop the operator typing another value. */
+export function SuggestField(handle: Handle<SuggestFieldProps>) {
+  return () => {
+    const { id, label, hint, value, options, onChange } = handle.props
+    return (
+      <Field id={id} label={label} hint={hint}>
+        <TextInput
+          id={id}
+          value={value}
+          describedBy={hint ? `${id}-hint` : undefined}
+          onChange={onChange}
+          onInputRef={(el) => el.setAttribute('list', `${id}-options`)}
+        />
+        <datalist id={`${id}-options`}>
+          {options.map((option) => (
+            <option key={option} value={option} />
+          ))}
+        </datalist>
+      </Field>
+    )
+  }
+}
+
 function renderGitPrBox(options: {
   readonly st: WizardState
   readonly spec: StackSpec
@@ -1100,7 +1175,7 @@ function renderGitPrBox(options: {
         <TextField
           id="promo-git-repo"
           label="Repository"
-          hint={`Example: ${preset.repoPlaceholder}`}
+          hint={`Example: ${preset.repoPlaceholder.replace('e1-stacks', 'jde-apps')}`}
           value={st.gitRepository}
           onChange={(val) => {
             st.gitRepository = val
@@ -1157,20 +1232,24 @@ function renderGitPrBox(options: {
   )
 }
 
-const DIFF_KIND_TONE = { added: 'success', removed: 'danger', changed: 'info' } as const
+export const DIFF_KIND_TONE = { added: 'success', removed: 'danger', changed: 'info' } as const
 
-function planPill(plan: PromotionPlan): { tone: 'success' | 'warning' | 'danger'; label: string } {
+type PlanPill = { tone: 'success' | 'warning' | 'danger'; icon: 'check' | 'alert'; label: string }
+
+function planPills(plan: PromotionPlan): PlanPill[] {
+  const writes = plan.manifest.writeOrchestrations.length
   const flags = [
     plan.diff.highestRisk === 'high' ? 'High risk' : '',
-    plan.manifest.writeOrchestrations.length > 0 ? 'Writes JDE' : '',
+    writes > 0 ? `Writes JDE · ${writes}` : '',
     plan.signedEnvelope === undefined ? 'Unsigned' : '',
   ].filter((flag) => flag !== '')
+  const flagPills = flags.map((label): PlanPill => ({ tone: 'warning', icon: 'alert', label }))
   if (!plan.ready) {
-    return { tone: 'danger', label: 'Blocked' }
+    return [{ tone: 'danger', icon: 'alert', label: 'Blocked' }, ...flagPills]
   }
   return flags.length === 0
-    ? { tone: 'success', label: 'Ready to promote' }
-    : { tone: 'warning', label: `No blockers · ${flags.join(' · ')}` }
+    ? [{ tone: 'success', icon: 'check', label: 'Ready to promote' }]
+    : [{ tone: 'warning', icon: 'alert', label: 'No blockers' }, ...flagPills]
 }
 
 function renderReviewRequiredBanner(st: WizardState): RemixNode {
@@ -1180,8 +1259,8 @@ function renderReviewRequiredBanner(st: WizardState): RemixNode {
   return (
     <Banner
       tone="warning"
-      headline="Review the live Stack before promoting"
-      guidance="Evaluate the plan to review the live Stack first. Promotion and rollback will not send anything to JD Edwards until the live Stack has been reviewed."
+      headline="Review the live app before promoting"
+      guidance="Evaluate the plan to review the live app first. Promotion and rollback will not send anything to JD Edwards until the live app has been reviewed."
     />
   )
 }
@@ -1191,13 +1270,16 @@ function renderPlanSummary(
   previousNote: string | undefined,
   handheld: boolean,
 ) {
-  const pill = planPill(plan)
   const more = plan.diff.entries.length - 8
   return (
     <div mix={[card, planBox]}>
       <div mix={planHeader}>
         <strong>{`Promotion plan for ${plan.targetProfile.label} (${plan.targetProfile.jdeEnvironment})`}</strong>
-        <StatusBadge icon={pill.tone === 'success' ? 'check' : 'alert'} {...pill} />
+        <span mix={footerGroup}>
+          {planPills(plan)
+            .flatMap((p) => [' · ', <StatusBadge key={p.label} {...p} />])
+            .slice(1)}
+        </span>
       </div>
       {previousNote ? <div mix={[muted, metaLine]}>{previousNote}</div> : null}
       {plan.blockers.length > 0 ? (
@@ -1565,10 +1647,11 @@ function renderRollbackSection(st: WizardState, profile: EnvironmentProfile, onR
         {`Currently live: ${st.liveVersion === undefined ? 'not read yet' : live} → restores ${target === '' ? 'no version' : `v${target}`}`}
       </span>
       <div mix={credGrid}>
-        <TextField
+        <SuggestField
           id="promo-rollback-version"
           label="Version to restore"
           value={st.rollbackVersion}
+          options={st.knownVersions}
           onChange={setter(st, 'rollbackVersion', onRender)}
         />
         <TextField
@@ -1588,6 +1671,9 @@ function renderRollbackSection(st: WizardState, profile: EnvironmentProfile, onR
           <Icon name="alert" size={13} color={color.danger} />
           {`Roll back ${profile.id}`}
         </Button>
+        {st.reviewedEnvelope === undefined ? (
+          <span mix={[muted, metaLine]}>Evaluate plan first to verify what is live</span>
+        ) : null}
       </span>
     </div>
   )
@@ -1639,9 +1725,8 @@ function renderRollbackConfirmCard(options: {
 
 function renderGitHandoff(options: Parameters<typeof renderGitPrBox>[0]): RemixNode {
   const { st, spec, enterpriseOne, onRender } = options
-  return (
-    <details mix={fieldGrid}>
-      <summary mix={metaLine}>Advanced: Git handoff</summary>
+  const children = (
+    <>
       <div mix={footerGroup}>
         <Button
           size="sm"
@@ -1666,8 +1751,10 @@ function renderGitHandoff(options: Parameters<typeof renderGitPrBox>[0]): RemixN
         </Button>
       </div>
       {renderGitPrBox(options)}
-    </details>
+    </>
   )
+  const onToggle = () => setter(st, 'gitOpen', onRender)(!st.gitOpen)
+  return renderDisclosure({ open: st.gitOpen, label: 'Advanced: Git handoff', onToggle, children })
 }
 
 function renderWizardFooter(options: {
@@ -1741,6 +1828,7 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     rollbackVersion: '',
     rollbackReason: '',
     liveVersion: undefined,
+    knownVersions: [],
     custodianKey: 'closed',
     signingKeyId: '',
     signingPrivateKeyHex: '',
@@ -1768,6 +1856,7 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     status: undefined,
     advancedOpen: false,
     rollbackConfirmOpen: false,
+    gitOpen: false,
     gitPrOpen: false,
     gitProvider: 'github',
     gitApiBaseUrl: GIT_PROVIDER_PRESETS.github.defaultApiBaseUrl,
@@ -1841,13 +1930,8 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
             }}
           />
           {renderReviewRequiredBanner(st)}
-          <div mix={[muted, metaLine]}>
-            <strong>What this changes in JDE: </strong>
-            {`Promote calls E1STACKS_ORCH_PUBLISH in ${profile.jdeEnvironment}, which updates the Player catalog table F55STACKS. It does not change JDE security (F00950 / F00950W): operators still need access to each orchestration. Mode B: Classic Page .zip → OMW Web P98220W / P98220U.`}
-          </div>
+          {renderJdeImpactBanner('E1STACKS_ORCH_PUBLISH', profile.jdeEnvironment)}
           {renderPromotionFields(st, spec, profile, render)}
-          {renderRollbackSection(st, profile, render)}
-          {renderRollbackConfirmCard({ st, spec, profile, enterpriseOne, onRender: render })}
           {renderTargetConnectionBox({
             st,
             profile,
@@ -1858,6 +1942,8 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
           })}
           {st.plan ? renderPlanSummary(st.plan, st.previousSpecNote, handheld) : null}
           {renderReplaceLiveBanner(st, render)}
+          {renderRollbackSection(st, profile, render)}
+          {renderRollbackConfirmCard({ st, spec, profile, enterpriseOne, onRender: render })}
           {st.status ? (
             <Banner
               tone={st.status.tone}
@@ -1865,8 +1951,11 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
               guidance={st.status.guidance}
               action={
                 st.status.details ? (
-                  <details>
-                    <summary>View details</summary>
+                  <details mix={statusDetails}>
+                    <summary>
+                      <Icon name="chevronRight" size={13} />
+                      View details
+                    </summary>
                     {st.status.details}
                   </details>
                 ) : null
@@ -1885,6 +1974,7 @@ const fieldGrid = css({ display: 'grid', gap: '8px', minWidth: 0 })
 const credGrid = css({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+  alignItems: 'start',
   gap: '8px',
 })
 const targetConnBox = css({ padding: '10px 12px', display: 'grid', gap: '8px' })
@@ -1922,9 +2012,15 @@ const diffItem = css({
   gap: '6px',
 })
 const metaLine = css({ fontSize: typeScale.xs })
+const statusDetails = css({
+  '& summary': { display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' },
+  '& summary::-webkit-details-marker': { display: 'none' },
+  '&[open] summary svg': { transform: 'rotate(90deg)' },
+})
 const advancedRow = css({ display: 'grid', gap: '8px', justifyItems: 'start' })
 const advancedBox = css({
   width: '100%',
+  boxSizing: 'border-box',
   display: 'grid',
   gap: '10px',
   padding: '10px 12px',

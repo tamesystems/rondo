@@ -35,6 +35,12 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import { buildVersion } from './app-config.ts'
+import {
+  DIFF_KIND_TONE,
+  renderDisclosure,
+  renderJdeImpactBanner,
+  SuggestField,
+} from './PromotionWizardModal.tsx'
 import { publishStudioQuickStack } from './quick-publish.ts'
 import { saveSigningPublicKey } from './signing-pins.ts'
 import { resolveStudioCatalogJournal } from './studio-catalog-journal.ts'
@@ -89,7 +95,16 @@ function renderPromotionDiffCard(diff: StackDiffSummary, baselineName: string) {
         <ul mix={diffList}>
           {diff.entries.slice(0, 8).map((entry, idx) => (
             <li key={`${entry.category}-${entry.label}-${idx}`} mix={diffItem}>
-              <span mix={entry.risk === 'high' ? diffKindHigh : diffKindTag}>{entry.kind}</span>
+              <span mix={diffKindTag}>
+                <StatusBadge
+                  tone={DIFF_KIND_TONE[entry.kind]}
+                  icon="info"
+                  label={{ added: 'Added', removed: 'Removed', changed: 'Changed' }[entry.kind]}
+                />
+              </span>
+              {entry.risk === 'high' ? (
+                <StatusBadge tone="warning" icon="alert" label="Writes JDE" />
+              ) : null}
               <span mix={diffText}>
                 <strong>{entry.label}</strong>
                 {` — ${entry.detail}`}
@@ -111,6 +126,7 @@ interface PromotionFormState {
   publishStatus: 'published' | 'draft'
   category: string
   role: string
+  roleOptions: readonly string[]
   version: string
   notes: string
   reviewerApproved: boolean
@@ -125,6 +141,7 @@ interface PromotionFormState {
   reviewStatus: 'checking' | 'ready' | 'error'
   reviewMessage: string | undefined
   orchName: string
+  advancedOpen: boolean
   publishing: boolean
   opGen: number
   banner: PublishBanner | undefined
@@ -287,11 +304,12 @@ function renderPromotionFields(options: {
             onRender()
           }}
         />
-        <TextField
+        <SuggestField
           id="publish-role"
           label="Target EnterpriseOne role (F95921)"
           hint="Name the EnterpriseOne role that may run this app, such as CREDIT_MGR. Apps that write to JDE do not default to *ALL."
           value={st.role}
+          options={st.roleOptions}
           onChange={(v) => {
             st.role = v
             onRender()
@@ -326,9 +344,14 @@ function renderPromotionFields(options: {
         />
       ) : null}
       {renderPromotionSigningFields(st, signingRequired, onRender)}
-      <details mix={advancedDetails}>
-        <summary mix={advancedSummary}>Advanced: orchestration settings</summary>
-        <div mix={advancedInner}>
+      {renderDisclosure({
+        open: st.advancedOpen,
+        label: 'Advanced: orchestration settings',
+        onToggle: () => {
+          st.advancedOpen = !st.advancedOpen
+          onRender()
+        },
+        children: (
           <TextField
             id="publish-orch"
             label="Publish orchestration name"
@@ -338,8 +361,8 @@ function renderPromotionFields(options: {
               onRender()
             }}
           />
-        </div>
-      </details>
+        ),
+      })}
     </>
   )
 }
@@ -358,9 +381,9 @@ function executePromotion(
   if (reviewedLiveText === undefined || reviewedEnvelope === undefined) {
     st.banner = {
       tone: 'danger',
-      headline: 'Live Stack not reviewed',
+      headline: 'Live app not reviewed',
       guidance:
-        'Review the live Stack before publishing. Quick Publish will not send anything to JD Edwards until the live revision has been reviewed.',
+        'Review the live app before publishing. Quick Publish will not send anything to JD Edwards until the live revision has been reviewed.',
     }
     onRender()
     return
@@ -448,27 +471,28 @@ function reviewUnavailable(st: PromotionFormState): boolean {
   )
 }
 
-function isPromotionBlocked(
+function publishNeeds(
   st: PromotionFormState,
   blocked: boolean,
   requiresGovernance: boolean,
-): boolean {
-  return [
-    blocked,
-    st.publishing,
-    missingGovernanceNotes(st, requiresGovernance),
-    missingSignoff(st),
-    st.version.trim() === '',
-    st.role.trim() === '',
-    isSigningMissing(st),
-    reviewUnavailable(st),
-  ].some(Boolean)
+): string {
+  const needs = [
+    blocked ? 'preflight fixes' : '',
+    missingGovernanceNotes(st, requiresGovernance) ? 'change notes' : '',
+    missingSignoff(st) ? 'CNC review' : '',
+    st.version.trim() === '' ? 'release version' : '',
+    st.role.trim() === '' ? 'target role' : '',
+    isSigningMissing(st) ? 'signing key' : '',
+    reviewUnavailable(st) ? 'live app review' : '',
+  ].filter((need) => need !== '')
+  return needs.length > 0 ? `Needs: ${needs.join(', ')}` : ''
 }
 
 function renderPublishFooter(options: {
   readonly spec: StackSpec
   readonly st: PromotionFormState
   readonly copiedRunbook: boolean
+  readonly needs: string
   readonly disableSubmit: boolean
   readonly submitLabel: string
   readonly onCopyRunbook: () => void
@@ -486,6 +510,9 @@ function renderPublishFooter(options: {
         </Button>
       </div>
       <div mix={submitActions}>
+        <span id="publish-needs" mix={[muted, copy]}>
+          {options.needs}
+        </span>
         <Button size="sm" variant="secondary" onPress={onClose}>
           Close
         </Button>
@@ -493,6 +520,7 @@ function renderPublishFooter(options: {
           size="sm"
           variant="primary"
           disabled={disableSubmit}
+          ariaDescribedBy="publish-needs"
           loading={st.publishing}
           onPress={onSubmit}
         >
@@ -525,7 +553,7 @@ function renderReviewRequiredBanner(st: PromotionFormState) {
     <Banner
       tone="warning"
       headline="Review the live Stack before publishing"
-      guidance="Quick Publish waits for the live Stack review to finish and will not send anything to JD Edwards until it has been reviewed."
+      guidance="Quick Publish waits for the live app review to finish and will not send anything to JD Edwards until it has been reviewed."
     />
   )
 }
@@ -595,6 +623,7 @@ function renderPublishDialogBody(options: {
       <p mix={[muted, copy]}>
         {`Review what this release changes in JD Edwards before promoting it (JDV920 → JPY920 → JPD920). A local snapshot is saved in this browser on publish.`}
       </p>
+      {renderJdeImpactBanner(st.orchName, st.targetEnv)}
       {renderReviewMismatchBanner(st)}
       {renderReviewRequiredBanner(st)}
       {renderBlockedBanner(blocked, errorCount)}
@@ -621,7 +650,8 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
     role: Object.values(handle.props.spec.orchestrations).some((b) => b.mode === 'mutation')
       ? ''
       : '*ALL',
-    version: '',
+    roleOptions: handle.props.enterpriseOne.user.roles ?? [],
+    version: '1.0.0',
     notes: '',
     reviewerApproved: false,
     signingKeyId: '',
@@ -635,6 +665,7 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
     reviewStatus: 'checking',
     reviewMessage: undefined,
     orchName: DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration ?? 'E1STACKS_ORCH_PUBLISH',
+    advancedOpen: false,
     publishing: false,
     opGen: 0,
     banner: undefined,
@@ -679,7 +710,7 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
           return
         }
         st.reviewStatus = 'error'
-        st.reviewMessage = `Could not read the live Stack before publishing: ${caught instanceof Error ? caught.message : String(caught)}`
+        st.reviewMessage = `Could not read the live app before publishing: ${caught instanceof Error ? caught.message : String(caught)}`
         onRender()
       })
   }
@@ -700,7 +731,8 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
     const localName = `local snapshot ${baseline ? `"${baseline.name}"` : '(none saved)'} (not JDE)`
     const requiresGovernance =
       st.publishStatus === 'published' && (st.targetEnv !== 'JDV920' || diff.mutationChanges > 0)
-    const disableSubmit = isPromotionBlocked(st, blocked, requiresGovernance)
+    const needs = publishNeeds(st, blocked, requiresGovernance)
+    const disableSubmit = st.publishing || needs !== ''
     const submitLabel =
       st.publishStatus === 'draft'
         ? `Save shared draft (${st.targetEnv})`
@@ -708,13 +740,14 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
 
     return (
       <ModalDialog
-        title="Promote & Publish to Rondo Player"
+        title="Publish to Rondo Player"
         size="lg"
         onCancel={onClose}
         footer={renderPublishFooter({
           spec,
           st,
           copiedRunbook,
+          needs,
           disableSubmit,
           submitLabel,
           onCopyRunbook: () => {
@@ -759,7 +792,7 @@ const copyActions = css({
   gap: '4px',
   '& span': { fontSize: typeScale.xs },
 })
-const submitActions = css({ display: 'flex', flexWrap: 'wrap', gap: '8px' })
+const submitActions = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
 const bodyGrid = css({ display: 'grid', gap: '10px', minWidth: 0 })
 const twoColGrid = css({
   display: 'grid',
@@ -793,7 +826,7 @@ const diffList = css({
   padding: 0,
   display: 'grid',
   gap: '4px',
-  maxHeight: '140px',
+  maxHeight: '240px',
   overflowY: 'auto',
 })
 const diffItem = css({
@@ -805,35 +838,6 @@ const diffItem = css({
 })
 const diffKindTag = css({
   flexShrink: 0,
-  padding: '0 6px',
-  borderRadius: '999px',
-  fontSize: typeScale.xxs,
-  fontWeight: 600,
-  textTransform: 'uppercase',
-  background: color.brandTint,
-  color: color.brand,
-})
-const diffKindHigh = css({
-  flexShrink: 0,
-  padding: '0 6px',
-  borderRadius: '999px',
-  fontSize: typeScale.xxs,
-  fontWeight: 600,
-  textTransform: 'uppercase',
-  background: color.warningTint,
-  color: color.warning,
+  minWidth: '76px',
 })
 const diffText = css({ color: color.text, minWidth: 0 })
-const advancedDetails = css({
-  borderRadius: '6px',
-  border: `1px solid ${color.border}`,
-  background: color.surfaceSubtle,
-  padding: '8px 10px',
-})
-const advancedSummary = css({
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  color: color.textSecondary,
-  cursor: 'pointer',
-})
-const advancedInner = css({ paddingTop: '8px' })

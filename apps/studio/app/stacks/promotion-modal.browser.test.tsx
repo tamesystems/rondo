@@ -177,13 +177,13 @@ describe('PromotionWizardModal layout, footer bounds, keyboard focus, and Escape
 
     verifyDialogAndFooter('desktop 1280x800 default')
 
-    // Git handoff is an advanced section in the body, collapsed until asked for.
-    const gitSummary = Array.from(dialog.querySelectorAll('summary')).find(
-      (el) => el.textContent === 'Advanced: Git handoff',
-    )!
-    const gitSection = gitSummary.parentElement as HTMLDetailsElement
-    expect(gitSection.open).toBe(false)
-    expect(findButton(gitSection, 'Copy Git JSON').checkVisibility()).toBe(false)
+    // Git handoff is an advanced section in the body, collapsed behind a chevron button until asked for.
+    expect(dialog.querySelector('summary')).toBeNull()
+    const gitToggle = findButton(dialog, 'Advanced: Git handoff')
+    const gitSection = gitToggle.parentElement!
+    expect(gitToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(gitToggle.querySelector('svg')!.checkVisibility()).toBe(true)
+    expect(dialog.textContent).not.toContain('Copy Git JSON')
     expect(findButton(dialog, 'Close').parentElement!.contains(gitSection)).toBe(false)
 
     // Switch to narrow 640x700 viewport and expand tall content (PD signing + generated key + Git PR box).
@@ -195,9 +195,10 @@ describe('PromotionWizardModal layout, footer bounds, keyboard focus, and Escape
     await nextFrames(2)
     await userEvent.click(findButton(dialog, 'Generate signing key pair'))
     await nextFrames(2)
-    await userEvent.click(gitSummary)
+    await userEvent.click(gitToggle)
     await nextFrames(2)
-    expect(gitSection.open).toBe(true)
+    expect(findButton(dialog, 'Advanced: Git handoff').getAttribute('aria-expanded')).toBe('true')
+    expect(findButton(gitSection, 'Copy Git JSON').checkVisibility()).toBe(true)
     await userEvent.click(findButton(dialog, 'Open pull request'))
     await nextFrames(2)
 
@@ -256,8 +257,16 @@ describe('PromotionWizardModal layout, footer bounds, keyboard focus, and Escape
       'Regression',
     )
     await nextFrames(2)
+    // The version field is wired to a real datalist and still took a typed, unlisted version.
+    const versionInput = dialog.querySelector<HTMLInputElement>('#promo-rollback-version')!
+    expect(versionInput.list).toBeInstanceOf(HTMLDataListElement)
+    expect(versionInput.value).toBe('1.0.0')
+    expect(getComputedStyle(versionInput.parentElement!.parentElement!).alignItems).toBe('start')
     const trigger = findButton(dialog, 'Roll back PD')
     expect(trigger.disabled).toBe(false)
+    expect(trigger.parentElement!.textContent).toContain(
+      'Evaluate plan first to verify what is live',
+    )
     const neutral = getComputedStyle(findButton(dialog, 'Close')).backgroundColor
     expect(getComputedStyle(trigger).backgroundColor).toBe(neutral)
     // The warning mark on the trigger is drawn in the danger colour, not the label colour.

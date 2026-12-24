@@ -166,7 +166,9 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
       '',
     )
 
-    // Copy canonical Git JSON bundle
+    // Copy canonical Git JSON bundle from the collapsed Git handoff section
+    clickButton(container, 'Advanced: Git handoff')
+    root.flush()
     clickButton(container, 'Copy Git JSON')
     root.flush()
     expect(container.textContent).toContain('Canonical Git stack.json copied')
@@ -209,6 +211,8 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     )
     root.flush()
 
+    clickButton(container, 'Advanced: Git handoff')
+    root.flush()
     clickButton(container, 'Open pull request')
     root.flush()
 

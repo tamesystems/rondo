@@ -18,13 +18,21 @@ import { PublishPlayerModal } from './PublishPlayerModal.tsx'
 import { saveSnapshot } from './studio/snapshots.ts'
 import { installFakeIndexedDb } from './__tests__/testing.ts'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
+// happy-dom can't parse `@layer` rules Remix inserts for `css()`, so keep each rule by class name.
+const rules = new Map<string, string>()
+function stylesFor(element: Element | null | undefined): string {
+  return [...(element?.classList ?? [])].map((name) => rules.get(name)).join('\n')
+}
 const insertRuleDescriptor = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'insertRule')
 const originalInsertRule =
   typeof insertRuleDescriptor?.value === 'function'
     ? (insertRuleDescriptor.value as (this: CSSStyleSheet, rule: string, index?: number) => number)
     : undefined
 CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
+  const name = rule.match(/\{\s*\.([\w-]+)\s*\{/)?.[1]
+  if (name) {
+    rules.set(name, rule)
+  }
   try {
     return originalInsertRule ? originalInsertRule.call(this, rule, index) : 0
   } catch {
@@ -139,6 +147,13 @@ function badge(container: ParentNode, label: string): HTMLElement | null {
   return container.querySelector<HTMLElement>(`span[title="${label}"]`)
 }
 
+function must<T>(value: T | null | undefined, what: string): T {
+  if (value === null || value === undefined) {
+    throw new Error(`${what} not found`)
+  }
+  return value
+}
+
 function follows(earlier: Element | null, later: Element | null): boolean {
   if (earlier === null || later === null) {
     throw new Error('Both elements must be rendered to compare their order')
@@ -147,6 +162,23 @@ function follows(earlier: Element | null, later: Element | null): boolean {
     (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
     !earlier.contains(later)
   )
+}
+
+function impactBanner(container: ParentNode): HTMLElement | undefined {
+  return [...container.querySelectorAll<HTMLElement>('[role="status"]')].find((el) =>
+    el.textContent?.startsWith('What this changes in JDE'),
+  )
+}
+
+function suggestions(container: ParentNode, selector: string): string[] {
+  const listId = input(container, selector).getAttribute('list')
+  const list = listId ? container.querySelector(`datalist[id="${listId}"]`) : null
+  return [...(list?.querySelectorAll('option') ?? [])].map((option) => option.value)
+}
+
+function needsFor(container: ParentNode, buttonText: string): string | undefined {
+  const describedBy = findButton(container, buttonText).getAttribute('aria-describedby')
+  return container.querySelector(`[id="${describedBy}"]`)?.textContent
 }
 
 async function settle(): Promise<void> {
@@ -264,6 +296,7 @@ describe('Wave UI-4a acceptance 1: Production gets a first-class rollback sectio
       root.flush()
       expect(container.textContent).toContain('Currently live: v2.0.0 → restores no version')
     })
+    expect(suggestions(container, '#promo-rollback-version')).toEqual(['2.0.0'])
     setInput(container, '#promo-rollback-version', '1.0.0')
     setInput(container, '#promo-rollback-reason', 'Pick quantity regression')
     root.flush()
@@ -276,6 +309,51 @@ describe('Wave UI-4a acceptance 1: Production gets a first-class rollback sectio
       expect(container.textContent).toContain('Restored version 1.0.0')
     })
     expect(container.textContent).toContain('Currently live: v1.0.0')
+    // The version that was live before stays on offer next to the one that is live now.
+    expect(suggestions(container, '#promo-rollback-version')).toEqual(['2.0.0', '1.0.0'])
+  })
+
+  it('puts the rollback card after the plan and says to evaluate first while nothing is reviewed', async () => {
+    const backend = createBackend()
+    backend.rows.set(SPEC.meta.id, '2.0.0')
+    const { container, root } = mountWizard(SPEC, 'JPY920', backend.client)
+    const hint = 'Evaluate plan first to verify what is live'
+    expect(container.textContent).toContain(hint)
+    expect(suggestions(container, '#promo-rollback-version')).toEqual([])
+    // The button stays clickable before a review so the refusal, not a dead control, explains why.
+    setInput(container, '#promo-rollback-version', '1.0.0')
+    setInput(container, '#promo-rollback-reason', 'Pick quantity regression')
+    root.flush()
+    expect(findButton(container, 'Roll back PY').disabled).toBe(false)
+    expect(findButton(container, 'Roll back PY').parentElement?.textContent).toContain(hint)
+
+    findButton(container, 'Evaluate plan').click()
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Promotion plan for')
+    })
+    expect(container.textContent).not.toContain(hint)
+    const planTitle = [...container.querySelectorAll('strong')].find((el) =>
+      el.textContent?.startsWith('Promotion plan for'),
+    )
+    expect(follows(planTitle ?? null, container.querySelector('#promo-rollback-version'))).toBe(
+      true,
+    )
+    expect(follows(planTitle ?? null, findButton(container, 'Roll back PY'))).toBe(true)
+  })
+
+  it('switching the target drops version suggestions read from the previous environment', async () => {
+    const backend = createBackend()
+    backend.rows.set(SPEC.meta.id, '2.0.0')
+    const { container, root } = mountWizard(SPEC, 'JPY920', backend.client)
+    findButton(container, 'Evaluate plan').click()
+    await vi.waitFor(() => {
+      root.flush()
+      expect(suggestions(container, '#promo-rollback-version')).toEqual(['2.0.0'])
+    })
+    findButton(container, 'PD (JPD920)').click()
+    root.flush()
+    expect(suggestions(container, '#promo-rollback-version')).toEqual([])
   })
 
   it('reports a promoted version as the live one', async () => {
@@ -353,7 +431,37 @@ describe('Wave UI-4a acceptance 2: PY and PD need change notes and CNC review', 
     findButton(container, 'DV (JDV920)').click()
     root.flush()
     expect(container.querySelector('#promo-cnc-review')).toBeNull()
-    expect(container.textContent).not.toContain('Needs:')
+    // Development asks for no notes or review; only the plan evaluation is still owed.
+    expect(needsFor(container, 'Promote to DV')).toBe('Needs: plan evaluation')
+  })
+
+  it('lists the signing key ID, signing key and plan evaluation Production still needs', async () => {
+    const backend = createBackend()
+    const { container, root } = mountWizard(SPEC, 'JPD920', backend.client)
+    findButton(container, 'PD (JPD920)').click()
+    root.flush()
+    expect(needsFor(container, 'Promote to PD')).toBe(
+      'Needs: change notes, CNC review, signing key ID, signing key, plan evaluation',
+    )
+    setInput(container, '#promo-notes', 'Verified SO 1042 in JPD920')
+    input(container, '#promo-cnc-review').click()
+    setInput(container, '#promo-signing-key-id', 'pd-key')
+    root.flush()
+    expect(needsFor(container, 'Promote to PD')).toBe('Needs: signing key, plan evaluation')
+    findButton(container, 'Generate signing key pair').click()
+    root.flush()
+    expect(needsFor(container, 'Promote to PD')).toBe('Needs: plan evaluation')
+    expect(findButton(container, 'Promote to PD').disabled).toBe(true)
+    findButton(container, 'Evaluate plan').click()
+    await vi.waitFor(() => {
+      root.flush()
+      expect(needsFor(container, 'Promote to PD')).toBe('')
+    })
+    expect(findButton(container, 'Promote to PD').disabled).toBe(false)
+    // PY does not require a signature, so it never asks for the key.
+    findButton(container, 'PY (JPY920)').click()
+    root.flush()
+    expect(needsFor(container, 'Promote to PY')).toBe('Needs: CNC review, plan evaluation')
   })
 })
 
@@ -377,8 +485,17 @@ describe('Wave UI-4a acceptance 3: the plan summary is honest about risk', () =>
 
   it('uses a warning pill, not green "Ready to promote", for a high-risk unsigned write app', async () => {
     const { container } = await evaluate(WRITE_SPEC, undefined)
-    const pill = badge(container, 'No blockers · High risk · Writes JDE · Unsigned')
-    expect(pill?.getAttribute('style')).toContain(tone.warning.bg)
+    // Each fact is its own pill beside the readiness badge, not one long joined label.
+    expect(badge(container, 'No blockers · High risk · Writes JDE · Unsigned')).toBeNull()
+    const labels = ['No blockers', 'High risk', 'Writes JDE · 1', 'Unsigned']
+    for (const label of labels) {
+      expect(badge(container, label)?.getAttribute('style')).toContain(tone.warning.bg)
+    }
+    const pills = badge(container, 'No blockers')?.parentElement
+    const titles = [...(pills?.querySelectorAll<HTMLElement>('span[title]') ?? [])]
+    expect(titles.map((el) => el.title)).toEqual(labels)
+    expect(pills?.textContent).toBe('No blockers · High risk · Writes JDE · 1 · Unsigned')
+    expect(pills?.parentElement?.textContent).toContain('Promotion plan for')
     expect(container.textContent).not.toContain('Ready to promote')
     // No handheld target on this Stack, so there is no rollout to report.
     expect(container.textContent).not.toContain('Rollout')
@@ -387,8 +504,13 @@ describe('Wave UI-4a acceptance 3: the plan summary is honest about risk', () =>
   it('uses a warning pill for an unsigned low-risk plan and reports rollout only for handheld Stacks', async () => {
     const handheld: StackSpec = { ...SPEC, meta: { ...SPEC.meta, targets: ['e1', 'android'] } }
     const { container } = await evaluate(handheld, undefined)
-    const pill = badge(container, 'No blockers · Unsigned')
-    expect(pill?.getAttribute('style')).toContain(tone.warning.bg)
+    expect(badge(container, 'No blockers')?.getAttribute('style')).toContain(tone.warning.bg)
+    expect(badge(container, 'Unsigned')?.getAttribute('style')).toContain(tone.warning.bg)
+    expect(badge(container, 'No blockers')?.parentElement?.textContent).toBe(
+      'No blockers · Unsigned',
+    )
+    expect(badge(container, 'High risk')).toBeNull()
+    expect(container.querySelector('span[title^="Writes JDE"]')).toBeNull()
     expect(container.textContent).toContain('Rollout: 25%')
   })
 
@@ -439,6 +561,8 @@ describe('Wave UI-4a acceptance 3: the plan summary is honest about risk', () =>
     const { container, root } = await evaluate(SPEC, live)
     expect(container.textContent).toContain('This replaces live app "Credit Holds" (gov-stack)')
     expect(badge(container, 'Blocked')).not.toBeNull()
+    expect(badge(container, 'Blocked')?.getAttribute('style')).toContain(tone.danger.bg)
+    expect(badge(container, 'Blocked')?.parentElement?.textContent).toBe('Blocked · Unsigned')
     expect(container.textContent).toContain('Needs: live app acknowledgement')
     expect(findButton(container, 'Promote to PY').disabled).toBe(true)
 
@@ -458,12 +582,80 @@ describe('Wave UI-4a acceptance 3: the plan summary is honest about risk', () =>
 describe('Wave UI-4a acceptance 4: the wizard speaks JDE and tucks Git and keys away', () => {
   it('names the orchestration, tables and Mode B route that a promotion touches', () => {
     const { container } = mountWizard(SPEC, 'JPY920', createBackend().client)
-    const text = container.textContent ?? ''
+    const banner = impactBanner(container)
+    expect(banner?.getAttribute('style')).toContain(tone.info.bg)
+    const text = banner?.textContent ?? ''
     expect(text).toContain('What this changes in JDE')
-    for (const name of ['E1STACKS_ORCH_PUBLISH', 'F55STACKS', 'F00950 / F00950W']) {
+    for (const name of ['E1STACKS_ORCH_PUBLISH in JPY920', 'F55STACKS', 'F00950 / F00950W']) {
       expect(text).toContain(name)
     }
-    expect(text).toContain('Mode B: Classic Page .zip → OMW Web P98220W / P98220U')
+    expect(text).toContain(
+      'Mode B Classic Page .zip files are not sent from this dialog: build one in Export / Deploy, then upload it in OMW Web (P98220W / P98220U).',
+    )
+  })
+
+  it('says "live app", not "live Stack", and uses no native disclosure triangle on open', () => {
+    const { container } = mountWizard(SPEC, 'JPY920', createBackend().client)
+    expect(container.textContent).toContain('Review the live app before promoting')
+    expect(container.textContent).toContain('Evaluate the plan to review the live app first.')
+    expect(container.textContent).not.toMatch(/(?:live|this) Stack/)
+    expect(container.querySelector('details, summary')).toBeNull()
+  })
+
+  it('reports an unreadable live app in app wording', async () => {
+    const { client } = createFakeOrchestrationClient(() => {
+      throw new Error('AIS is down')
+    })
+    const { container, root } = mountWizard(SPEC, 'JPY920', client)
+    findButton(container, 'Evaluate plan').click()
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Could not read the live app')
+    })
+    expect(container.textContent).not.toContain('Could not read live Stack')
+  })
+
+  it('keeps failure details behind a chevron summary instead of a bare native triangle', async () => {
+    const e1: EnterpriseOne = {
+      user: { userId: 'CNC_ADMIN', environment: 'JPY920' },
+      client: createBackend().client,
+    }
+    const { container, root } = mount(
+      <PromotionWizardModal
+        enterpriseOne={e1}
+        spec={SPEC}
+        targetClientFactory={() => Promise.reject(new Error('AIS refused the session'))}
+        onClose={() => undefined}
+      />,
+    )
+    setInput(container, '#promo-ais-url', 'https://ais.example.com')
+    root.flush()
+    setInput(container, '#promo-target-user', 'CNC_ADMIN')
+    setInput(container, '#promo-target-pass', 'not-a-real-password')
+    root.flush()
+    findButton(container, 'Connect and compare versions').click()
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Could not connect to the target environment')
+    })
+    const details = must(container.querySelector('details'), 'failure details')
+    const summary = must(details.querySelector('summary'), 'details summary')
+    expect(summary.textContent).toBe('View details')
+    expect(summary.querySelector('svg')).not.toBeNull()
+    expect(details.textContent).toContain('AIS refused the session')
+    expect(stylesFor(details)).toContain('rotate(90deg)')
+  })
+
+  it('top-aligns paired fields and suggests a JDE apps repository name', () => {
+    const { container, root } = mountWizard(SPEC, 'JPY920', createBackend().client)
+    const grid = container.querySelector('label[for="promo-version"]')?.parentElement?.parentElement
+    expect(stylesFor(grid)).toContain('align-items: start')
+    findButton(container, 'Advanced: Git handoff').click()
+    root.flush()
+    findButton(container, 'Open pull request').click()
+    root.flush()
+    expect(container.textContent).toContain('Example: org/jde-apps')
+    expect(container.textContent).not.toContain('e1-stacks')
   })
 
   it('keeps Git JSON and pull request actions in a collapsed section below the plan', async () => {
@@ -475,11 +667,19 @@ describe('Wave UI-4a acceptance 4: the wizard speaks JDE and tucks Git and keys 
       root.flush()
       expect(container.textContent).toContain('Promotion plan for')
     })
-    const summary = [...container.querySelectorAll('summary')].find(
-      (el) => el.textContent === 'Advanced: Git handoff',
+    // A ghost button with a chevron opens the section; there is no native disclosure triangle.
+    expect(container.querySelector('summary')).toBeNull()
+    const toggle = findButton(container, 'Advanced: Git handoff')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.querySelector('svg')).not.toBeNull()
+    expect(container.textContent).not.toContain('Copy Git JSON')
+    expect(container.textContent).not.toContain('Open pull request')
+    toggle.click()
+    root.flush()
+    expect(findButton(container, 'Advanced: Git handoff').getAttribute('aria-expanded')).toBe(
+      'true',
     )
-    const git = summary?.parentElement as HTMLDetailsElement
-    expect(git.open).toBe(false)
+    const git = toggle.parentElement as HTMLElement
     expect(git.contains(findButton(container, 'Copy Git JSON'))).toBe(true)
     expect(git.contains(findButton(container, 'Open pull request'))).toBe(true)
     const footer = findButton(container, 'Evaluate plan').parentElement?.parentElement
@@ -493,6 +693,11 @@ describe('Wave UI-4a acceptance 4: the wizard speaks JDE and tucks Git and keys 
     findButton(git, 'Open pull request').click()
     root.flush()
     expect(git.querySelector('#promo-git-token')).not.toBeNull()
+
+    findButton(container, 'Advanced: Git handoff').click()
+    root.flush()
+    expect(container.textContent).not.toContain('Copy Git JSON')
+    expect(container.querySelector('#promo-git-token')).toBeNull()
   })
 
   it('masks a generated private key behind the key custodian disclosure until revealed', () => {
@@ -530,8 +735,13 @@ describe('Wave UI-4a acceptance 4: the wizard speaks JDE and tucks Git and keys 
 })
 
 describe('Wave UI-4a acceptance 5: Quick Publish compares against JDE in plain words', () => {
-  function mountPublish(spec: StackSpec, client: EnterpriseOne['client'], environment = 'JDV920') {
-    const e1: EnterpriseOne = { user: { userId: 'DEV_BA', environment }, client }
+  function mountPublish(
+    spec: StackSpec,
+    client: EnterpriseOne['client'],
+    environment = 'JDV920',
+    roles?: readonly string[],
+  ) {
+    const e1: EnterpriseOne = { user: { userId: 'DEV_BA', environment, roles }, client }
     return mount(<PublishPlayerModal spec={spec} enterpriseOne={e1} onClose={() => undefined} />)
   }
   const diffCard = (container: HTMLElement) =>
@@ -610,6 +820,191 @@ describe('Wave UI-4a acceptance 5: Quick Publish compares against JDE in plain w
       (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
     )
     expect(readInputs(publishCall ?? {})['ROLE']).toBe('CREDIT_MGR')
+  })
+
+  it('titles the dialog "Publish to Rondo Player" and shows the shared JDE impact banner', async () => {
+    const { container, root } = mountPublish(SPEC, createBackend().client)
+    await settle()
+    root.flush()
+    expect(container.querySelector('dialog h2')?.textContent).toBe('Publish to Rondo Player')
+    const banner = impactBanner(container)
+    expect(banner?.getAttribute('style')).toContain(tone.info.bg)
+    const wizard = mountWizard(SPEC, 'JDV920', createBackend().client)
+    findButton(wizard.container, 'DV (JDV920)').click()
+    wizard.root.flush()
+    expect(banner?.textContent).toBe(impactBanner(wizard.container)?.textContent)
+    for (const name of ['E1STACKS_ORCH_PUBLISH in JDV920', 'F55STACKS', 'F00950W', 'P98220W']) {
+      expect(banner?.textContent).toContain(name)
+    }
+    expect(banner?.textContent).toContain('P98220U')
+    expect(banner?.textContent).toContain('Export / Deploy')
+  })
+
+  it('opens the orchestration settings from a chevron button instead of a native disclosure', async () => {
+    const { container, root } = mountPublish(SPEC, createBackend().client)
+    await settle()
+    root.flush()
+    expect(container.querySelector('details, summary')).toBeNull()
+    const toggle = findButton(container, 'Advanced: orchestration settings')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.querySelector('svg')).not.toBeNull()
+    expect(container.querySelector('#publish-orch')).toBeNull()
+    toggle.click()
+    root.flush()
+    expect(
+      findButton(container, 'Advanced: orchestration settings').getAttribute('aria-expanded'),
+    ).toBe('true')
+    expect(input(container, '#publish-orch').value).toBe('E1STACKS_ORCH_PUBLISH')
+    // The banner names whichever orchestration the publish will call.
+    setInput(container, '#publish-orch', 'ORCH_CUSTOM_PUBLISH')
+    root.flush()
+    expect(impactBanner(container)?.textContent).toContain('ORCH_CUSTOM_PUBLISH in JDV920')
+  })
+
+  it('says "live app" while the live review is pending and when it cannot be read', async () => {
+    const pending = createFakeOrchestrationClient(() => new Promise(() => undefined)).client
+    const first = mountPublish(SPEC, pending)
+    await settle()
+    first.root.flush()
+    expect(first.container.textContent).toContain(
+      'Quick Publish waits for the live app review to finish',
+    )
+    expect(needsFor(first.container, 'Promote to JDV920')).toBe('Needs: live app review')
+
+    const failing = createFakeOrchestrationClient(() => {
+      throw new Error('AIS is down')
+    }).client
+    const second = mountPublish(SPEC, failing)
+    await vi.waitFor(() => {
+      second.root.flush()
+      expect(second.container.textContent).toContain(
+        'Could not read the live app before publishing: ',
+      )
+    })
+    expect(second.container.textContent).not.toContain('Could not read the live Stack')
+  })
+
+  it('defaults the release version and explains a disabled Promote with "Needs:"', async () => {
+    const backend = createBackend()
+    const { container, root } = mountPublish(WRITE_SPEC, backend.client)
+    await settle()
+    root.flush()
+    expect(input(container, '#publish-version').value).toBe('1.0.0')
+    expect(container.textContent).not.toContain('Release version required')
+    expect(findButton(container, 'Promote to JDV920').disabled).toBe(true)
+    expect(needsFor(container, 'Promote to JDV920')).toBe('Needs: change notes, target role')
+    const needs = container.querySelector('#publish-needs')
+    expect(findButton(container, 'Promote to JDV920').parentElement?.contains(needs)).toBe(true)
+
+    setInput(container, '#publish-version', ' ')
+    setInput(container, '#publish-notes', 'Verified SO 1042')
+    root.flush()
+    expect(needsFor(container, 'Promote to JDV920')).toBe('Needs: release version, target role')
+    setInput(container, '#publish-version', '1.2.0')
+    setInput(container, '#publish-role', 'CREDIT_MGR')
+    root.flush()
+    expect(needsFor(container, 'Promote to JDV920')).toBe('')
+    expect(findButton(container, 'Promote to JDV920').disabled).toBe(false)
+  })
+
+  it('lists the notes, CNC review and signing key Production still needs', async () => {
+    const { container, root } = mountPublish(SPEC, createBackend().client, 'JPD920')
+    await settle()
+    root.flush()
+    const needs = () => needsFor(container, 'Promote to JPD920')
+    expect(needs()).toBe('Needs: change notes, CNC review, signing key')
+    // A key ID alone is not a signing key: the private key is still owed.
+    setInput(container, '#publish-signing-key-id', 'pd-key')
+    setInput(container, '#publish-notes', 'Verified SO 1042 in JPD920')
+    root.flush()
+    expect(needs()).toBe('Needs: CNC review, signing key')
+    findButton(container, 'Generate signing key pair').click()
+    ;(container.querySelector('#publish-cnc-signoff') as HTMLElement).click()
+    root.flush()
+    expect(needs()).toBe('')
+    expect(findButton(container, 'Promote to JPD920').disabled).toBe(false)
+  })
+
+  it('names preflight errors as a need when the Stack does not pass preflight', async () => {
+    const broken: StackSpec = { ...SPEC, initialCard: 'missing-card' }
+    const { container, root } = mountPublish(broken, createBackend().client)
+    await settle()
+    root.flush()
+    expect(container.textContent).toMatch(/Fix \d+ preflight errors? before promoting/)
+    expect(needsFor(container, 'Promote to JDV920')).toBe('Needs: preflight fixes')
+  })
+
+  it("suggests the signed-in user's loaded JDE roles for the target role and still takes another", async () => {
+    const backend = createBackend()
+    const roles = ['CREDIT_MGR', 'AR_CLERK']
+    const { container, root } = mountPublish(WRITE_SPEC, backend.client, 'JDV920', roles)
+    await settle()
+    root.flush()
+    expect(container.querySelector('label[for="publish-role"]')?.textContent).toBe(
+      'Target EnterpriseOne role (F95921)',
+    )
+    expect(suggestions(container, '#publish-role')).toEqual(roles)
+    expect(input(container, '#publish-role').getAttribute('aria-describedby')).toBe(
+      'publish-role-hint',
+    )
+    setInput(container, '#publish-notes', 'Verified SO 1042')
+    setInput(container, '#publish-role', 'AP_SUPER')
+    root.flush()
+    findButton(container, 'Promote to JDV920').click()
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Promoted "Governed Stack" to JDV920')
+    })
+    const publishCall = backend.calls.find(
+      (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration,
+    )
+    expect(readInputs(publishCall ?? {})['ROLE']).toBe('AP_SUPER')
+    expect(readInputs(publishCall ?? {})['VERSION']).toBe('1.0.0')
+  })
+
+  it('offers no role suggestions when the session has loaded no roles', async () => {
+    const { container, root } = mountPublish(SPEC, createBackend().client)
+    await settle()
+    root.flush()
+    expect(suggestions(container, '#publish-role')).toEqual([])
+  })
+
+  it('colors live diff rows by kind with fixed-width badges and flags writes separately', async () => {
+    const backend = createBackend()
+    const live: StackSpec = {
+      ...SPEC,
+      cards: [...SPEC.cards, { id: 'gone', title: 'Gone', blocks: [] }],
+    }
+    backend.media.set(SPEC.meta.id, JSON.stringify(live))
+    const draft: StackSpec = {
+      ...WRITE_SPEC,
+      cards: [
+        {
+          id: 'main',
+          title: 'Main',
+          blocks: [{ kind: 'section', id: 's', title: 'S', blocks: [] }],
+        },
+        { id: 'extra', title: 'Extra', blocks: [] },
+      ],
+    }
+    const { container, root } = mountPublish(draft, backend.client)
+    await settle()
+    root.flush()
+    const card = must(diffCard(container), 'diff card')
+    const kind = (label: string) =>
+      must(card.querySelector<HTMLElement>(`span[title="${label}"]`), `${label} badge`)
+    expect(kind('Added').getAttribute('style')).toContain(tone.success.bg)
+    expect(kind('Removed').getAttribute('style')).toContain(tone.danger.bg)
+    expect(kind('Changed').getAttribute('style')).toContain(tone.info.bg)
+    expect(stylesFor(kind('Added').parentElement)).toContain('min-width: 76px')
+    expect(stylesFor(card.querySelector('ul'))).toContain('max-height: 240px')
+    const writes = [...card.querySelectorAll<HTMLElement>('span[title="Writes JDE"]')]
+    expect(writes.length).toBe(1)
+    expect(must(writes[0], 'write flag').getAttribute('style')).toContain(tone.warning.bg)
+    expect(must(writes[0], 'write flag').parentElement?.textContent).toContain('Release hold')
+    // The raw lower-case kind is no longer shown as its own uniform pill.
+    const spanTexts = [...card.querySelectorAll('span')].map((el) => el.textContent)
+    expect(spanTexts.filter((text) => /^(?:added|removed|changed)$/.test(text))).toEqual([])
   })
 
   it('keeps *ALL as the default role for a read-only app', async () => {
