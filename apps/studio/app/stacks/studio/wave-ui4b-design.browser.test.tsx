@@ -203,7 +203,7 @@ describe('Wave UI-4b Studio design in real Chromium', () => {
     await page.viewport(640, 800)
     const { container } = mountTopBar()
     await nextFrames()
-    const chip = container.querySelector<HTMLElement>('span[title="Sample data · not connected"]')!
+    const chip = container.querySelector<HTMLElement>('span[title="E1 session · sample data"]')!
     const rect = chip.getBoundingClientRect()
     expect(shown(chip)).toBe(true)
     expect(rect.width).toBeGreaterThan(120)
@@ -244,7 +244,7 @@ describe('Wave UI-4b Studio design in real Chromium', () => {
     expect(style.borderTopStyle).toBe('solid')
   })
 
-  it('caps the variable picker at min(420px, 50vh) and labels values as samples', async () => {
+  it('caps the variable picker at min(420px, 50vh) and shows sample values', async () => {
     const spec = makeSpec()
     const openPicker = async (viewportHeight: number) => {
       await page.viewport(1280, viewportHeight)
@@ -272,7 +272,7 @@ describe('Wave UI-4b Studio design in real Chromium', () => {
     expect(short.scrollHeight).toBeGreaterThan(420)
     expect(getComputedStyle(short).maxHeight).toBe('400px')
     expect(short.clientHeight).toBeGreaterThan(390)
-    expect(short.textContent).toContain('Sample: M30')
+    expect(short.querySelector('span[title="M30"]')?.textContent).toBe('M30')
 
     const tall = await openPicker(1000)
     expect(getComputedStyle(tall).maxHeight).toBe('420px')

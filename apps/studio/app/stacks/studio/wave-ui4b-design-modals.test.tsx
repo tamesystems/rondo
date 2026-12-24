@@ -34,7 +34,7 @@ CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string
   }
 }
 
-const CONNECTION_CHIP = 'span[title^="Live"], span[title^="Sample data"]'
+const CONNECTION_CHIP = 'span[title^="Live"], span[title^="E1 session"]'
 
 const cleanups: (() => void)[] = []
 
@@ -485,20 +485,29 @@ describe('AT3: StudioTopBar is honest about preflight and the connection', () =>
   it('adds the draft write warning when the app has a write binding', () => {
     const spec = makeSpec({ lotLookup: LOT_QUERY, lotWrite: LOT_WRITE })
     const { container } = mount(<StudioTopBar {...topBarProps({ spec })} />)
-    expect(preflightChip(container)?.textContent).toBe('Preflight: 0 issues · Draft · writes JDE')
+    expect(preflightChip(container)?.textContent).toBe('Preflight: 0 issues')
     expect(preflightChip(container)?.style.color).toBe(tone.neutral.fg)
+    const writes = preflightChip(container)?.nextElementSibling as HTMLElement | null
+    expect(writes?.textContent).toBe('Draft · writes P4108, F4108')
+    expect(writes?.style.color).toBe(tone.warning.fg)
   })
 
   it('always shows who the Studio is connected as', () => {
     const { container, render } = mount(<StudioTopBar {...topBarProps()} />)
     const chip = () => container.querySelector(CONNECTION_CHIP)?.textContent
     const chipColor = () => container.querySelector<HTMLElement>(CONNECTION_CHIP)?.style.color
-    expect(chip()).toBe('Sample data · not connected')
+    expect(chip()).toBe('E1 session · sample data')
     expect(chipColor()).toBe(tone.neutral.fg)
-    render(<StudioTopBar {...topBarProps({ connection: liveE1(async () => ({})).user })} />)
+    const user = liveE1(async () => ({})).user
+    render(<StudioTopBar {...topBarProps({ connection: user })} />)
+    expect(chip()).toBe('E1 session · JDV920 · BA_STUDIO · *INV · sample data')
+    expect(chipColor()).toBe(tone.neutral.fg)
+    render(<StudioTopBar {...topBarProps({ connection: user, aisConnected: true })} />)
     expect(chip()).toBe('Live · JDV920 · BA_STUDIO · *INV')
     expect(chipColor()).toBe(tone.info.fg)
-    render(<StudioTopBar {...topBarProps({ connection: { userId: 'SOLO' } })} />)
+    render(
+      <StudioTopBar {...topBarProps({ connection: { userId: 'SOLO' }, aisConnected: true })} />,
+    )
     expect(chip()).toBe('Live · SOLO')
   })
 
@@ -611,7 +620,7 @@ describe('AT4: FlowMapView and TemplateField show what is written and sampled', 
     expect(edge?.textContent).not.toContain('Writes P4108 ·')
   })
 
-  it('labels each picker value as a sample', () => {
+  it('shows each picker value as a bare sample', () => {
     const spec = makeSpec({})
     const { container, root } = mount(
       <TemplateField
@@ -629,7 +638,8 @@ describe('AT4: FlowMapView and TemplateField show what is written and sampled', 
     root.flush()
     const options = [...container.querySelectorAll('[role="option"]')]
     const branch = options.find((el) => el.textContent?.includes('{{branch}}'))
-    expect(branch?.textContent).toContain('Sample: M30')
+    expect(branch?.querySelector('span[title="M30"]')?.textContent).toBe('M30')
+    expect(branch?.textContent).not.toContain('Sample:')
   })
 })
 
@@ -852,13 +862,13 @@ describe('AT6: CommandPaletteModal and VisualStudio polish', () => {
       'Draft · saved in this browser',
     )
     expect(container.querySelector(CONNECTION_CHIP)?.textContent).toBe(
-      'Sample data · not connected',
+      'E1 session · JDV920 · BA_STUDIO · *INV · sample data',
     )
   })
 
   it.each([
     [false, 'Live · JDV920 · BA_STUDIO · *INV'],
-    [true, 'Sample data · not connected'],
+    [true, 'E1 session · JDV920 · BA_STUDIO · *INV · sample data'],
   ])('names the connection when offline is %s', (offline, label) => {
     const { container } = studio({ offline })
     expect(container.querySelector(CONNECTION_CHIP)?.textContent).toBe(label)

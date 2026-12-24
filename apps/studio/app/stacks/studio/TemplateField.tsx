@@ -285,19 +285,17 @@ function renderSuggestionMenu(options: {
             <>
               <span mix={optionMain}>
                 <span mix={optionLabel}>{entry.label}</span>
-                <code mix={optionToken}>{entry.token}</code>
                 {renderBindMetaBadges(entry)}
-              </span>
-              <span mix={optionRight}>
                 <span mix={[typeBadgeBase, typeBadgeMix(entry.valueType)]}>
                   {typeBadgeLabel(entry.valueType)}
                 </span>
                 {entry.valuePreview !== undefined ? (
                   <span mix={optionPreview} title={entry.valuePreview}>
-                    {`Sample: ${entry.valuePreview}`}
+                    {entry.valuePreview}
                   </span>
                 ) : null}
               </span>
+              <code mix={optionToken}>{entry.token}</code>
             </>
           ),
           onSelect: (entry) => commitTokenInsertion(st, props, entry.token, rerender),
@@ -686,16 +684,15 @@ const popoverList = css({
   gap: '6px',
   padding: '6px',
   maxHeight: 'min(420px, 50vh)',
+  scrollbarWidth: 'thin',
 })
 
 const optionBtn = css({
   appearance: 'none',
   margin: 0,
   width: '100%',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '8px',
+  display: 'grid',
+  gap: '2px',
   padding: '6px 8px',
   borderRadius: '6px',
   border: '1px solid transparent',
@@ -713,13 +710,15 @@ const optionBtnActive = css({
 })
 
 const optionMain = css({
-  display: 'grid',
-  gap: '1px',
+  display: 'flex',
+  alignItems: 'center',
+  gap: '5px',
   minWidth: 0,
-  flex: '1 1 auto',
 })
 
 const optionLabel = css({
+  flex: '1 1 auto',
+  minWidth: '40%',
   fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.text,
@@ -732,16 +731,7 @@ const optionToken = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
   color: color.textSecondary,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-})
-
-const optionRight = css({
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '5px',
-  flexShrink: 0,
+  overflowWrap: 'anywhere',
 })
 
 const typeBadgeBase = css({
@@ -787,7 +777,7 @@ const optionPreview = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
   color: color.textSecondary,
-  maxWidth: '72px',
+  maxWidth: '140px',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
@@ -877,9 +867,8 @@ const hintCopy = css({
 
 const optionMetaRow = css({
   display: 'inline-flex',
-  flexWrap: 'wrap',
+  flexShrink: 0,
   gap: '4px',
-  marginTop: '2px',
 })
 
 const metaChipBase = css({

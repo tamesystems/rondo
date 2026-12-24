@@ -2807,13 +2807,15 @@ function renderStudioOverlays(options: {
   readonly enterpriseOne: EnterpriseOne
   readonly metadataFacade: StudioJdeMetadataFacade
   readonly lastFailedTrace?: SimulatorCallTrace | undefined
+  readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
   readonly onSelect: (next: StackSelection) => void
   readonly onPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
   readonly onCommitSpec: (nextSpec: StackSpec, nextSelection?: StackSelection) => void
   readonly onRender: () => void
 }): RemixNode {
-  const { st, spec } = options
+  const { st, spec, onOpenInOrchestrator } = options
   const overlay = st.activeOverlay
+  const firstOrchestration = Object.values(spec.orchestrations)[0]?.name
   return (
     <>
       {renderBlockPickerOverlay(options)}
@@ -2926,6 +2928,11 @@ function renderStudioOverlays(options: {
               applyPatch: options.onPatch,
               onRender: options.onRender,
             })
+          }
+          onOpenImpact={
+            onOpenInOrchestrator && firstOrchestration !== undefined
+              ? () => onOpenInOrchestrator(firstOrchestration)
+              : undefined
           }
           onClose={() => {
             if (st.activeOverlay.kind === 'commandPalette') {
@@ -3161,7 +3168,7 @@ function renderStudioTopBar(options: {
   }) => void
   readonly onOpenSnapshots: () => void
   readonly onAddJdeData: () => void
-  readonly connection: EnterpriseOne['user'] | undefined
+  readonly session: { readonly user: EnterpriseOne['user']; readonly aisConnected: boolean }
   readonly onRender: () => void
 }): RemixNode {
   const {
@@ -3199,7 +3206,9 @@ function renderStudioTopBar(options: {
       flowMapOpen={st.flowMapOpen}
       draftStatusLabel={draftStatusLabel}
       draftStatusTooltip={draftStatusTooltip}
-      connection={options.connection}
+      connection={options.session.user}
+      aisConnected={options.session.aisConnected}
+      focusMode={st.focusMode}
       canUndo={canUndo(st.history)}
       canRedo={canRedo(st.history)}
       historyPastLabels={st.history.pastLabels}
@@ -3999,7 +4008,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           onJumpHistory,
           onOpenSnapshots: () => openOverlay({ kind: 'snapshots' }),
           onAddJdeData: () => openOverlay(openAddOrchOverlay('dataService')),
-          connection: offline === false ? enterpriseOne.user : undefined,
+          session: { user: enterpriseOne.user, aisConnected: offline === false },
           onRender,
         })}
         {renderStudioOverlays({
@@ -4008,6 +4017,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           enterpriseOne,
           metadataFacade: activeMetadataFacade,
           lastFailedTrace: handle.props.lastFailedTrace,
+          onOpenInOrchestrator: handle.props.onOpenInOrchestrator,
           onSelect: setSelection,
           onPatch: applyPatch,
           onCommitSpec: commitSpec,
@@ -4128,6 +4138,7 @@ const canvasStage = css({
   '@media (min-width: 1240px)': {
     padding: '18px 24px',
   },
+  '&[data-studio-focus-mode="true"]': { padding: 0 },
 })
 
 const canvasFrame = css({
@@ -4413,6 +4424,9 @@ const frameWarning = css({
   borderRadius: '4px',
 })
 const frameReadoutPill = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
   fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.brandHover,
@@ -4627,7 +4641,12 @@ const undoToastBar = css({
   fontWeight: 600,
   boxShadow: elevation.lg,
 })
-const canvasFrameTrueE1 = css({ width: '100%', maxWidth: '1000px', boxSizing: 'border-box' })
+const canvasFrameTrueE1 = css({
+  width: '1000px',
+  flex: '0 0 1000px',
+  maxWidth: '1000px',
+  boxSizing: 'border-box',
+})
 const canvasFrameTrueCafeOne = css({ width: `${CAFEONE_WIDTH}px`, maxWidth: `${CAFEONE_WIDTH}px` })
 const canvasFrameTrueHandheld = css({ width: '384px', maxWidth: '384px' })
 const canvasFrameTrueHmi = css({ width: '1280px', maxWidth: '1280px' })

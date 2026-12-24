@@ -218,9 +218,10 @@ function renderRailToolsFooter(props: StudioOutlineRailProps): RemixNode {
   } = props
   return (
     <div mix={railFooter}>
-      <div mix={railHeading}>Stack tools</div>
+      <div mix={railHeading}>App tools</div>
       <button
         type="button"
+        title="Stack settings & targets"
         aria-current={selection.kind === 'stack' ? 'true' : undefined}
         mix={[
           railToolBtn,
@@ -231,28 +232,44 @@ function renderRailToolsFooter(props: StudioOutlineRailProps): RemixNode {
         <Icon name="sliders" size={14} color={color.textSecondary} />
         {renderRailLabel('Stack settings & targets')}
       </button>
-      <button type="button" mix={[railToolBtn, on('click', onOpenPublish)]}>
+      <button
+        type="button"
+        title="Publish to Rondo Player"
+        mix={[railToolBtn, on('click', onOpenPublish)]}
+      >
         <Icon name="cloudUpload" size={14} color={color.brand} />
         {renderRailLabel('Publish to Rondo Player')}
       </button>
       {onAddDataService ? (
-        <button type="button" mix={[railToolBtn, on('click', onAddDataService)]}>
+        <button
+          type="button"
+          title="Add JDE table / view"
+          mix={[railToolBtn, railToolWide, on('click', onAddDataService)]}
+        >
           <Icon name="database" size={14} color={color.textSecondary} />
           {renderRailLabel('Add JDE table / view')}
         </button>
       ) : null}
       {onOpenDriftCheck ? (
-        <button type="button" mix={[railToolBtn, on('click', onOpenDriftCheck)]}>
+        <button
+          type="button"
+          title="Check read-only calls"
+          mix={[railToolBtn, on('click', onOpenDriftCheck)]}
+        >
           <Icon name="activity" size={14} color={color.textSecondary} />
-          {renderRailLabel('Verify bindings live')}
+          {renderRailLabel('Check read-only calls')}
         </button>
       ) : null}
-      <button type="button" mix={[railToolBtn, on('click', onOpenSnapshots)]}>
+      <button
+        type="button"
+        title="Saved snapshots"
+        mix={[railToolBtn, on('click', onOpenSnapshots)]}
+      >
         <Icon name="history" size={14} color={color.textSecondary} />
         {renderRailLabel('Saved snapshots')}
       </button>
       {onOpenCopilot ? (
-        <button type="button" mix={[railToolBtn, on('click', onOpenCopilot)]}>
+        <button type="button" title="AI Co-Pilot" mix={[railToolBtn, on('click', onOpenCopilot)]}>
           <Icon name="sparkles" size={14} color={color.brand} />
           {renderRailLabel('AI Co-Pilot')}
         </button>
@@ -268,11 +285,11 @@ function renderRailToolsFooter(props: StudioOutlineRailProps): RemixNode {
         </button>
         <button
           type="button"
-          title="Paste & preview AI patch"
+          title="Paste & preview AI changes"
           mix={[railChipBtn, on('click', onOpenPatchPreview)]}
         >
           <Icon name="code" size={12} />
-          <span>Apply patch</span>
+          <span>Paste AI changes</span>
         </button>
       </div>
     </div>
@@ -369,6 +386,8 @@ export function StudioOutlineRail(handle: Handle<StudioOutlineRailProps>) {
   }
 }
 
+const SHORT_WINDOW = '@media (max-height: 820px)'
+
 const rail = css({
   display: 'grid',
   gridTemplateRows: 'minmax(0, 1fr) auto',
@@ -399,7 +418,10 @@ const railFooter = css({
   background: color.surfaceSubtle,
   minWidth: 0,
   flexShrink: 0,
+  [SHORT_WINDOW]: { display: 'flex', '& > div': { display: 'none !important' } },
 })
+
+const railToolWide = css({ [SHORT_WINDOW]: { display: 'none' } })
 
 const railToolBtn = css({
   appearance: 'none',
@@ -422,6 +444,12 @@ const railToolBtn = css({
   transition: 'background-color 100ms ease',
   '&:hover': { background: color.surface },
   '&:focus-visible': { outline: `2px solid ${color.focus}` },
+  [SHORT_WINDOW]: {
+    width: 'auto',
+    padding: '7px',
+    // Only the icon shows; the label stays readable to assistive technology.
+    '& > span': { position: 'absolute', width: '1px', height: '1px', clipPath: 'inset(50%)' },
+  },
 })
 
 const aiToolRow = css({

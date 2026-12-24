@@ -528,7 +528,7 @@ function renderCopilotBody(options: {
               ]}
             >
               <span>{q}</span>
-              {options.needsKey ? <span mix={quickChipTag}>Copy prompt</span> : null}
+              {options.needsKey ? <span mix={quickChipTag}>Copy</span> : null}
             </button>
           ))}
         </div>
@@ -576,7 +576,7 @@ function renderKeylessHandoffCard(options: {
       <div mix={keylessText}>
         <strong mix={proposalTitle}>No API key? Use another AI tool</strong>
         <span mix={[muted, composerHint]}>
-          Copy the prompt into your AI tool, then paste the suggested changes here as JSON.
+          Copy the prompt into your AI tool, then paste the AI's reply here.
         </span>
       </div>
       <div mix={proposalActions}>
@@ -914,7 +914,7 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
   return () => (
     <DetailDrawer
       title="AI Co-Pilot"
-      subtitle="Suggest and check Stack changes with your AI tool"
+      subtitle="Suggest and check app changes"
       onClose={handle.props.onClose}
     >
       {renderCopilotDrawerContent({
@@ -1081,8 +1081,4 @@ const scopeStrip = css({
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '6px',
-  padding: '6px 8px',
-  borderRadius: '6px',
-  background: color.surfaceSubtle,
-  border: `1px solid ${color.border}`,
 })

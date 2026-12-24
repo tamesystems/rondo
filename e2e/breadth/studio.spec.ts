@@ -163,7 +163,7 @@ test('Studio drift negative control: a missing Stack offers no Verify bindings l
   try {
     const { app } = session
     await expect(app.getByText('App "missing-stack-drift" was not found')).toBeVisible()
-    await expect(app.getByRole('button', { name: 'Verify bindings live' })).toHaveCount(0)
+    await expect(app.getByRole('button', { name: 'Check read-only calls' })).toHaveCount(0)
   } finally {
     await closeStudio(session)
   }
@@ -322,7 +322,7 @@ test('Studio visual overlays open with primary actions and refusal paths', async
     await aiPrompt.getByRole('button', { name: 'Close', exact: true }).click()
 
     // Patch preview: invalid JSON cannot apply; a valid patch applies and closes.
-    await app.getByRole('button', { name: 'Apply patch' }).click()
+    await app.getByRole('button', { name: 'Paste AI changes' }).click()
     const patch = app.getByRole('dialog', { name: 'Paste & preview AI changes' })
     await expect(patch).toBeVisible()
     await expect(patch.getByRole('button', { name: 'Apply changes' })).toBeDisabled()
@@ -393,7 +393,7 @@ test('Studio drift check opens on a Stack with no read-only bindings and reports
     await expect(app.getByRole('heading', { name: 'New EnterpriseOne App' })).toBeVisible()
     await switchToDesign(session)
     await ensureOutlineOpen(app)
-    await app.getByRole('button', { name: 'Verify bindings live' }).click()
+    await app.getByRole('button', { name: 'Check read-only calls' }).click()
     const drift = app.getByRole('dialog', { name: /^Check read-only calls against/ })
     await expect(drift).toBeVisible()
     await expect(drift.getByText('No read-only calls to check')).toBeVisible()

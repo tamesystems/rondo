@@ -295,6 +295,8 @@ function blockTitleText(block: StackBlock): string | undefined {
   return undefined
 }
 
+const SPLIT_RATIO_LABELS = { equal: 'equal', wideLeft: 'wide left', wideRight: 'wide right' }
+
 function blockCountSuffix(block: StackBlock, label: string, counts: boolean): string {
   if (block.kind === 'tabs') {
     return `${label} (${block.tabs.length})`
@@ -303,7 +305,7 @@ function blockCountSuffix(block: StackBlock, label: string, counts: boolean): st
     return label
   }
   if (block.kind === 'split') {
-    return `${label} (${block.left.length}:${block.right.length})`
+    return `${label} · ${SPLIT_RATIO_LABELS[block.ratio ?? 'equal']}`
   }
   if (block.kind === 'form') {
     return `${label} (${block.fields.length})`

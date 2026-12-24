@@ -23,7 +23,7 @@ import {
 import { blockCatalogLabel } from './block-catalog.ts'
 
 export interface FlowEdge {
-  readonly kind: 'card' | 'drawer' | 'query' | 'mutation' | 'e1App'
+  readonly kind: 'card' | 'drawer' | 'query' | 'mutation' | 'e1App' | 'plc' | 'print'
   readonly triggerLabel: string
   readonly targetLabel: string
   readonly targetCardId?: string | undefined
@@ -32,7 +32,7 @@ export interface FlowEdge {
 }
 
 /** JD Edwards program and read-back table a write binding is known to touch. */
-function writeObjects(spec: StackSpec, key: string): string {
+export function writeObjects(spec: StackSpec, key: string): string {
   const binding = spec.orchestrations[key]
   if (binding?.mode !== 'mutation') {
     return ''
@@ -91,6 +91,46 @@ function pushSingleStepEdge(
   }
   if (step.type === 'openE1App') {
     out.push({ kind: 'e1App', triggerLabel, targetLabel: `E1 ${step.appId}`, selection })
+  }
+  pushWriteStepEdge(spec, step, triggerLabel, selection, out)
+}
+
+/** JD Edwards objects the steps of a transaction are known to write, each named once. */
+function transactionWrites(spec: StackSpec, transactionId: string): string {
+  const objects = (spec.transactions?.[transactionId]?.steps ?? []).flatMap((step) =>
+    'binding' in step ? writeObjects(spec, step.binding).split(' · ') : [],
+  )
+  return [...new Set(objects)].filter((name) => name !== '').join(' · ')
+}
+
+/** Edges for writes that are not a single orchestration call: transactions, PLC tags, ZPL labels. */
+function pushWriteStepEdge(
+  spec: StackSpec,
+  step: StackAction,
+  triggerLabel: string,
+  selection: StackSelection,
+  out: FlowEdge[],
+): void {
+  if (step.type === 'runTransaction') {
+    out.push({
+      kind: 'mutation',
+      triggerLabel,
+      targetLabel: spec.transactions?.[step.transactionId]?.label ?? step.transactionId,
+      writes: transactionWrites(spec, step.transactionId),
+      selection,
+    })
+    collectEdgesFromActions({
+      spec,
+      actions: step.onSuccess,
+      triggerLabel: `${triggerLabel} (on success)`,
+      selection,
+      out,
+    })
+  } else if (step.type === 'writeTag') {
+    const targetLabel = spec.tags?.[step.tag]?.label ?? step.tag
+    out.push({ kind: 'plc', triggerLabel, targetLabel, selection })
+  } else if (step.type === 'printLabel' && step.format === 'zpl') {
+    out.push({ kind: 'print', triggerLabel, targetLabel: step.label, selection })
   }
 }
 
@@ -238,6 +278,8 @@ const EDGE_BADGE_MAP: Record<
   query: { tone: 'neutral', icon: 'search', label: 'Read' },
   mutation: { tone: 'warning', icon: 'alert', label: 'Write' },
   e1App: { tone: 'success', icon: 'external', label: 'E1 App' },
+  plc: { tone: 'warning', icon: 'alert', label: 'PLC write' },
+  print: { tone: 'neutral', icon: 'file', label: 'ZPL' },
 }
 
 export interface FlowMapViewProps {
@@ -375,8 +417,9 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
   if (nodes.length < 2) {
     return null
   }
-  const colW = 210
-  const nodeW = 160
+  const clip = (text: string) => (text.length > 26 ? `${text.slice(0, 25)}…` : text)
+  const colW = 270
+  const nodeW = 220
   const nodeH = 44
   const padX = 24
   const topY = 54
@@ -410,6 +453,7 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
         role="img"
         aria-label="Card workflow transitions diagram"
         viewBox={`0 0 ${svgW} ${svgH}`}
+        style={{ minWidth: `${svgW}px` }}
         mix={svgMapEl}
       >
         <defs>
@@ -434,6 +478,7 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
           const d = `M ${x1} ${yAnchor} C ${x1} ${arcY}, ${x2} ${arcY}, ${x2} ${yAnchor}`
           return (
             <g key={`${tr.from}-${tr.to}-${idx}`} style={{ color: color.brand }}>
+              <title>{tr.label}</title>
               <path
                 d={d}
                 fill="none"
@@ -447,10 +492,10 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
                 y={forward ? arcY + 4 : arcY + 12}
                 text-anchor="middle"
                 fill="currentColor"
-                font-size="10"
+                font-size="12"
                 font-weight="600"
               >
-                {tr.label.slice(0, 18)}
+                {clip(tr.label)}
               </text>
             </g>
           )
@@ -459,6 +504,7 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
           const x = padX + node.index * colW
           return (
             <g key={node.card.id}>
+              <title>{node.card.title}</title>
               <rect
                 x={x}
                 y={topY}
@@ -474,10 +520,10 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
                 y={topY + 26}
                 text-anchor="middle"
                 fill={color.text}
-                font-size="11.5"
+                font-size="13"
                 font-weight="600"
               >
-                {`${node.index + 1}. ${node.card.title.slice(0, 18)}`}
+                {`${node.index + 1}. ${clip(node.card.title)}`}
               </text>
             </g>
           )
@@ -490,8 +536,7 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
 /** Interactive HyperCard-style card flow map showing cards, auto-load lookups, guards, and transitions. */
 export function renderFlowMapView(props: FlowMapViewProps): RemixNode {
   const nodes = extractCardFlowGraph(props.spec)
-  const navMode =
-    props.spec.meta.navigation === 'stepper' ? 'Guided wizard stepper' : 'Horizontal tabs'
+  const navMode = `Navigation: ${props.spec.meta.navigation ?? 'tabs'}`
   return (
     <div mix={flowStage} role="region" aria-label="Workflow flow map">
       <div mix={flowFrame}>
@@ -499,7 +544,7 @@ export function renderFlowMapView(props: FlowMapViewProps): RemixNode {
           <div mix={flowHeadingGroup}>
             <div mix={flowTitleRow}>
               <Icon name="flow" size={16} color={color.brand} />
-              <h2 mix={flowTitle}>Workflow Flow Map</h2>
+              <h2 mix={flowTitle}>Card flow</h2>
               <span mix={navPill}>{navMode}</span>
             </div>
             <p mix={[muted, flowSubtitle]}>
@@ -602,8 +647,7 @@ const svgMapWrap = css({
 const svgMapEl = css({
   display: 'block',
   width: '100%',
-  height: '132px',
-  minWidth: '460px',
+  height: '160px',
 })
 const flowGrid = css({
   display: 'grid',

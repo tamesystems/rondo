@@ -56,7 +56,16 @@ export interface CommandPaletteModalProps {
   readonly spec: StackSpec
   readonly onSelectTarget: (selection: StackSelection) => void
   readonly onRunAction: (actionId: NonNullable<PaletteCommand['actionId']>) => void
+  readonly onOpenImpact?: (() => void) | undefined
   readonly onClose: () => void
+}
+
+const IMPACT_ACTION: PaletteCommand = {
+  id: 'act:orchestrations-impact',
+  category: 'Action',
+  label: 'See what this app touches (Orchestrations → Impact)',
+  detail: 'Opens Orchestrations, where Impact lists every JD Edwards read and write',
+  icon: 'link',
 }
 
 function collectBlocksForPalette(
@@ -113,7 +122,7 @@ const STUDIO_QUICK_ACTIONS: readonly PaletteCommand[] = [
   {
     id: 'act:flow',
     category: 'Action',
-    label: 'Toggle workflow Flow Map',
+    label: 'Show card flow',
     detail: 'Visual card & drawer transitions',
     icon: 'flow',
     actionId: 'flowMap',
@@ -186,7 +195,7 @@ const STUDIO_QUICK_ACTIONS: readonly PaletteCommand[] = [
     id: 'act:impact',
     category: 'Action',
     label: 'Show what this app reads and writes',
-    detail: 'Open the Flow Map with every JD Edwards read and write',
+    detail: 'Open the card flow with every JD Edwards read and write',
     icon: 'flow',
     actionId: 'impact',
   },
@@ -273,14 +282,16 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
   const render = () => requestRender(handle)
 
   return () => {
-    const { spec, onSelectTarget, onRunAction, onClose } = handle.props
-    const allItems = collectCommandPaletteItems(spec)
+    const { spec, onSelectTarget, onRunAction, onOpenImpact, onClose } = handle.props
+    const allItems = [...(onOpenImpact ? [IMPACT_ACTION] : []), ...collectCommandPaletteItems(spec)]
     const groups = groupPaletteMatches(filterPaletteItems(allItems, query))
     const ordered = flattenListboxGroups(groups)
     const combo = controller.comboboxProps(ordered.length > 0, ordered.length)
 
     const activate = (item: PaletteCommand) => {
-      if (item.selection) {
+      if (item === IMPACT_ACTION) {
+        onOpenImpact?.()
+      } else if (item.selection) {
         onSelectTarget(item.selection)
       } else if (item.actionId) {
         onRunAction(item.actionId)

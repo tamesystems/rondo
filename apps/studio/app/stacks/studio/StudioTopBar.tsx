@@ -20,6 +20,7 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
+import { writeObjects } from './FlowMapView.tsx'
 import { buildQuickFixForFinding, humanizeFindingLocation } from './studio-helpers.ts'
 
 export function isApplePlatform(): boolean {
@@ -40,6 +41,8 @@ export interface StudioTopBarProps {
   readonly draftStatusLabel?: string | undefined
   readonly draftStatusTooltip?: string | undefined
   readonly connection?: EnterpriseUser | undefined
+  readonly aisConnected?: boolean | undefined
+  readonly focusMode?: boolean | undefined
   readonly canUndo: boolean
   readonly canRedo: boolean
   readonly historyPastLabels?: readonly string[] | undefined
@@ -335,6 +338,7 @@ function preflightSummary(props: StudioTopBarProps): {
   readonly tone: 'neutral' | 'warning' | 'danger'
   readonly icon: 'info' | 'alert' | 'x'
   readonly label: string
+  readonly writes?: string | undefined
 } {
   const { findings, spec } = props
   const errors = findings.filter((f) => f.severity === 'error').length
@@ -352,9 +356,15 @@ function preflightSummary(props: StudioTopBarProps): {
       label: `${findings.length} ${findings.length === 1 ? 'warning' : 'warnings'}`,
     }
   }
-  const writes = Object.values(spec?.orchestrations ?? {}).some((b) => b.mode === 'mutation')
-  const label = `Preflight: 0 issues${writes ? ' · Draft · writes JDE' : ''}`
-  return { tone: 'neutral', icon: 'info', label }
+  const writes = Object.entries(spec?.orchestrations ?? {}).filter(([, b]) => b.mode === 'mutation')
+  const objects = writes.flatMap(([key]) => (spec ? writeObjects(spec, key).split(' · ') : []))
+  const touched = [...new Set(objects)].filter((name) => name !== '').join(', ') || 'JDE'
+  return {
+    tone: 'neutral',
+    icon: 'info',
+    label: 'Preflight: 0 issues',
+    writes: writes.length > 0 ? `Draft · writes ${touched}` : undefined,
+  }
 }
 
 export function renderCardPills(
@@ -443,8 +453,19 @@ function renderHistoryControl(props: StudioTopBarProps): RemixNode {
   )
 }
 
+/** Names the E1 session, and says "Live" only while AIS is connected. Hidden in Focus mode. */
+function renderConnectionChip(props: StudioTopBarProps): RemixNode {
+  const user = props.connection
+  const live = props.aisConnected === true
+  const session = [live ? 'Live' : 'E1 session', user?.environment, user?.userId, user?.role]
+  const label = [...session, live ? undefined : 'sample data'].filter(Boolean).join(' · ')
+  return props.focusMode ? null : (
+    <StatusBadge tone={live ? 'info' : 'neutral'} icon="database" label={label} />
+  )
+}
+
 function renderDraftStatusPill(props: StudioTopBarProps): RemixNode {
-  if (!props.draftStatusLabel) {
+  if (!props.draftStatusLabel || props.focusMode) {
     return null
   }
   return (
@@ -493,13 +514,9 @@ function renderInspectorToggle(props: StudioTopBarProps, apple: boolean): RemixN
 function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
   const summary = preflightSummary(props)
   const apple = isApplePlatform()
-  const user = props.connection
-  const connection = user
-    ? ['Live', user.environment, user.userId, user.role].filter(Boolean).join(' · ')
-    : 'Sample data · not connected'
   return (
     <div mix={rightGroup}>
-      <StatusBadge tone={user ? 'info' : 'neutral'} icon="database" label={connection} />
+      {renderConnectionChip(props)}
       {renderDraftStatusPill(props)}
       {props.onOpenCommandPalette ? (
         <Tooltip
@@ -547,10 +564,13 @@ function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
           type="button"
           aria-expanded={props.preflightOpen}
           aria-haspopup="dialog"
-          aria-label={`Safety preflight: ${summary.label}`}
+          aria-label={`Safety preflight: ${[summary.label, summary.writes].filter(Boolean).join(' · ')}`}
           mix={[pillTrigger, on('click', () => props.onTogglePreflight())]}
         >
           <StatusBadge tone={summary.tone} icon={summary.icon} label={summary.label} />
+          {summary.writes ? (
+            <StatusBadge tone="warning" icon="alert" label={summary.writes} />
+          ) : null}
         </button>
         {props.preflightOpen
           ? renderPreflightPopover(
@@ -575,7 +595,7 @@ export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
   return () => {
     const props = handle.props
     return (
-      <div mix={bar}>
+      <div mix={[bar, props.focusMode ? barFocus : undefined]}>
         <div mix={leftGroup}>
           <button
             type="button"
@@ -679,6 +699,11 @@ const bar = css({
   borderBottom: `1px solid ${color.border}`,
 })
 
+const barFocus = css({
+  flexWrap: 'nowrap',
+  '& > div': { flexWrap: 'nowrap !important', flexShrink: 0 },
+})
+
 const leftGroup = css({
   flex: '1 1 auto',
   '& > button': { flexShrink: 0 },
@@ -696,6 +721,15 @@ const addMenu = css({
   color: color.brand,
   cursor: 'pointer',
   '@media (min-width: 1181px)': { display: 'none' },
+  '& > summary': {
+    listStyle: 'none',
+    padding: '4px 8px',
+    borderRadius: '999px',
+    fontWeight: 600,
+    whiteSpace: 'nowrap',
+    '&::-webkit-details-marker': { display: 'none' },
+    '&:hover': { background: color.brandTint },
+  },
 })
 const addMenuList = css({
   position: 'absolute',
@@ -910,6 +944,7 @@ const pillTrigger = css({
   background: 'transparent',
   display: 'inline-flex',
   alignItems: 'center',
+  gap: '4px',
   borderRadius: '999px',
   cursor: 'pointer',
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
