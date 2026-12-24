@@ -8,6 +8,7 @@ import {
   Icon,
   lightColor,
   LookupField,
+  muted,
   SegmentedControl,
   SelectField,
   StatusBadge,
@@ -53,11 +54,15 @@ import type { ActionButtonSpec, FormFieldSpec, StackBlock } from '../spec.ts'
 import {
   actionRow,
   fieldAddRow,
+  filterFormRow,
+  formActionRow,
   fullSpanField,
   handheldFieldWrap,
   quantityInputWrap,
   quantityRow,
   quantityStepGroup,
+  requiredField,
+  requiredHint,
   savedQueriesBar,
   savedQueriesLabel,
   savedQueriesRow,
@@ -223,12 +228,19 @@ function renderQuantityFieldControl(
           <Button
             size="sm"
             variant="secondary"
+            ariaLabel="Decrease quantity"
             disabled={decDisabled}
             onPress={() => adjust(-step)}
           >
             −
           </Button>
-          <Button size="sm" variant="secondary" disabled={incDisabled} onPress={() => adjust(step)}>
+          <Button
+            size="sm"
+            variant="secondary"
+            ariaLabel="Increase quantity"
+            disabled={incDisabled}
+            onPress={() => adjust(step)}
+          >
             +
           </Button>
         </div>
@@ -900,7 +912,10 @@ function renderRuntimeFieldNode(options: {
     })
   }
   return (
-    <div key={field.id} mix={isFullSpan ? fullSpanField : undefined}>
+    <div
+      key={field.id}
+      mix={[isFullSpan ? fullSpanField : undefined, field.required ? requiredField : undefined]}
+    >
       {control}
     </div>
   )
@@ -1091,7 +1106,46 @@ function renderSavedQueriesStrip(
   }
 }
 
-/** The form's buttons. A drawer pins this row in its footer and renders the form with `'body'`. */
+/** True on a touch viewport while a button is held disabled and a visible required field is empty. */
+function needsRequiredHint(
+  block: Extract<StackBlock, { kind: 'form' }>,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): boolean {
+  const touch = callbacks.viewport === 'handheld' || callbacks.viewport === 'hmi'
+  if (!touch || callbacks.editor !== undefined) {
+    return false
+  }
+  const held = block.actions.some(
+    (button) => button.disabled !== undefined && evaluatePredicate(button.disabled, ctx),
+  )
+  return (
+    held &&
+    block.fields.some(
+      (field) =>
+        field.required === true &&
+        (field.visible === undefined || evaluatePredicate(field.visible, ctx)) &&
+        formatDisplayValue(readPath(ctx.state, field.stateKey)).trim() === '',
+    )
+  )
+}
+
+/** A form that only reads and whose fields fit one row is a filter bar: fields and buttons share a line. */
+function isFilterForm(
+  block: Extract<StackBlock, { kind: 'form' }>,
+  callbacks: BlockCallbacks,
+): boolean {
+  return (
+    callbacks.editor === undefined &&
+    callbacks.footerFormId !== block.id &&
+    block.fields.length > 0 &&
+    block.fields.length <= (block.columns ?? 1) &&
+    findPrimaryLookupButton(block) !== undefined &&
+    block.actions.every((button) => callbacks.isWrite?.(button.actions) === false)
+  )
+}
+
+/** The form's buttons. A drawer pins this row in its footer through `callbacks.footerFormId`. */
 export function renderFormActionRow(
   block: Extract<StackBlock, { kind: 'form' }>,
   ctx: EvalContext,
@@ -1100,7 +1154,7 @@ export function renderFormActionRow(
 ): RemixNode {
   const editor = callbacks.editor
   return (
-    <div mix={actionRow}>
+    <div mix={[actionRow, formActionRow]}>
       {block.actions.map((button) =>
         renderActionButton(
           block.id,
@@ -1126,6 +1180,9 @@ export function renderFormActionRow(
           </Button>
         </span>
       ) : null}
+      {needsRequiredHint(block, ctx, callbacks) ? (
+        <p mix={[muted, requiredHint]}>Fill in every field marked * to continue</p>
+      ) : null}
     </div>
   )
 }
@@ -1134,13 +1191,12 @@ export function renderFormBlock(
   block: Extract<StackBlock, { kind: 'form' }>,
   ctx: EvalContext,
   callbacks: BlockCallbacks,
-  part: 'all' | 'body' = 'all',
 ): RemixNode {
   const editor = callbacks.editor
   const formErrors = editor === undefined ? (callbacks.formErrors ?? []) : []
   const savedQueries = renderSavedQueriesStrip(block, ctx, callbacks)
   return (
-    <div key={block.id} mix={stackGap}>
+    <div key={block.id} mix={isFilterForm(block, callbacks) ? filterFormRow : stackGap}>
       {savedQueries.topStrip}
       {formErrors.length > 0 ? (
         <Banner
@@ -1163,7 +1219,7 @@ export function renderFormBlock(
           </Button>
         </div>
       ) : null}
-      {part === 'body'
+      {callbacks.footerFormId === block.id
         ? savedQueries.inlineSaveTrigger
         : renderFormActionRow(block, ctx, callbacks, savedQueries.inlineSaveTrigger)}
     </div>

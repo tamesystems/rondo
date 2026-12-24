@@ -58,6 +58,33 @@ describe('runJdeSetupHealthCheck without an AIS connection', () => {
     expect(byId.get('mediaObjects')?.status).toBe('unavailable')
   })
 
+  it('says "Not run" for every skipped check instead of failure wording', async () => {
+    const disconnected = await runJdeSetupHealthCheck({
+      user: { userId: 'ATLAS_BA', environment: 'JDV920' },
+      client: { invoke: async () => ({}) },
+    })
+    expect(disconnected.checks.map((check) => check.detail)).toEqual([
+      'Not run',
+      'Not run',
+      'Not run',
+      'Not run',
+      'Not run',
+    ])
+
+    const partial = await runJdeSetupHealthCheck({
+      user: { userId: 'ATLAS_BA', environment: 'JDV920' },
+      client: {
+        invoke: async () => ({}),
+        capabilities: async () => ({ capabilities: ['orchestrator'] }),
+        discover: async () => [discovered('E1STACKS_ORCH_USERROLES')],
+      },
+    })
+    for (const check of partial.checks) {
+      expect(check.detail === 'Not run', check.id).toBe(check.status === 'unavailable')
+      expect(check.detail, check.id).not.toContain('cannot')
+    }
+  })
+
   it('gives a failed check a fix line and blocks the report', async () => {
     const e1: EnterpriseOne = {
       user: { userId: 'ATLAS_BA', environment: 'JDV920' },

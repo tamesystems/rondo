@@ -4,10 +4,18 @@ import { page, userEvent } from 'vite-plus/test/browser'
 
 import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
-import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
+import { browseResponse, createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import { Button, color } from '@tamesystems/rondo-ui'
 
-import { StackRenderer, type StackBlock, type StackRuntimeEnv, type StackSpec } from './index.ts'
+import {
+  HELD_ORDERS_STACK,
+  LINE_STAGING_STACK,
+  LOT_TRANSFER_STACK,
+  StackRenderer,
+  type StackBlock,
+  type StackRuntimeEnv,
+  type StackSpec,
+} from './index.ts'
 import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function nextFrames(count = 2): Promise<void> {
@@ -504,7 +512,7 @@ describe('StackRenderer layout, tabs, confirmation dialog, and reconcile banner 
     const checkBtn = findButton(bannerSection, 'Check JD Edwards')
     const confirmedBtn = findButton(bannerSection, 'Confirmed in JD Edwards — continue')
     const absentBtn = findButton(bannerSection, 'Not posted in JD Edwards — allow retry')
-    const copyBtn = findButton(bannerSection, 'Copy support bundle')
+    const copyBtn = findButton(bannerSection, 'Copy details for support')
 
     expectInsideViewport(checkbox.getBoundingClientRect(), 'reconcile checkbox narrow')
     expectInsideViewport(checkBtn.getBoundingClientRect(), 'reconcile check button narrow')
@@ -512,7 +520,7 @@ describe('StackRenderer layout, tabs, confirmation dialog, and reconcile banner 
     expectInsideViewport(absentBtn.getBoundingClientRect(), 'reconcile absent button narrow')
     expectInsideViewport(copyBtn.getBoundingClientRect(), 'reconcile copy button narrow')
 
-    // Before attestation, verdict buttons are disabled; keyboard Tab navigates checkbox -> Check JD Edwards -> Copy support bundle.
+    // Before attestation, verdict buttons are disabled; keyboard Tab navigates checkbox -> Check JD Edwards -> Copy details for support.
     expect(confirmedBtn.disabled).toBe(true)
     expect(absentBtn.disabled).toBe(true)
 
@@ -792,7 +800,7 @@ describe('Wave UI-3b: reconcile visibility, confirm facts, and density in real C
     const confirmedBtn = findButton(banner, 'Confirmed in JD Edwards — continue')
     const absentBtn = findButton(banner, 'Not posted in JD Edwards — allow retry')
     expect(absentBtn.disabled).toBe(true)
-    expect(text).toContain('Tick the box above to enable')
+    expect(text).toContain('Tick the box above to enable confirmation buttons')
 
     await userEvent.click(checkbox)
     await nextFrames(2)
@@ -1081,7 +1089,7 @@ describe('Wave R2-3a: 390px handheld layout, recovery clarity and drawer footer 
     await userEvent.click(findButton(root, 'Reload Orders'))
     await waitUntil(() => root.textContent?.includes('is not available in JDV920') === true)
     await nextFrames(2)
-    for (const label of ['Connect AIS', 'Copy support bundle', 'Dismiss']) {
+    for (const label of ['Connect AIS', 'Copy details for support', 'Dismiss']) {
       expectInsideViewport(findButton(root, label).getBoundingClientRect(), `notice ${label}`)
     }
     expectNoHorizontalOverflow(root, 'handheld notice')
@@ -1130,7 +1138,7 @@ describe('Wave R2-3a: 390px handheld layout, recovery clarity and drawer footer 
     // One sentence from the classifier, then the inputs, then the single "Check EnterpriseOne" instruction.
     // A select-backed input shows its option label; an input with no single field shows a readable key.
     expect(text).toContain(
-      'JD Edwards replied without confirming the update (Branch / Plant: M30, Order Number: WO-1042, Priority: High — expedite, Reason code: M30). Check EnterpriseOne to confirm whether this write completed before sending another update.',
+      'JD Edwards replied without confirming the update (Branch / Plant: M30, Order Number: WO-1042, Priority: High — expedite, Reason code: M30). Check EnterpriseOne to confirm whether this update completed before sending another.',
     )
     expect(text).not.toContain('explicit confirmation evidence')
     expect(text.split('Check EnterpriseOne')).toHaveLength(2)
@@ -1139,7 +1147,7 @@ describe('Wave R2-3a: 390px handheld layout, recovery clarity and drawer footer 
     const checkbox = banner.querySelector<HTMLInputElement>('input[type="checkbox"]')!
     const attestRow = checkbox.closest('label')!.parentElement!
     const hint = Array.from(attestRow.querySelectorAll('span')).find(
-      (el) => el.textContent === 'Tick the box above to enable',
+      (el) => el.textContent === 'Tick the box above to enable confirmation buttons',
     )!
     expect(hint).not.toBeUndefined()
     expect(hint.getBoundingClientRect().top).toBeGreaterThanOrEqual(
@@ -1225,5 +1233,195 @@ describe('Wave R2-3a: 390px handheld layout, recovery clarity and drawer footer 
     await userEvent.click(release)
     await nextFrames(2)
     expect(mounted.host.querySelector('dialog')?.textContent).toContain('Release work order?')
+  })
+})
+
+function makeTabbedDrawerSpec(): StackSpec {
+  const base = makeUi3bStackSpec()
+  const [workbench, notes, detail] = base.cards
+  return {
+    ...base,
+    cards: [
+      workbench!,
+      notes!,
+      {
+        ...detail!,
+        blocks: [
+          {
+            kind: 'tabs',
+            id: 'detail-tabs',
+            tabs: [
+              { key: 'release', label: 'Release', blocks: detail!.blocks },
+              {
+                key: 'history',
+                label: 'History',
+                blocks: [
+                  {
+                    kind: 'facts',
+                    id: 'detail-history',
+                    items: [{ label: 'Last released', value: 'WO-1001' }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+}
+
+function fontPx(el: Element): number {
+  return Number.parseFloat(getComputedStyle(el).fontSize)
+}
+
+const REQUIRED_HINT = 'Fill in every field marked * to continue'
+
+describe('Wave R3-2b: drawer tab footer, touch form targets, inline filters and sample touches in real Chromium', () => {
+  it('pins the active tab trailing form actions in the drawer footer and drops the footer on a tab without a form', async () => {
+    await page.viewport(1280, 800)
+    const mounted = mountStack({ spec: makeTabbedDrawerSpec(), viewport: 'desktop' })
+    await nextFrames(2)
+    await userEvent.click(findButton(mounted.host, 'Open detail'))
+    await nextFrames(2)
+    const drawer = mounted.host.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Order Detail"]',
+    )!
+
+    const footer = drawer.querySelector('footer')!
+    expect(footer).not.toBeNull()
+    const release = findButton(drawer, 'Release from detail')
+    expect(footer.contains(release)).toBe(true)
+    expect(
+      Array.from(drawer.querySelectorAll('button')).filter((button) =>
+        button.textContent?.includes('Release from detail'),
+      ),
+    ).toHaveLength(1)
+    // The field stays in the tab panel, above a footer pinned to the drawer's bottom edge.
+    const field = drawer.querySelector<HTMLInputElement>('[role="tabpanel"] input')!
+    expect(field.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      footer.getBoundingClientRect().top,
+    )
+    expect(footer.getBoundingClientRect().bottom).toBe(drawer.getBoundingClientRect().bottom)
+
+    // A tab that does not end in a form has nothing to pin.
+    await userEvent.click(
+      Array.from(drawer.querySelectorAll<HTMLElement>('[role="tab"]')).find(
+        (tab) => tab.textContent === 'History',
+      )!,
+    )
+    await nextFrames(2)
+    expect(drawer.textContent).toContain('Last released')
+    expect(drawer.querySelector('footer')).toBeNull()
+    expect(drawer.textContent).not.toContain('Release from detail')
+  })
+
+  it('stretches the handheld primary button, sizes and names quantity steppers, and marks required fields', async () => {
+    await page.viewport(390, 844)
+    const mounted = mountStack({ spec: LOT_TRANSFER_STACK, viewport: 'handheld' })
+    await nextFrames(2)
+
+    const post = findButton(mounted.host, 'Post transfer')
+    expect(post.disabled).toBe(true)
+    expect(post.getBoundingClientRect().width).toBeCloseTo(post.parentElement!.clientWidth, 0)
+
+    for (const name of ['Decrease quantity', 'Increase quantity']) {
+      const stepper = mounted.host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!
+      expect(stepper, name).not.toBeNull()
+      expect(stepper.getBoundingClientRect().width, name).toBeGreaterThanOrEqual(TOUCH_TARGET_PX)
+      expect(stepper.getBoundingClientRect().height, name).toBeGreaterThanOrEqual(TOUCH_TARGET_PX)
+    }
+
+    const lotLabel = mounted.host.querySelector<HTMLElement>('label[for="lot"]')!
+    expect(getComputedStyle(lotLabel, '::after').content).toContain('*')
+    expect(post.parentElement!.textContent).toContain(REQUIRED_HINT)
+    expectNoHorizontalOverflow(mounted.host, 'handheld lot transfer')
+  })
+
+  it('gives the HMI form 52px steppers, 16px body text, one line status and a hint that clears once required fields are filled', async () => {
+    await page.viewport(1000, 760)
+    const mounted = mountStack({ spec: LINE_STAGING_STACK, viewport: 'hmi' })
+    await nextFrames(2)
+
+    // The live tag strip is the only place the line status shows.
+    expect(mounted.host.querySelector('[data-hmi-tag="lineStatus"]')).not.toBeNull()
+    expect(mounted.host.textContent?.match(/Line status/g)).toHaveLength(1)
+
+    const post = findButton(mounted.host, 'Post transfer')
+    const row = post.parentElement!
+    expect(post.getBoundingClientRect().width).toBeCloseTo(row.clientWidth, 0)
+    for (const name of ['Decrease quantity', 'Increase quantity']) {
+      const stepper = mounted.host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!
+      expect(stepper, name).not.toBeNull()
+      expect(stepper.getBoundingClientRect().width, name).toBeGreaterThanOrEqual(52)
+    }
+
+    const form = row.parentElement!
+    const hint = Array.from(row.querySelectorAll('p')).find(
+      (el) => el.textContent === REQUIRED_HINT,
+    )!
+    expect(hint).not.toBeUndefined()
+    for (const el of [...form.querySelectorAll('label, input, button'), hint]) {
+      expect(fontPx(el), el.textContent || el.id).toBeGreaterThanOrEqual(16)
+    }
+    expect(
+      getComputedStyle(form.querySelector('label[for="quantity"]')!, '::after').content,
+    ).toContain('*')
+
+    for (const [id, value] of [
+      ['lot', 'LOT-7'],
+      ['item', '220-BIKE-FRAME'],
+      ['from', 'A-01-04'],
+      ['quantity', '4'],
+    ] as const) {
+      await userEvent.fill(form.querySelector<HTMLInputElement>(`#${id}`)!, value)
+    }
+    await nextFrames(2)
+    expect(findButton(mounted.host, 'Post transfer').disabled).toBe(false)
+    expect(mounted.host.textContent).not.toContain(REQUIRED_HINT)
+  })
+
+  it('lays the held orders filter fields and buttons on one row at 1000x760 and stacks them without overflow at 480px', async () => {
+    await page.viewport(1000, 760)
+    const { client } = createFakeOrchestrationClient(() =>
+      browseResponse('fs_DATABROWSE_F4201', [
+        { F4201_DOCO: '240118', F4201_DCTO: 'SO', F4201_HOLD: 'C1', F4201_OTOT: '14850.00' },
+      ]),
+    )
+    const mounted = mountStack({
+      spec: HELD_ORDERS_STACK,
+      viewport: 'desktop',
+      enterpriseOne: { user: { userId: 'OP_FILTER', environment: 'JDV920' }, client },
+    })
+    await waitUntil(() => mounted.host.textContent?.includes('240118') === true)
+
+    const holdCode = mounted.host.querySelector<HTMLElement>('#hold-code')!
+    const load = findButton(mounted.host, 'Load held orders')
+    expect(load.getBoundingClientRect().top).toBeLessThan(holdCode.getBoundingClientRect().bottom)
+    expect(load.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+      holdCode.getBoundingClientRect().right,
+    )
+    expect(
+      Math.abs(load.getBoundingClientRect().bottom - holdCode.getBoundingClientRect().bottom),
+    ).toBeLessThanOrEqual(2)
+    const filterForm = load.parentElement!.parentElement!
+    expect(filterForm.contains(holdCode)).toBe(true)
+    expectNoHorizontalOverflow(filterForm, 'held orders filter 1000')
+
+    await page.viewport(480, 800)
+    await nextFrames(2)
+    expect(load.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      holdCode.getBoundingClientRect().bottom,
+    )
+    expectNoHorizontalOverflow(filterForm, 'held orders filter 480')
+  })
+
+  it('declares the JDE program and table each sample transfer writes', () => {
+    for (const spec of [LOT_TRANSFER_STACK, LINE_STAGING_STACK]) {
+      expect(spec.orchestrations?.['postTransfer']?.touches, spec.meta.id).toEqual({
+        program: 'P4113',
+        writes: ['F4111'],
+      })
+    }
   })
 })

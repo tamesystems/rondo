@@ -34,6 +34,8 @@ function errorText(caught: unknown): string {
   return caught instanceof Error ? caught.message : String(caught)
 }
 
+/** A check that was skipped has not failed: its detail says so, and its fix says what to do. */
+const NOT_RUN = 'Not run'
 const CONNECT_FIX = 'Connect to JDE with your AIS server address, then re-run the checks.'
 const CNC_FIX =
   'Ask your CNC administrator to check the AIS server address, TLS certificate and CORS.'
@@ -44,7 +46,7 @@ async function probeCapabilities(e1: EnterpriseOne): Promise<JdeHealthCheckItem>
       id: 'capabilities',
       label: 'AIS Capabilities (/capabilities.ais)',
       status: 'unavailable',
-      detail: 'This connection cannot read /capabilities.ais.',
+      detail: NOT_RUN,
       fix: CONNECT_FIX,
     }
   }
@@ -78,7 +80,7 @@ async function probeDiscovery(e1: EnterpriseOne): Promise<{
         id: 'discover',
         label: 'Orchestration Discovery (/discover.ais)',
         status: 'unavailable',
-        detail: 'This connection cannot list orchestrations; enter orchestration names by hand.',
+        detail: NOT_RUN,
         fix: CONNECT_FIX,
       },
     }
@@ -124,7 +126,7 @@ function evaluateModeACatalog(
         id: 'catalog',
         label: 'Rondo Player catalog orchestrations',
         status: 'unavailable',
-        detail: 'The catalog check reads the orchestration discovery list, which did not load.',
+        detail: NOT_RUN,
         fix: 'Get orchestration discovery passing first, then re-run the checks.',
       },
     }
@@ -160,7 +162,7 @@ async function probeDataBrowse(e1: EnterpriseOne): Promise<JdeHealthCheckItem> {
       id: 'databrowse',
       label: 'Table reads and UDCs (F0005)',
       status: 'unavailable',
-      detail: 'This connection cannot call the AIS data service.',
+      detail: NOT_RUN,
       fix: CONNECT_FIX,
     }
   }
@@ -189,7 +191,7 @@ async function probeMediaObjects(e1: EnterpriseOne): Promise<JdeHealthCheckItem>
       id: 'mediaObjects',
       label: 'Native Media Objects (F00165)',
       status: 'unavailable',
-      detail: 'This connection cannot call the AIS media object service.',
+      detail: NOT_RUN,
       fix: CONNECT_FIX,
     }
   }

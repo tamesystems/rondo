@@ -532,7 +532,7 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
         'Check JD Edwards',
         'Confirmed in JD Edwards — continue',
         'Not posted in JD Edwards — allow retry',
-        'Copy support bundle',
+        'Copy details for support',
       ])
 
     // Explicit verdict buttons must start DISABLED until checkbox checked or conclusive Check JDE completes
@@ -564,7 +564,7 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
     expect(host.textContent).toContain(
       'Review unconfirmed Release Order before running Release Order',
     )
-    expect(host.textContent?.match(/Copy support bundle/g)).toHaveLength(1)
+    expect(host.textContent?.match(/Copy details for support/g)).toHaveLength(1)
 
     root.dispose()
     host.remove()

@@ -21,6 +21,30 @@ export const actionRow = css({
   gap: '8px',
   alignItems: 'center',
 })
+const TOUCH_VIEWPORT = ':is([data-e1-viewport="handheld"], [data-e1-viewport="hmi"])'
+/** A form's button row. On a touch viewport every button takes a full row and the hint reads at body size. */
+export const formActionRow = css({
+  [`${TOUCH_VIEWPORT} & > button`]: { flex: '1 1 100%' },
+})
+export const requiredHint = css({ flex: '1 1 100%', margin: 0, fontSize: density.bodyFontSize })
+/** A required field carries an asterisk after its label on a touch viewport. */
+export const requiredField = css({
+  [`${TOUCH_VIEWPORT} & label[for]::after`]: { content: '" *"', color: color.dangerText },
+})
+/**
+ * A read-only filter form: its one row of fields and its buttons share a line, and the buttons
+ * wrap below when they do not fit. The fields sit just before the button row, which comes last.
+ */
+export const filterFormRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'end',
+  gap: '12px',
+  minWidth: 0,
+  '& > *': { flex: '1 1 100%', minWidth: 0 },
+  '& > :nth-last-child(2)': { flex: '1 1 320px' },
+  '& > :last-child': { flex: '0 1 auto' },
+})
 export const tableTopBar = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -1484,7 +1508,17 @@ export const quantityRow = css({
   alignItems: 'end',
 })
 export const quantityInputWrap = css({ minWidth: 0 })
-export const quantityStepGroup = css({ display: 'flex', gap: '4px', paddingBottom: '2px' })
+export const quantityStepGroup = css({
+  display: 'flex',
+  gap: '4px',
+  paddingBottom: '2px',
+  // Touch steppers are at least square: 44px on a handheld, 52px on an HMI panel.
+  '[data-e1-viewport="handheld"] & button': { minWidth: density.controlHeightSmall },
+  '[data-e1-viewport="hmi"] & button': {
+    minWidth: density.controlHeight,
+    minHeight: density.controlHeight,
+  },
+})
 export const scanRow = css({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr) auto',

@@ -33,10 +33,14 @@ import {
   makePreviewRows,
   type CanvasDataScenario,
 } from './blocks/block-types.ts'
-import { renderFormActionRow, renderFormBlock } from './blocks/FormBlock.tsx'
+import { renderFormActionRow } from './blocks/FormBlock.tsx'
 import { classifyActionEffect } from './action-descriptors.ts'
 import { collectBlocksInTree } from './block-descriptors.ts'
-import { isAttachmentLoadErrorNotice, toRowRecords } from './block-viewmodels.ts'
+import {
+  isAttachmentLoadErrorNotice,
+  resolveTabsBlockViewModel,
+  toRowRecords,
+} from './block-viewmodels.ts'
 import {
   bulkLedgerTokenOf,
   defaultStackRuntimeEnv,
@@ -1074,7 +1078,7 @@ function formatReconcileDetailGuidance(
   }
   return message.includes('Check EnterpriseOne')
     ? ''
-    : 'Check EnterpriseOne to confirm whether this write completed before sending another update.'
+    : 'Check EnterpriseOne to confirm whether this update completed before sending another.'
 }
 
 /**
@@ -1221,7 +1225,7 @@ function renderCopySupportBundle(onCopy: () => void): RemixNode {
   return (
     <Button size="sm" variant="ghost" onPress={onCopy}>
       <Icon name="copy" size={13} />
-      Copy support bundle
+      Copy details for support
     </Button>
   )
 }
@@ -1265,7 +1269,9 @@ function renderPendingReconcileBanner(options: {
             label={attestLabel}
             onChange={(checked) => onToggleAttested(checked)}
           />
-          {attested ? null : <span mix={[muted, attestHint]}>Tick the box above to enable</span>}
+          {attested ? null : (
+            <span mix={[muted, attestHint]}>Tick the box above to enable confirmation buttons</span>
+          )}
         </div>
       ) : null}
       <div mix={summaryActions}>
@@ -1706,7 +1712,7 @@ function renderActivityDrawer(options: {
           </Button>
           <Button size="sm" variant="secondary" onPress={options.onCopySupportBundle}>
             <Icon name="file" size={14} />
-            Copy support bundle
+            Copy details for support
           </Button>
           <Button
             size="sm"
@@ -2050,9 +2056,19 @@ function submitEmailDraft(
     })
 }
 
-/** A drawer that ends in a form pins that form's buttons in its footer, clear of the scrolling body. */
-function drawerFooterForm(card: StackCard | undefined, ctx: EvalContext) {
-  const last = card?.blocks.at(-1)
+/**
+ * A drawer that ends in a form, directly or as the last block of its trailing tabs block's active
+ * tab, pins that form's buttons in its footer, clear of the scrolling body.
+ */
+function drawerFooterForm(
+  card: StackCard | undefined,
+  ctx: EvalContext,
+  activeTabs: Readonly<Record<string, string>>,
+) {
+  let last = card?.blocks.at(-1)
+  while (last?.kind === 'tabs' && isVisible(last, ctx)) {
+    last = resolveTabsBlockViewModel(last, ctx, activeTabs[last.id]).activePane?.blocks.at(-1)
+  }
   return last?.kind === 'form' && last.actions.length > 0 && isVisible(last, ctx) ? last : undefined
 }
 
@@ -2073,19 +2089,22 @@ function renderRuntimeOverlays(options: {
     snap.drawerCardId !== undefined && snap.pendingReconcile === undefined
       ? spec.cards.find((c) => c.id === snap.drawerCardId)
       : undefined
-  const drawerCallbacks = createBlockCallbacks(
-    session,
-    spec,
-    drawerCard?.id ?? '',
-    undefined,
-    snap.busy,
-    undefined,
-    undefined,
-    viewport,
-    resolveJdeLocalePreferences(ctx.user),
-    createStackTranslator(spec, ctx.user.locale),
-  )
-  const footerForm = drawerFooterForm(drawerCard, ctx)
+  const footerForm = drawerFooterForm(drawerCard, ctx, session.activeScope.activeTabs)
+  const drawerCallbacks = {
+    ...createBlockCallbacks(
+      session,
+      spec,
+      drawerCard?.id ?? '',
+      undefined,
+      snap.busy,
+      undefined,
+      undefined,
+      viewport,
+      resolveJdeLocalePreferences(ctx.user),
+      createStackTranslator(spec, ctx.user.locale),
+    ),
+    footerFormId: footerForm?.id,
+  }
   return (
     <>
       {drawerCard !== undefined ? (
@@ -2105,11 +2124,7 @@ function renderRuntimeOverlays(options: {
           onClose={() => session.closeDrawer()}
           footer={footerForm ? renderFormActionRow(footerForm, ctx, drawerCallbacks) : undefined}
         >
-          {drawerCard.blocks.map((block) =>
-            block === footerForm
-              ? renderFormBlock(block, ctx, drawerCallbacks, 'body')
-              : renderStackBlock(block, ctx, drawerCallbacks),
-          )}
+          {drawerCard.blocks.map((block) => renderStackBlock(block, ctx, drawerCallbacks))}
         </DetailDrawer>
       ) : null}
       {renderActivityDrawer({
@@ -2930,7 +2945,7 @@ function renderEditorScenarioBanner(scenario: CanvasDataScenario | undefined): R
       <Banner
         tone="danger"
         headline="Previewing JDE error reply scenario"
-        guidance="EnterpriseOne returned a business rule or service error. Operators see a translated summary, raw detail toggle, and Copy support bundle."
+        guidance="EnterpriseOne returned a business rule or service error. Operators see a translated summary, raw detail toggle, and Copy details for support."
       />
     )
   }
@@ -3174,6 +3189,11 @@ const rendererRoot = css({
   // Handheld touch targets: controls that ignore the density tokens still reach 44px.
   '&[data-e1-viewport="handheld"] :is(button, select, input:not([type="checkbox"], [type="radio"]))':
     { minHeight: density.controlHeightSmall },
+  // An HMI panel is read at arm's length: labels, hints and controls match the 16px body size.
+  // Each css() class has its own cascade layer, so only `!important` overrides what they set.
+  '&[data-e1-viewport="hmi"] :is(label, p, input, select, textarea, button)': {
+    fontSize: `${density.bodyFontSize} !important`,
+  },
 })
 const hmiTagStrip = css({
   display: 'flex',
@@ -3205,7 +3225,7 @@ const hmiTagValue = css({
   fontVariantNumeric: 'tabular-nums',
 })
 const noticeStack = css({ display: 'grid', gap: '4px' })
-const supportRow = css({ display: 'flex', justifyContent: 'flex-end' })
+const supportRow = css({ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end' })
 const chromeTopRow = css({
   display: 'flex',
   flexWrap: 'wrap',

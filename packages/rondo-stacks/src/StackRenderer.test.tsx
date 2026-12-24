@@ -7,6 +7,8 @@ import { browseResponse, createFakeOrchestrationClient } from '@tamesystems/rond
 import {
   buildSessionExecutionEnvelope,
   HELD_ORDERS_STACK,
+  LINE_STAGING_STACK,
+  LOT_TRANSFER_STACK,
   StackRenderer,
   StackSession,
   type StackSpec,
@@ -1331,6 +1333,84 @@ describe('StackRenderer', () => {
     expect(container.textContent).toContain(
       'Confirm "Release order hold" in P4210 before continuing',
     )
+    root.dispose()
+  })
+})
+
+describe('StackRenderer recovery copy and sample apps (Wave R3-2b)', () => {
+  it('words the unconfirmed-update banner plainly and names what its checkbox enables', async () => {
+    const { client } = createFakeOrchestrationClient((call) => {
+      if (call.orchestration === 'DEMO_ORCH_HELD_ORDERS_GET') {
+        return browseResponse('fs_DATABROWSE_F4201', [{ F4201_DOCO: '240118', F4201_DCTO: 'SO' }])
+      }
+      return call.orchestration === 'DEMO_ORCH_RELEASE_HOLD' ? { message: 'Timeout from AIS' } : {}
+    })
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        effectMode="live"
+        spec={HELD_ORDERS_STACK}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
+        enterpriseOne={{ client, user: { userId: 'JDOE', environment: 'JDV920' } }}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Review')
+    root.flush()
+    const select = container.querySelector<HTMLSelectElement>('#release-reason')!
+    select.value = 'CREDIT_APPROVED'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    root.flush()
+    clickButton(container, 'Release order hold')
+    root.flush()
+    clickButton(container, 'Release hold')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+
+    const banner = container.querySelector('section[aria-label="Reconcile unconfirmed update"]')!
+    const text = banner.textContent ?? ''
+    expect(text).toContain(
+      'Check EnterpriseOne to confirm whether this update completed before sending another.',
+    )
+    expect(text).not.toContain('this write')
+    expect(text).toContain('Tick the box above to enable confirmation buttons')
+    expect([...banner.querySelectorAll('button')].at(-1)?.textContent?.trim()).toBe(
+      'Copy details for support',
+    )
+    expect(container.textContent).not.toContain('support bundle')
+    root.dispose()
+  })
+
+  it('shows the line status once on the HMI sample and declares what both transfer samples write', () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const { client } = createFakeOrchestrationClient(() => ({}))
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        effectMode="live"
+        spec={LINE_STAGING_STACK}
+        viewport="hmi"
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
+        enterpriseOne={{ client, user: { userId: 'JDOE', environment: 'JDV920' } }}
+      />,
+    )
+    root.flush()
+    expect(container.querySelector('[data-hmi-tag="lineStatus"]')?.textContent).toContain(
+      'Line status',
+    )
+    expect(container.textContent?.match(/Line status/g)).toHaveLength(1)
+    for (const spec of [LOT_TRANSFER_STACK, LINE_STAGING_STACK]) {
+      expect(spec.orchestrations?.['postTransfer']?.touches, spec.meta.id).toEqual({
+        program: 'P4113',
+        writes: ['F4111'],
+      })
+    }
     root.dispose()
   })
 })

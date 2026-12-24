@@ -86,6 +86,8 @@ export interface BlockCallbacks {
   /** True when these actions would send a write the session refuses until a pending reconcile resolves. */
   readonly isWriteLocked?: ((actions: readonly StackAction[]) => boolean) | undefined
   readonly cardId: string
+  /** The form whose buttons a drawer pins in its footer; that form renders without its button row. */
+  readonly footerFormId?: string | undefined
   readonly specId?: string | undefined
   readonly approvals?: Readonly<Record<string, ApprovalPolicySpec>> | undefined
   readonly viewport?: 'desktop' | 'handheld' | 'hmi' | undefined

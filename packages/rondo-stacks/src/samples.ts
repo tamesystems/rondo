@@ -89,7 +89,7 @@ export const HELD_ORDERS_STACK: StackSpec = {
                   kind: 'text',
                   label: 'Branch / Plant',
                   stateKey: 'branchPlant',
-                  hint: 'Leave blank for all branches, or enter one such as 30.',
+                  placeholder: 'All branches',
                 },
                 {
                   id: 'hold-code',
@@ -389,6 +389,7 @@ export const LOT_TRANSFER_STACK: StackSpec = {
       label: 'Post transfer',
       mode: 'mutation',
       inputFormat: 'inputs',
+      touches: { program: 'P4113', writes: ['F4111'] },
       confirmTitle: 'Post this transfer?',
       confirmMessage:
         'Move {{state.quantity}} of lot {{state.lotNumber}} from {{state.fromLocation}} to {{state.toLocation}}?',
@@ -516,6 +517,7 @@ export const LINE_STAGING_STACK: StackSpec = {
       label: 'Post transfer',
       mode: 'mutation',
       inputFormat: 'inputs',
+      touches: { program: 'P4113', writes: ['F4111'] },
       confirmTitle: 'Post this transfer?',
       confirmMessage:
         'Move {{state.quantity}} of lot {{state.lotNumber}} from {{state.fromLocation}} to {{state.toLocation}}?',
@@ -537,11 +539,6 @@ export const LINE_STAGING_STACK: StackSpec = {
       id: 'staging',
       title: 'Line 3 staging',
       blocks: [
-        {
-          kind: 'facts',
-          id: 'line-facts',
-          items: [{ label: 'Line status', value: { $tag: 'lineStatus' } }],
-        },
         {
           kind: 'form',
           id: 'staging-form',
