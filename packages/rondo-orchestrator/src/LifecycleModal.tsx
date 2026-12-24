@@ -45,10 +45,12 @@ import {
   type WirePatch,
 } from './graph-ir.ts'
 import * as lifecycle from './lifecycle-permissions.ts'
+import { stackKind } from './impact-map.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
 import {
   buildOmwPromotionChecklist,
   previewUdoImportDiff,
+  type OmwApprovalCheck,
   type UdoImportPreviewReport,
 } from './omw-handoff.ts'
 import { NativeZipTransferPanel } from './NativeZipTransferPanel.tsx'
@@ -838,6 +840,81 @@ function renderLifecycleActionsTab(options: {
   )
 }
 
+const CHECK_BADGE: Record<OmwApprovalCheck['status'], Badge> = {
+  pass: ['success', 'checkCircle', 'Ready'],
+  action: ['warning', 'alert', 'Action needed'],
+  confirm: ['info', 'info', 'Confirm in EnterpriseOne'],
+}
+
+function checklistRow(
+  key: string,
+  title: string,
+  detail: string,
+  [tone, icon, label]: Badge,
+  items: readonly string[] = [],
+): RemixNode {
+  return (
+    <li key={key}>
+      <div mix={rowBetween}>
+        <span mix={checkText}>
+          <span>{title}</span>
+          <span mix={mutedText}>{detail}</span>
+        </span>
+        <StatusBadge tone={tone} icon={icon} label={label} />
+      </div>
+      {items.length > 0 ? (
+        <ul mix={checkItems}>
+          {items.map((item, index) => (
+            <li key={index}>{item}</li>
+          ))}
+        </ul>
+      ) : null}
+    </li>
+  )
+}
+
+function checklistSection(name: string, rows: RemixNode[], counted = false): RemixNode {
+  return (
+    <section aria-label={name} mix={cardBox}>
+      <div mix={subTitle}>{counted ? `${name} (${rows.length})` : name}</div>
+      {rows.length > 0 ? <ul mix={entryList}>{rows}</ul> : <div mix={mutedText}>None</div>}
+    </section>
+  )
+}
+
+const COPY_OUTCOME = { copied: 'Copied', failed: 'Copy failed' } as const
+
+/** A failed copy shows the checklist text, so it can still be selected and copied by hand. */
+function CopyChecklistButton(handle: Handle<{ readonly markdown: string }>) {
+  let last: { readonly text: string; readonly copied: boolean } | undefined
+  const copy = async (text: string) => {
+    // Pages served without HTTPS have no clipboard.
+    const clipboard: Clipboard | undefined = navigator.clipboard
+    const copied = await clipboard?.writeText(text).then(
+      () => true,
+      () => false,
+    )
+    last = { text, copied: copied === true }
+    if (!handle.signal.aborted) {
+      void handle.update()
+    }
+  }
+  return () => {
+    const { markdown } = handle.props
+    // An outcome belongs to the text it copied; an edited checklist offers the copy again.
+    const copied = last?.text === markdown ? last.copied : undefined
+    const failed = copied === false
+    return (
+      <>
+        <Button size="sm" variant="secondary" onPress={() => void copy(markdown)}>
+          {copied === undefined ? 'Copy checklist' : COPY_OUTCOME[failed ? 'failed' : 'copied']}
+        </Button>
+        {failed ? <pre mix={codePre}>{markdown}</pre> : null}
+      </>
+    )
+  }
+}
+
 function renderOmwTab(st: ModalState, props: LifecycleModalProps, onRender: () => void): RemixNode {
   const checklist = buildOmwPromotionChecklist({
     draft: toLifecycleEnvelope(props.doc),
@@ -845,9 +922,11 @@ function renderOmwTab(st: ModalState, props: LifecycleModalProps, onRender: () =
     dependencies: props.dependencies,
     usages: props.usages,
     sourceEnvironment: props.writeClient.environment,
+    sourceMode: props.readClient.mode,
     targetEnvironment: st.targetEnv,
     omwProject: st.omwProject,
   })
+  const route = `${checklist.sourceEnvironment} → ${checklist.targetEnvironment}`
   return (
     <div mix={stackCol}>
       <div mix={fieldGrid}>
@@ -864,13 +943,70 @@ function renderOmwTab(st: ModalState, props: LifecycleModalProps, onRender: () =
       </div>
       <div mix={rowBetween}>
         <strong>Approval readiness</strong>
-        <StatusBadge
-          tone={checklist.readyForOmwSubmission ? 'success' : 'warning'}
-          icon={checklist.readyForOmwSubmission ? 'checkCircle' : 'alert'}
-          label={checklist.readyForOmwSubmission ? 'Ready for approval' : 'Action needed'}
-        />
+        <div mix={btnRow}>
+          <StatusBadge
+            tone={checklist.readyForOmwSubmission ? 'success' : 'warning'}
+            icon={checklist.readyForOmwSubmission ? 'checkCircle' : 'alert'}
+            label={checklist.readyForOmwSubmission ? 'Ready for approval' : 'Action needed'}
+          />
+          <CopyChecklistButton markdown={checklist.markdownSummary} />
+        </div>
       </div>
-      <pre mix={codePre}>{checklist.markdownSummary}</pre>
+      <section aria-label="Route and project" mix={cardBox}>
+        <div mix={subTitle}>Route and project</div>
+        <div mix={btnRow}>
+          <strong>{route}</strong>
+          <span mix={mutedText}>
+            Project <code mix={monoChip}>{checklist.omwProject}</code>
+          </span>
+          <span mix={mutedText}>
+            Snapshot <code mix={monoChip}>{checklist.sourceFingerprint}</code>
+          </span>
+        </div>
+      </section>
+      {checklistSection(
+        'Approval checks',
+        checklist.approvalChecks.map((c) =>
+          checklistRow(c.label, c.label, c.detail, CHECK_BADGE[c.status], c.items),
+        ),
+      )}
+      {checklistSection(
+        'Changes',
+        checklist.changeSummary.map((change, index) => (
+          <li key={index} mix={mutedText}>
+            {change}
+          </li>
+        )),
+      )}
+      {checklistSection(
+        'Dependent UDOs',
+        checklist.dependencies.map((d) =>
+          checklistRow(
+            d.omwObjectName,
+            d.name,
+            `${d.omwObjectName} · ${d.udoType}${d.requiresJointApproval ? ' · Approve in the same project' : ''}`,
+            d.requiresJointApproval
+              ? ['warning', 'alert', formatLifecycleLabel(d.lifecycle)]
+              : ['success', 'checkCircle', formatLifecycleLabel(d.lifecycle)],
+          ),
+        ),
+        true,
+      )}
+      {checklistSection(
+        'Impacted Rondo apps',
+        checklist.impactedStacks.map((u) =>
+          checklistRow(
+            `${u.stackId}:${u.bindingKey}`,
+            u.stackTitle,
+            stackKind(u.targets),
+            u.driftWarnings.length > 0
+              ? ['warning', 'alert', 'Contract drift']
+              : ['success', 'checkCircle', 'Contract matches'],
+            u.driftWarnings,
+          ),
+        ),
+        true,
+      )}
     </div>
   )
 }
@@ -1414,7 +1550,7 @@ function renderEnvCompareTab(options: {
               disabled={sample}
               onPress={() => downloadManifestJson(report)}
             >
-              Download Promotion Manifest + Rollback
+              Download promotion manifest + rollback
             </Button>
           </header>
 
@@ -2040,6 +2176,19 @@ const fieldGrid = css({
 })
 const subTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
 const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
+const checkText = css({
+  display: 'grid',
+  gap: '2px',
+  flex: '1 1 220px',
+  minWidth: 0,
+  fontSize: typeScale.sm,
+})
+const checkItems = css({
+  margin: '4px 0 0',
+  paddingLeft: '18px',
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
+})
 const entryList = css({ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '8px' })
 const diffTable = css({
   width: '100%',
@@ -2060,6 +2209,7 @@ const monoChip = css({
   background: color.page,
 })
 const codePre = css({
+  flexBasis: '100%',
   margin: 0,
   padding: '10px',
   borderRadius: '6px',

@@ -141,7 +141,7 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
             </Button>
             {onProceedToSave ? (
               <Button size="sm" variant="primary" onPress={onProceedToSave}>
-                Continue to Lifecycle & Save
+                Continue to lifecycle and save
               </Button>
             ) : null}
           </>

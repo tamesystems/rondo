@@ -189,7 +189,7 @@ const SKIP_LABELS = [
   'Copy AI catalog prompt',
   'Reset built-in samples',
   'Export Git review bundle',
-  'Download Promotion Manifest',
+  'Download promotion manifest',
   'Download .zip',
   'Download Golden',
   'Open in E1',

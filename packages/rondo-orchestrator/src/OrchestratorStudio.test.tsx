@@ -1286,7 +1286,9 @@ describe('<OrchestratorStudio />', () => {
     omwTabBtn?.click()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('# OMW Promotion Checklist')
+    const checks = container.querySelector('dialog section[aria-label="Approval checks"]')
+    expect(checks?.textContent).toContain('UDO View Security (F00950W)')
+    expect(container.querySelector('dialog pre')).toBeNull()
   })
 
   it('supports variable lineage tracing, 1-click step UDO drill-down + Back breadcrumb, JDE schema peek, Guided Contract Form, and collapsible panes', async () => {

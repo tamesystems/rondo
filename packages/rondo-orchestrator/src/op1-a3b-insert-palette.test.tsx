@@ -357,6 +357,7 @@ describe('OP1-A3b Insert Palette, While loop, Pause stateful banner, and UNBOUND
       dependencies: [],
       usages: [],
       sourceEnvironment: 'JDV920',
+      sourceMode: 'live',
       targetEnvironment: 'JPY920',
     })
     expect(blockedChecklist.readyForOmwSubmission).toBe(false)
@@ -393,6 +394,7 @@ describe('OP1-A3b Insert Palette, While loop, Pause stateful banner, and UNBOUND
       dependencies: [],
       usages: [],
       sourceEnvironment: 'JDV920',
+      sourceMode: 'live',
       targetEnvironment: 'JPY920',
     })
     expect(readyChecklist.readyForOmwSubmission).toBe(true)

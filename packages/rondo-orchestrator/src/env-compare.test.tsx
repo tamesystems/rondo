@@ -560,7 +560,7 @@ describe('live-env-compare acceptance tests', () => {
     root.flush()
 
     expect(container.textContent).toContain('Snapshot')
-    expect(container.textContent).toContain('Download Promotion Manifest + Rollback')
+    expect(container.textContent).toContain('Download promotion manifest + rollback')
     expect(container.textContent).toContain('description')
   })
 
@@ -606,7 +606,7 @@ describe('live-env-compare acceptance tests', () => {
     root.flush()
 
     expect(container.textContent).toContain('Offline sample')
-    expect(container.textContent).toContain('Download Promotion Manifest + Rollback')
+    expect(container.textContent).toContain('Download promotion manifest + rollback')
   })
 
   it('AT6: discards late connect and compare responses when the open document ticket becomes stale', async () => {
@@ -742,7 +742,7 @@ describe('live-env-compare acceptance tests', () => {
     await flushMicrotasks()
     rootB.flush()
 
-    expect(containerB.textContent).not.toContain('Download Promotion Manifest + Rollback')
+    expect(containerB.textContent).not.toContain('Download promotion manifest + rollback')
   })
 })
 

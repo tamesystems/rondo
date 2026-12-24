@@ -916,7 +916,7 @@ interface CardPill {
 /** A fold pill counts what it hides, so it stays short enough to never clip. */
 const foldLabel = (hidden: readonly unknown[]): string => `+${hidden.length} more`
 
-/** A toned pill is tinted and carries the alert icon, so its status never rests on colour alone. */
+/** A toned pill is tinted and carries an icon, so its status never rests on colour alone. */
 function renderPill(pill: CardPill, fold: boolean): RemixNode {
   const tint = pill.tone && { background: tones[pill.tone].bg, color: tones[pill.tone].fg }
   return (
@@ -928,7 +928,13 @@ function renderPill(pill: CardPill, fold: boolean): RemixNode {
       style={tint}
       mix={[summaryPill, pillKeep]}
     >
-      {pill.tone ? <Icon name="alert" size={12} color={tones[pill.tone].icon} /> : null}
+      {pill.tone ? (
+        <Icon
+          name={pill.tone === 'info' ? 'info' : 'alert'}
+          size={12}
+          color={tones[pill.tone].icon}
+        />
+      ) : null}
       {pill.label}
     </span>
   )
@@ -1518,7 +1524,7 @@ function stepCardPills(step: OrchestrationStepNode, unmapped: number): readonly 
     mappings > 0 && { label: plural(mappings, 'mapping') },
     Boolean(step.iterateOver) && { label: 'Repeats per row' },
     step.continueOnError === true && { label: 'Continues on error', tone: 'warning' },
-    Boolean(step.errorHandler) && { label: 'Has failure handler', tone: 'warning', title: handler },
+    Boolean(step.errorHandler) && { label: 'Has failure handler', tone: 'info', title: handler },
     step.extra['fireAndForget'] === true && { label: "Doesn't wait" },
   ]
   return all.filter((pill) => pill !== false)

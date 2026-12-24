@@ -179,7 +179,7 @@ describe('Outgoing wire diff drawer in Chromium', () => {
     }
     for (const [label, variant] of [
       ['Close', 'secondary'],
-      ['Continue to Lifecycle & Save', 'primary'],
+      ['Continue to lifecycle and save', 'primary'],
       ['Inspect in Diff & Source', 'secondary'],
     ] as const) {
       expect(button(label), label).toBeDefined()

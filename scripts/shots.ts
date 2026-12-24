@@ -765,7 +765,7 @@ async function run() {
   await review('op2b-05-outgoing-wire-diff-drawer-1000', 'Outgoing wire changes',
     'Rename Check the lot and review wire changes.', 'Check the old and new values and drawer actions.',
     () => flow.querySelector('[role="dialog"]')?.innerText.includes('Verify the lot'))
-  press(flow, 'Continue to Lifecycle & Save')
+  press(flow, 'Continue to lifecycle and save')
   const notes = () => Array.from(flow.querySelectorAll('dialog button[aria-expanded="false"]')).find(b => b.textContent.trim() === 'Notes')
   await review('op2b-06-lifecycle-collapsed-notes-1000', 'Lifecycle and publishing',
     'Continue from the wire review.', 'Check lifecycle actions and the collapsed Notes section.',

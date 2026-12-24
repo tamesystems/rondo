@@ -190,7 +190,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('Download Promotion Manifest + Rollback')
+    expect(container.textContent).toContain('Download promotion manifest + rollback')
     clickButton(container, 'Close')
     await flushMicrotasks()
 

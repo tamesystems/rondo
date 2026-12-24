@@ -424,6 +424,7 @@ export {
 export {
   buildOmwPromotionChecklist,
   previewUdoImportDiff,
+  type OmwApprovalCheck,
   type OmwDependencyCheckItem,
   type OmwPromotionChecklist,
   type UdoImportAction,

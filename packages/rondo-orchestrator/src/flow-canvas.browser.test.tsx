@@ -778,7 +778,7 @@ describe('FlowCanvas in real Chromium', () => {
       expect(pill).not.toBeNull()
       expect(pill.textContent).toBe('Has failure handler')
       expect(pill.querySelector('[title]')).toBeNull()
-      expect(getComputedStyle(pill).backgroundColor).toBe(paintedColor(tone.warning.bg))
+      expect(getComputedStyle(pill).backgroundColor).toBe(paintedColor(tone.info.bg))
       expect(pill.querySelector('svg')).not.toBeNull()
       expect(pill.scrollWidth).toBeLessThanOrEqual(pill.clientWidth)
       const box = pill.getBoundingClientRect()

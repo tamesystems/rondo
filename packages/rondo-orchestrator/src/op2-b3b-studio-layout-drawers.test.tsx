@@ -111,7 +111,7 @@ describe('Review changes', () => {
     expect(ui.dialog()?.textContent).toContain('Unsaved changes')
     expect(ui.dialog()?.textContent).toContain('Verify the lot')
 
-    await ui.press(ui.button('Continue to Lifecycle & Save'))
+    await ui.press(ui.button('Continue to lifecycle and save'))
     expect(ui.container.textContent).not.toContain('Unsaved changes')
     expect(ui.container.querySelector('dialog')).not.toBeNull()
   })

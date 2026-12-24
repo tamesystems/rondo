@@ -108,7 +108,7 @@ describe('OutgoingWireDiffDrawer', () => {
     expect(text).toContain('1 other setting unchanged')
     click(view, 'Inspect in Diff & Source')
     expect(onOpenDiffAndSource).toHaveBeenCalledTimes(1)
-    click(view, 'Continue to Lifecycle & Save')
+    click(view, 'Continue to lifecycle and save')
     expect(onProceedToSave).toHaveBeenCalledTimes(1)
   })
 

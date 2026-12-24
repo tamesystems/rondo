@@ -260,7 +260,7 @@ function collectTrailStops(all: readonly FlatStep[]): readonly ImpactTrailStop[]
   return out
 }
 
-function stackKind(targets: StackOrchestrationUsage['targets']): string {
+export function stackKind(targets: StackOrchestrationUsage['targets']): string {
   const kinds = targets.map((target) => {
     if (target === 'ignition') {
       return 'Ignition HMI'

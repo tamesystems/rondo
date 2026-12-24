@@ -218,12 +218,29 @@ describe('Orchestrator Studio Phase O-3: guarded writes, conflict/reconciliation
       dependencies: deps,
       usages,
       sourceEnvironment: 'JDV920',
+      sourceMode: 'live',
       targetEnvironment: 'JPY920',
       omwProject: 'PRJ_41_DEMO',
     })
     expect(checklist.readyForOmwSubmission).toBe(true)
     expect(checklist.markdownSummary).toContain('PRJ_41_DEMO')
     expect(checklist.markdownSummary).toContain('Inventory App')
+    expect(checklist.markdownSummary).toContain('EnterpriseOne page · Scanner app')
+    expect(checklist.markdownSummary).toContain('- [ ] **UDO View Security (F00950W)** — Confirm')
+    const sample = buildOmwPromotionChecklist({
+      draft: stagedOverwrite,
+      original: existingShared,
+      dependencies: deps,
+      usages,
+      sourceEnvironment: 'SANDBOX',
+      sourceMode: 'offline',
+      targetEnvironment: 'JPY920',
+      omwProject: 'PRJ_41_DEMO',
+    })
+    expect(sample.readyForOmwSubmission).toBe(false)
+    expect(sample.approvalChecks.filter((c) => c.status === 'action').map((c) => c.label)).toEqual([
+      'Source data',
+    ])
 
     // Offline write client lifecycle smoke
     const reserved = await writeClient.reserveUdo('ORCH', existingShared)

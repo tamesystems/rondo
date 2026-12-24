@@ -159,7 +159,7 @@ describe('AT2 lifecycle and environment compare', () => {
     await open()
     await press('Compare environments')
     await press('Compare with JPY920')
-    expect(findButton('Download Promotion Manifest + Rollback')?.disabled).toBe(true)
+    expect(findButton('Download promotion manifest + rollback')?.disabled).toBe(true)
   })
 
   it('says Offline sample once above the diff rows and keeps the status beside the object name', async () => {
@@ -173,7 +173,7 @@ describe('AT2 lifecycle and environment compare', () => {
     await press('Compare with JPD920')
     const header = report().querySelector('header')!
     expect(header.textContent).toBe(
-      'Sample comparison — not promotion evidenceDownload Promotion Manifest + Rollback',
+      'Sample comparison — not promotion evidenceDownload promotion manifest + rollback',
     )
     expect(report().textContent).toContain('SANDBOX → JPD920 · 3 changed')
     expect(report().textContent).not.toContain('Offline sample')

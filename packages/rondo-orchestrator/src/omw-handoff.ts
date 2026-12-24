@@ -5,8 +5,14 @@ import {
   type OrchestrationDocument,
   type OrchestrationLintIssue,
 } from './graph-ir.ts'
+import { stackKind } from './impact-map.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
-import type { UdoDependencyRef, UdoLifecycleState } from './udo-catalog.ts'
+import type { StudioReadClient } from './studio-client.ts'
+import {
+  formatLifecycleLabel,
+  type UdoDependencyRef,
+  type UdoLifecycleState,
+} from './udo-catalog.ts'
 
 // UDO import dry-run diff preview and EnterpriseOne OMW promotion handoff generator (Phase O-3).
 // Approvals and cross-environment promotion stay anchored in EnterpriseOne OMW; this module
@@ -116,6 +122,15 @@ export interface OmwDependencyCheckItem {
   readonly requiresJointApproval: boolean
 }
 
+/** `confirm` is a check only a person can make in EnterpriseOne; it never counts as ready. */
+export interface OmwApprovalCheck {
+  readonly label: string
+  readonly status: 'pass' | 'action' | 'confirm'
+  readonly detail: string
+  /** The open issues behind an `action`, one per line. */
+  readonly items: readonly string[]
+}
+
 export interface OmwPromotionChecklist {
   readonly omwObjectName: string
   readonly name: string
@@ -127,8 +142,73 @@ export interface OmwPromotionChecklist {
   readonly dependencies: readonly OmwDependencyCheckItem[]
   readonly impactedStacks: readonly StackOrchestrationUsage[]
   readonly lintErrors: readonly OrchestrationLintIssue[]
+  readonly lintWarnings: readonly OrchestrationLintIssue[]
+  readonly approvalChecks: readonly OmwApprovalCheck[]
+  /** False while any approval check needs action, including a sample source. */
   readonly readyForOmwSubmission: boolean
   readonly markdownSummary: string
+}
+
+const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`
+
+function approvalCheck(
+  label: string,
+  action: string | false,
+  pass: string,
+  items: readonly string[] = [],
+): OmwApprovalCheck {
+  return action === false
+    ? { label, status: 'pass', detail: pass, items: [] }
+    : { label, status: 'action', detail: action, items }
+}
+
+function buildApprovalChecks(input: {
+  readonly sourceEnvironment: string
+  readonly sourceMode: StudioReadClient['mode']
+  readonly targetEnvironment: string
+  readonly usages: readonly StackOrchestrationUsage[]
+  readonly lintErrors: readonly OrchestrationLintIssue[]
+  readonly lintWarnings: readonly OrchestrationLintIssue[]
+  readonly unshared: number
+}): readonly OmwApprovalCheck[] {
+  const { usages, lintErrors, lintWarnings, unshared } = input
+  const drifted = usages.filter((u) => u.driftWarnings.length > 0)
+  const open = [
+    ...(lintErrors.length > 0 ? [plural(lintErrors.length, 'open error')] : []),
+    ...(lintWarnings.length > 0 ? [plural(lintWarnings.length, 'open warning')] : []),
+  ]
+  return [
+    approvalCheck(
+      'Source data',
+      input.sourceMode === 'offline' &&
+        'Sample data is not promotion evidence. Connect to EnterpriseOne and open this checklist again',
+      `Read from ${input.sourceEnvironment}`,
+    ),
+    approvalCheck(
+      'Validation',
+      open.length > 0 && open.join(', '),
+      'No open errors or warnings',
+      [...lintErrors, ...lintWarnings].map((issue) => issue.message),
+    ),
+    approvalCheck(
+      'Rondo app contracts',
+      drifted.length > 0 && `${plural(drifted.length, 'app')} with contract drift`,
+      usages.length > 0 ? 'Contract matches in every app' : 'No Rondo apps use this UDO',
+      drifted.map((u) => `${u.stackTitle}: ${u.driftWarnings.join('; ')}`),
+    ),
+    {
+      label: 'Dependent UDOs',
+      status: unshared > 0 ? 'confirm' : 'pass',
+      detail: unshared > 0 ? `${unshared} not shared. Approve in the same project` : 'All shared',
+      items: [],
+    },
+    {
+      label: 'UDO View Security (F00950W)',
+      status: 'confirm',
+      detail: `Confirm users and roles can view this UDO and its dependent UDOs in ${input.targetEnvironment}`,
+      items: [],
+    },
+  ]
 }
 
 export function buildOmwPromotionChecklist(options: {
@@ -137,6 +217,8 @@ export function buildOmwPromotionChecklist(options: {
   readonly dependencies: readonly UdoDependencyRef[]
   readonly usages: readonly StackOrchestrationUsage[]
   readonly sourceEnvironment: string
+  /** An offline source holds sample data, which is never promotion evidence. */
+  readonly sourceMode: StudioReadClient['mode']
   readonly targetEnvironment: string
   readonly omwProject?: string | undefined
 }): OmwPromotionChecklist {
@@ -145,6 +227,7 @@ export function buildOmwPromotionChecklist(options: {
   const diffs = diffOrchestrationDocuments(original, draft)
   const lintIssues = lintOrchestrationDocument(draft, dependencies)
   const lintErrors = lintIssues.filter((i) => i.severity === 'error')
+  const lintWarnings = lintIssues.filter((i) => i.severity === 'warning')
   const depItems: OmwDependencyCheckItem[] = dependencies
     .filter((d) => d.direction === 'uses')
     .map((d) => {
@@ -159,16 +242,27 @@ export function buildOmwPromotionChecklist(options: {
     })
   const changeSummary =
     diffs.length > 0 ? diffs.map((d) => d.summary) : ['No local metadata changes vs snapshot.']
-  const hasStackDrift = usages.some((u) => u.driftWarnings.length > 0)
-  const readyForOmwSubmission = lintErrors.length === 0 && !hasStackDrift
+  const approvalChecks = buildApprovalChecks({
+    ...options,
+    lintErrors,
+    lintWarnings,
+    unshared: depItems.filter((d) => d.requiresJointApproval).length,
+  })
+  const readyForOmwSubmission = approvalChecks.every((c) => c.status !== 'action')
 
   const lines: string[] = [
     `# OMW Promotion Checklist — ${draft.name} (${draft.omwObjectName})`,
     '',
     `- **Route:** \`${sourceEnvironment}\` → \`${targetEnvironment}\``,
     `- **OMW Project:** \`${omwProject}\``,
-    `- **Source Fingerprint:** \`${draft.sourceFingerprint}\``,
-    `- **Ready for OMW Approval:** ${readyForOmwSubmission ? 'YES' : 'BLOCKED (resolve lint/drift first)'}`,
+    `- **Snapshot:** \`${draft.sourceFingerprint}\``,
+    `- **Ready for approval:** ${readyForOmwSubmission ? 'YES' : 'ACTION NEEDED'}`,
+    '',
+    '## Approval checks',
+    ...approvalChecks.flatMap((c) => [
+      `- [${c.status === 'pass' ? 'x' : ' '}] **${c.label}** — ${c.detail}`,
+      ...c.items.map((item) => `  - ${item}`),
+    ]),
     '',
     '## Changes',
     ...changeSummary.map((c) => `- ${c}`),
@@ -178,15 +272,15 @@ export function buildOmwPromotionChecklist(options: {
       ? ['- None']
       : depItems.map(
           (d) =>
-            `- [${d.requiresJointApproval ? ' ' : 'x'}] \`${d.omwObjectName}\` (${d.name} · ${d.udoType}) — status: ${d.lifecycle}${d.requiresJointApproval ? ' **(must approve in same OMW project)**' : ''}`,
+            `- [${d.requiresJointApproval ? ' ' : 'x'}] \`${d.omwObjectName}\` (${d.name} · ${d.udoType}) — ${formatLifecycleLabel(d.lifecycle)}${d.requiresJointApproval ? ' **(must approve in same OMW project)**' : ''}`,
         )),
     '',
-    `## Impacted E1 Stacks (${usages.length})`,
+    `## Impacted Rondo apps (${usages.length})`,
     ...(usages.length === 0
       ? ['- None']
       : usages.map(
           (u) =>
-            `- **${u.stackTitle}** (\`${u.stackId}\`, targets: ${u.targets.join(', ')}) — ${u.driftWarnings.length > 0 ? `DRIFT: ${u.driftWarnings.join('; ')}` : 'contract aligned'}`,
+            `- **${u.stackTitle}** (\`${u.stackId}\`, ${stackKind(u.targets)}) — ${u.driftWarnings.length > 0 ? `Contract drift: ${u.driftWarnings.join('; ')}` : 'Contract matches'}`,
         )),
   ]
 
@@ -201,6 +295,8 @@ export function buildOmwPromotionChecklist(options: {
     dependencies: depItems,
     impactedStacks: usages,
     lintErrors,
+    lintWarnings,
+    approvalChecks,
     readyForOmwSubmission,
     markdownSummary: lines.join('\n'),
   }

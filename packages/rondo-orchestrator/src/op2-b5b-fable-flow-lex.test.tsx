@@ -2,6 +2,8 @@
 import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
+import { Icon } from '@tamesystems/rondo-ui'
+
 import { FlowCanvas } from './FlowCanvas.tsx'
 import { analyzeOrchestrationGraph, viewOrchestrationDraft, type StepKey } from './core.ts'
 import { renderLexOutlineMaster } from './lex-outline-detail.tsx'
@@ -93,6 +95,20 @@ describe('op2-b5b flow canvas and logic extension layout', () => {
     expect(
       handled.querySelector('[title="Runs NTF_TransferFailureAlert on failure"]')?.textContent,
     ).toBe('Has failure handler')
+    // A failure handler is information, so it carries the info icon and never the warning triangle.
+    const iconOf = (el: Element) => el.querySelector('svg path')?.getAttribute('d')
+    const [info, alert] = (['info', 'alert'] as const).map((name) =>
+      iconOf(mount(<Icon name={name} />)),
+    )
+    expect(info).toBeDefined()
+    expect(alert).not.toBe(info)
+    expect(
+      iconOf(handled.querySelector('[title="Runs NTF_TransferFailureAlert on failure"]')!),
+    ).toBe(info)
+    const attention = [...busy.querySelectorAll('[data-pill-no-clip="true"]')].find(
+      (el) => el.textContent === '1 needs attention',
+    )!
+    expect(iconOf(attention)).toBe(alert)
     const kind = handled.querySelector('[title="Form request"]')!
     expect(kind.textContent).toBe('Form request')
     const group = kind.parentElement!

@@ -140,7 +140,7 @@ it('blocks missing endpoints, normalized self-comparisons and offline targets be
     await press(`Compare with ${target?.environment ?? 'target'}`)
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(reason)
     expect(read).not.toHaveBeenCalled()
-    expect(container.textContent).not.toContain('Download Promotion Manifest + Rollback')
+    expect(container.textContent).not.toContain('Download promotion manifest + rollback')
     await press('Close')
     read.mockRestore()
   }
