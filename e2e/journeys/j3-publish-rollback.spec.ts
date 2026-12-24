@@ -556,7 +556,8 @@ test('J3 negative control: partial-commit publish leaves F55STACKS stale, settle
     await dialog.getByRole('button', { name: 'Evaluate plan' }).click()
     await dialog.locator('#promo-replace-live').check()
     await dialog.getByRole('button', { name: 'Evaluate plan' }).click()
-    await expect(dialog.getByText('No blockers · Unsigned')).toBeVisible()
+    await expect(dialog.getByTitle('No blockers', { exact: true })).toBeVisible()
+    await expect(dialog.getByTitle('Unsigned', { exact: true })).toBeVisible()
     const sincePartial = world.wireLog.length
     await dialog.getByRole('button', { name: 'Promote to PY' }).click()
     await expect(dialog.getByText('Promotion unconfirmed')).toBeVisible()

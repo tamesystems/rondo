@@ -658,7 +658,7 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
       root.flush()
       expect(container.textContent).toContain('Connected (PY_ADMIN)')
       expect(container.textContent).toContain('Post Transfer')
-      expect(container.textContent).toContain('Risk: high')
+      expect(container.querySelector('span[title="High risk"]')).not.toBeNull()
     })
     expect(factory).toHaveBeenCalledTimes(1)
 

@@ -137,6 +137,26 @@ function clickButton(container: HTMLElement, textIncludes: string): void {
   button.click()
 }
 
+/** Clicks past a disabled button, to prove the guard behind it refuses on its own. */
+function forceClickDisabled(container: HTMLElement, textIncludes: string): void {
+  const button = [...container.querySelectorAll('button')].find((el) =>
+    el.textContent?.includes(textIncludes),
+  )
+  if (!button) {
+    throw new Error(`Button containing "${textIncludes}" not found`)
+  }
+  expect(button.disabled).toBe(true)
+  button.disabled = false
+  button.click()
+}
+
+/** The plan badges in the wizard header, joined the way an operator reads them across the row. */
+function planPills(container: HTMLElement): string {
+  const first = container.querySelector('span[title="No blockers"], span[title="Blocked"]')
+  const badges = first?.parentElement?.querySelectorAll<HTMLElement>(':scope > span[title]')
+  return [...(badges ?? [])].map((el) => el.title).join(' · ')
+}
+
 function setInput(container: HTMLElement, selector: string, value: string): void {
   const el = container.querySelector(selector) as HTMLInputElement | HTMLSelectElement | null
   if (!el) {
@@ -171,7 +191,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     expect(buttons.map((button) => button.textContent.trim())).toEqual([
       'Copy CNC review sheet',
       'Close',
-      'Promote to JDV920',
+      'Publish to JDV920',
     ])
     const copies = buttons[0]!.parentElement!
     const actions = buttons[1]!.parentElement!
@@ -199,7 +219,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
 
     setInput(container, '#publish-env', 'JDV920')
     root.flush()
-    clickButton(container, 'Promote to JDV920')
+    clickButton(container, 'Publish to JDV920')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toMatch(/does not match|connected.*JPY920|mismatch/i)
@@ -234,7 +254,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.flush()
 
     // Without signing fields the publish is refused and nothing is sent.
-    clickButton(container, 'Promote to JPD920')
+    clickButton(container, 'Publish to JPD920')
     await settle()
     root.flush()
     expect(container.textContent).toMatch(/Ed25519|signing key/i)
@@ -250,7 +270,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     setInput(container, '#publish-signing-private-key', keys.privateKeyHex)
     root.flush()
 
-    clickButton(container, 'Promote to JPD920')
+    clickButton(container, 'Publish to JPD920')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toContain('Promoted "Dialog Stack" to JPD920')
@@ -296,13 +316,13 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
       ),
     ).toBe(false)
 
-    // Rollback path refuses the same mismatched fallback session.
+    // Rollback path refuses the same mismatched fallback session, behind buttons that wait for a review.
     setInput(container, '#promo-rollback-version', '1.0.0')
     setInput(container, '#promo-rollback-reason', 'Regression found in UAT')
     root.flush()
-    clickButton(container, 'Roll back PY')
+    forceClickDisabled(container, 'Roll back PY')
     root.flush()
-    clickButton(container, 'Confirm rollback')
+    forceClickDisabled(container, 'Confirm rollback')
     await settle()
     root.flush()
     expect(
@@ -337,7 +357,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
       SPEC.meta.id,
       JSON.stringify({ ...SPEC, meta: { ...SPEC.meta, title: 'Changed Externally' } }),
     )
-    clickButton(container, 'Promote to JDV920')
+    clickButton(container, 'Publish to JDV920')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toMatch(/changed since review|live revision/i)
@@ -395,7 +415,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root1.flush()
     setInput(container, '#publish-version', '1.0.0')
     root1.flush()
-    clickButton(container, 'Promote to JDV920')
+    clickButton(container, 'Publish to JDV920')
     await vi.waitFor(() => {
       root1.flush()
       expect(container.textContent).toContain('EnterpriseOne publish needs attention')
@@ -416,7 +436,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root2.flush()
     setInput(container, '#publish-version', '1.0.0')
     root2.flush()
-    clickButton(container, 'Promote to JDV920')
+    clickButton(container, 'Publish to JDV920')
     await vi.waitFor(() => {
       root2.flush()
       expect(container.textContent).toMatch(/unresolved or in progress|uncertain work/i)
@@ -455,7 +475,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     await settle()
     root.flush()
 
-    clickButton(container, 'Promote to JDV920')
+    clickButton(container, 'Publish to JDV920')
     await settle()
     root.flush()
     expect(container.textContent).toMatch(/review the live stack before publishing/i)
@@ -496,7 +516,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.flush()
     setInput(container, '#publish-version', '2.0.0')
     root.flush()
-    clickButton(container, 'Promote to JDV920')
+    clickButton(container, 'Publish to JDV920')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toMatch(/execution context mismatch/i)
@@ -530,7 +550,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     setInput(container, '#publish-version', '3.0.0')
     root.flush()
 
-    clickButton(container, 'Promote to JDV920')
+    clickButton(container, 'Publish to JDV920')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toContain('Promoted "Reviewed Match Stack" to JDV920')
@@ -563,7 +583,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('No blockers · Unsigned')
+      expect(planPills(container)).toBe('No blockers · Unsigned')
     })
 
     backend.media.set(
@@ -636,9 +656,9 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     setInput(container, '#promo-rollback-version', '1.0.0')
     setInput(container, '#promo-rollback-reason', 'Regression found in UAT')
     root.flush()
-    clickButton(container, 'Roll back PY')
+    forceClickDisabled(container, 'Roll back PY')
     root.flush()
-    clickButton(container, 'Confirm rollback')
+    forceClickDisabled(container, 'Confirm rollback')
     await settle()
     root.flush()
     await settle()
@@ -672,7 +692,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('No blockers · Unsigned')
+      expect(planPills(container)).toBe('No blockers · Unsigned')
     })
 
     const changedSpec: StackSpec = {
@@ -725,7 +745,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('No blockers · Unsigned')
+      expect(planPills(container)).toBe('No blockers · Unsigned')
     })
     clickButton(container, 'Promote to PY')
     await vi.waitFor(() => {
@@ -761,7 +781,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('No blockers · Unsigned')
+      expect(planPills(container)).toBe('No blockers · Unsigned')
     })
     setInput(container, '#promo-rollback-version', '1.0.0')
     setInput(container, '#promo-rollback-reason', 'Regression found in UAT')
@@ -837,7 +857,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('No blockers · Unsigned')
+      expect(planPills(container)).toBe('No blockers · Unsigned')
     })
     setInput(container, '#promo-rollback-version', '1.0.0')
     setInput(container, '#promo-rollback-reason', 'Regression found in UAT')
@@ -890,7 +910,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('No blockers · Unsigned')
+      expect(planPills(container)).toBe('No blockers · Unsigned')
     })
 
     // Enter a signing private key so we verify it is redacted from error details.
@@ -1027,7 +1047,7 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     clickButton(container, 'Connect')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('No blockers · Unsigned')
+      expect(planPills(container)).toBe('No blockers · Unsigned')
     })
 
     // Start publish and wait until publishJdeStackSpec is actively in flight.

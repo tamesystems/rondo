@@ -1,6 +1,7 @@
 import { css, on, type Handle } from 'remix/component'
 
 import {
+  assert,
   OutcomeUnknownError,
   wrapOrchestrationClient,
   type EnterpriseOne,
@@ -190,6 +191,7 @@ async function runSimulatedInterceptorCall(
   sim: SimulatorConfig,
   mode: 'read' | 'write',
   label: string,
+  spoken: string,
   payload: unknown,
   next: () => Promise<unknown>,
 ): Promise<{ readonly reply: unknown; readonly dryRun: boolean }> {
@@ -200,7 +202,7 @@ async function runSimulatedInterceptorCall(
         jde__status: 'SUCCESS',
         dryRun: true,
         orchestration: label,
-        message: `Dry-run simulated ${label} (no live JD Edwards write was sent).`,
+        message: `Dry-run simulated ${spoken} (no live JD Edwards write was sent).`,
         payload,
       },
     }
@@ -213,13 +215,13 @@ async function runSimulatedInterceptorCall(
       dryRun: false,
       reply: {
         status: 'ERROR',
-        message: `Simulated JDE error from ${label}.`,
-        sysErrors: [{ TITLE: 'Simulated failure', DESC: `Rejected ${label} for testing.` }],
+        message: `Simulated JDE error from ${spoken}.`,
+        sysErrors: [{ TITLE: 'Simulated failure', DESC: `Rejected ${spoken} for testing.` }],
       },
     }
   }
   if (sim.network === 'unknown') {
-    throw new OutcomeUnknownError(`Simulated network timeout from ${label}.`)
+    throw new OutcomeUnknownError(`Simulated network timeout from ${spoken}.`)
   }
   if (sim.network === 'empty' && mode === 'read') {
     return {
@@ -234,12 +236,26 @@ async function runSimulatedInterceptorCall(
   return { dryRun: false, reply: await next() }
 }
 
-/** Wraps an EnterpriseOne connection with optional Studio Run-mode fault injection, dry-run writes, and call tracing for both `invoke` and `callAISService`. */
+/** Error and timeout simulations answer every call themselves, so they also answer AIS service reads on a session that has no service channel. Other modes keep that session's own refusal. */
+function simulationHost(host: EnterpriseOne['client'], network: SimulatedNetworkMode) {
+  if (host.callAISService !== undefined || (network !== 'error' && network !== 'unknown')) {
+    return host
+  }
+  const callAISService = async (service: string) =>
+    assert(false, `The ${network} simulation answers ${service} without the host`)
+  return { ...wrapOrchestrationClient(host, (_call, next) => next()), callAISService }
+}
+
+/**
+ * Wraps an EnterpriseOne connection with optional Studio Run-mode fault injection, dry-run writes, and call tracing for both `invoke` and `callAISService`.
+ * Simulated replies name a call by its label in `bindings`, or by its orchestration or service name when no binding describes it.
+ */
 export function wrapSimulatedEnterpriseOne(
   base: EnterpriseOne,
   sim: SimulatorConfig,
   mutationNames?: ReadonlySet<string>,
   onTrace?: (trace: SimulatorCallTrace) => void,
+  bindings?: StackSpec['orchestrations'],
 ): EnterpriseOne {
   if (!isSimulatorActive(sim, base) && onTrace === undefined) {
     return base
@@ -251,6 +267,8 @@ export function wrapSimulatedEnterpriseOne(
   }
   const simCafeOne = parseSimCafeOneMap(sim.cafeOneValues)
   const hasSimCafeOne = Object.keys(simCafeOne).length > 0
+  const host = simulationHost(base.client, sim.network)
+  const bindingLabels = new Map(Object.values(bindings ?? {}).map((b) => [b.name, b.label]))
   return {
     ...base,
     user,
@@ -260,14 +278,22 @@ export function wrapSimulatedEnterpriseOne(
             simCafeOne[keyOrId.trim()] ?? base.readCafeOneInterconnect?.(keyOrId, byDesc),
         }
       : {}),
-    client: wrapOrchestrationClient(base.client, async (call, next) => {
+    client: wrapOrchestrationClient(host, async (call, next) => {
       const started = Date.now()
       const mode = resolveSimulatedMode(call, mutationNames)
       const label =
         call.kind === 'service' ? describeServiceTarget(call.target, call.payload) : call.target
+      const spoken = (call.kind === 'orchestration' && bindingLabels.get(call.target)) || label
       const id = `trace-${++traceSeq}`
       try {
-        const result = await runSimulatedInterceptorCall(sim, mode, label, call.payload, next)
+        const result = await runSimulatedInterceptorCall(
+          sim,
+          mode,
+          label,
+          spoken,
+          call.payload,
+          next,
+        )
         const parsed = result.dryRun
           ? { status: 'dryRun' as const, rowCount: undefined }
           : detectReplyOutcome(result.reply)

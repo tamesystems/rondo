@@ -539,8 +539,7 @@ function generateSigningKey(st: WizardState, render: () => void): void {
   st.generatedSigningPublicKeyHex = pair.publicKeyHex
   st.generatedPrivateKeyVisible = true
   st.custodianKey = 'closed'
-  st.signingNotice =
-    'New signing key pair generated. Copy or download the private key now; Studio keeps it in memory only and clears it after publishing.'
+  st.signingNotice = 'New signing key pair generated. Copy or download the private key now.'
   saveSigningPublicKey(st.signingKeyId, pair.publicKeyHex)
   render()
 }
@@ -1079,7 +1078,7 @@ export function renderJdeImpactBanner(orchestration: string, environment: string
     <Banner
       tone="info"
       headline="What this changes in JDE"
-      guidance={`Publishing calls ${orchestration} in ${environment}, which updates the Player catalog table F55STACKS. It does not change JDE security (F00950 / F00950W): operators still need access to each service the app calls. Mode B Classic Page .zip files are not sent from this dialog: build one in Export / Deploy, then upload it in OMW Web (P98220W / P98220U).`}
+      guidance={`Publishing calls ${orchestration} in ${environment}, which updates the Player catalog table F55STACKS. It does not change JDE security (F00950 / F00950W): operators still need access to each service the app calls. Classic Page .zip files are not sent from this dialog: build one in Export / Deploy, then upload it in OMW Web (P98220W / P98220U).`}
     />
   )
 }
@@ -1111,19 +1110,26 @@ export interface SuggestFieldProps {
   readonly onChange: (value: string) => void
 }
 
-/** Text field whose native suggestions never stop the operator typing another value. */
+/** Text field whose native suggestions never stop the operator typing another value. A chevron shows when there is something to suggest. */
 export function SuggestField(handle: Handle<SuggestFieldProps>) {
   return () => {
     const { id, label, hint, value, options, onChange } = handle.props
     return (
       <Field id={id} label={label} hint={hint}>
-        <TextInput
-          id={id}
-          value={value}
-          describedBy={hint ? `${id}-hint` : undefined}
-          onChange={onChange}
-          onInputRef={(el) => el.setAttribute('list', `${id}-options`)}
-        />
+        <span mix={suggestWrap}>
+          <TextInput
+            id={id}
+            value={value}
+            describedBy={hint ? `${id}-hint` : undefined}
+            onChange={onChange}
+            onInputRef={(el) => el.setAttribute('list', `${id}-options`)}
+          />
+          {options.length > 0 ? (
+            <span aria-hidden="true" mix={suggestCue}>
+              <Icon name="chevronDown" size={13} />
+            </span>
+          ) : null}
+        </span>
         <datalist id={`${id}-options`}>
           {options.map((option) => (
             <option key={option} value={option} />
@@ -1232,7 +1238,12 @@ function renderGitPrBox(options: {
   )
 }
 
-export const DIFF_KIND_TONE = { added: 'success', removed: 'danger', changed: 'info' } as const
+/** One badge per change kind, each with its own icon. Shared by Promote and Quick Publish. */
+export const DIFF_KIND_BADGE = {
+  added: { tone: 'success', icon: 'plus', label: 'Added' },
+  removed: { tone: 'danger', icon: 'minusCircle', label: 'Removed' },
+  changed: { tone: 'info', icon: 'pencil', label: 'Changed' },
+} as const
 
 type PlanPill = { tone: 'success' | 'warning' | 'danger'; icon: 'check' | 'alert'; label: string }
 
@@ -1276,9 +1287,9 @@ function renderPlanSummary(
       <div mix={planHeader}>
         <strong>{`Promotion plan for ${plan.targetProfile.label} (${plan.targetProfile.jdeEnvironment})`}</strong>
         <span mix={footerGroup}>
-          {planPills(plan)
-            .flatMap((p) => [' · ', <StatusBadge key={p.label} {...p} />])
-            .slice(1)}
+          {planPills(plan).map((p) => (
+            <StatusBadge key={p.label} {...p} />
+          ))}
         </span>
       </div>
       {previousNote ? <div mix={[muted, metaLine]}>{previousNote}</div> : null}
@@ -1294,17 +1305,13 @@ function renderPlanSummary(
         </ul>
       ) : null}
       <div mix={[muted, metaLine]}>
-        {`Risk: ${plan.diff.highestRisk} · Changes: ${plan.diff.entries.length} · Services that write data: ${plan.manifest.writeOrchestrations.length}${handheld ? ` · Rollout: ${plan.rolloutPolicy.percentage}%` : ''} · ${plan.signedEnvelope ? `Signed with key ${plan.signedEnvelope.keyId}` : 'Unsigned'}`}
+        {`Changes: ${plan.diff.entries.length}${handheld ? ` · Rollout: ${plan.rolloutPolicy.percentage}%` : ''}${plan.signedEnvelope ? ` · Signed with key ${plan.signedEnvelope.keyId}` : ''}`}
       </div>
       {plan.diff.entries.length > 0 ? (
         <ul mix={diffList}>
           {plan.diff.entries.slice(0, 8).map((entry, idx) => (
             <li key={`${entry.category}-${entry.label}-${idx}`} mix={diffItem}>
-              <StatusBadge
-                tone={DIFF_KIND_TONE[entry.kind]}
-                icon="info"
-                label={{ added: 'Added', removed: 'Removed', changed: 'Changed' }[entry.kind]}
-              />
+              <StatusBadge {...DIFF_KIND_BADGE[entry.kind]} />
               {entry.risk === 'high' ? (
                 <StatusBadge tone="warning" icon="alert" label="Writes JDE" />
               ) : null}
@@ -1433,68 +1440,64 @@ function renderSigningKeyPanel(st: WizardState, onRender: () => void): RemixNode
   const keyIdLabel = st.signingKeyId.trim() || '(enter a signing key ID)'
   return (
     <div mix={[card, signingKeyBox]}>
-      {st.generatedPrivateKeyVisible ? (
-        <Button
-          size="sm"
-          variant="ghost"
-          ariaExpanded={st.custodianKey !== 'closed'}
-          onPress={() => {
-            st.custodianKey = st.custodianKey === 'closed' ? 'masked' : 'closed'
-            onRender()
-          }}
-        >
-          I am the key custodian
-        </Button>
-      ) : null}
-      {st.generatedPrivateKeyVisible && st.custodianKey !== 'closed' ? (
-        <>
-          <Banner
-            tone="warning"
-            headline="Save this private key now"
-            guidance="Studio keeps this private key in memory only, never saves it, and clears it after publishing."
-          />
-          <TextField
-            id="promo-generated-private-key"
-            label="Private signing key (copy or download now)"
-            type={st.custodianKey === 'revealed' ? 'text' : 'password'}
-            value={st.signingPrivateKeyHex}
-            readOnly
-            hint="This private key is hidden when you close the dialog or publish, and is never stored by Studio."
-          />
-          <div mix={signingKeyActions}>
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() => copySigningPrivateKey(st, onRender)}
-            >
-              Copy private key
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() => downloadSigningPrivateKey(st, onRender)}
-            >
-              Download private key
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onPress={() => {
-                st.custodianKey = st.custodianKey === 'revealed' ? 'masked' : 'revealed'
-                onRender()
-              }}
-            >
-              {st.custodianKey === 'revealed' ? 'Hide private key' : 'Reveal private key'}
-            </Button>
-          </div>
-        </>
-      ) : null}
+      {st.generatedPrivateKeyVisible
+        ? renderDisclosure({
+            open: st.custodianKey !== 'closed',
+            label: 'I am the key custodian',
+            onToggle: () => {
+              st.custodianKey = st.custodianKey === 'closed' ? 'masked' : 'closed'
+              onRender()
+            },
+            children: renderCustodianKey(st, onRender),
+          })
+        : null}
       <div mix={signingPublicKeyRow}>
         <span>{`Key ID: ${keyIdLabel}`}</span>
         <span id="promo-signing-public-key">{`Public key (configure on players): ${st.generatedSigningPublicKeyHex}`}</span>
       </div>
       {st.signingNotice ? <div mix={[muted, metaLine]}>{st.signingNotice}</div> : null}
     </div>
+  )
+}
+
+function renderCustodianKey(st: WizardState, onRender: () => void): RemixNode {
+  return (
+    <>
+      <Banner
+        tone="warning"
+        headline="Save this private key now"
+        guidance="Studio keeps this private key in memory only, never saves it, and clears it after publishing."
+      />
+      <TextField
+        id="promo-generated-private-key"
+        label="Private signing key (copy or download now)"
+        type={st.custodianKey === 'revealed' ? 'text' : 'password'}
+        value={st.signingPrivateKeyHex}
+        readOnly
+      />
+      <div mix={signingKeyActions}>
+        <Button size="sm" variant="secondary" onPress={() => copySigningPrivateKey(st, onRender)}>
+          Copy private key
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() => downloadSigningPrivateKey(st, onRender)}
+        >
+          Download private key
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={() => {
+            st.custodianKey = st.custodianKey === 'revealed' ? 'masked' : 'revealed'
+            onRender()
+          }}
+        >
+          {st.custodianKey === 'revealed' ? 'Hide private key' : 'Reveal private key'}
+        </Button>
+      </div>
+    </>
   )
 }
 
@@ -1644,7 +1647,7 @@ function renderRollbackSection(st: WizardState, profile: EnvironmentProfile, onR
     <div mix={[card, targetConnBox]}>
       <strong mix={metaLine}>{`Roll back ${profile.id}`}</strong>
       <span mix={[muted, metaLine]}>
-        {`Currently live: ${st.liveVersion === undefined ? 'not read yet' : live} → restores ${target === '' ? 'no version' : `v${target}`}`}
+        {`Currently live: ${st.liveVersion === undefined ? 'not read yet' : live}${target === '' ? '' : ` → restores v${target}`}`}
       </span>
       <div mix={credGrid}>
         <SuggestField
@@ -1665,7 +1668,7 @@ function renderRollbackSection(st: WizardState, profile: EnvironmentProfile, onR
         <Button
           size="sm"
           variant="secondary"
-          disabled={st.busy || !rollbackReady(st)}
+          disabled={st.busy || st.reviewedEnvelope === undefined || !rollbackReady(st)}
           onPress={() => setter(st, 'rollbackConfirmOpen', onRender)(true)}
         >
           <Icon name="alert" size={13} color={color.danger} />
@@ -1710,7 +1713,7 @@ function renderRollbackConfirmCard(options: {
         <Button
           size="sm"
           variant="danger"
-          disabled={st.busy || !rollbackReady(st)}
+          disabled={st.busy || st.reviewedEnvelope === undefined || !rollbackReady(st)}
           onPress={() => {
             st.rollbackConfirmOpen = false
             void runPromoteRollback(st, spec, enterpriseOne, onRender)
@@ -1741,12 +1744,13 @@ function renderGitHandoff(options: Parameters<typeof renderGitPrBox>[0]): RemixN
           size="sm"
           variant="ghost"
           disabled={st.busy}
+          ariaExpanded={st.gitPrOpen}
           onPress={() => {
             st.gitPrOpen = !st.gitPrOpen
             onRender()
           }}
         >
-          <Icon name="external" size={13} />
+          <Icon name={st.gitPrOpen ? 'chevronDown' : 'chevronRight'} size={13} />
           {st.gitPrOpen ? 'Hide pull request options' : 'Open pull request'}
         </Button>
       </div>
@@ -2018,6 +2022,24 @@ const statusDetails = css({
   '&[open] summary svg': { transform: 'rotate(90deg)' },
 })
 const advancedRow = css({ display: 'grid', gap: '8px', justifyItems: 'start' })
+const suggestWrap = css({
+  position: 'relative',
+  display: 'block',
+  // The input sits in its own cascade layer, so only `!important` reserves room for the chevron.
+  '& input': { paddingRight: '28px !important' },
+  // The native list arrow stays clickable under the chevron that stands in for it.
+  '& input::-webkit-calendar-picker-indicator': { opacity: 0 },
+})
+const suggestCue = css({
+  position: 'absolute',
+  top: 0,
+  bottom: 0,
+  right: '9px',
+  display: 'flex',
+  alignItems: 'center',
+  color: color.textSecondary,
+  pointerEvents: 'none',
+})
 const advancedBox = css({
   width: '100%',
   boxSizing: 'border-box',

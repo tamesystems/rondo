@@ -36,7 +36,7 @@ import {
 
 import { buildVersion } from './app-config.ts'
 import {
-  DIFF_KIND_TONE,
+  DIFF_KIND_BADGE,
   renderDisclosure,
   renderJdeImpactBanner,
   SuggestField,
@@ -96,11 +96,7 @@ function renderPromotionDiffCard(diff: StackDiffSummary, baselineName: string) {
           {diff.entries.slice(0, 8).map((entry, idx) => (
             <li key={`${entry.category}-${entry.label}-${idx}`} mix={diffItem}>
               <span mix={diffKindTag}>
-                <StatusBadge
-                  tone={DIFF_KIND_TONE[entry.kind]}
-                  icon="info"
-                  label={{ added: 'Added', removed: 'Removed', changed: 'Changed' }[entry.kind]}
-                />
+                <StatusBadge {...DIFF_KIND_BADGE[entry.kind]} />
               </span>
               {entry.risk === 'high' ? (
                 <StatusBadge tone="warning" icon="alert" label="Writes JDE" />
@@ -306,8 +302,8 @@ function renderPromotionFields(options: {
         />
         <SuggestField
           id="publish-role"
-          label="Target EnterpriseOne role (F95921)"
-          hint="Name the EnterpriseOne role that may run this app, such as CREDIT_MGR. Apps that write to JDE do not default to *ALL."
+          label="Target EnterpriseOne role"
+          hint="Name the EnterpriseOne role (F95921) that may run this app, such as CREDIT_MGR. Apps that write to JDE do not default to *ALL."
           value={st.role}
           options={st.roleOptions}
           onChange={(v) => {
@@ -736,7 +732,7 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
     const submitLabel =
       st.publishStatus === 'draft'
         ? `Save shared draft (${st.targetEnv})`
-        : `Promote to ${st.targetEnv}`
+        : `Publish to ${st.targetEnv}`
 
     return (
       <ModalDialog

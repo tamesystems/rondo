@@ -6,7 +6,7 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import type { StackSpec } from '@tamesystems/rondo-stacks'
 import { requestRender } from '@tamesystems/rondo-ui'
 
-import { PromotionWizardModal } from './PromotionWizardModal.tsx'
+import { PromotionWizardModal, SuggestField } from './PromotionWizardModal.tsx'
 
 function nextFrames(count = 2): Promise<void> {
   return new Promise((resolve) => {
@@ -85,7 +85,10 @@ afterEach(async () => {
   await page.viewport(1280, 800)
 })
 
-function mountPromotionHost(options?: { readonly initialOpen?: boolean }) {
+function mountPromotionHost(options?: {
+  readonly initialOpen?: boolean
+  readonly environment?: string
+}) {
   document.body.style.margin = '0'
   const host = document.createElement('div')
   Object.assign(host.style, { padding: '20px', boxSizing: 'border-box' })
@@ -100,7 +103,7 @@ function mountPromotionHost(options?: { readonly initialOpen?: boolean }) {
     return { jde__status: 'SUCCESS' }
   })
   const enterpriseOne: EnterpriseOne = {
-    user: { userId: 'CNC_BROWSER', environment: 'JPY920' },
+    user: { userId: 'CNC_BROWSER', environment: options?.environment ?? 'JPY920' },
     client: { invoke },
   }
 
@@ -242,7 +245,7 @@ describe('PromotionWizardModal layout, footer bounds, keyboard focus, and Escape
 
   it('keeps the Production rollback trigger quiet and reserves the solid danger button for the confirmation', async () => {
     await page.viewport(1280, 800)
-    const mounted = mountPromotionHost({ initialOpen: true })
+    const mounted = mountPromotionHost({ initialOpen: true, environment: 'JPD920' })
     await nextFrames(2)
     const dialog = mounted.host.querySelector<HTMLDialogElement>('dialog')!
     await userEvent.click(findButton(dialog, 'PD (JPD920)'))
@@ -261,10 +264,22 @@ describe('PromotionWizardModal layout, footer bounds, keyboard focus, and Escape
     const versionInput = dialog.querySelector<HTMLInputElement>('#promo-rollback-version')!
     expect(versionInput.list).toBeInstanceOf(HTMLDataListElement)
     expect(versionInput.value).toBe('1.0.0')
-    expect(getComputedStyle(versionInput.parentElement!.parentElement!).alignItems).toBe('start')
+    // The field holds its input in a chevron wrapper, so reach the grid from the field's label.
+    const versionField = dialog.querySelector('label[for="promo-rollback-version"]')!.parentElement!
+    expect(versionField.contains(versionInput)).toBe(true)
+    expect(getComputedStyle(versionField.parentElement!).alignItems).toBe('start')
+    // Before a review the trigger waits, and the hint beside it says what to do first.
+    expect(findButton(dialog, 'Roll back PD').disabled).toBe(true)
+    expect(findButton(dialog, 'Roll back PD').parentElement!.textContent).toContain(
+      'Evaluate plan first to verify what is live',
+    )
+    await userEvent.click(findButton(dialog, 'Evaluate plan'))
+    await waitUntil(() => !findButton(dialog, 'Roll back PD').disabled)
+    // Park the pointer on a field so no footer button is compared in its hover colour.
+    await userEvent.hover(versionInput)
     const trigger = findButton(dialog, 'Roll back PD')
     expect(trigger.disabled).toBe(false)
-    expect(trigger.parentElement!.textContent).toContain(
+    expect(trigger.parentElement!.textContent).not.toContain(
       'Evaluate plan first to verify what is live',
     )
     const neutral = getComputedStyle(findButton(dialog, 'Close')).backgroundColor
@@ -330,5 +345,43 @@ describe('PromotionWizardModal layout, footer bounds, keyboard focus, and Escape
     expect(mounted.host.querySelector('dialog')).toBeNull()
     expect(mounted.onClose).toHaveBeenCalledTimes(1)
     expect(document.activeElement).toBe(triggerBtn)
+  })
+
+  it('draws the suggestion chevron inside the field, clear of the typed value, and lets clicks reach the input', async () => {
+    await page.viewport(1280, 800)
+    const host = document.createElement('div')
+    Object.assign(host.style, { width: '320px', padding: '20px' })
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => root.dispose())
+    root.render(
+      <SuggestField
+        id="suggest-probe"
+        label="Version to restore"
+        value="1.0.0"
+        options={['1.0.0', '2.0.0']}
+        onChange={() => undefined}
+      />,
+    )
+    root.flush()
+    await nextFrames(2)
+
+    const field = host.querySelector<HTMLInputElement>('#suggest-probe')!
+    const chevron = host.querySelector('svg')!
+    const box = field.getBoundingClientRect()
+    const mark = chevron.getBoundingClientRect()
+    expect(mark.width).toBeGreaterThan(0)
+    expect(mark.left).toBeGreaterThan(box.left + box.width / 2)
+    expect(mark.right).toBeLessThanOrEqual(box.right - 4)
+    expect(Math.abs((mark.top + mark.bottom) / 2 - (box.top + box.bottom) / 2)).toBeLessThanOrEqual(
+      1,
+    )
+    // Typed text stops before the chevron, and a click on the chevron lands on the input.
+    expect(box.right - parseFloat(getComputedStyle(field).paddingRight)).toBeLessThanOrEqual(
+      mark.left,
+    )
+    expect(document.elementFromPoint(mark.left + mark.width / 2, mark.top + mark.height / 2)).toBe(
+      field,
+    )
   })
 })

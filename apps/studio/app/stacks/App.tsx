@@ -785,6 +785,7 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
     options.simulator,
     mutationNames,
     options.onRecordTrace,
+    activeStack.orchestrations,
   )
   const activeCardTitle = activeStack.cards.find((c) => c.id === options.activeRunCardId)?.title
   const normalizedUrlSearch = normalizeUrlSearch(options.simulator.urlSearch)
