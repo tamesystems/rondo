@@ -334,7 +334,7 @@ describe('Studio Slice 3B-2: inline description clear, Escape propagation, rail 
   it('exposes each full outline label on hover, including fields and workflow sections', () => {
     const studio = mountStudio(makeSpec(), { initialPanel: 'outline' })
     cleanups.push(studio.dispose)
-    const rail = studio.container.querySelector('aside[aria-label="Stack outline and resources"]')!
+    const rail = studio.container.querySelector('aside[aria-label="App outline and resources"]')!
     const labels = Array.from(rail.querySelectorAll('button span'))
     for (const text of [
       'Card Alpha',
@@ -342,7 +342,7 @@ describe('Studio Slice 3B-2: inline description clear, Escape propagation, rail 
       'Item Number',
       'Search',
       'Reactive Resources',
-      'Stack settings & targets',
+      'App settings & targets',
     ]) {
       const label = labels.find((node) => node.textContent === text && !node.firstElementChild)
       expect(label, text).toBeDefined()
@@ -491,7 +491,7 @@ describe('Studio Slice 3B-2: inline description clear, Escape propagation, rail 
 
     const focusStage = () => studio.container.querySelector('[data-studio-focus-mode="true"]')
     const outlineAside = () =>
-      studio.container.querySelector('aside[aria-label="Stack outline and resources"]')
+      studio.container.querySelector('aside[aria-label="App outline and resources"]')
     const inspectorAside = () => studio.container.querySelector('aside[aria-label="Inspector"]')
 
     expect(focusStage()).not.toBeNull()
@@ -538,7 +538,7 @@ describe('Studio Slice 3B-2: inline description clear, Escape propagation, rail 
     studio.root.flush()
 
     expect(
-      studio.container.querySelector('aside[aria-label="Stack outline and resources"]'),
+      studio.container.querySelector('aside[aria-label="App outline and resources"]'),
     ).not.toBeNull()
     expect(studio.container.querySelector('aside[aria-label="Inspector"]')).toBeNull()
 

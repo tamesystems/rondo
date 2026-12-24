@@ -394,7 +394,7 @@ describe('TemplateField & typed variable autocomplete', () => {
 
     expect(container.querySelector('[role="listbox"]')).toBeNull()
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
-      'No matching variables in this Stack.',
+      'No matching variables in this app.',
     )
     expect(inputEl.getAttribute('aria-controls')).toBeNull()
     expect(inputEl.getAttribute('aria-expanded')).toBe('false')
@@ -457,7 +457,7 @@ describe('TemplateField & typed variable autocomplete', () => {
 
     expect(container.querySelector('[role="listbox"]')).toBeNull()
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
-      'No matching variables in this Stack.',
+      'No matching variables in this app.',
     )
     expect(filterInput.getAttribute('role')).toBe('combobox')
     expect(filterInput.getAttribute('aria-controls')).toBeNull()

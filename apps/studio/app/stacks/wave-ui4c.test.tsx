@@ -459,7 +459,7 @@ describe('Wave UI-4c AT5: RunSimulatorBar', () => {
 
 describe('Wave UI-4c AT6: Co-Pilot drawer, outline rail and card inspector', () => {
   const PRIVACY_LINE =
-    "Sends your request, recent chat, and this Stack's title, card and selection IDs, service names and field names to your AI provider. Values from failed JD Edwards calls are redacted first."
+    "Sends your request, recent chat, and this app's title, card and selection IDs, service names and field names to your AI provider. Values from failed JD Edwards calls are redacted first."
 
   it('offers a read-only F41021 lookup prompt and states what is sent', () => {
     mount(

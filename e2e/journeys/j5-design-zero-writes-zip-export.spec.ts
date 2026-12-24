@@ -235,7 +235,7 @@ async function exerciseDesignModeWithoutWrites(
   if ((await outlineToggle.getAttribute('aria-pressed')) !== 'true') {
     await outlineToggle.click()
   }
-  await expect(app.getByLabel('Stack outline and resources')).toBeVisible()
+  await expect(app.getByLabel('App outline and resources')).toBeVisible()
   await app.getByRole('button', { name: 'Toggle workflow flow map' }).click()
   await expect(app.getByRole('region', { name: 'Workflow flow map' })).toBeVisible()
   await app.getByRole('button', { name: 'Toggle workflow flow map' }).click()

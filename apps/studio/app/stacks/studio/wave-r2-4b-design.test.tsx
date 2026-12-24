@@ -3,9 +3,16 @@ import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
-import { parseStackSpec, type StackBlock, type StackSpec } from '@tamesystems/rondo-stacks'
+import {
+  createStudioJdeMetadataFacade,
+  parseStackSpec,
+  type StackBlock,
+  type StackSelection,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
 import { tone } from '@tamesystems/rondo-ui'
 
+import { AddOrchestrationModal } from './AddOrchestrationModal.tsx'
 import { AiCopilotDrawer } from './AiCopilotDrawer.tsx'
 import { blockLabel } from './block-catalog.ts'
 import { CommandPaletteModal } from './CommandPaletteModal.tsx'
@@ -370,10 +377,24 @@ describe('R2-4b AT2: the top bar tells a sample session from live AIS', () => {
         spec={lotSpec()}
         enterpriseOne={SESSION}
         offline={offline}
+        directAisConnected
         onChange={() => undefined}
       />,
     )
     expect(chip(container)?.textContent).toBe(label)
+  })
+
+  it('keeps the sample-data label on a session that is not offline until AIS is connected', () => {
+    const { container } = mount(
+      <VisualStudio
+        spec={lotSpec()}
+        enterpriseOne={SESSION}
+        offline={false}
+        onChange={() => undefined}
+      />,
+    )
+    expect(chip(container)?.textContent).toBe('E1 session · JDV920 · ATLAS_BA · *ALL · sample data')
+    expect(chip(container)?.style.color).toBe(tone.neutral.fg)
   })
 
   const preflight = (container: HTMLElement) =>
@@ -481,7 +502,7 @@ describe('R2-4b AT5: Outline, Co-Pilot, command palette and block labels use pla
     expect(footer.firstElementChild?.textContent).toBe('App tools')
     const buttons = [...footer.querySelectorAll('button')]
     expect(buttons.map((el) => el.textContent)).toEqual([
-      'Stack settings & targets',
+      'App settings & targets',
       'Publish to Rondo Player',
       'Add JDE table / view',
       'Check read-only calls',
@@ -511,7 +532,7 @@ describe('R2-4b AT5: Outline, Co-Pilot, command palette and block labels use pla
     const { footer } = rail()
     const tools = [...footer.querySelectorAll(':scope > button')]
     expect(tools.map((el) => el.getAttribute('title'))).toEqual([
-      'Stack settings & targets',
+      'App settings & targets',
       'Publish to Rondo Player',
       'Add JDE table / view',
       'Check read-only calls',
@@ -652,5 +673,211 @@ describe('R2-4b AT5: Outline, Co-Pilot, command palette and block labels use pla
     expect(blockLabel({ kind: 'actions', id: 'act', buttons: [] }, { counts: true })).toBe(
       'Action Bar (0)',
     )
+  })
+})
+
+/** Every visible string and accessible name under `scope` that still says "Stack". */
+function stackWords(scope: ParentNode): string[] {
+  const names = [...scope.querySelectorAll('*')].flatMap((el) =>
+    ['aria-label', 'title', 'placeholder'].map((attr) => el.getAttribute(attr) ?? ''),
+  )
+  const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT)
+  const texts: string[] = []
+  while (walker.nextNode()) {
+    texts.push(walker.currentNode.textContent ?? '')
+  }
+  return [...names, ...texts].filter((text) => /\bStacks?\b/.test(text))
+}
+
+describe('R3-3 AT4: Design panels and accessible names say app, not Stack', () => {
+  const noop = () => undefined
+  function studio(selection: StackSelection) {
+    return mount(
+      <VisualStudio
+        spec={lotSpec()}
+        enterpriseOne={SESSION}
+        offline
+        initialSelection={selection}
+        stackActions={{
+          canDelete: true,
+          onDuplicate: noop,
+          onDownloadJson: noop,
+          onDelete: noop,
+          onImportJson: noop,
+          onOpenImportModal: noop,
+          onResetSamples: noop,
+        }}
+        onChange={noop}
+      />,
+    )
+  }
+  /** The Inspector header: badge, breadcrumb and actions, which `StudioInspector.tsx` owns. */
+  const inspector = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('aside[aria-label="Inspector"]')!
+      .firstElementChild as HTMLElement
+  const topBar = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('[aria-label="Toggle structure outline"]')!.parentElement!
+      .parentElement!
+
+  it('badges the app settings as App and names the app in the delete action', () => {
+    const { container } = studio({ kind: 'stack' })
+    const panel = inspector(container)
+    expect(panel.querySelector('button[aria-label="Delete app Lot QA"]')).not.toBeNull()
+    expect([...panel.querySelectorAll('span')].some((el) => el.textContent === 'App')).toBe(true)
+    expect(stackWords(panel)).toEqual([])
+    expect(stackWords(topBar(container))).toEqual([])
+    // The canvas header marks the selected app with the same word.
+    expect(
+      container.querySelector('button[aria-label="Select app Lot QA"] > span')?.textContent,
+    ).toBe('App')
+  })
+
+  it.each<[string, StackSelection]>([
+    ['card', { kind: 'card', cardId: 'queue' }],
+    ['orchestration', { kind: 'orchestration', key: 'loadExpiringLots' }],
+  ])('leads back to App from the %s inspector', (_kind, selection) => {
+    const { container } = studio(selection)
+    expect(inspector(container).querySelector('button')?.textContent).toBe('App')
+    expect(stackWords(inspector(container))).toEqual([])
+  })
+
+  it('names the app in the outline rail and its settings tool', () => {
+    const spec = lotSpec()
+    const { container } = mount(
+      <StudioOutlineRail
+        spec={spec}
+        activeCard={spec.cards[0]!}
+        selection={{ kind: 'stack' }}
+        onSelect={noop}
+        onSelectCard={noop}
+        onAddOrchestration={noop}
+        onAddDataService={noop}
+        onAddScript={noop}
+        onOpenAiPrompt={noop}
+        onOpenPatchPreview={noop}
+        onOpenSnapshots={noop}
+        onOpenPublish={noop}
+      />,
+    )
+    expect(container.querySelector('aside')?.getAttribute('aria-label')).toBe(
+      'App outline and resources',
+    )
+    const settings = container.querySelector<HTMLElement>('button[aria-current="true"]')
+    expect(settings?.textContent).toBe('App settings & targets')
+    expect(settings?.title).toBe('App settings & targets')
+    expect(stackWords(container)).toEqual([])
+  })
+
+  it('names the app in the top bar card group, search and add menu', () => {
+    const spec = lotSpec()
+    const { container } = mount(
+      <StudioTopBar
+        spec={spec}
+        cards={spec.cards}
+        activeCardId="queue"
+        outlineOpen={false}
+        canUndo={false}
+        canRedo={false}
+        findings={[]}
+        preflightOpen={false}
+        onToggleOutline={noop}
+        onSelectCard={noop}
+        onAddCard={noop}
+        onAddJdeData={noop}
+        onOpenCommandPalette={noop}
+        onUndo={noop}
+        onRedo={noop}
+        onTogglePreflight={noop}
+        onJumpFinding={noop}
+        onClosePreflight={noop}
+      />,
+    )
+    for (const name of ['Cards in this app', 'Search this app', 'Add to this app']) {
+      expect(container.querySelectorAll(`[aria-label="${name}"]`), name).toHaveLength(1)
+    }
+    expect(stackWords(container)).toEqual([])
+  })
+
+  it('says app in the Co-Pilot scope, privacy note and API key hint', () => {
+    const { root } = mount(
+      <AiCopilotDrawer
+        spec={lotSpec()}
+        selection={{ kind: 'stack' }}
+        onApplySpec={noop}
+        onInspectInPatchModal={noop}
+        onClose={noop}
+      />,
+    )
+    ;[...document.body.querySelectorAll('button')]
+      .find((el) => ['Configure key', 'AI Settings'].includes(el.textContent ?? ''))
+      ?.click()
+    root.flush()
+    expect(document.body.querySelector('#copilot-api-key')).not.toBeNull()
+    expect(document.body.querySelector('[data-copilot-scope="true"]')?.textContent).toBe(
+      'App: Lot QA',
+    )
+    expect(document.body.textContent).toContain(
+      "Sends your request, recent chat, and this app's title, card and selection IDs, service names and field names to your AI provider.",
+    )
+    expect(stackWords(document.body)).toEqual([])
+  })
+
+  it('says no variables match in this app', () => {
+    const spec = lotSpec()
+    const view = mount(null)
+    const render = (value: string) => {
+      view.root.render(
+        <TemplateField
+          id="r3-3-tpl"
+          label="Prompt"
+          spec={spec}
+          previewState={{ branch: 'M30' }}
+          value={value}
+          onChange={render}
+        />,
+      )
+      view.root.flush()
+    }
+    render('')
+    const input = view.container.querySelector<HTMLInputElement>('#r3-3-tpl')!
+    input.value = '{{zzzz_missing'
+    input.setSelectionRange(14, 14)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    view.root.flush()
+    expect(view.container.querySelector('[role="status"]')?.textContent).toBe(
+      'No matching variables in this app.',
+    )
+  })
+})
+
+describe('R3-3 AT5: the Add JDE data dialog uses plain titles and a chevron disclosure', () => {
+  function dialog(kind: 'dataService' | 'formService' | 'orchestration') {
+    return mount(
+      <AddOrchestrationModal
+        initialSourceKind={kind}
+        client={SESSION.client}
+        metadataFacade={createStudioJdeMetadataFacade({ enterpriseOne: SESSION })}
+        existingKeys={[]}
+        onAdd={() => undefined}
+        onClose={() => undefined}
+      />,
+    )
+  }
+
+  it.each([
+    ['dataService', 'Add a JDE table or view'],
+    ['formService', 'Add a JDE form'],
+    ['orchestration', 'Add a JDE orchestration'],
+  ] as const)('titles the %s dialog in plain words', (kind, title) => {
+    dialog(kind)
+    const titleId = document.body.querySelector('dialog')?.getAttribute('aria-labelledby')
+    expect(document.getElementById(titleId ?? '')?.textContent).toBe(title)
+  })
+
+  it('opens Advanced from a chevron summary', () => {
+    dialog('dataService')
+    const summary = document.body.querySelector<HTMLElement>('dialog details > summary')
+    expect(summary?.textContent).toBe('Advanced')
+    expect(summary?.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(1)
   })
 })

@@ -10,6 +10,7 @@ import {
   Button,
   color,
   font,
+  Icon,
   Select,
   StatusBadge,
   SwitchField,
@@ -136,7 +137,10 @@ export function renderIgnitionSimBar(options: IgnitionSimBarProps): RemixNode {
 
       {declared.length === 0 ? null : (
         <details mix={tagGrid}>
-          <summary mix={tagSummary}>{`PLC tags (${declared.length})`}</summary>
+          <summary mix={tagSummary}>
+            <Icon name="chevronRight" size={12} />
+            {`PLC tags (${declared.length})`}
+          </summary>
           {declared.map(([key, tagSpec]) => {
             const entry = snapshot[key]
             const currentVal = entry?.value ?? ''
@@ -228,8 +232,22 @@ const simBarTop = css({
 const titleRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
 const simTitle = css({ fontSize: typeScale.sm, color: color.text })
 const simActions = css({ display: 'flex', flexWrap: 'wrap', gap: '4px' })
-const tagGrid = css({ display: 'grid', gap: '6px' })
-const tagSummary = css({ fontSize: typeScale.xs, fontWeight: 600, cursor: 'pointer' })
+const tagGrid = css({
+  display: 'grid',
+  gap: '6px',
+  '&[open] > summary svg': { transform: 'rotate(90deg)' },
+})
+const tagSummary = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '4px',
+  listStyle: 'none',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  cursor: 'pointer',
+  '&::-webkit-details-marker': { display: 'none' },
+  '& svg': { transition: 'transform 120ms ease' },
+})
 const tagRow = css({
   display: 'flex',
   alignItems: 'center',

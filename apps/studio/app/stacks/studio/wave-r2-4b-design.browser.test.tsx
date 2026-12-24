@@ -4,9 +4,14 @@ import { page, userEvent } from 'vite-plus/test/browser'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
-import { parseStackSpec, type StackSpec } from '@tamesystems/rondo-stacks'
-import { color } from '@tamesystems/rondo-ui'
+import {
+  createStudioJdeMetadataFacade,
+  parseStackSpec,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
+import { color, PageShell } from '@tamesystems/rondo-ui'
 
+import { AddOrchestrationModal } from './AddOrchestrationModal.tsx'
 import { AiCopilotDrawer } from './AiCopilotDrawer.tsx'
 import { renderFlowMapView } from './FlowMapView.tsx'
 import { StudioTopBar } from './StudioTopBar.tsx'
@@ -475,7 +480,7 @@ describe('R2-4b AT4: the variable picker in a 360px container', () => {
       .getBoundingClientRect().height
     expect(longToken.getBoundingClientRect().height).toBeGreaterThan(lineHeight * 1.5)
 
-    // The sample value sits on the label line, bare and capped at 140px.
+    // The sample value sits above the token, bare and capped at 140px.
     const preview = long.querySelector<HTMLElement>('span[title^="TO-2026"]')!
     expect(preview.textContent).toBe(preview.title)
     expect(preview.textContent?.startsWith('TO-2026-000451-AUDIT')).toBe(true)
@@ -486,7 +491,7 @@ describe('R2-4b AT4: the variable picker in a 360px container', () => {
     )
     expect(list.textContent).not.toContain('Sample:')
 
-    // A provenance badge shares the label line.
+    // A provenance badge sits above the token too.
     const badge = [...list.querySelectorAll<HTMLElement>('[role="option"] span')].find(
       (el) => el.textContent === 'JDE' || el.textContent === 'Inferred',
     )!
@@ -512,7 +517,7 @@ describe('R2-4b AT4: the variable picker in a 360px container', () => {
 
 describe('R2-4b AT5: Outline tools and Co-Pilot in real Chromium', () => {
   const footerOf = (container: HTMLElement) =>
-    container.querySelector('aside[aria-label="Stack outline and resources"]')!
+    container.querySelector('aside[aria-label="App outline and resources"]')!
       .lastElementChild as HTMLElement
 
   it('collapses the outline tools to one row of 5 icon buttons at 820px tall and below', async () => {
@@ -522,7 +527,7 @@ describe('R2-4b AT5: Outline tools and Co-Pilot in real Chromium', () => {
     const footer = footerOf(container)
     const visible = [...footer.querySelectorAll<HTMLElement>('button')].filter(shown)
     expect(visible.map((el) => el.getAttribute('title'))).toEqual([
-      'Stack settings & targets',
+      'App settings & targets',
       'Publish to Rondo Player',
       'Check read-only calls',
       'Saved snapshots',
@@ -552,7 +557,7 @@ describe('R2-4b AT5: Outline tools and Co-Pilot in real Chromium', () => {
     expect(shown(footer.firstElementChild!)).toBe(true)
     const visible = [...footer.querySelectorAll<HTMLElement>('button')].filter(shown)
     expect(visible.map((el) => el.textContent)).toEqual([
-      'Stack settings & targets',
+      'App settings & targets',
       'Publish to Rondo Player',
       'Add JDE table / view',
       'Check read-only calls',
@@ -586,5 +591,165 @@ describe('R2-4b AT5: Outline tools and Co-Pilot in real Chromium', () => {
     const chip = scope.firstElementChild as HTMLElement
     expect(chip.textContent).toBe('Card: Expiring Lots & CoA')
     expect(scope.getBoundingClientRect().height).toBe(chip.getBoundingClientRect().height)
+  })
+})
+
+describe('R3-3 AT2: the variable picker at Inspector width', () => {
+  it('wraps the chips under a full-width label so nothing clips at the popover edge', async () => {
+    // `dcto` matches the Data Dictionary, so its option carries DD, UDC, Inferred and type chips.
+    const base = lotSpec()
+    const spec: StackSpec = { ...base, initialState: { ...base.initialState, dcto: 'SO' } }
+    const { container } = mount(
+      <TemplateField
+        id="r3-3-browser-tpl"
+        label="Prompt"
+        spec={spec}
+        previewState={spec.initialState}
+        value=""
+        onChange={() => undefined}
+      />,
+      '248px',
+    )
+    await userEvent.click(
+      [...container.querySelectorAll('button')].find((el) =>
+        el.textContent?.includes('Variables'),
+      )!,
+    )
+    await nextFrames()
+    const list = container.querySelector<HTMLElement>('[role="listbox"]')!
+    const options = [...list.querySelectorAll<HTMLElement>('[role="option"]')]
+    expect(options.length).toBeGreaterThanOrEqual(3)
+    const inferred = options.find((el) => el.textContent?.includes('{{dcto}}'))!
+    expect([...inferred.querySelectorAll('span')].map((el) => el.textContent)).toEqual(
+      expect.arrayContaining(['DD:DCTO', 'UDC 00/DT', 'Inferred', 'text', 'SO']),
+    )
+    // Five chips are wider than the picker: they wrap instead of running past its edge.
+    const inferredHead = inferred.firstElementChild as HTMLElement
+    expect(inferredHead.scrollWidth).toBeLessThanOrEqual(inferredHead.clientWidth)
+    expect(textRect(inferredHead).right).toBeLessThanOrEqual(
+      inferred.getBoundingClientRect().right - 8,
+    )
+    for (const option of options) {
+      const head = option.firstElementChild as HTMLElement
+      const edge = option.getBoundingClientRect().right - 8
+      const [label, ...chips] = [...head.children] as HTMLElement[]
+      expect(head.scrollWidth, option.textContent).toBeLessThanOrEqual(head.clientWidth)
+      expect(option.scrollWidth, option.textContent).toBeLessThanOrEqual(option.clientWidth)
+      for (const chip of chips) {
+        const rect = chip.getBoundingClientRect()
+        expect(rect.right, chip.textContent).toBeLessThanOrEqual(edge + 1)
+        expect(rect.width, chip.textContent).toBeGreaterThan(8)
+        expect(rect.top, chip.textContent).toBeGreaterThanOrEqual(
+          label!.getBoundingClientRect().bottom - 1,
+        )
+      }
+      // The label has the whole first row, so it shows in full unless it is wider than the picker.
+      expect(label!.getBoundingClientRect().width).toBeCloseTo(head.clientWidth, 0)
+    }
+    // The type chip and the provenance chip keep their whole text on one line.
+    const whole = [...list.querySelectorAll<HTMLElement>('[role="option"] span')].filter(
+      (el) => el.children.length === 0 && /^(Inferred|JDE|text|number|date)$/i.test(el.textContent),
+    )
+    expect(whole.length).toBeGreaterThanOrEqual(options.length)
+    for (const chip of whole) {
+      expect(textRect(chip.firstChild).right, chip.textContent).toBeLessThanOrEqual(
+        chip.getBoundingClientRect().right,
+      )
+    }
+    expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth)
+  })
+})
+
+describe('R3-3 AT3: inactive card numbers in the High-Contrast theme', () => {
+  type Rgb = readonly [number, number, number]
+  const rgb = (value: string): Rgb => {
+    const parts = /^rgba?\(([^)]+)\)$/.exec(value)![1]!.split(',').map(Number)
+    return [parts[0]!, parts[1]!, parts[2]!]
+  }
+  const luminance = (value: Rgb): number => {
+    const [r, g, b] = value.map((channel) => {
+      const unit = channel / 255
+      return unit <= 0.04045 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+  }
+  const contrast = (first: Rgb, second: Rgb): number => {
+    const [lighter, darker] = [luminance(first), luminance(second)].sort((a, b) => b - a)
+    return (lighter! + 0.05) / (darker! + 0.05)
+  }
+
+  it.each(['high-contrast', 'light', 'dark'] as const)(
+    'paints the step number at 7:1 or better on a subtle fill with a strong outline (%s)',
+    async (theme) => {
+      const spec = lotSpec()
+      const { container } = mount(
+        <PageShell theme={theme} header={null}>
+          <StudioTopBar
+            spec={spec}
+            cards={spec.cards}
+            activeCardId="queue"
+            outlineOpen={false}
+            canUndo={false}
+            canRedo={false}
+            findings={[]}
+            preflightOpen={false}
+            onToggleOutline={() => undefined}
+            onSelectCard={() => undefined}
+            onAddCard={() => undefined}
+            onUndo={() => undefined}
+            onRedo={() => undefined}
+            onTogglePreflight={() => undefined}
+            onJumpFinding={() => undefined}
+            onClosePreflight={() => undefined}
+          />
+        </PageShell>,
+      )
+      await nextFrames()
+      const inactive = container.querySelector<HTMLElement>(
+        '[data-drag-id="card:detail"][aria-pressed="false"] > span',
+      )!
+      expect(inactive.textContent).toBe('2')
+      const style = getComputedStyle(inactive)
+      expect(contrast(rgb(style.color), rgb(style.backgroundColor))).toBeGreaterThanOrEqual(7)
+      expect(style.backgroundColor).toBe(paintedColor(inactive, color.surfaceSubtle))
+      expect(style.color).toBe(paintedColor(inactive, color.text))
+      expect(style.outlineColor).toBe(paintedColor(inactive, color.borderStrong))
+      expect(style.outlineStyle).toBe('solid')
+      expect(style.outlineWidth).toBe('1px')
+      // The outline is drawn inside the 16px circle, so the number keeps its room.
+      expect(style.outlineOffset).toBe('-1px')
+      expect(inactive.getBoundingClientRect().width).toBe(16)
+      expect(inactive.getBoundingClientRect().height).toBe(16)
+    },
+  )
+})
+
+describe('R3-3 AT5: the Add JDE data dialog Advanced disclosure in real Chromium', () => {
+  it('shows a chevron in place of the native triangle and turns it when opened', async () => {
+    const { client } = createFakeOrchestrationClient(() => ({}))
+    const enterpriseOne: EnterpriseOne = { client, user: { userId: 'ATLAS_BA' } }
+    mount(
+      <AddOrchestrationModal
+        initialSourceKind="dataService"
+        client={client}
+        metadataFacade={createStudioJdeMetadataFacade({ enterpriseOne })}
+        existingKeys={[]}
+        onAdd={() => undefined}
+        onClose={() => undefined}
+      />,
+    )
+    await nextFrames()
+    const summary = document.body.querySelector<HTMLElement>('dialog details > summary')!
+    expect(summary.textContent).toBe('Advanced')
+    expect(getComputedStyle(summary).listStyleType).toBe('none')
+    const chevron = summary.querySelector<SVGElement>('svg')!
+    expect(
+      chevron.getBoundingClientRect().left - summary.getBoundingClientRect().left,
+    ).toBeLessThanOrEqual(1)
+    expect(getComputedStyle(chevron).transform).toBe('none')
+    await userEvent.click(summary)
+    await nextFrames(12)
+    expect(summary.parentElement).toHaveProperty('open', true)
+    expect(getComputedStyle(chevron).transform).toBe('matrix(0, 1, -1, 0, 0, 0)')
   })
 })

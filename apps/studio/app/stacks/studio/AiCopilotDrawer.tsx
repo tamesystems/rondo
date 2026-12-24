@@ -92,7 +92,7 @@ function buildContextualQuickPrompts(
 const SETTINGS_KEY = 'e1-stacks.copilot.prefs.v1'
 // Mirrors buildCopilotMessages: keep the two in step when the payload changes.
 const PRIVACY_LINE =
-  "Sends your request, recent chat, and this Stack's title, card and selection IDs, service names and field names to your AI provider. Values from failed JD Edwards calls are redacted first."
+  "Sends your request, recent chat, and this app's title, card and selection IDs, service names and field names to your AI provider. Values from failed JD Edwards calls are redacted first."
 
 function pickNonEmptyString(candidate: unknown, fallback: string): string {
   return typeof candidate === 'string' && candidate !== '' ? candidate : fallback
@@ -154,7 +154,7 @@ function formatSelectionScopeBadge(
   }
   switch (selection.kind) {
     case 'stack':
-      return `Stack: ${spec.meta.title}`
+      return `App: ${spec.meta.title}`
     case 'card':
       return `Card: ${cardDisplayName(spec, selection.cardId)}`
     case 'block':
@@ -178,7 +178,7 @@ function summarizeSelectionForCopilot(selection: StackSelection | undefined): st
   }
   switch (selection.kind) {
     case 'stack':
-      return 'Selected scope: Stack metadata & global settings'
+      return 'Selected scope: App settings & targets'
     case 'card':
       return `Selected scope: Card "${selection.cardId}"`
     case 'block':
@@ -475,7 +475,7 @@ function renderSettingsSection(options: {
               label="API Key (session memory only)"
               value={options.config.apiKey ?? ''}
               placeholder="sk-… or enterprise gateway token"
-              hint="Never saved to disk, Stack JSON, or exported packages."
+              hint="Never saved to disk, the app JSON, or exported packages."
               onChange={(v) => options.onChangeField({ apiKey: v })}
             />
           ) : null}
@@ -672,7 +672,7 @@ function renderCopilotScopeStrip(options: {
         <StatusBadge
           tone="info"
           icon="info"
-          label={formatSelectionScopeBadge(selection, spec) ?? 'Stack scope'}
+          label={formatSelectionScopeBadge(selection, spec) ?? 'App scope'}
         />
       ) : null}
       {lastFailedTrace ? (

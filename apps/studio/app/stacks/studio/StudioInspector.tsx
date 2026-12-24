@@ -399,7 +399,7 @@ function resolveResourceSelection(
       title: binding.label,
       badge: binding.mode === 'mutation' ? 'Write JDE' : 'Read JDE',
       hasAdvanced: true,
-      parent: { label: 'Stack', selection: { kind: 'stack' } },
+      parent: { label: 'App', selection: { kind: 'stack' } },
       actions: [
         {
           key: 'delete',
@@ -424,7 +424,7 @@ function resolveResourceSelection(
     title: script.label,
     badge: 'Script',
     hasAdvanced: false,
-    parent: { label: 'Stack', selection: { kind: 'stack' } },
+    parent: { label: 'App', selection: { kind: 'stack' } },
     actions: [
       {
         key: 'delete',
@@ -482,8 +482,8 @@ function buildStackDeleteActions(spec: StackSpec, env: InspectorEnv): HeaderActi
     {
       key: 'delete-stack',
       icon: 'trash',
-      tooltip: 'Delete Stack',
-      ariaLabel: `Delete Stack ${spec.meta.title}`,
+      tooltip: 'Delete app',
+      ariaLabel: `Delete app ${spec.meta.title}`,
       danger: true,
       onPress: () => env.stackActions?.onDelete(),
     },
@@ -500,7 +500,7 @@ function resolveInspector(
     case 'stack':
       return {
         title: spec.meta.title,
-        badge: 'Stack',
+        badge: 'App',
         hasAdvanced: true,
         actions: buildStackDeleteActions(spec, env),
         body: renderStackMetaInspector(env),
@@ -514,7 +514,7 @@ function resolveInspector(
         title: card.title,
         badge: 'Card',
         hasAdvanced: true,
-        parent: { label: 'Stack', selection: { kind: 'stack' } },
+        parent: { label: 'App', selection: { kind: 'stack' } },
         actions: buildCardHeaderActions(spec, card, env),
         body: renderCardInspector(card, env),
       }

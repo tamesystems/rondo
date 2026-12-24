@@ -62,7 +62,7 @@ async function ensureOutlineOpen(app: ReturnType<Page['frameLocator']>): Promise
   if ((await toggle.getAttribute('aria-pressed')) !== 'true') {
     await toggle.click()
   }
-  await expect(app.getByLabel('Stack outline and resources')).toBeVisible()
+  await expect(app.getByLabel('App outline and resources')).toBeVisible()
 }
 
 test('Studio screens: Run, Design, Orchestrations, JSON and create tabs are reachable', async ({
@@ -196,7 +196,7 @@ test('Studio previews: Classic Page, Android Handheld, Ignition HMI and CafeOne 
 
     await switchToDesign(session)
     await ensureOutlineOpen(app)
-    await app.getByRole('button', { name: 'Stack settings & targets' }).click()
+    await app.getByRole('button', { name: 'App settings & targets' }).click()
     await app.getByRole('button', { name: 'Test CaféOne preview' }).click()
     await expect(app.getByText('CaféOne embedded preview (560px)')).toBeVisible()
     await expect(app.getByRole('tab', { name: 'Run' })).toHaveAttribute('aria-selected', 'true')
@@ -287,7 +287,7 @@ test('Studio visual overlays open with primary actions and refusal paths', async
     await addBlock.locator('[data-block-picker-option="banner"]').click()
     await expect(addBlock).toHaveCount(0)
     await expect(
-      app.getByLabel('Stack outline and resources').getByRole('button', { name: 'Operator note' }),
+      app.getByLabel('App outline and resources').getByRole('button', { name: 'Operator note' }),
     ).toBeVisible()
 
     // History popover opens and closes by its labelled control.
@@ -336,7 +336,7 @@ test('Studio visual overlays open with primary actions and refusal paths', async
     await expect(patch).toHaveCount(0)
 
     // Command palette: search filters and a selection closes it.
-    await app.getByRole('button', { name: 'Search this Stack' }).click()
+    await app.getByRole('button', { name: 'Search this app' }).click()
     const palette = app.getByRole('dialog', { name: /^Search and commands/ })
     await expect(palette).toBeVisible()
     const paletteSearch = palette.getByLabel(
@@ -352,10 +352,10 @@ test('Studio visual overlays open with primary actions and refusal paths', async
 
     // Add orchestration modal: submit refused without a name, allowed once named.
     await app
-      .getByLabel('Stack outline and resources')
+      .getByLabel('App outline and resources')
       .getByRole('button', { name: '+ Add', exact: true })
       .click()
-    const addOrch = app.getByRole('dialog', { name: 'Add JDE Orchestration' })
+    const addOrch = app.getByRole('dialog', { name: 'Add a JDE orchestration' })
     await expect(addOrch).toBeVisible()
     await expect(addOrch.getByRole('button', { name: 'Add orchestration' })).toBeDisabled()
     await addOrch.getByLabel('JD Edwards orchestration name').fill('ORCH_R8_WITNESS')

@@ -382,7 +382,7 @@ export function renderCardPills(
   return (
     <div
       role="group"
-      aria-label="Cards in this Stack"
+      aria-label="Cards in this app"
       mix={[
         cardGroup,
         options?.onHostRef ? ref((node: HTMLDivElement) => options.onHostRef?.(node)) : undefined,
@@ -526,7 +526,7 @@ function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
           <Button
             size="sm"
             variant="ghost"
-            ariaLabel="Search this Stack"
+            ariaLabel="Search this app"
             onPress={props.onOpenCommandPalette}
           >
             <Icon name="search" size={14} />
@@ -655,7 +655,7 @@ export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
             ]}
           >
             <summary>+ Add</summary>
-            <div role="group" aria-label="Add to this Stack" mix={addMenuList}>
+            <div role="group" aria-label="Add to this app" mix={addMenuList}>
               <Button size="sm" variant="ghost" onPress={props.onAddCard}>
                 Card
               </Button>
@@ -901,8 +901,10 @@ const cardNumInactive = css({
   width: '16px',
   height: '16px',
   borderRadius: '999px',
-  background: color.border,
-  color: color.textSecondary,
+  outline: `1px solid ${color.borderStrong}`,
+  outlineOffset: '-1px',
+  background: color.surfaceSubtle,
+  color: color.text,
   fontSize: typeScale.xs,
   fontWeight: 700,
 })

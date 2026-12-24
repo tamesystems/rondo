@@ -273,7 +273,7 @@ function renderSuggestionMenu(options: {
       </div>
       {ordered.length === 0 ? (
         <p mix={emptyMenuCopy} role="status">
-          No matching variables in this Stack.
+          No matching variables in this app.
         </p>
       ) : (
         renderAccessibleListbox({
@@ -711,14 +711,14 @@ const optionBtnActive = css({
 
 const optionMain = css({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
-  gap: '5px',
+  gap: '3px 5px',
   minWidth: 0,
 })
 
 const optionLabel = css({
-  flex: '1 1 auto',
-  minWidth: '40%',
+  flex: '1 1 100%',
   fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.text,

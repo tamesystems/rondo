@@ -476,6 +476,7 @@ interface ActiveViewOptions {
   readonly activeStack: StackSpec | undefined
   readonly e1: EnterpriseOne
   readonly isOfflineMock: boolean
+  readonly directAisConnected: boolean
   readonly studioClient: StudioReadClient
   readonly studioWriteClient: StudioWriteClient
   readonly studioDebugSession: StudioReadSession | undefined
@@ -861,6 +862,7 @@ function renderActiveStackBody(options: ActiveViewOptions, activeStack: StackSpe
         spec={activeStack}
         enterpriseOne={options.e1}
         offline={options.isOfflineMock}
+        directAisConnected={options.directAisConnected}
         initialSelection={options.pendingDesignSelection}
         initialCardId={options.initialDesignCardId}
         initialViewport={options.initialDesignViewport}
@@ -2494,10 +2496,11 @@ function buildActiveViewOptions(
   st: WorkbenchState,
   activeStack: StackSpec | undefined,
   e1: EnterpriseOne,
-  isOfflineMock: boolean,
+  conn: ResolvedConnection,
   stackActions: StackLifecycleActions,
   onRender: () => void,
 ): ActiveViewOptions {
+  const { isOfflineMock } = conn
   const studio = resolveStudioClients(st, isOfflineMock, onRender)
   return {
     creating: st.creating,
@@ -2509,6 +2512,7 @@ function buildActiveViewOptions(
     activeStack,
     e1,
     isOfflineMock,
+    directAisConnected: isDirectAisConnected(st, conn),
     studioClient: studio.readClient,
     studioWriteClient: studio.writeClient,
     studioDebugSession: studio.debugSession,
@@ -2726,6 +2730,11 @@ function renderWorkbenchGovernanceModals(
   )
 }
 
+/** True once Studio holds its own AIS connection, which is when the toolbar stops offering Connect AIS. */
+function isDirectAisConnected(st: WorkbenchState, conn: ResolvedConnection): boolean {
+  return st.directConnection !== undefined || conn.isDevProxy === true
+}
+
 function canToggleDevSandbox(st: WorkbenchState, hasProvidedHost: boolean): boolean {
   return (
     st.directConnection === undefined &&
@@ -2794,7 +2803,7 @@ function renderWorkbenchConnectedBody(options: {
         missingStack: st.missingStackId !== undefined,
         canExport,
         exporting: st.exporting,
-        directAisConnected: st.directConnection !== undefined || conn.isDevProxy === true,
+        directAisConnected: isDirectAisConnected(st, conn),
         isOfflineMock: conn.isOfflineMock,
         liveEnvLabel,
         canToggleSandbox: canToggleDevSandbox(st, hasProvidedHost),
@@ -2837,9 +2846,7 @@ function renderWorkbenchConnectedBody(options: {
           }
         },
       })}
-      {renderActiveView(
-        buildActiveViewOptions(st, activeStack, e1, conn.isOfflineMock, stackActions, onRender),
-      )}
+      {renderActiveView(buildActiveViewOptions(st, activeStack, e1, conn, stackActions, onRender))}
       {renderWorkbenchExportModal(
         st,
         activeStack,

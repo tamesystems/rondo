@@ -221,7 +221,7 @@ function renderRailToolsFooter(props: StudioOutlineRailProps): RemixNode {
       <div mix={railHeading}>App tools</div>
       <button
         type="button"
-        title="Stack settings & targets"
+        title="App settings & targets"
         aria-current={selection.kind === 'stack' ? 'true' : undefined}
         mix={[
           railToolBtn,
@@ -230,7 +230,7 @@ function renderRailToolsFooter(props: StudioOutlineRailProps): RemixNode {
         ]}
       >
         <Icon name="sliders" size={14} color={color.textSecondary} />
-        {renderRailLabel('Stack settings & targets')}
+        {renderRailLabel('App settings & targets')}
       </button>
       <button
         type="button"
@@ -296,7 +296,7 @@ function renderRailToolsFooter(props: StudioOutlineRailProps): RemixNode {
   )
 }
 
-/** Left Studio Outline & Stack Resources rail (Cards, Block Tree, Orchestrations, Scripts). */
+/** Left Studio outline and app resources rail (Cards, Block Tree, Orchestrations, Scripts). */
 export function StudioOutlineRail(handle: Handle<StudioOutlineRailProps>) {
   return () => {
     const props = handle.props
@@ -306,7 +306,7 @@ export function StudioOutlineRail(handle: Handle<StudioOutlineRailProps>) {
     const scriptEntries = Object.entries(spec.scripts ?? {})
 
     return (
-      <aside aria-label="Stack outline and resources" mix={rail}>
+      <aside aria-label="App outline and resources" mix={rail}>
         <div mix={railScrollArea}>
           <div mix={railSection}>
             <div mix={railHeading}>Card outline</div>

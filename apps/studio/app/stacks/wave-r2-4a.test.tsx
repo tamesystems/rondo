@@ -514,3 +514,58 @@ describe('Wave R2-4a AT5: templates, Discover and Ignition simulator copy', () =
     expect(host.textContent).not.toContain('Re-Auth')
   })
 })
+
+describe('Wave R3-3 AT1: the Design session is honest before AIS is connected', () => {
+  it('marks the session as sample data while the toolbar still offers Connect AIS', () => {
+    saveWorkspace(noScanSpec())
+    const { host } = mountWorkbench({ initialMode: 'design' })
+    expect(withExactText(host, 'button', 'Connect AIS')).toHaveLength(1)
+    const chips = [
+      ...host.querySelectorAll<HTMLElement>('span[title^="E1 session"], span[title^="Live"]'),
+    ]
+    expect(chips.map((chip) => chip.textContent)).toEqual([
+      'E1 session · JDV920 · BAUSER · *ALL · sample data',
+    ])
+  })
+
+  it('says the health check probes an AIS session, without claiming one is active', async () => {
+    const { host, root } = mount(
+      <JdeSetupHealthModal enterpriseOne={disconnectedE1} onClose={() => {}} />,
+    )
+    await vi.waitFor(() => {
+      root.flush()
+      expect(host.textContent).toContain('Not connected to AIS')
+    })
+    expect(host.textContent).toContain(
+      'Runs read-only probes against an EnterpriseOne AIS session (never modifies JDE data) to verify',
+    )
+    expect(host.textContent).not.toContain('your active EnterpriseOne AIS session')
+  })
+})
+
+describe('Wave R3-3 AT5: the Ignition PLC tags disclosure', () => {
+  it('opens from a chevron summary and keeps every tag control inside it', () => {
+    const spec: StackSpec = {
+      ...noScanSpec(),
+      tags: { holdLamp: { label: 'QA hold lamp', mode: 'write', dataType: 'boolean' } },
+    }
+    const { host } = mount(
+      renderIgnitionSimBar({
+        spec,
+        bridge: createMemoryTagBridge(),
+        gatewayConnected: true,
+        perspectiveDark: false,
+        reauthSimulated: false,
+        onToggleGateway: () => {},
+        onToggleDarkTheme: () => {},
+        onToggleReauth: () => {},
+        onResetTags: () => {},
+        onExit: () => {},
+      }),
+    )
+    const summary = host.querySelector<HTMLElement>('details > summary')
+    expect(summary?.textContent).toBe('PLC tags (1)')
+    expect(summary?.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(1)
+    expect(summary?.parentElement?.textContent).toContain('QA hold lamp')
+  })
+})

@@ -140,7 +140,7 @@ export function JdeSetupHealthModal(handle: Handle<JdeSetupHealthModalProps>) {
         <div mix={bodyGrid}>
           <p mix={[muted, introText]}>
             {
-              'Runs read-only probes against your active EnterpriseOne AIS session (never modifies JDE data) to verify orchestration discovery, table reads (F0005), F00165 media objects and the Rondo Player catalog.'
+              'Runs read-only probes against an EnterpriseOne AIS session (never modifies JDE data) to verify orchestration discovery, table reads (F0005), F00165 media objects and the Rondo Player catalog.'
             }
           </p>
           {error ? <Banner tone="danger" headline="Health check error" guidance={error} /> : null}

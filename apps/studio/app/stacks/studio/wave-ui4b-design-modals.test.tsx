@@ -515,7 +515,7 @@ describe('AT3: StudioTopBar is honest about preflight and the connection', () =>
     const details = container.querySelector<HTMLDetailsElement>('details')
     const items = [
       ...(details?.querySelectorAll<HTMLButtonElement>(
-        '[role="group"][aria-label="Add to this Stack"] button',
+        '[role="group"][aria-label="Add to this app"] button',
       ) ?? []),
     ]
     return { details, items }
@@ -846,6 +846,7 @@ describe('AT6: CommandPaletteModal and VisualStudio polish', () => {
           spec={next}
           enterpriseOne={OFFLINE_E1}
           offline={options.offline}
+          directAisConnected
           initialViewport={options.viewport}
           onChange={(updated) => render(updated)}
         />,

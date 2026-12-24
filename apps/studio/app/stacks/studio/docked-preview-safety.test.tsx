@@ -617,7 +617,7 @@ function getScenarioBar(container: ParentNode): HTMLElement {
 }
 
 function clickCardPill(container: ParentNode, title: string): void {
-  const group = container.querySelector<HTMLElement>('[aria-label="Cards in this Stack"]')
+  const group = container.querySelector<HTMLElement>('[aria-label="Cards in this app"]')
   if (!group) {
     throw new Error('Card pills group not found')
   }

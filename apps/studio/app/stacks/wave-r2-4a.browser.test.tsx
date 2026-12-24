@@ -311,3 +311,103 @@ describe('Wave R2-4a AT5 in real Chromium: Discover template gallery', () => {
     expect(descriptions.some((el) => el.scrollHeight > el.clientHeight)).toBe(true)
   })
 })
+
+function nextFrames(count = 4): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
+describe('Wave R3-3 AT5 in real Chromium: Focus mode at 1000×760', () => {
+  it('fits the true 1000px E1 frame with no sideways scroll, clipped Card pill or tab-strip scroll', async () => {
+    await page.viewport(1000, 760)
+    const search = window.location.search
+    history.replaceState(null, '', '?focus=1&viewport=e1')
+    cleanups.push(() => history.replaceState(null, '', search === '' ? '?' : search))
+    // No saved workspace: Studio opens its first built-in sample app, which has two cards.
+    const { host, root } = mount(
+      <StacksWorkbenchApp
+        enterpriseOne={createOfflineEnterpriseOne('BAUSER')}
+        initialMode="design"
+      />,
+    )
+    await nextFrames()
+    const stage = host.querySelector<HTMLElement>('[data-studio-focus-mode="true"]')!
+    const frame = stage.children[1]!.firstElementChild as HTMLElement
+    expect(frame.getBoundingClientRect().width).toBe(1000)
+    expect(stage.scrollWidth).toBeLessThanOrEqual(stage.clientWidth)
+    expect(frame.getBoundingClientRect().left).toBeGreaterThanOrEqual(0)
+    expect(frame.getBoundingClientRect().right).toBeLessThanOrEqual(1000)
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1000)
+
+    // Both card tabs fit the strip, so it shows no scrollbar of its own.
+    const tabs = host.querySelector<HTMLElement>('[data-drag-id^="card:"]')!.parentElement!
+    expect(tabs.querySelectorAll('[data-drag-id^="card:"]')).toHaveLength(2)
+    expect(tabs.scrollWidth).toBeLessThanOrEqual(tabs.clientWidth)
+
+    // Selecting the card shows its "Card" pill whole, inside the stage.
+    stage.querySelector<HTMLElement>('button[aria-label^="Select card "]')!.click()
+    root.flush()
+    await nextFrames()
+    const pill = [...stage.querySelectorAll<HTMLElement>('span')].find(
+      (el) => el.textContent === 'Card',
+    )!
+    const stageRect = stage.getBoundingClientRect()
+    expect(pill.getBoundingClientRect().right).toBeLessThanOrEqual(stageRect.right)
+    expect(pill.getBoundingClientRect().left).toBeGreaterThanOrEqual(stageRect.left)
+    expect(stage.scrollWidth).toBeLessThanOrEqual(stage.clientWidth)
+
+    // Leaving Focus mode brings back the inset, bordered Studio shell.
+    buttonWithAriaLabel(host, 'Exit focus true-size mode').click()
+    root.flush()
+    await nextFrames()
+    const shell = host.querySelector<HTMLElement>('section[aria-label="Visual Studio"]')!
+    expect(shell.getBoundingClientRect().left).toBeGreaterThan(0)
+    expect(getComputedStyle(shell).borderLeftWidth).toBe('1px')
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1000)
+  })
+})
+
+function buttonWithAriaLabel(scope: ParentNode, label: string): HTMLButtonElement {
+  const found = [...scope.querySelectorAll('button')].find(
+    (el) => el.getAttribute('aria-label') === label,
+  )
+  if (!found) {
+    throw new Error(`Button labelled "${label}" not found`)
+  }
+  return found
+}
+
+describe('Wave R3-3 AT5 in real Chromium: Ignition PLC tags disclosure', () => {
+  it('shows a chevron in place of the native triangle and turns it when opened', async () => {
+    await page.viewport(1000, 760)
+    const spec: StackSpec = {
+      ...specTitled('Lot Desk'),
+      tags: { holdLamp: { label: 'QA hold lamp', mode: 'write', dataType: 'boolean' } },
+    }
+    const { host, root } = mountWorkbench(spec, { initialPreview: 'ignition' })
+    const summary = host.querySelector<HTMLElement>('[data-ignition-sim-bar] details > summary')!
+    expect(summary.textContent).toBe('PLC tags (1)')
+    expect(getComputedStyle(summary).listStyleType).toBe('none')
+    const chevron = summary.querySelector<SVGElement>('svg')!
+    // The chevron is the first thing in the summary: no marker box sits in front of it.
+    expect(
+      chevron.getBoundingClientRect().left - summary.getBoundingClientRect().left,
+    ).toBeLessThanOrEqual(1)
+    expect(getComputedStyle(chevron).transform).toBe('none')
+    summary.click()
+    root.flush()
+    await nextFrames(12)
+    expect(summary.parentElement).toHaveProperty('open', true)
+    expect(getComputedStyle(chevron).transform).toBe('matrix(0, 1, -1, 0, 0, 0)')
+  })
+})

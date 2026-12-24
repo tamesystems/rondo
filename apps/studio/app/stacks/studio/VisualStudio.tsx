@@ -172,6 +172,8 @@ interface VisualStudioProps {
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
   readonly offline?: boolean | undefined
+  /** Whether Studio holds its own AIS connection; without it the session chip says sample data. */
+  readonly directAisConnected?: boolean | undefined
   readonly initialSelection?: StackSelection | undefined
   readonly initialCardId?: string | undefined
   readonly initialViewport?: CanvasViewportMode | undefined
@@ -562,7 +564,7 @@ function renderStackTitleHeader(
           <p mix={cardDesc}>{spec.meta.description}</p>
         ) : null}
       </div>
-      {stackSelected ? <span mix={cardSelectedPill}>Stack</span> : null}
+      {stackSelected ? <span mix={cardSelectedPill}>App</span> : null}
     </button>
   )
 }
@@ -2973,7 +2975,7 @@ function jumpToPreflightFinding(
 }
 
 const PATCH_LABELS: Record<StackPatch['op'], string> = {
-  setMeta: 'Updated Stack settings',
+  setMeta: 'Updated app settings',
   addCard: 'Added card',
   updateCard: 'Updated card',
   removeCard: 'Removed card',
@@ -3894,6 +3896,11 @@ function createMetadataFacadeHolder() {
   }
 }
 
+/** "Live" needs a session that is not the offline mock and an AIS connection Studio holds itself. */
+function isAisSessionLive(props: VisualStudioProps): boolean {
+  return props.offline === false && props.directAisConnected === true
+}
+
 export function VisualStudio(handle: Handle<VisualStudioProps>) {
   const st = createInitialStudioState(handle.props)
   st.ownerSignal = handle.signal
@@ -4008,7 +4015,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           onJumpHistory,
           onOpenSnapshots: () => openOverlay({ kind: 'snapshots' }),
           onAddJdeData: () => openOverlay(openAddOrchOverlay('dataService')),
-          session: { user: enterpriseOne.user, aisConnected: offline === false },
+          session: { user: enterpriseOne.user, aisConnected: isAisSessionLive(handle.props) },
           onRender,
         })}
         {renderStudioOverlays({
@@ -4057,6 +4064,14 @@ const studioShell = css({
   borderRadius: '8px',
   overflow: 'hidden',
   minWidth: 0,
+  // Focus mode shows the true-size frame edge to edge: the shell drops its side borders and
+  // spans the viewport, so a 1000px E1 frame fits a 1000px window whatever padding the page adds.
+  '&:has([data-studio-focus-mode="true"])': {
+    width: '100vw',
+    marginInline: 'calc(50% - 50vw)',
+    borderInlineWidth: 0,
+    borderRadius: 0,
+  },
 })
 
 const noticeStrip = css({

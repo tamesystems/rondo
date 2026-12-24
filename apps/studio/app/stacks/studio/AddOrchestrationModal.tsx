@@ -30,6 +30,7 @@ import {
   Button,
   color,
   font,
+  Icon,
   ModalDialog,
   muted,
   requestRender,
@@ -405,7 +406,10 @@ async function searchForms(
 function Advanced(handle: Handle<{ children: RemixNode }>) {
   return () => (
     <details mix={advancedSection}>
-      <summary mix={advancedSummary}>Advanced</summary>
+      <summary mix={advancedSummary}>
+        <Icon name="chevronRight" size={14} />
+        Advanced
+      </summary>
       <div mix={formGrid}>{handle.props.children}</div>
     </details>
   )
@@ -1018,13 +1022,13 @@ function modalMetaForSourceKind(st: OrchModalFormState): {
   readonly submitLabel: string
 } {
   if (st.sourceKind === 'dataService') {
-    return { title: 'Add Direct JDE Table / View', submitLabel: 'Add table' }
+    return { title: 'Add a JDE table or view', submitLabel: 'Add table' }
   }
   if (st.sourceKind === 'formService') {
     const submitLabel = st.fsAction === 'R' ? 'Add form' : 'Add form (writes to JDE)'
-    return { title: 'Add Direct JDE Form Service', submitLabel }
+    return { title: 'Add a JDE form', submitLabel }
   }
-  return { title: 'Add JDE Orchestration', submitLabel: 'Add orchestration' }
+  return { title: 'Add a JDE orchestration', submitLabel: 'Add orchestration' }
 }
 
 function renderModalSourceFields(
@@ -1222,12 +1226,21 @@ export function AddOrchestrationModal(handle: Handle<AddOrchestrationModalProps>
 }
 
 const footerReason = css({ flex: '1 1 120px' })
-const advancedSection = css({ borderTop: `1px solid ${color.border}` })
+const advancedSection = css({
+  borderTop: `1px solid ${color.border}`,
+  '&[open] > summary svg': { transform: 'rotate(90deg)' },
+})
 const advancedSummary = css({
   cursor: 'pointer',
+  display: 'flex',
+  alignItems: 'center',
+  gap: '4px',
+  listStyle: 'none',
   padding: '12px 0',
   fontSize: typeScale.sm,
   fontWeight: 600,
+  '&::-webkit-details-marker': { display: 'none' },
+  '& svg': { transition: 'transform 120ms ease' },
 })
 const formGrid = css({ display: 'grid', gap: '10px' })
 const hintText = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.4 })
