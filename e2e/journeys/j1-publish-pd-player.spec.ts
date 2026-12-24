@@ -164,8 +164,11 @@ async function promoteToPd(app: ReturnType<Page['frameLocator']>, world: World):
   const dialog = app.getByRole('dialog', { name: /Promote "J1 Stock Lookup"/ })
   await expect(dialog).toBeVisible()
   await dialog.getByRole('button', { name: /PD \(JPD920\)/ }).click()
+  await dialog.locator('#promo-notes').fill('Initial PD release')
+  await dialog.locator('#promo-cnc-review').check()
   await dialog.locator('#promo-signing-key-id').fill(KEY_ID)
   await dialog.getByRole('button', { name: 'Generate signing key pair' }).click()
+  await dialog.getByRole('button', { name: 'I am the key custodian' }).click()
   const privateKey = await dialog
     .getByLabel('Private signing key (copy or download now)')
     .inputValue()

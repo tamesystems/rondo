@@ -75,18 +75,16 @@ function riskBadgeProps(risk: DiffRiskLevel): {
   return { tone: 'success', icon: 'check', label: 'Low-risk layout / read change' }
 }
 
-function renderPromotionDiffCard(diff: StackDiffSummary, baselineName: string | undefined) {
+function renderPromotionDiffCard(diff: StackDiffSummary, baselineName: string) {
   const badge = riskBadgeProps(diff.highestRisk)
   return (
-    <div mix={diffCard} aria-label="Promotion semantic diff">
+    <div mix={diffCard} aria-label="Changes in this release">
       <div mix={diffHeader}>
-        <strong mix={diffTitle}>
-          {baselineName ? `Changes since "${baselineName}"` : 'Initial release summary'}
-        </strong>
+        <strong mix={diffTitle}>{`Compared with ${baselineName}`}</strong>
         <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
       </div>
       {diff.entries.length === 0 ? (
-        <p mix={[muted, copy]}>No differences from the last saved baseline snapshot.</p>
+        <p mix={[muted, copy]}>No differences.</p>
       ) : (
         <ul mix={diffList}>
           {diff.entries.slice(0, 8).map((entry, idx) => (
@@ -122,6 +120,7 @@ interface PromotionFormState {
   generatedPrivateKeyVisible: boolean
   signingNotice: string
   reviewedLiveText: string | null | undefined
+  liveSpec: StackSpec | undefined
   reviewedEnvelope: SessionExecutionEnvelope | undefined
   reviewStatus: 'checking' | 'ready' | 'error'
   reviewMessage: string | undefined
@@ -256,7 +255,7 @@ function renderPromotionFields(options: {
         <TextField
           id="publish-version"
           label="Release version"
-          hint="Semantic version such as 1.2.0; each release uses its own archive key."
+          hint="Semantic version such as 1.2.0; each release is stored in JDE under its own version."
           value={st.version}
           onChange={(v) => {
             st.version = v
@@ -291,7 +290,7 @@ function renderPromotionFields(options: {
         <TextField
           id="publish-role"
           label="Target EnterpriseOne role (F95921)"
-          hint="Use *ALL or a specific EnterpriseOne role such as CREDIT_MGR."
+          hint="Name the EnterpriseOne role that may run this app, such as CREDIT_MGR. Apps that write to JDE do not default to *ALL."
           value={st.role}
           onChange={(v) => {
             st.role = v
@@ -299,7 +298,6 @@ function renderPromotionFields(options: {
           }}
         />
       </div>
-      {renderPromotionSigningFields(st, signingRequired, onRender)}
       <TextAreaField
         id="publish-notes"
         label={
@@ -327,6 +325,7 @@ function renderPromotionFields(options: {
           }}
         />
       ) : null}
+      {renderPromotionSigningFields(st, signingRequired, onRender)}
       <details mix={advancedDetails}>
         <summary mix={advancedSummary}>Advanced: orchestration settings</summary>
         <div mix={advancedInner}>
@@ -460,6 +459,7 @@ function isPromotionBlocked(
     missingGovernanceNotes(st, requiresGovernance),
     missingSignoff(st),
     st.version.trim() === '',
+    st.role.trim() === '',
     isSigningMissing(st),
     reviewUnavailable(st),
   ].some(Boolean)
@@ -469,35 +469,20 @@ function renderPublishFooter(options: {
   readonly spec: StackSpec
   readonly st: PromotionFormState
   readonly copiedRunbook: boolean
-  readonly copiedEmbed: boolean
   readonly disableSubmit: boolean
   readonly submitLabel: string
   readonly onCopyRunbook: () => void
-  readonly onCopyEmbed: () => void
   readonly onClose: () => void
   readonly onSubmit: () => void
 }) {
-  const {
-    st,
-    copiedRunbook,
-    copiedEmbed,
-    disableSubmit,
-    submitLabel,
-    onCopyRunbook,
-    onCopyEmbed,
-    onClose,
-    onSubmit,
-  } = options
+  const { st, copiedRunbook, disableSubmit, submitLabel, onCopyRunbook, onClose, onSubmit } =
+    options
   return (
     <>
       <div mix={copyActions}>
         <Button size="sm" variant="ghost" onPress={onCopyRunbook}>
           <Icon name={copiedRunbook ? 'check' : 'copy'} size={14} />
           <span>{copiedRunbook ? 'Copied CNC review sheet' : 'Copy CNC review sheet'}</span>
-        </Button>
-        <Button size="sm" variant="ghost" onPress={onCopyEmbed}>
-          <Icon name="link" size={14} />
-          <span>{copiedEmbed ? 'Copied CaféOne URL' : 'Copy CaféOne embed URL'}</span>
         </Button>
       </div>
       <div mix={submitActions}>
@@ -567,7 +552,7 @@ function renderVersionRequiredBanner(st: PromotionFormState) {
     <Banner
       tone="warning"
       headline="Release version required"
-      guidance="Enter a unique release version such as 1.2.0 so published revisions do not share an archive key."
+      guidance="Enter a unique release version such as 1.2.0 so releases do not overwrite each other in JDE."
     />
   )
 }
@@ -597,7 +582,7 @@ function renderOperationBanner(st: PromotionFormState) {
 function renderPublishDialogBody(options: {
   readonly st: PromotionFormState
   readonly diff: StackDiffSummary
-  readonly baselineName: string | undefined
+  readonly baselineName: string
   readonly blocked: boolean
   readonly errorCount: number
   readonly requiresGovernance: boolean
@@ -608,8 +593,7 @@ function renderPublishDialogBody(options: {
   return (
     <div mix={bodyGrid}>
       <p mix={[muted, copy]}>
-        Review semantic changes before promoting this Stack through EnterpriseOne environments
-        (JDV920 → JPY920 → JPD920). A baseline snapshot is recorded automatically on publish.
+        {`Review what this release changes in JD Edwards before promoting it (JDV920 → JPY920 → JPD920). A local snapshot is saved in this browser on publish.`}
       </p>
       {renderReviewMismatchBanner(st)}
       {renderReviewRequiredBanner(st)}
@@ -634,7 +618,9 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
     targetEnv: initialTargetEnvironment(handle.props.enterpriseOne),
     publishStatus: 'published',
     category: 'Operations',
-    role: '*ALL',
+    role: Object.values(handle.props.spec.orchestrations).some((b) => b.mode === 'mutation')
+      ? ''
+      : '*ALL',
     version: '',
     notes: '',
     reviewerApproved: false,
@@ -644,6 +630,7 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
     generatedPrivateKeyVisible: false,
     signingNotice: '',
     reviewedLiveText: undefined,
+    liveSpec: undefined,
     reviewedEnvelope: undefined,
     reviewStatus: 'checking',
     reviewMessage: undefined,
@@ -678,6 +665,7 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
           return
         }
         st.reviewedLiveText = revision.rawText
+        st.liveSpec = revision.spec
         st.reviewedEnvelope = buildSessionExecutionEnvelope({
           spec,
           enterpriseOne,
@@ -697,7 +685,6 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
   }
   handle.queueTask(() => loadLiveReview())
 
-  let copiedEmbed = false
   let copiedRunbook = false
   return () => {
     const { spec, enterpriseOne, onClose } = handle.props
@@ -705,7 +692,12 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
     const blocked = hasLintErrors(findings)
     const errorCount = findings.filter((f) => f.severity === 'error').length
     const baseline = listSnapshots(spec.meta.id)[0]
-    const diff = diffStackSpecs(baseline?.spec, spec)
+    const live = st.reviewStatus === 'ready'
+    const diff = diffStackSpecs(live ? st.liveSpec : baseline?.spec, spec)
+    const liveName = st.liveSpec
+      ? `the live ${st.targetEnv} revision`
+      : `nothing published to ${st.targetEnv} (first release)`
+    const localName = `local snapshot ${baseline ? `"${baseline.name}"` : '(none saved)'} (not JDE)`
     const requiresGovernance =
       st.publishStatus === 'published' && (st.targetEnv !== 'JDV920' || diff.mutationChanges > 0)
     const disableSubmit = isPromotionBlocked(st, blocked, requiresGovernance)
@@ -723,7 +715,6 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
           spec,
           st,
           copiedRunbook,
-          copiedEmbed,
           disableSubmit,
           submitLabel,
           onCopyRunbook: () => {
@@ -731,12 +722,6 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
               ?.writeText(buildCncRunbookMarkdown(spec, buildVersion))
               .catch(() => undefined)
             copiedRunbook = true
-            onRender()
-          },
-          onCopyEmbed: () => {
-            const embedUrl = `home.html?stack=${encodeURIComponent(spec.meta.id)}&embed=1`
-            void navigator.clipboard?.writeText(embedUrl).catch(() => undefined)
-            copiedEmbed = true
             onRender()
           },
           onClose,
@@ -750,7 +735,7 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
         {renderPublishDialogBody({
           st,
           diff,
-          baselineName: baseline?.name,
+          baselineName: live ? liveName : localName,
           blocked,
           errorCount,
           requiresGovernance,

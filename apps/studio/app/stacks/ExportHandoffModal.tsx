@@ -84,9 +84,9 @@ export interface ExportHandoffModalProps {
 
 const UPLOAD_STEPS: readonly { readonly title: string; readonly detail: string }[] = [
   {
-    title: 'Open EnterpriseOne Manage Content',
+    title: 'Open OMW Web (P98220W)',
     detail:
-      'In JD Edwards EnterpriseOne, open Manage Content → Classic Pages (or UDO Manager P982400).',
+      'In JD Edwards EnterpriseOne, open OMW Web (P98220W) and choose the Classic Page you are releasing.',
   },
   {
     title: 'Upload the exported Classic Page zip',
@@ -100,7 +100,7 @@ const UPLOAD_STEPS: readonly { readonly title: string; readonly detail: string }
   {
     title: 'Request approval and assign role security',
     detail:
-      'Approve the UDO and grant View security to the EnterpriseOne roles who should open this page.',
+      'Approve the UDO in UDO administration (P98220U), then grant View Security (F00950W) to the EnterpriseOne roles who should open this page.',
   },
 ]
 
@@ -162,7 +162,7 @@ function formatFriendlyTargets(spec: StackSpec): string {
     .join(', ')
 }
 
-function renderSummaryStrip(spec: StackSpec, warnings: readonly LintFinding[]) {
+function renderSummaryStrip(spec: StackSpec, warnings: readonly LintFinding[], done: number) {
   const orchCount = Object.keys(spec.orchestrations).length
   const hasWrites = Object.values(spec.orchestrations).some((b) => b.mode === 'mutation')
   const cardNoun = spec.cards.length === 1 ? 'card' : 'cards'
@@ -171,7 +171,7 @@ function renderSummaryStrip(spec: StackSpec, warnings: readonly LintFinding[]) {
   const badgeLabel =
     warnCount > 0
       ? `${warnCount} ${warnCount === 1 ? 'warning' : 'warnings'}`
-      : 'All safety checks passed'
+      : `Preflight passed · ${done}/4 release steps verified`
 
   return (
     <div mix={summaryStrip}>
@@ -182,8 +182,8 @@ function renderSummaryStrip(spec: StackSpec, warnings: readonly LintFinding[]) {
         </span>
       </div>
       <StatusBadge
-        tone={warnCount > 0 ? 'warning' : 'success'}
-        icon={warnCount > 0 ? 'alert' : 'check'}
+        tone={warnCount > 0 ? 'warning' : resolveReleaseTone(done)}
+        icon={warnCount > 0 ? 'alert' : 'info'}
         label={badgeLabel}
       />
     </div>
@@ -374,19 +374,19 @@ function renderModeBReleaseRecord(options: {
       <div mix={releaseChecks}>
         <Checkbox
           id="rel-p982400"
-          label="Uploaded .zip in Manage Content / P982400 (verified home.html entry)"
+          label="Uploaded .zip in OMW Web (P98220W) and verified the home.html entry"
           checked={record.uploadedP982400}
           onChange={(uploadedP982400) => onChange({ uploadedP982400 })}
         />
         <Checkbox
           id="rel-p98220u"
-          label="Requested approval and shared UDO in UDO Manager (P98220U)"
+          label="Requested approval and shared the UDO in UDO administration (P98220U)"
           checked={record.sharedP98220U}
           onChange={(sharedP98220U) => onChange({ sharedP98220U })}
         />
         <Checkbox
           id="rel-security"
-          label="Granted UDO View Security to target EnterpriseOne operator roles"
+          label="Granted UDO View Security (F00950W) to target EnterpriseOne operator roles"
           checked={record.viewSecurityGranted}
           onChange={(viewSecurityGranted) => onChange({ viewSecurityGranted })}
         />
@@ -450,7 +450,7 @@ function renderClassicPageTab(options: {
   return (
     <>
       {renderExportBanner(result)}
-      {renderSummaryStrip(spec, warnings)}
+      {renderSummaryStrip(spec, warnings, countVerifiedReleaseChecks(releaseRecord))}
       {trustFields}
       {trustNotice ? (
         <Banner
@@ -1208,7 +1208,7 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
                 <Icon name="code" size={14} />
                 Source JSON
               </Button>
-              <Button size="sm" variant="ghost" onPress={() => downloadOmwManifest(spec)}>
+              <Button size="sm" variant="secondary" onPress={() => downloadOmwManifest(spec)}>
                 <Icon name="file" size={14} />
                 OMW Manifest
               </Button>

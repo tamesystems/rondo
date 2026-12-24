@@ -105,6 +105,8 @@ describe('Ed25519 Stack signing end to end (Studio producer -> PD player consume
       targetProfile: pdProfile!,
       version: '1.0.0',
       releaseNotes: 'Initial PD release',
+      cncReviewed: true,
+      replaceLiveAcknowledged: false,
       signing: { privateKeyHex: keys.privateKeyHex, keyId },
       now: new Date('2026-01-01T00:00:00.000Z'),
     })

@@ -129,6 +129,10 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     root.flush()
     clickButton(container, 'Generate signing key pair')
     root.flush()
+    // The private key stays behind the key custodian disclosure, masked until revealed.
+    expect(container.querySelector('#promo-generated-private-key')).toBeNull()
+    clickButton(container, 'I am the key custodian')
+    root.flush()
     const generatedPrivateKey = (
       container.querySelector('#promo-generated-private-key') as HTMLInputElement
     ).value
@@ -138,6 +142,12 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     const publicKeyText = container.querySelector('#promo-signing-public-key')?.textContent ?? ''
     expect(publicKeyText).toMatch(/[0-9a-f]{64}$/)
 
+    // Production also needs change notes and a confirmed peer / CNC review.
+    const notesInput = container.querySelector('#promo-notes') as HTMLInputElement
+    notesInput.value = 'Initial PD release, verified transfer 1042'
+    notesInput.dispatchEvent(new Event('input', { bubbles: true }))
+    ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
+    root.flush()
     clickButton(container, 'Promote to PD')
     await vi.waitFor(() => {
       root.flush()

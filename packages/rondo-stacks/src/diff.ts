@@ -35,6 +35,10 @@ function countBlocks(blocks: readonly StackBlock[]): number {
   return total
 }
 
+function count(total: number, noun: string): string {
+  return `${total} ${noun}${total === 1 ? '' : 's'}`
+}
+
 function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
@@ -123,14 +127,16 @@ function diffCards(
         category: 'card',
         kind: 'added',
         label: card.title,
-        detail: `New card with ${countBlocks(card.blocks)} blocks`,
+        detail: `New card with ${count(countBlocks(card.blocks), 'block')}`,
         risk: 'low',
       })
     } else if (!sameJson(prev, card)) {
       cardChanges += 1
       const delta = countBlocks(card.blocks) - countBlocks(prev.blocks)
       const deltaText =
-        delta === 0 ? 'Updated layout or settings' : `${delta > 0 ? '+' : ''}${delta} block(s)`
+        delta === 0
+          ? 'Updated layout or settings'
+          : `${delta > 0 ? '+' : '-'}${count(Math.abs(delta), 'block')}`
       entries.push({
         category: 'card',
         kind: 'changed',
@@ -147,7 +153,7 @@ function diffCards(
         category: 'card',
         kind: 'removed',
         label: prev.title,
-        detail: `Removed card (${countBlocks(prev.blocks)} blocks)`,
+        detail: `Removed card (${count(countBlocks(prev.blocks), 'block')})`,
         risk: 'medium',
       })
     }
@@ -230,7 +236,7 @@ export function diffStackSpecs(before: StackSpec | undefined, after: StackSpec):
         category: 'meta',
         kind: 'added',
         label: after.meta.title,
-        detail: `Initial release (${after.cards.length} cards, ${Object.keys(after.orchestrations).length} orchestrations)`,
+        detail: `Initial release (${count(after.cards.length, 'card')}, ${count(Object.keys(after.orchestrations).length, 'orchestration')})`,
         risk: mutationCount > 0 ? 'high' : 'low',
       },
     ]

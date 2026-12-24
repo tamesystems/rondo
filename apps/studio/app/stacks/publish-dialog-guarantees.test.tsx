@@ -167,18 +167,17 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
       expect.soft(stylesFor(grid)).toContain('align-items: end')
       expect.soft(stylesFor(grid)).toContain('grid-template-rows: subgrid')
     }
-    const buttons = [...dialog.querySelectorAll('button')].slice(-4)
+    const buttons = [...dialog.querySelectorAll('button')].slice(-3)
     expect(buttons.map((button) => button.textContent.trim())).toEqual([
       'Copy CNC review sheet',
-      'Copy CaféOne embed URL',
       'Close',
       'Promote to JDV920',
     ])
     const copies = buttons[0]!.parentElement!
-    const actions = buttons[2]!.parentElement!
+    const actions = buttons[1]!.parentElement!
     expect(stylesFor(copies)).toContain('margin-right: auto')
-    expect([...copies.querySelectorAll('button')]).toEqual(buttons.slice(0, 2))
-    expect([...actions.querySelectorAll('button')]).toEqual(buttons.slice(2))
+    expect([...copies.querySelectorAll('button')]).toEqual(buttons.slice(0, 1))
+    expect([...actions.querySelectorAll('button')]).toEqual(buttons.slice(1))
     expect(actions.parentElement).toBe(copies.parentElement)
     expect(stylesFor(actions.parentElement!)).toContain('display: flex')
     root.dispose()
@@ -298,7 +297,8 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     ).toBe(false)
 
     // Rollback path refuses the same mismatched fallback session.
-    clickButton(container, 'Signing key & rollback options')
+    setInput(container, '#promo-rollback-version', '1.0.0')
+    setInput(container, '#promo-rollback-reason', 'Regression found in UAT')
     root.flush()
     clickButton(container, 'Roll back PY')
     root.flush()
@@ -556,10 +556,14 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
     root.flush()
 
+    // PY and PD promotions need change notes and a confirmed peer / CNC review.
+    setInput(container, '#promo-notes', 'Verified in JD Edwards test orders')
+    ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
+    root.flush()
     clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('Ready to promote')
+      expect(container.textContent).toContain('No blockers · Unsigned')
     })
 
     backend.media.set(
@@ -629,7 +633,8 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
     root.flush()
 
-    clickButton(container, 'Signing key & rollback options')
+    setInput(container, '#promo-rollback-version', '1.0.0')
+    setInput(container, '#promo-rollback-reason', 'Regression found in UAT')
     root.flush()
     clickButton(container, 'Roll back PY')
     root.flush()
@@ -660,10 +665,14 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
     root.flush()
 
+    // PY and PD promotions need change notes and a confirmed peer / CNC review.
+    setInput(container, '#promo-notes', 'Verified in JD Edwards test orders')
+    ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
+    root.flush()
     clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('Ready to promote')
+      expect(container.textContent).toContain('No blockers · Unsigned')
     })
 
     const changedSpec: StackSpec = {
@@ -673,6 +682,15 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.render(
       <PromotionWizardModal enterpriseOne={e1} spec={changedSpec} onClose={() => undefined} />,
     )
+    root.flush()
+    // The changed Stack no longer matches the live app, so the wizard asks for an acknowledgement
+    // first; once given, the reviewed execution context still refuses the publish.
+    clickButton(container, 'Promote to PY')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('This replaces live app "Dialog Stack"')
+    })
+    ;(container.querySelector('#promo-replace-live') as HTMLInputElement).click()
     root.flush()
     clickButton(container, 'Promote to PY')
     await vi.waitFor(() => {
@@ -700,10 +718,14 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
     root.flush()
 
+    // PY and PD promotions need change notes and a confirmed peer / CNC review.
+    setInput(container, '#promo-notes', 'Verified in JD Edwards test orders')
+    ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
+    root.flush()
     clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('Ready to promote')
+      expect(container.textContent).toContain('No blockers · Unsigned')
     })
     clickButton(container, 'Promote to PY')
     await vi.waitFor(() => {
@@ -732,12 +754,17 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
     root.flush()
 
+    // PY and PD promotions need change notes and a confirmed peer / CNC review.
+    setInput(container, '#promo-notes', 'Verified in JD Edwards test orders')
+    ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
+    root.flush()
     clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('Ready to promote')
+      expect(container.textContent).toContain('No blockers · Unsigned')
     })
-    clickButton(container, 'Signing key & rollback options')
+    setInput(container, '#promo-rollback-version', '1.0.0')
+    setInput(container, '#promo-rollback-reason', 'Regression found in UAT')
     root.flush()
     clickButton(container, 'Roll back PY')
     root.flush()
@@ -795,12 +822,25 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
     root.flush()
 
+    // PY and PD promotions need change notes and a confirmed peer / CNC review.
+    setInput(container, '#promo-notes', 'Verified in JD Edwards test orders')
+    ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
+    root.flush()
+    // The live v2 revision carries a different title, so the plan asks for an acknowledgement.
     clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('Ready to promote')
+      expect(container.textContent).toContain('This replaces live app "Dialog Stack v2"')
     })
-    clickButton(container, 'Signing key & rollback options')
+    ;(container.querySelector('#promo-replace-live') as HTMLInputElement).click()
+    root.flush()
+    clickButton(container, 'Evaluate plan')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('No blockers · Unsigned')
+    })
+    setInput(container, '#promo-rollback-version', '1.0.0')
+    setInput(container, '#promo-rollback-reason', 'Regression found in UAT')
     root.flush()
     clickButton(container, 'Roll back PY')
     root.flush()
@@ -843,14 +883,18 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     root.render(<PromotionWizardModal enterpriseOne={e1} spec={SPEC} onClose={() => undefined} />)
     root.flush()
 
+    // PY and PD promotions need change notes and a confirmed peer / CNC review.
+    setInput(container, '#promo-notes', 'Verified in JD Edwards test orders')
+    ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
+    root.flush()
     clickButton(container, 'Evaluate plan')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('Ready to promote')
+      expect(container.textContent).toContain('No blockers · Unsigned')
     })
 
     // Enter a signing private key so we verify it is redacted from error details.
-    clickButton(container, 'Signing key & rollback options')
+    clickButton(container, 'Signing key options')
     root.flush()
     setInput(container, '#promo-signing-key-id', 'py-key-1')
     setInput(container, '#promo-signing-private-key', signingKey)
@@ -870,6 +914,9 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     expect(container.textContent).not.toContain('Promotion unconfirmed')
 
     // Post-send OutcomeUnknownError on rollback reports "Rollback unconfirmed" with redacted cause.
+    setInput(container, '#promo-rollback-version', '1.0.0')
+    setInput(container, '#promo-rollback-reason', 'Regression found in UAT')
+    root.flush()
     clickButton(container, 'Roll back PY')
     root.flush()
     clickButton(container, 'Confirm rollback')
@@ -973,10 +1020,14 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     setInput(container, '#promo-target-user', 'PY_ADMIN')
     setInput(container, '#promo-target-pass', 'SuperSecretPw!')
     root.flush()
+    // PY and PD promotions need change notes and a confirmed peer / CNC review.
+    setInput(container, '#promo-notes', 'Verified in JD Edwards test orders')
+    ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
+    root.flush()
     clickButton(container, 'Connect')
     await vi.waitFor(() => {
       root.flush()
-      expect(container.textContent).toContain('Ready to promote')
+      expect(container.textContent).toContain('No blockers · Unsigned')
     })
 
     // Start publish and wait until publishJdeStackSpec is actively in flight.

@@ -663,6 +663,10 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
     expect(factory).toHaveBeenCalledTimes(1)
 
     // Promote -> dispatches to target PY AIS client, never source DV client
+    // PY and PD promotions need change notes and a confirmed peer / CNC review.
+    setInput(container, '#promo-notes', 'Verified in JD Edwards test orders')
+    ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
+    root.flush()
     clickButton(container, 'Promote to PY')
     await vi.waitFor(() => {
       root.flush()

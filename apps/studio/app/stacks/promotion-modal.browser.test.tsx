@@ -161,7 +161,7 @@ describe('PromotionWizardModal layout, footer bounds, keyboard focus, and Escape
       expectInsideViewport(dialogRect, `${label} dialog`)
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1)
 
-      for (const btnLabel of ['Copy Git JSON', 'Open pull request', 'Close', 'Evaluate plan']) {
+      for (const btnLabel of ['Close', 'Evaluate plan']) {
         const btn = findButton(dialog, btnLabel)
         const btnRect = btn.getBoundingClientRect()
         expectInsideViewport(btnRect, `${label} footer "${btnLabel}"`)
@@ -177,6 +177,15 @@ describe('PromotionWizardModal layout, footer bounds, keyboard focus, and Escape
 
     verifyDialogAndFooter('desktop 1280x800 default')
 
+    // Git handoff is an advanced section in the body, collapsed until asked for.
+    const gitSummary = Array.from(dialog.querySelectorAll('summary')).find(
+      (el) => el.textContent === 'Advanced: Git handoff',
+    )!
+    const gitSection = gitSummary.parentElement as HTMLDetailsElement
+    expect(gitSection.open).toBe(false)
+    expect(findButton(gitSection, 'Copy Git JSON').checkVisibility()).toBe(false)
+    expect(findButton(dialog, 'Close').parentElement!.contains(gitSection)).toBe(false)
+
     // Switch to narrow 640x700 viewport and expand tall content (PD signing + generated key + Git PR box).
     await page.viewport(640, 700)
     await nextFrames(2)
@@ -186,6 +195,9 @@ describe('PromotionWizardModal layout, footer bounds, keyboard focus, and Escape
     await nextFrames(2)
     await userEvent.click(findButton(dialog, 'Generate signing key pair'))
     await nextFrames(2)
+    await userEvent.click(gitSummary)
+    await nextFrames(2)
+    expect(gitSection.open).toBe(true)
     await userEvent.click(findButton(dialog, 'Open pull request'))
     await nextFrames(2)
 
@@ -207,6 +219,8 @@ describe('PromotionWizardModal layout, footer bounds, keyboard focus, and Escape
       'Promote to PD',
     ]) {
       const btn = findButton(dialog, btnLabel)
+      // The Git actions now live in the scrolling body; the footer actions stay pinned.
+      btn.scrollIntoView({ block: 'nearest' })
       const btnRect = btn.getBoundingClientRect()
       expectInsideViewport(btnRect, `narrow 640x700 expanded "${btnLabel}"`)
       expectInsideContainer(btnRect, dialogRect, `narrow 640x700 expanded "${btnLabel}"`)
@@ -223,6 +237,38 @@ describe('PromotionWizardModal layout, footer bounds, keyboard focus, and Escape
     await userEvent.click(findButton(dialog, 'Copy Git JSON'))
     await waitUntil(() => dialog.textContent?.includes('Canonical Git stack.json copied') === true)
     expect(dialog.textContent).toContain('Canonical Git stack.json copied')
+  })
+
+  it('keeps the Production rollback trigger quiet and reserves the solid danger button for the confirmation', async () => {
+    await page.viewport(1280, 800)
+    const mounted = mountPromotionHost({ initialOpen: true })
+    await nextFrames(2)
+    const dialog = mounted.host.querySelector<HTMLDialogElement>('dialog')!
+    await userEvent.click(findButton(dialog, 'PD (JPD920)'))
+    await nextFrames(2)
+
+    await userEvent.fill(
+      dialog.querySelector<HTMLInputElement>('#promo-rollback-version')!,
+      '1.0.0',
+    )
+    await userEvent.fill(
+      dialog.querySelector<HTMLInputElement>('#promo-rollback-reason')!,
+      'Regression',
+    )
+    await nextFrames(2)
+    const trigger = findButton(dialog, 'Roll back PD')
+    expect(trigger.disabled).toBe(false)
+    const neutral = getComputedStyle(findButton(dialog, 'Close')).backgroundColor
+    expect(getComputedStyle(trigger).backgroundColor).toBe(neutral)
+    // The warning mark on the trigger is drawn in the danger colour, not the label colour.
+    const mark = trigger.querySelector('svg')!
+    expect(getComputedStyle(mark).fill).not.toBe(getComputedStyle(trigger).color)
+
+    await userEvent.click(trigger)
+    await nextFrames(2)
+    const confirm = findButton(dialog, 'Confirm rollback')
+    expect(getComputedStyle(confirm).backgroundColor).not.toBe(neutral)
+    expectInsideViewport(confirm.getBoundingClientRect(), 'Confirm rollback')
   })
 
   it('keeps keyboard focus coherent across stage switching and dismisses cleanly on Escape restoring trigger focus', async () => {

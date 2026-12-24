@@ -200,6 +200,8 @@ describe('Phase 15 — Schema card generator, Git sync, DV→PY→PD promotion &
       targetProfile: pdProfile,
       version: '1.0.0',
       releaseNotes: 'Initial PD release',
+      cncReviewed: true,
+      replaceLiveAcknowledged: false,
     })
     expect(blocked.ready).toBe(false)
     expect(blocked.blockers.some((b) => b.includes('Ed25519 signing private key'))).toBe(true)
@@ -211,6 +213,8 @@ describe('Phase 15 — Schema card generator, Git sync, DV→PY→PD promotion &
       targetProfile: pdProfile,
       version: '1.0.0',
       releaseNotes: 'Initial PD release',
+      cncReviewed: true,
+      replaceLiveAcknowledged: false,
       signedBy: 'CNC_ADMIN',
       signing: { privateKeyHex: keys.privateKeyHex, keyId: 'pd-key-2026' },
     })

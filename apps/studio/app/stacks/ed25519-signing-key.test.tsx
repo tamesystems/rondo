@@ -140,6 +140,8 @@ describe('PromotionWizardModal Ed25519 key handling', () => {
     root.flush()
     clickButton(container, 'Generate signing key pair')
     root.flush()
+    clickButton(container, 'I am the key custodian')
+    root.flush()
 
     const privateKey = (container.querySelector('#promo-generated-private-key') as HTMLInputElement)
       .value
@@ -156,6 +158,10 @@ describe('PromotionWizardModal Ed25519 key handling', () => {
     // No direct target session is connected here, so clear the separate target URL before
     // publishing through the current JPD920 session.
     setInput(container, '#promo-ais-url', '')
+    root.flush()
+    // PY and PD promotions need change notes and a confirmed peer / CNC review.
+    setInput(container, '#promo-notes', 'Verified in JD Edwards test orders')
+    ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
     root.flush()
 
     clickButton(container, 'Evaluate plan')

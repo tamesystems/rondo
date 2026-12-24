@@ -147,6 +147,9 @@ export interface BuildPromotionPlanOptions {
   readonly targetProfile: EnvironmentProfile
   readonly version: string
   readonly releaseNotes: string
+  /** Operator confirmations: peer / CNC review (PY, PD), and replacing a differently named live app. */
+  readonly cncReviewed: boolean
+  readonly replaceLiveAcknowledged: boolean
   readonly signedBy?: string | undefined
   readonly signing?: StackSigningConfig | undefined
   readonly rolloutPolicy?: CanaryRolloutPolicy | undefined
@@ -161,6 +164,8 @@ export interface PromotionPlan {
   readonly releaseNotes: string
   readonly findings: readonly LintFinding[]
   readonly diff: StackDiffSummary
+  /** The live app this promotion would replace, when its title or ID differs from this Stack. */
+  readonly replacesLiveApp: string | undefined
   readonly manifest: OmwTransferManifest
   readonly runbookMarkdown: string
   readonly signedEnvelope?: SignedStackEnvelopeV2 | undefined
@@ -204,6 +209,13 @@ function defaultRolloutPolicy(profile: EnvironmentProfile): CanaryRolloutPolicy 
   }
 }
 
+function replacedLiveApp({ previousSpec, spec }: BuildPromotionPlanOptions): string | undefined {
+  const live = previousSpec?.meta
+  return live !== undefined && (live.id !== spec.meta.id || live.title !== spec.meta.title)
+    ? `"${live.title}" (${live.id})`
+    : undefined
+}
+
 /**
  * Builds a complete, auditable promotion plan for advancing a Stack to DV, PY, or PD.
  * Enforces zero preflight lint errors and requires Ed25519 signing when
@@ -225,6 +237,17 @@ export async function buildPromotionPlan(
   if (options.version.trim() === '') {
     blockers.push('Enter a release version (for example 1.2.0) before promoting.')
   }
+  const env = options.targetProfile.jdeEnvironment
+  if (options.targetProfile.id !== 'DV' && options.releaseNotes.trim() === '') {
+    blockers.push(`Enter change notes before promoting to ${env}.`)
+  }
+  if (options.targetProfile.id !== 'DV' && !options.cncReviewed) {
+    blockers.push(`Confirm peer / CNC review for ${env} before promoting.`)
+  }
+  const replacesLiveApp = replacedLiveApp(options)
+  if (replacesLiveApp !== undefined && !options.replaceLiveAcknowledged) {
+    blockers.push(`Acknowledge replacing live app ${replacesLiveApp} before promoting.`)
+  }
   const signedEnvelope = resolvePromotionSignature(options, now, blockers)
   const rolloutPolicy = options.rolloutPolicy ?? defaultRolloutPolicy(options.targetProfile)
 
@@ -236,6 +259,7 @@ export async function buildPromotionPlan(
     releaseNotes: options.releaseNotes.trim(),
     findings,
     diff,
+    replacesLiveApp,
     manifest,
     runbookMarkdown,
     ...(signedEnvelope !== undefined ? { signedEnvelope } : {}),

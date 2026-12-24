@@ -618,6 +618,8 @@ async function capturePublishForProfile(
       targetProfile: profile,
       version: CONTRACT_VERSION,
       releaseNotes: 'contracts-check',
+      cncReviewed: true,
+      replaceLiveAcknowledged: false,
       signedBy: 'CONTRACTS_CHECK',
       ...(signing === undefined ? {} : { signing }),
     })

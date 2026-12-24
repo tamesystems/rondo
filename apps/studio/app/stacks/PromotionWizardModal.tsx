@@ -18,6 +18,7 @@ import {
   DEFAULT_ENVIRONMENT_PROFILES,
   generateEd25519SigningKeyPair,
   loadEnvironmentProfiles,
+  loadJdeStackCatalog,
   loadJdeStackRevision,
   publishJdeStackSpec,
   resolveHostTrustPolicy,
@@ -31,7 +32,6 @@ import {
   type RolloutRingName,
   type PublishStackResult,
   type SessionExecutionEnvelope,
-  type StackDiffEntry,
   type StackSigningConfig,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
@@ -39,6 +39,7 @@ import {
   Banner,
   Button,
   card,
+  Checkbox,
   color,
   Icon,
   ModalDialog,
@@ -93,6 +94,12 @@ interface WizardState {
   targetStage: EnvironmentStage
   version: string
   releaseNotes: string
+  cncReviewed: boolean
+  replaceLiveAcknowledged: boolean
+  rollbackVersion: string
+  rollbackReason: string
+  liveVersion: string | undefined
+  custodianKey: 'closed' | 'masked' | 'revealed'
   signingKeyId: string
   signingPrivateKeyHex: string
   generatedSigningPublicKeyHex: string
@@ -139,6 +146,27 @@ function activeProfileOf(st: WizardState): EnvironmentProfile {
     st.profiles[0] ??
     (DEFAULT_ENVIRONMENT_PROFILES[0] as EnvironmentProfile)
   )
+}
+
+function setter<K extends keyof WizardState>(st: WizardState, key: K, onRender: () => void) {
+  return (value: WizardState[K]): void => {
+    st[key] = value
+    onRender()
+  }
+}
+
+function rollbackReady(st: WizardState): boolean {
+  return st.rollbackVersion.trim() !== '' && st.rollbackReason.trim() !== ''
+}
+
+function promotionNeeds(st: WizardState, profile: EnvironmentProfile): string {
+  const governed = profile.id !== 'DV'
+  const needs = [
+    governed && st.releaseNotes.trim() === '' ? 'change notes' : '',
+    governed && !st.cncReviewed ? 'CNC review' : '',
+    st.plan?.replacesLiveApp && !st.replaceLiveAcknowledged ? 'live app acknowledgement' : '',
+  ].filter((need) => need !== '')
+  return needs.length > 0 ? `Needs: ${needs.join(', ')}` : ''
 }
 
 function updateProfileUrl(st: WizardState, nextUrl: string): void {
@@ -291,6 +319,10 @@ async function ensureReviewedLive(options: {
       undefined,
       { ...resolveHostTrustPolicy(profile.jdeEnvironment), requireSignature: false },
     )
+    const { client, user } = target.enterpriseOne
+    const role = roleOrDefault(user.role)
+    const catalog = await loadJdeStackCatalog(client, user.userId, undefined, role)
+    st.liveVersion = catalog.stacks.find((entry) => entry.id === spec.meta.id)?.version ?? ''
     const reviewedEnvelope = buildReviewedEnvelope(spec, profile, target)
     st.previousSpec = revision.spec
     st.reviewedLiveText = revision.rawText
@@ -340,6 +372,7 @@ async function disconnectTargetConnection(st: WizardState): Promise<void> {
   st.targetConnection = undefined
   st.previousSpec = undefined
   st.previousSpecNote = undefined
+  st.liveVersion = undefined
   st.reviewedLiveText = undefined
   st.reviewedEnvelope = undefined
   st.reviewedTargetStage = undefined
@@ -477,6 +510,7 @@ function resolveSigningConfig(st: WizardState): StackSigningConfig | undefined {
 function clearSigningPrivateKey(st: WizardState): void {
   st.signingPrivateKeyHex = ''
   st.generatedPrivateKeyVisible = false
+  st.custodianKey = 'closed'
   st.signingNotice = ''
 }
 
@@ -490,6 +524,7 @@ function generateSigningKey(st: WizardState, render: () => void): void {
   st.signingPrivateKeyHex = pair.privateKeyHex
   st.generatedSigningPublicKeyHex = pair.publicKeyHex
   st.generatedPrivateKeyVisible = true
+  st.custodianKey = 'closed'
   st.signingNotice =
     'New signing key pair generated. Copy or download the private key now; Studio keeps it in memory only and clears it after publishing.'
   saveSigningPublicKey(st.signingKeyId, pair.publicKeyHex)
@@ -587,6 +622,8 @@ async function runEvaluatePlan(
       targetProfile: profile,
       version: st.version,
       releaseNotes: st.releaseNotes,
+      cncReviewed: st.cncReviewed,
+      replaceLiveAcknowledged: st.replaceLiveAcknowledged,
       signedBy: activeE1.user.userId,
       signing: resolveSigningConfig(st),
       rolloutPolicy: {
@@ -703,7 +740,7 @@ function buildPromotionSuccessStatus(
   return {
     tone: 'success',
     headline: `Promoted ${spec.meta.title} v${plan.version}`,
-    guidance: `Published to the EnterpriseOne Player catalog (${targetNote}). Rollout: ${plan.rolloutPolicy.percentage}%.`,
+    guidance: `Published to the EnterpriseOne Player catalog (${targetNote}).`,
   }
 }
 
@@ -731,6 +768,7 @@ function applyPromotionResult(
   result: PublishStackResult,
   secrets: readonly (string | undefined)[],
 ): void {
+  st.liveVersion = result.status === 'success' ? plan.version : st.liveVersion
   st.status =
     result.status === 'success'
       ? buildPromotionSuccessStatus(spec, st, plan)
@@ -874,7 +912,7 @@ async function runPromoteRollback(
     render()
     return
   }
-  const targetVersion = st.version.trim() || '1.0.0'
+  const targetVersion = st.rollbackVersion.trim()
   const activeE1 = operation.target.enterpriseOne
   const opGen = ++st.opGen
   st.status = undefined
@@ -902,7 +940,7 @@ async function runPromoteRollback(
       role: roleOrDefault(activeE1.user.role),
       environment: profile.jdeEnvironment,
       reviewedLiveText: review.reviewedLiveText,
-      reason: st.releaseNotes.trim() || 'Studio rollback',
+      reason: st.rollbackReason.trim(),
       expectedEnvelope,
       currentEnvelope,
       journalStore: operation.journal.store,
@@ -915,6 +953,7 @@ async function runPromoteRollback(
       st.status = statusFromJdeWrite('Rollback', rollbackResult, wizardSecrets(st))
       return
     }
+    st.liveVersion = targetVersion
     st.status = {
       tone: 'info',
       headline: `Rolled back ${spec.meta.title}`,
@@ -1118,11 +1157,20 @@ function renderGitPrBox(options: {
   )
 }
 
-function diffEntryTone(risk: StackDiffEntry['risk']): 'danger' | 'warning' | 'info' {
-  if (risk === 'high') {
-    return 'danger'
+const DIFF_KIND_TONE = { added: 'success', removed: 'danger', changed: 'info' } as const
+
+function planPill(plan: PromotionPlan): { tone: 'success' | 'warning' | 'danger'; label: string } {
+  const flags = [
+    plan.diff.highestRisk === 'high' ? 'High risk' : '',
+    plan.manifest.writeOrchestrations.length > 0 ? 'Writes JDE' : '',
+    plan.signedEnvelope === undefined ? 'Unsigned' : '',
+  ].filter((flag) => flag !== '')
+  if (!plan.ready) {
+    return { tone: 'danger', label: 'Blocked' }
   }
-  return risk === 'medium' ? 'warning' : 'info'
+  return flags.length === 0
+    ? { tone: 'success', label: 'Ready to promote' }
+    : { tone: 'warning', label: `No blockers · ${flags.join(' · ')}` }
 }
 
 function renderReviewRequiredBanner(st: WizardState): RemixNode {
@@ -1138,16 +1186,18 @@ function renderReviewRequiredBanner(st: WizardState): RemixNode {
   )
 }
 
-function renderPlanSummary(plan: PromotionPlan, previousNote: string | undefined): RemixNode {
+function renderPlanSummary(
+  plan: PromotionPlan,
+  previousNote: string | undefined,
+  handheld: boolean,
+) {
+  const pill = planPill(plan)
+  const more = plan.diff.entries.length - 8
   return (
     <div mix={[card, planBox]}>
       <div mix={planHeader}>
         <strong>{`Promotion plan for ${plan.targetProfile.label} (${plan.targetProfile.jdeEnvironment})`}</strong>
-        <StatusBadge
-          icon={plan.ready ? 'check' : 'alert'}
-          label={plan.ready ? 'Ready to promote' : 'Blocked'}
-          tone={plan.ready ? 'success' : 'danger'}
-        />
+        <StatusBadge icon={pill.tone === 'success' ? 'check' : 'alert'} {...pill} />
       </div>
       {previousNote ? <div mix={[muted, metaLine]}>{previousNote}</div> : null}
       {plan.blockers.length > 0 ? (
@@ -1162,20 +1212,24 @@ function renderPlanSummary(plan: PromotionPlan, previousNote: string | undefined
         </ul>
       ) : null}
       <div mix={[muted, metaLine]}>
-        {`Risk: ${plan.diff.highestRisk} · Changes: ${plan.diff.entries.length} · Services that write data: ${plan.manifest.writeOrchestrations.length} · Rollout: ${plan.rolloutPolicy.percentage}% · ${plan.signedEnvelope ? `Signed with key ${plan.signedEnvelope.keyId}` : 'Unsigned'}`}
+        {`Risk: ${plan.diff.highestRisk} · Changes: ${plan.diff.entries.length} · Services that write data: ${plan.manifest.writeOrchestrations.length}${handheld ? ` · Rollout: ${plan.rolloutPolicy.percentage}%` : ''} · ${plan.signedEnvelope ? `Signed with key ${plan.signedEnvelope.keyId}` : 'Unsigned'}`}
       </div>
       {plan.diff.entries.length > 0 ? (
         <ul mix={diffList}>
           {plan.diff.entries.slice(0, 8).map((entry, idx) => (
             <li key={`${entry.category}-${entry.label}-${idx}`} mix={diffItem}>
               <StatusBadge
-                tone={diffEntryTone(entry.risk)}
-                icon={entry.risk === 'high' ? 'alert' : 'info'}
+                tone={DIFF_KIND_TONE[entry.kind]}
+                icon="info"
                 label={{ added: 'Added', removed: 'Removed', changed: 'Changed' }[entry.kind]}
               />
+              {entry.risk === 'high' ? (
+                <StatusBadge tone="warning" icon="alert" label="Writes JDE" />
+              ) : null}
               <span>{`${entry.label}: ${entry.detail}`}</span>
             </li>
           ))}
+          {more > 0 ? <li>{`+${more} more change${more === 1 ? '' : 's'}`}</li> : null}
         </ul>
       ) : null}
     </div>
@@ -1298,6 +1352,19 @@ function renderSigningKeyPanel(st: WizardState, onRender: () => void): RemixNode
   return (
     <div mix={[card, signingKeyBox]}>
       {st.generatedPrivateKeyVisible ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          ariaExpanded={st.custodianKey !== 'closed'}
+          onPress={() => {
+            st.custodianKey = st.custodianKey === 'closed' ? 'masked' : 'closed'
+            onRender()
+          }}
+        >
+          I am the key custodian
+        </Button>
+      ) : null}
+      {st.generatedPrivateKeyVisible && st.custodianKey !== 'closed' ? (
         <>
           <Banner
             tone="warning"
@@ -1307,6 +1374,7 @@ function renderSigningKeyPanel(st: WizardState, onRender: () => void): RemixNode
           <TextField
             id="promo-generated-private-key"
             label="Private signing key (copy or download now)"
+            type={st.custodianKey === 'revealed' ? 'text' : 'password'}
             value={st.signingPrivateKeyHex}
             readOnly
             hint="This private key is hidden when you close the dialog or publish, and is never stored by Studio."
@@ -1330,13 +1398,11 @@ function renderSigningKeyPanel(st: WizardState, onRender: () => void): RemixNode
               size="sm"
               variant="ghost"
               onPress={() => {
-                st.generatedPrivateKeyVisible = false
-                st.signingNotice =
-                  'Private key hidden. It remains in memory only until you publish or close this dialog.'
+                st.custodianKey = st.custodianKey === 'revealed' ? 'masked' : 'revealed'
                 onRender()
               }}
             >
-              Hide private key
+              {st.custodianKey === 'revealed' ? 'Hide private key' : 'Reveal private key'}
             </Button>
           </div>
         </>
@@ -1433,7 +1499,7 @@ function renderPromotionFields(
       </div>
       <TextField
         id="promo-notes"
-        label="Release notes"
+        label={profile.id === 'DV' ? 'Change notes (optional)' : 'Change notes (required)'}
         hint="Summary of changes for CNC and operations."
         value={st.releaseNotes}
         onChange={(value) => {
@@ -1441,6 +1507,14 @@ function renderPromotionFields(
           onRender()
         }}
       />
+      {profile.id === 'DV' ? null : (
+        <Checkbox
+          id="promo-cnc-review"
+          label={`Peer / CNC review completed for ${profile.jdeEnvironment}`}
+          checked={st.cncReviewed}
+          onChange={setter(st, 'cncReviewed', onRender)}
+        />
+      )}
       {hasHandheld ? (
         <SelectField
           id="promo-ring"
@@ -1470,31 +1544,51 @@ function renderPromotionFields(
             }}
           >
             <Icon name={st.advancedOpen ? 'chevronDown' : 'chevronRight'} size={13} />
-            {st.advancedOpen ? 'Hide signing & rollback options' : 'Signing key & rollback options'}
+            {st.advancedOpen ? 'Hide signing key options' : 'Signing key options'}
           </Button>
           {st.advancedOpen ? (
-            <div mix={advancedBox}>
-              {renderSigningFields(st, profile, onRender)}
-              <div mix={rollbackRow}>
-                <span mix={[muted, metaLine]}>
-                  Restore a published version in {profile.jdeEnvironment}?
-                </span>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={st.busy}
-                  onPress={() => {
-                    st.rollbackConfirmOpen = true
-                    onRender()
-                  }}
-                >
-                  Roll back {profile.id}
-                </Button>
-              </div>
-            </div>
+            <div mix={advancedBox}>{renderSigningFields(st, profile, onRender)}</div>
           ) : null}
         </div>
       )}
+    </div>
+  )
+}
+
+function renderRollbackSection(st: WizardState, profile: EnvironmentProfile, onRender: () => void) {
+  const live = st.liveVersion ? `v${st.liveVersion}` : 'no published version'
+  const target = st.rollbackVersion.trim()
+  return (
+    <div mix={[card, targetConnBox]}>
+      <strong mix={metaLine}>{`Roll back ${profile.id}`}</strong>
+      <span mix={[muted, metaLine]}>
+        {`Currently live: ${st.liveVersion === undefined ? 'not read yet' : live} → restores ${target === '' ? 'no version' : `v${target}`}`}
+      </span>
+      <div mix={credGrid}>
+        <TextField
+          id="promo-rollback-version"
+          label="Version to restore"
+          value={st.rollbackVersion}
+          onChange={setter(st, 'rollbackVersion', onRender)}
+        />
+        <TextField
+          id="promo-rollback-reason"
+          label="Reason for rollback (required)"
+          value={st.rollbackReason}
+          onChange={setter(st, 'rollbackReason', onRender)}
+        />
+      </div>
+      <span mix={rollbackRow}>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={st.busy || !rollbackReady(st)}
+          onPress={() => setter(st, 'rollbackConfirmOpen', onRender)(true)}
+        >
+          <Icon name="alert" size={13} color={color.danger} />
+          {`Roll back ${profile.id}`}
+        </Button>
+      </span>
     </div>
   )
 }
@@ -1514,7 +1608,7 @@ function renderRollbackConfirmCard(options: {
     <div mix={[card, rollbackConfirmBox]}>
       <span mix={metaLine}>
         Confirm rollback of <strong>{spec.meta.title}</strong> in{' '}
-        <strong>{profile.jdeEnvironment}</strong> to version {st.version.trim() || '1.0.0'}?
+        <strong>{profile.jdeEnvironment}</strong> to version {st.rollbackVersion.trim()}?
       </span>
       <div mix={footerGroup}>
         <Button
@@ -1530,7 +1624,7 @@ function renderRollbackConfirmCard(options: {
         <Button
           size="sm"
           variant="danger"
-          disabled={st.busy}
+          disabled={st.busy || !rollbackReady(st)}
           onPress={() => {
             st.rollbackConfirmOpen = false
             void runPromoteRollback(st, spec, enterpriseOne, onRender)
@@ -1543,18 +1637,11 @@ function renderRollbackConfirmCard(options: {
   )
 }
 
-function renderWizardFooter(options: {
-  readonly st: WizardState
-  readonly spec: StackSpec
-  readonly profile: EnvironmentProfile
-  readonly enterpriseOne: EnterpriseOne
-  readonly onClose: () => void
-  readonly onRender: () => void
-}): RemixNode {
-  const { st, spec, profile, enterpriseOne, onClose, onRender } = options
-  const needsEvaluation = st.plan === undefined
+function renderGitHandoff(options: Parameters<typeof renderGitPrBox>[0]): RemixNode {
+  const { st, spec, enterpriseOne, onRender } = options
   return (
-    <div mix={footerRow}>
+    <details mix={fieldGrid}>
+      <summary mix={metaLine}>Advanced: Git handoff</summary>
       <div mix={footerGroup}>
         <Button
           size="sm"
@@ -1578,6 +1665,24 @@ function renderWizardFooter(options: {
           {st.gitPrOpen ? 'Hide pull request options' : 'Open pull request'}
         </Button>
       </div>
+      {renderGitPrBox(options)}
+    </details>
+  )
+}
+
+function renderWizardFooter(options: {
+  readonly st: WizardState
+  readonly spec: StackSpec
+  readonly profile: EnvironmentProfile
+  readonly enterpriseOne: EnterpriseOne
+  readonly onClose: () => void
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, spec, profile, enterpriseOne, onClose, onRender } = options
+  const needsEvaluation = st.plan === undefined
+  const needs = promotionNeeds(st, profile)
+  return (
+    <div mix={footerRow}>
       <div mix={footerGroup}>
         <Button size="sm" variant="secondary" disabled={st.busy} onPress={onClose}>
           Close
@@ -1590,10 +1695,14 @@ function renderWizardFooter(options: {
         >
           Evaluate plan
         </Button>
+        <span id="promo-needs" mix={[muted, metaLine]}>
+          {needs}
+        </span>
         <Button
           size="sm"
           variant={needsEvaluation ? 'secondary' : 'primary'}
-          disabled={st.busy || needsEvaluation}
+          disabled={st.busy || needsEvaluation || needs !== ''}
+          ariaDescribedBy="promo-needs"
           onPress={() => void runPromotePublish(st, spec, enterpriseOne, onRender)}
         >
           <Icon name="check" size={14} />
@@ -1604,12 +1713,35 @@ function renderWizardFooter(options: {
   )
 }
 
+function renderReplaceLiveBanner(st: WizardState, onRender: () => void) {
+  return st.plan?.replacesLiveApp === undefined ? null : (
+    <Banner
+      tone="danger"
+      headline={`This replaces live app ${st.plan.replacesLiveApp}`}
+      action={
+        <Checkbox
+          id="promo-replace-live"
+          label="I understand this replaces the live app"
+          checked={st.replaceLiveAcknowledged}
+          onChange={setter(st, 'replaceLiveAcknowledged', onRender)}
+        />
+      }
+    />
+  )
+}
+
 export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) {
   const st: WizardState = {
     profiles: loadEnvironmentProfiles(),
     targetStage: 'PY',
     version: '1.0.0',
     releaseNotes: '',
+    cncReviewed: false,
+    replaceLiveAcknowledged: false,
+    rollbackVersion: '',
+    rollbackReason: '',
+    liveVersion: undefined,
+    custodianKey: 'closed',
     signingKeyId: '',
     signingPrivateKeyHex: '',
     generatedSigningPublicKeyHex: '',
@@ -1666,6 +1798,7 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
   return () => {
     const { spec, enterpriseOne, targetClientFactory, openPullRequest } = handle.props
     const profile = activeProfileOf(st)
+    const handheld = resolveStackTargets(spec).some((t) => t === 'android' || t === 'ios')
     return (
       <ModalDialog
         title={`Promote "${spec.meta.title}"`}
@@ -1701,12 +1834,19 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
               st.rolloutRing = next === 'PD' ? 'canary' : 'all'
               st.plan = undefined
               st.rollbackConfirmOpen = false
+              st.cncReviewed = false
+              st.replaceLiveAcknowledged = false
               void disconnectTargetConnection(st)
               render()
             }}
           />
           {renderReviewRequiredBanner(st)}
+          <div mix={[muted, metaLine]}>
+            <strong>What this changes in JDE: </strong>
+            {`Promote calls E1STACKS_ORCH_PUBLISH in ${profile.jdeEnvironment}, which updates the Player catalog table F55STACKS. It does not change JDE security (F00950 / F00950W): operators still need access to each orchestration. Mode B: Classic Page .zip → OMW Web P98220W / P98220U.`}
+          </div>
           {renderPromotionFields(st, spec, profile, render)}
+          {renderRollbackSection(st, profile, render)}
           {renderRollbackConfirmCard({ st, spec, profile, enterpriseOne, onRender: render })}
           {renderTargetConnectionBox({
             st,
@@ -1716,14 +1856,8 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
             targetClientFactory,
             onRender: render,
           })}
-          {renderGitPrBox({
-            st,
-            spec,
-            enterpriseOne,
-            opener: openPullRequest,
-            onRender: render,
-          })}
-          {st.plan ? renderPlanSummary(st.plan, st.previousSpecNote) : null}
+          {st.plan ? renderPlanSummary(st.plan, st.previousSpecNote, handheld) : null}
+          {renderReplaceLiveBanner(st, render)}
           {st.status ? (
             <Banner
               tone={st.status.tone}
@@ -1739,6 +1873,7 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
               }
             />
           ) : null}
+          {renderGitHandoff({ st, spec, enterpriseOne, opener: openPullRequest, onRender: render })}
         </div>
       </ModalDialog>
     )
@@ -1838,7 +1973,7 @@ const footerRow = css({
   flexWrap: 'wrap',
   gap: '8px',
   alignItems: 'center',
-  justifyContent: 'space-between',
+  justifyContent: 'flex-end',
   width: '100%',
 })
 const footerGroup = css({ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' })
