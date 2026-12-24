@@ -466,6 +466,11 @@ export function buildActionInlineRename(
   }
 }
 
+/** A button that writes to JD Edwards or a PLC tag leads with a pencil, like its confirmation. */
+function renderWriteIcon(buttonSpec: ActionButtonSpec, callbacks: BlockCallbacks): RemixNode {
+  return callbacks.isWrite?.(buttonSpec.actions) === true ? <Icon name="pencil" size={14} /> : null
+}
+
 export function renderActionButton(
   blockId: string,
   buttonSpec: ActionButtonSpec,
@@ -499,6 +504,7 @@ export function renderActionButton(
         callbacks.onRunActions(buttonSpec.actions)
       }}
     >
+      {renderWriteIcon(buttonSpec, callbacks)}
       {tr(callbacks, `button.${buttonSpec.id}.label`, buttonSpec.label)}
     </Button>
   )

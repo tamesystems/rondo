@@ -46,6 +46,24 @@ function hostFailing(orchestration: string, message: string): EnterpriseOne {
   }
 }
 
+/** Offline host whose role service returns `roles`, signed in with `role` when one is given. */
+function hostWithRoles(roles: readonly string[], role?: string): EnterpriseOne {
+  const base = createOfflinePlayerHost('JDOE')
+  const { userRolesForm, userRolesOrchestration } = DEFAULT_STACK_CATALOG_CONFIG
+  const rowset = roles.map((name) => ({ F95921_FRROLE: name }))
+  return {
+    user: { ...base.user, ...(role === undefined ? {} : { role }) },
+    client: {
+      async invoke(name: string, payload: OrchestrationPayload) {
+        if (name === userRolesOrchestration) {
+          return { ServiceRequest1: { [userRolesForm]: { data: { gridData: { rowset } } } } }
+        }
+        return base.client.invoke(name, payload)
+      },
+    },
+  }
+}
+
 async function mountPlayer(enterpriseOne: EnterpriseOne) {
   const container = document.createElement('div')
   document.body.append(container)
@@ -148,7 +166,7 @@ describe('StackPlayerApp (Mode A)', () => {
     root.dispose()
   })
 
-  it('keeps the setup command and raw error out of the catalog error message, inside copyable technical details', async () => {
+  it('names the environment when the catalog is not installed and keeps commands out of the copyable details', async () => {
     const writeText = vi.fn(async (_text: string) => undefined)
     vi.stubGlobal('navigator', { clipboard: { writeText } })
     const raw = 'Orchestration endpoint not defined: E1STACKS_ORCH_LIST'
@@ -163,20 +181,86 @@ describe('StackPlayerApp (Mode A)', () => {
       .map((node) => node.textContent)
       .join(' ')
     expect(operatorCopy).toContain(
-      'Your apps could not be loaded. Ask your JDE administrator to check the Rondo catalog setup.',
+      "Rondo apps aren't set up on JDV920 yet. Ask your JDE administrator to install the Rondo catalog.",
     )
+    expect(operatorCopy).not.toContain("JD Edwards didn't respond")
     expect(operatorCopy).not.toContain('jde:setup-kit')
     expect(operatorCopy).not.toContain('E1STACKS_ORCH_LIST')
     expect(operatorCopy).not.toContain('Stack')
-    expect(details.textContent).toContain(raw)
-    expect(details.textContent).toContain('pnpm run jde:setup-kit')
+    expect(details.textContent).toBe(
+      `Technical detailsCould not load Stacks for role BUYER: ${raw}`,
+    )
+    expect(details.textContent).not.toContain('`')
+    expect(details.textContent).not.toContain('pnpm')
 
     button('Copy details')[0]!.click()
     expect(writeText).toHaveBeenCalledTimes(1)
-    expect(writeText.mock.calls[0]![0]).toContain(raw)
-    expect(writeText.mock.calls[0]![0]).toContain('pnpm run jde:setup-kit')
+    expect(writeText.mock.calls[0]![0]).toBe(`Could not load Stacks for role BUYER: ${raw}`)
     expect(button('Try loading again')).toHaveLength(1)
     root.dispose()
+  })
+
+  it('says JD Edwards did not respond when the catalog fails for any other reason', async () => {
+    const raw = 'Request timed out after 30000 ms'
+    const { container, root, button } = await mountPlayer(
+      hostFailing(DEFAULT_STACK_CATALOG_CONFIG.stackListOrchestration, raw),
+    )
+
+    const screen = container.querySelector<HTMLElement>('[role="alert"]')!
+    const details = screen.querySelector('details')!
+    const operatorCopy = [...screen.querySelectorAll('h2, p')]
+      .filter((node) => !details.contains(node))
+      .map((node) => node.textContent)
+      .join(' ')
+    expect(operatorCopy).toContain("JD Edwards didn't respond. Check your sign-in and try again.")
+    expect(operatorCopy).not.toContain("aren't set up")
+    expect(operatorCopy).not.toContain(raw)
+    expect(details.textContent).toBe(
+      `Technical detailsCould not load Stacks for role BUYER: ${raw}`,
+    )
+    expect(button('Try loading again')).toHaveLength(1)
+    root.dispose()
+  })
+
+  it('falls back to the first loaded role in the header and the confirm dialog when the sign-in carries none', async () => {
+    // Inside JD Edwards the compact header carries the environment, user and role chip.
+    vi.stubGlobal('AISProxy', { callOrchestration: () => undefined })
+    vi.stubGlobal('getUserId', () => 'JDOE')
+    const headerChip = (container: HTMLElement) => container.querySelector('header')!.textContent
+
+    const two = await mountPlayer(hostWithRoles(['BUYER', 'AP_CLERK']))
+    expect(headerChip(two.container)).toContain('JDV920 · JDOE · BUYER +1')
+
+    // The opened app's write confirmation names the same role.
+    two.button('Open')[1]!.click()
+    await two.settle()
+    await two.settle()
+    const setField = (id: string, value: string) => {
+      const input = two.container.querySelector<HTMLInputElement>(`#${id}`)!
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    setField('ab-number', '4242')
+    setField('ab-name', 'Acme Manufacturing')
+    await two.settle()
+    two.button('Update Address Book')[0]!.click()
+    await two.settle()
+    expect(
+      two.container.querySelector('[role="group"][aria-label="Target environment and user"]')
+        ?.textContent,
+    ).toBe('EnvironmentJDV920UserJDOERoleBUYER +1')
+    two.root.dispose()
+
+    const one = await mountPlayer(hostWithRoles(['BUYER']))
+    expect(headerChip(one.container)).toContain('JDV920 · JDOE · BUYER')
+    expect(headerChip(one.container)).not.toContain('BUYER +')
+    one.root.dispose()
+
+    // A role from the sign-in itself always wins over the loaded list.
+    const signedIn = await mountPlayer(hostWithRoles(['BUYER', 'AP_CLERK'], 'WHSE_LEAD'))
+    expect(headerChip(signedIn.container)).toContain('JDV920 · JDOE · WHSE_LEAD')
+    expect(headerChip(signedIn.container)).not.toContain('BUYER')
+    signedIn.root.dispose()
   })
 
   it('badges write-capable apps as Updates JDE and read-only apps as Read-only in app wording', async () => {

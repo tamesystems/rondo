@@ -81,6 +81,8 @@ export interface StackCanvasEditor {
 export interface BlockCallbacks {
   readonly busy: boolean
   readonly hasLoadError?: boolean | undefined
+  /** True when these actions send a write to JD Edwards or a PLC tag; such buttons lead with a pencil. */
+  readonly isWrite?: ((actions: readonly StackAction[]) => boolean) | undefined
   /** True when these actions would send a write the session refuses until a pending reconcile resolves. */
   readonly isWriteLocked?: ((actions: readonly StackAction[]) => boolean) | undefined
   readonly cardId: string

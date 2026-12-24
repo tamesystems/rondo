@@ -2,7 +2,12 @@ import { css } from 'remix/component'
 
 import { color, density, elevation, font, tokens, zIndex, typeScale } from '@tamesystems/rondo-ui'
 
-export const stackGap = css({ display: 'grid', gap: '12px', minWidth: 0 })
+export const stackGap = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '12px',
+  minWidth: 0,
+})
 export const singleColumn = css({ display: 'grid', gap: '12px', minWidth: 0 })
 export const fieldAddRow = css({
   display: 'flex',
@@ -435,9 +440,16 @@ export const pagerPage = css({
 })
 export const metricsSection = css({ display: 'grid', gap: '6px', minWidth: 0 })
 export const metricsGrid = css({
-  display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 240px))',
+  display: 'flex',
+  flexWrap: 'wrap',
   gap: '8px',
+  // Desktop tiles share a row from 120px each and stop growing at 240px.
+  '& > *': { flex: '1 1 120px', maxWidth: '240px', boxSizing: 'border-box' },
+  '[data-e1-viewport="handheld"] &': {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+    '& > *': { maxWidth: 'none' },
+  },
 })
 export const metricCard = css({
   padding: '8px 12px',
@@ -1485,7 +1497,11 @@ export const scanActionGroup = css({
   gap: '6px',
   paddingBottom: '2px',
 })
-export const handheldCardList = css({ display: 'grid', gap: '8px' })
+export const handheldCardList = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '8px',
+})
 export const handheldRowCard = css({
   padding: '10px 12px',
   display: 'grid',
@@ -1493,9 +1509,11 @@ export const handheldRowCard = css({
 })
 export const handheldCardHead = css({
   display: 'flex',
+  flexWrap: 'wrap',
   justifyContent: 'space-between',
   alignItems: 'flex-start',
   gap: '8px',
+  minWidth: 0,
 })
 export const handheldCardTitleGroup = css({ display: 'grid', gap: '2px', minWidth: 0 })
 export const handheldCardTitle = css({
@@ -1508,9 +1526,11 @@ export const handheldCardTitle = css({
 export const handheldCardSub = css({ fontSize: typeScale.xs, color: color.textSecondary })
 export const handheldCardRight = css({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   gap: '6px',
-  flexShrink: 0,
+  maxWidth: '100%',
+  overflow: 'hidden',
 })
 export const handheldCardMetric = css({
   fontSize: typeScale.sm,
@@ -1526,7 +1546,7 @@ export const handheldDetailGrid = css({
 })
 export const handheldDetailItem = css({ display: 'inline-flex', gap: '4px' })
 export const handheldDetailLabel = css({ color: color.textSecondary })
-export const handheldCardActions = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
+export const handheldCardActions = css({ display: 'grid', gap: '6px', minWidth: 0 })
 
 export const ghostDiffAddedBox = css({
   outline: `2px dashed ${color.successText}`,

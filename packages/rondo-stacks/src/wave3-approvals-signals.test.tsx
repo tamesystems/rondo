@@ -531,7 +531,7 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
       .toEqual([
         'Check JD Edwards',
         'Confirmed in JD Edwards — continue',
-        'Verified absent in JD Edwards — unlock form',
+        'Not posted in JD Edwards — allow retry',
         'Copy support bundle',
       ])
 
@@ -542,7 +542,7 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
       )
     const findAbsentBtn = () =>
       [...host.querySelectorAll('button')].find(
-        (b) => b.textContent?.trim() === 'Verified absent in JD Edwards — unlock form',
+        (b) => b.textContent?.trim() === 'Not posted in JD Edwards — allow retry',
       )
     expect(findConfirmedBtn()?.disabled).toBe(true)
     expect(findAbsentBtn()?.disabled).toBe(true)

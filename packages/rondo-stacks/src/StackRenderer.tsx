@@ -28,10 +28,12 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import {
+  isVisible,
   makeDensePreviewRows,
   makePreviewRows,
   type CanvasDataScenario,
 } from './blocks/block-types.ts'
+import { renderFormActionRow, renderFormBlock } from './blocks/FormBlock.tsx'
 import { classifyActionEffect } from './action-descriptors.ts'
 import { collectBlocksInTree } from './block-descriptors.ts'
 import { isAttachmentLoadErrorNotice, toRowRecords } from './block-viewmodels.ts'
@@ -175,6 +177,20 @@ function stepBadgeTone(current: boolean, done: boolean) {
   return done ? stepBadgeDone : undefined
 }
 
+/** A card opened only as a drawer is a detail panel, not a section, so the tab strip leaves it out. */
+function tabStripCards(spec: StackSpec, activeCardId: string): readonly StackCard[] {
+  const asDrawer = new Set<string>()
+  const asCard = new Set<string>([spec.initialCard, activeCardId])
+  walkStackSpec(spec, {
+    onAction: (action) => {
+      if (action.type === 'navigate') {
+        ;(action.presentation === 'drawer' ? asDrawer : asCard).add(action.cardId)
+      }
+    },
+  })
+  return spec.cards.filter((card) => !asDrawer.has(card.id) || asCard.has(card.id))
+}
+
 function renderCardTabs(
   cards: readonly StackCard[],
   activeCardId: string,
@@ -233,8 +249,8 @@ function renderCardTabs(
     )
   }
   return (
-    <nav aria-label="Stack cards" mix={cardNav}>
-      <div role="tablist" aria-label="Cards" mix={cardTabs}>
+    <nav aria-label="App sections" mix={cardNav}>
+      <div role="tablist" aria-label="App sections" mix={cardTabs}>
         {cards.map((card) => {
           const selected = card.id === activeCardId
           const guard = selected ? { allowed: true } : canNavigateTo(card.id)
@@ -311,6 +327,9 @@ function renderConfirmModal(
     return null
   }
   const { environment, userId, role } = ctx.user
+  // A sign-in with no role names the first effective role, and how many more the user holds.
+  const [firstRole, ...moreRoles] = ctx.roles ?? []
+  const loadedRole = moreRoles.length > 0 ? `${firstRole} +${moreRoles.length}` : firstRole
   return (
     <ModalDialog
       title={pending.title}
@@ -330,7 +349,7 @@ function renderConfirmModal(
       <div role="group" aria-label="Target environment and user" mix={operatingContextMeta}>
         {renderContextMetaItem('Environment', environment?.trim() ?? '')}
         {renderContextMetaItem('User', userId.trim())}
-        {renderContextMetaItem('Role', role?.trim() ?? '')}
+        {renderContextMetaItem('Role', role?.trim() || (loadedRole ?? ''))}
       </div>
       <p mix={confirmCopy}>{evaluateText({ $template: pending.message }, ctx)}</p>
     </ModalDialog>
@@ -961,13 +980,14 @@ function formatReconcileDetailGuidance(
 
 /**
  * Rewrites the checkpoint's `wireKey=value` summary with the label of the form field bound to each
- * input. An input bound to different fields at different call sites keeps its wire key.
+ * input, and a select field's option label for its code. An input bound to different fields at
+ * different call sites keeps its wire key, spelled as words.
  */
 function formatReconcileInputs(spec: StackSpec, checkpoint: MutationCheckpoint): string {
-  const labelByStateKey = new Map<string, string>()
+  const fieldByStateKey = new Map<string, FormFieldSpec>()
   const stateKeyByInput = new Map<string, string>()
   walkStackSpec(spec, {
-    onField: (field) => labelByStateKey.set(field.stateKey, field.label),
+    onField: (field) => fieldByStateKey.set(field.stateKey, field),
     onAction: (action) => {
       if (action.type !== 'callOrchestration' || action.binding !== checkpoint.bindingKey) {
         return
@@ -988,8 +1008,14 @@ function formatReconcileInputs(spec: StackSpec, checkpoint: MutationCheckpoint):
         return pair
       }
       const inputKey = pair.slice(0, eq)
-      const label = labelByStateKey.get(stateKeyByInput.get(inputKey) ?? '') ?? inputKey
-      return `${label}: ${pair.slice(eq + 1)}`
+      const value = pair.slice(eq + 1)
+      const field = fieldByStateKey.get(stateKeyByInput.get(inputKey) ?? '')
+      // A wire key with no single field reads as words: `Order_Number` becomes `Order number`.
+      const words = inputKey.replaceAll('_', ' ').trim()
+      const readable =
+        words.charAt(0) + words.slice(1).replaceAll(/\b[A-Z][a-z]/g, (m) => m.toLowerCase())
+      const option = field?.options?.find((candidate) => candidate.value === value)
+      return `${field?.label ?? readable}: ${option?.label ?? value}`
     })
     .join(', ')
 }
@@ -1059,14 +1085,16 @@ function renderPendingReconcileVerdictButtons(options: {
       >
         {`Confirmed in ${target} — continue`}
       </Button>
-      <Button
-        size="sm"
-        variant="danger"
-        disabled={!canContinue}
-        onPress={() => onAcknowledge('absent')}
-      >
-        {`Verified absent in ${target} — unlock form`}
-      </Button>
+      <span mix={retryOutline}>
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={!canContinue}
+          onPress={() => onAcknowledge('absent')}
+        >
+          {`Not posted in ${target} — allow retry`}
+        </Button>
+      </span>
     </>
   )
 }
@@ -1144,6 +1172,7 @@ function renderPendingReconcileBanner(options: {
             label={attestLabel}
             onChange={(checked) => onToggleAttested(checked)}
           />
+          {attested ? null : <span mix={[muted, attestHint]}>Tick the box above to enable</span>}
         </div>
       ) : null}
       <div mix={summaryActions}>
@@ -1157,9 +1186,6 @@ function renderPendingReconcileBanner(options: {
           canContinue: flags.canContinue,
           onAcknowledge,
         })}
-        {flags.requiresAttestation && !attested ? (
-          <span mix={[muted, attestHint]}>Tick the box above to enable</span>
-        ) : null}
         {renderCopySupportBundle(options.onCopySupportBundle)}
       </div>
     </div>
@@ -1171,16 +1197,34 @@ function renderPendingReconcileBanner(options: {
   )
 }
 
-const reconcileControls = css({ flexBasis: '100%', display: 'grid', gap: '8px', minWidth: 0 })
+const reconcileControls = css({
+  flexBasis: '100%',
+  display: 'grid',
+  gap: '8px',
+  minWidth: 0,
+  // A verdict wider than a handheld banner wraps inside its button; only `!important` beats the button's own cascade layer.
+  '& button': {
+    maxWidth: '100%',
+    height: 'auto !important',
+    minHeight: `${density.controlHeightSmall} !important`,
+    whiteSpace: 'normal !important',
+  },
+})
 const attestHint = css({ fontSize: typeScale.xs })
+/** Keeps the danger cue around the retry button while it is disabled and faded. */
+const retryOutline = css({
+  display: 'inline-flex',
+  maxWidth: '100%',
+  borderRadius: density.radiusControl,
+  outline: `1px solid ${color.dangerText}`,
+})
 
 const reconcileAttestRow = css({
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '8px',
+  display: 'grid',
+  gap: '2px',
+  minWidth: 0,
   fontSize: typeScale.sm,
   color: color.text,
-  cursor: 'pointer',
   paddingInline: '2px',
 })
 
@@ -1704,7 +1748,7 @@ function renderRuntimeChrome(
 ): RemixNode {
   const snap = session.snapshot
   const tabs = renderCardTabs(
-    spec.cards,
+    spec.meta.navigation === 'stepper' ? spec.cards : tabStripCards(spec, activeCard.id),
     activeCard.id,
     snap.busy,
     spec.meta.navigation,
@@ -1741,8 +1785,8 @@ function renderRuntimeChrome(
           {utilities}
         </div>
       ) : null}
-      {renderRuntimeBanners({ spec, session, safety, render, onCopySupportBundle, onConnectAis })}
       {renderCardSubtitleRow(hasTabs, cardDescText, utilities)}
+      {renderRuntimeBanners({ spec, session, safety, render, onCopySupportBundle, onConnectAis })}
     </>
   )
 }
@@ -1775,12 +1819,13 @@ function createBlockCallbacks(
   t?: StackTranslator,
 ) {
   const reconcilePending = editor === undefined && session.snapshot.pendingReconcile !== undefined
+  const isWrite = (actions: readonly StackAction[]) =>
+    actions.some((action) => classifyActionEffect(spec, action) === 'mutation')
   return {
     busy: editor === undefined && busy,
     hasLoadError: blockHasLoadError(session, editor),
-    isWriteLocked: (actions: readonly StackAction[]) =>
-      reconcilePending &&
-      actions.some((action) => classifyActionEffect(spec, action) === 'mutation'),
+    isWrite,
+    isWriteLocked: (actions: readonly StackAction[]) => reconcilePending && isWrite(actions),
     specId: spec.meta.id,
     cardId,
     approvals: session.activeApprovals,
@@ -1912,6 +1957,12 @@ function submitEmailDraft(
     })
 }
 
+/** A drawer that ends in a form pins that form's buttons in its footer, clear of the scrolling body. */
+function drawerFooterForm(card: StackCard | undefined, ctx: EvalContext) {
+  const last = card?.blocks.at(-1)
+  return last?.kind === 'form' && last.actions.length > 0 && isVisible(last, ctx) ? last : undefined
+}
+
 function renderRuntimeOverlays(options: {
   readonly spec: StackSpec
   readonly session: StackSession
@@ -1929,6 +1980,19 @@ function renderRuntimeOverlays(options: {
     snap.drawerCardId !== undefined && snap.pendingReconcile === undefined
       ? spec.cards.find((c) => c.id === snap.drawerCardId)
       : undefined
+  const drawerCallbacks = createBlockCallbacks(
+    session,
+    spec,
+    drawerCard?.id ?? '',
+    undefined,
+    snap.busy,
+    undefined,
+    undefined,
+    viewport,
+    resolveJdeLocalePreferences(ctx.user),
+    createStackTranslator(spec, ctx.user.locale),
+  )
+  const footerForm = drawerFooterForm(drawerCard, ctx)
   return (
     <>
       {drawerCard !== undefined ? (
@@ -1946,24 +2010,12 @@ function renderRuntimeOverlays(options: {
               : undefined
           }
           onClose={() => session.closeDrawer()}
+          footer={footerForm ? renderFormActionRow(footerForm, ctx, drawerCallbacks) : undefined}
         >
           {drawerCard.blocks.map((block) =>
-            renderStackBlock(
-              block,
-              ctx,
-              createBlockCallbacks(
-                session,
-                spec,
-                drawerCard.id,
-                undefined,
-                snap.busy,
-                undefined,
-                undefined,
-                viewport,
-                resolveJdeLocalePreferences(ctx.user),
-                createStackTranslator(spec, ctx.user.locale),
-              ),
-            ),
+            block === footerForm
+              ? renderFormBlock(block, ctx, drawerCallbacks, 'body')
+              : renderStackBlock(block, ctx, drawerCallbacks),
           )}
         </DetailDrawer>
       ) : null}
@@ -2972,7 +3024,9 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
         data-e1-viewport={handle.props.viewport ?? 'desktop'}
         mix={[
           rendererRoot,
-          handle.props.viewport === 'hmi' ? hmiDensityScope : undefined,
+          handle.props.viewport === 'hmi' || handle.props.viewport === 'handheld'
+            ? hmiDensityScope
+            : undefined,
           ref((el: HTMLDivElement) => {
             rootEl = el
           }),
@@ -3020,9 +3074,13 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
 
 const rendererRoot = css({
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '12px',
   minWidth: 0,
   containerType: 'inline-size',
+  // Handheld touch targets: controls that ignore the density tokens still reach 44px.
+  '&[data-e1-viewport="handheld"] :is(button, select, input:not([type="checkbox"], [type="radio"]))':
+    { minHeight: density.controlHeightSmall },
 })
 const hmiTagStrip = css({
   display: 'flex',

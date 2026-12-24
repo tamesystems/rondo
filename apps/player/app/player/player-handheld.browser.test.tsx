@@ -2,6 +2,8 @@ import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { page } from 'vite-plus/test/browser'
 
+import type { EnterpriseOne, OrchestrationPayload } from '@tamesystems/rondo-host'
+import { DEFAULT_STACK_CATALOG_CONFIG } from '@tamesystems/rondo-stacks/core'
 import { StatusBadge } from '@tamesystems/rondo-ui'
 
 import { StackPlayerApp } from './App.tsx'
@@ -44,7 +46,11 @@ afterEach(async () => {
   await page.viewport(1280, 800)
 })
 
-function mountPlayer(containerWidth: string, embeddedStackId?: string) {
+function mountPlayer(
+  containerWidth: string,
+  embeddedStackId?: string,
+  enterpriseOne: EnterpriseOne = createOfflinePlayerHost('JDOE'),
+) {
   document.body.style.margin = '0'
   const container = document.createElement('div')
   container.style.width = containerWidth
@@ -52,7 +58,7 @@ function mountPlayer(containerWidth: string, embeddedStackId?: string) {
   const root = createRoot(container)
   root.render(
     <StackPlayerApp
-      enterpriseOne={createOfflinePlayerHost('JDOE')}
+      enterpriseOne={enterpriseOne}
       embedded={embeddedStackId !== undefined}
       initialStackId={embeddedStackId}
     />,
@@ -204,5 +210,55 @@ describe('Rondo Player handheld viewport in real Chromium', () => {
     }
     expect(paint(player.container, 'Updates JDE')).toEqual(paint(reference, 'warning reference'))
     expect(paint(player.container, 'Updates JDE')).not.toEqual(paint(reference, 'info reference'))
+  })
+
+  it('starts every catalog card title at the same height across a row, whatever the copy length', async () => {
+    await page.viewport(1280, 800)
+    const base = createOfflinePlayerHost('JDOE')
+    const { stackListForm, stackListOrchestration } = DEFAULT_STACK_CATALOG_CONFIG
+    const rowset = [
+      { id: 'short', description: 'Release holds.' },
+      {
+        id: 'long',
+        description:
+          'Review every held sales order for the branch, compare credit limits and open balances, and release the hold once the customer account has been cleared by the credit team.',
+      },
+      { id: 'none', description: '' },
+    ].map((row) => ({
+      F55STACKS_KY: row.id,
+      F55STACKS_DL01: `App ${row.id}`,
+      F55STACKS_DESC: row.description,
+      F55STACKS_CAT: 'Orders',
+      F55STACKS_OBNM: `STACK|${row.id}`,
+      F55STACKS_MODE: 'QUERY',
+    }))
+    const player = mountPlayer('100%', undefined, {
+      ...base,
+      client: {
+        async invoke(name: string, payload: OrchestrationPayload) {
+          if (name === stackListOrchestration) {
+            return { ServiceRequest1: { [stackListForm]: { data: { gridData: { rowset } } } } }
+          }
+          return base.client.invoke(name, payload)
+        },
+      },
+    })
+    await waitUntil(() => player.buttons('Open').length === 3)
+    await nextFrames(4)
+
+    const cards = [...player.container.querySelectorAll<HTMLElement>('article')]
+    expect(cards).toHaveLength(3)
+    const rects = cards.map((card) => ({
+      card: card.getBoundingClientRect(),
+      title: card.querySelector('h2')!.getBoundingClientRect(),
+      open: [...card.querySelectorAll('button')].at(-1)!.getBoundingClientRect(),
+    }))
+    // One row of equal-height cards: the long description sets the height for all three.
+    expect(new Set(rects.map((rect) => rect.card.top)).size).toBe(1)
+    expect(new Set(rects.map((rect) => rect.card.height)).size).toBe(1)
+    expect(rects[1]!.card.height).toBeGreaterThan(160)
+    expect(new Set(rects.map((rect) => rect.title.top)).size).toBe(1)
+    // The footer still sits on the bottom edge of every card.
+    expect(new Set(rects.map((rect) => rect.open.bottom)).size).toBe(1)
   })
 })

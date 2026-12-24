@@ -8,6 +8,7 @@ import {
 } from '@tamesystems/rondo-host'
 import {
   createStackHostController,
+  loadJdeUserRoles,
   StackRenderer,
   walkBlockTree,
   type CatalogStackEntry,
@@ -292,6 +293,7 @@ function renderLauncherGrid(options: {
 
 interface LauncherState {
   readonly isOfflineMock: boolean
+  readonly environment: string | undefined
   readonly loadingCatalog: boolean
   readonly catalogError: string | undefined
   readonly catalogWarnings: readonly string[]
@@ -323,18 +325,22 @@ function catalogFilters(state: LauncherState, entries: readonly CatalogStackEntr
   return { showFilters, categoryOptions, filters }
 }
 
+/** A missing catalog is the administrator's to install; anything else is worth another try. */
+function catalogErrorMessage(details: string, environment: string | undefined): string {
+  return /endpoint not defined|E1STACKS_ORCH_/i.test(details)
+    ? `Rondo apps aren't set up on ${environment ?? 'this environment'} yet. Ask your JDE administrator to install the Rondo catalog.`
+    : "JD Edwards didn't respond. Check your sign-in and try again."
+}
+
 function renderLauncherContent(state: LauncherState): RemixNode {
   if (state.catalogError) {
-    const missingCatalog = /endpoint not defined|E1STACKS_ORCH_/i.test(state.catalogError)
-    const details = missingCatalog
-      ? `${state.catalogError} Install the Mode A catalog kit (\`pnpm run jde:setup-kit\`, docs/jde-setup-kit/).`
-      : state.catalogError
+    const details = state.catalogError
     return (
       <StateScreen
         icon="alert"
         tone="danger"
         title="Could not load your apps"
-        message="Your apps could not be loaded. Ask your JDE administrator to check the Rondo catalog setup."
+        message={catalogErrorMessage(details, state.environment)}
         technicalDetails={details}
         actions={
           <div
@@ -547,6 +553,7 @@ function renderPlayerPersonalizePanel(options: {
 function renderPlayerBody(options: {
   readonly conn: ResolvedConnection
   readonly activeSpec: StackSpec | undefined
+  readonly roles: readonly string[] | undefined
   readonly operatingContext: HostOperatingContext | undefined
   readonly viewport: PlayerViewport
   readonly measureViewport: ReturnType<typeof ref>
@@ -629,6 +636,7 @@ function renderPlayerBody(options: {
           spec={applyPersonalizeOverlay(activeSpec, options.personalizeOverlay)}
           enterpriseOne={e1}
           effectMode="live"
+          roles={options.roles}
           viewport={options.viewport}
           operatingContext={options.operatingContext}
           onSwitchBranchPlant={options.onSwitchBranchPlant}
@@ -674,6 +682,15 @@ interface PlayerAppState {
   openingKey: string | undefined
   openError: string | undefined
   activeSpec: StackSpec | undefined
+  /** F95921 roles loaded for a sign-in that carries no role of its own. */
+  roles: readonly string[] | undefined
+}
+
+/** A sign-in with no role shows the first loaded role, and how many more the user holds. */
+function headerUser(user: EnterpriseOne['user'], roles: readonly string[] = []) {
+  const [first, ...rest] = roles
+  const loaded = rest.length > 0 ? `${first} +${rest.length}` : first
+  return { ...user, role: user.role?.trim() || loaded }
 }
 
 function createInitialPlayerState(): PlayerAppState {
@@ -695,6 +712,7 @@ function createInitialPlayerState(): PlayerAppState {
     openingKey: undefined,
     openError: undefined,
     activeSpec: undefined,
+    roles: undefined,
   }
 }
 
@@ -709,6 +727,7 @@ function buildPlayerLauncherState(options: {
   const { st, conn, e1, onRender, onLoadCatalog, onOpenEntry } = options
   return {
     isOfflineMock: conn.isOfflineMock,
+    environment: e1?.user.environment,
     loadingCatalog: st.loadingCatalog,
     catalogError: st.catalogError,
     catalogWarnings: st.catalogWarnings,
@@ -817,6 +836,7 @@ function renderEmbeddedPlayer(
   onSwitchBranchPlant: (branchPlant: string) => void,
   viewport: PlayerViewport,
   measureViewport: ReturnType<typeof ref>,
+  roles: readonly string[] | undefined,
 ): RemixNode {
   return (
     <main
@@ -829,6 +849,7 @@ function renderEmbeddedPlayer(
         spec={spec}
         enterpriseOne={e1}
         effectMode="live"
+        roles={roles}
         viewport={viewport}
         operatingContext={operatingContext}
         onSwitchBranchPlant={onSwitchBranchPlant}
@@ -912,6 +933,15 @@ function createPlayerCatalogLoader(options: {
   async function loadCatalog(e1: EnterpriseOne) {
     const ctrl = ensureController(e1)
     st.catalogError = undefined
+    st.roles = undefined
+    if (!e1.user.role?.trim()) {
+      void loadJdeUserRoles(e1).then((loaded) => {
+        if (controller === ctrl) {
+          st.roles = loaded.roles
+          onRender()
+        }
+      })
+    }
     st.pinnedIds = loadPinnedIds(e1.user.userId)
     st.recentIds = loadRecentIds(e1.user.userId)
     const stacks = await ctrl.loadCatalog()
@@ -1002,6 +1032,7 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
         switchBranchPlant,
         viewportTracker.current(),
         viewportTracker.measure,
+        st.roles,
       )
     }
     const embeddedInJas = findHost() !== undefined
@@ -1018,7 +1049,7 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
             title={st.activeSpec?.meta.title ?? 'Rondo Player'}
             subtitle={resolvePlayerHeaderSubtitle(st.activeSpec, e1)}
             version={buildVersion}
-            user={e1?.user}
+            user={e1 === undefined ? undefined : headerUser(e1.user, st.roles)}
             theme={theme}
             compact={embeddedInJas}
             onToggleTheme={toggleTheme}
@@ -1029,6 +1060,7 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
         {renderPlayerBody({
           conn,
           activeSpec: st.activeSpec,
+          roles: st.roles,
           operatingContext: activeOperatingContext,
           viewport: viewportTracker.current(),
           measureViewport: viewportTracker.measure,
@@ -1123,7 +1155,7 @@ const stackCard = css({
   padding: '16px',
   display: 'grid',
   gap: '10px',
-  alignContent: 'space-between',
+  gridTemplateRows: 'auto 1fr auto',
   minWidth: 0,
   transition: 'border-color 140ms ease, box-shadow 140ms ease',
   '&:hover': {

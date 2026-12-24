@@ -369,6 +369,61 @@ describe('NativeStackRenderer', () => {
     })
   })
 
+  it('labels the unconfirmed-write retry "Not posted in JD Edwards — allow retry", matching the web renderer', async () => {
+    const invoke = vi.fn(async (orchestration: string) => {
+      if (orchestration === 'ORCH_POST_TRANSFER') {
+        throw new Error('504 Gateway Timeout')
+      }
+      return { rows: [{ LOCN: 'B12', LOTN: 'L-200', PQOH: 14 }] }
+    })
+    let emitHardwareScan: ((barcode: string) => void) | undefined
+    const root = makeRoot()
+    await act(async () => {
+      root.render(
+        <NativeThemeProvider>
+          <NativeStackRenderer
+            enterpriseOne={{ user: { userId: 'WHOP1', environment: 'JPD920' }, client: { invoke } }}
+            runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
+            scanner={{
+              scannerMode: true,
+              onExternalScan: (listener) => {
+                emitHardwareScan = listener
+                return () => undefined
+              },
+            }}
+            spec={makeAndroidWarehouseSpec()}
+          />
+        </NativeThemeProvider>,
+      )
+      await Promise.resolve()
+    })
+    await act(async () => {
+      emitHardwareScan?.('LOC-B12')
+      await new Promise((r) => setTimeout(r, 15))
+    })
+    await act(async () => {
+      findByTestId(root, 'btn-submit-transfer').props.onPress()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      findByTestId(root, 'native-confirm-panel-confirm').props.onPress()
+      await new Promise((r) => setTimeout(r, 15))
+    })
+
+    // The verdict buttons appear once the operator has checked JD Edwards.
+    await act(async () => {
+      findByTestId(root, 'native-reconcile-check').props.onPress()
+      await new Promise((r) => setTimeout(r, 15))
+    })
+    expect(findByTestId(root, 'native-reconcile-absent')).toBeDefined()
+    expect(collectText(root)).toContain('Not posted in JD Edwards — allow retry')
+    expect(collectText(root)).not.toContain('Verified absent in JD Edwards')
+    expect(collectText(root)).not.toContain('unlock form')
+    act(() => {
+      root.unmount()
+    })
+  })
+
   it('blocks Android-incompatible openE1App specs cleanly via DraftStatusScreen', async () => {
     const badSpec = makeAndroidWarehouseSpec({
       cards: [

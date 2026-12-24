@@ -196,7 +196,7 @@ function renderPendingReconcileOverlay(
   })
   const secondaryResolution = !isQuarantined
     ? {
-        label: 'Verified absent in JD Edwards — unlock form',
+        label: 'Not posted in JD Edwards — allow retry',
         confirmation: `Confirm only after verifying that "${checkpoint.label}" did NOT post in JD Edwards.`,
         onPress: () => attest('absent'),
         testID: 'native-reconcile-absent',

@@ -2,9 +2,10 @@ import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { page, userEvent } from 'vite-plus/test/browser'
 
+import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
-import { Button } from '@tamesystems/rondo-ui'
+import { Button, color } from '@tamesystems/rondo-ui'
 
 import { StackRenderer, type StackBlock, type StackRuntimeEnv, type StackSpec } from './index.ts'
 import { createMemoryStackRuntimeEnv } from './testing.ts'
@@ -232,6 +233,7 @@ function mountStack(options: {
   readonly viewport?: 'desktop' | 'handheld' | 'hmi'
   readonly runtimeEnv?: StackRuntimeEnv
   readonly enterpriseOne?: EnterpriseOne
+  readonly onConnectAis?: () => void
 }) {
   document.body.style.margin = '0'
   const host = document.createElement('div')
@@ -260,6 +262,7 @@ function mountStack(options: {
         enterpriseOne={enterpriseOne}
         runtimeEnv={runtimeEnv}
         viewport={vp}
+        onConnectAis={options.onConnectAis}
       />,
     )
     root.flush()
@@ -500,7 +503,7 @@ describe('StackRenderer layout, tabs, confirmation dialog, and reconcile banner 
     const checkbox = bannerSection.querySelector<HTMLInputElement>('input[type="checkbox"]')!
     const checkBtn = findButton(bannerSection, 'Check JD Edwards')
     const confirmedBtn = findButton(bannerSection, 'Confirmed in JD Edwards — continue')
-    const absentBtn = findButton(bannerSection, 'Verified absent in JD Edwards — unlock form')
+    const absentBtn = findButton(bannerSection, 'Not posted in JD Edwards — allow retry')
     const copyBtn = findButton(bannerSection, 'Copy support bundle')
 
     expectInsideViewport(checkbox.getBoundingClientRect(), 'reconcile checkbox narrow')
@@ -535,7 +538,7 @@ describe('StackRenderer layout, tabs, confirmation dialog, and reconcile banner 
     await userEvent.keyboard('{Tab}')
     expect(document.activeElement).toBe(absentBtn)
 
-    // Press Enter on "Verified absent in JD Edwards — unlock form" -> clears pending reconcile banner.
+    // Press Enter on "Not posted in JD Edwards — allow retry" -> clears pending reconcile banner.
     await userEvent.keyboard('{Enter}')
     await waitUntil(
       () =>
@@ -734,7 +737,7 @@ describe('Wave UI-3b: reconcile visibility, confirm facts, and density in real C
     const banner = await releaseUntilReconcile(mounted.host, 'Release from detail')
 
     expect(banner.textContent).toContain(
-      'Order Number: WO-1042, Reason_Code: WO-1042, Source: DETAIL',
+      'Order Number: WO-1042, Reason code: WO-1042, Source: DETAIL',
     )
 
     // The drawer is suppressed, so the point at the centre of the banner hits the banner itself.
@@ -752,7 +755,7 @@ describe('Wave UI-3b: reconcile visibility, confirm facts, and density in real C
     // Resolving the reconcile unlocks the form and brings the drawer back.
     await userEvent.click(banner.querySelector<HTMLInputElement>('input[type="checkbox"]')!)
     await nextFrames(2)
-    await userEvent.click(findButton(banner, 'Verified absent in JD Edwards — unlock form'))
+    await userEvent.click(findButton(banner, 'Not posted in JD Edwards — allow retry'))
     await waitUntil(() => reconcileSection(mounted.host) === null)
     await nextFrames(2)
     expect(reconcileSection(mounted.host)).toBeNull()
@@ -779,14 +782,15 @@ describe('Wave UI-3b: reconcile visibility, confirm facts, and density in real C
     expect(text).toContain('Order Number: WO-1042')
     expect(text).not.toContain('Branch_Plant')
     expect(text).not.toContain('Order_Number')
-    // An input with no single form field behind it (bound to two different fields here) keeps its key.
-    expect(text).toContain('Reason_Code: M30')
+    // An input with no single form field behind it (bound to two different fields here) keeps its key, made readable.
+    expect(text).toContain('Reason code: M30')
+    expect(text).not.toContain('Reason_Code')
 
     // Unticked attestation: verdict buttons are locked and the hint says how to unlock them.
     const checkbox = banner.querySelector<HTMLInputElement>('input[type="checkbox"]')!
     const checkBtn = findButton(banner, 'Check JD Edwards')
     const confirmedBtn = findButton(banner, 'Confirmed in JD Edwards — continue')
-    const absentBtn = findButton(banner, 'Verified absent in JD Edwards — unlock form')
+    const absentBtn = findButton(banner, 'Not posted in JD Edwards — allow retry')
     expect(absentBtn.disabled).toBe(true)
     expect(text).toContain('Tick the box above to enable')
 
@@ -873,5 +877,353 @@ describe('Wave UI-3b: reconcile visibility, confirm facts, and density in real C
       expect(height).toBeGreaterThanOrEqual(35)
       expect(height).toBeLessThanOrEqual(37)
     }
+  })
+})
+
+/** Wave R2-3a fixture: UI-3b plus a third metric, a select-backed input and handheld row buttons. */
+function makeR2StackSpec(): StackSpec {
+  const base = makeUi3bStackSpec()
+  const [workbench, notes, detail] = base.cards
+  const blocks = workbench!.blocks.map((block): StackBlock => {
+    if (block.kind === 'metrics') {
+      return {
+        ...block,
+        items: [
+          ...block.items,
+          {
+            id: 'm-history',
+            label: 'History orders',
+            rowsPath: 'historyOrders',
+            aggregate: 'count',
+          },
+        ],
+      }
+    }
+    if (block.kind === 'table' && block.id === 'tbl-order-actions') {
+      return {
+        ...block,
+        columns: [
+          { key: 'DOCO', label: 'Order #' },
+          { key: 'STATUS', label: 'Status', toneMap: { Open: 'info' } },
+          { key: 'UORG', label: 'Quantity', format: 'number' },
+          { key: 'DESC', label: 'Description' },
+          { key: 'LOCN', label: 'Primary Location' },
+        ],
+        rowButtons: [
+          {
+            id: 'rb-reload',
+            label: 'Reload this order from JD Edwards',
+            actions: [{ type: 'callOrchestration', binding: 'loadOrders', inputs: {} }],
+          },
+        ],
+      }
+    }
+    if (block.kind === 'form') {
+      return {
+        ...block,
+        fields: [
+          ...block.fields,
+          {
+            id: 'fld-priority',
+            kind: 'select',
+            label: 'Priority',
+            stateKey: 'priority',
+            options: [
+              { value: 'H', label: 'High — expedite' },
+              { value: 'N', label: 'Normal' },
+            ],
+          },
+        ],
+        actions: block.actions.map((button) =>
+          button.id === 'btn-release'
+            ? {
+                ...button,
+                actions: [
+                  {
+                    type: 'callOrchestration',
+                    binding: 'releaseOrder',
+                    confirm: true,
+                    inputs: {
+                      ...RELEASE_INPUTS,
+                      Priority_Code: { $state: 'priority' },
+                      Reason_Code: { $state: 'branch' },
+                    },
+                  },
+                ],
+              }
+            : button,
+        ),
+      }
+    }
+    return block
+  })
+  return {
+    ...base,
+    initialState: {
+      ...base.initialState,
+      priority: 'H',
+      orders: [
+        {
+          DOCO: 'WO-1042-REWORK-SUBASSEMBLY-LINE-4',
+          MCU: 'M30',
+          DESC: 'Touring Bike Frame Assembly with reinforced head tube',
+          UORG: 1234567,
+          STATUS: 'Awaiting-supervisor-release-approval',
+          LOCN: 'A-01-04-MEZZANINE-OVERFLOW-RACK-WEST-SIDE-LEVEL-3-BIN-17',
+        },
+        ...(base.initialState.orders as readonly Record<string, unknown>[]).slice(1),
+      ],
+    },
+    cards: [
+      {
+        ...workbench!,
+        description: 'Inspect open orders, switch views, and release work orders to JD Edwards.',
+        blocks,
+      },
+      notes!,
+      detail!,
+    ],
+  }
+}
+
+const TOUCH_TARGET_PX = 44
+
+function overflowingElements(root: HTMLElement): string[] {
+  const limit = root.getBoundingClientRect().right + 1
+  return Array.from(root.querySelectorAll<HTMLElement>('*'))
+    .filter(
+      (el) => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().right > limit,
+    )
+    .map((el) => `${el.tagName.toLowerCase()} "${(el.textContent ?? '').trim().slice(0, 40)}"`)
+}
+
+function expectNoHorizontalOverflow(root: HTMLElement, label: string): void {
+  expect(overflowingElements(root), `${label} elements past the right edge`).toEqual([])
+  expect(root.scrollWidth, `${label} scrollWidth`).toBeLessThanOrEqual(root.clientWidth)
+  expect(document.documentElement.scrollWidth, `${label} page`).toBeLessThanOrEqual(
+    window.innerWidth,
+  )
+}
+
+function metricTileRects(host: HTMLElement, labels: readonly string[]): DOMRect[] {
+  return labels.map((label) => {
+    const labelEl = Array.from(host.querySelectorAll('span')).find(
+      (el) => el.textContent === label,
+    )!
+    return labelEl.parentElement!.parentElement!.getBoundingClientRect()
+  })
+}
+
+const R2_METRIC_LABELS = ['Open orders', 'Staged orders', 'History orders'] as const
+
+describe('Wave R2-3a: 390px handheld layout, recovery clarity and drawer footer in real Chromium', () => {
+  it('keeps a 390px handheld StackRenderer free of horizontal overflow with 44px touch targets', async () => {
+    await page.viewport(390, 800)
+    const invoke = vi.fn(async (name: string) => {
+      if (name === 'ORCH_RELEASE_ORDER') {
+        throw new OutcomeUnknownError('504 Gateway Timeout')
+      }
+      if (name === 'ORCH_LOAD_ORDERS') {
+        throw new JdeConfigurationError(
+          'ORCH_LOAD_ORDERS_FOR_BRANCH_PLANT_M30_WITH_OPEN_STATUS_FILTER is not available in JDV920',
+          { domainCode: 'ais_data_service_unavailable' },
+        )
+      }
+      return { status: 'Inconclusive' }
+    })
+    const mounted = mountStack({
+      spec: makeR2StackSpec(),
+      viewport: 'handheld',
+      enterpriseOne: { user: { userId: 'OP_HANDHELD', environment: 'JDV920' }, client: { invoke } },
+      onConnectAis: () => undefined,
+    })
+    await nextFrames(3)
+    const root = mounted.host.querySelector<HTMLElement>('[data-e1-viewport="handheld"]')!
+    expect(root.clientWidth).toBe(390 - 24)
+    expectNoHorizontalOverflow(root, 'handheld idle')
+
+    // Every interactive control is a 44px touch target.
+    const controls = Array.from(
+      root.querySelectorAll<HTMLElement>('button, select, input:not([type="checkbox"])'),
+    )
+    expect(controls.length).toBeGreaterThan(10)
+    const tooShort = controls
+      .filter((control) => control.getBoundingClientRect().height < TOUCH_TARGET_PX)
+      .map((control) => {
+        const name = control.textContent?.trim() || control.getAttribute('aria-label') || control.id
+        return `${name} (${control.getBoundingClientRect().height}px)`
+      })
+    expect(tooShort, 'controls under 44px').toEqual([])
+
+    // Handheld row cards stack their action buttons at the full card width.
+    const inspect = findButton(root, 'Inspect')
+    const rowReload = findButton(root, 'Reload this order from JD Edwards')
+    const cardEl = inspect.parentElement!.parentElement!
+    const cardInner =
+      cardEl.clientWidth -
+      parseFloat(getComputedStyle(cardEl).paddingLeft) -
+      parseFloat(getComputedStyle(cardEl).paddingRight)
+    expect(inspect.getBoundingClientRect().width).toBeCloseTo(cardInner, 0)
+    expect(rowReload.getBoundingClientRect().width).toBeCloseTo(cardInner, 0)
+    expect(rowReload.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      inspect.getBoundingClientRect().bottom,
+    )
+
+    // Metric tiles sit two to a row at equal widths; the third wraps under the first.
+    const tiles = metricTileRects(mounted.host, R2_METRIC_LABELS)
+    expect(tiles[1]!.top).toBe(tiles[0]!.top)
+    expect(tiles[1]!.width).toBeCloseTo(tiles[0]!.width, 0)
+    expect(tiles[0]!.width + tiles[1]!.width + 8).toBeCloseTo(root.clientWidth, 0)
+    expect(tiles[2]!.top).toBeGreaterThanOrEqual(tiles[0]!.bottom)
+    expect(tiles[2]!.left).toBe(tiles[0]!.left)
+
+    // A failed read raises a notice whose support row stays inside the card.
+    await userEvent.click(findButton(root, 'Reload Orders'))
+    await waitUntil(() => root.textContent?.includes('is not available in JDV920') === true)
+    await nextFrames(2)
+    for (const label of ['Connect AIS', 'Copy support bundle', 'Dismiss']) {
+      expectInsideViewport(findButton(root, label).getBoundingClientRect(), `notice ${label}`)
+    }
+    expectNoHorizontalOverflow(root, 'handheld notice')
+
+    // So does the reconcile banner after an unconfirmed write.
+    await releaseUntilReconcile(mounted.host, 'Release Order')
+    expectNoHorizontalOverflow(root, 'handheld reconcile')
+
+    // The same content still fits the narrowest supported handheld.
+    await page.viewport(320, 800)
+    await nextFrames(3)
+    expect(root.clientWidth).toBe(320 - 24)
+    expectNoHorizontalOverflow(root, 'handheld 320px')
+  })
+
+  it('keeps the desktop metric cap: three tiles of at most 240px share one row from 420px up', async () => {
+    await page.viewport(420, 800)
+    const mounted = mountStack({ spec: makeR2StackSpec(), viewport: 'desktop' })
+    await nextFrames(3)
+    const tiles = metricTileRects(mounted.host, R2_METRIC_LABELS)
+    for (const tile of tiles) {
+      expect(tile.width).toBeGreaterThanOrEqual(120)
+      expect(tile.width).toBeLessThanOrEqual(240)
+      expect(tile.top).toBe(tiles[0]!.top)
+    }
+    // Desktop controls keep desktop density.
+    expect(findButton(mounted.host, 'Reload Orders').getBoundingClientRect().height).toBeLessThan(
+      TOUCH_TARGET_PX,
+    )
+  })
+
+  it('reconcile banner reads plainly: one sentence, readable inputs, the hint under its checkbox and an outlined retry', async () => {
+    await page.viewport(1280, 800)
+    const invoke = vi.fn(async (name: string) =>
+      name === 'ORCH_RELEASE_ORDER' ? {} : { status: 'Inconclusive' },
+    )
+    const mounted = mountStack({
+      spec: makeR2StackSpec(),
+      viewport: 'desktop',
+      enterpriseOne: { user: { userId: 'OP_COPY', environment: 'JDV920' }, client: { invoke } },
+    })
+    await nextFrames(2)
+    const banner = await releaseUntilReconcile(mounted.host, 'Release Order')
+    const text = banner.textContent ?? ''
+
+    // One sentence from the classifier, then the inputs, then the single "Check EnterpriseOne" instruction.
+    // A select-backed input shows its option label; an input with no single field shows a readable key.
+    expect(text).toContain(
+      'JD Edwards replied without confirming the update (Branch / Plant: M30, Order Number: WO-1042, Priority: High — expedite, Reason code: M30). Check EnterpriseOne to confirm whether this write completed before sending another update.',
+    )
+    expect(text).not.toContain('explicit confirmation evidence')
+    expect(text.split('Check EnterpriseOne')).toHaveLength(2)
+
+    // The unlock hint sits under the checkbox it refers to, not in the button row.
+    const checkbox = banner.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    const attestRow = checkbox.closest('label')!.parentElement!
+    const hint = Array.from(attestRow.querySelectorAll('span')).find(
+      (el) => el.textContent === 'Tick the box above to enable',
+    )!
+    expect(hint).not.toBeUndefined()
+    expect(hint.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      checkbox.getBoundingClientRect().bottom,
+    )
+    const retryBtn = findButton(banner, 'Not posted in JD Edwards — allow retry')
+    expect(retryBtn.parentElement!.parentElement!.textContent).not.toContain('Tick the box above')
+    expect(text).not.toContain('Verified absent')
+    expect(text).not.toContain('unlock form')
+
+    // Wrapping support must not shrink the buttons: they keep the height of any small button.
+    const reference = mountVariantReferences()
+    expect(reference.danger).not.toBe('')
+    const smallHeight = findButton(document.body, 'ref-danger').getBoundingClientRect().height
+    expect(smallHeight).toBeGreaterThanOrEqual(32)
+    for (const label of ['Check JD Edwards', 'Not posted in JD Edwards — allow retry']) {
+      expect(findButton(banner, label).getBoundingClientRect().height, label).toBe(smallHeight)
+    }
+
+    // Locked, the retry button fades, so its wrapper keeps a danger outline around it.
+    expect(retryBtn.disabled).toBe(true)
+    const probe = document.createElement('span')
+    probe.style.color = color.dangerText
+    mounted.host.append(probe)
+    const outline = getComputedStyle(retryBtn.parentElement!)
+    expect(outline.outlineStyle).toBe('solid')
+    expect(outline.outlineWidth).toBe('1px')
+    expect(outline.outlineColor).toBe(getComputedStyle(probe).color)
+
+    // The card subtitle introduces the card before any recovery banner.
+    const subtitle = Array.from(mounted.host.querySelectorAll('p')).find((p) =>
+      p.textContent?.startsWith('Inspect open orders'),
+    )!
+    expect(subtitle.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(subtitle.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      banner.getBoundingClientRect().top,
+    )
+  })
+
+  it('keeps a drawer-only card out of the tab strip and pins its form actions in the drawer footer', async () => {
+    await page.viewport(1280, 800)
+    const mounted = mountStack({ spec: makeR2StackSpec(), viewport: 'desktop' })
+    await nextFrames(2)
+
+    const strip = mounted.host.querySelector<HTMLElement>(
+      '[role="tablist"][aria-label="App sections"]',
+    )!
+    expect(strip).not.toBeNull()
+    expect(
+      Array.from(strip.querySelectorAll('[role="tab"]')).map((tab) => tab.textContent),
+    ).toEqual(['Release Workbench', 'Shift Notes'])
+
+    // Buttons that write to JD Edwards lead with a 14px pencil; reads and navigation do not.
+    const pencil = findButton(mounted.host, 'Release Order').querySelector('svg')!
+    expect(pencil).not.toBeNull()
+    expect(pencil.getBoundingClientRect().width).toBe(14)
+    expect(pencil.getBoundingClientRect().right).toBeLessThanOrEqual(
+      findButton(mounted.host, 'Release Order').getBoundingClientRect().left + 40,
+    )
+    expect(findButton(mounted.host, 'Reload Orders').querySelector('svg')).toBeNull()
+    expect(findButton(mounted.host, 'Open detail').querySelector('svg')).toBeNull()
+
+    await userEvent.click(findButton(mounted.host, 'Open detail'))
+    await nextFrames(2)
+    const drawer = mounted.host.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Order Detail"]',
+    )!
+    const footer = drawer.querySelector('footer')!
+    expect(footer).not.toBeNull()
+    const release = findButton(drawer, 'Release from detail')
+    expect(footer.contains(release)).toBe(true)
+    expect(release.querySelector('svg')).not.toBeNull()
+    expect(drawer.querySelectorAll('button[type="button"]')).toHaveLength(2)
+    // The field stays in the scrolling body, above a footer pinned to the drawer's bottom edge.
+    const field = drawer.querySelector<HTMLInputElement>('input')!
+    expect(footer.contains(field)).toBe(false)
+    expect(field.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      footer.getBoundingClientRect().top,
+    )
+    expect(footer.getBoundingClientRect().bottom).toBe(drawer.getBoundingClientRect().bottom)
+
+    // The hoisted button still runs the form's write through its confirmation.
+    await userEvent.click(release)
+    await nextFrames(2)
+    expect(mounted.host.querySelector('dialog')?.textContent).toContain('Release work order?')
   })
 })

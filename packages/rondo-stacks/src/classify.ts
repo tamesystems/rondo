@@ -35,8 +35,7 @@ export interface ClassifiedThrownError {
 const RESPONSE_NODE_COUNT_MAX = 200_000
 const UNCONFIRMED_MESSAGE =
   'JD Edwards didn’t confirm this request. Check EnterpriseOne before trying again.'
-const MISSING_ACK_MESSAGE =
-  'JD Edwards returned a reply without explicit confirmation evidence. Check EnterpriseOne before trying again.'
+const MISSING_ACK_MESSAGE = 'JD Edwards replied without confirming the update.'
 const FAILURE_MESSAGE = 'JD Edwards reported a failure for this request.'
 const EXPIRED_MESSAGE = 'Your EnterpriseOne session expired. Sign in again to continue.'
 

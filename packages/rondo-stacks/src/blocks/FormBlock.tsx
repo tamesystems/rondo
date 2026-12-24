@@ -1091,10 +1091,50 @@ function renderSavedQueriesStrip(
   }
 }
 
+/** The form's buttons. A drawer pins this row in its footer and renders the form with `'body'`. */
+export function renderFormActionRow(
+  block: Extract<StackBlock, { kind: 'form' }>,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+  inlineSaveTrigger?: RemixNode,
+): RemixNode {
+  const editor = callbacks.editor
+  return (
+    <div mix={actionRow}>
+      {block.actions.map((button) =>
+        renderActionButton(
+          block.id,
+          button,
+          ctx,
+          // A write the session would refuse renders disabled instead of failing after the click.
+          callbacks.isWriteLocked?.(button.actions) === true
+            ? { ...callbacks, busy: true }
+            : callbacks,
+          block.fields,
+          block.validations,
+        ),
+      )}
+      {inlineSaveTrigger}
+      {editor?.onQuickAddButton ? (
+        <span mix={on('click', (event) => event.stopPropagation())}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => editor.onQuickAddButton?.(callbacks.cardId, block.id)}
+          >
+            + Add button
+          </Button>
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
 export function renderFormBlock(
   block: Extract<StackBlock, { kind: 'form' }>,
   ctx: EvalContext,
   callbacks: BlockCallbacks,
+  part: 'all' | 'body' = 'all',
 ): RemixNode {
   const editor = callbacks.editor
   const formErrors = editor === undefined ? (callbacks.formErrors ?? []) : []
@@ -1123,33 +1163,9 @@ export function renderFormBlock(
           </Button>
         </div>
       ) : null}
-      <div mix={actionRow}>
-        {block.actions.map((button) =>
-          renderActionButton(
-            block.id,
-            button,
-            ctx,
-            // A write the session would refuse renders disabled instead of failing after the click.
-            callbacks.isWriteLocked?.(button.actions) === true
-              ? { ...callbacks, busy: true }
-              : callbacks,
-            block.fields,
-            block.validations,
-          ),
-        )}
-        {savedQueries.inlineSaveTrigger}
-        {editor?.onQuickAddButton ? (
-          <span mix={on('click', (event) => event.stopPropagation())}>
-            <Button
-              size="sm"
-              variant="ghost"
-              onPress={() => editor.onQuickAddButton?.(callbacks.cardId, block.id)}
-            >
-              + Add button
-            </Button>
-          </span>
-        ) : null}
-      </div>
+      {part === 'body'
+        ? savedQueries.inlineSaveTrigger
+        : renderFormActionRow(block, ctx, callbacks, savedQueries.inlineSaveTrigger)}
     </div>
   )
 }

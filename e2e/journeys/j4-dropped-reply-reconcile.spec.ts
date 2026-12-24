@@ -329,7 +329,7 @@ test('J4 negative control: unconfirmed reconciliation gate stays closed without 
       name: 'Confirmed in JD Edwards — continue',
     })
     const absentBtn = reconcile.getByRole('button', {
-      name: 'Verified absent in JD Edwards — unlock form',
+      name: 'Not posted in JD Edwards — allow retry',
     })
     // Without checking JD Edwards or explicit attestation, neither unlock verdict is allowed,
     // and clicking the form submit button is refused with zero duplicate dispatch.

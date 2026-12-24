@@ -98,6 +98,15 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
     expect(classifyJdeMutationOutcome(raw).status).toBe('unknown')
   })
 
+  it('says in one sentence that a mutation reply carried no confirmation', () => {
+    expect(classifyJdeMutationOutcome({})).toMatchObject({
+      status: 'unknown',
+      message: 'JD Edwards replied without confirming the update.',
+    })
+    // A read with nothing to confirm keeps its own wording.
+    expect(classifyJdeOutcome({ status: 503 }).message).not.toContain('confirming the update')
+  })
+
   it('keeps a second-row error unknown when the attempt could commit a prefix', () => {
     const reply = { jde__status: 'ERROR', message: 'Second row failed' }
     expect(classifyJdeMutationOutcome(reply, true).status).toBe('unknown')
