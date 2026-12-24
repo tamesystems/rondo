@@ -236,16 +236,6 @@ function renderLauncherGrid(options: {
   readonly onCopyLink: (stackId: string) => void
   readonly onOpen: (entry: CatalogStackEntry) => void
 }): RemixNode {
-  if (options.entries.length === 0) {
-    return (
-      <StateScreen
-        icon="info"
-        tone="neutral"
-        title="No matching apps"
-        message="No published apps match your search or role permissions."
-      />
-    )
-  }
   const pinned = new Set(options.pinnedIds)
   const recent = new Set(options.recentIds.slice(0, 3))
   return (
@@ -333,6 +323,43 @@ function catalogFilters(state: LauncherState, entries: readonly CatalogStackEntr
   return { showFilters, categoryOptions, filters }
 }
 
+/** Says why no cards show: the search, the filters, or nothing published for the user's roles. */
+function catalogEmptyState(state: LauncherState, hasApps: boolean): RemixNode {
+  if (state.search.trim() !== '') {
+    return (
+      <StateScreen
+        icon="search"
+        tone="neutral"
+        title="No matching apps"
+        message="No published apps match your search."
+        actions={
+          <Button variant="secondary" onPress={() => state.onSearch('')}>
+            Clear search
+          </Button>
+        }
+      />
+    )
+  }
+  if (hasApps) {
+    return (
+      <StateScreen
+        icon="info"
+        tone="neutral"
+        title="No matching apps"
+        message="No published apps match these filters."
+      />
+    )
+  }
+  return (
+    <StateScreen
+      icon="info"
+      tone="neutral"
+      title="No apps yet"
+      message={`No apps are published for your roles on ${state.environment ?? 'this environment'}. Ask your JDE administrator to publish an app for one of your roles.`}
+    />
+  )
+}
+
 /** A missing catalog is the administrator's to install; anything else is worth another try. */
 function catalogErrorMessage(details: string, environment: string | undefined): string {
   return /endpoint not defined|E1STACKS_ORCH_/i.test(details)
@@ -388,6 +415,15 @@ function renderLauncherContent(state: LauncherState): RemixNode {
   const pinnedCount = visiblePool.filter((entry) => pinnedSet.has(entry.id)).length
   const actions = visiblePool.filter((entry) => entry.mutating).length
   const { showFilters, categoryOptions, filters } = catalogFilters(state, visiblePool)
+  const shown = filterEntries(
+    state.entries,
+    state.search,
+    filters.modeFilter,
+    filters.categoryFilter,
+    state.pinnedIds,
+    state.recentIds,
+    state.showDrafts,
+  )
   return (
     <>
       <div mix={[card, filterPanel]}>
@@ -442,24 +478,18 @@ function renderLauncherContent(state: LauncherState): RemixNode {
           </div>
         ) : null}
       </div>
-      {renderLauncherGrid({
-        entries: filterEntries(
-          state.entries,
-          state.search,
-          filters.modeFilter,
-          filters.categoryFilter,
-          state.pinnedIds,
-          state.recentIds,
-          state.showDrafts,
-        ),
-        pinnedIds: state.pinnedIds,
-        recentIds: state.recentIds,
-        openingKey: state.openingKey,
-        copiedId: state.copiedId,
-        onTogglePin: state.onTogglePin,
-        onCopyLink: state.onCopyLink,
-        onOpen: state.onOpen,
-      })}
+      {shown.length === 0
+        ? catalogEmptyState(state, visiblePool.length > 0)
+        : renderLauncherGrid({
+            entries: shown,
+            pinnedIds: state.pinnedIds,
+            recentIds: state.recentIds,
+            openingKey: state.openingKey,
+            copiedId: state.copiedId,
+            onTogglePin: state.onTogglePin,
+            onCopyLink: state.onCopyLink,
+            onOpen: state.onOpen,
+          })}
     </>
   )
 }
@@ -558,7 +588,7 @@ function renderPlayerPersonalizePanel(options: {
   )
 }
 
-function renderPlayerBody(options: {
+interface PlayerBodyOptions {
   readonly conn: ResolvedConnection
   readonly activeSpec: StackSpec | undefined
   readonly roles: readonly string[] | undefined
@@ -569,13 +599,80 @@ function renderPlayerBody(options: {
   readonly remixedId: string | undefined
   readonly personalizeOpen: boolean
   readonly personalizeOverlay: StackPersonalizeOverlay
+  readonly moreOpen: boolean
+  readonly onToggleMore: () => void
   readonly onTogglePersonalize: () => void
   readonly onChangePersonalize: (next: StackPersonalizeOverlay) => void
   readonly onResetPersonalize: () => void
   readonly launcher: LauncherState
   readonly onBack: () => void
   readonly onRemix: (e1: EnterpriseOne, spec: StackSpec) => void
-}): RemixNode {
+}
+
+/** Back, then the secondary actions: inline on a desktop, folded into a More actions menu on a handheld. */
+function runningAppChrome(
+  options: PlayerBodyOptions,
+  e1: EnterpriseOne,
+  activeSpec: StackSpec,
+): RemixNode {
+  const copied = options.launcher.copiedId === activeSpec.meta.id
+  const remixed = options.remixedId === activeSpec.meta.id
+  const handheld = options.viewport === 'handheld'
+  const secondaryActions = (
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() => options.launcher.onCopyLink(activeSpec.meta.id)}
+      >
+        <Icon name="link" size={14} />
+        {copied ? 'Link copied' : 'Copy direct link'}
+      </Button>
+      <Button
+        size="sm"
+        variant={options.personalizeOpen ? 'secondary' : 'ghost'}
+        ariaExpanded={options.personalizeOpen}
+        onPress={options.onTogglePersonalize}
+      >
+        <Icon name="sliders" size={14} />
+        Personalize
+      </Button>
+      {canAuthorStacks(e1) ? (
+        <Button size="sm" variant="secondary" onPress={() => options.onRemix(e1, activeSpec)}>
+          <Icon name="sparkles" size={14} />
+          {remixed ? 'Copied JSON for Studio' : 'Remix in Studio'}
+        </Button>
+      ) : null}
+    </>
+  )
+  return (
+    <div mix={[backRow, touchScopeFor(options.viewport)]}>
+      <Button size="sm" variant="secondary" onPress={options.onBack}>
+        <span aria-hidden="true">←</span> All apps
+      </Button>
+      {handheld ? (
+        <Button
+          size="sm"
+          variant={options.moreOpen ? 'secondary' : 'ghost'}
+          ariaExpanded={options.moreOpen}
+          onPress={options.onToggleMore}
+        >
+          More actions
+          <Icon name="chevronDown" size={14} />
+        </Button>
+      ) : (
+        secondaryActions
+      )}
+      {handheld && options.moreOpen ? (
+        <div role="group" aria-label="More actions" mix={moreActions}>
+          {secondaryActions}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function renderPlayerBody(options: PlayerBodyOptions): RemixNode {
   const e1 = options.conn.enterpriseOne
   const touchScope = touchScopeFor(options.viewport)
   if (options.conn.error || e1 === undefined) {
@@ -598,39 +695,9 @@ function renderPlayerBody(options: {
   }
   const activeSpec = options.activeSpec
   if (activeSpec !== undefined) {
-    const copied = options.launcher.copiedId === activeSpec.meta.id
-    const remixed = options.remixedId === activeSpec.meta.id
-    const showRemix = canAuthorStacks(e1)
     return (
       <div mix={[stackGap, options.measureViewport]}>
-        <div mix={[backRow, touchScope]}>
-          <Button size="sm" variant="secondary" onPress={options.onBack}>
-            <span aria-hidden="true">←</span> All apps
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onPress={() => options.launcher.onCopyLink(activeSpec.meta.id)}
-          >
-            <Icon name="link" size={14} />
-            {copied ? 'Link copied' : 'Copy direct link'}
-          </Button>
-          <Button
-            size="sm"
-            variant={options.personalizeOpen ? 'secondary' : 'ghost'}
-            ariaExpanded={options.personalizeOpen}
-            onPress={options.onTogglePersonalize}
-          >
-            <Icon name="sliders" size={14} />
-            Personalize
-          </Button>
-          {showRemix ? (
-            <Button size="sm" variant="secondary" onPress={() => options.onRemix(e1, activeSpec)}>
-              <Icon name="sparkles" size={14} />
-              {remixed ? 'Copied JSON for Studio' : 'Remix in Studio'}
-            </Button>
-          ) : null}
-        </div>
+        {runningAppChrome(options, e1, activeSpec)}
         {options.personalizeOpen
           ? renderPlayerPersonalizePanel({
               spec: activeSpec,
@@ -869,9 +936,12 @@ function renderEmbeddedPlayer(
 function resolvePlayerHeaderSubtitle(
   activeSpec: StackSpec | undefined,
   e1: EnterpriseOne | undefined,
+  entries: readonly CatalogStackEntry[],
 ): string {
   if (activeSpec !== undefined) {
-    return activeSpec.meta.subtitle ?? ''
+    // A running app keeps the JDE objects its catalog card listed in view.
+    const touches = entries.find((entry) => entry.id === activeSpec.meta.id)?.touches
+    return [activeSpec.meta.subtitle, touches].filter(Boolean).join(' · ')
   }
   const auth = e1?.user.udoAuthority
   if (auth?.canCreate || auth?.canPublish) {
@@ -983,6 +1053,7 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
       ? urlTheme
       : readSavedTheme()
   let personalizeOpen = false
+  let moreOpen = false
   let personalizeOverlay: StackPersonalizeOverlay = { hiddenColumns: [] }
   const viewportTracker = trackPlayerViewport(onRender)
   const toggleTheme = () => {
@@ -1004,6 +1075,7 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
     getProps: () => handle.props,
     onSpecOpened: (userId, specId) => {
       personalizeOpen = false
+      moreOpen = false
       personalizeOverlay = loadPersonalizeOverlay(userId, specId)
     },
     onRender,
@@ -1055,7 +1127,7 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
         header={
           <PageHeader
             title={st.activeSpec?.meta.title ?? 'Rondo Player'}
-            subtitle={resolvePlayerHeaderSubtitle(st.activeSpec, e1)}
+            subtitle={resolvePlayerHeaderSubtitle(st.activeSpec, e1, st.entries)}
             version={buildVersion}
             user={e1 === undefined ? undefined : headerUser(e1.user, st.roles)}
             theme={theme}
@@ -1076,6 +1148,11 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
           remixedId: st.remixedId,
           personalizeOpen,
           personalizeOverlay,
+          moreOpen,
+          onToggleMore: () => {
+            moreOpen = !moreOpen
+            onRender()
+          },
           onTogglePersonalize: () => {
             personalizeOpen = !personalizeOpen
             onRender()
@@ -1131,6 +1208,8 @@ const embedMain = css({
   boxSizing: 'border-box',
 })
 const backRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
+/** The handheld More actions menu opens as its own row under the back button. */
+const moreActions = css({ flex: '1 0 100%', display: 'flex', flexWrap: 'wrap', gap: '8px' })
 const filterPanel = css({
   padding: '12px 16px',
   display: 'grid',
@@ -1209,6 +1288,7 @@ const recentPill = css({
 const cardBody = css({
   display: 'grid',
   gap: '4px',
+  alignContent: 'start',
   minWidth: 0,
 })
 const cardTitle = css({
@@ -1234,6 +1314,8 @@ const cardFooter = css({
   gap: '8px',
   paddingTop: '8px',
   borderTop: `1px solid ${color.border}`,
+  // Phones: Open is the full-width action under Copy link.
+  '@media (max-width: 639px)': { '& > button:last-child': { flex: '1 0 100%' } },
 })
 const personalizeBox = css({
   padding: '12px 14px',

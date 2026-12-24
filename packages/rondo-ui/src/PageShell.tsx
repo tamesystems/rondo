@@ -66,17 +66,19 @@ function themeToggleCopy(theme: ThemeMode): {
   }
 }
 
-function renderHeaderTools(
-  theme: ThemeMode,
-  onToggleTheme?: () => void,
-  onPrint?: () => void,
-): RemixNode {
+function renderHeaderTools(options: {
+  readonly theme: ThemeMode
+  readonly stacked: boolean
+  readonly onToggleTheme: (() => void) | undefined
+  readonly onPrint: (() => void) | undefined
+}): RemixNode {
+  const { theme, stacked, onToggleTheme, onPrint } = options
   if (!onPrint && !onToggleTheme) {
     return null
   }
   const toggle = themeToggleCopy(theme)
   return (
-    <div mix={headerTools}>
+    <div mix={[headerTools, stacked ? headerToolsStacked : undefined]}>
       {onPrint ? (
         <button
           type="button"
@@ -109,18 +111,11 @@ function renderHeaderBrand(options: {
   readonly version: string | undefined
   readonly icon: IconName | undefined
   readonly compact: boolean
+  readonly stacked: boolean
 }): RemixNode {
-  const { title, subtitle, version, icon, compact } = options
+  const { title, subtitle, version, icon, compact, stacked } = options
   return (
-    <div
-      mix={css({
-        display: 'flex',
-        alignItems: 'center',
-        gap: '10px',
-        flex: '1 1 auto',
-        minWidth: 0,
-      })}
-    >
+    <div mix={[brand, stacked ? brandStacked : undefined]}>
       <span aria-hidden="true" mix={icon ? logo : brandLogo}>
         {icon ? (
           <Icon name={icon} size={14} color={color.headerAccent} />
@@ -191,10 +186,12 @@ export function PageHeader(handle: Handle<PageHeaderProps>) {
       onToggleTheme,
       onPrint,
     } = handle.props
+    // On a phone, a compact header with an identity chip stacks: title row, then chip and tools.
+    const stacked = compact && user !== undefined
     return (
       <header data-compact={compact ? 'true' : undefined} mix={headerShell}>
-        <div mix={[bar, compact ? barCompact : undefined]}>
-          {renderHeaderBrand({ title, subtitle, version, icon, compact })}
+        <div mix={[bar, compact ? barCompact : undefined, stacked ? barStacked : undefined]}>
+          {renderHeaderBrand({ title, subtitle, version, icon, compact, stacked })}
           {links.length > 0 ? (
             <nav
               aria-label="Help"
@@ -211,7 +208,7 @@ export function PageHeader(handle: Handle<PageHeaderProps>) {
               ))}
             </nav>
           ) : null}
-          {renderHeaderTools(theme, onToggleTheme, onPrint)}
+          {renderHeaderTools({ theme, stacked, onToggleTheme, onPrint })}
           {renderHeaderUserChip(user, compact)}
         </div>
         <div aria-hidden="true" mix={redwoodStripe} />
@@ -393,6 +390,20 @@ const barCompact = css({
   flexWrap: 'nowrap',
 })
 
+const brand = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '10px',
+  flex: '1 1 auto',
+  minWidth: 0,
+})
+
+// Stacked header, below 480px: the whole title on the first row, then the identity chip with the
+// tools at the far edge. Each class follows the one it overrides, here and where it is mixed in.
+const STACKED = '@media (max-width: 479px)'
+const barStacked = css({ [STACKED]: { flexWrap: 'wrap' } })
+const brandStacked = css({ [STACKED]: { flexBasis: '100%' } })
+
 const brandLogo = css({
   display: 'grid',
   placeItems: 'center',
@@ -426,6 +437,7 @@ const headerTools = css({
   gap: '6px',
   '@media print': { display: 'none' },
 })
+const headerToolsStacked = css({ [STACKED]: { order: 1, marginInlineStart: 'auto' } })
 const headerToolBtn = css({
   appearance: 'none',
   margin: 0,

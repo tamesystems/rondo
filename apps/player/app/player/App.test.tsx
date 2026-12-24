@@ -7,7 +7,13 @@ import {
   type EnterpriseOne,
   type OrchestrationPayload,
 } from '@tamesystems/rondo-host'
-import { DEFAULT_STACK_CATALOG_CONFIG } from '@tamesystems/rondo-stacks/core'
+import {
+  ADDRESS_BOOK_STACK,
+  DEFAULT_STACK_CATALOG_CONFIG,
+  HELD_ORDERS_STACK,
+  type BindingTouchesSpec,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks/core'
 
 import { StackPlayerApp } from './App.tsx'
 import { createOfflinePlayerHost } from './dev-mock.ts'
@@ -62,6 +68,41 @@ function hostWithRoles(roles: readonly string[], role?: string): EnterpriseOne {
       },
     },
   }
+}
+
+/** Offline host whose app list is `rowset`. */
+function hostListing(rowset: readonly Record<string, string>[]): EnterpriseOne {
+  const base = createOfflinePlayerHost('JDOE')
+  const { stackListForm, stackListOrchestration } = DEFAULT_STACK_CATALOG_CONFIG
+  return {
+    ...base,
+    client: {
+      ...base.client,
+      async invoke(name: string, payload: OrchestrationPayload) {
+        if (name === stackListOrchestration) {
+          return { ServiceRequest1: { [stackListForm]: { data: { gridData: { rowset } } } } }
+        }
+        return base.client.invoke(name, payload)
+      },
+    },
+  }
+}
+
+/** The `Program · Reads … · Writes …` line covering every object an app's services declare. */
+function touchesOf(spec: StackSpec): string {
+  const declared = Object.values(spec.orchestrations).flatMap((binding) => binding.touches ?? [])
+  const unique = (pick: (touches: BindingTouchesSpec) => readonly string[]) => [
+    ...new Set(declared.flatMap(pick)),
+  ]
+  const reads = unique((touches) => touches.reads ?? [])
+  const writes = unique((touches) => touches.writes ?? [])
+  return [
+    unique((touches) => (touches.program ? [touches.program] : [])).join(', '),
+    reads.length > 0 ? `Reads ${reads.join(', ')}` : '',
+    writes.length > 0 ? `Writes ${writes.join(', ')}` : '',
+  ]
+    .filter((part) => part !== '')
+    .join(' · ')
 }
 
 async function mountPlayer(enterpriseOne: EnterpriseOne) {
@@ -260,7 +301,7 @@ describe('StackPlayerApp (Mode A)', () => {
     const one = await mountPlayer(hostWithRoles(['BUYER']))
     expect(headerChip(one.container)).toContain('JDV920 · JDOE · BUYER')
     expect(headerChip(one.container)).not.toContain('BUYER +')
-    expect(one.container.textContent).toContain('P4210 · Reads F4201 · Writes F4211')
+    expect(one.container.textContent).toContain('P4210 · Reads F4201 · Writes F4201, F4211')
     expect(one.container.textContent).toContain('P01012 · Writes F0101')
     one.root.dispose()
 
@@ -310,6 +351,117 @@ describe('StackPlayerApp (Mode A)', () => {
     expect(container.textContent).toContain('No published apps match your search')
     expect(container.textContent).not.toContain('Stack')
     root.dispose()
+  })
+
+  it('lists each offline demo app with exactly the JDE objects its services declare', async () => {
+    const { stackListForm, stackListOrchestration } = DEFAULT_STACK_CATALOG_CONFIG
+    const reply = (await createOfflinePlayerHost().client.invoke(stackListOrchestration, {})) as {
+      ServiceRequest1: Record<string, { data: { gridData: { rowset: Record<string, string>[] } } }>
+    }
+    const rows = reply.ServiceRequest1[stackListForm]!.data.gridData.rowset
+    const listed = (spec: StackSpec) =>
+      rows.find((row) => row['F55STACKS_KY'] === spec.meta.id)?.['F55STACKS_OBJ']
+
+    expect(touchesOf(HELD_ORDERS_STACK)).toBe('P4210 · Reads F4201 · Writes F4201, F4211')
+    expect(listed(HELD_ORDERS_STACK)).toBe(touchesOf(HELD_ORDERS_STACK))
+    expect(touchesOf(ADDRESS_BOOK_STACK)).toBe('P01012 · Writes F0101')
+    expect(listed(ADDRESS_BOOK_STACK)).toBe(touchesOf(ADDRESS_BOOK_STACK))
+    expect(rows).toHaveLength(2)
+  })
+
+  it('tells a user with no published apps to ask their JDE administrator, without a search to clear', async () => {
+    const { container, root, button } = await mountPlayer(hostListing([]))
+
+    const empty = container.querySelector<HTMLElement>('main [role="status"]:has(h2)')!
+    expect(empty.querySelector('h2')?.textContent).toBe('No apps yet')
+    expect(empty.querySelector('p')?.textContent).toBe(
+      'No apps are published for your roles on JDV920. Ask your JDE administrator to publish an app for one of your roles.',
+    )
+    expect(container.textContent).not.toContain('No matching apps')
+    expect(button('Clear search')).toHaveLength(0)
+    expect(container.querySelectorAll('article')).toHaveLength(0)
+    root.dispose()
+  })
+
+  it('says no apps match the filters when a filter hides every app, with no search to clear', async () => {
+    const rowset = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map((id) => ({
+      id,
+      category: 'Orders',
+      mode: 'MUTATION',
+    }))
+    const { container, root, settle, button } = await mountPlayer(hostListing(rowset))
+    expect(container.querySelectorAll('article')).toHaveLength(8)
+
+    const readOnly = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.startsWith('Read-only'),
+    )!
+    readOnly.click()
+    await settle()
+    const empty = container.querySelector<HTMLElement>('main [role="status"]:has(h2)')!
+    expect(empty.querySelector('h2')?.textContent).toBe('No matching apps')
+    expect(empty.querySelector('p')?.textContent).toBe('No published apps match these filters.')
+    expect(container.textContent).not.toContain('Ask your JDE administrator')
+    expect(button('Clear search')).toHaveLength(0)
+    expect(container.querySelectorAll('article')).toHaveLength(0)
+    root.dispose()
+  })
+
+  it('says nothing matches an active search and brings every app back with Clear search', async () => {
+    const { container, root, settle, button } = await mountPlayer(createOfflinePlayerHost('JDOE'))
+    const search = () => container.querySelector<HTMLInputElement>('#player-search')!
+    expect(container.querySelectorAll('article')).toHaveLength(2)
+
+    search().value = 'zzz-no-match'
+    search().dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    const empty = container.querySelector<HTMLElement>('main [role="status"]:has(h2)')!
+    expect(empty.querySelector('h2')?.textContent).toBe('No matching apps')
+    expect(empty.querySelector('p')?.textContent).toBe('No published apps match your search.')
+    expect(container.textContent).not.toContain('Ask your JDE administrator')
+    expect(container.querySelectorAll('article')).toHaveLength(0)
+
+    expect(button('Clear search')).toHaveLength(1)
+    button('Clear search')[0]!.click()
+    await settle()
+    expect(search().value).toBe('')
+    expect(container.querySelectorAll('article')).toHaveLength(2)
+    expect(container.textContent).not.toContain('No matching apps')
+    root.dispose()
+  })
+
+  it('adds the JDE objects an app touches to the running app header subtitle, and nothing when the catalog lists none', async () => {
+    const openApp = async (player: Awaited<ReturnType<typeof mountPlayer>>) => {
+      const card = [...player.container.querySelectorAll('article')].find((article) =>
+        article.textContent?.includes(HELD_ORDERS_STACK.meta.title),
+      )!
+      ;[...card.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Open')!.click()
+      await player.settle()
+      await player.settle()
+      expect(player.container.textContent).toContain('← All apps')
+      return player.container.querySelector('header p')?.textContent
+    }
+
+    const listed = await mountPlayer(createOfflinePlayerHost('JDOE'))
+    expect(listed.container.querySelector('header p')?.textContent).toBe(
+      'Published EnterpriseOne apps for your roles',
+    )
+    expect(await openApp(listed)).toBe(
+      'Query held orders and release approved holds · P4210 · Reads F4201 · Writes F4201, F4211',
+    )
+    listed.root.dispose()
+
+    const unlisted = await mountPlayer(
+      hostListing([
+        {
+          F55STACKS_KY: HELD_ORDERS_STACK.meta.id,
+          F55STACKS_DL01: HELD_ORDERS_STACK.meta.title,
+          F55STACKS_OBNM: 'STACK|HELD_ORDERS',
+          F55STACKS_MODE: 'MUTATION',
+        },
+      ]),
+    )
+    expect(await openApp(unlisted)).toBe('Query held orders and release approved holds')
+    unlisted.root.dispose()
   })
 
   it('reports a failed open as Could not open app', async () => {

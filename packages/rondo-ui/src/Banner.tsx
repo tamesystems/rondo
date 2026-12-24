@@ -39,7 +39,7 @@ export function Banner(handle: Handle<BannerProps>) {
         <span mix={iconWrap} aria-hidden="true">
           <Icon name={TONE_ICONS[tone]} size={16} color={colors.icon} />
         </span>
-        <div mix={css({ flex: '1 1 200px', minWidth: 0 })}>
+        <div mix={bannerBody}>
           <div mix={bannerHeadline}>
             <span
               mix={css({ fontWeight: 600 })}
@@ -77,6 +77,15 @@ const iconWrap = css({
   marginTop: '2px',
 })
 
+/**
+ * The message keeps 360px beside its actions, or the rest of the icon's row in a narrower banner;
+ * actions that leave it less move to a second row. It takes all spare width while they share one.
+ */
+const bannerBody = css({
+  flex: '999999 1 min(360px, calc(100% - 26px))',
+  minWidth: 0,
+})
+
 const bannerHeadline = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -86,6 +95,8 @@ const bannerHeadline = css({
 
 const bannerActions = css({
   display: 'flex',
+  // On a row of their own the actions span the banner.
+  flex: '1 1 auto',
   flexWrap: 'wrap',
   alignItems: 'center',
   gap: '8px',

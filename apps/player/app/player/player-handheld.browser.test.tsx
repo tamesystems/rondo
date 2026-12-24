@@ -115,6 +115,9 @@ describe('Rondo Player handheld viewport in real Chromium', () => {
 
     await player.openFirstApp()
     expect(player.rendererViewport()).toBe('handheld')
+    expect(player.buttons('More actions'), '"More actions" button').toHaveLength(1)
+    player.buttons('More actions')[0]!.click()
+    await waitUntil(() => player.buttons('Personalize').length > 0)
     for (const label of ['← All apps', 'Copy direct link', 'Personalize']) {
       expect(player.buttons(label), `"${label}" button`).toHaveLength(1)
       expectTouchTarget(player.buttons(label)[0]!)
@@ -260,5 +263,150 @@ describe('Rondo Player handheld viewport in real Chromium', () => {
     expect(new Set(rects.map((rect) => rect.title.top)).size).toBe(1)
     // The footer still sits on the bottom edge of every card.
     expect(new Set(rects.map((rect) => rect.open.bottom)).size).toBe(1)
+  })
+
+  it('packs a short catalog card body at the top instead of spreading it down a taller row', async () => {
+    await page.viewport(1280, 800)
+    const base = createOfflinePlayerHost('JDOE')
+    const { stackListForm, stackListOrchestration } = DEFAULT_STACK_CATALOG_CONFIG
+    const rowset = [
+      { id: 'short', description: 'Release holds.' },
+      {
+        id: 'long',
+        description:
+          'Review every held sales order for the branch, compare credit limits and open balances, and release the hold once the customer account has been cleared by the credit team.',
+      },
+    ].map((row) => ({
+      F55STACKS_KY: row.id,
+      F55STACKS_DL01: `App ${row.id}`,
+      F55STACKS_DESC: row.description,
+      F55STACKS_OBNM: `STACK|${row.id}`,
+      F55STACKS_MODE: 'MUTATION',
+      F55STACKS_OBJ: 'P4210 · Reads F4201 · Writes F4201, F4211',
+    }))
+    const player = mountPlayer('100%', undefined, {
+      ...base,
+      client: {
+        async invoke(name: string, payload: OrchestrationPayload) {
+          if (name === stackListOrchestration) {
+            return { ServiceRequest1: { [stackListForm]: { data: { gridData: { rowset } } } } }
+          }
+          return base.client.invoke(name, payload)
+        },
+      },
+    })
+    await waitUntil(() => player.buttons('Open').length === 2)
+    await nextFrames(4)
+
+    const [long, short] = [...player.container.querySelectorAll<HTMLElement>('article')]
+    expect(short!.textContent).toContain('App short')
+    expect(short!.getBoundingClientRect().height).toBe(long!.getBoundingClientRect().height)
+    const linesOf = (card: HTMLElement) =>
+      [...card.querySelectorAll('h2, p')].map((line) => line.getBoundingClientRect())
+    const [title, copy, touches] = linesOf(short!)
+    const [longTitle, , longTouches] = linesOf(long!)
+    // Each line keeps its own height, the same as in the card whose copy fills the row.
+    expect(title!.height).toBe(longTitle!.height)
+    expect(touches!.height).toBe(longTouches!.height)
+    // Title, description and JDE objects stay one tight block: 4px apart, plus the objects line's 2px margin.
+    expect(copy!.top - title!.bottom).toBe(4)
+    expect(touches!.top - copy!.bottom).toBe(6)
+    // The spare height sits between the body and the footer.
+    const footer = [...short!.querySelectorAll('button')].at(-1)!.getBoundingClientRect()
+    expect(footer.top - touches!.bottom).toBeGreaterThan(30)
+  })
+
+  it('makes Open a full-width button on screens under 640px and an inline one from 640px up', async () => {
+    await page.viewport(390, 844)
+    const player = mountPlayer('100%')
+    await waitUntil(() => player.buttons('Open').length > 0)
+    await nextFrames(4)
+    const card = player.container.querySelector<HTMLElement>('article')!
+    const cardStyle = getComputedStyle(card)
+    const contentWidth = () =>
+      card.clientWidth -
+      Number.parseFloat(cardStyle.paddingLeft) -
+      Number.parseFloat(cardStyle.paddingRight)
+    const open = () => player.buttons('Open')[0]!.getBoundingClientRect()
+    const copyLink = () => player.buttons('Copy link')[0]!.getBoundingClientRect()
+
+    expect(open().width).toBe(contentWidth())
+    expect(open().top).toBeGreaterThanOrEqual(copyLink().bottom)
+    expectTouchTarget(player.buttons('Open')[0]!)
+    expectNoHorizontalOverflow(player.container)
+
+    await page.viewport(639, 844)
+    await nextFrames(4)
+    expect(open().width).toBe(contentWidth())
+
+    await page.viewport(640, 844)
+    await nextFrames(4)
+    expect(open().width).toBeLessThan(contentWidth() / 2)
+    expect(open().top).toBeLessThan(copyLink().bottom)
+    expect(open().left).toBeGreaterThan(copyLink().right)
+  })
+
+  it('folds Copy direct link and Personalize into a More actions menu on a handheld so the app starts one row higher', async () => {
+    await page.viewport(390, 844)
+    const player = mountPlayer('100%')
+    await player.openFirstApp()
+    await waitUntil(() => player.rendererViewport() === 'handheld')
+    await waitUntil(() => player.buttons('More actions').length > 0)
+
+    expect(player.buttons('More actions'), '"More actions" button').toHaveLength(1)
+    const more = () => player.buttons('More actions')[0]!
+    const chrome = more().parentElement!
+    const appTop = () =>
+      player.container.querySelector('[data-e1-viewport]')!.getBoundingClientRect().top
+    expect(player.buttons('Copy direct link')).toHaveLength(0)
+    expect(player.buttons('Personalize')).toHaveLength(0)
+    expect(more().getAttribute('aria-expanded')).toBe('false')
+    expectTouchTarget(more())
+    // One row of touch-size chrome: back and More side by side, then the app.
+    expect(more().getBoundingClientRect().top).toBe(
+      player.buttons('← All apps')[0]!.getBoundingClientRect().top,
+    )
+    expect(chrome.getBoundingClientRect().height).toBeLessThan(TOUCH_TARGET_PX * 1.5)
+    const closedAppTop = appTop()
+    expect(closedAppTop - chrome.getBoundingClientRect().top).toBeLessThan(TOUCH_TARGET_PX * 1.5)
+
+    more().click()
+    await waitUntil(() => player.buttons('Personalize').length > 0)
+    expect(more().getAttribute('aria-expanded')).toBe('true')
+    const menu = player.container.querySelector<HTMLElement>(
+      '[role="group"][aria-label="More actions"]',
+    )!
+    for (const label of ['Copy direct link', 'Personalize']) {
+      expect(player.buttons(label), `"${label}" button`).toHaveLength(1)
+      expect(menu.contains(player.buttons(label)[0]!), `"${label}" in the menu`).toBe(true)
+      expectTouchTarget(player.buttons(label)[0]!)
+    }
+    expect(menu.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      more().getBoundingClientRect().bottom,
+    )
+    expect(appTop()).toBeGreaterThan(closedAppTop)
+    expectNoHorizontalOverflow(player.container)
+
+    player.buttons('Personalize')[0]!.click()
+    await waitUntil(() => player.buttons('Reset to default').length > 0)
+    expect(player.container.querySelector('[data-player-personalize]')).not.toBeNull()
+
+    more().click()
+    await waitUntil(() => player.buttons('Personalize').length === 0)
+    expect(player.buttons('Copy direct link')).toHaveLength(0)
+    expect(more().getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('keeps Copy direct link and Personalize in the running app chrome on a desktop, with no More actions menu', async () => {
+    await page.viewport(1280, 800)
+    const player = mountPlayer('100%')
+    await player.openFirstApp()
+    expect(player.rendererViewport()).toBe('desktop')
+    expect(player.buttons('More actions')).toHaveLength(0)
+    const back = player.buttons('← All apps')[0]!.getBoundingClientRect()
+    for (const label of ['Copy direct link', 'Personalize']) {
+      expect(player.buttons(label), `"${label}" button`).toHaveLength(1)
+      expect(player.buttons(label)[0]!.getBoundingClientRect().top).toBe(back.top)
+    }
   })
 })

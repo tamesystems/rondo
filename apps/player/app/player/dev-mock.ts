@@ -45,7 +45,7 @@ function mockCatalogInvoke(orchestration: string, payload: unknown): unknown {
         F55STACKS_CAT: 'Order Management',
         F55STACKS_OBNM: 'STACK|HELD_ORDERS',
         F55STACKS_MODE: 'MUTATION',
-        F55STACKS_OBJ: 'P4210 · Reads F4201 · Writes F4211',
+        F55STACKS_OBJ: 'P4210 · Reads F4201 · Writes F4201, F4211',
       },
       {
         F55STACKS_KY: ADDRESS_BOOK_STACK.meta.id,

@@ -2,6 +2,7 @@ import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { page } from 'vite-plus/test/browser'
 
+import { Banner } from './Banner.tsx'
 import { Button, type ButtonVariant } from './Button.tsx'
 import { PageHeader, PageShell, type PageHeaderUser } from './PageShell.tsx'
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl.tsx'
@@ -253,13 +254,13 @@ describe('rondo-ui SegmentedControl in real Chromium', () => {
 })
 
 describe('rondo-ui PageShell on a 390px phone in real Chromium', () => {
-  function shell(user: PageHeaderUser): RemixNode {
+  function shell(user: PageHeaderUser | undefined, title = 'Purchase Order Workbench'): RemixNode {
     return (
       <PageShell
         compact
         header={
           <PageHeader
-            title="Purchase Order Workbench"
+            title={title}
             subtitle="Open orders"
             user={user}
             compact
@@ -314,7 +315,13 @@ describe('rondo-ui PageShell on a 390px phone in real Chromium', () => {
 
   it('PageHeader identity chip shows the whole environment, user and role at 390px while the title shortens', async () => {
     await page.viewport(390, 844)
-    const host = await mount(shell({ userId: 'JSMITH', environment: 'JPD920', role: 'BUYER' }))
+    // Below 480px the title has the first row to itself, so only one longer than that row shortens.
+    const host = await mount(
+      shell(
+        { userId: 'JSMITH', environment: 'JPD920', role: 'BUYER' },
+        'Purchase Order Workbench for Northern Europe Distribution Centres',
+      ),
+    )
     const header = host.querySelector<HTMLElement>('header')!
     const chip = chipOf(host)
     const title = header.querySelector('h1')!
@@ -367,5 +374,147 @@ describe('rondo-ui PageShell on a 390px phone in real Chromium', () => {
     await page.viewport(601, 844)
     await nextFrames(2)
     expect(padding()).toEqual(['14px', '20px', '20px', '24px'])
+  })
+
+  it.each(['Operational Exception Queue', 'Rondo Player'])(
+    'compact PageHeader below 480px gives "%s" the whole first row and puts the identity chip and theme toggle on the second',
+    async (appTitle) => {
+      await page.viewport(390, 844)
+      const host = await mount(
+        shell({ userId: 'ATLAS_BA', environment: 'JDV920', role: 'BUYER +1' }, appTitle),
+      )
+      const header = host.querySelector<HTMLElement>('header')!
+      const title = header.querySelector('h1')!
+      const chip = [...header.querySelectorAll<HTMLElement>('span')].find((span) =>
+        span.textContent.includes('ATLAS_BA'),
+      )!
+      const toggle = toolButton(host, /^Switch to /)
+      const bar = chip.parentElement!
+      const barStyle = getComputedStyle(bar)
+      const rowLeft = bar.getBoundingClientRect().left + Number.parseFloat(barStyle.paddingLeft)
+      const rowRight = bar.getBoundingClientRect().right - Number.parseFloat(barStyle.paddingRight)
+      const brandRow = bar.firstElementChild!.getBoundingClientRect()
+      const chipRect = chip.getBoundingClientRect()
+      const toggleRect = toggle.getBoundingClientRect()
+
+      // Row 1: the whole title, across the full bar.
+      expect(title.textContent).toBe(appTitle)
+      expect(title.scrollWidth, 'title is not cut off').toBeLessThanOrEqual(title.clientWidth)
+      expect([brandRow.left, brandRow.right]).toEqual([rowLeft, rowRight])
+      // Row 2: the whole identity chip at the start and a 44×44 theme toggle at the end.
+      expect(chip.textContent).toBe('JDV920 · ATLAS_BA · BUYER +1')
+      expect(chip.scrollWidth, 'identity chip is not cut off').toBeLessThanOrEqual(chip.clientWidth)
+      expect(chipRect.top).toBeGreaterThanOrEqual(brandRow.bottom)
+      expect(toggleRect.top).toBeGreaterThanOrEqual(brandRow.bottom)
+      expect(chipRect.left).toBe(rowLeft)
+      expect(toggleRect.right).toBe(rowRight)
+      expect(sizeOf(toggle)).toEqual([44, 44])
+      expect(chipRect.top + chipRect.height / 2).toBe(toggleRect.top + toggleRect.height / 2)
+      expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth)
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth)
+
+      // From 480px up the header is one row again.
+      await page.viewport(480, 844)
+      await nextFrames(2)
+      const wideChip = chip.getBoundingClientRect()
+      const wideTitle = title.getBoundingClientRect()
+      expect(wideChip.top).toBeLessThan(wideTitle.bottom)
+      expect(wideChip.left).toBeGreaterThan(wideTitle.right)
+      expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth)
+    },
+  )
+
+  it('compact PageHeader with no identity chip keeps its title and theme toggle on one row below 480px', async () => {
+    await page.viewport(390, 844)
+    const host = await mount(shell(undefined, 'Rondo Player'))
+    const header = host.querySelector<HTMLElement>('header')!
+    const title = header.querySelector('h1')!.getBoundingClientRect()
+    const toggle = toolButton(host, /^Switch to /).getBoundingClientRect()
+    expect(toggle.top).toBeLessThan(title.top)
+    expect(toggle.bottom).toBeGreaterThan(title.bottom)
+    expect(toggle.left).toBeGreaterThan(title.right)
+    expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth)
+  })
+})
+
+describe('rondo-ui Banner message and actions in real Chromium', () => {
+  /** Shaped like the Player recovery banner: one wrapper holding a row of buttons wider than half the page. */
+  const actionButtons = [
+    'Check JD Edwards',
+    'It posted',
+    'It did not post',
+    'Copy support bundle',
+  ].map((label) => (
+    <Button key={label} size="sm" variant="secondary" onPress={noop}>
+      {label}
+    </Button>
+  ))
+  const wideActions = (
+    <div style={{ display: 'flex', gap: '8px', width: '900px' }}>{actionButtons}</div>
+  )
+  const partsOf = (host: HTMLElement) => {
+    const banner = host.querySelector<HTMLElement>('[role="status"]')!
+    const [icon, body, actions] = [...banner.children].map((el) => el.getBoundingClientRect())
+    const style = getComputedStyle(banner)
+    const edge = banner.getBoundingClientRect()
+    const contentLeft = edge.left + banner.clientLeft + Number.parseFloat(style.paddingLeft)
+    const contentRight = contentLeft + banner.clientWidth - Number.parseFloat(style.paddingLeft) * 2
+    return { banner, icon: icon!, body: body!, actions: actions!, contentLeft, contentRight }
+  }
+  const message = {
+    tone: 'warning',
+    headline: 'Release order hold unconfirmed',
+    guidance:
+      'JD Edwards did not confirm this update. Check EnterpriseOne before you send it again.',
+  } as const
+
+  it('Banner at 1280px keeps its message at least 360px wide by moving wide multi-button actions to a full-width second row', async () => {
+    await page.viewport(1280, 800)
+    const host = await mount(<Banner {...message} action={wideActions} />)
+    const { banner, body, actions, contentLeft, contentRight } = partsOf(host)
+    expect(body.width, 'message width').toBeGreaterThanOrEqual(360)
+    expect(actions.top, 'actions sit below the message').toBeGreaterThanOrEqual(body.bottom)
+    expect([actions.left, actions.right]).toEqual([contentLeft, contentRight])
+    const buttons = [...banner.querySelectorAll('button')].map((b) => b.getBoundingClientRect())
+    expect(buttons).toHaveLength(4)
+    expect(new Set(buttons.map((rect) => rect.top)).size, 'buttons share one row').toBe(1)
+    expect(banner.scrollWidth).toBeLessThanOrEqual(banner.clientWidth)
+  })
+
+  it('Banner at 1280px keeps a single action button inline at the end of the message row', async () => {
+    await page.viewport(1280, 800)
+    const host = await mount(
+      <Banner
+        {...message}
+        action={
+          <Button size="sm" variant="secondary" onPress={noop}>
+            Check JD Edwards
+          </Button>
+        }
+      />,
+    )
+    const { banner, body, actions, contentRight } = partsOf(host)
+    const button = banner.querySelector('button')!.getBoundingClientRect()
+    expect(body.width).toBeGreaterThanOrEqual(360)
+    expect(actions.top).toBe(body.top)
+    expect(button.left).toBeGreaterThanOrEqual(body.right)
+    expect(button.top).toBeLessThan(body.bottom)
+    expect(contentRight - button.right, 'button ends at the banner edge').toBeLessThan(1)
+  })
+
+  it('Banner in a 340px handheld container keeps its message beside the icon with the actions below', async () => {
+    await page.viewport(390, 844)
+    const host = await mount(
+      <div style={{ width: '340px' }}>
+        <Banner {...message} action={actionButtons} />
+      </div>,
+    )
+    const { banner, icon, body, actions, contentRight } = partsOf(host)
+    expect(body.left).toBeGreaterThan(icon.right)
+    expect(body.top).toBeLessThan(icon.bottom)
+    expect(body.right).toBe(contentRight)
+    expect(actions.top).toBeGreaterThanOrEqual(body.bottom)
+    expect(banner.scrollWidth).toBeLessThanOrEqual(banner.clientWidth)
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth)
   })
 })
