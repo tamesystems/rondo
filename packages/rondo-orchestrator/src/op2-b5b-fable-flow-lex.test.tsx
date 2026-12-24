@@ -82,7 +82,7 @@ describe('op2-b5b flow canvas and logic extension layout', () => {
     expect(shown).toContain('1 unmapped')
     const more = busy.querySelector('[data-pill-more]')!
     const folded = more.getAttribute('title')!
-    expect(more.textContent).toBe(`+${folded.split(', ').length}`)
+    expect(more.textContent).toBe(`+${folded.split(', ').length} more`)
     for (const label of ['1 unmapped', '2 mappings', 'Continues on error']) {
       expect(shown.includes(label) || folded.includes(label), label).toBe(true)
     }

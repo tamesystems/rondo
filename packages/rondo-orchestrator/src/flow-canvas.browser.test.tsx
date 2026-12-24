@@ -1,12 +1,17 @@
 import { createRoot, type Handle } from 'remix/component'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { userEvent } from 'vite-plus/test/browser'
+
+import { color } from '@tamesystems/rondo-ui'
 
 import { FlowCanvas } from './FlowCanvas.tsx'
 import {
   analyzeOrchestrationGraph,
   applyCanvasCommand,
+  createOfflineStudioClient,
   viewOrchestrationDraft,
   type CanvasCommand,
+  type CanvasSelection,
   type OrchestrationWorkbenchDoc,
   type Point,
 } from './core.ts'
@@ -149,9 +154,14 @@ afterEach(() => {
 
 async function mountRealFlow(
   initialDoc: OrchestrationWorkbenchDoc,
-  options?: { readonly applyCommands?: boolean; readonly width?: number },
+  options?: {
+    readonly applyCommands?: boolean
+    readonly width?: number
+    readonly openable?: boolean
+  },
 ): Promise<MountedFlow> {
   let current = initialDoc
+  let selection: CanvasSelection = { kind: 'none' }
   const commands: CanvasCommand[] = []
   let refresh: (() => void) | undefined
 
@@ -165,11 +175,16 @@ async function mountRealFlow(
         <FlowCanvas
           doc={draft}
           analysis={analyzeOrchestrationGraph(draft)}
-          selection={{ kind: 'none' }}
+          selection={selection}
           stepIndex={current.stepIndex}
           captureDocumentTicket={() => testTicket(current)}
+          onOpenStepUdo={options?.openable === true ? () => undefined : undefined}
           dispatch={(command) => {
             commands.push(command)
+            if (command.action.kind === 'select') {
+              selection = command.action.to
+              refresh?.()
+            }
             if (options?.applyCommands === true) {
               const applied = applyCanvasCommand(current, command, TEST_EDIT_CONTEXT)
               if (applied.kind === 'applied') {
@@ -214,6 +229,59 @@ async function mountRealFlow(
 function centerOf(el: HTMLElement): Point {
   const rect = el.getBoundingClientRect()
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+}
+
+async function inventoryTransferDoc(
+  overrides: Readonly<Record<string, unknown>> = {},
+): Promise<OrchestrationWorkbenchDoc> {
+  const single = await createOfflineStudioClient().getSingleUdo('ORCH', 'ORCH_InventoryTransfer')
+  return openTestOrchestration({ ...single.metaData, ...overrides }, 'ORCH_InventoryTransfer')
+}
+
+/** Resolves a design token to the computed color the browser paints. */
+function paintedColor(token: string): string {
+  const probe = document.createElement('span')
+  probe.style.color = token
+  document.body.append(probe)
+  const painted = getComputedStyle(probe).color
+  probe.remove()
+  return painted
+}
+
+function cardOf(flow: MountedFlow, stepId: string): HTMLElement {
+  const card = flow.container.querySelector<HTMLElement>(`[data-step-id="${stepId}"]`)
+  expect(card, stepId).not.toBeNull()
+  return card!
+}
+
+function buttonNamed(root: ParentNode, text: string): HTMLButtonElement {
+  const found = [...root.querySelectorAll<HTMLButtonElement>('button')].find(
+    (button) => button.textContent?.trim() === text,
+  )
+  expect(found, `button ${text}`).toBeDefined()
+  return found!
+}
+
+/** The pills a terminal paints after its title; folded and hidden ones have no box. */
+function shownTerminalPills(flow: MountedFlow, kind: 'start' | 'end'): readonly string[] {
+  const body = flow.container.querySelector<HTMLElement>(`[data-flow-node="${kind}"] button > span`)
+  expect(body, kind).not.toBeNull()
+  return [...body!.children]
+    .slice(2)
+    .filter((pill) => pill.getBoundingClientRect().width > 0)
+    .map((pill) => pill.textContent ?? '')
+}
+
+function branchDoc(name: string): OrchestrationWorkbenchDoc {
+  return openDoc(name, [
+    {
+      id: 'rule-1',
+      name: 'Route Order',
+      type: 'Rule',
+      trueActions: [{ id: 'step-t', name: 'Approve', type: 'Notification' }],
+      falseActions: [{ id: 'step-f', name: 'Reject', type: 'Notification' }],
+    },
+  ])
 }
 
 describe('FlowCanvas in real Chromium', () => {
@@ -421,4 +489,222 @@ describe('FlowCanvas in real Chromium', () => {
       expectRealSvgConnectorsTouchCardCenters(flow.container, 3, zoom)
     },
   )
+
+  it('tightens InventoryTransfer cards at 1000x760: no empty handler band, whole component names, crisp actions and a compact strip with Fit', async () => {
+    const flow = await mountRealFlow(await inventoryTransferDoc(), { width: 1000, openable: true })
+
+    // Cards without a failure handler stop at the meta line instead of a 40px empty band.
+    for (const stepId of ['step_lookup_lot', 'step_rule_lot_ok', 'step_notify_hold']) {
+      const height = cardOf(flow, stepId).getBoundingClientRect().height
+      expect(height, `${stepId} height`).toBeGreaterThan(80)
+      expect(height, `${stepId} height`).toBeLessThanOrEqual(118)
+    }
+    // The handler step still names its failure handler inside the same card.
+    const transfer = cardOf(flow, 'step_p4113_transfer')
+    const handler = transfer.querySelector<HTMLElement>(
+      '[title="Runs NTF_TransferFailureAlert on failure"]',
+    )
+    expect(handler).not.toBeNull()
+    expect(handler!.getBoundingClientRect().width).toBeGreaterThan(60)
+    expect(handler!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      transfer.getBoundingClientRect().bottom,
+    )
+
+    // Component names use the free width instead of clipping at 120px.
+    for (const chip of flow.container.querySelectorAll<HTMLElement>('[data-step-key] code')) {
+      expect(chip.scrollWidth, chip.textContent ?? '').toBeLessThanOrEqual(chip.clientWidth)
+    }
+    expect(
+      cardOf(flow, 'step_lookup_lot').querySelector('code')!.getBoundingClientRect().width,
+    ).toBeGreaterThan(132)
+    expect(transfer.textContent).toContain('which writes F4111.')
+
+    // Actions is a 24px ghost icon button, and Open component reads as a link.
+    const lookup = cardOf(flow, 'step_lookup_lot')
+    const actions = lookup.querySelector<HTMLElement>('[aria-label="Actions for Check the lot"]')!
+    expect(actions.textContent?.trim()).toBe('⋯')
+    expect(actions.getBoundingClientRect().width).toBe(24)
+    expect(actions.getBoundingClientRect().height).toBe(24)
+    expect(getComputedStyle(actions).backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    expect(getComputedStyle(actions).borderTopWidth).toBe('0px')
+    const open = buttonNamed(lookup, 'Open component')
+    expect(getComputedStyle(open).color).toBe(paintedColor(color.brand))
+    expect(getComputedStyle(open).backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    expect(getComputedStyle(open).borderTopWidth).toBe('0px')
+
+    // Fit sits with the zoom levels on one 28px strip, and returns to a zoom that fits the stage.
+    const stage = flow.container.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')!
+    const strip = stage.previousElementSibling as HTMLElement
+    const fit = buttonNamed(strip, 'Fit')
+    expect(strip.getBoundingClientRect().height).toBeLessThanOrEqual(28)
+    expect(Math.abs(centerOf(fit).y - centerOf(buttonNamed(strip, '100%')).y)).toBeLessThan(2)
+    expect(Math.abs(centerOf(fit).y - centerOf(strip.querySelector('input')!).y)).toBeLessThan(2)
+    const widthAt100 = lookup.getBoundingClientRect().width
+    buttonNamed(strip, '115%').click()
+    flow.flush()
+    await nextFrames(3)
+    expect(lookup.getBoundingClientRect().width).toBeGreaterThan(widthAt100 + 10)
+    fit.click()
+    flow.flush()
+    await nextFrames(3)
+    expect(lookup.getBoundingClientRect().width).toBeCloseTo(widthAt100, 0)
+    expect(buttonNamed(strip, '100%').getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('clamps step descriptions to two whole lines so "writes F4111" stays readable on narrow lanes', async () => {
+    const flow = await mountRealFlow(await inventoryTransferDoc(), { width: 560, openable: true })
+    const transfer = cardOf(flow, 'step_p4113_transfer')
+    const text = 'Submits the P4113_W4113A transfer, which writes F4111.'
+    const description = transfer.querySelector<HTMLElement>(`[title="${text}"]`)!
+    expect(description.textContent).toBe(text)
+    expect(transfer.getBoundingClientRect().width).toBeLessThan(300)
+
+    const lineHeight = Number.parseFloat(getComputedStyle(description).lineHeight)
+    const box = description.getBoundingClientRect()
+    // Two lines, nothing cut off sideways or below, and the card grew to hold them.
+    expect(getComputedStyle(description).webkitLineClamp).toBe('2')
+    expect(box.height).toBeGreaterThan(lineHeight * 1.5)
+    expect(box.height).toBeLessThan(lineHeight * 2.5)
+    expect(description.scrollWidth).toBeLessThanOrEqual(description.clientWidth)
+    expect(description.scrollHeight).toBeLessThanOrEqual(description.clientHeight)
+    const meta = transfer.lastElementChild as HTMLElement
+    expect(box.bottom).toBeLessThanOrEqual(meta.getBoundingClientRect().top)
+    expect(meta.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      transfer.getBoundingClientRect().bottom,
+    )
+    expectRealSvgConnectorsTouchCardCenters(flow.container, 6)
+  })
+
+  it('selects a step on a real pointer click on the card and on its title', async () => {
+    const doc = openDoc('ORCH_RealClick', [
+      { id: 'step-a', name: 'Step Alpha', type: 'Notification' },
+      { id: 'step-b', name: 'Step Beta', type: 'Notification', description: 'Tells the lead.' },
+    ])
+    const flow = await mountRealFlow(doc, { applyCommands: true })
+    const keyA = stepKeyForStepId(flow.currentDoc(), 'step-a')!
+    const keyB = stepKeyForStepId(flow.currentDoc(), 'step-b')!
+
+    // Pointer capture moves to the stage on pointerdown; the click must still select the card.
+    await userEvent.click(cardOf(flow, 'step-a'))
+    await nextFrames(2)
+    expect(flow.commands.map((command) => command.action)).toEqual([
+      { kind: 'select', to: { kind: 'step', key: keyA } },
+    ])
+    expect(cardOf(flow, 'step-a').getAttribute('data-selected')).toBe('true')
+    expect(cardOf(flow, 'step-b').getAttribute('data-selected')).toBeNull()
+
+    await userEvent.click(cardOf(flow, 'step-b').querySelector('[title="Step Beta"]')!)
+    await nextFrames(2)
+    expect(flow.commands.at(-1)?.action).toEqual({
+      kind: 'select',
+      to: { kind: 'step', key: keyB },
+    })
+    expect(cardOf(flow, 'step-b').getAttribute('data-selected')).toBe('true')
+    expect(cardOf(flow, 'step-a').getAttribute('data-selected')).toBeNull()
+
+    // A click on the empty stage selects nothing.
+    const stage = flow.container.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')!
+    await userEvent.click(stage, { position: { x: 6, y: 6 } })
+    await nextFrames(2)
+    expect(flow.commands).toHaveLength(2)
+  })
+
+  it('rings search matches with a solid 2px brand border and tint', async () => {
+    const flow = await mountRealFlow(branchDoc('ORCH_RealSearch'))
+    const input = flow.container.querySelector<HTMLInputElement>('input[aria-label="Find a step"]')!
+    await userEvent.fill(input, 'Approve')
+    flow.flush()
+    // The border colour eases in over 120ms.
+    await nextFrames(16)
+
+    const match = cardOf(flow, 'step-t')
+    expect(match.getAttribute('data-search-match')).toBe('true')
+    const painted = getComputedStyle(match)
+    expect(painted.borderTopStyle).toBe('solid')
+    expect(painted.borderTopWidth).toBe('2px')
+    expect(painted.borderTopColor).toBe(paintedColor(color.brand))
+    expect(painted.backgroundColor).toBe(paintedColor(color.brandTint))
+
+    const other = getComputedStyle(cardOf(flow, 'step-f'))
+    expect(other.borderTopWidth).toBe('1px')
+    expect(other.backgroundColor).toBe(paintedColor(color.surface))
+    // The thicker ring must not move the card or its connectors.
+    expectRealSvgConnectorsTouchCardCenters(flow.container, 5)
+  })
+
+  it('keeps lane pills above the floating drag card and marks an emptied lane as a drop target', async () => {
+    const flow = await mountRealFlow(branchDoc('ORCH_RealLaneHint'), { applyCommands: true })
+    const lane = (arm: 'true' | 'false'): HTMLElement =>
+      flow.container.querySelector<HTMLElement>(`[data-lane-label="${arm}"]`)!
+    const dropHint = (arm: 'true' | 'false'): readonly string[] =>
+      [...lane(arm).querySelectorAll<HTMLElement>('span')]
+        .filter((span) => span.textContent?.startsWith('Drop here') === true)
+        .filter((span) => span.getBoundingClientRect().width > 0)
+        .map((span) => span.textContent ?? '')
+    expect(dropHint('true')).toEqual([])
+    expect(dropHint('false')).toEqual([])
+
+    const cardT = cardOf(flow, 'step-t')
+    const restF = cardOf(flow, 'step-f').getBoundingClientRect()
+    const startCenter = centerOf(cardT)
+    const targetPoint = { x: restF.left + restF.width / 2, y: restF.top + 12 }
+    cardT.dispatchEvent(pointerEvent('pointerdown', startCenter.x, startCenter.y))
+    window.dispatchEvent(pointerEvent('pointermove', targetPoint.x, targetPoint.y))
+    await nextFrames(8)
+
+    const floating = document.querySelector<HTMLElement>('[data-drag-floating="true"]')
+    expect(floating).not.toBeNull()
+    const floatingLayer = Number(getComputedStyle(floating!).zIndex)
+    for (const arm of ['true', 'false'] as const) {
+      expect(getComputedStyle(lane(arm)).position).toBe('absolute')
+      expect(Number(getComputedStyle(lane(arm)).zIndex), arm).toBeGreaterThan(floatingLayer)
+    }
+    expect(dropHint('true')).toEqual(['Drop here · True branch is empty'])
+    expect(dropHint('false')).toEqual([])
+    const hint = [...lane('true').querySelectorAll<HTMLElement>('span')].find(
+      (span) => span.textContent === 'Drop here · True branch is empty',
+    )!
+    expect(hint.getBoundingClientRect().right).toBeLessThanOrEqual(
+      lane('true').getBoundingClientRect().right,
+    )
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    )
+    await nextFrames(14)
+    expect(flow.commands).toEqual([])
+    expect(dropHint('true')).toEqual([])
+    expect(getComputedStyle(lane('true')).zIndex).toBe('auto')
+  })
+
+  it('names what Start and End fold, and words missing outputs in full', async () => {
+    const full = await mountRealFlow(await inventoryTransferDoc({ stateful: true }), { width: 560 })
+    expect(cardOf(full, 'step_lookup_lot').getBoundingClientRect().width).toBeLessThan(300)
+    expect(shownTerminalPills(full, 'start')).toEqual(['6 inputs', '+2 more'])
+    expect(shownTerminalPills(full, 'end')).toEqual(['2 outputs missing'])
+    const end = full.container.querySelector<HTMLElement>('[data-flow-node="end"]')!
+    expect(end.getAttribute('aria-label')).toBe('End, 2 outputs missing, 2 outputs')
+    const badge = end.querySelector<HTMLElement>('[title="2 outputs missing"]')!
+    expect(badge.getBoundingClientRect().right).toBeLessThanOrEqual(
+      end.getBoundingClientRect().right,
+    )
+    full.dispose()
+
+    const one = await mountRealFlow(
+      await inventoryTransferDoc({
+        inputTypes: [
+          { name: 'BranchPlant', type: 'String', required: true },
+          { name: 'LotNumber', type: 'String' },
+        ],
+        outputs: [{ name: 'Status', source: 'RuleResult', type: 'String' }],
+      }),
+      { width: 560 },
+    )
+    // One folded pill is named; several are counted.
+    expect(shownTerminalPills(one, 'start')).toEqual(['2 inputs', '+1 required'])
+    expect(shownTerminalPills(one, 'end')).toEqual(['1 output missing'])
+    expect(one.container.querySelector('[data-flow-node="end"]')?.getAttribute('aria-label')).toBe(
+      'End, 1 output missing, 1 output',
+    )
+  })
 })

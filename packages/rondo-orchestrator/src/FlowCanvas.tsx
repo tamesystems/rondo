@@ -156,6 +156,8 @@ interface CanvasInteractionState {
       }
     | undefined
   focusDirtyDuringDrag?: boolean | undefined
+  /** The step whose press ended without a drag; pointer capture sends its click to the stage. */
+  capturedClick?: StepKey | undefined
   stageHostEl?: HTMLElement | undefined
   stageScrollEl?: HTMLElement | undefined
   canvasEl?: HTMLElement | undefined
@@ -435,7 +437,7 @@ function renderStepActionMenu(
         aria-haspopup="menu"
         aria-expanded={open !== undefined}
         mix={[
-          cardMiniBtn,
+          cardActionBtn,
           on('click', (ev) => {
             ev.stopPropagation()
             ctx.beginActionMenu?.(key)
@@ -449,7 +451,7 @@ function renderStepActionMenu(
           }),
         ]}
       >
-        Actions
+        ⋯
       </button>
       {open !== undefined ? (
         <div role="menu" aria-label={`Move to for ${step.name}`} mix={stageActionMenu}>
@@ -572,6 +574,7 @@ function renderStepBadges(
       {(step.retryCount ?? 0) > 0 ? (
         <StatusBadge tone="warning" icon="rotate" label={`Retry ×${step.retryCount}`} />
       ) : null}
+      {step.errorHandler ? renderHandlerBadge(step.errorHandler) : null}
       {renderTimingBadge(timing)}
       {isTraced && !timing ? <StatusBadge tone="success" icon="check" label="Traced" /> : null}
       {lineageRefs.length > 0 ? (
@@ -692,6 +695,7 @@ function renderAnalysisStrip(options: {
   readonly zoom: 85 | 100 | 115
   readonly search: RemixNode
   readonly onChangeZoom: (next: 85 | 100 | 115) => void
+  readonly onFitZoom: () => void
   readonly onSelectVariable?: ((variableName: string | undefined) => void) | undefined
   readonly onClearDryRunTrace?: (() => void) | undefined
 }): RemixNode {
@@ -777,6 +781,13 @@ function renderAnalysisStrip(options: {
           ]}
           onChange={(next) => onChangeZoom(Number(next) as 85 | 100 | 115)}
         />
+        <button
+          type="button"
+          title="Fit the flow to the canvas width"
+          mix={[cardMiniBtn, on('click', options.onFitZoom)]}
+        >
+          Fit
+        </button>
       </div>
     </div>
   )
@@ -895,26 +906,19 @@ interface CardPill {
   readonly tone?: Tone
 }
 
-/** Pills never truncate: those past the estimated lines fold into a `+N` pill that names them. */
-function renderFoldedPills(
-  pills: readonly CardPill[],
-  width: number,
-  lines = 1,
-  lead = 0,
-): RemixNode {
+/** A fold pill names the one pill it hides, or counts several. */
+const foldLabel = (hidden: readonly string[]): string =>
+  hidden.length === 1 ? `+${hidden[0]}` : `+${hidden.length} more`
+
+/** Shown pills never truncate: those past the estimated line fold into one pill that names them. */
+function renderFoldedPills(pills: readonly CardPill[], width: number, lead = 0): RemixNode {
   let used = lead
-  let line = 1
   let shown = 0
   for (const [index, pill] of pills.entries()) {
     const size = pill.label.length * 6.5 + (pill.tone ? 44 : 24)
-    const reserve = line === lines && index + 1 < pills.length ? 36 : 0
-    if (used > 0 && used + size + reserve > width) {
-      if (line < lines) {
-        line += 1
-        used = 0
-      } else if (shown > 0) {
-        break
-      }
+    const reserve = index + 1 < pills.length ? 70 : 0
+    if (shown > 0 && used + size + reserve > width) {
+      break
     }
     used += size
     shown += 1
@@ -936,23 +940,25 @@ function renderFoldedPills(
           data-pill-more="true"
           title={folded.join(', ')}
           aria-label={folded.join(', ')}
-          mix={[summaryPill, pillKeep]}
+          mix={[summaryPill, foldPill]}
         >
-          {`+${folded.length}`}
+          {foldLabel(folded)}
         </span>
       ) : null}
     </>
   )
 }
 
+const missingOutputsLabel = (missing: number): string => `${plural(missing, 'output')} missing`
+
 function renderTerminalPills(pills: readonly string[], missing: number, emptyLine: string) {
-  // A 220px stadium holds one pill beside the title, and the missing badge takes that place.
+  // A 220px stadium holds one pill beside the title, and the missing badge takes that whole place.
   const tight = missing > 0 ? 0 : 1
   return (
     <>
       {missing > 0 ? (
-        <span data-pill-no-clip="true" mix={pillKeep}>
-          <StatusBadge tone="danger" icon="alert" label={`${missing} missing`} />
+        <span mix={shrinkBadge}>
+          <StatusBadge tone="danger" icon="alert" label={missingOutputsLabel(missing)} />
         </span>
       ) : null}
       {pills.map((pill, idx) => (
@@ -971,12 +977,12 @@ function renderTerminalPills(pills: readonly string[], missing: number, emptyLin
       ))}
       {pills.length > 2 ? (
         <span mix={[summaryPill, noShrink, pillMoreNarrow]} aria-hidden="true">
-          {`+${pills.length - 2}`}
+          {foldLabel(pills.slice(2))}
         </span>
       ) : null}
-      {pills.length > tight ? (
+      {pills.length > tight && missing === 0 ? (
         <span mix={[summaryPill, noShrink, pillMoreTight]} aria-hidden="true">
-          {`+${pills.length - tight}`}
+          {foldLabel(pills.slice(tight))}
         </span>
       ) : null}
       {pills.length === 0 && missing === 0 ? <span mix={metaMuted}>{emptyLine}</span> : null}
@@ -994,7 +1000,7 @@ function renderTerminalNode(
   const pills = isStart ? startPills(doc) : endPills(doc)
   const missing = isStart ? 0 : buildEndOutputsTree(doc).missingCount
   const emptyLine = isStart ? 'Takes no inputs' : 'No outputs selected'
-  const all = [...(missing > 0 ? [`${missing} missing`] : []), ...pills]
+  const all = [...(missing > 0 ? [missingOutputsLabel(missing)] : []), ...pills]
   const label = [title, ...(all.length > 0 ? all : [emptyLine])].join(', ')
   const selected = ctx.selection.kind === kind
   const nodeRef: NodeRef = { kind }
@@ -1323,10 +1329,13 @@ function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { valu
   const nextOrderKey = scene.order.join('\u001f')
   if (orderKey.value !== nextOrderKey) {
     orderKey.value = nextOrderKey
-    for (const key of scene.order) {
+    // Only cards out of place move: detaching a pressed card makes the browser drop its click.
+    for (const [index, key] of scene.order.entries()) {
       const element = stage.elements.get(key)
       assert(element !== undefined, `Flow stage element must exist for ${key}`)
-      stage.list.appendChild(element)
+      if (stage.list.children[index] !== element) {
+        stage.list.insertBefore(element, stage.list.children[index] ?? null)
+      }
     }
   }
   for (const [key, box] of scene.boxes) {
@@ -1487,11 +1496,11 @@ function createFlowReflow() {
 
 const flagAttr = (on: boolean): 'true' | undefined => (on ? 'true' : undefined)
 
-function renderHandlerLine(handler: string): RemixNode {
-  const label = `Runs ${handler} on failure`
+/** The failure handler rides the badge row and takes the room the other badges leave. */
+function renderHandlerBadge(handler: string): RemixNode {
   return (
-    <span mix={handlerLine} title={label}>
-      <StatusBadge tone="warning" icon="alert" label={label} />
+    <span mix={shrinkBadge}>
+      <StatusBadge tone="warning" icon="alert" label={`Runs ${handler} on failure`} />
     </span>
   )
 }
@@ -1524,21 +1533,17 @@ function renderStageStepMetaRow(
       </span>
     )
   }
-  const chip = step.udoName ? Math.min(step.udoName.length * 7 + 12, CHIP_MAX) + 8 : 0
-  // Card padding and border take 26px. Without a failure handler, pills may use its line too.
-  const lines = step.errorHandler ? 1 : 2
+  // Card padding and border take 26px; the component name may use the whole line.
+  const chip = step.udoName ? Math.min(step.udoName.length * 7 + 12, width - 26) + 8 : 0
   return (
-    <>
-      <span mix={metaLine}>
-        {step.udoName ? (
-          <code mix={codeChip} title={step.udoName}>
-            {step.udoName}
-          </code>
-        ) : null}
-        {renderFoldedPills(stepCardPills(step, unmapped), width - 26, lines, chip)}
-      </span>
-      {step.errorHandler ? renderHandlerLine(step.errorHandler) : null}
-    </>
+    <span mix={metaLine}>
+      {step.udoName ? (
+        <code mix={codeChip} title={step.udoName}>
+          {step.udoName}
+        </code>
+      ) : null}
+      {renderFoldedPills(stepCardPills(step, unmapped), width - 26, chip)}
+    </span>
   )
 }
 
@@ -1549,7 +1554,7 @@ function renderStepCardText(step: OrchestrationStepNode): RemixNode {
         {step.name}
       </span>
       {step.description ? (
-        <span mix={stepDesc} title={step.description}>
+        <span data-step-desc="true" mix={stepDesc} title={step.description}>
           {step.description}
         </span>
       ) : null}
@@ -1789,9 +1794,12 @@ function syncSampleHeight(
   queueTask: (fn: () => void) => void,
 ) {
   const steps = [...nodesByKey.values()]
-  const hasDescription = steps.some((step) => Boolean(step.description))
+  // The longest descriptions decide whether the sample, and so every card, needs a second line.
+  const descriptions = [...new Set(steps.flatMap((step) => step.description || []))]
+    .toSorted((left, right) => right.length - left.length)
+    .slice(0, 3)
   const hasErrorHandler = steps.some((step) => Boolean(step.errorHandler))
-  const sampleKey = `${hasDescription ? 1 : 0}|${hasErrorHandler ? 1 : 0}|${Math.round(cardWidth)}`
+  const sampleKey = `${descriptions.join('\n')}|${hasErrorHandler ? 1 : 0}|${Math.round(cardWidth)}`
   if (ctx.ui.sampleEl && ctx.ui.sampleKey !== sampleKey && ctx.ui.dragSession === undefined) {
     queueTask(() => {
       if (ctx.ui.sampleEl && ctx.ui.dragSession === undefined) {
@@ -1799,8 +1807,21 @@ function syncSampleHeight(
       }
     })
   }
-  return { hasDescription, hasErrorHandler, sampleKey }
+  return { descriptions, hasErrorHandler, sampleKey }
 }
+
+const renderSampleDescription = (text: string): RemixNode => (
+  <span key={text} data-step-desc="true" mix={[stepDesc, sampleDescCell]}>
+    {text}
+  </span>
+)
+
+/** Shown beside an empty lane's pill while a card is dragged. */
+const renderLaneDropHint = (arm: 'true' | 'false'): RemixNode => (
+  <span mix={laneDropHint}>
+    {arm === 'true' ? 'Drop here · True branch is empty' : 'Drop here · False branch is empty'}
+  </span>
+)
 
 function renderFlowStage(
   doc: OrchestrationDocument,
@@ -1814,7 +1835,7 @@ function renderFlowStage(
   const scene = flowSceneOfLayout(layout, tree)
   const boxesByRef = new Map(layout.boxes.map((box) => [stageRefKey(box.ref), box]))
   const cardWidth = boxesByRef.get('start')?.width ?? 220
-  const { hasDescription, hasErrorHandler, sampleKey } = syncSampleHeight(
+  const { descriptions, hasErrorHandler, sampleKey } = syncSampleHeight(
     nodesByKey,
     cardWidth,
     ctx,
@@ -1837,16 +1858,17 @@ function renderFlowStage(
       <div mix={stepTopBar}>
         <div mix={stepBadgeGroup}>
           <StatusBadge tone="neutral" icon="list" label="Business function" />
+          {hasErrorHandler ? renderHandlerBadge('a handler') : null}
         </div>
         <div mix={cardInlineActions}>
-          <span mix={cardMiniBtn}>Actions</span>
+          <span mix={cardActionBtn}>⋯</span>
           <span mix={cardInspectBtn}>Open component</span>
         </div>
       </div>
       <ToggleButton variant="bare" tabIndex={-1} pressed={false} onToggle={() => undefined}>
         <span mix={stepCardBody}>
           <span mix={stepTitle}>Sample step title</span>
-          {hasDescription ? <span mix={stepDesc}>Sample description</span> : null}
+          {descriptions.map(renderSampleDescription)}
         </span>
       </ToggleButton>
       <div mix={stepMetaRow}>
@@ -1856,7 +1878,6 @@ function renderFlowStage(
             Math.max(0, cardWidth - 26),
           )}
         </span>
-        {hasErrorHandler ? renderHandlerLine('a handler') : null}
       </div>
     </div>
   )
@@ -1919,6 +1940,7 @@ function renderFlowStage(
               >
                 {labelText}
               </span>
+              {renderLaneDropHint(arm)}
             </span>
           )
         })}
@@ -2220,7 +2242,10 @@ function createCanvasStepContext(options: {
               dispatch({ ticket: dragTicket, action: { kind: 'move', key: stepKey, to: move } })
             },
             onCancel: () => endStepDrag(ui, reflow, onRender, 'cancel'),
-            onEnd: () => endStepDrag(ui, reflow, onRender, 'end'),
+            onEnd: () => {
+              ui.capturedClick = previewed ? undefined : stepKey
+              endStepDrag(ui, reflow, onRender, 'end')
+            },
           })
           ui.dragSession = {
             docKey,
@@ -2714,6 +2739,22 @@ function syncDragSessionForRender(
   }
 }
 
+/** Pointer capture sends the click of a press on a card to the stage; the stage selects that card. */
+function capturedClickHandlers(ui: CanvasInteractionState, ctx: StepRenderContext) {
+  return [
+    on<HTMLDivElement, 'pointerdown'>('pointerdown', () => {
+      ui.capturedClick = undefined
+    }),
+    on<HTMLDivElement, 'click'>('click', (event) => {
+      const key = ui.capturedClick
+      ui.capturedClick = undefined
+      if (key !== undefined && event.target === event.currentTarget) {
+        ctx.select(selectCanvasStep(key))
+      }
+    }),
+  ]
+}
+
 const stageZoomStyle = (zoom: 85 | 100 | 115) =>
   zoom === 100 ? undefined : { transform: `scale(${zoom / 100})` }
 
@@ -2813,6 +2854,11 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
               ui.zoom = next
               onRender()
             },
+            // The stage pads 10px each side; a flow wider than that needs the smallest zoom.
+            onFitZoom: () => {
+              ui.zoom = layout.size.width <= stageWidth - 20 ? 100 : 85
+              onRender()
+            },
             onSelectVariable,
             onClearDryRunTrace,
           })}
@@ -2841,6 +2887,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
               measure()
               observeResize(node, signal, measure)
             }),
+            ...capturedClickHandlers(ui, ctx),
           ]}
         >
           <div
@@ -2877,8 +2924,9 @@ const analysisStrip = css({
   flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: '8px',
-  padding: '5px 10px',
+  gap: '2px 8px',
+  minHeight: '26px',
+  padding: '0 10px',
   background: color.surfaceSubtle,
 })
 const analysisRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
@@ -2958,23 +3006,28 @@ const canvasStage = css({
   overflowX: 'auto',
 })
 const truncate = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } as const
-const CHIP_MAX = 120
 const pillKeep = css({ display: 'inline-flex', flex: '0 0 auto' })
-const metaLine = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  gap: '4px 8px',
-  minWidth: 0,
-})
-const handlerLine = css({
+const metaLine = css({ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 })
+// Takes only the room its neighbours leave, so they keep their full labels.
+const shrinkBadge = css({
+  flex: '1 1 0',
+  maxWidth: 'max-content',
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
   justifyItems: 'start',
   minWidth: 0,
   '& > span': { minWidth: 0 },
+  '& svg': { flexShrink: 0 },
 })
 const noShrink = css({ flex: '0 0 auto' })
+// Applied after summaryPill: a fold pill gives way with an ellipsis instead of pushing off the card.
+const foldPill = css({
+  display: 'block',
+  flex: '0 1 auto',
+  ...truncate,
+  minWidth: '3.6em',
+  lineHeight: '20px',
+})
 const pillHideNarrow = css({ '@container (max-width: 480px)': { display: 'none' } })
 const pillHideTight = css({ '@container (max-width: 300px)': { display: 'none' } })
 const pillMoreNarrow = css({
@@ -3063,7 +3116,6 @@ const edgeWrap = css({
 })
 const stepTopBar = css({
   display: 'flex',
-  flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '6px',
@@ -3085,19 +3137,38 @@ const cardInlineActions = css({
 })
 const cardInspectBtn = css({
   appearance: 'none',
-  padding: '2px 7px',
-  borderRadius: '5px',
-  border: `1px solid ${color.border}`,
-  background: color.surfaceSubtle,
-  color: color.textSecondary,
-  fontSize: typeScale.xxs,
+  padding: '2px 4px',
+  borderRadius: '4px',
+  border: 'none',
+  background: 'transparent',
+  color: color.brand,
+  fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
   fontFamily: 'inherit',
-  '&:hover': { borderColor: color.brand, color: color.brand, background: color.brandTint },
+  '&:hover': { color: color.brandHover, textDecoration: 'underline' },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
   '@container (max-width: 300px)': { display: 'none' },
+})
+const cardActionBtn = css({
+  appearance: 'none',
+  order: 1,
+  width: '24px',
+  height: '24px',
+  padding: 0,
+  borderRadius: '6px',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  fontSize: typeScale.sm,
+  fontWeight: 700,
+  lineHeight: 1,
+  textAlign: 'center',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover, &[aria-expanded="true"]': { background: color.brandTint, color: color.brand },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const cardMiniBtn = css({
   appearance: 'none',
@@ -3188,7 +3259,7 @@ const stepCard = css({
   gridTemplateColumns: 'minmax(0, 1fr)',
   alignContent: 'start',
   gap: '5px',
-  padding: '10px 12px',
+  padding: '8px 12px',
   borderRadius: '8px',
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
@@ -3207,7 +3278,12 @@ const stepCard = css({
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
 const stepCardSelected = css({ borderColor: color.brand })
-const stepCardSearchMatch = css({ borderColor: color.brand, borderStyle: 'dashed' })
+// The second border pixel comes out of the padding, so a match never shifts the card's content.
+const stepCardSearchMatch = css({
+  border: `2px solid ${color.brand}`,
+  padding: '7px 11px',
+  background: color.brandTint,
+})
 const stepCardTraced = css({ borderColor: color.success, boxShadow: `0 0 0 1px ${color.success}` })
 const stepCardPaused = css({
   borderColor: color.brand,
@@ -3223,16 +3299,21 @@ const stepTitle = css({
   color: color.text,
 })
 const stepDesc = css({
-  ...truncate,
+  display: '-webkit-box',
+  WebkitBoxOrient: 'vertical',
+  WebkitLineClamp: 2,
+  overflow: 'hidden',
+  overflowWrap: 'anywhere',
   fontSize: typeScale.xs,
   color: color.textSecondary,
   lineHeight: 1.35,
 })
+const sampleDescCell = css({ gridArea: '2 / 1' })
 const stepMetaRow = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '4px' })
 const codeChip = css({
   ...truncate,
   flex: '0 1 auto',
-  maxWidth: `${CHIP_MAX}px`,
+  whiteSpace: 'nowrap',
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
   padding: '1px 6px',
@@ -3268,6 +3349,14 @@ const branchPill = css({
     opacity: 0.8,
   },
 })
+const laneDropHint = css({
+  display: 'none',
+  ...truncate,
+  marginLeft: '6px',
+  color: color.textSecondary,
+  whiteSpace: 'nowrap',
+  '[data-flow-dragging="true"] [data-lane-empty] + &': { display: 'block' },
+})
 const stageContent = css({
   display: 'grid',
   justifyItems: 'center',
@@ -3282,14 +3371,19 @@ const stageWorld = css({
     visibility: 'hidden',
     pointerEvents: 'none',
   },
+  // The floating drag card must not hide which lane it is over.
+  '&[data-flow-dragging="true"] [data-lane-label]': { zIndex: zIndex.popover + 1 },
 })
+const shown = { opacity: 1, maxWidth: 'none' } as const
 const stageCardLayout = css({
   '& div': { flexWrap: 'nowrap', minWidth: 0, overflow: 'hidden' },
   '& span, & code': { whiteSpace: 'nowrap' },
-  '& [data-reveal-on-active]': { opacity: 0 },
-  '&:hover [data-reveal-on-active], &:focus-within [data-reveal-on-active]': { opacity: 1 },
-  '&[data-selected] [data-reveal-on-active]': { opacity: 1 },
-  '@media (hover: none)': { '& [data-reveal-on-active]': { opacity: 1 } },
+  '& [data-step-desc]': { whiteSpace: 'normal' },
+  // A hidden control holds no room, so the badges beside it keep their full labels until it shows.
+  '& [data-reveal-on-active]': { opacity: 0, maxWidth: 0, overflow: 'hidden' },
+  '&:hover [data-reveal-on-active], &:focus-within [data-reveal-on-active]': shown,
+  '&[data-selected] [data-reveal-on-active]': shown,
+  '@media (hover: none)': { '& [data-reveal-on-active]': shown },
 })
 const emptyFlow = css({
   display: 'flex',
