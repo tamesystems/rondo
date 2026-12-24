@@ -139,7 +139,7 @@ function renderToc(toc: readonly TocHeading[], onNavigate: (href: string) => voi
           <strong mix={tryTitle}>Try it in your browser</strong>
           <p mix={tryCopy}>{SANDBOX_COPY}</p>
           <Button size="sm" variant="primary" onPress={() => onNavigate(STUDIO_IMPACT_HREF)}>
-            Open the sample Orchestration
+            Open the sample
           </Button>
         </div>
       </div>
@@ -479,8 +479,10 @@ const tocSticky = css({
   position: 'sticky',
   top: '72px',
   maxHeight: 'calc(100vh - 96px)',
+  overflowX: 'hidden',
   overflowY: 'auto',
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '18px',
 })
 
@@ -523,7 +525,7 @@ const tocLinkNested = css({
 })
 
 const tryCard = css({
-  padding: '14px',
+  padding: '16px',
   display: 'grid',
   gap: '8px',
   background: color.surfaceSubtle,

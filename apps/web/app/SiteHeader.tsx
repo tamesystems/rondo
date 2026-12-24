@@ -122,7 +122,7 @@ export function SiteHeader(handle: Handle<SiteHeaderProps>) {
               <Icon name={isDark ? 'sun' : 'moon'} size={14} />
             </button>
             {!inStudio ? (
-              <span mix={ctaWrap}>
+              <span mix={[ctaWrap, isDark ? undefined : ctaOutlined]}>
                 <Button size="sm" variant="primary" onPress={() => onNavigate(STUDIO_IMPACT_HREF)}>
                   <Icon name="play" size={13} />
                   Open the sample Orchestration
@@ -159,6 +159,8 @@ const redwoodStripe = css({
   background: `linear-gradient(90deg, ${tokens['palette.brand.120']} 0%, ${tokens['palette.brand.90']} 42%, ${color.headerAccent} 78%, ${tokens['palette.danger.100']} 100%)`,
 })
 
+const PHONE = '@media (max-width: 720px)'
+
 const bar = css({
   ...pageBounds,
   padding: '10px 24px',
@@ -167,7 +169,7 @@ const bar = css({
   justifyContent: 'space-between',
   gap: '12px 24px',
   flexWrap: 'wrap',
-  '@media (max-width: 720px)': {
+  [PHONE]: {
     padding: '10px 16px',
     gap: '8px 12px',
   },
@@ -220,7 +222,11 @@ const navList = css({
 })
 
 const navLink = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
   padding: '6px 11px',
+  [PHONE]: { minWidth: '44px', minHeight: '44px' },
   '@media (max-width: 480px)': { paddingInline: '7px' },
   borderRadius: '6px',
   fontSize: typeScale.sm,
@@ -281,6 +287,7 @@ const themeBtn = css({
   alignItems: 'center',
   justifyContent: 'center',
   cursor: 'pointer',
+  [PHONE]: { width: '44px', height: '44px' },
   transition: 'background-color 120ms ease, border-color 120ms ease',
   '&:hover': {
     background: darkTokens['core.neutral.secondary1'],
@@ -292,6 +299,10 @@ const themeBtn = css({
 const ctaWrap = css({
   '@media (max-width: 900px)': { display: 'none' },
 })
+
+// Light mode's action colour matches the header, so the button needs an edge to read as one.
+// Each css() class has its own cascade layer, so only `!important` overrides what the button sets.
+const ctaOutlined = css({ '& > button': { borderColor: `${color.headerMuted} !important` } })
 
 const hideOnNarrow = css({
   '@media (max-width: 520px)': { display: 'none' },

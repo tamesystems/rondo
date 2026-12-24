@@ -316,15 +316,15 @@ Feature: Plant-Floor Production Completion and Checkweigher Quality Verification
 ## Workflow 7: Supply Chain Exception Sync — Work Order Delay to Sales Order & Credit Triage
 
 - **Reference Persona:** Consumer-products or industrial manufacturer synchronizing Work Order completion slips with Sales Order promise dates and credit holds under an Alert-Analyze-Act pattern.
-- **Target Operational Outcome:** When material shortages shift a manufacturing work order's completion date (`F4801`), linked sales order promise dates (`F4211`) lag behind until someone notifies Customer Service. Linking Watchlist exception dashboards directly to Orchestrator actions synchronizes procurement, manufacturing, credit holds (`P42070`), and CSR communication in real time.
+- **Target Operational Outcome:** When material shortages shift a manufacturing work order's completion date (`F4801`), linked sales order promise dates (`F4211`) lag behind until someone notifies Customer Service. Linking Watchlist exception queues directly to Orchestrator actions synchronizes procurement, manufacturing, credit holds (`P42070`), and CSR communication in real time.
 - **JDE Footprint:** `P48013` / `F4801` (Work Orders), `P4210` / `P42070` / `F4201` / `F4211` (Sales Orders & Held Orders), `F03B11` (Customer AR Aging).
 - **Rondo Templates (Already Shipped):**
-  - `triage-dashboard` (*Operations Triage Dashboard*) & `ux-one-workspace` (*UX One Alert-Analyze-Act*) in [`templates.ts`](../apps/studio/app/stacks/templates.ts)
+  - `triage-dashboard` (*Operations Triage Workbench*) & `ux-one-workspace` (*UX One Alert-Analyze-Act*) in [`templates.ts`](../apps/studio/app/stacks/templates.ts)
 
 ```gherkin
 Feature: Operations Exception Triage and Credit/Schedule Hold Resolution
   As a Customer Service Lead or Credit Analyst
-  I want a Watchlist-driven triage dashboard showing held orders, live AR exposure,
+  I want a Watchlist-driven triage workbench showing held orders, live AR exposure,
   and one-click hold release or customer-service escalation
   So that delayed orders are resolved proactively before shipment dates slip.
 

@@ -1,6 +1,8 @@
 import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
-import { page } from 'vite-plus/test/browser'
+import { cdp, page } from 'vite-plus/test/browser'
+
+import { color } from '@tamesystems/rondo-ui'
 
 import { RondoWebApp } from './App.tsx'
 import { DocsPage } from './DocsPage.tsx'
@@ -31,6 +33,25 @@ function isShown(el: Element): boolean {
   return el.getClientRects().length > 0
 }
 
+/** The colour the browser resolves for a CSS value inside `scope`, as computed styles spell it. */
+function resolved(scope: Element, value: string): string {
+  const probe = document.createElement('span')
+  probe.style.color = value
+  scope.append(probe)
+  const found = getComputedStyle(probe).color
+  probe.remove()
+  return found
+}
+
+/** The node on the hero map's wide canvas that carries `name`. */
+function mapNode(stage: Element, name: string): HTMLElement {
+  const found = [...stage.children].find((el) => el.querySelector('strong')?.textContent === name)
+  if (!(found instanceof HTMLElement)) {
+    throw new Error(`the hero map must draw ${name}`)
+  }
+  return found
+}
+
 /** The hero map's wide canvas, its fixed-size stage and the stacked map that replaces them. */
 function heroMap(host: HTMLElement) {
   const picture = must<HTMLElement>(host, '[role="img"][aria-label^="Rondo map"]')
@@ -47,6 +68,7 @@ describe('public site layout', () => {
   afterEach(() => {
     document.body.innerHTML = ''
     document.body.style.margin = ''
+    localStorage.clear()
   })
 
   it('keeps the hero value on one line and the impact question above the fold at 1440px', async () => {
@@ -143,6 +165,203 @@ describe('public site layout', () => {
       history.replaceState(null, '', here)
     }
   }, 30_000)
+
+  it('keeps the Writes badge clear of the connector under it and fills only the safe next step', async () => {
+    await page.viewport(1440, 900)
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const post = mapNode(heroMap(host).stage, 'Post the transfer')
+    const badge = post.lastElementChild
+    // The Post → Alert connector leaves the middle of the step's bottom edge.
+    const step = post.getBoundingClientRect()
+    expect(badge?.getBoundingClientRect().left).toBeGreaterThan(step.left + step.width / 2 + 4)
+    expect(badge?.getBoundingClientRect().right).toBeLessThanOrEqual(step.right)
+    expect(badge?.textContent).toBe('Writes')
+
+    const proof = must<HTMLElement>(host, '[role="img"][aria-label^="JD Edwards replied"]')
+    const chip = (label: string): CSSStyleDeclaration => {
+      const found = [...proof.querySelectorAll('span')].find((el) => el.textContent === label)
+      if (found === undefined) {
+        throw new Error(`the verdict must offer ${label}`)
+      }
+      return getComputedStyle(found)
+    }
+    const check = chip('Check P4113 in JD Edwards')
+    const mark = chip('Mark as posted')
+    expect(check.backgroundColor).toBe(resolved(proof, color.action))
+    expect(check.color).toBe(resolved(proof, color.actionText))
+    expect(mark.backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    expect(mark.borderTopWidth).toBe('1px')
+    expect(mark.color).toBe(resolved(proof, color.text))
+    root.dispose()
+  })
+
+  it('rounds every homepage card to the 8px card radius', async () => {
+    await page.viewport(1440, 900)
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const proof = must<HTMLElement>(host, '[role="img"][aria-label^="JD Edwards replied"]')
+    const factTile = [...host.querySelectorAll('section li')].find((el) =>
+      el.textContent.startsWith('Sign-in'),
+    )
+    const cards = [
+      heroMap(host).picture,
+      must(host, '[role="img"][aria-label^="The same Orchestration in three environments"]'),
+      must(host, '[role="img"][aria-label^="A one-step diff"] > div'),
+      proof.children[0],
+      proof.children[1],
+      must(host, '[role="img"][aria-label^="Lot transfers waiting"]'),
+      must(host, '[role="img"][aria-label^="Lot transfer on a rugged handheld"]'),
+      must(host, '[role="img"][aria-label^="Ignition HMI"]'),
+      [...heroMap(host).stage.children].find((el) => el.textContent === QUESTION),
+      factTile,
+    ]
+    for (const card of cards) {
+      if (card === undefined) {
+        throw new Error('every homepage card must render')
+      }
+      const style = getComputedStyle(card)
+      expect(style.borderTopLeftRadius, card.textContent.slice(0, 40)).toBe('8px')
+      expect(style.borderBottomRightRadius, card.textContent.slice(0, 40)).toBe('8px')
+    }
+    root.dispose()
+  })
+
+  it('tells the changed, affected and untraceable nodes apart in forced colours', async () => {
+    await page.viewport(1440, 900)
+    const session = cdp()
+    await session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'forced-colors', value: 'active' }],
+    })
+    try {
+      expect(matchMedia('(forced-colors: active)').matches).toBe(true)
+      const { host, root } = mount(<RondoWebApp initialHref="/" />)
+      const { stage } = heroMap(host)
+      const highlight = resolved(stage, 'Highlight')
+      const canvasText = resolved(stage, 'CanvasText')
+      expect(highlight).not.toBe(canvasText)
+
+      const changed = getComputedStyle(mapNode(stage, 'Enough quantity?'))
+      expect(changed.outlineStyle).toBe('solid')
+      expect(changed.outlineColor).toBe(highlight)
+      const calm = getComputedStyle(mapNode(stage, 'Check the lot'))
+      expect(calm.borderTopWidth).toBe('1px')
+      expect(calm.borderTopStyle).toBe('solid')
+      expect(calm.outlineStyle).toBe('none')
+      // An affected node keeps its alert icon and gains a heavier border, since its tint is gone.
+      for (const name of ['Post the transfer', 'P4113', 'Lot transfer']) {
+        const affected = getComputedStyle(mapNode(stage, name))
+        expect(affected.borderTopWidth, name).toBe('2px')
+        expect(affected.borderTopStyle, name).toBe('solid')
+      }
+      const unknown = getComputedStyle(mapNode(stage, 'P4113 business functions'))
+      expect(unknown.borderTopStyle).toBe('dashed')
+      expect(unknown.borderTopWidth).toBe('1px')
+
+      // Edges and the question drop their palette colours for ones the user's theme guarantees.
+      const edges = [...stage.querySelectorAll(':scope > svg > path')]
+      expect(edges).toHaveLength(3)
+      for (const edge of edges) {
+        expect(getComputedStyle(edge).stroke).toBe(canvasText)
+      }
+      const question = [...stage.children].find((el) => el.textContent === QUESTION)
+      if (question === undefined) {
+        throw new Error('the hero map must ask its question')
+      }
+      expect(getComputedStyle(question).borderTopStyle).toBe('solid')
+      expect(getComputedStyle(question).borderTopColor).toBe(highlight)
+      root.dispose()
+    } finally {
+      await session.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'forced-colors', value: 'none' }],
+      })
+    }
+  })
+
+  it('gives phone header links and the theme switch 44px targets on one row', async () => {
+    document.body.style.margin = '0'
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const header = must<HTMLElement>(host, 'header')
+    const targets = [
+      ...header.querySelectorAll<HTMLElement>('nav a'),
+      must<HTMLElement>(header, 'button[aria-pressed]'),
+    ]
+    expect(targets.map((el) => el.textContent.trim())).toEqual(['Overview', 'Docs', 'Studio', ''])
+    for (const width of [390, 720]) {
+      await page.viewport(width, 844)
+      const rects = targets.map((el) => el.getBoundingClientRect())
+      for (const [index, rect] of rects.entries()) {
+        expect(rect.height, `${width}px target ${index}`).toBeGreaterThanOrEqual(44)
+        expect(rect.width, `${width}px target ${index}`).toBeGreaterThanOrEqual(44)
+      }
+      // One header row: every target shares a centre line, and nothing spills sideways.
+      const centres = rects.map((rect) => Math.round(rect.top + rect.height / 2))
+      expect(Math.max(...centres) - Math.min(...centres), `${width}px`).toBeLessThanOrEqual(1)
+      expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth)
+    }
+    // The theme switch is a 44px square on a phone and stays compact beside a pointer.
+    const themeSwitch = targets[3]?.getBoundingClientRect()
+    expect(themeSwitch?.width).toBe(44)
+    expect(themeSwitch?.height).toBe(44)
+    await page.viewport(1440, 900)
+    expect(targets[3]?.getBoundingClientRect().height).toBe(30)
+    root.dispose()
+  })
+
+  it('outlines the header call to action on the dark header in light mode', async () => {
+    await page.viewport(1440, 900)
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const header = must<HTMLElement>(host, 'header')
+    const cta = (): CSSStyleDeclaration => {
+      const found = [...header.querySelectorAll('button')].find(
+        (el) => el.textContent.trim() === 'Open the sample Orchestration',
+      )
+      if (found === undefined) {
+        throw new Error('the header must offer the sample')
+      }
+      return getComputedStyle(found)
+    }
+    const muted = resolved(header, color.headerMuted)
+    expect(must(host, '[data-theme]').getAttribute('data-theme')).toBe('light')
+    expect(cta().borderTopWidth).toBe('1px')
+    expect(cta().borderTopStyle).toBe('solid')
+    expect(cta().borderTopColor).toBe(muted)
+    expect(cta().borderBottomColor).toBe(muted)
+    // The border is a real edge: it differs from the header it sits on.
+    expect(muted).not.toBe(getComputedStyle(header).backgroundColor)
+
+    // In dark mode the teal button already stands out, so it keeps its own edge.
+    must<HTMLButtonElement>(header, 'button[aria-pressed]').click()
+    root.flush()
+    expect(must(host, '[data-theme]').getAttribute('data-theme')).toBe('dark')
+    await vi.waitFor(() => expect(cta().borderTopColor).not.toBe(muted))
+    root.dispose()
+  })
+
+  it('fits the docs rail call to action inside the rail at 1440px', async () => {
+    await page.viewport(1440, 900)
+    const { host, root } = mount(<RondoWebApp initialHref="/docs" />)
+    await vi.waitFor(() => expect(host.querySelector('article h1')).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    const rail = must<HTMLElement>(host, '[aria-label="On this page"]')
+    const scroller = must<HTMLElement>(rail, ':scope > div')
+    const button = must<HTMLButtonElement>(rail, 'button')
+    const tryCard = button.parentElement
+    if (tryCard === null) {
+      throw new Error('the rail button must sit in its card')
+    }
+    expect(tryCard.textContent).toContain('Try it in your browser')
+    // Nothing in the rail is wider than the rail, so it never grows a sideways scrollbar.
+    expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth)
+    expect(getComputedStyle(scroller).overflowX).toBe('hidden')
+    const railBox = rail.getBoundingClientRect()
+    const cardBox = tryCard.getBoundingClientRect()
+    expect(cardBox.right).toBeLessThanOrEqual(railBox.right)
+    expect(cardBox.width).toBeGreaterThan(railBox.width - 1)
+    expect(getComputedStyle(tryCard).padding).toBe('16px')
+    expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(cardBox.right - 16)
+    expect(button.textContent.trim()).toBe('Open the sample')
+    root.dispose()
+  })
 
   it('caps documentation prose near 72 characters a line', async () => {
     await page.viewport(1440, 900)

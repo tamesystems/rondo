@@ -62,12 +62,12 @@ const STEPS: readonly MapNode[] = [
 ]
 
 const OBJECTS: readonly MapNode[] = [
-  { id: 'f41021', x: 720, y: 48, kind: 'Table · read', name: 'F41021', state: 'calm' },
+  { id: 'f41021', x: 720, y: 48, kind: 'Table · reads', name: 'F41021', state: 'calm' },
   {
     id: 'p4113',
     x: 720,
     y: 268,
-    kind: 'Form · Found in metadata',
+    kind: 'Form · writes',
     name: 'P4113',
     state: 'affected',
   },
@@ -75,7 +75,7 @@ const OBJECTS: readonly MapNode[] = [
     id: 'f4111',
     x: 720,
     y: 352,
-    kind: 'Table · Inferred from text',
+    kind: 'Table · writes',
     name: 'F4111',
     state: 'affected',
   },
@@ -84,7 +84,7 @@ const OBJECTS: readonly MapNode[] = [
     x: 720,
     y: 436,
     kind: 'Trail stops here',
-    name: 'C business function',
+    name: 'P4113 business functions',
     state: 'unknown',
   },
 ]
@@ -104,7 +104,7 @@ const CATALOG: readonly string[] = [
   'ORCH_PickConfirm',
   'ORCH_ShipConfirm',
   'ORCH_SupplierSync',
-  'ORCH_WorkOrderComplete',
+  'ORCH_WorkOrderCompletion',
   'ORCH_WorkOrderIssue',
 ]
 
@@ -142,7 +142,7 @@ function renderNode(node: MapNode, width?: number): RemixNode {
       ) : null}
       {node.mutates === true ? (
         <span mix={nodeBadge}>
-          <StatusBadge tone="warning" icon="alert" label="Changes JD Edwards data" />
+          <StatusBadge tone="warning" icon="alert" label="Writes" />
         </span>
       ) : null}
     </div>
@@ -281,7 +281,7 @@ const ENVIRONMENTS: readonly {
     name: 'PD',
     cells: [
       { step: 'Lot check', changed: '4 Sep · KLEE', state: 'same' },
-      { step: 'Rule', changed: '3 Mar · JDOE', state: 'older' },
+      { step: 'Rule', changed: '3 Mar · JDOE · older', state: 'older' },
       { step: 'Transfer', changed: '4 Sep · KLEE', state: 'same' },
       { step: 'Alert', changed: 'Missing', state: 'missing' },
     ],
@@ -352,15 +352,14 @@ export function renderProofPicture(): RemixNode {
       <div mix={replyCard}>
         <span mix={replyLine}>HTTP/1.1 200 OK</span>
         <span mix={replyLine}>{'"jde__status": "SUCCESS",'}</span>
-        <span mix={replyLine}>{'"document": "",'}</span>
-        <span mix={replyLine}>{'"rowsWritten": 0'}</span>
+        <span mix={replyLine}>{'"jde__serverExecutionSeconds": 0.41'}</span>
       </div>
       <div mix={verdictCard}>
         <StatusBadge tone="warning" icon="alert" label="Unconfirmed" />
         <strong mix={verdictTitle}>No document number</strong>
         <span mix={verdictMeta}>Lot 0048213 · 240 EA · held for you</span>
         <span mix={windowTitle} style={{ flexWrap: 'wrap' }}>
-          <span mix={chip}>Check P4113 in JD Edwards</span>
+          <span mix={[chip, chipFilled]}>Check P4113 in JD Edwards</span>
           <span mix={chip}>Mark as posted</span>
         </span>
       </div>
@@ -463,10 +462,12 @@ export function renderHmiPicture(): RemixNode {
   )
 }
 
+const FORCED_COLORS = '@media (forced-colors: active)'
+
 const windowFrame = css({
   background: color.surface,
   border: `1px solid ${color.border}`,
-  borderRadius: '12px',
+  borderRadius: density.radiusCard,
   boxShadow: elevation.lg,
   overflow: 'hidden',
 })
@@ -534,7 +535,11 @@ const mapStage = css({
   [STACK]: { zoom: 0.86 },
 })
 
-const edgeLayer = css({ position: 'absolute', inset: 0 })
+const edgeLayer = css({
+  position: 'absolute',
+  inset: 0,
+  [FORCED_COLORS]: { '& path': { stroke: 'CanvasText' } },
+})
 
 const stepGroup = css({
   position: 'absolute',
@@ -544,7 +549,7 @@ const stepGroup = css({
   height: '434px',
   boxSizing: 'border-box',
   border: `1px dashed ${color.borderStrong}`,
-  borderRadius: '12px',
+  borderRadius: density.radiusCard,
 })
 
 // Declared and used before the state styles so their tint wins.
@@ -571,12 +576,18 @@ const phoneNode = css({
   padding: '12px 16px',
 })
 
-const nodeAffected = css({ borderColor: color.warning, background: color.warningTint })
+// Forced colours drop every tint, so each state also differs by line: heavy, highlighted or dashed.
+const nodeAffected = css({
+  borderColor: color.warning,
+  background: color.warningTint,
+  [FORCED_COLORS]: { borderWidth: '2px' },
+})
 
 const nodeChanged = css({
   borderColor: color.action,
   outline: `2px solid ${color.action}`,
   boxShadow: elevation.md,
+  [FORCED_COLORS]: { outlineColor: 'Highlight' },
 })
 
 const nodeUnknown = css({ borderStyle: 'dashed', background: color.page })
@@ -598,7 +609,7 @@ const nodeBadge = css({ position: 'absolute', right: '12px', bottom: '-14px', di
 const question = css({
   boxSizing: 'border-box',
   padding: '14px 20px',
-  borderRadius: '10px',
+  borderRadius: density.radiusCard,
   background: color.action,
   color: color.actionText,
   fontSize: tokens['font.size.heading.xs'],
@@ -606,6 +617,7 @@ const question = css({
   lineHeight: 1.25,
   boxShadow: elevation.lg,
   [PHONE]: { padding: '12px 16px', fontSize: tokens['font.size.body.lg'] },
+  [FORCED_COLORS]: { border: '2px solid Highlight' },
 })
 
 const questionPinned = css({
@@ -649,7 +661,7 @@ const environmentGrid = css({
   gridTemplateColumns: 'auto repeat(3, minmax(0, 1fr))',
   gap: '12px 16px',
   padding: '24px',
-  borderRadius: '12px',
+  borderRadius: density.radiusCard,
   background: color.surface,
   border: `1px solid ${color.border}`,
   [PHONE]: { padding: '12px 8px', gap: '8px' },
@@ -719,7 +731,7 @@ const replyCard = css({
   display: 'grid',
   gap: '12px',
   padding: '32px 32px 56px',
-  borderRadius: '12px',
+  borderRadius: density.radiusCard,
   background: color.headerBg,
   color: color.headerText,
   border: `1px solid ${color.headerBorder}`,
@@ -735,17 +747,18 @@ const replyLine = css({
 
 const verdictCard = css({
   gridColumn: '4 / 13',
-  gridRow: 1,
-  marginTop: '184px',
+  // Overlaps the reply card's bottom padding, however many lines the reply runs to.
+  gridRow: 2,
+  marginTop: '-48px',
   display: 'grid',
   justifyItems: 'start',
   gap: '8px',
   padding: '24px',
-  borderRadius: '12px',
+  borderRadius: density.radiusCard,
   background: color.surface,
   border: `2px solid ${color.warning}`,
   boxShadow: elevation.lg,
-  [PHONE]: { gridColumn: '2 / 13', marginTop: '152px', padding: '16px' },
+  [PHONE]: { gridColumn: '2 / 13', marginTop: '-40px', padding: '16px' },
 })
 
 const verdictTitle = css({
@@ -768,12 +781,18 @@ const chip = css({
   whiteSpace: 'nowrap',
 })
 
+const chipFilled = css({
+  background: color.action,
+  borderColor: color.action,
+  color: color.actionText,
+})
+
 const tile = css({
   position: 'relative',
   height: '400px',
   boxSizing: 'border-box',
   overflow: 'hidden',
-  borderRadius: '12px',
+  borderRadius: density.radiusCard,
   background: color.neutralTint,
   [PHONE]: { height: '340px' },
 })

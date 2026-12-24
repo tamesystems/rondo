@@ -3,6 +3,7 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 import {
   Button,
   color,
+  density,
   Icon,
   pageBounds,
   RondoMark,
@@ -57,7 +58,7 @@ const COMPARE: readonly Fact[] = [
 const AUTHOR: readonly Fact[] = [
   {
     title: 'Lossless edits',
-    detail: 'All 19 families round-trip in the Tools 9.2.26.2 wire format',
+    detail: 'All 19 families round-trip unchanged on Tools 9.2.26.2',
   },
   {
     title: 'Semantic Git diffs',
@@ -95,13 +96,18 @@ const HMI: readonly Fact[] = [
     detail: 'Stations checkpoint locally, decoupled from JD Edwards',
   },
   { title: 'OPC-UA tag-quality gates', detail: 'A tag that is not Good blocks the write' },
+  { title: 'Gateway station locks', detail: 'One station posts at a time' },
+  {
+    title: 'Post-commit PLC handshake',
+    detail: 'The PLC hears back only after JD Edwards confirms',
+  },
 ]
 
 const INHERITED: readonly Fact[] = [
   { title: 'Sign-in', detail: 'The users and roles you have' },
   { title: 'Security', detail: 'F00950 and F00950W still decide' },
-  { title: 'Promotion', detail: 'OMW Web (P98220W, P98220U), DV → PY → PD' },
-  { title: 'Hosting', detail: 'Mode B: one immutable Classic Page .zip' },
+  { title: 'Promotion', detail: 'OMW Web (P98220W) and P98220U, DV → PY → PD' },
+  { title: 'Hosting', detail: 'One immutable Classic Page .zip' },
 ]
 
 const BUILT_IN: readonly Fact[] = [
@@ -486,7 +492,7 @@ const factTile = css({
   gap: '2px',
   alignContent: 'start',
   padding: '16px 20px',
-  borderRadius: '12px',
+  borderRadius: density.radiusCard,
   border: `1px solid ${color.border}`,
 })
 

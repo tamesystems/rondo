@@ -69,7 +69,7 @@ const SEGMENT_PROOF: Readonly<Record<string, readonly string[]>> = {
     'Semantic DV-vs-PY diffs',
   ],
   'production-grade builder': [
-    'All 19 families round-trip in the Tools 9.2.26.2 wire format',
+    'All 19 families round-trip unchanged on Tools 9.2.26.2',
     'Semantic Git diffs',
     'Contract test suites',
     'PY and PD write guards',
@@ -92,11 +92,13 @@ const SEGMENT_PROOF: Readonly<Record<string, readonly string[]>> = {
     'Ignition 8.3 Perspective.',
     'Local Gateway SQLite',
     'OPC-UA tag-quality gates',
+    'Gateway station locks',
+    'Post-commit PLC handshake',
   ],
   'skeptical guardian': [
     'F00950 and F00950W still decide',
-    'OMW Web (P98220W, P98220U), DV → PY → PD',
-    'Mode B: one immutable Classic Page .zip',
+    'OMW Web (P98220W) and P98220U, DV → PY → PD',
+    'One immutable Classic Page .zip',
     'No extra server.',
   ],
 }
@@ -115,6 +117,8 @@ const FORBIDDEN_WORDING = [
   'E1Stacks',
   'Oracle Redwood',
   'Live Studio',
+  'wire format',
+  'Mode B',
 ]
 
 describe('RondoWebApp', () => {
@@ -196,19 +200,35 @@ describe('RondoWebApp', () => {
     const map = pictureIn(host, 'Rondo map')
     for (const cue of [
       '2 later steps · 2 JD Edwards objects · 3 callers',
-      'Changes JD Edwards data',
+      'Writes',
       'Sandbox · 9.2.26.2',
       'Form request · if yes',
       'Notification · if no',
-      'Found in metadata',
-      'Inferred from text',
+      'Table · reads',
+      'Form · writes',
+      'Table · writes',
     ]) {
       expect(map, cue).toContain(cue)
     }
+    // Objects say what the Orchestration does to them, as the Studio map does, not how they were found.
+    for (const evidence of ['Changes JD Edwards data', 'Found in metadata', 'Inferred from text']) {
+      expect(map, evidence).not.toContain(evidence)
+    }
     // The wide canvas and the stacked phone map each name the objects and where the trail stops.
-    for (const id of ['P4113', 'F4111', 'Trail stops here', 'Scanner app']) {
+    for (const id of ['F4111', 'Trail stops here', 'P4113 business functions', 'Scanner app']) {
       expect(map.split(id), id).toHaveLength(3)
     }
+    // P4113 is named as the form and again where its business functions end the trail.
+    expect(map.split('P4113')).toHaveLength(5)
+    // The catalog rail spells the sandbox Orchestrations the way the sandbox does.
+    for (const name of [
+      'ORCH_CustomerLookup',
+      'ORCH_InventoryTransfer',
+      'ORCH_WorkOrderCompletion',
+    ]) {
+      expect(map, name).toContain(name)
+    }
+    expect(map).not.toMatch(/ORCH_WorkOrderComplete(?!ion)/)
     for (const group of ['Later steps', 'JD Edwards objects', 'Callers']) {
       expect(map, group).toContain(group)
     }
@@ -234,6 +254,7 @@ describe('RondoWebApp', () => {
       expect(table.split(once), once).toHaveLength(2)
     }
     expect(table).toContain('12 Nov · KLEE')
+    expect(table).toContain('3 Mar · JDOE · older')
     expect(table).toContain('Missing')
     expect(table).toContain('PD still requires ≥ 60')
     expect(table).not.toMatch(/\bv\d/)
@@ -246,9 +267,21 @@ describe('RondoWebApp', () => {
     const proof = pictureIn(host, 'JD Edwards replied')
     expect(proof.startsWith('HTTP/1.1 200 OK')).toBe(true)
     expect(proof).toContain('"jde__status": "SUCCESS"')
+    // Only keys a real Orchestrator reply carries: it has no row count or document field to read.
+    expect(proof).toContain('"jde__serverExecutionSeconds"')
+    expect(proof).not.toContain('rowsWritten')
+    expect(proof).not.toContain('"document"')
     expect(proof).toContain('Check P4113 in JD Edwards')
     expect(proof).toContain('Mark as posted')
     root.dispose()
+  })
+
+  it('keeps the word dashboard out of the BA workflows guide, except in a template id', async () => {
+    const guide = await DOC_ENTRIES.find((entry) => entry.slug === 'ba-workflows')!.load()
+    expect(guide).toContain('`triage-dashboard`')
+    expect(guide).toContain('Operations Triage Workbench')
+    const prose = guide.replaceAll(/`[^`\n]*`|@template:[\w-]+/g, '')
+    expect(prose).not.toMatch(/dashboard/i)
   })
 
   it('makes each device tile show the claim under it', () => {
@@ -282,7 +315,7 @@ describe('RondoWebApp', () => {
       expect(nav, guide).toContain(guide)
     }
     const rail = host.querySelector('[aria-label="On this page"]')
-    expect(rail?.querySelector('button')?.textContent.trim()).toBe('Open the sample Orchestration')
+    expect(rail?.querySelector('button')?.textContent.trim()).toBe('Open the sample')
     root.dispose()
   })
 
@@ -337,7 +370,7 @@ describe('RondoWebApp', () => {
     const entryPoints = [...document.querySelectorAll<HTMLElement>('a, button')].filter(
       (el) =>
         el.getAttribute('href')?.startsWith('/studio') === true ||
-        (el.tagName === 'BUTTON' && /Studio|Sandbox|sample Orchestration/.test(el.textContent)),
+        (el.tagName === 'BUTTON' && /Studio|Sandbox|Open the sample/.test(el.textContent)),
     )
     expect(entryPoints.map((el) => el.textContent.trim())).toEqual([
       'Studio',
@@ -345,7 +378,7 @@ describe('RondoWebApp', () => {
       'Open the sample Orchestration',
       'Open the sample Orchestration',
       'Studio',
-      'Open the sample Orchestration',
+      'Open the sample',
     ])
     for (const entryPoint of entryPoints) {
       onNavigate.mockClear()
