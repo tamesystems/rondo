@@ -969,7 +969,7 @@ it('labels component wire changes with their native schema fields', () => {
       { formName: 'W2', serviceRequestSteps: [{ appOID: 'P2' }] },
       [
         ['formName', 'Form Name'],
-        ['serviceRequestSteps[0].appOID', 'Forms.App OID'],
+        ['serviceRequestSteps[0].appOID', 'Forms › App OID'],
       ],
     ],
     [
@@ -984,9 +984,9 @@ it('labels component wire changes with their native schema fields', () => {
       undefined,
       { conditions: [{ value1: { value: 'X' } }] },
       { conditions: [{ value1: { value: 'Y' } }] },
-      [['conditions[0].value1.value', 'Conditions.Left']],
+      [['conditions[0].value1.value', 'Conditions › Left']],
     ],
-    ['SREQ', undefined, { unknown: 'X' }, { unknown: 'Y' }, [['unknown', 'unknown']]],
+    ['SREQ', undefined, { unknown: 'X' }, { unknown: 'Y' }, [['unknown', 'Unknown']]],
   ] as const
   for (const [type, udoSubtype, before, after, fields] of cases) {
     const common = { ...snapshot('A', type), udoSubtype }
@@ -1006,4 +1006,82 @@ it('labels component wire changes with their native schema fields', () => {
       expect(entry.fieldDiffs[1]).toMatchObject({ before: '5', after: '10' })
     }
   }
+})
+
+describe('change rows in plain words', () => {
+  const orchestration = (description: string, metaData: Readonly<Record<string, unknown>>) => ({
+    ...snapshot('A'),
+    description,
+    metaData: { name: 'Object A', ...metaData },
+  })
+  const rows = (source: UdoSnapshotRecord, target: UdoSnapshotRecord) =>
+    compareUdoSnapshotPair(source, target, 'JPY920').entry.fieldDiffs.map((diff) => [
+      diff.path,
+      diff.summary,
+    ])
+
+  it('reports a description that the UDO record and its metadata share once', () => {
+    const source = orchestration('New text', { shortDesc: 'New text' })
+    const target = orchestration('Old text', { shortDesc: 'Old text' })
+    expect(rows(source, target)).toEqual([['envelope.description', 'UDO description changed']])
+  })
+
+  it('keeps a metadata description that differs from the UDO record, in plain words', () => {
+    const source = orchestration('New text', { shortDesc: 'Other new text' })
+    const target = orchestration('Old text', { shortDesc: 'Old text' })
+    expect(rows(source, target)).toEqual([
+      ['envelope.description', 'UDO description changed'],
+      ['meta.description', 'Orchestration description changed'],
+    ])
+    const same = orchestration('Old text', { shortDesc: 'Other new text' })
+    expect(rows(same, target)).toEqual([['meta.description', 'Orchestration description changed']])
+  })
+
+  it('reports a component description once when its metadata drops the old text', () => {
+    const request = (description: string, metaData: Readonly<Record<string, unknown>>) => ({
+      ...snapshot('A', 'SREQ'),
+      udoSubtype: 'FORM_REQUEST',
+      description,
+      metaData: { formName: 'W1', ...metaData },
+    })
+    const target = request('Old text', { description: 'Old text' })
+    expect(rows(request('New text', {}), target)).toEqual([
+      ['envelope.description', 'UDO description changed'],
+    ])
+    expect(rows(request('New text', { description: 'Else' }), target)).toEqual([
+      ['envelope.description', 'UDO description changed'],
+      ['description', 'Description changed'],
+    ])
+    expect(rows(request('Old text', {}), target)).toEqual([['description', 'Description removed']])
+  })
+
+  it('names inputs, steps, branch steps and unlabelled settings without dot paths', () => {
+    const step = (name: string, more: Readonly<Record<string, unknown>> = {}) => ({
+      name,
+      type: 'ServiceRequest',
+      ...more,
+    })
+    const rule = (inner: string) => ({
+      name: 'Check stock',
+      type: 'Rule',
+      trueActions: [step('Post v1.2', { detail: inner })],
+    })
+    const source = orchestration('Same', {
+      inputs: [{ name: 'Branch', type: 'String' }],
+      orchestrationSteps: [step('Read item', { detail: 'b' }), rule('b')],
+      vendorBlob: { retryLimit: [1, 3] },
+    })
+    const target = orchestration('Same', {
+      inputs: [],
+      orchestrationSteps: [step('Read item', { detail: 'a' }), rule('a')],
+      vendorBlob: { retryLimit: [1, 2] },
+    })
+    const summaries = rows(source, target).map(([, summary]) => summary)
+    expect(summaries).toEqual([
+      'Input "Branch" added',
+      'Step "Read item" changed',
+      'Step "Post v1.2" changed',
+      'Vendor blob retry limit 2 changed',
+    ])
+  })
 })

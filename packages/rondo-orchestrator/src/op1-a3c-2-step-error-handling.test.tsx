@@ -140,7 +140,7 @@ async function mountStudio(opts: MountOptions = {}) {
     },
     async saveToStudio() {
       await this.press(button('Lifecycle and publishing', container))
-      await this.press(button('Save to Studio', container))
+      await this.press(button('Save to SANDBOX', container))
       await this.press(button('Close', container))
       return savedSnapshots.at(-1)!
     },

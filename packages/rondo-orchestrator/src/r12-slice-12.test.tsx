@@ -1017,7 +1017,7 @@ describe('R12 slice 12 keyboard canvas', () => {
     clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Save to Studio')
+    clickButton(container, 'Save to JDV920')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()

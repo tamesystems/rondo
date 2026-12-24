@@ -25,6 +25,7 @@ import type { StepKey } from './step-index.ts'
 // the right. Wide panes draw a wired map; narrow panes list only what the change reaches.
 
 const WHOLE_QUESTION = 'What this orchestration touches'
+const OUTSIDE_CALLERS = 'Outside callers'
 const STEP_QUESTION = 'What breaks if I change this?'
 
 export interface ImpactMapViewProps {
@@ -55,6 +56,7 @@ interface PlacedObject {
   readonly kind: string
   readonly name: string
   readonly state: ImpactObjectNode['state'] | 'unknown'
+  readonly access?: ImpactObjectNode['access']
   readonly stepKeys: readonly StepKey[]
   readonly y: number
 }
@@ -104,6 +106,7 @@ function layoutMap(map: ImpactMap): MapLayout {
           kind: objectKind(object),
           name: object.objectId,
           state: object.state,
+          access: object.access,
           stepKeys: object.stepKeys,
         })),
       ...map.trailStops
@@ -251,10 +254,22 @@ function stateStyle(state: ImpactState | 'unknown') {
   return state === 'calm' ? undefined : nodeUnknown
 }
 
-function renderNodeBody(kind: string, name: string, state: ImpactState | 'unknown'): RemixNode {
+function renderNodeBody(
+  kind: string,
+  name: string,
+  state: ImpactState | 'unknown',
+  access?: ImpactObjectNode['access'],
+): RemixNode {
   return (
     <span mix={nodeBody}>
-      <span mix={nodeKind}>{state === 'unsure' ? `${kind} · can’t tell` : kind}</span>
+      <span mix={nodeKind}>
+        {access === 'write' ? (
+          <span mix={writeMark}>
+            <Icon name="alert" size={12} color={color.warning} />
+          </span>
+        ) : null}
+        {state === 'unsure' ? `${kind} · can’t tell` : kind}
+      </span>
       <strong mix={nodeName} title={name}>
         {name}
       </strong>
@@ -302,7 +317,7 @@ function renderCallerNode(caller: ImpactCaller, state: ImpactState): RemixNode {
 }
 
 function renderOutsideCallers(): RemixNode {
-  return renderNodeBody('Trail stops here', 'Callers outside Rondo', 'unknown')
+  return renderNodeBody('Trail stops here', OUTSIDE_CALLERS, 'unknown')
 }
 
 function renderWideMap(props: ImpactMapViewProps): RemixNode {
@@ -354,10 +369,11 @@ function renderWideMap(props: ImpactMapViewProps): RemixNode {
         {layout.objects.map((object) => (
           <li
             key={object.id}
+            data-access={object.access}
             mix={[nodeBox, mapNode, stateStyle(object.state)]}
             style={boxStyle('objects', object.y)}
           >
-            {renderNodeBody(object.kind, object.name, object.state)}
+            {renderNodeBody(object.kind, object.name, object.state, object.access)}
           </li>
         ))}
       </ul>
@@ -393,9 +409,10 @@ function renderNarrowMap({ map, onSelectStep }: ImpactMapViewProps): RemixNode {
         {reached.map((object) => (
           <li
             key={`${object.kind}:${object.objectId}`}
+            data-access={object.access}
             mix={[nodeBox, narrowNode, stateStyle(object.state)]}
           >
-            {renderNodeBody(objectKind(object), object.objectId, object.state)}
+            {renderNodeBody(objectKind(object), object.objectId, object.state, object.access)}
           </li>
         ))}
         {stops.map((stop) => (
@@ -447,6 +464,14 @@ function renderLegend(map: ImpactMap): RemixNode {
           {IMPACT_LABEL[state]}
         </li>
       ))}
+      <li mix={iconLabel}>
+        <span data-access="write" mix={[nodeBox, legendSwatch]} />
+        Writes
+      </li>
+      <li mix={iconLabel}>
+        <span mix={[nodeBox, legendSwatch]} />
+        Reads
+      </li>
     </ul>
   )
 }
@@ -467,7 +492,7 @@ function auditCsv(map: ImpactMap): string {
     [map.focus === null ? WHOLE_QUESTION : STEP_QUESTION, map.focus?.step.name ?? map.name],
     ['Section', 'Kind', 'Name', 'Impact', 'Steps'],
     ...map.callers.map((caller) => ['Used by', caller.kind, caller.name, impact(callerState(map))]),
-    ['Used by', 'Trail stops here', 'Callers outside Rondo', impact('unknown')],
+    ['Used by', 'Trail stops here', OUTSIDE_CALLERS, impact('unknown')],
     ...map.steps.map((node) => ['Step', stepKind(node), node.step.name, impact(node.state)]),
     ...map.objects.map((o) => object(objectKind(o), o.objectId, o.state, o.stepKeys)),
     ...map.trailStops.map((s) => object('Trail stops here', s.label, 'unknown', [s.stepKey])),
@@ -516,14 +541,16 @@ export function renderImpactMap(props: ImpactMapViewProps): RemixNode {
   return (
     <section aria-labelledby="impact-map-question" mix={mapCard}>
       <div mix={mapHead}>
-        <h2 id="impact-map-question" mix={question}>
-          {map.focus === null ? WHOLE_QUESTION : STEP_QUESTION}
-        </h2>
+        <div mix={headRow}>
+          <h2 id="impact-map-question" mix={question}>
+            {map.focus === null ? WHOLE_QUESTION : STEP_QUESTION}
+          </h2>
+          {renderLegend(map)}
+        </div>
         <p aria-live="polite" mix={summary}>
           <strong mix={summaryName}>{map.focus?.step.name ?? map.name}</strong>
           <span>{summaryOf(map)}</span>
         </p>
-        {renderLegend(map)}
         <ImpactExport csv={auditCsv(map)} fileName={`${map.name}-impact.csv`} />
       </div>
       {renderWideMap(props)}
@@ -544,11 +571,12 @@ const mapCard = css({
 })
 
 const mapHead = css({
-  display: 'flex',
-  flexWrap: 'wrap',
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
   alignItems: 'center',
-  gap: '12px 16px',
-  padding: '16px',
+  gap: '2px 16px',
+  padding: '12px',
+  [WIDE]: { gridTemplateColumns: 'minmax(0, 1fr) auto' },
   borderBottom: `1px solid ${color.border}`,
   background: color.surface,
 })
@@ -572,13 +600,18 @@ const headRow = css({
   fontSize: typeScale.xs,
   color: color.textSecondary,
 })
-const pushedRight = css({ marginLeft: 'auto', justifyContent: 'flex-end' })
+const pushedRight = css({
+  justifyContent: 'flex-end',
+  [WIDE]: { gridColumn: 2, gridRow: '1 / span 2' },
+})
 const iconLabel = css({ display: 'flex', alignItems: 'center', gap: '4px' })
 const legendSwatch = css({ width: '14px', height: '14px', borderRadius: '4px' })
 
 const summary = css({
-  display: 'grid',
-  gap: '2px',
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'baseline',
+  gap: '2px 8px',
   margin: 0,
   fontSize: typeScale.sm,
   color: color.textSecondary,
@@ -630,6 +663,7 @@ const nodeBox = css({
   background: color.surface,
   border: `1px solid ${color.borderStrong}`,
   borderRadius: '8px',
+  '&[data-access="write"]': { borderLeft: `3px solid ${color.warning}` },
 })
 
 const mapNode = css({ position: 'absolute', height: `${NODE_HEIGHT}px` })
@@ -664,6 +698,8 @@ const nodeKind = css({
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
 })
+
+const writeMark = css({ marginRight: '4px', verticalAlign: 'text-bottom' })
 
 const nodeName = css({
   gridColumn: '1 / -1',

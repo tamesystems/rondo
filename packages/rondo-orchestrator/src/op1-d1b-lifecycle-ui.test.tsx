@@ -22,7 +22,7 @@ const security = {
   reserveAuthority: true,
   publishAuthority: true,
 }
-const labels = ['Reserve', 'Save to Studio', 'Unreserve', 'Save as a copy', 'Request Publication']
+const labels = ['Reserve', 'Save to SANDBOX', 'Unreserve', 'Save as a copy', 'Request publication']
 let root: ReturnType<typeof createRoot>
 let container: HTMLElement
 let restoreLocks: (() => void) | undefined
@@ -170,24 +170,24 @@ it('changes the primary action and gates every write by lifecycle and authority'
   show('shared')
   expect(enabled()).toEqual(['Reserve', 'Save as a copy'])
   expect(button('Reserve').className).toBe(button('Reference').className)
-  expect(button('Save to Studio').title).toContain('Reserve the shared object')
+  expect(button('Save to SANDBOX').title).toContain('Reserve the shared object')
   show('shared', { ...security, reserveAuthority: false })
   expect(enabled()).toEqual(['Save as a copy'])
   show('reserved')
   await type('#lc-approver-note', 'Ready for review')
   show('shared')
-  expect(button('Request Publication').disabled).toBe(true)
+  expect(button('Request publication').disabled).toBe(true)
   for (const state of ['personal', 'draft', 'rework', 'reserved'] as const) {
     show(state)
-    expect(button('Save to Studio').className).toBe(button('Reference').className)
+    expect(button('Save to SANDBOX').className).toBe(button('Reference').className)
     expect(enabled()).toEqual(
       state === 'reserved' ? labels.slice(1) : [labels[1], labels[3], labels[4]],
     )
   }
   show('reserved', { ...security, createAuthority: false })
-  expect(enabled()).toEqual(['Unreserve', 'Request Publication'])
+  expect(enabled()).toEqual(['Unreserve', 'Request publication'])
   show('reserved', { ...security, reserveAuthority: false, publishAuthority: false })
-  expect(enabled()).toEqual(['Save to Studio', 'Save as a copy'])
+  expect(enabled()).toEqual(['Save to SANDBOX', 'Save as a copy'])
   show('reserved', null)
   expect(enabled()).toEqual([])
   show('reserved', { ...security, udoType: 'SREQ' })
@@ -220,11 +220,11 @@ it('shares the project with the checklist and sends it with all five lifecycle a
   await press('Reserve & Save')
   await press('Reserve')
   show('reserved')
-  await press('Save to Studio')
+  await press('Save to SANDBOX')
   await press('Unreserve')
   await press('Save as a copy')
   await type('#lc-approver-note', 'Reviewed')
-  await press('Request Publication')
+  await press('Request publication')
   expect(reserve.mock.calls[0]?.[2]).toBe('PRJ_99')
   expect(save.mock.calls[0]?.[3]?.tokenProjectName).toBe('PRJ_99')
   expect(release.mock.calls[0]?.[2]).toBe('PRJ_99')
@@ -239,7 +239,7 @@ it('edits and deletes the selected note and allocates new sequences without repl
   const remove = vi.spyOn(writer, 'deleteNote')
   show('personal')
   await press('Notes')
-  await press('Load Notes')
+  await press('Load notes')
   expect(button('Notes (2)').getAttribute('aria-expanded')).toBe('true')
   expect(container.textContent).toContain('#1')
   expect(container.textContent).toContain('#2')
@@ -257,7 +257,7 @@ it('edits and deletes the selected note and allocates new sequences without repl
   expect(update.mock.calls[1]?.[3]).not.toHaveProperty('noteSequence')
   expect(update.mock.calls[1]?.[3]?.tokenProjectName).toBe('PRJ_55')
   expect(container.textContent).toContain('#3')
-  await press('Refresh Notes')
+  await press('Refresh notes')
   await press('Delete', 1)
   expect(remove.mock.calls[0]?.[2]).toMatchObject({ noteSequence: 2, tokenProjectName: 'PRJ_55' })
   expect((await writer.getNotes('ORCH', id)).map((n) => n.text)).toEqual(['One', 'Three'])
@@ -274,7 +274,7 @@ it('allocates the next live note after the highest sequence', async () => {
     .mockResolvedValue({ ...note, noteId: 'c', noteSequence: 8, text: 'Done' })
   show('reserved')
   await press('Notes')
-  await press('Load Notes')
+  await press('Load notes')
   await press('New note')
   await type('#lc-udo-note', 'Done')
   await press('Save Note')
@@ -349,16 +349,16 @@ it('opens with notes collapsed and gates lifecycle actions as ownership changes'
   for (const state of ['shared', 'reserved', 'personal'] as const) {
     show(state)
     expect(button('Reserve').disabled).toBe(state !== 'shared')
-    expect(button('Save to Studio').disabled).toBe(state === 'shared')
+    expect(button('Save to SANDBOX').disabled).toBe(state === 'shared')
     expect(button('Unreserve').disabled).toBe(state !== 'reserved')
-    expect(button(state === 'shared' ? 'Reserve' : 'Save to Studio').className).toBe(
+    expect(button(state === 'shared' ? 'Reserve' : 'Save to SANDBOX').className).toBe(
       button('Reference').className,
     )
-    expect(container.textContent).not.toContain('Load Notes')
+    expect(container.textContent).not.toContain('Load notes')
     expect(button('Notes').getAttribute('aria-expanded')).toBe('false')
     await press('Notes')
     expect(button('Notes').getAttribute('aria-expanded')).toBe('true')
-    expect(button('Load Notes').disabled).toBe(false)
+    expect(button('Load notes').disabled).toBe(false)
     await press('Notes')
   }
 })

@@ -203,7 +203,7 @@ async function mountEnd(options: MountOptions = {}) {
   async function saveToStudio(): Promise<Readonly<Record<string, unknown>>> {
     const before = savedSnapshots.length
     await press(button('Lifecycle and publishing', container))
-    await press(button('Save to Studio', container))
+    await press(button('Save to SANDBOX', container))
     await press(button('Close', container))
     expect(savedSnapshots.length).toBe(before + 1)
     return savedSnapshots[savedSnapshots.length - 1]!

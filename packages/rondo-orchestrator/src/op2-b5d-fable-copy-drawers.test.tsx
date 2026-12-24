@@ -120,10 +120,11 @@ describe('outgoing wire diff copy', () => {
     const { container } = mount(<OutgoingWireDiffDrawer doc={doc} open onClose={() => {}} />)
     const row = container.querySelector('[data-wire-path="orchestrationSteps[0].name"]')
     expect(row?.querySelector('strong')?.textContent).toBe('Step 1 name')
-    expect(row?.textContent).toContain('orchestrationSteps[0].name')
+    expect(row?.textContent).not.toContain('orchestrationSteps')
     const details = container.querySelector('details')
     expect(details?.open).toBe(false)
     expect(details?.textContent).toContain('Base fingerprint')
+    expect(details?.textContent).toContain('orchestrationSteps[0].name')
     details?.remove()
     const text = container.textContent ?? ''
     expect(text).not.toContain('Base fingerprint')

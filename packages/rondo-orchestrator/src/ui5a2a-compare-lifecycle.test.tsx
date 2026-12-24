@@ -89,7 +89,7 @@ it('AT1: shows source and target values in environment-headed columns with count
   const { single, readClient } = await open()
   await press('Compare environments')
   await press('JPD920')
-  await press('Compare Closure')
+  await press('Compare with JPD920')
   const source = readClient.environment
   expect(report().textContent).toContain(`${source} → JPD920 · `)
 
@@ -166,7 +166,7 @@ it('AT1: labels objects that exist only in the target', async () => {
   }
   await open({ readClient: live, targetEnvClients: { JPY920: target } })
   await press('Compare environments')
-  await press('Compare Closure')
+  await press('Compare with JPY920')
   expect(report().textContent).toContain('Only in JPY920')
   const only = entryRow(extra.omwObjectName)
   expect(statusOf(only)).toBe('Only in JPY920')
@@ -182,7 +182,7 @@ it('AT1: never prints offline addresses for a sample source or a connected sampl
   await press('Live AIS')
   expect(container.textContent).toContain('Offline sample: JPD920')
   expect(container.innerHTML).not.toContain('offline://')
-  await press('Compare Closure')
+  await press('Compare with JPD920')
   expect(report().textContent).toContain('Sample comparison — not promotion evidence')
   expect(container.innerHTML).not.toContain('offline://')
 })
@@ -190,7 +190,7 @@ it('AT1: never prints offline addresses for a sample source or a connected sampl
 it('AT2: marks an offline sample comparison as neutral sample evidence instead of promotion readiness', async () => {
   await open()
   await press('Compare environments')
-  await press('Compare Closure')
+  await press('Compare with JPY920')
   const badge = report().querySelector<HTMLElement>(
     'span[title="Sample comparison — not promotion evidence"]',
   )
@@ -213,9 +213,9 @@ it('AT3: says when notes are not loaded and when the object has none', async () 
   const security = await createOfflineStudioClient().getActionSecurity('ORCH')
   await open({ writeClient, securityState: 'ready', security })
   await press('Notes')
-  const card = button('Load Notes').parentElement!.parentElement!
+  const card = button('Load notes').parentElement!.parentElement!
   expect(card.textContent).toContain('Notes are not loaded yet')
-  await press('Load Notes')
+  await press('Load notes')
   expect(card.textContent).not.toContain('Notes are not loaded yet')
   expect(card.textContent).toContain('No notes on this object')
 })

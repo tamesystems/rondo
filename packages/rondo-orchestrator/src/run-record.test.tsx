@@ -135,7 +135,7 @@ it('simulates only once per dry run and once per replay including debugger start
   await click('Ops')
   simulate.mockClear()
   resimulate.mockClear()
-  await click('Replay recorded payload (no JDE call)')
+  await click('Replay recorded payload (no JDE call)', 1)
   expect(simulate.mock.calls.length + resimulate.mock.calls.length).toBe(1)
   expect(simulate).toHaveBeenCalledTimes(1)
 })
@@ -149,7 +149,7 @@ it('refuses a different service replay without disturbing Ops, payload, trace or
   const original = payload().value
   await click('Start dry run')
   await click('Ops')
-  await click('Replay recorded payload (no JDE call)', 1)
+  await click('Replay recorded payload (no JDE call)', 2)
   expect(container.textContent?.includes('Open ORCH_CustomerLookup to replay this run.')).toBe(true)
   expect(container.textContent).toContain('Failed runs (')
   await click('Test')
@@ -168,7 +168,7 @@ it('replays the failed payload on the default branch in both Flow and the debugg
   await click('Start dry run')
   expect(container.textContent).toContain('Rule evaluated to FALSE')
   await click('Ops')
-  await click('Replay recorded payload (no JDE call)')
+  await click('Replay recorded payload (no JDE call)', 1)
   const transfer = () =>
     container.querySelector('[data-step-id="step_p4113_transfer"]')?.textContent
   expect(transfer()).toMatch(/\d+ms/)

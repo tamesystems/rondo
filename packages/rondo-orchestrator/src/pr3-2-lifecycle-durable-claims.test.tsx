@@ -42,12 +42,12 @@ const security = {
 const cases = [
   { action: 'reserve', method: 'reserveUdo', button: 'Reserve', lifecycle: 'shared' },
   { action: 'unreserve', method: 'unreserveUdo', button: 'Unreserve', lifecycle: 'reserved' },
-  { action: 'save', method: 'saveUdo', button: 'Save to Studio', lifecycle: 'reserved' },
+  { action: 'save', method: 'saveUdo', button: 'Save to SANDBOX', lifecycle: 'reserved' },
   { action: 'saveAs', method: 'saveAsUdo', button: 'Save as a copy', lifecycle: 'reserved' },
   {
     action: 'publish',
     method: 'requestPublish',
-    button: 'Request Publication',
+    button: 'Request publication',
     lifecycle: 'reserved',
   },
   { action: 'updateNote', method: 'updateNote', button: 'Save Note', lifecycle: 'reserved' },
@@ -154,7 +154,7 @@ async function workspace() {
   }
   async function openNotes() {
     await press('Notes')
-    await press('Load Notes')
+    await press('Load notes')
     await type('#lc-udo-note', 'Second note')
   }
   async function run(testCase: Case) {
@@ -307,7 +307,7 @@ describe('pr-3-2 durable lifecycle claims', () => {
         newFingerprint: 'next',
         message: 'Saved again.',
       })
-      await press('Save to Studio')
+      await press('Save to SANDBOX')
       expect(w.spies.saveUdo).toHaveBeenCalledOnce()
       expect(container.textContent).toContain('Saved again.')
     },
@@ -351,7 +351,7 @@ describe('pr-3-2 durable lifecycle claims', () => {
       await w.open()
       await press(NOT_APPLIED)
       expect(await w.unresolved()).toEqual([])
-      expect(button('Save to Studio').disabled).toBe(false)
+      expect(button('Save to SANDBOX').disabled).toBe(false)
     },
   )
 
@@ -367,7 +367,7 @@ describe('pr-3-2 durable lifecycle claims', () => {
       expect(container.textContent).not.toContain(UNCONFIRMED)
       await w.open()
       w.spies.saveUdo.mockReset()
-      await press('Save to Studio')
+      await press('Save to SANDBOX')
       expect(w.spies.saveUdo).toHaveBeenCalledOnce()
     },
   )
@@ -383,10 +383,10 @@ describe('pr-3-2 durable lifecycle claims', () => {
       }),
     )
     await w.open()
-    await press('Save to Studio')
+    await press('Save to SANDBOX')
     expect(container.textContent).toContain('Optimistic concurrency conflict')
     expect(await w.unresolved()).toEqual([])
-    expect(button('Save to Studio').disabled).toBe(false)
+    expect(button('Save to SANDBOX').disabled).toBe(false)
   })
 
   it('refuses to clear a claim while its request is still being sent in another window', async () => {
@@ -394,12 +394,12 @@ describe('pr-3-2 durable lifecycle claims', () => {
     const reply = Promise.withResolvers<unknown>()
     w.spies.saveUdo.mockReturnValue(reply.promise)
     await w.open()
-    await press('Save to Studio')
+    await press('Save to SANDBOX')
     await w.open()
     await press(NOT_APPLIED)
     expect(container.textContent).toContain('Could not resolve the unconfirmed change')
     expect(await w.unresolved()).toHaveLength(1)
-    expect(button('Save to Studio').disabled).toBe(true)
+    expect(button('Save to SANDBOX').disabled).toBe(true)
     reply.resolve({
       omwObjectName: id,
       lifecycle: 'reserved',
@@ -436,7 +436,7 @@ describe('pr-3-2 durable lifecycle claims', () => {
         { target: { kind: 'field', field: 'password' }, nextValue: 'hunter2-plaintext' },
       ],
     })
-    await press('Save to Studio')
+    await press('Save to SANDBOX')
     expect(await w.unresolved()).toHaveLength(1)
     expect(JSON.stringify(w.spies.saveUdo.mock.calls)).toContain('hunter2-plaintext')
     expect(JSON.stringify(await w.journalStore.list(''))).not.toContain('hunter2-plaintext')
@@ -461,7 +461,7 @@ describe('pr-3-2 durable lifecycle claims', () => {
         { target: { kind: 'field', field: 'password' }, nextValue: 'hunter2-plaintext' },
       ],
     })
-    await press('Save to Studio')
+    await press('Save to SANDBOX')
     expect(await w.unresolved()).toHaveLength(1)
     const journalDump = JSON.stringify(await w.journalStore.list(''))
     expect(journalDump).not.toContain('hunter2-plaintext')

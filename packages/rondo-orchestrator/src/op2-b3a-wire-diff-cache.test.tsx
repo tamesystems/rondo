@@ -102,8 +102,9 @@ describe('OutgoingWireDiffDrawer', () => {
     expect(text).toContain(doc.baseFingerprint)
     expect(text).toContain('1 unsaved change')
     expect(view.querySelector('[data-wire-path="shortDesc"]')?.textContent).toMatch(
-      /Changed.*shortDesc.*Old text.*New text/,
+      /Short description.*Changed.*Old text.*New text/,
     )
+    expect(dialog?.querySelector('details')?.textContent).toMatch(/Changed.*shortDesc/)
     expect(text).toContain('1 other setting unchanged')
     click(view, 'Inspect in Diff & Source')
     expect(onOpenDiffAndSource).toHaveBeenCalledTimes(1)

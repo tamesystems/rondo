@@ -108,11 +108,11 @@ describe('Review changes', () => {
 
   it('shows the outgoing wire diff and continues to the Lifecycle modal', async () => {
     const ui = await editedStudio()
-    expect(ui.dialog()?.textContent).toContain('Outgoing wire changes')
+    expect(ui.dialog()?.textContent).toContain('Unsaved changes')
     expect(ui.dialog()?.textContent).toContain('Verify the lot')
 
     await ui.press(ui.button('Continue to Lifecycle & Save'))
-    expect(ui.container.textContent).not.toContain('Outgoing wire changes')
+    expect(ui.container.textContent).not.toContain('Unsaved changes')
     expect(ui.container.querySelector('dialog')).not.toBeNull()
   })
 

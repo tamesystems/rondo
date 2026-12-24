@@ -428,7 +428,7 @@ describe('live-env-compare acceptance tests', () => {
     expect(container.querySelector('#lc-live-password')).toBeNull()
 
     // Run closure compare against the connected Live AIS target
-    clickButton(container, 'Compare Closure')
+    clickButton(container, 'Compare with JPY920')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
@@ -484,7 +484,7 @@ describe('live-env-compare acceptance tests', () => {
     await flushMicrotasks()
     setSelectValue(studioContainer, '#lc-compare-injected-target', 'JPY920')
     await flushMicrotasks()
-    clickButton(studioContainer, 'Compare Closure')
+    clickButton(studioContainer, 'Compare with JPY920')
     await flushMicrotasks()
     await flushMicrotasks()
     studioRoot.flush()
@@ -554,7 +554,7 @@ describe('live-env-compare acceptance tests', () => {
 
     setFieldValue(container, '#lc-compare-snapshot-json', manifestJson)
     await flushMicrotasks()
-    clickButton(container, 'Compare Closure')
+    clickButton(container, 'Compare with snapshot')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
@@ -600,7 +600,7 @@ describe('live-env-compare acceptance tests', () => {
 
     clickButton(container, 'Compare environments')
     await flushMicrotasks()
-    clickButton(container, 'Compare Closure')
+    clickButton(container, 'Compare with JPY920')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
@@ -733,7 +733,7 @@ describe('live-env-compare acceptance tests', () => {
       }),
     )
     await flushMicrotasks()
-    clickButton(containerB, 'Compare Closure')
+    clickButton(containerB, 'Compare with snapshot')
     await flushMicrotasks()
 
     ticketCurrentB = false

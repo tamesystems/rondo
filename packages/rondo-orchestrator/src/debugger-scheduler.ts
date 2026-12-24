@@ -847,6 +847,17 @@ export function createOfflineSchedulerJobs(): readonly SchedulerJobHealth[] {
   ]
 }
 
+/** A reply that neither confirmed nor rejected the write, such as an empty HTTP 200. */
+export function isUnconfirmedOutcome(errorMessage: string): boolean {
+  return /no confirmation|not confirm|unconfirmed/i.test(errorMessage)
+}
+
+/** Unconfirmed runs first: a write may have landed, so they need checking before any retry. */
+export function failedRunsByUrgency(runs: readonly FailedRunRecord[]): readonly FailedRunRecord[] {
+  const rank = (run: FailedRunRecord) => (isUnconfirmedOutcome(run.errorMessage) ? 0 : 1)
+  return [...runs].sort((a, b) => rank(a) - rank(b))
+}
+
 /** Realistic offline failed orchestration runs ready for 1-click "Debug Failed Payload". */
 export function createOfflineFailedRuns(): readonly FailedRunRecord[] {
   return [

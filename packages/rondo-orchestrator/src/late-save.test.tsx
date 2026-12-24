@@ -262,7 +262,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
 
     clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
-    clickButton(container, 'Save to Studio')
+    clickButton(container, 'Save to SANDBOX')
     await flushMicrotasks()
     expect(pendingSaves).toHaveLength(1)
 
@@ -300,7 +300,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
 
     clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
-    clickButton(container, 'Save to Studio')
+    clickButton(container, 'Save to SANDBOX')
     await flushMicrotasks()
     expect(pendingSaves).toHaveLength(1)
 
@@ -330,7 +330,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
 
     clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
-    clickButton(container, 'Save to Studio')
+    clickButton(container, 'Save to SANDBOX')
     await flushMicrotasks()
     expect(pendingSaves).toHaveLength(1)
 
@@ -348,7 +348,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     expect(container.textContent).toContain('Baseline conflict')
     expect(stepNames(container)).toEqual(['A', 'B'])
     const saveButton = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent?.includes('Save to Studio'),
+      (b) => b.textContent?.includes('Save to SANDBOX'),
     )
     expect(saveButton?.disabled).toBe(true)
 
@@ -372,7 +372,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
 
     clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
-    clickButton(container, 'Save to Studio')
+    clickButton(container, 'Save to SANDBOX')
     await flushMicrotasks()
     expect(pendingSaves).toHaveLength(1)
 
@@ -407,7 +407,7 @@ describe('M10 E7 Orchestrator Studio late Save replies', () => {
     await flushMicrotasks()
     clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
-    clickButton(container, 'Save to Studio')
+    clickButton(container, 'Save to SANDBOX')
     await flushMicrotasks()
     expect(pendingSaves).toHaveLength(1)
 

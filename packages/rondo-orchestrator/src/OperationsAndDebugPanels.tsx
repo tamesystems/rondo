@@ -17,10 +17,12 @@ import {
 } from '@tamesystems/rondo-ui'
 import { plural } from '@tamesystems/rondo-ui/format'
 
-import type {
-  DebugSessionSnapshot,
-  FailedRunRecord,
-  SchedulerJobHealth,
+import {
+  failedRunsByUrgency,
+  isUnconfirmedOutcome,
+  type DebugSessionSnapshot,
+  type FailedRunRecord,
+  type SchedulerJobHealth,
 } from './debugger-scheduler.ts'
 import type {
   ExecutionRiskAssessment,
@@ -478,7 +480,7 @@ function errorSummary(raw: string) {
   if (/record locked/i.test(raw)) {
     return 'Record locked in JD Edwards'
   }
-  if (/no confirmation|not confirm|unconfirmed/i.test(raw)) {
+  if (isUnconfirmedOutcome(raw)) {
     return 'Outcome unconfirmed — check JD Edwards before retrying'
   }
   if (/connection refused/i.test(raw)) {
@@ -516,21 +518,23 @@ function OperationError(handle: Handle<{ raw: string }>) {
       <div mix={errText}>{errorSummary(handle.props.raw)}</div>
       <div mix={rowLeft}>
         <code mix={monoChip}>{rawPreview(handle.props.raw)}</code>
+      </div>
+      <div mix={errActions}>
         <Button size="sm" variant="ghost" onPress={() => void copy()}>
           {copyLabel}
         </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          ariaExpanded={expanded}
+          onPress={() => {
+            expanded = !expanded
+            void handle.update()
+          }}
+        >
+          {expanded ? 'Hide raw error' : 'Show raw error'}
+        </Button>
       </div>
-      <Button
-        size="sm"
-        variant="ghost"
-        ariaExpanded={expanded}
-        onPress={() => {
-          expanded = !expanded
-          void handle.update()
-        }}
-      >
-        {expanded ? 'Hide raw error' : 'Show raw error'}
-      </Button>
       {expanded ? <div mix={schedulerDetail}>{handle.props.raw}</div> : null}
     </div>
   )
@@ -547,7 +551,7 @@ function renderFailedRunsInbox(
     <div mix={cardBox}>
       <div mix={cardTitle}>Failed runs ({failedRuns.length})</div>
       <div mix={listCol}>
-        {failedRuns.map((run) => (
+        {failedRunsByUrgency(failedRuns).map((run) => (
           <div key={run.runId} mix={[caseRow, caseRowError]}>
             <div mix={rowMain}>
               <div mix={rowLeft}>
@@ -671,7 +675,15 @@ const schedulerTable = css({
   '& th': { whiteSpace: 'nowrap', background: color.surfaceSubtle },
 })
 const statusLine = css({ display: 'flex', alignItems: 'center', gap: '4px', minHeight: '20px' })
-const columns = ['Service', 'Schedule', 'Status', 'Last run', 'Next run', 'Auto-start', 'Action']
+const columns = [
+  'Orchestration',
+  'Schedule',
+  'Status',
+  'Last run',
+  'Next run',
+  'Auto-start',
+  'Action',
+]
 const engineLabels = {
   Running: 'Scheduler running',
   Stopped: 'Scheduler stopped',
@@ -877,7 +889,14 @@ const latency = css({
   fontSize: typeScale.xs,
   fontVariantNumeric: 'tabular-nums',
 })
-const slaWarning = css({ display: 'flex', alignItems: 'center', gap: '4px', color: color.warning })
+const slaWarning = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '4px',
+  color: color.warning,
+  fontFamily: font.family,
+})
+const errActions = css({ display: 'flex', alignItems: 'center', gap: '8px' })
 const errText = css({ fontSize: typeScale.xs, color: color.danger })
 const narrativeList = css({ margin: '2px 0 0', paddingLeft: '18px', display: 'grid', gap: '3px' })
 const narrativeItem = css({ fontSize: typeScale.xs, color: color.text, lineHeight: 1.35 })

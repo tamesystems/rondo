@@ -259,9 +259,7 @@ describe('Orchestrator Studio chrome at the 1000×760 Classic Page size in Chrom
 
     await userEvent.click(review()[0]!)
     await waitUntil(() => ui.container.querySelector('[role="dialog"]') !== null)
-    expect(ui.container.querySelector('[role="dialog"]')?.textContent).toContain(
-      'Outgoing wire changes',
-    )
+    expect(ui.container.querySelector('[role="dialog"]')?.textContent).toContain('Unsaved changes')
   })
 
   it('dims the canvas behind the catalog overlay and collapses the inspector below 1360px', async () => {

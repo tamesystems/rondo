@@ -137,8 +137,10 @@ describe('impact map legend, access labels and audit export', () => {
       'Changed',
       'Affected',
       'Can’t trace',
+      'Writes',
+      'Reads',
     ])
-    expect(items(view(receiptMap()), 'Legend')).toEqual(['Can’t trace'])
+    expect(items(view(receiptMap()), 'Legend')).toEqual(['Can’t trace', 'Writes', 'Reads'])
   })
 
   it('says whether the orchestration reads or writes each form, report, view and table', () => {
@@ -161,7 +163,7 @@ describe('impact map legend, access labels and audit export', () => {
     expect(rows).toEqual([
       '"What breaks if I change this?","Post receipt","","",""',
       '"Section","Kind","Name","Impact","Steps"',
-      '"Used by","Trail stops here","Callers outside Rondo","Can’t trace",""',
+      '"Used by","Trail stops here","Outside callers","Can’t trace",""',
       '"Step","Form request","Post receipt","Changed",""',
       '"Step","Data request","Read item","Not affected",""',
       '"Step","Form request","Print labels","Not affected",""',

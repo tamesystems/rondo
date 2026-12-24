@@ -153,7 +153,12 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     clickButton(container, 'Pause')
     await flushMicrotasks()
     expect(container.textContent).toContain('Resume')
-    clickButton(container, 'Replay recorded payload (no JDE call)')
+    // The unconfirmed run leads the inbox; the open orchestration's run is the second row.
+    const replays = Array.from(container.querySelectorAll('button')).filter((b) =>
+      b.textContent?.includes('Replay recorded payload (no JDE call)'),
+    )
+    expect(replays).toHaveLength(3)
+    replays[1]!.click()
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
@@ -176,12 +181,12 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     await flushMicrotasks()
     expect(container.textContent).toContain('Applied AI blueprint')
 
-    // W4: Open Lifecycle and publishing → Compare environments → Compare Closure
+    // W4: Open Lifecycle and publishing → Compare environments → Compare with JPY920
     clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     clickButton(container, 'Compare environments')
     await flushMicrotasks()
-    clickButton(container, 'Compare Closure')
+    clickButton(container, 'Compare with JPY920')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()

@@ -99,7 +99,7 @@ it('checks live scheduler rows on opening Ops and replaces the snapshot on refre
   expect(panel().querySelector('[title="Scheduler running"]')).not.toBeNull()
   expect(panel().textContent).not.toContain('Sample data')
   expect(Array.from(panel().querySelectorAll('th'), (th) => th.textContent)).toEqual([
-    'Service',
+    'Orchestration',
     'Schedule',
     'Status',
     'Last run',

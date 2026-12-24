@@ -1018,7 +1018,7 @@ describe('<OrchestratorStudio />', () => {
       clickButton(container, 'Lifecycle and publishing')
       await flushMicrotasks()
       root.flush()
-      clickButton(container, 'Save to Studio')
+      clickButton(container, 'Save to JDV920')
       await flushMicrotasks()
       await flushMicrotasks()
       root.flush()
@@ -1803,7 +1803,7 @@ describe('<OrchestratorStudio />', () => {
     clickExact(container, 'Reserve')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Save to Studio')
+    clickButton(container, 'Save to SANDBOX')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
@@ -1851,7 +1851,7 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).toContain('This component is for inspection only')
 
     const saveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('Save to Studio'),
+      b.textContent?.includes('Save to SANDBOX'),
     )
     const reserveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
       (b) => b.textContent?.trim() === 'Reserve',
@@ -2420,7 +2420,7 @@ describe('OrchestratorStudio CAS draft persistence', () => {
     noteInput.dispatchEvent(new Event('input', { bubbles: true }))
     await flushMicrotasks()
     root.flush()
-    clickButton(modal(), 'Request Publication')
+    clickButton(modal(), 'Request publication')
     await settle()
     const rev4 = casCalls[3]!.committedRevision
     expect(casCalls[3]!.expectedRevision).toBe(rev3)
@@ -2451,7 +2451,7 @@ describe('OrchestratorStudio CAS draft persistence', () => {
     clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     root.flush()
-    clickButton(modal(), 'Save to Studio')
+    clickButton(modal(), 'Save to SANDBOX')
     await settle()
     expect(casCalls[5]!.key).toBe(secondKey)
     expect(casCalls[5]!.expectedRevision).toBe(rev5)

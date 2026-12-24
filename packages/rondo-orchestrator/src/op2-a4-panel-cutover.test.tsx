@@ -762,7 +762,7 @@ describe('op2-a4-panel-cutover', () => {
     expect(container.textContent).toContain('This component is for inspection only')
 
     const saveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('Save to Studio'),
+      b.textContent?.includes('Save to SANDBOX'),
     )
     const reserveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
       (b) => b.textContent?.trim() === 'Reserve',

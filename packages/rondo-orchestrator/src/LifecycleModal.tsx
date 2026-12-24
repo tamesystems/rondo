@@ -519,7 +519,7 @@ function renderNotesCard(options: {
         </Button>
         {st.notesExpanded ? (
           <Button size="sm" variant="ghost" disabled={!canLoad} onPress={onLoadNotes}>
-            {st.notesLoaded ? 'Refresh Notes' : 'Load Notes'}
+            {st.notesLoaded ? 'Refresh notes' : 'Load notes'}
           </Button>
         ) : null}
       </div>
@@ -585,11 +585,16 @@ function renderPublishAndSaveAsCards(options: {
                 )
               }
             >
-              Request Publication
+              Request publication
             </Button>
           </div>
         </Field>
-        {publish.reason ? <div mix={mutedText}>{publish.reason}</div> : null}
+        {publish.reason ? (
+          <div mix={mutedText}>
+            {publish.reason}
+            {publish.reason.includes('publish authority') ? PUBLISH_GRANT_HINT : null}
+          </div>
+        ) : null}
       </div>
 
       <div mix={cardBox}>
@@ -646,21 +651,24 @@ function renderPublishAndSaveAsCards(options: {
   )
 }
 
-const ACTION_LABELS: Record<gateway.StudioLifecycleAction, string> = {
+const PUBLISH_GRANT_HINT = ' The grant is a UDO security record in F00950W.'
+
+const actionLabels = (env: string): Record<gateway.StudioLifecycleAction, string> => ({
   reserve: 'Reserve',
   unreserve: 'Unreserve',
-  save: 'Save to Studio',
+  save: `Save to ${env}`,
   saveAs: 'Save as a copy',
-  publish: 'Request Publication',
+  publish: 'Request publication',
   updateNote: 'Save Note',
   deleteNote: 'Delete note',
-}
+})
 
 function renderAmbiguousReconcileCards(
   st: ModalState,
+  env: string,
   onReconcile: (attested?: Attestation) => void,
 ): RemixNode {
-  const action = st.claimedAction ? ACTION_LABELS[st.claimedAction] : 'Unknown'
+  const action = st.claimedAction ? actionLabels(env)[st.claimedAction] : 'Unknown'
   return (
     <>
       {st.ambiguousWritePending ? (
@@ -807,7 +815,7 @@ function renderLifecycleActionsTab(options: {
               )
             }
           >
-            Save to Studio
+            {actionLabels(props.writeClient.environment).save}
           </Button>
           <Button
             size="sm"
@@ -823,7 +831,7 @@ function renderLifecycleActionsTab(options: {
         </div>
       </div>
 
-      {renderAmbiguousReconcileCards(st, onReconcile)}
+      {renderAmbiguousReconcileCards(st, props.writeClient.environment, onReconcile)}
       {renderPublishAndSaveAsCards({ st, props, permissions, runAction, onRender })}
       {renderNotesCard({ st, permissions, onLoadNotes, onSaveNote, onDeleteNote, onRender })}
     </div>
@@ -1156,7 +1164,6 @@ function renderCompareTarget(
   if (st.compareSource === 'offline-sample') {
     return (
       <div mix={rowBetween}>
-        <StatusBadge tone="warning" icon="alert" label="Offline sample" />
         <SegmentedControl<'JPY920' | 'JPD920'>
           ariaLabel="Target comparison environment"
           size="sm"
@@ -1221,6 +1228,16 @@ function renderCompareTarget(
       )}
     </div>
   )
+}
+
+/** Names what the comparison reads: the chosen sample, the connected target or a snapshot. */
+function compareLabel(st: ModalState, props: LifecycleModalProps): string {
+  if (st.compareSource === 'snapshot') {
+    return 'Compare with snapshot'
+  }
+  const live = injectedTarget(st, props) ?? st.liveForm.connection?.client
+  const env = st.compareSource === 'offline-sample' ? st.compareTargetEnv : live?.environment
+  return env ? `Compare with ${env}` : 'Compare with target'
 }
 
 function selectedSource(st: ModalState, props: LifecycleModalProps) {
@@ -1292,9 +1309,15 @@ function renderCompareEntries(st: ModalState, report: EnvComparisonReport, onRen
           .map((entry) => {
             const [tone, icon, label] = envStatusBadge(entry.status, targetEnv)
             return (
-              <li key={entry.omwObjectName} mix={rowBetween}>
+              <li key={entry.omwObjectName}>
                 <div>
-                  <strong>{entry.name}</strong> <code mix={monoChip}>{entry.omwObjectName}</code>
+                  <div mix={rowBetween}>
+                    <span>
+                      <strong>{entry.name}</strong>{' '}
+                      <code mix={monoChip}>{entry.omwObjectName}</code>
+                    </span>
+                    <StatusBadge tone={tone} icon={icon} label={label} />
+                  </div>
                   {entry.fieldDiffs.length > 0 ? (
                     <table mix={diffTable}>
                       <thead>
@@ -1318,7 +1341,6 @@ function renderCompareEntries(st: ModalState, report: EnvComparisonReport, onRen
                     </table>
                   ) : null}
                 </div>
-                <StatusBadge tone={tone} icon={icon} label={label} />
               </li>
             )
           })}
@@ -1344,6 +1366,7 @@ function renderEnvCompareTab(options: {
   const report = st.envCompareReport
   const pair = st.compared
   const prov = pair && PROVENANCE_BADGE[pair.provenance]
+  const sample = pair?.provenance === 'offline-sample'
   return (
     <div mix={stackCol}>
       {renderCompareSource(st, props, live, onRender)}
@@ -1370,26 +1393,30 @@ function renderEnvCompareTab(options: {
             Reads the root UDO and referenced sub-UDOs without writing to the target environment.
           </span>
           <Button size="sm" variant="primary" disabled={st.busy} onPress={onRunCompare}>
-            {st.busy ? 'Comparing…' : 'Compare Closure'}
+            {st.busy ? 'Comparing…' : compareLabel(st, props)}
           </Button>
         </div>
       </div>
 
       {report && pair ? (
         <div mix={cardBox}>
-          <header aria-label="Comparison report" mix={stackCol}>
-            <strong>Source · {pair.sourceSummary}</strong>
-            <strong>Target · {pair.targetSummary}</strong>
-          </header>
-          <div mix={rowBetween}>
+          <header aria-label="Comparison report" mix={rowBetween}>
             <div mix={btnRow}>
-              {readinessStatus(report, pair.provenance === 'offline-sample')}
-              {prov ? <StatusBadge tone={prov[0]} icon={prov[1]} label={prov[2]} /> : null}
+              {sample ? null : <strong>{`${pair.sourceSummary} → ${pair.targetSummary}`}</strong>}
+              {readinessStatus(report, sample)}
+              {prov && !sample ? (
+                <StatusBadge tone={prov[0]} icon={prov[1]} label={prov[2]} />
+              ) : null}
             </div>
-            <Button size="sm" variant="secondary" onPress={() => downloadManifestJson(report)}>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={sample}
+              onPress={() => downloadManifestJson(report)}
+            >
               Download Promotion Manifest + Rollback
             </Button>
-          </div>
+          </header>
 
           {report.hazards.map((h, idx) => (
             <Banner
@@ -2015,12 +2042,15 @@ const subTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.tex
 const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const entryList = css({ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '8px' })
 const diffTable = css({
+  width: '100%',
+  tableLayout: 'fixed',
   marginTop: '4px',
   borderCollapse: 'collapse',
   fontSize: typeScale.xs,
   overflowWrap: 'anywhere',
   '& th, & td': { padding: '2px 12px 2px 0', textAlign: 'left', verticalAlign: 'top' },
-  '& th': { color: color.textSecondary, fontWeight: 600 },
+  '& th': { boxSizing: 'border-box', color: color.textSecondary, fontWeight: 600, width: '41%' },
+  '& th:first-child': { width: '18%' },
 })
 const monoChip = css({
   fontFamily: font.mono,

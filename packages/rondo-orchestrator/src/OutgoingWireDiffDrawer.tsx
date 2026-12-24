@@ -130,7 +130,7 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
     const kept = extractKeptAsSavedEntries(doc.family, wire).length
     return (
       <DetailDrawer
-        title="Outgoing wire changes"
+        title="Unsaved changes"
         subtitle={`${identity.name} (${identity.omwObjectName})`}
         onClose={onClose}
         footer={
@@ -161,9 +161,7 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
               {diffs.map((diff) => (
                 <li key={diff.path} data-wire-path={diff.path} mix={row}>
                   <strong>{wireLabel(diff.segments)}</strong>
-                  <div mix={meta}>
-                    {KIND_LABEL[diff.kind]} <code mix={mono}>{diff.path}</code>
-                  </div>
+                  <div mix={meta}>{KIND_LABEL[diff.kind]}</div>
                   <dl mix={sides}>
                     <div mix={[meta, side, sideBefore]}>
                       <dt>Before</dt>
@@ -190,6 +188,11 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
         <details mix={meta}>
           <summary>Technical details</summary>
           Base fingerprint <code mix={mono}>{identity.baseFingerprint}</code>
+          {diffs.map((diff) => (
+            <div key={diff.path}>
+              {KIND_LABEL[diff.kind]} <code mix={mono}>{diff.path}</code>
+            </div>
+          ))}
         </details>
       </DetailDrawer>
     )

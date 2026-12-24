@@ -88,7 +88,7 @@ it('identifies both live connections and reads the selected source for the repor
     return Response.json([])
   })
   await press('Use another source')
-  await press('Compare Closure')
+  await press('Compare with JPY920')
   expect(container.querySelector('[role="alert"]')?.textContent).toContain(
     'Connect to a source server before comparing environments.',
   )
@@ -105,7 +105,7 @@ it('identifies both live connections and reads the selected source for the repor
   await settle()
   await press('Connect source read-only')
   expect(container.querySelector('#lc-source-password')).toBeNull()
-  await press('Compare Closure')
+  await press('Compare with JPY920')
   expect(requests).toContain(
     'https://qa.example.com/jderest/studio/udo/getSingle/ORCH/ORCH_260101001',
   )
@@ -137,7 +137,7 @@ it('blocks missing endpoints, normalized self-comparisons and offline targets be
     const session = { ...source }
     await compare(session, target)
     const read = vi.spyOn(session, 'getSingleUdo')
-    await press('Compare Closure')
+    await press(`Compare with ${target?.environment ?? 'target'}`)
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(reason)
     expect(read).not.toHaveBeenCalled()
     expect(container.textContent).not.toContain('Download Promotion Manifest + Rollback')

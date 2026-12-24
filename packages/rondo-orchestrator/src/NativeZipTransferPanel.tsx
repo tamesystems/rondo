@@ -24,7 +24,8 @@ import type { StudioImportStageResult } from './studio-write-client.ts'
 type Notice = { tone: ui.Tone; headline: string; guidance?: string }
 const cards = css({
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
+  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+  '@media (max-width: 640px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
   gap: '12px',
   alignItems: 'start',
 })

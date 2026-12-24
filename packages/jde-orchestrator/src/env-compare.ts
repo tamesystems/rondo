@@ -7,6 +7,7 @@ import {
   parseOrchestrationMetadata,
   walkOrchestrationSteps,
   type OrchestrationDiffEntry,
+  type OrchestrationStepNode,
 } from './graph-ir.ts'
 import {
   findComponentDescriptor,
@@ -237,10 +238,47 @@ function fieldLabel(
         field.items && typeof segments[path.length] === 'number'
           ? fieldLabel(field.items, segments.slice(path.length + 1))
           : undefined
-      return nested ? `${label}.${nested}` : label
+      return nested ? `${label} › ${nested}` : label
     }
   }
   return undefined
+}
+
+/** A path nobody labelled, in plain words: `retryLimit[1].unit` reads as "Retry limit 2 unit". */
+function plainPath(path: string): string {
+  const words = path
+    .replace(/\[(\d+)\]/g, (_, index) => ` ${Number(index) + 1}`)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replaceAll('.', ' ')
+    .toLowerCase()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** Follows `<id>[.true|.false.<id>]` to the step it names. A generated id counts rows. */
+function stepNameAt(steps: readonly OrchestrationStepNode[], path: string): string | undefined {
+  const [, id = '', branch, rest = ''] = /^(.*?)(?:\.(true|false)\.(.*))?$/.exec(path) ?? []
+  const step =
+    steps.find((candidate) => candidate.id === id) ??
+    steps[Number(/^step_(\d+)_*$/.exec(id)?.[1]) - 1]
+  if (!step || !branch) {
+    return step?.name
+  }
+  return stepNameAt(branch === 'true' ? step.trueActions : step.falseActions, rest)
+}
+
+const ROW_NOUNS: Readonly<Record<string, string>> = { inputs: 'Input', outputs: 'Output' }
+
+/** Names an orchestration change by what it is called, such as `Step "Post receipt"`. */
+function orchestrationLabel(path: string, steps: readonly OrchestrationStepNode[]): string {
+  const [group = '', ...rest] = path.split('.')
+  const name = rest.join('.')
+  if (group === 'steps') {
+    return `Step "${stepNameAt(steps, name) ?? name}"`
+  }
+  if (group === 'meta') {
+    return `Orchestration ${name}`
+  }
+  return ROW_NOUNS[group] ? `${ROW_NOUNS[group]} "${name}"` : plainPath(name)
 }
 
 function displayValue(value: unknown): string | undefined {
@@ -254,10 +292,13 @@ function metadataDiffs(
 ): readonly OrchestrationDiffEntry[] {
   const family = matchComponentByUdo(source.udoType, source.udoSubtype)?.id
   if (family === 'orchestration') {
-    return diffOrchestrationDocuments(
-      parseOrchestrationMetadata(target.metaData, target),
-      parseOrchestrationMetadata(source.metaData, source),
-    )
+    const before = parseOrchestrationMetadata(target.metaData, target)
+    const after = parseOrchestrationMetadata(source.metaData, source)
+    const steps = [...after.steps, ...before.steps]
+    return diffOrchestrationDocuments(before, after).map((diff) => ({
+      ...diff,
+      summary: `${orchestrationLabel(diff.path, steps)} ${diff.kind}`,
+    }))
   }
 
   const previous = matchComponentByUdo(target.udoType, target.udoSubtype)?.id
@@ -275,7 +316,7 @@ function metadataDiffs(
   return diffs.map(({ kind, path, segments, before, after }) => ({
     kind,
     path,
-    summary: `${fieldLabel(fields, segments) ?? path} ${kind}`,
+    summary: `${fieldLabel(fields, segments) ?? plainPath(path)} ${kind}`,
     before: displayValue(before),
     after: displayValue(after),
   }))
@@ -332,7 +373,18 @@ export function compareUdoSnapshotPair(
   if (sourceFp !== targetFp) {
     const rawDiffs = metadataDiffs(source, target)
     if (rawDiffs.length > 0) {
-      fieldDiffs = fieldDiffs.concat(rawDiffs)
+      // The UDO record and its metadata usually carry the same name and description. A side the
+      // metadata leaves out still repeats the record when the other side matches.
+      const agrees = (mine?: string, record?: string) =>
+        mine === undefined || mine === displayValue(record)
+      const repeats = (diff: OrchestrationDiffEntry) =>
+        fieldDiffs.some(
+          (row) =>
+            diff.path.replace(/^meta\./, '') === row.path.replace('envelope.', '') &&
+            agrees(diff.before, row.before) &&
+            agrees(diff.after, row.after),
+        )
+      fieldDiffs = fieldDiffs.concat(rawDiffs.filter((diff) => !repeats(diff)))
     } else {
       fieldDiffs.push({
         kind: 'changed',

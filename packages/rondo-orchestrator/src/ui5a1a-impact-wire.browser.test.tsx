@@ -107,6 +107,8 @@ describe('Impact map markings in Chromium', () => {
       'Changed',
       'Affected',
       'Can’t trace',
+      'Writes',
+      'Reads',
     ])
     for (const entry of entries) {
       expect(visible(entry)).toBe(true)
