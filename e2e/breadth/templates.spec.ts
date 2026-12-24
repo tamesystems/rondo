@@ -63,7 +63,7 @@ test('templates: every shipped template loads, renders in Run mode, and causes z
     await app.getByRole('tab', { name: 'Run' }).waitFor()
     for (const template of templates) {
       await app.getByRole('button', { name: '+ New' }).click()
-      await expect(app.getByRole('heading', { name: 'Create a new Stack' })).toBeVisible()
+      await expect(app.getByRole('heading', { name: 'Create a new app' })).toBeVisible()
       await app.getByLabel('Search templates').fill(template.title)
       const card = app.getByRole('button').filter({ hasText: template.title }).first()
       await expect(card).toBeVisible()

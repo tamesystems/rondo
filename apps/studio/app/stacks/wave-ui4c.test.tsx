@@ -200,7 +200,7 @@ describe('Wave UI-4c AT2: IgnitionSimBar', () => {
 })
 
 describe('Wave UI-4c AT3: JdeSetupHealthModal without an AIS connection', () => {
-  it('says it is not connected, marks each check not available with a fix, and offers to connect', async () => {
+  it('says it is not connected, marks each check skipped without a fix line, and offers to connect', async () => {
     const e1: EnterpriseOne = {
       user: { userId: 'ATLAS_BA', environment: 'JDV920' },
       client: { invoke: async () => ({}) },
@@ -218,13 +218,13 @@ describe('Wave UI-4c AT3: JdeSetupHealthModal without an AIS connection', () => 
     expect(text).toContain('JDE connection check')
     expect(text).toContain('Not connected to AIS: 5 checks skipped')
     expect(text).not.toContain('Core AIS Connected')
-    expect(countOf(text, 'Not available on this connection')).toBe(5)
-    expect(countOf(text, 'Fix: ')).toBe(5)
+    expect(countOf(text, 'Skipped · not connected')).toBe(5)
+    expect(countOf(text, 'Fix: ')).toBe(0)
     expect(text).toContain('Rondo Player catalog orchestrations')
     expect(text).toContain('Table reads and UDCs (F0005)')
     expect(text).not.toContain('Attention')
 
-    buttonWithText(host, 'Connect to JDE').click()
+    buttonWithText(host, 'Connect AIS').click()
     expect(onConnect).toHaveBeenCalledTimes(1)
   })
 })
@@ -258,7 +258,7 @@ describe('Wave UI-4c AT4: DiscoverPanel', () => {
     expect(selected.map((tab) => tab.textContent)).toEqual([
       `Templates (${STACK_TEMPLATES.length})`,
     ])
-    expect(host.textContent).toContain('Blank Stack')
+    expect(host.textContent).toContain('Blank app')
   })
 
   it('tucks the by-name builder under a closed disclosure after the table starters', () => {

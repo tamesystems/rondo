@@ -199,7 +199,7 @@ describe('StacksWorkbenchApp', () => {
     nameInput.dispatchEvent(new Event('input', { bubbles: true }))
     root.flush()
 
-    clickButton(container, 'Build starter Stack')
+    clickButton(container, 'Build starter app')
     root.flush()
 
     expect(container.textContent).toContain('ORCH CUSTOM CHECK')
@@ -560,7 +560,7 @@ describe('StacksWorkbenchApp', () => {
     clickButton(container, '+ New')
     root.flush()
     expect(
-      container.querySelector('[role="tablist"][aria-label="Create Stack source"]'),
+      container.querySelector('[role="tablist"][aria-label="Create app source"]'),
     ).not.toBeNull()
     expect(container.textContent).not.toContain('BLUEPRINT 4D')
     expect(container.textContent).not.toContain('INFOCUS')

@@ -88,10 +88,10 @@ test('Studio screens: Run, Design, Orchestrations, JSON and create tabs are reac
 
     await app.getByRole('tab', { name: 'Run' }).click()
     await app.getByRole('button', { name: '+ New' }).click()
-    await expect(app.getByRole('heading', { name: 'Create a new Stack' })).toBeVisible()
-    const sourceTabs = app.getByRole('tablist', { name: 'Create Stack source' })
+    await expect(app.getByRole('heading', { name: 'Create a new app' })).toBeVisible()
+    const sourceTabs = app.getByRole('tablist', { name: 'Create app source' })
     await expect(sourceTabs.getByRole('tab', { name: /Templates \(23\)/ })).toBeVisible()
-    await expect(app.getByRole('button', { name: /Blank Stack/ })).toBeVisible()
+    await expect(app.getByRole('button', { name: /Blank app/ })).toBeVisible()
 
     await sourceTabs.getByRole('tab', { name: 'From JDE data' }).click()
     await expect(app.getByText('Start from a live JD Edwards table')).toBeVisible()
@@ -99,7 +99,7 @@ test('Studio screens: Run, Design, Orchestrations, JSON and create tabs are reac
 
     await sourceTabs.getByRole('tab', { name: 'From Excel / CSV' }).click()
     await expect(app.getByText('Build a bulk upload app from any CSV or Excel file')).toBeVisible()
-    await app.getByRole('button', { name: '← Back to Stack' }).click()
+    await app.getByRole('button', { name: '← Back to app' }).click()
     await expect(app.getByRole('tab', { name: 'Run' })).toHaveAttribute('aria-selected', 'true')
     session.world.assertNoViolations()
   } finally {
@@ -113,7 +113,7 @@ test('Studio screens negative control: an unknown deep-linked Stack is refused b
   const session = await openStudio(browser, { stackId: 'missing-stack-r8' })
   try {
     const { app } = session
-    await expect(app.getByText('Stack "missing-stack-r8" was not found')).toBeVisible()
+    await expect(app.getByText('App "missing-stack-r8" was not found')).toBeVisible()
     await expect(app.getByRole('region', { name: 'Visual Studio' })).toHaveCount(0)
   } finally {
     await closeStudio(session)
@@ -126,7 +126,7 @@ test('Studio previews negative control: a missing Stack renders no preview viewp
   const session = await openStudio(browser, { stackId: 'missing-stack-preview' })
   try {
     const { app } = session
-    await expect(app.getByText('Stack "missing-stack-preview" was not found')).toBeVisible()
+    await expect(app.getByText('App "missing-stack-preview" was not found')).toBeVisible()
     await expect(app.getByRole('button', { name: 'Android Handheld' })).toHaveCount(0)
     await expect(app.getByRole('group', { name: 'Preview viewport' })).toHaveCount(0)
   } finally {
@@ -162,7 +162,7 @@ test('Studio drift negative control: a missing Stack offers no Verify bindings l
   const session = await openStudio(browser, { stackId: 'missing-stack-drift' })
   try {
     const { app } = session
-    await expect(app.getByText('Stack "missing-stack-drift" was not found')).toBeVisible()
+    await expect(app.getByText('App "missing-stack-drift" was not found')).toBeVisible()
     await expect(app.getByRole('button', { name: 'Verify bindings live' })).toHaveCount(0)
   } finally {
     await closeStudio(session)
@@ -182,7 +182,7 @@ test('Studio previews: Classic Page, Android Handheld, Ignition HMI and CafeOne 
 
     await app.getByRole('button', { name: 'Ignition HMI' }).click()
     await expect(app.getByText('Ignition HMI Simulator')).toBeVisible()
-    await app.getByRole('button', { name: 'Simulate 444 Re-Auth' }).click()
+    await app.getByRole('button', { name: 'Simulate session expiry (444)' }).click()
     const reauth = app.getByRole('dialog', {
       name: 'JD Edwards session expired (Simulated 444)',
     })
@@ -389,7 +389,7 @@ test('Studio drift check opens on a Stack with no read-only bindings and reports
   try {
     const { app } = session
     await app.getByRole('button', { name: '+ New' }).click()
-    await app.getByRole('button', { name: /Blank Stack/ }).click()
+    await app.getByRole('button', { name: /Blank app/ }).click()
     await expect(app.getByRole('heading', { name: 'New EnterpriseOne App' })).toBeVisible()
     await switchToDesign(session)
     await ensureOutlineOpen(app)
@@ -412,7 +412,7 @@ test('Studio design overlays negative control: without an approval policy the de
   try {
     const { app } = session
     await app.getByRole('button', { name: '+ New' }).click()
-    await app.getByRole('button', { name: /Blank Stack/ }).click()
+    await app.getByRole('button', { name: /Blank app/ }).click()
     await switchToDesign(session)
     await app.getByRole('button', { name: '+ Add block' }).first().click()
     const addBlock = app.getByRole('dialog', { name: 'Add a block' })

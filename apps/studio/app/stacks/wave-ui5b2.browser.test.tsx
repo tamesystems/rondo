@@ -109,10 +109,7 @@ describe('Wave UI-5b2 AT3 in real Chromium: handheld preview at 360px device wid
     expect(panelRect.top).toBeLessThan(screenRect.bottom)
     expect(screenRect.top).toBeLessThan(panelRect.bottom)
 
-    for (const cue of [
-      'Simulate label print (ZPL, after JDE confirms)',
-      'This app has no scan field',
-    ]) {
+    for (const cue of ['Labels print after JDE confirms (ZPL :9100)', 'No scan field yet — ']) {
       const rect = leafWithText(panel, cue).getBoundingClientRect()
       expect(rect.width, cue).toBeGreaterThan(0)
       expect(rect.left, cue).toBeGreaterThanOrEqual(panelRect.left)

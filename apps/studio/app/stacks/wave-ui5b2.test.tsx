@@ -26,10 +26,10 @@ CSSStyleSheet.prototype.insertRule = function safeInsertRule(rule: string, index
 
 const SUBTITLE = 'Understand and build on your JD Edwards Orchestrations'
 const SHARED_DESCRIPTION = 'Move a scanned lot between two warehouse locations.'
-const ZPL_CUE = 'Simulate label print (ZPL, after JDE confirms)'
-const NO_SCAN_CUE = 'This app has no scan field'
+const ZPL_CUE = 'Labels print after JDE confirms (ZPL :9100)'
+const NO_SCAN_CUE = 'No scan field yet'
 const INTRO =
-  'Sign in with your JDE user. Rondo uses your existing roles and F00950 security. Credentials stay in this tab.'
+  'Sign in with your JDE user. Rondo uses your existing roles and F00950 / F00950W (UDO) security. Credentials stay in this tab.'
 
 function twoCardSpec(metaDescription: string): StackSpec {
   return {
@@ -225,7 +225,7 @@ describe('Wave UI-5b2 AT1: Studio shell leads with Orchestrations', () => {
     })
     expect(host.textContent).not.toContain('Connect Studio to JD Edwards AIS')
 
-    click(host, 'dialog button', 'Connect to JDE')
+    click(host, 'dialog button', 'Connect AIS')
     root.flush()
     expect(host.textContent).toContain('Connect Studio to JD Edwards AIS')
     expect(host.textContent).not.toContain('Not connected to AIS')
@@ -260,7 +260,7 @@ describe('Wave UI-5b2 AT3: handheld preview cues', () => {
     return panel
   }
 
-  it('says label print is simulated and that an app without a scan field has none', () => {
+  it('says when labels print and that an app without a scan field has none yet', () => {
     saveWorkspace(twoCardSpec(SHARED_DESCRIPTION))
     const { host } = mountWorkbench({ initialPreview: 'handheld' })
     const panel = simulator(host)
@@ -287,7 +287,7 @@ describe('Wave UI-5b2 AT4: DirectAisConnectModal', () => {
     return mount(<DirectAisConnectModal onConnected={() => {}} onClose={() => {}} />)
   }
 
-  it('opens with the short F00950 security intro', () => {
+  it('opens with the short F00950 / F00950W security intro', () => {
     const { host } = mountModal()
     expect(withExactText(host, 'p', INTRO)).toHaveLength(1)
     expect(host.textContent).not.toContain('Sign in directly to any JD Edwards')

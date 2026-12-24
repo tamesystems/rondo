@@ -41,7 +41,7 @@ describe('Real-world Business Analyst Lighthouse templates', () => {
     for (const id of LIGHTHOUSE_IDS) {
       const entry = STACK_TEMPLATES.find((t) => t.id === id)
       expect(entry, `Missing template ${id}`).toBeDefined()
-      expect(entry!.category).toBe('Real-World BA')
+      expect(entry!.category).toBe('JDE workbenches')
       const spec = entry!.build(new Set())
       const parsed = parseStackSpec(spec)
       expect(parsed.ok, `Template ${id} failed parseStackSpec`).toBe(true)

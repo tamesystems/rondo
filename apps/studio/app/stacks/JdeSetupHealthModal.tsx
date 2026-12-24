@@ -27,7 +27,10 @@ export interface JdeSetupHealthModalProps {
   readonly onConnect?: (() => void) | undefined
 }
 
-function checkBadge(status: JdeHealthCheckItem['status']): {
+function checkBadge(
+  status: JdeHealthCheckItem['status'],
+  disconnected: boolean,
+): {
   readonly tone: Tone
   readonly icon: IconName
   readonly label: string
@@ -39,7 +42,8 @@ function checkBadge(status: JdeHealthCheckItem['status']): {
     return { tone: 'warning', icon: 'alert', label: 'Attention' }
   }
   if (status === 'unavailable') {
-    return { tone: 'neutral', icon: 'info', label: 'Not available on this connection' }
+    const label = disconnected ? 'Skipped · not connected' : 'Not available on this connection'
+    return { tone: 'neutral', icon: 'info', label }
   }
   return { tone: 'danger', icon: 'x', label: 'Failed' }
 }
@@ -52,16 +56,16 @@ function overallBanner(report: JdeHealthReport): {
   if (report.overall === 'ready') {
     return {
       tone: 'success',
-      headline: 'EnterpriseOne AIS & Mode A Catalog Ready',
+      headline: 'EnterpriseOne AIS and the Rondo Player catalog are ready',
       guidance:
-        'All AIS capabilities, discovery, DataBrowse, F00165 Media Objects, and Mode A catalog objects passed.',
+        'Orchestration discovery, table reads (F0005), F00165 media objects and the Rondo Player catalog all passed.',
     }
   }
   if (report.overall === 'disconnected') {
     return {
       tone: 'neutral',
       headline: `Not connected to AIS: ${report.checks.length} checks skipped`,
-      guidance: 'These checks read from an AIS server. Connect to JDE, then re-run the checks.',
+      guidance: 'These checks read from an AIS server. Connect AIS, then re-run the checks.',
     }
   }
   if (report.overall === 'partial') {
@@ -69,7 +73,7 @@ function overallBanner(report: JdeHealthReport): {
       tone: 'warning',
       headline: 'Core AIS Connected — Optional Setup Items Remaining',
       guidance:
-        'You can author and export standalone E1 & Android apps immediately. Install any missing Mode A catalog UDOs from docs/jde-setup-kit/ to enable live publishing.',
+        'You can author and export standalone E1 & Android apps immediately. Install any missing Rondo Player catalog objects from docs/jde-setup-kit/ to enable live publishing.',
     }
   }
   return {
@@ -109,6 +113,7 @@ export function JdeSetupHealthModal(handle: Handle<JdeSetupHealthModalProps>) {
   return () => {
     const props = handle.props
     const summary = report ? overallBanner(report) : undefined
+    const disconnected = report?.overall === 'disconnected'
     return (
       <ModalDialog
         title="JDE connection check"
@@ -126,7 +131,7 @@ export function JdeSetupHealthModal(handle: Handle<JdeSetupHealthModalProps>) {
               <Icon name="rotate" size={14} />
               {loading ? 'Checking…' : 'Re-run checks'}
             </Button>
-            <Button size="sm" variant="primary" onPress={props.onClose}>
+            <Button size="sm" variant="secondary" onPress={props.onClose}>
               Done
             </Button>
           </div>
@@ -134,8 +139,9 @@ export function JdeSetupHealthModal(handle: Handle<JdeSetupHealthModalProps>) {
       >
         <div mix={bodyGrid}>
           <p mix={[muted, introText]}>
-            Runs read-only probes against your active EnterpriseOne AIS session (never modifies JDE
-            data) to verify discovery, DataBrowse, Media Objects, and Mode A Player catalog UDOs.
+            {
+              'Runs read-only probes against your active EnterpriseOne AIS session (never modifies JDE data) to verify orchestration discovery, table reads (F0005), F00165 media objects and the Rondo Player catalog.'
+            }
           </p>
           {error ? <Banner tone="danger" headline="Health check error" guidance={error} /> : null}
           {summary ? (
@@ -144,9 +150,9 @@ export function JdeSetupHealthModal(handle: Handle<JdeSetupHealthModalProps>) {
               headline={summary.headline}
               guidance={summary.guidance}
               action={
-                report?.overall === 'disconnected' && props.onConnect ? (
+                disconnected && props.onConnect ? (
                   <Button size="sm" variant="primary" onPress={props.onConnect}>
-                    Connect to JDE
+                    Connect AIS
                   </Button>
                 ) : undefined
               }
@@ -158,7 +164,7 @@ export function JdeSetupHealthModal(handle: Handle<JdeSetupHealthModalProps>) {
           {report ? (
             <div mix={checkList}>
               {report.checks.map((item) => {
-                const badge = checkBadge(item.status)
+                const badge = checkBadge(item.status, disconnected)
                 return (
                   <div key={item.id} mix={checkRow}>
                     <div mix={checkHead}>
@@ -166,7 +172,9 @@ export function JdeSetupHealthModal(handle: Handle<JdeSetupHealthModalProps>) {
                       <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
                     </div>
                     <p mix={[muted, checkDetail]}>{item.detail}</p>
-                    {item.fix ? <p mix={checkDetail}>{`Fix: ${item.fix}`}</p> : null}
+                    {item.fix && !disconnected ? (
+                      <p mix={checkDetail}>{`Fix: ${item.fix}`}</p>
+                    ) : null}
                   </div>
                 )
               })}

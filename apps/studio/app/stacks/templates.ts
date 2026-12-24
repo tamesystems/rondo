@@ -1129,7 +1129,7 @@ function buildUxOneWorkspaceStack(existingIds: ReadonlySet<string>): StackSpec {
 export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
   {
     id: 'blank',
-    title: 'Blank Stack',
+    title: 'Blank app',
     category: 'Starter',
     icon: 'plus',
     description: 'Start with a clean page and add your own forms, tables, and JD Edwards actions.',
@@ -1262,7 +1262,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
   {
     id: 'ba-customer-onboarding',
     title: 'Customer Onboarding Wizard (P01012 + P03013)',
-    category: 'Real-World BA',
+    category: 'JDE workbenches',
     icon: 'checkCircle',
     description:
       'Duplicate Tax ID validation against F0101, UDC-validated credit setup, confirmed customer creation, and Credit Team email handoff.',
@@ -1271,7 +1271,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
   {
     id: 'ba-cam-equipment-inspection',
     title: 'Equipment Inspection & Maintenance WO (CAM)',
-    category: 'Real-World BA',
+    category: 'JDE workbenches',
     icon: 'search',
     description:
       'Field asset barcode scan, meter hours, GPS geofence, signature capture, equipment notes, and offline-capable P13714 work order creation.',
@@ -1280,7 +1280,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
   {
     id: 'ba-ap-voucher-exceptions',
     title: 'AP 3-Way Match Exception & Voucher Approval',
-    category: 'Real-World BA',
+    category: 'JDE workbenches',
     icon: 'check',
     description:
       'Cross-filtered F0411 invoice exception workbench with tolerance chart, voucher notes drawer, and Buyer email escalation.',
@@ -1289,7 +1289,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
   {
     id: 'ba-cycle-count-approval',
     title: 'Cycle Count Launch & Variance Approval',
-    category: 'Real-World BA',
+    category: 'JDE workbenches',
     icon: 'check',
     description:
       'One-click P41240 count launch, F4141 variance queue, and electronic P4114 adjustment approval or recount.',
@@ -1298,7 +1298,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
   {
     id: 'ba-rfid-ship-confirm',
     title: 'RFID Ship Confirm & Carton Label (P4205)',
-    category: 'Real-World BA',
+    category: 'JDE workbenches',
     icon: 'upload',
     description:
       'Multi-EPC UHF RFID carton sweep, carrier route update, P4205 ship confirmation, and ZPL pallet label printing.',
@@ -1307,7 +1307,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
   {
     id: 'ba-lot-qa-disposition',
     title: 'Lot Expiration & QA Hold Workbench (P4108)',
-    category: 'Real-World BA',
+    category: 'JDE workbenches',
     icon: 'checkCircle',
     description:
       'Review expiring lots and supplier certificates, then place lots on hold or request approval to release them.',
@@ -1316,7 +1316,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
   {
     id: 'ba-checkweigher-spc-monitor',
     title: 'Checkweigher & RFID Portal SPC Monitor (P3711)',
-    category: 'Real-World BA',
+    category: 'JDE workbenches',
     icon: 'activity',
     description:
       'Continuous checkweigher SPC window with OPC-UA scale quality gate and confirmed P3711 exception logging with PLC acknowledgment.',
@@ -1325,7 +1325,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
   {
     id: 'ba-supply-chain-cafeone-triage',
     title: 'WO-to-SO CafeOne Sync & Staging Review',
-    category: 'Real-World BA',
+    category: 'JDE workbenches',
     icon: 'panelRight',
     description:
       'Live CafeOne P48013 parent-row listener with reactive impacted F4211 sales orders and tiered CSR hold/sync decisions.',

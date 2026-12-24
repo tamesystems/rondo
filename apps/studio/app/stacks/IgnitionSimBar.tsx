@@ -105,7 +105,9 @@ function renderIgnitionSimBarTop(
           variant={options.reauthSimulated ? 'danger' : 'secondary'}
           onPress={options.onToggleReauth}
         >
-          {options.reauthSimulated ? 'Dismiss 444 Re-Auth' : 'Simulate 444 Re-Auth'}
+          {options.reauthSimulated
+            ? 'Dismiss session expiry (444)'
+            : 'Simulate session expiry (444)'}
         </Button>
         <Button
           size="sm"
@@ -225,7 +227,7 @@ const simBarTop = css({
 })
 const titleRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
 const simTitle = css({ fontSize: typeScale.sm, color: color.text })
-const simActions = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
+const simActions = css({ display: 'flex', flexWrap: 'wrap', gap: '4px' })
 const tagGrid = css({ display: 'grid', gap: '6px' })
 const tagSummary = css({ fontSize: typeScale.xs, fontWeight: 600, cursor: 'pointer' })
 const tagRow = css({

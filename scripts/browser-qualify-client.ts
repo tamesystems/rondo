@@ -1365,7 +1365,7 @@ function detectMode(doc: Document | null): string {
     return 'unmounted'
   }
   const bodyText = doc.body?.innerText ?? ''
-  if (bodyText.includes('Create a new Stack')) {
+  if (bodyText.includes('Create a new app')) {
     return 'create'
   }
   const orchestrator = doc.querySelector<HTMLElement>(

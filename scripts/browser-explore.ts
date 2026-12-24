@@ -147,7 +147,7 @@ function isVisible(el, win) {
 }
 
 function detectMode(doc) {
-  if (doc.body.innerText.includes('Create a new Stack')) return 'create'
+  if (doc.body.innerText.includes('Create a new app')) return 'create'
   const orchestrator = doc.querySelector('section[aria-label="JDE Orchestrator Studio"]')
   if (orchestrator && orchestrator.getBoundingClientRect().height > 0) return 'orchestrator'
   const activeTab = [...doc.querySelectorAll('[role="tablist"][aria-label="Active Stack view"] [role="tab"][aria-selected="true"]')][0]

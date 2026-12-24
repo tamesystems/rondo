@@ -38,8 +38,8 @@ function mustApplyPatch(spec: StackSpec, patch: StackPatch): StackSpec {
 }
 
 describe('Phase 20 Studio parity, patches, MCP, and all 8 Lighthouse BA templates', () => {
-  it('validates all 8 Real-World BA Lighthouse templates with zero schema or lint errors', () => {
-    const baTemplates = STACK_TEMPLATES.filter((t) => t.category === 'Real-World BA')
+  it('validates all 8 JDE workbenches Lighthouse templates with zero schema or lint errors', () => {
+    const baTemplates = STACK_TEMPLATES.filter((t) => t.category === 'JDE workbenches')
     expect(baTemplates.length).toBe(8)
 
     for (const template of baTemplates) {

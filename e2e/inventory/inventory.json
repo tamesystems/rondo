@@ -681,7 +681,7 @@
       "id": "template:blank",
       "category": "template",
       "name": "blank",
-      "label": "Blank Stack",
+      "label": "Blank app",
       "stackTitle": "New EnterpriseOne App",
       "source": "apps/studio/app/stacks/templates.ts"
     },

@@ -220,7 +220,7 @@ function ManualBuilderSection(
   function createManual() {
     const cleanName = manualName.trim()
     if (cleanName === '') {
-      manualError = 'Enter an EnterpriseOne orchestration name before creating a Stack.'
+      manualError = 'Enter an EnterpriseOne orchestration name before creating an app.'
       requestRender(handle)
       return
     }
@@ -290,7 +290,7 @@ function ManualBuilderSection(
         </div>
         <div mix={buttonRow}>
           <Button variant="primary" disabled={manualName.trim() === ''} onPress={createManual}>
-            Build starter Stack
+            Build starter app
           </Button>
           {manualName.trim() === '' ? (
             <span mix={[muted, inlineHint]}>Enter an orchestration name to enable.</span>
@@ -339,7 +339,7 @@ function OptionalDiscoverSection(handle: Handle<DiscoverPanelProps>) {
           <Banner
             tone="info"
             headline="AIS discovery is not exposed in this environment"
-            guidance={`This host did not provide callAISService for ${DISCOVER_SERVICE}. Use the manual builder below or edit Stack JSON directly.`}
+            guidance={`This host did not provide callAISService for ${DISCOVER_SERVICE}. Use the manual builder below or edit the app JSON directly.`}
           />
         ) : (
           <div mix={panelGrid}>
@@ -478,6 +478,7 @@ function TemplatesGallerySection(
             />
           </div>
           <div mix={galleryPillGroup} role="group" aria-label="Filter templates by target">
+            <span mix={galleryPillLabel}>Target</span>
             {TARGET_PILLS.map(([bucket, label]) => (
               <button
                 key={bucket}
@@ -496,7 +497,8 @@ function TemplatesGallerySection(
               </button>
             ))}
           </div>
-          <div mix={galleryPillGroup} role="group" aria-label="Filter templates by domain">
+          <div mix={galleryPillGroup} role="group" aria-label="Filter templates by type">
+            <span mix={galleryPillLabel}>Type</span>
             {categories.map((cat) => (
               <button
                 key={cat}
@@ -1205,7 +1207,7 @@ export function DiscoverPanel(handle: Handle<DiscoverPanelProps>) {
 
   return () => (
     <div mix={panelGrid}>
-      <div role="tablist" aria-label="Create Stack source" mix={createTabStrip}>
+      <div role="tablist" aria-label="Create app source" mix={createTabStrip}>
         {CREATE_TABS.map(([tabId, label, icon]) => {
           const selected = activeTab === tabId
           return (
@@ -1319,7 +1321,14 @@ const gallerySearchWrap = css({ maxWidth: '460px' })
 const galleryPillGroup = css({
   display: 'flex',
   flexWrap: 'wrap',
+  alignItems: 'center',
   gap: '6px',
+})
+const galleryPillLabel = css({
+  minWidth: '44px',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  color: color.textSecondary,
 })
 const galleryPill = css({
   appearance: 'none',

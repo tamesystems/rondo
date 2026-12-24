@@ -219,7 +219,6 @@ function renderDirectAisFormFields(st: DirectAisFormState, rerender: () => void)
         id="direct-ais-user"
         label="JD Edwards User ID"
         value={st.username}
-        placeholder="JDE"
         onChange={(v) => {
           st.username = v
           rerender()
@@ -253,9 +252,9 @@ function renderDirectAisFormFields(st: DirectAisFormState, rerender: () => void)
       <div mix={twoUp}>
         <TextField
           id="direct-ais-env"
-          label="Environment (Optional)"
+          label="Environment (optional)"
           value={st.environment}
-          placeholder="JDV920"
+          placeholder="e.g. JDV920"
           onChange={(v) => {
             st.environment = v
             rerender()
@@ -263,9 +262,9 @@ function renderDirectAisFormFields(st: DirectAisFormState, rerender: () => void)
         />
         <TextField
           id="direct-ais-role"
-          label="Role (Optional)"
+          label="Role (optional)"
           value={st.role}
-          placeholder="*ALL"
+          placeholder="e.g. *ALL"
           onChange={(v) => {
             st.role = v
             rerender()
@@ -357,6 +356,9 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
                 Disconnect
               </Button>
             ) : null}
+            {st.baseUrl.trim() === '' ? (
+              <span mix={[muted, footerHint]}>Enter the AIS server URL to connect</span>
+            ) : null}
             <Button variant="secondary" size="sm" onPress={props.onClose}>
               Cancel
             </Button>
@@ -377,7 +379,7 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
         <div mix={formGrid}>
           <p mix={[muted, introCopy]}>
             {
-              'Sign in with your JDE user. Rondo uses your existing roles and F00950 security. Credentials stay in this tab.'
+              'Sign in with your JDE user. Rondo uses your existing roles and F00950 / F00950W (UDO) security. Credentials stay in this tab.'
             }
           </p>
           {renderConnectionStatusBanner(props)}
@@ -405,4 +407,11 @@ const originRow = css({
   gap: '6px',
   fontSize: typeScale.sm,
 })
-const footerRow = css({ display: 'flex', justifyContent: 'flex-end', gap: '8px' })
+const footerRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  justifyContent: 'flex-end',
+  alignItems: 'center',
+  gap: '8px',
+})
+const footerHint = css({ fontSize: typeScale.xs })

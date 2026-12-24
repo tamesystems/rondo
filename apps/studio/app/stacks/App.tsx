@@ -1,4 +1,4 @@
-import { css, on, type Handle, type RemixNode } from 'remix/component'
+import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import {
   assertNever,
@@ -27,6 +27,7 @@ import {
   collectBlocksInTree,
   collectSpecReferencedRoles,
   createMemoryTagBridge,
+  createUniqueId,
   generateCardFromOrchestration,
   hasLintErrors,
   lintStackSpec,
@@ -54,6 +55,7 @@ import {
   Icon,
   ModalDialog,
   nextThemeMode,
+  observeResize,
   PageHeader,
   PageShell,
   readSavedTheme,
@@ -354,6 +356,8 @@ function renderHandheldSimBar(options: {
   readonly offlineQueue: boolean
   readonly targetEnabled: boolean
   readonly hasScanField: boolean
+  readonly clippedPx: number
+  readonly onAddScanField: () => void
   readonly onEnableTarget: () => void
   readonly onScanDraftChange: (value: string) => void
   readonly onSimulateScan: (value: string) => void
@@ -372,6 +376,13 @@ function renderHandheldSimBar(options: {
         </Button>
       </div>
       <span mix={targetBadgeText}>360×640 Zebra / Honeywell · Scaled 90%</span>
+      {options.clippedPx > 0 ? (
+        <StatusBadge
+          icon="alert"
+          tone="warning"
+          label={`${options.clippedPx}px clipped at 360px wide`}
+        />
+      ) : null}
       {!options.targetEnabled ? (
         <div mix={previewTargetWarnBox}>
           <StatusBadge icon="alert" tone="warning" label="Preview only · target not enabled" />
@@ -421,7 +432,12 @@ function renderHandheldSimBar(options: {
           </div>
         </>
       ) : (
-        <span mix={targetBadgeText}>This app has no scan field</span>
+        <div mix={handheldNoScanRow}>
+          <span mix={targetBadgeText}>{'No scan field yet — '}</span>
+          <Button size="sm" variant="secondary" onPress={options.onAddScanField}>
+            Add scan field
+          </Button>
+        </div>
       )}
       {showHardwareTools ? (
         <div mix={handheldFaultCol}>
@@ -445,7 +461,7 @@ function renderHandheldSimBar(options: {
           Enable Android Handheld to test barcode scans, offline outbox queuing, and Wi-Fi drops.
         </p>
       )}
-      <span mix={targetBadgeText}>Simulate label print (ZPL, after JDE confirms)</span>
+      <span mix={targetBadgeText}>Labels print after JDE confirms (ZPL :9100)</span>
     </aside>
   )
 }
@@ -488,6 +504,7 @@ interface ActiveViewOptions {
   readonly ignitionPerspectiveDark: boolean
   readonly ignitionReauthOpen: boolean
   readonly handheldOfflineQueue: boolean
+  readonly handheldClippedPx: number
   readonly simScanDraft: string
   readonly simulatedScan?: { readonly seq: number; readonly value: string } | undefined
   readonly onOpenStackInDesign: (stackId: string) => void
@@ -504,6 +521,8 @@ interface ActiveViewOptions {
   readonly onToggleIgnitionDark: () => void
   readonly onToggleIgnitionReauth: () => void
   readonly onToggleHandheldOfflineQueue: () => void
+  readonly onHandheldClippedPx: (px: number) => void
+  readonly onAddHandheldScanField: () => void
   readonly onResetIgnitionTags: () => void
   readonly onAddSampleIgnitionTags: () => void
   readonly onEnableTarget: (target: 'e1' | 'android' | 'ignition') => void
@@ -549,11 +568,27 @@ function resolveDeviceBezelMix(previewMode: StagePreviewMode) {
   return previewMode === 'ignition' ? ignitionDeviceBezel : undefined
 }
 
-function resolveDeviceScreenMix(previewMode: StagePreviewMode) {
-  if (previewMode === 'handheld') {
-    return handheldDeviceScreen
+/** Reports how many px of the handheld screen's content `overflowX: hidden` cuts off. */
+function observeClippedWidth(onClippedPx: (px: number) => void) {
+  return ref((node: HTMLDivElement, signal) => {
+    const measure = () => {
+      if (!signal.aborted) {
+        onClippedPx(Math.max(0, node.scrollWidth - node.clientWidth))
+      }
+    }
+    const content = new MutationObserver(measure)
+    content.observe(node, { subtree: true, childList: true, characterData: true })
+    signal.addEventListener('abort', () => content.disconnect(), { once: true })
+    observeResize(node, signal, measure)
+    measure()
+  })
+}
+
+function resolveDeviceScreenMix(view: ActiveViewOptions) {
+  if (view.previewMode === 'handheld') {
+    return [handheldDeviceScreen, observeClippedWidth(view.onHandheldClippedPx)]
   }
-  return previewMode === 'ignition' ? ignitionDeviceScreen : undefined
+  return view.previewMode === 'ignition' ? [ignitionDeviceScreen] : []
 }
 
 /** The app description for the Run header, unless the card below it already says the same. */
@@ -637,6 +672,8 @@ function renderStagePreviewBars(
       offlineQueue: options.handheldOfflineQueue,
       targetEnabled: declaredTargets.has('android') || declaredTargets.has('ios'),
       hasScanField: stackHasScanField(activeStack),
+      clippedPx: options.handheldClippedPx,
+      onAddScanField: options.onAddHandheldScanField,
       onEnableTarget: () => options.onEnableTarget('android'),
       onScanDraftChange: options.onSimScanDraftChange,
       onSimulateScan: options.onSimulateScan,
@@ -689,7 +726,7 @@ function renderDeviceStageBezel(options: {
   const innerScreen = (
     <div
       data-ignition-dark={isIgnitionDark ? 'true' : undefined}
-      mix={[resolveDeviceScreenMix(previewMode), isIgnitionDark ? darkThemeScope : undefined]}
+      mix={[...resolveDeviceScreenMix(view), isIgnitionDark ? darkThemeScope : undefined]}
     >
       {showDeviceTitle ? <div mix={deviceStackTitle}>{activeStack.meta.title}</div> : null}
       {previewMode === 'handheld' && view.handheldOfflineQueue ? (
@@ -797,19 +834,19 @@ function renderMissingStackState(options: ActiveViewOptions): RemixNode {
     <StateScreen
       icon="alert"
       tone="warning"
-      title={`Stack "${options.missingStackId}" was not found`}
-      message="This browser does not have a local draft with that Stack ID. Open your default Stack, import a saved .stack.json file, or create a new Stack."
+      title={`App "${options.missingStackId}" was not found`}
+      message="This browser does not have a local draft with that app ID. Open your default app, import a saved .stack.json file, or create a new app."
       actions={
         <div mix={missingStackActions}>
           <Button variant="primary" onPress={() => options.onDismissMissingStack?.()}>
-            Open default Stack
+            Open default app
           </Button>
           <Button variant="secondary" onPress={() => options.onOpenImportFromMissing?.()}>
             <Icon name="upload" size={14} />
             Import .stack.json
           </Button>
           <Button variant="secondary" onPress={() => options.onStartCreateFromMissing?.()}>
-            Create new Stack
+            Create new app
           </Button>
         </div>
       }
@@ -879,15 +916,16 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
         <section mix={stageWrap}>
           <div mix={createHeader}>
             <div>
-              <h2 mix={stageTitle}>Create a new Stack</h2>
+              <h2 mix={stageTitle}>Create a new app</h2>
               <p mix={stageDesc}>
-                Pick a ready-made template, connect a JD Edwards orchestration, or import a saved
-                Stack file.
+                {
+                  'Pick a ready-made template, connect a JD Edwards orchestration, or import a saved app file (.stack.json).'
+                }
               </p>
             </div>
             <div mix={createActions}>
               <Button size="sm" variant="secondary" onPress={options.onCancelCreate}>
-                ← Back to Stack
+                ← Back to app
               </Button>
             </div>
           </div>
@@ -1089,7 +1127,7 @@ function renderWorkbenchToolbar(options: {
                 placeholder={isMissing ? 'App not found' : undefined}
                 options={options.catalog.map((item) => ({
                   value: item.meta.id,
-                  label: `${item.meta.title} (${item.cards.length})`,
+                  label: item.meta.title,
                 }))}
                 onChange={(value) => options.onSelectStack(value)}
               />
@@ -1411,6 +1449,7 @@ interface WorkbenchState {
   ignitionGatewayConnected: boolean
   ignitionPerspectiveDark: boolean
   handheldOfflineQueue: boolean
+  handheldClippedPx: number
   ignitionTagBridge: MemoryTagBridge
   simScanDraft: string
   simulatedScan: { readonly seq: number; readonly value: string } | undefined
@@ -1625,6 +1664,7 @@ function createWorkbenchState(options: {
     ignitionGatewayConnected: true,
     ignitionPerspectiveDark: false,
     handheldOfflineQueue: false,
+    handheldClippedPx: 0,
     ignitionTagBridge: createMemoryTagBridge(),
     simScanDraft: 'LOC-A01',
     simulatedScan: undefined,
@@ -1856,7 +1896,7 @@ function importStackIntoState(st: WorkbenchState, text: string): void {
   if (!parsed.ok) {
     st.exportNotice = {
       tone: 'danger',
-      headline: 'Could not import Stack JSON',
+      headline: 'Could not import app JSON',
       guidance: parsed.error,
     }
     return
@@ -1936,7 +1976,7 @@ function buildLifecycleActions(
       st.creating = false
       st.exportNotice = {
         tone: 'info',
-        headline: 'Restored built-in sample Stacks',
+        headline: 'Restored built-in sample apps',
         guidance: 'Local browser drafts have been cleared.',
       }
       onRender()
@@ -2107,7 +2147,7 @@ function renderWorkbenchDirectAisModal(
         st.exportNotice = {
           tone: 'success',
           headline: `Connected to JD Edwards AIS (${connection.endpoint})`,
-          guidance: `Signed in as ${connection.enterpriseOne.user.userId}. Live orchestrations, DataBrowse, and UDC lookups are active.`,
+          guidance: `Signed in as ${connection.enterpriseOne.user.userId}. Live orchestrations, table reads and UDC lookups are active.`,
         }
         onRender()
       }}
@@ -2154,8 +2194,7 @@ function renderWorkbenchImportModal(st: WorkbenchState, onRender: () => void): R
         st.exportNotice = {
           tone: 'success',
           headline: `Imported copy "${copy.meta.title}"`,
-          guidance:
-            'Kept the existing Stack untouched and opened the imported copy in Design mode.',
+          guidance: 'Kept the existing app untouched and opened the imported copy in Design mode.',
         }
         onRender()
       }}
@@ -2289,6 +2328,57 @@ function addSampleIgnitionTagsToWorkbench(
   upsertCatalogStack(st, updated, false)
   st.ignitionTagBridge.setSnapshot(seedTagSnapshotFromSpec(updated))
   onRender()
+}
+
+/** Puts a one-field scan form at the top of the open card so the handheld preview can be scanned. */
+function addScanFieldToWorkbench(
+  st: WorkbenchState,
+  activeStack: StackSpec | undefined,
+  onRender: () => void,
+): void {
+  if (activeStack === undefined) {
+    return
+  }
+  const cardId = st.activeRunCardId ?? activeStack.initialCard
+  const blocks = activeStack.cards.flatMap((item) => collectBlocksInTree(item.blocks))
+  const fieldIds = blocks.flatMap((block) =>
+    block.kind === 'form' ? block.fields.map((field) => field.id) : [],
+  )
+  const scanForm: StackSpec['cards'][number]['blocks'][number] = {
+    kind: 'form',
+    id: createUniqueId('', 'scan-form', new Set(blocks.map((block) => block.id))),
+    fields: [
+      {
+        id: createUniqueId('', 'scan-field', new Set(fieldIds)),
+        kind: 'scan',
+        label: 'Scan barcode',
+        stateKey: 'scanInput',
+      },
+    ],
+    actions: [],
+  }
+  const cards = activeStack.cards.map((item) =>
+    item.id === cardId ? { ...item, blocks: [scanForm, ...item.blocks] } : item,
+  )
+  upsertCatalogStack(st, { ...activeStack, cards }, false)
+  onRender()
+}
+
+function buildHandheldReadoutOptions(
+  st: WorkbenchState,
+  activeStack: StackSpec | undefined,
+  onRender: () => void,
+) {
+  return {
+    handheldClippedPx: st.handheldClippedPx,
+    onHandheldClippedPx: (px: number) => {
+      if (st.handheldClippedPx !== px) {
+        st.handheldClippedPx = px
+        onRender()
+      }
+    },
+    onAddHandheldScanField: () => addScanFieldToWorkbench(st, activeStack, onRender),
+  }
 }
 
 function buildDesignDeepLinkOptions(st: WorkbenchState, onRender: () => void) {
@@ -2433,6 +2523,7 @@ function buildActiveViewOptions(
     ignitionPerspectiveDark: st.ignitionPerspectiveDark,
     ignitionReauthOpen: isWorkbenchOverlay(st.activeOverlay, 'ignitionReauth'),
     handheldOfflineQueue: st.handheldOfflineQueue,
+    ...buildHandheldReadoutOptions(st, activeStack, onRender),
     simScanDraft: st.simScanDraft,
     simulatedScan: st.simulatedScan,
     ...buildOrchestratorHopOptions(st, activeStack, onRender),
@@ -2445,7 +2536,7 @@ function buildActiveViewOptions(
       st.activeMode = 'design'
       st.exportNotice = {
         tone: 'success',
-        headline: `Created Stack "${next.meta.title}" from ${doc.omwObjectName}`,
+        headline: `Created app "${next.meta.title}" from ${doc.omwObjectName}`,
         guidance: 'Review the generated card and bindings in Design mode.',
       }
       onRender()
@@ -2972,7 +3063,7 @@ const toolbar = css({
   padding: '5px 10px',
   '@media print': { display: 'none' },
   display: 'grid',
-  gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1.25fr)',
+  gridTemplateColumns: 'minmax(0, 1fr) auto auto',
   gap: '6px 10px',
   alignItems: 'center',
   '@media (max-width: 1180px)': {
@@ -3033,7 +3124,13 @@ const toolbarLeft = css({
   display: 'flex',
   alignItems: 'center',
   minWidth: 0,
+  maxWidth: '100%',
+  width: '100%',
   justifySelf: 'start',
+  '@media (max-width: 1180px)': {
+    width: 'auto',
+    flex: '1 1 240px',
+  },
 })
 const toolbarRight = css({
   display: 'flex',
@@ -3133,8 +3230,9 @@ const docGroup = css({
   display: 'flex',
   alignItems: 'center',
   gap: '6px',
-  flexShrink: 0,
+  flex: '1 1 auto',
   minWidth: 0,
+  maxWidth: '100%',
 })
 const orchToolbarBrand = css({
   display: 'flex',
@@ -3159,13 +3257,13 @@ const pickerWrap = css({
   display: 'flex',
   alignItems: 'center',
   gap: '8px',
-  width: '216px',
-  flex: '0 0 216px',
-  minWidth: '216px',
+  flex: '1 1 216px',
+  minWidth: 0,
+  maxWidth: '380px',
   '@media (max-width: 1180px)': {
-    width: '156px',
-    flex: '0 1 156px',
-    minWidth: '132px',
+    flex: '1 1 200px',
+    minWidth: '180px',
+    maxWidth: '250px',
   },
 })
 const pickerLabel = css({
@@ -3314,6 +3412,7 @@ const handheldBarTop = css({
   alignItems: 'center',
   gap: '8px',
 })
+const handheldNoScanRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center' })
 const handheldScanStack = css({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr) auto',
