@@ -149,6 +149,8 @@ import {
 } from './OperationsAndDebugPanels.tsx'
 import {
   DEFAULT_INSPECTOR_OPEN_SECTIONS,
+  LOCAL_DRAFT_HINT,
+  noticeStrip,
   permissionNotice,
   renderComponentIdentity,
   renderContractTesterTab,
@@ -2640,6 +2642,34 @@ function renderEditableComponentEditor(options: {
   )
 }
 
+/** With the inspector closed its notice moves to the canvas: the Reserve cue into the toolbar row, any other above it. */
+function canvasNotices(
+  permissions: ReturnType<typeof documentPermissions>,
+  doc: OrchestrationDocument,
+  onReserve: () => void,
+): { readonly above: RemixNode; readonly toolbar: RemixNode } {
+  if (permissions.status !== 'shared') {
+    const notice = permissionNotice(permissions, { doc, onReserve })
+    return { above: notice ? <div mix={noticeStrip}>{notice}</div> : null, toolbar: null }
+  }
+  const toolbar = permissions.actions.reserve.allowed ? (
+    <span role="status" mix={toolbarNoticeBox}>
+      <span mix={toolbarNoticeText}>
+        <strong>Reserve this orchestration to make changes</strong>
+        <span>{LOCAL_DRAFT_HINT}</span>
+      </span>
+      <button type="button" mix={[subToolBtn, toolbarNoticeAction, on('click', onReserve)]}>
+        Reserve
+      </button>
+    </span>
+  ) : (
+    <span role="status" mix={toolbarNoticeBox}>
+      <strong>You can view this orchestration but not change it</strong>
+    </span>
+  )
+  return { above: null, toolbar }
+}
+
 function renderFlowOrComponentTab(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
@@ -2651,11 +2681,12 @@ function renderFlowOrComponentTab(options: {
   const { st, client, writeClient, doc, props, onRender } = options
   const { securityState, security } = st
   const permissions = documentPermissions({ doc, writeClient, securityState, security })
+  const onReserve = () => (dispatchChrome(st, { type: 'OPEN_LIFECYCLE_MODAL' }), onRender())
   if (doc.family !== 'orchestration') {
     const access = { permissions, securityState, security }
     return (
       <>
-        {renderComponentIdentity(doc, access, st.monitorUrl)}
+        {renderComponentIdentity(doc, access, st.monitorUrl, onReserve)}
         {doc.editable
           ? renderEditableComponentEditor({ st, client, writeClient, doc, onRender })
           : renderReadOnlyNonOrchInspection(doc)}
@@ -2663,11 +2694,7 @@ function renderFlowOrComponentTab(options: {
     )
   }
   const draft = viewOrchestrationDraft(doc)
-  // With the inspector closed its Reserve notice moves above the canvas.
-  const onReserve = () => (dispatchChrome(st, { type: 'OPEN_LIFECYCLE_MODAL' }), onRender())
-  const notice = st.inspectorCollapsed
-    ? permissionNotice(permissions, { doc: draft, onReserve })
-    : null
+  const notices = st.inspectorCollapsed ? canvasNotices(permissions, draft, onReserve) : undefined
   const snapshot = currentDeploymentGraph(st, doc)
   const effectiveDeps = deriveGraphUsesDependencies(snapshot, st.dependencies)
   const narrative = summarizeOrchestrationNarrative(
@@ -2701,7 +2728,7 @@ function renderFlowOrComponentTab(options: {
   prefetchOrchestrationStepInputs(client, draft, st.stepInputsCache, st.isAlive, onRender)
   return (
     <div mix={centerStack}>
-      {notice ? <div mix={reserveStrip}>{notice}</div> : null}
+      {notices?.above}
       {summaryDrawer}
       {runPresentation.traceOutOfDate ? (
         <Banner
@@ -2716,6 +2743,7 @@ function renderFlowOrComponentTab(options: {
       <FlowCanvas
         doc={draft}
         analysis={analysis}
+        toolbarNotice={notices?.toolbar}
         workObserver={props.workObserver}
         selection={doc.selection}
         stepIndex={doc.stepIndex}
@@ -3424,7 +3452,7 @@ function renderUndoRedoButtons(
         ]}
       >
         <Icon name="undo" size={12} />
-        <span hidden={isCompactChrome(st.viewportWidth)}>Undo</span>
+        <span hidden={isDenseChrome(st.viewportWidth)}>Undo</span>
       </button>
       <button
         type="button"
@@ -3440,7 +3468,7 @@ function renderUndoRedoButtons(
         ]}
       >
         <Icon name="redo" size={12} />
-        <span hidden={isCompactChrome(st.viewportWidth)}>Redo</span>
+        <span hidden={isDenseChrome(st.viewportWidth)}>Redo</span>
       </button>
     </>
   )
@@ -3831,6 +3859,26 @@ function renderFlowContextTools(options: {
   })
 }
 
+/** How many chips the row has room for: names are counted in characters, so long ones fold into +N sooner. */
+function footprintChipLimit(
+  footprint: readonly JdeObjectTouchpoint[],
+  dense: boolean,
+  roomy: boolean,
+): number {
+  const budget = (dense ? 30 : 48) * (roomy ? 2 : 1)
+  let used = 0
+  let limit = 0
+  for (const tp of footprint.slice(0, dense ? 2 : FOOTPRINT_CHIP_LIMIT)) {
+    used += touchpointVerbShort(tp.access).length
+    used += roomy ? tp.objectId.length : Math.min(tp.objectId.length, CHIP_NAME_CHARS)
+    if (limit > 0 && used > budget) {
+      break
+    }
+    limit += 1
+  }
+  return limit
+}
+
 /** Writes lead, and at most three objects show; the rest are one click away on the Impact tab. */
 function renderWideFlowTools(options: {
   readonly st: StudioWorkbenchState
@@ -3846,7 +3894,9 @@ function renderWideFlowTools(options: {
     (a, b) => Number(b.access === 'write') - Number(a.access === 'write'),
   )
   const dense = isDenseChrome(st.viewportWidth)
-  const chipLimit = dense ? 2 : FOOTPRINT_CHIP_LIMIT
+  // A component editor's row has no authoring tools, so at full width its names show whole.
+  const roomy = !dense && doc.family !== 'orchestration'
+  const chipLimit = footprintChipLimit(footprint, dense, roomy)
   const hiddenChips = footprint.length - chipLimit
   const authoringDivider = footprint.length > 0 || (walkthrough !== null && !dense)
   const tools = (
@@ -3863,7 +3913,7 @@ function renderWideFlowTools(options: {
           ]}
         >
           <span>{touchpointVerbShort(tp.access)}</span>
-          <code mix={monoTiny}>{tp.objectId}</code>
+          <code mix={roomy ? [monoTiny, monoWhole] : monoTiny}>{tp.objectId}</code>
         </button>
       ))}
       {hiddenChips > 0 ? (
@@ -4013,9 +4063,9 @@ function renderEnvironmentModePill(
       <span
         data-env-mode="sandbox"
         mix={[envModePill, envModeReadOnly]}
-        title="Offline Sandbox catalog — local drafting and dry-run simulation only."
+        title="Sample catalog — local drafting and dry-run simulation only."
       >
-        Offline Sandbox
+        Sandbox · sample data
       </span>
     )
   }
@@ -4755,6 +4805,7 @@ function isDenseChrome(width: number): boolean {
 }
 
 const FOOTPRINT_CHIP_LIMIT = 3
+const CHIP_NAME_CHARS = 16
 const CATALOG_BREAKPOINT = 1360
 const INSPECTOR_BREAKPOINT = 900
 const CATALOG_RAIL_WIDTH = 248
@@ -5953,6 +6004,8 @@ const subFootprintChip = css({
   fontWeight: 600,
   cursor: 'pointer',
   fontFamily: 'inherit',
+  // Chips give way first, so a crowded row shortens a name instead of pushing Undo and Redo out of view.
+  minWidth: 0,
   '&:hover': { borderColor: color.brand, color: color.brand },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
@@ -5964,18 +6017,35 @@ const monoTiny = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
   color: color.text,
-  maxWidth: '16ch',
+  maxWidth: `${CHIP_NAME_CHARS}ch`,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
 })
-// The Reserve notice above the canvas is one 40px line.
-const reserveStrip = css({
-  '& > div': {
-    alignItems: 'center !important',
-    padding: '3px 10px !important',
-    minHeight: '0 !important',
-  },
+const monoWhole = css({ maxWidth: 'none' })
+const toolbarNoticeBox = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '8px',
+  flex: '1 1 0',
+  minWidth: 0,
+  fontSize: typeScale.xs,
+  lineHeight: 1.2,
+  color: color.brand,
+})
+const toolbarNoticeText = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '0 8px',
+  minWidth: 0,
+  '& > span': { color: color.textSecondary },
+})
+const toolbarNoticeAction = css({
+  flex: '0 0 auto',
+  padding: '2px 8px',
+  borderColor: color.brand,
+  color: color.brand,
 })
 const subToolBtn = css({
   '@media (max-width: 720px)': { padding: '5px' },
@@ -5995,6 +6065,12 @@ const subToolBtn = css({
   fontFamily: 'inherit',
   '&:hover': { borderColor: color.brand, color: color.brand, background: color.surface },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '&:disabled, &:disabled:hover': {
+    borderColor: color.border,
+    background: color.surfaceSubtle,
+    color: color.textSecondary,
+    cursor: 'not-allowed',
+  },
 })
 const workbenchBase = {
   position: 'relative',
@@ -6274,10 +6350,12 @@ const inspectorPane = css({
   background: color.surface,
   borderLeft: `1px solid ${color.border}`,
   overflowY: 'auto',
+  // Only tables scroll sideways: a child wider than the pane is clipped, never given a scrollbar.
+  overflowX: 'hidden',
   minWidth: 0,
   minHeight: 0,
   // Inside a drawer the drawer body is the only scroller.
-  '@media (max-width: 899px)': { borderLeft: 'none', overflowY: 'visible' },
+  '@media (max-width: 899px)': { borderLeft: 'none', overflow: 'visible' },
 })
 const docTitle = css({
   margin: 0,

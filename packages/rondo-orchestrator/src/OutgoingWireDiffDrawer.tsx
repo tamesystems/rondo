@@ -6,6 +6,7 @@ import {
   color,
   DetailDrawer,
   font,
+  Icon,
   muted,
   plural,
   StatusBadge,
@@ -185,8 +186,11 @@ function WireDiffPanel(handle: Handle<OutgoingWireDiffDrawerProps>) {
             </Button>
           </div>
         ) : null}
-        <details mix={meta}>
-          <summary>Technical details</summary>
+        <details mix={[meta, technical]}>
+          <summary>
+            <Icon name="chevronRight" size={13} />
+            Technical details
+          </summary>
           Base fingerprint <code mix={mono}>{identity.baseFingerprint}</code>
           {diffs.map((diff) => (
             <div key={diff.path}>
@@ -208,6 +212,11 @@ const meta = css({
   fontSize: typeScale.xs,
   color: color.textSecondary,
   overflowWrap: 'anywhere',
+})
+const technical = css({
+  '& summary': { display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' },
+  '& summary::-webkit-details-marker': { display: 'none' },
+  '&[open] summary svg': { transform: 'rotate(90deg)' },
 })
 const mono = css({ fontFamily: font.mono, overflowWrap: 'anywhere' })
 const list = css({ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '8px' })

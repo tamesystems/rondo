@@ -77,6 +77,7 @@ it('labels the verified authority badges with Your permissions', async () => {
         }),
       },
       undefined,
+      () => {},
     ),
   )
   expect(host.textContent).toContain('Create')

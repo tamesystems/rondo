@@ -79,11 +79,11 @@ describe('op2-b5b flow canvas and logic extension layout', () => {
     const shown = [...busy.querySelectorAll('[data-pill-no-clip="true"]')].map(
       (el) => el.textContent,
     )
-    expect(shown).toContain('1 need attention')
+    expect(shown).toContain('1 needs attention')
     const more = busy.querySelector('[data-pill-more]')!
     const folded = more.getAttribute('title')!
     expect(more.textContent).toBe(`+${folded.split(', ').length} more`)
-    for (const label of ['1 need attention', '2 mappings', 'Continues on error']) {
+    for (const label of ['1 needs attention', '2 mappings', 'Continues on error']) {
       expect(shown.includes(label) || folded.includes(label), label).toBe(true)
     }
     const handled = container.querySelector('[data-step-id="handled"]')!

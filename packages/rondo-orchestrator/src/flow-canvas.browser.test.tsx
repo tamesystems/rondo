@@ -818,7 +818,7 @@ describe('FlowCanvas in real Chromium', () => {
     // A folded danger pill outranks a folded warning.
     const danger = await mountRealFlow(pillDoc(), { width: 560, attention: { busy: 1 } })
     const firstShown = cardOf(danger, 'busy').querySelector<HTMLElement>('[data-pill-no-clip]')!
-    expect(firstShown.textContent).toBe('1 need attention')
+    expect(firstShown.textContent).toBe('1 needs attention')
     expect(getComputedStyle(firstShown).backgroundColor).toBe(paintedColor(tone.danger.bg))
   })
 

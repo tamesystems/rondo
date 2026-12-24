@@ -489,7 +489,7 @@ describe('RondoWebApp', () => {
       },
       { timeout: 15_000 },
     )
-    expect(host.textContent).toContain('Offline Sandbox')
+    expect(host.textContent).toContain('Sandbox · sample data')
     expect(host.textContent).not.toContain('Rondo Studio (Standalone)')
 
     // A bare /studio URL opens Orchestrations, the read-only side every public entry point uses.

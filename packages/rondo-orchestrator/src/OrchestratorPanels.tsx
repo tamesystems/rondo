@@ -22,6 +22,7 @@ import {
   zIndex,
 } from '@tamesystems/rondo-ui'
 
+import { renderEditorReadOnlyBanner } from './component-editor-primitives.tsx'
 import { renderEndInspectorSections, type EndInspectorProps } from './end-inspector.tsx'
 import type { ExecutionRiskAssessment, JdeObjectTouchpoint } from './explorer.ts'
 import { stepKindBadge } from './FlowCanvas.tsx'
@@ -218,6 +219,8 @@ function renderSchemaPeekCard(
   )
 }
 
+const GRAPH_ITEMS = { one: 'step, caller or object', other: 'steps, callers and objects' }
+
 function renderJdeFootprintCard(
   footprint: readonly JdeObjectTouchpoint[],
   fullStackReports: readonly FullStackGraphReport[],
@@ -236,10 +239,14 @@ function renderJdeFootprintCard(
         <div mix={cardTitle}>JD Edwards objects used ({footprint.length})</div>
         {fullStackReports.length > 0 ? (
           <div mix={btnRow}>
-            <StatusBadge tone="info" icon="layout" label={plural(totalNodes, 'graph item')} />
-            <StatusBadge tone="success" icon="arrowRight" label={plural(totalEdges, 'link')} />
+            <StatusBadge tone="info" icon="layout" label={plural(totalNodes, GRAPH_ITEMS)} />
+            <StatusBadge
+              tone="success"
+              icon="arrowRight"
+              label={plural(totalEdges, 'connection')}
+            />
             {totalTags > 0 ? (
-              <StatusBadge tone="neutral" icon="alert" label={plural(totalTags, 'PLC tag')} />
+              <StatusBadge tone="neutral" icon="activity" label={plural(totalTags, 'PLC tag')} />
             ) : null}
           </div>
         ) : null}
@@ -748,7 +755,7 @@ export function riskPreflightCopy(level: ExecutionRiskAssessment['riskLevel']): 
       }
     case 'external-io':
       return {
-        tone: 'danger',
+        tone: 'warning',
         icon: 'external',
         badgeLabel: 'Calls external systems',
         headline: 'Live runs call external systems and ask for confirmation first',
@@ -1171,7 +1178,6 @@ interface InspectorHeaderActions {
   readonly inspectorWide?: boolean | undefined
   readonly canWidenInspector?: boolean | undefined
   readonly onToggleInspectorWidth?: (() => void) | undefined
-  readonly inDrawer?: boolean | undefined
 }
 
 function renderInspectorHeader(
@@ -1202,13 +1208,11 @@ function renderInspectorHeader(
           </Button>
         </Tooltip>
       ) : null}
-      {actions.inDrawer ? null : (
-        <Tooltip label="Close inspector" align="end">
-          <Button variant="ghost" size="sm" ariaLabel="Close inspector" onPress={actions.onClose}>
-            <Icon name="x" size={14} />
-          </Button>
-        </Tooltip>
-      )}
+      <Tooltip label="Close inspector" align="end">
+        <Button variant="ghost" size="sm" ariaLabel="Close inspector" onPress={actions.onClose}>
+          <Icon name="x" size={14} />
+        </Button>
+      </Tooltip>
     </header>
   )
 }
@@ -1445,15 +1449,23 @@ export function renderComponentIdentity(
   doc: WorkbenchDoc,
   access: IdentityAccess,
   monitorUrl: string | undefined,
+  onReserve: () => void,
 ): RemixNode {
   const identity = workbenchDocumentIdentity(doc)
   const kept = doc.editable ? [] : filteredSettings(identity.family, currentWireSnapshot(doc))
+  const { status, actions } = access.permissions
   return (
     <>
       <div role="group" aria-label="Identity" mix={identityStrip}>
         {renderUdoIdentityCard(identity, access, monitorUrl, undefined)}
       </div>
-      {permissionNotice(access.permissions)}
+      {doc.editable && status === 'shared' && actions.reserve.allowed ? (
+        <div mix={noticeStrip}>
+          {renderEditorReadOnlyBanner({ editable: false, canReserve: true, onReserve })}
+        </div>
+      ) : (
+        permissionNotice(access.permissions)
+      )}
       <KeptAsSavedSection entries={kept} variant="inspector" />
     </>
   )
@@ -1483,6 +1495,10 @@ function inspectorSections(props: InspectorProps, kind: InspectorKind) {
 }
 
 function inspectorHeaderFor(props: InspectorProps, kind: InspectorKind): RemixNode {
+  // The drawer already shows this title beside its own close button.
+  if (props.inDrawer) {
+    return null
+  }
   if (kind === 'start' || kind === 'end') {
     const glyph = { tone: 'info', icon: kind === 'start' ? 'play' : 'checkCircle' } as const
     return renderInspectorHeader(glyph, kind === 'start' ? 'Start' : 'End', props)
@@ -1491,13 +1507,21 @@ function inspectorHeaderFor(props: InspectorProps, kind: InspectorKind): RemixNo
   return step ? renderInspectorHeader(stepKindBadge(step), step.name, props) : null
 }
 
+/** Why Add Step and the editors still work on a Shared object. */
+export const LOCAL_DRAFT_HINT = 'Edits stay in a local draft until then'
+
 export function permissionNotice(
   { actions, status }: lifecycle.LifecyclePermissionMatrix,
   inspector?: Pick<InspectorProps, 'doc' | 'onReserve'>,
 ) {
   if (status === 'shared' && inspector) {
     const canReserve = actions.reserve.allowed
-    return renderReserveBanner({ editable: false, canReserve, onReserve: inspector.onReserve })
+    return (
+      <>
+        {renderReserveBanner({ editable: false, canReserve, onReserve: inspector.onReserve })}
+        {canReserve ? <div mix={mutedText}>{LOCAL_DRAFT_HINT}</div> : null}
+      </>
+    )
   }
   const reason = status === 'shared' ? actions.reserve.reason : actions.save.reason
   const guidance =
@@ -1535,6 +1559,14 @@ const panelStack = css({
   gap: '10px',
   minWidth: 0,
   alignContent: 'start',
+})
+/** A notice above a canvas or editor is one 40px line. */
+export const noticeStrip = css({
+  '& > div': {
+    alignItems: 'center !important',
+    padding: '3px 10px !important',
+    minHeight: '0 !important',
+  },
 })
 const identityStrip = css({
   boxSizing: 'border-box',

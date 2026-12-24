@@ -1271,9 +1271,10 @@ describe('<OrchestratorStudio />', () => {
     root.flush()
     expect(container.textContent).toContain('Save to EnterpriseOne')
 
-    const reserveBtn = Array.from(container.querySelectorAll('button')).find(
-      (b) => b.textContent?.trim() === 'Reserve',
-    )
+    // The Shared editor behind the dialog has its own Reserve cue, so press the dialog's button.
+    const reserveBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('dialog button'),
+    ).find((b) => b.textContent?.trim() === 'Reserve')
     reserveBtn?.click()
     await flushMicrotasks()
     root.flush()
@@ -1800,7 +1801,7 @@ describe('<OrchestratorStudio />', () => {
     clickButton(container, 'Lifecycle and publishing')
     await flushMicrotasks()
     root.flush()
-    clickExact(container, 'Reserve')
+    clickExact(container.querySelector<HTMLElement>('dialog')!, 'Reserve')
     await flushMicrotasks()
     root.flush()
     clickButton(container, 'Save to SANDBOX')

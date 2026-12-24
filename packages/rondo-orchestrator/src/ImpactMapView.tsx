@@ -268,7 +268,7 @@ function renderNodeBody(
             <Icon name="alert" size={12} color={color.warning} />
           </span>
         ) : null}
-        {state === 'unsure' ? `${kind} · can’t tell` : kind}
+        <span mix={kindText}>{state === 'unsure' ? `${kind} · can’t tell` : kind}</span>
       </span>
       <strong mix={nodeName} title={name}>
         {name}
@@ -692,14 +692,16 @@ const nodeBody = css({
 })
 
 const nodeKind = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  minWidth: 0,
   fontSize: typeScale.xs,
   color: color.textSecondary,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
 })
 
-const writeMark = css({ marginRight: '4px', verticalAlign: 'text-bottom' })
+const writeMark = css({ display: 'inline-flex', flex: '0 0 auto' })
+const kindText = css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' })
 
 const nodeName = css({
   gridColumn: '1 / -1',

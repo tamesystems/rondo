@@ -245,10 +245,10 @@ describe('dependencies and impact panel copy', () => {
       footprint: [point('F4111', 'write'), point('F41021', 'read'), point('REST_A', 'external')],
     })
     const text = host.textContent ?? ''
-    expect(text).toContain('3 graph items')
+    expect(text).toContain('3 steps, callers and objects')
     expect(text).not.toContain('3 objects')
-    expect(text).toContain('2 links')
-    expect(text).not.toMatch(/\d nodes?|\d connections?/)
+    expect(text).toContain('2 connections')
+    expect(text).not.toMatch(/\d nodes?|\d links?|graph items?/)
     const cards = [...host.querySelectorAll('button')].map((card) => card.textContent ?? '')
     expect(cards.find((card) => card.includes('F4111'))).toContain('F4111Writes')
     expect(cards.find((card) => card.includes('F41021'))).toContain('F41021Reads')
@@ -262,7 +262,9 @@ describe('dependencies and impact panel copy', () => {
       touchedPlcTags: ['N7:0'],
     } as unknown as NonNullable<DependenciesPanelProps['fullStackReports']>[number]
     const host = panel({ fullStackReports: [report], footprint: [] })
-    expect(host.querySelector('[title="13 graph items"]')?.textContent).toBe('13 graph items')
+    expect(host.querySelector('[title="13 steps, callers and objects"]')?.textContent).toBe(
+      '13 steps, callers and objects',
+    )
     const tag = host.querySelector<HTMLElement>('[title="1 PLC tag"]')!
     expect(tag.textContent).toBe('1 PLC tag')
     expect(tag.getAttribute('style')).toContain(tone.neutral.bg)

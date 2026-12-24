@@ -115,6 +115,8 @@ export interface FlowCanvasProps {
   readonly onOpenInsertPalette?: ((at: Slot) => void) | undefined
   readonly onInsertWhileLoop?: ((at: Slot) => void) | undefined
   readonly workObserver?: CanvasWorkObserver | undefined
+  /** A one-line notice shown in the toolbar row, between the step count and the zoom control. */
+  readonly toolbarNotice?: RemixNode | undefined
 }
 
 export function stepKindBadge(step: OrchestrationStepNode): {
@@ -694,6 +696,7 @@ function renderAnalysisStrip(options: {
   readonly hasDryRunTrace: boolean
   readonly zoom: 85 | 100 | 115
   readonly search: RemixNode
+  readonly notice: RemixNode
   readonly onChangeZoom: (next: 85 | 100 | 115) => void
   readonly onFitZoom: () => void
   readonly onSelectVariable?: ((variableName: string | undefined) => void) | undefined
@@ -756,6 +759,7 @@ function renderAnalysisStrip(options: {
         ) : null}
         {options.search}
       </div>
+      {options.notice}
       <div mix={[analysisRow, noShrink]}>
         {hasDryRunTrace && onClearDryRunTrace ? (
           <button type="button" mix={[varChipClear, on('click', onClearDryRunTrace)]}>
@@ -1507,9 +1511,10 @@ function stepCardPills(step: OrchestrationStepNode, unmapped: number): readonly 
   const mappings = step.transformations.length
   const needsComponent = !step.udoName && getStepKindSpec(step.type)?.componentId !== undefined
   const handler = `Runs ${step.errorHandler} on failure`
+  const attention = unmapped === 1 ? '1 needs attention' : `${unmapped} need attention`
   const all: readonly (CardPill | false)[] = [
     needsComponent && { label: 'Choose a component', tone: 'warning' },
-    unmapped > 0 && { label: `${unmapped} need attention`, tone: 'danger' },
+    unmapped > 0 && { label: attention, tone: 'danger' },
     mappings > 0 && { label: plural(mappings, 'mapping') },
     Boolean(step.iterateOver) && { label: 'Repeats per row' },
     step.continueOnError === true && { label: 'Continues on error', tone: 'warning' },
@@ -2869,6 +2874,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
             hasDryRunTrace: (activeTraceStepKeys?.size ?? 0) > 0,
             zoom: ui.zoom,
             search: renderStepSearch(ui, searchMatches, onRender),
+            notice: props.toolbarNotice,
             onChangeZoom: (next) => {
               ui.zoom = next
               onRender()
@@ -2931,7 +2937,10 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
 }
 
 const canvasRoot = css({ display: 'grid', gap: '6px', minWidth: 0 })
+// The toolbar wraps on the width of its own column, which a docked inspector can make narrow.
+const NARROW_CANVAS = '@container (max-width: 559px)'
 const canvasHeaderBox = css({
+  containerType: 'inline-size',
   display: 'grid',
   borderRadius: '8px',
   border: `1px solid ${color.border}`,
@@ -2941,7 +2950,7 @@ const canvasHeaderBox = css({
 const analysisStrip = css({
   display: 'flex',
   flexWrap: 'nowrap',
-  '@media (max-width: 559px)': { flexWrap: 'wrap' },
+  [NARROW_CANVAS]: { flexWrap: 'wrap' },
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '2px 8px',
@@ -2949,7 +2958,13 @@ const analysisStrip = css({
   padding: '0 10px',
   background: color.surfaceSubtle,
 })
-const analysisRow = css({ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 })
+const analysisRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '2px 8px',
+  minWidth: 0,
+  [NARROW_CANVAS]: { flexWrap: 'wrap' },
+})
 const lineageRibbon = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -2973,6 +2988,7 @@ const traceInputsBtn = css({
   fontSize: typeScale.xs,
   fontWeight: 500,
   fontFamily: 'inherit',
+  whiteSpace: 'nowrap',
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, color: color.brand },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
@@ -3007,11 +3023,12 @@ const varChipCount = css({
   color: color.textSecondary,
 })
 const searchGroup = css({ display: 'flex', alignItems: 'center', gap: '4px', flex: '1 1 96px' })
-const searchField = css({ display: 'flex', flex: '1 1 96px', maxWidth: '150px', minWidth: 0 })
+const searchField = css({ display: 'flex', flex: '1 1 96px', maxWidth: '150px', minWidth: '96px' })
 const statChip = css({
   fontSize: typeScale.xxs,
   color: color.textSecondary,
   fontVariantNumeric: 'tabular-nums',
+  whiteSpace: 'nowrap',
 })
 const canvasStage = css({
   display: 'grid',

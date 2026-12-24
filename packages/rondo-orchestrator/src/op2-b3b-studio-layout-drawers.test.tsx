@@ -164,7 +164,7 @@ describe('need attention badges on unselected steps', () => {
     })
     const card = ui.container.querySelector('[data-step-id="step_lookup_lot"]')
     expect(card?.getAttribute('aria-pressed')).not.toBe('true')
-    expect(card?.closest('[data-flow-node="step"]')?.textContent).toContain('1 need attention')
+    expect(card?.closest('[data-flow-node="step"]')?.textContent).toContain('1 needs attention')
   })
 
   it('counts a mapping whose source is missing beside a required unmapped input', async () => {
