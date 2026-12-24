@@ -314,7 +314,7 @@ export function HomePage(handle: Handle<HomePageProps>) {
 
           <section mix={[section, closing]}>
             {renderHeading('Get started', 'Start with the Orchestration', 'nobody wants to touch.')}
-            <div>{renderSampleButton(onNavigate)}</div>
+            <div mix={heroAction}>{renderSampleButton(onNavigate)}</div>
           </section>
         </div>
         {renderFooter(onNavigate)}
@@ -338,6 +338,8 @@ const hero = css({
   gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '28px',
   padding: '72px 0 0',
+  // A short laptop window keeps the changed rule, its question and P4113 above the fold.
+  [STACK]: { padding: '32px 0 0', gap: '16px' },
   [PHONE]: { padding: '40px 0 0', gap: '24px' },
 })
 
@@ -350,6 +352,7 @@ const heroTitle = css({
   textWrap: 'balance',
   color: color.text,
   '@media (max-width: 1240px)': { fontSize: tokens['font.size.heading.2xl'] },
+  [STACK]: { fontSize: tokens['font.size.heading.xl'] },
   [PHONE]: { fontSize: tokens['font.size.heading.lg'] },
 })
 
@@ -377,7 +380,7 @@ const heroAction = css({
 
 const heroNote = css({ fontSize: typeScale.md, color: color.textSecondary })
 
-const heroPicture = css({ marginTop: '12px' })
+const heroPicture = css({ marginTop: '12px', [STACK]: { marginTop: '4px' } })
 
 const section = css({
   display: 'grid',
@@ -398,7 +401,7 @@ const closing = css({
   textAlign: 'center',
   gap: '28px',
   paddingBottom: '96px',
-  [PHONE]: { paddingBottom: '64px' },
+  [PHONE]: { paddingBottom: '64px', justifyItems: 'stretch' },
 })
 
 const label = css({
@@ -539,6 +542,7 @@ const textLink = css({
   color: color.brand,
   textDecoration: 'none',
   borderRadius: '3px',
+  [PHONE]: { minHeight: '44px' },
   '&:hover': { textDecoration: 'underline', color: color.brandHover },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })

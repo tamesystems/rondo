@@ -12,6 +12,7 @@ import {
   StateScreen,
   TextInput,
   typeScale,
+  type ThemeMode,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -27,6 +28,7 @@ import { docHref, isModifiedClick, STUDIO_IMPACT_HREF } from './router.ts'
 
 export interface DocsPageProps {
   readonly slug: string
+  readonly theme: ThemeMode
   readonly onNavigate: (href: string) => void
 }
 
@@ -241,7 +243,7 @@ export function DocsPage(handle: Handle<DocsPageProps>) {
   }
 
   return () => {
-    const { slug, onNavigate } = handle.props
+    const { slug, theme, onNavigate } = handle.props
     const entry = findDocEntry(slug)
     if (entry === undefined) {
       return (
@@ -288,6 +290,7 @@ export function DocsPage(handle: Handle<DocsPageProps>) {
             <MarkdownView
               blocks={displayDoc.blocks}
               repoPath={entry.repoPath}
+              theme={theme}
               onNavigate={onNavigate}
             />
           ) : (

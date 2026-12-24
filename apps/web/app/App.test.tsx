@@ -7,7 +7,7 @@ import { RondoWebApp } from './App.tsx'
 import { DOC_ENTRIES, DOC_SECTIONS } from './docs-catalog.ts'
 import { DocsPage } from './DocsPage.tsx'
 import { HomePage } from './HomePage.tsx'
-import { STUDIO_IMPACT_HREF } from './router.ts'
+import { parseRoute, STUDIO_IMPACT_HREF } from './router.ts'
 import { SiteHeader } from './SiteHeader.tsx'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
@@ -200,6 +200,7 @@ describe('RondoWebApp', () => {
     const map = pictureIn(host, 'Rondo map')
     for (const cue of [
       '2 later steps · 2 JD Edwards objects · 3 callers',
+      'Affected by this change',
       'Writes',
       'Sandbox · 9.2.26.2',
       'Form request · if yes',
@@ -299,7 +300,7 @@ describe('RondoWebApp', () => {
   })
 
   it('renders the README picture, one rule per heading and the shared call to action in docs', async () => {
-    const { host, root } = mount(<DocsPage slug="overview" onNavigate={() => {}} />)
+    const { host, root } = mount(<DocsPage slug="overview" theme="light" onNavigate={() => {}} />)
     await vi.waitFor(() => expect(host.querySelector('article h1')).not.toBeNull(), {
       timeout: 5_000,
     })
@@ -319,6 +320,23 @@ describe('RondoWebApp', () => {
     root.dispose()
   })
 
+  it('swaps the README picture for its dark variant in dark docs', async () => {
+    const pictureIn = async (theme: 'light' | 'dark'): Promise<string | null | undefined> => {
+      const { host, root } = mount(<DocsPage slug="overview" theme={theme} onNavigate={() => {}} />)
+      await vi.waitFor(() => expect(host.querySelector('article h1')).not.toBeNull(), {
+        timeout: 5_000,
+      })
+      const images = [...host.querySelectorAll('article img')]
+      expect(images, theme).toHaveLength(1)
+      expect(images[0]?.getAttribute('alt'), theme).toContain('What breaks if I change this?')
+      root.dispose()
+      return images[0]?.getAttribute('src')
+    }
+    expect(await pictureIn('dark')).toContain('impact-map-dark')
+    expect(await pictureIn('light')).toContain('impact-map')
+    expect(await pictureIn('light')).not.toContain('dark')
+  })
+
   it('backs every worldview segment with proof a JD Edwards team can check', () => {
     const { host, root } = mount(<RondoWebApp initialHref="/" />)
     const text = host.textContent ?? ''
@@ -333,7 +351,7 @@ describe('RondoWebApp', () => {
   it('keeps vendor jargon and contributor-only wording off the public pages', () => {
     const home = mount(<RondoWebApp initialHref="/" />)
     const missing = mount(<RondoWebApp initialHref="/missing-page" />)
-    const docs = mount(<DocsPage slug="overview" onNavigate={() => {}} />)
+    const docs = mount(<DocsPage slug="overview" theme="light" onNavigate={() => {}} />)
     const publicCopy = [
       home.host.innerHTML,
       missing.host.innerHTML,
@@ -365,7 +383,7 @@ describe('RondoWebApp', () => {
         />,
       ),
       mount(<HomePage onNavigate={onNavigate} />),
-      mount(<DocsPage slug="overview" onNavigate={onNavigate} />),
+      mount(<DocsPage slug="overview" theme="light" onNavigate={onNavigate} />),
     ]
     const entryPoints = [...document.querySelectorAll<HTMLElement>('a, button')].filter(
       (el) =>
@@ -467,16 +485,48 @@ describe('RondoWebApp', () => {
     // Studio loads lazily and boots directly into the offline sandbox without the standalone gate.
     await vi.waitFor(
       () => {
-        expect(host.textContent).toContain('Sales Order Hold Release')
+        expect(host.textContent).toContain('ORCH_InventoryTransfer')
       },
       { timeout: 15_000 },
     )
+    expect(host.textContent).toContain('Offline Sandbox')
     expect(host.textContent).not.toContain('Rondo Studio (Standalone)')
 
-    // A bare /studio URL still opens Run mode. The header's Studio link is a public entry point,
-    // so it moves the workbench to Orchestrations.
-    expect(selectedTab(host, 'Run')).toBeDefined()
+    // A bare /studio URL opens Orchestrations, the read-only side every public entry point uses.
+    expect(selectedTab(host, 'Orchestrations')).toBeDefined()
+    expect(selectedTab(host, 'Run')).toBeUndefined()
+    expect(document.title).toBe('Orchestrator Workbench · Rondo Studio')
     expect(host.querySelector('a[href="/studio"]')).toBeNull()
+    root.dispose()
+  }, 25_000)
+
+  it('parses a bare /studio URL as the Orchestrations impact map and keeps explicit modes', () => {
+    const impact = { kind: 'studio', mode: 'orchestrator', tab: 'impact' }
+    expect(parseRoute('/studio')).toEqual(impact)
+    expect(parseRoute('/studio/', '')).toEqual(impact)
+    expect(parseRoute('/playground')).toEqual(impact)
+    expect(parseRoute('/studio', '?mode=orchestrator&tab=impact')).toEqual(impact)
+    expect(parseRoute('/studio', '?mode=run')).toEqual({ kind: 'studio', mode: 'run' })
+    expect(parseRoute('/studio', '?mode=design')).toEqual({ kind: 'studio', mode: 'design' })
+    expect(parseRoute('/studio', '?mode=orchestrator')).toEqual({
+      kind: 'studio',
+      mode: 'orchestrator',
+    })
+    // Negative control: a link that names a stack or a device is not bare, so it keeps Run mode.
+    expect(parseRoute('/studio', '?stack=held-orders&preview=handheld')).toEqual({
+      kind: 'studio',
+      preview: 'handheld',
+      stack: 'held-orders',
+    })
+  })
+
+  it('keeps Run mode for an explicit ?mode=run URL and returns to Orchestrations from the header', async () => {
+    const { host, root } = mount(<RondoWebApp initialHref="/studio?mode=run" />)
+    await vi.waitFor(() => expect(selectedTab(host, 'Run')).toBeDefined(), { timeout: 15_000 })
+    expect(host.textContent).toContain('Sales Order Hold Release')
+    expect(document.title).toBe('Rondo Studio — Live Browser Sandbox')
+
+    // The header's Studio link is a public entry point, so it moves the workbench to Orchestrations.
     const studioLink = host.querySelector<HTMLAnchorElement>(`a[href="${STUDIO_IMPACT_HREF}"]`)
     expect(studioLink?.textContent).toBe('Studio')
     studioLink?.click()

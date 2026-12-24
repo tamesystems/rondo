@@ -9,6 +9,7 @@ import {
   requestRender,
   tokens,
   typeScale,
+  type ThemeMode,
 } from '@tamesystems/rondo-ui'
 
 import { resolveDocImage, resolveDocLink } from './docs-catalog.ts'
@@ -19,6 +20,7 @@ import { isModifiedClick } from './router.ts'
 export interface MarkdownViewProps {
   readonly blocks: readonly BlockNode[]
   readonly repoPath: string
+  readonly theme: ThemeMode
   readonly onNavigate: (href: string) => void
 }
 
@@ -204,9 +206,20 @@ function renderListItem(
   )
 }
 
+/** In the dark theme a picture uses its dark variant when the site ships one. */
+function imageSource(
+  block: Extract<BlockNode, { kind: 'image' }>,
+  repoPath: string,
+  theme: ThemeMode,
+): string | undefined {
+  const dark = theme === 'dark' && block.darkSrc !== undefined ? block.darkSrc : block.src
+  return resolveDocImage(repoPath, dark) ?? resolveDocImage(repoPath, block.src)
+}
+
 function renderBlock(
   block: BlockNode,
   repoPath: string,
+  theme: ThemeMode,
   onNavigate: (href: string) => void,
   key: string,
 ): RemixNode {
@@ -229,7 +242,7 @@ function renderBlock(
       return (
         <blockquote key={key} mix={quoteStyle}>
           {block.blocks.map((child, idx) =>
-            renderBlock(child, repoPath, onNavigate, `${key}-q-${idx}`),
+            renderBlock(child, repoPath, theme, onNavigate, `${key}-q-${idx}`),
           )}
         </blockquote>
       )
@@ -277,7 +290,7 @@ function renderBlock(
     case 'hr':
       return <hr key={key} mix={hrStyle} />
     case 'image': {
-      const src = resolveDocImage(repoPath, block.src)
+      const src = imageSource(block, repoPath, theme)
       return src === undefined ? null : <img key={key} src={src} alt={block.alt} mix={imageStyle} />
     }
   }
@@ -285,7 +298,7 @@ function renderBlock(
 
 export function MarkdownView(handle: Handle<MarkdownViewProps>) {
   return () => {
-    const { blocks, repoPath, onNavigate } = handle.props
+    const { blocks, repoPath, theme, onNavigate } = handle.props
     return (
       <div mix={proseRoot}>
         {blocks.map((block, idx) => {
@@ -293,7 +306,7 @@ export function MarkdownView(handle: Handle<MarkdownViewProps>) {
           // An h2 draws its own top rule, so a rule right before one would double the line.
           return block.kind === 'hr' && next?.kind === 'heading' && next.level === 2
             ? null
-            : renderBlock(block, repoPath, onNavigate, `b-${idx}`)
+            : renderBlock(block, repoPath, theme, onNavigate, `b-${idx}`)
         })}
       </div>
     )

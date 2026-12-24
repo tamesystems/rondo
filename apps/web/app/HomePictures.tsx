@@ -141,7 +141,7 @@ function renderNode(node: MapNode, width?: number): RemixNode {
         </span>
       ) : null}
       {node.mutates === true ? (
-        <span mix={nodeBadge}>
+        <span mix={wide ? nodeBadge : nodeBadgeStacked}>
           <StatusBadge tone="warning" icon="alert" label="Writes" />
         </span>
       ) : null}
@@ -195,7 +195,13 @@ export function renderMapPicture(): RemixNode {
       )}
       <div mix={windowBar}>
         <strong mix={nodeName}>Enough quantity?</strong>
-        <span mix={nodeKind}>2 later steps · 2 JD Edwards objects · 3 callers</span>
+        <span mix={windowTitle} style={{ flexWrap: 'wrap' }}>
+          <span mix={[windowTitle, nodeKind]}>
+            <span mix={[nodeBox, nodeAffected, affectedSwatch]} />
+            Affected by this change
+          </span>
+          <span mix={nodeKind}>2 later steps · 2 JD Edwards objects · 3 callers</span>
+        </span>
       </div>
       <div mix={mapBody}>
         <div mix={catalog}>
@@ -334,7 +340,7 @@ export function renderEnvironmentPicture(): RemixNode {
           ))}
         </div>
       ))}
-      <span mix={cellVersion} style={{ gridColumn: '1 / -1' }}>
+      <span mix={[cellVersion, environmentNote]}>
         <Icon name="history" size={16} color={color.warning} />
         PD still requires ≥ 60 on hand, and has no short-lot alert
       </span>
@@ -606,6 +612,16 @@ const nodeFlag = css({ position: 'absolute', top: '8px', right: '10px', display:
 
 const nodeBadge = css({ position: 'absolute', right: '12px', bottom: '-14px', display: 'flex' })
 
+// Stacked cards sit close together, so the badge stays inside its own card.
+const nodeBadgeStacked = css({
+  position: 'absolute',
+  right: '12px',
+  bottom: '10px',
+  display: 'flex',
+})
+
+const affectedSwatch = css({ flexShrink: 0, width: '14px', height: '14px', borderRadius: '4px' })
+
 const question = css({
   boxSizing: 'border-box',
   padding: '14px 20px',
@@ -658,18 +674,24 @@ const softwareCard = css({ display: 'grid', justifyItems: 'start', gap: '8px', p
 
 const environmentGrid = css({
   display: 'grid',
+  // Each column flows down one shared set of rows, so a step label and its cells share a track.
+  gridAutoFlow: 'column',
+  gridTemplateRows: `repeat(${CURRENT.length + 1}, auto)`,
   gridTemplateColumns: 'auto repeat(3, minmax(0, 1fr))',
   gap: '12px 16px',
   padding: '24px',
   borderRadius: density.radiusCard,
   background: color.surface,
   border: `1px solid ${color.border}`,
-  [PHONE]: { padding: '12px 8px', gap: '8px' },
+  [PHONE]: { padding: '12px 8px', gap: '8px 6px' },
 })
 
-const environmentColumn = css({ display: 'grid', gap: '12px', [PHONE]: { gap: '8px' } })
+const environmentColumn = css({ display: 'contents' })
+
+const environmentNote = css({ gridColumn: '1 / -1', gridRow: `${CURRENT.length + 2}` })
 
 const environmentName = css({
+  alignSelf: 'baseline',
   fontSize: tokens['font.size.heading.md'],
   fontWeight: 700,
   lineHeight: 1.2,
@@ -691,9 +713,10 @@ const environmentCell = css({
     alignItems: 'flex-start',
     justifyContent: 'center',
     gap: '2px',
-    height: '72px',
+    minHeight: '72px',
     padding: '8px 12px',
   },
+  [PHONE]: { padding: '8px 6px' },
 })
 
 const cellOlder = css({ background: color.warningTint, borderColor: color.warning })
@@ -716,6 +739,7 @@ const cellVersion = css({
   gap: '6px',
   fontSize: typeScale.md,
   color: color.text,
+  '& > svg': { flexShrink: 0 },
   [PHONE]: { fontSize: typeScale.xs, gap: '4px' },
 })
 

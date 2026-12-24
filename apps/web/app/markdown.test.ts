@@ -62,14 +62,41 @@ describe('documentation images', () => {
       ].join('\n'),
     )
     expect(parsed.blocks).toEqual([
-      { kind: 'image', src: './docs/images/impact-map.png', alt: 'Rondo’s map' },
+      {
+        kind: 'image',
+        src: './docs/images/impact-map.png',
+        darkSrc: './docs/images/impact-map-dark.png',
+        alt: 'Rondo’s map',
+      },
       { kind: 'paragraph', children: [{ kind: 'text', text: 'After the picture.' }] },
+    ])
+  })
+
+  it('keeps no dark variant for a picture whose only source is light', () => {
+    const parsed = parseMarkdown(
+      [
+        '<picture>',
+        '  <source media="(prefers-color-scheme: dark)" srcset="./a-dark.png" />',
+        '  <img alt="A" src="./a.png" />',
+        '</picture>',
+        '<picture>',
+        '  <source media="(prefers-color-scheme: light)" srcset="./b.png" />',
+        '  <img alt="B" src="./b.png" />',
+        '</picture>',
+      ].join('\n'),
+    )
+    expect(parsed.blocks).toEqual([
+      { kind: 'image', src: './a.png', darkSrc: './a-dark.png', alt: 'A' },
+      { kind: 'image', src: './b.png', darkSrc: undefined, alt: 'B' },
     ])
   })
 
   it('serves a bundled picture and, as a negative control, no picture it does not bundle', () => {
     expect(resolveDocImage('README.md', './docs/images/impact-map.png')).toContain('impact-map')
     expect(resolveDocImage('docs/TESTING.md', './images/impact-map.png')).toContain('impact-map')
+    expect(resolveDocImage('README.md', './docs/images/impact-map-dark.png')).toContain(
+      'impact-map-dark',
+    )
     expect(resolveDocImage('README.md', './docs/brand/rondo-lockup.svg')).toBeUndefined()
   })
 })

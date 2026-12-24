@@ -6,6 +6,7 @@ export type WebRoute =
   | {
       readonly kind: 'studio'
       readonly mode?: WorkbenchMode | undefined
+      readonly tab?: 'impact' | undefined
       readonly preview?: StagePreviewMode | undefined
       readonly stack?: string | undefined
     }
@@ -32,6 +33,19 @@ export function normalizePathname(pathname: string): string {
   return trimmed === '' ? '/' : trimmed
 }
 
+function parseStudioRoute(search: string): WebRoute {
+  const params = new URLSearchParams(search)
+  // A bare Studio URL opens the read-only impact map, as every public entry point does.
+  const bare = params.size === 0
+  return {
+    kind: 'studio',
+    mode: bare ? 'orchestrator' : parseStudioMode(params.get('mode')),
+    tab: bare || params.get('tab') === 'impact' ? 'impact' : undefined,
+    preview: parseStudioPreview(params.get('preview')),
+    stack: params.get('stack') ?? undefined,
+  }
+}
+
 export function parseRoute(pathname: string, search = ''): WebRoute {
   const path = normalizePathname(pathname)
   if (path === '/' || path === '/home' || path === '/index.html') {
@@ -45,13 +59,7 @@ export function parseRoute(pathname: string, search = ''): WebRoute {
     return { kind: 'docs', slug: slug === '' ? DEFAULT_DOC_SLUG : slug }
   }
   if (path === '/studio' || path === '/playground') {
-    const params = new URLSearchParams(search)
-    return {
-      kind: 'studio',
-      mode: parseStudioMode(params.get('mode')),
-      preview: parseStudioPreview(params.get('preview')),
-      stack: params.get('stack') ?? undefined,
-    }
+    return parseStudioRoute(search)
   }
   return { kind: 'not-found', path }
 }

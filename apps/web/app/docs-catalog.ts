@@ -1,3 +1,4 @@
+import impactMapDarkUrl from '../../../docs/images/impact-map-dark.png?url'
 import impactMapUrl from '../../../docs/images/impact-map.png?url'
 
 export type DocSectionId = 'understand' | 'governance' | 'build' | 'reference'
@@ -188,7 +189,10 @@ function normalizeRelativeRepoPath(fromRepoPath: string, relativeTarget: string)
   return combined.join('/')
 }
 
-const IMAGES: Readonly<Record<string, string>> = { 'docs/images/impact-map.png': impactMapUrl }
+const IMAGES: Readonly<Record<string, string>> = {
+  'docs/images/impact-map.png': impactMapUrl,
+  'docs/images/impact-map-dark.png': impactMapDarkUrl,
+}
 
 /** The bundled URL of a picture a doc embeds, or nothing when the site does not ship that file. */
 export function resolveDocImage(currentRepoPath: string, src: string): string | undefined {

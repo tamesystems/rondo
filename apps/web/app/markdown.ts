@@ -31,7 +31,12 @@ export type BlockNode =
       readonly rows: readonly (readonly (readonly InlineNode[])[])[]
     }
   | { readonly kind: 'hr' }
-  | { readonly kind: 'image'; readonly src: string; readonly alt: string }
+  | {
+      readonly kind: 'image'
+      readonly src: string
+      readonly darkSrc: string | undefined
+      readonly alt: string
+    }
 
 export interface TocHeading {
   readonly id: string
@@ -185,13 +190,20 @@ function isSkippableHtmlBlock(line: string): boolean {
   )
 }
 
+/** A `<picture>` names its dark variant in a `<source>` line above the `<img>` it wraps. */
+function parseDarkSource(line: string): string | undefined {
+  return /^\s*<source\s[^>]*prefers-color-scheme:\s*dark/i.test(line)
+    ? /\bsrcset="([^"]+)"/i.exec(line)?.[1]
+    : undefined
+}
+
 /** READMEs embed pictures as HTML `<img>` lines; the `<picture>` wrapper around one is skipped. */
-function parseImage(line: string): BlockNode | undefined {
+function parseImage(line: string, darkSrc: string | undefined): BlockNode | undefined {
   const src = /^\s*<img\s[^>]*\bsrc="([^"]+)"/i.exec(line)?.[1]
   if (src === undefined) {
     return undefined
   }
-  return { kind: 'image', src, alt: /\balt="([^"]*)"/i.exec(line)?.[1] ?? '' }
+  return { kind: 'image', src, darkSrc, alt: /\balt="([^"]*)"/i.exec(line)?.[1] ?? '' }
 }
 
 function isTableDivider(line: string): boolean {
@@ -387,13 +399,15 @@ export function parseMarkdown(source: string): ParsedMarkdown {
   const blocks: BlockNode[] = []
   const toc: TocHeading[] = []
   const slugCounts = new Map<string, number>()
+  let darkSrc: string | undefined
   let i = 0
   while (i < lines.length) {
     const raw = lines[i] ?? ''
-    const image = parseImage(raw)
+    const image = parseImage(raw, darkSrc)
     if (image !== undefined) {
       blocks.push(image)
     }
+    darkSrc = image === undefined ? (parseDarkSource(raw) ?? darkSrc) : undefined
     if (raw.trim() === '' || isSkippableHtmlBlock(raw)) {
       i += 1
       continue

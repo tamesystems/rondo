@@ -6,6 +6,7 @@ import { color } from '@tamesystems/rondo-ui'
 
 import { RondoWebApp } from './App.tsx'
 import { DocsPage } from './DocsPage.tsx'
+import { STUDIO_IMPACT_HREF } from './router.ts'
 
 const QUESTION = 'What breaks if I change this?'
 
@@ -62,6 +63,53 @@ function heroMap(host: HTMLElement) {
     throw new Error('the hero map must hold a canvas and a stacked map')
   }
   return { picture, stage, canvas, stacked: stacked as HTMLElement }
+}
+
+/** The DV, PY and PD comparison and its bordered boxes: four step labels and twelve version cells. */
+function environmentTable(host: HTMLElement) {
+  const grid = must<HTMLElement>(
+    host,
+    '[role="img"][aria-label^="The same Orchestration in three environments"]',
+  )
+  const boxes = [...grid.querySelectorAll<HTMLElement>('strong, div')].filter(
+    (el) => getComputedStyle(el).borderTopStyle !== 'none',
+  )
+  return { grid, boxes }
+}
+
+/** The element inside `scope` whose whole text is `text`. */
+function withText(scope: ParentNode, selector: string, text: string): HTMLElement {
+  const found = [...scope.querySelectorAll<HTMLElement>(selector)].find(
+    (el) => el.textContent === text,
+  )
+  if (found === undefined) {
+    throw new Error(`nothing in ${selector} reads ${text}`)
+  }
+  return found
+}
+
+/** Where the first line of text in `el` sits: an empty inline box rests on the baseline. */
+function baseline(el: HTMLElement): number {
+  const probe = document.createElement('span')
+  probe.style.cssText = 'display:inline-block;width:0;height:0'
+  el.prepend(probe)
+  const found = probe.getBoundingClientRect().bottom
+  probe.remove()
+  return found
+}
+
+/** The summed red, green and blue of a loaded picture's top-left pixel: 0 is black, 765 white. */
+function cornerBrightness(image: HTMLImageElement): number {
+  const canvas = document.createElement('canvas')
+  canvas.width = 1
+  canvas.height = 1
+  const context = canvas.getContext('2d')
+  if (context === null) {
+    throw new Error('the browser must offer a 2D canvas')
+  }
+  context.drawImage(image, 0, 0)
+  const [red = 0, green = 0, blue = 0] = context.getImageData(0, 0, 1, 1).data
+  return red + green + blue
 }
 
 describe('public site layout', () => {
@@ -365,7 +413,7 @@ describe('public site layout', () => {
 
   it('caps documentation prose near 72 characters a line', async () => {
     await page.viewport(1440, 900)
-    const { host, root } = mount(<DocsPage slug="overview" onNavigate={() => {}} />)
+    const { host, root } = mount(<DocsPage slug="overview" theme="light" onNavigate={() => {}} />)
     await vi.waitFor(() => expect(host.querySelector('article h1')).not.toBeNull(), {
       timeout: 5_000,
     })
@@ -387,4 +435,183 @@ describe('public site layout', () => {
     expect(table.getBoundingClientRect().width).toBeGreaterThan(limit)
     root.dispose()
   })
+
+  it('fits the comparison, closing call to action, footer links and Writes pill on a 390px phone', async () => {
+    await page.viewport(390, 844)
+    document.body.style.margin = '0'
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const { grid, boxes } = environmentTable(host)
+    const card = grid.getBoundingClientRect()
+    expect(boxes).toHaveLength(16)
+    expect(grid.scrollWidth).toBeLessThanOrEqual(grid.clientWidth)
+    for (const box of boxes) {
+      const rect = box.getBoundingClientRect()
+      const label = `${box.textContent} at ${Math.round(rect.left)}px`
+      expect(rect.right, label).toBeLessThanOrEqual(card.right - 1)
+      // The words stay inside their own box: nothing spills sideways or is cut off below.
+      const words = document.createRange()
+      words.selectNodeContents(box)
+      const text = words.getBoundingClientRect()
+      expect(text.left, label).toBeGreaterThanOrEqual(rect.left)
+      expect(text.right, label).toBeLessThanOrEqual(rect.right)
+      expect(text.top, label).toBeGreaterThanOrEqual(rect.top)
+      expect(text.bottom, label).toBeLessThanOrEqual(rect.bottom)
+      expect(box.scrollHeight, label).toBeLessThanOrEqual(box.clientHeight)
+    }
+    const icons = [...grid.querySelectorAll('svg')]
+    expect(icons).toHaveLength(13)
+    for (const icon of icons) {
+      expect(icon.getBoundingClientRect().width).toBe(16)
+      expect(icon.getBoundingClientRect().height).toBe(16)
+    }
+    // "older" wraps onto its own lines inside the amber cell instead of running under the border.
+    const older = withText(grid, 'div', '3 Mar · JDOE · older')
+    expect(older.getBoundingClientRect().height).toBeGreaterThan(40)
+    expect(getComputedStyle(older).overflow).toBe('visible')
+
+    const closing = [...host.querySelectorAll<HTMLElement>('section')].at(-1)
+    if (closing === undefined) {
+      throw new Error('the homepage must end on a closing section')
+    }
+    const cta = must<HTMLButtonElement>(closing, 'button').getBoundingClientRect()
+    expect(cta.width).toBeGreaterThanOrEqual(closing.getBoundingClientRect().width - 1)
+    expect(cta.height).toBeGreaterThanOrEqual(48)
+
+    const footerLinks = [...host.querySelectorAll<HTMLElement>('footer a')]
+    expect(footerLinks.map((el) => el.textContent)).toEqual(['Docs', 'Studio', 'SDK', 'GitHub'])
+    for (const link of footerLinks) {
+      expect(link.getBoundingClientRect().height, link.textContent).toBeGreaterThanOrEqual(44)
+    }
+
+    const { stacked } = heroMap(host)
+    const post = withText(stacked, 'strong', 'Post the transfer').parentElement
+    const pill = post?.lastElementChild
+    const next = post?.nextElementSibling
+    if (
+      post === null ||
+      pill === null ||
+      pill === undefined ||
+      next === null ||
+      next === undefined
+    ) {
+      throw new Error('the stacked map must draw the writing step above another card')
+    }
+    expect(pill.textContent).toBe('Writes')
+    expect(next.textContent).toContain('Alert the lead')
+    expect(
+      next.getBoundingClientRect().top - pill.getBoundingClientRect().bottom,
+    ).toBeGreaterThanOrEqual(12)
+    root.dispose()
+  })
+
+  it('puts each step label on the row of its DV, PY and PD cells at 1440px', async () => {
+    await page.viewport(1440, 900)
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const { grid, boxes } = environmentTable(host)
+    expect(boxes).toHaveLength(16)
+    for (const step of ['Lot check', 'Rule', 'Transfer', 'Alert']) {
+      const label = withText(grid, 'strong', step)
+      const row = label.getBoundingClientRect()
+      const cells = boxes.filter(
+        (el) => el !== label && Math.abs(el.getBoundingClientRect().top - row.top) < 0.5,
+      )
+      expect(cells, step).toHaveLength(3)
+      for (const cell of cells) {
+        expect(Math.abs(cell.getBoundingClientRect().bottom - row.bottom), step).toBeLessThan(0.5)
+      }
+      expect(new Set(cells.map((el) => Math.round(el.getBoundingClientRect().left))).size).toBe(3)
+    }
+    // "Step" reads as the fourth column heading: on the same baseline as DV, PY and PD.
+    const headings = ['Step', 'DV', 'PY', 'PD'].map((name) =>
+      baseline(withText(grid, 'span, strong', name)),
+    )
+    expect(Math.max(...headings) - Math.min(...headings)).toBeLessThanOrEqual(1)
+    const firstRow = withText(grid, 'strong', 'Lot check').getBoundingClientRect()
+    expect(Math.max(...headings)).toBeLessThan(firstRow.top)
+    root.dispose()
+  })
+
+  it('clears the rule, its question and P4113 above a 760px fold at 1000px, with a key for amber', async () => {
+    await page.viewport(1000, 760)
+    document.body.style.margin = '0'
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const { picture, stage } = heroMap(host)
+    const question = [...stage.children].find((el) => el.textContent === QUESTION)
+    const parts = [mapNode(stage, 'Enough quantity?'), question, mapNode(stage, 'P4113')]
+    for (const part of parts) {
+      expect(part?.getBoundingClientRect().bottom, part?.textContent).toBeLessThanOrEqual(760)
+    }
+    const key = withText(picture, 'span', 'Affected by this change')
+    expect(isShown(key)).toBe(true)
+    expect(key.getBoundingClientRect().bottom).toBeLessThanOrEqual(760)
+    // The key's swatch is drawn the way an affected node is: the same amber fill and edge.
+    const swatch = getComputedStyle(must(key, 'span'))
+    const affected = getComputedStyle(mapNode(stage, 'P4113'))
+    expect(swatch.backgroundColor).toBe(affected.backgroundColor)
+    expect(swatch.borderTopColor).toBe(affected.borderTopColor)
+    expect(swatch.backgroundColor).not.toBe(
+      getComputedStyle(mapNode(stage, 'Check the lot')).backgroundColor,
+    )
+    // The key stays inside the window frame on a phone too.
+    await page.viewport(390, 844)
+    expect(isShown(key)).toBe(true)
+    expect(key.getBoundingClientRect().right).toBeLessThanOrEqual(
+      picture.getBoundingClientRect().right,
+    )
+    root.dispose()
+  })
+
+  it('shows the dark impact map in dark docs, never the light slab', async () => {
+    await page.viewport(1440, 900)
+    const { host, root } = mount(<RondoWebApp initialHref="/docs" />)
+    const loaded = async (name: RegExp): Promise<HTMLImageElement> => {
+      await vi.waitFor(
+        () => {
+          const image = host.querySelector<HTMLImageElement>('article img')
+          expect(image?.currentSrc).toMatch(name)
+          expect(image?.complete).toBe(true)
+          expect(image?.naturalWidth).toBeGreaterThan(0)
+        },
+        { timeout: 5_000 },
+      )
+      return must<HTMLImageElement>(host, 'article img')
+    }
+    expect(cornerBrightness(await loaded(/impact-map(?!-dark)/))).toBeGreaterThan(600)
+
+    must<HTMLButtonElement>(host, 'header button[aria-pressed]').click()
+    root.flush()
+    expect(must(host, '[data-theme]').getAttribute('data-theme')).toBe('dark')
+    const dark = await loaded(/impact-map-dark/)
+    expect(cornerBrightness(dark)).toBeLessThan(240)
+    expect(host.querySelectorAll('article img')).toHaveLength(1)
+    expect(dark.alt).toContain('What breaks if I change this?')
+    root.dispose()
+  })
+
+  it('opens a bare /studio address on the impact map and keeps Run one explicit mode away', async () => {
+    await page.viewport(1440, 900)
+    const here = `${location.pathname}${location.search}`
+    history.replaceState(null, '', '/studio')
+    const { host, root } = mount(<RondoWebApp />)
+    const selected = (): string | undefined =>
+      host.querySelector('button[role="tab"][aria-selected="true"]')?.textContent.trim()
+    try {
+      await vi.waitFor(
+        () =>
+          expect(must(host, '#impact-map-question').textContent).toBe(
+            'What this orchestration touches',
+          ),
+        { timeout: 20_000 },
+      )
+      expect(`${location.pathname}${location.search}`).toBe(STUDIO_IMPACT_HREF)
+      expect(selected()).toBe('Orchestrations')
+      // Choosing Run is written to the address, so a reload stays in Run.
+      withText(host, 'button[role="tab"]', 'Run').click()
+      await vi.waitFor(() => expect(selected()).toBe('Run'))
+      expect(`${location.pathname}${location.search}`).toBe('/studio?mode=run')
+    } finally {
+      root.dispose()
+      history.replaceState(null, '', here)
+    }
+  }, 30_000)
 })

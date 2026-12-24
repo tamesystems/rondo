@@ -56,7 +56,8 @@ describe('R8 web pages witness', () => {
     notFound.root.dispose()
     document.body.innerHTML = ''
 
-    const studio = mountAt('/studio')
+    // A bare /studio URL opens Orchestrations; the Run sandbox and its sample Stack are one mode away.
+    const studio = mountAt('/studio?mode=run')
     await vi.waitFor(
       () => {
         expect(studio.host.textContent).toContain('Sales Order Hold Release')

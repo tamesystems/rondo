@@ -31,7 +31,12 @@ function readBrowserRoute(): WebRoute {
   if (typeof window === 'undefined') {
     return { kind: 'home' }
   }
-  return parseRoute(window.location.pathname, window.location.search)
+  const route = parseRoute(window.location.pathname, window.location.search)
+  // The workbench reads its Orchestrations tab from the address, so a bare Studio URL is spelled out.
+  if (route.kind === 'studio' && window.location.search === '') {
+    window.history.replaceState(null, '', STUDIO_IMPACT_HREF)
+  }
+  return route
 }
 
 function parseHref(href: string): { pathname: string; search: string; hash: string } {
@@ -131,15 +136,11 @@ export function RondoWebApp(handle: Handle<RondoWebAppProps>) {
     if (route.kind !== 'studio') {
       return
     }
-    const nextHref = studioHref({
-      mode: mode === 'run' ? undefined : mode,
-      preview: route.preview,
-      stack: route.stack,
-    })
+    const nextHref = studioHref({ mode, preview: route.preview, stack: route.stack })
     if (typeof window !== 'undefined' && handle.props.initialHref === undefined) {
       window.history.replaceState(null, '', nextHref)
     }
-    route = { ...route, mode: mode === 'run' ? undefined : mode }
+    route = { ...route, mode, tab: undefined }
     syncDocumentTitle(route)
     requestRender(handle)
   }
@@ -179,7 +180,9 @@ export function RondoWebApp(handle: Handle<RondoWebAppProps>) {
         {header}
         <main mix={[siteMain, theme === 'dark' ? darkTealAccent : undefined]}>
           {route.kind === 'home' ? <HomePage onNavigate={navigate} /> : null}
-          {route.kind === 'docs' ? <DocsPage slug={route.slug} onNavigate={navigate} /> : null}
+          {route.kind === 'docs' ? (
+            <DocsPage slug={route.slug} theme={theme} onNavigate={navigate} />
+          ) : null}
           {route.kind === 'not-found' ? (
             <div mix={notFoundBounds}>
               <StateScreen
