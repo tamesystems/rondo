@@ -248,7 +248,7 @@ test('Studio workbench modals open with primary actions and refusal paths', asyn
     await directDialog.getByRole('button', { name: 'Cancel' }).click()
 
     // Health modal: runs read-only diagnostics against the World.
-    await openMoreTool(app, /AIS Health Check/)
+    await openMoreTool(app, /JDE connection check/)
     const healthDialog = app.getByRole('dialog', {
       name: 'JDE connection check',
     })

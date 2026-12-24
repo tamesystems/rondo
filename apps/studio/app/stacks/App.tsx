@@ -134,9 +134,9 @@ export interface StacksWorkbenchAppProps {
 }
 
 const MODES: readonly (readonly [WorkbenchMode, string, IconName])[] = [
+  ['orchestrator', 'Orchestrations', 'sparkles'],
   ['run', 'Run', 'play'],
   ['design', 'Design', 'layout'],
-  ['orchestrator', 'Orchestrations', 'sparkles'],
   ['json', 'JSON', 'code'],
 ]
 
@@ -380,7 +380,7 @@ function renderHandheldSimBar(options: {
           </Button>
         </div>
       ) : null}
-      {showHardwareTools ? (
+      {options.hasScanField ? (
         <>
           <div mix={handheldScanStack}>
             <TextInput
@@ -419,28 +419,33 @@ function renderHandheldSimBar(options: {
               </Button>
             ))}
           </div>
-          <div mix={handheldFaultCol}>
-            <Button
-              size="sm"
-              variant={options.offlineQueue ? 'danger' : 'secondary'}
-              onPress={options.onToggleOfflineQueue}
-            >
-              {options.offlineQueue ? 'Offline Queue Active' : 'Simulate Offline Queue'}
-            </Button>
-            <Button
-              size="sm"
-              variant={options.radioDrop ? 'danger' : 'secondary'}
-              onPress={options.onToggleRadioDrop}
-            >
-              {options.radioDrop ? 'Wi-Fi Drop Active (Unconfirmed)' : 'Simulate Wi-Fi Drop'}
-            </Button>
-          </div>
         </>
+      ) : (
+        <span mix={targetBadgeText}>This app has no scan field</span>
+      )}
+      {showHardwareTools ? (
+        <div mix={handheldFaultCol}>
+          <Button
+            size="sm"
+            variant={options.offlineQueue ? 'danger' : 'secondary'}
+            onPress={options.onToggleOfflineQueue}
+          >
+            {options.offlineQueue ? 'Offline Queue Active' : 'Simulate Offline Queue'}
+          </Button>
+          <Button
+            size="sm"
+            variant={options.radioDrop ? 'danger' : 'secondary'}
+            onPress={options.onToggleRadioDrop}
+          >
+            {options.radioDrop ? 'Wi-Fi Drop Active (Unconfirmed)' : 'Simulate Wi-Fi Drop'}
+          </Button>
+        </div>
       ) : (
         <p mix={targetBadgeText}>
           Enable Android Handheld to test barcode scans, offline outbox queuing, and Wi-Fi drops.
         </p>
       )}
+      <span mix={targetBadgeText}>Simulate label print (ZPL, after JDE confirms)</span>
     </aside>
   )
 }
@@ -551,21 +556,31 @@ function resolveDeviceScreenMix(previewMode: StagePreviewMode) {
   return previewMode === 'ignition' ? ignitionDeviceScreen : undefined
 }
 
+/** The app description for the Run header, unless the card below it already says the same. */
+function resolveRunHeaderDescription(spec: StackSpec, openCardId: string): string | undefined {
+  const description = spec.meta.description?.trim()
+  const singleCardHasDesc = spec.cards.length === 1 && Boolean(spec.cards[0]?.description?.trim())
+  if (!description || singleCardHasDesc) {
+    return undefined
+  }
+  const openCardDesc = spec.cards.find((c) => c.id === openCardId)?.description?.trim()
+  return description === openCardDesc ? undefined : description
+}
+
 function renderRunStageHeader(
   activeStack: StackSpec,
+  openCardId: string,
   previewMode: StagePreviewMode,
   onSetPreviewMode: (mode: StagePreviewMode) => void,
 ): RemixNode {
-  const singleCardHasDesc =
-    activeStack.cards.length === 1 && Boolean(activeStack.cards[0]?.description?.trim())
-  const showMetaDesc = Boolean(activeStack.meta.description?.trim()) && !singleCardHasDesc
+  const description = resolveRunHeaderDescription(activeStack, openCardId)
   const activePreview: 'desktop' | 'handheld' | 'ignition' =
     previewMode === 'handheld' || previewMode === 'ignition' ? previewMode : 'desktop'
   return (
     <header mix={stageHeaderRow}>
       <div mix={stageHeader}>
         <h2 mix={stageTitle}>{activeStack.meta.title}</h2>
-        {showMetaDesc ? <p mix={stageDesc}>{activeStack.meta.description}</p> : null}
+        {description !== undefined ? <p mix={stageDesc}>{description}</p> : null}
       </div>
       <div mix={viewportSwitchRow}>
         <span mix={targetBadgeText}>Preview</span>
@@ -762,7 +777,12 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
         onJumpSelection={options.onInspectTarget}
         onOverrideStateKey={options.onOverrideStateKey}
       />
-      {renderRunStageHeader(activeStack, previewMode, options.onSetPreviewMode)}
+      {renderRunStageHeader(
+        activeStack,
+        options.activeRunCardId ?? activeStack.initialCard,
+        previewMode,
+        options.onSetPreviewMode,
+      )}
       {!isHandheld ? previewBar : null}
       <div mix={isHandheld ? handheldWorkspaceGrid : resolveStageContainerMix(previewMode)}>
         {isHandheld ? previewBar : null}
@@ -998,7 +1018,7 @@ function renderNarrowToolbarOverflow(options: {
     <details mix={narrowOverflowMenu}>
       <summary mix={narrowOverflowTrigger} aria-label="More Stack tools">
         <Icon name="sliders" size={13} />
-        <span>More</span>
+        <span>Tools</span>
       </summary>
       <div mix={narrowOverflowPop}>
         {!isOrchestrator ? (
@@ -1009,7 +1029,7 @@ function renderNarrowToolbarOverflow(options: {
         ) : null}
         <Button size="sm" variant="ghost" onPress={onOpenHealthCheck}>
           <Icon name="activity" size={13} />
-          AIS Health Check
+          JDE connection check
         </Button>
         {!isOrchestrator ? (
           <Button size="sm" variant="ghost" disabled={isMissing} onPress={onOpenPromotion}>
@@ -1058,15 +1078,15 @@ function renderWorkbenchToolbar(options: {
           <div mix={docGroup}>
             <div mix={pickerWrap}>
               <label for="stack-picker" mix={pickerLabel}>
-                Stack
+                App
               </label>
               <Select
                 id="stack-picker"
-                ariaLabel="Active Stack"
+                ariaLabel="Active app"
                 size="sm"
                 disabled={isMissing}
                 value={isMissing ? '' : options.selectedId}
-                placeholder={isMissing ? 'Stack not found' : undefined}
+                placeholder={isMissing ? 'App not found' : undefined}
                 options={options.catalog.map((item) => ({
                   value: item.meta.id,
                   label: `${item.meta.title} (${item.cards.length})`,
@@ -2203,10 +2223,9 @@ function studioShellPrefs(e1: EnterpriseOne | undefined) {
 }
 
 function resolveStudioSubtitle(e1: EnterpriseOne | undefined): string {
+  const subtitle = 'Understand and build on your JD Edwards Orchestrations'
   const activeUdo = e1?.user.activePage?.omwObjectName
-  return activeUdo
-    ? `Interactive EnterpriseOne apps · UDO ${activeUdo}`
-    : 'Interactive EnterpriseOne apps on JDE Orchestrations'
+  return activeUdo ? `${subtitle} · UDO ${activeUdo}` : subtitle
 }
 
 function enableTargetOnWorkbench(
@@ -2541,6 +2560,10 @@ function renderWorkbenchGovernanceModals(
           enterpriseOne={e1}
           onClose={() => {
             st.activeOverlay = WORKBENCH_OVERLAY_NONE
+            onRender()
+          }}
+          onConnect={() => {
+            st.activeOverlay = openWorkbenchOverlay('directAis')
             onRender()
           }}
         />
@@ -3359,6 +3382,7 @@ const handheldDeviceScreen = css({
   height: '640px',
   transform: 'scale(0.9)',
   transformOrigin: 'top left',
+  overflowX: 'hidden',
   overflowY: 'auto',
   containerType: 'inline-size',
   borderRadius: '10px',

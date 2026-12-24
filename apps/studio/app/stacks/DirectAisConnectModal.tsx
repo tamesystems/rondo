@@ -137,6 +137,44 @@ interface DirectAisFormState {
   role: string
   busy: boolean
   error: string | undefined
+  originCopy: 'idle' | 'copied' | 'failed'
+}
+
+function copyStudioOrigin(st: DirectAisFormState, rerender: () => void): void {
+  const settle = (outcome: 'copied' | 'failed') => {
+    st.originCopy = outcome
+    rerender()
+  }
+  const clipboard = navigator.clipboard
+  if (clipboard === undefined) {
+    settle('failed')
+    return
+  }
+  void clipboard.writeText(window.location.origin).then(
+    () => settle('copied'),
+    () => settle('failed'),
+  )
+}
+
+/** Names the path code a JDE environment name points at when it is prototype or production. */
+function riskyPathCode(environment: string): 'PY' | 'PD' | undefined {
+  const code = /P[YD](?=\d)/i.exec(environment)?.[0].toUpperCase()
+  return code === 'PY' || code === 'PD' ? code : undefined
+}
+
+function renderEnvironmentWarning(environment: string) {
+  const name = environment.trim().toUpperCase()
+  const pathCode = riskyPathCode(name)
+  if (pathCode === undefined) {
+    return null
+  }
+  return (
+    <Banner
+      tone="warning"
+      headline={`${name} looks like a ${pathCode === 'PD' ? 'production' : 'prototype'} (${pathCode}) environment`}
+      guidance="What you run or publish from Studio after you sign in reaches this environment. Sign in to a DV environment to build and test."
+    />
+  )
 }
 
 function renderDirectAisFormFields(st: DirectAisFormState, rerender: () => void) {
@@ -161,12 +199,22 @@ function renderDirectAisFormFields(st: DirectAisFormState, rerender: () => void)
         label="AIS Server URL (HTTPS)"
         value={st.baseUrl}
         placeholder="https://ais.company.com"
-        hint="Must use HTTPS (localhost allowed for local dev proxies). AIS CORS must allow this Studio origin."
+        hint="Must use HTTPS (localhost allowed for local dev proxies)."
         onChange={(v) => {
           st.baseUrl = v
           rerender()
         }}
       />
+      <div mix={[muted, originRow]}>
+        <span>AIS CORS must allow this Studio origin:</span>
+        <code>{window.location.origin}</code>
+        <Button variant="ghost" size="sm" onPress={() => copyStudioOrigin(st, rerender)}>
+          {st.originCopy === 'copied' ? 'Copied' : 'Copy origin'}
+        </Button>
+        {st.originCopy === 'failed' ? (
+          <span>Could not copy. Select the origin and copy it yourself.</span>
+        ) : null}
+      </div>
       <TextField
         id="direct-ais-user"
         label="JD Edwards User ID"
@@ -224,6 +272,7 @@ function renderDirectAisFormFields(st: DirectAisFormState, rerender: () => void)
           }}
         />
       </div>
+      {renderEnvironmentWarning(st.environment)}
     </>
   )
 }
@@ -263,6 +312,7 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
     role: handle.props.activeConnection?.enterpriseOne.user.role ?? '',
     busy: false,
     error: undefined,
+    originCopy: 'idle',
   }
   const rerender = () => requestRender(handle)
 
@@ -326,9 +376,9 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
       >
         <div mix={formGrid}>
           <p mix={[muted, introCopy]}>
-            Sign in directly to any JD Edwards EnterpriseOne AIS REST server (Tools 9.2+) so you can
-            discover orchestrations, query DataBrowse tables, and test E1 &amp; Android apps without
-            deploying Studio inside JAS. Credentials stay in memory for this browser tab only.
+            {
+              'Sign in with your JDE user. Rondo uses your existing roles and F00950 security. Credentials stay in this tab.'
+            }
           </p>
           {renderConnectionStatusBanner(props)}
           {st.error ? (
@@ -347,5 +397,12 @@ const twoUp = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
   gap: '10px',
+})
+const originRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+  fontSize: typeScale.sm,
 })
 const footerRow = css({ display: 'flex', justifyContent: 'flex-end', gap: '8px' })
