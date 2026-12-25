@@ -1395,7 +1395,8 @@ const liveTableTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: col
 const liveTableDesc = css({ fontSize: typeScale.xs, lineHeight: 1.4 })
 const templateGrid = css({
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+  // Wide enough that a card's three description lines hold the longest template description.
+  gridTemplateColumns: 'repeat(auto-fill, minmax(min(330px, 100%), 1fr))',
   gap: '12px',
 })
 const templateCard = css({

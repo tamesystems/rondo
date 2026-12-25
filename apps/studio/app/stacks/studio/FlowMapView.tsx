@@ -1,4 +1,4 @@
-import { css, on, type RemixNode } from 'remix/component'
+import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import {
   getBlockChildLists,
@@ -14,6 +14,8 @@ import {
   elevation,
   Icon,
   muted,
+  observeResize,
+  requestRender,
   StatusBadge,
   type IconName,
   typeScale,
@@ -416,8 +418,10 @@ function renderCardNode(node: FlowCardNode, selected: boolean, props: FlowMapVie
 /** Advance per character, erring wide, of the diagram's semibold 13px titles and 12px labels. */
 const TITLE_CHAR_PX = 7.4
 const LABEL_CHAR_PX = 6.9
-/** The width the diagram has inside a full-width flow frame. */
+/** The width the diagram has inside a full-width flow frame, used until its panel is measured. */
 const DIAGRAM_BASE_W = 900
+/** Side padding of the diagram's panel. */
+const PANEL_PAD_X = 12
 const LANE_H = 22
 
 /** Breaks a title into lines of at most `maxChars` characters, never inside a word. */
@@ -484,7 +488,11 @@ function placeTransitions(
   return { placed, forwardLanes: lanes.forward.length, backLanes: lanes.back.length }
 }
 
-function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
+function renderCardTransitionSvg(
+  nodes: readonly FlowCardNode[],
+  frameW: number,
+  fitPanel: ReturnType<typeof ref>,
+): RemixNode {
   if (nodes.length < 2) {
     return null
   }
@@ -494,7 +502,7 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
   const nodeH = 28 + 16 * Math.max(...titles.map((lines) => lines.length))
   const padX = 24
   // Spread the cards over the frame, so a short flow is not a small island in a wide panel.
-  const spare = DIAGRAM_BASE_W - padX * 2 - nodes.length * nodeW
+  const spare = frameW - padX * 2 - nodes.length * nodeW
   const colW = nodeW + Math.min(160, Math.max(50, Math.floor(spare / (nodes.length - 1))))
   const rowW = nodes.length * colW - (colW - nodeW)
   const transitions = collectCardTransitions(nodes)
@@ -511,7 +519,7 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
   const svgH = Math.max(160, above + nodeH + below)
   const topY = above + (svgH - above - nodeH - below) / 2
   return (
-    <div mix={svgMapWrap}>
+    <div mix={[svgMapWrap, fitPanel]}>
       <svg
         role="img"
         aria-label="Card workflow transitions diagram"
@@ -608,6 +616,24 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
   )
 }
 
+/** The card transitions diagram, laid out for the width its panel really has. */
+function FlowDiagram(handle: Handle<{ readonly nodes: readonly FlowCardNode[] }>) {
+  let frameW = DIAGRAM_BASE_W
+  const fitPanel = ref((panel, signal) => {
+    const measure = () => {
+      // A pixel under the panel's own width, so a fractional width never rounds up into a scrollbar.
+      const width = panel.clientWidth - PANEL_PAD_X * 2 - 1
+      if (width > 0 && width !== frameW && !signal.aborted) {
+        frameW = width
+        requestRender(handle)
+      }
+    }
+    observeResize(panel, signal, measure)
+    measure()
+  })
+  return () => renderCardTransitionSvg(handle.props.nodes, frameW, fitPanel)
+}
+
 /** Interactive HyperCard-style card flow map showing cards, auto-load lookups, guards, and transitions. */
 export function renderFlowMapView(props: FlowMapViewProps): RemixNode {
   const nodes = extractCardFlowGraph(props.spec)
@@ -637,7 +663,7 @@ export function renderFlowMapView(props: FlowMapViewProps): RemixNode {
           </div>
         </div>
 
-        {renderCardTransitionSvg(nodes)}
+        <FlowDiagram nodes={nodes} />
 
         <div mix={flowGrid}>
           {nodes.map((node) => {
@@ -714,7 +740,7 @@ const flowSubtitle = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 }
 const flowActions = css({ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 })
 const svgMapWrap = css({
   overflowX: 'auto',
-  padding: '8px 12px',
+  padding: `8px ${PANEL_PAD_X}px`,
   borderRadius: '8px',
   border: `1px solid ${color.border}`,
   background: color.surface,

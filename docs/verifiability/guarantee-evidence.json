@@ -407,6 +407,14 @@
             "name": "gives no offline warning while the handheld is online"
           },
           {
+            "file": "apps/studio/app/stacks/wave-r7-3-studio-craft.test.tsx",
+            "name": "gives %s server and origin guidance with no TLS certificate"
+          },
+          {
+            "file": "apps/studio/app/stacks/wave-r7-3-studio-craft.test.tsx",
+            "name": "still names the CORS allowlist and the TLS certificate for an https:// address"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
             "name": "blocks all writes while security is unresolved, missing, mismatched or denied"
           },

@@ -512,7 +512,7 @@ function renderInspectorToggle(props: StudioTopBarProps, apple: boolean): RemixN
         ]}
       >
         <Icon name="panelRight" size={14} />
-        <span>Inspector</span>
+        <span data-toggle-caption="true">Inspector</span>
       </button>
     </Tooltip>
   )
@@ -595,6 +595,11 @@ function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
   )
 }
 
+/** A panel toggle may show only its icon on the Focus bar, so it names itself on hover there. */
+function focusTitle(props: StudioTopBarProps, name: string): string | undefined {
+  return props.focusMode ? name : undefined
+}
+
 /** Compact studio utility bar: outline toggle, segmented card pills, undo/redo, and preflight. */
 export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
   let cardHostEl: HTMLElement | undefined
@@ -607,6 +612,7 @@ export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
           <button
             type="button"
             aria-label="Toggle structure outline"
+            title={focusTitle(props, 'Outline')}
             aria-pressed={props.outlineOpen}
             mix={[
               props.outlineOpen ? outlineToggleActive : outlineToggle,
@@ -614,12 +620,13 @@ export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
             ]}
           >
             <Icon name="panelLeft" size={14} />
-            <span>Outline</span>
+            <span data-toggle-caption="true">Outline</span>
           </button>
           {props.onToggleFlowMap ? (
             <button
               type="button"
               aria-label="Toggle workflow flow map"
+              title={focusTitle(props, 'Flow')}
               aria-pressed={props.flowMapOpen === true}
               mix={[
                 props.flowMapOpen === true ? outlineToggleActive : outlineToggle,
@@ -627,7 +634,7 @@ export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
               ]}
             >
               <Icon name="flow" size={14} />
-              <span>Flow</span>
+              <span data-toggle-caption="true">Flow</span>
             </button>
           ) : null}
           <span aria-hidden="true" mix={barDivider} />
@@ -711,6 +718,8 @@ const barFocus = css({
   // The card tabs give way first, so every control on the right stays whole on the strip.
   '& > div': { flexWrap: 'nowrap !important' },
   '& > div:last-child': { flexShrink: 0 },
+  // On a narrow strip the panel toggles keep their icons, so the card tabs keep their whole names.
+  '@media (max-width: 1180px)': { '& [data-toggle-caption]': { display: 'none' } },
 })
 
 const leftGroup = css({

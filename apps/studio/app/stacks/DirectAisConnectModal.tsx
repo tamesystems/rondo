@@ -318,6 +318,7 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
   const rerender = () => requestRender(handle)
 
   const handleConnect = async () => {
+    const { baseUrl } = st
     st.busy = true
     st.error = undefined
     rerender()
@@ -325,6 +326,7 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
       const created: { current?: DirectAisConnection } = {}
       const connection = await connectStandaloneAis({
         ...st,
+        baseUrl,
         onSessionExpired: handle.props.onSessionExpired
           ? () => handle.props.onSessionExpired?.(created.current)
           : undefined,
@@ -340,8 +342,10 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
       const cause = caught instanceof Error ? caught.cause : undefined
       st.error = /could not reach|failed to fetch|network/i.test(rawMsg)
         ? {
-            guidance:
-              'Studio could not reach the AIS server. Ask your CNC or IT team to add this Studio origin to the AIS CORS allowlist and to confirm the AIS server presents a TLS certificate this browser trusts.',
+            // A plain http:// address has no certificate to distrust.
+            guidance: baseUrl.startsWith('http://')
+              ? 'Studio could not reach the HTTP AIS endpoint. Check that the AIS server is running at this address and that its CORS allowlist includes this Studio origin.'
+              : 'Studio could not reach the AIS server. Ask your CNC or IT team to add this Studio origin to the AIS CORS allowlist and to confirm the AIS server presents a TLS certificate this browser trusts.',
             detail: `${rawMsg}${cause instanceof Error ? ` (${cause.name}: ${cause.message})` : ''}`,
           }
         : { guidance: rawMsg }

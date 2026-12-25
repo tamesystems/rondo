@@ -4099,6 +4099,9 @@ const workspaceCanvasOnly = css({
   },
 })
 
+/** From 1400px the outline rail is wide enough for a nested block name such as `Branch / Plant Filter (MCU)`. */
+const ROOMY_OUTLINE = '@media (min-width: 1400px)'
+
 const workspaceOutlineOnly = css({
   gridTemplateColumns: 'minmax(0, 1fr)',
   '@media (min-width: 960px)': {
@@ -4107,6 +4110,7 @@ const workspaceOutlineOnly = css({
   '@media (min-width: 1240px)': {
     gridTemplateColumns: '228px minmax(0, 1fr)',
   },
+  [ROOMY_OUTLINE]: { gridTemplateColumns: '264px minmax(0, 1fr)' },
 })
 
 const workspaceWithOutline = css({
@@ -4116,6 +4120,7 @@ const workspaceWithOutline = css({
   '@media (min-width: 1240px)': {
     gridTemplateColumns: '228px minmax(0, 1fr) 340px',
   },
+  [ROOMY_OUTLINE]: { gridTemplateColumns: '264px minmax(0, 1fr) 340px' },
 })
 
 const outlineScrim = css({

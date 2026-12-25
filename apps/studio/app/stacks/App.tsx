@@ -1238,9 +1238,15 @@ function renderWorkbenchToolbar(options: {
               + New
             </Button>
             <span mix={wideOnlyBtn}>
-              <Button size="sm" variant="ghost" onPress={options.onOpenImport}>
+              <Button
+                size="sm"
+                variant="ghost"
+                ariaLabel="Import"
+                title="Import"
+                onPress={options.onOpenImport}
+              >
                 <Icon name="upload" size={14} />
-                Import
+                <span mix={roomyLabel}>Import</span>
               </Button>
             </span>
           </div>
@@ -1272,9 +1278,15 @@ function renderWorkbenchToolbar(options: {
 
       <div mix={toolbarRight}>
         <span mix={wideOnlyBtn}>
-          <Button size="sm" variant="ghost" onPress={options.onOpenHealthCheck}>
+          <Button
+            size="sm"
+            variant="ghost"
+            ariaLabel="Health"
+            title="Health"
+            onPress={options.onOpenHealthCheck}
+          >
             <Icon name="activity" size={14} />
-            Health
+            <span mix={roomyLabel}>Health</span>
           </Button>
         </span>
         {!isOrchestrator ? (
@@ -3393,14 +3405,15 @@ const pickerWrap = css({
     minWidth: '180px',
   },
 })
+// Under 1420px the app name needs the room: the picker drops its caption, and Import and Health keep their icons.
+const ROOMY_ONLY = '@media (max-width: 1419px)'
+const roomyLabel = css({ [ROOMY_ONLY]: { display: 'none' } })
 const pickerLabel = css({
   fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
   flexShrink: 0,
-  '@media (max-width: 1180px)': {
-    display: 'none',
-  },
+  [ROOMY_ONLY]: { display: 'none' },
 })
 const createHeader = css({
   display: 'flex',
