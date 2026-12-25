@@ -88,6 +88,8 @@ export interface LifecycleModalProps {
   readonly onClaimResolved?: ((verdict: 'confirmed' | 'absent') => void) | undefined
   readonly dependencies: readonly UdoDependencyRef[]
   readonly usages: readonly StackOrchestrationUsage[]
+  /** What the flow canvas marks on a step card or End; the promotion checklist lists each line. */
+  readonly canvasAttention: readonly string[]
   readonly readClient: StudioReadClient
   readonly writeClient: StudioWriteClient
   readonly journalStore?: gateway.JournalStore | undefined
@@ -921,6 +923,7 @@ function renderOmwTab(st: ModalState, props: LifecycleModalProps, onRender: () =
     original: toBaselineLifecycleEnvelope(props.doc),
     dependencies: props.dependencies,
     usages: props.usages,
+    canvasAttention: props.canvasAttention,
     sourceEnvironment: props.writeClient.environment,
     sourceMode: props.readClient.mode,
     targetEnvironment: st.targetEnv,

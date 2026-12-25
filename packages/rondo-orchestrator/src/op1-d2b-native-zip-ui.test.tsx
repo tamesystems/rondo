@@ -145,6 +145,7 @@ async function modal(writer: StudioWriteClient) {
   function show(overrides: Partial<LifecycleModalProps> = {}) {
     root.render(
       <LifecycleModal
+        canvasAttention={[]}
         doc={doc}
         readClient={readClient}
         writeClient={writer}

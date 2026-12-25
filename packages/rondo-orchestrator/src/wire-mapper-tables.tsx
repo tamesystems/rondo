@@ -408,6 +408,11 @@ const stickyCss = css({
   '& tr[data-armed] td:last-child': { background: C.brandTintStrong },
   // From takes the width the other columns leave, so a long source shrinks to an ellipsis.
   '& td:nth-child(3)': { width: '100%', maxWidth: 0 },
+  // A docked lane gives From its cell padding and scope icon, so a name such as BranchPlant shows whole.
+  '@container (max-width: 440px)': {
+    '& th, & td': { paddingInline: '4px' },
+    '& td:nth-child(3) > span > svg': hidden,
+  },
 })
 const laneCss = css({ minWidth: 0, containerType: 'inline-size' })
 const badgeCss = css({ display: 'inline-block', flexShrink: 0, whiteSpace: nw })
@@ -422,7 +427,7 @@ const wrapValue = css({ overflowWrap: 'anywhere' })
 const pickerCss = css({ minWidth: 0, '& select': { width: '100%', minHeight: '36px' } })
 const [reqCss, mutCss] = [css({ fontSize: T.xxs, fontWeight: 600 }), css({ color: sec })]
 // A step input name stays on one line: breaking it mid-word reads as two names.
-const inNameCss = css({ minWidth: '15ch', whiteSpace: nw })
+const inNameCss = css({ minWidth: '14ch', whiteSpace: nw })
 const inColCss = css({ display: 'inline-flex', flexDirection: 'column', gap: '2px', minWidth: 0 })
 // Sized to its badge so "Uses default" and "Missing source" never truncate.
 const statusCss = css({ gap: '8px', whiteSpace: nw, width: 'max-content' })

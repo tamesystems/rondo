@@ -96,6 +96,7 @@ describe('AT5 impact panel copy, PLC tag icon and risk tone', () => {
         depAnalysis: analyzeDependencyGraph('ORCH_1', 'One', []),
         usages: [],
         fullStackReports: [report],
+        graphItemCount: nodes,
         footprint: [],
       }),
     )

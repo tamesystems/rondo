@@ -29,6 +29,7 @@ import {
   font,
   Icon,
   ModalDialog,
+  observeResize,
   plural,
   requestRender,
   SegmentedControl,
@@ -111,7 +112,7 @@ import {
   type ResolvedComponentLookup,
 } from './explorer.ts'
 import type { CanvasWorkObserver } from './canvas-work.ts'
-import { FlowCanvas, readOnlyStepKeys } from './FlowCanvas.tsx'
+import { canvasAttentionLines, FlowCanvas, readOnlyStepKeys } from './FlowCanvas.tsx'
 import { buildFlowTree, flowTreeLane, type Slot } from './flow-tree.ts'
 import { analyzeFullStackGraph } from './fullstack-graph.ts'
 import {
@@ -129,7 +130,7 @@ import {
   type StackOrchestrationUsage,
 } from './impact.ts'
 import { buildImpactMap } from './impact-map.ts'
-import { renderImpactMap } from './ImpactMapView.tsx'
+import { impactItemCount, renderImpactMap } from './ImpactMapView.tsx'
 import * as lifecycle from './lifecycle-permissions.ts'
 import {
   documentPermissions,
@@ -2831,6 +2832,19 @@ function computeStepAttentionCounts(
   return counts
 }
 
+/** The marks the open orchestration's canvas shows now; a component has no canvas and no marks. */
+function studioCanvasAttention(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  doc: WorkbenchDoc,
+): readonly string[] {
+  if (doc.family !== 'orchestration') {
+    return []
+  }
+  const counts = computeStepAttentionCounts(st, client, doc)
+  return canvasAttentionLines(viewOrchestrationDraft(doc), doc.stepIndex, counts)
+}
+
 function renderImpactStudioTab(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
@@ -2857,11 +2871,13 @@ function renderImpactStudioTab(options: {
         .filter((stack) => usedStackIds.has(stack.meta.id))
         .map((stack) => analyzeFullStackGraph(stack, [orchDraft]))
     : []
+  const map = studioImpactMap(st, doc, effectiveDeps, usages)
   const details = renderDependenciesAndImpactTab({
     dependencies: effectiveDeps,
     depAnalysis,
     usages,
     footprint,
+    graphItemCount: map && impactItemCount(map),
     fullStackReports,
     schemaPeek: st.schemaPeek,
     onOpenStack: props.onOpenStack,
@@ -2897,7 +2913,15 @@ function renderImpactStudioTab(options: {
   })
   return (
     <div mix={impactStack}>
-      {renderImpactMapCard({ st, doc, dependencies: effectiveDeps, usages, onRender })}
+      {map
+        ? renderImpactMap({
+            map,
+            onSelectStep: (key) => {
+              dispatchCanvasAction(st, { kind: 'select', to: selectCanvasStep(key) })
+              onRender()
+            },
+          })
+        : null}
       {details}
     </div>
   )
@@ -2923,36 +2947,25 @@ function resolvedComponentsByName(snapshot: DeploymentGraphSnapshot): ResolvedCo
   return byName
 }
 
-function renderImpactMapCard(options: {
-  readonly st: StudioWorkbenchState
-  readonly doc: WorkbenchDoc
-  readonly dependencies: readonly UdoDependencyRef[]
-  readonly usages: readonly StackOrchestrationUsage[]
-  readonly onRender: () => void
-}): RemixNode {
-  const { st, doc, dependencies, usages, onRender } = options
+/** One map feeds the Impact tab's picture and its count chip, so the two cannot disagree. */
+function studioImpactMap(
+  st: StudioWorkbenchState,
+  doc: WorkbenchDoc,
+  dependencies: readonly UdoDependencyRef[],
+  usages: readonly StackOrchestrationUsage[],
+) {
   if (doc.family !== 'orchestration') {
-    return null
+    return undefined
   }
   const draft = viewOrchestrationDraft(doc)
   const keyMap = stepNodeKeyMap(draft, doc.stepIndex)
-  const map = buildImpactMap({
+  return buildImpactMap({
     doc: draft,
     dependencies,
     usages,
     stepKeyOf: (step) => keyMap.get(step),
     focusKey: selectedStepKeyOf(doc.selection),
     resolvedComponents: resolvedComponentsByName(currentDeploymentGraph(st, doc)),
-  })
-  if (map === undefined) {
-    return null
-  }
-  return renderImpactMap({
-    map,
-    onSelectStep: (key) => {
-      dispatchCanvasAction(st, { kind: 'select', to: selectCanvasStep(key) })
-      onRender()
-    },
   })
 }
 
@@ -3879,6 +3892,84 @@ function footprintChipLimit(
   return limit
 }
 
+interface FootprintChipsProps {
+  readonly footprint: readonly JdeObjectTouchpoint[]
+  /** How many chips the character budget allows, before the row is measured. */
+  readonly limit: number
+  readonly roomy: boolean
+  readonly onInspect: (tp: JdeObjectTouchpoint) => void
+  readonly onOpenImpact: () => void
+}
+
+/** The sub-bar's object chips: one more folds into +N while the row cuts short an ID that fits its chip. */
+function FootprintChips(handle: Handle<FootprintChipsProps>) {
+  let group: HTMLElement | undefined
+  let folded = 0
+  let objects = ''
+  const foldWhileCut = () => {
+    const cut = [...(group?.querySelectorAll('code') ?? [])].some((code) => {
+      const clamp = Number.parseFloat(getComputedStyle(code).maxWidth)
+      return code.scrollWidth > code.clientWidth && !(code.scrollWidth > clamp)
+    })
+    if (cut) {
+      folded += 1
+      requestRender(handle)
+    }
+  }
+  const attach = ref((el: HTMLElement, signal: AbortSignal) => {
+    group = el
+    const header = el.closest('header')
+    let width = header?.clientWidth
+    // A header of another width starts over from the budgeted chips.
+    observeResize(header ?? el, signal, () => {
+      if (header?.clientWidth !== width) {
+        width = header?.clientWidth
+        folded = 0
+        requestRender(handle)
+      }
+    })
+  })
+  return () => {
+    const { footprint, limit, roomy, onInspect, onOpenImpact } = handle.props
+    const ids = footprint.map((tp) => tp.objectId).join()
+    if (ids !== objects) {
+      objects = ids
+      folded = 0
+    }
+    const shown = Math.max(0, limit - folded)
+    const hidden = footprint.length - shown
+    handle.queueTask(foldWhileCut)
+    return (
+      <span mix={[footprintChipGroup, attach]}>
+        {footprint.slice(0, shown).map((tp) => (
+          <button
+            key={`${tp.kind}:${tp.objectId}`}
+            type="button"
+            title={`Inspect ${tp.objectId} schema & impact`}
+            mix={[
+              subFootprintChip,
+              ...(tp.access === 'write' ? [subFootprintWrite] : []),
+              on('click', () => onInspect(tp)),
+            ]}
+          >
+            <span>{touchpointVerbShort(tp.access)}</span>
+            <code mix={roomy ? [monoTiny, monoWhole] : monoTiny}>{tp.objectId}</code>
+          </button>
+        ))}
+        {hidden > 0 ? (
+          <button
+            type="button"
+            title={`Open Impact to see ${plural(hidden, 'more object')}`}
+            mix={[subFootprintChip, on('click', onOpenImpact)]}
+          >
+            {`+${hidden}`}
+          </button>
+        ) : null}
+      </span>
+    )
+  }
+}
+
 /** Writes lead, and at most three objects show; the rest are one click away on the Impact tab. */
 function renderWideFlowTools(options: {
   readonly st: StudioWorkbenchState
@@ -3896,41 +3987,19 @@ function renderWideFlowTools(options: {
   const dense = isDenseChrome(st.viewportWidth)
   // A component editor's row has no authoring tools, so at full width its names show whole.
   const roomy = !dense && doc.family !== 'orchestration'
-  const chipLimit = footprintChipLimit(footprint, dense, roomy)
-  const hiddenChips = footprint.length - chipLimit
   const authoringDivider = footprint.length > 0 || (walkthrough !== null && !dense)
   const tools = (
     <div mix={subBarTools}>
-      {footprint.slice(0, chipLimit).map((tp) => (
-        <button
-          key={`${tp.kind}:${tp.objectId}`}
-          type="button"
-          title={`Inspect ${tp.objectId} schema & impact`}
-          mix={[
-            subFootprintChip,
-            ...(tp.access === 'write' ? [subFootprintWrite] : []),
-            on('click', () => void inspectJdeTouchpoint(st, client, tp, onRender)),
-          ]}
-        >
-          <span>{touchpointVerbShort(tp.access)}</span>
-          <code mix={roomy ? [monoTiny, monoWhole] : monoTiny}>{tp.objectId}</code>
-        </button>
-      ))}
-      {hiddenChips > 0 ? (
-        <button
-          type="button"
-          title={`Open Impact to see ${plural(hiddenChips, 'more object')}`}
-          mix={[
-            subFootprintChip,
-            on('click', () => {
-              dispatchChrome(st, { type: 'SELECT_TAB', tab: 'impact' })
-              onRender()
-            }),
-          ]}
-        >
-          {`+${hiddenChips}`}
-        </button>
-      ) : null}
+      <FootprintChips
+        footprint={footprint}
+        limit={footprintChipLimit(footprint, dense, roomy)}
+        roomy={roomy}
+        onInspect={(tp) => void inspectJdeTouchpoint(st, client, tp, onRender)}
+        onOpenImpact={() => {
+          dispatchChrome(st, { type: 'SELECT_TAB', tab: 'impact' })
+          onRender()
+        }}
+      />
       {dense ? null : walkthrough}
       {renderFlowAuthoringTools(st, doc, authoringDivider, onRender)}
       {doc.editable ? (
@@ -4398,6 +4467,7 @@ function renderLifecycleOverlay(options: {
       catalogItems={st.cache.get<readonly UdoCatalogItem[]>(treeKey(doc.family))}
       dependencies={st.dependencies}
       usages={usages}
+      canvasAttention={studioCanvasAttention(st, client, doc)}
       readClient={client}
       writeClient={writeClient}
       pendingConnectionSecrets={
@@ -6009,6 +6079,8 @@ const subFootprintChip = css({
   '&:hover': { borderColor: color.brand, color: color.brand },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
+// The chips lay out as the toolbar row's own items.
+const footprintChipGroup = css({ display: 'contents' })
 const subFootprintWrite = css({
   borderColor: color.warning,
   color: color.warning,

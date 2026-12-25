@@ -430,6 +430,10 @@ function countLabel(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`
 }
 
+/** The steps, callers and JD Edwards objects the header counts, as one total. */
+export const impactItemCount = (map: ImpactMap): number =>
+  map.steps.length + map.callers.length + map.objects.length
+
 /** Every object is counted, so the total matches the nodes drawn; a change reaches some of them. */
 function summaryOf(map: ImpactMap): string {
   const objects = countLabel(map.objects.length, 'JD Edwards object')

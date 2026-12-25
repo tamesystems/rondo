@@ -31,6 +31,7 @@ async function openZipTab() {
   cleanups.push(() => root.dispose())
   root.render(
     <LifecycleModal
+      canvasAttention={[]}
       doc={doc}
       readClient={readClient}
       writeClient={createOfflineStudioWriteClient()}

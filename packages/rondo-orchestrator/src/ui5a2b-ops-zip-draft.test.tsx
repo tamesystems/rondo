@@ -244,6 +244,7 @@ describe('AT2: Studio ZIP transfer cards', () => {
     ]
     root.render(
       <LifecycleModal
+        canvasAttention={[]}
         doc={doc}
         readClient={readClient}
         writeClient={writer}

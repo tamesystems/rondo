@@ -1513,14 +1513,30 @@ function createFlowReflow() {
 
 const flagAttr = (on: boolean): 'true' | undefined => (on ? 'true' : undefined)
 
+const attentionLabel = (count: number): string =>
+  count === 1 ? '1 needs attention' : `${count} need attention`
+
+/** What the canvas marks on step cards and on End, in the cards' own words, one line each. */
+export function canvasAttentionLines(
+  doc: OrchestrationDocument,
+  stepIndex: StepIndex,
+  stepUnmappedCounts: ReadonlyMap<StepKey, number>,
+): readonly string[] {
+  const steps = [...stepNodeKeyMap(doc, stepIndex)].flatMap(([step, key]) => {
+    const count = stepUnmappedCounts.get(key) ?? 0
+    return count > 0 ? [`${step.name}: ${attentionLabel(count)}`] : []
+  })
+  const missing = buildEndOutputsTree(doc).missingCount
+  return missing > 0 ? [...steps, `End: ${missingOutputsLabel(missing)}`] : steps
+}
+
 function stepCardPills(step: OrchestrationStepNode, unmapped: number): readonly CardPill[] {
   const mappings = step.transformations.length
   const needsComponent = !step.udoName && getStepKindSpec(step.type)?.componentId !== undefined
   const handler = `Runs ${step.errorHandler} on failure`
-  const attention = unmapped === 1 ? '1 needs attention' : `${unmapped} need attention`
   const all: readonly (CardPill | false)[] = [
     needsComponent && { label: 'Choose a component', tone: 'warning' },
-    unmapped > 0 && { label: attention, tone: 'danger' },
+    unmapped > 0 && { label: attentionLabel(unmapped), tone: 'danger' },
     mappings > 0 && { label: plural(mappings, 'mapping') },
     Boolean(step.iterateOver) && { label: 'Repeats per row' },
     step.continueOnError === true && { label: 'Continues on error', tone: 'warning' },

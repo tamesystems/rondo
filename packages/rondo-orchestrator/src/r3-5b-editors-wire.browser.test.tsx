@@ -283,6 +283,7 @@ describe('AT5: Studio ZIP cards in Chromium', () => {
     const host = mount(
       <>
         <LifecycleModal
+          canvasAttention={[]}
           doc={doc}
           readClient={readClient}
           writeClient={createOfflineStudioWriteClient()}

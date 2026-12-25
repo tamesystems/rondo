@@ -181,6 +181,7 @@ async function openLifecycle(tab: string) {
   const ticket = { sessionId: 1, docLoadId: 1, revision: 0, family: doc.family, omwObjectName: id }
   const { host } = mount(
     <LifecycleModal
+      canvasAttention={[]}
       doc={doc}
       readClient={readClient}
       writeClient={createOfflineStudioWriteClient()}

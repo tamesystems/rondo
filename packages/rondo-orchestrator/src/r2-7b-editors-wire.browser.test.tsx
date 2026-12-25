@@ -107,7 +107,7 @@ describe('WireMapper layout in Chromium', () => {
       expect(lineCount(name), name.textContent).toBe(1)
       expect(getComputedStyle(name).whiteSpace).toBe('nowrap')
       expect(name.scrollWidth, name.textContent).toBeLessThanOrEqual(name.clientWidth)
-      // 15ch of the name's own font, so a short name still gets a readable column.
+      // 14ch of the name's own font, so a short name still gets a readable column.
       expect(name.getBoundingClientRect().width + 0.5).toBeGreaterThanOrEqual(
         px(getComputedStyle(name).minWidth),
       )

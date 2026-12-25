@@ -108,6 +108,7 @@ async function modal(mode: StudioReadClient['mode'] = 'offline') {
       writeClient: writer,
       dependencies: [],
       usages: [],
+      canvasAttention: [],
       captureTicket: () => ({
         sessionId: 1,
         docLoadId: 1,

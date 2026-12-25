@@ -161,6 +161,7 @@ describe('op2-b5e-fable-pass2-p1', () => {
       const doc = openWorkbenchDoc({ family: 'orchestration', single: { ...single, lifecycle } })
       const c = mount(
         <LifecycleModal
+          canvasAttention={[]}
           doc={doc}
           readClient={readClient}
           writeClient={createOfflineStudioWriteClient()}

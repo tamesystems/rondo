@@ -208,6 +208,7 @@ describe('AT5: lifecycle, ZIP and Ops', () => {
     const doc = openWorkbenchDoc({ family: 'orchestration', single })
     return mount(
       <LifecycleModal
+        canvasAttention={[]}
         doc={doc}
         readClient={readClient}
         writeClient={createOfflineStudioWriteClient()}

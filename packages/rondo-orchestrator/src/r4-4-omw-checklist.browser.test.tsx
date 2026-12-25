@@ -49,6 +49,7 @@ async function openChecklist() {
   cleanups.push(() => root.dispose())
   root.render(
     <LifecycleModal
+      canvasAttention={[]}
       doc={doc}
       readClient={readClient}
       writeClient={createOfflineStudioWriteClient()}

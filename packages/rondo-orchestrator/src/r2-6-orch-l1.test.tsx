@@ -110,6 +110,7 @@ describe('AT2 lifecycle and environment compare', () => {
     }
     mount(
       <LifecycleModal
+        canvasAttention={[]}
         doc={doc}
         dependencies={await readClient.getDependencies('ORCH', ROOT_ID)}
         usages={[]}

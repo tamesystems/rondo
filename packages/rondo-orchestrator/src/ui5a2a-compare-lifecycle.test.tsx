@@ -60,6 +60,7 @@ async function open(overrides: Partial<LifecycleModalProps> = {}) {
   }
   root.render(
     <LifecycleModal
+      canvasAttention={[]}
       doc={doc}
       dependencies={await readClient.getDependencies('ORCH', ROOT_ID)}
       usages={[]}

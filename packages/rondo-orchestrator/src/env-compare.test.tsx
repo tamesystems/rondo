@@ -386,6 +386,7 @@ describe('live-env-compare acceptance tests', () => {
     roots.push(root)
     root.render(
       <LifecycleModal
+        canvasAttention={[]}
         doc={doc}
         dependencies={deps}
         usages={[]}
@@ -514,6 +515,7 @@ describe('live-env-compare acceptance tests', () => {
     roots.push(root)
     root.render(
       <LifecycleModal
+        canvasAttention={[]}
         doc={doc}
         dependencies={deps}
         usages={[]}
@@ -584,6 +586,7 @@ describe('live-env-compare acceptance tests', () => {
     roots.push(root)
     root.render(
       <LifecycleModal
+        canvasAttention={[]}
         doc={doc}
         dependencies={deps}
         usages={[]}
@@ -650,6 +653,7 @@ describe('live-env-compare acceptance tests', () => {
     roots.push(rootA)
     rootA.render(
       <LifecycleModal
+        canvasAttention={[]}
         doc={doc}
         dependencies={deps}
         usages={[]}
@@ -698,6 +702,7 @@ describe('live-env-compare acceptance tests', () => {
     roots.push(rootB)
     rootB.render(
       <LifecycleModal
+        canvasAttention={[]}
         doc={doc}
         dependencies={deps}
         usages={[]}

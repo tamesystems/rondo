@@ -169,13 +169,15 @@ function buildApprovalChecks(input: {
   readonly usages: readonly StackOrchestrationUsage[]
   readonly lintErrors: readonly OrchestrationLintIssue[]
   readonly lintWarnings: readonly OrchestrationLintIssue[]
+  readonly canvasAttention: readonly string[]
   readonly unshared: number
 }): readonly OmwApprovalCheck[] {
-  const { usages, lintErrors, lintWarnings, unshared } = input
+  const { usages, lintErrors, lintWarnings, canvasAttention, unshared } = input
   const drifted = usages.filter((u) => u.driftWarnings.length > 0)
   const open = [
     ...(lintErrors.length > 0 ? [plural(lintErrors.length, 'open error')] : []),
     ...(lintWarnings.length > 0 ? [plural(lintWarnings.length, 'open warning')] : []),
+    ...(canvasAttention.length > 0 ? [plural(canvasAttention.length, 'open flow issue')] : []),
   ]
   return [
     approvalCheck(
@@ -184,12 +186,10 @@ function buildApprovalChecks(input: {
         'Sample data is not promotion evidence. Connect to EnterpriseOne and open this checklist again',
       `Read from ${input.sourceEnvironment}`,
     ),
-    approvalCheck(
-      'Validation',
-      open.length > 0 && open.join(', '),
-      'No open errors or warnings',
-      [...lintErrors, ...lintWarnings].map((issue) => issue.message),
-    ),
+    approvalCheck('Validation', open.length > 0 && open.join(', '), 'No open errors or warnings', [
+      ...[...lintErrors, ...lintWarnings].map((issue) => issue.message),
+      ...canvasAttention,
+    ]),
     approvalCheck(
       'Rondo app contracts',
       drifted.length > 0 && `${plural(drifted.length, 'app')} with contract drift`,
@@ -216,6 +216,8 @@ export function buildOmwPromotionChecklist(options: {
   readonly original: OrchestrationDocument
   readonly dependencies: readonly UdoDependencyRef[]
   readonly usages: readonly StackOrchestrationUsage[]
+  /** What the flow canvas marks on a step card or End, one line each, so Validation never passes over it. */
+  readonly canvasAttention: readonly string[]
   readonly sourceEnvironment: string
   /** An offline source holds sample data, which is never promotion evidence. */
   readonly sourceMode: StudioReadClient['mode']

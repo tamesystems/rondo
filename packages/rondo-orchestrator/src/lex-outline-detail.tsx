@@ -351,7 +351,9 @@ const chevCss = css({
   '& button': { width: '24px', minWidth: 0, padding: 0 },
 })
 const stmtIcCss = css({ display: 'inline-flex', width: '14px', flexShrink: 0 })
-const actsCss = css({ alignItems: 'center', gap: '4px', flexShrink: 0 })
+// Three 26px targets leave the active row room for a table read such as "Read from F03012".
+const actsBtn = { width: '26px', minWidth: 0, padding: 0 }
+const actsCss = css({ alignItems: 'center', gap: '2px', flexShrink: 0, '& button': actsBtn })
 const brLblCss = css({ ...tab, fontWeight: 600, padding: '4px 0', borderBottom: bd })
 const addWrapCss = css({ position: 'relative', display: 'grid', gap: '8px', justifyItems: 'start' })
 const p1 = { boxSizing: 'border-box' as const, display: 'grid', gap: '4px', width: '100%' }

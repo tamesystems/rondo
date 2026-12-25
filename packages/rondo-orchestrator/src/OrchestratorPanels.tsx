@@ -131,6 +131,8 @@ export interface DependenciesPanelProps {
   readonly usages: readonly StackOrchestrationUsage[]
   readonly footprint?: readonly JdeObjectTouchpoint[] | undefined
   readonly fullStackReports?: readonly FullStackGraphReport[] | undefined
+  /** The steps, callers and JD Edwards objects the impact map counts; absent when there is no map. */
+  readonly graphItemCount?: number | undefined
   readonly schemaPeek?: JdeSchemaPeekState | undefined
   readonly onOpenStack?: ((stackId: string) => void) | undefined
   readonly onCreateStack?: (() => void) | undefined
@@ -224,13 +226,13 @@ const GRAPH_ITEMS = { one: 'step, caller or object', other: 'steps, callers and 
 function renderJdeFootprintCard(
   footprint: readonly JdeObjectTouchpoint[],
   fullStackReports: readonly FullStackGraphReport[],
+  graphItemCount: number | undefined,
   activeObjectId?: string,
   onInspectTouchpoint?: (tp: JdeObjectTouchpoint) => void,
 ): RemixNode {
   if (footprint.length === 0 && fullStackReports.length === 0) {
     return null
   }
-  const totalNodes = fullStackReports.reduce((sum, r) => sum + r.nodes.length, 0)
   const totalEdges = fullStackReports.reduce((sum, r) => sum + r.edges.length, 0)
   const totalTags = fullStackReports.reduce((sum, r) => sum + r.touchedPlcTags.length, 0)
   return (
@@ -239,7 +241,9 @@ function renderJdeFootprintCard(
         <div mix={cardTitle}>JD Edwards objects used ({footprint.length})</div>
         {fullStackReports.length > 0 ? (
           <div mix={btnRow}>
-            <StatusBadge tone="info" icon="layout" label={plural(totalNodes, GRAPH_ITEMS)} />
+            {graphItemCount === undefined ? null : (
+              <StatusBadge tone="info" icon="layout" label={plural(graphItemCount, GRAPH_ITEMS)} />
+            )}
             <StatusBadge
               tone="success"
               icon="arrowRight"
@@ -328,6 +332,7 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
       {renderJdeFootprintCard(
         footprint,
         fullStackReports,
+        props.graphItemCount,
         schemaPeek?.objectId,
         onInspectTouchpoint,
       )}
@@ -1608,8 +1613,10 @@ const inspectorStickyTop = css({
   gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '8px',
   paddingTop: '8px',
-  paddingBottom: '4px',
+  paddingBottom: '8px',
+  // Opaque with a hairline, so a label scrolling underneath ends at a visible edge.
   background: color.surface,
+  borderBottom: `1px solid ${color.border}`,
   minWidth: 0,
 })
 const sectionStack = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0 })

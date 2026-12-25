@@ -62,6 +62,7 @@ async function openChecklist(options: {
   root = createRoot(container)
   root.render(
     <LifecycleModal
+      canvasAttention={[]}
       doc={doc}
       readClient={readClient}
       writeClient={createOfflineStudioWriteClient(readClient.environment)}
@@ -99,6 +100,7 @@ async function openChecklist(options: {
     original: toBaselineLifecycleEnvelope(doc),
     dependencies,
     usages,
+    canvasAttention: [],
     sourceEnvironment: readClient.environment,
     sourceMode: readClient.mode,
     targetEnvironment: 'JPY920',
@@ -387,6 +389,7 @@ describe('r4-4 promotion checklist', () => {
       original: draft,
       dependencies: [],
       usages: [],
+      canvasAttention: [],
       sourceEnvironment: 'JDV920',
       sourceMode: 'live',
       targetEnvironment: 'JPY920',

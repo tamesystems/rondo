@@ -127,6 +127,7 @@ async function workspace() {
     root = createRoot(container)
     root.render(
       <LifecycleModal
+        canvasAttention={[]}
         doc={doc}
         readClient={readClient}
         writeClient={writer}

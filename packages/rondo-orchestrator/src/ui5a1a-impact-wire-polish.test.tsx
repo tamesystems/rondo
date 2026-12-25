@@ -242,6 +242,7 @@ describe('dependencies and impact panel copy', () => {
       ({ objectId, kind: 'table', access, evidence: 'observed', sources: ['Step'] }) as const
     const host = panel({
       fullStackReports: [report],
+      graphItemCount: 3,
       footprint: [point('F4111', 'write'), point('F41021', 'read'), point('REST_A', 'external')],
     })
     const text = host.textContent ?? ''
@@ -261,7 +262,7 @@ describe('dependencies and impact panel copy', () => {
       edges: [{}],
       touchedPlcTags: ['N7:0'],
     } as unknown as NonNullable<DependenciesPanelProps['fullStackReports']>[number]
-    const host = panel({ fullStackReports: [report], footprint: [] })
+    const host = panel({ fullStackReports: [report], graphItemCount: 13, footprint: [] })
     expect(host.querySelector('[title="13 steps, callers and objects"]')?.textContent).toBe(
       '13 steps, callers and objects',
     )
