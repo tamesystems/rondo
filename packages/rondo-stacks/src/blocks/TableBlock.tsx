@@ -153,6 +153,9 @@ function isEditableColumn(col: TableColumnSpec): boolean {
   return col.editable === true && col.formula === undefined && col.template === undefined
 }
 
+/** A short read-only list wraps long text so every column, down to a short `User`, shows whole with no sideways scroll. */
+const shortListTable = css({ '& td': { whiteSpace: 'normal' } })
+
 interface TableRenderContext {
   readonly block: Extract<StackBlock, { kind: 'table' }>
   readonly ctx: EvalContext
@@ -165,6 +168,7 @@ interface TableRenderContext {
   readonly handlers: ReturnType<typeof createTablePrefHandlers>
   readonly fillOpen: boolean
   readonly fillOpenKey: string
+  readonly shortList: boolean
   readonly callbacks: BlockCallbacks
 }
 
@@ -723,6 +727,24 @@ function renderIdleBulkButton(
   )
 }
 
+/** Ten rows or fewer that a drawer only shows, such as an audit trail: a list that needs no search, QBE, view, export or pager. */
+function isShortReadOnlyList(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  rowCount: number,
+  callbacks: BlockCallbacks,
+): boolean {
+  const asksForTools = [block.searchable, block.sortable, block.exportable, block.qbeRow]
+  return (
+    callbacks.inDrawer === true &&
+    rowCount <= 10 &&
+    !asksForTools.includes(true) &&
+    block.filterField === undefined &&
+    block.bulkAction === undefined &&
+    block.allowAddRow !== true &&
+    !block.columns.some(isEditableColumn)
+  )
+}
+
 function resolveRightToolsState(rc: TableRenderContext) {
   const { block, isEditor, view, callbacks } = rc
   const showSearch = view.searchable
@@ -735,13 +757,55 @@ function resolveRightToolsState(rc: TableRenderContext) {
   return { showSearch, showExport, showAddRow, hasStaticTools }
 }
 
+/** On a phone QBE, View and export fold behind one `Tools` button, so search and the filter stay in view. */
+function resolveToolsFold(rc: TableRenderContext, viewBtn: RemixNode) {
+  const { block, ctx, sel } = rc
+  const { showExport } = resolveRightToolsState(rc)
+  const key = `__tools_open_${block.id}`
+  const open = readPath(ctx.state, key) === true
+  const folds = sel.isHandheld && (showExport || viewBtn !== null || block.searchable !== false)
+  const shown = !folds || open
+  return {
+    key,
+    open,
+    folds,
+    shown,
+    viewBtn: shown ? viewBtn : null,
+    showExport: showExport && shown,
+  }
+}
+
+function renderTableToolsToggle(
+  rc: TableRenderContext,
+  fold: ReturnType<typeof resolveToolsFold>,
+): RemixNode {
+  if (!fold.folds) {
+    return null
+  }
+  return (
+    <Button
+      size="sm"
+      variant={fold.open ? 'secondary' : 'ghost'}
+      ariaLabel={`${fold.open ? 'Hide' : 'Show'} table tools for ${rc.block.title}`}
+      ariaExpanded={fold.open}
+      onPress={() => {
+        rc.callbacks.onSetState(fold.key, !fold.open)
+        // Folding the tools closes the View panel with them, so no panel is left without its button.
+        rc.callbacks.onSetState(rc.vp.viewOpenKey, false)
+      }}
+    >
+      Tools
+    </Button>
+  )
+}
+
 function renderTableRightTools(rc: TableRenderContext): RemixNode {
   const { block, isEditor, vp, view, sel, handlers, fillOpen, fillOpenKey, callbacks } = rc
   const { visibleColumns, viewOpen, viewOpenKey, hasCustomView } = vp
   const { rows: visibleRows, searchQuery, searchKey, qbeOpen, qbeKey, activeQbeCount } = view
   const { onToggleQbe } = handlers
   const editor = callbacks.editor
-  const { showSearch, showExport, showAddRow, hasStaticTools } = resolveRightToolsState(rc)
+  const { showSearch, showAddRow, hasStaticTools } = resolveRightToolsState(rc)
   const selectedCount = sel.selectedRows.length
   const fillBtn = renderTableFillToggleButton({
     block,
@@ -768,6 +832,7 @@ function renderTableRightTools(rc: TableRenderContext): RemixNode {
   if (!hasStaticTools && [fillBtn, revertBtn, viewBtn, idleBulkBtn].every((t) => t === null)) {
     return null
   }
+  const fold = resolveToolsFold(rc, viewBtn)
   return (
     <div mix={tableRightControls}>
       {showSearch ? (
@@ -796,18 +861,21 @@ function renderTableRightTools(rc: TableRenderContext): RemixNode {
       ) : null}
       {fillBtn}
       {revertBtn}
-      {renderTableQbeToggleButton({
-        block,
-        isEditor,
-        qbeOpen,
-        onToggleQbe,
-        qbeKey,
-        activeQbeCount,
-        callbacks,
-      })}
-      {viewBtn}
+      {renderTableToolsToggle(rc, fold)}
+      {fold.shown
+        ? renderTableQbeToggleButton({
+            block,
+            isEditor,
+            qbeOpen,
+            onToggleQbe,
+            qbeKey,
+            activeQbeCount,
+            callbacks,
+          })
+        : null}
+      {fold.viewBtn}
       {idleBulkBtn}
-      {showExport ? (
+      {fold.showExport ? (
         <>
           <Button
             size="sm"
@@ -941,7 +1009,7 @@ function renderTableControls(rc: TableRenderContext): RemixNode {
     return renderActiveSelectionToolbar({ block, bulk, selectedRows, selectKey, callbacks })
   }
   const left = renderTableLeftContent(rc)
-  const right = renderTableRightTools(rc)
+  const right = rc.shortList ? null : renderTableRightTools(rc)
   if (left === null && right === null) {
     return null
   }
@@ -2034,7 +2102,7 @@ function renderTableGrid(rc: TableRenderContext): RemixNode {
         summary={summary}
         rowCount={grp.isGrouped ? filteredRows.length : slice.items.length}
       >
-        <table mix={tableStyle}>
+        <table mix={rc.shortList ? [tableStyle, shortListTable] : tableStyle}>
           {renderTableHead(rc, grid)}
           <tbody mix={inspectInertBody}>{renderTableBodyRows(rc, grid)}</tbody>
           {renderTableSummaryFooter({
@@ -2393,10 +2461,11 @@ export function renderTableBlock(
   const fillOpenKey = uiStateKey.tableFillOpen(block.id)
   const fillOpen = !isEditor && readPath(ctx.state, fillOpenKey) === true
   const rawPage = Number(readPath(ctx.state, pageKey))
+  const shortList = isShortReadOnlyList(block, allRows.length, callbacks)
   const slice = paginateRows(
     view.addressedRows,
     rawPage > 0 ? rawPage : 1,
-    isEditor ? 0 : (block.pageSize ?? 25),
+    isEditor || shortList ? 0 : (block.pageSize ?? 25),
   )
   const sel = buildTableSelectionTools(block, view, slice, vp, ctx, callbacks)
   const onPage = (p: number) => callbacks.onSetState(pageKey, p)
@@ -2419,6 +2488,7 @@ export function renderTableBlock(
     handlers,
     fillOpen,
     fillOpenKey,
+    shortList,
     callbacks,
   }
 

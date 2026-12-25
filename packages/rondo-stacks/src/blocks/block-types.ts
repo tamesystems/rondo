@@ -90,6 +90,8 @@ export interface BlockCallbacks {
   readonly cardId: string
   /** The form whose buttons a drawer pins in its footer; that form renders without its button row. */
   readonly footerFormId?: string | undefined
+  /** True for the blocks of a card shown in a drawer. */
+  readonly inDrawer?: boolean | undefined
   readonly specId?: string | undefined
   readonly approvals?: Readonly<Record<string, ApprovalPolicySpec>> | undefined
   readonly viewport?: 'desktop' | 'handheld' | 'hmi' | undefined

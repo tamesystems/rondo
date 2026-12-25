@@ -76,6 +76,7 @@ import {
 import { collectSpecReferencedRoles, loadJdeUserRoles } from './jde-roles.ts'
 import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
 import { formatSnapshotAsOf, type ActiveReadSnapshot } from './read-snapshot-store.ts'
+import { outcomeHeadline } from './session-helpers.ts'
 import type {
   BindingTouchesSpec,
   FormFieldSpec,
@@ -1424,6 +1425,43 @@ interface BannerSafetyState {
   orphanAttestedByRunId: Record<string, string | undefined>
   repairOutputByRunId: Record<string, string>
   repairErrorByRunId: Record<string, string | undefined>
+  /** The notice last shown, and whether it reports a write the device only queued. */
+  shownNotice: ExecutionNotice | undefined
+  shownNoticeQueued: boolean
+}
+
+/**
+ * A write that answers while the host reports the device offline was queued on the device, not
+ * confirmed by JD Edwards. Its notice is marked when first shown and stays marked after reconnecting.
+ */
+function trackQueuedNotice(
+  safety: BannerSafetyState,
+  spec: StackSpec,
+  notice: ExecutionNotice | undefined,
+  offline: boolean,
+): void {
+  if (safety.shownNotice === notice) {
+    return
+  }
+  safety.shownNotice = notice
+  safety.shownNoticeQueued =
+    offline &&
+    notice?.status === 'success' &&
+    Object.values(spec.orchestrations).some(
+      (binding) =>
+        binding.mode === 'mutation' && notice.headline === outcomeHeadline(binding, 'success'),
+    )
+}
+
+/** A notice's tone and headline. A write the device only queued reads as a warning that says so, never as a success. */
+function noticeFace(
+  safety: BannerSafetyState,
+  notice: ExecutionNotice,
+): { readonly tone: Tone; readonly headline: string } {
+  if (safety.shownNoticeQueued && safety.shownNotice === notice) {
+    return { tone: 'warning', headline: notice.headline.replace(/ succeeded$/, ' queued locally') }
+  }
+  return { tone: outcomeTone(notice.status), headline: notice.headline }
 }
 
 function renderOfflineSnapshotsBanner(
@@ -1625,8 +1663,7 @@ function renderRuntimeBanners(options: {
       {notice ? (
         <div mix={noticeStack}>
           <Banner
-            tone={outcomeTone(notice.status)}
-            headline={notice.headline}
+            {...noticeFace(safety, notice)}
             guidance={notice.guidance}
             action={
               <div mix={supportRow}>
@@ -1990,7 +2027,7 @@ function blockHasLoadError(session: StackSession, editor: StackCanvasEditor | un
   return notice?.status === 'failure' || isAttachmentLoadErrorNotice(notice)
 }
 
-/** What a confirmed write tells an HMI or handheld operator beside its button: `Writes F4111 · you confirm`. */
+/** What a confirmed write tells the operator beside its button on an HMI, a handheld or in a drawer: `Writes F4111 · you confirm`. */
 function formatWriteCue(spec: StackSpec, actions: readonly StackAction[]): string | undefined {
   for (const action of actions) {
     const writes =
@@ -2206,6 +2243,9 @@ function renderRuntimeOverlays(options: {
       createStackTranslator(spec, ctx.user.locale),
     ),
     footerFormId: footerForm?.id,
+    inDrawer: true,
+    // A drawer sits over the page, so its confirmed write names its tables on every viewport.
+    writeCue: (actions: readonly StackAction[]) => formatWriteCue(spec, actions),
   }
   return (
     <>
@@ -2747,6 +2787,7 @@ function renderStackBody(options: {
     })
     void navigator.clipboard?.writeText(report)
   }
+  trackQueuedNotice(safety, spec, session.snapshot.notice, offlineNote !== undefined)
   return (
     <>
       {renderOperatingContextBar({
@@ -3097,6 +3138,8 @@ function createRendererLocalState() {
       orphanAttestedByRunId: {},
       repairOutputByRunId: {},
       repairErrorByRunId: {},
+      shownNotice: undefined,
+      shownNoticeQueued: false,
     } as BannerSafetyState,
     effects: {
       lastErrorSig: '',
@@ -3458,6 +3501,13 @@ const confirmFactsGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
   gap: '6px 16px',
+  // A phone-width dialog pairs the facts two a row so six of them fit without scrolling.
+  '[data-e1-viewport="handheld"] &': {
+    margin: '4px 0',
+    padding: '6px 10px',
+    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+    gap: '4px 12px',
+  },
 })
 const confirmFactRow = css({
   display: 'grid',
@@ -3698,6 +3748,8 @@ const operatingContextMeta = css({
   flexWrap: 'wrap',
   alignItems: 'center',
   gap: '8px 16px',
+  // In a phone-width dialog a wrapped Role sits tight under Environment and User.
+  '[data-e1-viewport="handheld"] dialog &': { gap: '2px 12px' },
 })
 const operatingContextItem = css({
   display: 'inline-flex',

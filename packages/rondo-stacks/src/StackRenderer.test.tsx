@@ -1553,8 +1553,8 @@ describe('StackRenderer operator craft (Wave R5-2)', () => {
       ['Branch plant', 'M30'],
       ['Lot', 'LOT-2291'],
       ['Item', '220-BIKE-FRAME'],
-      ['From', 'A-01-04'],
-      ['To', 'LINE-3'],
+      ['From location', 'A-01-04'],
+      ['To location', 'LINE-3'],
       ['Quantity', '24'],
     ])
     expect(dialog.textContent).not.toContain('BranchPlant')

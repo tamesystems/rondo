@@ -445,6 +445,14 @@
           {
             "file": "packages/rondo-orchestrator/src/op2-a4-panel-cutover.test.tsx",
             "name": "AT4: ComponentEditorPanel renders ConnectionEditor with masked secrets untouched on edit in JDV920 and fails closed without a writable client or on PY/PD/blank"
+          },
+          {
+            "file": "packages/rondo-stacks/src/wave-r6-1-craft.test.tsx",
+            "name": "shows a write confirmed while the device is offline as queued locally in the warning tone, and keeps it so after the device reconnects"
+          },
+          {
+            "file": "packages/rondo-stacks/src/wave-r6-1-craft.test.tsx",
+            "name": "leaves a script that writes nothing to JD Edwards green while the device is offline"
           }
         ],
         "steps": [

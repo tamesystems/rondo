@@ -168,7 +168,7 @@ export const HELD_ORDERS_STACK: StackSpec = {
                 {
                   key: 'F4201_HOLD',
                   label: 'Hold',
-                  toneMap: { C1: 'warning', M1: 'danger', A1: 'info' },
+                  toneMap: { C1: 'warning', M1: 'warning', A1: 'info' },
                 },
                 { key: 'F4201_OTOT', label: 'Order Total', format: 'currency', summary: 'sum' },
               ],
@@ -433,14 +433,14 @@ export const LOT_TRANSFER_STACK: StackSpec = {
             {
               id: 'from',
               kind: 'scan',
-              label: 'From',
+              label: 'From location',
               stateKey: 'fromLocation',
               required: true,
             },
             {
               id: 'to',
               kind: 'scan',
-              label: 'To',
+              label: 'To location',
               stateKey: 'toLocation',
               required: true,
             },

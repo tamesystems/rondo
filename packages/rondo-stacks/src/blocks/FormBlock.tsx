@@ -75,6 +75,7 @@ import {
   sigCanvasStyle,
   singleColumn,
   stackGap,
+  writeCueNote,
 } from './block-styles.ts'
 import {
   TONE_ICONS,
@@ -1172,7 +1173,7 @@ export function renderFormActionRow(
           block.validations,
         ),
       )}
-      {writeCue !== undefined ? <p mix={[muted, requiredHint]}>{writeCue}</p> : null}
+      {writeCue !== undefined ? <p mix={[muted, writeCueNote]}>{writeCue}</p> : null}
       {inlineSaveTrigger}
       {editor?.onQuickAddButton ? (
         <span mix={on('click', (event) => event.stopPropagation())}>

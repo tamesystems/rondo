@@ -28,6 +28,12 @@ export const formActionRow = css({
   [`${TOUCH_VIEWPORT} & > button`]: { flex: '1 1 100%' },
 })
 export const requiredHint = css({ flex: '1 1 100%', margin: 0, fontSize: density.bodyFontSize })
+/** What a confirmed write touches, in small type beside its button. On a touch viewport it takes a row of its own at body size. */
+export const writeCueNote = css({
+  margin: 0,
+  fontSize: typeScale.xs,
+  [`${TOUCH_VIEWPORT} &`]: { flex: '1 1 100%', fontSize: density.bodyFontSize },
+})
 /** A required field carries an asterisk after its label on a touch viewport. */
 export const requiredField = css({
   [`${TOUCH_VIEWPORT} & label[for]::after`]: { content: '" *"', color: color.dangerText },
@@ -1513,11 +1519,12 @@ export const quantityStepGroup = css({
   display: 'flex',
   gap: '4px',
   paddingBottom: '2px',
-  // Touch steppers are at least square: 44px on a handheld, 52px on an HMI panel.
-  '[data-e1-viewport="handheld"] & button': { minWidth: density.controlHeightSmall },
-  '[data-e1-viewport="hmi"] & button': {
+  // Touch steppers are square and as tall as the 52px quantity input beside them.
+  // Each css() class has its own cascade layer, so only `!important` overrides what the button sets.
+  [`${TOUCH_VIEWPORT} &`]: { paddingBottom: 0 },
+  [`${TOUCH_VIEWPORT} & button`]: {
     minWidth: density.controlHeight,
-    minHeight: density.controlHeight,
+    height: `${density.controlHeight} !important`,
   },
 })
 export const scanRow = css({
