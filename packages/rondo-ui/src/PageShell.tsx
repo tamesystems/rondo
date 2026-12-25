@@ -29,6 +29,8 @@ export interface PageHeaderUser {
 export interface PageHeaderProps {
   title: string
   subtitle?: string | undefined
+  /** Short identifiers after the subtitle, such as JDE objects. A compact header never cuts them: the subtitle shortens first. */
+  detail?: string | undefined
   version?: string | undefined
   icon?: IconName | undefined
   links?: readonly PageHeaderLink[] | undefined
@@ -108,12 +110,13 @@ function renderHeaderTools(options: {
 function renderHeaderBrand(options: {
   readonly title: string
   readonly subtitle: string | undefined
+  readonly detail: string | undefined
   readonly version: string | undefined
   readonly icon: IconName | undefined
   readonly compact: boolean
   readonly stacked: boolean
 }): RemixNode {
-  const { title, subtitle, version, icon, compact, stacked } = options
+  const { title, subtitle, detail, version, icon, compact, stacked } = options
   return (
     <div mix={[brand, stacked ? brandStacked : undefined]}>
       <span aria-hidden="true" mix={icon ? logo : brandLogo}>
@@ -135,6 +138,9 @@ function renderHeaderBrand(options: {
         <h1 mix={[headerTitle, compact ? headerTitleCompact : undefined]}>{title}</h1>
         {subtitle ? (
           <p mix={[headerSub, compact ? headerSubCompact : undefined]}>{subtitle}</p>
+        ) : null}
+        {detail ? (
+          <p mix={[headerSub, compact ? headerDetailCompact : undefined]}>{detail}</p>
         ) : null}
         {version && !compact ? <span mix={headerVersion}>Version {version}</span> : null}
       </div>
@@ -177,6 +183,7 @@ export function PageHeader(handle: Handle<PageHeaderProps>) {
     const {
       title,
       subtitle,
+      detail,
       version,
       icon,
       links = [],
@@ -191,7 +198,7 @@ export function PageHeader(handle: Handle<PageHeaderProps>) {
     return (
       <header data-compact={compact ? 'true' : undefined} mix={headerShell}>
         <div mix={[bar, compact ? barCompact : undefined, stacked ? barStacked : undefined]}>
-          {renderHeaderBrand({ title, subtitle, version, icon, compact, stacked })}
+          {renderHeaderBrand({ title, subtitle, detail, version, icon, compact, stacked })}
           {links.length > 0 ? (
             <nav
               aria-label="Help"
@@ -318,6 +325,14 @@ const headerSubCompact = css({
   whiteSpace: 'nowrap',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
+  '@media (max-width: 900px)': { display: 'none' },
+})
+
+/** The detail keeps its full width beside a compact title, and hides where the compact subtitle does. */
+const headerDetailCompact = css({
+  flex: 'none',
+  fontSize: typeScale.xs,
+  whiteSpace: 'nowrap',
   '@media (max-width: 900px)': { display: 'none' },
 })
 

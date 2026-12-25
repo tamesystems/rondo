@@ -263,7 +263,7 @@ describe('StackPlayerApp (Mode A)', () => {
     root.dispose()
   })
 
-  it('falls back to the first loaded role in the header and the confirm dialog when the sign-in carries none', async () => {
+  it('falls back to the loaded roles when the sign-in carries none: the first in the header, every one in the confirm dialog', async () => {
     // Inside JD Edwards the compact header carries the environment, user and role chip.
     vi.stubGlobal('AISProxy', { callOrchestration: () => undefined })
     vi.stubGlobal('getUserId', () => 'JDOE')
@@ -272,7 +272,7 @@ describe('StackPlayerApp (Mode A)', () => {
     const two = await mountPlayer(hostWithRoles(['BUYER', 'AP_CLERK']))
     expect(headerChip(two.container)).toContain('JDV920 · JDOE · BUYER +1')
 
-    // The opened app's write confirmation names the same role.
+    // The opened app's write confirmation names every role the user acts under.
     two.button('Open')[1]!.click()
     await two.settle()
     await two.settle()
@@ -289,7 +289,7 @@ describe('StackPlayerApp (Mode A)', () => {
     expect(
       two.container.querySelector('[role="group"][aria-label="Target environment and user"]')
         ?.textContent,
-    ).toBe('EnvironmentJDV920UserJDOERoleBUYER +1')
+    ).toBe('EnvironmentJDV920UserJDOERoleBUYER, AP_CLERK')
     expect(
       two.container.querySelector('[role="group"][aria-label="JD Edwards objects"]')?.textContent,
     ).toBe('JDE objectsP01012 · Writes F0101')
@@ -472,7 +472,7 @@ describe('StackPlayerApp (Mode A)', () => {
     root.dispose()
   })
 
-  it('adds the JDE objects an app touches to the running app header subtitle, and nothing when the catalog lists none', async () => {
+  it('adds the JDE objects an app touches after the running app header subtitle, and nothing when the catalog lists none', async () => {
     const openApp = async (player: Awaited<ReturnType<typeof mountPlayer>>) => {
       const card = [...player.container.querySelectorAll('article')].find((article) =>
         article.textContent?.includes(HELD_ORDERS_STACK.meta.title),
@@ -481,16 +481,17 @@ describe('StackPlayerApp (Mode A)', () => {
       await player.settle()
       await player.settle()
       expect(player.container.textContent).toContain('← All apps')
-      return player.container.querySelector('header p')?.textContent
+      return [...player.container.querySelectorAll('header p')].map((line) => line.textContent)
     }
 
     const listed = await mountPlayer(createOfflinePlayerHost('JDOE'))
     expect(listed.container.querySelector('header p')?.textContent).toBe(
       'Published EnterpriseOne apps for your roles',
     )
-    expect(await openApp(listed)).toBe(
-      'Query held orders and release approved holds · P4210 · Reads F4201 · Writes F4201, F4211',
-    )
+    expect(await openApp(listed)).toEqual([
+      'Query held orders and release approved holds',
+      'P4210 · Reads F4201 · Writes F4201, F4211',
+    ])
     listed.root.dispose()
 
     const unlisted = await mountPlayer(
@@ -503,7 +504,7 @@ describe('StackPlayerApp (Mode A)', () => {
         },
       ]),
     )
-    expect(await openApp(unlisted)).toBe('Query held orders and release approved holds')
+    expect(await openApp(unlisted)).toEqual(['Query held orders and release approved holds'])
     unlisted.root.dispose()
   })
 

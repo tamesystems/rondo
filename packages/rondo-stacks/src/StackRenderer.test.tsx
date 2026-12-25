@@ -1489,3 +1489,249 @@ describe('StackRenderer recovery copy and sample apps (Wave R3-2b)', () => {
     root.dispose()
   })
 })
+
+describe('StackRenderer operator craft (Wave R5-2)', () => {
+  function mountLotTransfer(
+    props: {
+      readonly roles?: readonly string[]
+      readonly offlineNote?: string
+    } = {},
+  ) {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const { client } = createFakeOrchestrationClient(() => ({ jde__status: 'SUCCESS' }))
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        effectMode="live"
+        spec={LOT_TRANSFER_STACK}
+        viewport="handheld"
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
+        enterpriseOne={{ client, user: { userId: 'JDOE', environment: 'JDV920' } }}
+        {...props}
+      />,
+    )
+    root.flush()
+    const fill = (id: string, value: string) => {
+      const input = container.querySelector<HTMLInputElement>(`#${id}`)!
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      root.flush()
+    }
+    fill('lot', 'LOT-2291')
+    fill('item', '220-BIKE-FRAME')
+    fill('from', 'A-01-04')
+    fill('to', 'LINE-3')
+    fill('quantity', '24')
+    clickButton(container, 'Post transfer')
+    root.flush()
+    return { container, root, dialog: container.querySelector('dialog')! }
+  }
+
+  it('lists every acting role in the confirmation dialog when the sign-in carries none', () => {
+    const two = mountLotTransfer({ roles: ['BUYER', 'ORDER_RELEASE'] })
+    const identity = '[role="group"][aria-label="Target environment and user"]'
+    expect(two.dialog.querySelector(identity)?.textContent).toBe(
+      'EnvironmentJDV920UserJDOERoleBUYER, ORDER_RELEASE',
+    )
+    two.root.dispose()
+    two.container.remove()
+
+    const one = mountLotTransfer({ roles: ['BUYER'] })
+    expect(one.dialog.querySelector(identity)?.textContent).toBe(
+      'EnvironmentJDV920UserJDOERoleBUYER',
+    )
+    one.root.dispose()
+  })
+
+  it('reads Record details in the form field order, with a camelCase wire key spelled as words', () => {
+    const { dialog, root } = mountLotTransfer()
+    const facts = [...dialog.querySelectorAll('dl[aria-label="Record details"] > div')].map(
+      (row) => [row.querySelector('dt')?.textContent, row.querySelector('dd')?.textContent],
+    )
+    expect(facts).toEqual([
+      ['Branch plant', 'M30'],
+      ['Lot', 'LOT-2291'],
+      ['Item', '220-BIKE-FRAME'],
+      ['From', 'A-01-04'],
+      ['To', 'LINE-3'],
+      ['Quantity', '24'],
+    ])
+    expect(dialog.textContent).not.toContain('BranchPlant')
+    root.dispose()
+  })
+
+  it('shows the offline note inside the confirmation dialog, above the question, only when one is given', () => {
+    const offline = mountLotTransfer({
+      offlineNote: 'Offline · 2 queued. This transfer posts when the device reconnects.',
+    })
+    const note = offline.dialog.querySelector<HTMLElement>('section[aria-label="Offline status"]')
+    expect(note?.textContent).toBe(
+      'Offline · 2 queued. This transfer posts when the device reconnects.',
+    )
+    expect(note?.querySelector('[role="status"]')).not.toBeNull()
+    const question = [...offline.dialog.querySelectorAll('p')].find((p) =>
+      p.textContent?.startsWith('Move 24 of lot LOT-2291'),
+    )!
+    expect(
+      note!.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING,
+      'note comes before the question',
+    ).toBeTruthy()
+    const confirm = [...offline.dialog.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Post transfer',
+    )!
+    expect(
+      note!.compareDocumentPosition(confirm) & Node.DOCUMENT_POSITION_FOLLOWING,
+      'note comes before the confirm button',
+    ).toBeTruthy()
+    offline.root.dispose()
+    offline.container.remove()
+
+    const online = mountLotTransfer()
+    expect(online.dialog.querySelector('section[aria-label="Offline status"]')).toBeNull()
+    expect(online.dialog.textContent).not.toContain('Offline')
+    online.root.dispose()
+  })
+
+  async function mountHeldOrders(props: {
+    readonly release: unknown
+    readonly onActivityControl?: (count: number, open: () => void) => void
+  }) {
+    const { client } = createFakeOrchestrationClient((call) => {
+      if (call.orchestration === 'DEMO_ORCH_HELD_ORDERS_GET') {
+        return browseResponse('fs_DATABROWSE_F4201', [{ F4201_DOCO: '240118', F4201_DCTO: 'SO' }])
+      }
+      return call.orchestration === 'DEMO_ORCH_RELEASE_HOLD' ? props.release : {}
+    })
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        effectMode="live"
+        spec={HELD_ORDERS_STACK}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
+        enterpriseOne={{ client, user: { userId: 'JDOE', environment: 'JDV920' } }}
+        onActivityControl={props.onActivityControl}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+    return { container, root }
+  }
+
+  it.each([
+    ['a silent HTTP 200 reply', {}, 'JD Edwards replied without confirming the update.'],
+    ['a reply carrying a JDE message', { message: 'Timeout from AIS' }, 'Timeout from AIS'],
+  ])(
+    'shows what was sent and what JD Edwards replied under Technical details in the unconfirmed-update banner after %s',
+    async (_name, release, reply) => {
+      const { container, root } = await mountHeldOrders({ release })
+      clickButton(container, 'Review')
+      root.flush()
+      const select = container.querySelector<HTMLSelectElement>('#release-reason')!
+      select.value = 'CREDIT_APPROVED'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      root.flush()
+      clickButton(container, 'Release order hold')
+      root.flush()
+      clickButton(container, 'Release hold')
+      await flushMicrotasks()
+      await flushMicrotasks()
+      root.flush()
+
+      const banner = container.querySelector<HTMLElement>(
+        'section[aria-label="Reconcile unconfirmed update"]',
+      )!
+      const copy = [...banner.querySelectorAll('button')].at(-1)!
+      const details = banner.querySelector('details')!
+      const summary = details.querySelector('summary')!
+      // The disclosure sits in the banner's button row, straight after Copy details for support.
+      expect(copy.textContent?.trim()).toBe('Copy details for support')
+      expect(summary.textContent?.trim()).toBe('Technical details')
+      expect(copy.nextElementSibling).toBe(details)
+      expect(details.open).toBe(false)
+      expect(details.querySelector('pre')).toBeNull()
+      expect(banner.textContent).not.toContain('DEMO_ORCH_RELEASE_HOLD')
+
+      details.open = true
+      details.dispatchEvent(new Event('toggle'))
+      root.flush()
+      expect(details.open).toBe(true)
+      expect(details.querySelector('pre')?.textContent).toBe(
+        `Service: DEMO_ORCH_RELEASE_HOLD\nSent: Order_Number=240118, Order_Type=SO, Release_Reason=CREDIT_APPROVED\nReply: ${reply}`,
+      )
+
+      details.open = false
+      details.dispatchEvent(new Event('toggle'))
+      root.flush()
+      expect(details.open).toBe(false)
+      expect(details.querySelector('pre')).toBeNull()
+      root.dispose()
+    },
+  )
+
+  it('hands the Activity button to a host slot, and keeps its own when no slot is given', async () => {
+    const controls: { count: number; open: () => void }[] = []
+    const slotted = await mountHeldOrders({
+      release: {},
+      onActivityControl: (count, open) => controls.push({ count, open }),
+    })
+    const activityButtons = (container: HTMLElement) =>
+      [...container.querySelectorAll('button')].filter((b) =>
+        b.textContent?.trim().startsWith('Activity ('),
+      )
+    expect(controls.map((control) => control.count)).toEqual([1])
+    expect(activityButtons(slotted.container)).toHaveLength(0)
+    expect(slotted.container.textContent).not.toContain('Session activity log')
+    controls[0]!.open()
+    slotted.root.flush()
+    expect(slotted.container.textContent).toContain('Session activity log')
+    expect(slotted.container.textContent).toContain('DEMO_ORCH_HELD_ORDERS_GET')
+    // Clearing the log tells the host the button is no longer needed.
+    clickButton(slotted.container, 'Clear log')
+    slotted.root.flush()
+    expect(controls.map((control) => control.count)).toEqual([1, 0])
+    slotted.root.dispose()
+    slotted.container.remove()
+
+    const standalone = await mountHeldOrders({ release: {} })
+    expect(activityButtons(standalone.container).map((b) => b.textContent?.trim())).toEqual([
+      'Activity (1)',
+    ])
+    standalone.root.dispose()
+  })
+
+  it('stops reporting to the host Activity slot once the renderer is unmounted', async () => {
+    let reply: (value: unknown) => void = () => {}
+    const pending = new Promise((resolve) => {
+      reply = resolve
+    })
+    const counts: number[] = []
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        effectMode="live"
+        spec={HELD_ORDERS_STACK}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
+        enterpriseOne={{
+          client: { invoke: () => pending },
+          user: { userId: 'JDOE', environment: 'JDV920' },
+        }}
+        onActivityControl={(count) => counts.push(count)}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    expect(counts).toEqual([])
+    // The app is closed while its first query is still in flight.
+    root.dispose()
+    reply(browseResponse('fs_DATABROWSE_F4201', [{ F4201_DOCO: '240118', F4201_DCTO: 'SO' }]))
+    await flushMicrotasks()
+    await flushMicrotasks()
+    expect(counts).toEqual([])
+  })
+})

@@ -5,7 +5,7 @@ import { page, userEvent } from 'vite-plus/test/browser'
 import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { browseResponse, createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
-import { Button, PageShell, color, type ThemeMode } from '@tamesystems/rondo-ui'
+import { Button, PageShell, StatusBadge, color, type ThemeMode } from '@tamesystems/rondo-ui'
 
 import {
   HELD_ORDERS_STACK,
@@ -1705,4 +1705,173 @@ describe('Wave R4-6: confirm objects, quiet locked retry, tight Activity row, HM
       expect(scan.getBoundingClientRect().height).toBeGreaterThanOrEqual(TOUCH_TARGET_PX)
     },
   )
+})
+
+describe('Wave R5-2: handheld Scan row, HMI tag quality tone and arm-length type in real Chromium', () => {
+  it.each([
+    [390, 'handheld'],
+    [360, 'handheld'],
+    [1280, 'hmi'],
+  ] as const)(
+    'makes Scan as tall as the touch input beside it and lines both up at %ipx (%s)',
+    async (width, viewport) => {
+      await page.viewport(width, 800)
+      const mounted = mountStack({ spec: LOT_TRANSFER_STACK, viewport })
+      await nextFrames(3)
+      for (const id of ['lot', 'item', 'from', 'to']) {
+        const input = mounted.host.querySelector<HTMLInputElement>(`#${id}`)!
+        const row = input.closest('div[class]')!.parentElement!.parentElement!
+        const field = input.getBoundingClientRect()
+        const scan = findButton(row, 'Scan').getBoundingClientRect()
+        expect(field.height, `${id} input height`).toBe(52)
+        expect(Math.abs(scan.height - field.height), `${id} Scan height`).toBeLessThanOrEqual(2)
+        expect(Math.abs(scan.top - field.top), `${id} Scan top`).toBeLessThanOrEqual(2)
+        expect(Math.abs(scan.bottom - field.bottom), `${id} Scan bottom`).toBeLessThanOrEqual(2)
+        expect(scan.left).toBeGreaterThan(field.right)
+      }
+      expectNoHorizontalOverflow(mounted.host, `${viewport} scan rows`)
+    },
+  )
+
+  it('keeps the desktop Scan button at its small size, centred on the input', async () => {
+    await page.viewport(1280, 800)
+    const mounted = mountStack({ spec: LOT_TRANSFER_STACK, viewport: 'desktop' })
+    await nextFrames(3)
+    const input = mounted.host.querySelector<HTMLInputElement>('#lot')!
+    const field = input.getBoundingClientRect()
+    const scan = findButton(
+      input.closest('div[class]')!.parentElement!.parentElement!,
+      'Scan',
+    ).getBoundingClientRect()
+    expect([field.height, scan.height]).toEqual([36, 32])
+    expect(scan.top + scan.height / 2).toBe(field.top + field.height / 2)
+  })
+
+  it('paints an UNKNOWN PLC tag quality in the warning tone and steps HMI titles and context labels up', async () => {
+    await page.viewport(1280, 800)
+    const mounted = mountStack({ spec: LINE_STAGING_STACK, viewport: 'hmi' })
+    await nextFrames(3)
+    const root = mounted.host.querySelector<HTMLElement>('[data-e1-viewport="hmi"]')!
+
+    const reference = document.createElement('div')
+    document.body.append(reference)
+    const referenceRoot = createRoot(reference)
+    referenceRoot.render(
+      <>
+        <StatusBadge tone="warning" icon="alert" label="warning reference" />
+        <StatusBadge tone="neutral" icon="alert" label="neutral reference" />
+      </>,
+    )
+    referenceRoot.flush()
+    cleanups.push(() => {
+      referenceRoot.dispose()
+      reference.remove()
+    })
+    const paint = (scope: ParentNode, title: string) => {
+      const style = getComputedStyle(scope.querySelector<HTMLElement>(`[title="${title}"]`)!)
+      return { background: style.backgroundColor, color: style.color }
+    }
+    const chip = root.querySelector<HTMLElement>('[data-hmi-tag="lineStatus"]')!
+    expect(chip.textContent).toBe('Line status—UNKNOWN')
+    expect(paint(chip, 'UNKNOWN')).toEqual(paint(reference, 'warning reference'))
+    expect(paint(chip, 'UNKNOWN')).not.toEqual(paint(reference, 'neutral reference'))
+
+    // Context labels read at the panel's 16px body size; titles sit one step above it.
+    const tagLabel = Array.from(chip.querySelectorAll('span')).find(
+      (el) => el.textContent === 'Line status',
+    )!
+    expect(fontPx(tagLabel), 'tag label').toBe(16)
+    const contextLabels = Array.from(root.querySelectorAll<HTMLElement>('dt'))
+    expect(contextLabels.map((dt) => dt.textContent)).toEqual([
+      'Branch / Plant',
+      'Destination',
+      'Writes JD Edwards',
+    ])
+    for (const label of contextLabels) {
+      expect(fontPx(label), `${label.textContent} label`).toBe(16)
+    }
+    const title = Array.from(root.querySelectorAll<HTMLElement>('h2, h3')).find(
+      (el) => el.textContent === 'Recent transfers to Line 3',
+    )!
+    expect(fontPx(title), 'card title').toBe(18)
+    // The panel still fits the screen with the larger type.
+    expect(root.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight)
+    expectNoHorizontalOverflow(root, 'hmi staging panel')
+  })
+
+  it.each([
+    [1280, 'desktop'],
+    [1000, 'desktop'],
+    [390, 'handheld'],
+  ] as const)(
+    'opens Technical details in place under the unconfirmed-update banner buttons at %ipx (%s)',
+    async (width, viewport) => {
+      await page.viewport(width, 800)
+      const invoke = vi.fn(async (name: string) =>
+        name === 'ORCH_RELEASE_ORDER' ? {} : { status: 'Inconclusive' },
+      )
+      const mounted = mountStack({
+        viewport,
+        enterpriseOne: { user: { userId: 'OP_RAW', environment: 'JDV920' }, client: { invoke } },
+      })
+      await nextFrames(2)
+      const banner = await releaseUntilReconcile(mounted.host, 'Release Order')
+      const copy = findButton(banner, 'Copy details for support')
+      const details = banner.querySelector('details')!
+      const summary = details.querySelector('summary')!
+      expect(summary.textContent.trim()).toBe('Technical details')
+      expect(details.open).toBe(false)
+      expect(banner.textContent).not.toContain('ORCH_RELEASE_ORDER')
+      // The disclosure follows Copy details for support in the banner's button row.
+      expect(copy.nextElementSibling).toBe(details)
+      const closed = summary.getBoundingClientRect()
+      expectInsideViewport(closed, 'Technical details')
+      if (width === 1280) {
+        // With room on the row it sits beside the button; a narrower banner wraps it below.
+        expect(closed.left).toBeGreaterThanOrEqual(copy.getBoundingClientRect().right)
+        expect(closed.top).toBeLessThan(copy.getBoundingClientRect().bottom)
+        expect(closed.bottom).toBeGreaterThan(copy.getBoundingClientRect().top)
+      }
+      if (viewport === 'handheld') {
+        expect(closed.top).toBeGreaterThanOrEqual(copy.getBoundingClientRect().bottom)
+        expect(closed.height).toBeGreaterThanOrEqual(TOUCH_TARGET_PX)
+      }
+
+      await userEvent.click(summary)
+      await waitUntil(() => details.querySelector('pre') !== null)
+      const raw = details.querySelector('pre')!
+      expect(details.open).toBe(true)
+      expect(raw.textContent).toBe(
+        'Service: ORCH_RELEASE_ORDER\nSent: Branch_Plant=M30, Order_Number=WO-1042\nReply: JD Edwards replied without confirming the update.',
+      )
+      // Open, it reads under the buttons, inside the banner, with nothing running off the side.
+      expect(raw.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        copy.getBoundingClientRect().bottom,
+      )
+      expect(raw.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        banner.getBoundingClientRect().bottom,
+      )
+      expect(raw.scrollWidth).toBeLessThanOrEqual(raw.clientWidth)
+      expectNoHorizontalOverflow(banner, `${viewport} technical details`)
+
+      // The keyboard closes it again, and the reply leaves the page.
+      summary.focus()
+      await userEvent.keyboard('{Enter}')
+      await waitUntil(() => details.querySelector('pre') === null)
+      expect(details.open).toBe(false)
+      expect(banner.textContent).not.toContain('ORCH_RELEASE_ORDER')
+    },
+  )
+
+  it('leaves desktop context labels and titles at their compact sizes', async () => {
+    await page.viewport(1280, 800)
+    const mounted = mountStack({ spec: LINE_STAGING_STACK, viewport: 'desktop' })
+    await nextFrames(3)
+    const root = mounted.host.querySelector<HTMLElement>('[data-e1-viewport="desktop"]')!
+    expect(fontPx(root.querySelector<HTMLElement>('dt')!)).toBe(12)
+    const title = Array.from(root.querySelectorAll<HTMLElement>('h2, h3')).find(
+      (el) => el.textContent === 'Recent transfers to Line 3',
+    )!
+    expect(fontPx(title)).toBe(14)
+  })
 })

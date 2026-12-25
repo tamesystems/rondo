@@ -1534,6 +1534,9 @@ export const scanActionGroup = css({
   // An empty field disables Scan; its border stays 3:1 against the page so the button is still found.
   // Each css() class has its own cascade layer, so only `!important` overrides what the button sets.
   '& button:disabled': { borderColor: `${color.borderStrong} !important` },
+  // On a touch screen Scan is as tall as the input beside it and sits on the same line.
+  [`${TOUCH_VIEWPORT} &`]: { paddingBottom: 0 },
+  [`${TOUCH_VIEWPORT} & button`]: { height: `${density.controlHeight} !important` },
 })
 export const handheldCardList = css({
   display: 'grid',

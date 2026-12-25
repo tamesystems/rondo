@@ -234,6 +234,55 @@ describe('rondo-ui SegmentedControl in real Chromium', () => {
     expect(wrap.getBoundingClientRect().width).toBeLessThan(200)
     expect(wrap.scrollWidth).toBe(wrap.clientWidth)
     expect(wrap.scrollHeight).toBe(wrap.clientHeight)
+    expect(getComputedStyle(wrap).maskImage).toBe('none')
+  })
+
+  it('SegmentedControl fades its right edge while more tabs sit off-screen and clears the fade once none do', async () => {
+    await page.viewport(390, 844)
+    const host = await mount(
+      <SegmentedControl
+        role="tablist"
+        ariaLabel="Workspace"
+        value="Orchestrations"
+        options={LONG_OPTIONS}
+        onChange={noop}
+      />,
+    )
+    const wrap = host.querySelector<HTMLElement>('[role="tablist"]')!
+    const fade = () => getComputedStyle(wrap).maskImage
+    expect(wrap.scrollWidth).toBeGreaterThan(wrap.clientWidth)
+    // Opaque up to the last 28px, then fading out towards the right edge.
+    expect(fade()).toBe(
+      'linear-gradient(to right, rgb(0, 0, 0) calc(100% - 28px), rgba(0, 0, 0, 0))',
+    )
+    // Scrolled to the last tab there is nothing more to the right, so the edge is solid again.
+    wrap.scrollLeft = wrap.scrollWidth
+    await nextFrames(3)
+    expect(wrap.scrollLeft + wrap.clientWidth).toBeGreaterThanOrEqual(wrap.scrollWidth - 1)
+    expect(fade()).toBe('none')
+    wrap.scrollLeft = 0
+    await nextFrames(3)
+    expect(fade()).not.toBe('none')
+    // On a screen wide enough for every tab the strip never fades.
+    await page.viewport(1280, 800)
+    await nextFrames(4)
+    expect(wrap.scrollWidth).toBe(wrap.clientWidth)
+    expect(fade()).toBe('none')
+  })
+
+  it('SegmentedControl used as a plain switcher scrolls without a fade', async () => {
+    await page.viewport(390, 844)
+    const host = await mount(
+      <SegmentedControl
+        ariaLabel="Workspace"
+        value="Orchestrations"
+        options={LONG_OPTIONS}
+        onChange={noop}
+      />,
+    )
+    const wrap = host.querySelector<HTMLElement>('[role="group"]')!
+    expect(wrap.scrollWidth).toBeGreaterThan(wrap.clientWidth)
+    expect(getComputedStyle(wrap).maskImage).toBe('none')
   })
 
   it('active small SegmentedControl button uses the primary text colour in dark mode and the brand colour in light mode', async () => {
@@ -581,6 +630,72 @@ describe('rondo-ui compact PageHeader title and subtitle in real Chromium', () =
       whole()
     },
   )
+
+  it('compact PageHeader keeps its whole title and detail at 1000x760 and 901px: only the subtitle shortens', async () => {
+    await page.viewport(1000, 760)
+    const host = await mount(
+      <PageHeader
+        compact
+        title="Operational Exception Queue"
+        subtitle="Review held sales orders, compare credit limits and release approved holds for the branch"
+        detail="P4210 · Reads F4201 · Writes F4201, F4211"
+        user={identity}
+        onToggleTheme={noop}
+        onPrint={noop}
+      />,
+    )
+    const bar = host.querySelector<HTMLElement>('header')!
+    const title = bar.querySelector('h1')!
+    const [sub, detail] = [...bar.querySelectorAll<HTMLElement>('p')]
+    const chip = [...bar.querySelectorAll<HTMLElement>('span')].find((span) =>
+      span.textContent.includes('ATLAS_BA'),
+    )!
+    for (const width of [1000, 901]) {
+      await page.viewport(width, 760)
+      await nextFrames(2)
+      expect(title.scrollWidth, `title at ${width}px`).toBeLessThanOrEqual(title.clientWidth)
+      expect(detail!.textContent).toBe('P4210 · Reads F4201 · Writes F4201, F4211')
+      expect(detail!.scrollWidth, `detail at ${width}px`).toBeLessThanOrEqual(detail!.clientWidth)
+      expect(sub!.scrollWidth, `subtitle at ${width}px`).toBeGreaterThan(sub!.clientWidth)
+      // One row: title, shortened subtitle, whole detail, identity chip.
+      expect(sub!.getBoundingClientRect().left).toBeGreaterThan(title.getBoundingClientRect().right)
+      expect(detail!.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+        sub!.getBoundingClientRect().right,
+      )
+      expect(detail!.getBoundingClientRect().right).toBeLessThanOrEqual(
+        chip.getBoundingClientRect().left,
+      )
+      expect(
+        detail!.getBoundingClientRect().height,
+        `detail is one line at ${width}px`,
+      ).toBeLessThan(2 * Number.parseFloat(getComputedStyle(detail!).fontSize))
+      expect(bar.scrollWidth).toBeLessThanOrEqual(bar.clientWidth)
+    }
+    // Where the compact subtitle hides, the detail hides with it and the title stays whole.
+    await page.viewport(900, 760)
+    await nextFrames(2)
+    expect(getComputedStyle(sub!).display).toBe('none')
+    expect(getComputedStyle(detail!).display).toBe('none')
+    expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth)
+  })
+
+  it('full-size PageHeader wraps a long subtitle and its detail instead of cutting either', async () => {
+    await page.viewport(1000, 760)
+    const host = await mount(
+      <PageHeader
+        title="Operational Exception Queue"
+        subtitle="Review held sales orders, compare credit limits and release approved holds for the branch"
+        detail="P4210 · Reads F4201 · Writes F4201, F4211"
+        user={identity}
+      />,
+    )
+    const bar = host.querySelector<HTMLElement>('header')!
+    const [sub, detail] = [...bar.querySelectorAll<HTMLElement>('p')]
+    expect(sub!.scrollWidth).toBeLessThanOrEqual(sub!.clientWidth)
+    expect(detail!.textContent).toBe('P4210 · Reads F4201 · Writes F4201, F4211')
+    expect(detail!.scrollWidth).toBeLessThanOrEqual(detail!.clientWidth)
+    expect(bar.scrollWidth).toBeLessThanOrEqual(bar.clientWidth)
+  })
 })
 
 describe('rondo-ui touch action buttons in real Chromium', () => {

@@ -306,6 +306,9 @@ interface LauncherState {
   readonly pinnedIds: readonly string[]
   readonly recentIds: readonly string[]
   readonly copiedId: string | undefined
+  /** The running app's Activity log, once it has entries: the count and the opener StackRenderer hands over. */
+  readonly activity: PlayerAppState['activity']
+  readonly onActivityControl: (count: number, open: () => void) => void
   readonly search: string
   readonly modeFilter: string
   readonly categoryFilter: string
@@ -649,6 +652,12 @@ function runningAppChrome(
           {remixed ? 'Copied JSON for Studio' : 'Remix in Studio'}
         </Button>
       ) : null}
+      {options.launcher.activity ? (
+        <Button size="sm" variant="ghost" onPress={options.launcher.activity.open}>
+          <Icon name="activity" size={14} />
+          {`Activity (${options.launcher.activity.count})`}
+        </Button>
+      ) : null}
     </>
   )
   return (
@@ -721,6 +730,7 @@ function renderPlayerBody(options: PlayerBodyOptions): RemixNode {
           viewport={options.viewport}
           operatingContext={options.operatingContext}
           onSwitchBranchPlant={options.onSwitchBranchPlant}
+          onActivityControl={options.launcher.onActivityControl}
         />
       </div>
     )
@@ -763,6 +773,7 @@ interface PlayerAppState {
   openingKey: string | undefined
   openError: string | undefined
   activeSpec: StackSpec | undefined
+  activity: { readonly count: number; readonly open: () => void } | undefined
   /** F95921 roles loaded for a sign-in that carries no role of its own. */
   roles: readonly string[] | undefined
 }
@@ -793,6 +804,7 @@ function createInitialPlayerState(): PlayerAppState {
     openingKey: undefined,
     openError: undefined,
     activeSpec: undefined,
+    activity: undefined,
     roles: undefined,
   }
 }
@@ -817,6 +829,11 @@ function buildPlayerLauncherState(options: {
     pinnedIds: st.pinnedIds,
     recentIds: st.recentIds,
     copiedId: st.copiedId,
+    activity: st.activity,
+    onActivityControl: (count, open) => {
+      st.activity = count > 0 ? { count, open } : undefined
+      onRender()
+    },
     search: st.search,
     modeFilter: st.modeFilter,
     categoryFilter: st.categoryFilter,
@@ -942,18 +959,20 @@ function renderEmbeddedPlayer(
 function resolvePlayerHeaderSubtitle(
   activeSpec: StackSpec | undefined,
   e1: EnterpriseOne | undefined,
-  entries: readonly CatalogStackEntry[],
-): string {
+): string | undefined {
   if (activeSpec !== undefined) {
-    // A running app keeps the JDE objects its catalog card listed in view.
-    const touches = entries.find((entry) => entry.id === activeSpec.meta.id)?.touches
-    return [activeSpec.meta.subtitle, touches].filter(Boolean).join(' · ')
+    return activeSpec.meta.subtitle
   }
   const auth = e1?.user.udoAuthority
   if (auth?.canCreate || auth?.canPublish) {
     return 'Published EnterpriseOne apps · Author access'
   }
   return 'Published EnterpriseOne apps for your roles'
+}
+
+/** The JDE objects the running app's catalog card listed: the header keeps them in view, never cut off. */
+function runningAppTouches(st: PlayerAppState): string | undefined {
+  return st.entries.find((entry) => entry.id === st.activeSpec?.meta.id)?.touches
 }
 
 function createPlayerCatalogLoader(options: {
@@ -1006,6 +1025,7 @@ function createPlayerCatalogLoader(options: {
     st.openingKey = undefined
     if (loadedSpec !== undefined) {
       st.activeSpec = loadedSpec
+      st.activity = undefined
       st.recentIds = recordRecentId(e1.user.userId, entry.id)
       onSpecOpened(e1.user.userId, loadedSpec.meta.id)
     } else if (snap.error !== undefined) {
@@ -1133,7 +1153,8 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
         header={
           <PageHeader
             title={st.activeSpec?.meta.title ?? 'Rondo Player'}
-            subtitle={resolvePlayerHeaderSubtitle(st.activeSpec, e1, st.entries)}
+            subtitle={resolvePlayerHeaderSubtitle(st.activeSpec, e1)}
+            detail={runningAppTouches(st)}
             version={buildVersion}
             user={e1 === undefined ? undefined : headerUser(e1.user, st.roles)}
             theme={theme}

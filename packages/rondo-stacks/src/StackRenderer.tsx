@@ -140,6 +140,10 @@ export interface StackRendererProps {
     | undefined
   /** Optional host handler to open AIS connection settings when a table read requires direct AIS. */
   readonly onConnectAis?: (() => void) | undefined
+  /** Optional host note for an offline device, such as its queued writes, shown in the confirmation dialog before the operator confirms. */
+  readonly offlineNote?: string | undefined
+  /** Optional host slot for the Activity button: called with the entry count and the log opener whenever the count changes. The renderer then draws no Activity button of its own. */
+  readonly onActivityControl?: ((count: number, open: () => void) => void) | undefined
 }
 
 function outcomeTone(status: JdeOutcomeStatus): Tone {
@@ -386,8 +390,11 @@ function formatInputFact(
   value: string,
 ): { readonly label: string; readonly value: string } {
   const field = lookup.fieldByStateKey.get(lookup.stateKeyByInput.get(inputKey) ?? '')
-  // A wire key with no single field reads as words: `Order_Number` becomes `Order number`.
-  const words = inputKey.replaceAll('_', ' ').trim()
+  // A wire key with no single field reads as words: `Order_Number` and `BranchPlant` become `Order number` and `Branch plant`.
+  const words = inputKey
+    .replaceAll('_', ' ')
+    .replaceAll(/([a-z\d])([A-Z])/g, '$1 $2')
+    .trim()
   const readable =
     words.charAt(0) + words.slice(1).replaceAll(/\b[A-Z][a-z]/g, (m) => m.toLowerCase())
   const option = field?.options?.find((candidate) => candidate.value === value)
@@ -402,7 +409,12 @@ function renderConfirmFacts(spec: StackSpec, pending: PendingConfirmation): Remi
     return null
   }
   const lookup = buildInputFieldLookup(spec, pending.bindingKey)
-  const resolvedFacts = pending.facts.map((fact) => formatInputFact(lookup, fact.key, fact.value))
+  // Facts follow the form's field order, so `From` stays beside `To`. Inputs bound to no field lead, in the order sent.
+  const fieldOrder = [...lookup.fieldByStateKey.keys()]
+  const rank = (key: string) => fieldOrder.indexOf(lookup.stateKeyByInput.get(key) ?? '')
+  const resolvedFacts = pending.facts
+    .toSorted((a, b) => rank(a.key) - rank(b.key))
+    .map((fact) => formatInputFact(lookup, fact.key, fact.value))
   return (
     <dl aria-label="Record details" mix={confirmFactsGrid}>
       {resolvedFacts.map((fact) => (
@@ -419,15 +431,15 @@ function renderConfirmModal(
   spec: StackSpec,
   pending: PendingConfirmation | undefined,
   ctx: EvalContext,
+  offlineNote: string | undefined,
   onDismiss: () => void,
 ): RemixNode {
   if (pending === undefined) {
     return null
   }
   const { environment, userId, role } = ctx.user
-  // A sign-in with no role names the first effective role, and how many more the user holds.
-  const [firstRole, ...moreRoles] = ctx.roles ?? []
-  const loadedRole = moreRoles.length > 0 ? `${firstRole} +${moreRoles.length}` : firstRole
+  // A sign-in with no role names every effective role the user acts under.
+  const loadedRoles = (ctx.roles ?? []).join(', ')
   const touches = listBindingTouches(pending.touches)
   return (
     <ModalDialog
@@ -445,10 +457,15 @@ function renderConfirmModal(
         </>
       }
     >
+      {offlineNote ? (
+        <section aria-label="Offline status" mix={confirmOfflineNote}>
+          <Banner tone="warning" headline={offlineNote} />
+        </section>
+      ) : null}
       <div role="group" aria-label="Target environment and user" mix={operatingContextMeta}>
         {renderContextMetaItem('Environment', environment?.trim() ?? '')}
         {renderContextMetaItem('User', userId.trim())}
-        {renderContextMetaItem('Role', role?.trim() || (loadedRole ?? ''))}
+        {renderContextMetaItem('Role', role?.trim() || loadedRoles)}
       </div>
       {touches.length > 0 ? (
         <div role="group" aria-label="JD Edwards objects" mix={confirmTouchesRow}>
@@ -1247,7 +1264,9 @@ function renderPendingReconcileBanner(options: {
   readonly checkpoint: MutationCheckpoint | undefined
   readonly reconcileCheck: ReconcileCheckState
   readonly attested: boolean
+  readonly technicalOpen: boolean
   readonly onToggleAttested: (next: boolean) => void
+  readonly onToggleTechnical: (open: boolean) => void
   readonly onCheck: () => void
   readonly onAcknowledge: (verdict: MutationReconcileVerdict) => void
 }): RemixNode {
@@ -1297,6 +1316,21 @@ function renderPendingReconcileBanner(options: {
           onAcknowledge,
         })}
         {renderCopySupportBundle(options.onCopySupportBundle)}
+        <details
+          open={options.technicalOpen}
+          mix={[
+            reconcileTechnical,
+            on('toggle', (event) => options.onToggleTechnical(event.currentTarget.open)),
+          ]}
+        >
+          <summary>
+            <Icon name="chevronRight" size={14} />
+            Technical details
+          </summary>
+          {options.technicalOpen ? (
+            <pre>{`Service: ${checkpoint.orchestration}\nSent: ${checkpoint.inputsSummary}\nReply: ${checkpoint.message}`}</pre>
+          ) : null}
+        </details>
       </div>
     </div>
   )
@@ -1321,6 +1355,36 @@ const reconcileControls = css({
   },
 })
 const attestHint = css({ fontSize: typeScale.xs })
+/** What was sent and what JD Edwards answered, as recorded. Open, it takes its own row under the buttons. */
+const reconcileTechnical = css({
+  fontSize: typeScale.sm,
+  '&[open]': { flexBasis: '100%' },
+  '&[open] summary svg': { transform: 'rotate(90deg)' },
+  '& summary': {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    minHeight: density.controlHeightSmall,
+    listStyle: 'none',
+    fontWeight: 600,
+    color: color.brand,
+    cursor: 'pointer',
+  },
+  '& summary::-webkit-details-marker': { display: 'none' },
+  '& summary:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
+  '& pre': {
+    margin: 0,
+    padding: '8px 10px',
+    borderRadius: '6px',
+    border: `1px solid ${color.border}`,
+    background: color.surface,
+    color: color.text,
+    fontFamily: font.mono,
+    fontSize: typeScale.xs,
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
+})
 /** In the touch density scope each reconcile button takes a row of its own. */
 const reconcileActions = css({ '& > *': { flexBasis: density.actionBasis } })
 const retryWrap = css({
@@ -1355,6 +1419,7 @@ function collectActiveFilterState(
 
 interface BannerSafetyState {
   reconcileAttestedId: string | undefined
+  reconcileTechnicalOpen: boolean
   confirmDiscardRunId: string | undefined
   orphanAttestedByRunId: Record<string, string | undefined>
   repairOutputByRunId: Record<string, string>
@@ -1467,8 +1532,13 @@ function renderRuntimeBanners(options: {
         checkpoint: snap.pendingReconcile,
         reconcileCheck: snap.reconcileCheck,
         attested,
+        technicalOpen: safety.reconcileTechnicalOpen,
         onToggleAttested: (next) => {
           safety.reconcileAttestedId = next ? pendingId : undefined
+          render()
+        },
+        onToggleTechnical: (open) => {
+          safety.reconcileTechnicalOpen = open
           render()
         },
         onCheck: () => {
@@ -1653,21 +1723,22 @@ function renderUtilityBar(options: {
   readonly refresh?: RefreshBarConfig | undefined
   readonly onPrint: () => void
   readonly onOpenEmail: () => void
-  readonly onOpenActivity: () => void
+  /** Absent when a host slot draws the Activity button. */
+  readonly onOpenActivity: (() => void) | undefined
 }): RemixNode {
   const showPrint = options.spec.meta.printable === true && options.viewport !== 'handheld'
   const showEmail =
     options.spec.meta.emailBinding !== undefined && options.spec.meta.emailBinding.trim() !== ''
-  const showActivity = options.activityCount > 0
+  const openActivity = options.activityCount > 0 ? options.onOpenActivity : undefined
   const showRefresh = options.refresh !== undefined
-  if (!showPrint && !showEmail && !showActivity && !showRefresh) {
+  if (!showPrint && !showEmail && !openActivity && !showRefresh) {
     return null
   }
   return (
     <div mix={utilityBar}>
       {renderRefreshPill(options.refresh)}
-      {showActivity ? (
-        <Button size="sm" variant="ghost" onPress={options.onOpenActivity}>
+      {openActivity ? (
+        <Button size="sm" variant="ghost" onPress={openActivity}>
           <Icon name="activity" size={14} />
           {`Activity (${options.activityCount})`}
         </Button>
@@ -1853,7 +1924,7 @@ function renderRuntimeChrome(
   safety: BannerSafetyState,
   render: () => void,
   onOpenEmail: () => void,
-  onOpenActivity: () => void,
+  onOpenActivity: (() => void) | undefined,
   onCopySupportBundle: () => void,
   onConnectAis?: () => void,
   t?: StackTranslator,
@@ -2109,6 +2180,7 @@ function renderRuntimeOverlays(options: {
   readonly viewport?: 'desktop' | 'handheld' | 'hmi' | undefined
   readonly email: EmailDraftState
   readonly activityOpen: boolean
+  readonly offlineNote: string | undefined
   readonly onCloseActivity: () => void
   readonly render: () => void
 }): RemixNode {
@@ -2174,7 +2246,9 @@ function renderRuntimeOverlays(options: {
         onClear: () => session.clearActivity(),
         onClose: onCloseActivity,
       })}
-      {renderConfirmModal(spec, snap.pendingConfirm, ctx, () => session.dismissConfirm())}
+      {renderConfirmModal(spec, snap.pendingConfirm, ctx, options.offlineNote, () =>
+        session.dismissConfirm(),
+      )}
       {snap.activePdfPreview !== undefined ? (
         <ModalDialog
           title={`UBE Report PDF: ${snap.activePdfPreview.fileName}`}
@@ -2492,10 +2566,8 @@ function hmiTagTone(quality: string): Tone {
   if (quality === 'good') {
     return 'success'
   }
-  if (quality === 'uncertain') {
-    return 'warning'
-  }
-  return quality === 'bad' ? 'danger' : 'neutral'
+  // A tag with no known quality is a caution, the same as an uncertain one.
+  return quality === 'bad' ? 'danger' : 'warning'
 }
 
 function renderHmiLiveTagStrip(
@@ -2634,9 +2706,10 @@ function renderStackBody(options: {
   readonly safety: BannerSafetyState
   readonly activityOpen: boolean
   readonly onOpenEmail: () => void
-  readonly onOpenActivity: () => void
+  readonly onOpenActivity: (() => void) | undefined
   readonly onCloseActivity: () => void
   readonly onConnectAis?: (() => void) | undefined
+  readonly offlineNote: string | undefined
   readonly onSwitchBranchPlant: (branchPlant: string) => void
   readonly render: () => void
 }): RemixNode {
@@ -2655,6 +2728,7 @@ function renderStackBody(options: {
     onOpenActivity,
     onCloseActivity,
     onConnectAis,
+    offlineNote,
     onSwitchBranchPlant,
     render,
   } = options
@@ -2707,6 +2781,7 @@ function renderStackBody(options: {
         viewport: callbacks.viewport,
         email,
         activityOpen,
+        offlineNote,
         onCloseActivity,
         render,
       })}
@@ -2880,12 +2955,18 @@ function flushRendererPostEffects(options: {
 function createStateNotifier(
   getProps: () => StackRendererProps,
   session: StackSession,
+  openActivity: () => void,
 ): () => void {
   let lastReportedActivityId = 0
+  let slotActivityCount = 0
   return () => {
     const props = getProps()
     const snap = session.snapshot
     props.onStateChange?.({ cardId: snap.currentCardId, state: snap.state })
+    if (props.onActivityControl !== undefined && snap.activity.length !== slotActivityCount) {
+      slotActivityCount = snap.activity.length
+      props.onActivityControl(slotActivityCount, openActivity)
+    }
     if (props.onActivity === undefined || snap.activity.length === 0) {
       return
     }
@@ -3011,6 +3092,7 @@ function createRendererLocalState() {
     ui: { activityOpen: false, shortcutsOpen: false },
     safety: {
       reconcileAttestedId: undefined,
+      reconcileTechnicalOpen: false,
       confirmDiscardRunId: undefined,
       orphanAttestedByRunId: {},
       repairOutputByRunId: {},
@@ -3066,8 +3148,12 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
     notifyState()
   }
   const session = new StackSession(render, resolveRendererRuntimeEnv(handle.props))
-  notifyState = createStateNotifier(() => handle.props, session)
   const { email, roleHydration, refreshCtrl, ui, safety, effects } = createRendererLocalState()
+  const openActivity = () => {
+    ui.activityOpen = true
+    render()
+  }
+  notifyState = createStateNotifier(() => handle.props, session, openActivity)
   let rootEl: HTMLDivElement | undefined
   bindStackRendererLifecycle({
     signal: handle.signal,
@@ -3183,15 +3269,13 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
           safety,
           activityOpen: ui.activityOpen,
           onOpenEmail: () => openEmailDraft(email, spec, activeCard.title, session, render),
-          onOpenActivity: () => {
-            ui.activityOpen = true
-            render()
-          },
+          onOpenActivity: handle.props.onActivityControl === undefined ? openActivity : undefined,
           onCloseActivity: () => {
             ui.activityOpen = false
             render()
           },
           onConnectAis: handle.props.onConnectAis,
+          offlineNote: handle.props.offlineNote,
           onSwitchBranchPlant: (nextBranch) => {
             if (session.switchBranchPlant(nextBranch)) {
               handle.props.onSwitchBranchPlant?.(nextBranch)
@@ -3219,11 +3303,13 @@ const rendererRoot = css({
   // Handheld touch targets: controls that ignore the density tokens still reach 44px.
   '&[data-e1-viewport="handheld"] :is(button, select, input:not([type="checkbox"], [type="radio"]))':
     { minHeight: density.controlHeightSmall },
-  // An HMI panel is read at arm's length: labels, hints and controls match the 16px body size.
+  // An HMI panel is read at arm's length: labels, hints and controls match the 16px body size,
+  // and titles sit one step above it.
   // Each css() class has its own cascade layer, so only `!important` overrides what they set.
-  '&[data-e1-viewport="hmi"] :is(label, p, input, select, textarea, button)': {
+  '&[data-e1-viewport="hmi"] :is(label, dt, p, input, select, textarea, button)': {
     fontSize: `${density.bodyFontSize} !important`,
   },
+  '&[data-e1-viewport="hmi"] :is(h2, h3)': { fontSize: `${typeScale.lg} !important` },
 })
 const hmiTagStrip = css({
   display: 'flex',
@@ -3244,7 +3330,7 @@ const hmiTagChip = css({
   background: color.surfaceSubtle,
 })
 const hmiTagLabel = css({
-  fontSize: typeScale.sm,
+  fontSize: density.bodyFontSize,
   fontWeight: 600,
   color: color.textSecondary,
 })
@@ -3390,6 +3476,7 @@ const confirmFactValue = css({
   color: color.text,
   overflowWrap: 'anywhere',
 })
+const confirmOfflineNote = css({ marginBottom: '10px' })
 const confirmCopy = css({
   margin: 0,
   fontSize: density.bodyFontSize,

@@ -1,5 +1,6 @@
-import { css, on, type Handle, type RemixNode } from 'remix/component'
+import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
+import { observeResize } from './render.ts'
 import { color, elevation, font, typeScale } from './styles.ts'
 
 export interface SegmentedOption<T extends string> {
@@ -135,7 +136,20 @@ function hasVisibleBadge(badge: number | string | undefined): boolean {
  * navigation, `aria-selected`, `aria-controls` linkage, and `forced-colors: active` outlines.
  */
 export function SegmentedControl<T extends string>(handle: Handle<SegmentedControlProps<T>>) {
+  let strip: Element | undefined
+  // Marks a tab strip with tabs past its trailing edge, so that edge fades until it is scrolled there.
+  const markMore = () =>
+    strip?.toggleAttribute(
+      'data-more',
+      Math.abs(strip.scrollLeft) + strip.clientWidth < strip.scrollWidth - 1,
+    )
+  const trackMore = ref((node: Element, signal) => {
+    strip = node
+    node.addEventListener('scroll', markMore, { passive: true, signal })
+    observeResize(node, signal, markMore)
+  })
   return (): RemixNode => {
+    handle.queueTask(markMore)
     const props = handle.props
     const role = props.role ?? 'group'
     const isTablist = role === 'tablist'
@@ -145,7 +159,7 @@ export function SegmentedControl<T extends string>(handle: Handle<SegmentedContr
       <div
         role={role}
         aria-label={props.ariaLabel}
-        mix={[wrapBase, ...(props.fullWidth ? [wrapFull] : [])]}
+        mix={[wrapBase, ...(props.fullWidth ? [wrapFull] : []), isTablist ? trackMore : undefined]}
       >
         {props.options.map((opt, idx) => {
           const active = opt.value === props.value
@@ -202,6 +216,12 @@ const wrapBase = css({
   borderRadius: '6px',
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
+  '&[data-more]': {
+    maskImage: 'linear-gradient(to right, black calc(100% - 28px), transparent)',
+  },
+  '[dir="rtl"] &[data-more]': {
+    maskImage: 'linear-gradient(to left, black calc(100% - 28px), transparent)',
+  },
 })
 const wrapFull = css({
   display: 'grid',
