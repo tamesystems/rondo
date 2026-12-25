@@ -124,20 +124,50 @@ function expectWholeChips(ui: Studio, label: string): number {
   const hidden = FOOTPRINT.length - chips.length
   expect(ui.overflowChip()?.textContent, label).toBe(hidden > 0 ? `+${hidden}` : undefined)
   // Undo and Redo keep their place: nothing is scrolled out of the sub-bar.
+  const bar = ui.subBar().getBoundingClientRect()
   expect(ui.subBar().scrollWidth, label).toBeLessThanOrEqual(ui.subBar().clientWidth)
   for (const name of ['Undo', 'Redo']) {
     const control = ui.button(name)!.getBoundingClientRect()
-    expect(control.right, `${label}: ${name}`).toBeLessThanOrEqual(window.innerWidth)
+    expect(control.right, `${label}: ${name}`).toBeLessThanOrEqual(bar.right)
     expect(control.width, `${label}: ${name}`).toBeGreaterThan(20)
   }
   return chips.length
 }
 
+/**
+ * Width that crowds the three chips by 40px without entering dense chrome (<=1200px), so
+ * FootprintChips' post-layout measurement folds at least one chip regardless of OS font metrics.
+ */
+function crowdedWideSubBarWidth(ui: Studio): number {
+  const bar = ui.subBar().getBoundingClientRect()
+  const tabs = ui.subBar().children[0]!.getBoundingClientRect()
+  const tools = ui.subBar().children[1]!.getBoundingClientRect()
+  const slack = Math.max(0, tools.left - tabs.right - 8)
+  return Math.floor(bar.width - slack - 40)
+}
+
+async function setStudioWidth(ui: Studio, width: number, height = 800): Promise<void> {
+  if (width > 1200) {
+    ui.container.style.width = '100vw'
+    await page.viewport(width, height)
+  } else {
+    // Keep window.innerWidth > 1200 so isDenseChrome stays false and folding is driven by measurement.
+    await page.viewport(1440, height)
+    ui.container.style.width = `${width}px`
+  }
+  await nextFrames(6)
+}
+
 describe('AT1 sub-bar object chips never cut an object ID short in Chromium', () => {
   it('shows every chip whole at 1280×800 and folds the rest into +N', async () => {
     const ui = await mountStudio(1280, 800)
-    const shown = expectWholeChips(ui, '1280')
-    expect(shown).toBeLessThan(3)
+    expectWholeChips(ui, '1280')
+
+    await setStudioWidth(ui, 1440, 900)
+    expect(expectWholeChips(ui, '1440')).toBe(3)
+    const narrow = crowdedWideSubBarWidth(ui)
+    await setStudioWidth(ui, narrow)
+    expect(expectWholeChips(ui, `crowded at ${narrow}`)).toBeLessThan(3)
   })
 
   it('shows every chip whole at 1280×800 in forced colours', async () => {
@@ -169,16 +199,17 @@ describe('AT1 sub-bar object chips never cut an object ID short in Chromium', ()
   it('folds a chip when the window narrows and shows it again when it widens', async () => {
     const ui = await mountStudio(1440, 900)
     expect(expectWholeChips(ui, '1440')).toBe(3)
-    await page.viewport(1280, 800)
-    await nextFrames(6)
-    expect(expectWholeChips(ui, 'narrowed to 1280')).toBeLessThan(3)
-    await page.viewport(1440, 900)
-    await nextFrames(6)
+    const narrow = crowdedWideSubBarWidth(ui)
+    await setStudioWidth(ui, narrow)
+    expect(expectWholeChips(ui, `narrowed to ${narrow}`)).toBeLessThan(3)
+    await setStudioWidth(ui, 1440, 900)
     expect(expectWholeChips(ui, 'widened to 1440')).toBe(3)
   })
 
   it('opens Impact from the +N chip', async () => {
-    const ui = await mountStudio(1280, 800)
+    const ui = await mountStudio(1440, 900)
+    expect(expectWholeChips(ui, '1440')).toBe(3)
+    await setStudioWidth(ui, crowdedWideSubBarWidth(ui))
     const more = ui.overflowChip()
     expect(more, '+N chip').toBeDefined()
     await userEvent.click(more!)
