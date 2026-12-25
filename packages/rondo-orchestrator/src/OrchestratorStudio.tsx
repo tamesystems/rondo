@@ -6107,8 +6107,11 @@ const toolbarNoticeBox = css({
   gap: '8px',
   flex: '1 1 0',
   minWidth: 0,
+  // Clear of Find a step and the zoom control. Two 14px lines and 1px above and below are all the row
+  // can take while the first node still starts within 32% of a 1000×760 window.
+  padding: '1px 8px',
   fontSize: typeScale.xs,
-  lineHeight: 1.2,
+  lineHeight: '14px',
   color: color.brand,
 })
 const toolbarNoticeText = css({
@@ -6199,7 +6202,13 @@ const workbenchCenterOnly = css({
   ...workbenchBase,
   gridTemplateColumns: 'minmax(0, 1fr)',
 })
-const facetRow = css({ display: 'flex', flexWrap: 'wrap', gap: '3px' })
+// Each filter chip is a 24px target (WCAG 2.2 Target Size Minimum).
+const facetRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '3px',
+  '& button': { minHeight: '24px' },
+})
 const breadcrumbBar = css({
   display: 'inline-flex',
   flexWrap: 'wrap',
@@ -6402,9 +6411,16 @@ const centerPane = css({
 })
 const centerStack = css({ display: 'grid', gap: '10px', minWidth: 0, alignContent: 'start' })
 // The open tab and the Flow tab pass the pane's spare height down to the canvas, their last child.
-const fillColumn = { display: 'flex', flexDirection: 'column', flex: '1 0 auto', minWidth: 0 }
+// Their rows keep the pane's 10px rhythm: a component's Identity strip, its Reserve banner, its editor.
+const fillColumn = {
+  display: 'flex',
+  flexDirection: 'column',
+  flex: '1 0 auto',
+  gap: '10px',
+  minWidth: 0,
+}
 const centerTabPanel = css(fillColumn)
-const flowStack = css({ ...fillColumn, gap: '10px' })
+const flowStack = css(fillColumn)
 const switchingBanner = css({
   display: 'inline-flex',
   alignItems: 'center',

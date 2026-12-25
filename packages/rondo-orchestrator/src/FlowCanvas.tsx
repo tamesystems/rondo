@@ -760,7 +760,7 @@ function renderAnalysisStrip(options: {
         {options.search}
       </div>
       {options.notice}
-      <div mix={[analysisRow, noShrink]}>
+      <div mix={[analysisRow, noShrink, zoomTargets]}>
         {hasDryRunTrace && onClearDryRunTrace ? (
           <button type="button" mix={[varChipClear, on('click', onClearDryRunTrace)]}>
             Dry-Run Traced · Clear ×
@@ -1340,23 +1340,30 @@ function syncBranchLabelTexts(stage: StageElements, labelTexts: ReadonlyMap<stri
 
 const LANE_LABEL_CLEARANCE = 6
 
-/** Lifts a lane label the floating drag card covers to just above the card, so neither hides the other. */
+/**
+ * Lifts a lane label the floating drag card covers to just above the card, so neither hides the other.
+ * What counts is the pill, not the lane-wide box it sits in. An empty lane's pill and drop hint stay
+ * where they are, under the Rule card: lifted, they would cross its bottom border.
+ */
 function liftLaneLabels(world: HTMLElement, done: AbortSignal): void {
   const card = done.aborted
     ? undefined
     : document.querySelector('[data-drag-floating="true"]')?.getBoundingClientRect()
   for (const label of world.querySelectorAll<HTMLElement>('[data-lane-label]')) {
     label.style.translate = ''
-    const box = label.getBoundingClientRect()
-    const floor = card === undefined ? 0 : card.top - LANE_LABEL_CLEARANCE
+    const pill = label.querySelector<HTMLElement>('[data-branch-pill]:not([data-lane-empty])')
+    if (card === undefined || pill === null) {
+      continue
+    }
+    const box = pill.getBoundingClientRect()
+    const floor = card.top - LANE_LABEL_CLEARANCE
     if (
-      card !== undefined &&
       floor < box.bottom &&
       card.bottom > box.top &&
       card.left < box.right &&
       card.right > box.left
     ) {
-      const scale = box.height / label.offsetHeight
+      const scale = box.height / pill.offsetHeight
       label.style.translate = `0 ${(floor - box.bottom) / scale}px`
     }
   }
@@ -3031,6 +3038,12 @@ const analysisRow = css({
   gap: '2px 8px',
   minWidth: 0,
   [NARROW_CANVAS]: { flexWrap: 'wrap' },
+})
+// Zoom and Fit are 24px targets (WCAG 2.2 Target Size Minimum). The zoom group gives up its padding, so
+// with its border it is 26px and the toolbar row stays as tall as it was.
+const zoomTargets = css({
+  '& button': { minHeight: '24px' },
+  '& [role="group"]': { padding: '0 !important' },
 })
 const lineageRibbon = css({
   display: 'flex',

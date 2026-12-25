@@ -49,7 +49,7 @@ type Props = NotificationEditorProps
 type Ctx = { p: Props; raw: Rec; v: M.NotificationEditorView; ro: B; em: Emit; st: St }
 const { Banner, Button: Btn, Checkbox, color: C, font, Icon, LookupField: Lf, requestRender } = UI
 const { Select, SelectField: Sel, SwitchField: Sw, TextAreaField: Ta, TextField: Tf } = UI
-const { typeScale: T } = UI
+const { density, typeScale: T } = UI
 const MON_H =
   'Records each run in Orchestrator Monitor. Input and output monitoring stores the data that was sent'
 const SCH_H = 'Attaching a schedule does not start a job'
@@ -84,6 +84,15 @@ const tf = (id: S, label: S, value: S, disabled: B, onChange: (s: S) => void, ke
 const sw = (id: S, label: S, checked: B, disabled: B, onChange: (b: B) => void) => (
   <Sw {...{ id, label, checked, disabled, onChange }} />
 )
+/** A switch in Type's row sits on Type's control, under an empty line as tall as Type's label. */
+const underLabel = (s: RN) => {
+  const line = <span mix={UI.label}>{'\u00a0'}</span>
+  return box(
+    col4Css,
+    <span {...{ 'aria-hidden': 'true', mix: swLineCss }}>{line}</span>,
+    box(swCtlCss, s),
+  )
+}
 const sec = (st: St, k: S, title: S, sum: S, body: RN): RN => {
   const onToggle = () => st.upd(() => (st.closed.has(k) ? st.closed.delete(k) : st.closed.add(k)))
   const p = { id: `ntf-sec-${k}`, title, summary: sum ? [sum] : [], expanded: !st.closed.has(k) }
@@ -147,7 +156,8 @@ function renderTargetBand({ p, raw, v, ro, em, st }: Ctx): RN {
     error: <Banner tone="warning" headline="Couldn't send a test notification" guidance={ts.msg} />,
     off: <Banner tone="info" headline="Test delivery isn't connected" guidance={ts.msg} />,
   }
-  const children = [typeSel, s1, s2, box(col8Css, box(fxCss, tBtn, env), stEl[ts.s])]
+  const test = box(col8Css, box(fxCss, tBtn, env), stEl[ts.s])
+  const children = [typeSel, underLabel(s1), underLabel(s2), test]
   return P.renderEditorTargetBand({ ariaLabel: 'Notification target', children })
 }
 
@@ -352,6 +362,14 @@ const col = (gap?: S) => css({ ...g1, ...(gap ? { gap } : {}) })
 const [col0Css, col4Css, col8Css, col12Css] = [col(), col('4px'), col('8px'), col('12px')]
 const fg = { ...g1, gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))' }
 const fgCss = css({ ...fg, alignItems: 'start', gap: '8px' })
+// From 556px the band has 3 columns, so both switches share Type's row; narrower, they stack plainly.
+const ROW3 = '@container (min-width: 556px)'
+const swLineCss = css({ display: 'none', [ROW3]: { display: 'flow-root' } })
+const swCtlCss = css({
+  display: 'flex',
+  alignItems: 'center',
+  [ROW3]: { minHeight: density.controlHeight, '& > div': { paddingTop: '0 !important' } },
+})
 const insRowCss = css({ display: 'flex', justifyContent: 'flex-end' })
 const addRowCss = css({ ...g1, gridTemplateColumns: 'minmax(0, 1fr) auto', gap: '8px' })
 const fxB = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } as const

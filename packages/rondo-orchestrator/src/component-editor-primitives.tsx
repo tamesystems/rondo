@@ -159,7 +159,7 @@ export function renderEditorMasterDetail(p: EditorMasterDetailProps): RemixNode 
   return (
     <div data-editor-master-detail="" mix={p.masterAbove ? aboveCss : split}>
       {pane(p.master, p.masterAbove ? aboveMasterCss : masterCss, p.masterLabel)}
-      {pane(p.detail, p.masterAbove ? bandCss : detailCss, p.detailLabel)}
+      {pane(p.detail, p.masterAbove ? aboveDetailCss : detailCss, p.detailLabel)}
       {hasAside ? pane(p.aside, asideCss, p.asideLabel) : null}
     </div>
   )
@@ -229,5 +229,10 @@ const aboveMasterCss = css({
   minWidth: 0,
   paddingBottom: '8px',
   borderBottom: div,
+})
+// The strip's rule is the detail's top edge: its first section draws no second one 16px under it.
+const aboveDetailCss = css({
+  minWidth: 0,
+  '& > * > :first-child': { borderTop: 'none !important' },
 })
 const asideCss = css({ display: 'none', minWidth: 0, [q1100]: { display: 'block', ...divStart } })

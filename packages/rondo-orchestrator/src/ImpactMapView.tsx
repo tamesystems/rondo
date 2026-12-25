@@ -615,7 +615,8 @@ const pushedRight = css({
   [WIDE]: { gridColumn: 2, gridRow: '1 / span 2' },
 })
 const iconLabel = css({ display: 'flex', alignItems: 'center', gap: '4px' })
-const legendSwatch = css({ width: '14px', height: '14px', borderRadius: '4px' })
+// A short bar in the node's own border, the edge it explains: a square reads as an unchecked checkbox.
+const legendSwatch = css({ flex: '0 0 auto', width: '20px', height: '6px', borderRadius: '3px' })
 
 const summary = css({
   display: 'flex',
